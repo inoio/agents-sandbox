@@ -238,3 +238,9 @@
 - `plans/2026-11-27-host-environment-defaults.md`
   - Description: TDD implementation plan for #808: the `internal/sandbox/hostenv` resolver (host time zone, UTF-8 locale, git identity), the `prepare.loadEnvFingerprints` merge under configured env values, the sealed test seam, and the docs/changelog tasks.
   - Read If: Executing #808, or resuming its inline execution.
+- `plans/2026-11-28-0.8-release-and-learn-gate-design.md`
+  - Description: Design for shipping 0.8.0 stable with learn mode gated off behind `experimental.learn-mode` / `AGENTS_SANDBOX_EXPERIMENTAL_LEARN_MODE`, then 0.9.0-beta.1 with learn enabled and the #849 fail-closed read-back rewrite; records the release shapes, the two one-way doors (launcher state schemas and the forward-only microsandbox runtime database), and the 0.9 downgrade constraints.
+  - Read If: Planning the 0.8.0/0.9.0-beta release sequence, the `experimental.learn-mode` gate, or the #849 fail-closed learn secret-guard rewrite and its coverage.
+- `plans/2026-11-28-0.8-release-and-learn-gate-plan.md`
+  - Description: TDD implementation plan for the design - WS1 release mechanics and WS2 the `experimental.learn-mode` gate for 0.8.0, then WS3 the #849 fail-closed read-back rewrite with its matrix/fuzz coverage and WS4 the `beta` self-upgrade channel for 0.9.0-beta.1.
+  - Read If: Executing the 0.8.0/0.9.0-beta release plan, the `experimental.learn-mode` gate, or the #849 fail-closed learn secret-guard rewrite.
