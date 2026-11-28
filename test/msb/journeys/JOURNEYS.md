@@ -332,3 +332,27 @@ Scenario: secret-substitution-spike
   And the HTTPS model turn carries the substituted secret, not its placeholder
   When the user quits the harness and the launcher exits 0
 ```
+
+## home-hook
+
+Runs on: opencode2
+
+Not yet:
+
+- claude-code, codex, goose, grok-build, hermes, kimi-code, mistral-vibe, oh-my-pi, opencode, pi, qwen-code: the home-hook journey drives opencode2; the startup-hook and provisioning contract is harness-independent (#791)
+
+```gherkin
+Scenario: home-hook
+  Given the journey runs on a project of its own (hook)
+  And a fresh isolated home
+  And the launcher provisions home files and a startup hook
+  And the launcher is configured
+  And the project holds no journeys-home-hook.txt left by a previous run
+  When the user runs `agents-sandbox run`
+  Then the harness TUI comes up
+  # check
+  And the launcher streams the startup hook's output
+  # check
+  And "journeys-home-hook.txt" is in the project on the host, owned by the host user
+  When the user quits the harness and the launcher exits 0
+```

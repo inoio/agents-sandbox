@@ -466,6 +466,20 @@ gateway (disjoint from `public`), so no connection reaches a real provider (DNS 
   The positive token assertion still requires a
   live request from that harness, so a warm catalogue cannot hide a lost credential.
 
+### Home provisioning and startup hooks (#791)
+
+`home-hook` (opencode2) is the first of #791's sibling areas: it drives the launcher's `home:`
+provisioning together with a `hook: startup` entry. `StepSeedHomeManifest` writes the manifest through
+`driver.SeedLauncherConfig` and rewrites each named target into the mapping form with `hook: startup`.
+The journey provisions two VM-home files and asserts the launcher-observable effect: the hook, running
+before the agent session, reads the provisioned file and writes it plus a marker into the workspace the
+host sees. The hook script's `set -eu` makes a failed `cat` skip the write, so one workspace file proves
+both halves. The journey also checks that the launcher streamed the hook's own output into the session.
+It runs on its own project, because a startup hook runs only when the VM boots, never on an attach to a
+running one, and it clears the workspace file first, so a reused project cannot satisfy the assertion by
+itself. The hook contract is harness-independent: the journey drives opencode2, and every other harness
+carries an exemption saying so.
+
 ### Production-closure gate
 
 Add `internal/testutil/production_closure_contract_test.go`: run `go list -deps ./cmd/agents-sandbox`
