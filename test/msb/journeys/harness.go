@@ -56,6 +56,12 @@ type Driving struct {
 	// EnterInterrupts marks a harness whose Enter stops a running turn, so the
 	// prompt step never presses Enter again after a submit (confirmSubmit).
 	EnterInterrupts bool
+	// ResumeHolder is the 1-based client that sends a journey's final prompt and
+	// quits last, so the harness's resume picks the session that holds it. Zero
+	// means the first client, which suits a harness that resumes the last active
+	// or last saved session. A harness that resumes the most recently created
+	// session (goose) needs the later client.
+	ResumeHolder int
 	// StartupBusyMarker, when set, is the notice the harness shows for a prompt
 	// submitted before its startup finished; it keeps the prompt in its editor,
 	// so StepSendPrompt submits it again.
@@ -73,6 +79,15 @@ type Driving struct {
 	// in a learn journey, which keeps the launcher unconfigured so the
 	// first-run menu appears.
 	Setup *SetupScreen
+}
+
+// resumeHolder is the 1-based client whose session a resume must pick, and
+// therefore the one that sends a journey's final prompt and quits last.
+func (d Driving) resumeHolder() int {
+	if d.ResumeHolder < 1 {
+		return 1
+	}
+	return d.ResumeHolder
 }
 
 // SetupScreen is a harness's first-start setup screen and how a user leaves it.
@@ -169,6 +184,7 @@ var Harnesses = map[string]Harness{
 	opencodeAgentName:   opencodeHarness,
 	kimiAgentName:       kimiHarness,
 	qwenAgentName:       qwenHarness,
+	gooseAgentName:      gooseHarness,
 	opencode2AgentName:  opencode2Harness,
 	claudeCodeAgentName: claudeCodeHarness,
 	codexAgentName:      codexHarness,

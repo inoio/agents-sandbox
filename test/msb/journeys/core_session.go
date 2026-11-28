@@ -18,9 +18,11 @@ const (
 // host sees, a second client works next to the first, and after both quit and
 // the VM is stopped, the harness resumes the session from what the home volume
 // kept. It runs on a project of its own, because it restarts and attaches
-// twice, and under the host profile the stub route needs. Client 1 both sends
-// the last prompt and quits last, because harnesses differ in which session
-// they continue: opencode2 the last active one, claude-code the last saved one.
+// twice, and under the host profile the stub route needs. The client the
+// adapter's ResumeHolder names (the first by default) sends the last prompt and
+// quits last, so the harness's resume picks the session holding it: opencode2
+// the last active one, claude-code the last saved one, goose the most recently
+// created one.
 var coreSessionJourney = Journey{
 	Name: "core-session",
 	Harnesses: []string{
@@ -28,6 +30,7 @@ var coreSessionJourney = Journey{
 		opencodeAgentName,
 		kimiAgentName,
 		qwenAgentName,
+		gooseAgentName,
 	},
 	Network: hostGatewayNetwork,
 	Steps: []Step{
@@ -49,12 +52,11 @@ var coreSessionJourney = Journey{
 		And(StepAssertNoReconfigPrompt()),
 		When(StepSendPrompt(coreSecondPrompt)),
 		Then(StepAssertReplyShown()),
-		When(StepUseClient(1)),
+		When(StepUseResumeHolder()),
 		And(StepSendPrompt(coreThirdPrompt)),
 		Then(StepAssertReplyShown()),
-		When(StepUseClient(2)),
-		And(StepQuitToExit()),
-		And(StepUseClient(1)),
+		When(StepQuitOtherClients()),
+		And(StepUseResumeHolder()),
 		And(StepQuitToExit()),
 		And(StepStopVM()),
 		When(StepRelaunchWithResume()),

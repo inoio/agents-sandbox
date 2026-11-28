@@ -131,13 +131,13 @@ Scenario: attribution-observed-pair
 
 ## core-session
 
-Runs on: opencode2, claude-code, codex, pi, oh-my-pi, hermes, opencode, kimi-code, qwen-code
+Runs on: opencode2, claude-code, codex, pi, oh-my-pi, hermes, opencode, kimi-code, qwen-code, goose
 
 Network profile: `host`
 
 Not yet:
 
-- goose, grok-build, mistral-vibe: core session on this harness lands with the full rollout, #794
+- grok-build, mistral-vibe: core session on this harness lands with the full rollout, #794
 
 ```gherkin
 Scenario: core-session
@@ -165,13 +165,12 @@ Scenario: core-session
   When the user sends the prompt "journeys core second client"
   # check
   Then the harness shows the stub's reply
-  When the user switches to client 1
+  When the user switches to the client whose session the resume picks
   And the user sends the prompt "journeys core first client again"
   # check
   Then the harness shows the stub's reply
-  When the user switches to client 2
-  And the user quits the harness and the launcher exits 0
-  And the user switches to client 1
+  When every other client quits first
+  And the user switches to the client whose session the resume picks
   And the user quits the harness and the launcher exits 0
   And the user stops the project VM
   When the user runs the harness again, resuming the last session
