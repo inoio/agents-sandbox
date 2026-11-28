@@ -164,6 +164,51 @@ func TestEnableLearnModeMergesIntoTheLauncherConfig(t *testing.T) {
 	}
 }
 
+// TestEnableLearnModeRequiresAnExistingConfig pins that EnableLearnMode fails
+// when no launcher config exists: it merges into the file SeedLauncherConfig
+// wrote, so silently creating a learn-only config would drop the provisioning
+// opt-in the journey's run needs.
+func TestEnableLearnModeRequiresAnExistingConfig(t *testing.T) {
+	if err := EnableLearnMode(t.TempDir()); err == nil {
+		t.Fatal("EnableLearnMode with no launcher config must error")
+	}
+}
+
+// TestSeedLauncherConfigPreservesTheLearnGate pins that a later SeedLauncherConfig
+// merges into whatever launcher config is already there rather than overwriting
+// it, so a seed after StepEnableLearnMode does not drop experimental.learn-mode.
+// A journey with a step order SeedStub → EnableLearnMode → (another seed) →
+// launch would otherwise refuse the gated `run --learn`.
+func TestSeedLauncherConfigPreservesTheLearnGate(t *testing.T) {
+	homeBase := t.TempDir()
+	files := map[string]string{ClaudeCodeConfigPath: ClaudeCodeSmokeConfig}
+	if err := SeedLauncherConfig(homeBase, files); err != nil {
+		t.Fatalf("SeedLauncherConfig: %v", err)
+	}
+	if err := EnableLearnMode(homeBase); err != nil {
+		t.Fatalf("EnableLearnMode: %v", err)
+	}
+	// A later seed rewrites the config: it must keep the gate the earlier step set.
+	if err := SeedLauncherConfig(homeBase, files); err != nil {
+		t.Fatalf("SeedLauncherConfig (second): %v", err)
+	}
+
+	configPath := filepath.Join(homeBase, configDirName, launcherConfigDirName, launcherConfigFileName)
+	data, err := os.ReadFile(configPath)
+	if err != nil {
+		t.Fatalf("read launcher config: %v", err)
+	}
+	assertLearnMode(t, data, true)
+	assertProvisioningEnabled(t, data)
+	manifest, ok, err := homeconfig.ParseHomeConfig(configPath, data)
+	if err != nil {
+		t.Fatalf("parse launcher config: %v", err)
+	}
+	if !ok || len(manifest) != len(files) {
+		t.Errorf("a later seed dropped the home: manifest (ok=%v, entries=%d), config:\n%s", ok, len(manifest), data)
+	}
+}
+
 // TestSeedAgentSnippets pins that snippets land in the agent's config dir
 // under the isolated launcher config dir (XDG_CONFIG_HOME/agents-sandbox),
 // where the launcher's snippet merge reads them, and that none writes nothing.

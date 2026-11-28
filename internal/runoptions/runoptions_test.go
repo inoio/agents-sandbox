@@ -406,7 +406,9 @@ func TestBuildServeOnly(t *testing.T) {
 
 // TestBuildResolvesLearn pins the --learn flag resolution: it reaches
 // opts.Learn, and it is false when absent. The gate is on, so resolution is not
-// refused; the gate-off refusal has its own test.
+// refused; the gate-off refusal has its own test. It also pins the gate field
+// itself: opts.LearnModeEnabled mirrors the config, true when the gate is on and
+// false otherwise.
 func TestBuildResolvesLearn(t *testing.T) {
 	cmd := newRunCommand()
 	if err := cmd.Flags().Set(FlagLearn, "true"); err != nil {
@@ -422,6 +424,9 @@ func TestBuildResolvesLearn(t *testing.T) {
 	if !opts.Learn {
 		t.Errorf("expected Learn=true when --learn passed, got false")
 	}
+	if !opts.LearnModeEnabled {
+		t.Errorf("expected LearnModeEnabled=true when the config enables the gate, got false")
+	}
 
 	cmd2 := newRunCommand()
 	opts2, err := Build(r.Config(), cmd2, &termiotest.Mock{})
@@ -430,6 +435,21 @@ func TestBuildResolvesLearn(t *testing.T) {
 	}
 	if opts2.Learn {
 		t.Errorf("expected Learn=false by default, got true")
+	}
+	if !opts2.LearnModeEnabled {
+		t.Errorf("expected LearnModeEnabled=true from the config even without --learn, got false")
+	}
+
+	gatedOff, err := Build(
+		viperconfig.NewResolverWithConfig(viperconfig.Config{}).Config(),
+		newRunCommand(),
+		&termiotest.Mock{},
+	)
+	if err != nil {
+		t.Fatalf("Build (gate off): %v", err)
+	}
+	if gatedOff.LearnModeEnabled {
+		t.Errorf("expected LearnModeEnabled=false when the config leaves the gate off, got true")
 	}
 }
 

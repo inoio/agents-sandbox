@@ -9,8 +9,11 @@ import (
 // TestLearnJourneysEnableTheExperimentalGate pins that a journey driving a
 // learn surface — the first-run menu, a `run --learn`, or a `config learn`
 // replay — turns the experimental.learn-mode gate on, so the suite exercises the
-// feature instead of the default-off refusal. The gate must be enabled after
-// StepSeedStub writes the launcher config it merges into.
+// feature instead of the default-off refusal. The ordering check is only needed
+// because EnableLearnMode reads the launcher config StepSeedStub writes; a seed
+// *after* the gate is enabled no longer drops it, since SeedLauncherConfig merges
+// — that preservation is pinned by the driver's
+// TestSeedLauncherConfigPreservesTheLearnGate.
 func TestLearnJourneysEnableTheExperimentalGate(t *testing.T) {
 	for _, journey := range Journeys {
 		if !journeyNeedsTheLearnGate(journey) {

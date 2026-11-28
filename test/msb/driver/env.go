@@ -2,6 +2,7 @@ package driver
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"maps"
 	"os"
@@ -200,30 +201,38 @@ const (
 	launcherEnvFileName    = "env"
 )
 
-// SeedLauncherConfig writes the run's isolated launcher config. It always
-// enables host-config provisioning (provision-host-config: true), so the agent's
-// ProvisionRules copy a harness's SeedHomeFiles into the VM: provisioning is
-// opt-in since the first-run change, and an isolated home has no managed config
-// layer, so without the opt-in the seeded host config never reaches the VM and
-// the harness stops at its own first-run setup.
+// SeedLauncherConfig merges into the run's isolated launcher config, so a
+// later seed does not drop a key an earlier one set (EnableLearnMode's
+// experimental.learn-mode, or a home: manifest). It always enables host-config
+// provisioning (provision-host-config: true), so the agent's ProvisionRules copy
+// a harness's SeedHomeFiles into the VM: provisioning is opt-in since the
+// first-run change, and an isolated home has no managed config layer, so without
+// the opt-in the seeded host config never reaches the VM and the harness stops
+// at its own first-run setup.
 //
 // When files is non-empty it also declares the `home:` manifest, provisioning
 // each VM-home-relative target outside the agent's ProvisionRules: it writes the
 // content to a private seed file under the run's seed dir and maps the target to
 // that seed file's absolute path, so the launcher copies it into the VM home.
+// When files is empty any existing `home:` key is left alone.
 //
 // It uses the same mkdirAll/writeFile seams as SeedHomeFiles.
 func SeedLauncherConfig(homeBase string, files map[string]string) error {
-	config := map[string]any{"provision-host-config": true}
+	path := filepath.Join(homeBase, configDirName, launcherConfigDirName, launcherConfigFileName)
+	config, _, err := readLauncherConfig(path)
+	if err != nil {
+		return err
+	}
+	config["provision-host-config"] = true
 	if len(files) > 0 {
 		manifest := make(map[string]string, len(files))
 		for target, content := range files {
 			source := filepath.Join(homeBase, seedDirName, target)
-			if err := mkdirAll(filepath.Dir(source), 0o750); err != nil {
-				return fmt.Errorf("create seed parent for %s: %w", target, err)
+			if mkdirErr := mkdirAll(filepath.Dir(source), 0o750); mkdirErr != nil {
+				return fmt.Errorf("create seed parent for %s: %w", target, mkdirErr)
 			}
-			if err := writeFile(source, []byte(content), 0o600); err != nil {
-				return fmt.Errorf("write seed %s: %w", target, err)
+			if writeErr := writeFile(source, []byte(content), 0o600); writeErr != nil {
+				return fmt.Errorf("write seed %s: %w", target, writeErr)
 			}
 			manifest[target] = source
 		}
@@ -237,10 +246,29 @@ func SeedLauncherConfig(homeBase string, files map[string]string) error {
 	if err := mkdirAll(dir, 0o750); err != nil {
 		return fmt.Errorf("create launcher config dir: %w", err)
 	}
-	if err := writeFile(filepath.Join(dir, launcherConfigFileName), data, 0o600); err != nil {
+	if err := writeFile(path, data, 0o600); err != nil {
 		return fmt.Errorf("write %s: %w", launcherConfigFileName, err)
 	}
 	return nil
+}
+
+// readLauncherConfig reads and parses a launcher config. It reports whether the
+// file existed and treats a missing one as an empty config, so a caller writing
+// the file for the first time can merge into nothing; a caller that requires an
+// existing config checks found. Read and unmarshal errors are wrapped with
+// context.
+func readLauncherConfig(path string) (config map[string]any, found bool, err error) {
+	data, err := os.ReadFile(path)
+	if errors.Is(err, os.ErrNotExist) {
+		return map[string]any{}, false, nil
+	}
+	if err != nil {
+		return nil, false, fmt.Errorf("read launcher config: %w", err)
+	}
+	if err := json.Unmarshal(data, &config); err != nil {
+		return nil, false, fmt.Errorf("parse launcher config: %w", err)
+	}
+	return config, true, nil
 }
 
 // mkdirAll and writeFile are the filesystem seams SeedHomeFiles writes through.
@@ -257,13 +285,12 @@ var (
 // surfaces would be refused.
 func EnableLearnMode(homeBase string) error {
 	path := filepath.Join(homeBase, configDirName, launcherConfigDirName, launcherConfigFileName)
-	data, err := os.ReadFile(path)
+	config, found, err := readLauncherConfig(path)
 	if err != nil {
-		return fmt.Errorf("read launcher config: %w", err)
+		return err
 	}
-	config := map[string]any{}
-	if err = json.Unmarshal(data, &config); err != nil {
-		return fmt.Errorf("parse launcher config: %w", err)
+	if !found {
+		return fmt.Errorf("read launcher config: %w", os.ErrNotExist)
 	}
 	experimental, _ := config["experimental"].(map[string]any)
 	if experimental == nil {
