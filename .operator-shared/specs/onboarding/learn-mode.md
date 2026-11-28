@@ -34,7 +34,8 @@ observed and asked to accept it. Evidence replaces the table.
 ## User-facing vocabulary
 
 The user sees three first-run choices, a flag, and a command — never the word "mode", never "observation", never
-"discovery", "capture", or "telemetry".
+"discovery", "capture", or "telemetry". All of it sits behind the experimental `experimental.learn-mode` gate (off by
+default): with it off no menu is shown and the flag and command refuse.
 
 **Voice: active, with the tool as the subject for what happens; causative ("let agents-sandbox …") only for the one
 moment the user grants permission; never passive.** The object of "learn" is always the setup, never the user: never
@@ -88,9 +89,11 @@ and denied, and **which credential was sent to which destination** — need an o
    file; login credentials stay where they are.
 3. **Observation is local, minimal, and ephemeral.** A terminating channel handles real credential values in flight —
    necessarily, since attribution needs them — so the channel and any raw capture are secret material. The *recorded
-   artefact* holds destinations, request paths, and credential-bearing header **names**, never request bodies and
-   never header values; a raw flow capture is scrubbed of values before it is kept. Artefacts stay on the host, are
-   deleted after analysis by default, and are never uploaded.
+    artefact* holds destinations, request paths, and credential-bearing header **names**, never request bodies and
+    never header values; a raw flow capture is scrubbed of values before it is kept. Artefacts stay on the host, are
+    deleted after analysis by default, and are never uploaded. The proxy's bounded diagnostic log (written only when
+    the proxy warns, with warning arguments omitted) is the one file kept past the analysis, for 30 days, so a failed
+    session can be diagnosed ([observation channel](learn-mode/observation-channel.md)).
 4. **No widening.** Learn mode learns what was used; it never removes a user-set entry or broadens a policy.
 5. **No curated knowledge in the learned path.** A proposal derived from a table rather than from the session is a
    different feature and must not be mixed in.

@@ -25,9 +25,10 @@ provisioning on — in that case set it back to false:
 provision-host-config: false
 ```
 
-See [Drop-in provisioning]({% link configuration/agent.md %}#drop-in-provisioning-opt-in) for what provisioning copies. A
-first run also offers to learn your setup from a session instead — see
-[Letting agents-sandbox learn your setup]({% link learn-your-setup.md %}).
+See [Drop-in provisioning]({% link configuration/agent.md %}#drop-in-provisioning-opt-in) for what provisioning copies. With
+the experimental learn gate on, a first run also offers to learn your setup from a session instead — see
+[Letting agents-sandbox learn your setup]({% link learn-your-setup.md %}) (off by default; enable with
+`AGENTS_SANDBOX_EXPERIMENTAL_LEARN_MODE=true` or `experimental.learn-mode: true`).
 
 ## 2. Bring over your config
 

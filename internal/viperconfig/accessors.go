@@ -40,6 +40,12 @@ func (r *Resolver) Slug() string {
 // resolver's any-typed context value hides that from the dead-code gate.
 func (c Config) DockerSource() DockerSource { return c.dockerSource }
 
+// LearnModeEnabled reports whether the experimental learn mode is switched on.
+// A nil or zero config is off.
+func (c *Config) LearnModeEnabled() bool {
+	return c != nil && c.Experimental.LearnMode
+}
+
 // DockerExplicit reports whether the config's docker value came from an
 // explicit source, so it overrides any project-Dockerfile content signal.
 func (c Config) DockerExplicit() bool { return c.dockerSource != DockerSourceNone }

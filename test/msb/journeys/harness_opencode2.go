@@ -33,6 +33,16 @@ var opencode2Harness = Harness{
 			return map[string]string{opencodeStubConfigTarget: opencodeProviderDocument(addr)}
 		},
 	},
+	Secret: &SecretFacts{
+		EnvVar: stubCredentialEnvVar,
+		Header: "authorization",
+		Prefix: "Bearer ",
+		Stub: StubSetup{HomeFiles: func(addr string) map[string]string {
+			return map[string]string{
+				opencodeStubConfigTarget: opencodeProviderDocumentWithKey(addr, "{env:"+stubCredentialEnvVar+"}"),
+			}
+		}},
+	},
 	Drive: Driving{
 		// opencode2's write tool takes the file as `path` (opencode 1.x named
 		// it `filePath`); a wrong key is a tool error the turn survives, so only
@@ -43,6 +53,12 @@ var opencode2Harness = Harness{
 		ResumeArgs:  []string{continueFlag},
 		Diagnostics: opencode2Diagnostics,
 	},
+	Login: &LoginFacts{
+		// OpenAI has several auth methods; pin the browser method so the CLI
+		// never waits for a method-selection prompt.
+		BrowserCommand: "opencode2 auth login openai --method chatgpt-browser --server http://127.0.0.1:4096",
+		CallbackMarker: "Authorization successful",
+	},
 	MCP: &MCPFacts{
 		// A launcher snippet merged into opencode's config declares the
 		// remote server; `run` cannot pass a subcommand to the attach client,
@@ -52,7 +68,9 @@ var opencode2Harness = Harness{
 				"mcp": map[string]any{name: map[string]any{"type": "remote", "url": url}},
 			})}
 		},
-		LoginCommand: func(name string) string { return "opencode2 mcp auth " + shellQuote(name) },
+		LoginCommand: func(name string) string {
+			return "opencode2 mcp auth " + shellQuote(name) + " --server http://127.0.0.1:4096"
+		},
 		// opencode2 sends OAuth credentials only over TLS.
 		TLS: true,
 	},
@@ -90,11 +108,15 @@ func jsonObject(fields map[string]string) string {
 // that selects it, a separate small model for side requests such as the
 // session title, and the stub as the only enabled provider.
 func opencodeProviderDocument(addr string) string {
+	return opencodeProviderDocumentWithKey(addr, stubProviderAPIKey)
+}
+
+func opencodeProviderDocumentWithKey(addr, key string) string {
 	document := map[string]any{
 		"provider": map[string]any{
 			stubProviderID: map[string]any{
 				"npm":     opencodeProviderNPM,
-				"options": map[string]any{"baseURL": addr + "/v1", "apiKey": stubProviderAPIKey},
+				"options": map[string]any{"baseURL": addr + "/v1", "apiKey": key},
 				"models":  map[string]any{stubProviderModel: map[string]any{}, stubTitleModel: map[string]any{}},
 			},
 		},

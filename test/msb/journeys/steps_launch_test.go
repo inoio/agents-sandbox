@@ -8,6 +8,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/inoio/agents-sandbox/test/msb/driver"
 )
 
 // TestStepSeedHostConfigDerivesFilesFromContext pins the changed step contract:
@@ -49,6 +51,49 @@ func TestStepSeedHostConfigDerivesFilesFromContext(t *testing.T) {
 // the built binary and the command's own arguments, with none of the run flags
 // StepLaunch adds (config learn accepts none, so an appended --agent would fail
 // on an unknown flag).
+func TestResumeHolderDefaultsToTheFirstClient(t *testing.T) {
+	for _, tc := range []struct{ configured, want int }{{0, 1}, {1, 1}, {2, 2}, {-3, 1}} {
+		if got := (Driving{ResumeHolder: tc.configured}).resumeHolder(); got != tc.want {
+			t.Errorf("ResumeHolder %d resolves to %d, want %d", tc.configured, got, tc.want)
+		}
+	}
+}
+
+func TestResumeHolderStepsUseTheAdaptersClient(t *testing.T) {
+	first, second := &driver.Session{}, &driver.Session{}
+	c := &Context{
+		TB: t, Clients: []*driver.Session{first, second},
+		Harness: Harness{Drive: Driving{ResumeHolder: 2}},
+	}
+	if err := StepUseResumeHolder().Run(c); err != nil {
+		t.Fatalf("StepUseResumeHolder: %v", err)
+	}
+	if c.Session != second {
+		t.Fatal("StepUseResumeHolder did not select the adapter's resume holder")
+	}
+
+	c.Harness.Drive.ResumeHolder = 0
+	if err := StepUseResumeHolder().Run(c); err != nil {
+		t.Fatalf("StepUseResumeHolder (default): %v", err)
+	}
+	if c.Session != first {
+		t.Fatal("the default resume holder is not the first client")
+	}
+}
+
+func TestResumeHolderStepsRefuseMoreClientsThanTheJourneyStarted(t *testing.T) {
+	c := &Context{
+		TB: t, Agent: gooseAgentName, Clients: []*driver.Session{{}},
+		Harness: Harness{Drive: Driving{ResumeHolder: 2}},
+	}
+	for _, step := range []Step{StepUseResumeHolder(), StepQuitOtherClients()} {
+		err := step.Run(c)
+		if err == nil || !strings.Contains(err.Error(), "ResumeHolder is 2") {
+			t.Errorf("%s: err = %v, want the out-of-range ResumeHolder named", step.Name, err)
+		}
+	}
+}
+
 func TestCommandArgvAppendsNoJourneyFlags(t *testing.T) {
 	got := commandArgv("/tmp/agents-sandbox", []string{"config", "learn"})
 	want := []string{"/tmp/agents-sandbox", "config", "learn"}

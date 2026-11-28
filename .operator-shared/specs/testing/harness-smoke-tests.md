@@ -47,7 +47,9 @@ tagged-only compile regression is caught on every PR.
    (`SIGTERM`/`SIGKILL`) is cleanup only and fails the subtest if reached;
 3. the output never contains the detached-service readiness-timeout marker (`did not become ready`).
 
-**`--yes` skips the launcher's first-run menu.** `run` on a checkout with no managed config layer offers the
+**`--yes` skips the launcher's first-run menu when the learn gate is on.** With the experimental learn gate off — the
+smoke suite's default, since the driver never sets `experimental.learn-mode` — `run` offers no first-run menu at all
+and `--yes` is not what clears it. With the gate on, `run` on a checkout with no managed config layer offers the
 first-run setup menu (`internal/firstrun`) before the session. Under the suite's pty that menu is interactive and
 blocks, so the harness never starts. `--yes` makes the launcher non-interactive (`termio`'s `IsInteractive` is false
 under `assumeYes`), so `firstrun.Prompt` warns and skips the menu; the run proceeds as a plain attach with no

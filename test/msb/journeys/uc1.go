@@ -45,6 +45,7 @@ var uc1Journey = Journey{
 	Steps: []Step{
 		Given(StepFreshHome()),
 		And(StepSeedStub()),
+		And(StepEnableLearnMode()),
 		When(StepLaunch("run")),
 		Then(StepAssertFirstRunOffered(firstrun.ChoiceLearnByUsing)),
 		When(StepChooseFirstRun(firstrun.ChoiceLearnByUsing)),

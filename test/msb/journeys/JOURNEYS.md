@@ -18,6 +18,7 @@ Not yet:
 Scenario: uc1-learn-by-using
   Given a fresh isolated home
   And the stub provider is provisioned into the VM
+  And the experimental learn gate is on
   When the user runs `agents-sandbox run`
   Then the first-run menu offers learn-by-using
   When the user chooses learn-by-using in the first-run menu
@@ -49,6 +50,7 @@ Not yet:
 Scenario: uc4-learn-from-host
   Given a fresh isolated home
   And the stub provider is provisioned into the VM
+  And the experimental learn gate is on
   And the host holds the harness's own config
   When the user runs `agents-sandbox run`
   Then the first-run menu offers learn-from-host
@@ -79,6 +81,7 @@ Not yet:
 Scenario: config-learn-replay
   Given a fresh isolated home
   And the stub provider is provisioned into the VM
+  And the experimental learn gate is on
   And the user runs `agents-sandbox run --learn`
   And the user leaves the harness's own setup, if it shows one
   And the harness TUI comes up
@@ -112,6 +115,7 @@ Not yet:
 Scenario: attribution-observed-pair
   Given a fresh isolated home
   And the stub provider is provisioned into the VM
+  And the experimental learn gate is on
   And the host holds the harness's own config
   When the user runs `agents-sandbox run --learn`
   And the user leaves the harness's own setup, if it shows one
@@ -127,13 +131,13 @@ Scenario: attribution-observed-pair
 
 ## core-session
 
-Runs on: opencode2, claude-code, codex, pi, oh-my-pi, hermes
+Runs on: opencode2, claude-code, codex, pi, oh-my-pi, hermes, opencode, kimi-code, qwen-code, goose, mistral-vibe
 
 Network profile: `host`
 
 Not yet:
 
-- goose, grok-build, kimi-code, mistral-vibe, opencode, qwen-code: core session on this harness lands with the full rollout, #794
+- grok-build: core session on this harness lands with the full rollout, #794
 
 ```gherkin
 Scenario: core-session
@@ -161,13 +165,12 @@ Scenario: core-session
   When the user sends the prompt "journeys core second client"
   # check
   Then the harness shows the stub's reply
-  When the user switches to client 1
+  When the user switches to the client whose session the resume picks
   And the user sends the prompt "journeys core first client again"
   # check
   Then the harness shows the stub's reply
-  When the user switches to client 2
-  And the user quits the harness and the launcher exits 0
-  And the user switches to client 1
+  When every other client quits first
+  And the user switches to the client whose session the resume picks
   And the user quits the harness and the launcher exits 0
   And the user stops the project VM
   When the user runs the harness again, resuming the last session
@@ -181,13 +184,15 @@ Scenario: core-session
 
 ## harness-login
 
-Runs on: codex
+Runs on: codex, claude-code, opencode2, pi, oh-my-pi
 
 Network profile: `none`
 
+Harnesses run serially (shared host callback ports).
+
 Not yet:
 
-- claude-code, goose, grok-build, hermes, kimi-code, mistral-vibe, oh-my-pi, opencode, opencode2, pi, qwen-code: the login journey starts with codex; other harnesses follow (#875)
+- goose, grok-build, hermes, kimi-code, mistral-vibe, opencode, qwen-code: the provider-login journey covers loopback browser flows in the current adapter set; other auth modes remain in the harness rollout (#794, #875)
 
 ```gherkin
 Scenario: harness-login
@@ -201,26 +206,26 @@ Scenario: harness-login
   # check
   Then the callback reaches the harness in the VM, behind the host boundary
   And the login command ends
-  When the user signs the harness in with an API key from the shell
-  And the user stops the project VM
+  When the user signs the harness in with an API key from the shell (when an API-key login is available)
+  And the user stops the project VM (when an API-key login is available)
   # check
-  Then the harness reports the stored login from the shell
-  When the user runs `agents-sandbox run`
-  Then the harness TUI comes up
+  Then the harness reports the stored login from the shell (when an API-key login is available)
+  When the user runs `agents-sandbox run` (when an API-key login is available)
+  Then the harness TUI comes up (when an API-key login is available)
   # check
-  And the harness starts signed in
-  When the user quits the harness and the launcher exits 0
+  And the harness starts signed in (when an API-key login is available)
+  When the user quits the harness and the launcher exits 0 (when an API-key login is available)
 ```
 
 ## mcp-oauth-login
 
-Runs on: codex, claude-code, opencode2
+Runs on: opencode, codex, claude-code, opencode2, pi, oh-my-pi, hermes
 
 Network profile: `host`
 
 Not yet:
 
-- goose, grok-build, hermes, kimi-code, mistral-vibe, oh-my-pi, opencode, pi, qwen-code: the MCP sign-in journey covers this harness once its MCP facts are recorded (#875)
+- goose, grok-build, kimi-code, mistral-vibe, qwen-code: the MCP-OAuth journey covers remote OAuth flows in the current adapter set; other harnesses remain in the rollout (#794, #875)
 
 ```gherkin
 Scenario: mcp-oauth-login
@@ -235,8 +240,12 @@ Scenario: mcp-oauth-login
   When the user signs in at the authorization server in the browser
   Then the MCP sign-in completes with a token exchange in the VM
   When the user stops the project VM
+  And only MCP calls after the VM stop count as persistence evidence
   And the user runs `agents-sandbox run`
   Then the harness TUI comes up
+  # check
+  And the launcher boots the stopped VM again
+  When the harness checks the MCP connection when startup is lazy
   # check
   And the harness calls the MCP server with the sign-in's token
   When the user quits the harness and the launcher exits 0
@@ -255,6 +264,7 @@ Scenario: proxy-observes-the-stub
   Given the run opts in with AGENTS_SANDBOX_JOURNEYS_PROXY_SPIKE
   And a fresh isolated home
   And the stub provider is provisioned into the VM
+  And the experimental learn gate is on
   When the user runs `agents-sandbox run --learn`
   Then the harness TUI comes up
   When the user sends the prompt "hello"
@@ -276,6 +286,7 @@ Not yet:
 Scenario: learn-exposed-login-key
   Given a fresh isolated home
   And the stub provider is provisioned into the VM
+  And the experimental learn gate is on
   And the harness's login store holds a plain-text API key
   When the user runs `agents-sandbox run --learn`
   Then the harness TUI comes up
@@ -290,4 +301,82 @@ Scenario: learn-exposed-login-key
   When the user resets the provisioned login's home volume
   # check
   Then the VM's login store holds the placeholder, not the key
+```
+
+## secret-substitution-spike
+
+Runs on: opencode2
+
+Network profile: `host`
+
+Not yet:
+
+- claude-code, codex, goose, grok-build, hermes, kimi-code, mistral-vibe, oh-my-pi, opencode, pi, qwen-code: the secret-substitution route spike starts with opencode2 (#794)
+
+```gherkin
+Scenario: secret-substitution-spike
+  Given the run opts in with AGENTS_SANDBOX_JOURNEYS_SECRET_SPIKE
+  And the journey runs on a project of its own (secret)
+  And a fresh isolated home
+  And the HTTPS stub uses a host-scoped env secret instead of a plain key
+  And the launcher is configured with the harness's stub settings
+  When the user runs `agents-sandbox run`
+  Then the harness TUI comes up
+  # check
+  And the VM environment holds only the secret placeholder
+  When the user sends the prompt "journeys secret substitution turn"
+  Then the stub provider served the turn
+  # check
+  And the harness shows the stub's reply
+  # check
+  And the HTTPS model turn carries the substituted secret, not its placeholder
+  When the user quits the harness and the launcher exits 0
+```
+
+## home-hook
+
+Runs on: opencode2
+
+Not yet:
+
+- claude-code, codex, goose, grok-build, hermes, kimi-code, mistral-vibe, oh-my-pi, opencode, pi, qwen-code: the home-hook journey drives opencode2; the startup-hook and provisioning contract is harness-independent (#791)
+
+```gherkin
+Scenario: home-hook
+  Given the journey runs on a project of its own (hook)
+  And a fresh isolated home
+  And the launcher provisions home files and a startup hook
+  And the launcher is configured
+  And the project holds no journeys-home-hook.txt left by a previous run
+  When the user runs `agents-sandbox run`
+  Then the harness TUI comes up
+  # check
+  And the launcher streams the startup hook's output
+  # check
+  And "journeys-home-hook.txt" is in the project on the host, owned by the host user
+  When the user quits the harness and the launcher exits 0
+```
+
+## agent-config-merge
+
+Runs on: opencode2
+
+Not yet:
+
+- claude-code, codex, goose, grok-build, hermes, kimi-code, mistral-vibe, oh-my-pi, opencode, pi, qwen-code: the agent-config merge journey drives opencode2; the snippet-over-drop-in merge contract is harness-independent (#791, #794)
+
+```gherkin
+Scenario: agent-config-merge
+  Given the journey runs on a project of its own (merge)
+  And a fresh isolated home
+  And the launcher provisions home files and a startup hook
+  And the host holds the harness's own config
+  And the launcher merges the agent's config snippets
+  And the launcher is configured
+  # check
+  And the VM file /home/dev/.journeys/home-note.txt holds the expected values
+  # check
+  And the VM file /home/dev/.config/opencode/dropin-note.txt holds the expected values
+  # check
+  And the agent's merged config in the VM holds the snippet's values
 ```

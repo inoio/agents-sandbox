@@ -1,6 +1,6 @@
 ---
-description: Design for harness journeys - a second `msb`-tagged suite (`test/msb/journeys`) that drives full user journeys through real harnesses (v1: learn mode on opencode2), the shared untagged `test/msb/driver` package, the startup smoke `test/msb/startup`, the "everything under test/ is test code" gate scope with the production-closure contract test, and the surface-sweep promotion flow.
-read_if: Working on the msb journeys suite (`test/msb/journeys`, `make test-msb-journeys`), the shared `test/msb/driver` package, the startup smoke (`test/msb/startup`), the dead-code/ambient "test/ is test code" gate scope, the production-closure contract test, or wiring the release surface sweep to the journeys suite.
+description: Contract for the msb-tagged harness journeys (`test/msb/journeys`): learn mode, core sessions, provider browser login, MCP OAuth, the shared untagged driver, startup smoke, the test-code gate scope, and the surface-sweep promotion flow.
+read_if: Working on `test/msb/journeys`, `make test-msb-journeys`, the provider-login or MCP-OAuth journeys, the shared `test/msb/driver` package, the startup smoke, the dead-code/ambient `test/` gate scope, the production-closure contract test, or wiring the release surface sweep to the journeys suite.
 ---
 
 # Harness journeys (msb) — design
@@ -137,7 +137,16 @@ reached the stub and completed. The provider config declares a separate `small_m
 opencode uses for side requests such as the session title, and the stub answers it with a different text: a title
 on screen cannot pass for the turn's reply, and a title request does not count as the turn.
 
-- **Protocol: plain HTTP.** The stub needs no CA, and the run needs no `network.observe.skip-upstream-verify`.
+- **Protocol: HTTP by default.** The default stub needs no CA, and the run needs no
+  `network.observe.skip-upstream-verify`. A streamed chat completion ends with a usage chunk (no choices,
+  token usage) before `[DONE]`, which a client that sends `stream_options.include_usage` requires
+  (mistral-vibe) even though most tolerate its absence.
+- **A TLS stub** (`StartTLSStubProvider`) serves real HTTPS on the host gateway with a
+  fresh test CA (`CAPEM`). A successful TLS request proves transport only, not interception or substitution.
+- **Auth evidence.** Each recorded request reports its actual TLS transport and supports exact credential
+  checks for `Authorization` and `x-api-key` through `HasCredential`. Only digests are retained, never raw
+  header values; missing, empty, or duplicate credentials cannot satisfy the check. Auth checks must name
+  the expected credential explicitly: recording a request alone does not authenticate it.
 - **Provider config.** The harness adapter's `Stub.HomeFiles(addr)` returns the VM-home-relative config manifest
   (`driver.SeedLauncherConfig`'s target→content map); for opencode2 it is one target, opencode's `.config/opencode/opencode.json`
   (the file opencode actually reads; `config.json < opencode.json < opencode.jsonc`), holding an
@@ -195,6 +204,9 @@ source of truth and its steps are type-checked. It reads as Gherkin anyway:
   one run reports every broken check that does not block the chain.
 - **Parallel harnesses, serial journeys.** The journeys run one after another; a journey's harnesses run in
   parallel, as many at once as `driver.HarnessConcurrency` allows (the startup smoke's memory-sized limit).
+  A journey with `SerialHarnesses` runs each harness and its subtest cleanup before starting the next:
+  `harness-login` needs this because several providers use port 1455, which their separate VMs isolate but
+  their host callback forwarders cannot share.
   Parallel cells never share a VM (each harness has its own project). The journeys on a harness's shared
   project share its VM and its **home volume**, which outlives a journey (a host config one provisions is still
   there for the next), so their table order is part of what they assert. Running journeys in parallel was
@@ -221,31 +233,37 @@ source of truth and its steps are type-checked. It reads as Gherkin anyway:
   and a learn journey needs the first-run menu). The smoke's host files are not seeded: the first-run menu reads
   host files as host setup, and a journey's host setup is its own (`StepSeedHostConfig`).
 - **Harness adapter.** Everything a step needs to know about a harness beyond starting and quitting it
-  (`driver.Spec`, shared with the startup smoke) lives in its `Harness` adapter (`Harnesses`), in three parts:
-  `Stub` (how it reaches the stub: `HomeFiles` through the `home:` manifest, `Env` through the launcher env file,
-  `Snippets` merged into its own config), `Drive` (how a journey drives its TUI: `ReadyMarker`, `LaunchArgs`,
-  `ResumeArgs`, `WriteFileCall`, and `Setup`, the harness's own first-start screen), `Login` (how it signs in,
-  for the login journey), and `Learn` (what learn mode
-  finds: its host config and credential store, the credential env var the read-back derives, the managed-config
-  keys, whether the managed config can hold the credential; nil without learn coverage). A learn journey
-  (`LearnMode`) says only which evidence its path produces (`ScopeWant`: config keys, placeholder); the values come
-  from `Learn`, and a placeholder is expected only where `ManagedConfigHoldsCredential` says the harness's managed
-  config can hold one, and the completeness test requires `Learn` for every harness a learn journey lists. A step or
-  journey carries no harness's path or format literal: the scope checks read every config dir of the agent,
-  recursively (skipping `node_modules`), and the login-store check fails on the store's file name or its
-  content under any name (so a store fixture holds no static value the host seed would rewrite). A flagless command such as
-  `config learn` gets the journey's agent through `AGENTS_SANDBOX_AGENT`. The adapter grows a field only when a
-  journey needs it.
+  (`driver.Spec`, shared with the startup smoke) lives in its `Harness` adapter (`Harnesses`). Its `Stub` group
+  declares how the harness reaches the model stub (`HomeFiles` through the `home:` manifest, `Env` through the
+  launcher env file, or `Snippets` merged into its config); `Drive` declares readiness and TUI behavior, the
+  `ResumeArgs` that continue a session, and `ResumeHolder` (the 1-based client whose session a resume must pick,
+  and so the one that sends a journey's final prompt and quits last; zero means the first client); `Secret`
+  declares a stub setup that reads a secret env var, with its outgoing auth header; `Learn` declares the
+  files and facts learn mode reads; `Login` declares a provider-browser flow and, where available, a persistent
+  API-key login; `MCP` declares a remote server and its OAuth command through a home file, config snippet, or
+  project file. `Secret`, `Learn`, `Login`, and `MCP` are nil when no journey covers that capability. MCP home
+  files are added to the `home:` manifest only in `mcp-oauth-login`, so a model journey does not inherit an MCP
+  server.
+  A learn journey (`LearnMode`) says only which evidence its path produces (`ScopeWant`: config keys, placeholder);
+  the values come from `Learn`, and a placeholder is expected only where `ManagedConfigHoldsCredential` says the
+  harness's managed config can hold one, and the completeness test requires `Learn` for every harness a learn
+  journey lists. A step or journey carries no harness's path or format literal: the scope checks read every config
+  dir of the agent, recursively (skipping `node_modules`), and the login-store check fails on the store's file name
+  or its content under any name (so a store fixture holds no static value the host seed would rewrite). A flagless
+  command such as `config learn` gets the journey's agent through `AGENTS_SANDBOX_AGENT`. The adapter grows a field
+  only when a journey needs it.
 
-The learn-mode journeys cover **opencode2 and oh-my-pi**; core-session covers opencode2, claude-code, codex,
-pi, oh-my-pi, and hermes; the login journeys cover codex, and the MCP sign-in also claude-code and opencode2. The rest of the #852 slice is blocked by the
+The learn-mode journeys cover **opencode2 and oh-my-pi**; core-session covers opencode, opencode2, claude-code, codex,
+pi, oh-my-pi, hermes, kimi-code, qwen-code, goose, and mistral-vibe; `harness-login` covers codex, claude-code, opencode2, pi, and oh-my-pi; `mcp-oauth-login`
+covers opencode, codex, claude-code, opencode2, pi, oh-my-pi, and hermes. Only codex has the provider-login
+journey's persisted API-key check. The rest of the #852 slice is blocked by the
 product, not the suite: on claude-code, codex, and pi
 the read-back finds no host-scoped credential to learn (the exemption reasons in `table.go` name each blocker:
 #821, #873, #820/#849). The rollout harnesses are #794.
 
 ### Rules the harnesses taught
 
-Six harnesses joined with an adapter each and no harness branch in shared code (the refactor hypothesis of
+Eleven core-session harnesses joined with an adapter each and no harness branch in shared code (the refactor hypothesis of
 #851 held at every step). What they taught is now the rule:
 
 - **A harness's natural config is often closed to the journey.** Its own config file is frequently the
@@ -281,6 +299,13 @@ Six harnesses joined with an adapter each and no harness branch in shared code (
 
 ### Adapter facts per harness
 
+- **kimi-code:** an OpenAI provider and model in a `config*.toml` snippet, `Write` with `path`, `--auto`
+  for unattended tool approval, and `--continue`; the snippet disables automatic session titles, so
+  observed model requests are main-model turns with tools. It reuses the smoke's workspace-trust seed.
+- **opencode (v1):** the model stub comes from a `home:` provider file; remote MCP uses the merged `mcp` snippet
+  and `opencode mcp auth <name>` from the VM shell. Core-session uses `write` with `filePath` and
+  `--continue`; side requests use the small model. It has no provider-login or learn adapter and does
+  not inherit opencode2's daemon diagnostics.
 - **opencode2:** a provider file through `home:` (`opencode.json`), `write` with `path`, `--continue`; a
   `small_model` for side requests; the S1-verified learn profile (SQLite credential probe). A new session can
   get opencode2's built-in default model (`opencode/big-pickle`) instead of the configured one, in roughly one
@@ -296,15 +321,29 @@ Six harnesses joined with an adapter each and no harness branch in shared code (
 - **pi:** a `models.json` provider through `home:`, `--model stub/stub`, `write` with `path`, `--continue`.
   Its screen is up before its startup ends, and a prompt submitted then gets "Startup is still in progress"
   with the text kept; `Drive.StartupBusyMarker` makes the prompt step press Enter again while the notice
-  shows and no turn arrived, ending on a turn at the stub or a screen quiet for a few scaled rechecks.
+  shows and no turn arrived, ending on a turn at the stub or a screen quiet for a few scaled rechecks. Its MCP
+  OAuth server is in the user-level `mcp.json` and signs in through `pi mcp login`.
 - **oh-my-pi:** pi's adapter with `models.yml`, plus a snippet that turns off the setup wizard, forked titles,
   and predictions (they would take numbered replies); `smol` on the stub's small model; its status line as the
   readiness marker. In learn journeys its wizard is left with `Drive.Setup`, and its key lives in `models.yml`,
   which the read-back reads but neither seed nor write-back copies (`Learn.ManagedConfigHoldsCredential` false,
   so UC4 covers the copy of a credential-free settings file and its dotenv fixture guards the store exclusion).
+  Its MCP OAuth server is in the user-level `mcp.json` and signs in through `omp -p '/mcp reauth <name>'`.
+- **goose:** the OpenAI provider configured entirely through the launcher env file, which outranks `config.yaml`:
+  the startup smoke's goose snippet selects a local Ollama provider, so a provider of the journey's own in a snippet
+  would lose `GOOSE_PROVIDER` to it. `GOOSE_MODE: auto` approves the `write` tool (path/content), session naming is
+  off so the only request is the turn, and `session --resume` continues the most recently created session, so the
+  adapter sets `ResumeHolder: 2`.
 - **hermes:** a `custom` OpenAI-compatible provider in a `config*.yaml` snippet, `write_file` with `path`,
   `--continue`; the hint row under its input line as the readiness marker (its banner precedes input); it probes
-  `GET /v1/models` and `POST /api/show` before its first turn. It dominates core-session's wall time.
+  `GET /v1/models` and `POST /api/show` before its first turn. It dominates core-session's wall time. Its MCP OAuth
+  server is in a `mcp_servers` YAML snippet and signs in through `hermes mcp login`.
+- **mistral-vibe:** an OpenAI-style provider in a `config*.toml` snippet whose `api_key_env_var` names a dummy key in
+  the launcher env file, with that model active; `write_file` with `path`/`content`, `default_approval_policy:
+  auto-approve`, and `--continue`. It requires a usage chunk in a streamed chat completion, which the stub now sends.
+- **qwen-code:** an OpenAI model provider in a `settings*.json` snippet whose `envKey` names a dummy key in the
+  launcher env file, with that provider selected; `write_file` with `file_path`, `--approval-mode yolo` for the
+  write, and `--continue`. Its first turn is its only request: no title or model probe reaches the stub.
 
 ### The core-session journey
 
@@ -317,22 +356,45 @@ first run (A), real turn (C), second client (E), and persistence (D) over one pr
   **not** cover the first-run menu on any harness; the learn-mode journeys do.
 - **C:** the stub answers the first turn with the harness's own write-file tool call (the adapter's
   `WriteFileCall`, e.g. opencode2's `write` with `path`/`content`), then with its text reply; the file
-  appears in the project on the host, owned by the host user, and the reply shows. The stub numbers its
+  appears in the project on the host, owned by the host user, and the reply shows. A stale fixture from
+  a previous run cannot satisfy C: the current run must write it anew even on a reused suite root.
+  Fixture cleanup is confined to the journey's project. The stub numbers its
   replies (`stub-reply-1`, …), and a reply check accepts only a reply sent after the client's last prompt and
   shown after it, so a repainted earlier reply cannot pass.
 - **E:** a second `run` attaches to the same VM while the first runs; it gets no reconfig prompt, and both
   clients complete a turn.
 - **D:** both clients quit and `agents-sandbox stop` stops the VM; the next run boots it again (asserted from
   the launcher's "started existing project VM"), and with the adapter's `ResumeArgs` (opencode2: `--continue`) it
-  shows the last session's message, so the session survived in the home volume, not in a live server. Client 1
-  both sends the last prompt and quits last: opencode2 continues the last active session, claude-code the last
-  saved one, and only that order makes them the same session.
+  shows the last session's message, so the session survived in the home volume, not in a live server. The client
+  the adapter's `ResumeHolder` names (the first by default) sends the last prompt and quits last, so the resume
+  lands on the session holding it: opencode2 continues the last active session, claude-code the last saved one,
+  and goose the most recently created one. The other clients quit before the holder, so quitting order never
+  decides the session.
 
 A wrong tool argument is a tool error the harness reports back to the model and the turn survives, so only
 the file check notices it: the adapter's tool call is pinned by a unit test to the argument keys the
 harness's tool schema names (read from a recorded request). The journey runs on its own project (`StepOwnProject`), because it restarts and attaches twice, and
 under the `host` profile the stub route needs. Per-journey projects stay opt-in: the learn-mode journeys run
 in seconds on the shared project and assert only state in their own HOME.
+
+### Secret-substitution spike (#794)
+
+`secret-substitution-spike` (opencode2) asks whether the host-gateway route can support promotion check B.
+It is opt-in through `AGENTS_SANDBOX_JOURNEYS_SECRET_SPIKE=1`: the KVM-host probe on msb 0.8.3 completes a real HTTPS turn
+and verifies the guest placeholder, but the stub receives that unchanged placeholder, not the key. Thus
+the host-gateway route does not establish substitution; B needs an intercepted stub route. It runs on its
+own project because secrets and interception are creation-time settings; it does not change core-session.
+
+- The key is synthetic and lives only in the isolated host's `env.secret.yaml`, scoped to the gateway and
+  `authorization`. The provider config reads an env var, not a plain key. An explicit placeholder makes
+  the guest-side comparison independent of the runtime's default placeholder spelling.
+- A startup hook combines the runtime interception CA and the stub's test CA before the harness starts.
+  The test never disables certificate verification. Keeping both CAs avoids a false failure from replacing
+  the runtime's trust with the stub's trust.
+- A shell client compares the VM env var to the configured placeholder without printing its value or
+  sending the key to the VM. The model turn must complete over HTTPS and the stub must receive the key,
+  not the placeholder. Model probes, title requests, and a mixture of substituted and unsubstituted turns
+  cannot satisfy that assertion. Neither a successful TLS connection nor a displayed reply alone proves B.
 
 ### The login journeys (#875)
 
@@ -342,23 +404,36 @@ home volume. The journey's launcher finds a fake host opener first on `PATH` (na
 `xdg-open`, `open` on macOS) that records links instead of opening them, so no run opens a real browser; each
 login link must reach it unchanged and name a loopback `redirect_uri`.
 
-**`harness-login`** (codex; `Login` facts) runs without egress:
+**`harness-login`** (codex, claude-code, opencode2, pi, oh-my-pi; `Login` facts) runs without egress. Each adapter
+asserts its authorization link reaches the fake browser unchanged, names a loopback callback, and returns to the
+harness through the host forwarder. The API-key login persistence checks run only for codex, whose adapter provides
+the shell login command, status command, and sign-in marker:
 
+- **Invoke the CLI, not its TUI.** `Login.BrowserCommand` runs from `agents-sandbox shell`; neither the adapter's
+  model-selection flags nor OpenCode's `AttachCommand` may prefix an auth subcommand. opencode2's shell login
+  explicitly connects to the launcher's server on port 4096 instead of discovering a separate background service.
+  oh-my-pi's ChatGPT subscription login uses its `openai-codex` OAuth provider.
 - **Return leg.** The journey requests the provider login's callback on the host's loopback with the link's
-  `state` and a dummy code. The answer must be the harness's own page (`Login.CallbackMarker`, which the
-  forwarder's own answers lack) behind the host boundary: a sandboxing CSP and no `Set-Cookie`. The harness's
-  token exchange then fails; that is expected.
+  `state`, a dummy code, and any `Login.CallbackParameters` the provider expects (Pi's OpenAI flow requires an
+  issued `client_id`, supplied as a dummy since there is no provider). The answer must be the harness's own page
+  (`Login.CallbackMarker`, which the
+  forwarder's own answers lack) behind the host boundary: a sandboxing CSP and no `Set-Cookie`. It does not
+  complete a provider token exchange; the journey stops a manual-code fallback after this check where needed.
+  Claude Code holds the response through the failed token exchange, so its expected marker is the provider's
+  failure page, not its MCP success page. Page provenance is the assertion, not a successful provider login.
 - **Login persistence.** An API-key login typed into `agents-sandbox shell` writes the login store in the VM's
   home, outside the `home:` manifest, which would re-provision it and mask a loss. After `agents-sandbox stop`,
   the harness reports the login (`Login.Status`, exit 0) and starts without its sign-in screen
-  (`Login.SignInMarker`). Without the login both checks fail, which is how they were validated.
+  (`Login.SignInMarker`). The conditional persistence steps retain their action/check kinds: a failed status check
+  does not prevent the independent sign-in-screen check or the normal quit. Without the login both checks fail,
+  which is how they were validated.
 
-**`mcp-oauth-login`** (codex, claude-code, opencode2; `MCP` facts) runs under `host`, which admits only the host
+**`mcp-oauth-login`** (opencode, codex, claude-code, opencode2, pi, oh-my-pi, hermes; `MCP` facts) runs under `host`, which admits only the host
 gateway (disjoint from `public`), so no connection reaches a real provider (DNS queries still resolve upstream):
 
 - **A full OAuth login.** A stub authorization server on the host (`StubOAuthServer`) guards a stub MCP server
-  the harness's way declares (`MCP.Snippets`, `MCP.ProjectFiles`; claude-code reads its servers from the
-  project's `.mcp.json`). The harness's sign-in runs the whole flow: the MCP endpoint's 401 names the
+  the harness's way declares (`MCP.HomeFiles`, `MCP.Snippets`, or `MCP.ProjectFiles`; claude-code reads its servers
+  from the project's `.mcp.json`). The harness's sign-in runs the whole flow: the MCP endpoint's 401 names the
   protected-resource metadata, the harness registers a client, the opener hands the authorize link to the fake
   browser, which follows the server's redirect to the callback on the host loopback, the forwarder replays it
   into the VM, and the harness exchanges the code with its PKCE verifier (the stub issues a token only for a
@@ -367,14 +442,61 @@ gateway (disjoint from `public`), so no connection reaches a real provider (DNS 
   other redirect targets before returning a code.
 - **Every endpoint is on the host gateway's origin** (codex refuses an authorize endpoint on another origin); the
   opener takes that name for a remote host, and only the fake browser resolves it to the host loopback.
-- **TLS where the harness insists.** claude-code and opencode2 send OAuth credentials only over HTTPS (loopback
+- **TLS where the harness insists.** claude-code, opencode2, and Pi send OAuth credentials only over HTTPS (loopback
   exempt), so for them (`MCP.TLS`) the stub serves HTTPS with a fresh test CA: the journey provisions the CA
   through the `home:` manifest and points `NODE_EXTRA_CA_CERTS` (Node and Bun) at it through the env file, and
-  the fake browser trusts it too. codex accepts the plain-HTTP stub.
-- **Sign-in in the shell where `run` cannot pass a subcommand** (`MCP.LoginCommand`): opencode2's attach command
-  puts the working directory before any argument, and claude-code's `LaunchArgs` precede it.
+  the fake browser trusts it too. The current OpenCode, Codex, oh-my-pi, and Hermes cells use the plain-HTTP
+  stub.
+- **Harness-specific declarations and commands.** OpenCode uses a merged config snippet; Pi and oh-my-pi use their
+  user-level `mcp.json` files through `MCP.HomeFiles`; Hermes uses a YAML config snippet. `MCP.LoginArgs` invokes
+  Codex's auth subcommand through `run`. `MCP.LoginCommand` invokes OpenCode v1, Claude Code, opencode2, Pi,
+  oh-my-pi, and Hermes from `agents-sandbox shell`, where their commands are available without changing the attach
+  command's arguments. opencode2 explicitly targets the launcher's server on port 4096. `stubSeeds` includes
+  `MCP.HomeFiles` only when the OAuth server is present, so core-session
+  does not inherit these MCP declarations.
+- **Triggering a browser in headless Hermes.** Hermes checks for `DISPLAY`/`WAYLAND_DISPLAY` before it consults
+  `BROWSER`. Its test login command supplies a dummy `DISPLAY`, so Python's browser opener reaches the runner's
+  `BROWSER=xdg-open` spool shim. No display socket is mounted or contacted. This verifies the transport when
+  Hermes attempts to open a browser, not automatic opening under its default headless behavior.
 - **The token persists.** After `agents-sandbox stop` the next run calls the MCP server with a token the
-  sign-in issued; only calls after the sign-in count.
+  sign-in issued. The request history is cleared after the stop and before the next launch, so an earlier daemon
+  request cannot satisfy the assertion; the next launch must also report that it restarted the existing VM.
+  A harness that starts from its cached tool catalogue without a live connection declares `MCP.CallPrompt`:
+  oh-my-pi runs `/mcp test` in its TUI after restart (print mode dispatches only `/mcp reauth`, not `/mcp test`).
+  The positive token assertion still requires a
+  live request from that harness, so a warm catalogue cannot hide a lost credential.
+
+### Home provisioning and startup hooks (#791)
+
+`home-hook` (opencode2) is the first of #791's sibling areas: it drives the launcher's `home:`
+provisioning together with a `hook: startup` entry. `StepSeedHomeManifest` writes the manifest through
+`driver.SeedLauncherConfig` and rewrites each named target into the mapping form with `hook: startup`.
+The journey provisions two VM-home files and asserts the launcher-observable effect: the hook, running
+before the agent session, reads the provisioned file and writes it plus a marker into the workspace the
+host sees. The hook script's `set -eu` makes a failed `cat` skip the write, so one workspace file proves
+both halves. The journey also checks that the launcher streamed the hook's own output into the session.
+It runs on its own project, because a startup hook runs only when the VM boots, never on an attach to a
+running one, and it clears the workspace file first, so a reused project cannot satisfy the assertion by
+itself. The hook contract is harness-independent: the journey drives opencode2, and every other harness
+carries an exemption saying so.
+
+### Agent-config merge (#791, #794 G)
+
+`agent-config-merge` (opencode2) drives the launcher's three config routes at once: a host drop-in
+copied by the provision rules, a `home:`-manifest file, and a launcher agent-config snippet. It reads
+each file back through a shell client (`StepAssertGuestFileContents`), so the assertions are on what
+the VM holds, not on a host-side fixture. Two facts the run pinned:
+
+- The snippet reaches the agent's merged config: the merged file holds the snippet's value.
+- The launcher writes its merged config at the agent's config path (`ConfigMerger.VMConfigPath`), which
+  is also the drop-in's destination, so a host drop-in file there does not survive: the merged file
+  holds neither the drop-in's overridden value nor a key only the drop-in set. The drop-in copy itself
+  does reach the VM — a second drop-in file is asserted by content — which is what tells the two apart.
+
+The journey needs its own project because the VM must boot under its own provisioning. It drives
+opencode2 as the suite's harness driver; the merge contract is harness-independent. Every provisioned
+value carries a token unique to the suite run, so a previous run's files in the reused home volume
+cannot satisfy an assertion for a run whose provisioning did nothing.
 
 ### Production-closure gate
 

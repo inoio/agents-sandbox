@@ -40,6 +40,7 @@ var exposedLoginKeyJourney = Journey{
 	Steps: []Step{
 		Given(StepFreshHome()),
 		And(StepSeedStub()),
+		And(StepEnableLearnMode()),
 		And(StepSeedExposedLoginKey()),
 		When(StepLaunch("run", "--learn")),
 		Then(StepWaitReady()),

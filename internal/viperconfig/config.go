@@ -97,6 +97,8 @@ type Config struct {
 	// override — the bare "notify" key — cannot collide with the nested
 	// notify.desktop/audio/... keys.
 	Notify NotifyConfig `mapstructure:"-"`
+	// Experimental gates unstable features. Every field is off by default.
+	Experimental ExperimentalConfig `mapstructure:"experimental"`
 }
 
 // Secrets holds secret-global launcher settings.
@@ -126,6 +128,14 @@ type UpgradeConfig struct {
 	Mode     string        `mapstructure:"mode"`
 	Interval time.Duration `mapstructure:"interval"`
 	Channel  string        `mapstructure:"channel"`
+}
+
+// ExperimentalConfig holds opt-in, unstable feature switches. Every field is
+// off by default; a key here gates a feature, it does not change one.
+type ExperimentalConfig struct {
+	// LearnMode enables the experimental learn mode: the first-run learning
+	// menu, `run --learn`, and `config learn`.
+	LearnMode bool `mapstructure:"learn-mode"`
 }
 
 // HomeVolumeConfig holds the home-volume settings.
@@ -207,6 +217,9 @@ const (
 	keyUpgradeMode     = "upgrade.mode"
 	keyUpgradeInterval = "upgrade.interval"
 	keyUpgradeChannel  = "upgrade.channel"
+	// keyExperimentalLearnMode gates the experimental learn mode; it is derived
+	// like any other key (env AGENTS_SANDBOX_EXPERIMENTAL_LEARN_MODE).
+	keyExperimentalLearnMode = "experimental.learn-mode"
 	// KeyHomeVolumeOnImageChange answers the home-volume question on an image
 	// change.
 	KeyHomeVolumeOnImageChange = "home-volume.on-image-change"

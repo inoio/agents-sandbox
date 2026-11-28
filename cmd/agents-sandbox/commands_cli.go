@@ -53,6 +53,12 @@ var pruneLearnArtefacts = learn.PruneArtefacts
 // (UC2) is left alone: the menu must not override the user's flag. It applies
 // only to a full `run` attach (see offerFirstRunMenu).
 var firstRunMenu = func(ui termio.UI, opts *options.RunOptions, slug, agentName string) error {
+	// The gate off means no menu and no first-run work at all: return before
+	// probing the host home or reading facts, so a disabled feature cannot
+	// surface a setup warning.
+	if !opts.LearnModeEnabled {
+		return nil
+	}
 	if opts.Learn {
 		return nil
 	}
@@ -61,7 +67,7 @@ var firstRunMenu = func(ui termio.UI, opts *options.RunOptions, slug, agentName 
 	if err != nil {
 		return fmt.Errorf("resolve the host home for the first-run menu: %w", err)
 	}
-	facts, err := firstrun.BuildFacts(agentName, slug, hostHome, paths)
+	facts, err := firstrun.BuildFacts(agentName, slug, hostHome, opts.LearnModeEnabled, paths)
 	if err != nil {
 		return err
 	}

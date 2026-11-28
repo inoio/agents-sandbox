@@ -34,6 +34,7 @@ var configLearnJourney = Journey{
 	Steps: []Step{
 		Given(StepFreshHome()),
 		And(StepSeedStub()),
+		And(StepEnableLearnMode()),
 		And(StepLaunch("run", "--learn")),
 		And(StepExitHarnessSetup()),
 		And(StepWaitReady()),

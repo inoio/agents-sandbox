@@ -25,7 +25,7 @@ func TestPromptLearnByUsingSetsLearn(t *testing.T) {
 		return string(ChoiceLearnByUsing), nil
 	}
 
-	out, offered := Prompt(ui, Facts{Agent: "pi", Slug: "widget-abc"})
+	out, offered := Prompt(ui, Facts{Agent: "pi", Slug: "widget-abc", LearnEnabled: true})
 	if !offered {
 		t.Fatal("an undecided checkout with no managed config must offer the menu")
 	}
@@ -66,9 +66,10 @@ func TestPromptLearningChoiceDoesNotConfirm(t *testing.T) {
 	}
 
 	out, offered := Prompt(ui, Facts{
-		Agent:     "pi",
-		Slug:      "widget-abc",
-		HostFiles: []string{"/home/dev/.pi/agent/settings.json"},
+		Agent:        "pi",
+		Slug:         "widget-abc",
+		HostFiles:    []string{"/home/dev/.pi/agent/settings.json"},
+		LearnEnabled: true,
 	})
 	if !offered {
 		t.Fatal("the menu must be offered")
@@ -91,7 +92,7 @@ func TestPromptOfferedFalseWhenNotInteractive(t *testing.T) {
 		return string(ChoiceLearnByUsing), nil
 	}
 
-	out, offered := Prompt(ui, Facts{Agent: "pi", Slug: "widget-abc"})
+	out, offered := Prompt(ui, Facts{Agent: "pi", Slug: "widget-abc", LearnEnabled: true})
 	if offered {
 		t.Fatal("a non-interactive run must not offer the menu")
 	}
@@ -116,7 +117,10 @@ func TestPromptOfferedFalseWhenManaged(t *testing.T) {
 		return string(ChoiceLearnByUsing), nil
 	}
 
-	if _, offered := Prompt(ui, Facts{Agent: "pi", Slug: "widget-abc", ManagedConfig: true}); offered {
+	if _, offered := Prompt(
+		ui,
+		Facts{Agent: "pi", Slug: "widget-abc", ManagedConfig: true, LearnEnabled: true},
+	); offered {
 		t.Fatal("managed config must suppress the menu")
 	}
 	if selectCalled {
@@ -136,7 +140,7 @@ func TestPromptTwoChoicesWithoutHostConfig(t *testing.T) {
 		return string(ChoiceLearnByUsing), nil
 	}
 
-	if _, offered := Prompt(ui, Facts{Agent: "pi", Slug: "widget-abc"}); !offered {
+	if _, offered := Prompt(ui, Facts{Agent: "pi", Slug: "widget-abc", LearnEnabled: true}); !offered {
 		t.Fatal("the menu must be offered")
 	}
 	if len(got) != 2 {
@@ -165,9 +169,10 @@ func TestPromptLearnFromHostRecommendedWithHostConfig(t *testing.T) {
 	}
 
 	out, offered := Prompt(ui, Facts{
-		Agent:     "pi",
-		Slug:      "widget-abc",
-		HostFiles: []string{"/home/dev/.pi/agent/settings.json"},
+		Agent:        "pi",
+		Slug:         "widget-abc",
+		HostFiles:    []string{"/home/dev/.pi/agent/settings.json"},
+		LearnEnabled: true,
 	})
 	if !offered {
 		t.Fatal("the menu must be offered")
@@ -198,7 +203,7 @@ func TestPromptManualWarnsBeforeProvisioning(t *testing.T) {
 		return string(ChoiceManual), nil
 	}
 
-	out, offered := Prompt(ui, Facts{Agent: "pi", Slug: "widget-abc"})
+	out, offered := Prompt(ui, Facts{Agent: "pi", Slug: "widget-abc", LearnEnabled: true})
 	if !offered {
 		t.Fatal("the menu must be offered")
 	}
@@ -228,7 +233,7 @@ func TestPromptManualDeclinedLeavesProvisioningOff(t *testing.T) {
 		return string(ChoiceManual), nil
 	}
 
-	out, offered := Prompt(ui, Facts{Agent: "pi", Slug: "widget-abc"})
+	out, offered := Prompt(ui, Facts{Agent: "pi", Slug: "widget-abc", LearnEnabled: true})
 	if !offered {
 		t.Fatal("the menu must be offered")
 	}
@@ -249,7 +254,7 @@ func TestPromptManualDeclinedLeavesProvisioningOff(t *testing.T) {
 // TestPromptOfferedFalseWhenUINil pins the nil-UI guard: a caller that offers
 // the menu with no UI gets no prompt and the zero outcome rather than a panic.
 func TestPromptOfferedFalseWhenUINil(t *testing.T) {
-	out, offered := Prompt(nil, Facts{Agent: "pi", Slug: "widget-abc"})
+	out, offered := Prompt(nil, Facts{Agent: "pi", Slug: "widget-abc", LearnEnabled: true})
 	if offered {
 		t.Fatal("a nil UI must not offer the menu")
 	}
@@ -267,7 +272,7 @@ func TestPromptWarnsAndSkipsWhenSelectFails(t *testing.T) {
 		return "", errors.New("no tty")
 	}
 
-	out, offered := Prompt(ui, Facts{Agent: "pi", Slug: "widget-abc"})
+	out, offered := Prompt(ui, Facts{Agent: "pi", Slug: "widget-abc", LearnEnabled: true})
 	if offered {
 		t.Fatal("a failed Select must not offer an outcome")
 	}
@@ -288,7 +293,7 @@ func TestPromptWarnsAndSkipsWhenConfirmFails(t *testing.T) {
 		return string(ChoiceManual), nil
 	}
 
-	out, offered := Prompt(ui, Facts{Agent: "pi", Slug: "widget-abc"})
+	out, offered := Prompt(ui, Facts{Agent: "pi", Slug: "widget-abc", LearnEnabled: true})
 	if offered {
 		t.Fatal("a failed Confirm must not offer an outcome")
 	}
@@ -424,6 +429,7 @@ func TestPromptOffersTheHostSeedForInstructionFilesAlone(t *testing.T) {
 		Agent:            "claude-code",
 		Slug:             "widget-abc",
 		InstructionFiles: []string{"/home/dev/.claude/CLAUDE.md"},
+		LearnEnabled:     true,
 	})
 
 	if !offered {

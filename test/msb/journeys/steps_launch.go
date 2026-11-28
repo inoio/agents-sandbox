@@ -54,6 +54,11 @@ func StepSeedHostConfig(build func(*Context) (map[string]string, error)) Step {
 	}}
 }
 
+// stepSeedStubName is StepSeedStub's step name, also the marker a guard test
+// uses to check a learn journey enables the gate after this step writes the
+// launcher config.
+const stepSeedStubName = "the stub provider is provisioned into the VM"
+
 // StepSeedStub starts the journey's host-side stub provider, storing it on the
 // context, and seeds the VM home: the startup smoke's `home:` manifest for the
 // harness (driver.Spec.Seeds.HomeManifest) with the adapter's stub files added.
@@ -63,7 +68,7 @@ func StepSeedHostConfig(build func(*Context) (map[string]string, error)) Step {
 // managed layer, and a fresh-home journey must still get the first-run menu.
 // The listener is closed by StartStubProvider's tb.Cleanup.
 func StepSeedStub() Step {
-	return Step{Name: "the stub provider is provisioned into the VM", Run: func(c *Context) error {
+	return Step{Name: stepSeedStubName, Run: func(c *Context) error {
 		provider, err := StartStubProvider(c.TB)
 		if err != nil {
 			return err
@@ -76,6 +81,21 @@ func StepSeedStub() Step {
 	}}
 }
 
+// stepEnableLearnModeName is StepEnableLearnMode's step name, the marker a guard
+// test uses to check every learn journey enables the gate.
+const stepEnableLearnModeName = "the experimental learn gate is on"
+
+// StepEnableLearnMode turns the experimental.learn-mode gate on in the journey's
+// isolated launcher config, so the journey's own learn surfaces — the first-run
+// menu, a `run --learn`, a `config learn` replay — are not refused. The gate is
+// off by default in production; a learn journey must enable it. It must follow
+// StepSeedStub, which writes the launcher config it merges into.
+func StepEnableLearnMode() Step {
+	return Step{Name: stepEnableLearnModeName, Run: func(c *Context) error {
+		return driver.EnableLearnMode(c.Home)
+	}}
+}
+
 // stubSeeds are the home seeds StepSeedStub provisions for the started stub:
 // the harness's startup seeds, its adapter's stub files, and the stub's test CA
 // when it serves TLS. A later step overlays its own files on them.
@@ -83,6 +103,9 @@ func stubSeeds(c *Context) driver.Seeds {
 	seeds := driver.Seeds{HomeManifest: c.Spec.Seeds.HomeManifest}
 	if c.Harness.Stub.HomeFiles != nil {
 		seeds = seeds.Merge(driver.Seeds{HomeManifest: c.Harness.Stub.HomeFiles(c.Stub.Addr())})
+	}
+	if c.OAuth != nil && c.Harness.MCP != nil && c.Harness.MCP.HomeFiles != nil {
+		seeds = seeds.Merge(driver.Seeds{HomeManifest: c.Harness.MCP.HomeFiles(stubMCPServerName, c.OAuth.MCPURL())})
 	}
 	if ca := stubCA(c); ca != nil {
 		seeds = seeds.Merge(driver.Seeds{HomeManifest: map[string]string{stubCAHomePath: string(ca)}})
@@ -450,20 +473,62 @@ func newReplySince(stub StubProvider, seen int, budget time.Duration) (string, e
 	return reply, err
 }
 
+// stepQuitToExit leaves the active client's harness with its quit key and waits
+// for the launcher to exit 0.
+func stepQuitToExit(c *Context) error {
+	ses, err := session(c)
+	if err != nil {
+		return err
+	}
+	code, err := driver.Quit(ses, c.Spec)
+	if err != nil {
+		return err
+	}
+	if code != 0 {
+		return fmt.Errorf("the launcher exited %d, want 0", code)
+	}
+	return nil
+}
+
 // StepQuitToExit leaves the harness with its quit key and waits for the
 // launcher to exit 0: the quit for a run with no learn exit prompt.
 func StepQuitToExit() Step {
-	return Step{Name: "the user quits the harness and the launcher exits 0", Run: func(c *Context) error {
-		ses, err := session(c)
-		if err != nil {
-			return err
+	return Step{Name: "the user quits the harness and the launcher exits 0", Run: stepQuitToExit}
+}
+
+// StepUseResumeHolder makes the resume-holder client active (the adapter's
+// ResumeHolder, the first client by default), so the final prompt lands in the
+// session a resume picks.
+func StepUseResumeHolder() Step {
+	return Step{Name: "the user switches to the client whose session the resume picks", Run: func(c *Context) error {
+		holder := c.Harness.Drive.resumeHolder()
+		if holder > len(c.Clients) {
+			return fmt.Errorf("the %s adapter's ResumeHolder is %d, but the journey started %d clients",
+				c.Agent, holder, len(c.Clients))
 		}
-		code, err := driver.Quit(ses, c.Spec)
-		if err != nil {
-			return err
+		c.Session = c.Clients[holder-1]
+		return nil
+	}}
+}
+
+// StepQuitOtherClients quits every client but the resume holder, in client
+// order, so the holder is the last to quit and its session is the one a resume
+// picks.
+func StepQuitOtherClients() Step {
+	return Step{Name: "every other client quits first", Run: func(c *Context) error {
+		holder := c.Harness.Drive.resumeHolder()
+		if holder > len(c.Clients) {
+			return fmt.Errorf("the %s adapter's ResumeHolder is %d, but the journey started %d clients",
+				c.Agent, holder, len(c.Clients))
 		}
-		if code != 0 {
-			return fmt.Errorf("the launcher exited %d, want 0", code)
+		for index, client := range c.Clients {
+			if index == holder-1 {
+				continue
+			}
+			c.Session = client
+			if err := stepQuitToExit(c); err != nil {
+				return err
+			}
 		}
 		return nil
 	}}

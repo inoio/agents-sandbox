@@ -202,10 +202,12 @@ Hermes and several more inside.
 - **Secrets:** values from `env.secret` or `env.secret.yaml` stay on the host;
   the guest only sees placeholders. Host agent config and credential files are
   not copied into the VM by default; `provision-host-config: true` opts back in
-  to copying them. A first run offers to learn the setup from a real session:
+  to copying them. With the experimental learn gate on, a first run offers to learn the setup from a real session:
   `run --learn` observes what the agent reached and proposes config — secrets,
   network hosts, agent snippets — for you to accept or reject, and
-  `config harden` audits config you already have and proposes tightening it.
+  `config harden` audits config you already have and proposes tightening it
+  (learn mode is off by default; enable it with `AGENTS_SANDBOX_EXPERIMENTAL_LEARN_MODE=true` or
+  `experimental.learn-mode: true`, which `config harden` does not need).
   None of this protects values in plain `env`, `home:`, mounts or project
   files.
 - **Egress:** the public internet is allowed by default (the `public` profile);
