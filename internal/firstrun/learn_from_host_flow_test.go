@@ -31,7 +31,7 @@ func TestLearnFromHostSeedsClaudeCodeInstructionFiles(t *testing.T) {
 	writeHostFile(t, hostHome, ".claude/CLAUDE.md", "# rules\n")
 	writeHostFile(t, hostHome, ".claude/skills/deploy/SKILL.md", "# deploy\n")
 
-	facts, err := BuildFacts("claude-code", "widget-abc", hostHome, paths)
+	facts, err := BuildFacts("claude-code", "widget-abc", hostHome, true, paths)
 	require.NoError(t, err)
 	require.Empty(t, facts.HostFiles, "settings.json is withheld")
 	require.Empty(t, facts.HostSourceHash, "instruction files are not hashed")
@@ -61,7 +61,7 @@ func TestLearnFromHostSeedsClaudeCodeInstructionFiles(t *testing.T) {
 	require.NoError(t, outcome.Apply(&opts, "widget-abc", "claude-code"))
 
 	writeHostFile(t, hostHome, ".claude/CLAUDE.md", "# rules, edited\n")
-	later, err := BuildFacts("claude-code", "widget-abc", hostHome, paths)
+	later, err := BuildFacts("claude-code", "widget-abc", hostHome, true, paths)
 	require.NoError(t, err)
 	require.False(t, later.ManagedConfig, "the seeded instruction files are not a managed config layer")
 	require.Equal(t, facts.HostSourceHash, later.HostSourceHash, "editing CLAUDE.md leaves the source hash")

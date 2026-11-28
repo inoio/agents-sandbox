@@ -47,14 +47,20 @@ type Facts struct {
 	// editing one does not re-arm the decision.
 	InstructionFiles []string
 	Prior            state.FirstRunRecord
+	// LearnEnabled is the experimental gate: with it off the menu is never
+	// offered and the run proceeds with defaults.
+	LearnEnabled bool
 }
 
-// Offer reports whether the first-run menu should be shown: no managed config,
-// and either no decision or one whose source hash no longer matches. A decided
-// run whose host config is unchanged stays quiet; a host-config change re-arms
-// it exactly once (the next decision records the new hash). An undecided run has
-// an empty Prior.Choice.
+// Offer reports whether the first-run menu should be shown: the experimental
+// gate is on, no managed config exists, and either no decision or one whose
+// source hash no longer matches. A decided run whose host config is unchanged
+// stays quiet; a host-config change re-arms it exactly once (the next decision
+// records the new hash). An undecided run has an empty Prior.Choice.
 func Offer(f Facts) bool {
+	if !f.LearnEnabled {
+		return false
+	}
 	if f.ManagedConfig {
 		return false
 	}
@@ -74,10 +80,11 @@ func (f Facts) HasHostSetup() bool {
 // slug: whether a managed config layer already exists, the agent's host config
 // files and their source hash, its host instruction files, and any prior
 // decision. hostHome is the host
-// user's home the provision rules read from; paths resolves the per-slug user
-// scope. An agent name the registry does not know is an error: the caller
-// resolves the agent before offering anything.
-func BuildFacts(agentName, slug, hostHome string, paths configpaths.ConfigPaths) (Facts, error) {
+// user's home the provision rules read from; learnEnabled is the experimental
+// learn gate; paths resolves the per-slug user scope. An agent name the registry
+// does not know is an error: the caller resolves the agent before offering
+// anything.
+func BuildFacts(agentName, slug, hostHome string, learnEnabled bool, paths configpaths.ConfigPaths) (Facts, error) {
 	a, ok := agent.Lookup(agentName)
 	if !ok {
 		return Facts{}, fmt.Errorf("firstrun: unknown agent %q", agentName)
@@ -99,6 +106,7 @@ func BuildFacts(agentName, slug, hostHome string, paths configpaths.ConfigPaths)
 		HostSourceHash:   hostSourceHash,
 		InstructionFiles: HostInstructionFiles(a, hostHome),
 		Prior:            prior,
+		LearnEnabled:     learnEnabled,
 	}, nil
 }
 

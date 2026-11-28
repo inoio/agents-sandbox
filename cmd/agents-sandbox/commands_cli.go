@@ -61,7 +61,7 @@ var firstRunMenu = func(ui termio.UI, opts *options.RunOptions, slug, agentName 
 	if err != nil {
 		return fmt.Errorf("resolve the host home for the first-run menu: %w", err)
 	}
-	facts, err := firstrun.BuildFacts(agentName, slug, hostHome, paths)
+	facts, err := firstrun.BuildFacts(agentName, slug, hostHome, opts.LearnModeEnabled, paths)
 	if err != nil {
 		return err
 	}

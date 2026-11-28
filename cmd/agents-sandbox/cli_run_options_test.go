@@ -300,6 +300,7 @@ func TestRunFirstRunMenuSetsLearn(t *testing.T) {
 // fails here rather than only in the manual accept.
 func TestRunFirstRunMenuSeedsFromHostAndStartsLearning(t *testing.T) {
 	initTestProjectDir(t)
+	enableLearnMode(t)
 
 	captured := captureSessionRun(t)
 	root, ui := setupRunMocks(
@@ -343,6 +344,7 @@ func TestRunFirstRunMenuSeedsFromHostAndStartsLearning(t *testing.T) {
 // the gated warning is what enables host-config copying, not a default.
 func TestRunFirstRunMenuManualCarriesProvisioning(t *testing.T) {
 	initTestProjectDir(t)
+	enableLearnMode(t)
 
 	captured := captureSessionRun(t)
 	_, ui := setupRunMocks(t, &msbtest.MockMsbClient{}, &msbtest.MockSandbox{}, cmdRun)
@@ -373,6 +375,7 @@ func TestRunFirstRunMenuManualCarriesProvisioning(t *testing.T) {
 // state), which offers nothing and warns, so session.Run sees no learning.
 func TestRunFirstRunMenuSkippedNonInteractive(t *testing.T) {
 	initTestProjectDir(t)
+	enableLearnMode(t)
 
 	captured := captureSessionRun(t)
 	root, ui := setupRunMocks(t, &msbtest.MockMsbClient{}, &msbtest.MockSandbox{}, cmdRun)
