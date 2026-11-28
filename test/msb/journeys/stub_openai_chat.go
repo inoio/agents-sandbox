@@ -147,8 +147,10 @@ func toolCallAnswer(call ToolCall) (message, delta chatMessage, finishReason str
 	return message, delta, "tool_calls"
 }
 
-// streamChatCompletion writes delta as one chunk, a finish chunk, and the
-// [DONE] sentinel.
+// streamChatCompletion writes delta as one chunk, a finish chunk, a usage
+// chunk, and the [DONE] sentinel. The usage chunk carries no choices, as an
+// OpenAI-compatible server answers stream_options.include_usage, so a client
+// that requires token usage (mistral-vibe) can accept the reply.
 func streamChatCompletion(response http.ResponseWriter, delta chatMessage, finishReason string) {
 	response.Header().Set("Content-Type", "text/event-stream")
 	chunk := func(delta chatMessage, finishReason *string) string {
@@ -157,7 +159,12 @@ func streamChatCompletion(response http.ResponseWriter, delta chatMessage, finis
 			Choices: []chatChoice{{Delta: &delta, FinishReason: finishReason}},
 		})
 	}
-	events := []string{chunk(delta, nil), chunk(chatMessage{}, &finishReason), "[DONE]"}
+	usageChunk := mustJSON(chatCompletion{
+		ID: "stub", Object: "chat.completion.chunk", Model: stubProviderModel,
+		Choices: []chatChoice{},
+		Usage:   &chatUsage{PromptTokens: 1, CompletionTokens: 1, TotalTokens: 2},
+	})
+	events := []string{chunk(delta, nil), chunk(chatMessage{}, &finishReason), usageChunk, "[DONE]"}
 	for _, event := range events {
 		_, _ = fmt.Fprintf(response, "data: %s\n\n", event)
 	}

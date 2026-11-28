@@ -31,6 +31,7 @@ var coreSessionJourney = Journey{
 		kimiAgentName,
 		qwenAgentName,
 		gooseAgentName,
+		mistralVibeAgentName,
 	},
 	Network: hostGatewayNetwork,
 	Steps: []Step{
