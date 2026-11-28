@@ -23,19 +23,22 @@ VM. It is landed: `internal/firstrun` decides and drives the menu, and a learnin
 3. **Learning in the sandbox is the documented story.** A new user is offered three first-run choices: learn by using
    it, learn from the host config when one exists, or configure it myself ([learn mode](learn-mode.md)). The host-first
    route seeds a learning session from the host config; it derives managed config rather than declaring it, and it never
-   silently does nothing when config is missing or unclassifiable.
+   silently does nothing when config is missing or unclassifiable. The whole flow sits behind the `experimental.learn-mode`
+   gate (off by default): with it off no menu is shown and no learn surface is offered.
 4. **Public egress by default, least privilege as an informed choice.** The default network profile is `public` (first
    run just works). Learn mode treats least privilege (`none` plus the hosts a real session reached) as the recommended
    posture, and agents-sandbox never silently broadens or narrows a user's chosen policy.
-5. **Always explicit outcomes.** Every interactive first run ends in a named, recorded outcome
-   (`learned` / `manual`), or offers nothing. No path returns silently leaving the user with an unconfigured sandbox.
+5. **Always explicit outcomes.** Every interactive first run with the gate on ends in a named, recorded outcome
+   (`learned` / `manual`), or offers nothing. With the experimental gate off, no menu is shown and the run proceeds with
+   defaults (`provision-host-config: false`, the default network) rather than silently leaving the user unconfigured.
 6. **Guide, don't block.** Non-interactive runs warn and continue; they never hang or fail on onboarding.
 
 ## First-run flow
 
 `internal/firstrun` owns the decision, the host-config probe, the menu, and the UC4 seed.
 
-**Offer predicate (`Offer`).** The menu is offered when no managed config layer exists for the agent **and** either no
+**Offer predicate (`Offer`).** The menu is offered when the experimental `experimental.learn-mode` gate is on, no managed
+config layer exists for the agent, **and** either no
 decision is recorded or the recorded host-config source hash no longer matches the current one. A decided run whose host
 config is unchanged stays quiet; a host-config change re-arms it exactly once (the next decision records the new hash).
 `BuildFacts` assembles the facts: the agent, the repo slug, whether a managed config layer exists, the host config files
