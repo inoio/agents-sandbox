@@ -473,20 +473,62 @@ func newReplySince(stub StubProvider, seen int, budget time.Duration) (string, e
 	return reply, err
 }
 
+// stepQuitToExit leaves the active client's harness with its quit key and waits
+// for the launcher to exit 0.
+func stepQuitToExit(c *Context) error {
+	ses, err := session(c)
+	if err != nil {
+		return err
+	}
+	code, err := driver.Quit(ses, c.Spec)
+	if err != nil {
+		return err
+	}
+	if code != 0 {
+		return fmt.Errorf("the launcher exited %d, want 0", code)
+	}
+	return nil
+}
+
 // StepQuitToExit leaves the harness with its quit key and waits for the
 // launcher to exit 0: the quit for a run with no learn exit prompt.
 func StepQuitToExit() Step {
-	return Step{Name: "the user quits the harness and the launcher exits 0", Run: func(c *Context) error {
-		ses, err := session(c)
-		if err != nil {
-			return err
+	return Step{Name: "the user quits the harness and the launcher exits 0", Run: stepQuitToExit}
+}
+
+// StepUseResumeHolder makes the resume-holder client active (the adapter's
+// ResumeHolder, the first client by default), so the final prompt lands in the
+// session a resume picks.
+func StepUseResumeHolder() Step {
+	return Step{Name: "the user switches to the client whose session the resume picks", Run: func(c *Context) error {
+		holder := c.Harness.Drive.resumeHolder()
+		if holder > len(c.Clients) {
+			return fmt.Errorf("the %s adapter's ResumeHolder is %d, but the journey started %d clients",
+				c.Agent, holder, len(c.Clients))
 		}
-		code, err := driver.Quit(ses, c.Spec)
-		if err != nil {
-			return err
+		c.Session = c.Clients[holder-1]
+		return nil
+	}}
+}
+
+// StepQuitOtherClients quits every client but the resume holder, in client
+// order, so the holder is the last to quit and its session is the one a resume
+// picks.
+func StepQuitOtherClients() Step {
+	return Step{Name: "every other client quits first", Run: func(c *Context) error {
+		holder := c.Harness.Drive.resumeHolder()
+		if holder > len(c.Clients) {
+			return fmt.Errorf("the %s adapter's ResumeHolder is %d, but the journey started %d clients",
+				c.Agent, holder, len(c.Clients))
 		}
-		if code != 0 {
-			return fmt.Errorf("the launcher exited %d, want 0", code)
+		for index, client := range c.Clients {
+			if index == holder-1 {
+				continue
+			}
+			c.Session = client
+			if err := stepQuitToExit(c); err != nil {
+				return err
+			}
 		}
 		return nil
 	}}

@@ -232,8 +232,10 @@ source of truth and its steps are type-checked. It reads as Gherkin anyway:
 - **Harness adapter.** Everything a step needs to know about a harness beyond starting and quitting it
   (`driver.Spec`, shared with the startup smoke) lives in its `Harness` adapter (`Harnesses`). Its `Stub` group
   declares how the harness reaches the model stub (`HomeFiles` through the `home:` manifest, `Env` through the
-  launcher env file, or `Snippets` merged into its config); `Drive` declares readiness and TUI behavior;
-  `Secret` declares a stub setup that reads a secret env var, with its outgoing auth header; `Learn` declares the
+  launcher env file, or `Snippets` merged into its config); `Drive` declares readiness and TUI behavior, the
+  `ResumeArgs` that continue a session, and `ResumeHolder` (the 1-based client whose session a resume must pick,
+  and so the one that sends a journey's final prompt and quits last; zero means the first client); `Secret`
+  declares a stub setup that reads a secret env var, with its outgoing auth header; `Learn` declares the
   files and facts learn mode reads; `Login` declares a provider-browser flow and, where available, a persistent
   API-key login; `MCP` declares a remote server and its OAuth command through a home file, config snippet, or
   project file. `Secret`, `Learn`, `Login`, and `MCP` are nil when no journey covers that capability. MCP home
@@ -249,7 +251,7 @@ source of truth and its steps are type-checked. It reads as Gherkin anyway:
   only when a journey needs it.
 
 The learn-mode journeys cover **opencode2 and oh-my-pi**; core-session covers opencode, opencode2, claude-code, codex,
-pi, oh-my-pi, hermes, kimi-code, and qwen-code; `harness-login` covers codex, claude-code, opencode2, pi, and oh-my-pi; `mcp-oauth-login`
+pi, oh-my-pi, hermes, kimi-code, qwen-code, and goose; `harness-login` covers codex, claude-code, opencode2, pi, and oh-my-pi; `mcp-oauth-login`
 covers opencode, codex, claude-code, opencode2, pi, oh-my-pi, and hermes. Only codex has the provider-login
 journey's persisted API-key check. The rest of the #852 slice is blocked by the
 product, not the suite: on claude-code, codex, and pi
@@ -258,7 +260,7 @@ the read-back finds no host-scoped credential to learn (the exemption reasons in
 
 ### Rules the harnesses taught
 
-Nine core-session harnesses joined with an adapter each and no harness branch in shared code (the refactor hypothesis of
+Ten core-session harnesses joined with an adapter each and no harness branch in shared code (the refactor hypothesis of
 #851 held at every step). What they taught is now the rule:
 
 - **A harness's natural config is often closed to the journey.** Its own config file is frequently the
@@ -324,6 +326,11 @@ Nine core-session harnesses joined with an adapter each and no harness branch in
   which the read-back reads but neither seed nor write-back copies (`Learn.ManagedConfigHoldsCredential` false,
   so UC4 covers the copy of a credential-free settings file and its dotenv fixture guards the store exclusion).
   Its MCP OAuth server is in the user-level `mcp.json` and signs in through `omp -p '/mcp reauth <name>'`.
+- **goose:** the OpenAI provider configured entirely through the launcher env file, which outranks `config.yaml`:
+  the startup smoke's goose snippet selects a local Ollama provider, so a provider of the journey's own in a snippet
+  would lose `GOOSE_PROVIDER` to it. `GOOSE_MODE: auto` approves the `write` tool (path/content), session naming is
+  off so the only request is the turn, and `session --resume` continues the most recently created session, so the
+  adapter sets `ResumeHolder: 2`.
 - **hermes:** a `custom` OpenAI-compatible provider in a `config*.yaml` snippet, `write_file` with `path`,
   `--continue`; the hint row under its input line as the readiness marker (its banner precedes input); it probes
   `GET /v1/models` and `POST /api/show` before its first turn. It dominates core-session's wall time. Its MCP OAuth
@@ -352,9 +359,11 @@ first run (A), real turn (C), second client (E), and persistence (D) over one pr
   clients complete a turn.
 - **D:** both clients quit and `agents-sandbox stop` stops the VM; the next run boots it again (asserted from
   the launcher's "started existing project VM"), and with the adapter's `ResumeArgs` (opencode2: `--continue`) it
-  shows the last session's message, so the session survived in the home volume, not in a live server. Client 1
-  both sends the last prompt and quits last: opencode2 continues the last active session, claude-code the last
-  saved one, and only that order makes them the same session.
+  shows the last session's message, so the session survived in the home volume, not in a live server. The client
+  the adapter's `ResumeHolder` names (the first by default) sends the last prompt and quits last, so the resume
+  lands on the session holding it: opencode2 continues the last active session, claude-code the last saved one,
+  and goose the most recently created one. The other clients quit before the holder, so quitting order never
+  decides the session.
 
 A wrong tool argument is a tool error the harness reports back to the model and the turn survives, so only
 the file check notices it: the adapter's tool call is pinned by a unit test to the argument keys the

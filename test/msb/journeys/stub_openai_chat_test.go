@@ -333,6 +333,7 @@ func TestSideRequestRuleCoversEachHarnesssRequestKinds(t *testing.T) {
 		opencodeAgentName:   {side: []string{smallModel}, turns: []string{turn}},
 		kimiAgentName:       {side: nil, turns: []string{turn}},
 		qwenAgentName:       {side: nil, turns: []string{turn}},
+		gooseAgentName:      {side: nil, turns: []string{turn}},
 		opencode2AgentName:  {side: []string{smallModel}, turns: []string{turn}},
 		claudeCodeAgentName: {side: []string{smallModel}, turns: []string{turn}},
 		codexAgentName:      {side: []string{toolLess}, turns: []string{turn}},
