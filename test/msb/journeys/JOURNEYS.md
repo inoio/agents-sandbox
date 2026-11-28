@@ -131,13 +131,13 @@ Scenario: attribution-observed-pair
 
 ## core-session
 
-Runs on: opencode2, claude-code, codex, pi, oh-my-pi, hermes, opencode, kimi-code, qwen-code, goose
+Runs on: opencode2, claude-code, codex, pi, oh-my-pi, hermes, opencode, kimi-code, qwen-code, goose, mistral-vibe
 
 Network profile: `host`
 
 Not yet:
 
-- grok-build, mistral-vibe: core session on this harness lands with the full rollout, #794
+- grok-build: core session on this harness lands with the full rollout, #794
 
 ```gherkin
 Scenario: core-session

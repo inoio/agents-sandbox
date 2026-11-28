@@ -23,6 +23,9 @@ type decodedCompletion struct {
 		} `json:"delta"`
 		FinishReason *string `json:"finish_reason"`
 	} `json:"choices"`
+	Usage *struct {
+		TotalTokens int `json:"total_tokens"`
+	} `json:"usage"`
 }
 
 func postChat(t *testing.T, provider StubProvider, body string) *http.Response {
@@ -99,7 +102,7 @@ func TestStubStreamsAChatCompletionWhenAsked(t *testing.T) {
 		t.Errorf("Content-Type = %q, want text/event-stream", got)
 	}
 	var content strings.Builder
-	var stopped, done bool
+	var stopped, done, sawUsage bool
 	scanner := bufio.NewScanner(response.Body)
 	for scanner.Scan() {
 		data, ok := strings.CutPrefix(scanner.Text(), "data: ")
@@ -114,17 +117,33 @@ func TestStubStreamsAChatCompletionWhenAsked(t *testing.T) {
 		if err := json.Unmarshal([]byte(data), &chunk); err != nil {
 			t.Fatalf("decode chunk %q: %v", data, err)
 		}
-		if chunk.Object != "chat.completion.chunk" || len(chunk.Choices) != 1 {
-			t.Fatalf("chunk = %q, want one chat.completion.chunk choice", data)
+		if chunk.Object != "chat.completion.chunk" {
+			t.Fatalf("chunk = %q, want a chat.completion.chunk", data)
+		}
+		if len(chunk.Choices) == 0 {
+			if chunk.Usage == nil || chunk.Usage.TotalTokens == 0 {
+				t.Fatalf("chunk = %q, want a usage chunk carrying token usage", data)
+			}
+			sawUsage = true
+			continue
+		}
+		if len(chunk.Choices) != 1 {
+			t.Fatalf("chunk = %q, want one choice", data)
 		}
 		content.WriteString(chunk.Choices[0].Delta.Content)
 		if reason := chunk.Choices[0].FinishReason; reason != nil && *reason == "stop" {
 			stopped = true
 		}
 	}
-	if content.String() != stubReply(1) || !stopped || !done {
-		t.Errorf("stream content = %q, stopped = %v, done = %v; want %q, a stop chunk, and [DONE]",
-			content.String(), stopped, done, stubReply(1))
+	if content.String() != stubReply(1) || !stopped || !done || !sawUsage {
+		t.Errorf(
+			"stream content = %q, stopped = %v, done = %v, usage = %v; want %q, a stop chunk, a usage chunk, and [DONE]",
+			content.String(),
+			stopped,
+			done,
+			sawUsage,
+			stubReply(1),
+		)
 	}
 }
 
@@ -242,6 +261,9 @@ func TestStubStreamsTheScriptedToolCall(t *testing.T) {
 		if err := json.Unmarshal([]byte(data), &chunk); err != nil {
 			t.Fatalf("decode chunk %q: %v", data, err)
 		}
+		if len(chunk.Choices) == 0 {
+			continue
+		}
 		for _, call := range chunk.Choices[0].Delta.ToolCalls {
 			name.WriteString(call.Function.Name)
 			arguments.WriteString(call.Function.Arguments)
@@ -330,16 +352,17 @@ func TestSideRequestRuleCoversEachHarnesssRequestKinds(t *testing.T) {
 		toolLess   = `{"model":"stub","stream":true,"messages":[]}`
 	)
 	observed := map[string]struct{ side, turns []string }{
-		opencodeAgentName:   {side: []string{smallModel}, turns: []string{turn}},
-		kimiAgentName:       {side: nil, turns: []string{turn}},
-		qwenAgentName:       {side: nil, turns: []string{turn}},
-		gooseAgentName:      {side: nil, turns: []string{turn}},
-		opencode2AgentName:  {side: []string{smallModel}, turns: []string{turn}},
-		claudeCodeAgentName: {side: []string{smallModel}, turns: []string{turn}},
-		codexAgentName:      {side: []string{toolLess}, turns: []string{turn}},
-		piAgentName:         {side: nil, turns: []string{turn}},
-		ohMyPiAgentName:     {side: []string{toolLess, smallModel}, turns: []string{turn}},
-		hermesAgentName:     {side: []string{toolLess}, turns: []string{turn}},
+		opencodeAgentName:    {side: []string{smallModel}, turns: []string{turn}},
+		kimiAgentName:        {side: nil, turns: []string{turn}},
+		qwenAgentName:        {side: nil, turns: []string{turn}},
+		gooseAgentName:       {side: nil, turns: []string{turn}},
+		mistralVibeAgentName: {side: nil, turns: []string{turn}},
+		opencode2AgentName:   {side: []string{smallModel}, turns: []string{turn}},
+		claudeCodeAgentName:  {side: []string{smallModel}, turns: []string{turn}},
+		codexAgentName:       {side: []string{toolLess}, turns: []string{turn}},
+		piAgentName:          {side: nil, turns: []string{turn}},
+		ohMyPiAgentName:      {side: []string{toolLess, smallModel}, turns: []string{turn}},
+		hermesAgentName:      {side: []string{toolLess}, turns: []string{turn}},
 	}
 	for name, requests := range observed {
 		for _, body := range requests.side {

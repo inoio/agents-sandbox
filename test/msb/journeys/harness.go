@@ -181,16 +181,17 @@ type MCPFacts struct {
 // Harnesses maps an agent name to its adapter. Every harness a journey drives
 // has one (TestEveryDrivenHarnessHasAnAdapter).
 var Harnesses = map[string]Harness{
-	opencodeAgentName:   opencodeHarness,
-	kimiAgentName:       kimiHarness,
-	qwenAgentName:       qwenHarness,
-	gooseAgentName:      gooseHarness,
-	opencode2AgentName:  opencode2Harness,
-	claudeCodeAgentName: claudeCodeHarness,
-	codexAgentName:      codexHarness,
-	piAgentName:         piFamilyHarness(piModelsPath),
-	ohMyPiAgentName:     ohMyPiHarness(),
-	hermesAgentName:     hermesHarness,
+	opencodeAgentName:    opencodeHarness,
+	kimiAgentName:        kimiHarness,
+	qwenAgentName:        qwenHarness,
+	gooseAgentName:       gooseHarness,
+	mistralVibeAgentName: vibeHarness,
+	opencode2AgentName:   opencode2Harness,
+	claudeCodeAgentName:  claudeCodeHarness,
+	codexAgentName:       codexHarness,
+	piAgentName:          piFamilyHarness(piModelsPath),
+	ohMyPiAgentName:      ohMyPiHarness(),
+	hermesAgentName:      hermesHarness,
 }
 
 // continueFlag is the agent flag that continues the last session, shared by

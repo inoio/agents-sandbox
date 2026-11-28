@@ -138,7 +138,10 @@ opencode uses for side requests such as the session title, and the stub answers 
 on screen cannot pass for the turn's reply, and a title request does not count as the turn.
 
 - **Protocol: HTTP by default.** The default stub needs no CA, and the run needs no
-  `network.observe.skip-upstream-verify`. `StartTLSStubProvider` serves real HTTPS on the host gateway with a
+  `network.observe.skip-upstream-verify`. A streamed chat completion ends with a usage chunk (no choices,
+  token usage) before `[DONE]`, which a client that sends `stream_options.include_usage` requires
+  (mistral-vibe) even though most tolerate its absence.
+- **A TLS stub** (`StartTLSStubProvider`) serves real HTTPS on the host gateway with a
   fresh test CA (`CAPEM`). A successful TLS request proves transport only, not interception or substitution.
 - **Auth evidence.** Each recorded request reports its actual TLS transport and supports exact credential
   checks for `Authorization` and `x-api-key` through `HasCredential`. Only digests are retained, never raw
@@ -251,7 +254,7 @@ source of truth and its steps are type-checked. It reads as Gherkin anyway:
   only when a journey needs it.
 
 The learn-mode journeys cover **opencode2 and oh-my-pi**; core-session covers opencode, opencode2, claude-code, codex,
-pi, oh-my-pi, hermes, kimi-code, qwen-code, and goose; `harness-login` covers codex, claude-code, opencode2, pi, and oh-my-pi; `mcp-oauth-login`
+pi, oh-my-pi, hermes, kimi-code, qwen-code, goose, and mistral-vibe; `harness-login` covers codex, claude-code, opencode2, pi, and oh-my-pi; `mcp-oauth-login`
 covers opencode, codex, claude-code, opencode2, pi, oh-my-pi, and hermes. Only codex has the provider-login
 journey's persisted API-key check. The rest of the #852 slice is blocked by the
 product, not the suite: on claude-code, codex, and pi
@@ -260,7 +263,7 @@ the read-back finds no host-scoped credential to learn (the exemption reasons in
 
 ### Rules the harnesses taught
 
-Ten core-session harnesses joined with an adapter each and no harness branch in shared code (the refactor hypothesis of
+Eleven core-session harnesses joined with an adapter each and no harness branch in shared code (the refactor hypothesis of
 #851 held at every step). What they taught is now the rule:
 
 - **A harness's natural config is often closed to the journey.** Its own config file is frequently the
@@ -335,6 +338,9 @@ Ten core-session harnesses joined with an adapter each and no harness branch in 
   `--continue`; the hint row under its input line as the readiness marker (its banner precedes input); it probes
   `GET /v1/models` and `POST /api/show` before its first turn. It dominates core-session's wall time. Its MCP OAuth
   server is in a `mcp_servers` YAML snippet and signs in through `hermes mcp login`.
+- **mistral-vibe:** an OpenAI-style provider in a `config*.toml` snippet whose `api_key_env_var` names a dummy key in
+  the launcher env file, with that model active; `write_file` with `path`/`content`, `default_approval_policy:
+  auto-approve`, and `--continue`. It requires a usage chunk in a streamed chat completion, which the stub now sends.
 - **qwen-code:** an OpenAI model provider in a `settings*.json` snippet whose `envKey` names a dummy key in the
   launcher env file, with that provider selected; `write_file` with `file_path`, `--approval-mode yolo` for the
   write, and `--continue`. Its first turn is its only request: no title or model probe reaches the stub.
