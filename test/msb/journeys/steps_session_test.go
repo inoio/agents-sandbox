@@ -1,6 +1,8 @@
 package journeys
 
 import (
+	"errors"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"strings"
@@ -129,8 +131,11 @@ func TestStepScriptWriteFileKeepsFixtureCleanupInsideTheProject(t *testing.T) {
 	for _, name := range []string{"../outside.txt", outside, "outside/outside.txt"} {
 		stub := &armingStub{}
 		ctx := &Context{TB: t, Project: project, Stub: stub, Harness: opencode2Harness}
-		if err := StepScriptWriteFile(name, "hi").Run(ctx); err == nil {
+		err := StepScriptWriteFile(name, "hi").Run(ctx)
+		if err == nil {
 			t.Errorf("the cleanup accepted an outside path %q", name)
+		} else if errors.Unwrap(err) == nil && !strings.Contains(err.Error(), "cannot") {
+			t.Errorf("the cleanup error for %q does not preserve its cause: %v", name, err)
 		}
 		if stub.call.Name != "" {
 			t.Error("the tool call was armed after a failed cleanup")
@@ -138,6 +143,26 @@ func TestStepScriptWriteFileKeepsFixtureCleanupInsideTheProject(t *testing.T) {
 	}
 	if content, err := os.ReadFile(outside); err != nil || string(content) != "keep" {
 		t.Fatalf("the cleanup touched a file outside the project: %q, %v", content, err)
+	}
+}
+
+func TestClearProjectFixtureReportsAMissingProjectAndAnUnremovableEntry(t *testing.T) {
+	if err := clearProjectFixture(filepath.Join(t.TempDir(), "absent"), "a.txt"); !errors.Is(err, fs.ErrNotExist) {
+		t.Errorf("a missing project: error = %v, want the not-exist cause preserved", err)
+	}
+	project := t.TempDir()
+	if err := os.Mkdir(filepath.Join(project, "dir"), 0o750); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(project, "dir", "child"), []byte("x"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	err := clearProjectFixture(project, "dir")
+	if err == nil || !strings.Contains(err.Error(), "clear the previous project fixture") {
+		t.Fatalf("a non-empty directory: error = %v, want the fixture named", err)
+	}
+	if errors.Unwrap(err) == nil {
+		t.Errorf("the fixture error does not preserve its cause: %v", err)
 	}
 }
 
