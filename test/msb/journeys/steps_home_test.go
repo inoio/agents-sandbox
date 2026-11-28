@@ -2,6 +2,8 @@ package journeys
 
 import (
 	"encoding/json"
+	"errors"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"strings"
@@ -50,12 +52,55 @@ func TestStepSeedHomeManifestRequiresTheHookedTargetToBeProvisioned(t *testing.T
 	}
 }
 
-func TestMarkHomeManifestHooksReportsAMissingLauncherConfig(t *testing.T) {
-	if err := markHomeManifestHooks(t.TempDir(), []string{".journeys/hook.sh"}); err == nil {
-		t.Fatal("a home with no launcher config: got nil error")
+func TestMarkHomeManifestHooksReportsAMissingMalformedOrUnusableConfig(t *testing.T) {
+	const launcher = "config/agents-sandbox/config.json"
+	cases := map[string]struct {
+		config   string
+		wantText string
+		wantErr  error
+	}{
+		"no launcher config": {wantText: "read the launcher config", wantErr: fs.ErrNotExist},
+		"malformed JSON":     {config: `{`, wantText: "decode the launcher config"},
+		"a bad home value":   {config: `{"home":5}`, wantText: "home manifest"},
+	}
+	for name, tc := range cases {
+		t.Run(name, func(t *testing.T) {
+			home := t.TempDir()
+			path := filepath.Join(home, launcher)
+			if err := os.MkdirAll(filepath.Dir(path), 0o750); err != nil {
+				t.Fatal(err)
+			}
+			if tc.config != "" {
+				if err := os.WriteFile(path, []byte(tc.config), 0o600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			err := markHomeManifestHooks(home, []string{".journeys/hook.sh"})
+			if err == nil || !strings.Contains(err.Error(), tc.wantText) {
+				t.Fatalf("error = %v, want text %q", err, tc.wantText)
+			}
+			if tc.wantErr != nil && !errors.Is(err, tc.wantErr) {
+				t.Fatalf("error = %v, want the %v cause preserved", err, tc.wantErr)
+			}
+			if errors.Unwrap(err) == nil {
+				t.Fatalf("error = %v, want its cause wrapped", err)
+			}
+		})
 	}
 	if err := markHomeManifestHooks(t.TempDir(), nil); err != nil {
 		t.Fatalf("no hooks: %v, want a no-op", err)
+	}
+}
+
+func TestStepSeedHomeManifestReportsAHomeItCannotSeed(t *testing.T) {
+	notADirectory := filepath.Join(t.TempDir(), "home")
+	if err := os.WriteFile(notADirectory, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	err := StepSeedHomeManifest(map[string]string{".journeys/hook.sh": "#!/bin/sh\n"}).
+		Run(&Context{TB: t, Home: notADirectory})
+	if err == nil {
+		t.Fatal("a home that is a file: got nil error")
 	}
 }
 

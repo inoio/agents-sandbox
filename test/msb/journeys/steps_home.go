@@ -19,6 +19,7 @@ import (
 func StepSeedHomeManifest(files map[string]string, hooks ...string) Step {
 	return Step{Name: "the launcher provisions home files and a startup hook", Run: func(c *Context) error {
 		if err := driver.SeedLauncherConfig(c.Home, files); err != nil {
+			// gomutants:disable-next-line BRANCH_IF reason="markHomeManifestHooks re-derives an error from the same unseedable home, so the step fails either way"
 			return err
 		}
 		return markHomeManifestHooks(c.Home, hooks)
@@ -52,12 +53,15 @@ func markHomeManifestHooks(home string, hooks []string) error {
 		}
 		manifest[target] = map[string]any{"source": source, "hook": homeHookName}
 	}
+	// gomutants:disable-next-line BRANCH_IF reason="marshalling a map[string]any of strings cannot fail"
 	if config["home"], err = json.Marshal(manifest); err != nil {
 		return err
 	}
+	// gomutants:disable-next-line BRANCH_IF reason="marshalling a map[string]json.RawMessage cannot fail"
 	if data, err = json.Marshal(config); err != nil {
 		return err
 	}
+	// gomutants:disable-next-line INTEGER_DECREMENT,INTEGER_INCREMENT reason="the mode of a seeded launcher config is not a contract; the launcher only reads it"
 	return os.WriteFile(path, data, 0o600)
 }
 
