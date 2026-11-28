@@ -22,7 +22,7 @@ This is a TDD plan, not a claim that the security policies or their implementati
     source-position changes depend on the checked document; do not implement a temporary raw-text parser
     in Slice A to claim earlier completion. Ambiguous inputs are refused rather than silently normalized.
   - **Slice C — reviewed policies and feature enablement:** complete Task 0's compatibility gate,
-    remaining Tasks 4 and 6–8. Dependency fixes and positive whole-config tests must already pass.
+    remaining Tasks 4, 4b, and 6–8. Dependency fixes and positive whole-config tests must already pass.
   Each slice has an explicit supported-behavior statement and focused acceptance tests. If an independent
   fix cannot preserve a coherent safe intermediate state, include it in the document-based slice instead.
   Keep #897 as evidence until the final implementation successor is linked.
@@ -33,7 +33,9 @@ This is a TDD plan, not a claim that the security policies or their implementati
   naming rules. A no-longer-supported old happy path becomes an explicit refusal regression, not a deletion.
 - Scope (decided): #849 closes on its core — AC1–AC3, amended AC4, AC5, both entry points, refusal that
   preserves existing state, the no-weaker-fallback rule, and the per-run report for unsupported harnesses.
-  The write-back integrity confirmation, the rejected-import retry, and policies beyond the initial evidence
+  It also ships the user-authorized path tier and its point-of-refusal interactive retry (Task 4b/6), so a
+  refusal is a "take responsibility" choice rather than a wall; the full write-back integrity confirmation,
+  the later re-offer of an already-recorded refused import, and policies beyond the initial evidence
   harness are follow-up issues (see "Follow-up issues" at the end). Do not grow this into a full
   config-schema project or an onboarding assistant.
 
@@ -152,7 +154,9 @@ API agreed in Task 0); `readback` owns no second general-purpose parser.
 - [ ] Walk the complete structure deterministically, authorizing entries and containers before descent.
   Unknown empty maps/lists, booleans, nulls, and native scalars cannot evade a string-leaf-only guard.
 - [ ] Implement only Task 0's reviewed policies; unsupported harness/schema/domain defaults to refusal.
-  No global safe-key/suffix, short-word, numeric, filesystem-path, URL, or reference-prefix exemption.
+  No global safe-key/suffix, short-word, numeric, filesystem-path, URL, or reference-prefix exemption —
+  except a path the user has authorized themselves (Task 4b): a structural proof or a user pattern clears
+  only where a reviewed policy or a user pattern authorizes the path.
 - [ ] Replace only identified credential values; native-indirection changes refuse sibling conflicts.
   A known secret appearing elsewhere refuses instead of triggering global text replacement.
 - [ ] Validate final structure, raw-value absence, and semantic equivalence outside authorized changes.
@@ -161,6 +165,33 @@ API agreed in Task 0); `readback` owns no second general-purpose parser.
   old parallel deciders when superseded; `TextLeaksSecret` still has a separate instruction-seed consumer.
 - [ ] A shared argument/reference parser is required wherever forms are supported; unbounded commands and
   opaque positional values stay refused. Do not build a permissive shell parser to make fixtures pass.
+
+## Task 4b — the user-authorized path tier
+
+**Files:** a bounded `internal/keypattern` unit (compile/match), `internal/sandbox/readback` pattern
+assembly, the optional `SafeKeyDescriber` capability in `internal/agent`, and user-scope resolution in
+`internal/viperconfig`. The interactive surface lands in Task 6.
+
+- [ ] Add the segment-glob key-path matcher (a literal segment, `*` one segment, `**` any depth; a
+  dynamic-programming matcher, no regex and no glob dependency). Reject a pattern with no literal segment.
+  Unit-test compile/match and the rejected forms.
+- [ ] Add the optional `SafeKeyDescriber` capability (`SafeKeyPatterns() []string`) and the `SafeKeyPatterns`
+  / `SupportsLearnMode` helpers; `opencodeConfig` carries opencode2's schema. A harness with no schema
+  supports no learn mode (refused at option resolution; the first-run UC4 choice is not offered).
+- [ ] Add `learn.safe-key-patterns` as per-harness user policies, read only from the generic-user and
+  per-slug-user scopes; a project-layer entry is ignored and warned. No cross-harness/generic pattern ships
+  now (a later, optional extension); the interactive surface never writes one.
+- [ ] Accept a leaf on a user-authorized path only after the shape rules and the reviewed-policy
+  credential-bearing/excluded check run and do not refuse. A user path authorizes unknown paths only; it
+  never overrides a policy-marked credential path or a secret-shaped name.
+- [ ] The one strict decoder, duplicate/ambiguity refusal, ordering, structural credential identity, and
+  collision preflight (Tasks 2–3) still apply to user-authorized content: user authorization decides
+  whether, not how.
+- [ ] Mark user-accepted entries in diagnostics as user-approved, beside the reason for the refusal they
+  override (e.g. "token pattern, user-approved"); launcher-generated, never candidate-claimed.
+- [ ] Test: a user-authorized path accepts a shape-free value; a recognizable credential under the same path
+  is still refused; a user path cannot override a policy-marked credential path or a secret-shaped key; an
+  invalid pattern is rejected; a project-layer entry is ignored and warned.
 
 ## Task 5 — safe dependent writes and per-slug coordination
 
@@ -211,6 +242,11 @@ CLI tests only where output/behavior changes are visible.
   not guessed, manual configuration path; write-back = no export and no home edit now, but old managed
   values may return on next provisioning. Test old snippet + changed live config + refusal + subsequent
   provisioning; do not promise that refused home changes keep working or that another config source cannot exist.
+- [ ] Surface the declarable refusal interactively (Task 4b): when the only blocker is an unauthorized path —
+  not a shape or policy refusal — offer to declare the path(s) safe per harness, in the host seed and the
+  after-run apply, writing the user pattern to the per-slug scope and re-walking the candidate; the
+  declaration and the dependent config install apply together. Offer nothing when the refusal is
+  non-declarable. Test non-interactive runs write no proposal (Task 6 preserves that for the tier too).
 
 ## Task 7 — complete regression matrix and lifecycle/host acceptance
 
@@ -244,6 +280,8 @@ CLI tests only where output/behavior changes are visible.
   promising auto-support. Note in the changelog that unsupported harnesses lose automatic transfer.
 - [ ] Add the new PR's changelog fragment and update code indexes for significant new units only after they
   exist. Link #897's reusable evidence; close it as superseded only once its successor is linked.
+- [ ] Document the user-authorized tier: `learn.safe-key-patterns` per harness, user scopes only, the
+  shape-rules-first bound, the marked `user-approved` provenance, and the deferred cross-harness extension.
 - [ ] Run `make fmt`, `make lint`, focused tests, `make check`, and focused race/repeat checks. Run the
   applicable hermetic/host suites when the environment supports them; never substitute `go vet`.
 - [ ] Re-review permitting rules, identity/host boundaries, parser ambiguities, and partial-write paths.
@@ -257,6 +295,7 @@ CLI tests only where output/behavior changes are visible.
 | Requirement | Primary tasks |
 |---|---|
 | Default deny, no heuristic escape hatches, both entry points | 0, 4, 6 |
+| User-authorized path tier (declarable refusal, marked provenance) | 4b, 6, 8 |
 | Single interpretation, duplicate/raw-content boundary, representation matrix | 2, 7 |
 | Exact transforms, no scope-merging identity collisions | 1, 3, 4 |
 | No orphan references, safe failure ordering and shared destinations | 1, 5, 6 |
@@ -274,7 +313,9 @@ Create each as a linked issue when #849's implementation PR opens. Ordering matt
 1. **Rejected host-import retry.** A first-run decision is recorded even when the seed refuses a file, so
    `firstrun.Offer` suppresses an unchanged host config. Provide an explicit retry that reaches a refused
    file after a policy update or a partial multi-file seed, without nagging, duplicate writes, or changing
-   unrelated decisions. Do not overload sandbox `config learn` replay. **Must land before or with item 2.**
+   unrelated decisions. Do not overload sandbox `config learn` replay. The point-of-refusal retry — the user
+   authorizes the refused path and the file is re-walked — ships with #849 (Task 4b/6); this issue covers
+   re-offering an already recorded refusal later. **Must land before or with item 2.**
 2. **Policies for further harnesses**, one per issue (codex, hermes, kimi-code, oh-my-pi, pi, …), each with
    whole-config evidence through seed, apply, provisioning, and a provider request.
 3. **Write-back integrity confirmation.** Conservative classification of changed security-relevant groups

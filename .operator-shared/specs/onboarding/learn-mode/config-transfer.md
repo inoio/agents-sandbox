@@ -1,6 +1,6 @@
 ---
-description: "Target contract for strict automatic agent-config transfer: whole-candidate authorization, snapshot-bound credential transformation, collision refusal, effective secret dependencies, safe diagnostics, and unchanged existing configuration on refusal."
-read_if: Changing SanitizeConfig, SeedFromHost, ManagedConfigFindings, credential classification/identity, generated placeholders, or their apply/provisioning dependencies; defining harness/key-path policies; or diagnosing a rejected import, orphan placeholder, or setting changed by secret substitution.
+description: "Target contract for strict automatic agent-config transfer: whole-candidate authorization, user-authorized paths, snapshot-bound credential transformation, collision refusal, effective secret dependencies, safe diagnostics, and unchanged existing configuration on refusal."
+read_if: Changing SanitizeConfig, SeedFromHost, ManagedConfigFindings, credential classification/identity, generated placeholders, or their apply/provisioning dependencies; defining harness/key-path policies or the user-authorized path tier; or diagnosing a rejected import, orphan placeholder, or setting changed by secret substitution.
 ---
 
 # Automatic config transfer
@@ -61,6 +61,8 @@ structural and secrecy checks.
 ## Authorization
 
 **Every transferred entry is authorized by an explicit contextual policy or the whole candidate is refused.**
+The one exception is a path the user has authorized themselves
+(see [User-authorized paths](#user-authorized-paths)); user authorization does not bypass any other rule here.
 Entries include mapping keys, container structure, and empty containers, not only non-empty string leaves.
 Unknown paths, unsupported value types/forms, ambiguous syntax, and unestablished policy domains refuse.
 A boolean, null, number, path, URL, short lowercase word, familiar key suffix, or reference-like prefix
@@ -93,6 +95,42 @@ Schema-authorized literals do not establish user intent: a value identical to an
 cannot be distinguished from a credential by intent. This is a bounded supported transfer schema, not
 prevention of arbitrary covert encoding by a malicious writer. That limitation does not authorize
 unrestricted identifiers, prompts, commands, permission resources, package selectors, or endpoint paths.
+
+## User-authorized paths
+
+The strict boundary refuses a path no reviewed policy authorizes. That is the right default, but a user who
+knows a path holds configuration should be able to authorize it themselves and take responsibility, rather
+than wait for a policy revision. This is the one deliberate relaxation of pure strictness; every other rule
+in this contract still applies to what it authorizes.
+
+- **Scope.** A user authorizes a path per harness, in the generic-user and per-slug-user config scopes only.
+  The project layer (`$PROJ/.agents-sandbox`) is ignored and reported as shadowed: the declaration is a
+  trusted user-layer fact, never committed, and never through the project trust gate. No cross-harness
+  pattern ships now; a manual cross-harness extension is a later, optional addition, and the interactive
+  surface never writes one.
+- **What it authorizes.** Unknown paths only. It never overrides a path a reviewed policy marks as
+  credential-bearing or excluded, and never overrides the shape rules below. User authorization decides
+  whether a path may transfer, never how: the one strict decoder, duplicate/ambiguity refusal, ordering
+  preservation, structural credential identity, and collision preflight all still apply to content the user
+  has authorized.
+- **Path form.** The user writes a structural path pattern over the normalized key path (segments split on
+  separators and camelCase): a literal segment, `*` (one segment), or `**` (any depth). A pattern with no
+  literal segment (`**`, `*`, `**.*`) is rejected, so a user cannot authorize the whole document.
+- **Shape rules first.** A recognizable credential is refused even under a user-authorized path: a
+  secret-shaped key, a credential header, URL userinfo or a query secret, a `NAME=value` env or `-e`
+  argument, a credential flag, a vendor-prefixed token (`sk-`/`sk_live_`, `ghp_`/`github_pat_`, `xox?-`,
+  `AKIA`/`ASIA`, `glpat-`, `AIza`, `xai-`, `hf_`, `gsk_`, `npm_`, `pypi-`), a JWT, or a PEM private key.
+  The user can therefore authorize only a value that already defeated every shape rule; the residual class
+  is opaque, shape-free secrets. This mitigation bounds the regression to strictly less than the pre-#820
+  behavior.
+- **Structural proofs are not global.** A reference/placeholder, a filesystem path, a typed scalar, an empty
+  string, a boolean, or null clears nothing on its own; a leaf is accepted only where a reviewed policy or a
+  user pattern authorizes its path.
+- **Provenance is marked.** An entry accepted by user authorization rather than a reviewed policy is marked
+  as such in diagnostics, beside the reason for the refusal it overrides (for example "token pattern,
+  user-approved"). The marker is launcher-generated, never from candidate content.
+- **Residual risk.** A user may authorize a path whose value is an opaque credential; that is a deliberate,
+  user-owned weakening, gated by the shape rules above and recorded as user-approved.
 
 ## One candidate snapshot and one structural interpretation
 
@@ -219,7 +257,9 @@ is an explicit, documented release decision reported per run ("automatic transfe
 **Scope split.** #849 ships the strict boundary with policies for the initial evidence harness, the
 no-weaker-fallback rule, and the per-run report for every other harness. That loss of automatic transfer
 for the remaining harnesses is a breaking default-behavior change called out in the changelog and release
-notes. Adding policies for further harnesses is follow-up work, one harness at a time.
+notes. Adding policies for further harnesses is follow-up work, one harness at a time. Until a harness has
+policies, a user can still transfer a specific path by authorizing it themselves
+(see [User-authorized paths](#user-authorized-paths)) — a user-owned escape hatch, not automatic support.
 
 The initial evidence harness is `opencode2`, with v1-compatible and native-v2 forms assessed separately.
 The repository provider journey and both documented permission examples are inputs to the assessment,
@@ -256,11 +296,14 @@ Determine the minimal existing or additional retry surface before feature enable
 recommending `config learn` as a host-import command when it only replays sandbox analysis.
 
 **Deferred to a follow-up issue, with an ordering constraint.** Today a first-run choice records the
-decision even when the seed refuses a file, so an unchanged host config stays suppressed. The retry path
-is follow-up work, but it **must land before or with the first follow-up that adds support for another
+decision even when the seed refuses a file, so an unchanged host config stays suppressed. The full retry
+path is follow-up work, but it **must land before or with the first follow-up that adds support for another
 harness or widens a policy**: otherwise users refused under #849 can never reach the import that a later
 release would accept. Until then, #849's refusal message must not imply that a later update will import
-the file automatically.
+the file automatically. The user-authorized tier's interactive surface (see
+[User-authorized paths](#user-authorized-paths)) ships with #849 and offers the retry at the point of
+refusal, when the user authorizes the refused path and the file is re-walked; re-offering an already
+recorded refusal later remains follow-up.
 
 ## Relationship to #849's acceptance criteria
 
