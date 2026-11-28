@@ -60,11 +60,9 @@ type StubRequest struct {
 
 // HasCredential reports whether the request carried exactly value in the named
 // Authorization or X-Api-Key header (case-insensitive name). Empty, absent,
-// duplicate, and unsupported headers never match.
+// duplicate, and unsupported headers never match: credentialDigest stores no
+// digest for them, and an empty value can never equal a real header's digest.
 func (r StubRequest) HasCredential(header, value string) bool {
-	if value == "" {
-		return false
-	}
 	digest := sha256.Sum256([]byte(value))
 	switch {
 	case strings.EqualFold(header, "Authorization"):
@@ -124,6 +122,7 @@ func StartStubProvider(tb driver.TB) (StubProvider, error) {
 // intercepted the connection or substituted a secret.
 func StartTLSStubProvider(tb driver.TB) (StubProvider, error) {
 	certificates, err := newStubTLS()
+	// gomutants:disable-next-line BRANCH_IF reason="newStubTLS fails only on a broken system random source, which a test cannot provoke"
 	if err != nil {
 		return nil, err
 	}
