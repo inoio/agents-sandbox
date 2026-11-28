@@ -2,6 +2,7 @@ package journeys
 
 import (
 	"context"
+	"crypto/sha256"
 	"crypto/tls"
 	"crypto/x509"
 	"encoding/json"
@@ -123,6 +124,23 @@ func TestTLSStubServesWithItsOwnCAAndRecordsTLS(t *testing.T) {
 	}
 	provider.Stop()
 	assertStubUnreachable(t, "http://127.0.0.1:"+address.Port()+"/v1/models")
+}
+
+func TestCredentialDigestRejectsEmptyRepeatedAndAbsentValues(t *testing.T) {
+	cases := map[string]http.Header{
+		"absent":   {},
+		"empty":    {"Authorization": {""}},
+		"repeated": {"Authorization": {"a", "b"}},
+		"other":    {"X-Other": {"a"}},
+	}
+	for name, header := range cases {
+		if got := credentialDigest(header, "Authorization"); got != ([sha256.Size]byte{}) {
+			t.Errorf("%s: digest = %x, want the zero digest", name, got)
+		}
+	}
+	if got := credentialDigest(http.Header{"Authorization": {"a"}}, "Authorization"); got == [sha256.Size]byte{} {
+		t.Error("a single non-empty value did not record a digest")
+	}
 }
 
 func TestStubDoesNotAcceptMissingOrAmbiguousCredentials(t *testing.T) {
