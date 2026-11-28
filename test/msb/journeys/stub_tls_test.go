@@ -1,6 +1,7 @@
 package journeys
 
 import (
+	"bytes"
 	"os"
 	"path/filepath"
 	"strings"
@@ -48,5 +49,40 @@ func TestPlainStubHasNoCA(t *testing.T) {
 	}
 	if stub.CAPEM() != nil || stub.rootCAs() != nil {
 		t.Error("a plain-HTTP stub reports a CA")
+	}
+}
+
+// stubCA prefers an HTTPS model stub's CA, then the OAuth stub's, and reports
+// nil when neither has one.
+func TestStubCAPrefersTheModelStubThenTheOAuthStub(t *testing.T) {
+	plainStub := startTestStub(t)
+	tlsStub, err := StartTLSStubProvider(t)
+	if err != nil {
+		t.Fatal(err)
+	}
+	plainOAuth, err := StartStubOAuthServer(t, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tlsOAuth, err := StartStubOAuthServer(t, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cases := map[string]struct {
+		context *Context
+		want    []byte
+	}{
+		"neither stub":              {&Context{TB: t}, nil},
+		"the OAuth stub only":       {&Context{TB: t, OAuth: tlsOAuth}, tlsOAuth.CAPEM()},
+		"a plain model stub only":   {&Context{TB: t, Stub: plainStub}, nil},
+		"a plain model and OAuth":   {&Context{TB: t, Stub: plainStub, OAuth: tlsOAuth}, tlsOAuth.CAPEM()},
+		"a plain OAuth stub only":   {&Context{TB: t, OAuth: plainOAuth}, nil},
+		"an HTTPS model stub":       {&Context{TB: t, Stub: tlsStub}, tlsStub.CAPEM()},
+		"an HTTPS model over OAuth": {&Context{TB: t, Stub: tlsStub, OAuth: tlsOAuth}, tlsStub.CAPEM()},
+	}
+	for name, tc := range cases {
+		if got := stubCA(tc.context); !bytes.Equal(got, tc.want) {
+			t.Errorf("%s: stubCA = %q, want %q", name, got, tc.want)
+		}
 	}
 }
