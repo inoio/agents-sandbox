@@ -68,14 +68,18 @@ func TestServeURLExtraction(t *testing.T) {
 			t.Errorf("%s: url = %q (%v), want %q", name, got, err, wantURL)
 		}
 	}
-	for name, output := range map[string]string{
-		"no line":  "Checking project VM ✓\n",
-		"no url":   serveOnlyURLPrefix + "not-a-url\n",
-		"empty":    "",
-		"deferred": "The agent server is not reachable from the host: the running VM has no serve binding to keep.\n",
+	for name, tc := range map[string]struct {
+		output   string
+		wantText string
+	}{
+		"no line":  {output: "Checking project VM ✓\n", wantText: "no serve-only connect line"},
+		"no url":   {output: serveOnlyURLPrefix + "not-a-url\n", wantText: "holds no URL"},
+		"empty":    {output: "", wantText: "no serve-only connect line"},
+		"deferred": {output: "The agent server is not reachable from the host: the running VM has no serve binding to keep.\n", wantText: "no serve-only connect line"},
 	} {
-		if got, err := serveURLIn(output); err == nil {
-			t.Errorf("%s: url = %q, want an error", name, got)
+		got, err := serveURLIn(tc.output)
+		if err == nil || !strings.Contains(err.Error(), tc.wantText) {
+			t.Errorf("%s: url = %q, error = %v; want an error naming %q", name, got, err, tc.wantText)
 		}
 	}
 }
