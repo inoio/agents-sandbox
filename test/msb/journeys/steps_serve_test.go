@@ -45,8 +45,11 @@ func TestServeURLRequiresTheDaemonsAuthHint(t *testing.T) {
 	}
 	// The hint is matched through driver.MarkerText, so a message whose spaces
 	// are painted by cursor moves still counts.
-	if _, err := serveOnlyURL("prefix"+url+"\n", hint); err == nil {
+	if _, err := serveOnlyURL(serveOnlyURLPrefix+url+"\n", hint); err == nil {
 		t.Error("a message without the hint: got nil error")
+	}
+	if _, err := serveOnlyURL(hint+"\n"+url+"\n", hint); err == nil {
+		t.Error("a hint without the connect line: got nil error")
 	}
 }
 
@@ -55,9 +58,14 @@ func TestServeURLExtraction(t *testing.T) {
 	for name, output := range map[string]string{
 		"alone":       "Checking project VM ✓\n" + serveOnlyURLPrefix + want + "\n\nPress Ctrl-D to stop serving.\n",
 		"with repair": "\x1b[2K" + serveOnlyURLPrefix + want + "\n",
+		"https":       serveOnlyURLPrefix + "https://127.0.0.1:4096\n",
 	} {
-		if got, err := serveURLIn(output); err != nil || got != want {
-			t.Errorf("%s: url = %q (%v), want %q", name, got, err, want)
+		wantURL := want
+		if name == "https" {
+			wantURL = "https://127.0.0.1:4096"
+		}
+		if got, err := serveURLIn(output); err != nil || got != wantURL {
+			t.Errorf("%s: url = %q (%v), want %q", name, got, err, wantURL)
 		}
 	}
 	for name, output := range map[string]string{

@@ -16,6 +16,7 @@ import (
 const serveOnlyURLPrefix = "Connect a client to: "
 
 // serveOnlyProbeTimeout bounds the host's probe of the published port.
+// gomutants:disable-next-line INTEGER_DECREMENT,INTEGER_INCREMENT,ARITHMETIC_BASE reason="a probe ceiling against a loopback port, not a contract; the daemon answers immediately"
 const serveOnlyProbeTimeout = 10 * time.Second
 
 // StepWaitServeURL waits for the launcher's serve-only connect line and stores
@@ -61,7 +62,10 @@ func serveOnlyURL(output, authHint string) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	if authHint != "" && !strings.Contains(driver.MarkerText(output), driver.MarkerText(authHint)) {
+	// No `authHint != ""` operand: markerText of an empty hint is empty, and
+	// every string contains "", so the check already passes when no hint is
+	// declared.
+	if !strings.Contains(driver.MarkerText(output), driver.MarkerText(authHint)) {
 		return "", fmt.Errorf("the serve-only message omits the daemon's auth hint %q", authHint)
 	}
 	return url, nil
