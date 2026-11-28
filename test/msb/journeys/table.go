@@ -17,6 +17,7 @@ var Journeys = []Journey{
 	exposedLoginKeyJourney,
 	secretSpikeJourney,
 	homeHookJourney,
+	agentConfigMergeJourney,
 }
 
 // placedHarnesses lists every registered agent the journey table has placed.
@@ -99,6 +100,11 @@ var Exemptions = map[string]map[string]string{
 	homeHookJourney.Name: exemptionsFor(
 		homeHookJourney,
 		"the home-hook journey drives opencode2; the startup-hook and provisioning contract is harness-independent (#791)",
+		nil,
+	),
+	agentConfigMergeJourney.Name: exemptionsFor(
+		agentConfigMergeJourney,
+		"the agent-config merge journey drives opencode2; the snippet-over-drop-in merge contract is harness-independent (#791, #794)",
 		nil,
 	),
 	exposedLoginKeyJourney.Name: exemptionsFor(
