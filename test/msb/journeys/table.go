@@ -18,6 +18,7 @@ var Journeys = []Journey{
 	secretSpikeJourney,
 	homeHookJourney,
 	agentConfigMergeJourney,
+	serveOnlyJourney,
 }
 
 // placedHarnesses lists every registered agent the journey table has placed.
@@ -105,6 +106,11 @@ var Exemptions = map[string]map[string]string{
 	agentConfigMergeJourney.Name: exemptionsFor(
 		agentConfigMergeJourney,
 		"the agent-config merge journey drives opencode2; the snippet-over-drop-in merge contract is harness-independent (#791, #794)",
+		nil,
+	),
+	serveOnlyJourney.Name: exemptionsFor(
+		serveOnlyJourney,
+		"the serve-only journey drives opencode2, the profile with a serve daemon; serve-only is a launcher-level mode (#791)",
 		nil,
 	),
 	exposedLoginKeyJourney.Name: exemptionsFor(

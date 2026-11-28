@@ -47,6 +47,8 @@ type Context struct {
 	// Callback is set by StepBrowserReturnsToCallback or StepBrowserSignsIn: the host forwarder's
 	// answer to the browser's return to the callback.
 	Callback *CallbackAnswer
+	// ServeURL is set by StepWaitServeURL: the URL a serve-only run publishes.
+	ServeURL string
 }
 
 // ProjectDir is the project dir the journey runs in: its own project when

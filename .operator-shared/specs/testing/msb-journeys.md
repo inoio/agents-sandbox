@@ -498,6 +498,19 @@ opencode2 as the suite's harness driver; the merge contract is harness-independe
 value carries a token unique to the suite run, so a previous run's files in the reused home volume
 cannot satisfy an assertion for a run whose provisioning did nothing.
 
+### Serve-only (#791)
+
+`serve-only` (opencode2) drives `run --serve-only`: the launcher boots the project VM, starts the
+agent's serve daemon, publishes its guest port on the host loopback, and prints the URL a client
+connects to. The journey asserts the launcher-observable effect end to end: the printed message carries
+the daemon's own auth hint (opencode2's serve is basic auth, so a client can only connect with the
+named credential), the URL answers from the host (`StepAssertServeURLReachable`; any HTTP answer proves
+the port is published, and a connection error is the failure), and the stop key the message offers to a
+terminal stdin (Ctrl-D) leaves the launcher with exit 0. `serveOnlyURL` reads the ANSI-stripped output
+rather than `driver.MarkerText`, which drops every whitespace character and would run the URL into the
+line that follows it. The mode is launcher-level, so the journey drives opencode2, the profile with a
+serve daemon, and every other harness carries that exemption.
+
 ### Production-closure gate
 
 Add `internal/testutil/production_closure_contract_test.go`: run `go list -deps ./cmd/agents-sandbox`
