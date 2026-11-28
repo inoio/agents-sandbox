@@ -11,9 +11,10 @@ nav_order: 25
 This page takes you from a fresh install to a coding agent running in a sandbox, with your project mounted at
 `/workspace`.
 
-On a first run, agents-sandbox asks how to set the sandbox up: learn by using it, learn from your host setup (only when
-host config exists), or configure it myself — see
-[Letting agents-sandbox learn your setup]({% link learn-your-setup.md %}). Host configuration is not copied into the VM
+On a first run, with the experimental learn gate on, agents-sandbox asks how to set the sandbox up: learn by using it,
+learn from your host setup (only when host config exists), or configure it myself — see
+[Letting agents-sandbox learn your setup]({% link learn-your-setup.md %}). The gate is off by default; enable it with
+`AGENTS_SANDBOX_EXPERIMENTAL_LEARN_MODE=true` or `experimental.learn-mode: true`. Host configuration is not copied into the VM
 by default, so the sandbox starts OpenCode 2 without your host setup unless you choose the host-learning path or opt in
 to [drop-in provisioning]({% link configuration/agent.md %}#drop-in-provisioning-opt-in). Some agents need a login inside
 the sandbox.

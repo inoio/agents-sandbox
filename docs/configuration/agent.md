@@ -233,9 +233,10 @@ path → VM path. Previously non-pattern files in `<agent>/` were silently ignor
 
 Beyond the snippet merge, the launcher can **copy the active agent's config + credential files from the host into the
 VM**, driven by a per-agent gitignore-style include-list manifest (provision rules). This is **off by default**: host
-config, credentials included, is not dropped into the VM until you opt in with `provision-host-config: true`. A first
-run offers a guided path (`agents-sandbox run --learn`) instead, which derives a managed config from a real session
-without copying the host files in unasked.
+config, credentials included, is not dropped into the VM until you opt in with `provision-host-config: true`. With the
+experimental learn gate on, a first run offers a guided path (`agents-sandbox run --learn`) instead, which derives a
+managed config from a real session without copying the host files in unasked (learn mode is off by default; enable it
+with `AGENTS_SANDBOX_EXPERIMENTAL_LEARN_MODE=true` or `experimental.learn-mode: true`).
 
 The drop-in copy is scoped to the agent's settings and, for opencode, its credential file. Runtime state is not copied:
 

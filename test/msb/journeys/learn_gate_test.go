@@ -26,7 +26,10 @@ func TestLearnJourneysEnableTheExperimentalGate(t *testing.T) {
 			continue
 		}
 		if seed >= 0 && enable < seed {
-			t.Errorf("journey %q enables the gate before StepSeedStub overwrites the launcher config", journey.Name)
+			t.Errorf(
+				"journey %q enables the gate before StepSeedStub writes the launcher config it must merge into",
+				journey.Name,
+			)
 		}
 	}
 }
