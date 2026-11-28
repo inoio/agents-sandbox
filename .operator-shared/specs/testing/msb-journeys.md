@@ -249,7 +249,7 @@ source of truth and its steps are type-checked. It reads as Gherkin anyway:
   only when a journey needs it.
 
 The learn-mode journeys cover **opencode2 and oh-my-pi**; core-session covers opencode, opencode2, claude-code, codex,
-pi, oh-my-pi, hermes, and kimi-code; `harness-login` covers codex, claude-code, opencode2, pi, and oh-my-pi; `mcp-oauth-login`
+pi, oh-my-pi, hermes, kimi-code, and qwen-code; `harness-login` covers codex, claude-code, opencode2, pi, and oh-my-pi; `mcp-oauth-login`
 covers opencode, codex, claude-code, opencode2, pi, oh-my-pi, and hermes. Only codex has the provider-login
 journey's persisted API-key check. The rest of the #852 slice is blocked by the
 product, not the suite: on claude-code, codex, and pi
@@ -258,7 +258,7 @@ the read-back finds no host-scoped credential to learn (the exemption reasons in
 
 ### Rules the harnesses taught
 
-Eight core-session harnesses joined with an adapter each and no harness branch in shared code (the refactor hypothesis of
+Nine core-session harnesses joined with an adapter each and no harness branch in shared code (the refactor hypothesis of
 #851 held at every step). What they taught is now the rule:
 
 - **A harness's natural config is often closed to the journey.** Its own config file is frequently the
@@ -328,6 +328,9 @@ Eight core-session harnesses joined with an adapter each and no harness branch i
   `--continue`; the hint row under its input line as the readiness marker (its banner precedes input); it probes
   `GET /v1/models` and `POST /api/show` before its first turn. It dominates core-session's wall time. Its MCP OAuth
   server is in a `mcp_servers` YAML snippet and signs in through `hermes mcp login`.
+- **qwen-code:** an OpenAI model provider in a `settings*.json` snippet whose `envKey` names a dummy key in the
+  launcher env file, with that provider selected; `write_file` with `file_path`, `--approval-mode yolo` for the
+  write, and `--continue`. Its first turn is its only request: no title or model probe reaches the stub.
 
 ### The core-session journey
 

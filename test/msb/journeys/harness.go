@@ -168,6 +168,7 @@ type MCPFacts struct {
 var Harnesses = map[string]Harness{
 	opencodeAgentName:   opencodeHarness,
 	kimiAgentName:       kimiHarness,
+	qwenAgentName:       qwenHarness,
 	opencode2AgentName:  opencode2Harness,
 	claudeCodeAgentName: claudeCodeHarness,
 	codexAgentName:      codexHarness,

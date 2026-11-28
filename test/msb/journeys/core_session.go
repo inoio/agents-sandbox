@@ -27,6 +27,7 @@ var coreSessionJourney = Journey{
 		opencode2AgentName, claudeCodeAgentName, codexAgentName, piAgentName, ohMyPiAgentName, hermesAgentName,
 		opencodeAgentName,
 		kimiAgentName,
+		qwenAgentName,
 	},
 	Network: hostGatewayNetwork,
 	Steps: []Step{
