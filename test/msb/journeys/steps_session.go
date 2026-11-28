@@ -102,6 +102,14 @@ func StepScriptWriteFile(name, content string) Step {
 	}}
 }
 
+// StepClearProjectFixture removes a previous run's fixture from the journey's
+// project, so a reused project cannot satisfy a later file assertion on its own.
+func StepClearProjectFixture(name string) Step {
+	return Step{Name: "the project holds no " + name + " left by a previous run", Run: func(c *Context) error {
+		return clearProjectFixture(c.ProjectDir(), name)
+	}}
+}
+
 func clearProjectFixture(project, name string) error {
 	root, err := os.OpenRoot(project)
 	if err != nil {

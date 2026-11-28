@@ -16,6 +16,7 @@ var Journeys = []Journey{
 	proxySpikeJourney,
 	exposedLoginKeyJourney,
 	secretSpikeJourney,
+	homeHookJourney,
 }
 
 // placedHarnesses lists every registered agent the journey table has placed.
@@ -93,6 +94,11 @@ var Exemptions = map[string]map[string]string{
 	secretSpikeJourney.Name: exemptionsFor(
 		secretSpikeJourney,
 		"the secret-substitution route spike starts with opencode2 (#794)",
+		nil,
+	),
+	homeHookJourney.Name: exemptionsFor(
+		homeHookJourney,
+		"the home-hook journey drives opencode2; the startup-hook and provisioning contract is harness-independent (#791)",
 		nil,
 	),
 	exposedLoginKeyJourney.Name: exemptionsFor(
