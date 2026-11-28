@@ -821,6 +821,36 @@ func stubPrepareMSBRuntime(t *testing.T) {
 	t.Cleanup(func() { prepareMSBRuntime = old })
 }
 
+// enableLearnMode switches the experimental.learn-mode gate on for a command
+// test, so a learn surface runs its real path instead of the gate refusal. It
+// sets the derived env var, which the resolver reads when it is built.
+func enableLearnMode(t *testing.T) {
+	t.Helper()
+	t.Setenv("AGENTS_SANDBOX_EXPERIMENTAL_LEARN_MODE", "true")
+}
+
+// setupConfigLearnFixtures builds the root command for a `config learn` test with
+// the gate on. The command refuses while the gate is off (see
+// TestConfigLearnRefusedWhenGatedOff), so the replay-path tests enable it.
+func setupConfigLearnFixtures(t *testing.T) (*cobra.Command, *termiotest.Mock) {
+	t.Helper()
+	enableLearnMode(t)
+	return setupCommandFixtures(t, cmdConfig, cmdLearn)
+}
+
+// TestConfigLearnRefusedWhenGatedOff pins that `config learn` refuses when the
+// experimental gate is off, naming the env var, before reading any session.
+func TestConfigLearnRefusedWhenGatedOff(t *testing.T) {
+	initTestProjectDir(t)
+	cmd, _ := setupCommandFixtures(t, cmdConfig, cmdLearn)
+	stubPrepareMSBRuntime(t)
+
+	err := cmd.Execute()
+	if err == nil || !strings.Contains(err.Error(), "AGENTS_SANDBOX_EXPERIMENTAL_LEARN_MODE") {
+		t.Fatalf("config learn with the gate off: err = %v, want a gate error naming the env var", err)
+	}
+}
+
 // learnTestKey returns the state key config learn resolves for this test's
 // project.
 func learnTestKey(t *testing.T) state.Key {
@@ -886,7 +916,7 @@ func stubLearnAnalyse(t *testing.T) *analyseCapture {
 
 func TestConfigLearnNoRecordedSession(t *testing.T) {
 	initTestProjectDir(t)
-	cmd, ui := setupCommandFixtures(t, cmdConfig, cmdLearn)
+	cmd, ui := setupConfigLearnFixtures(t)
 	stubPrepareMSBRuntime(t)
 
 	if err := cmd.Execute(); err != nil {
@@ -899,7 +929,7 @@ func TestConfigLearnNoRecordedSession(t *testing.T) {
 
 func TestConfigLearnRecreatedVolumeIsDiscarded(t *testing.T) {
 	initTestProjectDir(t)
-	cmd, ui := setupCommandFixtures(t, cmdConfig, cmdLearn)
+	cmd, ui := setupConfigLearnFixtures(t)
 	stubPrepareMSBRuntime(t)
 	key := learnTestKey(t)
 	seedLearnState(t, key, state.LearnSession{HomeVolume: "vol-old", ArtefactPath: "/nonexistent"})
@@ -928,7 +958,7 @@ func TestConfigLearnRecreatedVolumeIsDiscarded(t *testing.T) {
 
 func TestConfigLearnReplaysTheRecordedSession(t *testing.T) {
 	initTestProjectDir(t)
-	cmd, _ := setupCommandFixtures(t, cmdConfig, cmdLearn)
+	cmd, _ := setupConfigLearnFixtures(t)
 	stubPrepareMSBRuntime(t)
 	key := learnTestKey(t)
 
@@ -970,7 +1000,7 @@ func TestConfigLearnReplaysTheRecordedSession(t *testing.T) {
 // about: config learn is where a non-interactive or "Not now" session is sent.
 func TestConfigLearnWarnsWithAReportedFinding(t *testing.T) {
 	initTestProjectDir(t)
-	cmd, ui := setupCommandFixtures(t, cmdConfig, cmdLearn)
+	cmd, ui := setupConfigLearnFixtures(t)
 	stubPrepareMSBRuntime(t)
 	key := learnTestKey(t)
 	seedLearnState(t, key, state.LearnSession{HomeVolume: "vol-1"})
@@ -999,7 +1029,7 @@ func TestConfigLearnWarnsWithAReportedFinding(t *testing.T) {
 // re-prompt and the artefact does not linger.
 func TestConfigLearnConsumesTheRecord(t *testing.T) {
 	initTestProjectDir(t)
-	cmd, _ := setupCommandFixtures(t, cmdConfig, cmdLearn)
+	cmd, _ := setupConfigLearnFixtures(t)
 	stubPrepareMSBRuntime(t)
 	key := learnTestKey(t)
 
@@ -1026,7 +1056,7 @@ func TestConfigLearnConsumesTheRecord(t *testing.T) {
 
 func TestConfigLearnNonInteractiveWritesNothing(t *testing.T) {
 	initTestProjectDir(t)
-	cmd, ui := setupCommandFixtures(t, cmdConfig, cmdLearn)
+	cmd, ui := setupConfigLearnFixtures(t)
 	stubPrepareMSBRuntime(t)
 	key := learnTestKey(t)
 	seedLearnState(t, key, state.LearnSession{HomeVolume: "vol-1"})
@@ -1049,9 +1079,19 @@ func learnBareCmd() *cobra.Command {
 	return &cobra.Command{}
 }
 
-// learnCmdWithResolver returns a bare command whose context carries a resolver
-// built from cfg, as the root command installs it.
+// learnGateCmd returns a bare command carrying a gate-on resolver with no other
+// config, so a config-learn test passes the experimental gate before reaching
+// the behaviour under test.
+func learnGateCmd() *cobra.Command {
+	return learnCmdWithResolver(launcherconfig.Config{})
+}
+
+// learnCmdWithResolver returns a bare command whose context carries a gate-on
+// resolver built from cfg, as the root command installs it. The gate is forced
+// on: these tests exercise the replay path, not the gate-off refusal (which has
+// its own test).
 func learnCmdWithResolver(cfg launcherconfig.Config) *cobra.Command {
+	cfg.Experimental.LearnMode = true
 	cmd := &cobra.Command{}
 	cmd.SetContext(context.WithValue(
 		context.Background(),
@@ -1081,7 +1121,7 @@ func TestConfigLearnResolveIdentityFailure(t *testing.T) {
 		t.Fatalf("remove cwd: %v", err)
 	}
 
-	if err := runConfigLearn(learnBareCmd(), &termiotest.Mock{}); err == nil {
+	if err := runConfigLearn(learnGateCmd(), &termiotest.Mock{}); err == nil {
 		t.Fatal("runConfigLearn over a removed cwd = nil error, want the identity failure")
 	}
 }
@@ -1129,7 +1169,7 @@ func TestConfigLearnReadSessionFailure(t *testing.T) {
 	}
 	t.Cleanup(func() { learnReadSession = orig })
 
-	err := runConfigLearn(learnBareCmd(), &termiotest.Mock{})
+	err := runConfigLearn(learnGateCmd(), &termiotest.Mock{})
 	if err == nil || !strings.Contains(err.Error(), "read session boom") {
 		t.Fatalf("runConfigLearn error = %v, want the session-read failure", err)
 	}
@@ -1146,7 +1186,7 @@ func TestConfigLearnStateReadFailure(t *testing.T) {
 	}
 	t.Cleanup(func() { learnReadSession = orig })
 
-	err := runConfigLearn(learnBareCmd(), &termiotest.Mock{})
+	err := runConfigLearn(learnGateCmd(), &termiotest.Mock{})
 	if err == nil || !strings.Contains(err.Error(), "read state for") {
 		t.Fatalf("runConfigLearn error = %v, want the wrapped state read failure", err)
 	}
@@ -1166,7 +1206,7 @@ func TestConfigLearnHomeVolumeFailure(t *testing.T) {
 	}
 	t.Cleanup(func() { learnHomeVolume = orig })
 
-	err := runConfigLearn(learnBareCmd(), &termiotest.Mock{})
+	err := runConfigLearn(learnGateCmd(), &termiotest.Mock{})
 	if err == nil || !strings.Contains(err.Error(), "home boom") {
 		t.Fatalf("runConfigLearn error = %v, want the home-volume failure", err)
 	}
@@ -1184,7 +1224,7 @@ func TestConfigLearnLoadCaptureFailure(t *testing.T) {
 	})
 	stubLearnHomeVolume(t, "/home/vol-learn")
 
-	err := runConfigLearn(learnBareCmd(), &termiotest.Mock{})
+	err := runConfigLearn(learnGateCmd(), &termiotest.Mock{})
 	if err == nil || !strings.Contains(err.Error(), "read observation") {
 		t.Fatalf("runConfigLearn error = %v, want the capture load failure", err)
 	}
@@ -1204,7 +1244,7 @@ func TestConfigLearnAnalyseFailure(t *testing.T) {
 	}
 	t.Cleanup(func() { learnAnalyse = orig })
 
-	err := runConfigLearn(learnBareCmd(), &termiotest.Mock{})
+	err := runConfigLearn(learnGateCmd(), &termiotest.Mock{})
 	if err == nil || !strings.Contains(err.Error(), "analyse boom") {
 		t.Fatalf("runConfigLearn error = %v, want the analysis failure", err)
 	}
@@ -1234,7 +1274,7 @@ func TestConfigLearnPrintsProxyDiagnosticsBeforeAnalyseFailure(t *testing.T) {
 	t.Cleanup(func() { learnAnalyse = orig })
 
 	ui := &termiotest.Mock{}
-	if err := runConfigLearn(learnBareCmd(), ui); err == nil || !strings.Contains(err.Error(), "analyse boom") {
+	if err := runConfigLearn(learnGateCmd(), ui); err == nil || !strings.Contains(err.Error(), "analyse boom") {
 		t.Fatalf("runConfigLearn error = %v, want the analysis failure", err)
 	}
 	warnings := strings.Join(ui.WarnCalls, "\n")
@@ -1260,7 +1300,7 @@ func TestConfigLearnWarnsWhenClearingTheRecordFails(t *testing.T) {
 	t.Cleanup(func() { learnClearSession = orig })
 
 	ui := &termiotest.Mock{}
-	if err := runConfigLearn(learnBareCmd(), ui); err != nil {
+	if err := runConfigLearn(learnGateCmd(), ui); err != nil {
 		t.Fatalf("config learn: %v", err)
 	}
 	if !warnsAbout(ui, "clearing the session record failed") {
@@ -1287,7 +1327,7 @@ func TestConfigLearnWarnsWhenDeletingTheCaptureFails(t *testing.T) {
 	t.Cleanup(func() { learnDeleteArtefact = orig })
 
 	ui := &termiotest.Mock{}
-	if err := runConfigLearn(learnBareCmd(), ui); err != nil {
+	if err := runConfigLearn(learnGateCmd(), ui); err != nil {
 		t.Fatalf("config learn: %v", err)
 	}
 	if !warnsAbout(ui, "deleting the capture failed") {

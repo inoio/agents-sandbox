@@ -642,6 +642,7 @@ func assertPreviewInfoLines(t *testing.T, ui *termiotest.Mock, shell bool) {
 // returns from the read-only preview: no channel starts, no VM is created.
 func TestRunDryRunLearnIsPurePreview(t *testing.T) {
 	initTestProjectDir(t)
+	enableLearnMode(t)
 
 	mock := &msbtest.MockMsbClient{}
 	root, ui := setupRunMocks(t, mock, &msbtest.MockSandbox{}, "run", "--dry-run", "--learn")
