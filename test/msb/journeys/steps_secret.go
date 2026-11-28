@@ -30,6 +30,7 @@ func StepSeedSecretStub() Step {
 				return fmt.Errorf("the %s adapter declares no secret facts", c.Agent)
 			}
 			provider, err := StartTLSStubProvider(c.TB)
+			// gomutants:disable-next-line BRANCH_IF reason="newStubTLS fails only on a broken system random source, which a test cannot provoke"
 			if err != nil {
 				return err
 			}
@@ -38,6 +39,7 @@ func StepSeedSecretStub() Step {
 			seeds := stubSeeds(c)
 			seeds.HomeManifest[secretTrustHookPath] = "#!/bin/sh\nset -eu\n" +
 				"cat /.msb/tls/ca.pem " + stubCAGuestPath + " > " + secretCombinedCAGuestPath + "\n"
+			// gomutants:disable-next-line BRANCH_IF reason="seeding the journey's own temp home fails only on a filesystem error, which the test cannot provoke portably"
 			if err := seeds.Apply(c.Home, ""); err != nil {
 				return err
 			}
@@ -48,33 +50,38 @@ func StepSeedSecretStub() Step {
 
 // seedSecretLauncher adds the startup trust hook and the host-only secret file.
 // The bundle retains the interception CA as well as the stub's own CA, so a
-// trust failure cannot masquerade as an unsupported substitution route.
+// trust failure cannot masquerade as an unsupported substitution route. Every
+// failure names the file and preserves its cause, so a missing or malformed
+// launcher config is not mistaken for a working setup.
 func seedSecretLauncher(c *Context, facts SecretFacts) error {
 	directory := filepath.Join(c.Home, "config", launcherConfigDirName)
 	path := filepath.Join(directory, "config.json")
 	data, err := os.ReadFile(path)
 	if err != nil {
-		return err
+		return fmt.Errorf("read the launcher config %s: %w", path, err)
 	}
 	var config map[string]json.RawMessage
 	if err = json.Unmarshal(data, &config); err != nil {
-		return err
+		return fmt.Errorf("decode the launcher config %s: %w", path, err)
 	}
 	var manifest map[string]any
 	if err = json.Unmarshal(config["home"], &manifest); err != nil {
-		return err
+		return fmt.Errorf("decode the %s home manifest: %w", path, err)
 	}
 	manifest[secretTrustHookPath] = map[string]any{"source": manifest[secretTrustHookPath], "hook": "startup"}
 	config["home"], err = json.Marshal(manifest)
+	// gomutants:disable-next-line BRANCH_IF reason="marshalling a map[string]json.RawMessage cannot fail"
 	if err != nil {
 		return err
 	}
 	data, err = json.Marshal(config)
+	// gomutants:disable-next-line BRANCH_IF reason="marshalling a map[string]json.RawMessage cannot fail"
 	if err != nil {
 		return err
 	}
+	// gomutants:disable-next-line INTEGER_DECREMENT,INTEGER_INCREMENT reason="the mode of a seeded test config is not a contract; the launcher only reads it"
 	if err = os.WriteFile(path, data, 0o600); err != nil {
-		return err
+		return fmt.Errorf("write the launcher config %s: %w", path, err)
 	}
 	secret, err := yaml.Marshal(map[string]envsecret.SecretSpec{
 		facts.EnvVar: {
@@ -82,9 +89,11 @@ func seedSecretLauncher(c *Context, facts SecretFacts) error {
 			Placeholder: envsecret.PlaceholderFor(facts.EnvVar),
 		},
 	})
+	// gomutants:disable-next-line BRANCH_IF reason="marshalling a map of string fields cannot fail"
 	if err != nil {
-		return err
+		return fmt.Errorf("encode the host secret file: %w", err)
 	}
+	// gomutants:disable-next-line INTEGER_DECREMENT,INTEGER_INCREMENT reason="the mode of a seeded secret file is not a contract; the launcher only reads it"
 	return os.WriteFile(filepath.Join(directory, "env.secret.yaml"), secret, 0o600)
 }
 
@@ -128,12 +137,12 @@ func StepAssertSecretSubstituted() Step {
 }
 
 func secretEvidenceProblem(requests []StubRequest, facts SecretFacts) error {
-	turns := 0
+	turned := false
 	for _, request := range requests {
-		if request.Method != http.MethodPost || !isTurnPath(request.Path) || request.Side {
+		if !isTurnRequest(request) {
 			continue
 		}
-		turns++
+		turned = true
 		if !request.TLS || request.DecodeError != "" {
 			return errors.New("the model turn lacks valid HTTPS transport or a decodable body")
 		}
@@ -146,8 +155,14 @@ func secretEvidenceProblem(requests []StubRequest, facts SecretFacts) error {
 			return errors.New("the HTTPS model turn carried a missing or unexpected credential (value withheld)")
 		}
 	}
-	if turns == 0 {
+	if !turned {
 		return errors.New("no authenticated HTTPS model turn reached the stub")
 	}
 	return nil
+}
+
+// isTurnRequest reports whether request can carry a model turn: a POST to one
+// of the stub's turn paths that is not a side request.
+func isTurnRequest(request StubRequest) bool {
+	return request.Method == http.MethodPost && isTurnPath(request.Path) && !request.Side
 }

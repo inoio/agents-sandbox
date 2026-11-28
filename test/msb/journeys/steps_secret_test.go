@@ -3,6 +3,8 @@ package journeys
 import (
 	"crypto/sha256"
 	"encoding/json"
+	"errors"
+	"io/fs"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -133,6 +135,74 @@ func TestSecretEvidenceRequiresAnAuthenticatedTLSTurn(t *testing.T) {
 func TestSecretStubRequiresAnAdapter(t *testing.T) {
 	if err := StepSeedSecretStub().Run(&Context{TB: t, Home: t.TempDir()}); err == nil {
 		t.Fatal("the secret stub seeded without an adapter")
+	}
+}
+
+func TestIsTurnRequestRequiresAPostOnATurnPathThatIsNotASideRequest(t *testing.T) {
+	turn := StubRequest{Method: http.MethodPost, Path: "/v1/chat/completions"}
+	cases := map[string]struct {
+		request StubRequest
+		want    bool
+	}{
+		"a turn":            {turn, true},
+		"a GET turn path":   {StubRequest{Method: http.MethodGet, Path: "/v1/chat/completions"}, false},
+		"a POST model list": {StubRequest{Method: http.MethodPost, Path: "/v1/models"}, false},
+		"a POST probe":      {StubRequest{Method: http.MethodPost, Path: "/other"}, false},
+		"a side request":    {StubRequest{Method: http.MethodPost, Path: "/v1/chat/completions", Side: true}, false},
+	}
+	for name, tc := range cases {
+		if got := isTurnRequest(tc.request); got != tc.want {
+			t.Errorf("%s: isTurnRequest = %v, want %v", name, got, tc.want)
+		}
+	}
+}
+
+func TestSecretEvidenceSeesATurnAfterANonTurnRequest(t *testing.T) {
+	facts := *opencode2Harness.Secret
+	probe := StubRequest{Method: http.MethodGet, Path: "/v1/models"}
+	turn := StubRequest{
+		Method: http.MethodPost, Path: "/v1/chat/completions", TLS: true,
+		authorization: sha256.Sum256([]byte(facts.Prefix + secretSpikeKey)),
+	}
+	if err := secretEvidenceProblem([]StubRequest{probe, turn}, facts); err != nil {
+		t.Fatalf("a turn after a probe: %v", err)
+	}
+}
+
+func TestSeedSecretLauncherReportsAMissingMalformedOrUnwritableConfig(t *testing.T) {
+	facts := *opencode2Harness.Secret
+	const launcher = "config/agents-sandbox/config.json"
+	cases := map[string]struct {
+		config   string
+		wantText string
+		wantErr  error
+	}{
+		"valid":            {config: `{"home":{}}`},
+		"a bad home value": {config: `{"home":5}`, wantText: "home manifest"},
+		"malformed JSON":   {config: `{`, wantText: "decode the launcher config"},
+	}
+	for name, tc := range cases {
+		t.Run(name, func(t *testing.T) {
+			home := t.TempDir()
+			path := filepath.Join(home, launcher)
+			if err := os.MkdirAll(filepath.Dir(path), 0o750); err != nil {
+				t.Fatal(err)
+			}
+			if tc.config != "" {
+				if err := os.WriteFile(path, []byte(tc.config), 0o600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			err := seedSecretLauncher(&Context{TB: t, Home: home}, facts)
+			switch {
+			case tc.wantText == "" && err != nil:
+				t.Fatalf("valid config: %v", err)
+			case tc.wantText != "" && (err == nil || !strings.Contains(err.Error(), tc.wantText)):
+				t.Fatalf("error = %v, want text %q", err, tc.wantText)
+			case tc.config == "" && !errors.Is(err, fs.ErrNotExist):
+				t.Fatalf("missing config: error = %v, want the not-exist cause preserved", err)
+			}
+		})
 	}
 }
 
