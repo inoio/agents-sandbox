@@ -69,8 +69,55 @@ func TestMCPPersistenceDiscardsCallsMadeBeforeTheVMStopped(t *testing.T) {
 	}
 }
 
+// reset needs both a stub server and a completed sign-in: a token list without
+// a server, and a server without a sign-in, are both refused rather than
+// sealing the reset on a nil server.
+func TestStepResetMCPCallsRequiresAServerAndASignIn(t *testing.T) {
+	for name, c := range map[string]*Context{
+		"no server":               {},
+		"tokens but no server":    {SignInTokens: []string{"before-stop"}},
+		"a server but no sign-in": {OAuth: &StubOAuthServer{}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			if err := StepResetMCPCalls().Run(c); err == nil {
+				t.Fatal("reset passed without a completed sign-in")
+			}
+		})
+	}
+}
+
 // claude-code's MCP server is declared in the project: the step writes the
 // project file and the approving settings snippet.
+func TestStepCallMCPServerHandlesMissingFactsAndSessions(t *testing.T) {
+	if err := StepCallMCPServer().Run(&Context{TB: t, Agent: opencodeAgentName, Harness: Harness{}}); err == nil ||
+		!strings.Contains(err.Error(), "declares no MCP facts") {
+		t.Errorf("no facts: err = %v, want the missing-facts error", err)
+	}
+	noPrompt := Harness{MCP: &MCPFacts{}}
+	if err := StepCallMCPServer().Run(&Context{TB: t, Agent: opencodeAgentName, Harness: noPrompt}); err != nil {
+		t.Errorf("no call prompt: err = %v, want nil without a session", err)
+	}
+	withPrompt := Harness{MCP: &MCPFacts{CallPrompt: func(string) string { return "/mcp test" }}}
+	if err := StepCallMCPServer().Run(&Context{TB: t, Agent: opencodeAgentName, Harness: withPrompt}); err == nil {
+		t.Error("a call prompt without an active session: got nil error")
+	}
+}
+
+func TestMCPConnectionCheckReportsACommandItCouldNotSend(t *testing.T) {
+	ses := driver.MustStartUnderPTY(t, t.TempDir(), []string{"PATH=/usr/bin:/bin"}, "/bin/sh", "-c", "exit 0")
+	if code, err := ses.WaitExit(3 * time.Second); err != nil || code != 0 {
+		t.Fatalf("setup session exited %d (%v)", code, err)
+	}
+	c := &Context{TB: t, Agent: ohMyPiAgentName, Harness: Harnesses[ohMyPiAgentName], Session: ses}
+	err := StepCallMCPServer().Run(c)
+	if err == nil || !strings.Contains(err.Error(), "type the MCP connection command") {
+		t.Fatalf("error = %v, want the typed-command failure named", err)
+	}
+	if errors.Unwrap(err) == nil {
+		t.Errorf("the failure does not preserve its cause: %v", err)
+	}
+}
+
 func TestDeclareMCPServerWritesProjectFilesAndSnippets(t *testing.T) {
 	c := &Context{TB: t, Agent: claudeCodeAgentName, Home: t.TempDir(), Project: t.TempDir()}
 	const url = "https://host.microsandbox.internal:1/mcp"
@@ -113,6 +160,14 @@ func TestStubSeedsIncludesMCPHomeFilesOnlyForOAuthJourneys(t *testing.T) {
 			c.OAuth = nil
 			if _, included := stubSeeds(c).HomeManifest[tc.path]; included {
 				t.Errorf("home manifest includes %q without an OAuth journey", tc.path)
+			}
+
+			// An OAuth journey on a harness that declares no MCP home files
+			// must skip them rather than dereference the missing facts.
+			c.OAuth = &StubOAuthServer{vmOrigin: "http://host.microsandbox.internal:4001"}
+			c.Harness = Harness{}
+			if len(stubSeeds(c).HomeManifest) != 0 {
+				t.Errorf("home manifest for a harness without MCP facts: %v", stubSeeds(c).HomeManifest)
 			}
 		})
 	}

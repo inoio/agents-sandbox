@@ -182,7 +182,7 @@ func StepCallMCPServer() Step {
 			promptTypeAttempts,
 			scaled(promptEchoWait),
 		); err != nil {
-			return err
+			return fmt.Errorf("type the MCP connection command: %w", err)
 		}
 		return ses.Write([]byte("\r"))
 	}}

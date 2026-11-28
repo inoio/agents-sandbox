@@ -67,22 +67,64 @@ func TestAPIKeyLoginStepSkipsAdaptersWithoutAnAPIKeyLogin(t *testing.T) {
 }
 
 func TestAPIKeyLoginStepRequiresStoredLoginChecks(t *testing.T) {
-	c := &Context{
-		TB:    t,
-		Agent: codexAgentName,
-		Harness: Harness{Login: &LoginFacts{
-			APIKey: func(string) string { return "codex login --with-api-key" },
-		}},
+	apiKey := func(string) string { return "codex login --with-api-key" }
+	for name, login := range map[string]*LoginFacts{
+		"neither status nor sign-in marker": {APIKey: apiKey},
+		"no status":                         {APIKey: apiKey, SignInMarker: "Sign in with ChatGPT"},
+		"no sign-in marker":                 {APIKey: apiKey, Status: "codex login status"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			c := &Context{TB: t, Agent: codexAgentName, Harness: Harness{Login: login}}
+			err := whenAPIKeyLogin(Step{Name: "test", Run: func(*Context) error {
+				t.Fatal("the step ran with incomplete facts")
+				return nil
+			}}).Run(c)
+			if err == nil || !strings.Contains(err.Error(), "lacks stored-login checks") {
+				t.Fatalf("API-key-only step error = %v, want missing status/sign-in facts", err)
+			}
+			if c.Session != nil {
+				t.Error("the step started a client before its facts were complete")
+			}
+		})
 	}
-	err := whenAPIKeyLogin(Step{Name: "test", Run: func(*Context) error {
-		t.Fatal("the step ran with incomplete facts")
-		return nil
-	}}).Run(c)
-	if err == nil || !strings.Contains(err.Error(), "lacks stored-login checks") {
-		t.Fatalf("API-key-only step error = %v, want missing status/sign-in facts", err)
+}
+
+func TestLoginStepsRequireLoginFacts(t *testing.T) {
+	callback, err := url.Parse("http://127.0.0.1:1/auth/callback")
+	if err != nil {
+		t.Fatal(err)
 	}
-	if c.Session != nil {
-		t.Fatal("the persistence step started a session with incomplete facts")
+	cases := map[string]struct {
+		step Step
+		ctx  *Context
+	}{
+		"launch login": {
+			step: StepLaunchLogin(),
+			ctx:  &Context{TB: t, Agent: codexAgentName, Harness: Harness{Login: &LoginFacts{}}},
+		},
+		"browser returns to callback": {
+			step: StepBrowserReturnsToCallback(),
+			ctx:  &Context{TB: t, Agent: codexAgentName, Harness: Harness{}, Login: &LoginLink{Callback: callback}},
+		},
+	}
+	for name, tc := range cases {
+		t.Run(name, func(t *testing.T) {
+			err := tc.step.Run(tc.ctx)
+			if err == nil || !strings.Contains(err.Error(), "no browser-login command") &&
+				!strings.Contains(err.Error(), "declares no login facts") {
+				t.Fatalf("error = %v, want the missing-facts refusal", err)
+			}
+		})
+	}
+
+	ran := false
+	step := whenAPIKeyLogin(Step{Name: "test", Run: func(*Context) error { ran = true; return nil }})
+	if err := step.Run(&Context{TB: t, Agent: codexAgentName, Harness: Harness{}}); err == nil ||
+		!strings.Contains(err.Error(), "declares no login facts") {
+		t.Fatalf("API-key step error = %v, want the missing-login-facts error", err)
+	}
+	if ran {
+		t.Fatal("the API-key step ran without login facts")
 	}
 }
 
