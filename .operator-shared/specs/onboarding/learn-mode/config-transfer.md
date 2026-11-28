@@ -108,7 +108,9 @@ in this contract still applies to what it authorizes.
   trusted user-layer fact, never committed, and never through the project trust gate. No cross-harness
   pattern ships now; a manual cross-harness extension is a later, optional addition, and the interactive
   surface never writes one.
-- **What it authorizes.** Unknown paths only. It never overrides a path a reviewed policy marks as
+- **What it authorizes.** Unknown paths only. It is available for any harness, including one with no
+  reviewed policies, and is orthogonal to the automatic opencode2-only transfer: it is the user's own
+  authorization, not automatic support. It never overrides a path a reviewed policy marks as
   credential-bearing or excluded, and never overrides the shape rules below. User authorization decides
   whether a path may transfer, never how: the one strict decoder, duplicate/ambiguity refusal, ordering
   preservation, structural credential identity, and collision preflight all still apply to content the user

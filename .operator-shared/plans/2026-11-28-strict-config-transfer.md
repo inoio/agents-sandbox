@@ -169,15 +169,15 @@ API agreed in Task 0); `readback` owns no second general-purpose parser.
 ## Task 4b — the user-authorized path tier
 
 **Files:** a bounded `internal/keypattern` unit (compile/match), `internal/sandbox/readback` pattern
-assembly, the optional `SafeKeyDescriber` capability in `internal/agent`, and user-scope resolution in
-`internal/viperconfig`. The interactive surface lands in Task 6.
+assembly, and user-scope resolution in `internal/viperconfig`. The interactive surface lands in Task 6.
 
 - [ ] Add the segment-glob key-path matcher (a literal segment, `*` one segment, `**` any depth; a
   dynamic-programming matcher, no regex and no glob dependency). Reject a pattern with no literal segment.
   Unit-test compile/match and the rejected forms.
-- [ ] Add the optional `SafeKeyDescriber` capability (`SafeKeyPatterns() []string`) and the `SafeKeyPatterns`
-  / `SupportsLearnMode` helpers; `opencodeConfig` carries opencode2's schema. A harness with no schema
-  supports no learn mode (refused at option resolution; the first-run UC4 choice is not offered).
+- [ ] Keep the tier harness-independent: a user authorizes a path for any harness, including one with no
+  reviewed policies, and it is orthogonal to the automatic opencode2-only transfer (Task 0/6). It needs no
+  per-harness schema capability — the harness is known at the call site — and adds no learn-mode gate: an
+  unsupported harness still runs learn mode and reports that automatic transfer is not supported.
 - [ ] Add `learn.safe-key-patterns` as per-harness user policies, read only from the generic-user and
   per-slug-user scopes; a project-layer entry is ignored and warned. No cross-harness/generic pattern ships
   now (a later, optional extension); the interactive surface never writes one.
@@ -191,7 +191,8 @@ assembly, the optional `SafeKeyDescriber` capability in `internal/agent`, and us
   override (e.g. "token pattern, user-approved"); launcher-generated, never candidate-claimed.
 - [ ] Test: a user-authorized path accepts a shape-free value; a recognizable credential under the same path
   is still refused; a user path cannot override a policy-marked credential path or a secret-shaped key; an
-  invalid pattern is rejected; a project-layer entry is ignored and warned.
+  invalid pattern is rejected; a project-layer entry is ignored and warned; the tier works for a harness
+  with no reviewed policies.
 
 ## Task 5 — safe dependent writes and per-slug coordination
 
