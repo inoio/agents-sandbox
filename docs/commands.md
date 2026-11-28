@@ -608,7 +608,8 @@ It audits:
   entry is a wildcard is reported, not changed, because dropping them would deny all egress.
 - an `env.secret.yaml` whose file mode is too broad → tighten it to `0600`.
 - `provision-host-config: true` → turn host-config provisioning off. Run `agents-sandbox run --learn` first to derive
-  your managed config from a real session.
+  your managed config from a real session (that surface is experimental; enable it with
+  `AGENTS_SANDBOX_EXPERIMENTAL_LEARN_MODE=true` or `experimental.learn-mode: true`).
 - a static secret left inline in a managed agent config → move the value to `env.secret.yaml` and tell you to
   replace the literal with a `${VAR}` reference in the config (the agent-config edit lands in a later release).
 

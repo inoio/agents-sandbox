@@ -1,6 +1,7 @@
 package main
 
 import (
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -382,12 +383,15 @@ func buildConfigLearnCmd(ui termio.UI) *cobra.Command {
 }
 
 func runConfigLearn(cmd *cobra.Command, ui termio.UI) error {
+	r := resolverFromContext(cmd.Context())
+	if !r.Config().LearnModeEnabled() {
+		return errors.New(runoptions.LearnGateMessage)
+	}
 	identity, err := git.ResolveIdentity(".")
 	if err != nil {
 		return err
 	}
 	agentName := defaultAgentName
-	r := resolverFromContext(cmd.Context())
 	if r != nil && r.Agent() != "" {
 		agentName = r.Agent()
 	}

@@ -34,7 +34,8 @@ observed and asked to accept it. Evidence replaces the table.
 ## User-facing vocabulary
 
 The user sees three first-run choices, a flag, and a command — never the word "mode", never "observation", never
-"discovery", "capture", or "telemetry".
+"discovery", "capture", or "telemetry". All of it sits behind the experimental `experimental.learn-mode` gate (off by
+default): with it off no menu is shown and the flag and command refuse.
 
 **Voice: active, with the tool as the subject for what happens; causative ("let agents-sandbox …") only for the one
 moment the user grants permission; never passive.** The object of "learn" is always the setup, never the user: never

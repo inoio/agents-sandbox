@@ -75,6 +75,7 @@ var attributionJourney = Journey{
 	Steps: []Step{
 		Given(StepFreshHome()),
 		And(StepSeedStub()),
+		And(StepEnableLearnMode()),
 		And(StepSeedHostConfig(attributionHostConfig)),
 		When(StepLaunch("run", "--learn")),
 		And(StepExitHarnessSetup()),

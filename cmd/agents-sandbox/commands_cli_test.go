@@ -39,11 +39,23 @@ func TestFirstRunMenuReportsHostHomeResolutionFailure(t *testing.T) {
 	homeErr := errors.New("no home")
 	configpathstest.WithMockConfigPathsHomeError(t, homeErr)
 
-	err := firstRunMenu(&termiotest.Mock{}, &options.RunOptions{}, "widget-abc", "pi")
+	err := firstRunMenu(&termiotest.Mock{}, &options.RunOptions{LearnModeEnabled: true}, "widget-abc", "pi")
 
 	require.Error(t, err)
 	require.Contains(t, err.Error(), "resolve the host home")
 	require.ErrorIs(t, err, homeErr, "the host-home cause must stay reachable through the wrapper")
+}
+
+// TestFirstRunMenuSkipsAllWorkWhenGateOff pins that with the experimental gate
+// off the menu does no first-run work at all: it returns before resolving the
+// host home or reading facts, so a broken host home or an unreadable prior
+// decision cannot surface a warning for a disabled feature.
+func TestFirstRunMenuSkipsAllWorkWhenGateOff(t *testing.T) {
+	configpathstest.WithMockConfigPathsHomeError(t, errors.New("no home"))
+
+	err := firstRunMenu(&termiotest.Mock{}, &options.RunOptions{}, "widget-abc", "pi")
+
+	require.NoError(t, err, "the gate off must skip the host-home and build-facts work")
 }
 
 // TestFirstRunMenuReportsBuildFactsError pins that a failed fact assembly (an
@@ -51,7 +63,12 @@ func TestFirstRunMenuReportsHostHomeResolutionFailure(t *testing.T) {
 func TestFirstRunMenuReportsBuildFactsError(t *testing.T) {
 	configpathstest.WithMockConfigPaths(t)
 
-	err := firstRunMenu(&termiotest.Mock{}, &options.RunOptions{}, "widget-abc", "not-a-registered-agent")
+	err := firstRunMenu(
+		&termiotest.Mock{},
+		&options.RunOptions{LearnModeEnabled: true},
+		"widget-abc",
+		"not-a-registered-agent",
+	)
 
 	require.Error(t, err)
 }
@@ -68,7 +85,7 @@ func TestFirstRunMenuWarnsWhenSeedingIsIncomplete(t *testing.T) {
 		return "learn-from-host", nil
 	}
 
-	err := firstRunMenu(ui, &options.RunOptions{}, "widget-abc", "hermes")
+	err := firstRunMenu(ui, &options.RunOptions{LearnModeEnabled: true}, "widget-abc", "hermes")
 
 	require.NoError(t, err)
 	require.True(
@@ -95,7 +112,7 @@ func TestFirstRunMenuLogsSeededSecrets(t *testing.T) {
 		return "learn-from-host", nil
 	}
 
-	err := firstRunMenu(ui, &options.RunOptions{}, "widget-abc", "hermes")
+	err := firstRunMenu(ui, &options.RunOptions{LearnModeEnabled: true}, "widget-abc", "hermes")
 
 	require.NoError(t, err)
 	require.True(
@@ -119,7 +136,7 @@ func TestFirstRunMenuLogsCopiedInstructionFiles(t *testing.T) {
 		return "learn-from-host", nil
 	}
 
-	err := firstRunMenu(ui, &options.RunOptions{}, "widget-abc", "claude-code")
+	err := firstRunMenu(ui, &options.RunOptions{LearnModeEnabled: true}, "widget-abc", "claude-code")
 
 	require.NoError(t, err)
 	managedDir := filepath.Join(configpaths.Get().UserSlugConfigDir("widget-abc"), "claude")
@@ -133,7 +150,7 @@ func TestFirstRunMenuLogsCopiedInstructionFiles(t *testing.T) {
 func TestFirstRunMenuDoesNotRecordWhenNotOffered(t *testing.T) {
 	configpathstest.WithMockConfigPaths(t)
 
-	err := firstRunMenu(&termiotest.Mock{}, &options.RunOptions{}, "widget-abc", "pi")
+	err := firstRunMenu(&termiotest.Mock{}, &options.RunOptions{LearnModeEnabled: true}, "widget-abc", "pi")
 
 	require.NoError(t, err)
 	_, ok, readErr := state.ReadFirstRun("widget-abc", "pi")
@@ -153,7 +170,7 @@ func TestFirstRunMenuDoesNotLogAZeroSeed(t *testing.T) {
 		return "learn-from-host", nil
 	}
 
-	err := firstRunMenu(ui, &options.RunOptions{}, "widget-abc", "hermes")
+	err := firstRunMenu(ui, &options.RunOptions{LearnModeEnabled: true}, "widget-abc", "hermes")
 
 	require.NoError(t, err)
 	require.False(

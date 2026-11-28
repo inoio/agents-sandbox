@@ -15,6 +15,12 @@ session needed.
 > **Note:** A learning session observes your traffic to work out which services you reached and which keys carried the
 > requests. It runs only when you ask for it, and it saves nothing without your acceptance.
 
+> **Experimental:** Learn mode is experimental and off by default. Enable it with
+> `AGENTS_SANDBOX_EXPERIMENTAL_LEARN_MODE=true` or `experimental.learn-mode: true` in your config file. While it is off,
+> `agents-sandbox run --learn` and `agents-sandbox config learn` refuse, naming the toggle, and the first-run menu
+> described in [Your first run](#your-first-run) is not shown. `agents-sandbox config harden` stays available without the
+> toggle.
+
 ## Quick reference
 
 | I want to ... | Run |
@@ -25,8 +31,8 @@ session needed.
 
 ## Your first run
 
-On a first run in a checkout with no managed config, agents-sandbox asks how to set the sandbox up. It offers three
-choices:
+On a first run in a checkout with no managed config — with the experimental learn gate on — agents-sandbox asks how to
+set the sandbox up. It offers three choices:
 
 | Choice | What it does |
 | --- | --- |

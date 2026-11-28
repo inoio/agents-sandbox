@@ -16,7 +16,7 @@ import (
 // TestOfferWhenNoManagedConfigAndUndecided pins the first-run case: a checkout
 // with no managed config and no recorded decision offers the menu.
 func TestOfferWhenNoManagedConfigAndUndecided(t *testing.T) {
-	f := Facts{Agent: "pi", Slug: "widget-abc"}
+	f := Facts{Agent: "pi", Slug: "widget-abc", LearnEnabled: true}
 	if !Offer(f) {
 		t.Fatal("an undecided checkout with no managed config must offer the menu")
 	}
@@ -25,7 +25,7 @@ func TestOfferWhenNoManagedConfigAndUndecided(t *testing.T) {
 // TestOfferFalseWhenManagedConfigPresent pins that a checkout already configured
 // for the agent offers nothing, whatever the decision record says.
 func TestOfferFalseWhenManagedConfigPresent(t *testing.T) {
-	f := Facts{Agent: "pi", Slug: "widget-abc", ManagedConfig: true}
+	f := Facts{Agent: "pi", Slug: "widget-abc", ManagedConfig: true, LearnEnabled: true}
 	if Offer(f) {
 		t.Fatal("a checkout with managed config must not offer the menu")
 	}
@@ -38,6 +38,7 @@ func TestOfferFalseWhenDecidedForSameSource(t *testing.T) {
 		Agent:          "pi",
 		Slug:           "widget-abc",
 		HostSourceHash: "hostconfig-abc123",
+		LearnEnabled:   true,
 		Prior: state.FirstRunRecord{
 			Choice:     state.FirstRunLearned,
 			SourceHash: "hostconfig-abc123",
@@ -55,6 +56,7 @@ func TestOfferTrueWhenSourceHashChanged(t *testing.T) {
 		Agent:          "pi",
 		Slug:           "widget-abc",
 		HostSourceHash: "hostconfig-def456",
+		LearnEnabled:   true,
 		Prior: state.FirstRunRecord{
 			Choice:     state.FirstRunLearned,
 			SourceHash: "hostconfig-abc123",
@@ -70,12 +72,26 @@ func TestOfferTrueWhenSourceHashChanged(t *testing.T) {
 // sides, so it stays quiet rather than re-arming on an empty mismatch.
 func TestOfferFalseWhenNoHostConfigAndAlreadyLearned(t *testing.T) {
 	f := Facts{
-		Agent: "pi",
-		Slug:  "widget-abc",
-		Prior: state.FirstRunRecord{Choice: state.FirstRunLearned},
+		Agent:        "pi",
+		Slug:         "widget-abc",
+		LearnEnabled: true,
+		Prior:        state.FirstRunRecord{Choice: state.FirstRunLearned},
 	}
 	if Offer(f) {
 		t.Fatal("a learned decision with no host config must stay quiet")
+	}
+}
+
+// TestOfferRequiresLearnEnabled pins that the first-run menu is never offered
+// while the experimental gate is off, even for an undecided checkout.
+func TestOfferRequiresLearnEnabled(t *testing.T) {
+	undecided := Facts{Agent: "pi", Slug: "widget-abc"}
+	if Offer(undecided) {
+		t.Error("Offer with the gate off should be false")
+	}
+	undecided.LearnEnabled = true
+	if !Offer(undecided) {
+		t.Error("Offer with the gate on and an undecided run should be true")
 	}
 }
 
@@ -95,7 +111,7 @@ func TestBuildFactsCollectsHostFilesAndPriorDecision(t *testing.T) {
 		t.Fatalf("RecordFirstRun: %v", err)
 	}
 
-	f, err := BuildFacts("codex", "widget-abc", hostHome, configpaths.Get())
+	f, err := BuildFacts("codex", "widget-abc", hostHome, true, configpaths.Get())
 	if err != nil {
 		t.Fatalf("BuildFacts: %v", err)
 	}
@@ -132,7 +148,7 @@ func TestBuildFactsManagedConfigFromAgentConfigDir(t *testing.T) {
 	}
 	testutil.WriteFile(t, dir, "settings.json", "{}")
 
-	f, err := BuildFacts("pi", slug, t.TempDir(), configpaths.Get())
+	f, err := BuildFacts("pi", slug, t.TempDir(), true, configpaths.Get())
 	if err != nil {
 		t.Fatalf("BuildFacts: %v", err)
 	}
@@ -155,7 +171,7 @@ func TestBuildFactsManagedConfigFromEnvSecret(t *testing.T) {
 	}
 	testutil.WriteFile(t, dir, "env.secret.yaml", "TOKEN: secret\n")
 
-	f, err := BuildFacts("pi", slug, t.TempDir(), configpaths.Get())
+	f, err := BuildFacts("pi", slug, t.TempDir(), true, configpaths.Get())
 	if err != nil {
 		t.Fatalf("BuildFacts: %v", err)
 	}
@@ -185,7 +201,7 @@ func TestBuildFactsManagedConfigFromGenericUserScope(t *testing.T) {
 	}
 	testutil.WriteFile(t, dir, "config.toml", "model = \"gpt-5\"\n")
 
-	f, err := BuildFacts("codex", slug, t.TempDir(), configpaths.Get())
+	f, err := BuildFacts("codex", slug, t.TempDir(), true, configpaths.Get())
 	if err != nil {
 		t.Fatalf("BuildFacts: %v", err)
 	}
@@ -217,7 +233,7 @@ func TestBuildFactsManagedConfigFromProjectScope(t *testing.T) {
 	}
 	testutil.WriteFile(t, dir, "config.toml", "model = \"gpt-5\"\n")
 
-	f, err := BuildFacts("codex", slug, t.TempDir(), configpaths.Get())
+	f, err := BuildFacts("codex", slug, t.TempDir(), true, configpaths.Get())
 	if err != nil {
 		t.Fatalf("BuildFacts: %v", err)
 	}
@@ -251,7 +267,7 @@ func TestBuildFactsManagedConfigIgnoresNonRegularEntries(t *testing.T) {
 		t.Fatalf("symlink: %v", err)
 	}
 
-	f, err := BuildFacts("codex", slug, t.TempDir(), configpaths.Get())
+	f, err := BuildFacts("codex", slug, t.TempDir(), true, configpaths.Get())
 	if err != nil {
 		t.Fatalf("BuildFacts: %v", err)
 	}
@@ -274,7 +290,7 @@ func TestBuildFactsManagedConfigFromLegacySecretFile(t *testing.T) {
 	scope := configpaths.ConfigScope{Kind: configpaths.ScopePerSlugUser, Dir: dir}
 	testutil.WriteFile(t, dir, filepath.Base(scope.EnvSecretFile()), "OPENAI_API_KEY=sk-user@api.openai.com\n")
 
-	f, err := BuildFacts("codex", slug, t.TempDir(), configpaths.Get())
+	f, err := BuildFacts("codex", slug, t.TempDir(), true, configpaths.Get())
 	if err != nil {
 		t.Fatalf("BuildFacts: %v", err)
 	}
@@ -290,7 +306,7 @@ func TestBuildFactsManagedConfigFromLegacySecretFile(t *testing.T) {
 // name the registry does not know.
 func TestBuildFactsUnknownAgentIsAnError(t *testing.T) {
 	configpathstest.WithMockConfigPaths(t)
-	if _, err := BuildFacts("not-a-registered-agent", "widget-abc", t.TempDir(), configpaths.Get()); err == nil {
+	if _, err := BuildFacts("not-a-registered-agent", "widget-abc", t.TempDir(), true, configpaths.Get()); err == nil {
 		t.Fatal("BuildFacts must error for an unknown agent name")
 	}
 }
@@ -312,7 +328,7 @@ func TestBuildFactsErrorsWhenTheAgentConfigDirNameIsInvalid(t *testing.T) {
 	configpathstest.WithMockConfigPaths(t)
 	agent.Register(badConfigDirAgent{})
 
-	_, err := BuildFacts(badConfigDirAgent{}.Name(), "widget-abc", t.TempDir(), configpaths.Get())
+	_, err := BuildFacts(badConfigDirAgent{}.Name(), "widget-abc", t.TempDir(), true, configpaths.Get())
 	if err == nil {
 		t.Fatal("BuildFacts must surface ConfigDirNames' invalid-name refusal")
 	}
@@ -348,7 +364,7 @@ func TestBuildFactsErrorsWhenPriorDecisionIsUnreadable(t *testing.T) {
 		t.Fatalf("write corrupt state: %v", err)
 	}
 
-	_, err := BuildFacts("pi", "widget-abc", t.TempDir(), configpaths.Get())
+	_, err := BuildFacts("pi", "widget-abc", t.TempDir(), true, configpaths.Get())
 	if err == nil {
 		t.Fatal("BuildFacts must surface an unreadable prior-decision document")
 	}
@@ -419,7 +435,7 @@ func TestBuildFactsManagedConfigFromEnvFile(t *testing.T) {
 	scope := configpaths.ConfigScope{Kind: configpaths.ScopePerSlugUser, Dir: dir}
 	testutil.WriteFile(t, dir, filepath.Base(scope.EnvFile()), "OPENAI_API_KEY=sk-user\n")
 
-	f, err := BuildFacts("codex", slug, t.TempDir(), configpaths.Get())
+	f, err := BuildFacts("codex", slug, t.TempDir(), true, configpaths.Get())
 	if err != nil {
 		t.Fatalf("BuildFacts: %v", err)
 	}
@@ -439,7 +455,7 @@ func TestBuildFactsManagedConfigIgnoresADirectoryAtTheSecretPath(t *testing.T) {
 		t.Fatalf("mkdir: %v", err)
 	}
 
-	f, err := BuildFacts("pi", slug, t.TempDir(), configpaths.Get())
+	f, err := BuildFacts("pi", slug, t.TempDir(), true, configpaths.Get())
 	if err != nil {
 		t.Fatalf("BuildFacts: %v", err)
 	}
@@ -468,7 +484,7 @@ func TestBuildFactsManagedConfigIgnoresSeededInstructionFiles(t *testing.T) {
 	writeHostFile(t, dir, "CLAUDE.md", "# rules\n")
 	writeHostFile(t, dir, "skills/deploy/SKILL.md", "# deploy\n")
 
-	f, err := BuildFacts("claude-code", "widget-abc", t.TempDir(), configpaths.Get())
+	f, err := BuildFacts("claude-code", "widget-abc", t.TempDir(), true, configpaths.Get())
 	if err != nil {
 		t.Fatalf("BuildFacts: %v", err)
 	}
@@ -477,7 +493,7 @@ func TestBuildFactsManagedConfigIgnoresSeededInstructionFiles(t *testing.T) {
 	}
 
 	writeHostFile(t, dir, "settings.json", "{}")
-	f, err = BuildFacts("claude-code", "widget-abc", t.TempDir(), configpaths.Get())
+	f, err = BuildFacts("claude-code", "widget-abc", t.TempDir(), true, configpaths.Get())
 	if err != nil {
 		t.Fatalf("BuildFacts: %v", err)
 	}
@@ -494,7 +510,7 @@ func TestBuildFactsManagedConfigCountsAnInstructionNameOfAnotherAgent(t *testing
 	dir := filepath.Join(configpaths.Get().UserSlugConfigDir("widget-abc"), "claude")
 	writeHostFile(t, dir, "AGENTS.md", "# rules\n")
 
-	f, err := BuildFacts("claude-code", "widget-abc", t.TempDir(), configpaths.Get())
+	f, err := BuildFacts("claude-code", "widget-abc", t.TempDir(), true, configpaths.Get())
 	if err != nil {
 		t.Fatalf("BuildFacts: %v", err)
 	}
