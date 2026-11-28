@@ -250,6 +250,34 @@ var (
 	writeFile = os.WriteFile
 )
 
+// EnableLearnMode turns the experimental learn gate on in an isolated launcher
+// config, merging into the file SeedLauncherConfig wrote so its provisioning
+// opt-in and home: manifest survive. The journey suite runs learn surfaces off a
+// fresh home, where the gate is otherwise off (the production default) and the
+// surfaces would be refused.
+func EnableLearnMode(homeBase string) error {
+	path := filepath.Join(homeBase, configDirName, launcherConfigDirName, launcherConfigFileName)
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return fmt.Errorf("read launcher config: %w", err)
+	}
+	config := map[string]any{}
+	if err = json.Unmarshal(data, &config); err != nil {
+		return fmt.Errorf("parse launcher config: %w", err)
+	}
+	experimental, _ := config["experimental"].(map[string]any)
+	if experimental == nil {
+		experimental = map[string]any{}
+	}
+	experimental["learn-mode"] = true
+	config["experimental"] = experimental
+	merged, err := json.Marshal(config)
+	if err != nil {
+		return fmt.Errorf("marshal launcher config: %w", err)
+	}
+	return writeFile(path, merged, 0o600)
+}
+
 // envValue returns the value of name in env, or "" when it is absent.
 func envValue(env []string, name string) string {
 	for _, entry := range env {

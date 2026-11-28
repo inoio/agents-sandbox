@@ -119,6 +119,51 @@ func assertProvisioningEnabled(t *testing.T, data []byte) {
 	}
 }
 
+// assertLearnMode fails unless data's experimental.learn-mode equals want
+// (absent counts as false).
+func assertLearnMode(t *testing.T, data []byte, want bool) {
+	t.Helper()
+	var raw map[string]any
+	if err := json.Unmarshal(data, &raw); err != nil {
+		t.Fatalf("unmarshal launcher config: %v", err)
+	}
+	experimental, present := raw["experimental"].(map[string]any)
+	got, _ := experimental["learn-mode"].(bool)
+	if got != want {
+		t.Errorf("experimental.learn-mode = %v (present %v), want %v:\n%s", got, present, want, data)
+	}
+}
+
+// TestEnableLearnModeMergesIntoTheLauncherConfig pins that enabling the gate
+// keeps the launcher config SeedLauncherConfig wrote (its provisioning opt-in
+// and home: manifest) and adds experimental.learn-mode: true. The journey suite
+// runs learn surfaces off a fresh home where the gate is otherwise off.
+func TestEnableLearnModeMergesIntoTheLauncherConfig(t *testing.T) {
+	homeBase := t.TempDir()
+	files := map[string]string{ClaudeCodeConfigPath: ClaudeCodeSmokeConfig}
+	if err := SeedLauncherConfig(homeBase, files); err != nil {
+		t.Fatalf("SeedLauncherConfig: %v", err)
+	}
+	if err := EnableLearnMode(homeBase); err != nil {
+		t.Fatalf("EnableLearnMode: %v", err)
+	}
+
+	configPath := filepath.Join(homeBase, configDirName, launcherConfigDirName, launcherConfigFileName)
+	data, err := os.ReadFile(configPath)
+	if err != nil {
+		t.Fatalf("read launcher config: %v", err)
+	}
+	assertProvisioningEnabled(t, data)
+	assertLearnMode(t, data, true)
+	manifest, ok, err := homeconfig.ParseHomeConfig(configPath, data)
+	if err != nil {
+		t.Fatalf("parse launcher config: %v", err)
+	}
+	if !ok || len(manifest) != len(files) {
+		t.Errorf("EnableLearnMode dropped the home: manifest (ok=%v, entries=%d), config:\n%s", ok, len(manifest), data)
+	}
+}
+
 // TestSeedAgentSnippets pins that snippets land in the agent's config dir
 // under the isolated launcher config dir (XDG_CONFIG_HOME/agents-sandbox),
 // where the launcher's snippet merge reads them, and that none writes nothing.

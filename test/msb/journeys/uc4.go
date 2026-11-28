@@ -52,6 +52,7 @@ var uc4Journey = Journey{
 	Steps: []Step{
 		Given(StepFreshHome()),
 		And(StepSeedStub()),
+		And(StepEnableLearnMode()),
 		And(StepSeedHostConfig(uc4HostConfig)),
 		When(StepLaunch("run")),
 		Then(StepAssertFirstRunOffered(firstrun.ChoiceLearnFromHost)),

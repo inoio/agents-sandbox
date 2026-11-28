@@ -18,6 +18,7 @@ Not yet:
 Scenario: uc1-learn-by-using
   Given a fresh isolated home
   And the stub provider is provisioned into the VM
+  And the experimental learn gate is on
   When the user runs `agents-sandbox run`
   Then the first-run menu offers learn-by-using
   When the user chooses learn-by-using in the first-run menu
@@ -49,6 +50,7 @@ Not yet:
 Scenario: uc4-learn-from-host
   Given a fresh isolated home
   And the stub provider is provisioned into the VM
+  And the experimental learn gate is on
   And the host holds the harness's own config
   When the user runs `agents-sandbox run`
   Then the first-run menu offers learn-from-host
@@ -79,6 +81,7 @@ Not yet:
 Scenario: config-learn-replay
   Given a fresh isolated home
   And the stub provider is provisioned into the VM
+  And the experimental learn gate is on
   And the user runs `agents-sandbox run --learn`
   And the user leaves the harness's own setup, if it shows one
   And the harness TUI comes up
@@ -112,6 +115,7 @@ Not yet:
 Scenario: attribution-observed-pair
   Given a fresh isolated home
   And the stub provider is provisioned into the VM
+  And the experimental learn gate is on
   And the host holds the harness's own config
   When the user runs `agents-sandbox run --learn`
   And the user leaves the harness's own setup, if it shows one
@@ -255,6 +259,7 @@ Scenario: proxy-observes-the-stub
   Given the run opts in with AGENTS_SANDBOX_JOURNEYS_PROXY_SPIKE
   And a fresh isolated home
   And the stub provider is provisioned into the VM
+  And the experimental learn gate is on
   When the user runs `agents-sandbox run --learn`
   Then the harness TUI comes up
   When the user sends the prompt "hello"
@@ -276,6 +281,7 @@ Not yet:
 Scenario: learn-exposed-login-key
   Given a fresh isolated home
   And the stub provider is provisioned into the VM
+  And the experimental learn gate is on
   And the harness's login store holds a plain-text API key
   When the user runs `agents-sandbox run --learn`
   Then the harness TUI comes up

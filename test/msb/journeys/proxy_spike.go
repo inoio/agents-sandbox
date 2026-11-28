@@ -18,6 +18,7 @@ var proxySpikeJourney = Journey{
 		Given(StepRequireOptIn(proxySpikeEnv, proxySpikeReason)),
 		And(StepFreshHome()),
 		And(StepSeedStub()),
+		And(StepEnableLearnMode()),
 		When(StepLaunch("run", "--learn")),
 		Then(StepWaitReady()),
 		When(StepSendPrompt(stubSpikePrompt)),

@@ -473,8 +473,8 @@ func TestBuildAllowsLearnWhenGatedOn(t *testing.T) {
 	_, err := Build(viperconfig.NewResolverWithConfig(viperconfig.Config{
 		Experimental: viperconfig.ExperimentalConfig{LearnMode: true},
 	}).Config(), cmd, &termiotest.Mock{})
-	if err != nil && strings.Contains(err.Error(), "experimental") {
-		t.Fatalf("Build with --learn and the gate on: err = %v, want no gate refusal", err)
+	if err != nil {
+		t.Fatalf("Build with --learn and the gate on: err = %v, want nil", err)
 	}
 }
 

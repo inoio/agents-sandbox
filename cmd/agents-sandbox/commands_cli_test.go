@@ -46,12 +46,29 @@ func TestFirstRunMenuReportsHostHomeResolutionFailure(t *testing.T) {
 	require.ErrorIs(t, err, homeErr, "the host-home cause must stay reachable through the wrapper")
 }
 
+// TestFirstRunMenuSkipsAllWorkWhenGateOff pins that with the experimental gate
+// off the menu does no first-run work at all: it returns before resolving the
+// host home or reading facts, so a broken host home or an unreadable prior
+// decision cannot surface a warning for a disabled feature.
+func TestFirstRunMenuSkipsAllWorkWhenGateOff(t *testing.T) {
+	configpathstest.WithMockConfigPathsHomeError(t, errors.New("no home"))
+
+	err := firstRunMenu(&termiotest.Mock{}, &options.RunOptions{}, "widget-abc", "pi")
+
+	require.NoError(t, err, "the gate off must skip the host-home and build-facts work")
+}
+
 // TestFirstRunMenuReportsBuildFactsError pins that a failed fact assembly (an
 // unknown agent name) reaches the caller, so offerFirstRunMenu can warn.
 func TestFirstRunMenuReportsBuildFactsError(t *testing.T) {
 	configpathstest.WithMockConfigPaths(t)
 
-	err := firstRunMenu(&termiotest.Mock{}, &options.RunOptions{}, "widget-abc", "not-a-registered-agent")
+	err := firstRunMenu(
+		&termiotest.Mock{},
+		&options.RunOptions{LearnModeEnabled: true},
+		"widget-abc",
+		"not-a-registered-agent",
+	)
 
 	require.Error(t, err)
 }

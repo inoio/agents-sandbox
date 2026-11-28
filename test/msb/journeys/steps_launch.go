@@ -54,6 +54,11 @@ func StepSeedHostConfig(build func(*Context) (map[string]string, error)) Step {
 	}}
 }
 
+// stepSeedStubName is StepSeedStub's step name, also the marker a guard test
+// uses to check a learn journey enables the gate after this step writes the
+// launcher config.
+const stepSeedStubName = "the stub provider is provisioned into the VM"
+
 // StepSeedStub starts the journey's host-side stub provider, storing it on the
 // context, and seeds the VM home: the startup smoke's `home:` manifest for the
 // harness (driver.Spec.Seeds.HomeManifest) with the adapter's stub files added.
@@ -63,7 +68,7 @@ func StepSeedHostConfig(build func(*Context) (map[string]string, error)) Step {
 // managed layer, and a fresh-home journey must still get the first-run menu.
 // The listener is closed by StartStubProvider's tb.Cleanup.
 func StepSeedStub() Step {
-	return Step{Name: "the stub provider is provisioned into the VM", Run: func(c *Context) error {
+	return Step{Name: stepSeedStubName, Run: func(c *Context) error {
 		provider, err := StartStubProvider(c.TB)
 		if err != nil {
 			return err
@@ -73,6 +78,21 @@ func StepSeedStub() Step {
 			return fmt.Errorf("seed the home: %w", err)
 		}
 		return nil
+	}}
+}
+
+// stepEnableLearnModeName is StepEnableLearnMode's step name, the marker a guard
+// test uses to check every learn journey enables the gate.
+const stepEnableLearnModeName = "the experimental learn gate is on"
+
+// StepEnableLearnMode turns the experimental.learn-mode gate on in the journey's
+// isolated launcher config, so the journey's own learn surfaces — the first-run
+// menu, a `run --learn`, a `config learn` replay — are not refused. The gate is
+// off by default in production; a learn journey must enable it. It must follow
+// StepSeedStub, which writes the launcher config it merges into.
+func StepEnableLearnMode() Step {
+	return Step{Name: stepEnableLearnModeName, Run: func(c *Context) error {
+		return driver.EnableLearnMode(c.Home)
 	}}
 }
 
