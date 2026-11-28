@@ -356,3 +356,27 @@ Scenario: home-hook
   And "journeys-home-hook.txt" is in the project on the host, owned by the host user
   When the user quits the harness and the launcher exits 0
 ```
+
+## agent-config-merge
+
+Runs on: opencode2
+
+Not yet:
+
+- claude-code, codex, goose, grok-build, hermes, kimi-code, mistral-vibe, oh-my-pi, opencode, pi, qwen-code: the agent-config merge journey drives opencode2; the snippet-over-drop-in merge contract is harness-independent (#791, #794)
+
+```gherkin
+Scenario: agent-config-merge
+  Given the journey runs on a project of its own (merge)
+  And a fresh isolated home
+  And the launcher provisions home files and a startup hook
+  And the host holds the harness's own config
+  And the launcher merges the agent's config snippets
+  And the launcher is configured
+  # check
+  And the VM file /home/dev/.journeys/home-note.txt holds the expected values
+  # check
+  And the VM file /home/dev/.config/opencode/dropin-note.txt holds the expected values
+  # check
+  And the agent's merged config in the VM holds the snippet's values
+```

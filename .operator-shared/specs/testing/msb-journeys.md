@@ -480,6 +480,24 @@ running one, and it clears the workspace file first, so a reused project cannot 
 itself. The hook contract is harness-independent: the journey drives opencode2, and every other harness
 carries an exemption saying so.
 
+### Agent-config merge (#791, #794 G)
+
+`agent-config-merge` (opencode2) drives the launcher's three config routes at once: a host drop-in
+copied by the provision rules, a `home:`-manifest file, and a launcher agent-config snippet. It reads
+each file back through a shell client (`StepAssertGuestFileContents`), so the assertions are on what
+the VM holds, not on a host-side fixture. Two facts the run pinned:
+
+- The snippet reaches the agent's merged config: the merged file holds the snippet's value.
+- The launcher writes its merged config at the agent's config path (`ConfigMerger.VMConfigPath`), which
+  is also the drop-in's destination, so a host drop-in file there does not survive: the merged file
+  holds neither the drop-in's overridden value nor a key only the drop-in set. The drop-in copy itself
+  does reach the VM — a second drop-in file is asserted by content — which is what tells the two apart.
+
+The journey needs its own project because the VM must boot under its own provisioning. It drives
+opencode2 as the suite's harness driver; the merge contract is harness-independent. Every provisioned
+value carries a token unique to the suite run, so a previous run's files in the reused home volume
+cannot satisfy an assertion for a run whose provisioning did nothing.
+
 ### Production-closure gate
 
 Add `internal/testutil/production_closure_contract_test.go`: run `go list -deps ./cmd/agents-sandbox`
