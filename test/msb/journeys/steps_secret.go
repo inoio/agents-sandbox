@@ -48,6 +48,10 @@ func StepSeedSecretStub() Step {
 	}
 }
 
+// secretWriteFile writes the edited launcher config. It is a seam so a test can
+// provoke a write failure without an unwritable directory, which uid 0 ignores.
+var secretWriteFile = os.WriteFile
+
 // seedSecretLauncher adds the startup trust hook and the host-only secret file.
 // The bundle retains the interception CA as well as the stub's own CA, so a
 // trust failure cannot masquerade as an unsupported substitution route. Every
@@ -80,7 +84,7 @@ func seedSecretLauncher(c *Context, facts SecretFacts) error {
 		return err
 	}
 	// gomutants:disable-next-line INTEGER_DECREMENT,INTEGER_INCREMENT reason="the mode of a seeded test config is not a contract; the launcher only reads it"
-	if err = os.WriteFile(path, data, 0o600); err != nil {
+	if err = secretWriteFile(path, data, 0o600); err != nil {
 		return fmt.Errorf("write the launcher config %s: %w", path, err)
 	}
 	secret, err := yaml.Marshal(map[string]envsecret.SecretSpec{

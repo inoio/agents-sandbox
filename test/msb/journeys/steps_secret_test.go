@@ -180,6 +180,7 @@ func TestSeedSecretLauncherReportsAMissingMalformedOrUnwritableConfig(t *testing
 		"valid":            {config: `{"home":{}}`},
 		"a bad home value": {config: `{"home":5}`, wantText: "home manifest"},
 		"malformed JSON":   {config: `{`, wantText: "decode the launcher config"},
+		"no config":        {wantText: "read the launcher config", wantErr: fs.ErrNotExist},
 	}
 	for name, tc := range cases {
 		t.Run(name, func(t *testing.T) {
@@ -199,10 +200,38 @@ func TestSeedSecretLauncherReportsAMissingMalformedOrUnwritableConfig(t *testing
 				t.Fatalf("valid config: %v", err)
 			case tc.wantText != "" && (err == nil || !strings.Contains(err.Error(), tc.wantText)):
 				t.Fatalf("error = %v, want text %q", err, tc.wantText)
-			case tc.config == "" && !errors.Is(err, fs.ErrNotExist):
-				t.Fatalf("missing config: error = %v, want the not-exist cause preserved", err)
+			}
+			if tc.wantErr != nil && !errors.Is(err, tc.wantErr) {
+				t.Fatalf("error = %v, want the %v cause preserved", err, tc.wantErr)
+			}
+			if tc.wantText != "" && errors.Unwrap(err) == nil {
+				t.Fatalf("error = %v, want its cause wrapped", err)
 			}
 		})
+	}
+}
+
+func TestSeedSecretLauncherReportsAnUnwritableConfig(t *testing.T) {
+	facts := *opencode2Harness.Secret
+	original := secretWriteFile
+	t.Cleanup(func() { secretWriteFile = original })
+
+	home := t.TempDir()
+	path := filepath.Join(home, "config", "agents-sandbox", "config.json")
+	if err := os.MkdirAll(filepath.Dir(path), 0o750); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, []byte(`{"home":{}}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	secretWriteFile = func(string, []byte, os.FileMode) error { return fs.ErrPermission }
+
+	err := seedSecretLauncher(&Context{TB: t, Home: home}, facts)
+	if err == nil || !strings.Contains(err.Error(), "write the launcher config") {
+		t.Fatalf("error = %v, want the write failure named", err)
+	}
+	if !errors.Is(err, fs.ErrPermission) {
+		t.Fatalf("error = %v, want the permission cause preserved", err)
 	}
 }
 
