@@ -224,11 +224,13 @@ The image is local, so there is nothing to pull. A cache entry written by the pr
 To force the refresh again — for example after the automatic pass warned that one image failed — delete the marker file and run a sandbox-creating command:
 
 ```console
-rm ~/.local/share/agents-sandbox/msb/.agents-sandbox/image-cache.version
+data="${XDG_DATA_HOME:-}"
+case "$data" in /*) ;; *) data="$HOME/.local/share" ;; esac
+rm "$data/agents-sandbox/msb/.agents-sandbox/image-cache.version"
 agents-sandbox run
 ```
 
-The marker lives in the launcher's runtime home: `~/.local/share/agents-sandbox/msb`, or `$XDG_DATA_HOME/agents-sandbox/msb` when `XDG_DATA_HOME` is set. Deleting it only costs the reload; the next run recreates it. `agents-sandbox doctor` reports the current state as `image cache current for msb <version>` or `image cache written by msb <version>; it will refresh on the next sandbox-creating run`.
+The marker lives in the launcher's runtime home, `$XDG_DATA_HOME/agents-sandbox/msb` when `XDG_DATA_HOME` is an absolute path and `~/.local/share/agents-sandbox/msb` otherwise. Deleting it only costs the reload; the next run recreates it. `agents-sandbox doctor` reports the current state as `image cache current for msb <version>` or `image cache written by msb <version>; it will refresh on the next sandbox-creating run`.
 
 ## State file errors
 

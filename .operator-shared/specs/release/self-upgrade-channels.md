@@ -151,11 +151,15 @@ A configured channel never reinstalls an older binary. The single exception is t
 the CLI grants `UpgradeOptions.AllowChannelSwitch` only for that flag. The restraint is deliberate, and two independent
 doors make a cross-line downgrade fail:
 
-- **The launcher state schema (deterministic).** State documents carry a schema version and an older binary refuses a
-  document a newer one wrote (`ErrStateSchemaUnsupported`, `internal/sandbox/state/schema.go`) rather than reading it, so
-  an older revision can never round-trip a newer revision's fields away; `state repair` will not quarantine a
-  valid-but-newer document. The 0.7 line is home schema 4 / root schema 2 (at v0.7.4); the 0.8 line is home 5 / root 4
-  (learn, first-run, project trust). A 0.7-line launcher on a project a 0.8 launcher has run therefore refuses to start.
+- **The launcher state schema (deterministic, schema-aware releases only).** State documents carry a schema version and a
+  schema-aware older binary refuses a document a newer one wrote (`ErrStateSchemaUnsupported`,
+  `internal/sandbox/state/schema.go`) rather than reading it, so such an older revision can never round-trip a newer
+  revision's fields away; `state repair` will not quarantine a valid-but-newer document. The 0.7 line is home schema 4 /
+  root schema 2 (at v0.7.4); the 0.8 line is home 5 / root 4 (learn, first-run, project trust). A 0.7-line launcher on a
+  project a 0.8 launcher has run therefore refuses to start. This protection only holds for a release that knows the
+  schema field: a **pre-schema** release (e.g. v0.6.0) neither stamps nor checks one, so downgrading to it and then
+  writing state can silently discard the fields it does not know. The deterministic refusal is a property of the schema
+  mechanism, not of every older binary.
 - **The microsandbox runtime database (version-pair dependent).** The runtime's database is forward-only: a runtime
   refuses a home carrying migrations it lacks ("database schema is newer than this msb binary"). This bites only when the
   older release pins a runtime whose migration set predates the home's. It does **not** block the 0.7 line's latest runtime
