@@ -9,6 +9,7 @@ import (
 
 	"github.com/inoio/agents-sandbox/internal/docslink"
 	"github.com/inoio/agents-sandbox/internal/sandbox/docker"
+	"github.com/inoio/agents-sandbox/internal/sandbox/msb"
 	"github.com/inoio/agents-sandbox/internal/sandbox/runtime"
 	"github.com/inoio/agents-sandbox/internal/termio"
 )
@@ -97,5 +98,26 @@ func checkMsb(ctx context.Context) ([]string, error) {
 		)
 	}
 	home := runtime.PrivateHome()
-	return []string{fmt.Sprintf("msb runtime installed at %s", filepath.Join(home, "bin"))}, nil
+	return []string{
+		fmt.Sprintf("msb runtime installed at %s", filepath.Join(home, "bin")),
+		imageCacheMarkerLine(),
+	}, nil
+}
+
+// imageCacheMarkerLine describes the image-cache marker for the msb check: the
+// cache is current when the recorded runtime matches the pinned one, and
+// otherwise the line names what the marker recorded and when the cache will be
+// refreshed. A marker that is missing or records no version reads as unknown.
+func imageCacheMarkerLine() string {
+	pinned := msb.PinnedRuntimeVersion()
+	recorded, ok := runtime.ImageCacheVersion()
+	// gomutants:disable-next-line EXPRESSION_REMOVE reason="pinned is PinnedRuntimeVersion(), a non-empty const, so a missing marker's ok=false with empty recorded can never satisfy recorded==pinned; ok only guards an equality the empty string already fails, and removing it cannot change the line"
+	if ok && recorded == pinned {
+		return fmt.Sprintf("image cache current for msb %s", pinned)
+	}
+	state := recorded
+	if state == "" {
+		state = "unknown"
+	}
+	return fmt.Sprintf("image cache written by msb %s; it will refresh on the next sandbox-creating run", state)
 }

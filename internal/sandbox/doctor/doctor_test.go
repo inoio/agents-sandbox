@@ -14,6 +14,7 @@ import (
 	"github.com/inoio/agents-sandbox/internal/configpaths/configpathstest"
 	"github.com/inoio/agents-sandbox/internal/sandbox/docker"
 	"github.com/inoio/agents-sandbox/internal/sandbox/docker/dockertest"
+	"github.com/inoio/agents-sandbox/internal/sandbox/msb"
 	"github.com/inoio/agents-sandbox/internal/sandbox/runtime"
 	"github.com/inoio/agents-sandbox/internal/termio/termiotest"
 )
@@ -120,6 +121,78 @@ func TestCheckMsbIgnoresMsbHomeAndMsbPathEnv(t *testing.T) {
 	if strings.Contains(outStr, legacyHome) {
 		t.Errorf("expected MSB_HOME/MSB_PATH to be ignored, got %q", outStr)
 	}
+}
+
+// TestCheckMsbReportsImageCacheMarker covers the msb check's image-cache line:
+// the marker lives under the private microsandbox home and records the runtime
+// version that last refreshed the cache, so a marker equal to the pinned runtime
+// reads as current and anything else reads as stale.
+func TestCheckMsbReportsImageCacheMarker(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	mockEnsureInstalled(t, false)
+
+	markerPath := runtime.ImageCacheMarkerPath()
+	pinned := msb.PinnedRuntimeVersion()
+	if pinned == "" {
+		t.Fatal("expected a non-empty pinned msb runtime version")
+	}
+
+	writeMarker := func(t *testing.T, content string) {
+		t.Helper()
+		if err := os.MkdirAll(filepath.Dir(markerPath), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(markerPath, []byte(content), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	t.Run("marker matches the pinned runtime", func(t *testing.T) {
+		writeMarker(t, pinned+"\n")
+
+		warnings, err := checkMsb(context.Background())
+		if err != nil {
+			t.Fatalf("checkMsb() error = %v", err)
+		}
+		joined := strings.Join(warnings, " ")
+		if !strings.Contains(joined, "image cache current for msb "+pinned) {
+			t.Errorf("expected a current-cache line for %q, got %q", pinned, joined)
+		}
+	})
+
+	t.Run("marker absent", func(t *testing.T) {
+		if err := os.Remove(markerPath); err != nil && !errors.Is(err, os.ErrNotExist) {
+			t.Fatal(err)
+		}
+
+		warnings, err := checkMsb(context.Background())
+		if err != nil {
+			t.Fatalf("checkMsb() error = %v", err)
+		}
+		joined := strings.Join(warnings, " ")
+		if !strings.Contains(
+			joined,
+			"image cache written by msb unknown; it will refresh on the next sandbox-creating run",
+		) {
+			t.Errorf("expected an unknown-cache line, got %q", joined)
+		}
+	})
+
+	t.Run("marker names another runtime", func(t *testing.T) {
+		writeMarker(t, "0.0.0-stale\n")
+
+		warnings, err := checkMsb(context.Background())
+		if err != nil {
+			t.Fatalf("checkMsb() error = %v", err)
+		}
+		joined := strings.Join(warnings, " ")
+		if !strings.Contains(
+			joined,
+			"image cache written by msb 0.0.0-stale; it will refresh on the next sandbox-creating run",
+		) {
+			t.Errorf("expected a stale-cache line naming the recorded version, got %q", joined)
+		}
+	})
 }
 
 func mockedCollectChecks(t *testing.T, warnings []string, errs []error) {

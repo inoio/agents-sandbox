@@ -116,6 +116,14 @@ func hostOpenerBlock() string {
 // agentLabelKey is the image label carrying the baked agent name.
 const agentLabelKey = "org.agents-sandbox.agent"
 
+// managedLabelKey and managedLabelValue are the image label a launcher-built
+// runner image carries to record launcher ownership. A destructive cache
+// operation requires it as proof the launcher owns the entry.
+const (
+	managedLabelKey   = "org.agents-sandbox.managed"
+	managedLabelValue = "true"
+)
+
 // dockerfileIDLabelKey is the image label carrying the content identity of the
 // baked runner image, used to skip rebuilds when nothing that affects the
 // image has changed.
@@ -735,7 +743,7 @@ USER dev
 ENV PATH="/home/dev/.local/bin:${PATH}"
 ENV AGENTS_SANDBOX_IMAGE_PATH="${PATH}"
 WORKDIR /workspace
-LABEL org.agents-sandbox.managed=true
+LABEL %s=%s
 LABEL org.agents-sandbox.base=$BASE_IMAGE
 LABEL org.agents-sandbox.dockerfile-id=$DOCKERFILE_ID
 LABEL org.agents-sandbox.identity.dockerfile-hash=$IDENTITY_PROJECT_DOCKERFILE_HASH
@@ -743,7 +751,7 @@ LABEL org.agents-sandbox.identity.agent-version=$IDENTITY_AGENT_VERSION
 LABEL org.agents-sandbox.identity.docker=$IDENTITY_DOCKER
 LABEL org.agents-sandbox.identity.user=$IDENTITY_USER
 `, pathMergeAsset, pathMergeDest, trustHelperAsset, trustHelperDest, trustHelperLicenseAsset, trustHelperLicenseDest,
-		hostOpenerBlock())
+		hostOpenerBlock(), managedLabelKey, managedLabelValue)
 }
 
 // RenderProjectDockerfile renders the runner Dockerfile exactly as it would be

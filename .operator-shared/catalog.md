@@ -164,8 +164,8 @@
 #### `specs/runner-image/` - Runner image build, composition, PATH, CA trust
 
 - `specs/runner-image/`
-  - Description: Runner-image contracts: `buildkit-build.md`, `ca-trust-helper.md`, `image-build.md`, `image-composition.md`, `login-shell-path.md`.
-  - Read If: The BuildKit builder selection/classic fallback or `DialHijack`, `image-cache-from`/`image-cache-to`; TLS interception or secret-substitution failures in an app (Java/Gradle, Chrome), or the `msb-trust` helper; image build/caching or `BuildOptions.Force`/`--rebuild`, `image.EnsureImage`/`Build`/`EnsureLoaded`; `RenderDockerfile`/stage composition, layer caching, agent install methods, the `dind`/`docker` switch, or custom-base handling; or runner-image PATH/login-shell (`-l`) handling.
+  - Description: Runner-image contracts: `buildkit-build.md`, `ca-trust-helper.md`, `image-build.md`, `image-cache-refresh.md`, `image-composition.md`, `login-shell-path.md`.
+  - Read If: The BuildKit builder selection/classic fallback or `DialHijack`, `image-cache-from`/`image-cache-to`; TLS interception or secret-substitution failures in an app (Java/Gradle, Chrome), or the `msb-trust` helper; image build/caching or `BuildOptions.Force`/`--rebuild`, `image.EnsureImage`/`Build`/`EnsureLoaded`; the post-msb-crossing cache refresh, the `image-cache.version` marker/`image-cache.lock`, the `commandRefreshesImageCache` preflight predicate, the doctor image-cache line, or a `registry error: Not authorized` on a locally built image; `RenderDockerfile`/stage composition, layer caching, agent install methods, the `dind`/`docker` switch, or custom-base handling; or runner-image PATH/login-shell (`-l`) handling.
 
 #### `specs/state/` - Persisted state model and upgrade/provenance state
 
@@ -259,6 +259,12 @@
 - `plans/2026-11-28-strict-config-transfer.md`
   - Description: TDD plan for the strict automatic config-transfer boundary, including the policy/parser feasibility gate, structural credential identities, dependent writes, and whole-config acceptance.
   - Read If: Executing #849 after the #897 assessment; defining transfer policies or implementing the sanitizer refactor, collision refusal, Apply dependencies, or their operational acceptance tests.
+- `plans/2026-11-29-msb-image-cache-refresh-design.md`
+  - Description: Design for the post-SDK-crossing image-cache refresh: a v0.7-cached runner manifest lacks `pull_auth: local_archive`, so v0.8 sandbox-create pulls Docker Hub and fails `Not authorized`; the chosen approach is a one-time forced re-load of launcher-owned runner images keyed on the pinned SDK version via a `$MSB_HOME/.agents-sandbox/image-cache.version` marker, hooked in the CLI preflight, with inform-don't-prompt UX. This design record is superseded on the walk rules by `specs/runner-image/image-cache-refresh.md`, which owns the current contract.
+  - Read If: Working on the msb image-cache refresh, the `image-cache.version` marker or `image-cache.lock`, the preflight hook, `docker.IsNotFound` for images, or a `registry error: Not authorized` on a locally built runner image after an msb update; or deciding where an existing-crossing repair belongs.
+- `plans/2026-11-29-msb-image-cache-refresh-plan.md`
+  - Description: TDD implementation plan for the msb image-cache refresh: the docker not-found classifier, the marker/freshness gate/lock, the per-ref reload walk, `RefreshRunnerImages`/`EnsureCacheFresh`, the CLI preflight hook and command predicate, the doctor line, the `msb`-tagged host regression test, and the docs/spec/changelog.
+  - Read If: Executing the image-cache-refresh work, or resuming it inline; touching `internal/sandbox/image/cache_refresh.go`, `cmd/agents-sandbox/commands.go`'s preflight, or the doctor image-cache line.
 - `plans/2026-11-29-msb-live-resize-design.md`
   - Description: Design for #917: adopt the SDK's live-resize operation model (`ModifyWithResizeTracking` + a bounded `WaitForResizeOperations`) so `vm.reconcileResourceConfig` reports per-resource guest convergence instead of hand-polling `Metrics`, with launcher-owned resize value types; records why the poll and the "runtime never unplugs memory" claim go away, and that root disk is not a tracked resource.
   - Read If: A live CPU/memory change is reported applied without guest confirmation, a refused or non-converged resize is silent, or the "the runtime never unplugs memory" note is trusted; or planning the auto-resize policy (#965).

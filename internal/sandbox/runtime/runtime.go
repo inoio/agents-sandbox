@@ -296,6 +296,34 @@ func runtimeLockDir() string {
 	return filepath.Join(PrivateHome(), ".agents-sandbox")
 }
 
+// ImageCacheStateDir returns the directory holding the launcher's bookkeeping
+// about the private microsandbox runtime home: the runtime lock and the
+// image-cache version marker. It delegates to runtimeLockDir so the lock and
+// marker share one owner and cannot drift apart.
+func ImageCacheStateDir() string {
+	return runtimeLockDir()
+}
+
+const imageCacheMarkerName = "image-cache.version"
+
+// ImageCacheMarkerPath returns the path of the file recording which microsandbox
+// runtime version last refreshed the launcher-owned runner image cache.
+func ImageCacheMarkerPath() string {
+	return filepath.Join(ImageCacheStateDir(), imageCacheMarkerName)
+}
+
+// ImageCacheVersion returns the runtime version recorded in the image-cache
+// marker and whether the marker is present. A missing or unreadable marker
+// reports ("", false) rather than an error, so a diagnostic caller can report an
+// unknown cache without failing.
+func ImageCacheVersion() (string, bool) {
+	data, err := os.ReadFile(ImageCacheMarkerPath())
+	if err != nil {
+		return "", false
+	}
+	return strings.TrimSpace(string(data)), true
+}
+
 func runtimeMismatchError(inspection Inspection, reason string) error {
 	return fmt.Errorf(
 		"msb runtime mismatch: required %s, installed %s at %s: %s",
