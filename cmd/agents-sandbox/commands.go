@@ -12,6 +12,7 @@ import (
 	"github.com/inoio/agents-sandbox/internal/configpaths"
 	"github.com/inoio/agents-sandbox/internal/git"
 	"github.com/inoio/agents-sandbox/internal/runoptions"
+	"github.com/inoio/agents-sandbox/internal/sandbox/image"
 	"github.com/inoio/agents-sandbox/internal/sandbox/naming"
 	"github.com/inoio/agents-sandbox/internal/sandbox/reprovision"
 	msbruntime "github.com/inoio/agents-sandbox/internal/sandbox/runtime"
@@ -177,7 +178,13 @@ func buildRootCmd(ui termio.UI) *cobra.Command {
 		if runoptions.ResolveMode(cmd).Previews() {
 			return applyPreviewHome()
 		}
-		return prepareMSBRuntime(cmd.Context(), ui, version)
+		if err := prepareMSBRuntime(cmd.Context(), ui, version); err != nil {
+			return err
+		}
+		if commandRefreshesImageCache(cmd) {
+			runImageCacheRefresh(cmd.Context(), ui)
+		}
+		return nil
 	}
 	extendRunCmd(ui, rootCmd)
 
@@ -216,6 +223,37 @@ var applyPreviewHome = msbruntime.ApplyPreviewHome
 // resolveIdentity derives the preflight's project identity. It is a var so the
 // cmd tests can install a cwd-keyed memo; production uses git.ResolveIdentity.
 var resolveIdentity = git.ResolveIdentity
+
+// refreshImageCache is the preflight's runner-image-cache refresh, a seam so the
+// cmd tests never reach the real marker, lock, or cache walk.
+var refreshImageCache = image.EnsureCacheFresh
+
+// runImageCacheRefresh refreshes the runner image cache for the microsandbox
+// update after a successful runtime preparation. A refresh failure is a warning,
+// never fatal: the command's own work can still proceed against the existing
+// cache.
+func runImageCacheRefresh(ctx context.Context, ui image.CacheRefreshUI) {
+	if _, err := refreshImageCache(ctx, ui); err != nil {
+		ui.Warnf("could not refresh the runner image cache for the microsandbox update: %v", err)
+	}
+}
+
+// commandRefreshesImageCache reports whether the command can create a sandbox,
+// and so should refresh the launcher-owned runner image cache before running
+// against microsandbox state a previous runtime may have written under an older
+// manifest scheme. The `sandbox run`/`shell` and `volume migrate`/`reset`/`edit`
+// subcommands carry the bare command names, so a Name switch covers them.
+func commandRefreshesImageCache(cmd *cobra.Command) bool {
+	if cmd == nil {
+		return false
+	}
+	switch cmd.Name() {
+	case cmdRun, cmdShell, cmdMigrate, cmdReset, cmdEdit:
+		return true
+	default:
+		return false
+	}
+}
 
 // commandNeedsMSBRuntime reports whether the root preflight should provision the
 // microsandbox runtime before the command body runs. Commands that only inspect
