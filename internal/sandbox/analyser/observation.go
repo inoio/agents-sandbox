@@ -339,6 +339,7 @@ func conflictedEnvVars(credentials []readback.Credential) map[string]bool {
 			if other.Value != first.Value ||
 				!slices.Equal(sortedUnique(other.Hosts), sortedUnique(first.Hosts)) {
 				conflicted[name] = true
+				// gomutants:disable-next-line INVERT_LOOP_CTRL reason="continuing re-sets the same name to true for every later disagreeing source, so the map is unchanged"
 				break
 			}
 		}

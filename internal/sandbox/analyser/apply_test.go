@@ -2185,6 +2185,40 @@ func TestApplyIgnoresAProjectScopeDeclaration(t *testing.T) {
 	assertNoFile(t, filepath.Join(cp.UserSlugConfigDir(testSlug), "opencode2", "opencode.jsonc"))
 }
 
+// TestApplyRevalidatesUnderTheLock: the plan the user accepted is rebuilt under
+// the lock, so a declaration a cooperating launcher removed while the prompt was
+// open refuses the dependent config instead of installing an orphan placeholder.
+func TestApplyRevalidatesUnderTheLock(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	cp := configpaths.Get()
+	scopeDir := cp.UserSlugConfigDir(testSlug)
+	require.NoError(t, envsecret.WriteSecretSpec(scopeDir, "OPENAI_API_KEY", envsecret.SecretSpec{
+		Value: "sk-before",
+		Hosts: []string{"api.openai.example"},
+	}))
+	restore := acquireApplyLock
+	acquireApplyLock = func(string, string) (func(), error) {
+		// The prompt was open while a cooperating launcher dropped the
+		// declaration this finding depends on.
+		if err := os.Remove(filepath.Join(scopeDir, "env.secret.yaml")); err != nil {
+			return nil, err
+		}
+		return func() {}, nil
+	}
+	t.Cleanup(func() { acquireApplyLock = restore })
+
+	ui, _ := interactiveUI()
+	results := Apply(
+		[]Finding{dependentManagedConfigFinding()},
+		ApplyOptions{Paths: cp, Slug: testSlug, Agent: testManagedConfigAgent, UI: ui, Mode: options.ModeRun},
+	)
+
+	require.Equal(t, OutcomeSkipped, results[0].Outcome,
+		"%+v; the pre-prompt plan passed but the declaration is gone under the lock", results[0])
+	require.Contains(t, results[0].Note, "OPENAI_API_KEY")
+	assertNoFile(t, filepath.Join(scopeDir, "opencode2", "opencode.jsonc"))
+}
+
 // TestApplyTakesThePerSlugLockForAPerSlugWrite pins that a finding's per-slug
 // writes run under the slug's mutation lock, keyed on the repo slug (shared by
 // every checkout of the remote), and that the lock is released afterwards.

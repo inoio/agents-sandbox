@@ -206,7 +206,10 @@ func newManagedConfigFinding(configPath, content string, requiresEnvVars []strin
 func requiredEnvVars(credentials []readback.Credential, allowed map[string]bool) []string {
 	var names []string
 	for _, credential := range credentials {
-		if credential.EnvVar != "" && allowed[credential.EnvVar] {
+		// A name AllowedEnvVars does not admit is not substituted, so it never
+		// becomes a placeholder and is not a dependency. The sanitizer refuses
+		// such a file before a finding is built.
+		if allowed[credential.EnvVar] {
 			names = append(names, credential.EnvVar)
 		}
 	}

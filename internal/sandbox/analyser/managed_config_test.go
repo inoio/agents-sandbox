@@ -593,11 +593,13 @@ func TestManagedConfigRefusesAConflictedNameEvenWhenAllowed(t *testing.T) {
 	home := t.TempDir()
 	const secret = "sk-one"
 	writeManagedConfig(t, home, managedConfigTestPath, "{\n  \"apiKey\": \""+secret+"\"\n}\n")
+	logger := &termiotest.Mock{}
 
 	findings := ManagedConfigFindings(ManagedConfigFacts{
 		Home:          home,
 		Agent:         "opencode2",
 		SecretEnvVars: []string{"OPENAI_API_KEY"},
+		Logger:        logger,
 		ReadBack: changedConfigBack(
 			managedConfigTestPath,
 			testStaticCredential(managedConfigTestPath, "OPENAI_API_KEY", secret),
@@ -606,6 +608,39 @@ func TestManagedConfigRefusesAConflictedNameEvenWhenAllowed(t *testing.T) {
 	})
 
 	require.Empty(t, findings, "a conflicted name is refused, not substituted")
+	require.Len(t, logger.WarnCalls, 1, "the refusal is reported")
+	require.Contains(t, logger.WarnCalls[0], "OPENAI_API_KEY")
+	require.Contains(t, logger.WarnCalls[0], managedConfigTestPath)
+}
+
+// TestManagedConfigKeepsGoingAfterAConflictedFile: a refused file does not stop
+// the batch; a later changed file with an agreeing credential is still written
+// back.
+func TestManagedConfigKeepsGoingAfterAConflictedFile(t *testing.T) {
+	home := t.TempDir()
+	const conflictedValue = "sk-conflicted"
+	writeManagedConfig(t, home, managedConfigTestPath, "{\n  \"apiKey\": \""+conflictedValue+"\"\n}\n")
+	const cleanPath = ".config/opencode/opencode.clean.jsonc"
+	const cleanValue = "sk-clean"
+	writeManagedConfig(t, home, cleanPath, "{\n  \"apiKey\": \""+cleanValue+"\"\n}\n")
+
+	findings := ManagedConfigFindings(ManagedConfigFacts{
+		Home:          home,
+		Agent:         "opencode2",
+		SecretEnvVars: []string{"OPENAI_API_KEY", "MOONSHOT_API_KEY"},
+		ReadBack: readback.ReadBack{
+			ConfigPaths: []string{managedConfigTestPath, cleanPath},
+			Changed:     []string{managedConfigTestPath, cleanPath},
+			Static: []readback.Credential{
+				testStaticCredential(managedConfigTestPath, "OPENAI_API_KEY", conflictedValue),
+				testStaticCredential(".env", "OPENAI_API_KEY", "sk-other"),
+				testStaticCredential(cleanPath, "MOONSHOT_API_KEY", cleanValue),
+			},
+		},
+	})
+
+	require.Len(t, findings, 1, "the conflicted file is refused and the clean one is processed")
+	require.Equal(t, "opencode.clean.jsonc", findings[0].Writes[0].ManagedConfig.Name)
 }
 
 // TestManagedConfigSkipsANonSnippetName pins that a candidate the agent's

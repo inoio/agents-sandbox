@@ -664,6 +664,48 @@ func TestObservationSecretRefusesAConflictBehindAnEmptyValueSource(t *testing.T)
 	require.Empty(t, findings[0].Writes, "the empty value does not stop the conflict scan")
 }
 
+// TestObservationSecretConflictDoesNotStopLaterNames: a conflicted name yields
+// its report-only finding and the scan goes on, so a later name still gets its
+// secret finding rather than being skipped behind the refusal.
+func TestObservationSecretConflictDoesNotStopLaterNames(t *testing.T) {
+	findings := ObservationFindings(SessionFacts{
+		Current: narrowNone(),
+		ReadBack: readback.ReadBack{Static: []readback.Credential{
+			{
+				Kind: readback.CredentialStatic, EnvVar: "CORP_WEST_API_KEY", Provider: "corp-west",
+				Hosts: []string{"west.example"}, Value: "sk-west",
+			},
+			{
+				Kind: readback.CredentialStatic, EnvVar: "CORP_WEST_API_KEY", Provider: "corp_west",
+				Hosts: []string{"corpwest.example"}, Value: "sk-corp",
+			},
+			{
+				Kind: readback.CredentialStatic, EnvVar: "OPENAI_API_KEY", Provider: "openai",
+				Hosts: []string{"api.openai.example"}, Value: "sk-clean",
+			},
+		}},
+	})
+
+	require.Len(t, findings, 2, "the conflicted name and the later clean name each yield a finding")
+	require.Empty(t, findings[0].Writes, "the conflicted name proposes no write")
+	require.Len(t, findings[1].Writes, 1, "the later name still gets its secret finding")
+	require.Equal(t, "OPENAI_API_KEY", findings[1].Writes[0].Secret.EnvVar)
+}
+
+// TestConflictedEnvVarsIgnoresNamelessAndValuelessSources pins the identity
+// filter: a credential with no env-var name or no value is not a secret and takes
+// no part, so neither can make a name look conflicted.
+func TestConflictedEnvVarsIgnoresNamelessAndValuelessSources(t *testing.T) {
+	conflicted := conflictedEnvVars([]readback.Credential{
+		{Kind: readback.CredentialStatic, EnvVar: "", Hosts: []string{"a.example"}, Value: "sk-a"},
+		{Kind: readback.CredentialStatic, EnvVar: "", Hosts: []string{"b.example"}, Value: "sk-b"},
+		{Kind: readback.CredentialStatic, EnvVar: "OPENAI_API_KEY", Hosts: []string{"a.example"}, Value: ""},
+		{Kind: readback.CredentialStatic, EnvVar: "OPENAI_API_KEY", Hosts: []string{"b.example"}, Value: ""},
+	})
+
+	require.Empty(t, conflicted, "a nameless or valueless source is not a secret identity")
+}
+
 // TestObservationSecretEmptyValueYieldsNoFinding: an empty static value is not
 // a secret, so a source with an empty value yields no finding alone and
 // contributes nothing to a merge — the non-empty source's hosts alone scope the

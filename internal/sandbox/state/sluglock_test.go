@@ -1,6 +1,9 @@
 package state
 
 import (
+	"errors"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -54,4 +57,88 @@ func TestAcquireSlugLockNeedsASlugAndName(t *testing.T) {
 	if _, err := AcquireSlugLock("proj", ""); err == nil {
 		t.Error("empty name: err = nil, want an error")
 	}
+}
+
+// TestAcquireSlugLockCreatesANarrowLockFile pins the lock file's mode and its
+// directory's: a group- or world-accessible lock would let another user's process
+// observe or interfere with a slug's lock.
+func TestAcquireSlugLockCreatesANarrowLockFile(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+
+	release, err := AcquireSlugLock("proj", "learn-apply.lock")
+	if err != nil {
+		t.Fatalf("AcquireSlugLock: %v", err)
+	}
+	t.Cleanup(release)
+
+	path := slugLockPath("proj", "learn-apply.lock")
+	fileInfo, err := os.Stat(path)
+	if err != nil {
+		t.Fatalf("stat %s: %v", path, err)
+	}
+	if got := fileInfo.Mode().Perm(); got != 0o600 {
+		t.Errorf("lock file mode = %#o; want 0o600", got)
+	}
+	dirInfo, err := os.Stat(filepath.Dir(path))
+	if err != nil {
+		t.Fatalf("stat %s: %v", filepath.Dir(path), err)
+	}
+	if got := dirInfo.Mode().Perm(); got != 0o700 {
+		t.Errorf("lock dir mode = %#o; want 0o700", got)
+	}
+}
+
+// TestAcquireSlugLockReportsAMkdirFailure pins that a lock-directory failure is
+// returned rather than swallowed.
+func TestAcquireSlugLockReportsAMkdirFailure(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	restore := mkdirSlugLock
+	mkdirSlugLock = func(string, os.FileMode) error { return errors.New("mkdir boom") }
+	t.Cleanup(func() { mkdirSlugLock = restore })
+
+	_, err := AcquireSlugLock("proj", "learn-apply.lock")
+	if err == nil || !strings.Contains(err.Error(), "mkdir boom") {
+		t.Fatalf("err = %v; want the mkdir failure", err)
+	}
+}
+
+// TestAcquireSlugLockReleasesItsClaimAfterAFailedOpen pins that a failed open
+// leaves no registry claim behind: a later acquire of the same lock succeeds
+// rather than deadlocking on a lock this process never holds.
+func TestAcquireSlugLockReleasesItsClaimAfterAFailedOpen(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	restore := openSlugLock
+	openSlugLock = func(string, int, os.FileMode) (*os.File, error) { return nil, errors.New("open boom") }
+
+	_, err := AcquireSlugLock("proj", "learn-apply.lock")
+	if err == nil || !strings.Contains(err.Error(), "open boom") {
+		t.Fatalf("err = %v; want the open failure", err)
+	}
+
+	openSlugLock = restore
+	release, err := AcquireSlugLock("proj", "learn-apply.lock")
+	if err != nil {
+		t.Fatalf("reacquire after a failed open: %v; want the failed attempt to release its claim", err)
+	}
+	release()
+}
+
+// TestAcquireSlugLockReleasesItsClaimAfterAFailedFlock pins the same for a failed
+// flock.
+func TestAcquireSlugLockReleasesItsClaimAfterAFailedFlock(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	restore := flockSlugLock
+	flockSlugLock = func(*os.File) error { return errors.New("flock boom") }
+
+	_, err := AcquireSlugLock("proj", "learn-apply.lock")
+	if err == nil || !strings.Contains(err.Error(), "flock boom") {
+		t.Fatalf("err = %v; want the flock failure", err)
+	}
+
+	flockSlugLock = restore
+	release, err := AcquireSlugLock("proj", "learn-apply.lock")
+	if err != nil {
+		t.Fatalf("reacquire after a failed flock: %v; want the failed attempt to release its claim", err)
+	}
+	release()
 }
