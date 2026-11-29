@@ -2219,6 +2219,39 @@ func TestApplyRevalidatesUnderTheLock(t *testing.T) {
 	assertNoFile(t, filepath.Join(scopeDir, "opencode2", "opencode.jsonc"))
 }
 
+// TestApplyRevalidationReportsAReadError: a declaration that becomes unreadable
+// while the prompt is open refuses the file with the read error on the result, so
+// the failure is not reported as a merely missing declaration.
+func TestApplyRevalidationReportsAReadError(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	cp := configpaths.Get()
+	scopeDir := cp.UserSlugConfigDir(testSlug)
+	require.NoError(t, envsecret.WriteSecretSpec(scopeDir, "OPENAI_API_KEY", envsecret.SecretSpec{
+		Value: "sk-before",
+		Hosts: []string{"api.openai.example"},
+	}))
+	restore := acquireApplyLock
+	acquireApplyLock = func(string, string) (func(), error) {
+		broken := []byte("OPENAI_API_KEY: [broken\n")
+		if err := os.WriteFile(filepath.Join(scopeDir, "env.secret.yaml"), broken, 0o600); err != nil {
+			return nil, err
+		}
+		return func() {}, nil
+	}
+	t.Cleanup(func() { acquireApplyLock = restore })
+
+	ui, _ := interactiveUI()
+	results := Apply(
+		[]Finding{dependentManagedConfigFinding()},
+		ApplyOptions{Paths: cp, Slug: testSlug, Agent: testManagedConfigAgent, UI: ui, Mode: options.ModeRun},
+	)
+
+	require.Equal(t, OutcomeSkipped, results[0].Outcome, "%+v", results[0])
+	require.Contains(t, results[0].Note, "cannot be read")
+	require.NotEmpty(t, results[0].Err, "the read error is carried on the result")
+	assertNoFile(t, filepath.Join(scopeDir, "opencode2", "opencode.jsonc"))
+}
+
 // TestApplyTakesThePerSlugLockForAPerSlugWrite pins that a finding's per-slug
 // writes run under the slug's mutation lock, keyed on the repo slug (shared by
 // every checkout of the remote), and that the lock is released afterwards.

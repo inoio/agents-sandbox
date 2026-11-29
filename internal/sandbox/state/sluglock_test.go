@@ -88,17 +88,21 @@ func TestAcquireSlugLockCreatesANarrowLockFile(t *testing.T) {
 	}
 }
 
+// errSlugLockBoom is the sentinel the failure-path tests inject, so each can
+// assert the wrapped cause survives: an ERRORF_WRAP that drops %w would lose it.
+var errSlugLockBoom = errors.New("slug lock boom")
+
 // TestAcquireSlugLockReportsAMkdirFailure pins that a lock-directory failure is
-// returned rather than swallowed.
+// returned, wrapping its cause, rather than swallowed.
 func TestAcquireSlugLockReportsAMkdirFailure(t *testing.T) {
 	configpathstest.WithMockConfigPaths(t)
 	restore := mkdirSlugLock
-	mkdirSlugLock = func(string, os.FileMode) error { return errors.New("mkdir boom") }
+	mkdirSlugLock = func(string, os.FileMode) error { return errSlugLockBoom }
 	t.Cleanup(func() { mkdirSlugLock = restore })
 
 	_, err := AcquireSlugLock("proj", "learn-apply.lock")
-	if err == nil || !strings.Contains(err.Error(), "mkdir boom") {
-		t.Fatalf("err = %v; want the mkdir failure", err)
+	if !errors.Is(err, errSlugLockBoom) {
+		t.Fatalf("err = %v; want the mkdir failure wrapped", err)
 	}
 }
 
@@ -108,11 +112,11 @@ func TestAcquireSlugLockReportsAMkdirFailure(t *testing.T) {
 func TestAcquireSlugLockReleasesItsClaimAfterAFailedOpen(t *testing.T) {
 	configpathstest.WithMockConfigPaths(t)
 	restore := openSlugLock
-	openSlugLock = func(string, int, os.FileMode) (*os.File, error) { return nil, errors.New("open boom") }
+	openSlugLock = func(string, int, os.FileMode) (*os.File, error) { return nil, errSlugLockBoom }
 
 	_, err := AcquireSlugLock("proj", "learn-apply.lock")
-	if err == nil || !strings.Contains(err.Error(), "open boom") {
-		t.Fatalf("err = %v; want the open failure", err)
+	if !errors.Is(err, errSlugLockBoom) {
+		t.Fatalf("err = %v; want the open failure wrapped", err)
 	}
 
 	openSlugLock = restore
@@ -128,11 +132,11 @@ func TestAcquireSlugLockReleasesItsClaimAfterAFailedOpen(t *testing.T) {
 func TestAcquireSlugLockReleasesItsClaimAfterAFailedFlock(t *testing.T) {
 	configpathstest.WithMockConfigPaths(t)
 	restore := flockSlugLock
-	flockSlugLock = func(*os.File) error { return errors.New("flock boom") }
+	flockSlugLock = func(*os.File) error { return errSlugLockBoom }
 
 	_, err := AcquireSlugLock("proj", "learn-apply.lock")
-	if err == nil || !strings.Contains(err.Error(), "flock boom") {
-		t.Fatalf("err = %v; want the flock failure", err)
+	if !errors.Is(err, errSlugLockBoom) {
+		t.Fatalf("err = %v; want the flock failure wrapped", err)
 	}
 
 	flockSlugLock = restore
