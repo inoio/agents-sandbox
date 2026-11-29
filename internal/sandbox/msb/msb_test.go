@@ -2410,6 +2410,9 @@ func TestRealSandboxHandleWaitForResizeOperationsFoldsWaitError(t *testing.T) {
 	if !errors.As(err, &waitErr) || waitErr.Reason != ResizeWaitReason("superseded") {
 		t.Fatalf("err = %v, want ResizeWaitError{superseded}", err)
 	}
+	if got := waitErr.Error(); got != "the live resize wait failed: superseded" {
+		t.Fatalf("Error() = %q, want the reason in the message", got)
+	}
 	if len(statuses) != 1 || statuses[0].Resource != ResizeResourceMemory ||
 		statuses[0].State != ResizeConvergenceConverging {
 		t.Fatalf("statuses = %+v, want the wait error's partial memory=converging", statuses)
