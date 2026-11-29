@@ -2314,3 +2314,40 @@ func TestRealSandboxHandleMetricsAndLogsDelegation(t *testing.T) {
 		}
 	})
 }
+
+func TestRealSandboxHandleWaitForResizeOperationsFoldsTimeout(t *testing.T) {
+	swapSeam(t, &realSandboxHandleWaitForResizeOperations, func(
+		_ *msbSdk.Sandbox, _ context.Context, _ []msbSdk.ResizeOperation, _ time.Duration,
+	) ([]msbSdk.ResourceResizeStatus, error) {
+		return []msbSdk.ResourceResizeStatus{{
+			Resource: msbSdk.ResourceMemory, State: msbSdk.ResourceConvergenceStateConverging,
+		}}, &msbSdk.ResizeTimeoutError{Status: []msbSdk.ResourceResizeStatus{{
+			Resource: msbSdk.ResourceCPUs, State: msbSdk.ResourceConvergenceStateApplied,
+		}}}
+	})
+
+	statuses, err := realSandboxHandle{}.WaitForResizeOperations(
+		context.Background(), nil, time.Second,
+	)
+	if !errors.Is(err, ErrResizeTimeout) {
+		t.Fatalf("err = %v, want ErrResizeTimeout", err)
+	}
+	if len(statuses) != 1 || statuses[0].Resource != ResizeResourceCPUs ||
+		statuses[0].State != ResizeConvergenceApplied {
+		t.Fatalf("statuses = %+v, want the timeout's partial cpus=applied", statuses)
+	}
+}
+
+func TestRealSandboxHandleWaitForResizeOperationsFoldsWaitError(t *testing.T) {
+	swapSeam(t, &realSandboxHandleWaitForResizeOperations, func(
+		_ *msbSdk.Sandbox, _ context.Context, _ []msbSdk.ResizeOperation, _ time.Duration,
+	) ([]msbSdk.ResourceResizeStatus, error) {
+		return nil, &msbSdk.ResizeWaitError{Reason: msbSdk.ResizeWaitSuperseded}
+	})
+
+	_, err := realSandboxHandle{}.WaitForResizeOperations(context.Background(), nil, time.Second)
+	var waitErr *ResizeWaitError
+	if !errors.As(err, &waitErr) || waitErr.Reason != ResizeWaitReason("superseded") {
+		t.Fatalf("err = %v, want ResizeWaitError{superseded}", err)
+	}
+}

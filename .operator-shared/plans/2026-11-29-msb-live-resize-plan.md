@@ -211,7 +211,7 @@ func TestRealSandboxHandleWaitForResizeOperationsFoldsTimeout(t *testing.T) {
 		return []msbSdk.ResourceResizeStatus{{
 			Resource: msbSdk.ResourceMemory, State: msbSdk.ResourceConvergenceStateConverging,
 		}}, &msbSdk.ResizeTimeoutError{Status: []msbSdk.ResourceResizeStatus{{
-			Resource: msbSdk.ResourceCpus, State: msbSdk.ResourceConvergenceStateApplied,
+			Resource: msbSdk.ResourceCPUs, State: msbSdk.ResourceConvergenceStateApplied,
 		}}}
 	})
 
@@ -289,23 +289,18 @@ func (w realSandboxHandle) ModifyWithResizeTracking(
 func (w realSandboxHandle) WaitForResizeOperations(
 	ctx context.Context, ops []ResizeOperation, timeout time.Duration,
 ) ([]ResizeStatus, error) {
-	sdkOps, err := resizeOperationsTo(ops)
-	if err != nil {
+	statuses, err := realSandboxHandleWaitForResizeOperations(w.handle, ctx, resizeOperationsTo(ops), timeout)
+	// The seam returns the concrete SDK error unwrapped, so a type switch is exact.
+	switch typed := err.(type) {
+	case nil:
+		return resizeStatusesFrom(statuses), nil
+	case *msbSdk.ResizeTimeoutError:
+		return resizeStatusesFrom(typed.Status), fmt.Errorf("%w: %w", ErrResizeTimeout, typed)
+	case *msbSdk.ResizeWaitError:
+		return resizeStatusesFrom(typed.Status), &ResizeWaitError{Reason: ResizeWaitReason(typed.Reason)}
+	default:
 		return nil, err
 	}
-	statuses, err := realSandboxHandleWaitForResizeOperations(w.handle, ctx, sdkOps, timeout)
-	if err == nil {
-		return resizeStatusesFrom(statuses), nil
-	}
-	var timeoutErr *msbSdk.ResizeTimeoutError
-	if errors.As(err, &timeoutErr) {
-		return resizeStatusesFrom(timeoutErr.Status), fmt.Errorf("%w: %w", ErrResizeTimeout, err)
-	}
-	var waitErr *msbSdk.ResizeWaitError
-	if errors.As(err, &waitErr) {
-		return resizeStatusesFrom(waitErr.Status), &ResizeWaitError{Reason: ResizeWaitReason(waitErr.Reason)}
-	}
-	return nil, err
 }
 ```
 
