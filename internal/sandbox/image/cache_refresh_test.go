@@ -134,15 +134,16 @@ func TestRefreshReloadsEachRef(t *testing.T) {
 	unmappableRef := "agents-sandbox/runner-" + slug + ":4e8oeqohbmalok"
 	foreignRef := "ghcr.io/foreign/image:latest"
 	wantTag := naming.DockerImageRef(slug, "opencode")
+	const wantImageID = "sha256:0123456789abcdef0000"
 
-	var inspectedTags, savedTags, loadedRefs []string
+	var inspectedTags, savedImageIDs, loadedRefs []string
 	dclient := &dockertest.MockDockerClient{
 		ImageInspectFn: func(_ context.Context, tag string, _ ...client.ImageInspectOption) (client.ImageInspectResult, error) {
 			inspectedTags = append(inspectedTags, tag)
-			return client.ImageInspectResult{ID: "sha256:0123456789abcdef0000"}, nil
+			return client.ImageInspectResult{ID: wantImageID}, nil
 		},
 		ImageSaveFn: func(_ context.Context, refs []string, _ ...client.ImageSaveOption) (client.ImageSaveResult, error) {
-			savedTags = append(savedTags, refs...)
+			savedImageIDs = append(savedImageIDs, refs...)
 			return io.NopCloser(nil), nil
 		},
 	}
@@ -171,8 +172,8 @@ func TestRefreshReloadsEachRef(t *testing.T) {
 	if !slices.Equal(inspectedTags, []string{wantTag, wantTag}) {
 		t.Errorf("inspected Docker tags = %v, want %q per ref", inspectedTags, wantTag)
 	}
-	if !slices.Equal(savedTags, []string{wantTag, wantTag}) {
-		t.Errorf("saved Docker tags = %v, want %q per ref", savedTags, wantTag)
+	if !slices.Equal(savedImageIDs, []string{wantImageID, wantImageID}) {
+		t.Errorf("saved Docker images = %v, want the inspected image id %q per ref", savedImageIDs, wantImageID)
 	}
 	if !slices.Equal(report.Reloaded, []string{contentRef, nameRef}) {
 		t.Errorf("report.Reloaded = %v", report.Reloaded)

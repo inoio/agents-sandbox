@@ -106,8 +106,10 @@ a crossing.
      failed, so the marker still stamps. On a match, `reloadRunnerImage` does the
      `ImageSave` then `ImageLoad` sequence under the reference (`EnsureLoaded`'s
      save/close/load order), rewriting the manifest for this ref under the
-     current runtime. A name ref (empty `ContentID`) reloads as before. Success
-     appends to `report.Reloaded`.
+     current runtime. The save targets the inspected immutable image id, not the
+     mutable tag, so a rebuild that retags between the inspect and the save
+     cannot load content the ref does not name. A name ref (empty `ContentID`)
+     reloads as before. Success appends to `report.Reloaded`.
    - Inspect returns a **Docker not-found** (`docker.IsNotFound`, moby
      `errdefs.IsNotFound`) — the **only** removal rule, gated on ownership:
      `mclient.ImageInspect(ctx, ref)` must report the launcher ownership label

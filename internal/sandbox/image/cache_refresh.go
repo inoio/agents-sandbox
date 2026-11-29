@@ -236,7 +236,7 @@ func refreshRunnerImage(
 			)
 			return
 		}
-		if reloadRunnerImage(ctx, dclient, mclient, ref, tag) != nil {
+		if reloadRunnerImage(ctx, dclient, mclient, ref, inspect.ID) != nil {
 			report.Failed = append(report.Failed, ref)
 		} else {
 			report.Reloaded = append(report.Reloaded, ref)
@@ -260,15 +260,18 @@ func refreshRunnerImage(
 	}
 }
 
-// reloadRunnerImage saves the Docker image under tag and loads it into the
+// reloadRunnerImage saves the Docker image with imageID and loads it into the
 // microsandbox cache under ref, mirroring EnsureLoaded's save/close/load order.
+// It saves by the immutable image id the caller already inspected, not by the
+// mutable tag, so a retag between the inspect and the save cannot load content
+// the reference does not name.
 func reloadRunnerImage(
 	ctx context.Context,
 	dclient docker.Client,
 	mclient msb.ImageStore,
-	ref, tag string,
+	ref, imageID string,
 ) error {
-	saveResult, err := dclient.ImageSave(ctx, []string{tag})
+	saveResult, err := dclient.ImageSave(ctx, []string{imageID})
 	if err != nil {
 		return err
 	}
