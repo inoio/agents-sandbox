@@ -260,11 +260,11 @@ func usedRequestCount(destinations []channel.Destination) int {
 // provider key, or two inline entries. When every source agrees on the value and
 // the host/header scope they are one secret and the finding merges them; when
 // they disagree the name is ambiguous and is refused rather than migrated,
-// because merging would scope one value to the other's hosts or pick one value
-// for both. An empty value is not a secret, so a source with an empty value
-// contributes no finding and no hosts. A credential with no env-var name cannot
-// be scoped, and a name with no host after the merge is not migrated: neither
-// yields a finding.
+// because merging would scope one value to the other's hosts or header scope, or
+// pick one value for both. An empty value is not a secret, so a source with an
+// empty value contributes no finding and no hosts. A credential with no env-var
+// name cannot be scoped, and a name with no host after the merge is not
+// migrated: neither yields a finding.
 func (s SessionFacts) secretFindings() []Finding {
 	var names []string
 	merged := map[string]mergedSecret{}
@@ -320,9 +320,12 @@ type mergedSecret struct {
 // conflictedEnvVars returns the env-var names two sources claim with a different
 // value, host, or header scope: no single secret can represent them, so the name
 // is refused rather than migrated, unioned, or resolved to the first or last
-// source. Credentials with an empty value are not secrets and take no part. The
-// rule is shared by the proposal and the managed-config write-back, so a name the
-// proposal refuses is also one the write-back will not substitute.
+// source. It compares the read-back's raw entry host and header-field hint, not
+// the attribution-resolved scope a merged finding carries, so a pair the merge
+// would scope differently is refused here as well. Credentials with an empty
+// value are not secrets and take no part. The rule is shared by the proposal and
+// the managed-config write-back, so a name the proposal refuses is also one the
+// write-back will not substitute.
 func conflictedEnvVars(credentials []readback.Credential) map[string]bool {
 	byName := map[string][]readback.Credential{}
 	for _, credential := range credentials {

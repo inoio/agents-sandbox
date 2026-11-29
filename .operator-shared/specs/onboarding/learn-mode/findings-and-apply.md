@@ -69,7 +69,7 @@ a native-indirection name — is declared in a user-scope `env.secret.yaml`, re-
 user declined, skipped, or that failed to write leaves the placeholder unresolvable, so the write-back refuses the
 file rather than install it against the proposal alone. A file that holds a credential whose name two sources claim
 with a different value or host/header scope is refused whole as well, even when another finding (an exposed login key)
-allows the name, because substituting it would scope one value to the other's hosts.
+allows the name, because substituting it would scope one value to the other's hosts or header scope.
 Only a file the agent's **snippet pattern** matches is proposed — a candidate the merge never reads (a reserved
 config-family name such as opencode's `config.json`, or any name outside the pattern) would be a managed write that
 takes no effect. The shared predicate `agent.MergesSnippetName` carries the pattern match; the host seed applies the

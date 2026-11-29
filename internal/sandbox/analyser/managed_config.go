@@ -77,7 +77,7 @@ func ManagedConfigFindings(f ManagedConfigFacts) []Finding {
 			// A name two sources claim with different values, hosts, or header
 			// scopes cannot be represented by one placeholder, and its value
 			// stays in the sandbox: substituting it would scope one value to the
-			// other's hosts, so the file is refused whole.
+			// other's hosts or header scope, so the file is refused whole.
 			f.warnf(
 				"skipping managed agent config %s: %s is claimed by sources with different values, hosts, or header scopes; it is not copied",
 				configPath,

@@ -682,6 +682,24 @@ func TestObservationSecretMergesSourcesAgreeingOnTheHeader(t *testing.T) {
 		"the merged write keeps the agreed header")
 }
 
+// TestObservationSecretRefusesASilentAgainstAHeaderScopedSource: a source with no
+// header hint and one that names a header are treated as different identities by
+// design — sources must agree on the host/header scope — so the name is refused
+// rather than merging the silent source into a write scoped to the other's header.
+// A silent source carries no header of its own, so the two scopes cannot be proven
+// equal; the conservative choice is to refuse.
+func TestObservationSecretRefusesASilentAgainstAHeaderScopedSource(t *testing.T) {
+	first := staticCredential("sk-same", "api.openai.example")
+	first.Field = ""
+	second := staticCredential("sk-same", "api.openai.example")
+	second.Field = "authorization"
+
+	findings := conflictFindings(first, second)
+
+	require.Len(t, findings, 1)
+	require.Empty(t, findings[0].Writes, "a silent source and a header-scoped one are different identities")
+}
+
 // TestObservationSecretRefusesAConflictBehindAnEmptyValueSource: a source with an
 // empty value is not a secret and takes no part, and it must not stop the scan
 // before the conflicting pair behind it is seen.
