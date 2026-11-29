@@ -380,3 +380,23 @@ Scenario: agent-config-merge
   # check
   And the agent's merged config in the VM holds the snippet's values
 ```
+
+## serve-only
+
+Runs on: opencode2
+
+Not yet:
+
+- claude-code, codex, goose, grok-build, hermes, kimi-code, mistral-vibe, oh-my-pi, opencode, pi, qwen-code: the serve-only journey drives opencode2, the profile with a serve daemon; serve-only is a launcher-level mode (#791)
+
+```gherkin
+Scenario: serve-only
+  Given the journey runs on a project of its own (serve)
+  And a fresh isolated home
+  And the launcher is configured
+  When the user runs `agents-sandbox run --serve-only`
+  Then the launcher publishes a serve-only URL
+  # check
+  And the serve-only URL answers on the host
+  When the user stops serving and the launcher exits 0
+```
