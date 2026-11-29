@@ -41,9 +41,10 @@ type SessionFacts struct {
 // proposed allow set is the current allow set plus only the destinations the
 // session actually used. A denied destination is evidence, never an allow entry.
 func ObservationFindings(s SessionFacts) []Finding {
+	conflicted := conflictedEnvVars(s.ReadBack.Static)
 	findings := append(
-		s.secretFindings(),
-		exposedKeyFindings(s.ReadBack.Exposed, conflictedEnvVars(s.ReadBack.Static))...,
+		s.secretFindings(conflicted),
+		exposedKeyFindings(s.ReadBack.Exposed, conflicted)...,
 	)
 	if networkFinding, ok := s.networkFinding(); ok {
 		findings = append([]Finding{networkFinding}, findings...)
@@ -267,8 +268,10 @@ func usedRequestCount(destinations []channel.Destination) int {
 // pick one value for both. An empty value is not a secret, so a source with an
 // empty value contributes no finding and no hosts. A credential with no env-var
 // name cannot be scoped, and a name with no host after the merge is not
-// migrated: neither yields a finding.
-func (s SessionFacts) secretFindings() []Finding {
+// migrated: neither yields a finding. conflicted names the env-var names the
+// static sources claim with conflicting identities, computed once by the caller
+// so the same set governs this and the exposed-key findings.
+func (s SessionFacts) secretFindings(conflicted map[string]bool) []Finding {
 	var names []string
 	merged := map[string]mergedSecret{}
 	for _, credential := range s.ReadBack.Static {
@@ -288,7 +291,6 @@ func (s SessionFacts) secretFindings() []Finding {
 		merged[credential.EnvVar] = secret
 	}
 
-	conflicted := conflictedEnvVars(s.ReadBack.Static)
 	var findings []Finding
 	for _, name := range names {
 		secret := merged[name]

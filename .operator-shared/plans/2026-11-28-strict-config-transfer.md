@@ -148,6 +148,12 @@ API agreed in Task 0); `readback` owns no second general-purpose parser.
 - [ ] Reuse only independently compatible bindings; equality of values is not authority to union hosts.
 - [ ] Test source order independence, provider normalization collisions, duplicate placeholders under
   different names, multi-file inputs, and collisions with existing broader/different/shadowed declarations.
+- [ ] Treat a static source and an **exposed** login key claiming one env-var name as one claim.
+  `conflictedEnvVars` reads only `ReadBack.Static`, so a statically-configured credential and an exposed key
+  with different values are not detected as a conflict, and both `secretFindings` and `exposedKeyFindings`
+  propose a write for the name (the exposed finding's value resolves through `learn.Analysis.SecretValue`,
+  which reads `ReadBack.Static` first). The shared identity rule must span static and exposed sources for a
+  name before either path proposes it.
 - [ ] Keep network attribution derived from evidence/config, not a newly invented provider-host table.
 - [ ] In an intermediate fix without the strict document, refuse ambiguous identity conservatively and
   state the remaining parser/heuristic limits. Do not infer exact AST locations from strings or names.

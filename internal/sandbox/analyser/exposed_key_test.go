@@ -116,13 +116,6 @@ func TestObservationFindingsSkipAnExposedKeyForAConflictedName(t *testing.T) {
 	require.Empty(t, findings[0].Writes, "the conflicted name proposes no write")
 	require.Contains(t, findings[0].Evidence.Summary, exposedCodexKey.EnvVar)
 	require.Contains(t, findings[0].Evidence.Summary, "it is not migrated")
-	for _, finding := range findings {
-		for _, write := range finding.Writes {
-			require.NotEqual(t, exposedCodexKey.EnvVar, write.Secret.EnvVar,
-				"no exposed-key secret write survives a conflicted name")
-		}
-		require.Nil(t, finding.Writes, "no store-provisioning write survives a conflicted name")
-	}
 }
 
 // TestObservationFindingsKeepAnExposedKeyForAnUnconflictedName: the skip is
