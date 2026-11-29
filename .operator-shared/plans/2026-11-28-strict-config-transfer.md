@@ -4,6 +4,12 @@
 [target contract](../specs/onboarding/learn-mode/config-transfer.md), incorporating #897 and the adversarial review.
 This is a TDD plan, not a claim that the security policies or their implementation are complete.
 
+**Relationship to the release plan.** The [0.8/0.9 release
+plan](2026-11-28-0.8-release-and-learn-gate-plan.md) Part B owns the *release sequencing*: WS3 lands on
+`main` and gates `v0.9.0-beta.1`, and is not startable before `v0.8.0` is tagged. This plan is the
+*implementation reference* for the strict boundary, including the user-authorized path tier (Task 4b/6/8)
+that Part B delegates here. Where the two differ in detail, this plan governs the boundary.
+
 ## Execution boundary
 
 - Work on `fix/849-readback-boundary` or a dedicated successor; leave other worktrees and #897 unchanged.

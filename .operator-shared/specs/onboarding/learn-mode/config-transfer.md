@@ -19,6 +19,11 @@ agent config file; rejection of it does not prevent independent, valid candidate
 The target remains full transfer of supported semantic configuration, with authorized credential
 transformations and non-semantic comment removal. There is no silent provider-only projection.
 
+Learn mode is default-off (`experimental.learn-mode` / `AGENTS_SANDBOX_EXPERIMENTAL_LEARN_MODE`, the #947
+gate), and this boundary gates the 0.9.0-beta, not the gated 0.8.0 release. Nothing here is user-reachable
+until the gate is flipped. Release sequencing and implementation order live with the #849 work; this
+contract states what must stay true of the boundary.
+
 ## Threat model per source
 
 The two entry points read differently trusted input, so they protect different properties:
@@ -67,6 +72,16 @@ Entries include mapping keys, container structure, and empty containers, not onl
 Unknown paths, unsupported value types/forms, ambiguous syntax, and unestablished policy domains refuse.
 A boolean, null, number, path, URL, short lowercase word, familiar key suffix, or reference-like prefix
 does not bypass that decision.
+
+**References are an explicit lexer, not a value shape.** The transfer recognises exactly `${…}`, `{env:…}`,
+and `{file:…}` as references. A leading-`!` command reference and a bare environment-variable identifier
+(a provider's `env_key` value, kimi's `api_key_env`) are **not** references: such a value is an ordinary
+string leaf, transferable only where a policy authorizes its key path. The one place a bare name is
+meaningful is the harness's declared native indirection, where it is an authorized transform *output*
+matched against the declaration the transfer writes — not a general exemption. The launcher-generated
+placeholder (`${ENVVAR}` in managed config, microsandbox's default `$MSB_<NAME>` guest value) is a
+declaration binding, never a user reference. Recognising a reference form authorizes nothing on its own:
+the declaration it names must exist and be compatible.
 
 A permitting rule states:
 
