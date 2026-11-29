@@ -63,22 +63,32 @@ func reconcileResourceConfig(
 			return fmt.Errorf("wait for the live resource change: %w", waitErr)
 		}
 	}
-	if unconfirmed := unconfirmedResizes(statuses); len(unconfirmed) > 0 {
+	if unconfirmed := unconfirmedResizes(result.Operations, statuses); len(unconfirmed) > 0 {
 		return fmt.Errorf("live resource change did not converge: %s", strings.Join(unconfirmed, "; "))
 	}
 	return nil
 }
 
-// unconfirmedResizes names each resource whose observed state is not applied. A
-// timeout's partial reads are honored: a resource that applied before the
-// deadline is not reported.
-func unconfirmedResizes(statuses []msb.ResizeStatus) []string {
-	var out []string
+// unconfirmedResizes names each accepted operation whose observed state is not
+// applied. It iterates the operations, not the statuses, so a resource the wait
+// never read (a timeout before its first read) is reported rather than silently
+// dropped.
+func unconfirmedResizes(operations []msb.ResizeOperation, statuses []msb.ResizeStatus) []string {
+	observed := make(map[msb.ResizeResource]msb.ResizeConvergence, len(statuses))
 	for _, status := range statuses {
-		if status.State == msb.ResizeConvergenceApplied {
+		observed[status.Resource] = status.State
+	}
+	var out []string
+	for _, operation := range operations {
+		resource := operation.Status.Resource
+		state, read := observed[resource]
+		if read && state == msb.ResizeConvergenceApplied {
 			continue
 		}
-		out = append(out, fmt.Sprintf("%s is %s", status.Resource, status.State))
+		if !read {
+			state = "not reported"
+		}
+		out = append(out, fmt.Sprintf("%s is %s", resource, state))
 	}
 	return out
 }

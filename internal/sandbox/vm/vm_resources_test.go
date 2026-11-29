@@ -344,3 +344,47 @@ func TestReconcileResourceConfigPlanConflictFailsBeforeWait(t *testing.T) {
 		t.Errorf("waited despite a plan conflict")
 	}
 }
+
+func TestReconcileResourceConfigTimeoutWithoutReadsSurfaces(t *testing.T) {
+	setResizeConvergeSeam(t, 5*time.Millisecond)
+	handle := reconcileHandle(8, 8192)
+	handle.ModifyWithResizeTrackingResult = &msb.SandboxModificationResult{
+		Plan:       &msb.SandboxModificationPlan{},
+		Operations: []msb.ResizeOperation{{Status: msb.ResizeStatus{Resource: msb.ResizeResourceMemory}}},
+	}
+	// No statuses: the wait timed out before any read completed.
+	handle.ResizeWaitErr = msb.ErrResizeTimeout
+	ui := termiotest.NewTestMock(t)
+	err := reconcileResourceConfig(context.Background(), handle, options.RunOptions{Memory: "4G"}, &ui)
+	if err == nil {
+		t.Fatal("a timed-out wait with no per-resource read must be reported, not assumed applied")
+	}
+	if !strings.Contains(err.Error(), "memory") {
+		t.Errorf("error = %v, want it to name memory", err)
+	}
+}
+
+func TestReconcileResourceConfigTimeoutUnreadResourceSurfaces(t *testing.T) {
+	setResizeConvergeSeam(t, 5*time.Millisecond)
+	handle := reconcileHandle(8, 8192)
+	handle.ModifyWithResizeTrackingResult = &msb.SandboxModificationResult{
+		Plan: &msb.SandboxModificationPlan{},
+		Operations: []msb.ResizeOperation{
+			{Status: msb.ResizeStatus{Resource: msb.ResizeResourceCPUs}},
+			{Status: msb.ResizeStatus{Resource: msb.ResizeResourceMemory}},
+		},
+	}
+	// Only cpus was read before the deadline; memory's operation has no read.
+	handle.ResizeStatuses = []msb.ResizeStatus{
+		{Resource: msb.ResizeResourceCPUs, State: msb.ResizeConvergenceApplied},
+	}
+	handle.ResizeWaitErr = msb.ErrResizeTimeout
+	ui := termiotest.NewTestMock(t)
+	err := reconcileResourceConfig(context.Background(), handle, options.RunOptions{CPUs: 4, Memory: "4G"}, &ui)
+	if err == nil || !strings.Contains(err.Error(), "memory") {
+		t.Fatalf("error = %v, want the unread memory operation reported", err)
+	}
+	if strings.Contains(err.Error(), "cpus") {
+		t.Errorf("error = %v, must not report applied cpus", err)
+	}
+}
