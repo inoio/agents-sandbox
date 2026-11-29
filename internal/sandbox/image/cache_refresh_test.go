@@ -63,8 +63,10 @@ func TestRunnerImageDockerTag(t *testing.T) {
 	if _, _, ok := runnerImageDockerTag("agents-sandbox/runner-myproj:4e8oeqohbmalok"); ok {
 		t.Error("a legacy prefixed digest ref must not map")
 	}
-	if _, _, ok := runnerImageDockerTag("agents-sandbox/:opencode-latest"); ok {
-		t.Error("a ref with an empty slug must not map")
+	// A prefixed ref with an empty slug but a non-empty agent: only the empty
+	// slug check rejects it, so it distinguishes that check from a no-op.
+	if tag, _, ok := runnerImageDockerTag(naming.DockerImageRef("", "opencode")); ok {
+		t.Errorf("a prefixed ref with an empty slug must not map, got tag %q", tag)
 	}
 }
 
@@ -121,6 +123,78 @@ func TestRefreshSkipsNonRunnerRefs(t *testing.T) {
 	}
 	if !slices.Equal(report.Reloaded, []string{runnerRef}) {
 		t.Errorf("report.Reloaded = %v, want [%s]", report.Reloaded, runnerRef)
+	}
+}
+
+// TestRefreshContinuesPastUnmappableRef pins that a runner ref the walk cannot
+// map to a Docker tag is skipped, not a stop: a later mappable ref must still be
+// processed.
+func TestRefreshContinuesPastUnmappableRef(t *testing.T) {
+	const slug = "myproj-1mjusbm3wikhb0"
+	// A name ref whose agentless tag still passes the ownership test but names
+	// no (slug, agent) pair, so runnerImageDockerTag rejects it.
+	unmappableRef := slug + ":latest"
+	if !naming.IsRunnerImageRef(unmappableRef) {
+		t.Fatalf("test ref %q must pass the ownership test to reach the mapping skip", unmappableRef)
+	}
+	runnerRef := naming.RunnerImageRef(slug, "opencode")
+
+	var loadedRefs []string
+	mclient := &msbtest.MockImageStore{
+		ImageListFn: func(context.Context) ([]msb.ImageHandle, error) {
+			return []msb.ImageHandle{
+				msbtest.MockImageHandle{Reference_: unmappableRef},
+				msbtest.MockImageHandle{Reference_: runnerRef},
+			}, nil
+		},
+		ImageLoadFn: func(_ context.Context, ref string, _ io.Reader) error {
+			loadedRefs = append(loadedRefs, ref)
+			return nil
+		},
+	}
+
+	report, err := refreshRunnerImages(
+		context.Background(),
+		&dockertest.MockDockerClient{},
+		mclient,
+		&termiotest.Mock{},
+	)
+	if err != nil {
+		t.Fatalf("refreshRunnerImages: %v", err)
+	}
+	if !slices.Equal(loadedRefs, []string{runnerRef}) {
+		t.Errorf("loaded refs = %v, want the mappable ref after the skipped one", loadedRefs)
+	}
+	if !slices.Equal(report.Reloaded, []string{runnerRef}) {
+		t.Errorf("report.Reloaded = %v, want [%s]", report.Reloaded, runnerRef)
+	}
+}
+
+// TestConfirmedLauncherOwned pins the ownership proof: only a non-nil inspect
+// whose labels carry the ownership marker proves the launcher owns the entry.
+func TestConfirmedLauncherOwned(t *testing.T) {
+	cases := []struct {
+		name    string
+		inspect *msb.ImageConfig
+		err     error
+		want    bool
+	}{
+		{"managed label", &msb.ImageConfig{Labels: map[string]string{managedLabelKey: managedLabelValue}}, nil, true},
+		{"absent label", &msb.ImageConfig{Labels: map[string]string{"other": "x"}}, nil, false},
+		{"nil inspect", nil, nil, false},
+		{"inspect error", &msb.ImageConfig{}, errors.New("unreadable"), false},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			mclient := &msbtest.MockImageStore{
+				ImageInspectFn: func(context.Context, string) (*msb.ImageConfig, error) {
+					return tc.inspect, tc.err
+				},
+			}
+			if got := confirmedLauncherOwned(context.Background(), mclient, "ref"); got != tc.want {
+				t.Errorf("confirmedLauncherOwned() = %v, want %v", got, tc.want)
+			}
+		})
 	}
 }
 

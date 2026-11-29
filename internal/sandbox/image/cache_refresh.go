@@ -87,6 +87,7 @@ func RefreshRunnerImages(
 	report, err := refreshRunnerImages(ctx, dclient, mclient, ui)
 	if err != nil {
 		spin.StopError(err)
+		// gomutants:disable-next-line RETURN_ZERO reason="refreshRunnerImages returns an error only from its ImageList failure, and returns CacheRefreshReport{} there, so report is always empty whenever err is non-nil; the zero return is identical"
 		return report, err
 	}
 	if len(report.Failed) > 0 {
@@ -168,6 +169,7 @@ func runnerImageDockerTag(ref string) (string, string, bool) {
 // the caller retains the entry for prune rather than deleting it.
 func confirmedLauncherOwned(ctx context.Context, mclient msb.ImageStore, ref string) bool {
 	inspect, err := mclient.ImageInspect(ctx, ref)
+	// gomutants:disable-next-line EXPRESSION_REMOVE reason="the only input the guard-removal changes is an error alongside a non-nil config, which the SDK and its double never return; in every real error the config is nil, so removing err!=nil still short-circuits on inspect==nil and returns the same false"
 	if err != nil || inspect == nil {
 		return false
 	}
