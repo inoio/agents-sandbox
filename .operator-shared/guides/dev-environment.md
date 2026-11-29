@@ -107,3 +107,11 @@ If a journey fails before attaching with `volume setup failed: create prefill sa
 `MSB_REUSE_ROOT` before diagnosing the harness login. A stale shared reuse root can exhibit this even after
 the image prebuild reports success; the same Codex login passes with its own fresh root. Keep the failing
 root for diagnosis rather than deleting another session's shared cache.
+
+The SDK v0.8 migration (`07c2cd1b`/`f00c5e11`, 2026-11-27) is the common cause of a stale root: an image
+cached there by v0.7 is registered under the bare ref (`<slug>:<agent>.<contentid>` in the store's
+`image_ref`), but v0.8's image resolution asks for it qualified (`library/<slug>:…`), so `EnsureLoaded`
+reports the cache current while the prefill sandbox's `CreateSandbox` falls back to a registry pull. A root
+whose images were all loaded under v0.8 resolves them; a fresh `MSB_REUSE_ROOT` therefore fixes it, at the
+cost of reloading every runner image. The pre-v0.8 `/opt/asb-reuse` is only half-usable: agents whose
+content changed since reload (a new docker image → a fresh load) run, older ones fail.
