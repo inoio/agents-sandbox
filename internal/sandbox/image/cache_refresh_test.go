@@ -183,6 +183,12 @@ func TestConfirmedLauncherOwned(t *testing.T) {
 		{"absent label", &msb.ImageConfig{Labels: map[string]string{"other": "x"}}, nil, false},
 		{"nil inspect", nil, nil, false},
 		{"inspect error", &msb.ImageConfig{}, errors.New("unreadable"), false},
+		{
+			"error with managed config",
+			&msb.ImageConfig{Labels: map[string]string{managedLabelKey: managedLabelValue}},
+			errors.New("unreadable"),
+			false,
+		},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {

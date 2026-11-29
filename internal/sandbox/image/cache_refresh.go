@@ -131,7 +131,7 @@ func EnsureCacheFresh(ctx context.Context, ui CacheRefreshUI) (CacheRefreshRepor
 }
 
 // CacheRefreshReport summarizes one refresh walk. Reloaded holds the
-// microsandbox image references re-loaded from their Docker tags; Removed, those
+// microsandbox image references re-loaded by their inspected image id; Removed, those
 // force-removed because their Docker image is gone and the entry is
 // launcher-owned; Failed, those whose inspection, reload, or removal failed. A
 // reference the walk retains — a content mismatch, or a not-found entry whose
@@ -169,7 +169,6 @@ func runnerImageDockerTag(ref string) (string, string, bool) {
 // the caller retains the entry for prune rather than deleting it.
 func confirmedLauncherOwned(ctx context.Context, mclient msb.ImageStore, ref string) bool {
 	inspect, err := mclient.ImageInspect(ctx, ref)
-	// gomutants:disable-next-line EXPRESSION_REMOVE reason="the only input the guard-removal changes is an error alongside a non-nil config, which the SDK and its double never return; in every real error the config is nil, so removing err!=nil still short-circuits on inspect==nil and returns the same false"
 	if err != nil || inspect == nil {
 		return false
 	}
