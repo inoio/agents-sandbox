@@ -27,13 +27,27 @@ var qwenHarness = Harness{
 		},
 	},
 	Drive: Driving{
-		LaunchArgs: []string{"--approval-mode", "yolo"},
-		ResumeArgs: []string{continueFlag},
+		LaunchArgs:       []string{"--approval-mode", "yolo"},
+		ResumeArgs:       []string{continueFlag},
+		Diagnostics:      qwenDiagnostics,
+		ReplyDiagnostics: qwenDiagnostics,
 		WriteFileCall: func(guestPath, content string) ToolCall {
 			return ToolCall{Name: "write_file", Arguments: writeToolArguments("file_path", guestPath, content)}
 		},
 	},
 }
+
+// qwenDiagnostics prints the latest session's metadata and a content-free view
+// of its newest transcript records, so a stalled turn shows what Qwen recorded
+// without putting prompts or model output into the test log.
+const qwenDiagnostics = `sessions="$(qwen sessions list --json --limit 10 2>/dev/null)"; ` +
+	`printf '%s\n' "$sessions" | jq -c --arg cwd "$PWD" 'select(.cwd == $cwd) | {sessionId,startTime,mtime,cwd,gitBranch}' 2>/dev/null; ` +
+	`session="$(printf '%s\n' "$sessions" | jq -c --arg cwd "$PWD" 'select(.cwd == $cwd)' 2>/dev/null | head -1)"; ` +
+	`file="$(printf '%s\n' "$session" | jq -r '.filePath // empty' 2>/dev/null)"; ` +
+	`if [ -n "$file" ] && [ -r "$file" ]; then ` +
+	`echo '== latest Qwen session events (content omitted)'; ` +
+	`jq -c 'select(.type != "system" or .subtype == "turn_result" or .subtype == "agent_retry") | {timestamp,type,subtype,model,modelId:(.executionContext.modelId // null),toolStatus:(.toolCallResult.status // null),turnState:(.systemPayload.state // null),stopReason:(.systemPayload.stopReason // null),errorCode:(.systemPayload.error.code // null),partKinds:([.message.parts[]? | if has("functionCall") then "functionCall" elif has("functionResponse") then "functionResponse" elif has("text") then "text" else "other" end] | unique)}' "$file" | tail -n 20; ` +
+	`else echo 'Qwen session transcript unavailable'; fi`
 
 // qwenStubSettings renders the settings.json fragment that selects an OpenAI
 // provider at addr. envKey names the variable the key is read from, so the file

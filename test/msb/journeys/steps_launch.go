@@ -437,6 +437,10 @@ func stepAssertStubServed(budget time.Duration) Step {
 // completed rather than only reaching the stub, and a repainted earlier reply
 // cannot pass for it.
 func StepAssertReplyShown() Step {
+	return stepAssertReplyShown(scaled(stubTurnTimeout), logReplyDiagnostics)
+}
+
+func stepAssertReplyShown(budget time.Duration, logDiagnostics func(*Context)) Step {
 	return AsCheck(Step{Name: "the harness shows the stub's reply", Run: func(c *Context) error {
 		ses, err := session(c)
 		if err != nil {
@@ -445,12 +449,13 @@ func StepAssertReplyShown() Step {
 		if c.Stub == nil {
 			return errors.New("no stub provider on the context; seed it first")
 		}
-		budget := scaled(stubTurnTimeout)
 		reply, err := newReplySince(c.Stub, c.lastPrompt(ses).replies, budget)
 		if err != nil {
+			logDiagnostics(c)
 			return err
 		}
 		if !waitForEcho(ses, c.lastPrompt(ses).offset, driver.MarkerText(reply), budget) {
+			logDiagnostics(c)
 			return fmt.Errorf("the harness did not show the stub's reply %q within %s", reply, budget)
 		}
 		return nil

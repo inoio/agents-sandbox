@@ -4,8 +4,36 @@ import (
 	"encoding/json"
 	"maps"
 	"slices"
+	"strings"
 	"testing"
 )
+
+func TestQwenDiagnosticsListsSessionMetadataWithoutConversationContent(t *testing.T) {
+	for _, want := range []string{
+		"qwen sessions list --json --limit 10",
+		`select(.cwd == $cwd) | {sessionId,startTime,mtime,cwd,gitBranch}`,
+		"sessionId,startTime,mtime,cwd,gitBranch",
+		"latest Qwen session events (content omitted)",
+		"timestamp,type,subtype,model",
+		"toolCallResult.status",
+		"systemPayload.state",
+		"systemPayload.stopReason",
+		"systemPayload.error.code",
+		`select(.type != "system" or .subtype == "turn_result" or .subtype == "agent_retry")`,
+	} {
+		if !strings.Contains(qwenDiagnostics, want) {
+			t.Errorf("qwenDiagnostics %q lacks %q", qwenDiagnostics, want)
+		}
+	}
+	for _, exposed := range []string{
+		".prompt", ".message.text", ".message.parts[].text",
+		".systemPayload.promptText", ".systemPayload.resultText", ".systemPayload.error.message",
+	} {
+		if strings.Contains(qwenDiagnostics, exposed) {
+			t.Errorf("qwenDiagnostics exposes conversation content through %q", exposed)
+		}
+	}
+}
 
 func TestQwenCoreSessionPointsTheSelectedProviderAtTheStub(t *testing.T) {
 	harness, ok := Harnesses["qwen-code"]
@@ -52,6 +80,9 @@ func TestQwenCoreSessionPointsTheSelectedProviderAtTheStub(t *testing.T) {
 	if !slices.Equal(harness.Drive.LaunchArgs, []string{"--approval-mode", "yolo"}) ||
 		!slices.Equal(harness.Drive.ResumeArgs, []string{continueFlag}) {
 		t.Fatal("the adapter does not approve the write tool or continue the last session")
+	}
+	if harness.Drive.Diagnostics != qwenDiagnostics || harness.Drive.ReplyDiagnostics != qwenDiagnostics {
+		t.Fatal("the adapter does not collect Qwen turn and reply diagnostics")
 	}
 }
 
