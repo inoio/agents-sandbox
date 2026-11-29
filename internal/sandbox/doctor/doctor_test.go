@@ -161,7 +161,7 @@ func TestCheckMsbReportsImageCacheMarker(t *testing.T) {
 	})
 
 	t.Run("marker absent", func(t *testing.T) {
-		if err := os.Remove(markerPath); err != nil {
+		if err := os.Remove(markerPath); err != nil && !errors.Is(err, os.ErrNotExist) {
 			t.Fatal(err)
 		}
 

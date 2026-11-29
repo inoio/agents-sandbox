@@ -111,6 +111,7 @@ func checkMsb(ctx context.Context) ([]string, error) {
 func imageCacheMarkerLine() string {
 	pinned := msb.PinnedRuntimeVersion()
 	recorded, ok := runtime.ImageCacheVersion()
+	// gomutants:disable-next-line EXPRESSION_REMOVE reason="a missing marker reports ok=false and an empty recorded, so ok only ever guards an equality the empty string already fails; removing it cannot change the line"
 	if ok && recorded == pinned {
 		return fmt.Sprintf("image cache current for msb %s", pinned)
 	}
