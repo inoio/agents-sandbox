@@ -77,14 +77,17 @@ func TestWebsocketRelayShutdownWaitsForActiveIO(t *testing.T) {
 		t.Fatal("beginIO = false, want an active connection operation")
 	}
 
+	// The deadline is set before shutdown closes the client: SetReadDeadline on a
+	// net.Pipe returns io.ErrClosedPipe once either end is closed, so racing it
+	// against the shutdown goroutine makes this test fail under load.
+	if err := peer.SetReadDeadline(time.Now().Add(2 * time.Second)); err != nil {
+		t.Fatalf("SetReadDeadline: %v", err)
+	}
 	shutdownDone := make(chan struct{})
 	go func() {
 		relay.shutdown()
 		close(shutdownDone)
 	}()
-	if err := peer.SetReadDeadline(time.Now().Add(2 * time.Second)); err != nil {
-		t.Fatalf("SetReadDeadline: %v", err)
-	}
 	if _, err := peer.Read(make([]byte, 1)); err == nil {
 		t.Fatal("peer read succeeded after relay shutdown closed the client")
 	}
