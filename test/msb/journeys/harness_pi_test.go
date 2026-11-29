@@ -47,17 +47,27 @@ func TestPiModelsDocumentDeclaresTheStubProvider(t *testing.T) {
 	}
 }
 
-// pi and oh-my-pi share the adapter but read different models files.
+// pi and oh-my-pi share the adapter but read different models files;
+// oh-my-pi also loads a setup overlay so a fresh home reaches the stub.
 func TestPiFamilyAdaptersProvisionTheirOwnModelsFile(t *testing.T) {
 	for name, path := range map[string]string{piAgentName: piModelsPath, ohMyPiAgentName: ohMyPiModelsPath} {
 		config := Harnesses[name].Stub.HomeFiles("http://stub.test:1")
-		if _, ok := config[path]; !ok || len(config) != 1 {
-			t.Errorf("%s Stub.HomeFiles = %v, want only %s", name, config, path)
+		if _, ok := config[path]; !ok {
+			t.Errorf("%s Stub.HomeFiles = %v, want %s", name, config, path)
 		}
 		args := Harnesses[name].Drive.LaunchArgs
 		if model := slices.Index(args, "--model"); model < 0 || model+1 >= len(args) || args[model+1] != "stub/stub" {
 			t.Errorf("%s LaunchArgs = %v, want --model stub/stub", name, args)
 		}
+	}
+	ohMyPi := Harnesses[ohMyPiAgentName]
+	config := ohMyPi.Stub.HomeFiles("http://stub.test:1")
+	if !strings.Contains(config[ohMyPiSetupOverlayPath], "setupWizard: false") {
+		t.Errorf("oh-my-pi overlay = %q, want startup.setupWizard false", config[ohMyPiSetupOverlayPath])
+	}
+	args := ohMyPi.Drive.LaunchArgs
+	if at := slices.Index(args, "--config"); at < 0 || at+1 >= len(args) || args[at+1] != ohMyPiSetupOverlayGuestPath {
+		t.Errorf("oh-my-pi LaunchArgs = %v, want --config %s", args, ohMyPiSetupOverlayGuestPath)
 	}
 }
 

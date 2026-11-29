@@ -325,8 +325,11 @@ Eleven core-session harnesses joined with an adapter each and no harness branch 
   OAuth server is in the user-level `mcp.json` and signs in through `pi mcp login`.
 - **oh-my-pi:** pi's adapter with `models.yml`, plus a snippet that turns off the setup wizard, forked titles,
   and predictions (they would take numbered replies); `smol` on the stub's small model; its status line as the
-  readiness marker. In learn journeys its wizard is left with `Drive.Setup`, and its key lives in `models.yml`,
-  which the read-back reads but neither seed nor write-back copies (`Learn.ManagedConfigHoldsCredential` false,
+  readiness marker. In learn journeys its wizard is turned off by a `home:`-provisioned overlay the run loads with a
+  repeated `--config` (a launcher snippet would be a managed layer and suppress the first-run menu), so a fresh home
+  keeps a model and reaches the stub; `Drive.Setup` stays as the fallback if the wizard shows anyway. Its key lives
+  in `models.yml`, which the read-back reads but neither seed nor write-back copies
+  (`Learn.ManagedConfigHoldsCredential` false,
   so UC4 covers the copy of a credential-free settings file and its dotenv fixture guards the store exclusion).
   Its MCP OAuth server is in the user-level `mcp.json` and signs in through `omp -p '/mcp reauth <name>'`.
 - **goose:** the OpenAI provider configured entirely through the launcher env file, which outranks `config.yaml`:
