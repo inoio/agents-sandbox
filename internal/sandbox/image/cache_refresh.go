@@ -84,7 +84,7 @@ func RefreshRunnerImages(
 
 	ui.Infof("refreshing the runner image cache for the microsandbox update")
 	spin := ui.Spinner("Refreshing runner image cache")
-	report, err := refreshRunnerImages(ctx, dclient, mclient)
+	report, err := refreshRunnerImages(ctx, dclient, mclient, ui)
 	if err != nil {
 		spin.StopError(err)
 		return report, err
@@ -147,29 +147,47 @@ type CacheRefreshUI interface {
 }
 
 // runnerImageDockerTag maps a launcher-owned microsandbox runner image
-// reference to the Docker tag that holds its bytes. A reference that does not
-// parse into a slug/agent pair — a legacy prefixed digest reference, or a
-// foreign image — names no Docker tag, so ok is false and the caller skips it.
-func runnerImageDockerTag(ref string) (string, bool) {
+// reference to the Docker tag that holds its bytes and the content id the
+// reference encodes. A reference that does not parse into a slug/agent pair — a
+// legacy prefixed digest reference, or a foreign image — names no Docker tag, so
+// ok is false and the caller skips it. contentID is empty for a name reference
+// and non-empty for a content-addressed one.
+func runnerImageDockerTag(ref string) (string, string, bool) {
 	info := naming.ParseImageTag(ref)
 	if info.Slug == "" || info.Agent == "" {
-		return "", false
+		return "", "", false
 	}
-	return naming.DockerImageRef(info.Slug, info.Agent), true
+	return naming.DockerImageRef(info.Slug, info.Agent), info.ContentID, true
+}
+
+// confirmedLauncherOwned reports whether the microsandbox image cached under ref
+// carries the launcher ownership label, the proof that the launcher built the
+// entry and may remove it. A failed inspect or an absent label is not proof, so
+// the caller retains the entry for prune rather than deleting it.
+func confirmedLauncherOwned(ctx context.Context, mclient msb.ImageStore, ref string) bool {
+	inspect, err := mclient.ImageInspect(ctx, ref)
+	if err != nil || inspect == nil {
+		return false
+	}
+	return inspect.Labels[managedLabelKey] == managedLabelValue
 }
 
 // refreshRunnerImages re-loads every launcher-owned runner image in the
 // microsandbox cache from the Docker image its reference derives, so a cache the
 // runtime recorded under an older manifest scheme is refreshed under the current
 // one. It touches only references naming a launcher-built project, and skips any
-// it cannot map to a Docker tag. A reference whose Docker image is gone is
-// removed; any other inspection failure keeps the entry and records it as
-// failed. Per-image outcomes are reported, never returned as an error, so one
-// bad image cannot abort the walk.
+// it cannot map to a Docker tag. A content-addressed reference re-loads the
+// Docker tag only when the tag still holds the content id the reference encodes,
+// so a rebuild never writes a mismatched image under an older ref; a mismatch
+// retains the entry. A reference whose Docker image is gone is removed only when
+// the cached entry carries the launcher ownership label; any other inspection
+// failure keeps the entry and records it as failed. Per-image outcomes are
+// reported, never returned as an error, so one bad image cannot abort the walk.
 func refreshRunnerImages(
 	ctx context.Context,
 	dclient docker.Client,
 	mclient msb.ImageStore,
+	ui termio.Logger,
 ) (CacheRefreshReport, error) {
 	handles, err := mclient.ImageList(ctx)
 	if err != nil {
@@ -181,29 +199,63 @@ func refreshRunnerImages(
 		if !naming.IsRunnerImageRef(ref) {
 			continue
 		}
-		tag, ok := runnerImageDockerTag(ref)
+		tag, contentID, ok := runnerImageDockerTag(ref)
 		if !ok {
 			continue
 		}
-		_, inspectErr := dclient.ImageInspect(ctx, tag)
-		switch {
-		case inspectErr == nil:
-			if reloadRunnerImage(ctx, dclient, mclient, ref, tag) != nil {
-				report.Failed = append(report.Failed, ref)
-			} else {
-				report.Reloaded = append(report.Reloaded, ref)
-			}
-		case docker.IsNotFound(inspectErr):
-			if mclient.ImageRemove(ctx, ref, true) != nil {
-				report.Failed = append(report.Failed, ref)
-			} else {
-				report.Removed = append(report.Removed, ref)
-			}
-		default:
-			report.Failed = append(report.Failed, ref)
-		}
+		refreshRunnerImage(ctx, dclient, mclient, ui, &report, ref, tag, contentID)
 	}
 	return report, nil
+}
+
+// refreshRunnerImage handles one reference: it re-loads the Docker tag under ref
+// when the tag still holds the content the ref encodes, removes the entry when
+// its Docker image is gone and the launcher owns it, and otherwise records a
+// per-image failure. A ref it retains (a content mismatch, or an unowned
+// not-found entry) is logged at verbose level and left untouched.
+func refreshRunnerImage(
+	ctx context.Context,
+	dclient docker.Client,
+	mclient msb.ImageStore,
+	ui termio.Logger,
+	report *CacheRefreshReport,
+	ref, tag, contentID string,
+) {
+	inspect, inspectErr := dclient.ImageInspect(ctx, tag)
+	switch {
+	case inspectErr == nil:
+		if actualContentID := imageContentID(inspect.ID); contentID != "" && actualContentID != contentID {
+			ui.Verbosef(
+				"leaving cached runner image %s in place: Docker tag %s holds content %s, not the %s the reference names",
+				ref,
+				tag,
+				actualContentID,
+				contentID,
+			)
+			return
+		}
+		if reloadRunnerImage(ctx, dclient, mclient, ref, tag) != nil {
+			report.Failed = append(report.Failed, ref)
+		} else {
+			report.Reloaded = append(report.Reloaded, ref)
+		}
+	case docker.IsNotFound(inspectErr):
+		if !confirmedLauncherOwned(ctx, mclient, ref) {
+			ui.Verbosef(
+				"leaving cached runner image %s in place: Docker image %s is gone but the cache entry has no launcher ownership label",
+				ref,
+				tag,
+			)
+			return
+		}
+		if mclient.ImageRemove(ctx, ref, true) != nil {
+			report.Failed = append(report.Failed, ref)
+		} else {
+			report.Removed = append(report.Removed, ref)
+		}
+	default:
+		report.Failed = append(report.Failed, ref)
+	}
 }
 
 // reloadRunnerImage saves the Docker image under tag and loads it into the

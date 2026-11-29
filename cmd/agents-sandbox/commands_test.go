@@ -16,6 +16,9 @@ import (
 )
 
 func TestCommandRefreshesImageCache(t *testing.T) {
+	if commandRefreshesImageCache(nil) {
+		t.Error("a nil command must not refresh")
+	}
 	if !commandRefreshesImageCache(&cobra.Command{Use: naming.Prefix}) {
 		t.Errorf("the bare root command (implied run) must refresh")
 	}

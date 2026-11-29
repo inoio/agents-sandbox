@@ -97,25 +97,39 @@ a crossing.
    via `naming.ParseImageTag`/`naming.DockerImageRef`; a legacy prefixed or
    foreign ref yields no `(slug, agent)` pair).
 5. Per reference:
-   - `dclient.ImageInspect(ctx, tag)` succeeds — `reloadRunnerImage` does the
+   - `dclient.ImageInspect(ctx, tag)` succeeds — for a **content-addressed** ref
+     (its parsed `ContentID` is non-empty), the tag must still hold the content id
+     the ref encodes: `imageContentID(inspect.ID)` equals the parsed `ContentID`.
+     A mismatch means a rebuild moved the tag to different bytes, so the entry is
+     left in place (never loaded under a ref that encodes a different id),
+     retained, and reported only at verbose level; it is neither reloaded nor
+     failed, so the marker still stamps. On a match, `reloadRunnerImage` does the
      `ImageSave` then `ImageLoad` sequence under the reference (`EnsureLoaded`'s
      save/close/load order), rewriting the manifest for this ref under the
-     current runtime. Success appends to `report.Reloaded`.
+     current runtime. A name ref (empty `ContentID`) reloads as before. Success
+     appends to `report.Reloaded`.
    - Inspect returns a **Docker not-found** (`docker.IsNotFound`, moby
-     `errdefs.IsNotFound`) — the **only** removal rule: `mclient.ImageRemove(ctx, ref, true)`
+     `errdefs.IsNotFound`) — the **only** removal rule, gated on ownership:
+     `mclient.ImageInspect(ctx, ref)` must report the launcher ownership label
+     (`org.agents-sandbox.managed=true`) before `mclient.ImageRemove(ctx, ref, true)`
      drops the entry `EnsureLoaded` would otherwise trust. Success appends to
      `report.Removed`; the normal `ensure-image`/`EnsureLoaded` path reloads or
-     rebuilds it later. Force is deliberate and confined to the cache entry: the
-     removal fires only on a confirmed-missing Docker image, and leaving the stale
-     entry would keep the marker stale and re-walk every run.
+     rebuilds it later. An entry whose ownership cannot be confirmed — the
+     inspect fails, or the label is absent — is retained, not failed, and
+     reported at verbose level for `prune`, because a name alone is not an
+     ownership record. Force is deliberate and confined to the cache entry: the
+     removal fires only on a confirmed-missing Docker image the launcher can prove
+     it owns, and leaving the stale entry would keep the marker stale and re-walk
+     every run.
    - Any **other** inspect error (daemon restarting, permission, cancellation) or
      a failed load — keep the entry and append to `report.Failed`. A transient
      Docker error never removes a valid cached entry.
 6. The marker is stamped **only on full success**. If any image failed, or the
    listing failed, or the context was cancelled, the marker is left stale so the
-   next run retries. `RefreshRunnerImages` returns the failed refs as an error
-   for the caller to warn with; a per-image outcome is reported, never returned as
-   an error, so one bad image cannot abort the walk.
+   next run retries. A retained mismatch or an unowned not-found entry is not a
+   failure: it does not block the stamp. `RefreshRunnerImages` returns the failed
+   refs as an error for the caller to warn with; a per-image outcome is reported,
+   never returned as an error, so one bad image cannot abort the walk.
 
 The pass iterates cached **references**, not Docker tags: each cached runner ref
 is re-loaded under its own spelling (content ref, name ref), so every entry
@@ -175,7 +189,9 @@ v0.7-written manifest, asserts the create fails with `Not authorized`, runs
 
 - The refresh is keyed on the exact `PinnedRuntimeVersion()`, never a major.minor line — a within-line manifest change must still refresh.
 - The marker is launcher bookkeeping in the private runtime home (`<MSBHome>/.agents-sandbox`), not launcher state; no `RootState` field, no schema bump.
+- A content ref is reloaded only when the Docker tag's image id still matches the id the ref encodes; a mismatch retains the entry and is not reported as reloaded.
+- The refresh force-removes a confirmed-missing Docker image only when the cached entry carries the launcher ownership label; an unowned or unreadable entry is retained for `prune`, not failed.
 - The refresh is the **only** destructive action on a confirmed-missing Docker image; every other failure keeps the entry.
-- The marker is stamped only on full success; a partial pass leaves it stale for a retry.
+- The marker is stamped only on full success; a partial pass leaves it stale for a retry. A retained mismatch or unowned entry is not a partial pass and does not block the stamp.
 - The refresh is launcher-owned, local, and silent: inform, never prompt, and never abort the command.
 - The private home is unconditional (`configpaths.MSBHome()`); the refresh never reads or writes the user's own `~/.microsandbox`.

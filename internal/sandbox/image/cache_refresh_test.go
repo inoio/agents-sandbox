@@ -51,15 +51,76 @@ func TestCacheFreshTreatsGarbageAsStale(t *testing.T) {
 
 func TestRunnerImageDockerTag(t *testing.T) {
 	const slug = "myproj-1mjusbm3wikhb0"
-	if tag, ok := runnerImageDockerTag(naming.ContentImageRef(slug, "opencode", "0123456789abcdef")); !ok ||
-		tag != naming.DockerImageRef(slug, "opencode") {
-		t.Fatalf("content ref mapped to (%q,%v)", tag, ok)
+	if tag, contentID, ok := runnerImageDockerTag(
+		naming.ContentImageRef(slug, "opencode", "0123456789abcdef"),
+	); !ok || tag != naming.DockerImageRef(slug, "opencode") || contentID != "0123456789abcdef" {
+		t.Fatalf("content ref mapped to (%q,%q,%v)", tag, contentID, ok)
 	}
-	if tag, ok := runnerImageDockerTag(naming.RunnerImageRef(slug, "opencode")); !ok || tag == "" {
-		t.Fatalf("name ref must map")
+	if tag, contentID, ok := runnerImageDockerTag(naming.RunnerImageRef(slug, "opencode")); !ok || tag == "" ||
+		contentID != "" {
+		t.Fatalf("name ref mapped to (%q,%q,%v), want no content id", tag, contentID, ok)
 	}
-	if _, ok := runnerImageDockerTag("agents-sandbox/runner-myproj:4e8oeqohbmalok"); ok {
+	if _, _, ok := runnerImageDockerTag("agents-sandbox/runner-myproj:4e8oeqohbmalok"); ok {
 		t.Error("a legacy prefixed digest ref must not map")
+	}
+	if _, _, ok := runnerImageDockerTag("agents-sandbox/:opencode-latest"); ok {
+		t.Error("a ref with an empty slug must not map")
+	}
+}
+
+// TestRefreshSkipsNonRunnerRefs pins that the ownership test gates the walk: a
+// launcher-shaped name the parser cannot place (a single-segment foreign ref)
+// must be skipped, and a later runner ref must still be processed.
+func TestRefreshSkipsNonRunnerRefs(t *testing.T) {
+	const slug = "myproj-1mjusbm3wikhb0"
+	nonRunnerRef := "manual:opencode-latest"
+	runnerRef := naming.RunnerImageRef(slug, "opencode")
+	runnerTag := naming.DockerImageRef(slug, "opencode")
+
+	var removedRefs, loadedRefs []string
+	dclient := &dockertest.MockDockerClient{
+		ImageInspectFn: func(_ context.Context, tag string, _ ...client.ImageInspectOption) (client.ImageInspectResult, error) {
+			if tag == runnerTag {
+				return client.ImageInspectResult{}, nil
+			}
+			return client.ImageInspectResult{}, cerrdefs.ErrNotFound.WithMessage("no such image")
+		},
+		ImageSaveFn: func(context.Context, []string, ...client.ImageSaveOption) (client.ImageSaveResult, error) {
+			return io.NopCloser(nil), nil
+		},
+	}
+	mclient := &msbtest.MockImageStore{
+		ImageListFn: func(context.Context) ([]msb.ImageHandle, error) {
+			return []msb.ImageHandle{
+				msbtest.MockImageHandle{Reference_: nonRunnerRef},
+				msbtest.MockImageHandle{Reference_: runnerRef},
+			}, nil
+		},
+		ImageInspectFn: func(context.Context, string) (*msb.ImageConfig, error) {
+			return &msb.ImageConfig{Labels: map[string]string{managedLabelKey: managedLabelValue}}, nil
+		},
+		ImageLoadFn: func(_ context.Context, ref string, _ io.Reader) error {
+			loadedRefs = append(loadedRefs, ref)
+			return nil
+		},
+		ImageRemoveFn: func(_ context.Context, ref string, _ bool) error {
+			removedRefs = append(removedRefs, ref)
+			return nil
+		},
+	}
+
+	report, err := refreshRunnerImages(context.Background(), dclient, mclient, &termiotest.Mock{})
+	if err != nil {
+		t.Fatalf("refreshRunnerImages: %v", err)
+	}
+	if len(removedRefs) != 0 {
+		t.Errorf("a non-runner ref must not be removed: %v", removedRefs)
+	}
+	if !slices.Equal(loadedRefs, []string{runnerRef}) {
+		t.Errorf("loaded refs = %v, want the runner ref after the skipped one", loadedRefs)
+	}
+	if !slices.Equal(report.Reloaded, []string{runnerRef}) {
+		t.Errorf("report.Reloaded = %v, want [%s]", report.Reloaded, runnerRef)
 	}
 }
 
@@ -67,14 +128,18 @@ func TestRefreshReloadsEachRef(t *testing.T) {
 	const slug = "myproj-1mjusbm3wikhb0"
 	contentRef := naming.ContentImageRef(slug, "opencode", "0123456789abcdef")
 	nameRef := naming.RunnerImageRef(slug, "opencode")
-	legacyRef := "agents-sandbox/runner-myproj:4e8oeqohbmalok"
+	// A prefixed ref whose slug still embeds the project hash passes the
+	// ownership test but names no Docker tag (the digest parses as an agentless
+	// reference), so the walk must skip it rather than inspecting an empty tag.
+	unmappableRef := "agents-sandbox/runner-" + slug + ":4e8oeqohbmalok"
+	foreignRef := "ghcr.io/foreign/image:latest"
 	wantTag := naming.DockerImageRef(slug, "opencode")
 
 	var inspectedTags, savedTags, loadedRefs []string
 	dclient := &dockertest.MockDockerClient{
 		ImageInspectFn: func(_ context.Context, tag string, _ ...client.ImageInspectOption) (client.ImageInspectResult, error) {
 			inspectedTags = append(inspectedTags, tag)
-			return client.ImageInspectResult{}, nil
+			return client.ImageInspectResult{ID: "sha256:0123456789abcdef0000"}, nil
 		},
 		ImageSaveFn: func(_ context.Context, refs []string, _ ...client.ImageSaveOption) (client.ImageSaveResult, error) {
 			savedTags = append(savedTags, refs...)
@@ -86,8 +151,8 @@ func TestRefreshReloadsEachRef(t *testing.T) {
 			return []msb.ImageHandle{
 				msbtest.MockImageHandle{Reference_: contentRef},
 				msbtest.MockImageHandle{Reference_: nameRef},
-				msbtest.MockImageHandle{Reference_: legacyRef},
-				msbtest.MockImageHandle{Reference_: "ghcr.io/foreign/image:latest"},
+				msbtest.MockImageHandle{Reference_: unmappableRef},
+				msbtest.MockImageHandle{Reference_: foreignRef},
 			}, nil
 		},
 		ImageLoadFn: func(_ context.Context, ref string, _ io.Reader) error {
@@ -96,7 +161,7 @@ func TestRefreshReloadsEachRef(t *testing.T) {
 		},
 	}
 
-	report, err := refreshRunnerImages(context.Background(), dclient, mclient)
+	report, err := refreshRunnerImages(context.Background(), dclient, mclient, &termiotest.Mock{})
 	if err != nil {
 		t.Fatalf("refreshRunnerImages: %v", err)
 	}
@@ -132,6 +197,9 @@ func TestRefreshRemovesWhenDockerImageGone(t *testing.T) {
 		ImageListFn: func(context.Context) ([]msb.ImageHandle, error) {
 			return []msb.ImageHandle{msbtest.MockImageHandle{Reference_: ref}}, nil
 		},
+		ImageInspectFn: func(context.Context, string) (*msb.ImageConfig, error) {
+			return &msb.ImageConfig{Labels: map[string]string{managedLabelKey: managedLabelValue}}, nil
+		},
 		ImageLoadFn: func(context.Context, string, io.Reader) error {
 			loaded = true
 			return nil
@@ -143,7 +211,7 @@ func TestRefreshRemovesWhenDockerImageGone(t *testing.T) {
 		},
 	}
 
-	report, err := refreshRunnerImages(context.Background(), dclient, mclient)
+	report, err := refreshRunnerImages(context.Background(), dclient, mclient, &termiotest.Mock{})
 	if err != nil {
 		t.Fatalf("refreshRunnerImages: %v", err)
 	}
@@ -185,7 +253,7 @@ func TestRefreshKeepOnTransientInspectError(t *testing.T) {
 		},
 	}
 
-	report, err := refreshRunnerImages(context.Background(), dclient, mclient)
+	report, err := refreshRunnerImages(context.Background(), dclient, mclient, &termiotest.Mock{})
 	if err != nil {
 		t.Fatalf("a transient per-image failure is data, not a function error: %v", err)
 	}
@@ -220,7 +288,7 @@ func TestRefreshRecordsFailedOnSaveError(t *testing.T) {
 		},
 	}
 
-	report, err := refreshRunnerImages(context.Background(), dclient, mclient)
+	report, err := refreshRunnerImages(context.Background(), dclient, mclient, &termiotest.Mock{})
 	if err != nil {
 		t.Fatalf("refreshRunnerImages: %v", err)
 	}
@@ -245,7 +313,12 @@ func TestRefreshRecordsFailedOnLoadError(t *testing.T) {
 		},
 	}
 
-	report, err := refreshRunnerImages(context.Background(), &dockertest.MockDockerClient{}, mclient)
+	report, err := refreshRunnerImages(
+		context.Background(),
+		&dockertest.MockDockerClient{},
+		mclient,
+		&termiotest.Mock{},
+	)
 	if err != nil {
 		t.Fatalf("refreshRunnerImages: %v", err)
 	}
@@ -260,7 +333,12 @@ func TestRefreshImageListErrorReturnsError(t *testing.T) {
 			return nil, errors.New("runtime unavailable")
 		},
 	}
-	report, err := refreshRunnerImages(context.Background(), &dockertest.MockDockerClient{}, mclient)
+	report, err := refreshRunnerImages(
+		context.Background(),
+		&dockertest.MockDockerClient{},
+		mclient,
+		&termiotest.Mock{},
+	)
 	if err == nil {
 		t.Fatal("a failed listing must be a function error")
 	}
@@ -347,7 +425,7 @@ func TestRefreshReportsCompletionSummary(t *testing.T) {
 	dclient := &dockertest.MockDockerClient{
 		ImageInspectFn: func(_ context.Context, tag string, _ ...client.ImageInspectOption) (client.ImageInspectResult, error) {
 			if tag == reloadTag {
-				return client.ImageInspectResult{}, nil
+				return client.ImageInspectResult{ID: "sha256:0123456789abcdef0000"}, nil
 			}
 			return client.ImageInspectResult{}, cerrdefs.ErrNotFound.WithMessage("no such image")
 		},
@@ -361,6 +439,9 @@ func TestRefreshReportsCompletionSummary(t *testing.T) {
 				msbtest.MockImageHandle{Reference_: reloadRef},
 				msbtest.MockImageHandle{Reference_: removeRef},
 			}, nil
+		},
+		ImageInspectFn: func(context.Context, string) (*msb.ImageConfig, error) {
+			return &msb.ImageConfig{Labels: map[string]string{managedLabelKey: managedLabelValue}}, nil
 		},
 		ImageLoadFn:   func(context.Context, string, io.Reader) error { return nil },
 		ImageRemoveFn: func(context.Context, string, bool) error { return nil },
@@ -419,7 +500,7 @@ func TestRefreshDoesNotStampOnFailure(t *testing.T) {
 
 func TestRefreshStampsOnSuccess(t *testing.T) {
 	const slug = "myproj-1mjusbm3wikhb0"
-	ref := naming.ContentImageRef(slug, "opencode", "0123456789abcdef")
+	ref := naming.RunnerImageRef(slug, "opencode")
 	configpathstest.WithMockConfigPaths(t)
 
 	dclient := &dockertest.MockDockerClient{
@@ -448,8 +529,12 @@ func TestRefreshStampsOnSuccess(t *testing.T) {
 	if ui.SpinnerStops != 1 {
 		t.Errorf("successful refresh spinner stops = %d, want one Stop", ui.SpinnerStops)
 	}
-	if len(ui.InfoCalls) == 0 {
-		t.Error("a refresh in progress must announce itself once")
+	joined := strings.Join(ui.InfoCalls, "\n")
+	if !strings.Contains(joined, "refreshing the runner image cache for the microsandbox update") {
+		t.Errorf("a refresh in progress must announce itself; info=%q", ui.InfoCalls)
+	}
+	if strings.Contains(joined, "Docker image is gone") {
+		t.Errorf("a refresh that removed nothing must not explain a removal; info=%q", ui.InfoCalls)
 	}
 }
 
@@ -500,5 +585,332 @@ func TestEnsureCacheFreshNoopsWithDouble(t *testing.T) {
 	}
 	if len(ui.InfoCalls) != 0 || len(ui.SpinnerCalls) != 0 {
 		t.Errorf("a mock client must stay quiet: info=%v spinner=%v", ui.InfoCalls, ui.SpinnerCalls)
+	}
+}
+
+// realMsbGetForTest captures the production client factory before TestMain
+// installs the fail-fast mock, so a test can exercise EnsureCacheFresh's
+// real-client branch without reaching the real SDK.
+var realMsbGetForTest = msb.Get
+
+func TestCacheFreshEmptyVersionNotFresh(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	if cacheFresh("") {
+		t.Error("an absent marker must not read fresh for an empty runtime version")
+	}
+}
+
+// TestEntryNoun pins the singular/plural agreement in the removal line.
+func TestEntryNoun(t *testing.T) {
+	if got := entryNoun(1); got != "entry" {
+		t.Errorf("entryNoun(1) = %q, want %q", got, "entry")
+	}
+	if got := entryNoun(0); got != "entries" {
+		t.Errorf("entryNoun(0) = %q, want %q", got, "entries")
+	}
+	if got := entryNoun(2); got != "entries" {
+		t.Errorf("entryNoun(2) = %q, want %q", got, "entries")
+	}
+}
+
+// TestRefreshRetainsContentRefWhenTagContentDiffers pins that a content-
+// addressed ref is reloaded only when the Docker tag still holds the content id
+// the ref encodes: after a rebuild the tag names different bytes, so loading it
+// under the old ref would hand a stale identity the new image.
+func TestRefreshRetainsContentRefWhenTagContentDiffers(t *testing.T) {
+	const slug = "myproj-1mjusbm3wikhb0"
+	ref := naming.ContentImageRef(slug, "opencode", "0123456789abcdef")
+	configpathstest.WithMockConfigPaths(t)
+
+	dclient := &dockertest.MockDockerClient{
+		ImageInspectFn: func(context.Context, string, ...client.ImageInspectOption) (client.ImageInspectResult, error) {
+			return client.ImageInspectResult{ID: "sha256:fedcba9876543210ffff"}, nil
+		},
+		ImageSaveFn: func(context.Context, []string, ...client.ImageSaveOption) (client.ImageSaveResult, error) {
+			return nil, errors.New("a mismatched tag must not be saved")
+		},
+	}
+	var loaded, removed bool
+	mclient := &msbtest.MockImageStore{
+		ImageListFn: func(context.Context) ([]msb.ImageHandle, error) {
+			return []msb.ImageHandle{msbtest.MockImageHandle{Reference_: ref}}, nil
+		},
+		ImageLoadFn: func(context.Context, string, io.Reader) error {
+			loaded = true
+			return nil
+		},
+		ImageRemoveFn: func(context.Context, string, bool) error {
+			removed = true
+			return nil
+		},
+	}
+	ui := &termiotest.Mock{}
+
+	report, err := RefreshRunnerImages(context.Background(), dclient, mclient, ui, "0.8.3")
+	if err != nil {
+		t.Fatalf("RefreshRunnerImages: %v", err)
+	}
+	if loaded || removed {
+		t.Errorf("a content mismatch must retain the entry (loaded=%v removed=%v)", loaded, removed)
+	}
+	if len(report.Reloaded)+len(report.Removed)+len(report.Failed) != 0 {
+		t.Errorf("a retained mismatch is neither reloaded, removed, nor failed: %+v", report)
+	}
+	if !cacheFresh("0.8.3") {
+		t.Error("a retained mismatch must still stamp the marker so the walk does not repeat")
+	}
+	if !strings.Contains(strings.Join(ui.VerboseCalls, "\n"), ref) {
+		t.Errorf("a retained mismatch must be explained at verbose level; verbose=%q", ui.VerboseCalls)
+	}
+}
+
+// TestRefreshRetainsUnownedNotFoundEntry pins that a not-found Docker image is
+// force-removed only when the cached entry proves launcher ownership: an entry
+// without the ownership label is left for prune rather than deleted.
+func TestRefreshRetainsUnownedNotFoundEntry(t *testing.T) {
+	const slug = "myproj-1mjusbm3wikhb0"
+	ref := naming.ContentImageRef(slug, "opencode", "0123456789abcdef")
+	configpathstest.WithMockConfigPaths(t)
+
+	dclient := &dockertest.MockDockerClient{
+		ImageInspectFn: func(context.Context, string, ...client.ImageInspectOption) (client.ImageInspectResult, error) {
+			return client.ImageInspectResult{}, cerrdefs.ErrNotFound.WithMessage("no such image")
+		},
+	}
+	var removed bool
+	mclient := &msbtest.MockImageStore{
+		ImageListFn: func(context.Context) ([]msb.ImageHandle, error) {
+			return []msb.ImageHandle{msbtest.MockImageHandle{Reference_: ref}}, nil
+		},
+		ImageInspectFn: func(context.Context, string) (*msb.ImageConfig, error) {
+			return &msb.ImageConfig{}, nil
+		},
+		ImageRemoveFn: func(context.Context, string, bool) error {
+			removed = true
+			return nil
+		},
+	}
+	ui := &termiotest.Mock{}
+
+	report, err := RefreshRunnerImages(context.Background(), dclient, mclient, ui, "0.8.3")
+	if err != nil {
+		t.Fatalf("RefreshRunnerImages: %v", err)
+	}
+	if removed {
+		t.Error("an entry without the launcher ownership label must not be removed")
+	}
+	if len(report.Reloaded)+len(report.Removed)+len(report.Failed) != 0 {
+		t.Errorf("a retained unowned entry is neither reloaded, removed, nor failed: %+v", report)
+	}
+	if !cacheFresh("0.8.3") {
+		t.Error("a retained unowned entry must still stamp the marker so the walk does not repeat")
+	}
+	if !strings.Contains(strings.Join(ui.VerboseCalls, "\n"), ref) {
+		t.Errorf("a retained unowned entry must be explained at verbose level; verbose=%q", ui.VerboseCalls)
+	}
+}
+
+// TestRefreshRetainsNotFoundEntryWhenOwnershipUnreadable pins that a failed
+// ownership inspect is not proof of ownership, so the entry is retained.
+func TestRefreshRetainsNotFoundEntryWhenOwnershipUnreadable(t *testing.T) {
+	const slug = "myproj-1mjusbm3wikhb0"
+	ref := naming.ContentImageRef(slug, "opencode", "0123456789abcdef")
+
+	dclient := &dockertest.MockDockerClient{
+		ImageInspectFn: func(context.Context, string, ...client.ImageInspectOption) (client.ImageInspectResult, error) {
+			return client.ImageInspectResult{}, cerrdefs.ErrNotFound.WithMessage("no such image")
+		},
+	}
+	var removed bool
+	mclient := &msbtest.MockImageStore{
+		ImageListFn: func(context.Context) ([]msb.ImageHandle, error) {
+			return []msb.ImageHandle{msbtest.MockImageHandle{Reference_: ref}}, nil
+		},
+		ImageInspectFn: func(context.Context, string) (*msb.ImageConfig, error) {
+			return nil, errors.New("cache entry unreadable")
+		},
+		ImageRemoveFn: func(context.Context, string, bool) error {
+			removed = true
+			return nil
+		},
+	}
+
+	report, err := refreshRunnerImages(context.Background(), dclient, mclient, &termiotest.Mock{})
+	if err != nil {
+		t.Fatalf("refreshRunnerImages: %v", err)
+	}
+	if removed {
+		t.Error("an unreadable ownership inspect must not remove the entry")
+	}
+	if len(report.Reloaded)+len(report.Removed)+len(report.Failed) != 0 {
+		t.Errorf("a retained unreadable entry is neither reloaded, removed, nor failed: %+v", report)
+	}
+}
+
+// TestRefreshRecordsFailedWhenOwnedRemoveFails pins that a removal failure on an
+// owned entry is a per-image failure, so the marker stays stale for a retry.
+func TestRefreshRecordsFailedWhenOwnedRemoveFails(t *testing.T) {
+	const slug = "myproj-1mjusbm3wikhb0"
+	ref := naming.ContentImageRef(slug, "opencode", "0123456789abcdef")
+
+	dclient := &dockertest.MockDockerClient{
+		ImageInspectFn: func(context.Context, string, ...client.ImageInspectOption) (client.ImageInspectResult, error) {
+			return client.ImageInspectResult{}, cerrdefs.ErrNotFound.WithMessage("no such image")
+		},
+	}
+	mclient := &msbtest.MockImageStore{
+		ImageListFn: func(context.Context) ([]msb.ImageHandle, error) {
+			return []msb.ImageHandle{msbtest.MockImageHandle{Reference_: ref}}, nil
+		},
+		ImageInspectFn: func(context.Context, string) (*msb.ImageConfig, error) {
+			return &msb.ImageConfig{Labels: map[string]string{managedLabelKey: managedLabelValue}}, nil
+		},
+		ImageRemoveFn: func(context.Context, string, bool) error {
+			return errors.New("image is in use")
+		},
+	}
+
+	report, err := refreshRunnerImages(context.Background(), dclient, mclient, &termiotest.Mock{})
+	if err != nil {
+		t.Fatalf("refreshRunnerImages: %v", err)
+	}
+	if !slices.Equal(report.Failed, []string{ref}) {
+		t.Errorf("report.Failed = %v, want [%s]", report.Failed, ref)
+	}
+	if len(report.Removed) != 0 {
+		t.Errorf("a failed removal must not report a removal: %+v", report)
+	}
+}
+
+// TestRefreshFreshMarkerSkipsLock pins that a fresh marker returns before the
+// lock is taken, so the common no-op path costs only a marker read.
+func TestRefreshFreshMarkerSkipsLock(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	if err := writeCacheMarker("0.8.3"); err != nil {
+		t.Fatalf("writeCacheMarker: %v", err)
+	}
+
+	locked := false
+	oldAcquire := acquireCacheLock
+	acquireCacheLock = func() (func(), error) {
+		locked = true
+		return func() {}, nil
+	}
+	t.Cleanup(func() { acquireCacheLock = oldAcquire })
+
+	report, err := RefreshRunnerImages(context.Background(), &dockertest.MockDockerClient{},
+		&msbtest.MockImageStore{ImageListFn: func(context.Context) ([]msb.ImageHandle, error) {
+			return nil, errors.New("a fresh marker must not list the cache")
+		}}, &termiotest.Mock{}, "0.8.3")
+	if err != nil {
+		t.Fatalf("RefreshRunnerImages: %v", err)
+	}
+	if locked {
+		t.Error("a fresh marker must return before acquiring the cache lock")
+	}
+	if len(report.Reloaded)+len(report.Removed)+len(report.Failed) != 0 {
+		t.Errorf("a fresh marker must report nothing: %+v", report)
+	}
+}
+
+// TestRefreshLockErrorReturnsError pins that a lock acquisition failure is a
+// function error, not a per-image one.
+func TestRefreshLockErrorReturnsError(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	wantErr := errors.New("lock unavailable")
+	oldAcquire := acquireCacheLock
+	acquireCacheLock = func() (func(), error) { return nil, wantErr }
+	t.Cleanup(func() { acquireCacheLock = oldAcquire })
+
+	report, err := RefreshRunnerImages(context.Background(), &dockertest.MockDockerClient{},
+		&msbtest.MockImageStore{}, &termiotest.Mock{}, "0.8.3")
+	if !errors.Is(err, wantErr) {
+		t.Fatalf("RefreshRunnerImages error = %v, want %v", err, wantErr)
+	}
+	if len(report.Reloaded)+len(report.Removed)+len(report.Failed) != 0 {
+		t.Errorf("a lock failure must report nothing: %+v", report)
+	}
+}
+
+// TestRefreshWalkErrorStopsSpinner pins that a walk failure (a failed listing)
+// surfaces as a function error and stops the spinner with it.
+func TestRefreshWalkErrorStopsSpinner(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	mclient := &msbtest.MockImageStore{
+		ImageListFn: func(context.Context) ([]msb.ImageHandle, error) {
+			return nil, errors.New("runtime unavailable")
+		},
+	}
+	ui := &termiotest.Mock{}
+
+	if _, err := RefreshRunnerImages(
+		context.Background(),
+		&dockertest.MockDockerClient{},
+		mclient,
+		ui,
+		"0.8.3",
+	); err == nil {
+		t.Fatal("a failed listing must surface as a function error")
+	}
+	if len(ui.SpinnerStopErrors) != 1 {
+		t.Errorf("walk-failure spinner stops = %v, want one StopError", ui.SpinnerStopErrors)
+	}
+	if ui.SpinnerStops != 0 {
+		t.Errorf("a failed walk must not Stop the spinner cleanly (stops=%d)", ui.SpinnerStops)
+	}
+}
+
+// TestRefreshMarkerWriteErrorReturnsError pins that a failed marker write is a
+// function error and leaves the cache unstamped, so the next run retries.
+func TestRefreshMarkerWriteErrorReturnsError(t *testing.T) {
+	const slug = "myproj-1mjusbm3wikhb0"
+	ref := naming.RunnerImageRef(slug, "opencode")
+	configpathstest.WithMockConfigPaths(t)
+	// A directory at the marker path makes the atomic rename fail.
+	if err := os.MkdirAll(markerPath(), 0o700); err != nil {
+		t.Fatal(err)
+	}
+
+	mclient := &msbtest.MockImageStore{
+		ImageListFn: func(context.Context) ([]msb.ImageHandle, error) {
+			return []msb.ImageHandle{msbtest.MockImageHandle{Reference_: ref}}, nil
+		},
+		ImageLoadFn: func(context.Context, string, io.Reader) error { return nil },
+	}
+
+	report, err := RefreshRunnerImages(context.Background(), &dockertest.MockDockerClient{}, mclient,
+		&termiotest.Mock{}, "0.8.3")
+	if err == nil {
+		t.Fatal("a failed marker write must surface as an error")
+	}
+	if !slices.Equal(report.Reloaded, []string{ref}) {
+		t.Errorf("report.Reloaded = %v, want the reloaded ref [%s]", report.Reloaded, ref)
+	}
+	if cacheFresh("0.8.3") {
+		t.Error("a failed marker write must leave the cache unstamped")
+	}
+}
+
+// TestEnsureCacheFreshRealClientPath pins that the real-client branch composes
+// the refresh through the production factories, short-circuiting on a fresh
+// marker before any SDK call.
+func TestEnsureCacheFreshRealClientPath(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	pinned := msb.PinnedRuntimeVersion()
+	if err := writeCacheMarker(pinned); err != nil {
+		t.Fatalf("writeCacheMarker: %v", err)
+	}
+
+	previous := msb.Get
+	msb.Get = realMsbGetForTest
+	t.Cleanup(func() { msb.Get = previous })
+
+	ui := &termiotest.Mock{}
+	report, err := EnsureCacheFresh(context.Background(), ui)
+	if err != nil {
+		t.Fatalf("EnsureCacheFresh: %v", err)
+	}
+	if len(report.Reloaded)+len(report.Removed)+len(report.Failed) != 0 {
+		t.Errorf("a fresh marker on the real-client path must no-op: %+v", report)
 	}
 }
