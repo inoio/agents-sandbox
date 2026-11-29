@@ -56,3 +56,19 @@ func IsJobNotRunning(err error) bool {
 	var jobErr *msbSdk.JobError
 	return errors.As(err, &jobErr) && jobErr.Code == "job_not_running"
 }
+
+// ErrResizeTimeout reports a live resize wait that reached its deadline with
+// some resource not converged. The caller receives the last observed statuses
+// separately.
+var ErrResizeTimeout = errors.New("the live resize did not converge before the deadline")
+
+// ResizeWaitReason says why a resize wait ended without a convergence answer.
+type ResizeWaitReason string
+
+// ResizeWaitError reports a wait that failed (superseded, interrupted,
+// observation unavailable, history unavailable, invalid response).
+type ResizeWaitError struct{ Reason ResizeWaitReason }
+
+func (e *ResizeWaitError) Error() string {
+	return "the live resize wait failed: " + string(e.Reason)
+}

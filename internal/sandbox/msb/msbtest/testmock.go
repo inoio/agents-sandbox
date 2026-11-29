@@ -397,9 +397,23 @@ type MockSandboxHandle struct {
 	MountsErr  error
 	PortsErr   error
 	ModifyErr  error
-	CompactErr error
-	MetricsErr error
-	LogsErr    error
+	// ModifyWithResizeTrackingResult, ModifyWithResizeTrackingErr, ResizeStatuses
+	// and ResizeWaitErr back the resize-tracking resource-control methods.
+	ModifyWithResizeTrackingResult *msb.SandboxModificationResult
+	ModifyWithResizeTrackingErr    error
+	ResizeStatuses                 []msb.ResizeStatus
+	ResizeWaitErr                  error
+	ResizeWaitOps                  [][]msb.ResizeOperation
+	ResizeWaitTimeouts             []time.Duration
+	// ResizeOperationsResult and ResizeOperationsErr back the recorded-operation
+	// read used to confirm a matching-config memory request. ResizeOperationsFn,
+	// when set, overrides them (used to exercise the read's deadline).
+	ResizeOperationsResult []msb.ResizeOperation
+	ResizeOperationsErr    error
+	ResizeOperationsFn     func(context.Context) ([]msb.ResizeOperation, error)
+	CompactErr             error
+	MetricsErr             error
+	LogsErr                error
 	// ConnectOrStartFn overrides ConnectOrStart's status-driven behaviour.
 	ConnectOrStartFn func(context.Context) (msb.Sandbox, bool, error)
 	DestroyFn        func(context.Context) error
@@ -544,6 +558,31 @@ func (m *MockSandboxHandle) Modify(
 ) (*msb.SandboxModificationPlan, error) {
 	m.ModifiedOptions = append(m.ModifiedOptions, opts)
 	return m.Plan, m.ModifyErr
+}
+
+func (m *MockSandboxHandle) ModifyWithResizeTracking(
+	_ context.Context,
+	opts msb.ModifyOptions,
+) (*msb.SandboxModificationResult, error) {
+	m.ModifiedOptions = append(m.ModifiedOptions, opts)
+	return m.ModifyWithResizeTrackingResult, m.ModifyWithResizeTrackingErr
+}
+
+func (m *MockSandboxHandle) WaitForResizeOperations(
+	_ context.Context,
+	ops []msb.ResizeOperation,
+	timeout time.Duration,
+) ([]msb.ResizeStatus, error) {
+	m.ResizeWaitOps = append(m.ResizeWaitOps, ops)
+	m.ResizeWaitTimeouts = append(m.ResizeWaitTimeouts, timeout)
+	return m.ResizeStatuses, m.ResizeWaitErr
+}
+
+func (m *MockSandboxHandle) ResizeOperations(ctx context.Context) ([]msb.ResizeOperation, error) {
+	if m.ResizeOperationsFn != nil {
+		return m.ResizeOperationsFn(ctx)
+	}
+	return m.ResizeOperationsResult, m.ResizeOperationsErr
 }
 
 func (m *MockSandboxHandle) Compact(
