@@ -22,6 +22,25 @@ const (
 // the launcher merges config*.yml snippets into its config.yml.
 const ohMyPiSetupSnippet = "config-journeys.yml"
 
+// ohMyPiSetupOverlayPath is the journey-owned omp overlay, VM-home-relative, and
+// the guest-absolute path a run loads it from with a repeated --config. It turns
+// omp's automatic first-run setup off, so --model selects the stub provider
+// without meeting the setup wizard. It is a plain `home:` file, not a launcher
+// snippet: a snippet is a managed layer that suppresses the launcher's first-run
+// menu, which a learn journey needs.
+const (
+	ohMyPiSetupOverlayPath      = ".omp/agent/journey-overlay.yml"
+	ohMyPiSetupOverlayGuestPath = "/home/dev/" + ohMyPiSetupOverlayPath
+)
+
+// ohMyPiSetupOverlay turns omp's automatic interactive setup off. It is the same
+// setting the launcher snippet (ohMyPiSetupConfig) carries for a configured
+// journey; without it omp meets its setup wizard (Drive.Setup) and a fresh home
+// ends up with no model, so the first prompt opens its provider selector.
+const ohMyPiSetupOverlay = `startup:
+  setupWizard: false
+`
+
 // ohMyPiSetupConfig turns off oh-my-pi's first-run setup wizard, names sessions
 // through the title model role instead of a fork of the session's turn, and
 // turns off its next-message predictions, so no side request runs as a turn on
@@ -58,9 +77,22 @@ func ohMyPiHarness() Harness {
 	harness.Stub.Snippets = func(string) map[string]string {
 		return map[string]string{ohMyPiSetupSnippet: ohMyPiSetupConfig}
 	}
+	// The launcher's merged config (config.yml) is reserved, so the journey
+	// turns omp's automatic setup off through an overlay it provisions as a
+	// plain home: file and loads with a repeated --config; the models file is
+	// kept.
+	models := harness.Stub.HomeFiles
+	harness.Stub.HomeFiles = func(addr string) map[string]string {
+		files := models(addr)
+		files[ohMyPiSetupOverlayPath] = ohMyPiSetupOverlay
+		return files
+	}
 	harness.Drive.ReadyMarker = ohMyPiStatusLineMarker
 	harness.Drive.Setup = &SetupScreen{Marker: ohMyPiSetupExitHint, ExitKeys: []byte{driver.CtrlC}}
-	harness.Drive.LaunchArgs = append(harness.Drive.LaunchArgs, "--smol", stubProviderID+"/"+stubTitleModel)
+	harness.Drive.LaunchArgs = append(harness.Drive.LaunchArgs,
+		"--smol", stubProviderID+"/"+stubTitleModel,
+		"--config", ohMyPiSetupOverlayGuestPath,
+	)
 	harness.Learn = &LearnFacts{
 		// The seedable host config is the settings file. The provider and its
 		// key stay in models.yml, which neither the seed nor the write-back
