@@ -1,4 +1,4 @@
-# greptile-review validation
+# correctness-review validation
 
 The fixed sample every RED/GREEN run uses, the findings each positive must reach, and the
 records. The sample is frozen: swap a positive only if RED shows the baseline already catches it
@@ -113,7 +113,7 @@ the improvement target — rather than held back.
 To refresh the corpus (new PRs, a ruleset re-tune):
 
 ```bash
-bash .agents/skills/greptile-review/mine.sh
+bash .agents/skills/correctness-review/mine.sh
 ```
 
 `mine.sh` writes `corpus.tsv` beside itself and replaces it only once the fetch succeeds, so a

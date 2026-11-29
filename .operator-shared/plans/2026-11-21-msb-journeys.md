@@ -10,6 +10,12 @@
 
 **Spec:** `.operator-shared/specs/testing/msb-journeys.md` (design). Supporting: `.operator-shared/specs/testing/harness-smoke-tests.md`, `.operator-shared/specs/testing/test-isolation.md`, `.operator-shared/specs/testing/shell-script-harnesses.md`, `.operator-shared/specs/testing/release-surface-testing.md`, `.operator-shared/specs/ci/quality-gates.md`, `.operator-shared/specs/onboarding/learn-mode.md` (+ subspecs), `.operator-shared/specs/onboarding/onboarding.md`.
 
+> **Status (2026-11-29): executed; one residual.** Tasks 1–19 landed on `main` (Phase 0 host tooling via
+> #797/#803/#823, Phase 1 driver/layout/skeleton via #818, Phase 2 learn-mode journeys via #833, Phase 3
+> surface sweep via #836, then the suite refactors #851/#875/#878 and the harness rollout #794-*). The
+> remaining unmet scope — the prerequisite proxy spike and the attribution it gates — is tracked in #955;
+> this plan is kept for its task record, and the living design is `specs/testing/msb-journeys.md`.
+
 ## Global Constraints
 
 - Go 1.27; follow `.operator-shared/operator.md`, `AGENTS.md`, repo code style. TDD: failing test first, watch it fail, implement, watch it pass.

@@ -34,8 +34,12 @@ var gooseHarness = Harness{
 	},
 }
 
-// gooseDiagnostics prints goose's resolved provider and the tail of its newest
-// log, so a turn that never reaches the stub shows why it did not.
+// gooseDiagnostics prints goose's resolved provider and the newest log, so a
+// turn that never reaches the stub shows why it did not. goose writes its logs
+// under a date subdirectory (`logs/<component>/<date>/<timestamp>.log`), so the
+// newest file is found recursively rather than with a bare glob, which would
+// name the directory and make `tail` fail.
 const gooseDiagnostics = `goose info 2>&1 | head -40; ` +
-	`ls -1t /home/dev/.local/state/goose/logs/* 2>/dev/null | head -1 | ` +
-	`while read -r f; do echo "== $f"; tail -c 6000 "$f"; done`
+	`find /home/dev/.local/state/goose/logs -type f -name '*.log' -printf '%T@ %p\n' 2>/dev/null | ` +
+	`sort -rn | head -1 | cut -d' ' -f2- | ` +
+	`while read -r f; do echo "== $f"; tail -c 8000 "$f"; done`

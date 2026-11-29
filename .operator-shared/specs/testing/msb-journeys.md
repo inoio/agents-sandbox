@@ -166,7 +166,7 @@ on screen cannot pass for the turn's reply, and a title request does not count a
   or the guest cannot resolve (the former `agents-sandbox-stub.invalid` default) is never observed either. No
   route is known yet that both completes a turn and is observed; the proxy spike, the table journey
   `proxy-observes-the-stub` (opencode2), therefore opts in through `StepRequireOptIn`: it is skipped unless
-  `AGENTS_SANDBOX_JOURNEYS_PROXY_SPIKE=1`, and stays the open question of the attribution half.
+  `AGENTS_SANDBOX_JOURNEYS_PROXY_SPIKE=1`, and stays the open question of the attribution half, tracked in #955.
 
 #### Typing into a harness
 
@@ -325,8 +325,11 @@ Eleven core-session harnesses joined with an adapter each and no harness branch 
   OAuth server is in the user-level `mcp.json` and signs in through `pi mcp login`.
 - **oh-my-pi:** pi's adapter with `models.yml`, plus a snippet that turns off the setup wizard, forked titles,
   and predictions (they would take numbered replies); `smol` on the stub's small model; its status line as the
-  readiness marker. In learn journeys its wizard is left with `Drive.Setup`, and its key lives in `models.yml`,
-  which the read-back reads but neither seed nor write-back copies (`Learn.ManagedConfigHoldsCredential` false,
+  readiness marker. In learn journeys its wizard is turned off by a `home:`-provisioned overlay the run loads with a
+  repeated `--config` (a launcher snippet would be a managed layer and suppress the first-run menu), so a fresh home
+  keeps a model and reaches the stub; `Drive.Setup` stays as the fallback if the wizard shows anyway. Its key lives
+  in `models.yml`, which the read-back reads but neither seed nor write-back copies
+  (`Learn.ManagedConfigHoldsCredential` false,
   so UC4 covers the copy of a credential-free settings file and its dotenv fixture guards the store exclusion).
   Its MCP OAuth server is in the user-level `mcp.json` and signs in through `omp -p '/mcp reauth <name>'`.
 - **goose:** the OpenAI provider configured entirely through the launcher env file, which outranks `config.yaml`:
@@ -590,7 +593,7 @@ unachievable: the credential must name the stub baseURL for the agent to reach t
 baseURL host is exactly the fallback host the assertion checks. The journey therefore discriminates
 that a `run --learn` session writes a stub-host-scoped credential and narrows a broad network posture,
 not that observation attribution supersedes the config-entry fallback; proving the
-latter needs the product gap closed first (a follow-up, not #793). The journey runs under `public`
+latter needs the product gap closed first (tracked in #955, not #793). The journey runs under `public`
 rather than the agent spec's default `none`: under `none` the stub dial is denied, so the analyser
 records no used destination and writes no network posture, leaving `StepAssertNetworkNotWidened`
 vacuous; under `public` a turn that reaches the stub is a used destination, so the analyser's lock
