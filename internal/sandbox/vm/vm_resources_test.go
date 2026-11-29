@@ -556,6 +556,43 @@ func TestReconcileResourceConfigMatchingMemoryIgnoresOtherResources(t *testing.T
 	}
 }
 
+// A CPU-only request does not read the recorded memory operations: no memory was
+// requested, so a stranded memory record must not fail the launch.
+func TestReconcileResourceConfigMemoryNotRequestedIgnoresRecordedMemory(t *testing.T) {
+	handle := reconcileHandle(8, 8192)
+	handle.ModifyWithResizeTrackingResult = &msb.SandboxModificationResult{
+		Plan:       &msb.SandboxModificationPlan{},
+		Operations: []msb.ResizeOperation{{Status: msb.ResizeStatus{Resource: msb.ResizeResourceCPUs}}},
+	}
+	handle.ResizeStatuses = []msb.ResizeStatus{{
+		Resource: msb.ResizeResourceCPUs, State: msb.ResizeConvergenceApplied,
+	}}
+	handle.ResizeOperationsResult = []msb.ResizeOperation{{
+		Status: msb.ResizeStatus{
+			Resource: msb.ResizeResourceMemory, State: msb.ResizeConvergenceConverging,
+		},
+	}}
+	ui := termiotest.NewTestMock(t)
+	if err := reconcileResourceConfig(context.Background(), handle, options.RunOptions{CPUs: 4}, &ui); err != nil {
+		t.Fatalf("reconcileResourceConfig() error = %v, want nil without a memory request", err)
+	}
+}
+
+// The scan continues past a non-memory record, so a stranded memory record after
+// it still surfaces for a matching memory request.
+func TestReconcileResourceConfigMatchingMemoryAfterOtherResourceSurfaces(t *testing.T) {
+	handle := reconcileHandle(8, 8192)
+	handle.ResizeOperationsResult = []msb.ResizeOperation{
+		{Status: msb.ResizeStatus{Resource: msb.ResizeResourceCPUs, State: msb.ResizeConvergenceConverging}},
+		{Status: msb.ResizeStatus{Resource: msb.ResizeResourceMemory, State: msb.ResizeConvergenceConverging}},
+	}
+	ui := termiotest.NewTestMock(t)
+	err := reconcileResourceConfig(context.Background(), handle, options.RunOptions{Memory: "2048"}, &ui)
+	if err == nil || !strings.Contains(err.Error(), "memory") {
+		t.Fatalf("error = %v, want the memory record reported after the cpus record", err)
+	}
+}
+
 func TestReconcileResourceConfigResizeWaitFailureSurfaces(t *testing.T) {
 	handle := reconcileHandle(8, 8192)
 	handle.ModifyWithResizeTrackingResult = &msb.SandboxModificationResult{
