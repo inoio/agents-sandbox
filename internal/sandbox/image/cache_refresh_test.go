@@ -5,7 +5,6 @@ import (
 	"errors"
 	"io"
 	"os"
-	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
@@ -42,7 +41,7 @@ func TestCacheFreshTreatsGarbageAsStale(t *testing.T) {
 	if err := os.MkdirAll(cacheStateDir(), 0o700); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(filepath.Join(cacheStateDir(), cacheMarkerName), []byte("  \n junk "), 0o600); err != nil {
+	if err := os.WriteFile(markerPath(), []byte("  \n junk "), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	if cacheFresh("0.8.3") {

@@ -3,25 +3,18 @@ package image
 import (
 	"context"
 	"fmt"
-	"os"
-	"path/filepath"
 	"strings"
 
 	"github.com/inoio/agents-sandbox/internal/atomicwrite"
-	"github.com/inoio/agents-sandbox/internal/configpaths"
 	"github.com/inoio/agents-sandbox/internal/hostlock"
 	"github.com/inoio/agents-sandbox/internal/sandbox/docker"
+	"github.com/inoio/agents-sandbox/internal/sandbox/imagecache"
 	"github.com/inoio/agents-sandbox/internal/sandbox/msb"
 	"github.com/inoio/agents-sandbox/internal/sandbox/naming"
 	"github.com/inoio/agents-sandbox/internal/termio"
 )
 
 const (
-	// cacheMarkerName names the file recording which microsandbox runtime
-	// version last refreshed the launcher-owned runner image cache. It lives
-	// beside the runtime's own state under the private microsandbox home, so no
-	// launcher state schema changes to carry it.
-	cacheMarkerName = "image-cache.version"
 	// cacheLockName names the advisory lock that serializes a cache refresh
 	// across concurrent sessions.
 	cacheLockName = "image-cache.lock"
@@ -30,7 +23,7 @@ const (
 // cacheStateDir returns the directory holding the launcher's bookkeeping about
 // the microsandbox runtime home: the image-cache version marker and lock.
 func cacheStateDir() string {
-	return filepath.Join(configpaths.MSBHome(), ".agents-sandbox")
+	return imagecache.StateDir()
 }
 
 // cacheFresh reports whether the image cache was last refreshed by
@@ -38,11 +31,8 @@ func cacheStateDir() string {
 // name exactly runtimeVersion is stale, so refresh is the safe default: it
 // never reports an error and never trusts what it cannot read.
 func cacheFresh(runtimeVersion string) bool {
-	data, err := os.ReadFile(markerPath())
-	if err != nil {
-		return false
-	}
-	return strings.TrimSpace(string(data)) == runtimeVersion
+	recorded, ok := CacheMarkerVersion()
+	return ok && recorded == runtimeVersion
 }
 
 // writeCacheMarker records runtimeVersion as the version that refreshed the
@@ -60,7 +50,15 @@ func acquireCacheLock() (func(), error) {
 
 // markerPath returns the path of the image-cache version marker.
 func markerPath() string {
-	return filepath.Join(cacheStateDir(), cacheMarkerName)
+	return imagecache.MarkerPath()
+}
+
+// CacheMarkerVersion returns the runtime version recorded in the image-cache
+// marker and whether the marker is present. It delegates to the shared
+// imagecache leaf so a diagnostic caller can resolve the marker without
+// importing this package.
+func CacheMarkerVersion() (string, bool) {
+	return imagecache.Version()
 }
 
 // RefreshRunnerImages re-loads the launcher-owned runner images into the
