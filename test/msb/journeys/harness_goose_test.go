@@ -4,8 +4,21 @@ import (
 	"encoding/json"
 	"maps"
 	"slices"
+	"strings"
 	"testing"
 )
+
+func TestGooseDiagnosticsReadsTheNewestLogFile(t *testing.T) {
+	// goose writes logs under a date subdirectory (logs/<component>/<date>/
+	// <timestamp>.log), so a bare glob would name the directory and tail would
+	// fail; the command must find a file recursively.
+	diagnostics := Harnesses[gooseAgentName].Drive.Diagnostics
+	for _, want := range []string{"-type f", "-name '*.log'", "-printf"} {
+		if !strings.Contains(diagnostics, want) {
+			t.Errorf("goose diagnostics %q lacks %q", diagnostics, want)
+		}
+	}
+}
 
 func TestGooseCoreSessionReachesTheStubAndResumesTheNewestSession(t *testing.T) {
 	harness, ok := Harnesses[gooseAgentName]
