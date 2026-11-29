@@ -284,8 +284,12 @@ pressure, and re-arming on the ratio alone would re-offer every launch.)
   applied; a non-applied state, an unfinished resource at the deadline, or an unreadable status is
   reported, never assumed applied. A memory request equal to the saved config stages no change, so it
   is confirmed by reading the runtime's latest recorded operation for memory (`ResizeOperations`): an
-  applied record — or none — passes, a recorded non-applied one is reported. A live memory **decrease**
-  is now supported: the runtime samples
+  applied record — or none — passes, a recorded non-applied one is reported. The "no record passes"
+  case relies on the SDK read contract ("empty means no recorded request"): if the runtime pruned an
+  accepted-but-unconverged operation's history without a restart the read would be empty and the
+  request treated as confirmed — a narrow, accepted residual. `Observation` is deliberately not read
+  here (as in the wait's convergence naming), because the wait already surfaces unsupported
+  observation as a `ResizeWaitError`. A live memory **decrease** is now supported: the runtime samples
   guest pressure before shrinking and fails the `Modify` with a `memory_pressure` error when the
   guest cannot release enough (before any configuration transition), so a decrease is no longer
   treated as one the runtime never applies.
@@ -425,8 +429,9 @@ Resolved on a KVM host (msb 0.7.13):
 
 Observed on a KVM host (msb 0.7.16):
 - `Metrics` can be unavailable for a sandbox's whole life (`no verified live metrics slot`), which
-  disables the headroom detector and leaves a live memory resize unconfirmed. The memory offer no
-  longer depends on it (§3); the diagnosis procedure is in `guides/vm-oom-crash-resilience.md`.
+  disables the headroom detector. The memory offer no longer depends on it (§3), nor does live-resize
+  confirmation (which waits on the runtime's tracked resize operations); the diagnosis procedure is in
+  `guides/vm-oom-crash-resilience.md`.
   Cause confirmed: versions match and a *fresh* sandbox's metrics work, so it is sandbox-specific —
   the slot is established at sandbox creation, and a sandbox created before the runtime gained it never
   gets one (a stop/start does not help; recreating the sandbox does). Whether the runtime should

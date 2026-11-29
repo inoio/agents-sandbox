@@ -101,23 +101,40 @@ func applyLiveResourceChange(
 }
 
 // confirmRecordedMemory confirms a memory request that staged no change by
-// reading the runtime's latest recorded resize operation for memory. An applied
+// reading the runtime's latest recorded resize operation for memory. A memory
+// operation is identified by either its status resource or its requested target,
+// so a record whose status resource is empty is not skipped. Any applied memory
 // operation, or none at all, means the guest runs the requested config; a
 // recorded but non-applied operation names the state rather than assuming
 // success. A read error is reported, never treated as success.
+//
+// "No recorded memory operation ⇒ confirmed" relies on the SDK read contract
+// ("empty means no recorded request"); if the runtime pruned an
+// accepted-but-unconverged operation's history without a restart, the read would
+// be empty and the request treated as confirmed — a narrow, accepted residual.
+// Observation is deliberately not read here, consistent with unconfirmedResizes:
+// the wait path already surfaces unsupported observation as a ResizeWaitError.
 func confirmRecordedMemory(ctx context.Context, handle msb.SandboxHandle) error {
 	operations, err := handle.ResizeOperations(ctx)
 	if err != nil {
 		return fmt.Errorf("read live resize operations: %w", err)
 	}
+	var nonAppliedState msb.ResizeConvergence
+	var sawMemory bool
 	for _, operation := range operations {
-		if operation.Status.Resource != msb.ResizeResourceMemory {
+		isMemory := operation.Status.Resource == msb.ResizeResourceMemory ||
+			operation.RequestedTarget.Resource == msb.ResizeResourceMemory
+		if !isMemory {
 			continue
 		}
 		if operation.Status.State == msb.ResizeConvergenceApplied {
 			return nil
 		}
-		return fmt.Errorf("live resource change did not converge: memory is %s", operation.Status.State)
+		sawMemory = true
+		nonAppliedState = operation.Status.State
+	}
+	if sawMemory {
+		return fmt.Errorf("live resource change did not converge: memory is %s", nonAppliedState)
 	}
 	return nil
 }

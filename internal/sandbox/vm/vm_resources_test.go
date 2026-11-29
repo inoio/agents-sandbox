@@ -467,6 +467,61 @@ func TestReconcileResourceConfigMatchingMemoryNoRecordedOperationReturnsNil(t *t
 	}
 }
 
+// A staged memory change is confirmed by the wait; the recorded-operation read is
+// only for a request that staged none. The read error set here must not surface.
+func TestReconcileResourceConfigStagedMemorySkipsRecordedRead(t *testing.T) {
+	handle := reconcileHandle(8, 8192)
+	handle.ModifyWithResizeTrackingResult = &msb.SandboxModificationResult{
+		Plan:       &msb.SandboxModificationPlan{},
+		Operations: []msb.ResizeOperation{{Status: msb.ResizeStatus{Resource: msb.ResizeResourceMemory}}},
+	}
+	handle.ResizeStatuses = []msb.ResizeStatus{{
+		Resource: msb.ResizeResourceMemory, State: msb.ResizeConvergenceApplied,
+	}}
+	handle.ResizeOperationsErr = errors.New("must not be read for a staged change")
+	ui := termiotest.NewTestMock(t)
+	if err := reconcileResourceConfig(
+		context.Background(),
+		handle,
+		options.RunOptions{Memory: "4G"},
+		&ui,
+	); err != nil {
+		t.Fatalf("reconcileResourceConfig() error = %v, want nil for a staged memory change", err)
+	}
+}
+
+// A recorded memory operation is identified by its requested target too, so a
+// record whose status resource is empty is not skipped and falsely confirmed.
+func TestReconcileResourceConfigMatchingMemoryEmptyStatusResourceSurfaces(t *testing.T) {
+	handle := reconcileHandle(8, 8192)
+	handle.ResizeOperationsResult = []msb.ResizeOperation{{
+		RequestedTarget: msb.ResizeTarget{Resource: msb.ResizeResourceMemory},
+		Status:          msb.ResizeStatus{State: msb.ResizeConvergenceConverging},
+	}}
+	ui := termiotest.NewTestMock(t)
+	err := reconcileResourceConfig(context.Background(), handle, options.RunOptions{Memory: "2048"}, &ui)
+	if err == nil || !strings.Contains(err.Error(), "memory") || !strings.Contains(err.Error(), "converging") {
+		t.Fatalf("error = %v, want the empty-status-resource memory record reported", err)
+	}
+}
+
+func TestReconcileResourceConfigMatchingMemoryEmptyStatusResourceAppliedReturnsNil(t *testing.T) {
+	handle := reconcileHandle(8, 8192)
+	handle.ResizeOperationsResult = []msb.ResizeOperation{{
+		RequestedTarget: msb.ResizeTarget{Resource: msb.ResizeResourceMemory},
+		Status:          msb.ResizeStatus{State: msb.ResizeConvergenceApplied},
+	}}
+	ui := termiotest.NewTestMock(t)
+	if err := reconcileResourceConfig(
+		context.Background(),
+		handle,
+		options.RunOptions{Memory: "2048"},
+		&ui,
+	); err != nil {
+		t.Fatalf("reconcileResourceConfig() error = %v, want nil for an applied memory record", err)
+	}
+}
+
 func TestReconcileResourceConfigMatchingMemoryReadErrorSurfaces(t *testing.T) {
 	readFailed := errors.New("resize ops boom")
 	handle := reconcileHandle(8, 8192)

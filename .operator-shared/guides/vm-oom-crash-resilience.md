@@ -181,14 +181,15 @@ once.
 
 **Metrics can be unavailable for a sandbox's whole life — the "no verified live metrics slot" failure.**
 Observed on a KVM host (msb 0.7.16): every `Metrics(ctx)` for one project sandbox failed with
-`sandbox N has no verified live metrics slot`, at the prepare-time reconcile confirmation
-(`vm.reconcileResourceConfig` → `waitForMemoryLimit`) and on every 2 s sample through an attach. The
-SDK's own `integration/metrics_test.go` retries `no live metrics slot` for ~2 s, so a *persistent*
-one is a sandbox/runtime condition, not a still-starting VM. Consequences: the headroom detector
-never trips (it needs `Metrics`), so only the OOM-log path can resolve a hit; a live memory resize is
-left *unconfirmed* (the read error is returned and `reconcileResourceConfig` warns "could not confirm
-the live memory change", which is the spec's unconfirmed path, not a failure); the OOM-log path and
-the disk probe are unaffected. **Cause confirmed on a KVM host (msb 0.7.16, versions matching):** a *fresh* sandbox's
+`sandbox N has no verified live metrics slot`, including through a prepare, and on every 2 s sample
+through an attach. The SDK's own `integration/metrics_test.go` retries `no live metrics slot` for
+~2 s, so a *persistent* one is a sandbox/runtime condition, not a still-starting VM. Consequences:
+the headroom detector never trips (it needs `Metrics`), so only the OOM-log path can resolve a hit;
+live-resize confirmation no longer depends on `Metrics` — it waits on the runtime's tracked resize
+operations — so a metrics-unavailable sandbox still confirms a resize, a wait/convergence failure
+surfacing as "live resource change did not converge: …" and a recorded-operation read error as
+"read live resize operations: …" (both warned and continued by `reconcileResources`); the OOM-log
+path and the disk probe are unaffected. **Cause confirmed on a KVM host (msb 0.7.16, versions matching):** a *fresh* sandbox's
 metrics work (a verbose shell run sampled headroom, no read error), so the runtime and SDK are not
 mismatched; the failure is sandbox-specific, on a long-lived project sandbox. The slot is established
 at sandbox *creation*: a stop/start does not bring it back, but recreating the sandbox

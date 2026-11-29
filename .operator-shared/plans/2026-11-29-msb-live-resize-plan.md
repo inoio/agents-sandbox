@@ -600,7 +600,7 @@ In "Launcher-owned types", add the resize types and the two methods under the va
 
 - [ ] **Step 2: Update `guides/msb-sdk-integration.md` §1.3**
 
-Retitle/mark live resize settled: describe the adopted `ModifyWithResizeTracking` + bounded `WaitForResizeOperationsWithTimeout`, the launcher-owned value types, and the recorded non-adoptions (`ResizeOperations` as a separate read surface, the `WaitUntilResized` convenience, `ResizeStatus`), each with a one-line reason. Keep the "a returned plan is not guest completion" note.
+Retitle/mark live resize settled: describe the adopted `ModifyWithResizeTracking` + bounded `WaitForResizeOperationsWithTimeout`, plus the `ResizeOperations` read (adopted for the matching-config memory confirmation — see the amendment above; supersedes the original "recorded non-adoption" for that read), the launcher-owned value types, and the remaining recorded non-adoptions (`WaitUntilResized` convenience, the plan's own `ResizeStatus`), each with a one-line reason. Keep the "a returned plan is not guest completion" note.
 
 - [ ] **Step 3: Update `specs/resources/resource-limit-proposal.md`**
 
