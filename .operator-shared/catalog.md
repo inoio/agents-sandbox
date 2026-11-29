@@ -259,6 +259,12 @@
 - `plans/2026-11-28-strict-config-transfer.md`
   - Description: TDD plan for the strict automatic config-transfer boundary, including the policy/parser feasibility gate, structural credential identities, dependent writes, and whole-config acceptance.
   - Read If: Executing #849 after the #897 assessment; defining transfer policies or implementing the sanitizer refactor, collision refusal, Apply dependencies, or their operational acceptance tests.
+- `plans/2026-11-29-msb-live-resize-design.md`
+  - Description: Design for #917: adopt the SDK's live-resize operation model (`ModifyWithResizeTracking` + a bounded `WaitForResizeOperations`) so `vm.reconcileResourceConfig` reports per-resource guest convergence instead of hand-polling `Metrics`, with launcher-owned resize value types; records why the poll and the "runtime never unplugs memory" claim go away, and that root disk is not a tracked resource.
+  - Read If: A live CPU/memory change is reported applied without guest confirmation, a refused or non-converged resize is silent, or the "the runtime never unplugs memory" note is trusted; or planning the auto-resize policy (#965).
+- `plans/2026-11-29-msb-live-resize-plan.md`
+  - Description: TDD implementation plan for #917: the launcher resize value types/projectors/register, the two `SandboxResourceControl` methods with folded timeout/wait errors and the `msbtest` double, the `reconcileResourceConfig` rewrite that retires the `Metrics` poll, and the spec/guide/changelog corrections.
+  - Read If: Picking up the #917 work again inline, or checking which steps remain before the docs land.
 
 ### `research/` - Findings on external tools and services
 
