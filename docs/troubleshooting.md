@@ -219,7 +219,7 @@ Starting project VM failed (0.8s): image error: registry error: Not authorized:
 url https://index.docker.io/v2/library/<project>/manifests/<agent>.<contentid>
 ```
 
-The image is local, so there is nothing to pull. A cache entry written by the previous runtime is missing a marker the new runtime needs to recognize it as local, so create treats the reference as a remote image and tries Docker Hub. agents-sandbox repairs this automatically: the next `run` or `shell` re-loads the runner images once (this can take a while — every image is reloaded) and records which runtime refreshed the cache, after which later runs resolve locally with no delay. No action is needed.
+The image is local, so there is nothing to pull. A cache entry written by the previous runtime is missing a marker the new runtime needs to recognize it as local, so create treats the reference as a remote image and tries Docker Hub. agents-sandbox repairs this automatically: the next sandbox-creating command (`agents-sandbox`, `run`, `shell`, `sandbox run`/`shell`, or a `volume` migrate/reset/edit) re-loads the runner images once (this can take a while — every image is reloaded) and records which runtime refreshed the cache, after which later runs resolve locally with no delay. No action is needed.
 
 To force the refresh again — for example after the automatic pass warned that one image failed — delete the marker file and run a sandbox-creating command:
 

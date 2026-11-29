@@ -31,6 +31,8 @@ func TestRealDockerClientImageLookupErrors(t *testing.T) {
 
 	if _, err := c.ImageInspect(ctx, missing); err == nil {
 		t.Error("ImageInspect() = nil error, want error for missing image")
+	} else if !IsNotFound(err) {
+		t.Errorf("ImageInspect() error = %v, want a Docker not-found error", err)
 	}
 	if _, err := c.ImageSave(ctx, []string{missing}); err == nil {
 		t.Error("ImageSave() = nil error, want error for missing image")

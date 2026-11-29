@@ -31,7 +31,7 @@ func cacheStateDir() string {
 // name exactly runtimeVersion is stale, so refresh is the safe default: it
 // never reports an error and never trusts what it cannot read.
 func cacheFresh(runtimeVersion string) bool {
-	recorded, ok := CacheMarkerVersion()
+	recorded, ok := runtime.ImageCacheVersion()
 	return ok && recorded == runtimeVersion
 }
 
@@ -42,22 +42,15 @@ func writeCacheMarker(runtimeVersion string) error {
 	return atomicwrite.WriteFile(markerPath(), []byte(runtimeVersion+"\n"))
 }
 
-// acquireCacheLock takes the exclusive image-cache lock, blocking until it is
-// held, and returns the function that releases it.
-func acquireCacheLock() (func(), error) {
+// acquireCacheLock is the image-cache lock acquisition, a seam so a test can
+// simulate another session completing the refresh while this one waited.
+var acquireCacheLock = func() (func(), error) {
 	return hostlock.AcquireExclusive(cacheStateDir(), cacheLockName)
 }
 
 // markerPath returns the path of the image-cache version marker.
 func markerPath() string {
 	return runtime.ImageCacheMarkerPath()
-}
-
-// CacheMarkerVersion returns the runtime version recorded in the image-cache
-// marker and whether the marker is present. It delegates to the runtime package
-// so a diagnostic caller can resolve the marker without importing this package.
-func CacheMarkerVersion() (string, bool) {
-	return runtime.ImageCacheVersion()
 }
 
 // RefreshRunnerImages re-loads the launcher-owned runner images into the
@@ -102,10 +95,26 @@ func RefreshRunnerImages(
 		return report, err
 	}
 	spin.Stop()
+	ui.Infof(
+		"refreshed the runner image cache for microsandbox %s (%d reloaded, %d removed)",
+		runtimeVersion, len(report.Reloaded), len(report.Removed),
+	)
+	if len(report.Removed) > 0 {
+		ui.Infof("removed %d stale runner image cache %s whose Docker image is gone; rebuilt on next use",
+			len(report.Removed), entryNoun(len(report.Removed)))
+	}
 	if err := writeCacheMarker(runtimeVersion); err != nil {
 		return report, err
 	}
 	return report, nil
+}
+
+// entryNoun agrees "entry" with a count in a user-facing refresh line.
+func entryNoun(count int) string {
+	if count == 1 {
+		return "entry"
+	}
+	return "entries"
 }
 
 // EnsureCacheFresh refreshes the runner image cache through the real docker and

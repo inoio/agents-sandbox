@@ -299,6 +299,86 @@ func TestRefreshNoopWhenFresh(t *testing.T) {
 	}
 }
 
+func TestRefreshRechecksMarkerUnderLock(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+
+	// Simulate another session completing the refresh while this one waits for
+	// image-cache.lock: the marker becomes current only after the lock is taken.
+	oldAcquire := acquireCacheLock
+	acquireCacheLock = func() (func(), error) {
+		if err := writeCacheMarker("0.8.3"); err != nil {
+			return nil, err
+		}
+		return func() {}, nil
+	}
+	t.Cleanup(func() { acquireCacheLock = oldAcquire })
+
+	walked := false
+	mclient := &msbtest.MockImageStore{
+		ImageListFn: func(context.Context) ([]msb.ImageHandle, error) {
+			walked = true
+			return nil, errors.New("the under-lock re-check must skip the walk")
+		},
+	}
+	ui := &termiotest.Mock{}
+
+	report, err := RefreshRunnerImages(context.Background(), &dockertest.MockDockerClient{}, mclient, ui, "0.8.3")
+	if err != nil {
+		t.Fatalf("RefreshRunnerImages: %v", err)
+	}
+	if walked {
+		t.Error("a marker made current while waiting for the lock must skip the walk")
+	}
+	if len(ui.InfoCalls) != 0 || len(ui.SpinnerCalls) != 0 {
+		t.Errorf("the waited re-check must stay quiet: info=%v spinner=%v", ui.InfoCalls, ui.SpinnerCalls)
+	}
+	if len(report.Reloaded)+len(report.Removed)+len(report.Failed) != 0 {
+		t.Errorf("the waited re-check must report nothing: %+v", report)
+	}
+}
+
+func TestRefreshReportsCompletionSummary(t *testing.T) {
+	const slug = "myproj-1mjusbm3wikhb0"
+	reloadRef := naming.ContentImageRef(slug, "opencode", "0123456789abcdef")
+	removeRef := naming.ContentImageRef(slug, "pi", "fedcba9876543210")
+	reloadTag := naming.DockerImageRef(slug, "opencode")
+	configpathstest.WithMockConfigPaths(t)
+
+	dclient := &dockertest.MockDockerClient{
+		ImageInspectFn: func(_ context.Context, tag string, _ ...client.ImageInspectOption) (client.ImageInspectResult, error) {
+			if tag == reloadTag {
+				return client.ImageInspectResult{}, nil
+			}
+			return client.ImageInspectResult{}, cerrdefs.ErrNotFound.WithMessage("no such image")
+		},
+		ImageSaveFn: func(context.Context, []string, ...client.ImageSaveOption) (client.ImageSaveResult, error) {
+			return io.NopCloser(nil), nil
+		},
+	}
+	mclient := &msbtest.MockImageStore{
+		ImageListFn: func(context.Context) ([]msb.ImageHandle, error) {
+			return []msb.ImageHandle{
+				msbtest.MockImageHandle{Reference_: reloadRef},
+				msbtest.MockImageHandle{Reference_: removeRef},
+			}, nil
+		},
+		ImageLoadFn:   func(context.Context, string, io.Reader) error { return nil },
+		ImageRemoveFn: func(context.Context, string, bool) error { return nil },
+	}
+	ui := &termiotest.Mock{}
+
+	if _, err := RefreshRunnerImages(context.Background(), dclient, mclient, ui, "0.8.3"); err != nil {
+		t.Fatalf("RefreshRunnerImages: %v", err)
+	}
+	joined := strings.Join(ui.InfoCalls, "\n")
+	if !strings.Contains(joined, "1 reloaded, 1 removed") {
+		t.Errorf("completion line must carry the counts; info=%q", ui.InfoCalls)
+	}
+	if !strings.Contains(joined, "Docker image is gone") {
+		t.Errorf("a removal must be explained; info=%q", ui.InfoCalls)
+	}
+}
+
 func TestRefreshDoesNotStampOnFailure(t *testing.T) {
 	const slug = "myproj-1mjusbm3wikhb0"
 	ref := naming.ContentImageRef(slug, "opencode", "0123456789abcdef")

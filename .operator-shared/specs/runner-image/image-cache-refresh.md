@@ -49,9 +49,6 @@ that path so the lock and marker cannot drift apart:
 - `runtime.ImageCacheVersion() (string, bool)` — the trimmed marker content and whether the marker is present; a missing or unreadable marker is `("", false)`, never an error.
 - `runtime.ImageCacheStateDir()` + `image-cache.lock` — `hostlock.AcquireExclusive`.
 
-`image.CacheMarkerVersion()` delegates to `runtime.ImageCacheVersion()` so a
-diagnostic caller (the doctor) resolves the marker without importing `image`.
-
 The marker is launcher bookkeeping **about the runtime home**, not launcher
 state: it needs no `RootState` field and no schema bump, which preserves the
 same-line launcher downgrade. `configpaths.MSBHome()` resolves the home; it
@@ -70,6 +67,7 @@ what names the unrefreshed state.
 `commandRefreshesImageCache` is true exactly for commands that can create a
 sandbox, keyed on `cmd.Name()`:
 
+- The bare root command (`naming.Prefix`), which carries the implied `run` — a bare `agents-sandbox`.
 - `cmdRun`, `cmdShell`, `cmdMigrate`, `cmdReset`, `cmdEdit`. These names also cover `sandbox run`/`sandbox shell` and `volume migrate`/`reset`/`edit`.
 - False for everything else, including `build`, `list`, `image`, `prune`, and `doctor`.
 
@@ -87,7 +85,7 @@ a crossing.
 
 `RefreshRunnerImages(ctx, dclient, mclient, ui, runtimeVersion)`:
 
-1. If `cacheFresh(runtimeVersion)` (`CacheMarkerVersion()` equals the pinned
+1. If `cacheFresh(runtimeVersion)` (`runtime.ImageCacheVersion()` equals the pinned
    version), return — the cheap no-op path.
 2. Acquire `image-cache.lock` (blocking). Re-read the marker under the lock; if it
    is now current, release and return, so a session that waited finds the work
@@ -107,7 +105,9 @@ a crossing.
      `errdefs.IsNotFound`) — the **only** removal rule: `mclient.ImageRemove(ctx, ref, true)`
      drops the entry `EnsureLoaded` would otherwise trust. Success appends to
      `report.Removed`; the normal `ensure-image`/`EnsureLoaded` path reloads or
-     rebuilds it later.
+     rebuilds it later. Force is deliberate and confined to the cache entry: the
+     removal fires only on a confirmed-missing Docker image, and leaving the stale
+     entry would keep the marker stale and re-walk every run.
    - Any **other** inspect error (daemon restarting, permission, cancellation) or
      a failed load — keep the entry and append to `report.Failed`. A transient
      Docker error never removes a valid cached entry.
@@ -139,6 +139,8 @@ non-interactive runs, which defeats it.
 
 - Before the work: `ui.Infof("refreshing the runner image cache for the microsandbox update")`.
 - Over the loads: a spinner (`"Refreshing runner image cache"`).
+- On completion: `ui.Infof("refreshed the runner image cache for microsandbox %s (%d reloaded, %d removed)", ...)`, carrying the counts.
+- When an entry was removed because its Docker image is gone: an `ui.Infof` line saying so; the entry is rebuilt on next use.
 - On failure: a warning naming the refs; the session still starts, and the marker
   stays stale so the next run retries.
 

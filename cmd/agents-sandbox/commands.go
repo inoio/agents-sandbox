@@ -241,11 +241,16 @@ func runImageCacheRefresh(ctx context.Context, ui image.CacheRefreshUI) {
 // commandRefreshesImageCache reports whether the command can create a sandbox,
 // and so should refresh the launcher-owned runner image cache before running
 // against microsandbox state a previous runtime may have written under an older
-// manifest scheme. The `sandbox run`/`shell` and `volume migrate`/`reset`/`edit`
-// subcommands carry the bare command names, so a Name switch covers them.
+// manifest scheme. The root command carries the implied run, so it is a
+// sandbox-creating command too. The `sandbox run`/`shell` and
+// `volume migrate`/`reset`/`edit` subcommands carry the bare command names, so a
+// Name switch covers them.
 func commandRefreshesImageCache(cmd *cobra.Command) bool {
 	if cmd == nil {
 		return false
+	}
+	if cmd.Name() == naming.Prefix {
+		return true
 	}
 	switch cmd.Name() {
 	case cmdRun, cmdShell, cmdMigrate, cmdReset, cmdEdit:

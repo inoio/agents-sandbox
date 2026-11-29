@@ -10,17 +10,21 @@ import (
 
 	"github.com/inoio/agents-sandbox/internal/sandbox/image"
 	"github.com/inoio/agents-sandbox/internal/sandbox/msb/msbtest"
+	"github.com/inoio/agents-sandbox/internal/sandbox/naming"
 	"github.com/inoio/agents-sandbox/internal/termio"
 	"github.com/inoio/agents-sandbox/internal/termio/termiotest"
 )
 
 func TestCommandRefreshesImageCache(t *testing.T) {
+	if !commandRefreshesImageCache(&cobra.Command{Use: naming.Prefix}) {
+		t.Errorf("the bare root command (implied run) must refresh")
+	}
 	for _, name := range []string{cmdRun, cmdShell, cmdMigrate, cmdReset, cmdEdit} {
 		if !commandRefreshesImageCache(&cobra.Command{Use: name}) {
 			t.Errorf("%s must refresh", name)
 		}
 	}
-	for _, name := range []string{cmdList, cmdImage, cmdPrune, cmdDoctor} {
+	for _, name := range []string{cmdList, cmdImage, cmdPrune, cmdDoctor, cmdBuild} {
 		if commandRefreshesImageCache(&cobra.Command{Use: name}) {
 			t.Errorf("%s must not refresh", name)
 		}
@@ -72,6 +76,23 @@ func TestPreflightRefreshesImageCache(t *testing.T) {
 		}
 		if calls != 1 {
 			t.Errorf("refreshImageCache calls = %d, want 1", calls)
+		}
+	})
+
+	t.Run("bare root refreshes", func(t *testing.T) {
+		initTestProjectDir(t)
+		var calls int
+		refreshImageCache = func(context.Context, image.CacheRefreshUI) (image.CacheRefreshReport, error) {
+			calls++
+			return image.CacheRefreshReport{}, nil
+		}
+
+		root, _ := setupRunMocks(t, &msbtest.MockMsbClient{}, &msbtest.MockSandbox{AttachCode: 0})
+		if err := root.Execute(); err != nil {
+			t.Fatalf("Execute() error = %v", err)
+		}
+		if calls != 1 {
+			t.Errorf("refreshImageCache calls = %d, want 1 for the implied root run", calls)
 		}
 	})
 
