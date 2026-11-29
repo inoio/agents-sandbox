@@ -2001,8 +2001,9 @@ func dependentManagedConfigFinding() Finding {
 	return finding
 }
 
-// staticSecretFinding builds one per-slug static-secret finding.
-func staticSecretFinding(envVar string, hosts []string) Finding {
+// staticSecretFinding builds one per-slug OPENAI_API_KEY secret finding.
+func staticSecretFinding(hosts []string) Finding {
+	const envVar = "OPENAI_API_KEY"
 	return Finding{
 		Evidence: Evidence{Summary: "static credential " + envVar + " used at " + strings.Join(hosts, ", ")},
 		Writes: []Write{{
@@ -2072,7 +2073,7 @@ func TestApplyDeclinedSecretDoesNotInstallTheDependentConfig(t *testing.T) {
 
 	results := Apply(
 		[]Finding{
-			staticSecretFinding("OPENAI_API_KEY", []string{"api.openai.example"}),
+			staticSecretFinding([]string{"api.openai.example"}),
 			dependentManagedConfigFinding(),
 		},
 		ApplyOptions{
@@ -2100,7 +2101,7 @@ func TestApplyFailedSecretDoesNotInstallTheDependentConfig(t *testing.T) {
 
 	results := Apply(
 		[]Finding{
-			staticSecretFinding("OPENAI_API_KEY", []string{"api.openai.example"}),
+			staticSecretFinding([]string{"api.openai.example"}),
 			dependentManagedConfigFinding(),
 		},
 		ApplyOptions{
@@ -2112,4 +2113,88 @@ func TestApplyFailedSecretDoesNotInstallTheDependentConfig(t *testing.T) {
 	require.Equal(t, OutcomeSkipped, results[0].Outcome, "%+v", results[0])
 	require.Equal(t, OutcomeSkipped, results[1].Outcome, "%+v", results[1])
 	assertNoFile(t, filepath.Join(scopeDir, "opencode2", "opencode.jsonc"))
+}
+
+// TestApplyTakesThePerSlugLockForAPerSlugWrite pins that a finding's per-slug
+// writes run under the slug's mutation lock, keyed on the repo slug (shared by
+// every checkout of the remote), and that the lock is released afterwards.
+func TestApplyTakesThePerSlugLockForAPerSlugWrite(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	cp := configpaths.Get()
+	var acquired []string
+	released := 0
+	restore := acquireApplyLock
+	acquireApplyLock = func(slug, name string) (func(), error) {
+		acquired = append(acquired, slug+"/"+name)
+		return func() { released++ }, nil
+	}
+	t.Cleanup(func() { acquireApplyLock = restore })
+
+	ui, _ := interactiveUI()
+	results := Apply(
+		[]Finding{staticSecretFinding([]string{"api.openai.example"})},
+		ApplyOptions{
+			Paths: cp, Slug: testSlug, UI: ui, Mode: options.ModeRun,
+			SecretValue: func(SecretWrite) (string, bool) { return "sk-live", true },
+		},
+	)
+
+	require.Equal(t, OutcomeApplied, results[0].Outcome, "%+v", results[0])
+	require.Equal(t, []string{testSlug + "/" + applyLockName}, acquired)
+	require.Equal(t, 1, released, "the lock is released after the write")
+}
+
+// TestApplyFailsWhenThePerSlugLockCannotBeTaken pins that a lock failure fails
+// the finding rather than writing without coordination.
+func TestApplyFailsWhenThePerSlugLockCannotBeTaken(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	cp := configpaths.Get()
+	restore := acquireApplyLock
+	acquireApplyLock = func(string, string) (func(), error) {
+		return nil, errors.New("lock unavailable")
+	}
+	t.Cleanup(func() { acquireApplyLock = restore })
+
+	ui, _ := interactiveUI()
+	results := Apply(
+		[]Finding{staticSecretFinding([]string{"api.openai.example"})},
+		ApplyOptions{
+			Paths: cp, Slug: testSlug, UI: ui, Mode: options.ModeRun,
+			SecretValue: func(SecretWrite) (string, bool) { return "sk-live", true },
+		},
+	)
+
+	require.Equal(t, OutcomeFailed, results[0].Outcome, "%+v", results[0])
+	require.Contains(t, results[0].Err, "lock unavailable")
+}
+
+// TestLockApplyDestinationKeysOnThePerSlugScope pins the lock's scope: a per-slug
+// write takes the slug lock, a project-scope write does not (the trust approvals
+// gate it, and the two lock kinds must not be held in an unbounded order).
+func TestLockApplyDestinationKeysOnThePerSlugScope(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	cp := configpaths.Get()
+	called := false
+	restore := acquireApplyLock
+	acquireApplyLock = func(string, string) (func(), error) {
+		called = true
+		return func() {}, nil
+	}
+	t.Cleanup(func() { acquireApplyLock = restore })
+
+	release, err := lockApplyDestination(
+		[]plannedWrite{{dir: cp.ProjectConfigDir()}},
+		ApplyOptions{Paths: cp, Slug: testSlug},
+	)
+	require.NoError(t, err)
+	release()
+	require.False(t, called, "a project-scope write takes no per-slug lock")
+
+	release, err = lockApplyDestination(
+		[]plannedWrite{{dir: cp.UserSlugConfigDir(testSlug)}},
+		ApplyOptions{Paths: cp, Slug: testSlug},
+	)
+	require.NoError(t, err)
+	release()
+	require.True(t, called, "a per-slug write takes the slug lock")
 }

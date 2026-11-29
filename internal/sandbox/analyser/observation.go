@@ -282,18 +282,14 @@ func (s SessionFacts) secretFindings() []Finding {
 		secret.hosts = append(secret.hosts, hosts...)
 		secret.headerNames = append(secret.headerNames, headerNames...)
 		secret.attributed = secret.attributed || attributed
-		secret.sources = append(secret.sources, secretSource{
-			value:       credential.Value,
-			hosts:       sortedUnique(hosts),
-			headerNames: sortedUnique(headerNames),
-		})
 		merged[credential.EnvVar] = secret
 	}
 
+	conflicted := conflictedEnvVars(s.ReadBack.Static)
 	var findings []Finding
 	for _, name := range names {
 		secret := merged[name]
-		if conflictingSources(secret.sources) {
+		if conflicted[name] {
 			findings = append(findings, conflictingSecretFinding(name))
 			continue
 		}
@@ -313,46 +309,47 @@ func (s SessionFacts) secretFindings() []Finding {
 }
 
 // mergedSecret accumulates what every static credential sharing one env-var name
-// contributes to that name's single finding, plus the sources themselves, so a
-// same-name group that is not one secret can be refused rather than merged.
+// contributes to that name's single finding.
 type mergedSecret struct {
 	provider    string
 	hosts       []string
 	headerNames []string
 	attributed  bool
-	sources     []secretSource
 }
 
-// secretSource is one credential's contribution to a same-env-var group: its
-// value (in memory only) and the host/header scope it resolved to. Two sources
-// are one secret only when all three agree.
-type secretSource struct {
-	value       string
-	hosts       []string
-	headerNames []string
-}
-
-// conflictingSources reports whether a same-env-var group holds two sources that
-// cannot be one secret: a different value, or a different host or header scope.
-// Merging them would scope one value to the other's hosts, or pick one value for
-// both, so the caller refuses the name instead.
-func conflictingSources(sources []secretSource) bool {
-	first := sources[0]
-	for _, source := range sources[1:] {
-		if source.value != first.value ||
-			!slices.Equal(source.hosts, first.hosts) ||
-			!slices.Equal(source.headerNames, first.headerNames) {
-			return true
+// conflictedEnvVars returns the env-var names two sources claim with a different
+// value or a different entry host scope: no single secret can represent them, so
+// the name is refused rather than migrated, unioned, or resolved to the first or
+// last source. Credentials with an empty value are not secrets and take no part.
+// The rule is shared by the proposal and the managed-config write-back, so a name
+// the proposal refuses is also one the write-back will not substitute.
+func conflictedEnvVars(credentials []readback.Credential) map[string]bool {
+	byName := map[string][]readback.Credential{}
+	for _, credential := range credentials {
+		if credential.EnvVar == "" || credential.Value == "" {
+			continue
+		}
+		byName[credential.EnvVar] = append(byName[credential.EnvVar], credential)
+	}
+	conflicted := map[string]bool{}
+	for name, group := range byName {
+		first := group[0]
+		for _, other := range group[1:] {
+			if other.Value != first.Value ||
+				!slices.Equal(sortedUnique(other.Hosts), sortedUnique(first.Hosts)) {
+				conflicted[name] = true
+				break
+			}
 		}
 	}
-	return false
+	return conflicted
 }
 
 // conflictingSecretFinding reports a same-env-var group whose sources disagree.
 // It proposes no write: the value and scope are ambiguous, so the name is not
 // migrated. The managed-config write-back substitutes only a name a secret
-// finding proposed, so it refuses any file still holding the credential rather
-// than copy it or emit an orphan placeholder.
+// finding proposed and refuses a conflicted one outright, so no file holding the
+// credential is copied or emitted with an ambiguous placeholder.
 func conflictingSecretFinding(envVar string) Finding {
 	//exhaustruct:ignore // a conflict finding reports no destinations, count, or header names
 	evidence := Evidence{

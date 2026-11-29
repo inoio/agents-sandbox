@@ -572,6 +572,29 @@ func TestManagedConfigRecordsTheReferencedSecrets(t *testing.T) {
 	require.Equal(t, []string{"OPENAI_API_KEY"}, findings[0].Writes[0].ManagedConfig.RequiresEnvVars)
 }
 
+// TestManagedConfigRefusesAConflictedNameEvenWhenAllowed: a file holding a
+// credential whose env-var name two sources claim with different values or hosts
+// is refused whole, even when the name is allowed (say by an exposed-key
+// finding), because substituting it would scope one value to the other's hosts.
+func TestManagedConfigRefusesAConflictedNameEvenWhenAllowed(t *testing.T) {
+	home := t.TempDir()
+	const secret = "sk-one"
+	writeManagedConfig(t, home, managedConfigTestPath, "{\n  \"apiKey\": \""+secret+"\"\n}\n")
+
+	findings := ManagedConfigFindings(ManagedConfigFacts{
+		Home:          home,
+		Agent:         "opencode2",
+		SecretEnvVars: []string{"OPENAI_API_KEY"},
+		ReadBack: changedConfigBack(
+			managedConfigTestPath,
+			testStaticCredential(managedConfigTestPath, "OPENAI_API_KEY", secret),
+			testStaticCredential(".env", "OPENAI_API_KEY", "sk-other"),
+		),
+	})
+
+	require.Empty(t, findings, "a conflicted name is refused, not substituted")
+}
+
 // TestManagedConfigSkipsANonSnippetName pins that a candidate the agent's
 // snippet pattern does not match is not proposed: provisioning merges only
 // snippet-matching files, so opencode's config-family "config.json" (a mirror

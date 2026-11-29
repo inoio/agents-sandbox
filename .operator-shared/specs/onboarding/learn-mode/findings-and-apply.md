@@ -67,7 +67,9 @@ no env-var name) leaves the whole file uncopied rather than copied with an orpha
 The applier installs the managed file only while every placeholder name its content references — each `${ENVVAR}`, or
 a native-indirection name — is declared in a user-scope `env.secret.yaml`, re-read at apply time. A secret finding the
 user declined, skipped, or that failed to write leaves the placeholder unresolvable, so the write-back refuses the
-file rather than install it against the proposal alone.
+file rather than install it against the proposal alone. A file that holds a credential whose name two sources claim
+with a different value or host scope is refused whole as well, even when another finding (an exposed login key) allows
+the name, because substituting it would scope one value to the other's hosts.
 Only a file the agent's **snippet pattern** matches is proposed — a candidate the merge never reads (a reserved
 config-family name such as opencode's `config.json`, or any name outside the pattern) would be a managed write that
 takes no effect. The shared predicate `agent.MergesSnippetName` carries the pattern match; the host seed applies the
@@ -206,6 +208,12 @@ finding.
   when the evidence changes. The hash is canonical — list fields are sorted — so it is stable across runs for the
   same observation and changes with any evidence change. The record lives in the user state dir, keyed by repo slug,
   so it survives a config-dir reset and is shared by clones.
+- A per-slug finding's writes are planned and written under the repo slug's mutation lock
+  (`state.AcquireSlugLock`, under the never-deleted state lock directory), taken after the prompt, so two cooperating
+  launchers on different checkouts or agents of the same remote cannot interleave their secret and managed-config
+  writes. The plan is rebuilt under the lock, so the declarations and target state it read while the prompt was open
+  are the ones it writes against. A project-scope write takes no per-slug lock: the trust approvals gate it, and
+  holding the two lock kinds in an unbounded order would risk a deadlock.
 - A **report-only** finding (a write that carries only text) makes no machine change: the applier asks nothing and
   records no decline, and every caller that applies findings (the after-run summary and the `config learn` replay)
   prints its evidence and guidance as a warning.

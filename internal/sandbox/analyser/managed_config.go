@@ -46,6 +46,7 @@ type ManagedConfigFacts struct {
 // substitution is reported through Logger and yields no finding.
 func ManagedConfigFindings(f ManagedConfigFacts) []Finding {
 	credentialsBySource := staticCredentialsBySource(f.ReadBack.Static)
+	conflicted := conflictedEnvVars(f.ReadBack.Static)
 	indirectionKey := nativeEnvIndirectionKey(f.Agent)
 	secretEnvVars := stringSet(f.SecretEnvVars)
 
@@ -72,6 +73,18 @@ func ManagedConfigFindings(f ManagedConfigFacts) []Finding {
 			continue
 		}
 		credentials := credentialsBySource[configPath]
+		if name := conflictedCredentialName(credentials, conflicted); name != "" {
+			// A name two sources claim with different values or hosts cannot be
+			// represented by one placeholder, and its value stays in the
+			// sandbox: substituting it would scope one value to the other's
+			// hosts, so the file is refused whole.
+			f.warnf(
+				"skipping managed agent config %s: %s is claimed by sources with different values or hosts; it is not copied",
+				configPath,
+				name,
+			)
+			continue
+		}
 		sanitized, ok := f.sanitize(
 			configPath,
 			credentials,
@@ -198,6 +211,17 @@ func requiredEnvVars(credentials []readback.Credential, allowed map[string]bool)
 		}
 	}
 	return sortedUnique(names)
+}
+
+// conflictedCredentialName returns the first of the file's credential names that
+// has a conflicting identity, or "" when none does.
+func conflictedCredentialName(credentials []readback.Credential, conflicted map[string]bool) string {
+	for _, credential := range credentials {
+		if conflicted[credential.EnvVar] {
+			return credential.EnvVar
+		}
+	}
+	return ""
 }
 
 // staticCredentialsBySource indexes the static credentials by the file they came

@@ -32,6 +32,14 @@ const skipFindingKey = "s"
 // the commands that produce proposals, and the run writes nothing (invariant 6).
 const nonInteractiveNotice = "Learn-mode proposals need an interactive terminal; run `agents-sandbox run --learn` or `agents-sandbox config harden` to review them."
 
+// applyLockName is the per-slug lock file the applier takes over one finding's
+// per-slug writes.
+const applyLockName = "learn-apply.lock"
+
+// acquireApplyLock takes the per-slug mutation lock. It is a seam so a test can
+// drive the lock without a filesystem.
+var acquireApplyLock = state.AcquireSlugLock
+
 // ApplyOptions carries the dependencies the applier writes through. Paths, Slug,
 // UI and Mode are required; SecretValue is required only when a finding proposes
 // a static secret; SetByFlag may be nil (a config-only run).
@@ -149,6 +157,32 @@ func applyFinding(finding Finding, opts ApplyOptions) ApplyResult {
 		}
 		return result
 	}
+	return applyAcceptedFinding(finding, plans, opts, result)
+}
+
+// applyAcceptedFinding performs an accepted finding's writes. A per-slug finding
+// is planned and written under the slug's mutation lock, so two cooperating
+// launchers on the same remote (different checkouts or agents) cannot interleave
+// their secret and managed-config writes. The lock is taken after the prompt, so
+// a prompt never holds it, and the plan is rebuilt under it: the declarations and
+// target state the plan read while the prompt was open are the ones it writes
+// against.
+func applyAcceptedFinding(finding Finding, plans []plannedWrite, opts ApplyOptions, result ApplyResult) ApplyResult {
+	release, lockErr := lockApplyDestination(plans, opts)
+	if lockErr != nil {
+		result.Outcome = OutcomeFailed
+		result.Err = lockErr.Error()
+		return result
+	}
+	defer release()
+
+	plans, refusal := planWrites(finding, opts)
+	if refusal != nil {
+		result.Outcome = OutcomeSkipped
+		result.Note = refusal.note
+		result.Err = refusal.err
+		return result
+	}
 
 	for _, plan := range plans {
 		dir, err := executeWrite(plan, opts)
@@ -173,6 +207,32 @@ func recordDecline(slug, evidenceHash string) error {
 		return nil
 	}
 	return state.RecordLearnDecline(slug, evidenceHash)
+}
+
+// lockApplyDestination takes the per-slug lock that serializes cooperative
+// launchers' learn writes to one slug, and reports the release. It is keyed on
+// the repo slug in the never-deleted state lock directory (shared by every
+// checkout and agent of the remote), not on a config scope, so two clones of the
+// same remote take the same lock. A finding whose writes are all project-scope
+// takes no per-slug lock: the project trust approvals gate those, and holding the
+// two kinds in an unbounded order would risk a deadlock.
+func lockApplyDestination(plans []plannedWrite, opts ApplyOptions) (func(), error) {
+	if opts.Slug == "" || !anyPerSlugPlan(plans, opts) {
+		return func() {}, nil
+	}
+	return acquireApplyLock(opts.Slug, applyLockName)
+}
+
+// anyPerSlugPlan reports whether a plan writes inside the per-slug user scope
+// (a secret, config-key, or managed-config write).
+func anyPerSlugPlan(plans []plannedWrite, opts ApplyOptions) bool {
+	scopeDir := opts.Paths.UserSlugConfigDir(opts.Slug)
+	for _, plan := range plans {
+		if plan.dir == scopeDir || strings.HasPrefix(plan.dir, scopeDir+string(filepath.Separator)) {
+			return true
+		}
+	}
+	return false
 }
 
 // plannedWrite is one write resolved to its target directory, with a static
