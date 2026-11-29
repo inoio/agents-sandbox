@@ -276,9 +276,10 @@ Eleven core-session harnesses joined with an adapter each and no harness branch 
 - **A side request is one for the small model or without tools**; it gets `stubTitleReply`, no numbered reply,
   and is not a turn. A non-chat request (a model probe) is never a turn. An undecodable turn is answered 400 and
   recorded. A real tool-less turn would be misread; a journey driving one must refine the rule.
-- **A turn that never reaches the stub prints the harness's own view.** `Drive.Diagnostics` is a shell command
-  (opencode2: its sessions and their messages from its API) whose output `StepAssertStubServed` logs from the
-  VM on timeout, before the sweep removes it; opencode2's own log records no session events at its default level.
+- **A turn failure prints the harness's own view when the adapter provides `Drive.Diagnostics`.** Its output is
+  logged by `StepAssertStubServed` when no turn reaches the stub and `StepAssertReplyShown` when no reply arrives
+  or appears in the TUI, before the sweep removes the VM. opencode2 prints sessions and messages from its API;
+  qwen-code prints session metadata and transcript event metadata without prompt or response content.
 - **A readiness marker means the harness takes keys.** A marker printed before the input line reads the
   terminal lets a typed prompt lose its Enter, and the prompt step's echo check cannot notice, because the
   terminal's own echo satisfies it. `Drive.ReadyMarker` overrides the smoke's marker where the two differ.

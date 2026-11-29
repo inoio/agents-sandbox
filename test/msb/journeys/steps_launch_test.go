@@ -152,6 +152,42 @@ func TestNewReplySinceReturnsOnlyAReplySentAfterThePrompt(t *testing.T) {
 	}
 }
 
+func TestStepAssertReplyShownLogsDiagnosticsWhenStubSendsNoReply(t *testing.T) {
+	ctx := &Context{TB: t, Session: &driver.Session{}, Stub: repliesStub{}}
+	diagnosticsLogged := false
+	step := stepAssertReplyShown(time.Millisecond, func(got *Context) {
+		diagnosticsLogged = got == ctx
+	})
+
+	err := step.Run(ctx)
+	if err == nil || !strings.Contains(err.Error(), "no reply") {
+		t.Fatalf("step error = %v, want a missing-reply error", err)
+	}
+	if !diagnosticsLogged {
+		t.Error("the step did not log diagnostics when the stub sent no reply")
+	}
+}
+
+func TestStepAssertReplyShownLogsDiagnosticsWhenReplyIsNotShown(t *testing.T) {
+	ctx := &Context{
+		TB:      t,
+		Session: &driver.Session{},
+		Stub:    repliesStub{replies: []string{"stub-reply-1"}},
+	}
+	diagnosticsLogged := false
+	step := stepAssertReplyShown(time.Millisecond, func(got *Context) {
+		diagnosticsLogged = got == ctx
+	})
+
+	err := step.Run(ctx)
+	if err == nil || !strings.Contains(err.Error(), "did not show the stub's reply") {
+		t.Fatalf("step error = %v, want a missing-echo error", err)
+	}
+	if !diagnosticsLogged {
+		t.Error("the step did not log diagnostics when it failed to show the reply")
+	}
+}
+
 func TestLaunchArgvPassesTheAdaptersLaunchArgsOnlyToARun(t *testing.T) {
 	ctx := &Context{
 		Binary:  "asb",
