@@ -37,17 +37,22 @@ var qwenHarness = Harness{
 	},
 }
 
-// qwenDiagnostics prints the latest session's metadata and a content-free view
-// of its newest transcript records, so a stalled turn shows what Qwen recorded
-// without putting prompts or model output into the test log.
-const qwenDiagnostics = `sessions="$(qwen sessions list --json --limit 10 2>/dev/null)"; ` +
+// qwenDiagnostics prints each session's metadata and a content-free view of its
+// newest transcript records, so a stalled turn shows what Qwen recorded without
+// putting prompts or model output into the test log.
+const qwenDiagnostics = `echo '== Qwen runtime'; qwen --version 2>/dev/null; ` +
+	`printf 'shell TERM=%s size=' "$TERM"; stty size 2>/dev/null || true; ` +
+	`if [ -n "${QWEN_JOURNEYS_STUB_KEY:-}" ]; then echo 'Qwen stub-key env=present'; else echo 'Qwen stub-key env=absent'; fi; ` +
+	`sessions="$(qwen sessions list --json --limit 10 2>/dev/null)"; ` +
 	`printf '%s\n' "$sessions" | jq -c --arg cwd "$PWD" 'select(.cwd == $cwd) | {sessionId,startTime,mtime,cwd,gitBranch}' 2>/dev/null; ` +
-	`session="$(printf '%s\n' "$sessions" | jq -c --arg cwd "$PWD" 'select(.cwd == $cwd)' 2>/dev/null | head -1)"; ` +
-	`file="$(printf '%s\n' "$session" | jq -r '.filePath // empty' 2>/dev/null)"; ` +
+	`printf '%s\n' "$sessions" | jq -c --arg cwd "$PWD" 'select(.cwd == $cwd)' 2>/dev/null | while IFS= read -r session; do ` +
+	`session_id="$(printf '%s\n' "$session" | jq -r '.sessionId // empty')"; ` +
+	`file="$(printf '%s\n' "$session" | jq -r '.filePath // empty')"; ` +
 	`if [ -n "$file" ] && [ -r "$file" ]; then ` +
-	`echo '== latest Qwen session events (content omitted)'; ` +
+	`echo "== Qwen session $session_id events (content omitted)"; ` +
 	`jq -c 'select(.type != "system" or .subtype == "turn_result" or .subtype == "agent_retry") | {timestamp,type,subtype,model,modelId:(.executionContext.modelId // null),toolStatus:(.toolCallResult.status // null),turnState:(.systemPayload.state // null),stopReason:(.systemPayload.stopReason // null),errorCode:(.systemPayload.error.code // null),partKinds:([.message.parts[]? | if has("functionCall") then "functionCall" elif has("functionResponse") then "functionResponse" elif has("text") then "text" else "other" end] | unique)}' "$file" | tail -n 20; ` +
-	`else echo 'Qwen session transcript unavailable'; fi`
+	`else echo "== Qwen session $session_id transcript unavailable"; fi; ` +
+	`done`
 
 // qwenStubSettings renders the settings.json fragment that selects an OpenAI
 // provider at addr. envKey names the variable the key is read from, so the file
