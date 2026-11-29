@@ -11,7 +11,6 @@ import (
 
 	"github.com/moby/moby/client"
 
-	"github.com/inoio/agents-sandbox/internal/configpaths"
 	"github.com/inoio/agents-sandbox/internal/configpaths/configpathstest"
 	"github.com/inoio/agents-sandbox/internal/sandbox/docker"
 	"github.com/inoio/agents-sandbox/internal/sandbox/docker/dockertest"
@@ -132,7 +131,7 @@ func TestCheckMsbReportsImageCacheMarker(t *testing.T) {
 	configpathstest.WithMockConfigPaths(t)
 	mockEnsureInstalled(t, false)
 
-	markerPath := filepath.Join(configpaths.MSBHome(), ".agents-sandbox", "image-cache.version")
+	markerPath := runtime.ImageCacheMarkerPath()
 	pinned := msb.PinnedRuntimeVersion()
 	if pinned == "" {
 		t.Fatal("expected a non-empty pinned msb runtime version")

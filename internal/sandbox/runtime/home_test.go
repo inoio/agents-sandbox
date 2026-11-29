@@ -69,3 +69,32 @@ func TestLegacyHomePropagatesHomeError(t *testing.T) {
 		t.Fatal("LegacyHome() error = nil, want home resolution error")
 	}
 }
+
+func TestImageCacheMarkerPathSharesStateDir(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+
+	if got, want := ImageCacheStateDir(), runtimeLockDir(); got != want {
+		t.Errorf("ImageCacheStateDir() = %q, want runtimeLockDir() %q", got, want)
+	}
+	if got, want := ImageCacheMarkerPath(), filepath.Join(ImageCacheStateDir(), "image-cache.version"); got != want {
+		t.Errorf("ImageCacheMarkerPath() = %q, want %q", got, want)
+	}
+}
+
+func TestImageCacheVersion(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+
+	if version, ok := ImageCacheVersion(); ok || version != "" {
+		t.Errorf("ImageCacheVersion() = (%q, %v), want (\"\", false) without a marker", version, ok)
+	}
+
+	if err := os.MkdirAll(ImageCacheStateDir(), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(ImageCacheMarkerPath(), []byte("  0.8.3\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if version, ok := ImageCacheVersion(); !ok || version != "0.8.3" {
+		t.Errorf("ImageCacheVersion() = (%q, %v), want (0.8.3, true) trimmed", version, ok)
+	}
+}

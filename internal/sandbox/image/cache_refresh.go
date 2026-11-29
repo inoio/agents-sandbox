@@ -8,9 +8,9 @@ import (
 	"github.com/inoio/agents-sandbox/internal/atomicwrite"
 	"github.com/inoio/agents-sandbox/internal/hostlock"
 	"github.com/inoio/agents-sandbox/internal/sandbox/docker"
-	"github.com/inoio/agents-sandbox/internal/sandbox/imagecache"
 	"github.com/inoio/agents-sandbox/internal/sandbox/msb"
 	"github.com/inoio/agents-sandbox/internal/sandbox/naming"
+	"github.com/inoio/agents-sandbox/internal/sandbox/runtime"
 	"github.com/inoio/agents-sandbox/internal/termio"
 )
 
@@ -23,7 +23,7 @@ const (
 // cacheStateDir returns the directory holding the launcher's bookkeeping about
 // the microsandbox runtime home: the image-cache version marker and lock.
 func cacheStateDir() string {
-	return imagecache.StateDir()
+	return runtime.ImageCacheStateDir()
 }
 
 // cacheFresh reports whether the image cache was last refreshed by
@@ -50,15 +50,14 @@ func acquireCacheLock() (func(), error) {
 
 // markerPath returns the path of the image-cache version marker.
 func markerPath() string {
-	return imagecache.MarkerPath()
+	return runtime.ImageCacheMarkerPath()
 }
 
 // CacheMarkerVersion returns the runtime version recorded in the image-cache
-// marker and whether the marker is present. It delegates to the shared
-// imagecache leaf so a diagnostic caller can resolve the marker without
-// importing this package.
+// marker and whether the marker is present. It delegates to the runtime package
+// so a diagnostic caller can resolve the marker without importing this package.
 func CacheMarkerVersion() (string, bool) {
-	return imagecache.Version()
+	return runtime.ImageCacheVersion()
 }
 
 // RefreshRunnerImages re-loads the launcher-owned runner images into the

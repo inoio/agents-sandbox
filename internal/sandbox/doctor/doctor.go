@@ -9,7 +9,6 @@ import (
 
 	"github.com/inoio/agents-sandbox/internal/docslink"
 	"github.com/inoio/agents-sandbox/internal/sandbox/docker"
-	"github.com/inoio/agents-sandbox/internal/sandbox/imagecache"
 	"github.com/inoio/agents-sandbox/internal/sandbox/msb"
 	"github.com/inoio/agents-sandbox/internal/sandbox/runtime"
 	"github.com/inoio/agents-sandbox/internal/termio"
@@ -111,7 +110,7 @@ func checkMsb(ctx context.Context) ([]string, error) {
 // refreshed. A marker that is missing or records no version reads as unknown.
 func imageCacheMarkerLine() string {
 	pinned := msb.PinnedRuntimeVersion()
-	recorded, ok := imagecache.Version()
+	recorded, ok := runtime.ImageCacheVersion()
 	if ok && recorded == pinned {
 		return fmt.Sprintf("image cache current for msb %s", pinned)
 	}
