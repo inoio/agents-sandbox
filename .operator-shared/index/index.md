@@ -25,6 +25,7 @@ Root-level files:
 - `Makefile` — fmt/lint/test/build targets.
 - `go.mod`, `go.sum`, `.go-version` — Module deps (cobra, viper, go-git, msb SDK, docker/moby, testify) and the pinned Go toolchain.
 - `opencode.jsonc` — opencode config for this repo.
+- `.coderabbit.yaml`, `.coderabbit/instructions/` — CodeRabbit review config and its path-scoped instruction documents; see [AI code review](../guides/ai-code-review.md).
 - `.golangci.yml`, `.gitignore` — Lint config and ignore rules.
 - Tooling/ignored (`.idea/`, `.run/`, `docs/vendor/`) — IDE/tooling config and the gitignored gem bundle; omitted.
 

@@ -1,0 +1,96 @@
+# CodeRabbit configuration. See https://docs.coderabbit.ai/reference/configuration
+#
+# Path-scoped review guidance lives in .coderabbit/instructions/ (Markdown documents),
+# not in reviews.path_instructions.
+language: en-US
+inheritance: false
+
+tone_instructions: "Terse and specific: name each defect and where it is, cite the file or the contract it breaks, and state the concrete fix (what to change and where). No praise, no restating the diff."
+
+reviews:
+  profile: assertive
+
+  auto_review:
+    enabled: true
+    drafts: false
+    base_branches:
+      - "^main$"
+      - "^release/.*$"
+    ignore_usernames:
+      - "dependabot[bot]"
+
+  poem: false
+  sequence_diagrams: false
+
+  auto_approvals:
+    enabled: true
+    max_merge_risk: low
+    # max_security_risk is intentionally unset: it requires CodeRabbit Security
+    # (Advanced/Enterprise). Without it the security assessment is unavailable on
+    # every pull request, so the limit would withhold every approval.
+
+  pre_merge_checks:
+    title:
+      mode: warning
+      requirements: "Conventional Commits: type(scope): imperative summary."
+    description:
+      mode: warning
+    issue_assessment:
+      mode: warning
+
+  finishing_touches:
+    unit_tests:
+      enabled: false
+    docstrings:
+      enabled: false
+
+  tools:
+    markdownlint:
+      enabled: false
+
+  merge_risk_instructions: |
+    This repository is agents-sandbox, a Go CLI that launches coding agents inside an ephemeral microsandbox microVM per project, binding the host checkout as /workspace and using Docker to build the runner image.
+
+    Treat as high risk any change that:
+    - alters how secrets are injected or substituted (env.secret, env.secret.yaml, HeaderFields header scoping, allow-placeholder-for, SecretsContentHash, or the microsandbox secret mechanism), including anything that could log, persist, or widen the reach of a raw secret value;
+    - changes the network policy: network profiles (public/private/host/none), egress-allow/egress-deny rule ordering, gateway-DNS emission, TLS interception or tls-bypass, or the proxy;
+    - touches the project-config trust gate (projectguard, verify-on-read, the approve-on-change projection, the non-interactive refusal) or reads the project config layer without the gate;
+    - changes the /workspace bind mount options, host_permissions mirroring, or any path that exposes a host directory or file inside the VM (mounts, home:, provision-host-config);
+    - changes the image build path (Dockerfile rendering, BuildKit/classic builder, secret substitution during build) or the self-update download/verify/replace path;
+    - changes state locking, atomicwrite, or any read-modify-write of RootState / persisted state.
+
+    Treat as moderate risk:
+    - a change to a fingerprint or content hash that gates VM reconfiguration or recreation (network_state.hash, SecretsContentHash, MountState, agent-version) where a stale value would leave an existing VM on old behavior;
+    - a breaking change to a public surface (CLI flag, config key, env var, command, or the Homebrew formula) without a changelog fragment or a deprecation shim per the deprecation policy;
+    - platform-specific code (linux/darwin build tags) changed without covering both platforms;
+    - a behavior change with no accompanying test, or a test that reads real host state.
+
+    Treat as low risk: documentation, changelog fragments, comments, and formatting-only changes.
+
+  # Only takes effect with CodeRabbit Security (Advanced/Enterprise), where the
+  # Security Architecture Review runs. Inert on the open-source (Team) plan.
+  security_risk_instructions: |
+    agents-sandbox launches a coding agent inside an ephemeral microsandbox microVM, one per project. The launcher binary runs on the host with the user's own privileges and drives Docker and msb; the VM is the isolation boundary.
+
+    Facts that govern security exposure:
+    - Secrets are passed into VMs only via microsandbox's secret mechanism. Raw values are never logged and never written to the project volume; substitution replaces a placeholder with the real value in request locations selected by SecretSubstitution. Header substitution defaults to all headers, which an untrusted guest can exploit by reflecting a placeholder in a response header, so env.secret.yaml header_fields exists to scope it.
+    - Network egress defaults to the public profile. none is an allowlist-only, terminal policy with no gateway-DNS rule, not an airgap. egress-deny entries are evaluated before profile allows.
+    - The project-config layer under .agents-sandbox is untrusted and guest-writable; the launcher gates it at config resolution and refuses to load an unapproved change. Its keys can reach host state: mounts exposes any host directory, home: copies any host file, and agent snippets and plugins run with the agent.
+    - The /workspace bind mirrors guest rwx bits onto the real host inode (ownership and setuid are not propagated), so a guest can mark host files executable, including .git/hooks/* that the host's git executes.
+    - The served opencode (v1) port binds host loopback only and uses OPENCODE_SERVER_PASSWORD basic auth; the opencode2 daemon uses a fixed non-secret credential baked into the image.
+    - Known limitation: .env/.envrc files in the project directory are not hidden from the VM.
+
+    Treat changes to any control above as raising security architecture risk; changes that strengthen a control (narrowing header substitution, tightening egress, extending the trust gate) do not.
+
+knowledge_base:
+  code_guidelines:
+    filePatterns:
+      - files: "STYLEGUIDE.md"
+        applyTo: "docs/**/*.md,README.md"
+      - "GLOSSARY.md"
+      - "CONTRIBUTING.md"
+  learnings:
+    scope: local
+
+chat:
+  auto_reply: true
