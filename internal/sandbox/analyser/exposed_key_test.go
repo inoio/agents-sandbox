@@ -91,6 +91,66 @@ func TestObservationFindingsMoveAnExposedClaudeKeyIntoASecretWithItsFollowUp(t *
 	require.Equal(t, "Run /logout once.", finding.Writes[1].Text)
 }
 
+// TestObservationFindingsSkipAnExposedKeyForAConflictedName: a name two static
+// sources claim with a different value, host, or header scope is ambiguous and is
+// refused rather than migrated — including an exposed login store that holds a
+// plain-text key for the same name. The exposed-key finding would otherwise emit
+// both a secret write and its store-provisioning write for the refused name,
+// contradicting the guarantee that a conflicted name is neither proposed nor
+// substituted anywhere. The conflict's own report finding is still emitted.
+func TestObservationFindingsSkipAnExposedKeyForAConflictedName(t *testing.T) {
+	t.Parallel()
+
+	findings := ObservationFindings(SessionFacts{
+		Current: narrowNone(),
+		ReadBack: readback.ReadBack{
+			Exposed: []readback.ExposedKey{exposedCodexKey},
+			Static: []readback.Credential{
+				staticCredential("sk-one", "api.openai.com"),
+				staticCredential("sk-two", "api.openai.com"),
+			},
+		},
+	})
+
+	require.Len(t, findings, 1, "only the conflict's report finding is emitted")
+	require.Empty(t, findings[0].Writes, "the conflicted name proposes no write")
+	require.Contains(t, findings[0].Evidence.Summary, exposedCodexKey.EnvVar)
+	require.Contains(t, findings[0].Evidence.Summary, "it is not migrated")
+	for _, finding := range findings {
+		for _, write := range finding.Writes {
+			require.NotEqual(t, exposedCodexKey.EnvVar, write.Secret.EnvVar,
+				"no exposed-key secret write survives a conflicted name")
+		}
+		require.Nil(t, finding.Writes, "no store-provisioning write survives a conflicted name")
+	}
+}
+
+// TestObservationFindingsKeepAnExposedKeyForAnUnconflictedName: the skip is
+// scoped to the conflicted name alone, so an exposed key whose env-var name no
+// static conflict claims still produces its secret and store writes even while a
+// different name is conflicted.
+func TestObservationFindingsKeepAnExposedKeyForAnUnconflictedName(t *testing.T) {
+	t.Parallel()
+
+	conflictedFirst := staticCredential("sk-one", "api.anthropic.com")
+	conflictedFirst.EnvVar = "ANTHROPIC_API_KEY"
+	conflictedSecond := staticCredential("sk-two", "api.anthropic.com")
+	conflictedSecond.EnvVar = "ANTHROPIC_API_KEY"
+
+	findings := ObservationFindings(SessionFacts{
+		Current: narrowNone(),
+		ReadBack: readback.ReadBack{
+			Exposed: []readback.ExposedKey{exposedCodexKey},
+			Static:  []readback.Credential{conflictedFirst, conflictedSecond},
+		},
+	})
+
+	require.Len(t, findings, 2, "the conflict report and the unconflicted exposed key")
+	require.Empty(t, findings[0].Writes, "the conflicted name proposes no write")
+	require.Len(t, findings[1].Writes, 2, "an unconflicted exposed key keeps its secret and store writes")
+	require.Equal(t, "OPENAI_API_KEY", findings[1].Writes[0].Secret.EnvVar)
+}
+
 func TestProvisionedStoreName(t *testing.T) {
 	t.Parallel()
 	for source, name := range map[string]string{

@@ -10,10 +10,16 @@ import (
 )
 
 // exposedKeyFindings proposes, for each login store that holds a plain-text
-// API key, to move the key into an env secret.
-func exposedKeyFindings(exposed []readback.ExposedKey) []Finding {
+// API key, to move the key into an env secret. A name the static credentials
+// already claim with a conflicting identity is skipped: the conflict refused it
+// everywhere, so neither the secret write nor the store-provisioning write may be
+// emitted for it (the conflict's own report finding is emitted separately).
+func exposedKeyFindings(exposed []readback.ExposedKey, conflicted map[string]bool) []Finding {
 	findings := make([]Finding, 0, len(exposed))
 	for _, key := range exposed {
+		if conflicted[key.EnvVar] {
+			continue
+		}
 		findings = append(findings, exposedKeyFinding(key))
 	}
 	return findings
