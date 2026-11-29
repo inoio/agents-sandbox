@@ -600,6 +600,70 @@ func TestObservationSecretFindingsMergeIdenticalSources(t *testing.T) {
 	require.Equal(t, []string{"api.openai.example"}, findings[0].Writes[0].Secret.Hosts)
 }
 
+// conflictFindings runs the observation finder over a same-name pair and returns
+// its findings, so the refusal cases below state only how the pair differs.
+func conflictFindings(first, second readback.Credential) []Finding {
+	return ObservationFindings(SessionFacts{
+		Current:  narrowNone(),
+		ReadBack: readback.ReadBack{Static: []readback.Credential{first, second}},
+	})
+}
+
+// staticCredential builds one static credential for a conflict case.
+func staticCredential(value string, hosts ...string) readback.Credential {
+	return readback.Credential{
+		Kind:     readback.CredentialStatic,
+		EnvVar:   "OPENAI_API_KEY",
+		Provider: "openai",
+		Field:    "authorization",
+		Hosts:    hosts,
+		Value:    value,
+	}
+}
+
+// TestObservationSecretRefusesAValueOnlyConflict: a pair with the same host
+// scope but different values is still ambiguous — the value alone decides it, so
+// a differing value must not be hidden behind an agreeing host set.
+func TestObservationSecretRefusesAValueOnlyConflict(t *testing.T) {
+	findings := conflictFindings(
+		staticCredential("sk-one", "api.openai.example"),
+		staticCredential("sk-two", "api.openai.example"),
+	)
+
+	require.Len(t, findings, 1)
+	require.Empty(t, findings[0].Writes, "the differing value refuses the name")
+}
+
+// TestObservationSecretRefusesAHostOnlyConflict: a pair with the same value but
+// different host scopes is ambiguous — scoping one value to both hosts is what
+// the refusal prevents, so a differing host set alone must refuse.
+func TestObservationSecretRefusesAHostOnlyConflict(t *testing.T) {
+	findings := conflictFindings(
+		staticCredential("sk-same", "api.openai.example"),
+		staticCredential("sk-same", "gateway.example"),
+	)
+
+	require.Len(t, findings, 1)
+	require.Empty(t, findings[0].Writes, "the differing host set refuses the name")
+}
+
+// TestObservationSecretRefusesAConflictBehindAnEmptyValueSource: a source with an
+// empty value is not a secret and takes no part, and it must not stop the scan
+// before the conflicting pair behind it is seen.
+func TestObservationSecretRefusesAConflictBehindAnEmptyValueSource(t *testing.T) {
+	findings := ObservationFindings(SessionFacts{
+		Current: narrowNone(),
+		ReadBack: readback.ReadBack{Static: []readback.Credential{
+			staticCredential("", "empty.example"),
+			staticCredential("sk-one", "one.example"),
+			staticCredential("sk-two", "two.example"),
+		}},
+	})
+
+	require.Len(t, findings, 1, "the two non-empty sources share one env-var name")
+	require.Empty(t, findings[0].Writes, "the empty value does not stop the conflict scan")
+}
+
 // TestObservationSecretEmptyValueYieldsNoFinding: an empty static value is not
 // a secret, so a source with an empty value yields no finding alone and
 // contributes nothing to a merge — the non-empty source's hosts alone scope the

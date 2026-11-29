@@ -346,6 +346,7 @@ func declaredEnvVars(opts ApplyOptions) (map[string]bool, error) {
 	declared := map[string]bool{}
 	for _, scope := range configpaths.ConfigScopes(opts.Paths, opts.Slug) {
 		if scope.Kind == configpaths.ScopeProject {
+			// gomutants:disable-next-line INVERT_LOOP_CTRL reason="the project scope is last in ConfigScopes, so breaking at it reads the same scopes as continuing"
 			continue
 		}
 		names, err := envsecret.SecretSpecNames(scope.Dir)

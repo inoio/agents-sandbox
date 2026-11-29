@@ -153,10 +153,9 @@ func SecretSpecNames(dir string) (map[string]bool, error) {
 	if err != nil {
 		return nil, err
 	}
+	// An absent file's root is invalid and yields no entries, so it needs no
+	// separate guard.
 	names := map[string]bool{}
-	if !document.Root().IsValid() {
-		return names, nil
-	}
 	for key := range document.Root().Entries() {
 		names[key.Value()] = true
 	}

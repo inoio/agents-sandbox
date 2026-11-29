@@ -685,7 +685,7 @@ func TestSecretSpecNames(t *testing.T) {
 	absent := t.TempDir()
 	names, err := SecretSpecNames(absent)
 	require.NoError(t, err)
-	require.Empty(t, names, "an absent file declares nothing")
+	require.Equal(t, map[string]bool{}, names, "an absent file declares nothing")
 
 	present := t.TempDir()
 	require.NoError(t, WriteSecretSpec(present, "FOO", SecretSpec{Value: "v", Host: "a.example"}))

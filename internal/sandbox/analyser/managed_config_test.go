@@ -572,6 +572,19 @@ func TestManagedConfigRecordsTheReferencedSecrets(t *testing.T) {
 	require.Equal(t, []string{"OPENAI_API_KEY"}, findings[0].Writes[0].ManagedConfig.RequiresEnvVars)
 }
 
+// TestRequiredEnvVarsSelectsOnlyAllowedNonEmptyNames pins the dependency set: an
+// empty name is not a placeholder and a name the analysis does not allow is not
+// substituted, so neither can become a dependency the applier checks.
+func TestRequiredEnvVarsSelectsOnlyAllowedNonEmptyNames(t *testing.T) {
+	names := requiredEnvVars([]readback.Credential{
+		testStaticCredential(managedConfigTestPath, "", "sk-nameless"),
+		testStaticCredential(managedConfigTestPath, "OTHER_KEY", "sk-other"),
+		testStaticCredential(managedConfigTestPath, "OPENAI_API_KEY", "sk-openai"),
+	}, map[string]bool{"OPENAI_API_KEY": true})
+
+	require.Equal(t, []string{"OPENAI_API_KEY"}, names)
+}
+
 // TestManagedConfigRefusesAConflictedNameEvenWhenAllowed: a file holding a
 // credential whose env-var name two sources claim with different values or hosts
 // is refused whole, even when the name is allowed (say by an exposed-key

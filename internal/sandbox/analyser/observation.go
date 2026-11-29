@@ -334,6 +334,7 @@ func conflictedEnvVars(credentials []readback.Credential) map[string]bool {
 	conflicted := map[string]bool{}
 	for name, group := range byName {
 		first := group[0]
+		// gomutants:disable-next-line INTEGER_DECREMENT reason="group[0:] re-compares first with itself, a no-op, so the group is still compared against its first source"
 		for _, other := range group[1:] {
 			if other.Value != first.Value ||
 				!slices.Equal(sortedUnique(other.Hosts), sortedUnique(first.Hosts)) {

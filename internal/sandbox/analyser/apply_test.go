@@ -2112,7 +2112,77 @@ func TestApplyFailedSecretDoesNotInstallTheDependentConfig(t *testing.T) {
 
 	require.Equal(t, OutcomeSkipped, results[0].Outcome, "%+v", results[0])
 	require.Equal(t, OutcomeSkipped, results[1].Outcome, "%+v", results[1])
+	require.Contains(t, results[1].Note, "cannot be read",
+		"an unreadable declaration is reported as such, not as a missing one")
 	assertNoFile(t, filepath.Join(scopeDir, "opencode2", "opencode.jsonc"))
+}
+
+// TestApplyLeavesACredentialFreeConfigAloneWhenTheSecretFileIsUnreadable: a file
+// that references no placeholder has no dependency, so it is installed without
+// reading the secret file at all — an unreadable secret file must not block it.
+func TestApplyLeavesACredentialFreeConfigAloneWhenTheSecretFileIsUnreadable(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	cp := configpaths.Get()
+	scopeDir := cp.UserSlugConfigDir(testSlug)
+	require.NoError(t, os.MkdirAll(scopeDir, 0o700))
+	testutil.WritePath(t, filepath.Join(scopeDir, "env.secret.yaml"), "BROKEN: [oops\n")
+	ui, _ := interactiveUI()
+	const content = `{"model":"sonnet"}`
+
+	results := Apply(
+		[]Finding{managedConfigFinding("opencode.jsonc", content)},
+		ApplyOptions{Paths: cp, Slug: testSlug, Agent: testManagedConfigAgent, UI: ui, Mode: options.ModeRun},
+	)
+
+	require.Equal(t, OutcomeApplied, results[0].Outcome, "%+v", results[0])
+	require.JSONEq(t, content, readFile(t, filepath.Join(scopeDir, "opencode2", "opencode.jsonc")))
+}
+
+// TestApplyChecksEveryRequiredSecretName: a declared name does not end the check;
+// a later undeclared name still refuses the file.
+func TestApplyChecksEveryRequiredSecretName(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	cp := configpaths.Get()
+	require.NoError(t, envsecret.WriteSecretSpec(
+		cp.UserSlugConfigDir(testSlug),
+		"DECLARED",
+		envsecret.SecretSpec{Value: "v", Hosts: []string{"declared.example"}},
+	))
+	ui, _ := interactiveUI()
+	finding := managedConfigFinding("opencode.jsonc", `{"a":"${DECLARED}","b":"${MISSING}"}`)
+	finding.Writes[0].ManagedConfig.RequiresEnvVars = []string{"DECLARED", "MISSING"}
+
+	results := Apply(
+		[]Finding{finding},
+		ApplyOptions{Paths: cp, Slug: testSlug, Agent: testManagedConfigAgent, UI: ui, Mode: options.ModeRun},
+	)
+
+	require.Equal(t, OutcomeSkipped, results[0].Outcome, "%+v", results[0])
+	require.Contains(t, results[0].Note, "MISSING")
+	assertNoFile(t, filepath.Join(cp.UserSlugConfigDir(testSlug), "opencode2", "opencode.jsonc"))
+}
+
+// TestApplyIgnoresAProjectScopeDeclaration: the placeholder must be declared in a
+// user scope. A project-scope secret does not satisfy the dependency — it needs
+// its own approval, and the per-slug provisioned config is not in its scope — so
+// the file is refused rather than installed against a project-only declaration.
+func TestApplyIgnoresAProjectScopeDeclaration(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	cp := configpaths.Get()
+	projectDir := cp.ProjectConfigDir()
+	require.NoError(t, os.MkdirAll(projectDir, 0o700))
+	testutil.WritePath(t, filepath.Join(projectDir, "env.secret.yaml"),
+		"OPENAI_API_KEY:\n  value: sk-project\n  host: api.openai.example\n")
+	ui, _ := interactiveUI()
+
+	results := Apply(
+		[]Finding{dependentManagedConfigFinding()},
+		ApplyOptions{Paths: cp, Slug: testSlug, Agent: testManagedConfigAgent, UI: ui, Mode: options.ModeRun},
+	)
+
+	require.Equal(t, OutcomeSkipped, results[0].Outcome, "%+v", results[0])
+	require.Contains(t, results[0].Note, "no secret declares")
+	assertNoFile(t, filepath.Join(cp.UserSlugConfigDir(testSlug), "opencode2", "opencode.jsonc"))
 }
 
 // TestApplyTakesThePerSlugLockForAPerSlugWrite pins that a finding's per-slug
@@ -2169,8 +2239,10 @@ func TestApplyFailsWhenThePerSlugLockCannotBeTaken(t *testing.T) {
 }
 
 // TestLockApplyDestinationKeysOnThePerSlugScope pins the lock's scope: a per-slug
-// write takes the slug lock, a project-scope write does not (the trust approvals
-// gate it, and the two lock kinds must not be held in an unbounded order).
+// write (the scope dir itself, or a managed-config file in its agent dir) takes
+// the slug lock, a project-scope write does not (the trust approvals gate it, and
+// the two lock kinds must not be held in an unbounded order), and a write with no
+// slug takes none.
 func TestLockApplyDestinationKeysOnThePerSlugScope(t *testing.T) {
 	configpathstest.WithMockConfigPaths(t)
 	cp := configpaths.Get()
@@ -2182,19 +2254,43 @@ func TestLockApplyDestinationKeysOnThePerSlugScope(t *testing.T) {
 	}
 	t.Cleanup(func() { acquireApplyLock = restore })
 
-	release, err := lockApplyDestination(
-		[]plannedWrite{{dir: cp.ProjectConfigDir()}},
-		ApplyOptions{Paths: cp, Slug: testSlug},
-	)
-	require.NoError(t, err)
-	release()
-	require.False(t, called, "a project-scope write takes no per-slug lock")
-
-	release, err = lockApplyDestination(
-		[]plannedWrite{{dir: cp.UserSlugConfigDir(testSlug)}},
-		ApplyOptions{Paths: cp, Slug: testSlug},
-	)
-	require.NoError(t, err)
-	release()
-	require.True(t, called, "a per-slug write takes the slug lock")
+	for _, tc := range []struct {
+		name string
+		plan plannedWrite
+		opts ApplyOptions
+		want bool
+	}{
+		{
+			name: "project scope",
+			plan: plannedWrite{dir: cp.ProjectConfigDir()},
+			opts: ApplyOptions{Paths: cp, Slug: testSlug},
+			want: false,
+		},
+		{
+			name: "per-slug scope dir",
+			plan: plannedWrite{dir: cp.UserSlugConfigDir(testSlug)},
+			opts: ApplyOptions{Paths: cp, Slug: testSlug},
+			want: true,
+		},
+		{
+			name: "per-slug agent dir",
+			plan: plannedWrite{dir: filepath.Join(cp.UserSlugConfigDir(testSlug), "opencode2")},
+			opts: ApplyOptions{Paths: cp, Slug: testSlug},
+			want: true,
+		},
+		{
+			name: "no slug",
+			plan: plannedWrite{dir: cp.UserSlugConfigDir(testSlug)},
+			opts: ApplyOptions{Paths: cp},
+			want: false,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			called = false
+			release, err := lockApplyDestination([]plannedWrite{tc.plan}, tc.opts)
+			require.NoError(t, err)
+			release()
+			require.Equal(t, tc.want, called, "lock taken = %v; want %v", called, tc.want)
+		})
+	}
 }
