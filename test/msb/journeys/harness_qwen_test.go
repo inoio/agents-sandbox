@@ -3,17 +3,31 @@ package journeys
 import (
 	"encoding/json"
 	"maps"
+	"os/exec"
 	"slices"
 	"strings"
 	"testing"
 )
 
+func TestQwenDiagnosticsIsValidShell(t *testing.T) {
+	command := exec.Command("sh", "-n", "-c", qwenDiagnostics)
+	if output, err := command.CombinedOutput(); err != nil {
+		t.Fatalf("qwenDiagnostics is not valid shell: %v\n%s", err, output)
+	}
+}
+
 func TestQwenDiagnosticsListsSessionMetadataWithoutConversationContent(t *testing.T) {
 	for _, want := range []string{
+		"qwen --version",
+		"shell TERM=%s size=",
+		"QWEN_JOURNEYS_STUB_KEY",
 		"qwen sessions list --json --limit 10",
 		`select(.cwd == $cwd) | {sessionId,startTime,mtime,cwd,gitBranch}`,
 		"sessionId,startTime,mtime,cwd,gitBranch",
-		"latest Qwen session events (content omitted)",
+		`while IFS= read -r session`,
+		`.sessionId // empty`,
+		`.filePath // empty`,
+		`Qwen session $session_id events (content omitted)`,
 		"timestamp,type,subtype,model",
 		"toolCallResult.status",
 		"systemPayload.state",
@@ -24,6 +38,9 @@ func TestQwenDiagnosticsListsSessionMetadataWithoutConversationContent(t *testin
 		if !strings.Contains(qwenDiagnostics, want) {
 			t.Errorf("qwenDiagnostics %q lacks %q", qwenDiagnostics, want)
 		}
+	}
+	if strings.Contains(qwenDiagnostics, "head -1") {
+		t.Error("qwenDiagnostics inspects only one session transcript")
 	}
 	for _, exposed := range []string{
 		".prompt", ".message.text", ".message.parts[].text",
