@@ -318,11 +318,11 @@ type mergedSecret struct {
 }
 
 // conflictedEnvVars returns the env-var names two sources claim with a different
-// value or a different entry host scope: no single secret can represent them, so
-// the name is refused rather than migrated, unioned, or resolved to the first or
-// last source. Credentials with an empty value are not secrets and take no part.
-// The rule is shared by the proposal and the managed-config write-back, so a name
-// the proposal refuses is also one the write-back will not substitute.
+// value, host, or header scope: no single secret can represent them, so the name
+// is refused rather than migrated, unioned, or resolved to the first or last
+// source. Credentials with an empty value are not secrets and take no part. The
+// rule is shared by the proposal and the managed-config write-back, so a name the
+// proposal refuses is also one the write-back will not substitute.
 func conflictedEnvVars(credentials []readback.Credential) map[string]bool {
 	byName := map[string][]readback.Credential{}
 	for _, credential := range credentials {
@@ -337,7 +337,11 @@ func conflictedEnvVars(credentials []readback.Credential) map[string]bool {
 		// gomutants:disable-next-line INTEGER_DECREMENT reason="group[0:] re-compares first with itself, a no-op, so the group is still compared against its first source"
 		for _, other := range group[1:] {
 			if other.Value != first.Value ||
-				!slices.Equal(sortedUnique(other.Hosts), sortedUnique(first.Hosts)) {
+				!slices.Equal(sortedUnique(other.Hosts), sortedUnique(first.Hosts)) ||
+				!slices.Equal(
+					sortedUnique(headerFieldNames(other.Field)),
+					sortedUnique(headerFieldNames(first.Field)),
+				) {
 				conflicted[name] = true
 				// gomutants:disable-next-line INVERT_LOOP_CTRL reason="continuing re-sets the same name to true for every later disagreeing source, so the map is unchanged"
 				break
@@ -356,7 +360,7 @@ func conflictingSecretFinding(envVar string) Finding {
 	//exhaustruct:ignore // a conflict finding reports no destinations, count, or header names
 	evidence := Evidence{
 		Summary: "static credential " + envVar +
-			" is set by more than one source with a different value or host scope; it is not migrated",
+			" is set by more than one source with a different value, host, or header scope; it is not migrated",
 		Channel: evidenceChannelReadback,
 	}
 	//exhaustruct:ignore // a conflict finding proposes no write

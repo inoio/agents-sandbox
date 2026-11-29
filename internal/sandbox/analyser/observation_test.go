@@ -647,6 +647,41 @@ func TestObservationSecretRefusesAHostOnlyConflict(t *testing.T) {
 	require.Empty(t, findings[0].Writes, "the differing host set refuses the name")
 }
 
+// TestObservationSecretRefusesAHeaderOnlyConflict: a pair with the same value and
+// the same host scope but a different header field is ambiguous — the merged
+// write would carry both headers for one value, so a differing field alone must
+// refuse. Same name, same value, same host, different header scope is still two
+// credential identities.
+func TestObservationSecretRefusesAHeaderOnlyConflict(t *testing.T) {
+	first := staticCredential("sk-same", "api.openai.example")
+	first.Field = "authorization"
+	second := staticCredential("sk-same", "api.openai.example")
+	second.Field = "x-api-key"
+
+	findings := conflictFindings(first, second)
+
+	require.Len(t, findings, 1)
+	require.Empty(t, findings[0].Writes, "the differing header field refuses the name")
+}
+
+// TestObservationSecretMergesSourcesAgreeingOnTheHeader: a pair that agrees on
+// the value, the host scope, and the header field is one secret, so the merged
+// write still names a single header rather than being refused by the header part
+// of the conflict rule.
+func TestObservationSecretMergesSourcesAgreeingOnTheHeader(t *testing.T) {
+	first := staticCredential("sk-same", "api.openai.example")
+	first.Field = "authorization"
+	second := staticCredential("sk-same", "api.openai.example")
+	second.Field = "authorization"
+
+	findings := conflictFindings(first, second)
+
+	require.Len(t, findings, 1)
+	require.Len(t, findings[0].Writes, 1, "an agreeing pair is one write")
+	require.Equal(t, []string{"authorization"}, findings[0].Writes[0].Secret.HeaderFields,
+		"the merged write keeps the agreed header")
+}
+
 // TestObservationSecretRefusesAConflictBehindAnEmptyValueSource: a source with an
 // empty value is not a secret and takes no part, and it must not stop the scan
 // before the conflicting pair behind it is seen.
