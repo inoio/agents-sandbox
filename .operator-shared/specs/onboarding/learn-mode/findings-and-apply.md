@@ -58,6 +58,10 @@ content is replaced by its **placeholder**, which is also recorded on the secret
 runtime substitutes it in flight for the allowed hosts; the value never appears in the finding, the artefact, or a
 log. A placeholder never appears without its entry: a credential the analysis will not propose as a secret (no host,
 no env-var name) leaves the whole file uncopied rather than copied with an orphan `${ENVVAR}` or a raw sibling value.
+The applier installs the managed file only while every placeholder name its content references — each `${ENVVAR}`, or
+a native-indirection name — is declared in a user-scope `env.secret.yaml`, re-read at apply time. A secret finding the
+user declined, skipped, or that failed to write leaves the placeholder unresolvable, so the write-back refuses the
+file rather than install it against the proposal alone.
 Only a file the agent's **snippet pattern** matches is proposed — a candidate the merge never reads (a reserved
 config-family name such as opencode's `config.json`, or any name outside the pattern) would be a managed write that
 takes no effect. The shared predicate `agent.MergesSnippetName` carries the pattern match; the host seed applies the
@@ -146,10 +150,12 @@ finding.
   proposed at all.** Its host set comes from the destinations the session was observed sending that credential to
   (channel attribution, matched to the credential's configured env-var name); with no channel attribution (a client
   pins certificates, a non-HTTP protocol) it falls back to the endpoint the same config entry names (the read-back
-  `Credential.Hosts`). It is proposed once per env-var name: when the read-back finds the same name in more than one
-  source, the proposal scopes it to the union of their hosts. When neither yields a host the secret is not migrated —
-  no finding is emitted, and the proposal asks nothing at apply time. A static credential with no configured env-var
-  name cannot be scoped and is likewise not proposed. A learned value never produces `allow_any_host_dangerous`.
+  `Credential.Hosts`). It is proposed once per env-var name, and only when every source that names it agrees on the
+  value and the host/header scope: a name two sources claim with a different value or scope is **ambiguous**, reported
+  and never migrated — never unioned, and never resolved to the first or last source. When no source yields a host the
+  secret is not migrated either — no finding is emitted, and the proposal asks nothing at apply time. A static
+  credential with no configured env-var name cannot be scoped and is likewise not proposed. A learned value never
+  produces `allow_any_host_dangerous`.
 - **Network changes are proposed as a diff**: `network.profile = none` plus `network.egress-allow` set to the
   current allow set **∪** the observed destinations. A successful response is used; an accepted CONNECT tunnel is
   retained as a conservative candidate, even when every terminating handshake failed. Pinning and missing session-CA

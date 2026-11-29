@@ -524,6 +524,8 @@ func TestManagedConfigIgnoresAStaticCredentialWithNoValue(t *testing.T) {
 
 	require.Len(t, findings, 1)
 	require.NotContains(t, string(findings[0].Writes[0].ManagedConfig.Content), "${")
+	require.Empty(t, findings[0].Writes[0].ManagedConfig.RequiresEnvVars,
+		"a substituteless file declares no dependency")
 }
 
 // TestManagedConfigUnknownAgentUsesTheDefaultPlaceholder pins that an Agent name
@@ -546,6 +548,28 @@ func TestManagedConfigUnknownAgentUsesTheDefaultPlaceholder(t *testing.T) {
 
 	require.Len(t, findings, 1)
 	require.Contains(t, string(findings[0].Writes[0].ManagedConfig.Content), "${OPENAI_API_KEY}")
+}
+
+// TestManagedConfigRecordsTheReferencedSecrets pins that a managed-config finding
+// carries the env-var names its content references: the dependency the applier
+// checks, so the file is installed only once each is declared.
+func TestManagedConfigRecordsTheReferencedSecrets(t *testing.T) {
+	home := t.TempDir()
+	const secret = "sk-referenced"
+	writeManagedConfig(t, home, managedConfigTestPath, "{\n  \"apiKey\": \""+secret+"\"\n}\n")
+
+	findings := ManagedConfigFindings(ManagedConfigFacts{
+		Home:          home,
+		Agent:         "opencode2",
+		SecretEnvVars: []string{"OPENAI_API_KEY"},
+		ReadBack: changedConfigBack(
+			managedConfigTestPath,
+			testStaticCredential(managedConfigTestPath, "OPENAI_API_KEY", secret),
+		),
+	})
+
+	require.Len(t, findings, 1)
+	require.Equal(t, []string{"OPENAI_API_KEY"}, findings[0].Writes[0].ManagedConfig.RequiresEnvVars)
 }
 
 // TestManagedConfigSkipsANonSnippetName pins that a candidate the agent's

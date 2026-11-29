@@ -530,11 +530,47 @@ func TestObservationSecretWithoutHostsYieldsNoFinding(t *testing.T) {
 	require.Empty(t, ObservationFindings(s))
 }
 
-// TestObservationSecretFindingsMergeSameEnvVar: two static credentials that
-// share an env-var name yield exactly one finding. Two writes for the same
-// literal key would make the second replace the first's entry and silently drop
-// its host set, so the finding merges every source's hosts and header names.
-func TestObservationSecretFindingsMergeSameEnvVar(t *testing.T) {
+// TestObservationSecretFindingsRefuseConflictingSources: two static credentials
+// that share an env-var name but disagree on the value or the host scope are not
+// one secret. Merging them would scope one value to the other's hosts (or pick
+// one value for both), so the name is refused: the finding proposes no write, and
+// the managed-config write-back, which substitutes only a name a secret finding
+// proposed, refuses any file still holding the credential.
+func TestObservationSecretFindingsRefuseConflictingSources(t *testing.T) {
+	s := SessionFacts{
+		Current: narrowNone(),
+		ReadBack: readback.ReadBack{Static: []readback.Credential{
+			{
+				Kind:     readback.CredentialStatic,
+				EnvVar:   "CORP_WEST_API_KEY",
+				Provider: "corp-west",
+				Field:    "authorization",
+				Hosts:    []string{"west.example"},
+				Value:    "sk-west",
+			},
+			{
+				Kind:     readback.CredentialStatic,
+				EnvVar:   "CORP_WEST_API_KEY",
+				Provider: "corp_west",
+				Field:    "x-api-key",
+				Hosts:    []string{"corp-west.example"},
+				Value:    "sk-corp",
+			},
+		}},
+	}
+
+	findings := ObservationFindings(s)
+
+	require.Len(t, findings, 1, "one finding per env-var name")
+	require.Empty(t, findings[0].Writes, "a conflicted name proposes no write")
+	require.Contains(t, findings[0].Evidence.Summary, "CORP_WEST_API_KEY")
+	require.Contains(t, findings[0].Evidence.Summary, "it is not migrated")
+}
+
+// TestObservationSecretFindingsMergeIdenticalSources: two sources that agree on
+// the value and the host scope are one secret; the finding merges them into one
+// write rather than refusing or double-writing the entry.
+func TestObservationSecretFindingsMergeIdenticalSources(t *testing.T) {
 	s := SessionFacts{
 		Current: narrowNone(),
 		ReadBack: readback.ReadBack{Static: []readback.Credential{
@@ -543,16 +579,16 @@ func TestObservationSecretFindingsMergeSameEnvVar(t *testing.T) {
 				EnvVar:   "OPENAI_API_KEY",
 				Provider: "openai",
 				Field:    "authorization",
-				Hosts:    []string{"config.example"},
-				Value:    "sk-dotenv",
+				Hosts:    []string{"api.openai.example"},
+				Value:    "sk-same",
 			},
 			{
 				Kind:     readback.CredentialStatic,
 				EnvVar:   "OPENAI_API_KEY",
 				Provider: "openai",
-				Field:    "x-api-key",
-				Hosts:    []string{"inline.example"},
-				Value:    "sk-inline",
+				Field:    "authorization",
+				Hosts:    []string{"api.openai.example"},
+				Value:    "sk-same",
 			},
 		}},
 	}
@@ -560,14 +596,8 @@ func TestObservationSecretFindingsMergeSameEnvVar(t *testing.T) {
 	findings := ObservationFindings(s)
 
 	require.Len(t, findings, 1, "one finding per env-var name")
-	require.Equal(t, []string{"config.example", "inline.example"},
-		findings[0].Writes[0].Secret.Hosts, "the host sets are merged")
-	require.Equal(t, []string{"authorization", "x-api-key"},
-		findings[0].Writes[0].Secret.HeaderFields, "the header-field sets are merged")
-	require.Equal(t, []string{"config.example", "inline.example"},
-		findings[0].Evidence.Destinations, "the evidence reflects the merged host set")
-	require.Equal(t, []string{"authorization", "x-api-key"},
-		findings[0].Evidence.HeaderFields, "the evidence reflects the merged header-field set")
+	require.Len(t, findings[0].Writes, 1, "an agreeing pair is one write")
+	require.Equal(t, []string{"api.openai.example"}, findings[0].Writes[0].Secret.Hosts)
 }
 
 // TestObservationSecretEmptyValueYieldsNoFinding: an empty static value is not

@@ -144,6 +144,25 @@ func ValidateSecretFile(dir string) error {
 	return err
 }
 
+// SecretSpecNames returns the env-var names dir's env.secret.yaml declares. An
+// absent file declares none; a file the loader cannot parse is an error, so a
+// caller that must not install a placeholder without its secret can refuse
+// rather than assume absence.
+func SecretSpecNames(dir string) (map[string]bool, error) {
+	document, _, err := parseSecretDocument(dir)
+	if err != nil {
+		return nil, err
+	}
+	names := map[string]bool{}
+	if !document.Root().IsValid() {
+		return names, nil
+	}
+	for key := range document.Root().Entries() {
+		names[key.Value()] = true
+	}
+	return names, nil
+}
+
 // readSecretFileAt reads path through the project guard, verifying the approved
 // bytes at the link path the guard keys its approval on; the read itself follows
 // a symlink to its target, so a symlinked file is read at its target while

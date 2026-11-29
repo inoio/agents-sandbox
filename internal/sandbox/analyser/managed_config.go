@@ -71,9 +71,10 @@ func ManagedConfigFindings(f ManagedConfigFacts) []Finding {
 			)
 			continue
 		}
+		credentials := credentialsBySource[configPath]
 		sanitized, ok := f.sanitize(
 			configPath,
-			credentialsBySource[configPath],
+			credentials,
 			f.ReadBack.Static,
 			indirectionKey,
 			secretEnvVars,
@@ -81,7 +82,11 @@ func ManagedConfigFindings(f ManagedConfigFacts) []Finding {
 		if !ok {
 			continue
 		}
-		findings = append(findings, newManagedConfigFinding(configPath, sanitized))
+		findings = append(findings, newManagedConfigFinding(
+			configPath,
+			sanitized,
+			requiredEnvVars(credentials, secretEnvVars),
+		))
 	}
 	return findings
 }
@@ -159,7 +164,7 @@ func (f ManagedConfigFacts) warnf(format string, args ...any) {
 
 // newManagedConfigFinding builds the per-slug managed-config finding for one
 // sanitized file. Its evidence and write text name the file and never a value.
-func newManagedConfigFinding(configPath, content string) Finding {
+func newManagedConfigFinding(configPath, content string, requiresEnvVars []string) Finding {
 	//exhaustruct:ignore // a managed-config finding carries no destinations or header names
 	evidence := Evidence{
 		Summary: "the session authored " + configPath,
@@ -170,13 +175,29 @@ func newManagedConfigFinding(configPath, content string) Finding {
 		Scope: ScopePerSlugUser,
 		//exhaustruct:ignore // the sanitized content already holds placeholders, never a value
 		ManagedConfig: &ManagedConfigWrite{
-			Name:    filepath.Base(configPath),
-			Content: []byte(content),
+			Name:            filepath.Base(configPath),
+			Content:         []byte(content),
+			RequiresEnvVars: requiresEnvVars,
 		},
 		Text: "The per-slug user config scopes this agent config file, keyed by the repo slug, so it applies to every clone of the remote.",
 	}
 	//exhaustruct:ignore // EvidenceHash is stamped here
 	return Finding{Evidence: evidence, Writes: []Write{write}, Kind: KindObservation}.withEvidenceHash()
+}
+
+// requiredEnvVars returns the sorted, de-duplicated env-var names the file's
+// substituted credentials reference. The sanitizer substitutes only a name
+// AllowedEnvVars admits, so a name here becomes a ${ENVVAR} placeholder (or a
+// native-indirection value) the managed file cannot resolve without its
+// declaration; the applier installs the file only once each name is declared.
+func requiredEnvVars(credentials []readback.Credential, allowed map[string]bool) []string {
+	var names []string
+	for _, credential := range credentials {
+		if credential.EnvVar != "" && allowed[credential.EnvVar] {
+			names = append(names, credential.EnvVar)
+		}
+	}
+	return sortedUnique(names)
 }
 
 // staticCredentialsBySource indexes the static credentials by the file they came

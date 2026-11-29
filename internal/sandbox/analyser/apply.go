@@ -235,9 +235,68 @@ func planConfigWrite(write Write, dir string, opts ApplyOptions) *refusal {
 		return planHomeFile(write.HomeFile, dir, opts)
 	}
 	if write.ManagedConfig != nil {
-		return nil
+		return planManagedConfig(write.ManagedConfig, opts)
 	}
 	return planConfigKey(write, dir, opts)
+}
+
+// planManagedConfig refuses a managed-config write whose content references a
+// secret no user-scope declaration provides, so a ${ENVVAR} placeholder is never
+// installed without the secret it resolves to. It re-reads the declarations at
+// apply time: a secret finding the user declined, skipped, or that failed leaves
+// the entry an earlier proposal named but never wrote, and the dependent config
+// must not be installed on that. The generic and per-slug user scopes are
+// consulted, the two a placeholder can be declared in.
+func planManagedConfig(managed *ManagedConfigWrite, opts ApplyOptions) *refusal {
+	if len(managed.RequiresEnvVars) == 0 {
+		return nil
+	}
+	declared, err := declaredEnvVars(opts)
+	if err != nil {
+		return &refusal{
+			note: fmt.Sprintf(
+				"managed agent config %s: the secret declarations cannot be read: %v",
+				managed.Name,
+				err,
+			),
+			err: err.Error(),
+		}
+	}
+	for _, envVar := range managed.RequiresEnvVars {
+		if declared[envVar] {
+			continue
+		}
+		return &refusal{
+			note: fmt.Sprintf(
+				"managed agent config %s references %s, which no secret declares; it is not written",
+				managed.Name,
+				envVar,
+			),
+			err: "",
+		}
+	}
+	return nil
+}
+
+// declaredEnvVars returns the env-var names the user-scope secret files declare,
+// across the scopes a ${ENVVAR} placeholder can be declared in. The project scope
+// is skipped: it needs its own approval and never carries a per-slug
+// provisioned config's secret.
+func declaredEnvVars(opts ApplyOptions) (map[string]bool, error) {
+	declared := map[string]bool{}
+	for _, scope := range configpaths.ConfigScopes(opts.Paths, opts.Slug) {
+		if scope.Kind == configpaths.ScopeProject {
+			continue
+		}
+		names, err := envsecret.SecretSpecNames(scope.Dir)
+		if err != nil {
+			return nil, err
+		}
+		for name := range names {
+			declared[name] = true
+		}
+	}
+	return declared, nil
 }
 
 // writeOnlyRendersText reports whether a write is declarative: it names no
