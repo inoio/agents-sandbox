@@ -54,7 +54,8 @@ a finding that cannot produce a provisionable spec writes nothing.
 
 The [strict automatic-transfer contract](config-transfer.md) is the target replacement for #849. The
 heuristic behavior described below is the current implementation, not evidence that the strict target
-is implemented. In particular, proposed secret entries do not yet establish successful Apply dependencies.
+is implemented. In particular, a declaration's `placeholder:` and host/header scope are not yet checked
+against the config's use; only the declaration's presence is verified.
 A follow-up (not #849) adds one confirmation for a changed security-relevant write-back candidate under
 `Save all`; the current accept-all semantics in Applying below remain in force until that lands.
 
@@ -67,7 +68,7 @@ not propose as a secret (no host, no env-var name) leaves the whole file uncopie
 `${ENVVAR}` or a raw sibling value.
 The applier installs the managed file only while every placeholder the write-back introduced — each `${ENVVAR}`,
 or a native-indirection name — is declared in a user-scope `env.secret.yaml`, re-read at apply time. A secret
-finding the user declined, skipped, or that failed to write leaves the placeholder unresolvable, so the write-back
+finding the user declined, skipped, or that was not installed leaves the placeholder unresolvable, so the write-back
 refuses the file rather than install it against the proposal alone. A file that holds a credential whose name two
 sources claim with a different value or host/header scope is refused whole as well, even when another finding (an
 exposed login key) allows the name, because substituting it would scope one value to the other's hosts or header scope.
