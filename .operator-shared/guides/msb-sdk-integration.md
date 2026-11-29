@@ -54,9 +54,10 @@ take the opportunity to restructure the projection layer or add feature capabili
 
 The migration added no feature capabilities. Most of the list below remains open, and most of it
 already exists in the v0.7 line the launcher left, so it does not depend on this bump; only the
-items marked **(0.8)** are specific to the new line. Two exceptions are now settled: metrics streaming (§1.4),
-adopted by the in-session pressure watcher, and idle/lifecycle (§1.2), where `Touch` and `WithMaxDuration` are adopted
-and the remaining items declined.
+items marked **(0.8)** are specific to the new line. Three exceptions are now settled: metrics
+streaming (§1.4), adopted by the in-session pressure watcher; idle/lifecycle (§1.2), where `Touch` and
+`WithMaxDuration` are adopted and the remaining items declined; and live resize (§1.3), where the
+tracked modify-and-wait reports per-resource guest convergence.
 
 ### 1.1 Warm start: snapshots, checkpoints, fork, restore
 
@@ -87,14 +88,18 @@ section is settled as declined:
 - **`Pause`/`Resume` — decline.** Pause-on-idle needs a resident supervisor the launcher lacks, there is no command
   surface for it, and no path produces a paused VM. The idle path keeps stopping the VM (`specs/vm/idle-timeout.md`).
 
-### 1.3 Live resize with tracked outcomes and pressure admission
+### 1.3 Live resize with tracked outcomes and pressure admission — settled (#917)
 
-`Modify` already grows CPUs/memory/root disk, but 0.8 adds `ModifyWithResizeTracking`,
-`ResizeOperations`, `ResizeStatus`, `WaitUntilResized`, `WaitForResizeOperations`, with named outcome
-types and a stricter memory-target admission that samples guest pressure before shrinking
-(`docs/sandboxes/tuning.mdx`, `COMPATIBILITY.md` §4). The launcher's OOM response
-(`internal/sandbox/resourceproposal`, `specs/resources/resource-limit-proposal.md`) proposes a raise
-but still has no completion signal for it.
+`Sandbox.ModifyWithResizeTracking` and a bounded `Sandbox.WaitForResizeOperationsWithTimeout` are
+adopted: `vm.reconcileResourceConfig` applies a CPU/memory change and then waits on the accepted
+operations, reporting each resource's `ResourceConvergenceState` (`applied`/`guest-refused`/`failed`,
+or a timeout's partial reads) instead of treating the returned plan as applied. The seam surfaces
+launcher-owned resize value types (`SandboxModificationResult`/`ResizeOperation`/`ResizeStatus`), so no
+SDK enum crosses it. The local runtime produces only `accepted`/`converging`/`applied` and refuses an
+unsafe shrink before dispatch with a `memory_pressure` control error, so a refused shrink reaches the
+launcher as a `Modify` error. `ResizeOperations` as a separate read surface, `WaitUntilResized`, and
+the plan's own `ResizeStatus` are recorded non-adoptions: the two-step modify-then-wait already answers
+completion, and the launcher does not read historical operations.
 
 ### 1.4 Metrics streaming, fleet metrics, sidecar
 

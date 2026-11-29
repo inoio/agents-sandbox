@@ -259,11 +259,11 @@ var (
 	sandboxModificationPlanNotModeled = map[string]string{
 		"Sandbox":      "the caller already knows which sandbox it modified",
 		"Status":       "the caller read the status before deciding to modify",
-		"Applied":      "the launcher treats a returned plan as applied and reports only conflicts",
+		"Applied":      "plan.applied is not guest completion; the tracked wait reports per-resource convergence",
 		"Policy":       "the caller sets the policy it requested",
 		"Changes":      "the launcher surfaces blocking conflicts, not the full change list",
 		"Warnings":     "non-fatal planning warnings are not surfaced",
-		"ResizeStatus": "live resize convergence is polled through Metrics, not the plan",
+		"ResizeStatus": "convergence comes from the tracked wait's operations, not the plan's resize status",
 	}
 
 	// sandboxModificationResultProjected names every field of
