@@ -20,6 +20,26 @@ import (
 	"github.com/inoio/agents-sandbox/internal/termio/termiotest"
 )
 
+// failedRefs returns the references a report recorded as failed, in order.
+func failedRefs(report CacheRefreshReport) []string {
+	refs := make([]string, 0, len(report.Failed))
+	for _, failure := range report.Failed {
+		refs = append(refs, failure.Ref)
+	}
+	return refs
+}
+
+// failureCause returns the cause recorded for ref, or "" when ref is absent or
+// carried no cause.
+func failureCause(report CacheRefreshReport, ref string) string {
+	for _, failure := range report.Failed {
+		if failure.Ref == ref && failure.Cause != nil {
+			return failure.Cause.Error()
+		}
+	}
+	return ""
+}
+
 func TestCacheFresh(t *testing.T) {
 	configpathstest.WithMockConfigPaths(t)
 	if cacheFresh("0.8.3") {
@@ -341,8 +361,11 @@ func TestRefreshKeepOnTransientInspectError(t *testing.T) {
 	if loaded || removed {
 		t.Errorf("a transient inspect error must keep the entry (loaded=%v removed=%v)", loaded, removed)
 	}
-	if !slices.Equal(report.Failed, []string{ref}) {
+	if !slices.Equal(failedRefs(report), []string{ref}) {
 		t.Errorf("report.Failed = %v, want [%s]", report.Failed, ref)
+	}
+	if cause := failureCause(report, ref); cause != "daemon down" {
+		t.Errorf("failure cause = %q, want the inspect error %q", cause, "daemon down")
 	}
 	if len(report.Reloaded) != 0 || len(report.Removed) != 0 {
 		t.Errorf("unexpected reloaded/removed: %+v", report)
@@ -376,8 +399,11 @@ func TestRefreshRecordsFailedOnSaveError(t *testing.T) {
 	if loaded {
 		t.Error("a failed save must not reach the load")
 	}
-	if !slices.Equal(report.Failed, []string{ref}) || len(report.Reloaded) != 0 {
+	if !slices.Equal(failedRefs(report), []string{ref}) || len(report.Reloaded) != 0 {
 		t.Errorf("report = %+v, want failed=[%s]", report, ref)
+	}
+	if cause := failureCause(report, ref); cause != "cannot export image" {
+		t.Errorf("failure cause = %q, want the save error %q", cause, "cannot export image")
 	}
 }
 
@@ -403,8 +429,11 @@ func TestRefreshRecordsFailedOnLoadError(t *testing.T) {
 	if err != nil {
 		t.Fatalf("refreshRunnerImages: %v", err)
 	}
-	if !slices.Equal(report.Failed, []string{ref}) || len(report.Reloaded) != 0 {
+	if !slices.Equal(failedRefs(report), []string{ref}) || len(report.Reloaded) != 0 {
 		t.Errorf("report = %+v, want failed=[%s]", report, ref)
+	}
+	if cause := failureCause(report, ref); cause != "cannot load image" {
+		t.Errorf("failure cause = %q, want the load error %q", cause, "cannot load image")
 	}
 }
 
@@ -565,8 +594,14 @@ func TestRefreshDoesNotStampOnFailure(t *testing.T) {
 	if !strings.Contains(err.Error(), ref) {
 		t.Errorf("error %q must name the failed ref %q", err, ref)
 	}
-	if !slices.Equal(report.Failed, []string{ref}) {
+	if !strings.Contains(err.Error(), "daemon down") {
+		t.Errorf("error %q must name the failure cause %q", err, "daemon down")
+	}
+	if !slices.Equal(failedRefs(report), []string{ref}) {
 		t.Errorf("report.Failed = %v, want [%s]", report.Failed, ref)
+	}
+	if cause := failureCause(report, ref); cause != "daemon down" {
+		t.Errorf("failure cause = %q, want the inspect error %q", cause, "daemon down")
 	}
 	if cacheFresh("0.8.3") {
 		t.Error("a failed refresh must not stamp the marker")
@@ -576,6 +611,51 @@ func TestRefreshDoesNotStampOnFailure(t *testing.T) {
 	}
 	if ui.SpinnerStops != 0 {
 		t.Errorf("a failed refresh must not Stop the spinner cleanly (stops=%d)", ui.SpinnerStops)
+	}
+}
+
+// TestRefreshErrorNamesLoadCause pins that a save/load failure's cause reaches
+// the caller's warning, not just the reference.
+func TestRefreshErrorNamesLoadCause(t *testing.T) {
+	const slug = "myproj-1mjusbm3wikhb0"
+	ref := naming.RunnerImageRef(slug, "opencode")
+	configpathstest.WithMockConfigPaths(t)
+
+	mclient := &msbtest.MockImageStore{
+		ImageListFn: func(context.Context) ([]msb.ImageHandle, error) {
+			return []msb.ImageHandle{msbtest.MockImageHandle{Reference_: ref}}, nil
+		},
+		ImageLoadFn: func(context.Context, string, io.Reader) error {
+			return errors.New("cannot load image")
+		},
+	}
+
+	report, err := RefreshRunnerImages(context.Background(), &dockertest.MockDockerClient{}, mclient,
+		&termiotest.Mock{}, "0.8.3")
+	if err == nil {
+		t.Fatal("a failed load must surface as an error")
+	}
+	if !strings.Contains(err.Error(), ref) || !strings.Contains(err.Error(), "cannot load image") {
+		t.Errorf("error %q must name the ref %q and its cause", err, ref)
+	}
+	if !slices.Equal(failedRefs(report), []string{ref}) {
+		t.Errorf("report.Failed = %v, want [%s]", report.Failed, ref)
+	}
+}
+
+// TestFailuresSummary pins the one-line warning format: each failure as
+// "ref: cause", joined with "; ", and nothing for no failures.
+func TestFailuresSummary(t *testing.T) {
+	if got := failuresSummary(nil); got != "" {
+		t.Errorf("failuresSummary(nil) = %q, want empty", got)
+	}
+	got := failuresSummary([]CacheRefreshFailure{
+		{Ref: "a:opencode.1", Cause: errors.New("docker daemon down")},
+		{Ref: "b:opencode.2", Cause: errors.New("runtime rejected the archive")},
+	})
+	want := "a:opencode.1: docker daemon down; b:opencode.2: runtime rejected the archive"
+	if got != want {
+		t.Errorf("failuresSummary() = %q, want %q", got, want)
 	}
 }
 
@@ -639,8 +719,11 @@ func TestRefreshCancelledLeavesMarkerUnwritten(t *testing.T) {
 	if err == nil {
 		t.Fatal("a cancelled load must surface as an error")
 	}
-	if !slices.Equal(report.Failed, []string{ref}) {
+	if !slices.Equal(failedRefs(report), []string{ref}) {
 		t.Errorf("report.Failed = %v, want [%s]", report.Failed, ref)
+	}
+	if cause := failureCause(report, ref); cause != context.Canceled.Error() {
+		t.Errorf("failure cause = %q, want %q", cause, context.Canceled.Error())
 	}
 	if cacheFresh("0.8.3") {
 		t.Error("a cancelled refresh must not stamp the new version")
@@ -855,8 +938,11 @@ func TestRefreshRecordsFailedWhenOwnedRemoveFails(t *testing.T) {
 	if err != nil {
 		t.Fatalf("refreshRunnerImages: %v", err)
 	}
-	if !slices.Equal(report.Failed, []string{ref}) {
+	if !slices.Equal(failedRefs(report), []string{ref}) {
 		t.Errorf("report.Failed = %v, want [%s]", report.Failed, ref)
+	}
+	if cause := failureCause(report, ref); cause != "image is in use" {
+		t.Errorf("failure cause = %q, want the remove error %q", cause, "image is in use")
 	}
 	if len(report.Removed) != 0 {
 		t.Errorf("a failed removal must not report a removal: %+v", report)

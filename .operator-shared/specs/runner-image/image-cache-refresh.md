@@ -124,14 +124,17 @@ a crossing.
      it owns, and leaving the stale entry would keep the marker stale and re-walk
      every run.
    - Any **other** inspect error (daemon restarting, permission, cancellation) or
-     a failed load — keep the entry and append to `report.Failed`. A transient
-     Docker error never removes a valid cached entry.
+     a failed save/load/remove — keep the entry and append a `CacheRefreshFailure`
+     (the reference and its cause) to `report.Failed`, so the caller's warning can
+     name why the multi-GB operation failed, not only which reference did. A
+     transient Docker error never removes a valid cached entry.
 6. The marker is stamped **only on full success**. If any image failed, or the
    listing failed, or the context was cancelled, the marker is left stale so the
    next run retries. A retained mismatch or an unowned not-found entry is not a
    failure: it does not block the stamp. `RefreshRunnerImages` returns the failed
-   refs as an error for the caller to warn with; a per-image outcome is reported,
-   never returned as an error, so one bad image cannot abort the walk.
+   references **and their causes** as an error for the caller to warn with; a
+   per-image outcome is reported, never returned as an error, so one bad image
+   cannot abort the walk.
 
 The pass iterates cached **references**, not Docker tags: each cached runner ref
 is re-loaded under its own spelling (content ref, name ref), so every entry
@@ -157,8 +160,9 @@ non-interactive runs, which defeats it.
 - Over the loads: a spinner (`"Refreshing runner image cache"`).
 - On completion: `ui.Infof("refreshed the runner image cache for microsandbox %s (%d reloaded, %d removed)", ...)`, carrying the counts.
 - When an entry was removed because its Docker image is gone: an `ui.Infof` line saying so; the entry is rebuilt on next use.
-- On failure: a warning naming the refs; the session still starts, and the marker
-  stays stale so the next run retries.
+- On failure: a warning naming each ref **and its cause** (one `ref: cause` clause
+  per failure); the session still starts, and the marker stays stale so the next
+  run retries.
 
 ## Doctor
 

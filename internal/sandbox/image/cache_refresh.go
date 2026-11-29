@@ -91,7 +91,7 @@ func RefreshRunnerImages(
 		return report, err
 	}
 	if len(report.Failed) > 0 {
-		err := fmt.Errorf("failed to refresh runner images: %s", strings.Join(report.Failed, ", "))
+		err := fmt.Errorf("failed to refresh runner images: %s", failuresSummary(report.Failed))
 		spin.StopError(err)
 		return report, err
 	}
@@ -131,15 +131,35 @@ func EnsureCacheFresh(ctx context.Context, ui CacheRefreshUI) (CacheRefreshRepor
 }
 
 // CacheRefreshReport summarizes one refresh walk. Reloaded holds the
-// microsandbox image references re-loaded by their inspected image id; Removed, those
-// force-removed because their Docker image is gone and the entry is
-// launcher-owned; Failed, those whose inspection, reload, or removal failed. A
-// reference the walk retains — a content mismatch, or a not-found entry whose
-// ownership could not be confirmed — is in none of the lists.
+// microsandbox image references re-loaded by their inspected image id; Removed,
+// those force-removed because their Docker image is gone and the entry is
+// launcher-owned; Failed, those whose inspection, reload, or removal failed,
+// each paired with its cause. A reference the walk retains — a content mismatch,
+// or a not-found entry whose ownership could not be confirmed — is in none of
+// the lists.
 type CacheRefreshReport struct {
 	Reloaded []string
 	Removed  []string
-	Failed   []string
+	Failed   []CacheRefreshFailure
+}
+
+// CacheRefreshFailure pairs a microsandbox image reference with the cause that
+// kept the refresh from re-loading or removing it. The cause is kept so the
+// caller's warning can say why the multi-GB operation failed, not only which
+// reference did.
+type CacheRefreshFailure struct {
+	Ref   string
+	Cause error
+}
+
+// failuresSummary renders one "ref: cause" clause per failure, joined on one
+// line for the refresh's warning.
+func failuresSummary(failures []CacheRefreshFailure) string {
+	parts := make([]string, 0, len(failures))
+	for _, failure := range failures {
+		parts = append(parts, fmt.Sprintf("%s: %v", failure.Ref, failure.Cause))
+	}
+	return strings.Join(parts, "; ")
 }
 
 // CacheRefreshUI is the narrow UI surface the cache refresh reports through: a
@@ -237,8 +257,8 @@ func refreshRunnerImage(
 			)
 			return
 		}
-		if reloadRunnerImage(ctx, dclient, mclient, ref, inspect.ID) != nil {
-			report.Failed = append(report.Failed, ref)
+		if err := reloadRunnerImage(ctx, dclient, mclient, ref, inspect.ID); err != nil {
+			report.Failed = append(report.Failed, CacheRefreshFailure{Ref: ref, Cause: err})
 		} else {
 			report.Reloaded = append(report.Reloaded, ref)
 		}
@@ -251,13 +271,13 @@ func refreshRunnerImage(
 			)
 			return
 		}
-		if mclient.ImageRemove(ctx, ref, true) != nil {
-			report.Failed = append(report.Failed, ref)
+		if err := mclient.ImageRemove(ctx, ref, true); err != nil {
+			report.Failed = append(report.Failed, CacheRefreshFailure{Ref: ref, Cause: err})
 		} else {
 			report.Removed = append(report.Removed, ref)
 		}
 	default:
-		report.Failed = append(report.Failed, ref)
+		report.Failed = append(report.Failed, CacheRefreshFailure{Ref: ref, Cause: inspectErr})
 	}
 }
 
