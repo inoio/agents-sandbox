@@ -32,6 +32,9 @@
 - `guides/agent-link-opening.md`
   - Description: How each agent opens a host link from inside the VM, the OSC 8 wrinkle, and the network-free VM→host opener transport.
   - Read If: Working on opening links/URLs on the host from inside the VM (#273), an in-VM `xdg-open` shim, agent opener behavior, or any VM→host action channel.
+- `guides/ai-code-review.md`
+  - Description: How this repo's two AI PR reviewers are set up - Greptile (the maintainer-run review skill) and CodeRabbit (repo config) - and the plan constraints on CodeRabbit's risk settings.
+  - Read If: Working on this repo's AI code-review setup or CodeRabbit configuration (merge/security risk instructions, path instructions, auto-approvals, tools); adding or replacing a reviewer bot; or diagnosing CodeRabbit behaviour such as a withheld approval.
 - `guides/branch-worktree-cleanup.md`
   - Description: How `scripts/cleanup-merged-branches.sh` (via `make cleanup-branches`) removes merged worktrees/branches and reports the rest, with its merge-detection tiers and safety guards.
   - Read If: Running or changing local repository maintenance, cleaning up worktrees or merged branches, or debugging a branch the sweep kept or removed.
@@ -262,3 +265,9 @@
 - `plans/2026-11-29-msb-image-cache-refresh-plan.md`
   - Description: TDD implementation plan for the msb image-cache refresh: the docker not-found classifier, the marker/freshness gate/lock, the per-ref reload walk, `RefreshRunnerImages`/`EnsureCacheFresh`, the CLI preflight hook and command predicate, the doctor line, the `msb`-tagged host regression test, and the docs/spec/changelog.
   - Read If: Executing the image-cache-refresh work, or resuming it inline; touching `internal/sandbox/image/cache_refresh.go`, `cmd/agents-sandbox/commands.go`'s preflight, or the doctor image-cache line.
+
+### `research/` - Findings on external tools and services
+
+- `research/greptile-oss-program-alternatives.md`
+  - Description: Verifies Greptile's open-source program terms (the reported 300→100 credits/month change), surveys AI code-review alternatives for open source projects, and gives a CodeRabbit-vs-Greptile head-to-head (approach, OSS terms, pricing, accuracy, fit).
+  - Read If: Evaluating Greptile's open-source terms or credit change, comparing CodeRabbit vs Greptile, choosing an AI code reviewer for this repo, or replacing/adding a reviewer bot; for the adopted setup, see `guides/ai-code-review.md`.
