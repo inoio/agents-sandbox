@@ -37,6 +37,11 @@ const (
 // setting the launcher snippet (ohMyPiSetupConfig) carries for a configured
 // journey; without it omp meets its setup wizard (Drive.Setup) and a fresh home
 // ends up with no model, so the first prompt opens its provider selector.
+//
+// The overlay reaches the VM through StubSetup.HomeFiles, which StepSeedStub
+// provisions, and omp treats a missing --config overlay as a hard error: a
+// journey that starts omp must seed the stub first (every oh-my-pi journey that
+// runs the agent does).
 const ohMyPiSetupOverlay = `startup:
   setupWizard: false
 `
