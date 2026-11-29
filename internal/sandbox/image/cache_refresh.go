@@ -129,10 +129,12 @@ func EnsureCacheFresh(ctx context.Context, ui CacheRefreshUI) (CacheRefreshRepor
 	return RefreshRunnerImages(ctx, docker.Get(), msb.Get(), ui, msb.PinnedRuntimeVersion())
 }
 
-// CacheRefreshReport summarizes one refresh walk. Reloaded, Removed and Failed
-// hold the microsandbox image references that were re-loaded from their Docker
-// tags, removed because the Docker image is gone, and left in place because an
-// inspection failed, respectively.
+// CacheRefreshReport summarizes one refresh walk. Reloaded holds the
+// microsandbox image references re-loaded from their Docker tags; Removed, those
+// force-removed because their Docker image is gone and the entry is
+// launcher-owned; Failed, those whose inspection, reload, or removal failed. A
+// reference the walk retains — a content mismatch, or a not-found entry whose
+// ownership could not be confirmed — is in none of the lists.
 type CacheRefreshReport struct {
 	Reloaded []string
 	Removed  []string
@@ -242,7 +244,7 @@ func refreshRunnerImage(
 	case docker.IsNotFound(inspectErr):
 		if !confirmedLauncherOwned(ctx, mclient, ref) {
 			ui.Verbosef(
-				"leaving cached runner image %s in place: Docker image %s is gone but the cache entry has no launcher ownership label",
+				"leaving cached runner image %s in place: Docker image %s is gone but the cache entry's launcher ownership could not be confirmed",
 				ref,
 				tag,
 			)
