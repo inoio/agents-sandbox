@@ -27,9 +27,10 @@ var qwenHarness = Harness{
 		},
 	},
 	Drive: Driving{
-		LaunchArgs:  []string{"--approval-mode", "yolo"},
-		ResumeArgs:  []string{continueFlag},
-		Diagnostics: qwenDiagnostics,
+		LaunchArgs:       []string{"--approval-mode", "yolo"},
+		ResumeArgs:       []string{continueFlag},
+		Diagnostics:      qwenDiagnostics,
+		ReplyDiagnostics: qwenDiagnostics,
 		WriteFileCall: func(guestPath, content string) ToolCall {
 			return ToolCall{Name: "write_file", Arguments: writeToolArguments("file_path", guestPath, content)}
 		},
@@ -40,7 +41,7 @@ var qwenHarness = Harness{
 // of its newest transcript records, so a stalled turn shows what Qwen recorded
 // without putting prompts or model output into the test log.
 const qwenDiagnostics = `sessions="$(qwen sessions list --json --limit 10 2>/dev/null)"; ` +
-	`printf '%s\n' "$sessions" | jq -c '{sessionId,startTime,mtime,cwd,gitBranch}' 2>/dev/null; ` +
+	`printf '%s\n' "$sessions" | jq -c --arg cwd "$PWD" 'select(.cwd == $cwd) | {sessionId,startTime,mtime,cwd,gitBranch}' 2>/dev/null; ` +
 	`session="$(printf '%s\n' "$sessions" | jq -c --arg cwd "$PWD" 'select(.cwd == $cwd)' 2>/dev/null | head -1)"; ` +
 	`file="$(printf '%s\n' "$session" | jq -r '.filePath // empty' 2>/dev/null)"; ` +
 	`if [ -n "$file" ] && [ -r "$file" ]; then ` +

@@ -11,6 +11,7 @@ import (
 func TestQwenDiagnosticsListsSessionMetadataWithoutConversationContent(t *testing.T) {
 	for _, want := range []string{
 		"qwen sessions list --json --limit 10",
+		`select(.cwd == $cwd) | {sessionId,startTime,mtime,cwd,gitBranch}`,
 		"sessionId,startTime,mtime,cwd,gitBranch",
 		"latest Qwen session events (content omitted)",
 		"timestamp,type,subtype,model",
@@ -80,8 +81,8 @@ func TestQwenCoreSessionPointsTheSelectedProviderAtTheStub(t *testing.T) {
 		!slices.Equal(harness.Drive.ResumeArgs, []string{continueFlag}) {
 		t.Fatal("the adapter does not approve the write tool or continue the last session")
 	}
-	if harness.Drive.Diagnostics != qwenDiagnostics {
-		t.Fatal("the adapter does not collect Qwen session diagnostics")
+	if harness.Drive.Diagnostics != qwenDiagnostics || harness.Drive.ReplyDiagnostics != qwenDiagnostics {
+		t.Fatal("the adapter does not collect Qwen turn and reply diagnostics")
 	}
 }
 

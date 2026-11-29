@@ -58,7 +58,14 @@ func runInShell(c *Context, command string) (int, *driver.Session, error) {
 // a failure the launcher's output does not explain carries the harness's view
 // before the sweep removes the VM. The journey's active client is kept.
 func logHarnessDiagnostics(c *Context) {
-	command := c.Harness.Drive.Diagnostics
+	logDiagnostics(c, c.Harness.Drive.Diagnostics)
+}
+
+func logReplyDiagnostics(c *Context) {
+	logDiagnostics(c, c.Harness.Drive.ReplyDiagnostics)
+}
+
+func logDiagnostics(c *Context, command string) {
 	if command == "" {
 		return
 	}

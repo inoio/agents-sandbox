@@ -437,7 +437,7 @@ func stepAssertStubServed(budget time.Duration) Step {
 // completed rather than only reaching the stub, and a repainted earlier reply
 // cannot pass for it.
 func StepAssertReplyShown() Step {
-	return stepAssertReplyShown(scaled(stubTurnTimeout), logHarnessDiagnostics)
+	return stepAssertReplyShown(scaled(stubTurnTimeout), logReplyDiagnostics)
 }
 
 func stepAssertReplyShown(budget time.Duration, logDiagnostics func(*Context)) Step {
