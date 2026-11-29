@@ -536,6 +536,26 @@ func TestReconcileResourceConfigMatchingMemoryReadErrorSurfaces(t *testing.T) {
 	}
 }
 
+// A stalled recorded-operation read is bounded by the convergence deadline, so a
+// matching-config memory request cannot block the launch indefinitely.
+func TestReconcileResourceConfigMatchingMemoryReadHonorsDeadline(t *testing.T) {
+	setResizeConvergeSeam(t, 20*time.Millisecond)
+	handle := reconcileHandle(8, 8192)
+	handle.ResizeOperationsFn = func(ctx context.Context) ([]msb.ResizeOperation, error) {
+		if _, ok := ctx.Deadline(); !ok {
+			t.Error("ResizeOperations called without a deadline")
+			return nil, errors.New("no deadline")
+		}
+		<-ctx.Done()
+		return nil, ctx.Err()
+	}
+	ui := termiotest.NewTestMock(t)
+	err := reconcileResourceConfig(context.Background(), handle, options.RunOptions{Memory: "2048"}, &ui)
+	if err == nil || !strings.Contains(err.Error(), "read live resize operations") {
+		t.Fatalf("error = %v, want the read bounded by the deadline", err)
+	}
+}
+
 // Only the memory record confirms a matching memory request; a recorded
 // operation for another resource is ignored.
 func TestReconcileResourceConfigMatchingMemoryIgnoresOtherResources(t *testing.T) {

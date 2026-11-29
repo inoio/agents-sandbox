@@ -111,7 +111,11 @@ func applyLiveResourceChange(
 // be empty and the request treated as confirmed — a narrow, accepted residual.
 // Observation is deliberately not read here, consistent with unconfirmedResizes:
 // the wait path already surfaces unsupported observation as a ResizeWaitError.
+// The read runs under the same convergence deadline as the wait, so a stalled
+// read cannot block the launch past resizeConvergeTimeout.
 func confirmRecordedMemory(ctx context.Context, handle msb.SandboxHandle) error {
+	ctx, cancel := context.WithTimeout(ctx, resizeConvergeTimeout)
+	defer cancel()
 	operations, err := handle.ResizeOperations(ctx)
 	if err != nil {
 		return fmt.Errorf("read live resize operations: %w", err)

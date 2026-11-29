@@ -406,9 +406,11 @@ type MockSandboxHandle struct {
 	ResizeWaitOps                  [][]msb.ResizeOperation
 	ResizeWaitTimeouts             []time.Duration
 	// ResizeOperationsResult and ResizeOperationsErr back the recorded-operation
-	// read used to confirm a matching-config memory request.
+	// read used to confirm a matching-config memory request. ResizeOperationsFn,
+	// when set, overrides them (used to exercise the read's deadline).
 	ResizeOperationsResult []msb.ResizeOperation
 	ResizeOperationsErr    error
+	ResizeOperationsFn     func(context.Context) ([]msb.ResizeOperation, error)
 	CompactErr             error
 	MetricsErr             error
 	LogsErr                error
@@ -576,7 +578,10 @@ func (m *MockSandboxHandle) WaitForResizeOperations(
 	return m.ResizeStatuses, m.ResizeWaitErr
 }
 
-func (m *MockSandboxHandle) ResizeOperations(_ context.Context) ([]msb.ResizeOperation, error) {
+func (m *MockSandboxHandle) ResizeOperations(ctx context.Context) ([]msb.ResizeOperation, error) {
+	if m.ResizeOperationsFn != nil {
+		return m.ResizeOperationsFn(ctx)
+	}
 	return m.ResizeOperationsResult, m.ResizeOperationsErr
 }
 
