@@ -266,7 +266,7 @@ func StepSendPrompt(prompt string) Step {
 		if !stubReachable(c) || c.Harness.Drive.EnterInterrupts {
 			return ses.Write([]byte("\r"))
 		}
-		requests := len(c.Stub.Requests())
+		evidence := promptEvidence(c.Stub.Requests())
 		turns := countTurns(c.Stub.Requests())
 		submitted := len(ses.Output())
 		enter := func() error { return ses.Write([]byte("\r")) }
@@ -286,7 +286,7 @@ func StepSendPrompt(prompt string) Step {
 			}
 		}
 		return confirmSubmit(unconfirmedSubmit{
-			seen:  func() bool { return len(c.Stub.Requests()) > requests },
+			seen:  func() bool { return promptEvidence(c.Stub.Requests()) > evidence },
 			logf:  c.TB.Logf,
 			enter: enter,
 			retype: func() error {
@@ -315,8 +315,9 @@ const (
 )
 
 // unconfirmedSubmit is a prompt the harness may not have received: the
-// evidence that it did (any new stub request: a turn, a title, a model probe),
-// and the two ways to send it again.
+// evidence that it did (a new completion request — a turn or a side request,
+// not a bare model probe, which a harness sends whether or not it took the
+// prompt), and the two ways to send it again.
 type unconfirmedSubmit struct {
 	seen   func() bool
 	enter  func() error
