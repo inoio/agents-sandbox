@@ -62,14 +62,15 @@ The after-run copies an agent config file the session authored into the per-slug
 directory as a managed snippet, so the launcher owns it on the next run. Each **static secret value** in the copied
 content is replaced by its **placeholder**, which is also recorded on the secret's `env.secret.yaml` entry, so the
 runtime substitutes it in flight for the allowed hosts; the value never appears in the finding, the artefact, or a
-log. A placeholder never appears without its entry: a credential the analysis will not propose as a secret (no host,
-no env-var name) leaves the whole file uncopied rather than copied with an orphan `${ENVVAR}` or a raw sibling value.
-The applier installs the managed file only while every placeholder name its content references — each `${ENVVAR}`, or
-a native-indirection name — is declared in a user-scope `env.secret.yaml`, re-read at apply time. A secret finding the
-user declined, skipped, or that failed to write leaves the placeholder unresolvable, so the write-back refuses the
-file rather than install it against the proposal alone. A file that holds a credential whose name two sources claim
-with a different value or host/header scope is refused whole as well, even when another finding (an exposed login key)
-allows the name, because substituting it would scope one value to the other's hosts or header scope.
+log. A placeholder the write-back introduces never appears without its entry: a credential the analysis will
+not propose as a secret (no host, no env-var name) leaves the whole file uncopied rather than copied with an orphan
+`${ENVVAR}` or a raw sibling value.
+The applier installs the managed file only while every placeholder the write-back introduced — each `${ENVVAR}`,
+or a native-indirection name — is declared in a user-scope `env.secret.yaml`, re-read at apply time. A secret
+finding the user declined, skipped, or that failed to write leaves the placeholder unresolvable, so the write-back
+refuses the file rather than install it against the proposal alone. A file that holds a credential whose name two
+sources claim with a different value or host/header scope is refused whole as well, even when another finding (an
+exposed login key) allows the name, because substituting it would scope one value to the other's hosts or header scope.
 Only a file the agent's **snippet pattern** matches is proposed — a candidate the merge never reads (a reserved
 config-family name such as opencode's `config.json`, or any name outside the pattern) would be a managed write that
 takes no effect. The shared predicate `agent.MergesSnippetName` carries the pattern match; the host seed applies the

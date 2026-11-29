@@ -167,6 +167,12 @@ API agreed in Task 0); `readback` owns no second general-purpose parser.
   A known secret appearing elsewhere refuses instead of triggering global text replacement.
 - [ ] Validate final structure, raw-value absence, and semantic equivalence outside authorized changes.
   Preserve both permission content and order. Reject policy/serializer mismatches.
+- [ ] Collect every placeholder the installed content contains into the dependency list, not only the
+  credentials the transformation substituted. A **pre-existing** `${ENVVAR}` or native-indirection reference
+  in the copied content is not a credential the walk named, so today it is not collected into
+  `RequiresEnvVars`: a managed config whose only reference is pre-existing installs without requiring that
+  declaration. The strict document walk must extract the reference from the checked structure and require
+  each before the file is installed.
 - [ ] Return structured, value-free refusal reasons and redacted/indexed locations. Refactor or remove
   old parallel deciders when superseded; `TextLeaksSecret` still has a separate instruction-seed consumer.
 - [ ] A shared argument/reference parser is required wherever forms are supported; unbounded commands and
