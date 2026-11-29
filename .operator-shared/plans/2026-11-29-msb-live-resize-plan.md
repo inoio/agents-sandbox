@@ -467,7 +467,7 @@ func TestReconcileResourceConfigPlanConflictFailsBeforeWait(t *testing.T) {
 }
 ```
 
-Update `reconcileHandle` to leave `Plan` unset (it currently sets `Plan: &msb.SandboxModificationPlan{}` for the old `Modify`; the new tests set the whole result).
+Update `reconcileHandle` to leave `Plan` unset (it currently sets `Plan: &msb.SandboxModificationPlan{}` for the old `Modify`; the new tests set the whole result). Also adapt the `TestReconcileResourceConfig` table and `vm_lifecycle_test.go`: the mock records `ModifyWithResizeTracking` options into `ModifiedOptions`, the table's cases set `ModifyWithResizeTrackingErr`/`ModifyWithResizeTrackingResult` (the obsolete "a live limit above the request is not applied" case is removed), and `withFailingReconcile` sets `ModifyWithResizeTrackingErr`.
 
 - [ ] **Step 2: Run the tests to verify they fail**
 

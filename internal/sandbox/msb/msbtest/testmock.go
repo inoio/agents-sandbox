@@ -556,8 +556,9 @@ func (m *MockSandboxHandle) Modify(
 
 func (m *MockSandboxHandle) ModifyWithResizeTracking(
 	_ context.Context,
-	_ msb.ModifyOptions,
+	opts msb.ModifyOptions,
 ) (*msb.SandboxModificationResult, error) {
+	m.ModifiedOptions = append(m.ModifiedOptions, opts)
 	return m.ModifyWithResizeTrackingResult, m.ModifyWithResizeTrackingErr
 }
 
