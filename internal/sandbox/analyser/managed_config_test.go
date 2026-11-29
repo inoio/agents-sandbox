@@ -586,9 +586,10 @@ func TestRequiredEnvVarsSelectsOnlyAllowedNonEmptyNames(t *testing.T) {
 }
 
 // TestManagedConfigRefusesAConflictedNameEvenWhenAllowed: a file holding a
-// credential whose env-var name two sources claim with different values or hosts
-// is refused whole, even when the name is allowed (say by an exposed-key
-// finding), because substituting it would scope one value to the other's hosts.
+// credential whose env-var name two sources claim with different values, hosts,
+// or header scopes is refused whole, even when the name is allowed (say by an
+// exposed-key finding), because substituting it would scope one value to the
+// other's hosts.
 func TestManagedConfigRefusesAConflictedNameEvenWhenAllowed(t *testing.T) {
 	home := t.TempDir()
 	const secret = "sk-one"
@@ -611,6 +612,35 @@ func TestManagedConfigRefusesAConflictedNameEvenWhenAllowed(t *testing.T) {
 	require.Len(t, logger.WarnCalls, 1, "the refusal is reported")
 	require.Contains(t, logger.WarnCalls[0], "OPENAI_API_KEY")
 	require.Contains(t, logger.WarnCalls[0], managedConfigTestPath)
+}
+
+// TestManagedConfigRefusesAHeaderOnlyConflictedName: a file holding a credential
+// whose env-var name two sources claim with the same value and hosts but a
+// different header field is refused whole — the write-back shares the proposal's
+// conflict rule, so the header scope the proposal refuses is one the write-back
+// will not substitute.
+func TestManagedConfigRefusesAHeaderOnlyConflictedName(t *testing.T) {
+	home := t.TempDir()
+	const secret = "sk-same"
+	writeManagedConfig(t, home, managedConfigTestPath, "{\n  \"apiKey\": \""+secret+"\"\n}\n")
+	logger := &termiotest.Mock{}
+
+	inFile := testStaticCredential(managedConfigTestPath, "OPENAI_API_KEY", secret)
+	inFile.Field = "authorization"
+	inEnv := testStaticCredential(".env", "OPENAI_API_KEY", secret)
+	inEnv.Field = "x-api-key"
+
+	findings := ManagedConfigFindings(ManagedConfigFacts{
+		Home:          home,
+		Agent:         "opencode2",
+		SecretEnvVars: []string{"OPENAI_API_KEY"},
+		Logger:        logger,
+		ReadBack:      changedConfigBack(managedConfigTestPath, inFile, inEnv),
+	})
+
+	require.Empty(t, findings, "a header-only conflict is refused, not substituted")
+	require.Len(t, logger.WarnCalls, 1, "the refusal is reported")
+	require.Contains(t, logger.WarnCalls[0], "OPENAI_API_KEY")
 }
 
 // TestManagedConfigKeepsGoingAfterAConflictedFile: a refused file does not stop

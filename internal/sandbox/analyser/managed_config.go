@@ -74,12 +74,12 @@ func ManagedConfigFindings(f ManagedConfigFacts) []Finding {
 		}
 		credentials := credentialsBySource[configPath]
 		if name := conflictedCredentialName(credentials, conflicted); name != "" {
-			// A name two sources claim with different values or hosts cannot be
-			// represented by one placeholder, and its value stays in the
-			// sandbox: substituting it would scope one value to the other's
-			// hosts, so the file is refused whole.
+			// A name two sources claim with different values, hosts, or header
+			// scopes cannot be represented by one placeholder, and its value
+			// stays in the sandbox: substituting it would scope one value to the
+			// other's hosts, so the file is refused whole.
 			f.warnf(
-				"skipping managed agent config %s: %s is claimed by sources with different values or hosts; it is not copied",
+				"skipping managed agent config %s: %s is claimed by sources with different values, hosts, or header scopes; it is not copied",
 				configPath,
 				name,
 			)
