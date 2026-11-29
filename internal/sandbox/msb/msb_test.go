@@ -2384,6 +2384,9 @@ func TestRealSandboxHandleWaitForResizeOperationsFoldsTimeout(t *testing.T) {
 	if !errors.Is(err, ErrResizeTimeout) {
 		t.Fatalf("err = %v, want ErrResizeTimeout", err)
 	}
+	if _, ok := errors.AsType[*msbSdk.ResizeTimeoutError](err); !ok {
+		t.Fatalf("err = %v, want it to wrap the SDK *ResizeTimeoutError", err)
+	}
 	if len(statuses) != 1 || statuses[0].Resource != ResizeResourceCPUs ||
 		statuses[0].State != ResizeConvergenceApplied {
 		t.Fatalf("statuses = %+v, want the timeout's partial cpus=applied", statuses)
