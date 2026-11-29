@@ -85,6 +85,30 @@ func TestSDKStructFieldsAreClassified(t *testing.T) {
 			diskCompactionResultProjected,
 			diskCompactionResultNotModeled,
 		},
+		{
+			"SandboxModificationResult",
+			reflect.TypeFor[msbSdk.SandboxModificationResult](),
+			sandboxModificationResultProjected,
+			sandboxModificationResultNotModeled,
+		},
+		{
+			"ResizeOperation",
+			reflect.TypeFor[msbSdk.ResizeOperation](),
+			resizeOperationProjected,
+			resizeOperationNotModeled,
+		},
+		{
+			"ResizeTarget",
+			reflect.TypeFor[msbSdk.ResizeTarget](),
+			resizeTargetProjected,
+			resizeTargetNotModeled,
+		},
+		{
+			"ResourceResizeStatus",
+			reflect.TypeFor[msbSdk.ResourceResizeStatus](),
+			resourceResizeStatusProjected,
+			resourceResizeStatusNotModeled,
+		},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -1361,5 +1385,66 @@ func TestStoragePruneReportRegisterProjectsEntries(t *testing.T) {
 	}
 	if _, ok := storagePruneReportNotModeled["DryRun"]; !ok {
 		t.Error("storagePruneReportNotModeled missing DryRun")
+	}
+}
+
+func TestSandboxModificationResultFromTranslatesResizeOperations(t *testing.T) {
+	sdk := &msbSdk.SandboxModificationResult{
+		Plan: msbSdk.SandboxModificationPlan{},
+		ResizeOperations: []msbSdk.ResizeOperation{{
+			ID:              "op-1",
+			RuntimeBootID:   "boot-1",
+			Generation:      3,
+			RequestedTarget: msbSdk.ResizeTarget{Resource: string(msbSdk.ResourceMemory), TotalMiB: 4096},
+			AcceptedTarget:  msbSdk.ResizeTarget{Resource: string(msbSdk.ResourceMemory), TotalMiB: 4096},
+			Status: msbSdk.ResourceResizeStatus{
+				Resource: msbSdk.ResourceMemory, State: msbSdk.ResourceConvergenceStateAccepted,
+			},
+			Outcome:     msbSdk.ResizePending,
+			Observation: msbSdk.ResizeObservationUnavailable,
+		}},
+	}
+	got := sandboxModificationResultFrom(sdk)
+	if len(got.Operations) != 1 {
+		t.Fatalf("operations = %d, want 1", len(got.Operations))
+	}
+	op := got.Operations[0]
+	if op.RequestedTarget.Resource != ResizeResourceMemory || op.RequestedTarget.TotalMiB != 4096 {
+		t.Errorf("requested target = %+v", op.RequestedTarget)
+	}
+	if op.Status.State != ResizeConvergenceAccepted {
+		t.Errorf("state = %q, want accepted", op.Status.State)
+	}
+	if op.Outcome != "pending" || op.Observation != "unavailable" {
+		t.Errorf("outcome/observation = %q/%q", op.Outcome, op.Observation)
+	}
+}
+
+func TestResizeOperationsToRoundTrips(t *testing.T) {
+	in := []ResizeOperation{{
+		ID: "op-1", RuntimeBootID: "boot-1", Generation: 3,
+		RequestedTarget: ResizeTarget{Resource: ResizeResourceMemory, TotalMiB: 4096},
+		AcceptedTarget:  ResizeTarget{Resource: ResizeResourceMemory, TotalMiB: 4096},
+		Status:          ResizeStatus{Resource: ResizeResourceMemory, State: ResizeConvergenceAccepted},
+		Outcome:         "pending", Observation: "unavailable",
+	}}
+	sdk := resizeOperationsTo(in)
+	if len(sdk) != 1 || sdk[0].ID != "op-1" || sdk[0].Outcome != msbSdk.ResizePending {
+		t.Fatalf("round trip = %+v", sdk)
+	}
+	if sdk[0].RequestedTarget.Resource != string(msbSdk.ResourceMemory) ||
+		sdk[0].Status.State != msbSdk.ResourceConvergenceStateAccepted {
+		t.Fatalf("round trip state = %+v", sdk[0])
+	}
+}
+
+func TestResizeStatusesFromTranslates(t *testing.T) {
+	got := resizeStatusesFrom([]msbSdk.ResourceResizeStatus{{
+		Resource: msbSdk.ResourceCPUs, Requested: "4", Actual: "4", Enforced: "4",
+		State: msbSdk.ResourceConvergenceStateApplied,
+	}})
+	if len(got) != 1 || got[0].Resource != ResizeResourceCPUs ||
+		got[0].State != ResizeConvergenceApplied {
+		t.Fatalf("resizeStatusesFrom = %+v", got)
 	}
 }

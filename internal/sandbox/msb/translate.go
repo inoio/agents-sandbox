@@ -266,6 +266,49 @@ var (
 		"ResizeStatus": "live resize convergence is polled through Metrics, not the plan",
 	}
 
+	// sandboxModificationResultProjected names every field of
+	// msbSdk.SandboxModificationResult the launcher projects.
+	sandboxModificationResultProjected = map[string]struct{}{
+		"Plan":             {},
+		"ResizeOperations": {},
+	}
+	sandboxModificationResultNotModeled = map[string]string{}
+
+	// resizeOperationProjected names every field of msbSdk.ResizeOperation the
+	// launcher carries; the launcher holds the whole operation to hand it back
+	// to a bounded wait.
+	resizeOperationProjected = map[string]struct{}{
+		"ID":              {},
+		"RuntimeBootID":   {},
+		"Generation":      {},
+		"RequestedTarget": {},
+		"AcceptedTarget":  {},
+		"Status":          {},
+		"Outcome":         {},
+		"Observation":     {},
+	}
+	resizeOperationNotModeled = map[string]string{}
+
+	// resizeTargetProjected names every field of msbSdk.ResizeTarget the
+	// launcher carries.
+	resizeTargetProjected = map[string]struct{}{
+		"Resource": {},
+		"Online":   {},
+		"TotalMiB": {},
+	}
+	resizeTargetNotModeled = map[string]string{}
+
+	// resourceResizeStatusProjected names every field of
+	// msbSdk.ResourceResizeStatus the launcher surfaces.
+	resourceResizeStatusProjected = map[string]struct{}{
+		"Resource":  {},
+		"Requested": {},
+		"Actual":    {},
+		"Enforced":  {},
+		"State":     {},
+	}
+	resourceResizeStatusNotModeled = map[string]string{}
+
 	// diskCompactionResultProjected names every field of
 	// msbSdk.DiskCompactionResult the launcher projects; DryRun is notModeled
 	// because the caller issued the run and already knows whether it was one.
@@ -688,6 +731,123 @@ func modificationPlanFrom(plan *msbSdk.SandboxModificationPlan) *SandboxModifica
 	return &SandboxModificationPlan{
 		Conflicts: plan.Conflicts,
 	}
+}
+
+// sandboxModificationResultFrom projects the SDK modification result, keeping
+// the plan and translating the accepted resize operations. A nil result stays
+// nil.
+func sandboxModificationResultFrom(result *msbSdk.SandboxModificationResult) *SandboxModificationResult {
+	if result == nil {
+		return nil
+	}
+	return &SandboxModificationResult{
+		Plan:       modificationPlanFrom(&result.Plan),
+		Operations: resizeOperationsFrom(result.ResizeOperations),
+	}
+}
+
+// resizeOperationsFrom translates SDK resize operations. A nil slice stays nil.
+func resizeOperationsFrom(operations []msbSdk.ResizeOperation) []ResizeOperation {
+	if operations == nil {
+		return nil
+	}
+	out := make([]ResizeOperation, len(operations))
+	for i, operation := range operations {
+		out[i] = resizeOperationFrom(operation)
+	}
+	return out
+}
+
+// resizeOperationsTo translates launcher resize operations back to the SDK
+// form the bounded wait re-reads. A nil slice stays nil.
+func resizeOperationsTo(operations []ResizeOperation) []msbSdk.ResizeOperation {
+	if operations == nil {
+		return nil
+	}
+	out := make([]msbSdk.ResizeOperation, len(operations))
+	for i, operation := range operations {
+		out[i] = msbSdk.ResizeOperation{
+			ID:              operation.ID,
+			RuntimeBootID:   operation.RuntimeBootID,
+			Generation:      operation.Generation,
+			RequestedTarget: resizeTargetTo(operation.RequestedTarget),
+			AcceptedTarget:  resizeTargetTo(operation.AcceptedTarget),
+			Status:          resizeStatusTo(operation.Status),
+			Outcome:         msbSdk.ResizeOutcome(operation.Outcome),
+			Observation:     msbSdk.ResizeObservation(operation.Observation),
+		}
+	}
+	return out
+}
+
+func resizeOperationFrom(operation msbSdk.ResizeOperation) ResizeOperation {
+	return ResizeOperation{
+		ID:              operation.ID,
+		RuntimeBootID:   operation.RuntimeBootID,
+		Generation:      operation.Generation,
+		RequestedTarget: resizeTargetFrom(operation.RequestedTarget),
+		AcceptedTarget:  resizeTargetFrom(operation.AcceptedTarget),
+		Status:          resizeStatusFrom(operation.Status),
+		Outcome:         string(operation.Outcome),
+		Observation:     string(operation.Observation),
+	}
+}
+
+func resizeTargetFrom(target msbSdk.ResizeTarget) ResizeTarget {
+	return ResizeTarget{
+		Resource: ResizeResource(target.Resource),
+		Online:   target.Online,
+		TotalMiB: target.TotalMiB,
+	}
+}
+
+func resizeTargetTo(target ResizeTarget) msbSdk.ResizeTarget {
+	return msbSdk.ResizeTarget{
+		Resource: string(target.Resource),
+		Online:   target.Online,
+		TotalMiB: target.TotalMiB,
+	}
+}
+
+func resizeStatusFrom(status msbSdk.ResourceResizeStatus) ResizeStatus {
+	return ResizeStatus{
+		Resource:  resizeResourceFrom(status.Resource),
+		Requested: status.Requested,
+		Actual:    status.Actual,
+		Enforced:  status.Enforced,
+		State:     resizeConvergenceFrom(status.State),
+	}
+}
+
+func resizeStatusTo(status ResizeStatus) msbSdk.ResourceResizeStatus {
+	return msbSdk.ResourceResizeStatus{
+		Resource:  msbSdk.ResourceKind(status.Resource),
+		Requested: status.Requested,
+		Actual:    status.Actual,
+		Enforced:  status.Enforced,
+		State:     msbSdk.ResourceConvergenceState(status.State),
+	}
+}
+
+// resizeStatusesFrom translates a bounded wait's per-resource convergence
+// results. A nil slice stays nil.
+func resizeStatusesFrom(statuses []msbSdk.ResourceResizeStatus) []ResizeStatus {
+	if statuses == nil {
+		return nil
+	}
+	out := make([]ResizeStatus, len(statuses))
+	for i, status := range statuses {
+		out[i] = resizeStatusFrom(status)
+	}
+	return out
+}
+
+func resizeResourceFrom(resource msbSdk.ResourceKind) ResizeResource {
+	return ResizeResource(resource)
+}
+
+func resizeConvergenceFrom(state msbSdk.ResourceConvergenceState) ResizeConvergence {
+	return ResizeConvergence(state)
 }
 
 // diskCompactionResultFrom projects the SDK compaction result. A nil result
