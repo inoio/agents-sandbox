@@ -95,11 +95,50 @@ func SmokeMemorySpec() string {
 	return fmt.Sprintf("%dG", SmokeMemoryGiB)
 }
 
-// HarnessConcurrencyFor returns how many harnesses may run at once given the
-// host's free memory in MiB: as many smoke VMs as fit after the host reserve,
-// never fewer than one. HarnessConcurrency wraps it with the host reading, so
-// the memory policy is testable without the host.
-func HarnessConcurrencyFor(freeMiB int) int {
+// cpusPerHarness is how many host CPUs one harness VM is assumed to need while
+// it boots and runs a turn, so the parallel count leaves room for the host and
+// whatever else shares it.
+const cpusPerHarness = 2
+
+// ConcurrencyInput is the host state the parallel-harness count is sized from.
+type ConcurrencyInput struct {
+	// FreeMiB is the host's available memory in MiB.
+	FreeMiB int
+	// CPUs is the host's logical CPU count; zero means it is unknown, so only
+	// the memory bound applies.
+	CPUs int
+	// Load1 is the host's 1-minute load average, read only when CPUs>0.
+	Load1 float64
+}
+
+// HarnessConcurrencyFor returns how many harnesses may run at once: as many
+// smoke VMs as the free memory fits after the reserve, bounded by the CPUs left
+// free after the current load. The CPU bound matters on a shared host, where
+// other work already holds CPUs and running every harness at once oversubscribes
+// it — a loaded host loses a harness's typed prompt before its input takes keys.
+// It is never fewer than one; CPUs==0 sizes on memory alone.
+func HarnessConcurrencyFor(in ConcurrencyInput) int {
+	count := harnessConcurrencyByMemory(in.FreeMiB)
+	if in.CPUs > 0 {
+		freeCPUs := in.CPUs - int(math.Ceil(in.Load1))
+		count = min(count, freeCPUs/cpusPerHarness)
+	}
+	return max(count, 1)
+}
+
+// harnessMemoryMiB returns the host memory the count is sized from: the
+// available memory when the host reports it, else the total (macOS reports no
+// available figure), in MiB.
+func harnessMemoryMiB(availableMiB int, availableKnown bool, totalGiB int) int {
+	if availableKnown {
+		return availableMiB
+	}
+	return totalGiB * 1024
+}
+
+// harnessConcurrencyByMemory returns the count the host's free memory fits: as
+// many smoke VMs as fit after the host reserve, floored, never fewer than one.
+func harnessConcurrencyByMemory(freeMiB int) int {
 	if usable := freeMiB - HarnessHostReserveMiB; usable >= SmokeWorkingSetMiB {
 		return usable / SmokeWorkingSetMiB
 	}
@@ -108,9 +147,9 @@ func HarnessConcurrencyFor(freeMiB int) int {
 
 // HarnessConcurrency is the number of harness VMs to run at once: an explicit
 // HarnessConcurrencyOverrideEnv override, else the count the host's free memory
-// fits, else one. It is enforced by a semaphore in the smoke suite, not only by
-// `-parallel`, so even a bare `go test -tags msb ./...` cannot start a VM per
-// harness.
+// and remaining CPUs fit, else one. It is enforced by a semaphore in the smoke
+// suite, not only by `-parallel`, so even a bare `go test -tags msb ./...`
+// cannot start a VM per harness.
 func HarnessConcurrency() int {
 	//testenv:allow the smoke suite sizes its parallelism from its own override
 	if override := os.Getenv(HarnessConcurrencyOverrideEnv); override != "" {
@@ -118,15 +157,18 @@ func HarnessConcurrency() int {
 			return n
 		}
 	}
-	//testenv:allow the smoke suite sizes its parallelism from the host's RAM
-	if free, ok := sysinfo.AvailableMemoryMiB(); ok {
-		return HarnessConcurrencyFor(int(free))
+	in := ConcurrencyInput{}
+	//testenv:allow the smoke suite sizes its parallelism from the host's CPUs
+	in.CPUs = int(sysinfo.NumCPUs())
+	if load, ok := hostLoadAverage1(); ok {
+		in.Load1 = load
 	}
 	//testenv:allow the smoke suite sizes its parallelism from the host's RAM
-	if total := sysinfo.TotalMemoryGiB(); total > 0 {
-		return HarnessConcurrencyFor(total * 1024)
-	}
-	return 1
+	totalGiB := sysinfo.TotalMemoryGiB()
+	//testenv:allow the smoke suite sizes its parallelism from the host's RAM
+	free, known := sysinfo.AvailableMemoryMiB()
+	in.FreeMiB = harnessMemoryMiB(int(free), known, totalGiB)
+	return HarnessConcurrencyFor(in)
 }
 
 // HarnessRunArgs is the `run` invocation a harness smoke subtest drives: the

@@ -592,7 +592,7 @@ func stoppedVM(sb msb.Sandbox) *msbtest.MockSandboxHandle {
 // withFailingReconcile makes reconciling the VM's resources fail.
 func withFailingReconcile(h *msbtest.MockSandboxHandle) *msbtest.MockSandboxHandle {
 	h.Cfg = &msb.SandboxConfig{CPUs: 2, MaxCPUs: 8}
-	h.ModifyErr = errors.New("modify failed")
+	h.ModifyWithResizeTrackingErr = errors.New("modify failed")
 	return h
 }
 

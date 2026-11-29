@@ -345,8 +345,8 @@ func TestRootFitsSandboxSocketBoundary(t *testing.T) {
 }
 
 // TestHarnessConcurrencyForFreeMemory pins the memory-derived parallel-harness
-// count: as many smoke VMs as fit after the host reserve, floored, and never
-// fewer than one.
+// count when the CPU count is unknown: as many smoke VMs as fit after the host
+// reserve, floored, and never fewer than one.
 func TestHarnessConcurrencyForFreeMemory(t *testing.T) {
 	perVM := SmokeWorkingSetMiB
 	tests := []struct {
@@ -362,10 +362,47 @@ func TestHarnessConcurrencyForFreeMemory(t *testing.T) {
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
-			if got := HarnessConcurrencyFor(tc.freeMiB); got != tc.want {
-				t.Errorf("HarnessConcurrencyFor(%d) = %d, want %d", tc.freeMiB, got, tc.want)
+			if got := HarnessConcurrencyFor(ConcurrencyInput{FreeMiB: tc.freeMiB}); got != tc.want {
+				t.Errorf("HarnessConcurrencyFor(free=%d) = %d, want %d", tc.freeMiB, got, tc.want)
 			}
 		})
+	}
+}
+
+// TestHarnessConcurrencyForCPULoad pins the CPU bound: the count is the CPUs
+// left after the 1-minute load, divided by cpusPerHarness, never below one, and
+// it wins only when it is smaller than the memory bound.
+func TestHarnessConcurrencyForCPULoad(t *testing.T) {
+	plenty := 64 * 1024 // memory is not the bound here
+	tests := []struct {
+		name  string
+		cpus  int
+		load1 float64
+		want  int
+	}{
+		{"an idle host uses every CPU", 24, 0, 12},
+		{"half the CPUs busy", 24, 12, 6},
+		{"most CPUs busy", 24, 14, 5},
+		{"a fractional load rounds up", 24, 13.1, 5},
+		{"a fully loaded host floors at one", 24, 24, 1},
+		{"an overloaded host floors at one", 24, 40, 1},
+		{"a single idle CPU floors at one", 1, 0, 1},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			got := HarnessConcurrencyFor(ConcurrencyInput{FreeMiB: plenty, CPUs: tc.cpus, Load1: tc.load1})
+			if got != tc.want {
+				t.Errorf("HarnessConcurrencyFor(cpus=%d, load=%v) = %d, want %d", tc.cpus, tc.load1, got, tc.want)
+			}
+		})
+	}
+	// An unknown CPU count falls back to the memory bound.
+	if got, want := HarnessConcurrencyFor(
+		ConcurrencyInput{FreeMiB: plenty},
+	), harnessConcurrencyByMemory(
+		plenty,
+	); got != want {
+		t.Errorf("HarnessConcurrencyFor with no CPUs = %d, want the memory bound %d", got, want)
 	}
 }
 
@@ -501,5 +538,16 @@ func TestSandboxNames(t *testing.T) {
 	want := []string{"a", "b"}
 	if !slices.Equal(got, want) {
 		t.Errorf("sandboxNames = %v, want %v", got, want)
+	}
+}
+
+// TestHarnessMemoryMiB pins the memory the count is sized from: the available
+// figure when the host reports it, else the total in MiB (macOS reports none).
+func TestHarnessMemoryMiB(t *testing.T) {
+	if got := harnessMemoryMiB(12000, true, 64); got != 12000 {
+		t.Errorf("harnessMemoryMiB with a known available figure = %d, want 12000", got)
+	}
+	if got := harnessMemoryMiB(0, false, 64); got != 64*1024 {
+		t.Errorf("harnessMemoryMiB with no available figure = %d, want the total %d", got, 64*1024)
 	}
 }

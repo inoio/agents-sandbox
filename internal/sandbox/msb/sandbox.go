@@ -54,6 +54,22 @@ type SandboxConfigReader interface {
 // SandboxResourceControl modifies, compacts and observes a sandbox.
 type SandboxResourceControl interface {
 	Modify(ctx context.Context, opts ModifyOptions) (*SandboxModificationPlan, error)
+	// ModifyWithResizeTracking applies a modification and returns the exact
+	// live resize operations the runtime accepted, for a bounded wait. The
+	// operations are empty when nothing was staged live (a dry run, a non-live
+	// change, or an older runtime).
+	ModifyWithResizeTracking(ctx context.Context, opts ModifyOptions) (*SandboxModificationResult, error)
+	// WaitForResizeOperations waits, up to timeout, for the supplied operations
+	// to converge, returning each resource's observed state. On a timeout it
+	// returns the partial statuses with ErrResizeTimeout; on a wait failure it
+	// returns a *ResizeWaitError. An applied operation is not inferred from the
+	// plan.
+	WaitForResizeOperations(ctx context.Context, ops []ResizeOperation, timeout time.Duration) ([]ResizeStatus, error)
+	// ResizeOperations reads the latest recorded operation per resource without
+	// changing targets. Empty means no recorded request; it lets the caller
+	// confirm a resource whose saved configuration already matches the request
+	// but whose guest limit may still lag an earlier, unfinished resize.
+	ResizeOperations(ctx context.Context) ([]ResizeOperation, error)
 	Compact(ctx context.Context, req CompactionRequest) (*DiskCompactionResult, error)
 	Metrics(ctx context.Context) (*Metrics, error)
 	// MetricsStream is the same subscription the observer exposes; it lives on
@@ -329,6 +345,46 @@ func (w realSandboxHandle) Modify(
 	return modificationPlanFrom(plan), nil
 }
 
+func (w realSandboxHandle) ModifyWithResizeTracking(
+	ctx context.Context,
+	opts ModifyOptions,
+) (*SandboxModificationResult, error) {
+	result, err := realSandboxHandleModifyWithResizeTracking(w.handle, ctx, modifyOptions(opts))
+	if err != nil {
+		return nil, err
+	}
+	return sandboxModificationResultFrom(result), nil
+}
+
+func (w realSandboxHandle) WaitForResizeOperations(
+	ctx context.Context,
+	ops []ResizeOperation,
+	timeout time.Duration,
+) ([]ResizeStatus, error) {
+	statuses, err := realSandboxHandleWaitForResizeOperations(w.handle, ctx, resizeOperationsTo(ops), timeout)
+	// The seam returns the concrete SDK error unwrapped; errors.As would descend
+	// through the SDK's unexported *Error payload.
+	//nolint:errorlint // the seam returns the concrete SDK error unwrapped, not a wrap
+	switch typed := err.(type) {
+	case nil:
+		return resizeStatusesFrom(statuses), nil
+	case *msbSdk.ResizeTimeoutError:
+		return resizeStatusesFrom(typed.Status), fmt.Errorf("%w: %w", ErrResizeTimeout, typed)
+	case *msbSdk.ResizeWaitError:
+		return resizeStatusesFrom(typed.Status), &ResizeWaitError{Reason: ResizeWaitReason(typed.Reason)}
+	default:
+		return nil, err
+	}
+}
+
+func (w realSandboxHandle) ResizeOperations(ctx context.Context) ([]ResizeOperation, error) {
+	operations, err := realSandboxHandleResizeOperations(w.handle, ctx)
+	if err != nil {
+		return nil, err
+	}
+	return resizeOperationsFrom(operations), nil
+}
+
 func (w realSandboxHandle) Compact(
 	ctx context.Context,
 	req CompactionRequest,
@@ -374,6 +430,10 @@ var (
 	realSandboxHandleDestroy    = (*msbSdk.Sandbox).Destroy
 	realSandboxHandleModify     = (*msbSdk.Sandbox).Modify
 	realSandboxHandleCompact    = (*msbSdk.Sandbox).Compact
+
+	realSandboxHandleModifyWithResizeTracking = (*msbSdk.Sandbox).ModifyWithResizeTracking
+	realSandboxHandleWaitForResizeOperations  = (*msbSdk.Sandbox).WaitForResizeOperationsWithTimeout
+	realSandboxHandleResizeOperations         = (*msbSdk.Sandbox).ResizeOperations
 )
 
 // The connect-or-start delegation targets are package-level seams (method
