@@ -242,6 +242,23 @@ func setResizeConvergeSeam(t *testing.T, timeout time.Duration) {
 	t.Cleanup(func() { resizeConvergeTimeout = orig })
 }
 
+func TestResizeConvergeTimeoutDefault(t *testing.T) {
+	if resizeConvergeTimeout != 10*time.Second {
+		t.Fatalf("resizeConvergeTimeout = %v, want the 10s production default", resizeConvergeTimeout)
+	}
+}
+
+// A non-nil modify result with a nil plan confirms before any plan dereference:
+// the conflict check must tolerate a missing plan and the run must not panic.
+func TestReconcileResourceConfigNilPlanNoOperationsReturnsNil(t *testing.T) {
+	handle := reconcileHandle(8, 8192)
+	handle.ModifyWithResizeTrackingResult = &msb.SandboxModificationResult{Plan: nil}
+	ui := termiotest.NewTestMock(t)
+	if err := reconcileResourceConfig(context.Background(), handle, options.RunOptions{Memory: "4G"}, &ui); err != nil {
+		t.Fatalf("reconcileResourceConfig() error = %v, want nil", err)
+	}
+}
+
 func TestReconcileResourceConfigAppliedReturnsNil(t *testing.T) {
 	handle := reconcileHandle(8, 8192)
 	handle.ModifyWithResizeTrackingResult = &msb.SandboxModificationResult{
@@ -362,6 +379,9 @@ func TestReconcileResourceConfigTimeoutWithoutReadsSurfaces(t *testing.T) {
 	if !strings.Contains(err.Error(), "memory") {
 		t.Errorf("error = %v, want it to name memory", err)
 	}
+	if !strings.Contains(err.Error(), "not reported") {
+		t.Errorf("error = %v, want the unread resource shown as not reported", err)
+	}
 }
 
 func TestReconcileResourceConfigTimeoutUnreadResourceSurfaces(t *testing.T) {
@@ -384,7 +404,132 @@ func TestReconcileResourceConfigTimeoutUnreadResourceSurfaces(t *testing.T) {
 	if err == nil || !strings.Contains(err.Error(), "memory") {
 		t.Fatalf("error = %v, want the unread memory operation reported", err)
 	}
+	if !strings.Contains(err.Error(), "not reported") {
+		t.Errorf("error = %v, want the unread resource shown as not reported", err)
+	}
 	if strings.Contains(err.Error(), "cpus") {
 		t.Errorf("error = %v, must not report applied cpus", err)
+	}
+}
+
+// A memory request equal to the saved config stages no change, but an earlier
+// grow may have been accepted into that config without reaching the guest. The
+// runtime's recorded operation for memory is then the only confirmation, so a
+// non-applied record surfaces rather than passing silently.
+func TestReconcileResourceConfigMatchingMemoryNotConvergedSurfaces(t *testing.T) {
+	handle := reconcileHandle(8, 8192)
+	handle.ResizeOperationsResult = []msb.ResizeOperation{{
+		Status: msb.ResizeStatus{
+			Resource: msb.ResizeResourceMemory, State: msb.ResizeConvergenceConverging,
+		},
+	}}
+	ui := termiotest.NewTestMock(t)
+	err := reconcileResourceConfig(context.Background(), handle, options.RunOptions{Memory: "2048"}, &ui)
+	if err == nil || !strings.Contains(err.Error(), "memory") || !strings.Contains(err.Error(), "converging") {
+		t.Fatalf("error = %v, want a memory converging error", err)
+	}
+	if len(handle.ModifiedOptions) != 0 {
+		t.Errorf("modified %+v, want no modification for a matching request", handle.ModifiedOptions)
+	}
+}
+
+func TestReconcileResourceConfigMatchingMemoryAppliedReturnsNil(t *testing.T) {
+	handle := reconcileHandle(8, 8192)
+	handle.ResizeOperationsResult = []msb.ResizeOperation{{
+		Status: msb.ResizeStatus{
+			Resource: msb.ResizeResourceMemory, State: msb.ResizeConvergenceApplied,
+		},
+	}}
+	ui := termiotest.NewTestMock(t)
+	if err := reconcileResourceConfig(
+		context.Background(),
+		handle,
+		options.RunOptions{Memory: "2048"},
+		&ui,
+	); err != nil {
+		t.Fatalf("reconcileResourceConfig() error = %v, want nil", err)
+	}
+	if len(handle.ModifiedOptions) != 0 {
+		t.Errorf("modified %+v, want no modification for a matching request", handle.ModifiedOptions)
+	}
+}
+
+func TestReconcileResourceConfigMatchingMemoryNoRecordedOperationReturnsNil(t *testing.T) {
+	handle := reconcileHandle(8, 8192)
+	ui := termiotest.NewTestMock(t)
+	if err := reconcileResourceConfig(
+		context.Background(),
+		handle,
+		options.RunOptions{Memory: "2048"},
+		&ui,
+	); err != nil {
+		t.Fatalf("reconcileResourceConfig() error = %v, want nil", err)
+	}
+}
+
+func TestReconcileResourceConfigMatchingMemoryReadErrorSurfaces(t *testing.T) {
+	readFailed := errors.New("resize ops boom")
+	handle := reconcileHandle(8, 8192)
+	handle.ResizeOperationsErr = readFailed
+	ui := termiotest.NewTestMock(t)
+	err := reconcileResourceConfig(context.Background(), handle, options.RunOptions{Memory: "2048"}, &ui)
+	if !errors.Is(err, readFailed) {
+		t.Fatalf("error = %v, want the read error", err)
+	}
+	if !strings.Contains(err.Error(), "read live resize operations") {
+		t.Errorf("error = %v, want it to name the operation read", err)
+	}
+}
+
+// Only the memory record confirms a matching memory request; a recorded
+// operation for another resource is ignored.
+func TestReconcileResourceConfigMatchingMemoryIgnoresOtherResources(t *testing.T) {
+	handle := reconcileHandle(8, 8192)
+	handle.ResizeOperationsResult = []msb.ResizeOperation{{
+		Status: msb.ResizeStatus{
+			Resource: msb.ResizeResourceCPUs, State: msb.ResizeConvergenceConverging,
+		},
+	}}
+	ui := termiotest.NewTestMock(t)
+	if err := reconcileResourceConfig(
+		context.Background(),
+		handle,
+		options.RunOptions{Memory: "2048"},
+		&ui,
+	); err != nil {
+		t.Fatalf("reconcileResourceConfig() error = %v, want nil for a non-memory record", err)
+	}
+}
+
+func TestReconcileResourceConfigResizeWaitFailureSurfaces(t *testing.T) {
+	handle := reconcileHandle(8, 8192)
+	handle.ModifyWithResizeTrackingResult = &msb.SandboxModificationResult{
+		Plan:       &msb.SandboxModificationPlan{},
+		Operations: []msb.ResizeOperation{{Status: msb.ResizeStatus{Resource: msb.ResizeResourceMemory}}},
+	}
+	handle.ResizeWaitErr = &msb.ResizeWaitError{Reason: "superseded"}
+	ui := termiotest.NewTestMock(t)
+	err := reconcileResourceConfig(context.Background(), handle, options.RunOptions{Memory: "4G"}, &ui)
+	if err == nil || !strings.Contains(err.Error(), "could not confirm the live resource change") ||
+		!strings.Contains(err.Error(), "superseded") {
+		t.Fatalf("error = %v, want the wait failure reason", err)
+	}
+}
+
+func TestReconcileResourceConfigWaitTransportErrorSurfaces(t *testing.T) {
+	transportErr := errors.New("wait transport boom")
+	handle := reconcileHandle(8, 8192)
+	handle.ModifyWithResizeTrackingResult = &msb.SandboxModificationResult{
+		Plan:       &msb.SandboxModificationPlan{},
+		Operations: []msb.ResizeOperation{{Status: msb.ResizeStatus{Resource: msb.ResizeResourceMemory}}},
+	}
+	handle.ResizeWaitErr = transportErr
+	ui := termiotest.NewTestMock(t)
+	err := reconcileResourceConfig(context.Background(), handle, options.RunOptions{Memory: "4G"}, &ui)
+	if !errors.Is(err, transportErr) {
+		t.Fatalf("error = %v, want the wait transport error", err)
+	}
+	if !strings.Contains(err.Error(), "wait for the live resource change") {
+		t.Errorf("error = %v, want it to name the wait", err)
 	}
 }

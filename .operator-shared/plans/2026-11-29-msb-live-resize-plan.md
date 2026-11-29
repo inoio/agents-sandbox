@@ -37,6 +37,18 @@ read_if: Executing #917; touching internal/sandbox/vm/vm_resources.go (reconcile
 - **A result with no operations** (a dry run or a non-live change) must not wait and must not error. Pinned by Task 3's `TestReconcileResourceConfigNoOperationsDoesNotWait`.
 - **A plan conflict** must still fail before any wait. Pinned by Task 3's `TestReconcileResourceConfigPlanConflictFailsBeforeWait`.
 
+## Amendment — matching-config memory confirmation (2026-11-29)
+
+The original plan retired the "request equal to the saved config" case as a no-op. It is not: an
+earlier grow can be accepted into the saved config and time out with the guest still converging, so a
+later identical request stages nothing yet must still confirm the guest. The consumer now confirms
+that case by reading the runtime's recorded operation — `SandboxResourceControl.ResizeOperations`
+(adapter over `(*msbSdk.Sandbox).ResizeOperations`, translating via `resizeOperationsFrom`) — and
+reporting a recorded non-applied memory operation instead of assuming success. `reconcileResourceConfig`
+tracks whether a nonzero memory value was requested (`opts.Memory != ""`); when a memory request
+staged no change (`mo.MemoryMiB == 0`) it calls `confirmRecordedMemory`. Task 2's role surface and
+mock gain `ResizeOperations`; Task 3 gains the confirmation path and its tests.
+
 ---
 
 ### Task 1: Launcher resize value types, projectors, and drift register

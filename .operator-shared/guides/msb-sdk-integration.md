@@ -93,13 +93,15 @@ section is settled as declined:
 `Sandbox.ModifyWithResizeTracking` and a bounded `Sandbox.WaitForResizeOperationsWithTimeout` are
 adopted: `vm.reconcileResourceConfig` applies a CPU/memory change and then waits on the accepted
 operations, reporting each resource's `ResourceConvergenceState` (`applied`/`guest-refused`/`failed`,
-or a timeout's partial reads) instead of treating the returned plan as applied. The seam surfaces
-launcher-owned resize value types (`SandboxModificationResult`/`ResizeOperation`/`ResizeStatus`), so no
-SDK enum crosses it. The local runtime produces only `accepted`/`converging`/`applied` and refuses an
-unsafe shrink before dispatch with a `memory_pressure` control error, so a refused shrink reaches the
-launcher as a `Modify` error. `ResizeOperations` as a separate read surface, `WaitUntilResized`, and
-the plan's own `ResizeStatus` are recorded non-adoptions: the two-step modify-then-wait already answers
-completion, and the launcher does not read historical operations.
+or a timeout's partial reads) instead of treating the returned plan as applied. When a memory request
+equals the saved config it stages no change, so the launcher confirms it with a `Sandbox.ResizeOperations`
+read of the runtime's latest recorded operation, rather than assuming the guest runs that config. The
+seam surfaces launcher-owned resize value types (`SandboxModificationResult`/`ResizeOperation`/`ResizeStatus`),
+so no SDK enum crosses it. The local runtime produces only `accepted`/`converging`/`applied` and refuses
+an unsafe shrink before dispatch with a `memory_pressure` control error, so a refused shrink reaches the
+launcher as a `Modify` error. `WaitUntilResized` and the plan's own `ResizeStatus` are recorded
+non-adoptions: the two-step modify-then-wait already answers completion, and the launcher branches on the
+operation's own status.
 
 ### 1.4 Metrics streaming, fleet metrics, sidecar
 

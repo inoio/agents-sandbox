@@ -405,9 +405,13 @@ type MockSandboxHandle struct {
 	ResizeWaitErr                  error
 	ResizeWaitOps                  [][]msb.ResizeOperation
 	ResizeWaitTimeouts             []time.Duration
-	CompactErr                     error
-	MetricsErr                     error
-	LogsErr                        error
+	// ResizeOperationsResult and ResizeOperationsErr back the recorded-operation
+	// read used to confirm a matching-config memory request.
+	ResizeOperationsResult []msb.ResizeOperation
+	ResizeOperationsErr    error
+	CompactErr             error
+	MetricsErr             error
+	LogsErr                error
 	// ConnectOrStartFn overrides ConnectOrStart's status-driven behaviour.
 	ConnectOrStartFn func(context.Context) (msb.Sandbox, bool, error)
 	DestroyFn        func(context.Context) error
@@ -570,6 +574,10 @@ func (m *MockSandboxHandle) WaitForResizeOperations(
 	m.ResizeWaitOps = append(m.ResizeWaitOps, ops)
 	m.ResizeWaitTimeouts = append(m.ResizeWaitTimeouts, timeout)
 	return m.ResizeStatuses, m.ResizeWaitErr
+}
+
+func (m *MockSandboxHandle) ResizeOperations(_ context.Context) ([]msb.ResizeOperation, error) {
+	return m.ResizeOperationsResult, m.ResizeOperationsErr
 }
 
 func (m *MockSandboxHandle) Compact(

@@ -282,7 +282,10 @@ pressure, and re-arming on the ratio alone would re-offer every launch.)
   `WaitForResizeOperationsWithTimeout` reports each resource's `ResourceConvergenceState`
   (`applied`/`guest-refused`/`failed`, or a timeout's partial reads). An `applied` is the change
   applied; a non-applied state, an unfinished resource at the deadline, or an unreadable status is
-  reported, never assumed applied. A live memory **decrease** is now supported: the runtime samples
+  reported, never assumed applied. A memory request equal to the saved config stages no change, so it
+  is confirmed by reading the runtime's latest recorded operation for memory (`ResizeOperations`): an
+  applied record — or none — passes, a recorded non-applied one is reported. A live memory **decrease**
+  is now supported: the runtime samples
   guest pressure before shrinking and fails the `Modify` with a `memory_pressure` error when the
   guest cannot release enough (before any configuration transition), so a decrease is no longer
   treated as one the runtime never applies.
@@ -364,7 +367,8 @@ These are the author's calls, not user decisions; a builder may follow them as w
 
 ## Seams changed (summary)
 
-- `msb.Sandbox` and/or `msb.SandboxHandle`: add `Metrics` and `Logs` (real + mock).
+- `msb.Sandbox` and/or `msb.SandboxHandle`: add `Metrics` and `Logs` (real + mock), plus the
+  tracked-resize surface (`ModifyWithResizeTracking`/`WaitForResizeOperations`/`ResizeOperations`).
 - `session`: a metrics watcher; abnormal-end classification; terminal reset emission; signal
   handling around attach; the post-attach memory-raise offer; the post-attach disk probe.
 - `prepare`: the next-launch memory and disk offers (in the plan-reconfig stage, before the

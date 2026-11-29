@@ -2315,6 +2315,58 @@ func TestRealSandboxHandleMetricsAndLogsDelegation(t *testing.T) {
 	})
 }
 
+func TestRealSandboxHandleModifyWithResizeTrackingTranslates(t *testing.T) {
+	swapSeam(t, &realSandboxHandleModifyWithResizeTracking, func(
+		_ *msbSdk.Sandbox, _ context.Context, _ msbSdk.ModifyOptions,
+	) (*msbSdk.SandboxModificationResult, error) {
+		return &msbSdk.SandboxModificationResult{
+			Plan: msbSdk.SandboxModificationPlan{
+				Conflicts: []msbSdk.ModificationConflict{{Field: "memory", Message: "no"}},
+			},
+			ResizeOperations: []msbSdk.ResizeOperation{{ID: "op-1"}},
+		}, nil
+	})
+
+	result, err := realSandboxHandle{}.ModifyWithResizeTracking(context.Background(), ModifyOptions{})
+	if err != nil {
+		t.Fatalf("ModifyWithResizeTracking() error = %v", err)
+	}
+	if result == nil || len(result.Plan.Conflicts) != 1 || result.Plan.Conflicts[0].Field != "memory" ||
+		len(result.Operations) != 1 || result.Operations[0].ID != "op-1" {
+		t.Fatalf("result = %+v, want the translated plan and operations", result)
+	}
+}
+
+func TestRealSandboxHandleModifyWithResizeTrackingError(t *testing.T) {
+	wantErr := errors.New("tracked modify boom")
+	swapSeam(t, &realSandboxHandleModifyWithResizeTracking, func(
+		_ *msbSdk.Sandbox, _ context.Context, _ msbSdk.ModifyOptions,
+	) (*msbSdk.SandboxModificationResult, error) {
+		return nil, wantErr
+	})
+
+	_, err := realSandboxHandle{}.ModifyWithResizeTracking(context.Background(), ModifyOptions{})
+	if !errors.Is(err, wantErr) {
+		t.Fatalf("ModifyWithResizeTracking() error = %v, want %v", err, wantErr)
+	}
+}
+
+func TestRealSandboxHandleWaitForResizeOperationsSuccess(t *testing.T) {
+	swapSeam(t, &realSandboxHandleWaitForResizeOperations, func(
+		_ *msbSdk.Sandbox, _ context.Context, _ []msbSdk.ResizeOperation, _ time.Duration,
+	) ([]msbSdk.ResourceResizeStatus, error) {
+		return []msbSdk.ResourceResizeStatus{{
+			Resource: msbSdk.ResourceMemory, State: msbSdk.ResourceConvergenceStateApplied,
+		}}, nil
+	})
+
+	statuses, err := realSandboxHandle{}.WaitForResizeOperations(context.Background(), nil, time.Second)
+	if err != nil || len(statuses) != 1 || statuses[0].Resource != ResizeResourceMemory ||
+		statuses[0].State != ResizeConvergenceApplied {
+		t.Fatalf("WaitForResizeOperations() = (%v, %v), want the translated applied status", statuses, err)
+	}
+}
+
 func TestRealSandboxHandleWaitForResizeOperationsFoldsTimeout(t *testing.T) {
 	swapSeam(t, &realSandboxHandleWaitForResizeOperations, func(
 		_ *msbSdk.Sandbox, _ context.Context, _ []msbSdk.ResizeOperation, _ time.Duration,
@@ -2342,12 +2394,86 @@ func TestRealSandboxHandleWaitForResizeOperationsFoldsWaitError(t *testing.T) {
 	swapSeam(t, &realSandboxHandleWaitForResizeOperations, func(
 		_ *msbSdk.Sandbox, _ context.Context, _ []msbSdk.ResizeOperation, _ time.Duration,
 	) ([]msbSdk.ResourceResizeStatus, error) {
-		return nil, &msbSdk.ResizeWaitError{Reason: msbSdk.ResizeWaitSuperseded}
+		return nil, &msbSdk.ResizeWaitError{
+			Reason: msbSdk.ResizeWaitSuperseded,
+			Status: []msbSdk.ResourceResizeStatus{{
+				Resource: msbSdk.ResourceMemory, State: msbSdk.ResourceConvergenceStateConverging,
+			}},
+		}
 	})
 
-	_, err := realSandboxHandle{}.WaitForResizeOperations(context.Background(), nil, time.Second)
+	statuses, err := realSandboxHandle{}.WaitForResizeOperations(context.Background(), nil, time.Second)
 	var waitErr *ResizeWaitError
 	if !errors.As(err, &waitErr) || waitErr.Reason != ResizeWaitReason("superseded") {
 		t.Fatalf("err = %v, want ResizeWaitError{superseded}", err)
 	}
+	if len(statuses) != 1 || statuses[0].Resource != ResizeResourceMemory ||
+		statuses[0].State != ResizeConvergenceConverging {
+		t.Fatalf("statuses = %+v, want the wait error's partial memory=converging", statuses)
+	}
+}
+
+func TestRealSandboxHandleWaitForResizeOperationsPropagatesOtherError(t *testing.T) {
+	transportErr := errors.New("wait transport boom")
+	swapSeam(t, &realSandboxHandleWaitForResizeOperations, func(
+		_ *msbSdk.Sandbox, _ context.Context, _ []msbSdk.ResizeOperation, _ time.Duration,
+	) ([]msbSdk.ResourceResizeStatus, error) {
+		return nil, transportErr
+	})
+
+	statuses, err := realSandboxHandle{}.WaitForResizeOperations(context.Background(), nil, time.Second)
+	if !errors.Is(err, transportErr) || statuses != nil {
+		t.Fatalf("WaitForResizeOperations() = (%v, %v), want (nil, transport error)", statuses, err)
+	}
+}
+
+func TestRealSandboxHandleResizeOperationsTranslates(t *testing.T) {
+	swapSeam(t, &realSandboxHandleResizeOperations, func(
+		_ *msbSdk.Sandbox, _ context.Context,
+	) ([]msbSdk.ResizeOperation, error) {
+		return []msbSdk.ResizeOperation{{
+			ID:              "op-1",
+			RequestedTarget: msbSdk.ResizeTarget{Resource: "memory", TotalMiB: 4096},
+			Status: msbSdk.ResourceResizeStatus{
+				Resource: msbSdk.ResourceMemory, State: msbSdk.ResourceConvergenceStateApplied,
+			},
+		}}, nil
+	})
+
+	operations, err := realSandboxHandle{}.ResizeOperations(context.Background())
+	if err != nil {
+		t.Fatalf("ResizeOperations() error = %v", err)
+	}
+	if len(operations) != 1 || operations[0].ID != "op-1" ||
+		operations[0].Status.Resource != ResizeResourceMemory ||
+		operations[0].Status.State != ResizeConvergenceApplied {
+		t.Fatalf("operations = %+v, want the translated operation", operations)
+	}
+}
+
+func TestRealSandboxHandleResizeOperationsErrorAndNil(t *testing.T) {
+	t.Run("propagates the SDK error", func(t *testing.T) {
+		wantErr := errors.New("read boom")
+		swapSeam(t, &realSandboxHandleResizeOperations, func(
+			_ *msbSdk.Sandbox, _ context.Context,
+		) ([]msbSdk.ResizeOperation, error) {
+			return nil, wantErr
+		})
+		_, err := realSandboxHandle{}.ResizeOperations(context.Background())
+		if !errors.Is(err, wantErr) {
+			t.Fatalf("ResizeOperations() error = %v, want %v", err, wantErr)
+		}
+	})
+
+	t.Run("a nil slice stays nil", func(t *testing.T) {
+		swapSeam(t, &realSandboxHandleResizeOperations, func(
+			_ *msbSdk.Sandbox, _ context.Context,
+		) ([]msbSdk.ResizeOperation, error) {
+			return nil, nil
+		})
+		operations, err := realSandboxHandle{}.ResizeOperations(context.Background())
+		if err != nil || operations != nil {
+			t.Fatalf("ResizeOperations() = (%v, %v), want (nil, nil)", operations, err)
+		}
+	})
 }

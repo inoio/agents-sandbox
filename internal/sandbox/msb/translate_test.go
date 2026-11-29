@@ -1448,3 +1448,21 @@ func TestResizeStatusesFromTranslates(t *testing.T) {
 		t.Fatalf("resizeStatusesFrom = %+v", got)
 	}
 }
+
+// The resize projectors preserve a nil input as nil, so a caller can tell
+// "nothing recorded" from an allocated empty result. Each nil guard is
+// observable here.
+func TestResizeProjectorsPreserveNil(t *testing.T) {
+	if got := sandboxModificationResultFrom(nil); got != nil {
+		t.Errorf("sandboxModificationResultFrom(nil) = %+v, want nil", got)
+	}
+	if got := resizeOperationsFrom(nil); got != nil {
+		t.Errorf("resizeOperationsFrom(nil) = %+v, want nil", got)
+	}
+	if got := resizeOperationsTo(nil); got != nil {
+		t.Errorf("resizeOperationsTo(nil) = %+v, want nil", got)
+	}
+	if got := resizeStatusesFrom(nil); got != nil {
+		t.Errorf("resizeStatusesFrom(nil) = %+v, want nil", got)
+	}
+}

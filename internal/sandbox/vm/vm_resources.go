@@ -23,6 +23,11 @@ var resizeConvergeTimeout = 10 * time.Second
 // whether CPU and memory applied. A refused shrink fails the modify call before
 // any operation, and is reported as such.
 //
+// A memory request equal to the saved config stages no change, so there is
+// nothing to wait on. Because an earlier grow can be accepted into the saved
+// config and still not have reached the guest, that case is confirmed by reading
+// the runtime's latest recorded resize operation instead.
+//
 // Root disk is not a tracked resource; its growth is staged by
 // buildModifyOptions and confirmed by the persisted config read-back, not by
 // this wait.
@@ -39,9 +44,35 @@ func reconcileResourceConfig(
 		return nil
 	}
 	mo := buildModifyOptions(cfg, opts, ui)
-	if mo.CPUs == 0 && mo.MemoryMiB == 0 && mo.RootDiskSizeMiB == 0 {
+	memoryRequested := opts.Memory != ""
+	if !stagedModification(mo) && !memoryRequested {
 		return nil
 	}
+	if stagedModification(mo) {
+		if err := applyLiveResourceChange(ctx, handle, mo); err != nil {
+			return err
+		}
+	}
+	// A memory change is confirmed by the wait; only a request that staged none
+	// (already matching the saved config) needs the recorded-operation read.
+	if memoryRequested && mo.MemoryMiB == 0 {
+		return confirmRecordedMemory(ctx, handle)
+	}
+	return nil
+}
+
+// stagedModification reports whether mo asks the runtime for any live change.
+func stagedModification(mo msb.ModifyOptions) bool {
+	return mo.CPUs != 0 || mo.MemoryMiB != 0 || mo.RootDiskSizeMiB != 0
+}
+
+// applyLiveResourceChange stages mo with NoRestart and waits on the accepted
+// resize operations, reporting any resource that did not apply.
+func applyLiveResourceChange(
+	ctx context.Context,
+	handle msb.SandboxHandle,
+	mo msb.ModifyOptions,
+) error {
 	mo.Policy = msb.ModificationPolicyNoRestart
 	result, err := handle.ModifyWithResizeTracking(ctx, mo)
 	if err != nil {
@@ -69,6 +100,28 @@ func reconcileResourceConfig(
 	return nil
 }
 
+// confirmRecordedMemory confirms a memory request that staged no change by
+// reading the runtime's latest recorded resize operation for memory. An applied
+// operation, or none at all, means the guest runs the requested config; a
+// recorded but non-applied operation names the state rather than assuming
+// success. A read error is reported, never treated as success.
+func confirmRecordedMemory(ctx context.Context, handle msb.SandboxHandle) error {
+	operations, err := handle.ResizeOperations(ctx)
+	if err != nil {
+		return fmt.Errorf("read live resize operations: %w", err)
+	}
+	for _, operation := range operations {
+		if operation.Status.Resource != msb.ResizeResourceMemory {
+			continue
+		}
+		if operation.Status.State == msb.ResizeConvergenceApplied {
+			return nil
+		}
+		return fmt.Errorf("live resource change did not converge: memory is %s", operation.Status.State)
+	}
+	return nil
+}
+
 // unconfirmedResizes names each accepted operation whose observed state is not
 // applied. It iterates the operations, not the statuses, so a resource the wait
 // never read (a timeout before its first read) is reported rather than silently
@@ -82,7 +135,9 @@ func unconfirmedResizes(operations []msb.ResizeOperation, statuses []msb.ResizeS
 	for _, operation := range operations {
 		resource := operation.Status.Resource
 		state, read := observed[resource]
-		if read && state == msb.ResizeConvergenceApplied {
+		// An unread resource's state is the zero value, which is never applied,
+		// so only the applied state short-circuits.
+		if state == msb.ResizeConvergenceApplied {
 			continue
 		}
 		if !read {

@@ -68,9 +68,10 @@ provider-owned split avoids an adapter per consumer.
   `DiskCompactionResult`, and the `ModificationPolicy` string enum. The live-resize surface is
   launcher-owned the same way: `SandboxModificationResult`,
   `ResizeOperation`/`ResizeStatus`/`ResizeTarget`, and the `ResizeResource`/`ResizeConvergence` string
-  enums, returned by `SandboxResourceControl.ModifyWithResizeTracking`/`WaitForResizeOperations` (the
-  launcher branches on `ResizeStatus.Resource`/`.State` and hands the operations back for the bounded
-  wait). `ConfigMounts`/`ConfigPorts` return
+  enums, returned by `SandboxResourceControl.ModifyWithResizeTracking`/`WaitForResizeOperations` and
+  read back by `SandboxResourceControl.ResizeOperations` (the launcher branches on
+  `ResizeStatus.Resource`/`.State`, hands the operations back for the bounded wait, and reads the
+  recorded operation to confirm a matching-config memory request). `ConfigMounts`/`ConfigPorts` return
   the launcher `MountConfig`/`PortBinding`. Aliases that must stay distinct from an SDK enum keep their
   values verbatim (e.g. `msb.SandboxStatus` string-mirrors `msbSdk.SandboxStatus` so `string(x)` and
   `==` keep working), and the sync guards below cover them. The lifecycle enums stay string-backed

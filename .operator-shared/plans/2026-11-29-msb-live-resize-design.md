@@ -124,6 +124,7 @@ type SandboxModificationResult struct {
 
 ModifyWithResizeTracking(ctx context.Context, opts ModifyOptions) (*SandboxModificationResult, error)
 WaitForResizeOperations(ctx context.Context, ops []ResizeOperation, timeout time.Duration) ([]ResizeStatus, error)
+ResizeOperations(ctx context.Context) ([]ResizeOperation, error)
 ```
 
 Per `msb-seam.md`'s "values out" rule, the resize value types are launcher-owned (the launcher
@@ -190,8 +191,12 @@ variable). Drop `memoryConvergeInterval` (no polling) and the `errMemoryLimitNot
 - **Root disk.** Not a tracked resource. `buildModifyOptions` still stages a live grow, and the plan's
   disposition plus the persisted `SandboxConfig.RootDisk.SizeMiB` read-back remain its evidence (the
   KVM findings in `specs/resources/resource-limit-proposal.md`). No change here.
-- **No-op requests.** When the desired value already equals the resource's config, nothing is staged
-  and there is nothing to wait on.
+- **Non-memory no-op requests.** When the desired CPU count or disk size already equals the resource's
+  config, nothing is staged and there is nothing to wait on.
+- **A memory request equal to the saved config.** Nothing is staged, but the saved config can be
+  ahead of the guest after an earlier grow that was accepted and timed out. It is confirmed by
+  reading the runtime's latest recorded operation for memory (`ResizeOperations`): an applied record,
+  or none, passes; a recorded non-applied one is reported.
 
 ### 4. Dropping the divergence poll
 
@@ -201,11 +206,10 @@ runtime accepted into the saved config but never applied to the guest, under the
 model. In v0.8 the local runtime's `unsafe_memory_shrink` samples guest pressure *before* the
 executor records the configuration transition, and a refused shrink fails the `Modify` request
 (§steps above) — so the saved config is never advanced past a shrink the guest would refuse, and the
-wait only ever sees a change the runtime intends to apply. With the poll removed,
-`reconcileResourceConfig` confirms only changes it staged. This retires the "request equal to the
-config but the guest keeps a larger limit" case and its tests
-(`TestReconcileResourceConfigMemoryRepeatIsConfirmed`, `...DecreaseNotApplied`,
-`...DecreaseAfterSavedDecrease`). `buildModifyOptions` no longer needs to return `wantMiB`; simplify
+wait only ever sees a change the runtime intends to apply. The hand-poll's per-tick convergence
+guessing is gone; the saved-config-ahead-of-guest case that remains (an accepted grow that timed out)
+is read from the runtime's recorded operation instead (§3), not by polling `Metrics`.
+`buildModifyOptions` no longer needs to return `wantMiB`; simplify
 its signature to `(msb.ModifyOptions)` (verify no other caller).
 
 ### 5. Docs and spec corrections
@@ -214,8 +218,9 @@ its signature to `(msb.ModifyOptions)` (verify no other caller).
   prose stays. Remove/repair the register reason for `SandboxModificationPlan`'s `Applied` field
   ("the launcher treats a returned plan as applied") once that is no longer true.
 - `guides/msb-sdk-integration.md` §1.3: mark live resize settled, describing the adopted
-  `ModifyWithResizeTracking` + bounded `WaitForResizeOperations` and the recorded non-adoptions
-  (`ResizeStatus`/`ResizeOperations` as *separate* read surfaces, `WaitUntilResized` convenience).
+  `ModifyWithResizeTracking` + bounded `WaitForResizeOperations`, the `ResizeOperations` read that
+  confirms a matching-config memory request, and the recorded non-adoptions (`WaitUntilResized`
+  convenience, the plan's own `ResizeStatus`).
 - `specs/resources/resource-limit-proposal.md` §5 and the Seams/Timing lines: replace the
   hand-poll description with the tracked wait, and drop the "the runtime does not unplug memory"
   claim (stale; v0.8 shrinks with pressure admission). Keep the "a live resize is asynchronous"

@@ -65,6 +65,11 @@ type SandboxResourceControl interface {
 	// returns a *ResizeWaitError. An applied operation is not inferred from the
 	// plan.
 	WaitForResizeOperations(ctx context.Context, ops []ResizeOperation, timeout time.Duration) ([]ResizeStatus, error)
+	// ResizeOperations reads the latest recorded operation per resource without
+	// changing targets. Empty means no recorded request; it lets the caller
+	// confirm a resource whose saved configuration already matches the request
+	// but whose guest limit may still lag an earlier, unfinished resize.
+	ResizeOperations(ctx context.Context) ([]ResizeOperation, error)
 	Compact(ctx context.Context, req CompactionRequest) (*DiskCompactionResult, error)
 	Metrics(ctx context.Context) (*Metrics, error)
 	// MetricsStream is the same subscription the observer exposes; it lives on
@@ -372,6 +377,14 @@ func (w realSandboxHandle) WaitForResizeOperations(
 	}
 }
 
+func (w realSandboxHandle) ResizeOperations(ctx context.Context) ([]ResizeOperation, error) {
+	operations, err := realSandboxHandleResizeOperations(w.handle, ctx)
+	if err != nil {
+		return nil, err
+	}
+	return resizeOperationsFrom(operations), nil
+}
+
 func (w realSandboxHandle) Compact(
 	ctx context.Context,
 	req CompactionRequest,
@@ -420,6 +433,7 @@ var (
 
 	realSandboxHandleModifyWithResizeTracking = (*msbSdk.Sandbox).ModifyWithResizeTracking
 	realSandboxHandleWaitForResizeOperations  = (*msbSdk.Sandbox).WaitForResizeOperationsWithTimeout
+	realSandboxHandleResizeOperations         = (*msbSdk.Sandbox).ResizeOperations
 )
 
 // The connect-or-start delegation targets are package-level seams (method
