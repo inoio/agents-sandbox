@@ -166,7 +166,7 @@ on screen cannot pass for the turn's reply, and a title request does not count a
   or the guest cannot resolve (the former `agents-sandbox-stub.invalid` default) is never observed either. No
   route is known yet that both completes a turn and is observed; the proxy spike, the table journey
   `proxy-observes-the-stub` (opencode2), therefore opts in through `StepRequireOptIn`: it is skipped unless
-  `AGENTS_SANDBOX_JOURNEYS_PROXY_SPIKE=1`, and stays the open question of the attribution half.
+  `AGENTS_SANDBOX_JOURNEYS_PROXY_SPIKE=1`, and stays the open question of the attribution half, tracked in #955.
 
 #### Typing into a harness
 
@@ -590,7 +590,7 @@ unachievable: the credential must name the stub baseURL for the agent to reach t
 baseURL host is exactly the fallback host the assertion checks. The journey therefore discriminates
 that a `run --learn` session writes a stub-host-scoped credential and narrows a broad network posture,
 not that observation attribution supersedes the config-entry fallback; proving the
-latter needs the product gap closed first (a follow-up, not #793). The journey runs under `public`
+latter needs the product gap closed first (tracked in #955, not #793). The journey runs under `public`
 rather than the agent spec's default `none`: under `none` the stub dial is denied, so the analyser
 records no used destination and writes no network posture, leaving `StepAssertNetworkNotWidened`
 vacuous; under `public` a turn that reaches the stub is a used destination, so the analyser's lock
