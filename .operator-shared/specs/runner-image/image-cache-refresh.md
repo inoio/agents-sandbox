@@ -183,7 +183,9 @@ CGO_ENABLED=1 go test -tags msb ./internal/sandbox/image/ -run TestImageCacheCro
 It builds a tiny image, loads it into the microsandbox cache under a runner
 content ref, strips `pull_auth` from the cached manifest to reproduce a
 v0.7-written manifest, asserts the create fails with `Not authorized`, runs
-`RefreshRunnerImages`, and asserts the failure is gone.
+`RefreshRunnerImages`, and asserts the registry-resolution failure is gone
+(the scratch rootfs cannot boot, so a later failure unrelated to resolution is
+tolerated).
 
 ## Invariants
 
