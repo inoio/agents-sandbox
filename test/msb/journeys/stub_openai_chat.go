@@ -188,3 +188,18 @@ func countTurns(requests []StubRequest) int {
 	}
 	return turns
 }
+
+// promptEvidence counts the requests that show the harness issued a completion
+// request for the prompt: a POST to a turn path, whether a turn or a side
+// request. A bare model probe (a GET, e.g. /v1/models) or another non-turn
+// request is not evidence, because a harness sends it whether or not it
+// received the prompt.
+func promptEvidence(requests []StubRequest) int {
+	count := 0
+	for _, request := range requests {
+		if request.Method == http.MethodPost && isTurnPath(request.Path) {
+			count++
+		}
+	}
+	return count
+}
