@@ -116,16 +116,16 @@ func TestImageCacheCrossingRepro(t *testing.T) {
 		t.Fatalf("RefreshRunnerImages reloaded %v, want it to include %q", report.Reloaded, ref)
 	}
 
-	// The second create may actually start a VM on a KVM host; bound it so the
-	// absence of the resolution failure is the only assertion, and a slow boot
-	// cannot hang the suite.
+	// The second create proves the repair: on the required KVM host it must
+	// succeed. A timeout or any other failure would not show the image resolved,
+	// so it is a failure, not an accepted outcome.
 	postName := reproSandboxName()
 	postCtx, postCancel := context.WithTimeout(ctx, 3*time.Minute)
 	defer postCancel()
 	_, postErr := mclient.CreateSandbox(postCtx, postName, spec)
 	t.Cleanup(func() { destroyNamedSandbox(t, mclient, postName) })
-	if postErr != nil && strings.Contains(postErr.Error(), "Not authorized") {
-		t.Fatalf("post-refresh CreateSandbox still failed to resolve the image: %v", postErr)
+	if postErr != nil {
+		t.Fatalf("post-refresh CreateSandbox = %v, want success after the cache refresh", postErr)
 	}
 }
 
