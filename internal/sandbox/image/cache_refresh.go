@@ -2,6 +2,7 @@ package image
 
 import (
 	"context"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -23,8 +24,6 @@ const (
 	cacheMarkerName = "image-cache.version"
 	// cacheLockName names the advisory lock that serializes a cache refresh
 	// across concurrent sessions.
-	//
-	//nolint:unused // consumed by the refresh walk landing in the next slice
 	cacheLockName = "image-cache.lock"
 )
 
@@ -55,8 +54,6 @@ func writeCacheMarker(runtimeVersion string) error {
 
 // acquireCacheLock takes the exclusive image-cache lock, blocking until it is
 // held, and returns the function that releases it.
-//
-//nolint:unused // consumed by the refresh walk landing in the next slice
 func acquireCacheLock() (func(), error) {
 	return hostlock.AcquireExclusive(cacheStateDir(), cacheLockName)
 }
@@ -64,6 +61,66 @@ func acquireCacheLock() (func(), error) {
 // markerPath returns the path of the image-cache version marker.
 func markerPath() string {
 	return filepath.Join(cacheStateDir(), cacheMarkerName)
+}
+
+// RefreshRunnerImages re-loads the launcher-owned runner images into the
+// microsandbox cache when runtimeVersion has not already refreshed it, then
+// records runtimeVersion as the version that did. A marker naming runtimeVersion
+// is the cheap no-op path. Otherwise the refresh runs under image-cache.lock so
+// concurrent sessions serialize, and the marker is re-checked once the lock is
+// held so a session that waited finds the work done and returns. The marker is
+// written only when every image succeeded: a per-image failure, a failed
+// listing, or a cancelled context leaves it stale so the next run retries. The
+// returned error names the failed references for the caller to warn with; it is
+// never fatal to the command.
+func RefreshRunnerImages(
+	ctx context.Context,
+	dclient docker.Client,
+	mclient msb.ImageStore,
+	ui CacheRefreshUI,
+	runtimeVersion string,
+) (CacheRefreshReport, error) {
+	if cacheFresh(runtimeVersion) {
+		return CacheRefreshReport{}, nil
+	}
+	release, err := acquireCacheLock()
+	if err != nil {
+		return CacheRefreshReport{}, err
+	}
+	defer release()
+	if cacheFresh(runtimeVersion) {
+		return CacheRefreshReport{}, nil
+	}
+
+	ui.Infof("refreshing the runner image cache for the microsandbox update")
+	spin := ui.Spinner("Refreshing runner image cache")
+	report, err := refreshRunnerImages(ctx, dclient, mclient)
+	if err != nil {
+		spin.StopError(err)
+		return report, err
+	}
+	if len(report.Failed) > 0 {
+		err := fmt.Errorf("failed to refresh runner images: %s", strings.Join(report.Failed, ", "))
+		spin.StopError(err)
+		return report, err
+	}
+	spin.Stop()
+	if err := writeCacheMarker(runtimeVersion); err != nil {
+		return report, err
+	}
+	return report, nil
+}
+
+// EnsureCacheFresh refreshes the runner image cache through the real docker and
+// microsandbox clients when production SDK calls are active, and is inert under
+// test doubles so a mock-driven command never reaches the real marker,
+// hostlock, or cache walk. It is the composition-root entry point for the CLI
+// preflight.
+func EnsureCacheFresh(ctx context.Context, ui CacheRefreshUI) (CacheRefreshReport, error) {
+	if !msb.IsRealClient() {
+		return CacheRefreshReport{}, nil
+	}
+	return RefreshRunnerImages(ctx, docker.Get(), msb.Get(), ui, msb.PinnedRuntimeVersion())
 }
 
 // CacheRefreshReport summarizes one refresh walk. Reloaded, Removed and Failed

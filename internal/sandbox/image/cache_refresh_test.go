@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 	"testing"
 
 	cerrdefs "github.com/containerd/errdefs"
@@ -17,6 +18,7 @@ import (
 	"github.com/inoio/agents-sandbox/internal/sandbox/msb"
 	"github.com/inoio/agents-sandbox/internal/sandbox/msb/msbtest"
 	"github.com/inoio/agents-sandbox/internal/sandbox/naming"
+	"github.com/inoio/agents-sandbox/internal/termio/termiotest"
 )
 
 func TestCacheFresh(t *testing.T) {
@@ -265,5 +267,159 @@ func TestRefreshImageListErrorReturnsError(t *testing.T) {
 	}
 	if len(report.Reloaded) != 0 || len(report.Removed) != 0 || len(report.Failed) != 0 {
 		t.Errorf("a failed listing must report nothing: %+v", report)
+	}
+}
+
+func TestRefreshNoopWhenFresh(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	if err := writeCacheMarker("0.8.3"); err != nil {
+		t.Fatalf("writeCacheMarker: %v", err)
+	}
+
+	walked := false
+	mclient := &msbtest.MockImageStore{
+		ImageListFn: func(context.Context) ([]msb.ImageHandle, error) {
+			walked = true
+			return nil, errors.New("a fresh marker must not list the cache")
+		},
+	}
+	ui := &termiotest.Mock{}
+
+	report, err := RefreshRunnerImages(context.Background(), &dockertest.MockDockerClient{}, mclient, ui, "0.8.3")
+	if err != nil {
+		t.Fatalf("RefreshRunnerImages: %v", err)
+	}
+	if walked {
+		t.Error("a fresh marker must skip the walk")
+	}
+	if len(ui.InfoCalls) != 0 || len(ui.SpinnerCalls) != 0 {
+		t.Errorf("a fresh marker must stay quiet: info=%v spinner=%v", ui.InfoCalls, ui.SpinnerCalls)
+	}
+	if len(report.Reloaded)+len(report.Removed)+len(report.Failed) != 0 {
+		t.Errorf("a fresh marker must report nothing: %+v", report)
+	}
+}
+
+func TestRefreshDoesNotStampOnFailure(t *testing.T) {
+	const slug = "myproj-1mjusbm3wikhb0"
+	ref := naming.ContentImageRef(slug, "opencode", "0123456789abcdef")
+	configpathstest.WithMockConfigPaths(t)
+
+	dclient := &dockertest.MockDockerClient{
+		ImageInspectFn: func(context.Context, string, ...client.ImageInspectOption) (client.ImageInspectResult, error) {
+			return client.ImageInspectResult{}, errors.New("daemon down")
+		},
+	}
+	mclient := &msbtest.MockImageStore{
+		ImageListFn: func(context.Context) ([]msb.ImageHandle, error) {
+			return []msb.ImageHandle{msbtest.MockImageHandle{Reference_: ref}}, nil
+		},
+	}
+	ui := &termiotest.Mock{}
+
+	report, err := RefreshRunnerImages(context.Background(), dclient, mclient, ui, "0.8.3")
+	if err == nil {
+		t.Fatal("a failed image must surface as an error so the caller warns")
+	}
+	if !strings.Contains(err.Error(), ref) {
+		t.Errorf("error %q must name the failed ref %q", err, ref)
+	}
+	if !slices.Equal(report.Failed, []string{ref}) {
+		t.Errorf("report.Failed = %v, want [%s]", report.Failed, ref)
+	}
+	if cacheFresh("0.8.3") {
+		t.Error("a failed refresh must not stamp the marker")
+	}
+	if len(ui.SpinnerStopErrors) != 1 {
+		t.Errorf("failed refresh spinner stops = %v, want one StopError", ui.SpinnerStopErrors)
+	}
+	if ui.SpinnerStops != 0 {
+		t.Errorf("a failed refresh must not Stop the spinner cleanly (stops=%d)", ui.SpinnerStops)
+	}
+}
+
+func TestRefreshStampsOnSuccess(t *testing.T) {
+	const slug = "myproj-1mjusbm3wikhb0"
+	ref := naming.ContentImageRef(slug, "opencode", "0123456789abcdef")
+	configpathstest.WithMockConfigPaths(t)
+
+	dclient := &dockertest.MockDockerClient{
+		ImageSaveFn: func(context.Context, []string, ...client.ImageSaveOption) (client.ImageSaveResult, error) {
+			return io.NopCloser(nil), nil
+		},
+	}
+	mclient := &msbtest.MockImageStore{
+		ImageListFn: func(context.Context) ([]msb.ImageHandle, error) {
+			return []msb.ImageHandle{msbtest.MockImageHandle{Reference_: ref}}, nil
+		},
+		ImageLoadFn: func(context.Context, string, io.Reader) error { return nil },
+	}
+	ui := &termiotest.Mock{}
+
+	report, err := RefreshRunnerImages(context.Background(), dclient, mclient, ui, "0.8.3")
+	if err != nil {
+		t.Fatalf("RefreshRunnerImages: %v", err)
+	}
+	if !slices.Equal(report.Reloaded, []string{ref}) {
+		t.Errorf("report.Reloaded = %v, want [%s]", report.Reloaded, ref)
+	}
+	if !cacheFresh("0.8.3") {
+		t.Error("a fully successful refresh must stamp the marker")
+	}
+	if ui.SpinnerStops != 1 {
+		t.Errorf("successful refresh spinner stops = %d, want one Stop", ui.SpinnerStops)
+	}
+	if len(ui.InfoCalls) == 0 {
+		t.Error("a refresh in progress must announce itself once")
+	}
+}
+
+func TestRefreshCancelledLeavesMarkerUnwritten(t *testing.T) {
+	const slug = "myproj-1mjusbm3wikhb0"
+	ref := naming.RunnerImageRef(slug, "opencode")
+	configpathstest.WithMockConfigPaths(t)
+	if err := writeCacheMarker("0.8.2"); err != nil {
+		t.Fatalf("writeCacheMarker: %v", err)
+	}
+
+	mclient := &msbtest.MockImageStore{
+		ImageListFn: func(context.Context) ([]msb.ImageHandle, error) {
+			return []msb.ImageHandle{msbtest.MockImageHandle{Reference_: ref}}, nil
+		},
+		ImageLoadFn: func(context.Context, string, io.Reader) error { return context.Canceled },
+	}
+	ui := &termiotest.Mock{}
+
+	report, err := RefreshRunnerImages(context.Background(), &dockertest.MockDockerClient{}, mclient, ui, "0.8.3")
+	if err == nil {
+		t.Fatal("a cancelled load must surface as an error")
+	}
+	if !slices.Equal(report.Failed, []string{ref}) {
+		t.Errorf("report.Failed = %v, want [%s]", report.Failed, ref)
+	}
+	if cacheFresh("0.8.3") {
+		t.Error("a cancelled refresh must not stamp the new version")
+	}
+	if !cacheFresh("0.8.2") {
+		t.Error("a cancelled refresh must leave the previous marker intact")
+	}
+}
+
+func TestEnsureCacheFreshNoopsWithDouble(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	previous := msb.Get
+	msb.Get = func() msb.Client { return &msbtest.MockMsbClient{} }
+	t.Cleanup(func() { msb.Get = previous })
+
+	ui := &termiotest.Mock{}
+	report, err := EnsureCacheFresh(context.Background(), ui)
+	if err != nil {
+		t.Fatalf("EnsureCacheFresh: %v", err)
+	}
+	if len(report.Reloaded)+len(report.Removed)+len(report.Failed) != 0 {
+		t.Errorf("a mock client must no-op: %+v", report)
+	}
+	if len(ui.InfoCalls) != 0 || len(ui.SpinnerCalls) != 0 {
+		t.Errorf("a mock client must stay quiet: info=%v spinner=%v", ui.InfoCalls, ui.SpinnerCalls)
 	}
 }
