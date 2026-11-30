@@ -235,6 +235,11 @@ configuration or state. Each run creates one temp root, shared by all subtests, 
   suffix and rejects a home above 55 bytes on Linux, microsandbox v0.7.8). The override exists because `/tmp` is a
   RAM-backed tmpfs where systemd mounts it as one, which the 10+ GiB image cache would exhaust or spend the RAM; the
   Makefile points it at the disk-backed `$(MSB_REUSE_ROOT)`;
+- launcher starts are **spaced** by `driver.LaunchSpacing` (`driver.MustLaunch`; the startup and journeys
+  suites turn it on with `driver.SpaceLaunches`). VMs that start at the same moment contend for the runtime's database, and a start whose
+  transactions lose all eight attempts fails with `database is locked` (#979). It is a workaround for the runtime's
+  deferred transactions (superradcompany/microsandbox#2212, fix in #2213 there) and makes the contention rarer, since
+  the work before a VM starts varies. Drop it once a runtime with that fix is pinned;
 - the per-harness subtests run **in parallel**, bounded by a semaphore sized from the host's **free memory**
   (`driver.HarnessConcurrencyFor`: as many `driver.SmokeWorkingSetMiB` (1.5 GiB) VMs as fit after a fixed 2 GiB host reserve — the
   host OS, docker, and the concurrently running `internal/sandbox/msb` test binary — never fewer than one). The

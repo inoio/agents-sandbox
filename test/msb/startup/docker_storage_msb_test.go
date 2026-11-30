@@ -30,7 +30,7 @@ func runDockerStorageDriverSmoke(t *testing.T, root, binary string) {
 		t.Fatalf("create project dir: %v", err)
 	}
 
-	ses := driver.MustStartUnderPTY(
+	ses := driver.MustLaunch(
 		t,
 		dir,
 		driver.IsolatedEnv(root, root, os.Environ()),
