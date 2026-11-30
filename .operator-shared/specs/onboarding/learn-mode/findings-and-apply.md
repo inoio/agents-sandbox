@@ -258,6 +258,12 @@ reported and discarded, not analysed.
 If the run context is cancelled after the baseline is recorded, an active channel is stopped and its final observation
 and proxy-log reference are persisted for `config learn`, without opening the interactive after-run prompt.
 
+From the end of the attach until the exit prompt, when the capture is saved, a learning session holds back one Ctrl-C: a surplus press meant
+for the harness would otherwise end the launcher and lose the capture. It prints a notice, cuts the reaper's wait for
+active sessions short, and the exit prompt follows. The next Ctrl-C ends the launcher, so a stuck teardown stays
+abortable, and a Ctrl-C while a launcher prompt waits (a raise offer, the exit prompt) keeps its default meaning.
+SIGTERM is not held back.
+
 The record lives in the per-`(checkout, agent)` home state, holding the session's start time, the home volume it was
 taken against, the capture's path, and the baseline manifest — paths and a digest, never a value (invariant 3). The
 capture path identifies one session even when multiple sessions start in the same Unix second. The after-run is owned by

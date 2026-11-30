@@ -418,7 +418,7 @@ func Quit(ses *Session, spec Spec) (int, error) {
 // launcher prints marker, for a run whose launcher prompts after the harness
 // left. It taps nothing once the harness left (its alternate-screen leave since
 // the call, or the restored terminal): a Ctrl-C on the restored terminal
-// interrupts the launcher before its prompt. The harness can still leave between
+// is for the launcher, which holds back only the first before its prompt. The harness can still leave between
 // that check and the press that follows it at once.
 func QuitUntilMarker(ses *Session, key []byte, marker string, budget time.Duration) error {
 	deadline := time.Now().Add(budget)

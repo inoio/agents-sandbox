@@ -182,7 +182,8 @@ repeated-key exit chains; every pair is followed by a 2s retry interval before t
 caught the quit can finish tearing down before another press is written. The loop also stops tapping once either teardown
 signal appears and only waits for the exit. `driver.QuitUntilMarker`, the quit of a learn run, taps
 with the same cadence, stops for good once it saw a signal since its start, and waits for the launcher's exit prompt: a
-Ctrl-C written after the terminal was restored is a SIGINT that ends the launcher before its prompt. The signals are:
+Ctrl-C written after the terminal was restored is a SIGINT to the launcher, which holds back only the first before its
+prompt (`specs/onboarding/learn-mode/findings-and-apply.md`). The signals are:
 
 - **the alternate screen came back** (`driver.TuiLeft`): the alternate-screen-leave sequence (`ESC [ ? 1049 l`) is the
   harness's own, guest-side teardown signal, emitted as it restores its terminal. It is the only signal visible before

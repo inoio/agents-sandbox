@@ -89,6 +89,9 @@ type FinishInput struct {
 	UI        termio.UI
 	Mode      options.Mode
 	SetByFlag func(string) bool
+	// BeforePrompt runs once the capture is saved, right before the exit prompt;
+	// nil runs nothing.
+	BeforePrompt func()
 }
 
 // PreserveForReplay stops an active channel and saves its observation for
@@ -150,6 +153,9 @@ func (r *Run) Finish(ctx context.Context, in FinishInput) error {
 		ConfiguredSecrets: r.secrets,
 	}
 
+	if in.BeforePrompt != nil {
+		in.BeforePrompt()
+	}
 	summary, err := runExitPrompt(ctx, analysis, in.UI, in.Mode, in.SetByFlag)
 	if err != nil {
 		return err
