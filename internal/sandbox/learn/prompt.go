@@ -146,6 +146,8 @@ func (r *Run) Finish(ctx context.Context, in FinishInput) error {
 		Baseline:     r.baseline,
 		Observation:  observation,
 		Current:      in.Base,
+
+		ConfiguredSecrets: r.secrets,
 	}
 
 	summary, err := runExitPrompt(ctx, analysis, in.UI, in.Mode, in.SetByFlag)

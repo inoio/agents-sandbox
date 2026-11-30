@@ -11,8 +11,10 @@ import (
 
 func TestRecorderAggregatesRepeatedDestination(t *testing.T) {
 	var r recorder
-	first := r.observe("api.example", "203.0.113.7", "/v1/chat", "https", 443, []string{"authorization"})
-	second := r.observe("api.example", "203.0.113.7", "/v1/chat", "https", 443, []string{"authorization"})
+	first := r.observe("api.example", "203.0.113.7", "/v1/chat", "https", 443)
+	r.attribute("api.example", "/v1/chat", headersOnly("authorization"))
+	second := r.observe("api.example", "203.0.113.7", "/v1/chat", "https", 443)
+	r.attribute("api.example", "/v1/chat", headersOnly("authorization"))
 
 	if first != second {
 		t.Fatal("the same destination must aggregate onto one entry")
@@ -40,11 +42,12 @@ func TestRecorderAggregatesRepeatedDestination(t *testing.T) {
 // holder wrote through it must reach the artefact.
 func TestRecorderObservedPointerStaysValid(t *testing.T) {
 	var r recorder
-	held := r.observe("api.example", "203.0.113.7", "/v1/chat", "https", 443, []string{"authorization"})
+	held := r.observe("api.example", "203.0.113.7", "/v1/chat", "https", 443)
+	r.attribute("api.example", "/v1/chat", headersOnly("authorization"))
 
 	// More destinations reallocate whatever backs the recorder's collection.
-	r.observe("other.example", "198.51.100.2", "/v1/models", "https", 443, nil)
-	r.observe("third.example", "198.51.100.3", "/", "connect", 443, nil)
+	r.observe("other.example", "198.51.100.2", "/v1/models", "https", 443)
+	r.observe("third.example", "198.51.100.3", "/", "connect", 443)
 
 	held.Port = 443
 	held.Success = true
@@ -362,36 +365,38 @@ func TestDestinationHandshakeFailed(t *testing.T) {
 
 func TestRecorderKeepsDestinationsDistinct(t *testing.T) {
 	var r recorder
-	r.observe("api.example", "203.0.113.7", "/v1/chat", "https", 443, nil)
-	r.observe("api.example", "203.0.113.7", "/v1/models", "https", 443, nil)
-	r.observe("api.example", "203.0.113.7", "/v1/chat", "http", 443, nil)
+	r.observe("api.example", "203.0.113.7", "/v1/chat", "https", 443)
+	r.observe("api.example", "203.0.113.7", "/v1/models", "https", 443)
+	r.observe("api.example", "203.0.113.7", "/v1/chat", "http", 443)
 
 	if got := len(r.result(Observation{}).Destinations); got != 3 {
 		t.Fatalf("destinations = %d, want 3 (path and protocol both identify)", got)
 	}
 }
 
-func TestRecorderRecordsCredentialBearingHeaderNames(t *testing.T) {
+func TestObservedDestinationUpdatesFirstAndLastSeen(t *testing.T) {
 	var r recorder
-	r.observe("api.example", "203.0.113.7", "/v1/chat", "https", 443, []string{"x-api-key", "authorization"})
-	r.observe("api.example", "203.0.113.7", "/v1/chat", "https", 443, []string{"authorization"})
-
-	attributions := r.result(Observation{}).Attribution
-	if got := len(attributions); got != 1 {
-		t.Fatalf("attributions = %d, want 1", got)
+	first := r.observe("api.example", "", "/v1/chat", "https", 443)
+	if first.Count != 1 || first.FirstSeen.IsZero() || first.LastSeen.IsZero() {
+		t.Fatalf("first observed destination = %+v, want count 1 and timestamps", first)
 	}
-	attribution := attributions[0]
-	if attribution.Host != "api.example" || attribution.Path != "/v1/chat" {
-		t.Fatalf("attribution names the wrong destination: %+v", attribution)
+	firstSeen := first.FirstSeen
+	first.LastSeen = time.Unix(1, 0)
+	second := r.observe("api.example", "", "/v1/chat", "https", 443)
+	if second.Count != 2 {
+		t.Fatalf("second count = %d, want 2", second.Count)
 	}
-	if want := []string{"authorization", "x-api-key"}; !slices.Equal(attribution.HeaderNames, want) {
-		t.Fatalf("header names = %v, want %v (sorted, deduplicated)", attribution.HeaderNames, want)
+	if !second.FirstSeen.Equal(firstSeen) {
+		t.Fatalf("first seen changed: got %v, want %v", second.FirstSeen, firstSeen)
+	}
+	if !second.LastSeen.After(firstSeen) {
+		t.Fatalf("last seen = %v, want it after first seen %v", second.LastSeen, firstSeen)
 	}
 }
 
 func TestRecorderRecordsNoAttributionWithoutCredentialHeader(t *testing.T) {
 	var r recorder
-	r.observe("api.example", "203.0.113.7", "/v1/chat", "https", 443, nil)
+	r.observe("api.example", "203.0.113.7", "/v1/chat", "https", 443)
 
 	if got := len(r.result(Observation{}).Attribution); got != 0 {
 		t.Fatalf("attributions = %d, want 0: a request with no credential header is unattributed", got)
@@ -400,7 +405,8 @@ func TestRecorderRecordsNoAttributionWithoutCredentialHeader(t *testing.T) {
 
 func TestRecorderDenyMarksDestinationWithoutAllow(t *testing.T) {
 	var r recorder
-	destination := r.observe("blocked.example", "198.51.100.4", "/v1/chat", "https", 443, []string{"authorization"})
+	destination := r.observe("blocked.example", "198.51.100.4", "/v1/chat", "https", 443)
+	r.attribute("blocked.example", "/v1/chat", headersOnly("authorization"))
 	destination.Success = true
 
 	r.deny("blocked.example", "198.51.100.4", "/v1/chat", "https", 443)
@@ -463,7 +469,7 @@ func TestRecorderDenyRecordsUnobservedDestination(t *testing.T) {
 // Success would report a live tunnel as refused.
 func TestRecorderDenyDoesNotClearConnectEntry(t *testing.T) {
 	var r recorder
-	connectEntry := r.observe("api.example", "", "", "connect", 443, nil)
+	connectEntry := r.observe("api.example", "", "", "connect", 443)
 	connectEntry.Success = true
 
 	r.deny("api.example", "", "", "", 0)
@@ -495,25 +501,13 @@ func TestRecorderResultIsDeterministic(t *testing.T) {
 
 	forward := new(recorder)
 	for _, observation := range observations {
-		forward.observe(
-			observation.host,
-			observation.ip,
-			observation.path,
-			observation.protocol,
-			443,
-			observation.headerNames,
-		)
+		forward.observe(observation.host, observation.ip, observation.path, observation.protocol, 443)
+		forward.attribute(observation.host, observation.path, headersOnly(observation.headerNames...))
 	}
 	backward := new(recorder)
 	for _, observation := range slices.Backward(observations) {
-		backward.observe(
-			observation.host,
-			observation.ip,
-			observation.path,
-			observation.protocol,
-			443,
-			observation.headerNames,
-		)
+		backward.observe(observation.host, observation.ip, observation.path, observation.protocol, 443)
+		backward.attribute(observation.host, observation.path, headersOnly(observation.headerNames...))
 	}
 
 	result := forward.result(Observation{})
@@ -540,7 +534,8 @@ func TestRecorderResultIsDeterministic(t *testing.T) {
 
 func TestRecorderResultUnionsObservedAndGivenArtefacts(t *testing.T) {
 	var r recorder
-	r.observe("api.example", "203.0.113.7", "/v1/chat", "https", 443, []string{"authorization"})
+	r.observe("api.example", "203.0.113.7", "/v1/chat", "https", 443)
+	r.attribute("api.example", "/v1/chat", headersOnly("authorization"))
 
 	given := Observation{Destinations: []Destination{{Host: "config.example", Path: "/", Channel: "readback"}}}
 	got := r.result(given)
@@ -653,7 +648,6 @@ func TestRecorderOrdersDestinationsByTieBreakers(t *testing.T) {
 					destination.Path,
 					destination.Protocol,
 					destination.Port,
-					nil,
 				)
 			}
 
@@ -674,8 +668,10 @@ func TestRecorderOrdersDestinationsByTieBreakers(t *testing.T) {
 // different paths on one host sort deterministically.
 func TestRecorderOrdersAttributionsByPath(t *testing.T) {
 	var r recorder
-	r.observe("api.example", "", "/b", "https", 443, []string{"authorization"})
-	r.observe("api.example", "", "/a", "https", 443, []string{"x-api-key"})
+	r.observe("api.example", "", "/b", "https", 443)
+	r.attribute("api.example", "/b", headersOnly("authorization"))
+	r.observe("api.example", "", "/a", "https", 443)
+	r.attribute("api.example", "/a", headersOnly("x-api-key"))
 
 	got := r.result(Observation{}).Attribution
 	if len(got) != 2 {
@@ -684,6 +680,15 @@ func TestRecorderOrdersAttributionsByPath(t *testing.T) {
 	if got[0].Path != "/a" || got[1].Path != "/b" {
 		t.Fatalf("attribution order = %q, %q, want /a, /b", got[0].Path, got[1].Path)
 	}
+}
+
+// headersOnly are credential-bearing headers no configured secret matched.
+func headersOnly(names ...string) []observedCredential {
+	credentials := make([]observedCredential, 0, len(names))
+	for _, name := range names {
+		credentials = append(credentials, observedCredential{HeaderName: name})
+	}
+	return credentials
 }
 
 // destinationHosts lists the destination hosts in the artefact's order, so a
@@ -755,7 +760,7 @@ func TestRecorderDenyMatchesOnlyExactIdentity(t *testing.T) {
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			var r recorder
-			entry := r.observe(observed.Host, observed.IP, observed.Path, observed.Protocol, observed.Port, nil)
+			entry := r.observe(observed.Host, observed.IP, observed.Path, observed.Protocol, observed.Port)
 			entry.Success = true
 
 			r.deny(tc.host, tc.ip, tc.path, tc.protocol, tc.port)
@@ -781,13 +786,13 @@ func TestRecorderDenyMatchesOnlyExactIdentity(t *testing.T) {
 // is handed.
 func TestRecorderKeepsPortAndIdentityDistinct(t *testing.T) {
 	var r recorder
-	fresh := r.observe("a.example", "203.0.113.7", "/v1/chat", "https", 8443, nil)
+	fresh := r.observe("a.example", "203.0.113.7", "/v1/chat", "https", 8443)
 	if fresh.Port != 8443 {
 		t.Fatalf("destination port = %d, want the observed 8443", fresh.Port)
 	}
-	r.observe("b.example", "203.0.113.7", "/v1/chat", "https", 8443, nil)  // host differs
-	r.observe("a.example", "198.51.100.2", "/v1/chat", "https", 8443, nil) // ip differs
-	r.observe("a.example", "203.0.113.7", "/v1/chat", "https", 443, nil)   // port differs
+	r.observe("b.example", "203.0.113.7", "/v1/chat", "https", 8443)  // host differs
+	r.observe("a.example", "198.51.100.2", "/v1/chat", "https", 8443) // ip differs
+	r.observe("a.example", "203.0.113.7", "/v1/chat", "https", 443)   // port differs
 
 	if got := len(r.result(Observation{}).Destinations); got != 4 {
 		t.Fatalf("destinations = %d, want 4: host, ip, and port all identify", got)
@@ -799,48 +804,15 @@ func TestRecorderKeepsPortAndIdentityDistinct(t *testing.T) {
 // separate entries.
 func TestRecorderAttributesSeparatelyPerHostAndPath(t *testing.T) {
 	var r recorder
-	r.observe("a.example", "", "/v1/chat", "https", 443, []string{"authorization"})
-	r.observe("b.example", "", "/v1/chat", "https", 443, []string{"cookie"})
-	r.observe("a.example", "", "/v1/models", "https", 443, []string{"x-api-key"})
+	r.observe("a.example", "", "/v1/chat", "https", 443)
+	r.attribute("a.example", "/v1/chat", headersOnly("authorization"))
+	r.observe("b.example", "", "/v1/chat", "https", 443)
+	r.attribute("b.example", "/v1/chat", headersOnly("cookie"))
+	r.observe("a.example", "", "/v1/models", "https", 443)
+	r.attribute("a.example", "/v1/models", headersOnly("x-api-key"))
 
 	if got := len(r.result(Observation{}).Attribution); got != 3 {
 		t.Fatalf("attributions = %d, want 3: host and path both identify", got)
-	}
-}
-
-// A later request to an already-attributed destination merges its credential
-// header names into that destination's entry — even when another destination's
-// entry sorts first — rather than appending a second entry for the same host and
-// path.
-func TestRecorderAttributeMergesIntoExistingDestination(t *testing.T) {
-	var r recorder
-	r.observe("a.example", "", "/v1/chat", "https", 443, []string{"authorization"})
-	r.observe("b.example", "", "/v1/chat", "https", 443, []string{"cookie"})
-	r.observe("b.example", "", "/v1/chat", "https", 443, []string{"x-api-key"})
-
-	attributions := r.result(Observation{}).Attribution
-	if len(attributions) != 2 {
-		t.Fatalf("attributions = %+v, want two", attributions)
-	}
-	for _, attribution := range attributions {
-		if attribution.Host != "b.example" {
-			continue
-		}
-		if want := []string{"cookie", "x-api-key"}; !slices.Equal(attribution.HeaderNames, want) {
-			t.Errorf("merged header names = %v, want %v", attribution.HeaderNames, want)
-		}
-		return
-	}
-	t.Fatal("the b.example attribution is missing")
-}
-
-// mergeHeaderNames unions the recorded and incoming names, drops an empty name a
-// caller can pass, deduplicates, and sorts. The empty and duplicate cases both
-// sit before a keepable name, so a premature exit drops that name.
-func TestMergeHeaderNamesDeduplicatesAndDropsEmpty(t *testing.T) {
-	got := mergeHeaderNames([]string{"authorization", "", "cookie"}, []string{"cookie", "x-api-key"})
-	if want := []string{"authorization", "cookie", "x-api-key"}; !slices.Equal(got, want) {
-		t.Fatalf("mergeHeaderNames = %v, want %v", got, want)
 	}
 }
 
@@ -874,31 +846,13 @@ func TestDedupeDestinationsKeepsLastAndFullIdentity(t *testing.T) {
 	}
 }
 
-// dedupeAttributions keeps the last entry per host and path and restores the
-// original order, and never merges entries that differ in host or path.
-func TestDedupeAttributionsKeepsLastAndFullIdentity(t *testing.T) {
-	first := Attribution{Host: "a.example", Path: "/a", HeaderNames: []string{"authorization"}}
-	last := first
-	last.HeaderNames = []string{"cookie"}
-	otherHost := first
-	otherHost.Host = "b.example"
-	otherPath := first
-	otherPath.Path = "/b"
-
-	got := dedupeAttributions([]Attribution{otherHost, first, last, otherPath})
-	if len(got) != 3 {
-		t.Fatalf("dedupeAttributions = %+v, want three", got)
-	}
-	if !equalAttribution(got[0], otherHost) || !equalAttribution(got[1], last) || !equalAttribution(got[2], otherPath) {
-		t.Fatalf("dedupeAttributions = %+v, want [%+v %+v %+v]", got, otherHost, last, otherPath)
-	}
-}
-
 // Attributions with different hosts order by host, not by path.
 func TestRecorderOrdersAttributionsByHost(t *testing.T) {
 	var r recorder
-	r.observe("z.example", "", "/a", "https", 443, []string{"authorization"})
-	r.observe("a.example", "", "/z", "https", 443, []string{"x-api-key"})
+	r.observe("z.example", "", "/a", "https", 443)
+	r.attribute("z.example", "/a", headersOnly("authorization"))
+	r.observe("a.example", "", "/z", "https", 443)
+	r.attribute("a.example", "/z", headersOnly("x-api-key"))
 
 	got := r.result(Observation{}).Attribution
 	if len(got) != 2 || got[0].Host != "a.example" || got[1].Host != "z.example" {
@@ -906,21 +860,103 @@ func TestRecorderOrdersAttributionsByHost(t *testing.T) {
 	}
 }
 
-// result deduplicates the attribution list it returns: an artefact given with
-// two entries for one host and path collapses to the last one, so a read-back
-// artefact and the proxy's own capture do not double-record a destination.
+// Attribution identity is the destination, the credential, and the header, so a
+// real value on one header never vouches for a header that carried only a
+// placeholder.
+func TestRecorderKeepsAttributionIdentitiesApart(t *testing.T) {
+	var r recorder
+	r.attribute("a.example", "/a", []observedCredential{
+		{HeaderName: "authorization", EnvVar: "TOKEN", SawReal: true},
+		{HeaderName: "x-api-key", EnvVar: "TOKEN", SawPlaceholder: true},
+		{HeaderName: "authorization", EnvVar: "OTHER", SawPlaceholder: true},
+	})
+	r.attribute("a.example", "/b", []observedCredential{{HeaderName: "authorization", EnvVar: "TOKEN"}})
+	r.attribute("b.example", "/a", []observedCredential{{HeaderName: "authorization", EnvVar: "TOKEN"}})
+
+	want := []Attribution{
+		{
+			Host:           "a.example",
+			Path:           "/a",
+			Credential:     "OTHER",
+			HeaderNames:    []string{"authorization"},
+			SawPlaceholder: true,
+		},
+		{Host: "a.example", Path: "/a", Credential: "TOKEN", HeaderNames: []string{"authorization"}, SawReal: true},
+		{Host: "a.example", Path: "/a", Credential: "TOKEN", HeaderNames: []string{"x-api-key"}, SawPlaceholder: true},
+		{Host: "a.example", Path: "/b", Credential: "TOKEN", HeaderNames: []string{"authorization"}},
+		{Host: "b.example", Path: "/a", Credential: "TOKEN", HeaderNames: []string{"authorization"}},
+	}
+	if got := r.result(Observation{}).Attribution; !reflect.DeepEqual(got, want) {
+		t.Fatalf("attribution = %+v, want %+v", got, want)
+	}
+}
+
+// A repeated identity keeps every flag it was seen with, whichever came first.
+func TestRecorderMergesFlagsOfARepeatedAttribution(t *testing.T) {
+	realValue := observedCredential{HeaderName: "authorization", EnvVar: "TOKEN", SawReal: true}
+	placeholder := observedCredential{HeaderName: "authorization", EnvVar: "TOKEN", SawPlaceholder: true}
+	for name, order := range map[string][]observedCredential{
+		"real first":        {realValue, placeholder},
+		"placeholder first": {placeholder, realValue},
+	} {
+		t.Run(name, func(t *testing.T) {
+			var r recorder
+			r.attribute("a.example", "/a", []observedCredential{order[0]})
+			r.attribute("z.example", "/z", append(headersOnly("cookie"), order...))
+			r.attribute("a.example", "/a", []observedCredential{order[1]})
+
+			want := []Attribution{
+				{
+					Host: "a.example", Path: "/a", Credential: "TOKEN", HeaderNames: []string{"authorization"},
+					SawReal: true, SawPlaceholder: true,
+				},
+				{Host: "z.example", Path: "/z", HeaderNames: []string{"cookie"}},
+				{
+					Host: "z.example", Path: "/z", Credential: "TOKEN", HeaderNames: []string{"authorization"},
+					SawReal: true, SawPlaceholder: true,
+				},
+			}
+			if got := r.result(Observation{}).Attribution; !reflect.DeepEqual(got, want) {
+				t.Fatalf("attribution = %+v, want %+v", got, want)
+			}
+		})
+	}
+}
+
+// result keeps the recorder's entry for an identity both sides carry, and one
+// entry of an identity the given artefact repeats.
 func TestRecorderResultDedupesGivenAttributions(t *testing.T) {
 	var r recorder
+	r.attribute("a.example", "/a", []observedCredential{{HeaderName: "cookie", EnvVar: "TOKEN", SawReal: true}})
+	other := Attribution{Host: "a.example", Path: "/a", Credential: "TOKEN", HeaderNames: []string{"authorization"}}
 	given := Observation{Attribution: []Attribution{
-		{Host: "a.example", Path: "/a", HeaderNames: []string{"authorization"}},
-		{Host: "a.example", Path: "/a", HeaderNames: []string{"cookie"}},
+		other,
+		{Host: "a.example", Path: "/a", Credential: "TOKEN", HeaderNames: []string{"cookie"}, SawPlaceholder: true},
+		other,
 	}}
 
-	got := r.result(given).Attribution
-	if len(got) != 1 {
-		t.Fatalf("attribution = %+v, want one after dedupe", got)
+	want := []Attribution{
+		other,
+		{Host: "a.example", Path: "/a", Credential: "TOKEN", HeaderNames: []string{"cookie"}, SawReal: true},
 	}
-	if want := []string{"cookie"}; !slices.Equal(got[0].HeaderNames, want) {
-		t.Errorf("header names = %v, want the last entry %v", got[0].HeaderNames, want)
+	if got := r.result(given).Attribution; !reflect.DeepEqual(got, want) {
+		t.Fatalf("attribution = %+v, want %+v", got, want)
+	}
+}
+
+// Attributions are ordered by host, then path, then credential, then header.
+func TestCompareAttributionOrder(t *testing.T) {
+	want := []Attribution{
+		{Host: "a.example", Path: "/a", Credential: "B", HeaderNames: []string{"x"}},
+		{Host: "a.example", Path: "/b", Credential: "A", HeaderNames: []string{"b"}},
+		{Host: "a.example", Path: "/b", Credential: "B", HeaderNames: []string{"a"}},
+		{Host: "a.example", Path: "/b", Credential: "B", HeaderNames: []string{"b"}},
+		{Host: "b.example", Path: "/a", Credential: "A", HeaderNames: []string{"a"}},
+	}
+	got := slices.Clone(want)
+	slices.Reverse(got)
+	slices.SortFunc(got, compareAttribution)
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("sorted = %+v, want %+v", got, want)
 	}
 }

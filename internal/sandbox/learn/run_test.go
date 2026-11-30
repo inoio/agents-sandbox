@@ -5,12 +5,16 @@ import (
 	"errors"
 	"fmt"
 	"path/filepath"
+	"reflect"
+	"slices"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/inoio/agents-sandbox/internal/configpaths/configpathstest"
+	"github.com/inoio/agents-sandbox/internal/sandbox/analyser"
 	"github.com/inoio/agents-sandbox/internal/sandbox/channel"
+	"github.com/inoio/agents-sandbox/internal/sandbox/msb"
 	"github.com/inoio/agents-sandbox/internal/sandbox/network"
 	"github.com/inoio/agents-sandbox/internal/sandbox/readback"
 	"github.com/inoio/agents-sandbox/internal/sandbox/state"
@@ -34,6 +38,65 @@ func seedHomeVolume(t *testing.T, k state.Key, volume string) {
 		return true, nil
 	}); err != nil {
 		t.Fatalf("seed state: %v", err)
+	}
+}
+
+type credentialObserver struct {
+	identities []channel.CredentialIdentity
+}
+
+func (o *credentialObserver) Overlay() network.Policy { return network.Policy{} }
+func (o *credentialObserver) SetCredentials(identities []channel.CredentialIdentity) {
+	o.identities = append([]channel.CredentialIdentity(nil), identities...)
+}
+func (o *credentialObserver) Stop() channel.Observation { return channel.Observation{} }
+
+func TestSetCredentialsOnPassiveRunIsNoOp(t *testing.T) {
+	run := Passive(network.Policy{})
+	run.SetCredentials([]msb.SecretEntry{{
+		EnvVar: "TOKEN", Value: "secret", Placeholder: "${TOKEN}",
+	}})
+}
+
+func TestSetCredentialsProjectsHeaderFieldsAndValues(t *testing.T) {
+	observer := &credentialObserver{}
+	run := &Run{observer: observer}
+	run.SetCredentials([]msb.SecretEntry{{
+		EnvVar:      "TOKEN",
+		Value:       "real",
+		Allow:       []string{"api.example"},
+		Placeholder: "${TOKEN}",
+		Substitution: msb.SecretSubstitution{
+			Headers:      nil,
+			HeaderFields: []string{"Authorization", "X-API-Key"},
+			Query:        false,
+			Body:         false,
+		},
+	}})
+	if len(observer.identities) != 1 {
+		t.Fatalf("identities = %+v, want one", observer.identities)
+	}
+	identity := observer.identities[0]
+	if identity.EnvVar != "TOKEN" || identity.Value != "real" || identity.Placeholder != "${TOKEN}" {
+		t.Fatalf("identity = %+v, want projected secret", identity)
+	}
+	if !slices.Equal(identity.HeaderFields, []string{"Authorization", "X-API-Key"}) {
+		t.Fatalf("header fields = %v, want the secret's fields", identity.HeaderFields)
+	}
+	want := analyser.ConfiguredSecret{Value: "real", Hosts: []string{"api.example"}}
+	if got := run.secrets["TOKEN"]; !reflect.DeepEqual(got, want) {
+		t.Fatalf("kept secret = %+v, want %+v", got, want)
+	}
+}
+
+// A secret that configures no placeholder is seen by the guest as microsandbox's
+// default one.
+func TestSetCredentialsUsesTheDefaultPlaceholder(t *testing.T) {
+	observer := &credentialObserver{}
+	run := &Run{observer: observer}
+	run.SetCredentials([]msb.SecretEntry{{EnvVar: "TOKEN", Value: "real"}})
+	if got := observer.identities[0].Placeholder; got != "$MSB_TOKEN" {
+		t.Fatalf("placeholder = %q, want $MSB_TOKEN", got)
 	}
 }
 

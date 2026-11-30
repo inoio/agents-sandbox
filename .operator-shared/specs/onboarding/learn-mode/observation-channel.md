@@ -180,15 +180,31 @@ its absence of attribution is what tells the analyser the request inside was nev
 means the proxy accepted the tunnel, not that the upstream answered. A `deny` entry recorded before any request was
 seen carries `Port: 0`, since no port was observed.
 
-The recorded `Attribution` carries the credential-bearing header **names** only. In S4 it carries no credential
-identity — the placeholder-versus-real distinction the topology establishes is not threaded into the artefact yet —
-so the analyser attributes a header to a configured secret by falling back to `readback.Credential.Hosts`.
+The recorded `Attribution` is one entry per `(host, path, credential, header name)`: the header **name**, the
+configured secret's env-var name when exactly one secret matched, and whether its real value or its unsubstituted
+placeholder crossed. Entries are per header so a real value seen on one header never vouches for another that carried
+only the placeholder. An entry is recorded once the upstream answered, whatever the status, for the headers
+actually forwarded: the proxy strips `Proxy-Authorization`. No header value crosses
+the recorder or artefact API.
+
+The transport matches by containment, since a value is embedded (`Bearer <value>`); an encoded value (HTTP Basic) and
+query or body substitution are not recognised. Every configured secret takes part in the search — its placeholder is the
+runtime's default `$MSB_<NAME>` when it configures none — and placeholders are removed before values are searched, so
+one secret's text inside another's is not misread; an empty value or placeholder matches nothing. A value matching
+several secrets names none. A match counts only in a header the secret's scope names (case-insensitively). A secret with
+no scope counts in any known credential header; elsewhere its value must be at least 16 characters, so a local
+provider's dummy key in `User-Agent` is not taken for a use. A header with no match is recorded by name only when it is
+a known credential header or one a secret is scoped to.
+
+The secrets reach the proxy when the run loads them, before the VM exists, so startup hooks and the agent daemon are
+observed too.
 
 The artefact stays on the host, is deleted after analysis by default, and is never uploaded. It is secret material
 (invariant 3). An unreviewed artefact — a session whose owning process died — is swept at the next launcher start once
 it is 30 days old. The artefact is uncapped: the recorder keeps one entry per distinct `(host, ip, port, path,
-protocol)` for the whole session and `Save`/`Load` impose no size bound, so a session that generates many distinct
-paths can grow the launcher's memory and write a large file under the user state dir.
+protocol)` and one attribution per distinct `(host, path, credential, header)` for the whole session, each found by a
+linear scan, and `Save`/`Load` impose no size bound, so a session that generates many distinct paths or header names
+can slow its own proxy, grow the launcher's memory and write a large file under the user state dir.
 
 ## Prerequisites and constraints
 

@@ -5,11 +5,15 @@
 package learn
 
 import (
+	"cmp"
 	"context"
 	"fmt"
 	"time"
 
+	"github.com/inoio/agents-sandbox/internal/sandbox/analyser"
 	"github.com/inoio/agents-sandbox/internal/sandbox/channel"
+	"github.com/inoio/agents-sandbox/internal/sandbox/envsecret"
+	"github.com/inoio/agents-sandbox/internal/sandbox/msb"
 	"github.com/inoio/agents-sandbox/internal/sandbox/network"
 	"github.com/inoio/agents-sandbox/internal/sandbox/readback"
 	"github.com/inoio/agents-sandbox/internal/sandbox/state"
@@ -44,6 +48,8 @@ type Run struct {
 	record          state.LearnSession
 	sessionRecorded bool
 	startedAt       time.Time
+	// secrets are the secrets the running channel recognises, by env-var name.
+	secrets map[string]analyser.ConfiguredSecret
 }
 
 // Begin starts the observation channel over base and returns the Run that owns
@@ -72,6 +78,27 @@ func (r *Run) Overlay() network.Policy {
 		return r.base
 	}
 	return r.observer.Overlay()
+}
+
+// SetCredentials gives a running observer the prepared secrets it may recognise,
+// and keeps their values and hosts for the after-run. A passive Run has no observer and
+// sets nothing.
+func (r *Run) SetCredentials(secrets []msb.SecretEntry) {
+	if r.observer == nil {
+		return
+	}
+	identities := make([]channel.CredentialIdentity, 0, len(secrets))
+	r.secrets = make(map[string]analyser.ConfiguredSecret, len(secrets))
+	for _, secret := range secrets {
+		r.secrets[secret.EnvVar] = analyser.ConfiguredSecret{Value: secret.Value, Hosts: secret.Allow}
+		identities = append(identities, channel.CredentialIdentity{
+			EnvVar:       secret.EnvVar,
+			HeaderFields: secret.Substitution.HeaderFields,
+			Value:        secret.Value,
+			Placeholder:  cmp.Or(secret.Placeholder, envsecret.DefaultPlaceholderPrefix+secret.EnvVar),
+		})
+	}
+	r.observer.SetCredentials(identities)
 }
 
 // Passive reports whether the channel is unavailable.

@@ -16,6 +16,7 @@ import (
 	"net/http"
 	"net/url"
 	"os"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -41,11 +42,40 @@ var (
 // lower-case name. Only their names are ever recorded; their values never leave
 // the transport (hub invariant 3).
 var credentialHeaderNames = map[string]bool{
-	"authorization":       true,
-	"proxy-authorization": true,
-	"x-api-key":           true,
-	"api-key":             true,
-	"cookie":              true,
+	"authorization": true,
+	"x-api-key":     true,
+	"api-key":       true,
+	"cookie":        true,
+}
+
+// removedPlaceholder stands in for a placeholder cut from a header value. A
+// header value cannot carry a NUL, so it neither matches a secret nor joins the
+// text around it into one.
+const removedPlaceholder = "\x00"
+
+// minIncidentalValueLength is the shortest secret value recognised in a header
+// that neither is a known credential header nor is named by the secret's scope.
+// API keys are longer.
+const minIncidentalValueLength = 16
+
+// CredentialIdentity is one configured secret as the transport recognises it.
+// Empty HeaderFields name no particular header; an empty Value or Placeholder
+// matches nothing. Value and Placeholder are compared in flight and never
+// recorded.
+type CredentialIdentity struct {
+	EnvVar       string
+	HeaderFields []string
+	Value        string
+	Placeholder  string
+}
+
+// observedCredential is the resolved identity for one credential-bearing header.
+// It carries no header value to the recorder or on-disk artefact.
+type observedCredential struct {
+	HeaderName     string
+	EnvVar         string
+	SawReal        bool
+	SawPlaceholder bool
 }
 
 // Handle is a running observation proxy. Addr is the host:port a sandbox's
@@ -73,7 +103,9 @@ type proxyState struct {
 	stopOnce       sync.Once
 	observation    Observation
 
-	mu sync.Mutex
+	mu          sync.Mutex
+	credentials []CredentialIdentity
+	stopped     bool
 }
 
 type proxyRequest struct {
@@ -247,9 +279,10 @@ func splitHostPort(host string) (string, uint16) {
 	return hostname, uint16(port)
 }
 
-// onRequest records one request's destination and credential-bearing header
-// names, and installs a round-trip hook that records a denial when this proxy's
-// own dial to the upstream fails. The request is returned unchanged.
+// onRequest records one request's destination and installs a round-trip hook
+// that attributes the forwarded credentials once the upstream answers, or records
+// a denial when this proxy's own dial to the upstream fails. The request is
+// returned unchanged.
 func (s *proxyState) onRequest(req *http.Request, ctx *goproxy.ProxyCtx) (*http.Request, *http.Response) {
 	host := req.URL.Hostname()
 	path := req.URL.Path
@@ -264,7 +297,8 @@ func (s *proxyState) onRequest(req *http.Request, ctx *goproxy.ProxyCtx) (*http.
 
 	port := requestPort(req.URL)
 	s.mu.Lock()
-	destination := s.recorder.observe(host, ip, path, protocol, port, observedCredentialHeaders(req.Header))
+	credentials := s.credentials
+	destination := s.recorder.observe(host, ip, path, protocol, port)
 	s.mu.Unlock()
 
 	ctx.UserData = &proxyRequest{
@@ -281,11 +315,17 @@ func (s *proxyState) onRequest(req *http.Request, ctx *goproxy.ProxyCtx) (*http.
 				context.AfterFunc(requestContext, func() { stopCancellation() })
 				roundTripReq = roundTripReq.Clone(requestContext)
 			}
+			// goproxy has removed the hop-by-hop proxy headers by now, so these are
+			// the headers the destination receives.
+			carried := resolveCredentials(roundTripReq.Header, credentials)
 			response, err := roundTripCtx.Proxy.Tr.RoundTrip(roundTripReq)
-			if err != nil && !s.cancelledRequest(err) {
-				s.mu.Lock()
+			s.mu.Lock()
+			defer s.mu.Unlock()
+			switch {
+			case err == nil:
+				s.recorder.attribute(host, path, carried)
+			case !s.cancelledRequest(err):
 				s.recorder.deny(host, ip, path, protocol, port)
-				s.mu.Unlock()
 			}
 			return response, err
 		},
@@ -388,6 +428,20 @@ func (h Handle) CAPEM() string { return h.caPEM }
 // removes the file.
 func (h Handle) CAFile() string { return h.caFile }
 
+// SetCredentials replaces the secret identities the transport can resolve for
+// subsequent requests; the caller must not modify them afterwards. It is a no-op
+// on a stopped handle.
+func (h Handle) SetCredentials(credentials []CredentialIdentity) {
+	if h.state == nil {
+		return
+	}
+	h.state.mu.Lock()
+	defer h.state.mu.Unlock()
+	if !h.state.stopped {
+		h.state.credentials = credentials
+	}
+}
+
 // stop closes the server, removes the CA file, closes the session log, and
 // returns the artefact naming the log when it holds anything. It is idempotent.
 func (s *proxyState) stop() Observation {
@@ -396,6 +450,10 @@ func (s *proxyState) stop() Observation {
 }
 
 func (s *proxyState) finish() {
+	s.mu.Lock()
+	s.stopped = true
+	s.credentials = nil
+	s.mu.Unlock()
 	if s.log != nil {
 		s.log.beginShutdown()
 	}
@@ -500,17 +558,90 @@ func writeCAFile(caPEM string) (string, error) {
 	return file.Name(), nil
 }
 
-// observedCredentialHeaders returns the lower-case names of the request headers
-// that can carry a credential. Only the names are read; no value is touched.
-func observedCredentialHeaders(header http.Header) []string {
-	var names []string
-	for name := range header {
-		lower := strings.ToLower(name)
-		if credentialHeaderNames[lower] {
-			names = append(names, lower)
+// resolveCredentials resolves the credentials a request's headers carry, one
+// entry per matching header value. A credential-bearing header with no unique
+// match is returned by name only. No header value is returned.
+func resolveCredentials(header http.Header, credentials []CredentialIdentity) []observedCredential {
+	var resolved []observedCredential
+	for name, values := range header {
+		headerName := strings.ToLower(name)
+		identified := false
+		for _, value := range values {
+			if credential, ok := resolveCredential(headerName, value, credentials); ok {
+				resolved = append(resolved, credential)
+				identified = true
+			}
+		}
+		if !identified && expectsCredential(headerName, credentials) {
+			//exhaustruct:ignore // only the name is known
+			resolved = append(resolved, observedCredential{HeaderName: headerName})
 		}
 	}
-	return names
+	return resolved
+}
+
+// resolveCredential identifies the one secret a header value contains. It
+// reports false when none or several match, or when the match is not a secret
+// the header may carry. Every secret takes part in the search, whatever its
+// header scope, so one secret's text inside another's is never misread; and
+// placeholders are removed before the values are searched, so a value that
+// happens to be part of a placeholder's text is not mistaken for the real one.
+func resolveCredential(headerName, value string, credentials []CredentialIdentity) (observedCredential, bool) {
+	withoutPlaceholders := value
+	for _, credential := range credentials {
+		if credential.Placeholder != "" {
+			withoutPlaceholders = strings.ReplaceAll(withoutPlaceholders, credential.Placeholder, removedPlaceholder)
+		}
+	}
+	var matches []CredentialIdentity
+	for _, credential := range credentials {
+		if credential.sawReal(withoutPlaceholders) || credential.sawPlaceholder(value) {
+			matches = append(matches, credential)
+		}
+	}
+	if len(matches) != 1 || !matches[0].recognisableIn(headerName) {
+		//exhaustruct:ignore // no unique match
+		return observedCredential{}, false
+	}
+	return observedCredential{
+		HeaderName:     headerName,
+		EnvVar:         matches[0].EnvVar,
+		SawReal:        matches[0].sawReal(withoutPlaceholders),
+		SawPlaceholder: matches[0].sawPlaceholder(value),
+	}, true
+}
+
+func (c CredentialIdentity) sawReal(value string) bool {
+	return c.Value != "" && strings.Contains(value, c.Value)
+}
+
+func (c CredentialIdentity) sawPlaceholder(value string) bool {
+	return c.Placeholder != "" && strings.Contains(value, c.Placeholder)
+}
+
+// recognisableIn reports whether the secret may be recognised in a header: one
+// its scope names, or, for a secret with no scope, a credential header. Any other
+// header counts only for a value too long to be there by coincidence, such as a
+// local provider's dummy key in User-Agent.
+func (c CredentialIdentity) recognisableIn(headerName string) bool {
+	if len(c.HeaderFields) > 0 {
+		return c.scopedTo(headerName)
+	}
+	return credentialHeaderNames[headerName] || len(c.Value) >= minIncidentalValueLength
+}
+
+func (c CredentialIdentity) scopedTo(headerName string) bool {
+	return slices.ContainsFunc(c.HeaderFields, func(field string) bool {
+		return strings.EqualFold(field, headerName)
+	})
+}
+
+// expectsCredential reports whether a header is a known credential header or one
+// a secret is scoped to.
+func expectsCredential(headerName string, credentials []CredentialIdentity) bool {
+	return credentialHeaderNames[headerName] || slices.ContainsFunc(credentials, func(c CredentialIdentity) bool {
+		return c.scopedTo(headerName)
+	})
 }
 
 // requestPort returns the port the request used, defaulting by scheme when the

@@ -7,6 +7,7 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"strings"
 	"syscall"
@@ -522,6 +523,13 @@ func TestRunLearnStartsChannelBeforePrepareAndBaselinesBeforeAttach(t *testing.T
 
 	var events []string
 	overlay := network.Policy{Profiles: []network.Profile{network.ProfileNone}, InterceptTLS: network.InterceptOn}
+	secret := msb.SecretEntry{
+		EnvVar: "TOKEN", Value: "secret", Placeholder: "${TOKEN}",
+		Substitution: msb.SecretSubstitution{
+			HeaderFields: []string{"authorization"}, Query: false, Body: false,
+		},
+	}
+	var fakeLearn *fakeLearnRun
 
 	origPrepare := prepareSandbox
 	prepareSandbox = func(_ context.Context, opts options.RunOptions, _ bool, _ termio.UI) (preparedSandbox, error) {
@@ -529,6 +537,7 @@ func TestRunLearnStartsChannelBeforePrepareAndBaselinesBeforeAttach(t *testing.T
 		if opts.Network.Fingerprint() != overlay.Fingerprint() {
 			t.Errorf("prepareSandbox saw policy %q, want the learn overlay", opts.Network.Fingerprint())
 		}
+		opts.SecretsLoaded([]msb.SecretEntry{secret})
 		return &fakePrepared{sb: sb, target: "/workspace", key: key}, nil
 	}
 	t.Cleanup(func() { prepareSandbox = origPrepare })
@@ -536,7 +545,8 @@ func TestRunLearnStartsChannelBeforePrepareAndBaselinesBeforeAttach(t *testing.T
 	origBegin := learnBegin
 	learnBegin = func(network.Policy) (learnSession, error) {
 		events = append(events, "begin")
-		return &fakeLearnRun{overlay: overlay, events: &events}, nil
+		fakeLearn = &fakeLearnRun{overlay: overlay, events: &events}
+		return fakeLearn, nil
 	}
 	t.Cleanup(func() { learnBegin = origBegin })
 
@@ -553,9 +563,12 @@ func TestRunLearnStartsChannelBeforePrepareAndBaselinesBeforeAttach(t *testing.T
 		t.Fatalf("Run: %v", err)
 	}
 
-	want := []string{"begin", "prepare", "baseline", "finish", "stop"}
+	want := []string{"begin", "prepare", "set-credentials", "baseline", "finish", "stop"}
 	if !slices.Equal(events, want) {
 		t.Errorf("learn event order = %v, want %v", events, want)
+	}
+	if want := []msb.SecretEntry{secret}; !reflect.DeepEqual(fakeLearn.secrets, want) {
+		t.Errorf("learn credentials = %+v, want %+v", fakeLearn.secrets, want)
 	}
 }
 
