@@ -5,11 +5,15 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
 
+	"go.yaml.in/yaml/v4"
+
 	"github.com/inoio/agents-sandbox/internal/sandbox/channel"
+	"github.com/inoio/agents-sandbox/internal/sandbox/envsecret"
 	"github.com/inoio/agents-sandbox/internal/sandbox/state"
 	"github.com/inoio/agents-sandbox/test/msb/driver"
 )
@@ -216,12 +220,123 @@ func TestObservedHostProblemFindsTheStubsHost(t *testing.T) {
 	if err := observedHostProblem(learnDir, "stub.test"); err == nil || !strings.Contains(err.Error(), "other.test") {
 		t.Errorf("another host only: err = %v, want the hosts it saw named", err)
 	}
-	observation.Destinations = append(observation.Destinations, channel.Destination{Host: "stub.test"})
+	for name, destination := range map[string]channel.Destination{
+		"a tunnel only": {Host: "stub.test", Protocol: channel.ConnectProtocol, Success: true},
+		"a denied dial": {Host: "stub.test", Protocol: "http", Denied: true},
+		"both":          {Host: "stub.test", Protocol: "http", Success: true, Denied: true},
+		"no answer":     {Host: "stub.test", Protocol: "http"},
+		"another host":  {Host: "other.test", Protocol: "http", Success: true},
+	} {
+		unanswered := channel.Observation{Destinations: []channel.Destination{destination}}
+		if _, err := channel.Save("slug", 1, unanswered); err != nil {
+			t.Fatalf("save observation: %v", err)
+		}
+		if err := observedHostProblem(
+			learnDir,
+			"stub.test",
+		); err == nil ||
+			!strings.Contains(err.Error(), "no answered request") {
+			t.Errorf("%s: err = %v, want no answered request", name, err)
+		}
+	}
+	observation.Destinations = append(
+		observation.Destinations,
+		channel.Destination{Host: "stub.test", Protocol: "http", Success: true},
+	)
 	if _, err := channel.Save("slug", 2, observation); err != nil {
 		t.Fatalf("save observation: %v", err)
 	}
 	if err := observedHostProblem(learnDir, "stub.test"); err != nil {
 		t.Errorf("the stub's host observed: err = %v", err)
+	}
+}
+
+func TestAttributionProblemNeedsTheRealCredentialAtTheHost(t *testing.T) {
+	home := t.TempDir()
+	learnDir := journeyLearnDir(&Context{Home: home})
+	if err := attributionProblem(
+		learnDir,
+		"stub.test",
+		"TOKEN",
+	); err == nil ||
+		!strings.Contains(err.Error(), "no learn artefact") {
+		t.Errorf("no artefact: err = %v, want the missing artefact named", err)
+	}
+	restore := withJourneyStatePaths(home)
+	defer restore()
+	save := func(entries ...channel.Attribution) {
+		t.Helper()
+		if err := os.RemoveAll(learnDir); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := channel.Save("slug", 1, channel.Observation{Attribution: entries}); err != nil {
+			t.Fatalf("save observation: %v", err)
+		}
+	}
+	other := channel.Attribution{Host: "other.test", Credential: "TOKEN", SawReal: true}
+	for name, entry := range map[string]channel.Attribution{
+		"another host":       other,
+		"another credential": {Host: "stub.test", Credential: "OTHER", SawReal: true},
+		"a placeholder only": {Host: "stub.test", Credential: "TOKEN", SawPlaceholder: true},
+	} {
+		save(entry)
+		if err := attributionProblem(
+			learnDir,
+			"stub.test",
+			"TOKEN",
+		); err == nil ||
+			!strings.Contains(err.Error(), entry.Host) {
+			t.Errorf("%s: err = %v, want the entry it saw named", name, err)
+		}
+	}
+	save(other, channel.Attribution{Host: "stub.test", Credential: "TOKEN", SawReal: true})
+	if err := attributionProblem(learnDir, "stub.test", "TOKEN"); err != nil {
+		t.Errorf("the pair was observed: err = %v", err)
+	}
+}
+
+func TestStepSeedStubSecretConfiguresTheHarnesssKeyForTheStub(t *testing.T) {
+	c := &Context{TB: t, Agent: opencode2AgentName, Harness: opencode2Harness, Home: t.TempDir()}
+	if err := StepSeedStubSecret().Run(c); err == nil || !strings.Contains(err.Error(), "no stub provider") {
+		t.Errorf("no stub: err = %v", err)
+	}
+	c.Stub = fakeStubProvider{}
+	if err := StepSeedStubSecret().Run(c); err != nil {
+		t.Fatal(err)
+	}
+	host := "stub.invalid"
+	data, err := os.ReadFile(filepath.Join(c.Home, "config", "agents-sandbox", "env.secret.yaml"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var secrets map[string]envsecret.SecretSpec
+	if err := yaml.Unmarshal(data, &secrets); err != nil {
+		t.Fatal(err)
+	}
+	secret := secrets[stubCredentialEnvVar]
+	if len(secrets) != 1 || secret.Value != stubProviderAPIKey || !slices.Equal(secret.Hosts, []string{host}) ||
+		len(secret.HeaderFields) != 0 {
+		t.Errorf("secrets = %+v, want the stub's key for %s in any header", secrets, host)
+	}
+	c.Harness.Learn = nil
+	for _, step := range []Step{StepSeedStubSecret(), StepAssertCredentialAttributed()} {
+		if err := step.Run(c); err == nil || !strings.Contains(err.Error(), "learn facts") {
+			t.Errorf("%s without learn facts: err = %v", step.Name, err)
+		}
+	}
+}
+
+func TestContextStubHost(t *testing.T) {
+	for name, stub := range map[string]StubProvider{"no stub": nil, "no host": hostlessStub{}, "unparsable": unparsableStub{}} {
+		c := &Context{Stub: stub, Harness: opencode2Harness}
+		if host, err := contextStubHost(c); err == nil {
+			t.Errorf("%s: host = %q, want an error", name, host)
+		}
+		for _, step := range []Step{StepAssertStubObserved(), StepAssertCredentialAttributed()} {
+			if err := step.Run(c); err == nil || !strings.Contains(err.Error(), "stub") {
+				t.Errorf("%s: %s: err = %v, want the stub named", name, step.Name, err)
+			}
+		}
 	}
 }
 

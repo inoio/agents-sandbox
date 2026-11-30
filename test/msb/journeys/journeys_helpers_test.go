@@ -50,6 +50,16 @@ func (fakeStubProvider) Stop() {}
 
 func (fakeStubProvider) CAPEM() []byte { return nil }
 
+// hostlessStub advertises an address that names no host.
+type hostlessStub struct{ fakeStubProvider }
+
+func (hostlessStub) Addr() string { return "stub" }
+
+// unparsableStub advertises an address that is no URL.
+type unparsableStub struct{ fakeStubProvider }
+
+func (unparsableStub) Addr() string { return "http://[" }
+
 // recordingStubProvider is a StubProvider whose served requests a test sets.
 type recordingStubProvider struct {
 	fakeStubProvider

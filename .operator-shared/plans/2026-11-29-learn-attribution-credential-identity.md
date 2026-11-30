@@ -3,10 +3,9 @@
 > **For agentic workers:** REQUIRED SUB-SKILL: use `subagent-driven-development` or `executing-plans` to
 > implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
-**Status:** Tasks 1–6 and 8 landed in #972; Tasks 0 and 7 are open. Where the code differs from the tasks below, the
-specs are authoritative. Task 7's journey must configure a secret whose value the home also holds in plain text:
-attribution is ignored when the two values differ or the secret does not allow the host, and the current journey
-configures none.
+**Status:** executed. Tasks 1–6 and 8 landed in #972; Tasks 0 and 7 followed with the proxied stub route and the
+attribution journey (`specs/testing/msb-journeys.md`). Kept for its task record; where the code differs from the tasks
+below, the specs are authoritative.
 
 **Deviation from Task 6:** attribution supersedes the config entry's hosts only with hosts the configured secret
 allows. The reasons and the remaining gap are in `specs/onboarding/learn-mode/findings-and-apply.md`

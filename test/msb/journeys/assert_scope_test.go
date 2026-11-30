@@ -1,6 +1,7 @@
 package journeys
 
 import (
+	"errors"
 	"os"
 	"path/filepath"
 	"slices"
@@ -74,17 +75,35 @@ func TestScopeWantResolvesAgainstTheHarnesssLearnFacts(t *testing.T) {
 		ManagedConfigHoldsCredential: true,
 	}
 
-	bare := ScopeWant{ManagedConfig: false, Placeholder: false}.expectation(learn)
-	if bare.envVar != "STUB_API_KEY" || !slices.Equal(bare.hosts, []string{stubHost}) || bare.configKeys != nil ||
+	bare := ScopeWant{ManagedConfig: false, Placeholder: false, HeaderFields: nil}.expectation(learn, "stub.example")
+	if bare.envVar != "STUB_API_KEY" || !slices.Equal(bare.hosts, []string{"stub.example"}) || bare.configKeys != nil ||
 		bare.placeholder {
 		t.Errorf("bare expectation = %+v, want only the scoped credential", bare)
 	}
-	full := ScopeWant{ManagedConfig: true, Placeholder: true}.expectation(learn)
+	if len(bare.headerFields) != 0 {
+		t.Errorf("bare header fields = %v, want none", bare.headerFields)
+	}
+	headers := []string{"authorization"}
+	observed := ScopeWant{
+		ManagedConfig: false,
+		Placeholder:   false,
+		HeaderFields:  headers,
+	}.expectation(
+		learn,
+		"stub.example",
+	)
+	if !slices.Equal(observed.headerFields, headers) {
+		t.Errorf("header fields = %v, want %v", observed.headerFields, headers)
+	}
+	full := ScopeWant{ManagedConfig: true, Placeholder: true, HeaderFields: nil}.expectation(learn, "stub.example")
 	if !slices.Equal(full.configKeys, []string{"baseURL"}) || !full.placeholder {
 		t.Errorf("full expectation = %+v, want the adapter's keys and the placeholder", full)
 	}
 	learn.ManagedConfigHoldsCredential = false
-	if keyless := (ScopeWant{ManagedConfig: true, Placeholder: true}).expectation(learn); keyless.placeholder {
+	if keyless := (ScopeWant{ManagedConfig: true, Placeholder: true, HeaderFields: nil}).expectation(
+		learn,
+		"stub.example",
+	); keyless.placeholder {
 		t.Errorf(
 			"expectation for a harness whose managed config holds no credential = %+v, want no placeholder",
 			keyless,
@@ -95,5 +114,60 @@ func TestScopeWantResolvesAgainstTheHarnesssLearnFacts(t *testing.T) {
 func TestLearnStepsNeedTheHarnesssLearnFacts(t *testing.T) {
 	if _, err := learnFacts(&Context{Agent: "codex"}); err == nil || !strings.Contains(err.Error(), "codex") {
 		t.Errorf("learnFacts without facts = %v, want an error naming the harness", err)
+	}
+}
+
+func TestAssertSecretScopeComparesTheHostsAndHeaders(t *testing.T) {
+	for name, tc := range map[string]struct {
+		file string
+		want []string
+		fail string
+	}{
+		"the wanted header":  {"TOKEN:\n  value: v\n  host: h.example\n  header_fields: [authorization]\n", []string{"authorization"}, ""},
+		"no header wanted":   {"TOKEN:\n  value: v\n  host: h.example\n  header_fields: [x-api-key]\n", nil, ""},
+		"no header learned":  {"TOKEN:\n  value: v\n  host: h.example\n", []string{"authorization"}, "scopes TOKEN to headers []"},
+		"another header":     {"TOKEN:\n  value: v\n  host: h.example\n  header_fields: [x-api-key]\n", []string{"authorization"}, "x-api-key"},
+		"an extra header":    {"TOKEN:\n  value: v\n  host: h.example\n  header_fields: [authorization, cookie]\n", []string{"authorization"}, "cookie"},
+		"another host":       {"TOKEN:\n  value: v\n  hosts: [h.example.org]\n", nil, "hosts [h.example.org]"},
+		"an extra host":      {"TOKEN:\n  value: v\n  hosts: [h.example, x.example]\n", nil, "x.example"},
+		"no such credential": {"OTHER:\n  value: v\n  host: h.example\n", nil, "does not declare TOKEN"},
+		"another credential": {"OTHER:\n  value: v\n  host: h.example\n  header_fields: [authorization]\nTOKEN:\n  value: v\n  host: h.example\n", []string{"authorization"}, "scopes TOKEN"},
+		"a malformed file":   {"TOKEN: [h.example\n", []string{"authorization"}, "decode"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			dir := t.TempDir()
+			if err := os.WriteFile(filepath.Join(dir, "env.secret.yaml"), []byte(tc.file), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			err := assertSecretScope(dir, scopeExpectation{
+				envVar: "TOKEN", hosts: []string{"h.example"}, headerFields: tc.want,
+			})
+			if tc.fail == "" {
+				if err != nil {
+					t.Errorf("err = %v, want none", err)
+				}
+				return
+			}
+			if err == nil || !strings.Contains(err.Error(), tc.fail) {
+				t.Errorf("err = %v, want it to name %q", err, tc.fail)
+			}
+			if tc.fail == "decode" && errors.Unwrap(err) == nil {
+				t.Errorf("err = %v, want the decode failure wrapped", err)
+			}
+		})
+	}
+}
+
+func TestStepAssertScopeWrittenNeedsAStub(t *testing.T) {
+	root := t.TempDir()
+	if err := os.MkdirAll(driver.ProjectDir(root, opencode2AgentName), 0o750); err != nil {
+		t.Fatal(err)
+	}
+	c := &Context{TB: t, Root: root, Agent: opencode2AgentName, Harness: opencode2Harness, Home: t.TempDir()}
+	if err := StepAssertScopeWritten(
+		uc1Scope,
+	).Run(c); err == nil ||
+		!strings.Contains(err.Error(), "no stub provider") {
+		t.Errorf("err = %v, want the missing stub named", err)
 	}
 }

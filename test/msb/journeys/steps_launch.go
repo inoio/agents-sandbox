@@ -68,8 +68,23 @@ const stepSeedStubName = "the stub provider is provisioned into the VM"
 // managed layer, and a fresh-home journey must still get the first-run menu.
 // The listener is closed by StartStubProvider's tb.Cleanup.
 func StepSeedStub() Step {
-	return Step{Name: stepSeedStubName, Run: func(c *Context) error {
-		provider, err := StartStubProvider(c.TB)
+	return stepSeedStub(stepSeedStubName, StartStubProvider)
+}
+
+// stepSeedProxiedStubName is StepSeedProxiedStub's step name, which the learn-gate
+// guard test reads like stepSeedStubName.
+const stepSeedProxiedStubName = "the stub provider is provisioned into the VM on a route through the learn proxy"
+
+// StepSeedProxiedStub is StepSeedStub with a stub the VM reaches through the learn
+// observation proxy, for a journey about what the proxy observes. The journey's
+// network must be hostNetwork.
+func StepSeedProxiedStub() Step {
+	return stepSeedStub(stepSeedProxiedStubName, StartProxiedStubProvider)
+}
+
+func stepSeedStub(name string, start func(driver.TB) (StubProvider, error)) Step {
+	return Step{Name: name, Run: func(c *Context) error {
+		provider, err := start(c.TB)
 		if err != nil {
 			return err
 		}
@@ -300,10 +315,10 @@ func StepSendPrompt(prompt string) Step {
 }
 
 // stubReachable reports whether the journey's harness can reach the stub: a
-// stub is seeded and the run's network admits the host gateway its default
-// route names. Only then does a submit show at the stub.
+// stub is seeded and the run's network admits the host, where the stub listens.
+// Only then does a submit show at the stub.
 func stubReachable(c *Context) bool {
-	return c.Stub != nil && slices.Contains(strings.Split(c.Spec.NetworkOrDefault(), ","), hostGatewayNetwork)
+	return c.Stub != nil && slices.Contains(strings.Split(c.Spec.NetworkOrDefault(), ","), hostNetwork)
 }
 
 // submitConfirmWait is how long a submit gets to show at the stub before the

@@ -10,8 +10,11 @@ import (
 	"slices"
 	"strings"
 
+	"go.yaml.in/yaml/v4"
+
 	"github.com/inoio/agents-sandbox/internal/agent"
 	"github.com/inoio/agents-sandbox/internal/configpaths"
+	"github.com/inoio/agents-sandbox/internal/sandbox/envsecret"
 )
 
 // ScopeWant is the evidence a journey expects in the per-slug user scope beyond
@@ -22,6 +25,10 @@ import (
 type ScopeWant struct {
 	ManagedConfig bool
 	Placeholder   bool
+	// HeaderFields are the request headers the credential is scoped to. A
+	// provider's inline key names none in its config entry, so a header can only
+	// come from the observation.
+	HeaderFields []string
 }
 
 // scopeExpectation is a ScopeWant resolved against a harness's learn facts: the
@@ -29,24 +36,26 @@ type ScopeWant struct {
 // managed config must carry, and whether it carries the placeholder. It is
 // deliberately semantic, never a full-file golden.
 type scopeExpectation struct {
-	envVar      string
-	hosts       []string
-	configKeys  []string
-	placeholder bool
+	envVar       string
+	hosts        []string
+	headerFields []string
+	configKeys   []string
+	placeholder  bool
 }
 
-// expectation resolves want against learn for the stub's advertised host: the
+// expectation resolves want against learn for the stub's host: the
 // placeholder only where the harness's managed config can hold the credential.
-func (want ScopeWant) expectation(learn LearnFacts) scopeExpectation {
+func (want ScopeWant) expectation(learn LearnFacts, host string) scopeExpectation {
 	var configKeys []string
 	if want.ManagedConfig {
 		configKeys = learn.ManagedConfigKeys
 	}
 	return scopeExpectation{
-		envVar:      learn.CredentialEnvVar,
-		hosts:       []string{stubHost},
-		configKeys:  configKeys,
-		placeholder: want.Placeholder && learn.ManagedConfigHoldsCredential,
+		envVar:       learn.CredentialEnvVar,
+		hosts:        []string{host},
+		headerFields: want.HeaderFields,
+		configKeys:   configKeys,
+		placeholder:  want.Placeholder && learn.ManagedConfigHoldsCredential,
 	}
 }
 
@@ -73,7 +82,11 @@ func StepAssertScopeWritten(want ScopeWant) Step {
 		if err != nil {
 			return err
 		}
-		expectation := want.expectation(learn)
+		host, err := contextStubHost(c)
+		if err != nil {
+			return err
+		}
+		expectation := want.expectation(learn, host)
 		if err := assertSecretScope(dir, expectation); err != nil {
 			return err
 		}
@@ -123,23 +136,32 @@ func StepAssertScopeExcludesHostLoginStore() Step {
 // assertSecretScope checks env.secret.yaml in dir for the wanted env-var name
 // and host scoping.
 func assertSecretScope(dir string, want scopeExpectation) error {
-	if want.envVar == "" && len(want.hosts) == 0 {
-		return nil
-	}
 	scope := configpaths.ConfigScope{Kind: configpaths.ScopePerSlugUser, Dir: dir}
 	path := scope.EnvSecretYAMLFile()
 	data, err := os.ReadFile(path)
 	if err != nil {
 		return fmt.Errorf("read %s: %w", path, err)
 	}
-	text := string(data)
-	if want.envVar != "" && !strings.Contains(text, want.envVar) {
-		return fmt.Errorf("env.secret.yaml does not declare %s:\n%s", want.envVar, text)
+	var learned map[string]envsecret.SecretSpec
+	if err := yaml.Unmarshal(data, &learned); err != nil {
+		return fmt.Errorf("decode %s: %w", path, err)
 	}
-	for _, host := range want.hosts {
-		if !strings.Contains(text, host) {
-			return fmt.Errorf("env.secret.yaml does not scope %s to host %q:\n%s", want.envVar, host, text)
-		}
+	secret, declared := learned[want.envVar]
+	if !declared {
+		return fmt.Errorf("env.secret.yaml does not declare %s:\n%s", want.envVar, data)
+	}
+	hosts := secret.Hosts
+	if secret.Host != "" {
+		hosts = append(hosts, secret.Host)
+	}
+	if !slices.Equal(hosts, want.hosts) {
+		return fmt.Errorf("env.secret.yaml scopes %s to hosts %v, want %v:\n%s", want.envVar, hosts, want.hosts, data)
+	}
+	if len(want.headerFields) != 0 && !slices.Equal(secret.HeaderFields, want.headerFields) {
+		return fmt.Errorf(
+			"env.secret.yaml scopes %s to headers %v, want %v:\n%s",
+			want.envVar, secret.HeaderFields, want.headerFields, data,
+		)
 	}
 	return nil
 }

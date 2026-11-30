@@ -1,6 +1,10 @@
 package journeys
 
 import (
+	"errors"
+	"fmt"
+	"net"
+	"net/netip"
 	"net/url"
 	"os"
 	"strings"
@@ -16,7 +20,7 @@ const stubOriginEnv = "AGENTS_SANDBOX_JOURNEYS_STUB_ORIGIN"
 // microsandbox's host gateway name, which a VM reaches under the `host` network
 // profile and which lands on the host's loopback listener. Host-gateway traffic
 // does not pass the learn-mode observation proxy, so a turn to it completes but
-// is not observed.
+// is not observed; StartProxiedStubProvider serves the journeys that need that.
 const stubOriginDefault = "http://" + stubGatewayHost
 
 // stubGatewayHost is microsandbox's name for the host machine inside a VM.
@@ -68,4 +72,72 @@ func bracketedHost(hostname string) string {
 		return "[" + hostname + "]"
 	}
 	return hostname
+}
+
+// dockerBridgeName is the interface of docker's default bridge. Its address is not
+// on the host's LAN, so a peer there reaches the stub only over an explicit route.
+const dockerBridgeName = "docker0"
+
+// hostInterface is one host network interface and its addresses.
+type hostInterface struct {
+	name  string
+	up    bool
+	addrs []netip.Addr
+}
+
+// proxiedStubAddress returns the host address a proxied stub listens on and
+// advertises. microsandbox admits the host's own interface addresses under the
+// `host` profile and, unlike the gateway's, does not rewrite them, so its
+// outbound proxy carries the connection. It is a seam, so a test needs no such
+// address.
+var proxiedStubAddress = func() (netip.Addr, error) {
+	//testenv:allow a proxied stub needs a real host address the VM can dial
+	interfaces, err := net.Interfaces()
+	if err != nil {
+		return netip.Addr{}, fmt.Errorf("list the host's network interfaces: %w", err)
+	}
+	var candidates []hostInterface
+	for _, networkInterface := range interfaces {
+		if networkInterface.Flags&net.FlagPointToPoint != 0 {
+			continue // a VPN's address is the wrong network to serve a stub on
+		}
+		// An interface that vanished since it was listed has no address to use.
+		addrs, _ := networkInterface.Addrs()
+		candidate := hostInterface{name: networkInterface.Name, up: networkInterface.Flags&net.FlagUp != 0}
+		for _, addr := range addrs {
+			if prefix, err := netip.ParsePrefix(addr.String()); err == nil {
+				candidate.addrs = append(candidate.addrs, prefix.Addr())
+			}
+		}
+		candidates = append(candidates, candidate)
+	}
+	return chooseProxiedStubAddress(candidates)
+}
+
+// chooseProxiedStubAddress picks the private IPv4 address of docker's bridge, or
+// else the first one of an interface that is up.
+func chooseProxiedStubAddress(interfaces []hostInterface) (netip.Addr, error) {
+	var chosen netip.Addr
+	for _, candidate := range interfaces {
+		if !candidate.up {
+			continue
+		}
+		for _, addr := range candidate.addrs {
+			if !addr.Is4() || !addr.IsPrivate() {
+				continue
+			}
+			if candidate.name == dockerBridgeName {
+				return addr, nil
+			}
+			if !chosen.IsValid() {
+				chosen = addr
+			}
+		}
+	}
+	if !chosen.IsValid() {
+		return netip.Addr{}, errors.New(
+			"no interface of the host has a private IPv4 address to serve a proxied stub on",
+		)
+	}
+	return chosen, nil
 }

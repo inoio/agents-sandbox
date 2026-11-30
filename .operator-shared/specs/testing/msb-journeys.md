@@ -124,9 +124,9 @@ the built binary, not the SDK).
 ### Provider for a journey
 
 A journey's model turns go to a **host-side stub** with a dummy provider seed, so no turn needs public egress.
-The VM reaches it through the host gateway, which completes turns but bypasses the learn-mode observation proxy;
-whether any route both completes a turn and is observed is #793's open question (see "Route" below). The
-read-back journeys (config changes, static secrets, managed-config write-back) do not depend on it.
+The VM reaches it through the host gateway by default. The read-back journeys (config changes, static secrets,
+managed-config write-back) need no observed turn; a journey about what the learn proxy observes uses the proxied route
+(see "Route" below).
 
 #### Stub provider
 
@@ -161,12 +161,17 @@ on screen cannot pass for the turn's reply, and a title request does not count a
   always the listener's). A VM reaches it under a network profile that includes `host`, and microsandbox
   delivers the connection to the host's loopback listener. Verified on a KVM host: a plain `run` on opencode2
   completes turns against the stub (`TestHarnessJourneys/core-session/opencode2`).
-- **The route does not pass the observation proxy.** Host-gateway traffic bypasses the learn-mode terminating
-  proxy, and the runtime enforces the egress policy before the proxy is consulted, so a name the policy denies
-  or the guest cannot resolve (the former `agents-sandbox-stub.invalid` default) is never observed either. No
-  route is known yet that both completes a turn and is observed; the proxy spike, the table journey
-  `proxy-observes-the-stub` (opencode2), therefore opts in through `StepRequireOptIn`: it is skipped unless
-  `AGENTS_SANDBOX_JOURNEYS_PROXY_SPIKE=1`, and stays the open question of the attribution half, tracked in #955.
+- **The gateway route does not pass the observation proxy.** The runtime rewrites a gateway destination to the host's
+  loopback and uses its outbound proxy only for a destination it did not rewrite; a name the policy denies or the guest
+  cannot resolve is rejected before the proxy is consulted.
+- **Route: proxied.** `StepSeedProxiedStub` serves the stub on one of the host's own interface addresses and advertises
+  that address. The runtime counts it as the `host` profile (not `private`) and does not rewrite it, so the connection
+  goes through the proxy, plain HTTP included: the CONNECT tunnel carries it and the proxy detects HTTP inside.
+  The address is docker's default bridge, or else the first private IPv4 of an interface that is up and not a VPN.
+  The bridge's address is not on the LAN; without it (macOS, for one) the stub listens on a LAN address for the
+  journey's duration, serving canned replies to a dummy key. Not tried on macOS or the nested guest. Verified on a KVM host with msb 0.8.3 (`proxy-observes-the-stub` and `attribution-observed-pair`).
+- **A proxied journey has its own project.** The proxy ends with its session, and a fresh home knows no earlier run, so
+  on a shared project it attaches to a VM still pointing at the stopped proxy and every dial is refused.
 
 #### Typing into a harness
 
@@ -387,8 +392,8 @@ first run (A), real turn (C), second client (E), and persistence (D) over one pr
 A wrong tool argument is a tool error the harness reports back to the model and the turn survives, so only
 the file check notices it: the adapter's tool call is pinned by a unit test to the argument keys the
 harness's tool schema names (read from a recorded request). The journey runs on its own project (`StepOwnProject`), because it restarts and attaches twice, and
-under the `host` profile the stub route needs. Per-journey projects stay opt-in: the learn-mode journeys run
-in seconds on the shared project and assert only state in their own HOME.
+under the `host` profile the stub route needs. Per-journey projects stay opt-in: the read-back learn journeys
+run in seconds on the shared project and assert only state in their own HOME.
 
 ### Secret-substitution spike (#794)
 
@@ -590,19 +595,15 @@ read-back path is "changed" and the provisioned provider file reaches `ManagedCo
 written back placeholdered. The seeded baseline is therefore load-bearing — a future change that
 records the real baseline would drop the replay's managed-config assertion.
 
-**Attribution journey (route limitation).** The attribution journey (`test/msb/journeys/attribution.go`)
-drives `run --learn` against the host-side stub and asserts the learned scope keeps the credential
-scoped to the stub host and does not widen the network. It does **not** demonstrate that observation
-attribution supersedes the config-entry fallback: the stub's baseURL host is both the fallback host and
-the host attribution would supply, and the journey configures no secret the channel could recognise —
-attribution needs a configured secret whose value the home also holds in plain text. A journey that
-proves it needs such a secret and a route whose turn traverses the observation proxy (#955). It runs under `public`
-rather than the agent spec's default `none`: under `none` the stub dial is denied, so the analyser
-records no used destination and writes no network posture, leaving `StepAssertNetworkNotWidened`
-vacuous; under `public` a turn that reaches the stub is a used destination, so the analyser's lock
-(`none` plus the used host) actually exercises the guard. `public` does not include the host gateway the
-default route names, so the dial is still denied; this only bites on a route `public` admits and the
-observation proxy sees.
+**Attribution journey.** The attribution journey (`test/msb/journeys/attribution.go`) drives `run --learn` over the
+proxied route and proves that the observation scopes the learned secret. It configures the stub's key as a host
+secret allowed for the stub and leaves the same key in plain text in the harness's config, the state attribution needs.
+It checks the saved observation for that credential's real value at the stub's host, then the learned secret's host
+**and** header. The host cannot tell the two sources apart, since the config entry must name it for the turn to reach the
+stub; the header can, because an inline key names none. That observed hosts *replace* the entry's is covered by the
+analyser's unit tests only. Without the secrets' hand-over to the proxy both checks fail
+(tried on both harnesses). It runs under `host` rather than the agent spec's default `none`, so the stub is a used
+destination, and `StepAssertNetworkLockedToStub` checks the lock the analyser derives (`none` plus the stub).
 
 This also absorbs #252's project-scaffolding check: `StepAssertNoProjectScaffolding` asserts the run
 creates no `.agents-sandbox` directory in the project, which belongs to a journey, not to the minimal
@@ -611,9 +612,8 @@ config-fork warning). The first-turn round-trip half is likewise **not** covered
 a journey's scope assertion is read-back-driven
 (`analyser.SessionFacts.secretFindings` iterates the read-back's static credentials and `credentialHosts`
 uses real-value channel attribution when present and otherwise falls back to the config entry's hosts), so
-UC1/UC4/attribution pass even if no request leaves the VM. The core-session journey asserts real turns,
-outside learn mode; that a learning session's turn reaches the proxy is the opt-in proxy spike's open
-question (see "Stub provider").
+UC1 and UC4 pass even if no request leaves the VM. The core-session journey asserts real turns outside learn mode, and
+`proxy-observes-the-stub` and the attribution journey assert them through the learn proxy.
 
 Non-interactive and dry-run behaviour are asserted per the repo's invariants (warn, never hang).
 
