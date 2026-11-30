@@ -312,11 +312,12 @@ Eleven core-session harnesses joined with an adapter each and no harness branch 
   `--continue`; side requests use the small model. It has no provider-login or learn adapter and does
   not inherit opencode2's daemon diagnostics.
 - **opencode2:** a provider file through `home:` (`opencode.json`), `write` with `path`, `--continue`; a
-  `small_model` for side requests; the S1-verified learn profile (SQLite credential probe). A new session can
-  get opencode2's built-in default model (`opencode/big-pickle`) instead of the configured one, in roughly one
-  of ten core-session runs; the title still reaches the stub (its small model), the turn does not. Disabling
-  its models.dev fetch did not prevent it. The journeys enable only the stub provider, so such a turn fails at
-  once with "Model unavailable" in the diagnostics instead of retrying an unreachable provider (#881).
+  `small_model` for side requests; the S1-verified learn profile (SQLite credential probe). A session
+  created before the server has loaded the directory gets opencode2's built-in default model
+  (`opencode/big-pickle`); the launcher loads the directory before the attach
+  (`specs/agents/opencode2.md`, "Directory load before an attach"). The journeys enable only the stub provider, so
+  a turn on that model still fails at once with "Model unavailable" in the diagnostics instead of retrying an
+  unreachable provider.
 - **claude-code:** the environment (`ANTHROPIC_BASE_URL`, a dummy auth token) through the env file, since
   `settings.json` is reserved; `--permission-mode acceptEdits`; `Write` with `file_path`; resumes the last saved
   session.

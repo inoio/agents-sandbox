@@ -11,6 +11,7 @@ type Resolved struct {
 	Profile Agent
 
 	Daemon           DaemonProvider
+	DirectoryLoader  DirectoryLoader
 	Worktree         WorktreeProvider
 	Version          VersionProvider
 	Upgrade          UpgradeChecker
@@ -31,6 +32,7 @@ func Resolve(a Agent) Resolved {
 	var r Resolved
 	r.Profile = a
 	r.Daemon, _ = AsDaemonProvider(a)
+	r.DirectoryLoader, _ = AsDirectoryLoader(a)
 	r.Worktree, _ = AsWorktreeProvider(a)
 	r.Version, _ = AsVersionProvider(a)
 	r.Upgrade, _ = AsUpgradeChecker(a)

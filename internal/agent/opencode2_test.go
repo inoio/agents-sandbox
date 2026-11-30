@@ -519,3 +519,37 @@ func TestOpencode2EventStream(t *testing.T) {
 		t.Errorf("EventStream() = %+v, want %+v", got, want)
 	}
 }
+
+// TestOpencode2DirectoryLoad pins the request that makes the daemon load a
+// directory, and that only a non-empty plugin list reads as loaded.
+func TestOpencode2DirectoryLoad(t *testing.T) {
+	a, _ := agent.Lookup("opencode2")
+	loader, ok := agent.AsDirectoryLoader(a)
+	if !ok {
+		t.Fatal("opencode2 should implement DirectoryLoader")
+	}
+	want := "curl -sm5 -u opencode:opencode --get --data-urlencode " +
+		"'location[directory]=/workspace/a b' http://127.0.0.1:4096/api/plugin"
+	if got := loader.DirectoryLoadCmd("/workspace/a b"); got != want {
+		t.Errorf("DirectoryLoadCmd = %q, want %q", got, want)
+	}
+	cases := []struct {
+		name, stdout string
+		wantLoaded   bool
+		wantErr      bool
+	}{
+		{name: "loaded", stdout: `{"location":{},"data":[{"id":"a"}]}`, wantLoaded: true},
+		{name: "loading", stdout: `{"location":{},"data":[]}`},
+		{name: "error payload", stdout: `{"_tag":"UnauthorizedError"}`, wantErr: true},
+		{name: "null data", stdout: `{"data":null}`, wantErr: true},
+		{name: "empty body of an unknown route", stdout: "", wantErr: true},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			loaded, err := loader.DirectoryLoadParse(tc.stdout)
+			if loaded != tc.wantLoaded || (err != nil) != tc.wantErr {
+				t.Errorf("DirectoryLoadParse = %v, %v; want %v, error %v", loaded, err, tc.wantLoaded, tc.wantErr)
+			}
+		})
+	}
+}
