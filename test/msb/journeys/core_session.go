@@ -33,7 +33,7 @@ var coreSessionJourney = Journey{
 		gooseAgentName,
 		mistralVibeAgentName,
 	},
-	Network: hostGatewayNetwork,
+	Network: hostNetwork,
 	Steps: []Step{
 		Given(StepOwnProject("core")),
 		And(StepFreshHome()),

@@ -13,7 +13,7 @@ var Journeys = []Journey{
 	coreSessionJourney,
 	loginJourney,
 	mcpLoginJourney,
-	proxySpikeJourney,
+	proxyObservationJourney,
 	exposedLoginKeyJourney,
 	secretSpikeJourney,
 	homeHookJourney,
@@ -72,12 +72,12 @@ var learnBlockers = map[string]string{
 
 // The fallback reasons per journey family.
 const (
-	rolloutLearnReason     = "learn mode on this harness lands with the full rollout, #794"
-	rolloutCoreReason      = "core session on this harness lands with the full rollout, #794"
-	loginReason            = "the provider-login journey covers loopback browser flows in the current adapter set; other auth modes remain in the harness rollout (#794, #875)"
-	mcpLoginReason         = "the MCP-OAuth journey covers remote OAuth flows in the current adapter set; other harnesses remain in the rollout (#794, #875)"
-	exposedLoginKeyReason  = "learn mode inspects only codex's and claude-code's login stores for a plain-text API key (#873, #892)"
-	proxySpikeExemptReason = "the proxy spike asks whether a stub route passes the learn proxy, which one harness answers (#793)"
+	rolloutLearnReason           = "learn mode on this harness lands with the full rollout, #794"
+	rolloutCoreReason            = "core session on this harness lands with the full rollout, #794"
+	loginReason                  = "the provider-login journey covers loopback browser flows in the current adapter set; other auth modes remain in the harness rollout (#794, #875)"
+	mcpLoginReason               = "the MCP-OAuth journey covers remote OAuth flows in the current adapter set; other harnesses remain in the rollout (#794, #875)"
+	exposedLoginKeyReason        = "learn mode inspects only codex's and claude-code's login stores for a plain-text API key (#873, #892)"
+	proxyObservationExemptReason = "whether a stub route passes the learn proxy does not depend on the harness; one answers it (#955)"
 )
 
 // Exemptions records, per journey, why a registered harness is not driven by
@@ -85,14 +85,14 @@ const (
 // to be covered or exempted with a non-empty reason, so a newly registered
 // harness fails the default suite until it is placed.
 var Exemptions = map[string]map[string]string{
-	uc1Journey.Name:         exemptionsFor(uc1Journey, rolloutLearnReason, learnBlockers),
-	uc4Journey.Name:         exemptionsFor(uc4Journey, rolloutLearnReason, learnBlockers),
-	configLearnJourney.Name: exemptionsFor(configLearnJourney, rolloutLearnReason, learnBlockers),
-	attributionJourney.Name: exemptionsFor(attributionJourney, rolloutLearnReason, learnBlockers),
-	coreSessionJourney.Name: exemptionsFor(coreSessionJourney, rolloutCoreReason, nil),
-	loginJourney.Name:       exemptionsFor(loginJourney, loginReason, nil),
-	mcpLoginJourney.Name:    exemptionsFor(mcpLoginJourney, mcpLoginReason, nil),
-	proxySpikeJourney.Name:  exemptionsFor(proxySpikeJourney, proxySpikeExemptReason, nil),
+	uc1Journey.Name:              exemptionsFor(uc1Journey, rolloutLearnReason, learnBlockers),
+	uc4Journey.Name:              exemptionsFor(uc4Journey, rolloutLearnReason, learnBlockers),
+	configLearnJourney.Name:      exemptionsFor(configLearnJourney, rolloutLearnReason, learnBlockers),
+	attributionJourney.Name:      exemptionsFor(attributionJourney, rolloutLearnReason, learnBlockers),
+	coreSessionJourney.Name:      exemptionsFor(coreSessionJourney, rolloutCoreReason, nil),
+	loginJourney.Name:            exemptionsFor(loginJourney, loginReason, nil),
+	mcpLoginJourney.Name:         exemptionsFor(mcpLoginJourney, mcpLoginReason, nil),
+	proxyObservationJourney.Name: exemptionsFor(proxyObservationJourney, proxyObservationExemptReason, nil),
 	secretSpikeJourney.Name: exemptionsFor(
 		secretSpikeJourney,
 		"the secret-substitution route spike starts with opencode2 (#794)",

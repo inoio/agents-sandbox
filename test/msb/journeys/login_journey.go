@@ -61,7 +61,7 @@ var mcpLoginJourney = Journey{
 		ohMyPiAgentName,
 		hermesAgentName,
 	},
-	Network: hostGatewayNetwork,
+	Network: hostNetwork,
 	Steps: []Step{
 		Given(StepOwnProject("mcp")),
 		And(StepFreshHome()),

@@ -102,7 +102,7 @@ Scenario: config-learn-replay
 
 Runs on: opencode2, oh-my-pi
 
-Network profile: `public`
+Network profile: `host`
 
 Not yet:
 
@@ -113,20 +113,29 @@ Not yet:
 
 ```gherkin
 Scenario: attribution-observed-pair
-  Given a fresh isolated home
-  And the stub provider is provisioned into the VM
+  Given the journey runs on a project of its own (attribution)
+  And a fresh isolated home
+  And the stub provider is provisioned into the VM on a route through the learn proxy
   And the experimental learn gate is on
   And the host holds the harness's own config
+  And the host configures the harness's key as a secret for the stub
   When the user runs `agents-sandbox run --learn`
   And the user leaves the harness's own setup, if it shows one
   Then the harness TUI comes up
   When the user sends the prompt "hello"
-  And the user quits the harness and the learn exit prompt appears
-  And the user answers the exit prompt with Save all
+  Then the stub provider served the turn
+  # check
+  And the harness shows the stub's reply
+  When the user quits the harness and the learn exit prompt appears
+  # check
+  Then the learn proxy attributed the real credential to the stub's host
+  When the user answers the exit prompt with Save all
   # check
   Then the per-slug scope holds the learned credential
   # check
   And the learned network policy is no wider than the run's
+  # check
+  And the learned network policy locks egress and keeps the stub
 ```
 
 ## core-session
@@ -255,20 +264,25 @@ Scenario: mcp-oauth-login
 
 Runs on: opencode2
 
+Network profile: `host`
+
 Not yet:
 
-- claude-code, codex, goose, grok-build, hermes, kimi-code, mistral-vibe, oh-my-pi, opencode, pi, qwen-code: the proxy spike asks whether a stub route passes the learn proxy, which one harness answers (#793)
+- claude-code, codex, goose, grok-build, hermes, kimi-code, mistral-vibe, oh-my-pi, opencode, pi, qwen-code: whether a stub route passes the learn proxy does not depend on the harness; one answers it (#955)
 
 ```gherkin
 Scenario: proxy-observes-the-stub
-  Given the run opts in with AGENTS_SANDBOX_JOURNEYS_PROXY_SPIKE
+  Given the journey runs on a project of its own (proxy)
   And a fresh isolated home
-  And the stub provider is provisioned into the VM
+  And the stub provider is provisioned into the VM on a route through the learn proxy
   And the experimental learn gate is on
   When the user runs `agents-sandbox run --learn`
   Then the harness TUI comes up
   When the user sends the prompt "hello"
-  And the user quits the harness and the learn exit prompt appears
+  Then the stub provider served the turn
+  # check
+  And the harness shows the stub's reply
+  When the user quits the harness and the learn exit prompt appears
   # check
   Then the learn proxy observed the stub's host
   When the user answers the exit prompt with Save all

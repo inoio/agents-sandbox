@@ -35,7 +35,7 @@ func uc4HostConfig(c *Context) (map[string]string, error) {
 // it where the harness's managed config can hold the credential, and the
 // credential scoped to the stub host in env.secret.yaml. Unlike UC1, the seed
 // writes the managed config before CaptureBaseline, so UC4 can assert it.
-var uc4Scope = ScopeWant{ManagedConfig: true, Placeholder: true}
+var uc4Scope = ScopeWant{ManagedConfig: true, Placeholder: true, HeaderFields: nil}
 
 // uc4Journey is UC4: a fresh install with the agent's host config present, whose
 // first-run menu offers "Learn from my host setup" and whose choice seeds the

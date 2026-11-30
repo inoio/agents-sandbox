@@ -114,8 +114,21 @@ const stubReadHeaderTimeout = 30 * time.Second
 // is always the listener's. The listener is closed by tb.Cleanup as well as by
 // Stop.
 func StartStubProvider(tb driver.TB) (StubProvider, error) {
-	return startStubProvider(tb, nil)
+	return startStubProvider(tb, stubLoopback, stubOrigin(), nil)
 }
+
+// StartProxiedStubProvider serves the stub on an address of the host that a VM
+// reaches through the learn observation proxy (see proxiedStubAddress).
+func StartProxiedStubProvider(tb driver.TB) (StubProvider, error) {
+	address, err := proxiedStubAddress()
+	if err != nil {
+		return nil, err
+	}
+	return startStubProvider(tb, address.String(), "http://"+address.String(), nil)
+}
+
+// stubLoopback is the host address the stub listens on for the gateway route.
+const stubLoopback = "127.0.0.1"
 
 // StartTLSStubProvider serves HTTPS on the host gateway with a fresh test CA.
 // The client must trust CAPEM; trusting it proves transport only, not that msb
@@ -126,14 +139,16 @@ func StartTLSStubProvider(tb driver.TB) (StubProvider, error) {
 	if err != nil {
 		return nil, err
 	}
-	return startStubProvider(tb, certificates)
+	return startStubProvider(tb, stubLoopback, "https://"+stubGatewayHost, certificates)
 }
 
-func startStubProvider(tb driver.TB, certificates *stubTLS) (StubProvider, error) {
+// startStubProvider listens on an ephemeral port of the bind address and
+// advertises origin with that port.
+func startStubProvider(tb driver.TB, bind, origin string, certificates *stubTLS) (StubProvider, error) {
 	tb.Helper()
 
 	//testenv:allow the stub is a real host-side listener the terminating proxy dials
-	listener, err := new(net.ListenConfig).Listen(context.Background(), "tcp", "127.0.0.1:0")
+	listener, err := new(net.ListenConfig).Listen(context.Background(), "tcp", net.JoinHostPort(bind, "0"))
 	if err != nil {
 		return nil, fmt.Errorf("start stub provider listener: %w", err)
 	}
@@ -145,7 +160,7 @@ func startStubProvider(tb driver.TB, certificates *stubTLS) (StubProvider, error
 
 	provider := &stubProvider{
 		listener: listener,
-		addr:     stubOrigin() + ":" + port,
+		addr:     origin + ":" + port,
 		tls:      certificates,
 	}
 	provider.server = &http.Server{
@@ -158,7 +173,6 @@ func startStubProvider(tb driver.TB, certificates *stubTLS) (StubProvider, error
 	if certificates == nil {
 		go func() { _ = provider.server.Serve(listener) }()
 	} else {
-		provider.addr = "https://" + stubGatewayHost + ":" + port
 		provider.server.TLSConfig = &tls.Config{
 			Certificates: []tls.Certificate{certificates.server}, MinVersion: tls.VersionTLS12,
 		}

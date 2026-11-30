@@ -1,26 +1,13 @@
 package journeys
 
-import "github.com/inoio/agents-sandbox/test/msb/driver"
-
-// attributionPrompt is the one message the journey sends, so the agent issues a
-// request at the stub provider's baseURL. A completed model turn is not
-// required; the journey asserts what the analyser wrote to the scope, not the
-// model's answer. Under the journey's `public` profile the host-gateway route is
-// denied, so the request need not reach the stub at all, and this journey does
-// not depend on the terminating proxy observing the credential→destination pair
-// (see attributionScope).
-const attributionPrompt = "hello"
-
 // attributionHostConfig builds the journey's host agent config from the context
 // (Harness.Learn.HostConfig). Where it holds the provider (opencode2), it is the
 // OpenAI-compatible provider the stub serves, so the credential has a
-// config-entry source whose baseURL host is the stub's advertised origin, the
-// host attributionScope asserts; elsewhere the credential's source is the
-// stub's provisioned provider file.
+// config-entry source; elsewhere the credential's source is the stub's
+// provisioned provider file.
 //
-// The builder reads the stub's runtime address, so StepSeedStub must run before
-// this step (the reverse of the plan's prose order, which the context-derived
-// builder requires).
+// The builder reads the stub's runtime address, so the stub must be seeded before
+// this step.
 func attributionHostConfig(c *Context) (map[string]string, error) {
 	learn, err := learnFacts(c)
 	if err != nil {
@@ -30,58 +17,54 @@ func attributionHostConfig(c *Context) (map[string]string, error) {
 }
 
 // attributionScope is what the attribution journey asserts the run wrote to the
-// per-slug user scope: the stub provider's inline apiKey is a static credential,
-// scoped to the stub host in env.secret.yaml.
-//
-// It is deliberately identical in effect to uc1Scope. The plan intended the host
-// config to give the credential a config-entry source but no hosts, so only the
-// observation's attribution could supply the stub host. That is not realizable:
-// the entry must name the stub baseURL for the agent to reach the stub at all, so
-// the read-back's fallback host is the host attribution would supply. The journey
-// also configures no secret under that name, so the channel has no identity to
-// attribute. The assertion therefore holds through the fallback; see
-// specs/testing/msb-journeys.md. There is no managed-config assertion: the
-// provisioned provider file precedes CaptureBaseline, so --learn leaves it
-// unchanged, exactly as UC1's live path does.
-var attributionScope = ScopeWant{ManagedConfig: false, Placeholder: false}
+// per-slug user scope. The host alone proves nothing: the config entry must name
+// the stub's host for the agent to reach it, so the fallback yields the same one.
+// The header does: the entry's inline key names none, so it can only come from the
+// observation. There is no managed-config assertion: the provisioned provider file
+// precedes CaptureBaseline, so --learn leaves it unchanged, exactly as UC1's live
+// path does.
+var attributionScope = ScopeWant{
+	ManagedConfig: false,
+	Placeholder:   false,
+	HeaderFields:  []string{"authorization"},
+}
 
-// attributionJourney drives `run --learn` against the host-side stub provider and
-// asserts the learned scope keeps the credential scoped to the stub host while
-// not widening the network.
+// attributionJourney proves that what a learning session was observed sending
+// scopes the learned secret: the turn reaches the stub through the observation
+// proxy with the plain-text key of a configured secret, and the learned secret
+// carries the header it was sent in. That observed hosts replace the entry's is
+// the analyser's unit tests' to prove; here both name the stub.
 //
-// It runs under a broad profile (driver.PublicNetwork) rather than the spec's
-// default none: under none the stub request is denied, so the analyser records
-// no used destination and writes no network posture, leaving the
-// network-not-widened assertion vacuous. Under public a turn that reaches the
-// stub is a used destination, so the analyser's lock (none + the used host)
-// actually exercises the guard. `public` does not include the host gateway the
-// default route names, so the dial is still denied; this only bites on a route
-// that `public` admits and that passes the observation proxy.
+// It runs under hostNetwork, which admits the stub, so the stub is a used
+// destination and the analyser locks egress to it. It has its own project for the
+// reason proxyObservationJourney names.
 //
 // `--learn` skips the first-run menu (firstRunMenu returns early when --learn is
 // set), so firstrun.SeedFromHost does not run; the seeded host config reaches the
-// VM only because StepSeedStub's launcher config sets provision-host-config: true.
-//
-// It is a faithful e2e smoke of `run --learn` → scope, not a discriminator of
-// observation attribution over the config-entry fallback: the stub-host assertion
-// holds whether or not the observation saw the pair (see attributionScope).
+// VM only because the seed step's launcher config sets provision-host-config: true.
 var attributionJourney = Journey{
 	Name:      "attribution-observed-pair",
 	Harnesses: []string{opencode2AgentName, ohMyPiAgentName},
 	LearnMode: true,
-	Network:   driver.PublicNetwork,
+	Network:   hostNetwork,
 	Steps: []Step{
-		Given(StepFreshHome()),
-		And(StepSeedStub()),
+		Given(StepOwnProject("attribution")),
+		And(StepFreshHome()),
+		And(StepSeedProxiedStub()),
 		And(StepEnableLearnMode()),
 		And(StepSeedHostConfig(attributionHostConfig)),
+		And(StepSeedStubSecret()),
 		When(StepLaunch("run", "--learn")),
 		And(StepExitHarnessSetup()),
 		Then(StepWaitReady()),
-		When(StepSendPrompt(attributionPrompt)),
-		And(StepQuit()),
-		And(StepChooseExit(exitSaveAllKey)),
+		When(StepSendPrompt(observedPrompt)),
+		Then(StepAssertStubServed()),
+		And(StepAssertReplyShown()),
+		When(StepQuit()),
+		Then(StepAssertCredentialAttributed()),
+		When(StepChooseExit(exitSaveAllKey)),
 		Then(StepAssertScopeWritten(attributionScope)),
-		And(StepAssertNetworkNotWidened(runNetworkPolicy, stubHost)),
+		And(StepAssertNetworkNotWidened(runNetworkPolicy)),
+		And(StepAssertNetworkLockedToStub()),
 	},
 }
