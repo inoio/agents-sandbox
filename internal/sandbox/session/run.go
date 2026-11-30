@@ -67,6 +67,7 @@ func applyAppliedLimits(ses preparedSandbox, opts options.RunOptions) options.Ru
 type learnSession interface {
 	Overlay() network.Policy
 	Passive() bool
+	SetCredentials([]msb.SecretEntry)
 	Stop() channel.Observation
 	CaptureBaseline(ctx context.Context, k state.Key, agentName string) (string, error)
 	Finish(ctx context.Context, in learn.FinishInput) error
@@ -268,6 +269,7 @@ func Run(ctx context.Context, opts options.RunOptions, mode options.Mode, ui ter
 		learnRun = lr
 		defer learnRun.Stop()
 		opts.Network = learnRun.Overlay()
+		opts.SecretsLoaded = learnRun.SetCredentials
 	}
 
 	ses, err := prepareSandbox(ctx, opts, mode.SkipsVM(), ui)

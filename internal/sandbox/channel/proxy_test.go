@@ -17,6 +17,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -29,6 +30,236 @@ import (
 // errChannelSeam is the failure a substituted seam returns, so an error branch
 // is exercised without a real IO or crypto failure.
 var errChannelSeam = errors.New("channel seam failure")
+
+// sortedResolution resolves a request's credentials in a stable order, because
+// headers iterate in random order.
+func sortedResolution(header http.Header, credentials ...CredentialIdentity) []observedCredential {
+	resolved := resolveCredentials(header, credentials)
+	slices.SortStableFunc(resolved, func(a, b observedCredential) int {
+		return strings.Compare(a.HeaderName, b.HeaderName)
+	})
+	return resolved
+}
+
+func TestResolveCredentials(t *testing.T) {
+	token := CredentialIdentity{
+		EnvVar: "TOKEN", HeaderFields: []string{"Authorization"}, Value: "token-value", Placeholder: "${TOKEN}",
+	}
+	anyHeader := CredentialIdentity{EnvVar: "ANY", Value: "any-header-value", Placeholder: "${ANY}"}
+	short := CredentialIdentity{EnvVar: "SHORT", Value: "15-chars-value!", Placeholder: "${SHORT}"}
+	tests := map[string]struct {
+		header      http.Header
+		credentials []CredentialIdentity
+		want        []observedCredential
+	}{
+		"embedded real value": {
+			header:      http.Header{"Authorization": {"Bearer token-value"}},
+			credentials: []CredentialIdentity{token},
+			want:        []observedCredential{{HeaderName: "authorization", EnvVar: "TOKEN", SawReal: true}},
+		},
+		"embedded placeholder": {
+			header:      http.Header{"Authorization": {"Bearer ${TOKEN}"}},
+			credentials: []CredentialIdentity{token},
+			want:        []observedCredential{{HeaderName: "authorization", EnvVar: "TOKEN", SawPlaceholder: true}},
+		},
+		"both in one value": {
+			header:      http.Header{"Authorization": {"${TOKEN} token-value"}},
+			credentials: []CredentialIdentity{token},
+			want: []observedCredential{
+				{HeaderName: "authorization", EnvVar: "TOKEN", SawReal: true, SawPlaceholder: true},
+			},
+		},
+		"each repeated value resolves": {
+			header:      http.Header{"Authorization": {"unrelated", "${TOKEN}", "token-value"}},
+			credentials: []CredentialIdentity{token},
+			want: []observedCredential{
+				{HeaderName: "authorization", EnvVar: "TOKEN", SawPlaceholder: true},
+				{HeaderName: "authorization", EnvVar: "TOKEN", SawReal: true},
+			},
+		},
+		"a short value in a credential header": {
+			header:      http.Header{"Authorization": {"15-chars-value!"}},
+			credentials: []CredentialIdentity{short},
+			want:        []observedCredential{{HeaderName: "authorization", EnvVar: "SHORT", SawReal: true}},
+		},
+		"a short value in any other header is a coincidence": {
+			header:      http.Header{"User-Agent": {"15-chars-value!/1.2"}},
+			credentials: []CredentialIdentity{short},
+			want:        nil,
+		},
+		"a short value in a custom header it is scoped to": {
+			header: http.Header{"X-Custom": {"dummy"}},
+			credentials: []CredentialIdentity{
+				{EnvVar: "SHORT", HeaderFields: []string{"x-custom"}, Value: "dummy"},
+			},
+			want: []observedCredential{{HeaderName: "x-custom", EnvVar: "SHORT", SawReal: true}},
+		},
+		"part of an out-of-scope secret's value is ambiguous": {
+			header: http.Header{"Authorization": {"prefix-any-header-value"}},
+			credentials: []CredentialIdentity{
+				{EnvVar: "OTHER", HeaderFields: []string{"x-other"}, Value: "prefix-any-header-value"},
+				anyHeader,
+			},
+			want: []observedCredential{{HeaderName: "authorization"}},
+		},
+		"part of an out-of-scope secret's placeholder is not real": {
+			header: http.Header{"Authorization": {"${any-header-value}"}},
+			credentials: []CredentialIdentity{
+				{EnvVar: "OTHER", HeaderFields: []string{"x-other"}, Placeholder: "${any-header-value}"},
+				anyHeader,
+			},
+			want: []observedCredential{{HeaderName: "authorization"}},
+		},
+		"every occurrence of a placeholder is removed": {
+			header:      http.Header{"Authorization": {"${TOKEN} ${TOKEN}"}},
+			credentials: []CredentialIdentity{{EnvVar: "TOKEN", Value: "TOKEN", Placeholder: "${TOKEN}"}},
+			want:        []observedCredential{{HeaderName: "authorization", EnvVar: "TOKEN", SawPlaceholder: true}},
+		},
+		"header outside the secret's scope": {
+			header:      http.Header{"X-Api-Key": {"token-value"}},
+			credentials: []CredentialIdentity{token},
+			want:        []observedCredential{{HeaderName: "x-api-key"}},
+		},
+		"unmatched known header keeps its name": {
+			header:      http.Header{"Cookie": {"session"}},
+			credentials: []CredentialIdentity{anyHeader},
+			want:        []observedCredential{{HeaderName: "cookie"}},
+		},
+		"unmatched scoped custom header keeps its name": {
+			header: http.Header{"X-Custom": {"other"}},
+			credentials: []CredentialIdentity{
+				{EnvVar: "CUSTOM", HeaderFields: []string{"x-other", "x-custom"}, Value: "custom-value"},
+			},
+			want: []observedCredential{{HeaderName: "x-custom"}},
+		},
+		"unmatched unrelated header is ignored": {
+			header:      http.Header{"User-Agent": {"client"}},
+			credentials: []CredentialIdentity{anyHeader, token},
+			want:        nil,
+		},
+		"a secret without a header scope matches a custom header": {
+			header:      http.Header{"X-Goog-Api-Key": {"any-header-value"}},
+			credentials: []CredentialIdentity{anyHeader},
+			want:        []observedCredential{{HeaderName: "x-goog-api-key", EnvVar: "ANY", SawReal: true}},
+		},
+		"a secret without a header scope matches a custom header's placeholder": {
+			header:      http.Header{"X-Goog-Api-Key": {"${ANY}"}},
+			credentials: []CredentialIdentity{anyHeader},
+			want:        []observedCredential{{HeaderName: "x-goog-api-key", EnvVar: "ANY", SawPlaceholder: true}},
+		},
+		"headers resolve independently": {
+			header:      http.Header{"Authorization": {"token-value"}, "X-Api-Key": {"any-header-value"}},
+			credentials: []CredentialIdentity{token, anyHeader},
+			want: []observedCredential{
+				{HeaderName: "authorization", EnvVar: "TOKEN", SawReal: true},
+				{HeaderName: "x-api-key", EnvVar: "ANY", SawReal: true},
+			},
+		},
+		"two secrets in one value are ambiguous": {
+			header:      http.Header{"Authorization": {"${TOKEN} any-header-value"}},
+			credentials: []CredentialIdentity{token, anyHeader},
+			want:        []observedCredential{{HeaderName: "authorization"}},
+		},
+		"a value that is part of the placeholder is not real": {
+			header:      http.Header{"Authorization": {"Bearer ${TOKEN}"}},
+			credentials: []CredentialIdentity{{EnvVar: "TOKEN", Value: "TOKEN", Placeholder: "${TOKEN}"}},
+			want:        []observedCredential{{HeaderName: "authorization", EnvVar: "TOKEN", SawPlaceholder: true}},
+		},
+		"a value that is part of another secret's placeholder is not real": {
+			header: http.Header{"Authorization": {"Bearer ${TOKEN}"}},
+			credentials: []CredentialIdentity{
+				{EnvVar: "OTHER", Value: "TOKEN", Placeholder: "${OTHER}"},
+				token,
+			},
+			want: []observedCredential{{HeaderName: "authorization", EnvVar: "TOKEN", SawPlaceholder: true}},
+		},
+		"removing a placeholder does not join its neighbours": {
+			header: http.Header{"Authorization": {"token-${TOKEN}value", "two${TOKEN}words", "xx${TOKEN}y"}},
+			credentials: []CredentialIdentity{
+				token,
+				{EnvVar: "SPACED", Value: "two words"},
+				{EnvVar: "LETTER", Value: "xxxy"},
+			},
+			want: []observedCredential{
+				{HeaderName: "authorization", EnvVar: "TOKEN", SawPlaceholder: true},
+				{HeaderName: "authorization", EnvVar: "TOKEN", SawPlaceholder: true},
+				{HeaderName: "authorization", EnvVar: "TOKEN", SawPlaceholder: true},
+			},
+		},
+		"an empty placeholder never matches": {
+			header:      http.Header{"Authorization": {"token-value"}},
+			credentials: []CredentialIdentity{{EnvVar: "TOKEN", Value: "token-value"}},
+			want:        []observedCredential{{HeaderName: "authorization", EnvVar: "TOKEN", SawReal: true}},
+		},
+		"an empty value never matches": {
+			header:      http.Header{"Authorization": {"other"}},
+			credentials: []CredentialIdentity{{EnvVar: "TOKEN", Placeholder: "${TOKEN}"}},
+			want:        []observedCredential{{HeaderName: "authorization"}},
+		},
+	}
+	for name, tc := range tests {
+		t.Run(name, func(t *testing.T) {
+			if got := sortedResolution(tc.header, tc.credentials...); !slices.Equal(got, tc.want) {
+				t.Fatalf("resolved = %+v, want %+v", got, tc.want)
+			}
+		})
+	}
+}
+
+func TestZeroHandleSetCredentialsIsNoOp(t *testing.T) {
+	Handle{}.SetCredentials([]CredentialIdentity{{
+		EnvVar: "TOKEN", HeaderFields: []string{"authorization"}, Value: "secret", Placeholder: "${TOKEN}",
+	}})
+}
+
+// A handle holds only the identities it was last given, and none once stopped.
+func TestHandleSetCredentialsReplacesAndForgetsOnStop(t *testing.T) {
+	handle, err := Start("127.0.0.1", true, nil)
+	if err != nil {
+		t.Fatalf("Start: %v", err)
+	}
+	held := func() []string {
+		handle.state.mu.Lock()
+		defer handle.state.mu.Unlock()
+		var names []string
+		for _, credential := range handle.state.credentials {
+			names = append(names, credential.EnvVar)
+		}
+		return names
+	}
+	handle.SetCredentials([]CredentialIdentity{{EnvVar: "FIRST", Value: "first"}})
+	handle.SetCredentials([]CredentialIdentity{{EnvVar: "SECOND", Value: "second"}})
+	if got := held(); !slices.Equal(got, []string{"SECOND"}) {
+		t.Fatalf("held credentials = %v, want [SECOND]", got)
+	}
+	handle.Stop()
+	if got := held(); len(got) != 0 {
+		t.Fatalf("stopped handle holds %v, want none", got)
+	}
+	handle.SetCredentials([]CredentialIdentity{{EnvVar: "AFTER_STOP", Value: "after"}})
+	if got := held(); len(got) != 0 {
+		t.Fatalf("stopped handle accepted %v, want none", got)
+	}
+}
+
+// SetCredentials races with requests in flight: the race job fails if either
+// side touches the identities unguarded.
+func TestSetCredentialsDuringRequests(t *testing.T) {
+	state := &proxyState{recorder: new(recorder)}
+	var wait sync.WaitGroup
+	wait.Go(func() {
+		for range 50 {
+			Handle{state: state}.SetCredentials([]CredentialIdentity{{EnvVar: "TOKEN", Value: "secret"}})
+		}
+	})
+	for range 50 {
+		state.onRequest(&http.Request{
+			URL:    &url.URL{Scheme: "https", Host: "api.example"},
+			Header: http.Header{"Authorization": {"secret"}},
+		}, &goproxy.ProxyCtx{})
+	}
+	wait.Wait()
+}
 
 // withSwap replaces a package-level seam for one test and restores it with
 // t.Cleanup, matching the seam-restoration contract (no t.Parallel).
@@ -747,6 +978,78 @@ func TestOnRequestDefaultsEmptySchemeToHTTP(t *testing.T) {
 	destinations := state.recorder.result(Observation{}).Destinations
 	if len(destinations) != 1 || destinations[0].Protocol != "http" {
 		t.Fatalf("destinations = %+v, want one http entry", destinations)
+	}
+}
+
+// A credential is attributed once the upstream answered, whatever the status, and
+// only in the headers it was forwarded in: goproxy strips the proxy headers.
+func TestProxyAttributesForwardedCredentialsOnceAnswered(t *testing.T) {
+	handle, err := Start("127.0.0.1", true, nil)
+	if err != nil {
+		t.Fatalf("Start: %v", err)
+	}
+	defer handle.Stop()
+	handle.SetCredentials([]CredentialIdentity{{EnvVar: "TOKEN", Value: "forwarded-secret-value"}})
+
+	duringRequest := make(chan int, 1)
+	upstream := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		handle.state.mu.Lock()
+		attributed := len(handle.state.recorder.attribution)
+		handle.state.mu.Unlock()
+		duringRequest <- attributed
+		w.WriteHeader(http.StatusUnauthorized)
+	}))
+	defer upstream.Close()
+	upstreamURL, err := url.Parse(upstream.URL)
+	if err != nil {
+		t.Fatalf("parse upstream URL: %v", err)
+	}
+	req, err := http.NewRequest(http.MethodGet, upstream.URL+"/v1/chat", nil)
+	if err != nil {
+		t.Fatalf("new request: %v", err)
+	}
+	req.Header.Set("Authorization", "Bearer forwarded-secret-value")
+	req.Header.Set("Proxy-Authorization", "Bearer forwarded-secret-value")
+	resp, err := proxyClient(t, handle).Do(req)
+	if err != nil {
+		t.Fatalf("request through proxy: %v", err)
+	}
+	resp.Body.Close()
+
+	if got := <-duringRequest; got != 0 {
+		t.Errorf("attributions before the answer = %d, want 0", got)
+	}
+	want := []Attribution{{
+		Host: upstreamURL.Hostname(), Path: "/v1/chat", Credential: "TOKEN",
+		HeaderNames: []string{"authorization"}, SawReal: true,
+	}}
+	if got := handle.Stop().Attribution; !reflect.DeepEqual(got, want) {
+		t.Fatalf("attribution = %+v, want %+v", got, want)
+	}
+}
+
+// A request the upstream never answered attributes nothing.
+func TestProxyAttributesNothingToAnUnreachableDestination(t *testing.T) {
+	handle, err := Start("127.0.0.1", true, nil)
+	if err != nil {
+		t.Fatalf("Start: %v", err)
+	}
+	defer handle.Stop()
+	handle.SetCredentials([]CredentialIdentity{{EnvVar: "TOKEN", Value: "forwarded-secret-value"}})
+	upstream := httptest.NewServer(http.NotFoundHandler())
+	upstream.Close()
+
+	req, err := http.NewRequest(http.MethodGet, upstream.URL, nil)
+	if err != nil {
+		t.Fatalf("new request: %v", err)
+	}
+	req.Header.Set("Authorization", "Bearer forwarded-secret-value")
+	if resp, err := proxyClient(t, handle).Do(req); err == nil {
+		resp.Body.Close()
+	}
+	observation := handle.Stop()
+	if len(observation.Destinations) != 1 || !observation.Destinations[0].Denied || len(observation.Attribution) != 0 {
+		t.Fatalf("observation = %+v, want one denied destination and no attribution", observation)
 	}
 }
 

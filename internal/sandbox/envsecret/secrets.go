@@ -34,6 +34,10 @@ func PlaceholderFor(envVar string) string {
 	return "${" + envVar + "}"
 }
 
+// DefaultPlaceholderPrefix starts the guest value microsandbox gives a secret
+// that configures no placeholder of its own: $MSB_<SECRET_NAME>.
+const DefaultPlaceholderPrefix = "$MSB_"
+
 func BuildSecretsFromSpecs(
 	specs map[string]SecretSpec,
 	allowPlaceholderFor []string,

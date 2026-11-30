@@ -590,20 +590,13 @@ read-back path is "changed" and the provisioned provider file reaches `ManagedCo
 written back placeholdered. The seeded baseline is therefore load-bearing — a future change that
 records the real baseline would drop the replay's managed-config assertion.
 
-**Attribution journey (v1 limitation).** The attribution journey (`test/msb/journeys/attribution.go`)
+**Attribution journey (route limitation).** The attribution journey (`test/msb/journeys/attribution.go`)
 drives `run --learn` against the host-side stub and asserts the learned scope keeps the credential
 scoped to the stub host and does not widen the network. It does **not** demonstrate that observation
-attribution supersedes the config-entry fallback: v1 never populates the attribution's credential.
-`recorder.attribute` (`internal/sandbox/channel/observation.go`) records header NAMES only and
-initialises `Attribution.Credential` to `""`; the proxy (`internal/sandbox/channel/proxy.go`) passes
-header names only; and `analyser.credentialHosts` (`internal/sandbox/analyser/observation.go`) matches
-`entry.Credential == credential.EnvVar`, so its attribution branch is unreachable and hosts always
-come from the read-back config entry. The plan's "config-entry source but no hosts" is likewise
-unachievable: the credential must name the stub baseURL for the agent to reach the stub, and that
-baseURL host is exactly the fallback host the assertion checks. The journey therefore discriminates
-that a `run --learn` session writes a stub-host-scoped credential and narrows a broad network posture,
-not that observation attribution supersedes the config-entry fallback; proving the
-latter needs the product gap closed first (tracked in #955, not #793). The journey runs under `public`
+attribution supersedes the config-entry fallback: the stub's baseURL host is both the fallback host and
+the host attribution would supply, and the journey configures no secret the channel could recognise —
+attribution needs a configured secret whose value the home also holds in plain text. A journey that
+proves it needs such a secret and a route whose turn traverses the observation proxy (#955). It runs under `public`
 rather than the agent spec's default `none`: under `none` the stub dial is denied, so the analyser
 records no used destination and writes no network posture, leaving `StepAssertNetworkNotWidened`
 vacuous; under `public` a turn that reaches the stub is a used destination, so the analyser's lock
@@ -617,7 +610,7 @@ startup gate. It does **not** assert #252's other first-run prompts (upgrade, mi
 config-fork warning). The first-turn round-trip half is likewise **not** covered by the automated tier:
 a journey's scope assertion is read-back-driven
 (`analyser.SessionFacts.secretFindings` iterates the read-back's static credentials and `credentialHosts`
-falls back to the config entry's hosts, since `channel.Attribution.Credential` is always empty), so
+uses real-value channel attribution when present and otherwise falls back to the config entry's hosts), so
 UC1/UC4/attribution pass even if no request leaves the VM. The core-session journey asserts real turns,
 outside learn mode; that a learning session's turn reaches the proxy is the opt-in proxy spike's open
 question (see "Stub provider").

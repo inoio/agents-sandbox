@@ -1,6 +1,7 @@
 package analyser
 
 import (
+	"maps"
 	"slices"
 	"strings"
 
@@ -33,6 +34,16 @@ type SessionFacts struct {
 	ReadBack    readback.ReadBack
 	Observation channel.Observation
 	Current     network.Policy // the effective policy, for the never-widen diff
+	// ConfiguredSecrets maps an env-var name to the secret the session ran with. A
+	// name it lacks is never scoped by attribution.
+	ConfiguredSecrets map[string]ConfiguredSecret
+}
+
+// ConfiguredSecret is a secret the session ran with: its value and the hosts the
+// user allows it to reach, each a hostname, a "*.suffix", or "*".
+type ConfiguredSecret struct {
+	Value string
+	Hosts []string
 }
 
 // ObservationFindings derives the network and secret findings a session's
@@ -161,7 +172,7 @@ func bypassedHosts(hosts, bypass []string) []string {
 	var covered []string
 	for _, host := range hosts {
 		for _, entry := range bypass {
-			if bypassCovers(strings.ToLower(entry), strings.ToLower(host)) {
+			if hostEntryCovers(strings.ToLower(entry), strings.ToLower(host)) {
 				covered = append(covered, host)
 				break
 			}
@@ -170,10 +181,10 @@ func bypassedHosts(hosts, bypass []string) []string {
 	return covered
 }
 
-// bypassCovers reports whether a tls-bypass entry covers host: an exact host,
+// hostEntryCovers reports whether a hostname entry covers host: an exact host,
 // or a "*.suffix" entry covering the suffix's subdomains (not the suffix
 // itself, and not a host that merely ends in the same letters).
-func bypassCovers(entry, host string) bool {
+func hostEntryCovers(entry, host string) bool {
 	if suffix, wildcard := strings.CutPrefix(entry, "*."); wildcard {
 		return strings.HasSuffix(host, "."+suffix)
 	}
@@ -270,7 +281,7 @@ func (s SessionFacts) secretFindings() []Finding {
 		if credential.EnvVar == "" || credential.Value == "" {
 			continue
 		}
-		hosts, headerNames, attributed := credentialHosts(credential, s.Observation.Attribution)
+		hosts, headerNames, attributed := credentialHosts(credential, s.realAttribution(credential.EnvVar))
 		secret, seen := merged[credential.EnvVar]
 		if !seen {
 			//exhaustruct:ignore // the accumulators start at their zero values
@@ -310,26 +321,56 @@ type mergedSecret struct {
 	attributed  bool
 }
 
-// credentialHosts returns the host set to scope a static credential to. The
-// channel attribution — the destinations the credential was observed sent to —
-// supersedes the endpoint the read-back found in the credential's config entry.
-// The header names are the credential-bearing names the attribution saw; with no
-// attribution they fall back to the credential's header-field hint. attributed
-// reports which source supplied the hosts.
+// realAttribution returns the destinations the session was observed sending an
+// env-var name's real value to. The proxy matched the value the session's secret
+// was configured with, while the write takes the value the read-back found, so
+// the attribution counts only when every static source of the name holds that
+// same value. A value the home holds in plain text can be sent anywhere from
+// inside the VM, so a host the configured secret does not allow never counts:
+// traffic narrows the user's scope and does not widen it.
+func (s SessionFacts) realAttribution(envVar string) []channel.Attribution {
+	configured := s.ConfiguredSecrets[envVar]
+	for _, credential := range s.ReadBack.Static {
+		if credential.EnvVar == envVar && credential.Value != "" && credential.Value != configured.Value {
+			return nil
+		}
+	}
+	var entries []channel.Attribution
+	for _, entry := range s.Observation.Attribution {
+		if entry.Credential == envVar && entry.SawReal && configured.allows(entry.Host) {
+			entry.Host = strings.ToLower(entry.Host)
+			entries = append(entries, entry)
+		}
+	}
+	return entries
+}
+
+func (c ConfiguredSecret) allows(host string) bool {
+	return host != "" && slices.ContainsFunc(c.Hosts, func(entry string) bool {
+		return entry == "*" || hostEntryCovers(strings.ToLower(entry), strings.ToLower(host))
+	})
+}
+
+// credentialHosts returns the host set and header names to scope a static
+// credential to, and whether the attribution supplied them. The attribution
+// supersedes the config entry's endpoint and header-field hint. A secret write
+// carries one host list and one header list, so hosts that received the value in
+// different headers cannot be represented without allowing pairs nobody
+// observed; they use the config entry too.
 func credentialHosts(
 	credential readback.Credential,
 	attribution []channel.Attribution,
 ) ([]string, []string, bool) {
-	var hosts, headerNames []string
+	headersByHost := map[string][]string{}
 	for _, entry := range attribution {
-		if entry.Credential != credential.EnvVar || entry.Host == "" {
-			continue
-		}
-		hosts = append(hosts, entry.Host)
-		headerNames = append(headerNames, entry.HeaderNames...)
+		headersByHost[entry.Host] = sortedUnique(append(headersByHost[entry.Host], entry.HeaderNames...))
 	}
-	if len(hosts) > 0 {
-		return sortedUnique(hosts), sortedUnique(headerNames), true
+	headerSets := slices.CompactFunc(
+		slices.SortedFunc(maps.Values(headersByHost), slices.Compare),
+		slices.Equal,
+	)
+	if len(headerSets) == 1 {
+		return slices.Sorted(maps.Keys(headersByHost)), headerSets[0], true
 	}
 	return sortedUnique(credential.Hosts), headerFieldNames(credential.Field), false
 }
@@ -337,12 +378,18 @@ func credentialHosts(
 // secretFinding builds the per-slug secret write and its evidence. The evidence
 // carries the header NAMES only, never a value.
 func secretFinding(envVar, provider string, hosts, headerNames []string, attributed bool) Finding {
+	channel := evidenceChannelReadback
+	verb := "configured for"
+	if attributed {
+		channel = evidenceChannelProxy
+		verb = "used at"
+	}
 	//exhaustruct:ignore // a secret finding reports no denials and no request count
 	evidence := Evidence{
-		Summary:      "static credential " + envVar + " used at " + strings.Join(hosts, ", "),
+		Summary:      "static credential " + envVar + " " + verb + " " + strings.Join(hosts, ", "),
 		Destinations: hosts,
 		Succeeded:    attributed,
-		Channel:      evidenceChannelReadback,
+		Channel:      channel,
 		HeaderFields: headerNames,
 	}
 	//exhaustruct:ignore // a secret write names no config key and no removal

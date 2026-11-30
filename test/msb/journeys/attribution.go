@@ -35,12 +35,11 @@ func attributionHostConfig(c *Context) (map[string]string, error) {
 //
 // It is deliberately identical in effect to uc1Scope. The plan intended the host
 // config to give the credential a config-entry source but no hosts, so only the
-// observation's attribution could supply the stub host. That is not realizable in
-// v1: channel.Attribution.Credential is never populated (recorder.attribute
-// records header NAMES only), so analyser.credentialHosts always falls back to
-// the hosts the read-back found in the credential's config entry — and that entry
-// must name the stub baseURL for the agent to reach the stub at all. The
-// assertion therefore holds through the fallback, not attribution; see
+// observation's attribution could supply the stub host. That is not realizable:
+// the entry must name the stub baseURL for the agent to reach the stub at all, so
+// the read-back's fallback host is the host attribution would supply. The journey
+// also configures no secret under that name, so the channel has no identity to
+// attribute. The assertion therefore holds through the fallback; see
 // specs/testing/msb-journeys.md. There is no managed-config assertion: the
 // provisioned provider file precedes CaptureBaseline, so --learn leaves it
 // unchanged, exactly as UC1's live path does.
@@ -64,9 +63,8 @@ var attributionScope = ScopeWant{ManagedConfig: false, Placeholder: false}
 // VM only because StepSeedStub's launcher config sets provision-host-config: true.
 //
 // It is a faithful e2e smoke of `run --learn` → scope, not a discriminator of
-// observation attribution over the config-entry fallback: v1's attribution branch
-// is unreachable, so the stub-host assertion holds via the fallback regardless of
-// whether the observation saw the pair (see attributionScope).
+// observation attribution over the config-entry fallback: the stub-host assertion
+// holds whether or not the observation saw the pair (see attributionScope).
 var attributionJourney = Journey{
 	Name:      "attribution-observed-pair",
 	Harnesses: []string{opencode2AgentName, ohMyPiAgentName},

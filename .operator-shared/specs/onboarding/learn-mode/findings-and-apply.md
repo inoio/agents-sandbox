@@ -149,12 +149,16 @@ finding.
 ## Attribution and the network diff
 
 - **A learned static secret is attributed before it is scoped, and a secret that cannot be attributed is not
-  proposed at all.** Its host set comes from the destinations the session was observed sending that credential to
-  (channel attribution, matched to the credential's configured env-var name); with no channel attribution (a client
-  pins certificates, a non-HTTP protocol) it falls back to the endpoint the same config entry names (the read-back
-  `Credential.Hosts`). It is proposed once per env-var name: when the read-back finds the same name in more than one
-  source, the proposal scopes it to the union of their hosts. When neither yields a host the secret is not migrated —
-  no finding is emitted, and the proposal asks nothing at apply time. A static credential with no configured env-var
+  proposed at all.** Its host and header sets come from where the session was observed sending the real value (channel
+  attribution matched to the env-var name and marked `SawReal`); an unsubstituted placeholder authorizes nothing. The
+  proxy matches the *configured* value while the write takes the *read-back's*, so attribution counts only when every
+  static read-back source of the name holds the value the session ran with, and only for hosts the configured secret
+  allows ([why](#why-attribution-does-not-add-hosts)). Those values are never persisted, so `config learn`
+  does not use credential attribution. One write carries one host list and one header list, so hosts that received the
+  value in different headers are not combined. Whenever attribution does not apply, the write falls back to the endpoint
+  and header hint of the same config entry (the read-back `Credential.Hosts`). It is proposed once per env-var name: when
+  the read-back finds the same name in more than one source, the proposal scopes it to the union of their hosts. When
+  neither yields a host the secret is not migrated — no finding is emitted, and the proposal asks nothing at apply time. A static credential with no configured env-var
   name cannot be scoped and is likewise not proposed. A learned value never produces `allow_any_host_dangerous`.
 - **Network changes are proposed as a diff**: `network.profile = none` plus `network.egress-allow` set to the
   current allow set **∪** the observed destinations. A successful response is used; an accepted CONNECT tunnel is
@@ -187,6 +191,28 @@ finding.
   drop) are not observed egress.
 - The applied network policy is creation-only, so it takes effect at the next VM creation through the existing
   recreate path; the proposal states that.
+
+### Why attribution does not add hosts
+
+Plan `2026-11-29-learn-attribution-credential-identity.md` let every observed host supersede the config entry's. The
+bound to the configured secret's hosts is deliberate, not an implementation limit:
+
+- **The observation is not evidence of intent there.** The runtime substitutes a placeholder only for an allowed host.
+  A real value seen at any other host was sent by the guest from its plain-text copy, and the proxy cannot tell the
+  agent's provider call from a prompt-injected one.
+- **Accepting it makes a one-off leak a standing grant.** The write replaces the per-slug entry, for every clone and
+  across home resets. The runtime would then substitute the secret for that host in every later VM, also after the
+  home's copy is gone and the key is rotated in that entry. `Save all` accepts it without showing the host.
+- **It would break invariant 4**, and the two sibling rules: the network diff adds only hosts the session's policy
+  already admitted, and `config harden` C7 does not overwrite a host scope the user set in the per-slug file.
+
+The cost is that a host the agent legitimately reached with a plain-text key outside the secret's hosts is not learned
+by attribution; the user adds it to the secret.
+
+**Known gap:** the config-entry fallback has no such bound. The guest can write that entry too, so an edited endpoint
+can still move an already configured secret to another host. [Strict config transfer](config-transfer.md) (#849)
+rules that out for existing declarations but is not implemented; until it is, the bound is not a security boundary
+against a compromised guest.
 
 ## Applying
 
