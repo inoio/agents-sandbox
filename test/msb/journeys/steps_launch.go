@@ -433,9 +433,10 @@ func stepAssertStubServed(budget time.Duration) Step {
 }
 
 // StepAssertReplyShown waits until the stub sent a new reply since the active
-// client's last prompt and the client shows it after that prompt, so the turn
+// client's last prompt and the client shows one after that prompt, so the turn
 // completed rather than only reaching the stub, and a repainted earlier reply
-// cannot pass for it.
+// cannot pass for it. Every new reply is a candidate: the newest one can answer
+// a background request, this client's or another's, which nothing shows.
 func StepAssertReplyShown() Step {
 	return stepAssertReplyShown(scaled(stubTurnTimeout), logReplyDiagnostics)
 }
@@ -449,34 +450,46 @@ func stepAssertReplyShown(budget time.Duration, logDiagnostics func(*Context)) S
 		if c.Stub == nil {
 			return errors.New("no stub provider on the context; seed it first")
 		}
-		reply, err := newReplySince(c.Stub, c.lastPrompt(ses).replies, budget)
-		if err != nil {
+		mark := c.lastPrompt(ses)
+		if err := waitForReplySince(c.Stub, mark.replies, budget); err != nil {
 			logDiagnostics(c)
 			return err
 		}
-		if !waitForEcho(ses, c.lastPrompt(ses).offset, driver.MarkerText(reply), budget) {
+		newReplies := func() []string { return repliesSince(c.Stub, mark.replies) }
+		if !waitForAnyReplyShown(ses, mark.offset, newReplies, budget) {
 			logDiagnostics(c)
-			return fmt.Errorf("the harness did not show the stub's reply %q within %s", reply, budget)
+			return fmt.Errorf("the harness did not show any of the stub's replies %q within %s", newReplies(), budget)
 		}
 		return nil
 	}})
 }
 
-// newReplySince waits until stub has sent more than seen replies and returns
-// the newest one.
-func newReplySince(stub StubProvider, seen int, budget time.Duration) (string, error) {
-	var reply string
-	err := pollUntil(budget, stubPollInterval, func() (bool, error) {
-		replies := stub.Replies()
-		if len(replies) <= seen {
-			return false, nil
-		}
-		reply = replies[len(replies)-1]
-		return true, nil
+// repliesSince returns the replies stub sent after its first seen ones.
+func repliesSince(stub StubProvider, seen int) []string {
+	return stub.Replies()[seen:]
+}
+
+// waitForReplySince waits until stub has sent more than seen replies.
+func waitForReplySince(stub StubProvider, seen int, budget time.Duration) error {
+	return pollUntil(budget, stubPollInterval, func() (bool, error) {
+		return len(repliesSince(stub, seen)) > 0, nil
 	}, func() error {
 		return fmt.Errorf("the stub sent no reply for the prompt within %s (requests: %v)", budget, stub.Requests())
 	})
-	return reply, err
+}
+
+// waitForAnyReplyShown reports whether any of replies, which may grow while it
+// waits, appears in the output printed after offset within budget.
+func waitForAnyReplyShown(terminal echoTerminal, offset int, replies func() []string, budget time.Duration) bool {
+	shown := false
+	_ = pollUntil(budget, echoPollInterval, func() (bool, error) {
+		output := driver.MarkerText(string(terminal.Output()[offset:]))
+		shown = slices.ContainsFunc(replies(), func(reply string) bool {
+			return strings.Contains(output, driver.MarkerText(reply))
+		})
+		return shown || terminal.HasExited(), nil
+	}, func() error { return nil })
+	return shown
 }
 
 // stepQuitToExit leaves the active client's harness with its quit key and waits

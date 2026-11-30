@@ -284,12 +284,15 @@ Eleven core-session harnesses joined with an adapter each and no harness branch 
 - **A readiness marker means the harness takes keys.** A marker printed before the input line reads the
   terminal lets a typed prompt lose its Enter, and the prompt step's echo check cannot notice, because the
   terminal's own echo satisfies it. `Drive.ReadyMarker` overrides the smoke's marker where the two differ.
-- **A submit is confirmed at the stub.** Where the stub is reachable (core-session), each harness sends some
-  request once it received a prompt (a turn, a title, a model probe). With none after a generous scaled wait,
-  the prompt step presses Enter again (an Enter lost before the input read keys) and then types the prompt
-  again once (text lost too). It never resends after a request arrived; a harness whose Enter stops a turn
-  (`Drive.EnterInterrupts`, hermes) gets no resend at all, since a slow first request after an accepted prompt
-  would otherwise turn the resend into an interrupt or a duplicate prompt.
+- **A submit is confirmed at the stub.** Where the stub is reachable (core-session), each harness sends a
+  completion request once it received a prompt (a turn or a title; a model probe is no evidence). With none
+  after a generous scaled wait, the prompt step presses Enter again (an Enter lost before the input read keys)
+  and then types the prompt again once (text lost too). It never resends after a request arrived; a harness
+  whose Enter stops a turn (`Drive.EnterInterrupts`, hermes) gets no resend at all, since a slow first request after an accepted prompt
+  would otherwise turn the resend into an interrupt or a duplicate prompt. The evidence counts every client's
+  requests, so a background request can confirm a submit that was lost; an adapter therefore turns its harness's
+  background requests off. Such a lost submit surfaces only at the reply check, and not even there if the prompted
+  client's screen shows a reply to another request.
 - **A timing-based negative check needs a positive counterpart.** "No sign-in screen after a settle", "no setup
   screen after a settle" can pass on a slow host; each is paired with positive evidence (a login status, the
   readiness marker in output written after the exit keys).
@@ -348,7 +351,9 @@ Eleven core-session harnesses joined with an adapter each and no harness branch 
   auto-approve`, and `--continue`. It requires a usage chunk in a streamed chat completion, which the stub now sends.
 - **qwen-code:** an OpenAI model provider in a `settings*.json` snippet whose `envKey` names a dummy key in the
   launcher env file, with that provider selected; `write_file` with `file_path`, `--approval-mode yolo` for the
-  write, and `--continue`. Its first turn is its only request: no title or model probe reaches the stub.
+  write, and `--continue`. No title or model probe reaches the stub. Follow-up suggestions and managed memory are on by
+  default and send tool-bearing background requests after a turn, so the snippet turns them off; otherwise each takes
+  a numbered reply and counts as submit evidence.
 
 ### The core-session journey
 
@@ -365,7 +370,9 @@ first run (A), real turn (C), second client (E), and persistence (D) over one pr
   a previous run cannot satisfy C: the current run must write it anew even on a reused suite root.
   Fixture cleanup is confined to the journey's project. The stub numbers its
   replies (`stub-reply-1`, …), and a reply check accepts only a reply sent after the client's last prompt and
-  shown after it, so a repainted earlier reply cannot pass.
+  shown after it, so a repainted earlier reply cannot pass. Any reply sent since the prompt is accepted, because
+  the numbering is shared by all clients and the newest reply may answer a background request, this client's or
+  another's.
 - **E:** a second `run` attaches to the same VM while the first runs; it gets no reconfig prompt, and both
   clients complete a turn.
 - **D:** both clients quit and `agents-sandbox stop` stops the VM; the next run boots it again (asserted from

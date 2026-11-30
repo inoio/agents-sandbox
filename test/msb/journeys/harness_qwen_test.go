@@ -103,6 +103,30 @@ func TestQwenCoreSessionPointsTheSelectedProviderAtTheStub(t *testing.T) {
 	}
 }
 
+func TestQwenStubSettingsTurnOffBackgroundRequests(t *testing.T) {
+	var settings struct {
+		UI struct {
+			FollowupSuggestions *bool `json:"enableFollowupSuggestions"`
+		} `json:"ui"`
+		Memory struct {
+			AutoMemory *bool `json:"enableManagedAutoMemory"`
+			AutoDream  *bool `json:"enableManagedAutoDream"`
+		} `json:"memory"`
+	}
+	if err := json.Unmarshal([]byte(qwenStubSettings("http://stub.test:1234")), &settings); err != nil {
+		t.Fatal(err)
+	}
+	for name, enabled := range map[string]*bool{
+		"ui.enableFollowupSuggestions":   settings.UI.FollowupSuggestions,
+		"memory.enableManagedAutoMemory": settings.Memory.AutoMemory,
+		"memory.enableManagedAutoDream":  settings.Memory.AutoDream,
+	} {
+		if enabled == nil || *enabled {
+			t.Errorf("%s is not turned off, so qwen sends background requests the stub counts as turns", name)
+		}
+	}
+}
+
 func TestQwenWriteToolSchema(t *testing.T) {
 	harness, ok := Harnesses["qwen-code"]
 	if !ok {

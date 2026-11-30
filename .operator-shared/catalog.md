@@ -83,9 +83,6 @@
 - `guides/podman-engine-testing.md`
   - Description: How the alternative-engine claim is verified: the `integration-podman` job, rootless podman's unqualified-image refusal, and the dev VM's inability to run an engine build.
   - Read If: Verifying podman (or another Docker-API engine) against the integration suite, or investigating a build failure naming an unqualified image.
-- `guides/qwen-tui-concurrency.md`
-  - Description: Reproduction boundary for Qwen Code's missing TUI redraw when two sessions are active in one sandbox VM.
-  - Read If: Diagnosing a Qwen `core-session` reply timeout, a reply present in the Qwen transcript but absent from the TUI, or concurrent Qwen clients in an msb VM.
 - `guides/secret-placeholder-transcript-trap.md`
   - Description: Why a session dies once a microsandbox secret placeholder reaches the model context, how to observe the block, and the launcher's repair.
   - Read If: Diagnosing a model turn blocked by a secret violation, working on `secrets.common.allow-placeholder-for`/`BuildSecretsFromSpecs`/`placeholderHostsFor`, or envsecret passthrough hosts.

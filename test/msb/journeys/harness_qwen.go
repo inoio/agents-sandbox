@@ -56,7 +56,8 @@ const qwenDiagnostics = `echo '== Qwen runtime'; qwen --version 2>/dev/null; ` +
 
 // qwenStubSettings renders the settings.json fragment that selects an OpenAI
 // provider at addr. envKey names the variable the key is read from, so the file
-// itself holds no credential.
+// itself holds no credential. Follow-up suggestions and managed memory are off:
+// their background requests carry tools, so the stub would count them as turns.
 func qwenStubSettings(addr string) string {
 	return fmt.Sprintf(`{
   "modelProviders": {
@@ -66,6 +67,8 @@ func qwenStubSettings(addr string) string {
   },
   "security": {"auth": {"selectedType": "openai"}},
   "model": {"name": %[1]q},
-  "telemetry": {"enabled": false}
+  "telemetry": {"enabled": false},
+  "ui": {"enableFollowupSuggestions": false},
+  "memory": {"enableManagedAutoMemory": false, "enableManagedAutoDream": false}
 }`, stubProviderID, addr+"/v1", qwenStubEnvVar)
 }
