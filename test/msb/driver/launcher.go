@@ -418,7 +418,8 @@ func Quit(ses *Session, spec Spec) (int, error) {
 // launcher prints marker, for a run whose launcher prompts after the harness
 // left. It taps nothing once the harness left (its alternate-screen leave since
 // the call, or the restored terminal): a Ctrl-C on the restored terminal
-// interrupts the launcher before its prompt.
+// interrupts the launcher before its prompt. The harness can still leave between
+// that check and the press that follows it at once.
 func QuitUntilMarker(ses *Session, key []byte, marker string, budget time.Duration) error {
 	deadline := time.Now().Add(budget)
 	nextPress := time.Now()
@@ -430,10 +431,6 @@ func QuitUntilMarker(ses *Session, key []byte, marker string, budget time.Durati
 			return fmt.Errorf("session exited before %q appeared (presses of %#x: %d, harness left: %t)",
 				marker, key, presses, harnessLeft)
 		}
-		if time.Now().After(deadline) {
-			return fmt.Errorf("%q never appeared within %s (presses of %#x: %d, harness left: %t)",
-				marker, budget, key, presses, harnessLeft)
-		}
 		// The launcher's prompt may make the terminal raw again, so this latches.
 		harnessLeft = harnessLeft || TuiLeft(ses.Output()[outputBefore:]) || !ses.inRawMode()
 		if !harnessLeft && !time.Now().Before(nextPress) {
@@ -443,6 +440,11 @@ func QuitUntilMarker(ses *Session, key []byte, marker string, budget time.Durati
 			presses++
 			nextPress = time.Now().Add(quitIntervalAfterPress(presses))
 		}
+		if time.Now().After(deadline) {
+			return fmt.Errorf("%q never appeared within %s (presses of %#x: %d, harness left: %t)",
+				marker, budget, key, presses, harnessLeft)
+		}
+		// gomutants:disable-next-line STATEMENT_REMOVE reason="the sleep only sets the poll cadence; without it the loop polls faster with the same outcome"
 		time.Sleep(ptyPollInterval) //testenv:allow polls a live pty
 	}
 	return nil
