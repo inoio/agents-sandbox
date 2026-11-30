@@ -291,7 +291,8 @@ Eleven core-session harnesses joined with an adapter each and no harness branch 
   whose Enter stops a turn (`Drive.EnterInterrupts`, hermes) gets no resend at all, since a slow first request after an accepted prompt
   would otherwise turn the resend into an interrupt or a duplicate prompt. The evidence counts every client's
   requests, so a background request can confirm a submit that was lost; an adapter therefore turns its harness's
-  background requests off.
+  background requests off. Such a lost submit surfaces only at the reply check, and not even there if the prompted
+  client's screen shows a reply to another request.
 - **A timing-based negative check needs a positive counterpart.** "No sign-in screen after a settle", "no setup
   screen after a settle" can pass on a slow host; each is paired with positive evidence (a login status, the
   readiness marker in output written after the exit keys).
