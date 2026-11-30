@@ -40,12 +40,51 @@ func TestOpencode2BrowserLoginSelectsTheOAuthMethod(t *testing.T) {
 // TestOpencode2OnLoadedServerWaitsForTheConfig pins that the command runs only
 // once the server lists plugins for the working directory, and on that server.
 func TestOpencode2OnLoadedServerWaitsForTheConfig(t *testing.T) {
-	bin := t.TempDir()
-	log := filepath.Join(bin, "log")
+	calls, dir := runOpencode2OnLoadedServer(t, `
+if [ "$(grep -c '^curl' "$LOG")" -lt 3 ]; then echo '{"data":[]}'; else echo '{"data":[{"id":"a"}]}'; fi`)
+	ask := "curl -sS -m 5 -u opencode:secret -G --data-urlencode location[directory]=" + dir +
+		" http://127.0.0.1:4096/api/plugin\n"
+	want := strings.Repeat(ask, 3) + "opencode2 mcp auth x --server http://127.0.0.1:4096\n"
+	if calls != want {
+		t.Errorf("calls = %q; want %q", calls, want)
+	}
+}
+
+// TestOpencode2OnLoadedServerBoundsTheWaitOnAStalledServer pins that the wait
+// ends 30 s in, however long the server holds each request, and that the
+// command runs then.
+func TestOpencode2OnLoadedServerBoundsTheWaitOnAStalledServer(t *testing.T) {
+	calls, _ := runOpencode2OnLoadedServer(t, `echo $(($(cat "$CLOCK") + $3)) > "$CLOCK"; exit 28`)
+	var limits []string
+	lines := strings.Split(strings.TrimSpace(calls), "\n")
+	for _, line := range lines[:len(lines)-1] {
+		limits = append(limits, strings.Fields(line)[3])
+	}
+	// Each request spends its limit and each pause 2 s, so the last one gets
+	// what is left: 5+2+5+2+5+2+5+2+2 = 30.
+	if want := []string{"5", "5", "5", "5", "2"}; !slices.Equal(limits, want) {
+		t.Errorf("request limits = %v, want %v", limits, want)
+	}
+	if want := "opencode2 mcp auth x --server http://127.0.0.1:4096"; lines[len(lines)-1] != want {
+		t.Errorf("last call = %q, want %q", lines[len(lines)-1], want)
+	}
+}
+
+// runOpencode2OnLoadedServer runs the shell line against a fake clock and a
+// fake curl that runs the answer script; it returns the curl and opencode2
+// calls and the working directory. A pause advances the clock by 2 s.
+func runOpencode2OnLoadedServer(t *testing.T, answer string) (string, string) {
+	t.Helper()
+	bin, dir := t.TempDir(), t.TempDir()
+	log, clock := filepath.Join(bin, "log"), filepath.Join(bin, "clock")
+	if err := os.WriteFile(clock, []byte("1000\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
 	for name, script := range map[string]string{
-		"curl": `echo "curl $*" >> "` + log + `"
-if [ "$(grep -c '^curl' "` + log + `")" -lt 3 ]; then echo '{"data":[]}'; else echo '{"data":[{"id":"a"}]}'; fi`,
-		"opencode2": `echo "opencode2 $*" >> "` + log + `"`,
+		"curl":      `echo "curl $*" >> "$LOG"` + "\n" + answer,
+		"date":      `cat "$CLOCK"`,
+		"sleep":     `echo $(($(cat "$CLOCK") + 2)) > "$CLOCK"`,
+		"opencode2": `echo "opencode2 $*" >> "$LOG"`,
 	} {
 		if err := os.WriteFile(filepath.Join(bin, name), []byte("#!/bin/sh\n"+script+"\n"), 0o755); err != nil {
 			t.Fatal(err)
@@ -56,18 +95,22 @@ if [ "$(grep -c '^curl' "` + log + `")" -lt 3 ]; then echo '{"data":[]}'; else e
 	//testenv:allow runs the shell line against fakes on PATH
 	command := exec.CommandContext(ctx, "/bin/sh", "-c", opencode2OnLoadedServer("opencode2 mcp auth 'x'"))
 	command.WaitDelay = time.Second
-	command.Dir = t.TempDir()
-	command.Env = []string{"PATH=" + bin + ":/usr/bin:/bin", "OPENCODE_SERVER_PASSWORD=secret", "PWD=" + command.Dir}
+	command.Dir = dir
+	command.Env = []string{
+		"PATH=" + bin + ":/usr/bin:/bin",
+		"OPENCODE_SERVER_PASSWORD=secret",
+		"PWD=" + dir,
+		"LOG=" + log,
+		"CLOCK=" + clock,
+	}
 	if output, err := command.CombinedOutput(); err != nil {
 		t.Fatalf("run: %v\n%s", err, output)
 	}
-	ask := "curl -sS -m 5 -u opencode:secret -G --data-urlencode location[directory]=" + command.Dir +
-		" http://127.0.0.1:4096/api/plugin\n"
-	want := strings.Repeat(ask, 3) + "opencode2 mcp auth x --server http://127.0.0.1:4096\n"
-	got, err := os.ReadFile(log)
-	if err != nil || string(got) != want {
-		t.Errorf("calls = %q, %v; want %q", got, err, want)
+	calls, err := os.ReadFile(log)
+	if err != nil {
+		t.Fatal(err)
 	}
+	return string(calls), dir
 }
 
 // TestOpencodeProviderDocumentCarriesAnInlineCredential pins the credential a

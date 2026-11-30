@@ -92,11 +92,13 @@ var opencode2Harness = Harness{
 const opencode2ServerURL = "http://127.0.0.1:4096"
 
 // opencode2OnLoadedServer runs a shell command against the launcher's server,
-// after waiting up to about 30 s for it to load the workspace's config (a
-// non-empty plugin list). A command that comes first may find no MCP server or
-// login method; after the wait it runs either way, so its own error shows.
+// after waiting up to 30 s for it to load the workspace's config (a non-empty
+// plugin list), half of what the sign-in journeys allow for the link. A command
+// that comes first may find no MCP server or login method; after the wait it
+// runs either way, so its own error shows.
 func opencode2OnLoadedServer(command string) string {
-	return `for _ in $(seq 150); do curl -sS -m 5 -u "opencode:$OPENCODE_SERVER_PASSWORD" -G ` +
+	return `end=$(($(date +%s) + 30)); while left=$((end - $(date +%s))); [ $left -gt 0 ]; do ` +
+		`curl -sS -m $((left < 5 ? left : 5)) -u "opencode:$OPENCODE_SERVER_PASSWORD" -G ` +
 		`--data-urlencode "location[directory]=$PWD" ` + opencode2ServerURL + `/api/plugin | ` +
 		`grep -q '"data": *\[ *{' && break; sleep 0.2; done; ` + command + " --server " + opencode2ServerURL
 }
