@@ -40,7 +40,7 @@ func TestStepLaunchLoginUsesShellWithoutTUIArguments(t *testing.T) {
 	for name, command := range map[string]string{
 		codexAgentName:      "codex login",
 		claudeCodeAgentName: "claude auth login",
-		opencode2AgentName:  "opencode2 auth login openai --method chatgpt-browser --server http://127.0.0.1:4096",
+		opencode2AgentName:  opencode2OnLoadedServer("opencode2 auth login openai --method chatgpt-browser"),
 		piAgentName:         "pi auth login openai",
 		ohMyPiAgentName:     "omp login openai-codex",
 	} {
