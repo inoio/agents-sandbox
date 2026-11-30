@@ -46,11 +46,10 @@ const applyFindingKey = "a"
 // record and the save use.
 const learnArtefactStartedUnix = 1763458200
 
-// StepQuit taps the harness's quit key until the launcher's learn exit prompt
-// appears, so the journey can answer it in StepChooseExit. It stops once the
-// prompt is up rather than waiting for the process to exit, which the prompt
-// holds open. The wait reuses the driver's tapping cadence and scales its budget
-// with the smoke timeout factor, like driver.Quit.
+// StepQuit quits the harness and waits for the launcher's learn exit prompt, so
+// the journey can answer it in StepChooseExit. The prompt holds the process
+// open, so the step does not wait for its exit. The budget scales with the smoke
+// timeout factor, like driver.Quit.
 func StepQuit() Step {
 	return Step{Name: "the user quits the harness and the learn exit prompt appears", Run: func(c *Context) error {
 		ses, err := session(c)
@@ -61,7 +60,7 @@ func StepQuit() Step {
 			return errors.New("the harness has no quit key")
 		}
 		budget := scaled(driver.QuitTimeout)
-		return driver.TapUntilMarker(ses, c.Spec.QuitKey, learnExitPromptMarker, budget)
+		return driver.QuitUntilMarker(ses, c.Spec.QuitKey, learnExitPromptMarker, budget)
 	}}
 }
 
