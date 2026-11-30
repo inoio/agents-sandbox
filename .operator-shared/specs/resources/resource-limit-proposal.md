@@ -195,8 +195,10 @@ pressure, and re-arming on the ratio alone would re-offer every launch.)
   bytes. The check is a substitutable seam so both paths are testable without a real TTY.
 - Add SIGTERM/SIGINT handling around the attach so the launcher restores the terminal before
   exiting on those signals. The handling covers the attach call only: a signal-ended attach skips
-  the memory offer, and the post-attach prompt keeps the default Ctrl-C behavior. SIGKILL remains uncatchable; that case is covered by the next-launch
-  fallback.
+  the memory offer, and the post-attach prompt keeps the default Ctrl-C behavior. A learning session
+  holds one Ctrl-C back before and after that prompt, never while it waits
+  (`specs/onboarding/learn-mode/findings-and-apply.md`). SIGKILL remains uncatchable; that case is
+  covered by the next-launch fallback.
 - Exact escape sequence and whether it clears the harnesses' residue **needs a KVM host** to
   confirm; prefer deriving it from terminfo at runtime over a hardcoded string.
 

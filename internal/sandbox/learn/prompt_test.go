@@ -638,6 +638,41 @@ func TestFinishSuccessSavesDeletesAndPrints(t *testing.T) {
 	}
 }
 
+// TestFinishReportsTheSavedCaptureBeforeThePrompt pins when BeforePrompt runs:
+// the capture can be replayed by then, and the question has not been asked.
+func TestFinishReportsTheSavedCaptureBeforeThePrompt(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	k := state.Key{Slug: "proj", Agent: "opencode"}
+	stubFinishAnalysis(t)
+	run, err := Begin(network.Policy{Profiles: []network.Profile{network.ProfileNone}})
+	if err != nil {
+		t.Fatalf("Begin: %v", err)
+	}
+	var events []string
+	ui := &termiotest.Mock{IsInteractiveResult: true}
+	ui.SelectFn = func(string, []termio.Choice, string) (string, error) {
+		events = append(events, "prompt")
+		return exitNotNow, nil
+	}
+
+	err = run.Finish(context.Background(), FinishInput{
+		Key: k, Slug: "proj", Agent: "opencode", Paths: configpaths.Get(), Home: "/home/vol", UI: ui,
+		BeforePrompt: func() {
+			events = append(events, "before")
+			record, ok, readErr := state.ReadLearnSession(k)
+			if readErr != nil || !ok || record.ArtefactPath == "" {
+				t.Errorf("session record = %+v, %v, %v; want the saved capture", record, ok, readErr)
+			}
+		},
+	})
+	if err != nil {
+		t.Fatalf("Finish: %v", err)
+	}
+	if want := []string{"before", "prompt"}; !slices.Equal(events, want) {
+		t.Errorf("events = %v, want %v", events, want)
+	}
+}
+
 // TestFinishWarnsWhenDeletingTheCaptureFails pins that a failed capture delete is
 // a warning, not a failed after-run. The save seam returns a non-empty directory,
 // so the delete fails with ENOTEMPTY.

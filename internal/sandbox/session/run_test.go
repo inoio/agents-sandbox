@@ -10,6 +10,7 @@ import (
 	"reflect"
 	"slices"
 	"strings"
+	"sync"
 	"syscall"
 	"testing"
 	"time"
@@ -814,6 +815,235 @@ func TestRunLearnPreservesTheCaptureOnCancelledContext(t *testing.T) {
 	}
 	if !fake.stopped {
 		t.Error("Stop did not run")
+	}
+}
+
+// busySessionSandbox never quiesces: its session-status poll answers busy,
+// after running onPoll.
+type busySessionSandbox struct {
+	*msbtest.MockSandbox
+
+	onPoll func()
+}
+
+func (s *busySessionSandbox) Shell(
+	ctx context.Context,
+	command string,
+	req msb.ExecRequest,
+) (msb.ShellResult, error) {
+	if strings.HasSuffix(command, "/session/status") {
+		s.onPoll()
+		return msbtest.NewTestResult(true, 0, `{"s1":{"type":"busy"}}`, "", nil), nil
+	}
+	return s.MockSandbox.Shell(ctx, command, req)
+}
+
+// runLearnWith drives a learn run over sb and fake.
+func runLearnWith(t *testing.T, sb msb.Sandbox, fake *fakeLearnRun, ui termio.UI, policy options.ReapPolicy) error {
+	t.Helper()
+	origBegin := learnBegin
+	learnBegin = func(network.Policy) (learnSession, error) { return fake, nil }
+	t.Cleanup(func() { learnBegin = origBegin })
+	// A wait nothing ends must fail the test, not hang it.
+	ctx, cancel := context.WithTimeout(t.Context(), 2*absorbWait)
+	defer cancel()
+	return runWith(ctx, t, sb, ui, options.RunOptions{Learn: true, ReapPolicy: policy})
+}
+
+// runWith drives Run over sb for a seeded opencode session.
+func runWith(ctx context.Context, t *testing.T, sb msb.Sandbox, ui termio.UI, opts options.RunOptions) error {
+	t.Helper()
+	configpathstest.WithMockConfigPaths(t)
+	key := state.Key{Slug: "interrupted", Agent: "opencode"}
+	seedSessionHomeState(t, key)
+	origPrepare := prepareSandbox
+	prepareSandbox = func(context.Context, options.RunOptions, bool, termio.UI) (preparedSandbox, error) {
+		return &fakePrepared{sb: sb, target: "/workspace", key: key}, nil
+	}
+	t.Cleanup(func() { prepareSandbox = origPrepare })
+	opts.Agent = "opencode"
+	return Run(ctx, resolvedRunOptions(t, opts), options.ModeRun, ui)
+}
+
+// TestRunLearnInterruptEndsTheReapWaitAndStillFinishes pins that Ctrl-C while a
+// learn run waits for busy sessions ends the wait, not the launcher, so the
+// after-run still saves the capture.
+func TestRunLearnInterruptEndsTheReapWaitAndStillFinishes(t *testing.T) {
+	interrupt := surviveInterrupts(t)
+	ui := &termiotest.Mock{}
+	fake := &fakeLearnRun{}
+	var once sync.Once
+	sb := &busySessionSandbox{MockSandbox: learnRunSandbox(), onPoll: func() { once.Do(interrupt) }}
+
+	if err := runLearnWith(t, sb, fake, ui, options.NewReapPolicy(false, 5)); err != nil {
+		t.Fatalf("Run: %v", err)
+	}
+
+	if !fake.finished || fake.preserved {
+		t.Errorf("finished = %v, preserved = %v, want only the after-run", fake.finished, fake.preserved)
+	}
+	if !warnContains(ui, interruptNotice) {
+		t.Errorf("warnings = %q, want the interrupt notice", ui.WarnCalls)
+	}
+	if warnContains(ui, "reap failed") {
+		t.Errorf("warnings = %q, want no reap failure for a requested end", ui.WarnCalls)
+	}
+	if !slices.ContainsFunc(ui.VerboseCalls, func(message string) bool {
+		return strings.Contains(message, "reap cut short by an interrupt: context canceled")
+	}) {
+		t.Errorf("verbose = %q, want the cut-short reap", ui.VerboseCalls)
+	}
+}
+
+// TestRunLearnHoldsInterruptsUntilTheExitPrompt pins the end of the guarded
+// part: an interrupt while Finish saves the capture is held back, one at the
+// exit prompt is not.
+func TestRunLearnHoldsInterruptsUntilTheExitPrompt(t *testing.T) {
+	interrupt := surviveInterrupts(t)
+	policy := options.NewReapPolicy(true, 5)
+	t.Run("while the capture is saved", func(t *testing.T) {
+		ui := newNoticeUI()
+		noticed := false
+		fake := &fakeLearnRun{onFinish: func(learn.FinishInput) {
+			interrupt()
+			noticed = ui.noticedWithin(absorbWait)
+		}}
+		if err := runLearnWith(t, learnRunSandbox(), fake, ui, policy); err != nil {
+			t.Fatalf("Run: %v", err)
+		}
+		if !noticed {
+			t.Error("the interrupt was not held back")
+		}
+	})
+	t.Run("at the exit prompt", func(t *testing.T) {
+		ui := newNoticeUI()
+		noticed := true
+		fake := &fakeLearnRun{onFinish: func(in learn.FinishInput) {
+			in.BeforePrompt()
+			interrupt()
+			noticed = ui.noticedWithin(ignoreWait)
+		}}
+		if err := runLearnWith(t, learnRunSandbox(), fake, ui, policy); err != nil {
+			t.Fatalf("Run: %v", err)
+		}
+		if noticed {
+			t.Error("the interrupt at the prompt was held back")
+		}
+	})
+}
+
+// TestRunLearnReleasesTheInterruptsAtItsEnd pins that a learn run whose Finish
+// never reached its prompt leaves no interrupt held back.
+func TestRunLearnReleasesTheInterruptsAtItsEnd(t *testing.T) {
+	interrupt := surviveInterrupts(t)
+	ui := newNoticeUI()
+	fake := &fakeLearnRun{finishErr: errors.New("save boom")}
+	if err := runLearnWith(t, learnRunSandbox(), fake, ui, options.NewReapPolicy(true, 5)); err != nil {
+		t.Fatalf("Run: %v", err)
+	}
+	interrupt()
+	if ui.noticedWithin(ignoreWait) {
+		t.Error("the finished run still holds interrupts back")
+	}
+}
+
+// TestRunLearnRaiseOffersKeepTheDefaultInterrupt pins that Ctrl-C at the memory
+// and the disk offer is not held back.
+func TestRunLearnRaiseOffersKeepTheDefaultInterrupt(t *testing.T) {
+	interrupt := surviveInterrupts(t)
+	ui := newNoticeUI()
+	ui.IsInteractiveResult = true
+	offers := 0
+	ui.SelectFn = func(prompt string, _ []termio.Choice, defaultKey string) (string, error) {
+		offers++
+		interrupt()
+		if ui.noticedWithin(ignoreWait) {
+			t.Errorf("the interrupt at %q was held back", prompt)
+		}
+		return defaultKey, nil
+	}
+	sb := learnRunSandbox()
+	sb.AttachCode = -1
+	sb.LogsResult = []msb.LogEntry{sessionOOMLogLine(time.Now())}
+	sb.MetricsResult = &msb.Metrics{MemoryBytes: 1024 << 20, MemoryLimitBytes: 4096 << 20}
+	sb.ExecOut[diskProbeKey()] = msbtest.NewTestResult(true, 0, dfFullTmp, "", nil)
+
+	_ = runLearnWith(t, sb, &fakeLearnRun{}, ui, options.NewReapPolicy(true, 5))
+
+	if offers != 2 {
+		t.Errorf("%d offers, want the memory and the disk offer", offers)
+	}
+}
+
+// diskProbeSandbox runs onProbe with the context of the disk probe.
+type diskProbeSandbox struct {
+	*msbtest.MockSandbox
+
+	onProbe func(ctx context.Context)
+}
+
+func (s *diskProbeSandbox) Exec(
+	ctx context.Context,
+	command string,
+	args []string,
+	req msb.ExecRequest,
+) (msb.ShellResult, error) {
+	if command+" "+strings.Join(args, " ") == diskProbeKey() {
+		s.onProbe(ctx)
+	}
+	return s.MockSandbox.Exec(ctx, command, args, req)
+}
+
+// TestRunLearnInterruptLeavesThePostAttachProbesAlone pins that a held interrupt
+// cuts only the reaper's wait short: the post-attach probes run on.
+func TestRunLearnInterruptLeavesThePostAttachProbesAlone(t *testing.T) {
+	interrupt := surviveInterrupts(t)
+	ui := newNoticeUI()
+	probed := false
+	sb := &diskProbeSandbox{MockSandbox: learnRunSandbox(), onProbe: func(ctx context.Context) {
+		probed = true
+		interrupt()
+		if !ui.noticedWithin(absorbWait) {
+			t.Error("the interrupt was not held back")
+		}
+		if isCancelledSoon(ctx, ignoreWait) {
+			t.Error("the interrupt cancelled the disk probe")
+		}
+	}}
+
+	if err := runLearnWith(t, sb, &fakeLearnRun{}, ui, options.NewReapPolicy(true, 5)); err != nil {
+		t.Fatalf("Run: %v", err)
+	}
+
+	if !probed {
+		t.Error("the disk probe did not run")
+	}
+}
+
+// TestRunWithoutLearnHoldsNoInterrupt pins that an ordinary run keeps the
+// default Ctrl-C behavior after the attach.
+func TestRunWithoutLearnHoldsNoInterrupt(t *testing.T) {
+	interrupt := surviveInterrupts(t)
+	ui := newNoticeUI()
+	polls := 0
+	sb := &busySessionSandbox{MockSandbox: learnRunSandbox()}
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	sb.onPoll = func() {
+		if polls++; polls == 1 {
+			interrupt()
+			return
+		}
+		cancel()
+	}
+
+	_ = runWith(ctx, t, sb, ui, options.RunOptions{ReapPolicy: options.NewReapPolicy(false, 5)})
+
+	if polls < 2 || ui.noticedWithin(ignoreWait) {
+		t.Errorf("polls = %d, warnings = %q, want the wait to go on without a notice", polls, ui.WarnCalls)
+	}
+	if !warnContains(ui.Mock, "reap failed") {
+		t.Errorf("warnings = %q, want the reap failure of a cancelled run", ui.WarnCalls)
 	}
 }
 

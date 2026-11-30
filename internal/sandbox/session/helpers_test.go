@@ -153,6 +153,7 @@ type fakeLearnRun struct {
 	finishErr   error
 	preserveErr error
 	finishInput learn.FinishInput
+	onFinish    func(learn.FinishInput)
 	events      *[]string
 	secrets     []msb.SecretEntry
 }
@@ -184,6 +185,9 @@ func (f *fakeLearnRun) Finish(_ context.Context, in learn.FinishInput) error {
 	f.record("finish")
 	f.finished = true
 	f.finishInput = in
+	if f.onFinish != nil {
+		f.onFinish(in)
+	}
 	return f.finishErr
 }
 

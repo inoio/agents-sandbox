@@ -138,6 +138,10 @@ agents-sandbox records the session so you can review it later:
 agents-sandbox config learn
 ```
 
+One `Ctrl-C` too many when you quit the agent does not end the launcher: it holds the first one back and still asks what
+to save. Pressing `Ctrl-C` again quits without saving. While the launcher waits for your answer to a question, for
+example whether to raise the memory limit, the first `Ctrl-C` quits.
+
 If the run context is cancelled after the session baseline is captured, the observation is saved for `config learn`
 without opening the interactive after-run prompt.
 

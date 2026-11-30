@@ -141,7 +141,7 @@ read_if: Working in internal/sandbox (VM lifecycle, image building, docker/msb c
 
 ### `session/` — Session run and reaper
 
-- `run.go`, `reaper.go`, `directory_load.go` (waits until the agent daemon has loaded the attach target), `host_opener.go`, `pressure_watch.go`, `run_pressure.go` — the run/shell session loop, the idle reaper, the host-opener channel wiring (`internal/opener`), and the post-attach resource-pressure probes
+- `run.go`, `reaper.go`, `directory_load.go` (waits until the agent daemon has loaded the attach target), `host_opener.go`, `interrupt_guard.go` (holds back a Ctrl-C until a learn run's exit prompt), `pressure_watch.go`, `run_pressure.go` — the run/shell session loop, the idle reaper, the host-opener channel wiring (`internal/opener`), and the post-attach resource-pressure probes
 
 ### `state/` — State transactions, locking, and project state
 
