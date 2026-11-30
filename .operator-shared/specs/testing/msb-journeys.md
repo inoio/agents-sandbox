@@ -424,7 +424,8 @@ the shell login command, status command, and sign-in marker:
 
 - **Invoke the CLI, not its TUI.** `Login.BrowserCommand` runs from `agents-sandbox shell`; neither the adapter's
   model-selection flags nor OpenCode's `AttachCommand` may prefix an auth subcommand. opencode2's shell login
-  explicitly connects to the launcher's server on port 4096 instead of discovering a separate background service.
+  explicitly connects to the launcher's server on port 4096 instead of discovering a separate background service,
+  once that server has loaded the directory (`opencode2OnLoadedServer`; the same for its MCP sign-in).
   oh-my-pi's ChatGPT subscription login uses its `openai-codex` OAuth provider.
 - **Return leg.** The journey requests the provider login's callback on the host's loopback with the link's
   `state`, a dummy code, and any `Login.CallbackParameters` the provider expects (Pi's OpenAI flow requires an

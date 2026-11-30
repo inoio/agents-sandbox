@@ -15,7 +15,7 @@ import (
 func TestStepLaunchMCPLoginBypassesOpenCodeAttachCommands(t *testing.T) {
 	for name, command := range map[string]string{
 		opencodeAgentName:  "opencode mcp auth 'journeys'",
-		opencode2AgentName: "opencode2 mcp auth 'journeys' --server http://127.0.0.1:4096",
+		opencode2AgentName: opencode2OnLoadedServer("opencode2 mcp auth 'journeys'"),
 	} {
 		t.Run(name, func(t *testing.T) {
 			c := shellLoginContext(t, name, command)

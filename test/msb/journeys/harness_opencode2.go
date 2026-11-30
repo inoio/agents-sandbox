@@ -56,7 +56,7 @@ var opencode2Harness = Harness{
 	Login: &LoginFacts{
 		// OpenAI has several auth methods; pin the browser method so the CLI
 		// never waits for a method-selection prompt.
-		BrowserCommand: "opencode2 auth login openai --method chatgpt-browser --server http://127.0.0.1:4096",
+		BrowserCommand: opencode2OnLoadedServer("opencode2 auth login openai --method chatgpt-browser"),
 		CallbackMarker: "Authorization successful",
 	},
 	MCP: &MCPFacts{
@@ -69,7 +69,7 @@ var opencode2Harness = Harness{
 			})}
 		},
 		LoginCommand: func(name string) string {
-			return "opencode2 mcp auth " + shellQuote(name) + " --server http://127.0.0.1:4096"
+			return opencode2OnLoadedServer("opencode2 mcp auth " + shellQuote(name))
 		},
 		// opencode2 sends OAuth credentials only over TLS.
 		TLS: true,
@@ -86,6 +86,19 @@ var opencode2Harness = Harness{
 		ManagedConfigKeys:            []string{"baseURL", "npm"},
 		ManagedConfigHoldsCredential: true,
 	},
+}
+
+// opencode2ServerURL is the serve daemon the launcher starts.
+const opencode2ServerURL = "http://127.0.0.1:4096"
+
+// opencode2OnLoadedServer runs a shell command against the launcher's server,
+// after waiting up to about 30 s for it to load the workspace's config (a
+// non-empty plugin list). A command that comes first may find no MCP server or
+// login method; after the wait it runs either way, so its own error shows.
+func opencode2OnLoadedServer(command string) string {
+	return `for _ in $(seq 150); do curl -sS -m 5 -u "opencode:$OPENCODE_SERVER_PASSWORD" -G ` +
+		`--data-urlencode "location[directory]=$PWD" ` + opencode2ServerURL + `/api/plugin | ` +
+		`grep -q '"data": *\[ *{' && break; sleep 0.2; done; ` + command + " --server " + opencode2ServerURL
 }
 
 // opencodeMCPSnippet is the launcher snippet that declares the MCP sign-in
@@ -141,7 +154,7 @@ func opencodeProviderDocumentWithKey(addr, key string) string {
 // call bounded): what it recorded of the prompt, and whether a model turn
 // started, streamed, or failed. Its log records no session events at its
 // default level.
-const opencode2Diagnostics = `A="-s -m 10 -u opencode:$OPENCODE_SERVER_PASSWORD"; U=http://127.0.0.1:4096/api; ` +
+const opencode2Diagnostics = `A="-s -m 10 -u opencode:$OPENCODE_SERVER_PASSWORD"; U=` + opencode2ServerURL + `/api; ` +
 	`curl $A $U/session | head -c 3000; echo; ` +
 	`for S in $(curl $A $U/session | grep -o '"id":"ses_[A-Za-z0-9]*"' | cut -d'"' -f4 | head -3); do ` +
 	`echo "== $S"; curl $A "$U/session/$S/message" | head -c 6000; echo; done`

@@ -1,10 +1,16 @@
 package journeys
 
 import (
+	"context"
 	"encoding/json"
 	"maps"
+	"os"
+	"os/exec"
+	"path/filepath"
 	"slices"
+	"strings"
 	"testing"
+	"time"
 
 	"github.com/inoio/agents-sandbox/internal/sandbox/readback"
 )
@@ -22,12 +28,45 @@ func TestOpencode2AdapterSeedsTheSameProviderAsHostConfig(t *testing.T) {
 }
 
 func TestOpencode2BrowserLoginSelectsTheOAuthMethod(t *testing.T) {
-	want := "opencode2 auth login openai --method chatgpt-browser --server http://127.0.0.1:4096"
+	want := opencode2OnLoadedServer("opencode2 auth login openai --method chatgpt-browser")
 	if opencode2Harness.Login == nil {
 		t.Fatal("opencode2 has no browser-login facts")
 	}
 	if got := opencode2Harness.Login.BrowserCommand; got != want {
 		t.Errorf("browser login args = %v, want %v", got, want)
+	}
+}
+
+// TestOpencode2OnLoadedServerWaitsForTheConfig pins that the command runs only
+// once the server lists plugins for the working directory, and on that server.
+func TestOpencode2OnLoadedServerWaitsForTheConfig(t *testing.T) {
+	bin := t.TempDir()
+	log := filepath.Join(bin, "log")
+	for name, script := range map[string]string{
+		"curl": `echo "curl $*" >> "` + log + `"
+if [ "$(grep -c '^curl' "` + log + `")" -lt 3 ]; then echo '{"data":[]}'; else echo '{"data":[{"id":"a"}]}'; fi`,
+		"opencode2": `echo "opencode2 $*" >> "` + log + `"`,
+	} {
+		if err := os.WriteFile(filepath.Join(bin, name), []byte("#!/bin/sh\n"+script+"\n"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), 20*time.Second)
+	defer cancel()
+	//testenv:allow runs the shell line against fakes on PATH
+	command := exec.CommandContext(ctx, "/bin/sh", "-c", opencode2OnLoadedServer("opencode2 mcp auth 'x'"))
+	command.WaitDelay = time.Second
+	command.Dir = t.TempDir()
+	command.Env = []string{"PATH=" + bin + ":/usr/bin:/bin", "OPENCODE_SERVER_PASSWORD=secret", "PWD=" + command.Dir}
+	if output, err := command.CombinedOutput(); err != nil {
+		t.Fatalf("run: %v\n%s", err, output)
+	}
+	ask := "curl -sS -m 5 -u opencode:secret -G --data-urlencode location[directory]=" + command.Dir +
+		" http://127.0.0.1:4096/api/plugin\n"
+	want := strings.Repeat(ask, 3) + "opencode2 mcp auth x --server http://127.0.0.1:4096\n"
+	got, err := os.ReadFile(log)
+	if err != nil || string(got) != want {
+		t.Errorf("calls = %q, %v; want %q", got, err, want)
 	}
 }
 
