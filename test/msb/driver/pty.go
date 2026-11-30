@@ -414,16 +414,14 @@ func (s *Session) WaitForMarker(marker string, timeout time.Duration) error {
 // output contains marker, the session exits, or budget elapses. It is how a
 // session with no startup marker is readied — the docker-storage shell's attach
 // takes the terminal only after the VM is up, so a single write can be lost to
-// the mode switch — and how a journey taps the quit key until the launcher's
-// learn exit prompt appears, without waiting out the process exit. The marker is
+// the mode switch. To quit a harness, use QuitUntilMarker. The marker is
 // assembled at runtime by the caller so the pty's echoed input never matches it.
 // It returns nil once marker appears; otherwise an error naming marker and why
 // it stopped.
 func TapUntilMarker(ses *Session, key []byte, marker string, budget time.Duration) error {
-	needle := MarkerText(marker)
 	deadline := time.Now().Add(budget)
 	for {
-		if strings.Contains(MarkerText(string(ses.Output())), needle) {
+		if outputHasMarker(ses, marker) {
 			return nil
 		}
 		if ses.HasExited() {
@@ -437,6 +435,11 @@ func TapUntilMarker(ses *Session, key []byte, marker string, budget time.Duratio
 		}
 		time.Sleep(QuitPressInterval) //testenv:allow the tap cadence is the behavior under test
 	}
+}
+
+// outputHasMarker reports whether the session has printed marker.
+func outputHasMarker(ses *Session, marker string) bool {
+	return strings.Contains(MarkerText(string(ses.Output())), MarkerText(marker))
 }
 
 // WaitExit blocks until the child exits and returns its exit code. A process

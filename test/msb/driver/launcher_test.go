@@ -85,3 +85,105 @@ func TestImageBuildArgsAddsDockerOnlyWhenAsked(t *testing.T) {
 		t.Errorf("ImageBuildArgs(opencode, true) = %v, want %v", got, want)
 	}
 }
+
+// promptUnlessTapped prints the launcher's prompt unless a key arrives within a
+// second, which a tap after the harness left would be.
+const promptUnlessTapped = `stty raw -echo min 0 time 10; ` +
+	`[ -z "$(dd bs=1 count=1 2>/dev/null)" ] && printf 'SAVE_%s' PROMPT && sleep 30`
+
+// TestQuitUntilMarkerStopsTappingOnceTheHarnessLeft pins that no quit key is
+// written after the harness left, however it shows that: there the key would end
+// the launcher before its prompt.
+func TestQuitUntilMarkerStopsTappingOnceTheHarnessLeft(t *testing.T) {
+	for name, script := range map[string]string{
+		"terminal restored": `printf READY; old=$(stty -g); stty raw -echo; dd bs=1 count=1 >/dev/null 2>&1; ` +
+			`stty "$old"; sleep 0.3; ` + promptUnlessTapped,
+		"alternate screen left": `printf READY; stty raw -echo; dd bs=1 count=1 >/dev/null 2>&1; ` +
+			`printf '\033[?1049l'; ` + promptUnlessTapped,
+	} {
+		t.Run(name, func(t *testing.T) {
+			ses := startRawSession(t, script)
+			if err := QuitUntilMarker(ses, []byte{CtrlC}, "SAVE_PROMPT", 10*time.Second); err != nil {
+				t.Fatalf("QuitUntilMarker: %v", err)
+			}
+		})
+	}
+}
+
+// TestQuitUntilMarkerTapsAgain pins that a harness which needs its key twice gets
+// the second press, one pair interval later, even if the alternate screen was
+// left before the quit.
+func TestQuitUntilMarkerTapsAgain(t *testing.T) {
+	ses := startRawSession(t,
+		`printf '\033[?1049lREADY'; stty raw -echo; dd bs=1 count=2 >/dev/null 2>&1; printf 'SAVE_%s' PROMPT; sleep 30`)
+	start := time.Now()
+	if err := QuitUntilMarker(ses, []byte{CtrlC}, "SAVE_PROMPT", 10*time.Second); err != nil {
+		t.Fatalf("QuitUntilMarker: %v", err)
+	}
+	if took := time.Since(start); took < QuitPressInterval {
+		t.Errorf("the second press came after %s, want at least %s", took, QuitPressInterval)
+	}
+}
+
+// TestQuitUntilMarkerNamesTheKeyWhenTheWriteStalls pins that a stalled terminal
+// is reported instead of waited out.
+func TestQuitUntilMarkerNamesTheKeyWhenTheWriteStalls(t *testing.T) {
+	ses := MustStartUnderPTY(t, "", nil, "/bin/sh", "-c", "sleep 30")
+	defer ses.Close()
+	if _, err := term.MakeRaw(ses.fd); err != nil {
+		t.Fatalf("MakeRaw: %v", err)
+	}
+	fillStalledPTY(t, ses)
+
+	err := QuitUntilMarker(ses, []byte("q"), "SAVE_PROMPT", 10*time.Second)
+	if err == nil || !strings.Contains(err.Error(), "press 0x71: ") {
+		t.Errorf("QuitUntilMarker = %v, want a stalled write naming the quit key", err)
+	}
+}
+
+// TestQuitUntilMarkerReportsWhyItStopped pins the failures of a harness that
+// ignores its key and of a launcher that exits without its prompt.
+func TestQuitUntilMarkerReportsWhyItStopped(t *testing.T) {
+	for name, tc := range map[string]struct {
+		script, want string
+		budget       time.Duration
+	}{
+		"ignored key": {
+			`printf READY; stty raw -echo; sleep 30`,
+			`"SAVE_PROMPT" never appeared within 300ms (presses of 0x03: 1, harness left: false)`,
+			300 * time.Millisecond,
+		},
+		"early exit": {
+			`printf READY; stty raw -echo; dd bs=1 count=1 >/dev/null 2>&1`,
+			`session exited before "SAVE_PROMPT" appeared (presses of 0x03: `,
+			10 * time.Second,
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			ses := startRawSession(t, tc.script)
+			err := QuitUntilMarker(ses, []byte{CtrlC}, "SAVE_PROMPT", tc.budget)
+			if err == nil || !strings.Contains(err.Error(), tc.want) {
+				t.Errorf("QuitUntilMarker = %v, want %q", err, tc.want)
+			}
+		})
+	}
+}
+
+// startRawSession starts script and waits until it printed READY and made its
+// terminal raw.
+func startRawSession(t *testing.T, script string) *Session {
+	t.Helper()
+	ses := MustStartUnderPTY(t, "", nil, "/bin/sh", "-c", script)
+	t.Cleanup(func() { ses.Close() })
+	if err := ses.WaitForMarker("READY", 5*time.Second); err != nil {
+		t.Fatal(err)
+	}
+	deadline := time.Now().Add(5 * time.Second)
+	for !ses.inRawMode() {
+		if !time.Now().Before(deadline) {
+			t.Fatal("the pty never became raw")
+		}
+		time.Sleep(ptyPollInterval) //testenv:allow polls a live pty
+	}
+	return ses
+}
