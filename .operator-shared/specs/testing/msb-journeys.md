@@ -208,18 +208,21 @@ source of truth and its steps are type-checked. It reads as Gherkin anyway:
   dependency, not the keyword: "Then the harness TUI comes up" is an action. Final assertions are checks, so
   one run reports every broken check that does not block the chain.
 - **Parallel harnesses, serial journeys.** The journeys run one after another; a journey's harnesses run in
-  parallel, as many at once as `driver.HarnessConcurrency` allows (the startup smoke's memory-sized limit),
-  with spaced launches (`harness-smoke-tests.md`).
+  parallel, as many at once as `driver.HarnessConcurrency` allows (the startup smoke's limit, sized by memory
+  and free CPUs), with spaced launches (`harness-smoke-tests.md`).
   A journey with `SerialHarnesses` runs each harness and its subtest cleanup before starting the next:
   `harness-login` needs this because several providers use port 1455, which their separate VMs isolate but
   their host callback forwarders cannot share.
   Parallel cells never share a VM (each harness has its own project). The journeys on a harness's shared
   project share its VM and its **home volume**, which outlives a journey (a host config one provisions is still
-  there for the next), so their table order is part of what they assert. Running journeys in parallel was
-  measured and rejected for now: it cut the suite from about 100 s to about 75 s, but the extra VMs starting at
-  once made opencode2 take a typed prompt before its input read keys, failing its turns in most runs (see the
-  readiness rule below). The one in-process global, the state-path swap of `StepSeedLearnSession`, is
-  serialized by a lock.
+  there for the next), so their table order is part of what they assert. The one in-process global,
+  the state-path swap of `StepSeedLearnSession`, is serialized by a lock.
+- **Why journeys stay serial.** Parallel journeys were tried and rejected (#881). They took the suite, then seven
+  journeys, from about 100 s to 75 s, and opencode2 failed all four full runs, mostly on a lost prompt. With the submit
+  check added (see the readiness rule below), a learn exit prompt, a second client's echo, and a learn scope still timed
+  out under load. VMs starting at the same time also contend for the runtime's database (#979; the launch spacing
+  only makes that rarer). Two limits hold for any parallel run: `core-session` already runs its harnesses in
+  parallel, so other journeys beside it only add load, and the journeys of a shared project keep their table order.
 - **Few, long journeys.** A harness boot dominates a journey's runtime, so a new check extends an existing
   journey when it can run on the state that journey already reached; a new journey is for a different
   starting state (another first-run choice, network profile, or a clean VM).
