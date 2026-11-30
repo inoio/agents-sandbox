@@ -59,7 +59,7 @@ streaming (§1.4), adopted by the in-session pressure watcher; idle/lifecycle (�
 `WithMaxDuration` are adopted and the remaining items declined; and live resize (§1.3), where the
 tracked modify-and-wait reports per-resource guest convergence.
 
-### 1.1 Warm start: snapshots, checkpoints, fork, restore
+### 1.1 Warm start: snapshots, checkpoints, fork, restore — settled (#915)
 
 The launcher boots every project VM cold and pays dockerd + agent-daemon readiness on each run
 (`specs/vm/lifecycle.md`, `ensure-vm`/`setup-sandbox`). The SDK can capture a prepared sandbox and
@@ -67,9 +67,13 @@ spawn from it (`docs/sandboxes/snapshots.mdx`, `docs/sdk/go/snapshots.mdx`): `Sa
 creates a history, `Checkpoint` is one immutable capture, and `SpawnSandbox` starts a child from a
 group head or exact checkpoint **(0.8)**. Disk snapshots boot fresh; full snapshots save memory and
 running processes and resume execution; nested-VM snapshots capture an inner Docker VM. `Fork` /
-`ForkMany` create copy-on-write children. A per-agent prepared baseline spawned per project VM is the
-largest untapped win, and it composes with `setup-sandbox` rather than replacing the home volume or
-`/workspace`, which a snapshot does not capture.
+`ForkMany` create copy-on-write children. A per-agent prepared baseline was the largest untapped win
+on this capability list, but the #915 spike rejected it and the launcher keeps booting cold
+(`adr/0003-warm-start-snapshots.md`): a disk baseline's spawn is no faster than a cached-image boot,
+full resume cannot capture the launcher's prepared state (dockerd and the daemon are runtime-managed
+jobs) and is geometry-locked, and re-applying the run's secrets needs a VM restart. Mounts re-supply
+cleanly — a spawned child shares the project's named home volume rather than copying it — so mounts
+never blocked it.
 
 ### 1.2 Idle and lifecycle: pause/resume, drain, ping/touch, wait, max-lifetime — settled (#916)
 
@@ -292,8 +296,8 @@ the seam would collapse the mapping and its unknown branch.
   `internal/sandbox/msb` — the identity-bearing `Remove` via `Destroy` and the volume-orphan cleanup.
   The launcher-owned seam and its live-VM read-back behaviour are unchanged.
 - The capability work in §1 is independent of the SDK line — nearly all of it was available on the
-  v0.7 pin — so it can proceed as feature work. The most valuable single item is the warm-start
-  snapshot/fork path.
+  v0.7 pin — so it can proceed as feature work. Warm start (§1.1) is settled *against* by #915
+  (`adr/0003-warm-start-snapshots.md`).
 - The simplification work in §3 is orthogonal to the migration and was explicitly not taken; if it is
   wanted, do it as its own change so the projection reduction and its drift-register shrink stay
   reviewable.

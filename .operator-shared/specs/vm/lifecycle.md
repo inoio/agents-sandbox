@@ -135,6 +135,8 @@ bound on the VM's uptime since its last start (`RunOptions.MaxLifetime` →
 unless it is cached with matching content (`createProjectVM` → `image.EnsureLoaded`), then persists the fingerprints
 (`persistConfigHashes`). Returns the boot kind. Skipped under `--dry-run-vm` (no VM, nil sandbox). See
 `specs/vm/reconfig-decision.md`, `specs/identity/sandbox-identity.md`, `specs/vm/idle-timeout.md`.
+A VM that `ensure-vm` creates is created fresh: a warm start spawned from a captured baseline is not
+adopted (`adr/0003-warm-start-snapshots.md`).
 
 **`setup-sandbox`.** Provisions the agent config files, records boot provenance on a fresh boot
 (`recordImageProvenance`), runs startup hooks, starts dockerd and the agent daemon (or restarts the daemon when the

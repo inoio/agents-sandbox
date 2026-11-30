@@ -20,6 +20,9 @@
 - `0002-rootless-docker-engine.md`
   - Description: Decision record: run the in-VM Docker engine rootless as `dev` rather than grant the root-equivalent `docker` group, and the prerequisites that decision pins.
   - Read If: Changing how the in-VM Docker engine is installed, started, or reached (`dockerAdoptionBlock`, `vm/dockerd.go`), its prerequisites, or evaluating podman/a daemonless builder/an authz proxy instead.
+- `0003-warm-start-snapshots.md`
+  - Description: Decision to keep cold-booting project VMs instead of warm-starting from microsandbox snapshots/fork/restore (#915): a disk baseline's spawn is no faster than a cached-image boot, a prepared VM cannot be full-captured (dockerd and the daemon are managed jobs) and is geometry-locked, and re-applying secrets needs a restart. Records the measured cold path and the conditions that would reopen it.
+  - Read If: Considering warm-starting project VMs from snapshots, a pause/resume or kept-VM hot path, or why agents-sandbox does not snapshot project VMs.
 - `adr/TEMPLATE.md`
   - Description: Template for an ADR in this directory (Context / Options / Decision / Consequences).
   - Read If: Writing a new ADR.
