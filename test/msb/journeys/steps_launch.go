@@ -135,7 +135,7 @@ func launchClient(c *Context, launcherArgs, agentArgs []string) {
 	if c.Browser != nil {
 		env = c.Browser.FirstOnPath(env)
 	}
-	c.Session = driver.MustStartUnderPTY(c.TB, c.ProjectDir(), env, argv...)
+	c.Session = driver.MustLaunch(c.TB, c.ProjectDir(), env, argv...)
 	c.Clients = append(c.Clients, c.Session)
 }
 
@@ -565,7 +565,7 @@ func StepLaunchCommand(args ...string) Step {
 	return Step{Name: "the user runs `agents-sandbox " + strings.Join(args, " ") + "`", Run: func(c *Context) error {
 		//testenv:allow the journey launcher runs under the host environment it isolates from
 		env := commandEnv(c, os.Environ())
-		c.Session = driver.MustStartUnderPTY(c.TB, c.ProjectDir(), env, commandArgv(c.Binary, args)...)
+		c.Session = driver.MustLaunch(c.TB, c.ProjectDir(), env, commandArgv(c.Binary, args)...)
 		return nil
 	}}
 }

@@ -203,7 +203,8 @@ source of truth and its steps are type-checked. It reads as Gherkin anyway:
   dependency, not the keyword: "Then the harness TUI comes up" is an action. Final assertions are checks, so
   one run reports every broken check that does not block the chain.
 - **Parallel harnesses, serial journeys.** The journeys run one after another; a journey's harnesses run in
-  parallel, as many at once as `driver.HarnessConcurrency` allows (the startup smoke's memory-sized limit).
+  parallel, as many at once as `driver.HarnessConcurrency` allows (the startup smoke's memory-sized limit),
+  with spaced launches (`harness-smoke-tests.md`).
   A journey with `SerialHarnesses` runs each harness and its subtest cleanup before starting the next:
   `harness-login` needs this because several providers use port 1455, which their separate VMs isolate but
   their host callback forwarders cannot share.

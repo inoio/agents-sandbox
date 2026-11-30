@@ -47,6 +47,7 @@ func TestHarnessSmoke(t *testing.T) {
 	}
 	driver.PrebuildImages(t, root)
 
+	driver.SpaceLaunches(driver.LaunchSpacing)
 	slots := make(chan struct{}, driver.HarnessConcurrency())
 	t.Logf("running up to %d smoke subtests in parallel", cap(slots))
 	for _, name := range agent.Names() {
@@ -67,7 +68,7 @@ func TestHarnessSmoke(t *testing.T) {
 			if err := spec.Seeds.Apply(homeBase, profile.ConfigDirName()); err != nil {
 				t.Fatalf("seed %s home: %v", name, err)
 			}
-			ses := driver.MustStartUnderPTY(
+			ses := driver.MustLaunch(
 				t,
 				driver.ProjectDir(root, name),
 				driver.IsolatedEnv(root, homeBase, os.Environ()),
