@@ -82,7 +82,7 @@ v2's server loads a directory's config when a client first asks for that directo
 
 - The launcher therefore asks for the attach target's plugins (`DirectoryLoader`, `GET /api/plugin?location[directory]=`) and attaches the agent client once the list is non-empty. In a cold directory the list stays empty until the config has been applied, with a configured, an unavailable, and no `model`; in 72 of 72 cold directories a non-empty list was followed by the configured default. `GET /api/model/default` itself cannot be the signal, because a user may have configured no model.
 - The state is per directory, so the wait targets what the client attaches to (the resolved `--worktree`, not `/workspace`) and runs before every agent attach. `shell` and `--serve-only` start no client and do not wait.
-- It is best effort: a daemon that cannot answer (dead, or an older server without the route) ends the wait at once, and 15 s (`directoryLoadTimeout`) end it with a warning. Neither fails the run.
+- It is best effort: a daemon that cannot answer (dead, or an older server without the route) ends the wait at once, and 15 s (`directoryLoadTimeout`) end it with a warning. Neither fails the run, and the client then attaches without the guarantee. The wait keeps the VM alive, since the attach takes its client lease only afterwards.
 - It covers the first load only. A hot config reload in a loaded directory keeps the old non-empty list while the default is wrong for a moment (seen after adding a plugin file). Whether the server unloads idle directories is not known.
 - It is a workaround. Drop it once upstream no longer answers with the built-in default before the config is applied.
 

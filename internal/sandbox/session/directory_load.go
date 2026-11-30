@@ -21,10 +21,16 @@ const (
 // awaitDirectoryLoaded makes the agent's daemon load target and waits until it
 // has, so the client attached next never sees the daemon's defaults in place of
 // the user's config. It is best effort: a daemon that cannot answer ends the
-// wait, and one that stays unloaded is reported and attached to anyway. An agent
-// without a DirectoryLoader is a no-op.
+// wait, and one that stays unloaded is reported and attached to anyway. It keeps
+// the VM alive, since no client lease holds it yet. An agent without a
+// DirectoryLoader is a no-op.
 func awaitDirectoryLoaded(
-	ctx context.Context, a agent.Resolved, sb msb.Sandbox, target string, ui termio.Logger,
+	ctx context.Context,
+	a agent.Resolved,
+	sb msb.Sandbox,
+	target string,
+	idleTimeout time.Duration,
+	ui termio.Logger,
 ) {
 	loader := a.DirectoryLoader
 	if loader == nil {
@@ -32,6 +38,13 @@ func awaitDirectoryLoaded(
 	}
 	waitCtx, cancel := context.WithTimeout(ctx, directoryLoadTimeout)
 	defer cancel()
+
+	stopKeeper := keepVMAlive(waitCtx, sb, idleTimeout)
+	defer func() {
+		if err := stopKeeper(); err != nil {
+			ui.Verbosef("vm keepalive touch failed: %v", err)
+		}
+	}()
 
 	command := loader.DirectoryLoadCmd(target)
 	for {
@@ -63,13 +76,13 @@ func directoryLoaded(
 ) (bool, error) {
 	out, err := sb.Shell(ctx, command, msb.ExecRequest{})
 	if err != nil {
-		return false, fmt.Errorf("ask daemon: %w", err)
+		return false, err
 	}
 	if out.ExitCode() == curlTimeoutExitCode {
 		return false, nil
 	}
 	if !out.Success() {
-		return false, fmt.Errorf("ask daemon: exit %d", out.ExitCode())
+		return false, fmt.Errorf("load request: exit %d", out.ExitCode())
 	}
 	return loader.DirectoryLoadParse(out.Stdout())
 }

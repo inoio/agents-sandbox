@@ -541,6 +541,7 @@ func TestOpencode2DirectoryLoad(t *testing.T) {
 		{name: "loaded", stdout: `{"location":{},"data":[{"id":"a"}]}`, wantLoaded: true},
 		{name: "loading", stdout: `{"location":{},"data":[]}`},
 		{name: "error payload", stdout: `{"_tag":"UnauthorizedError"}`, wantErr: true},
+		{name: "repeated data that is no list", stdout: `{"data":[{"id":"a"}],"data":"x"}`, wantErr: true},
 		{name: "null data", stdout: `{"data":null}`, wantErr: true},
 		{name: "empty body of an unknown route", stdout: "", wantErr: true},
 	}

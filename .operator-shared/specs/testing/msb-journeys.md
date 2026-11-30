@@ -314,7 +314,7 @@ Eleven core-session harnesses joined with an adapter each and no harness branch 
 - **opencode2:** a provider file through `home:` (`opencode.json`), `write` with `path`, `--continue`; a
   `small_model` for side requests; the S1-verified learn profile (SQLite credential probe). A session
   created before the server has loaded the directory gets opencode2's built-in default model
-  (`opencode/big-pickle`); the launcher loads the directory before the attach
+  (`opencode/big-pickle`); the launcher loads the directory before the attach, best effort
   (`specs/agents/opencode2.md`, "Directory load before an attach"). The journeys enable only the stub provider, so
   a turn on that model still fails at once with "Model unavailable" in the diagnostics instead of retrying an
   unreachable provider.

@@ -329,7 +329,7 @@ func Run(ctx context.Context, opts options.RunOptions, mode options.Mode, ui ter
 		)
 	}
 
-	awaitDirectoryLoaded(ctx, a, sb, ses.Target(), ui)
+	awaitDirectoryLoaded(ctx, a, sb, ses.Target(), effectiveIdleTimeout(opts.IdleTimeout), ui)
 
 	setup := buildAttachCommand(a, ses.Target(), opts.Args)
 	ui.Verbosef("%s", setup)

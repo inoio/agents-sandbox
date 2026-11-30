@@ -127,13 +127,13 @@ func TestAwaitDirectoryLoaded(t *testing.T) {
 			name:      "a dead daemon ends the wait",
 			responses: []directoryLoadResponse{{exitCode: 7}},
 			wantAsked: 1,
-			wantNote:  "not waiting for opencode2 to load /workspace/sub: ask daemon: exit 7",
+			wantNote:  "not waiting for opencode2 to load /workspace/sub: load request: exit 7",
 		},
 		{
 			name:      "an unknown response ends the wait",
 			responses: []directoryLoadResponse{{stdout: "not found"}},
 			wantAsked: 1,
-			wantNote:  "not waiting for opencode2 to load /workspace/sub: parse plugin list",
+			wantNote:  "not waiting for opencode2 to load /workspace/sub: the response is no plugin list",
 		},
 		{
 			name:      "a failed shell ends the wait",
@@ -149,7 +149,7 @@ func TestAwaitDirectoryLoaded(t *testing.T) {
 			sb := newDirectoryLoadSandbox(tc.responses...)
 			a := opencode2Resolved(t)
 
-			awaitDirectoryLoaded(context.Background(), a, sb, "/workspace/sub", ui)
+			awaitDirectoryLoaded(context.Background(), a, sb, "/workspace/sub", time.Minute, ui)
 
 			want := slices.Repeat([]string{a.DirectoryLoader.DirectoryLoadCmd("/workspace/sub")}, tc.wantAsked)
 			if got := sb.recorded(); !slices.Equal(got, want) {
@@ -178,7 +178,7 @@ func TestAwaitDirectoryLoadedWarnsAfterTimeout(t *testing.T) {
 			useDirectoryLoadTimeout(t, 30*time.Millisecond)
 			ui := &termiotest.Mock{}
 			awaitDirectoryLoaded(
-				t.Context(), opencode2Resolved(t), newDirectoryLoadSandbox(response), "/workspace", ui)
+				t.Context(), opencode2Resolved(t), newDirectoryLoadSandbox(response), "/workspace", time.Minute, ui)
 			if len(ui.WarnCalls) != 1 || !strings.Contains(ui.WarnCalls[0], "did not finish loading /workspace") {
 				t.Errorf("warnings = %v, want the unloaded directory reported once", ui.WarnCalls)
 			}
@@ -194,7 +194,7 @@ func TestAwaitDirectoryLoadedStopsOnCancel(t *testing.T) {
 	cancel()
 	ui := &termiotest.Mock{}
 	sb := newDirectoryLoadSandbox(directoryLoadResponse{hangs: true})
-	awaitDirectoryLoaded(ctx, opencode2Resolved(t), sb, "/workspace", ui)
+	awaitDirectoryLoaded(ctx, opencode2Resolved(t), sb, "/workspace", time.Minute, ui)
 	if len(ui.WarnCalls) != 0 {
 		t.Errorf("unexpected warnings: %v", ui.WarnCalls)
 	}
@@ -235,5 +235,48 @@ func TestOnlyTheAgentAttachLoadsItsDirectory(t *testing.T) {
 				t.Errorf("calls = %v, want %v", got, want)
 			}
 		})
+	}
+}
+
+// TestAwaitDirectoryLoadedKeepsTheVMAlive pins that the wait holds the VM, with
+// the idle timeout of the run, until it ends, and that a failed keepalive is
+// reported.
+func TestAwaitDirectoryLoadedKeepsTheVMAlive(t *testing.T) {
+	sb := newDirectoryLoadSandbox(directoryLoadResponse{stdout: directoryIsLoaded})
+	var gotIdleTimeout time.Duration
+	original := keepVMAlive
+	keepVMAlive = func(_ context.Context, _ msb.SandboxActivity, idleTimeout time.Duration) func() error {
+		gotIdleTimeout = idleTimeout
+		sb.record("keep")
+		return func() error {
+			sb.record("release")
+			return errors.New("touch refused")
+		}
+	}
+	t.Cleanup(func() { keepVMAlive = original })
+
+	ui := &termiotest.Mock{}
+	a := opencode2Resolved(t)
+	awaitDirectoryLoaded(t.Context(), a, sb, "/workspace", 7*time.Second, ui)
+
+	want := []string{"keep", a.DirectoryLoader.DirectoryLoadCmd("/workspace"), "release"}
+	if got := sb.recorded(); !slices.Equal(got, want) {
+		t.Errorf("calls = %v, want %v", got, want)
+	}
+	if gotIdleTimeout != 7*time.Second {
+		t.Errorf("keeper idle timeout = %s, want 7s", gotIdleTimeout)
+	}
+	if got := strings.Join(ui.VerboseCalls, "\n"); !strings.Contains(got, "vm keepalive touch failed: touch refused") {
+		t.Errorf("verbose output = %q, want the failed keepalive reported", got)
+	}
+}
+
+// TestDirectoryLoadDefaults pins the production wait and poll cadence.
+func TestDirectoryLoadDefaults(t *testing.T) {
+	if directoryLoadTimeout != 15*time.Second {
+		t.Errorf("directory load timeout = %s, want 15s", directoryLoadTimeout)
+	}
+	if directoryLoadPollInterval != 100*time.Millisecond {
+		t.Errorf("directory load poll interval = %s, want 100ms", directoryLoadPollInterval)
 	}
 }

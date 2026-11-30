@@ -144,8 +144,8 @@ daemon readiness waits (`resolvedReadyTimeout`) take `RunOptions.DockerReadyTime
 (`dockerdReadyTimeout` 30s / `daemonReadyTimeout` 60s). Skipped under
 `--dry-run-vm`. See `specs/vm/detached-jobs.md`, `../agents/opencode2.md`.
 
-**`attach`.** Waits until the daemon of an agent with a `DirectoryLoader` (opencode2) has loaded the attach target,
-then opens the interactive session as a login shell (`runAttach`), with the notify watcher and host link
+**`attach`.** Waits, best effort and holding the VM, until the daemon of an agent with a `DirectoryLoader`
+(opencode2) has loaded the attach target, then opens the interactive session as a login shell (`runAttach`), with the notify watcher and host link
 opener alongside; `shell` attaches a plain login shell. Under `--serve-only` the attach is replaced by a keeper that
 holds the VM until EOF/SIGINT/SIGTERM (`runServeOnlySession`); both flows hold the client lease through
 `withClientSession`, which releases it before the last-client reap. The serve-only keeper and the reaper hold the VM

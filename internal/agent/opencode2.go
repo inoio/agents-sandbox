@@ -141,15 +141,12 @@ func (opencode2Profile) DirectoryLoadCmd(target string) string {
 
 func parseOpencode2DirectoryLoad(stdout string) (bool, error) {
 	var plugins struct {
-		Data *[]json.RawMessage `json:"data"`
+		Data []json.RawMessage `json:"data"`
 	}
-	if err := json.Unmarshal([]byte(stdout), &plugins); err != nil {
-		return false, fmt.Errorf("parse plugin list: %w", err)
+	if err := json.Unmarshal([]byte(stdout), &plugins); err != nil || plugins.Data == nil {
+		return false, errors.New("the response is no plugin list")
 	}
-	if plugins.Data == nil {
-		return false, errors.New("plugin list has no data")
-	}
-	return len(*plugins.Data) > 0, nil
+	return len(plugins.Data) > 0, nil
 }
 
 func (opencode2Profile) DirectoryLoadParse(stdout string) (bool, error) {
