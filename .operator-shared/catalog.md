@@ -99,7 +99,7 @@
 
 - `specs/agents/`
   - Description: Agent-profile contracts: `hermes-agent.md`, `notify.md`, `opencode2.md`.
-  - Read If: Adding or changing an agent profile (the `hermes` install/`OwnsToolTree`, or opencode2's config-namespace fork / `ConfigDirAliaser` / `OPENCODE_SERVER_PASSWORD` / `DaemonHealthCmd`); the notify decode seam (`agent.EventStreamSpec`/`Parse`, `SessionListSpec`/`SessionRef`), `parentID` subagent filtering, the subtree done reasons (`DoneReasons`/`SubtreeDoneStates`, `notify.on-done-subagents-running`); or diagnosing a dead-looking opencode2 daemon, a `--worktree` that 404s, "notify does nothing on opencode2", or a Hermes launch that fails before its REPL.
+  - Read If: Adding or changing an agent profile (the `hermes` install/`OwnsToolTree`, or opencode2's config-namespace fork / `ConfigDirAliaser` / `OPENCODE_SERVER_PASSWORD` / `DaemonHealthCmd`); the notify decode seam (`agent.EventStreamSpec`/`Parse`, `SessionListSpec`/`SessionRef`), `parentID` subagent filtering, the subtree done reasons (`DoneReasons`/`SubtreeDoneStates`, `notify.on-done-subagents-running`); or diagnosing an opencode2 session on `opencode/big-pickle`, a dead-looking opencode2 daemon, a `--worktree` that 404s, "notify does nothing on opencode2", or a Hermes launch that fails before its REPL.
 
 #### `specs/architecture/` - Cross-cutting package seams and run orchestration
 

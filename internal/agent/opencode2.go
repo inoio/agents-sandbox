@@ -3,6 +3,7 @@ package agent
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"strings"
 )
@@ -127,6 +128,29 @@ func parseOpencode2Health(stdout string) (bool, error) {
 
 func (opencode2Profile) DaemonHealthParse(stdout string) (bool, error) {
 	return parseOpencode2Health(stdout)
+}
+
+// DirectoryLoadCmd asks for the plugins of target, which makes the daemon load
+// it. The daemon applies the config through plugins and lists them only once
+// all have been applied; before that it offers its built-in models, and a
+// session created then keeps its built-in default model.
+func (opencode2Profile) DirectoryLoadCmd(target string) string {
+	return "curl -sm5 " + opencode2CurlAuth + " --get --data-urlencode " +
+		shellQuote("location[directory]="+target) + " " + opencode2ServerURL + "/api/plugin"
+}
+
+func parseOpencode2DirectoryLoad(stdout string) (bool, error) {
+	var plugins struct {
+		Data []json.RawMessage `json:"data"`
+	}
+	if err := json.Unmarshal([]byte(stdout), &plugins); err != nil || plugins.Data == nil {
+		return false, errors.New("the response is no plugin list")
+	}
+	return len(plugins.Data) > 0, nil
+}
+
+func (opencode2Profile) DirectoryLoadParse(stdout string) (bool, error) {
+	return parseOpencode2DirectoryLoad(stdout)
 }
 
 // DaemonAuthHint: v2's basic auth is mandatory with a baked credential, so an
