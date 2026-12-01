@@ -44,13 +44,12 @@ concurrency:
 jobs:
   msb:
     name: msb (nested)
-    # ubuntu-latest (not a pinned 24.04) because the BuildKit registry cache
-    # export needs the containerd image store: Docker 29 defaults to the
-    # containerd worker, which registers the `registry` cache exporter, while
-    # the legacy moby worker (Docker 28's default) registers only `inline` and
-    # fails `type=registry` export with `unknown cache exporter: "registry"`.
-    # The integration cache jobs run on `ubuntu-latest` for the same reason.
-    runs-on: ubuntu-latest
+    # ubuntu-24.04, the newest x64 image that still exposes /dev/kvm: the
+    # ubuntu-latest image (26.04) has no KVM device, and the arm64 and macOS
+    # fleets expose none either. Its Docker 28 defaults to the legacy moby
+    # worker, so the job enables the containerd image store below — the cache
+    # export needs the containerd worker (see that step).
+    runs-on: ubuntu-24.04
     # A cold prebuild of twelve runner images plus twelve harness VMs and the
     # journeys suite is long; the bound is the workflow default (six hours)
     # rather than a value the suite is expected to approach.
@@ -79,6 +78,29 @@ jobs:
           go-version-file: .go-version
           cache: true
 
+      # The BuildKit registry cache export needs the containerd image store:
+      # its worker registers the `registry` cache exporter, while Docker 28's
+      # default legacy moby worker registers only `inline` and fails
+      # `type=registry` export with `unknown cache exporter: "registry"`.
+      # ubuntu-24.04 is the one x64 image with /dev/kvm, and it ships the moby
+      # worker, so the store is enabled here explicitly rather than by picking
+      # a newer image (ubuntu-latest has no KVM device at all).
+      - name: Enable the containerd image store for the cache exporter
+        run: |
+          cfg=/etc/docker/daemon.json
+          work=$(mktemp -d)
+          # Preserve whatever the runner image already configures (log driver,
+          # etc.); only set the feature flag, falling back to a fresh object.
+          if sudo test -s "$cfg"; then
+            sudo cp "$cfg" "$work/daemon.json"
+            jq '.features["containerd-snapshotter"] = true' "$work/daemon.json" >"$work/merged.json"
+          else
+            echo '{"features":{"containerd-snapshotter":true}}' >"$work/merged.json"
+          fi
+          sudo install -m 0644 "$work/merged.json" "$cfg"
+          sudo systemctl restart docker
+          docker info --format 'storage driver: {{.Driver}}'
+
       # The runner user is not in the `kvm` group, and usermod cannot fix that
       # mid-job, so open the device to everyone. The check fails loudly: without
       # it the suite's driver.Preflight would skip (a green, empty run).
@@ -95,6 +117,7 @@ jobs:
           curl -fsSL https://install.microsandbox.dev | sh
           echo "$HOME/.local/bin" >> "$GITHUB_PATH"
       - name: Check the host
+        id: host
         run: |
           df -h /
           msb doctor
@@ -118,7 +141,7 @@ jobs:
       # phase; a pass on retry is annotated so the flake stays visible. A
       # manual dispatch can run the journeys suite alone (`suite: journeys`).
       - name: Harness smoke (retried once)
-        if: ${{ github.event_name != 'workflow_dispatch' || inputs.suite != 'journeys' }}
+        if: ${{ steps.host.outcome == 'success' && (github.event_name != 'workflow_dispatch' || inputs.suite != 'journeys') }}
         run: |
           set -o pipefail
           for attempt in 1 2; do
@@ -134,11 +157,13 @@ jobs:
           exit 1
 
       # Run even when the smoke step failed, so one nightly surfaces every
-      # broken journey rather than hiding them behind the smoke result. A
+      # broken journey rather than hiding them behind the smoke result — but
+      # only once the host checks passed, so a missing /dev/kvm or runtime
+      # fails the job instead of launching journeys against a broken host. A
       # manual dispatch can skip it (`suite: smoke`) or narrow it to one cell
       # with the journey/harness inputs.
       - name: Harness journeys (retried once)
-        if: ${{ !cancelled() && (github.event_name != 'workflow_dispatch' || inputs.suite != 'smoke') }}
+        if: ${{ !cancelled() && steps.host.outcome == 'success' && (github.event_name != 'workflow_dispatch' || inputs.suite != 'smoke') }}
         env:
           JOURNEY: ${{ inputs.journey }}
           HARNESS: ${{ inputs.harness }}
