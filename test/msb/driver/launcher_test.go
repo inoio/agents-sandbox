@@ -2,6 +2,7 @@ package driver
 
 import (
 	"errors"
+	"path/filepath"
 	"regexp"
 	"slices"
 	"strings"
@@ -169,6 +170,68 @@ func TestQuitUntilMarkerReportsWhyItStopped(t *testing.T) {
 			}
 		})
 	}
+}
+
+// TestFinishHarnessImageBuildsPrimesTheCacheAfterSuccessfulBuilds pins that the
+// prebuild pays the one-time image-cache refresh once every image loaded, so the
+// first harness start does not run the multi-GB refresh inside its readiness
+// budget.
+func TestFinishHarnessImageBuildsPrimesTheCacheAfterSuccessfulBuilds(t *testing.T) {
+	var primed []string
+	restore := swapPrimeSuiteImageCache(func(_ TB, root string) error {
+		primed = append(primed, root)
+		return nil
+	})
+	defer restore()
+
+	if err := finishHarnessImageBuilds(t, "suite-root", make([]error, 3)); err != nil {
+		t.Fatalf("finishHarnessImageBuilds: %v", err)
+	}
+	if !slices.Equal(primed, []string{"suite-root"}) {
+		t.Errorf("primed %v, want [suite-root]", primed)
+	}
+}
+
+// TestFinishHarnessImageBuildsSkipsThePrimeWhenABuildFails pins that a failed
+// image build short-circuits the prebuild before it primes: the cache would be
+// primed against an incomplete image set, and the build failure is the report.
+func TestFinishHarnessImageBuildsSkipsThePrimeWhenABuildFails(t *testing.T) {
+	var primed []string
+	restore := swapPrimeSuiteImageCache(func(_ TB, root string) error {
+		primed = append(primed, root)
+		return nil
+	})
+	defer restore()
+
+	buildErr := errors.New("build failed")
+	err := finishHarnessImageBuilds(t, "suite-root", []error{nil, buildErr})
+	if !errors.Is(err, buildErr) {
+		t.Fatalf("finishHarnessImageBuilds = %v, want %v", err, buildErr)
+	}
+	if len(primed) != 0 {
+		t.Errorf("primed %v, want nothing when a build failed", primed)
+	}
+}
+
+// TestSuiteRuntimeHomeMatchesTheIsolatedDataDir pins that the primed home is the
+// one every harness's launcher resolves (configpaths.MSBHome under the isolated
+// XDG data dir); a drift would prime a different cache than the one the
+// harnesses read, leaving the first-start refresh in place.
+func TestSuiteRuntimeHomeMatchesTheIsolatedDataDir(t *testing.T) {
+	root := "/srv/smoke"
+	dataHome := envValue(IsolatedEnv(root, root, nil), "XDG_DATA_HOME")
+	want := filepath.Join(dataHome, "agents-sandbox", "msb")
+	if got := suiteRuntimeHome(root); got != want {
+		t.Errorf("suiteRuntimeHome(%q) = %q, want %q", root, got, want)
+	}
+}
+
+// swapPrimeSuiteImageCache replaces the prebuild's prime seam and returns the
+// restore.
+func swapPrimeSuiteImageCache(fn func(TB, string) error) func() {
+	previous := primeSuiteImageCache
+	primeSuiteImageCache = fn
+	return func() { primeSuiteImageCache = previous }
 }
 
 // startRawSession starts script and waits until it printed READY and made its

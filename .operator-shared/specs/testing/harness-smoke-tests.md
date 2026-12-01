@@ -304,6 +304,12 @@ The isolated data home forces microsandbox to install its private runtime and bu
 image on first run; that cost is paid once per run, during the image prebuild rather than inside any harness's
 TUI window. The prebuild builds each image in its own project dir, up to `prebuildConcurrency` (2) at a time,
 because the stage is dominated by the multi-GB `docker save | msb ImageLoad` transfer, which contends on disk.
+Once every build succeeded, the prebuild also **primes the runner-image cache**
+(`image.RefreshRunnerImages` in the suite's microsandbox home, `driver.primeSuiteImageCache`): the launcher runs
+that one-time post-crossing refresh before its first sandbox-creating command, and on a cold root it takes ~74s —
+inside the first harness's startup window, which claude-code's scaled 75s readiness marker does not survive. Paying
+it in the prebuild leaves the marker fresh, so no harness's readiness budget carries it. A build failure short-circuits
+before the prime, since the cache would be primed against an incomplete image set.
 The shared host docker daemon builds the runner images, as the existing `integration` tests already
 do. The suite's own process installs the fail-fast seam mocks in `TestMain`; `TestMain` does nothing else, so
 `compile-all`'s `-run=^$` stays a genuine no-op. The suite's phases run in an order that lets a host which
