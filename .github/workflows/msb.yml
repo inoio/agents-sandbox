@@ -44,7 +44,13 @@ concurrency:
 jobs:
   msb:
     name: msb (nested)
-    runs-on: ubuntu-24.04
+    # ubuntu-latest (not a pinned 24.04) because the BuildKit registry cache
+    # export needs the containerd image store: Docker 29 defaults to the
+    # containerd worker, which registers the `registry` cache exporter, while
+    # the legacy moby worker (Docker 28's default) registers only `inline` and
+    # fails `type=registry` export with `unknown cache exporter: "registry"`.
+    # The integration cache jobs run on `ubuntu-latest` for the same reason.
+    runs-on: ubuntu-latest
     # A cold prebuild of twelve runner images plus twelve harness VMs and the
     # journeys suite is long; the bound is the workflow default (six hours)
     # rather than a value the suite is expected to approach.

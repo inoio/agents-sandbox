@@ -712,7 +712,7 @@ const ciGuardsMSBContent = `on:
 
 jobs:
   msb:
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-latest
     timeout-minutes: 360
 `
 
