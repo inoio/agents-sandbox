@@ -111,7 +111,12 @@ operation's own status.
 
 `Sandbox.MetricsStream` is adopted: the in-session pressure watcher subscribes to it (closing the
 handle and falling back to polling `Metrics` when the stream cannot start or yields no first sample)
-instead of polling on a ticker (`specs/resources/resource-limit-proposal.md` §1a). `AllSandboxMetrics`
+instead of polling on a ticker (`specs/resources/resource-limit-proposal.md` §1a). The Go handle's
+doc comment says `Recv` returns `(nil, nil)` when the sandbox exits, but the local runtime does not do
+that: `local_metrics_stream` (`sdk/rust/lib/sandbox/metrics.rs`) is an infinite `stream::unfold` whose
+`metrics_for_sandbox` starts returning `Err("sandbox N is not running; metrics are unavailable")` once
+the run ends, and the FFI layer only reports `done` when the channel closes on `Close`. The watcher
+therefore treats a post-sample `Recv` error as the exit signal, not a clean end. `AllSandboxMetrics`
 and the `msb-metrics` OTLP sidecar remain deferred: no fleet/status surface wants the former
 (`specs/volumes/runtime-management-commands.md` excludes `sandbox metrics`; `df` and `sandbox inspect`
 are the observation surface), and agents-sandbox owns no telemetry pipeline for the latter.
