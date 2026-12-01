@@ -32,8 +32,11 @@ triages and adapts the test rather than treating the failure as a product regres
 ## Non-goals
 
 - Changing `make test-msb`'s contract (every registered harness reaches its TUI and exits cleanly).
-- CI: `msb`-tagged suites need KVM + docker + network, so they stay host-only (`make compile-all`
-  still compiles them on every PR).
+- A PR gate: `msb`-tagged suites need KVM + docker + network, so they stay off the merge path
+  (`make compile-all` still compiles them on every PR). A nightly, manually dispatched
+  GitHub-hosted job runs them as a best-effort acceptance tier (`make test-msb-journeys-in-vm`,
+  the journeys counterpart to the smoke suite's `test-msb-in-vm`; see
+  `specs/ci/ci-pipeline.md`, "The hosted msb workflow").
 - Real credentials or real egress. A journey uses a host-side stub provider; the assertion is about
   what the launcher observed, not about model output.
 - A new generic acceptance framework; v1 is the learn-mode journeys + the machinery they need.

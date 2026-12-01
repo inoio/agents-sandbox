@@ -442,6 +442,24 @@ func TestCIGuards(t *testing.T) {
 		ciGuardsExpect(t, f.root, 1, "release-push clause is missing")
 	})
 
+	t.Run("msb workflow running on a pull request", func(t *testing.T) {
+		t.Parallel()
+		f := newCIGuardsFixture(t)
+		f.replace(".github/workflows/msb.yml", "  workflow_dispatch:\n", "  workflow_dispatch:\n  pull_request:\n")
+		ciGuardsExpect(t, f.root, 1, "msb.yml: declares pull_request")
+	})
+
+	t.Run("msb workflow off the merge path", func(t *testing.T) {
+		t.Parallel()
+		f := newCIGuardsFixture(t)
+		f.replace(
+			".github/workflows/msb.yml",
+			"on:\n  schedule:\n    - cron: \"53 3 * * *\"\n  workflow_dispatch:\n",
+			"on:\n  push:\n",
+		)
+		ciGuardsExpect(t, f.root, 1, "msb.yml: has neither")
+	})
+
 	t.Run("this repository", func(t *testing.T) {
 		t.Parallel()
 		ciGuardsExpect(t, repositoryRoot(t), 0, "")
@@ -489,6 +507,7 @@ func newCIGuardsFixture(t *testing.T) *ciGuardsFixture {
 	f.write("ci/classify-changes.sh", ciGuardsClassifyContent)
 	f.write(".github/workflows/mutation.yml", ciGuardsMutationContent)
 	f.write(".github/workflows/codeql.yml", ciGuardsCodeQLContent)
+	f.write(".github/workflows/msb.yml", ciGuardsMSBContent)
 	f.write("ci/check-changelog.sh", ciGuardsChangelogContent)
 	return f
 }
@@ -681,6 +700,20 @@ jobs:
   build:
     needs: [classify]
     runs-on: ubuntu-latest
+`
+
+// ciGuardsMSBContent is the hosted msb workflow: a schedule plus a manual
+// dispatch, off the merge path, with a bounded job. Mutations add a
+// pull_request trigger or drop the triggers, which the msb guard must reject.
+const ciGuardsMSBContent = `on:
+  schedule:
+    - cron: "53 3 * * *"
+  workflow_dispatch:
+
+jobs:
+  msb:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 360
 `
 
 // ciGuardsCIContent mirrors the real ci.yml's structure: job keys at two-space

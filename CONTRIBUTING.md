@@ -154,8 +154,9 @@ This project defaults to **test-driven development**:
   `run-integration-podman` label and run on the schedule: podman advertises only the classic builder, so it neither
   exercises the BuildKit path nor uses the cache, and it stays a tested engine without adding the build to every PR.
 - The `msb`-tagged suites (`make test-msb`, `make test-msb-journeys`) start real microsandbox VMs, so they need a KVM
-  host and stay **host-only**: `make compile-all` compiles them on every PR, but CI never runs them. The development VM
-  has no working `/dev/kvm`, so build a libvirt guest with `make kvm-up`, pull a checkout into it from the host with
+  host. `make compile-all` compiles them on every PR, and they are never a required check; a nightly, manually
+  dispatched GitHub-hosted job (`.github/workflows/msb.yml`, on x64 Linux only) runs them as a best-effort acceptance
+  tier. The development VM has no working `/dev/kvm`, so build a libvirt guest with `make kvm-up`, pull a checkout into it from the host with
   `make kvm-sync`, and run the suite inside it with `make kvm-run` (`KVM_RUN` selects the command, default
   `make test-msb`). The same guest is provisioned to run an **agent** on the repo — so it can build the launcher and
   drive real VMs — via `make kvm-agent-up` (one command: ensure the guest is up, wait for cloud-init, pull, materialize

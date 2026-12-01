@@ -595,6 +595,24 @@ else
   done
 fi
 
+# --- The hosted msb workflow. --------------------------------------------------
+#
+# The msb workflow exports its own BuildKit cache ref, so its job raises
+# `packages: write`; it must stay off the pull_request event, or a same-repo PR
+# would run behind the write token. It is the nightly/dispatch acceptance tier
+# for the KVM-only suites (`make test-msb-in-vm` and
+# `make test-msb-journeys-in-vm`), never a required check, so it must keep a
+# schedule or a manual trigger. A checkout without the file is not checked.
+MSB_YML="$ROOT/.github/workflows/msb.yml"
+if [[ -f "$MSB_YML" ]]; then
+  if grep -qE '^  pull_request:' "$MSB_YML"; then
+    report "msb.yml: declares pull_request but holds packages: write (the write token must not reach PR code)"
+  fi
+  if ! grep -qE '^  (schedule|workflow_dispatch):' "$MSB_YML"; then
+    report "msb.yml: has neither a schedule nor a workflow_dispatch trigger (a host-only acceptance tier must stay off the merge path)"
+  fi
+fi
+
 # Exactly one cache writer: a ref wider than main lets a release push or tag
 # clobber the shared GHCR tag a main push owns.
 has_token "$(job_block integration-cache-writer)" "github.ref == 'refs/heads/main'" \

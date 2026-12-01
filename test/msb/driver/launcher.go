@@ -196,7 +196,7 @@ func BuildHarnessImages(tb TB, root string, pairs []ProjectAgent) error {
 
 	//testenv:allow the prebuild runs under the host environment it authenticates from
 	inherited := os.Environ()
-	env := WithGitHubToken(IsolatedEnv(root, root, inherited), inherited)
+	baseEnv := WithGitHubToken(IsolatedEnv(root, root, inherited), inherited)
 	for _, pair := range pairs {
 		if err := os.MkdirAll(ProjectDir(root, pair.Project), 0o750); err != nil {
 			return fmt.Errorf("create project dir for %s: %w", pair.Project, err)
@@ -215,7 +215,7 @@ func BuildHarnessImages(tb TB, root string, pairs []ProjectAgent) error {
 			build := exec.CommandContext(ctx, smokeBinary, args...)
 
 			build.Dir = ProjectDir(root, pair.Project)
-			build.Env = env
+			build.Env = withImageCache(baseEnv, inherited, imageCacheVariant(pair))
 			started := time.Now()
 			out, err := build.CombinedOutput()
 			// The prebuild is the suite's dominant one-off cost (a docker build
@@ -276,7 +276,7 @@ func BuildProjectImage(root, binary, projectDir, agentName string) error {
 	build := exec.CommandContext(ctx, binary, args...)
 
 	build.Dir = projectDir
-	build.Env = WithGitHubToken(IsolatedEnv(root, root, inherited), inherited)
+	build.Env = withImageCache(WithGitHubToken(IsolatedEnv(root, root, inherited), inherited), inherited, agentName)
 	if out, err := build.CombinedOutput(); err != nil {
 		return fmt.Errorf("build %s image for %s: %w\n%s", agentName, projectDir, err, out)
 	}

@@ -1,0 +1,138 @@
+name: msb
+
+# The `msb`-tagged suites start real microsandbox VMs, so they need KVM, a
+# docker daemon, and network. On a GitHub-hosted runner that means x64 Linux
+# only: the standard ubuntu runners expose /dev/kvm (nested virtualization is
+# undocumented and unsupported there), while the arm64 fleet exposes no KVM and
+# the arm64 macOS runners cannot nest. The job is off the merge path — a
+# nightly plus a manual dispatch — because it is a best-effort acceptance tier,
+# not a gate: an unsupported capability can regress on a runner-image rollout,
+# and the suite is slow and occasionally host-starved. It reuses the same
+# nested-guest make targets the KVM guest drives (`make kvm-run`), so a hosted
+# run and a guest run differ only in the host.
+on:
+  schedule:
+    - cron: "53 3 * * *"
+  workflow_dispatch:
+
+# Least privilege at the workflow level; the job raises `packages: write` for
+# itself to export its own BuildKit cache ref. It deliberately does not run on a
+# pull request, so the write token never reaches PR code.
+permissions:
+  contents: read
+
+# A nightly run holds a warm suite root for hours; a dispatch while one runs
+# waits rather than cancelling it and paying the cold build again.
+concurrency:
+  group: msb-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  msb:
+    name: msb (nested)
+    runs-on: ubuntu-24.04
+    # A cold prebuild of twelve runner images plus twelve harness VMs and the
+    # journeys suite is long; the bound is the workflow default (six hours)
+    # rather than a value the suite is expected to approach.
+    timeout-minutes: 360
+    permissions:
+      contents: read
+      # The single writer of the integration runner-image cache is
+      # `integration-cache-writer` (`ghcr.io/inoio/agents-sandbox:buildcache`).
+      # This job owns a distinct ref (`:msb-buildcache`), so it can export its
+      # own cache without touching the integration tags.
+      packages: write
+    env:
+      # Authenticate the prebuild's agent release resolution against
+      # api.github.com (see `integration` in ci.yml).
+      GH_TOKEN: ${{ github.token }}
+      # The driver forwards these into the launcher `build` child, keyed per
+      # image (test/msb/driver/buildcache.go). The ref is the suite's own, so a
+      # nightly restores the layers the previous night exported; the first run
+      # is cold.
+      AGENTS_SANDBOX_MSB_IMAGE_CACHE_FROM: type=registry,ref=ghcr.io/inoio/agents-sandbox:msb-buildcache
+      AGENTS_SANDBOX_MSB_IMAGE_CACHE_TO: type=registry,ref=ghcr.io/inoio/agents-sandbox:msb-buildcache,mode=max
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: .go-version
+          cache: true
+
+      # The runner user is not in the `kvm` group, and usermod cannot fix that
+      # mid-job, so open the device to everyone. The check fails loudly: without
+      # it the suite's driver.Preflight would skip (a green, empty run).
+      - name: Enable /dev/kvm
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' \
+            | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+          [ -r /dev/kvm ] && [ -w /dev/kvm ] && echo "KVM is readable and writable"
+
+      - name: Install the microsandbox runtime
+        run: |
+          curl -fsSL https://install.microsandbox.dev | sh
+          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+      - name: Check the host
+        run: |
+          df -h /
+          msb doctor
+
+      # The suite caches 10+ GiB of runner images under MSB_REUSE_ROOT and holds
+      # it for both steps, so the journeys suite rides the smoke suite's image
+      # cache instead of re-transferring every image. /opt is root-owned, so the
+      # standing root is created with sudo; the target's own `mkdir -p` then
+      # finds it.
+      - name: Create the standing reuse root
+        run: sudo install -d -o "$(id -un)" -g "$(id -gn)" -m 0755 /opt/asb-reuse
+
+      - name: Log in to GHCR for the BuildKit cache
+        run: echo "${{ github.token }}" | docker login ghcr.io -u "${{ github.actor }}" --password-stdin
+
+      # The nested-guest profile caps each VM's vCPUs, scales the readiness and
+      # quit ceilings, and holds parallelism at 2: a hosted runner is itself a
+      # guest on a shared host, so the fixed host budgets time out there. The
+      # whole target is retried once on the same warm root, because a
+      # starved host is the common failure and a retry costs only the test
+      # phase; a pass on retry is annotated so the flake stays visible.
+      - name: Harness smoke (retried once)
+        run: |
+          set -o pipefail
+          for attempt in 1 2; do
+            if make test-msb-in-vm 2>&1 | tee "smoke-attempt-${attempt}.log"; then
+              if [ "$attempt" -gt 1 ]; then
+                echo "::warning::test-msb-in-vm passed only on attempt ${attempt}; the first attempt was a host-starvation flake"
+              fi
+              exit 0
+            fi
+            echo "::warning::test-msb-in-vm failed on attempt ${attempt}"
+          done
+          echo "::error::test-msb-in-vm failed on both attempts"
+          exit 1
+
+      # Run even when the smoke step failed, so one nightly surfaces every
+      # broken journey rather than hiding them behind the smoke result.
+      - name: Harness journeys (retried once)
+        if: ${{ !cancelled() }}
+        run: |
+          set -o pipefail
+          for attempt in 1 2; do
+            if make test-msb-journeys-in-vm 2>&1 | tee "journeys-attempt-${attempt}.log"; then
+              if [ "$attempt" -gt 1 ]; then
+                echo "::warning::test-msb-journeys-in-vm passed only on attempt ${attempt}; the first attempt was a host-starvation flake"
+              fi
+              exit 0
+            fi
+            echo "::warning::test-msb-journeys-in-vm failed on attempt ${attempt}"
+          done
+          echo "::error::test-msb-journeys-in-vm failed on both attempts"
+          exit 1
+
+      - name: Upload the suite logs
+        if: failure()
+        uses: actions/upload-artifact@v7
+        with:
+          name: msb-logs
+          path: "*-attempt-*.log"
+          if-no-files-found: ignore

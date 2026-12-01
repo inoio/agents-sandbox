@@ -277,6 +277,14 @@ configuration or state. Each run creates one temp root, shared by all subtests, 
   60-requests/hour `api.github.com` limit. The launcher sends the token only to `api.github.com` — never into a VM,
   whose secrets come from config files — so keeping it host-side does not weaken the isolation. The harness runs and the
   docker-storage `shell` do not carry it: `--no-rebuild` leaves them nothing to resolve;
+- the **prebuild** env also carries the suite's BuildKit cache overrides: the suite-namespaced
+  `AGENTS_SANDBOX_MSB_IMAGE_CACHE_FROM` / `..._TO` are rewritten to the launcher's
+  `AGENTS_SANDBOX_IMAGE_CACHE_FROM` / `..._TO` in the child, each spec keyed to the image's variant
+  (`test/msb/driver/buildcache.go`: the agent name, `-docker` for the docker-enabled image) so every image restores and
+  exports its own cache location rather than sharing one the last build would overwrite. Like the token, they cross only
+  the prebuild child (the harness runs and the `shell` build nothing) and only through the suite's namespace, so a host
+  that happens to export the launcher's variables keeps the isolation the allowlist provides. The hosted `msb` workflow
+  sets them to its own GHCR ref; a local run leaves them unset, which crosses nothing;
 - the child gets a sized terminal — the parent's window when the test process has a tty, else 40×120 — so a
   full-screen TUI does not render into a zero-column terminal;
 - the working directory is a temp project dir, so project config and the derived slug are throwaway;
@@ -348,7 +356,10 @@ waiting run only proceeds once the sweep sharing the root is done.
   provider so a CLI reaches its REPL; it is not a usable credential and sends nothing off the VM.
 - Replacing the mocked `internal/sandbox/vm` tests.
 - Agent version resolution, the upgrade prompt, or the image build.
-- Running on every PR (needs KVM, docker, network — host-only today) and a dedicated CI job.
+- Running on every PR. The suite needs KVM, docker, and network, so it stays off the merge path; a nightly (and manually
+  dispatched) GitHub-hosted job runs it as a best-effort acceptance tier (`.github/workflows/msb.yml`, `make
+  test-msb-in-vm`). GitHub-hosted x64 Linux runners expose `/dev/kvm` only through unsupported nested virtualization, and
+  the arm64 and macOS fleets expose none, so the job is never a required check.
 
 ## Risks and open items
 
