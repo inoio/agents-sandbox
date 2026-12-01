@@ -133,9 +133,14 @@ jobs:
           fi
           echo "KVM is readable and writable"
 
+      # The installer resolves the latest release from the anonymous GitHub API,
+      # which a shared hosted-runner IP can rate-limit (`403`). Resolve it with
+      # the authenticated token the job already carries and install that version
+      # pinned, so the install does not depend on an unauthenticated call.
       - name: Install the microsandbox runtime
         run: |
-          curl -fsSL https://install.microsandbox.dev | sh
+          version=$(gh api repos/superradcompany/microsandbox/releases/latest -q .tag_name)
+          curl -fsSL https://install.microsandbox.dev | MSB_INSTALL_VERSION="$version" sh
           echo "$HOME/.local/bin" >> "$GITHUB_PATH"
       - name: Check the host
         id: host
