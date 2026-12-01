@@ -578,6 +578,10 @@ convention into an enforced gate. Reuses `internal/testutil`'s existing `TestMai
   `${OPENAI_API_KEY}` placeholder instead of the key: the learned per-slug entry outranks the journey's own
   generic seed per target. A synthetic renewing login must survive the next shell's provisioning. After
   `stop` and `volume reset --rm`, another shell must recover the placeholdered store from the same host scope.
+  The reset step carries the GitHub token into its isolated env (`driver.WithGitHubToken`): `volume reset` seeds the
+  new volume from a freshly resolved latest agent release, so on a shared CI host an anonymous `api.github.com`
+  request fails `403` once the unauthenticated limit is exhausted. The token is host-side and reaches only
+  `api.github.com`, matching the prebuild exception.
   These lifecycle checks apply only to codex, which has a provisioned store. The journey needs no turn and no `Learn` facts.
 
 **Assertion granularity (call).** A journey asserts the *semantic* effect, not a byte-for-byte
