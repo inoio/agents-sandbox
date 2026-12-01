@@ -102,15 +102,36 @@ jobs:
           docker info --format 'storage driver: {{.Driver}}'
 
       # The runner user is not in the `kvm` group, and usermod cannot fix that
-      # mid-job, so open the device to everyone. The check fails loudly: without
+      # mid-job, so open the device to everyone. The gate fails loudly: without
       # it the suite's driver.Preflight would skip (a green, empty run).
+      #
+      # The device is not on every host: nested virtualization on GitHub-hosted
+      # runners is undocumented and unsupported, and the same ubuntu-24.04 image
+      # has exposed /dev/kvm on some runs and not others, so this gate does
+      # fail a run now and then. Poll briefly for a slow udev trigger, then
+      # dump what the host offers before failing.
       - name: Enable /dev/kvm
         run: |
+          # The static_node rule only creates the node if the kvm module is
+          # loaded; load it (and the vendor one) where the host allows it.
+          sudo modprobe kvm 2>/dev/null || true
+          sudo modprobe kvm_intel 2>/dev/null || sudo modprobe kvm_amd 2>/dev/null || true
           echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' \
             | sudo tee /etc/udev/rules.d/99-kvm4all.rules
           sudo udevadm control --reload-rules
           sudo udevadm trigger --name-match=kvm
-          [ -r /dev/kvm ] && [ -w /dev/kvm ] && echo "KVM is readable and writable"
+          for _ in $(seq 1 10); do
+            [ -r /dev/kvm ] && [ -w /dev/kvm ] && break
+            sleep 1
+          done
+          if [ ! -r /dev/kvm ] || [ ! -w /dev/kvm ]; then
+            echo "::error::/dev/kvm is not available on this runner (nested virtualization is unsupported here)"
+            ls -l /dev/kvm 2>&1 || true
+            sudo modprobe kvm 2>&1 || true
+            grep -cE '^vmx|^svm' /proc/cpuinfo 2>/dev/null || true
+            exit 1
+          fi
+          echo "KVM is readable and writable"
 
       - name: Install the microsandbox runtime
         run: |
