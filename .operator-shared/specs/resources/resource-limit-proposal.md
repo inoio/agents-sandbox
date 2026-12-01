@@ -100,9 +100,11 @@ goroutine that subscribes to `sb.MetricsStream(ctx, interval)` (default ~2 s, th
 no sample at all — an open error, a `Recv` error before the first sample (where the runtime's no-slot
 error surfaces), or a clean end before the first sample — it closes the handle and falls back to
 polling `sb.Metrics()` at the same interval, exactly once, so a sandbox with no live metrics slot
-degrades exactly as it did before. After a sample, a clean `(nil, nil)` end means the sandbox exited
-(the microsandbox SDK's stream-end signal) and a `Recv` error is a transport or agentd failure; both
-just end the watch without polling a dead VM, the error kept in the summary. Teardown cancels the watch and waits for it only
+degrades exactly as it did before. After a sample, either terminal signal ends the watch without
+polling a dead VM, a `Recv` error kept in the summary: the local runtime reports an exited sandbox as
+a `Recv` error (`sandbox N is not running; metrics are unavailable`) on the next tick, not as a clean
+`(nil, nil)` end (the SDK's documented end-of-stream value, which the local runtime does not emit on
+exit). Teardown cancels the watch and waits for it only
 until a small bound, so a stream that ignores cancellation cannot block the attach. A metrics reader
 treats an absent field (`MemoryAvailableBytes`, `Upper*`) or an unknown (zero) limit as unknown, never
 as zero: the existing `MemoryLimitBytes == 0` guard keeps an unknown limit from tripping or clearing
