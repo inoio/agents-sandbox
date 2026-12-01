@@ -145,11 +145,15 @@ jobs:
 
       # The suite caches 10+ GiB of runner images under MSB_REUSE_ROOT and holds
       # it for both steps, so the journeys suite rides the smoke suite's image
-      # cache instead of re-transferring every image. /opt is root-owned, so the
-      # standing root is created with sudo; the target's own `mkdir -p` then
-      # finds it.
+      # cache instead of re-transferring every image. The root must not sit under
+      # a group- or other-writable ancestor: microsandbox refuses such a storage
+      # root as vulnerable to path substitution, and the runner image's /opt is
+      # group-writable (the Makefile default /opt/asb-reuse failed with "catalog
+      # ancestor /opt permits path substitution"). $HOME's ancestors are not.
       - name: Create the standing reuse root
-        run: sudo install -d -o "$(id -un)" -g "$(id -gn)" -m 0755 /opt/asb-reuse
+        run: |
+          echo "MSB_REUSE_ROOT=$HOME/asb-reuse" >> "$GITHUB_ENV"
+          mkdir -p "$HOME/asb-reuse"
 
       # The prebuild runs with an isolated HOME (driver.IsolatedEnv), so Docker
       # would look for credentials in the isolated home and export the cache
@@ -172,6 +176,7 @@ jobs:
       - name: Harness smoke (retried once)
         if: ${{ steps.host.outcome == 'success' && (github.event_name != 'workflow_dispatch' || inputs.suite != 'journeys') }}
         run: |
+          umask 022
           set -o pipefail
           for attempt in 1 2; do
             if make test-msb-in-vm 2>&1 | tee "smoke-attempt-${attempt}.log"; then
@@ -197,6 +202,7 @@ jobs:
           JOURNEY: ${{ inputs.journey }}
           HARNESS: ${{ inputs.harness }}
         run: |
+          umask 022
           set -o pipefail
           for attempt in 1 2; do
             if make test-msb-journeys-in-vm JOURNEY="$JOURNEY" HARNESS="$HARNESS" 2>&1 | tee "journeys-attempt-${attempt}.log"; then

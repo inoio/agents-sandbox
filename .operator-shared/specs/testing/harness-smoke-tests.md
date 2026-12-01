@@ -320,7 +320,10 @@ it unset and so takes a fresh root. `MSB_REUSE_ROOT` defaults to `/opt/asb-reuse
 and `/tmp` is a RAM-backed tmpfs on hosts where systemd mounts it as one (`/var/tmp` is too on many), which either
 exhausts at the largest runner image or spends the RAM — while `/opt` is disk-backed and still short enough for the
 socket budget. The `msb-reuse-root` target creates it as the current user where the parent allows it and otherwise
-prints the `sudo install -d` command, and the KVM guest's cloud-init pre-creates it. The default (unset) is a fresh
+prints the `sudo install -d` command, and the KVM guest's cloud-init pre-creates it. The root may not sit under a
+group- or other-writable ancestor: microsandbox refuses such a storage root as vulnerable to path substitution, so the
+hosted `msb` workflow overrides the default with `$HOME/asb-reuse` (the runner image's `/opt` is group-writable) and
+runs under `umask 022`. The default (unset) is a fresh
 root removed after the run; the reused directory is left in place. A reused root is held under an exclusive lock beside it for
 the run's lifetime, so a second run that shares the root waits rather than racing: the run that finishes first
 would otherwise sweep every sandbox in the shared home, destroying the other's live VMs.
