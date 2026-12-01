@@ -70,8 +70,13 @@ func TestRealMetricsStreamDeliversSamplesAndEnds(t *testing.T) {
 	// while a clean (nil, nil) end remains the SDK's documented end-of-stream
 	// value.
 	deadline := time.Now().Add(30 * time.Second)
+	streamCtx, cancelStream := context.WithDeadline(ctx, deadline)
+	defer cancelStream()
 	for {
-		sample, recvErr := stream.Recv(ctx)
+		sample, recvErr := stream.Recv(streamCtx)
+		if recvErr != nil && streamCtx.Err() != nil {
+			t.Fatal("the stream did not end after the sandbox stopped")
+		}
 		if recvErr != nil || sample == nil {
 			break
 		}
