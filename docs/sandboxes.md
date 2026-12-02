@@ -326,9 +326,10 @@ only: enabling it on an existing sandbox takes effect at the next recreate (`age
 then `agents-sandbox run --agent opencode2 --nested-virt`, or with the `nested-virt` config key set; substitute your own
 agent name), while turning it off on a sandbox created with it on triggers a recreation of the project VM (deferred
 when another client is attached; applied with a warning when alone); if the runtime cannot report the live setting, a
-disable may go undetected (the way to be certain is `agents-sandbox stop --agent opencode2 --force`, then
-`agents-sandbox run --agent opencode2` without `--nested-virt`). It requires host nesting support (Linux x86-64 or
-Apple Silicon macOS); an unsupported host fails the create.
+disable may go undetected; to be certain, set `nested-virt` to `false` (or remove it) and clear
+`AGENTS_SANDBOX_NESTED_VIRT`, then `agents-sandbox stop --agent opencode2 --force` and re-run
+`agents-sandbox run --agent opencode2`. It requires host nesting support (Linux x86-64 or Apple Silicon macOS); an
+unsupported host fails the create.
 The Docker engine runs rootless, as the agent's `dev` user, so a container cannot gain root inside the sandbox; see
 [The engine runs rootless]({% link runner-image.md %}#the-engine-runs-rootless) for what that changes.
 
