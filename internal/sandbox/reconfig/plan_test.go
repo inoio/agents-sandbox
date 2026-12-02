@@ -96,8 +96,8 @@ func TestPlanReconfigRecreatesOnDiskSizeWithoutARecordedRootDisk(t *testing.T) {
 
 // TestPlanReconfigNestedVirtOffTriggersRecreate pins the nested-virt revocation
 // path: a desired off against a VM created with it on recreates, while the
-// other combinations — both on, both off, and an unknown (nil) live value — do
-// not.
+// other combinations — both on, both off, an unknown (nil) live value, and
+// enabling it on a VM created with it off — do not.
 func TestPlanReconfigNestedVirtOffTriggersRecreate(t *testing.T) {
 	on := true
 	off := false

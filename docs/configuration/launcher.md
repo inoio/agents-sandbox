@@ -310,8 +310,8 @@ agent's next start;
 #### Parallel Sessions
 
 When multiple `agents-sandbox` sessions are actively connected to a VM, applying a resource change by recreating the VM
-may disrupt active sessions. In this case, the launcher will prompt you whether to keep the current VM (defer),
-recreate, or quit to abort the change. The default is to keep/defer.
+may disrupt active sessions. In this case, the launcher will prompt you whether to keep the current VM (defer) or
+quit to abort the change. The default is to keep/defer.
 
 #### Resource-limit detection and the raise proposal
 
