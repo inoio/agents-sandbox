@@ -322,8 +322,10 @@ you so the stop is not a surprise. Raise `auto-stop-timeout` if you want the san
 long since its last start, even while it is busy. Leaving it unset means unlimited.
 `nested-virt: true` enables nested virtualization (guest KVM), so the sandbox can run its own VMs — a microsandbox
 inside the sandbox, for testing agents-sandbox itself or running a KVM-dependent tool. It is applied at VM creation
-only, so enabling it on an existing sandbox takes effect at the next recreate (`agents-sandbox stop --force`, then
-run), and it requires host nesting support (Linux x86-64 or Apple Silicon macOS); an unsupported host fails the create.
+only: enabling it on an existing sandbox takes effect at the next recreate (`agents-sandbox stop --force`, then
+run), while turning it off on a sandbox created with it on triggers a recreation of the project VM (a keep/proceed
+prompt when another client is attached). It requires host nesting support (Linux x86-64 or Apple Silicon macOS); an
+unsupported host fails the create.
 The Docker engine runs rootless, as the agent's `dev` user, so a container cannot gain root inside the sandbox; see
 [The engine runs rootless]({% link runner-image.md %}#the-engine-runs-rootless) for what that changes.
 
@@ -337,8 +339,8 @@ auto-stop-max-session-retries: 10
 # nested-virt: true   # optional; enable guest KVM (VM can run its own VMs)
 ```
 
-See [Launcher configuration]({% link configuration/launcher.md %}#configuration-file) for the full field table. None of
-these has a CLI flag.
+See [Launcher configuration]({% link configuration/launcher.md %}#configuration-file) for the full field table. Of
+these, only `nested-virt` has a CLI flag (`--nested-virt`); the auto-stop settings and `max-lifetime` are config-only.
 
 ## Concurrency
 

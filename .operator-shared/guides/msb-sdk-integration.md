@@ -149,13 +149,14 @@ owns the surface (SFTP is not a second path to it; see §1.8).
 `NestedVirt` is adopted: `nested-virt: true` (or `--nested-virt`, `AGENTS_SANDBOX_NESTED_VIRT`) enables guest KVM so
 the project VM can run its own VMs (an inner microsandbox), applied at creation only, behind the existing
 `SandboxSpec`/`sandboxOptions` seam (the field moved from `sandboxConfigNotModeled` to the projected set). It requires
-host nesting support (Linux x86-64 or Apple Silicon macOS); an unsupported host fails the create. The rest of the
+host nesting support (Linux x86-64 or Apple Silicon macOS); an unsupported host fails the create. The read-back
+`SandboxConfig` carries the live `nested_virt` flag, and turning it off on a VM created with it on is a recreate
+trigger (the revocation path) while enabling it on an existing VM takes effect at the next recreate. The rest of the
 section is settled as declined:
 
-- **Flat root disk + clone strategies — decline.** Faster creation and filesystem throughput, but the SDK documents
-  flat roots as unsupported with patches and snapshots; #915 adopted snapshot/fork warm start as the creation-time
-  win, so a flat root would trade it away. Revisit only if creation time is a measured bottleneck warm start does not
-  remove.
+- **Flat root disk + clone strategies — decline.** The SDK documents flat roots as unsupported with patches and
+  snapshots. Project VMs boot cold — #915 declined snapshot/fork warm start (§1.1, ADR 0003) — and no workload has
+  shown VM creation time or filesystem throughput to be a bottleneck, so a flat root would be a speculative knob.
 - **CPU placement / placement profile — decline.** Host CPU affinity for a dedicated sandbox host; falls back to
   `inherit` on macOS and when placement fails. agents-sandbox runs on the user's machine.
 - **THP — decline.** A benchmark-gated memory knob whose doc default is `madvise`; no workload has shown a gain.

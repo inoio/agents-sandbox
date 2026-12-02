@@ -272,6 +272,10 @@ files.
 - **Landed (#921):** `SandboxSpec` gained `NestedVirt`, projected by `sandboxOptions` to
   `msbSdk.WithNestedVirt(true)` only when set, with the field moved from `sandboxConfigNotModeled` to
   the projected set. It is a create-time option reached through the `nested-virt` config key /
-  `--nested-virt` / `AGENTS_SANDBOX_NESTED_VIRT`; the remaining create-time knobs (flat root disk, CPU
-  placement, THP, named `scripts`, port connection limits, `guest_clock`) and typed creation progress
-  are recorded as declines in `guides/msb-sdk-integration.md` §1.7.
+  `--nested-virt` / `AGENTS_SANDBOX_NESTED_VIRT`. The read-back `SandboxConfig` gained a matching
+  `NestedVirt *bool` (nil = unknown), projected by `sandboxConfigFrom` from
+  `inspection.Spec.Resources.NestedVirt`; a desired `NestedVirt` of false against a live VM created
+  with it on is a recreate trigger (`reconfig.nestedVirtChange`, the revocation path), while enabling
+  it on an existing VM still takes effect at the next recreate. The remaining create-time knobs (flat
+  root disk, CPU placement, THP, named `scripts`, port connection limits, `guest_clock`) and typed
+  creation progress are recorded as declines in `guides/msb-sdk-integration.md` §1.7.

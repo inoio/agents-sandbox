@@ -1,6 +1,6 @@
 ---
 description: Contract for the per-startup project-VM reconfiguration decision: how changed settings are detected via persisted fingerprints, which changes recreate the VM vs restart the daemon, how a change is shown (the alone-apply warning and the value-free fingerprint entries, #230), the fingerprint-preservation invariant, and the #183 seeding fix that closes the state-write race, plus the per-project creation lock that also covers the recreate destroy (#397).
-read_if: Changing readLiveProjectVM/resolveReconfigDecision/applyReconfigHomeAction/PlanReconfig, the env/secret/network/mount fingerprints or their display entries, the reconfig prompt or alone-apply warning, the ensure-vm.lock scope, or diagnosing a spurious VM rebuild or "network policy changed" prompt.
+read_if: Changing readLiveProjectVM/resolveReconfigDecision/applyReconfigHomeAction/PlanReconfig, the env/secret/network/mount fingerprints or their display entries, the nested-virt recreate trigger, the reconfig prompt or alone-apply warning, the ensure-vm.lock scope, or diagnosing a spurious VM rebuild or "network policy changed" prompt.
 ---
 
 # Project-VM reconfiguration decision
@@ -154,6 +154,13 @@ because the SDK's `Config()` leaves `cfg.Volumes` empty on every read-back. `rea
 `resolveReconfigDecision` calls `PlanReconfig`, so the three detectors see the VM's real `/tmp` (`size_mib`),
 `/workspace` (`quota_mib`), and `/home/dev` (`Named.name`) mounts. `rootDiskChange` reads `cfg.RootDisk`, which does
 round-trip, and is unaffected.
+
+`nestedVirtChange` reads the live `nested_virt` flag from the persisted config (`SandboxConfig.NestedVirt`, projected
+by `sandboxConfigFrom` from `Spec.Resources.NestedVirt`). A provider that leaves the field unavailable projects it as
+nil, which is treated as unknown and never triggers, matching the unknown-values rule in
+[specs/architecture/msb-seam.md](../architecture/msb-seam.md). Only a live true with a desired `NestedVirt` of false
+fires — the recreate revokes guest KVM — while a desired true against a false or nil VM keeps the existing
+next-recreate behavior.
 
 Until #223 landed, all three compared against an always-empty `cfg.Volumes` and never fired, so a changed `tmp_size`
 or `workspace-quota` on an existing VM was silently ignored until an unrelated recreate — behaviour the launcher's own
