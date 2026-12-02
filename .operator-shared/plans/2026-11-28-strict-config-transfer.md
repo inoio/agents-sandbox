@@ -52,13 +52,14 @@ that Part B delegates here. Where the two differ in detail, this plan governs th
 - [ ] Use the dated [harness schema evidence guide](../guides/harness-config-schema-evidence.md) as the
   inventory baseline. Revalidate each entry against current-main profiles/docs and the exact installed/tested
   harness version; the guide is evidence with explicit gaps, not an authorization list.
-- [ ] Inspect current-main parser APIs for duplicate-key/source-location support before choosing an API.
+- [x] Inspect current-main parser APIs for duplicate-key/source-location support before choosing an API
+  (decided: [Task 0 record](2026-12-03-strict-transfer-task0.md) §1).
   JSON5 currently reduces objects to maps; a second decode of that map cannot recover duplicates. Prefer
   existing parser facilities. If adequate strict parsing needs a dependency change or a bounded syntax
   subset, present that concrete choice before proceeding; do not write an independent regex grammar.
 - [ ] Define a single strict transfer-document API in `configdecode`, with a bounded structural result,
   duplicate/ambiguity refusal, and safe reason codes. Ordinary launcher loading need not silently change.
-- [ ] Establish whether supported permission/pattern objects depend on member insertion order, not only
+- [x] Establish whether supported permission/pattern objects depend on member insertion order, not only
   array order. Characterize overlapping rules in both orders against the pinned harness contract. Choose
   an order-preserving transfer representation/serializer where needed; an unordered Go map is not proof
   of preserved behavior.
