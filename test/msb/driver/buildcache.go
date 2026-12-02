@@ -3,6 +3,7 @@ package driver
 import (
 	"bytes"
 	"encoding/csv"
+	"slices"
 	"strings"
 )
 
@@ -28,6 +29,11 @@ const (
 // so every build restores and exports its own cache location; a single shared
 // location would keep only the last build's chain (see keyCacheSpec).
 func withImageCache(env, inherited []string, variant string) []string {
+	// Clone before appending: the two concurrent prebuilds derive their env from
+	// IsolatedEnv's result, whose slice capacity can exceed its length, so an
+	// append without cloning could write into a backing array the other build's
+	// env still shares.
+	env = slices.Clone(env)
 	for _, pair := range []struct{ harness, launcher string }{
 		{smokeImageCacheFromEnv, launcherImageCacheFromEnv},
 		{smokeImageCacheToEnv, launcherImageCacheToEnv},
@@ -94,10 +100,12 @@ func splitCacheSpec(spec string) []string {
 func joinCacheSpec(parts []string) string {
 	var buf bytes.Buffer
 	writer := csv.NewWriter(&buf)
+	// gomutants:disable-next-line BRANCH_IF,CONDITIONALS_NEGATION reason="csv.Writer over a bytes.Buffer cannot fail, so the fallback is unreachable"
 	if err := writer.Write(parts); err != nil {
 		return strings.Join(parts, ",")
 	}
 	writer.Flush()
+	// gomutants:disable-next-line BRANCH_IF,CONDITIONALS_NEGATION reason="csv.Writer over a bytes.Buffer cannot fail, so the fallback is unreachable"
 	if err := writer.Error(); err != nil {
 		return strings.Join(parts, ",")
 	}

@@ -488,6 +488,20 @@ func TestIsolatedEnvKeepsDockerEndpoint(t *testing.T) {
 	}
 }
 
+// TestIsolatedEnvDefaultsDockerConfig pins that a child without an inherited
+// DOCKER_CONFIG falls back to the host's ~/.docker. The prebuild parent primes
+// the cache through docker.RealClient(), which resolves the active context from
+// that dir; the reset HOME would otherwise hide it and the child would use the
+// default socket instead.
+func TestIsolatedEnvDefaultsDockerConfig(t *testing.T) {
+	hostHome := t.TempDir()
+	t.Setenv("HOME", hostHome)
+	got := envValue(IsolatedEnv("/root", "/root", []string{"PATH=/usr/bin"}), "DOCKER_CONFIG")
+	if want := filepath.Join(hostHome, ".docker"); got != want {
+		t.Errorf("DOCKER_CONFIG = %q, want the host default %q", got, want)
+	}
+}
+
 // TestIsolatedEnvDefaultsTerm pins the TERM fallback: an absent, empty, or
 // "dumb" inherited value is replaced with a modern terminfo entry, and any
 // other value passes through.

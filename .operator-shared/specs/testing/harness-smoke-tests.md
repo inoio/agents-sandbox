@@ -265,7 +265,9 @@ configuration or state. Each run creates one temp root, shared by all subtests, 
 - the child deliberately keeps `DOCKER_HOST`, `DOCKER_CONTEXT`, and `DOCKER_CONFIG`: they carry the host
   docker endpoint the runner-image build needs and hold no agents-sandbox config or state, so keeping them
   does not weaken the isolation — and the docker preflight runs under the same isolated environment, before
-  any image build, so it can never certify a daemon the child cannot reach;
+  any image build, so it can never certify a daemon the child cannot reach. When the host exports no
+  `DOCKER_CONFIG`, `driver.IsolatedEnv` defaults it to the host's `~/.docker`, since the reset `HOME` would
+  otherwise hide the active context `docker.RealClient()` resolved in the parent;
 - the launcher readiness-timeout overrides reach the child through the suite's **own namespace**, not the
   launcher's: `AGENTS_SANDBOX_MSB_DOCKER_READY_TIMEOUT` / `AGENTS_SANDBOX_MSB_DAEMON_READY_TIMEOUT` (set by the
   in-guest `make test-msb-in-vm`) are rewritten to `AGENTS_SANDBOX_DOCKER_READY_TIMEOUT` /
@@ -284,7 +286,8 @@ configuration or state. Each run creates one temp root, shared by all subtests, 
   exports its own cache location rather than sharing one the last build would overwrite. Like the token, they cross only
   the prebuild child (the harness runs and the `shell` build nothing) and only through the suite's namespace, so a host
   that happens to export the launcher's variables keeps the isolation the allowlist provides. The hosted `msb` workflow
-  sets them to its own GHCR ref; a local run leaves them unset, which crosses nothing. A registry cache needs the
+  sets them to its own GHCR ref, writing (`..._TO`) only on a main push so a dispatch on another ref cannot overwrite the
+  cache the nightly reads; a local run leaves them unset, which crosses nothing. A registry cache needs the
   credential the isolated `HOME` hides, so the workflow exports `DOCKER_CONFIG` (another allowlist entry) before
   `docker login`, and a local run against a private cache must do the same;
 - the child gets a sized terminal — the parent's window when the test process has a tty, else 40×120 — so a
