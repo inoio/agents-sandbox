@@ -639,6 +639,38 @@ func TestSandboxOptionsProjectSpec(t *testing.T) {
 	}
 }
 
+// TestSandboxOptionsProjectResourceBoundsAtOne pins the zero-guard boundary of
+// resourceOptions: each CPU/memory bound set to the minimum non-zero value must
+// still emit its option, so a guard widened to "!= 1" cannot silently drop it.
+func TestSandboxOptionsProjectResourceBoundsAtOne(t *testing.T) {
+	opts, err := sandboxOptions(SandboxSpec{
+		Image:        "img:1",
+		CPUs:         1,
+		MaxCPUs:      1,
+		MemoryMiB:    1,
+		MaxMemoryMiB: 1,
+	})
+	if err != nil {
+		t.Fatalf("sandboxOptions: %v", err)
+	}
+	var cfg msbSdk.SandboxConfig
+	for _, opt := range opts {
+		opt(&cfg)
+	}
+	if cfg.CPUs != 1 {
+		t.Errorf("CPUs = %d, want 1", cfg.CPUs)
+	}
+	if cfg.MaxCPUs != 1 {
+		t.Errorf("MaxCPUs = %d, want 1", cfg.MaxCPUs)
+	}
+	if cfg.MemoryMiB != 1 {
+		t.Errorf("MemoryMiB = %d, want 1", cfg.MemoryMiB)
+	}
+	if cfg.MaxMemoryMiB != 1 {
+		t.Errorf("MaxMemoryMiB = %d, want 1", cfg.MaxMemoryMiB)
+	}
+}
+
 // TestSandboxOptionsProjectNestedVirt pins that a spec requesting nested
 // virtualization emits WithNestedVirt(true), while a default spec emits no
 // option at all so the runtime's off default is inherited.
