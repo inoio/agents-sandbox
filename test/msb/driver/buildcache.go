@@ -100,12 +100,12 @@ func splitCacheSpec(spec string) []string {
 func joinCacheSpec(parts []string) string {
 	var buf bytes.Buffer
 	writer := csv.NewWriter(&buf)
-	// gomutants:disable-next-line BRANCH_IF,CONDITIONALS_NEGATION reason="csv.Writer over a bytes.Buffer cannot fail, so the fallback is unreachable"
+	// gomutants:disable-next-line BRANCH_IF reason="csv.Writer over a bytes.Buffer cannot fail, so the fallback is unreachable"
 	if err := writer.Write(parts); err != nil {
 		return strings.Join(parts, ",")
 	}
 	writer.Flush()
-	// gomutants:disable-next-line BRANCH_IF,CONDITIONALS_NEGATION reason="csv.Writer over a bytes.Buffer cannot fail, so the fallback is unreachable"
+	// gomutants:disable-next-line BRANCH_IF reason="csv.Writer over a bytes.Buffer cannot fail, so the fallback is unreachable"
 	if err := writer.Error(); err != nil {
 		return strings.Join(parts, ",")
 	}

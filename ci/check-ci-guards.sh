@@ -602,7 +602,7 @@ fi
 # inside it is.
 top_level_on_block() {
   awk '
-    /^on:[[:space:]]*$/ { in_on = 1; print; next }
+    /^on:/ { in_on = 1; print; next }
     in_on && /^[^[:space:]#]/ { in_on = 0 }
     in_on { print }
   ' "$1"

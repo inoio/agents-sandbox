@@ -286,10 +286,10 @@ configuration or state. Each run creates one temp root, shared by all subtests, 
   exports its own cache location rather than sharing one the last build would overwrite. Like the token, they cross only
   the prebuild child (the harness runs and the `shell` build nothing) and only through the suite's namespace, so a host
   that happens to export the launcher's variables keeps the isolation the allowlist provides. The hosted `msb` workflow
-  sets them to its own GHCR ref, writing (`..._TO`) only on a main push so a dispatch on another ref cannot overwrite the
-  cache the nightly reads; a local run leaves them unset, which crosses nothing. A registry cache needs the
-  credential the isolated `HOME` hides, so the workflow exports `DOCKER_CONFIG` (another allowlist entry) before
-  `docker login`, and a local run against a private cache must do the same;
+  sets them to its own GHCR ref, writing (`..._TO`) only on a run whose ref is `refs/heads/main`, so a dispatch on
+  another ref cannot overwrite the cache the nightly reads; a local run leaves them unset, which crosses nothing. A
+  registry cache needs the credential the isolated `HOME` hides, so the workflow exports `DOCKER_CONFIG` (another
+  allowlist entry) before `docker login`, and a local run against a private cache must do the same;
 - the child gets a sized terminal — the parent's window when the test process has a tty, else 40×120 — so a
   full-screen TUI does not render into a zero-column terminal;
 - the working directory is a temp project dir, so project config and the derived slug are throwaway;

@@ -507,6 +507,15 @@ func TestCIGuards(t *testing.T) {
 		ciGuardsExpect(t, f.root, 0, "")
 	})
 
+	t.Run("msb on: with a trailing comment", func(t *testing.T) {
+		t.Parallel()
+		f := newCIGuardsFixture(t)
+		// A comment on the `on:` line must not stop the block extraction and
+		// emit a spurious "has neither".
+		f.replace(".github/workflows/msb.yml", "on:\n", "on:  # triggers\n")
+		ciGuardsExpect(t, f.root, 0, "")
+	})
+
 	t.Run("this repository", func(t *testing.T) {
 		t.Parallel()
 		ciGuardsExpect(t, repositoryRoot(t), 0, "")

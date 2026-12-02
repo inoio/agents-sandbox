@@ -97,7 +97,7 @@ func IsolatedEnv(root, homeBase string, inherited []string) []string {
 		}
 	}
 
-	env := make([]string, 0, len(isolatedEnvKeep)+8)
+	env := make([]string, 0, len(isolatedEnvKeep)+7)
 	for _, name := range isolatedEnvKeep {
 		if name == EnvTerm {
 			continue

@@ -68,9 +68,10 @@ jobs:
       # The driver forwards these into the launcher `build` child, keyed per
       # image (test/msb/driver/buildcache.go). The ref is the suite's own, so a
       # nightly restores the layers the previous night exported; the first run
-      # is cold. Only a main push exports (`integration-cache-writer`'s
-      # single-writer model): a dispatch on another ref reads the cache but must
-      # not overwrite what the nightly reads. An empty value crosses nothing.
+      # is cold. Only a run on `refs/heads/main` exports
+      # (`integration-cache-writer`'s single-writer model): a dispatch on
+      # another ref reads the cache but must not overwrite what the nightly
+      # reads. An empty value crosses nothing.
       AGENTS_SANDBOX_MSB_IMAGE_CACHE_FROM: type=registry,ref=ghcr.io/inoio/agents-sandbox:msb-buildcache
       AGENTS_SANDBOX_MSB_IMAGE_CACHE_TO: ${{ github.ref == 'refs/heads/main' && 'type=registry,ref=ghcr.io/inoio/agents-sandbox:msb-buildcache,mode=max' || '' }}
     steps:
@@ -150,7 +151,7 @@ jobs:
           work=$(mktemp -d)
           curl -fsSL "${base}/install.sh" -o "${work}/install.sh"
           curl -fsSL "${base}/checksums.sha256" -o "${work}/checksums.sha256"
-          (cd "${work}" && grep -F install.sh checksums.sha256 | sha256sum -c --quiet -)
+          (cd "${work}" && grep -E '[[:space:]]install\.sh$' checksums.sha256 | sha256sum -c --quiet -)
           MSB_INSTALL_VERSION="${version}" sh "${work}/install.sh"
           echo "$HOME/.local/bin" >> "$GITHUB_PATH"
       - name: Check the host
