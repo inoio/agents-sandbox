@@ -2,6 +2,7 @@ package analyser
 
 import (
 	"fmt"
+	"maps"
 	"path"
 	"strings"
 
@@ -10,11 +11,27 @@ import (
 )
 
 // exposedKeyFindings proposes, for each login store that holds a plain-text
-// API key, to move the key into an env secret.
-func exposedKeyFindings(exposed []readback.ExposedKey) []Finding {
+// API key, to move the key into an env secret. A conflicted name is skipped: the
+// conflict refused it everywhere, so neither the secret write nor the
+// store-provisioning write may be emitted for it. The conflict is reported once
+// per name; a name a static credential also claims is already reported by the
+// static findings, so staticClaimed suppresses a second report.
+func exposedKeyFindings(
+	exposed []readback.ExposedKey,
+	conflicted map[string]bool,
+	staticClaimed map[string]bool,
+) []Finding {
 	findings := make([]Finding, 0, len(exposed))
+	reported := maps.Clone(staticClaimed)
 	for _, key := range exposed {
-		findings = append(findings, exposedKeyFinding(key))
+		if !conflicted[key.EnvVar] {
+			findings = append(findings, exposedKeyFinding(key))
+			continue
+		}
+		if !reported[key.EnvVar] {
+			reported[key.EnvVar] = true
+			findings = append(findings, conflictingSecretFinding(key.EnvVar))
+		}
 	}
 	return findings
 }

@@ -1991,3 +1991,373 @@ func TestPlanWritesKeepsWritesAfterASkippedOrFileModeWrite(t *testing.T) {
 	require.Nil(t, refusal)
 	require.Len(t, plans, 2, "the file-mode and secret writes are planned past the text-only one")
 }
+
+// dependentManagedConfigFinding builds one per-slug managed-config finding whose
+// content references OPENAI_API_KEY as a placeholder: the dependency a secret
+// finding has to satisfy before the applier installs the file.
+func dependentManagedConfigFinding() Finding {
+	finding := managedConfigFinding("opencode.jsonc", `{"apiKey":"${OPENAI_API_KEY}"}`)
+	finding.Writes[0].ManagedConfig.RequiresEnvVars = []string{"OPENAI_API_KEY"}
+	return finding
+}
+
+// staticSecretFinding builds one per-slug OPENAI_API_KEY secret finding.
+func staticSecretFinding(hosts []string) Finding {
+	const envVar = "OPENAI_API_KEY"
+	return Finding{
+		Evidence: Evidence{Summary: "static credential " + envVar + " used at " + strings.Join(hosts, ", ")},
+		Writes: []Write{{
+			Scope:  ScopePerSlugUser,
+			Secret: &SecretWrite{EnvVar: envVar, Provider: "openai", Hosts: hosts},
+			Text:   "The per-slug user config scopes this secret, keyed by the repo slug.",
+		}},
+	}
+}
+
+// TestApplyRefusesAManagedConfigWithoutItsSecret: a managed-config content that
+// references ${ENVVAR} is installed only when a user-scope secret declares that
+// name, so a proposal the user never had written leaves no orphan placeholder.
+func TestApplyRefusesAManagedConfigWithoutItsSecret(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	cp := configpaths.Get()
+	ui, _ := interactiveUI()
+
+	results := Apply(
+		[]Finding{dependentManagedConfigFinding()},
+		ApplyOptions{Paths: cp, Slug: testSlug, Agent: testManagedConfigAgent, UI: ui, Mode: options.ModeRun},
+	)
+
+	require.Equal(t, OutcomeSkipped, results[0].Outcome, "%+v", results[0])
+	require.Contains(t, results[0].Note, "OPENAI_API_KEY")
+	assertNoFile(t, filepath.Join(cp.UserSlugConfigDir(testSlug), "opencode2", "opencode.jsonc"))
+}
+
+// TestApplyWritesAManagedConfigWhoseSecretIsDeclared: an existing compatible
+// declaration satisfies the dependency, so the config is installed and the
+// user's secret is reused, not overwritten.
+func TestApplyWritesAManagedConfigWhoseSecretIsDeclared(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	cp := configpaths.Get()
+	scopeDir := cp.UserSlugConfigDir(testSlug)
+	require.NoError(t, envsecret.WriteSecretSpec(scopeDir, "OPENAI_API_KEY", envsecret.SecretSpec{
+		Value: "sk-existing",
+		Hosts: []string{"api.openai.example"},
+	}))
+	ui, _ := interactiveUI()
+	const content = `{"apiKey":"${OPENAI_API_KEY}"}`
+
+	results := Apply(
+		[]Finding{dependentManagedConfigFinding()},
+		ApplyOptions{Paths: cp, Slug: testSlug, Agent: testManagedConfigAgent, UI: ui, Mode: options.ModeRun},
+	)
+
+	require.Equal(t, OutcomeApplied, results[0].Outcome, "%+v", results[0])
+	require.JSONEq(t, content, readFile(t, filepath.Join(scopeDir, "opencode2", "opencode.jsonc")))
+	require.Contains(t, readFile(t, filepath.Join(scopeDir, "env.secret.yaml")), "sk-existing",
+		"the existing declaration is reused, not overwritten")
+}
+
+// TestApplyDeclinedSecretDoesNotInstallTheDependentConfig: the secret finding and
+// the managed-config finding apply separately, so a declined secret has to leave
+// the dependent config unwritten rather than install an unresolvable placeholder.
+func TestApplyDeclinedSecretDoesNotInstallTheDependentConfig(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	cp := configpaths.Get()
+	ui := &termiotest.Mock{IsInteractiveResult: true}
+	ui.SelectFn = func(prompt string, _ []termio.Choice, _ string) (string, error) {
+		if strings.Contains(prompt, "OPENAI_API_KEY") {
+			return skipFindingKey, nil
+		}
+		return applyFindingKey, nil
+	}
+
+	results := Apply(
+		[]Finding{
+			staticSecretFinding([]string{"api.openai.example"}),
+			dependentManagedConfigFinding(),
+		},
+		ApplyOptions{
+			Paths: cp, Slug: testSlug, Agent: testManagedConfigAgent, UI: ui, Mode: options.ModeRun,
+			SecretValue: func(SecretWrite) (string, bool) { return "sk-live", true },
+		},
+	)
+
+	require.Equal(t, OutcomeDeclined, results[0].Outcome, "%+v", results[0])
+	require.Equal(t, OutcomeSkipped, results[1].Outcome, "%+v", results[1])
+	require.Contains(t, results[1].Note, "OPENAI_API_KEY")
+	assertNoFile(t, filepath.Join(cp.UserSlugConfigDir(testSlug), "opencode2", "opencode.jsonc"))
+}
+
+// TestApplyFailedSecretDoesNotInstallTheDependentConfig: a secret file that
+// cannot be parsed fails the secret finding, and the dependent config is refused
+// for the same reason rather than installed against an unreadable declaration.
+func TestApplyFailedSecretDoesNotInstallTheDependentConfig(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	cp := configpaths.Get()
+	scopeDir := cp.UserSlugConfigDir(testSlug)
+	require.NoError(t, os.MkdirAll(scopeDir, 0o700))
+	testutil.WritePath(t, filepath.Join(scopeDir, "env.secret.yaml"), "OPENAI_API_KEY: [broken\n")
+	ui, _ := interactiveUI()
+
+	results := Apply(
+		[]Finding{
+			staticSecretFinding([]string{"api.openai.example"}),
+			dependentManagedConfigFinding(),
+		},
+		ApplyOptions{
+			Paths: cp, Slug: testSlug, Agent: testManagedConfigAgent, UI: ui, Mode: options.ModeRun,
+			SecretValue: func(SecretWrite) (string, bool) { return "sk-live", true },
+		},
+	)
+
+	require.Equal(t, OutcomeSkipped, results[0].Outcome, "%+v", results[0])
+	require.Equal(t, OutcomeSkipped, results[1].Outcome, "%+v", results[1])
+	require.Contains(t, results[1].Note, "cannot be read",
+		"an unreadable declaration is reported as such, not as a missing one")
+	assertNoFile(t, filepath.Join(scopeDir, "opencode2", "opencode.jsonc"))
+}
+
+// TestApplyLeavesACredentialFreeConfigAloneWhenTheSecretFileIsUnreadable: a file
+// that references no placeholder has no dependency, so it is installed without
+// reading the secret file at all — an unreadable secret file must not block it.
+func TestApplyLeavesACredentialFreeConfigAloneWhenTheSecretFileIsUnreadable(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	cp := configpaths.Get()
+	scopeDir := cp.UserSlugConfigDir(testSlug)
+	require.NoError(t, os.MkdirAll(scopeDir, 0o700))
+	testutil.WritePath(t, filepath.Join(scopeDir, "env.secret.yaml"), "BROKEN: [oops\n")
+	ui, _ := interactiveUI()
+	const content = `{"model":"sonnet"}`
+
+	results := Apply(
+		[]Finding{managedConfigFinding("opencode.jsonc", content)},
+		ApplyOptions{Paths: cp, Slug: testSlug, Agent: testManagedConfigAgent, UI: ui, Mode: options.ModeRun},
+	)
+
+	require.Equal(t, OutcomeApplied, results[0].Outcome, "%+v", results[0])
+	require.JSONEq(t, content, readFile(t, filepath.Join(scopeDir, "opencode2", "opencode.jsonc")))
+}
+
+// TestApplyChecksEveryRequiredSecretName: a declared name does not end the check;
+// a later undeclared name still refuses the file.
+func TestApplyChecksEveryRequiredSecretName(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	cp := configpaths.Get()
+	require.NoError(t, envsecret.WriteSecretSpec(
+		cp.UserSlugConfigDir(testSlug),
+		"DECLARED",
+		envsecret.SecretSpec{Value: "v", Hosts: []string{"declared.example"}},
+	))
+	ui, _ := interactiveUI()
+	finding := managedConfigFinding("opencode.jsonc", `{"a":"${DECLARED}","b":"${MISSING}"}`)
+	finding.Writes[0].ManagedConfig.RequiresEnvVars = []string{"DECLARED", "MISSING"}
+
+	results := Apply(
+		[]Finding{finding},
+		ApplyOptions{Paths: cp, Slug: testSlug, Agent: testManagedConfigAgent, UI: ui, Mode: options.ModeRun},
+	)
+
+	require.Equal(t, OutcomeSkipped, results[0].Outcome, "%+v", results[0])
+	require.Contains(t, results[0].Note, "MISSING")
+	assertNoFile(t, filepath.Join(cp.UserSlugConfigDir(testSlug), "opencode2", "opencode.jsonc"))
+}
+
+// TestApplyIgnoresAProjectScopeDeclaration: the placeholder must be declared in a
+// user scope. A project-scope secret does not satisfy the dependency — it needs
+// its own approval, and the per-slug provisioned config is not in its scope — so
+// the file is refused rather than installed against a project-only declaration.
+func TestApplyIgnoresAProjectScopeDeclaration(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	cp := configpaths.Get()
+	projectDir := cp.ProjectConfigDir()
+	require.NoError(t, os.MkdirAll(projectDir, 0o700))
+	testutil.WritePath(t, filepath.Join(projectDir, "env.secret.yaml"),
+		"OPENAI_API_KEY:\n  value: sk-project\n  host: api.openai.example\n")
+	ui, _ := interactiveUI()
+
+	results := Apply(
+		[]Finding{dependentManagedConfigFinding()},
+		ApplyOptions{Paths: cp, Slug: testSlug, Agent: testManagedConfigAgent, UI: ui, Mode: options.ModeRun},
+	)
+
+	require.Equal(t, OutcomeSkipped, results[0].Outcome, "%+v", results[0])
+	require.Contains(t, results[0].Note, "no secret declares")
+	assertNoFile(t, filepath.Join(cp.UserSlugConfigDir(testSlug), "opencode2", "opencode.jsonc"))
+}
+
+// TestApplyRevalidatesUnderTheLock: the plan the user accepted is rebuilt under
+// the lock, so a declaration a cooperating launcher removed while the prompt was
+// open refuses the dependent config instead of installing an orphan placeholder.
+func TestApplyRevalidatesUnderTheLock(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	cp := configpaths.Get()
+	scopeDir := cp.UserSlugConfigDir(testSlug)
+	require.NoError(t, envsecret.WriteSecretSpec(scopeDir, "OPENAI_API_KEY", envsecret.SecretSpec{
+		Value: "sk-before",
+		Hosts: []string{"api.openai.example"},
+	}))
+	restore := acquireApplyLock
+	acquireApplyLock = func(string, string) (func(), error) {
+		// The prompt was open while a cooperating launcher dropped the
+		// declaration this finding depends on.
+		if err := os.Remove(filepath.Join(scopeDir, "env.secret.yaml")); err != nil {
+			return nil, err
+		}
+		return func() {}, nil
+	}
+	t.Cleanup(func() { acquireApplyLock = restore })
+
+	ui, _ := interactiveUI()
+	results := Apply(
+		[]Finding{dependentManagedConfigFinding()},
+		ApplyOptions{Paths: cp, Slug: testSlug, Agent: testManagedConfigAgent, UI: ui, Mode: options.ModeRun},
+	)
+
+	require.Equal(t, OutcomeSkipped, results[0].Outcome,
+		"%+v; the pre-prompt plan passed but the declaration is gone under the lock", results[0])
+	require.Contains(t, results[0].Note, "OPENAI_API_KEY")
+	assertNoFile(t, filepath.Join(scopeDir, "opencode2", "opencode.jsonc"))
+}
+
+// TestApplyRevalidationReportsAReadError: a declaration that becomes unreadable
+// while the prompt is open refuses the file with the read error on the result, so
+// the failure is not reported as a merely missing declaration.
+func TestApplyRevalidationReportsAReadError(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	cp := configpaths.Get()
+	scopeDir := cp.UserSlugConfigDir(testSlug)
+	require.NoError(t, envsecret.WriteSecretSpec(scopeDir, "OPENAI_API_KEY", envsecret.SecretSpec{
+		Value: "sk-before",
+		Hosts: []string{"api.openai.example"},
+	}))
+	restore := acquireApplyLock
+	acquireApplyLock = func(string, string) (func(), error) {
+		broken := []byte("OPENAI_API_KEY: [broken\n")
+		if err := os.WriteFile(filepath.Join(scopeDir, "env.secret.yaml"), broken, 0o600); err != nil {
+			return nil, err
+		}
+		return func() {}, nil
+	}
+	t.Cleanup(func() { acquireApplyLock = restore })
+
+	ui, _ := interactiveUI()
+	results := Apply(
+		[]Finding{dependentManagedConfigFinding()},
+		ApplyOptions{Paths: cp, Slug: testSlug, Agent: testManagedConfigAgent, UI: ui, Mode: options.ModeRun},
+	)
+
+	require.Equal(t, OutcomeSkipped, results[0].Outcome, "%+v", results[0])
+	require.Contains(t, results[0].Note, "cannot be read")
+	require.NotEmpty(t, results[0].Err, "the read error is carried on the result")
+	assertNoFile(t, filepath.Join(scopeDir, "opencode2", "opencode.jsonc"))
+}
+
+// TestApplyTakesThePerSlugLockForAPerSlugWrite pins that a finding's per-slug
+// writes run under the slug's mutation lock, keyed on the repo slug (shared by
+// every checkout of the remote), and that the lock is released afterwards.
+func TestApplyTakesThePerSlugLockForAPerSlugWrite(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	cp := configpaths.Get()
+	var acquired []string
+	released := 0
+	restore := acquireApplyLock
+	acquireApplyLock = func(slug, name string) (func(), error) {
+		acquired = append(acquired, slug+"/"+name)
+		return func() { released++ }, nil
+	}
+	t.Cleanup(func() { acquireApplyLock = restore })
+
+	ui, _ := interactiveUI()
+	results := Apply(
+		[]Finding{staticSecretFinding([]string{"api.openai.example"})},
+		ApplyOptions{
+			Paths: cp, Slug: testSlug, UI: ui, Mode: options.ModeRun,
+			SecretValue: func(SecretWrite) (string, bool) { return "sk-live", true },
+		},
+	)
+
+	require.Equal(t, OutcomeApplied, results[0].Outcome, "%+v", results[0])
+	require.Equal(t, []string{testSlug + "/" + applyLockName}, acquired)
+	require.Equal(t, 1, released, "the lock is released after the write")
+}
+
+// TestApplyFailsWhenThePerSlugLockCannotBeTaken pins that a lock failure fails
+// the finding rather than writing without coordination.
+func TestApplyFailsWhenThePerSlugLockCannotBeTaken(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	cp := configpaths.Get()
+	restore := acquireApplyLock
+	acquireApplyLock = func(string, string) (func(), error) {
+		return nil, errors.New("lock unavailable")
+	}
+	t.Cleanup(func() { acquireApplyLock = restore })
+
+	ui, _ := interactiveUI()
+	results := Apply(
+		[]Finding{staticSecretFinding([]string{"api.openai.example"})},
+		ApplyOptions{
+			Paths: cp, Slug: testSlug, UI: ui, Mode: options.ModeRun,
+			SecretValue: func(SecretWrite) (string, bool) { return "sk-live", true },
+		},
+	)
+
+	require.Equal(t, OutcomeFailed, results[0].Outcome, "%+v", results[0])
+	require.Contains(t, results[0].Err, "lock unavailable")
+}
+
+// TestLockApplyDestinationKeysOnThePerSlugScope pins the lock's scope: a per-slug
+// write (the scope dir itself, or a managed-config file in its agent dir) takes
+// the slug lock, a project-scope write does not (the trust approvals gate it, and
+// the two lock kinds must not be held in an unbounded order), and a write with no
+// slug takes none.
+func TestLockApplyDestinationKeysOnThePerSlugScope(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	cp := configpaths.Get()
+	called := false
+	restore := acquireApplyLock
+	acquireApplyLock = func(string, string) (func(), error) {
+		called = true
+		return func() {}, nil
+	}
+	t.Cleanup(func() { acquireApplyLock = restore })
+
+	for _, tc := range []struct {
+		name string
+		plan plannedWrite
+		opts ApplyOptions
+		want bool
+	}{
+		{
+			name: "project scope",
+			plan: plannedWrite{dir: cp.ProjectConfigDir()},
+			opts: ApplyOptions{Paths: cp, Slug: testSlug},
+			want: false,
+		},
+		{
+			name: "per-slug scope dir",
+			plan: plannedWrite{dir: cp.UserSlugConfigDir(testSlug)},
+			opts: ApplyOptions{Paths: cp, Slug: testSlug},
+			want: true,
+		},
+		{
+			name: "per-slug agent dir",
+			plan: plannedWrite{dir: filepath.Join(cp.UserSlugConfigDir(testSlug), "opencode2")},
+			opts: ApplyOptions{Paths: cp, Slug: testSlug},
+			want: true,
+		},
+		{
+			name: "no slug",
+			plan: plannedWrite{dir: cp.UserSlugConfigDir(testSlug)},
+			opts: ApplyOptions{Paths: cp},
+			want: false,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			called = false
+			release, err := lockApplyDestination([]plannedWrite{tc.plan}, tc.opts)
+			require.NoError(t, err)
+			release()
+			require.Equal(t, tc.want, called, "lock taken = %v; want %v", called, tc.want)
+		})
+	}
+}

@@ -676,3 +676,26 @@ func readFile(t *testing.T, path string) string {
 	require.NoError(t, err)
 	return string(data)
 }
+
+// TestSecretSpecNames pins the declared-name lookup: an absent file declares
+// nothing, every top-level key of a present file is reported, and an unparsable
+// file is an error rather than an empty set, so a caller that must not install a
+// placeholder without its secret refuses instead of assuming absence.
+func TestSecretSpecNames(t *testing.T) {
+	absent := t.TempDir()
+	names, err := SecretSpecNames(absent)
+	require.NoError(t, err)
+	require.Equal(t, map[string]bool{}, names, "an absent file declares nothing")
+
+	present := t.TempDir()
+	require.NoError(t, WriteSecretSpec(present, "FOO", SecretSpec{Value: "v", Host: "a.example"}))
+	require.NoError(t, WriteSecretSpec(present, "BAR", SecretSpec{Value: "v", Host: "b.example"}))
+	names, err = SecretSpecNames(present)
+	require.NoError(t, err)
+	require.Equal(t, map[string]bool{"FOO": true, "BAR": true}, names)
+
+	broken := t.TempDir()
+	require.NoError(t, os.WriteFile(filepath.Join(broken, "env.secret.yaml"), []byte("FOO: [broken\n"), 0o600))
+	_, err = SecretSpecNames(broken)
+	require.Error(t, err, "an unparsable file is an error, not an empty set")
+}

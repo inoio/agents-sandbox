@@ -10,6 +10,12 @@ import (
 	"runtime"
 	"sync"
 	"time"
+
+	"github.com/inoio/agents-sandbox/internal/configpaths"
+	"github.com/inoio/agents-sandbox/internal/sandbox/docker"
+	"github.com/inoio/agents-sandbox/internal/sandbox/image"
+	"github.com/inoio/agents-sandbox/internal/sandbox/msb"
+	"github.com/inoio/agents-sandbox/internal/termio"
 )
 
 const (
@@ -196,7 +202,7 @@ func BuildHarnessImages(tb TB, root string, pairs []ProjectAgent) error {
 
 	//testenv:allow the prebuild runs under the host environment it authenticates from
 	inherited := os.Environ()
-	env := WithGitHubToken(IsolatedEnv(root, root, inherited), inherited)
+	baseEnv := WithGitHubToken(IsolatedEnv(root, root, inherited), inherited)
 	for _, pair := range pairs {
 		if err := os.MkdirAll(ProjectDir(root, pair.Project), 0o750); err != nil {
 			return fmt.Errorf("create project dir for %s: %w", pair.Project, err)
@@ -215,7 +221,7 @@ func BuildHarnessImages(tb TB, root string, pairs []ProjectAgent) error {
 			build := exec.CommandContext(ctx, smokeBinary, args...)
 
 			build.Dir = ProjectDir(root, pair.Project)
-			build.Env = env
+			build.Env = withImageCache(baseEnv, inherited, imageCacheVariant(pair))
 			started := time.Now()
 			out, err := build.CombinedOutput()
 			// The prebuild is the suite's dominant one-off cost (a docker build
@@ -240,8 +246,125 @@ func BuildHarnessImages(tb TB, root string, pairs []ProjectAgent) error {
 		})
 	}
 	builds.Wait()
-	return errors.Join(buildErrors...)
+	return finishHarnessImageBuilds(tb, root, buildErrors)
 }
+
+// finishHarnessImageBuilds joins the per-image build errors and, when every
+// build succeeded, primes the suite image cache. The prime is skipped on a build
+// failure: the cache would be primed against an incomplete image set, and the
+// build failure is what the caller must see.
+func finishHarnessImageBuilds(tb TB, root string, buildErrors []error) error {
+	if err := errors.Join(buildErrors...); err != nil {
+		return err
+	}
+	return primeSuiteImageCache(tb, root)
+}
+
+// realMsbGet captures the production microsandbox client factory before TestMain
+// installs the fail-fast mock, so the prebuild's prime can drive the real SDK
+// while every in-process seam in the suite keeps its fail-fast net.
+var realMsbGet = msb.Get
+
+// primeSuiteImageCache refreshes the runner-image cache in the suite's
+// microsandbox home. It pays the one-time post-crossing reload the launcher runs
+// before its first sandbox-creating command; without it the first harness's
+// startup carries the multi-GB reload inside its readiness budget, which
+// claude-code's scaled 75s marker wait does not survive on a cold root. It is a
+// seam so the driver's unit tests drive the prebuild's call without a docker
+// daemon or a runtime.
+var primeSuiteImageCache = func(tb TB, root string) error {
+	tb.Helper()
+	home := suiteRuntimeHome(root)
+	if err := pointRuntimeAt(root, home); err != nil {
+		return fmt.Errorf("point the runtime at %s: %w", home, err)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), prepareTimeout)
+	defer cancel()
+	var ui cacheRefreshUI
+	started := time.Now()
+	report, err := image.RefreshRunnerImages(
+		ctx,
+		docker.RealClient(),
+		realMsbGet(),
+		ui,
+		msb.PinnedRuntimeVersion(),
+	)
+	tb.Logf(
+		"primed the runner image cache in %s in %s (%d reloaded, %d removed)",
+		home,
+		time.Since(started).Round(time.Millisecond),
+		len(report.Reloaded),
+		len(report.Removed),
+	)
+	if err != nil {
+		return fmt.Errorf("prime the runner image cache: %w", err)
+	}
+	return nil
+}
+
+// suiteRuntimeHome is the microsandbox home IsolatedEnv points every harness's
+// launcher at: the private "msb" dir under the shared XDG data dir, which is
+// configpaths.MSBHome() for the isolated env.
+func suiteRuntimeHome(root string) string {
+	return filepath.Join(root, dataDirName, "agents-sandbox", "msb")
+}
+
+// pointRuntimeAt points the SDK and the launcher's path resolver at home. The
+// SDK resolves its home from MSB_HOME; configpaths is overridden so MSBHome()
+// names the suite's data dir rather than the host's. The override builds on the
+// real resolver rather than configpathstest, because the shared driver must not
+// link testing (TestDriverClosureLinksNoTesting).
+//
+// The home is left installed: no later in-process caller needs the host home,
+// and the harness subprocesses build their own env (IsolatedEnv drops MSB_HOME),
+// so the process-global value cannot leak into a run.
+func pointRuntimeAt(root, home string) error {
+	//testenv:allow the prebuild prime must point the real SDK at the suite's microsandbox home
+	if err := os.Setenv("MSB_HOME", home); err != nil {
+		return err
+	}
+	dataDir := filepath.Join(root, dataDirName, "agents-sandbox")
+	configpaths.Get = func() configpaths.ConfigPaths {
+		return suiteConfigPaths{ConfigPaths: configpaths.NewRealConfigPaths(), dataDir: dataDir}
+	}
+	return nil
+}
+
+// suiteConfigPaths serves the suite's data dir while delegating every other path
+// to the real resolver.
+type suiteConfigPaths struct {
+	configpaths.ConfigPaths
+
+	dataDir string
+}
+
+func (p suiteConfigPaths) UserDataDir() string { return p.dataDir }
+
+// cacheRefreshUI is the prebuild prime's UI: a silent termio.Logger and
+// SpinnerFactory. The driver implements it locally rather than using termiotest,
+// because the shared driver must not link testing.
+type cacheRefreshUI struct{}
+
+func (cacheRefreshUI) Info(string)             {}
+func (cacheRefreshUI) Infof(string, ...any)    {}
+func (cacheRefreshUI) Warn(string)             {}
+func (cacheRefreshUI) Warnf(string, ...any)    {}
+func (cacheRefreshUI) Error(string, error)     {}
+func (cacheRefreshUI) Errorf(string, ...any)   {}
+func (cacheRefreshUI) Verbose(string)          {}
+func (cacheRefreshUI) Verbosef(string, ...any) {}
+func (cacheRefreshUI) Spinner(string) termio.Spinner {
+	return noopSpinner{}
+}
+
+func (cacheRefreshUI) Spinnerf(string, ...any) termio.Spinner {
+	return noopSpinner{}
+}
+
+type noopSpinner struct{}
+
+func (noopSpinner) Stop()           {}
+func (noopSpinner) StopError(error) {}
 
 // ImageBuildArgs is the launcher invocation that builds agentName's runner
 // image in the current project dir, docker-enabled when docker is set.
@@ -276,7 +399,7 @@ func BuildProjectImage(root, binary, projectDir, agentName string) error {
 	build := exec.CommandContext(ctx, binary, args...)
 
 	build.Dir = projectDir
-	build.Env = WithGitHubToken(IsolatedEnv(root, root, inherited), inherited)
+	build.Env = withImageCache(WithGitHubToken(IsolatedEnv(root, root, inherited), inherited), inherited, agentName)
 	if out, err := build.CombinedOutput(); err != nil {
 		return fmt.Errorf("build %s image for %s: %w\n%s", agentName, projectDir, err, out)
 	}

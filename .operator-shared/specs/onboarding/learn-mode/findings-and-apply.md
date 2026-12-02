@@ -54,7 +54,8 @@ a finding that cannot produce a provisionable spec writes nothing.
 
 The [strict automatic-transfer contract](config-transfer.md) is the target replacement for #849. The
 heuristic behavior described below is the current implementation, not evidence that the strict target
-is implemented. In particular, proposed secret entries do not yet establish successful Apply dependencies.
+is implemented. In particular, a declaration's `placeholder:` and host/header scope are not yet checked
+against the config's use; only the declaration's presence is verified.
 A follow-up (not #849) adds one confirmation for a changed security-relevant write-back candidate under
 `Save all`; the current accept-all semantics in Applying below remain in force until that lands.
 
@@ -62,8 +63,16 @@ The after-run copies an agent config file the session authored into the per-slug
 directory as a managed snippet, so the launcher owns it on the next run. Each **static secret value** in the copied
 content is replaced by its **placeholder**, which is also recorded on the secret's `env.secret.yaml` entry, so the
 runtime substitutes it in flight for the allowed hosts; the value never appears in the finding, the artefact, or a
-log. A placeholder never appears without its entry: a credential the analysis will not propose as a secret (no host,
-no env-var name) leaves the whole file uncopied rather than copied with an orphan `${ENVVAR}` or a raw sibling value.
+log. A placeholder the write-back introduces never appears without its entry: a credential the analysis will
+not propose as a secret (no host, no env-var name) leaves the whole file uncopied rather than copied with an orphan
+`${ENVVAR}` or a raw sibling value.
+The applier installs the managed file only while every placeholder the write-back introduced — each `${ENVVAR}`,
+or a native-indirection name — is declared in a user-scope `env.secret.yaml`, re-read at apply time. A secret
+finding the user declined, skipped, or that was not installed leaves the placeholder without a proposed entry, so the
+write-back refuses the file unless a user-scope declaration already provides that name; it never installs the file
+against the proposal alone. A file that holds a credential whose name two sources claim with a different value or
+host/header scope is refused whole as well, because substituting it would scope one value to the other's hosts or
+header scope.
 Only a file the agent's **snippet pattern** matches is proposed — a candidate the merge never reads (a reserved
 config-family name such as opencode's `config.json`, or any name outside the pattern) would be a managed write that
 takes no effect. The shared predicate `agent.MergesSnippetName` carries the pattern match; the host seed applies the
@@ -156,10 +165,12 @@ finding.
   allows ([why](#why-attribution-does-not-add-hosts)). Those values are never persisted, so `config learn`
   does not use credential attribution. One write carries one host list and one header list, so hosts that received the
   value in different headers are not combined. Whenever attribution does not apply, the write falls back to the endpoint
-  and header hint of the same config entry (the read-back `Credential.Hosts`). It is proposed once per env-var name: when
-  the read-back finds the same name in more than one source, the proposal scopes it to the union of their hosts. When
-  neither yields a host the secret is not migrated — no finding is emitted, and the proposal asks nothing at apply time. A static credential with no configured env-var
-  name cannot be scoped and is likewise not proposed. A learned value never produces `allow_any_host_dangerous`.
+  and header hint of the same config entry (the read-back `Credential.Hosts`). It is proposed once per env-var name, and
+  only when every source that names it agrees on the value and the host/header scope: a name two sources claim with a
+  different value or scope is **ambiguous**, reported and never migrated — never unioned, and never resolved to the
+  first or last source. When no source yields a host the secret is not migrated either — no finding is emitted, and the
+  proposal asks nothing at apply time. A static credential with no configured env-var name cannot be scoped and is
+  likewise not proposed. A learned value never produces `allow_any_host_dangerous`.
 - **Network changes are proposed as a diff**: `network.profile = none` plus `network.egress-allow` set to the
   current allow set **∪** the observed destinations. A successful response is used; an accepted CONNECT tunnel is
   retained as a conservative candidate, even when every terminating handshake failed. Pinning and missing session-CA
@@ -226,6 +237,12 @@ against a compromised guest.
   when the evidence changes. The hash is canonical — list fields are sorted — so it is stable across runs for the
   same observation and changes with any evidence change. The record lives in the user state dir, keyed by repo slug,
   so it survives a config-dir reset and is shared by clones.
+- A per-slug finding's writes are planned and written under the repo slug's mutation lock
+  (`state.AcquireSlugLock`, under the never-deleted state lock directory), taken after the prompt, so two cooperating
+  launchers on different checkouts or agents of the same remote cannot interleave their secret and managed-config
+  writes. The plan is rebuilt under the lock, so the declarations and target state it read while the prompt was open
+  are the ones it writes against. A project-scope write takes no per-slug lock: the trust approvals gate it, and
+  holding the two lock kinds in an unbounded order would risk a deadlock.
 - A **report-only** finding (a write that carries only text) makes no machine change: the applier asks nothing and
   records no decline, and every caller that applies findings (the after-run summary and the `config learn` replay)
   prints its evidence and guidance as a warning.
@@ -233,7 +250,10 @@ against a compromised guest.
   value read from the store, in memory only) and, for a harness that reads it from its store (codex), the store is
   provisioned with the secret's `${ENVVAR}` placeholder. Both writes apply together, since a placeholder without its
   secret breaks the harness. A harness that reads the key from its environment (claude-code) gets the secret and a
-  one-time follow-up (`/logout`) for the key its existing home volume still holds.
+  one-time follow-up (`/logout`) for the key its existing home volume still holds. A login key claims its env-var
+  name like a static credential does: when it and another key or a static credential name the same env var with a
+  different value or host set, the name is ambiguous and refused (header hints are compared only between static
+  credentials, since a login key has none).
 - Before any write of an exposed-key finding, the applier validates the proposed `home:` document edit and refuses
   an existing mapping to the same target in the per-slug or project scope (including an equivalent relative spelling).
   Literal guest-path segments match case-sensitively. A refusal leaves the secret and provisioned source untouched;

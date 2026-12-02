@@ -128,6 +128,12 @@ type ManagedConfigWrite struct {
 	// Content is the file's bytes, holding a placeholder where a static secret
 	// value stood.
 	Content []byte
+	// RequiresEnvVars names the env-var declarations Content references as
+	// placeholders. The applier installs the file only when a user-scope secret
+	// declares each name, so a placeholder never lands without the secret it
+	// resolves to — the dependency the write rests on, not the proposal that
+	// named it. Empty for a credential-free file.
+	RequiresEnvVars []string
 }
 
 // HomeFileWrite provisions one file into the VM home from the scope: the

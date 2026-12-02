@@ -42,6 +42,11 @@ type volumeOpFunc func(
 // keep a build off the network.
 var agentVersionResolver image.AgentVersionResolver = image.DefaultAgentVersionResolver
 
+// buildRunnerImage is the standalone build command's injected image builder, so
+// a command test can capture the resolved BuildOptions without a docker daemon.
+// Production uses image.Build.
+var buildRunnerImage = image.Build
+
 // volumeOp describes one `volume` subcommand that replaces the project's home
 // volume (migrate, reset, edit).
 type volumeOp struct {
@@ -262,9 +267,19 @@ func buildBuildCmd(ui termio.UI) *cobra.Command {
 			}
 			client := msb.Get()
 			paths := configpaths.Get()
+			// The standalone build honors the same build-cache keys the run path
+			// does, so the CI-style GHCR cache is usable from the command that
+			// prebuilds the suite's runner images. Empty (the default) means no
+			// entry, and a nil resolver leaves the cache off.
+			cacheConfig := resolverFromContext(cmd.Context()).Config()
+			var cacheFrom, cacheTo []string
+			if cacheConfig != nil {
+				cacheFrom = runoptions.SingleCacheEntry(cacheConfig.ImageCacheFrom)
+				cacheTo = runoptions.SingleCacheEntry(cacheConfig.ImageCacheTo)
+			}
 			buildImage := func(ctx context.Context, key state.Key) (image.ImageInfo, error) {
 				agentVersion, userProvided := prepare.ResolveAgentVersionForBuild(key, agentVersionPin)
-				return image.Build(
+				return buildRunnerImage(
 					ctx,
 					docker.Get(),
 					client,
@@ -279,11 +294,8 @@ func buildBuildCmd(ui termio.UI) *cobra.Command {
 						UserProvided:   userProvided,
 						Docker:         resolveBuildDockerSetting(cmd),
 						ResolveVersion: agentVersionResolver,
-						// The system build command runs on a developer machine,
-						// not in CI, so it never publishes or consumes the CI
-						// build cache.
-						CacheFrom: nil,
-						CacheTo:   nil,
+						CacheFrom:      cacheFrom,
+						CacheTo:        cacheTo,
 					},
 					ui,
 				)

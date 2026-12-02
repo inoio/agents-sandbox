@@ -12,10 +12,13 @@ import (
 	"github.com/inoio/agents-sandbox/internal/configpaths"
 	"github.com/inoio/agents-sandbox/internal/configpaths/configpathstest"
 	"github.com/inoio/agents-sandbox/internal/projecttrust"
+	"github.com/inoio/agents-sandbox/internal/sandbox/docker"
 	"github.com/inoio/agents-sandbox/internal/sandbox/docker/dockertest"
 	"github.com/inoio/agents-sandbox/internal/sandbox/doctor/doctortest"
 	"github.com/inoio/agents-sandbox/internal/sandbox/image"
+	"github.com/inoio/agents-sandbox/internal/sandbox/msb"
 	"github.com/inoio/agents-sandbox/internal/sandbox/msb/msbtest"
+	"github.com/inoio/agents-sandbox/internal/termio"
 	"github.com/inoio/agents-sandbox/internal/termio/termiotest"
 )
 
@@ -47,6 +50,30 @@ func withMockAgentVersionResolver(t *testing.T, resolve image.AgentVersionResolv
 		agentVersionResolver = origResolver
 		runSeams = origSeams
 	})
+}
+
+// buildRunnerImageFunc is the signature of the standalone build command's
+// image-build seam (image.Build), named so the test helper reads clearly.
+type buildRunnerImageFunc = func(
+	context.Context,
+	docker.Client,
+	msb.ImageStore,
+	configpaths.ConfigPaths,
+	agent.Agent,
+	string,
+	[]byte,
+	image.BuildOptions,
+	termio.UI,
+) (image.ImageInfo, error)
+
+// withMockBuildRunnerImage installs a fake on the standalone build command's
+// image-build seam, so a test can capture the resolved image.BuildOptions
+// without a docker daemon. Production keeps image.Build.
+func withMockBuildRunnerImage(t *testing.T, build buildRunnerImageFunc) {
+	t.Helper()
+	orig := buildRunnerImage
+	buildRunnerImage = build
+	t.Cleanup(func() { buildRunnerImage = orig })
 }
 
 // FlagSet is a permutation of CLI flag arguments (one variation per test run).

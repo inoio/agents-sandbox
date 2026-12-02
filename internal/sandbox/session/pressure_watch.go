@@ -105,13 +105,14 @@ func (w *pressureWatcher) tick(
 }
 
 // stream folds streamed samples until the stream ends, an error arrives, or ctx
-// is cancelled. A stream that ends before delivering any sample — a Recv error,
-// or a clean (nil, nil) end, which is how the runtime reports an exited sandbox
-// or an absent metrics slot — closes the handle and falls back to polling
-// exactly once. Once a sample has arrived, a clean end means the sandbox
-// stopped and a Recv error is a transport or agentd failure; both just end the
-// loop (the error is kept in the summary), because polling would only fail. The
-// goroutine owns Close, so Close never races an in-flight Recv.
+// is cancelled. A stream that terminates before delivering any sample — a Recv
+// error, or a clean (nil, nil) end — closes the handle and falls back to polling
+// exactly once. Once a sample has arrived, either terminal signal ends the loop
+// and a Recv error is kept in the summary, because polling a dead VM would only
+// fail. The local runtime reports an exited sandbox as a Recv error
+// ("sandbox N is not running; metrics are unavailable") on the next tick, not as
+// a clean (nil, nil) end. The goroutine owns Close, so Close never races an
+// in-flight Recv.
 func (w *pressureWatcher) stream(
 	ctx context.Context,
 	sb msb.SandboxObserver,

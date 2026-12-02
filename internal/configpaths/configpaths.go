@@ -30,7 +30,7 @@ var Get = func() ConfigPaths {
 // NewRealConfigPaths returns the real resolver. It is the seam a relocated test
 // double builds on when it needs the real impl but cannot name the internal type.
 //
-//deadcode:ignore reason="test seam: only the configpathstest package builds the real resolver"
+//deadcode:ignore reason="test seam: only the configpathstest package and the msb launch driver build the real resolver"
 func NewRealConfigPaths() ConfigPaths {
 	return &realConfigPaths{}
 }

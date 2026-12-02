@@ -265,7 +265,9 @@ configuration or state. Each run creates one temp root, shared by all subtests, 
 - the child deliberately keeps `DOCKER_HOST`, `DOCKER_CONTEXT`, and `DOCKER_CONFIG`: they carry the host
   docker endpoint the runner-image build needs and hold no agents-sandbox config or state, so keeping them
   does not weaken the isolation — and the docker preflight runs under the same isolated environment, before
-  any image build, so it can never certify a daemon the child cannot reach;
+  any image build, so it can never certify a daemon the child cannot reach. When the host exports no
+  `DOCKER_CONFIG`, `driver.IsolatedEnv` defaults it to the host's `~/.docker`, since the reset `HOME` would
+  otherwise hide the active context `docker.RealClient()` resolved in the parent;
 - the launcher readiness-timeout overrides reach the child through the suite's **own namespace**, not the
   launcher's: `AGENTS_SANDBOX_MSB_DOCKER_READY_TIMEOUT` / `AGENTS_SANDBOX_MSB_DAEMON_READY_TIMEOUT` (set by the
   in-guest `make test-msb-in-vm`) are rewritten to `AGENTS_SANDBOX_DOCKER_READY_TIMEOUT` /
@@ -277,6 +279,17 @@ configuration or state. Each run creates one temp root, shared by all subtests, 
   60-requests/hour `api.github.com` limit. The launcher sends the token only to `api.github.com` — never into a VM,
   whose secrets come from config files — so keeping it host-side does not weaken the isolation. The harness runs and the
   docker-storage `shell` do not carry it: `--no-rebuild` leaves them nothing to resolve;
+- the **prebuild** env also carries the suite's BuildKit cache overrides: the suite-namespaced
+  `AGENTS_SANDBOX_MSB_IMAGE_CACHE_FROM` / `..._TO` are rewritten to the launcher's
+  `AGENTS_SANDBOX_IMAGE_CACHE_FROM` / `..._TO` in the child, each spec keyed to the image's variant
+  (`test/msb/driver/buildcache.go`: the agent name, `-docker` for the docker-enabled image) so every image restores and
+  exports its own cache location rather than sharing one the last build would overwrite. Like the token, they cross only
+  the prebuild child (the harness runs and the `shell` build nothing) and only through the suite's namespace, so a host
+  that happens to export the launcher's variables keeps the isolation the allowlist provides. The hosted `msb` workflow
+  sets them to its own GHCR ref, writing (`..._TO`) only on a run whose ref is `refs/heads/main`, so a dispatch on
+  another ref cannot overwrite the cache the nightly reads; a local run leaves them unset, which crosses nothing. A
+  registry cache needs the credential the isolated `HOME` hides, so the workflow exports `DOCKER_CONFIG` (another
+  allowlist entry) before `docker login`, and a local run against a private cache must do the same;
 - the child gets a sized terminal — the parent's window when the test process has a tty, else 40×120 — so a
   full-screen TUI does not render into a zero-column terminal;
 - the working directory is a temp project dir, so project config and the derived slug are throwaway;
@@ -294,6 +307,12 @@ The isolated data home forces microsandbox to install its private runtime and bu
 image on first run; that cost is paid once per run, during the image prebuild rather than inside any harness's
 TUI window. The prebuild builds each image in its own project dir, up to `prebuildConcurrency` (2) at a time,
 because the stage is dominated by the multi-GB `docker save | msb ImageLoad` transfer, which contends on disk.
+Once every build succeeded, the prebuild also **primes the runner-image cache**
+(`image.RefreshRunnerImages` in the suite's microsandbox home, `driver.primeSuiteImageCache`): the launcher runs
+that one-time post-crossing refresh before its first sandbox-creating command, and on a cold root it takes ~74s —
+inside the first harness's startup window, which claude-code's scaled 75s readiness marker does not survive. Paying
+it in the prebuild leaves the marker fresh, so no harness's readiness budget carries it. A build failure short-circuits
+before the prime, since the cache would be primed against an incomplete image set.
 The shared host docker daemon builds the runner images, as the existing `integration` tests already
 do. The suite's own process installs the fail-fast seam mocks in `TestMain`; `TestMain` does nothing else, so
 `compile-all`'s `-run=^$` stays a genuine no-op. The suite's phases run in an order that lets a host which
@@ -310,7 +329,10 @@ it unset and so takes a fresh root. `MSB_REUSE_ROOT` defaults to `/opt/asb-reuse
 and `/tmp` is a RAM-backed tmpfs on hosts where systemd mounts it as one (`/var/tmp` is too on many), which either
 exhausts at the largest runner image or spends the RAM — while `/opt` is disk-backed and still short enough for the
 socket budget. The `msb-reuse-root` target creates it as the current user where the parent allows it and otherwise
-prints the `sudo install -d` command, and the KVM guest's cloud-init pre-creates it. The default (unset) is a fresh
+prints the `sudo install -d` command, and the KVM guest's cloud-init pre-creates it. The root may not sit under a
+group- or other-writable ancestor: microsandbox refuses such a storage root as vulnerable to path substitution, so the
+hosted `msb` workflow overrides the default with `$HOME/asb-reuse` (the runner image's `/opt` is group-writable) and
+runs under `umask 022`. The default (unset) is a fresh
 root removed after the run; the reused directory is left in place. A reused root is held under an exclusive lock beside it for
 the run's lifetime, so a second run that shares the root waits rather than racing: the run that finishes first
 would otherwise sweep every sandbox in the shared home, destroying the other's live VMs.
@@ -348,7 +370,10 @@ waiting run only proceeds once the sweep sharing the root is done.
   provider so a CLI reaches its REPL; it is not a usable credential and sends nothing off the VM.
 - Replacing the mocked `internal/sandbox/vm` tests.
 - Agent version resolution, the upgrade prompt, or the image build.
-- Running on every PR (needs KVM, docker, network — host-only today) and a dedicated CI job.
+- Running on every PR. The suite needs KVM, docker, and network, so it stays off the merge path; a nightly (and manually
+  dispatched) GitHub-hosted job runs it as a best-effort acceptance tier (`.github/workflows/msb.yml`, `make
+  test-msb-in-vm`). GitHub-hosted x64 Linux runners expose `/dev/kvm` only through unsupported nested virtualization, and
+  the arm64 and macOS fleets expose none, so the job is never a required check.
 
 ## Risks and open items
 
