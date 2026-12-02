@@ -108,12 +108,10 @@ constraints are in [the observation channel](learn-mode/observation-channel.md).
 Phasing (landed): the spike (run 2026-11-15; S1 for opencode2 only), the read-back (S5), the analyser and `config
 harden` (S6/S8), the channel's own code (S4, which adds facts 4–7 and therefore UC2's detection signal), the `run
 --learn` invocation and after-run (S7), the managed-config write-back (S10), the inline read-back (S11), and the
-first-run flow (S9) have all landed. The `header_fields` scope derived from attribution remains deferred (#150).
+first-run flow (S9) have all landed. A secret scoped by attribution carries the observed `header_fields`.
 
 ## Deferred
 
-- A `header_fields` scope derived from attribution (`#150`): attribution names the header, so the scope can be derived
-  once the proxy exists, but narrowing substitution is a separate change.
 - UC2 signals that need an always-on observation channel; until the channel is permanent, UC2 detection is
   file-attributed only.
 - Promoting a per-slug proposal to the project scope as a first-class flow.

@@ -29,7 +29,7 @@ type Context struct {
 	// prompts maps a client to where its last prompt started, so a reply check
 	// only accepts what followed.
 	prompts map[*driver.Session]promptMark
-	// Stub is set by StepSeedStub: the host-side destination the journey's
+	// Stub is set by the step that seeds the stub: the host-side destination the journey's
 	// agent sends to, kept so a later step or a host accept can inspect it.
 	Stub StubProvider
 	// Browser is set by StepFakeHostBrowser: the host's link handler the
@@ -167,6 +167,7 @@ type Journey struct {
 	Steps     []Step
 }
 
-// hostGatewayNetwork is the network profile that admits the host gateway the
-// stub's default route names.
-const hostGatewayNetwork = "host"
+// hostNetwork is the network profile that admits the host: its gateway, which the
+// stub's default route names, and its interface addresses, which a proxied stub's
+// route names.
+const hostNetwork = "host"

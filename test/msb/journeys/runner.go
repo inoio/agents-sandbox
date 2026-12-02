@@ -138,7 +138,7 @@ func selectedProjectAgents(journeys []Journey, journey, harness string) []driver
 }
 
 // StepRequireOptIn skips the journey unless env is set: an opt-in journey,
-// such as the proxy spike, runs only when asked for.
+// such as the secret spike, runs only when asked for.
 func StepRequireOptIn(env, reason string) Step {
 	return Step{Name: "the run opts in with " + env, Run: func(*Context) error {
 		//testenv:allow an opt-in journey reads its own switch

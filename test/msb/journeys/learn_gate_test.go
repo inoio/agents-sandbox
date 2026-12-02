@@ -19,7 +19,7 @@ func TestLearnJourneysEnableTheExperimentalGate(t *testing.T) {
 		if !journeyNeedsTheLearnGate(journey) {
 			continue
 		}
-		seed := stepIndex(journey, stepSeedStubName)
+		seed := max(stepIndex(journey, stepSeedStubName), stepIndex(journey, stepSeedProxiedStubName))
 		enable := stepIndex(journey, stepEnableLearnModeName)
 		if enable < 0 {
 			t.Errorf("learn journey %q does not enable the experimental gate", journey.Name)

@@ -153,12 +153,19 @@ type fakeLearnRun struct {
 	finishErr   error
 	preserveErr error
 	finishInput learn.FinishInput
+	onFinish    func(learn.FinishInput)
 	events      *[]string
+	secrets     []msb.SecretEntry
 }
 
 func (f *fakeLearnRun) Overlay() network.Policy { return f.overlay }
 
 func (f *fakeLearnRun) Passive() bool { return f.passive }
+
+func (f *fakeLearnRun) SetCredentials(secrets []msb.SecretEntry) {
+	f.secrets = append([]msb.SecretEntry(nil), secrets...)
+	f.record("set-credentials")
+}
 
 func (f *fakeLearnRun) Stop() channel.Observation {
 	f.record("stop")
@@ -178,6 +185,9 @@ func (f *fakeLearnRun) Finish(_ context.Context, in learn.FinishInput) error {
 	f.record("finish")
 	f.finished = true
 	f.finishInput = in
+	if f.onFinish != nil {
+		f.onFinish(in)
+	}
 	return f.finishErr
 }
 

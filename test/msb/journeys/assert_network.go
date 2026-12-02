@@ -3,6 +3,7 @@ package journeys
 import (
 	"fmt"
 	"os"
+	"slices"
 	"strings"
 
 	"github.com/inoio/agents-sandbox/internal/configdecode"
@@ -29,11 +30,11 @@ func runNetworkPolicy(c *Context) network.Policy {
 // learning session narrowed or kept the posture instead of widening it. baseline
 // derives the run's pre-overlay policy from the context at run time, because the
 // journey literal predates the Context; runNetworkPolicy is the builder for a run
-// StepLaunch started. allowedEgress names the destinations the journey drove: the
-// analyser's lock unions the current allow set with the hosts the session used
+// StepLaunch started. The stub's host is admitted: the analyser's lock unions the
+// current allow set with the hosts the session used
 // (analyser.SessionFacts.networkFinding), so the journey's own destination must
 // not read as a widening.
-func StepAssertNetworkNotWidened(baseline func(*Context) network.Policy, allowedEgress ...string) Step {
+func StepAssertNetworkNotWidened(baseline func(*Context) network.Policy) Step {
 	return AsCheck(Step{Name: "the learned network policy is no wider than the run's", Run: func(c *Context) error {
 		dir, err := journeyScopeDir(c)
 		if err != nil {
@@ -44,6 +45,14 @@ func StepAssertNetworkNotWidened(baseline func(*Context) network.Policy, allowed
 			return err
 		}
 		after := baseline(c)
+		var allowedEgress []string
+		if c.Stub != nil {
+			host, err := contextStubHost(c)
+			if err != nil {
+				return err
+			}
+			allowedEgress = []string{host}
+		}
 		if widenedBeyond(learned, after, allowedEgress) {
 			return fmt.Errorf(
 				"the learned scope named a network posture beyond profiles %v / egress-allow %v: profiles %v, egress-allow %v",
@@ -55,6 +64,35 @@ func StepAssertNetworkNotWidened(baseline func(*Context) network.Policy, allowed
 		}
 		return nil
 	}})
+}
+
+// StepAssertNetworkLockedToStub asserts the scope's launcher config locks egress
+// and keeps the stub, the destination the session used.
+func StepAssertNetworkLockedToStub() Step {
+	return AsCheck(
+		Step{Name: "the learned network policy locks egress and keeps the stub", Run: func(c *Context) error {
+			host, err := contextStubHost(c)
+			if err != nil {
+				return err
+			}
+			dir, err := journeyScopeDir(c)
+			if err != nil {
+				return err
+			}
+			learned, err := scopeNetworkPosture(dir)
+			if err != nil {
+				return err
+			}
+			if !slices.Equal(learned.profiles, []network.Profile{network.ProfileNone}) ||
+				!slices.Contains(learned.egressAllow, host) {
+				return fmt.Errorf(
+					"the learned scope names profiles %v / egress-allow %v, want none with %s",
+					learned.profiles, learned.egressAllow, host,
+				)
+			}
+			return nil
+		}},
+	)
 }
 
 // networkPosture is the network policy a scope names: the profile(s) and the

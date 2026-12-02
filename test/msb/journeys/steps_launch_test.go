@@ -141,14 +141,99 @@ func TestStepAssertStubServedNeedsAStub(t *testing.T) {
 	}
 }
 
-func TestNewReplySinceReturnsOnlyAReplySentAfterThePrompt(t *testing.T) {
+func TestWaitForReplySinceNeedsAReplySentAfterThePrompt(t *testing.T) {
 	stub := repliesStub{replies: []string{"stub-reply-1", "stub-reply-2"}}
 
-	if got, err := newReplySince(stub, 1, time.Millisecond); err != nil || got != "stub-reply-2" {
-		t.Errorf("newReplySince(seen 1) = %q, %v; want stub-reply-2", got, err)
+	if err := waitForReplySince(stub, 1, time.Millisecond); err != nil {
+		t.Errorf("waitForReplySince(seen 1) = %v, want stub-reply-2 found", err)
 	}
-	if _, err := newReplySince(stub, 2, time.Millisecond); err == nil {
-		t.Error("newReplySince(seen 2) found a reply although none followed the prompt")
+	if err := waitForReplySince(stub, 2, time.Millisecond); err == nil {
+		t.Error("waitForReplySince(seen 2) found a reply although none followed the prompt")
+	}
+}
+
+// Another client's background request can take a numbered reply between this
+// client's prompt and its answer, so the first new reply need not be its own.
+func TestWaitForAnyReplyShownAcceptsAnyReplySentSinceThePrompt(t *testing.T) {
+	terminal := &fakeTerminal{output: []byte("stub-reply-1 prompt stub-reply-6")}
+	offset := len("stub-reply-1 ")
+
+	for name, tc := range map[string]struct {
+		replies []string
+		want    bool
+	}{
+		"own reply after another client's":  {replies: []string{"stub-reply-5", "stub-reply-6"}, want: true},
+		"own reply before another client's": {replies: []string{"stub-reply-6", "stub-reply-7"}, want: true},
+		"only another client's reply":       {replies: []string{"stub-reply-5"}, want: false},
+		"only a reply before the prompt":    {replies: []string{"stub-reply-1"}, want: false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			replies := func() []string { return tc.replies }
+			if got := waitForAnyReplyShown(terminal, offset, replies, time.Millisecond); got != tc.want {
+				t.Errorf("waitForAnyReplyShown = %v, want %v", got, tc.want)
+			}
+		})
+	}
+}
+
+func TestRepliesSinceLeavesOutTheRepliesBeforeThePrompt(t *testing.T) {
+	stub := repliesStub{replies: []string{"stub-reply-1", "stub-reply-2", "stub-reply-3"}}
+
+	if got, want := repliesSince(stub, 1), []string{"stub-reply-2", "stub-reply-3"}; !slices.Equal(got, want) {
+		t.Errorf("repliesSince(seen 1) = %v, want %v", got, want)
+	}
+}
+
+// The client's own reply may be sent while the wait already runs on another's.
+func TestWaitForAnyReplyShownTakesRepliesSentWhileItWaits(t *testing.T) {
+	terminal := &fakeTerminal{output: []byte("prompt stub-reply-6")}
+	polls := 0
+	replies := func() []string {
+		polls++
+		if polls == 1 {
+			return []string{"stub-reply-5"}
+		}
+		return []string{"stub-reply-5", "stub-reply-6"}
+	}
+
+	if !waitForAnyReplyShown(terminal, 0, replies, 5*time.Second) {
+		t.Error("waitForAnyReplyShown = false, want the reply sent after the first poll found")
+	}
+}
+
+func TestStepAssertReplyShownLogsDiagnosticsWhenStubSendsNoReply(t *testing.T) {
+	ctx := &Context{TB: t, Session: &driver.Session{}, Stub: repliesStub{}}
+	diagnosticsLogged := false
+	step := stepAssertReplyShown(time.Millisecond, func(got *Context) {
+		diagnosticsLogged = got == ctx
+	})
+
+	err := step.Run(ctx)
+	if err == nil || !strings.Contains(err.Error(), "no reply") {
+		t.Fatalf("step error = %v, want a missing-reply error", err)
+	}
+	if !diagnosticsLogged {
+		t.Error("the step did not log diagnostics when the stub sent no reply")
+	}
+}
+
+func TestStepAssertReplyShownLogsDiagnosticsWhenReplyIsNotShown(t *testing.T) {
+	ctx := &Context{
+		TB:      t,
+		Session: &driver.Session{},
+		Stub:    repliesStub{replies: []string{"stub-reply-1"}},
+	}
+	diagnosticsLogged := false
+	step := stepAssertReplyShown(time.Millisecond, func(got *Context) {
+		diagnosticsLogged = got == ctx
+	})
+
+	err := step.Run(ctx)
+	if err == nil || !strings.Contains(err.Error(), "did not show any of the stub's replies") {
+		t.Fatalf("step error = %v, want a missing-echo error", err)
+	}
+	if !diagnosticsLogged {
+		t.Error("the step did not log diagnostics when it failed to show the reply")
 	}
 }
 

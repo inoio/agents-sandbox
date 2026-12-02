@@ -100,9 +100,11 @@ goroutine that subscribes to `sb.MetricsStream(ctx, interval)` (default ~2 s, th
 no sample at all — an open error, a `Recv` error before the first sample (where the runtime's no-slot
 error surfaces), or a clean end before the first sample — it closes the handle and falls back to
 polling `sb.Metrics()` at the same interval, exactly once, so a sandbox with no live metrics slot
-degrades exactly as it did before. After a sample, a clean `(nil, nil)` end means the sandbox exited
-(the microsandbox SDK's stream-end signal) and a `Recv` error is a transport or agentd failure; both
-just end the watch without polling a dead VM, the error kept in the summary. Teardown cancels the watch and waits for it only
+degrades exactly as it did before. After a sample, either terminal signal ends the watch without
+polling a dead VM, a `Recv` error kept in the summary: the local runtime reports an exited sandbox as
+a `Recv` error (`sandbox N is not running; metrics are unavailable`) on the next tick, not as a clean
+`(nil, nil)` end (the SDK's documented end-of-stream value, which the local runtime does not emit on
+exit). Teardown cancels the watch and waits for it only
 until a small bound, so a stream that ignores cancellation cannot block the attach. A metrics reader
 treats an absent field (`MemoryAvailableBytes`, `Upper*`) or an unknown (zero) limit as unknown, never
 as zero: the existing `MemoryLimitBytes == 0` guard keeps an unknown limit from tripping or clearing
@@ -195,8 +197,10 @@ pressure, and re-arming on the ratio alone would re-offer every launch.)
   bytes. The check is a substitutable seam so both paths are testable without a real TTY.
 - Add SIGTERM/SIGINT handling around the attach so the launcher restores the terminal before
   exiting on those signals. The handling covers the attach call only: a signal-ended attach skips
-  the memory offer, and the post-attach prompt keeps the default Ctrl-C behavior. SIGKILL remains uncatchable; that case is covered by the next-launch
-  fallback.
+  the memory offer, and the post-attach prompt keeps the default Ctrl-C behavior. A learning session
+  holds one Ctrl-C back before and after that prompt, never while it waits
+  (`specs/onboarding/learn-mode/findings-and-apply.md`). SIGKILL remains uncatchable; that case is
+  covered by the next-launch fallback.
 - Exact escape sequence and whether it clears the harnesses' residue **needs a KVM host** to
   confirm; prefer deriving it from terminfo at runtime over a hardcoded string.
 
@@ -276,16 +280,23 @@ pressure, and re-arming on the ratio alone would re-offer every launch.)
   recreate would hit the same maximum and repeat on every launch. A new VM boots with its memory
   clamped to the maximum too. The offer never suggests or accepts more than the boot maximum, and
   a VM already at it gets an explanation instead of a prompt. A live
-  memory resize is **asynchronous** (confirmed: `Modify` returns `STATE=converging` and the limit
-  lags), so it is confirmed via `Metrics.MemoryLimitBytes` with the **live limit as the reference for
-  direction** — the saved config can diverge from the guest, because a decrease the runtime never
-  applied leaves the saved value below the live limit. A live limit at the request is applied; a live
-  limit above it is a **decrease** the runtime never applies (it never unplugs memory), reported
-  **not applied** from the first read; a live limit below it is a **raise**, polled to the deadline and
-  reported **not applied** if it never reaches the request. Every read is bounded by the same
-  convergence deadline, so an unresponsive VM cannot block the launch. A metrics read error or an
-  unknown live limit (a nil snapshot or a zero limit, which no sibling reader treats as a real limit)
-  is reported as unconfirmed, not as the change being not applied.
+  memory resize is **asynchronous** (confirmed: `Modify` returns `accepted` before the guest
+  converges), so it is confirmed through the SDK's tracked operation model:
+  `ModifyWithResizeTracking` returns the accepted operations and a bounded
+  `WaitForResizeOperationsWithTimeout` reports each resource's `ResourceConvergenceState`
+  (`applied`/`guest-refused`/`failed`, or a timeout's partial reads). An `applied` is the change
+  applied; a non-applied state, an unfinished resource at the deadline, or an unreadable status is
+  reported, never assumed applied. A memory request equal to the saved config stages no change, so it
+  is confirmed by reading the runtime's latest recorded operation for memory (`ResizeOperations`): an
+  applied record — or none — passes, a recorded non-applied one is reported. The "no record passes"
+  case relies on the SDK read contract ("empty means no recorded request"): if the runtime pruned an
+  accepted-but-unconverged operation's history without a restart the read would be empty and the
+  request treated as confirmed — a narrow, accepted residual. `Observation` is deliberately not read
+  here (as in the wait's convergence naming), because the wait already surfaces unsupported
+  observation as a `ResizeWaitError`. A live memory **decrease** is now supported: the runtime samples
+  guest pressure before shrinking and fails the `Modify` with a `memory_pressure` error when the
+  guest cannot release enough (before any configuration transition), so a decrease is no longer
+  treated as one the runtime never applies.
 - **Root disk**: `buildModifyOptions` stages `ModifyOptions.RootDiskSizeMiB` when the desired size
   exceeds the current one (`SandboxConfig.RootDisk.SizeMiB`), and `reconcileResourceConfig` applies
   it live; only a decrease, or a VM whose root disk size is not recorded, is a recreate
@@ -364,7 +375,8 @@ These are the author's calls, not user decisions; a builder may follow them as w
 
 ## Seams changed (summary)
 
-- `msb.Sandbox` and/or `msb.SandboxHandle`: add `Metrics` and `Logs` (real + mock).
+- `msb.Sandbox` and/or `msb.SandboxHandle`: add `Metrics` and `Logs` (real + mock), plus the
+  tracked-resize surface (`ModifyWithResizeTracking`/`WaitForResizeOperations`/`ResizeOperations`).
 - `session`: a metrics watcher; abnormal-end classification; terminal reset emission; signal
   handling around attach; the post-attach memory-raise offer; the post-attach disk probe.
 - `prepare`: the next-launch memory and disk offers (in the plan-reconfig stage, before the
@@ -421,8 +433,9 @@ Resolved on a KVM host (msb 0.7.13):
 
 Observed on a KVM host (msb 0.7.16):
 - `Metrics` can be unavailable for a sandbox's whole life (`no verified live metrics slot`), which
-  disables the headroom detector and leaves a live memory resize unconfirmed. The memory offer no
-  longer depends on it (§3); the diagnosis procedure is in `guides/vm-oom-crash-resilience.md`.
+  disables the headroom detector. The memory offer no longer depends on it (§3), nor does live-resize
+  confirmation (which waits on the runtime's tracked resize operations); the diagnosis procedure is in
+  `guides/vm-oom-crash-resilience.md`.
   Cause confirmed: versions match and a *fresh* sandbox's metrics work, so it is sandbox-specific —
   the slot is established at sandbox creation, and a sandbox created before the runtime gained it never
   gets one (a stop/start does not help; recreating the sandbox does). Whether the runtime should

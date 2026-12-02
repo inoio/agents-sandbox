@@ -135,6 +135,8 @@ bound on the VM's uptime since its last start (`RunOptions.MaxLifetime` →
 unless it is cached with matching content (`createProjectVM` → `image.EnsureLoaded`), then persists the fingerprints
 (`persistConfigHashes`). Returns the boot kind. Skipped under `--dry-run-vm` (no VM, nil sandbox). See
 `specs/vm/reconfig-decision.md`, `specs/identity/sandbox-identity.md`, `specs/vm/idle-timeout.md`.
+A VM that `ensure-vm` creates is created fresh: a warm start spawned from a captured baseline is not
+adopted (`adr/0003-warm-start-snapshots.md`).
 
 **`setup-sandbox`.** Provisions the agent config files, records boot provenance on a fresh boot
 (`recordImageProvenance`), runs startup hooks, starts dockerd and the agent daemon (or restarts the daemon when the
@@ -144,7 +146,8 @@ daemon readiness waits (`resolvedReadyTimeout`) take `RunOptions.DockerReadyTime
 (`dockerdReadyTimeout` 30s / `daemonReadyTimeout` 60s). Skipped under
 `--dry-run-vm`. See `specs/vm/detached-jobs.md`, `../agents/opencode2.md`.
 
-**`attach`.** Opens the interactive session as a login shell (`runAttach`), with the notify watcher and host link
+**`attach`.** Waits, best effort and holding the VM, until the daemon of an agent with a `DirectoryLoader`
+(opencode2) has loaded the attach target, then opens the interactive session as a login shell (`runAttach`), with the notify watcher and host link
 opener alongside; `shell` attaches a plain login shell. Under `--serve-only` the attach is replaced by a keeper that
 holds the VM until EOF/SIGINT/SIGTERM (`runServeOnlySession`); both flows hold the client lease through
 `withClientSession`, which releases it before the last-client reap. The serve-only keeper and the reaper hold the VM

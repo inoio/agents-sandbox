@@ -68,8 +68,23 @@ const stepSeedStubName = "the stub provider is provisioned into the VM"
 // managed layer, and a fresh-home journey must still get the first-run menu.
 // The listener is closed by StartStubProvider's tb.Cleanup.
 func StepSeedStub() Step {
-	return Step{Name: stepSeedStubName, Run: func(c *Context) error {
-		provider, err := StartStubProvider(c.TB)
+	return stepSeedStub(stepSeedStubName, StartStubProvider)
+}
+
+// stepSeedProxiedStubName is StepSeedProxiedStub's step name, which the learn-gate
+// guard test reads like stepSeedStubName.
+const stepSeedProxiedStubName = "the stub provider is provisioned into the VM on a route through the learn proxy"
+
+// StepSeedProxiedStub is StepSeedStub with a stub the VM reaches through the learn
+// observation proxy, for a journey about what the proxy observes. The journey's
+// network must be hostNetwork.
+func StepSeedProxiedStub() Step {
+	return stepSeedStub(stepSeedProxiedStubName, StartProxiedStubProvider)
+}
+
+func stepSeedStub(name string, start func(driver.TB) (StubProvider, error)) Step {
+	return Step{Name: name, Run: func(c *Context) error {
+		provider, err := start(c.TB)
 		if err != nil {
 			return err
 		}
@@ -135,7 +150,7 @@ func launchClient(c *Context, launcherArgs, agentArgs []string) {
 	if c.Browser != nil {
 		env = c.Browser.FirstOnPath(env)
 	}
-	c.Session = driver.MustStartUnderPTY(c.TB, c.ProjectDir(), env, argv...)
+	c.Session = driver.MustLaunch(c.TB, c.ProjectDir(), env, argv...)
 	c.Clients = append(c.Clients, c.Session)
 }
 
@@ -266,7 +281,7 @@ func StepSendPrompt(prompt string) Step {
 		if !stubReachable(c) || c.Harness.Drive.EnterInterrupts {
 			return ses.Write([]byte("\r"))
 		}
-		requests := len(c.Stub.Requests())
+		evidence := promptEvidence(c.Stub.Requests())
 		turns := countTurns(c.Stub.Requests())
 		submitted := len(ses.Output())
 		enter := func() error { return ses.Write([]byte("\r")) }
@@ -286,7 +301,7 @@ func StepSendPrompt(prompt string) Step {
 			}
 		}
 		return confirmSubmit(unconfirmedSubmit{
-			seen:  func() bool { return len(c.Stub.Requests()) > requests },
+			seen:  func() bool { return promptEvidence(c.Stub.Requests()) > evidence },
 			logf:  c.TB.Logf,
 			enter: enter,
 			retype: func() error {
@@ -300,10 +315,10 @@ func StepSendPrompt(prompt string) Step {
 }
 
 // stubReachable reports whether the journey's harness can reach the stub: a
-// stub is seeded and the run's network admits the host gateway its default
-// route names. Only then does a submit show at the stub.
+// stub is seeded and the run's network admits the host, where the stub listens.
+// Only then does a submit show at the stub.
 func stubReachable(c *Context) bool {
-	return c.Stub != nil && slices.Contains(strings.Split(c.Spec.NetworkOrDefault(), ","), hostGatewayNetwork)
+	return c.Stub != nil && slices.Contains(strings.Split(c.Spec.NetworkOrDefault(), ","), hostNetwork)
 }
 
 // submitConfirmWait is how long a submit gets to show at the stub before the
@@ -315,8 +330,9 @@ const (
 )
 
 // unconfirmedSubmit is a prompt the harness may not have received: the
-// evidence that it did (any new stub request: a turn, a title, a model probe),
-// and the two ways to send it again.
+// evidence that it did (a new completion request — a turn or a side request,
+// not a bare model probe, which a harness sends whether or not it took the
+// prompt), and the two ways to send it again.
 type unconfirmedSubmit struct {
 	seen   func() bool
 	enter  func() error
@@ -432,10 +448,15 @@ func stepAssertStubServed(budget time.Duration) Step {
 }
 
 // StepAssertReplyShown waits until the stub sent a new reply since the active
-// client's last prompt and the client shows it after that prompt, so the turn
+// client's last prompt and the client shows one after that prompt, so the turn
 // completed rather than only reaching the stub, and a repainted earlier reply
-// cannot pass for it.
+// cannot pass for it. Every new reply is a candidate: the newest one can answer
+// a background request, this client's or another's, which nothing shows.
 func StepAssertReplyShown() Step {
+	return stepAssertReplyShown(scaled(stubTurnTimeout), logReplyDiagnostics)
+}
+
+func stepAssertReplyShown(budget time.Duration, logDiagnostics func(*Context)) Step {
 	return AsCheck(Step{Name: "the harness shows the stub's reply", Run: func(c *Context) error {
 		ses, err := session(c)
 		if err != nil {
@@ -444,33 +465,46 @@ func StepAssertReplyShown() Step {
 		if c.Stub == nil {
 			return errors.New("no stub provider on the context; seed it first")
 		}
-		budget := scaled(stubTurnTimeout)
-		reply, err := newReplySince(c.Stub, c.lastPrompt(ses).replies, budget)
-		if err != nil {
+		mark := c.lastPrompt(ses)
+		if err := waitForReplySince(c.Stub, mark.replies, budget); err != nil {
+			logDiagnostics(c)
 			return err
 		}
-		if !waitForEcho(ses, c.lastPrompt(ses).offset, driver.MarkerText(reply), budget) {
-			return fmt.Errorf("the harness did not show the stub's reply %q within %s", reply, budget)
+		newReplies := func() []string { return repliesSince(c.Stub, mark.replies) }
+		if !waitForAnyReplyShown(ses, mark.offset, newReplies, budget) {
+			logDiagnostics(c)
+			return fmt.Errorf("the harness did not show any of the stub's replies %q within %s", newReplies(), budget)
 		}
 		return nil
 	}})
 }
 
-// newReplySince waits until stub has sent more than seen replies and returns
-// the newest one.
-func newReplySince(stub StubProvider, seen int, budget time.Duration) (string, error) {
-	var reply string
-	err := pollUntil(budget, stubPollInterval, func() (bool, error) {
-		replies := stub.Replies()
-		if len(replies) <= seen {
-			return false, nil
-		}
-		reply = replies[len(replies)-1]
-		return true, nil
+// repliesSince returns the replies stub sent after its first seen ones.
+func repliesSince(stub StubProvider, seen int) []string {
+	return stub.Replies()[seen:]
+}
+
+// waitForReplySince waits until stub has sent more than seen replies.
+func waitForReplySince(stub StubProvider, seen int, budget time.Duration) error {
+	return pollUntil(budget, stubPollInterval, func() (bool, error) {
+		return len(repliesSince(stub, seen)) > 0, nil
 	}, func() error {
 		return fmt.Errorf("the stub sent no reply for the prompt within %s (requests: %v)", budget, stub.Requests())
 	})
-	return reply, err
+}
+
+// waitForAnyReplyShown reports whether any of replies, which may grow while it
+// waits, appears in the output printed after offset within budget.
+func waitForAnyReplyShown(terminal echoTerminal, offset int, replies func() []string, budget time.Duration) bool {
+	shown := false
+	_ = pollUntil(budget, echoPollInterval, func() (bool, error) {
+		output := driver.MarkerText(string(terminal.Output()[offset:]))
+		shown = slices.ContainsFunc(replies(), func(reply string) bool {
+			return strings.Contains(output, driver.MarkerText(reply))
+		})
+		return shown || terminal.HasExited(), nil
+	}, func() error { return nil })
+	return shown
 }
 
 // stepQuitToExit leaves the active client's harness with its quit key and waits
@@ -546,7 +580,7 @@ func StepLaunchCommand(args ...string) Step {
 	return Step{Name: "the user runs `agents-sandbox " + strings.Join(args, " ") + "`", Run: func(c *Context) error {
 		//testenv:allow the journey launcher runs under the host environment it isolates from
 		env := commandEnv(c, os.Environ())
-		c.Session = driver.MustStartUnderPTY(c.TB, c.ProjectDir(), env, commandArgv(c.Binary, args)...)
+		c.Session = driver.MustLaunch(c.TB, c.ProjectDir(), env, commandArgv(c.Binary, args)...)
 		return nil
 	}}
 }

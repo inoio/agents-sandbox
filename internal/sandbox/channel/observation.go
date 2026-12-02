@@ -52,13 +52,15 @@ func (d Destination) AddressOnlyTunnel() bool {
 }
 
 // Attribution records that a credential was sent to a destination, as the
-// credential-bearing header NAMES and, when known, the configured secret's
-// env-var name. It never records a header value (hub invariant 3).
+// credential-bearing header NAME and, when known, the configured secret's
+// env-var name. It never records a header value (hub invariant 3). Each header
+// is its own entry, so a real value seen on one header does not vouch for
+// another header that carried only a placeholder.
 type Attribution struct {
 	Host           string   `json:"host"`            // destination this credential went to
 	Path           string   `json:"path"`            // request path the credential was sent to
-	Credential     string   `json:"credential"`      // configured secret's env-var name, when substituted in flight
-	HeaderNames    []string `json:"header_names"`    // credential-bearing header names only; never values
+	Credential     string   `json:"credential"`      // configured secret's env-var name, when one matched uniquely
+	HeaderNames    []string `json:"header_names"`    // the header name this entry's flags were observed on; never a value
 	SawReal        bool     `json:"saw_real"`        // a real value crossed (never stored)
 	SawPlaceholder bool     `json:"saw_placeholder"` // a placeholder crossed unsubstituted
 }
@@ -104,11 +106,9 @@ type tunnelSession struct {
 // naming the same entry. A destination is identified by host, IP, port, path and
 // protocol, so the same host on two ports — two CONNECT tunnels, say — stays two
 // entries rather than collapsing into one whose port is whichever arrived last.
-// The header names are added to the destination's attribution; a request
-// carrying none stays unattributed. The pointer stays valid for the recorder's
-// lifetime — until result or teardown tears it down — so a caller may hold it
-// across later observe calls.
-func (r *recorder) observe(host, ip, path, protocol string, port uint16, headerNames []string) *Destination {
+// The pointer stays valid for the recorder's lifetime — until result or teardown
+// tears it down — so a caller may hold it across later observe calls.
+func (r *recorder) observe(host, ip, path, protocol string, port uint16) *Destination {
 	destination := r.destination(host, ip, path, protocol, port)
 	destination.Count++
 	now := time.Now()
@@ -116,7 +116,6 @@ func (r *recorder) observe(host, ip, path, protocol string, port uint16, headerN
 		destination.FirstSeen = now
 	}
 	destination.LastSeen = now
-	r.attribute(host, path, headerNames)
 	return destination
 }
 
@@ -125,7 +124,7 @@ func (r *recorder) observe(host, ip, path, protocol string, port uint16, headerN
 // handshake warning, so SNI naming and failure accounting can follow one
 // tunnel even when other hosts share its IP.
 func (r *recorder) observeTunnel(sessionID uint16, host, ip string, port uint16) {
-	tunnel := r.observe(host, ip, "", ConnectProtocol, port, nil)
+	tunnel := r.observe(host, ip, "", ConnectProtocol, port)
 	tunnel.Success = true
 	if r.tunnelsBySession == nil {
 		r.tunnelsBySession = make(map[uint16]tunnelSession)
@@ -154,7 +153,7 @@ func (r *recorder) nameTunnel(sessionID uint16, connectIP string, port uint16, h
 		if destination != tunnel {
 			continue
 		}
-		named := r.observe(hostname, connectIP, "", ConnectProtocol, port, nil)
+		named := r.observe(hostname, connectIP, "", ConnectProtocol, port)
 		named.Success = true
 		tunnel.Count--
 		if tunnel.Count <= 0 {
@@ -275,47 +274,29 @@ func (r *recorder) destination(host, ip, path, protocol string, port uint16) *De
 	return destination
 }
 
-// attribute adds the request's credential-bearing header names to the
-// destination's attribution, creating the attribution on first sight. A request
-// with no credential-bearing header records nothing, so an unattributed
-// destination stays unattributed rather than gaining an empty entry.
-func (r *recorder) attribute(host, path string, headerNames []string) {
-	if len(headerNames) == 0 {
-		return
-	}
-	for i := range r.attribution {
-		attribution := &r.attribution[i]
-		if attribution.Host != host || attribution.Path != path {
+// attribute records the credentials a request carried to a destination, one
+// entry per attribution identity. A repeated identity keeps every flag it was
+// ever seen with.
+func (r *recorder) attribute(host, path string, credentials []observedCredential) {
+	for _, credential := range credentials {
+		observed := Attribution{
+			Host:           host,
+			Path:           path,
+			Credential:     credential.EnvVar,
+			HeaderNames:    []string{credential.HeaderName},
+			SawReal:        credential.SawReal,
+			SawPlaceholder: credential.SawPlaceholder,
+		}
+		known := slices.IndexFunc(r.attribution, func(candidate Attribution) bool {
+			return compareAttribution(candidate, observed) == 0
+		})
+		if known < 0 {
+			r.attribution = append(r.attribution, observed)
 			continue
 		}
-		attribution.HeaderNames = mergeHeaderNames(attribution.HeaderNames, headerNames)
-		return
+		r.attribution[known].SawReal = r.attribution[known].SawReal || observed.SawReal
+		r.attribution[known].SawPlaceholder = r.attribution[known].SawPlaceholder || observed.SawPlaceholder
 	}
-	r.attribution = append(r.attribution, Attribution{
-		Host:           host,
-		Path:           path,
-		Credential:     "",
-		HeaderNames:    mergeHeaderNames(nil, headerNames),
-		SawReal:        false,
-		SawPlaceholder: false,
-	})
-}
-
-// mergeHeaderNames returns the union of the recorded and incoming header names,
-// deduplicated and sorted, so the artefact does not depend on the order the
-// header names arrived in.
-func mergeHeaderNames(recorded, incoming []string) []string {
-	seen := make(map[string]bool)
-	var merged []string
-	for _, name := range slices.Concat(recorded, incoming) {
-		if name == "" || seen[name] {
-			continue
-		}
-		seen[name] = true
-		merged = append(merged, name)
-	}
-	slices.Sort(merged)
-	return merged
 }
 
 // dedupeDestinations keeps one entry per destination identity, the last one
@@ -335,13 +316,13 @@ func dedupeDestinations(destinations []Destination) []Destination {
 	return kept
 }
 
-// dedupeAttributions keeps one entry per attributed destination, the last one
+// dedupeAttributions keeps one entry per attribution identity, the last one
 // winning.
 func dedupeAttributions(attributions []Attribution) []Attribution {
 	kept := make([]Attribution, 0, len(attributions))
 	for _, attribution := range slices.Backward(attributions) {
 		if slices.ContainsFunc(kept, func(candidate Attribution) bool {
-			return candidate.Host == attribution.Host && candidate.Path == attribution.Path
+			return compareAttribution(candidate, attribution) == 0
 		}) {
 			continue
 		}
@@ -375,10 +356,14 @@ func compareDestination(a, b Destination) int {
 	return cmp.Compare(a.Port, b.Port)
 }
 
-// compareAttribution orders attributions by their destination.
+// compareAttribution orders attributions by their identity: the destination, the
+// credential, and the header it was observed on. Two entries comparing equal
+// describe the same attribution.
 func compareAttribution(a, b Attribution) int {
-	if order := strings.Compare(a.Host, b.Host); order != 0 {
-		return order
-	}
-	return strings.Compare(a.Path, b.Path)
+	return cmp.Or(
+		strings.Compare(a.Host, b.Host),
+		strings.Compare(a.Path, b.Path),
+		strings.Compare(a.Credential, b.Credential),
+		slices.Compare(a.HeaderNames, b.HeaderNames),
+	)
 }

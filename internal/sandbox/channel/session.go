@@ -16,6 +16,9 @@ type Observer interface {
 	// egress through this channel's proxy, and trusting the channel's CA
 	// upstream.
 	Overlay() network.Policy
+	// SetCredentials gives the already-running proxy the configured secret
+	// identities it may resolve from credential-bearing request headers.
+	SetCredentials([]CredentialIdentity)
 	// Stop tears the proxy down and returns the session's scrubbed artefact. It
 	// is idempotent: a second call returns the same artefact.
 	Stop() Observation
@@ -25,6 +28,12 @@ type Observer interface {
 type observer struct {
 	handle  Handle
 	overlay network.Policy
+}
+
+// SetCredentials updates the running proxy with the secrets loaded during
+// prepare, after the overlay has been applied to the VM.
+func (o observer) SetCredentials(credentials []CredentialIdentity) {
+	o.handle.SetCredentials(credentials)
 }
 
 // StartObservation binds the proxy and returns the Observer a run consults. The

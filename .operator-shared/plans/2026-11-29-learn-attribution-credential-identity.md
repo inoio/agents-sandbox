@@ -3,6 +3,14 @@
 > **For agentic workers:** REQUIRED SUB-SKILL: use `subagent-driven-development` or `executing-plans` to
 > implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
+**Status:** executed. Tasks 1–6 and 8 landed in #972; Tasks 0 and 7 followed with the proxied stub route and the
+attribution journey (`specs/testing/msb-journeys.md`). Kept for its task record; where the code differs from the tasks
+below, the specs are authoritative.
+
+**Deviation from Task 6:** attribution supersedes the config entry's hosts only with hosts the configured secret
+allows. The reasons and the remaining gap are in `specs/onboarding/learn-mode/findings-and-apply.md`
+(§Why attribution does not add hosts).
+
 **Goal:** Make learn mode's fact 7 real: the observation artefact carries, per destination, *which configured
 secret's credential* crossed (`Attribution.Credential` = the secret's env-var name) and whether the real value
 or an unsubstituted placeholder crossed (`SawReal`/`SawPlaceholder`), so `analyser.credentialHosts`' attribution

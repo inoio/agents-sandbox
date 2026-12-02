@@ -69,6 +69,10 @@ type Driving struct {
 	// Diagnostics is a shell command that prints the harness's own view of its
 	// sessions, which a failed turn wait prints (logHarnessDiagnostics).
 	Diagnostics string
+	// ReplyDiagnostics is a shell command for a reply the harness did not show.
+	// Keep it separate because reply timeouts happen after data reached the
+	// harness, where a general diagnostic may contain conversation content.
+	ReplyDiagnostics string
 	// ResumeArgs are the agent arguments that continue the last session.
 	ResumeArgs []string
 	// WriteFileCall is the harness's tool call that writes content to the

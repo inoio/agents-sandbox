@@ -493,10 +493,19 @@ func TestPrepareSandboxBakesAndFingerprintsTheLoadedEnv(t *testing.T) {
 		t.Fatalf("seedHomeState: %v", err)
 	}
 
+	var loaded []msb.SecretEntry
 	ui := termiotest.NewTestMock(t)
 	sess, err := PrepareSandbox(
 		context.Background(),
-		sandboxRunOptions(t, options.RunOptions{Agent: "opencode"}),
+		sandboxRunOptions(t, options.RunOptions{
+			Agent: "opencode",
+			SecretsLoaded: func(secrets []msb.SecretEntry) {
+				loaded = secrets
+				if len(mock.CreatedSandboxCalls) != 0 {
+					t.Error("the secrets were handed over after the VM was created")
+				}
+			},
+		}),
 		false,
 		&ui,
 	)
@@ -514,6 +523,9 @@ func TestPrepareSandboxBakesAndFingerprintsTheLoadedEnv(t *testing.T) {
 	}
 	if len(spec.Secrets) != 1 || spec.Secrets[0].EnvVar != "TOKEN" || spec.Secrets[0].Value != "value-a" {
 		t.Errorf("created VM secrets = %#v, want the TOKEN secret from the host file", spec.Secrets)
+	}
+	if !reflect.DeepEqual(loaded, spec.Secrets) {
+		t.Errorf("handed-over secrets = %#v, want the ones the VM is created with", loaded)
 	}
 
 	st, err := state.ReadState(key)

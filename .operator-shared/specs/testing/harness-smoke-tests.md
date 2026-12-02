@@ -2,7 +2,7 @@
 description: Contract for the `msb`-tagged harness smoke tests that start every registered harness to its TUI in a real microsandbox VM (readiness by alternate-screen marker, a startup-line marker, or a settled wait; optional seeded home files, via the isolated home or the launcher config's `home:` manifest), the per-harness isolated home tree with a shared microsandbox image cache, the parallel subtests sized to the host's free memory and the bounded image prebuild, the smaller per-VM memory cap, the reusable-root escape hatch, and the isolation that keeps them off the developer's existing agents-sandbox state.
 read_if: Adding or changing the harness smoke tests, the `msb` build tag, `make test-msb`/`make test-msb-cold` or
   `AGENTS_SANDBOX_SMOKE_ROOT`, the harness quit-press table, the readiness signals, ceilings or timeout factor, the
-  pty session (`Session.Write`/`TapUntilMarker`), the per-harness home split or how the harnesses' concurrency is
+  pty session (`Session.Write`/`TapUntilMarker`/`QuitUntilMarker`), the per-harness home split or how the harnesses' concurrency is
   bounded, or when a harness's TUI startup or quit behavior changes.
 ---
 
@@ -180,7 +180,10 @@ so it binds at `/workspace`), so claude-code reaches its prompt, where repeated 
 `driver.QuitTimeout` (15s), then asserts exit code 0. The two presses of a pair are one `driver.QuitPressInterval` (400ms) apart, so a
 repeated-key exit chains; every pair is followed by a 2s retry interval before the next pair, so a harness that has
 caught the quit can finish tearing down before another press is written. The loop also stops tapping once either teardown
-signal appears and only waits for the exit:
+signal appears and only waits for the exit. `driver.QuitUntilMarker`, the quit of a learn run, taps
+with the same cadence, stops for good once it saw a signal since its start, and waits for the launcher's exit prompt: a
+Ctrl-C written after the terminal was restored is a SIGINT to the launcher, which holds back only the first before its
+prompt (`specs/onboarding/learn-mode/findings-and-apply.md`). The signals are:
 
 - **the alternate screen came back** (`driver.TuiLeft`): the alternate-screen-leave sequence (`ESC [ ? 1049 l`) is the
   harness's own, guest-side teardown signal, emitted as it restores its terminal. It is the only signal visible before
@@ -232,6 +235,11 @@ configuration or state. Each run creates one temp root, shared by all subtests, 
   suffix and rejects a home above 55 bytes on Linux, microsandbox v0.7.8). The override exists because `/tmp` is a
   RAM-backed tmpfs where systemd mounts it as one, which the 10+ GiB image cache would exhaust or spend the RAM; the
   Makefile points it at the disk-backed `$(MSB_REUSE_ROOT)`;
+- launcher starts are **spaced** by `driver.LaunchSpacing` (`driver.MustLaunch`; the startup and journeys
+  suites turn it on with `driver.SpaceLaunches`). VMs that start at the same moment contend for the runtime's database, and a start whose
+  transactions lose all eight attempts fails with `database is locked` (#979). It is a workaround for the runtime's
+  deferred transactions (superradcompany/microsandbox#2212, fix in #2213 there) and makes the contention rarer, since
+  the work before a VM starts varies. Drop it once a runtime with that fix is pinned;
 - the per-harness subtests run **in parallel**, bounded by a semaphore sized from the host's **free memory**
   (`driver.HarnessConcurrencyFor`: as many `driver.SmokeWorkingSetMiB` (1.5 GiB) VMs as fit after a fixed 2 GiB host reserve — the
   host OS, docker, and the concurrently running `internal/sandbox/msb` test binary — never fewer than one). The

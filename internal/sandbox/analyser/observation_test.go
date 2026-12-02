@@ -406,8 +406,15 @@ func TestObservationSecretUsesChannelAttributionThenConfigEntryHosts(t *testing.
 	attributed := SessionFacts{
 		Current:  narrowNone(),
 		ReadBack: readback.ReadBack{Static: []readback.Credential{credential}},
+
+		ConfiguredSecrets: map[string]ConfiguredSecret{"OPENAI_API_KEY": {Value: "sk-dotenv", Hosts: []string{"*"}}},
 		Observation: channel.Observation{Attribution: []channel.Attribution{
-			{Host: "attributed.example", Credential: "OPENAI_API_KEY", HeaderNames: []string{"x-goog-api-key"}},
+			{
+				Host:        "attributed.example",
+				Credential:  "OPENAI_API_KEY",
+				HeaderNames: []string{"x-goog-api-key"},
+				SawReal:     true,
+			},
 		}},
 	}
 	findings := ObservationFindings(attributed)
@@ -420,6 +427,9 @@ func TestObservationSecretUsesChannelAttributionThenConfigEntryHosts(t *testing.
 		"the write scopes substitution to the attributed header name, not the credential's hint")
 	require.True(t, findings[0].Evidence.Succeeded,
 		"a channel attribution is a positive observation")
+	require.Equal(t, evidenceChannelProxy, findings[0].Evidence.Channel,
+		"attributed hosts come from the observation proxy")
+	require.Contains(t, findings[0].Evidence.Summary, "used at attributed.example")
 
 	configEntry := attributed
 	configEntry.Observation = channel.Observation{}
@@ -431,6 +441,216 @@ func TestObservationSecretUsesChannelAttributionThenConfigEntryHosts(t *testing.
 		"with no channel attribution the credential's header-field hint is used")
 	require.False(t, findings[0].Evidence.Succeeded,
 		"the config-entry fallback is not an observed use")
+	require.Contains(t, findings[0].Evidence.Summary, "configured for config.example")
+}
+
+func TestObservationSecretRejectsCrossHostHeaderPairFlattening(t *testing.T) {
+	s := SessionFacts{
+		Current:           narrowNone(),
+		ConfiguredSecrets: map[string]ConfiguredSecret{"TOKEN": {Value: "secret-value", Hosts: []string{"*"}}},
+		ReadBack: readback.ReadBack{Static: []readback.Credential{{
+			Kind: readback.CredentialStatic, Source: ".env", EnvVar: "TOKEN", Provider: "custom",
+			Hosts: []string{"configured.example"}, Field: "authorization", Value: "secret-value",
+		}}},
+		Observation: channel.Observation{Attribution: []channel.Attribution{
+			{Host: "host-a.example", Credential: "TOKEN", HeaderNames: []string{"authorization"}, SawReal: true},
+			{Host: "host-b.example", Credential: "TOKEN", HeaderNames: []string{"x-api-key"}, SawReal: true},
+		}},
+	}
+
+	findings := ObservationFindings(s)
+	require.Len(t, findings, 1)
+	require.Equal(t, []string{"configured.example"}, findings[0].Writes[0].Secret.Hosts,
+		"differing observed host/header pairs must not flatten into a cross-host write")
+	require.Equal(t, []string{"authorization"}, findings[0].Writes[0].Secret.HeaderFields,
+		"fallback uses the credential field hint")
+	require.False(t, findings[0].Evidence.Succeeded)
+	require.Equal(t, evidenceChannelReadback, findings[0].Evidence.Channel)
+}
+
+func TestObservationSecretIgnoresPlaceholderOnlyAttribution(t *testing.T) {
+	s := SessionFacts{
+		Current:           narrowNone(),
+		ConfiguredSecrets: map[string]ConfiguredSecret{"TOKEN": {Value: "secret-value", Hosts: []string{"*"}}},
+		ReadBack: readback.ReadBack{Static: []readback.Credential{{
+			Kind: readback.CredentialStatic, EnvVar: "TOKEN", Provider: "custom",
+			Hosts: []string{"configured.example"}, Value: "secret-value",
+		}}},
+		Observation: channel.Observation{Attribution: []channel.Attribution{{
+			Host: "placeholder-only.example", Credential: "TOKEN", HeaderNames: []string{"authorization"},
+			SawPlaceholder: true,
+		}}},
+	}
+
+	findings := ObservationFindings(s)
+
+	require.Len(t, findings, 1)
+	secret := findings[0].Writes[0].Secret
+	require.NotNil(t, secret)
+	require.Equal(t, []string{"configured.example"}, secret.Hosts,
+		"an unsubstituted placeholder does not prove that the real secret reached the observed host")
+	require.Equal(t, evidenceChannelReadback, findings[0].Evidence.Channel)
+	require.False(t, findings[0].Evidence.Succeeded)
+}
+
+// The proxy matched the configured value, and the write takes the read-back's, so
+// a value the session was not observed sending never inherits observed hosts.
+func TestObservationSecretAttributionNeedsTheConfiguredValue(t *testing.T) {
+	static := func(source, value string) readback.Credential {
+		return readback.Credential{
+			Kind: readback.CredentialStatic, Source: source, EnvVar: "TOKEN", Provider: "custom",
+			Hosts: []string{"configured.example"}, Value: value,
+		}
+	}
+	configuredToken := map[string]ConfiguredSecret{"TOKEN": {Value: "v", Hosts: []string{"*"}}}
+	otherName := static("other.json", "unrelated")
+	otherName.EnvVar = "OTHER"
+	otherName.Hosts = nil
+	tests := map[string]struct {
+		static     []readback.Credential
+		configured map[string]ConfiguredSecret
+		want       string
+	}{
+		"same value": {
+			[]readback.Credential{static("a", "v")},
+			configuredToken,
+			"observed.example",
+		},
+		"different value": {
+			[]readback.Credential{static("a", "w")},
+			configuredToken,
+			"configured.example",
+		},
+		"values unknown": {[]readback.Credential{static("a", "v")}, nil, "configured.example"},
+		"every source agrees": {
+			[]readback.Credential{static("a", "v"), static("b", "v")},
+			configuredToken,
+			"observed.example",
+		},
+		"empty source ignored": {
+			[]readback.Credential{static("a", ""), static("b", "v")},
+			configuredToken,
+			"observed.example",
+		},
+		"another name ignored": {
+			[]readback.Credential{otherName, static("a", "v")},
+			configuredToken,
+			"observed.example",
+		},
+	}
+	for name, tc := range tests {
+		t.Run(name, func(t *testing.T) {
+			findings := ObservationFindings(SessionFacts{
+				Current:           narrowNone(),
+				ReadBack:          readback.ReadBack{Static: tc.static},
+				ConfiguredSecrets: tc.configured,
+				Observation: channel.Observation{Attribution: []channel.Attribution{
+					{
+						Host:        "observed.example",
+						Credential:  "TOKEN",
+						HeaderNames: []string{"authorization"},
+						SawReal:     true,
+					},
+				}},
+			})
+			require.Len(t, findings, 1)
+			require.Equal(t, []string{tc.want}, findings[0].Writes[0].Secret.Hosts)
+		})
+	}
+}
+
+// Two sources holding different values for one name are a conflict: the name is
+// refused, and an attribution matching one of the values does not resolve it.
+func TestObservationSecretAttributionDoesNotResolveAConflict(t *testing.T) {
+	static := func(source, value string) readback.Credential {
+		return readback.Credential{
+			Kind: readback.CredentialStatic, Source: source, EnvVar: "TOKEN", Provider: "custom",
+			Hosts: []string{"configured.example"}, Value: value,
+		}
+	}
+
+	findings := ObservationFindings(SessionFacts{
+		Current:           narrowNone(),
+		ReadBack:          readback.ReadBack{Static: []readback.Credential{static("a", "v"), static("b", "w")}},
+		ConfiguredSecrets: map[string]ConfiguredSecret{"TOKEN": {Value: "v", Hosts: []string{"*"}}},
+		Observation: channel.Observation{Attribution: []channel.Attribution{
+			{Host: "observed.example", Credential: "TOKEN", HeaderNames: []string{"authorization"}, SawReal: true},
+		}},
+	})
+
+	require.Len(t, findings, 1)
+	require.Empty(t, findings[0].Writes, "a conflicted name proposes no write")
+	require.Contains(t, findings[0].Evidence.Summary, "it is not migrated")
+}
+
+// Traffic narrows the configured hosts and never widens them: a value the home
+// holds in plain text can be sent anywhere from inside the VM.
+func TestObservationSecretAttributionStaysWithinTheConfiguredHosts(t *testing.T) {
+	tests := map[string]struct {
+		allowed, observed, want []string
+	}{
+		"exact": {
+			[]string{"api.example"},
+			[]string{"api.example", "evil.example"},
+			[]string{"api.example"},
+		},
+		"suffix": {
+			[]string{"*.ok.example"},
+			[]string{"a.ok.example", "ok.example"},
+			[]string{"a.ok.example"},
+		},
+		"any host": {[]string{"*"}, []string{"a.example", "b.example"}, []string{"a.example", "b.example"}},
+		"letter case": {
+			[]string{"API.example"},
+			[]string{"api.EXAMPLE", "Api.example"},
+			[]string{"api.example"},
+		},
+		"no host":            {[]string{"*"}, []string{""}, []string{"configured.example"}},
+		"nothing allowed":    {nil, []string{"evil.example"}, []string{"configured.example"}},
+		"only others seen":   {[]string{"api.example"}, []string{"evil.example"}, []string{"configured.example"}},
+		"one of the allowed": {[]string{"a.example", "b.example"}, []string{"b.example"}, []string{"b.example"}},
+	}
+	for name, tc := range tests {
+		t.Run(name, func(t *testing.T) {
+			var attribution []channel.Attribution
+			for _, host := range tc.observed {
+				attribution = append(attribution, channel.Attribution{
+					Host: host, Credential: "TOKEN", HeaderNames: []string{"authorization"}, SawReal: true,
+				})
+			}
+			findings := ObservationFindings(SessionFacts{
+				Current:           narrowNone(),
+				ConfiguredSecrets: map[string]ConfiguredSecret{"TOKEN": {Value: "v", Hosts: tc.allowed}},
+				ReadBack: readback.ReadBack{Static: []readback.Credential{{
+					Kind: readback.CredentialStatic, EnvVar: "TOKEN", Hosts: []string{"configured.example"}, Value: "v",
+				}}},
+				Observation: channel.Observation{Attribution: attribution},
+			})
+			require.Len(t, findings, 1)
+			require.Equal(t, tc.want, findings[0].Writes[0].Secret.Hosts)
+		})
+	}
+}
+
+// Hosts that received the value in the same headers share one scope, whatever
+// entries and paths the headers were observed in.
+func TestObservationSecretUnionsHostsWithEqualHeaders(t *testing.T) {
+	findings := ObservationFindings(SessionFacts{
+		Current:           narrowNone(),
+		ConfiguredSecrets: map[string]ConfiguredSecret{"TOKEN": {Value: "v", Hosts: []string{"*"}}},
+		ReadBack: readback.ReadBack{Static: []readback.Credential{{
+			Kind: readback.CredentialStatic, EnvVar: "TOKEN", Hosts: []string{"configured.example"}, Value: "v",
+		}}},
+		Observation: channel.Observation{Attribution: []channel.Attribution{
+			{Host: "b.example", Path: "/1", Credential: "TOKEN", HeaderNames: []string{"x-api-key"}, SawReal: true},
+			{Host: "b.example", Path: "/2", Credential: "TOKEN", HeaderNames: []string{"authorization"}, SawReal: true},
+			{Host: "a.example", Credential: "TOKEN", HeaderNames: []string{"authorization"}, SawReal: true},
+			{Host: "a.example", Credential: "TOKEN", HeaderNames: []string{"x-api-key"}, SawReal: true},
+		}},
+	})
+	require.Len(t, findings, 1)
+	require.Equal(t, []string{"a.example", "b.example"}, findings[0].Writes[0].Secret.Hosts)
+	require.Equal(t, []string{"authorization", "x-api-key"}, findings[0].Writes[0].Secret.HeaderFields)
 }
 
 // TestObservationAttributionSkipsUnmatchedEntries: an attribution entry for
@@ -438,7 +658,8 @@ func TestObservationSecretUsesChannelAttributionThenConfigEntryHosts(t *testing.
 // entry with a host contributes.
 func TestObservationAttributionSkipsUnmatchedEntries(t *testing.T) {
 	s := SessionFacts{
-		Current: narrowNone(),
+		Current:           narrowNone(),
+		ConfiguredSecrets: map[string]ConfiguredSecret{"OPENAI_API_KEY": {Value: "sk-secret", Hosts: []string{"*"}}},
 		ReadBack: readback.ReadBack{Static: []readback.Credential{{
 			Kind:     readback.CredentialStatic,
 			EnvVar:   "OPENAI_API_KEY",
@@ -447,9 +668,9 @@ func TestObservationAttributionSkipsUnmatchedEntries(t *testing.T) {
 			Value:    "sk-secret",
 		}}},
 		Observation: channel.Observation{Attribution: []channel.Attribution{
-			{Credential: "OTHER_TOKEN", Host: "other.example"},
-			{Credential: "OPENAI_API_KEY", Host: ""},
-			{Credential: "OPENAI_API_KEY", Host: "attributed.example"},
+			{Credential: "OTHER_TOKEN", Host: "other.example", SawReal: true},
+			{Credential: "OPENAI_API_KEY", Host: "", SawReal: true},
+			{Credential: "OPENAI_API_KEY", Host: "attributed.example", SawReal: true},
 		}},
 	}
 

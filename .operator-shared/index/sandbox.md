@@ -32,6 +32,7 @@ read_if: Working in internal/sandbox (VM lifecycle, image building, docker/msb c
 ### `docker/` — Docker client wrapper and guards
 
 - `docker.go`, `dockercontext.go` — Docker client/context
+- `errors.go` — `IsNotFound`: the containerd/moby not-found classifier that distinguishes a gone image from a transient failure
 - `registryauth.go` — resolves registry credentials from the docker CLI config (auths/credsStore/credHelpers) so a private base image builds as it does under `docker`; every lookup failure falls back to anonymous access
 - `dockertest/` — the Docker-client test double (`testmock.go`); `*_test.go` — unit and `integration`-tagged tests
 
@@ -49,6 +50,7 @@ read_if: Working in internal/sandbox (VM lifecycle, image building, docker/msb c
 - `build.go` (options, `ImageInfo`, build plan, `EnsureImage`/`Build`), `from_stages.go` (FROM/stage parsing), `docker_build.go` (Docker build, build context, failure classification), `load.go` (`EnsureLoaded` into msb), `base_digest.go` (base-image digest/pull), `fetch.go`, `image.go`, `format.go`, `inspect.go`, `inspect_detail.go` (`InspectImage`), `list.go`, `remove.go`, `references.go` (`InUseImageReferences`: the fail-closed in-use guard), `tags.go`, `embed.go` — image build/inspect/list/remove pipeline
 - `dockerfile.go`, `dockerfile_lines.go`, `instructions.go`, `project_dockerfile.go`, `warn.go` — `RenderDockerfile` stage composition and the project-Dockerfile parse/docker-decision (`specs/runner-image/image-composition.md`)
 - `preview.go` — `PreviewImage`: the `--dry-run` image plan (`specs/architecture/dry-run-preview.md`)
+- `cache_refresh.go`, `cache_refresh_test.go` — `RefreshRunnerImages`/`EnsureCacheFresh`: the post-msb-crossing runner-image cache refresh, keyed on a marker and serialized by a lock in the private runtime home (`specs/runner-image/image-cache-refresh.md`)
 - `data/` — build-context assets embedded into the image: the managed-base `Dockerfile`, `agents-sandbox-path.sh` (profile.d `PATH` merge, 0644), `msb-trust.sh` (the vendored CA-trust helper, installed 0755; `msb-trust.LICENSE` beside it records provenance and is neither embedded nor shipped; see `specs/runner-image/ca-trust-helper.md`), and `xdg-open.sh` (the in-VM opener shim, installed 0755; see `guides/agent-link-opening.md`)
 - `render_integration_test.go` — `//go:build integration` docker-build tests for `RenderDockerfile` composition (no Dockerfile / managed base / custom Fedora base, each ± dind). Run via `make test-integration`; wired into CI as a required job on code-affecting PRs, main pushes, release tags, and manual dispatch (the gating contract is `specs/ci/ci-pipeline.md`; the `run-integration` label is retired). **In the agents-sandbox VM, microsandbox's egress-inspection CA makes in-image downloads (apt/dnf/node) fail** unless each base image is replaced by a CA-trusting rebuild first (the `AGENTS.md` workaround covers `debian:trixie-slim`, so the managed-base cases run; the custom-base cases need the same for `fedora:latest`).
 - Custom-base requirements (shadow-utils, POSIX shell bash→zsh→sh, curl+tar, dind prereqs) and unsupported bases (Alpine/distroless/scratch) are documented in `docs/runner-image.md`.
@@ -139,7 +141,7 @@ read_if: Working in internal/sandbox (VM lifecycle, image building, docker/msb c
 
 ### `session/` — Session run and reaper
 
-- `run.go`, `reaper.go`, `host_opener.go`, `pressure_watch.go`, `run_pressure.go` — the run/shell session loop, the idle reaper, the host-opener channel wiring (`internal/opener`), and the post-attach resource-pressure probes
+- `run.go`, `reaper.go`, `directory_load.go` (waits until the agent daemon has loaded the attach target), `host_opener.go`, `interrupt_guard.go` (holds back a Ctrl-C until a learn run's exit prompt), `pressure_watch.go`, `run_pressure.go` — the run/shell session loop, the idle reaper, the host-opener channel wiring (`internal/opener`), and the post-attach resource-pressure probes
 
 ### `state/` — State transactions, locking, and project state
 

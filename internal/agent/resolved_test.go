@@ -29,6 +29,7 @@ func TestResolveMaterializesEveryConsumedCapability(t *testing.T) {
 				asserted   bool
 			}{
 				{"DaemonProvider", r.Daemon != nil, capabilityPresent(agent.AsDaemonProvider(a))},
+				{"DirectoryLoader", r.DirectoryLoader != nil, capabilityPresent(agent.AsDirectoryLoader(a))},
 				{"WorktreeProvider", r.Worktree != nil, capabilityPresent(agent.AsWorktreeProvider(a))},
 				{"VersionProvider", r.Version != nil, capabilityPresent(agent.AsVersionProvider(a))},
 				{"UpgradeChecker", r.Upgrade != nil, capabilityPresent(agent.AsUpgradeChecker(a))},
@@ -64,6 +65,7 @@ func TestResolveOfPlainProfileHasNoCapabilities(t *testing.T) {
 		present    bool
 	}{
 		{"DaemonProvider", r.Daemon != nil},
+		{"DirectoryLoader", r.DirectoryLoader != nil},
 		{"WorktreeProvider", r.Worktree != nil},
 		{"VersionProvider", r.Version != nil},
 		{"UpgradeChecker", r.Upgrade != nil},

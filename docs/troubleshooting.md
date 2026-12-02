@@ -210,6 +210,28 @@ agents-sandbox run --log-level verbose
 Common causes:
 - Not enough system memory — reduce with `-m 2G`
 
+### "registry error: Not authorized"
+
+After agents-sandbox upgrades across a microsandbox runtime line, the first sandbox that uses a locally built runner image can fail with a Docker Hub authorization error, even though the image was built on your machine:
+
+```console
+Starting project VM failed (0.8s): image error: registry error: Not authorized:
+url https://index.docker.io/v2/library/<project>/manifests/<agent>.<contentid>
+```
+
+The image is local, so there is nothing to pull. A cache entry written by the previous runtime is missing a marker the new runtime needs to recognize it as local, so create treats the reference as a remote image and tries Docker Hub. agents-sandbox repairs this automatically: the next sandbox-creating command (`agents-sandbox`, `run`, `shell`, `sandbox run`/`shell`, or a `volume` migrate/reset/edit) re-loads the runner images once (this can take a while — every image is reloaded) and records which runtime refreshed the cache, after which later runs resolve locally with no delay. No action is needed.
+
+To force the refresh again — for example after the automatic pass warned that one image failed — delete the marker file and run a sandbox-creating command:
+
+```console
+data="${XDG_DATA_HOME:-}"
+case "$data" in /*) ;; *) data="$HOME/.local/share" ;; esac
+rm "$data/agents-sandbox/msb/.agents-sandbox/image-cache.version"
+agents-sandbox run
+```
+
+The marker lives in the launcher's runtime home, `$XDG_DATA_HOME/agents-sandbox/msb` when `XDG_DATA_HOME` is an absolute path and `~/.local/share/agents-sandbox/msb` otherwise. Deleting it only costs the reload; the next run recreates it. `agents-sandbox doctor` reports the current state as `image cache current for msb <version>` or `image cache written by msb <version>; it will refresh on the next sandbox-creating run`.
+
 ## State file errors
 
 agents-sandbox keeps host state in YAML files under `~/.local/state/agents-sandbox/`: one launcher-global `state.yaml`

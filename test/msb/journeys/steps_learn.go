@@ -15,6 +15,7 @@ import (
 	"go.yaml.in/yaml/v4"
 
 	"github.com/inoio/agents-sandbox/internal/sandbox/channel"
+	"github.com/inoio/agents-sandbox/internal/sandbox/envsecret"
 	"github.com/inoio/agents-sandbox/internal/sandbox/state"
 	"github.com/inoio/agents-sandbox/test/msb/driver"
 )
@@ -46,11 +47,10 @@ const applyFindingKey = "a"
 // record and the save use.
 const learnArtefactStartedUnix = 1763458200
 
-// StepQuit taps the harness's quit key until the launcher's learn exit prompt
-// appears, so the journey can answer it in StepChooseExit. It stops once the
-// prompt is up rather than waiting for the process to exit, which the prompt
-// holds open. The wait reuses the driver's tapping cadence and scales its budget
-// with the smoke timeout factor, like driver.Quit.
+// StepQuit quits the harness and waits for the launcher's learn exit prompt, so
+// the journey can answer it in StepChooseExit. The prompt holds the process
+// open, so the step does not wait for its exit. The budget scales with the smoke
+// timeout factor, like driver.Quit.
 func StepQuit() Step {
 	return Step{Name: "the user quits the harness and the learn exit prompt appears", Run: func(c *Context) error {
 		ses, err := session(c)
@@ -61,7 +61,7 @@ func StepQuit() Step {
 			return errors.New("the harness has no quit key")
 		}
 		budget := scaled(driver.QuitTimeout)
-		return driver.TapUntilMarker(ses, c.Spec.QuitKey, learnExitPromptMarker, budget)
+		return driver.QuitUntilMarker(ses, c.Spec.QuitKey, learnExitPromptMarker, budget)
 	}}
 }
 
@@ -285,43 +285,131 @@ func StepAssertSessionCleared() Step {
 // diagnosable.
 func StepAssertStubObserved() Step {
 	return AsCheck(Step{Name: "the learn proxy observed the stub's host", Run: func(c *Context) error {
-		if c.Stub == nil {
-			return errors.New("no stub provider on the context; seed it first")
+		host, err := contextStubHost(c)
+		if err != nil {
+			return err
 		}
-		addr, err := url.Parse(c.Stub.Addr())
-		if err != nil || addr.Hostname() == "" {
-			return fmt.Errorf("stub address %q is not a URL with a host", c.Stub.Addr())
-		}
-		return observedHostProblem(
-			filepath.Join(c.Home, isolatedStateDir, launcherConfigDirName, "learn"),
-			addr.Hostname(),
-		)
+		return observedHostProblem(journeyLearnDir(c), host)
 	}})
 }
 
-// observedHostProblem reports why no learn artefact under learnDir names host.
+// StepAssertCredentialAttributed checks that a saved learn artefact names the
+// harness's credential as the one whose real value the stub's host received. It
+// must run before the exit prompt is answered, which deletes the artefact.
+func StepAssertCredentialAttributed() Step {
+	return AsCheck(
+		Step{Name: "the learn proxy attributed the real credential to the stub's host", Run: func(c *Context) error {
+			host, err := contextStubHost(c)
+			if err != nil {
+				return err
+			}
+			learn, err := learnFacts(c)
+			if err != nil {
+				return err
+			}
+			return attributionProblem(journeyLearnDir(c), host, learn.CredentialEnvVar)
+		}},
+	)
+}
+
+// attributionProblem reports why no learn artefact under learnDir attributes
+// envVar's real value to host.
+func attributionProblem(learnDir, host, envVar string) error {
+	observations, err := learnObservations(learnDir)
+	if err != nil {
+		return err
+	}
+	var attributed []channel.Attribution
+	for _, observation := range observations {
+		for _, entry := range observation.Attribution {
+			if entry.Host == host && entry.Credential == envVar && entry.SawReal {
+				return nil
+			}
+			attributed = append(attributed, entry)
+		}
+	}
+	return fmt.Errorf("no attribution of %s's real value to %q (saw %+v)", envVar, host, attributed)
+}
+
+// StepSeedStubSecret configures the stub's key as a host secret the stub may
+// receive. The harness's own config in the VM holds the same key in plain text,
+// as it does before a learned secret replaces it, so the real value crosses the
+// observation proxy and matches a secret the session ran with.
+func StepSeedStubSecret() Step {
+	return Step{Name: "the host configures the harness's key as a secret for the stub", Run: func(c *Context) error {
+		host, err := contextStubHost(c)
+		if err != nil {
+			return err
+		}
+		learn, err := learnFacts(c)
+		if err != nil {
+			return err
+		}
+		return envsecret.WriteSecretSpec(
+			filepath.Join(c.Home, isolatedConfigDir, launcherConfigDirName),
+			learn.CredentialEnvVar,
+			envsecret.SecretSpec{Value: stubProviderAPIKey, Hosts: []string{host}},
+		)
+	}}
+}
+
+// contextStubHost is the host the journey's stub advertises.
+func contextStubHost(c *Context) (string, error) {
+	if c.Stub == nil {
+		return "", errors.New("no stub provider on the context; seed it first")
+	}
+	addr, err := url.Parse(c.Stub.Addr())
+	if err != nil || addr.Hostname() == "" {
+		return "", fmt.Errorf("stub address %q is not a URL with a host", c.Stub.Addr())
+	}
+	return addr.Hostname(), nil
+}
+
+// journeyLearnDir holds the learn artefacts of the journey's isolated state.
+func journeyLearnDir(c *Context) string {
+	return filepath.Join(c.Home, isolatedStateDir, launcherConfigDirName, isolatedLearnDirName)
+}
+
+// observedHostProblem reports why no learn artefact under learnDir holds an
+// answered request to host. An accepted CONNECT tunnel is none: the proxy records
+// it before it dials and without seeing what it carries.
 func observedHostProblem(learnDir, host string) error {
+	observations, err := learnObservations(learnDir)
+	if err != nil {
+		return err
+	}
+	var observed []channel.Destination
+	for _, observation := range observations {
+		for _, destination := range observation.Destinations {
+			if destination.Host == host && destination.Protocol != channel.ConnectProtocol &&
+				destination.Success && !destination.Denied {
+				return nil
+			}
+			observed = append(observed, destination)
+		}
+	}
+	return fmt.Errorf("the saved observation names no answered request to %q (saw %+v)", host, observed)
+}
+
+// learnObservations loads the learn artefacts under learnDir, of which there
+// must be at least one.
+func learnObservations(learnDir string) ([]channel.Observation, error) {
 	artefacts, err := filepath.Glob(filepath.Join(learnDir, "*", "*.json"))
 	if err != nil {
-		return fmt.Errorf("glob learn artefacts under %s: %w", learnDir, err)
+		return nil, fmt.Errorf("glob learn artefacts under %s: %w", learnDir, err)
 	}
 	if len(artefacts) == 0 {
-		return fmt.Errorf("the run saved no learn artefact under %s", learnDir)
+		return nil, fmt.Errorf("the run saved no learn artefact under %s", learnDir)
 	}
-	var observed []string
+	var observations []channel.Observation
 	for _, path := range artefacts {
 		observation, err := channel.Load(path)
 		if err != nil {
-			return fmt.Errorf("load observation %s: %w", path, err)
+			return nil, fmt.Errorf("load observation %s: %w", path, err)
 		}
-		for _, destination := range observation.Destinations {
-			if destination.Host == host {
-				return nil
-			}
-			observed = append(observed, destination.Host)
-		}
+		observations = append(observations, observation)
 	}
-	return fmt.Errorf("the saved observation names no destination for %q (saw %v)", host, observed)
+	return observations, nil
 }
 
 // StepSeedExposedLoginKey stores a plain-text key in the harness's login store,

@@ -17,6 +17,20 @@ import (
 // overlay it returns is what makes the session observable: interception forced
 // on, the sandbox pointed at our proxy, and the channel CA projected as a path
 // the runtime trusts upstream (R1: UpstreamCACerts takes paths, not PEM).
+func TestObserverSetCredentialsDelegatesToHandle(t *testing.T) {
+	handle := Handle{state: &proxyState{}}
+	observer := observer{handle: handle, overlay: network.Policy{}}
+	observer.SetCredentials([]CredentialIdentity{{
+		EnvVar: "TOKEN", HeaderFields: []string{"authorization"}, Value: "secret", Placeholder: "${TOKEN}",
+	}})
+	handle.state.mu.Lock()
+	got := handle.state.credentials
+	handle.state.mu.Unlock()
+	if len(got) != 1 || got[0].EnvVar != "TOKEN" {
+		t.Fatalf("observer credentials = %+v, want TOKEN", got)
+	}
+}
+
 func TestStartObservation(t *testing.T) {
 	configpathstest.WithMockConfigPaths(t)
 	base := network.Policy{Profiles: []network.Profile{network.ProfileNone}}

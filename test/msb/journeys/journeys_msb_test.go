@@ -54,6 +54,7 @@ func TestHarnessJourneys(t *testing.T) {
 	}
 	driver.PrebuildImagesFor(t, root, selection)
 
+	driver.SpaceLaunches(driver.LaunchSpacing)
 	slots := make(chan struct{}, driver.HarnessConcurrency())
 	for _, journey := range Journeys {
 		t.Run(journey.Name, func(t *testing.T) {

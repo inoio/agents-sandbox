@@ -10,7 +10,7 @@ const secretSpikeReason = "the host-gateway HTTPS route completes turns but deli
 var secretSpikeJourney = Journey{
 	Name:      "secret-substitution-spike",
 	Harnesses: []string{opencode2AgentName},
-	Network:   hostGatewayNetwork,
+	Network:   hostNetwork,
 	Steps: []Step{
 		Given(StepRequireOptIn(secretSpikeEnv, secretSpikeReason)),
 		And(StepOwnProject("secret")),

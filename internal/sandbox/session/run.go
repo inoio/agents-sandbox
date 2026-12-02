@@ -67,6 +67,7 @@ func applyAppliedLimits(ses preparedSandbox, opts options.RunOptions) options.Ru
 type learnSession interface {
 	Overlay() network.Policy
 	Passive() bool
+	SetCredentials([]msb.SecretEntry)
 	Stop() channel.Observation
 	CaptureBaseline(ctx context.Context, k state.Key, agentName string) (string, error)
 	Finish(ctx context.Context, in learn.FinishInput) error
@@ -260,14 +261,10 @@ func Run(ctx context.Context, opts options.RunOptions, mode options.Mode, ui ter
 	base := opts.Network
 	var learnRun learnSession
 	if opts.Learn {
-		lr, err := learnBegin(base)
-		if err != nil {
-			ui.Warnf("learn mode: the observation channel is unavailable (%v); continuing with read-back only", err)
-			lr = learnPassive(base)
-		}
-		learnRun = lr
+		learnRun = beginLearn(base, ui)
 		defer learnRun.Stop()
 		opts.Network = learnRun.Overlay()
+		opts.SecretsLoaded = learnRun.SetCredentials
 	}
 
 	ses, err := prepareSandbox(ctx, opts, mode.SkipsVM(), ui)
@@ -329,13 +326,17 @@ func Run(ctx context.Context, opts options.RunOptions, mode options.Mode, ui ter
 		)
 	}
 
+	awaitDirectoryLoaded(ctx, a, sb, ses.Target(), effectiveIdleTimeout(opts.IdleTimeout), ui)
+
 	setup := buildAttachCommand(a, ses.Target(), opts.Args)
 	ui.Verbosef("%s", setup)
 	// Run as a login shell so /etc/profile and ~/.profile are sourced,
 	// putting tools installed under /usr/local/go/bin and ~/go/bin on
 	// PATH for the agent and its child shells. The image's composed PATH
 	// is restored by the /etc/profile.d/agents-sandbox-path.sh merge.
-	attachErr := runAttach(ctx, k, sb, ses.GuestCWD(), ui, opts, "-l", "-c", setup)
+	guard := guardLearnTeardown(ctx, learnRun, ui)
+	defer guard.close()
+	attachErr := runGuardedAttach(ctx, guard, k, sb, ses.GuestCWD(), ui, opts, "-l", "-c", setup)
 
 	if learnRun != nil {
 		finishLearnAfterRun(ctx, learnRun, learn.FinishInput{
@@ -348,9 +349,30 @@ func Run(ctx context.Context, opts options.RunOptions, mode options.Mode, ui ter
 			UI:        ui,
 			Mode:      mode,
 			SetByFlag: opts.SetByFlag,
+
+			BeforePrompt: guard.release,
 		})
 	}
 	return attachErr
+}
+
+// beginLearn opens the observation channel, or a passive learn session when it
+// is unavailable.
+func beginLearn(base network.Policy, ui termio.Logger) learnSession {
+	learnRun, err := learnBegin(base)
+	if err != nil {
+		ui.Warnf("learn mode: the observation channel is unavailable (%v); continuing with read-back only", err)
+		return learnPassive(base)
+	}
+	return learnRun
+}
+
+// guardLearnTeardown returns the interrupt guard of a learn run; nil without one.
+func guardLearnTeardown(ctx context.Context, learnRun learnSession, ui termio.Logger) *interruptGuard {
+	if learnRun == nil {
+		return nil
+	}
+	return newInterruptGuard(ctx, ui)
 }
 
 // effectiveIdleTimeout applies the single idle-timeout default, matching the VM
@@ -416,7 +438,12 @@ func withClientSession(
 	}
 
 	if shouldReap(sessionErr) {
-		if err := reapOnLastClient(ctx, a, k, sb, policy, idleTimeout, ui); err != nil {
+		err := reapOnLastClient(ctx, a, k, sb, policy, idleTimeout, ui)
+		switch {
+		case err == nil:
+		case errors.Is(context.Cause(ctx), errTeardownInterrupted):
+			ui.Verbosef("reap cut short by an interrupt: %v", err)
+		default:
 			ui.Warnf("reap failed: %v", err)
 		}
 	}
@@ -541,8 +568,23 @@ func runAttach(
 	opts options.RunOptions,
 	bashArgs ...string,
 ) error {
+	return runGuardedAttach(ctx, nil, k, sb, guestCWD, ui, opts, bashArgs...)
+}
+
+// runGuardedAttach is runAttach with an interrupt guard that holds from the end
+// of the attach on and can cut the reaper's wait short.
+func runGuardedAttach(
+	ctx context.Context,
+	guard *interruptGuard,
+	k state.Key,
+	sb msb.Sandbox,
+	guestCWD string,
+	ui termio.UI,
+	opts options.RunOptions,
+	bashArgs ...string,
+) error {
 	return withClientSession(
-		ctx,
+		guard.teardown(ctx),
 		k,
 		sb,
 		opts.ReapPolicy,
@@ -556,7 +598,7 @@ func runAttach(
 			if opts.Root {
 				attachReq.User = sandbox.RootUser
 			}
-			exitCode, interrupted, attachErr := attachUntilSignal(ctx, sb, bashArgs, attachReq)
+			exitCode, interrupted, attachErr := attachUntilSignal(ctx, sb, guard, bashArgs, attachReq)
 			// The guest TUI's emulator modes (alternate screen, mouse) survive
 			// a killed TUI; clear them before the launcher's post-attach
 			// messages re-enter the terminal. A clean exit restored them
@@ -580,7 +622,7 @@ func runAttach(
 				summary.Tripped,
 			)
 			if endedAbnormally && !interrupted {
-				offerMemoryRaiseAfterAttach(ctx, k, sb, summary, opts, ui)
+				offerMemoryRaiseAfterAttach(ctx, k, sb, summary, opts, guard.promptingUI(ui))
 			} else {
 				ui.Verbosef(
 					"no in-session memory-raise offer: abnormal end %v, interrupted %v, exit code %d",
@@ -588,7 +630,7 @@ func runAttach(
 				)
 			}
 			if !interrupted {
-				offerDiskRaiseAfterAttach(ctx, k, sb, opts, ui)
+				offerDiskRaiseAfterAttach(ctx, k, sb, opts, guard.promptingUI(ui))
 			}
 			if attachErr != nil && !interrupted && vmStoppedDuringAttach(ctx, k) {
 				ui.Verbosef("the attach ended with: %v", attachErr)
@@ -602,17 +644,19 @@ func runAttach(
 // attachUntilSignal runs the attach with SIGINT/SIGTERM canceling it, so a
 // signal ends the attach and the caller restores the terminal before exiting.
 // The signal handling is released when the attach returns: the post-attach
-// prompt keeps the default Ctrl-C behavior. interrupted reports whether a
-// signal ended the attach; the guest exit code and attach error are returned
-// alongside it.
+// prompt keeps the default Ctrl-C behavior. The guard holds before that release,
+// so no interrupt falls between them. interrupted reports whether a signal ended
+// the attach; the guest exit code and attach error are returned alongside it.
 func attachUntilSignal(
 	ctx context.Context,
 	sb msb.SandboxAttacher,
+	guard *interruptGuard,
 	bashArgs []string,
 	attachReq msb.AttachRequest,
 ) (int, bool, error) {
 	attachCtx, stopSignals := signal.NotifyContext(ctx, os.Interrupt, syscall.SIGTERM)
 	defer stopSignals()
 	exitCode, attachErr := sb.AttachWith(attachCtx, "/bin/bash", bashArgs, attachReq)
+	guard.hold()
 	return exitCode, attachCtx.Err() != nil && ctx.Err() == nil, attachErr
 }

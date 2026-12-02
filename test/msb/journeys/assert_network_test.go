@@ -4,6 +4,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/inoio/agents-sandbox/internal/sandbox/network"
@@ -141,7 +142,7 @@ func TestRunNetworkPolicyDerivesTheRunsProfile(t *testing.T) {
 // TestStepAssertNetworkNotWidened pins the changed step's context-derived
 // baseline: it reads the scope's launcher config and compares the network
 // posture it names — the profiles and the egress-allow list — against the
-// builder's policy plus the destinations the journey drove, so a scope that kept
+// builder's policy plus the stub's host, so a scope that kept
 // or narrowed the posture passes, one that wrote nothing passes, and one that
 // widened fails. An egress-allow entry the journey did not drive (or the
 // baseline did not already allow) is a widening, because under none the allow
@@ -194,17 +195,27 @@ func TestStepAssertNetworkNotWidened(t *testing.T) {
 
 	t.Run("the journey's egress-allow destination passes", func(t *testing.T) {
 		c := newContext(t)
-		writeScope(t, c, "network:\n  profile: none\n  egress-allow:\n    - stub.example\n")
-		if err := StepAssertNetworkNotWidened(runNetworkPolicy, "stub.example").Run(c); err != nil {
+		c.Stub = fakeStubProvider{}
+		writeScope(t, c, "network:\n  profile: none\n  egress-allow:\n    - stub.invalid\n")
+		if err := StepAssertNetworkNotWidened(runNetworkPolicy).Run(c); err != nil {
 			t.Errorf("a scope allowing the journey's destination: %v", err)
 		}
 	})
 
 	t.Run("an egress-allow host beyond the allowed set fails", func(t *testing.T) {
 		c := newContext(t)
+		c.Stub = fakeStubProvider{}
 		writeScope(t, c, "network:\n  profile: none\n  egress-allow:\n    - widened.example\n")
-		if err := StepAssertNetworkNotWidened(runNetworkPolicy, "stub.example").Run(c); err == nil {
+		if err := StepAssertNetworkNotWidened(runNetworkPolicy).Run(c); err == nil {
 			t.Error("a scope allowing an undeclared host: got nil error, want failure")
+		}
+	})
+
+	t.Run("a stub without a host fails", func(t *testing.T) {
+		c := newContext(t)
+		c.Stub = hostlessStub{}
+		if err := StepAssertNetworkNotWidened(runNetworkPolicy).Run(c); err == nil {
+			t.Error("a stub that advertises no host: got nil error, want failure")
 		}
 	})
 
@@ -215,6 +226,54 @@ func TestStepAssertNetworkNotWidened(t *testing.T) {
 			t.Error("a scope allowing a host no journey drove: got nil error, want failure")
 		}
 	})
+}
+
+func TestStepAssertNetworkLockedToStub(t *testing.T) {
+	for name, tc := range map[string]struct {
+		config string
+		fail   string
+	}{
+		"locked to the stub": {"network:\n  profile: none\n  egress-allow: [other.example, stub.invalid]\n", ""},
+		"nothing learned":    {"{}\n", "want none with stub.invalid"},
+		"a broad profile":    {"network:\n  profile: host\n  egress-allow: [stub.invalid]\n", "want none with stub.invalid"},
+		"the stub left out":  {"network:\n  profile: none\n  egress-allow: [other.example]\n", "want none with stub.invalid"},
+		"a malformed config": {"network: [\n", "parse "},
+	} {
+		t.Run(name, func(t *testing.T) {
+			root := t.TempDir()
+			if err := os.MkdirAll(driver.ProjectDir(root, opencode2AgentName), 0o750); err != nil {
+				t.Fatal(err)
+			}
+			c := &Context{TB: t, Root: root, Agent: opencode2AgentName, Home: t.TempDir(), Stub: fakeStubProvider{}}
+			dir, err := journeyScopeDir(c)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := os.MkdirAll(dir, 0o750); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(filepath.Join(dir, "config.yaml"), []byte(tc.config), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			err = StepAssertNetworkLockedToStub().Run(c)
+			if tc.fail == "" && err != nil {
+				t.Errorf("err = %v, want none", err)
+			}
+			if tc.fail != "" && (err == nil || !strings.Contains(err.Error(), tc.fail)) {
+				t.Errorf("err = %v, want it to say %q", err, tc.fail)
+			}
+		})
+	}
+
+	c := &Context{TB: t, Root: t.TempDir(), Agent: opencode2AgentName, Home: t.TempDir()}
+	if err := StepAssertNetworkLockedToStub().Run(c); err == nil || !strings.Contains(err.Error(), "no stub provider") {
+		t.Errorf("no stub: err = %v", err)
+	}
+	c.Stub = fakeStubProvider{}
+	_, want := journeyScopeDir(c)
+	if err := StepAssertNetworkLockedToStub().Run(c); want == nil || err == nil || err.Error() != want.Error() {
+		t.Errorf("no project: err = %v, want %v", err, want)
+	}
 }
 
 // TestStringsFromSetting pins the config-list decoder used for

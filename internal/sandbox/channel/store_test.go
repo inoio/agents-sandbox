@@ -171,7 +171,8 @@ func TestArtefactCarriesNoValues(t *testing.T) {
 	var r recorder
 	// The recorder receives the header name only; the value and the body stay on
 	// the transport side and are never arguments here.
-	r.observe("api.example.com", "", "/v1/tokens", "https", 443, []string{"Authorization"})
+	r.observe("api.example.com", "", "/v1/tokens", "https", 443)
+	r.attribute("api.example.com", "/v1/tokens", headersOnly("Authorization"))
 	obs := r.result(Observation{})
 
 	path, err := Save("my-checkout", 1763458200, obs)

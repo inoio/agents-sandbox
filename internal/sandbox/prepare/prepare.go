@@ -427,6 +427,9 @@ func ensureHomeStage(
 	ui termio.UI,
 ) (preparedHome, error) {
 	env, fingerprints := loadEnvFingerprints(opts, ui)
+	if opts.SecretsLoaded != nil {
+		opts.SecretsLoaded(env.Secrets)
+	}
 	volumes, homeVolume, homeState, err := prepareHomeVolume(
 		ctx,
 		client,

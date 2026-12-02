@@ -64,6 +64,76 @@ type SandboxModificationPlan struct {
 // observation.
 type ModificationConflict = msbSdk.ModificationConflict
 
+// ResizeResource identifies a live-resizable resource. The string values mirror
+// the SDK's ResourceKind so they round-trip unchanged.
+type ResizeResource string
+
+const (
+	ResizeResourceCPUs   ResizeResource = "cpus"
+	ResizeResourceMemory ResizeResource = "memory"
+)
+
+// ResizeConvergence is the observed progress of an accepted resource resize.
+// The string values mirror the SDK's ResourceConvergenceState, so string(x) and
+// == keep working.
+type ResizeConvergence string
+
+const (
+	ResizeConvergenceAccepted     ResizeConvergence = "accepted"
+	ResizeConvergenceConverging   ResizeConvergence = "converging"
+	ResizeConvergenceApplied      ResizeConvergence = "applied"
+	ResizeConvergenceGuestRefused ResizeConvergence = "guest-refused"
+	ResizeConvergenceFailed       ResizeConvergence = "failed"
+)
+
+// ResizeTarget is the CPU count or total memory allocation a resize requests.
+//
+//exhaustruct:ignore
+type ResizeTarget struct {
+	Resource ResizeResource
+	Online   uint32
+	TotalMiB uint64
+}
+
+// ResizeStatus is one resource's convergence result from a bounded wait.
+//
+//exhaustruct:ignore
+type ResizeStatus struct {
+	Resource  ResizeResource
+	Requested string
+	Actual    string
+	Enforced  string
+	State     ResizeConvergence
+}
+
+// ResizeOperation is one accepted live-resize request. The launcher holds it
+// only to hand it back to a bounded wait, which re-reads every field to fence
+// the operation against a replaced runtime; Outcome and Observation stay plain
+// strings because the launcher never branches on them.
+//
+//exhaustruct:ignore
+type ResizeOperation struct {
+	ID              string
+	RuntimeBootID   string
+	Generation      uint64
+	RequestedTarget ResizeTarget
+	AcceptedTarget  ResizeTarget
+	Status          ResizeStatus
+	Outcome         string
+	Observation     string
+}
+
+// SandboxModificationResult pairs a modification plan with the live resize
+// operations the runtime accepted, for the caller to wait on. Operations is
+// empty when the change was not a live one (a dry run, a non-live change, or an
+// older runtime).
+//
+//exhaustruct:ignore
+type SandboxModificationResult struct {
+	Plan       *SandboxModificationPlan
+	Operations []ResizeOperation
+}
+
 // DiskCompactionResult is the launcher's view of a disk-compaction run.
 //
 //exhaustruct:ignore

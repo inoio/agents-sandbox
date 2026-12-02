@@ -124,9 +124,9 @@ the built binary, not the SDK).
 ### Provider for a journey
 
 A journey's model turns go to a **host-side stub** with a dummy provider seed, so no turn needs public egress.
-The VM reaches it through the host gateway, which completes turns but bypasses the learn-mode observation proxy;
-whether any route both completes a turn and is observed is #793's open question (see "Route" below). The
-read-back journeys (config changes, static secrets, managed-config write-back) do not depend on it.
+The VM reaches it through the host gateway by default. The read-back journeys (config changes, static secrets,
+managed-config write-back) need no observed turn; a journey about what the learn proxy observes uses the proxied route
+(see "Route" below).
 
 #### Stub provider
 
@@ -161,12 +161,17 @@ on screen cannot pass for the turn's reply, and a title request does not count a
   always the listener's). A VM reaches it under a network profile that includes `host`, and microsandbox
   delivers the connection to the host's loopback listener. Verified on a KVM host: a plain `run` on opencode2
   completes turns against the stub (`TestHarnessJourneys/core-session/opencode2`).
-- **The route does not pass the observation proxy.** Host-gateway traffic bypasses the learn-mode terminating
-  proxy, and the runtime enforces the egress policy before the proxy is consulted, so a name the policy denies
-  or the guest cannot resolve (the former `agents-sandbox-stub.invalid` default) is never observed either. No
-  route is known yet that both completes a turn and is observed; the proxy spike, the table journey
-  `proxy-observes-the-stub` (opencode2), therefore opts in through `StepRequireOptIn`: it is skipped unless
-  `AGENTS_SANDBOX_JOURNEYS_PROXY_SPIKE=1`, and stays the open question of the attribution half, tracked in #955.
+- **The gateway route does not pass the observation proxy.** The runtime rewrites a gateway destination to the host's
+  loopback and uses its outbound proxy only for a destination it did not rewrite; a name the policy denies or the guest
+  cannot resolve is rejected before the proxy is consulted.
+- **Route: proxied.** `StepSeedProxiedStub` serves the stub on one of the host's own interface addresses and advertises
+  that address. The runtime counts it as the `host` profile (not `private`) and does not rewrite it, so the connection
+  goes through the proxy, plain HTTP included: the CONNECT tunnel carries it and the proxy detects HTTP inside.
+  The address is docker's default bridge, or else the first private IPv4 of an interface that is up and not a VPN.
+  The bridge's address is not on the LAN; without it (macOS, for one) the stub listens on a LAN address for the
+  journey's duration, serving canned replies to a dummy key. Not tried on macOS or the nested guest. Verified on a KVM host with msb 0.8.3 (`proxy-observes-the-stub` and `attribution-observed-pair`).
+- **A proxied journey has its own project.** The proxy ends with its session, and a fresh home knows no earlier run, so
+  on a shared project it attaches to a VM still pointing at the stopped proxy and every dial is refused.
 
 #### Typing into a harness
 
@@ -203,17 +208,21 @@ source of truth and its steps are type-checked. It reads as Gherkin anyway:
   dependency, not the keyword: "Then the harness TUI comes up" is an action. Final assertions are checks, so
   one run reports every broken check that does not block the chain.
 - **Parallel harnesses, serial journeys.** The journeys run one after another; a journey's harnesses run in
-  parallel, as many at once as `driver.HarnessConcurrency` allows (the startup smoke's memory-sized limit).
+  parallel, as many at once as `driver.HarnessConcurrency` allows (the startup smoke's limit, sized by memory
+  and free CPUs), with spaced launches (`harness-smoke-tests.md`).
   A journey with `SerialHarnesses` runs each harness and its subtest cleanup before starting the next:
   `harness-login` needs this because several providers use port 1455, which their separate VMs isolate but
   their host callback forwarders cannot share.
   Parallel cells never share a VM (each harness has its own project). The journeys on a harness's shared
   project share its VM and its **home volume**, which outlives a journey (a host config one provisions is still
-  there for the next), so their table order is part of what they assert. Running journeys in parallel was
-  measured and rejected for now: it cut the suite from about 100 s to about 75 s, but the extra VMs starting at
-  once made opencode2 take a typed prompt before its input read keys, failing its turns in most runs (see the
-  readiness rule below). The one in-process global, the state-path swap of `StepSeedLearnSession`, is
-  serialized by a lock.
+  there for the next), so their table order is part of what they assert. The one in-process global,
+  the state-path swap of `StepSeedLearnSession`, is serialized by a lock.
+- **Why journeys stay serial.** Parallel journeys were tried and rejected (#881). They took the suite, then seven
+  journeys, from about 100 s to 75 s, and opencode2 failed all four full runs, mostly on a lost prompt. With the submit
+  check added (see the readiness rule below), a learn exit prompt, a second client's echo, and a learn scope still timed
+  out under load. VMs starting at the same time also contend for the runtime's database (#979; the launch spacing
+  only makes that rarer). Two limits hold for any parallel run: `core-session` already runs its harnesses in
+  parallel, so other journeys beside it only add load, and the journeys of a shared project keep their table order.
 - **Few, long journeys.** A harness boot dominates a journey's runtime, so a new check extends an existing
   journey when it can run on the state that journey already reached; a new journey is for a different
   starting state (another first-run choice, network profile, or a clean VM).
@@ -276,18 +285,23 @@ Eleven core-session harnesses joined with an adapter each and no harness branch 
 - **A side request is one for the small model or without tools**; it gets `stubTitleReply`, no numbered reply,
   and is not a turn. A non-chat request (a model probe) is never a turn. An undecodable turn is answered 400 and
   recorded. A real tool-less turn would be misread; a journey driving one must refine the rule.
-- **A turn that never reaches the stub prints the harness's own view.** `Drive.Diagnostics` is a shell command
-  (opencode2: its sessions and their messages from its API) whose output `StepAssertStubServed` logs from the
-  VM on timeout, before the sweep removes it; opencode2's own log records no session events at its default level.
+- **A turn failure prints the harness's own view when the adapter provides diagnostics.** `Diagnostics` is logged
+  by `StepAssertStubServed` when no turn reaches the stub; `ReplyDiagnostics` is logged by `StepAssertReplyShown`
+  when no reply arrives or appears in the TUI, before the sweep removes the VM. opencode2 prints sessions and
+  messages from its API; qwen-code prints only current-workspace session metadata and transcript event metadata,
+  without prompt or response content.
 - **A readiness marker means the harness takes keys.** A marker printed before the input line reads the
   terminal lets a typed prompt lose its Enter, and the prompt step's echo check cannot notice, because the
   terminal's own echo satisfies it. `Drive.ReadyMarker` overrides the smoke's marker where the two differ.
-- **A submit is confirmed at the stub.** Where the stub is reachable (core-session), each harness sends some
-  request once it received a prompt (a turn, a title, a model probe). With none after a generous scaled wait,
-  the prompt step presses Enter again (an Enter lost before the input read keys) and then types the prompt
-  again once (text lost too). It never resends after a request arrived; a harness whose Enter stops a turn
-  (`Drive.EnterInterrupts`, hermes) gets no resend at all, since a slow first request after an accepted prompt
-  would otherwise turn the resend into an interrupt or a duplicate prompt.
+- **A submit is confirmed at the stub.** Where the stub is reachable (core-session), each harness sends a
+  completion request once it received a prompt (a turn or a title; a model probe is no evidence). With none
+  after a generous scaled wait, the prompt step presses Enter again (an Enter lost before the input read keys)
+  and then types the prompt again once (text lost too). It never resends after a request arrived; a harness
+  whose Enter stops a turn (`Drive.EnterInterrupts`, hermes) gets no resend at all, since a slow first request after an accepted prompt
+  would otherwise turn the resend into an interrupt or a duplicate prompt. The evidence counts every client's
+  requests, so a background request can confirm a submit that was lost; an adapter therefore turns its harness's
+  background requests off. Such a lost submit surfaces only at the reply check, and not even there if the prompted
+  client's screen shows a reply to another request.
 - **A timing-based negative check needs a positive counterpart.** "No sign-in screen after a settle", "no setup
   screen after a settle" can pass on a slow host; each is paired with positive evidence (a login status, the
   readiness marker in output written after the exit keys).
@@ -307,11 +321,12 @@ Eleven core-session harnesses joined with an adapter each and no harness branch 
   `--continue`; side requests use the small model. It has no provider-login or learn adapter and does
   not inherit opencode2's daemon diagnostics.
 - **opencode2:** a provider file through `home:` (`opencode.json`), `write` with `path`, `--continue`; a
-  `small_model` for side requests; the S1-verified learn profile (SQLite credential probe). A new session can
-  get opencode2's built-in default model (`opencode/big-pickle`) instead of the configured one, in roughly one
-  of ten core-session runs; the title still reaches the stub (its small model), the turn does not. Disabling
-  its models.dev fetch did not prevent it. The journeys enable only the stub provider, so such a turn fails at
-  once with "Model unavailable" in the diagnostics instead of retrying an unreachable provider (#881).
+  `small_model` for side requests; the S1-verified learn profile (SQLite credential probe). A session
+  created before the server has loaded the directory gets opencode2's built-in default model
+  (`opencode/big-pickle`); the launcher loads the directory before the attach, best effort
+  (`specs/agents/opencode2.md`, "Directory load before an attach"). The journeys enable only the stub provider, so
+  a turn on that model still fails at once with "Model unavailable" in the diagnostics instead of retrying an
+  unreachable provider.
 - **claude-code:** the environment (`ANTHROPIC_BASE_URL`, a dummy auth token) through the env file, since
   `settings.json` is reserved; `--permission-mode acceptEdits`; `Write` with `file_path`; resumes the last saved
   session.
@@ -346,7 +361,9 @@ Eleven core-session harnesses joined with an adapter each and no harness branch 
   auto-approve`, and `--continue`. It requires a usage chunk in a streamed chat completion, which the stub now sends.
 - **qwen-code:** an OpenAI model provider in a `settings*.json` snippet whose `envKey` names a dummy key in the
   launcher env file, with that provider selected; `write_file` with `file_path`, `--approval-mode yolo` for the
-  write, and `--continue`. Its first turn is its only request: no title or model probe reaches the stub.
+  write, and `--continue`. No title or model probe reaches the stub. Follow-up suggestions and managed memory are on by
+  default and send tool-bearing background requests after a turn, so the snippet turns them off; otherwise each takes
+  a numbered reply and counts as submit evidence.
 
 ### The core-session journey
 
@@ -363,7 +380,9 @@ first run (A), real turn (C), second client (E), and persistence (D) over one pr
   a previous run cannot satisfy C: the current run must write it anew even on a reused suite root.
   Fixture cleanup is confined to the journey's project. The stub numbers its
   replies (`stub-reply-1`, …), and a reply check accepts only a reply sent after the client's last prompt and
-  shown after it, so a repainted earlier reply cannot pass.
+  shown after it, so a repainted earlier reply cannot pass. Any reply sent since the prompt is accepted, because
+  the numbering is shared by all clients and the newest reply may answer a background request, this client's or
+  another's.
 - **E:** a second `run` attaches to the same VM while the first runs; it gets no reconfig prompt, and both
   clients complete a turn.
 - **D:** both clients quit and `agents-sandbox stop` stops the VM; the next run boots it again (asserted from
@@ -377,8 +396,8 @@ first run (A), real turn (C), second client (E), and persistence (D) over one pr
 A wrong tool argument is a tool error the harness reports back to the model and the turn survives, so only
 the file check notices it: the adapter's tool call is pinned by a unit test to the argument keys the
 harness's tool schema names (read from a recorded request). The journey runs on its own project (`StepOwnProject`), because it restarts and attaches twice, and
-under the `host` profile the stub route needs. Per-journey projects stay opt-in: the learn-mode journeys run
-in seconds on the shared project and assert only state in their own HOME.
+under the `host` profile the stub route needs. Per-journey projects stay opt-in: the read-back learn journeys
+run in seconds on the shared project and assert only state in their own HOME.
 
 ### Secret-substitution spike (#794)
 
@@ -414,7 +433,8 @@ the shell login command, status command, and sign-in marker:
 
 - **Invoke the CLI, not its TUI.** `Login.BrowserCommand` runs from `agents-sandbox shell`; neither the adapter's
   model-selection flags nor OpenCode's `AttachCommand` may prefix an auth subcommand. opencode2's shell login
-  explicitly connects to the launcher's server on port 4096 instead of discovering a separate background service.
+  explicitly connects to the launcher's server on port 4096 instead of discovering a separate background service,
+  once that server has loaded the directory (`opencode2OnLoadedServer`; the same for its MCP sign-in).
   oh-my-pi's ChatGPT subscription login uses its `openai-codex` OAuth provider.
 - **Return leg.** The journey requests the provider login's callback on the host's loopback with the link's
   `state`, a dummy code, and any `Login.CallbackParameters` the provider expects (Pi's OpenAI flow requires an
@@ -580,26 +600,15 @@ read-back path is "changed" and the provisioned provider file reaches `ManagedCo
 written back placeholdered. The seeded baseline is therefore load-bearing — a future change that
 records the real baseline would drop the replay's managed-config assertion.
 
-**Attribution journey (v1 limitation).** The attribution journey (`test/msb/journeys/attribution.go`)
-drives `run --learn` against the host-side stub and asserts the learned scope keeps the credential
-scoped to the stub host and does not widen the network. It does **not** demonstrate that observation
-attribution supersedes the config-entry fallback: v1 never populates the attribution's credential.
-`recorder.attribute` (`internal/sandbox/channel/observation.go`) records header NAMES only and
-initialises `Attribution.Credential` to `""`; the proxy (`internal/sandbox/channel/proxy.go`) passes
-header names only; and `analyser.credentialHosts` (`internal/sandbox/analyser/observation.go`) matches
-`entry.Credential == credential.EnvVar`, so its attribution branch is unreachable and hosts always
-come from the read-back config entry. The plan's "config-entry source but no hosts" is likewise
-unachievable: the credential must name the stub baseURL for the agent to reach the stub, and that
-baseURL host is exactly the fallback host the assertion checks. The journey therefore discriminates
-that a `run --learn` session writes a stub-host-scoped credential and narrows a broad network posture,
-not that observation attribution supersedes the config-entry fallback; proving the
-latter needs the product gap closed first (tracked in #955, not #793). The journey runs under `public`
-rather than the agent spec's default `none`: under `none` the stub dial is denied, so the analyser
-records no used destination and writes no network posture, leaving `StepAssertNetworkNotWidened`
-vacuous; under `public` a turn that reaches the stub is a used destination, so the analyser's lock
-(`none` plus the used host) actually exercises the guard. `public` does not include the host gateway the
-default route names, so the dial is still denied; this only bites on a route `public` admits and the
-observation proxy sees.
+**Attribution journey.** The attribution journey (`test/msb/journeys/attribution.go`) drives `run --learn` over the
+proxied route and proves that the observation scopes the learned secret. It configures the stub's key as a host
+secret allowed for the stub and leaves the same key in plain text in the harness's config, the state attribution needs.
+It checks the saved observation for that credential's real value at the stub's host, then the learned secret's host
+**and** header. The host cannot tell the two sources apart, since the config entry must name it for the turn to reach the
+stub; the header can, because an inline key names none. That observed hosts *replace* the entry's is covered by the
+analyser's unit tests only. Without the secrets' hand-over to the proxy both checks fail
+(tried on both harnesses). It runs under `host` rather than the agent spec's default `none`, so the stub is a used
+destination, and `StepAssertNetworkLockedToStub` checks the lock the analyser derives (`none` plus the stub).
 
 This also absorbs #252's project-scaffolding check: `StepAssertNoProjectScaffolding` asserts the run
 creates no `.agents-sandbox` directory in the project, which belongs to a journey, not to the minimal
@@ -607,10 +616,9 @@ startup gate. It does **not** assert #252's other first-run prompts (upgrade, mi
 config-fork warning). The first-turn round-trip half is likewise **not** covered by the automated tier:
 a journey's scope assertion is read-back-driven
 (`analyser.SessionFacts.secretFindings` iterates the read-back's static credentials and `credentialHosts`
-falls back to the config entry's hosts, since `channel.Attribution.Credential` is always empty), so
-UC1/UC4/attribution pass even if no request leaves the VM. The core-session journey asserts real turns,
-outside learn mode; that a learning session's turn reaches the proxy is the opt-in proxy spike's open
-question (see "Stub provider").
+uses real-value channel attribution when present and otherwise falls back to the config entry's hosts), so
+UC1 and UC4 pass even if no request leaves the VM. The core-session journey asserts real turns outside learn mode, and
+`proxy-observes-the-stub` and the attribution journey assert them through the learn proxy.
 
 Non-interactive and dry-run behaviour are asserted per the repo's invariants (warn, never hang).
 

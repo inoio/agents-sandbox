@@ -148,14 +148,28 @@ An undocumented, test-only lever that lifts the `dev`-build short-circuit in `Ch
 
 A configured channel never reinstalls an older binary. The single exception is the explicit
 `agents-sandbox upgrade --channel stable`, which moves a prerelease install onto the newest stable even when it is older;
-the CLI grants `UpgradeOptions.AllowChannelSwitch` only for that flag. The restraint is deliberate: an older launcher
-reading and rewriting state a newer canary wrote does not crash (the parsers ignore unknown fields), but its next write
-silently drops the fields the canary added, and it drives the private microsandbox runtime home, so it can
-force-reinstall an older runtime and then fail against a VM the newer launcher created. The runtime's database is
-forward-only: once a launcher pinned to microsandbox v0.7.12 or later has opened the home, an older runtime refuses it
-("database schema is newer than this msb binary"), so the switch to an older stable fails outright until the user
-switches back with `--channel canary` (a plain `upgrade` on the stable channel reports up to date). That is documented,
-not guarded: the launcher cannot know the runtime an older release pins.
+the CLI grants `UpgradeOptions.AllowChannelSwitch` only for that flag. The restraint is deliberate, and two independent
+doors make a cross-line downgrade fail:
+
+- **The launcher state schema (deterministic, schema-aware releases only).** State documents carry a schema version and a
+  schema-aware older binary refuses a document a newer one wrote (`ErrStateSchemaUnsupported`,
+  `internal/sandbox/state/schema.go`) rather than reading it, so such an older revision can never round-trip a newer
+  revision's fields away; `state repair` will not quarantine a valid-but-newer document. The 0.7 line is home schema 4 /
+  root schema 2 (at v0.7.4); the 0.8 line is home 5 / root 4 (learn, first-run, project trust). A 0.7-line launcher on a
+  project a 0.8 launcher has run therefore refuses to start. This protection only holds for a release that knows the
+  schema field: a **pre-schema** release (e.g. v0.6.0) neither stamps nor checks one, so downgrading to it and then
+  writing state can silently discard the fields it does not know. The deterministic refusal is a property of the schema
+  mechanism, not of every older binary.
+- **The microsandbox runtime database (version-pair dependent).** The runtime's database is forward-only: a runtime
+  refuses a home carrying migrations it lacks ("database schema is newer than this msb binary"). This bites only when the
+  older release pins a runtime whose migration set predates the home's. It does **not** block the 0.7 line's latest runtime
+  against 0.8's: v0.7.16 and v0.8.3 ship an identical `seaql_migrations` set, and a v0.7.16 SDK opens and reads a
+  v0.8.3-created home. Verified on the dev VM, 2026-11-29 — the runtime database is not the dominant blocker it was once
+  recorded as being; the state schema is.
+
+The switch to an older stable therefore fails outright until the user switches back with `--channel canary` (a plain
+`upgrade` on the stable channel reports up to date). That is documented, not guarded: the launcher cannot know the runtime
+an older release pins, nor the schema an older release writes.
 
 ### Publishing
 

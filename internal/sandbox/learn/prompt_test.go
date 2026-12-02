@@ -5,6 +5,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -13,6 +14,7 @@ import (
 	"github.com/inoio/agents-sandbox/internal/configpaths/configpathstest"
 	"github.com/inoio/agents-sandbox/internal/sandbox/analyser"
 	"github.com/inoio/agents-sandbox/internal/sandbox/channel"
+	"github.com/inoio/agents-sandbox/internal/sandbox/msb"
 	"github.com/inoio/agents-sandbox/internal/sandbox/network"
 	"github.com/inoio/agents-sandbox/internal/sandbox/options"
 	"github.com/inoio/agents-sandbox/internal/sandbox/readback"
@@ -489,6 +491,8 @@ type fixedObserver struct{ observation channel.Observation }
 
 func (fixedObserver) Overlay() network.Policy { return network.Policy{} }
 
+func (fixedObserver) SetCredentials([]channel.CredentialIdentity) {}
+
 func (o fixedObserver) Stop() channel.Observation { return o.observation }
 
 func TestFinishPropagatesSaveFailure(t *testing.T) {
@@ -555,6 +559,38 @@ func stubFinishAnalysis(t *testing.T) {
 	t.Cleanup(func() { applyFindings = orig })
 }
 
+// TestFinishScopesASecretByTheSessionsAttribution pins that the values handed to
+// SetCredentials reach the analysis, which trusts an attribution only with them.
+func TestFinishScopesASecretByTheSessionsAttribution(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	stubFinishAnalysis(t)
+	readBack = func(string, string, readback.Manifest) (readback.ReadBack, error) {
+		return readback.ReadBack{Static: []readback.Credential{{
+			Kind: readback.CredentialStatic, EnvVar: "TOKEN", Hosts: []string{"configured.example"}, Value: "real",
+		}}}, nil
+	}
+	var applied []analyser.Finding
+	applyFindings = func(findings []analyser.Finding, _ analyser.ApplyOptions) []analyser.ApplyResult {
+		applied = findings
+		return nil
+	}
+
+	run := &Run{observer: fixedObserver{observation: channel.Observation{Attribution: []channel.Attribution{
+		{Host: "observed.example", Credential: "TOKEN", HeaderNames: []string{"authorization"}, SawReal: true},
+	}}}}
+	run.SetCredentials([]msb.SecretEntry{{EnvVar: "TOKEN", Value: "real", Allow: []string{"observed.example"}}})
+	if err := run.Finish(context.Background(), FinishInput{
+		Key: state.Key{Slug: "proj", Agent: "opencode"}, Slug: "proj", Agent: "opencode",
+		Paths: configpaths.Get(), UI: choosingUI(exitSaveAll),
+	}); err != nil {
+		t.Fatalf("Finish: %v", err)
+	}
+
+	if len(applied) != 1 || !slices.Equal(applied[0].Writes[0].Secret.Hosts, []string{"observed.example"}) {
+		t.Fatalf("findings = %+v, want TOKEN scoped to observed.example", applied)
+	}
+}
+
 // TestFinishSuccessSavesDeletesAndPrints pins a successful active after-run: the
 // saved capture is deleted, the session record is cleared, and the summary is
 // printed.
@@ -599,6 +635,41 @@ func TestFinishSuccessSavesDeletesAndPrints(t *testing.T) {
 	}
 	if len(ui.InfoCalls) == 0 || !strings.Contains(ui.InfoCalls[0], "learned:") {
 		t.Errorf("InfoCalls = %v, want the printed summary", ui.InfoCalls)
+	}
+}
+
+// TestFinishReportsTheSavedCaptureBeforeThePrompt pins when BeforePrompt runs:
+// the capture can be replayed by then, and the question has not been asked.
+func TestFinishReportsTheSavedCaptureBeforeThePrompt(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	k := state.Key{Slug: "proj", Agent: "opencode"}
+	stubFinishAnalysis(t)
+	run, err := Begin(network.Policy{Profiles: []network.Profile{network.ProfileNone}})
+	if err != nil {
+		t.Fatalf("Begin: %v", err)
+	}
+	var events []string
+	ui := &termiotest.Mock{IsInteractiveResult: true}
+	ui.SelectFn = func(string, []termio.Choice, string) (string, error) {
+		events = append(events, "prompt")
+		return exitNotNow, nil
+	}
+
+	err = run.Finish(context.Background(), FinishInput{
+		Key: k, Slug: "proj", Agent: "opencode", Paths: configpaths.Get(), Home: "/home/vol", UI: ui,
+		BeforePrompt: func() {
+			events = append(events, "before")
+			record, ok, readErr := state.ReadLearnSession(k)
+			if readErr != nil || !ok || record.ArtefactPath == "" {
+				t.Errorf("session record = %+v, %v, %v; want the saved capture", record, ok, readErr)
+			}
+		},
+	})
+	if err != nil {
+		t.Fatalf("Finish: %v", err)
+	}
+	if want := []string{"before", "prompt"}; !slices.Equal(events, want) {
+		t.Errorf("events = %v, want %v", events, want)
 	}
 }
 

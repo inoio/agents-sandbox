@@ -3,9 +3,54 @@ package journeys
 import (
 	"encoding/json"
 	"maps"
+	"os/exec"
 	"slices"
+	"strings"
 	"testing"
 )
+
+func TestQwenDiagnosticsIsValidShell(t *testing.T) {
+	command := exec.Command("sh", "-n", "-c", qwenDiagnostics)
+	if output, err := command.CombinedOutput(); err != nil {
+		t.Fatalf("qwenDiagnostics is not valid shell: %v\n%s", err, output)
+	}
+}
+
+func TestQwenDiagnosticsListsSessionMetadataWithoutConversationContent(t *testing.T) {
+	for _, want := range []string{
+		"qwen --version",
+		"shell TERM=%s size=",
+		"QWEN_JOURNEYS_STUB_KEY",
+		"qwen sessions list --json --limit 10",
+		`select(.cwd == $cwd) | {sessionId,startTime,mtime,cwd,gitBranch}`,
+		"sessionId,startTime,mtime,cwd,gitBranch",
+		`while IFS= read -r session`,
+		`.sessionId // empty`,
+		`.filePath // empty`,
+		`Qwen session $session_id events (content omitted)`,
+		"timestamp,type,subtype,model",
+		"toolCallResult.status",
+		"systemPayload.state",
+		"systemPayload.stopReason",
+		"systemPayload.error.code",
+		`select(.type != "system" or .subtype == "turn_result" or .subtype == "agent_retry")`,
+	} {
+		if !strings.Contains(qwenDiagnostics, want) {
+			t.Errorf("qwenDiagnostics %q lacks %q", qwenDiagnostics, want)
+		}
+	}
+	if strings.Contains(qwenDiagnostics, "head -1") {
+		t.Error("qwenDiagnostics inspects only one session transcript")
+	}
+	for _, exposed := range []string{
+		".prompt", ".message.text", ".message.parts[].text",
+		".systemPayload.promptText", ".systemPayload.resultText", ".systemPayload.error.message",
+	} {
+		if strings.Contains(qwenDiagnostics, exposed) {
+			t.Errorf("qwenDiagnostics exposes conversation content through %q", exposed)
+		}
+	}
+}
 
 func TestQwenCoreSessionPointsTheSelectedProviderAtTheStub(t *testing.T) {
 	harness, ok := Harnesses["qwen-code"]
@@ -52,6 +97,33 @@ func TestQwenCoreSessionPointsTheSelectedProviderAtTheStub(t *testing.T) {
 	if !slices.Equal(harness.Drive.LaunchArgs, []string{"--approval-mode", "yolo"}) ||
 		!slices.Equal(harness.Drive.ResumeArgs, []string{continueFlag}) {
 		t.Fatal("the adapter does not approve the write tool or continue the last session")
+	}
+	if harness.Drive.Diagnostics != qwenDiagnostics || harness.Drive.ReplyDiagnostics != qwenDiagnostics {
+		t.Fatal("the adapter does not collect Qwen turn and reply diagnostics")
+	}
+}
+
+func TestQwenStubSettingsTurnOffBackgroundRequests(t *testing.T) {
+	var settings struct {
+		UI struct {
+			FollowupSuggestions *bool `json:"enableFollowupSuggestions"`
+		} `json:"ui"`
+		Memory struct {
+			AutoMemory *bool `json:"enableManagedAutoMemory"`
+			AutoDream  *bool `json:"enableManagedAutoDream"`
+		} `json:"memory"`
+	}
+	if err := json.Unmarshal([]byte(qwenStubSettings("http://stub.test:1234")), &settings); err != nil {
+		t.Fatal(err)
+	}
+	for name, enabled := range map[string]*bool{
+		"ui.enableFollowupSuggestions":   settings.UI.FollowupSuggestions,
+		"memory.enableManagedAutoMemory": settings.Memory.AutoMemory,
+		"memory.enableManagedAutoDream":  settings.Memory.AutoDream,
+	} {
+		if enabled == nil || *enabled {
+			t.Errorf("%s is not turned off, so qwen sends background requests the stub counts as turns", name)
+		}
 	}
 }
 

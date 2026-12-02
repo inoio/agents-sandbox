@@ -173,6 +173,21 @@ func TestStubServedTurnCountsOnlyMainModelCompletions(t *testing.T) {
 	}
 }
 
+// A bare model probe is not evidence the harness took the prompt: a harness
+// sends it whether or not it received the prompt, so it must not satisfy
+// confirmSubmit's wait. A completion request — a turn or a side request — is.
+func TestPromptEvidenceCountsCompletionRequestsNotModelProbes(t *testing.T) {
+	models := StubRequest{Method: http.MethodGet, Path: "/v1/models"}
+	if got := promptEvidence([]StubRequest{models}); got != 0 {
+		t.Errorf("promptEvidence = %d with only a model probe, want 0", got)
+	}
+	title := StubRequest{Method: http.MethodPost, Path: "/v1/chat/completions", Model: stubTitleModel, Side: true}
+	turn := StubRequest{Method: http.MethodPost, Path: "/v1/chat/completions", Model: stubProviderModel}
+	if got := promptEvidence([]StubRequest{models, title, turn}); got != 2 {
+		t.Errorf("promptEvidence = %d, want 2 (a side request and a turn)", got)
+	}
+}
+
 // opencode asks its small model for the session title; that answer must not
 // read as the turn's reply.
 func TestStubAnswersTheTitleModelWithADifferentReply(t *testing.T) {

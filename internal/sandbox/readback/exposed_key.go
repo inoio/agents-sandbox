@@ -3,6 +3,8 @@ package readback
 import (
 	"encoding/json"
 	"strings"
+
+	"github.com/inoio/agents-sandbox/internal/sandbox/envsecret"
 )
 
 // ExposedKey is an API key a harness's own login stored in plain text in the
@@ -114,13 +116,9 @@ func plainTextKey(home, source, field string) (string, bool) {
 	return value, true
 }
 
-// msbDefaultPlaceholderPrefix starts the guest value microsandbox gives a secret
-// that configures no placeholder of its own: $MSB_<SECRET_NAME>.
-const msbDefaultPlaceholderPrefix = "$MSB_"
-
 // isSecretPlaceholder reports whether a stored key is a secret's guest value
 // rather than the key: microsandbox's default placeholder, or an explicit
 // reference such as the ${ENVVAR} placeholder a managed config carries.
 func isSecretPlaceholder(value string) bool {
-	return strings.HasPrefix(strings.TrimSpace(value), msbDefaultPlaceholderPrefix) || isExplicitReference(value)
+	return strings.HasPrefix(strings.TrimSpace(value), envsecret.DefaultPlaceholderPrefix) || isExplicitReference(value)
 }

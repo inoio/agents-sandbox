@@ -72,6 +72,17 @@ type DaemonProvider interface {
 	DaemonAuthHint() string
 }
 
+// DirectoryLoader is a daemon that loads a directory's config only when a client
+// first asks for it, and answers with its built-in defaults until then.
+type DirectoryLoader interface {
+	// DirectoryLoadCmd returns the command that makes the daemon load target
+	// and reports whether it has.
+	DirectoryLoadCmd(target string) string
+	// DirectoryLoadParse decodes that command's stdout. The error means the
+	// daemon cannot report its load state, so asking again is pointless.
+	DirectoryLoadParse(stdout string) (bool, error)
+}
+
 // GuestToolRequirer declares the shell tools the launcher invokes inside the
 // running VM for this agent's runtime: curl for the daemon health probe,
 // session and worktree calls, and the notify event stream. The daemon itself is
@@ -180,6 +191,12 @@ func AsStateDefaulter(a Agent) (StateDefaulter, bool) { p, ok := a.(StateDefault
 // AsDaemonProvider returns the agent's DaemonProvider, if it implements one.
 func AsDaemonProvider(a Agent) (DaemonProvider, bool) {
 	p, ok := a.(DaemonProvider)
+	return p, ok
+}
+
+// AsDirectoryLoader returns the agent's DirectoryLoader, if it implements one.
+func AsDirectoryLoader(a Agent) (DirectoryLoader, bool) {
+	p, ok := a.(DirectoryLoader)
 	return p, ok
 }
 

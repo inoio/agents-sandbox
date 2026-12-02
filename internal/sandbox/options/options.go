@@ -8,6 +8,7 @@ import (
 	"github.com/inoio/agents-sandbox/internal/notify"
 	"github.com/inoio/agents-sandbox/internal/sandbox/lifecycle"
 	"github.com/inoio/agents-sandbox/internal/sandbox/mounts"
+	"github.com/inoio/agents-sandbox/internal/sandbox/msb"
 	"github.com/inoio/agents-sandbox/internal/sandbox/network"
 	"github.com/inoio/agents-sandbox/internal/sandbox/ports"
 )
@@ -129,6 +130,9 @@ type RunOptions struct {
 	// derive what the session used and the after-run proposes it. It is a run
 	// flag only, never set from config (mirroring ServeOnly).
 	Learn bool
+	// SecretsLoaded receives the run's secrets as soon as they are loaded, before
+	// anything runs in the VM. Nil ignores them.
+	SecretsLoaded func([]msb.SecretEntry)
 	// LearnModeEnabled is the resolved experimental.learn-mode gate, carried from
 	// the run boundary so the first-run menu is offered only while the gate is
 	// on. It gates a behaviour, it does not select one.

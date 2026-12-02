@@ -7,7 +7,6 @@ import (
 	"testing"
 
 	"github.com/inoio/agents-sandbox/internal/agent"
-	"github.com/inoio/agents-sandbox/test/msb/driver"
 )
 
 // TestEveryJourneyHarnessPairIsCoveredOrExempted mirrors the startup-smoke
@@ -191,13 +190,27 @@ func TestAttributionJourneyRegistered(t *testing.T) {
 	t.Errorf("the attribution journey %q is not registered in Journeys", attributionJourney.Name)
 }
 
-// TestAttributionJourneyDrivesABroadBaseline pins the journey's network override:
-// it must run under a profile that admits the stub, because under the default
-// none the analyser records no used destination and writes no network posture,
-// leaving StepAssertNetworkNotWidened vacuous (see attributionJourney).
-func TestAttributionJourneyDrivesABroadBaseline(t *testing.T) {
-	if attributionJourney.Network != driver.PublicNetwork {
-		t.Errorf("attribution journey network = %q, want %q", attributionJourney.Network, driver.PublicNetwork)
+// TestProxiedStubJourneysCanBeObserved pins that a journey seeding a proxied stub
+// runs under the profile that admits the host's interface addresses, and on a
+// project of its own, so it never attaches to a VM whose proxy is gone.
+func TestProxiedStubJourneysCanBeObserved(t *testing.T) {
+	seeded := 0
+	for _, journey := range Journeys {
+		if stepIndex(journey, stepSeedProxiedStubName) < 0 {
+			continue
+		}
+		seeded++
+		if journey.Network != hostNetwork {
+			t.Errorf("journey %q seeds a proxied stub under network %q", journey.Name, journey.Network)
+		}
+		if !slices.ContainsFunc(journey.Steps, func(step Step) bool {
+			return strings.HasPrefix(step.Name, "the journey runs on a project of its own")
+		}) {
+			t.Errorf("journey %q seeds a proxied stub on the shared project", journey.Name)
+		}
+	}
+	if seeded == 0 {
+		t.Error("no journey seeds a proxied stub")
 	}
 }
 
