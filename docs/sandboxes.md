@@ -322,12 +322,13 @@ you so the stop is not a surprise. Raise `auto-stop-timeout` if you want the san
 long since its last start, even while it is busy. Leaving it unset means unlimited.
 `nested-virt: true` enables nested virtualization (guest KVM), so the sandbox can run its own VMs — a microsandbox
 inside the sandbox, for testing agents-sandbox itself or running a KVM-dependent tool. It is applied at VM creation
-only: enabling it on an existing sandbox takes effect at the next recreate (`agents-sandbox stop --agent <agent> --force`,
-then `agents-sandbox run --agent <agent>` with `--nested-virt` or the `nested-virt` config key set), while turning it off
-on a sandbox created with it on triggers a recreation of the project VM (deferred when another client is attached;
-applied with a warning when alone); if the runtime cannot report the live setting, a disable may go undetected
-(`agents-sandbox stop --agent <agent> --force`, then re-run, is the way to be certain). It requires host nesting support
-(Linux x86-64 or Apple Silicon macOS); an unsupported host fails the create.
+only: enabling it on an existing sandbox takes effect at the next recreate (`agents-sandbox stop --agent opencode2 --force`,
+then `agents-sandbox run --agent opencode2 --nested-virt`, or with the `nested-virt` config key set; substitute your own
+agent name), while turning it off on a sandbox created with it on triggers a recreation of the project VM (deferred
+when another client is attached; applied with a warning when alone); if the runtime cannot report the live setting, a
+disable may go undetected (the way to be certain is `agents-sandbox stop --agent opencode2 --force`, then
+`agents-sandbox run --agent opencode2` without `--nested-virt`). It requires host nesting support (Linux x86-64 or
+Apple Silicon macOS); an unsupported host fails the create.
 The Docker engine runs rootless, as the agent's `dev` user, so a container cannot gain root inside the sandbox; see
 [The engine runs rootless]({% link runner-image.md %}#the-engine-runs-rootless) for what that changes.
 
