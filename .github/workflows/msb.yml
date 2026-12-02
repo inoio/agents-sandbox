@@ -68,9 +68,11 @@ jobs:
       # The driver forwards these into the launcher `build` child, keyed per
       # image (test/msb/driver/buildcache.go). The ref is the suite's own, so a
       # nightly restores the layers the previous night exported; the first run
-      # is cold.
+      # is cold. Only a main push exports (`integration-cache-writer`'s
+      # single-writer model): a dispatch on another ref reads the cache but must
+      # not overwrite what the nightly reads. An empty value crosses nothing.
       AGENTS_SANDBOX_MSB_IMAGE_CACHE_FROM: type=registry,ref=ghcr.io/inoio/agents-sandbox:msb-buildcache
-      AGENTS_SANDBOX_MSB_IMAGE_CACHE_TO: type=registry,ref=ghcr.io/inoio/agents-sandbox:msb-buildcache,mode=max
+      AGENTS_SANDBOX_MSB_IMAGE_CACHE_TO: ${{ github.ref == 'refs/heads/main' && 'type=registry,ref=ghcr.io/inoio/agents-sandbox:msb-buildcache,mode=max' || '' }}
     steps:
       - uses: actions/checkout@v7
       - uses: actions/setup-go@v7
@@ -133,14 +135,23 @@ jobs:
           fi
           echo "KVM is readable and writable"
 
-      # The installer resolves the latest release from the anonymous GitHub API,
-      # which a shared hosted-runner IP can rate-limit (`403`). Resolve it with
-      # the authenticated token the job already carries and install that version
-      # pinned, so the install does not depend on an unauthenticated call.
+      # Install the runtime at the exact version the launcher links, so the
+      # runtime and the SDK cannot skew: the installer's `latest` resolution
+      # drifts ahead of the go.mod pin. The launcher verifies the runtime bundle;
+      # verifying the served installer bytes against the release's own checksum
+      # file additionally avoids piping a mutable URL into a shell. Fetching the
+      # version from go.mod also avoids the anonymous GitHub API `latest` call
+      # the installer would make, which a shared hosted-runner IP can rate-limit.
       - name: Install the microsandbox runtime
         run: |
-          version=$(gh api repos/superradcompany/microsandbox/releases/latest -q .tag_name)
-          curl -fsSL https://install.microsandbox.dev | MSB_INSTALL_VERSION="$version" sh
+          set -euo pipefail
+          version=$(go list -m -f '{{.Version}}' github.com/superradcompany/microsandbox/sdk/go)
+          base="https://github.com/superradcompany/microsandbox/releases/download/${version}"
+          work=$(mktemp -d)
+          curl -fsSL "${base}/install.sh" -o "${work}/install.sh"
+          curl -fsSL "${base}/checksums.sha256" -o "${work}/checksums.sha256"
+          (cd "${work}" && grep -F install.sh checksums.sha256 | sha256sum -c --quiet -)
+          MSB_INSTALL_VERSION="${version}" sh "${work}/install.sh"
           echo "$HOME/.local/bin" >> "$GITHUB_PATH"
       - name: Check the host
         id: host
@@ -209,6 +220,15 @@ jobs:
         run: |
           umask 022
           set -o pipefail
+          # Keep the dispatch selectors as data across the make boundary: only
+          # the safe set reaches make, so a crafted input cannot become a make
+          # target or shell word.
+          for selector in "$JOURNEY" "$HARNESS"; do
+            if [[ -n "$selector" && ! "$selector" =~ ^[A-Za-z0-9_-]+$ ]]; then
+              echo "::error::the journey/harness selector contains characters outside [A-Za-z0-9_-]: ${selector}"
+              exit 1
+            fi
+          done
           for attempt in 1 2; do
             if make test-msb-journeys-in-vm JOURNEY="$JOURNEY" HARNESS="$HARNESS" 2>&1 | tee "journeys-attempt-${attempt}.log"; then
               if [ "$attempt" -gt 1 ]; then
