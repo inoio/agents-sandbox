@@ -75,7 +75,12 @@ jobs:
       AGENTS_SANDBOX_MSB_IMAGE_CACHE_FROM: type=registry,ref=ghcr.io/inoio/agents-sandbox:msb-buildcache
       AGENTS_SANDBOX_MSB_IMAGE_CACHE_TO: ${{ github.ref == 'refs/heads/main' && 'type=registry,ref=ghcr.io/inoio/agents-sandbox:msb-buildcache,mode=max' || '' }}
     steps:
+      # The job holds `packages: write` and runs repo code via make, so keep the
+      # job token out of .git/config: no step here pushes with git (gh and
+      # docker login use the token via env), so the credential is not needed.
       - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
       - uses: actions/setup-go@v7
         with:
           go-version-file: .go-version
@@ -138,20 +143,26 @@ jobs:
 
       # Install the runtime at the exact version the launcher links, so the
       # runtime and the SDK cannot skew: the installer's `latest` resolution
-      # drifts ahead of the go.mod pin. The launcher verifies the runtime bundle;
-      # verifying the served installer bytes against the release's own checksum
-      # file additionally avoids piping a mutable URL into a shell. Fetching the
-      # version from go.mod also avoids the anonymous GitHub API `latest` call
-      # the installer would make, which a shared hosted-runner IP can rate-limit.
+      # drifts ahead of the go.mod pin. The installer is verified against a
+      # repository-pinned SHA-256 rather than the release's own
+      # checksums.sha256, which a substituted release could change in lockstep;
+      # a go.mod bump must update the pin (the step fails loudly on drift). The
+      # installer then verifies the runtime bundle itself. Fetching the version
+      # from go.mod also avoids the anonymous GitHub API `latest` call the
+      # installer would make, which a shared hosted-runner IP can rate-limit.
       - name: Install the microsandbox runtime
+        env:
+          # SHA-256 of the install.sh release asset for the version pinned by
+          # go.mod's github.com/superradcompany/microsandbox/sdk/go requirement.
+          # A go.mod bump must update this pin (the step fails loudly on drift).
+          MSB_INSTALL_SHA256: 15ca4cdbe18636700ecc23790e21660273c4b891751f9a9a97564cd38d4deeb2
         run: |
           set -euo pipefail
           version=$(go list -m -f '{{.Version}}' github.com/superradcompany/microsandbox/sdk/go)
           base="https://github.com/superradcompany/microsandbox/releases/download/${version}"
           work=$(mktemp -d)
           curl -fsSL "${base}/install.sh" -o "${work}/install.sh"
-          curl -fsSL "${base}/checksums.sha256" -o "${work}/checksums.sha256"
-          (cd "${work}" && grep -E '[[:space:]]install\.sh$' checksums.sha256 | sha256sum -c --quiet -)
+          echo "${MSB_INSTALL_SHA256}  ${work}/install.sh" | sha256sum -c --quiet -
           MSB_INSTALL_VERSION="${version}" sh "${work}/install.sh"
           echo "$HOME/.local/bin" >> "$GITHUB_PATH"
       - name: Check the host
@@ -178,10 +189,13 @@ jobs:
       # DOCKER_CONFIG, and both the docker login and the launcher's BuildKit
       # session read the credential from there.
       - name: Log in to GHCR for the BuildKit cache
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_ACTOR: ${{ github.actor }}
         run: |
           echo "DOCKER_CONFIG=$HOME/.docker" >> "$GITHUB_ENV"
           export DOCKER_CONFIG="$HOME/.docker"
-          echo "${{ github.token }}" | docker login ghcr.io -u "${{ github.actor }}" --password-stdin
+          echo "$GH_TOKEN" | docker login ghcr.io -u "$GH_ACTOR" --password-stdin
 
       # The nested-guest profile caps each VM's vCPUs, scales the readiness and
       # quit ceilings, and holds parallelism at 2: a hosted runner is itself a
