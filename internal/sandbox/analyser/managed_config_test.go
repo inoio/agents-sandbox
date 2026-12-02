@@ -524,6 +524,8 @@ func TestManagedConfigIgnoresAStaticCredentialWithNoValue(t *testing.T) {
 
 	require.Len(t, findings, 1)
 	require.NotContains(t, string(findings[0].Writes[0].ManagedConfig.Content), "${")
+	require.Empty(t, findings[0].Writes[0].ManagedConfig.RequiresEnvVars,
+		"a substituteless file declares no dependency")
 }
 
 // TestManagedConfigUnknownAgentUsesTheDefaultPlaceholder pins that an Agent name
@@ -546,6 +548,129 @@ func TestManagedConfigUnknownAgentUsesTheDefaultPlaceholder(t *testing.T) {
 
 	require.Len(t, findings, 1)
 	require.Contains(t, string(findings[0].Writes[0].ManagedConfig.Content), "${OPENAI_API_KEY}")
+}
+
+// TestManagedConfigRecordsTheReferencedSecrets pins that a managed-config finding
+// carries the env-var names its content references: the dependency the applier
+// checks, so the file is installed only once each is declared.
+func TestManagedConfigRecordsTheReferencedSecrets(t *testing.T) {
+	home := t.TempDir()
+	const secret = "sk-referenced"
+	writeManagedConfig(t, home, managedConfigTestPath, "{\n  \"apiKey\": \""+secret+"\"\n}\n")
+
+	findings := ManagedConfigFindings(ManagedConfigFacts{
+		Home:          home,
+		Agent:         "opencode2",
+		SecretEnvVars: []string{"OPENAI_API_KEY"},
+		ReadBack: changedConfigBack(
+			managedConfigTestPath,
+			testStaticCredential(managedConfigTestPath, "OPENAI_API_KEY", secret),
+		),
+	})
+
+	require.Len(t, findings, 1)
+	require.Equal(t, []string{"OPENAI_API_KEY"}, findings[0].Writes[0].ManagedConfig.RequiresEnvVars)
+}
+
+// TestRequiredEnvVarsSelectsOnlyAllowedNonEmptyNames pins the dependency set: an
+// empty name is not a placeholder and a name the analysis does not allow is not
+// substituted, so neither can become a dependency the applier checks.
+func TestRequiredEnvVarsSelectsOnlyAllowedNonEmptyNames(t *testing.T) {
+	names := requiredEnvVars([]readback.Credential{
+		testStaticCredential(managedConfigTestPath, "", "sk-nameless"),
+		testStaticCredential(managedConfigTestPath, "OTHER_KEY", "sk-other"),
+		testStaticCredential(managedConfigTestPath, "OPENAI_API_KEY", "sk-openai"),
+	}, map[string]bool{"OPENAI_API_KEY": true})
+
+	require.Equal(t, []string{"OPENAI_API_KEY"}, names)
+}
+
+// TestManagedConfigRefusesAConflictedNameEvenWhenAllowed: a file holding a
+// credential whose env-var name two sources claim with different values, hosts,
+// or header scopes is refused whole, even when the name is allowed (say by an
+// exposed-key finding), because substituting it would scope one value to the
+// other's hosts.
+func TestManagedConfigRefusesAConflictedNameEvenWhenAllowed(t *testing.T) {
+	home := t.TempDir()
+	const secret = "sk-one"
+	writeManagedConfig(t, home, managedConfigTestPath, "{\n  \"apiKey\": \""+secret+"\"\n}\n")
+	logger := &termiotest.Mock{}
+
+	findings := ManagedConfigFindings(ManagedConfigFacts{
+		Home:          home,
+		Agent:         "opencode2",
+		SecretEnvVars: []string{"OPENAI_API_KEY"},
+		Logger:        logger,
+		ReadBack: changedConfigBack(
+			managedConfigTestPath,
+			testStaticCredential(managedConfigTestPath, "OPENAI_API_KEY", secret),
+			testStaticCredential(".env", "OPENAI_API_KEY", "sk-other"),
+		),
+	})
+
+	require.Empty(t, findings, "a conflicted name is refused, not substituted")
+	require.Len(t, logger.WarnCalls, 1, "the refusal is reported")
+	require.Contains(t, logger.WarnCalls[0], "OPENAI_API_KEY")
+	require.Contains(t, logger.WarnCalls[0], managedConfigTestPath)
+}
+
+// TestManagedConfigRefusesAHeaderOnlyConflictedName: a file holding a credential
+// whose env-var name two sources claim with the same value and hosts but a
+// different header field is refused whole — the write-back shares the proposal's
+// conflict rule, so the header scope the proposal refuses is one the write-back
+// will not substitute.
+func TestManagedConfigRefusesAHeaderOnlyConflictedName(t *testing.T) {
+	home := t.TempDir()
+	const secret = "sk-same"
+	writeManagedConfig(t, home, managedConfigTestPath, "{\n  \"apiKey\": \""+secret+"\"\n}\n")
+	logger := &termiotest.Mock{}
+
+	inFile := testStaticCredential(managedConfigTestPath, "OPENAI_API_KEY", secret)
+	inFile.Field = "authorization"
+	inEnv := testStaticCredential(".env", "OPENAI_API_KEY", secret)
+	inEnv.Field = "x-api-key"
+
+	findings := ManagedConfigFindings(ManagedConfigFacts{
+		Home:          home,
+		Agent:         "opencode2",
+		SecretEnvVars: []string{"OPENAI_API_KEY"},
+		Logger:        logger,
+		ReadBack:      changedConfigBack(managedConfigTestPath, inFile, inEnv),
+	})
+
+	require.Empty(t, findings, "a header-only conflict is refused, not substituted")
+	require.Len(t, logger.WarnCalls, 1, "the refusal is reported")
+	require.Contains(t, logger.WarnCalls[0], "OPENAI_API_KEY")
+}
+
+// TestManagedConfigKeepsGoingAfterAConflictedFile: a refused file does not stop
+// the batch; a later changed file with an agreeing credential is still written
+// back.
+func TestManagedConfigKeepsGoingAfterAConflictedFile(t *testing.T) {
+	home := t.TempDir()
+	const conflictedValue = "sk-conflicted"
+	writeManagedConfig(t, home, managedConfigTestPath, "{\n  \"apiKey\": \""+conflictedValue+"\"\n}\n")
+	const cleanPath = ".config/opencode/opencode.clean.jsonc"
+	const cleanValue = "sk-clean"
+	writeManagedConfig(t, home, cleanPath, "{\n  \"apiKey\": \""+cleanValue+"\"\n}\n")
+
+	findings := ManagedConfigFindings(ManagedConfigFacts{
+		Home:          home,
+		Agent:         "opencode2",
+		SecretEnvVars: []string{"OPENAI_API_KEY", "MOONSHOT_API_KEY"},
+		ReadBack: readback.ReadBack{
+			ConfigPaths: []string{managedConfigTestPath, cleanPath},
+			Changed:     []string{managedConfigTestPath, cleanPath},
+			Static: []readback.Credential{
+				testStaticCredential(managedConfigTestPath, "OPENAI_API_KEY", conflictedValue),
+				testStaticCredential(".env", "OPENAI_API_KEY", "sk-other"),
+				testStaticCredential(cleanPath, "MOONSHOT_API_KEY", cleanValue),
+			},
+		},
+	})
+
+	require.Len(t, findings, 1, "the conflicted file is refused and the clean one is processed")
+	require.Equal(t, "opencode.clean.jsonc", findings[0].Writes[0].ManagedConfig.Name)
 }
 
 // TestManagedConfigSkipsANonSnippetName pins that a candidate the agent's

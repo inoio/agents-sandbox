@@ -527,11 +527,6 @@ func TestObservationSecretAttributionNeedsTheConfiguredValue(t *testing.T) {
 			configuredToken,
 			"observed.example",
 		},
-		"one source disagrees": {
-			[]readback.Credential{static("a", "v"), static("b", "w")},
-			configuredToken,
-			"configured.example",
-		},
 		"empty source ignored": {
 			[]readback.Credential{static("a", ""), static("b", "v")},
 			configuredToken,
@@ -562,6 +557,30 @@ func TestObservationSecretAttributionNeedsTheConfiguredValue(t *testing.T) {
 			require.Equal(t, []string{tc.want}, findings[0].Writes[0].Secret.Hosts)
 		})
 	}
+}
+
+// Two sources holding different values for one name are a conflict: the name is
+// refused, and an attribution matching one of the values does not resolve it.
+func TestObservationSecretAttributionDoesNotResolveAConflict(t *testing.T) {
+	static := func(source, value string) readback.Credential {
+		return readback.Credential{
+			Kind: readback.CredentialStatic, Source: source, EnvVar: "TOKEN", Provider: "custom",
+			Hosts: []string{"configured.example"}, Value: value,
+		}
+	}
+
+	findings := ObservationFindings(SessionFacts{
+		Current:           narrowNone(),
+		ReadBack:          readback.ReadBack{Static: []readback.Credential{static("a", "v"), static("b", "w")}},
+		ConfiguredSecrets: map[string]ConfiguredSecret{"TOKEN": {Value: "v", Hosts: []string{"*"}}},
+		Observation: channel.Observation{Attribution: []channel.Attribution{
+			{Host: "observed.example", Credential: "TOKEN", HeaderNames: []string{"authorization"}, SawReal: true},
+		}},
+	})
+
+	require.Len(t, findings, 1)
+	require.Empty(t, findings[0].Writes, "a conflicted name proposes no write")
+	require.Contains(t, findings[0].Evidence.Summary, "it is not migrated")
 }
 
 // Traffic narrows the configured hosts and never widens them: a value the home
@@ -732,11 +751,47 @@ func TestObservationSecretWithoutHostsYieldsNoFinding(t *testing.T) {
 	require.Empty(t, ObservationFindings(s))
 }
 
-// TestObservationSecretFindingsMergeSameEnvVar: two static credentials that
-// share an env-var name yield exactly one finding. Two writes for the same
-// literal key would make the second replace the first's entry and silently drop
-// its host set, so the finding merges every source's hosts and header names.
-func TestObservationSecretFindingsMergeSameEnvVar(t *testing.T) {
+// TestObservationSecretFindingsRefuseConflictingSources: two static credentials
+// that share an env-var name but disagree on the value or the host scope are not
+// one secret. Merging them would scope one value to the other's hosts (or pick
+// one value for both), so the name is refused: the finding proposes no write, and
+// the managed-config write-back, which substitutes only a name a secret finding
+// proposed, refuses any file still holding the credential.
+func TestObservationSecretFindingsRefuseConflictingSources(t *testing.T) {
+	s := SessionFacts{
+		Current: narrowNone(),
+		ReadBack: readback.ReadBack{Static: []readback.Credential{
+			{
+				Kind:     readback.CredentialStatic,
+				EnvVar:   "CORP_WEST_API_KEY",
+				Provider: "corp-west",
+				Field:    "authorization",
+				Hosts:    []string{"west.example"},
+				Value:    "sk-west",
+			},
+			{
+				Kind:     readback.CredentialStatic,
+				EnvVar:   "CORP_WEST_API_KEY",
+				Provider: "corp_west",
+				Field:    "x-api-key",
+				Hosts:    []string{"corp-west.example"},
+				Value:    "sk-corp",
+			},
+		}},
+	}
+
+	findings := ObservationFindings(s)
+
+	require.Len(t, findings, 1, "one finding per env-var name")
+	require.Empty(t, findings[0].Writes, "a conflicted name proposes no write")
+	require.Contains(t, findings[0].Evidence.Summary, "CORP_WEST_API_KEY")
+	require.Contains(t, findings[0].Evidence.Summary, "it is not migrated")
+}
+
+// TestObservationSecretFindingsMergeIdenticalSources: two sources that agree on
+// the value and the host scope are one secret; the finding merges them into one
+// write rather than refusing or double-writing the entry.
+func TestObservationSecretFindingsMergeIdenticalSources(t *testing.T) {
 	s := SessionFacts{
 		Current: narrowNone(),
 		ReadBack: readback.ReadBack{Static: []readback.Credential{
@@ -745,16 +800,16 @@ func TestObservationSecretFindingsMergeSameEnvVar(t *testing.T) {
 				EnvVar:   "OPENAI_API_KEY",
 				Provider: "openai",
 				Field:    "authorization",
-				Hosts:    []string{"config.example"},
-				Value:    "sk-dotenv",
+				Hosts:    []string{"api.openai.example"},
+				Value:    "sk-same",
 			},
 			{
 				Kind:     readback.CredentialStatic,
 				EnvVar:   "OPENAI_API_KEY",
 				Provider: "openai",
-				Field:    "x-api-key",
-				Hosts:    []string{"inline.example"},
-				Value:    "sk-inline",
+				Field:    "authorization",
+				Hosts:    []string{"api.openai.example"},
+				Value:    "sk-same",
 			},
 		}},
 	}
@@ -762,14 +817,173 @@ func TestObservationSecretFindingsMergeSameEnvVar(t *testing.T) {
 	findings := ObservationFindings(s)
 
 	require.Len(t, findings, 1, "one finding per env-var name")
-	require.Equal(t, []string{"config.example", "inline.example"},
-		findings[0].Writes[0].Secret.Hosts, "the host sets are merged")
-	require.Equal(t, []string{"authorization", "x-api-key"},
-		findings[0].Writes[0].Secret.HeaderFields, "the header-field sets are merged")
-	require.Equal(t, []string{"config.example", "inline.example"},
-		findings[0].Evidence.Destinations, "the evidence reflects the merged host set")
-	require.Equal(t, []string{"authorization", "x-api-key"},
-		findings[0].Evidence.HeaderFields, "the evidence reflects the merged header-field set")
+	require.Len(t, findings[0].Writes, 1, "an agreeing pair is one write")
+	require.Equal(t, []string{"api.openai.example"}, findings[0].Writes[0].Secret.Hosts)
+}
+
+// conflictFindings runs the observation finder over a same-name pair and returns
+// its findings, so the refusal cases below state only how the pair differs.
+func conflictFindings(first, second readback.Credential) []Finding {
+	return ObservationFindings(SessionFacts{
+		Current:  narrowNone(),
+		ReadBack: readback.ReadBack{Static: []readback.Credential{first, second}},
+	})
+}
+
+// staticCredential builds one static credential for a conflict case.
+func staticCredential(value string, hosts ...string) readback.Credential {
+	return readback.Credential{
+		Kind:     readback.CredentialStatic,
+		EnvVar:   "OPENAI_API_KEY",
+		Provider: "openai",
+		Field:    "authorization",
+		Hosts:    hosts,
+		Value:    value,
+	}
+}
+
+// TestObservationSecretRefusesAValueOnlyConflict: a pair with the same host
+// scope but different values is still ambiguous — the value alone decides it, so
+// a differing value must not be hidden behind an agreeing host set.
+func TestObservationSecretRefusesAValueOnlyConflict(t *testing.T) {
+	findings := conflictFindings(
+		staticCredential("sk-one", "api.openai.example"),
+		staticCredential("sk-two", "api.openai.example"),
+	)
+
+	require.Len(t, findings, 1)
+	require.Empty(t, findings[0].Writes, "the differing value refuses the name")
+}
+
+// TestObservationSecretRefusesAHostOnlyConflict: a pair with the same value but
+// different host scopes is ambiguous — scoping one value to both hosts is what
+// the refusal prevents, so a differing host set alone must refuse.
+func TestObservationSecretRefusesAHostOnlyConflict(t *testing.T) {
+	findings := conflictFindings(
+		staticCredential("sk-same", "api.openai.example"),
+		staticCredential("sk-same", "gateway.example"),
+	)
+
+	require.Len(t, findings, 1)
+	require.Empty(t, findings[0].Writes, "the differing host set refuses the name")
+}
+
+// TestObservationSecretRefusesAHeaderOnlyConflict: a pair with the same value and
+// the same host scope but a different header field is ambiguous — the merged
+// write would carry both headers for one value, so a differing field alone must
+// refuse. Same name, same value, same host, different header scope is still two
+// credential identities.
+func TestObservationSecretRefusesAHeaderOnlyConflict(t *testing.T) {
+	first := staticCredential("sk-same", "api.openai.example")
+	first.Field = "authorization"
+	second := staticCredential("sk-same", "api.openai.example")
+	second.Field = "x-api-key"
+
+	findings := conflictFindings(first, second)
+
+	require.Len(t, findings, 1)
+	require.Empty(t, findings[0].Writes, "the differing header field refuses the name")
+}
+
+// TestObservationSecretMergesSourcesAgreeingOnTheHeader: a pair that agrees on
+// the value, the host scope, and the header field is one secret, so the merged
+// write still names a single header rather than being refused by the header part
+// of the conflict rule.
+func TestObservationSecretMergesSourcesAgreeingOnTheHeader(t *testing.T) {
+	first := staticCredential("sk-same", "api.openai.example")
+	first.Field = "authorization"
+	second := staticCredential("sk-same", "api.openai.example")
+	second.Field = "authorization"
+
+	findings := conflictFindings(first, second)
+
+	require.Len(t, findings, 1)
+	require.Len(t, findings[0].Writes, 1, "an agreeing pair is one write")
+	require.Equal(t, []string{"authorization"}, findings[0].Writes[0].Secret.HeaderFields,
+		"the merged write keeps the agreed header")
+}
+
+// TestObservationSecretRefusesASilentAgainstAHeaderScopedSource: a source with no
+// header hint and one that names a header are treated as different identities by
+// design — sources must agree on the host/header scope — so the name is refused
+// rather than merging the silent source into a write scoped to the other's header.
+// A silent source carries no header of its own, so the two scopes cannot be proven
+// equal; the conservative choice is to refuse.
+func TestObservationSecretRefusesASilentAgainstAHeaderScopedSource(t *testing.T) {
+	first := staticCredential("sk-same", "api.openai.example")
+	first.Field = ""
+	second := staticCredential("sk-same", "api.openai.example")
+	second.Field = "authorization"
+
+	findings := conflictFindings(first, second)
+
+	require.Len(t, findings, 1)
+	require.Empty(t, findings[0].Writes, "a silent source and a header-scoped one are different identities")
+}
+
+// TestObservationSecretRefusesAConflictBehindAnEmptyValueSource: a source with an
+// empty value is not a secret and takes no part, and it must not stop the scan
+// before the conflicting pair behind it is seen.
+func TestObservationSecretRefusesAConflictBehindAnEmptyValueSource(t *testing.T) {
+	findings := ObservationFindings(SessionFacts{
+		Current: narrowNone(),
+		ReadBack: readback.ReadBack{Static: []readback.Credential{
+			staticCredential("", "empty.example"),
+			staticCredential("sk-one", "one.example"),
+			staticCredential("sk-two", "two.example"),
+		}},
+	})
+
+	require.Len(t, findings, 1, "the two non-empty sources share one env-var name")
+	require.Empty(t, findings[0].Writes, "the empty value does not stop the conflict scan")
+}
+
+// TestObservationSecretConflictDoesNotStopLaterNames: a conflicted name yields
+// its report-only finding and the scan goes on, so a later name still gets its
+// secret finding rather than being skipped behind the refusal.
+func TestObservationSecretConflictDoesNotStopLaterNames(t *testing.T) {
+	findings := ObservationFindings(SessionFacts{
+		Current: narrowNone(),
+		ReadBack: readback.ReadBack{Static: []readback.Credential{
+			{
+				Kind: readback.CredentialStatic, EnvVar: "CORP_WEST_API_KEY", Provider: "corp-west",
+				Hosts: []string{"west.example"}, Value: "sk-west",
+			},
+			{
+				Kind: readback.CredentialStatic, EnvVar: "CORP_WEST_API_KEY", Provider: "corp_west",
+				Hosts: []string{"corpwest.example"}, Value: "sk-corp",
+			},
+			{
+				Kind: readback.CredentialStatic, EnvVar: "OPENAI_API_KEY", Provider: "openai",
+				Hosts: []string{"api.openai.example"}, Value: "sk-clean",
+			},
+		}},
+	})
+
+	require.Len(t, findings, 2, "the conflicted name and the later clean name each yield a finding")
+	require.Empty(t, findings[0].Writes, "the conflicted name proposes no write")
+	require.Len(t, findings[1].Writes, 1, "the later name still gets its secret finding")
+	require.Equal(t, "OPENAI_API_KEY", findings[1].Writes[0].Secret.EnvVar)
+}
+
+// TestConflictedEnvVarsIgnoresNamelessAndValuelessSources pins the identity
+// filter: a credential with no env-var name or no value is not a secret and takes
+// no part, so neither can make a name look conflicted.
+func TestConflictedEnvVarsIgnoresNamelessAndValuelessSources(t *testing.T) {
+	conflicted := conflictedEnvVars(readback.ReadBack{
+		Static: []readback.Credential{
+			{Kind: readback.CredentialStatic, EnvVar: "", Hosts: []string{"a.example"}, Value: "sk-a"},
+			{Kind: readback.CredentialStatic, EnvVar: "", Hosts: []string{"b.example"}, Value: "sk-b"},
+			{Kind: readback.CredentialStatic, EnvVar: "OPENAI_API_KEY", Hosts: []string{"a.example"}, Value: ""},
+			{Kind: readback.CredentialStatic, EnvVar: "OPENAI_API_KEY", Hosts: []string{"b.example"}, Value: ""},
+		},
+		Exposed: []readback.ExposedKey{
+			{EnvVar: "", Hosts: []string{"c.example"}, Value: "sk-c"},
+			{EnvVar: "OPENAI_API_KEY", Hosts: []string{"c.example"}, Value: ""},
+		},
+	})
+
+	require.Empty(t, conflicted, "a nameless or valueless source is not a secret identity")
 }
 
 // TestObservationSecretEmptyValueYieldsNoFinding: an empty static value is not

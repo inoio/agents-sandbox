@@ -52,7 +52,11 @@ type ConfiguredSecret struct {
 // proposed allow set is the current allow set plus only the destinations the
 // session actually used. A denied destination is evidence, never an allow entry.
 func ObservationFindings(s SessionFacts) []Finding {
-	findings := append(s.secretFindings(), exposedKeyFindings(s.ReadBack.Exposed)...)
+	conflicted := conflictedEnvVars(s.ReadBack)
+	findings := append(
+		s.secretFindings(conflicted),
+		exposedKeyFindings(s.ReadBack.Exposed, conflicted, staticEnvVars(s.ReadBack.Static))...,
+	)
 	if networkFinding, ok := s.networkFinding(); ok {
 		findings = append([]Finding{networkFinding}, findings...)
 	}
@@ -268,13 +272,17 @@ func usedRequestCount(destinations []channel.Destination) int {
 
 // secretFindings proposes one env.secret.yaml write per static env-var name. Two
 // static sources can name the same env var — a dotenv entry and an inline
-// provider key, or two inline entries — and two writes for the same literal key
-// would make the later write replace the earlier entry and drop its host set, so
-// the finding merges every source's hosts and header names. An empty value is not
-// a secret, so a source with an empty value contributes no finding and no hosts.
-// A credential with no env-var name cannot be scoped, and a name with no host
-// after the merge is not migrated: neither yields a finding.
-func (s SessionFacts) secretFindings() []Finding {
+// provider key, or two inline entries. When every source agrees on the value and
+// the host/header scope they are one secret and the finding merges them; when
+// they disagree the name is ambiguous and is refused rather than migrated,
+// because merging would scope one value to the other's hosts or header scope, or
+// pick one value for both. An empty value is not a secret, so a source with an
+// empty value contributes no finding and no hosts. A credential with no env-var
+// name cannot be scoped, and a name with no host after the merge is not
+// migrated: neither yields a finding. conflicted names the env-var names the
+// static sources claim with conflicting identities, computed once by the caller
+// so the same set governs this and the exposed-key findings.
+func (s SessionFacts) secretFindings(conflicted map[string]bool) []Finding {
 	var names []string
 	merged := map[string]mergedSecret{}
 	for _, credential := range s.ReadBack.Static {
@@ -297,6 +305,10 @@ func (s SessionFacts) secretFindings() []Finding {
 	var findings []Finding
 	for _, name := range names {
 		secret := merged[name]
+		if conflicted[name] {
+			findings = append(findings, conflictingSecretFinding(name))
+			continue
+		}
 		hosts := sortedUnique(secret.hosts)
 		if len(hosts) == 0 {
 			continue
@@ -312,6 +324,18 @@ func (s SessionFacts) secretFindings() []Finding {
 	return findings
 }
 
+// staticEnvVars returns the env-var names the static credentials claim with a
+// value: the names secretFindings reports, including the conflicted ones.
+func staticEnvVars(credentials []readback.Credential) map[string]bool {
+	names := map[string]bool{}
+	for _, credential := range credentials {
+		if credential.EnvVar != "" && credential.Value != "" {
+			names[credential.EnvVar] = true
+		}
+	}
+	return names
+}
+
 // mergedSecret accumulates what every static credential sharing one env-var name
 // contributes to that name's single finding.
 type mergedSecret struct {
@@ -319,6 +343,91 @@ type mergedSecret struct {
 	hosts       []string
 	headerNames []string
 	attributed  bool
+}
+
+// conflictedEnvVars returns the env-var names two sources claim with a different
+// value, host, or header scope: no single secret can represent them, so the name
+// is refused rather than migrated, unioned, or resolved to the first or last
+// source. A source is a static credential or a plain-text login key; both
+// propose the same env secret, so a key and a static credential that disagree
+// are as ambiguous as two static credentials. It compares the read-back's raw
+// entry host and header-field hint, not the attribution-resolved scope a merged
+// finding carries, so a pair the merge would scope differently is refused here as
+// well. A login key carries no header-field hint, so headers are compared only
+// between two static credentials. A source with an empty value is not a secret
+// and takes no part. The rule is shared by the proposal and the managed-config
+// write-back, so a name the proposal refuses is also one the write-back will not
+// substitute.
+func conflictedEnvVars(readBack readback.ReadBack) map[string]bool {
+	byName := map[string][]secretClaim{}
+	addClaim := func(envVar string, claim secretClaim) {
+		if envVar == "" || claim.value == "" {
+			return
+		}
+		byName[envVar] = append(byName[envVar], claim)
+	}
+	for _, credential := range readBack.Static {
+		addClaim(credential.EnvVar, secretClaim{
+			value:         credential.Value,
+			hosts:         sortedUnique(credential.Hosts),
+			headerNames:   sortedUnique(headerFieldNames(credential.Field)),
+			hasHeaderHint: true,
+		})
+	}
+	for _, key := range readBack.Exposed {
+		//exhaustruct:ignore // a login key carries no header-field hint
+		addClaim(key.EnvVar, secretClaim{value: key.Value, hosts: sortedUnique(key.Hosts)})
+	}
+	conflicted := map[string]bool{}
+	for name, claims := range byName {
+		if claimsDisagree(claims) {
+			conflicted[name] = true
+		}
+	}
+	return conflicted
+}
+
+// secretClaim is one source's claim on an env-var name: the value and the scope
+// it would be written with.
+type secretClaim struct {
+	value         string
+	hosts         []string
+	headerNames   []string
+	hasHeaderHint bool
+}
+
+// claimsDisagree reports whether any two claims on one name differ. Every pair
+// is compared, so the result does not depend on the order of the claims.
+func claimsDisagree(claims []secretClaim) bool {
+	for i, first := range claims {
+		if slices.ContainsFunc(claims[i+1:], first.conflictsWith) {
+			return true
+		}
+	}
+	return false
+}
+
+func (c secretClaim) conflictsWith(other secretClaim) bool {
+	if c.value != other.value || !slices.Equal(c.hosts, other.hosts) {
+		return true
+	}
+	return c.hasHeaderHint && other.hasHeaderHint && !slices.Equal(c.headerNames, other.headerNames)
+}
+
+// conflictingSecretFinding reports a same-env-var group whose sources disagree.
+// It proposes no write: the value and scope are ambiguous, so the name is not
+// migrated. The managed-config write-back substitutes only a name a secret
+// finding proposed and refuses a conflicted one outright, so no file holding the
+// credential is copied or emitted with an ambiguous placeholder.
+func conflictingSecretFinding(envVar string) Finding {
+	//exhaustruct:ignore // a conflict finding reports no destinations, count, or header names
+	evidence := Evidence{
+		Summary: "static credential " + envVar +
+			" is set by more than one source with a different value, host, or header scope; it is not migrated",
+		Channel: evidenceChannelReadback,
+	}
+	//exhaustruct:ignore // a conflict finding proposes no write
+	return Finding{Evidence: evidence, Kind: KindObservation}
 }
 
 // realAttribution returns the destinations the session was observed sending an
