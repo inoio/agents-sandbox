@@ -18,6 +18,10 @@ type SandboxConfig struct {
 	MaxCPUs      uint8
 	MemoryMiB    uint32
 	MaxMemoryMiB uint32
+	// NestedVirt is read-back only: it reports whether the VM was created with
+	// guest KVM. nil means the provider left it unavailable (unknown), never
+	// false.
+	NestedVirt   *bool
 	RootDisk     *RootDiskConfig
 	Volumes      map[string]MountConfig
 	PortBindings []PortBinding

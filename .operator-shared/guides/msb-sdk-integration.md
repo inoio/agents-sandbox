@@ -54,10 +54,11 @@ take the opportunity to restructure the projection layer or add feature capabili
 
 The migration added no feature capabilities. Most of the list below remains open, and most of it
 already exists in the v0.7 line the launcher left, so it does not depend on this bump; only the
-items marked **(0.8)** are specific to the new line. Three exceptions are now settled: metrics
+items marked **(0.8)** are specific to the new line. Four exceptions are now settled: metrics
 streaming (§1.4), adopted by the in-session pressure watcher; idle/lifecycle (§1.2), where `Touch` and
-`WithMaxDuration` are adopted and the remaining items declined; and live resize (§1.3), where the
-tracked modify-and-wait reports per-resource guest convergence.
+`WithMaxDuration` are adopted and the remaining items declined; live resize (§1.3), where the
+tracked modify-and-wait reports per-resource guest convergence; and the create-time knobs and progress
+(§1.7), where `NestedVirt` is adopted and the rest declined.
 
 ### 1.1 Warm start: snapshots, checkpoints, fork, restore — settled (#915)
 
@@ -143,14 +144,37 @@ launcher. `List`/`Stat` (`Copy`/`Rename`/`RemoveDir`) and `ReadStream`/`WriteStr
 unused: directory transfer and stdout piping are out of scope, and the filesystem ticket
 owns the surface (SFTP is not a second path to it; see §1.8).
 
-### 1.7 Create-time knobs and progress
+### 1.7 Create-time knobs and progress — settled (#921)
 
-Named `scripts`, `thp`, `guest_clock`, `nested_virt`, flat root disks with clone strategies, CPU
-placement/placement profile, and published-port connection limits (`max_tcp_connections`,
-`max_udp_connections`, `max_inbound_tcp_connections`, `tcp_accept_queue_size`;
-`docs/sandboxes/overview.mdx`, `optimization.mdx`, `COMPATIBILITY.md` §5). `CreateSandboxWithProgress`
-(typed `CreationProgressKind`/`PullEventKind`/`StartupPhase`) is also unused: the launcher renders
-its own image-build/pull spinner and calls the plain `CreateSandbox`.
+`NestedVirt` is adopted: `nested-virt: true` (or `--nested-virt`, `AGENTS_SANDBOX_NESTED_VIRT`) enables guest KVM so
+the project VM can run its own VMs (an inner microsandbox), applied at creation only, behind the existing
+`SandboxSpec`/`sandboxOptions` seam (the field moved from `sandboxConfigNotModeled` to the projected set). It requires
+host nesting support (Linux x86-64 or Apple Silicon macOS); an unsupported host fails the create. The read-back
+`SandboxConfig` carries the live `nested_virt` flag, and turning it off on a VM created with it on is a recreate
+trigger (the revocation path) while enabling it on an existing VM takes effect at the next recreate. The rest of the
+section is settled as declined:
+
+- **Flat root disk + clone strategies — decline.** The SDK documents flat roots as unsupported with patches and
+  snapshots. Project VMs boot cold — #915 declined snapshot/fork warm start (§1.1, ADR 0003) — and no workload has
+  shown VM creation time or filesystem throughput to be a bottleneck, so a flat root would be a speculative knob.
+- **CPU placement / placement profile — decline.** Host CPU affinity for a dedicated sandbox host; falls back to
+  `inherit` on macOS and when placement fails. agents-sandbox runs on the user's machine.
+- **THP — decline.** A benchmark-gated memory knob whose doc default is `madvise`; no workload has shown a gain.
+- **Named `scripts` — decline, including as a startup-hook delivery method.** `WithScripts` mounts `name → content` at
+  `/.msb/scripts/`, but it is a create option: content is fixed at VM creation (`ModifyOptions` has no `Scripts`).
+  Today `reprovision.Provision` rewrites home-provisioned hooks on every run, so editing a hook takes effect on the
+  next boot of the same VM; a named-script hook would need a recreate, and it would move hook bytes into the runtime's
+  persisted sandbox config instead of the home volume. The launcher's runner (`runStartupHooks`) is delivery-agnostic,
+  so the switch buys nothing it does not cost.
+- **Published-port connection limits — decline.** `TCPAcceptQueueSize`/`MaxInboundTCPConnections`/`MaxTCPConnections`/
+  `MaxUDPConnections` on `NetworkConfig` would bound a published port's inbound load; no launcher surface needs it, and
+  the issue's rule forbids a speculative knob.
+- **`guest_clock` — decline.** Not a create option in the Go SDK (restore-only, `WithRestoreGuestClock`, and reported
+  by inspection); the boot clock is the runtime's job, and #808 already defaults the host time zone into the VM env.
+- **Typed creation progress — decline.** `CreateSandboxWithProgress` would feed typed phases to a sink, but the
+  dominant cold-start waits already have their own spinners (the Docker build in `image/docker_build.go`, the image
+  load in `image/load.go`), and the SDK-side create is the fast tail. It is the plug-in point if a machine-readable
+  (`--json`) create report is ever wanted; no such surface exists today.
 
 ### 1.8 SSH, agent client, services — declined (#922)
 
@@ -310,6 +334,9 @@ the seam would collapse the mapping and its unknown branch.
   volume operations, and the captured-observation, error-class, enum, and unknown-value decisions are
   recorded in `specs/architecture/msb-seam.md` with pinning tests. §2.3 (the mounts/ports read-back)
   still stands as the documented non-goal, its further adaptation belonging upstream.
+- #921 settled §1.7: `nested-virt` is adopted (guest KVM, so the VM can run its own VMs), and the flat
+  root disk, CPU placement, THP, named `scripts`, port connection limits, `guest_clock`, and typed
+  creation progress are recorded as declines.
 
 ## References
 

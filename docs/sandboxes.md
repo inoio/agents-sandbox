@@ -320,6 +320,16 @@ brings it back after the next connect. When the last client detaches with contai
 you so the stop is not a surprise. Raise `auto-stop-timeout` if you want the sandbox to stay up longer between runs.
 `max-lifetime` is an optional lifetime cap, independent of activity: the sandbox is stopped once it has been up that
 long since its last start, even while it is busy. Leaving it unset means unlimited.
+`nested-virt: true` enables nested virtualization (guest KVM), so the sandbox can run its own VMs — a microsandbox
+inside the sandbox, for testing agents-sandbox itself or running a KVM-dependent tool. It is applied at VM creation
+only: enabling it on an existing sandbox takes effect at the next recreate (`agents-sandbox stop --agent opencode2 --force`,
+then `agents-sandbox run --agent opencode2 --nested-virt`, or with the `nested-virt` config key set; substitute your own
+agent name), while turning it off on a sandbox created with it on triggers a recreation of the project VM (deferred
+when another client is attached; applied with a warning when alone); if the runtime cannot report the live setting, a
+disable may go undetected; to be certain, set `nested-virt` to `false` (or remove it) and clear
+`AGENTS_SANDBOX_NESTED_VIRT`, then `agents-sandbox stop --agent opencode2 --force` and re-run
+`agents-sandbox run --agent opencode2`. It requires host nesting support (Linux x86-64 or Apple Silicon macOS); an
+unsupported host fails the create.
 The Docker engine runs rootless, as the agent's `dev` user, so a container cannot gain root inside the sandbox; see
 [The engine runs rootless]({% link runner-image.md %}#the-engine-runs-rootless) for what that changes.
 
@@ -330,10 +340,11 @@ auto-stop-timeout: "10s"
 auto-stop-on-active-sessions: false
 auto-stop-max-session-retries: 10
 # max-lifetime: "7d"  # optional; unset = unlimited
+# nested-virt: true   # optional; enable guest KVM (VM can run its own VMs)
 ```
 
-See [Launcher configuration]({% link configuration/launcher.md %}#configuration-file) for the full field table. None of
-these has a CLI flag.
+See [Launcher configuration]({% link configuration/launcher.md %}#configuration-file) for the full field table. Of
+these, only `nested-virt` has a CLI flag (`--nested-virt`); the auto-stop settings and `max-lifetime` are config-only.
 
 ## Concurrency
 
@@ -344,8 +355,8 @@ A host-side file lock (`~/.local/state/agents-sandbox/locks/<checkout-slug>/<age
 during first boot creation.
 
 When another client is attached, config changes that would restart the agent daemon or recreate the sandbox trigger a
-prompt that lists what changed and asks whether to keep the running server/sandbox (defer), proceed, or quit (abort
-the apply). When no other client is attached, the change applies right away and the same list is printed as a warning. The default is
+prompt that lists what changed and asks whether to keep the running server/sandbox (defer) or quit (abort the apply);
+the daemon-restart prompt additionally offers to restart the server now. When no other client is attached, the change applies right away and the same list is printed as a warning. The default is
 always to defer — existing sessions are never cut off. Choosing to keep still provisions the updated config files into
 the sandbox, so the next daemon restart picks them up; only the restart itself is deferred. See
 [Configuration]({% link configuration/launcher.md %}#resource-config-application) for details on how resource changes

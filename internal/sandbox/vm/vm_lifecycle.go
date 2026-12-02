@@ -383,6 +383,7 @@ func createProjectVM(ctx context.Context, creation ProjectVMCreation, name strin
 		Detached:     true,
 		IdleTimeout:  idleTimeout,
 		MaxDuration:  opts.MaxLifetime,
+		NestedVirt:   opts.NestedVirt,
 		Ports:        ports.PublishBindings(opts.ServeOnly, opts.ServeHostPort, opts.Ports),
 		Network:      networkSpec,
 	}

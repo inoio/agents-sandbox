@@ -194,6 +194,49 @@ func TestBuildMaxLifetime(t *testing.T) {
 	}
 }
 
+// TestBuildNestedVirt pins the config-to-option mapping: a configured
+// nested-virt reaches RunOptions, and unset stays false.
+func TestBuildNestedVirt(t *testing.T) {
+	r := viperconfig.NewResolverWithConfig(viperconfig.Config{NestedVirt: true})
+	opts, err := Build(r.Config(), newRunCommand(), &termiotest.Mock{})
+	if err != nil {
+		t.Fatalf("Build: %v", err)
+	}
+	if !opts.NestedVirt {
+		t.Error("NestedVirt = false, want true from the config")
+	}
+
+	zero, err := Build(
+		viperconfig.NewResolverWithConfig(viperconfig.Config{}).Config(),
+		newRunCommand(),
+		&termiotest.Mock{},
+	)
+	if err != nil {
+		t.Fatalf("Build: %v", err)
+	}
+	if zero.NestedVirt {
+		t.Error("NestedVirt = true with no config, want false")
+	}
+}
+
+// TestBuildNestedVirtFromFlagWithoutConfig covers the nil-resolver branch:
+// without config, nested-virt comes from the flag.
+func TestBuildNestedVirtFromFlagWithoutConfig(t *testing.T) {
+	cmd := newRunCommand()
+	cmd.Flags().Bool(FlagNestedVirt, false, "nested-virt")
+	if err := cmd.Flags().Set(FlagNestedVirt, "true"); err != nil {
+		t.Fatalf("set flag: %v", err)
+	}
+	var r *viperconfig.Resolver
+	opts, err := Build(r.Config(), cmd, &termiotest.Mock{})
+	if err != nil {
+		t.Fatalf("Build: %v", err)
+	}
+	if !opts.NestedVirt {
+		t.Error("NestedVirt = false, want true from the flag")
+	}
+}
+
 // TestBuildOpenLinksFromConfig covers the config branch: with a
 // resolver, open-links comes from the launcher config.
 func TestBuildOpenLinksFromConfig(t *testing.T) {

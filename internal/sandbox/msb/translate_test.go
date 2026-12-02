@@ -639,6 +639,70 @@ func TestSandboxOptionsProjectSpec(t *testing.T) {
 	}
 }
 
+// TestSandboxOptionsProjectResourceBoundsAtOne pins the zero-guard boundary of
+// resourceOptions: each CPU/memory bound set to the minimum non-zero value must
+// still emit its option, so a guard widened to "!= 1" cannot silently drop it.
+func TestSandboxOptionsProjectResourceBoundsAtOne(t *testing.T) {
+	opts, err := sandboxOptions(SandboxSpec{
+		Image:        "img:1",
+		CPUs:         1,
+		MaxCPUs:      1,
+		MemoryMiB:    1,
+		MaxMemoryMiB: 1,
+	})
+	if err != nil {
+		t.Fatalf("sandboxOptions: %v", err)
+	}
+	var cfg msbSdk.SandboxConfig
+	for _, opt := range opts {
+		opt(&cfg)
+	}
+	if cfg.CPUs != 1 {
+		t.Errorf("CPUs = %d, want 1", cfg.CPUs)
+	}
+	if cfg.MaxCPUs != 1 {
+		t.Errorf("MaxCPUs = %d, want 1", cfg.MaxCPUs)
+	}
+	if cfg.MemoryMiB != 1 {
+		t.Errorf("MemoryMiB = %d, want 1", cfg.MemoryMiB)
+	}
+	if cfg.MaxMemoryMiB != 1 {
+		t.Errorf("MaxMemoryMiB = %d, want 1", cfg.MaxMemoryMiB)
+	}
+}
+
+// TestSandboxOptionsProjectNestedVirt pins that a spec requesting nested
+// virtualization emits WithNestedVirt(true), while a default spec emits no
+// option at all so the runtime's off default is inherited.
+func TestSandboxOptionsProjectNestedVirt(t *testing.T) {
+	t.Run("requested emits true", func(t *testing.T) {
+		opts, err := sandboxOptions(SandboxSpec{Image: "img:1", NestedVirt: true})
+		if err != nil {
+			t.Fatalf("sandboxOptions: %v", err)
+		}
+		var cfg msbSdk.SandboxConfig
+		for _, opt := range opts {
+			opt(&cfg)
+		}
+		if cfg.NestedVirt == nil || !*cfg.NestedVirt {
+			t.Errorf("NestedVirt = %v, want true", cfg.NestedVirt)
+		}
+	})
+	t.Run("unset omits the option", func(t *testing.T) {
+		opts, err := sandboxOptions(SandboxSpec{Image: "img:1"})
+		if err != nil {
+			t.Fatalf("sandboxOptions: %v", err)
+		}
+		var cfg msbSdk.SandboxConfig
+		for _, opt := range opts {
+			opt(&cfg)
+		}
+		if cfg.NestedVirt != nil {
+			t.Errorf("NestedVirt = %v, want nil when unset", cfg.NestedVirt)
+		}
+	})
+}
+
 func TestSandboxOptionsOmitRootDiskWhenUnset(t *testing.T) {
 	opts, err := sandboxOptions(SandboxSpec{})
 	if err != nil {
@@ -1166,6 +1230,43 @@ func TestSandboxConfigFromUnavailableResourcesAreZero(t *testing.T) {
 	}
 	if config.RootDisk != nil {
 		t.Errorf("RootDisk = %+v, want nil when the source records none", config.RootDisk)
+	}
+}
+
+// TestSandboxConfigFromProjectsNestedVirt pins the read-back of the nested-virt
+// flag: the provider's pointer is projected verbatim, so nil (unknown), true and
+// false stay distinct.
+func TestSandboxConfigFromProjectsNestedVirt(t *testing.T) {
+	on := true
+	off := false
+	cases := []struct {
+		name string
+		in   *bool
+	}{
+		{name: "unknown stays nil", in: nil},
+		{name: "on stays true", in: &on},
+		{name: "off stays false", in: &off},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			config := sandboxConfigFrom(&msbSdk.SandboxConfigInspection{
+				Spec: msbSdk.SandboxInspectionSpec{
+					Image: json.RawMessage(`{"Oci":{"reference":"img:1"}}`),
+					Resources: msbSdk.SandboxResourceInspection{
+						NestedVirt: tc.in,
+					},
+				},
+			})
+			if config == nil {
+				t.Fatal("sandboxConfigFrom() = nil, want a config")
+			}
+			switch {
+			case tc.in == nil && config.NestedVirt != nil:
+				t.Errorf("NestedVirt = %v, want nil", config.NestedVirt)
+			case tc.in != nil && (config.NestedVirt == nil || *config.NestedVirt != *tc.in):
+				t.Errorf("NestedVirt = %v, want %v", config.NestedVirt, *tc.in)
+			}
+		})
 	}
 }
 

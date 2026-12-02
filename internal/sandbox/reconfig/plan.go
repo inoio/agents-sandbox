@@ -30,6 +30,7 @@ const (
 	changeLabelSecrets            = "secrets"
 	changeLabelAgentConfig        = "agent config"
 	changeLabelMemoryAboveBootMax = "memory above boot maximum"
+	changeLabelNestedVirt         = "nested virtualization"
 )
 
 // Notes shown for a fingerprinted setting whose entries are unchanged although
@@ -229,6 +230,9 @@ func PlanReconfig(
 	if change, ok := rootDiskChange(cfg, opts); ok {
 		d.addRecreate(change)
 	}
+	if change, ok := nestedVirtChange(cfg, opts); ok {
+		d.addRecreate(change)
+	}
 	// Memory above the boot maximum cannot be applied live. A recreate applies
 	// it only when a fresh VM boots with a higher maximum; otherwise the memory
 	// is clamped live, since a recreate would hit the same maximum and repeat on
@@ -402,6 +406,18 @@ func rootDiskChange(cfg *msb.SandboxConfig, opts options.RunOptions) (Change, bo
 	// The display form normalises back to "<size>M", so passing no raw spec is
 	// identical to re-formatting the current size.
 	return SizeChange("root disk size", diskMiBOr0(cfg), want, "", opts.DiskSize), true
+}
+
+// nestedVirtChange reports turning nested virtualization off on a VM created
+// with it on. The live value is read back from the persisted config; nil means
+// the provider left it unknown and never triggers, and enabling it on a VM that
+// does not carry it keeps the existing next-recreate behavior rather than
+// forcing a recreate.
+func nestedVirtChange(cfg *msb.SandboxConfig, opts options.RunOptions) (Change, bool) {
+	if cfg.NestedVirt != nil && *cfg.NestedVirt && !opts.NestedVirt {
+		return Change{Label: changeLabelNestedVirt, Old: "on", New: "off"}, true
+	}
+	return Change{}, false
 }
 
 // publishReconfig returns the resolved serve-only host port, the published

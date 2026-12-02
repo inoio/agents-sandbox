@@ -51,6 +51,10 @@ type RunOptions struct {
 	// VM by reconfig.
 	MaxLifetime time.Duration
 	CPUs        uint8
+	// NestedVirt enables guest KVM, so the project VM can run its own VMs (an
+	// inner microsandbox). It is a create-time option: a change takes effect on
+	// the next VM creation, and a host without nesting support fails the create.
+	NestedVirt bool
 	// DockerReadyTimeout and DaemonReadyTimeout override the in-VM Docker
 	// engine's and the agent serve daemon's readiness waits (the
 	// docker-ready-timeout / daemon-ready-timeout config keys). Zero uses the
