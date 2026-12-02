@@ -323,9 +323,9 @@ long since its last start, even while it is busy. Leaving it unset means unlimit
 `nested-virt: true` enables nested virtualization (guest KVM), so the sandbox can run its own VMs — a microsandbox
 inside the sandbox, for testing agents-sandbox itself or running a KVM-dependent tool. It is applied at VM creation
 only: enabling it on an existing sandbox takes effect at the next recreate (`agents-sandbox stop --force`, then
-run), while turning it off on a sandbox created with it on triggers a recreation of the project VM (a keep/proceed
-prompt when another client is attached). It requires host nesting support (Linux x86-64 or Apple Silicon macOS); an
-unsupported host fails the create.
+run), while turning it off on a sandbox created with it on triggers a recreation of the project VM (deferred when
+another client is attached; applied with a warning when alone). It requires host nesting support (Linux x86-64 or
+Apple Silicon macOS); an unsupported host fails the create.
 The Docker engine runs rootless, as the agent's `dev` user, so a container cannot gain root inside the sandbox; see
 [The engine runs rootless]({% link runner-image.md %}#the-engine-runs-rootless) for what that changes.
 
