@@ -268,10 +268,10 @@ source of truth and its steps are type-checked. It reads as Gherkin anyway:
 The learn-mode journeys cover **opencode2 and oh-my-pi**; core-session covers opencode, opencode2, claude-code, codex,
 pi, oh-my-pi, hermes, kimi-code, qwen-code, goose, and mistral-vibe; `harness-login` covers codex, claude-code, opencode2, pi, and oh-my-pi; `mcp-oauth-login`
 covers opencode, codex, claude-code, opencode2, pi, oh-my-pi, and hermes. Only codex has the provider-login
-journey's persisted API-key check. The rest of the #852 slice is blocked by the
-product, not the suite: on claude-code, codex, and pi
-the read-back finds no host-scoped credential to learn (the exemption reasons in `table.go` name each blocker:
-#821, #873, #820/#849). The rollout harnesses are #794.
+journey's persisted API-key check. The rest of the #852 slice waits for the product: on claude-code and pi the
+read-back finds no host-scoped credential to learn. codex's inline token is learned, but its journeys wait for a
+codex key-path policy under #849's planned strict config transfer, and need codex `Learn` facts for its `env_key`
+rewrite (the exemption reasons in `table.go` name each blocker: #821, #849/#873, #820/#849). The rollout harnesses are #794.
 
 ### Rules the harnesses taught
 

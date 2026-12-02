@@ -10,7 +10,7 @@ Runs on: opencode2, oh-my-pi
 Not yet:
 
 - claude-code: learn mode on this harness waits for the product: its read-back reads only the OAuth login store; settings.json, where an endpoint and key live, is neither read back nor seeded until #821
-- codex: learn mode on this harness waits for the product: its read-back reads only the auth.json login store, whose value is never read, and not config.toml, whose providers hold no key value, so no host-scoped credential is learned (#873)
+- codex: learn mode on this harness waits for the product: config.toml's inline provider token is already learned, but #849's planned strict config transfer will admit codex only once it has a reviewed key-path policy, which does not exist yet (#849, #873)
 - goose, grok-build, hermes, kimi-code, mistral-vibe, opencode, qwen-code: learn mode on this harness lands with the full rollout, #794
 - pi: learn mode on this harness waits for the product: its read-back withholds models.json, where a custom provider's key lives, until provider headers are classified (#820, #849)
 
@@ -42,7 +42,7 @@ Runs on: opencode2, oh-my-pi
 Not yet:
 
 - claude-code: learn mode on this harness waits for the product: its read-back reads only the OAuth login store; settings.json, where an endpoint and key live, is neither read back nor seeded until #821
-- codex: learn mode on this harness waits for the product: its read-back reads only the auth.json login store, whose value is never read, and not config.toml, whose providers hold no key value, so no host-scoped credential is learned (#873)
+- codex: learn mode on this harness waits for the product: config.toml's inline provider token is already learned, but #849's planned strict config transfer will admit codex only once it has a reviewed key-path policy, which does not exist yet (#849, #873)
 - goose, grok-build, hermes, kimi-code, mistral-vibe, opencode, qwen-code: learn mode on this harness lands with the full rollout, #794
 - pi: learn mode on this harness waits for the product: its read-back withholds models.json, where a custom provider's key lives, until provider headers are classified (#820, #849)
 
@@ -73,7 +73,7 @@ Runs on: opencode2, oh-my-pi
 Not yet:
 
 - claude-code: learn mode on this harness waits for the product: its read-back reads only the OAuth login store; settings.json, where an endpoint and key live, is neither read back nor seeded until #821
-- codex: learn mode on this harness waits for the product: its read-back reads only the auth.json login store, whose value is never read, and not config.toml, whose providers hold no key value, so no host-scoped credential is learned (#873)
+- codex: learn mode on this harness waits for the product: config.toml's inline provider token is already learned, but #849's planned strict config transfer will admit codex only once it has a reviewed key-path policy, which does not exist yet (#849, #873)
 - goose, grok-build, hermes, kimi-code, mistral-vibe, opencode, qwen-code: learn mode on this harness lands with the full rollout, #794
 - pi: learn mode on this harness waits for the product: its read-back withholds models.json, where a custom provider's key lives, until provider headers are classified (#820, #849)
 
@@ -107,7 +107,7 @@ Network profile: `host`
 Not yet:
 
 - claude-code: learn mode on this harness waits for the product: its read-back reads only the OAuth login store; settings.json, where an endpoint and key live, is neither read back nor seeded until #821
-- codex: learn mode on this harness waits for the product: its read-back reads only the auth.json login store, whose value is never read, and not config.toml, whose providers hold no key value, so no host-scoped credential is learned (#873)
+- codex: learn mode on this harness waits for the product: config.toml's inline provider token is already learned, but #849's planned strict config transfer will admit codex only once it has a reviewed key-path policy, which does not exist yet (#849, #873)
 - goose, grok-build, hermes, kimi-code, mistral-vibe, opencode, qwen-code: learn mode on this harness lands with the full rollout, #794
 - pi: learn mode on this harness waits for the product: its read-back withholds models.json, where a custom provider's key lives, until provider headers are classified (#820, #849)
 
