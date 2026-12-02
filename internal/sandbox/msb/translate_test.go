@@ -639,6 +639,38 @@ func TestSandboxOptionsProjectSpec(t *testing.T) {
 	}
 }
 
+// TestSandboxOptionsProjectNestedVirt pins that a spec requesting nested
+// virtualization emits WithNestedVirt(true), while a default spec emits no
+// option at all so the runtime's off default is inherited.
+func TestSandboxOptionsProjectNestedVirt(t *testing.T) {
+	t.Run("requested emits true", func(t *testing.T) {
+		opts, err := sandboxOptions(SandboxSpec{Image: "img:1", NestedVirt: true})
+		if err != nil {
+			t.Fatalf("sandboxOptions: %v", err)
+		}
+		var cfg msbSdk.SandboxConfig
+		for _, opt := range opts {
+			opt(&cfg)
+		}
+		if cfg.NestedVirt == nil || !*cfg.NestedVirt {
+			t.Errorf("NestedVirt = %v, want true", cfg.NestedVirt)
+		}
+	})
+	t.Run("unset omits the option", func(t *testing.T) {
+		opts, err := sandboxOptions(SandboxSpec{Image: "img:1"})
+		if err != nil {
+			t.Fatalf("sandboxOptions: %v", err)
+		}
+		var cfg msbSdk.SandboxConfig
+		for _, opt := range opts {
+			opt(&cfg)
+		}
+		if cfg.NestedVirt != nil {
+			t.Errorf("NestedVirt = %v, want nil when unset", cfg.NestedVirt)
+		}
+	})
+}
+
 func TestSandboxOptionsOmitRootDiskWhenUnset(t *testing.T) {
 	opts, err := sandboxOptions(SandboxSpec{})
 	if err != nil {

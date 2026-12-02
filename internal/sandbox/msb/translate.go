@@ -162,6 +162,7 @@ var (
 		"MemoryMiB":    {},
 		"MaxMemoryMiB": {},
 		"Detached":     {},
+		"NestedVirt":   {},
 		"IdleTimeout":  {},
 		"MaxDuration":  {},
 		"PortBindings": {},
@@ -180,7 +181,6 @@ var (
 		"OCIUpperSizeMiB":    "deprecated SDK field; the launcher sets RootDisk",
 		"CPUPlacement":       "host placement policy is left to the runtime default",
 		"PlacementProfile":   "host placement profile is left to the runtime default",
-		"NestedVirt":         "nested virtualization is not used by the launcher",
 		"THP":                "transparent huge-page policy is left to the runtime default",
 		"Shell":              "the guest shell comes from the image",
 		"SecurityProfile":    "the in-guest security profile is left to the runtime default",
@@ -904,20 +904,12 @@ func sandboxOptions(spec SandboxSpec) ([]msbSdk.SandboxOption, error) {
 	if spec.Workdir != "" {
 		opts = append(opts, msbSdk.WithWorkdir(spec.Workdir))
 	}
-	if spec.CPUs != 0 {
-		opts = append(opts, msbSdk.WithCPUs(spec.CPUs))
-	}
-	if spec.MaxCPUs != 0 {
-		opts = append(opts, msbSdk.WithMaxCPUs(spec.MaxCPUs))
-	}
-	if spec.MemoryMiB != 0 {
-		opts = append(opts, msbSdk.WithMemory(spec.MemoryMiB))
-	}
-	if spec.MaxMemoryMiB != 0 {
-		opts = append(opts, msbSdk.WithMaxMemory(spec.MaxMemoryMiB))
-	}
+	opts = append(opts, resourceOptions(spec)...)
 	if spec.Detached {
 		opts = append(opts, msbSdk.WithDetached())
+	}
+	if spec.NestedVirt {
+		opts = append(opts, msbSdk.WithNestedVirt(true))
 	}
 	if spec.IdleTimeout != 0 {
 		opts = append(opts, msbSdk.WithIdleTimeout(spec.IdleTimeout))
@@ -944,6 +936,25 @@ func sandboxOptions(spec SandboxSpec) ([]msbSdk.SandboxOption, error) {
 		opts = append(opts, option)
 	}
 	return opts, nil
+}
+
+// resourceOptions translates the CPU and memory bounds, each omitted when zero
+// so a spec that sets none does not size the sandbox.
+func resourceOptions(spec SandboxSpec) []msbSdk.SandboxOption {
+	var opts []msbSdk.SandboxOption
+	if spec.CPUs != 0 {
+		opts = append(opts, msbSdk.WithCPUs(spec.CPUs))
+	}
+	if spec.MaxCPUs != 0 {
+		opts = append(opts, msbSdk.WithMaxCPUs(spec.MaxCPUs))
+	}
+	if spec.MemoryMiB != 0 {
+		opts = append(opts, msbSdk.WithMemory(spec.MemoryMiB))
+	}
+	if spec.MaxMemoryMiB != 0 {
+		opts = append(opts, msbSdk.WithMaxMemory(spec.MaxMemoryMiB))
+	}
+	return opts
 }
 
 // sandboxProxyOption builds the SDK proxy option for a launcher proxy spec,

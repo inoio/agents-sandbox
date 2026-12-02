@@ -467,6 +467,8 @@ func registerSharedRunShellFlags(cmd *cobra.Command) {
 	cmd.Flags().String(flagAgent, defaultAgentName, "Coding agent profile to run")
 	cmd.Flags().
 		Bool(flagOpenLinks, true, "Open links from the VM (xdg-open) on the host; --open-links false or --open-links=false disables it")
+	cmd.Flags().
+		Bool(flagNestedVirt, false, "Enable nested virtualization (guest KVM), so the VM can run its own VMs; applied at VM creation")
 	registerDockerFlags(cmd)
 }
 

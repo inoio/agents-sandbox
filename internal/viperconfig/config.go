@@ -48,6 +48,11 @@ type Config struct {
 	// means unlimited. It is applied at creation only (no reconfig).
 	MaxLifetime time.Duration `mapstructure:"max-lifetime"`
 
+	// NestedVirt enables guest KVM, so the project VM can run its own VMs (an
+	// inner microsandbox). It is applied at creation only (no reconfig); a host
+	// without nesting support fails the create.
+	NestedVirt bool `mapstructure:"nested-virt"`
+
 	// DockerReadyTimeout and DaemonReadyTimeout bound the in-VM Docker engine's
 	// and the agent serve daemon's readiness waits. Zero uses the built-in
 	// default (30s / 60s); a positive value overrides it for a slow host, such

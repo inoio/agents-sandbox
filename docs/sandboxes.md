@@ -320,6 +320,10 @@ brings it back after the next connect. When the last client detaches with contai
 you so the stop is not a surprise. Raise `auto-stop-timeout` if you want the sandbox to stay up longer between runs.
 `max-lifetime` is an optional lifetime cap, independent of activity: the sandbox is stopped once it has been up that
 long since its last start, even while it is busy. Leaving it unset means unlimited.
+`nested-virt: true` enables nested virtualization (guest KVM), so the sandbox can run its own VMs — a microsandbox
+inside the sandbox, for testing agents-sandbox itself or running a KVM-dependent tool. It is applied at VM creation
+only, so enabling it on an existing sandbox takes effect at the next recreate (`agents-sandbox stop --force`, then
+run), and it requires host nesting support (Linux x86-64 or Apple Silicon macOS); an unsupported host fails the create.
 The Docker engine runs rootless, as the agent's `dev` user, so a container cannot gain root inside the sandbox; see
 [The engine runs rootless]({% link runner-image.md %}#the-engine-runs-rootless) for what that changes.
 
@@ -330,6 +334,7 @@ auto-stop-timeout: "10s"
 auto-stop-on-active-sessions: false
 auto-stop-max-session-retries: 10
 # max-lifetime: "7d"  # optional; unset = unlimited
+# nested-virt: true   # optional; enable guest KVM (VM can run its own VMs)
 ```
 
 See [Launcher configuration]({% link configuration/launcher.md %}#configuration-file) for the full field table. None of

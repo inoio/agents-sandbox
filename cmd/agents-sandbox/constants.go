@@ -79,6 +79,7 @@ const (
 	flagAgent      = runoptions.FlagAgent
 	flagNotify     = runoptions.FlagNotify
 	flagOpenLinks  = runoptions.FlagOpenLinks
+	flagNestedVirt = runoptions.FlagNestedVirt
 	flagDocker     = "docker"
 	// flagDind is the deprecated alias for --docker.
 	flagDind         = "dind"

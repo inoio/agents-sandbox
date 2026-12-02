@@ -269,3 +269,9 @@ files.
   `realSandboxFS` adapter wrapping `*msbSdk.SandboxFSOps` (returned by `realSandbox.FS`).
   Their consumer is the cwd-scoped `sandbox cp`/`copy` command
   (specs/volumes/runtime-management-commands.md).
+- **Landed (#921):** `SandboxSpec` gained `NestedVirt`, projected by `sandboxOptions` to
+  `msbSdk.WithNestedVirt(true)` only when set, with the field moved from `sandboxConfigNotModeled` to
+  the projected set. It is a create-time option reached through the `nested-virt` config key /
+  `--nested-virt` / `AGENTS_SANDBOX_NESTED_VIRT`; the remaining create-time knobs (flat root disk, CPU
+  placement, THP, named `scripts`, port connection limits, `guest_clock`) and typed creation progress
+  are recorded as declines in `guides/msb-sdk-integration.md` §1.7.

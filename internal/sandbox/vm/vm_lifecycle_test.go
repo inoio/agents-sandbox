@@ -829,6 +829,9 @@ func TestCreateProjectVMConfiguresTheVM(t *testing.T) {
 				if spec.MaxDuration != 0 {
 					t.Errorf("MaxDuration = %v, want unlimited when unset", spec.MaxDuration)
 				}
+				if spec.NestedVirt {
+					t.Error("NestedVirt = true for a default run, want false")
+				}
 				if spec.RootDiskMiB != 0 {
 					t.Errorf("RootDiskMiB = %d, want none without a disk size", spec.RootDiskMiB)
 				}
@@ -865,6 +868,15 @@ func TestCreateProjectVMConfiguresTheVM(t *testing.T) {
 			check: func(t *testing.T, spec msb.SandboxSpec) {
 				if spec.MaxDuration != 2*time.Hour {
 					t.Errorf("MaxDuration = %v, want 2h", spec.MaxDuration)
+				}
+			},
+		},
+		{
+			name: "configured nested virt",
+			opts: options.RunOptions{Memory: "1G", NestedVirt: true},
+			check: func(t *testing.T, spec msb.SandboxSpec) {
+				if !spec.NestedVirt {
+					t.Error("NestedVirt = false, want true")
 				}
 			},
 		},

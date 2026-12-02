@@ -46,6 +46,8 @@ const (
 	FlagTmpSize        = "tmp-size"
 	// FlagOpenLinks is the --open-links flag name, shared with the config key.
 	FlagOpenLinks = viperconfig.KeyOpenLinks
+	// FlagNestedVirt is the --nested-virt flag name, shared with the config key.
+	FlagNestedVirt = "nested-virt"
 )
 
 // defaultAgentName is the fallback agent used when --agent is not provided.
@@ -105,6 +107,7 @@ func Build(cfg *viperconfig.Config, cmd *cobra.Command, ui termio.Logger) (optio
 		opts.ReapPolicy = options.NewReapPolicy(cfg.AutoStopOnActiveSessions, cfg.AutoStopMaxSessionRetries)
 		opts.IdleTimeout = cfg.AutoStopTimeout
 		opts.MaxLifetime = cfg.MaxLifetime
+		opts.NestedVirt = cfg.NestedVirt
 		opts.DockerReadyTimeout = cfg.DockerReadyTimeout
 		opts.DaemonReadyTimeout = cfg.DaemonReadyTimeout
 		opts.Mounts, err = mounts.ResolveBindMounts(cfg.Mounts)
@@ -122,6 +125,7 @@ func Build(cfg *viperconfig.Config, cmd *cobra.Command, ui termio.Logger) (optio
 		opts.ConfigSlug = cfg.ConfigSlug
 	} else {
 		opts.OpenLinks, _ = cmd.Flags().GetBool(FlagOpenLinks)
+		opts.NestedVirt, _ = cmd.Flags().GetBool(FlagNestedVirt)
 	}
 
 	opts.Docker = ResolveDockerSetting(cmd, cfg)

@@ -30,6 +30,10 @@ type SandboxSpec struct {
 	CPUs        uint8
 	MaxCPUs     uint8
 	Detached    bool
+	// NestedVirt enables guest KVM, so the VM can run its own VMs (an
+	// inner microsandbox). It is a create-time option: an existing VM keeps the
+	// setting it was created with.
+	NestedVirt bool
 }
 
 // VolumeSpec is the launcher's input to CreateVolume.

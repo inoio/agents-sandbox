@@ -168,6 +168,7 @@ func TestConfigEnvKeysGoldenSet(t *testing.T) {
 		keyProvisionHostConfig, KeyOpenLinks,
 		keyAutoStopOnActiveSessions, keyAutoStopTimeout, keyAutoStopMaxSessionRetries,
 		keyMaxLifetime,
+		"nested-virt",
 		keyDockerReadyTimeout, keyDaemonReadyTimeout,
 		keyNetworkProfile, keyNetworkDNSServers, keyPorts,
 		keyNetworkInterceptTLS, keyNetworkDisableStrict,
