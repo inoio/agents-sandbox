@@ -595,6 +595,19 @@ else
   done
 fi
 
+# top_level_on_block FILE: print FILE's top-level `on:` mapping, from the `on:`
+# key through the last line before the next top-level key. Only the `on:` block
+# is inspected for triggers: a job named `schedule` or `pull_request` (indented
+# under `jobs:`) is not in it, while a quoted or space-before-colon trigger key
+# inside it is.
+top_level_on_block() {
+  awk '
+    /^on:[[:space:]]*$/ { in_on = 1; print; next }
+    in_on && /^[^[:space:]#]/ { in_on = 0 }
+    in_on { print }
+  ' "$1"
+}
+
 # --- The hosted msb workflow. --------------------------------------------------
 #
 # The msb workflow exports its own BuildKit cache ref, so its job raises
@@ -605,10 +618,11 @@ fi
 # schedule or a manual trigger. A checkout without the file is not checked.
 MSB_YML="$ROOT/.github/workflows/msb.yml"
 if [[ -f "$MSB_YML" ]]; then
-  if grep -qE '^  pull_request:' "$MSB_YML"; then
+  msb_on="$(top_level_on_block "$MSB_YML")"
+  if block_matches "$msb_on" "^[[:space:]]*[\"']?pull_request[\"']?[[:space:]]*:"; then
     report "msb.yml: declares pull_request but holds packages: write (the write token must not reach PR code)"
   fi
-  if ! grep -qE '^  (schedule|workflow_dispatch):' "$MSB_YML"; then
+  if ! block_matches "$msb_on" "^[[:space:]]*[\"']?(schedule|workflow_dispatch)[\"']?[[:space:]]*:"; then
     report "msb.yml: has neither a schedule nor a workflow_dispatch trigger (a host-only acceptance tier must stay off the merge path)"
   fi
 fi

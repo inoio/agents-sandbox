@@ -460,6 +460,53 @@ func TestCIGuards(t *testing.T) {
 		ciGuardsExpect(t, f.root, 1, "msb.yml: has neither")
 	})
 
+	t.Run("msb workflow with a quoted pull_request key", func(t *testing.T) {
+		t.Parallel()
+		f := newCIGuardsFixture(t)
+		f.replace(".github/workflows/msb.yml", "  workflow_dispatch:\n", "  workflow_dispatch:\n  \"pull_request\":\n")
+		ciGuardsExpect(t, f.root, 1, "msb.yml: declares pull_request")
+	})
+
+	t.Run("msb workflow with a space before the pull_request colon", func(t *testing.T) {
+		t.Parallel()
+		f := newCIGuardsFixture(t)
+		f.replace(".github/workflows/msb.yml", "  workflow_dispatch:\n", "  workflow_dispatch:\n  pull_request :\n")
+		ciGuardsExpect(t, f.root, 1, "msb.yml: declares pull_request")
+	})
+
+	t.Run("msb job named schedule is not a trigger", func(t *testing.T) {
+		t.Parallel()
+		f := newCIGuardsFixture(t)
+		// The `on:` block keeps only `push:` (no schedule/dispatch), and a job
+		// named `schedule` sits under `jobs:`: the required-trigger check must
+		// inspect the trigger block, not the whole file.
+		f.replace(
+			".github/workflows/msb.yml",
+			"on:\n  schedule:\n    - cron: \"53 3 * * *\"\n  workflow_dispatch:\n",
+			"on:\n  push:\n",
+		)
+		f.replace(
+			".github/workflows/msb.yml",
+			"jobs:\n",
+			"jobs:\n  schedule:\n    runs-on: ubuntu-latest\n    timeout-minutes: 5\n",
+		)
+		ciGuardsExpect(t, f.root, 1, "msb.yml: has neither")
+	})
+
+	t.Run("msb job named pull_request is not a trigger", func(t *testing.T) {
+		t.Parallel()
+		f := newCIGuardsFixture(t)
+		// A job named `pull_request` must not satisfy the forbidden-trigger
+		// check; the `on:` block still has its schedule and dispatch, so the
+		// workflow stays valid.
+		f.replace(
+			".github/workflows/msb.yml",
+			"jobs:\n",
+			"jobs:\n  pull_request:\n    runs-on: ubuntu-latest\n    timeout-minutes: 5\n",
+		)
+		ciGuardsExpect(t, f.root, 0, "")
+	})
+
 	t.Run("this repository", func(t *testing.T) {
 		t.Parallel()
 		ciGuardsExpect(t, repositoryRoot(t), 0, "")
