@@ -95,6 +95,14 @@ The integration suite keys each build's spec to its own cache location before ha
 appends the build's image tag to the spec's `scope`, or to a registry `ref`'s tag). The CI job gating and this
 reader-restore/writer-import split are owned by `../ci/ci-pipeline.md`.
 
+Both the `run` path and the standalone `build` command honor the cache keys, so a
+prebuild that drives `build` (the `msb` suite's image prebuild) restores and exports the configured cache. The
+`msb` suite keys its own spec per image (`test/msb/driver/buildcache.go`) and reaches `build` through the
+suite-namespaced `AGENTS_SANDBOX_MSB_IMAGE_CACHE_FROM`/`_TO` overrides, which the driver rewrites to the launcher keys
+in the prebuild child; the workflow's cache ref is its own, so it cannot collide with the integration writer's. The
+volume ops set the keys to nil: they seed from an image and never publish or consume a cache. See
+`../ci/ci-pipeline.md` ("The hosted msb workflow").
+
 ## Engine contract
 
 - **BuildKit** (advertises `2`): the dockerd family above. A user Dockerfile using BuildKit-only syntax (heredoc

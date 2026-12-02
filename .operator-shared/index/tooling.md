@@ -36,7 +36,7 @@ read_if: Working on scripts/, ci/, test/, docs/, Formula/, .github/, .agents-san
 
 ## `.github/` Index
 
-- `workflows/` — `ci.yml`, `pages.yml`, `codeql.yml`, `fuzz.yml`, `mutation.yml`.
+- `workflows/` — `ci.yml`, `msb.yml` (nightly/dispatch KVM acceptance), `pages.yml`, `codeql.yml`, `fuzz.yml`, `mutation.yml`, `backport-audit.yml`.
 - `stubs/*.tbd` — macOS framework/library stubs the darwin cross-build needs (see `specs/release/darwin-cross-compile.md`); `ISSUE_TEMPLATE/`, `PULL_REQUEST_TEMPLATE.md`, `dependabot.yml`.
 
 ## `Formula/` Index

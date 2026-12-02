@@ -18,13 +18,16 @@ import (
 	"github.com/inoio/agents-sandbox/internal/configpaths"
 	"github.com/inoio/agents-sandbox/internal/configpaths/configpathstest"
 	"github.com/inoio/agents-sandbox/internal/git"
+	"github.com/inoio/agents-sandbox/internal/sandbox/docker"
 	"github.com/inoio/agents-sandbox/internal/sandbox/docker/dockertest"
 	"github.com/inoio/agents-sandbox/internal/sandbox/doctor/doctortest"
+	"github.com/inoio/agents-sandbox/internal/sandbox/image"
 	"github.com/inoio/agents-sandbox/internal/sandbox/msb"
 	"github.com/inoio/agents-sandbox/internal/sandbox/msb/msbtest"
 	"github.com/inoio/agents-sandbox/internal/sandbox/naming"
 	"github.com/inoio/agents-sandbox/internal/sandbox/options"
 	"github.com/inoio/agents-sandbox/internal/sandbox/state"
+	"github.com/inoio/agents-sandbox/internal/termio"
 	"github.com/inoio/agents-sandbox/internal/termio/termiotest"
 	"github.com/inoio/agents-sandbox/internal/testutil"
 )
@@ -815,5 +818,85 @@ func TestBuildDockerfileRendersTheConfiguredAgent(t *testing.T) {
 				t.Errorf("dockerfile output missing %q", label)
 			}
 		})
+	}
+}
+
+// TestBuildCommandForwardsConfiguredBuildCache pins that the standalone build
+// carries the configured BuildKit cache specs into the image build, the way the
+// run path does. The `msb` suite prebuilds its runner images through this
+// command, so a GHCR-cached prebuild depends on the specs reaching BuildKit.
+func TestBuildCommandForwardsConfiguredBuildCache(t *testing.T) {
+	initTestProjectDir(t)
+	t.Setenv("AGENTS_SANDBOX_IMAGE_CACHE_FROM", "type=registry,ref=example.com/cache:from")
+	t.Setenv("AGENTS_SANDBOX_IMAGE_CACHE_TO", "type=registry,ref=example.com/cache:to,mode=max")
+	cmd, _ := setupCommandFixtures(t, cmdBuild)
+
+	key := state.Key{Slug: git.MustCheckoutSlug(), Agent: defaultAgentName}
+	if err := seedHomeState(key, state.HomeState{HomeVolume: "home-vol"}); err != nil {
+		t.Fatalf("seed state: %v", err)
+	}
+
+	var got image.BuildOptions
+	withMockBuildRunnerImage(t, func(
+		_ context.Context,
+		_ docker.Client,
+		_ msb.ImageStore,
+		_ configpaths.ConfigPaths,
+		_ agent.Agent,
+		_ string,
+		_ []byte,
+		opts image.BuildOptions,
+		_ termio.UI,
+	) (image.ImageInfo, error) {
+		got = opts
+		return image.ImageInfo{AgentVersion: "9.9.9"}, nil
+	})
+
+	if err := cmd.Execute(); err != nil {
+		t.Fatalf("build: %v", err)
+	}
+	if want := []string{"type=registry,ref=example.com/cache:from"}; !slices.Equal(got.CacheFrom, want) {
+		t.Errorf("CacheFrom = %v, want %v", got.CacheFrom, want)
+	}
+	if want := []string{"type=registry,ref=example.com/cache:to,mode=max"}; !slices.Equal(got.CacheTo, want) {
+		t.Errorf("CacheTo = %v, want %v", got.CacheTo, want)
+	}
+}
+
+// TestBuildCommandLeavesBuildCacheOffByDefault pins that the standalone build
+// stays cache-free when nothing configures it: a developer's build must not
+// restore or publish a cache just because the command gained the wiring.
+func TestBuildCommandLeavesBuildCacheOffByDefault(t *testing.T) {
+	initTestProjectDir(t)
+	t.Setenv("AGENTS_SANDBOX_IMAGE_CACHE_FROM", "")
+	t.Setenv("AGENTS_SANDBOX_IMAGE_CACHE_TO", "")
+	cmd, _ := setupCommandFixtures(t, cmdBuild)
+
+	key := state.Key{Slug: git.MustCheckoutSlug(), Agent: defaultAgentName}
+	if err := seedHomeState(key, state.HomeState{HomeVolume: "home-vol"}); err != nil {
+		t.Fatalf("seed state: %v", err)
+	}
+
+	var got image.BuildOptions
+	withMockBuildRunnerImage(t, func(
+		_ context.Context,
+		_ docker.Client,
+		_ msb.ImageStore,
+		_ configpaths.ConfigPaths,
+		_ agent.Agent,
+		_ string,
+		_ []byte,
+		opts image.BuildOptions,
+		_ termio.UI,
+	) (image.ImageInfo, error) {
+		got = opts
+		return image.ImageInfo{AgentVersion: "9.9.9"}, nil
+	})
+
+	if err := cmd.Execute(); err != nil {
+		t.Fatalf("build: %v", err)
+	}
+	if got.CacheFrom != nil || got.CacheTo != nil {
+		t.Errorf("CacheFrom/CacheTo = %v/%v, want nil/nil by default", got.CacheFrom, got.CacheTo)
 	}
 }

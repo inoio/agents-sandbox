@@ -82,9 +82,12 @@ func launcherReadyTimeouts(inheritedByName map[string]string) []string {
 // allowlisted variables (defaulting TERM when it is absent, empty, or "dumb"),
 // appends the launcher readiness-timeout overrides the suite was given, then a
 // private HOME/XDG_*/TMPDIR tree rooted at homeBase, so the child reads and
-// writes no real agents-sandbox config or state. XDG_DATA_HOME stays rooted at
-// root so every harness shares one microsandbox home (the image cache) while
-// keeping its own HOME and config/state/cache dirs.
+// writes no real agents-sandbox config or state. It also defaults DOCKER_CONFIG
+// to the host's ~/.docker when the host did not export it, so the child resolves
+// the same docker endpoint and active context the parent's docker.RealClient()
+// did despite the reset HOME. XDG_DATA_HOME stays rooted at root so every
+// harness shares one microsandbox home (the image cache) while keeping its own
+// HOME and config/state/cache dirs.
 func IsolatedEnv(root, homeBase string, inherited []string) []string {
 	inheritedByName := make(map[string]string, len(inherited))
 	for _, entry := range inherited {
@@ -104,6 +107,16 @@ func IsolatedEnv(root, homeBase string, inherited []string) []string {
 		}
 	}
 	env = append(env, EnvTerm+"="+UsableTerm(inheritedByName[EnvTerm]))
+	// The parent's docker.RealClient() resolves its endpoint from DOCKER_HOST,
+	// then the active context in the docker config dir ($DOCKER_CONFIG or
+	// ~/.docker). Resetting HOME hides the host's ~/.docker, so pin the real
+	// config dir when the host did not export it: every child then resolves the
+	// same endpoint and context the parent did (see primeSuiteImageCache).
+	if _, ok := inheritedByName["DOCKER_CONFIG"]; !ok {
+		if home, err := os.UserHomeDir(); err == nil {
+			env = append(env, "DOCKER_CONFIG="+filepath.Join(home, ".docker"))
+		}
+	}
 	env = append(env, launcherReadyTimeouts(inheritedByName)...)
 	return append(env,
 		"HOME="+filepath.Join(homeBase, homeDirName),

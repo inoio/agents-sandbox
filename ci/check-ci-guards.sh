@@ -595,6 +595,38 @@ else
   done
 fi
 
+# top_level_on_block FILE: print FILE's top-level `on:` mapping, from the `on:`
+# key through the last line before the next top-level key. Only the `on:` block
+# is inspected for triggers: a job named `schedule` or `pull_request` (indented
+# under `jobs:`) is not in it, while a quoted or space-before-colon trigger key
+# inside it is.
+top_level_on_block() {
+  awk '
+    /^on:/ { in_on = 1; print; next }
+    in_on && /^[^[:space:]#]/ { in_on = 0 }
+    in_on { print }
+  ' "$1"
+}
+
+# --- The hosted msb workflow. --------------------------------------------------
+#
+# The msb workflow exports its own BuildKit cache ref, so its job raises
+# `packages: write`; it must stay off the pull_request event, or a same-repo PR
+# would run behind the write token. It is the nightly/dispatch acceptance tier
+# for the KVM-only suites (`make test-msb-in-vm` and
+# `make test-msb-journeys-in-vm`), never a required check, so it must keep a
+# schedule or a manual trigger. A checkout without the file is not checked.
+MSB_YML="$ROOT/.github/workflows/msb.yml"
+if [[ -f "$MSB_YML" ]]; then
+  msb_on="$(top_level_on_block "$MSB_YML")"
+  if block_matches "$msb_on" "^[[:space:]]*[\"']?pull_request[\"']?[[:space:]]*:"; then
+    report "msb.yml: declares pull_request but holds packages: write (the write token must not reach PR code)"
+  fi
+  if ! block_matches "$msb_on" "^[[:space:]]*[\"']?(schedule|workflow_dispatch)[\"']?[[:space:]]*:"; then
+    report "msb.yml: has neither a schedule nor a workflow_dispatch trigger (a host-only acceptance tier must stay off the merge path)"
+  fi
+fi
+
 # Exactly one cache writer: a ref wider than main lets a release push or tag
 # clobber the shared GHCR tag a main push owns.
 has_token "$(job_block integration-cache-writer)" "github.ref == 'refs/heads/main'" \

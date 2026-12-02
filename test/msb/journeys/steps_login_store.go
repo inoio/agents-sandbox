@@ -51,10 +51,20 @@ func StepResetProvisionedLoginHome() Step {
 		command := exec.CommandContext(ctx, c.Binary, "volume", "reset", "--rm", "--agent", c.Agent)
 		command.Dir = c.ProjectDir()
 		//testenv:allow the journey launcher runs under the host environment it isolates from
-		command.Env = driver.IsolatedEnv(c.Root, c.Home, os.Environ())
+		command.Env = resetCommandEnv(c, os.Environ())
 		if output, err := command.CombinedOutput(); err != nil {
 			return fmt.Errorf("reset the journey home: %w\n%s", err, output)
 		}
 		return nil
 	}}
+}
+
+// resetCommandEnv is the environment for the volume-reset launcher step: the
+// isolated env plus the GitHub token, because volume reset seeds the new volume
+// from a freshly resolved latest agent release (prepareVolumeOp), so an
+// anonymous api.github.com request from a shared CI host fails 403 once the
+// unauthenticated limit is exhausted. The token stays host-side — the launcher
+// sends it only to api.github.com (driver.WithGitHubToken).
+func resetCommandEnv(c *Context, inherited []string) []string {
+	return driver.WithGitHubToken(driver.IsolatedEnv(c.Root, c.Home, inherited), inherited)
 }
