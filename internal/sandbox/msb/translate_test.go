@@ -1233,6 +1233,43 @@ func TestSandboxConfigFromUnavailableResourcesAreZero(t *testing.T) {
 	}
 }
 
+// TestSandboxConfigFromProjectsNestedVirt pins the read-back of the nested-virt
+// flag: the provider's pointer is projected verbatim, so nil (unknown), true and
+// false stay distinct.
+func TestSandboxConfigFromProjectsNestedVirt(t *testing.T) {
+	on := true
+	off := false
+	cases := []struct {
+		name string
+		in   *bool
+	}{
+		{name: "unknown stays nil", in: nil},
+		{name: "on stays true", in: &on},
+		{name: "off stays false", in: &off},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			config := sandboxConfigFrom(&msbSdk.SandboxConfigInspection{
+				Spec: msbSdk.SandboxInspectionSpec{
+					Image: json.RawMessage(`{"Oci":{"reference":"img:1"}}`),
+					Resources: msbSdk.SandboxResourceInspection{
+						NestedVirt: tc.in,
+					},
+				},
+			})
+			if config == nil {
+				t.Fatal("sandboxConfigFrom() = nil, want a config")
+			}
+			switch {
+			case tc.in == nil && config.NestedVirt != nil:
+				t.Errorf("NestedVirt = %v, want nil", config.NestedVirt)
+			case tc.in != nil && (config.NestedVirt == nil || *config.NestedVirt != *tc.in):
+				t.Errorf("NestedVirt = %v, want %v", config.NestedVirt, *tc.in)
+			}
+		})
+	}
+}
+
 func TestSandboxConfigFromNilIsNil(t *testing.T) {
 	if got := sandboxConfigFrom(nil); got != nil {
 		t.Errorf("sandboxConfigFrom(nil) = %v, want nil", got)

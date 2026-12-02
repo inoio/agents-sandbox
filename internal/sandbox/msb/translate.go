@@ -631,6 +631,7 @@ func sandboxConfigFrom(inspection *msbSdk.SandboxConfigInspection) *SandboxConfi
 		MaxCPUs:      derefUint8(spec.Resources.MaxCPUs),
 		MemoryMiB:    spec.Resources.MemoryMiB,
 		MaxMemoryMiB: derefUint32(spec.Resources.MaxMemoryMiB),
+		NestedVirt:   spec.Resources.NestedVirt,
 		RootDisk:     rootDisk,
 	}
 }
