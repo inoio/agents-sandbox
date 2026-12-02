@@ -118,6 +118,67 @@ func TestObservationFindingsSkipAnExposedKeyForAConflictedName(t *testing.T) {
 	require.Contains(t, findings[0].Evidence.Summary, "it is not migrated")
 }
 
+// A plain-text login key and a static credential propose the same env secret,
+// so a pair that disagrees on the value or the host set is ambiguous and the name
+// is refused. The login key carries no header-field hint, so the static
+// credential's header hint alone never makes the pair disagree.
+func TestObservationFindingsRefuseAnExposedKeyThatDisagreesWithAStaticCredential(t *testing.T) {
+	t.Parallel()
+
+	tests := map[string]struct {
+		static       readback.Credential
+		wantConflict bool
+	}{
+		"different value":      {staticCredential("sk-other", "api.openai.com"), true},
+		"different hosts":      {staticCredential(exposedCodexKey.Value, "proxy.example"), true},
+		"same value and hosts": {staticCredential(exposedCodexKey.Value, "api.openai.com"), false},
+		"empty static value":   {staticCredential("", "proxy.example"), false},
+	}
+	for name, tc := range tests {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			findings := ObservationFindings(SessionFacts{
+				Current: narrowNone(),
+				ReadBack: readback.ReadBack{
+					Static:  []readback.Credential{tc.static},
+					Exposed: []readback.ExposedKey{exposedCodexKey},
+				},
+			})
+
+			if tc.wantConflict {
+				require.Len(t, findings, 1, "only the conflict's report finding is emitted")
+				require.Empty(t, findings[0].Writes, "the conflicted name proposes no write")
+				require.Contains(t, findings[0].Evidence.Summary, "it is not migrated")
+				return
+			}
+			require.NotEmpty(t, findings)
+			require.NotEmpty(t, findings[len(findings)-1].Writes, "an agreeing login key is still moved")
+			require.NotNil(t, findings[len(findings)-1].Writes[0].Secret)
+		})
+	}
+}
+
+// Two login stores holding different keys for one env-var name are as ambiguous
+// as two static credentials; with no static source to report it, the conflict is
+// reported once by the exposed-key findings.
+func TestObservationFindingsRefuseTwoExposedKeysThatDisagree(t *testing.T) {
+	t.Parallel()
+
+	other := exposedCodexKey
+	other.Source = ".config/other/auth.json"
+	other.Value = "sk-proj-other"
+
+	findings := ObservationFindings(SessionFacts{
+		Current:  narrowNone(),
+		ReadBack: readback.ReadBack{Exposed: []readback.ExposedKey{exposedCodexKey, other}},
+	})
+
+	require.Len(t, findings, 1, "one report per conflicted name")
+	require.Empty(t, findings[0].Writes)
+	require.Contains(t, findings[0].Evidence.Summary, exposedCodexKey.EnvVar)
+}
+
 // TestObservationFindingsKeepAnExposedKeyForAnUnconflictedName: the skip is
 // scoped to the conflicted name alone, so an exposed key whose env-var name no
 // static conflict claims still produces its secret and store writes even while a

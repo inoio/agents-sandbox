@@ -970,11 +970,17 @@ func TestObservationSecretConflictDoesNotStopLaterNames(t *testing.T) {
 // filter: a credential with no env-var name or no value is not a secret and takes
 // no part, so neither can make a name look conflicted.
 func TestConflictedEnvVarsIgnoresNamelessAndValuelessSources(t *testing.T) {
-	conflicted := conflictedEnvVars([]readback.Credential{
-		{Kind: readback.CredentialStatic, EnvVar: "", Hosts: []string{"a.example"}, Value: "sk-a"},
-		{Kind: readback.CredentialStatic, EnvVar: "", Hosts: []string{"b.example"}, Value: "sk-b"},
-		{Kind: readback.CredentialStatic, EnvVar: "OPENAI_API_KEY", Hosts: []string{"a.example"}, Value: ""},
-		{Kind: readback.CredentialStatic, EnvVar: "OPENAI_API_KEY", Hosts: []string{"b.example"}, Value: ""},
+	conflicted := conflictedEnvVars(readback.ReadBack{
+		Static: []readback.Credential{
+			{Kind: readback.CredentialStatic, EnvVar: "", Hosts: []string{"a.example"}, Value: "sk-a"},
+			{Kind: readback.CredentialStatic, EnvVar: "", Hosts: []string{"b.example"}, Value: "sk-b"},
+			{Kind: readback.CredentialStatic, EnvVar: "OPENAI_API_KEY", Hosts: []string{"a.example"}, Value: ""},
+			{Kind: readback.CredentialStatic, EnvVar: "OPENAI_API_KEY", Hosts: []string{"b.example"}, Value: ""},
+		},
+		Exposed: []readback.ExposedKey{
+			{EnvVar: "", Hosts: []string{"c.example"}, Value: "sk-c"},
+			{EnvVar: "OPENAI_API_KEY", Hosts: []string{"c.example"}, Value: ""},
+		},
 	})
 
 	require.Empty(t, conflicted, "a nameless or valueless source is not a secret identity")

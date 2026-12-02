@@ -250,7 +250,10 @@ against a compromised guest.
   value read from the store, in memory only) and, for a harness that reads it from its store (codex), the store is
   provisioned with the secret's `${ENVVAR}` placeholder. Both writes apply together, since a placeholder without its
   secret breaks the harness. A harness that reads the key from its environment (claude-code) gets the secret and a
-  one-time follow-up (`/logout`) for the key its existing home volume still holds.
+  one-time follow-up (`/logout`) for the key its existing home volume still holds. A login key claims its env-var
+  name like a static credential does: when it and another key or a static credential name the same env var with a
+  different value or host set, the name is ambiguous and refused (header hints are compared only between static
+  credentials, since a login key has none).
 - Before any write of an exposed-key finding, the applier validates the proposed `home:` document edit and refuses
   an existing mapping to the same target in the per-slug or project scope (including an equivalent relative spelling).
   Literal guest-path segments match case-sensitively. A refusal leaves the secret and provisioned source untouched;

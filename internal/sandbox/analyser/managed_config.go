@@ -46,7 +46,7 @@ type ManagedConfigFacts struct {
 // substitution is reported through Logger and yields no finding.
 func ManagedConfigFindings(f ManagedConfigFacts) []Finding {
 	credentialsBySource := staticCredentialsBySource(f.ReadBack.Static)
-	conflicted := conflictedEnvVars(f.ReadBack.Static)
+	conflicted := conflictedEnvVars(f.ReadBack)
 	indirectionKey := nativeEnvIndirectionKey(f.Agent)
 	secretEnvVars := stringSet(f.SecretEnvVars)
 
