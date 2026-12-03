@@ -173,8 +173,7 @@ with a stack dump instead of blocking for Go's default 10 minutes per package.
 
 The `integration` and `msb` tiers are a different cost shape from the unit suite: they are
 dominated by real docker builds and real VM/image operations, not by Go linking. The `msb` suite
-runs on a KVM host or in a nested-virt development VM; the runner-image prebuild trusts the sandbox
-interception CA automatically, so neither path needs a patched base image.
+runs on a KVM host or in a nested-virt development VM.
 
 Baseline measured on 2026-11-07 (shared 16-core host, warm caches, before the 2026-11-07
 host-tier changes below):

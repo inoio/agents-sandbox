@@ -45,8 +45,8 @@ checkout into a dedicated worktree.
 
 ## Development environment
 
-Installed CLI tools, the in-sandbox `msb` suite path, the build CA trust and its docker recipe, and
-the VM's standing limitations (remote git over SSH, CI trigger behavior on a conflicted PR): see
+Installed CLI tools, the in-sandbox `msb` suite path, and the VM's standing limitations (remote git
+over SSH, CI trigger behavior on a conflicted PR): see
 `.operator-shared/guides/dev-environment.md`.
 
 Don't install additional tools yourself without permission.
@@ -92,8 +92,7 @@ Common development commands (run from the Go module root):
   TUI in a real microsandbox VM, reusing a standing microsandbox home so images and layers are cached between runs.
   `make test-msb-cold` runs the same suite on a fresh home and removes the runner images it built. It needs KVM, a
   docker daemon, and network, and runs on a KVM host or in this VM when `nested-virt` is enabled (nested guests are
-  slower, and the suite sizes parallelism from free memory — cap `MSB_PARALLEL` on a small VM). The runner-image
-  prebuild trusts the sandbox interception CA automatically, so no base-image patch is needed. Excluded from
+  slower, and the suite sizes parallelism from free memory — cap `MSB_PARALLEL` on a small VM). Excluded from
   `make check`/`make test` via the `msb` build tag; `make compile-all` still compiles it. Run one (or a single test via
   `CGO_ENABLED=1 go test -tags msb -run <Test> ./internal/sandbox/msb/`).
 - `make lint`/`golangci-lint run` — run the linter over the `integration`, `msb`, and `microsandbox_ffi_path`

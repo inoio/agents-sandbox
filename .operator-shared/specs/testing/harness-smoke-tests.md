@@ -32,8 +32,7 @@ The same gap means a newly registered harness has no test that it starts at all.
 runtime it requires, as `integration` names a real docker daemon). `make test-msb` runs it, together with the
 `msb`-tagged real-client tests in `internal/sandbox/msb/` (`realstack_msb_test.go`); it is not part of
 `make check`, `make test`, or the default CI. The suite runs on a KVM host, or in the development VM when
-`nested-virt` is enabled (the runner-image prebuild trusts the sandbox interception CA automatically, so no base
-image patch is needed). The KVM guest's `make kvm-run` drives `make test-msb-in-vm` instead: the same suite with the
+`nested-virt` is enabled. The KVM guest's `make kvm-run` drives `make test-msb-in-vm` instead: the same suite with the
 two packages serialized (`go test -p 1`), each smoke VM's vCPUs capped, and the readiness/quit ceilings scaled
 (see Isolation). `make compile-all` compiles it (`-tags 'integration msb'`) so a
 tagged-only compile regression is caught on every PR.
