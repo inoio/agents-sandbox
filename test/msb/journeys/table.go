@@ -57,15 +57,15 @@ func exemptionsFor(journey Journey, fallback string, reasons map[string]string) 
 }
 
 // learnBlockers records why a harness is not driven by the learn-mode
-// journeys although the slice (#852) covered it: in each, the read-back finds
-// no host-scoped credential to learn, so every learn journey's credential
-// assertion would fail on what the product does.
+// journeys although the slice (#852) covered it: the product either learns no
+// host-scoped credential on it yet, or its config transfer is about to be
+// replaced (#849), so the journeys would pin behaviour that will change.
 var learnBlockers = map[string]string{
 	"claude-code": "learn mode on this harness waits for the product: its read-back reads only the OAuth login " +
 		"store; settings.json, where an endpoint and key live, is neither read back nor seeded until #821",
-	"codex": "learn mode on this harness waits for the product: its read-back reads only the auth.json login " +
-		"store, whose value is never read, and not config.toml, whose providers hold no key value, so no " +
-		"host-scoped credential is learned (#873)",
+	"codex": "learn mode on this harness waits for the product: config.toml's inline provider token is already " +
+		"learned, but #849's planned strict config transfer will admit codex only once it has a reviewed key-path " +
+		"policy, which does not exist yet (#849, #873)",
 	"pi": "learn mode on this harness waits for the product: its read-back withholds models.json, where a " +
 		"custom provider's key lives, until provider headers are classified (#820, #849)",
 }
