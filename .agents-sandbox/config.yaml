@@ -1,4 +1,4 @@
-memory: 10240M
+memory: 8096M
 tmp-size: 6G
 workspace-quota: 100G
 disk-size: 50G
@@ -8,4 +8,9 @@ home:
   .github/github-auth.sh:
     source: github-auth.sh
     hook: startup
+  .local/share/agents-sandbox/create-reuse-root.sh:
+    source: create-reuse-root.sh
+    hook: startup
+    root: true
 agent: opencode2
+nested-virt: true
