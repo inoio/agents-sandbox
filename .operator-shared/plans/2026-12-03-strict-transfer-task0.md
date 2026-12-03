@@ -80,7 +80,9 @@ and evidence sit in the referenced section.
 - **O8 — permission order before #1000.** The launcher's snippet merge sorts object keys today (#1000), which
   reorders v1 `permission` objects in the VM and would make G4 see a reordering on every write-back.
   **Recommendation:** #1000 is a prerequisite of Slice C; until it lands, the transfer accepts the v2
-  `permissions` array and v1 `permission` objects with at most one pattern per action.
+  `permissions` array and refuses a v1 `permission` object with more than one member at any level, since the
+  sort reorders overlapping keys across actions too (`{"bash": "allow", "*": "deny"}` ends with `bash: allow`
+  once `*` sorts first).
 
 ## 1. Parser decision (decided 2026-12-03)
 
