@@ -565,6 +565,22 @@ func TestLogEntriesFromPreservesNilAndFields(t *testing.T) {
 	}
 }
 
+func TestFsEntriesFromPreservesNilAndProjectsFields(t *testing.T) {
+	if got := fsEntriesFrom(nil); got != nil {
+		t.Errorf("fsEntriesFrom(nil) = %v, want nil", got)
+	}
+	got := fsEntriesFrom([]msbSdk.FsEntry{{
+		Path: "/run/x/docker.sock",
+		Kind: msbSdk.FsEntryKindFile,
+		Size: 42,
+		Mode: 0o600,
+	}})
+	if len(got) != 1 || got[0].Path != "/run/x/docker.sock" || got[0].Kind != FsEntryKindFile ||
+		got[0].Size != 42 || got[0].Mode != 0o600 {
+		t.Errorf("fsEntriesFrom() = %+v, want the entry projected with a string kind", got)
+	}
+}
+
 func TestSandboxOptionsProjectSpec(t *testing.T) {
 	spec := SandboxSpec{
 		Image:        "img:1",
