@@ -216,7 +216,7 @@ func clearAdoptionClaim(k state.Key, volume string, ui termio.Logger) {
 	if volume == "" {
 		return
 	}
-	if err := state.ClearAdoptedHomeVolume(k.Slug, volume); err != nil {
+	if err := clearAdoptedHomeVolume(k.Slug, volume); err != nil {
 		ui.Warnf("failed to clear the adoption claim for volume %q: %v", volume, err)
 	}
 }

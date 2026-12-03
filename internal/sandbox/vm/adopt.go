@@ -202,29 +202,6 @@ type legacyPendingSource struct {
 	FromVM     bool
 }
 
-// persistRecoveredHomeVolume records the home volume a to-be-destroyed legacy VM
-// mounted in the checkout state, so home resolution can recover it after the VM
-// (its only other reference) is gone. It flows through the recovery transaction,
-// which repairs a missing or unparsable document; the trigger guarantees no
-// settled checkout state exists yet, and a retried adoption rewrites its own
-// marker. The key is not necessarily this checkout's: a checkout that does not
-// own the volume still records it under the owner's key, materializing the
-// owner's marker from the claim before it destroys the shared VM (see
-// persistAdoptionOwnership). A VM with no home mount has nothing to preserve and
-// writes nothing.
-func persistRecoveredHomeVolume(k state.Key, homeVolume string) error {
-	if homeVolume == "" {
-		return nil
-	}
-	if err := state.RecoverHomeState(k, func(cur *state.HomeState, _ bool) (bool, error) {
-		cur.RecoveredHomeVolume = homeVolume
-		return true, nil
-	}); err != nil {
-		return fmt.Errorf("record the recovered home volume for %s: %w", k.Slug, err)
-	}
-	return nil
-}
-
 // claimLegacyHomeVolume records this checkout as the owner of a shared legacy
 // identity's lost-state home volume, within the adoption root transaction. The
 // boolean reports whether this checkout is that owner; false means another
@@ -281,7 +258,7 @@ func persistAdoptionOwnership(
 		return err
 	}
 	if !own {
-		return persistRecoveredHomeVolume(
+		return volume.RecordRecoveredHomeVolume(
 			state.Key{Slug: owner.CheckoutSlug, Agent: checkoutKey.Agent},
 			owner.Volume,
 		)
@@ -289,7 +266,7 @@ func persistAdoptionOwnership(
 	if err := txn.Commit(); err != nil {
 		return fmt.Errorf("record adoption ownership for %s: %w", source.Slug, err)
 	}
-	return persistRecoveredHomeVolume(checkoutKey, source.HomeVolume)
+	return volume.RecordRecoveredHomeVolume(checkoutKey, source.HomeVolume)
 }
 
 // legacyAdoptionPending reports whether a legacy identity is pending: the

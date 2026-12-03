@@ -39,7 +39,7 @@ func TestRootStateForgetAdoptedHomeVolumeMatchesCheckoutAndVolume(t *testing.T) 
 	ClaimAdoptedHomeVolume(&root, "r", "pi", "checkout-a", "vol-b")
 	ClaimAdoptedHomeVolume(&root, "r2", "opencode", "checkout-b", "vol-a")
 
-	ForgetAdoptedHomeVolume(&root, "checkout-a", "vol-a")
+	forgetAdoptedHomeVolume(&root, "checkout-a", "vol-a")
 
 	if _, ok := AdoptedHomeVolume(&root, "r", "opencode"); ok {
 		t.Error("matching claim not removed")

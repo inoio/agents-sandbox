@@ -76,9 +76,9 @@ func ClaimAdoptedHomeVolume(root *state.RootState, slug, agent, checkoutSlug, vo
 	}
 }
 
-// ForgetAdoptedHomeVolume removes every claim a checkout holds for the given
+// forgetAdoptedHomeVolume removes every claim a checkout holds for the given
 // volume, once the volume has been recovered into the checkout's own state.
-func ForgetAdoptedHomeVolume(root *state.RootState, checkoutSlug, volume string) {
+func forgetAdoptedHomeVolume(root *state.RootState, checkoutSlug, volume string) {
 	for key, claim := range root.AdoptedHomeVolumes {
 		if claim.CheckoutSlug == checkoutSlug && claim.Volume == volume {
 			delete(root.AdoptedHomeVolumes, key)

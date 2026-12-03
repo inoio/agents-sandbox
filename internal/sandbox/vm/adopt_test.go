@@ -1800,42 +1800,6 @@ func TestAdoptionLockKeysErrorsOnUnreadableSlug(t *testing.T) {
 	}
 }
 
-// TestPersistRecoveredHomeVolumeEmptyIsNoOp pins the guard for a VM with no
-// home mount: there is nothing to preserve, so no state is written.
-func TestPersistRecoveredHomeVolumeEmptyIsNoOp(t *testing.T) {
-	configpathstest.WithMockConfigPaths(t)
-
-	if err := persistRecoveredHomeVolume(adoptCheckoutKey(), ""); err != nil {
-		t.Fatalf("persistRecoveredHomeVolume: %v", err)
-	}
-	if statePresent(t, adoptCheckoutKey()) {
-		t.Error("an empty recovered volume must not write a state file")
-	}
-}
-
-// TestPersistRecoveredHomeVolumeReadError pins the write failure's wrapping: a
-// directory at the state file path makes the recovery read fail with a
-// non-not-found error, so the recorded volume is reported rather than lost.
-func TestPersistRecoveredHomeVolumeReadError(t *testing.T) {
-	configpathstest.WithMockConfigPaths(t)
-
-	k := adoptCheckoutKey()
-	if err := os.MkdirAll(filepath.Join(state.KeyDir(k), "state.yaml"), 0o700); err != nil {
-		t.Fatal(err)
-	}
-
-	err := persistRecoveredHomeVolume(k, adoptLegacyVolume)
-	if err == nil {
-		t.Fatal("expected a read error to fail the recovered-volume write")
-	}
-	if !strings.Contains(err.Error(), "record the recovered home volume") {
-		t.Errorf("error = %v, want it to name the recovered-volume write", err)
-	}
-	if !errors.As(err, new(*os.PathError)) {
-		t.Errorf("error = %v, want it to preserve the filesystem cause", err)
-	}
-}
-
 // TestClaimLegacyHomeVolumeReportsNotOwnedOnMismatch pins the claim's fail-closed
 // outcome: a claim naming a different volume than the live VM mounts is returned
 // with owned=false alongside its error.

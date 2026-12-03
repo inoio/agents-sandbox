@@ -285,55 +285,6 @@ func assertNoRootStateTempFiles(t *testing.T) {
 	}
 }
 
-// TestClearAdoptedHomeVolumeAbsentIsNoOp covers the write-skipping guard: clearing
-// a claim that is not there must not create a root state file where none existed.
-func TestClearAdoptedHomeVolumeAbsentIsNoOp(t *testing.T) {
-	configpathstest.WithMockConfigPaths(t)
-
-	if err := ClearAdoptedHomeVolume("checkout-a", "vol-a"); err != nil {
-		t.Fatalf("ClearAdoptedHomeVolume: %v", err)
-	}
-	if _, err := os.Stat(rootStateFile()); !os.IsNotExist(err) {
-		t.Errorf("ClearAdoptedHomeVolume created a root state file (stat err %v)", err)
-	}
-}
-
-// TestClearAdoptedHomeVolumeEmptyVolumeIsNoOp covers the guard for a volume-less
-// call: a recovered volume string that is empty has no claim to retire, so the
-// transaction must not run at all.
-func TestClearAdoptedHomeVolumeEmptyVolumeIsNoOp(t *testing.T) {
-	configpathstest.WithMockConfigPaths(t)
-
-	if err := ClearAdoptedHomeVolume("checkout-a", ""); err != nil {
-		t.Fatalf("ClearAdoptedHomeVolume: %v", err)
-	}
-	if _, err := os.Stat(rootStateFile()); !os.IsNotExist(err) {
-		t.Errorf("ClearAdoptedHomeVolume created a root state file (stat err %v)", err)
-	}
-}
-
-// TestClearAdoptedHomeVolumeCommitError covers the persistence failure: a claim
-// that is present is removed from the document, so the change is written and a
-// write failure is returned rather than silently dropped.
-func TestClearAdoptedHomeVolumeCommitError(t *testing.T) {
-	configpathstest.WithMockConfigPaths(t)
-
-	if err := writeRootState(RootState{AdoptedHomeVolumes: map[string]AdoptedHomeVolume{
-		"widget-aaa/opencode": {CheckoutSlug: "checkout-a", Volume: "vol-a"},
-	}}); err != nil {
-		t.Fatalf("seed claim: %v", err)
-	}
-
-	wantErr := errors.New("marshal boom")
-	orig := marshalRootState
-	marshalRootState = func(any) ([]byte, error) { return nil, wantErr }
-	t.Cleanup(func() { marshalRootState = orig })
-
-	if err := ClearAdoptedHomeVolume("checkout-a", "vol-a"); !errors.Is(err, wantErr) {
-		t.Fatalf("ClearAdoptedHomeVolume() error = %v, want %v", err, wantErr)
-	}
-}
-
 func TestAgentCheckLivesUnderUpdates(t *testing.T) {
 	configpathstest.WithMockConfigPaths(t)
 	if err := writeRootState(RootState{Updates: Updates{Agents: map[string]AgentCheckState{
@@ -461,23 +412,6 @@ func TestUpdatesIsZeroKeepsLauncherState(t *testing.T) {
 	}
 	if !strings.Contains(string(data), "updates:") {
 		t.Fatalf("updates: section dropped from a launcher-only root state:\n%s", data)
-	}
-}
-
-// TestClearAdoptedHomeVolumeEmptyVolumeSkipsLock pins that the empty-volume
-// no-op returns before taking (and reading under) the root lock, so an unrelated
-// corrupt root document does not turn the documented no-op into an error.
-func TestClearAdoptedHomeVolumeEmptyVolumeSkipsLock(t *testing.T) {
-	configpathstest.WithMockConfigPaths(t)
-	if err := os.MkdirAll(stateRoot(), 0o700); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(rootStateFile(), []byte("{ corrupt: [\n"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-
-	if err := ClearAdoptedHomeVolume("checkout-a", ""); err != nil {
-		t.Fatalf("ClearAdoptedHomeVolume with an empty volume = %v, want nil (no-op)", err)
 	}
 }
 

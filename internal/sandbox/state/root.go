@@ -104,28 +104,6 @@ type AdoptedHomeVolume struct {
 	Volume       string `yaml:"volume"`
 }
 
-// ClearAdoptedHomeVolume retires a checkout's adoption claim for a recovered
-// volume. It is best-effort bookkeeping: callers warn on error, since a stale
-// claim is harmless once the legacy VM is gone (no other checkout can adopt it).
-func ClearAdoptedHomeVolume(checkoutSlug, volume string) error {
-	if volume == "" {
-		return nil
-	}
-	_, err := WithRootState(true, func(txn *RootTxn) error {
-		before := len(txn.State().AdoptedHomeVolumes)
-		for key, claim := range txn.State().AdoptedHomeVolumes {
-			if claim.CheckoutSlug == checkoutSlug && claim.Volume == volume {
-				delete(txn.State().AdoptedHomeVolumes, key)
-			}
-		}
-		if len(txn.State().AdoptedHomeVolumes) == before {
-			return nil
-		}
-		return txn.Commit()
-	})
-	return err
-}
-
 // AgentCheckInterval is the minimum time between network upgrade checks for an
 // agent, shared machine-wide.
 const AgentCheckInterval = 24 * time.Hour
