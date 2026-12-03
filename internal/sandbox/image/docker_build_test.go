@@ -1186,6 +1186,21 @@ func TestAssembleBuildCACertificatesFailsOnUnreadableConfiguredFile(t *testing.T
 	}
 }
 
+// TestAssembleBuildCACertificatesFailsOnConfiguredDirectory pins that an
+// explicit CA path that is a directory is rejected, naming the path, rather than
+// read as an empty/odd file.
+func TestAssembleBuildCACertificatesFailsOnConfiguredDirectory(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "ca-directory")
+	if err := os.Mkdir(dir, 0o755); err != nil {
+		t.Fatalf("create %s: %v", dir, err)
+	}
+
+	_, err := assembleBuildCACertificates([]string{dir})
+	if err == nil || !strings.Contains(err.Error(), dir) {
+		t.Errorf("error = %v, want a read error naming the directory %s", err, dir)
+	}
+}
+
 // TestAssembleBuildCACertificatesFailsOnConfiguredFileWithoutCertificate pins
 // that an explicit CA file holding no certificate is an error naming the file.
 func TestAssembleBuildCACertificatesFailsOnConfiguredFileWithoutCertificate(t *testing.T) {
