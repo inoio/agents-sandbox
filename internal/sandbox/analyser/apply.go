@@ -115,7 +115,7 @@ func applyFinding(finding Finding, opts ApplyOptions) ApplyResult {
 	result := newApplyResult(finding, "", "", "")
 
 	if finding.EvidenceHash != "" {
-		declined, err := state.LearnDeclined(opts.Slug, finding.EvidenceHash)
+		declined, err := learnDeclined(opts.Slug, finding.EvidenceHash)
 		if err != nil {
 			result.Outcome = OutcomeFailed
 			result.Err = err.Error()
@@ -206,7 +206,7 @@ func recordDecline(slug, evidenceHash string) error {
 	if evidenceHash == "" {
 		return nil
 	}
-	return state.RecordLearnDecline(slug, evidenceHash)
+	return recordLearnDecline(slug, evidenceHash)
 }
 
 // lockApplyDestination takes the per-slug lock that serializes cooperative

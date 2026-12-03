@@ -447,7 +447,7 @@ func TestApplyDeclinedEvidenceIsSkipped(t *testing.T) {
 
 	finding := perSlugWrite("network.profile", "none")
 	finding.EvidenceHash = finding.Evidence.hash()
-	if err := state.RecordLearnDecline(testSlug, finding.EvidenceHash); err != nil {
+	if err := recordLearnDecline(testSlug, finding.EvidenceHash); err != nil {
 		t.Fatalf("record decline: %v", err)
 	}
 
@@ -1501,7 +1501,7 @@ func TestApplyDecliningAnUnhashedFindingRecordsNoDecline(t *testing.T) {
 		t.Fatalf("outcome = %q; want declined", results[0].Outcome)
 	}
 
-	declined, err := state.LearnDeclined(testSlug, "")
+	declined, err := learnDeclined(testSlug, "")
 	if err != nil {
 		t.Fatalf("LearnDeclined: %v", err)
 	}
@@ -1838,7 +1838,7 @@ func TestApplyReportsAWriteLessFindingWithoutPrompting(t *testing.T) {
 	if *answered != 0 {
 		t.Errorf("a write-less finding asked %d prompts; want none", *answered)
 	}
-	declined, err := state.LearnDeclined(testSlug, "report-only")
+	declined, err := learnDeclined(testSlug, "report-only")
 	if err != nil {
 		t.Fatalf("LearnDeclined: %v", err)
 	}

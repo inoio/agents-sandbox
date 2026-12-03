@@ -15,14 +15,15 @@ func TestOverrideStateWriteForTestInstallsAndRestores(t *testing.T) {
 
 	sentinel := errors.New("override boom")
 	restore := OverrideStateWriteForTest(func(string, []byte) error { return sentinel })
+	record := FirstRunRecord{Choice: FirstRunManual}
 
-	if err := RecordLearnDecline("widget-abc", "h1"); !errors.Is(err, sentinel) {
-		t.Fatalf("RecordLearnDecline under the override = %v, want %v", err, sentinel)
+	if err := RecordFirstRun("widget-abc", "opencode", record); !errors.Is(err, sentinel) {
+		t.Fatalf("RecordFirstRun under the override = %v, want %v", err, sentinel)
 	}
 
 	restore()
 
-	if err := RecordLearnDecline("widget-abc", "h1"); err != nil {
-		t.Fatalf("RecordLearnDecline after restore = %v, want nil", err)
+	if err := RecordFirstRun("widget-abc", "opencode", record); err != nil {
+		t.Fatalf("RecordFirstRun after restore = %v, want nil", err)
 	}
 }
