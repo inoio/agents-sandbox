@@ -76,14 +76,14 @@ closure self-deadlocks.
 | Document field | Wire type (stays in `state`) | Owner | Accessors moved (shape) |
 |---|---|---|---|
 | `home.recovered_home_volume` | `HomeState.RecoveredHomeVolume` | `internal/sandbox/volume` | `vm.persistRecoveredHomeVolume` → `volume.RecordRecoveredHomeVolume` (`txn`, repair semantics) |
-| `home.resource_pressure` | `ResourcePressureState` | `internal/sandbox/resourceproposal` | `RecordResourcePressure`, `MarkResourcePressureOffered` (`txn`) |
-| `home.disk_pressure` | `DiskPressureState` | `internal/sandbox/resourceproposal` | `RecordDiskPressure`, `MarkDiskPressureOffered`, `ClearDiskPressure` (`txn`) |
-| `home.learn` | `LearnSession`, `LearnManifestEntry` | `internal/sandbox/learn` | `RecordLearnSession`, `ReadLearnSession`, `ClearLearnSession` (`txn`) |
-| `root.migrations` | `Migration`, `MigrationStatus` | `internal/sandbox/runtimemigration` | `RootState.Migration`, `RootState.SetMigration` (`pure`) |
-| `root.adopted_home_volumes` | `AdoptedHomeVolume` | `internal/sandbox/volume` | `RootState.AdoptedHomeVolume`, `ClaimAdoptedHomeVolume`, `ForgetAdoptedHomeVolume` (`pure`); `ClearAdoptedHomeVolume` (`txn`) |
-| `root.project_trust` | `ApprovedProjectLayer`, `TrustedInput` | `internal/projecttrust` | `RootState.ApprovedProjectLayer`, `RootState.ApproveProjectLayer` (`pure`) |
-| `root.learn_declines` | `LearnDecline` | `internal/sandbox/analyser` | `RecordLearnDecline`, `LearnDeclined` (`txn`) |
-| `root.first_runs` | `FirstRunRecord`, `FirstRunChoice` | `internal/firstrun` | `RecordFirstRun`, `ReadFirstRun` (`txn`) |
+| `home.resource_pressure` | `ResourcePressureState` | `internal/sandbox/resourceproposal` | unexported `recordResourcePressure`, `markResourcePressureOffered` (`txn`), reached through the `...BestEffort` wrappers |
+| `home.disk_pressure` | `DiskPressureState` | `internal/sandbox/resourceproposal` | unexported `recordDiskPressure`, `markDiskPressureOffered`, `clearDiskPressure` (`txn`), reached through the `...BestEffort` wrappers |
+| `home.learn` | `LearnSession`, `LearnManifestEntry` | `internal/sandbox/learn` | `learn.RecordSession` (`txn`), `learn.ReadSession` (snapshot read), `learn.ClearSession` (`txn`) |
+| `root.migrations` | `Migration`, `MigrationStatus` | `internal/sandbox/runtimemigration` | unexported `migration`, `setMigration` (`pure`) |
+| `root.adopted_home_volumes` | `AdoptedHomeVolume` | `internal/sandbox/volume` | `volume.AdoptedHomeVolume`, `volume.ClaimAdoptedHomeVolume` (`pure`); unexported `forgetAdoptedHomeVolume` (`pure`), `clearAdoptedHomeVolume` (`txn`) |
+| `root.project_trust` | `ApprovedProjectLayer`, `TrustedInput` | `internal/projecttrust` | unexported `approvedProjectLayer`, `approveProjectLayer` (`pure`) |
+| `root.learn_declines` | `LearnDecline` | `internal/sandbox/analyser` | unexported `recordLearnDecline`, `learnDeclined` (`txn`) |
+| `root.first_runs` | `FirstRunRecord`, `FirstRunChoice` | `internal/firstrun` | `firstrun.ReadFirstRun` (`txn`); unexported `recordFirstRun` (`txn`) |
 
 ### Caller-facing surface
 
@@ -129,9 +129,9 @@ owned by a consumer, not by `volume`.
   for deterministic reports.
 - `AdoptedHomeVolume(root *state.RootState, slug, agent string) (state.AdoptedHomeVolume, bool)`
 - `ClaimAdoptedHomeVolume(root *state.RootState, slug, agent, checkoutSlug, volume string)`
-- `ForgetAdoptedHomeVolume(root *state.RootState, slug, agent string)`
 - `RemoveAdoptionClaim(root *state.RootState, claim AdoptionClaim) bool`
-- `ClearAdoptedHomeVolume(checkoutSlug, volume string) error` (transactional)
+
+`volume` also owns the two internal writes: unexported `forgetAdoptedHomeVolume(root *state.RootState, slug, agent string)` (pure) and `clearAdoptedHomeVolume(checkoutSlug, volume string) error` (transactional).
 
 `pruning`'s `planVolumes`, `planAdoptionClaims`, `ownsClaim`,
 `pruneSurvivingClaims`, `candidates.go`, and `volumes.go` switch to the typed
