@@ -1547,6 +1547,35 @@ func TestBuildRequestCarriesBuildCACertificates(t *testing.T) {
 	}
 }
 
+// TestBuildFromPlanFailsOnUnreadableBuildCACertificate pins that a configured CA
+// the tool stages must trust stops the build before any image work, naming the
+// file, rather than silently building an image that does not trust it.
+func TestBuildFromPlanFailsOnUnreadableBuildCACertificate(t *testing.T) {
+	clearActionsCacheEnv(t)
+	t.Setenv(nodeExtraCACertsEnv, "")
+	previous := buildCASourcePaths
+	t.Cleanup(func() { buildCASourcePaths = previous })
+	buildCASourcePaths = nil
+
+	caPath := filepath.Join(t.TempDir(), "missing.pem")
+	req := testBuildRequest([]byte("FROM debian:trixie-slim\n"), "", "", "", imageIdentity{})
+	err := buildFromPlan(
+		context.Background(),
+		docker.Get(),
+		agentOpencode(t),
+		req.plan,
+		"tag",
+		BuildOptions{BuildCACertificates: []string{caPath}},
+		&termiotest.Mock{},
+	)
+	if !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("buildFromPlan error = %v, want it to wrap os.ErrNotExist", err)
+	}
+	if !strings.Contains(err.Error(), caPath) {
+		t.Errorf("error = %v, want it to name %s", err, caPath)
+	}
+}
+
 // testDockerImageID is a full sha256 image ID whose 16-char prefix keys the
 // content-addressed reference in tests.
 const testDockerImageID = "sha256:9f2c1a7b4d6e0f3199999999999999999999999999999999999999999999999999"

@@ -478,7 +478,7 @@ func assembleBuildCACertificates(configured []string) (string, error) {
 	}
 	for _, path := range buildCASources() {
 		data, err := os.ReadFile(path)
-		// gomutants:disable-next-line EXPRESSION_REMOVE reason="a failed os.ReadFile yields nil bytes, so decoding nil adds no certificate blocks and produces the same bundle"
+		// gomutants:disable-next-line EXPRESSION_REMOVE,BRANCH_IF reason="a failed os.ReadFile yields nil bytes, so both removing the error check and dropping the continue decode nothing and produce the same bundle"
 		if err != nil {
 			continue
 		}
