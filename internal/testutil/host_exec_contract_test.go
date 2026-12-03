@@ -165,8 +165,12 @@ func parseProductionSources(
 // direct call. It also reports each call routed through a package-level seam, so
 // the seam's own marker cannot sanction an unmarked launch site. A selector is
 // recognized through the file's own import names, so an aliased import is still
-// flagged; the description uses the canonical package name. A use the source
-// sanctions with a reason-bearing //hostexec:allow marker is not reported.
+// flagged; the description uses the canonical package name. A selector whose
+// base is a function-local name is skipped: a parameter named `exec` owning an
+// unrelated `Command` is not the standard library's launcher, so reporting it
+// would demand a marker for a call that launches no host command. A use the
+// source sanctions with a reason-bearing //hostexec:allow marker is not
+// reported.
 func hostExecUsesIn(
 	fset *token.FileSet,
 	file *ast.File,
@@ -176,12 +180,13 @@ func hostExecUsesIn(
 	imports := importedPackagesByLocalName(file)
 	markers := newReasonMarkers(fset, file, lines, hostExecAllowMarker)
 	statements := fileStatements(file)
+	locals := locallyDeclaredNames(file)
 	calls := callSitesIn(file)
 
 	var uses []hostExecUse
 	ast.Inspect(file, func(node ast.Node) bool {
 		if call, ok := node.(*ast.CallExpr); ok {
-			if seam, ok := seams.callSeam(call); ok {
+			if seam, ok := seams.callSeam(call, locals); ok {
 				if !callIsSanctioned(fset, markers, statements, call) {
 					uses = append(uses, hostExecUse{
 						pos:  fset.Position(call.Pos()),
@@ -196,7 +201,7 @@ func hostExecUsesIn(
 			return true
 		}
 		base, ok := unwrapParens(selector.X).(*ast.Ident)
-		if !ok {
+		if !ok || isLocallyBound(base, imports, locals) {
 			return true
 		}
 		call := calls.containing(selector)
@@ -215,6 +220,67 @@ func hostExecUsesIn(
 		return true
 	})
 	return uses
+}
+
+// locallyDeclaredNames collects every function-local name in file: a parameter,
+// result, type or local variable. One hides a same-named import within the scope
+// it is declared in, so a selector base with that name is excluded rather than
+// resolved through the import map.
+func locallyDeclaredNames(file *ast.File) map[string]bool {
+	locals := map[string]bool{}
+	ast.Inspect(file, func(node ast.Node) bool {
+		switch typed := node.(type) {
+		case *ast.FuncType:
+			for _, field := range parametersAndResults(typed) {
+				for _, name := range field.Names {
+					locals[name.Name] = true
+				}
+			}
+		case *ast.TypeSpec:
+			locals[typed.Name.Name] = true
+		case *ast.AssignStmt:
+			// The parser does not put := declarations into file.Unresolved, so
+			// the scope they open is taken as file-wide.
+			for _, name := range declaredAssignNames(typed) {
+				locals[name.Name] = true
+			}
+		}
+		return true
+	})
+	return locals
+}
+
+// parametersAndResults returns fn's parameter and result fields, receivers
+// excluded because a FuncDecl's receiver is outside its FuncType.
+func parametersAndResults(fn *ast.FuncType) []*ast.Field {
+	var fields []*ast.Field
+	for _, list := range []*ast.FieldList{fn.Params, fn.Results} {
+		if list != nil {
+			fields = append(fields, list.List...)
+		}
+	}
+	return fields
+}
+
+// declaredAssignNames returns the identifiers a := statement declares.
+func declaredAssignNames(assign *ast.AssignStmt) []*ast.Ident {
+	if assign.Tok != token.DEFINE {
+		return nil
+	}
+	var names []*ast.Ident
+	for _, expression := range assign.Lhs {
+		if ident, ok := unwrapParens(expression).(*ast.Ident); ok {
+			names = append(names, ident)
+		}
+	}
+	return names
+}
+
+// isLocallyBound reports whether base resolves to a local declaration rather
+// than the import it is named after. The parser leaves a function-local
+// reference unresolved, so a local name found anywhere in the file wins.
+func isLocallyBound(base *ast.Ident, imports map[string]string, locals map[string]bool) bool {
+	return locals[base.Name] && imports[base.Name] != ""
 }
 
 // callSites indexes a file's calls by source span, so a function selector finds
@@ -307,8 +373,10 @@ func (s hostExecSeams) add(file *ast.File) {
 	}
 }
 
-// callSeam reports the seam a call routes through, if any.
-func (s hostExecSeams) callSeam(call *ast.CallExpr) (hostExecSeam, bool) {
+// callSeam reports the seam a call routes through, if any. A callee the file
+// declares as a parameter is a local function value, not the package seam it is
+// named after.
+func (s hostExecSeams) callSeam(call *ast.CallExpr, locals map[string]bool) (hostExecSeam, bool) {
 	ident, ok := unwrapParens(call.Fun).(*ast.Ident)
 	if !ok {
 		return hostExecSeam{}, false
@@ -316,6 +384,9 @@ func (s hostExecSeams) callSeam(call *ast.CallExpr) (hostExecSeam, bool) {
 	if ident.Obj != nil {
 		seam, ok := s.byObject[ident.Obj]
 		return seam, ok
+	}
+	if locals[ident.Name] {
+		return hostExecSeam{}, false
 	}
 	seam, ok := s.byName[ident.Name]
 	return seam, ok
@@ -428,6 +499,63 @@ func run() {
 			want: []string{"exec.Command(git)"},
 		},
 		{
+			name: "a parameter shadowing an imported package name is not a launcher",
+			file: `package example
+
+import "os/exec"
+
+type runner struct{}
+
+func (runner) Command(name string) error { return nil }
+
+func run(exec runner) {
+	_ = exec.Command("git")
+}
+`,
+			want: nil,
+		},
+		{
+			name: "a local variable shadowing an imported package name is not a launcher",
+			file: `package example
+
+import "os/exec"
+
+type runner struct{}
+
+func (runner) Command(name string) error { return nil }
+
+func run() {
+	exec := runner{}
+	_ = exec.Command("git")
+}
+`,
+			want: nil,
+		},
+		{
+			name: "a parenthesized locally shadowed selector is not a launcher",
+			file: `package example
+
+import "os/exec"
+
+func run(exec interface{ Command(string) error }) {
+	_ = (exec).Command("git")
+}
+`,
+			want: nil,
+		},
+		{
+			name: "a wrapped package-level initializer without a marker is flagged",
+			file: `package example
+
+import "os/exec"
+
+var versionCommand = exec.Command(
+	"msb", "--version",
+)
+`,
+			want: []string{"exec.Command(msb)"},
+		},
+		{
 			name: "LookPath is a host-command probe",
 			file: `package example
 
@@ -496,6 +624,22 @@ var versionCommand = exec.Command(
 ) //hostexec:allow the installed binary reports its own version
 `,
 			want: nil,
+		},
+		{
+			name: "a wrapped package-level initializer's marker does not sanction a later call",
+			file: `package example
+
+import "os/exec"
+
+var versionCommand = exec.Command(
+	"msb", "--version",
+) //hostexec:allow the installed binary reports its own version
+
+func run() {
+	exec.Command("git", "status")
+}
+`,
+			want: []string{"exec.Command(git)"},
 		},
 		{
 			name: "a standalone marker above the seam sanctions it",
@@ -748,6 +892,34 @@ func routed(execCommand func(string, ...string) *exec.Cmd) {
 func run() {
 	//hostexec:allow the desktop handler is the only portable opener
 	exec.Command("xdg-open", "https://example.com")
+}
+`)
+
+	var got []string
+	for _, use := range productionHostExecUses(t, root, []string{"internal/example"}) {
+		got = append(got, use.what)
+	}
+	if got != nil {
+		t.Errorf("productionHostExecUses() = %v, want no uses", got)
+	}
+}
+
+// TestHostExecShadowedSeamNameSpansPackageFiles pins the cross-file limit a
+// parameter creates: the parser resolves a same-file parameter callee to its own
+// object, so it is not reported, and it is not mistaken for the seam declared in
+// the sibling file either.
+func TestHostExecShadowedSeamNameSpansPackageFiles(t *testing.T) {
+	root := t.TempDir()
+	writeFixtureFile(t, root, "internal/example/seam.go", `package example
+
+import "os/exec"
+
+var execCommand = exec.Command //hostexec:allow the desktop handler is the only portable opener
+`)
+	writeFixtureFile(t, root, "internal/example/launch.go", `package example
+
+func launch(execCommand func(string, ...string) *exec.Cmd) {
+	execCommand("curl", "https://example.com")
 }
 `)
 

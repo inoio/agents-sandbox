@@ -279,13 +279,15 @@ immediately above it — the same marker semantics as `//testenv:allow`, shared 
 `source_markers_test.go`. The seam declaration carries a marker for the package's host-exec boundary,
 but that marker sanctions only the declaration: each launch through the seam needs its own
 reason-bearing marker, so a new call site in an already-sanctioned package fails until it is given one.
+A selector whose base is a function-local name (a parameter, variable, result or type named `exec`)
+is not a launcher, so a locally shadowed name is not reported.
 
 The scan is a source heuristic: it does not see a dot import, an `exec.Cmd` composite literal, an
 `exec.Command` function value copied into a second variable, a seam declared inside a function or
-reached through a second variable, or a command string assembled elsewhere. A selector whose base
-shadows an imported package name (`exec := runner{}` followed by `exec.Command(...)`) is a false
-positive, because the selector branch keys on the import name rather than a resolved object. Those stay
-a review responsibility; the gate stops the common regression.
+reached through a second variable, a launcher method value, or a command string assembled elsewhere.
+A callee named like a package seam is skipped when its file declares that name as a function-local, so
+an unmarked call through such a parameter is not reported. Those stay a review responsibility; the
+gate stops the common regression.
 
 ## Host-figure seams and the sentinel pass
 
