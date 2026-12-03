@@ -13,7 +13,6 @@ import (
 // text inside a string literal is not a sanction, and the recorded column lets a
 // standalone marker be told from a trailing marker on the previous statement.
 type reasonMarkers struct {
-	marker  string
 	lines   []string
 	onLine  map[int]bool
 	columns map[int]int
@@ -23,7 +22,6 @@ type reasonMarkers struct {
 // parser.ParseComments, keyed on the line they sit on.
 func newReasonMarkers(fset *token.FileSet, file *ast.File, lines []string, marker string) reasonMarkers {
 	markers := reasonMarkers{
-		marker:  marker,
 		lines:   lines,
 		onLine:  map[int]bool{},
 		columns: map[int]int{},

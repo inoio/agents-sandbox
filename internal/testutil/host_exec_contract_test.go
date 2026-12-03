@@ -1,6 +1,7 @@
 package testutil
 
 import (
+	"fmt"
 	"go/ast"
 	"go/build"
 	"go/token"
@@ -89,7 +90,9 @@ func productionPackageDirs(t *testing.T, root, modulePath string) []string {
 // productionHostExecUses returns every host-command launch in the non-test .go
 // files of dirs that the default build compiles. A *_test.go file is skipped:
 // the test-isolation gates own test sources, and an integration- or msb-tagged
-// file is not part of the shipped binary.
+// file is not part of the shipped binary. Seams are collected per package
+// directory, so a seam declared in one file routes calls in every file of that
+// package.
 func productionHostExecUses(t *testing.T, root string, dirs []string) []hostExecUse {
 	t.Helper()
 	var uses []hostExecUse
@@ -99,41 +102,77 @@ func productionHostExecUses(t *testing.T, root string, dirs []string) []hostExec
 		if err != nil {
 			t.Fatalf("read %s: %v", dir, err)
 		}
-		for _, entry := range entries {
-			name := entry.Name()
-			if entry.IsDir() || !strings.HasSuffix(name, ".go") || strings.HasSuffix(name, "_test.go") {
-				continue
-			}
-			inDefaultBuild, err := build.Default.MatchFile(absDir, name)
-			if err != nil {
-				t.Fatalf("match %s: %v", filepath.Join(dir, name), err)
-			}
-			if !inDefaultBuild {
-				continue
-			}
-			path := filepath.Join(absDir, name)
-			src, err := os.ReadFile(path)
-			if err != nil {
-				t.Fatalf("read %s: %v", path, err)
-			}
-			parsed := cachedParseGoFile(t, path, src)
-			uses = append(uses, hostExecUsesIn(parsed.fset, parsed.file, strings.Split(string(src), "\n"))...)
+		sources, err := parseProductionSources(t, absDir, dir, entries)
+		if err != nil {
+			t.Fatal(err)
+		}
+		seams := newHostExecSeams()
+		for _, source := range sources {
+			seams.add(source.parsed.file)
+		}
+		for _, source := range sources {
+			uses = append(uses, hostExecUsesIn(source.parsed.fset, source.parsed.file, source.lines, seams)...)
 		}
 	}
 	sort.Slice(uses, func(i, j int) bool { return uses[i].pos.String() < uses[j].pos.String() })
 	return uses
 }
 
+// productionSource is one parsed non-test source file, with the source lines the
+// marker scan reads.
+type productionSource struct {
+	parsed parsedModuleFile
+	lines  []string
+}
+
+// parseProductionSources reads and parses the non-test files of one package
+// directory that the host platform's default build compiles.
+func parseProductionSources(
+	t *testing.T,
+	absDir, dir string,
+	entries []os.DirEntry,
+) ([]productionSource, error) {
+	t.Helper()
+	var sources []productionSource
+	for _, entry := range entries {
+		name := entry.Name()
+		if entry.IsDir() || !strings.HasSuffix(name, ".go") || strings.HasSuffix(name, "_test.go") {
+			continue
+		}
+		inDefaultBuild, err := build.Default.MatchFile(absDir, name)
+		if err != nil {
+			return nil, fmt.Errorf("match %s: %w", filepath.Join(dir, name), err)
+		}
+		if !inDefaultBuild {
+			continue
+		}
+		path := filepath.Join(absDir, name)
+		src, err := os.ReadFile(path)
+		if err != nil {
+			return nil, fmt.Errorf("read %s: %w", path, err)
+		}
+		sources = append(sources, productionSource{
+			parsed: cachedParseGoFile(t, path, src),
+			lines:  strings.Split(string(src), "\n"),
+		})
+	}
+	return sources, nil
+}
+
 // hostExecUsesIn reports the host-command launches and seam references in one
 // parsed file. Matching the selector expression rather than only the call means
 // the seam form `var execCommand = exec.Command` is flagged too, not just a
-// direct call. It also tracks a package-level identifier initialized from a
-// launcher selector and reports each call routed through it, so the seam's own
-// marker cannot sanction an unmarked launch site. A selector is recognized
-// through the file's own import names, so an aliased import is still flagged;
-// the description uses the canonical package name. A use the source sanctions
-// with a reason-bearing //hostexec:allow marker is not reported.
-func hostExecUsesIn(fset *token.FileSet, file *ast.File, lines []string) []hostExecUse {
+// direct call. It also reports each call routed through a package-level seam, so
+// the seam's own marker cannot sanction an unmarked launch site. A selector is
+// recognized through the file's own import names, so an aliased import is still
+// flagged; the description uses the canonical package name. A use the source
+// sanctions with a reason-bearing //hostexec:allow marker is not reported.
+func hostExecUsesIn(
+	fset *token.FileSet,
+	file *ast.File,
+	lines []string,
+	seams hostExecSeams,
+) []hostExecUse {
 	imports := importedPackagesByLocalName(file)
 	markers := newReasonMarkers(fset, file, lines, hostExecAllowMarker)
 	statements := fileStatements(file)
@@ -143,17 +182,16 @@ func hostExecUsesIn(fset *token.FileSet, file *ast.File, lines []string) []hostE
 		if !ok {
 			return true
 		}
-		if selector, ok := call.Fun.(*ast.SelectorExpr); ok {
+		if selector, ok := unwrapParens(call.Fun).(*ast.SelectorExpr); ok {
 			callsByFunction[selector.Pos()] = call
 		}
 		return true
 	})
-	seams := hostExecSeams(file, imports)
 
 	var uses []hostExecUse
 	ast.Inspect(file, func(node ast.Node) bool {
 		if call, ok := node.(*ast.CallExpr); ok {
-			if seam, ok := seams[callThroughSeam(call)]; ok {
+			if seam, ok := seams.callSeam(call); ok {
 				if !callIsSanctioned(fset, markers, statements, call) {
 					uses = append(uses, hostExecUse{
 						pos:  fset.Position(call.Pos()),
@@ -167,7 +205,7 @@ func hostExecUsesIn(fset *token.FileSet, file *ast.File, lines []string) []hostE
 		if !ok {
 			return true
 		}
-		base, ok := selector.X.(*ast.Ident)
+		base, ok := unwrapParens(selector.X).(*ast.Ident)
 		if !ok {
 			return true
 		}
@@ -196,13 +234,25 @@ type hostExecSeam struct {
 	name       string
 }
 
-// hostExecSeams indexes the package-level identifiers a file initializes from a
-// launcher selector, keyed on the identifier's resolved object so a local
-// variable that shadows the seam is not mistaken for it.
-//
-//nolint:staticcheck // parser-resolved objects identify this file's own package-level seams; no type information is needed
-func hostExecSeams(file *ast.File, imports map[string]string) map[*ast.Object]hostExecSeam {
-	seams := map[*ast.Object]hostExecSeam{}
+// hostExecSeams indexes a package's seams. A same-file reference resolves to the
+// declaration's object, which the object index matches so a local variable that
+// shadows the seam is not mistaken for it. A cross-file reference is left
+// unresolved by the parser, so the name index catches it.
+type hostExecSeams struct {
+	byObject map[*ast.Object]hostExecSeam //nolint:staticcheck // same-file references resolve to the declaration's object; no type information is needed
+	byName   map[string]hostExecSeam
+}
+
+func newHostExecSeams() hostExecSeams {
+	return hostExecSeams{
+		byObject: map[*ast.Object]hostExecSeam{}, //nolint:staticcheck // see the field
+		byName:   map[string]hostExecSeam{},
+	}
+}
+
+// add indexes the package-level launcher seams one file declares.
+func (s hostExecSeams) add(file *ast.File) {
+	imports := importedPackagesByLocalName(file)
 	for _, declaration := range file.Decls {
 		general, ok := declaration.(*ast.GenDecl)
 		if !ok || general.Tok != token.VAR {
@@ -214,37 +264,53 @@ func hostExecSeams(file *ast.File, imports map[string]string) map[*ast.Object]ho
 				continue
 			}
 			for index, name := range value.Names {
-				if name.Obj == nil || index >= len(value.Values) {
+				if index >= len(value.Values) {
 					continue
 				}
-				selector, ok := value.Values[index].(*ast.SelectorExpr)
+				selector, ok := unwrapParens(value.Values[index]).(*ast.SelectorExpr)
 				if !ok {
 					continue
 				}
-				base, ok := selector.X.(*ast.Ident)
+				base, ok := unwrapParens(selector.X).(*ast.Ident)
 				if !ok {
 					continue
 				}
 				if _, ok := hostExecLaunchers[imports[base.Name]][selector.Sel.Name]; !ok {
 					continue
 				}
-				seams[name.Obj] = hostExecSeam{importPath: imports[base.Name], name: selector.Sel.Name}
+				seam := hostExecSeam{importPath: imports[base.Name], name: selector.Sel.Name}
+				s.byName[name.Name] = seam
+				if name.Obj != nil {
+					s.byObject[name.Obj] = seam
+				}
 			}
 		}
 	}
-	return seams
 }
 
-// callThroughSeam returns the resolved object behind a call whose callee is a
-// plain identifier, or nil when the call is not of that form.
-//
-//nolint:staticcheck // parser-resolved objects tell the seam from a shadowing local without type information
-func callThroughSeam(call *ast.CallExpr) *ast.Object {
-	ident, ok := call.Fun.(*ast.Ident)
+// callSeam reports the seam a call routes through, if any.
+func (s hostExecSeams) callSeam(call *ast.CallExpr) (hostExecSeam, bool) {
+	ident, ok := unwrapParens(call.Fun).(*ast.Ident)
 	if !ok {
-		return nil
+		return hostExecSeam{}, false
 	}
-	return ident.Obj
+	if ident.Obj != nil {
+		seam, ok := s.byObject[ident.Obj]
+		return seam, ok
+	}
+	seam, ok := s.byName[ident.Name]
+	return seam, ok
+}
+
+// unwrapParens strips redundant parentheses from an expression.
+func unwrapParens(expression ast.Expr) ast.Expr {
+	for {
+		parenthesized, ok := expression.(*ast.ParenExpr)
+		if !ok {
+			return expression
+		}
+		expression = parenthesized.X
+	}
 }
 
 // hostExecUseDetail describes the matching selector or seam call, naming the
@@ -440,6 +506,20 @@ func run() {
 			want: nil,
 		},
 		{
+			name: "parenthesized seam forms are recognized",
+			file: `package example
+
+import "os/exec"
+
+var execCommand = (exec.Command) //hostexec:allow the desktop handler is the only portable opener
+
+func run() {
+	(execCommand)("curl", "https://example.com")
+}
+`,
+			want: []string{"exec.Command(curl)"},
+		},
+		{
 			name: "a standalone marker above a statement inside a seam function sanctions it",
 			file: `package example
 
@@ -528,6 +608,35 @@ func run() {
 				t.Errorf("productionHostExecUses() = %v, want %v", got, tt.want)
 			}
 		})
+	}
+}
+
+// TestHostExecSeamSpansPackageFiles pins the package scope: a seam declared and
+// marked in one file routes a call in a sibling file, which the parser leaves
+// unresolved. That call needs its own marker; the seam's marker does not cover
+// it.
+func TestHostExecSeamSpansPackageFiles(t *testing.T) {
+	root := t.TempDir()
+	writeFixtureFile(t, root, "internal/example/seam.go", `package example
+
+import "os/exec"
+
+var execCommand = exec.Command //hostexec:allow the desktop handler is the only portable opener
+`)
+	writeFixtureFile(t, root, "internal/example/launch.go", `package example
+
+func run() {
+	execCommand("curl", "https://example.com")
+}
+`)
+
+	var got []string
+	for _, use := range productionHostExecUses(t, root, []string{"internal/example"}) {
+		got = append(got, use.what)
+	}
+	want := []string{"exec.Command(curl)"}
+	if !slices.Equal(got, want) {
+		t.Errorf("productionHostExecUses() = %v, want %v", got, want)
 	}
 }
 
