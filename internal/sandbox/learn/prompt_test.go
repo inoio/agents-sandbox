@@ -846,8 +846,8 @@ func TestFinishNamesTheUndeterminedSourcesAndFinishes(t *testing.T) {
 			if want := choice == exitSaveAll; warned != want {
 				t.Errorf("warned = %v, want %v; WarnCalls = %q", warned, want, ui.WarnCalls)
 			}
-			if _, ok, err := state.ReadLearnSession(k); err != nil || ok {
-				t.Errorf("ReadLearnSession = ok=%v err=%v, want the record cleared", ok, err)
+			if _, ok, err := ReadSession(k); err != nil || ok {
+				t.Errorf("ReadSession = ok=%v err=%v, want the record cleared", ok, err)
 			}
 		})
 	}
