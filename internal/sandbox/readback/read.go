@@ -57,7 +57,8 @@ type ReadBack struct {
 	Login       []Credential
 	Changed     []string
 	// Unreadable names the probe sources (e.g. "opencode2:opencode2-sqlite")
-	// whose read failed this run. A non-empty entry means the absence of that
+	// whose read failed this run and the glob declared paths whose directory was
+	// over the listing bound. A non-empty entry means the absence of that
 	// source's credentials is undetermined, not a confirmed "no credentials".
 	Unreadable []string
 	// Exposed names the login stores holding a plain-text API key.
@@ -112,6 +113,7 @@ func Read(home, agentName string, baseline Manifest) (ReadBack, error) {
 		readBack.ConfigPaths = append(readBack.ConfigPaths, entry.Key)
 	}
 	readBack.appendProbeCredentials(collection.probes)
+	readBack.Unreadable = append(readBack.Unreadable, collection.unreadableGlobs...)
 	readBack.Static = append(readBack.Static, configInlineCredentials(home, collection.manifest)...)
 	readBack.fillStaticCredentialHosts(home, collection.manifest)
 	// The manifest entries are already sorted by key, so appending the
@@ -119,7 +121,6 @@ func Read(home, agentName string, baseline Manifest) (ReadBack, error) {
 	//
 	// gomutants:disable-next-line STATEMENT_REMOVE reason="the manifest entries are already sorted by key, so appending ConfigPaths in this loop is order-preserving"
 	sort.Strings(readBack.ConfigPaths)
-	// gomutants:disable-next-line STATEMENT_REMOVE reason="the probe outcomes are appended in declared probe order, so Unreadable is already sorted"
 	sort.Strings(readBack.Unreadable)
 	return readBack, nil
 }

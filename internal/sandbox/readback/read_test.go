@@ -54,6 +54,20 @@ func TestReadRecordsClaudeCodeProfileLogin(t *testing.T) {
 	require.False(t, IsCredentialStorePath(".config/anthropic/configs/default.json"))
 }
 
+// TestReadReportsAnOverfullLoginStoreUnreadable: a glob login store over the
+// directory entry bound is reported unreadable by its glob, never as a partial
+// list of logins.
+func TestReadReportsAnOverfullLoginStoreUnreadable(t *testing.T) {
+	home := t.TempDir()
+	for index := range 257 {
+		writeFile(t, home, filepath.Join(".kimi-code/credentials", fmt.Sprintf("%05d.json", index)), "{}")
+	}
+	rb, err := Read(home, "kimi-code", Manifest{})
+	require.NoError(t, err)
+	require.Empty(t, rb.Login)
+	require.Equal(t, []string{".kimi-code/credentials/*.json"}, rb.Unreadable)
+}
+
 func TestReadUnknownAgentIsEmpty(t *testing.T) {
 	rb, err := Read(t.TempDir(), "no-such-agent", Manifest{})
 	if err != nil || len(rb.Static)+len(rb.Login) != 0 {

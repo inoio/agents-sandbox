@@ -128,7 +128,13 @@ walk, the endpoint hosts, exposed login keys, and the write-back's candidate fil
 symlinked file or parent leading out of it is refused; one that stays inside is followed), opens non-blocking (a FIFO
 cannot hang the after-run), takes only a regular file as checked on the opened file, and is bounded. Directory
 enumeration also opens non-blocking and checks the opened descriptor through `ReadDir`, so a FIFO replacing a
-declared directory cannot hang the scan. Otherwise a
+declared directory cannot hang the scan. Only a glob declared path lists its directory, and at most 256 directory entries (files it
+does not match and subdirectories count too); an overfull one is recorded as one manifest entry keyed by the glob with
+the unreadable digest and named in `ReadBack.Unreadable`, never read as a partial list. Nothing shows `Unreadable` to
+the user yet, so an overfull config directory (opencode's) silently offers no write-back, as an unreadable probe offers
+no credential. A file under a glob that is overfull in either the baseline or the current manifest is not reported
+changed — its earlier or later state was never listed, so it is no evidence of a session change — while the glob
+entry's own appearance or disappearance is. An exact declared path is read directly. Otherwise a
 planted symlink would pull a host file into the read-back, and from there into a proposed secret or a managed config
 the next run provisions back into the VM. The home is not project config, so the project trust gate does not apply.
 SQLite opens opencode2's database by path, so the probe requires a regular file inside the home first and records
