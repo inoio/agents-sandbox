@@ -92,7 +92,7 @@ Common development commands (run from the Go module root):
   TUI in a real microsandbox VM, reusing a standing microsandbox home so images and layers are cached between runs.
   `make test-msb-cold` runs the same suite on a fresh home and removes the runner images it built. It needs KVM, a
   docker daemon, and network, and runs on a KVM host or in this VM when `nested-virt` is enabled (nested guests are
-  slower, and the suite sizes parallelism from free memory — cap `MSB_PARALLEL` on a small VM). Excluded from
+  slower: run `make test-msb-in-vm` here, and set `MSB_PARALLEL=1` on a small or loaded VM). Excluded from
   `make check`/`make test` via the `msb` build tag; `make compile-all` still compiles it. Run one (or a single test via
   `CGO_ENABLED=1 go test -tags msb -run <Test> ./internal/sandbox/msb/`).
 - `make lint`/`golangci-lint run` — run the linter over the `integration`, `msb`, and `microsandbox_ffi_path`

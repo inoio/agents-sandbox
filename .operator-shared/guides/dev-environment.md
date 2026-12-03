@@ -108,10 +108,10 @@ user at boot, so the suites run in-sandbox on a host with nested virtualization.
 
 This VM is itself a nested guest, so run the in-guest variants here: `make test-msb-in-vm` and
 `make test-msb-journeys-in-vm`. They serialize the two `msb` packages, cap each smoke VM's vCPUs,
-default the parallel-harness count to `MSB_GUEST_PARALLEL`, and scale the readiness ceilings. Nested
-guests are slower than host KVM, and the suite sizes its parallel harnesses from free memory (1.5 GiB
-each after a 2 GiB reserve). On a loaded box, lower `MSB_PARALLEL`, and keep the VM's memory at the
-configured size.
+default the parallel-harness count to `MSB_GUEST_PARALLEL` (2), and scale the readiness ceilings.
+Nested guests are slower than host KVM. The in-guest targets do not size their parallel harnesses from
+free memory, so when the box is loaded or the VM's memory is below the configured 8 GiB, set
+`MSB_PARALLEL=1`.
 
 ## Reused journey cache on a KVM host
 
