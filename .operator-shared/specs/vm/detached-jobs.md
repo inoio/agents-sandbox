@@ -45,6 +45,12 @@ read_if: Working on the VM's dockerd/agent-serve startup, readiness, or restart 
   launch requirement. The match is exactly the equivalence, no wider: a command matches only when `argv[0]` is the
   helper's binary, or when the first two arguments are the marker, so an unrelated `containerd`, a path to the binary,
   or a shell command naming it is not a helper. `TestDetachedHelperBinaryMatchScope` pins that scope.
+- **Rollback to a pre-direct launcher.** The reverse of the legacy-marker compatibility is not symmetric: an older
+  launcher's matcher sees a direct `dockerd-rootless.sh` job neither as the marker shape nor as its `dockerd` legacy
+  binary, so it cannot kill it. Its health pre-check normally reuses the running engine; only a downgrade onto an
+  unhealthy engine can leave the old job competing for the socket and runtime directory. This is accepted for the same
+  reason as the pre-jobs rollout above — VMs are ephemeral and a stop/start relaunches the engine — rather than
+  reintroducing `env` as a launch path solely for a downgrade case.
 - **One daemon per VM, so the daemon marker needs no agent.** Project VMs are named and labelled per
   `(slug, agent)` (`specs/identity/artifact-naming.md`), so a VM hosts exactly one agent's serve daemon and the agent-independent
   `agent-daemon` marker cannot target another agent's helper; `killJobs` only ever lists that VM's jobs.

@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"maps"
+	"os"
 	"slices"
 	"strings"
 	"testing"
@@ -15,6 +16,7 @@ import (
 	"github.com/inoio/agents-sandbox/internal/sandbox/msb/msbtest"
 	"github.com/inoio/agents-sandbox/internal/sandbox/options"
 	"github.com/inoio/agents-sandbox/internal/termio/termiotest"
+	"github.com/inoio/agents-sandbox/internal/testutil"
 )
 
 // TestValidateWorktreeBase pins that a base must resolve to a commit in the
@@ -40,6 +42,37 @@ func TestValidateWorktreeBase(t *testing.T) {
 	err := validateWorktreeBase("main")
 	if !errors.Is(err, checkFailed) {
 		t.Errorf("failed check error = %v, want it to wrap %v", err, checkFailed)
+	}
+}
+
+// TestResolveWorktreeBaseResolvesInTheWorkingDirectory pins the production
+// resolver: it resolves against the working directory's repository, never
+// fetching, and reports an unknown ref as not found.
+func TestResolveWorktreeBaseResolvesInTheWorkingDirectory(t *testing.T) {
+	original := resolveWorktreeBase
+	t.Chdir(testutil.InitRepo(t))
+
+	if err := original("main"); err != nil {
+		t.Fatalf("resolve the repository's main branch: %v", err)
+	}
+	if err := original("does-not-exist"); !errors.Is(err, git.ErrRevisionNotFound) {
+		t.Errorf("unknown ref error = %v, want %v", err, git.ErrRevisionNotFound)
+	}
+}
+
+// TestResolveWorktreeBaseReportsAnUnreadableWorkingDirectory pins that a
+// working directory that cannot be read aborts the check with its cause instead
+// of resolving against a wrong directory.
+func TestResolveWorktreeBaseReportsAnUnreadableWorkingDirectory(t *testing.T) {
+	original := resolveWorktreeBase
+	dir := t.TempDir()
+	t.Chdir(dir)
+	if err := os.RemoveAll(dir); err != nil {
+		t.Fatalf("remove the working directory: %v", err)
+	}
+
+	if err := original("main"); err == nil {
+		t.Fatal("expected a removed working directory to fail the check")
 	}
 }
 

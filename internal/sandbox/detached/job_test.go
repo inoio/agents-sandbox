@@ -105,6 +105,12 @@ func TestDetachedHelperBinaryMatchScope(t *testing.T) {
 			command: []string{"dockerd", "--log-format=text"},
 			want:    true,
 		},
+		{
+			name:    "the rootless launch this release records",
+			helper:  dockerdHelper(),
+			command: []string{"dockerd-rootless.sh", "--data-root=/var/lib/agents-sandbox/docker"},
+			want:    true,
+		},
 		{"an unrelated binary", dockerdHelper(), []string{"containerd"}, false},
 		{"a prefix of the helper binary", dockerdHelper(), []string{"docker"}, false},
 		{"a suffix of the helper binary", dockerdHelper(), []string{"erd"}, false},
@@ -129,6 +135,12 @@ func TestDetachedHelperBinaryMatchScope(t *testing.T) {
 			name:    "another helper's marker",
 			helper:  dockerdHelper(),
 			command: []string{"env", "AGENTS_SANDBOX_DETACHED_JOB=agent-daemon", "dockerd"},
+			want:    false,
+		},
+		{
+			name:    "the marker assignment without the env launcher",
+			helper:  dockerdHelper(),
+			command: []string{"sh", "AGENTS_SANDBOX_DETACHED_JOB=dockerd", "dockerd-rootless.sh"},
 			want:    false,
 		},
 	}

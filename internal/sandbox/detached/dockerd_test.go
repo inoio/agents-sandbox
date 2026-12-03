@@ -714,9 +714,11 @@ func TestClearDockerdResidueRemovesTheRuntimeDirectory(t *testing.T) {
 
 // TestClearDockerdResidueLeavesAMissingRuntimeDirectory pins that a fresh VM,
 // whose launch preparation has not created the runtime directory yet, is not an
-// error.
+// error. It also pins the early return: a listing that would fail must not be
+// attempted for a directory that does not exist.
 func TestClearDockerdResidueLeavesAMissingRuntimeDirectory(t *testing.T) {
 	fs := msbtest.NewTestFS(nil)
+	fs.ListErr = errors.New("list boom")
 	sb := &msbtest.MockSandbox{FSValue_: fs}
 
 	if err := clearDockerdResidue(context.Background(), sb); err != nil {
@@ -740,6 +742,128 @@ func TestClearDockerdResidueReportsAFailedRemoval(t *testing.T) {
 	if err := clearDockerdResidue(context.Background(), sb); !errors.Is(err, fs.RemoveDirErr) {
 		t.Errorf("clearDockerdResidue = %v, want %v", err, fs.RemoveDirErr)
 	}
+}
+
+// TestClearDockerdResidueReportsAFileRemovalFailure pins that a failed removal
+// of a plain file is not dropped: the socket or pid file must be reported.
+func TestClearDockerdResidueReportsAFileRemovalFailure(t *testing.T) {
+	fs := &fileRemoveErrorFS{
+		TestFS: msbtest.NewTestFS(map[string][]byte{dockerdRuntimeDir: nil}),
+		err:    errors.New("remove boom"),
+	}
+	fs.Entries = map[string][]msb.FsEntry{
+		dockerdRuntimeDir: {{Path: dockerdRuntimeDir + "/docker.sock", Kind: msb.FsEntryKindFile}},
+	}
+	sb := &msbtest.MockSandbox{FSValue_: fs}
+
+	if err := clearDockerdResidue(context.Background(), sb); !errors.Is(err, fs.err) {
+		t.Errorf("clearDockerdResidue = %v, want %v", err, fs.err)
+	}
+}
+
+// TestClearDockerdResidueContinuesAfterAFailedRemoval pins that one entry that
+// cannot be removed does not abandon the rest, matching the replaced
+// `find -delete` traversal; the failures are joined for the caller's note.
+func TestClearDockerdResidueContinuesAfterAFailedRemoval(t *testing.T) {
+	fs := msbtest.NewTestFS(map[string][]byte{dockerdRuntimeDir: nil})
+	fs.Entries = map[string][]msb.FsEntry{
+		dockerdRuntimeDir: {
+			{Path: dockerdRuntimeDir + "/rootlesskit", Kind: msb.FsEntryKindDirectory},
+			{Path: dockerdRuntimeDir + "/docker.sock", Kind: msb.FsEntryKindFile},
+		},
+	}
+	fs.RemoveDirErr = errors.New("remove dir boom")
+	sb := &msbtest.MockSandbox{FSValue_: fs}
+
+	err := clearDockerdResidue(context.Background(), sb)
+	if !errors.Is(err, fs.RemoveDirErr) {
+		t.Errorf("clearDockerdResidue = %v, want %v", err, fs.RemoveDirErr)
+	}
+	if !slices.Equal(fs.Removed, []string{dockerdRuntimeDir + "/docker.sock"}) {
+		t.Errorf("removed = %v, want the entry after the failed one", fs.Removed)
+	}
+}
+
+// TestClearDockerdResidueReportsTheHelperKillFailure pins that a failing helper
+// kill stops the cleanup with its cause (a transport error) or its output (a
+// non-zero command), instead of being read as success.
+func TestClearDockerdResidueReportsTheHelperKillFailure(t *testing.T) {
+	killCmd := killDockerdHelpersCmd(dockerdHelperProcesses)
+
+	t.Run("transport error", func(t *testing.T) {
+		sentinel := errors.New("shell boom")
+		sb := &msbtest.MockSandbox{ShellErr: sentinel, FSValue_: msbtest.NewTestFS(nil)}
+
+		if err := clearDockerdResidue(context.Background(), sb); !errors.Is(err, sentinel) {
+			t.Errorf("clearDockerdResidue = %v, want %v", err, sentinel)
+		}
+	})
+
+	t.Run("command failed", func(t *testing.T) {
+		sb := &msbtest.MockSandbox{
+			FSValue_: msbtest.NewTestFS(nil),
+			ShellOut: map[string]msb.ShellResult{
+				killCmd: msbtest.NewTestResult(false, 1, "", "cannot kill", nil),
+			},
+		}
+
+		err := clearDockerdResidue(context.Background(), sb)
+		if err == nil || !strings.Contains(err.Error(), "kill dockerd helpers") ||
+			!strings.Contains(err.Error(), "cannot kill") {
+			t.Errorf("clearDockerdResidue = %v, want the kill failure and its output", err)
+		}
+	})
+
+	t.Run("no result", func(t *testing.T) {
+		fs := msbtest.NewTestFS(nil)
+		sb := &msbtest.MockSandbox{
+			FSValue_: fs,
+			ShellOut: map[string]msb.ShellResult{killCmd: nil},
+		}
+
+		if err := clearDockerdResidue(context.Background(), sb); err != nil {
+			t.Fatalf("a missing shell result must not fail the cleanup: %v", err)
+		}
+	})
+}
+
+// TestClearDockerdResidueWrapsInspectionFailures pins that a runtime directory
+// that cannot be inspected or listed aborts with its cause instead of being
+// read as empty.
+func TestClearDockerdResidueWrapsInspectionFailures(t *testing.T) {
+	t.Run("exists", func(t *testing.T) {
+		sentinel := errors.New("exists boom")
+		sb := &msbtest.MockSandbox{
+			FSValue_: existsErrorFS{TestFS: msbtest.NewTestFS(nil), err: sentinel},
+		}
+
+		if err := clearDockerdResidue(context.Background(), sb); !errors.Is(err, sentinel) {
+			t.Errorf("clearDockerdResidue = %v, want %v", err, sentinel)
+		}
+	})
+
+	t.Run("list", func(t *testing.T) {
+		sentinel := errors.New("list boom")
+		fs := msbtest.NewTestFS(map[string][]byte{dockerdRuntimeDir: nil})
+		fs.ListErr = sentinel
+		sb := &msbtest.MockSandbox{FSValue_: fs}
+
+		if err := clearDockerdResidue(context.Background(), sb); !errors.Is(err, sentinel) {
+			t.Errorf("clearDockerdResidue = %v, want %v", err, sentinel)
+		}
+	})
+}
+
+// fileRemoveErrorFS returns err from Remove so a residue test can exercise a
+// failed plain-file deletion, which TestFS models only for directories.
+type fileRemoveErrorFS struct {
+	*msbtest.TestFS
+
+	err error
+}
+
+func (f fileRemoveErrorFS) Remove(context.Context, string) error {
+	return f.err
 }
 
 func TestDockerdReadyTimeoutAllowsFailOver(t *testing.T) {
