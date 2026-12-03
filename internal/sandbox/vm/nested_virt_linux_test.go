@@ -10,6 +10,7 @@ import (
 
 	"github.com/inoio/agents-sandbox/internal/configpaths/configpathstest"
 	"github.com/inoio/agents-sandbox/internal/sandbox/mounts"
+	"github.com/inoio/agents-sandbox/internal/sandbox/msb"
 	"github.com/inoio/agents-sandbox/internal/sandbox/msb/msbtest"
 	"github.com/inoio/agents-sandbox/internal/sandbox/options"
 	"github.com/inoio/agents-sandbox/internal/sandbox/reprovision"
@@ -37,9 +38,31 @@ func TestEnsureGuestKVMOpensTheDeviceAsRoot(t *testing.T) {
 		}
 	})
 
-	t.Run("a failed chmod warns", func(t *testing.T) {
+	t.Run("a shell error warns", func(t *testing.T) {
 		ui := termiotest.NewTestMock(t)
 		sb := &msbtest.MockSandbox{Name_: "vm", ShellErr: context.DeadlineExceeded}
+
+		ensureGuestKVM(context.Background(), sb, &ui)
+
+		if len(ui.WarnCalls) != 1 || !strings.Contains(ui.WarnCalls[0], "nested virtualization") {
+			t.Errorf("warnings = %v, want one naming nested virtualization", ui.WarnCalls)
+		}
+	})
+
+	t.Run("a non-zero chmod warns", func(t *testing.T) {
+		ui := termiotest.NewTestMock(t)
+		sb := &msbtest.MockSandbox{
+			Name_: "vm",
+			ShellOut: map[string]msb.ShellResult{
+				nestedVirtPrepareCmd: msbtest.NewTestResult(
+					false,
+					1,
+					"",
+					"chmod: cannot access '/dev/kvm': No such file or directory",
+					nil,
+				),
+			},
+		}
 
 		ensureGuestKVM(context.Background(), sb, &ui)
 
@@ -55,10 +78,12 @@ func TestSetUpSandboxOpensKVMOnlyWhenNestedVirtIsEnabled(t *testing.T) {
 	for _, tc := range []struct {
 		name   string
 		nested bool
+		boot   VMBoot
 		want   bool
 	}{
-		{name: "nested-virt on", nested: true, want: true},
-		{name: "nested-virt off", nested: false, want: false},
+		{name: "nested-virt on, a boot", nested: true, boot: VMBootStarted, want: true},
+		{name: "nested-virt off, a boot", nested: false, boot: VMBootStarted, want: false},
+		{name: "nested-virt on, a connected VM", nested: true, boot: VMBootConnected, want: false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			configpathstest.WithMockConfigPaths(t)
@@ -69,7 +94,7 @@ func TestSetUpSandboxOpensKVMOnlyWhenNestedVirtIsEnabled(t *testing.T) {
 
 			if _, err := SetUpSandbox(context.Background(), testVMKey(), sb, opencodeResolved(t),
 				options.RunOptions{Agent: "opencode", NestedVirt: tc.nested}, healthyOpencodeDaemon(t),
-				&reprovision.ConfigFiles{}, &ui, false, VMBootStarted, mounts.WorkspaceMountPath); err != nil {
+				&reprovision.ConfigFiles{}, &ui, false, tc.boot, mounts.WorkspaceMountPath); err != nil {
 				t.Fatalf("SetUpSandbox: %v", err)
 			}
 
