@@ -27,7 +27,7 @@ var (
 // commits it, so other registry entries and the campaign's own checkpoints
 // survive. It must run inside the root transaction that owns the lock.
 func saveMigration(tx *state.RootTxn, m state.Migration) error {
-	tx.State().SetMigration(MigrationName, m)
+	setMigration(tx.State(), MigrationName, m)
 	return tx.Commit()
 }
 
@@ -63,7 +63,7 @@ func CopyVolumes(ctx context.Context, client msb.Client, ui termio.Logger) error
 // copyVolumesLocked runs the campaign body with the root transaction's document
 // and lock held. It commits after each volume so an interruption resumes exactly.
 func copyVolumesLocked(ctx context.Context, client msb.Client, ui termio.Logger, tx *state.RootTxn) error {
-	m, _ := tx.State().Migration(MigrationName)
+	m, _ := migration(tx.State(), MigrationName)
 	if m.Status == state.MigrationCompleted || m.Status == state.MigrationDismissed ||
 		m.Status == state.MigrationAcknowledged {
 		return nil

@@ -38,25 +38,8 @@ func TestReadRootState_MissingFileReturnsZero(t *testing.T) {
 	if result == nil {
 		t.Fatal("expected non-nil zero RootState for missing file")
 	}
-	if _, ok := result.Migration("runtime_home"); ok {
+	if _, ok := result.Migrations["runtime_home"]; ok {
 		t.Error("expected pending (absent) runtime_home migration for missing file")
-	}
-}
-
-func TestMigrationRegistryRoundTrip(t *testing.T) {
-	configpathstest.WithMockConfigPaths(t)
-	if err := writeRootState(RootState{Migrations: map[string]Migration{
-		"runtime_home": {Status: MigrationCopying, Copied: []string{"a"}, Excluded: []string{"b"}},
-	}}); err != nil {
-		t.Fatalf("writeRootState: %v", err)
-	}
-	got, err := ReadRootState()
-	if err != nil {
-		t.Fatalf("ReadRootState: %v", err)
-	}
-	m, ok := got.Migration("runtime_home")
-	if !ok || m.Status != MigrationCopying || len(m.Copied) != 1 || m.Copied[0] != "a" || len(m.Excluded) != 1 {
-		t.Fatalf("migration = %+v, ok = %v", m, ok)
 	}
 }
 
@@ -82,55 +65,6 @@ func TestMigrationWireKeys(t *testing.T) {
 	entry, ok := reg["runtime_home"].(map[string]any)
 	if !ok || entry["status"] != "completed" {
 		t.Fatalf("runtime_home entry = %v, want status completed", reg["runtime_home"])
-	}
-}
-
-func TestMigrationAbsentIsPending(t *testing.T) {
-	var s RootState
-	if m, ok := s.Migration("runtime_home"); ok || m.Status != "" {
-		t.Fatalf("Migration() = %+v, %v; want zero and false", m, ok)
-	}
-}
-
-func TestSetMigrationInitializesRegistry(t *testing.T) {
-	var s RootState
-	s.SetMigration("runtime_home", Migration{Status: MigrationDismissed})
-	if s.Migrations["runtime_home"].Status != MigrationDismissed {
-		t.Fatalf("Migrations = %+v", s.Migrations)
-	}
-}
-
-func TestMigrationAcknowledgedRoundTrips(t *testing.T) {
-	if MigrationAcknowledged != "acknowledged" {
-		t.Fatalf("MigrationAcknowledged = %q, want \"acknowledged\"", MigrationAcknowledged)
-	}
-	rs := &RootState{}
-	rs.SetMigration("legacy_runtime_notice", Migration{Status: MigrationAcknowledged})
-	got, ok := rs.Migration("legacy_runtime_notice")
-	if !ok || got.Status != MigrationAcknowledged {
-		t.Fatalf("round-tripped migration = %+v (ok=%v), want acknowledged", got, ok)
-	}
-}
-
-func TestWithRootStatePreservesOtherMigrations(t *testing.T) {
-	configpathstest.WithMockConfigPaths(t)
-	if err := writeRootState(RootState{Migrations: map[string]Migration{
-		"other": {Status: MigrationCompleted},
-	}}); err != nil {
-		t.Fatalf("seed: %v", err)
-	}
-	if _, err := WithRootState(true, func(tx *RootTxn) error {
-		tx.State().SetMigration("runtime_home", Migration{Status: MigrationDismissed})
-		return tx.Commit()
-	}); err != nil {
-		t.Fatalf("WithRootState: %v", err)
-	}
-	got, _ := ReadRootState()
-	if got.Migrations["other"].Status != MigrationCompleted {
-		t.Errorf("other migration lost: %+v", got.Migrations)
-	}
-	if got.Migrations["runtime_home"].Status != MigrationDismissed {
-		t.Errorf("runtime_home not set: %+v", got.Migrations)
 	}
 }
 

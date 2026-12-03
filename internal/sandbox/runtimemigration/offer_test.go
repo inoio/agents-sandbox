@@ -169,7 +169,7 @@ func TestOfferFinalizesOpenCampaignWithNothingLeft(t *testing.T) {
 		t.Fatalf("Offer: %v", err)
 	}
 	root, _ := state.ReadRootState()
-	m, _ := root.Migration(MigrationName)
+	m, _ := migration(root, MigrationName)
 	if m.Status != state.MigrationCompleted {
 		t.Fatalf("status = %q, want completed", m.Status)
 	}
@@ -196,7 +196,7 @@ func TestOfferStartFreshIsNotLostToACompletedCampaign(t *testing.T) {
 		if err != nil {
 			t.Fatalf("ReadRootState: %v", err)
 		}
-		if m, _ := root.Migration(MigrationName); m.Status != "" {
+		if m, _ := migration(root, MigrationName); m.Status != "" {
 			t.Fatalf("precondition: status = %q, want pending", m.Status)
 		}
 		if err := seedRootState(state.RootState{Migrations: map[string]state.Migration{
@@ -217,7 +217,7 @@ func TestOfferStartFreshIsNotLostToACompletedCampaign(t *testing.T) {
 	if err != nil {
 		t.Fatalf("ReadRootState: %v", err)
 	}
-	if m, _ := root.Migration(MigrationName); m.Status != state.MigrationCompleted {
+	if m, _ := migration(root, MigrationName); m.Status != state.MigrationCompleted {
 		t.Fatalf("status = %q, want completed (start-fresh must not overwrite a finished campaign)", m.Status)
 	}
 }
@@ -377,7 +377,7 @@ func TestOfferChooseStartFreshPersistsDismissal(t *testing.T) {
 	if err != nil {
 		t.Fatalf("ReadRootState: %v", err)
 	}
-	if m, ok := root.Migration(MigrationName); !ok || m.Status != state.MigrationDismissed {
+	if m, ok := migration(root, MigrationName); !ok || m.Status != state.MigrationDismissed {
 		t.Error("start-fresh did not persist a dismissed runtime_home migration")
 	}
 }
@@ -401,7 +401,7 @@ func TestOfferChooseQuitAborts(t *testing.T) {
 	if err != nil {
 		t.Fatalf("ReadRootState: %v", err)
 	}
-	if m, ok := root.Migration(MigrationName); ok && m.Status == state.MigrationDismissed {
+	if m, ok := migration(root, MigrationName); ok && m.Status == state.MigrationDismissed {
 		t.Error("quit dismissed the migration; want it still pending")
 	}
 }
@@ -428,7 +428,7 @@ func TestOfferSelectErrorAborts(t *testing.T) {
 	if err != nil {
 		t.Fatalf("ReadRootState: %v", err)
 	}
-	if m, ok := root.Migration(MigrationName); ok && m.Status == state.MigrationDismissed {
+	if m, ok := migration(root, MigrationName); ok && m.Status == state.MigrationDismissed {
 		t.Error("a failed prompt dismissed the migration; want it still pending")
 	}
 	if len(client.RemovedVolumes) != 0 || len(client.Volumes) != 0 {
@@ -503,7 +503,7 @@ func TestOfferStartFreshRemovesUnfinishedDestination(t *testing.T) {
 		t.Errorf("RemovedVolumes = %v, want the unfinished destination %q removed", client.RemovedVolumes, name)
 	}
 	root, _ := state.ReadRootState()
-	if m, _ := root.Migration(MigrationName); m.Status != state.MigrationDismissed {
+	if m, _ := migration(root, MigrationName); m.Status != state.MigrationDismissed {
 		t.Fatalf("status = %q, want dismissed", m.Status)
 	}
 }
@@ -530,7 +530,7 @@ func TestOfferStartFreshRemovalFailureAborts(t *testing.T) {
 		t.Fatal("Offer() error = nil, want an abort when the partial cannot be removed")
 	}
 	root, _ := state.ReadRootState()
-	if m, _ := root.Migration(MigrationName); m.Status == state.MigrationDismissed {
+	if m, _ := migration(root, MigrationName); m.Status == state.MigrationDismissed {
 		t.Fatal("migration was dismissed despite the failed partial cleanup")
 	}
 }
@@ -548,7 +548,7 @@ func TestFinalizeCompletedCampaignTerminalIsNoOp(t *testing.T) {
 		t.Fatalf("finalizeCompletedCampaign: %v", err)
 	}
 	root, _ := state.ReadRootState()
-	if m, _ := root.Migration(MigrationName); m.Status != state.MigrationCompleted {
+	if m, _ := migration(root, MigrationName); m.Status != state.MigrationCompleted {
 		t.Fatalf("status = %q, want completed", m.Status)
 	}
 }
@@ -830,7 +830,7 @@ func TestOfferAmbiguousStateCopyKeepsExisting(t *testing.T) {
 		t.Errorf("RemovedVolumes = %v, want present %q kept", client.RemovedVolumes, present)
 	}
 	root, _ := state.ReadRootState()
-	if got, _ := root.Migration(MigrationName); got.Status != state.MigrationCompleted {
+	if got, _ := migration(root, MigrationName); got.Status != state.MigrationCompleted {
 		t.Fatalf("status = %q, want completed", got.Status)
 	}
 }
@@ -871,7 +871,7 @@ func TestOfferCopyingResumeRecopiesPartial(t *testing.T) {
 		t.Errorf("created = %v, want the partial %q re-copied", created, name)
 	}
 	root, _ := state.ReadRootState()
-	if got, _ := root.Migration(MigrationName); got.Status != state.MigrationCompleted {
+	if got, _ := migration(root, MigrationName); got.Status != state.MigrationCompleted {
 		t.Fatalf("status = %q, want completed", got.Status)
 	}
 }
@@ -901,7 +901,7 @@ func TestOfferAmbiguousStateDismissRemovesUnclear(t *testing.T) {
 		t.Errorf("RemovedVolumes = %v, want unclear %q removed", client.RemovedVolumes, name)
 	}
 	root, _ := state.ReadRootState()
-	if got, _ := root.Migration(MigrationName); got.Status != state.MigrationDismissed {
+	if got, _ := migration(root, MigrationName); got.Status != state.MigrationDismissed {
 		t.Fatalf("status = %q, want dismissed", got.Status)
 	}
 }
@@ -924,7 +924,7 @@ func TestOfferShowsNoticeAfterCopy(t *testing.T) {
 		t.Fatalf("AcknowledgeCalls = %v, want the notice once", ui.AcknowledgeCalls)
 	}
 	root, _ := state.ReadRootState()
-	if m, _ := root.Migration(MigrationName); m.Status != state.MigrationCompleted {
+	if m, _ := migration(root, MigrationName); m.Status != state.MigrationCompleted {
 		t.Fatalf("migration status = %q, want completed", m.Status)
 	}
 }
@@ -951,7 +951,7 @@ func TestOfferShowsNoticeOnLaterTerminalSession(t *testing.T) {
 		t.Fatalf("seed state: %v", err)
 	}
 	if _, err := state.WithRootState(true, func(tx *state.RootTxn) error {
-		tx.State().SetMigration("runtime_home", state.Migration{Status: state.MigrationCompleted})
+		setMigration(tx.State(), "runtime_home", state.Migration{Status: state.MigrationCompleted})
 		return tx.Commit()
 	}); err != nil {
 		t.Fatalf("seed completed migration: %v", err)
@@ -984,8 +984,8 @@ func TestOfferNoticeOnceEver(t *testing.T) {
 	legacy := installLegacyHome(t)
 	addVolumeDir(t, legacy, naming.LegacyHomePrefix+"a")
 	if _, err := state.WithRootState(true, func(tx *state.RootTxn) error {
-		tx.State().SetMigration(LegacyRuntimeNoticeName, state.Migration{Status: state.MigrationAcknowledged})
-		tx.State().SetMigration("runtime_home", state.Migration{Status: state.MigrationCompleted})
+		setMigration(tx.State(), LegacyRuntimeNoticeName, state.Migration{Status: state.MigrationAcknowledged})
+		setMigration(tx.State(), "runtime_home", state.Migration{Status: state.MigrationCompleted})
 		return tx.Commit()
 	}); err != nil {
 		t.Fatalf("seed acknowledged notice: %v", err)
@@ -1004,7 +1004,7 @@ func TestOfferNonInteractiveNoticeDoesNotMark(t *testing.T) {
 	legacy := installLegacyHome(t)
 	addVolumeDir(t, legacy, naming.LegacyHomePrefix+"a")
 	if _, err := state.WithRootState(true, func(tx *state.RootTxn) error {
-		tx.State().SetMigration("runtime_home", state.Migration{Status: state.MigrationCompleted})
+		setMigration(tx.State(), "runtime_home", state.Migration{Status: state.MigrationCompleted})
 		return tx.Commit()
 	}); err != nil {
 		t.Fatalf("seed completed migration: %v", err)
@@ -1014,7 +1014,7 @@ func TestOfferNonInteractiveNoticeDoesNotMark(t *testing.T) {
 		t.Fatalf("Offer() error = %v", err)
 	}
 	root, _ := state.ReadRootState()
-	if _, ok := root.Migration(LegacyRuntimeNoticeName); ok {
+	if _, ok := migration(root, LegacyRuntimeNoticeName); ok {
 		t.Error("non-interactive Offer recorded an acknowledgment")
 	}
 }

@@ -91,21 +91,6 @@ type Migration struct {
 	Excluded []string        `yaml:"excluded,omitempty"`
 }
 
-// Migration returns the named migration and whether it is present. A missing
-// registry or entry is the pending state: the zero Migration.
-func (s *RootState) Migration(name string) (Migration, bool) {
-	m, ok := s.Migrations[name]
-	return m, ok
-}
-
-// SetMigration records a migration entry, initializing the registry if nil.
-func (s *RootState) SetMigration(name string, m Migration) {
-	if s.Migrations == nil {
-		s.Migrations = map[string]Migration{}
-	}
-	s.Migrations[name] = m
-}
-
 // AdoptedHomeVolume records the checkout that adopted a legacy project
 // identity's lost-state home volume. A legacy identity (every clone of
 // one origin) has one VM and therefore one home volume, so exactly one checkout

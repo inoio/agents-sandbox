@@ -23,7 +23,7 @@ func TestLauncherStoreRoundTripsThroughRootState(t *testing.T) {
 	// Seed an unrelated migrations entry so the round-trip also proves a
 	// launcherStore.Update preserves the rest of the root document.
 	if _, err := state.WithRootState(true, func(tx *state.RootTxn) error {
-		tx.State().SetMigration("runtime_home", state.Migration{Status: state.MigrationCompleted})
+		tx.State().Migrations = map[string]state.Migration{"runtime_home": {Status: state.MigrationCompleted}}
 		return tx.Commit()
 	}); err != nil {
 		t.Fatal(err)
@@ -51,7 +51,7 @@ func TestLauncherStoreRoundTripsThroughRootState(t *testing.T) {
 	if !root.Updates.Launcher.LastChecked.Equal(checked) {
 		t.Fatalf("not persisted under updates.launcher: %+v", root.Updates)
 	}
-	if m, ok := root.Migration("runtime_home"); !ok || m.Status != state.MigrationCompleted {
+	if m, ok := root.Migrations["runtime_home"]; !ok || m.Status != state.MigrationCompleted {
 		t.Fatalf("launcherStore.Update dropped the migrations entry: %+v", root.Migrations)
 	}
 }
