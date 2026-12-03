@@ -12,10 +12,10 @@ Inside the sandbox, a browser or a command-line tool that uses the system trust 
 CA. A container does not: it carries its own root store, so an HTTPS download from inside a `docker build` or
 `docker run` fails certificate verification. This recipe makes that container trust the CA.
 
-The launcher's own runner-image build needs no step: when it finds the sandbox interception CA it passes it as the
-`MSB_BUILD_CA` build arg and trusts it only in the earlier tool stages (the agent, Node, and Docker installs). Those
-stages are not part of the final image, so the CA never ships in the runner. This recipe is for your project
-Dockerfile's body (the final stage) and for `docker run`.
+The launcher's own runner-image build needs no step: it auto-detects the sandbox interception CA and adds any CA files
+listed in `build-ca-certificates`, then trusts the bundle only in the earlier tool stages (the agent, Node, and Docker
+installs) as `BUILD_CA_CERTIFICATES`. Those stages are not part of the final image, so the CA never ships in the
+runner. This recipe is for your project Dockerfile's body (the final stage) and for `docker run`.
 
 > **Note:** The `Dockerfile` snippets in this recipe add the microsandbox CA to the container's bundle. Everything here
 > applies when interception is active — when a [secret]({% link configuration/secrets.md %}) is configured,
@@ -30,10 +30,15 @@ container — not the daemon — needs the CA added.
 
 ## In a build
 
-Copy the CA out of the sandbox into the build context, then add it to the container's bundle before any step that
-reaches HTTPS. Run the copy from a shell in the sandbox:
+The launcher does not use your project directory as the build context. It renders the project Dockerfile into a
+synthetic context that carries only the launcher's own assets, so a `COPY` of a CA file from the project directory
+fails in the launcher's build. Build a derived base image outside the launcher instead, then name it in the project
+Dockerfile.
+
+Copy the CA out of the sandbox into the directory you will build that base image from:
 
 ```console
+$ mkdir ca-base && cd ca-base
 $ cp /usr/local/share/ca-certificates/microsandbox-ca.crt ./microsandbox-ca.crt
 ```
 
@@ -42,7 +47,7 @@ $ cp /usr/local/share/ca-certificates/microsandbox-ca.crt ./microsandbox-ca.crt
 The Alpine base ships the bundle but no `update-ca-certificates`, so append the CA to the bundle directly:
 
 ```dockerfile
-# .agents-sandbox/Dockerfile
+# ca-base/Dockerfile
 FROM alpine:3.20
 COPY microsandbox-ca.crt /usr/local/share/ca-certificates/microsandbox-ca.crt
 RUN cat /usr/local/share/ca-certificates/microsandbox-ca.crt >> /etc/ssl/certs/ca-certificates.crt
@@ -54,7 +59,7 @@ RUN cat /usr/local/share/ca-certificates/microsandbox-ca.crt >> /etc/ssl/certs/c
 so the install step itself is not intercepted:
 
 ```dockerfile
-# .agents-sandbox/Dockerfile
+# ca-base/Dockerfile
 FROM debian:trixie-slim
 COPY microsandbox-ca.crt /usr/local/share/ca-certificates/microsandbox-ca.crt
 RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates \
@@ -62,8 +67,20 @@ RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates
  && rm -rf /var/lib/apt/lists/*
 ```
 
-Place the `COPY` and the bundle step ahead of every other `RUN` that reaches HTTPS, so the container trusts the CA by
-the time it makes its first request.
+Build the derived base image outside the launcher:
+
+```console
+$ docker build -t agents-sandbox-ca-base:debian .
+```
+
+Then name it in the project Dockerfile. Every `RUN` in the body that reaches HTTPS trusts the CA from the start:
+
+```dockerfile
+# .agents-sandbox/Dockerfile
+FROM agents-sandbox-ca-base:debian
+
+# ... your project body
+```
 
 ## In `docker run`
 

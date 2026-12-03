@@ -292,6 +292,12 @@
 - `plans/2026-12-03-state-feature-registry-plan.md`
   - Description: TDD implementation plan for the #825 design: ten owner-by-owner tasks moving the learn session/decline, first-run, pressure, migration, project-trust, and adoption-recovery accessors, the typed `volume.AdoptionClaim` pruning switch, and the registry doc/changelog gate.
   - Read If: Executing or resuming #825; any task touching a moved state accessor, `volume.AdoptionClaim`, or the `state` feature registry.
+- `plans/2026-12-03-build-ca-certificates-design.md`
+  - Description: Design for user-facing build-time CA trust: the `build-ca-certificates` config list, the zero-config discovery chain for CAs a sandbox publishes, delivery as a file in the synthetic build context, and why the trust stays out of the final image.
+  - Read If: Working on runner-image build-time CA trust, or diagnosing a runner-image build that cannot verify HTTPS behind a TLS-intercepting proxy.
+- `plans/2026-12-03-build-ca-certificates-plan.md`
+  - Description: TDD implementation plan for the build-time CA work: the config key and its plumbing, bundle assembly and dedupe, the build-context delivery, the docs/recipe correction, and the mutation-survivor decision.
+  - Read If: Executing or resuming the build-time CA work; touching `build-ca-certificates`, `assembleBuildCACertificates`, the build-context CA file, or the docker CA recipe.
 
 ### `research/` - Findings on external tools and services
 

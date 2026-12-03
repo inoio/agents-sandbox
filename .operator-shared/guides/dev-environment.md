@@ -69,11 +69,12 @@ what bounds it, not a size cap.
 - GitHub only runs `pull_request` workflows when the PR is mergeable. While a PR has merge
   conflicts, the `ci` workflows (`lint`, `test`, codecov) silently do **not** run — they are
   absent, not failed. Rebase to resolve the conflict and they trigger on the next push.
-- microsandbox injects a TLS cert into the VM for egress inspection. The launcher trusts it in the
-  runner image's tool stages (the agent, Node, and Docker installs) automatically, so `build` and
-  `make test-msb` work inside the sandbox without patching a base image; the CA is not part of the
-  final image. A **project Dockerfile body** or `docker run` that reaches HTTPS still fails
-  certificate verification and needs the CA added — see `docs/recipes/docker-ca-trust.md`.
+- microsandbox injects a TLS cert into the VM for egress inspection. The launcher trusts the CA the
+  sandbox publishes in the runner image's tool stages (the agent, Node, and Docker installs)
+  automatically, and trusts any extra CA files listed in `build-ca-certificates`, so `build` and
+  `make test-msb` work without patching a base image; the CA is not part of the final image. A
+  **project Dockerfile body** or `docker run` that reaches HTTPS still fails certificate verification
+  and needs a derived CA-trusting base — see `docs/recipes/docker-ca-trust.md`.
 - The launcher's private runtime home is `~/.local/share/agents-sandbox/msb`
   (`$XDG_DATA_HOME/agents-sandbox/msb`). microsandbox refuses a storage root that
   has a group- or other-writable ancestor, and this VM runs with `umask 002`, so
