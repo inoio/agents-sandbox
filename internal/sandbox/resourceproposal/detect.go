@@ -122,7 +122,7 @@ func DetectAndOfferMemoryRaise(
 		return ""
 	}
 
-	recordResourcePressure(k, state.ResourcePressureState{
+	recordResourcePressureBestEffort(k, state.ResourcePressureState{
 		Kind:      string(hit.Kind),
 		Evidence:  string(hit.Evidence),
 		Victim:    hit.Victim,
@@ -230,7 +230,7 @@ func reArmAnsweredHeadroom(
 		OOMSeenAt: marker.OOMSeenAt,
 		OfferedAt: time.Time{},
 	}
-	recordResourcePressure(k, reArmed, ui)
+	recordResourcePressureBestEffort(k, reArmed, ui)
 	return &reArmed
 }
 
@@ -265,7 +265,7 @@ func presentMemoryRaise(
 			"The sandbox hit its memory limit. Memory is set by %s, so raise it there (for example to %s).",
 			source, formatMiB(suggestion.ProposedMiB),
 		)
-		markResourcePressureOffered(k, hitAt, ui)
+		markResourcePressureOfferedBestEffort(k, hitAt, ui)
 		return ""
 	}
 	if suggestion.ProposedMiB <= currentMiB {
@@ -274,7 +274,7 @@ func presentMemoryRaise(
 			"The sandbox hit its memory limit, which is already the host maximum %s; free host memory or reduce the workload.",
 			formatMiB(limits.BootMaxMiB),
 		)
-		markResourcePressureOffered(k, hitAt, ui)
+		markResourcePressureOfferedBestEffort(k, hitAt, ui)
 		return ""
 	}
 	newMiB, accepted, err := Ask(ui, hit, suggestion)
@@ -285,7 +285,7 @@ func presentMemoryRaise(
 	// The user answered (accept or decline): advance the marker so this hit is
 	// not offered again. The identity guard keeps a newer hit another session
 	// recorded while the prompt was open unanswered.
-	markResourcePressureOffered(k, hitAt, ui)
+	markResourcePressureOfferedBestEffort(k, hitAt, ui)
 	if !accepted {
 		return ""
 	}
@@ -381,20 +381,20 @@ func headroomSeenAt(marker *state.ResourcePressureState, now time.Time) time.Tim
 	return now
 }
 
-// recordResourcePressure writes the marker, reporting a write failure at
-// verbose level rather than failing the run: the detection is best-effort and
-// the hit will be re-detected on the next launch.
-func recordResourcePressure(k state.Key, rp state.ResourcePressureState, ui termio.Logger) {
-	if err := state.RecordResourcePressure(k, rp); err != nil {
+// recordResourcePressureBestEffort writes the marker, reporting a write failure
+// at verbose level rather than failing the run: the detection is best-effort
+// and the hit will be re-detected on the next launch.
+func recordResourcePressureBestEffort(k state.Key, rp state.ResourcePressureState, ui termio.Logger) {
+	if err := recordResourcePressure(k, rp); err != nil {
 		ui.Verbosef("recording the VM memory-limit hit failed: %v", err)
 	}
 }
 
-// markResourcePressureOffered advances the answered timestamp of the hit
-// identified by seenAt, reporting a write failure at verbose level rather than
-// failing the run.
-func markResourcePressureOffered(k state.Key, seenAt time.Time, ui termio.Logger) {
-	if err := state.MarkResourcePressureOffered(k, seenAt, time.Now()); err != nil {
+// markResourcePressureOfferedBestEffort advances the answered timestamp of the
+// hit identified by seenAt, reporting a write failure at verbose level rather
+// than failing the run.
+func markResourcePressureOfferedBestEffort(k state.Key, seenAt time.Time, ui termio.Logger) {
+	if err := markResourcePressureOffered(k, seenAt, time.Now()); err != nil {
 		ui.Verbosef("recording the memory raise answer failed: %v", err)
 	}
 }
