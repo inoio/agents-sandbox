@@ -102,10 +102,10 @@ func TestBrowserLoginAdaptersDeclareLoopbackFlows(t *testing.T) {
 		if needsFallbackCleanup != (len(adapter.Login.StopKeys) > 0) {
 			t.Errorf("%s StopKeys = %v, want fallback cleanup %t", name, adapter.Login.StopKeys, needsFallbackCleanup)
 		}
-		hasAPIKeyLogin := adapter.Login.APIKey != nil
+		storesLogin := adapter.Login.StoreLogin != nil
 		hasStoredLoginChecks := adapter.Login.Status != "" && adapter.Login.SignInMarker != ""
-		if hasAPIKeyLogin != hasStoredLoginChecks {
-			t.Errorf("%s has incomplete API-key persistence facts", name)
+		if storesLogin != hasStoredLoginChecks {
+			t.Errorf("%s has incomplete stored-login facts", name)
 		}
 	}
 }

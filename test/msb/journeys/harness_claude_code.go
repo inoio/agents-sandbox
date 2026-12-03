@@ -1,6 +1,12 @@
 package journeys
 
-import "github.com/inoio/agents-sandbox/test/msb/driver"
+import (
+	"fmt"
+	"path"
+	"strings"
+
+	"github.com/inoio/agents-sandbox/test/msb/driver"
+)
 
 // claudeCodeAgentName is claude-code's registered agent name.
 const claudeCodeAgentName = "claude-code"
@@ -17,14 +23,9 @@ const claudeCodeAgentName = "claude-code"
 var claudeCodeHarness = Harness{
 	Stub: StubSetup{
 		Env: func(addr string) map[string]string {
-			return map[string]string{
-				"ANTHROPIC_BASE_URL":                       addr,
-				"ANTHROPIC_AUTH_TOKEN":                     stubProviderAPIKey,
-				"ANTHROPIC_MODEL":                          stubProviderModel,
-				"ANTHROPIC_SMALL_FAST_MODEL":               stubTitleModel,
-				"ANTHROPIC_DEFAULT_HAIKU_MODEL":            stubTitleModel,
-				"CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC": "1",
-			}
+			env := claudeCodeStubEndpoint(addr)
+			env["ANTHROPIC_AUTH_TOKEN"] = stubProviderAPIKey
+			return env
 		},
 	},
 	Login: &LoginFacts{
@@ -33,6 +34,13 @@ var claudeCodeHarness = Harness{
 		// egress the expected page reports failure, unlike the MCP callback.
 		CallbackMarker: "Sign-in was canceled or failed.",
 		StopKeys:       []byte{driver.CtrlC},
+		// claude-code has no shell command that stores a login, so the journey
+		// writes the store its Console /login leaves (2.1.334): an OAuth token
+		// profile under ~/.config/anthropic, not primaryApiKey. Offline, a
+		// token there counts as signed in.
+		StoreLogin:   claudeCodeStoreLogin,
+		Status:       "claude auth status",
+		SignInMarker: "Not logged in",
 	},
 	MCP: &MCPFacts{
 		// claude-code reads its servers from the project's .mcp.json, and a
@@ -58,6 +66,65 @@ var claudeCodeHarness = Harness{
 		},
 		ResumeArgs: []string{continueFlag},
 	},
+}
+
+// The files of claude-code's OAuth login profile, home-relative: the active
+// profile's name, its configuration, and its token.
+const (
+	claudeCodeActiveProfilePath = ".config/anthropic/active_config"
+	claudeCodeProfilePath       = ".config/anthropic/configs/default.json"
+	claudeCodeCredentialsPath   = ".config/anthropic/credentials/default.json"
+)
+
+// claudeCodeLoginLifetimeSeconds is how long the stored token stays unexpired.
+const claudeCodeLoginLifetimeSeconds = 24 * 60 * 60
+
+// claudeCodeStoreLogin is the shell command that writes claude-code's login as
+// its Console /login leaves it: the onboarding state in ~/.claude.json and an
+// OAuth token profile whose access token is secret. The organization,
+// workspace, and client IDs are synthetic.
+func claudeCodeStoreLogin(secret string) string {
+	profile := mustJSON(map[string]any{
+		"version": "1.0", "organization_id": "00000000-0000-4000-8000-000000000001",
+		"workspace_id": "wrkspc_journeys",
+		"authentication": map[string]any{
+			"type": "user_oauth", "client_id": "00000000-0000-4000-8000-000000000002",
+		},
+		"created_by": "claude-code",
+	})
+	credentials := mustJSON(map[string]any{
+		"version": "1.0", "type": "oauth_token", "access_token": secret, "refresh_token": secret + "-refresh",
+		"expires_at": "EXPIRES_AT", "scope": "user:inference user:profile", "created_by": "claude-code",
+	})
+	beforeExpiry, afterExpiry, _ := strings.Cut(credentials, `"EXPIRES_AT"`)
+	expiresAt := fmt.Sprintf("$(( ($(date +%%s) + %d) * 1000 ))", claudeCodeLoginLifetimeSeconds)
+	return strings.Join([]string{
+		"mkdir -p ~/" + path.Dir(claudeCodeProfilePath) + " ~/" + path.Dir(claudeCodeCredentialsPath),
+		shellWriteLine(driver.ClaudeCodeSmokeConfig, driver.ClaudeCodeConfigPath),
+		"printf %s default > ~/" + claudeCodeActiveProfilePath,
+		shellWriteLine(profile, claudeCodeProfilePath),
+		"printf '%s%s%s\\n' " + shellQuote(beforeExpiry) + ` "` + expiresAt + `" ` + shellQuote(afterExpiry) +
+			" > ~/" + claudeCodeCredentialsPath,
+	}, " && ")
+}
+
+// shellWriteLine is the shell command that writes content and a newline to the
+// home-relative path, passing content as an argument so printf leaves it as is.
+func shellWriteLine(content, homePath string) string {
+	return "printf '%s\\n' " + shellQuote(content) + " > ~/" + homePath
+}
+
+// claudeCodeStubEndpoint points claude-code at the stub without a credential:
+// the Messages endpoint, the stub's main and small models, and no
+// nonessential traffic.
+func claudeCodeStubEndpoint(addr string) map[string]string {
+	return map[string]string{
+		"ANTHROPIC_BASE_URL":                       addr,
+		"ANTHROPIC_MODEL":                          stubProviderModel,
+		"ANTHROPIC_SMALL_FAST_MODEL":               stubTitleModel,
+		"ANTHROPIC_DEFAULT_HAIKU_MODEL":            stubTitleModel,
+		"CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC": "1",
+	}
 }
 
 // claudeCodeMCPSnippet is the launcher settings snippet that approves the

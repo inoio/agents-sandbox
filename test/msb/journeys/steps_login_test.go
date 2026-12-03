@@ -54,33 +54,33 @@ func TestStepLaunchLoginUsesShellWithoutTUIArguments(t *testing.T) {
 	}
 }
 
-func TestAPIKeyLoginStepSkipsAdaptersWithoutAnAPIKeyLogin(t *testing.T) {
+func TestStoredLoginStepSkipsAdaptersThatCannotStoreALogin(t *testing.T) {
 	c := &Context{TB: t, Agent: piAgentName, Harness: piFamilyHarness(piModelsPath)}
 	ran := false
-	step := whenAPIKeyLogin(Step{Name: "test", Run: func(*Context) error { ran = true; return nil }})
+	step := whenStoredLogin(Step{Name: "test", Run: func(*Context) error { ran = true; return nil }})
 	if err := step.Run(c); err != nil {
-		t.Fatalf("API-key-only step: %v", err)
+		t.Fatalf("stored-login step: %v", err)
 	}
 	if ran {
-		t.Fatal("the step ran without an API-key login")
+		t.Fatal("the step ran for an adapter that cannot store a login")
 	}
 }
 
-func TestAPIKeyLoginStepRequiresStoredLoginChecks(t *testing.T) {
+func TestStoredLoginStepRequiresStoredLoginChecks(t *testing.T) {
 	apiKey := func(string) string { return "codex login --with-api-key" }
 	for name, login := range map[string]*LoginFacts{
-		"neither status nor sign-in marker": {APIKey: apiKey},
-		"no status":                         {APIKey: apiKey, SignInMarker: "Sign in with ChatGPT"},
-		"no sign-in marker":                 {APIKey: apiKey, Status: "codex login status"},
+		"neither status nor sign-in marker": {StoreLogin: apiKey},
+		"no status":                         {StoreLogin: apiKey, SignInMarker: "Sign in with ChatGPT"},
+		"no sign-in marker":                 {StoreLogin: apiKey, Status: "codex login status"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			c := &Context{TB: t, Agent: codexAgentName, Harness: Harness{Login: login}}
-			err := whenAPIKeyLogin(Step{Name: "test", Run: func(*Context) error {
+			err := whenStoredLogin(Step{Name: "test", Run: func(*Context) error {
 				t.Fatal("the step ran with incomplete facts")
 				return nil
 			}}).Run(c)
 			if err == nil || !strings.Contains(err.Error(), "lacks stored-login checks") {
-				t.Fatalf("API-key-only step error = %v, want missing status/sign-in facts", err)
+				t.Fatalf("stored-login step error = %v, want missing status/sign-in facts", err)
 			}
 			if c.Session != nil {
 				t.Error("the step started a client before its facts were complete")
@@ -118,23 +118,23 @@ func TestLoginStepsRequireLoginFacts(t *testing.T) {
 	}
 
 	ran := false
-	step := whenAPIKeyLogin(Step{Name: "test", Run: func(*Context) error { ran = true; return nil }})
+	step := whenStoredLogin(Step{Name: "test", Run: func(*Context) error { ran = true; return nil }})
 	if err := step.Run(&Context{TB: t, Agent: codexAgentName, Harness: Harness{}}); err == nil ||
 		!strings.Contains(err.Error(), "declares no login facts") {
-		t.Fatalf("API-key step error = %v, want the missing-login-facts error", err)
+		t.Fatalf("stored-login step error = %v, want the missing-login-facts error", err)
 	}
 	if ran {
-		t.Fatal("the API-key step ran without login facts")
+		t.Fatal("the stored-login step ran without login facts")
 	}
 }
 
-func TestAPIKeyLoginStepsPreserveCheckFailuresAndContinueToQuit(t *testing.T) {
+func TestStoredLoginStepsPreserveCheckFailuresAndContinueToQuit(t *testing.T) {
 	var ran []string
 	journey := Journey{Name: "persistence", Steps: []Step{
-		whenAPIKeyLogin(Then(AsCheck(recordStep("stored status", &ran, errors.New("missing login"))))),
-		whenAPIKeyLogin(When(recordStep("relaunch", &ran, nil))),
-		whenAPIKeyLogin(Then(AsCheck(recordStep("signed in", &ran, errors.New("sign-in screen"))))),
-		whenAPIKeyLogin(When(recordStep("quit", &ran, nil))),
+		whenStoredLogin(Then(AsCheck(recordStep("stored status", &ran, errors.New("missing login"))))),
+		whenStoredLogin(When(recordStep("relaunch", &ran, nil))),
+		whenStoredLogin(Then(AsCheck(recordStep("signed in", &ran, errors.New("sign-in screen"))))),
+		whenStoredLogin(When(recordStep("quit", &ran, nil))),
 	}}
 	tb := &recordingTB{}
 	runJourney(tb, &Context{Harness: codexHarness}, journey, fixedClock())

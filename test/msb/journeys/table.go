@@ -15,6 +15,7 @@ var Journeys = []Journey{
 	mcpLoginJourney,
 	proxyObservationJourney,
 	exposedLoginKeyJourney,
+	loginKeyEnvRouteJourney,
 	secretSpikeJourney,
 	homeHookJourney,
 	agentConfigMergeJourney,
@@ -115,5 +116,10 @@ var Exemptions = map[string]map[string]string{
 	),
 	exposedLoginKeyJourney.Name: exemptionsFor(
 		exposedLoginKeyJourney, exposedLoginKeyReason, nil,
+	),
+	loginKeyEnvRouteJourney.Name: exemptionsFor(
+		loginKeyEnvRouteJourney, exposedLoginKeyReason, map[string]string{
+			"codex": "codex reads its moved key from the provisioned auth.json, which learn-exposed-login-key covers; only claude-code reads it from its environment (#873, #892)",
+		},
 	),
 }

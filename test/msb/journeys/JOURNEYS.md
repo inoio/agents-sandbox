@@ -215,15 +215,15 @@ Scenario: harness-login
   # check
   Then the callback reaches the harness in the VM, behind the host boundary
   And the login command ends
-  When the user signs the harness in with an API key from the shell (when an API-key login is available)
-  And the user stops the project VM (when an API-key login is available)
+  When the user stores a harness login from the shell (when the adapter can store a login)
+  And the user stops the project VM (when the adapter can store a login)
   # check
-  Then the harness reports the stored login from the shell (when an API-key login is available)
-  When the user runs `agents-sandbox run` (when an API-key login is available)
-  Then the harness TUI comes up (when an API-key login is available)
+  Then the harness reports the stored login from the shell (when the adapter can store a login)
+  When the user runs `agents-sandbox run` (when the adapter can store a login)
+  Then the harness TUI comes up (when the adapter can store a login)
   # check
-  And the harness starts signed in (when an API-key login is available)
-  When the user quits the harness and the launcher exits 0 (when an API-key login is available)
+  And the harness starts signed in (when the adapter can store a login)
+  When the user quits the harness and the launcher exits 0 (when the adapter can store a login)
 ```
 
 ## mcp-oauth-login
@@ -315,6 +315,43 @@ Scenario: learn-exposed-login-key
   When the user resets the provisioned login's home volume
   # check
   Then the VM's login store holds the placeholder, not the key
+```
+
+## learn-login-key-env-route
+
+Runs on: claude-code
+
+Network profile: `public,host`
+
+Not yet:
+
+- codex: codex reads its moved key from the provisioned auth.json, which learn-exposed-login-key covers; only claude-code reads it from its environment (#873, #892)
+- goose, grok-build, hermes, kimi-code, mistral-vibe, oh-my-pi, opencode, opencode2, pi, qwen-code: learn mode inspects only codex's and claude-code's login stores for a plain-text API key (#873, #892)
+
+```gherkin
+Scenario: learn-login-key-env-route
+  Given the journey runs on a project of its own (envkey)
+  And a fresh isolated home
+  And the stub provider is provisioned into the VM
+  And the experimental learn gate is on
+  And the harness's login store holds a plain-text API key
+  When the user runs `agents-sandbox run --learn`
+  Then the harness TUI comes up
+  When the user quits the harness and the learn exit prompt appears
+  And the user answers the exit prompt with Save all
+  # check
+  Then the per-slug scope holds the key as a secret
+  When the user drops the stored login key, as the follow-up asks
+  And the harness reaches the stub with the moved key as its only credential
+  And the user runs `agents-sandbox run`
+  Then the harness asks to use the key from its environment, and the user accepts
+  When the user sends the prompt "journeys moved login key turn"
+  Then the stub provider served the turn
+  # check
+  And the harness shows the stub's reply
+  # check
+  And the turn carries the moved key's secret
+  When the user quits the harness and the launcher exits 0
 ```
 
 ## secret-substitution-spike

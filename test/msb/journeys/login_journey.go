@@ -10,9 +10,9 @@ import "github.com/inoio/agents-sandbox/test/msb/driver"
 //     harness in the VM through the host forwarder. No provider is involved,
 //     so the harness's token exchange fails; the journey asserts the sandbox's
 //     part.
-//   - Where the adapter provides an API-key login, the shell stores a login in
-//     the VM's home, which must survive a VM stop: the harness reports it and
-//     starts signed in.
+//   - Where the adapter can store a login, the shell stores one in the VM's
+//     home, which must survive a VM stop: the harness reports it and starts
+//     signed in.
 //
 // It runs on its own project, so Codex's stored login stays out of the shared
 // home volume, and without egress: no step reaches a real provider.
@@ -31,13 +31,13 @@ var loginJourney = Journey{
 		When(StepBrowserReturnsToCallback()),
 		Then(StepAssertCallbackReachedHarness()),
 		And(StepWaitLoginEnds()),
-		whenAPIKeyLogin(When(StepSignInWithAPIKey())),
-		whenAPIKeyLogin(And(StepStopVM())),
-		whenAPIKeyLogin(Then(StepAssertLoginStored())),
-		whenAPIKeyLogin(When(StepLaunch(runCommand))),
-		whenAPIKeyLogin(Then(StepWaitReady())),
-		whenAPIKeyLogin(And(StepAssertNoSignIn())),
-		whenAPIKeyLogin(When(StepQuitToExit())),
+		whenStoredLogin(When(StepStoreLogin())),
+		whenStoredLogin(And(StepStopVM())),
+		whenStoredLogin(Then(StepAssertLoginStored())),
+		whenStoredLogin(When(StepLaunch(runCommand))),
+		whenStoredLogin(Then(StepWaitReady())),
+		whenStoredLogin(And(StepAssertNoSignIn())),
+		whenStoredLogin(When(StepQuitToExit())),
 	},
 }
 

@@ -318,6 +318,38 @@ func EnableLearnMode(homeBase string) error {
 	return writeFile(path, merged, 0o600)
 }
 
+// AllowPlaceholderFor adds host to the launcher config's
+// secrets.common.allow-placeholder-for list, merging into the existing config
+// like EnableLearnMode: msb then forwards a secret's placeholder to host
+// unchanged instead of blocking a request that carries it there.
+func AllowPlaceholderFor(homeBase, host string) error {
+	path := filepath.Join(homeBase, configDirName, launcherConfigDirName, launcherConfigFileName)
+	config, found, err := readLauncherConfig(path)
+	if err != nil {
+		return err
+	}
+	if !found {
+		return fmt.Errorf("read launcher config: %w", os.ErrNotExist)
+	}
+	secrets, _ := config["secrets"].(map[string]any)
+	if secrets == nil {
+		secrets = map[string]any{}
+	}
+	common, _ := secrets["common"].(map[string]any)
+	if common == nil {
+		common = map[string]any{}
+	}
+	hosts, _ := common["allow-placeholder-for"].([]any)
+	common["allow-placeholder-for"] = append(hosts, host)
+	secrets["common"] = common
+	config["secrets"] = secrets
+	merged, err := json.Marshal(config)
+	if err != nil {
+		return fmt.Errorf("marshal launcher config: %w", err)
+	}
+	return writeFile(path, merged, 0o600)
+}
+
 // envValue returns the value of name in env, or "" when it is absent.
 func envValue(env []string, name string) string {
 	for _, entry := range env {
