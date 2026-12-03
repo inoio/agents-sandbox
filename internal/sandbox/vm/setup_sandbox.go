@@ -313,6 +313,9 @@ func SetUpSandbox(
 	}
 
 	if boot.Booted() {
+		if opts.NestedVirt {
+			ensureGuestKVM(ctx, sb, ui)
+		}
 		// Serve-only owns stdin with its stop watcher (serveOnlyContext), so a
 		// hook prompt could not reach a reader; every other run may prompt when
 		// the launcher has a terminal.
