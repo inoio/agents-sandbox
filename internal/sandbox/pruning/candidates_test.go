@@ -16,6 +16,7 @@ import (
 	"github.com/inoio/agents-sandbox/internal/sandbox/msb/msbtest"
 	"github.com/inoio/agents-sandbox/internal/sandbox/naming"
 	"github.com/inoio/agents-sandbox/internal/sandbox/state"
+	"github.com/inoio/agents-sandbox/internal/sandbox/volume"
 )
 
 // TestEnumerateCandidatesFindsSlugWithNoStateDir pins the union's core promise:
@@ -350,10 +351,10 @@ func TestEnumerateCandidatesIncludesAdoptionClaims(t *testing.T) {
 	}
 }
 
-func seedAdoptionClaim(t *testing.T, slug, agent, checkoutSlug, volume string) {
+func seedAdoptionClaim(t *testing.T, slug, agent, checkoutSlug, volumeName string) {
 	t.Helper()
 	_, err := state.WithRootState(true, func(txn *state.RootTxn) error {
-		txn.State().ClaimAdoptedHomeVolume(slug, agent, checkoutSlug, volume)
+		volume.ClaimAdoptedHomeVolume(txn.State(), slug, agent, checkoutSlug, volumeName)
 		return txn.Commit()
 	})
 	if err != nil {

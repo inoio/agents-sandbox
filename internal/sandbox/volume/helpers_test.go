@@ -139,7 +139,7 @@ func (f *throwawayFixture) createdConfig(t *testing.T) msb.SandboxSpec {
 func seedAdoptionClaim(t *testing.T, legacySlug, checkoutSlug, volume string) {
 	t.Helper()
 	if _, err := state.WithRootState(true, func(txn *state.RootTxn) error {
-		txn.State().ClaimAdoptedHomeVolume(legacySlug, "opencode", checkoutSlug, volume)
+		ClaimAdoptedHomeVolume(txn.State(), legacySlug, "opencode", checkoutSlug, volume)
 		return txn.Commit()
 	}); err != nil {
 		t.Fatalf("seed adoption claim: %v", err)

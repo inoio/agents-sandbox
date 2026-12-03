@@ -285,45 +285,6 @@ func assertNoRootStateTempFiles(t *testing.T) {
 	}
 }
 
-func TestRootStateAdoptedHomeVolumeRoundTrip(t *testing.T) {
-	configpathstest.WithMockConfigPaths(t)
-	if err := writeRootState(RootState{AdoptedHomeVolumes: map[string]AdoptedHomeVolume{
-		adoptedHomeVolumeKey("widget-aaa", "opencode"): {CheckoutSlug: "widget-bbb", Volume: "home-1"},
-	}}); err != nil {
-		t.Fatalf("writeRootState: %v", err)
-	}
-	got, err := ReadRootState()
-	if err != nil {
-		t.Fatalf("ReadRootState: %v", err)
-	}
-	claim, ok := got.AdoptedHomeVolume("widget-aaa", "opencode")
-	if !ok || claim.CheckoutSlug != "widget-bbb" || claim.Volume != "home-1" {
-		t.Fatalf("claim = %+v (ok %v)", claim, ok)
-	}
-	if _, ok := got.AdoptedHomeVolume("widget-aaa", "pi"); ok {
-		t.Error("claim leaked across agents")
-	}
-}
-
-func TestRootStateForgetAdoptedHomeVolumeMatchesCheckoutAndVolume(t *testing.T) {
-	var s RootState
-	s.ClaimAdoptedHomeVolume("r", "opencode", "checkout-a", "vol-a")
-	s.ClaimAdoptedHomeVolume("r", "pi", "checkout-a", "vol-b")
-	s.ClaimAdoptedHomeVolume("r2", "opencode", "checkout-b", "vol-a")
-
-	s.ForgetAdoptedHomeVolume("checkout-a", "vol-a")
-
-	if _, ok := s.AdoptedHomeVolume("r", "opencode"); ok {
-		t.Error("matching claim not removed")
-	}
-	if _, ok := s.AdoptedHomeVolume("r", "pi"); !ok {
-		t.Error("another agent's claim of the same checkout removed")
-	}
-	if _, ok := s.AdoptedHomeVolume("r2", "opencode"); !ok {
-		t.Error("the same volume under another checkout removed")
-	}
-}
-
 // TestClearAdoptedHomeVolumeAbsentIsNoOp covers the write-skipping guard: clearing
 // a claim that is not there must not create a root state file where none existed.
 func TestClearAdoptedHomeVolumeAbsentIsNoOp(t *testing.T) {
@@ -358,7 +319,7 @@ func TestClearAdoptedHomeVolumeCommitError(t *testing.T) {
 	configpathstest.WithMockConfigPaths(t)
 
 	if err := writeRootState(RootState{AdoptedHomeVolumes: map[string]AdoptedHomeVolume{
-		adoptedHomeVolumeKey("widget-aaa", "opencode"): {CheckoutSlug: "checkout-a", Volume: "vol-a"},
+		"widget-aaa/opencode": {CheckoutSlug: "checkout-a", Volume: "vol-a"},
 	}}); err != nil {
 		t.Fatalf("seed claim: %v", err)
 	}
@@ -612,7 +573,7 @@ func TestParseRootStateLegacyAgentsFoldKeepsAdoptionClaims(t *testing.T) {
 	if got.Updates.Agents["opencode"].LatestVersion != "1.2.3" {
 		t.Fatalf("legacy agents key not folded: %+v", got.Updates.Agents)
 	}
-	claim, ok := got.AdoptedHomeVolume("widget-aaa", "opencode")
+	claim, ok := got.AdoptedHomeVolumes["widget-aaa/opencode"]
 	if !ok || claim.CheckoutSlug != "checkout-a" || claim.Volume != "vol-a" {
 		t.Fatalf("adoption claim dropped by the legacy fold: %+v", got.AdoptedHomeVolumes)
 	}

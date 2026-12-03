@@ -15,6 +15,7 @@ import (
 	"github.com/inoio/agents-sandbox/internal/sandbox/msb/msbtest"
 	"github.com/inoio/agents-sandbox/internal/sandbox/naming"
 	"github.com/inoio/agents-sandbox/internal/sandbox/state"
+	"github.com/inoio/agents-sandbox/internal/sandbox/volume"
 	"github.com/inoio/agents-sandbox/internal/termio/termiotest"
 	"github.com/inoio/agents-sandbox/internal/testutil"
 )
@@ -300,7 +301,7 @@ func TestExecuteDryRunDeletesNothing(t *testing.T) {
 	if err != nil {
 		t.Fatalf("ReadRootState: %v", err)
 	}
-	if _, ok := root.AdoptedHomeVolume(slug, "opencode"); !ok {
+	if _, ok := volume.AdoptedHomeVolume(root, slug, "opencode"); !ok {
 		t.Error("adoption claim must survive a dry-run")
 	}
 }
@@ -490,7 +491,7 @@ func TestExecuteRemovesAdoptionClaim(t *testing.T) {
 	configpathstest.WithMockConfigPaths(t)
 	const slug = "purge-claim-1mjusbm3wikhb0"
 	if _, err := state.WithRootState(true, func(txn *state.RootTxn) error {
-		txn.State().ClaimAdoptedHomeVolume(slug, "pi", slug, "legacy-volume")
+		volume.ClaimAdoptedHomeVolume(txn.State(), slug, "pi", slug, "legacy-volume")
 		return txn.Commit()
 	}); err != nil {
 		t.Fatalf("seed adoption claim: %v", err)
@@ -509,7 +510,7 @@ func TestExecuteRemovesAdoptionClaim(t *testing.T) {
 	if err != nil {
 		t.Fatalf("ReadRootState: %v", err)
 	}
-	if _, ok := root.AdoptedHomeVolume(slug, "pi"); ok {
+	if _, ok := volume.AdoptedHomeVolume(root, slug, "pi"); ok {
 		t.Errorf("adoption claim survived the purge: %+v", root.AdoptedHomeVolumes)
 	}
 }
@@ -666,7 +667,7 @@ func TestPlanRemovalKeepsAdoptionClaimOwnedByAnotherCheckout(t *testing.T) {
 	if err != nil {
 		t.Fatalf("ReadRootState: %v", err)
 	}
-	if _, ok := root.AdoptedHomeVolume(legacy, "opencode"); !ok {
+	if _, ok := volume.AdoptedHomeVolume(root, legacy, "opencode"); !ok {
 		t.Error("the live checkout's adoption claim must survive the legacy purge")
 	}
 }

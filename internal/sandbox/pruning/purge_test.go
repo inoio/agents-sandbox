@@ -19,6 +19,7 @@ import (
 	"github.com/inoio/agents-sandbox/internal/sandbox/msb/msbtest"
 	"github.com/inoio/agents-sandbox/internal/sandbox/naming"
 	"github.com/inoio/agents-sandbox/internal/sandbox/state"
+	"github.com/inoio/agents-sandbox/internal/sandbox/volume"
 	"github.com/inoio/agents-sandbox/internal/termio/termiotest"
 	"github.com/inoio/agents-sandbox/internal/testutil"
 )
@@ -540,7 +541,7 @@ func TestPurgeRoutesThroughSweepSeams(t *testing.T) {
 // volume survived a failed removal — the surviving home's only owner record when
 // the checkout's state is gone. A claim key not in the plan is never touched.
 func TestPruneSurvivingClaims(t *testing.T) {
-	const volume = "legacy-volume"
+	const volumeName = "legacy-volume"
 	const slug = "purge-claimkeep-1mjusbm3wikhb0"
 	cases := []struct {
 		name           string
@@ -551,8 +552,8 @@ func TestPruneSurvivingClaims(t *testing.T) {
 	}{
 		{
 			name:           "removed volume drops the claim",
-			volumes:        []string{volume},
-			removed:        map[string]struct{}{volume: {}},
+			volumes:        []string{volumeName},
+			removed:        map[string]struct{}{volumeName: {}},
 			claims:         []string{slug + "/opencode"},
 			wantClaimDrops: true,
 		},
@@ -563,7 +564,7 @@ func TestPruneSurvivingClaims(t *testing.T) {
 		},
 		{
 			name:    "surviving volume keeps the claim",
-			volumes: []string{volume},
+			volumes: []string{volumeName},
 			claims:  []string{slug + "/opencode"},
 		},
 		{
@@ -574,14 +575,14 @@ func TestPruneSurvivingClaims(t *testing.T) {
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			configpathstest.WithMockConfigPaths(t)
-			seedAdoptionClaim(t, slug, "opencode", slug, volume)
+			seedAdoptionClaim(t, slug, "opencode", slug, volumeName)
 			root, err := state.ReadRootState()
 			if err != nil {
 				t.Fatalf("ReadRootState: %v", err)
 			}
 			plan := &RemovalPlan{Volumes: tc.volumes, AdoptionClaims: tc.claims}
 			changed := plan.pruneSurvivingClaims(root, tc.removed)
-			_, kept := root.AdoptedHomeVolume(slug, "opencode")
+			_, kept := volume.AdoptedHomeVolume(root, slug, "opencode")
 			if kept == tc.wantClaimDrops {
 				t.Errorf("claim kept = %v, want kept = %v", kept, !tc.wantClaimDrops)
 			}
@@ -752,7 +753,7 @@ func TestPlanRemovalScopesAdoptionClaimsToAgent(t *testing.T) {
 	if err != nil {
 		t.Fatalf("ReadRootState: %v", err)
 	}
-	if _, ok := root.AdoptedHomeVolume(legacyOpencode, "opencode"); !ok {
+	if _, ok := volume.AdoptedHomeVolume(root, legacyOpencode, "opencode"); !ok {
 		t.Error("another agent's adoption claim must survive the scoped purge")
 	}
 }
@@ -807,7 +808,7 @@ func TestExecuteRefusesVolumeAdoptedAfterPlanning(t *testing.T) {
 	if err != nil {
 		t.Fatalf("ReadRootState: %v", err)
 	}
-	if _, ok := root.AdoptedHomeVolume(legacy, "opencode"); !ok {
+	if _, ok := volume.AdoptedHomeVolume(root, legacy, "opencode"); !ok {
 		t.Error("the adopted home's claim must survive the refused purge")
 	}
 }

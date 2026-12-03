@@ -762,7 +762,7 @@ func TestResolveHomeVolume_ClearsAdoptionClaimWhenMarkerVolumeGone(t *testing.T)
 	if err != nil {
 		t.Fatalf("ReadRootState: %v", err)
 	}
-	if _, ok := root.AdoptedHomeVolume("widget-bbb", "opencode"); ok {
+	if _, ok := AdoptedHomeVolume(root, "widget-bbb", "opencode"); ok {
 		t.Errorf("adoption claim survived the create fallback: %+v", root.AdoptedHomeVolumes)
 	}
 }
@@ -1782,7 +1782,7 @@ func TestResolveHomeVolume_ClearsAdoptionClaim(t *testing.T) {
 	if err != nil {
 		t.Fatalf("ReadRootState: %v", err)
 	}
-	if _, ok := root.AdoptedHomeVolume("widget-aaa", "opencode"); ok {
+	if _, ok := AdoptedHomeVolume(root, "widget-aaa", "opencode"); ok {
 		t.Errorf("adoption claim survived recovery: %+v", root.AdoptedHomeVolumes)
 	}
 }

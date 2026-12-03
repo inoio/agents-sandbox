@@ -22,6 +22,7 @@ import (
 	"github.com/inoio/agents-sandbox/internal/sandbox/msb/msbtest"
 	"github.com/inoio/agents-sandbox/internal/sandbox/naming"
 	"github.com/inoio/agents-sandbox/internal/sandbox/state"
+	"github.com/inoio/agents-sandbox/internal/sandbox/volume"
 	"github.com/inoio/agents-sandbox/internal/termio/termiotest"
 	"github.com/inoio/agents-sandbox/internal/testutil"
 )
@@ -173,7 +174,7 @@ func TestAdoptLegacyIdentityPersistRecoveredVolumeFailureFailsClosed(t *testing.
 	if rootErr != nil {
 		t.Fatalf("ReadRootState: %v", rootErr)
 	}
-	if _, ok := root.AdoptedHomeVolume(adoptRepoSlug, adoptAgentName); !ok {
+	if _, ok := volume.AdoptedHomeVolume(root, adoptRepoSlug, adoptAgentName); !ok {
 		t.Error("the claim must commit before the marker, leaving the volume owned on a marker failure")
 	}
 }
@@ -431,7 +432,7 @@ func TestAdoptLegacyIdentityLiveLegacyVMWithoutHomeMountSkipsTheClaim(t *testing
 	if rootErr != nil {
 		t.Fatalf("ReadRootState: %v", rootErr)
 	}
-	if claim, ok := root.AdoptedHomeVolume(adoptRepoSlug, adoptAgentName); ok {
+	if claim, ok := volume.AdoptedHomeVolume(root, adoptRepoSlug, adoptAgentName); ok {
 		t.Errorf("a legacy VM with no home mount must not claim a volume: %+v", claim)
 	}
 	if statePresent(t, adoptCheckoutKey()) {
@@ -1703,7 +1704,7 @@ func TestAdoptLegacyIdentityClaimsSharedVolumeOnce(t *testing.T) {
 	if err != nil {
 		t.Fatalf("ReadRootState: %v", err)
 	}
-	claim, ok := root.AdoptedHomeVolume(adoptRepoSlug, adoptAgentName)
+	claim, ok := volume.AdoptedHomeVolume(root, adoptRepoSlug, adoptAgentName)
 	if !ok || claim.CheckoutSlug != identityA.CheckoutSlug || claim.Volume != legacyVolume {
 		t.Errorf("claim = %+v (present %v), want %q owning %q", claim, ok, identityA.CheckoutSlug, legacyVolume)
 	}

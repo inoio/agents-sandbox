@@ -15,6 +15,7 @@ import (
 	"github.com/inoio/agents-sandbox/internal/sandbox/naming"
 	"github.com/inoio/agents-sandbox/internal/sandbox/reprovision"
 	"github.com/inoio/agents-sandbox/internal/sandbox/state"
+	"github.com/inoio/agents-sandbox/internal/sandbox/volume"
 	"github.com/inoio/agents-sandbox/internal/termio"
 )
 
@@ -239,7 +240,7 @@ func claimLegacyHomeVolume(
 	source legacyPendingSource,
 	checkoutKey state.Key,
 ) (state.AdoptedHomeVolume, bool, error) {
-	if owner, claimed := txn.State().AdoptedHomeVolume(source.Slug, checkoutKey.Agent); claimed {
+	if owner, claimed := volume.AdoptedHomeVolume(txn.State(), source.Slug, checkoutKey.Agent); claimed {
 		if owner.Volume != source.HomeVolume {
 			return state.AdoptedHomeVolume{}, false, fmt.Errorf(
 				"adoption claim for legacy identity %s records home volume %q but the live VM mounts %q: refusing to destroy it",
@@ -252,7 +253,7 @@ func claimLegacyHomeVolume(
 			return owner, false, nil
 		}
 	}
-	txn.State().ClaimAdoptedHomeVolume(source.Slug, checkoutKey.Agent, checkoutKey.Slug, source.HomeVolume)
+	volume.ClaimAdoptedHomeVolume(txn.State(), source.Slug, checkoutKey.Agent, checkoutKey.Slug, source.HomeVolume)
 	return state.AdoptedHomeVolume{CheckoutSlug: checkoutKey.Slug, Volume: source.HomeVolume}, true, nil
 }
 

@@ -104,38 +104,6 @@ type AdoptedHomeVolume struct {
 	Volume       string `yaml:"volume"`
 }
 
-// adoptedHomeVolumeKey keys an adoption claim by the legacy project identity;
-// neither a slug nor an agent name contains "/", so the join is unambiguous.
-func adoptedHomeVolumeKey(slug, agent string) string { return slug + "/" + agent }
-
-// AdoptedHomeVolume returns the adoption claim for a legacy project identity.
-func (s *RootState) AdoptedHomeVolume(slug, agent string) (AdoptedHomeVolume, bool) {
-	claim, ok := s.AdoptedHomeVolumes[adoptedHomeVolumeKey(slug, agent)]
-	return claim, ok
-}
-
-// ClaimAdoptedHomeVolume records checkoutSlug as the owner of the home volume a
-// legacy project identity's VM mounted, initializing the registry if nil.
-func (s *RootState) ClaimAdoptedHomeVolume(slug, agent, checkoutSlug, volume string) {
-	if s.AdoptedHomeVolumes == nil {
-		s.AdoptedHomeVolumes = map[string]AdoptedHomeVolume{}
-	}
-	s.AdoptedHomeVolumes[adoptedHomeVolumeKey(slug, agent)] = AdoptedHomeVolume{
-		CheckoutSlug: checkoutSlug,
-		Volume:       volume,
-	}
-}
-
-// ForgetAdoptedHomeVolume removes every claim a checkout holds for the given
-// volume, once the volume has been recovered into the checkout's own state.
-func (s *RootState) ForgetAdoptedHomeVolume(checkoutSlug, volume string) {
-	for key, claim := range s.AdoptedHomeVolumes {
-		if claim.CheckoutSlug == checkoutSlug && claim.Volume == volume {
-			delete(s.AdoptedHomeVolumes, key)
-		}
-	}
-}
-
 // ClearAdoptedHomeVolume retires a checkout's adoption claim for a recovered
 // volume. It is best-effort bookkeeping: callers warn on error, since a stale
 // claim is harmless once the legacy VM is gone (no other checkout can adopt it).
@@ -145,7 +113,11 @@ func ClearAdoptedHomeVolume(checkoutSlug, volume string) error {
 	}
 	_, err := WithRootState(true, func(txn *RootTxn) error {
 		before := len(txn.State().AdoptedHomeVolumes)
-		txn.State().ForgetAdoptedHomeVolume(checkoutSlug, volume)
+		for key, claim := range txn.State().AdoptedHomeVolumes {
+			if claim.CheckoutSlug == checkoutSlug && claim.Volume == volume {
+				delete(txn.State().AdoptedHomeVolumes, key)
+			}
+		}
 		if len(txn.State().AdoptedHomeVolumes) == before {
 			return nil
 		}
