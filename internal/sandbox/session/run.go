@@ -15,6 +15,7 @@ import (
 	"github.com/inoio/agents-sandbox/internal/configpaths"
 	"github.com/inoio/agents-sandbox/internal/notify"
 	"github.com/inoio/agents-sandbox/internal/sandbox/channel"
+	"github.com/inoio/agents-sandbox/internal/sandbox/guest"
 	"github.com/inoio/agents-sandbox/internal/sandbox/learn"
 	"github.com/inoio/agents-sandbox/internal/sandbox/lifecycle"
 	"github.com/inoio/agents-sandbox/internal/sandbox/msb"
@@ -596,7 +597,7 @@ func runGuardedAttach(
 			stopPressure := startPressureWatcher(ctx, sb, pressure.DefaultThreshold())
 			attachReq := msb.AttachRequest{Cwd: guestCWD}
 			if opts.Root {
-				attachReq.User = sandbox.RootUser
+				attachReq.User = guest.RootUser
 			}
 			exitCode, interrupted, attachErr := attachUntilSignal(ctx, sb, guard, bashArgs, attachReq)
 			// The guest TUI's emulator modes (alternate screen, mouse) survive

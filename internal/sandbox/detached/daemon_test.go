@@ -1,4 +1,4 @@
-package vm
+package detached
 
 import (
 	"context"
@@ -71,7 +71,7 @@ func TestEnsureDaemonContextCancelled(t *testing.T) {
 	t.Cleanup(func() { daemonPollInterval = origPoll })
 	daemonPollInterval = time.Millisecond
 
-	err := ensureDaemon(ctx, opencodeResolved(t), false, false, &msbtest.MockSandbox{}, &termiotest.Mock{}, seams, 0)
+	err := EnsureDaemon(ctx, opencodeResolved(t), false, false, &msbtest.MockSandbox{}, &termiotest.Mock{}, seams, 0)
 	if !errors.Is(err, context.Canceled) {
 		t.Fatalf("expected context.Canceled, got %v", err)
 	}
@@ -81,7 +81,7 @@ func TestEnsureDaemonNoDaemonProvider(t *testing.T) {
 	ui := &termiotest.Mock{}
 	calls := &[]msbtest.MockDetachedCall{}
 	sb := &msbtest.MockSandbox{ExecDetachedCalls: calls}
-	if err := ensureDaemon(
+	if err := EnsureDaemon(
 		context.Background(), agent.Resolve(&fakeAgent{}), false, false, sb, ui, options.Seams{}, 0,
 	); err != nil {
 		t.Fatalf("expected nil for an agent without a DaemonProvider, got %v", err)
@@ -99,7 +99,7 @@ func TestEnsureDaemonStartsWhenUnhealthy(t *testing.T) {
 	calls := &[]msbtest.MockDetachedCall{}
 	sb := &msbtest.MockSandbox{ExecDetachedCalls: calls}
 
-	if err := ensureDaemon(context.Background(), opencodeResolved(t), false, false, sb, &testUI, seams, 0); err != nil {
+	if err := EnsureDaemon(context.Background(), opencodeResolved(t), false, false, sb, &testUI, seams, 0); err != nil {
 		t.Fatalf("EnsureDaemon failed: %v", err)
 	}
 	assertDetachedHelperLaunch(t, *calls, "agent-daemon", "opencode")
@@ -129,7 +129,7 @@ func TestEnsureDaemonStartsServeOnlyOnExternalInterface(t *testing.T) {
 	calls := &[]msbtest.MockDetachedCall{}
 	sb := &msbtest.MockSandbox{ExecDetachedCalls: calls}
 
-	if err := ensureDaemon(context.Background(), opencodeResolved(t), true, false, sb, &testUI, seams, 0); err != nil {
+	if err := EnsureDaemon(context.Background(), opencodeResolved(t), true, false, sb, &testUI, seams, 0); err != nil {
 		t.Fatalf("EnsureDaemon failed: %v", err)
 	}
 	if len(*calls) != 1 {
@@ -161,11 +161,11 @@ func TestEnsureDaemonProbesBeforeWaiting(t *testing.T) {
 
 	sb := &msbtest.MockSandbox{}
 	start := time.Now()
-	if err := ensureDaemon(context.Background(), opencodeResolved(t), false, false, sb, &testUI, seams, 0); err != nil {
-		t.Fatalf("ensureDaemon: %v", err)
+	if err := EnsureDaemon(context.Background(), opencodeResolved(t), false, false, sb, &testUI, seams, 0); err != nil {
+		t.Fatalf("EnsureDaemon: %v", err)
 	}
 	if elapsed := time.Since(start); elapsed >= 500*time.Millisecond {
-		t.Fatalf("ensureDaemon waited %v before its first health probe, want immediate", elapsed)
+		t.Fatalf("EnsureDaemon waited %v before its first health probe, want immediate", elapsed)
 	}
 }
 
@@ -180,8 +180,8 @@ func TestEnsureDaemonSkipsHealthyDaemon(t *testing.T) {
 	calls := &[]msbtest.MockDetachedCall{}
 	sb := &msbtest.MockSandbox{ExecDetachedCalls: calls}
 
-	if err := ensureDaemon(context.Background(), opencodeResolved(t), false, false, sb, &testUI, seams, 0); err != nil {
-		t.Fatalf("ensureDaemon: %v", err)
+	if err := EnsureDaemon(context.Background(), opencodeResolved(t), false, false, sb, &testUI, seams, 0); err != nil {
+		t.Fatalf("EnsureDaemon: %v", err)
 	}
 	if len(*calls) != 0 {
 		t.Fatalf("a healthy daemon must not be restarted, got %+v", *calls)
@@ -201,8 +201,8 @@ func TestEnsureDaemonLogsUnhealthyProbeDetail(t *testing.T) {
 	calls := &[]msbtest.MockDetachedCall{}
 	sb := &msbtest.MockSandbox{ExecDetachedCalls: calls}
 
-	if err := ensureDaemon(context.Background(), opencodeResolved(t), false, false, sb, &testUI, seams, 0); err != nil {
-		t.Fatalf("ensureDaemon: %v", err)
+	if err := EnsureDaemon(context.Background(), opencodeResolved(t), false, false, sb, &testUI, seams, 0); err != nil {
+		t.Fatalf("EnsureDaemon: %v", err)
 	}
 	want := "opencode daemon not healthy: health probe exit 1: (no output)"
 	if !slices.Contains(testUI.VerboseCalls, want) {
@@ -219,7 +219,7 @@ func TestEnsureDaemonForceRestartsHealthy(t *testing.T) {
 	calls := &[]msbtest.MockDetachedCall{}
 	sb := &msbtest.MockSandbox{ExecDetachedCalls: calls}
 
-	if err := ensureDaemon(context.Background(), opencodeResolved(t), false, true, sb, &testUI, seams, 0); err != nil {
+	if err := EnsureDaemon(context.Background(), opencodeResolved(t), false, true, sb, &testUI, seams, 0); err != nil {
 		t.Fatalf("EnsureDaemon failed: %v", err)
 	}
 	if len(*calls) != 1 {
@@ -242,7 +242,7 @@ func TestEnsureDaemonKillsStaleJobByChangedArgs(t *testing.T) {
 		GetJobFn: func(context.Context, string) (msb.Job, error) { return stale, nil },
 	}
 
-	if err := ensureDaemon(context.Background(), opencodeResolved(t), false, false, sb, &testUI, seams, 0); err != nil {
+	if err := EnsureDaemon(context.Background(), opencodeResolved(t), false, false, sb, &testUI, seams, 0); err != nil {
 		t.Fatalf("EnsureDaemon failed: %v", err)
 	}
 	if !stale.DidKill {
@@ -256,8 +256,8 @@ func TestEnsureDaemonReportsCloseFailure(t *testing.T) {
 	seams := healthQueue(unhealthy(), healthy())
 
 	sb := &msbtest.MockSandbox{Job_: &msbtest.MockJob{CloseErr: errors.New("close boom")}}
-	if err := ensureDaemon(context.Background(), opencodeResolved(t), false, false, sb, &testUI, seams, 0); err != nil {
-		t.Fatalf("ensureDaemon failed: %v", err)
+	if err := EnsureDaemon(context.Background(), opencodeResolved(t), false, false, sb, &testUI, seams, 0); err != nil {
+		t.Fatalf("EnsureDaemon failed: %v", err)
 	}
 	if !strings.Contains(strings.Join(testUI.VerboseCalls, "\n"), "closing opencode job handle") {
 		t.Errorf("expected a verbose close failure, got %v", testUI.VerboseCalls)
@@ -277,9 +277,9 @@ func TestEnsureDaemonCrashSurfacesExitAndLogs(t *testing.T) {
 		},
 	}
 
-	err := ensureDaemon(context.Background(), opencodeResolved(t), false, false, sb, &testUI, seams, 0)
+	err := EnsureDaemon(context.Background(), opencodeResolved(t), false, false, sb, &testUI, seams, 0)
 	if err == nil || !strings.Contains(err.Error(), "exit 2") || !strings.Contains(err.Error(), "serve exploded") {
-		t.Fatalf("ensureDaemon() = %v, want exit-code and log tail", err)
+		t.Fatalf("EnsureDaemon() = %v, want exit-code and log tail", err)
 	}
 }
 
@@ -297,12 +297,12 @@ func TestEnsureDaemonExecError(t *testing.T) {
 		},
 	}
 
-	err := ensureDaemon(context.Background(), opencodeResolved(t), false, false, sb, &testUI, seams, 0)
+	err := EnsureDaemon(context.Background(), opencodeResolved(t), false, false, sb, &testUI, seams, 0)
 	if err == nil || !strings.Contains(err.Error(), "start opencode serve") {
-		t.Fatalf("ensureDaemon() = %v, want start failure", err)
+		t.Fatalf("EnsureDaemon() = %v, want start failure", err)
 	}
 	if !errors.Is(err, wantErr) {
-		t.Fatalf("ensureDaemon() = %v, want it to wrap %v", err, wantErr)
+		t.Fatalf("EnsureDaemon() = %v, want it to wrap %v", err, wantErr)
 	}
 }
 
@@ -322,7 +322,7 @@ func TestEnsureDaemonFailsAfterTimeout(t *testing.T) {
 		return "", 1, nil
 	}}
 
-	err := ensureDaemon(
+	err := EnsureDaemon(
 		context.Background(),
 		opencodeResolved(t),
 		false,
@@ -351,7 +351,7 @@ func TestEnsureDaemonUsesReadyTimeoutOverride(t *testing.T) {
 		return "", 1, nil
 	}}
 
-	err := ensureDaemon(
+	err := EnsureDaemon(
 		context.Background(), opencodeResolved(t), false, false, &msbtest.MockSandbox{}, &testUI, seams,
 		20*time.Millisecond,
 	)
@@ -378,7 +378,7 @@ func TestEnsureDaemonPollingReportsProbeDetail(t *testing.T) {
 	daemonReadyTimeout = 5 * time.Millisecond
 	daemonPollInterval = time.Millisecond
 
-	err := ensureDaemon(
+	err := EnsureDaemon(
 		context.Background(),
 		opencodeResolved(t),
 		false,
@@ -429,7 +429,7 @@ func TestEnsureDaemonTimeoutIncludesJobLogs(t *testing.T) {
 		},
 	}
 
-	err := ensureDaemon(context.Background(), opencodeResolved(t), false, false, sb, &testUI, seams, 0)
+	err := EnsureDaemon(context.Background(), opencodeResolved(t), false, false, sb, &testUI, seams, 0)
 	if err == nil {
 		t.Fatal("expected timeout error")
 	}
