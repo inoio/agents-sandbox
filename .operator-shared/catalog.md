@@ -280,6 +280,12 @@
 - `plans/2026-12-03-nested-virt-usability-plan.md`
   - Description: TDD implementation plan for the nested-virt usability design: Task 1 the bidirectional `nestedVirtChange` (enable recreates, `nil` does not) and its table test, Task 2 the cross-platform `ensureGuestKVM` boot step (one `nested_virt.go`; a correction note records the dropped darwin no-op) and its `SetUpSandbox` gate, Task 3 the docs/specs/changelog, Task 4 the gate.
   - Read If: Executing or resuming the nested-virt usability work; touching `reconfig.nestedVirtChange`, `vm.ensureGuestKVM`/`nestedVirtPrepareCmd`, or the `SetUpSandbox` device call site.
+- `plans/2026-12-03-state-feature-registry-design.md`
+  - Description: Design for #825: move each feature marker's accessors and policy out of `internal/sandbox/state` into its owning package (`learn`, `analyser`, `firstrun`, `resourceproposal`, `runtimemigration`, `projecttrust`, `volume`) while the wire types, schema, and locked transactions stay in `state`; the remaining sections become a documented registry in `specs/state/state-model.md`. No schema bump.
+  - Read If: Working on #825 or the `state` shared-kernel accumulation; moving a feature's persisted-marker accessors; or deciding where a new persisted marker's code belongs.
+- `plans/2026-12-03-state-feature-registry-plan.md`
+  - Description: TDD implementation plan for the #825 design: ten owner-by-owner tasks moving the learn session/decline, first-run, pressure, migration, project-trust, and adoption-recovery accessors, the typed `volume.AdoptionClaim` pruning switch, and the registry doc/changelog gate.
+  - Read If: Executing or resuming #825; any task touching a moved state accessor, `volume.AdoptionClaim`, or the `state` feature registry.
 
 ### `research/` - Findings on external tools and services
 
