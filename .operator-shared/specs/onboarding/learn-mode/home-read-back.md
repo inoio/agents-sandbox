@@ -92,9 +92,11 @@ sentinel digest.
 
 A harness's own API-key login can store the key in plain text in the home volume, where it bypasses the secret
 mechanism. codex's `codex login --with-api-key` writes `OPENAI_API_KEY` into `~/.codex/auth.json` (its ChatGPT login
-leaves that field null). claude-code's `/login` with a Console key writes `primaryApiKey` into `~/.claude.json`, its
-global config; its subscription login lives in `.credentials.json`, and `/logout` clears the key (both read from the
-claude-code 2.1.331 binary, not from a real Console login).
+leaves that field null). claude-code uses a key in `primaryApiKey` of `~/.claude.json`, its global config, as its
+"/login managed key", and `/logout` clears it (read from the binary). Its Console `/login` does not write that field:
+a real Console login on 2.1.334 stored OAuth tokens under `~/.config/anthropic/`, which is not a read-back path (#991).
+A claude-code user moved to the env secret must accept claude-code's one-time prompt to use `ANTHROPIC_API_KEY`,
+which preselects No.
 
 The read-back reports such a store as **exposed**: the store, the env secret that replaces the key, that secret's API
 hosts, the key itself (in memory only, for the secret write), and how the store is provisioned in its place (codex's

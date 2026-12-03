@@ -43,9 +43,12 @@ const codexAuthPath = ".codex/auth.json"
 
 // exposedKeyStores lists the login stores that can hold a plain-text API key.
 // codex's API-key login writes OPENAI_API_KEY into auth.json; its ChatGPT login
-// leaves that field null. claude-code's /login with a Console key writes
-// primaryApiKey into ~/.claude.json, its global config, and /logout clears it;
-// its subscription login lives in .credentials.json instead.
+// leaves that field null. claude-code uses a key stored as primaryApiKey in
+// ~/.claude.json, its global config, as its "/login managed key", and /logout
+// clears it. Its Console /login (2.1.334) stores OAuth tokens under
+// ~/.config/anthropic instead, which this list does not cover. claude-code asks
+// once per key whether to use an ANTHROPIC_API_KEY from its environment, with
+// No preselected.
 var exposedKeyStores = []exposedKeyStore{
 	{
 		agent: "codex",
@@ -66,7 +69,8 @@ var exposedKeyStores = []exposedKeyStore{
 			Provider: "anthropic",
 			EnvVar:   "ANTHROPIC_API_KEY",
 			Hosts:    []string{"api.anthropic.com"},
-			FollowUp: "Run /logout once in claude-code, so it drops the stored key and uses the secret.",
+			FollowUp: "Run /logout once in claude-code, so it drops the stored key, and answer Yes when it asks " +
+				"whether to use ANTHROPIC_API_KEY: its preselected No leaves the secret unused.",
 		},
 	},
 }
