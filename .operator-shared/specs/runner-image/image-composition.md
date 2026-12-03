@@ -288,7 +288,7 @@ nothing from that stage except `/opt/agents-sandbox` (`dockerMergeBlock`), so a 
 not reach the image. A custom base must therefore provide `fuse-overlayfs` and `libfuse3` itself, or the probe falls
 back to `vfs`.
 
-The launcher selects the driver from `vm/dockerd.go` at VM start and never writes `/etc/docker/daemon.json`, so a
+The launcher selects the driver from `detached/dockerd.go` at VM start and never writes `/etc/docker/daemon.json`, so a
 user's edits to it are preserved; the engine runs rootless (`## Rootless engine` below) and is pointed at that file with
 `--config-file` when it exists. Before choosing a start command it reads the image's `/etc/docker/daemon.json`
 through the msb FS API (a read error is fatal; absent or unparseable JSON counts as no entry, and a malformed file is

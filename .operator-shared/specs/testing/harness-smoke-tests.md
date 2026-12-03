@@ -12,13 +12,13 @@ read_if: Adding or changing the harness smoke tests, the `msb` build tag, `make 
 
 Harness support can break without any test noticing. `opencode2` did: its `DaemonProvider.DaemonHealthCmd`
 sent no credentials, v2's `serve` answers every `/api/*` route with `401` when unauthenticated, and
-`ensureDaemon` (`internal/sandbox/vm/daemon.go`) polled to its `daemonReadyTimeout` (60s) before failing. The
+`detached.EnsureDaemon` (`internal/sandbox/detached/daemon.go`) polled to its `daemonReadyTimeout` (60s) before failing. The
 daemon was healthy; the launcher could not see it, and the user got "… did not become ready within 60s"
 instead of a TUI. See `specs/agents/opencode2.md` for the fix.
 
 No existing test could catch it:
 
-- Every `ensureDaemon` test stubs the health seam (`daemonHealthFunc` plus fake `DaemonProvider`s), so they only
+- Every `detached.EnsureDaemon` test stubs the health seam (`daemonHealthFunc` plus fake `DaemonProvider`s), so they only
   assert the profile matches the fake the test installed — never the shipped harness binary.
 - The `integration` tests build real images and run `docker run … --version` probes
   (`internal/sandbox/image/render_integration_test.go`); they never start a daemon or attach a client.
@@ -74,7 +74,7 @@ developer's config is provisioned.
 
 It proves "the harness reached its TUI", not "the client session is functional": a healthy daemon whose client
 renders a connection-error screen still passes. Daemon health itself is covered because the launcher blocks in
-`ensureDaemon` before any TUI, so a broken daemon fails the TUI-wait or assertion 3.
+`detached.EnsureDaemon` before any TUI, so a broken daemon fails the TUI-wait or assertion 3.
 
 **The docker-storage sibling.** The suite also runs the docker-storage smoke — the launcher's `shell` in a
 docker-enabled VM, asserting the in-VM dockerd uses fuse-overlayfs and can layered-build and run an image (#489) —

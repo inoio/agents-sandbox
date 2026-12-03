@@ -30,7 +30,7 @@ terminal, the un-explained session death) rather than leaving the user to diagno
   choice.
   This path triggers on **desired-vs-live config drift**, never on a limit actually being hit.
 - **The serve daemon and dockerd are re-ensured on every run** (`vm.SetUpSandbox` →
-  `ensureDaemon`/`startDockerdIfPresent`), so a daemon that died while detached is already
+  `detached.EnsureDaemon`/`detached.StartDockerdIfPresent`), so a daemon that died while detached is already
   relaunched at next launch. The gap is the *reason* and any in-session handling.
 - **The interactive harness is an attached exec**: `session.runAttach` →
   `sb.AttachWith(ctx, "/bin/bash", ["-l","-c","opencode attach …"])`. The host terminal's raw
@@ -366,7 +366,7 @@ These are the author's calls, not user decisions; a builder may follow them as w
   and `ShadowSource` apply this to every limit key.
 - **Detection scope.** The watcher + post-attach handling live in the shared attach path so both
   `Run` and `Shell` get them. The detached serve-daemon death is handled at the `SetUpSandbox` /
-  `ensureDaemon` re-ensure (next launch, via marker + log), not by a second watcher.
+  `detached.EnsureDaemon` re-ensure (next launch, via marker + log), not by a second watcher.
   `--serve-only` (no attach) is next-launch only.
 - **Timing.** Post-attach detection, the prompt, and the marker write run inside `runAttach`'s
   closure, before `withClientSession` releases the lease and reaps, so the VM is still alive and

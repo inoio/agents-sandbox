@@ -80,7 +80,7 @@ read_if: Working on the VM's dockerd/agent-serve startup, readiness, or restart 
   `0.0.0.0` (loopback `127.0.0.1` otherwise) so the host's published-port forwarder reaches the guest.
 - **Guest tools.** The daemon agents declare only `curl` (health/session/worktree/notify); `nohup`/`pkill` are no longer
   daemon runtime prerequisites, since the job owns start/stop.
-- `restartDaemons` (config change) forces a restart via `ensureDaemon(…, force=true)` even when the current daemon is
+- `restartDaemons` (config change) forces a restart via `detached.EnsureDaemon(…, force=true)` even when the current daemon is
   healthy, because a config change must be picked up by a fresh process.
 
 ## Idle timeout (why re-landing is safe)

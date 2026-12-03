@@ -19,7 +19,7 @@
   - Read If: Changing `viperconfig.WriteSetting`, the YAML edit path, or the `configread` bound; evaluating oneyaml vs goccy; touching `go.mod`'s YAML dependency or the `yaml/v3`↔`v4` choice; or triaging a `FuzzParseState` serialization-stability failure.
 - `0002-rootless-docker-engine.md`
   - Description: Decision record: run the in-VM Docker engine rootless as `dev` rather than grant the root-equivalent `docker` group, and the prerequisites that decision pins.
-  - Read If: Changing how the in-VM Docker engine is installed, started, or reached (`dockerAdoptionBlock`, `vm/dockerd.go`), its prerequisites, or evaluating podman/a daemonless builder/an authz proxy instead.
+  - Read If: Changing how the in-VM Docker engine is installed, started, or reached (`dockerAdoptionBlock`, `detached/dockerd.go`), its prerequisites, or evaluating podman/a daemonless builder/an authz proxy instead.
 - `0003-warm-start-snapshots.md`
   - Description: Decision to keep cold-booting project VMs instead of warm-starting from microsandbox snapshots/fork/restore (#915): a disk baseline's spawn is no faster than a cached-image boot, a prepared VM cannot be full-captured (dockerd and the daemon are managed jobs) and is geometry-locked, and re-applying secrets needs a restart. Records the measured cold path and the conditions that would reopen it.
   - Read If: Considering warm-starting project VMs from snapshots, a pause/resume or kept-VM hot path, or why agents-sandbox does not snapshot project VMs.
@@ -282,7 +282,7 @@
   - Read If: Executing or resuming the nested-virt usability work; touching `reconfig.nestedVirtChange`, `vm.ensureGuestKVM`/`nestedVirtPrepareCmd`, or the `SetUpSandbox` device call site.
 - `plans/2026-12-03-detached-job-extraction-design.md`
   - Description: Design for #826: extract the detached-job recipe (marker identity, stale kill, readiness await) and its dockerd/agent-serve adapters out of `internal/sandbox/vm` into a leaf `internal/sandbox/detached`, with guest account constants in `internal/sandbox/guest`; records the seam decision and the no-behavior-change boundary.
-  - Read If: Working on #826; moving the detached-job recipe or its adapters; touching `detachedService`/`ensureDetachedService`/`killJobs`/`awaitJobReady`/`startDockerdIfPresent`/`ensureDaemon`, the marker identity, or the guest account constants.
+  - Read If: Working on #826; moving the detached-job recipe or its adapters; touching `detachedService`/`ensureDetachedService`/`killJobs`/`awaitJobReady`/`StartDockerdIfPresent`/`EnsureDaemon`, the marker identity, or the guest account constants.
 - `plans/2026-12-03-detached-job-extraction-plan.md`
   - Description: TDD implementation plan for #826: the `guest` account leaf and reference updates, the atomic move of the recipe and both adapters into `detached`, the test-double split and explicit readiness overrides for staying `vm` flow tests, the contracts/index/changelog updates, and the gate.
   - Read If: Executing or resuming the detached-job extraction; touching `internal/sandbox/detached`, `internal/sandbox/guest`, or the moved `vm` call sites and tests.
