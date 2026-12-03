@@ -123,15 +123,15 @@ owned by a consumer, not by `volume`.
 
 `volume` therefore owns the claim registry's key format and exposes:
 
-- `type AdoptionClaim struct { Slug, Agent string; state.AdoptedHomeVolume }`
-  (the legacy identity key plus the claim).
+- `type AdoptionClaim struct { Slug, Agent, CheckoutSlug, Volume string }`
+  (the legacy identity key plus the checkout and volume that own it).
 - `AdoptionClaims(root *state.RootState) []AdoptionClaim` — enumerates, sorted
   for deterministic reports.
 - `AdoptedHomeVolume(root *state.RootState, slug, agent string) (state.AdoptedHomeVolume, bool)`
 - `ClaimAdoptedHomeVolume(root *state.RootState, slug, agent, checkoutSlug, volume string)`
 - `RemoveAdoptionClaim(root *state.RootState, claim AdoptionClaim) bool`
 
-`volume` also owns the two internal writes: unexported `forgetAdoptedHomeVolume(root *state.RootState, slug, agent string)` (pure) and `clearAdoptedHomeVolume(checkoutSlug, volume string) error` (transactional).
+`volume` also owns the two internal writes: unexported `forgetAdoptedHomeVolume(root *state.RootState, checkoutSlug, volume string)` (pure) and `clearAdoptedHomeVolume(checkoutSlug, volume string) error` (transactional).
 
 `pruning`'s `planVolumes`, `planAdoptionClaims`, `ownsClaim`,
 `pruneSurvivingClaims`, `candidates.go`, and `volumes.go` switch to the typed

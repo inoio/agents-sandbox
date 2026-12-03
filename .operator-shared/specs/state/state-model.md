@@ -1,6 +1,6 @@
 ---
 description: Contract for how the launcher persists state - launcher-global state is one root `state.yaml` document (with the `updates:` namespace and silent legacy folds), every read-modify-write goes through one locked transaction per document (`WithHomeState`/`RecoverHomeState`/`WithRootState`/`WithKeyLocks`/`RemoveHomeStateIf`), locks live under `<root>/locks/` and are never deleted, and `internal/atomicwrite` makes each write crash-durable with an installed-write error marker.
-read_if: Adding or changing launcher-global persisted state or the root `state.yaml` shape; changing any project/launcher state read-modify-write; the state locking primitives or recovery; `internal/upgrade`'s state seam; the `upgrade.json`/`updater.yaml` folds; or `internal/atomicwrite` and the callers that roll back a resource after a failed state write (the volume home actions).
+read_if: Adding or changing launcher-global persisted state or the root `state.yaml` shape; registering a feature-owned section in the state registry; changing any project/launcher state read-modify-write; the state locking primitives or recovery; `internal/upgrade`'s state seam; the `upgrade.json`/`updater.yaml` folds; or `internal/atomicwrite` and the callers that roll back a resource after a failed state write (the volume home actions).
 ---
 
 # State model
@@ -50,7 +50,7 @@ The document schema stays in `state`; each feature section's accessors and polic
 | `home.disk_pressure` | `DiskPressureState` | `internal/sandbox/resourceproposal` | unexported `recordDiskPressure`, `markDiskPressureOffered`, `clearDiskPressure` (`txn`), reached through the `...BestEffort` wrappers |
 | `home.learn` | `LearnSession`, `LearnManifestEntry` | `internal/sandbox/learn` | `learn.RecordSession` (`txn`), `learn.ReadSession` (snapshot read), `learn.ClearSession` (`txn`) |
 | `root.migrations` | `Migration`, `MigrationStatus` | `internal/sandbox/runtimemigration` | unexported `migration`/`setMigration` (`pure`) |
-| `root.adopted_home_volumes` | `AdoptedHomeVolume` | `internal/sandbox/volume` | `volume.AdoptedHomeVolume`, `volume.ClaimAdoptedHomeVolume` (`pure`); unexported `forgetAdoptedHomeVolume` (`pure`), `clearAdoptedHomeVolume` (`txn`) |
+| `root.adopted_home_volumes` | `AdoptedHomeVolume` | `internal/sandbox/volume` | `volume.AdoptedHomeVolume`, `volume.AdoptionClaims`, `volume.ClaimAdoptedHomeVolume`, `volume.RemoveAdoptionClaim` (`pure`); unexported `forgetAdoptedHomeVolume` (`pure`), `clearAdoptedHomeVolume` (`txn`) |
 | `root.project_trust` | `ApprovedProjectLayer`, `TrustedInput` | `internal/projecttrust` | unexported `approvedProjectLayer`/`approveProjectLayer` (`pure`) |
 | `root.learn_declines` | `LearnDecline` | `internal/sandbox/analyser` | unexported `recordLearnDecline`/`learnDeclined` (`txn`) |
 | `root.first_runs` | `FirstRunRecord`, `FirstRunChoice` | `internal/firstrun` | `firstrun.ReadFirstRun` (`txn`); unexported `recordFirstRun` (`txn`) |
