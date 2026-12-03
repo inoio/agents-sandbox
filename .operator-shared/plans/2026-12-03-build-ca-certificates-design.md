@@ -52,7 +52,7 @@ uses `build-ca-certificates`; that is the reliable path.
 
 ## Mechanism
 
-`buildCACertificates(configured)` reads the configured files and the discovered sources, keeps only `CERTIFICATE` PEM
+`assembleBuildCACertificates(configured)` reads the configured files and the discovered sources, keeps only `CERTIFICATE` PEM
 blocks, deduplicates by DER, and returns one bundle. A configured file that is unreadable or holds no certificate
 fails the build with a message naming the file; an absent discovered source is skipped.
 

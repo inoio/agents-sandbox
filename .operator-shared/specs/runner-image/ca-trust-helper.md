@@ -49,8 +49,8 @@ Gradle/Maven fails with `SunCertPathBuilderException`. The helper's handlers are
   running VM needs a stop (or any recreate) before it applies.
 - Not covered, and out of scope for the helper: containers started by `docker run`, a project Dockerfile body that
   fetches over HTTPS, and applications with a bundled trust store. The launcher's own tool stages trust the CA at build
-  time (see `image-composition.md`), so only the project Dockerfile's body — the custom base stage — needs the docker
-  CA recipe.
+  time (see `image-composition.md`), so only the project Dockerfile's body (or a custom base it builds on) needs the
+  docker CA recipe.
 
 ## Node needs no handler
 

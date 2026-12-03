@@ -10,8 +10,9 @@ import (
 )
 
 func TestMain(m *testing.M) {
-	// No discovered build CA by default: a dev VM publishes /.msb/tls/*, and a
-	// test that wants them must point buildCASourcePaths at a temporary source.
+	// Clear the fixed build CA search paths, so no test reads a dev VM's
+	// /.msb/tls/*. Discovery still honours NODE_EXTRA_CA_CERTS, so a test that
+	// reaches it clears or sets that variable itself.
 	buildCASourcePaths = nil
 	// Point the process at an isolated microsandbox home before any SDK call, so
 	// the msb-tagged image-cache crossing test never touches the developer's real

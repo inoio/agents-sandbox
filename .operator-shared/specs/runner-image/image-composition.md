@@ -49,8 +49,9 @@ downloads through that interception, so the tool base takes a PEM bundle as the 
 files configured in `build-ca-certificates`, then the CAs the environment publishes (`NODE_EXTRA_CA_CERTS`,
 `/.msb/tls/host-cas.pem`, `/.msb/tls/ca.pem`). The bundle is empty on a host that neither intercepts nor configures
 one, which leaves the block a no-op. The tool base writes it to
-`/usr/local/share/ca-certificates/agents-sandbox-build-ca.crt`, appends it to the system bundle, and points the
-runtimes that keep their own store at it (`NODE_EXTRA_CA_CERTS`, `UV_NATIVE_TLS`). The block is constant in the
+`/usr/local/share/ca-certificates/agents-sandbox-build-ca.crt`, rebuilds the system bundle from that directory with
+`update-ca-certificates`, and points the runtimes that keep their own store at it (`NODE_EXTRA_CA_CERTS`,
+`UV_NATIVE_TLS`). The block is constant in the
 rendered Dockerfile, so the content identity stays reproducible; the bundle is host-dependent and is not part of the
 identity. The trust lives only in the tool stages, which the runner copies from, so neither the CA nor the CA-only env
 reaches the final image. A project Dockerfile body and `docker run` still need the docker CA recipe.
