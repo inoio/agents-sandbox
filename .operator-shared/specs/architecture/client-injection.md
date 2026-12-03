@@ -1,6 +1,6 @@
 ---
-description: Contract for resolving the external clients (msb, docker, config-paths) once at an entry point and threading them explicitly, replacing the remaining process globals after #345; the four behavior test seams as one injected struct on RunOptions; the process-root configpaths.Get() reads that stay global by design and the project-config trust gate's two process-global installs; and the two deliberate cross-layer edges (viperconfig→sandbox/mounts+network, notify→sandbox/state+msb) alongside the removed options→state edge.
-read_if: Changing a docker.Get()/configpaths.Get() call site, image.EnsureImage*/EnsureLoaded/Build/PreviewImage or the image render helpers, adding a client or path resolver parameter to a run/build/doctor/prune entry point, or the image build's agent-release resolver; changing the project-config trust gate's `configpaths.Use` factory swap or `projectguard.Install` guard; or deciding whether a cross-layer dependency (options, viperconfig, notify) is a deliberate exception.
+description: Contract for resolving the external clients (msb, docker, config-paths) once at an entry point and threading them explicitly, replacing the remaining process globals after #345; the four behavior test seams as one injected struct on RunOptions; the process-root configpaths.Get() reads that stay global by design and the project-config trust gate's two process-global installs; and the deliberate cross-layer edges (viperconfig→sandbox/mounts+network, notify→sandbox/state+msb, agent→sandbox/mounts+filewalk+globmatch) alongside the removed options→state edge.
+read_if: Changing a docker.Get()/configpaths.Get() call site, image.EnsureImage*/EnsureLoaded/Build/PreviewImage or the image render helpers, adding a client or path resolver parameter to a run/build/doctor/prune entry point, or the image build's agent-release resolver; changing the project-config trust gate's `configpaths.Use` factory swap or `projectguard.Install` guard; or deciding whether a cross-layer dependency (options, viperconfig, notify, agent) is a deliberate exception.
 ---
 
 # External client injection
@@ -109,8 +109,9 @@ the reads the guard exists to verify).
 
 ## Deliberate cross-layer edges
 
-Three dependency edges sit outside the client families above (#532). Two are
-deliberate exceptions; the third is removed.
+Dependency edges sit outside the client families above. #532 settled three — two
+deliberate exceptions and one removal; #828 records the harness-profile
+package's.
 
 - **`options` does not import `state`.** The run-options aggregate's
   `Seams.ProjectVMLock` is keyed by `options.ProjectVMKey`, a dependency-free key
@@ -134,3 +135,13 @@ deliberate exceptions; the third is removed.
   `msb.StreamHandle` and `msb.ShellResult`). A later pass could move the two
   adapters into `session` and leaf-type `StreamOpener`; until then the edge is
   recorded here.
+- **`agent` imports `sandbox/mounts`, `filewalk`, and `globmatch` — deliberate.**
+  The harness-profile package needs the guest layout in the settings it writes:
+  `mounts.WorkspaceMountPath` in Codex's project-trust table and Claude Code's
+  folder-trust default, and `mounts.VMHomeDir` pinned against Hermes' guest home
+  by test. `mounts` is an import-level leaf *value* package whose production
+  sources import no other `internal/` package, so no cycle forms and no sandbox
+  behavior crosses. `filewalk` and `globmatch` are leaf utilities too;
+  `filewalk`'s only internal import, `projectguard`, is itself a leaf. Relocating
+  the guest layout to flip the namespace buys a new home for three constants and
+  nothing else, so the mismatch is accepted as with `viperconfig`.
