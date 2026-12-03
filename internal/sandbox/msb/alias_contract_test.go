@@ -33,11 +33,6 @@ var (
 )
 
 var (
-	_ FsEntry        = msbSdk.FsEntry{}
-	_ msbSdk.FsEntry = FsEntry{}
-)
-
-var (
 	_ ExecFailure        = msbSdk.ExecFailure{}
 	_ msbSdk.ExecFailure = ExecFailure{}
 )
@@ -70,7 +65,6 @@ func TestAliasSetIsExactlyTheObservations(t *testing.T) {
 		"StorageCategory":          StorageCategory{},
 		"StorageItem":              StorageItem{},
 		"Metrics":                  Metrics{},
-		"FsEntry":                  FsEntry{},
 		"ExecFailure":              ExecFailure{},
 		"DiskCompactionDiskResult": DiskCompactionDiskResult{},
 		"ModificationConflict":     ModificationConflict{},
@@ -94,6 +88,7 @@ func TestAliasSetIsExactlyTheObservations(t *testing.T) {
 		"SandboxConfig":           SandboxConfig{},
 		"MountConfig":             MountConfig{},
 		"PortBinding":             PortBinding{},
+		"FsEntry":                 FsEntry{},
 		"SandboxStatus":           SandboxStatus(""),
 		"LogSource":               LogSource(""),
 	}

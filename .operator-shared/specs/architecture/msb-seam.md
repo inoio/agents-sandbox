@@ -91,6 +91,8 @@ provider-owned split avoids an adapter per consumer.
   satisfy the interface — the adapter exists to keep the seam launcher-owned and the
   delegations unit-testable without the native library, not to add missing methods.) Both
   transfers take plain paths and return an error; no SDK type crosses the seam.
+  `List` returns the launcher-owned `FsEntry`, projected from the SDK `FsEntry`, with `Kind` as a
+  launcher string rather than the SDK enum (drift register: `fsEntryProjected`/`fsEntryNotModeled`).
   `CopyFromHost` does not create a missing parent directory, so the consumer `sandbox cp`
   Mkdirs a nested guest parent first.
 - **Live stream handles.** A method-carrying handle the SDK returns is a launcher-owned interface, not
@@ -190,8 +192,8 @@ files.
 
 ## Status
 
-- **Landed (#196 Phase 0):** six dead adapter methods deleted (`Sandbox.Stop`, `Job.ID`,
-  `SandboxFS.Stat`/`List`/`ReadStream`, `VolumeHandle.IsDefault`; docker `ImageTag`/`ImageRemove`);
+- **Landed (#196 Phase 0):** the dead adapter methods deleted (`Sandbox.Stop`, `Job.ID`,
+  `SandboxFS.Stat`/`ReadStream`, `VolumeHandle.IsDefault`; docker `ImageTag`/`ImageRemove`);
   `CreateVolume` resolves the created volume through `getVolume` so `realVolumeHandle` wraps one
   `*msbSdk.VolumeHandle` with direct delegation (no silent-zero type switch).
 - **Landed (#196 Phase 1):** the roles and composites above; `roles_boundary_test.go` pins
@@ -269,6 +271,9 @@ files.
   `realSandboxFS` adapter wrapping `*msbSdk.SandboxFSOps` (returned by `realSandbox.FS`).
   Their consumer is the cwd-scoped `sandbox cp`/`copy` command
   (specs/volumes/runtime-management-commands.md).
+- **Landed (#1009):** `SandboxFS.List` returns the launcher-owned `FsEntry` (SDK `FsEntry` → launcher
+  `FsEntry`), projecting the SDK enum `Kind` onto a launcher string. `fsEntryProjected`/
+  `fsEntryNotModeled` cover the SDK struct; the dockerd residue cleanup is the consumer.
 - **Landed (#921):** `SandboxSpec` gained `NestedVirt`, projected by `sandboxOptions` to
   `msbSdk.WithNestedVirt(true)` only when set, with the field moved from `sandboxConfigNotModeled` to
   the projected set. It is a create-time option reached through the `nested-virt` config key /

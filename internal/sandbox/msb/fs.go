@@ -29,19 +29,30 @@ type SandboxFS interface {
 
 // realSandboxFS adapts *msbSdk.SandboxFSOps to SandboxFS so the seam's
 // filesystem surface is implemented by a launcher type, not the SDK type. The
-// read/write and listing operations are promoted from the embedded SDK
-// filesystem; the two transfer methods are explicit so their delegation is
-// unit-testable without the native library.
+// simple read/write operations are promoted from the embedded SDK filesystem;
+// List projects its entries and the two transfer methods delegate explicitly,
+// so each is unit-testable without the native library.
 type realSandboxFS struct {
 	*msbSdk.SandboxFSOps
 }
 
-// The transfer delegation targets are package-level seams (method expressions)
-// so the thin adapter is unit-testable without a live VM.
+// The delegation targets are package-level seams (method expressions) so the
+// thin adapter is unit-testable without a live VM.
 var (
+	realSandboxFSList         = (*msbSdk.SandboxFSOps).List
 	realSandboxFSCopyFromHost = (*msbSdk.SandboxFSOps).CopyFromHost
 	realSandboxFSCopyToHost   = (*msbSdk.SandboxFSOps).CopyToHost
 )
+
+// List projects the SDK's listing entries onto the launcher-owned FsEntry, whose
+// Kind is a string rather than the SDK enum.
+func (f realSandboxFS) List(ctx context.Context, path string) ([]FsEntry, error) {
+	entries, err := realSandboxFSList(f.SandboxFSOps, ctx, path)
+	if err != nil {
+		return nil, err
+	}
+	return fsEntriesFrom(entries), nil
+}
 
 func (f realSandboxFS) CopyFromHost(ctx context.Context, hostPath, guestPath string) error {
 	return realSandboxFSCopyFromHost(f.SandboxFSOps, ctx, hostPath, guestPath)

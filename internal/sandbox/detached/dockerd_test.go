@@ -8,8 +8,6 @@ import (
 	"testing"
 	"time"
 
-	msbSdk "github.com/superradcompany/microsandbox/sdk/go"
-
 	"github.com/inoio/agents-sandbox/internal/sandbox/guest"
 	"github.com/inoio/agents-sandbox/internal/sandbox/msb"
 	"github.com/inoio/agents-sandbox/internal/sandbox/msb/msbtest"
@@ -693,7 +691,7 @@ func TestClearDockerdResidueRemovesTheRuntimeDirectoryEntries(t *testing.T) {
 	fs.Entries = map[string][]msb.FsEntry{
 		dockerdRuntimeDir: {
 			{Path: dockerdRuntimeDir + "/rootlesskit", Kind: msb.FsEntryKindDirectory},
-			{Path: dockerdRuntimeDir + "/docker.sock", Kind: msbSdk.FsEntryKindFile},
+			{Path: dockerdRuntimeDir + "/docker.sock", Kind: msb.FsEntryKindFile},
 		},
 	}
 	sb := &userRecordingSandbox{MockSandbox: &msbtest.MockSandbox{FSValue_: fs}}
@@ -754,7 +752,7 @@ func TestClearDockerdResidueReportsAFileRemovalFailure(t *testing.T) {
 		err:    errors.New("remove boom"),
 	}
 	fs.Entries = map[string][]msb.FsEntry{
-		dockerdRuntimeDir: {{Path: dockerdRuntimeDir + "/docker.sock", Kind: msbSdk.FsEntryKindFile}},
+		dockerdRuntimeDir: {{Path: dockerdRuntimeDir + "/docker.sock", Kind: msb.FsEntryKindFile}},
 	}
 	sb := &msbtest.MockSandbox{FSValue_: fs}
 
@@ -771,7 +769,7 @@ func TestClearDockerdResidueContinuesAfterAFailedRemoval(t *testing.T) {
 	fs.Entries = map[string][]msb.FsEntry{
 		dockerdRuntimeDir: {
 			{Path: dockerdRuntimeDir + "/rootlesskit", Kind: msb.FsEntryKindDirectory},
-			{Path: dockerdRuntimeDir + "/docker.sock", Kind: msbSdk.FsEntryKindFile},
+			{Path: dockerdRuntimeDir + "/docker.sock", Kind: msb.FsEntryKindFile},
 		},
 	}
 	fs.RemoveDirErr = errors.New("remove dir boom")
@@ -800,7 +798,7 @@ func TestClearDockerdResidueJoinsEveryRemovalFailure(t *testing.T) {
 	fs.Entries = map[string][]msb.FsEntry{
 		dockerdRuntimeDir: {
 			{Path: dockerdRuntimeDir + "/rootlesskit", Kind: msb.FsEntryKindDirectory},
-			{Path: dockerdRuntimeDir + "/docker.sock", Kind: msbSdk.FsEntryKindFile},
+			{Path: dockerdRuntimeDir + "/docker.sock", Kind: msb.FsEntryKindFile},
 		},
 	}
 	sb := &msbtest.MockSandbox{FSValue_: fs}
