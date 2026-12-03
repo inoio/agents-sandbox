@@ -147,8 +147,9 @@ allowed hosts so it can replace the placeholder. The launcher exposes that behav
   actually be turned off. Remove the secret, or use `auto`/`on`.
 
 `tls-bypass` lists hosts whose traffic is not intercepted: an exact host such as `registry.example.com`, or a
-`*.suffix` covering its subdomains. The usual reason is a client that does not trust the interception CA, such as an
-in-VM `docker build` pulling a base image.
+`*.suffix` covering its subdomains. The usual reason is a client that does not trust the interception CA, such as a
+`docker build` you run in the VM pulling a base image. The launcher's own runner-image build trusts the interception CA
+automatically, so it needs no bypass.
 
 `disable-strict` turns off the runtime's strict-hostname mode, which is on by default. Under strict mode a plain egress
 allow rule authorizes only an **intercepted** connection, so a host that is both `tls-bypass`ed and allowlisted is
@@ -166,7 +167,8 @@ network:
   disable-strict: true
 ```
 
-For the in-VM `docker build` case, see [Trust the CA in Docker]({% link recipes/docker-ca-trust.md %}).
+For a `docker build` you run in the VM, see [Trust the CA in Docker]({% link recipes/docker-ca-trust.md %}); the
+launcher's own runner-image build trusts the interception CA automatically.
 
 All three keys are creation-only: they are part of the network fingerprint, so a change that changes the emitted policy
 recreates the VM on the next run (see

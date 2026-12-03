@@ -32,11 +32,12 @@ leaving interception on. `off` without secrets is accepted.
 
 A list of hosts whose traffic is **not** intercepted: an exact host, or a `*.suffix` covering its subdomains.
 
-The primary use case is a package or image registry whose client does not trust the interception CA — an in-VM
-`docker build` pulling a base image, for instance. A bypass entry does **not** supersede the docker workaround: a
-bypassed host is denied under strict mode unless strict mode is off (see
-[strict hostname mode](#strict-hostname-mode)), so the container still needs the CA added to its bundle. The workaround
-is documented as the docker CA recipe (`docs/recipes/docker-ca-trust.md`).
+The primary use case is a package or image registry whose client does not trust the interception CA — a `docker build`
+you run yourself in the VM, for instance. The launcher's own runner-image tool stages trust the interception CA
+automatically and keep it out of the final image; a user-run build's project body still needs the CA added, as the
+docker CA recipe documents (`docs/recipes/docker-ca-trust.md`). A bypass entry does **not** make the container trust the
+CA: a bypassed host is denied under strict mode unless strict mode is off (see
+[strict hostname mode](#strict-hostname-mode)).
 
 A host that is both `tls-bypass`ed and egress-allowlisted does **not** pass under the runtime's strict-hostname
 fail-closed behaviour: strict mode denies it (`TLS bypass denied by strict hostname policy`) even though the host is
