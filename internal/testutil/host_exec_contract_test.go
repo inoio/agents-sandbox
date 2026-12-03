@@ -180,111 +180,159 @@ func hostExecUsesIn(
 	imports := importedPackagesByLocalName(file)
 	markers := newReasonMarkers(fset, file, lines, hostExecAllowMarker)
 	statements := fileStatements(file)
-	locals := locallyDeclaredNames(file)
 	calls := callSitesIn(file)
 
 	var uses []hostExecUse
 	ast.Inspect(file, func(node ast.Node) bool {
-		if call, ok := node.(*ast.CallExpr); ok {
-			if seam, ok := seams.callSeam(call, locals); ok {
-				if !callIsSanctioned(fset, markers, statements, call) {
+		switch typed := node.(type) {
+		case *ast.CallExpr:
+			if seam, ok := seams.callSeam(typed); ok {
+				if !callIsSanctioned(fset, markers, statements, typed) {
 					uses = append(uses, hostExecUse{
-						pos:  fset.Position(call.Pos()),
-						what: hostExecUseDetail(seam.importPath, seam.name, call),
+						pos:  fset.Position(typed.Pos()),
+						what: hostExecUseDetail(seam.importPath, seam.name, typed),
 					})
 				}
 				return true
 			}
+		case *ast.SelectorExpr:
+			importPath, ok := hostExecLauncherImport(typed, imports)
+			if !ok {
+				return true
+			}
+			call := calls.byCallee(typed)
+			if launcherUseIsSanctioned(fset, markers, statements, typed, call) {
+				return true
+			}
+			uses = append(uses, hostExecUse{
+				pos:  fset.Position(typed.Pos()),
+				what: hostExecUseDetail(importPath, typed.Sel.Name, call),
+			})
 		}
-		selector, ok := node.(*ast.SelectorExpr)
-		if !ok {
-			return true
-		}
-		base, ok := unwrapParens(selector.X).(*ast.Ident)
-		if !ok || isLocallyBound(base, imports, locals) {
-			return true
-		}
-		call := calls.containing(selector)
-		what := hostExecUseDetail(imports[base.Name], selector.Sel.Name, call)
-		if what == "" {
-			return true
-		}
-		sanctioned := ast.Node(selector)
-		if call != nil {
-			sanctioned = call
-		}
-		if callIsSanctioned(fset, markers, statements, sanctioned) {
-			return true
-		}
-		uses = append(uses, hostExecUse{pos: fset.Position(selector.Pos()), what: what})
 		return true
 	})
 	return uses
 }
 
-// locallyDeclaredNames collects every function-local name in file: a parameter,
-// result, type or local variable. One hides a same-named import within the scope
-// it is declared in, so a selector base with that name is excluded rather than
-// resolved through the import map.
-func locallyDeclaredNames(file *ast.File) map[string]bool {
-	locals := map[string]bool{}
-	ast.Inspect(file, func(node ast.Node) bool {
-		switch typed := node.(type) {
-		case *ast.FuncType:
-			for _, field := range parametersAndResults(typed) {
-				for _, name := range field.Names {
-					locals[name.Name] = true
-				}
-			}
-		case *ast.TypeSpec:
-			locals[typed.Name.Name] = true
-		case *ast.AssignStmt:
-			// The parser does not put := declarations into file.Unresolved, so
-			// the scope they open is taken as file-wide.
-			for _, name := range declaredAssignNames(typed) {
-				locals[name.Name] = true
-			}
-		}
+// launcherUseIsSanctioned reports whether the source sanctions a launcher
+// reference. call is the call the selector is its function of, or nil when the
+// selector is only passed as a value.
+//
+// The launch is sanctioned where it happens: on the call's own lines, on the line
+// the call ends on (a wrapped initializer `exec.Command(\n...\n) //hostexec:allow
+// ...` closes there), on a standalone line above it, or — when the call is the
+// whole expression of its statement — anywhere in that statement. A selector that
+// is not a call's function passes the launcher on: it launches nothing yet, so the
+// marker of the call that receives it does not cover it. A package-level
+// declaration (the seam form) carries its marker on the reference's line; a value
+// inside a function needs a standalone marker above it.
+func launcherUseIsSanctioned(
+	fset *token.FileSet,
+	markers reasonMarkers,
+	statements []ast.Stmt,
+	selector *ast.SelectorExpr,
+	call *ast.CallExpr,
+) bool {
+	first, last := fset.Position(selector.Pos()).Line, fset.Position(selector.End()).Line
+	if call == nil || call.Fun != ast.Expr(selector) {
+		// The code only references the launcher: a marker on the reference, or a
+		// standalone marker above it, sanctions it. The marker of the call that
+		// receives the value does not.
+		return markers.rangeHas(first, last) || markers.standaloneAboveHas(first)
+	}
+	if markers.rangeHas(first, last) {
 		return true
-	})
-	return locals
+	}
+	if column, ok := markers.columns[fset.Position(call.End()).Line]; ok && column > fset.Position(call.Pos()).Column {
+		return true // the marker closes the call on its last line
+	}
+	statement := innermostContainingStatement(statements, call)
+	if statement == nil {
+		// A package-level initializer is the whole declaration, so a marker on any
+		// of the call's lines (including where a wrapped one closes) sanctions it.
+		return markers.standaloneAboveHas(first) ||
+			markers.rangeHas(fset.Position(call.Pos()).Line, fset.Position(call.End()).Line)
+	}
+	if !statementWorkIs(statement, call) {
+		// The call is only part of its statement's work (`collect(exec.Command…)`):
+		// the statement's marker sanctions the statement, not this launch.
+		return false
+	}
+	return markers.standaloneAboveHas(fset.Position(statement.Pos()).Line) ||
+		markers.rangeHas(fset.Position(statement.Pos()).Line, statementMarkerEndLine(fset, statement))
 }
 
-// parametersAndResults returns fn's parameter and result fields, receivers
-// excluded because a FuncDecl's receiver is outside its FuncType.
-func parametersAndResults(fn *ast.FuncType) []*ast.Field {
-	var fields []*ast.Field
-	for _, list := range []*ast.FieldList{fn.Params, fn.Results} {
-		if list != nil {
-			fields = append(fields, list.List...)
+// statementWorkIs reports whether the statement's work is the launch call or a
+// method called on its result (`exec.Command(...).Output()`).
+func statementWorkIs(statement ast.Stmt, call *ast.CallExpr) bool {
+	work := statementExpression(statement)
+	for {
+		switch typed := work.(type) {
+		case *ast.CallExpr:
+			if typed == call {
+				return true
+			}
+			base, ok := typed.Fun.(*ast.SelectorExpr)
+			if !ok {
+				return false
+			}
+			work = base.X
+		case *ast.ParenExpr:
+			work = typed.X
+		default:
+			return false
 		}
 	}
-	return fields
 }
 
-// declaredAssignNames returns the identifiers a := statement declares.
-func declaredAssignNames(assign *ast.AssignStmt) []*ast.Ident {
-	if assign.Tok != token.DEFINE {
-		return nil
-	}
-	var names []*ast.Ident
-	for _, expression := range assign.Lhs {
-		if ident, ok := unwrapParens(expression).(*ast.Ident); ok {
-			names = append(names, ident)
+// statementExpression returns the expression a statement is built around when its
+// call is the statement's whole work, and nil for a control statement.
+func statementExpression(statement ast.Stmt) ast.Expr {
+	switch typed := statement.(type) {
+	case *ast.AssignStmt:
+		if len(typed.Rhs) == 1 {
+			return typed.Rhs[0]
 		}
+	case *ast.ReturnStmt:
+		if len(typed.Results) == 1 {
+			return typed.Results[0]
+		}
+	case *ast.ExprStmt:
+		return typed.X
+	case *ast.GoStmt:
+		return typed.Call
+	case *ast.DeferStmt:
+		return typed.Call
+	case *ast.DeclStmt, *ast.IfStmt, *ast.ForStmt, *ast.RangeStmt, *ast.SwitchStmt,
+		*ast.TypeSwitchStmt, *ast.SelectStmt, *ast.SendStmt, *ast.IncDecStmt, *ast.BlockStmt:
 	}
-	return names
+	return nil
 }
 
-// isLocallyBound reports whether base resolves to a local declaration rather
-// than the import it is named after. The parser leaves a function-local
-// reference unresolved, so a local name found anywhere in the file wins.
-func isLocallyBound(base *ast.Ident, imports map[string]string, locals map[string]bool) bool {
-	return locals[base.Name] && imports[base.Name] != ""
+// hostExecLauncherImport returns the import path a launcher selector's base
+// names, when selector is a launcher lookup (`exec.Command`) or a reference to
+// its function value (the seam form `var execCommand = exec.Command`). A base
+// that resolves to a declared object is a function-local name — a parameter,
+// result, `:=` or `var` declaration or a local type — that happens to share the
+// import's name; the standard library package is an import, which the parser
+// leaves unresolved, so it has no object.
+func hostExecLauncherImport(selector *ast.SelectorExpr, imports map[string]string) (string, bool) {
+	base, ok := unwrapParens(selector.X).(*ast.Ident)
+	if !ok || base.Obj != nil {
+		return "", false
+	}
+	importPath, ok := imports[base.Name]
+	if !ok {
+		return "", false
+	}
+	if _, ok := hostExecLaunchers[importPath][selector.Sel.Name]; !ok {
+		return "", false
+	}
+	return importPath, true
 }
 
-// callSites indexes a file's calls by source span, so a function selector finds
-// its call even when parentheses wrap the function value.
+// callSites lists a file's calls, so a launcher selector finds the call it is the
+// function of rather than whichever expression encloses it.
 type callSites []*ast.CallExpr
 
 func callSitesIn(file *ast.File) callSites {
@@ -298,18 +346,17 @@ func callSitesIn(file *ast.File) callSites {
 	return calls
 }
 
-// containing returns the innermost call whose span holds the selector's
-// position, or nil when the selector is only a seam declaration.
-func (calls callSites) containing(selector *ast.SelectorExpr) *ast.CallExpr {
-	var found *ast.CallExpr
+// byCallee returns the call whose function is selector, or nil when the selector
+// is referenced without being called. Only parentheses around the function value
+// are looked through: `(exec.Command)(...)` is that call, while the selector in
+// `build(exec.Command)` is not build's function.
+func (calls callSites) byCallee(selector *ast.SelectorExpr) *ast.CallExpr {
 	for _, call := range calls {
-		if call.Pos() <= selector.Pos() && selector.Pos() < call.End() {
-			if found == nil || call.End()-call.Pos() < found.End()-found.Pos() {
-				found = call
-			}
+		if unwrapParens(call.Fun) == ast.Expr(selector) {
+			return call
 		}
 	}
-	return found
+	return nil
 }
 
 // hostExecSeam is a package-level identifier initialized from a launcher
@@ -373,10 +420,9 @@ func (s hostExecSeams) add(file *ast.File) {
 	}
 }
 
-// callSeam reports the seam a call routes through, if any. A callee the file
-// declares as a parameter is a local function value, not the package seam it is
-// named after.
-func (s hostExecSeams) callSeam(call *ast.CallExpr, locals map[string]bool) (hostExecSeam, bool) {
+// callSeam reports the seam a call routes through, if any. A same-file local
+// that shadows the seam resolves to its own object, which byObject does not hold.
+func (s hostExecSeams) callSeam(call *ast.CallExpr) (hostExecSeam, bool) {
 	ident, ok := unwrapParens(call.Fun).(*ast.Ident)
 	if !ok {
 		return hostExecSeam{}, false
@@ -384,9 +430,6 @@ func (s hostExecSeams) callSeam(call *ast.CallExpr, locals map[string]bool) (hos
 	if ident.Obj != nil {
 		seam, ok := s.byObject[ident.Obj]
 		return seam, ok
-	}
-	if locals[ident.Name] {
-		return hostExecSeam{}, false
 	}
 	seam, ok := s.byName[ident.Name]
 	return seam, ok
@@ -532,6 +575,81 @@ func run() {
 			want: nil,
 		},
 		{
+			name: "a var declaration shadowing an imported package name is not a launcher",
+			file: `package example
+
+import "os/exec"
+
+type runner struct{}
+
+func (runner) Command(name string) error { return nil }
+
+func run() {
+	var exec runner
+	_ = exec.Command("git")
+}
+`,
+			want: nil,
+		},
+		{
+			name: "a parameter shadow does not hide a launch in another function",
+			file: `package example
+
+import "os/exec"
+
+type runner struct{}
+
+func (runner) Command(name string) error { return nil }
+
+func local(exec runner) {
+	_ = exec.Command("git")
+}
+
+func launch() {
+	exec.Command("docker", "info")
+}
+`,
+			want: []string{"exec.Command(docker)"},
+		},
+		{
+			name: "a result shadow does not hide a launch in another function",
+			file: `package example
+
+import "os/exec"
+
+type runner struct{}
+
+func (runner) Command(name string) error { return nil }
+
+func local() (exec runner) {
+	_ = exec.Command("git")
+	return exec
+}
+
+func launch() {
+	exec.Command("docker", "info")
+}
+`,
+			want: []string{"exec.Command(docker)"},
+		},
+		{
+			name: "a local type shadow does not hide a launch in another function",
+			file: `package example
+
+import "os/exec"
+
+func local() {
+	type exec struct{}
+	_ = exec{}
+}
+
+func launch() {
+	exec.Command("docker", "info")
+}
+`,
+			want: []string{"exec.Command(docker)"},
+		},
+		{
 			name: "a parenthesized locally shadowed selector is not a launcher",
 			file: `package example
 
@@ -612,6 +730,64 @@ import "os/exec"
 var execCommand = exec.Command //hostexec:allow the host opener is the only portable way to hand a link to the desktop
 `,
 			want: nil,
+		},
+		{
+			name: "a marker on a wrapping call does not sanction a bare function value it passes",
+			file: `package example
+
+import "os/exec"
+
+func record(commands ...*exec.Cmd) []*exec.Cmd { return commands }
+
+func run() []*exec.Cmd {
+	return record(
+		exec.Command,
+	) //hostexec:allow the helper only forwards the commands it was given
+}
+`,
+			want: []string{"exec.Command"},
+		},
+		{
+			name: "a nested launch under a marked call still needs its own marker",
+			file: `package example
+
+import "os/exec"
+
+type process struct{}
+
+func (process) Output() []byte { return nil }
+
+func collect(processes ...any) {}
+
+func run() {
+	//hostexec:allow collecting the results is not itself a host command
+	collect(exec.Command("git", "status").Output())
+}
+`,
+			want: []string{"exec.Command(git)"},
+		},
+		{
+			name: "a marker on a direct call inside another expression sanctions only it",
+			file: `package example
+
+import "os/exec"
+
+type process struct{}
+
+func (process) Output() []byte { return nil }
+
+func run() []byte {
+	//hostexec:allow this marker belongs to the call below
+	_, err := launch()
+	if err != nil {
+		return nil
+	}
+	return exec.Command("git", "status").Output()
+}
+
+func launch() (*process, error) { return nil, nil }
+`,
+			want: []string{"exec.Command(git)"},
 		},
 		{
 			name: "a marker on a wrapped package-level initializer sanctions it",
