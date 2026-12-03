@@ -1,4 +1,4 @@
-package vm
+package detached
 
 import (
 	"context"
@@ -209,7 +209,7 @@ func stringDirective(directives map[string]json.RawMessage, key string) (string,
 	return value, nil
 }
 
-// startDockerdIfPresent starts the Docker engine inside the VM, rootless as
+// StartDockerdIfPresent starts the Docker engine inside the VM, rootless as
 // dev, as a runtime-owned detached job if the docker image is in use, or does
 // nothing otherwise. It is safe to call on every VM bootstrap because it checks
 // for the dockerd binary and handles the case where the engine is already
@@ -218,7 +218,7 @@ func stringDirective(directives map[string]json.RawMessage, key string) (string,
 // root-equivalent engine. The launch/readiness sequence is the shared
 // ensureDetachedService recipe. readyTimeout overrides the readiness window
 // (docker-ready-timeout); zero uses dockerdReadyTimeoutDefault.
-func startDockerdIfPresent(ctx context.Context, sb msb.Sandbox, ui termio.Logger, readyTimeout time.Duration) error {
+func StartDockerdIfPresent(ctx context.Context, sb msb.Sandbox, ui termio.Logger, readyTimeout time.Duration) error {
 	out, checkErr := sb.Shell(ctx, dockerdBinaryCheckCmd, msb.ExecRequest{User: guest.RootUser})
 	if checkErr != nil {
 		return fmt.Errorf("while checking dockerd binary: %w", checkErr)

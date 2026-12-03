@@ -1,4 +1,4 @@
-package vm
+package detached
 
 import (
 	"context"
@@ -90,7 +90,7 @@ type detachedService struct {
 // caller forces a restart); otherwise it kills a stale instance, optionally
 // clears its residue, launches a fresh one as a runtime-owned detached job, and
 // waits until it reports ready. It is the one home of the launch/readiness
-// recipe: ensureDaemon and startDockerdIfPresent supply only their ingredients.
+// recipe: EnsureDaemon and StartDockerdIfPresent supply only their ingredients.
 func ensureDetachedService(
 	ctx context.Context,
 	sb msb.Sandbox,

@@ -13,6 +13,7 @@ import (
 
 	"github.com/inoio/agents-sandbox/internal/agent"
 	"github.com/inoio/agents-sandbox/internal/homeconfig"
+	"github.com/inoio/agents-sandbox/internal/sandbox/detached"
 	"github.com/inoio/agents-sandbox/internal/sandbox/guest"
 	"github.com/inoio/agents-sandbox/internal/sandbox/msb"
 	"github.com/inoio/agents-sandbox/internal/sandbox/options"
@@ -323,11 +324,11 @@ func SetUpSandbox(
 		}
 	}
 
-	if dockerErr := startDockerdIfPresent(ctx, sb, ui, opts.DockerReadyTimeout); dockerErr != nil {
+	if dockerErr := detached.StartDockerdIfPresent(ctx, sb, ui, opts.DockerReadyTimeout); dockerErr != nil {
 		return "", fmt.Errorf("docker startup: %w", dockerErr)
 	}
 
-	if daemonErr := ensureDaemon(
+	if daemonErr := detached.EnsureDaemon(
 		ctx,
 		a,
 		opts.ServeOnly,
@@ -351,8 +352,8 @@ func restartDaemons(
 	readyTimeout time.Duration,
 ) {
 	ui.Infof("%s serve restarting…", a.Profile.Name())
-	// ensureDaemon no-ops for an agent without a DaemonProvider.
-	if err := ensureDaemon(ctx, a, serveOnly, true, sb, ui, seams, readyTimeout); err != nil {
+	// detached.EnsureDaemon no-ops for an agent without a DaemonProvider.
+	if err := detached.EnsureDaemon(ctx, a, serveOnly, true, sb, ui, seams, readyTimeout); err != nil {
 		ui.Warnf("daemon restart failed: %v (using existing)", err)
 	}
 }
