@@ -13,18 +13,13 @@ import (
 
 	"github.com/inoio/agents-sandbox/internal/agent"
 	"github.com/inoio/agents-sandbox/internal/homeconfig"
+	"github.com/inoio/agents-sandbox/internal/sandbox/guest"
 	"github.com/inoio/agents-sandbox/internal/sandbox/msb"
 	"github.com/inoio/agents-sandbox/internal/sandbox/options"
 	"github.com/inoio/agents-sandbox/internal/sandbox/reprovision"
 	"github.com/inoio/agents-sandbox/internal/sandbox/state"
 	"github.com/inoio/agents-sandbox/internal/termio"
 )
-
-// DefaultSandboxUser is the user hooks run as unless the hook opts into root.
-const DefaultSandboxUser = "dev"
-
-// RootUser is the VM root user, used to run privileged startup hooks.
-const RootUser = "root"
 
 // defaultHookInterpreter is the interpreter used for a startup hook that does
 // not declare a shebang.
@@ -78,10 +73,10 @@ func runStartupHooks(
 	interactive bool,
 ) bool {
 	for _, h := range hooks {
-		user := DefaultSandboxUser
+		user := guest.DefaultUser
 		home := "/home/dev"
 		if h.Root {
-			user = RootUser
+			user = guest.RootUser
 			home = "/root"
 		}
 		command := h.Target

@@ -5,6 +5,7 @@ import (
 	"strings"
 
 	"github.com/inoio/agents-sandbox/internal/agent"
+	"github.com/inoio/agents-sandbox/internal/sandbox/guest"
 	"github.com/inoio/agents-sandbox/internal/sandbox/msb"
 	"github.com/inoio/agents-sandbox/internal/sandbox/state"
 	"github.com/inoio/agents-sandbox/internal/termio"
@@ -62,7 +63,7 @@ func detectToolAgentVersion(ctx context.Context, a agent.Resolved, sb msb.Sandbo
 	if provider == nil {
 		return "", false
 	}
-	out, runErr := sb.Shell(ctx, provider.VersionCmd(), msb.ExecRequest{User: DefaultSandboxUser})
+	out, runErr := sb.Shell(ctx, provider.VersionCmd(), msb.ExecRequest{User: guest.DefaultUser})
 	if runErr != nil {
 		ui.Warnf("could not detect agent version: %v (continuing)", runErr)
 		return "", false

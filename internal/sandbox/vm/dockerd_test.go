@@ -8,6 +8,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/inoio/agents-sandbox/internal/sandbox/guest"
 	"github.com/inoio/agents-sandbox/internal/sandbox/msb"
 	"github.com/inoio/agents-sandbox/internal/sandbox/msb/msbtest"
 	"github.com/inoio/agents-sandbox/internal/termio/termiotest"
@@ -499,8 +500,8 @@ func TestStartDockerdPreparesTheRootlessRuntimeAsRoot(t *testing.T) {
 	if prepareAt < 0 || probeAt < 0 || prepareAt > probeAt {
 		t.Fatalf("commands = %v, want the prepare step before the fuse-overlayfs probe", sb.commands)
 	}
-	if sb.users[prepareAt] != RootUser {
-		t.Errorf("prepare ran as %q, want %q", sb.users[prepareAt], RootUser)
+	if sb.users[prepareAt] != guest.RootUser {
+		t.Errorf("prepare ran as %q, want %q", sb.users[prepareAt], guest.RootUser)
 	}
 	if sb.users[probeAt] != "dev" {
 		t.Errorf("fuse-overlayfs probe ran as %q, want %q (the engine's user)", sb.users[probeAt], "dev")

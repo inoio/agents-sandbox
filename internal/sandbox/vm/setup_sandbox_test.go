@@ -17,6 +17,7 @@ import (
 
 	"github.com/inoio/agents-sandbox/internal/agent"
 	"github.com/inoio/agents-sandbox/internal/homeconfig"
+	"github.com/inoio/agents-sandbox/internal/sandbox/guest"
 	"github.com/inoio/agents-sandbox/internal/sandbox/msb"
 	"github.com/inoio/agents-sandbox/internal/sandbox/msb/msbtest"
 	"github.com/inoio/agents-sandbox/internal/sandbox/options"
@@ -41,7 +42,7 @@ func TestRunStartupHooksExecutesEachHook(t *testing.T) {
 		{
 			name:     "default user, no shebang",
 			hook:     homeconfig.HookSpec{Target: "/home/dev/.vpn/connect.sh", Source: "x"},
-			wantUser: DefaultSandboxUser,
+			wantUser: guest.DefaultUser,
 			wantHome: "/home/dev",
 			wantCmd:  "/bin/sh",
 			wantArgs: []string{"/home/dev/.vpn/connect.sh"},
@@ -49,7 +50,7 @@ func TestRunStartupHooksExecutesEachHook(t *testing.T) {
 		{
 			name:     "shebang",
 			hook:     homeconfig.HookSpec{Target: "/home/dev/.foo.sh", Source: "x", HasShebang: true},
-			wantUser: DefaultSandboxUser,
+			wantUser: guest.DefaultUser,
 			wantHome: "/home/dev",
 			wantCmd:  "/home/dev/.foo.sh",
 		},
@@ -587,14 +588,14 @@ func TestRunStartupHooksAttachesInteractively(t *testing.T) {
 		{
 			name:     "shebang runs directly",
 			hook:     homeconfig.HookSpec{Target: "/home/dev/.foo.sh", Source: "x", HasShebang: true},
-			wantUser: DefaultSandboxUser,
+			wantUser: guest.DefaultUser,
 			wantHome: "/home/dev",
 			wantCmd:  "/home/dev/.foo.sh",
 		},
 		{
 			name:     "no shebang runs through /bin/sh",
 			hook:     homeconfig.HookSpec{Target: "/home/dev/.vpn/connect.sh", Source: "x"},
-			wantUser: DefaultSandboxUser,
+			wantUser: guest.DefaultUser,
 			wantHome: "/home/dev",
 			wantCmd:  "/bin/sh",
 			wantArgs: []string{"/home/dev/.vpn/connect.sh"},
