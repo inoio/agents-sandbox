@@ -1557,6 +1557,14 @@ func TestBuildFromPlanFailsOnUnreadableBuildCACertificate(t *testing.T) {
 	t.Cleanup(func() { buildCASourcePaths = previous })
 	buildCASourcePaths = nil
 
+	inspected := false
+	dockertest.WithDockerMock(t, &dockertest.MockDockerClient{
+		ImageInspectFn: func(_ context.Context, _ string, _ ...client.ImageInspectOption) (client.ImageInspectResult, error) {
+			inspected = true
+			return client.ImageInspectResult{}, nil
+		},
+	})
+
 	caPath := filepath.Join(t.TempDir(), "missing.pem")
 	req := testBuildRequest([]byte("FROM debian:trixie-slim\n"), "", "", "", imageIdentity{})
 	err := buildFromPlan(
@@ -1568,6 +1576,9 @@ func TestBuildFromPlanFailsOnUnreadableBuildCACertificate(t *testing.T) {
 		BuildOptions{BuildCACertificates: []string{caPath}},
 		&termiotest.Mock{},
 	)
+	if inspected {
+		t.Error("buildFromPlan inspected an image before reporting the unreadable CA")
+	}
 	if !errors.Is(err, os.ErrNotExist) {
 		t.Fatalf("buildFromPlan error = %v, want it to wrap os.ErrNotExist", err)
 	}

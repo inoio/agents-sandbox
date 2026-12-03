@@ -10,6 +10,9 @@ import (
 )
 
 func TestMain(m *testing.M) {
+	// No discovered build CA by default: a dev VM publishes /.msb/tls/*, and a
+	// test that wants them must point buildCASourcePaths at a temporary source.
+	buildCASourcePaths = nil
 	// Point the process at an isolated microsandbox home before any SDK call, so
 	// the msb-tagged image-cache crossing test never touches the developer's real
 	// msb state. A set AGENTS_SANDBOX_MSB_TEST_HOME reuses and keeps that home (its
