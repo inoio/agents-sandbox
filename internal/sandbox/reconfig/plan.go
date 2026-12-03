@@ -408,16 +408,27 @@ func rootDiskChange(cfg *msb.SandboxConfig, opts options.RunOptions) (Change, bo
 	return SizeChange("root disk size", diskMiBOr0(cfg), want, "", opts.DiskSize), true
 }
 
-// nestedVirtChange reports turning nested virtualization off on a VM created
-// with it on. The live value is read back from the persisted config; nil means
-// the provider left it unknown and never triggers, and enabling it on a VM that
-// does not carry it keeps the existing next-recreate behavior rather than
-// forcing a recreate.
+// nestedVirtChange reports a nested-virtualization setting that differs from the
+// VM's. Both directions recreate, because the setting is applied at creation
+// only. The live value is read back from the persisted config; nil means the
+// provider left it unknown and never triggers (the unknown-values rule).
 func nestedVirtChange(cfg *msb.SandboxConfig, opts options.RunOptions) (Change, bool) {
-	if cfg.NestedVirt != nil && *cfg.NestedVirt && !opts.NestedVirt {
-		return Change{Label: changeLabelNestedVirt, Old: "on", New: "off"}, true
+	if cfg.NestedVirt == nil || *cfg.NestedVirt == opts.NestedVirt {
+		return Change{}, false
 	}
-	return Change{}, false
+	return Change{
+		Label: changeLabelNestedVirt,
+		Old:   nestedVirtState(*cfg.NestedVirt),
+		New:   nestedVirtState(opts.NestedVirt),
+	}, true
+}
+
+// nestedVirtState renders a nested-virtualization flag for display.
+func nestedVirtState(on bool) string {
+	if on {
+		return "on"
+	}
+	return "off"
 }
 
 // publishReconfig returns the resolved serve-only host port, the published
