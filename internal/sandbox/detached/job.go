@@ -1,4 +1,4 @@
-package vm
+package detached
 
 import (
 	"context"
@@ -6,6 +6,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/inoio/agents-sandbox/internal/sandbox/guest"
 	"github.com/inoio/agents-sandbox/internal/sandbox/msb"
 	"github.com/inoio/agents-sandbox/internal/termio"
 )
@@ -220,7 +221,7 @@ func inspectJob(ctx context.Context, job msb.Job) *msb.JobInfo {
 // (the shell error, exit code, or output) so a readiness timeout is
 // diagnosable instead of opaque.
 func probeHealthy(ctx context.Context, sb msb.Sandbox, command string) (bool, string) {
-	out, err := sb.Shell(ctx, command, msb.ExecRequest{User: DefaultSandboxUser})
+	out, err := sb.Shell(ctx, command, msb.ExecRequest{User: guest.DefaultUser})
 	if err != nil {
 		return false, fmt.Sprintf("probe failed: %v", err)
 	}

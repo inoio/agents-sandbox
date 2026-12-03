@@ -1,4 +1,4 @@
-package vm
+package detached
 
 import (
 	"context"
@@ -39,7 +39,7 @@ func daemonHealth(seams options.Seams) func(
 	return daemonHealthFunc
 }
 
-// ensureDaemon guarantees the agent's serve daemon is healthy inside the VM as
+// EnsureDaemon guarantees the agent's serve daemon is healthy inside the VM as
 // a runtime-owned detached job, through the shared ensureDetachedService recipe.
 // It health checks via the provider's command; if unhealthy (or force is set, as
 // for a config restart), it kills any stale daemon job, launches a fresh one,
@@ -47,7 +47,7 @@ func daemonHealth(seams options.Seams) func(
 // no-op. The health probe comes from seams (the production default when nil).
 // readyTimeout overrides the readiness window (daemon-ready-timeout); zero uses
 // daemonReadyTimeout.
-func ensureDaemon(
+func EnsureDaemon(
 	ctx context.Context,
 	a agent.Resolved,
 	serveOnly, force bool,

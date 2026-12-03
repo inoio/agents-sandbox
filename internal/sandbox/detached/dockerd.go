@@ -1,4 +1,4 @@
-package vm
+package detached
 
 import (
 	"context"
@@ -7,6 +7,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/inoio/agents-sandbox/internal/sandbox/guest"
 	"github.com/inoio/agents-sandbox/internal/sandbox/msb"
 	"github.com/inoio/agents-sandbox/internal/termio"
 )
@@ -48,7 +49,7 @@ const (
 		"chmod 0666 /dev/net/tun; " +
 		"if [ -c /dev/fuse ]; then chmod 0666 /dev/fuse; fi; " +
 		"mkdir -p " + dockerdRuntimeDir + " " + dockerdDataRoot + "; " +
-		"chown " + DefaultSandboxUser + ":" + DefaultSandboxUser + " " + dockerdRuntimeDir + " " + dockerdDataRoot + "; " +
+		"chown " + guest.DefaultUser + ":" + guest.DefaultUser + " " + dockerdRuntimeDir + " " + dockerdDataRoot + "; " +
 		"chmod 0700 " + dockerdRuntimeDir + "; " +
 		"ln -sfn " + dockerdRuntimeDir + "/docker.sock " + dockerdDefaultSocket
 
@@ -145,7 +146,7 @@ func defaultGuestStorageDriver(ctx context.Context, sb msb.Sandbox) string {
 // a usable /dev/fuse. A probe failure is treated as unsupported so a transport
 // hiccup falls back to vfs rather than failing the VM start.
 func guestSupportsFuseOverlayfs(ctx context.Context, sb msb.Sandbox) bool {
-	out, err := sb.Shell(ctx, fuseOverlayfsProbeCmd, msb.ExecRequest{User: DefaultSandboxUser})
+	out, err := sb.Shell(ctx, fuseOverlayfsProbeCmd, msb.ExecRequest{User: guest.DefaultUser})
 	if err != nil {
 		return false
 	}
@@ -208,7 +209,7 @@ func stringDirective(directives map[string]json.RawMessage, key string) (string,
 	return value, nil
 }
 
-// startDockerdIfPresent starts the Docker engine inside the VM, rootless as
+// StartDockerdIfPresent starts the Docker engine inside the VM, rootless as
 // dev, as a runtime-owned detached job if the docker image is in use, or does
 // nothing otherwise. It is safe to call on every VM bootstrap because it checks
 // for the dockerd binary and handles the case where the engine is already
@@ -217,8 +218,8 @@ func stringDirective(directives map[string]json.RawMessage, key string) (string,
 // root-equivalent engine. The launch/readiness sequence is the shared
 // ensureDetachedService recipe. readyTimeout overrides the readiness window
 // (docker-ready-timeout); zero uses dockerdReadyTimeoutDefault.
-func startDockerdIfPresent(ctx context.Context, sb msb.Sandbox, ui termio.Logger, readyTimeout time.Duration) error {
-	out, checkErr := sb.Shell(ctx, dockerdBinaryCheckCmd, msb.ExecRequest{User: RootUser})
+func StartDockerdIfPresent(ctx context.Context, sb msb.Sandbox, ui termio.Logger, readyTimeout time.Duration) error {
+	out, checkErr := sb.Shell(ctx, dockerdBinaryCheckCmd, msb.ExecRequest{User: guest.RootUser})
 	if checkErr != nil {
 		return fmt.Errorf("while checking dockerd binary: %w", checkErr)
 	}
@@ -247,14 +248,14 @@ func startDockerdIfPresent(ctx context.Context, sb msb.Sandbox, ui termio.Logger
 			}
 			return args, fmt.Sprintf("starting rootless dockerd with %s storage driver", driver), nil
 		},
-		execUser: DefaultSandboxUser,
+		execUser: guest.DefaultUser,
 		env:      map[string]string{"XDG_RUNTIME_DIR": dockerdRuntimeDir},
 		// Killing the engine job does not necessarily clear its helper
 		// processes and runtime state, so clear the residue before the fresh
 		// launch. Best-effort: a failure is reported and the readiness probe
 		// decides.
 		cleanup: func(cleanupCtx context.Context) error {
-			_, cleanupErr := sb.Shell(cleanupCtx, dockerdCleanupCmd, msb.ExecRequest{User: RootUser})
+			_, cleanupErr := sb.Shell(cleanupCtx, dockerdCleanupCmd, msb.ExecRequest{User: guest.RootUser})
 			return cleanupErr
 		},
 		timeout:            resolvedReadyTimeout(readyTimeout, dockerdReadyTimeout),
@@ -269,7 +270,7 @@ func startDockerdIfPresent(ctx context.Context, sb msb.Sandbox, ui termio.Logger
 // prepareRootlessDockerd verifies the image carries the rootless entrypoint and
 // performs the root-side setup the rootless engine needs before each launch.
 func prepareRootlessDockerd(ctx context.Context, sb msb.Sandbox) error {
-	out, err := sb.Shell(ctx, dockerdRootlessCheckCmd, msb.ExecRequest{User: RootUser})
+	out, err := sb.Shell(ctx, dockerdRootlessCheckCmd, msb.ExecRequest{User: guest.RootUser})
 	if err != nil {
 		return fmt.Errorf("while checking %s: %w", dockerdRootlessBinary, err)
 	}
@@ -280,7 +281,7 @@ func prepareRootlessDockerd(ctx context.Context, sb msb.Sandbox) error {
 			dockerdRootlessBinary,
 		)
 	}
-	out, err = sb.Shell(ctx, dockerdRootlessPrepareCmd, msb.ExecRequest{User: RootUser})
+	out, err = sb.Shell(ctx, dockerdRootlessPrepareCmd, msb.ExecRequest{User: guest.RootUser})
 	if err != nil {
 		return fmt.Errorf("prepare the rootless Docker engine: %w", err)
 	}

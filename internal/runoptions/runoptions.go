@@ -148,6 +148,15 @@ func Build(cfg *viperconfig.Config, cmd *cobra.Command, ui termio.Logger) (optio
 	if a.Profile.Experimental() {
 		ui.Infof("%s is experimental — not well tested with agents-sandbox", a.Profile.Name())
 	}
+	if deprecated, ok := a.Profile.(agent.Deprecated); ok {
+		d := deprecated.Deprecation()
+		ui.Warnf(
+			"%s is deprecated and will be removed in %s — use %s",
+			a.Profile.Name(),
+			d.Removal,
+			d.Replacement,
+		)
+	}
 
 	return opts, nil
 }

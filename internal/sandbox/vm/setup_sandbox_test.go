@@ -17,6 +17,7 @@ import (
 
 	"github.com/inoio/agents-sandbox/internal/agent"
 	"github.com/inoio/agents-sandbox/internal/homeconfig"
+	"github.com/inoio/agents-sandbox/internal/sandbox/guest"
 	"github.com/inoio/agents-sandbox/internal/sandbox/msb"
 	"github.com/inoio/agents-sandbox/internal/sandbox/msb/msbtest"
 	"github.com/inoio/agents-sandbox/internal/sandbox/options"
@@ -41,7 +42,7 @@ func TestRunStartupHooksExecutesEachHook(t *testing.T) {
 		{
 			name:     "default user, no shebang",
 			hook:     homeconfig.HookSpec{Target: "/home/dev/.vpn/connect.sh", Source: "x"},
-			wantUser: DefaultSandboxUser,
+			wantUser: guest.DefaultUser,
 			wantHome: "/home/dev",
 			wantCmd:  "/bin/sh",
 			wantArgs: []string{"/home/dev/.vpn/connect.sh"},
@@ -49,7 +50,7 @@ func TestRunStartupHooksExecutesEachHook(t *testing.T) {
 		{
 			name:     "shebang",
 			hook:     homeconfig.HookSpec{Target: "/home/dev/.foo.sh", Source: "x", HasShebang: true},
-			wantUser: DefaultSandboxUser,
+			wantUser: guest.DefaultUser,
 			wantHome: "/home/dev",
 			wantCmd:  "/home/dev/.foo.sh",
 		},
@@ -447,7 +448,7 @@ func TestRestartDaemonsRestartsPastAFailedKill(t *testing.T) {
 		ExecDetachedCalls: &[]msbtest.MockDetachedCall{},
 	}
 
-	restartDaemons(context.Background(), opencodeResolved(t), sb, false, &ui, seams, 0)
+	restartDaemons(context.Background(), opencodeResolved(t), sb, false, &ui, seams, testReadinessTimeout)
 
 	if !strings.Contains(strings.Join(ui.VerboseCalls, "\n"), "killing job") {
 		t.Errorf("expected a kill-failure verbose message, got %v", ui.VerboseCalls)
@@ -461,7 +462,15 @@ func TestRestartDaemonsWithoutADaemonDoesNothing(t *testing.T) {
 	ui := termiotest.NewTestMock(t)
 	sb := &msbtest.MockSandbox{Name_: "vm", ShellCalls: &[]string{}, ExecDetachedCalls: &[]msbtest.MockDetachedCall{}}
 
-	restartDaemons(context.Background(), agent.Resolve(&fakeAgent{}), sb, false, &ui, options.Seams{}, 0)
+	restartDaemons(
+		context.Background(),
+		agent.Resolve(&fakeAgent{}),
+		sb,
+		false,
+		&ui,
+		options.Seams{},
+		testReadinessTimeout,
+	)
 
 	if len(*sb.ShellCalls) != 0 || len(*sb.ExecDetachedCalls) != 0 {
 		t.Errorf("shell calls %v, launches %+v; want none without a daemon", *sb.ShellCalls, *sb.ExecDetachedCalls)
@@ -486,7 +495,7 @@ func TestRestartDaemonsWarnsWhenTheDaemonCannotStart(t *testing.T) {
 		},
 	}
 
-	restartDaemons(context.Background(), opencodeResolved(t), sb, false, &ui, seams, 0)
+	restartDaemons(context.Background(), opencodeResolved(t), sb, false, &ui, seams, testReadinessTimeout)
 
 	if !strings.Contains(strings.Join(ui.WarnCalls, "\n"), "daemon restart failed: ") {
 		t.Errorf("expected a daemon-restart-failure warning, got %v", ui.WarnCalls)
@@ -510,7 +519,7 @@ func TestRestartDaemonsRestartsServe(t *testing.T) {
 		false,
 		&ui,
 		seams,
-		0,
+		testReadinessTimeout,
 	)
 
 	if len(*calls) != 1 {
@@ -587,14 +596,14 @@ func TestRunStartupHooksAttachesInteractively(t *testing.T) {
 		{
 			name:     "shebang runs directly",
 			hook:     homeconfig.HookSpec{Target: "/home/dev/.foo.sh", Source: "x", HasShebang: true},
-			wantUser: DefaultSandboxUser,
+			wantUser: guest.DefaultUser,
 			wantHome: "/home/dev",
 			wantCmd:  "/home/dev/.foo.sh",
 		},
 		{
 			name:     "no shebang runs through /bin/sh",
 			hook:     homeconfig.HookSpec{Target: "/home/dev/.vpn/connect.sh", Source: "x"},
-			wantUser: DefaultSandboxUser,
+			wantUser: guest.DefaultUser,
 			wantHome: "/home/dev",
 			wantCmd:  "/bin/sh",
 			wantArgs: []string{"/home/dev/.vpn/connect.sh"},

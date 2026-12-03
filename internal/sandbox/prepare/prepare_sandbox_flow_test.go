@@ -322,7 +322,7 @@ func TestPrepareSandboxLoadsHomeYamlOnce(t *testing.T) {
 		},
 	)
 
-	// The opencode daemon is healthy inside the VM, so ensureDaemon returns
+	// The opencode daemon is healthy inside the VM, so detached.EnsureDaemon returns
 	// immediately instead of starting and polling.
 	ui := termiotest.NewTestMock(t)
 	sess, err := PrepareSandbox(

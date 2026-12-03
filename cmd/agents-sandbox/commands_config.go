@@ -455,6 +455,7 @@ func runConfigLearn(cmd *cobra.Command, ui termio.UI) error {
 		return err
 	}
 	learn.PrintReported(ui, summary.Results)
+	learn.PrintUndetermined(ui, summary.Undetermined)
 	// The replay is the after-run for a dead process: consume the record and its
 	// capture, so a second run does not re-prompt.
 	if clearErr := learnClearSession(key); clearErr != nil {

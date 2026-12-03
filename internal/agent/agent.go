@@ -28,6 +28,26 @@ type Agent interface {
 	Experimental() bool
 }
 
+// Deprecation describes a profile's retirement: the profile that replaces it
+// and the release it becomes eligible for removal in.
+type Deprecation struct {
+	Replacement string
+	Removal     string
+}
+
+// Deprecated is implemented by a profile that is being retired. The profile
+// keeps working with a warning until its removal release.
+type Deprecated interface {
+	Deprecation() Deprecation
+}
+
+// VersionAcceptor is implemented by a profile that only accepts releases from
+// part of the version space. A cached latest version that the profile rejects is
+// re-resolved instead of being offered as an upgrade.
+type VersionAcceptor interface {
+	AcceptsVersion(version string) bool
+}
+
 // WorktreeSpec describes a git worktree to create in the VM. It is a minimal,
 // local type so the agent package does not depend on internal/sandbox/options.
 //

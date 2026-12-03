@@ -5,6 +5,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/inoio/agents-sandbox/internal/sandbox/guest"
 	"github.com/inoio/agents-sandbox/internal/sandbox/msb"
 	"github.com/inoio/agents-sandbox/internal/sandbox/msb/msbtest"
 	"github.com/inoio/agents-sandbox/internal/termio/termiotest"
@@ -24,8 +25,8 @@ func TestEnsureGuestKVMOpensTheDeviceAsRoot(t *testing.T) {
 		if len(sb.commands) != 1 || sb.commands[0] != nestedVirtPrepareCmd {
 			t.Fatalf("commands = %v, want [%s]", sb.commands, nestedVirtPrepareCmd)
 		}
-		if sb.users[0] != RootUser {
-			t.Errorf("ran as %q, want %q", sb.users[0], RootUser)
+		if sb.users[0] != guest.RootUser {
+			t.Errorf("ran as %q, want %q", sb.users[0], guest.RootUser)
 		}
 		if len(ui.WarnCalls) != 0 {
 			t.Errorf("warnings = %v, want none", ui.WarnCalls)

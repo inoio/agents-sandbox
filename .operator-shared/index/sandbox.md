@@ -29,6 +29,10 @@ read_if: Working in internal/sandbox (VM lifecycle, image building, docker/msb c
 - `proxy_connections.go`, `proxy_connections_test.go` — accepted-connection ownership beyond HTTP hijacking and teardown joining the tunnel workers.
 - `proxy_handler.go`, `proxy_handler_test.go` — direct HTTP upgrade ownership while preserving CONNECT worker ownership and streaming responses.
 
+### `detached/` — Runtime-owned detached services
+
+- `job.go` (marker identity, stale-job kill, readiness await, health probe), `service.go` (the ensure-detached-service recipe), `dockerd.go` (rootless engine adapter: args, `daemon.json`, storage driver, prepare/cleanup), `daemon.go` (agent serve adapter and the health seam) — the recipe and its two adapters of `specs/vm/detached-jobs.md`, called by `vm.SetUpSandbox`.
+
 ### `docker/` — Docker client wrapper and guards
 
 - `docker.go`, `dockercontext.go` — Docker client/context
@@ -44,6 +48,10 @@ read_if: Working in internal/sandbox (VM lifecycle, image building, docker/msb c
 ### `envsecret/` — Host env-var files and secret specs
 
 - `env.go`, `secrets.go` (`SecretSpec` with its `Placeholder` field, `PlaceholderFor`, `BuildSecretsFromSpecs`), `write.go` (`WriteSecretSpec`/`RemoveSecretSpec`) — loads host environment variable files and secret specs, and writes their `env.secret.yaml` entries
+
+### `guest/` — Guest account identity
+
+- `guest.go` — `DefaultUser` (`"dev"`) and `RootUser` (`"root"`), shared by `vm` and `detached`.
 
 ### `image/` — Runner image build, Dockerfile, fetch, inspect, tags
 
@@ -163,7 +171,7 @@ read_if: Working in internal/sandbox (VM lifecycle, image building, docker/msb c
 
 ### `vm/` — Project-VM capabilities (largest)
 
-- `daemon.go`, `dockerd.go`, `detached.go`, `detached_service.go`, `exit.go`, `inspect.go`, `list.go`, `remove.go`, `provenance.go`, `setup_sandbox.go`, `vm_control.go`, `vm_env.go`, `vm_lifecycle.go`, `vm_name.go`, `vm_resources.go`, `worktree.go` (`inspect.go` is `InspectSandbox`: the sandbox-inspect detail seam; `vm_lifecycle.go` holds `EnsureProjectVM`, `vm_name.go` `FindProjectVM`/`ProjectVMName`/`ProjectVMHomeVolume`, `setup_sandbox.go` `SetUpSandbox` (config files, startup hooks, dockerd, agent daemon, attach target); `remove.go` holds `RemoveSandbox`; `daemon.go`/`dockerd.go` launch the serve daemon and dockerd as runtime-owned detached jobs, with `detached.go` the shared readiness/kill helpers and `detached_service.go` the ensure-detached-service recipe)
+- `exit.go`, `inspect.go`, `list.go`, `remove.go`, `provenance.go`, `setup_sandbox.go`, `vm_control.go`, `vm_env.go`, `vm_lifecycle.go`, `vm_name.go`, `vm_resources.go`, `worktree.go` (`inspect.go` is `InspectSandbox`: the sandbox-inspect detail seam; `vm_lifecycle.go` holds `EnsureProjectVM`, `vm_name.go` `FindProjectVM`/`ProjectVMName`/`ProjectVMHomeVolume`, `setup_sandbox.go` `SetUpSandbox` (config files, startup hooks, dockerd, agent daemon, attach target); `remove.go` holds `RemoveSandbox`)
 - `adopt.go` — `AdoptLegacyIdentity`/`IdentityAdoption`: the #144 first-run migration (destroy the legacy repo-slug VM, then merge the state onto the checkout slug) and the notice block, including the dry-run variant that stays on the legacy slug; the lost-state VM-only arm records the destroyed VM's home volume in the checkout state (`recovered_home_volume`) before the destroy, and keeps the trigger live until the legacy VM is gone.
 - `vm_lifecycle_test.go`, `setup_sandbox_test.go`, `setup_sandbox_flow_test.go`, `*_test.go` — lifecycle and setup tests plus one test file per unit
 

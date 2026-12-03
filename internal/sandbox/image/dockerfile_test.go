@@ -790,7 +790,7 @@ func TestRenderDockerfileManagedBaseInstallsLibatomic(t *testing.T) {
 // TestRenderDockerfileManagedBaseInstallsFuseOverlayfs pins the managed base's
 // docker system packages: the docker stage installs only the static tarballs
 // into toolDir, which is all the runner copies from it, so system packages must
-// come from the base. fuse-overlayfs is what vm/dockerd.go probes for to select
+// come from the base. fuse-overlayfs is what detached/dockerd.go probes for to select
 // fuse-overlayfs over vfs (#489); uidmap, slirp4netns, and iproute2 are the
 // rootless engine's runtime (#487). libfuse3-4 is not pinned: fuse-overlayfs
 // depends on it, so apt installs it with the driver.

@@ -58,7 +58,8 @@ type ReadBack struct {
 	Changed     []string
 	// Unreadable names the probe sources (e.g. "opencode2:opencode2-sqlite")
 	// whose read failed this run and the glob declared paths whose directory was
-	// over the listing bound. A non-empty entry means the absence of that
+	// over the listing bound now or at the baseline (SourcePath names either for
+	// a user). A non-empty entry means the absence of that
 	// source's credentials is undetermined, not a confirmed "no credentials".
 	Unreadable []string
 	// Exposed names the login stores holding a plain-text API key.
@@ -114,6 +115,11 @@ func Read(home, agentName string, baseline Manifest) (ReadBack, error) {
 	}
 	readBack.appendProbeCredentials(collection.probes)
 	readBack.Unreadable = append(readBack.Unreadable, collection.unreadableGlobs...)
+	for _, glob := range overfullGlobPaths(baseline.Entries) {
+		if !slices.Contains(readBack.Unreadable, glob) {
+			readBack.Unreadable = append(readBack.Unreadable, glob)
+		}
+	}
 	readBack.Static = append(readBack.Static, configInlineCredentials(home, collection.manifest)...)
 	readBack.fillStaticCredentialHosts(home, collection.manifest)
 	// The manifest entries are already sorted by key, so appending the

@@ -1,6 +1,6 @@
 ---
-description: Contract for the launcher's package boundaries - `internal/cliout` stays domain-free (generic rendering only) with the sandbox-shaped renderers and report DTOs in `internal/view`, and the run orchestration lives in `internal/sandbox/prepare` with the layering `cmd` → `session` → `prepare` → `vm` and no shared mutable stage `State`.
-read_if: Moving a Printer, report-JSON DTO, or renderer between `internal/cliout` and `internal/view`, or run-preparation code between `internal/sandbox/prepare` and `internal/sandbox/vm`; deciding where new list/inspect/report rendering or run/shell stages belong; or proposing a shared context/`State` object for the stages.
+description: Contract for the launcher's package boundaries - `internal/cliout` stays domain-free (generic rendering only) with the sandbox-shaped renderers and report DTOs in `internal/view`, the run orchestration lives in `internal/sandbox/prepare` with the layering `cmd` → `session` → `prepare` → `vm` and no shared mutable stage `State`, and the detached-service recipe is a leaf in `internal/sandbox/detached`.
+read_if: Moving a Printer, report-JSON DTO, or renderer between `internal/cliout` and `internal/view`, or run-preparation code between `internal/sandbox/prepare` and `internal/sandbox/vm`; moving the detached-job recipe or its adapters, or the guest account constants; deciding where new list/inspect/report rendering or run/shell stages belong; or proposing a shared context/`State` object for the stages.
 ---
 
 # Package boundaries
@@ -28,3 +28,7 @@ The layering is `cmd` → `session` → `prepare` → `vm`.
 
 - A decision a stage makes belongs in `prepare`; an action on a VM that more than one caller needs belongs in `vm`. New code that needs an unexported `vm` function from `prepare` exports it deliberately rather than moving the decision into `vm`.
 - No shared mutable state between stages: a new stage takes its inputs as parameters and returns a typed result. A shared mutable `State`, whose fields every stage reads and writes, is rejected — it hides a stage's real inputs and lets any stage depend on any field.
+
+## Detached-service leaf
+
+`internal/sandbox/detached` owns the runtime-owned detached-job recipe (marker identity, stale-instance kill, health-probe readiness) and its two adapters, dockerd and the agent serve daemon. It is a leaf capability, not a VM action: the import direction is `vm` → `detached` → `msb`/`agent`/`options`, and `detached` must not import `vm`. Guest account identity (`guest.DefaultUser`, `guest.RootUser`) lives in the `internal/sandbox/guest` leaf so both packages share it.

@@ -19,7 +19,7 @@
   - Read If: Changing `viperconfig.WriteSetting`, the YAML edit path, or the `configread` bound; evaluating oneyaml vs goccy; touching `go.mod`'s YAML dependency or the `yaml/v3`↔`v4` choice; or triaging a `FuzzParseState` serialization-stability failure.
 - `0002-rootless-docker-engine.md`
   - Description: Decision record: run the in-VM Docker engine rootless as `dev` rather than grant the root-equivalent `docker` group, and the prerequisites that decision pins.
-  - Read If: Changing how the in-VM Docker engine is installed, started, or reached (`dockerAdoptionBlock`, `vm/dockerd.go`), its prerequisites, or evaluating podman/a daemonless builder/an authz proxy instead.
+  - Read If: Changing how the in-VM Docker engine is installed, started, or reached (`dockerAdoptionBlock`, `detached/dockerd.go`), its prerequisites, or evaluating podman/a daemonless builder/an authz proxy instead.
 - `0003-warm-start-snapshots.md`
   - Description: Decision to keep cold-booting project VMs instead of warm-starting from microsandbox snapshots/fork/restore (#915): a disk baseline's spawn is no faster than a cached-image boot, a prepared VM cannot be full-captured (dockerd and the daemon are managed jobs) and is geometry-locked, and re-applying secrets needs a restart. Records the measured cold path and the conditions that would reopen it.
   - Read If: Considering warm-starting project VMs from snapshots, a pause/resume or kept-VM hot path, or why agents-sandbox does not snapshot project VMs.
@@ -280,6 +280,12 @@
 - `plans/2026-12-03-nested-virt-usability-plan.md`
   - Description: TDD implementation plan for the nested-virt usability design: Task 1 the bidirectional `nestedVirtChange` (enable recreates, `nil` does not) and its table test, Task 2 the cross-platform `ensureGuestKVM` boot step (one `nested_virt.go`; a correction note records the dropped darwin no-op) and its `SetUpSandbox` gate, Task 3 the docs/specs/changelog, Task 4 the gate.
   - Read If: Executing or resuming the nested-virt usability work; touching `reconfig.nestedVirtChange`, `vm.ensureGuestKVM`/`nestedVirtPrepareCmd`, or the `SetUpSandbox` device call site.
+- `plans/2026-12-03-detached-job-extraction-design.md`
+  - Description: Design for #826: extract the detached-job recipe (marker identity, stale kill, readiness await) and its dockerd/agent-serve adapters out of `internal/sandbox/vm` into a leaf `internal/sandbox/detached`, with guest account constants in `internal/sandbox/guest`; records the seam decision and the no-behavior-change boundary.
+  - Read If: Working on #826; moving the detached-job recipe or its adapters; touching `detachedService`/`ensureDetachedService`/`killJobs`/`awaitJobReady`/`StartDockerdIfPresent`/`EnsureDaemon`, the marker identity, or the guest account constants.
+- `plans/2026-12-03-detached-job-extraction-plan.md`
+  - Description: TDD implementation plan for #826: the `guest` account leaf and reference updates, the atomic move of the recipe and both adapters into `detached`, the test-double split and explicit readiness overrides for staying `vm` flow tests, the contracts/index/changelog updates, and the gate.
+  - Read If: Executing or resuming the detached-job extraction; touching `internal/sandbox/detached`, `internal/sandbox/guest`, or the moved `vm` call sites and tests.
 - `plans/2026-12-03-state-feature-registry-design.md`
   - Description: Design for #825: move each feature marker's accessors and policy out of `internal/sandbox/state` into its owning package (`learn`, `analyser`, `firstrun`, `resourceproposal`, `runtimemigration`, `projecttrust`, `volume`) while the wire types, schema, and locked transactions stay in `state`; the remaining sections become a documented registry in `specs/state/state-model.md`. No schema bump.
   - Read If: Working on #825 or the `state` shared-kernel accumulation; moving a feature's persisted-marker accessors; or deciding where a new persisted marker's code belongs.
@@ -289,6 +295,9 @@
 
 ### `research/` - Findings on external tools and services
 
+- `research/msb-base64-secret-substitution.md`
+  - Description: Verifies against the microsandbox runtime source, model types, SDK, changelog and docs that the secret proxy substitutes a placeholder inside an `Authorization: Basic <base64>` header (decodes, replaces, re-encodes); verdict yes since v0.4.4-v0.4.6, so issue #999's base64 premise is wrong and the real blocker is hook-vs-dockerd ordering.
+  - Read If: Answering whether base64/Basic-auth placeholders substitute, working issue #999 (docker login / registry auth from a startup hook), reviewing the "base64 wrapping defeats substitution" claim, or considering a substitution-aware Basic-auth path.
 - `research/greptile-oss-program-alternatives.md`
   - Description: Verifies Greptile's open-source program terms (the reported 300→100 credits/month change), surveys AI code-review alternatives for open source projects, and gives a CodeRabbit-vs-Greptile head-to-head (approach, OSS terms, pricing, accuracy, fit).
   - Read If: Evaluating Greptile's open-source terms or credit change, comparing CodeRabbit vs Greptile, choosing an AI code reviewer for this repo, or replacing/adding a reviewer bot; for the adopted setup, see `guides/ai-code-review.md`.
