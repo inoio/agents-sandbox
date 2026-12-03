@@ -97,3 +97,50 @@ func TestOpencodeImageSpec(t *testing.T) {
 		t.Error("InstallCommand must not be empty")
 	}
 }
+
+// TestOnlyOpencode1IsDeprecated pins the deprecation register's agent-profile
+// entry: opencode (v1) is retired in favour of the default, opencode2, while
+// every other profile stays selectable without a deprecation warning.
+func TestOnlyOpencode1IsDeprecated(t *testing.T) {
+	for _, name := range agent.Names() {
+		a, _ := agent.Lookup(name)
+		deprecated, ok := a.(agent.Deprecated)
+		if name != "opencode" {
+			if ok {
+				t.Errorf("agent %q is deprecated, want only opencode", name)
+			}
+			continue
+		}
+		if !ok {
+			t.Fatal("opencode does not implement agent.Deprecated")
+		}
+		if got, want := deprecated.Deprecation(), (agent.Deprecation{Replacement: "opencode2", Removal: "0.9.0"}); got != want {
+			t.Errorf("opencode deprecation = %+v, want %+v", got, want)
+		}
+	}
+}
+
+// TestOpencodeV1AcceptsOnlyStable1xReleases pins the version constraint the
+// upgrade check applies to a cached release from the shared repository.
+func TestOpencodeV1AcceptsOnlyStable1xReleases(t *testing.T) {
+	a, _ := agent.Lookup("opencode")
+	acceptor, ok := a.(agent.VersionAcceptor)
+	if !ok {
+		t.Fatal("opencode does not implement agent.VersionAcceptor")
+	}
+	for _, tc := range []struct {
+		version string
+		want    bool
+	}{
+		{version: "1.19.6", want: true},
+		{version: "v1.19.6", want: true},
+		{version: "2.4.4", want: false},
+		{version: "1.20.0-beta.1", want: false},
+		{version: "v1.not-semver", want: false},
+		{version: "", want: false},
+	} {
+		if got := acceptor.AcceptsVersion(tc.version); got != tc.want {
+			t.Errorf("AcceptsVersion(%q) = %v, want %v", tc.version, got, tc.want)
+		}
+	}
+}

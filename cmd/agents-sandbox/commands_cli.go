@@ -426,7 +426,7 @@ func buildShellCmd(ui termio.UI) *cobra.Command {
 // on the given command.
 func registerRunFlags(cmd *cobra.Command) {
 	cmd.Flags().
-		StringP(flagWorktree, "w", "", "(opencode, opencode2) Run in an isolated worktree named <name>, optionally starting from the local base ref <name>:<base>")
+		StringP(flagWorktree, "w", "", "(opencode2) Run in an isolated worktree named <name>, optionally starting from the local base ref <name>:<base>")
 	cmd.Flags().
 		BoolP(flagServeOnly, "s", false, "(opencode, opencode2) Serve on a dynamically allocated host port (http://127.0.0.1:<port>) for clients like Opencode Desktop, without attaching the TUI")
 	cmd.Flags().

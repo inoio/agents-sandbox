@@ -13,12 +13,16 @@ of every deprecation currently in force.
 
 ## Rules
 
-- **Works, warns, hides.** A deprecated flag / config key / env var / command
-  keeps working with **lower precedence** than its replacement and prints a
-  **one-time warning** to stderr. It is hidden from `--help` but still honored.
+- **Works, warns, hides.** A deprecated flag / config key / env var / command /
+  agent profile keeps working and prints a **one-time warning** to stderr. A
+  renamed flag, key, or env var also gives its replacement **higher
+  precedence**. A deprecated form is hidden from `--help` and the advertised
+  lists but still honored.
 - **Replacement wins.** The new form always takes precedence; the old form
   resolves only when the new one is unset. Both set together is not an error
   unless a specific pair is ambiguous (then follow the existing per-flag rule).
+  An agent profile's replacement describes the recommended successor; the old
+  profile stays selectable until removal.
 - **Two surfaces.** Every deprecation is listed in `CHANGELOG.md` under
   `Deprecated` (with its replacement) **and** in a docs "Deprecations" section
   (see `docs/`), so it is discoverable without reading the changelog.
@@ -61,6 +65,7 @@ of every deprecation currently in force.
 | `sandbox list --names` | global `-q`/`--quiet` | 0.8.0 |
 | `prune --age` / `-a` | `--older-than` | 0.8.0 |
 | `volume migrate`/`reset`/`edit` `--rebuild` (restored no-op) | run `agents-sandbox build` first | 0.8.0 |
+| `opencode` (v1) agent profile | `opencode2` | 0.9.0 |
 
 Eligibility is a floor, not a promise; a removal only lands in a minor release,
 never a patch.
@@ -75,8 +80,10 @@ never a patch.
   The project-Dockerfile spellings (`runner-base-dind` base and the
   `# agents-sandbox:dind` marker) have no lower-precedence replacement to resolve
   against; they warn on every `EnsureImage` (including cached reuse) and are
-  covered by `internal/sandbox/image/deprecation_test.go`. A deprecation without a
-  test is incomplete.
+  covered by `internal/sandbox/image/deprecation_test.go`. Agent-profile
+  deprecations are asserted by `internal/agent/agent_test.go` and their warning
+  by `internal/runoptions/runoptions_test.go`. A deprecation without a test is
+  incomplete.
 - The docs `deprecations.md` page mirrors the rules above (works/warns/hides,
   replacement precedence, minimum lifetime, clean-break-vs-shim, no undeprecated
   removals) alongside the register, updated from the register by hand (small,

@@ -7,13 +7,13 @@ nav_order: 30
 ---
 # Deprecations
 
-agents-sandbox is pre-1.0 but holds a high UX bar: a renamed flag, config key, environment variable, or command keeps
-working with a one-time warning before it is removed.
+agents-sandbox is pre-1.0 but holds a high UX bar: a renamed flag, config key, environment variable, command, or agent
+profile keeps working with a one-time warning before it is removed.
 
 **How a deprecation behaves:**
 
 - A renamed flag, config key, or environment variable still works with **lower precedence** than its replacement and
-  prints a **one-time warning** to stderr.
+  prints a **one-time warning** to stderr. A deprecated agent profile stays selectable and warns on every use.
 - The **replacement always wins**: a deprecated form resolves only when its replacement is unset. Setting both is not an
   error.
 - A deprecated project-Dockerfile spelling has no replacement to resolve against, so it warns on **every** ensure that
@@ -34,6 +34,7 @@ This list is the current register. It is also recorded in the `Deprecated` secti
 | `sandbox list --names` | global `-q` / `--quiet` | 0.8.0 |
 | `prune --age` (and `-a`) | `--older-than` | 0.8.0 |
 | `volume migrate` / `reset` / `edit` `--rebuild` | run `agents-sandbox build` first | 0.8.0 |
+| `opencode` (v1) agent profile | `opencode2` | 0.9.0 |
 
 The removal column is an **eligibility floor, not a promise**: a removed form only disappears in a minor release, never a
 patch.
@@ -47,8 +48,9 @@ A **clean break** is only acceptable for a change of *default behaviour*, where 
 a change is documented as breaking in the changelog and release notes rather than shimmed — for example, the prune
 commands began confirming by default in 0.6.0, with `--yes` as the escape.
 
-A user-facing flag, config key, environment variable, or command is **never removed outright**: it is deprecated first. A
-change that drops one without a deprecation cycle is not accepted.
+A user-facing flag, config key, environment variable, command, or agent profile is **never removed outright**: it is
+deprecated first. A change that drops one without a deprecation cycle is not accepted. A deprecated agent profile keeps
+working and warns until its removal release; [Agents]({% link configuration/agent.md %}) names the recommended profile.
 
 ## Project Dockerfiles
 

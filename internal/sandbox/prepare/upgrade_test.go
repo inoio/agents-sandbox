@@ -747,7 +747,7 @@ func TestResolveBuildVersionSkipsCheckWhenCheckedToday(t *testing.T) {
 	k := state.Key{Slug: "proj", Agent: "opencode"}
 	seedAgentState(t, k, "1.0.0", state.AgentSourceTool)
 	if err := seedRootState(state.RootState{Updates: state.Updates{Agents: map[string]state.AgentCheckState{
-		"opencode": {LastChecked: now(), LatestVersion: "2.0.0"},
+		"opencode": {LastChecked: now(), LatestVersion: "1.2.0"},
 	}}}); err != nil {
 		t.Fatalf("seedRootState: %v", err)
 	}
@@ -757,7 +757,7 @@ func TestResolveBuildVersionSkipsCheckWhenCheckedToday(t *testing.T) {
 	latestCalled := false
 	agentLatestVersion = func(_ context.Context, _ agent.Agent) (string, error) {
 		latestCalled = true
-		return "2.0.0", nil
+		return "1.2.0", nil
 	}
 
 	opts := options.RunOptions{Agent: "opencode"}
@@ -775,6 +775,48 @@ func TestResolveBuildVersionSkipsCheckWhenCheckedToday(t *testing.T) {
 	}
 	if latestCalled {
 		t.Error("agentLatestVersion should NOT have been called when already checked today")
+	}
+}
+
+// TestResolveBuildVersionRefreshesAnIncompatibleCachedVersion pins the stale
+// cache repair: an older launcher cached a 2.x release for the shared opencode
+// repository, which the deprecated v1 profile cannot install. The cached value
+// must be discarded and re-resolved to a 1.x release rather than offered.
+func TestResolveBuildVersionRefreshesAnIncompatibleCachedVersion(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	k := state.Key{Slug: "proj", Agent: "opencode"}
+	seedAgentState(t, k, "1.0.0", state.AgentSourceTool)
+	if err := seedRootState(state.RootState{Updates: state.Updates{Agents: map[string]state.AgentCheckState{
+		"opencode": {LastChecked: now(), LatestVersion: "2.4.4"},
+	}}}); err != nil {
+		t.Fatalf("seedRootState: %v", err)
+	}
+
+	origLatest := agentLatestVersion
+	defer func() { agentLatestVersion = origLatest }()
+	agentLatestVersion = func(_ context.Context, _ agent.Agent) (string, error) {
+		return "1.19.6", nil
+	}
+
+	opts := options.RunOptions{Agent: "opencode"}
+	ui := &termiotest.Mock{IsInteractiveResult: true}
+
+	got, upgraded, _, err := resolveBuildVersion(context.Background(), docker.Get(), k, opencodeResolved(t), ui, opts)
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if got != "1.19.6" {
+		t.Errorf("expected the refreshed 1.19.6 release, got %q", got)
+	}
+	if !upgraded {
+		t.Error("expected the refreshed 1.x release to be offered")
+	}
+	root, err := state.ReadRootState()
+	if err != nil {
+		t.Fatalf("ReadRootState: %v", err)
+	}
+	if cached := root.AgentCheck("opencode").LatestVersion; cached != "1.19.6" {
+		t.Errorf("cached latest = %q, want the refresh to replace 2.4.4", cached)
 	}
 }
 
@@ -1139,7 +1181,7 @@ func TestPendingUpgradeSuppressedWhenAlreadyOffered(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	hs.MarkOffered("2.0.0")
+	hs.MarkOffered("1.2.0")
 	if err := seedHomeState(k, *hs); err != nil {
 		t.Fatal(err)
 	}
@@ -1148,6 +1190,10 @@ func TestPendingUpgradeSuppressedWhenAlreadyOffered(t *testing.T) {
 	}}}); err != nil {
 		t.Fatal(err)
 	}
+
+	origLatest := agentLatestVersion
+	defer func() { agentLatestVersion = origLatest }()
+	agentLatestVersion = func(_ context.Context, _ agent.Agent) (string, error) { return "1.2.0", nil }
 
 	latest, offer := pendingUpgrade(
 		context.Background(),
@@ -1171,7 +1217,7 @@ func TestPendingUpgradeClaimSuppressesNextOffer(t *testing.T) {
 	k := state.Key{Slug: "proj", Agent: "opencode"}
 	seedAgentState(t, k, "1.0.0", state.AgentSourceTool)
 	if err := seedRootState(state.RootState{Updates: state.Updates{Agents: map[string]state.AgentCheckState{
-		"opencode": {LastChecked: now(), LatestVersion: "2.0.0"},
+		"opencode": {LastChecked: now(), LatestVersion: "1.2.0"},
 	}}}); err != nil {
 		t.Fatalf("seedRootState: %v", err)
 	}
@@ -1184,8 +1230,8 @@ func TestPendingUpgradeClaimSuppressesNextOffer(t *testing.T) {
 		"1.0.0",
 		agentLatestVersion,
 	)
-	if !offer || latest != "2.0.0" {
-		t.Fatalf("first pendingUpgrade = (%q, %v), want (2.0.0, true)", latest, offer)
+	if !offer || latest != "1.2.0" {
+		t.Fatalf("first pendingUpgrade = (%q, %v), want (1.2.0, true)", latest, offer)
 	}
 
 	latest, offer = pendingUpgrade(
@@ -1220,7 +1266,7 @@ func TestPendingUpgradeOfferedWritePreservesFingerprints(t *testing.T) {
 		t.Fatalf("seedHomeState: %v", err)
 	}
 	if err := seedRootState(state.RootState{Updates: state.Updates{Agents: map[string]state.AgentCheckState{
-		"opencode": {LastChecked: now(), LatestVersion: "2.0.0"},
+		"opencode": {LastChecked: now(), LatestVersion: "1.2.0"},
 	}}}); err != nil {
 		t.Fatalf("seedRootState: %v", err)
 	}
@@ -1240,8 +1286,8 @@ func TestPendingUpgradeOfferedWritePreservesFingerprints(t *testing.T) {
 		"1.0.0",
 		agentLatestVersion,
 	)
-	if !offer || latest != "2.0.0" {
-		t.Fatalf("pendingUpgrade = (%q, %v), want (2.0.0, true)", latest, offer)
+	if !offer || latest != "1.2.0" {
+		t.Fatalf("pendingUpgrade = (%q, %v), want (1.2.0, true)", latest, offer)
 	}
 
 	got, err := state.ReadState(k)
@@ -1252,7 +1298,7 @@ func TestPendingUpgradeOfferedWritePreservesFingerprints(t *testing.T) {
 		t.Errorf("fingerprints not preserved: %+v", got)
 	}
 	want := seed
-	want.MarkOffered("2.0.0")
+	want.MarkOffered("1.2.0")
 	if !reflect.DeepEqual(*got, want) {
 		t.Errorf("offered write changed unrelated fields:\n got %+v\nwant %+v", *got, want)
 	}
@@ -1372,7 +1418,7 @@ func TestPendingUpgradeWarnsOnProjectStateReadError(t *testing.T) {
 	configpathstest.WithMockConfigPaths(t)
 	k := state.Key{Slug: "proj", Agent: "opencode"}
 	if err := seedRootState(state.RootState{Updates: state.Updates{Agents: map[string]state.AgentCheckState{
-		"opencode": {LastChecked: now(), LatestVersion: "2.0.0"},
+		"opencode": {LastChecked: now(), LatestVersion: "1.2.0"},
 	}}}); err != nil {
 		t.Fatal(err)
 	}
@@ -1401,7 +1447,7 @@ func TestPendingUpgradeOffersWhenProjectStateMissing(t *testing.T) {
 	configpathstest.WithMockConfigPaths(t)
 	k := state.Key{Slug: "proj", Agent: "opencode"}
 	if err := seedRootState(state.RootState{Updates: state.Updates{Agents: map[string]state.AgentCheckState{
-		"opencode": {LastChecked: now(), LatestVersion: "2.0.0"},
+		"opencode": {LastChecked: now(), LatestVersion: "1.2.0"},
 	}}}); err != nil {
 		t.Fatal(err)
 	}
@@ -1414,8 +1460,8 @@ func TestPendingUpgradeOffersWhenProjectStateMissing(t *testing.T) {
 		"1.0.0",
 		agentLatestVersion,
 	)
-	if !offer || latest != "2.0.0" {
-		t.Fatalf("pendingUpgrade = (%q, %v), want (2.0.0, true)", latest, offer)
+	if !offer || latest != "1.2.0" {
+		t.Fatalf("pendingUpgrade = (%q, %v), want (1.2.0, true)", latest, offer)
 	}
 	if _, err := state.ReadState(k); !errors.Is(err, state.ErrStateNotFound) {
 		t.Fatalf("ReadState error = %v, want ErrStateNotFound (no partial state written)", err)
@@ -1433,7 +1479,7 @@ func TestPendingUpgradeWarnsOnProjectStateWriteError(t *testing.T) {
 	k := state.Key{Slug: "proj", Agent: "opencode"}
 	seedAgentState(t, k, "1.0.0", state.AgentSourceTool)
 	if err := seedRootState(state.RootState{Updates: state.Updates{Agents: map[string]state.AgentCheckState{
-		"opencode": {LastChecked: now(), LatestVersion: "2.0.0"},
+		"opencode": {LastChecked: now(), LatestVersion: "1.2.0"},
 	}}}); err != nil {
 		t.Fatal(err)
 	}
@@ -1445,8 +1491,8 @@ func TestPendingUpgradeWarnsOnProjectStateWriteError(t *testing.T) {
 
 	ui := &termiotest.Mock{}
 	latest, offer := pendingUpgrade(context.Background(), opencodeResolved(t), k, ui, "1.0.0", agentLatestVersion)
-	if !offer || latest != "2.0.0" {
-		t.Fatalf("pendingUpgrade = (%q, %v), want (2.0.0, true)", latest, offer)
+	if !offer || latest != "1.2.0" {
+		t.Fatalf("pendingUpgrade = (%q, %v), want (1.2.0, true)", latest, offer)
 	}
 	joined := strings.Join(ui.WarnCalls, " ")
 	if !strings.Contains(joined, "could not read or persist project state") {
@@ -1676,7 +1722,7 @@ func TestCheckAgentUpgradeSkipsWriteWhenWindowRefreshedConcurrently(t *testing.T
 		ok, err := state.WithRootState(false, func(txn *state.RootTxn) error {
 			txn.State().SetAgentCheck("opencode", state.AgentCheckState{
 				LastChecked:   concurrentCheckedAt,
-				LatestVersion: "9.9.9",
+				LatestVersion: "1.9.9",
 			})
 			return txn.Commit()
 		})
@@ -1699,15 +1745,15 @@ func TestCheckAgentUpgradeSkipsWriteWhenWindowRefreshedConcurrently(t *testing.T
 	if !checked {
 		t.Fatal("checkAgentUpgrade deferred unexpectedly")
 	}
-	if entry.LatestVersion != "9.9.9" {
-		t.Errorf("LatestVersion = %q, want the concurrently refreshed 9.9.9", entry.LatestVersion)
+	if entry.LatestVersion != "1.9.9" {
+		t.Errorf("LatestVersion = %q, want the concurrently refreshed 1.9.9", entry.LatestVersion)
 	}
 	root, err := state.ReadRootState()
 	if err != nil {
 		t.Fatalf("ReadRootState: %v", err)
 	}
-	if got := root.AgentCheck("opencode").LatestVersion; got != "9.9.9" {
-		t.Errorf("persisted LatestVersion = %q, want 9.9.9 (this process's write must be skipped)", got)
+	if got := root.AgentCheck("opencode").LatestVersion; got != "1.9.9" {
+		t.Errorf("persisted LatestVersion = %q, want 1.9.9 (this process's write must be skipped)", got)
 	}
 }
 
