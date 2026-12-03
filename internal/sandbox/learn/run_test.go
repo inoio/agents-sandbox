@@ -163,7 +163,7 @@ func TestCaptureBaselineRecordsTheSession(t *testing.T) {
 		t.Errorf("home = %q, want /home/vol", home)
 	}
 
-	recorded, ok, err := state.ReadLearnSession(k)
+	recorded, ok, err := ReadSession(k)
 	if err != nil || !ok {
 		t.Fatalf("ReadLearnSession: ok=%v err=%v", ok, err)
 	}
@@ -199,7 +199,7 @@ func TestCaptureBaselineNoHomeVolume(t *testing.T) {
 	if _, err := run.CaptureBaseline(context.Background(), k, "opencode"); !errors.Is(err, readback.ErrNoHomeVolume) {
 		t.Fatalf("CaptureBaseline error = %v, want readback.ErrNoHomeVolume", err)
 	}
-	if _, ok, err := state.ReadLearnSession(k); err != nil || ok {
+	if _, ok, err := ReadSession(k); err != nil || ok {
 		t.Errorf("ReadLearnSession = ok=%v err=%v, want nothing recorded", ok, err)
 	}
 }
@@ -259,7 +259,7 @@ func TestCaptureBaselineManifestFailure(t *testing.T) {
 		!strings.Contains(err.Error(), "manifest boom") {
 		t.Fatalf("CaptureBaseline error = %v, want the manifest failure", err)
 	}
-	if _, ok, err := state.ReadLearnSession(k); err != nil || ok {
+	if _, ok, err := ReadSession(k); err != nil || ok {
 		t.Errorf("ReadLearnSession = ok=%v err=%v, want nothing recorded", ok, err)
 	}
 }

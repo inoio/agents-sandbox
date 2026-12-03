@@ -14,6 +14,7 @@ import (
 
 	"github.com/inoio/agents-sandbox/internal/sandbox/channel"
 	"github.com/inoio/agents-sandbox/internal/sandbox/envsecret"
+	"github.com/inoio/agents-sandbox/internal/sandbox/learn"
 	"github.com/inoio/agents-sandbox/internal/sandbox/state"
 	"github.com/inoio/agents-sandbox/test/msb/driver"
 )
@@ -51,7 +52,7 @@ func TestStepSeedLearnSessionSeedsIsolatedStateAndPreservesHomeVolume(t *testing
 		t.Fatalf("StepSeedLearnSession: %v", err)
 	}
 
-	record, ok, err := state.ReadLearnSession(key)
+	record, ok, err := learn.ReadSession(key)
 	if err != nil {
 		t.Fatalf("ReadLearnSession: %v", err)
 	}

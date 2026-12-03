@@ -16,6 +16,7 @@ import (
 
 	"github.com/inoio/agents-sandbox/internal/sandbox/channel"
 	"github.com/inoio/agents-sandbox/internal/sandbox/envsecret"
+	"github.com/inoio/agents-sandbox/internal/sandbox/learn"
 	"github.com/inoio/agents-sandbox/internal/sandbox/state"
 	"github.com/inoio/agents-sandbox/test/msb/driver"
 )
@@ -156,7 +157,7 @@ func StepSeedLearnSession() Step {
 			// in the volume.
 			Baseline: nil,
 		}
-		if err := state.RecordLearnSession(key, record); err != nil {
+		if err := learn.RecordSession(key, record); err != nil {
 			return fmt.Errorf("record the seed session: %w", err)
 		}
 		return nil

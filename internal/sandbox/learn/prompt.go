@@ -161,7 +161,7 @@ func (r *Run) Finish(ctx context.Context, in FinishInput) error {
 		return err
 	}
 
-	if err := state.ClearLearnSession(in.Key); err != nil {
+	if err := ClearSession(in.Key); err != nil {
 		in.UI.Warnf("learn mode: clearing the session record failed: %v", err)
 	}
 	if artefactPath != "" {
