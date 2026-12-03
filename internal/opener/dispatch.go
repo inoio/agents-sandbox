@@ -17,7 +17,7 @@ var hostOpenSettleTime = 3 * time.Second
 
 // execCommand is a test seam; production uses exec.Command. Overridden through
 // SetExecCommand by the openertest package.
-var execCommand = exec.Command
+var execCommand = exec.Command //hostexec:allow the desktop's default handler is the only portable way to open a link
 
 // hostOpenCommand returns the host's default-handler command for goos. The
 // target is passed as a single argv element and never through a shell.

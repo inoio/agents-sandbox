@@ -257,6 +257,28 @@ Those stay a review responsibility; the gate guards against the common direct fo
 
 `TestAmbientEnvironmentUses` pins the scanner and the marker semantics.
 
+## Production host-command gate
+
+The launcher reaches Docker, microsandbox, and git through their in-process SDKs, so a production
+shell-out is a deliberate exception. Four packages own the remaining host commands: `opener`
+(`open`/`xdg-open`), `notify` (`osascript`/`notify-send`, the audio players, and their `LookPath`),
+`hostenv` (`git config --global` for the commit identity), and `runtime` (`msb --version` before the
+FFI library loads). Everything else stays in-process.
+
+`TestProductionCodeLaunchesNoUnsanctionedHostCommand` (`internal/testutil/host_exec_contract_test.go`)
+enforces that: it scans the non-test, default-build sources of the CLI's production closure
+(`go list -deps ./cmd/agents-sandbox`) and fails on `os/exec`'s `Command`/`CommandContext`/`LookPath`,
+`os.StartProcess`, and `syscall.Exec`/`ForkExec`. It matches the selector expression, not just the
+call, so the seam form `var execCommand = exec.Command` is caught as well as a direct call. A use is
+sanctioned by a reason-bearing `//hostexec:allow <reason>` marker on the call/seam line or on a
+standalone line immediately above it — the same marker semantics as `//testenv:allow`, shared through
+`source_markers_test.go`. The marker belongs on the package's single exec seam, so a new call site in
+an already-sanctioned package still fails.
+
+The scan is a source heuristic: it does not see a dot import, an `exec.Cmd` composite literal, a
+`Command` method value taken through a second variable, or a command string assembled elsewhere.
+Those stay a review responsibility; the gate stops the common regression.
+
 ## Host-figure seams and the sentinel pass
 
 A production read of a host figure (installed RAM, CPU count, available memory) is invisible to the ambient gate,
