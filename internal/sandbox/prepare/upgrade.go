@@ -280,7 +280,7 @@ func checkAgentUpgrade(
 	if !ok {
 		return state.AgentCheckState{}, false
 	}
-	if !entry.DueForCheck(now()) {
+	if !entry.DueForCheck(now()) && acceptsCachedVersion(a, entry.LatestVersion) {
 		return entry, true
 	}
 
@@ -316,6 +316,15 @@ func readAgentCheck(a agent.Agent, ui termio.Logger) (state.AgentCheckState, boo
 	return entry, ok
 }
 
+// acceptsCachedVersion reports whether a profile accepts a cached latest
+// version. A profile that constrains its version space (the deprecated opencode
+// v1 profile) rejects a cache an older launcher wrote for the shared release
+// repository, so the check re-resolves instead of offering an unusable version.
+func acceptsCachedVersion(a agent.Agent, version string) bool {
+	acceptor, ok := a.(agent.VersionAcceptor)
+	return !ok || acceptor.AcceptsVersion(version)
+}
+
 // recordAgentCheck persists a refreshed check state under a non-blocking root
 // transaction, unless another process already refreshed the window while the
 // version request ran. In that case the write is skipped and the freshest cached
@@ -326,9 +335,10 @@ func recordAgentCheck(a agent.Agent, refreshed state.AgentCheckState, ui termio.
 	entry := refreshed
 	ok, err := state.WithRootState(false, func(txn *state.RootTxn) error {
 		current := txn.State().AgentCheck(a.Name())
-		if !current.DueForCheck(now()) {
+		if !current.DueForCheck(now()) && acceptsCachedVersion(a, current.LatestVersion) {
 			// Another process refreshed the window while the version request ran:
-			// keep its fresher entry and write nothing.
+			// keep its fresher entry and write nothing. A cached entry the profile
+			// rejects is refreshed even when the window is fresh.
 			entry = current
 			return nil
 		}

@@ -119,3 +119,28 @@ func TestOnlyOpencode1IsDeprecated(t *testing.T) {
 		}
 	}
 }
+
+// TestOpencodeV1AcceptsOnlyStable1xReleases pins the version constraint the
+// upgrade check applies to a cached release from the shared repository.
+func TestOpencodeV1AcceptsOnlyStable1xReleases(t *testing.T) {
+	a, _ := agent.Lookup("opencode")
+	acceptor, ok := a.(agent.VersionAcceptor)
+	if !ok {
+		t.Fatal("opencode does not implement agent.VersionAcceptor")
+	}
+	for _, tc := range []struct {
+		version string
+		want    bool
+	}{
+		{version: "1.19.6", want: true},
+		{version: "v1.19.6", want: true},
+		{version: "2.4.4", want: false},
+		{version: "1.20.0-beta.1", want: false},
+		{version: "v1.not-semver", want: false},
+		{version: "", want: false},
+	} {
+		if got := acceptor.AcceptsVersion(tc.version); got != tc.want {
+			t.Errorf("AcceptsVersion(%q) = %v, want %v", tc.version, got, tc.want)
+		}
+	}
+}

@@ -47,17 +47,19 @@ func latestOpenCodeVersion(ctx context.Context) (string, error) {
 				continue
 			}
 			version, found := strings.CutPrefix(release.TagName, "v")
-			if !found {
-				continue
-			}
-			parsed, err := semver.NewVersion(version)
-			if err != nil || parsed.Major() != opencodeV1Major || parsed.Prerelease() != "" {
+			if !found || !isOpenCodeV1Version(version) {
 				continue
 			}
 			return version, nil
 		}
 	}
 	return "", fmt.Errorf("latest opencode release: no stable %d.x release", opencodeV1Major)
+}
+
+// isOpenCodeV1Version reports whether version is a stable opencode 1.x release.
+func isOpenCodeV1Version(version string) bool {
+	parsed, err := semver.NewVersion(strings.TrimPrefix(version, "v"))
+	return err == nil && parsed.Major() == opencodeV1Major && parsed.Prerelease() == ""
 }
 
 // opencodeReleasesPageURL adds the page parameter to base, which may or may not

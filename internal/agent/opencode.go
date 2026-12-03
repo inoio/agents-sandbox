@@ -25,6 +25,12 @@ func (opencodeProfile) Deprecation() Deprecation {
 	return Deprecation{Replacement: opencode2Name, Removal: "0.9.0"}
 }
 
+// AcceptsVersion keeps the v1 profile on 1.x releases: 2.x shares the same
+// repository and installer endpoint but its installer refuses 2.x.
+func (opencodeProfile) AcceptsVersion(version string) bool {
+	return isOpenCodeV1Version(version)
+}
+
 // GuestTools declares the daemon's in-VM runtime tools for the image-build check.
 func (opencodeProfile) GuestTools() []string { return daemonGuestTools }
 
