@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -13,33 +14,54 @@ import (
 	"github.com/Masterminds/semver/v3"
 )
 
-// overrideLatestURL swaps opencodeGitHubLatestURL for the duration of a test. It returns
-// a restore func.
-func overrideLatestURL(url string) func() {
-	orig := opencodeGitHubLatestURL
-	opencodeGitHubLatestURL = url
-	return func() { opencodeGitHubLatestURL = orig }
+// overrideReleasesURL swaps opencodeGitHubReleasesURL for the duration of a
+// test. It returns a restore func.
+func overrideReleasesURL(url string) func() {
+	orig := opencodeGitHubReleasesURL
+	opencodeGitHubReleasesURL = url
+	return func() { opencodeGitHubReleasesURL = orig }
 }
 
-func TestLatestVersionReadsGitHubRelease(t *testing.T) {
+// releasePages serves a list-of-releases response per page number, keyed by the
+// request's page query parameter.
+func releasePages(t *testing.T, pages map[string]string) *httptest.Server {
+	t.Helper()
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		body, ok := pages[r.URL.Query().Get("page")]
+		if !ok {
+			_, _ = w.Write([]byte("[]"))
+			return
+		}
+		_, _ = w.Write([]byte(body))
+	}))
+	t.Cleanup(srv.Close)
+	return srv
+}
+
+func TestLatestVersionSelectsNewestStableV1(t *testing.T) {
 	var accept, userAgent string
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		accept = r.Header.Get("Accept")
 		userAgent = r.Header.Get("User-Agent")
 		w.Header().Set("Content-Type", "application/json")
-		_, _ = w.Write([]byte(`{"tag_name":"v1.2.3"}`))
+		_, _ = w.Write([]byte(`[
+			{"tag_name":"v2.4.4"},
+			{"tag_name":"v1.20.0-beta.1","prerelease":true},
+			{"tag_name":"process-daemon-v0.6.0"},
+			{"tag_name":"v1.19.6"},
+			{"tag_name":"v1.19.5"}
+		]`))
 	}))
 	t.Cleanup(srv.Close)
-
-	restore := overrideLatestURL(srv.URL)
-	t.Cleanup(restore)
+	t.Cleanup(overrideReleasesURL(srv.URL))
 
 	got, err := latestOpenCodeVersion(context.Background())
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
-	if got != "1.2.3" {
-		t.Errorf("LatestVersion() = %q, want %q", got, "1.2.3")
+	if got != "1.19.6" {
+		t.Errorf("LatestVersion() = %q, want %q", got, "1.19.6")
 	}
 	if accept != "application/json" {
 		t.Errorf("Accept header = %q, want application/json", accept)
@@ -49,27 +71,70 @@ func TestLatestVersionReadsGitHubRelease(t *testing.T) {
 	}
 }
 
-func TestLatestVersionStripsVBeta(t *testing.T) {
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+func TestLatestVersionPagesToFindV1(t *testing.T) {
+	var pages []string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		page := r.URL.Query().Get("page")
+		pages = append(pages, page)
 		w.Header().Set("Content-Type", "application/json")
-		_, _ = w.Write([]byte(`{"tag_name":"v4.0.0-beta.1"}`))
+		switch page {
+		case "1":
+			_, _ = w.Write([]byte(`[{"tag_name":"v2.4.4"},{"tag_name":"v2.4.3"}]`))
+		case "2":
+			_, _ = w.Write([]byte(`[{"tag_name":"v1.19.6"}]`))
+		default:
+			_, _ = w.Write([]byte(`[]`))
+		}
 	}))
 	t.Cleanup(srv.Close)
-	restore := overrideLatestURL(srv.URL)
-	t.Cleanup(restore)
+	t.Cleanup(overrideReleasesURL(srv.URL))
 
 	got, err := latestOpenCodeVersion(context.Background())
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
-	if got != "4.0.0-beta.1" {
-		t.Errorf("LatestVersion() = %q, want %q", got, "4.0.0-beta.1")
+	if got != "1.19.6" {
+		t.Errorf("LatestVersion() = %q, want %q", got, "1.19.6")
+	}
+	if want := []string{"1", "2"}; fmt.Sprint(pages) != fmt.Sprint(want) {
+		t.Errorf("scanned pages = %v, want %v", pages, want)
+	}
+}
+
+func TestLatestVersionStableOrderingIgnoresPrereleases(t *testing.T) {
+	srv := releasePages(t, map[string]string{
+		"1": `[
+			{"tag_name":"v2.4.4"},
+			{"tag_name":"v1.20.0-beta.1","prerelease":true},
+			{"tag_name":"v1.19.6-beta.1","prerelease":true},
+			{"tag_name":"v1.19.6"}
+		]`,
+	})
+	t.Cleanup(overrideReleasesURL(srv.URL))
+
+	got, err := latestOpenCodeVersion(context.Background())
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if got != "1.19.6" {
+		t.Errorf("LatestVersion() = %q, want %q", got, "1.19.6")
+	}
+}
+
+func TestLatestVersionReportsNoStableV1(t *testing.T) {
+	srv := releasePages(t, map[string]string{
+		"1": `[{"tag_name":"v2.4.4"}]`,
+	})
+	t.Cleanup(overrideReleasesURL(srv.URL))
+
+	_, err := latestOpenCodeVersion(context.Background())
+	if err == nil || !strings.Contains(err.Error(), "no stable 1.x release") {
+		t.Fatalf("error = %v, want a no-stable-v1 error", err)
 	}
 }
 
 func TestLatestVersionPropagatesRequestError(t *testing.T) {
-	restore := overrideLatestURL("http://127.0.0.1:1")
-	t.Cleanup(restore)
+	t.Cleanup(overrideReleasesURL("http://127.0.0.1:1"))
 
 	_, err := latestOpenCodeVersion(context.Background())
 	if _, ok := errors.AsType[*url.Error](err); !ok {
@@ -78,8 +143,7 @@ func TestLatestVersionPropagatesRequestError(t *testing.T) {
 }
 
 func TestLatestVersionBuildRequestError(t *testing.T) {
-	restore := overrideLatestURL("://bad")
-	t.Cleanup(restore)
+	t.Cleanup(overrideReleasesURL("://bad"))
 
 	_, err := latestOpenCodeVersion(context.Background())
 	if _, ok := errors.AsType[*url.Error](err); !ok {
@@ -92,8 +156,7 @@ func TestLatestVersionNon200(t *testing.T) {
 		http.Error(w, "nope", http.StatusInternalServerError)
 	}))
 	t.Cleanup(srv.Close)
-	restore := overrideLatestURL(srv.URL)
-	t.Cleanup(restore)
+	t.Cleanup(overrideReleasesURL(srv.URL))
 
 	_, err := latestOpenCodeVersion(context.Background())
 	if err == nil || !strings.Contains(err.Error(), "unexpected status") {
@@ -106,8 +169,7 @@ func TestLatestVersionDecodeError(t *testing.T) {
 		_, _ = w.Write([]byte("not json"))
 	}))
 	t.Cleanup(srv.Close)
-	restore := overrideLatestURL(srv.URL)
-	t.Cleanup(restore)
+	t.Cleanup(overrideReleasesURL(srv.URL))
 
 	_, err := latestOpenCodeVersion(context.Background())
 	if _, ok := errors.AsType[*json.SyntaxError](err); !ok {
