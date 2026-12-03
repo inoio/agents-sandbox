@@ -61,9 +61,10 @@ const (
 // detachedHelper identifies one of the helper processes the launcher runs as a
 // detached job. It is the launcher's stand-in for a job label.
 type detachedHelper struct {
-	// marker is the helper's identity value, carried in the job's command line.
+	// marker is the legacy identity value older launchers carried in the job's
+	// command line. New launches do not set it; matching still reads it.
 	marker string
-	// launchBinary is the executable this release launches under the marker.
+	// launchBinary is the executable this release launches as argv[0].
 	launchBinary string
 	// legacyBinary is the argv[0] a marker-less helper left by an older
 	// launcher ran as.

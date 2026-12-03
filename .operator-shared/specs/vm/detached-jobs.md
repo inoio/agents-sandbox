@@ -50,10 +50,15 @@ read_if: Working on the VM's dockerd/agent-serve startup, readiness, or restart 
   binary, so it cannot kill it. Its health pre-check normally reuses the running engine; only a downgrade onto an
   unhealthy engine can leave the old job competing for the socket and runtime directory. This is accepted for the same
   reason as the pre-jobs rollout above — VMs are ephemeral and a stop/start relaunches the engine — rather than
-  reintroducing `env` as a launch path solely for a downgrade case.
-- **One daemon per VM, so the daemon marker needs no agent.** Project VMs are named and labelled per
-  `(slug, agent)` (`specs/identity/artifact-naming.md`), so a VM hosts exactly one agent's serve daemon and the agent-independent
-  `agent-daemon` marker cannot target another agent's helper; `killJobs` only ever lists that VM's jobs.
+  reintroducing `env` as a launch path solely for a downgrade case. The gap is also narrow: a cross-line downgrade is
+  deterministically refused by the home/root state schema
+  (`specs/release/self-upgrade-channels.md`, "Downgrade"), so it is reachable only from an unreleased 0.8 canary built
+  before direct launching.
+- **One daemon per VM, so the daemon's binary needs no agent.** Project VMs are named and labelled per
+  `(slug, agent)` (`specs/identity/artifact-naming.md`), so a VM hosts exactly one agent's serve daemon. Matching that
+  daemon by its own agent binary (the launch `argv[0]`) is therefore unambiguous: `killJobs` only ever lists that VM's
+  jobs, and another agent's helper cannot be present. The legacy `agent-daemon` marker still matches old jobs; it is
+  not what distinguishes agents.
 - **No persisted job state.** Jobs die with the VM, so a stopped/restarted VM re-launches both on the next boot. There
   are no job IDs in `state.yaml` and no cross-boot rediscovery: an earlier generation's job survives only as a terminal
   record in the runtime's store, cannot be removed through the SDK, and is ignored rather than reaped — which is why kill
@@ -74,9 +79,11 @@ read_if: Working on the VM's dockerd/agent-serve startup, readiness, or restart 
 - **Engine teardown keeps residue cleanup.** Killing the engine job tears down rootlesskit and dockerd, but a
   `containerd` or `slirp4netns` helper and the runtime directory's sockets, pid files, and state may survive. Before a
   restart the launcher kills those two by scanning `/proc` with the shell's `kill` builtin (no `pkill`), then empties the
-  runtime directory through the sandbox filesystem API (no `find`), so a custom base needs neither. Like the replaced
-  `find -delete` traversal, it attempts every entry even after one removal fails and joins the failures for the verbose
-  note, so one stubborn entry cannot preserve the rest of the residue. The job kill owns the engine itself.
+  runtime directory through the sandbox filesystem API (no `find`), so a custom base needs neither. A failure in the
+  kill step returns before the directory is emptied; the cleanup is best-effort and the readiness probe decides. Like
+  the replaced `find -delete` traversal, a directory-emptying failure on one entry does not stop the others, and all
+  removal failures are joined for the verbose note, so one stubborn entry cannot preserve the rest of the residue. The
+  job kill owns the engine itself.
 - **dockerd's arguments.** The request is built as arguments (`dockerdArgs`) and passed to `ExecDetached`, not as a
   shell string: `--config-file /etc/docker/daemon.json` when the image has that file, `--data-root`, and the storage
   driver. The default driver is `fuse-overlayfs` when `guestSupportsFuseOverlayfs` passes (the `fuse-overlayfs` binary
@@ -120,11 +127,11 @@ read_if: Working on the VM's dockerd/agent-serve startup, readiness, or restart 
 
 ## Verification
 
-- Unit tests drive the seam through the msb mocks (`MockSandbox`/`MockJob`) and assert the marker match (including a
-  stale helper whose recorded arguments predate the current release, and a marker-less one), the kill, crash, and
-  timeout branches, the already-stopped tolerance, the current-generation listing (no `WithAllJobs`), and the
-  running-container warning, and both callers' marked launch shape.
+- Unit tests drive the seam through the msb mocks (`MockSandbox`/`MockJob`) and assert the binary match (including a
+  stale helper whose recorded arguments predate the current release, a legacy marked one, and a marker-less one), the
+  kill, crash, and timeout branches, the already-stopped tolerance, the current-generation listing (no `WithAllJobs`),
+  the running-container warning, and both callers' direct launch shape.
 - `TestJobsRoundTrip` (`internal/sandbox/msb/jobs_msb_test.go`, `msb` tag) exercises the real adapters
-  against a live VM, including the marked launch shape the matcher depends on (`JobInfo.Command` recorded verbatim,
-  `env` assignment included). Live dockerd/daemon and the idle behaviour above are manual: a KVM host with a runner image
+  against a live VM, including the direct launch shape the matcher depends on (`JobInfo.Command` recorded verbatim).
+  Live dockerd/daemon and the idle behaviour above are manual: a KVM host with a runner image
   containing dockerd and opencode.

@@ -19,7 +19,10 @@ const defaultTargetDir = mounts.WorkspaceMountPath
 
 // resolveWorktreeBase resolves a worktree base in the host checkout. The guest
 // /workspace bind is the same repository, so resolving on the host keeps git out
-// of the guest. It is a test seam.
+// of the guest. The launch directory is the process working directory: callers
+// carry only the guest CWD this far, and threading the host directory through
+// them would widen every SetUpSandbox/ResolveTarget call for no behavioural
+// change. It is a test seam.
 var resolveWorktreeBase = func(base string) error {
 	cwd, err := os.Getwd()
 	if err != nil {

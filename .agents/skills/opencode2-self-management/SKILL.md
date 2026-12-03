@@ -34,10 +34,10 @@ specific one. `opencode2 service status` prints the background-service URL; `ope
 The daemon the session runs on has the same argv shape as any scratch server (`opencode2 serve
 --hostname 127.0.0.1 --port 4096`), so a broad pattern matches both and kills your own session. Clean up a
 throwaway server by its recorded PID (`pid=$!` after the `nohup … &`, then `kill "$pid"`) or by its unique
-port (`pkill -f 'port 4599'`), never by the binary and subcommand alone. The launcher's daemon carries an
-`AGENTS_SANDBOX_DETACHED_JOB=agent-daemon` marker, but env is not argv, so `pkill -f` cannot key on it. The
-killed daemon is a launcher-owned job that restarts on the next client attach, so the symptom is an
-`ECONNREFUSED` reconnect loop, not a permanent outage.
+port (`pkill -f 'port 4599'`), never by the binary and subcommand alone. The launcher's daemon is launched
+directly as the agent binary (`opencode2 serve …`), so its argv has the same shape as a scratch server's; there
+is no marker in argv to key on. The killed daemon is a launcher-owned job that restarts on the next client
+attach, so the symptom is an `ECONNREFUSED` reconnect loop, not a permanent outage.
 
 ## Skill content is cached per location
 

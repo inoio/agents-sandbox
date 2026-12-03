@@ -21,14 +21,14 @@ func resolvedReadyTimeout(override, fallback time.Duration) time.Duration {
 }
 
 // detachedService is the ingredient table for ensureDetachedService: the helper
-// identity (kill rediscovery and the launch marker), the health probe, how the
+// identity (kill rediscovery and the launch binary), the health probe, how the
 // fresh launch is prepared, and the verbose notes each service words
 // differently. A call site fills only the fields its service needs.
 //
 //exhaustruct:ignore
 type detachedService struct {
 	// helper identifies the service, for killing a stale instance and for the
-	// marked launch command.
+	// launch binary.
 	helper detachedHelper
 
 	// probe reports the service's health; it drives both the idempotency
