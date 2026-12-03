@@ -115,7 +115,7 @@ and `t.TempDir` cleanup, neither worth removing.
 There is no `t.Parallel()` in the default unit suite. It is not absent by oversight:
 `configpaths.WithMockConfigPaths` uses `t.Setenv`, and the `InstallFailFast*`/`Get` seams are
 process-global, so within-package parallelism is precluded by the same design that makes the
-fail-fast defaults work. The host-only tiers use it where their shared state allows: the integration
+fail-fast defaults work. The docker/VM-dependent tiers use it where their shared state allows: the integration
 image-build subtests, and the harness subtests (each with its own prepared HOME tree).
 
 ## Timeout seams and failure latency
@@ -169,10 +169,12 @@ with a stack dump instead of blocking for Go's default 10 minutes per package.
   caller passes `"."`, or every chdir fixture collapses into one entry. The same shape works for the config mock's
   directory creation (`mockConfigPaths.ensureDir`), which makes each mock dir once instead of per accessor call.
 
-## Host-only tiers (test-integration, test-msb)
+## Docker/VM-dependent tiers (test-integration, test-msb)
 
 The `integration` and `msb` tiers are a different cost shape from the unit suite: they are
-dominated by real docker builds and real VM/image operations, not by Go linking.
+dominated by real docker builds and real VM/image operations, not by Go linking. The `msb` suite
+runs on a KVM host or in a nested-virt development VM; the runner-image prebuild trusts the sandbox
+interception CA automatically, so neither path needs a patched base image.
 
 Baseline measured on 2026-11-07 (shared 16-core host, warm caches, before the 2026-11-07
 host-tier changes below):

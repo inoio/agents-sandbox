@@ -1,6 +1,6 @@
 ---
-description: The development VM's installed CLI tools, its `GOCACHE` placement, and the standing environment limitations (remote git over SSH, CI trigger behavior on conflicted PRs, TLS interception during image builds, and the group-writable-ancestor storage-root refusal).
-read_if: Choosing a CLI tool for a task, or hitting an environment limitation such as an unusable SSH remote, an absent CI run on a conflicted PR, a self-signed-cert docker build failure, or a "catalog ancestor ... permits path substitution" storage-root refusal on the launcher's private runtime home; or questioning why `GOCACHE` is not on the home volume.
+description: The development VM's installed CLI tools, its `GOCACHE` placement, the in-sandbox `msb` suite path (nested-virt), and the standing environment limitations (remote git over SSH, CI trigger behavior on conflicted PRs, TLS interception during image builds, and the group-writable-ancestor storage-root refusal).
+read_if: Choosing a CLI tool for a task; running `make test-msb` in the VM; or hitting an environment limitation such as an unusable SSH remote, an absent CI run on a conflicted PR, a self-signed-cert docker build failure, or a "catalog ancestor ... permits path substitution" storage-root refusal on the launcher's private runtime home; or questioning why `GOCACHE` is not on the home volume.
 ---
 
 # Development environment
@@ -99,6 +99,17 @@ what bounds it, not a size cap.
   gomutants is memory-heavy (a per-package sweep spawns many test binaries) and its load
   reliably OOMs the VM, which has no swap. Run it on the host, or read the advisory `mutation`
   CI job's sticky PR comment instead. See `guides/mutation-testing.md`.
+
+## Running the msb suites in this VM
+
+The dev VM is provisioned with `nested-virt: true`, and the launcher opens `/dev/kvm` to the sandbox
+user at boot, so `make test-msb` and `make test-msb-journeys` run in-sandbox on a host with nested
+virtualization. The standing `/opt/asb-reuse` root is created by the startup hook.
+
+Nested guests are slower than host KVM, and the suite sizes its parallel harnesses from free memory
+(1.5 GiB each after a 2 GiB reserve). On a loaded box, lower `MSB_PARALLEL`, and keep the VM's memory at
+the configured size. `make test-msb-in-vm` is the KVM-guest variant (capped vCPUs, scaled ceilings); run
+`make test-msb` here, not the `-in-vm` target.
 
 ## Reused journey cache on a KVM host
 

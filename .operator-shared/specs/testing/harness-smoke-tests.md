@@ -31,9 +31,11 @@ The same gap means a newly registered harness has no test that it starts at all.
 **Tag and location.** The suite lives in package `test/msb/startup/` behind the build tag `msb` (a tag names the
 runtime it requires, as `integration` names a real docker daemon). `make test-msb` runs it, together with the
 `msb`-tagged real-client tests in `internal/sandbox/msb/` (`realstack_msb_test.go`); it is not part of
-`make check`, `make test`, or the default CI. The KVM guest's `make kvm-run` drives `make test-msb-in-vm`
-instead: the same suite with the two packages serialized (`go test -p 1`), each smoke VM's vCPUs capped, and the
-readiness/quit ceilings scaled (see Isolation). `make compile-all` compiles it (`-tags 'integration msb'`) so a
+`make check`, `make test`, or the default CI. The suite runs on a KVM host, or in the development VM when
+`nested-virt` is enabled (the runner-image prebuild trusts the sandbox interception CA automatically, so no base
+image patch is needed). The KVM guest's `make kvm-run` drives `make test-msb-in-vm` instead: the same suite with the
+two packages serialized (`go test -p 1`), each smoke VM's vCPUs capped, and the readiness/quit ceilings scaled
+(see Isolation). `make compile-all` compiles it (`-tags 'integration msb'`) so a
 tagged-only compile regression is caught on every PR.
 
 **Scope of the assertion.** For every name in `agent.Names()`, the suite starts the harness the way a user does
@@ -392,5 +394,5 @@ waiting run only proceeds once the sweep sharing the root is done.
 - Twelve harnesses mean twelve runner-image builds on a cold home. The cold home also re-transfers each
   multi-GB runner image into the microsandbox cache, which dominates the suite's wall time; the caching `make test-msb`
   keeps the home (`AGENTS_SANDBOX_SMOKE_ROOT`) so the transfer is paid once, and the prebuilds and harness
-  subtests run with small bounded concurrency (the harness count sized to the host's free memory). The host-only
-  placement absorbs the remaining cost.
+  subtests run with small bounded concurrency (the harness count sized to the host's free memory). Running on a KVM
+  host, or in a nested-virt sandbox, absorbs the remaining cost.
