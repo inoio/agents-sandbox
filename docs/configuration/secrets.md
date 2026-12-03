@@ -185,8 +185,9 @@ save the script next to your code, so translate the name to `msb-trust` when you
 
 Two things the helper does not cover. Containers built inside the VM have their own root store, so a `docker build` you
 run that downloads over HTTPS fails certificate verification. The launcher's own runner-image build auto-trusts the
-sandbox CA in its tool stages and keeps it out of the image; a `RUN` in your project Dockerfile's body needs the
-[docker CA recipe]({% link recipes/docker-ca-trust.md %}). Applications with a bundled trust store also have to be
+sandbox CA in its tool stages only, so the trust is not installed in the final image; a `RUN` in your project
+Dockerfile's body needs the [docker CA recipe]({% link recipes/docker-ca-trust.md %}). Applications with a bundled trust
+store also have to be
 configured individually.
 
 ## OpenCode authentication

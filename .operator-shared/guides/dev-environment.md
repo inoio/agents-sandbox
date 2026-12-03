@@ -72,7 +72,7 @@ what bounds it, not a size cap.
 - microsandbox injects a TLS cert into the VM for egress inspection. The launcher trusts the CA the
   sandbox publishes in the runner image's tool stages (the agent, Node, and Docker installs)
   automatically, and trusts any extra CA files listed in `build-ca-certificates`, so `build` and
-  `make test-msb` work without patching a base image; the CA is not part of the final image. A
+  `make test-msb` work without patching a base image; the CA trust is not installed in the final image. A
   **project Dockerfile body** or `docker run` that reaches HTTPS still fails certificate verification
   and needs a derived CA-trusting base — see `docs/recipes/docker-ca-trust.md`.
 - The launcher's private runtime home is `~/.local/share/agents-sandbox/msb`

@@ -11,8 +11,8 @@ import (
 
 func TestMain(m *testing.M) {
 	// Clear the fixed build CA search paths, so no test reads a dev VM's
-	// /.msb/tls/*. Discovery still honours NODE_EXTRA_CA_CERTS, so a test that
-	// reaches it clears or sets that variable itself.
+	// /.msb/tls/*. Discovery reads only these paths, so an ambient
+	// NODE_EXTRA_CA_CERTS cannot leak into a test's bundle.
 	buildCASourcePaths = nil
 	// Point the process at an isolated microsandbox home before any SDK call, so
 	// the msb-tagged image-cache crossing test never touches the developer's real

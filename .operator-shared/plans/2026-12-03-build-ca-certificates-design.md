@@ -19,7 +19,7 @@ the agents-sandbox case.
 
 - A user-configurable list of additional CA files applies to the launcher's runner-image tool stages.
 - The sandbox case stays zero-config.
-- The trust is build-time only and never reaches the final runner image.
+- The trust is build-time and tool-stage only; it is not installed in the final runner image.
 - The rendered Dockerfile stays reproducible; the CA is a host-dependent build input outside the content identity.
 
 ## Non-goals
@@ -38,14 +38,16 @@ the agents-sandbox case.
 
 ## Zero-config discovery
 
-The launcher unions the configured files with CAs its environment already publishes:
+The launcher unions the configured files with CAs the active runtime publishes:
 
-1. `NODE_EXTRA_CA_CERTS` — agentd sets it to `/.msb/tls/ca.pem` (the interception CA); any environment can use this
-   standard "extra CA" pointer.
-2. `/.msb/tls/host-cas.pem` — opportunistic: the enclosing microsandbox ships the host's trust store here when
+1. `/.msb/tls/host-cas.pem` — opportunistic: the enclosing microsandbox ships the host's trust store here when
    host-CA shipping is enabled, covering a corporate gateway. It is absent otherwise.
-3. `/.msb/tls/ca.pem` — the active interception CA. The distro-store copies are deliberately not read: they can
-   outlive interception, and automatic trust must follow the runtime that is active now.
+2. `/.msb/tls/ca.pem` — the active interception CA.
+
+Discovery reads only these runtime paths. An inherited `NODE_EXTRA_CA_CERTS` is deliberately not a discovery source: it
+is a Node-only pointer that may be stale, and promoting it would widen every installer's trust without an operator
+decision. The distro-store copies are also not read: they can outlive interception, and automatic trust must follow the
+runtime that is active now.
 
 A normal host without a sandbox has none of these, so discovery injects nothing. A corporate user on a normal host
 uses `build-ca-certificates`; that is the reliable path.
@@ -60,13 +62,18 @@ The bundle travels as a build-context file (`agents-sandbox-build-ca.crt`) that 
 file, not a build arg, keeps the bundle clear of the ~128 KiB per-variable environment limit. The stage writes it to
 `/usr/local/share/ca-certificates/agents-sandbox-build-ca.crt`, runs `update-ca-certificates`, and points
 `NODE_EXTRA_CA_CERTS` and `UV_NATIVE_TLS` at it alongside `SSL_CERT_FILE`/`CURL_CA_BUNDLE`. The node, agent, and
-docker stages inherit the tool base. The runner stage does not, so neither the CA nor the CA-only env reaches the final
-image. The rendered Dockerfile is constant; the value is host-dependent and stays out of the content identity.
+docker stages inherit the tool base. The runner stage does not, so the installed trust store and the CA-only env do not
+reach the final image. The bundle file itself is in the same synthetic build context as the project body, so a body that
+broadly copies the context (`COPY . …`) also copies the public certificate, though nothing installs or trusts it there.
+The rendered Dockerfile is constant; the value is host-dependent and stays out of the content identity.
 
 ## Config surface
 
 - `build-ca-certificates` (`[]string` of host file paths), global or project config, with the derived
   `AGENTS_SANDBOX_BUILD_CA_CERTIFICATES` env var (comma-separated). No flag.
+- The paths are read on the host at build time as trusted operator inputs. A path inside the project checkout is a
+  path the agent can modify, so the bytes a build trusts are not the bytes an operator approved; keep configured files
+  outside the checkout (or otherwise operator-controlled).
 - The standalone `build` command and the volume ops read it from the resolved config, like `image-cache-from`; the
   `run`/`shell` path threads it through `runoptions`/`options`/`prepare`.
 
@@ -75,4 +82,8 @@ image. The rendered Dockerfile is constant; the value is host-dependent and stay
 - One-time rebuild: the rendered Dockerfile gains the trust block.
 - A full `host-cas.pem` bundle grows the build context, but it is not bounded by the per-variable environment limit and
   is deduplicated.
-- A changed CA list does not trigger a rebuild, because the final image is unchanged; a changed rendered recipe does.
+- A changed CA list does not trigger a rebuild, because the CA is not installed in the final image; a changed rendered
+  recipe does.
+- Withdrawal is not detected by the build decision: a runner image built while a CA was trusted keeps the executables it
+  downloaded then. To recover after withdrawing CA trust, run `agents-sandbox build -r` (no layer cache) and let the
+  next `run`/`shell` recreate the project VM on the new image; a plain reuse keeps the old image and VM.

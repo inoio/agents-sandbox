@@ -14,8 +14,9 @@ CA. A container does not: it carries its own root store, so an HTTPS download fr
 
 The launcher's own runner-image build needs no step: it auto-detects the sandbox interception CA and adds any CA files
 listed in `build-ca-certificates`, then trusts the bundle only in the earlier tool stages (the agent, Node, and Docker
-installs), carried as a build-context file. Those stages are not part of the final image, so the CA never ships in the
-runner. This recipe is for your project Dockerfile's body (the final stage) and for `docker run`.
+installs), carried as a build-context file. Those stages are not part of the final image, so the tool-stage trust and
+its CA-only environment do not reach the runner. This recipe is for your project Dockerfile's body (the final stage) and
+for `docker run`.
 
 > **Note:** The `Dockerfile` snippets in this recipe add the microsandbox CA to the container's bundle. Everything here
 > applies when interception is active — when a [secret]({% link configuration/secrets.md %}) is configured,
@@ -35,11 +36,12 @@ synthetic context that carries only the launcher's own assets, so a `COPY` of a 
 fails in the launcher's build. Build a derived base image outside the launcher instead, then name it in the project
 Dockerfile.
 
-Copy the CA out of the sandbox into the directory you will build that base image from:
+The launcher builds the runner image with the Docker engine it talks to — the host's daemon, not the in-VM engine the
+agent uses. Copy the CA out of the running sandbox into a directory on that host:
 
 ```console
-$ mkdir ca-base && cd ca-base
-$ cp /usr/local/share/ca-certificates/microsandbox-ca.crt ./microsandbox-ca.crt
+$ mkdir ca-base
+$ agents-sandbox cp vm:/usr/local/share/ca-certificates/microsandbox-ca.crt ./ca-base/microsandbox-ca.crt
 ```
 
 The image you build is a custom base, so it must also meet the [base image
@@ -73,18 +75,15 @@ RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates
  && rm -rf /var/lib/apt/lists/*
 ```
 
-Build the derived base image with the Docker engine the launcher uses for the runner image — the in-VM dockerd, from a
-shell inside the sandbox:
+Build the derived base image with that host engine, from the directory holding the copied CA:
 
 ```console
-$ docker build -t agents-sandbox-ca-base:debian .
+$ docker build -t agents-sandbox-ca-base:debian ca-base
 ```
 
-An image built on the host's Docker daemon is not visible to that engine, so the project Dockerfile's `FROM` would fail
-to resolve. Transfer it first (`docker save` on the host, `docker load` inside the VM), or build it in the VM.
-
-The derived image lives in the VM's Docker data root on the root disk (`/var/lib/agents-sandbox/docker`), so it is
-ephemeral: after a VM recreate, rebuild it before the project build that names it in `FROM`.
+An image built only in the sandbox's in-VM dockerd is not visible to the host engine the launcher uses, so the project
+Dockerfile's `FROM` would fail to resolve. Build (or load) it on the host where the launcher runs. The host image
+persists across VM recreates; rebuild it if you remove it from the host daemon.
 
 Then name it in the project Dockerfile. Every `RUN` in the body that reaches HTTPS trusts the CA from the start:
 

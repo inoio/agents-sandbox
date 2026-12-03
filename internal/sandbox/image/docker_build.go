@@ -463,16 +463,14 @@ func writeTarEntry(tw *tar.Writer, name string, content []byte, mode int64) erro
 // trust without configuration. host-cas.pem is the host trust store when host-CA
 // shipping is enabled; ca.pem is the active interception CA. Both are runtime
 // state: an absent file means this build is not intercepted, so it trusts only
-// its image's normal roots. The paths are a package var so a test can point the
-// lookup at a temporary directory.
+// its image's normal roots. No ambient environment variable widens this set: a
+// CA inherited from the host must be named in build-ca-certificates, so all
+// trust outside the active runtime is an explicit operator decision. The paths
+// are a package var so a test can point the lookup at a temporary directory.
 var buildCASourcePaths = []string{
 	"/.msb/tls/host-cas.pem",
 	"/.msb/tls/ca.pem",
 }
-
-// nodeExtraCACertsEnv is the standard extra-CA pointer agentd sets to the active
-// interception CA. Reading it keeps discovery independent of the path spelling.
-const nodeExtraCACertsEnv = "NODE_EXTRA_CA_CERTS"
 
 // assembleBuildCACertificates returns the PEM bundle the runner-image tool
 // stages trust: the configured extra CA files in order, then the CAs the running
@@ -492,7 +490,7 @@ func assembleBuildCACertificates(configured []string) (string, error) {
 			return "", fmt.Errorf("build CA certificate %s contains no certificate", path)
 		}
 	}
-	for _, path := range buildCASources() {
+	for _, path := range buildCASourcePaths {
 		data, err := os.ReadFile(path)
 		// gomutants:disable-next-line BRANCH_IF reason="a failed os.ReadFile yields nil bytes, so dropping the continue decodes nothing and produces the same bundle"
 		if err != nil {
@@ -506,16 +504,6 @@ func assembleBuildCACertificates(configured []string) (string, error) {
 		bundle.Write(pem.EncodeToMemory(block))
 	}
 	return bundle.String(), nil
-}
-
-// buildCASources returns the CA paths the environment publishes: the standard
-// extra-CA pointer first, then the sandbox's runtime files.
-func buildCASources() []string {
-	var paths []string
-	if path := os.Getenv(nodeExtraCACertsEnv); path != "" {
-		paths = append(paths, path)
-	}
-	return append(paths, buildCASourcePaths...)
 }
 
 // appendCACertificateBlocks decodes every CERTIFICATE block in data and appends

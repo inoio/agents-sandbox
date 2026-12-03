@@ -26,6 +26,11 @@ import (
 	"github.com/inoio/agents-sandbox/internal/termio/termiotest"
 )
 
+// nodeExtraCACertsEnv is set in tests that would otherwise inherit a developer's
+// ambient value. Discovery must not read it: only build-ca-certificates and the
+// active runtime's files grant build trust.
+const nodeExtraCACertsEnv = "NODE_EXTRA_CA_CERTS"
+
 func TestBuildDockerImageReturnsBuildFailure(t *testing.T) {
 	a := agentOpencode(t)
 	dockertest.WithDockerMock(t, &dockertest.MockDockerClient{
@@ -1110,14 +1115,12 @@ func certificatePayloads(t *testing.T, bundle string) []string {
 }
 
 // TestAssembleBuildCACertificatesUnionsConfiguredAndDiscovered pins the bundle's
-// order: the configured files first, then NODE_EXTRA_CA_CERTS, then the runtime
-// sources. It also proves a missing discovered path is skipped.
+// order: the configured files first, then the runtime sources. It also proves a
+// missing discovered path is skipped.
 func TestAssembleBuildCACertificatesUnionsConfiguredAndDiscovered(t *testing.T) {
 	dir := t.TempDir()
 	configured := writeCertificatePEM(t, dir, "configured.pem", "configured")
-	environment := writeCertificatePEM(t, dir, "environment.pem", "environment")
 	discovered := writeCertificatePEM(t, dir, "discovered.pem", "discovered")
-	t.Setenv(nodeExtraCACertsEnv, environment)
 	previous := buildCASourcePaths
 	t.Cleanup(func() { buildCASourcePaths = previous })
 	buildCASourcePaths = []string{filepath.Join(dir, "missing.pem"), discovered}
@@ -1126,15 +1129,18 @@ func TestAssembleBuildCACertificatesUnionsConfiguredAndDiscovered(t *testing.T) 
 	if err != nil {
 		t.Fatalf("assembleBuildCACertificates: %v", err)
 	}
-	want := []string{"configured", "environment", "discovered"}
+	want := []string{"configured", "discovered"}
 	if got := certificatePayloads(t, bundle); !reflect.DeepEqual(got, want) {
 		t.Errorf("bundle payloads = %v, want %v", got, want)
 	}
 }
 
-// TestAssembleBuildCACertificatesReadsNodeExtraCACerts pins the standard extra-CA
-// pointer as a discovery source on its own.
-func TestAssembleBuildCACertificatesReadsNodeExtraCACerts(t *testing.T) {
+// TestAssembleBuildCACertificatesIgnoresAmbientNodeExtraCACerts pins that
+// discovery trusts only the files the active runtime publishes. An inherited
+// NODE_EXTRA_CA_CERTS is a Node-only pointer, not an operator decision to widen
+// every installer's trust, so it must not add a certificate on its own; the
+// explicit build-ca-certificates list is the route for any other CA.
+func TestAssembleBuildCACertificatesIgnoresAmbientNodeExtraCACerts(t *testing.T) {
 	dir := t.TempDir()
 	environment := writeCertificatePEM(t, dir, "environment.pem", "environment")
 	t.Setenv(nodeExtraCACertsEnv, environment)
@@ -1146,8 +1152,8 @@ func TestAssembleBuildCACertificatesReadsNodeExtraCACerts(t *testing.T) {
 	if err != nil {
 		t.Fatalf("assembleBuildCACertificates: %v", err)
 	}
-	if got, want := certificatePayloads(t, bundle), []string{"environment"}; !reflect.DeepEqual(got, want) {
-		t.Errorf("bundle payloads = %v, want %v", got, want)
+	if bundle != "" {
+		t.Errorf("bundle = %q, want empty so an inherited Node pointer adds no trust", bundle)
 	}
 }
 

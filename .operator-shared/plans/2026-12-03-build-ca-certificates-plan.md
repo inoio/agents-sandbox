@@ -4,7 +4,7 @@
 
 **Goal:** Let users trust their own CA during the runner-image build via a `build-ca-certificates` config list, while the sandbox's interception CA stays zero-config.
 
-**Architecture:** A config list of host CA files is threaded to `image.BuildOptions`. The image package unions it with CAs the sandbox publishes (`NODE_EXTRA_CA_CERTS`, `/.msb/tls/host-cas.pem`, `/.msb/tls/ca.pem`), deduplicates PEM certificates, and carries one `agents-sandbox-build-ca.crt` build-context file to the tool base. A
+**Architecture:** A config list of host CA files is threaded to `image.BuildOptions`. The image package unions it with CAs the active runtime publishes (`/.msb/tls/host-cas.pem`, `/.msb/tls/ca.pem`), deduplicates PEM certificates, and carries one `agents-sandbox-build-ca.crt` build-context file to the tool base. A
 context file avoids the per-variable environment limit. The tool base trusts it only there; the runner image is
 unaffected.
 

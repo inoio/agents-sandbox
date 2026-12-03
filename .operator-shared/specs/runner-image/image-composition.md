@@ -46,16 +46,20 @@ and the tool layers cache across bases. The tool base is never part of the runne
 
 **Build-time CA trust.** A runner-image build inside a TLS-intercepting environment runs its tool stages' HTTPS
 downloads through that interception, so the tool base takes a PEM bundle as a build-context file
-(`agents-sandbox-build-ca.crt`): the files configured in `build-ca-certificates`, then the CAs the environment publishes
-(`NODE_EXTRA_CA_CERTS`, `/.msb/tls/host-cas.pem`, `/.msb/tls/ca.pem`). A context file keeps the bundle out of the
-per-variable environment limit. The bundle is empty on a host that neither intercepts nor configures one, and the tool
-base's `COPY` always finds the file; the empty case leaves the block a no-op. The tool base writes it to
+(`agents-sandbox-build-ca.crt`): the files configured in `build-ca-certificates`, then the CAs the active runtime
+publishes (`/.msb/tls/host-cas.pem`, `/.msb/tls/ca.pem`). Discovery reads only those runtime paths; an inherited
+`NODE_EXTRA_CA_CERTS` is not a discovery source, so any CA outside the active runtime is an explicit configuration
+choice. A context file keeps the bundle out of the per-variable environment limit. The bundle is empty on a host that
+neither intercepts nor configures one, and the tool base's `COPY` always finds the file; the empty case leaves the
+block a no-op. The tool base writes it to
 `/usr/local/share/ca-certificates/agents-sandbox-build-ca.crt`, rebuilds the system bundle from that directory with
 `update-ca-certificates`, and points the runtimes that keep their own store at it (`NODE_EXTRA_CA_CERTS`,
 `UV_NATIVE_TLS`). The block is constant in the
 rendered Dockerfile, so the content identity stays reproducible; the bundle is host-dependent and is not part of the
-identity. The trust lives only in the tool stages, which the runner copies from, so neither the CA nor the CA-only env
-reaches the final image. A project Dockerfile body and `docker run` still need the docker CA recipe.
+identity. The trust lives only in the tool stages, which the runner copies from, so the installed certificate store and
+the CA-only env do not reach the final image. The bundle file is in the same synthetic build context as the project
+body, so a body that broadly copies the context (`COPY . …`) also copies the public certificate, though nothing installs
+or trusts it there. A project Dockerfile body and `docker run` still need the docker CA recipe.
 
 **Tool-tree ownership handover.** A plain `COPY --from=agents-sandbox-agent /opt/agents-sandbox /opt/agents-sandbox`
 preserves the source stage's root ownership, so the runner sets the owner at copy time. An agent whose install self-writes
