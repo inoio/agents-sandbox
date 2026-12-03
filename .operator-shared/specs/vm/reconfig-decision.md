@@ -158,9 +158,8 @@ round-trip, and is unaffected.
 `nestedVirtChange` reads the live `nested_virt` flag from the persisted config (`SandboxConfig.NestedVirt`, projected
 by `sandboxConfigFrom` from `Spec.Resources.NestedVirt`). A provider that leaves the field unavailable projects it as
 nil, which is treated as unknown and never triggers, matching the unknown-values rule in
-[specs/architecture/msb-seam.md](../architecture/msb-seam.md). Only a live true with a desired `NestedVirt` of false
-fires — the recreate revokes guest KVM — while a desired true against a false or nil VM keeps the existing
-next-recreate behavior.
+[specs/architecture/msb-seam.md](../architecture/msb-seam.md). Any known live value that differs from the desired one
+fires — enabling recreates to gain guest KVM, disabling recreates to revoke it — while a value that matches keeps.
 
 Until #223 landed, all three compared against an always-empty `cfg.Volumes` and never fired, so a changed `tmp_size`
 or `workspace-quota` on an existing VM was silently ignored until an unrelated recreate — behaviour the launcher's own
