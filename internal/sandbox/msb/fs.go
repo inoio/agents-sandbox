@@ -13,7 +13,12 @@ type SandboxFS interface {
 	Mkdir(ctx context.Context, path string) error
 	Write(ctx context.Context, path string, data []byte) error
 	Read(ctx context.Context, path string) ([]byte, error)
+	List(ctx context.Context, path string) ([]FsEntry, error)
 	Remove(ctx context.Context, path string) error
+	// RemoveDir removes a directory and everything under it.
+	RemoveDir(ctx context.Context, path string) error
+	// Rename renames (or moves) a file or directory within the sandbox.
+	Rename(ctx context.Context, source, destination string) error
 	// CopyFromHost copies a single host file into the sandbox. It does not create
 	// a missing parent directory, so a caller writing to a nested guest path
 	// Mkdirs that parent first.
@@ -24,9 +29,9 @@ type SandboxFS interface {
 
 // realSandboxFS adapts *msbSdk.SandboxFSOps to SandboxFS so the seam's
 // filesystem surface is implemented by a launcher type, not the SDK type. The
-// six read/write operations are promoted from the embedded SDK filesystem; the
-// two transfer methods are explicit so their delegation is unit-testable
-// without the native library.
+// read/write and listing operations are promoted from the embedded SDK
+// filesystem; the two transfer methods are explicit so their delegation is
+// unit-testable without the native library.
 type realSandboxFS struct {
 	*msbSdk.SandboxFSOps
 }

@@ -61,3 +61,14 @@ type LogEntry struct {
 // Metrics is the SDK's resource-usage observation. Optional values stay nil
 // when the runtime cannot measure them; the launcher surfaces it directly.
 type Metrics = msbSdk.Metrics
+
+// FsEntry is one directory-listing entry. It is pure data, so it is an alias of
+// the SDK observation.
+type FsEntry = msbSdk.FsEntry
+
+// FsEntryKindDirectory marks a FsEntry that names a directory, and
+// FsEntryKindFile one that names a regular file.
+const (
+	FsEntryKindDirectory = msbSdk.FsEntryKindDirectory
+	FsEntryKindFile      = msbSdk.FsEntryKindFile
+)

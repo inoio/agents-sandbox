@@ -64,40 +64,34 @@ func TestJobTailLogsRequestsTail(t *testing.T) {
 	}
 }
 
-// TestDetachedHelperMarkedCommand pins the launch shape that carries the
-// helper's identity, with literals: the marker and the env(1) hop are the
-// contract the kill path matches against, so a rename that kept the constants
-// in sync must still fail here.
-func TestDetachedHelperMarkedCommand(t *testing.T) {
+// TestDetachedHelperDirectCommand pins the launch shape, with literals: the
+// helper is its own argv[0], so the guest needs no env(1), and the kill path
+// matches the helper by that binary.
+func TestDetachedHelperDirectCommand(t *testing.T) {
 	args := []string{"-H", "unix:///var/run/docker.sock"}
-	binary, commandArgs := dockerdHelper().markedCommand(args)
+	binary, commandArgs := dockerdHelper().directCommand(args)
 
-	if binary != "env" {
-		t.Errorf("launch binary = %q, want %q", binary, "env")
+	if binary != "dockerd-rootless.sh" {
+		t.Errorf("launch binary = %q, want %q", binary, "dockerd-rootless.sh")
 	}
-	want := []string{
-		"AGENTS_SANDBOX_DETACHED_JOB=dockerd",
-		"dockerd-rootless.sh",
-		"-H",
-		"unix:///var/run/docker.sock",
-	}
-	if !slices.Equal(commandArgs, want) {
-		t.Errorf("launch args = %v, want %v", commandArgs, want)
+	if !slices.Equal(commandArgs, args) {
+		t.Errorf("launch args = %v, want %v", commandArgs, args)
 	}
 	// The helper's own arguments are copied, never aliased: the caller keeps
 	// using the slice it passed.
-	if !slices.Equal(args, []string{"-H", "unix:///var/run/docker.sock"}) {
-		t.Errorf("caller args = %v, want them unchanged", args)
+	args[0] = "-H"
+	args[1] = "changed"
+	if !slices.Equal(commandArgs, []string{"-H", "unix:///var/run/docker.sock"}) {
+		t.Errorf("launch args aliased the caller's slice: %v", commandArgs)
 	}
 }
 
-// TestDetachedHelperMarkerlessFallbackScope pins the exact scope of the
-// transitional marker-less fallback: a marker-less command matches only the
-// helper whose binary is its argv[0], whatever other arguments it carries, and
-// nothing else. The fallback exists for helpers started by a launcher that
-// predates the marker, so it must not widen into a catch-all — matching more
-// binaries, a path to one, or a marker-less shape that is not the helper.
-func TestDetachedHelperMarkerlessFallbackScope(t *testing.T) {
+// TestDetachedHelperBinaryMatchScope pins the exact scope of the direct-launch
+// match: a command matches only the helper whose binary is its argv[0], whatever
+// other arguments it carries, and nothing else. The match must not widen into a
+// catch-all — matching more binaries, a path to one, or a shape that is not the
+// helper.
+func TestDetachedHelperBinaryMatchScope(t *testing.T) {
 	tests := []struct {
 		name    string
 		helper  detachedHelper

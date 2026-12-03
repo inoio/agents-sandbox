@@ -2,10 +2,13 @@ package vm
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"os"
 	"path/filepath"
 
 	"github.com/inoio/agents-sandbox/internal/agent"
+	"github.com/inoio/agents-sandbox/internal/git"
 	"github.com/inoio/agents-sandbox/internal/sandbox/mounts"
 	"github.com/inoio/agents-sandbox/internal/sandbox/msb"
 	"github.com/inoio/agents-sandbox/internal/sandbox/options"
@@ -14,15 +17,27 @@ import (
 
 const defaultTargetDir = mounts.WorkspaceMountPath
 
-// validateWorktreeBase confirms the base ref resolves among existing local refs
-// inside the VM. It never fetches: the ref must already be present locally.
-func validateWorktreeBase(ctx context.Context, sb msb.Sandbox, dir, base string) error {
-	out, err := sb.Exec(ctx, "git", []string{"-C", dir, "rev-parse", "--verify", base + "^{commit}"}, msb.ExecRequest{})
+// resolveWorktreeBase resolves a worktree base in the host checkout. The guest
+// /workspace bind is the same repository, so resolving on the host keeps git out
+// of the guest. It is a test seam.
+var resolveWorktreeBase = func(base string) error {
+	cwd, err := os.Getwd()
+	if err != nil {
+		return err
+	}
+	return git.ResolveCommit(cwd, base)
+}
+
+// validateWorktreeBase confirms the base ref resolves among the checkout's
+// existing local refs. It never fetches: the ref must already be present
+// locally.
+func validateWorktreeBase(base string) error {
+	err := resolveWorktreeBase(base)
+	if errors.Is(err, git.ErrRevisionNotFound) {
+		return fmt.Errorf("base %q does not resolve locally (no fetch is performed)", base)
+	}
 	if err != nil {
 		return fmt.Errorf("check base %q: %w", base, err)
-	}
-	if !out.Success() {
-		return fmt.Errorf("base %q does not resolve locally (no fetch is performed)", base)
 	}
 	return nil
 }
@@ -136,7 +151,7 @@ func ResolveTarget(
 	}
 
 	if spec.Base != "" {
-		if err = validateWorktreeBase(ctx, sb, defaultDir, spec.Base); err != nil {
+		if err = validateWorktreeBase(spec.Base); err != nil {
 			return "", fmt.Errorf("worktree %q: %w", spec.Name, err)
 		}
 	}

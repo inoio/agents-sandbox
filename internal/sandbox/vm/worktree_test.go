@@ -3,13 +3,13 @@ package vm
 import (
 	"context"
 	"errors"
-	"fmt"
 	"maps"
 	"slices"
 	"strings"
 	"testing"
 
 	"github.com/inoio/agents-sandbox/internal/agent"
+	"github.com/inoio/agents-sandbox/internal/git"
 	"github.com/inoio/agents-sandbox/internal/sandbox/mounts"
 	"github.com/inoio/agents-sandbox/internal/sandbox/msb"
 	"github.com/inoio/agents-sandbox/internal/sandbox/msb/msbtest"
@@ -21,23 +21,25 @@ import (
 // local checkout (no fetch is performed), and that a check that cannot run
 // keeps its cause.
 func TestValidateWorktreeBase(t *testing.T) {
-	const check = "git -C /w/feat rev-parse --verify %s^{commit}"
-	execFailed := errors.New("exec failed")
+	original := resolveWorktreeBase
+	t.Cleanup(func() { resolveWorktreeBase = original })
 
-	sb := &msbtest.MockSandbox{ExecOut: map[string]msb.ShellResult{
-		fmt.Sprintf(check, "main"): msbtest.NewTestResult(true, 0, "abc123", "", nil),
-		fmt.Sprintf(check, "nope"): msbtest.NewTestResult(false, 128, "", "unknown revision", nil),
-	}}
-	if err := validateWorktreeBase(context.Background(), sb, "/w/feat", "main"); err != nil {
+	resolveWorktreeBase = func(string) error { return nil }
+	if err := validateWorktreeBase("main"); err != nil {
 		t.Errorf("resolvable base: %v", err)
 	}
-	if err := validateWorktreeBase(context.Background(), sb, "/w/feat", "nope"); err == nil ||
+
+	resolveWorktreeBase = func(string) error { return git.ErrRevisionNotFound }
+	if err := validateWorktreeBase("nope"); err == nil ||
 		!strings.Contains(err.Error(), `base "nope" does not resolve locally`) {
 		t.Errorf("unresolvable base error = %v, want it refused", err)
 	}
-	err := validateWorktreeBase(context.Background(), &msbtest.MockSandbox{ExecErr: execFailed}, "/w/feat", "main")
-	if !errors.Is(err, execFailed) {
-		t.Errorf("failed check error = %v, want it to wrap %v", err, execFailed)
+
+	checkFailed := errors.New("check failed")
+	resolveWorktreeBase = func(string) error { return checkFailed }
+	err := validateWorktreeBase("main")
+	if !errors.Is(err, checkFailed) {
+		t.Errorf("failed check error = %v, want it to wrap %v", err, checkFailed)
 	}
 }
 
@@ -100,7 +102,7 @@ func TestResolveTargetStopsAtTheFailingStep(t *testing.T) {
 		base     string
 		outputs  map[string]msb.ShellResult
 		failing  string // the command whose shell call fails with cause
-		execErr  error
+		baseErr  error
 		wantText []string
 		wantNot  []string // commands that must not run
 	}{
@@ -143,7 +145,7 @@ func TestResolveTargetStopsAtTheFailingStep(t *testing.T) {
 		{
 			name:     "base cannot be checked",
 			base:     "develop",
-			execErr:  cause,
+			baseErr:  cause,
 			wantText: []string{`worktree "feat-x"`},
 			wantNot:  []string{"create"},
 		},
@@ -168,7 +170,10 @@ func TestResolveTargetStopsAtTheFailingStep(t *testing.T) {
 			outputs := map[string]msb.ShellResult{"resolve": ok(`{}`), "list": ok(`[]`), "create": ok(`{}`)}
 			maps.Copy(outputs, tc.outputs)
 			calls := &[]string{}
-			mock := &msbtest.MockSandbox{ShellOut: outputs, ShellCalls: calls, ExecErr: tc.execErr}
+			mock := &msbtest.MockSandbox{ShellOut: outputs, ShellCalls: calls}
+			original := resolveWorktreeBase
+			t.Cleanup(func() { resolveWorktreeBase = original })
+			resolveWorktreeBase = func(string) error { return tc.baseErr }
 			var sb msb.Sandbox = mock
 			if tc.failing != "" {
 				sb = failingCommandSandbox{MockSandbox: mock, command: tc.failing, err: cause}
@@ -184,7 +189,7 @@ func TestResolveTargetStopsAtTheFailingStep(t *testing.T) {
 			if err == nil {
 				t.Fatal("ResolveTarget succeeded, want the step's failure")
 			}
-			if (tc.failing != "" || tc.execErr != nil) && !errors.Is(err, cause) {
+			if (tc.failing != "" || tc.baseErr != nil) && !errors.Is(err, cause) {
 				t.Errorf("error = %v, want it to wrap %v", err, cause)
 			}
 			for _, want := range tc.wantText {
@@ -381,10 +386,17 @@ func TestResolveTargetReuseWarnsIgnoredBase(t *testing.T) {
 }
 
 // TestResolveTargetReuseIgnoresUnresolvableBase pins the ordering constraint:
-// the base is validated only on the create path, never on reuse. The failing
-// ExecOut entry is never consulted under the correct ordering, so the call
-// succeeds; if validation were moved ahead of the reuse check it would fail.
+// the base is validated only on the create path, never on reuse. The resolver
+// fails the test if it is consulted, so a call that succeeds proves validation
+// did not run ahead of the reuse check.
 func TestResolveTargetReuseIgnoresUnresolvableBase(t *testing.T) {
+	original := resolveWorktreeBase
+	t.Cleanup(func() { resolveWorktreeBase = original })
+	resolveWorktreeBase = func(string) error {
+		t.Error("reuse must not validate the base")
+		return git.ErrRevisionNotFound
+	}
+
 	ui := &termiotest.Mock{}
 	provider := mustWorktreeProvider(t)
 	existing := "/home/dev/.local/share/opencode/worktree/abc/foo"
@@ -393,17 +405,7 @@ func TestResolveTargetReuseIgnoresUnresolvableBase(t *testing.T) {
 			provider.WorktreeListCmd(agent.WorktreeProject{}): msbtest.NewTestResult(true, 0,
 				`["`+existing+`"]`, "", nil),
 		},
-		ExecOut: map[string]msb.ShellResult{
-			"git -C /workspace rev-parse --verify main^{commit}": msbtest.NewTestResult(
-				false,
-				128,
-				"",
-				"unknown revision",
-				nil,
-			),
-		},
 		ShellCalls: &[]string{},
-		ExecCalls:  &[]string{},
 	}
 	dir, err := ResolveTarget(
 		context.Background(),
@@ -418,9 +420,6 @@ func TestResolveTargetReuseIgnoresUnresolvableBase(t *testing.T) {
 	}
 	if dir != existing {
 		t.Errorf("got dir %q, want reused worktree %q", dir, existing)
-	}
-	if len(*sb.ExecCalls) != 0 {
-		t.Errorf("reuse must not validate the base; exec calls: %v", *sb.ExecCalls)
 	}
 	found := false
 	for _, w := range ui.WarnCalls {
@@ -472,6 +471,14 @@ func TestResolveTargetCreatesWithoutBase(t *testing.T) {
 }
 
 func TestResolveTargetCreatesWithBaseValidatesAndSendsStartCommand(t *testing.T) {
+	original := resolveWorktreeBase
+	t.Cleanup(func() { resolveWorktreeBase = original })
+	var validated string
+	resolveWorktreeBase = func(base string) error {
+		validated = base
+		return nil
+	}
+
 	ui := &termiotest.Mock{}
 	provider := mustWorktreeProvider(t)
 	createCmd := provider.WorktreeCreateCmd(agent.WorktreeSpec{Name: "feat-x", Base: "main"}, agent.WorktreeProject{})
@@ -486,17 +493,7 @@ func TestResolveTargetCreatesWithBaseValidatesAndSendsStartCommand(t *testing.T)
 				nil,
 			),
 		},
-		ExecOut: map[string]msb.ShellResult{
-			"git -C /workspace rev-parse --verify main^{commit}": msbtest.NewTestResult(
-				true,
-				0,
-				"abc123",
-				"",
-				nil,
-			),
-		},
 		ShellCalls: &[]string{},
-		ExecCalls:  &[]string{},
 	}
 	dir, err := ResolveTarget(
 		context.Background(),
@@ -512,8 +509,8 @@ func TestResolveTargetCreatesWithBaseValidatesAndSendsStartCommand(t *testing.T)
 	if want := "/workspace/worktrees/feat-x"; dir != want {
 		t.Errorf("got dir %q, want %q", dir, want)
 	}
-	if !slices.Contains(*sb.ExecCalls, "git -C /workspace rev-parse --verify main^{commit}") {
-		t.Errorf("expected base validated against the launch directory; exec calls: %v", *sb.ExecCalls)
+	if validated != "main" {
+		t.Errorf("validated base = %q, want %q", validated, "main")
 	}
 	found := false
 	for _, call := range *sb.ShellCalls {
@@ -528,6 +525,10 @@ func TestResolveTargetCreatesWithBaseValidatesAndSendsStartCommand(t *testing.T)
 }
 
 func TestResolveTargetCreateFailsOnUnresolvableBase(t *testing.T) {
+	original := resolveWorktreeBase
+	t.Cleanup(func() { resolveWorktreeBase = original })
+	resolveWorktreeBase = func(string) error { return git.ErrRevisionNotFound }
+
 	ui := &termiotest.Mock{}
 	provider := mustWorktreeProvider(t)
 	createCmd := provider.WorktreeCreateCmd(agent.WorktreeSpec{Name: "feat-x", Base: "nope"}, agent.WorktreeProject{})
@@ -539,15 +540,6 @@ func TestResolveTargetCreateFailsOnUnresolvableBase(t *testing.T) {
 				0,
 				`{"directory":"/workspace/worktrees/feat-x"}`,
 				"",
-				nil,
-			),
-		},
-		ExecOut: map[string]msb.ShellResult{
-			"git -C /workspace rev-parse --verify nope^{commit}": msbtest.NewTestResult(
-				false,
-				128,
-				"",
-				"unknown revision",
 				nil,
 			),
 		},

@@ -371,6 +371,31 @@ func TestPrefillVolumeRunsCopyCommand(t *testing.T) {
 	}
 }
 
+func TestPrefillVolumeCopiesWithTarNotGuestCP(t *testing.T) {
+	dockertest.WithNoopDockerMock(t)
+	ui := &termiotest.Mock{}
+	execs := &[]string{}
+	prefillSandbox := &msbtest.MockSandbox{Name_: "prefill", ExecCalls: execs}
+	client := &msbtest.MockMsbClient{CreatedSandbox: prefillSandbox}
+	vm := NewManager(docker.Get())
+
+	err := vm.PrefillVolume(
+		context.Background(),
+		client,
+		state.Key{Slug: "myproject", Agent: "opencode"},
+		"test-home-vol",
+		image.ImageInfo{DockerTag: "agents-sandbox/runner-test:latest", Ref: "agents-sandbox/runner-test:latest"},
+		ui,
+	)
+	require.NoError(t, err)
+	require.Len(t, *execs, 1)
+	script := strings.TrimPrefix((*execs)[0], "sh -c ")
+	require.Contains(t, script, "tar -C /home/dev")
+	require.Contains(t, script, "tar -C "+homeMount)
+	require.Contains(t, script, "chown -R dev:dev "+homeMount)
+	require.NotContains(t, script, "cp ")
+}
+
 func TestPrefillVolume_DestroyToleratesReplaced(t *testing.T) {
 	dockertest.WithNoopDockerMock(t)
 	ui := &termiotest.Mock{}
@@ -836,7 +861,7 @@ func TestPrefillVolume_ExecFails(t *testing.T) {
 	if err == nil {
 		t.Fatal("expected error, got nil")
 	}
-	if !strings.Contains(err.Error(), "prefill cp") || errors.Unwrap(err) == nil {
+	if !strings.Contains(err.Error(), "prefill copy") || errors.Unwrap(err) == nil {
 		t.Errorf("error = %v, want the prefill copy failure wrapping its cause", err)
 	}
 }
@@ -847,11 +872,11 @@ func TestPrefillVolume_ExecExitFailure(t *testing.T) {
 	mock.CreateSandboxFn = func(_ context.Context, _ string, _ msb.SandboxSpec) (msb.Sandbox, error) {
 		return msbtest.NewMockSandbox(msbtest.SandboxOpts{
 			ExecOut: map[string]msb.ShellResult{
-				"sh -c cp -a /home/dev/. /mnt/home/ && chown -R dev:dev /mnt/home": msbtest.NewTestResult(
+				"sh -c " + prefillScript(): msbtest.NewTestResult(
 					false,
 					1,
 					"",
-					"cp: permission denied",
+					"tar: permission denied",
 					nil,
 				),
 			},
@@ -871,7 +896,7 @@ func TestPrefillVolume_ExecExitFailure(t *testing.T) {
 	if err == nil {
 		t.Fatal("expected error, got nil")
 	}
-	if !strings.Contains(err.Error(), "prefill cp failed") {
+	if !strings.Contains(err.Error(), "prefill copy failed") {
 		t.Errorf("error = %v, want the prefill copy failure with its exit status", err)
 	}
 }

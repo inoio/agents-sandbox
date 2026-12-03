@@ -467,7 +467,7 @@ func TestStartDockerdIfPresentLaunchesMarkedJob(t *testing.T) {
 	if err := StartDockerdIfPresent(context.Background(), sb, &ui, 0); err != nil {
 		t.Fatalf("StartDockerdIfPresent: %v", err)
 	}
-	assertDetachedHelperLaunch(t, *calls, "dockerd", "dockerd-rootless.sh")
+	assertDetachedHelperLaunch(t, *calls, "dockerd-rootless.sh")
 	// The engine runs rootless as dev, never as root: the launch carries dev
 	// explicitly and the runtime directory that holds its socket and state.
 	spec := (*calls)[0].Spec
@@ -608,9 +608,12 @@ func TestStartDockerdRequiresTheRootlessEntrypoint(t *testing.T) {
 }
 
 func TestStartDockerdIfPresentContinuesAfterCleanupError(t *testing.T) {
+	original := cleanDockerdResidue
+	t.Cleanup(func() { cleanDockerdResidue = original })
+	cleanDockerdResidue = func(context.Context, msb.Sandbox) error { return errors.New("residue boom") }
+
 	ui := termiotest.NewTestMock(t)
 	sb := newCountingSandbox(1)
-	sb.cleanupErr = errors.New("residue boom")
 
 	if err := StartDockerdIfPresent(context.Background(), sb, &ui, 0); err != nil {
 		t.Fatalf("residue cleanup failure must be non-fatal, got: %v", err)
@@ -661,25 +664,81 @@ func TestTimeoutErrorIncludesJobLog(t *testing.T) {
 	}
 }
 
-// TestDockerdCleanupCmdRemovesRootlessResidue pins the residue a killed engine
-// job may leave: the job kill owns the engine itself, while helper processes
-// and the runtime directory's sockets, pid files, and state are cleared so the
-// fresh launch starts clean.
-func TestDockerdCleanupCmdRemovesRootlessResidue(t *testing.T) {
-	for _, want := range []string{
-		"pkill -KILL -x containerd",
-		"pkill -KILL -x slirp4netns",
-		"find /run/agents-sandbox/docker -mindepth 1 -delete",
-	} {
-		if !strings.Contains(dockerdCleanupCmd, want) {
-			t.Errorf("dockerdCleanupCmd missing %q:\n%s", want, dockerdCleanupCmd)
+// TestDockerdHelperKillCmdUsesShellBuiltins pins that the helper kill needs only
+// the shell: a custom base provides no pkill.
+func TestDockerdHelperKillCmdUsesShellBuiltins(t *testing.T) {
+	cmd := killDockerdHelpersCmd(dockerdHelperProcesses)
+	for _, want := range []string{"/proc/[0-9]*/comm", "containerd", "slirp4netns", "kill -KILL"} {
+		if !strings.Contains(cmd, want) {
+			t.Errorf("killDockerdHelpersCmd missing %q:\n%s", want, cmd)
 		}
 	}
-	if strings.Contains(dockerdCleanupCmd, "-x dockerd") || strings.Contains(dockerdCleanupCmd, "-x rootlesskit") {
-		t.Errorf("dockerdCleanupCmd must not kill dockerd (job kill owns that):\n%s", dockerdCleanupCmd)
+	for _, unwanted := range []string{"pkill", "killall", "find "} {
+		if strings.Contains(cmd, unwanted) {
+			t.Errorf("killDockerdHelpersCmd must not invoke %q:\n%s", unwanted, cmd)
+		}
 	}
-	if strings.HasSuffix(dockerdCleanupCmd, "&") {
-		t.Errorf("dockerdCleanupCmd must not background anything:\n%s", dockerdCleanupCmd)
+}
+
+// TestClearDockerdResidueRemovesTheRuntimeDirectory pins the residue a killed
+// engine job may leave: the job kill owns the engine itself, while helper
+// processes are killed and the runtime directory's sockets, pid files, and state
+// are removed so the fresh launch starts clean. The whole directory is removed
+// because launch preparation recreates it.
+func TestClearDockerdResidueRemovesTheRuntimeDirectory(t *testing.T) {
+	fs := msbtest.NewTestFS(map[string][]byte{dockerdRuntimeDir: nil})
+	fs.Entries = map[string][]msb.FsEntry{
+		dockerdRuntimeDir: {
+			{Path: dockerdRuntimeDir + "/rootlesskit", Kind: msb.FsEntryKindDirectory},
+			{Path: dockerdRuntimeDir + "/docker.sock", Kind: msb.FsEntryKindFile},
+		},
+	}
+	sb := &userRecordingSandbox{MockSandbox: &msbtest.MockSandbox{FSValue_: fs}}
+
+	if err := clearDockerdResidue(context.Background(), sb); err != nil {
+		t.Fatalf("clearDockerdResidue: %v", err)
+	}
+	if !slices.Equal(fs.RemovedDirs, []string{dockerdRuntimeDir + "/rootlesskit"}) {
+		t.Errorf("removed dirs = %v, want the runtime directory's subdirectory", fs.RemovedDirs)
+	}
+	if !slices.Equal(fs.Removed, []string{dockerdRuntimeDir + "/docker.sock"}) {
+		t.Errorf("removed = %v, want the runtime directory's socket", fs.Removed)
+	}
+	if len(sb.commands) != 1 || sb.users[0] != guest.RootUser {
+		t.Fatalf("kill ran as %v via %v, want one root command", sb.users, sb.commands)
+	}
+	if !strings.Contains(sb.commands[0], "containerd") {
+		t.Errorf("kill command = %q, want the helper names", sb.commands[0])
+	}
+}
+
+// TestClearDockerdResidueLeavesAMissingRuntimeDirectory pins that a fresh VM,
+// whose launch preparation has not created the runtime directory yet, is not an
+// error.
+func TestClearDockerdResidueLeavesAMissingRuntimeDirectory(t *testing.T) {
+	fs := msbtest.NewTestFS(nil)
+	sb := &msbtest.MockSandbox{FSValue_: fs}
+
+	if err := clearDockerdResidue(context.Background(), sb); err != nil {
+		t.Fatalf("clearDockerdResidue: %v", err)
+	}
+	if len(fs.RemovedDirs) != 0 {
+		t.Errorf("removed dirs = %v, want none for a missing runtime directory", fs.RemovedDirs)
+	}
+}
+
+// TestClearDockerdResidueReportsAFailedRemoval pins that a removal failure is
+// surfaced for the caller's verbose note rather than silently leaving residue.
+func TestClearDockerdResidueReportsAFailedRemoval(t *testing.T) {
+	fs := msbtest.NewTestFS(map[string][]byte{dockerdRuntimeDir: nil})
+	fs.Entries = map[string][]msb.FsEntry{
+		dockerdRuntimeDir: {{Path: dockerdRuntimeDir + "/rootlesskit", Kind: msb.FsEntryKindDirectory}},
+	}
+	fs.RemoveDirErr = errors.New("remove boom")
+	sb := &msbtest.MockSandbox{FSValue_: fs}
+
+	if err := clearDockerdResidue(context.Background(), sb); !errors.Is(err, fs.RemoveDirErr) {
+		t.Errorf("clearDockerdResidue = %v, want %v", err, fs.RemoveDirErr)
 	}
 }
 

@@ -77,7 +77,7 @@ func TestEnsureDetachedServiceKillsStaleThenLaunchesAndAwaits(t *testing.T) {
 	if !stale.DidKill {
 		t.Error("the stale service job was not killed before the launch")
 	}
-	assertDetachedHelperLaunch(t, *calls, "dockerd", dockerdRootlessBinary)
+	assertDetachedHelperLaunch(t, *calls, dockerdRootlessBinary)
 	if !slices.Contains(ui.VerboseCalls, "pre-check: not yet") {
 		t.Errorf("verbose calls = %v, want the pre-check detail", ui.VerboseCalls)
 	}

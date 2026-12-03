@@ -1,5 +1,5 @@
 ---
-description: Contract for running dockerd and the agent serve daemon as microsandbox runtime-owned detached jobs (ExecDetached/Job) instead of shell-backgrounded nohup processes; health-probe readiness with Job.Inspect crash detection and Job.Logs on failure, no shell fallback, command-line marker identity for current-generation kill rediscovery that tolerates a job left by an earlier boot, the running-container idle-stop warning, and the v0.7.11 idle fix that made re-landing safe.
+description: Contract for running dockerd and the agent serve daemon as microsandbox runtime-owned detached jobs (ExecDetached/Job) instead of shell-backgrounded nohup processes; health-probe readiness with Job.Inspect crash detection and Job.Logs on failure, no shell fallback, direct-binary identity for current-generation kill rediscovery that also matches a legacy command-line marker, the running-container idle-stop warning, and the v0.7.11 idle fix that made re-landing safe.
 read_if: Working on the VM's dockerd/agent-serve startup, readiness, or restart in internal/sandbox/detached (with the recipe's adapters) and internal/sandbox/guest (the account identity), the msb detached-job seam, the agent DaemonProvider daemon command, or the VM idle timeout.
 ---
 
@@ -25,26 +25,26 @@ read_if: Working on the VM's dockerd/agent-serve startup, readiness, or restart 
   interprets the unit) and the last health-probe detail instead of a logfile read.
 - **No live log streaming.** `JobLogQuery.Follow` is deliberately unused; verbose behaviour is unchanged (the daemon's
   per-poll detail is still logged) and job logs are read only on failure/timeout.
-- **Idempotency is health-probe based, with a command-line identity.** A healthy dockerd/daemon is left running; before
+- **Idempotency is health-probe based, with a direct-binary identity.** A healthy dockerd/daemon is left running; before
   (re)starting, any live job belonging to the helper is killed first. The jobs ABI exposes no labels — `JobInfo` carries
-  the id, the recorded command, and the process state, nothing naming a helper — so identity is embedded in the command
-  line: a helper launches as `env AGENTS_SANDBOX_DETACHED_JOB=<dockerd|agent-daemon> <binary> <args…>` (`env` execs the
-  helper, so the process, exit code, and logs stay the helper's), and rediscovery matches the marker at `JobInfo.Command[0:2]` (the
-  default `ListJobs` → `GetJob(id)` → `Kill`). Listing is the default, not `WithAllJobs`: the default returns only the
-  current runtime generation's **active** jobs, while `WithAllJobs` also returns retained **terminal** records — finished
-  jobs, including ones an earlier boot left behind, whose owning runtime is gone — which can never be killed and so only
-  flood every restart with spurious failures. A `Job.Kill` the runtime answers with `job_not_running` is the desired end
-  state, not a failure: the job already finished, or it belongs to an earlier runtime generation (the SDK reports the
-  boot-id mismatch with that same code), and that case is logged as an already-stopped note. Identity independent of the
-  helper's arguments is what makes a helper left behind by an older launcher killable after a flag/log-format change;
-  matching the full binary+args missed it and the fresh helper then raced it for the socket/port, surfacing as "exited
-  before becoming ready" (#343).
-- **Transition: marker-less helpers.** A helper started by a launcher that predates the marker carries none, so it is
-  matched by the helper's binary instead — the shape every earlier launcher produced, and safe because released
-  launchers only ever ran dockerd and the agent daemon as detached jobs (interactive sessions are attached, not jobs).
-  The fallback is exactly that equivalence, no wider: a marker-less command matches only when its `argv[0]` is the
-  helper's binary, so a marker-less `containerd`, a path to the binary, or a shell command naming it is not a helper.
-  `TestDetachedHelperMarkerlessFallbackScope` pins that scope.
+  the id, the recorded command, and the process state, nothing naming a helper — so identity is the launched binary: a
+  helper launches directly as `<binary> <args…>`, and rediscovery matches `JobInfo.Command[0]` against the helper's
+  launch or legacy binary (the default `ListJobs` → `GetJob(id)` → `Kill`). Matching the binary rather than the full
+  argument list is what makes a helper left behind by an older launcher killable after a flag/log-format change; matching
+  the full binary+args missed it and the fresh helper then raced it for the socket/port, surfacing as "exited before
+  becoming ready" (#343). Listing is the default, not `WithAllJobs`: the default returns only the current runtime
+  generation's **active** jobs, while `WithAllJobs` also returns retained **terminal** records — finished jobs, including
+  ones an earlier boot left behind, whose owning runtime is gone — which can never be killed and so only flood every
+  restart with spurious failures. A `Job.Kill` the runtime answers with `job_not_running` is the desired end state, not a
+  failure: the job already finished, or it belongs to an earlier runtime generation (the SDK reports the boot-id mismatch
+  with that same code), and that case is logged as an already-stopped note.
+- **Legacy marker.** A release before direct launching launched every helper as
+  `env AGENTS_SANDBOX_DETACHED_JOB=<dockerd|agent-daemon> <binary> <args…>` (`env` execs the helper, so the process, exit
+  code, and logs stayed the helper's). The matcher still recognizes that marker at `Command[0:2]`, so a job left by that
+  release is killed instead of racing the fresh one. The marker is why `env` remains a *matching* shape only, not a
+  launch requirement. The match is exactly the equivalence, no wider: a command matches only when `argv[0]` is the
+  helper's binary, or when the first two arguments are the marker, so an unrelated `containerd`, a path to the binary,
+  or a shell command naming it is not a helper. `TestDetachedHelperBinaryMatchScope` pins that scope.
 - **One daemon per VM, so the daemon marker needs no agent.** Project VMs are named and labelled per
   `(slug, agent)` (`specs/identity/artifact-naming.md`), so a VM hosts exactly one agent's serve daemon and the agent-independent
   `agent-daemon` marker cannot target another agent's helper; `killJobs` only ever lists that VM's jobs.
@@ -58,17 +58,18 @@ read_if: Working on the VM's dockerd/agent-serve startup, readiness, or restart 
   timeout. This is accepted rather than mitigated with legacy `pkill` cleanup (the no-fallback rule): VMs are ephemeral,
   and a stop/start relaunches both as jobs.
 - **The Docker engine job is rootless.** It launches `dockerd-rootless.sh` as `dev` with
-  `XDG_RUNTIME_DIR=/run/agents-sandbox/docker`, under the `dockerd` marker; a marker-less helper still matches by the
-  `dockerd` binary, so a rootful engine an older launcher left is killed. Before each launch, as root,
+  `XDG_RUNTIME_DIR=/run/agents-sandbox/docker`; a helper left by an older launcher matches by the `dockerd` binary (or
+  its legacy marker), so a rootful engine is killed. Before each launch, as root,
   `prepareRootlessDockerd` fails with a `--rebuild` hint when the image has `dockerd` but no `dockerd-rootless.sh`
   (never a rootful fallback), then makes `/dev/net/tun` and `/dev/fuse` `0666` (the guest recreates them `0600` each
   boot), creates the `dev`-owned runtime directory (`0700`) and data root `/var/lib/agents-sandbox/docker`, and links
   `/var/run/docker.sock` to the rootless socket, so clients and the `docker info`/`docker ps -q` probes need no
   `DOCKER_HOST`. See `adr/0002-rootless-docker-engine.md`.
 - **Engine teardown keeps residue cleanup.** Killing the engine job tears down rootlesskit and dockerd, but a
-  `containerd` or `slirp4netns` helper and the runtime directory's sockets, pid files, and state may survive, so a
-  minimal shell cleanup (`pkill -KILL -x` of those two, then emptying the runtime directory) runs before a restart. The
-  job kill owns the engine itself.
+  `containerd` or `slirp4netns` helper and the runtime directory's sockets, pid files, and state may survive. Before a
+  restart the launcher kills those two by scanning `/proc` with the shell's `kill` builtin (no `pkill`), then empties the
+  runtime directory through the sandbox filesystem API (no `find`), so a custom base needs neither. The job kill owns the
+  engine itself.
 - **dockerd's arguments.** The request is built as arguments (`dockerdArgs`) and passed to `ExecDetached`, not as a
   shell string: `--config-file /etc/docker/daemon.json` when the image has that file, `--data-root`, and the storage
   driver. The default driver is `fuse-overlayfs` when `guestSupportsFuseOverlayfs` passes (the `fuse-overlayfs` binary

@@ -74,15 +74,23 @@ const (
 	// opened the device.
 	fuseOverlayfsProbeCmd = "command -v fuse-overlayfs >/dev/null 2>&1 && " +
 		"[ -c /dev/fuse ] && [ -r /dev/fuse ] && [ -w /dev/fuse ]"
-
-	// dockerdCleanupCmd removes the residue a killed engine job can leave.
-	// Killing the job tears down rootlesskit and dockerd, but helper processes
-	// and the runtime directory's sockets, pid files, and state may survive, so
-	// they are cleared explicitly before a restart.
-	dockerdCleanupCmd = "pkill -KILL -x containerd >/dev/null 2>&1 || true; " +
-		"pkill -KILL -x slirp4netns >/dev/null 2>&1 || true; " +
-		"find " + dockerdRuntimeDir + " -mindepth 1 -delete >/dev/null 2>&1 || true"
 )
+
+// dockerdHelperProcesses are the helper processes a killed engine job can leave
+// behind. Killing the job tears down rootlesskit and dockerd, but not these, so
+// they are cleared explicitly before a restart.
+var dockerdHelperProcesses = []string{"containerd", "slirp4netns"}
+
+// killDockerdHelpersCmd kills the named processes using only the shell. It
+// replaces pkill, which a custom base need not provide: the loop reads each
+// process's exact name from /proc and uses the shell's kill builtin.
+func killDockerdHelpersCmd(names []string) string {
+	return "for comm in /proc/[0-9]*/comm; do " +
+		"read -r name < \"$comm\" 2>/dev/null || continue; " +
+		"case \"$name\" in " + strings.Join(names, "|") + ") " +
+		"pid=${comm#/proc/}; kill -KILL \"${pid%%/*}\" 2>/dev/null || true ;; esac; " +
+		"done"
+}
 
 // The readiness window must exceed dockerd's 15s containerd start timeout, so a
 // restart has time to come up before the poll gives up.
@@ -255,8 +263,7 @@ func StartDockerdIfPresent(ctx context.Context, sb msb.Sandbox, ui termio.Logger
 		// launch. Best-effort: a failure is reported and the readiness probe
 		// decides.
 		cleanup: func(cleanupCtx context.Context) error {
-			_, cleanupErr := sb.Shell(cleanupCtx, dockerdCleanupCmd, msb.ExecRequest{User: guest.RootUser})
-			return cleanupErr
+			return cleanDockerdResidue(cleanupCtx, sb)
 		},
 		timeout:            resolvedReadyTimeout(readyTimeout, dockerdReadyTimeout),
 		pollInterval:       dockerdPollInterval,
@@ -265,6 +272,47 @@ func StartDockerdIfPresent(ctx context.Context, sb msb.Sandbox, ui termio.Logger
 		closeNote:          "closing dockerd job handle failed: %v",
 		cleanupNote:        "dockerd residue cleanup failed (continuing): %v",
 	})
+}
+
+// cleanDockerdResidue is a test seam for the best-effort cleanup before a
+// restart.
+var cleanDockerdResidue = clearDockerdResidue
+
+// clearDockerdResidue removes what a killed engine job can leave behind: its
+// helper processes and the runtime directory's sockets, pid files, and state.
+// It keeps the directory itself, which launch preparation already created with
+// the engine user's ownership and mode.
+func clearDockerdResidue(ctx context.Context, sb msb.Sandbox) error {
+	out, err := sb.Shell(ctx, killDockerdHelpersCmd(dockerdHelperProcesses), msb.ExecRequest{User: guest.RootUser})
+	if err != nil {
+		return err
+	}
+	if out != nil && !out.Success() {
+		return fmt.Errorf("kill dockerd helpers: %s", strings.TrimSpace(out.Stderr()))
+	}
+	fs := sb.FS()
+	exists, err := fs.Exists(ctx, dockerdRuntimeDir)
+	if err != nil {
+		return err
+	}
+	if !exists {
+		return nil
+	}
+	entries, err := fs.List(ctx, dockerdRuntimeDir)
+	if err != nil {
+		return err
+	}
+	for _, entry := range entries {
+		if entry.Kind == msb.FsEntryKindDirectory {
+			err = fs.RemoveDir(ctx, entry.Path)
+		} else {
+			err = fs.Remove(ctx, entry.Path)
+		}
+		if err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // prepareRootlessDockerd verifies the image carries the rootless entrypoint and

@@ -47,9 +47,10 @@ func NewManager(dclient docker.Client) *Manager {
 
 // PrefillVolume builds a throwaway sandbox from the given image, mounts the
 // target home volume at /mnt/home, and copies the image's home directory onto it.
-// The throwaway sandbox is stopped and removed afterwards. Its `cp -a` reads
-// from the image rootfs, which carries no host xattrs, so unlike CopyVolume it
-// is not affected by a volume's unreadable security.selinux label.
+// The throwaway sandbox is stopped and removed afterwards. The copy reads from
+// the image rootfs, which carries no host xattrs, so unlike CopyVolume it is not
+// affected by a volume's unreadable security.selinux label. It uses the same tar
+// pipe as CopyVolume, so a custom base needs no cp.
 func (vm *Manager) PrefillVolume(
 	ctx context.Context,
 	client msb.Client,
@@ -65,9 +66,9 @@ func (vm *Manager) PrefillVolume(
 		spinnerLabel: "Preparing home volume",
 	}, ui, func(sb msb.Sandbox, spin termio.Spinner) error {
 		return runShell(ctx, sb, spin, shellStep{
-			execErrPrefix: "prefill cp",
-			failurePrefix: "prefill cp failed",
-			script:        "cp -a /home/dev/. " + homeMount + "/ && chown -R dev:dev " + homeMount,
+			execErrPrefix: "prefill copy",
+			failurePrefix: "prefill copy failed",
+			script:        prefillScript(),
 		})
 	})
 }
@@ -158,7 +159,19 @@ const copySourceFailedMarker = "/tmp/copy-source-failed"
 // copyVolumeScript copies the old home volume onto the new one in the copy
 // sandbox and hands the result to dev. It needs tar in the runner image, which
 // image.launcherGuestTools enforces.
-var copyVolumeScript = copyTreeCommand(srcMount, dstMount, copySourceFailedMarker) + " && chown -R dev:dev " + dstMount
+var copyVolumeScript = copyHomeScript(srcMount, dstMount)
+
+// prefillScript copies the image's home directory onto a new volume and hands
+// the result to dev. It uses tar rather than cp so the runner floor has one
+// copy tool, the one migrate already needs.
+func prefillScript() string {
+	return copyHomeScript("/home/dev", homeMount)
+}
+
+// copyHomeScript copies source's contents onto target and hands target to dev.
+func copyHomeScript(source, target string) string {
+	return copyTreeCommand(source, target, copySourceFailedMarker) + " && chown -R dev:dev " + target
+}
 
 // copyTreeCommand returns a shell command that copies the contents of source
 // onto target, setting the mode and timestamps of files that already exist in

@@ -121,7 +121,7 @@ func ensureDetachedService(
 		}
 	}
 
-	binary, commandArgs := service.helper.markedCommand(args)
+	binary, commandArgs := service.helper.directCommand(args)
 	job, startErr := sb.ExecDetached(
 		ctx,
 		binary,
