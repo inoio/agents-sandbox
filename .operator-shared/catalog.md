@@ -283,6 +283,9 @@
 
 ### `research/` - Findings on external tools and services
 
+- `research/msb-base64-secret-substitution.md`
+  - Description: Verifies against the microsandbox runtime source, model types, SDK, changelog and docs that the secret proxy substitutes a placeholder inside an `Authorization: Basic <base64>` header (decodes, replaces, re-encodes); verdict yes since v0.4.4-v0.4.6, so issue #999's base64 premise is wrong and the real blocker is hook-vs-dockerd ordering.
+  - Read If: Answering whether base64/Basic-auth placeholders substitute, working issue #999 (docker login / registry auth from a startup hook), reviewing the "base64 wrapping defeats substitution" claim, or considering a substitution-aware Basic-auth path.
 - `research/greptile-oss-program-alternatives.md`
   - Description: Verifies Greptile's open-source program terms (the reported 300→100 credits/month change), surveys AI code-review alternatives for open source projects, and gives a CodeRabbit-vs-Greptile head-to-head (approach, OSS terms, pricing, accuracy, fit).
   - Read If: Evaluating Greptile's open-source terms or credit change, comparing CodeRabbit vs Greptile, choosing an AI code reviewer for this repo, or replacing/adding a reviewer bot; for the adopted setup, see `guides/ai-code-review.md`.
