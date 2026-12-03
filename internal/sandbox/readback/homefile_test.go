@@ -182,7 +182,7 @@ func TestReadHomeDirectoryListsOnlyInHomeDirectories(t *testing.T) {
 	t.Cleanup(func() { _ = root.Close() })
 
 	for _, path := range []string{"config", "inside"} {
-		entries := readHomeDirectory(root, path)
+		entries := readHomeDirectory(root, path, maxGlobDirectoryEntries)
 		var names []string
 		for _, entry := range entries {
 			names = append(names, entry.Name())
@@ -190,6 +190,6 @@ func TestReadHomeDirectoryListsOnlyInHomeDirectories(t *testing.T) {
 		require.ElementsMatch(t, []string{"a.json", "z.json"}, names)
 	}
 	for _, path := range []string{"missing", "outside", "config/a.json"} {
-		require.Empty(t, readHomeDirectory(root, path), path)
+		require.Empty(t, readHomeDirectory(root, path, maxGlobDirectoryEntries), path)
 	}
 }
