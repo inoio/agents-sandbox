@@ -42,6 +42,10 @@ $ mkdir ca-base && cd ca-base
 $ cp /usr/local/share/ca-certificates/microsandbox-ca.crt ./microsandbox-ca.crt
 ```
 
+The image you build is a custom base, so it must also meet the [base image
+contract]({% link runner-image.md %}#the-base-image-contract). The examples install the `curl` and shadow-utils
+prerequisites those checks require.
+
 ### Alpine
 
 The Alpine base ships the bundle but no `update-ca-certificates`, so append the CA to the bundle directly:
@@ -49,6 +53,7 @@ The Alpine base ships the bundle but no `update-ca-certificates`, so append the 
 ```dockerfile
 # ca-base/Dockerfile
 FROM alpine:3.20
+RUN apk add --no-cache curl shadow
 COPY microsandbox-ca.crt /usr/local/share/ca-certificates/microsandbox-ca.crt
 RUN cat /usr/local/share/ca-certificates/microsandbox-ca.crt >> /etc/ssl/certs/ca-certificates.crt
 ```
@@ -62,7 +67,7 @@ so the install step itself is not intercepted:
 # ca-base/Dockerfile
 FROM debian:trixie-slim
 COPY microsandbox-ca.crt /usr/local/share/ca-certificates/microsandbox-ca.crt
-RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates \
+RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates curl \
  && update-ca-certificates \
  && rm -rf /var/lib/apt/lists/*
 ```

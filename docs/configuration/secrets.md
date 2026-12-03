@@ -184,8 +184,8 @@ save the script next to your code, so translate the name to `msb-trust` when you
 [Java recipe]({% link recipes/java-ca-trust.md %}) has the full setup and the import every VM boot needs.
 
 Two things the helper does not cover. Containers built inside the VM have their own root store, so a `docker build` you
-run that downloads over HTTPS fails certificate verification (the launcher's own runner-image build auto-trusts the
-sandbox CA and keeps it out of the image); see the
+run that downloads over HTTPS fails certificate verification. The launcher's own runner-image build auto-trusts the
+sandbox CA in its tool stages and keeps it out of the image; a `RUN` in your project Dockerfile's body needs the
 [docker CA recipe]({% link recipes/docker-ca-trust.md %}). Applications with a bundled trust store also have to be
 configured individually.
 
