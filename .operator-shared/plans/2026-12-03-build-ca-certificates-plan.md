@@ -219,6 +219,22 @@ git commit -m "docs: document build-ca-certificates"
 
 ---
 
+## Mutation triage
+
+The advisory sweep reported four survivors on the changed lines. Three are closed, one is recorded as equivalent:
+
+- `cmd/agents-sandbox/commands_system.go` `buildCACertificatesFromContext`, the `if r == nil { return nil }` guard
+  (BRANCH_IF): killed by `TestBuildCACertificatesFromContextWithoutResolver` — removing the guard dereferences the nil
+  `*Config`.
+- `cmd/agents-sandbox/commands_system.go`, the `cfg == nil` guard (BRANCH_IF): removed with the guard, which was
+  unreachable because `Resolver.Config()` returns nil only for a nil resolver the caller already rejects.
+- `internal/sandbox/image/build.go` `if err != nil { return err }` (BRANCH_IF): killed by
+  `TestBuildFromPlanFailsOnUnreadableBuildCACertificate`, which pins the returned `os.ErrNotExist` and the file name.
+- `internal/sandbox/image/docker_build.go` `if err != nil { continue }` in the discovered-source loop (BRANCH_IF):
+  recorded equivalent — a failed `os.ReadFile` yields nil bytes, so removing the `continue` also decodes to no blocks.
+
+---
+
 ## Final Verification
 
 - [ ] `make check` passes.

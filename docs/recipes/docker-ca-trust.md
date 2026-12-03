@@ -48,14 +48,15 @@ prerequisites those checks require.
 
 ### Alpine
 
-The Alpine base ships the bundle but no `update-ca-certificates`, so append the CA to the bundle directly:
+The Alpine base ships the bundle but no `update-ca-certificates`, so append the CA to the bundle directly. Do that
+before `apk add`: Alpine's repositories are HTTPS, so the package install would otherwise fail under interception.
 
 ```dockerfile
 # ca-base/Dockerfile
 FROM alpine:3.20
-RUN apk add --no-cache curl shadow
 COPY microsandbox-ca.crt /usr/local/share/ca-certificates/microsandbox-ca.crt
 RUN cat /usr/local/share/ca-certificates/microsandbox-ca.crt >> /etc/ssl/certs/ca-certificates.crt
+RUN apk add --no-cache curl shadow
 ```
 
 ### Debian and Ubuntu
@@ -77,6 +78,9 @@ Build the derived base image outside the launcher:
 ```console
 $ docker build -t agents-sandbox-ca-base:debian .
 ```
+
+The derived image lives in the VM's Docker data root on the root disk (`/var/lib/agents-sandbox/docker`), so it is
+ephemeral: after a VM recreate, rebuild it before the project build that names it in `FROM`.
 
 Then name it in the project Dockerfile. Every `RUN` in the body that reaches HTTPS trusts the CA from the start:
 
