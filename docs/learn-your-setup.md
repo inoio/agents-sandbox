@@ -95,6 +95,9 @@ tunnel, it reports the unattributed count instead of guessing. When the proxy lo
 file under the launcher's state directory (`learn/proxy-logs/`). The log stores fixed warning summaries, not raw proxy
 arguments, is capped at 1 MiB per session, and is removed after 30 days.
 
+If agents-sandbox cannot read an agent's credential database, such as opencode2's, or a directory it watches holds too
+many files to list, the report names it: agents-sandbox may have missed what the session changed there.
+
 ## What it proposes
 
 Learn mode writes to your **per-slug user config** (`~/.config/agents-sandbox/<repo-slug>/`), keyed by the repository

@@ -1024,6 +1024,26 @@ func TestConfigLearnWarnsWithAReportedFinding(t *testing.T) {
 	}
 }
 
+func TestConfigLearnWarnsWithTheUndeterminedSources(t *testing.T) {
+	initTestProjectDir(t)
+	cmd, ui := setupConfigLearnFixtures(t)
+	stubPrepareMSBRuntime(t)
+	key := learnTestKey(t)
+	seedLearnState(t, key, state.LearnSession{HomeVolume: "vol-1"})
+	stubLearnHomeVolume(t, "/home/vol")
+	captured := stubLearnAnalyse(t)
+	captured.summary.Undetermined = []string{".kimi-code/credentials/*.json"}
+
+	if err := cmd.Execute(); err != nil {
+		t.Fatalf("config learn: %v", err)
+	}
+	if !slices.ContainsFunc(ui.WarnCalls, func(warning string) bool {
+		return strings.Contains(warning, "could not fully read ~/.kimi-code/credentials/*.json")
+	}) {
+		t.Errorf("WarnCalls = %v, want the undetermined source named", ui.WarnCalls)
+	}
+}
+
 // TestConfigLearnConsumesTheRecord pins that a successful replay clears the
 // session record and deletes the capture, so a second `config learn` does not
 // re-prompt and the artefact does not linger.

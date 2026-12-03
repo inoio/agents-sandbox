@@ -130,9 +130,10 @@ cannot hang the after-run), takes only a regular file as checked on the opened f
 enumeration also opens non-blocking and checks the opened descriptor through `ReadDir`, so a FIFO replacing a
 declared directory cannot hang the scan. Only a glob declared path lists its directory, and at most 256 directory entries (files it
 does not match and subdirectories count too); an overfull one is recorded as one manifest entry keyed by the glob with
-the unreadable digest and named in `ReadBack.Unreadable`, never read as a partial list. Nothing shows `Unreadable` to
-the user yet, so an overfull config directory (opencode's) silently offers no write-back, as an unreadable probe offers
-no credential. A file under a glob that is overfull in either the baseline or the current manifest is not reported
+the unreadable digest and named in `ReadBack.Unreadable`, never read as a partial list. An overfull config directory
+(opencode's) offers no write-back and an unreadable probe no credential; the after-run names both, and a glob that was
+overfull at the baseline too (see
+[findings and apply](findings-and-apply.md#applying)). A file under a glob that is overfull in either the baseline or the current manifest is not reported
 changed — its earlier or later state was never listed, so it is no evidence of a session change — while the glob
 entry's own appearance or disappearance is. An exact declared path is read directly. Otherwise a
 planted symlink would pull a host file into the read-back, and from there into a proposed secret or a managed config
