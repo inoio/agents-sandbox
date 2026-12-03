@@ -1,17 +1,14 @@
 ---
-description: The libvirt KVM guest for running the msb test suites and an agent that works on this repo outside the sandbox - it also requires nested virtualization, so it is not an option for a host without it (the nested-virt development VM can run them in-sandbox), the `scripts/kvm-guest.sh` provisioner and its `make kvm-up`/`kvm-sync`/`kvm-prime`/`kvm-run`/`kvm-agent`/`kvm-agent-provision`/`kvm-sync-back`/`kvm-pause`/`kvm-down` targets, the shared-across-worktrees guest and its state-derived branch lock, the host git remote the guest pulls from and pushes to over a `git-shell`-restricted key, the disk-backed reuse root the guest pre-creates, the nested-KVM prerequisites, and the volatile host-firewall fix guest egress needs.
-read_if: Running the msb suites (`make test-msb`, `make test-msb-journeys`) outside the sandbox on a host with nested virtualization; running an agent (opencode2) on the guest so it can build the launcher and drive real VMs (`make kvm-agent`, `make kvm-agent-provision`); provisioning, pausing, or destroying the libvirt guest; handing the shared guest between branches or diagnosing an `in use by branch` refusal, an `owner label` message, or an unexpected `domstate`; priming the guest's runner-image/msb cache from the host (`make kvm-prime`) or diagnosing a `prime` that copies nothing; diagnosing a guest that never gets a DHCP lease, a `virsh start` `Permission denied` on the cache (AppArmor), or no DNS/egress behind Docker's `ip filter` table; the guest's host git remote (`make kvm-sync`, guest `git push`, the `git-shell`-restricted key) or a sync that refuses; or changing `scripts/kvm-guest.sh`.
+description: The host-only libvirt KVM guest for running the msb test suites and an agent that works on this repo - why the development VM cannot run them, the `scripts/kvm-guest.sh` provisioner and its `make kvm-up`/`kvm-sync`/`kvm-prime`/`kvm-run`/`kvm-agent`/`kvm-agent-provision`/`kvm-sync-back`/`kvm-pause`/`kvm-down` targets, the shared-across-worktrees guest and its state-derived branch lock, the host git remote the guest pulls from and pushes to over a `git-shell`-restricted key, the disk-backed reuse root the guest pre-creates, the nested-KVM prerequisites, and the volatile host-firewall fix guest egress needs.
+read_if: Running the msb suites (`make test-msb`, `make test-msb-journeys`) and needing a KVM host; running an agent (opencode2) on the guest so it can build the launcher and drive real VMs (`make kvm-agent`, `make kvm-agent-provision`); provisioning, pausing, or destroying the libvirt guest; handing the shared guest between branches or diagnosing an `in use by branch` refusal, an `owner label` message, or an unexpected `domstate`; priming the guest's runner-image/msb cache from the host (`make kvm-prime`) or diagnosing a `prime` that copies nothing; diagnosing a guest that never gets a DHCP lease, a `virsh start` `Permission denied` on the cache (AppArmor), or no DNS/egress behind Docker's `ip filter` table; the guest's host git remote (`make kvm-sync`, guest `git push`, the `git-shell`-restricted key) or a sync that refuses; or changing `scripts/kvm-guest.sh`.
 ---
 
 # The KVM guest for the msb suites
 
 The `msb`-tagged suites start real microsandbox VMs, so they need KVM. The agents-sandbox **development VM is itself a
-microsandbox sandbox**; with `nested-virt` enabled (the dev VM config sets it) the launcher opens `/dev/kvm` to the
-sandbox user, so the suites run in-sandbox on a host with nested virtualization. This guest is for when you want the
-suite outside the sandbox; it needs nested virtualization too, so it does not help a host without it.
-`scripts/kvm-guest.sh` builds one: a libvirt guest
-whose `/dev/kvm` is the nested one, where the launcher runs as a host session and the microsandbox VMs it creates are
-nested one level below.
+microsandbox sandbox** and has no working `/dev/kvm`, so the suites cannot run inside it; they run on a KVM host.
+`scripts/kvm-guest.sh` builds one: a libvirt guest whose `/dev/kvm` is the nested one, where the launcher runs as a
+host session and the microsandbox VMs it creates are nested one level below.
 
 The guest is **not** an agents-sandbox sandbox. Provisioning installs docker, Go, `msb`, and a clone of the repo into
 the guest; the suites then build the launcher there and drive it directly.
@@ -172,9 +169,8 @@ libvirt's tables, so a live apply needs `systemctl restart docker` then `systemc
 
 ## Running an agent in the guest
 
-The guest gives host-level KVM: a non-nested development VM cannot drive real microsandbox VMs, while the guest's
-`/dev/kvm` is real, so it can build the launcher, run the `msb` suites, and drive real VMs. (A nested-virt development
-VM can do this too, one level deeper.) To let an **agent** do that work (rather than a person typing
+The guest can do work the development VM structurally cannot: its `/dev/kvm` is real, so it can build the launcher and
+run the `msb` suites and drive real microsandbox VMs. To let an **agent** do that work (rather than a person typing
 commands over `make kvm-ssh`), the guest is provisioned with an agent to run: opencode2 (linked into `~/.local/bin`,
 which the profile already puts on `PATH`), plus `tmux` for a durable session, the GitHub CLI `gh` (pinned to the same
 version as the dev image), and the repo's `shellcheck` / `Makefile`-pinned `golangci-lint` so the agent can run
@@ -253,7 +249,7 @@ namespace ref (`git merge kvm-guest/<name>`).
 repository the host user can read, so treat the guest as sharing the host user's git trust.
 
 `guides/kvm-agent-testing.md` is the manual host-accept procedure for this workflow (T1–T6), since it needs a real
-hypervisor. A nested-virt development VM can run the suites itself, but this guest-provisioning accept is host-level.
+hypervisor and cannot run in the development VM.
 
 ## Host accept
 

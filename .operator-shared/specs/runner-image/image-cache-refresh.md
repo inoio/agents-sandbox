@@ -172,14 +172,14 @@ one line reporting the marker state:
 - `image cache current for msb <version>` when the marker names `PinnedRuntimeVersion()`.
 - `image cache written by msb <recorded|unknown>; it will refresh on the next sandbox-creating run` otherwise, where a missing or version-less marker reads as `unknown`.
 
-## Test gating and the KVM/docker reproduction
+## Test gating and the host-only reproduction
 
 The real-client gate (`msb.IsRealClient()`) keeps mock-driven tests off the real
 path; the `image` package unit tests drive `RefreshRunnerImages` with the
 msb/docker doubles for the marker, lock, and walk rules, and a `cmd` test asserts
 the predicate and the preflight call.
 
-The end-to-end crossing is proven on a KVM host or in a nested-virt sandbox (excluded from `make check` via
+The end-to-end crossing is proven on a KVM host (excluded from `make check` via
 the `msb` build tag; it needs the docker daemon and the microsandbox runtime):
 
 ```

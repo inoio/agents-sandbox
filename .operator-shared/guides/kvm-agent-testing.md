@@ -5,10 +5,9 @@ read_if: Accepting the KVM-guest agent work on a host (`make kvm-agent`/`kvm-age
 
 # Testing the KVM-guest agent environment
 
-This is the **host accept** for running an agent (opencode2) directly on the KVM guest — a machine whose `/dev/kvm`,
-docker, and `msb` work at the host level. A nested-virt development VM can also run the suites in-sandbox, but this
-accept covers the guest path. Automated coverage stops at the script's faked `ssh`/`rsync`/`virsh` seams and the
-launcher's unit tests; the rest needs a real hypervisor, so it is run by a person.
+This is the **host accept** for running an agent (opencode2) directly on the KVM guest — the machine whose `/dev/kvm`,
+docker, and `msb` work, unlike the development VM. Automated coverage stops at the script's faked `ssh`/`rsync`/`virsh`
+seams and the launcher's unit tests; the rest needs a real hypervisor, so it is run by a person.
 
 Run the `make` commands from a checkout of the branch on the **KVM host**, not in the development VM. The workflow and
 its rationale are in `guides/kvm-guest.md`.
@@ -17,7 +16,7 @@ its rationale are in `guides/kvm-guest.md`.
 branch into the guest, provisions, and attaches, reading `LITELLM_API_KEY` from the environment. The T1–T6 steps below
 stay the per-step detail for diagnosing that flow.
 
-## Automated preflight (development VM; no hypervisor needed)
+## Automated preflight (development VM; no KVM)
 
 Record these as the non-manual half of the accept:
 
@@ -132,7 +131,7 @@ confirm it answers — that proves the credentials reached the process.
   fails the sign-in loudly (rebuild it). The `--repo` is needed because the guest's `origin` resolves to the
   host, so `gh` cannot infer the GitHub repository from the remote.
 
-## T4 — the agent does the host-level work a non-nested development VM cannot
+## T4 — the agent does the work the development VM cannot
 
 In the session, in `~/agents-sandbox`:
 

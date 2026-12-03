@@ -27,7 +27,7 @@ DEADCODE_VERSION = v0.53.0
 # Per-binary cap for the unit suite: a wedged test panics with a stack dump
 # instead of blocking for go test's default 10m. Override for a slow machine.
 TEST_TIMEOUT ?= 5m
-# Bounded concurrency for the docker/VM-dependent tiers' parallel stages; both suites are
+# Bounded concurrency for the host-only tiers' parallel stages; both suites are
 # otherwise serial across their top-level tests. test-integration uses
 # INTEGRATION_PARALLEL. test-msb sizes its parallel harnesses from the host's
 # free memory (test/msb/driver) and is additionally capped by an internal
@@ -71,11 +71,9 @@ MSB_GUEST_DAEMON_READY_TIMEOUT ?= 180s
 # The KVM guest pre-creates it in cloud-init (scripts/kvm-guest.sh). Remove it to
 # start fresh.
 MSB_REUSE_ROOT ?= /opt/asb-reuse
-# The msb suites need KVM and a docker daemon; they run on a KVM host or in a
-# nested-virt development VM. `make kvm-up` builds a libvirt guest and these run
-# the suite inside it when you want it outside the sandbox; the guest needs
-# nested virtualization too. See .operator-shared/guides/kvm-guest.md. Never run
-# by CI.
+# Host-only: the msb suites need a KVM host, and the dev VM has no working
+# /dev/kvm. `make kvm-up` builds a libvirt guest and these run the suite inside
+# it. See .operator-shared/guides/kvm-guest.md. Never run by CI.
 KVM_RUN ?= make test-msb-in-vm
 # The agent command `make kvm-agent` runs in the guest, and the agent profile
 # `make kvm-agent-provision` materializes. Override KVM_AGENT to pass a command
@@ -239,10 +237,9 @@ test-integration:
 
 # Harness smoke tests plus the real-client msb tests: start every registered
 # harness to its TUI in a real microsandbox VM, and drive the real SDK client
-# against the host runtime. Needs /dev/kvm, a docker daemon, and network, and
-# runs on a KVM host or a nested-virt sandbox; excluded from test/check via the
-# `msb` build tag. These keep the embedded native library: they are the tests
-# that actually load it.
+# against the host runtime. Host-only (needs /dev/kvm, a docker daemon, and
+# network); excluded from test/check via the `msb` build tag. These keep the
+# embedded native library: they are the tests that actually load it.
 #
 # Ensure the standing reuse root exists before `test-msb` runs. Without it the
 # suite either fails deep in the image prebuild (a tmpfs root) or hits a bare
@@ -286,9 +283,8 @@ test-msb-cold: msb-reuse-root
 # image cache through AGENTS_SANDBOX_SMOKE_ROOT (so a journey's budget only
 # absorbs its VM start), and the shared reuse lock serializes the two targets;
 # it does not read AGENTS_SANDBOX_MSB_TEST_HOME, the internal/sandbox/msb
-# runtime's reuse home. Needs KVM and docker; runs on a KVM host or a
-# nested-virt sandbox; excluded from test/check via the `msb` build tag. See
-# .operator-shared/specs/testing/msb-journeys.md.
+# runtime's reuse home. Host-only; excluded from test/check via the `msb` build
+# tag. See .operator-shared/specs/testing/msb-journeys.md.
 # JOURNEY and HARNESS narrow test-msb-journeys to TestHarnessJourneys/<journey>/<harness>
 # (each an exact name; either may be left out); the suite prebuilds only those cells' images.
 JOURNEYS_RUN = $(if $(JOURNEY)$(HARNESS),-run 'TestHarnessJourneys/^$(or $(JOURNEY),.*)$$/^$(or $(HARNESS),.*)$$')
@@ -335,8 +331,8 @@ test-msb-journeys-in-vm: msb-reuse-root
 
 # Host-only KVM-guest workflow. These build a libvirt guest (cloud-init seeds
 # docker, Go, msb, and the repo), pull a checkout into it from the host, and run
-# a command there — the msb suites need a KVM host, which a non-nested dev VM is
-# not. They are never run by CI. See .operator-shared/guides/kvm-guest.md.
+# a command there — the msb suites need a KVM host, which the dev VM is not. They
+# are never run by CI. See .operator-shared/guides/kvm-guest.md.
 kvm-up:
 	scripts/kvm-guest.sh up
 

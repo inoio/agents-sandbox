@@ -351,8 +351,8 @@ Ranked; each names the seam, cost/risk, and whether it is verified or needs a KV
 
 ### Diagnosing a missing metrics slot
 
-KVM-dependent (needs KVM, a docker daemon, and the pinned runtime; a nested-virt sandbox also works);
-the slot is a runtime property, so the launcher cannot repair it.
+Host-only (needs KVM, a docker daemon, and the pinned runtime); the slot is a runtime property, so
+the launcher cannot repair it.
 
 1. **Version pair.** `agents-sandbox doctor` names the private runtime path. Compare the installed
    runtime build against the pinned SDK (`go.mod`'s
