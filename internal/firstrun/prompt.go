@@ -78,7 +78,7 @@ func (o Outcome) Apply(opts *options.RunOptions, slug, agentName string) error {
 		provisionHostConfig := o.ProvisionHostConfig
 		opts.ProvisionHostConfig = &provisionHostConfig
 	}
-	return state.RecordFirstRun(slug, agentName, state.FirstRunRecord{
+	return recordFirstRun(slug, agentName, state.FirstRunRecord{
 		Choice:     choice,
 		SourceHash: o.sourceHash,
 	})

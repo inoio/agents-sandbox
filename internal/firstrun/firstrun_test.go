@@ -104,11 +104,11 @@ func TestBuildFactsCollectsHostFilesAndPriorDecision(t *testing.T) {
 	configpathstest.WithMockConfigPaths(t)
 	hostHome := t.TempDir()
 	writeHostFile(t, hostHome, ".codex/config.toml", "model = \"gpt-5\"\n")
-	if err := state.RecordFirstRun("widget-abc", "codex", state.FirstRunRecord{
+	if err := recordFirstRun("widget-abc", "codex", state.FirstRunRecord{
 		Choice:     state.FirstRunDismissed,
 		SourceHash: "stale-hash",
 	}); err != nil {
-		t.Fatalf("RecordFirstRun: %v", err)
+		t.Fatalf("recordFirstRun: %v", err)
 	}
 
 	f, err := BuildFacts("codex", "widget-abc", hostHome, true, configpaths.Get())

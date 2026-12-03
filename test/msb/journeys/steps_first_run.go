@@ -91,7 +91,7 @@ func StepAssertNoProjectScaffolding() Step {
 // "<repo slug>/<agent>" key the launcher uses. The menu's learning choices
 // record state.FirstRunLearned, and the manual choice records
 // state.FirstRunManual. It reads the root state file directly, not
-// through state.ReadFirstRun: that resolves the process's real configpaths,
+// through firstrun.ReadFirstRun: that resolves the process's real configpaths,
 // while the run wrote under the journey's isolated XDG_STATE_HOME.
 func StepAssertFirstRunRecorded(choice firstrun.Choice) Step {
 	return AsCheck(Step{Name: "the first-run decision is recorded", Run: func(c *Context) error {
