@@ -66,9 +66,5 @@ type Metrics = msbSdk.Metrics
 // the SDK observation.
 type FsEntry = msbSdk.FsEntry
 
-// FsEntryKindDirectory marks a FsEntry that names a directory, and
-// FsEntryKindFile one that names a regular file.
-const (
-	FsEntryKindDirectory = msbSdk.FsEntryKindDirectory
-	FsEntryKindFile      = msbSdk.FsEntryKindFile
-)
+// FsEntryKindDirectory marks a FsEntry that names a directory.
+const FsEntryKindDirectory = msbSdk.FsEntryKindDirectory
