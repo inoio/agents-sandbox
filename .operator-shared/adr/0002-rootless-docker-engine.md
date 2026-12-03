@@ -1,6 +1,6 @@
 ---
 description: Decision to run the agent's Docker engine rootless as `dev` (rootlesskit + `dockerd-rootless.sh`) instead of a rootful `dockerd` reached through the `docker` group; covers the missing-prerequisite policy (fail the build), the data root on the VM root disk, the socket path and `/var/run/docker.sock` symlink, the `/dev/fuse` and `/dev/net/tun` permission fix, and where each prerequisite comes from.
-read_if: Changing how the in-VM Docker engine is installed, started, or reached (`dockerAdoptionBlock`, `vm/dockerd.go`), its prerequisites or storage driver, the docker socket path, or evaluating podman/a daemonless builder/an authz proxy instead.
+read_if: Changing how the in-VM Docker engine is installed, started, or reached (`dockerAdoptionBlock`, `detached/dockerd.go`), its prerequisites or storage driver, the docker socket path, or evaluating podman/a daemonless builder/an authz proxy instead.
 ---
 
 # Run the agent's Docker engine rootless
@@ -95,7 +95,7 @@ Option 1. The settled rules:
   changelog state these limits.
 - A custom base that enables docker must add `uidmap`, `slirp4netns`, and `iproute2`; the build error names the
   missing one.
-- `vm/dockerd.go` starts `dockerd-rootless.sh` as `dev`; the `fuse-overlayfs` probe runs as `dev`, after the device
+- `detached/dockerd.go` starts `dockerd-rootless.sh` as `dev`; the `fuse-overlayfs` probe runs as `dev`, after the device
   permissions are fixed. A `daemon.json` that sets `data-root` to a directory `dev` cannot write fails the engine
   start with dockerd's own error in the job log tail.
 - A VM still running an image built before this change is replaced on the next start, because the rendered Dockerfile

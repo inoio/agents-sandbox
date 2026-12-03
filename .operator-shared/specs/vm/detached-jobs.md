@@ -1,12 +1,16 @@
 ---
 description: Contract for running dockerd and the agent serve daemon as microsandbox runtime-owned detached jobs (ExecDetached/Job) instead of shell-backgrounded nohup processes; health-probe readiness with Job.Inspect crash detection and Job.Logs on failure, no shell fallback, command-line marker identity for current-generation kill rediscovery that tolerates a job left by an earlier boot, the running-container idle-stop warning, and the v0.7.11 idle fix that made re-landing safe.
-read_if: Working on the VM's dockerd/agent-serve startup, readiness, or restart in internal/sandbox/vm, the msb detached-job seam, the agent DaemonProvider daemon command, or the VM idle timeout.
+read_if: Working on the VM's dockerd/agent-serve startup, readiness, or restart in internal/sandbox/detached (with the recipe's adapters) and internal/sandbox/guest (the account identity), the msb detached-job seam, the agent DaemonProvider daemon command, or the VM idle timeout.
 ---
 
 # Detached jobs for dockerd and the agent serve daemon
 
 ## Contract
 
+- **Package home.** The launch/readiness recipe and both adapters live in `internal/sandbox/detached`;
+  `vm.SetUpSandbox` calls `detached.StartDockerdIfPresent`/`detached.EnsureDaemon`, and `restartDaemons`
+  remains the VM setup policy that forces a restart. The guest account identity lives in
+  `internal/sandbox/guest`.
 - `dockerd` and the agent `serve` daemon are launched as microsandbox **runtime-owned detached jobs** through the
   `internal/sandbox/msb` seam (`Sandbox.ExecDetached` plus a minimal `Job` of `Inspect/Kill/Logs/Close`). The
   runtime owns the process: it survives client disconnect and is inspectable/killable by any later client.

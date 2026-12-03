@@ -280,6 +280,12 @@
 - `plans/2026-12-03-nested-virt-usability-plan.md`
   - Description: TDD implementation plan for the nested-virt usability design: Task 1 the bidirectional `nestedVirtChange` (enable recreates, `nil` does not) and its table test, Task 2 the cross-platform `ensureGuestKVM` boot step (one `nested_virt.go`; a correction note records the dropped darwin no-op) and its `SetUpSandbox` gate, Task 3 the docs/specs/changelog, Task 4 the gate.
   - Read If: Executing or resuming the nested-virt usability work; touching `reconfig.nestedVirtChange`, `vm.ensureGuestKVM`/`nestedVirtPrepareCmd`, or the `SetUpSandbox` device call site.
+- `plans/2026-12-03-detached-job-extraction-design.md`
+  - Description: Design for #826: extract the detached-job recipe (marker identity, stale kill, readiness await) and its dockerd/agent-serve adapters out of `internal/sandbox/vm` into a leaf `internal/sandbox/detached`, with guest account constants in `internal/sandbox/guest`; records the seam decision and the no-behavior-change boundary.
+  - Read If: Working on #826; moving the detached-job recipe or its adapters; touching `detachedService`/`ensureDetachedService`/`killJobs`/`awaitJobReady`/`startDockerdIfPresent`/`ensureDaemon`, the marker identity, or the guest account constants.
+- `plans/2026-12-03-detached-job-extraction-plan.md`
+  - Description: TDD implementation plan for #826: the `guest` account leaf and reference updates, the atomic move of the recipe and both adapters into `detached`, the test-double split and explicit readiness overrides for staying `vm` flow tests, the contracts/index/changelog updates, and the gate.
+  - Read If: Executing or resuming the detached-job extraction; touching `internal/sandbox/detached`, `internal/sandbox/guest`, or the moved `vm` call sites and tests.
 
 ### `research/` - Findings on external tools and services
 
