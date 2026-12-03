@@ -150,8 +150,9 @@ owns the surface (SFTP is not a second path to it; see §1.8).
 the project VM can run its own VMs (an inner microsandbox), applied at creation only, behind the existing
 `SandboxSpec`/`sandboxOptions` seam (the field moved from `sandboxConfigNotModeled` to the projected set). It requires
 host nesting support (Linux x86-64 or Apple Silicon macOS); an unsupported host fails the create. The read-back
-`SandboxConfig` carries the live `nested_virt` flag, and turning it off on a VM created with it on is a recreate
-trigger (the revocation path) while enabling it on an existing VM takes effect at the next recreate. The rest of the
+`SandboxConfig` carries the live `nested_virt` flag, and any known live value that differs from the desired one is a
+recreate trigger (`reconfig.nestedVirtChange`) — enabling and disabling both recreate — while a `nil` (unknown) value
+never does. The rest of the
 section is settled as declined:
 
 - **Flat root disk + clone strategies — decline.** The SDK documents flat roots as unsupported with patches and
