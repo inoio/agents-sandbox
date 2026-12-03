@@ -322,12 +322,14 @@ you so the stop is not a surprise. Raise `auto-stop-timeout` if you want the san
 long since its last start, even while it is busy. Leaving it unset means unlimited.
 `nested-virt: true` enables nested virtualization (guest KVM), so the sandbox can run its own VMs — a microsandbox
 inside the sandbox, for testing agents-sandbox itself or running a KVM-dependent tool. It is applied at VM creation
-only: the launcher opens the guest KVM device to the sandbox user on each boot, and a change to the setting on an
+only: on each boot the launcher attempts to open the guest KVM device to the sandbox user, warning and continuing if
+it cannot, and a change to the setting on an
 existing sandbox — enabling or disabling — recreates the project VM (a keep/quit prompt when another client is
 attached; applied with a warning when alone). If the runtime cannot report the live setting, a change may go
 undetected; to be certain, set `nested-virt` to the value you want and make `AGENTS_SANDBOX_NESTED_VIRT` agree — the
 environment variable overrides the config key, so unset it or set it to the same value — then `agents-sandbox stop
---force` and re-run `agents-sandbox run`. It requires host nesting support
+--force` and re-run `agents-sandbox run`, passing `--agent <name>` to both if you did not start with the configured or
+default agent. It requires host nesting support
 (Linux x86-64 or Apple Silicon macOS); an unsupported host fails the create.
 The Docker engine runs rootless, as the agent's `dev` user, so a container cannot gain root inside the sandbox; see
 [The engine runs rootless]({% link runner-image.md %}#the-engine-runs-rootless) for what that changes.

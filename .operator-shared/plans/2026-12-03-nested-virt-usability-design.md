@@ -131,7 +131,10 @@ func nestedVirtChange(cfg *msb.SandboxConfig, opts options.RunOptions) (Change, 
   action a disable already does; the home volume is preserved by the existing action rules. This is
   the established recreate contract for every create-time change, not a new rollback path: if the
   replacement create fails — for example the host cannot nest — the VM is gone and the home volume
-  survives; re-running recreates it. An enable-only change is no more destructive than the disable
+  survives. Recovery is to re-run with host nesting available or with nesting disabled in the
+  effective configuration (the `nested-virt` key and `AGENTS_SANDBOX_NESTED_VIRT`, which overrides
+  it); a plain retry with the same setting requests nesting again and fails the same way. An
+  enable-only change is no more destructive than the disable
   it mirrors.
 
 ## Constraints and invariants
