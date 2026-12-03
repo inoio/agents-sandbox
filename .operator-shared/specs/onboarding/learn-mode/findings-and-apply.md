@@ -246,6 +246,12 @@ against a compromised guest.
 - A **report-only** finding (a write that carries only text) makes no machine change: the applier asks nothing and
   records no decline, and every caller that applies findings (the after-run summary and the `config learn` replay)
   prints its evidence and guidance as a warning.
+- A read-back source the session could not determine (`ReadBack.Unreadable`: an unreadable credential probe, or a
+  glob directory over the listing bound at the end of the session or at its baseline) is named by its home path in
+  one warning by both callers that analyse a session, saying what the session changed there may be missed (a glob
+  overfull only at the baseline still yields its current credentials, but no config change). The session is finished all
+  the same — the record cleared and the capture deleted: an unreadable store usually stays unreadable, a baseline
+  that was overfull can never be completed, and the next `run --learn` takes a fresh baseline anyway.
 - An **exposed login key** is applied as one finding: the key becomes an env secret in the per-slug scope (its
   value read from the store, in memory only) and, for a harness that reads it from its store (codex), the store is
   provisioned with the secret's `${ENVVAR}` placeholder. Both writes apply together, since a placeholder without its

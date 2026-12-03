@@ -281,6 +281,20 @@ func overfullGlobs(entries []ManifestEntry) []string {
 	return globs
 }
 
+// overfullGlobPaths returns the declared glob paths recorded overfull in
+// entries: the probe-shaped entries whose key is a glob. A credential probe's
+// "<agent>:<probe>" is no glob, and a file named like one carries a size and an
+// mtime.
+func overfullGlobPaths(entries []ManifestEntry) []string {
+	var globs []string
+	for _, entry := range entries {
+		if isProbe(entry) && isGlobPattern(filepath.Base(entry.Key)) {
+			globs = append(globs, entry.Key)
+		}
+	}
+	return globs
+}
+
 // underAnyGlob reports whether key is a file a glob selects, the glob key
 // itself excluded, so the glob entry's own transition is still a change.
 func underAnyGlob(key string, globs []string) bool {

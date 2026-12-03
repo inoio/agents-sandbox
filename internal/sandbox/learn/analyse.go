@@ -103,12 +103,16 @@ func (a Analysis) SecretValue() func(analyser.SecretWrite) (string, bool) {
 
 // Summary is what the exit prompt reports: how many services the session
 // reached, how many static keys the proposal saved, the denied destinations,
-// and every finding's outcome.
+// every finding's outcome, and the read-back sources it could not determine.
 type Summary struct {
 	ServicesReached int
 	KeysUsed        int
 	Denied          []string
 	Results         []analyser.ApplyResult
+	// Undetermined names the read-back sources (ReadBack.Unreadable) whose
+	// credentials and files the session could not determine, so nothing was
+	// learned from them.
+	Undetermined []string
 }
 
 // Analyse reads the home back, derives the findings, and applies them
@@ -177,6 +181,7 @@ func summarize(a Analysis, results []analyser.ApplyResult) Summary {
 		KeysUsed:        appliedSecretCount(results),
 		Denied:          sortedKeys(denied),
 		Results:         results,
+		Undetermined:    a.ReadBack.Unreadable,
 	}
 }
 

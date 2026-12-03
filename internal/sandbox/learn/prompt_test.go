@@ -790,3 +790,65 @@ func TestPrintSummaryWarnsWithAReportedFinding(t *testing.T) {
 		t.Errorf("WarnCalls = %q, want %q", ui.WarnCalls, want)
 	}
 }
+
+func TestPrintSummaryWarnsWithTheUndeterminedSources(t *testing.T) {
+	ui := &termiotest.Mock{}
+	//exhaustruct:ignore // only the undetermined sources matter
+	printSummary(ui, Summary{Undetermined: []string{".kimi-code/credentials/*.json", "opencode2:opencode2-sqlite"}})
+
+	want := "Learn mode could not fully read ~/.kimi-code/credentials/*.json, ~/.local/share/opencode/opencode.db in " +
+		"the sandbox home (an unreadable store, or a directory too large to list), so it may have missed what the " +
+		"session changed there."
+	if !slices.Contains(ui.WarnCalls, want) {
+		t.Errorf("WarnCalls = %q, want %q", ui.WarnCalls, want)
+	}
+}
+
+func TestPrintSummaryIsSilentWithoutUndeterminedSources(t *testing.T) {
+	ui := &termiotest.Mock{}
+	//exhaustruct:ignore // an empty summary
+	printSummary(ui, Summary{})
+	if len(ui.WarnCalls) != 0 {
+		t.Errorf("WarnCalls = %q, want none", ui.WarnCalls)
+	}
+}
+
+// TestFinishNamesTheUndeterminedSourcesAndFinishes pins the after-run of a
+// session whose read-back was incomplete: it warns with the sources and still
+// clears the record, while an interactive Not now, which reads nothing back,
+// warns with nothing.
+func TestFinishNamesTheUndeterminedSourcesAndFinishes(t *testing.T) {
+	for _, choice := range []string{exitSaveAll, exitNotNow} {
+		t.Run(choice, func(t *testing.T) {
+			configpathstest.WithMockConfigPaths(t)
+			k := state.Key{Slug: "proj", Agent: "opencode"}
+			stubFinishAnalysis(t)
+			//exhaustruct:ignore // only the undetermined sources matter
+			readBack = func(string, string, readback.Manifest) (readback.ReadBack, error) {
+				return readback.ReadBack{Unreadable: []string{".config/opencode/*"}}, nil
+			}
+			run, err := Begin(network.Policy{Profiles: []network.Profile{network.ProfileNone}})
+			if err != nil {
+				t.Fatalf("Begin: %v", err)
+			}
+			ui := &termiotest.Mock{IsInteractiveResult: true}
+			ui.SelectFn = func(string, []termio.Choice, string) (string, error) { return choice, nil }
+
+			if err := run.Finish(context.Background(), FinishInput{
+				Key: k, Slug: "proj", Agent: "opencode", Paths: configpaths.Get(), Home: "/home/vol", UI: ui,
+			}); err != nil {
+				t.Fatalf("Finish: %v", err)
+			}
+
+			warned := slices.ContainsFunc(ui.WarnCalls, func(warning string) bool {
+				return strings.Contains(warning, "could not fully read ~/.config/opencode/*")
+			})
+			if want := choice == exitSaveAll; warned != want {
+				t.Errorf("warned = %v, want %v; WarnCalls = %q", warned, want, ui.WarnCalls)
+			}
+			if _, ok, err := state.ReadLearnSession(k); err != nil || ok {
+				t.Errorf("ReadLearnSession = ok=%v err=%v, want the record cleared", ok, err)
+			}
+		})
+	}
+}
