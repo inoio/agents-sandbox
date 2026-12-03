@@ -63,7 +63,9 @@ func TestSetUpSandboxOpensKVMOnlyWhenNestedVirtIsEnabled(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			configpathstest.WithMockConfigPaths(t)
 			ui := termiotest.NewTestMock(t)
-			sb := &userRecordingSandbox{MockSandbox: &msbtest.MockSandbox{Name_: "vm", FSValue_: msbtest.NewTestFS(nil)}}
+			sb := &userRecordingSandbox{
+				MockSandbox: &msbtest.MockSandbox{Name_: "vm", FSValue_: msbtest.NewTestFS(nil)},
+			}
 
 			if _, err := SetUpSandbox(context.Background(), testVMKey(), sb, opencodeResolved(t),
 				options.RunOptions{Agent: "opencode", NestedVirt: tc.nested}, healthyOpencodeDaemon(t),

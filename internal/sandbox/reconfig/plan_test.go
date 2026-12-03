@@ -108,8 +108,22 @@ func TestPlanReconfigNestedVirtChangeTriggersRecreate(t *testing.T) {
 		wantOld      string
 		wantNew      string
 	}{
-		{name: "live off, desired on recreates", live: &off, desired: true, wantRecreate: true, wantOld: "off", wantNew: "on"},
-		{name: "live on, desired off recreates", live: &on, desired: false, wantRecreate: true, wantOld: "on", wantNew: "off"},
+		{
+			name:         "live off, desired on recreates",
+			live:         &off,
+			desired:      true,
+			wantRecreate: true,
+			wantOld:      "off",
+			wantNew:      "on",
+		},
+		{
+			name:         "live on, desired off recreates",
+			live:         &on,
+			desired:      false,
+			wantRecreate: true,
+			wantOld:      "on",
+			wantNew:      "off",
+		},
 		{name: "live on, desired on keeps", live: &on, desired: true},
 		{name: "live off, desired off keeps", live: &off, desired: false},
 		{name: "live unknown, desired on keeps", live: nil, desired: true},
