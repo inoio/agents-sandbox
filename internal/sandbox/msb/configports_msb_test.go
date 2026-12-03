@@ -4,6 +4,7 @@ package msb
 
 import (
 	"context"
+	"net"
 	"slices"
 	"strconv"
 	"testing"
@@ -26,9 +27,10 @@ func TestRealHandleConfigPortsRoundTrip(t *testing.T) {
 	defer cancel()
 	name := "agents-sandbox-msb-test-" + strconv.FormatInt(time.Now().UnixNano(), 10)
 
+	ports := freeLoopbackPorts(t, 2)
 	created := []PortBinding{
-		{Bind: "127.0.0.1", HostPort: 4096, GuestPort: 4096, Protocol: PortProtocolTCP},
-		{Bind: "127.0.0.1", HostPort: 3000, GuestPort: 3000, Protocol: PortProtocolTCP},
+		{Bind: "127.0.0.1", HostPort: ports[0], GuestPort: ports[0], Protocol: PortProtocolTCP},
+		{Bind: "127.0.0.1", HostPort: ports[1], GuestPort: ports[1], Protocol: PortProtocolTCP},
 	}
 	if _, err := msbSdk.CreateSandbox(
 		ctx,
@@ -74,4 +76,29 @@ func TestRealHandleConfigPortsRoundTrip(t *testing.T) {
 	}) {
 		t.Errorf("ConfigPorts() = %+v, want %+v (the created bindings)", readBack, created)
 	}
+}
+
+// freeLoopbackPorts reserves n distinct free TCP ports on 127.0.0.1 and returns
+// them. All the listeners are held open at once, so the OS cannot hand out the
+// same port twice, then closed before the returned ports are used. That leaves a
+// short window between reservation and bind, but it keeps the test off fixed
+// ports that collide with a co-located process on the same host.
+func freeLoopbackPorts(t *testing.T, n int) []uint16 {
+	t.Helper()
+	listeners := make([]net.Listener, 0, n)
+	for range n {
+		l, err := net.Listen("tcp", "127.0.0.1:0")
+		if err != nil {
+			t.Fatalf("reserve a loopback port: %v", err)
+		}
+		listeners = append(listeners, l)
+	}
+	ports := make([]uint16, 0, n)
+	for _, l := range listeners {
+		ports = append(ports, uint16(l.Addr().(*net.TCPAddr).Port))
+	}
+	for _, l := range listeners {
+		_ = l.Close()
+	}
+	return ports
 }

@@ -140,7 +140,9 @@ A VM that `ensure-vm` creates is created fresh: a warm start spawned from a capt
 adopted (`adr/0003-warm-start-snapshots.md`).
 
 **`setup-sandbox`.** Provisions the agent config files, records boot provenance on a fresh boot
-(`recordImageProvenance`), runs startup hooks, starts dockerd and the agent daemon (or restarts the daemon when the
+(`recordImageProvenance`), opens the guest KVM device to the sandbox user when nested virtualization is enabled
+before any restart or hooks (a missing device or a failed `chmod` warns; the command runs in the Linux guest, so it
+applies on Linux and Apple Silicon hosts alike), runs startup hooks, starts dockerd and the agent daemon (or restarts the daemon when the
 plan asked for it), and resolves the attach target, including `--worktree` (`ResolveTarget`). The dockerd and agent
 daemon readiness waits (`resolvedReadyTimeout`) take `RunOptions.DockerReadyTimeout`/`DaemonReadyTimeout` (the
 `docker-ready-timeout`/`daemon-ready-timeout` config keys) when positive, else the package default

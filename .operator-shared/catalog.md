@@ -274,6 +274,12 @@
 - `plans/2026-11-29-msb-live-resize-plan.md`
   - Description: TDD implementation plan for #917: the launcher resize value types/projectors/register, the two `SandboxResourceControl` methods with folded timeout/wait errors and the `msbtest` double, the `reconcileResourceConfig` rewrite that retires the `Metrics` poll, and the spec/guide/changelog corrections.
   - Read If: Picking up the #917 work again inline, or checking which steps remain before the docs land.
+- `plans/2026-12-03-nested-virt-usability-design.md`
+  - Description: Design for making `nested-virt` usable once enabled: open the guest `/dev/kvm` to the sandbox user at boot (approach A, mirroring the rootless-dockerd `/dev/net/tun` handling), and make enabling nested-virt on an existing VM a recreate trigger symmetric with disabling. Records approaches B (usability probe/doctor line) and C (transition polish) as deferred/dropped.
+  - Read If: Diagnosing a sandbox user that cannot open `/dev/kvm` (EACCES), a nested VM that fails to start, or an enabled `nested-virt` that did nothing until a manual `stop --force`; or changing the nested-virt recreate trigger.
+- `plans/2026-12-03-nested-virt-usability-plan.md`
+  - Description: TDD implementation plan for the nested-virt usability design: Task 1 the bidirectional `nestedVirtChange` (enable recreates, `nil` does not) and its table test, Task 2 the cross-platform `ensureGuestKVM` boot step (one `nested_virt.go`; a correction note records the dropped darwin no-op) and its `SetUpSandbox` gate, Task 3 the docs/specs/changelog, Task 4 the gate.
+  - Read If: Executing or resuming the nested-virt usability work; touching `reconfig.nestedVirtChange`, `vm.ensureGuestKVM`/`nestedVirtPrepareCmd`, or the `SetUpSandbox` device call site.
 
 ### `research/` - Findings on external tools and services
 

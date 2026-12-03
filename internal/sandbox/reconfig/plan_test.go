@@ -94,11 +94,10 @@ func TestPlanReconfigRecreatesOnDiskSizeWithoutARecordedRootDisk(t *testing.T) {
 	}
 }
 
-// TestPlanReconfigNestedVirtOffTriggersRecreate pins the nested-virt revocation
-// path: a desired off against a VM created with it on recreates, while the
-// other combinations — both on, both off, an unknown (nil) live value, and
-// enabling it on a VM created with it off — do not.
-func TestPlanReconfigNestedVirtOffTriggersRecreate(t *testing.T) {
+// TestPlanReconfigNestedVirtChangeTriggersRecreate pins the nested-virt change
+// path: any known live value that differs from the desired one recreates and
+// reports the direction; an equal value or an unknown (nil) live value keeps.
+func TestPlanReconfigNestedVirtChangeTriggersRecreate(t *testing.T) {
 	on := true
 	off := false
 	cases := []struct {
@@ -106,13 +105,29 @@ func TestPlanReconfigNestedVirtOffTriggersRecreate(t *testing.T) {
 		live         *bool
 		desired      bool
 		wantRecreate bool
+		wantOld      string
+		wantNew      string
 	}{
-		{name: "live on, desired off recreates", live: &on, desired: false, wantRecreate: true},
-		{name: "live on, desired on keeps", live: &on, desired: true, wantRecreate: false},
-		{name: "live off, desired on keeps until next recreate", live: &off, desired: true, wantRecreate: false},
-		{name: "live off, desired off keeps", live: &off, desired: false, wantRecreate: false},
-		{name: "live unknown, desired on keeps until next recreate", live: nil, desired: true, wantRecreate: false},
-		{name: "live unknown, desired off keeps", live: nil, desired: false, wantRecreate: false},
+		{
+			name:         "live off, desired on recreates",
+			live:         &off,
+			desired:      true,
+			wantRecreate: true,
+			wantOld:      "off",
+			wantNew:      "on",
+		},
+		{
+			name:         "live on, desired off recreates",
+			live:         &on,
+			desired:      false,
+			wantRecreate: true,
+			wantOld:      "on",
+			wantNew:      "off",
+		},
+		{name: "live on, desired on keeps", live: &on, desired: true},
+		{name: "live off, desired off keeps", live: &off, desired: false},
+		{name: "live unknown, desired on keeps", live: nil, desired: true},
+		{name: "live unknown, desired off keeps", live: nil, desired: false},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -125,16 +140,21 @@ func TestPlanReconfigNestedVirtOffTriggersRecreate(t *testing.T) {
 				t.Fatalf("PlanReconfig().Recreate = %v, want %v", plan.Recreate, tc.wantRecreate)
 			}
 			if !tc.wantRecreate {
+				for _, c := range plan.Changes {
+					if c.Label == "nested virtualization" {
+						t.Errorf("changes = %+v, want no nested virtualization change", plan.Changes)
+					}
+				}
 				return
 			}
 			found := false
 			for _, c := range plan.Changes {
-				if c.Label == "nested virtualization" && c.Old == "on" && c.New == "off" {
+				if c.Label == "nested virtualization" && c.Old == tc.wantOld && c.New == tc.wantNew {
 					found = true
 				}
 			}
 			if !found {
-				t.Errorf("changes = %+v, want nested virtualization on → off", plan.Changes)
+				t.Errorf("changes = %+v, want nested virtualization %s → %s", plan.Changes, tc.wantOld, tc.wantNew)
 			}
 		})
 	}

@@ -300,9 +300,15 @@ func SetUpSandbox(
 		)
 	}
 
-	// Record image provenance and the agent version baseline on a fresh boot.
+	// Record image provenance and the agent version baseline on a fresh boot,
+	// and open the guest KVM device before either the restart path or the
+	// startup hooks: the node is recreated on every boot, so a restart that
+	// booted the VM needs the fixup too.
 	if boot.Booted() {
 		recordImageProvenance(ctx, k, a, sb, ui)
+		if opts.NestedVirt {
+			ensureGuestKVM(ctx, sb, ui)
+		}
 	}
 
 	if restart {
