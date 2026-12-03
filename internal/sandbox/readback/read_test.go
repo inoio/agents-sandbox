@@ -28,6 +28,32 @@ func TestReadClassifiesStaticAndLogin(t *testing.T) {
 	}
 }
 
+// TestReadRecordsClaudeCodeProfileLogin: claude-code's Console /login keeps its
+// OAuth tokens in a profile store under ~/.config/anthropic, one credentials
+// file per profile. Each is recorded as a login, its value never copied; the profile's
+// configuration and the active-profile pointer hold no secret and are not
+// read back.
+func TestReadRecordsClaudeCodeProfileLogin(t *testing.T) {
+	home := t.TempDir()
+	writeFile(t, home, ".config/anthropic/credentials/default.json",
+		`{"type":"oauth_token","access_token":"never-read","refresh_token":"never-read"}`)
+	writeFile(t, home, ".config/anthropic/credentials/work.json", `{"type":"oauth_token","access_token":"never-read"}`)
+	writeFile(t, home, ".config/anthropic/configs/default.json", `{"authentication":{"type":"user_oauth"}}`)
+	writeFile(t, home, ".config/anthropic/active_config", "default")
+	rb, err := Read(home, "claude-code", Manifest{})
+	require.NoError(t, err)
+	require.Empty(t, rb.Static)
+	sources := make([]string, 0, len(rb.Login))
+	for _, login := range rb.Login {
+		sources = append(sources, login.Source)
+	}
+	require.ElementsMatch(t, []string{
+		".config/anthropic/credentials/default.json", ".config/anthropic/credentials/work.json",
+	}, sources)
+	require.True(t, IsCredentialStorePath(".config/anthropic/credentials/default.json"))
+	require.False(t, IsCredentialStorePath(".config/anthropic/configs/default.json"))
+}
+
 func TestReadUnknownAgentIsEmpty(t *testing.T) {
 	rb, err := Read(t.TempDir(), "no-such-agent", Manifest{})
 	if err != nil || len(rb.Static)+len(rb.Login) != 0 {
