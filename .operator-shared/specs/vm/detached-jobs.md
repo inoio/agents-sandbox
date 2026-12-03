@@ -68,8 +68,9 @@ read_if: Working on the VM's dockerd/agent-serve startup, readiness, or restart 
 - **Engine teardown keeps residue cleanup.** Killing the engine job tears down rootlesskit and dockerd, but a
   `containerd` or `slirp4netns` helper and the runtime directory's sockets, pid files, and state may survive. Before a
   restart the launcher kills those two by scanning `/proc` with the shell's `kill` builtin (no `pkill`), then empties the
-  runtime directory through the sandbox filesystem API (no `find`), so a custom base needs neither. The job kill owns the
-  engine itself.
+  runtime directory through the sandbox filesystem API (no `find`), so a custom base needs neither. Like the replaced
+  `find -delete` traversal, it attempts every entry even after one removal fails and joins the failures for the verbose
+  note, so one stubborn entry cannot preserve the rest of the residue. The job kill owns the engine itself.
 - **dockerd's arguments.** The request is built as arguments (`dockerdArgs`) and passed to `ExecDetached`, not as a
   shell string: `--config-file /etc/docker/daemon.json` when the image has that file, `--data-root`, and the storage
   driver. The default driver is `fuse-overlayfs` when `guestSupportsFuseOverlayfs` passes (the `fuse-overlayfs` binary

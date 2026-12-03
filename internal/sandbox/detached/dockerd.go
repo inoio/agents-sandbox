@@ -3,6 +3,7 @@ package detached
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"strings"
 	"time"
@@ -302,6 +303,10 @@ func clearDockerdResidue(ctx context.Context, sb msb.Sandbox) error {
 	if err != nil {
 		return err
 	}
+	// Clear every entry, as the replaced `find -delete` traversal did: one
+	// stubborn socket or directory must not leave the rest of the runtime
+	// state for the replacement engine.
+	var removeErrs []error
 	for _, entry := range entries {
 		if entry.Kind == msb.FsEntryKindDirectory {
 			err = fs.RemoveDir(ctx, entry.Path)
@@ -309,10 +314,10 @@ func clearDockerdResidue(ctx context.Context, sb msb.Sandbox) error {
 			err = fs.Remove(ctx, entry.Path)
 		}
 		if err != nil {
-			return err
+			removeErrs = append(removeErrs, err)
 		}
 	}
-	return nil
+	return errors.Join(removeErrs...)
 }
 
 // prepareRootlessDockerd verifies the image carries the rootless entrypoint and
