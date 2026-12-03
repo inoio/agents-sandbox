@@ -3,8 +3,9 @@ package projecttrust
 import "github.com/inoio/agents-sandbox/internal/sandbox/state"
 
 // approvedProjectLayer returns the approval recorded for a checkout. It reads
-// the given root document directly: every caller holds it under an open
-// state.WithRootState closure, whose lock is not reentrant.
+// the given root document directly: a caller may pass either a snapshot from
+// state.ReadRootState or the document of an open root transaction, and the
+// function never opens a transaction of its own (flock is not reentrant).
 func approvedProjectLayer(root *state.RootState, checkoutSlug string) (state.ApprovedProjectLayer, bool) {
 	approval, ok := root.ProjectTrust[checkoutSlug]
 	return approval, ok

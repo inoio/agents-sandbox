@@ -573,7 +573,7 @@ convention into an enforced gate. Reuses `internal/testutil`'s existing `TestMai
   a **preliminary `run --learn`** that reaches the TUI, quits, and answers the exit prompt with
   "Not now": it creates the VM and home volume, provisions the stub provider into the home (where it
   persists for the replay's read-back), writes nothing, and clears its own session record. The
-  journey then seeds the record and a scrubbed observation through `state.RecordLearnSession` and
+  journey then seeds the record and a scrubbed observation through `learn.RecordSession` and
   `channel.Save` under an isolated state root.
 
 - **`learn-exposed-login-key`** (codex, claude-code) — a harness's own login left an API key in plain

@@ -12,7 +12,7 @@ import (
 	"github.com/inoio/agents-sandbox/internal/sandbox/state"
 )
 
-// rootStateFile is the launcher-global document ClearAdoptedHomeVolume writes.
+// rootStateFile is the launcher-global document clearAdoptedHomeVolume writes.
 func rootStateFile() string {
 	return filepath.Join(configpaths.Get().UserStateDir(), "state.yaml")
 }

@@ -302,18 +302,142 @@ func TestPlanSandboxesPropagatesErrors(t *testing.T) {
 	})
 }
 
-// TestPlanAdoptionClaimsSkipsKeyWithoutSeparator pins that a malformed claim key
-// is skipped rather than fabricating a key.
-func TestPlanAdoptionClaimsSkipsKeyWithoutSeparator(t *testing.T) {
+// seedMalformedAdoptionClaim writes an adoption claim under a key without the
+// "<slug>/<agent>" separator. The volume API cannot produce one; only a corrupt
+// or hand-edited root document can.
+func seedMalformedAdoptionClaim(t *testing.T, checkoutSlug, volumeName string) {
+	t.Helper()
+	_, err := state.WithRootState(true, func(txn *state.RootTxn) error {
+		txn.State().AdoptedHomeVolumes = map[string]state.AdoptedHomeVolume{
+			"no-separator": {CheckoutSlug: checkoutSlug, Volume: volumeName},
+		}
+		return txn.Commit()
+	})
+	if err != nil {
+		t.Fatalf("seed malformed adoption claim: %v", err)
+	}
+}
+
+// TestClassifyVolumeOwnersFailsClosedOnAMalformedClaim pins that a claim key
+// without the "<slug>/<agent>" separator owns nothing: its volume is classified
+// as elsewhere for both a checkout-scoped and an agent-scoped purge, so a purge
+// can never delete a home behind a corrupt claim.
+func TestClassifyVolumeOwnersFailsClosedOnAMalformedClaim(t *testing.T) {
+	const volumeName = "malformed-claim-volume"
+	root := &state.RootState{
+		AdoptedHomeVolumes: map[string]state.AdoptedHomeVolume{
+			"no-separator": {CheckoutSlug: "checkout", Volume: volumeName},
+		},
+	}
+	cases := []struct {
+		name  string
+		scope purgeScope
+	}{
+		{
+			name:  "checkout scope",
+			scope: purgeScope{slugs: map[string]struct{}{"checkout": {}}},
+		},
+		{
+			name:  "agent scope",
+			scope: purgeScope{slugs: map[string]struct{}{"checkout": {}}, agent: "opencode"},
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			owned, elsewhere := classifyVolumeOwners(tc.scope, map[string][]state.Key{}, root)
+			if len(owned) != 0 {
+				t.Errorf("owned = %v, want none for a malformed claim", owned)
+			}
+			if _, blocked := elsewhere[volumeName]; !blocked {
+				t.Errorf("elsewhere = %v, want the malformed claim's volume %q", elsewhere, volumeName)
+			}
+		})
+	}
+}
+
+// TestPlanRemovalFailsClosedOnAMalformedAdoptionClaim pins that a malformed claim
+// keeps its volume out of a removal plan even when the volume's name parses into
+// the scope: both a checkout-scoped and an agent-scoped purge treat it as owned
+// elsewhere.
+func TestPlanRemovalFailsClosedOnAMalformedAdoptionClaim(t *testing.T) {
+	const checkout = "malformed-claim-checkout-2nkvtdn4xjlic1"
+	volumeName := naming.HomeVolumeName(checkout, "opencode", "20260101T000000")
+	cases := []struct {
+		name  string
+		agent string
+	}{
+		{name: "checkout scope"},
+		{name: "agent scope", agent: "opencode"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			configpathstest.WithMockConfigPaths(t)
+			seedMalformedAdoptionClaim(t, checkout, volumeName)
+			msbtest.WithMsbMock(t, &msbtest.MockMsbClient{
+				Volumes: []msb.VolumeHandle{
+					&msbtest.MockVolumeHandle{Name_: volumeName},
+				},
+			})
+
+			ui := termiotest.NewTestMock(t)
+			plan, err := PlanRemoval(context.Background(), []string{checkout}, tc.agent, &ui)
+			if err != nil {
+				t.Fatalf("PlanRemoval: %v", err)
+			}
+			if len(plan.Volumes) != 0 {
+				t.Errorf("Volumes = %v, want none: a malformed claim is never owned", plan.Volumes)
+			}
+			if len(plan.AdoptionClaims) != 0 {
+				t.Errorf("AdoptionClaims = %v, want none: a malformed claim is never planned", plan.AdoptionClaims)
+			}
+			if len(plan.Keys) != 0 {
+				t.Errorf("Keys = %v, want none: refused volume adds no key", plan.Keys)
+			}
+		})
+	}
+}
+
+// TestPlanAdoptionClaimsSkipsAMalformedClaim pins that the plan enumerator drops
+// a malformed claim rather than fabricating a key from it.
+func TestPlanAdoptionClaimsSkipsAMalformedClaim(t *testing.T) {
 	root := &state.RootState{
 		AdoptedHomeVolumes: map[string]state.AdoptedHomeVolume{
 			"no-separator": {CheckoutSlug: "checkout", Volume: "volume"},
 		},
 	}
 	scope := purgeScope{slugs: map[string]struct{}{"checkout": {}}}
-	claims := planAdoptionClaims(scope, root, func(state.Key) {})
+	var keys []state.Key
+	claims := planAdoptionClaims(scope, root, func(k state.Key) { keys = append(keys, k) })
 	if len(claims) != 0 {
 		t.Fatalf("claims = %v, want none for a key without a separator", claims)
+	}
+	if len(keys) != 0 {
+		t.Fatalf("keys = %v, want none for a key without a separator", keys)
+	}
+}
+
+// TestEnumerateCandidatesIgnoresAMalformedAdoptionClaim pins the candidate side
+// of the same rule: a claim key without the "<slug>/<agent>" separator credits
+// no key, so it cannot surface a candidate whose purge would then miss it.
+func TestEnumerateCandidatesIgnoresAMalformedAdoptionClaim(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	const (
+		checkout   = "malformed-claim-checkout-2nkvtdn4xjlic1"
+		volumeName = "user-data"
+	)
+	seedMalformedAdoptionClaim(t, checkout, volumeName)
+	msbtest.WithMsbMock(t, &msbtest.MockMsbClient{
+		Volumes: []msb.VolumeHandle{
+			&msbtest.MockVolumeHandle{Name_: volumeName},
+		},
+	})
+
+	candidates, err := EnumerateCandidates(context.Background(), 7*24*time.Hour)
+	if err != nil {
+		t.Fatalf("EnumerateCandidates: %v", err)
+	}
+	if len(candidates) != 0 {
+		t.Fatalf("candidates = %+v, want none: a malformed claim credits no key", candidates)
 	}
 }
 

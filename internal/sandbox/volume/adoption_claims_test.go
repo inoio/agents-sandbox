@@ -1,6 +1,7 @@
 package volume
 
 import (
+	"slices"
 	"testing"
 
 	"github.com/inoio/agents-sandbox/internal/configpaths/configpathstest"
@@ -92,16 +93,25 @@ func TestAdoptionClaimsAreSortedAndCarryTheLegacyKey(t *testing.T) {
 	}
 }
 
-// TestAdoptionClaimsSkipsAKeyWithoutSeparator pins that a malformed map key
-// cannot fabricate a slug/agent identity.
-func TestAdoptionClaimsSkipsAKeyWithoutSeparator(t *testing.T) {
+// TestAdoptionClaimsSurfacesAMalformedKey pins that a key without the
+// "<slug>/<agent>" separator is reported as malformed, carrying its checkout and
+// volume, rather than dropped: a consumer must fail closed instead of treating a
+// corrupt claim as absent. Well-formed claims keep their slug-then-agent order.
+func TestAdoptionClaimsSurfacesAMalformedKey(t *testing.T) {
 	root := state.RootState{
 		AdoptedHomeVolumes: map[string]state.AdoptedHomeVolume{
 			"no-separator": {CheckoutSlug: "checkout", Volume: "volume"},
+			"b/pi":         {CheckoutSlug: "checkout-b", Volume: "vol-b"},
+			"a/opencode":   {CheckoutSlug: "checkout-a", Volume: "vol-a"},
 		},
 	}
-	if claims := AdoptionClaims(&root); len(claims) != 0 {
-		t.Fatalf("AdoptionClaims = %+v, want none for a key without a separator", claims)
+	want := []AdoptionClaim{
+		{Slug: "a", Agent: "opencode", CheckoutSlug: "checkout-a", Volume: "vol-a"},
+		{Slug: "b", Agent: "pi", CheckoutSlug: "checkout-b", Volume: "vol-b"},
+		{CheckoutSlug: "checkout", Volume: "volume", Malformed: true},
+	}
+	if claims := AdoptionClaims(&root); !slices.Equal(claims, want) {
+		t.Fatalf("AdoptionClaims = %+v, want %+v", claims, want)
 	}
 }
 

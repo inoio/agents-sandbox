@@ -634,8 +634,8 @@ func TestEnumerateCandidatesAttributesClaimOnlyVolumeToItsCheckout(t *testing.T)
 
 // TestVolumeOwners pins the ownership index: a volume is owned by every state
 // key that references it plus the checkout of every well-formed claim that names
-// it, deduplicated, while an empty claim is ignored so it cannot fabricate an
-// owner.
+// it, deduplicated, while an empty or malformed claim is ignored so it cannot
+// fabricate an owner.
 func TestVolumeOwners(t *testing.T) {
 	references := map[string][]state.Key{
 		"referenced": {{Slug: "state-slug", Agent: "opencode"}},
@@ -647,9 +647,10 @@ func TestVolumeOwners(t *testing.T) {
 		{Slug: "legacy2", Agent: "opencode", CheckoutSlug: "state-slug", Volume: "referenced"},
 		// A claim-only volume is owned by its checkout.
 		{Slug: "legacy", Agent: "pi", CheckoutSlug: "checkout", Volume: "claimed"},
-		// These must be ignored: no checkout, no volume.
+		// These must be ignored: no checkout, no volume, or no identity.
 		{Slug: "nocheckout", Agent: "opencode", Volume: "ignored"},
 		{Slug: "novolume", Agent: "opencode", CheckoutSlug: "checkout"},
+		{CheckoutSlug: "checkout", Volume: "malformed", Malformed: true},
 	}
 	owners := volumeOwners(references, claims)
 

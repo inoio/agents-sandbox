@@ -85,7 +85,8 @@ Three legacy sources fold into `updates:`. Nothing prompts. For scalars a presen
 - A `--dry-run` writes nothing: the folds run only on the paths that already mutate state, never in the side-effect-free preview.
 - A corrupt root document is never clobbered: `WithRootState` returns an error and the closure never runs.
 - Every root-state mutation goes through `WithRootState`; contention defers (`blocking=false`) rather than blocking startup or prompting.
-- A feature section's accessors live with its owning package; `state` owns only the schema and the transaction primitives (see [Feature-owned sections](#feature-owned-sections)).
+- A feature section's accessors live with its owning package; `state` owns the schema, the transaction
+  primitives, the path helpers, and the retained core (see [Feature-owned sections](#feature-owned-sections)).
 - **One binary per install.** A binary that predates this change does not know the `updates:` key, so if it writes the root document it drops that section (the upgrade-check cache and dismissals); the sections it does know (`migrations:`) survive. Accepted — the state root is internal 0.x state and the alternative (a transitional dual-write of the legacy keys) would contradict the one-document rule. No dual-write.
 
 ## Locked transactions

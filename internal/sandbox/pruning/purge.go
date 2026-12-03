@@ -325,6 +325,14 @@ func classifyVolumeOwners(
 		}
 	}
 	for _, claim := range volume.AdoptionClaims(root) {
+		if claim.Malformed {
+			// A claim with no reconstructable identity owns nothing, so fail
+			// closed: never claim its volume, and never let a purge delete it.
+			if claim.Volume != "" {
+				elsewhere[claim.Volume] = struct{}{}
+			}
+			continue
+		}
 		if claim.Volume == "" {
 			continue
 		}
@@ -424,9 +432,10 @@ func planSandboxes(
 // planAdoptionClaims returns the root-state adoption claims the purge owns. A
 // claim is keyed by the legacy identity but owned by the checkout that adopted
 // the volume, so it is planned when the purge owns that checkout (and, under an
-// agent scope, that agent's claim). This is what keeps purging a legacy slug
-// from deleting a live checkout's recovery marker, and what lets purging a
-// checkout retire its own claims.
+// agent scope, that agent's claim). A malformed claim names no identity, so it
+// is never planned. This is what keeps purging a legacy slug from deleting a
+// live checkout's recovery marker, and what lets purging a checkout retire its
+// own claims.
 func planAdoptionClaims(
 	scope purgeScope,
 	root *state.RootState,
@@ -434,6 +443,9 @@ func planAdoptionClaims(
 ) []volume.AdoptionClaim {
 	claims := make([]volume.AdoptionClaim, 0)
 	for _, claim := range volume.AdoptionClaims(root) {
+		if claim.Malformed {
+			continue
+		}
 		if !scope.ownsClaim(claim) {
 			continue
 		}
@@ -451,7 +463,7 @@ func planAdoptionClaims(
 func adoptionClaimLabels(claims []volume.AdoptionClaim) map[string]struct{} {
 	labels := make(map[string]struct{}, len(claims))
 	for _, claim := range claims {
-		labels[claim.Slug+"/"+claim.Agent] = struct{}{}
+		labels[claim.Key()] = struct{}{}
 	}
 	return labels
 }

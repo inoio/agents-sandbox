@@ -197,7 +197,8 @@ func enumerateVolumeCandidates(
 // state key that references it plus the checkout of every adoption claim that
 // names it. A claim has no state file to reference (that is why it exists), so
 // without folding it in a live checkout's home would be attributed to the slug
-// its name embeds and the checkout could look retired.
+// its name embeds and the checkout could look retired. A malformed claim names
+// no identity and is skipped.
 func volumeOwners(
 	references map[string][]state.Key,
 	claims []volume.AdoptionClaim,
@@ -207,7 +208,7 @@ func volumeOwners(
 		owners[name] = append(owners[name], keys...)
 	}
 	for _, claim := range claims {
-		if claim.Volume == "" || claim.CheckoutSlug == "" {
+		if claim.Malformed || claim.Volume == "" || claim.CheckoutSlug == "" {
 			continue
 		}
 		key := state.Key{Slug: claim.CheckoutSlug, Agent: claim.Agent}
@@ -297,12 +298,16 @@ func enumerateSandboxCandidates(
 // trace is the claim). The claim is keyed by the legacy identity but owned by the
 // checkout that adopted the volume, so the checkout — the identity whose purge
 // can actually remove the claim and its volume — is the candidate, not the legacy
-// key. A claim with no recorded checkout falls back to its legacy key.
+// key. A claim with no recorded checkout falls back to its legacy key. A
+// malformed claim names no identity, so it credits no candidate.
 func enumerateAdoptionClaims(
 	claims []volume.AdoptionClaim,
 	builderFor func(string) *candidateBuilder,
 ) {
 	for _, claim := range claims {
+		if claim.Malformed {
+			continue
+		}
 		ownerSlug := claim.CheckoutSlug
 		if ownerSlug == "" {
 			ownerSlug = claim.Slug
