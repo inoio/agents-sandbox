@@ -128,7 +128,11 @@ func nestedVirtChange(cfg *msb.SandboxConfig, opts options.RunOptions) (Change, 
   when another client is attached and applies it with a warning when alone
   (`specs/vm/reconfig-decision.md`, Change visibility).
 - An enable now recreates the VM, destroying it under the same `ensure-vm.lock` and home-volume
-  action a disable already does; the home volume is preserved by the existing action rules.
+  action a disable already does; the home volume is preserved by the existing action rules. This is
+  the established recreate contract for every create-time change, not a new rollback path: if the
+  replacement create fails — for example the host cannot nest — the VM is gone and the home volume
+  survives; re-running recreates it. An enable-only change is no more destructive than the disable
+  it mirrors.
 
 ## Constraints and invariants
 
@@ -158,4 +162,8 @@ func nestedVirtChange(cfg *msb.SandboxConfig, opts options.RunOptions) (Change, 
 
 A post-setup probe that opens `/dev/kvm` as `dev` and reports failure, plus a `doctor`/status line,
 so a host that advertises nesting but yields no usable device is diagnosed at boot instead of at
-the first nested VM. Record it as a follow-up when this lands.
+the first nested VM. Record it as a follow-up when this lands. The probe would also cover the two
+gaps the boot-only step leaves: an attach that reaches a VM whose boot-time setup was interrupted or
+whose `chmod` failed never retries it, and an already-running enabled VM from before this change
+keeps its old permissions until it next boots. Both are acceptable now because the step is best
+effort and the feature predates deployment; the probe is where repair belongs.
