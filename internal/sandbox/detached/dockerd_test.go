@@ -438,8 +438,8 @@ func TestStartDockerdIfPresentKillsStaleJobWithChangedArgs(t *testing.T) {
 	running := &msbtest.MockJob{}
 	sb := newCountingSandbox(1)
 	// The stale job is the rootful dockerd an older release launched under the
-	// same marker: its binary and arguments differ from this release's, which is
-	// exactly the case a binary+args matcher missed (#343).
+	// legacy dockerd marker: its binary and arguments differ from this release's,
+	// which is exactly the case a binary+args matcher missed (#343).
 	sb.Jobs = []msb.JobInfo{{
 		ID:      "stale-dockerd",
 		Command: []string{"env", "AGENTS_SANDBOX_DETACHED_JOB=dockerd", "dockerd", "-H", "unix:///var/run/docker.sock"},
@@ -455,10 +455,11 @@ func TestStartDockerdIfPresentKillsStaleJobWithChangedArgs(t *testing.T) {
 	}
 }
 
-// TestStartDockerdIfPresentLaunchesMarkedJob pins the launch shape: the job is
-// started under dockerd's identity marker, so a later release can target it
-// whatever arguments it uses.
-func TestStartDockerdIfPresentLaunchesMarkedJob(t *testing.T) {
+// TestStartDockerdIfPresentLaunchesDirectly pins the launch shape: the job runs
+// the rootless entrypoint as its own argv[0], with no env(1) and no marker, so
+// the guest needs no env and a later release targets it by that binary whatever
+// arguments it uses.
+func TestStartDockerdIfPresentLaunchesDirectly(t *testing.T) {
 	ui := termiotest.NewTestMock(t)
 	sb := newCountingSandbox(1)
 	calls := &[]msbtest.MockDetachedCall{}

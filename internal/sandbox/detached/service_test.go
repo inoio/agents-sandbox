@@ -263,7 +263,7 @@ func scriptedProbe(outcomes ...detachedProbeOutcome) func(context.Context) (bool
 
 // testDetachedService is the ingredient table the ensureDetachedService tests
 // vary one field at a time from: a dockerd-shaped service whose pre-check is
-// healthy, launching under the dockerd helper marker.
+// healthy, launching the rootless entrypoint directly.
 func testDetachedService() detachedService {
 	return detachedService{
 		helper:     dockerdHelper(),
