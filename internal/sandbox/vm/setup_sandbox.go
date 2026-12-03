@@ -300,9 +300,15 @@ func SetUpSandbox(
 		)
 	}
 
-	// Record image provenance and the agent version baseline on a fresh boot.
+	// Record image provenance and the agent version baseline on a fresh boot,
+	// and open the guest KVM device before either the restart path or the
+	// startup hooks: the node is recreated on every boot, so a restart that
+	// booted the VM needs the fixup too.
 	if boot.Booted() {
 		recordImageProvenance(ctx, k, a, sb, ui)
+		if opts.NestedVirt {
+			ensureGuestKVM(ctx, sb, ui)
+		}
 	}
 
 	if restart {
@@ -313,9 +319,6 @@ func SetUpSandbox(
 	}
 
 	if boot.Booted() {
-		if opts.NestedVirt {
-			ensureGuestKVM(ctx, sb, ui)
-		}
 		// Serve-only owns stdin with its stop watcher (serveOnlyContext), so a
 		// hook prompt could not reach a reader; every other run may prompt when
 		// the launcher has a terminal.
