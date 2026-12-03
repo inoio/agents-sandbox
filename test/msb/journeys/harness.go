@@ -145,10 +145,11 @@ type LoginFacts struct {
 	// StopKeys ends the browser login after its callback when the harness leaves
 	// an interactive fallback prompt open instead of exiting.
 	StopKeys []byte
-	// APIKey, when set, is the shell command that signs the harness in with a
-	// key and stores the login in the harness's home. Status and SignInMarker
-	// then describe how the journey checks that persisted login.
-	APIKey func(key string) string
+	// StoreLogin, when set, is the shell command that leaves a login, with
+	// secret as its key or token, in the harness's home where the harness's
+	// own login stores it. Status and SignInMarker then describe how the
+	// journey checks that persisted login.
+	StoreLogin func(secret string) string
 	// Status is the shell command that exits 0 only while a login is stored.
 	Status string
 	// SignInMarker is text the harness's start screen shows while no login is

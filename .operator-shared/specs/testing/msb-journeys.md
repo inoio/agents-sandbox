@@ -251,8 +251,8 @@ source of truth and its steps are type-checked. It reads as Gherkin anyway:
   `ResumeArgs` that continue a session, and `ResumeHolder` (the 1-based client whose session a resume must pick,
   and so the one that sends a journey's final prompt and quits last; zero means the first client); `Secret`
   declares a stub setup that reads a secret env var, with its outgoing auth header; `Learn` declares the
-  files and facts learn mode reads; `Login` declares a provider-browser flow and, where available, a persistent
-  API-key login; `MCP` declares a remote server and its OAuth command through a home file, config snippet, or
+  files and facts learn mode reads; `Login` declares a provider-browser flow and, where available, a login the
+  shell can store; `MCP` declares a remote server and its OAuth command through a home file, config snippet, or
   project file. `Secret`, `Learn`, `Login`, and `MCP` are nil when no journey covers that capability. MCP home
   files are added to the `home:` manifest only in `mcp-oauth-login`, so a model journey does not inherit an MCP
   server.
@@ -265,10 +265,11 @@ source of truth and its steps are type-checked. It reads as Gherkin anyway:
   command such as `config learn` gets the journey's agent through `AGENTS_SANDBOX_AGENT`. The adapter grows a field
   only when a journey needs it.
 
-The learn-mode journeys cover **opencode2 and oh-my-pi**; core-session covers opencode, opencode2, claude-code, codex,
+The learn-mode journeys cover **opencode2 and oh-my-pi** (the exposed-login-key journeys cover codex and
+claude-code); core-session covers opencode, opencode2, claude-code, codex,
 pi, oh-my-pi, hermes, kimi-code, qwen-code, goose, and mistral-vibe; `harness-login` covers codex, claude-code, opencode2, pi, and oh-my-pi; `mcp-oauth-login`
-covers opencode, codex, claude-code, opencode2, pi, oh-my-pi, and hermes. Only codex has the provider-login
-journey's persisted API-key check. The rest of the #852 slice waits for the product: on claude-code and pi the
+covers opencode, codex, claude-code, opencode2, pi, oh-my-pi, and hermes. Only codex and claude-code have the
+provider-login journey's stored-login check. The rest of the #852 slice waits for the product: on claude-code and pi the
 read-back finds no host-scoped credential to learn. codex's inline token is learned, but its journeys wait for a
 codex key-path policy under #849's planned strict config transfer, and need codex `Learn` facts for its `env_key`
 rewrite (the exemption reasons in `table.go` name each blocker: #821, #849/#873, #820/#849). The rollout harnesses are #794.
@@ -431,8 +432,8 @@ login link must reach it unchanged and name a loopback `redirect_uri`.
 
 **`harness-login`** (codex, claude-code, opencode2, pi, oh-my-pi; `Login` facts) runs without egress. Each adapter
 asserts its authorization link reaches the fake browser unchanged, names a loopback callback, and returns to the
-harness through the host forwarder. The API-key login persistence checks run only for codex, whose adapter provides
-the shell login command, status command, and sign-in marker:
+harness through the host forwarder. The stored-login persistence checks run for codex and claude-code, whose
+adapters provide the shell command that stores a login, a status command, and a sign-in marker:
 
 - **Invoke the CLI, not its TUI.** `Login.BrowserCommand` runs from `agents-sandbox shell`; neither the adapter's
   model-selection flags nor OpenCode's `AttachCommand` may prefix an auth subcommand. opencode2's shell login
@@ -447,12 +448,18 @@ the shell login command, status command, and sign-in marker:
   complete a provider token exchange; the journey stops a manual-code fallback after this check where needed.
   Claude Code holds the response through the failed token exchange, so its expected marker is the provider's
   failure page, not its MCP success page. Page provenance is the assertion, not a successful provider login.
-- **Login persistence.** An API-key login typed into `agents-sandbox shell` writes the login store in the VM's
+- **Login persistence.** A login stored from `agents-sandbox shell` (`Login.StoreLogin`) lands in the VM's
   home, outside the `home:` manifest, which would re-provision it and mask a loss. After `agents-sandbox stop`,
   the harness reports the login (`Login.Status`, exit 0) and starts without its sign-in screen
   (`Login.SignInMarker`). The conditional persistence steps retain their action/check kinds: a failed status check
   does not prevent the independent sign-in-screen check or the normal quit. Without the login both checks fail,
   which is how they were validated.
+- **The stored login is the harness's own store.** codex stores it through `codex login --with-api-key`.
+  claude-code has no shell command for it, so the journey writes what its Console `/login` leaves (verified on
+  2.1.334 with a real account): an OAuth token profile under `~/.config/anthropic/` (`active_config`,
+  `configs/default.json`, `credentials/default.json`) beside the onboarding state in `~/.claude.json`, not
+  `primaryApiKey`. Offline, a synthetic unexpired token there makes `claude auth status` report `oauth_token` and
+  the start screen drop "Not logged in"; without the profile files the token alone does not count.
 
 **`mcp-oauth-login`** (opencode, codex, claude-code, opencode2, pi, oh-my-pi, hermes; `MCP` facts) runs under `host`, which admits only the host
 gateway (disjoint from `public`), so no connection reaches a real provider (DNS queries still resolve upstream):
@@ -583,6 +590,19 @@ convention into an enforced gate. Reuses `internal/testutil`'s existing `TestMai
   request fails `403` once the unauthenticated limit is exhausted. The token is host-side and reaches only
   `api.github.com`, matching the prebuild exception.
   These lifecycle checks apply only to codex, which has a provisioned store. The journey needs no turn and no `Learn` facts.
+- **`learn-login-key-env-route`** (claude-code) — the other half for a harness that reads the moved key from its
+  environment: after the same learn run and "Save all", the journey provisions `~/.claude.json` without
+  `primaryApiKey` (what the follow-up's `/logout` leaves) and points claude-code at the stub through the env file
+  with no credential of its own, and declares the stub's host in `secrets.common.allow-placeholder-for`. The learned
+  secret is scoped to `api.anthropic.com`, and msb applies the secret policy on the gateway route too: without the
+  passthrough it blocks the turn ("403 Request blocked by secret policy"). On the next `run` claude-code asks once
+  whether to use the `ANTHROPIC_API_KEY` it found ("Detected a custom API key in your environment", "No"
+  preselected); the journey accepts and requires every turn to carry the learned secret's placeholder
+  `${ANTHROPIC_API_KEY}` in `x-api-key`. Only the turn shows that the key was taken: the start screen reads "API
+  Usage Billing" even with no credential at all. It runs on its own project under `public,host`. The approval is
+  remembered in `customApiKeyResponses` by the key's last 20 characters, so the constant placeholder is approved
+  once per home volume; the journey cannot show that, because its `home:` seed rewrites `~/.claude.json` on every
+  start.
 
 **Assertion granularity (call).** A journey asserts the *semantic* effect, not a byte-for-byte
 golden: the credential's env-var name appears in `env.secret.yaml` with its host scoping, the managed

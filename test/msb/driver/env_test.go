@@ -164,6 +164,66 @@ func TestEnableLearnModeMergesIntoTheLauncherConfig(t *testing.T) {
 	}
 }
 
+// TestAllowPlaceholderForMergesIntoTheLauncherConfig pins that the placeholder
+// passthrough joins the launcher config without dropping the learn gate, the
+// home: manifest, or another secrets.common key.
+func TestAllowPlaceholderForMergesIntoTheLauncherConfig(t *testing.T) {
+	homeBase := t.TempDir()
+	files := map[string]string{ClaudeCodeConfigPath: ClaudeCodeSmokeConfig}
+	if err := SeedLauncherConfig(homeBase, files); err != nil {
+		t.Fatalf("SeedLauncherConfig: %v", err)
+	}
+	if err := EnableLearnMode(homeBase); err != nil {
+		t.Fatalf("EnableLearnMode: %v", err)
+	}
+	configPath := filepath.Join(homeBase, configDirName, launcherConfigDirName, launcherConfigFileName)
+	config, _, err := readLauncherConfig(configPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	config["secrets"] = map[string]any{"common": map[string]any{"other": "kept"}}
+	data, err := json.Marshal(config)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = os.WriteFile(configPath, data, 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	if err = AllowPlaceholderFor(homeBase, "host.example"); err != nil {
+		t.Fatalf("AllowPlaceholderFor: %v", err)
+	}
+
+	data, err = os.ReadFile(configPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	assertProvisioningEnabled(t, data)
+	assertLearnMode(t, data, true)
+	var decoded struct {
+		Secrets struct {
+			Common map[string]any `json:"common"`
+		} `json:"secrets"`
+	}
+	if err = json.Unmarshal(data, &decoded); err != nil {
+		t.Fatal(err)
+	}
+	hosts, _ := decoded.Secrets.Common["allow-placeholder-for"].([]any)
+	if len(hosts) != 1 || hosts[0] != "host.example" || decoded.Secrets.Common["other"] != "kept" {
+		t.Errorf("secrets.common = %v, want the host added beside the other key", decoded.Secrets.Common)
+	}
+	manifest, ok, err := homeconfig.ParseHomeConfig(configPath, data)
+	if err != nil || !ok || len(manifest) != len(files) {
+		t.Errorf("AllowPlaceholderFor dropped the home: manifest (ok=%v, err=%v), config:\n%s", ok, err, data)
+	}
+}
+
+func TestAllowPlaceholderForRequiresAnExistingConfig(t *testing.T) {
+	if err := AllowPlaceholderFor(t.TempDir(), "host.example"); err == nil {
+		t.Fatal("AllowPlaceholderFor with no launcher config must error")
+	}
+}
+
 // TestEnableLearnModeRequiresAnExistingConfig pins that EnableLearnMode fails
 // when no launcher config exists: it merges into the file SeedLauncherConfig
 // wrote, so silently creating a learn-only config would drop the provisioning

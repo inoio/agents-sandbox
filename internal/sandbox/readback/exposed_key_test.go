@@ -133,14 +133,16 @@ func TestReadReportsAPlainTextKeyInClaudeCodesGlobalConfig(t *testing.T) {
 	readBack, err := Read(home, "claude-code", Manifest{})
 
 	require.NoError(t, err)
-	require.Equal(t, []ExposedKey{{
-		Source:   ".claude.json",
-		Provider: "anthropic",
-		EnvVar:   "ANTHROPIC_API_KEY",
-		Hosts:    []string{"api.anthropic.com"},
-		Value:    "sk-ant-real",
-		FollowUp: "Run /logout once in claude-code, so it drops the stored key and uses the secret.",
-	}}, readBack.Exposed)
+	require.Equal(t, []ExposedKey{
+		{
+			Source:   ".claude.json",
+			Provider: "anthropic",
+			EnvVar:   "ANTHROPIC_API_KEY",
+			Hosts:    []string{"api.anthropic.com"},
+			Value:    "sk-ant-real",
+			FollowUp: "Run /logout once in claude-code, so it drops the stored key, and answer Yes when it asks whether to use ANTHROPIC_API_KEY: its preselected No leaves the secret unused.",
+		},
+	}, readBack.Exposed)
 	require.NotContains(t, readBack.ConfigPaths, ".claude.json", "the global config is never a write-back candidate")
 }
 

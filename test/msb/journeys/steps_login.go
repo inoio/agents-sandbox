@@ -203,44 +203,43 @@ func StepWaitLoginEnds() Step {
 	}}
 }
 
-// whenAPIKeyLogin limits a persistence step to adapters with an API-key login,
+// whenStoredLogin limits a persistence step to adapters that can store a login,
 // preserving its action/check kind so the runner still records independent
 // assertion failures and continues through the normal quit.
-func whenAPIKeyLogin(step Step) Step {
+func whenStoredLogin(step Step) Step {
 	run := step.Run
-	step.Name += " (when an API-key login is available)"
+	step.Name += " (when the adapter can store a login)"
 	step.Run = func(c *Context) error {
 		login, err := loginFacts(c)
 		if err != nil {
 			return err
 		}
-		if login.APIKey == nil {
+		if login.StoreLogin == nil {
 			return nil
 		}
 		if login.Status == "" || login.SignInMarker == "" {
-			return errors.New("the adapter's API-key login lacks stored-login checks")
+			return errors.New("the adapter's stored login lacks stored-login checks")
 		}
 		return run(c)
 	}
 	return step
 }
 
-// StepSignInWithAPIKey signs the harness in from `agents-sandbox shell` with
-// its own API-key login (the adapter's Login.APIKey), so the harness writes its
-// login store in the VM's home. The store is not provisioned, so only the home
-// volume keeps it.
-func StepSignInWithAPIKey() Step {
-	return Step{Name: "the user signs the harness in with an API key from the shell", Run: func(c *Context) error {
+// StepStoreLogin stores a harness login from `agents-sandbox shell` (the
+// adapter's Login.StoreLogin) in the VM's home. The store is not provisioned,
+// so only the home volume keeps it.
+func StepStoreLogin() Step {
+	return Step{Name: "the user stores a harness login from the shell", Run: func(c *Context) error {
 		login, err := loginFacts(c)
 		if err != nil {
 			return err
 		}
-		code, ses, err := runInShell(c, login.APIKey(stubProviderAPIKey))
+		code, ses, err := runInShell(c, login.StoreLogin(stubProviderAPIKey))
 		if err != nil {
 			return err
 		}
 		if code != 0 {
-			return fmt.Errorf("the API-key login exited %d; output: %s", code, ses.OutputTail())
+			return fmt.Errorf("storing the login exited %d; output: %s", code, ses.OutputTail())
 		}
 		return nil
 	}}

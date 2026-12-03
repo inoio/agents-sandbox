@@ -43,8 +43,9 @@ var codexHarness = Harness{
 		// it cannot complete with its error page.
 		BrowserCommand: "codex login",
 		CallbackMarker: "Codex Sign-in",
-		// codex takes the key only from a pipe, not a terminal.
-		APIKey: func(key string) string {
+		// codex's API-key login; it takes the key only from a pipe, not a
+		// terminal.
+		StoreLogin: func(key string) string {
 			return "printf %s " + shellQuote(key) + " | codex login --with-api-key"
 		},
 		Status:       "codex login status",
