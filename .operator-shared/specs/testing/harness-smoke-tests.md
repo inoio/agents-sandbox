@@ -33,9 +33,10 @@ runtime it requires, as `integration` names a real docker daemon). `make test-ms
 `msb`-tagged real-client tests in `internal/sandbox/msb/` (`realstack_msb_test.go`); it is not part of
 `make check`, `make test`, or the default CI. The suite runs on a KVM host, or in the development VM when
 `nested-virt` is enabled. The KVM guest's `make kvm-run` drives `make test-msb-in-vm` instead: the same suite with the
-two packages serialized (`go test -p 1`), each smoke VM's vCPUs capped, and the readiness/quit ceilings scaled
-(see Isolation). `make compile-all` compiles it (`-tags 'integration msb'`) so a
-tagged-only compile regression is caught on every PR.
+two packages serialized (`go test -p 1`), each smoke VM's vCPUs capped, the readiness/quit ceilings scaled, and the
+parallel-harness count pinned to `MSB_GUEST_PARALLEL` (2, overridable with `MSB_PARALLEL`) instead of the host's
+memory-derived count; `make test-msb-journeys-in-vm` applies the latter three deltas. `make compile-all` compiles it
+(`-tags 'integration msb'`) so a tagged-only compile regression is caught on every PR.
 
 **Scope of the assertion.** For every name in `agent.Names()`, the suite starts the harness the way a user does
 (`agents-sandbox run --agent <name> --yes` under a pseudo-terminal, `github.com/creack/pty`) and asserts:
@@ -245,7 +246,9 @@ configuration or state. Each run creates one temp root, shared by all subtests, 
   (`driver.HarnessConcurrencyFor`: as many `driver.SmokeWorkingSetMiB` (1.5 GiB) VMs as fit after a fixed 2 GiB host reserve — the
   host OS, docker, and the concurrently running `internal/sandbox/msb` test binary — never fewer than one). The
   count is read via `sysinfo.AvailableMemoryMiB` (falling back to `TotalMemoryGiB`), and `AGENTS_SANDBOX_MSB_PARALLEL`
-  overrides it. It is enforced by the semaphore, not `-parallel`, so even a bare `go test -tags msb ./...` cannot
+  overrides it; the in-guest `make test-msb-in-vm`/`make test-msb-journeys-in-vm` pin that override to
+  `MSB_GUEST_PARALLEL` (2, overridable with `MSB_PARALLEL`), so the memory sizing applies to the host targets only.
+  It is enforced by the semaphore, not `-parallel`, so even a bare `go test -tags msb ./...` cannot
   start a VM per harness; each smoke run boots its VM at `--memory` `driver.SmokeMemorySpec()` (2 GiB) instead of the
   launcher's 4 GiB default, and — when `AGENTS_SANDBOX_MSB_VM_CPUS` is set (the in-guest `make test-msb-in-vm`
   sets it) — caps vCPUs with `--cpus`, because a project VM otherwise claims every host vCPU and parallel
