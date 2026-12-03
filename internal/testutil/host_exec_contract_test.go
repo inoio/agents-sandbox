@@ -176,17 +176,7 @@ func hostExecUsesIn(
 	imports := importedPackagesByLocalName(file)
 	markers := newReasonMarkers(fset, file, lines, hostExecAllowMarker)
 	statements := fileStatements(file)
-	callsByFunction := make(map[token.Pos]*ast.CallExpr)
-	ast.Inspect(file, func(node ast.Node) bool {
-		call, ok := node.(*ast.CallExpr)
-		if !ok {
-			return true
-		}
-		if selector, ok := unwrapParens(call.Fun).(*ast.SelectorExpr); ok {
-			callsByFunction[selector.Pos()] = call
-		}
-		return true
-	})
+	calls := callSitesIn(file)
 
 	var uses []hostExecUse
 	ast.Inspect(file, func(node ast.Node) bool {
@@ -209,7 +199,7 @@ func hostExecUsesIn(
 		if !ok {
 			return true
 		}
-		call := callsByFunction[selector.Pos()]
+		call := calls.containing(selector)
 		what := hostExecUseDetail(imports[base.Name], selector.Sel.Name, call)
 		if what == "" {
 			return true
@@ -225,6 +215,35 @@ func hostExecUsesIn(
 		return true
 	})
 	return uses
+}
+
+// callSites indexes a file's calls by source span, so a function selector finds
+// its call even when parentheses wrap the function value.
+type callSites []*ast.CallExpr
+
+func callSitesIn(file *ast.File) callSites {
+	var calls callSites
+	ast.Inspect(file, func(node ast.Node) bool {
+		if call, ok := node.(*ast.CallExpr); ok {
+			calls = append(calls, call)
+		}
+		return true
+	})
+	return calls
+}
+
+// containing returns the innermost call whose span holds the selector's
+// position, or nil when the selector is only a seam declaration.
+func (calls callSites) containing(selector *ast.SelectorExpr) *ast.CallExpr {
+	var found *ast.CallExpr
+	for _, call := range calls {
+		if call.Pos() <= selector.Pos() && selector.Pos() < call.End() {
+			if found == nil || call.End()-call.Pos() < found.End()-found.Pos() {
+				found = call
+			}
+		}
+	}
+	return found
 }
 
 // hostExecSeam is a package-level identifier initialized from a launcher
@@ -328,10 +347,22 @@ func hostExecUseDetail(importPath, name string, call *ast.CallExpr) string {
 	if name == "CommandContext" {
 		toolIndex = 1
 	}
-	if tool := stringLiteralArg(call, toolIndex); tool != "" {
+	if tool := parenthesizedStringLiteralArg(call, toolIndex); tool != "" {
 		return detail + "(" + tool + ")"
 	}
 	return detail
+}
+
+// parenthesizedStringLiteralArg returns argument index of call when it is a
+// string literal, with any parentheses stripped.
+func parenthesizedStringLiteralArg(call *ast.CallExpr, index int) string {
+	if index >= len(call.Args) {
+		return ""
+	}
+	arrayed := *call
+	arrayed.Args = slices.Clone(call.Args)
+	arrayed.Args[index] = unwrapParens(call.Args[index])
+	return stringLiteralArg(&arrayed, index)
 }
 
 // TestHostExecUses pins the scanner: each launching form is flagged, an aliased
@@ -520,6 +551,56 @@ func run() {
 			want: []string{"exec.Command(curl)"},
 		},
 		{
+			name: "a parenthesized selector base is still recognized",
+			file: `package example
+
+import "os/exec"
+
+func run() {
+	(exec).Command("git", "status")
+}
+`,
+			want: []string{"exec.Command(git)"},
+		},
+		{
+			name: "a parenthesized seam declaration and selector base are recognized",
+			file: `package example
+
+import "os/exec"
+
+var execCommand = (exec.Command) //hostexec:allow the desktop handler is the only portable opener
+
+func run() {
+	execCommand("docker", "info")
+}
+`,
+			want: []string{"exec.Command(docker)"},
+		},
+		{
+			name: "a parenthesized command literal is still named",
+			file: `package example
+
+import "os/exec"
+
+func run() {
+	exec.Command(("git"), "status")
+}
+`,
+			want: []string{"exec.Command(git)"},
+		},
+		{
+			name: "a parenthesized callee still names its literal command",
+			file: `package example
+
+import "os/exec"
+
+func run() {
+	(exec.Command)("git", "status")
+}
+`,
+			want: []string{"exec.Command(git)"},
+		},
+		{
 			name: "a standalone marker above a statement inside a seam function sanctions it",
 			file: `package example
 
@@ -637,6 +718,45 @@ func run() {
 	want := []string{"exec.Command(curl)"}
 	if !slices.Equal(got, want) {
 		t.Errorf("productionHostExecUses() = %v, want %v", got, want)
+	}
+}
+
+// TestHostExecSeamShadowIsNotRouted pins the object guard: a same-file local and
+// a same-file function parameter named like the seam resolve to their own
+// object, so neither is reported as a routed call.
+func TestHostExecSeamShadowIsNotRouted(t *testing.T) {
+	root := t.TempDir()
+	writeFixtureFile(t, root, "internal/example/seam.go", `package example
+
+import "os/exec"
+
+var execCommand = exec.Command //hostexec:allow the desktop handler is the only portable opener
+
+func local() {
+	execCommand := func(string, ...string) *exec.Cmd { return nil }
+	execCommand("curl", "https://example.com")
+}
+`)
+	writeFixtureFile(t, root, "internal/example/launch.go", `package example
+
+import "os/exec"
+
+func routed(execCommand func(string, ...string) *exec.Cmd) {
+	execCommand("curl", "https://example.com")
+}
+
+func run() {
+	//hostexec:allow the desktop handler is the only portable opener
+	exec.Command("xdg-open", "https://example.com")
+}
+`)
+
+	var got []string
+	for _, use := range productionHostExecUses(t, root, []string{"internal/example"}) {
+		got = append(got, use.what)
+	}
+	if got != nil {
+		t.Errorf("productionHostExecUses() = %v, want no uses", got)
 	}
 }
 
