@@ -43,6 +43,10 @@ type BuildOptions struct {
 	// builder ignores them.
 	CacheFrom []string
 	CacheTo   []string
+	// BuildCACertificates lists extra CA files the tool stages trust
+	// (build-ca-certificates). The sandbox's interception CA is detected without
+	// configuration; a configured file that cannot be read fails the build.
+	BuildCACertificates []string
 }
 
 // userProvidedImageIdentity keeps an unknown user-provided version stable

@@ -111,6 +111,21 @@ func buildVolumeOpsCmd(ui termio.UI, op volumeOp) *cobra.Command {
 	return cmd
 }
 
+// buildCACertificatesFromContext returns the configured extra CA files for the
+// runner-image build. It is nil when no resolver is present, matching the other
+// config-derived build inputs.
+func buildCACertificatesFromContext(ctx context.Context) []string {
+	r := resolverFromContext(ctx)
+	if r == nil {
+		return nil
+	}
+	cfg := r.Config()
+	if cfg == nil {
+		return nil
+	}
+	return cfg.BuildCACertificates
+}
+
 // prepareVolumeOp resolves the agent and ensures the runner image a volume op
 // seeds from through adoptAndPrepareImage. These ops resolve the latest release,
 // not the recorded baseline, but whatever they bake is still recorded as the
@@ -139,8 +154,9 @@ func prepareVolumeOp(c *cobra.Command, ui termio.UI, dryRun bool) (state.Key, im
 				ResolveVersion: agentVersionResolver,
 				// The volume ops seed from an image but never publish or consume
 				// the CI build cache.
-				CacheFrom: nil,
-				CacheTo:   nil,
+				CacheFrom:           nil,
+				CacheTo:             nil,
+				BuildCACertificates: buildCACertificatesFromContext(c.Context()),
 			},
 			ui,
 		)
@@ -288,14 +304,15 @@ func buildBuildCmd(ui termio.UI) *cobra.Command {
 					key.Slug,
 					image.ReadProjectDockerfile(paths),
 					image.BuildOptions{
-						Force:          force,
-						NoRebuild:      false,
-						AgentVersion:   agentVersion,
-						UserProvided:   userProvided,
-						Docker:         resolveBuildDockerSetting(cmd),
-						ResolveVersion: agentVersionResolver,
-						CacheFrom:      cacheFrom,
-						CacheTo:        cacheTo,
+						Force:               force,
+						NoRebuild:           false,
+						AgentVersion:        agentVersion,
+						UserProvided:        userProvided,
+						Docker:              resolveBuildDockerSetting(cmd),
+						ResolveVersion:      agentVersionResolver,
+						CacheFrom:           cacheFrom,
+						CacheTo:             cacheTo,
+						BuildCACertificates: buildCACertificatesFromContext(cmd.Context()),
 					},
 					ui,
 				)

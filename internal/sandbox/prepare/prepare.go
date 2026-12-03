@@ -703,9 +703,10 @@ func buildOptions(opts options.RunOptions, agentVersion string, force, userProvi
 		// (buildVersionResolver by default, or the injected options.Seams
 		// AgentLatestVersion), which defaults to the same agentLatestVersion
 		// lookup the upgrade check uses.
-		ResolveVersion: agentVersionResolverFor(opts.Seams),
-		CacheFrom:      opts.CacheFrom,
-		CacheTo:        opts.CacheTo,
+		ResolveVersion:      agentVersionResolverFor(opts.Seams),
+		CacheFrom:           opts.CacheFrom,
+		CacheTo:             opts.CacheTo,
+		BuildCACertificates: opts.BuildCACertificates,
 	}
 }
 

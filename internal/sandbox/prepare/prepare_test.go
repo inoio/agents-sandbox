@@ -406,6 +406,14 @@ func TestBuildOptionsCarriesNoRebuild(t *testing.T) {
 	}
 }
 
+func TestBuildOptionsCarriesBuildCACertificates(t *testing.T) {
+	want := []string{"/etc/ssl/certs/corp.pem"}
+	got := buildOptions(options.RunOptions{BuildCACertificates: want}, "1.0.0", false, false)
+	if !reflect.DeepEqual(got.BuildCACertificates, want) {
+		t.Errorf("BuildCACertificates = %v, want %v", got.BuildCACertificates, want)
+	}
+}
+
 func TestResolveWorkspaceDirResolvesSymlinkInCwd(t *testing.T) {
 	realDir, linkDir := symlinkedDir(t)
 	t.Chdir(linkDir)
