@@ -258,6 +258,6 @@ hypervisor. A nested-virt development VM can run the suites itself, but this gue
 ## Host accept
 
 `make kvm-run` executes the suites; a suite's real result is a **human accept** (`verification-before-completion` stops
-at the PR), because `/dev/kvm` is unusable in the dev VM and no agent can claim the run. The provisioner and the pure
-parts of the script (arg handling, the generated cloud-init seed and domain XML) are covered by `make kvm-guest-test`,
-which fakes `virsh`/`ssh`/`rsync` and never touches a hypervisor.
+at the PR), because the guest-provisioning workflow needs a real hypervisor that fakes cannot stand in for. The
+provisioner and the pure parts of the script (arg handling, the generated cloud-init seed and domain XML) are covered
+by `make kvm-guest-test`, which fakes `virsh`/`ssh`/`rsync` and never touches a hypervisor.
