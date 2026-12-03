@@ -271,6 +271,10 @@ func buildFromPlan(
 	buildOpts BuildOptions,
 	ui termio.UI,
 ) error {
+	buildCA, err := assembleBuildCACertificates(buildOpts.BuildCACertificates)
+	if err != nil {
+		return err
+	}
 	baseRef := baseImageRef(plan.rendered)
 	baseDigest, err := resolveBaseDigest(ctx, dclient, baseRef, buildOpts.Force, ui)
 	if err != nil {
@@ -282,7 +286,7 @@ func buildFromPlan(
 			plan:       plan,
 			baseDigest: baseDigest,
 			docker:     buildOpts.Docker,
-			buildCA:    sandboxBuildCACertificate(),
+			buildCA:    buildCA,
 			cacheFrom:  buildOpts.CacheFrom,
 			cacheTo:    buildOpts.CacheTo,
 		},

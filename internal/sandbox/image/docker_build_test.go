@@ -4,6 +4,7 @@ import (
 	"archive/tar"
 	"bytes"
 	"context"
+	"encoding/pem"
 	"errors"
 	"fmt"
 	"io"
@@ -1072,47 +1073,180 @@ func TestBuildOutputTailSplitsMultiLineChunks(t *testing.T) {
 	}
 }
 
-// TestSandboxBuildCACertificateReadsFirstReadableCandidate pins the CA lookup:
-// the runtime's interception CA is taken from the first candidate that holds a
-// certificate, skipping a missing or empty file, and the value is trimmed so a
-// trailing newline does not have to be re-added by the build arg.
-func TestSandboxBuildCACertificateReadsFirstReadableCandidate(t *testing.T) {
-	dir := t.TempDir()
-	empty := filepath.Join(dir, "empty.pem")
-	if err := os.WriteFile(empty, nil, 0o644); err != nil {
-		t.Fatalf("write empty candidate: %v", err)
+// writeCertificatePEM writes one or more CERTIFICATE blocks to a file and
+// returns its path. The DER payload is arbitrary: the assembly validates the PEM
+// block type and identity, not the X.509 content.
+func writeCertificatePEM(t *testing.T, dir, name string, payloads ...string) string {
+	t.Helper()
+	var buf bytes.Buffer
+	for _, payload := range payloads {
+		if err := pem.Encode(&buf, &pem.Block{Type: "CERTIFICATE", Bytes: []byte(payload)}); err != nil {
+			t.Fatalf("encode certificate %q: %v", payload, err)
+		}
 	}
-	certificate := filepath.Join(dir, "ca.pem")
-	const pem = "-----BEGIN CERTIFICATE-----\nYWJj\n-----END CERTIFICATE-----"
-	if err := os.WriteFile(certificate, []byte("\n"+pem+"\n\n"), 0o644); err != nil {
-		t.Fatalf("write CA candidate: %v", err)
+	path := filepath.Join(dir, name)
+	if err := os.WriteFile(path, buf.Bytes(), 0o644); err != nil {
+		t.Fatalf("write %s: %v", path, err)
 	}
+	return path
+}
 
-	previous := sandboxBuildCACertificatePaths
-	t.Cleanup(func() { sandboxBuildCACertificatePaths = previous })
-	sandboxBuildCACertificatePaths = []string{filepath.Join(dir, "missing.pem"), empty, certificate}
-
-	if got := sandboxBuildCACertificate(); got != pem {
-		t.Errorf("sandboxBuildCACertificate() = %q, want the trimmed certificate %q", got, pem)
+// certificatePayloads returns the DER payloads of every CERTIFICATE block in the
+// assembled bundle, in order.
+func certificatePayloads(t *testing.T, bundle string) []string {
+	t.Helper()
+	var payloads []string
+	data := []byte(bundle)
+	for {
+		block, rest := pem.Decode(data)
+		if block == nil {
+			return payloads
+		}
+		data = rest
+		if block.Type == "CERTIFICATE" {
+			payloads = append(payloads, string(block.Bytes))
+		}
 	}
 }
 
-// TestSandboxBuildCACertificateAbsentWhenNoCandidateReads pins that a host
-// without interception (or with no readable CA) yields no build arg, so the
-// build trusts only the image's normal roots.
-func TestSandboxBuildCACertificateAbsentWhenNoCandidateReads(t *testing.T) {
+// TestAssembleBuildCACertificatesUnionsConfiguredAndDiscovered pins the bundle's
+// order: the configured files first, then NODE_EXTRA_CA_CERTS, then the runtime
+// sources. It also proves a missing discovered path is skipped.
+func TestAssembleBuildCACertificatesUnionsConfiguredAndDiscovered(t *testing.T) {
 	dir := t.TempDir()
-	empty := filepath.Join(dir, "empty.pem")
-	if err := os.WriteFile(empty, nil, 0o644); err != nil {
-		t.Fatalf("write empty candidate: %v", err)
+	configured := writeCertificatePEM(t, dir, "configured.pem", "configured")
+	environment := writeCertificatePEM(t, dir, "environment.pem", "environment")
+	discovered := writeCertificatePEM(t, dir, "discovered.pem", "discovered")
+	t.Setenv(nodeExtraCACertsEnv, environment)
+	previous := buildCASourcePaths
+	t.Cleanup(func() { buildCASourcePaths = previous })
+	buildCASourcePaths = []string{filepath.Join(dir, "missing.pem"), discovered}
+
+	bundle, err := assembleBuildCACertificates([]string{configured})
+	if err != nil {
+		t.Fatalf("assembleBuildCACertificates: %v", err)
+	}
+	want := []string{"configured", "environment", "discovered"}
+	if got := certificatePayloads(t, bundle); !reflect.DeepEqual(got, want) {
+		t.Errorf("bundle payloads = %v, want %v", got, want)
+	}
+}
+
+// TestAssembleBuildCACertificatesReadsNodeExtraCACerts pins the standard extra-CA
+// pointer as a discovery source on its own.
+func TestAssembleBuildCACertificatesReadsNodeExtraCACerts(t *testing.T) {
+	dir := t.TempDir()
+	environment := writeCertificatePEM(t, dir, "environment.pem", "environment")
+	t.Setenv(nodeExtraCACertsEnv, environment)
+	previous := buildCASourcePaths
+	t.Cleanup(func() { buildCASourcePaths = previous })
+	buildCASourcePaths = nil
+
+	bundle, err := assembleBuildCACertificates(nil)
+	if err != nil {
+		t.Fatalf("assembleBuildCACertificates: %v", err)
+	}
+	if got, want := certificatePayloads(t, bundle), []string{"environment"}; !reflect.DeepEqual(got, want) {
+		t.Errorf("bundle payloads = %v, want %v", got, want)
+	}
+}
+
+// TestAssembleBuildCACertificatesDeduplicates pins that the same certificate in
+// a configured file and a discovered source is encoded once.
+func TestAssembleBuildCACertificatesDeduplicates(t *testing.T) {
+	dir := t.TempDir()
+	configured := writeCertificatePEM(t, dir, "configured.pem", "same", "unique")
+	discovered := writeCertificatePEM(t, dir, "discovered.pem", "same")
+	t.Setenv(nodeExtraCACertsEnv, "")
+	previous := buildCASourcePaths
+	t.Cleanup(func() { buildCASourcePaths = previous })
+	buildCASourcePaths = []string{discovered}
+
+	bundle, err := assembleBuildCACertificates([]string{configured})
+	if err != nil {
+		t.Fatalf("assembleBuildCACertificates: %v", err)
+	}
+	if got, want := certificatePayloads(t, bundle), []string{"same", "unique"}; !reflect.DeepEqual(got, want) {
+		t.Errorf("bundle payloads = %v, want %v", got, want)
+	}
+}
+
+// TestAssembleBuildCACertificatesFailsOnUnreadableConfiguredFile pins that an
+// explicit CA the user named must be readable; a typo must not silently produce
+// an untrusted image. errors.Is on the wrapped error kills the mutant that
+// ignores the read error and reports "no certificate" instead.
+func TestAssembleBuildCACertificatesFailsOnUnreadableConfiguredFile(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "missing.pem")
+	_, err := assembleBuildCACertificates([]string{path})
+	if !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("error = %v, want it to wrap os.ErrNotExist", err)
+	}
+	if !strings.Contains(err.Error(), path) {
+		t.Errorf("error = %v, want it to name %s", err, path)
+	}
+}
+
+// TestAssembleBuildCACertificatesFailsOnConfiguredFileWithoutCertificate pins
+// that an explicit CA file holding no certificate is an error naming the file.
+func TestAssembleBuildCACertificatesFailsOnConfiguredFileWithoutCertificate(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "key.pem")
+	if err := os.WriteFile(
+		path,
+		pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: []byte("x")}),
+		0o644,
+	); err != nil {
+		t.Fatalf("write %s: %v", path, err)
 	}
 
-	previous := sandboxBuildCACertificatePaths
-	t.Cleanup(func() { sandboxBuildCACertificatePaths = previous })
-	sandboxBuildCACertificatePaths = []string{filepath.Join(dir, "missing.pem"), empty}
+	_, err := assembleBuildCACertificates([]string{path})
+	if err == nil || !strings.Contains(err.Error(), path) || !strings.Contains(err.Error(), "contains no certificate") {
+		t.Errorf("error = %v, want it to name %s and the missing certificate", err, path)
+	}
+}
 
-	if got := sandboxBuildCACertificate(); got != "" {
-		t.Errorf("sandboxBuildCACertificate() = %q, want empty when no candidate holds a certificate", got)
+// TestAssembleBuildCACertificatesSkipsDiscoveredFileWithoutCertificate pins that
+// a discovered source holding no certificate is skipped, not treated as a
+// configured file and failed.
+func TestAssembleBuildCACertificatesSkipsDiscoveredFileWithoutCertificate(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "key.pem")
+	if err := os.WriteFile(
+		path,
+		pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: []byte("x")}),
+		0o644,
+	); err != nil {
+		t.Fatalf("write %s: %v", path, err)
+	}
+	t.Setenv(nodeExtraCACertsEnv, "")
+	previous := buildCASourcePaths
+	t.Cleanup(func() { buildCASourcePaths = previous })
+	buildCASourcePaths = []string{path}
+
+	bundle, err := assembleBuildCACertificates(nil)
+	if err != nil {
+		t.Fatalf("assembleBuildCACertificates: %v", err)
+	}
+	if bundle != "" {
+		t.Errorf("bundle = %q, want empty for a discovered file without a certificate", bundle)
+	}
+}
+
+// TestAssembleBuildCACertificatesSkipsAbsentDiscoveredSource pins that a host
+// with no interception and no configuration passes no CA at all, so the build
+// trusts only the image's normal roots.
+func TestAssembleBuildCACertificatesSkipsAbsentDiscoveredSource(t *testing.T) {
+	dir := t.TempDir()
+	t.Setenv(nodeExtraCACertsEnv, "")
+	previous := buildCASourcePaths
+	t.Cleanup(func() { buildCASourcePaths = previous })
+	buildCASourcePaths = []string{filepath.Join(dir, "missing.pem")}
+
+	bundle, err := assembleBuildCACertificates(nil)
+	if err != nil {
+		t.Fatalf("assembleBuildCACertificates: %v", err)
+	}
+	if bundle != "" {
+		t.Errorf("bundle = %q, want empty when no CA is configured or discovered", bundle)
 	}
 }
 

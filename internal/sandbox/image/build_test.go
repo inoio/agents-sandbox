@@ -1443,6 +1443,12 @@ func TestBuildWarnsIgnoredWorktreeConfig(t *testing.T) {
 // solve options the build constructs from the request.
 func TestBuildRequestCarriesCacheEntries(t *testing.T) {
 	clearActionsCacheEnv(t)
+	// The test must not read the host's sandbox CA: stub the discovery sources
+	// to a nonexistent path, the way the CA tests do.
+	t.Setenv(nodeExtraCACertsEnv, "")
+	previous := buildCASourcePaths
+	t.Cleanup(func() { buildCASourcePaths = previous })
+	buildCASourcePaths = []string{filepath.Join(t.TempDir(), "absent.pem")}
 
 	var captured buildkitclient.SolveOpt
 	stubBuildKitClient(t, &fakeBuildKitSolver{solve: func(
@@ -1498,14 +1504,15 @@ func TestBuildRequestCarriesSandboxBuildCA(t *testing.T) {
 	clearActionsCacheEnv(t)
 
 	dir := t.TempDir()
-	caPath := filepath.Join(dir, "ca.pem")
-	const pem = "-----BEGIN CERTIFICATE-----\nYWJj\n-----END CERTIFICATE-----"
-	if err := os.WriteFile(caPath, []byte(pem+"\n"), 0o644); err != nil {
-		t.Fatalf("write CA: %v", err)
+	caPath := writeCertificatePEM(t, dir, "ca.pem", "added")
+	certificate, err := os.ReadFile(caPath)
+	if err != nil {
+		t.Fatalf("read CA: %v", err)
 	}
-	previous := sandboxBuildCACertificatePaths
-	t.Cleanup(func() { sandboxBuildCACertificatePaths = previous })
-	sandboxBuildCACertificatePaths = []string{caPath}
+	t.Setenv(nodeExtraCACertsEnv, "")
+	previous := buildCASourcePaths
+	t.Cleanup(func() { buildCASourcePaths = previous })
+	buildCASourcePaths = []string{filepath.Join(dir, "missing.pem")}
 
 	var captured buildkitclient.SolveOpt
 	stubBuildKitClient(t, &fakeBuildKitSolver{solve: func(
@@ -1529,14 +1536,14 @@ func TestBuildRequestCarriesSandboxBuildCA(t *testing.T) {
 		agentOpencode(t),
 		req.plan,
 		"tag",
-		BuildOptions{},
+		BuildOptions{BuildCACertificates: []string{caPath}},
 		&termiotest.Mock{},
 	); err != nil {
 		t.Fatalf("buildFromPlan: %v", err)
 	}
 
-	if got := captured.FrontendAttrs["build-arg:"+buildCAArg]; got != pem {
-		t.Errorf("build arg %s = %q, want %q", buildCAArg, got, pem)
+	if got := captured.FrontendAttrs["build-arg:"+buildCAArg]; got != string(certificate) {
+		t.Errorf("build arg %s = %q, want %q", buildCAArg, got, certificate)
 	}
 }
 

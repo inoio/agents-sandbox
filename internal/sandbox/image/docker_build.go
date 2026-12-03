@@ -5,6 +5,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"encoding/pem"
 	"fmt"
 	"io"
 	"os"
@@ -441,26 +442,86 @@ func writeTarEntry(tw *tar.Writer, name string, content []byte, mode int64) erro
 	return nil
 }
 
-// sandboxBuildCACertificatePaths are where the microsandbox runtime leaves the
-// CA it uses to intercept TLS: ca.pem while interception is active, and the
-// distro trust-directory copy agentd installs from it.
-var sandboxBuildCACertificatePaths = []string{
+// buildCASourcePaths are the runtime files a sandbox publishes for a build to
+// trust without configuration. host-cas.pem is the host trust store when host-CA
+// shipping is enabled; ca.pem is the active interception CA. Both are runtime
+// state: an absent file means this build is not intercepted, so it trusts only
+// its image's normal roots. The paths are a package var so a test can point the
+// lookup at a temporary directory.
+var buildCASourcePaths = []string{
+	"/.msb/tls/host-cas.pem",
 	"/.msb/tls/ca.pem",
-	"/usr/local/share/ca-certificates/microsandbox-ca.crt",
 }
 
-// sandboxBuildCACertificate returns the first readable interception CA, trimmed,
-// or an empty string when the build is not running under interception. The paths
-// are a package var so a test can point the lookup at a temporary directory.
-func sandboxBuildCACertificate() string {
-	for _, path := range sandboxBuildCACertificatePaths {
-		pem, err := os.ReadFile(path)
-		if err != nil || len(pem) == 0 {
+// nodeExtraCACertsEnv is the standard extra-CA pointer agentd sets to the active
+// interception CA. Reading it keeps discovery independent of the path spelling.
+const nodeExtraCACertsEnv = "NODE_EXTRA_CA_CERTS"
+
+// assembleBuildCACertificates returns the PEM bundle the runner-image tool
+// stages trust: the configured extra CA files in order, then the CAs the running
+// environment publishes. A configured file that is unreadable or holds no
+// certificate fails the build; an absent discovered source is skipped.
+func assembleBuildCACertificates(configured []string) (string, error) {
+	var blocks []*pem.Block
+	seen := make(map[string]struct{})
+	for _, path := range configured {
+		data, err := os.ReadFile(path)
+		if err != nil {
+			return "", fmt.Errorf("read build CA certificate %s: %w", path, err)
+		}
+		var found bool
+		blocks, found = appendCACertificateBlocks(blocks, data, seen)
+		if !found {
+			return "", fmt.Errorf("build CA certificate %s contains no certificate", path)
+		}
+	}
+	for _, path := range buildCASources() {
+		data, err := os.ReadFile(path)
+		// gomutants:disable-next-line EXPRESSION_REMOVE reason="a failed os.ReadFile yields nil bytes, so decoding nil adds no certificate blocks and produces the same bundle"
+		if err != nil {
 			continue
 		}
-		return strings.TrimSpace(string(pem))
+		blocks, _ = appendCACertificateBlocks(blocks, data, seen)
 	}
-	return ""
+
+	var bundle strings.Builder
+	for _, block := range blocks {
+		bundle.Write(pem.EncodeToMemory(block))
+	}
+	return bundle.String(), nil
+}
+
+// buildCASources returns the CA paths the environment publishes: the standard
+// extra-CA pointer first, then the sandbox's runtime files.
+func buildCASources() []string {
+	var paths []string
+	if path := os.Getenv(nodeExtraCACertsEnv); path != "" {
+		paths = append(paths, path)
+	}
+	return append(paths, buildCASourcePaths...)
+}
+
+// appendCACertificateBlocks decodes every CERTIFICATE block in data and appends
+// each distinct one, in order, reporting whether data held a certificate.
+func appendCACertificateBlocks(blocks []*pem.Block, data []byte, seen map[string]struct{}) ([]*pem.Block, bool) {
+	found := false
+	for {
+		block, rest := pem.Decode(data)
+		if block == nil {
+			return blocks, found
+		}
+		data = rest
+		if block.Type != "CERTIFICATE" {
+			continue
+		}
+		found = true
+		key := string(block.Bytes)
+		if _, ok := seen[key]; ok {
+			continue
+		}
+		seen[key] = struct{}{}
+		blocks = append(blocks, block)
+	}
 }
 
 // userBuildArgs returns Docker build arguments that align the in-image dev
