@@ -392,6 +392,8 @@ waiting run only proceeds once the sweep sharing the root is done.
   rather than reporting why.
 - Twelve harnesses mean twelve runner-image builds on a cold home. The cold home also re-transfers each
   multi-GB runner image into the microsandbox cache, which dominates the suite's wall time; the caching `make test-msb`
-  keeps the home (`AGENTS_SANDBOX_SMOKE_ROOT`) so the transfer is paid once, and the prebuilds and harness
-  subtests run with small bounded concurrency (the harness count sized to the host's free memory). Running on a KVM
-  host, or in a nested-virt sandbox, absorbs the remaining cost.
+  keeps the home (`AGENTS_SANDBOX_SMOKE_ROOT`) so the transfer is paid once, and on a KVM host the prebuilds and
+  harness subtests run with small bounded concurrency (the harness count sized to the host's free memory). In a
+  nested-virt sandbox the same applies, but `make test-msb-in-vm` and `make test-msb-journeys-in-vm` default the
+  harness count to `MSB_GUEST_PARALLEL` (2) instead of sizing it from memory; `MSB_PARALLEL` overrides it. Running in
+  either place absorbs the remaining cost.

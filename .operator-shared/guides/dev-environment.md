@@ -107,11 +107,11 @@ user at boot, so the suites run in-sandbox on a host with nested virtualization.
 `/opt/asb-reuse` root is created by the startup hook.
 
 This VM is itself a nested guest, so run the in-guest variants here: `make test-msb-in-vm` and
-`make test-msb-journeys-in-vm`. They serialize the two `msb` packages, cap each smoke VM's vCPUs,
-default the parallel-harness count to `MSB_GUEST_PARALLEL` (2), and scale the readiness ceilings.
-Nested guests are slower than host KVM. The in-guest targets do not size their parallel harnesses from
-free memory, so when the box is loaded or the VM's memory is below the configured 8 GiB, set
-`MSB_PARALLEL=1`.
+`make test-msb-journeys-in-vm`. They cap each smoke VM's vCPUs, default the parallel-harness count to
+`MSB_GUEST_PARALLEL` (2), and scale the readiness ceilings; `make test-msb-in-vm` also serializes the
+two `msb` packages. Nested guests are slower than host KVM. The in-guest targets do not size their
+parallel harnesses from free memory, so when the box is loaded or the VM's memory is below the
+configured size, set `MSB_PARALLEL=1`.
 
 ## Reused journey cache on a KVM host
 
