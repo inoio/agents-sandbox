@@ -19,6 +19,12 @@ type opencodeProfile struct {
 func (opencodeProfile) Name() string       { return opencode1Name }
 func (opencodeProfile) Experimental() bool { return false }
 
+// Deprecation retires the v1 profile: upstream ships opencode 2, and opencode2
+// is the tested default.
+func (opencodeProfile) Deprecation() Deprecation {
+	return Deprecation{Replacement: opencode2Name, Removal: "0.9.0"}
+}
+
 // GuestTools declares the daemon's in-VM runtime tools for the image-build check.
 func (opencodeProfile) GuestTools() []string { return daemonGuestTools }
 

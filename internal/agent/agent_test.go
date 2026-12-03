@@ -97,3 +97,25 @@ func TestOpencodeImageSpec(t *testing.T) {
 		t.Error("InstallCommand must not be empty")
 	}
 }
+
+// TestOnlyOpencode1IsDeprecated pins the deprecation register's agent-profile
+// entry: opencode (v1) is retired in favour of the default, opencode2, while
+// every other profile stays selectable without a deprecation warning.
+func TestOnlyOpencode1IsDeprecated(t *testing.T) {
+	for _, name := range agent.Names() {
+		a, _ := agent.Lookup(name)
+		deprecated, ok := a.(agent.Deprecated)
+		if name != "opencode" {
+			if ok {
+				t.Errorf("agent %q is deprecated, want only opencode", name)
+			}
+			continue
+		}
+		if !ok {
+			t.Fatal("opencode does not implement agent.Deprecated")
+		}
+		if got, want := deprecated.Deprecation(), (agent.Deprecation{Replacement: "opencode2", Removal: "0.9.0"}); got != want {
+			t.Errorf("opencode deprecation = %+v, want %+v", got, want)
+		}
+	}
+}

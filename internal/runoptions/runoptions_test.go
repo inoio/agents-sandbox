@@ -1487,6 +1487,45 @@ func TestBuildNoticesExperimentalAgents(t *testing.T) {
 	}
 }
 
+// TestBuildWarnsWhenADeprecatedAgentIsSelected pins the deprecation warning:
+// only the retired profile warns, and the warning names its replacement and
+// removal release.
+func TestBuildWarnsWhenADeprecatedAgentIsSelected(t *testing.T) {
+	for _, name := range agent.Names() {
+		t.Run(name, func(t *testing.T) {
+			cmd := newRunCommand()
+			if err := cmd.Flags().Set(FlagAgent, name); err != nil {
+				t.Fatalf("set agent: %v", err)
+			}
+			ui := &termiotest.Mock{}
+			var r *viperconfig.Resolver
+			if _, err := Build(r.Config(), cmd, ui); err != nil {
+				t.Fatalf("Build: %v", err)
+			}
+			var warnings []string
+			for _, m := range ui.WarnCalls {
+				if strings.Contains(m, "deprecated") {
+					warnings = append(warnings, m)
+				}
+			}
+			if name != "opencode" {
+				if len(warnings) != 0 {
+					t.Errorf("deprecation warning for %q: %q", name, warnings)
+				}
+				return
+			}
+			if len(warnings) != 1 {
+				t.Fatalf("deprecation warnings = %q, want exactly one", warnings)
+			}
+			for _, want := range []string{"opencode", "opencode2", "0.9.0"} {
+				if !strings.Contains(warnings[0], want) {
+					t.Errorf("warning %q does not name %q", warnings[0], want)
+				}
+			}
+		})
+	}
+}
+
 // experimentalNoticePrinted reports whether ui received the experimental-agent
 // info notice.
 func experimentalNoticePrinted(ui *termiotest.Mock) bool {

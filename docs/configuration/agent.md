@@ -16,7 +16,6 @@ config key or the `AGENTS_SANDBOX_AGENT` environment variable.
 
 These agents ship as built-in profiles:
 
-- **`opencode`** — daemon-based, with serve/attach, worktree sessions, and GitHub-release upgrade checks.
 - **`opencode2`** (default) — opencode 2 (beta), installed from its upstream installer (`https://opencode.ai/v2/install`); the
   opencode update API's `latest` channel is used for upgrade checks and unpinned builds. Daemon-based with serve/attach, worktree sessions. It owns its own launcher
   config namespace
@@ -79,7 +78,10 @@ These agents ship as built-in profiles:
   upgrades itself, and it uses the system trust store (`VIBE_ENABLE_SYSTEM_TRUST_STORE=true`), which carries the
   sandbox's TLS-interception CA, so secret substitution works. The install is about 585 MB.
 
-> **Experimental agents:** `opencode`, `opencode2`, and `pi` are the tested agents. Every other built-in
+> **Deprecated profiles:** `opencode` (v1) is deprecated — use `opencode2`. It stays selectable and prints a warning
+> until its removal in 0.9.0 (see [Deprecations]({% link deprecations.md %})).
+
+> **Experimental agents:** `opencode2` and `pi` are the tested agents. Every other built-in
 > profile is **experimental** — not well tested with agents-sandbox.
 > The launcher prints a notice when an experimental agent is selected.
 

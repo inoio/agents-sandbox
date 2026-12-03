@@ -27,7 +27,7 @@ Sorted roughly by GitHub stars. The order is not a ranking.
 | [nono](#nono) | ~4.3k | Process (Landlock, Seatbelt) | Linux, macOS, WSL 2 | Deny; proxy allowlist | Phantom token; proxy injects                         | Host directory, policy-scoped | Claude Code, Codex, Pi, Copilot, OpenCode, more | Apache-2.0 |
 | [container-use](#dagger-container-use) | ~4k | Container per agent (not a security boundary) | Where Dagger runs | Not documented | Not documented                                       | Container + Git branch per agent | Any MCP-capable agent | Apache-2.0 |
 | [Docker Sandboxes](#docker-sandboxes) | n/a | MicroVM | macOS (Apple Silicon), Windows 11, Linux with KVM | TCP per rule; UDP off | Proxy injects AI-service keys                        | Host directory read-write; `--clone` optional | Claude Code, Codex, Copilot, Gemini, OpenCode, more | Proprietary; account required |
-| **[agents-sandbox](#agents-sandbox)** | ~93 | libkrun microVM (microsandbox) | Linux (KVM), macOS (Apple Silicon) | Public internet by default; profiles tune it | Placeholder for `env.secret`; host config not copied | Host directory read-write; `--worktree` for opencode/opencode2 | opencode, opencode2, pi; nine more experimental | GPL-3.0 |
+| **[agents-sandbox](#agents-sandbox)** | ~93 | libkrun microVM (microsandbox) | Linux (KVM), macOS (Apple Silicon) | Public internet by default; profiles tune it | Placeholder for `env.secret`; host config not copied | Host directory read-write; `--worktree` for opencode2 | opencode2, pi; opencode v1 deprecated; nine more experimental | GPL-3.0 |
 
 Docker Sandboxes has no public repository, so there's no star count. It is
 still one of the closest alternatives to agents-sandbox.
@@ -67,7 +67,7 @@ compromise. A microVM puts a guest kernel in between.
 
 **3. Which agent?**
 Check the agents column in the overview. agents-sandbox ships tested profiles
-for opencode, opencode2 and pi; Claude Code, Codex, Hermes and six more are
+for opencode2 and pi; opencode v1 is deprecated; Claude Code, Codex, Hermes and six more are
 experimental. For a better-tested Codex or Copilot setup, look at
 Sandcastle, Docker Sandboxes, nono or OpenShell. Without a profile you can
 still run any CLI in most of these tools, but you set up config and credentials
@@ -191,7 +191,7 @@ It depends on whether the host checkout is mounted read-write.
 
 agents-sandbox is a launcher on top of the microsandbox runtime. It starts one
 libkrun microVM per project and agent, mounts the project at `/workspace`, and
-runs opencode, opencode2 or pi (the tested agents) plus Claude Code, Codex,
+runs opencode2 or pi (the tested agents; opencode v1 is deprecated) plus Claude Code, Codex,
 Hermes and several more inside.
 
 - **Boundary:** KVM on Linux, Apple's virtualization on Apple Silicon Macs.
