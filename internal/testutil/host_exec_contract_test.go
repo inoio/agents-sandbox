@@ -15,8 +15,10 @@ import (
 // hostExecAllowMarker sanctions one production host-command launch. The
 // launcher prefers the in-process SDK (docker, microsandbox, go-git) over the
 // corresponding CLI, so a production shell-out is a deliberate exception rather
-// than a default. The marker must carry a reason, and it should sit on the
-// package's single exec seam, not be sprinkled across its call sites.
+// than a default. The marker must carry a reason. The package's single exec seam
+// carries one too, but that marker sanctions only the seam declaration: each
+// launch routed through the seam needs its own reason, so a new command cannot
+// slip in under an already-marked seam.
 const hostExecAllowMarker = "//hostexec:allow"
 
 // hostExecLaunchers names the stdlib calls that start a host process or locate
@@ -59,7 +61,7 @@ func TestProductionCodeLaunchesNoUnsanctionedHostCommand(t *testing.T) {
 
 	for _, use := range productionHostExecUses(t, root, productionPackageDirs(t, root, modulePath)) {
 		t.Errorf(
-			"%s: production code launches a host command (%s); route it through one package-level exec seam and mark that seam `%s <reason>`, or keep the work in-process",
+			"%s: production code launches a host command (%s); route it through the package's exec seam and mark the launch `%s <reason>`, or keep the work in-process",
 			use.pos,
 			use.what,
 			hostExecAllowMarker,
@@ -125,10 +127,12 @@ func productionHostExecUses(t *testing.T, root string, dirs []string) []hostExec
 // hostExecUsesIn reports the host-command launches and seam references in one
 // parsed file. Matching the selector expression rather than only the call means
 // the seam form `var execCommand = exec.Command` is flagged too, not just a
-// direct call. A selector is recognized through the file's own import names, so
-// an aliased import is still flagged; the description uses the canonical package
-// name. A use the source sanctions with a reason-bearing //hostexec:allow marker
-// is not reported.
+// direct call. It also tracks a package-level identifier initialized from a
+// launcher selector and reports each call routed through it, so the seam's own
+// marker cannot sanction an unmarked launch site. A selector is recognized
+// through the file's own import names, so an aliased import is still flagged;
+// the description uses the canonical package name. A use the source sanctions
+// with a reason-bearing //hostexec:allow marker is not reported.
 func hostExecUsesIn(fset *token.FileSet, file *ast.File, lines []string) []hostExecUse {
 	imports := importedPackagesByLocalName(file)
 	markers := newReasonMarkers(fset, file, lines, hostExecAllowMarker)
@@ -144,9 +148,21 @@ func hostExecUsesIn(fset *token.FileSet, file *ast.File, lines []string) []hostE
 		}
 		return true
 	})
+	seams := hostExecSeams(file, imports)
 
 	var uses []hostExecUse
 	ast.Inspect(file, func(node ast.Node) bool {
+		if call, ok := node.(*ast.CallExpr); ok {
+			if seam, ok := seams[callThroughSeam(call)]; ok {
+				if !callIsSanctioned(fset, markers, statements, call) {
+					uses = append(uses, hostExecUse{
+						pos:  fset.Position(call.Pos()),
+						what: hostExecUseDetail(seam.importPath, seam.name, call),
+					})
+				}
+				return true
+			}
+		}
 		selector, ok := node.(*ast.SelectorExpr)
 		if !ok {
 			return true
@@ -155,11 +171,16 @@ func hostExecUsesIn(fset *token.FileSet, file *ast.File, lines []string) []hostE
 		if !ok {
 			return true
 		}
-		what := hostExecUseDetail(imports[base.Name], selector.Sel.Name, callsByFunction[selector.Pos()])
+		call := callsByFunction[selector.Pos()]
+		what := hostExecUseDetail(imports[base.Name], selector.Sel.Name, call)
 		if what == "" {
 			return true
 		}
-		if callIsSanctioned(fset, markers, statements, selector) {
+		sanctioned := ast.Node(selector)
+		if call != nil {
+			sanctioned = call
+		}
+		if callIsSanctioned(fset, markers, statements, sanctioned) {
 			return true
 		}
 		uses = append(uses, hostExecUse{pos: fset.Position(selector.Pos()), what: what})
@@ -168,8 +189,67 @@ func hostExecUsesIn(fset *token.FileSet, file *ast.File, lines []string) []hostE
 	return uses
 }
 
-// hostExecUseDetail describes the matching selector, naming the command when the
-// enclosing call spells it as a string literal. A seam reference has no call.
+// hostExecSeam is a package-level identifier initialized from a launcher
+// selector, the injection point a package routes its host commands through.
+type hostExecSeam struct {
+	importPath string
+	name       string
+}
+
+// hostExecSeams indexes the package-level identifiers a file initializes from a
+// launcher selector, keyed on the identifier's resolved object so a local
+// variable that shadows the seam is not mistaken for it.
+//
+//nolint:staticcheck // parser-resolved objects identify this file's own package-level seams; no type information is needed
+func hostExecSeams(file *ast.File, imports map[string]string) map[*ast.Object]hostExecSeam {
+	seams := map[*ast.Object]hostExecSeam{}
+	for _, declaration := range file.Decls {
+		general, ok := declaration.(*ast.GenDecl)
+		if !ok || general.Tok != token.VAR {
+			continue
+		}
+		for _, specification := range general.Specs {
+			value, ok := specification.(*ast.ValueSpec)
+			if !ok {
+				continue
+			}
+			for index, name := range value.Names {
+				if name.Obj == nil || index >= len(value.Values) {
+					continue
+				}
+				selector, ok := value.Values[index].(*ast.SelectorExpr)
+				if !ok {
+					continue
+				}
+				base, ok := selector.X.(*ast.Ident)
+				if !ok {
+					continue
+				}
+				if _, ok := hostExecLaunchers[imports[base.Name]][selector.Sel.Name]; !ok {
+					continue
+				}
+				seams[name.Obj] = hostExecSeam{importPath: imports[base.Name], name: selector.Sel.Name}
+			}
+		}
+	}
+	return seams
+}
+
+// callThroughSeam returns the resolved object behind a call whose callee is a
+// plain identifier, or nil when the call is not of that form.
+//
+//nolint:staticcheck // parser-resolved objects tell the seam from a shadowing local without type information
+func callThroughSeam(call *ast.CallExpr) *ast.Object {
+	ident, ok := call.Fun.(*ast.Ident)
+	if !ok {
+		return nil
+	}
+	return ident.Obj
+}
+
+// hostExecUseDetail describes the matching selector or seam call, naming the
+// command when the call spells it as a string literal. A seam declaration has no
+// call.
 func hostExecUseDetail(importPath, name string, call *ast.CallExpr) string {
 	detail, ok := hostExecLaunchers[importPath][name]
 	if !ok {
@@ -189,7 +269,8 @@ func hostExecUseDetail(importPath, name string, call *ast.CallExpr) string {
 }
 
 // TestHostExecUses pins the scanner: each launching form is flagged, an aliased
-// import is still recognized, a description names a literal command, and only a
+// import is still recognized, a description names a literal command, a marked
+// seam does not sanction an unmarked call through it, and only a
 // reason-bearing marker on or immediately above the statement sanctions the
 // call.
 func TestHostExecUses(t *testing.T) {
@@ -308,6 +389,18 @@ var execCommand = exec.Command //hostexec:allow the host opener is the only port
 			want: nil,
 		},
 		{
+			name: "a marker on a wrapped package-level initializer sanctions it",
+			file: `package example
+
+import "os/exec"
+
+var versionCommand = exec.Command(
+	"msb", "--version",
+) //hostexec:allow the installed binary reports its own version
+`,
+			want: nil,
+		},
+		{
 			name: "a standalone marker above the seam sanctions it",
 			file: `package example
 
@@ -315,6 +408,34 @@ import "os/exec"
 
 //hostexec:allow the installed runtime binary reports its own version
 var execCommand = exec.Command
+`,
+			want: nil,
+		},
+		{
+			name: "a marked seam does not sanction an unmarked call through it",
+			file: `package example
+
+import "os/exec"
+
+var execCommand = exec.Command //hostexec:allow the desktop handler is the only portable opener
+
+func run() {
+	execCommand("curl", "https://example.com")
+}
+`,
+			want: []string{"exec.Command(curl)"},
+		},
+		{
+			name: "a marked call through a marked seam is sanctioned",
+			file: `package example
+
+import "os/exec"
+
+var execCommand = exec.Command //hostexec:allow the desktop handler is the only portable opener
+
+func run() {
+	execCommand("curl", "https://example.com") //hostexec:allow the host's handler follows the user's proxy
+}
 `,
 			want: nil,
 		},

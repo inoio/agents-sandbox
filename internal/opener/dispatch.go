@@ -35,6 +35,7 @@ func hostOpenCommand(goos string) string {
 // inherits the pipe.
 func OpenOnHost(target string) error {
 	command := hostOpenCommand(runtime.GOOS)
+	//hostexec:allow the selected host opener receives the link
 	process := execCommand(command, target)
 	if err := process.Start(); err != nil {
 		return fmt.Errorf("start %s: %w", command, err)

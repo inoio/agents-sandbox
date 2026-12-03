@@ -127,6 +127,7 @@ func resolveLocale(getenv func(string) string) string {
 var execCommand = exec.Command //hostexec:allow git resolves the host's global identity with its own include rules
 
 func gitConfigValue(key string) string {
+	//hostexec:allow git reads the host's global identity with its own include rules
 	out, err := execCommand("git", "config", "--global", key).Output()
 	if err != nil {
 		return ""

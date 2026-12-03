@@ -269,15 +269,19 @@ FFI library loads). Everything else stays in-process.
 enforces that: it scans the non-test, default-build sources of the CLI's production closure
 (`go list -deps ./cmd/agents-sandbox`) and fails on `os/exec`'s `Command`/`CommandContext`/`LookPath`,
 `os.StartProcess`, and `syscall.Exec`/`ForkExec`. It matches the selector expression, not just the
-call, so the seam form `var execCommand = exec.Command` is caught as well as a direct call. A use is
-sanctioned by a reason-bearing `//hostexec:allow <reason>` marker on the call/seam line or on a
-standalone line immediately above it — the same marker semantics as `//testenv:allow`, shared through
-`source_markers_test.go`. The marker belongs on the package's single exec seam, so a new call site in
-an already-sanctioned package still fails.
+call, so the seam form `var execCommand = exec.Command` is caught as well as a direct call. It also
+tracks a package-level identifier initialized from a launcher selector and reports every call routed
+through it. A use is sanctioned by a reason-bearing `//hostexec:allow <reason>` marker on the
+call/seam line or on a standalone line immediately above it — the same marker semantics as
+`//testenv:allow`, shared through `source_markers_test.go`. The seam declaration carries a marker for
+the package's host-exec boundary, but that marker sanctions only the declaration: each launch through
+the seam needs its own reason-bearing marker, so a new call site in an already-sanctioned package
+fails until it is given one.
 
 The scan is a source heuristic: it does not see a dot import, an `exec.Cmd` composite literal, a
-`Command` method value taken through a second variable, or a command string assembled elsewhere.
-Those stay a review responsibility; the gate stops the common regression.
+`Command` method value taken through a second variable, a seam declared inside a function or reached
+through a second variable, or a command string assembled elsewhere. Those stay a review responsibility;
+the gate stops the common regression.
 
 ## Host-figure seams and the sentinel pass
 

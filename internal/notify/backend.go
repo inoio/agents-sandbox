@@ -156,8 +156,10 @@ func (d *DesktopNotifier) buildCmd(title, body string) *exec.Cmd {
 func buildDesktopCommand(goos, title, body string) *exec.Cmd {
 	if goos == "darwin" {
 		script := "display notification " + appleQuote(body) + " with title " + appleQuote(title)
+		//hostexec:allow macOS desktop notifications are delivered by osascript
 		return execCommand("osascript", "-e", script)
 	}
+	//hostexec:allow Linux desktop notifications are delivered by notify-send
 	return execCommand("notify-send", title, body)
 }
 
@@ -184,6 +186,7 @@ func (a *SystemAudioNotifier) Notify(_ Notification) {
 		bell()
 		return
 	}
+	//hostexec:allow audio playback is delegated to the host player chosen above
 	_ = execCommand(args[0], args[1:]...).Run()
 }
 
