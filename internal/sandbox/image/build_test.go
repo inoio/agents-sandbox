@@ -1497,9 +1497,10 @@ func TestBuildRequestCarriesCacheEntries(t *testing.T) {
 }
 
 // TestBuildRequestCarriesBuildCACertificates pins the build-time CA trust wiring: the
-// CA read from the sandbox's interception path reaches the BuildKit solve as the
-// MSB_BUILD_CA build arg, which is what lets the tool stages' HTTPS downloads
-// succeed inside an intercepted VM.
+// CA read from the sandbox's interception path reaches the BuildKit solve as a
+// build-context file, not a build arg, which lets the tool stages' HTTPS
+// downloads succeed inside an intercepted VM without hitting the per-variable
+// environment limit.
 func TestBuildRequestCarriesBuildCACertificates(t *testing.T) {
 	clearActionsCacheEnv(t)
 
@@ -1514,11 +1515,22 @@ func TestBuildRequestCarriesBuildCACertificates(t *testing.T) {
 	t.Cleanup(func() { buildCASourcePaths = previous })
 	buildCASourcePaths = []string{filepath.Join(dir, "missing.pem")}
 
-	var captured buildkitclient.SolveOpt
+	var capturedContext []byte
 	stubBuildKitClient(t, &fakeBuildKitSolver{solve: func(
 		_ context.Context, _ *llb.Definition, opt buildkitclient.SolveOpt, _ chan *buildkitclient.SolveStatus,
 	) {
-		captured = opt
+		if _, ok := opt.FrontendAttrs["build-arg:BUILD_CA_CERTIFICATES"]; ok {
+			t.Error("the CA bundle must not travel as a build arg")
+		}
+		contextFile, err := opt.LocalMounts["context"].Open(buildCACertificatesAsset)
+		if err != nil {
+			t.Fatalf("open %s in the build context: %v", buildCACertificatesAsset, err)
+		}
+		defer contextFile.Close()
+		capturedContext, err = io.ReadAll(contextFile)
+		if err != nil {
+			t.Fatalf("read %s from the build context: %v", buildCACertificatesAsset, err)
+		}
 	}})
 	dockertest.WithDockerMock(t, &dockertest.MockDockerClient{
 		PingFn: func(_ context.Context, _ client.PingOptions) (client.PingResult, error) {
@@ -1542,8 +1554,8 @@ func TestBuildRequestCarriesBuildCACertificates(t *testing.T) {
 		t.Fatalf("buildFromPlan: %v", err)
 	}
 
-	if got := captured.FrontendAttrs["build-arg:"+buildCACertificatesArg]; got != string(certificate) {
-		t.Errorf("build arg %s = %q, want %q", buildCACertificatesArg, got, certificate)
+	if !bytes.Equal(capturedContext, certificate) {
+		t.Errorf("context file %s = %q, want %q", buildCACertificatesAsset, capturedContext, certificate)
 	}
 }
 

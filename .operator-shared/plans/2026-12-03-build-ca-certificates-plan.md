@@ -4,7 +4,9 @@
 
 **Goal:** Let users trust their own CA during the runner-image build via a `build-ca-certificates` config list, while the sandbox's interception CA stays zero-config.
 
-**Architecture:** A config list of host CA files is threaded to `image.BuildOptions`. The image package unions it with CAs the sandbox publishes (`NODE_EXTRA_CA_CERTS`, `/.msb/tls/host-cas.pem`, `/.msb/tls/ca.pem`), deduplicates PEM certificates, and passes one `BUILD_CA_CERTIFICATES` build arg to the tool base. The tool base trusts it only there; the runner image is unaffected.
+**Architecture:** A config list of host CA files is threaded to `image.BuildOptions`. The image package unions it with CAs the sandbox publishes (`NODE_EXTRA_CA_CERTS`, `/.msb/tls/host-cas.pem`, `/.msb/tls/ca.pem`), deduplicates PEM certificates, and carries one `agents-sandbox-build-ca.crt` build-context file to the tool base. A
+context file avoids the per-variable environment limit. The tool base trusts it only there; the runner image is
+unaffected.
 
 **Tech Stack:** Go, Cobra/Viper, Docker/BuildKit, `encoding/pem`.
 
@@ -22,7 +24,8 @@
 
 - A configured path that is a directory, missing, or a non-certificate PEM must fail with the path named, not silently build an untrusted image.
 - The same certificate appearing in a configured file and a discovered source must be encoded once.
-- A host with no sandbox and no configuration must pass no build arg at all (nil, not an empty arg).
+- A host with no sandbox and no configuration must ship an empty CA context file, so the tool base's `COPY` resolves
+  and the trust block is a no-op.
 - A project Dockerfile body and `docker run` remain outside this trust; the docs must keep saying so.
 - A full `host-cas.pem` bundle (the host's whole store) must flow through without truncation or a build failure.
 
@@ -151,25 +154,28 @@ git commit -m "feat(image): assemble the build CA bundle from config and the san
 
 ---
 
-### Task 3: Pass the bundle to the tool base as `BUILD_CA_CERTIFICATES`
+### Task 3: Pass the bundle to the tool base as a build-context file
 
 **Files:**
 - Modify: `internal/sandbox/image/dockerfile.go` (consts and `toolbaseStage`)
-- Modify: `internal/sandbox/image/docker_build.go` (`buildRequest`, `userBuildArgs`)
+- Modify: `internal/sandbox/image/docker_build.go` (`buildRequest`, the context writers)
+- Modify: `internal/sandbox/image/buildkit_build.go` (the context writer)
 - Modify: `internal/sandbox/image/build.go` (`buildFromPlan`)
 - Test: `internal/sandbox/image/dockerfile_test.go`, `docker_build_test.go`, `build_test.go`
 
 **Interfaces:**
 - Consumes: `assembleBuildCACertificates`, `image.BuildOptions.BuildCACertificates`.
-- Produces: const `buildCACertificatesArg = "BUILD_CA_CERTIFICATES"`, `buildCACertificatesFile = "/usr/local/share/ca-certificates/agents-sandbox-build-ca.crt"`; `buildRequest.buildCACertificates string`.
+- Produces: consts `buildCACertificatesAsset = "agents-sandbox-build-ca.crt"`, `buildCACertificatesTemp`, `buildCACertificatesFile`; `buildRequest.buildCACertificates string`.
 
 - [ ] **Step 1: Write the failing tests**
 
 Rename the existing CA tests to the generic names and values:
-- `TestUserBuildArgsCarryBuildCACertificates` asserts `args["BUILD_CA_CERTIFICATES"]`.
-- `TestRenderDockerfileToolbaseTrustsTheBuildCACertificates` asserts `ARG BUILD_CA_CERTIFICATES`, `if printenv BUILD_CA_CERTIFICATES`, `update-ca-certificates`, `NODE_EXTRA_CA_CERTS=/usr/local/share/ca-certificates/agents-sandbox-build-ca.crt`, `UV_NATIVE_TLS=1`.
+- `TestBuildContextCarriesALargeBuildCACertificate` asserts a >128 KiB bundle is a complete tar entry and that an
+  empty bundle still yields the entry.
+- `TestRenderDockerfileToolbaseTrustsTheBuildCACertificates` asserts the `COPY` of the context file, the
+  `[ -s ]`-gated `update-ca-certificates`, `NODE_EXTRA_CA_CERTS=/usr/local/share/ca-certificates/agents-sandbox-build-ca.crt`, `UV_NATIVE_TLS=1`.
 - `TestRenderDockerfileKeepsBuildCAOutOfTheRunner` asserts the runner lacks `agents-sandbox-build-ca`, `NODE_EXTRA_CA_CERTS`, `UV_NATIVE_TLS`.
-- `TestBuildRequestCarriesBuildCACertificates` sets `BuildOptions{BuildCACertificates: []string{caPath}}`, stubs the same BuildKit/docker mocks, and asserts `captured.FrontendAttrs["build-arg:BUILD_CA_CERTIFICATES"]` contains the PEM.
+- `TestBuildRequestCarriesBuildCACertificates` sets `BuildOptions{BuildCACertificates: []string{caPath}}`, stubs the same BuildKit/docker mocks, and asserts the solve's context carries the PEM with no CA build arg.
 
 - [ ] **Step 2: Run to verify fail**
 

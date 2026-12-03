@@ -1745,16 +1745,17 @@ func TestReadProjectDockerfileReadsOnlyTheApprovedBytes(t *testing.T) {
 }
 
 // TestRenderDockerfileToolbaseTrustsTheBuildCACertificates pins the build-time CA
-// trust: the tool base every HTTPS tool stage builds on takes the sandbox CA as
-// a build arg, adds it to the system bundle, and points the runtimes that keep
-// their own store (Node, uv) at it. The arg-gated write keeps the rendered
-// Dockerfile constant, so a host without interception builds the same plan.
+// trust: the tool base every HTTPS tool stage builds on COPYs the sandbox CA from
+// the build context, adds it to the system bundle, and points the runtimes that
+// keep their own store (Node, uv) at it. The bundle is outside the rendered
+// Dockerfile, so the rendered recipe stays constant even though its bytes are
+// host-dependent.
 func TestRenderDockerfileToolbaseTrustsTheBuildCACertificates(t *testing.T) {
 	a, _ := agent.Lookup("opencode")
 	toolbase := stageBlock(t, mustRender(t, a, nil, dockerOff), toolbaseStageAlias)
 	for _, want := range []string{
-		"ARG " + buildCACertificatesArg,
-		"if printenv " + buildCACertificatesArg,
+		"COPY " + buildCACertificatesAsset + " " + buildCACertificatesTemp,
+		"if [ -s " + buildCACertificatesTemp + " ]",
 		"update-ca-certificates",
 		"NODE_EXTRA_CA_CERTS=/usr/local/share/ca-certificates/agents-sandbox-build-ca.crt",
 		"UV_NATIVE_TLS=1",

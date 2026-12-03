@@ -391,7 +391,7 @@ func TestScanBuildOutputReturnsErrorMessage(t *testing.T) {
 
 func TestWriteDockerfileTarShipsHostOpenerShimExecutable(t *testing.T) {
 	var buildContext bytes.Buffer
-	if err := writeDockerfileTar(&buildContext, []byte("FROM scratch\n")); err != nil {
+	if err := writeDockerfileTar(&buildContext, []byte("FROM scratch\n"), ""); err != nil {
 		t.Fatalf("writeDockerfileTar: %v", err)
 	}
 	entries, modes := readTarEntries(t, &buildContext)
@@ -410,7 +410,7 @@ func TestWriteDockerfileTarShipsHostOpenerShimExecutable(t *testing.T) {
 func TestDockerfileTarContents(t *testing.T) {
 	dockerfile := []byte("FROM debian:trixie-slim\nRUN echo hi\n")
 	var tarBuf bytes.Buffer
-	if err := writeDockerfileTar(&tarBuf, dockerfile); err != nil {
+	if err := writeDockerfileTar(&tarBuf, dockerfile, ""); err != nil {
 		t.Fatalf("writeDockerfileTar failed: %v", err)
 	}
 
@@ -447,7 +447,7 @@ func TestWriteDockerfileTarWriteErrors(t *testing.T) {
 	dockerfile := []byte("FROM debian:trixie-slim\nRUN echo hi\n")
 
 	counter := &callCounter{}
-	if err := writeDockerfileTar(counter, dockerfile); err != nil {
+	if err := writeDockerfileTar(counter, dockerfile, ""); err != nil {
 		t.Fatalf("baseline writeDockerfileTar: %v", err)
 	}
 
@@ -470,7 +470,7 @@ func TestWriteDockerfileTarWriteErrors(t *testing.T) {
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			err := writeDockerfileTar(tc.writer, dockerfile)
+			err := writeDockerfileTar(tc.writer, dockerfile, "")
 			if err == nil || !strings.Contains(err.Error(), tc.wantErr) {
 				t.Errorf("writeDockerfileTar error = %v, want containing %q", err, tc.wantErr)
 			}
@@ -485,7 +485,7 @@ func TestWriteDockerfileTarWriteErrors(t *testing.T) {
 // resolve fails the whole build.
 func TestWriteDockerfileTarShipsTrustHelperExecutable(t *testing.T) {
 	var context bytes.Buffer
-	if err := writeDockerfileTar(&context, []byte("FROM scratch\n")); err != nil {
+	if err := writeDockerfileTar(&context, []byte("FROM scratch\n"), ""); err != nil {
 		t.Fatalf("writeDockerfileTar: %v", err)
 	}
 
@@ -513,7 +513,7 @@ func TestWriteDockerfileTarShipsTrustHelperExecutable(t *testing.T) {
 // stage COPYs the context entry, so it travels as a non-executable regular file.
 func TestWriteDockerfileTarShipsTrustHelperLicense(t *testing.T) {
 	var context bytes.Buffer
-	if err := writeDockerfileTar(&context, []byte("FROM scratch\n")); err != nil {
+	if err := writeDockerfileTar(&context, []byte("FROM scratch\n"), ""); err != nil {
 		t.Fatalf("writeDockerfileTar: %v", err)
 	}
 
@@ -1265,19 +1265,66 @@ func TestAssembleBuildCACertificatesSkipsAbsentDiscoveredSource(t *testing.T) {
 	}
 }
 
-// TestUserBuildArgsCarryBuildCACertificates pins that the request's interception CA
-// becomes the build arg, and that an empty CA leaves the arg absent.
-func TestUserBuildArgsCarryBuildCACertificates(t *testing.T) {
-	const pem = "-----BEGIN CERTIFICATE-----\nYWJj\n-----END CERTIFICATE-----"
-	spec := agentOpencode(t).ImageSpec()
-
-	with := userBuildArgs(1000, 1000, spec, buildRequest{buildCACertificates: pem})
-	if got := with[buildCACertificatesArg]; got == nil || *got != pem {
-		t.Errorf("build arg %s = %v, want %q", buildCACertificatesArg, got, pem)
+// TestBuildContextCarriesALargeBuildCACertificate pins that the CA bundle
+// travels as a build-context file rather than a build arg: a bundle larger than
+// the ~128 KiB per-variable environment limit must reach the context intact. The
+// tool base's COPY depends on the entry existing even when no CA is configured,
+// so the empty case is pinned too.
+func TestBuildContextCarriesALargeBuildCACertificate(t *testing.T) {
+	bundle := strings.Repeat("-----BEGIN CERTIFICATE-----\nYWJj\n-----END CERTIFICATE-----\n", 3000)
+	if len(bundle) <= 128*1024 {
+		t.Fatalf("test bundle = %d bytes, want it above the 128 KiB environment limit", len(bundle))
 	}
 
-	without := userBuildArgs(1000, 1000, spec, buildRequest{})
-	if got, ok := without[buildCACertificatesArg]; ok {
-		t.Errorf("build arg %s = %q, want absent when no CA is read", buildCACertificatesArg, *got)
+	var buildContext bytes.Buffer
+	if err := writeDockerfileTar(&buildContext, []byte("FROM scratch\n"), bundle); err != nil {
+		t.Fatalf("writeDockerfileTar: %v", err)
+	}
+	entries, modes := readTarEntries(t, &buildContext)
+	if got := entries[buildCACertificatesAsset]; got != bundle {
+		t.Errorf(
+			"tar entry %q carries %d bytes, want the %d-byte bundle",
+			buildCACertificatesAsset,
+			len(got),
+			len(bundle),
+		)
+	}
+	if got := modes[buildCACertificatesAsset]; got != 0o644 {
+		t.Errorf("tar entry %q mode = %o, want 644", buildCACertificatesAsset, got)
+	}
+
+	var empty bytes.Buffer
+	if err := writeDockerfileTar(&empty, []byte("FROM scratch\n"), ""); err != nil {
+		t.Fatalf("writeDockerfileTar with no CA: %v", err)
+	}
+	emptyEntries, _ := readTarEntries(t, &empty)
+	if got, ok := emptyEntries[buildCACertificatesAsset]; !ok || got != "" {
+		t.Errorf(
+			"entry %q = %q (present %t), want an empty file so the COPY resolves",
+			buildCACertificatesAsset,
+			got,
+			ok,
+		)
+	}
+}
+
+// TestBuildContextCarriesALargeBuildCACertificateForBuildKit pins the same
+// large-bundle delivery on the BuildKit filesync path.
+func TestBuildContextCarriesALargeBuildCACertificateForBuildKit(t *testing.T) {
+	bundle := strings.Repeat("-----BEGIN CERTIFICATE-----\nYWJj\n-----END CERTIFICATE-----\n", 3000)
+	if len(bundle) <= 128*1024 {
+		t.Fatalf("test bundle = %d bytes, want it above the 128 KiB environment limit", len(bundle))
+	}
+
+	dir := t.TempDir()
+	if err := writeBuildKitContext(dir, []byte("FROM scratch\n"), bundle); err != nil {
+		t.Fatalf("writeBuildKitContext: %v", err)
+	}
+	got, err := os.ReadFile(filepath.Join(dir, buildCACertificatesAsset))
+	if err != nil {
+		t.Fatalf("read %s: %v", buildCACertificatesAsset, err)
+	}
+	if string(got) != bundle {
+		t.Errorf("%s carries %d bytes, want the %d-byte bundle", buildCACertificatesAsset, len(got), len(bundle))
 	}
 }

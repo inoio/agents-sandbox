@@ -45,10 +45,11 @@ type buildRequest struct {
 	baseDigest string
 	docker     options.DockerSetting
 	// buildCACertificates is the PEM bundle the tool stages trust when the build
-	// runs inside a TLS-intercepting environment. It trusts the CAs only in the
-	// tool stages, which are not part of the final image, so it is a
-	// host-dependent input like the dev user's uid/gid and is deliberately
-	// outside the content identity.
+	// runs inside a TLS-intercepting environment. It travels as a context file,
+	// so its size is not bounded by the per-variable environment limit, and the
+	// tool stages are not part of the final image. It is a host-dependent input
+	// like the dev user's uid/gid and is deliberately outside the content
+	// identity.
 	buildCACertificates string
 	// cacheFrom and cacheTo forward the build cache configuration to the
 	// selected builder path: the classic builder ignores them, the BuildKit
@@ -122,12 +123,16 @@ func buildImageClassic(
 	line func(string),
 ) error {
 	tail := new(buildOutputTail)
-	buildResp, err := dclient.ImageBuild(ctx, buildContextTar(req.plan.rendered), client.ImageBuildOptions{
-		Tags:      []string{tag},
-		Remove:    true,
-		NoCache:   noCache,
-		BuildArgs: userBuildArgs(os.Getuid(), os.Getgid(), a.ImageSpec(), req),
-	})
+	buildResp, err := dclient.ImageBuild(
+		ctx,
+		buildContextTar(req.plan.rendered, req.buildCACertificates),
+		client.ImageBuildOptions{
+			Tags:      []string{tag},
+			Remove:    true,
+			NoCache:   noCache,
+			BuildArgs: userBuildArgs(os.Getuid(), os.Getgid(), a.ImageSpec(), req),
+		},
+	)
 	if err != nil {
 		return buildFailureError(err, tail.String())
 	}
@@ -392,15 +397,26 @@ func buildContextFiles() []buildContextFile {
 	}
 }
 
+// buildCACertificatesContextFile returns the request-scoped build-context entry
+// that carries the CA bundle. It is kept out of buildContextFiles so the
+// host-dependent bytes stay out of the content identity, and it is always
+// present — empty when no CA was configured — so the tool base's COPY always has
+// a source.
+func buildCACertificatesContextFile(bundle string) buildContextFile {
+	return buildContextFile{name: buildCACertificatesAsset, content: []byte(bundle), mode: dockerfileMode}
+}
+
 // writeDockerfileTar writes the synthetic build context — the rendered
-// Dockerfile followed by the build-context files — to w as a tar stream.
-func writeDockerfileTar(w io.Writer, dockerfile []byte) error {
+// Dockerfile, the build-context files, and the request's CA bundle — to w as a
+// tar stream.
+func writeDockerfileTar(w io.Writer, dockerfile []byte, buildCACertificates string) error {
 	tw := tar.NewWriter(w)
 	if err := writeTarEntry(tw, "Dockerfile", dockerfile, dockerfileMode); err != nil {
 		_ = tw.Close()
 		return err
 	}
-	for _, file := range buildContextFiles() {
+	files := append(buildContextFiles(), buildCACertificatesContextFile(buildCACertificates))
+	for _, file := range files {
 		if err := writeTarEntry(tw, file.name, file.content, file.mode); err != nil {
 			_ = tw.Close()
 			return err
@@ -415,9 +431,9 @@ func writeDockerfileTar(w io.Writer, dockerfile []byte) error {
 // buildContextTar returns the build context for dockerfile as an in-memory tar.
 // Writing the fixed entries into a bytes.Buffer cannot fail, so a failure is a
 // programming error.
-func buildContextTar(dockerfile []byte) *bytes.Buffer {
+func buildContextTar(dockerfile []byte, buildCACertificates string) *bytes.Buffer {
 	var buildContext bytes.Buffer
-	mustWriteBuildContext(writeDockerfileTar(&buildContext, dockerfile))
+	mustWriteBuildContext(writeDockerfileTar(&buildContext, dockerfile, buildCACertificates))
 	return &buildContext
 }
 
@@ -552,10 +568,6 @@ func userBuildArgs(uid, gid int, spec agent.ImageSpec, req buildRequest) map[str
 	if req.docker.Enabled {
 		v := dockerVersion
 		args["DOCKER_VERSION"] = &v
-	}
-	if req.buildCACertificates != "" {
-		certificates := req.buildCACertificates
-		args[buildCACertificatesArg] = &certificates
 	}
 	return args
 }

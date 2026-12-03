@@ -147,8 +147,8 @@ allowed hosts so it can replace the placeholder. The launcher exposes that behav
   actually be turned off. Remove the secret, or use `auto`/`on`.
 
 `tls-bypass` lists hosts whose traffic is not intercepted: an exact host such as `registry.example.com`, or a
-`*.suffix` covering its subdomains. The usual reason is a client that does not trust the interception CA, such as a
-`docker build` you run in the VM pulling a base image. The launcher's own runner-image build trusts the interception CA
+`*.suffix` covering its subdomains. The usual reason is a client that does not trust the interception CA, such as an
+intercepted HTTPS download inside a build container. The launcher's own runner-image build trusts the interception CA
 automatically in its tool stages, so it needs no bypass. A `RUN` in your project Dockerfile's body does not inherit that
 trust, so a download it makes over intercepted HTTPS needs the [docker CA
 recipe]({% link recipes/docker-ca-trust.md %}).

@@ -1,6 +1,6 @@
 ---
-description: Design for the user-facing build-time CA trust in the runner-image build - the `build-ca-certificates` config list, the zero-config discovery chain for CAs the sandbox publishes, and the generic `BUILD_CA_CERTIFICATES` build arg.
-read_if: Working on runner-image build-time CA trust (`build-ca-certificates`, `BUILD_CA_CERTIFICATES`, the toolbase trust block); or diagnosing a build that cannot verify HTTPS behind a TLS-intercepting proxy.
+description: Design for the user-facing build-time CA trust in the runner-image build - the `build-ca-certificates` config list, the zero-config discovery chain for CAs the sandbox publishes, and the build-context CA file the toolbase stage trusts.
+read_if: Working on runner-image build-time CA trust (`build-ca-certificates`, `buildCACertificatesAsset`, the toolbase trust block); or diagnosing a build that cannot verify HTTPS behind a TLS-intercepting proxy.
 ---
 
 # Build-time CA certificates for the runner-image build
@@ -56,7 +56,8 @@ uses `build-ca-certificates`; that is the reliable path.
 blocks, deduplicates by DER, and returns one bundle. A configured file that is unreadable or holds no certificate
 fails the build with a message naming the file; an absent discovered source is skipped.
 
-The bundle travels as the `BUILD_CA_CERTIFICATES` build arg into `toolbaseStage`, which writes it to
+The bundle travels as a build-context file (`agents-sandbox-build-ca.crt`) that `toolbaseStage` COPYs in. A context
+file, not a build arg, keeps the bundle clear of the ~128 KiB per-variable environment limit. The stage writes it to
 `/usr/local/share/ca-certificates/agents-sandbox-build-ca.crt`, runs `update-ca-certificates`, and points
 `NODE_EXTRA_CA_CERTS` and `UV_NATIVE_TLS` at it alongside `SSL_CERT_FILE`/`CURL_CA_BUNDLE`. The node, agent, and
 docker stages inherit the tool base. The runner stage does not, so neither the CA nor the CA-only env reaches the final
@@ -71,7 +72,7 @@ image. The rendered Dockerfile is constant; the value is host-dependent and stay
 
 ## Consequences
 
-- One-time rebuild: the rendered Dockerfile gains the trust block and the arg changes name.
-- A full `host-cas.pem` bundle makes the build arg larger, but stays well below the build request limits and is
-  deduplicated.
+- One-time rebuild: the rendered Dockerfile gains the trust block.
+- A full `host-cas.pem` bundle grows the build context, but it is not bounded by the per-variable environment limit and
+  is deduplicated.
 - A changed CA list does not trigger a rebuild, because the final image is unchanged; a changed rendered recipe does.

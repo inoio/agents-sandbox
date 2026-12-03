@@ -187,7 +187,7 @@ func buildKitSolveOpt(req buildRequest, tag string, noCache bool) (buildkitclien
 		return buildkitclient.SolveOpt{}, nil, err
 	}
 	cleanup := func() { _ = os.RemoveAll(dir) }
-	if err = writeBuildKitContext(dir, req.plan.rendered); err != nil {
+	if err = writeBuildKitContext(dir, req.plan.rendered, req.buildCACertificates); err != nil {
 		cleanup()
 		return buildkitclient.SolveOpt{}, nil, err
 	}
@@ -218,12 +218,12 @@ func buildKitSolveOpt(req buildRequest, tag string, noCache bool) (buildkitclien
 }
 
 // writeBuildKitContext writes the synthetic build context — the rendered
-// Dockerfile followed by the build-context files — into dir as regular files
-// with the same modes the classic path gives the tar entries, so the BuildKit
-// filesync and the classic tar serve byte-identical sources. The modes are
-// applied with an explicit chmod after each write, because WriteFile creates
-// the file masked by the process umask.
-func writeBuildKitContext(dir string, dockerfile []byte) error {
+// Dockerfile, the build-context files, and the request's CA bundle — into dir as
+// regular files with the same modes the classic path gives the tar entries, so
+// the BuildKit filesync and the classic tar serve byte-identical sources. The
+// modes are applied with an explicit chmod after each write, because WriteFile
+// creates the file masked by the process umask.
+func writeBuildKitContext(dir string, dockerfile []byte, buildCACertificates string) error {
 	dockerfilePath := filepath.Join(dir, "Dockerfile")
 	if err := os.WriteFile(dockerfilePath, dockerfile, dockerfileMode); err != nil {
 		return fmt.Errorf("write build context Dockerfile: %w", err)
@@ -231,7 +231,8 @@ func writeBuildKitContext(dir string, dockerfile []byte) error {
 	if err := buildKitContextChmod(dockerfilePath, dockerfileMode); err != nil {
 		return fmt.Errorf("chmod build context Dockerfile: %w", err)
 	}
-	for _, file := range buildContextFiles() {
+	files := append(buildContextFiles(), buildCACertificatesContextFile(buildCACertificates))
+	for _, file := range files {
 		path := filepath.Join(dir, file.name)
 		mode := os.FileMode(file.mode) //nolint:gosec // the context modes are constants (0644/0755)
 		if err := os.WriteFile(path, file.content, mode); err != nil {

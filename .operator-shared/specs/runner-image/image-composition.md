@@ -1,6 +1,6 @@
 ---
 description: Contract for how the per-project runner Dockerfile is composed into per-tool multistage stages so tool-owned layers (apt tools, node, agent, docker) cache independently of the user body, the base, and each other; includes when the node stage is emitted (agent node dependency), the native vs npm agent install methods, and the `dind` → `docker` rename with deprecated aliases.
-read_if: Changing RenderDockerfile/stage composition, image layer caching, build-time CA trust in the tool stages (`build-ca-certificates`/`BUILD_CA_CERTIFICATES`/`NODE_EXTRA_CA_CERTS`/`UV_NATIVE_TLS`), which agents need node, agent install methods (native installer vs npm), the `ImageSpec.OwnsToolTree` tool-tree ownership (`COPY --chown=dev:dev`, the `devUserBlock` `dev`-group guarantee), the `ImageSpec.RunnerCommand` runner-stage setup (`/etc/grok/requirements.toml`), the dind/docker switch or marker, the Dockerfile-content docker enablement, its explicit-config precedence and the shared docker/dind source precedence (`viperconfig.EffectiveDockerSource`), the unified dockerfile diagnostics, custom-base handling, the node pin/libatomic dependency (node-removal direction), tool install paths (/opt/agents-sandbox), login-shell PATH handling (AGENTS_SANDBOX_IMAGE_PATH, the /etc/profile.d merge script), the dockerd storage driver (fuse-overlayfs with a vfs fallback), or the rootless engine's build-time prerequisites.
+read_if: Changing RenderDockerfile/stage composition, image layer caching, build-time CA trust in the tool stages (`build-ca-certificates`/`agents-sandbox-build-ca.crt`/`NODE_EXTRA_CA_CERTS`/`UV_NATIVE_TLS`), which agents need node, agent install methods (native installer vs npm), the `ImageSpec.OwnsToolTree` tool-tree ownership (`COPY --chown=dev:dev`, the `devUserBlock` `dev`-group guarantee), the `ImageSpec.RunnerCommand` runner-stage setup (`/etc/grok/requirements.toml`), the dind/docker switch or marker, the Dockerfile-content docker enablement, its explicit-config precedence and the shared docker/dind source precedence (`viperconfig.EffectiveDockerSource`), the unified dockerfile diagnostics, custom-base handling, the node pin/libatomic dependency (node-removal direction), tool install paths (/opt/agents-sandbox), login-shell PATH handling (AGENTS_SANDBOX_IMAGE_PATH, the /etc/profile.d merge script), the dockerd storage driver (fuse-overlayfs with a vfs fallback), or the rootless engine's build-time prerequisites.
 ---
 
 # Runner image composition and tool-layer caching
@@ -24,7 +24,7 @@ Stages (deterministic reserved aliases; managed and custom differ only in the ba
 
 ```
 [earlier user stages]                          # custom only; preserved
-FROM debian:trixie-slim AS agents-sandbox-toolbase     # tool-owned; + curl ca-certificates tar, trusts BUILD_CA_CERTIFICATES
+FROM debian:trixie-slim AS agents-sandbox-toolbase     # tool-owned; + curl ca-certificates tar, trusts the context CA bundle
 FROM agents-sandbox-toolbase AS agents-sandbox-node    # only when the agent requires node
   ARG NODE_VERSION=<nodeVersion>               # node -> /opt/agents-sandbox
 FROM <agents-sandbox-node | agents-sandbox-toolbase> AS agents-sandbox-agent
@@ -45,10 +45,11 @@ and the tool layers cache across bases. The tool base is never part of the runne
 `agents-sandbox-base` (the managed block or the custom base).
 
 **Build-time CA trust.** A runner-image build inside a TLS-intercepting environment runs its tool stages' HTTPS
-downloads through that interception, so the tool base takes a PEM bundle as the `BUILD_CA_CERTIFICATES` build arg: the
-files configured in `build-ca-certificates`, then the CAs the environment publishes (`NODE_EXTRA_CA_CERTS`,
-`/.msb/tls/host-cas.pem`, `/.msb/tls/ca.pem`). The bundle is empty on a host that neither intercepts nor configures
-one, which leaves the block a no-op. The tool base writes it to
+downloads through that interception, so the tool base takes a PEM bundle as a build-context file
+(`agents-sandbox-build-ca.crt`): the files configured in `build-ca-certificates`, then the CAs the environment publishes
+(`NODE_EXTRA_CA_CERTS`, `/.msb/tls/host-cas.pem`, `/.msb/tls/ca.pem`). A context file keeps the bundle out of the
+per-variable environment limit. The bundle is empty on a host that neither intercepts nor configures one, and the tool
+base's `COPY` always finds the file; the empty case leaves the block a no-op. The tool base writes it to
 `/usr/local/share/ca-certificates/agents-sandbox-build-ca.crt`, rebuilds the system bundle from that directory with
 `update-ca-certificates`, and points the runtimes that keep their own store at it (`NODE_EXTRA_CA_CERTS`,
 `UV_NATIVE_TLS`). The block is constant in the

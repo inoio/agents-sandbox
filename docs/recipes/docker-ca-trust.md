@@ -14,7 +14,7 @@ CA. A container does not: it carries its own root store, so an HTTPS download fr
 
 The launcher's own runner-image build needs no step: it auto-detects the sandbox interception CA and adds any CA files
 listed in `build-ca-certificates`, then trusts the bundle only in the earlier tool stages (the agent, Node, and Docker
-installs) as `BUILD_CA_CERTIFICATES`. Those stages are not part of the final image, so the CA never ships in the
+installs), carried as a build-context file. Those stages are not part of the final image, so the CA never ships in the
 runner. This recipe is for your project Dockerfile's body (the final stage) and for `docker run`.
 
 > **Note:** The `Dockerfile` snippets in this recipe add the microsandbox CA to the container's bundle. Everything here
@@ -73,11 +73,15 @@ RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates
  && rm -rf /var/lib/apt/lists/*
 ```
 
-Build the derived base image outside the launcher:
+Build the derived base image with the Docker engine the launcher uses for the runner image — the in-VM dockerd, from a
+shell inside the sandbox:
 
 ```console
 $ docker build -t agents-sandbox-ca-base:debian .
 ```
+
+An image built on the host's Docker daemon is not visible to that engine, so the project Dockerfile's `FROM` would fail
+to resolve. Transfer it first (`docker save` on the host, `docker load` inside the VM), or build it in the VM.
 
 The derived image lives in the VM's Docker data root on the root disk (`/var/lib/agents-sandbox/docker`), so it is
 ephemeral: after a VM recreate, rebuild it before the project build that names it in `FROM`.
