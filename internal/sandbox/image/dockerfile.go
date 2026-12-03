@@ -154,14 +154,14 @@ const (
 	userArg                  = "IDENTITY_USER"
 )
 
-// buildCAArg carries the sandbox's TLS-interception CA into the tool stages, and
-// buildCAFile is where they write it before updating the system bundle. Node and
-// uv keep their own stores, so the tool base also points them at the file. The
-// value is host-dependent and never reaches the final image: the tool stages are
-// not in its FROM lineage.
+// buildCACertificatesArg carries the build-time CA bundle into the tool stages,
+// and buildCACertificatesFile is where they write it before updating the system
+// bundle. Node and uv keep their own stores, so the tool base also points them
+// at the file. The value is host-dependent and never reaches the final image:
+// the tool stages are not in its FROM lineage.
 const (
-	buildCAArg  = "MSB_BUILD_CA"
-	buildCAFile = "/usr/local/share/ca-certificates/msb-build-ca.crt"
+	buildCACertificatesArg  = "BUILD_CA_CERTIFICATES"
+	buildCACertificatesFile = "/usr/local/share/ca-certificates/agents-sandbox-build-ca.crt"
 )
 
 // identityNone normalizes an absent identity input (e.g. no project Dockerfile
@@ -399,7 +399,9 @@ ENV SSL_CERT_FILE=/etc/ssl/certs/ca-certificates.crt \
     CURL_CA_BUNDLE=/etc/ssl/certs/ca-certificates.crt \
     NODE_EXTRA_CA_CERTS=%s \
     UV_NATIVE_TLS=1
-`, distroBaseRef, toolbaseStageAlias, buildCAArg, buildCAArg, buildCAArg, buildCAFile, buildCAFile)
+`, distroBaseRef, toolbaseStageAlias,
+		buildCACertificatesArg, buildCACertificatesArg, buildCACertificatesArg,
+		buildCACertificatesFile, buildCACertificatesFile)
 }
 
 // nodeStage renders the Node.js tool stage on the tool base. It installs Node

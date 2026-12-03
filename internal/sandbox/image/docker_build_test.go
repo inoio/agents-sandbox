@@ -1250,19 +1250,19 @@ func TestAssembleBuildCACertificatesSkipsAbsentDiscoveredSource(t *testing.T) {
 	}
 }
 
-// TestUserBuildArgsCarrySandboxBuildCA pins that the request's interception CA
+// TestUserBuildArgsCarryBuildCACertificates pins that the request's interception CA
 // becomes the build arg, and that an empty CA leaves the arg absent.
-func TestUserBuildArgsCarrySandboxBuildCA(t *testing.T) {
+func TestUserBuildArgsCarryBuildCACertificates(t *testing.T) {
 	const pem = "-----BEGIN CERTIFICATE-----\nYWJj\n-----END CERTIFICATE-----"
 	spec := agentOpencode(t).ImageSpec()
 
-	with := userBuildArgs(1000, 1000, spec, buildRequest{buildCA: pem})
-	if got := with[buildCAArg]; got == nil || *got != pem {
-		t.Errorf("build arg %s = %v, want %q", buildCAArg, got, pem)
+	with := userBuildArgs(1000, 1000, spec, buildRequest{buildCACertificates: pem})
+	if got := with[buildCACertificatesArg]; got == nil || *got != pem {
+		t.Errorf("build arg %s = %v, want %q", buildCACertificatesArg, got, pem)
 	}
 
 	without := userBuildArgs(1000, 1000, spec, buildRequest{})
-	if got, ok := without[buildCAArg]; ok {
-		t.Errorf("build arg %s = %q, want absent when no CA is read", buildCAArg, *got)
+	if got, ok := without[buildCACertificatesArg]; ok {
+		t.Errorf("build arg %s = %q, want absent when no CA is read", buildCACertificatesArg, *got)
 	}
 }

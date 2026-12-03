@@ -44,11 +44,12 @@ type buildRequest struct {
 	plan       buildPlan
 	baseDigest string
 	docker     options.DockerSetting
-	// buildCA is the sandbox's TLS-interception CA when the build runs inside
-	// one. It trusts the CA only in the tool stages, which are not part of the
-	// final image, so it is a host-dependent input like the dev user's uid/gid
-	// and is deliberately outside the content identity.
-	buildCA string
+	// buildCACertificates is the PEM bundle the tool stages trust when the build
+	// runs inside a TLS-intercepting environment. It trusts the CAs only in the
+	// tool stages, which are not part of the final image, so it is a
+	// host-dependent input like the dev user's uid/gid and is deliberately
+	// outside the content identity.
+	buildCACertificates string
 	// cacheFrom and cacheTo forward the build cache configuration to the
 	// selected builder path: the classic builder ignores them, the BuildKit
 	// builder consumes them as cache-from/cache-to.
@@ -552,9 +553,9 @@ func userBuildArgs(uid, gid int, spec agent.ImageSpec, req buildRequest) map[str
 		v := dockerVersion
 		args["DOCKER_VERSION"] = &v
 	}
-	if req.buildCA != "" {
-		ca := req.buildCA
-		args[buildCAArg] = &ca
+	if req.buildCACertificates != "" {
+		certificates := req.buildCACertificates
+		args[buildCACertificatesArg] = &certificates
 	}
 	return args
 }

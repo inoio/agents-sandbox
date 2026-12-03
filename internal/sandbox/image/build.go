@@ -271,7 +271,7 @@ func buildFromPlan(
 	buildOpts BuildOptions,
 	ui termio.UI,
 ) error {
-	buildCA, err := assembleBuildCACertificates(buildOpts.BuildCACertificates)
+	certificateBundle, err := assembleBuildCACertificates(buildOpts.BuildCACertificates)
 	if err != nil {
 		return err
 	}
@@ -283,12 +283,12 @@ func buildFromPlan(
 	return buildDockerImage(
 		ctx, dclient, a,
 		buildRequest{
-			plan:       plan,
-			baseDigest: baseDigest,
-			docker:     buildOpts.Docker,
-			buildCA:    buildCA,
-			cacheFrom:  buildOpts.CacheFrom,
-			cacheTo:    buildOpts.CacheTo,
+			plan:                plan,
+			baseDigest:          baseDigest,
+			docker:              buildOpts.Docker,
+			buildCACertificates: certificateBundle,
+			cacheFrom:           buildOpts.CacheFrom,
+			cacheTo:             buildOpts.CacheTo,
 		},
 		rTag, "Ensuring runner image", buildOpts.Force, ui,
 	)

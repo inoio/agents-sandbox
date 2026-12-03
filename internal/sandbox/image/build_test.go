@@ -1496,11 +1496,11 @@ func TestBuildRequestCarriesCacheEntries(t *testing.T) {
 	}
 }
 
-// TestBuildRequestCarriesSandboxBuildCA pins the build-time CA trust wiring: the
+// TestBuildRequestCarriesBuildCACertificates pins the build-time CA trust wiring: the
 // CA read from the sandbox's interception path reaches the BuildKit solve as the
 // MSB_BUILD_CA build arg, which is what lets the tool stages' HTTPS downloads
 // succeed inside an intercepted VM.
-func TestBuildRequestCarriesSandboxBuildCA(t *testing.T) {
+func TestBuildRequestCarriesBuildCACertificates(t *testing.T) {
 	clearActionsCacheEnv(t)
 
 	dir := t.TempDir()
@@ -1542,8 +1542,8 @@ func TestBuildRequestCarriesSandboxBuildCA(t *testing.T) {
 		t.Fatalf("buildFromPlan: %v", err)
 	}
 
-	if got := captured.FrontendAttrs["build-arg:"+buildCAArg]; got != string(certificate) {
-		t.Errorf("build arg %s = %q, want %q", buildCAArg, got, certificate)
+	if got := captured.FrontendAttrs["build-arg:"+buildCACertificatesArg]; got != string(certificate) {
+		t.Errorf("build arg %s = %q, want %q", buildCACertificatesArg, got, certificate)
 	}
 }
 
