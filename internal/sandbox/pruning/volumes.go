@@ -10,6 +10,7 @@ import (
 	"github.com/inoio/agents-sandbox/internal/sandbox/msb"
 	"github.com/inoio/agents-sandbox/internal/sandbox/naming"
 	"github.com/inoio/agents-sandbox/internal/sandbox/state"
+	"github.com/inoio/agents-sandbox/internal/sandbox/volume"
 	"github.com/inoio/agents-sandbox/internal/termio"
 )
 
@@ -48,7 +49,7 @@ func PruneVolumes(
 		// gomutants:disable-next-line RETURN_ZERO reason="report is still its zero value at this point, so returning a fresh zero VolumeReport is identical"
 		return report, err
 	}
-	owners := volumeOwners(references, root.AdoptedHomeVolumes)
+	owners := volumeOwners(references, volume.AdoptionClaims(root))
 	removed := pruneHomeVolumes(ctx, client, handles, pruneState, owners, dryRun, ui, &report)
 	if !dryRun {
 		removeStateForGoneKeys(ui, removed, exists)

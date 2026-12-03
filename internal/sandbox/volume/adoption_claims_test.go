@@ -69,6 +69,63 @@ func TestClaimAdoptedHomeVolumeIsIdempotentPerLegacyIdentity(t *testing.T) {
 	}
 }
 
+// TestAdoptionClaimsAreSortedAndCarryTheLegacyKey pins that enumeration returns
+// the legacy identity (the map key) alongside the claim in a deterministic
+// order, independent of insertion order.
+func TestAdoptionClaimsAreSortedAndCarryTheLegacyKey(t *testing.T) {
+	var root state.RootState
+	ClaimAdoptedHomeVolume(&root, "b", "pi", "checkout-b", "vol-b")
+	ClaimAdoptedHomeVolume(&root, "a", "opencode", "checkout-a", "vol-a")
+
+	claims := AdoptionClaims(&root)
+	want := []AdoptionClaim{
+		{Slug: "a", Agent: "opencode", CheckoutSlug: "checkout-a", Volume: "vol-a"},
+		{Slug: "b", Agent: "pi", CheckoutSlug: "checkout-b", Volume: "vol-b"},
+	}
+	if len(claims) != len(want) {
+		t.Fatalf("AdoptionClaims = %+v, want %+v", claims, want)
+	}
+	for i := range want {
+		if claims[i] != want[i] {
+			t.Errorf("AdoptionClaims[%d] = %+v, want %+v", i, claims[i], want[i])
+		}
+	}
+}
+
+// TestAdoptionClaimsSkipsAKeyWithoutSeparator pins that a malformed map key
+// cannot fabricate a slug/agent identity.
+func TestAdoptionClaimsSkipsAKeyWithoutSeparator(t *testing.T) {
+	root := state.RootState{
+		AdoptedHomeVolumes: map[string]state.AdoptedHomeVolume{
+			"no-separator": {CheckoutSlug: "checkout", Volume: "volume"},
+		},
+	}
+	if claims := AdoptionClaims(&root); len(claims) != 0 {
+		t.Fatalf("AdoptionClaims = %+v, want none for a key without a separator", claims)
+	}
+}
+
+// TestRemoveAdoptionClaimRemovesOnlyTheNamedClaim pins that removal targets the
+// reconstructed legacy identity and reports whether the claim was present.
+func TestRemoveAdoptionClaimRemovesOnlyTheNamedClaim(t *testing.T) {
+	var root state.RootState
+	ClaimAdoptedHomeVolume(&root, "a", "opencode", "checkout-a", "vol-a")
+	ClaimAdoptedHomeVolume(&root, "b", "pi", "checkout-b", "vol-b")
+
+	if !RemoveAdoptionClaim(&root, AdoptionClaim{Slug: "a", Agent: "opencode"}) {
+		t.Fatal("RemoveAdoptionClaim = false for a present claim")
+	}
+	if _, ok := AdoptedHomeVolume(&root, "a", "opencode"); ok {
+		t.Error("the named claim was not removed")
+	}
+	if _, ok := AdoptedHomeVolume(&root, "b", "pi"); !ok {
+		t.Error("another claim was removed")
+	}
+	if RemoveAdoptionClaim(&root, AdoptionClaim{Slug: "absent", Agent: "pi"}) {
+		t.Error("RemoveAdoptionClaim = true for an absent claim")
+	}
+}
+
 // TestClaimAdoptedHomeVolumeRunsInsideAnOpenRootTransaction pins that the claim
 // is a pure document function. Adoption calls it inside an open
 // state.WithRootState closure, where a second flock of the root lock would

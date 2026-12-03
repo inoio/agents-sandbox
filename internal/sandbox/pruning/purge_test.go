@@ -547,29 +547,29 @@ func TestPruneSurvivingClaims(t *testing.T) {
 		name           string
 		volumes        []string
 		removed        map[string]struct{}
-		claims         []string
+		claims         []volume.AdoptionClaim
 		wantClaimDrops bool
 	}{
 		{
 			name:           "removed volume drops the claim",
 			volumes:        []string{volumeName},
 			removed:        map[string]struct{}{volumeName: {}},
-			claims:         []string{slug + "/opencode"},
+			claims:         []volume.AdoptionClaim{{Slug: slug, Agent: "opencode"}},
 			wantClaimDrops: true,
 		},
 		{
 			name:           "absent volume drops the claim",
-			claims:         []string{slug + "/opencode"},
+			claims:         []volume.AdoptionClaim{{Slug: slug, Agent: "opencode"}},
 			wantClaimDrops: true,
 		},
 		{
 			name:    "surviving volume keeps the claim",
 			volumes: []string{volumeName},
-			claims:  []string{slug + "/opencode"},
+			claims:  []volume.AdoptionClaim{{Slug: slug, Agent: "opencode"}},
 		},
 		{
 			name:   "unmatched claim key is a no-op",
-			claims: []string{slug + "/absent"},
+			claims: []volume.AdoptionClaim{{Slug: slug, Agent: "absent"}},
 		},
 	}
 	for _, tc := range cases {
@@ -580,7 +580,7 @@ func TestPruneSurvivingClaims(t *testing.T) {
 			if err != nil {
 				t.Fatalf("ReadRootState: %v", err)
 			}
-			plan := &RemovalPlan{Volumes: tc.volumes, AdoptionClaims: tc.claims}
+			plan := &RemovalPlan{Volumes: tc.volumes, adoptionClaims: tc.claims}
 			changed := plan.pruneSurvivingClaims(root, tc.removed)
 			_, kept := volume.AdoptedHomeVolume(root, slug, "opencode")
 			if kept == tc.wantClaimDrops {
@@ -701,6 +701,52 @@ func TestStateRemovableAfterVolumes(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			if got := predicate(&tc.state); got != tc.want {
 				t.Errorf("removable = %v, want %v", got, tc.want)
+			}
+		})
+	}
+}
+
+// TestOwnsClaimMatchesCheckoutAndAgent pins the typed claim scope: the claim's
+// checkout must be targeted and, when an agent is given, the claim's own agent
+// must match it.
+func TestOwnsClaimMatchesCheckoutAndAgent(t *testing.T) {
+	checkoutScope := purgeScope{slugs: map[string]struct{}{"checkout": {}}}
+	agentScope := purgeScope{slugs: map[string]struct{}{"checkout": {}}, agent: "pi"}
+	cases := []struct {
+		name  string
+		scope purgeScope
+		claim volume.AdoptionClaim
+		want  bool
+	}{
+		{
+			name:  "checkout scope owns any agent's claim",
+			scope: checkoutScope,
+			claim: volume.AdoptionClaim{CheckoutSlug: "checkout", Agent: "opencode"},
+			want:  true,
+		},
+		{
+			name:  "agent scope owns the matching agent's claim",
+			scope: agentScope,
+			claim: volume.AdoptionClaim{CheckoutSlug: "checkout", Agent: "pi"},
+			want:  true,
+		},
+		{
+			name:  "agent scope skips another agent's claim",
+			scope: agentScope,
+			claim: volume.AdoptionClaim{CheckoutSlug: "checkout", Agent: "opencode"},
+			want:  false,
+		},
+		{
+			name:  "another checkout's claim is foreign",
+			scope: agentScope,
+			claim: volume.AdoptionClaim{CheckoutSlug: "other", Agent: "pi"},
+			want:  false,
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := tc.scope.ownsClaim(tc.claim); got != tc.want {
+				t.Errorf("ownsClaim = %v, want %v", got, tc.want)
 			}
 		})
 	}

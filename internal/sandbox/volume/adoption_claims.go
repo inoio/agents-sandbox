@@ -1,6 +1,11 @@
 package volume
 
-import "github.com/inoio/agents-sandbox/internal/sandbox/state"
+import (
+	"slices"
+	"strings"
+
+	"github.com/inoio/agents-sandbox/internal/sandbox/state"
+)
 
 // AdoptionClaim is one adoption record in the launcher-global root state: the
 // legacy project identity ("<slug>/<agent>") whose lost-state home volume was
@@ -20,6 +25,43 @@ func adoptionClaimKey(slug, agent string) string { return slug + "/" + agent }
 func AdoptedHomeVolume(root *state.RootState, slug, agent string) (state.AdoptedHomeVolume, bool) {
 	claim, ok := root.AdoptedHomeVolumes[adoptionClaimKey(slug, agent)]
 	return claim, ok
+}
+
+// AdoptionClaims enumerates the registry with each claim's legacy identity,
+// sorted by slug then agent for deterministic reports. A key without the
+// "<slug>/<agent>" separator is malformed and skipped.
+func AdoptionClaims(root *state.RootState) []AdoptionClaim {
+	claims := make([]AdoptionClaim, 0, len(root.AdoptedHomeVolumes))
+	for key, claim := range root.AdoptedHomeVolumes {
+		slug, agent, ok := strings.Cut(key, "/")
+		if !ok {
+			continue
+		}
+		claims = append(claims, AdoptionClaim{
+			Slug:         slug,
+			Agent:        agent,
+			CheckoutSlug: claim.CheckoutSlug,
+			Volume:       claim.Volume,
+		})
+	}
+	slices.SortFunc(claims, func(a, b AdoptionClaim) int {
+		if c := strings.Compare(a.Slug, b.Slug); c != 0 {
+			return c
+		}
+		return strings.Compare(a.Agent, b.Agent)
+	})
+	return claims
+}
+
+// RemoveAdoptionClaim deletes the claim its legacy identity names and reports
+// whether it was present.
+func RemoveAdoptionClaim(root *state.RootState, claim AdoptionClaim) bool {
+	key := adoptionClaimKey(claim.Slug, claim.Agent)
+	if _, ok := root.AdoptedHomeVolumes[key]; !ok {
+		return false
+	}
+	delete(root.AdoptedHomeVolumes, key)
+	return true
 }
 
 // ClaimAdoptedHomeVolume records checkoutSlug as the owner of the home volume a

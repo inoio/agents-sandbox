@@ -6,11 +6,11 @@ import (
 	"fmt"
 	"path/filepath"
 	"slices"
-	"strings"
 
 	"github.com/inoio/agents-sandbox/internal/sandbox/msb"
 	"github.com/inoio/agents-sandbox/internal/sandbox/naming"
 	"github.com/inoio/agents-sandbox/internal/sandbox/state"
+	"github.com/inoio/agents-sandbox/internal/sandbox/volume"
 	"github.com/inoio/agents-sandbox/internal/termio"
 )
 
@@ -35,6 +35,10 @@ type RemovalPlan struct {
 	StateFiles     []string
 	Claims         []string
 	AdoptionClaims []string
+
+	// adoptionClaims is the typed form of AdoptionClaims: Execute retires them
+	// by legacy identity, which the report strings do not carry apart.
+	adoptionClaims []volume.AdoptionClaim
 
 	// scope is the slug/agent selection the plan targets. Execute re-derives
 	// home-volume ownership from it under the root lock, so a volume another
@@ -132,7 +136,8 @@ func PlanRemoval(ctx context.Context, slugs []string, agent string, ui termio.Lo
 		Images:            sortedStrings(images),
 		StateFiles:        sortedStrings(stateFiles),
 		Claims:            sortedStrings(claims),
-		AdoptionClaims:    sortedStrings(adoptionClaims),
+		AdoptionClaims:    sortedStrings(adoptionClaimLabels(adoptionClaims)),
+		adoptionClaims:    adoptionClaims,
 		scope:             scope,
 		hasRunningSandbox: hasRunning,
 	}, nil
@@ -319,14 +324,14 @@ func classifyVolumeOwners(
 			}
 		}
 	}
-	for claimKey, claim := range root.AdoptedHomeVolumes {
+	for _, claim := range volume.AdoptionClaims(root) {
 		if claim.Volume == "" {
 			continue
 		}
 		// The claim's owner is the checkout, not the legacy identity the claim
 		// is keyed under: purging the checkout reclaims the volume, purging the
 		// legacy slug leaves the checkout's saved home untouched.
-		if scope.ownsClaim(claimKey, claim) {
+		if scope.ownsClaim(claim) {
 			owned[claim.Volume] = struct{}{}
 		} else {
 			elsewhere[claim.Volume] = struct{}{}
@@ -336,18 +341,14 @@ func classifyVolumeOwners(
 }
 
 // ownsClaim reports whether the scope owns an adoption claim: the claim holds
-// the target checkout and, when an agent is given, the claim's agent matches.
-// The legacy identity the claim is keyed under does not scope ownership — a
-// checkout's claim belongs to that checkout and to the key it names.
-func (s purgeScope) ownsClaim(claimKey string, claim state.AdoptedHomeVolume) bool {
+// the target checkout and, when an agent is given, the claim's legacy agent
+// matches. The legacy slug the claim is keyed under does not scope ownership —
+// a checkout's claim belongs to that checkout.
+func (s purgeScope) ownsClaim(claim volume.AdoptionClaim) bool {
 	if !s.ownsSlug(claim.CheckoutSlug) {
 		return false
 	}
-	if s.agent == "" {
-		return true
-	}
-	_, claimAgent, ok := strings.Cut(claimKey, "/")
-	return ok && claimAgent == s.agent
+	return s.agent == "" || s.agent == claim.Agent
 }
 
 // planImages returns the slug set's runner-image references; a reference that is
@@ -430,22 +431,29 @@ func planAdoptionClaims(
 	scope purgeScope,
 	root *state.RootState,
 	addKey func(state.Key),
-) map[string]struct{} {
-	claims := make(map[string]struct{})
-	for claimKey, claim := range root.AdoptedHomeVolumes {
-		if !scope.ownsClaim(claimKey, claim) {
+) []volume.AdoptionClaim {
+	claims := make([]volume.AdoptionClaim, 0)
+	for _, claim := range volume.AdoptionClaims(root) {
+		if !scope.ownsClaim(claim) {
 			continue
 		}
-		slug, claimAgent, ok := strings.Cut(claimKey, "/")
-		if !ok {
-			continue
+		key := state.Key{Slug: claim.Slug, Agent: claim.Agent}
+		if scope.ownsKey(key) {
+			addKey(key)
 		}
-		if scope.ownsKey(state.Key{Slug: slug, Agent: claimAgent}) {
-			addKey(state.Key{Slug: slug, Agent: claimAgent})
-		}
-		claims[claimKey] = struct{}{}
+		claims = append(claims, claim)
 	}
 	return claims
+}
+
+// adoptionClaimLabels renders claims as their legacy "slug/agent" identities,
+// the plan's stable report form.
+func adoptionClaimLabels(claims []volume.AdoptionClaim) map[string]struct{} {
+	labels := make(map[string]struct{}, len(claims))
+	for _, claim := range claims {
+		labels[claim.Slug+"/"+claim.Agent] = struct{}{}
+	}
+	return labels
 }
 
 // planStateFiles returns the paths of the keys' state files that exist on disk.
@@ -629,8 +637,8 @@ func (p *RemovalPlan) pruneSurvivingClaims(
 		planned[name] = struct{}{}
 	}
 	changed := false
-	for _, claimKey := range p.AdoptionClaims {
-		claim, ok := root.AdoptedHomeVolumes[claimKey]
+	for _, plannedClaim := range p.adoptionClaims {
+		claim, ok := volume.AdoptedHomeVolume(root, plannedClaim.Slug, plannedClaim.Agent)
 		if !ok {
 			continue
 		}
@@ -642,8 +650,9 @@ func (p *RemovalPlan) pruneSurvivingClaims(
 				continue
 			}
 		}
-		delete(root.AdoptedHomeVolumes, claimKey)
-		changed = true
+		if volume.RemoveAdoptionClaim(root, plannedClaim) {
+			changed = true
+		}
 	}
 	return changed
 }
