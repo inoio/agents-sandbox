@@ -82,8 +82,8 @@ Every credentialed entry is classified by one concept, independent of agent:
   The learned path placeholders it (placeholder in the managed config, value in `env.secret.yaml`, host-scoped
   substitution).
 - **`Login`** — refreshable OAuth or machine-bound login state agents-sandbox cannot read (Claude Code's
-  `.credentials.json` / `~/.claude.json`, an OS keychain). It is never copied: the login stays in the persistent sandbox
-  home and the user authenticates inside it.
+  `.credentials.json` / `~/.config/anthropic/credentials/` / `~/.claude.json`, an OS keychain). It is never copied:
+  the login stays in the persistent sandbox home and the user authenticates inside it.
 
 The classification lives in the read-back, shared by the UC4 seed (`readback.ClassifyConfigContent`) and the after-run
 analyser (`readback.Read`); its shapes, the env-var name that scopes a static secret, and the static-inline-key /

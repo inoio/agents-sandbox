@@ -39,7 +39,12 @@ only channel that works when the launcher-owned proxy
    (invariant 5). A credential the read-back cannot name is not scoped and is not proposed.
 3. Which **login** credentials exist in the sandbox home (recorded, never copied). A login store is declared by an
    exact path or by a glob, so a store that is a **directory of files** — kimi's `~/.kimi-code/credentials/*.json` —
-   is recorded as one login per matched file rather than missed. Claude Code's login is `~/.claude/.credentials.json`.
+   is recorded as one login per matched file rather than missed. Claude Code's logins are `~/.claude/.credentials.json`,
+   where its subscription `/login` keeps its OAuth tokens (`claudeAiOauth`), and its profile store's token files
+   `~/.config/anthropic/credentials/*.json`, one per profile, where its Console `/login` keeps them (both verified with
+   real logins on 2.1.334); the store's `configs/` and `active_config` hold no secret. A Console login leaves
+   `.credentials.json` as `{}`, which is still recorded as a login. The store moves with
+   `ANTHROPIC_CONFIG_DIR` or `XDG_CONFIG_HOME`, which the runner image does not set.
 
 A profile declares a config file as a read-back path only when the reader classifies every credential shape that file
 can hold. An inline key the walk does not recognise would otherwise reach the managed-config write-back verbatim
@@ -93,8 +98,10 @@ sentinel digest.
 A harness's own API-key login can store the key in plain text in the home volume, where it bypasses the secret
 mechanism. codex's `codex login --with-api-key` writes `OPENAI_API_KEY` into `~/.codex/auth.json` (its ChatGPT login
 leaves that field null). claude-code uses a key in `primaryApiKey` of `~/.claude.json`, its global config, as its
-"/login managed key", and `/logout` clears it (read from the binary). Its Console `/login` does not write that field:
-a real Console login on 2.1.334 stored OAuth tokens under `~/.config/anthropic/`, which is not a read-back path (#991).
+"/login managed key", and `/logout` clears it (read from the binary). Its Console `/login` writes that field only when
+the granted OAuth scopes lack `user:inference`: it then mints an API key and saves it there (on Linux; a Mac build uses
+the Keychain). A grant with `user:inference` stores the tokens instead, and a real Console login on 2.1.334 got one, so
+the minted key is a server-decided fallback.
 A claude-code user moved to the env secret must accept claude-code's one-time prompt to use `ANTHROPIC_API_KEY`,
 which preselects No.
 
