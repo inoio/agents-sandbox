@@ -8,6 +8,8 @@ import (
 	"testing"
 	"time"
 
+	msbSdk "github.com/superradcompany/microsandbox/sdk/go"
+
 	"github.com/inoio/agents-sandbox/internal/sandbox/guest"
 	"github.com/inoio/agents-sandbox/internal/sandbox/msb"
 	"github.com/inoio/agents-sandbox/internal/sandbox/msb/msbtest"
@@ -680,17 +682,18 @@ func TestDockerdHelperKillCmdUsesShellBuiltins(t *testing.T) {
 	}
 }
 
-// TestClearDockerdResidueRemovesTheRuntimeDirectory pins the residue a killed
-// engine job may leave: the job kill owns the engine itself, while helper
+// TestClearDockerdResidueRemovesTheRuntimeDirectoryEntries pins the residue a
+// killed engine job may leave: the job kill owns the engine itself, while helper
 // processes are killed and the runtime directory's sockets, pid files, and state
-// are removed so the fresh launch starts clean. The whole directory is removed
-// because launch preparation recreates it.
-func TestClearDockerdResidueRemovesTheRuntimeDirectory(t *testing.T) {
+// are removed so the fresh launch starts clean. The directory itself stays: it
+// is dev-owned with mode 0700, and launch preparation creates it only when
+// missing.
+func TestClearDockerdResidueRemovesTheRuntimeDirectoryEntries(t *testing.T) {
 	fs := msbtest.NewTestFS(map[string][]byte{dockerdRuntimeDir: nil})
 	fs.Entries = map[string][]msb.FsEntry{
 		dockerdRuntimeDir: {
 			{Path: dockerdRuntimeDir + "/rootlesskit", Kind: msb.FsEntryKindDirectory},
-			{Path: dockerdRuntimeDir + "/docker.sock", Kind: msb.FsEntryKindFile},
+			{Path: dockerdRuntimeDir + "/docker.sock", Kind: msbSdk.FsEntryKindFile},
 		},
 	}
 	sb := &userRecordingSandbox{MockSandbox: &msbtest.MockSandbox{FSValue_: fs}}
@@ -712,10 +715,9 @@ func TestClearDockerdResidueRemovesTheRuntimeDirectory(t *testing.T) {
 	}
 }
 
-// TestClearDockerdResidueLeavesAMissingRuntimeDirectory pins that a fresh VM,
-// whose launch preparation has not created the runtime directory yet, is not an
-// error. It also pins the early return: a listing that would fail must not be
-// attempted for a directory that does not exist.
+// TestClearDockerdResidueLeavesAMissingRuntimeDirectory pins that an absent
+// runtime directory is not an error. It also pins the early return: a listing
+// that would fail must not be attempted for a directory that does not exist.
 func TestClearDockerdResidueLeavesAMissingRuntimeDirectory(t *testing.T) {
 	fs := msbtest.NewTestFS(nil)
 	fs.ListErr = errors.New("list boom")
@@ -752,7 +754,7 @@ func TestClearDockerdResidueReportsAFileRemovalFailure(t *testing.T) {
 		err:    errors.New("remove boom"),
 	}
 	fs.Entries = map[string][]msb.FsEntry{
-		dockerdRuntimeDir: {{Path: dockerdRuntimeDir + "/docker.sock", Kind: msb.FsEntryKindFile}},
+		dockerdRuntimeDir: {{Path: dockerdRuntimeDir + "/docker.sock", Kind: msbSdk.FsEntryKindFile}},
 	}
 	sb := &msbtest.MockSandbox{FSValue_: fs}
 
@@ -763,13 +765,13 @@ func TestClearDockerdResidueReportsAFileRemovalFailure(t *testing.T) {
 
 // TestClearDockerdResidueContinuesAfterAFailedRemoval pins that one entry that
 // cannot be removed does not abandon the rest, matching the replaced
-// `find -delete` traversal; the failures are joined for the caller's note.
+// `find -delete` traversal.
 func TestClearDockerdResidueContinuesAfterAFailedRemoval(t *testing.T) {
 	fs := msbtest.NewTestFS(map[string][]byte{dockerdRuntimeDir: nil})
 	fs.Entries = map[string][]msb.FsEntry{
 		dockerdRuntimeDir: {
 			{Path: dockerdRuntimeDir + "/rootlesskit", Kind: msb.FsEntryKindDirectory},
-			{Path: dockerdRuntimeDir + "/docker.sock", Kind: msb.FsEntryKindFile},
+			{Path: dockerdRuntimeDir + "/docker.sock", Kind: msbSdk.FsEntryKindFile},
 		},
 	}
 	fs.RemoveDirErr = errors.New("remove dir boom")
@@ -781,6 +783,31 @@ func TestClearDockerdResidueContinuesAfterAFailedRemoval(t *testing.T) {
 	}
 	if !slices.Equal(fs.Removed, []string{dockerdRuntimeDir + "/docker.sock"}) {
 		t.Errorf("removed = %v, want the entry after the failed one", fs.Removed)
+	}
+}
+
+// TestClearDockerdResidueJoinsEveryRemovalFailure pins that every failure
+// reaches the caller: reporting only the first would hide independently failed
+// removals from the verbose note.
+func TestClearDockerdResidueJoinsEveryRemovalFailure(t *testing.T) {
+	dirErr := errors.New("remove dir boom")
+	fileErr := errors.New("remove file boom")
+	fs := &fileRemoveErrorFS{
+		TestFS: msbtest.NewTestFS(map[string][]byte{dockerdRuntimeDir: nil}),
+		err:    fileErr,
+	}
+	fs.RemoveDirErr = dirErr
+	fs.Entries = map[string][]msb.FsEntry{
+		dockerdRuntimeDir: {
+			{Path: dockerdRuntimeDir + "/rootlesskit", Kind: msb.FsEntryKindDirectory},
+			{Path: dockerdRuntimeDir + "/docker.sock", Kind: msbSdk.FsEntryKindFile},
+		},
+	}
+	sb := &msbtest.MockSandbox{FSValue_: fs}
+
+	err := clearDockerdResidue(context.Background(), sb)
+	if !errors.Is(err, dirErr) || !errors.Is(err, fileErr) {
+		t.Errorf("clearDockerdResidue = %v, want both %v and %v", err, dirErr, fileErr)
 	}
 }
 
