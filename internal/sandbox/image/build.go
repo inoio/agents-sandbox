@@ -278,6 +278,7 @@ func buildFromPlan(
 			plan:       plan,
 			baseDigest: baseDigest,
 			docker:     buildOpts.Docker,
+			buildCA:    sandboxBuildCACertificate(),
 			cacheFrom:  buildOpts.CacheFrom,
 			cacheTo:    buildOpts.CacheTo,
 		},

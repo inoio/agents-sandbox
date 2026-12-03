@@ -154,6 +154,16 @@ const (
 	userArg                  = "IDENTITY_USER"
 )
 
+// buildCAArg carries the sandbox's TLS-interception CA into the tool stages, and
+// buildCAFile is where they write it before updating the system bundle. Node and
+// uv keep their own stores, so the tool base also points them at the file. The
+// value is host-dependent and never reaches the final image: the tool stages are
+// not in its FROM lineage.
+const (
+	buildCAArg  = "MSB_BUILD_CA"
+	buildCAFile = "/usr/local/share/ca-certificates/msb-build-ca.crt"
+)
+
 // identityNone normalizes an absent identity input (e.g. no project Dockerfile
 // or no recorded agent version) so it round-trips through an image label.
 const identityNone = "none"
@@ -374,10 +384,22 @@ func customBaseStage(fromLine string) (string, string) {
 func toolbaseStage() string {
 	return fmt.Sprintf(`FROM %s AS %s
 USER root
+ARG %s
 RUN apt-get update && \
     apt-get install -y --no-install-recommends ca-certificates curl tar && \
+    if printenv %s >/dev/null; then \
+      printenv %s > %s && \
+      update-ca-certificates; \
+    fi && \
     rm -rf /var/lib/apt/lists/*
-`, distroBaseRef, toolbaseStageAlias)
+# Node and uv keep their own trust stores, so trusting the system bundle is not
+# enough for their installers. The CA file is absent on a host without
+# interception, which Node tolerates; UV_NATIVE_TLS selects the system store.
+ENV SSL_CERT_FILE=/etc/ssl/certs/ca-certificates.crt \
+    CURL_CA_BUNDLE=/etc/ssl/certs/ca-certificates.crt \
+    NODE_EXTRA_CA_CERTS=%s \
+    UV_NATIVE_TLS=1
+`, distroBaseRef, toolbaseStageAlias, buildCAArg, buildCAArg, buildCAArg, buildCAFile, buildCAFile)
 }
 
 // nodeStage renders the Node.js tool stage on the tool base. It installs Node

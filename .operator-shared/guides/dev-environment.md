@@ -69,24 +69,11 @@ what bounds it, not a size cap.
 - GitHub only runs `pull_request` workflows when the PR is mergeable. While a PR has merge
   conflicts, the `ci` workflows (`lint`, `test`, codecov) silently do **not** run — they are
   absent, not failed. Rebase to resolve the conflict and they trigger on the next push.
-- microsandbox injects a TLS cert into the VM for egress inspection. This can cause docker image
-  builds to fail with self-signed cert errors. Workaround (example base image):
-
-  ```
-  # 1. Build a CA-trusting replacement for debian:trixie-slim.
-  mkdir -p /tmp/cabase && cd /tmp/cabase
-  cp /usr/local/share/ca-certificates/microsandbox-ca.crt ./
-  cat > Dockerfile <<'EOF'
-  FROM debian:trixie-slim
-  COPY microsandbox-ca.crt /usr/local/share/ca-certificates/microsandbox-ca.crt
-  RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates && \
-  update-ca-certificates && rm -rf /var/lib/apt/lists/*
-  EOF
-  docker build -t debian:trixie-slim .
-
-  # 2. Build the runner image as usual.
-  go run ./cmd/agents-sandbox build -r
-  ```
+- microsandbox injects a TLS cert into the VM for egress inspection. The launcher trusts it in the
+  runner image's tool stages (the agent, Node, and Docker installs) automatically, so `build` and
+  `make test-msb` work inside the sandbox without patching a base image; the CA is not part of the
+  final image. A **project Dockerfile body** or `docker run` that reaches HTTPS still fails
+  certificate verification and needs the CA added — see `docs/recipes/docker-ca-trust.md`.
 - The launcher's private runtime home is `~/.local/share/agents-sandbox/msb`
   (`$XDG_DATA_HOME/agents-sandbox/msb`). microsandbox refuses a storage root that
   has a group- or other-writable ancestor, and this VM runs with `umask 002`, so

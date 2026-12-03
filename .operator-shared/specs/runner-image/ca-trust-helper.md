@@ -47,9 +47,9 @@ Gradle/Maven fails with `SunCertPathBuilderException`. The helper's handlers are
 - The import does **not** survive a VM recreate: the trust store is image state, not home-volume state. The hook is
   what makes it hold across rebuilds, config changes, and resets. It fires on VM start only, so a hook added to a
   running VM needs a stop (or any recreate) before it applies.
-- Not covered, and out of scope for the helper: containers built inside the VM (they have their own root store, so a
-  `docker build` that fetches over HTTPS still needs the CA installed into the image being built — the `AGENTS.md`
-  workaround stands), and applications with a bundled trust store.
+- Not covered, and out of scope for the helper: containers started by `docker run`, a project Dockerfile body that
+  fetches over HTTPS, and applications with a bundled trust store. The launcher's own tool stages trust the CA at build
+  time (see `image-composition.md`), but any stage in the runner's lineage still needs the docker CA recipe.
 
 ## Node needs no handler
 

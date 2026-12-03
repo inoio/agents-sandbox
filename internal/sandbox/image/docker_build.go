@@ -43,6 +43,11 @@ type buildRequest struct {
 	plan       buildPlan
 	baseDigest string
 	docker     options.DockerSetting
+	// buildCA is the sandbox's TLS-interception CA when the build runs inside
+	// one. It trusts the CA only in the tool stages, which are not part of the
+	// final image, so it is a host-dependent input like the dev user's uid/gid
+	// and is deliberately outside the content identity.
+	buildCA string
 	// cacheFrom and cacheTo forward the build cache configuration to the
 	// selected builder path: the classic builder ignores them, the BuildKit
 	// builder consumes them as cache-from/cache-to.
@@ -436,6 +441,28 @@ func writeTarEntry(tw *tar.Writer, name string, content []byte, mode int64) erro
 	return nil
 }
 
+// sandboxBuildCACertificatePaths are where the microsandbox runtime leaves the
+// CA it uses to intercept TLS: ca.pem while interception is active, and the
+// distro trust-directory copy agentd installs from it.
+var sandboxBuildCACertificatePaths = []string{
+	"/.msb/tls/ca.pem",
+	"/usr/local/share/ca-certificates/microsandbox-ca.crt",
+}
+
+// sandboxBuildCACertificate returns the first readable interception CA, trimmed,
+// or an empty string when the build is not running under interception. The paths
+// are a package var so a test can point the lookup at a temporary directory.
+func sandboxBuildCACertificate() string {
+	for _, path := range sandboxBuildCACertificatePaths {
+		pem, err := os.ReadFile(path)
+		if err != nil || len(pem) == 0 {
+			continue
+		}
+		return strings.TrimSpace(string(pem))
+	}
+	return ""
+}
+
 // userBuildArgs returns Docker build arguments that align the in-image dev
 // user with the host user that owns the bind-mounted /workspace, pin the agent
 // version, record the base image provenance label, and carry the identity
@@ -463,6 +490,10 @@ func userBuildArgs(uid, gid int, spec agent.ImageSpec, req buildRequest) map[str
 	if req.docker.Enabled {
 		v := dockerVersion
 		args["DOCKER_VERSION"] = &v
+	}
+	if req.buildCA != "" {
+		ca := req.buildCA
+		args[buildCAArg] = &ca
 	}
 	return args
 }

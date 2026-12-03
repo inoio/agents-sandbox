@@ -6,6 +6,7 @@ import (
 	"errors"
 	"io"
 	"os"
+	"path/filepath"
 	"reflect"
 	"slices"
 	"strings"
@@ -1486,6 +1487,56 @@ func TestBuildRequestCarriesCacheEntries(t *testing.T) {
 	}
 	if !reflect.DeepEqual(captured.CacheExports, wantExports) {
 		t.Errorf("CacheExports = %#v, want %#v", captured.CacheExports, wantExports)
+	}
+}
+
+// TestBuildRequestCarriesSandboxBuildCA pins the build-time CA trust wiring: the
+// CA read from the sandbox's interception path reaches the BuildKit solve as the
+// MSB_BUILD_CA build arg, which is what lets the tool stages' HTTPS downloads
+// succeed inside an intercepted VM.
+func TestBuildRequestCarriesSandboxBuildCA(t *testing.T) {
+	clearActionsCacheEnv(t)
+
+	dir := t.TempDir()
+	caPath := filepath.Join(dir, "ca.pem")
+	const pem = "-----BEGIN CERTIFICATE-----\nYWJj\n-----END CERTIFICATE-----"
+	if err := os.WriteFile(caPath, []byte(pem+"\n"), 0o644); err != nil {
+		t.Fatalf("write CA: %v", err)
+	}
+	previous := sandboxBuildCACertificatePaths
+	t.Cleanup(func() { sandboxBuildCACertificatePaths = previous })
+	sandboxBuildCACertificatePaths = []string{caPath}
+
+	var captured buildkitclient.SolveOpt
+	stubBuildKitClient(t, &fakeBuildKitSolver{solve: func(
+		_ context.Context, _ *llb.Definition, opt buildkitclient.SolveOpt, _ chan *buildkitclient.SolveStatus,
+	) {
+		captured = opt
+	}})
+	dockertest.WithDockerMock(t, &dockertest.MockDockerClient{
+		PingFn: func(_ context.Context, _ client.PingOptions) (client.PingResult, error) {
+			return client.PingResult{BuilderVersion: build.BuilderBuildKit}, nil
+		},
+		ImageInspectFn: func(_ context.Context, _ string, _ ...client.ImageInspectOption) (client.ImageInspectResult, error) {
+			return client.ImageInspectResult{ID: "sha256:base"}, nil
+		},
+	})
+
+	req := testBuildRequest([]byte("FROM debian:trixie-slim\n"), "", "", "", imageIdentity{})
+	if err := buildFromPlan(
+		context.Background(),
+		docker.Get(),
+		agentOpencode(t),
+		req.plan,
+		"tag",
+		BuildOptions{},
+		&termiotest.Mock{},
+	); err != nil {
+		t.Fatalf("buildFromPlan: %v", err)
+	}
+
+	if got := captured.FrontendAttrs["build-arg:"+buildCAArg]; got != pem {
+		t.Errorf("build arg %s = %q, want %q", buildCAArg, got, pem)
 	}
 }
 

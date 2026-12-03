@@ -12,6 +12,11 @@ Inside the sandbox, a browser or a command-line tool that uses the system trust 
 CA. A container does not: it carries its own root store, so an HTTPS download from inside a `docker build` or
 `docker run` fails certificate verification. This recipe makes that container trust the CA.
 
+The launcher's own runner-image build needs no step: when it finds the sandbox interception CA it passes it as the
+`MSB_BUILD_CA` build arg and trusts it only in the earlier tool stages (the agent, Node, and Docker installs). Those
+stages are not part of the final image, so the CA never ships in the runner. This recipe is for your project
+Dockerfile's body (the final stage) and for `docker run`.
+
 > **Note:** The `Dockerfile` snippets in this recipe add the microsandbox CA to the container's bundle. Everything here
 > applies when interception is active — when a [secret]({% link configuration/secrets.md %}) is configured,
 > `network.intercept-tls` is `on`, or a `network.tls-bypass` is configured (which activates interception under `auto`

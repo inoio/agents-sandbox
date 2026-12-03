@@ -1743,3 +1743,38 @@ func TestReadProjectDockerfileReadsOnlyTheApprovedBytes(t *testing.T) {
 		t.Errorf("Violation() = %v, want the change recorded", projectguard.Violation())
 	}
 }
+
+// TestRenderDockerfileToolbaseTrustsTheSandboxBuildCA pins the build-time CA
+// trust: the tool base every HTTPS tool stage builds on takes the sandbox CA as
+// a build arg, adds it to the system bundle, and points the runtimes that keep
+// their own store (Node, uv) at it. The arg-gated write keeps the rendered
+// Dockerfile constant, so a host without interception builds the same plan.
+func TestRenderDockerfileToolbaseTrustsTheSandboxBuildCA(t *testing.T) {
+	a, _ := agent.Lookup("opencode")
+	toolbase := stageBlock(t, mustRender(t, a, nil, dockerOff), toolbaseStageAlias)
+	for _, want := range []string{
+		"ARG " + buildCAArg,
+		"if printenv " + buildCAArg,
+		"update-ca-certificates",
+		"NODE_EXTRA_CA_CERTS=/usr/local/share/ca-certificates/msb-build-ca.crt",
+		"UV_NATIVE_TLS=1",
+		"SSL_CERT_FILE=/etc/ssl/certs/ca-certificates.crt",
+	} {
+		if !strings.Contains(toolbase, want) {
+			t.Errorf("tool base lacks %q; got:\n%s", want, toolbase)
+		}
+	}
+}
+
+// TestRenderDockerfileKeepsBuildCAOutOfTheRunner pins that the trust never
+// reaches the final image: the runner does not inherit the tool base, so its
+// stage must carry neither the CA file nor the CA-only runtime env.
+func TestRenderDockerfileKeepsBuildCAOutOfTheRunner(t *testing.T) {
+	a, _ := agent.Lookup("opencode")
+	runner := finalStage(t, mustRender(t, a, nil, dockerOff))
+	for _, unwanted := range []string{"msb-build-ca", "NODE_EXTRA_CA_CERTS", "UV_NATIVE_TLS"} {
+		if strings.Contains(runner, unwanted) {
+			t.Errorf("runner stage carries %q; the build CA must stay in the tool stages:\n%s", unwanted, runner)
+		}
+	}
+}
