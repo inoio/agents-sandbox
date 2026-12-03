@@ -51,7 +51,7 @@ func latestOpenCodeVersion(ctx context.Context) (string, error) {
 				continue
 			}
 			parsed, err := semver.NewVersion(version)
-			if err != nil || parsed.Major() != opencodeV1Major {
+			if err != nil || parsed.Major() != opencodeV1Major || parsed.Prerelease() != "" {
 				continue
 			}
 			return version, nil

@@ -79,10 +79,11 @@ These agents ship as built-in profiles:
   sandbox's TLS-interception CA, so secret substitution works. The install is about 585 MB.
 
 > **Deprecated profiles:** `opencode` (v1) is deprecated — use `opencode2`. It stays selectable and prints a warning
-> until its removal in 0.9.0 (see [Deprecations]({% link deprecations.md %})).
+> until its removal, which may occur in 0.9.0 or later (see [Deprecations]({% link deprecations.md %})). It is not
+> experimental.
 
 > **Experimental agents:** `opencode2` and `pi` are the tested agents. Every other built-in
-> profile is **experimental** — not well tested with agents-sandbox.
+> profile except the deprecated `opencode` is **experimental** — not well tested with agents-sandbox.
 > The launcher prints a notice when an experimental agent is selected.
 
 `--worktree` and `--serve-only` are rejected for every agent other than opencode and opencode2 (they run no daemon); they run through the

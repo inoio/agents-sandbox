@@ -1493,6 +1493,9 @@ func TestBuildNoticesExperimentalAgents(t *testing.T) {
 func TestBuildWarnsWhenADeprecatedAgentIsSelected(t *testing.T) {
 	for _, name := range agent.Names() {
 		t.Run(name, func(t *testing.T) {
+			for _, key := range []string{notifyEnvVar, legacyNotifyEnvVar} {
+				t.Setenv(key, "")
+			}
 			cmd := newRunCommand()
 			if err := cmd.Flags().Set(FlagAgent, name); err != nil {
 				t.Fatalf("set agent: %v", err)
