@@ -72,7 +72,8 @@ Done for opencode2 in the [Task 0 record](2026-12-03-strict-transfer-task0.md); 
   domains into the target spec; unresolved rows remain refused, not implicitly enabled.
 - [x] Assess legacy `provider.*.options` separately from native-v2 provider/settings forms. Explicitly pass
   the selected harness/context; do not infer it from the shared guest filename or trust `$schema` URLs.
-- [x] Establish actual domains for endpoint host/path, provider/model ids, package selectors, references,
+- [ ] (opencode2 domains in the Task 0 record; the D7 MCP list, the action set, and `{file:`/`${` probes remain)
+  Establish actual domains for endpoint host/path, provider/model ids, package selectors, references,
   and permission resources. A URL parser, arbitrary identifier grammar, or token-length test is not a
   completed justification. Document assumptions where schema-authorized literals cannot reveal intent.
 - [ ] (journey fixture and docs examples used; the #897 regressions are ported in Task 1) Use the journey's `opencodeProviderDocument`, both permission examples in `docs/configuration/agent.md`,

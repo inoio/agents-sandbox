@@ -1,10 +1,86 @@
 # Strict config transfer — Task 0 feasibility record
 
-Working record for Task 0 of the [strict-transfer plan](2026-11-28-strict-config-transfer.md) (#849). It holds
-the parser decision and the harness evidence behind it; the policy table and the whole-config accept/refuse
-results follow in later sections. Settled clauses move into the
+Working record for Task 0 of the [strict-transfer plan](2026-11-28-strict-config-transfer.md) (#849): the design
+decisions for the strict transfer of opencode2 configs, the evidence behind them, a real config's measurement,
+and the groundwork the implementation needs. §0 lists every decision with its status for review. Settled clauses move into the
 [target contract](../specs/onboarding/learn-mode/config-transfer.md) when Slice B lands, and this record is then
 deleted.
+
+## 0. Decision register
+
+Every design decision in this record, with its status, so a review can confirm, change, or reject each one
+independently. **Decided** means the maintainer chose it; **proposed** means the author derived it (mostly from
+review findings) and it needs confirmation; **open** means it needs a decision, with a recommendation. Details
+and evidence sit in the referenced section.
+
+| ID | Question | Status | Choice or recommendation | Details |
+|---|---|---|---|---|
+| P | Strict parser chain | decided | hujson → jsontext (JSONC), yaml/v4 `Node`, TOML refused | §1 |
+| D1 | `baseURL` path domain | decided | paths of the snapshot's provider `api` URLs | §2 |
+| D2 | Provider and model ids | decided | in-document or the pinned models.dev snapshot | §2 |
+| D3 | Permission patterns | decided | bounded alphabet on the seed; unchanged group on the write-back | §2 |
+| D4 | Code selectors (`npm`, `plugins`, `shell`) | decided | constrained on the seed; unchanged on the write-back | §2 |
+| D5 | Finite settings and display names | decided | rows for closed domains; names accepted within a bound | §2 |
+| D6 | Endpoints on the write-back | decided | `baseURL` and `mcp.*` unchanged | §2 |
+| D6a | Credential binding of `apiKey` | proposed | scope must cover the provider's endpoint host; managed reference unchanged | §2 D6 |
+| D7 | Remote MCP on the seed | decided, list unwritten | an MCP path list with sources; unreviewed until written | §2 |
+| D8 | New providers and keys on the write-back | decided | individual consent, outside "Save all" | §2 |
+| D9 | User-authorized paths on the write-back | decided | held at their managed value | §2 |
+| G1–G4 | References, credential paths, dynamic-key grammars, write-back integrity | proposed | as stated | §2 |
+| O1 | What is the write-back baseline, and what happens on the first write-back? | open | see below | — |
+| O2 | Where does the write-back write? | open | see below | — |
+| O3 | Is the seed one unit across opencode2's merged files? | open | see below | — |
+| O4 | What may the user tier authorize? | open | see below | — |
+| O5 | How strict are `options` members and `plugins`? | open | see below | — |
+| O6 | May a credential go to an `http://` endpoint? | open | see below | — |
+| O7 | How do D8 and G4 fit the contract's deferral? | open | see below | — |
+| O8 | Permission order before #1000 is fixed | open | see below | — |
+
+### Open decisions
+
+- **O1 — write-back baseline.** G4 compares against "the managed config's current values" and refuses without
+  one, so the first write-back of a run without a seeded config (learn mode's core case, and the
+  `config-learn-replay` journey, which expects `${STUB_API_KEY}` from an empty baseline) refuses whenever it
+  holds `npm`, `baseURL`, permissions, `plugins`, `share`, `shell`, `formatter`/`lsp`, or `mcp`. Options: (a) the
+  baseline is the config the launcher provisioned into the VM at start (the merged effect); on a first
+  write-back, a G4-held addition needs D8's individual consent; (b) the per-slug managed snippet, absent →
+  refuse (today's text); (c) the read-back baseline manifest. **Recommendation: (a)**, since G4 exists so the
+  agent cannot change what it started with; D8 already governs whole new provider entries, keyless ones
+  included.
+- **O2 — write target.** G4 compares the merged effect (generic-user, per-slug, and project layers), but the
+  write-back writes one per-slug snippet. Copying the merged values would move project-layer permissions and MCP
+  entries into user scope, outside the project trust gate and past their removal from the repo, and would pin
+  stale generic-user values. **Recommendation:** compare the merged effect, write only the per-slug delta; keys
+  owned by the project or generic layer are never written per-slug.
+- **O3 — seed unit.** opencode2 merges `config.json`, `opencode.json`, and `opencode.jsonc`. Transferring one
+  while another is refused (or, for `config.json`, never seeded) can drop deny rules: a silent projection the
+  contract forbids. **Recommendation:** the files opencode2 merges are one transfer unit; a refused or unseeded
+  member holding G4-class content refuses the unit.
+- **O4 — user tier scope.** The contract's tier authorizes unknown *paths* only, but D1 and D2 say the tier admits
+  an off-list *value* at a covered path; and Task 6 offers to declare paths on the write-back, where D9 turns
+  any newly declared path into `writeback-changed`. **Recommendation:** paths only (drop the value clauses from
+  D1/D2; `value-outside-domain` is not declarable); the declare offer runs on the seed only; the contract gains
+  D9's clause.
+- **O5 — `options` and `plugins`.** All of `provider.<id>.options` beyond `baseURL`, `apiKey`, `setCacheKey`, and
+  all of `models.<m>.options`, are excluded, so even `timeout` or reasoning settings can never transfer.
+  `plugins` accepts any npm registry name, which the contract counts as an unrestricted package selector, and
+  forbids exact version pins. **Recommendation:** exclude only `headers`, `apiKey`, and credential-named members;
+  other `options` members are unreviewed (tier plus shape rules). `plugins` is unreviewed (tier), exact semver
+  pins allowed.
+- **O6 — plaintext endpoints.** The `baseURL` row accepts `http://`, so a credential would cross the network in
+  clear. **Recommendation:** a provider with any `apiKey` form requires `https://`; `http://` passes only for a
+  loopback host or the sandbox's host gateway (local model servers), and otherwise refuses
+  (`value-outside-domain`).
+- **O7 — contract alignment.** The contract defers write-back integrity and keeps "Save all" accept-all; D8 and
+  G4 change both, and no plan task implements the individual-consent surface. D6's rationale ("cannot redirect a
+  secret") also misses data redirects: `model: opencode/<free model>` sends repository content to a keyless
+  built-in provider the user never configured. **Recommendation:** amend the contract's deferral paragraph and
+  add Task 6 items for G4 and D8 in Slice C; a model or provider change on the write-back that targets a
+  provider outside the baseline goes through D8, keyed or not.
+- **O8 — permission order before #1000.** The launcher's snippet merge sorts object keys today (#1000), which
+  reorders v1 `permission` objects in the VM and would make G4 see a reordering on every write-back.
+  **Recommendation:** #1000 is a prerequisite of Slice C; until it lands, the transfer accepts the v2
+  `permissions` array and v1 `permission` objects with at most one pattern per action.
 
 ## 1. Parser decision (decided 2026-12-03)
 
@@ -45,7 +121,8 @@ re-probe on a version bump). Probes ran the binary in a network-less container w
   (`{"*":"ask","git status":"allow","git *":"deny"}` → three `shell` rules in that order), and evaluation is
   `findLast` over matching rules: the last match wins. Reversing the members reverses the rules, so
   `git status` moves from `deny` (last match `git *`) to `ask` (last match `*`). A transfer through an
-  unordered Go map can change an effective permission; the AST serializer preserves member order.
+  unordered Go map can change an effective permission; the AST serializer preserves member order. The launcher's
+  own snippet merge loses this order today (#1000; O8).
 - hujson has no tagged releases; pin its pseudo-version in `go.mod` (probed: `v0.0.0-20261128205455-cb690bbf4833`,
   BSD-3-Clause).
 - **Parser error text is not safe diagnostics.** hujson reports the offending literal (`invalid literal: <text>`)
@@ -97,7 +174,8 @@ carrying it along.
 `plugin.use`, and `integration.connect` appear near them and may belong to the separate `policies` vocabulary.
 Unverified: that this is the complete set and that each name is read by a `permissions` check. v1 `permission`
 keys translate as `write`/`patch` → `edit`, `bash` → `shell`, `task` → `subagent`; `made_up` passed through
-verbatim (the only unknown key probed). Built-in agents: `build` and `plan` (visible primaries), `explore` and
+verbatim (the only unknown key probed). v1-only names with no observed v2 action (`todowrite`, `list`,
+  `codesearch`, `lsp`, `doom_loop`) therefore refuse; a config using them is a known refusal. Built-in agents: `build` and `plan` (visible primaries), `explore` and
 `general` (subagents), `compaction`, `summary`, `title` (hidden).
 
 ### Global rules
@@ -110,17 +188,17 @@ verbatim (the only unknown key probed). Built-in agents: `build` and `plan` (vis
   `oauth.clientSecret` (and the other excluded paths) never match a boolean, number, or enum rule: a numeric or enum-looking value there is a
   credential (fixtures: `apiKey: 1234`, `apiKey: "deny"`).
 - **G3 — dynamic keys.** Each has a stated grammar and is a stated limitation (D2): a secret shaped like an
-  allowed id passes. Provider id `^[a-z][a-z0-9.-]{0,63}$` (the snapshot's characters, anchored on a letter so the derived
-  `<ID>_API_KEY` is a valid identifier);
+  allowed id passes. Provider id `^[a-z][a-z0-9.-]{0,63}$` (the snapshot's characters, anchored on a letter so
+  the derived `<ID>_API_KEY` is a valid identifier; known refusal: the snapshot id `302ai`);
   two ids that derive the same `<ID>_API_KEY` refuse (`a-b`, `a.b`), checked across all candidate files and
-  config layers, not one file at a time. Model id
-  `^[A-Za-z0-9][A-Za-z0-9._:@/~-]{0,127}$` (the snapshot's characters). MCP server name `^[a-z0-9][a-z0-9_-]{0,63}$`.
+  config layers, not one file at a time. Model id `^[A-Za-z0-9~][A-Za-z0-9._:@/~-]{0,127}$` (the snapshot's
+  characters; some snapshot ids start with `~`). MCP server name `^[a-z0-9][a-z0-9_-]{0,63}$`.
 - **G4 — write-back integrity (D3, D4, D6).** On the write-back, the permission rules (both spellings, as one
   ordered group), code selectors (`npm`, `plugins`, `shell`), `baseURL`, `apiKey` references (see D6), every
   `mcp.*` entry, the settings that widen what runs or leaves the VM (`share`, `default_agent`, `formatter`,
   `lsp`), and every user-authorized path (D9) must equal the managed config's current values; an addition,
-  change, removal, or reordering refuses the candidate (`writeback-changed`). Without a managed baseline they
-  refuse. The ordered permission group includes `agent.<name>.permission`/`permissions` wherever the user tier
+  change, removal, or reordering refuses the candidate (`writeback-changed`). What the baseline is, and what
+  happens on a first write-back without one, is O1. The ordered permission group includes `agent.<name>.permission`/`permissions` wherever the user tier
   admits `agent`. The comparison runs on the normalized merged effect (all candidate files and config layers,
   v1/v2 spellings folded), not on one snippet; the same merged effect is where a v1/v2 pair counts as
   `ambiguous-document`. New provider entries and keys follow D8, not this rule.
@@ -130,7 +208,7 @@ verbatim (the only unknown key probed). Built-in agents: `build` and `plan` (vis
 | Path (spellings) | Accepted domain | Seed | Write-back |
 |---|---|---|---|
 | `$schema` | exactly `https://opencode.ai/config.json` or `https://v2.opencode.ai/config.json` (both cited in the schema evidence guide) | copy | copy |
-| `provider.<id>` (v1) | G3 provider id | copy | copy |
+| `provider.<id>` (v1) | G3 provider id | copy | existing managed providers; a new one through D8 |
 | `provider.<id>.npm` | a provider `npm` value in the snapshot (D4) | copy | unchanged (G4) |
 | `provider.<id>.options.baseURL` | `http(s)`, no userinfo, query, or fragment; path empty, `/`, or on the D1 list | copy | unchanged (G4) |
 | `provider.<id>.options.apiKey` | literal → classified static credential; the launcher placeholder `${NAME}` (a declaration binding, `envsecret.PlaceholderFor`) or a user reference `{env:NAME}` → valid only when `NAME` is a declared or applied dependency whose scope covers this provider (D6); `{file:…}` and any other form refuse | literal → `${<ID>_API_KEY}` plus the secret declaration whose msb placeholder it is, at that AST location only | the managed reference unchanged (D6); a new key only through D8 |
@@ -144,9 +222,9 @@ verbatim (the only unknown key probed). Built-in agents: `build` and `plan` (vis
 | `…models.<m>.modalities.input[]` / `.output[]` | `text`, `image`, `audio`, `video`, `pdf` | copy | copy |
 | `…models.<m>.family` | a family in the snapshot (395 on 2026-12-03) | copy | copy |
 | `…models.<m>.interleaved` | `true`, or `{field}` with `field` ∈ `reasoning_content`, `reasoning_details` | copy | copy |
-| `model`, `small_model` | `<provider>/<model>`, split at the first `/`; in-document or in the snapshot (D2) | copy | copy |
+| `model`, `small_model` | `<provider>/<model>`, split at the first `/`; in-document or in the snapshot (D2) | copy | a provider in the managed baseline, else D8 (O7) |
 | `enabled_providers`, `disabled_providers` | array of provider ids, in-document or in the snapshot | copy | copy |
-| `websearch.provider` | `"random"`, `false`, or a provider id as above | copy | copy |
+| `websearch.provider` | `"random"`, `false`, or a provider id as above (unverified that websearch providers share the model-provider namespace) | copy | a provider in the managed baseline, else D8 (O7) |
 | `permission` (v1), `permissions` (v2) | v2 rule: exactly `action`, `resource`, `effect`; v1: `{key: effect}` or `{key: {pattern: effect}}`; `effect` ∈ `allow`, `ask`, `deny`; v2 action from the observed names above except `mcp.use`, `plugin.use`, `integration.connect` (excluded until verified), or `*`; v1 key from the same names plus the aliases `bash`, `write`, `patch`, `task` and `*`; others refuse; `resource`/pattern from a bounded glob/command alphabet plus the shape refusals (D3) | copy, order preserved | unchanged group (G4) |
 | `shell` | a shell name `bash`, `zsh`, `sh`, `fish`, `dash`, `ksh`, or `/bin/` or `/usr/bin/` plus one of them (a code selector, D4) | copy | unchanged (G4) |
 | `share` | `manual`, `auto`, `disabled` | copy | unchanged (G4) |
@@ -154,7 +232,7 @@ verbatim (the only unknown key probed). Built-in agents: `build` and `plan` (vis
 | `compaction.{auto, prune}`, `snapshot`/`snapshots` | boolean only | copy | copy |
 | `formatter`, `lsp` | boolean only (the object forms configure commands and refuse) | copy | unchanged (G4) |
 | `compaction.reserved` (v1), `compaction.buffer` (v2) | integer 0 to 1 000 000, or `"N%"` with N from 1 to 99 | copy | copy |
-| `mcp.<name>` remote (D7) | G3 name; members `type: "remote"`, `url`, `enabled` (boolean), `timeout` (integer milliseconds, 1 to 600 000; the schema's default is 5000) only; `url` is `http(s)`, no userinfo, query, or fragment, path on the MCP list; `headers` or `oauth` refuse the candidate (`excluded-path`) | copy | unchanged (G4) |
+| `mcp.<name>` remote (D7) | G3 name; members `type: "remote"`, `url`, `enabled` (boolean), `timeout` (integer milliseconds, 1 to 600 000; the schema's default is 5000) only; `url` is `http(s)`, no userinfo, query, or fragment, path on the MCP list; `headers` or `oauth` refuse the candidate (`excluded-path`) | unreviewed until the D7 list is written | unchanged (G4) |
 | `plugin` (v1), `plugins` (v2) | array of npm registry package names (scoped allowed); no `file:`, `git+`, URL, path, version spec, or object form (D4) | copy | unchanged (G4) |
 | `mcp.<name>.headers`, `mcp.<name>.oauth`, `mcp.<name>.environment`, `provider.<id>.models.<m>.options`, `provider.<id>.models.<m>.headers` | none: credential-bearing (model `options` pass to the SDK like provider `options`) | **excluded** | **excluded** |
 | `mcp.<name>` local, `agent`, `command`, `instructions`, prompts, hooks, every other path | none | **unreviewed** | **unreviewed** |
@@ -168,23 +246,25 @@ Stated limitations besides G3: a bounded number under a non-credential path can 
 display name or permission pattern can hold a token inside its allowed alphabet, and so can a host label of a
 `baseURL` or MCP `url`; the shape refusals catch only recognizable ones.
 
-### Decided
+### Decision details
 
 - **D1 — `baseURL` path (2026-12-03): a fixed list.** The path is empty, `/`, or exactly the path of a provider
   `api` URL in the pinned models.dev snapshot (D2), on any host; templated URLs (`${…}`) contribute nothing. On
   2026-12-03 the snapshot held 326 providers with 32 distinct paths, 226 of them `/v1` (then `/api/v1` 14,
-  `/openai/v1` 8, `/anthropic/v1`, `/inference/v1`, `/compatible-mode/v1` 4 each). Any other path refuses; the
-  user-authorized tier (Task 4b) admits it. Stated limitation: a provider's own path can name a key-like segment
+  `/openai/v1` 8, `/anthropic/v1`, `/inference/v1`, `/compatible-mode/v1` 4 each), counted after removing a
+  trailing slash, which the comparison also removes. Any other path refuses (whether the user tier may admit an
+  off-list value is O4). Stated limitation: a provider's own path can name a key-like segment
   (one entry is `/proxy/kloker-key/v1`); the list admits it because a catalogued provider publishes it.
 - **D2 — provider and model ids (2026-12-03): a pinned snapshot.** A reference to a provider or model declared in
   the same document is checked exactly; a built-in id against the models.dev snapshot pinned in the repo; an id
-  neither has refuses (or goes through the user tier). Declared ids follow G3, a stated limitation.
+  neither has refuses (tier: O4). Declared ids follow G3, a stated limitation.
 - **D3 — permission `resource` (2026-12-03): seed yes, write-back no.** On the seed, a resource from the bounded
   alphabet plus the shape refusals passes; stated limitation: a token inside that alphabet is indistinguishable
   from a pattern. On the write-back the whole rule group must be unchanged (G4): under last-match-wins a removal
   or a reordering widens access as surely as a new rule.
-- **D4 — code selectors (2026-12-03): unchanged on write-back.** `npm` must be a snapshot `npm` value (8 distinct
-  packages on 2026-12-03, 285 of 326 providers on `@ai-sdk/openai-compatible`); `plugins` elements are npm
+- **D4 — code selectors (2026-12-03): unchanged on write-back.** `npm` must equal that provider's own snapshot
+  `npm` value, or `@ai-sdk/openai-compatible` for a provider id outside the snapshot (27 distinct values on
+  2026-12-03, 285 of 326 providers on `@ai-sdk/openai-compatible`; tying it to the provider is proposed); `plugins` elements are npm
   registry names; `shell` names a standard shell. On the write-back all three must be unchanged (G4).
 - **D5 — finite domains and display names (2026-12-03).** Rows for booleans, closed sets, and bounded numbers on
   non-credential paths; display names are accepted within a length bound, G1, and the shape refusals, with the
@@ -192,14 +272,21 @@ display name or permission pattern can hold a token inside its allowed alphabet,
 - **D6 — endpoints on write-back (2026-12-03): unchanged.** `baseURL` and every `mcp.*` entry must be unchanged
   on the write-back (G4): a changed endpoint would redirect the provider's secret, a new MCP server adds a tool
   source to every later VM. `model`, `small_model`, `enabled_providers`, `disabled_providers`, and
-  `websearch.provider` may change within their domains, since they cannot redirect a secret. **Credential
+  `websearch.provider` may change within their domains, since they cannot redirect a secret (they can redirect
+  data: O7). **Credential
   binding** follows from the same rule: a provider's `apiKey` reference must name a secret whose host scope
   covers that provider's endpoint host (seed and write-back): the `baseURL` host, else the host of the
   provider's `api` URL in the snapshot; with neither, the credential refuses (`credential-unclassified`), never
   an any-host scope. On the write-back a managed reference must be unchanged; any different candidate value,
   a literal included, refuses with `writeback-changed` (a managed config never holds a literal: it is
-  sanitized). Pointing a provider at another provider's secret refuses (`writeback-changed` on the write-back,
-  `credential-conflict` on the seed).
+  sanitized). A reference whose secret's host scope does not cover this provider's endpoint host refuses
+  (`writeback-changed` on the write-back, `credential-conflict` on the seed); two providers on the same host may
+  share one secret.
+- **D7 — remote MCP on the seed (2026-12-03): an MCP path list.** The `url` path is empty, `/`, or on a small
+  fixed list of MCP endpoint paths (candidates `/mcp`, `/sse`, `/v1/mcp`). The list is **not yet written**: each
+  entry needs a cited source, and until it exists every remote MCP entry is unreviewed. Allowed members are
+  `type`, `url`, `enabled`, and `timeout`; `headers` or `oauth` refuse the candidate (`excluded-path`), their
+  credential classification being follow-up work.
 - **D8 — new providers and keys on write-back (2026-12-03): individual consent.** A provider entry or an
   `apiKey` the managed config lacks may arise on the write-back only through a secret proposal the user
   accepts individually: it names the provider id and the target host, and "Save all" does not include it. A
@@ -212,16 +299,11 @@ display name or permission pattern can hold a token inside its allowed alphabet,
   seed and the write-back, but on the write-back G4 holds every user-authorized path at its managed value, and
   `agent.<name>.permission(s)` joins the ordered permission group. The user can transfer host agents, prompts,
   or commands; the agent in the VM cannot change them.
-- **D7 — remote MCP on the seed (2026-12-03): an MCP path list.** The `url` path is empty, `/`, or on a small
-  fixed list of MCP endpoint paths (candidates `/mcp`, `/sse`, `/v1/mcp`). The list is **not yet written**: each
-  entry needs a cited source, and until it exists every remote MCP entry is unreviewed. Allowed members are
-  `type`, `url`, `enabled`, and `timeout`; `headers` or `oauth` refuse the candidate (`excluded-path`), their
-  credential classification being follow-up work.
-
 ### Fixtures
 
 The journey's `opencodeProviderDocument` passes: its `/v1` path is on the D1 list and its model references are
-in-document. The two permission examples in `docs/configuration/agent.md` are launcher **snippets** in JSON5
+in-document; this holds for the seed. On the write-back the `config-learn-replay` journey starts from an empty
+baseline, so its outcome depends on O1. The two permission examples in `docs/configuration/agent.md` are launcher **snippets** in JSON5
 syntax (unquoted keys), merged by the launcher, not transfer candidates; as `opencode.jsonc` content opencode2
 would ignore them (§1), so they need a quoted JSONC copy as fixtures. Every probe case above becomes a policy
 test fixture. The original 40/3 measurements remain unverified.
@@ -256,7 +338,7 @@ outside #849's transfer boundary and tracked in #992.
 ## 4. Catalogue snapshot, provenance, and maintenance
 
 - **Snapshot.** A launcher-owned file derived from `https://models.dev/api.json` holds only what the policies read:
-  provider ids, model ids per provider, model families, each provider's `api` path, and its `npm` value; not
+  provider ids, model ids per provider, model families, each provider's `api` host and path, and its `npm` value; not
   prices, limits, or names. It records the fetch time and the source's SHA-256. A `make` target regenerates it; a refresh is an
   ordinary PR whose diff is reviewed. Nothing fetches the catalogue at run time.
 - **Policy provenance.** Each harness policy names the harness version it was reviewed against (opencode2
@@ -278,9 +360,11 @@ One entry point in `internal/configdecode`, separate from ordinary launcher load
 - `ParseTransfer(format, data)` returns an ordered document tree (object members in source order, array items,
   scalars with their JSON type) where every node carries its location (a path of member names and indexes,
   plus a byte offset for diagnostics), or a refusal with a reason code and that location. It enforces the size
-  bound already used by the read-back (`readback.MaxHashedBytes`, 256 KiB), a depth bound of 64, and a node bound
-  of 100 000. hujson's parser recurses without a depth limit, so the depth bound is checked on the parsed tree;
-  the size bound keeps the parse itself small.
+  bound passed in by the caller (the read-back's 256 KiB `readback.MaxHashedBytes`; `configdecode` cannot import
+  `readback`, which imports it), a depth bound of 64, and a node bound of 100 000. hujson's parser recurses
+  without a depth limit: a 256 KiB input of nested `[` parsed at about 280 MB (measured in review). The
+  implementation therefore bounds nesting before or during the parse (a smaller transfer size cap, or a parse
+  under a stack limit); the choice is Slice B's.
 - `Encode(document)` serializes the checked tree in the source format family, members in order, comments
   removed. Classification, policy authorization, and credential replacement all operate on the same tree; the
   original bytes are never emitted.
@@ -299,7 +383,7 @@ order, numbered per document; an unreviewed entry renders at its first unnamed s
 | `unsupported-format` | the file's format has no strict parser yet (TOML) |
 | `invalid-syntax` | parse failure, including JSON5-only syntax, trailing data, a second document |
 | `ambiguous-document` | duplicate keys (also escaped spellings), both spellings of a v1/v2 pair, YAML anchors/aliases/tags |
-| `unsupported-file` | a file in the harness's config directory opencode2 does not read, or `config.json` (not seeded) |
+| `unsupported-file` | a file outside the transfer file set (instruction files such as `AGENTS.md` are a separate boundary), or `config.json` (not seeded; see O3) |
 | `unsupported-path` | an unreviewed path (user-authorizable) |
 | `excluded-path` | a credential-bearing path no tier can admit |
 | `value-outside-domain` | a covered path whose value is outside the row's domain |
@@ -322,8 +406,16 @@ the file holds a credential, that credentials reach the VM only as secrets (`env
 pattern can admit the path; it never suggests copying the file. `learn.safe-key-patterns` is the Task 4b key;
 the text ships with it.
 
-For `harness-unsupported`: "…automatic config transfer is not available for codex." The after-run write-back uses
-the same shape, naming the managed file and stating that it stays as it was.
+For `harness-unsupported`: "…automatic config transfer is not available for codex." Every other code uses one
+generic form: "Did not copy `<file>`: `<one-line meaning from the table>` (at `<location>`). Your host file is
+unchanged." The after-run write-back uses the same shapes, naming the managed file and stating that it stays as
+it was, and never suggests `learn.safe-key-patterns` (O4).
+
+**Precedence.** The walk collects every refusal, not the first. The rendered reason is the highest in this
+order: `invalid-syntax`, `limit-exceeded`, `ambiguous-document` > `excluded-path`, `credential-unclassified`,
+`unauthorized-reference`, `credential-conflict`, `dependency-missing` > `writeback-changed` >
+`value-outside-domain` > `unsupported-path` > `unsupported-file`. An offer to authorize a path (Task 6) needs
+the complete set: it appears only when every refusal is `unsupported-path`.
 
 ## 7. Harnesses losing automatic transfer
 
@@ -341,11 +433,15 @@ value stores, not transfer candidates: the read-back records or classifies them 
 ## 8. Exit-gate summary
 
 - The parser chain is settled and preserves what opencode2 honours: its JSONC grammar and member order.
-  Duplicate keys, which opencode2 resolves last-wins, are refused.
-- A provider setup survives: the journey fixture passes, and a real config's provider, models, and finite
-  settings have rows under D1–D7 (structurally; their values were not read).
+  Duplicate keys, which opencode2 resolves last-wins, are refused. The launcher's own merge must keep that order
+  too (#1000).
+- A provider setup survives on the seed: the journey fixture passes, and a real config's provider, models, and
+  finite settings have rows (structurally; their values were not read).
 - Typical protection rules survive on the seed (D3); the docs' examples need a quoted JSONC copy as fixtures.
-- On the write-back, permissions, code selectors, endpoints, user-authorized paths, and the settings G4 lists
-  cannot change (D3, D4, D6, D9); a new provider or key needs individual consent (D8).
-- A real config with a local MCP server refuses whole. The boundary is usable only together with the
-  user-authorized path tier (Task 4b), which this plan already ships with #849.
+- The write-back holds permissions, code selectors, endpoints, user-authorized paths, and the G4 settings fixed,
+  and new providers or keys need individual consent (D3, D4, D6, D8, D9); its baseline and write target are
+  still open (O1, O2).
+- A real config with a local MCP server refuses whole: the boundary is usable only together with the
+  user-authorized path tier (Task 4b).
+- **Review asks:** confirm or change the proposed entries of §0 (D6a, G1–G4, the D4 provider tie) and decide
+  O1–O8. Until then the exit gate is not passed.
