@@ -119,11 +119,7 @@ func buildCACertificatesFromContext(ctx context.Context) []string {
 	if r == nil {
 		return nil
 	}
-	cfg := r.Config()
-	if cfg == nil {
-		return nil
-	}
-	return cfg.BuildCACertificates
+	return r.Config().BuildCACertificates
 }
 
 // prepareVolumeOp resolves the agent and ensures the runner image a volume op

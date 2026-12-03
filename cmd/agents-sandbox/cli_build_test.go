@@ -974,3 +974,12 @@ func TestBuildCommandLeavesBuildCACertificatesOffByDefault(t *testing.T) {
 		t.Errorf("BuildCACertificates = %v, want nil by default", got.BuildCACertificates)
 	}
 }
+
+// TestBuildCACertificatesFromContextWithoutResolver pins that a command path
+// that never stored a resolver contributes no CA files, rather than dereferencing
+// the absent config.
+func TestBuildCACertificatesFromContextWithoutResolver(t *testing.T) {
+	if got := buildCACertificatesFromContext(context.Background()); got != nil {
+		t.Errorf("buildCACertificatesFromContext = %v, want nil without a resolver", got)
+	}
+}
