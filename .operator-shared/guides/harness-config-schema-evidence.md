@@ -56,7 +56,7 @@ filters in `internal/firstrun/host.go`/`seed.go`, and user-facing drop-in rules 
 | `opencode2` | Same guest path/pattern as v1; launcher snippets use `opencode2/`. | Same config files plus SQLite `key`/`oauth` probe. Inline walker handles v1-compatible `provider.*.options.apiKey`, not native `providers.*.settings`. |
 | `pi` | `settings.json`; instructions/prompts/skills use separate rules. | `settings.json` and auth presence. `models.json`/`mcp.json` are excluded from read-back. |
 | `oh-my-pi` | Known-format `config.yml`/`config.yaml` snippet candidates. | `config.yml`, `config.yaml`, `models.yml`, `.env`; no complete settings credential map. |
-| `claude-code` | `settings.json` is excluded from automatic seed; instruction paths are separate. | Settings are not a read-back path. `.credentials.json` is login presence; `.claude.json.primaryApiKey` has a separate bounded exposed-key path. |
+| `claude-code` | `settings.json` is excluded from automatic seed; instruction paths are separate. | Settings are not a read-back path. `.credentials.json` and the Console login's `~/.config/anthropic/credentials/*.json` are login presence; `.claude.json.primaryApiKey` has a separate bounded exposed-key path. |
 | `codex` | `.codex/config.toml` is a candidate. | Config and auth store. `experimental_bearer_token` is recognized and rewritten to `env_key`; unclassified header/query values refuse. |
 | `hermes` | `.hermes/config.yaml`; `.env` is excluded as a value store. | Config and `.env`. Inline `api_key` is recognized only inside a provider entry. |
 | `kimi-code` | None for `config.toml`; `tui.toml` and instructions are separate. | `config.toml`, `mcp.json`, credential glob. Provider key forms are recognized; MCP tables are not complete credential identities. |

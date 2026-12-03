@@ -381,6 +381,9 @@ func (s loginCredentialStore) appliesTo(agentName string) bool {
 	return s.agents == nil || slices.Contains(s.agents, agentName)
 }
 
+// claudeCodeAgent is claude-code's registered agent name.
+const claudeCodeAgent = "claude-code"
+
 // loginCredentialStores gives each declared login store's pattern its rule. An
 // exact path is a pattern without metacharacters; a directory store is a glob
 // whose files each classify individually. The shared opencode auth.json is
@@ -388,7 +391,8 @@ func (s loginCredentialStore) appliesTo(agentName string) bool {
 // fresh database never imports the file, so reporting it as an opencode2 login
 // would be a false positive.
 var loginCredentialStores = []loginCredentialStore{
-	{pattern: ".claude/.credentials.json", provider: "claude-code"},
+	{pattern: ".claude/.credentials.json", provider: claudeCodeAgent},
+	{pattern: ".config/anthropic/credentials/*.json", provider: claudeCodeAgent},
 	{pattern: codexAuthPath, provider: "codex"},
 	{pattern: ".local/share/opencode/auth.json", provider: "opencode", agents: []string{"opencode"}},
 	{pattern: ".pi/agent/auth.json", provider: "pi"},

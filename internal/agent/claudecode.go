@@ -55,12 +55,16 @@ func (claudeCodeProfile) ProvisionRules() []ProvisionRule {
 	}
 }
 
-// ReadBackPaths declares claude-code's OAuth login store, .credentials.json
-// (recorded, never copied). settings.json is withheld: it can hold credentials
-// in shapes the read-back does not classify, so it is neither read back nor
-// copied into managed config.
+// ReadBackPaths declares claude-code's OAuth login stores, recorded and
+// never copied: .credentials.json and the profile store's token files under
+// ~/.config/anthropic/credentials, one per profile, where its Console /login
+// keeps its tokens; a guest that sets ANTHROPIC_CONFIG_DIR or
+// XDG_CONFIG_HOME moves that store elsewhere. The profile store's configs
+// and active_config hold no secret. settings.json is withheld: it can hold
+// credentials in shapes the read-back does not classify, so it is neither
+// read back nor copied into managed config.
 func (claudeCodeProfile) ReadBackPaths() []string {
-	return []string{".claude/.credentials.json"}
+	return []string{".claude/.credentials.json", ".config/anthropic/credentials/*.json"}
 }
 
 func (claudeCodeProfile) CredentialProbes() []string { return nil }
