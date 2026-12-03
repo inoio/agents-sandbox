@@ -48,7 +48,9 @@ recreate that nothing in the launcher had asked for.
   nesting support; the outer prerequisite is unchanged.
 - A `kvm` group or udev rule. Group membership does not reach the already-running launcher's
   child processes, and the sandbox is single-user.
-- macOS device handling: Apple Silicon nesting uses Hypervisor.framework and has no device node.
+- Per-platform device handling. The step is identical on macOS: the guest is Linux on every host, and
+  Apple Silicon's nesting (libkrun on Hypervisor.framework, exposing EL2) still gives the guest a real
+  `/dev/kvm`, not a host-side emulation.
 
 ## Anti-goals
 
@@ -71,7 +73,7 @@ recreate that nothing in the launcher had asked for.
 
 ## Design
 
-### 1. Open the guest KVM device when nested-virt is on (Linux)
+### 1. Open the guest KVM device when nested-virt is on
 
 Add a boot-time root step in the `setup-sandbox` stage (`vm.SetUpSandbox`,
 `internal/sandbox/vm/setup_sandbox.go`), gated on `boot.Booted() && opts.NestedVirt`, that runs as
@@ -90,13 +92,15 @@ Mechanism and rationale:
   The sandbox is single-user, so a `kvm` group adds nothing and its membership timing is fragile.
 - **Every boot, not only a fresh create.** The device node is recreated at boot, so the step must
   run on every `VMBootBooted` transition (created, recreated, stopped/crashed → started), not just
-  on creation. A keep/attach to an already-running VM does not re-run it, which is correct: the
-  node is already open.
+  on creation, and before the `restart` return as well as before the hooks. A keep/attach to an
+  already-running VM does not re-run it, which is correct: the node is already open.
 - **Before the startup hooks.** Hooks may themselves need KVM, so the device step runs before
   `runStartupHooks` in `SetUpSandbox`.
-- **Platform.** Linux only. The device path and command live in a `_linux.go` file; the `_darwin.go`
-  counterpart is a no-op. `opts.NestedVirt` is still passed to microsandbox on both platforms;
-  only the in-guest device fixup is Linux-specific.
+- **Platform.** One implementation for every host. The command runs inside the guest, which is Linux
+  everywhere: a Linux host exposes VMX/SVM to the guest and Apple Silicon uses libkrun on
+  Hypervisor.framework to expose EL2, and in both cases the guest's own kernel creates `/dev/kvm`. No
+  host-side emulation and no `_darwin.go` no-op. `opts.NestedVirt` is passed to microsandbox on both
+  platforms.
 - **Failure.** If `/dev/kvm` is absent or the chmod fails, warn and continue (not fatal): a host
   that cannot nest fails at creation already, and an agent may not use KVM. The warning is the
   signal; a hard usability probe is approach B's job.
@@ -131,15 +135,15 @@ func nestedVirtChange(cfg *msb.SandboxConfig, opts options.RunOptions) (Change, 
 - The unknown-values rule: `cfg.NestedVirt == nil` never triggers a recreate.
 - Fingerprint preservation on every `HomeState` rewrite is untouched (this change adds no state).
 - The disable path and its existing test stay green.
-- macOS gains no device handling.
+- The device step runs in the Linux guest, so no code branches on the host platform.
 
 ## What's left to the builder
 
-- Platform split for the device step (`nested_virt_linux.go` / `nested_virt_darwin.go`), and its
-  exact call site and user (`RootUser`) in `SetUpSandbox`.
+- One device step (`nested_virt.go`), with its exact call site and user (`RootUser`) in
+  `SetUpSandbox` — before the restart return and the startup hooks.
 - Tests: extend the reconfig plan tests (`nestedVirtChange`) with enable-triggers,
-  disable-triggers, equal-no-trigger, and nil-no-trigger; a `vm` test that the Linux step issues
-  the chmod as root when `NestedVirt` is set and is a no-op otherwise and on darwin; confirm the
+  disable-triggers, equal-no-trigger, and nil-no-trigger; a `vm` test that the step issues
+  the chmod as root when `NestedVirt` is set and runs on no boot when it is not; confirm the
   CLI reconfig tests still pass.
 - Docs: `docs/sandboxes.md`, `docs/configuration/launcher.md`, `docs/commands.md` currently tell
   the user to `stop --force` and re-run to enable; they change to "prompts to recreate (warns and

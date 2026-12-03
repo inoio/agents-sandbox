@@ -4,7 +4,7 @@
 
 **Goal:** Make `nested-virt` actually usable once enabled: open the guest `/dev/kvm` to the sandbox user at boot, and make enabling nested-virt on an existing VM prompt to recreate instead of silently doing nothing.
 
-**Architecture:** Two independent changes. (1) `reconfig.nestedVirtChange` becomes bidirectional: any known live value that differs from the desired one is a recreate trigger, so enable reuses the existing keep/quit-or-warn machinery. (2) `vm.SetUpSandbox` gains a Linux-only boot step that runs `chmod 0666 /dev/kvm` as root when `opts.NestedVirt` is set, mirroring how the rootless Docker engine opens `/dev/net/tun`/`/dev/fuse`.
+**Architecture:** Two independent changes. (1) `reconfig.nestedVirtChange` becomes bidirectional: any known live value that differs from the desired one is a recreate trigger, so enable reuses the existing keep/quit-or-warn machinery. (2) `vm.SetUpSandbox` gains a single cross-platform boot step that runs `chmod 0666 /dev/kvm` as root when `opts.NestedVirt` is set, mirroring how the rootless Docker engine opens `/dev/net/tun`/`/dev/fuse`; the command runs in the guest, which is Linux on every host.
 
 **Tech Stack:** Go 1.27. Cobra/Viper CLI, microsandbox SDK v0.8 (via the `internal/sandbox/msb` seam). Tests use `msbtest.MockSandbox` and `termiotest`.
 
@@ -13,7 +13,7 @@
 ## Global Constraints
 
 - Unknown-values rule: a `nil` live `NestedVirt` never triggers a recreate (`specs/architecture/msb-seam.md`).
-- The device step is Linux-only; macOS (Hypervisor.framework) has no device and must stay a no-op.
+- The device step is one cross-platform file; the command runs in the guest, which is Linux on every host, so no `_darwin.go` no-op is needed.
 - A missing `/dev/kvm` or a failed `chmod` is a **warning**, not fatal.
 - The device step runs **only on boot** (`boot.Booted()`), never on a keep/attach to a running VM.
 - Use `chmod 0666`, matching `dockerdRootlessPrepareCmd`; do not introduce a `kvm` group.
@@ -152,16 +152,23 @@ git commit -m "fix(reconfig): recreate when nested-virtualization is enabled"
 
 ### Task 2: Open the guest KVM device on a nested-virt boot
 
+> **Correction (landed):** the original plan split this into `nested_virt_linux.go` and a
+> `nested_virt_darwin.go` no-op. That assumption was wrong — the guest is Linux on every host, and
+> Apple Silicon's libkrun/Hypervisor.framework nesting still gives the guest a real `/dev/kvm`
+> (EL2), not a host-side emulation — so the landed implementation is a single `nested_virt.go` and
+> the step is wired before the `restart` return as well as before the hooks. The per-platform code
+> blocks below are the superseded plan; the design doc
+> (`2026-12-03-nested-virt-usability-design.md`) carries the current contract.
+
 **Files:**
-- Create: `internal/sandbox/vm/nested_virt_linux.go`
-- Create: `internal/sandbox/vm/nested_virt_darwin.go`
-- Modify: `internal/sandbox/vm/setup_sandbox.go:315-323`
-- Test: `internal/sandbox/vm/nested_virt_linux_test.go`
-- Test: `internal/sandbox/vm/nested_virt_darwin_test.go`
+- Create: `internal/sandbox/vm/nested_virt.go`
+- Modify: `internal/sandbox/vm/setup_sandbox.go` (`setup-sandbox` boot block)
+- Test: `internal/sandbox/vm/nested_virt_test.go`
+- Test: `internal/sandbox/vm/setup_sandbox_flow_test.go`
 
 **Interfaces:**
 - Consumes: `msb.Sandbox` (`Shell(ctx, command string, req msb.ExecRequest) (msb.ShellResult, error)`), `msb.ExecRequest{User: RootUser}`, `RootUser` and `DefaultSandboxUser` (`setup_sandbox.go:23-27`), `termio.Logger` (`Warnf`), `options.RunOptions.NestedVirt`, `VMBoot.Booted()`.
-- Produces: `ensureGuestKVM(ctx context.Context, sb msb.Sandbox, ui termio.Logger)` on both platforms; `nestedVirtPrepareCmd` const on Linux.
+- Produces: `ensureGuestKVM(ctx context.Context, sb msb.Sandbox, ui termio.Logger)` and `nestedVirtPrepareCmd` in one file, for every platform.
 
 - [ ] **Step 1: Write the failing tests**
 
@@ -406,7 +413,7 @@ In `.operator-shared/specs/vm/reconfig-decision.md:158-163`, replace the sentenc
 
 - [ ] **Step 3: Note the device step in the lifecycle spec**
 
-In `.operator-shared/specs/vm/lifecycle.md`'s `setup-sandbox` stage paragraph (`:142-148`), add one sentence: on a boot with nested virtualization enabled, the stage first opens the guest `/dev/kvm` to the sandbox user (Linux only; a failure warns).
+In `.operator-shared/specs/vm/lifecycle.md`'s `setup-sandbox` stage paragraph (`:142-148`), add one sentence: on a boot with nested virtualization enabled, the stage first opens the guest `/dev/kvm` to the sandbox user (a failure warns; applies on Linux and Apple Silicon hosts alike).
 
 - [ ] **Step 4: Add the changelog fragment**
 
