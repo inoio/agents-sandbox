@@ -209,7 +209,7 @@ func readReflog(repo *gogit.Repository, path string) ([]reflogEntry, error) {
 	if !ok {
 		return nil, errors.New("repository storage cannot expose the reflog")
 	}
-	file, err := filesystem.Open(path)
+	file, err := openRepositoryFile(filesystem, path)
 	if err != nil {
 		return nil, err
 	}

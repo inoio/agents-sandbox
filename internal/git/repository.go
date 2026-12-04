@@ -18,6 +18,14 @@ import (
 	"github.com/go-git/go-git/v5/storage/filesystem/dotgit"
 )
 
+// Test seams for filesystem failures the default suite cannot provoke.
+var (
+	repositoryAbsolutePath = filepath.Abs
+	openRepositoryFile     = func(filesystem billy.Filesystem, path string) (billy.File, error) {
+		return filesystem.Open(path)
+	}
+)
+
 // openRepository opens the repository containing root. go-git's normal opener
 // always parses .git/config, and its parser rejects a valid negative fetch
 // refspec (^refs/...): the file must be tolerated so a plain revision resolves
@@ -39,7 +47,7 @@ func openRepository(root string) (*gogit.Repository, error) {
 }
 
 func openRepositoryToleratingNegativeFetch(root string) (*gogit.Repository, error) {
-	absoluteRoot, err := filepath.Abs(root)
+	absoluteRoot, err := repositoryAbsolutePath(root)
 	if err != nil {
 		return nil, err
 	}
@@ -124,7 +132,7 @@ func (s tolerantConfigStorer) Config() (*gogitconfig.Config, error) {
 }
 
 func (s tolerantConfigStorer) Filesystem() billy.Filesystem {
-	filesystemStorer, ok := s.Storer.(*filesystem.Storage)
+	filesystemStorer, ok := s.Storer.(interface{ Filesystem() billy.Filesystem })
 	if !ok {
 		return nil
 	}
@@ -136,7 +144,7 @@ func (s tolerantConfigStorer) configBytes() ([]byte, error) {
 	if filesystem == nil {
 		return nil, errors.New("repository storage cannot expose its config")
 	}
-	file, err := filesystem.Open("config")
+	file, err := openRepositoryFile(filesystem, "config")
 	if err != nil {
 		return nil, err
 	}

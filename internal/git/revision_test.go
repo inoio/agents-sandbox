@@ -1,6 +1,7 @@
 package git
 
 import (
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -8,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/go-git/go-billy/v5"
 	gogit "github.com/go-git/go-git/v5"
 	gogitconfig "github.com/go-git/go-git/v5/config"
 	"github.com/go-git/go-git/v5/plumbing"
@@ -356,6 +358,112 @@ func TestResolveCommitReportsANonRepository(t *testing.T) {
 	err := ResolveCommit(t.TempDir(), "main")
 	require.Error(t, err)
 	require.NotErrorIs(t, err, ErrRevisionNotFound)
+}
+
+func TestBranchUpstreamRefReportsConfigAndHeadErrors(t *testing.T) {
+	t.Run("config", func(t *testing.T) {
+		cause := errors.New("config boom")
+		repo := &gogit.Repository{Storer: configOnlyStorer{configErr: cause}}
+
+		_, err := branchUpstreamRef(repo, "main")
+		require.ErrorIs(t, err, cause)
+	})
+
+	t.Run("head", func(t *testing.T) {
+		repo := &gogit.Repository{Storer: referenceErrorStorer{config: gogitconfig.NewConfig()}}
+
+		_, err := branchUpstreamRef(repo, "")
+		require.Error(t, err)
+	})
+}
+
+func TestDepthReflogReportsHeadError(t *testing.T) {
+	repo := &gogit.Repository{Storer: referenceErrorStorer{config: gogitconfig.NewConfig()}}
+
+	_, err := depthReflog(repo)
+	require.Error(t, err)
+}
+
+func TestResolveReflogSelectorReportsMissingHeadReflog(t *testing.T) {
+	root := testutil.InitRepo(t)
+	repo := openRepo(t, root)
+
+	_, err := resolveReflogSelector(repo, reflogSelector{depth: 1, checkout: true})
+	require.Error(t, err)
+}
+
+func TestReadReflogReportsUnsupportedStorage(t *testing.T) {
+	repo := &gogit.Repository{Storer: configOnlyStorer{}}
+
+	_, err := readReflog(repo, "logs/HEAD")
+	require.Error(t, err)
+}
+
+func TestReadReflogReportsScannerError(t *testing.T) {
+	root := testutil.InitRepo(t)
+	repo := openRepo(t, root)
+	original := openRepositoryFile
+	openRepositoryFile = func(billy.Filesystem, string) (billy.File, error) {
+		return failingReaderFile{}, nil
+	}
+	t.Cleanup(func() { openRepositoryFile = original })
+
+	_, err := readReflog(repo, "logs/HEAD")
+	require.Error(t, err)
+}
+
+func TestParseReflogEntryRejectsMalformedLines(t *testing.T) {
+	for _, line := range []string{
+		"",
+		"only-one-field",
+		"0000000000000000000000000000000000000000 not-a-hash",
+	} {
+		t.Run(line, func(t *testing.T) {
+			_, ok := parseReflogEntry(line)
+			require.False(t, ok)
+		})
+	}
+}
+
+func TestPreviousBranchSkipsNonCheckoutMessages(t *testing.T) {
+	entries := []reflogEntry{
+		{message: "commit: second"},
+		{message: "checkout: moving from feature to main"},
+	}
+
+	got, err := previousBranch(entries, 1)
+	require.NoError(t, err)
+	require.Equal(t, "feature", got)
+}
+
+func TestPreviousBranchReportsMissingDepth(t *testing.T) {
+	_, err := previousBranch([]reflogEntry{{message: "commit: second"}}, 1)
+	require.Error(t, err)
+}
+
+func TestCheckoutSourceRejectsMalformedMessages(t *testing.T) {
+	for _, message := range []string{
+		"commit: second",
+		"checkout: moving from feature",
+		"checkout: moving from  to main",
+	} {
+		t.Run(message, func(t *testing.T) {
+			_, ok := checkoutSource(message)
+			require.False(t, ok)
+		})
+	}
+}
+
+type failingReaderFile struct {
+	billy.File
+}
+
+func (failingReaderFile) Read([]byte) (int, error) {
+	return 0, errors.New("read boom")
+}
+
+func (failingReaderFile) Close() error {
+	return nil
 }
 
 func openRepo(t *testing.T, root string) *gogit.Repository {
