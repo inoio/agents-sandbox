@@ -35,7 +35,7 @@ type object struct {
 }
 
 func newObject() *object {
-	return &object{keys: []string{}, values: map[string]any{}}
+	return &object{keys: []string{}, values: map[string]any{}, orderUnknown: false}
 }
 
 func (o *object) len() int {
