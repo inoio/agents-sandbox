@@ -65,4 +65,4 @@ fetched (a static bundle such as `mgoltzsche/podman-static`) and started inside 
 (`unshare -r`), which is enough to read `podman info` and to observe registry resolution — but not to build: a
 single-UID mapping fails on `lchown` when unpacking any real base image (`ignore_chown_errors` is not honoured on podman
 6.1.4), and buildah additionally cannot mount its build-context overlay without fuse/overlay support. Treat engine builds
-as host-only, like `make test-msb`.
+as host/docker-dependent, like `make test-msb` (which also runs in a nested-virt sandbox).
