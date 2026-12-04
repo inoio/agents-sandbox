@@ -43,6 +43,17 @@ type BuildOptions struct {
 	// builder ignores them.
 	CacheFrom []string
 	CacheTo   []string
+	// BuildCACertificates lists extra CA files the tool stages trust
+	// (build-ca-certificates). The sandbox's interception CA is detected without
+	// configuration; a configured file that cannot be read fails the build.
+	BuildCACertificates []string
+	// ProjectRoot is the host directory bound at /workspace (git.Identity's
+	// BindRoot). A configured build CA file must resolve outside it. The check
+	// excludes that bind root only; it does not prove the file is unwritable by
+	// the agent, since another mount can be agent-writable too. Required when
+	// BuildCACertificates is non-empty; a build with configured CA files and no
+	// root fails closed rather than guessing the current directory.
+	ProjectRoot string
 }
 
 // userProvidedImageIdentity keeps an unknown user-provided version stable
@@ -201,14 +212,15 @@ func renderBuildPlan(
 	docker options.DockerSetting,
 	agentVersion, identityVersion string,
 ) (buildPlan, error) {
-	if err := project.reservedAliasError(); err != nil {
+	if err := project.reservedError(); err != nil {
 		return buildPlan{}, err
 	}
 	return validBuildPlan(a, project, docker, agentVersion, identityVersion), nil
 }
 
-// validBuildPlan is renderBuildPlan for a project Dockerfile without reserved
-// stage aliases, which cannot fail (see renderValid).
+// validBuildPlan is renderBuildPlan for a project Dockerfile that neither
+// declares nor builds on a reserved stage alias, which cannot fail (see
+// renderValid).
 func validBuildPlan(
 	a agent.Agent,
 	project parsedProjectDockerfile,
@@ -267,6 +279,13 @@ func buildFromPlan(
 	buildOpts BuildOptions,
 	ui termio.UI,
 ) error {
+	if len(buildOpts.BuildCACertificates) > 0 && buildOpts.ProjectRoot == "" {
+		return fmt.Errorf("build CA certificates require the project bind root")
+	}
+	certificateBundle, err := assembleBuildCACertificates(buildOpts.BuildCACertificates, buildOpts.ProjectRoot)
+	if err != nil {
+		return err
+	}
 	baseRef := baseImageRef(plan.rendered)
 	baseDigest, err := resolveBaseDigest(ctx, dclient, baseRef, buildOpts.Force, ui)
 	if err != nil {
@@ -275,11 +294,12 @@ func buildFromPlan(
 	return buildDockerImage(
 		ctx, dclient, a,
 		buildRequest{
-			plan:       plan,
-			baseDigest: baseDigest,
-			docker:     buildOpts.Docker,
-			cacheFrom:  buildOpts.CacheFrom,
-			cacheTo:    buildOpts.CacheTo,
+			plan:                plan,
+			baseDigest:          baseDigest,
+			docker:              buildOpts.Docker,
+			buildCACertificates: certificateBundle,
+			cacheFrom:           buildOpts.CacheFrom,
+			cacheTo:             buildOpts.CacheTo,
 		},
 		rTag, "Ensuring runner image", buildOpts.Force, ui,
 	)

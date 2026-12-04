@@ -368,8 +368,14 @@ func resolveVersionStage(
 	}, nil
 }
 
+// ensureImageHook is the image entry point ensureImageStage calls. It is a
+// package var so the stage's test can capture the build options without a
+// docker daemon.
+var ensureImageHook = image.EnsureImage
+
 // ensureImageStage is the ensure-image stage: it builds or reuses the runner
-// image at the decided version and loads it into microsandbox.
+// image at the decided version and loads it into microsandbox. The image build
+// receives the session's bind root for the build CA containment check.
 func ensureImageStage(
 	ctx context.Context,
 	dclient docker.Client,
@@ -379,14 +385,14 @@ func ensureImageStage(
 	opts options.RunOptions,
 	ui termio.UI,
 ) (image.ImageInfo, error) {
-	imageInfo, err := image.EnsureImage(
+	imageInfo, err := ensureImageHook(
 		ctx,
 		dclient,
 		paths,
 		session.agent.Profile,
 		session.key.Slug,
 		image.ReadProjectDockerfile(paths),
-		buildOptions(opts, version.buildVersion, opts.Rebuild, version.userProvided),
+		buildOptions(opts, version.buildVersion, opts.Rebuild, version.userProvided, session.identity.BindRoot),
 		ui,
 	)
 	if err != nil {
@@ -692,20 +698,27 @@ func determineAgentVersion(
 	return resolveBuildVersion(ctx, dclient, k, a, ui, opts)
 }
 
-func buildOptions(opts options.RunOptions, agentVersion string, force, userProvided bool) image.BuildOptions {
+func buildOptions(
+	opts options.RunOptions,
+	agentVersion string,
+	force, userProvided bool,
+	projectRoot string,
+) image.BuildOptions {
 	return image.BuildOptions{
 		Force:        force,
 		NoRebuild:    opts.NoRebuild,
 		AgentVersion: agentVersion,
 		UserProvided: userProvided,
 		Docker:       opts.Docker,
+		ProjectRoot:  projectRoot,
 		// Route the image build's release resolution through the prepare seam
 		// (buildVersionResolver by default, or the injected options.Seams
 		// AgentLatestVersion), which defaults to the same agentLatestVersion
 		// lookup the upgrade check uses.
-		ResolveVersion: agentVersionResolverFor(opts.Seams),
-		CacheFrom:      opts.CacheFrom,
-		CacheTo:        opts.CacheTo,
+		ResolveVersion:      agentVersionResolverFor(opts.Seams),
+		CacheFrom:           opts.CacheFrom,
+		CacheTo:             opts.CacheTo,
+		BuildCACertificates: opts.BuildCACertificates,
 	}
 }
 

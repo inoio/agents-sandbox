@@ -2,31 +2,38 @@ package image
 
 import "strings"
 
-// fromInstruction is the FROM Dockerfile instruction keyword, upper-cased.
-const fromInstruction = "FROM"
+// fromInstruction, runInstruction, copyInstruction, and addInstruction are
+// Dockerfile instruction keywords, upper-cased.
+const (
+	fromInstruction    = "FROM"
+	runInstruction     = "RUN"
+	copyInstruction    = "COPY"
+	addInstruction     = "ADD"
+	onbuildInstruction = "ONBUILD"
+)
 
 // dockerfileInstructions is the set of Dockerfile instruction keywords that
 // instruction recognises. Matching is case-insensitive: Docker accepts any
 // casing for an instruction keyword.
 var dockerfileInstructions = map[string]struct{}{
-	"ADD":           {},
-	"ARG":           {},
-	"CMD":           {},
-	"COPY":          {},
-	"ENTRYPOINT":    {},
-	"ENV":           {},
-	"EXPOSE":        {},
-	fromInstruction: {},
-	"HEALTHCHECK":   {},
-	"LABEL":         {},
-	"MAINTAINER":    {},
-	"ONBUILD":       {},
-	"RUN":           {},
-	"SHELL":         {},
-	"STOPSIGNAL":    {},
-	"USER":          {},
-	"VOLUME":        {},
-	"WORKDIR":       {},
+	addInstruction:     {},
+	"ARG":              {},
+	"CMD":              {},
+	copyInstruction:    {},
+	"ENTRYPOINT":       {},
+	"ENV":              {},
+	"EXPOSE":           {},
+	fromInstruction:    {},
+	"HEALTHCHECK":      {},
+	"LABEL":            {},
+	"MAINTAINER":       {},
+	onbuildInstruction: {},
+	runInstruction:     {},
+	"SHELL":            {},
+	"STOPSIGNAL":       {},
+	"USER":             {},
+	"VOLUME":           {},
+	"WORKDIR":          {},
 }
 
 // instruction splits a Dockerfile line into its upper-cased instruction keyword

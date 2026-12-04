@@ -154,6 +154,21 @@ const (
 	userArg                  = "IDENTITY_USER"
 )
 
+// buildCACertificatesAsset is the build-time CA bundle's name in the synthetic
+// build context, buildCACertificatesTemp is where the tool base COPYs it, and
+// buildCACertificatesFile is where the tool base installs it before updating the
+// system bundle. The bundle travels as a context file rather than a build arg so
+// its size is not bounded by the per-variable environment limit. The installed
+// trust store and the CA-only env stay out of the final image because the tool
+// stages are not in its FROM lineage. The public bundle file itself sits in the
+// synthetic build context, so a project body that copies the context can copy it
+// without installing or trusting it.
+const (
+	buildCACertificatesAsset = "agents-sandbox-build-ca.crt"
+	buildCACertificatesTemp  = "/tmp/" + buildCACertificatesAsset
+	buildCACertificatesFile  = "/usr/local/share/ca-certificates/agents-sandbox-build-ca.crt"
+)
+
 // identityNone normalizes an absent identity input (e.g. no project Dockerfile
 // or no recorded agent version) so it round-trips through an image label.
 const identityNone = "none"
@@ -374,10 +389,27 @@ func customBaseStage(fromLine string) (string, string) {
 func toolbaseStage() string {
 	return fmt.Sprintf(`FROM %s AS %s
 USER root
+COPY %s %s
 RUN apt-get update && \
     apt-get install -y --no-install-recommends ca-certificates curl tar && \
+    if [ -s %s ]; then \
+      cp %s %s && \
+      update-ca-certificates; \
+    fi && \
+    rm -f %s && \
     rm -rf /var/lib/apt/lists/*
-`, distroBaseRef, toolbaseStageAlias)
+# Node and uv keep their own trust stores, so trusting the system bundle is not
+# enough for their installers. The context file is empty on a host without
+# interception, which Node tolerates; UV_NATIVE_TLS selects the system store.
+ENV SSL_CERT_FILE=/etc/ssl/certs/ca-certificates.crt \
+    CURL_CA_BUNDLE=/etc/ssl/certs/ca-certificates.crt \
+    NODE_EXTRA_CA_CERTS=%s \
+    UV_NATIVE_TLS=1
+`, distroBaseRef, toolbaseStageAlias,
+		buildCACertificatesAsset, buildCACertificatesTemp,
+		buildCACertificatesTemp, buildCACertificatesTemp, buildCACertificatesFile,
+		buildCACertificatesTemp,
+		buildCACertificatesFile)
 }
 
 // nodeStage renders the Node.js tool stage on the tool base. It installs Node

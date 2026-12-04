@@ -4,15 +4,25 @@ import (
 	"archive/tar"
 	"bytes"
 	"context"
+	"crypto/ed25519"
+	"crypto/rand"
+	"crypto/sha256"
+	"crypto/x509"
+	"crypto/x509/pkix"
+	"encoding/pem"
 	"errors"
 	"fmt"
 	"io"
+	"math/big"
+	"net"
 	"os"
 	"path/filepath"
 	"reflect"
 	"strconv"
 	"strings"
+	"syscall"
 	"testing"
+	"time"
 
 	"github.com/moby/moby/client"
 
@@ -24,6 +34,11 @@ import (
 	"github.com/inoio/agents-sandbox/internal/sandbox/options"
 	"github.com/inoio/agents-sandbox/internal/termio/termiotest"
 )
+
+// nodeExtraCACertsEnv is set in tests that would otherwise inherit a developer's
+// ambient value. Discovery must not read it: only build-ca-certificates and the
+// active runtime's files grant build trust.
+const nodeExtraCACertsEnv = "NODE_EXTRA_CA_CERTS"
 
 func TestBuildDockerImageReturnsBuildFailure(t *testing.T) {
 	a := agentOpencode(t)
@@ -390,7 +405,7 @@ func TestScanBuildOutputReturnsErrorMessage(t *testing.T) {
 
 func TestWriteDockerfileTarShipsHostOpenerShimExecutable(t *testing.T) {
 	var buildContext bytes.Buffer
-	if err := writeDockerfileTar(&buildContext, []byte("FROM scratch\n")); err != nil {
+	if err := writeDockerfileTar(&buildContext, []byte("FROM scratch\n"), ""); err != nil {
 		t.Fatalf("writeDockerfileTar: %v", err)
 	}
 	entries, modes := readTarEntries(t, &buildContext)
@@ -409,7 +424,7 @@ func TestWriteDockerfileTarShipsHostOpenerShimExecutable(t *testing.T) {
 func TestDockerfileTarContents(t *testing.T) {
 	dockerfile := []byte("FROM debian:trixie-slim\nRUN echo hi\n")
 	var tarBuf bytes.Buffer
-	if err := writeDockerfileTar(&tarBuf, dockerfile); err != nil {
+	if err := writeDockerfileTar(&tarBuf, dockerfile, ""); err != nil {
 		t.Fatalf("writeDockerfileTar failed: %v", err)
 	}
 
@@ -446,7 +461,7 @@ func TestWriteDockerfileTarWriteErrors(t *testing.T) {
 	dockerfile := []byte("FROM debian:trixie-slim\nRUN echo hi\n")
 
 	counter := &callCounter{}
-	if err := writeDockerfileTar(counter, dockerfile); err != nil {
+	if err := writeDockerfileTar(counter, dockerfile, ""); err != nil {
 		t.Fatalf("baseline writeDockerfileTar: %v", err)
 	}
 
@@ -469,7 +484,7 @@ func TestWriteDockerfileTarWriteErrors(t *testing.T) {
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			err := writeDockerfileTar(tc.writer, dockerfile)
+			err := writeDockerfileTar(tc.writer, dockerfile, "")
 			if err == nil || !strings.Contains(err.Error(), tc.wantErr) {
 				t.Errorf("writeDockerfileTar error = %v, want containing %q", err, tc.wantErr)
 			}
@@ -484,7 +499,7 @@ func TestWriteDockerfileTarWriteErrors(t *testing.T) {
 // resolve fails the whole build.
 func TestWriteDockerfileTarShipsTrustHelperExecutable(t *testing.T) {
 	var context bytes.Buffer
-	if err := writeDockerfileTar(&context, []byte("FROM scratch\n")); err != nil {
+	if err := writeDockerfileTar(&context, []byte("FROM scratch\n"), ""); err != nil {
 		t.Fatalf("writeDockerfileTar: %v", err)
 	}
 
@@ -512,7 +527,7 @@ func TestWriteDockerfileTarShipsTrustHelperExecutable(t *testing.T) {
 // stage COPYs the context entry, so it travels as a non-executable regular file.
 func TestWriteDockerfileTarShipsTrustHelperLicense(t *testing.T) {
 	var context bytes.Buffer
-	if err := writeDockerfileTar(&context, []byte("FROM scratch\n")); err != nil {
+	if err := writeDockerfileTar(&context, []byte("FROM scratch\n"), ""); err != nil {
 		t.Fatalf("writeDockerfileTar: %v", err)
 	}
 
@@ -1069,5 +1084,852 @@ func TestBuildOutputTailSplitsMultiLineChunks(t *testing.T) {
 	tail.add("third\n\nfourth")
 	if got, want := tail.String(), "first\nsecond\nthird\nfourth"; got != want {
 		t.Errorf("String() = %q, want %q", got, want)
+	}
+}
+
+// writeCertificatePEM writes one or more CERTIFICATE blocks to a file and
+// returns its path. The DER payload is arbitrary: the assembly validates the PEM
+// block type and identity, not the X.509 content.
+func writeCertificatePEM(t *testing.T, dir, name string, labels ...string) string {
+	t.Helper()
+	var buf bytes.Buffer
+	for _, label := range labels {
+		if err := pem.Encode(&buf, &pem.Block{Type: "CERTIFICATE", Bytes: testCertificateDER(t, label)}); err != nil {
+			t.Fatalf("encode certificate %q: %v", label, err)
+		}
+	}
+	path := filepath.Join(dir, name)
+	if err := os.WriteFile(path, buf.Bytes(), 0o644); err != nil {
+		t.Fatalf("write %s: %v", path, err)
+	}
+	return path
+}
+
+// testCertificateDER returns a deterministic self-signed certificate for label,
+// so the same label in a configured and a discovered source deduplicates by DER.
+func testCertificateDER(t *testing.T, label string) []byte {
+	t.Helper()
+	seed := sha256.Sum256([]byte(label))
+	key := ed25519.NewKeyFromSeed(seed[:])
+	template := &x509.Certificate{
+		SerialNumber: big.NewInt(1),
+		Subject:      pkix.Name{CommonName: label},
+		NotBefore:    time.Unix(0, 0),
+		NotAfter:     time.Unix(1<<31, 0),
+		KeyUsage:     x509.KeyUsageDigitalSignature,
+	}
+	der, err := x509.CreateCertificate(rand.Reader, template, template, key.Public(), key)
+	if err != nil {
+		t.Fatalf("create certificate %q: %v", label, err)
+	}
+	return der
+}
+
+// certificatePayloads returns each certificate's subject CN in the assembled
+// bundle, in order.
+func certificatePayloads(t *testing.T, bundle string) []string {
+	t.Helper()
+	var payloads []string
+	data := []byte(bundle)
+	for {
+		block, rest := pem.Decode(data)
+		if block == nil {
+			return payloads
+		}
+		data = rest
+		if block.Type != "CERTIFICATE" {
+			continue
+		}
+		cert, err := x509.ParseCertificate(block.Bytes)
+		if err != nil {
+			t.Fatalf("parse assembled certificate: %v", err)
+		}
+		payloads = append(payloads, cert.Subject.CommonName)
+	}
+}
+
+// stubBuildCASources replaces discovery for one test and restores the previous
+// override.
+func stubBuildCASources(t *testing.T, paths []string) {
+	t.Helper()
+	previous := buildCASourcePathsOverride
+	t.Cleanup(func() { buildCASourcePathsOverride = previous })
+	buildCASourcePathsOverride = func() []string { return paths }
+}
+
+// TestProductionBuildCASourcePaths pins the launcher's discovery default and the
+// resolver wiring. The bundle may get broader only by editing this function, so
+// adding or dropping a runtime source is a visible change.
+func TestProductionBuildCASourcePaths(t *testing.T) {
+	want := []string{"/.msb/tls/host-cas.pem", "/.msb/tls/ca.pem"}
+	if got := productionBuildCASourcePaths(); !reflect.DeepEqual(got, want) {
+		t.Errorf("productionBuildCASourcePaths() = %v, want %v", got, want)
+	}
+
+	previous := buildCASourcePathsOverride
+	t.Cleanup(func() { buildCASourcePathsOverride = previous })
+	buildCASourcePathsOverride = nil
+	if got := buildCASourcePaths(); !reflect.DeepEqual(got, want) {
+		t.Errorf("buildCASourcePaths() = %v, want the production set %v", got, want)
+	}
+}
+
+// TestAssembleBuildCACertificatesUnionsConfiguredAndDiscovered pins the bundle's
+// order: the configured files first, then the runtime sources. It also proves a
+// missing discovered path is skipped.
+func TestAssembleBuildCACertificatesUnionsConfiguredAndDiscovered(t *testing.T) {
+	dir := t.TempDir()
+	configured := writeCertificatePEM(t, dir, "configured.pem", "configured")
+	discovered := writeCertificatePEM(t, dir, "discovered.pem", "discovered")
+	stubBuildCASources(t, []string{filepath.Join(dir, "missing.pem"), discovered})
+
+	bundle, err := assembleBuildCACertificates([]string{configured}, t.TempDir())
+	if err != nil {
+		t.Fatalf("assembleBuildCACertificates: %v", err)
+	}
+	want := []string{"configured", "discovered"}
+	if got := certificatePayloads(t, bundle); !reflect.DeepEqual(got, want) {
+		t.Errorf("bundle payloads = %v, want %v", got, want)
+	}
+}
+
+// TestAssembleBuildCACertificatesIgnoresAmbientNodeExtraCACerts pins that
+// discovery trusts only the files the active runtime publishes. An inherited
+// NODE_EXTRA_CA_CERTS is a Node-only pointer, not an operator decision to widen
+// every installer's trust, so it must not add a certificate on its own; the
+// explicit build-ca-certificates list is the route for any other CA.
+func TestAssembleBuildCACertificatesIgnoresAmbientNodeExtraCACerts(t *testing.T) {
+	dir := t.TempDir()
+	environment := writeCertificatePEM(t, dir, "environment.pem", "environment")
+	t.Setenv(nodeExtraCACertsEnv, environment)
+	stubBuildCASources(t, nil)
+
+	bundle, err := assembleBuildCACertificates(nil, "")
+	if err != nil {
+		t.Fatalf("assembleBuildCACertificates: %v", err)
+	}
+	if bundle != "" {
+		t.Errorf("bundle = %q, want empty so an inherited Node pointer adds no trust", bundle)
+	}
+}
+
+// TestAssembleBuildCACertificatesDeduplicates pins that the same certificate in
+// a configured file and a discovered source is encoded once.
+func TestAssembleBuildCACertificatesDeduplicates(t *testing.T) {
+	dir := t.TempDir()
+	configured := writeCertificatePEM(t, dir, "configured.pem", "same", "unique")
+	discovered := writeCertificatePEM(t, dir, "discovered.pem", "same")
+	t.Setenv(nodeExtraCACertsEnv, "")
+	stubBuildCASources(t, []string{discovered})
+
+	bundle, err := assembleBuildCACertificates([]string{configured}, t.TempDir())
+	if err != nil {
+		t.Fatalf("assembleBuildCACertificates: %v", err)
+	}
+	if got, want := certificatePayloads(t, bundle), []string{"same", "unique"}; !reflect.DeepEqual(got, want) {
+		t.Errorf("bundle payloads = %v, want %v", got, want)
+	}
+}
+
+// TestAssembleBuildCACertificatesRejectsConfiguredPathInsideBindRoot pins the
+// operator-controlled-source rule: a configured CA must resolve outside the bind
+// root, including through a symlink, a parent traversal, or a trailing separator.
+// A symlink inside the bind root is rejected even when it targets a file outside
+// it, and a symlink outside it that targets a file inside is rejected too. A
+// missing file keeps today's read error so a typo is reported the same way.
+//
+// The containment check compares os.SameFile inodes rather than path strings, so
+// a case-insensitive filesystem (APFS) cannot bypass it by naming the root with
+// different case. No Linux test can reproduce that case difference; the inode
+// comparison is the portable mechanism, and the APFS behaviour is reviewed rather
+// than exercised here.
+func TestAssembleBuildCACertificatesRejectsConfiguredPathInsideBindRoot(t *testing.T) {
+	projectRoot := t.TempDir()
+	outsideRoot := t.TempDir()
+	insideCertificate := writeCertificatePEM(t, projectRoot, "inside.pem", "inside")
+	outsideCertificate := writeCertificatePEM(t, outsideRoot, "outside.pem", "outside")
+	symlinkIntoProject := filepath.Join(outsideRoot, "linked.pem")
+	if err := os.Symlink(insideCertificate, symlinkIntoProject); err != nil {
+		t.Fatalf("symlink %s: %v", symlinkIntoProject, err)
+	}
+	symlinkOutOfProject := filepath.Join(projectRoot, "linked-out.pem")
+	if err := os.Symlink(outsideCertificate, symlinkOutOfProject); err != nil {
+		t.Fatalf("symlink %s: %v", symlinkOutOfProject, err)
+	}
+	symlinkedAncestor := filepath.Join(outsideRoot, "ancestor")
+	if err := os.Symlink(projectRoot, symlinkedAncestor); err != nil {
+		t.Fatalf("symlink %s: %v", symlinkedAncestor, err)
+	}
+	symlinkedRoot := filepath.Join(outsideRoot, "root-link")
+	if err := os.Symlink(projectRoot, symlinkedRoot); err != nil {
+		t.Fatalf("symlink %s: %v", symlinkedRoot, err)
+	}
+	subdirectory := filepath.Join(projectRoot, "sub")
+	if err := os.Mkdir(subdirectory, 0o755); err != nil {
+		t.Fatalf("create %s: %v", subdirectory, err)
+	}
+	missing := filepath.Join(outsideRoot, "missing.pem")
+	separator := string(os.PathSeparator)
+
+	tests := []struct {
+		name    string
+		root    string
+		path    string
+		wantSub string
+	}{
+		{name: "outside root accepted", path: outsideCertificate},
+		{name: "outside root with trailing separator accepted", path: outsideCertificate + separator},
+		{name: "inside root rejected", path: insideCertificate, wantSub: insideBindRootMessage},
+		{
+			name:    "inside root with trailing separator rejected",
+			path:    insideCertificate + separator,
+			wantSub: insideBindRootMessage,
+		},
+		{name: "root itself rejected", path: projectRoot, wantSub: insideBindRootMessage},
+		{
+			name:    "parent traversal into root rejected",
+			path:    subdirectory + separator + "..",
+			wantSub: insideBindRootMessage,
+		},
+		{name: "symlink into root rejected", path: symlinkIntoProject, wantSub: insideBindRootMessage},
+		{
+			name:    "symlink inside root pointing out of it rejected",
+			path:    symlinkOutOfProject,
+			wantSub: insideBindRootMessage,
+		},
+		{
+			name:    "symlinked ancestor of the path rejected",
+			path:    filepath.Join(symlinkedAncestor, "inside.pem"),
+			wantSub: insideBindRootMessage,
+		},
+		{
+			name:    "symlinked root rejected",
+			root:    symlinkedRoot,
+			path:    insideCertificate,
+			wantSub: insideBindRootMessage,
+		},
+		{name: "missing file errors as before", path: missing, wantSub: readBuildCAMessage},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			root := tt.root
+			if root == "" {
+				root = projectRoot
+			}
+			_, err := assembleBuildCACertificates([]string{tt.path}, root)
+			if tt.wantSub == "" {
+				if err != nil {
+					t.Fatalf("assembleBuildCACertificates: %v", err)
+				}
+				return
+			}
+			if err == nil {
+				t.Fatalf("assembleBuildCACertificates(%s) = nil error, want %q", tt.path, tt.wantSub)
+			}
+			if !strings.Contains(err.Error(), tt.wantSub) || !strings.Contains(err.Error(), tt.path) {
+				t.Errorf("error = %v, want it to name %s and contain %q", err, tt.path, tt.wantSub)
+			}
+			if tt.wantSub == readBuildCAMessage && !errors.Is(err, os.ErrNotExist) {
+				t.Errorf("error = %v, want it to wrap os.ErrNotExist", err)
+			}
+		})
+	}
+}
+
+// Error-message fragments the CA tests assert on.
+const (
+	insideBindRootMessage = "inside the /workspace bind root"
+	readBuildCAMessage    = "read build CA certificate"
+)
+
+// TestReadBuildCACertificateReadsTheResolvedTarget pins that the bytes come from
+// the path the containment check resolved, not from the configured spelling, so
+// a symlink cannot be repointed between the check and the read to supply a
+// different file.
+func TestReadBuildCACertificateReadsTheResolvedTarget(t *testing.T) {
+	projectRoot := t.TempDir()
+	outsideRoot := t.TempDir()
+	outsideCertificate := writeCertificatePEM(t, outsideRoot, "outside.pem", "outside")
+	link := filepath.Join(outsideRoot, "linked.pem")
+	if err := os.Symlink(outsideCertificate, link); err != nil {
+		t.Fatalf("symlink %s: %v", link, err)
+	}
+
+	data, err := readBuildCACertificate(projectRoot, link)
+	if err != nil {
+		t.Fatalf("readBuildCACertificate: %v", err)
+	}
+	want, err := os.ReadFile(outsideCertificate)
+	if err != nil {
+		t.Fatalf("read %s: %v", outsideCertificate, err)
+	}
+	if !bytes.Equal(data, want) {
+		t.Errorf("bytes = %q, want the resolved target %q", data, want)
+	}
+}
+
+// TestAssembleBuildCACertificatesRejectsRelativePathInsideBindRoot pins that a
+// relative configured path, resolved against the process working directory like
+// any other config path, is still recognised as inside the checkout.
+func TestAssembleBuildCACertificatesRejectsRelativePathInsideBindRoot(t *testing.T) {
+	projectRoot := t.TempDir()
+	writeCertificatePEM(t, projectRoot, "corp.pem", "inside")
+	t.Chdir(projectRoot)
+
+	_, err := assembleBuildCACertificates([]string{"corp.pem"}, projectRoot)
+	if err == nil || !strings.Contains(err.Error(), insideBindRootMessage) {
+		t.Errorf("error = %v, want the inside-checkout rejection", err)
+	}
+}
+
+// TestAssembleBuildCACertificatesRelativePathsFromASubdirectory pins both
+// directions of the relative-path rule when the launcher runs in a
+// subdirectory: a relative entry inside the bind root is rejected, and one that
+// climbs out of it is accepted. Resolving only the cleaned spelling would stop
+// the ancestor walk at "." and accept the first, and would refuse the second.
+func TestAssembleBuildCACertificatesRelativePathsFromASubdirectory(t *testing.T) {
+	bindRoot := t.TempDir()
+	subdirectory := filepath.Join(bindRoot, "sub")
+	if err := os.Mkdir(subdirectory, 0o755); err != nil {
+		t.Fatalf("create %s: %v", subdirectory, err)
+	}
+	writeCertificatePEM(t, subdirectory, "inside.pem", "inside")
+	outsideRoot := t.TempDir()
+	writeCertificatePEM(t, outsideRoot, "outside.pem", "outside")
+
+	outsidePrefix, err := filepath.Rel(subdirectory, outsideRoot)
+	if err != nil {
+		t.Fatalf("rel: %v", err)
+	}
+	outsideRelative := filepath.Join(outsidePrefix, "outside.pem")
+	t.Chdir(subdirectory)
+
+	tests := []struct {
+		name    string
+		path    string
+		wantSub string
+		wantPEM bool
+	}{
+		{name: "relative inside entry rejected", path: "inside.pem", wantSub: insideBindRootMessage},
+		{name: "relative outside entry accepted", path: outsideRelative, wantPEM: true},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			bundle, err := assembleBuildCACertificates([]string{tt.path}, bindRoot)
+			if tt.wantSub != "" {
+				if err == nil || !strings.Contains(err.Error(), tt.wantSub) {
+					t.Fatalf("error = %v, want it to contain %q", err, tt.wantSub)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("assembleBuildCACertificates: %v", err)
+			}
+			if !tt.wantPEM || !strings.Contains(bundle, "-----BEGIN CERTIFICATE-----") {
+				t.Errorf("bundle = %q, want the outside certificate", bundle)
+			}
+		})
+	}
+}
+
+// TestPathWithinRootRejectsRelativeInput pins that the ancestor walk refuses a
+// relative path instead of stopping at "." and reporting it outside the root.
+func TestPathWithinRootRejectsRelativeInput(t *testing.T) {
+	root := t.TempDir()
+	inside, err := pathWithinRoot(root, "corp.pem")
+	if err == nil || !strings.Contains(err.Error(), "is not absolute") {
+		t.Fatalf("pathWithinRoot error = %v, want the not-absolute rejection", err)
+	}
+	if inside {
+		t.Error("pathWithinRoot reported a relative path inside the root")
+	}
+}
+
+// TestReadBuildCACertificateDoesNotReadAnUnresolvablePath pins that a path that
+// cannot be resolved fails without a second read of the unchecked spelling,
+// which could race a symlink created between the two calls.
+func TestReadBuildCACertificateDoesNotReadAnUnresolvablePath(t *testing.T) {
+	bindRoot := t.TempDir()
+	missing := filepath.Join(bindRoot, "missing.pem")
+
+	_, err := readBuildCACertificate(bindRoot, missing)
+	if !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("error = %v, want it to wrap os.ErrNotExist", err)
+	}
+	if !strings.HasPrefix(err.Error(), readBuildCAMessage) {
+		t.Errorf("error = %v, want the read-error prefix %q", err, readBuildCAMessage)
+	}
+}
+
+// TestAssembleBuildCACertificatesFailsOnUnreadableConfiguredFile pins that an
+// explicit CA the user named must be readable; a typo must not silently produce
+// an untrusted image. errors.Is on the wrapped error kills the mutant that
+// ignores the read error and reports "no certificate" instead.
+func TestAssembleBuildCACertificatesFailsOnUnreadableConfiguredFile(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "missing.pem")
+	_, err := assembleBuildCACertificates([]string{path}, t.TempDir())
+	if !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("error = %v, want it to wrap os.ErrNotExist", err)
+	}
+	if !strings.Contains(err.Error(), path) {
+		t.Errorf("error = %v, want it to name %s", err, path)
+	}
+}
+
+// TestAssembleBuildCACertificatesFailsOnConfiguredDirectory pins that an
+// explicit CA path that is a directory is rejected, naming the path, rather than
+// read as an empty/odd file.
+func TestAssembleBuildCACertificatesFailsOnConfiguredDirectory(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "ca-directory")
+	if err := os.Mkdir(dir, 0o755); err != nil {
+		t.Fatalf("create %s: %v", dir, err)
+	}
+
+	_, err := assembleBuildCACertificates([]string{dir}, t.TempDir())
+	if err == nil || !strings.Contains(err.Error(), dir) {
+		t.Errorf("error = %v, want a read error naming the directory %s", err, dir)
+	}
+}
+
+// TestAssembleBuildCACertificatesRejectsAnEmptyEntry pins that a trailing comma
+// in AGENTS_SANDBOX_BUILD_CA_CERTIFICATES (or an empty list item) is named as
+// such, instead of resolving the empty path to the working directory and
+// failing with a confusing read error.
+func TestAssembleBuildCACertificatesRejectsAnEmptyEntry(t *testing.T) {
+	_, err := assembleBuildCACertificates([]string{""}, t.TempDir())
+	if err == nil {
+		t.Fatal("assembleBuildCACertificates accepted an empty entry")
+	}
+	for _, want := range []string{"entry is empty", "build-ca-certificates", "AGENTS_SANDBOX_BUILD_CA_CERTIFICATES"} {
+		if !strings.Contains(err.Error(), want) {
+			t.Errorf("error = %v, want it to contain %q", err, want)
+		}
+	}
+}
+
+// TestAssembleBuildCACertificatesRequiresAProjectRootForConfiguredFiles pins the
+// guard for a direct call with configured entries but no bind root.
+func TestAssembleBuildCACertificatesRequiresAProjectRootForConfiguredFiles(t *testing.T) {
+	_, err := assembleBuildCACertificates([]string{"corp.pem"}, "")
+	if err == nil || !strings.Contains(err.Error(), "project root is unknown") {
+		t.Fatalf("error = %v, want the missing-project-root error", err)
+	}
+}
+
+// TestAssembleBuildCACertificatesFailsOnUnresolvableProjectRoot pins that a bind
+// root that cannot be resolved fails before any configured entry is read.
+func TestAssembleBuildCACertificatesFailsOnUnresolvableProjectRoot(t *testing.T) {
+	root := filepath.Join(t.TempDir(), "missing")
+	_, err := assembleBuildCACertificates([]string{"corp.pem"}, root)
+	if err == nil || !strings.Contains(err.Error(), "resolve project root") {
+		t.Fatalf("error = %v, want the resolve-project-root error", err)
+	}
+	if !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("error = %v, want it to preserve the stat failure", err)
+	}
+}
+
+// TestReadBuildCACertificateReportsAWorkingDirectoryFailure pins that a
+// relative entry whose absolute form cannot be computed reports the Getwd
+// failure, not a later read of a wrong spelling.
+func TestReadBuildCACertificateReportsAWorkingDirectoryFailure(t *testing.T) {
+	getwdErr := errors.New("getwd boom")
+	previous := workingDirectory
+	t.Cleanup(func() { workingDirectory = previous })
+	workingDirectory = func() (string, error) { return "", getwdErr }
+
+	_, err := readBuildCACertificate(t.TempDir(), "corp.pem")
+	if !errors.Is(err, getwdErr) || !strings.HasPrefix(err.Error(), readBuildCAMessage) {
+		t.Fatalf("error = %v, want the wrapped Getwd failure with the read prefix", err)
+	}
+}
+
+// TestReadBuildCACertificateReportsAnOpenFailure pins that an open failure is
+// returned before the descriptor is classified.
+func TestReadBuildCACertificateReportsAnOpenFailure(t *testing.T) {
+	openErr := errors.New("open boom")
+	previous := openBuildCAFile
+	t.Cleanup(func() { openBuildCAFile = previous })
+	openBuildCAFile = func(string, int, os.FileMode) (*os.File, error) { return nil, openErr }
+
+	caPath := writeCertificatePEM(t, t.TempDir(), "ca.pem", "outside")
+	_, err := readBuildCACertificate(t.TempDir(), caPath)
+	if !errors.Is(err, openErr) || !strings.HasPrefix(err.Error(), readBuildCAMessage) {
+		t.Fatalf("error = %v, want the wrapped open failure with the read prefix", err)
+	}
+}
+
+// TestReadBuildCACertificateReportsAStatFailure pins that a descriptor stat
+// failure is returned instead of being read as an unclassifiable file.
+func TestReadBuildCACertificateReportsAStatFailure(t *testing.T) {
+	statErr := errors.New("fstat boom")
+	previous := statBuildCAFile
+	t.Cleanup(func() { statBuildCAFile = previous })
+	statBuildCAFile = func(*os.File) (os.FileInfo, error) { return nil, statErr }
+
+	caPath := writeCertificatePEM(t, t.TempDir(), "ca.pem", "outside")
+	_, err := readBuildCACertificate(t.TempDir(), caPath)
+	if !errors.Is(err, statErr) || !strings.HasPrefix(err.Error(), readBuildCAMessage) {
+		t.Fatalf("error = %v, want the wrapped stat failure with the read prefix", err)
+	}
+}
+
+// TestTrimTrailingSeparators pins the loop's root guard and multi-separator
+// handling.
+func TestTrimTrailingSeparators(t *testing.T) {
+	tests := []struct {
+		path string
+		want string
+	}{
+		{path: "", want: ""},
+		{path: "/", want: "/"},
+		{path: "//", want: "/"},
+		{path: "///", want: "/"},
+		{path: "a/", want: "a"},
+		{path: "a//", want: "a"},
+		{path: "/a/", want: "/a"},
+		{path: "/a//", want: "/a"},
+		{path: "a", want: "a"},
+	}
+	for _, tt := range tests {
+		if got := trimTrailingSeparators(tt.path); got != tt.want {
+			t.Errorf("trimTrailingSeparators(%q) = %q, want %q", tt.path, got, tt.want)
+		}
+	}
+}
+
+// TestAppendCACertificateBlocksSkipsNonCertificateBlocks pins that a PEM block
+// with a certificate's DER but another type is not installed.
+func TestAppendCACertificateBlocksSkipsNonCertificateBlocks(t *testing.T) {
+	data := pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: testCertificateDER(t, "typed")})
+	blocks, found := appendCACertificateBlocks(nil, data, map[string]struct{}{})
+	if found || len(blocks) != 0 {
+		t.Fatalf("blocks = %d, found = %v, want the non-CERTIFICATE block skipped", len(blocks), found)
+	}
+}
+
+// TestAssembleBuildCACertificatesFailsWhenTheWorkingDirectoryIsGone pins that a
+// relative configured path whose absolute form cannot be computed fails as a
+// read error instead of reading an unresolved spelling.
+func TestAssembleBuildCACertificatesFailsWhenTheWorkingDirectoryIsGone(t *testing.T) {
+	projectRoot := t.TempDir()
+	dir := t.TempDir()
+	t.Chdir(dir)
+	if err := os.Remove(dir); err != nil {
+		t.Skipf("cannot remove cwd: %v", err)
+	}
+
+	_, err := assembleBuildCACertificates([]string{"corp.pem"}, projectRoot)
+	if err == nil || !strings.Contains(err.Error(), readBuildCAMessage) {
+		t.Fatalf("error = %v, want the read error from the failed absolute path", err)
+	}
+}
+
+// TestPathWithinRootReportsStatFailures pins the stat-error branches of the
+// containment walk through the statPath seam, without depending on a filesystem
+// race.
+func TestPathWithinRootReportsStatFailures(t *testing.T) {
+	root := t.TempDir()
+	candidate := filepath.Join(root, "ca.pem")
+	statErr := errors.New("stat boom")
+
+	t.Run("project root", func(t *testing.T) {
+		previous := statPath
+		t.Cleanup(func() { statPath = previous })
+		statPath = func(name string) (os.FileInfo, error) {
+			if name == root {
+				return nil, statErr
+			}
+			return os.Stat(name)
+		}
+
+		inside, err := pathWithinRoot(root, candidate)
+		if !errors.Is(err, statErr) || !strings.Contains(err.Error(), "stat project root") {
+			t.Fatalf("error = %v, want the root stat failure", err)
+		}
+		if inside {
+			t.Error("pathWithinRoot reported the root inside despite the stat failure")
+		}
+	})
+
+	t.Run("candidate", func(t *testing.T) {
+		previous := statPath
+		t.Cleanup(func() { statPath = previous })
+		statPath = func(name string) (os.FileInfo, error) {
+			if name == candidate {
+				return nil, statErr
+			}
+			return os.Stat(name)
+		}
+
+		inside, err := pathWithinRoot(root, candidate)
+		if !errors.Is(err, statErr) || !strings.Contains(err.Error(), "stat "+candidate) {
+			t.Fatalf("error = %v, want the candidate stat failure", err)
+		}
+		if inside {
+			t.Error("pathWithinRoot reported the candidate inside despite the stat failure")
+		}
+	})
+}
+
+// TestReadBuildCACertificateReportsAContainmentCheckError pins that a stat
+// failure during the containment walk is reported by the reader, not ignored.
+func TestReadBuildCACertificateReportsAContainmentCheckError(t *testing.T) {
+	projectRoot := t.TempDir()
+	caPath := writeCertificatePEM(t, t.TempDir(), "ca.pem", "outside")
+	realPath, err := filepath.EvalSymlinks(caPath)
+	if err != nil {
+		t.Fatalf("resolve %s: %v", caPath, err)
+	}
+	statErr := errors.New("stat boom")
+	previous := statPath
+	t.Cleanup(func() { statPath = previous })
+	statPath = func(name string) (os.FileInfo, error) {
+		if name == realPath {
+			return nil, statErr
+		}
+		return os.Stat(name)
+	}
+
+	_, err = readBuildCACertificate(projectRoot, caPath)
+	if !errors.Is(err, statErr) || !strings.Contains(err.Error(), "check build CA certificate") {
+		t.Fatalf("error = %v, want the containment check error", err)
+	}
+}
+
+// TestAssembleBuildCACertificatesResolvesParentTraversalAfterSymlinks pins
+// that a ".." after a symlinked directory is applied to the link target, not to
+// the lexical spelling: cleaning before EvalSymlinks would resolve the wrong
+// file (or a missing one).
+func TestAssembleBuildCACertificatesResolvesParentTraversalAfterSymlinks(t *testing.T) {
+	base := t.TempDir()
+	deep := filepath.Join(base, "a", "b")
+	if err := os.MkdirAll(deep, 0o755); err != nil {
+		t.Fatalf("create %s: %v", deep, err)
+	}
+	writeCertificatePEM(t, filepath.Join(base, "a"), "corp.pem", "resolved")
+	live := filepath.Join(base, "live")
+	if err := os.Symlink(deep, live); err != nil {
+		t.Fatalf("symlink %s: %v", live, err)
+	}
+	configured := live + string(filepath.Separator) + ".." + string(filepath.Separator) + "corp.pem"
+
+	bundle, err := assembleBuildCACertificates([]string{configured}, t.TempDir())
+	if err != nil {
+		t.Fatalf("assembleBuildCACertificates: %v", err)
+	}
+	if got, want := certificatePayloads(t, bundle), []string{"resolved"}; !reflect.DeepEqual(got, want) {
+		t.Errorf("bundle payloads = %v, want %v", got, want)
+	}
+}
+
+// TestReadBuildCACertificateRejectsAFIFO pins that a configured FIFO outside the
+// bind root cannot block the build: the descriptor is opened non-blocking and
+// classified before any read.
+func TestReadBuildCACertificateRejectsAFIFO(t *testing.T) {
+	projectRoot := t.TempDir()
+	fifo := filepath.Join(t.TempDir(), "ca.pem")
+	if err := syscall.Mkfifo(fifo, 0o600); err != nil {
+		t.Skipf("cannot create a FIFO: %v", err)
+	}
+
+	done := make(chan error, 1)
+	go func() {
+		_, err := readBuildCACertificate(projectRoot, fifo)
+		done <- err
+	}()
+	select {
+	case err := <-done:
+		if err == nil || !strings.Contains(err.Error(), "not a regular file") {
+			t.Fatalf("error = %v, want the non-regular-file rejection", err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("readBuildCACertificate blocked on a FIFO")
+	}
+}
+
+// TestReadBuildCACertificateRejectsASocket pins that opening a configured Unix
+// socket fails instead of treating it as a readable CA file.
+func TestReadBuildCACertificateRejectsASocket(t *testing.T) {
+	projectRoot := t.TempDir()
+	socketPath := filepath.Join(t.TempDir(), "ca.sock")
+	listener, err := net.Listen("unix", socketPath) //testenv:allow creates the local socket the reader must refuse
+	if err != nil {
+		t.Skipf("cannot create a Unix socket: %v", err)
+	}
+	defer listener.Close()
+
+	if _, err := readBuildCACertificate(projectRoot, socketPath); err == nil {
+		t.Fatal("readBuildCACertificate accepted a Unix socket")
+	}
+}
+
+// TestAssembleBuildCACertificatesSkipsInvalidCertificateBlocks pins that a
+// CERTIFICATE PEM block whose body is not valid X.509 is not trusted, and that a
+// configured file with only such blocks reports the filename.
+func TestAssembleBuildCACertificatesSkipsInvalidCertificateBlocks(t *testing.T) {
+	dir := t.TempDir()
+	var invalidPEM bytes.Buffer
+	if err := pem.Encode(
+		&invalidPEM,
+		&pem.Block{Type: "CERTIFICATE", Bytes: []byte("not a certificate")},
+	); err != nil {
+		t.Fatalf("encode invalid certificate: %v", err)
+	}
+	mixed := filepath.Join(dir, "mixed.pem")
+	if err := os.WriteFile(
+		mixed,
+		append(mustCertificatePEM(t, "valid"), invalidPEM.Bytes()...),
+		0o644,
+	); err != nil {
+		t.Fatalf("write %s: %v", mixed, err)
+	}
+	invalidOnly := filepath.Join(dir, "invalid.pem")
+	if err := os.WriteFile(invalidOnly, invalidPEM.Bytes(), 0o644); err != nil {
+		t.Fatalf("write %s: %v", invalidOnly, err)
+	}
+
+	bundle, err := assembleBuildCACertificates([]string{mixed}, t.TempDir())
+	if err != nil {
+		t.Fatalf("assembleBuildCACertificates: %v", err)
+	}
+	if got, want := certificatePayloads(t, bundle), []string{"valid"}; !reflect.DeepEqual(got, want) {
+		t.Errorf("bundle payloads = %v, want %v", got, want)
+	}
+
+	_, err = assembleBuildCACertificates([]string{invalidOnly}, t.TempDir())
+	if err == nil || !strings.Contains(err.Error(), invalidOnly) ||
+		!strings.Contains(err.Error(), "contains no certificate") {
+		t.Fatalf("error = %v, want a no-certificate error naming %s", err, invalidOnly)
+	}
+}
+
+// mustCertificatePEM returns one real self-signed certificate encoded as PEM.
+func mustCertificatePEM(t *testing.T, label string) []byte {
+	t.Helper()
+	return pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: testCertificateDER(t, label)})
+}
+
+// TestAssembleBuildCACertificatesFailsOnConfiguredFileWithoutCertificate pins
+// that an explicit CA file holding no certificate is an error naming the file.
+func TestAssembleBuildCACertificatesFailsOnConfiguredFileWithoutCertificate(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "key.pem")
+	if err := os.WriteFile(
+		path,
+		pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: []byte("x")}),
+		0o644,
+	); err != nil {
+		t.Fatalf("write %s: %v", path, err)
+	}
+
+	_, err := assembleBuildCACertificates([]string{path}, t.TempDir())
+	if err == nil || !strings.Contains(err.Error(), path) || !strings.Contains(err.Error(), "contains no certificate") {
+		t.Errorf("error = %v, want it to name %s and the missing certificate", err, path)
+	}
+}
+
+// TestAssembleBuildCACertificatesSkipsDiscoveredFileWithoutCertificate pins that
+// a discovered source holding no certificate is skipped, not treated as a
+// configured file and failed.
+func TestAssembleBuildCACertificatesSkipsDiscoveredFileWithoutCertificate(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "key.pem")
+	if err := os.WriteFile(
+		path,
+		pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: []byte("x")}),
+		0o644,
+	); err != nil {
+		t.Fatalf("write %s: %v", path, err)
+	}
+	t.Setenv(nodeExtraCACertsEnv, "")
+	stubBuildCASources(t, []string{path})
+
+	bundle, err := assembleBuildCACertificates(nil, "")
+	if err != nil {
+		t.Fatalf("assembleBuildCACertificates: %v", err)
+	}
+	if bundle != "" {
+		t.Errorf("bundle = %q, want empty for a discovered file without a certificate", bundle)
+	}
+}
+
+// TestAssembleBuildCACertificatesSkipsAbsentDiscoveredSource pins that a host
+// with no interception and no configuration passes no CA at all, so the build
+// trusts only the image's normal roots.
+func TestAssembleBuildCACertificatesSkipsAbsentDiscoveredSource(t *testing.T) {
+	dir := t.TempDir()
+	t.Setenv(nodeExtraCACertsEnv, "")
+	stubBuildCASources(t, []string{filepath.Join(dir, "missing.pem")})
+
+	bundle, err := assembleBuildCACertificates(nil, "")
+	if err != nil {
+		t.Fatalf("assembleBuildCACertificates: %v", err)
+	}
+	if bundle != "" {
+		t.Errorf("bundle = %q, want empty when no CA is configured or discovered", bundle)
+	}
+}
+
+// TestBuildContextCarriesALargeBuildCACertificate pins that the CA bundle
+// travels as a build-context file rather than a build arg: a bundle larger than
+// the ~128 KiB per-variable environment limit must reach the context intact. The
+// tool base's COPY depends on the entry existing even when no CA is configured,
+// so the empty case is pinned too.
+func TestBuildContextCarriesALargeBuildCACertificate(t *testing.T) {
+	bundle := strings.Repeat("-----BEGIN CERTIFICATE-----\nYWJj\n-----END CERTIFICATE-----\n", 3000)
+	if len(bundle) <= 128*1024 {
+		t.Fatalf("test bundle = %d bytes, want it above the 128 KiB environment limit", len(bundle))
+	}
+
+	var buildContext bytes.Buffer
+	if err := writeDockerfileTar(&buildContext, []byte("FROM scratch\n"), bundle); err != nil {
+		t.Fatalf("writeDockerfileTar: %v", err)
+	}
+	entries, modes := readTarEntries(t, &buildContext)
+	if got := entries[buildCACertificatesAsset]; got != bundle {
+		t.Errorf(
+			"tar entry %q carries %d bytes, want the %d-byte bundle",
+			buildCACertificatesAsset,
+			len(got),
+			len(bundle),
+		)
+	}
+	if got := modes[buildCACertificatesAsset]; got != 0o644 {
+		t.Errorf("tar entry %q mode = %o, want 644", buildCACertificatesAsset, got)
+	}
+
+	var empty bytes.Buffer
+	if err := writeDockerfileTar(&empty, []byte("FROM scratch\n"), ""); err != nil {
+		t.Fatalf("writeDockerfileTar with no CA: %v", err)
+	}
+	emptyEntries, _ := readTarEntries(t, &empty)
+	if got, ok := emptyEntries[buildCACertificatesAsset]; !ok || got != "" {
+		t.Errorf(
+			"entry %q = %q (present %t), want an empty file so the COPY resolves",
+			buildCACertificatesAsset,
+			got,
+			ok,
+		)
+	}
+}
+
+// TestBuildContextCarriesALargeBuildCACertificateForBuildKit pins the same
+// large-bundle delivery on the BuildKit filesync path.
+func TestBuildContextCarriesALargeBuildCACertificateForBuildKit(t *testing.T) {
+	bundle := strings.Repeat("-----BEGIN CERTIFICATE-----\nYWJj\n-----END CERTIFICATE-----\n", 3000)
+	if len(bundle) <= 128*1024 {
+		t.Fatalf("test bundle = %d bytes, want it above the 128 KiB environment limit", len(bundle))
+	}
+
+	dir := t.TempDir()
+	if err := writeBuildKitContext(dir, []byte("FROM scratch\n"), bundle); err != nil {
+		t.Fatalf("writeBuildKitContext: %v", err)
+	}
+	got, err := os.ReadFile(filepath.Join(dir, buildCACertificatesAsset))
+	if err != nil {
+		t.Fatalf("read %s: %v", buildCACertificatesAsset, err)
+	}
+	if string(got) != bundle {
+		t.Errorf("%s carries %d bytes, want the %d-byte bundle", buildCACertificatesAsset, len(got), len(bundle))
 	}
 }

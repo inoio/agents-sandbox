@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"fmt"
 	"sort"
+	"strconv"
 	"strings"
 
 	"github.com/inoio/agents-sandbox/internal/agent"
@@ -34,8 +35,14 @@ type parsedProjectDockerfile struct {
 	// topLevelLines is raw's top-level line indices (comments, blank lines, and
 	// instruction starts), shared by the diagnostic scan.
 	topLevelLines []int
+	// instructionLines is raw's instruction-start indices, shared by the
+	// stage-reference scan so it uses the full file's escape directive.
+	instructionLines []int
 	// lastFrom is the index in lines of the last FROM instruction, or -1.
 	lastFrom int
+	// earlierStageCount is the number of project stages declared before the
+	// final FROM; renderer-owned stages follow them in the rendered Dockerfile.
+	earlierStageCount int
 	// stageBase maps each declared stage alias to the image token it builds on.
 	stageBase map[string]string
 	// finalRef is the final stage's base resolved through the stage aliases.
@@ -61,14 +68,23 @@ func parseProjectDockerfile(data []byte) parsedProjectDockerfile {
 	p.lines = dockerfileLines(data)
 	var instructionLines []int
 	instructionLines, p.topLevelLines = dockerfileLineIndices(p.lines)
+	p.instructionLines = instructionLines
 	// lastFrom is only ever compared with < 0 and used as a non-negative slice
 	// bound, so any negative sentinel is equivalent.
 	// gomutants:disable-next-line INTEGER_INCREMENT reason="lastFrom is only compared with < 0 and sliced from a non-negative index so -1 and -2 are indistinguishable"
 	p.lastFrom = -1
+	fromCount := 0
 	for _, i := range instructionLines {
 		if keyword, _ := instruction(string(p.lines[i])); keyword == fromInstruction {
 			p.lastFrom = i
+			fromCount++
 		}
+	}
+	// gomutants:disable-next-line CONDITIONALS_BOUNDARY reason="at lastFrom 0 the last FROM is the first FROM, so fromCount-1 is 0 either way"
+	// gomutants:disable-next-line INTEGER_DECREMENT reason="a project without a FROM has an empty body, so the negative sentinel is never read"
+	// gomutants:disable-next-line INTEGER_INCREMENT reason="at lastFrom 0 the last FROM is the first FROM, so fromCount-1 is 0 either way"
+	if p.lastFrom >= 0 {
+		p.earlierStageCount = fromCount - 1
 	}
 	lastImage, stageBase := scanFromStagesFrom(p.lines, instructionLines)
 	p.stageBase = stageBase
@@ -218,6 +234,116 @@ func (p parsedProjectDockerfile) reservedAliasError() error {
 	return fmt.Errorf("project Dockerfile declares reserved stage alias(es): %s", strings.Join(collided, ", "))
 }
 
+// reservedReferenceError rejects a project Dockerfile whose final stage builds
+// on one of the renderer's reserved stage aliases, directly or through the
+// project's own aliases. Those stages are emitted before the custom base stage,
+// so such a FROM would make the runner inherit the tool-stage CA trust and the
+// CA-only environment. An ordinary custom base is not reserved.
+//
+// A build-argument reference in the final FROM is refused rather than resolved:
+// the launcher cannot know the value a builder will substitute, and the base
+// digest lookup reads the literal token. A literal base keeps the reserved-stage
+// check conclusive.
+func (p parsedProjectDockerfile) reservedReferenceError() error {
+	if strings.Contains(p.finalRef, "$") {
+		return fmt.Errorf(
+			"project Dockerfile final FROM %q references a build argument; use a literal base image",
+			p.finalRef,
+		)
+	}
+	for _, alias := range reservedStageAliases {
+		if strings.EqualFold(p.finalRef, alias) || imageRefMatches(p.finalRef, alias) {
+			return fmt.Errorf(
+				"project Dockerfile builds its final stage on the reserved stage %q; use a different base image",
+				alias,
+			)
+		}
+	}
+	return nil
+}
+
+// reservedStageReferenceError rejects a project instruction that can reach a
+// renderer-owned stage, in any project stage rather than only the final one. The
+// runner does not inherit those stages, but a cross-stage copy or BuildKit RUN
+// mount could still carry the tool stage's build CA trust store into the runner,
+// and an earlier project stage could launder it into the final stage.
+func (p parsedProjectDockerfile) reservedStageReferenceError() error {
+	escape := escapeToken(p.lines)
+	for _, i := range p.instructionLines {
+		keyword, rest := instruction(logicalInstructionText(p.lines, i, escape))
+		if keyword == onbuildInstruction {
+			keyword, rest = instruction(rest)
+		}
+		stageFroms, ok := reservedStageFroms(keyword)
+		if !ok {
+			continue
+		}
+		for _, flag := range builderFlags(rest, escape) {
+			for _, from := range stageFroms(flag) {
+				if err := p.reservedStageValueError(from); err != nil {
+					return err
+				}
+			}
+		}
+	}
+	return nil
+}
+
+// reservedStageFroms returns the stage references an instruction's builder
+// flags can carry, or false when the instruction cannot reach another stage.
+func reservedStageFroms(keyword string) (func(string) []string, bool) {
+	switch keyword {
+	case copyInstruction, addInstruction:
+		return func(flag string) []string {
+			if from, ok := flagValue(flag, "from"); ok {
+				return []string{from}
+			}
+			return nil
+		}, true
+	case runInstruction:
+		return func(flag string) []string {
+			if mount, ok := flagValue(flag, "mount"); ok {
+				return mountFromValues(mount)
+			}
+			return nil
+		}, true
+	default:
+		return nil, false
+	}
+}
+
+// reservedStageValueError rejects a stage reference that names a reserved stage
+// by alias, image reference spelling, or renderer-owned stage index.
+func (p parsedProjectDockerfile) reservedStageValueError(value string) error {
+	for _, alias := range reservedStageAliases {
+		if strings.EqualFold(value, alias) || imageRefMatches(value, alias) {
+			return fmt.Errorf(
+				"project Dockerfile references the reserved stage %q; the tool stages are not available to the project body",
+				alias,
+			)
+		}
+	}
+	if index, err := strconv.Atoi(value); err == nil && index >= p.earlierStageCount {
+		return fmt.Errorf(
+			"project Dockerfile references stage index %d, which names a renderer-owned stage; use one of the project's own stages",
+			index,
+		)
+	}
+	return nil
+}
+
+// reservedError reports the reserved-alias and reserved-reference violations the
+// renderer refuses.
+func (p parsedProjectDockerfile) reservedError() error {
+	if err := p.reservedAliasError(); err != nil {
+		return err
+	}
+	if err := p.reservedReferenceError(); err != nil {
+		return err
+	}
+	return p.reservedStageReferenceError()
+}
+
 // render composes the per-project runner Dockerfile from per-tool multistage
 // stages. The node/agent/docker stages build on a tool-owned
 // agents-sandbox-toolbase (pinned debian:trixie-slim plus curl, ca-certificates,
@@ -232,23 +358,23 @@ func (p parsedProjectDockerfile) reservedAliasError() error {
 // the content identity and invalidates that stage's install layer even when the
 // builder does not fold the version build arg into the cache key.
 //
-// It returns an error when the project Dockerfile declares a reserved stage
-// alias.
+// It returns an error when the project Dockerfile declares or builds on a
+// reserved stage alias.
 func (p parsedProjectDockerfile) render(
 	a agent.Agent,
 	agentVersion string,
 	docker options.DockerSetting,
 ) ([]byte, error) {
-	if err := p.reservedAliasError(); err != nil {
+	if err := p.reservedError(); err != nil {
 		return nil, err
 	}
 	return p.renderValid(a, agentVersion, docker), nil
 }
 
-// renderValid renders a project Dockerfile that declares no reserved stage
-// alias, the only reason render fails. That depends on the project Dockerfile
-// alone, not on the agent version or docker setting, so a re-render of an
-// accepted project cannot fail.
+// renderValid renders a project Dockerfile that declares no reserved stage alias
+// and does not build on one, the only reasons render fails. That depends on the
+// project Dockerfile alone, not on the agent version or docker setting, so a
+// re-render of an accepted project cannot fail.
 func (p parsedProjectDockerfile) renderValid(
 	a agent.Agent,
 	agentVersion string,

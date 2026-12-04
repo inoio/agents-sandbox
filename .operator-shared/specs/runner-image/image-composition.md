@@ -1,6 +1,6 @@
 ---
 description: Contract for how the per-project runner Dockerfile is composed into per-tool multistage stages so tool-owned layers (apt tools, node, agent, docker) cache independently of the user body, the base, and each other; includes when the node stage is emitted (agent node dependency), the native vs npm agent install methods, and the `dind` → `docker` rename with deprecated aliases.
-read_if: Changing RenderDockerfile/stage composition, image layer caching, which agents need node, agent install methods (native installer vs npm), the `ImageSpec.OwnsToolTree` tool-tree ownership (`COPY --chown=dev:dev`, the `devUserBlock` `dev`-group guarantee), the `ImageSpec.RunnerCommand` runner-stage setup (`/etc/grok/requirements.toml`), the dind/docker switch or marker, the Dockerfile-content docker enablement, its explicit-config precedence and the shared docker/dind source precedence (`viperconfig.EffectiveDockerSource`), the unified dockerfile diagnostics, custom-base handling, the node pin/libatomic dependency (node-removal direction), tool install paths (/opt/agents-sandbox), login-shell PATH handling (AGENTS_SANDBOX_IMAGE_PATH, the /etc/profile.d merge script), the dockerd storage driver (fuse-overlayfs with a vfs fallback), or the rootless engine's build-time prerequisites.
+read_if: Changing RenderDockerfile/stage composition, image layer caching, build-time CA trust in the tool stages (`build-ca-certificates`/`agents-sandbox-build-ca.crt`/`NODE_EXTRA_CA_CERTS`/`UV_NATIVE_TLS`), which agents need node, agent install methods (native installer vs npm), the `ImageSpec.OwnsToolTree` tool-tree ownership (`COPY --chown=dev:dev`, the `devUserBlock` `dev`-group guarantee), the `ImageSpec.RunnerCommand` runner-stage setup (`/etc/grok/requirements.toml`), the dind/docker switch or marker, the Dockerfile-content docker enablement, its explicit-config precedence and the shared docker/dind source precedence (`viperconfig.EffectiveDockerSource`), the unified dockerfile diagnostics, custom-base handling, the node pin/libatomic dependency (node-removal direction), tool install paths (/opt/agents-sandbox), login-shell PATH handling (AGENTS_SANDBOX_IMAGE_PATH, the /etc/profile.d merge script), the dockerd storage driver (fuse-overlayfs with a vfs fallback), or the rootless engine's build-time prerequisites.
 ---
 
 # Runner image composition and tool-layer caching
@@ -24,7 +24,7 @@ Stages (deterministic reserved aliases; managed and custom differ only in the ba
 
 ```
 [earlier user stages]                          # custom only; preserved
-FROM debian:trixie-slim AS agents-sandbox-toolbase     # tool-owned; + curl ca-certificates tar
+FROM debian:trixie-slim AS agents-sandbox-toolbase     # tool-owned; + curl ca-certificates tar, trusts the context CA bundle
 FROM agents-sandbox-toolbase AS agents-sandbox-node    # only when the agent requires node
   ARG NODE_VERSION=<nodeVersion>               # node -> /opt/agents-sandbox
 FROM <agents-sandbox-node | agents-sandbox-toolbase> AS agents-sandbox-agent
@@ -43,6 +43,31 @@ The tool stages build on the tool-owned `agents-sandbox-toolbase` (a pinned `deb
 `ca-certificates`, and `tar`), not on the user's base, so a custom base needs neither `curl` nor `tar` inside the image
 and the tool layers cache across bases. The tool base is never part of the runner's lineage; the runner still builds on
 `agents-sandbox-base` (the managed block or the custom base).
+
+**Build-time CA trust.** A runner-image build inside a TLS-intercepting environment runs its tool stages' HTTPS
+downloads through that interception, so the tool base takes a PEM bundle as a build-context file
+(`agents-sandbox-build-ca.crt`): the files configured in `build-ca-certificates`, then the CAs the active runtime
+publishes (`/.msb/tls/host-cas.pem`, `/.msb/tls/ca.pem`). Discovery reads only those runtime paths; an inherited
+`NODE_EXTRA_CA_CERTS` is not a discovery source, so any CA outside the active runtime is an explicit configuration
+choice. At build time, a configured path must resolve (symlinks included) outside the host directory bound at
+`/workspace` (`git.Identity.BindRoot`); a configured or resolved path inside it is rejected, because it could change
+after the operator approved the configuration, and the bytes are read from the resolved path. This is a containment
+rule, not a writability proof: an outside worktree's shared git dir and configured read-write mounts are also
+agent-reachable and are not checked. A context file keeps the bundle out of the per-variable environment limit. The bundle is empty on a host that
+neither intercepts nor configures one, and the tool base's `COPY` always finds the file; the empty case leaves the
+block a no-op. The tool base writes it to
+`/usr/local/share/ca-certificates/agents-sandbox-build-ca.crt`, rebuilds the system bundle from that directory with
+`update-ca-certificates`, and points the runtimes that keep their own store at it (`NODE_EXTRA_CA_CERTS`,
+`UV_NATIVE_TLS`). The block is constant in the
+rendered Dockerfile, so the content identity stays reproducible; the bundle is host-dependent and is not part of the
+identity. The trust lives only in the tool stages, which the runner copies from, so the installed certificate store and
+the CA-only env do not reach the final image. The renderer refuses a final `FROM` that builds on a reserved stage, a
+final `FROM` that references a build argument (whose value it cannot resolve), and any project-stage `COPY`/`ADD` or
+BuildKit `RUN --mount` that names a reserved stage, so the modified store cannot enter the runner through those
+routes. The bundle file
+is in the same synthetic build context as the project body, so a body that broadly copies the context (`COPY . …`)
+also copies the public certificate, though nothing installs or trusts it there. A project Dockerfile body and
+`docker run` still need the docker CA recipe.
 
 **Tool-tree ownership handover.** A plain `COPY --from=agents-sandbox-agent /opt/agents-sandbox /opt/agents-sandbox`
 preserves the source stage's root ownership, so the runner sets the owner at copy time. An agent whose install self-writes

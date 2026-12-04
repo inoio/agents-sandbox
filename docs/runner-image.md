@@ -16,7 +16,13 @@ The image is built to rebuild fast and stay lean. Its tools — the base CLI too
 optional Docker engine — live in separate build stages whose layers are reused unchanged, so editing your project's
 Dockerfile body does not re-run the tool installs, and the same tool layers are shared across every project on the machine. Node
 is present only for the agent that needs it, and the image build's downloads need no `curl` or `tar` from your base — they
-run on the tool base.
+run on the tool base. The tool stages also trust the CA a TLS-intercepting environment publishes (the sandbox's
+interception CA, or the host CA bundle a sandbox ships) plus any files listed in `build-ca-certificates`, so the agent
+and Node downloads succeed without adding the CA to your project Dockerfile; that trust and its CA-only environment
+never reach the final image. The bundle is one of the synthetic build context's files, so a project body that broadly
+copies the context (`COPY . …`) copies the public certificate too, without installing or trusting it. A project
+Dockerfile body that fetches over HTTPS still needs the CA — see
+[Trust the CA in Docker]({% link recipes/docker-ca-trust.md %}).
 
 ## Building and managing images
 

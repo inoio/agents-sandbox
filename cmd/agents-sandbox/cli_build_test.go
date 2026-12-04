@@ -900,3 +900,99 @@ func TestBuildCommandLeavesBuildCacheOffByDefault(t *testing.T) {
 		t.Errorf("CacheFrom/CacheTo = %v/%v, want nil/nil by default", got.CacheFrom, got.CacheTo)
 	}
 }
+
+// TestBuildCommandCarriesBuildCACertificates pins that the standalone build
+// passes the configured extra CA files to the image build, so a build behind a
+// corporate TLS proxy can trust its CA.
+func TestBuildCommandCarriesBuildCACertificates(t *testing.T) {
+	// Run from a subdirectory, so the bind root (the checkout root) differs from
+	// the working directory and the ProjectRoot assertion below can tell them
+	// apart.
+	cwd := subdirectoryOfProject(t)
+	t.Setenv("AGENTS_SANDBOX_BUILD_CA_CERTIFICATES", "/etc/ssl/certs/corp.pem,/etc/ssl/certs/extra.pem")
+	cmd, _ := setupCommandFixtures(t, cmdBuild)
+
+	key := state.Key{Slug: git.MustCheckoutSlug(), Agent: defaultAgentName}
+	if err := seedHomeState(key, state.HomeState{HomeVolume: "home-vol"}); err != nil {
+		t.Fatalf("seed state: %v", err)
+	}
+
+	var got image.BuildOptions
+	withMockBuildRunnerImage(t, func(
+		_ context.Context,
+		_ docker.Client,
+		_ msb.ImageStore,
+		_ configpaths.ConfigPaths,
+		_ agent.Agent,
+		_ string,
+		_ []byte,
+		opts image.BuildOptions,
+		_ termio.UI,
+	) (image.ImageInfo, error) {
+		got = opts
+		return image.ImageInfo{AgentVersion: "9.9.9"}, nil
+	})
+
+	if err := cmd.Execute(); err != nil {
+		t.Fatalf("build: %v", err)
+	}
+	want := []string{"/etc/ssl/certs/corp.pem", "/etc/ssl/certs/extra.pem"}
+	if !slices.Equal(got.BuildCACertificates, want) {
+		t.Errorf("BuildCACertificates = %v, want %v", got.BuildCACertificates, want)
+	}
+	identity, err := git.ResolveIdentity(".")
+	if err != nil {
+		t.Fatalf("resolve identity: %v", err)
+	}
+	if got.ProjectRoot != identity.BindRoot {
+		t.Errorf("ProjectRoot = %q, want the /workspace bind root %q", got.ProjectRoot, identity.BindRoot)
+	}
+	if got.ProjectRoot == cwd {
+		t.Errorf("ProjectRoot = %q equals the working directory; it must be the bind root", got.ProjectRoot)
+	}
+}
+
+// TestBuildCommandLeavesBuildCACertificatesOffByDefault pins that a build
+// without the key passes no extra CA files.
+func TestBuildCommandLeavesBuildCACertificatesOffByDefault(t *testing.T) {
+	initTestProjectDir(t)
+	t.Setenv("AGENTS_SANDBOX_BUILD_CA_CERTIFICATES", "")
+	cmd, _ := setupCommandFixtures(t, cmdBuild)
+
+	key := state.Key{Slug: git.MustCheckoutSlug(), Agent: defaultAgentName}
+	if err := seedHomeState(key, state.HomeState{HomeVolume: "home-vol"}); err != nil {
+		t.Fatalf("seed state: %v", err)
+	}
+
+	var got image.BuildOptions
+	withMockBuildRunnerImage(t, func(
+		_ context.Context,
+		_ docker.Client,
+		_ msb.ImageStore,
+		_ configpaths.ConfigPaths,
+		_ agent.Agent,
+		_ string,
+		_ []byte,
+		opts image.BuildOptions,
+		_ termio.UI,
+	) (image.ImageInfo, error) {
+		got = opts
+		return image.ImageInfo{AgentVersion: "9.9.9"}, nil
+	})
+
+	if err := cmd.Execute(); err != nil {
+		t.Fatalf("build: %v", err)
+	}
+	if got.BuildCACertificates != nil {
+		t.Errorf("BuildCACertificates = %v, want nil by default", got.BuildCACertificates)
+	}
+}
+
+// TestBuildCACertificatesFromContextWithoutResolver pins that a command path
+// that never stored a resolver contributes no CA files, rather than dereferencing
+// the absent config.
+func TestBuildCACertificatesFromContextWithoutResolver(t *testing.T) {
+	if got := buildCACertificatesFromContext(context.Background()); got != nil {
+		t.Errorf("buildCACertificatesFromContext = %v, want nil without a resolver", got)
+	}
+}

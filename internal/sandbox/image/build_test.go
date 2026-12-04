@@ -6,6 +6,7 @@ import (
 	"errors"
 	"io"
 	"os"
+	"path/filepath"
 	"reflect"
 	"slices"
 	"strings"
@@ -1442,6 +1443,10 @@ func TestBuildWarnsIgnoredWorktreeConfig(t *testing.T) {
 // solve options the build constructs from the request.
 func TestBuildRequestCarriesCacheEntries(t *testing.T) {
 	clearActionsCacheEnv(t)
+	// The test must not read the host's sandbox CA: stub the discovery sources
+	// to a nonexistent path, the way the CA tests do.
+	t.Setenv(nodeExtraCACertsEnv, "")
+	stubBuildCASources(t, []string{filepath.Join(t.TempDir(), "absent.pem")})
 
 	var captured buildkitclient.SolveOpt
 	stubBuildKitClient(t, &fakeBuildKitSolver{solve: func(
@@ -1486,6 +1491,175 @@ func TestBuildRequestCarriesCacheEntries(t *testing.T) {
 	}
 	if !reflect.DeepEqual(captured.CacheExports, wantExports) {
 		t.Errorf("CacheExports = %#v, want %#v", captured.CacheExports, wantExports)
+	}
+}
+
+// TestBuildRequestCarriesBuildCACertificates pins the build-time CA trust wiring: a
+// CA supplied through BuildOptions.BuildCACertificates reaches the BuildKit solve
+// as a build-context file, not a build arg, which lets the tool stages' HTTPS
+// downloads succeed inside an intercepted VM without hitting the per-variable
+// environment limit.
+func TestBuildRequestCarriesBuildCACertificates(t *testing.T) {
+	clearActionsCacheEnv(t)
+
+	dir := t.TempDir()
+	caPath := writeCertificatePEM(t, dir, "ca.pem", "added")
+	certificate, err := os.ReadFile(caPath)
+	if err != nil {
+		t.Fatalf("read CA: %v", err)
+	}
+	t.Setenv(nodeExtraCACertsEnv, "")
+	stubBuildCASources(t, []string{filepath.Join(dir, "missing.pem")})
+
+	var capturedContext []byte
+	stubBuildKitClient(t, &fakeBuildKitSolver{solve: func(
+		_ context.Context, _ *llb.Definition, opt buildkitclient.SolveOpt, _ chan *buildkitclient.SolveStatus,
+	) {
+		if _, ok := opt.FrontendAttrs["build-arg:BUILD_CA_CERTIFICATES"]; ok {
+			t.Error("the CA bundle must not travel as a build arg")
+		}
+		contextFile, err := opt.LocalMounts["context"].Open(buildCACertificatesAsset)
+		if err != nil {
+			t.Fatalf("open %s in the build context: %v", buildCACertificatesAsset, err)
+		}
+		defer contextFile.Close()
+		capturedContext, err = io.ReadAll(contextFile)
+		if err != nil {
+			t.Fatalf("read %s from the build context: %v", buildCACertificatesAsset, err)
+		}
+	}})
+	dockertest.WithDockerMock(t, &dockertest.MockDockerClient{
+		PingFn: func(_ context.Context, _ client.PingOptions) (client.PingResult, error) {
+			return client.PingResult{BuilderVersion: build.BuilderBuildKit}, nil
+		},
+		ImageInspectFn: func(_ context.Context, _ string, _ ...client.ImageInspectOption) (client.ImageInspectResult, error) {
+			return client.ImageInspectResult{ID: "sha256:base"}, nil
+		},
+	})
+
+	req := testBuildRequest([]byte("FROM debian:trixie-slim\n"), "", "", "", imageIdentity{})
+	if err := buildFromPlan(
+		context.Background(),
+		docker.Get(),
+		agentOpencode(t),
+		req.plan,
+		"tag",
+		BuildOptions{BuildCACertificates: []string{caPath}, ProjectRoot: t.TempDir()},
+		&termiotest.Mock{},
+	); err != nil {
+		t.Fatalf("buildFromPlan: %v", err)
+	}
+
+	if !bytes.Equal(capturedContext, certificate) {
+		t.Errorf("context file %s = %q, want %q", buildCACertificatesAsset, capturedContext, certificate)
+	}
+}
+
+// TestBuildFromPlanFailsOnUnreadableBuildCACertificate pins that a configured CA
+// the tool stages must trust stops the build before any image work, naming the
+// file, rather than silently building an image that does not trust it.
+func TestBuildFromPlanFailsOnUnreadableBuildCACertificate(t *testing.T) {
+	clearActionsCacheEnv(t)
+	t.Setenv(nodeExtraCACertsEnv, "")
+	stubBuildCASources(t, nil)
+
+	inspected := false
+	dockertest.WithDockerMock(t, &dockertest.MockDockerClient{
+		ImageInspectFn: func(_ context.Context, _ string, _ ...client.ImageInspectOption) (client.ImageInspectResult, error) {
+			inspected = true
+			return client.ImageInspectResult{}, nil
+		},
+	})
+
+	caPath := filepath.Join(t.TempDir(), "missing.pem")
+	req := testBuildRequest([]byte("FROM debian:trixie-slim\n"), "", "", "", imageIdentity{})
+	err := buildFromPlan(
+		context.Background(),
+		docker.Get(),
+		agentOpencode(t),
+		req.plan,
+		"tag",
+		BuildOptions{BuildCACertificates: []string{caPath}, ProjectRoot: t.TempDir()},
+		&termiotest.Mock{},
+	)
+	if inspected {
+		t.Error("buildFromPlan inspected an image before reporting the unreadable CA")
+	}
+	if !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("buildFromPlan error = %v, want it to wrap os.ErrNotExist", err)
+	}
+	if !strings.Contains(err.Error(), caPath) {
+		t.Errorf("error = %v, want it to name %s", err, caPath)
+	}
+}
+
+// TestBuildFromPlanRejectsBuildCACertificateInsideTheBindRoot pins the guard
+// through the build entry point and the caller's bind root: a CA inside the
+// enclosing checkout is rejected even when the launcher is started from a
+// subdirectory that does not contain it. Falling back to CWD would accept it.
+func TestBuildFromPlanRejectsBuildCACertificateInsideTheBindRoot(t *testing.T) {
+	clearActionsCacheEnv(t)
+	t.Setenv(nodeExtraCACertsEnv, "")
+	stubBuildCASources(t, nil)
+
+	bindRoot := t.TempDir()
+	caPath := writeCertificatePEM(t, bindRoot, "ca.pem", "inside")
+	subdirectory := filepath.Join(bindRoot, "sub")
+	if err := os.Mkdir(subdirectory, 0o755); err != nil {
+		t.Fatalf("create %s: %v", subdirectory, err)
+	}
+	t.Chdir(subdirectory)
+
+	inspected := false
+	dockertest.WithDockerMock(t, &dockertest.MockDockerClient{
+		ImageInspectFn: func(_ context.Context, _ string, _ ...client.ImageInspectOption) (client.ImageInspectResult, error) {
+			inspected = true
+			return client.ImageInspectResult{}, nil
+		},
+	})
+
+	req := testBuildRequest([]byte("FROM debian:trixie-slim\n"), "", "", "", imageIdentity{})
+	err := buildFromPlan(
+		context.Background(),
+		docker.Get(),
+		agentOpencode(t),
+		req.plan,
+		"tag",
+		BuildOptions{BuildCACertificates: []string{caPath}, ProjectRoot: bindRoot},
+		&termiotest.Mock{},
+	)
+	if inspected {
+		t.Error("buildFromPlan inspected an image before rejecting the inside-checkout CA")
+	}
+	if err == nil || !strings.Contains(err.Error(), "inside the /workspace bind root") {
+		t.Fatalf("buildFromPlan error = %v, want the inside-checkout rejection", err)
+	}
+	if !strings.Contains(err.Error(), caPath) {
+		t.Errorf("error = %v, want it to name %s", err, caPath)
+	}
+}
+
+// TestBuildFromPlanFailsClosedWithoutABindRoot pins that a configured CA with no
+// project bind root stops the build instead of silently skipping the containment
+// check.
+func TestBuildFromPlanFailsClosedWithoutABindRoot(t *testing.T) {
+	clearActionsCacheEnv(t)
+	t.Setenv(nodeExtraCACertsEnv, "")
+	stubBuildCASources(t, nil)
+
+	caPath := writeCertificatePEM(t, t.TempDir(), "ca.pem", "outside")
+	req := testBuildRequest([]byte("FROM debian:trixie-slim\n"), "", "", "", imageIdentity{})
+	err := buildFromPlan(
+		context.Background(),
+		docker.Get(),
+		agentOpencode(t),
+		req.plan,
+		"tag",
+		BuildOptions{BuildCACertificates: []string{caPath}},
+		&termiotest.Mock{},
+	)
+	if err == nil || !strings.Contains(err.Error(), "require the project bind root") {
+		t.Fatalf("buildFromPlan error = %v, want the missing-bind-root failure", err)
 	}
 }
 
