@@ -2,10 +2,11 @@ package image
 
 import "strings"
 
-// fromInstruction, copyInstruction, and addInstruction are Dockerfile
-// instruction keywords, upper-cased.
+// fromInstruction, runInstruction, copyInstruction, and addInstruction are
+// Dockerfile instruction keywords, upper-cased.
 const (
 	fromInstruction = "FROM"
+	runInstruction  = "RUN"
 	copyInstruction = "COPY"
 	addInstruction  = "ADD"
 )
@@ -26,7 +27,7 @@ var dockerfileInstructions = map[string]struct{}{
 	"LABEL":         {},
 	"MAINTAINER":    {},
 	"ONBUILD":       {},
-	"RUN":           {},
+	runInstruction:  {},
 	"SHELL":         {},
 	"STOPSIGNAL":    {},
 	"USER":          {},

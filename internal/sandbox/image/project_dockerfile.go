@@ -248,7 +248,7 @@ func (p parsedProjectDockerfile) reservedReferenceError() error {
 		)
 	}
 	for _, alias := range reservedStageAliases {
-		if imageRefMatches(p.finalRef, alias) {
+		if strings.EqualFold(p.finalRef, alias) || imageRefMatches(p.finalRef, alias) {
 			return fmt.Errorf(
 				"project Dockerfile builds its final stage on the reserved stage %q; use a different base image",
 				alias,
@@ -258,37 +258,69 @@ func (p parsedProjectDockerfile) reservedReferenceError() error {
 	return nil
 }
 
-// reservedBodyReferenceError rejects a final-stage COPY or ADD that copies from
-// a renderer-owned stage. The runner does not inherit those stages, but an
-// explicit cross-stage copy could still carry the tool stage's build CA trust
-// store into the runner.
+// reservedBodyReferenceError rejects a final-stage instruction that can reach a
+// renderer-owned stage. The runner does not inherit those stages, but an
+// explicit cross-stage copy or a BuildKit RUN mount could still carry the tool
+// stage's build CA trust store into the runner.
 func (p parsedProjectDockerfile) reservedBodyReferenceError() error {
 	instructionLines, _ := dockerfileLineIndices(p.bodyLines)
+	escape := escapeToken(p.bodyLines)
 	for _, i := range instructionLines {
-		keyword, rest := instruction(string(p.bodyLines[i]))
-		if keyword != copyInstruction && keyword != addInstruction {
+		keyword, rest := instruction(logicalInstructionText(p.bodyLines, i, escape))
+		stageFroms, ok := reservedStageFroms(keyword)
+		if !ok {
 			continue
 		}
-		for field := range strings.FieldsSeq(rest) {
-			from, ok := strings.CutPrefix(field, "--from=")
-			if !ok {
-				continue
-			}
-			for _, alias := range reservedStageAliases {
-				if imageRefMatches(from, alias) {
-					return fmt.Errorf(
-						"project Dockerfile copies from the reserved stage %q; the tool stages are not available to the project body",
-						alias,
-					)
+		for _, flag := range builderFlags(rest, escape) {
+			for _, from := range stageFroms(flag) {
+				if err := p.reservedStageValueError(from); err != nil {
+					return err
 				}
 			}
-			if index, err := strconv.Atoi(from); err == nil && index >= p.earlierStageCount {
-				return fmt.Errorf(
-					"project Dockerfile copies from stage index %d, which names a renderer-owned stage; copy from one of the project's own stages",
-					index,
-				)
-			}
 		}
+	}
+	return nil
+}
+
+// reservedStageFroms returns the stage references an instruction's builder
+// flags can carry, or false when the instruction cannot reach another stage.
+func reservedStageFroms(keyword string) (func(string) []string, bool) {
+	switch keyword {
+	case copyInstruction, addInstruction:
+		return func(flag string) []string {
+			if from, ok := flagValue(flag, "from"); ok {
+				return []string{from}
+			}
+			return nil
+		}, true
+	case runInstruction:
+		return func(flag string) []string {
+			if mount, ok := flagValue(flag, "mount"); ok {
+				return mountFromValues(mount)
+			}
+			return nil
+		}, true
+	default:
+		return nil, false
+	}
+}
+
+// reservedStageValueError rejects a stage reference that names a reserved stage
+// by alias, image reference spelling, or renderer-owned stage index.
+func (p parsedProjectDockerfile) reservedStageValueError(value string) error {
+	for _, alias := range reservedStageAliases {
+		if strings.EqualFold(value, alias) || imageRefMatches(value, alias) {
+			return fmt.Errorf(
+				"project Dockerfile references the reserved stage %q; the tool stages are not available to the project body",
+				alias,
+			)
+		}
+	}
+	if index, err := strconv.Atoi(value); err == nil && index >= p.earlierStageCount {
+		return fmt.Errorf(
+			"project Dockerfile references stage index %d, which names a renderer-owned stage; use one of the project's own stages",
+			index,
+		)
 	}
 	return nil
 }

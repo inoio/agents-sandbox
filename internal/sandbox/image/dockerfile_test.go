@@ -1294,10 +1294,15 @@ func TestRenderDockerfileRejectsReservedStageThroughBuildArg(t *testing.T) {
 // namespace-qualified spelling of a reserved stage is still refused.
 func TestRenderDockerfileRejectsQualifiedReservedStage(t *testing.T) {
 	a, _ := agent.Lookup("opencode")
-	project := []byte("FROM docker.io/library/" + toolbaseStageAlias + ":latest\nRUN echo hi\n")
-	_, err := RenderDockerfile(a, testAgentVersion, project, dockerOff)
-	if err == nil || !strings.Contains(err.Error(), "reserved stage") {
-		t.Fatalf("error = %v, want the reserved-stage rejection", err)
+	for _, base := range []string{
+		"docker.io/library/" + toolbaseStageAlias + ":latest",
+		strings.ToUpper(toolbaseStageAlias),
+	} {
+		project := []byte("FROM " + base + "\nRUN echo hi\n")
+		_, err := RenderDockerfile(a, testAgentVersion, project, dockerOff)
+		if err == nil || !strings.Contains(err.Error(), "reserved stage") {
+			t.Errorf("FROM %s = %v, want the reserved-stage rejection", base, err)
+		}
 	}
 }
 
@@ -1309,11 +1314,50 @@ func TestRenderDockerfileRejectsCopyFromReservedStage(t *testing.T) {
 		"COPY --from=" + toolbaseStageAlias + " /etc/ssl/certs/ca-certificates.crt /etc/ssl/certs/",
 		"ADD --from=" + toolbaseStageAlias + " /etc/ssl/certs/ca-certificates.crt /etc/ssl/certs/",
 		"COPY --chown=dev:dev --from=" + toolbaseStageAlias + " /etc/ssl/certs/ca-certificates.crt /etc/ssl/certs/",
+		"COPY --from=\"" + toolbaseStageAlias + "\" /etc/ssl/certs/ca-certificates.crt /etc/ssl/certs/",
+		"COPY --from='" + toolbaseStageAlias + "' /etc/ssl/certs/ca-certificates.crt /etc/ssl/certs/",
+		"COPY --from=" + strings.ToUpper(toolbaseStageAlias) + " /etc/ssl/certs/ca-certificates.crt /etc/ssl/certs/",
+		"COPY \\\n  --from=" + toolbaseStageAlias + " /etc/ssl/certs/ca-certificates.crt /etc/ssl/certs/",
 	} {
 		project := []byte("FROM alpine:3.20\n" + instruction + "\n")
 		_, err := RenderDockerfile(a, testAgentVersion, project, dockerOff)
 		if err == nil || !strings.Contains(err.Error(), "reserved stage") {
 			t.Errorf("%s = %v, want the reserved-stage rejection", instruction, err)
+		}
+	}
+}
+
+// TestRenderDockerfileRejectsRunMountFromReservedStage pins that a BuildKit RUN
+// mount cannot reach a tool stage either.
+func TestRenderDockerfileRejectsRunMountFromReservedStage(t *testing.T) {
+	a, _ := agent.Lookup("opencode")
+	for _, mount := range []string{
+		"type=bind,from=" + toolbaseStageAlias,
+		"type=bind,from=\"" + toolbaseStageAlias + "\"",
+		"type=bind,from=" + strings.ToUpper(toolbaseStageAlias),
+	} {
+		project := []byte("FROM alpine:3.20\nRUN --mount=" + mount + " /bin/true\n")
+		_, err := RenderDockerfile(a, testAgentVersion, project, dockerOff)
+		if err == nil || !strings.Contains(err.Error(), "reserved stage") {
+			t.Errorf("RUN --mount=%s = %v, want the reserved-stage rejection", mount, err)
+		}
+	}
+}
+
+// TestRenderDockerfileAllowsRunMountFromProjectStage pins that a RUN mount from
+// the project's own stage or an external image stays valid.
+func TestRenderDockerfileAllowsRunMountFromProjectStage(t *testing.T) {
+	a, _ := agent.Lookup("opencode")
+	for _, mount := range []string{
+		"type=bind,from=build",
+		"type=bind,from=0",
+		"type=bind,from=alpine:3.20",
+	} {
+		project := []byte(
+			"FROM alpine:3.20 AS build\nRUN echo hi\nFROM alpine:3.20\nRUN --mount=" + mount + " /bin/true\n",
+		)
+		if _, err := RenderDockerfile(a, testAgentVersion, project, dockerOff); err != nil {
+			t.Errorf("RUN --mount=%s of a project stage: %v", mount, err)
 		}
 	}
 }
@@ -1365,12 +1409,14 @@ func TestRenderDockerfileAllowsCopyFromExternalImageAndNonFlagFields(t *testing.
 // stage index cannot reach a renderer-owned stage either.
 func TestRenderDockerfileRejectsCopyFromRendererStageIndex(t *testing.T) {
 	a, _ := agent.Lookup("opencode")
-	project := []byte(
-		"FROM alpine:3.20 AS build\nRUN echo hi\nFROM alpine:3.20\nCOPY --from=1 /etc/ssl/certs/ca-certificates.crt /etc/ssl/certs/\n",
-	)
-	_, err := RenderDockerfile(a, testAgentVersion, project, dockerOff)
-	if err == nil || !strings.Contains(err.Error(), "renderer-owned stage") {
-		t.Fatalf("error = %v, want the renderer-owned-stage rejection", err)
+	for _, from := range []string{"1", "\"1\""} {
+		project := []byte(
+			"FROM alpine:3.20 AS build\nRUN echo hi\nFROM alpine:3.20\nCOPY --from=" + from + " /etc/ssl/certs/ca-certificates.crt /etc/ssl/certs/\n",
+		)
+		_, err := RenderDockerfile(a, testAgentVersion, project, dockerOff)
+		if err == nil || !strings.Contains(err.Error(), "renderer-owned stage") {
+			t.Errorf("COPY --from=%s = %v, want the renderer-owned-stage rejection", from, err)
+		}
 	}
 }
 
