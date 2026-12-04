@@ -296,6 +296,62 @@ func TestResolveCommitReportsAnUnknownRevision(t *testing.T) {
 	require.ErrorIs(t, ResolveCommit(root, "nope"), ErrRevisionNotFound)
 }
 
+func TestResolveCommitToleratesANegativeFetchRefspec(t *testing.T) {
+	root := testutil.InitRepo(t)
+	writeRepoConfig(t, root, `
+[remote "origin"]
+	url = https://example.invalid/repo.git
+	fetch = +refs/heads/*:refs/remotes/origin/*
+	fetch = ^refs/heads/archive/*
+`)
+
+	require.NoError(t, ResolveCommit(root, "main"))
+}
+
+func TestResolveCommitToleratesANegativeFetchRefspecWithAnUpstream(t *testing.T) {
+	root := testutil.InitRepo(t)
+	repo := openRepo(t, root)
+	setReference(t, repo, plumbing.NewRemoteReferenceName("origin", "release"), requireHead(t, repo).Hash())
+	replaceRepoConfig(t, root, `
+[core]
+	repositoryformatversion = 0
+	filemode = true
+	bare = false
+	logallrefupdates = true
+[user]
+	name = Test User
+	email = test@example.com
+[branch "main"]
+	remote = origin
+	merge = refs/heads/release
+[remote "origin"]
+	url = https://example.invalid/repo.git
+	fetch = +refs/heads/*:refs/remotes/origin/*
+	fetch = ^refs/heads/archive/*
+`)
+
+	require.NoError(t, ResolveCommit(root, "main"))
+	require.NoError(t, ResolveCommit(root, "@{u}"))
+}
+
+func TestResolveCommitRejectsNonCommitObjectSelectors(t *testing.T) {
+	root := testutil.InitRepo(t)
+
+	require.NoError(t, ResolveCommit(root, "main^{commit}"))
+	for _, revision := range []string{
+		"main^{tree}",
+		"main^{blob}",
+		"main^{tag}",
+		"main^{object}",
+		"main^{}",
+		"main^{tree}^{commit}",
+	} {
+		t.Run(revision, func(t *testing.T) {
+			require.ErrorIs(t, ResolveCommit(root, revision), ErrRevisionNotFound)
+		})
+	}
+}
+
 func TestResolveCommitReportsANonRepository(t *testing.T) {
 	err := ResolveCommit(t.TempDir(), "main")
 	require.Error(t, err)
@@ -398,6 +454,20 @@ func commitFile(t *testing.T, root string, repo *gogit.Repository, name string) 
 	})
 	require.NoError(t, err)
 	return hash
+}
+
+func writeRepoConfig(t *testing.T, root, extra string) {
+	t.Helper()
+	file, err := os.OpenFile(filepath.Join(root, ".git", "config"), os.O_APPEND|os.O_WRONLY, 0)
+	require.NoError(t, err)
+	_, err = file.WriteString(extra)
+	require.NoError(t, err)
+	require.NoError(t, file.Close())
+}
+
+func replaceRepoConfig(t *testing.T, root, content string) {
+	t.Helper()
+	require.NoError(t, os.WriteFile(filepath.Join(root, ".git", "config"), []byte(content), 0o600))
 }
 
 func writeHeadReflog(t *testing.T, repo *gogit.Repository, lines ...string) {

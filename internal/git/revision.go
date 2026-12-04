@@ -4,13 +4,13 @@ import (
 	"bufio"
 	"errors"
 	"fmt"
+	"regexp"
 	"strconv"
 	"strings"
 
 	gogit "github.com/go-git/go-git/v5"
 	gogitconfig "github.com/go-git/go-git/v5/config"
 	"github.com/go-git/go-git/v5/plumbing"
-	"github.com/go-git/go-git/v5/storage/filesystem"
 )
 
 // ErrRevisionNotFound reports a revision that does not resolve to a commit
@@ -21,10 +21,7 @@ var ErrRevisionNotFound = errors.New("revision not found")
 // repository rooted at or above root. It never fetches: the ref must already be
 // present locally.
 func ResolveCommit(root, revision string) error {
-	repo, err := gogit.PlainOpenWithOptions(root, &gogit.PlainOpenOptions{
-		DetectDotGit:          true,
-		EnableDotGitCommonDir: true,
-	})
+	repo, err := openRepository(root)
 	if err != nil {
 		return err
 	}
@@ -32,10 +29,27 @@ func ResolveCommit(root, revision string) error {
 	if err != nil {
 		return fmt.Errorf("%w: %s", ErrRevisionNotFound, revision)
 	}
+	if hasNonCommitObjectSelector(resolved) {
+		return fmt.Errorf("%w: %s", ErrRevisionNotFound, revision)
+	}
 	if _, err := repo.ResolveRevision(plumbing.Revision(resolved)); err != nil {
 		return fmt.Errorf("%w: %s", ErrRevisionNotFound, revision)
 	}
 	return nil
+}
+
+// objectTypeSelector matches a ^{type} object selector. go-git's revision
+// resolver parses it but ignores the type, returning the base commit, so a
+// non-commit selector must be rejected before delegation.
+var objectTypeSelector = regexp.MustCompile(`\^\{([a-zA-Z]*)\}`)
+
+func hasNonCommitObjectSelector(revision string) bool {
+	for _, match := range objectTypeSelector.FindAllStringSubmatch(revision, -1) {
+		if match[1] != "commit" {
+			return true
+		}
+	}
+	return false
 }
 
 // resolveRevision maps the revision shorthands go-git cannot resolve onto a ref
@@ -191,11 +205,11 @@ func depthReflog(repo *gogit.Repository) ([]reflogEntry, error) {
 // repository's storage resolves the path to the linked worktree's git dir where
 // that path is worktree-local.
 func readReflog(repo *gogit.Repository, path string) ([]reflogEntry, error) {
-	storage, ok := repo.Storer.(*filesystem.Storage)
+	filesystem, ok := repositoryFilesystem(repo)
 	if !ok {
 		return nil, errors.New("repository storage cannot expose the reflog")
 	}
-	file, err := storage.Filesystem().Open(path)
+	file, err := filesystem.Open(path)
 	if err != nil {
 		return nil, err
 	}
