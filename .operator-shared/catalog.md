@@ -298,6 +298,9 @@
 - `plans/2026-12-03-build-ca-certificates-plan.md`
   - Description: TDD implementation plan for the build-time CA work: the config key and its plumbing, bundle assembly and dedupe, the build-context CA file, the docs/recipe correction, and the mutation-survivor decision.
   - Read If: Executing or resuming the build-time CA work; touching `build-ca-certificates`, `assembleBuildCACertificates`, `buildCACertificatesAsset`, or the docker CA recipe.
+- `plans/2026-12-04-794-grok-core-session.md`
+  - Description: Executed plan for the grok-build `core-session` slice of #794: the decision rule for a shared-session harness, the adapter (stub model + `stub-title` summary model, `--model stub`, `write` with `file_path`, always-approve), and the host-run outcome that grok's second client owns its session like opencode2's.
+  - Read If: Working on the grok-build journey coverage, its stub config, or a harness whose session-title request carries tools; or resuming #794's remaining core-session/learn rollout.
 
 ### `research/` - Findings on external tools and services
 
