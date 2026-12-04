@@ -386,7 +386,7 @@ func ensureImageStage(
 		session.agent.Profile,
 		session.key.Slug,
 		image.ReadProjectDockerfile(paths),
-		buildOptions(opts, version.buildVersion, opts.Rebuild, version.userProvided),
+		buildOptions(opts, version.buildVersion, opts.Rebuild, version.userProvided, session.identity.BindRoot),
 		ui,
 	)
 	if err != nil {
@@ -692,13 +692,19 @@ func determineAgentVersion(
 	return resolveBuildVersion(ctx, dclient, k, a, ui, opts)
 }
 
-func buildOptions(opts options.RunOptions, agentVersion string, force, userProvided bool) image.BuildOptions {
+func buildOptions(
+	opts options.RunOptions,
+	agentVersion string,
+	force, userProvided bool,
+	projectRoot string,
+) image.BuildOptions {
 	return image.BuildOptions{
 		Force:        force,
 		NoRebuild:    opts.NoRebuild,
 		AgentVersion: agentVersion,
 		UserProvided: userProvided,
 		Docker:       opts.Docker,
+		ProjectRoot:  projectRoot,
 		// Route the image build's release resolution through the prepare seam
 		// (buildVersionResolver by default, or the injected options.Seams
 		// AgentLatestVersion), which defaults to the same agentLatestVersion

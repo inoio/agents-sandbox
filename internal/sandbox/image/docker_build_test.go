@@ -1115,21 +1115,28 @@ func certificatePayloads(t *testing.T, bundle string) []string {
 }
 
 // stubBuildCASources replaces discovery for one test and restores the previous
-// resolver.
+// override.
 func stubBuildCASources(t *testing.T, paths []string) {
 	t.Helper()
-	previous := buildCASourcePaths
-	t.Cleanup(func() { buildCASourcePaths = previous })
-	buildCASourcePaths = func() []string { return paths }
+	previous := buildCASourcePathsOverride
+	t.Cleanup(func() { buildCASourcePathsOverride = previous })
+	buildCASourcePathsOverride = func() []string { return paths }
 }
 
-// TestProductionBuildCASourcePaths pins the launcher's discovery default. The
-// bundle may get broader only by editing this function, so adding or dropping a
-// runtime source is a visible change.
+// TestProductionBuildCASourcePaths pins the launcher's discovery default and the
+// resolver wiring. The bundle may get broader only by editing this function, so
+// adding or dropping a runtime source is a visible change.
 func TestProductionBuildCASourcePaths(t *testing.T) {
 	want := []string{"/.msb/tls/host-cas.pem", "/.msb/tls/ca.pem"}
 	if got := productionBuildCASourcePaths(); !reflect.DeepEqual(got, want) {
 		t.Errorf("productionBuildCASourcePaths() = %v, want %v", got, want)
+	}
+
+	previous := buildCASourcePathsOverride
+	t.Cleanup(func() { buildCASourcePathsOverride = previous })
+	buildCASourcePathsOverride = nil
+	if got := buildCASourcePaths(); !reflect.DeepEqual(got, want) {
+		t.Errorf("buildCASourcePaths() = %v, want the production set %v", got, want)
 	}
 }
 
@@ -1190,11 +1197,17 @@ func TestAssembleBuildCACertificatesDeduplicates(t *testing.T) {
 	}
 }
 
-// TestAssembleBuildCACertificatesRejectsConfiguredPathInsideProject pins the
-// operator-controlled-source rule: a configured CA must resolve outside the
-// project checkout, including through a symlink. A missing file keeps today's
-// read error so a typo is reported the same way.
-func TestAssembleBuildCACertificatesRejectsConfiguredPathInsideProject(t *testing.T) {
+// TestAssembleBuildCACertificatesRejectsConfiguredPathInsideBindRoot pins the
+// operator-controlled-source rule: a configured CA must resolve outside the bind
+// root, including through a symlink, a parent traversal, or a trailing separator.
+// A missing file keeps today's read error so a typo is reported the same way.
+//
+// The containment check compares os.SameFile inodes rather than path strings, so
+// a case-insensitive filesystem (APFS) cannot bypass it by naming the root with
+// different case. No Linux test can reproduce that case difference; the inode
+// comparison is the portable mechanism, and the APFS behaviour is reviewed rather
+// than exercised here.
+func TestAssembleBuildCACertificatesRejectsConfiguredPathInsideBindRoot(t *testing.T) {
 	projectRoot := t.TempDir()
 	outsideRoot := t.TempDir()
 	insideCertificate := writeCertificatePEM(t, projectRoot, "inside.pem", "inside")
@@ -1203,21 +1216,62 @@ func TestAssembleBuildCACertificatesRejectsConfiguredPathInsideProject(t *testin
 	if err := os.Symlink(insideCertificate, symlinkIntoProject); err != nil {
 		t.Fatalf("symlink %s: %v", symlinkIntoProject, err)
 	}
+	symlinkedAncestor := filepath.Join(outsideRoot, "ancestor")
+	if err := os.Symlink(projectRoot, symlinkedAncestor); err != nil {
+		t.Fatalf("symlink %s: %v", symlinkedAncestor, err)
+	}
+	symlinkedRoot := filepath.Join(outsideRoot, "root-link")
+	if err := os.Symlink(projectRoot, symlinkedRoot); err != nil {
+		t.Fatalf("symlink %s: %v", symlinkedRoot, err)
+	}
+	subdirectory := filepath.Join(projectRoot, "sub")
+	if err := os.Mkdir(subdirectory, 0o755); err != nil {
+		t.Fatalf("create %s: %v", subdirectory, err)
+	}
 	missing := filepath.Join(outsideRoot, "missing.pem")
+	separator := string(os.PathSeparator)
 
 	tests := []struct {
 		name    string
+		root    string
 		path    string
 		wantSub string
 	}{
 		{name: "outside root accepted", path: outsideCertificate},
-		{name: "inside root rejected", path: insideCertificate, wantSub: "is inside the project checkout"},
-		{name: "symlink into root rejected", path: symlinkIntoProject, wantSub: "is inside the project checkout"},
+		{name: "outside root with trailing separator accepted", path: outsideCertificate + separator},
+		{name: "inside root rejected", path: insideCertificate, wantSub: "is inside the /workspace bind root"},
+		{
+			name:    "inside root with trailing separator rejected",
+			path:    insideCertificate + separator,
+			wantSub: "is inside the /workspace bind root",
+		},
+		{name: "root itself rejected", path: projectRoot, wantSub: "is inside the /workspace bind root"},
+		{
+			name:    "parent traversal into root rejected",
+			path:    subdirectory + separator + "..",
+			wantSub: "is inside the /workspace bind root",
+		},
+		{name: "symlink into root rejected", path: symlinkIntoProject, wantSub: "is inside the /workspace bind root"},
+		{
+			name:    "symlinked ancestor of the path rejected",
+			path:    filepath.Join(symlinkedAncestor, "inside.pem"),
+			wantSub: "is inside the /workspace bind root",
+		},
+		{
+			name:    "symlinked root rejected",
+			root:    symlinkedRoot,
+			path:    insideCertificate,
+			wantSub: "is inside the /workspace bind root",
+		},
 		{name: "missing file errors as before", path: missing, wantSub: "read build CA certificate"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			_, err := assembleBuildCACertificates([]string{tt.path}, projectRoot)
+			root := tt.root
+			if root == "" {
+				root = projectRoot
+			}
+			_, err := assembleBuildCACertificates([]string{tt.path}, root)
 			if tt.wantSub == "" {
 				if err != nil {
 					t.Fatalf("assembleBuildCACertificates: %v", err)
@@ -1237,16 +1291,16 @@ func TestAssembleBuildCACertificatesRejectsConfiguredPathInsideProject(t *testin
 	}
 }
 
-// TestAssembleBuildCACertificatesRejectsRelativePathInsideProject pins that a
+// TestAssembleBuildCACertificatesRejectsRelativePathInsideBindRoot pins that a
 // relative configured path, resolved against the process working directory like
 // any other config path, is still recognised as inside the checkout.
-func TestAssembleBuildCACertificatesRejectsRelativePathInsideProject(t *testing.T) {
+func TestAssembleBuildCACertificatesRejectsRelativePathInsideBindRoot(t *testing.T) {
 	projectRoot := t.TempDir()
 	writeCertificatePEM(t, projectRoot, "corp.pem", "inside")
 	t.Chdir(projectRoot)
 
 	_, err := assembleBuildCACertificates([]string{"corp.pem"}, projectRoot)
-	if err == nil || !strings.Contains(err.Error(), "is inside the project checkout") {
+	if err == nil || !strings.Contains(err.Error(), "is inside the /workspace bind root") {
 		t.Errorf("error = %v, want the inside-checkout rejection", err)
 	}
 }

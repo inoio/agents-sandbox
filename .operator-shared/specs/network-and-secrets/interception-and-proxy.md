@@ -34,8 +34,9 @@ A list of hosts whose traffic is **not** intercepted: an exact host, or a `*.suf
 
 The primary use case is a package or image registry whose client does not trust the interception CA — a `docker build`
 you run yourself in the VM, for instance. The launcher's own runner-image tool stages trust the interception CA
-automatically and keep it out of the final image; a user-run build's project body still needs the CA added, as the
-docker CA recipe documents (`docs/recipes/docker-ca-trust.md`). A bypass entry does **not** make the container trust the
+automatically; the installed trust store and the CA-only env stay out of the final image, though a project body that
+copies the build context can copy the public bundle file. A user-run build's project body still needs the CA added, as
+the docker CA recipe documents (`docs/recipes/docker-ca-trust.md`). A bypass entry does **not** make the container trust the
 CA: a bypassed host is denied under strict mode unless strict mode is off (see
 [strict hostname mode](#strict-hostname-mode)).
 

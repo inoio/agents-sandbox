@@ -1775,7 +1775,13 @@ func TestRenderDockerfileToolbaseTrustsTheBuildCACertificates(t *testing.T) {
 func TestRenderDockerfileKeepsBuildCATrustOutOfTheRunner(t *testing.T) {
 	a, _ := agent.Lookup("opencode")
 	runner := finalStage(t, mustRender(t, a, nil, dockerOff))
-	for _, unwanted := range []string{"agents-sandbox-build-ca", "NODE_EXTRA_CA_CERTS", "UV_NATIVE_TLS"} {
+	for _, unwanted := range []string{
+		"agents-sandbox-build-ca",
+		"NODE_EXTRA_CA_CERTS",
+		"SSL_CERT_FILE",
+		"CURL_CA_BUNDLE",
+		"UV_NATIVE_TLS",
+	} {
 		if strings.Contains(runner, unwanted) {
 			t.Errorf("runner stage carries %q; the build CA must stay in the tool stages:\n%s", unwanted, runner)
 		}

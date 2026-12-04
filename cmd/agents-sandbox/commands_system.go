@@ -133,7 +133,7 @@ func prepareVolumeOp(c *cobra.Command, ui termio.UI, dryRun bool) (state.Key, im
 		return state.Key{}, image.ImageInfo{}, err
 	}
 	paths := configpaths.Get()
-	ensureImage := func(ctx context.Context, key state.Key) (image.ImageInfo, error) {
+	ensureImage := func(ctx context.Context, key state.Key, bindRoot string) (image.ImageInfo, error) {
 		info, err := image.EnsureImage(
 			ctx,
 			docker.Get(),
@@ -153,6 +153,7 @@ func prepareVolumeOp(c *cobra.Command, ui termio.UI, dryRun bool) (state.Key, im
 				CacheFrom:           nil,
 				CacheTo:             nil,
 				BuildCACertificates: buildCACertificatesFromContext(c.Context()),
+				ProjectRoot:         bindRoot,
 			},
 			ui,
 		)
@@ -289,7 +290,7 @@ func buildBuildCmd(ui termio.UI) *cobra.Command {
 				cacheFrom = runoptions.SingleCacheEntry(cacheConfig.ImageCacheFrom)
 				cacheTo = runoptions.SingleCacheEntry(cacheConfig.ImageCacheTo)
 			}
-			buildImage := func(ctx context.Context, key state.Key) (image.ImageInfo, error) {
+			buildImage := func(ctx context.Context, key state.Key, bindRoot string) (image.ImageInfo, error) {
 				agentVersion, userProvided := prepare.ResolveAgentVersionForBuild(key, agentVersionPin)
 				return buildRunnerImage(
 					ctx,
@@ -309,6 +310,7 @@ func buildBuildCmd(ui termio.UI) *cobra.Command {
 						CacheFrom:           cacheFrom,
 						CacheTo:             cacheTo,
 						BuildCACertificates: buildCACertificatesFromContext(cmd.Context()),
+						ProjectRoot:         bindRoot,
 					},
 					ui,
 				)

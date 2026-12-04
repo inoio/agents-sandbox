@@ -47,6 +47,12 @@ type BuildOptions struct {
 	// (build-ca-certificates). The sandbox's interception CA is detected without
 	// configuration; a configured file that cannot be read fails the build.
 	BuildCACertificates []string
+	// ProjectRoot is the host directory bound at /workspace (git.Identity's
+	// BindRoot), the tree the agent can write. A configured build CA file must
+	// resolve outside it, so the build trusts only an operator-controlled source.
+	// Required when BuildCACertificates is non-empty; a build with configured CA
+	// files and no root fails closed rather than guessing the current directory.
+	ProjectRoot string
 }
 
 // userProvidedImageIdentity keeps an unknown user-provided version stable
@@ -271,15 +277,10 @@ func buildFromPlan(
 	buildOpts BuildOptions,
 	ui termio.UI,
 ) error {
-	var projectRoot string
-	if len(buildOpts.BuildCACertificates) > 0 {
-		root, err := os.Getwd()
-		if err != nil {
-			return fmt.Errorf("resolve project root: %w", err)
-		}
-		projectRoot = root
+	if len(buildOpts.BuildCACertificates) > 0 && buildOpts.ProjectRoot == "" {
+		return fmt.Errorf("build CA certificates require the project bind root")
 	}
-	certificateBundle, err := assembleBuildCACertificates(buildOpts.BuildCACertificates, projectRoot)
+	certificateBundle, err := assembleBuildCACertificates(buildOpts.BuildCACertificates, buildOpts.ProjectRoot)
 	if err != nil {
 		return err
 	}

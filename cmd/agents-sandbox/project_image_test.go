@@ -25,7 +25,7 @@ func recordingImageOperation(
 	err error,
 ) (projectImageOperation, *[]state.Key) {
 	var calls []state.Key
-	operation := func(_ context.Context, key state.Key) (image.ImageInfo, error) {
+	operation := func(_ context.Context, key state.Key, _ string) (image.ImageInfo, error) {
 		calls = append(calls, key)
 		return info, err
 	}
@@ -56,6 +56,24 @@ func TestAdoptAndPrepareImageRunsTheOperationForTheAdoptedKeyAndRecordsItsVersio
 	recorded, err := state.ReadState(checkoutKey)
 	require.NoError(t, err)
 	require.Equal(t, "4.5.6", recorded.AgentVersion)
+}
+
+func TestAdoptAndPrepareImagePassesTheResolvedBindRoot(t *testing.T) {
+	paths, _ := setupProjectImageFixture(t)
+	var gotBindRoot string
+	operation := func(_ context.Context, _ state.Key, bindRoot string) (image.ImageInfo, error) {
+		gotBindRoot = bindRoot
+		return image.ImageInfo{AgentVersion: "4.5.6"}, nil
+	}
+
+	_, _, err := adoptAndPrepareImage(
+		context.Background(), paths, &msbtest.MockMsbClient{}, defaultAgentName, false, &termiotest.Mock{}, operation,
+	)
+	require.NoError(t, err)
+
+	identity, err := git.ResolveIdentity(".")
+	require.NoError(t, err)
+	require.Equal(t, identity.BindRoot, gotBindRoot)
 }
 
 func TestAdoptAndPrepareImageDryRunSkipsTheOperation(t *testing.T) {

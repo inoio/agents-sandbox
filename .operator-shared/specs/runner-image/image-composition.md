@@ -49,9 +49,10 @@ downloads through that interception, so the tool base takes a PEM bundle as a bu
 (`agents-sandbox-build-ca.crt`): the files configured in `build-ca-certificates`, then the CAs the active runtime
 publishes (`/.msb/tls/host-cas.pem`, `/.msb/tls/ca.pem`). Discovery reads only those runtime paths; an inherited
 `NODE_EXTRA_CA_CERTS` is not a discovery source, so any CA outside the active runtime is an explicit configuration
-choice. A configured path must resolve (symlinks included) outside the project checkout; a path inside it is rejected,
-because the agent can modify the checkout after the operator approved the configuration. A context file keeps the
-bundle out of the per-variable environment limit. The bundle is empty on a host that
+choice. At build time, a configured path must resolve (symlinks included) outside the host directory bound at
+`/workspace` (`git.Identity.BindRoot`), the tree the agent can write; a path inside it is rejected, because it could
+change after the operator approved the configuration. A context file keeps the bundle out of the per-variable
+environment limit. The bundle is empty on a host that
 neither intercepts nor configures one, and the tool base's `COPY` always finds the file; the empty case leaves the
 block a no-op. The tool base writes it to
 `/usr/local/share/ca-certificates/agents-sandbox-build-ca.crt`, rebuilds the system bundle from that directory with

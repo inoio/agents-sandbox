@@ -35,10 +35,11 @@ type Config struct {
 	// BuildCACertificates lists extra CA files the runner-image build trusts in
 	// its tool stages. The sandbox's interception CA and any host CA bundle it
 	// publishes are detected without configuration; these files cover a host
-	// that intercepts TLS with its own CA. Each path must resolve outside the
-	// project checkout, which the agent can modify; an inside path is rejected.
-	// The installed trust and CA-only env do not reach the final image, though a
-	// project body that copies the build context can copy the public bundle file.
+	// that intercepts TLS with its own CA. At build time each path must resolve
+	// outside the host directory bound at /workspace, which the agent can modify;
+	// an inside path is rejected. The installed trust and CA-only env do not reach
+	// the final image, though a project body that copies the build context can
+	// copy the public bundle file.
 	BuildCACertificates []string `mapstructure:"build-ca-certificates"`
 	// ProvisionHostConfig controls whether the agent's host config files are
 	// copied into the VM (drop-in provisioning). Default false; provisioning is

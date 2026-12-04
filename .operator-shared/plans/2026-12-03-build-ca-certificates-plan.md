@@ -125,7 +125,8 @@ git commit -m "feat(image): add the build-ca-certificates config key"
 func TestProductionBuildCASourcePaths(t *testing.T)                            // pin the discovery default exactly
 func TestAssembleBuildCACertificatesUnionsConfiguredAndDiscovered(t *testing.T) // configured file + buildCASourcePaths entry; want both blocks
 func TestAssembleBuildCACertificatesDeduplicates(t *testing.T)                 // same cert in configured and discovered; want one block
-func TestAssembleBuildCACertificatesRejectsConfiguredPathInsideProject(t *testing.T) // outside accepted, inside/symlink rejected, missing read error
+func TestAssembleBuildCACertificatesRejectsConfiguredPathInsideBindRoot(t *testing.T) // outside accepted; inside/root/../symlink rejected; missing read error
+func TestBuildFromPlanRejectsBuildCACertificateInsideTheBindRoot(t *testing.T) // guard runs through the build entry point
 func TestAssembleBuildCACertificatesFailsOnUnreadableConfiguredFile(t *testing.T) // want error containing the path
 func TestAssembleBuildCACertificatesFailsOnConfiguredFileWithoutCertificate(t *testing.T) // want error containing the path
 func TestAssembleBuildCACertificatesSkipsAbsentDiscoveredSource(t *testing.T)  // want "" and no error
@@ -140,7 +141,7 @@ Expected: FAIL/compile error `undefined: assembleBuildCACertificates`.
 
 - [ ] **Step 3: Implement**
 
-Add `productionBuildCASourcePaths` returning `/.msb/tls/host-cas.pem` and `/.msb/tls/ca.pem` (the distro-store copies are deliberately not read), expose it as the `buildCASourcePaths` resolver var, and pin it with a test. Implement `assembleBuildCACertificates(configured, projectRoot)` with `encoding/pem`: for each configured path (required), reject a real path inside the project checkout (resolving symlinks), then read and decode, erroring on a read failure or zero `CERTIFICATE` blocks; then `buildCASourcePaths()` (optional, skip failures); deduplicate by `string(block.Bytes)`; `pem.EncodeToMemory` each surviving block into one bundle.
+Add `productionBuildCASourcePaths` returning `/.msb/tls/host-cas.pem` and `/.msb/tls/ca.pem` (the distro-store copies are deliberately not read), expose it as the `buildCASourcePaths` resolver var, and pin it with a test. Implement `assembleBuildCACertificates(configured, projectRoot)` with `encoding/pem`: `projectRoot` is the `/workspace` bind root (`git.Identity.BindRoot`, threaded through `BuildOptions.ProjectRoot`); for each configured path (required), reject a real path inside that bind root by `os.SameFile` ancestor comparison (resolving symlinks), then read and decode, erroring on a read failure or zero `CERTIFICATE` blocks; then `buildCASourcePaths()` (optional, skip failures); deduplicate by `string(block.Bytes)`; `pem.EncodeToMemory` each surviving block into one bundle.
 
 - [ ] **Step 4: Run to verify pass**
 

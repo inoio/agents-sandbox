@@ -1494,9 +1494,9 @@ func TestBuildRequestCarriesCacheEntries(t *testing.T) {
 	}
 }
 
-// TestBuildRequestCarriesBuildCACertificates pins the build-time CA trust wiring: the
-// CA read from the sandbox's interception path reaches the BuildKit solve as a
-// build-context file, not a build arg, which lets the tool stages' HTTPS
+// TestBuildRequestCarriesBuildCACertificates pins the build-time CA trust wiring: a
+// CA supplied through BuildOptions.BuildCACertificates reaches the BuildKit solve
+// as a build-context file, not a build arg, which lets the tool stages' HTTPS
 // downloads succeed inside an intercepted VM without hitting the per-variable
 // environment limit.
 func TestBuildRequestCarriesBuildCACertificates(t *testing.T) {
@@ -1544,7 +1544,7 @@ func TestBuildRequestCarriesBuildCACertificates(t *testing.T) {
 		agentOpencode(t),
 		req.plan,
 		"tag",
-		BuildOptions{BuildCACertificates: []string{caPath}},
+		BuildOptions{BuildCACertificates: []string{caPath}, ProjectRoot: t.TempDir()},
 		&termiotest.Mock{},
 	); err != nil {
 		t.Fatalf("buildFromPlan: %v", err)
@@ -1579,7 +1579,7 @@ func TestBuildFromPlanFailsOnUnreadableBuildCACertificate(t *testing.T) {
 		agentOpencode(t),
 		req.plan,
 		"tag",
-		BuildOptions{BuildCACertificates: []string{caPath}},
+		BuildOptions{BuildCACertificates: []string{caPath}, ProjectRoot: t.TempDir()},
 		&termiotest.Mock{},
 	)
 	if inspected {
@@ -1590,6 +1590,76 @@ func TestBuildFromPlanFailsOnUnreadableBuildCACertificate(t *testing.T) {
 	}
 	if !strings.Contains(err.Error(), caPath) {
 		t.Errorf("error = %v, want it to name %s", err, caPath)
+	}
+}
+
+// TestBuildFromPlanRejectsBuildCACertificateInsideTheBindRoot pins the guard
+// through the build entry point and the caller's bind root: a CA inside the
+// enclosing checkout is rejected even when the launcher is started from a
+// subdirectory that does not contain it. Falling back to CWD would accept it.
+func TestBuildFromPlanRejectsBuildCACertificateInsideTheBindRoot(t *testing.T) {
+	clearActionsCacheEnv(t)
+	t.Setenv(nodeExtraCACertsEnv, "")
+	stubBuildCASources(t, nil)
+
+	bindRoot := t.TempDir()
+	caPath := writeCertificatePEM(t, bindRoot, "ca.pem", "inside")
+	subdirectory := filepath.Join(bindRoot, "sub")
+	if err := os.Mkdir(subdirectory, 0o755); err != nil {
+		t.Fatalf("create %s: %v", subdirectory, err)
+	}
+	t.Chdir(subdirectory)
+
+	inspected := false
+	dockertest.WithDockerMock(t, &dockertest.MockDockerClient{
+		ImageInspectFn: func(_ context.Context, _ string, _ ...client.ImageInspectOption) (client.ImageInspectResult, error) {
+			inspected = true
+			return client.ImageInspectResult{}, nil
+		},
+	})
+
+	req := testBuildRequest([]byte("FROM debian:trixie-slim\n"), "", "", "", imageIdentity{})
+	err := buildFromPlan(
+		context.Background(),
+		docker.Get(),
+		agentOpencode(t),
+		req.plan,
+		"tag",
+		BuildOptions{BuildCACertificates: []string{caPath}, ProjectRoot: bindRoot},
+		&termiotest.Mock{},
+	)
+	if inspected {
+		t.Error("buildFromPlan inspected an image before rejecting the inside-checkout CA")
+	}
+	if err == nil || !strings.Contains(err.Error(), "inside the /workspace bind root") {
+		t.Fatalf("buildFromPlan error = %v, want the inside-checkout rejection", err)
+	}
+	if !strings.Contains(err.Error(), caPath) {
+		t.Errorf("error = %v, want it to name %s", err, caPath)
+	}
+}
+
+// TestBuildFromPlanFailsClosedWithoutABindRoot pins that a configured CA with no
+// project bind root stops the build instead of silently skipping the containment
+// check.
+func TestBuildFromPlanFailsClosedWithoutABindRoot(t *testing.T) {
+	clearActionsCacheEnv(t)
+	t.Setenv(nodeExtraCACertsEnv, "")
+	stubBuildCASources(t, nil)
+
+	caPath := writeCertificatePEM(t, t.TempDir(), "ca.pem", "outside")
+	req := testBuildRequest([]byte("FROM debian:trixie-slim\n"), "", "", "", imageIdentity{})
+	err := buildFromPlan(
+		context.Background(),
+		docker.Get(),
+		agentOpencode(t),
+		req.plan,
+		"tag",
+		BuildOptions{BuildCACertificates: []string{caPath}},
+		&termiotest.Mock{},
+	)
+	if err == nil || !strings.Contains(err.Error(), "require the project bind root") {
+		t.Fatalf("buildFromPlan error = %v, want the missing-bind-root failure", err)
 	}
 }
 

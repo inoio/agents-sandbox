@@ -71,10 +71,12 @@ The rendered Dockerfile is constant; the value is host-dependent and stays out o
 
 - `build-ca-certificates` (`[]string` of host file paths), global or project config, with the derived
   `AGENTS_SANDBOX_BUILD_CA_CERTIFICATES` env var (comma-separated). No flag.
-- The paths are read on the host at build time as trusted operator inputs. A path inside the project checkout is a
-  path the agent can modify, so the bytes a build trusts are not the bytes an operator approved. A configured entry
-  that resolves (symlinks included) to the project checkout or below it is rejected with an error naming the path and
-  the rule; anything else, e.g. a CA under the operator's home directory, is accepted.
+- The paths are read on the host at build time as trusted operator inputs. The containment root is the host directory
+  bound at `/workspace` (`git.Identity.BindRoot`), not the launcher's CWD: the bind root is what the agent can modify,
+  and it is the enclosing checkout when the launcher starts in a subdirectory. A configured entry that resolves
+  (symlinks included) to that tree or below it is rejected at build time with an error naming the path and the rule;
+  anything else, e.g. a CA under the operator's home directory, is accepted. A build with configured entries and no
+  bind root fails closed.
 - The standalone `build` command and the volume ops read it from the resolved config, like `image-cache-from`; the
   `run`/`shell` path threads it through `runoptions`/`options`/`prepare`.
 

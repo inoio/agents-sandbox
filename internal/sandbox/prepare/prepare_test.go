@@ -400,7 +400,7 @@ func TestDetermineAgentVersionRunsLegacyUpdaterMigration(t *testing.T) {
 }
 
 func TestBuildOptionsCarriesNoRebuild(t *testing.T) {
-	got := buildOptions(options.RunOptions{NoRebuild: true}, "1.0.0", false, false)
+	got := buildOptions(options.RunOptions{NoRebuild: true}, "1.0.0", false, false, "/checkout")
 	if !got.NoRebuild {
 		t.Error("buildOptions dropped NoRebuild")
 	}
@@ -408,9 +408,16 @@ func TestBuildOptionsCarriesNoRebuild(t *testing.T) {
 
 func TestBuildOptionsCarriesBuildCACertificates(t *testing.T) {
 	want := []string{"/etc/ssl/certs/corp.pem"}
-	got := buildOptions(options.RunOptions{BuildCACertificates: want}, "1.0.0", false, false)
+	got := buildOptions(options.RunOptions{BuildCACertificates: want}, "1.0.0", false, false, "/checkout")
 	if !reflect.DeepEqual(got.BuildCACertificates, want) {
 		t.Errorf("BuildCACertificates = %v, want %v", got.BuildCACertificates, want)
+	}
+}
+
+func TestBuildOptionsCarriesTheProjectBindRoot(t *testing.T) {
+	got := buildOptions(options.RunOptions{}, "1.0.0", false, false, "/checkout")
+	if got.ProjectRoot != "/checkout" {
+		t.Errorf("ProjectRoot = %q, want the bind root", got.ProjectRoot)
 	}
 }
 

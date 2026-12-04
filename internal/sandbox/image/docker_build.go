@@ -473,27 +473,40 @@ func productionBuildCASourcePaths() []string {
 	}
 }
 
-// buildCASourcePaths resolves the paths discovery reads. It is a package var so a
-// test can substitute paths that do not exist on the host.
-var buildCASourcePaths = productionBuildCASourcePaths
+// buildCASourcePathsOverride replaces discovery in tests. A nil override means
+// the production set; a test substitutes non-host paths so no test reads a dev
+// VM's /.msb/tls/*.
+var buildCASourcePathsOverride func() []string
+
+// buildCASourcePaths resolves the paths discovery reads.
+func buildCASourcePaths() []string {
+	if buildCASourcePathsOverride != nil {
+		return buildCASourcePathsOverride()
+	}
+	return productionBuildCASourcePaths()
+}
 
 // assembleBuildCACertificates returns the PEM bundle the runner-image tool
 // stages trust: the configured extra CA files in order, then the CAs the running
 // environment publishes. A configured file that is unreadable or holds no
 // certificate fails the build; an absent discovered source is skipped.
 //
-// A configured file must resolve outside projectRoot. The project checkout is
-// writable by the agent, so a CA file inside it could change between the
-// operator's approval and the build and make installers trust bytes nobody
-// approved. The check resolves symlinks, so a link outside the checkout that
-// targets a file inside it is rejected too.
+// A configured file must resolve outside projectRoot, the host directory bound
+// at /workspace. That tree is writable by the agent, so a CA file inside it
+// could change between the operator's approval and the build and make installers
+// trust bytes nobody approved. The check resolves symlinks, so a link outside the
+// bind root that targets a file inside it is rejected too.
 func assembleBuildCACertificates(configured []string, projectRoot string) (string, error) {
 	var realProjectRoot string
 	if len(configured) > 0 {
 		if projectRoot == "" {
 			return "", fmt.Errorf("build CA certificates: project root is unknown")
 		}
-		root, err := filepath.EvalSymlinks(projectRoot)
+		absoluteRoot, err := filepath.Abs(projectRoot)
+		if err != nil {
+			return "", fmt.Errorf("resolve project root %s: %w", projectRoot, err)
+		}
+		root, err := filepath.EvalSymlinks(absoluteRoot)
 		if err != nil {
 			return "", fmt.Errorf("resolve project root %s: %w", projectRoot, err)
 		}
@@ -506,7 +519,9 @@ func assembleBuildCACertificates(configured []string, projectRoot string) (strin
 		if err := rejectBuildCAPathInsideProject(realProjectRoot, path); err != nil {
 			return "", err
 		}
-		data, err := os.ReadFile(path)
+		// Clean the read path so a trailing separator is accepted; the error and
+		// rejection messages still name the configured spelling.
+		data, err := os.ReadFile(filepath.Clean(path))
 		if err != nil {
 			return "", fmt.Errorf("read build CA certificate %s: %w", path, err)
 		}
@@ -533,8 +548,9 @@ func assembleBuildCACertificates(configured []string, projectRoot string) (strin
 }
 
 // rejectBuildCAPathInsideProject refuses a configured CA path whose real
-// location is projectRoot or below it. A path that does not resolve yet (missing
-// file) is left to the read, so the error still names the file as before.
+// location is the /workspace bind root (projectRoot) or below it. A path that
+// does not resolve yet (missing file) is left to the read, so the error still
+// names the file as before.
 func rejectBuildCAPathInsideProject(projectRoot, path string) error {
 	realPath, resolved := realExistingPath(path)
 	if !resolved {
@@ -542,13 +558,13 @@ func rejectBuildCAPathInsideProject(projectRoot, path string) error {
 		// the file exactly as before.
 		return nil
 	}
-	inside, err := pathInside(projectRoot, realPath)
+	inside, err := pathWithinRoot(projectRoot, realPath)
 	if err != nil {
 		return fmt.Errorf("check build CA certificate %s: %w", path, err)
 	}
 	if inside {
 		return fmt.Errorf(
-			"build CA certificate %s is inside the project checkout %s; use a file outside the checkout that the agent cannot modify",
+			"build CA certificate %s is inside the /workspace bind root %s; use a file outside the bind root that the agent cannot modify",
 			path,
 			projectRoot,
 		)
@@ -570,14 +586,33 @@ func realExistingPath(path string) (string, bool) {
 	return realPath, true
 }
 
-// pathInside reports whether path is root or lies below it.
-func pathInside(root, path string) (bool, error) {
-	relative, err := filepath.Rel(root, path)
+// pathWithinRoot reports whether path is root or lies below it, comparing real
+// filesystem identity rather than path strings. The inode comparison keeps the
+// check correct on a case-insensitive filesystem (APFS), where
+// "/Users/x/Project" and "/Users/x/project" name one directory but differ as
+// strings. Both arguments must already be symlink-resolved; walking the path's
+// ancestors also accepts a root reached through a symlinked ancestor and handles
+// a trailing separator and ".." after cleaning.
+func pathWithinRoot(root, path string) (bool, error) {
+	rootInfo, err := os.Stat(root)
 	if err != nil {
-		return false, err
+		return false, fmt.Errorf("stat project root %s: %w", root, err)
 	}
-	return relative == "." ||
-		(relative != ".." && !strings.HasPrefix(relative, ".."+string(filepath.Separator))), nil
+	current := filepath.Clean(path)
+	for {
+		currentInfo, err := os.Stat(current)
+		if err != nil {
+			return false, fmt.Errorf("stat %s: %w", current, err)
+		}
+		if os.SameFile(rootInfo, currentInfo) {
+			return true, nil
+		}
+		parent := filepath.Dir(current)
+		if parent == current {
+			return false, nil
+		}
+		current = parent
+	}
 }
 
 // appendCACertificateBlocks decodes every CERTIFICATE block in data and appends
