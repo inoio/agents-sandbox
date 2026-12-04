@@ -223,8 +223,10 @@ It also buys nothing today: the new option only adds a choice of layouts to prep
 the artifact for `msb create --root-disk flat:2G --pull never`, while `layered`/`all` additionally
 prepare layered artifacts. The pinned v0.8.3 `Image.Load` already materializes the layered artifacts
 during load (`load_archive_with` → `materialize_cached_layers_from_paths`), before any create, and
-the launcher creates a managed root disk (`RootDiskMiB` → `RootDisk.Managed`). Revisit only if the
-launcher adopts a flat root disk.
+the launcher creates a managed root disk (`RootDiskMiB` → `RootDisk.Managed`) unless a system
+managed config overrides `sandbox_defaults.oci.root_disk`, which takes precedence over the SDK
+options even under the launcher's private home. Revisit materialization whenever the effective disk
+is flat, not only if the launcher itself adopts one.
 
 **Registry credentials stay out of the msb create.** Without a managed registry-auth override, the
 runtime's local pull resolves credentials in this order: explicit SDK auth (`WithRegistryAuth`) → the
