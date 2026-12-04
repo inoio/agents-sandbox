@@ -411,6 +411,14 @@ func TestDecideReportsAConfigDirItCannotRead(t *testing.T) {
 	_, err = Decide(request(paths))
 
 	require.ErrorIs(t, err, os.ErrPermission)
+
+	restoreResolve := resolveDir
+	resolveDir = func(string) (string, error) { return "", os.ErrNotExist }
+	t.Cleanup(func() { resolveDir = restoreResolve })
+
+	_, err = Decide(request(paths))
+
+	require.ErrorIs(t, err, os.ErrNotExist)
 }
 
 // failingAfter reads content, then fails.

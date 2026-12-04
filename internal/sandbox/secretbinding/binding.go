@@ -217,6 +217,10 @@ func (scan referenceScan) homeSource(source string) string {
 	return found
 }
 
+// resolveDir resolves a directory the scan visits. It is a seam so a test can
+// fail it, as a removal between the scan's Stat and its resolution would.
+var resolveDir = filepath.EvalSymlinks
+
 // readDir lists a directory the scan reads. It is a seam so a test can fail a
 // listing whatever the user it runs as.
 var readDir = os.ReadDir
@@ -262,8 +266,7 @@ func (recording *failureRecordingReader) ReadRune() (rune, int, error) {
 }
 
 func (scan referenceScan) firstInDir(dir string) (string, error) {
-	resolved, err := filepath.EvalSymlinks(dir)
-	// gomutants:disable-next-line BRANCH_IF reason="the caller's Stat of dir succeeded just before, so only a concurrent removal fails here"
+	resolved, err := resolveDir(dir)
 	if err != nil {
 		return "", err
 	}
