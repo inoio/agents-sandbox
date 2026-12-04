@@ -27,6 +27,19 @@ One finding shape serves both a learning session and config-only analysis (`conf
   ineffective no-op where the project layer owns the key, and invariant 4 forbids the proposal overriding a
   user-set project entry. When the project layer owns a proposed key, the applier reports the finding and skips
   the write.
+- **A per-slug secret the project scope defines is reported, not written.** The applier refuses a per-slug secret
+  addition whose env-var name the project's `env.secret.yaml` or legacy `env.secret` defines, and a managed agent
+  config that references such a name, also when a user scope declares it too. The per-slug scope reaches every clone
+  of the remote: a project `env.secret.yaml` entry would shadow the write here while other clones received it, and a
+  legacy `env.secret` entry would lose to it, because a YAML entry beats a legacy one across scopes. The managed
+  config would reach every clone while the project secret does not. Writing the learned value under another name was
+  rejected (#976): it still hands the value to every clone, and a harness that reads a fixed variable would not find
+  it. The refusal names the next step for the project file's format: move the secret with `config harden` (C1 moves
+  `env.secret.yaml` entries only) or by hand for a legacy entry, then change the agent config in a new learning
+  session. A project secret file that cannot be read refuses the write as well, and a project layer withheld because
+  it awaits approval is still read, since it takes effect once approved; `config harden` sees only an approved
+  layer, so the refusal then asks for the approval first. `config harden`'s findings are exempt: they
+  move (C1) or narrow (C2) a secret the user already has and never add a learned one.
 - **A per-slug write is YAML-only.** The applier edits a config file format-preservingly by rewriting its document
   tree, so a per-slug config in JSON, JSONC, or JSON5 is reported and skipped rather than converted to YAML.
 - **A harden move writes two scopes.** A static secret wrongly committed in the project scope is removed from the

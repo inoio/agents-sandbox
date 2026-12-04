@@ -699,3 +699,37 @@ func TestSecretSpecNames(t *testing.T) {
 	_, err = SecretSpecNames(broken)
 	require.Error(t, err, "an unparsable file is an error, not an empty set")
 }
+
+// TestLegacySecretSpecNames pins the legacy name lookup: an absent file defines
+// nothing, a NAME=value@host line defines NAME, and a comment, a line without a
+// host, or one without a name defines nothing, as the loader reads them.
+func TestLegacySecretSpecNames(t *testing.T) {
+	absent := t.TempDir()
+	names, err := LegacySecretSpecNames(absent)
+	require.NoError(t, err)
+	require.Equal(t, map[string]bool{}, names, "an absent file defines nothing")
+
+	present := t.TempDir()
+	content := "# FOO=commented@a.example\nFOO=v@a.example\n BAR = v@b.example\nNOHOST=v\n=v@c.example\n"
+	require.NoError(t, os.WriteFile(filepath.Join(present, "env.secret"), []byte(content), 0o600))
+	names, err = LegacySecretSpecNames(present)
+	require.NoError(t, err)
+	require.Equal(t, map[string]bool{"FOO": true, "BAR": true}, names)
+
+	unreadable := t.TempDir()
+	require.NoError(t, os.Mkdir(filepath.Join(unreadable, "env.secret"), 0o700))
+	_, err = LegacySecretSpecNames(unreadable)
+	require.Error(t, err, "an unreadable file is an error, not an empty set")
+	require.NotErrorIs(t, err, os.ErrNotExist)
+
+	deleted := t.TempDir()
+	deletedPath := filepath.Join(deleted, "env.secret")
+	require.NoError(t, os.WriteFile(deletedPath, []byte("FOO=v@a.example\n"), 0o600))
+	t.Cleanup(projectguard.Install(
+		[]string{deleted},
+		map[string]projectguard.Approval{deletedPath: projectguard.ApprovalOf([]byte("FOO=v@a.example\n"))},
+	))
+	require.NoError(t, os.Remove(deletedPath))
+	_, err = LegacySecretSpecNames(deleted)
+	require.ErrorIs(t, err, projectguard.ErrNotApproved, "a deleted approved file is refused, not read as absent")
+}

@@ -146,6 +146,14 @@ func readSecretFile(filename string, ui termio.Logger) ([]byte, bool) {
 
 // ParseSecretSpecLegacyData parses legacy "NAME=value@host" secret lines.
 func ParseSecretSpecLegacyData(data []byte, ui termio.Logger) map[string]SecretSpec {
+	return parseLegacySpecs(data, func(key, valueAndHost string) {
+		ui.Warnf("Value of secret '%s' not defined in format 'value@host': '%s'", key, valueAndHost)
+	})
+}
+
+// parseLegacySpecs parses legacy "NAME=value@host" secret lines, handing a line
+// without a host to onMalformed and skipping it.
+func parseLegacySpecs(data []byte, onMalformed func(key, valueAndHost string)) map[string]SecretSpec {
 	specs := make(map[string]SecretSpec)
 	_ = parseKeyValueLines(string(data), func(key, value string) error {
 		key = strings.TrimSpace(key)
@@ -155,7 +163,7 @@ func ParseSecretSpecLegacyData(data []byte, ui termio.Logger) map[string]SecretS
 		valueAndHost := value
 		before, after, ok := strings.CutLast(valueAndHost, "@")
 		if !ok {
-			ui.Warnf("Value of secret '%s' not defined in format 'value@host': '%s'", key, valueAndHost)
+			onMalformed(key, valueAndHost)
 			return nil
 		}
 		specs[key] = SecretSpec{

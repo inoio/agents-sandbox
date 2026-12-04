@@ -6,6 +6,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"syscall"
 	"testing"
 
 	"github.com/stretchr/testify/require"
@@ -1303,6 +1304,7 @@ func TestApplyProjectSecretMoveKeepsTheApproval(t *testing.T) {
 				Secret: &SecretWrite{EnvVar: "WIDGET_TOKEN", Hosts: []string{"api.widget.example"}},
 			},
 		},
+		Kind: KindConfig,
 	}
 	results := Apply([]Finding{finding}, ApplyOptions{
 		Paths: cp, Slug: testSlug, CheckoutSlug: testCheckoutSlug, UI: ui, Mode: options.ModeRun,
@@ -2181,7 +2183,7 @@ func TestApplyIgnoresAProjectScopeDeclaration(t *testing.T) {
 	)
 
 	require.Equal(t, OutcomeSkipped, results[0].Outcome, "%+v", results[0])
-	require.Contains(t, results[0].Note, "no secret declares")
+	require.Contains(t, results[0].Note, "which the project's env.secret.yaml defines")
 	assertNoFile(t, filepath.Join(cp.UserSlugConfigDir(testSlug), "opencode2", "opencode.jsonc"))
 }
 
@@ -2360,4 +2362,339 @@ func TestLockApplyDestinationKeysOnThePerSlugScope(t *testing.T) {
 			require.Equal(t, tc.want, called, "lock taken = %v; want %v", called, tc.want)
 		})
 	}
+}
+
+// projectSecretFiles are the two formats a project secret can be defined in, with
+// the next step the refusal names for each.
+var projectSecretFiles = map[string]struct {
+	name, content, nextStep string
+}{
+	"env.secret.yaml": {
+		name:     "env.secret.yaml",
+		content:  "OPENAI_API_KEY:\n  value: sk-project\n  host: api.openai.example\n",
+		nextStep: "agents-sandbox config harden",
+	},
+	"legacy env.secret": {
+		name:     "env.secret",
+		content:  "OPENAI_API_KEY=sk-project@api.openai.example\n",
+		nextStep: "by hand from the project's env.secret into ",
+	},
+}
+
+// TestApplySkipsAPerSlugSecretTheProjectDefines: the per-slug scope reaches every
+// clone of the remote, so a learned secret the project config already defines is
+// reported with the way out and not written, in either project file format.
+func TestApplySkipsAPerSlugSecretTheProjectDefines(t *testing.T) {
+	for name, projectFile := range projectSecretFiles {
+		t.Run(name, func(t *testing.T) {
+			configpathstest.WithMockConfigPaths(t)
+			cp := configpaths.Get()
+			testutil.WriteFile(t, cp.ProjectConfigDir(), projectFile.name, projectFile.content)
+			ui, _ := interactiveUI()
+
+			results := Apply([]Finding{staticSecretFinding([]string{"other.example"})}, ApplyOptions{
+				Paths: cp, Slug: testSlug, UI: ui, Mode: options.ModeRun,
+				SecretValue: func(SecretWrite) (string, bool) { return "sk-learned", true },
+			})
+
+			require.Equal(t, OutcomeSkipped, results[0].Outcome, "%+v", results[0])
+			require.Contains(t, results[0].Note, "OPENAI_API_KEY")
+			require.Contains(t, results[0].Note, projectFile.name)
+			require.Contains(t, results[0].Note, projectFile.nextStep)
+			require.NotContains(t, results[0].Note, "approve", "an approved project layer needs no approval step")
+			assertNoFile(t, filepath.Join(cp.UserSlugConfigDir(testSlug), "env.secret.yaml"))
+		})
+	}
+}
+
+// TestApplySkipsAnExposedKeyTheProjectDefines: the exposed-login-key finding
+// writes its secret the same way, so it is skipped whole, store included.
+func TestApplySkipsAnExposedKeyTheProjectDefines(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	cp := configpaths.Get()
+	testutil.WriteFile(t, cp.ProjectConfigDir(), "env.secret.yaml", projectSecretFiles["env.secret.yaml"].content)
+	ui, _ := interactiveUI()
+
+	results := Apply([]Finding{exposedKeyFinding(exposedCodexKey)}, ApplyOptions{
+		Paths: cp, Slug: testSlug, UI: ui, Mode: options.ModeRun,
+		SecretValue: func(SecretWrite) (string, bool) { return "sk-learned", true },
+	})
+
+	require.Equal(t, OutcomeSkipped, results[0].Outcome, "%+v", results[0])
+	require.Contains(t, results[0].Note, "OPENAI_API_KEY")
+	assertNoFile(t, filepath.Join(cp.UserSlugConfigDir(testSlug), "env.secret.yaml"))
+	assertNoFile(t, filepath.Join(cp.UserSlugConfigDir(testSlug), "home", "codex-auth.json"))
+}
+
+// TestApplySkipsAManagedConfigWhoseSecretTheProjectDefines: the managed config
+// is provisioned into every clone while the project secret is not, so it is
+// skipped with the secret, also when a user scope declares the same name.
+func TestApplySkipsAManagedConfigWhoseSecretTheProjectDefines(t *testing.T) {
+	for name, projectFile := range projectSecretFiles {
+		t.Run(name, func(t *testing.T) {
+			configpathstest.WithMockConfigPaths(t)
+			cp := configpaths.Get()
+			testutil.WriteFile(t, cp.ProjectConfigDir(), projectFile.name, projectFile.content)
+			require.NoError(t, envsecret.WriteSecretSpec(cp.UserConfigDir(), "OPENAI_API_KEY", envsecret.SecretSpec{
+				Value: "sk-user",
+				Hosts: []string{"api.openai.example"},
+			}))
+			ui, _ := interactiveUI()
+
+			results := Apply(
+				[]Finding{dependentManagedConfigFinding()},
+				ApplyOptions{Paths: cp, Slug: testSlug, Agent: testManagedConfigAgent, UI: ui, Mode: options.ModeRun},
+			)
+
+			require.Equal(t, OutcomeSkipped, results[0].Outcome, "%+v", results[0])
+			require.Contains(t, results[0].Note, "opencode.jsonc")
+			require.Contains(t, results[0].Note, "OPENAI_API_KEY")
+			require.Contains(t, results[0].Note, projectFile.nextStep)
+			require.Contains(t, results[0].Note, "new learning session")
+			assertNoFile(t, filepath.Join(cp.UserSlugConfigDir(testSlug), "opencode2", "opencode.jsonc"))
+		})
+	}
+}
+
+// TestApplyRefusesAPerSlugSecretWhenTheProjectSecretsCannotBeRead: an
+// unparseable project secret file cannot rule the name out, so the write is
+// refused rather than risk handing the project secret to every clone.
+func TestApplyRefusesAPerSlugSecretWhenTheProjectSecretsCannotBeRead(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	cp := configpaths.Get()
+	testutil.WriteFile(t, cp.ProjectConfigDir(), "env.secret.yaml", "OPENAI_API_KEY: [unterminated\n")
+	ui, _ := interactiveUI()
+
+	results := Apply([]Finding{staticSecretFinding([]string{"api.openai.com"})}, ApplyOptions{
+		Paths: cp, Slug: testSlug, UI: ui, Mode: options.ModeRun,
+		SecretValue: func(SecretWrite) (string, bool) { return "sk-learned", true },
+	})
+
+	require.Equal(t, OutcomeSkipped, results[0].Outcome, "%+v", results[0])
+	require.NotEmpty(t, results[0].Err)
+	assertNoFile(t, filepath.Join(cp.UserSlugConfigDir(testSlug), "env.secret.yaml"))
+}
+
+// TestApplyWritesAPerSlugSecretTheProjectDoesNotDefine: another project secret
+// does not block an unrelated name.
+func TestApplyWritesAPerSlugSecretTheProjectDoesNotDefine(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	cp := configpaths.Get()
+	testutil.WriteFile(t, cp.ProjectConfigDir(), "env.secret.yaml", "OTHER_TOKEN:\n  value: x\n  host: other.example\n")
+	testutil.WriteFile(t, cp.ProjectConfigDir(), "env.secret", "LEGACY_TOKEN=x@other.example\n")
+	ui, _ := interactiveUI()
+
+	results := Apply([]Finding{staticSecretFinding([]string{"api.openai.com"})}, ApplyOptions{
+		Paths: cp, Slug: testSlug, UI: ui, Mode: options.ModeRun,
+		SecretValue: func(SecretWrite) (string, bool) { return "sk-learned", true },
+	})
+
+	require.Equal(t, OutcomeApplied, results[0].Outcome, "%+v", results[0])
+	require.Contains(t, readFile(t, filepath.Join(cp.UserSlugConfigDir(testSlug), "env.secret.yaml")), "OPENAI_API_KEY")
+}
+
+// TestProjectSecretFileWithoutAProjectScopeReadsNothing: with no project config
+// dir, no secret file is read, not even one relative to the working directory.
+func TestProjectSecretFileWithoutAProjectScopeReadsNothing(t *testing.T) {
+	workingDir := t.TempDir()
+	testutil.WriteFile(t, workingDir, "env.secret.yaml", "OPENAI_API_KEY:\n  value: x\n  host: a.example\n")
+	t.Chdir(workingDir)
+
+	projectFile, err := projectSecretFile("OPENAI_API_KEY", ApplyOptions{Paths: emptyConfigPaths{}})
+
+	require.NoError(t, err)
+	require.Empty(t, projectFile)
+}
+
+// TestApplyRefusesAPerSlugSecretWhenTheLegacyProjectSecretsCannotBeRead: the
+// legacy file is consulted as well, and fails closed the same way.
+func TestApplyRefusesAPerSlugSecretWhenTheLegacyProjectSecretsCannotBeRead(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	cp := configpaths.Get()
+	// The approval does not match the file, so the guarded read is refused after
+	// the file passed the regular-file check.
+	legacyPath := filepath.Join(cp.ProjectConfigDir(), "env.secret")
+	testutil.WritePath(t, legacyPath, "OPENAI_API_KEY=sk-project@api.openai.example\n")
+	t.Cleanup(projectguard.Install(
+		[]string{cp.ProjectConfigDir()},
+		map[string]projectguard.Approval{legacyPath: projectguard.ApprovalOf([]byte("different bytes"))},
+	))
+	ui, _ := interactiveUI()
+
+	results := Apply([]Finding{staticSecretFinding([]string{"api.openai.com"})}, ApplyOptions{
+		Paths: cp, Slug: testSlug, UI: ui, Mode: options.ModeRun,
+		SecretValue: func(SecretWrite) (string, bool) { return "sk-learned", true },
+	})
+
+	require.Equal(t, OutcomeSkipped, results[0].Outcome, "%+v", results[0])
+	require.NotEmpty(t, results[0].Err)
+	assertNoFile(t, filepath.Join(cp.UserSlugConfigDir(testSlug), "env.secret.yaml"))
+}
+
+// TestApplyRemovesAPerSlugSecretTheProjectDefines: only an addition hands the
+// secret to other clones; removing a per-slug entry is never refused for it.
+func TestApplyRemovesAPerSlugSecretTheProjectDefines(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	cp := configpaths.Get()
+	testutil.WriteFile(t, cp.ProjectConfigDir(), "env.secret.yaml", projectSecretFiles["env.secret.yaml"].content)
+	require.NoError(t, envsecret.WriteSecretSpec(cp.UserSlugConfigDir(testSlug), "OPENAI_API_KEY", envsecret.SecretSpec{
+		Value: "sk-old",
+		Hosts: []string{"api.openai.example"},
+	}))
+	ui, _ := interactiveUI()
+	finding := Finding{
+		Evidence: Evidence{Summary: "OPENAI_API_KEY is stale"},
+		Writes:   []Write{{Scope: ScopePerSlugUser, Secret: &SecretWrite{EnvVar: "OPENAI_API_KEY", Remove: true}}},
+	}
+
+	results := Apply([]Finding{finding}, ApplyOptions{Paths: cp, Slug: testSlug, UI: ui, Mode: options.ModeRun})
+
+	require.Equal(t, OutcomeApplied, results[0].Outcome, "%+v", results[0])
+	require.NotContains(t, readFile(t, filepath.Join(cp.UserSlugConfigDir(testSlug), "env.secret.yaml")), "sk-old")
+}
+
+// TestApplySkipsAPerSlugSecretAWithheldProjectLayerDefines: a project layer
+// withheld until approval takes effect once approved, so its secrets still
+// refuse a learned per-slug write.
+func TestApplySkipsAPerSlugSecretAWithheldProjectLayerDefines(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	cp := configpaths.Get()
+	testutil.WriteFile(t, cp.ProjectConfigDir(), "env.secret.yaml", projectSecretFiles["env.secret.yaml"].content)
+	ui, _ := interactiveUI()
+
+	results := Apply([]Finding{staticSecretFinding([]string{"other.example"})}, ApplyOptions{
+		Paths: configpaths.WithoutProjectLayer(cp), Slug: testSlug, UI: ui, Mode: options.ModeRun,
+		SecretValue: func(SecretWrite) (string, bool) { return "sk-learned", true },
+	})
+
+	require.Equal(t, OutcomeSkipped, results[0].Outcome, "%+v", results[0])
+	require.Contains(t, results[0].Note, "approve the changed project config",
+		"config harden sees only an approved project layer, so the way out starts with the approval")
+	assertNoFile(t, filepath.Join(cp.UserSlugConfigDir(testSlug), "env.secret.yaml"))
+}
+
+// TestApplyNarrowsADangerousPerSlugSecretTheProjectDefines: config harden's C2
+// rewrites a secret the user already has, so the learned-secret rule does not
+// refuse it.
+func TestApplyNarrowsADangerousPerSlugSecretTheProjectDefines(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	cp := configpaths.Get()
+	testutil.WriteFile(t, cp.ProjectConfigDir(), "env.secret.yaml", projectSecretFiles["env.secret.yaml"].content)
+	finding := Finding{
+		Evidence: Evidence{Summary: "OPENAI_API_KEY allows any host"},
+		Writes: []Write{{
+			Scope:  ScopePerSlugUser,
+			Secret: &SecretWrite{EnvVar: "OPENAI_API_KEY", Hosts: []string{"api.openai.example"}},
+		}},
+		Kind: KindConfig,
+	}
+	ui, _ := interactiveUI()
+
+	results := Apply([]Finding{finding}, ApplyOptions{
+		Paths: cp, Slug: testSlug, UI: ui, Mode: options.ModeRun,
+		SecretValue: func(SecretWrite) (string, bool) { return "sk-user", true },
+	})
+
+	require.Equal(t, OutcomeApplied, results[0].Outcome, "%+v", results[0])
+}
+
+// TestApplyNamesTheManagedConfigWhenTheProjectSecretsCannotBeRead: the refusal
+// names what is not written.
+func TestApplyNamesTheManagedConfigWhenTheProjectSecretsCannotBeRead(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	cp := configpaths.Get()
+	testutil.WriteFile(t, cp.ProjectConfigDir(), "env.secret.yaml", "OPENAI_API_KEY: [unterminated\n")
+	ui, _ := interactiveUI()
+
+	results := Apply(
+		[]Finding{dependentManagedConfigFinding()},
+		ApplyOptions{Paths: cp, Slug: testSlug, Agent: testManagedConfigAgent, UI: ui, Mode: options.ModeRun},
+	)
+
+	require.Equal(t, OutcomeSkipped, results[0].Outcome, "%+v", results[0])
+	require.Contains(t, results[0].Note, "managed agent config opencode.jsonc is not written")
+	require.NotEmpty(t, results[0].Err)
+}
+
+// TestApplySaysAWithheldProjectLayerAwaitsApprovalWhenItsSecretsCannotBeRead:
+// the read failure names the pending approval, so the refusal is explained.
+func TestApplySaysAWithheldProjectLayerAwaitsApprovalWhenItsSecretsCannotBeRead(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	cp := configpaths.Get()
+	testutil.WriteFile(t, cp.ProjectConfigDir(), "env.secret.yaml", "OPENAI_API_KEY: [unterminated\n")
+	ui, _ := interactiveUI()
+
+	results := Apply([]Finding{staticSecretFinding([]string{"api.openai.com"})}, ApplyOptions{
+		Paths: configpaths.WithoutProjectLayer(cp), Slug: testSlug, UI: ui, Mode: options.ModeRun,
+		SecretValue: func(SecretWrite) (string, bool) { return "sk-learned", true },
+	})
+
+	require.Equal(t, OutcomeSkipped, results[0].Outcome, "%+v", results[0])
+	require.Contains(t, results[0].Note, "awaits your approval")
+}
+
+// TestApplySkipsAProjectDefinedSecretAfterAnotherWrite: every write of a learned
+// finding is checked, not only its first.
+func TestApplySkipsAProjectDefinedSecretAfterAnotherWrite(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	cp := configpaths.Get()
+	testutil.WriteFile(t, cp.ProjectConfigDir(), "env.secret.yaml", projectSecretFiles["env.secret.yaml"].content)
+	finding := staticSecretFinding([]string{"other.example"})
+	finding.Writes = append([]Write{{Scope: ScopePerSlugUser, Text: "a note"}}, finding.Writes...)
+	ui, _ := interactiveUI()
+
+	results := Apply([]Finding{finding}, ApplyOptions{
+		Paths: cp, Slug: testSlug, UI: ui, Mode: options.ModeRun,
+		SecretValue: func(SecretWrite) (string, bool) { return "sk-learned", true },
+	})
+
+	require.Equal(t, OutcomeSkipped, results[0].Outcome, "%+v", results[0])
+	require.Contains(
+		t,
+		results[0].Note,
+		"secret OPENAI_API_KEY is not written: the project's env.secret.yaml defines it",
+	)
+	assertNoFile(t, filepath.Join(cp.UserSlugConfigDir(testSlug), "env.secret.yaml"))
+}
+
+// TestApplyRefusesAProjectSecretThatIsNotARegularFile: a special file is refused
+// unopened, so a FIFO cannot stall the after-run.
+func TestApplyRefusesAProjectSecretThatIsNotARegularFile(t *testing.T) {
+	for _, name := range []string{"env.secret.yaml", "env.secret"} {
+		t.Run(name, func(t *testing.T) {
+			configpathstest.WithMockConfigPaths(t)
+			cp := configpaths.Get()
+			require.NoError(t, os.MkdirAll(cp.ProjectConfigDir(), 0o700))
+			require.NoError(t, syscall.Mkfifo(filepath.Join(cp.ProjectConfigDir(), name), 0o600))
+			ui, _ := interactiveUI()
+
+			results := Apply([]Finding{staticSecretFinding([]string{"api.openai.com"})}, ApplyOptions{
+				Paths: configpaths.WithoutProjectLayer(cp), Slug: testSlug, UI: ui, Mode: options.ModeRun,
+				SecretValue: func(SecretWrite) (string, bool) { return "sk-learned", true },
+			})
+
+			require.Equal(t, OutcomeSkipped, results[0].Outcome, "%+v", results[0])
+			require.Contains(t, results[0].Err, "not a regular file")
+		})
+	}
+}
+
+// TestApplyRefusesAPerSlugSecretWhenTheProjectSecretFileCannotBeStatted: a stat
+// error other than absence cannot rule the name out either.
+func TestApplyRefusesAPerSlugSecretWhenTheProjectSecretFileCannotBeStatted(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	cp := configpaths.Get()
+	// A symlink to itself fails to stat with a loop error.
+	require.NoError(t, os.MkdirAll(cp.ProjectConfigDir(), 0o700))
+	secretPath := filepath.Join(cp.ProjectConfigDir(), "env.secret.yaml")
+	require.NoError(t, os.Symlink(secretPath, secretPath))
+	ui, _ := interactiveUI()
+
+	results := Apply([]Finding{staticSecretFinding([]string{"api.openai.com"})}, ApplyOptions{
+		Paths: cp, Slug: testSlug, UI: ui, Mode: options.ModeRun,
+		SecretValue: func(SecretWrite) (string, bool) { return "sk-learned", true },
+	})
+
+	require.Equal(t, OutcomeSkipped, results[0].Outcome, "%+v", results[0])
+	require.Contains(t, results[0].Err, "too many levels of symbolic links")
 }
