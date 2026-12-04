@@ -48,7 +48,7 @@ tests never execute is the failure mode this catches.
 - **Everything under `test/` is test code and is excluded from the gate** (`.codecov.yml` `ignore`): the
   shared `test/msb/driver` and `test/msb/journeys` packages are test infrastructure shared by suites
   (`test-isolation.md`), so they cannot be re-homed into a consumer's `_test.go`; their VM-dependent paths
-  run only under the host-only `msb` build tag and never land in the default coverage profile.
+  run only under the `msb` build tag and never land in the default coverage profile.
 
 ## Where the bar lives (and why it surprises)
 

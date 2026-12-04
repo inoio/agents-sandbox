@@ -6,8 +6,8 @@ Only the results survive: they are folded into
 [`.operator-shared/specs/onboarding/learn-mode.md`](../../.operator-shared/specs/onboarding/learn-mode.md), then this
 directory and the plan are deleted.
 
-**Host-only.** Every experiment needs `/dev/kvm`, a docker daemon, and network, so it cannot run inside the
-development VM (`/dev/kvm` is absent there). Run the whole runbook on the host, from the repository root.
+**Needs real VMs.** Every experiment needs `/dev/kvm`, a docker daemon, and network. Run the whole runbook from the
+repository root on a KVM host, or in the nested-virt development VM (the results here were measured on a host).
 
 Everything here drives `msb` directly (the raw runtime) plus off-the-shelf tools; it does **not** depend on the
 launcher's unlanded `proxy:`/`intercept-tls:` config surfaces (#149, #151), which is the point — the spike decides

@@ -1,6 +1,6 @@
 ---
-description: How the alternative-container-engine claim is verified — the `integration-podman` CI job runs the docker-build suite against a rootless podman socket, the short-name resolution failure is the engine-side hazard the runner image avoids by qualifying its base, and the dev VM cannot run a container engine at all.
-read_if: Verifying podman (or another Docker-API engine) against the integration suite; changing the `integration-podman` job, `distroBaseRef`, `baseImageRef`/`resolveBaseDigest`, or `buildFailureError`; wondering why neither docker nor podman can build in the dev VM.
+description: How the alternative-container-engine claim is verified — the `integration-podman` CI job runs the docker-build suite against a rootless podman socket, the short-name resolution failure is the engine-side hazard the runner image avoids by qualifying its base, and the podman check stays CI-only because the dev VM ships docker, not podman.
+read_if: Verifying podman (or another Docker-API engine) against the integration suite; changing the `integration-podman` job, `distroBaseRef`, `baseImageRef`/`resolveBaseDigest`, or `buildFailureError`; wondering why the podman check is not run in the dev VM.
 ---
 
 # Testing against podman
@@ -58,11 +58,9 @@ Do not try to fix it by upgrading podman: the runner is already `ubuntu-26.04`, 
 (`devel:kubic:libcontainers:stable`) publishes only up to `xUbuntu_22.04`. So serialization is the
 mitigation, not a version bump.
 
-## Why not in the dev VM
+## Why the podman job is CI-only
 
-The dev VM is an unprivileged `dev`: no `sudo`, no docker binary or socket, no `newuidmap`/`newgidmap`. podman can be
-fetched (a static bundle such as `mgoltzsche/podman-static`) and started inside a self-made user namespace
-(`unshare -r`), which is enough to read `podman info` and to observe registry resolution — but not to build: a
-single-UID mapping fails on `lchown` when unpacking any real base image (`ignore_chown_errors` is not honoured on podman
-6.1.4), and buildah additionally cannot mount its build-context overlay without fuse/overlay support. Treat engine builds
-as host/docker-dependent, like `make test-msb` (which also runs in a nested-virt sandbox).
+The dev VM is an unprivileged `dev` with no `sudo`; it ships a rootless docker (fuse-overlayfs) that serves the
+docker-dependent tiers, including in-sandbox image builds. It does not ship podman or buildah, so the podman check stays
+in CI. A fetched static podman (such as `mgoltzsche/podman-static`) is not part of the local workflow, and whether it
+can build here is unverified.

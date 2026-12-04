@@ -30,7 +30,7 @@ coverage:
 # Everything under `test/` is test code (the msb-journeys gate-scope decision):
 # the shared `test/msb/driver` package and the `test/msb/journeys` model cannot
 # be re-homed into a consumer's `*_helpers_test.go`, and their VM-dependent
-# paths only execute under the host-only `msb` build tag, so they never land in
+# paths only execute under the `msb` build tag, so they never land in
 # the default coverage profile.
 ignore:
   - "**/testmock*.go"
