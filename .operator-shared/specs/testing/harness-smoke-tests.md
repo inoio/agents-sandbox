@@ -31,10 +31,12 @@ The same gap means a newly registered harness has no test that it starts at all.
 **Tag and location.** The suite lives in package `test/msb/startup/` behind the build tag `msb` (a tag names the
 runtime it requires, as `integration` names a real docker daemon). `make test-msb` runs it, together with the
 `msb`-tagged real-client tests in `internal/sandbox/msb/` (`realstack_msb_test.go`); it is not part of
-`make check`, `make test`, or the default CI. The KVM guest's `make kvm-run` drives `make test-msb-in-vm`
-instead: the same suite with the two packages serialized (`go test -p 1`), each smoke VM's vCPUs capped, and the
-readiness/quit ceilings scaled (see Isolation). `make compile-all` compiles it (`-tags 'integration msb'`) so a
-tagged-only compile regression is caught on every PR.
+`make check`, `make test`, or the default CI. The suite runs on a KVM host, or in the development VM when
+`nested-virt` is enabled. The KVM guest's `make kvm-run` drives `make test-msb-in-vm` instead: the same suite with the
+two packages serialized (`go test -p 1`), each smoke VM's vCPUs capped, the readiness/quit ceilings scaled, and the
+parallel-harness count pinned to `MSB_GUEST_PARALLEL` (2, overridable with `MSB_PARALLEL`) instead of the host's
+memory-derived count; `make test-msb-journeys-in-vm` applies the latter three deltas. `make compile-all` compiles it
+(`-tags 'integration msb'`) so a tagged-only compile regression is caught on every PR.
 
 **Scope of the assertion.** For every name in `agent.Names()`, the suite starts the harness the way a user does
 (`agents-sandbox run --agent <name> --yes` under a pseudo-terminal, `github.com/creack/pty`) and asserts:
@@ -244,7 +246,9 @@ configuration or state. Each run creates one temp root, shared by all subtests, 
   (`driver.HarnessConcurrencyFor`: as many `driver.SmokeWorkingSetMiB` (1.5 GiB) VMs as fit after a fixed 2 GiB host reserve — the
   host OS, docker, and the concurrently running `internal/sandbox/msb` test binary — never fewer than one). The
   count is read via `sysinfo.AvailableMemoryMiB` (falling back to `TotalMemoryGiB`), and `AGENTS_SANDBOX_MSB_PARALLEL`
-  overrides it. It is enforced by the semaphore, not `-parallel`, so even a bare `go test -tags msb ./...` cannot
+  overrides it; the in-guest `make test-msb-in-vm`/`make test-msb-journeys-in-vm` pin that override to
+  `MSB_GUEST_PARALLEL` (2, overridable with `MSB_PARALLEL`), so the memory sizing applies to the host targets only.
+  It is enforced by the semaphore, not `-parallel`, so even a bare `go test -tags msb ./...` cannot
   start a VM per harness; each smoke run boots its VM at `--memory` `driver.SmokeMemorySpec()` (2 GiB) instead of the
   launcher's 4 GiB default, and — when `AGENTS_SANDBOX_MSB_VM_CPUS` is set (the in-guest `make test-msb-in-vm`
   sets it) — caps vCPUs with `--cpus`, because a project VM otherwise claims every host vCPU and parallel
@@ -391,6 +395,8 @@ waiting run only proceeds once the sweep sharing the root is done.
   rather than reporting why.
 - Twelve harnesses mean twelve runner-image builds on a cold home. The cold home also re-transfers each
   multi-GB runner image into the microsandbox cache, which dominates the suite's wall time; the caching `make test-msb`
-  keeps the home (`AGENTS_SANDBOX_SMOKE_ROOT`) so the transfer is paid once, and the prebuilds and harness
-  subtests run with small bounded concurrency (the harness count sized to the host's free memory). The host-only
-  placement absorbs the remaining cost.
+  keeps the home (`AGENTS_SANDBOX_SMOKE_ROOT`) so the transfer is paid once, and on a KVM host the prebuilds and
+  harness subtests run with small bounded concurrency (the harness count sized to the host's free memory). In a
+  nested-virt sandbox the same applies, but `make test-msb-in-vm` and `make test-msb-journeys-in-vm` default the
+  harness count to `MSB_GUEST_PARALLEL` (2) instead of sizing it from memory; `MSB_PARALLEL` overrides it. Running in
+  either place absorbs the remaining cost.

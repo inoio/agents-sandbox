@@ -45,8 +45,8 @@ checkout into a dedicated worktree.
 
 ## Development environment
 
-Installed CLI tools, and the VM's standing limitations (remote git over SSH, CI trigger behavior on
-a conflicted PR, TLS interception during image builds): see
+Installed CLI tools, the in-sandbox `msb` suite path, and the VM's standing limitations (remote git
+over SSH, CI trigger behavior on a conflicted PR): see
 `.operator-shared/guides/dev-environment.md`.
 
 Don't install additional tools yourself without permission.
@@ -56,8 +56,10 @@ Don't install additional tools yourself without permission.
 (see .agents-sandbox/Dockerfile)
 
 - go, gofmt, golangci-lint, gcc (for CGO), zig (for cross-compilation), shellcheck (the `make shellcheck` gate)
-- msb (microsandbox cli) - since /dev/kvm is not functional in the VM, you can't actually start VMs yourself. Must be
-  tested manually by the user, unless you run on the host (see Development)
+- msb (microsandbox cli) — with `nested-virt` enabled (the dev VM config sets it), the launcher opens
+  `/dev/kvm` to the sandbox user at boot, so you can start real VMs and run the `msb` suites
+  in-sandbox. Nested guests are slower; without host nesting support, run them on the host (the KVM
+  guest is an alternative when you want them outside the sandbox, but it also needs nesting)
 - docker
 
 Common development commands (run from the Go module root):
@@ -88,10 +90,11 @@ Common development commands (run from the Go module root):
   package — that is compile-only, not skipped tests.
 - `make test-msb` — run the `msb`-tagged harness smoke tests, which start every registered harness to its full-screen
   TUI in a real microsandbox VM, reusing a standing microsandbox home so images and layers are cached between runs.
-  `make test-msb-cold` runs the same suite on a fresh home and removes the runner images it built. Host-only (needs KVM,
-  a docker daemon, and network) and excluded from `make check`/`make test` via the `msb` build tag; `make compile-all`
-  still compiles it. Run one (or a single test via
-  `CGO_ENABLED=1 go test -tags msb -run <Test> ./internal/sandbox/msb/`) whenever you are on the host.
+  `make test-msb-cold` runs the same suite on a fresh home and removes the runner images it built. It needs KVM, a
+  docker daemon, and network, and runs on a KVM host or in this VM when `nested-virt` is enabled (nested guests are
+  slower: run `make test-msb-in-vm` here, and set `MSB_PARALLEL=1` on a small or loaded VM). Excluded from
+  `make check`/`make test` via the `msb` build tag; `make compile-all` still compiles it. Run one (or a single test via
+  `CGO_ENABLED=1 go test -tags msb -run <Test> ./internal/sandbox/msb/`).
 - `make lint`/`golangci-lint run` — run the linter over the `integration`, `msb`, and `microsandbox_ffi_path`
   build-tagged files too. ALWAYS use! DON'T use `go vet`!
 - `make shellcheck` — lint every tracked shell script (`git ls-files '*.sh'`) with shellcheck
