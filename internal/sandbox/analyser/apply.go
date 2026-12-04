@@ -138,6 +138,10 @@ func applyFinding(finding Finding, opts ApplyOptions) ApplyResult {
 		// reported, not prompted, and nothing is written or declined.
 		result.Outcome = OutcomeNotApplicable
 		result.Note = "nothing to apply; this finding is reported only"
+		if slices.ContainsFunc(finding.Writes, func(write Write) bool { return write.Secret != nil }) {
+			// A secret write plans nothing only when its declaration is reused.
+			result.Note = "nothing to apply; your secret declaration already matches"
+		}
 		return result
 	}
 
@@ -635,11 +639,11 @@ func planLearnedSecret(finding Finding, write Write, dir string, opts ApplyOptio
 // decideLearnedBinding decides a learned per-slug secret addition against the
 // user scopes: it reports reuse when every existing declaration of the name is
 // the same binding, and refuses a different declaration or a new binding that
-// would activate an older agent config's reference. config harden's findings
-// are exempt: they move or narrow a secret the user already has.
+// would activate an older agent config's reference. A config harden move or
+// narrowing is exempt: it rewrites a secret the user already has.
 func decideLearnedBinding(finding Finding, plan plannedWrite, opts ApplyOptions) (bool, *refusal) {
 	secret := plan.write.Secret
-	if finding.Kind == KindConfig || secret.Remove || plan.write.Scope != ScopePerSlugUser {
+	if secret.Remove || plan.write.Scope != ScopePerSlugUser || rewritesAnExistingSecret(finding, plan) {
 		return false, nil
 	}
 	decision, err := decideBinding(secretbinding.Request{
@@ -647,7 +651,7 @@ func decideLearnedBinding(finding Finding, plan plannedWrite, opts ApplyOptions)
 		Slug:     opts.Slug,
 		EnvVar:   secret.EnvVar,
 		Spec:     secretSpec(plan),
-		Replaced: managedConfigTargets(finding, opts),
+		Replaced: replacedTargets(finding, opts),
 	})
 	if err != nil {
 		return false, &refusal{
@@ -670,16 +674,39 @@ func decideLearnedBinding(finding Finding, plan plannedWrite, opts ApplyOptions)
 	return false, nil
 }
 
-// managedConfigTargets returns the paths the finding's managed-config writes
-// replace.
-func managedConfigTargets(finding Finding, opts ApplyOptions) []string {
-	dir, refusal := managedConfigDir(opts)
-	if refusal != nil {
-		return nil
+// rewritesAnExistingSecret reports whether a config harden finding moves the
+// secret out of the project scope (C1: it removes the project entry) or
+// narrows it in place (C2: it reads the value from the scope it writes). An
+// inline-config move (C7) adds a new binding and is decided like a learned one.
+func rewritesAnExistingSecret(finding Finding, plan plannedWrite) bool {
+	if finding.Kind != KindConfig {
+		return false
 	}
+	if plan.write.Secret.Source == plan.dir {
+		return true
+	}
+	return slices.ContainsFunc(finding.Writes, func(write Write) bool {
+		return write.Scope == ScopeProject && write.Secret != nil && write.Secret.Remove &&
+			write.Secret.EnvVar == plan.write.Secret.EnvVar
+	})
+}
+
+// replacedTargets returns the paths the finding's managed-config and per-slug
+// home-file writes replace.
+func replacedTargets(finding Finding, opts ApplyOptions) []string {
 	var targets []string
 	for _, write := range finding.Writes {
-		if write.ManagedConfig != nil {
+		if write.HomeFile != nil {
+			targets = append(
+				targets,
+				filepath.Join(
+					opts.Paths.UserSlugConfigDir(opts.Slug),
+					configpaths.HomeFileDirName,
+					write.HomeFile.Name,
+				),
+			)
+		}
+		if dir, refusal := managedConfigDir(opts); write.ManagedConfig != nil && refusal == nil {
 			targets = append(targets, filepath.Join(dir, write.ManagedConfig.Name))
 		}
 	}
@@ -948,15 +975,11 @@ func secretFilePath(dir string) string {
 	return filepath.Join(dir, configpaths.EnvSecretFileName+".yaml")
 }
 
-// homeFileDir is the directory under a scope that holds its provisioned home
-// files, so the home: source stays relative to the scope's config file.
-const homeFileDir = "home"
-
 // executeHomeFile writes the home file under the scope's home/ directory and
 // maps its target to it with keep-login in the scope's config.
 func executeHomeFile(plan plannedWrite) error {
 	home := plan.write.HomeFile
-	source := filepath.Join(homeFileDir, home.Name)
+	source := filepath.Join(configpaths.HomeFileDirName, home.Name)
 	if err := atomicwrite.WriteFileMode(filepath.Join(plan.dir, source), home.Content, 0o600); err != nil {
 		// gomutants:disable-next-line ERRORF_WRAP reason="the applier reports the error only as ApplyResult.Err text, where %w and %v render the same"
 		return fmt.Errorf("write home file %s: %w", source, err)
@@ -966,7 +989,7 @@ func executeHomeFile(plan plannedWrite) error {
 
 func homeFileSetting(home *HomeFileWrite) map[string]any {
 	return map[string]any{
-		"source":     filepath.ToSlash(filepath.Join(homeFileDir, home.Name)),
+		"source":     filepath.ToSlash(filepath.Join(configpaths.HomeFileDirName, home.Name)),
 		"keep-login": true,
 	}
 }

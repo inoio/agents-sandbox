@@ -123,6 +123,10 @@ func TestDecideRefusesActivatingAnOlderReference(t *testing.T) {
 		"a placeholder in the per-slug scope": {"opencode/opencode.json", `{"apiKey":"${KEY}"}`},
 		"a quoted name of another agent":      {"codex/config.toml", `env_key = "KEY"`},
 		"a single-quoted name, nested":        {"hermes/skills/x/config.yaml", `key_env: 'KEY'`},
+		"opencode's env reference":            {"opencode/opencode.json", `{"apiKey":"{env:KEY}"}`},
+		"a shell reference in a header":       {"opencode/opencode.json", `{"auth":"Bearer $KEY"}`},
+		"a reference with a default":          {"opencode/opencode.json", `{"auth":"${KEY:-none}"}`},
+		"a provisioned home file":             {"home/codex-auth.json", `{"OPENAI_API_KEY":"${KEY}"}`},
 	}
 	for name, tc := range cases {
 		configpathstest.WithMockConfigPaths(t)
@@ -153,7 +157,8 @@ func TestDecideRefusesActivatingAGenericScopeReference(t *testing.T) {
 
 // TestDecideSkipsAReplacedConfigAndUnrelatedFiles pins that a file the same
 // transfer replaces, a file outside the agent config dirs, a symlink, and a
-// file that names a longer variable are not older references.
+// file that names a longer variable, and Markdown prose are not older
+// references.
 func TestDecideSkipsAReplacedConfigAndUnrelatedFiles(t *testing.T) {
 	configpathstest.WithMockConfigPaths(t)
 	paths := configpaths.Get()
@@ -161,7 +166,8 @@ func TestDecideSkipsAReplacedConfigAndUnrelatedFiles(t *testing.T) {
 	replaced := filepath.Join(slugDir, "opencode", "opencode.json")
 	writeFile(t, replaced, `{"apiKey":"${KEY}"}`)
 	writeFile(t, filepath.Join(slugDir, "notes", "readme.txt"), "${KEY}")
-	writeFile(t, filepath.Join(slugDir, "opencode", "other.json"), `{"apiKey":"${KEY_TWO}","name":"KEYS"}`)
+	writeFile(t, filepath.Join(slugDir, "opencode", "other.json"), `{"apiKey":"${KEY_TWO}","name":"KEYS","x":"$KEYS"}`)
+	writeFile(t, filepath.Join(slugDir, "opencode", "skills", "x", "SKILL.md"), "Set ${KEY} first.")
 	outside := filepath.Join(t.TempDir(), "outside.json")
 	writeFile(t, outside, `{"apiKey":"${KEY}"}`)
 	require.NoError(t, os.Symlink(outside, filepath.Join(slugDir, "opencode", "linked.json")))

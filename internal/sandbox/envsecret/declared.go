@@ -27,8 +27,9 @@ func DeclaredSecretSpecs(dir, envVar string) ([]SecretSpec, error) {
 	}
 	if structured != nil {
 		specs := map[string]SecretSpec{}
-		if parseErr := yaml.Unmarshal(structured, &specs); parseErr != nil {
-			return nil, fmt.Errorf("parse %s: %w", secretPath(dir), parseErr)
+		// The parser's message can quote a value, so it is not passed on.
+		if yaml.Unmarshal(structured, &specs) != nil {
+			return nil, fmt.Errorf("%s is not a valid secret file", secretPath(dir))
 		}
 		if spec, ok := specs[envVar]; ok {
 			declared = append(declared, spec)

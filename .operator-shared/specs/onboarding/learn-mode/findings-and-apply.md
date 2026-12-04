@@ -75,10 +75,12 @@ A learned per-slug secret addition is decided against the user scopes (generic a
 plan is rebuilt under that lock. Every existing declaration of the name, structured or legacy, must be the same binding
 (`envsecret.SpecsCompatible`: value, placeholder, case-folded host and header-field sets, no any-host flag); then the
 write is dropped and the declaration reused. Any other declaration refuses the secret, never overwriting, widening,
-or narrowing it. A name no user scope declares is refused while a user-scope agent config dir (any agent's) already
-references it — the placeholder, or the name as a quoted string — other than a file the same finding replaces, so a new
-secret never activates an older reference. Unreadable state refuses. `config harden`'s findings are exempt, as they are
-from the project-secret rule.
+or narrowing it. A name no user scope declares is refused while a user-scope agent config dir (any agent's) or the
+scope's provisioned `home/` files already reference it — `$NAME`/`${NAME…}`, `{env:NAME}`, or the name as a quoted
+string; Markdown is prose and not read — other than a file the same finding replaces, so a new secret never activates
+an older reference. The match is textual, so an unrelated quoted string of that name over-refuses. Unreadable state
+refuses. Only a `config harden` move out of the project scope (C1) or an in-place narrowing (C2) is exempt; its
+inline-config move (C7) adds a binding and is decided like a learned one.
 A follow-up (not #849) adds one confirmation for a changed security-relevant write-back candidate under
 `Save all`; the current accept-all semantics in Applying below remain in force until that lands.
 

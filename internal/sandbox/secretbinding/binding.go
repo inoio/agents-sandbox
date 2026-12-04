@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"io/fs"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strings"
 
@@ -106,16 +107,14 @@ func userScopes(paths configpaths.ConfigPaths, slug string) []configpaths.Config
 	return scopes
 }
 
-// referencingConfig returns the first agent config file in scopes, other than
-// a replaced one, that references envVar, or "" when none does. A reference is
-// the placeholder or the name as a quoted string, the form a harness that reads
-// a variable's name from its config uses; matching the bare quoted name can
-// over-refuse, never under-refuse.
+// referencingConfig returns the first config file in scopes' agent config dirs
+// and provisioned home files, other than a replaced one, that references
+// envVar, or "" when none does.
 func referencingConfig(scopes []configpaths.ConfigScope, envVar string, replaced []string) (string, error) {
-	needles := []string{envsecret.PlaceholderFor(envVar), `"` + envVar + `"`, `'` + envVar + `'`}
+	reference := referencePattern(envVar)
 	for _, scope := range scopes {
-		for _, dir := range agentConfigDirs(scope) {
-			found, err := firstReference(dir, needles, replaced)
+		for _, dir := range referenceDirs(scope) {
+			found, err := firstReference(dir, reference, replaced)
 			if err != nil || found != "" {
 				return found, err
 			}
@@ -124,11 +123,22 @@ func referencingConfig(scopes []configpaths.ConfigScope, envVar string, replaced
 	return "", nil
 }
 
-// agentConfigDirs returns every agent config dir a scope can hold: each
-// built-in agent's primary and alias names. A placeholder there reaches the
+// referencePattern matches the forms the supported harnesses reference an
+// environment variable in: a shell-style $NAME or ${NAME...}, opencode's
+// {env:NAME}, and the name as a quoted string, which a harness that reads a
+// variable's name from its config (codex's env_key, kimi's api_key_env) uses.
+// A quoted match can over-refuse an unrelated string of the same name.
+func referencePattern(envVar string) *regexp.Regexp {
+	name := regexp.QuoteMeta(envVar)
+	return regexp.MustCompile(`\$\{?` + name + `\b|\{env:` + name + `\}|"` + name + `"|'` + name + `'`)
+}
+
+// referenceDirs returns every dir of a scope whose files reach the VM with a
+// reference in them: each built-in agent's config dir, by its primary and
+// alias names, and the provisioned home files. A reference there reaches the
 // VM, whichever agent the transfer runs for.
-func agentConfigDirs(scope configpaths.ConfigScope) []string {
-	var dirs []string
+func referenceDirs(scope configpaths.ConfigScope) []string {
+	dirs := []string{filepath.Join(scope.Dir, configpaths.HomeFileDirName)}
 	for _, name := range agent.Names() {
 		profile, _ := agent.Lookup(name)
 		dirNames, err := agent.ConfigDirNames(profile)
@@ -143,10 +153,11 @@ func agentConfigDirs(scope configpaths.ConfigScope) []string {
 	return slices.Compact(dirs)
 }
 
-// firstReference walks dir's regular files and returns the first that holds a
-// needle. A symlink is not followed: the config-dir mirror does not carry it
-// out of the tree either.
-func firstReference(dir string, needles, replaced []string) (string, error) {
+// firstReference walks dir's regular files and returns the first that
+// references the variable. Markdown (an instruction file, a skill) is prose,
+// not config, and is skipped. A symlink is not followed: the config-dir mirror
+// does not carry it out of the tree either.
+func firstReference(dir string, reference *regexp.Regexp, replaced []string) (string, error) {
 	var found string
 	err := filepath.WalkDir(dir, func(path string, entry fs.DirEntry, walkErr error) error {
 		if walkErr != nil {
@@ -155,20 +166,23 @@ func firstReference(dir string, needles, replaced []string) (string, error) {
 			}
 			return walkErr
 		}
-		if !entry.Type().IsRegular() || slices.Contains(replaced, path) {
+		if !entry.Type().IsRegular() || isMarkdown(path) || slices.Contains(replaced, path) {
 			return nil
 		}
 		data, err := configread.ReadFile(path)
 		if err != nil {
 			return err
 		}
-		for _, needle := range needles {
-			if strings.Contains(string(data), needle) {
-				found = path
-				return filepath.SkipAll
-			}
+		if reference.Match(data) {
+			found = path
+			return filepath.SkipAll
 		}
 		return nil
 	})
 	return found, err
+}
+
+func isMarkdown(path string) bool {
+	extension := strings.ToLower(filepath.Ext(path))
+	return extension == ".md" || extension == ".markdown"
 }

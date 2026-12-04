@@ -78,13 +78,22 @@ func SeedFromHost(f Facts, paths configpaths.ConfigPaths, hostHome string) (Seed
 		scopeDir:   scopeDir,
 		targetDir:  targetDir,
 		conflicted: conflictedSeedEnvVars(candidates),
-		replaced:   replacedConfigs(candidates, targetDir),
 	}
-	migrated := 0
 	var unseedable []string
+	var prepared []preparedFile
 	for _, candidate := range candidates {
-		if seeded, err := run.seedHostFile(candidate.path, candidate.hostPath); err != nil {
+		file, err := run.prepareHostFile(candidate)
+		if err != nil {
 			unseedable = append(unseedable, candidate.hostPath)
+			continue
+		}
+		prepared = append(prepared, file)
+	}
+	admitted, unbound := run.admit(prepared)
+	migrated := 0
+	for _, file := range admitted {
+		if seeded, err := run.installHostFile(file); err != nil {
+			unseedable = append(unseedable, file.hostPath)
 		} else {
 			migrated += seeded
 		}
@@ -92,6 +101,7 @@ func SeedFromHost(f Facts, paths configpaths.ConfigPaths, hostHome string) (Seed
 	instructions := seedInstructions(profile, hostHome, targetDir)
 	skips := seedSkips{
 		unseedable:              append(unseedable, instructions.unseedable...),
+		unbound:                 unbound,
 		unmergeable:             unmergeable,
 		secretShapedInstruction: instructions.secretShaped,
 		scriptedSkills:          instructions.scriptedSkills,
@@ -168,15 +178,6 @@ func conflictedSeedEnvVars(candidates []seedCandidate) map[string]bool {
 	return conflicted
 }
 
-// replacedConfigs returns the managed copies the candidates would replace.
-func replacedConfigs(candidates []seedCandidate, targetDir string) []string {
-	replaced := make([]string, 0, len(candidates))
-	for _, candidate := range candidates {
-		replaced = append(replaced, filepath.Join(targetDir, filepath.Base(candidate.hostPath)))
-	}
-	return replaced
-}
-
 // seedRun is what seeding one host file needs from the whole seed: where it
 // writes, and the bindings the other candidates and the user's state impose.
 type seedRun struct {
@@ -186,7 +187,6 @@ type seedRun struct {
 	scopeDir   string
 	targetDir  string
 	conflicted map[string]bool
-	replaced   []string
 }
 
 // SeedResult is what SeedFromHost wrote: the number of static secrets it
@@ -201,6 +201,7 @@ type SeedResult struct {
 // seedSkips are the host files the seed left uncopied, by reason.
 type seedSkips struct {
 	unseedable              []string
+	unbound                 []string
 	unmergeable             []string
 	secretShapedInstruction []string
 	scriptedSkills          []string
@@ -222,6 +223,7 @@ func (s seedSkips) err() error {
 		}
 	}
 	addList("skipped %d host file(s) that could not be seeded: %s", s.unseedable)
+	addList("skipped %d host config file(s) whose secret clashes with your config: %s", s.unbound)
 	addList("skipped %d host config file(s) the agent merges no snippet for: %s", s.unmergeable)
 	addList("skipped %d instruction file(s) that look like they hold a secret: %s", s.secretShapedInstruction)
 	addList("skipped %d skill(s) with non-Markdown files; use the drop-in or copy them yourself: %s",
@@ -255,43 +257,94 @@ func truncatedList(paths []string) string {
 		strings.Join(paths[:maxListedSkips], ", "), len(paths)-maxListedSkips)
 }
 
-// seedHostFile seeds one host config file and returns the number of static
-// secrets it migrated. It reads the file under the read-back cap, classifies it,
-// substitutes every classified value, and refuses — with an error — a file it
-// cannot sanitize, so a raw value never reaches the managed scope. It refuses a
-// file whose credential cannot be bound too (see bindings).
-func (run seedRun) seedHostFile(path, hostPath string) (int, error) {
-	agentName, scopeDir, targetDir := run.agentName, run.scopeDir, run.targetDir
-	content, ok := readback.ReadCappedFile(hostPath, readback.MaxHashedBytes)
+// preparedFile is a host config file the seed can sanitize: its credentials,
+// held in memory only, and the placeholdered content of its managed copy.
+type preparedFile struct {
+	seedCandidate
+
+	credentials   []readback.Credential
+	placeholdered string
+}
+
+// admittedFile is a prepared file whose bindings all hold, with the secrets the
+// seed writes for it (a reused declaration is not rewritten).
+type admittedFile struct {
+	preparedFile
+
+	newBindings []readback.Credential
+}
+
+// prepareHostFile reads one host config file under the read-back cap,
+// classifies it, and substitutes every classified value, refusing — with an
+// error — a file it cannot sanitize, so a raw value never reaches the managed
+// scope. It writes nothing.
+func (run seedRun) prepareHostFile(candidate seedCandidate) (preparedFile, error) {
+	content, ok := readback.ReadCappedFile(candidate.hostPath, readback.MaxHashedBytes)
 	if !ok {
-		return 0, fmt.Errorf("unreadable or over the %d-byte cap", readback.MaxHashedBytes)
+		return preparedFile{}, fmt.Errorf("unreadable or over the %d-byte cap", readback.MaxHashedBytes)
 	}
 	// gomutants:disable-next-line BRANCH_IF reason="a known-format decode failure is refused identically downstream: SanitizeConfig retains the value and leaves the file unseeded either way"
-	if _, _, err := readback.ClassifyConfigContent(path, content, agentName); err != nil {
-		return 0, err
+	if _, _, err := readback.ClassifyConfigContent(candidate.path, content, run.agentName); err != nil {
+		return preparedFile{}, err
 	}
 	// The classification carries no value, so re-read the credentials to
 	// substitute them in memory.
-	credentials := readback.InlineCredentialsIn(path, content)
-	placeholdered, ok := placeholderStaticValues(path, content, credentials, nativeEnvIndirectionKey(agentName))
+	credentials := readback.InlineCredentialsIn(candidate.path, content)
+	placeholdered, ok := placeholderStaticValues(
+		candidate.path, content, credentials, nativeEnvIndirectionKey(run.agentName))
 	if !ok {
-		return 0, errors.New("a credential could not be replaced by a placeholder")
+		return preparedFile{}, errors.New("a credential could not be replaced by a placeholder")
 	}
-	newBindings, err := run.bindings(credentials)
-	if err != nil {
-		return 0, err
+	return preparedFile{seedCandidate: candidate, credentials: credentials, placeholdered: placeholdered}, nil
+}
+
+// admit decides every prepared file's bindings before the seed writes anything,
+// and returns the files it may install and the refused ones with their reason.
+// A managed copy only counts as replaced while its file is admitted: refusing a
+// file keeps its older copy, so the others are decided again against it until
+// no further file is refused.
+func (run seedRun) admit(prepared []preparedFile) ([]admittedFile, []string) {
+	var refused []string
+	for {
+		replaced := make([]string, 0, len(prepared))
+		for _, file := range prepared {
+			replaced = append(replaced, run.managedCopy(file.seedCandidate))
+		}
+		var admitted []admittedFile
+		var stillPrepared []preparedFile
+		for _, file := range prepared {
+			newBindings, err := run.bindings(file.credentials, replaced)
+			if err != nil {
+				refused = append(refused, file.hostPath+" ("+err.Error()+")")
+				continue
+			}
+			stillPrepared = append(stillPrepared, file)
+			admitted = append(admitted, admittedFile{preparedFile: file, newBindings: newBindings})
+		}
+		if len(stillPrepared) == len(prepared) {
+			return admitted, refused
+		}
+		prepared = stillPrepared
 	}
-	if err := writeSeedSecrets(scopeDir, newBindings); err != nil {
+}
+
+// managedCopy is the path of candidate's managed copy.
+func (run seedRun) managedCopy(candidate seedCandidate) string {
+	return filepath.Join(run.targetDir, filepath.Base(candidate.hostPath))
+}
+
+// installHostFile writes an admitted file's new secrets, then its managed copy,
+// and returns the number of static secrets it migrated.
+func (run seedRun) installHostFile(file admittedFile) (int, error) {
+	if err := writeSeedSecrets(run.scopeDir, file.newBindings); err != nil {
 		return 0, err
 	}
 	if err := atomicwrite.WriteFileMode(
-		filepath.Join(targetDir, filepath.Base(hostPath)),
-		[]byte(placeholdered),
-		managedConfigMode,
+		run.managedCopy(file.seedCandidate), []byte(file.placeholdered), managedConfigMode,
 	); err != nil {
-		return 0, fmt.Errorf("write managed config %s: %w", path, err)
+		return 0, fmt.Errorf("write managed config %s: %w", file.path, err)
 	}
-	return len(credentials), nil
+	return len(file.credentials), nil
 }
 
 // nativeEnvIndirectionKey returns the config key the agent's harness reads an
@@ -324,8 +377,8 @@ func hostRelativePath(hostHome, hostPath string) string {
 // another host file claims differently, one a user scope declares differently,
 // or one whose new secret would activate an older agent config's reference
 // refuses the file; one a user scope already declares as the same binding is
-// reused, not rewritten.
-func (run seedRun) bindings(credentials []readback.Credential) ([]readback.Credential, error) {
+// reused, not rewritten. Its errors name a binding and a path, never a value.
+func (run seedRun) bindings(credentials []readback.Credential, replaced []string) ([]readback.Credential, error) {
 	var newBindings []readback.Credential
 	for _, credential := range credentials {
 		if run.conflicted[credential.EnvVar] {
@@ -337,7 +390,7 @@ func (run seedRun) bindings(credentials []readback.Credential) ([]readback.Crede
 			Slug:     run.slug,
 			EnvVar:   credential.EnvVar,
 			Spec:     seedSecretSpec(credential),
-			Replaced: run.replaced,
+			Replaced: replaced,
 		})
 		if err != nil {
 			return nil, err
