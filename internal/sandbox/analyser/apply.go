@@ -1,6 +1,7 @@
 package analyser
 
 import (
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -137,11 +138,7 @@ func applyFinding(finding Finding, opts ApplyOptions) ApplyResult {
 		// C3 with nothing to keep, C4 dropping the last wildcard): it is
 		// reported, not prompted, and nothing is written or declined.
 		result.Outcome = OutcomeNotApplicable
-		result.Note = "nothing to apply; this finding is reported only"
-		if slices.ContainsFunc(finding.Writes, func(write Write) bool { return write.Secret != nil }) {
-			// A secret write plans nothing only when its declaration is reused.
-			result.Note = "nothing to apply; your secret declaration already matches"
-		}
+		result.Note = nothingToApplyNote(finding)
 		return result
 	}
 
@@ -161,6 +158,22 @@ func applyFinding(finding Finding, opts ApplyOptions) ApplyResult {
 	return applyAcceptedFinding(finding, plans, opts, result)
 }
 
+// nothingToApplyNote explains a finding that plans no write. A secret write
+// plans nothing only when its declaration is reused; a step the finding leaves
+// to the user still has to reach them.
+func nothingToApplyNote(finding Finding) string {
+	if !slices.ContainsFunc(finding.Writes, func(write Write) bool { return write.Secret != nil }) {
+		return "nothing to apply; this finding is reported only"
+	}
+	parts := []string{"nothing to apply; your secret declaration already matches"}
+	for _, write := range finding.Writes {
+		if writeOnlyRendersText(write) && write.Text != "" {
+			parts = append(parts, write.Text)
+		}
+	}
+	return strings.Join(parts, ". ")
+}
+
 // applyAcceptedFinding performs an accepted finding's writes. A per-slug finding
 // is planned and written under the slug's mutation lock, so two cooperating
 // launchers on the same remote (different checkouts or agents) cannot interleave
@@ -169,7 +182,7 @@ func applyFinding(finding Finding, opts ApplyOptions) ApplyResult {
 // target state the plan read while the prompt was open are the ones it writes
 // against.
 func applyAcceptedFinding(finding Finding, plans []plannedWrite, opts ApplyOptions, result ApplyResult) ApplyResult {
-	release, lockErr := lockApplyDestination(plans, opts)
+	release, lockErr := lockApplyDestination(finding, plans, opts)
 	if lockErr != nil {
 		result.Outcome = OutcomeFailed
 		result.Err = lockErr.Error()
@@ -185,6 +198,7 @@ func applyAcceptedFinding(finding Finding, plans []plannedWrite, opts ApplyOptio
 		return result
 	}
 
+	var newBindings []plannedWrite
 	for _, plan := range plans {
 		dir, err := executeWrite(plan, opts)
 		if err != nil {
@@ -192,8 +206,11 @@ func applyAcceptedFinding(finding Finding, plans []plannedWrite, opts ApplyOptio
 			// so an execution-time failure is an unexpected one: it fails the
 			// finding rather than reading as a skip.
 			result.Outcome = OutcomeFailed
-			result.Err = err.Error()
+			result.Err = errors.Join(err, removeNewBindings(newBindings)).Error()
 			return result
+		}
+		if plan.newBinding {
+			newBindings = append(newBindings, plan)
 		}
 		result.WroteDirs = append(result.WroteDirs, dir)
 	}
@@ -217,8 +234,13 @@ func recordDecline(slug, evidenceHash string) error {
 // same remote take the same lock. A finding whose writes are all project-scope
 // takes no per-slug lock: the project trust approvals gate those, and holding the
 // two kinds in an unbounded order would risk a deadlock.
-func lockApplyDestination(plans []plannedWrite, opts ApplyOptions) (func(), error) {
-	if opts.Slug == "" || !anyPerSlugPlan(plans, opts) {
+func lockApplyDestination(finding Finding, plans []plannedWrite, opts ApplyOptions) (func(), error) {
+	// A reused secret plans no write before the prompt, but the plan rebuilt
+	// under the lock may write it, so the finding's writes decide too.
+	perSlugSecret := slices.ContainsFunc(finding.Writes, func(write Write) bool {
+		return write.Scope == ScopePerSlugUser && write.Secret != nil
+	})
+	if opts.Slug == "" || !perSlugSecret && !anyPerSlugPlan(plans, opts) {
 		return func() {}, nil
 	}
 	return acquireApplyLock(opts.Slug, secretbinding.LockName)
@@ -242,6 +264,9 @@ type plannedWrite struct {
 	write       Write
 	dir         string
 	secretValue string
+	// newBinding marks a learned secret no user scope declared, so the
+	// finding may remove it again when a later write of it fails.
+	newBinding bool
 }
 
 // refusal is a write the applier will not make: a shadowed key, a secret with no
@@ -285,13 +310,13 @@ func planWrites(finding Finding, opts ApplyOptions) ([]plannedWrite, *refusal) {
 			if refusal := planFileMode(dir); refusal != nil {
 				return nil, refusal
 			}
-			plans = append(plans, plannedWrite{write: write, dir: dir, secretValue: ""})
+			plans = append(plans, plannedWrite{write: write, dir: dir, secretValue: "", newBinding: false})
 			continue
 		}
 		if refusal := planConfigWrite(write, dir, opts); refusal != nil {
 			return nil, refusal
 		}
-		plans = append(plans, plannedWrite{write: write, dir: dir, secretValue: ""})
+		plans = append(plans, plannedWrite{write: write, dir: dir, secretValue: "", newBinding: false})
 	}
 	return plans, nil
 }
@@ -623,16 +648,17 @@ var decideBinding = secretbinding.Decide
 
 // planLearnedSecret plans a secret write and decides its binding. It returns no
 // plan when an existing declaration already is the binding, so nothing is
-// written.
+// written, and marks a binding no user scope declared yet as new.
 func planLearnedSecret(finding Finding, write Write, dir string, opts ApplyOptions) ([]plannedWrite, *refusal) {
 	plan, refusal := planSecret(write, dir, opts)
 	if refusal != nil {
 		return nil, refusal
 	}
-	reuse, refusal := decideLearnedBinding(finding, plan, opts)
-	if refusal != nil || reuse {
+	outcome, refusal := decideLearnedBinding(finding, plan, opts)
+	if refusal != nil || outcome == secretbinding.Reuse {
 		return nil, refusal
 	}
+	plan.newBinding = outcome == secretbinding.Write
 	return []plannedWrite{plan}, nil
 }
 
@@ -641,10 +667,10 @@ func planLearnedSecret(finding Finding, write Write, dir string, opts ApplyOptio
 // the same binding, and refuses a different declaration or a new binding that
 // would activate an older agent config's reference. A config harden move or
 // narrowing is exempt: it rewrites a secret the user already has.
-func decideLearnedBinding(finding Finding, plan plannedWrite, opts ApplyOptions) (bool, *refusal) {
+func decideLearnedBinding(finding Finding, plan plannedWrite, opts ApplyOptions) (secretbinding.Outcome, *refusal) {
 	secret := plan.write.Secret
 	if secret.Remove || plan.write.Scope != ScopePerSlugUser || rewritesAnExistingSecret(finding, plan) {
-		return false, nil
+		return 0, nil
 	}
 	decision, err := decideBinding(secretbinding.Request{
 		Paths:    opts.Paths,
@@ -654,7 +680,7 @@ func decideLearnedBinding(finding Finding, plan plannedWrite, opts ApplyOptions)
 		Replaced: replacedTargets(finding, opts),
 	})
 	if err != nil {
-		return false, &refusal{
+		return 0, &refusal{
 			note: fmt.Sprintf(
 				"secret %s: the existing secrets and agent configs cannot be read: %v",
 				secret.EnvVar,
@@ -663,15 +689,11 @@ func decideLearnedBinding(finding Finding, plan plannedWrite, opts ApplyOptions)
 			err: err.Error(),
 		}
 	}
-	switch decision.Outcome {
-	case secretbinding.Reuse:
-		return true, nil
-	case secretbinding.Conflict:
+	if decision.Outcome == secretbinding.Conflict {
 		//exhaustruct:ignore // a binding conflict has no underlying error
-		return false, &refusal{note: decision.Reason}
-	case secretbinding.Write:
+		return 0, &refusal{note: decision.Reason}
 	}
-	return false, nil
+	return decision.Outcome, nil
 }
 
 // rewritesAnExistingSecret reports whether a config harden finding moves the
@@ -689,6 +711,18 @@ func rewritesAnExistingSecret(finding Finding, plan plannedWrite) bool {
 		return write.Scope == ScopeProject && write.Secret != nil && write.Secret.Remove &&
 			write.Secret.EnvVar == plan.write.Secret.EnvVar
 	})
+}
+
+// removeNewBindings removes the secrets this finding newly bound before a later
+// write of it failed: left behind, such a secret would activate the older copy
+// the failed write was to replace. A declaration the user had, or one config
+// harden rewrote, is never removed.
+func removeNewBindings(newBindings []plannedWrite) error {
+	var errs []error
+	for _, plan := range newBindings {
+		errs = append(errs, envsecret.RemoveSecretSpec(plan.dir, plan.write.Secret.EnvVar))
+	}
+	return errors.Join(errs...)
 }
 
 // replacedTargets returns the paths the finding's managed-config and per-slug
@@ -727,7 +761,7 @@ func planSecret(write Write, dir string, opts ApplyOptions) (plannedWrite, *refu
 		}
 	}
 	if write.Secret.Remove {
-		return plannedWrite{write: write, dir: dir, secretValue: ""}, nil
+		return plannedWrite{write: write, dir: dir, secretValue: "", newBinding: false}, nil
 	}
 	if len(write.Secret.Hosts) == 0 {
 		return plannedWrite{}, &refusal{
@@ -742,7 +776,7 @@ func planSecret(write Write, dir string, opts ApplyOptions) (plannedWrite, *refu
 			err:  "",
 		}
 	}
-	return plannedWrite{write: write, dir: dir, secretValue: value}, nil
+	return plannedWrite{write: write, dir: dir, secretValue: value, newBinding: false}, nil
 }
 
 // resolveSecretValue resolves a static secret's value through the caller's

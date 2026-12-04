@@ -126,7 +126,7 @@ func TestDecideRefusesActivatingAnOlderReference(t *testing.T) {
 		"opencode's env reference":            {"opencode/opencode.json", `{"apiKey":"{env:KEY}"}`},
 		"a shell reference in a header":       {"opencode/opencode.json", `{"auth":"Bearer $KEY"}`},
 		"a reference with a default":          {"opencode/opencode.json", `{"auth":"${KEY:-none}"}`},
-		"a provisioned home file":             {"home/codex-auth.json", `{"OPENAI_API_KEY":"${KEY}"}`},
+		"a bare name in a YAML list":          {"goose/config.yaml", "env_keys: [KEY]"},
 	}
 	for name, tc := range cases {
 		configpathstest.WithMockConfigPaths(t)
@@ -157,8 +157,8 @@ func TestDecideRefusesActivatingAGenericScopeReference(t *testing.T) {
 
 // TestDecideSkipsAReplacedConfigAndUnrelatedFiles pins that a file the same
 // transfer replaces, a file outside the agent config dirs, a symlink, and a
-// file that names a longer variable, and Markdown prose are not older
-// references.
+// file that names a longer variable, Markdown prose, and a home/ file no home:
+// entry provisions are not older references.
 func TestDecideSkipsAReplacedConfigAndUnrelatedFiles(t *testing.T) {
 	configpathstest.WithMockConfigPaths(t)
 	paths := configpaths.Get()
@@ -168,9 +168,7 @@ func TestDecideSkipsAReplacedConfigAndUnrelatedFiles(t *testing.T) {
 	writeFile(t, filepath.Join(slugDir, "notes", "readme.txt"), "${KEY}")
 	writeFile(t, filepath.Join(slugDir, "opencode", "other.json"), `{"apiKey":"${KEY_TWO}","name":"KEYS","x":"$KEYS"}`)
 	writeFile(t, filepath.Join(slugDir, "opencode", "skills", "x", "SKILL.md"), "Set ${KEY} first.")
-	outside := filepath.Join(t.TempDir(), "outside.json")
-	writeFile(t, outside, `{"apiKey":"${KEY}"}`)
-	require.NoError(t, os.Symlink(outside, filepath.Join(slugDir, "opencode", "linked.json")))
+	writeFile(t, filepath.Join(slugDir, "home", "unprovisioned.json"), `{"apiKey":"${KEY}"}`)
 
 	decision, err := Decide(request(paths, replaced))
 
@@ -200,4 +198,80 @@ func TestDecideReportsUnreadableState(t *testing.T) {
 	if os.Geteuid() != 0 {
 		require.Error(t, err)
 	}
+}
+
+// TestDecideFollowsSymlinks pins that a symlinked config file or agent config
+// dir is read through the link, as the config merge and the mirror read it, and
+// that a link cycle ends.
+func TestDecideFollowsSymlinks(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	paths := configpaths.Get()
+	slugDir := paths.UserSlugConfigDir(testSlug)
+	dotfiles := t.TempDir()
+	writeFile(t, filepath.Join(dotfiles, "opencode.json"), `{"apiKey":"{env:KEY}"}`)
+	require.NoError(t, os.MkdirAll(filepath.Join(slugDir, "opencode"), 0o700))
+	require.NoError(t, os.Symlink(filepath.Join(dotfiles, "opencode.json"),
+		filepath.Join(slugDir, "opencode", "opencode.json")))
+	require.NoError(t, os.Symlink(filepath.Join(slugDir, "opencode"), filepath.Join(slugDir, "opencode", "loop")))
+
+	decision, err := Decide(request(paths))
+
+	require.NoError(t, err)
+	require.Equal(t, Conflict, decision.Outcome)
+
+	configpathstest.WithMockConfigPaths(t)
+	paths = configpaths.Get()
+	require.NoError(t, os.MkdirAll(paths.UserSlugConfigDir(testSlug), 0o700))
+	require.NoError(t, os.Symlink(dotfiles, filepath.Join(paths.UserSlugConfigDir(testSlug), "opencode2")))
+
+	decision, err = Decide(request(paths))
+
+	require.NoError(t, err)
+	require.Equal(t, Conflict, decision.Outcome, "a symlinked agent config dir is read too")
+}
+
+// TestDecideEndsALinkCycle pins that a link cycle with no reference ends.
+func TestDecideEndsALinkCycle(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	paths := configpaths.Get()
+	agentDir := filepath.Join(paths.UserSlugConfigDir(testSlug), "opencode")
+	require.NoError(t, os.MkdirAll(agentDir, 0o700))
+	require.NoError(t, os.Symlink(agentDir, filepath.Join(agentDir, "loop")))
+
+	decision, err := Decide(request(paths))
+
+	require.NoError(t, err)
+	require.Equal(t, Write, decision.Outcome)
+}
+
+// TestDecideReadsTheProvisionedHomeSources pins that the source of every home:
+// entry a user scope provisions is read, wherever it lives, and that a home:
+// manifest that does not parse is an error.
+func TestDecideReadsTheProvisionedHomeSources(t *testing.T) {
+	for name, relative := range map[string]bool{"relative": true, "absolute": false} {
+		configpathstest.WithMockConfigPaths(t)
+		paths := configpaths.Get()
+		slugDir := paths.UserSlugConfigDir(testSlug)
+		source := "home/npmrc"
+		sourcePath := filepath.Join(slugDir, source)
+		if !relative {
+			sourcePath = filepath.Join(t.TempDir(), "npmrc")
+			source = sourcePath
+		}
+		writeFile(t, sourcePath, "//registry.example/:_authToken=${KEY}\n")
+		writeFile(t, filepath.Join(slugDir, "config.yaml"), "home:\n  .npmrc: "+source+"\n")
+
+		decision, err := Decide(request(paths))
+
+		require.NoError(t, err, name)
+		require.Equal(t, Conflict, decision.Outcome, name)
+	}
+
+	configpathstest.WithMockConfigPaths(t)
+	paths := configpaths.Get()
+	writeFile(t, filepath.Join(paths.UserConfigDir(), "config.yaml"), "home: [not, a, map]\n")
+
+	_, err := Decide(request(paths))
+
+	require.Error(t, err)
 }

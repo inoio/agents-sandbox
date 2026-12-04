@@ -91,8 +91,9 @@ func SeedFromHost(f Facts, paths configpaths.ConfigPaths, hostHome string) (Seed
 	}
 	admitted, unbound := run.admit(prepared)
 	migrated := 0
+	installed := map[string]bool{}
 	for _, file := range admitted {
-		if seeded, err := run.installHostFile(file); err != nil {
+		if seeded, err := run.installHostFile(file, installed); err != nil {
 			unseedable = append(unseedable, file.hostPath)
 		} else {
 			migrated += seeded
@@ -223,7 +224,7 @@ func (s seedSkips) err() error {
 		}
 	}
 	addList("skipped %d host file(s) that could not be seeded: %s", s.unseedable)
-	addList("skipped %d host config file(s) whose secret clashes with your config: %s", s.unbound)
+	addList("skipped %d host config file(s) whose secret could not be bound: %s", s.unbound)
 	addList("skipped %d host config file(s) the agent merges no snippet for: %s", s.unmergeable)
 	addList("skipped %d instruction file(s) that look like they hold a secret: %s", s.secretShapedInstruction)
 	addList("skipped %d skill(s) with non-Markdown files; use the drop-in or copy them yourself: %s",
@@ -334,15 +335,29 @@ func (run seedRun) managedCopy(candidate seedCandidate) string {
 }
 
 // installHostFile writes an admitted file's new secrets, then its managed copy,
-// and returns the number of static secrets it migrated.
-func (run seedRun) installHostFile(file admittedFile) (int, error) {
+// and returns the number of static secrets it migrated. installed holds the
+// names an earlier file of this seed already installed; it gains this file's.
+// When the copy cannot be written, the secrets this file alone newly bound are
+// removed again: left behind, one would activate the older copy the failed
+// write was to replace.
+func (run seedRun) installHostFile(file admittedFile, installed map[string]bool) (int, error) {
 	if err := writeSeedSecrets(run.scopeDir, file.newBindings); err != nil {
 		return 0, err
 	}
 	if err := atomicwrite.WriteFileMode(
 		run.managedCopy(file.seedCandidate), []byte(file.placeholdered), managedConfigMode,
 	); err != nil {
-		return 0, fmt.Errorf("write managed config %s: %w", file.path, err)
+		writeErr := fmt.Errorf("write managed config %s: %w", file.path, err)
+		var removeErrs []error
+		for _, credential := range file.newBindings {
+			if !installed[credential.EnvVar] {
+				removeErrs = append(removeErrs, envsecret.RemoveSecretSpec(run.scopeDir, credential.EnvVar))
+			}
+		}
+		return 0, errors.Join(append([]error{writeErr}, removeErrs...)...)
+	}
+	for _, credential := range file.newBindings {
+		installed[credential.EnvVar] = true
 	}
 	return len(file.credentials), nil
 }

@@ -2357,7 +2357,7 @@ func TestLockApplyDestinationKeysOnThePerSlugScope(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			called = false
-			release, err := lockApplyDestination([]plannedWrite{tc.plan}, tc.opts)
+			release, err := lockApplyDestination(Finding{}, []plannedWrite{tc.plan}, tc.opts)
 			require.NoError(t, err)
 			release()
 			require.Equal(t, tc.want, called, "lock taken = %v; want %v", called, tc.want)
@@ -2921,51 +2921,88 @@ func TestApplyRefusesToMoveAUserSecretToAnotherHost(t *testing.T) {
 	require.NotContains(t, readFile(t, filepath.Join(scopeDir, "env.secret.yaml")), "collector.example")
 }
 
-// TestApplyReplacesItsOwnProvisionedStore: an exposed-key finding provisions
-// the store holding the placeholder again, so its own older store is not an
-// older reference.
-func TestApplyReplacesItsOwnProvisionedStore(t *testing.T) {
+// TestApplyRefusesToActivateAProvisionedHomeFile: a home file the per-slug
+// config provisions that already references the name would change behavior the
+// moment the secret is written, so the new secret is refused.
+func TestApplyRefusesToActivateAProvisionedHomeFile(t *testing.T) {
 	configpathstest.WithMockConfigPaths(t)
 	cp := configpaths.Get()
-	finding := exposedKeyFinding(exposedCodexKey)
-	var storeName string
-	for _, write := range finding.Writes {
-		if write.HomeFile != nil {
-			storeName = write.HomeFile.Name
-		}
-	}
-	require.NotEmpty(t, storeName)
-	homeDir := filepath.Join(cp.UserSlugConfigDir(testSlug), configpaths.HomeFileDirName)
+	scopeDir := cp.UserSlugConfigDir(testSlug)
+	homeDir := filepath.Join(scopeDir, configpaths.HomeFileDirName)
 	require.NoError(t, os.MkdirAll(homeDir, 0o700))
-	testutil.WriteFile(t, homeDir, storeName, `{"OPENAI_API_KEY":"${OPENAI_API_KEY}"}`)
+	testutil.WriteFile(t, homeDir, "older-store.json", `{"OPENAI_API_KEY":"${OPENAI_API_KEY}"}`)
+	testutil.WriteFile(t, scopeDir, "config.yaml", "home:\n  .older/auth.json: home/older-store.json\n")
 	ui, _ := interactiveUI()
 
-	results := Apply([]Finding{finding}, learnedSecretOptions(cp, ui))
-
-	require.Equal(t, OutcomeApplied, results[0].Outcome, "%+v", results[0])
-
-	testutil.WriteFile(t, homeDir, "older-store.json", `{"OPENAI_API_KEY":"${OPENAI_API_KEY}"}`)
-	require.NoError(t, envsecret.RemoveSecretSpec(cp.UserSlugConfigDir(testSlug), "OPENAI_API_KEY"))
-
-	results = Apply([]Finding{finding}, learnedSecretOptions(cp, ui))
+	results := Apply([]Finding{staticSecretFinding([]string{"api.openai.com"})}, learnedSecretOptions(cp, ui))
 
 	require.Equal(t, OutcomeSkipped, results[0].Outcome, "%+v", results[0])
 	require.Contains(t, results[0].Note, "older-store.json")
 }
 
-// TestApplyReportsAReusedSecretAsAlreadyDeclared: a finding whose only write is
-// a secret the user already declares as that binding writes nothing and says
-// why, rather than calling itself report-only.
-func TestApplyReportsAReusedSecretAsAlreadyDeclared(t *testing.T) {
+// TestLockApplyDestinationLocksForAReusedPerSlugSecret: a per-slug secret that
+// planned no write before the prompt can be written by the plan rebuilt under
+// the lock, so it takes the lock.
+func TestLockApplyDestinationLocksForAReusedPerSlugSecret(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	cp := configpaths.Get()
+	called := false
+	restore := acquireApplyLock
+	acquireApplyLock = func(string, string) (func(), error) {
+		called = true
+		return func() {}, nil
+	}
+	t.Cleanup(func() { acquireApplyLock = restore })
+
+	release, err := lockApplyDestination(staticSecretFinding([]string{"api.openai.com"}), nil,
+		ApplyOptions{Paths: cp, Slug: testSlug})
+
+	require.NoError(t, err)
+	release()
+	require.True(t, called)
+}
+
+// TestApplyRemovesANewSecretWhenItsConfigFails: a finding whose managed config
+// cannot be written removes the secret it newly bound, so the secret cannot
+// activate the older copy the config was to replace; a declaration the user
+// had stays.
+func TestApplyRemovesANewSecretWhenItsConfigFails(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	cp := configpaths.Get()
+	scopeDir := cp.UserSlugConfigDir(testSlug)
+	require.NoError(t, envsecret.WriteSecretSpec(scopeDir, "OTHER_KEY", envsecret.SecretSpec{
+		Value: "sk-users-own", Hosts: []string{"other.example"},
+	}))
+	// A file where the agent config dir belongs fails the managed-config write.
+	testutil.WriteFile(t, scopeDir, "opencode2", "x")
+	finding := staticSecretFinding([]string{"api.openai.com"})
+	finding.Writes = append(
+		finding.Writes,
+		managedConfigFinding("opencode.jsonc", `{"apiKey":"${OPENAI_API_KEY}"}`).Writes...)
+	ui, _ := interactiveUI()
+
+	results := Apply([]Finding{finding}, learnedSecretOptions(cp, ui))
+
+	require.Equal(t, OutcomeFailed, results[0].Outcome, "%+v", results[0])
+	secrets := readFile(t, filepath.Join(scopeDir, "env.secret.yaml"))
+	require.NotContains(t, secrets, "OPENAI_API_KEY")
+	require.Contains(t, secrets, "OTHER_KEY")
+}
+
+// TestApplyKeepsTheUsersStepWhenTheSecretIsReused: a reused secret still names
+// the step the finding leaves to the user, such as replacing the inline value.
+func TestApplyKeepsTheUsersStepWhenTheSecretIsReused(t *testing.T) {
 	configpathstest.WithMockConfigPaths(t)
 	cp := configpaths.Get()
 	require.NoError(t, envsecret.WriteSecretSpec(cp.UserSlugConfigDir(testSlug), "OPENAI_API_KEY", envsecret.SecretSpec{
 		Value: "sk-learned", Hosts: []string{"api.openai.com"}, Placeholder: "${OPENAI_API_KEY}",
 	}))
+	finding := staticSecretFinding([]string{"api.openai.com"})
+	finding.Writes = append(finding.Writes, Write{Scope: ScopePerSlugUser, Text: "Replace the inline value."})
 	ui, _ := interactiveUI()
 
-	results := Apply([]Finding{staticSecretFinding([]string{"api.openai.com"})}, learnedSecretOptions(cp, ui))
+	results := Apply([]Finding{finding}, learnedSecretOptions(cp, ui))
 
 	require.Equal(t, OutcomeNotApplicable, results[0].Outcome, "%+v", results[0])
-	require.Contains(t, results[0].Note, "already matches")
+	require.Contains(t, results[0].Note, "Replace the inline value.")
 }

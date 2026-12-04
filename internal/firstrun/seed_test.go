@@ -970,7 +970,7 @@ func seedOneFile(run seedRun, hostHome string) (int, error) {
 	if len(refused) > 0 {
 		return 0, errors.New(refused[0])
 	}
-	return run.installHostFile(admitted[0])
+	return run.installHostFile(admitted[0], map[string]bool{})
 }
 
 // secondHermesConfigPath is a second host config the hermes merge reads.
@@ -1177,8 +1177,54 @@ func TestSeedFromHostKeepsTheOlderCopyOfARefusedFile(t *testing.T) {
 		twoHermesFiles(hostHome, hermesHostConfigPath, secondHermesConfigPath), paths, hostHome)
 
 	require.Error(t, err)
-	require.Contains(t, err.Error(), "clashes with your config")
+	require.Contains(t, err.Error(), "could not be bound")
 	require.Contains(t, err.Error(), olderCopy, "the reason names the older reference")
 	require.Zero(t, migrated.Secrets)
 	require.NoFileExists(t, filepath.Join(paths.UserSlugConfigDir("widget-abc"), "env.secret.yaml"))
+}
+
+// TestSeedFromHostRemovesANewSecretWhenItsCopyFails pins that a file whose
+// managed copy cannot be written takes back the secret it newly bound, so the
+// secret cannot activate the older copy it was to replace.
+func TestSeedFromHostRemovesANewSecretWhenItsCopyFails(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	paths := configpaths.Get()
+	hostHome := t.TempDir()
+	writeHostFile(t, hostHome, hermesHostConfigPath, hermesHostConfig)
+	scopeDir := paths.UserSlugConfigDir("widget-abc")
+	require.NoError(t, envsecret.WriteSecretSpec(scopeDir, "OTHER_KEY", envsecret.SecretSpec{
+		Value: "sk-users-own", Hosts: []string{"other.example"},
+	}))
+	require.NoError(t, os.WriteFile(filepath.Join(scopeDir, "hermes"), []byte("x"), 0o644))
+
+	_, err := SeedFromHost(seedFacts(hostHome), paths, hostHome)
+
+	require.Error(t, err)
+	secrets := readSeedSecrets(t, scopeDir)
+	require.NotContains(t, secrets, "MOONSHOT_API_KEY")
+	require.Contains(t, secrets, "OTHER_KEY")
+}
+
+// TestInstallHostFileKeepsASecretAnEarlierFileInstalled pins that a failed copy
+// takes back only the secrets no earlier file of the same seed installed.
+func TestInstallHostFileKeepsASecretAnEarlierFileInstalled(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	paths := configpaths.Get()
+	hostHome := t.TempDir()
+	writeHostFile(t, hostHome, hermesHostConfigPath, hermesHostConfig)
+	scopeDir := paths.UserSlugConfigDir("widget-abc")
+	targetDir := filepath.Join(scopeDir, "hermes")
+	require.NoError(t, os.WriteFile(targetDir, []byte("x"), 0o644))
+	run := testSeedRun(paths, scopeDir, targetDir)
+	file, err := run.prepareHostFile(seedCandidate{
+		hostPath: filepath.Join(hostHome, hermesHostConfigPath), path: hermesHostConfigPath,
+	})
+	require.NoError(t, err)
+	admitted, refused := run.admit([]preparedFile{file})
+	require.Empty(t, refused)
+
+	_, err = run.installHostFile(admitted[0], map[string]bool{"MOONSHOT_API_KEY": true})
+
+	require.Error(t, err)
+	require.Contains(t, readSeedSecrets(t, scopeDir), "MOONSHOT_API_KEY")
 }

@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	"os"
 	"path/filepath"
 	"regexp"
 	"slices"
@@ -17,6 +18,7 @@ import (
 	"github.com/inoio/agents-sandbox/internal/agent"
 	"github.com/inoio/agents-sandbox/internal/configpaths"
 	"github.com/inoio/agents-sandbox/internal/configread"
+	"github.com/inoio/agents-sandbox/internal/homeconfig"
 	"github.com/inoio/agents-sandbox/internal/sandbox/envsecret"
 )
 
@@ -107,14 +109,18 @@ func userScopes(paths configpaths.ConfigPaths, slug string) []configpaths.Config
 	return scopes
 }
 
-// referencingConfig returns the first config file in scopes' agent config dirs
-// and provisioned home files, other than a replaced one, that references
-// envVar, or "" when none does.
+// referencingConfig returns the first file reaching the VM from scopes — an
+// agent config file or a provisioned home source — other than a replaced one,
+// that references envVar, or "" when none does.
 func referencingConfig(scopes []configpaths.ConfigScope, envVar string, replaced []string) (string, error) {
-	reference := referencePattern(envVar)
+	scan := referenceScan{reference: referencePattern(envVar), replaced: replaced, visited: map[string]bool{}}
 	for _, scope := range scopes {
-		for _, dir := range referenceDirs(scope) {
-			found, err := firstReference(dir, reference, replaced)
+		roots, err := referenceRoots(scope)
+		if err != nil {
+			return "", err
+		}
+		for _, root := range roots {
+			found, err := scan.first(root)
 			if err != nil || found != "" {
 				return found, err
 			}
@@ -123,22 +129,21 @@ func referencingConfig(scopes []configpaths.ConfigScope, envVar string, replaced
 	return "", nil
 }
 
-// referencePattern matches the forms the supported harnesses reference an
-// environment variable in: a shell-style $NAME or ${NAME...}, opencode's
-// {env:NAME}, and the name as a quoted string, which a harness that reads a
-// variable's name from its config (codex's env_key, kimi's api_key_env) uses.
-// A quoted match can over-refuse an unrelated string of the same name.
+// referencePattern matches envVar as a whole word. That covers every form a
+// supported harness references a variable in — $NAME, ${NAME...}, opencode's
+// {env:NAME}, and the bare or quoted name a harness that reads a variable's
+// name from its config uses (codex's env_key, goose's env_keys) — and fails
+// closed: an unrelated mention of the name over-refuses.
 func referencePattern(envVar string) *regexp.Regexp {
-	name := regexp.QuoteMeta(envVar)
-	return regexp.MustCompile(`\$\{?` + name + `\b|\{env:` + name + `\}|"` + name + `"|'` + name + `'`)
+	return regexp.MustCompile(`\b` + regexp.QuoteMeta(envVar) + `\b`)
 }
 
-// referenceDirs returns every dir of a scope whose files reach the VM with a
-// reference in them: each built-in agent's config dir, by its primary and
-// alias names, and the provisioned home files. A reference there reaches the
-// VM, whichever agent the transfer runs for.
-func referenceDirs(scope configpaths.ConfigScope) []string {
-	dirs := []string{filepath.Join(scope.Dir, configpaths.HomeFileDirName)}
+// referenceRoots returns every path of a scope whose files reach the VM: each
+// built-in agent's config dir, by its primary and alias names, whichever agent
+// the transfer runs for, and the source of each home: entry the scope's config
+// provisions.
+func referenceRoots(scope configpaths.ConfigScope) ([]string, error) {
+	var roots []string
 	for _, name := range agent.Names() {
 		profile, _ := agent.Lookup(name)
 		dirNames, err := agent.ConfigDirNames(profile)
@@ -146,40 +151,76 @@ func referenceDirs(scope configpaths.ConfigScope) []string {
 			continue
 		}
 		for _, dirName := range dirNames {
-			dirs = append(dirs, scope.AgentConfigDir(dirName))
+			roots = append(roots, scope.AgentConfigDir(dirName))
 		}
 	}
-	slices.Sort(dirs)
-	return slices.Compact(dirs)
+	manifest, _, err := homeconfig.ReadHomeFromConfigDir(scope.Dir)
+	if err != nil {
+		return nil, err
+	}
+	for target, entry := range manifest {
+		roots = append(roots, homeconfig.ResolveManifestSource(target, entry.Source, scope.Dir))
+	}
+	slices.Sort(roots)
+	return slices.Compact(roots), nil
 }
 
-// firstReference walks dir's regular files and returns the first that
-// references the variable. Markdown (an instruction file, a skill) is prose,
-// not config, and is skipped. A symlink is not followed: the config-dir mirror
-// does not carry it out of the tree either.
-func firstReference(dir string, reference *regexp.Regexp, replaced []string) (string, error) {
-	var found string
-	err := filepath.WalkDir(dir, func(path string, entry fs.DirEntry, walkErr error) error {
-		if walkErr != nil {
-			if errors.Is(walkErr, fs.ErrNotExist) && path == dir {
-				return filepath.SkipDir
-			}
-			return walkErr
+// referenceScan searches files for a reference. It follows symlinks, as the
+// config merge and the config-dir mirror read through them, and visits each
+// resolved directory once, so a link cycle ends.
+type referenceScan struct {
+	reference *regexp.Regexp
+	replaced  []string
+	visited   map[string]bool
+}
+
+// first returns the first file under path that references the variable. A
+// missing path holds none. Markdown (an instruction file, a skill) is prose,
+// not config, and is skipped.
+func (scan referenceScan) first(path string) (string, error) {
+	info, err := os.Stat(path)
+	if errors.Is(err, fs.ErrNotExist) {
+		return "", nil
+	}
+	if err != nil {
+		return "", err
+	}
+	if info.IsDir() {
+		return scan.firstInDir(path)
+	}
+	if !info.Mode().IsRegular() || isMarkdown(path) || slices.Contains(scan.replaced, path) {
+		return "", nil
+	}
+	data, err := configread.ReadFile(path)
+	if err != nil {
+		return "", fmt.Errorf("read %s: %w", path, err)
+	}
+	if scan.reference.Match(data) {
+		return path, nil
+	}
+	return "", nil
+}
+
+func (scan referenceScan) firstInDir(dir string) (string, error) {
+	resolved, err := filepath.EvalSymlinks(dir)
+	if err != nil {
+		return "", err
+	}
+	if scan.visited[resolved] {
+		return "", nil
+	}
+	scan.visited[resolved] = true
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return "", err
+	}
+	for _, entry := range entries {
+		found, err := scan.first(filepath.Join(dir, entry.Name()))
+		if err != nil || found != "" {
+			return found, err
 		}
-		if !entry.Type().IsRegular() || isMarkdown(path) || slices.Contains(replaced, path) {
-			return nil
-		}
-		data, err := configread.ReadFile(path)
-		if err != nil {
-			return err
-		}
-		if reference.Match(data) {
-			found = path
-			return filepath.SkipAll
-		}
-		return nil
-	})
-	return found, err
+	}
+	return "", nil
 }
 
 func isMarkdown(path string) bool {

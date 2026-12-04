@@ -75,11 +75,14 @@ A learned per-slug secret addition is decided against the user scopes (generic a
 plan is rebuilt under that lock. Every existing declaration of the name, structured or legacy, must be the same binding
 (`envsecret.SpecsCompatible`: value, placeholder, case-folded host and header-field sets, no any-host flag); then the
 write is dropped and the declaration reused. Any other declaration refuses the secret, never overwriting, widening,
-or narrowing it. A name no user scope declares is refused while a user-scope agent config dir (any agent's) or the
-scope's provisioned `home/` files already reference it — `$NAME`/`${NAME…}`, `{env:NAME}`, or the name as a quoted
-string; Markdown is prose and not read — other than a file the same finding replaces, so a new secret never activates
-an older reference. The match is textual, so an unrelated quoted string of that name over-refuses. Unreadable state
-refuses. Only a `config harden` move out of the project scope (C1) or an in-place narrowing (C2) is exempt; its
+or narrowing it. A name no user scope declares is refused while a file reaching the VM from a user scope already
+references it — any agent's config dir, or the source of any `home:` entry the scope provisions, read through symlinks
+as the merge and the mirror read them — other than a file the same finding replaces, so a new secret never activates an
+older reference. A reference is the name as a whole word, which covers `$NAME`, `${NAME…}`, `{env:NAME}`, and a bare or
+quoted name a harness reads a variable's name from; an unrelated mention over-refuses, and Markdown is prose and not
+read. Unreadable state refuses. If a later write of the finding fails, the secret it newly bound is removed again; a
+declaration the user had is never removed. The lock is taken whenever the finding writes a per-slug secret, also when
+the pre-prompt plan reused it. Only a `config harden` move out of the project scope (C1) or an in-place narrowing (C2) is exempt; its
 inline-config move (C7) adds a binding and is decided like a learned one.
 A follow-up (not #849) adds one confirmation for a changed security-relevant write-back candidate under
 `Save all`; the current accept-all semantics in Applying below remain in force until that lands.
