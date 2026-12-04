@@ -28,6 +28,10 @@ const maxOrderedDepth = 16
 type object struct {
 	keys   []string
 	values map[string]any
+	// orderUnknown marks an object ordered by key because its source order is
+	// not known (YAML, TOML, or a JSON object the order pass could not reread);
+	// its order does not count when it is compared.
+	orderUnknown bool
 }
 
 func newObject() *object {
@@ -120,12 +124,20 @@ func plainValue(value any) any {
 	}
 }
 
-// objectsEqual reports whether a and b hold the same members in the same order.
+// objectsEqual reports whether a and b hold the same members in the same order;
+// when either one's order is unknown, the same members in any order. Otherwise
+// a written object whose order cannot be read back would never compare equal
+// to what was written, and Reconcile would rewrite it on every run.
 func objectsEqual(a, b *object) bool {
 	if a == nil || b == nil {
 		return a == b
 	}
-	if !slices.Equal(a.keys, b.keys) {
+	if a.orderUnknown || b.orderUnknown {
+		if a.len() != b.len() ||
+			slices.ContainsFunc(a.keys, func(key string) bool { _, held := b.get(key); return !held }) {
+			return false
+		}
+	} else if !slices.Equal(a.keys, b.keys) {
 		return false
 	}
 	for _, key := range a.keys {
@@ -171,6 +183,7 @@ func decodeSnippet(name string, data []byte) (*object, error) {
 // objectByKey converts a decoded map to an object ordered by key.
 func objectByKey(plain map[string]any) *object {
 	result := newObject()
+	result.orderUnknown = true
 	for _, key := range slices.Sorted(maps.Keys(plain)) {
 		result.set(key, valueByKey(plain[key]))
 	}

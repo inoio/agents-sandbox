@@ -215,6 +215,9 @@ func TestReconcileReachesAFixedPoint(t *testing.T) {
 		"null launcher over a keyless agent file":       {live: `{}`, launcher: `null`},
 		"launcher with keys":                            {live: `{"a":1}`, launcher: `{"a":2}`},
 		"launcher that drops its last key":              {base: `{"a":1}`, live: `{"a":1}`, launcher: `{}`},
+		"an agent object whose order cannot be read back": {
+			live: `{"":1,"z":1}`, launcher: `{"e":0,"b":2,"d":[0,{}]}`,
+		},
 		"launcher rules around an agent rule": {
 			base:     `{"p":{"*":"ask","git *":"deny","x":"deny"}}`,
 			live:     `{"p":{"git *":"deny","agent":"allow","*":"ask","x":"deny"}}`,

@@ -107,7 +107,9 @@ first position and its last value, as a JavaScript object built by opencode's JS
 pass never fails where `Decode` succeeded: an object it cannot reread (json5 refuses an empty member name as
 a map key), with everything nested in it, and every value nested deeper than 16 levels keep key order,
 which bounds the pass to about 16 re-reads of the document. `DocumentsEqual` therefore counts JSON-family
-member order; YAML and TOML documents are ordered by key, so their order never counts. How merge and
+member order, except for an object whose order is unknown (that fallback, and every YAML or TOML object):
+there only the members count, so a written object that reads back key-sorted still compares equal and
+`Reconcile` keeps reaching a fixed point. How merge and
 reconcile place members is `specs/configuration/main-config-ownership.md`.
 
 `homeconfig.ParseHomeSection(data []byte, path string)` stays exported (its tests and
