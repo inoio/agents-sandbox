@@ -78,7 +78,8 @@ func TestResolveCommitResolvesANamedBranchUpstream(t *testing.T) {
 	setReference(t, repo, plumbing.NewRemoteReferenceName("origin", "release"), head.Hash())
 
 	require.NoError(t, ResolveCommit(root, "topic@{u}"))
-	require.NoError(t, ResolveCommit(root, "refs/heads/topic@{u}"))
+	require.ErrorIs(t, ResolveCommit(root, "refs/heads/topic@{u}"), ErrRevisionNotFound)
+	require.ErrorIs(t, ResolveCommit(root, "heads/topic@{u}"), ErrRevisionNotFound)
 }
 
 func TestResolveCommitReportsANamedBranchWithoutUpstream(t *testing.T) {

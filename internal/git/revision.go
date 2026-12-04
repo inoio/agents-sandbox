@@ -80,9 +80,6 @@ func branchUpstreamRef(repo *gogit.Repository, branchName string) (string, error
 			return "", fmt.Errorf("%s is not a branch", head.Name())
 		}
 		branchName = head.Name().Short()
-	} else {
-		branchName = strings.TrimPrefix(branchName, "refs/heads/")
-		branchName = strings.TrimPrefix(branchName, "heads/")
 	}
 	if _, err := repo.Reference(plumbing.NewBranchReferenceName(branchName), false); err != nil {
 		return "", fmt.Errorf("%s is not a branch", branchName)
