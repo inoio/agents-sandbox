@@ -209,6 +209,35 @@ The one separable angle — making a launcher-managed VM reachable by standard t
 (`scp`/`rsync`/editors) through the *external* SSH server (`PrepareServer`/`msb ssh serve`) — is a new
 command surface and host listener, not SDK-client adoption, and is left as its own future decision.
 
+### 1.9 Image-load materialization and registry credentials — surveyed
+
+**`--materialize` on `msb load` is unreachable from the Go SDK, and unnecessary here.** The CLI's
+`msb load --materialize layered|flat|all` calls `microsandbox_image::load_archive_with_materialization`
+directly, while the Go binding for the same operation is a fixed C ABI,
+`msb_image_load_fn(cancel_id, input_path, tags_json, buf, buf_len)`, with no options slot;
+`Image.Load(ctx, path, tags...)` carries only the tags. Exposing it needs an upstream ABI change (a
+parameter or a second function) and a regenerated binding, so it cannot be added in this wrapper.
+It also buys nothing today: materialization prepares a **flat** root disk for
+`msb create --root-disk flat:2G --pull never`, and the launcher creates a managed root disk
+(`RootDiskMiB` → `RootDisk.Managed`); the layered layout is materialized on first create. Revisit
+only if the launcher adopts a flat root disk.
+
+**Registry credentials stay out of the msb create.** The runtime's local pull resolves credentials
+in this order: explicit SDK auth (`WithRegistryAuth`) → the OS keyring written by
+`msb registry login` → the microsandbox config's `registries.hosts.<host>.auth` → Docker's
+`~/.docker/config.json` credential helpers. Passing `WithRegistryAuth` would *override* that richer
+lookup rather than feed it. The launcher does not use msb's pull path at all: `translate.go`'s drift
+register records `PullPolicy`, `RegistryAuth`, `RegistryCACerts` and `RegistryInsecure` as
+deliberately unset because the image stage guarantees the runtime image is already cached
+(`Image.Load` after the Docker build, see `specs/runner-image/image-cache-refresh.md`).
+
+The path that does need registry credentials is the in-VM Docker engine (base-image pull and build).
+That engine never reads the Docker CLI config, so the launcher resolves credentials on the host
+through `docker/cli` and sends them per request (`X-Registry-Auth` / `X-Registry-Config`,
+`internal/sandbox/docker/registryauth.go`). microsandbox cannot serve that path — it is a different
+daemon and API. If an msb pull ever becomes a real path, rely on the runtime's own resolver (or its
+`registries.ca_certs` for a corporate CA) instead of passing explicit auth.
+
 ## 2. Where further adaptation is possible
 
 The migration settled the mechanical break but left several places where the adapter is thinner or
