@@ -30,6 +30,8 @@ func TestResolveRejectsUnusableEntries(t *testing.T) {
 		"missing user":   "root:x:0:0:root:/root:/bin/bash\n",
 		"empty shell":    "dev:x:1000:1000::/home/dev:\n",
 		"relative shell": "dev:x:1000:1000::/home/dev:sh\n",
+		"nologin shell":  "dev:x:1000:1000::/home/dev:/usr/sbin/nologin\n",
+		"false shell":    "dev:x:1000:1000::/home/dev:/bin/false\n",
 		"malformed line": "dev:x:1000\n",
 	} {
 		t.Run(name, func(t *testing.T) {

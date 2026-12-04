@@ -1,6 +1,6 @@
 ---
 description: Contract for keeping the runner image's composed PATH (custom Dockerfile `ENV PATH`, `/opt/agents-sandbox/bin`, project toolchains like go/zig) effective in login-shell contexts by re-merging dropped entries from `AGENTS_SANDBOX_IMAGE_PATH` through a `/etc/profile.d` drop-in (devcontainers-style mergePaths). Supersedes the `/usr/local/bin` symlink stopgap.
-read_if: Working on runner-image PATH handling, login-shell (`-l`) sessions, `run`/`shell` attach, custom Dockerfile `ENV PATH`, or the `/etc/profile.d` merge helper.
+read_if: Working on runner-image PATH handling, login-shell (`-l`) sessions, `run`/`shell` attach, the resolved guest login shell and its per-image cache, custom Dockerfile `ENV PATH`, or the `/etc/profile.d` merge helper.
 ---
 
 # Login-shell PATH preservation (mergePaths)
@@ -52,8 +52,9 @@ needed, because every affected context is a login shell and login shells source 
 The launcher runs the `dev` account's login shell for `run`, `shell`, and the volume-edit session, read from
 `/etc/passwd` through the sandbox filesystem. The resolved path is remembered in `HomeState.login_shell` keyed by the
 runner-image digest, so an unchanged image is not re-probed on every attach; a changed digest resolves again. A base
-that provides only a POSIX `sh` works, and an unreadable entry or file falls back to `/bin/sh`. The same shell serves
-`--root`, whose own passwd entry may be `nologin`.
+that provides only a POSIX `sh` works. A missing user, an empty or non-absolute shell, a non-session shell
+(`nologin`/`false`/`true`), or an unreadable file falls back to `/bin/sh`. The same shell serves `--root`, whose own
+passwd entry may be `nologin`.
 
 A custom base is expected to source `/etc/profile.d/*.sh` from its login profile; one that resets `PATH` without sourcing
 `/etc/profile.d` remains unsupported for interactive PATH merging. Acceptance is **resolution equivalence, not byte
