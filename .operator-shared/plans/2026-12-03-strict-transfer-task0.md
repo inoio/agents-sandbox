@@ -2,9 +2,10 @@
 
 Working record for Task 0 of the [strict-transfer plan](2026-11-28-strict-config-transfer.md) (#849): the design
 decisions for the strict transfer of opencode2 configs, the evidence behind them, a real config's measurement,
-and the groundwork the implementation needs. §0 lists every decision with its status for review. Settled clauses move into the
-[target contract](../specs/onboarding/learn-mode/config-transfer.md) when Slice B lands, and this record is then
-deleted.
+and the groundwork the implementation needs. §0 lists every decision with its status for review. Until the exit
+gate passes, this record is the only home of the opencode2 policy; the plan points to it. Once the gate passes,
+the settled clauses move into the [target contract](../specs/onboarding/learn-mode/config-transfer.md), and the
+record keeps only what is still open, or is deleted.
 
 ## 0. Decision register
 
@@ -16,10 +17,12 @@ and evidence sit in the referenced section.
 | ID | Question | Status | Choice or recommendation | Details |
 |---|---|---|---|---|
 | P | Strict parser chain | decided | hujson → jsontext (JSONC), yaml/v4 `Node`, TOML refused | §1 |
+| P1 | How the JSONC chain is built | proposed | hujson only strips comments; the tree comes from `jsontext` tokens with decoded names; pre-parse depth scan; leading BOM stripped | §1, §5 |
 | D1 | `baseURL` path domain | decided | paths of the snapshot's provider `api` URLs | §2 |
 | D2 | Provider and model ids | decided | in-document or the pinned models.dev snapshot | §2 |
 | D3 | Permission patterns | decided | bounded alphabet on the seed; unchanged group on the write-back | §2 |
 | D4 | Code selectors (`npm`, `plugins`, `shell`) | decided | constrained on the seed; unchanged on the write-back | §2 |
+| D4a | `npm` tied to its provider | proposed | the provider's own snapshot `npm` value, or `@ai-sdk/openai-compatible` for a custom id | §2 D4 |
 | D5 | Finite settings and display names | decided | rows for closed domains; names accepted within a bound | §2 |
 | D6 | Endpoints on the write-back | decided | `baseURL` and `mcp.*` unchanged | §2 |
 | D6a | Credential binding of `apiKey` | proposed | scope must cover the provider's endpoint host; managed reference unchanged | §2 D6 |
@@ -86,20 +89,27 @@ and evidence sit in the referenced section.
 
 ## 1. Parser decision (decided 2026-12-03)
 
-**JSON family: `github.com/tailscale/hujson` → `Standardize` → `encoding/json/jsontext`.** hujson parses the
-JSONC subset into an order-preserving AST; `jsontext` (stdlib, importable without an experiment flag on the
-pinned Go 1.27) then refuses duplicate member names, including escaped spellings, and yields offsets and JSON
-Pointers. Transfer output is serialized from the checked AST, without comments. `titanous/json5` stays for
+**JSON family: `github.com/tailscale/hujson` → `Standardize` → `encoding/json/jsontext`.** hujson accepts
+exactly the JSONC subset; `Standardize` blank-fills comments and trailing commas with spaces, so line numbers
+and byte offsets stay those of the source. `jsontext` (stdlib, importable without an experiment flag on the
+pinned Go 1.27) then reads the standardized bytes as tokens, refuses duplicate member names, including escaped
+spellings, and yields offsets and JSON Pointers. The ordered tree is built from those tokens, with member names
+and strings decoded once (P1): hujson is the comment stripper only, so there is one interpretation of the
+document and no second AST whose raw, undecoded names could drift from it. Transfer output is serialized from
+the checked tree, without comments. `titanous/json5` stays for
 ordinary launcher loading only. Options considered and rejected: a hand-written comment/trailing-comma lexer
 (a second grammar the plan forbids) and strict JSON only (refuses every commented `opencode.jsonc`).
 
 **YAML: `go.yaml.in/yaml/v4` `Node` API, no new dependency.** It keeps order, line/column, anchors, and aliases,
 but does **not** report duplicate keys at node level, and `Unmarshal` silently ignores a second document. The
 transfer walker therefore refuses duplicate keys, anchors/aliases, and any document after the first itself.
+A mapping key must be a scalar that resolves to `!!str`, so `true`, `1`, or `01` as a key refuses, and
+duplicates are compared on the decoded string, not on `Node.Value` spellings.
 
 **TOML: refused for transfer until a TOML harness (codex) gets a policy.** `pelletier/go-toml/v2` refuses
-duplicates, but source positions exist only in its `unstable` AST package; choose that API when the codex
-policy is written, not before.
+duplicates, but source positions exist only in its `unstable` AST package, and not on every node (a table
+header's raw span is empty); choose that API when the codex policy is written, not before, and promise
+locations only where the node carries one.
 
 ### Evidence (probed 2026-12-03)
 
@@ -115,10 +125,11 @@ re-probe on a version bump). Probes ran the binary in a network-less container w
 | unquoted key, single-quoted string, hex number | **whole file silently ignored** | refused |
 | trailing data, a second top-level value, unterminated comment | **whole file silently ignored** | refused |
 | duplicate key, also as `a`-escaped spelling | accepted, **last wins** | refused |
+| a leading UTF-8 BOM (probed 2026-12-04) | accepted | `Standardize` refuses it; the transfer strips one leading BOM first |
 
 - opencode v2 reads `config.json`, `opencode.json`, and `opencode.jsonc` only, through `jsonc-parser` with
-  `allowTrailingComma: true`, and drops the document on any parse error. Refusing JSON5-only syntax therefore
-  loses nothing opencode2 would have honoured.
+  `allowTrailingComma: true`, and drops the document on any parse error. With the BOM stripped, refusing
+  JSON5-only syntax loses nothing opencode2 honoured among the probed inputs.
 - **Permission order is semantic.** `opencode debug agents` lists object members as rules in source order
   (`{"*":"ask","git status":"allow","git *":"deny"}` → three `shell` rules in that order), and evaluation is
   `findLast` over matching rules: the last match wins. Reversing the members reverses the rules, so
@@ -182,10 +193,13 @@ verbatim (the only unknown key probed). v1-only names with no observed v2 action
 
 ### Global rules
 
-- **G1 — references.** Any decoded string value or member name containing `{env:`, `{file:`, or `${` refuses
-  unless its row authorizes that form; only `provider.<id>.options.apiKey` does (see its row). Probed:
-  `{env:HOME}` in a display name was expanded; `{file:` and `${` were not probed, and the rule assumes every
-  string and every form. The permission pattern alphabet excludes `{`, `}`, and `$`.
+- **G1 — references.** The transfer recognises exactly the contract's three forms, `${…}`, `{env:…}`, and
+  `{file:…}`, anywhere inside a decoded string value or member name, not only as the whole string, because
+  opencode2 expands a reference embedded in any string. A recognised reference refuses
+  (`unauthorized-reference`) unless its row authorizes that form; only `provider.<id>.options.apiKey` does (see
+  its row). An unterminated opening (`{env:`, `{file:`, or `${` without a closing `}`) refuses the same way,
+  since the transfer cannot tell how the harness reads it. Probed: `{env:HOME}` in a display name was expanded;
+  `{file:` and `${` were not probed, and the rule assumes every string and every form. The permission pattern alphabet excludes `{`, `}`, and `$`.
 - **G2 — credential-bearing paths admit no finite-domain row.** `options.apiKey`, MCP `headers`, and
   `oauth.clientSecret` (and the other excluded paths) never match a boolean, number, or enum rule: a numeric or enum-looking value there is a
   credential (fixtures: `apiKey: 1234`, `apiKey: "deny"`).
@@ -219,7 +233,7 @@ verbatim (the only unknown key probed). v1-only names with no observed v2 action
 | `provider.<id>.name`, `provider.<id>.models.<m>.name` | display name: printable, at most 64 characters, G1 and the existing shape refusals (D5) | copy | copy |
 | `provider.<id>.models.<m>` | G3 model id; members below only | copy | copy |
 | `…models.<m>.{attachment, reasoning, tool_call}` | boolean | copy | copy |
-| `…models.<m>.cost.{input, output, cache_read, cache_write, input_audio, output_audio, reasoning}` | number, 0 to 1000 (snapshot max 540) | copy | copy |
+| `…models.<m>.cost.{input, output, cache_read, cache_write, input_audio, output_audio, reasoning}` | number, 0 to 1000 (a fixed bound; the snapshot's maximum was 540 on 2026-12-03, and the snapshot keeps no prices) | copy | copy |
 | `…models.<m>.limit.{context, output, input}` | integer, 0 to 100 000 000 | copy | copy |
 | `…models.<m>.modalities.input[]` / `.output[]` | `text`, `image`, `audio`, `video`, `pdf` | copy | copy |
 | `…models.<m>.family` | a family in the snapshot (395 on 2026-12-03) | copy | copy |
@@ -238,6 +252,11 @@ verbatim (the only unknown key probed). v1-only names with no observed v2 action
 | `plugin` (v1), `plugins` (v2) | array of npm registry package names (scoped allowed); no `file:`, `git+`, URL, path, version spec, or object form (D4) | copy | unchanged (G4) |
 | `mcp.<name>.headers`, `mcp.<name>.oauth`, `mcp.<name>.environment`, `provider.<id>.models.<m>.options`, `provider.<id>.models.<m>.headers` | none: credential-bearing (model `options` pass to the SDK like provider `options`) | **excluded** | **excluded** |
 | `mcp.<name>` local, `agent`, `command`, `instructions`, prompts, hooks, every other path | none | **unreviewed** | **unreviewed** |
+
+**What the table does not hold yet.** The plan's table also asks for rationale and limitations, a positive
+fixture, and negative cases per row. Rationale and limitations are the G and D rules each row names, plus the
+stated limitations below; the positive fixtures are the probe cases (§1, §2) and the Fixtures below. Per-row
+negative cases are not written yet: they are Task 1 and Slice C work, so the plan's table item stays open.
 
 **Excluded vs unreviewed.** An *excluded* path is credential-bearing; the user-authorized tier (Task 4b) can never
 admit it. An *unreviewed* path refuses automatically, but the user can authorize it, and the shape rules still
@@ -266,7 +285,7 @@ display name or permission pattern can hold a token inside its allowed alphabet,
   or a reordering widens access as surely as a new rule.
 - **D4 — code selectors (2026-12-03): unchanged on write-back.** `npm` must equal that provider's own snapshot
   `npm` value, or `@ai-sdk/openai-compatible` for a provider id outside the snapshot (27 distinct values on
-  2026-12-03, 285 of 326 providers on `@ai-sdk/openai-compatible`; tying it to the provider is proposed); `plugins` elements are npm
+  2026-12-03, 285 of 326 providers on `@ai-sdk/openai-compatible`; tying it to the provider is D4a, proposed); `plugins` elements are npm
   registry names; `shell` names a standard shell. On the write-back all three must be unchanged (G4).
 - **D5 — finite domains and display names (2026-12-03).** Rows for booleans, closed sets, and bounded numbers on
   non-credential paths; display names are accepted within a length bound, G1, and the shape refusals, with the
@@ -352,6 +371,8 @@ outside #849's transfer boundary and tracked in #992.
      (`opencode debug config`, `debug agents`); compare the grammar, per-field drop, and action-set results.
   3. Update the reviewed version only after 1–2; a new field or action is refused until a row is reviewed.
   4. A schema or catalogue update alone authorizes no new path: it can only widen an existing row's id domain.
+  5. hujson is untagged, so `go get -u ./...` can move it to a newer pseudo-version: any hujson bump re-runs
+     the §1 grammar cases before it merges.
 - No update bot is required to close #849.
 
 ## 5. The strict transfer-document API
@@ -364,13 +385,17 @@ One entry point in `internal/configdecode`, separate from ordinary launcher load
   plus a byte offset for diagnostics), or a refusal with a reason code and that location. It enforces the size
   bound passed in by the caller (the read-back's 256 KiB `readback.MaxHashedBytes`; `configdecode` cannot import
   `readback`, which imports it), a depth bound of 64, and a node bound of 100 000. hujson's parser recurses
-  without a depth limit: a 256 KiB input of nested `[` parsed at about 280 MB (measured in review). The
-  implementation therefore bounds nesting before or during the parse (a smaller transfer size cap, or a parse
-  under a stack limit); the choice is Slice B's.
+  without a depth limit: at the 256 KiB worst case (262 144 nested `[`) `hujson.Parse` peaks at about 439 MB
+  RSS (measured in review: 50 000 → 112 MB, 100 000 → 221 MB, 200 000 → 438 MB), and stack exhaustion in Go is
+  fatal, not a recoverable panic. Only a pre-parse bound protects the parse, so a bracket-depth scan that skips
+  strings and comments refuses depth above 64 (`limit-exceeded`) before hujson sees the input.
 - `Encode(document)` serializes the checked tree in the source format family, members in order, comments
   removed. Classification, policy authorization, and credential replacement all operate on the same tree; the
   original bytes are never emitted.
-- JSON family: hujson parse → `Standardize` → `jsontext` duplicate check. YAML: `Node` walk refusing duplicate
+- JSON family: strip one leading UTF-8 BOM → bracket-depth scan → `hujson.Standardize` (one hujson parse) →
+  `jsontext` token read building the tree (duplicate refusal, decoded names). Policy rows match decoded member
+  names only, so `"\u0061piKey"` is `apiKey` and refuses as `excluded-path`, never as an unknown path the user
+  tier could admit. YAML: `Node` walk refusing duplicate
   keys, anchors/aliases, tags, and a second document. TOML: `unsupported-format` until a TOML policy exists.
 
 ## 6. Reason codes and refusal text
@@ -403,9 +428,12 @@ Refusal text, first run (no promise of a later automatic import):
 > into your user config's `opencode2/` directory, or allow the paths with `learn.safe-key-patterns`.
 
 That text is for `unsupported-path` only. It points at the user scope, not the committed `.agents-sandbox/`
-project directory. For `excluded-path`, `credential-unclassified`, and `unauthorized-reference` it instead says
-the file holds a credential, that credentials reach the VM only as secrets (`env.secret.yaml`), and that no
-pattern can admit the path; it never suggests copying the file. `learn.safe-key-patterns` is the Task 4b key;
+project directory. For `excluded-path` and `credential-unclassified` it instead says the file holds a
+credential, that credentials reach the VM only as secrets (`env.secret.yaml`), and that no pattern can admit the
+path; it never suggests copying the file. For `unauthorized-reference` it says the file uses a reference
+(`{env:…}`, `{file:…}`, or `${…}`) at `<location>` that the policy does not authorize; a user pattern can admit
+the path, but the reference itself still needs a compatible declared secret, so the text points at
+`env.secret.yaml` and never calls the value a credential. `learn.safe-key-patterns` is the Task 4b key;
 the text ships with it.
 
 For `harness-unsupported`: "…automatic config transfer is not available for codex." Every other code uses one
@@ -413,8 +441,8 @@ generic form: "Did not copy `<file>`: `<one-line meaning from the table>` (at `<
 unchanged." The after-run write-back uses the same shapes, naming the managed file and stating that it stays as
 it was, and never suggests `learn.safe-key-patterns` (O4).
 
-**Precedence.** The walk collects every refusal, not the first. The rendered reason is the highest in this
-order: `invalid-syntax`, `limit-exceeded`, `ambiguous-document` > `excluded-path`, `credential-unclassified`,
+**Precedence.** `harness-unsupported` and `unsupported-format` stop before any walk. Otherwise the walk
+collects every refusal, not the first, and the rendered reason is the highest in this order: `invalid-syntax`, `limit-exceeded`, `ambiguous-document` > `excluded-path`, `credential-unclassified`,
 `unauthorized-reference`, `credential-conflict`, `dependency-missing` > `writeback-changed` >
 `value-outside-domain` > `unsupported-path` > `unsupported-file`. An offer to authorize a path (Task 6) needs
 the complete set: it appears only when every refusal is `unsupported-path`.
@@ -424,7 +452,8 @@ the complete set: it appears only when every refusal is `unsupported-path`.
 Per the [schema evidence guide](../guides/harness-config-schema-evidence.md) (spot-checked against current `main`
 for codex and hermes on 2026-12-03), the heuristic transfers config files today for `opencode`, `opencode2`, `pi`
 (`settings.json`), `oh-my-pi` (`config.yml`), `codex` (`config.toml`), `hermes` (`config.yaml`), and, on the
-write-back only, `kimi-code` (`config.toml`, `mcp.json`). After #849 only `opencode2` transfers; the others get
+write-back only, `kimi-code` (`config.toml`; its `mcp.json` is read back but not written back, since it does not
+match the `config*.toml` snippet pattern). After #849 only `opencode2` transfers; the others get
 `harness-unsupported`. opencode v1 shares opencode2's file paths but not its policy, so it refuses too. This is a
 breaking default-behaviour change for the changelog; each harness's policy is a separate follow-up issue.
 
@@ -434,7 +463,8 @@ value stores, not transfer candidates: the read-back records or classifies them 
 
 ## 8. Exit-gate summary
 
-- The parser chain is settled and preserves what opencode2 honours: its JSONC grammar and member order.
+- The parser chain is settled (P; its construction, P1, is proposed) and preserves what opencode2 honours
+  among the probed inputs: its JSONC grammar, a leading BOM, and member order.
   Duplicate keys, which opencode2 resolves last-wins, are refused. The launcher's own merge must keep that order
   too (#1000).
 - A provider setup survives on the seed: the journey fixture passes, and a real config's provider, models, and
@@ -445,5 +475,5 @@ value stores, not transfer candidates: the read-back records or classifies them 
   still open (O1, O2).
 - A real config with a local MCP server refuses whole: the boundary is usable only together with the
   user-authorized path tier (Task 4b).
-- **Review asks:** confirm or change the proposed entries of §0 (D6a, G1–G4, the D4 provider tie) and decide
+- **Review asks:** confirm or change the proposed entries of §0 (P1, D4a, D6a, G1–G4) and decide
   O1–O8. Until then the exit gate is not passed.

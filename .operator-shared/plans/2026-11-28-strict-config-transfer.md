@@ -47,11 +47,13 @@ that Part B delegates here. Where the two differ in detail, this plan governs th
 
 ## Task 0 — settle the policy and parser feasibility gate
 
-Done for opencode2 in the [Task 0 record](2026-12-03-strict-transfer-task0.md); the exit gate awaits review.
+In review for opencode2 in the [Task 0 record](2026-12-03-strict-transfer-task0.md), which is the single home of
+the opencode2 policy until the exit gate passes. The gate is not passed: O1–O8 are open, and P1, D4a, D6a, and
+G1–G4 are proposed (record §0).
 
 **Owners:** `internal/configdecode`, `internal/sandbox/readback`, `internal/agent`; no production enablement yet.
 
-- [x] (opencode2 revalidated against the v2.2.5 binary; codex and hermes spot-checked; the rest revalidate with
+- [ ] (opencode2 revalidated against the v2.2.5 binary; codex and hermes spot-checked; the rest revalidate with
   their own policy issues) Use the dated [harness schema evidence guide](../guides/harness-config-schema-evidence.md) as the
   inventory baseline. Revalidate each entry against current-main profiles/docs and the exact installed/tested
   harness version; the guide is evidence with explicit gaps, not an authorization list.
@@ -66,11 +68,12 @@ Done for opencode2 in the [Task 0 record](2026-12-03-strict-transfer-task0.md); 
   array order. Characterize overlapping rules in both orders against the pinned harness contract. Choose
   an order-preserving transfer representation/serializer where needed; an unordered Go map is not proof
   of preserved behavior.
-- [ ] (table done in the Task 0 record; moving settled domains into the target spec is Slice B) Complete the
+- [ ] (opencode2 table in the Task 0 record, without per-row negative cases; settled domains move into the
+  target spec once the exit gate passes) Complete the
   initial policy table: harness/schema, exact path, accepted types/value domain, dynamic-key
   restrictions, credential transform, rationale/limitations, positive fixture, negative cases. Move settled
   domains into the target spec; unresolved rows remain refused, not implicitly enabled.
-- [x] Assess legacy `provider.*.options` separately from native-v2 provider/settings forms. Explicitly pass
+- [ ] (legacy `provider.*.options` assessed; the native-v2 provider form is not assessed and refuses) Assess legacy `provider.*.options` separately from native-v2 provider/settings forms. Explicitly pass
   the selected harness/context; do not infer it from the shared guest filename or trust `$schema` URLs.
 - [ ] (opencode2 domains in the Task 0 record; the D7 MCP list, the action set, and `{file:`/`${` probes remain)
   Establish actual domains for endpoint host/path, provider/model ids, package selectors, references,
