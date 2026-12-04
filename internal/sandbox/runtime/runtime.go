@@ -66,6 +66,7 @@ var runtimeState = struct {
 // runtime or replacing the test executable.
 var (
 	runMSBVersion = func(path string) (string, error) {
+		//hostexec:allow only the installed msb binary reports its own version
 		output, err := exec.Command(path, "--version").Output()
 		if err != nil {
 			return "", err

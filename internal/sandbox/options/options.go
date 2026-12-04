@@ -110,6 +110,10 @@ type RunOptions struct {
 	// means no cache entry; CI sets them, local builds leave them empty.
 	CacheFrom []string
 	CacheTo   []string
+	// BuildCACertificates lists extra CA files the runner-image build trusts in
+	// its tool stages (build-ca-certificates). The sandbox's interception CA is
+	// detected without configuration; empty means no extra files.
+	BuildCACertificates []string
 	// ProvisionHostConfig controls whether the agent's host config files are
 	// copied into the VM (drop-in provisioning). A nil value enables it
 	// (default); cmd resolves the launcher config and sets it explicitly.

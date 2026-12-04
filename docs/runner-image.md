@@ -16,7 +16,13 @@ The image is built to rebuild fast and stay lean. Its tools — the base CLI too
 optional Docker engine — live in separate build stages whose layers are reused unchanged, so editing your project's
 Dockerfile body does not re-run the tool installs, and the same tool layers are shared across every project on the machine. Node
 is present only for the agent that needs it, and the image build's downloads need no `curl` or `tar` from your base — they
-run on the tool base.
+run on the tool base. The tool stages also trust the CA a TLS-intercepting environment publishes (the sandbox's
+interception CA, or the host CA bundle a sandbox ships) plus any files listed in `build-ca-certificates`, so the agent
+and Node downloads succeed without adding the CA to your project Dockerfile; that trust and its CA-only environment
+never reach the final image. The bundle is one of the synthetic build context's files, so a project body that broadly
+copies the context (`COPY . …`) copies the public certificate too, without installing or trusting it. A project
+Dockerfile body that fetches over HTTPS still needs the CA — see
+[Trust the CA in Docker]({% link recipes/docker-ca-trust.md %}).
 
 ## Building and managing images
 
@@ -253,9 +259,10 @@ base must meet these requirements:
   base needs `curl` even when the agent runs no daemon (the daemon agents' `curl` requirement covers the same tool). It
   is checked after your Dockerfile body runs, and a missing `curl` fails the build naming the tool. See
   [Opening links]({% link configuration/opening-links.md %}#logging-in-to-an-agent).
-- **For migrating the home volume**: `tar`. When the image changes and you choose **migrate**, the launcher copies
-  your old home volume onto the new one with `tar` inside the VM, so every custom base needs it. It is checked after
-  your Dockerfile body runs, and a missing `tar` fails the build naming the tool.
+- **For creating and migrating the home volume**: `tar`. A fresh volume is prefilled from the image, and when the image
+  changes and you choose **migrate**, the launcher copies your old home volume onto the new one, both with `tar` inside
+  the VM, so every custom base needs it. It is checked after your Dockerfile body runs, and a missing `tar` fails the
+  build naming the tool.
 - **For `hermes`**: the shared library `libatomic.so.1`. Hermes's provisioned Node.js links it on glibc, and the agent
   stage that installs it is discarded, so the base must provide it — `libatomic1` on Debian/Ubuntu, `libatomic` on
   Fedora/RHEL. It is resolved with `ldconfig` after your Dockerfile body runs, located from `PATH` or the standard sbin

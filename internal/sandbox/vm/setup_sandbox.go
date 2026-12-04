@@ -273,6 +273,7 @@ func SetUpSandbox(
 	ui termio.UI,
 	restart bool,
 	boot VMBoot,
+	imageDigest string,
 	guestCWD string,
 ) (string, error) {
 	ui.Verbosef("expected config files: %v", cfs.Keys)
@@ -301,7 +302,7 @@ func SetUpSandbox(
 	// startup hooks: the node is recreated on every boot, so a restart that
 	// booted the VM needs the fixup too.
 	if boot.Booted() {
-		recordImageProvenance(ctx, k, a, sb, ui)
+		recordImageProvenance(ctx, k, a, sb, imageDigest, ui)
 		if opts.NestedVirt {
 			ensureGuestKVM(ctx, sb, ui)
 		}

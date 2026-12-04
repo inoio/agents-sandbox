@@ -59,18 +59,13 @@ func TestJobsRoundTrip(t *testing.T) {
 
 	adapter := realSandbox{sandbox: sb}
 
-	// The launcher labels its helpers through the command line — the jobs ABI
-	// has no labels — by launching them as
-	// `env AGENTS_SANDBOX_DETACHED_JOB=<marker> <binary> <args…>` (detached.go's
-	// `markedCommand`), and its matcher reads `Command[0] == "env"` with the
-	// marker at `Command[1]`. The SDK sends cmd and args separately and the
-	// runtime records them as `Command = [cmd, args…]`, so the expectation is
-	// derived from the same cmd/args pair the launch used rather than restated.
-	const (
-		launchBinary = "env"
-		launchMarker = "AGENTS_SANDBOX_DETACHED_JOB=integration-test"
-	)
-	launchArgs := []string{launchMarker, "sh", "-c", "echo " + sentinel + "; sleep 30"}
+	// The launcher identifies its helpers by the launched binary — the jobs ABI
+	// has no labels — and its matcher reads `Command[0]`. The SDK sends cmd and
+	// args separately and the runtime records them as `Command = [cmd, args…]`,
+	// so the expectation is derived from the same cmd/args pair the launch used
+	// rather than restated.
+	const launchBinary = "sh"
+	launchArgs := []string{"-c", "echo " + sentinel + "; sleep 30"}
 	wantCommand := append([]string{launchBinary}, launchArgs...)
 
 	job, err := adapter.ExecDetached(ctx, launchBinary, launchArgs, JobSpec{})
@@ -96,19 +91,16 @@ func TestJobsRoundTrip(t *testing.T) {
 	if info == nil {
 		t.Fatalf("ListJobs did not contain job %s: %+v", jobID, infos)
 	}
-	// The marker has to survive into JobInfo.Command for a stale helper to be
-	// found: if the runtime rewrote the argv (resolved argv[0], joined string,
-	// dropped env assignments), the launcher's binary would never match.
+	// The helper binary has to survive into JobInfo.Command for a stale helper
+	// to be found: if the runtime rewrote the argv (resolved argv[0], joined
+	// string), the launcher's binary would never match.
 	if len(info.Command) < len(wantCommand) || !slices.Equal(info.Command[:len(wantCommand)], wantCommand) {
 		t.Fatalf("JobInfo.Command = %q, want prefix %q", info.Command, wantCommand)
 	}
-	// The two positions the matcher reads, asserted directly so a change to the
+	// The position the matcher reads, asserted directly so a change to the
 	// launch shape and the matcher cannot drift apart here.
-	if info.Command[0] != launchBinary || info.Command[1] != launchMarker {
-		t.Fatalf(
-			"JobInfo.Command = %q, want %q then the marker %q",
-			info.Command, launchBinary, launchMarker,
-		)
+	if info.Command[0] != launchBinary {
+		t.Fatalf("JobInfo.Command = %q, want %q first", info.Command, launchBinary)
 	}
 
 	got, getErr := adapter.GetJob(ctx, jobID)

@@ -3,6 +3,7 @@ package vm
 import (
 	"context"
 	"errors"
+	"strings"
 	"testing"
 	"time"
 
@@ -60,19 +61,20 @@ func (fakeAgent) ImageSpec() agent.ImageSpec {
 }
 
 // assertDetachedHelperLaunch fails the test unless the recorded detached calls
-// are exactly one launch of binary under the helper marker; the marker shape is
-// what the kill path matches on.
-func assertDetachedHelperLaunch(t *testing.T, calls []msbtest.MockDetachedCall, marker, binary string) {
+// are exactly one direct launch of binary; the helper binary is what the kill
+// path matches on, so the callers (dockerd, the daemon) are pinned to it.
+func assertDetachedHelperLaunch(t *testing.T, calls []msbtest.MockDetachedCall, binary string) {
 	t.Helper()
 	if len(calls) != 1 {
 		t.Fatalf("detached calls = %+v, want one", calls)
 	}
-	if calls[0].Cmd != "env" {
-		t.Errorf("launch binary = %q, want %q", calls[0].Cmd, "env")
+	if calls[0].Cmd != binary {
+		t.Errorf("launch binary = %q, want %q", calls[0].Cmd, binary)
 	}
-	args := calls[0].Args
-	if len(args) < 2 || args[0] != "AGENTS_SANDBOX_DETACHED_JOB="+marker || args[1] != binary {
-		t.Errorf("launch args = %v, want the %s marker then %q", args, marker, binary)
+	for _, arg := range calls[0].Args {
+		if strings.HasPrefix(arg, "AGENTS_SANDBOX_DETACHED_JOB=") {
+			t.Errorf("launch args = %v, want no marker under a direct launch", calls[0].Args)
+		}
 	}
 }
 

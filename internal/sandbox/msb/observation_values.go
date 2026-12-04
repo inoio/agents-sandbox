@@ -61,3 +61,19 @@ type LogEntry struct {
 // Metrics is the SDK's resource-usage observation. Optional values stay nil
 // when the runtime cannot measure them; the launcher surfaces it directly.
 type Metrics = msbSdk.Metrics
+
+// FsEntry is one directory-listing entry. Its Kind is a launcher string, so no
+// SDK enum crosses the seam; the values mirror the SDK's strings.
+type FsEntry struct {
+	Path string
+	Kind string
+	Size int64
+	Mode uint32
+}
+
+// FsEntry kind values, mirroring the SDK's strings. Other SDK kinds pass
+// through as their string value.
+const (
+	FsEntryKindFile      = "file"
+	FsEntryKindDirectory = "directory"
+)

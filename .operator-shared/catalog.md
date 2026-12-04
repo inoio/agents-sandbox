@@ -51,8 +51,8 @@
   - Description: How to run x/tools `deadcode` to find production code only tests keep alive, and why staticcheck U1000 cannot.
   - Read If: Looking for dead or unreferenced production code, auditing whether a seam is still wired, or evaluating a dead-code linter; for the gate, the pin, or the `//deadcode:ignore` marker, read `specs/ci/quality-gates.md`.
 - `guides/dev-environment.md`
-  - Description: The development VM's installed CLI tools, its `GOCACHE` placement, the in-sandbox `msb` suite path (nested-virt), and its standing environment limitations.
-  - Read If: Choosing a CLI tool for a task; running `make test-msb` in the VM; or hitting an environment limitation such as an unusable SSH remote, an absent CI run on a conflicted PR, a self-signed-cert docker build failure, a "catalog ancestor ... permits path substitution" error from the launcher's runtime home, or a mutation sweep that OOMs the VM; a host journey's prefill failing with Docker Hub `Not authorized` for a local project image despite a successful prebuild; or questioning why `GOCACHE` is not on the home volume.
+  - Description: The development VM's installed CLI tools, its `GOCACHE` placement, the in-sandbox `msb` suite path (nested-virt), the build-time CA trust, and its standing environment limitations.
+  - Read If: Choosing a CLI tool for a task; running `make test-msb` in the VM; or hitting an environment limitation such as an unusable SSH remote, an absent CI run on a conflicted PR, a docker build certificate failure, a "catalog ancestor ... permits path substitution" error from the launcher's runtime home, or a mutation sweep that OOMs the VM; a host journey's prefill failing with Docker Hub `Not authorized` for a local project image despite a successful prebuild; or questioning why `GOCACHE` is not on the home volume.
 - `guides/github-issue-workflow.md`
   - Description: How this repo tracks work on GitHub with the `gh` CLI, including the triage label vocabulary.
   - Read If: Creating, reading, labeling, or closing a GitHub issue; resolving the label vocabulary the `maintain` skill uses; or working through a skill that publishes to or reads from the issue tracker.
@@ -168,7 +168,7 @@
 
 - `specs/runner-image/`
   - Description: Runner-image contracts: `buildkit-build.md`, `ca-trust-helper.md`, `image-build.md`, `image-cache-refresh.md`, `image-composition.md`, `login-shell-path.md`.
-  - Read If: The BuildKit builder selection/classic fallback or `DialHijack`, `image-cache-from`/`image-cache-to`; TLS interception or secret-substitution failures in an app (Java/Gradle, Chrome), or the `msb-trust` helper; image build/caching or `BuildOptions.Force`/`--rebuild`, `image.EnsureImage`/`Build`/`EnsureLoaded`; the post-msb-crossing cache refresh, the `image-cache.version` marker/`image-cache.lock`, the `commandRefreshesImageCache` preflight predicate, the doctor image-cache line, or a `registry error: Not authorized` on a locally built image; `RenderDockerfile`/stage composition, layer caching, agent install methods, the `dind`/`docker` switch, or custom-base handling; or runner-image PATH/login-shell (`-l`) handling.
+  - Read If: The BuildKit builder selection/classic fallback or `DialHijack`, `image-cache-from`/`image-cache-to`, `build-ca-certificates`/`agents-sandbox-build-ca.crt`; TLS interception or secret-substitution failures in an app (Java/Gradle, Chrome), or the `msb-trust` helper; image build/caching or `BuildOptions.Force`/`--rebuild`, `image.EnsureImage`/`Build`/`EnsureLoaded`; the post-msb-crossing cache refresh, the `image-cache.version` marker/`image-cache.lock`, the `commandRefreshesImageCache` preflight predicate, the doctor image-cache line, or a `registry error: Not authorized` on a locally built image; `RenderDockerfile`/stage composition, layer caching, agent install methods, the `dind`/`docker` switch, or custom-base handling; or runner-image PATH/login-shell (`-l`) handling.
 
 #### `specs/state/` - Persisted state model and upgrade/provenance state
 
@@ -292,6 +292,12 @@
 - `plans/2026-12-03-state-feature-registry-plan.md`
   - Description: TDD implementation plan for the #825 design: ten owner-by-owner tasks moving the learn session/decline, first-run, pressure, migration, project-trust, and adoption-recovery accessors, the typed `volume.AdoptionClaim` pruning switch, and the registry doc/changelog gate.
   - Read If: Executing or resuming #825; any task touching a moved state accessor, `volume.AdoptionClaim`, or the `state` feature registry.
+- `plans/2026-12-03-build-ca-certificates-design.md`
+  - Description: Design for user-facing build-time CA trust: the `build-ca-certificates` config list and its outside-checkout rule, the zero-config discovery chain for CAs a sandbox publishes, the build-context CA file, and why the installed trust stays out of the final image.
+  - Read If: Working on runner-image build-time CA trust or the configured-CA-path rule, or diagnosing a runner-image build that cannot verify HTTPS behind a TLS-intercepting proxy.
+- `plans/2026-12-03-build-ca-certificates-plan.md`
+  - Description: TDD implementation plan for the build-time CA work: the config key and its plumbing, bundle assembly and dedupe, the build-context CA file, the docs/recipe correction, and the mutation-survivor decision.
+  - Read If: Executing or resuming the build-time CA work; touching `build-ca-certificates`, `assembleBuildCACertificates`, `buildCACertificatesAsset`, or the docker CA recipe.
 
 ### `research/` - Findings on external tools and services
 

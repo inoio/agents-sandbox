@@ -453,7 +453,7 @@ func TestRestartDaemonsRestartsPastAFailedKill(t *testing.T) {
 	if !strings.Contains(strings.Join(ui.VerboseCalls, "\n"), "killing job") {
 		t.Errorf("expected a kill-failure verbose message, got %v", ui.VerboseCalls)
 	}
-	assertDetachedHelperLaunch(t, *sb.ExecDetachedCalls, "agent-daemon", "opencode")
+	assertDetachedHelperLaunch(t, *sb.ExecDetachedCalls, "opencode")
 }
 
 // TestRestartDaemonsWithoutADaemonDoesNothing pins that an agent without a
@@ -525,7 +525,7 @@ func TestRestartDaemonsRestartsServe(t *testing.T) {
 	if len(*calls) != 1 {
 		t.Errorf("expected one opencode serve launch, got %+v", *calls)
 	}
-	assertDetachedHelperLaunch(t, *calls, "agent-daemon", "opencode")
+	assertDetachedHelperLaunch(t, *calls, "opencode")
 }
 
 // TestHookInteractiveDefaultRequiresBothStdinAndStdout pins the production

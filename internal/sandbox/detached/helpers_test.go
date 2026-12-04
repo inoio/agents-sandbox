@@ -2,6 +2,7 @@ package detached
 
 import (
 	"context"
+	"strings"
 	"testing"
 
 	"github.com/inoio/agents-sandbox/internal/agent"
@@ -54,20 +55,20 @@ func unhealthy() mockShellResp { return mockShellResp{stdout: "", exitCode: 1} }
 func healthy() mockShellResp { return mockShellResp{stdout: `{"healthy":true}`, exitCode: 0} }
 
 // assertDetachedHelperLaunch fails the test unless the recorded detached calls
-// are exactly one launch of binary under the helper marker; the marker shape is
-// what the kill path matches on, so the callers (dockerd, the daemon) are pinned
-// to it.
-func assertDetachedHelperLaunch(t *testing.T, calls []msbtest.MockDetachedCall, marker, binary string) {
+// are exactly one direct launch of binary; the helper binary is what the kill
+// path matches on, so the callers (dockerd, the daemon) are pinned to it.
+func assertDetachedHelperLaunch(t *testing.T, calls []msbtest.MockDetachedCall, binary string) {
 	t.Helper()
 	if len(calls) != 1 {
 		t.Fatalf("detached calls = %+v, want one", calls)
 	}
-	if calls[0].Cmd != "env" {
-		t.Errorf("launch binary = %q, want %q", calls[0].Cmd, "env")
+	if calls[0].Cmd != binary {
+		t.Errorf("launch binary = %q, want %q", calls[0].Cmd, binary)
 	}
-	args := calls[0].Args
-	if len(args) < 2 || args[0] != "AGENTS_SANDBOX_DETACHED_JOB="+marker || args[1] != binary {
-		t.Errorf("launch args = %v, want the %s marker then %q", args, marker, binary)
+	for _, arg := range calls[0].Args {
+		if strings.HasPrefix(arg, "AGENTS_SANDBOX_DETACHED_JOB=") {
+			t.Errorf("launch args = %v, want no marker under a direct launch", calls[0].Args)
+		}
 	}
 }
 
@@ -156,7 +157,6 @@ type countingSandbox struct {
 
 	execCalls               int
 	execErr                 error
-	cleanupErr              error
 	readyCalls              int
 	readyCallsBeforeHealthy int
 	execArgs                *[]string
@@ -172,10 +172,6 @@ func (s *countingSandbox) Shell(_ context.Context, command string, _ msb.ExecReq
 			return msbtest.NewTestResult(true, 0, "", "", nil), nil
 		}
 		return msbtest.NewTestResult(false, 1, "", "", nil), nil
-	case dockerdCleanupCmd:
-		if s.cleanupErr != nil {
-			return msbtest.NewTestResult(false, 1, "", "", nil), s.cleanupErr
-		}
 	}
 	return msbtest.NewTestResult(true, 0, "", "", nil), nil
 }

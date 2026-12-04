@@ -179,6 +179,7 @@ func TestConfigEnvKeysGoldenSet(t *testing.T) {
 		keyExperimentalLearnMode,
 		KeyHomeVolumeOnImageChange,
 		"image-cache-from", "image-cache-to",
+		"build-ca-certificates",
 		KeyDind,
 	}
 	got := slices.Clone(configEnvKeys)

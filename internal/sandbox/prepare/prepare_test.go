@@ -14,8 +14,10 @@ import (
 
 	msbSdk "github.com/superradcompany/microsandbox/sdk/go"
 
+	"github.com/inoio/agents-sandbox/internal/agent"
 	"github.com/inoio/agents-sandbox/internal/configpaths"
 	"github.com/inoio/agents-sandbox/internal/configpaths/configpathstest"
+	"github.com/inoio/agents-sandbox/internal/git"
 	"github.com/inoio/agents-sandbox/internal/sandbox/docker"
 	"github.com/inoio/agents-sandbox/internal/sandbox/docker/dockertest"
 	"github.com/inoio/agents-sandbox/internal/sandbox/envsecret"
@@ -400,9 +402,64 @@ func TestDetermineAgentVersionRunsLegacyUpdaterMigration(t *testing.T) {
 }
 
 func TestBuildOptionsCarriesNoRebuild(t *testing.T) {
-	got := buildOptions(options.RunOptions{NoRebuild: true}, "1.0.0", false, false)
+	got := buildOptions(options.RunOptions{NoRebuild: true}, "1.0.0", false, false, "/checkout")
 	if !got.NoRebuild {
 		t.Error("buildOptions dropped NoRebuild")
+	}
+}
+
+func TestBuildOptionsCarriesBuildCACertificates(t *testing.T) {
+	want := []string{"/etc/ssl/certs/corp.pem"}
+	got := buildOptions(options.RunOptions{BuildCACertificates: want}, "1.0.0", false, false, "/checkout")
+	if !reflect.DeepEqual(got.BuildCACertificates, want) {
+		t.Errorf("BuildCACertificates = %v, want %v", got.BuildCACertificates, want)
+	}
+}
+
+func TestBuildOptionsCarriesTheProjectBindRoot(t *testing.T) {
+	got := buildOptions(options.RunOptions{}, "1.0.0", false, false, "/checkout")
+	if got.ProjectRoot != "/checkout" {
+		t.Errorf("ProjectRoot = %q, want the bind root", got.ProjectRoot)
+	}
+}
+
+// TestEnsureImageStagePassesTheSessionBindRoot pins the run/shell path wiring:
+// the image build receives the resolved session identity's bind root, so the CA
+// containment check sees the /workspace tree rather than a subdirectory.
+func TestEnsureImageStagePassesTheSessionBindRoot(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+
+	var got image.BuildOptions
+	orig := ensureImageHook
+	ensureImageHook = func(
+		_ context.Context,
+		_ docker.Client,
+		_ configpaths.ConfigPaths,
+		_ agent.Agent,
+		_ string,
+		_ []byte,
+		opts image.BuildOptions,
+		_ termio.UI,
+	) (image.ImageInfo, error) {
+		got = opts
+		return image.ImageInfo{AgentVersion: "9.9.9"}, nil
+	}
+	t.Cleanup(func() { ensureImageHook = orig })
+
+	session := sessionIdentity{identity: git.Identity{BindRoot: "/the/bind/root"}}
+	if _, err := ensureImageStage(
+		context.Background(),
+		docker.Get(),
+		configpaths.Get(),
+		session,
+		versionDecision{buildVersion: "9.9.9"},
+		options.RunOptions{},
+		&termiotest.Mock{},
+	); err != nil {
+		t.Fatalf("ensureImageStage: %v", err)
+	}
+	if got.ProjectRoot != "/the/bind/root" {
+		t.Errorf("ProjectRoot = %q, want the session bind root", got.ProjectRoot)
 	}
 }
 

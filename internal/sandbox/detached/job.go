@@ -47,27 +47,24 @@ func jobTailLogs(ctx context.Context, job msb.Job) string {
 	return builder.String()
 }
 
-// jobMarkerEnv names the environment assignment that carries a detached job's
-// identity. microsandbox's jobs ABI exposes no labels — JobInfo carries the id,
-// the recorded command, and the process state, nothing else — so the launcher
-// labels its helpers through the command line instead: a helper is launched as
-// `env <marker> <binary> <args…>` and rediscovered by the marker. Because the
-// marker does not depend on the helper's arguments, a helper left behind by an
-// older launcher (a different storage-driver flag, serve hostname, or log
-// format) is still targeted.
-const jobMarkerEnv = "AGENTS_SANDBOX_DETACHED_JOB"
-
-// jobMarkerBinary is the launcher that takes the marker assignment and then
-// execs the helper, so the job's process, exit code, and logs stay the
-// helper's.
-const jobMarkerBinary = "env"
+// jobMarkerEnv and jobMarkerBinary describe the launch shape older launchers
+// used to label a detached job: `env <marker> <binary> <args…>`. microsandbox's
+// jobs ABI exposes no labels, so a job is recognized by its recorded command;
+// the marker was chosen to survive helper argument changes. New launches name
+// the helper directly (no env(1)), but matches still recognizes the marker so a
+// helper left by an older launcher is killed.
+const (
+	jobMarkerEnv    = "AGENTS_SANDBOX_DETACHED_JOB"
+	jobMarkerBinary = "env"
+)
 
 // detachedHelper identifies one of the helper processes the launcher runs as a
 // detached job. It is the launcher's stand-in for a job label.
 type detachedHelper struct {
-	// marker is the helper's identity value, carried in the job's command line.
+	// marker is the legacy identity value older launchers carried in the job's
+	// command line. New launches do not set it; matching still reads it.
 	marker string
-	// launchBinary is the executable this release launches under the marker.
+	// launchBinary is the executable this release launches as argv[0].
 	launchBinary string
 	// legacyBinary is the argv[0] a marker-less helper left by an older
 	// launcher ran as.
@@ -88,26 +85,24 @@ func agentDaemonHelper(binary string) detachedHelper {
 	return detachedHelper{marker: "agent-daemon", launchBinary: binary, legacyBinary: binary}
 }
 
-// markedCommand returns the command and arguments that launch the helper under
-// its marker.
-func (h detachedHelper) markedCommand(args []string) (string, []string) {
-	command := []string{jobMarkerEnv + "=" + h.marker, h.launchBinary}
-	return jobMarkerBinary, append(command, args...)
+// directCommand returns the command and arguments that launch the helper. The
+// helper is launched directly so the guest needs no env(1).
+func (h detachedHelper) directCommand(args []string) (string, []string) {
+	return h.launchBinary, append([]string(nil), args...)
 }
 
 // matches reports whether a job's recorded command belongs to this helper.
 //
-// A marked command names the helper outright, whatever arguments it was
-// launched with. A marker-less command is a helper started by a launcher
-// version that predates the marker: released launchers only ever ran these two
-// helpers as detached jobs, so the binary still identifies it. Its arguments
-// could not — they are exactly what changes between releases, which is the
-// stale-helper race this closes.
+// A helper launched by an older launcher is marked and names the helper after
+// the marker, whatever arguments it was launched with. A direct launch names
+// the helper outright: released launchers only ever ran these two helpers as
+// detached jobs, so the binary identifies it. Its arguments could not — they are
+// exactly what changes between releases.
 func (h detachedHelper) matches(command []string) bool {
-	if len(command) >= 2 && command[0] == jobMarkerBinary {
-		return command[1] == jobMarkerEnv+"="+h.marker
+	if len(command) > 0 && (command[0] == h.launchBinary || command[0] == h.legacyBinary) {
+		return true
 	}
-	return len(command) > 0 && command[0] == h.legacyBinary
+	return len(command) >= 2 && command[0] == jobMarkerBinary && command[1] == jobMarkerEnv+"="+h.marker
 }
 
 // jobAlreadyStopped reports whether an error means the job is not running — it

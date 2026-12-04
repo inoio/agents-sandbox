@@ -122,6 +122,7 @@ func Build(cfg *viperconfig.Config, cmd *cobra.Command, ui termio.Logger) (optio
 		opts.AllowPlaceholderFor = cfg.Secrets.Common.AllowPlaceholderFor
 		opts.CacheFrom = SingleCacheEntry(cfg.ImageCacheFrom)
 		opts.CacheTo = SingleCacheEntry(cfg.ImageCacheTo)
+		opts.BuildCACertificates = cfg.BuildCACertificates
 		opts.ConfigSlug = cfg.ConfigSlug
 	} else {
 		opts.OpenLinks, _ = cmd.Flags().GetBool(FlagOpenLinks)

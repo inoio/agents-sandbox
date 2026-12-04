@@ -49,6 +49,7 @@ func TestSetUpSandboxUsesTheThreadedResolvedAgent(t *testing.T) {
 		&ui,
 		false,
 		VMBootConnected,
+		"",
 		mounts.WorkspaceMountPath,
 	); err != nil {
 		t.Fatalf("SetUpSandbox with a threaded resolved agent error = %v", err)
@@ -92,6 +93,7 @@ func TestSetUpSandboxContinuesWhenProvisioningFails(t *testing.T) {
 		&ui,
 		false,
 		VMBootStarted,
+		"",
 		mounts.WorkspaceMountPath,
 	); err != nil {
 		t.Fatalf("SetUpSandbox: %v", err)
@@ -135,6 +137,7 @@ func TestSetUpSandboxReportsADaemonThatCannotStart(t *testing.T) {
 		&ui,
 		false,
 		VMBootConnected,
+		"",
 		mounts.WorkspaceMountPath,
 	)
 	if !errors.Is(err, startFailed) {
@@ -282,6 +285,7 @@ func TestSetUpSandboxReportsWhatItDoes(t *testing.T) {
 		&ui,
 		true,
 		VMBootConnected,
+		"",
 		mounts.WorkspaceMountPath,
 	); err != nil {
 		t.Fatalf("SetUpSandbox (restart): %v", err)
@@ -345,6 +349,7 @@ func TestSetUpSandboxRestartsDaemonsOnReuseDecision(t *testing.T) {
 		&ui,
 		true,
 		VMBootStarted,
+		"",
 		mounts.WorkspaceMountPath,
 	)
 	if err != nil {
@@ -356,7 +361,7 @@ func TestSetUpSandboxRestartsDaemonsOnReuseDecision(t *testing.T) {
 	if len(*calls) != 1 {
 		t.Errorf("expected opencode serve restart on restartDaemons=true, got %+v", *calls)
 	}
-	assertDetachedHelperLaunch(t, *calls, "agent-daemon", "opencode")
+	assertDetachedHelperLaunch(t, *calls, "opencode")
 }
 
 // TestSetUpSandboxSkipsRestartOnProvisionError verifies that when a daemon
@@ -394,6 +399,7 @@ func TestSetUpSandboxSkipsRestartOnProvisionError(t *testing.T) {
 		&ui,
 		true,
 		VMBootStarted,
+		"",
 		mounts.WorkspaceMountPath,
 	)
 	if err != nil {
@@ -459,6 +465,7 @@ func TestSetUpSandboxProvisionsUpdatedConfigOnKeep(t *testing.T) {
 		ui,
 		false, // restart=false (user chose "keep")
 		VMBootStarted,
+		"",
 		mounts.WorkspaceMountPath,
 	)
 	if err != nil {
@@ -511,6 +518,7 @@ func TestSetUpSandboxRunsHooksOnlyOnBoot(t *testing.T) {
 				ui,
 				false,
 				tc.boot,
+				"",
 				mounts.WorkspaceMountPath,
 			)
 			if err != nil {
@@ -555,6 +563,7 @@ func TestSetUpSandboxRunsHooksNonInteractivelyUnderServeOnly(t *testing.T) {
 		ui,
 		false,
 		VMBootStarted,
+		"",
 		mounts.WorkspaceMountPath,
 	); err != nil {
 		t.Fatalf("SetUpSandbox: %v", err)
@@ -615,6 +624,7 @@ func TestSetUpSandboxAbortsTheRunOnInterruptedHook(t *testing.T) {
 		ui,
 		false,
 		VMBootStarted,
+		"",
 		mounts.WorkspaceMountPath,
 	)
 	var exitErr *ExitError
@@ -662,6 +672,7 @@ func TestSetUpSandboxReturnsGuestCWD(t *testing.T) {
 		ui,
 		false,
 		VMBootStarted,
+		"",
 		"/workspace/sub",
 	)
 	if err != nil {
@@ -709,6 +720,7 @@ func TestSetUpSandboxOpensKVMOnlyWhenNestedVirtIsEnabled(t *testing.T) {
 				&ui,
 				tc.restart,
 				tc.boot,
+				"",
 				mounts.WorkspaceMountPath,
 			); err != nil {
 				t.Fatalf("SetUpSandbox: %v", err)
@@ -754,6 +766,7 @@ func setUpOpencodeSandbox(
 		ui,
 		false,
 		boot,
+		"",
 		mounts.WorkspaceMountPath,
 	)
 	return err
@@ -803,6 +816,7 @@ func setUpSandboxProvisionsConfig(t *testing.T) {
 		ui,
 		false,
 		VMBootStarted,
+		"",
 		mounts.WorkspaceMountPath,
 	)
 	if err != nil {
@@ -831,6 +845,7 @@ func TestSetUpSandboxShowsTheSnippetTipOnlyOnANewProjectVM(t *testing.T) {
 
 		if _, err := SetUpSandbox(context.Background(), testVMKey(), sb, opencodeResolved(t),
 			withTestReadiness(options.RunOptions{Agent: "opencode"}), healthyOpencodeDaemon(t), cfs, &ui, false, boot,
+			"",
 			mounts.WorkspaceMountPath); err != nil {
 			t.Fatalf("boot %v: SetUpSandbox: %v", boot, err)
 		}
@@ -860,6 +875,7 @@ func TestSetUpSandboxShowsNoSnippetTipOnceAConfigDirExists(t *testing.T) {
 		&ui,
 		false,
 		VMBootCreated,
+		"",
 		mounts.WorkspaceMountPath,
 	); err != nil {
 		t.Fatalf("SetUpSandbox: %v", err)

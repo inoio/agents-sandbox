@@ -3,6 +3,7 @@ package vm
 import (
 	"context"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -32,7 +33,7 @@ func TestRecordImageProvenanceWarnsOnUnreadableState(t *testing.T) {
 	})
 	ui := &termiotest.Mock{}
 	sb := &msbtest.MockSandbox{FSValue_: fs}
-	recordImageProvenance(context.Background(), k, opencodeResolved(t), sb, ui)
+	recordImageProvenance(context.Background(), k, opencodeResolved(t), sb, "", ui)
 	if !strings.Contains(strings.Join(ui.WarnCalls, "\n"), "read state for transaction") {
 		t.Errorf("expected a warning about the unreadable project state, got %v", ui.WarnCalls)
 	}
@@ -59,7 +60,7 @@ func TestRecordImageProvenanceWarnsWhenStateCannotBeWritten(t *testing.T) {
 	})
 	ui := &termiotest.Mock{}
 	sb := &msbtest.MockSandbox{FSValue_: fs}
-	recordImageProvenance(context.Background(), k, opencodeResolved(t), sb, ui)
+	recordImageProvenance(context.Background(), k, opencodeResolved(t), sb, "", ui)
 	if !strings.Contains(strings.Join(ui.WarnCalls, "\n"), "could not persist project state") {
 		t.Errorf("expected a warning about the failed persist, got %v", ui.WarnCalls)
 	}
@@ -91,7 +92,7 @@ func TestRecordImageProvenancePreservesUnrelatedFields(t *testing.T) {
 		dockerSourcePath: []byte(state.AgentSourceUser + "\n"),
 	})}
 
-	recordImageProvenance(context.Background(), k, opencodeResolved(t), sb, &termiotest.Mock{})
+	recordImageProvenance(context.Background(), k, opencodeResolved(t), sb, "", &termiotest.Mock{})
 
 	got, err := state.ReadState(k)
 	if err != nil {
@@ -123,7 +124,7 @@ func TestRecordImageProvenanceDetectsToolAgentVersion(t *testing.T) {
 	if err := seedHomeState(k, state.NewHomeState("vol", "digest")); err != nil {
 		t.Fatalf("seedHomeState: %v", err)
 	}
-	recordImageProvenance(context.Background(), k, opencodeResolved(t), sb, &termiotest.Mock{})
+	recordImageProvenance(context.Background(), k, opencodeResolved(t), sb, "newer-digest", &termiotest.Mock{})
 
 	hs, err := state.ReadState(k)
 	if err != nil {
@@ -132,6 +133,78 @@ func TestRecordImageProvenanceDetectsToolAgentVersion(t *testing.T) {
 	if hs.AgentSource != state.AgentSourceTool || hs.DockerSource != state.AgentSourceUser ||
 		hs.AgentVersion != "0.5.0" {
 		t.Fatalf("provenance = %+v", hs)
+	}
+}
+
+// TestRecordImageProvenanceSkipsVersionDetectionForUnchangedImage pins that a
+// boot of the same image reuses the recorded agent version instead of running
+// the profile's version command: the installed version cannot change without
+// the image digest changing.
+func TestRecordImageProvenanceSkipsVersionDetectionForUnchangedImage(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	k := state.Key{Slug: "proj", Agent: "opencode"}
+	seed := state.NewHomeState("vol", "image-digest")
+	seed.AgentVersion = "1.0.0"
+	if err := seedHomeState(k, seed); err != nil {
+		t.Fatalf("seedHomeState: %v", err)
+	}
+	fs := msbtest.NewTestFS(map[string][]byte{
+		agentSourcePath:  []byte("tool\n"),
+		dockerSourcePath: []byte("user\n"),
+	})
+	var shellCalls []string
+	sb := &msbtest.MockSandbox{
+		FSValue_:   fs,
+		ShellCalls: &shellCalls,
+		ShellOut: map[string]msb.ShellResult{
+			"opencode --version": msbtest.NewTestResult(true, 0, "9.9.9\n", "", nil),
+		},
+	}
+
+	recordImageProvenance(context.Background(), k, opencodeResolved(t), sb, "image-digest", &termiotest.Mock{})
+
+	if len(shellCalls) != 0 {
+		t.Errorf("shell calls = %v, want no version command for an unchanged image", shellCalls)
+	}
+	hs, err := state.ReadState(k)
+	if err != nil {
+		t.Fatalf("ReadState: %v", err)
+	}
+	if hs.AgentVersion != "1.0.0" {
+		t.Errorf("AgentVersion = %q, want the recorded 1.0.0", hs.AgentVersion)
+	}
+	if hs.AgentSource != state.AgentSourceTool || hs.DockerSource != state.AgentSourceUser {
+		t.Errorf("provenance sources = %q/%q, want tool/user", hs.AgentSource, hs.DockerSource)
+	}
+}
+
+// TestRecordImageProvenanceDetectsVersionWhenOnlyDigestMatches pins that an
+// unchanged image with no recorded version (a first boot or a failed earlier
+// detection) still runs the version command.
+func TestRecordImageProvenanceDetectsVersionWhenOnlyDigestMatches(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	k := state.Key{Slug: "proj", Agent: "opencode"}
+	if err := seedHomeState(k, state.NewHomeState("vol", "image-digest")); err != nil {
+		t.Fatalf("seedHomeState: %v", err)
+	}
+	fs := msbtest.NewTestFS(map[string][]byte{
+		agentSourcePath: []byte("tool\n"),
+	})
+	sb := &msbtest.MockSandbox{
+		FSValue_: fs,
+		ShellOut: map[string]msb.ShellResult{
+			"opencode --version": msbtest.NewTestResult(true, 0, "0.5.0\n", "", nil),
+		},
+	}
+
+	recordImageProvenance(context.Background(), k, opencodeResolved(t), sb, "image-digest", &termiotest.Mock{})
+
+	hs, err := state.ReadState(k)
+	if err != nil {
+		t.Fatalf("ReadState: %v", err)
+	}
+	if hs.AgentVersion != "0.5.0" {
+		t.Errorf("AgentVersion = %q, want the detected 0.5.0", hs.AgentVersion)
 	}
 }
 
@@ -147,13 +220,100 @@ func TestRecordImageProvenanceSkipsMissingState(t *testing.T) {
 	})
 	sb := &msbtest.MockSandbox{FSValue_: fs}
 
-	recordImageProvenance(context.Background(), k, opencodeResolved(t), sb, &termiotest.Mock{})
+	recordImageProvenance(context.Background(), k, opencodeResolved(t), sb, "", &termiotest.Mock{})
 
 	if _, err := state.ReadState(k); !errors.Is(err, state.ErrStateNotFound) {
 		t.Fatalf("ReadState error = %v, want ErrStateNotFound (no state created)", err)
 	}
 	if _, err := os.Stat(filepath.Join(state.KeyDir(k), "state.yaml")); !os.IsNotExist(err) {
 		t.Errorf("state.yaml exists after provenance recording with no prior state: err = %v", err)
+	}
+}
+
+// TestAgentVersionNeedsDetection pins when a boot runs the agent's version
+// command: only an unchanged image with a recorded version is reused, and the
+// reuse is a read-only check that reports itself at verbose level.
+func TestAgentVersionNeedsDetection(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	cases := []struct {
+		name        string
+		digest      string
+		seed        *state.HomeState
+		unreadable  bool
+		want        bool
+		wantVerbose bool
+	}{
+		{
+			name:   "empty digest forces detection even when the recorded digest is empty",
+			digest: "",
+			seed:   &state.HomeState{AgentVersion: "1.0.0"},
+			want:   true,
+		},
+		{
+			name:        "unchanged image reuses the recorded version",
+			digest:      "image-digest",
+			seed:        &state.HomeState{ImageDigest: "image-digest", AgentVersion: "1.0.0"},
+			want:        false,
+			wantVerbose: true,
+		},
+		{
+			name:   "changed image with a recorded version detects",
+			digest: "new-digest",
+			seed:   &state.HomeState{ImageDigest: "old-digest", AgentVersion: "1.0.0"},
+			want:   true,
+		},
+		{
+			name:   "unchanged image without a version detects",
+			digest: "image-digest",
+			seed:   &state.HomeState{ImageDigest: "image-digest"},
+			want:   true,
+		},
+		{
+			name:   "missing state detects",
+			digest: "image-digest",
+			want:   true,
+		},
+		{
+			name:       "unreadable state detects",
+			digest:     "image-digest",
+			unreadable: true,
+			want:       true,
+		},
+	}
+	for i, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			k := state.Key{Slug: fmt.Sprintf("proj-%d", i), Agent: "opencode"}
+			if tc.seed != nil {
+				if err := seedHomeState(k, *tc.seed); err != nil {
+					t.Fatalf("seedHomeState: %v", err)
+				}
+			}
+			if tc.unreadable {
+				// A directory at the state path makes ReadState fail with a
+				// non-not-exist error.
+				if err := os.MkdirAll(filepath.Join(state.KeyDir(k), "state.yaml"), 0o700); err != nil {
+					t.Fatal(err)
+				}
+			}
+			writes := 0
+			restore := state.OverrideStateWriteForTest(func(string, []byte) error {
+				writes++
+				return nil
+			})
+			defer restore()
+
+			ui := &termiotest.Mock{}
+			if got := agentVersionNeedsDetection(k, tc.digest, ui); got != tc.want {
+				t.Errorf("agentVersionNeedsDetection = %v, want %v", got, tc.want)
+			}
+			if writes != 0 {
+				t.Errorf("agentVersionNeedsDetection wrote state %d times, want a read-only check", writes)
+			}
+			verbose := strings.Contains(strings.Join(ui.VerboseCalls, "\n"), "reusing recorded agent version")
+			if verbose != tc.wantVerbose {
+				t.Errorf("verbose reuse note = %v, want %v (calls %v)", verbose, tc.wantVerbose, ui.VerboseCalls)
+			}
+		})
 	}
 }
 
@@ -164,13 +324,23 @@ func TestRecordImageProvenanceSkipsVersionForUserAgent(t *testing.T) {
 	fs := msbtest.NewTestFS(map[string][]byte{
 		"/etc/agents-sandbox/agent-source": []byte("user\n"),
 	})
-	sb := &msbtest.MockSandbox{FSValue_: fs}
+	var shellCalls []string
+	sb := &msbtest.MockSandbox{
+		FSValue_:   fs,
+		ShellCalls: &shellCalls,
+		ShellOut: map[string]msb.ShellResult{
+			"opencode --version": msbtest.NewTestResult(true, 0, "0.5.0\n", "", nil),
+		},
+	}
 	k := state.Key{Slug: "proj", Agent: "opencode"}
 	if err := seedHomeState(k, state.NewHomeState("vol", "digest")); err != nil {
 		t.Fatalf("seedHomeState: %v", err)
 	}
-	recordImageProvenance(context.Background(), k, opencodeResolved(t), sb, &termiotest.Mock{})
+	recordImageProvenance(context.Background(), k, opencodeResolved(t), sb, "", &termiotest.Mock{})
 
+	if len(shellCalls) != 0 {
+		t.Errorf("shell calls = %v, want no version command for a user-provided agent", shellCalls)
+	}
 	hs, err := state.ReadState(k)
 	if err != nil {
 		t.Fatalf("ReadState: %v", err)
@@ -194,7 +364,7 @@ func TestRecordImageProvenanceReadErrorLeavesStateUntouched(t *testing.T) {
 	}
 	fs := msbtest.NewTestFS(nil) // every ReadString fails: no provenance files
 	ui := termiotest.NewTestMock(t)
-	recordImageProvenance(context.Background(), k, opencodeResolved(t), &msbtest.MockSandbox{FSValue_: fs}, &ui)
+	recordImageProvenance(context.Background(), k, opencodeResolved(t), &msbtest.MockSandbox{FSValue_: fs}, "", &ui)
 
 	hs, err := state.ReadState(k)
 	if err != nil {

@@ -257,6 +257,62 @@ Those stay a review responsibility; the gate guards against the common direct fo
 
 `TestAmbientEnvironmentUses` pins the scanner and the marker semantics.
 
+## Production host-command gate
+
+The launcher reaches Docker, microsandbox, and git through their in-process SDKs, so a production
+shell-out is a deliberate exception. Four packages own the remaining host commands: `opener`
+(`open`/`xdg-open`), `notify` (`osascript`/`notify-send`, the audio players, and their `LookPath`),
+`hostenv` (`git config --global` for the commit identity), and `runtime` (`msb --version` before the
+FFI library loads). Everything else stays in-process.
+
+`TestProductionCodeLaunchesNoUnsanctionedHostCommand` (`internal/testutil/host_exec_contract_test.go`)
+enforces that: it scans the non-test sources of the CLI's production closure
+(`go list -deps ./cmd/agents-sandbox`) that the host platform's default build compiles, and fails on
+`os/exec`'s `Command`/`CommandContext`/`LookPath`, `os.StartProcess`, and
+`syscall.Exec`/`ForkExec`. The package set and build-file selection come from the host GOOS/GOARCH, so
+the gate does not scan a file that only another platform compiles.
+
+A use is sanctioned by a reason-bearing `//hostexec:allow <reason>` marker — the same marker semantics
+as `//testenv:allow`, shared through `source_markers_test.go` — placed where the launch is:
+
+- Each marker belongs to the syntax it annotates, and a launch is judged only by its own markers. A
+  standalone marker (only whitespace before it, at any indentation) annotates the first syntax that
+  starts after it within the innermost syntax enclosing it, else that enclosing syntax; a trailing
+  marker annotates the call whose closing line it follows, else the innermost syntax enclosing it. So a
+  marker opening a wrapped call's arguments belongs to the argument it opens — or to the enclosing call
+  when that argument is a literal — rather than to a later launch, and an unmarked outer `exec.Command`
+  is still flagged when an argument it computes is itself marked.
+- A launch call — a direct call (`exec.Command("git")`, `exec.Command(...).Output()`,
+  `(exec.Command)(...)`) or a call through a seam (`execCommand(...)`) — is sanctioned by its own
+  markers, a standalone line immediately above it, or — when the call is the whole work of its
+  statement — the statement's own markers. A wrapped initializer closes on its trailing marker
+  (`exec.Command(\n…\n) //hostexec:allow …`). A `var` declaration that gives one variable one
+  initializer — local or package-level — counts the initializer as its work (`//hostexec:allow …`
+  above `var cmd = exec.Command(…)`); one with several variables or initializers does not, and a
+  launch wrapped inside that initializer (`var cmds = collect(exec.Command(…))`) needs its own
+  marker. A launch nested in another call (`collect(execCommand(...))`) is not that statement's work,
+  so the marker that sanctions the enclosing statement or call does not sanction it: each launch
+  routed through a seam needs its own marker, and a new call site in an already-sanctioned package
+  fails until it is given one.
+- A launcher the code only references launches nothing itself, so the marker of the call that receives
+  it — on that call's line or above the statement — does not cover it. A reference is sanctioned by its
+  own marker or a standalone line above it, or, when a package-level `var` declares it as its value,
+  by that declaration's marker (`var execCommand = exec.Command //hostexec:allow …`, on the line or
+  above it). A declaration whose initializer merely receives the reference
+  (`var command = register(exec.Command)`) does not name it.
+- A selector whose base resolves to a function-local object (a parameter, result, `:=` or `var`
+  declaration or a local type named `exec`) is not a launcher, so a locally shadowed name is not
+  reported. A callee that the parser leaves unresolved is matched by name, so it is the package seam
+  even when that seam is declared in another file: a launch in a sibling file still fails without its
+  own marker.
+
+The scan is a source heuristic: it does not see a dot import, an `exec.Cmd` composite literal, an
+`exec.Command` function value copied into a second variable, a seam declared inside a function or
+reached through a second variable, a launcher method value, or a command string assembled elsewhere.
+A marker on a line shared with other work is read positionally: a launch needs its marker on its own
+line, on the call it closes, or in a statement the launch is the whole work of. Those limits stay a
+review responsibility; the gate stops the common regression.
+
 ## Host-figure seams and the sentinel pass
 
 A production read of a host figure (installed RAM, CPU count, available memory) is invisible to the ambient gate,
