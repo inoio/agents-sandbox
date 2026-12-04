@@ -638,42 +638,30 @@ func validateManagedConfigName(name string) *refusal {
 // is a seam so a test can drive an unreadable state.
 var decideBinding = secretbinding.Decide
 
-// planLearnedSecret plans a secret write and decides its binding. It returns no
-// plan when an existing declaration already is the binding, so nothing is
-// written.
+// planLearnedSecret plans a secret write and decides a learned per-slug
+// addition against the user scopes. It returns no plan when every existing
+// declaration of the name already is the binding, so nothing is written, and
+// refuses a different declaration or a new binding that would activate an
+// older reference.
 func planLearnedSecret(finding Finding, write Write, dir string, opts ApplyOptions) ([]plannedWrite, *refusal) {
-	plan, refusal := planSecret(write, dir, opts)
-	if refusal != nil {
-		return nil, refusal
+	plan, planRefusal := planSecret(write, dir, opts)
+	if planRefusal != nil {
+		return nil, planRefusal
 	}
-	reuse, refusal := reusesLearnedBinding(finding, plan, opts)
-	if refusal != nil || reuse {
-		return nil, refusal
-	}
-	return []plannedWrite{plan}, nil
-}
-
-// reusesLearnedBinding decides a learned per-slug secret addition against the
-// user scopes: it reports reuse when every existing declaration of the name is
-// the same binding, and refuses a different declaration or a new binding that
-// would activate an older agent config's reference. A config harden move or
-// narrowing is exempt: it rewrites a secret the user already has.
-func reusesLearnedBinding(finding Finding, plan plannedWrite, opts ApplyOptions) (bool, *refusal) {
-	secret := plan.write.Secret
-	if secret.Remove || plan.write.Scope != ScopePerSlugUser || rewritesAnExistingSecret(finding, plan) {
-		return false, nil
+	if !isLearnedAddition(finding, plan) {
+		return []plannedWrite{plan}, nil
 	}
 	decision, err := decideBinding(secretbinding.Request{
 		Paths:  opts.Paths,
 		Slug:   opts.Slug,
-		EnvVar: secret.EnvVar,
+		EnvVar: write.Secret.EnvVar,
 		Spec:   secretSpec(plan),
 	})
 	if err != nil {
-		return false, &refusal{
+		return nil, &refusal{
 			note: fmt.Sprintf(
 				"secret %s: the existing secrets and agent configs cannot be read: %v",
-				secret.EnvVar,
+				write.Secret.EnvVar,
 				err,
 			),
 			err: err.Error(),
@@ -681,9 +669,19 @@ func reusesLearnedBinding(finding Finding, plan plannedWrite, opts ApplyOptions)
 	}
 	if decision.Outcome == secretbinding.Conflict {
 		//exhaustruct:ignore // a binding conflict has no underlying error
-		return false, &refusal{note: decision.Reason}
+		return nil, &refusal{note: decision.Reason}
 	}
-	return decision.Outcome == secretbinding.Reuse, nil
+	if decision.Outcome == secretbinding.Reuse {
+		return nil, nil
+	}
+	return []plannedWrite{plan}, nil
+}
+
+// isLearnedAddition reports whether plan adds a per-slug secret that is decided
+// as a new binding. A config harden move or narrowing is exempt: it rewrites a
+// secret the user already has.
+func isLearnedAddition(finding Finding, plan plannedWrite) bool {
+	return !plan.write.Secret.Remove && plan.write.Scope == ScopePerSlugUser && !rewritesAnExistingSecret(finding, plan)
 }
 
 // rewritesAnExistingSecret reports whether a config harden finding moves the

@@ -394,15 +394,16 @@ func TestDecideReportsAConfigDirItCannotRead(t *testing.T) {
 	configpathstest.WithMockConfigPaths(t)
 	paths := configpaths.Get()
 	slugDir := paths.UserSlugConfigDir(testSlug)
-	require.NoError(t, os.RemoveAll(slugDir))
-	writeFile(t, slugDir, "a file where the scope dir belongs")
+	looping := filepath.Join(slugDir, "opencode")
+	require.NoError(t, os.MkdirAll(slugDir, 0o700))
+	require.NoError(t, os.Symlink(looping, looping))
 
 	_, err := Decide(request(paths))
 
-	require.ErrorIs(t, err, syscall.ENOTDIR)
+	require.ErrorIs(t, err, syscall.ELOOP)
 
-	require.NoError(t, os.Remove(slugDir))
-	require.NoError(t, os.MkdirAll(filepath.Join(slugDir, "opencode"), 0o700))
+	require.NoError(t, os.Remove(looping))
+	require.NoError(t, os.MkdirAll(looping, 0o700))
 	restore := readDir
 	readDir = func(string) ([]os.DirEntry, error) { return nil, os.ErrPermission }
 	t.Cleanup(func() { readDir = restore })

@@ -3004,28 +3004,17 @@ func TestLockApplyDestinationIgnoresWritesThatAreNotPerSlugSecrets(t *testing.T)
 	}
 }
 
-// TestReusesLearnedBindingDecidesOnlyPerSlugAdditions pins that a removal and a
+// TestIsLearnedAdditionCoversOnlyPerSlugAdditions pins that a removal and a
 // write outside the per-slug scope are not decided as learned bindings.
-func TestReusesLearnedBindingDecidesOnlyPerSlugAdditions(t *testing.T) {
-	restore := decideBinding
-	decideBinding = func(secretbinding.Request) (secretbinding.Decision, error) {
-		t.Fatal("no decision expected")
-		return secretbinding.Decision{}, nil
-	}
-	t.Cleanup(func() { decideBinding = restore })
+func TestIsLearnedAdditionCoversOnlyPerSlugAdditions(t *testing.T) {
+	added := Write{Scope: ScopePerSlugUser, Secret: &SecretWrite{EnvVar: "KEY"}}
+	require.True(t, isLearnedAddition(Finding{Writes: []Write{added}}, plannedWrite{write: added}))
 
 	for _, write := range []Write{
 		{Scope: ScopeProject, Secret: &SecretWrite{EnvVar: "KEY"}},
 		{Scope: ScopePerSlugUser, Secret: &SecretWrite{EnvVar: "KEY", Remove: true}},
 	} {
-		reuse, refusal := reusesLearnedBinding(
-			Finding{Writes: []Write{write}},
-			plannedWrite{write: write},
-			ApplyOptions{},
-		)
-
-		require.False(t, reuse)
-		require.Nil(t, refusal)
+		require.False(t, isLearnedAddition(Finding{Writes: []Write{write}}, plannedWrite{write: write}))
 	}
 }
 

@@ -33,7 +33,7 @@ type Outcome int
 const (
 	// Write: no user scope declares the name and no agent config references
 	// it, so the binding is new.
-	// gomutants:disable-next-line the outcomes are only compared, never stored; only a zero value that is none of them matters, which a test pins.
+	// gomutants:disable-next-line INTEGER_INCREMENT,INTEGER_DECREMENT,ARITHMETIC_BASE reason="the outcomes are only compared, never stored; only a zero value that is none of them matters, which a test pins"
 	Write Outcome = iota + 1
 	// Reuse: every declaration of the name is the proposed binding, so writing
 	// it would change nothing.
@@ -253,15 +253,17 @@ type failureRecordingReader struct {
 
 func (recording *failureRecordingReader) ReadRune() (rune, int, error) {
 	character, size, err := recording.reader.ReadRune()
+	// gomutants:disable-next-line EXPRESSION_REMOVE reason="a nil error records nil, the unset failure"
 	if err != nil && !errors.Is(err, io.EOF) {
 		recording.failure = err
 	}
+	// gomutants:disable-next-line RETURN_ERROR_NIL reason="the failure is recorded either way and matchFile reports it, whatever the regexp then reads"
 	return character, size, err
 }
 
 func (scan referenceScan) firstInDir(dir string) (string, error) {
 	resolved, err := filepath.EvalSymlinks(dir)
-	// gomutants:disable-next-line the caller's Stat of dir succeeded just before, so only a concurrent removal fails here.
+	// gomutants:disable-next-line BRANCH_IF reason="the caller's Stat of dir succeeded just before, so only a concurrent removal fails here"
 	if err != nil {
 		return "", err
 	}
