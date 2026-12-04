@@ -260,7 +260,8 @@ func directLaunchIsSanctioned(
 	if statement != nil && !statementWorkIs(statement, call) {
 		// The call is only part of its statement's work (`collect(execCommand(...))`).
 		// A marker that opens, closes or covers that statement sanctions the
-		// statement, not this launch, so only the launch's own marker lines count.
+		// statement, not this launch, so only the launch's own marker lines and a
+		// standalone marker immediately above it count.
 		return markers.rangeHas(first, last) || markers.standaloneAboveHas(first)
 	}
 	if markers.rangeHas(first, last) || markers.standaloneAboveHas(first) {
