@@ -298,6 +298,12 @@
 - `plans/2026-12-03-build-ca-certificates-plan.md`
   - Description: TDD implementation plan for the build-time CA work: the config key and its plumbing, bundle assembly and dedupe, the build-context CA file, the docs/recipe correction, and the mutation-survivor decision.
   - Read If: Executing or resuming the build-time CA work; touching `build-ca-certificates`, `assembleBuildCACertificates`, `buildCACertificatesAsset`, or the docker CA recipe.
+- `plans/2026-12-04-guest-login-shell-design.md`
+  - Description: Design for Phase 2 of #263: run `run`/`shell`/volume-edit attaches through the `dev` account's login shell from `/etc/passwd`, remembered in `HomeState.login_shell` per runner-image digest; records the runtime-read decision, the one-shell-for-root call, and the state schema bump.
+  - Read If: Working on the guest login-shell resolution or its cache, the `loginshell` package, `HomeState.login_shell`, or why the launcher no longer hardcodes `/bin/bash`.
+- `plans/2026-12-04-guest-login-shell-plan.md`
+  - Description: TDD implementation plan for the guest login-shell work: the state section and schema 6, the `loginshell` package, the session and volume-edit call sites, and the docs/spec/changelog.
+  - Read If: Executing or resuming the guest login-shell plan, or checking its task history.
 
 ### `research/` - Findings on external tools and services
 

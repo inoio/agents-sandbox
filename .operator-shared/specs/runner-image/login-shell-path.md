@@ -8,7 +8,8 @@ read_if: Working on runner-image PATH handling, login-shell (`-l`) sessions, `ru
 ## Problem Statement
 
 A user who selects their toolchain via `ENV PATH=...` in their project Dockerfile finds the toolchain missing in
-interactive work. `agents-sandbox` attaches to the VM through a **login** shell (`/bin/bash -l`), and on Debian and most
+interactive work. `agents-sandbox` attaches to the VM through the `dev` account's **login** shell (resolved from
+`/etc/passwd`), and on Debian and most
 distributions `/etc/profile` *replaces* `PATH` with a hard-coded default before any profile script runs. Every `PATH`
 entry the image composed via `ENV` — the appended `/opt/agents-sandbox/bin`, a project Dockerfile's `/usr/local/go/bin`
 or `/usr/local/zig`, the base image's sbin dirs — is discarded. Only entries a profile file happens to re-add (e.g. the
@@ -45,6 +46,14 @@ composed `PATH` survive the reset:
 This is the ecosystem-standard `mergePaths` approach (devcontainers CLI reference behaviour): the login shell's own
 additions keep their precedence, and the image's entries are guaranteed present. No launcher or session code changes are
 needed, because every affected context is a login shell and login shells source `/etc/profile.d`.
+
+## Shell resolution
+
+The launcher runs the `dev` account's login shell for `run`, `shell`, and the volume-edit session, read from
+`/etc/passwd` through the sandbox filesystem. The resolved path is remembered in `HomeState.login_shell` keyed by the
+runner-image digest, so an unchanged image is not re-probed on every attach; a changed digest resolves again. A base
+that provides only a POSIX `sh` works, and an unreadable entry or file falls back to `/bin/sh`. The same shell serves
+`--root`, whose own passwd entry may be `nologin`.
 
 A custom base is expected to source `/etc/profile.d/*.sh` from its login profile; one that resets `PATH` without sourcing
 `/etc/profile.d` remains unsupported for interactive PATH merging. Acceptance is **resolution equivalence, not byte
