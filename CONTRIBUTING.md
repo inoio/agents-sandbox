@@ -157,9 +157,12 @@ This project defaults to **test-driven development**:
 - The `msb`-tagged suites (`make test-msb`, `make test-msb-journeys`) start real microsandbox VMs, so they need a KVM
   host. `make compile-all` compiles them on every PR, and they are never a required check; a nightly, manually
   dispatched GitHub-hosted job (`.github/workflows/msb.yml`, on x64 Linux only) runs them as a best-effort acceptance
-  tier. The development VM has no working `/dev/kvm`, so build a libvirt guest with `make kvm-up`, pull a checkout into it from the host with
+  tier. The development VM is itself a nested-virt sandbox that opens `/dev/kvm`, so when the host supports nested
+  virtualization run the in-guest variants there (`make test-msb-in-vm`, `make test-msb-journeys-in-vm`). To run the
+  suites outside the sandbox, build a libvirt guest with `make kvm-up`, pull a checkout into it from the host with
   `make kvm-sync`, and run the suite inside it with `make kvm-run` (`KVM_RUN` selects the command, default
-  `make test-msb`). The same guest is provisioned to run an **agent** on the repo — so it can build the launcher and
+  `make test-msb-in-vm`); the guest needs nested virtualization too. The same guest is provisioned to run an
+  **agent** on the repo — so it can build the launcher and
   drive real VMs — via `make kvm-agent-up` (one command: ensure the guest is up, wait for cloud-init, pull, materialize
   the config, and attach) or its steps `make kvm-agent-provision` (materialize the agent config) and `make kvm-agent`
   (attach a durable session). The guest's git remote is the host, so the agent pushes its branches straight back (with

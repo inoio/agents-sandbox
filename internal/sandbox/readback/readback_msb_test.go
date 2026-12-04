@@ -29,7 +29,7 @@ import (
 // opencode2 daemon stores a static API key through its credential API, the VM is
 // stopped, and Read must find that key in the volume's SQLite store.
 //
-// It is host-only (KVM, a docker daemon, and network) and excluded from the
+// It is real-runtime (KVM, a docker daemon, and network) and excluded from the
 // default suite by the msb build tag, like the other real-runtime tests. Run it
 // with:
 //

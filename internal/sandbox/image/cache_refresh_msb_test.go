@@ -31,7 +31,7 @@ import (
 // regression: a locally loaded runner image whose cached manifest lacks
 // pull_auth is pulled from the registry by the v0.8 create path (the Docker Hub
 // 401), and RefreshRunnerImages re-loads it so create resolves locally again. It
-// is host-only (a docker daemon and the microsandbox runtime; KVM only matters
+// is real-runtime (a docker daemon and the microsandbox runtime; KVM only matters
 // for the post-refresh create, which is asserted to get past image resolution),
 // so it is excluded from the default suite by the msb build tag. Run it with:
 //
