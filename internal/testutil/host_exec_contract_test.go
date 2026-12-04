@@ -187,7 +187,7 @@ func hostExecUsesIn(
 		switch typed := node.(type) {
 		case *ast.CallExpr:
 			if seam, ok := seams.callSeam(typed); ok {
-				if !directLaunchIsSanctioned(fset, markers, statements, typed) {
+				if !directLaunchIsSanctioned(file, fset, markers, statements, typed) {
 					uses = append(uses, hostExecUse{
 						pos:  fset.Position(typed.Pos()),
 						what: hostExecUseDetail(seam.importPath, seam.name, typed),
@@ -201,7 +201,7 @@ func hostExecUsesIn(
 				return true
 			}
 			call := calls.byCallee(typed)
-			if launcherUseIsSanctioned(fset, markers, statements, typed, call) {
+			if launcherUseIsSanctioned(file, fset, markers, statements, typed, call) {
 				return true
 			}
 			uses = append(uses, hostExecUse{
@@ -225,6 +225,7 @@ func hostExecUsesIn(
 // reference's line; a value inside a function needs a marker on that line or a
 // standalone marker above it.
 func launcherUseIsSanctioned(
+	file *ast.File,
 	fset *token.FileSet,
 	markers reasonMarkers,
 	statements []ast.Stmt,
@@ -238,7 +239,7 @@ func launcherUseIsSanctioned(
 		// receives the value does not.
 		return markers.rangeHas(first, last) || markers.standaloneAboveHas(first)
 	}
-	return directLaunchIsSanctioned(fset, markers, statements, call)
+	return directLaunchIsSanctioned(file, fset, markers, statements, call)
 }
 
 // directLaunchIsSanctioned reports whether the source sanctions a launch call,
@@ -250,6 +251,7 @@ func launcherUseIsSanctioned(
 // (`collect(execCommand(...))`) is not the statement's work, so the marker that
 // sanctions that statement does not sanction this launch.
 func directLaunchIsSanctioned(
+	file *ast.File,
 	fset *token.FileSet,
 	markers reasonMarkers,
 	statements []ast.Stmt,
@@ -266,11 +268,34 @@ func directLaunchIsSanctioned(
 		return true
 	}
 	if statement == nil {
-		// A package-level initializer is the whole declaration, so its own marker
-		// anywhere on the call's lines (including where a wrapped one closes) applies.
-		return markers.standaloneAboveHasOwned(fset, call)
+		// A package-level declaration that gives one variable one initializer
+		// declares that initializer as its whole work, so its own marker applies.
+		return packageDeclaring(fset, markers, file, call)
 	}
 	return markers.standaloneAboveHasOwned(fset, statement) || markers.hasOwnMarker(fset, statement)
+}
+
+// packageDeclaring reports whether the package-level declaration the call
+// initializes gives it a marker: the declaration of one variable from one value is
+// the initializer's whole work, so a marker on its lines or above it sanctions the
+// launch. A declaration of several variables or values is left to each
+// initializer's own marker.
+func packageDeclaring(fset *token.FileSet, markers reasonMarkers, file *ast.File, call *ast.CallExpr) bool {
+	for _, declaration := range file.Decls {
+		general, ok := declaration.(*ast.GenDecl)
+		if !ok || general.Tok != token.VAR || general.Pos() > call.Pos() || call.Pos() >= general.End() {
+			continue
+		}
+		if len(general.Specs) != 1 {
+			return false
+		}
+		value, ok := general.Specs[0].(*ast.ValueSpec)
+		if !ok || len(value.Names) != 1 || len(value.Values) != 1 {
+			return false
+		}
+		return markers.standaloneAboveHasOwned(fset, general) || markers.hasOwnMarker(fset, general)
+	}
+	return false
 }
 
 // statementWorkIs reports whether the statement's work is the launch call or a
@@ -691,6 +716,43 @@ func run(exec interface{ Command(string) error }) {
 			want: nil,
 		},
 		{
+			name: "an indented standalone marker above a local initializer sanctions it",
+			file: `package example
+
+import "os/exec"
+
+func run() {
+	//hostexec:allow the installed binary reports its own version
+	var versionCommand = exec.Command("msb", "--version")
+	_ = versionCommand
+}
+`,
+			want: nil,
+		},
+		{
+			name: "a trailing marker on a wrapped package-level initializer sanctions it",
+			file: `package example
+
+import "os/exec"
+
+var versionCommand = exec.Command(
+	"msb", "--version",
+) //hostexec:allow the installed binary reports its own version
+`,
+			want: nil,
+		},
+		{
+			name: "a marked package-level declaration does not sanction several initializers",
+			file: `package example
+
+import "os/exec"
+
+//hostexec:allow these report their own versions
+var msbVersion, gitVersion = exec.Command("msb"), exec.Command("git")
+`,
+			want: []string{"exec.Command(msb)", "exec.Command(git)"},
+		},
+		{
 			name: "a wrapped package-level initializer without a marker is flagged",
 			file: `package example
 
@@ -841,6 +903,51 @@ func run() {
 		"git", "status",
 	)
 }
+`,
+			want: nil,
+		},
+		{
+			name: "an argument-list marker sanctions its launch, not a later one",
+			file: `package example
+
+import "os/exec"
+
+func collect(args ...any) {}
+
+func run() {
+	collect(
+		//hostexec:allow the host git reports its version
+		exec.Command("git", "status"),
+	)
+	exec.Command("docker", "info")
+}
+`,
+			want: []string{"exec.Command(docker)"},
+		},
+		{
+			name: "an argument-list marker stays with its launch, not a later call",
+			file: `package example
+
+import "os/exec"
+
+func run() {
+	_ = exec.Command(
+		//hostexec:allow the host git reports its version
+		"git", "status",
+	)
+	exec.Command("docker", "info")
+}
+`,
+			want: []string{"exec.Command(docker)"},
+		},
+		{
+			name: "a column-1 standalone marker sanctions a package-level initializer",
+			file: `package example
+
+import "os/exec"
+
+//hostexec:allow the installed binary reports its own version
+var versionCommand = exec.Command("msb", "--version")
 `,
 			want: nil,
 		},

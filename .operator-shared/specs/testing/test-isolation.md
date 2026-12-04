@@ -276,21 +276,22 @@ A use is sanctioned by a reason-bearing `//hostexec:allow <reason>` marker — t
 as `//testenv:allow`, shared through `source_markers_test.go` — placed where the launch is:
 
 - Each marker belongs to the syntax it annotates, and a launch is judged only by its own markers. A
-  standalone marker (only whitespace before it) annotates the first syntax that starts after it, else
-  the innermost syntax that encloses it; a trailing marker annotates the call whose closing line it
-  follows, else the innermost syntax that encloses it. So a marker inside a call's arguments belongs
-  to the argument's syntax, and an unmarked outer `exec.Command` is still flagged when an argument it
-  computes is itself marked.
+  standalone marker (only whitespace before it, at any indentation) annotates the first syntax that
+  starts after it within the innermost syntax enclosing it, else that enclosing syntax; a trailing
+  marker annotates the call whose closing line it follows, else the innermost syntax enclosing it. So a
+  marker opening a wrapped call's arguments belongs to that call's value rather than to a later launch,
+  and an unmarked outer `exec.Command` is still flagged when an argument it computes is itself marked.
 - A launch call — a direct call (`exec.Command("git")`, `exec.Command(...).Output()`,
   `(exec.Command)(...)`) or a call through a seam (`execCommand(...)`) — is sanctioned by its own
   markers, a standalone line immediately above it, or — when the call is the whole work of its
   statement — the statement's own markers. A wrapped initializer closes on its trailing marker
-  (`exec.Command(\n…\n) //hostexec:allow …`), and a local `var` declaring one variable from one
-  initializer counts the initializer as its work (`//hostexec:allow …` above `var cmd = exec.Command(…)`);
-  a `var` with several variables or initializers does not. A launch nested in another call
-  (`collect(execCommand(...))`) is not that statement's work, so the marker that sanctions the
-  enclosing statement or call does not sanction it: each launch routed through a seam needs its own
-  marker, and a new call site in an already-sanctioned package fails until it is given one.
+  (`exec.Command(\n…\n) //hostexec:allow …`). A `var` declaration that gives one variable one
+  initializer — local or package-level — counts the initializer as its work (`//hostexec:allow …`
+  above `var cmd = exec.Command(…)`); one with several variables or initializers does not. A launch
+  nested in another call (`collect(execCommand(...))`) is not that statement's work, so the marker
+  that sanctions the enclosing statement or call does not sanction it: each launch routed through a
+  seam needs its own marker, and a new call site in an already-sanctioned package fails until it is
+  given one.
 - A launcher the code only references launches nothing itself, so the marker of the call that receives
   it does not cover it. The seam form `var execCommand = exec.Command //hostexec:allow …` carries its
   marker on the declaration; a value passed to another call (`build(exec.Command)`) is sanctioned by a

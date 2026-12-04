@@ -17,8 +17,7 @@ type reasonMarkers struct {
 	lines   []string
 	onLine  map[int]bool
 	columns map[int]int
-	// owned records the markers whose comment is on the node's first line but
-	// starts before it: they annotate the node that encloses it, not the node.
+	// owned records, by node start position, the nodes a marker annotates.
 	owned map[token.Pos]bool
 }
 
@@ -69,32 +68,47 @@ func markerAnnotatedNodes(file *ast.File) []ast.Node {
 // markerOwner returns the syntax a marker at position annotates, so a check asks
 // only about the markers belonging to the node it judges:
 //
-//   - a standalone marker (only whitespace before it on its line) annotates the
-//     first syntax that starts after it, else the innermost syntax that encloses
-//     it, as when a marker opens a wrapped call's arguments;
+//   - a standalone marker (only whitespace before it, at any indentation)
+//     annotates the first syntax that starts after it within the innermost syntax
+//     enclosing it, else that enclosing syntax, as when a marker opens a wrapped
+//     call's arguments;
 //   - a trailing marker annotates the call whose closing line it follows, else the
-//     innermost syntax that encloses it.
+//     innermost syntax enclosing it.
 //
-// Ownership is on the node's start, so a marker inside a call's arguments belongs
-// to the inner syntax it annotates, not to the enclosing call.
+// The enclosing syntax bounds a standalone marker, so an argument-list marker
+// cannot be claimed by a launch later in the file.
 func markerOwner(fset *token.FileSet, nodes []ast.Node, lines []string, position token.Position) ast.Node {
-	if position.Column > 1 && strings.TrimSpace(lineBefore(lines, position.Line, position.Column)) == "" {
-		if owner := firstStartingAfter(nodes, position, fset); owner != nil {
+	if strings.TrimSpace(lineBefore(lines, position.Line, position.Column)) == "" {
+		// A standalone marker introduces the syntax after it, so it belongs to the
+		// first syntax starting after it inside the syntax that encloses it: a
+		// marker opening a wrapped call's arguments belongs to that call's value,
+		// never to a call later in the file.
+		if owner := firstStartingWithin(nodes, enclosingNode(nodes, position, fset), position, fset); owner != nil {
 			return owner
 		}
 	}
 	if call := callEndingOn(nodes, position, fset); call != nil {
 		return call
 	}
+	return enclosingNode(nodes, position, fset)
+}
+
+// enclosingNode returns the innermost annotated node that encloses position (or
+// ends on its line), which bounds what a standalone marker may introduce.
+func enclosingNode(nodes []ast.Node, position token.Position, fset *token.FileSet) ast.Node {
 	return innermost(nodes, func(node ast.Node) bool { return encloses(node, position, fset) }, fset)
 }
 
-// firstStartingAfter returns the syntax that starts first after position.
-func firstStartingAfter(nodes []ast.Node, position token.Position, fset *token.FileSet) ast.Node {
+// firstStartingWithin returns the syntax that starts first after position without
+// beginning past bound's end. A nil bound allows any node after position.
+func firstStartingWithin(nodes []ast.Node, bound ast.Node, position token.Position, fset *token.FileSet) ast.Node {
 	var owner ast.Node
 	for _, node := range nodes {
 		start := fset.Position(node.Pos())
-		if start.Offset > position.Offset && (owner == nil || start.Offset < fset.Position(owner.Pos()).Offset) {
+		if start.Offset <= position.Offset || (bound != nil && node.End() > bound.End()) {
+			continue
+		}
+		if owner == nil || start.Offset < fset.Position(owner.Pos()).Offset {
 			owner = node
 		}
 	}
