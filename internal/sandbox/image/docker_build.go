@@ -587,7 +587,7 @@ func readBuildCACertificate(projectRoot, path string) ([]byte, error) {
 func configuredBuildCAPath(path string) (string, string, error) {
 	rawPath := path
 	if !filepath.IsAbs(path) {
-		cwd, err := os.Getwd()
+		cwd, err := workingDirectory()
 		if err != nil {
 			return "", "", err
 		}
@@ -625,9 +625,11 @@ func rejectBuildCAPathInsideRoot(projectRoot, configuredPath, lexicalPath, realP
 			projectRoot,
 		)
 	}
+	// gomutants:disable-next-line BRANCH_IF reason="the fallthrough repeats the same containment check on the identical path"
 	if lexicalPath == realPath {
 		return nil
 	}
+	// gomutants:disable-next-line EXPRESSION_REMOVE reason="inside is false whenever err is non-nil, so dropping err == nil cannot change the result"
 	if inside, err := pathWithinRoot(projectRoot, lexicalPath); err == nil && inside {
 		return fmt.Errorf(
 			"build CA certificate %s is inside the /workspace bind root %s; use a CA file outside the bind root",
@@ -646,13 +648,17 @@ const buildCAFileFlags = os.O_RDONLY | syscall.O_NONBLOCK
 // file. The check runs on the opened descriptor, so a replacement between the
 // open and the stat cannot turn it into another file type.
 func readRegularBuildCAFile(path string) ([]byte, error) {
-	f, err := os.OpenFile(path, buildCAFileFlags, 0)
+	// gomutants:disable-next-line INTEGER_INCREMENT reason="the mode argument is ignored without O_CREATE"
+	f, err := openBuildCAFile(path, buildCAFileFlags, 0)
 	if err != nil {
 		return nil, err
 	}
 	defer f.Close()
-	info, statErr := f.Stat()
-	if statErr != nil || !info.Mode().IsRegular() {
+	info, statErr := statBuildCAFile(f)
+	if statErr != nil {
+		return nil, statErr
+	}
+	if !info.Mode().IsRegular() {
 		return nil, fmt.Errorf("not a regular file")
 	}
 	return io.ReadAll(f)
@@ -661,6 +667,17 @@ func readRegularBuildCAFile(path string) ([]byte, error) {
 // statPath is os.Stat, a package var so a test can drive pathWithinRoot's
 // stat-failure branches without relying on a filesystem race.
 var statPath = os.Stat
+
+// workingDirectory is os.Getwd, a package var so a test can drive the relative
+// path's absolute-form failure without removing the process working directory.
+var workingDirectory = os.Getwd
+
+// openBuildCAFile and statBuildCAFile are os.OpenFile and (*os.File).Stat, a
+// package var pair so a test can drive the regular-file read's failure branches.
+var (
+	openBuildCAFile = os.OpenFile
+	statBuildCAFile = (*os.File).Stat
+)
 
 // pathWithinRoot reports whether path is root or lies below it, comparing real
 // filesystem identity rather than path strings. The inode comparison keeps the

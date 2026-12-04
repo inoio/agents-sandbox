@@ -1436,8 +1436,12 @@ func TestAssembleBuildCACertificatesRelativePathsFromASubdirectory(t *testing.T)
 // relative path instead of stopping at "." and reporting it outside the root.
 func TestPathWithinRootRejectsRelativeInput(t *testing.T) {
 	root := t.TempDir()
-	if _, err := pathWithinRoot(root, "corp.pem"); err == nil {
-		t.Fatal("pathWithinRoot accepted a relative path")
+	inside, err := pathWithinRoot(root, "corp.pem")
+	if err == nil || !strings.Contains(err.Error(), "is not absolute") {
+		t.Fatalf("pathWithinRoot error = %v, want the not-absolute rejection", err)
+	}
+	if inside {
+		t.Error("pathWithinRoot reported a relative path inside the root")
 	}
 }
 
@@ -1520,6 +1524,88 @@ func TestAssembleBuildCACertificatesFailsOnUnresolvableProjectRoot(t *testing.T)
 	if err == nil || !strings.Contains(err.Error(), "resolve project root") {
 		t.Fatalf("error = %v, want the resolve-project-root error", err)
 	}
+	if !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("error = %v, want it to preserve the stat failure", err)
+	}
+}
+
+// TestReadBuildCACertificateReportsAWorkingDirectoryFailure pins that a
+// relative entry whose absolute form cannot be computed reports the Getwd
+// failure, not a later read of a wrong spelling.
+func TestReadBuildCACertificateReportsAWorkingDirectoryFailure(t *testing.T) {
+	getwdErr := errors.New("getwd boom")
+	previous := workingDirectory
+	t.Cleanup(func() { workingDirectory = previous })
+	workingDirectory = func() (string, error) { return "", getwdErr }
+
+	_, err := readBuildCACertificate(t.TempDir(), "corp.pem")
+	if !errors.Is(err, getwdErr) || !strings.HasPrefix(err.Error(), readBuildCAMessage) {
+		t.Fatalf("error = %v, want the wrapped Getwd failure with the read prefix", err)
+	}
+}
+
+// TestReadBuildCACertificateReportsAnOpenFailure pins that an open failure is
+// returned before the descriptor is classified.
+func TestReadBuildCACertificateReportsAnOpenFailure(t *testing.T) {
+	openErr := errors.New("open boom")
+	previous := openBuildCAFile
+	t.Cleanup(func() { openBuildCAFile = previous })
+	openBuildCAFile = func(string, int, os.FileMode) (*os.File, error) { return nil, openErr }
+
+	caPath := writeCertificatePEM(t, t.TempDir(), "ca.pem", "outside")
+	_, err := readBuildCACertificate(t.TempDir(), caPath)
+	if !errors.Is(err, openErr) || !strings.HasPrefix(err.Error(), readBuildCAMessage) {
+		t.Fatalf("error = %v, want the wrapped open failure with the read prefix", err)
+	}
+}
+
+// TestReadBuildCACertificateReportsAStatFailure pins that a descriptor stat
+// failure is returned instead of being read as an unclassifiable file.
+func TestReadBuildCACertificateReportsAStatFailure(t *testing.T) {
+	statErr := errors.New("fstat boom")
+	previous := statBuildCAFile
+	t.Cleanup(func() { statBuildCAFile = previous })
+	statBuildCAFile = func(*os.File) (os.FileInfo, error) { return nil, statErr }
+
+	caPath := writeCertificatePEM(t, t.TempDir(), "ca.pem", "outside")
+	_, err := readBuildCACertificate(t.TempDir(), caPath)
+	if !errors.Is(err, statErr) || !strings.HasPrefix(err.Error(), readBuildCAMessage) {
+		t.Fatalf("error = %v, want the wrapped stat failure with the read prefix", err)
+	}
+}
+
+// TestTrimTrailingSeparators pins the loop's root guard and multi-separator
+// handling.
+func TestTrimTrailingSeparators(t *testing.T) {
+	tests := []struct {
+		path string
+		want string
+	}{
+		{path: "", want: ""},
+		{path: "/", want: "/"},
+		{path: "//", want: "/"},
+		{path: "///", want: "/"},
+		{path: "a/", want: "a"},
+		{path: "a//", want: "a"},
+		{path: "/a/", want: "/a"},
+		{path: "/a//", want: "/a"},
+		{path: "a", want: "a"},
+	}
+	for _, tt := range tests {
+		if got := trimTrailingSeparators(tt.path); got != tt.want {
+			t.Errorf("trimTrailingSeparators(%q) = %q, want %q", tt.path, got, tt.want)
+		}
+	}
+}
+
+// TestAppendCACertificateBlocksSkipsNonCertificateBlocks pins that a PEM block
+// with a certificate's DER but another type is not installed.
+func TestAppendCACertificateBlocksSkipsNonCertificateBlocks(t *testing.T) {
+	data := pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: testCertificateDER(t, "typed")})
+	blocks, found := appendCACertificateBlocks(nil, data, map[string]struct{}{})
+	if found || len(blocks) != 0 {
+		t.Fatalf("blocks = %d, found = %v, want the non-CERTIFICATE block skipped", len(blocks), found)
+	}
 }
 
 // TestAssembleBuildCACertificatesFailsWhenTheWorkingDirectoryIsGone pins that a
@@ -1557,9 +1643,12 @@ func TestPathWithinRootReportsStatFailures(t *testing.T) {
 			return os.Stat(name)
 		}
 
-		_, err := pathWithinRoot(root, candidate)
+		inside, err := pathWithinRoot(root, candidate)
 		if !errors.Is(err, statErr) || !strings.Contains(err.Error(), "stat project root") {
 			t.Fatalf("error = %v, want the root stat failure", err)
+		}
+		if inside {
+			t.Error("pathWithinRoot reported the root inside despite the stat failure")
 		}
 	})
 
@@ -1573,9 +1662,12 @@ func TestPathWithinRootReportsStatFailures(t *testing.T) {
 			return os.Stat(name)
 		}
 
-		_, err := pathWithinRoot(root, candidate)
+		inside, err := pathWithinRoot(root, candidate)
 		if !errors.Is(err, statErr) || !strings.Contains(err.Error(), "stat "+candidate) {
 			t.Fatalf("error = %v, want the candidate stat failure", err)
+		}
+		if inside {
+			t.Error("pathWithinRoot reported the candidate inside despite the stat failure")
 		}
 	})
 }
