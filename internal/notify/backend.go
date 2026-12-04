@@ -58,7 +58,7 @@ type Backend interface {
 
 // execCommand is a test seam; production uses exec.Command. Overridden through
 // SetExecCommand by the notifytest package.
-var execCommand = exec.Command
+var execCommand = exec.Command //hostexec:allow desktop notifications and audio playback are host tools
 
 // NewBackend builds the effective backend for cfg, or nil when inactive.
 func NewBackend(cfg Config, ui termio.Logger) Backend {
@@ -156,8 +156,10 @@ func (d *DesktopNotifier) buildCmd(title, body string) *exec.Cmd {
 func buildDesktopCommand(goos, title, body string) *exec.Cmd {
 	if goos == "darwin" {
 		script := "display notification " + appleQuote(body) + " with title " + appleQuote(title)
+		//hostexec:allow macOS desktop notifications are delivered by osascript
 		return execCommand("osascript", "-e", script)
 	}
+	//hostexec:allow Linux desktop notifications are delivered by notify-send
 	return execCommand("notify-send", title, body)
 }
 
@@ -184,6 +186,7 @@ func (a *SystemAudioNotifier) Notify(_ Notification) {
 		bell()
 		return
 	}
+	//hostexec:allow audio playback is delegated to the host player chosen above
 	_ = execCommand(args[0], args[1:]...).Run()
 }
 
@@ -211,7 +214,7 @@ func writeTempWAV() (string, error) {
 }
 
 func commandExists(name string) bool {
-	_, err := exec.LookPath(name)
+	_, err := exec.LookPath(name) //hostexec:allow probes the host audio players the seam launches
 	return err == nil
 }
 

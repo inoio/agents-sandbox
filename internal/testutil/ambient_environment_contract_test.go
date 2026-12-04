@@ -143,7 +143,7 @@ func ambientUses(t *testing.T, root string, packages []modulePackage) []ambientU
 func ambientEnvironmentUsesIn(fset *token.FileSet, file *ast.File, lines []string) []ambientUse {
 	imports := importedPackagesByLocalName(file)
 	statements := fileStatements(file)
-	markers := newTestEnvMarkers(fset, file, lines)
+	markers := newReasonMarkers(fset, file, lines, testEnvAllowMarker)
 	var uses []ambientUse
 	ast.Inspect(file, func(node ast.Node) bool {
 		call, ok := node.(*ast.CallExpr)
@@ -184,23 +184,23 @@ func fileStatements(file *ast.File) []ast.Stmt {
 	return statements
 }
 
-// callIsSanctioned reports whether a //testenv:allow marker sanctions call: on a
-// line within the call itself, or on a line of the innermost statement that
+// callIsSanctioned reports whether a reason-bearing marker sanctions node: on a
+// line within the node itself, or on a line of the innermost statement that
 // contains it (or immediately above that statement). The innermost statement is
 // the unit a reader reasons about ("this statement intentionally touches the
 // host"); a marker elsewhere in the enclosing function must not sanction it.
-func callIsSanctioned(fset *token.FileSet, markers testEnvMarkers, statements []ast.Stmt, call *ast.CallExpr) bool {
-	start, end := fset.Position(call.Pos()).Line, fset.Position(call.End()).Line
-	if markers.rangeHasTestEnvAllow(start, end) || markers.standaloneAboveHasTestEnvAllow(start) {
+func callIsSanctioned(fset *token.FileSet, markers reasonMarkers, statements []ast.Stmt, node ast.Node) bool {
+	start, end := fset.Position(node.Pos()).Line, fset.Position(node.End()).Line
+	if markers.rangeHas(start, end) || markers.standaloneAboveHas(start) {
 		return true
 	}
-	statement := innermostContainingStatement(statements, call)
+	statement := innermostContainingStatement(statements, node)
 	if statement == nil {
 		return false
 	}
 	start = fset.Position(statement.Pos()).Line
 	end = statementMarkerEndLine(fset, statement)
-	return markers.standaloneAboveHasTestEnvAllow(start) || markers.rangeHasTestEnvAllow(start, end)
+	return markers.standaloneAboveHas(start) || markers.rangeHas(start, end)
 }
 
 // statementMarkerEndLine is the last line a marker may sit on to sanction a call
@@ -227,17 +227,17 @@ func statementMarkerEndLine(fset *token.FileSet, statement ast.Stmt) int {
 }
 
 // innermostContainingStatement returns the smallest non-block statement whose
-// source range contains call. Block, case and comm clauses are containers, not
+// source range contains node. Block, case and comm clauses are containers, not
 // the statement a reader attaches intent to, so a marker inside one must not
 // sanction every call in the whole function.
-func innermostContainingStatement(statements []ast.Stmt, call *ast.CallExpr) ast.Stmt {
+func innermostContainingStatement(statements []ast.Stmt, node ast.Node) ast.Stmt {
 	var innermost ast.Stmt
 	for _, statement := range statements {
 		switch statement.(type) {
 		case *ast.BlockStmt, *ast.CaseClause, *ast.CommClause:
 			continue
 		}
-		if statement.Pos() > call.Pos() || call.End() > statement.End() {
+		if statement.Pos() > node.Pos() || node.End() > statement.End() {
 			continue
 		}
 		if innermost == nil || statement.End()-statement.Pos() < innermost.End()-innermost.Pos() {
@@ -279,72 +279,6 @@ func ambientCallKind(importPath, name string, call *ast.CallExpr) string {
 // real host state rather than to a test's temp tree.
 func isDevPath(path string) bool {
 	return strings.HasPrefix(path, "/dev/")
-}
-
-// testEnvMarkers indexes the reason-bearing //testenv:allow markers a file's
-// real comments carry. Matching comments rather than raw lines means marker text
-// inside a string literal is not a sanction, and the recorded column lets a
-// standalone marker be told from a trailing marker on the previous statement.
-type testEnvMarkers struct {
-	lines   []string
-	onLine  map[int]bool
-	columns map[int]int
-}
-
-// newTestEnvMarkers collects the marker comments from a file parsed with
-// parser.ParseComments, keyed by the line they sit on.
-func newTestEnvMarkers(fset *token.FileSet, file *ast.File, lines []string) testEnvMarkers {
-	markers := testEnvMarkers{lines: lines, onLine: map[int]bool{}, columns: map[int]int{}}
-	for _, group := range file.Comments {
-		for _, comment := range group.List {
-			if !isReasonBearingTestEnvAllow(comment.Text) {
-				continue
-			}
-			position := fset.Position(comment.Pos())
-			markers.onLine[position.Line] = true
-			markers.columns[position.Line] = position.Column
-		}
-	}
-	return markers
-}
-
-// isReasonBearingTestEnvAllow reports whether a comment's text is a
-// //testenv:allow marker followed by a reason. A bare marker, or a longer word
-// such as "allowance", is not a sanction.
-func isReasonBearingTestEnvAllow(text string) bool {
-	rest, found := strings.CutPrefix(text, testEnvAllowMarker)
-	if !found || rest == "" || (rest[0] != ' ' && rest[0] != '\t') {
-		return false
-	}
-	reason := strings.TrimSpace(rest)
-	return reason != "" && reason != "TODO" && reason != "FIXME"
-}
-
-// rangeHasTestEnvAllow reports whether any line in the inclusive 1-based range
-// [start,end] carries a marker comment. Scanning the range covers a call or
-// statement that a formatter wrapped, so the marker can sit anywhere in it
-// rather than only on its first line.
-func (m testEnvMarkers) rangeHasTestEnvAllow(start, end int) bool {
-	for line := start; line <= end; line++ {
-		if m.onLine[line] {
-			return true
-		}
-	}
-	return false
-}
-
-// standaloneAboveHasTestEnvAllow reports whether the line immediately above
-// start is a standalone marker comment (nothing but whitespace precedes it), the
-// form that keeps a wrapped statement readable. A trailing marker on the
-// previous statement is not a standalone marker for this one.
-func (m testEnvMarkers) standaloneAboveHasTestEnvAllow(start int) bool {
-	line := start - 1
-	column, ok := m.columns[line]
-	if !ok || line < 1 || line > len(m.lines) {
-		return false
-	}
-	prefixEnd := min(column-1, len(m.lines[line-1]))
-	return strings.TrimSpace(m.lines[line-1][:prefixEnd]) == ""
 }
 
 // testSourcePrefix names the module subtree whose non-test .go files are test
