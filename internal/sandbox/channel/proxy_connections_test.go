@@ -2,6 +2,7 @@ package channel
 
 import (
 	"errors"
+	"io"
 	"net"
 	"testing"
 )
@@ -67,7 +68,7 @@ func TestProxyConnectionsRejectsAnAcceptRacingWithAbort(t *testing.T) {
 	connections.wait()
 }
 
-func assertProxyConnectionsRejectsUntrackableWebsocketConnections(t *testing.T) {
+func assertProxyConnectionsRejectsUntrackableUpgradedConnections(t *testing.T) {
 	t.Helper()
 	server, client := net.Pipe()
 	defer server.Close()
@@ -90,7 +91,7 @@ func assertProxyConnectionsRejectsUntrackableWebsocketConnections(t *testing.T) 
 	}
 }
 
-func assertProxyConnectionRejectsIOAfterWebsocketRelayShutdown(t *testing.T) {
+func assertProxyConnectionRejectsIOAfterUpgradeRelayShutdown(t *testing.T) {
 	t.Helper()
 	client, peer := net.Pipe()
 	defer peer.Close()
@@ -109,10 +110,37 @@ func assertProxyConnectionRejectsIOAfterWebsocketRelayShutdown(t *testing.T) {
 	}
 }
 
-func TestProxyConnectionsRejectsUntrackableWebsocketConnections(t *testing.T) {
-	assertProxyConnectionsRejectsUntrackableWebsocketConnections(t)
+func TestProxyConnectionsRejectsUntrackableUpgradedConnections(t *testing.T) {
+	assertProxyConnectionsRejectsUntrackableUpgradedConnections(t)
 }
 
-func TestProxyConnectionRejectsIOAfterWebsocketRelayShutdown(t *testing.T) {
-	assertProxyConnectionRejectsIOAfterWebsocketRelayShutdown(t)
+func TestProxyConnectionRejectsIOAfterUpgradeRelayShutdown(t *testing.T) {
+	assertProxyConnectionRejectsIOAfterUpgradeRelayShutdown(t)
+}
+
+func TestProxyConnectionShutsDownItsRelay(t *testing.T) {
+	for name, end := range map[string]func(*proxyConnection){
+		"close": func(connection *proxyConnection) { _ = connection.Close() },
+		"abort": func(connection *proxyConnection) { connection.abort() },
+	} {
+		t.Run(name, func(t *testing.T) {
+			client, clientPeer := net.Pipe()
+			defer clientPeer.Close()
+			upstream, upstreamPeer := net.Pipe()
+			defer upstreamPeer.Close()
+			owner := &proxyConnections{active: map[*proxyConnection]struct{}{}}
+			owner.workers.Add(1)
+			connection := &proxyConnection{Conn: client, owner: owner}
+			owner.active[connection] = struct{}{}
+			relay := newUpgradeRelay(7, &proxyLog{})
+			relay.setUpstream(upstream)
+			connection.setUpgradeRelay(relay)
+
+			end(connection)
+
+			if _, err := upstreamPeer.Write([]byte("x")); !errors.Is(err, io.ErrClosedPipe) {
+				t.Errorf("upstream write after %s = %v, want the relay's upstream closed", name, err)
+			}
+		})
+	}
 }

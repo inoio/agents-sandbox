@@ -9,7 +9,7 @@ import (
 	"time"
 )
 
-func TestWebsocketRelayJoinsContextCancellationWarning(t *testing.T) {
+func TestUpgradeRelayJoinsContextCancellationWarning(t *testing.T) {
 	logger := &proxyLog{}
 	relay := newUpgradeRelay(7, logger)
 
@@ -29,7 +29,7 @@ func TestWebsocketRelayJoinsContextCancellationWarning(t *testing.T) {
 	relay.shutdown()
 }
 
-func TestWebsocketRelayCancelsClosedWriteWarning(t *testing.T) {
+func TestUpgradeRelayCancelsClosedWriteWarning(t *testing.T) {
 	logger := &proxyLog{}
 	relay := newUpgradeRelay(7, logger)
 
@@ -51,7 +51,7 @@ func TestWebsocketRelayCancelsClosedWriteWarning(t *testing.T) {
 	relay.shutdown()
 }
 
-func TestWebsocketRelayTracksShortWritesUntilLogged(t *testing.T) {
+func TestUpgradeRelayTracksShortWritesUntilLogged(t *testing.T) {
 	logger := &proxyLog{}
 	relay := newUpgradeRelay(7, logger)
 
@@ -69,7 +69,7 @@ func TestWebsocketRelayTracksShortWritesUntilLogged(t *testing.T) {
 	relay.shutdown()
 }
 
-func TestWebsocketRelayShutdownWaitsForActiveIO(t *testing.T) {
+func TestUpgradeRelayShutdownWaitsForActiveIO(t *testing.T) {
 	client, peer := net.Pipe()
 	defer peer.Close()
 	relay := newUpgradeRelay(7, &proxyLog{})
@@ -172,5 +172,18 @@ func TestTrackedUpgradeBodyRefusesAHalfCloseAfterShutdown(t *testing.T) {
 
 	if err := body.CloseWrite(); !errors.Is(err, net.ErrClosed) {
 		t.Errorf("CloseWrite after shutdown = %v, want net.ErrClosed", err)
+	}
+}
+
+func TestUpgradeRelayShutdownUnregistersItsGroup(t *testing.T) {
+	logger := &proxyLog{}
+	relay := newUpgradeRelay(7, logger)
+
+	relay.shutdown()
+
+	logger.mu.Lock()
+	defer logger.mu.Unlock()
+	if group := logger.upgradeRelays[7]; group != nil {
+		t.Error("a shut-down relay left its group registered")
 	}
 }
