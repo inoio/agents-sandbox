@@ -96,20 +96,28 @@ func writeFileGroup(
 		made, err := mkdirAllFS(ctx, fs, filepath.Dir(path))
 		written = append(written, made...)
 		if err != nil {
-			return written, err
+			return written, errors.Join(err, applyFileModesForGroup(ctx, sb, modeTargets, kind))
 		}
 		if err := fs.Write(ctx, path, data); err != nil {
-			return written, fmt.Errorf("write %s %s: %w", kind, path, err)
+			writeErr := fmt.Errorf("write %s %s: %w", kind, path, err)
+			return written, errors.Join(writeErr, applyFileModesForGroup(ctx, sb, modeTargets, kind))
 		}
 		written = append(written, path)
 		if mode, ok := modes[path]; ok {
 			modeTargets = append(modeTargets, fileMode{path: path, mode: mode})
 		}
 	}
-	if err := applyFileModes(ctx, sb, modeTargets); err != nil {
-		return written, fmt.Errorf("chmod %s files: %w", kind, err)
+	return written, applyFileModesForGroup(ctx, sb, modeTargets, kind)
+}
+
+// applyFileModesForGroup applies the collected modes, wrapping a failure with
+// the group's kind. It also runs on a failed group write so files already
+// written still get their configured mode.
+func applyFileModesForGroup(ctx context.Context, sb msb.SandboxExecutor, targets []fileMode, kind string) error {
+	if err := applyFileModes(ctx, sb, targets); err != nil {
+		return fmt.Errorf("chmod %s files: %w", kind, err)
 	}
-	return written, nil
+	return nil
 }
 
 // fileMode is a written path paired with the permission bits it needs.

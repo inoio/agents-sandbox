@@ -170,6 +170,68 @@ func TestProvisionBatchesChmodByMode(t *testing.T) {
 	}
 }
 
+// failAfterWritesFS fails any write after a fixed number of successful ones, so
+// a group write can fail with earlier files already written.
+type failAfterWritesFS struct {
+	*msbtest.TestFS
+
+	remaining int
+	err       error
+}
+
+func (f *failAfterWritesFS) Write(ctx context.Context, path string, data []byte) error {
+	if f.remaining == 0 {
+		return f.err
+	}
+	f.remaining--
+	return f.TestFS.Write(ctx, path, data)
+}
+
+// TestWriteFileGroupAppliesModesBeforeAWriteFailure pins that files written
+// before a later write fails still get their configured mode, so a failed group
+// cannot leave an already-written secret file with the SDK's default mode.
+func TestWriteFileGroupAppliesModesBeforeAWriteFailure(t *testing.T) {
+	first := "/home/dev/.config/opencode/one.json"
+	second := "/home/dev/.config/opencode/two.json"
+	writeErr := errors.New("disk full")
+	fs := &failAfterWritesFS{
+		TestFS:    msbtest.NewTestFS(nil),
+		remaining: 1,
+		err:       writeErr,
+	}
+	var execCalls []string
+	sb := &msbtest.MockSandbox{ExecCalls: &execCalls}
+	files := map[string][]byte{first: []byte("one"), second: []byte("two")}
+	modes := map[string]os.FileMode{first: 0o600, second: 0o600}
+
+	written, err := writeFileGroup(context.Background(), sb, fs, files, modes, "config")
+	if !errors.Is(err, writeErr) {
+		t.Fatalf("writeFileGroup error = %v, want the write failure", err)
+	}
+	var writtenFiles []string
+	for _, path := range written {
+		if _, ok := files[path]; ok {
+			writtenFiles = append(writtenFiles, path)
+		}
+	}
+	if len(writtenFiles) != 1 {
+		t.Fatalf("written files = %v, want exactly the file written before the failure", writtenFiles)
+	}
+	wantPath := writtenFiles[0]
+	var chmodCalls [][]string
+	for _, call := range execCalls {
+		if strings.HasPrefix(call, "chmod ") {
+			chmodCalls = append(chmodCalls, strings.Fields(call))
+		}
+	}
+	if len(chmodCalls) != 1 {
+		t.Fatalf("chmod calls = %v, want one for the file written before the failure", chmodCalls)
+	}
+	if got := chmodCalls[0]; got[1] != "0600" || len(got) != 3 || got[2] != wantPath {
+		t.Errorf("chmod call = %v, want 0600 %s", got, wantPath)
+	}
+}
+
 func TestProvisionReturnsHomeChmodError(t *testing.T) {
 	path := "/home/dev/.gitconfig"
 	cf := &ConfigFiles{
