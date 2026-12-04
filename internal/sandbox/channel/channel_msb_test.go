@@ -24,7 +24,7 @@ import (
 // scrubbed artefact names the destination and the credential-bearing header
 // NAME — never a value.
 //
-// It is host-only (KVM, a docker daemon, and network) and excluded from the
+// It is real-runtime (KVM, a docker daemon, and network) and excluded from the
 // default suite by the msb build tag, like the other real-runtime tests. It is
 // the spec's open-validation `end-to-end agent turn through the proxy` in its
 // smallest form: a real request, not a synthetic one. Run it with:

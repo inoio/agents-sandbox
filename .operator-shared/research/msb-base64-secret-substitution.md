@@ -175,7 +175,7 @@ transport mode that the SDK would have to opt into.
 
 - The precise patch release in the v0.4.4–v0.4.6 window that first carried Basic-auth substitution is
   not pinned here; the changelog attributes it to that week. It is present by v0.5.0 (compat layer).
-- No runtime was executed (the dev VM has no working KVM), so the verdict rests on the shipped source
+- No runtime was executed, so the verdict rests on the shipped source
   and tests, not a live substitution. The tests above are upstream-authored and exercise the exact
   handler code the launcher config reaches.
 - Whether a specific Docker registry's token-realm host is covered by a given secret's allowlist is a
