@@ -84,6 +84,15 @@ const (
 	AgentSourceUser = "user"
 )
 
+// LoginShellState records the login shell resolved for a runner image, so an
+// unchanged image is not re-probed on every attach. The digest travels beside
+// the shell because prepare updates HomeState.ImageDigest on an image change
+// without touching this section.
+type LoginShellState struct {
+	ImageDigest string `yaml:"image_digest"`
+	Shell       string `yaml:"shell"`
+}
+
 // HomeState represents the per-project state file contents.
 //
 //exhaustruct:ignore
@@ -98,6 +107,9 @@ type HomeState struct {
 	SecretState     SecretState  `yaml:"secret_state,omitempty"`
 	NetworkState    NetworkState `yaml:"network_state,omitempty"`
 	MountState      MountState   `yaml:"mount_state,omitempty"`
+
+	// LoginShell records the guest account's login shell for the runner image.
+	LoginShell *LoginShellState `yaml:"login_shell,omitempty"`
 
 	// RecoveredHomeVolume is the home volume a VM-only identity adoption
 	// preserved by destroying a legacy VM whose state file was lost. Adoption
