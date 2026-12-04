@@ -7,6 +7,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"path"
 	"strings"
 
 	"github.com/inoio/agents-sandbox/internal/sandbox/state"
@@ -45,12 +46,27 @@ func Resolve(ctx context.Context, files FileReader, user string) (string, error)
 			continue
 		}
 		shell := fields[passwdShellField]
-		if !strings.HasPrefix(shell, "/") {
-			return "", fmt.Errorf("%s records no absolute login shell for %s", passwdPath, user)
+		if !usableLoginShell(shell) {
+			return "", fmt.Errorf("%s records no usable login shell for %s", passwdPath, user)
 		}
 		return shell, nil
 	}
 	return "", fmt.Errorf("%s has no entry for %s", passwdPath, user)
+}
+
+// usableLoginShell reports whether shell can open a session: it must be an
+// absolute path whose name is not a non-session program. A passwd entry naming
+// nologin, false, or true must fall back rather than fail every attach.
+func usableLoginShell(shell string) bool {
+	if !strings.HasPrefix(shell, "/") {
+		return false
+	}
+	switch path.Base(shell) {
+	case "nologin", "false", "true":
+		return false
+	default:
+		return true
+	}
 }
 
 // Ensure returns the shell recorded for imageDigest, or resolves and records it.
