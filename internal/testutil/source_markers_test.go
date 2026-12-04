@@ -82,8 +82,16 @@ func markerOwner(fset *token.FileSet, nodes []ast.Node, lines []string, position
 		// A standalone marker introduces the syntax after it, so it belongs to the
 		// first syntax starting after it inside the syntax that encloses it: a
 		// marker opening a wrapped call's arguments belongs to that call's value,
-		// never to a call later in the file.
-		if owner := firstStartingWithin(nodes, enclosingNode(nodes, position, fset), position, fset); owner != nil {
+		// never to a call later in the file. An argument the marker opens owns it
+		// unless it is a literal, which names the enclosing call's own value.
+		bound := enclosingNode(nodes, position, fset)
+		if argument, ok := nextArgument(bound, position, fset); ok {
+			if _, literal := argument.(*ast.BasicLit); literal {
+				return bound
+			}
+			return argument
+		}
+		if owner := firstStartingWithin(nodes, bound, position, fset); owner != nil {
 			return owner
 		}
 	}
@@ -91,6 +99,21 @@ func markerOwner(fset *token.FileSet, nodes []ast.Node, lines []string, position
 		return call
 	}
 	return enclosingNode(nodes, position, fset)
+}
+
+// nextArgument returns the first argument of call that starts after position, and
+// whether call has one, so a marker opening the argument list owns that argument.
+func nextArgument(call ast.Node, position token.Position, fset *token.FileSet) (ast.Expr, bool) {
+	callExpression, ok := call.(*ast.CallExpr)
+	if !ok {
+		return nil, false
+	}
+	for _, argument := range callExpression.Args {
+		if fset.Position(argument.Pos()).Offset > position.Offset {
+			return argument, true
+		}
+	}
+	return nil, false
 }
 
 // enclosingNode returns the innermost annotated node that encloses position (or

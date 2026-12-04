@@ -232,14 +232,45 @@ func launcherUseIsSanctioned(
 	selector *ast.SelectorExpr,
 	call *ast.CallExpr,
 ) bool {
-	first, last := fset.Position(selector.Pos()).Line, fset.Position(selector.End()).Line
 	if call == nil || unwrapParens(call.Fun) != ast.Expr(selector) {
-		// The code only references the launcher: a marker on the reference, or a
-		// standalone marker above it, sanctions it. The marker of the call that
-		// receives the value does not.
-		return markers.rangeHas(first, last) || markers.standaloneAboveHas(first)
+		// The code only references the launcher, so only a marker of the declaration
+		// that gives it a name sanctions it. A marker on the call that receives the
+		// value, or above the statement that does, sanctions that call, not the
+		// reference.
+		declaration := declaringNode(file, selector)
+		if declaration == nil {
+			return false
+		}
+		return markers.hasOwnMarker(fset, selector) ||
+			markers.hasOwnMarker(fset, declaration) ||
+			markers.standaloneAboveHasOwned(fset, declaration)
 	}
 	return directLaunchIsSanctioned(file, fset, markers, statements, call)
+}
+
+// declaringNode returns the package-level var declaration that gives selector a
+// name — the node a seam form carries its marker on, either on the declaration's
+// line or on a standalone line above it — or nil when the reference is not one. The
+// file's declarations hold only package-level values, so a local `var` naming the
+// launcher is not a seam.
+func declaringNode(file *ast.File, selector *ast.SelectorExpr) ast.Node {
+	for _, declaration := range file.Decls {
+		general, ok := declaration.(*ast.GenDecl)
+		if !ok || general.Tok != token.VAR || general.Pos() > selector.Pos() || selector.Pos() >= general.End() {
+			continue
+		}
+		for _, specification := range general.Specs {
+			value, ok := specification.(*ast.ValueSpec)
+			if !ok || value.Pos() > selector.Pos() || selector.Pos() >= value.End() {
+				continue
+			}
+			if len(general.Specs) == 1 && len(value.Names) == 1 && len(value.Values) == 1 {
+				return general // a single declaration owns its standalone marker
+			}
+			return value
+		}
+	}
+	return nil
 }
 
 // directLaunchIsSanctioned reports whether the source sanctions a launch call,
@@ -775,6 +806,53 @@ func collect(commands ...*exec.Cmd) []*exec.Cmd { return commands }
 var commands = collect(exec.Command("git", "status"))
 `,
 			want: []string{"exec.Command(git)"},
+		},
+		{
+			name: "a marker on a receiving call does not sanction a launcher reference",
+			file: `package example
+
+import "os/exec"
+
+func register(command func(string, ...string) *exec.Cmd) {}
+
+func run() {
+	register(exec.Command) //hostexec:allow registration does not launch a process
+}
+`,
+			want: []string{"exec.Command"},
+		},
+		{
+			name: "a standalone marker above a receiving call does not sanction a launcher reference",
+			file: `package example
+
+import "os/exec"
+
+func register(command func(string, ...string) *exec.Cmd) {}
+
+func run() {
+	//hostexec:allow registration does not launch a process
+	register(exec.Command)
+}
+`,
+			want: []string{"exec.Command"},
+		},
+		{
+			name: "an argument-list marker stays with the literal it opens",
+			file: `package example
+
+import (
+	"os/exec"
+	"strings"
+)
+
+func run() {
+	_ = exec.Command(
+		//hostexec:allow the installed binary reports its version
+		"git", strings.TrimSpace("--version"),
+	)
+}
+`,
+			want: nil,
 		},
 		{
 			name: "a wrapped package-level initializer without a marker is flagged",

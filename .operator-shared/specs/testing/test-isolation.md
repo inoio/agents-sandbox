@@ -279,8 +279,9 @@ as `//testenv:allow`, shared through `source_markers_test.go` — placed where t
   standalone marker (only whitespace before it, at any indentation) annotates the first syntax that
   starts after it within the innermost syntax enclosing it, else that enclosing syntax; a trailing
   marker annotates the call whose closing line it follows, else the innermost syntax enclosing it. So a
-  marker opening a wrapped call's arguments belongs to that call's value rather than to a later launch,
-  and an unmarked outer `exec.Command` is still flagged when an argument it computes is itself marked.
+  marker opening a wrapped call's arguments belongs to the argument it opens — or to the enclosing call
+  when that argument is a literal — rather than to a later launch, and an unmarked outer `exec.Command`
+  is still flagged when an argument it computes is itself marked.
 - A launch call — a direct call (`exec.Command("git")`, `exec.Command(...).Output()`,
   `(exec.Command)(...)`) or a call through a seam (`execCommand(...)`) — is sanctioned by its own
   markers, a standalone line immediately above it, or — when the call is the whole work of its
@@ -294,9 +295,10 @@ as `//testenv:allow`, shared through `source_markers_test.go` — placed where t
   routed through a seam needs its own marker, and a new call site in an already-sanctioned package
   fails until it is given one.
 - A launcher the code only references launches nothing itself, so the marker of the call that receives
-  it does not cover it. The seam form `var execCommand = exec.Command //hostexec:allow …` carries its
-  marker on the declaration; a value passed to another call (`build(exec.Command)`) is sanctioned by a
-  marker on the reference's own line or a standalone line above it.
+  it — on that call's line or above the statement — does not cover it. The seam form
+  `var execCommand = exec.Command //hostexec:allow …` carries its marker on the declaration, either on
+  its line or on a standalone line above it. A value passed to another call (`build(exec.Command)`) is
+  sanctioned only by a marker of a declaration that names it.
 - A selector whose base resolves to a function-local object (a parameter, result, `:=` or `var`
   declaration or a local type named `exec`) is not a launcher, so a locally shadowed name is not
   reported. A callee that the parser leaves unresolved is matched by name, so it is the package seam
