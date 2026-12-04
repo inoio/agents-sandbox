@@ -168,12 +168,13 @@ func TestObjectsEqualCountsOrderOnlyWhereItIsKnown(t *testing.T) {
 		a, b *object
 		want bool
 	}{
-		"known order differs":             {objectOf(t, `{"b":1,"a":2}`), objectOf(t, `{"a":2,"b":1}`), false},
-		"unknown order, same members":     {unknown("a: x\nb: y\n"), objectOf(t, `{"b":"y","a":"x"}`), true},
-		"unknown order, a member more":    {unknown("a: x\n"), objectOf(t, `{"b":"y","a":"x"}`), false},
-		"unknown order, other member":     {unknown("a: x\nc: y\n"), objectOf(t, `{"b":"y","a":"x"}`), false},
-		"an object against a scalar":      {objectOf(t, `{"a":{}}`), objectOf(t, `{"a":1}`), false},
-		"an empty array against a scalar": {objectOf(t, `{"a":[]}`), objectOf(t, `{"a":"x"}`), false},
+		"known order differs":                  {objectOf(t, `{"b":1,"a":2}`), objectOf(t, `{"a":2,"b":1}`), false},
+		"unknown order, same members":          {unknown("a: x\nb: y\n"), objectOf(t, `{"b":"y","a":"x"}`), true},
+		"unknown order, a member more":         {unknown("a: x\n"), objectOf(t, `{"b":"y","a":"x"}`), false},
+		"unknown order, other member":          {unknown("a: x\nc: y\n"), objectOf(t, `{"b":"y","a":"x"}`), false},
+		"unknown order, a null member renamed": {unknown("a: x\nc: null\n"), objectOf(t, `{"b":null,"a":"x"}`), false},
+		"an object against a scalar":           {objectOf(t, `{"a":{}}`), objectOf(t, `{"a":1}`), false},
+		"an empty array against a scalar":      {objectOf(t, `{"a":[]}`), objectOf(t, `{"a":"x"}`), false},
 	}
 	for name, tc := range cases {
 		if got := objectsEqual(tc.a, tc.b); got != tc.want {

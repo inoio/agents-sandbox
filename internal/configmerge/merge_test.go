@@ -737,6 +737,7 @@ func TestDocumentsEqual(t *testing.T) {
 		want             bool
 	}{
 		{"json differs", "settings.json", `{"a":1}`, `{"a":2}`, false},
+		{"json null against empty", "settings.json", `null`, `{}`, true},
 		{"json unparsable", "settings.json", `{"a":1}`, `nope`, false},
 		{"json unparsable first", "settings.json", `nope`, `{"a":1}`, false},
 		{"toml reformatted", "config.toml", "a = 1\n[t]\nx = \"y\"\n", "t = { x = \"y\" }\na = 1\n", true},

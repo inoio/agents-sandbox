@@ -100,7 +100,6 @@ func isEmptyDocument(data []byte) bool { return len(bytes.TrimSpace(data)) == 0 
 // top-level null document (YAML "null", "~" or "---"; JSON "null"), has no keys.
 func decodeOrEmpty(configPath string, data []byte) (*object, error) {
 	if isEmptyDocument(data) {
-		// gomutants:disable-next-line RETURN_ZERO reason="an empty document is only read, never written into, so a nil object reads the same"
 		return newObject(), nil
 	}
 	return decodeSnippet(configPath, data)

@@ -158,7 +158,7 @@ func valuesEqual(a, b any) bool {
 // decodeSnippet decodes data in the format name's extension implies,
 // defaulting an unknown extension to the JSON family: a best-effort parse the
 // caller skips on failure. A top-level null decodes to an object without
-// members.
+// members, so it compares equal to an empty object.
 func decodeSnippet(name string, data []byte) (*object, error) {
 	format, ok := configdecode.FormatFor(name)
 	if !ok {
@@ -276,7 +276,7 @@ func valueInSourceOrder(raw rawValue, plain any, depth int) any {
 }
 
 func arrayInSourceOrder(raw []byte, plain []any, depth int) []any {
-	// gomutants:disable-next-line EXPRESSION_REMOVE,CONDITIONALS_BOUNDARY reason="an object below re-checks the depth itself, so this bound only caps the re-reads of deep arrays; the decoded result is the same"
+	// gomutants:disable-next-line EXPRESSION_REMOVE,CONDITIONALS_BOUNDARY,BRANCH_IF reason="an object below re-checks the depth itself, so this bound only caps the re-reads of deep arrays; the decoded result is the same"
 	if depth > maxOrderedDepth {
 		return arrayByKey(plain)
 	}
