@@ -36,7 +36,7 @@ func attachEndingWith(t *testing.T, attachErr error) (*termiotest.Mock, error) {
 	configpathstest.WithMockConfigPaths(t)
 	ui := &termiotest.Mock{}
 	sb := &msbtest.MockSandbox{AttachErr: attachErr}
-	err := runAttach(context.Background(), state.Key{Slug: "vmstopped", Agent: "opencode"}, sb, "/workspace", ui,
+	err := runAttach(context.Background(), state.Key{Slug: "vmstopped", Agent: "opencode"}, sb, "/workspace", "", ui,
 		resolvedRunOptions(t, options.RunOptions{ReapPolicy: options.NewReapPolicy(true, 5)}), "-l")
 	return ui, err
 }
@@ -146,7 +146,7 @@ func TestRunAttachLeavesASignalEndedAttachAlone(t *testing.T) {
 		return 0, errors.New("agent connection closed during terminal attach")
 	}}
 
-	err := runAttach(context.Background(), state.Key{Slug: "signalstop", Agent: "opencode"}, sb, "/workspace",
+	err := runAttach(context.Background(), state.Key{Slug: "signalstop", Agent: "opencode"}, sb, "/workspace", "",
 		&termiotest.Mock{}, resolvedRunOptions(t, options.RunOptions{ReapPolicy: options.NewReapPolicy(true, 5)}), "-l")
 
 	if errors.Is(err, errVMStoppedDuringAttach) {

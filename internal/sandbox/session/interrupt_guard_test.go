@@ -349,7 +349,7 @@ func TestAttachUntilSignalHandsOverToTheGuard(t *testing.T) {
 		return 0, nil
 	}}
 
-	if _, _, err := attachUntilSignal(t.Context(), sb, guard, nil, msb.AttachRequest{}); err != nil {
+	if _, _, err := attachUntilSignal(t.Context(), sb, guard, "/bin/bash", nil, msb.AttachRequest{}); err != nil {
 		t.Fatal(err)
 	}
 	if guard.stop == nil {

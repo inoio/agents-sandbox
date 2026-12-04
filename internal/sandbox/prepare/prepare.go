@@ -46,6 +46,7 @@ type Session struct {
 	servePortDeferred bool
 	key               state.Key
 	homeVolume        string
+	imageDigest       string
 	appliedLimits     AppliedLimits
 }
 
@@ -89,6 +90,12 @@ func (s *Session) ServePortDeferred() bool {
 // HomeVolume returns the name of the home volume mounted at /home/dev.
 func (s *Session) HomeVolume() string {
 	return s.homeVolume
+}
+
+// ImageDigest returns the content identity of the runner image this session
+// prepared, which keys the recorded guest login shell.
+func (s *Session) ImageDigest() string {
+	return s.imageDigest
 }
 
 // AppliedLimits are the resource-limit settings a prepared run applied,
@@ -256,7 +263,7 @@ func PrepareSandbox(
 		return nil, err
 	}
 
-	return newSession(sb, session, sandboxTarget, opts, plan), nil
+	return newSession(sb, session, sandboxTarget, imageInfo.Digest, opts, plan), nil
 }
 
 // newSession builds the prepared session from the stages' outputs. The limits
@@ -265,7 +272,7 @@ func PrepareSandbox(
 func newSession(
 	sb msb.Sandbox,
 	session sessionIdentity,
-	sandboxTarget string,
+	sandboxTarget, imageDigest string,
 	opts options.RunOptions,
 	plan reconfigPlan,
 ) *Session {
@@ -279,6 +286,7 @@ func newSession(
 		servePortDeferred: plan.decision.ServePortDeferred,
 		key:               session.key,
 		homeVolume:        plan.homeVolume,
+		imageDigest:       imageDigest,
 		appliedLimits:     appliedLimitsOf(plan.limits),
 	}
 }
