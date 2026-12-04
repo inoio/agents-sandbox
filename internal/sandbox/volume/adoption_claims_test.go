@@ -77,10 +77,12 @@ func TestAdoptionClaimsAreSortedAndCarryTheLegacyKey(t *testing.T) {
 	var root state.RootState
 	ClaimAdoptedHomeVolume(&root, "b", "pi", "checkout-b", "vol-b")
 	ClaimAdoptedHomeVolume(&root, "a", "opencode", "checkout-a", "vol-a")
+	ClaimAdoptedHomeVolume(&root, "a", "pi", "checkout-a", "vol-a-pi")
 
 	claims := AdoptionClaims(&root)
 	want := []AdoptionClaim{
 		{Slug: "a", Agent: "opencode", CheckoutSlug: "checkout-a", Volume: "vol-a"},
+		{Slug: "a", Agent: "pi", CheckoutSlug: "checkout-a", Volume: "vol-a-pi"},
 		{Slug: "b", Agent: "pi", CheckoutSlug: "checkout-b", Volume: "vol-b"},
 	}
 	if len(claims) != len(want) {
@@ -90,6 +92,29 @@ func TestAdoptionClaimsAreSortedAndCarryTheLegacyKey(t *testing.T) {
 		if claims[i] != want[i] {
 			t.Errorf("AdoptionClaims[%d] = %+v, want %+v", i, claims[i], want[i])
 		}
+	}
+}
+
+// TestCompareAdoptionClaimsOrdersMalformedLast pins the comparator directly in
+// both directions: a malformed claim sorts after a well-formed one, and the
+// slug/agent tie-breaks keep the report deterministic.
+func TestCompareAdoptionClaimsOrdersMalformedLast(t *testing.T) {
+	wellFormed := AdoptionClaim{Slug: "a", Agent: "pi"}
+	malformed := AdoptionClaim{CheckoutSlug: "checkout", Volume: "volume", Malformed: true}
+	if got := compareAdoptionClaims(wellFormed, malformed); got >= 0 {
+		t.Errorf("well-formed vs malformed = %d, want < 0", got)
+	}
+	if got := compareAdoptionClaims(malformed, wellFormed); got <= 0 {
+		t.Errorf("malformed vs well-formed = %d, want > 0", got)
+	}
+	if got := compareAdoptionClaims(
+		AdoptionClaim{Slug: "a", Agent: "opencode"},
+		AdoptionClaim{Slug: "a", Agent: "pi"},
+	); got >= 0 {
+		t.Errorf("opencode vs pi = %d, want < 0", got)
+	}
+	if got := compareAdoptionClaims(AdoptionClaim{Slug: "a"}, AdoptionClaim{Slug: "b"}); got >= 0 {
+		t.Errorf("a vs b = %d, want < 0", got)
 	}
 }
 

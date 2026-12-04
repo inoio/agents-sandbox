@@ -16,6 +16,7 @@ func TestOverrideStateWriteForTestInstallsAndRestores(t *testing.T) {
 
 	sentinel := errors.New("override boom")
 	restore := OverrideStateWriteForTest(func(string, []byte) error { return sentinel })
+	t.Cleanup(restore)
 
 	_, err := WithRootState(true, func(txn *RootTxn) error { return txn.Commit() })
 	if !errors.Is(err, sentinel) {

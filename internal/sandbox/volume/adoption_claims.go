@@ -63,19 +63,23 @@ func AdoptionClaims(root *state.RootState) []AdoptionClaim {
 			Malformed:    false,
 		})
 	}
-	slices.SortFunc(claims, func(a, b AdoptionClaim) int {
-		if a.Malformed != b.Malformed {
-			if a.Malformed {
-				return 1
-			}
-			return -1
-		}
-		if c := strings.Compare(a.Slug, b.Slug); c != 0 {
-			return c
-		}
-		return strings.Compare(a.Agent, b.Agent)
-	})
+	slices.SortFunc(claims, compareAdoptionClaims)
 	return claims
+}
+
+// compareAdoptionClaims orders claims by slug then agent, with a malformed claim
+// (which names no identity) last.
+func compareAdoptionClaims(a, b AdoptionClaim) int {
+	if a.Malformed != b.Malformed {
+		if a.Malformed {
+			return 1
+		}
+		return -1
+	}
+	if c := strings.Compare(a.Slug, b.Slug); c != 0 {
+		return c
+	}
+	return strings.Compare(a.Agent, b.Agent)
 }
 
 // RemoveAdoptionClaim deletes the claim its legacy identity names and reports

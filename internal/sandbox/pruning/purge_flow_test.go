@@ -515,6 +515,57 @@ func TestExecuteRemovesAdoptionClaim(t *testing.T) {
 	}
 }
 
+// TestExecuteKeepsValidClaimWhenMalformedClaimBlocksItsVolume pins the
+// regression: a malformed claim fails closed by keeping its volume out of the
+// purge plan, but a valid claim for that same surviving volume must not be
+// retired with it. Dropping the valid claim would leave the home's ownership
+// recorded only by a corrupt entry, letting a later age-based prune delete it.
+func TestExecuteKeepsValidClaimWhenMalformedClaimBlocksItsVolume(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	const checkout = "purge-claimblock-2nkvtdn4xjlic1"
+	const legacy = "purge-claimlegacy-2nkvtdn4xjlic1"
+	volumeName := naming.HomeVolumeName(checkout, "opencode", "20260101T000000")
+	if _, err := state.WithRootState(true, func(txn *state.RootTxn) error {
+		volume.ClaimAdoptedHomeVolume(txn.State(), legacy, "opencode", checkout, volumeName)
+		txn.State().AdoptedHomeVolumes["no-separator"] = state.AdoptedHomeVolume{
+			CheckoutSlug: checkout,
+			Volume:       volumeName,
+		}
+		return txn.Commit()
+	}); err != nil {
+		t.Fatalf("seed adoption claims: %v", err)
+	}
+	mock := &msbtest.MockMsbClient{
+		Volumes: []msb.VolumeHandle{&msbtest.MockVolumeHandle{Name_: volumeName}},
+	}
+	msbtest.WithMsbMock(t, mock)
+	testUI := termiotest.NewTestMock(t)
+
+	plan, err := PlanRemoval(context.Background(), []string{checkout}, "", &testUI)
+	if err != nil {
+		t.Fatalf("PlanRemoval: %v", err)
+	}
+	if len(plan.Volumes) != 0 {
+		t.Fatalf("Volumes = %v, want none: the malformed claim must exclude the volume", plan.Volumes)
+	}
+	if err := plan.Execute(context.Background(), false, false, &testUI); err != nil {
+		t.Fatalf("Execute: %v", err)
+	}
+	if slices.Contains(mock.RemovedVolumes, volumeName) {
+		t.Errorf("RemovedVolumes = %v, want %s kept in place", mock.RemovedVolumes, volumeName)
+	}
+	root, err := state.ReadRootState()
+	if err != nil {
+		t.Fatalf("ReadRootState: %v", err)
+	}
+	if _, ok := volume.AdoptedHomeVolume(root, legacy, "opencode"); !ok {
+		t.Error("the valid claim for the surviving volume was retired")
+	}
+	if _, ok := root.AdoptedHomeVolumes["no-separator"]; !ok {
+		t.Error("the malformed claim must be left untouched")
+	}
+}
+
 // TestExecuteSweepsClaimsAndLeases pins the step-1 branches: an unheld claim and
 // a stale client lease are removed, a held claim is kept.
 func TestExecuteSweepsClaimsAndLeases(t *testing.T) {

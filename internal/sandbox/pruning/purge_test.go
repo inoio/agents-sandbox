@@ -671,6 +671,7 @@ func TestPruneSurvivingClaims(t *testing.T) {
 		name           string
 		volumes        []string
 		removed        map[string]struct{}
+		elsewhere      map[string]struct{}
 		claims         []volume.AdoptionClaim
 		wantClaimDrops bool
 	}{
@@ -692,6 +693,11 @@ func TestPruneSurvivingClaims(t *testing.T) {
 			claims:  []volume.AdoptionClaim{{Slug: slug, Agent: "opencode"}},
 		},
 		{
+			name:      "volume left in place by another owner keeps the claim",
+			elsewhere: map[string]struct{}{volumeName: {}},
+			claims:    []volume.AdoptionClaim{{Slug: slug, Agent: "opencode"}},
+		},
+		{
 			name:   "unmatched claim key is a no-op",
 			claims: []volume.AdoptionClaim{{Slug: slug, Agent: "absent"}},
 		},
@@ -705,7 +711,7 @@ func TestPruneSurvivingClaims(t *testing.T) {
 				t.Fatalf("ReadRootState: %v", err)
 			}
 			plan := &RemovalPlan{Volumes: tc.volumes, adoptionClaims: tc.claims}
-			changed := plan.pruneSurvivingClaims(root, tc.removed)
+			changed := plan.pruneSurvivingClaims(root, tc.removed, tc.elsewhere)
 			_, kept := volume.AdoptedHomeVolume(root, slug, "opencode")
 			if kept == tc.wantClaimDrops {
 				t.Errorf("claim kept = %v, want kept = %v", kept, !tc.wantClaimDrops)

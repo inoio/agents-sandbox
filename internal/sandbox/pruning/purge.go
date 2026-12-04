@@ -622,7 +622,7 @@ func (p *RemovalPlan) removeVolumes(
 			}
 			removed[name] = struct{}{}
 		}
-		if p.pruneSurvivingClaims(txn.State(), removed) {
+		if p.pruneSurvivingClaims(txn.State(), removed, ownedElsewhere) {
 			return txn.Commit()
 		}
 		return nil
@@ -636,13 +636,15 @@ func (p *RemovalPlan) removeVolumes(
 
 // pruneSurvivingClaims deletes the planned adoption claims whose volume this run
 // removed or whose volume no longer exists, and keeps a claim whose volume
-// survived a failed removal. The kept claim is the surviving home's only owner
-// record when the checkout's state is gone, so dropping it would let another
-// checkout claim a home that still exists. It reports whether the document
-// changed.
+// survived a failed removal or was deliberately left in place because another
+// owner (or a malformed claim) still names it. The kept claim is the surviving
+// home's owner record when the checkout's state is gone, so dropping it would let
+// another checkout claim a home that still exists. It reports whether the
+// document changed.
 func (p *RemovalPlan) pruneSurvivingClaims(
 	root *state.RootState,
 	removed map[string]struct{},
+	elsewhere map[string]struct{},
 ) bool {
 	planned := make(map[string]struct{}, len(p.Volumes))
 	for _, name := range p.Volumes {
@@ -657,8 +659,9 @@ func (p *RemovalPlan) pruneSurvivingClaims(
 		if claim.Volume != "" {
 			_, wasPlanned := planned[claim.Volume]
 			_, wasRemoved := removed[claim.Volume]
-			if wasPlanned && !wasRemoved {
-				// The volume survived the purge: keep its owner record.
+			_, keptElsewhere := elsewhere[claim.Volume]
+			if keptElsewhere || (wasPlanned && !wasRemoved) {
+				// The volume survives the purge: keep its owner record.
 				continue
 			}
 		}
