@@ -47,45 +47,54 @@ that Part B delegates here. Where the two differ in detail, this plan governs th
 
 ## Task 0 — settle the policy and parser feasibility gate
 
+In review for opencode2 in the [Task 0 record](2026-12-03-strict-transfer-task0.md), which is the single home of
+the opencode2 policy until the exit gate passes. The gate is not passed: O1–O8 are open, and P1, D4a, D6a, and
+G1–G4 are proposed (record §0).
+
 **Owners:** `internal/configdecode`, `internal/sandbox/readback`, `internal/agent`; no production enablement yet.
 
-- [ ] Use the dated [harness schema evidence guide](../guides/harness-config-schema-evidence.md) as the
+- [ ] (opencode2 revalidated against the v2.2.5 binary; codex and hermes spot-checked; the rest revalidate with
+  their own policy issues) Use the dated [harness schema evidence guide](../guides/harness-config-schema-evidence.md) as the
   inventory baseline. Revalidate each entry against current-main profiles/docs and the exact installed/tested
   harness version; the guide is evidence with explicit gaps, not an authorization list.
-- [ ] Inspect current-main parser APIs for duplicate-key/source-location support before choosing an API.
+- [x] Inspect current-main parser APIs for duplicate-key/source-location support before choosing an API
+  (decided: [Task 0 record](2026-12-03-strict-transfer-task0.md) §1).
   JSON5 currently reduces objects to maps; a second decode of that map cannot recover duplicates. Prefer
   existing parser facilities. If adequate strict parsing needs a dependency change or a bounded syntax
   subset, present that concrete choice before proceeding; do not write an independent regex grammar.
-- [ ] Define a single strict transfer-document API in `configdecode`, with a bounded structural result,
+- [x] (API in record §5; its JSONC construction, P1, is proposed) Define a single strict transfer-document API in `configdecode`, with a bounded structural result,
   duplicate/ambiguity refusal, and safe reason codes. Ordinary launcher loading need not silently change.
-- [ ] Establish whether supported permission/pattern objects depend on member insertion order, not only
+- [x] Establish whether supported permission/pattern objects depend on member insertion order, not only
   array order. Characterize overlapping rules in both orders against the pinned harness contract. Choose
   an order-preserving transfer representation/serializer where needed; an unordered Go map is not proof
   of preserved behavior.
-- [ ] Complete the initial policy table: harness/schema, exact path, accepted types/value domain, dynamic-key
+- [ ] (opencode2 table in the Task 0 record, without per-row negative cases; settled domains move into the
+  target spec once the exit gate passes) Complete the
+  initial policy table: harness/schema, exact path, accepted types/value domain, dynamic-key
   restrictions, credential transform, rationale/limitations, positive fixture, negative cases. Move settled
   domains into the target spec; unresolved rows remain refused, not implicitly enabled.
-- [ ] Assess legacy `provider.*.options` separately from native-v2 provider/settings forms. Explicitly pass
+- [ ] (legacy `provider.*.options` assessed; the native-v2 provider form is not assessed and refuses) Assess legacy `provider.*.options` separately from native-v2 provider/settings forms. Explicitly pass
   the selected harness/context; do not infer it from the shared guest filename or trust `$schema` URLs.
-- [ ] Establish actual domains for endpoint host/path, provider/model ids, package selectors, references,
+- [ ] (opencode2 domains in the Task 0 record; the D7 MCP list, the action set, and `{file:`/`${` probes remain)
+  Establish actual domains for endpoint host/path, provider/model ids, package selectors, references,
   and permission resources. A URL parser, arbitrary identifier grammar, or token-length test is not a
   completed justification. Document assumptions where schema-authorized literals cannot reveal intent.
-- [ ] Use the journey's `opencodeProviderDocument`, both permission examples in `docs/configuration/agent.md`,
+- [ ] (journey fixture and docs examples used; the #897 regressions are ported in Task 1) Use the journey's `opencodeProviderDocument`, both permission examples in `docs/configuration/agent.md`,
   and published #897 regressions. Use a non-sensitive path summary of the original 40/3 inputs only if
   available from their owner; otherwise retain their compatibility as unverified.
-- [ ] Where available, pin schema evidence and review eligible configuration paths/roles before reusing its
+- [ ] (G2 proposed; its PIN and secret-enum fixtures are not tests yet) Where available, pin schema evidence and review eligible configuration paths/roles before reusing its
   validators. A finite enum or bounded integer is not automatically safe: test a numeric PIN and a secret
   enum under credential-bearing paths. Without a reliable schema, use versioned docs and fixtures.
-- [ ] Establish policy revision/provenance and the maintenance checklist: upstream new/changed/removed
+- [x] Establish policy revision/provenance and the maintenance checklist: upstream new/changed/removed
   fields and semantic changes require review; updating a schema alone must authorize no new path. No new
   update-bot infrastructure is required to close #849.
-- [ ] Inventory every harness the heuristic transfers today. #849 enables policies for the initial evidence
+- [x] Inventory every harness the heuristic transfers today. #849 enables policies for the initial evidence
   harness only; every other harness gets the per-run "not supported yet" report. Record this as a breaking
   default-behavior change for the changelog. Provider-only fixture coverage is not evidence that typical
   complete host configs remain transferable.
-- [ ] Ensure #849's refusal text does not imply a later release will import the file automatically: the
+- [x] Ensure #849's refusal text does not imply a later release will import the file automatically: the
   retry path is a follow-up, and today a recorded first-run decision suppresses an unchanged host config.
-- [ ] **Exit gate:** publish the completed table and whole-config accept/refuse results for review. If no
+- [ ] (record published for review in the Task 0 record) **Exit gate:** publish the completed table and whole-config accept/refuse results for review. If no
   useful provider setup survives or typical documented protection rules cannot be preserved, stop before
   feature enablement and surface the product consequence. Do not silently substitute partial import.
 
