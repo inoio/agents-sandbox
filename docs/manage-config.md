@@ -38,7 +38,7 @@ Copy your existing agent config into the sandbox snippet directory and adapt it:
 mkdir -p ~/.config/agents-sandbox/opencode
 for f in "$HOME"/.config/opencode/* "$HOME"/.config/opencode/.[!.]*; do
   case "$(basename "$f")" in
-    node_modules|package.json|bun.lock) continue ;;
+    node_modules|package.json|bun.lock|service.json) continue ;;
   esac
   cp -R "$f" ~/.config/agents-sandbox/opencode
 done

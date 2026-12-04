@@ -170,6 +170,16 @@ type Provisioner interface {
 	ProvisionRules() []ProvisionRule
 }
 
+// ProvisionRetirer is a Provisioner whose earlier drop-in rules copied files
+// the current rules no longer select. RetiredProvisionPaths names them,
+// home-relative; the launcher removes them from the VM on every run, with
+// host-config provisioning on or off, so an earlier copy cannot linger. The
+// agent must never write such a file inside the VM itself. Seeding another
+// machine's home (config provision --target) leaves them in place.
+type ProvisionRetirer interface {
+	RetiredProvisionPaths() []string
+}
+
 // StateDefault names keys the launcher sets in one of the agent's own state
 // files when they are missing, merged into whatever the agent keeps there.
 type StateDefault struct {

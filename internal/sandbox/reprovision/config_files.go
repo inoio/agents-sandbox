@@ -246,7 +246,11 @@ type ConfigFiles struct {
 	Mirror      map[string][]byte      // VM absolute path -> content (verbatim <agent> mirror)
 	Modes       map[string]os.FileMode // VM absolute path -> ordinary file permission bits
 	Remove      []string               // VM absolute paths to delete before writing
-	Hooks       []homeconfig.HookSpec  // startup hooks to run at vm.SetUpSandbox
+	// Retired are VM absolute paths earlier drop-in rules copied into the VM.
+	// Provision deletes them; Materialize does not, because its target is a
+	// machine where the agent itself may write them.
+	Retired []string
+	Hooks   []homeconfig.HookSpec // startup hooks to run at vm.SetUpSandbox
 	// StateDefaults are keys merged into the agent's own state files.
 	StateDefaults []StateDefault
 	// SuggestedSnippetDir is the generic user config dir for the agent, shown
@@ -269,6 +273,7 @@ type configSubject struct {
 	snippetPattern string                // host snippet glob ("" without a merger)
 	familyNames    []string              // config filenames the merged config supersedes
 	provisionRules []agent.ProvisionRule // drop-in copy rules
+	retiredPaths   []string              // home-relative files earlier drop-in rules copied
 }
 
 // resolveConfigSubject reads the agent's config capabilities once: the merger's
@@ -287,6 +292,9 @@ func resolveConfigSubject(a agent.Resolved, vmHome string) configSubject {
 	if a.Provisioner != nil {
 		subject.provisioner = a.Provisioner
 		subject.provisionRules = a.Provisioner.ProvisionRules()
+		if retirer, ok := a.Provisioner.(agent.ProvisionRetirer); ok {
+			subject.retiredPaths = retirer.RetiredProvisionPaths()
+		}
 	}
 	return subject
 }
@@ -402,6 +410,7 @@ func LoadConfigFilesForHost(
 		Mirror:              mirror,
 		Modes:               modes,
 		Remove:              remove,
+		Retired:             subject.retiredDestinations(homeFiles, mirror),
 		Hooks:               hooks,
 		Keys:                keys,
 		StateDefaults:       stateDefaultsFor(a.Profile, vmHome),
@@ -690,6 +699,30 @@ func (s configSubject) provisionDestinations(hostHome string) []string {
 		},
 	)
 	return dsts
+}
+
+// retiredDestinations returns the VM paths of the files earlier drop-in rules
+// copied and the current ones no longer select. A path a home: entry or the
+// mirror writes is left to that explicit target, so a keep-login check still
+// sees its current content.
+func (s configSubject) retiredDestinations(explicitTargets ...map[string][]byte) []string {
+	destinations := make([]string, 0, len(s.retiredPaths))
+	for _, retiredPath := range s.retiredPaths {
+		destination := filepath.Join(s.vmHome, retiredPath)
+		if !isExplicitTarget(destination, explicitTargets) {
+			destinations = append(destinations, destination)
+		}
+	}
+	return destinations
+}
+
+func isExplicitTarget(destination string, explicitTargets []map[string][]byte) bool {
+	for _, targets := range explicitTargets {
+		if _, ok := targets[destination]; ok {
+			return true
+		}
+	}
+	return false
 }
 
 // HostFile is one host file the drop-in provisioning would copy.

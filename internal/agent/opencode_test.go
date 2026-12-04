@@ -278,6 +278,58 @@ func TestOpencodeProvisionRules(t *testing.T) {
 	}
 }
 
+func TestOpencodeProvisionRulesCopySettingsButNotHostServiceState(t *testing.T) {
+	for _, name := range []string{"opencode", "opencode2"} {
+		t.Run(name, func(t *testing.T) {
+			a, _ := agent.Lookup(name)
+			provisioner, _ := agent.AsProvisioner(a)
+			configRule := provisionRuleFor(t, provisioner.ProvisionRules(), ".config/opencode")
+
+			for rel, wantSelected := range map[string]bool{
+				"opencode.json":       true,
+				"cli.json":            true,
+				"service.json":        false,
+				"plugin/service.json": true,
+				"package.json":        false,
+				"plugin/a.ts":         true,
+				"node_modules/x":      false,
+				"themes/dark.json":    true,
+			} {
+				if got := agent.SelectProvisionRule(configRule, rel, false); got != wantSelected {
+					t.Errorf("SelectProvisionRule(%q) = %v, want %v", rel, got, wantSelected)
+				}
+			}
+		})
+	}
+}
+
+func TestOpencodeRetiresTheHostServiceStateItOnceCopied(t *testing.T) {
+	for _, name := range []string{"opencode", "opencode2"} {
+		t.Run(name, func(t *testing.T) {
+			a, _ := agent.Lookup(name)
+			retirer, ok := a.(agent.ProvisionRetirer)
+			if !ok {
+				t.Fatalf("%s should implement ProvisionRetirer", name)
+			}
+			want := []string{".config/opencode/service.json"}
+			if got := retirer.RetiredProvisionPaths(); !slices.Equal(got, want) {
+				t.Errorf("RetiredProvisionPaths = %v, want %v", got, want)
+			}
+		})
+	}
+}
+
+func provisionRuleFor(t *testing.T, rules []agent.ProvisionRule, dir string) agent.ProvisionRule {
+	t.Helper()
+	for _, rule := range rules {
+		if rule.Dir == dir {
+			return rule
+		}
+	}
+	t.Fatalf("no provision rule for %s: %+v", dir, rules)
+	return agent.ProvisionRule{}
+}
+
 func mustDaemon(t *testing.T, a agent.Agent) agent.DaemonProvider {
 	t.Helper()
 	daemon, ok := agent.AsDaemonProvider(a)

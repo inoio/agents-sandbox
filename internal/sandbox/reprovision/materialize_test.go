@@ -333,3 +333,22 @@ func TestMaterializeRemovesStaleTargetsBeforeWriting(t *testing.T) {
 		t.Errorf("stale target %s still present (stat err = %v), want it removed", stale, err)
 	}
 }
+
+func TestMaterializeKeepsARetiredPathOnTheTarget(t *testing.T) {
+	target := t.TempDir()
+	serviceFile := filepath.Join(target, ".config", "opencode", "service.json")
+	if err := os.MkdirAll(filepath.Dir(serviceFile), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(serviceFile, []byte(`{"password":"own"}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	cf := &ConfigFiles{Retired: []string{"/home/dev/.config/opencode/service.json"}}
+
+	if err := Materialize(cf, VMHomeDir, target); err != nil {
+		t.Fatalf("Materialize: %v", err)
+	}
+	if _, err := os.Stat(serviceFile); err != nil {
+		t.Errorf("Materialize removed the target's own %s: %v", serviceFile, err)
+	}
+}

@@ -53,9 +53,19 @@ func (opencodeConfig) ConfigFileNames() []string {
 
 func (opencodeConfig) ProvisionRules() []ProvisionRule {
 	return []ProvisionRule{
-		{Dir: ".config/opencode", Patterns: []string{"**", "!node_modules/", "!package*.json", "!.gitignore"}},
+		{
+			Dir:      ".config/opencode",
+			Patterns: []string{"**", "!node_modules/", "!package*.json", "!.gitignore", "!/service.json"},
+		},
 		{Dir: ".local/share/opencode", Patterns: []string{"auth.json"}},
 	}
+}
+
+// RetiredProvisionPaths names service.json, the password of an `opencode serve
+// --service` on the host, which the broad config-dir rule once copied. The
+// launcher runs the in-VM daemon without --service, so the VM never writes it.
+func (opencodeConfig) RetiredProvisionPaths() []string {
+	return []string{".config/opencode/service.json"}
 }
 
 // opencodeReadBackPaths are the home-relative config and credential paths both

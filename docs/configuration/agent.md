@@ -243,8 +243,9 @@ with `AGENTS_SANDBOX_EXPERIMENTAL_LEARN_MODE=true` or `experimental.learn-mode: 
 
 The drop-in copy is scoped to the agent's settings and, for opencode, its credential file. Runtime state is not copied:
 
-- **opencode** — `~/.config/opencode/**` (excluding `node_modules/`, `package*.json`, and `.gitignore`) plus
-  `~/.local/share/opencode/auth.json`. `node_modules/` is not copied because packages built on your machine do not
+- **opencode** — `~/.config/opencode/**` (excluding `node_modules/`, `package*.json`, `.gitignore`, and
+  `service.json`, which holds the password of an `opencode serve --service` on the host; every run removes it from
+  the VM unless a `home:` entry or the config-dir mirror provides it) plus `~/.local/share/opencode/auth.json`. `node_modules/` is not copied because packages built on your machine do not
   run reliably in the Linux VM. When `~/.config/opencode/package.json` lists `dependencies`, `agents-sandbox run`
   warns that plugins importing them will not load; install them inside the VM as described in
   [Install Opencode Plugin Dependencies]({% link recipes/opencode-plugin-dependencies.md %}).
