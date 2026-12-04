@@ -1,0 +1,197 @@
+package secretbinding
+
+import (
+	"os"
+	"path/filepath"
+	"testing"
+
+	"github.com/stretchr/testify/require"
+
+	"github.com/inoio/agents-sandbox/internal/configpaths"
+	"github.com/inoio/agents-sandbox/internal/configpaths/configpathstest"
+	"github.com/inoio/agents-sandbox/internal/sandbox/envsecret"
+)
+
+const testSlug = "widget-abc"
+
+// proposedSpec is the binding a transfer proposes for KEY.
+func proposedSpec() envsecret.SecretSpec {
+	return envsecret.SecretSpec{Value: "v", Hosts: []string{"api.example"}, Placeholder: "${KEY}"}
+}
+
+func request(paths configpaths.ConfigPaths, replaced ...string) Request {
+	return Request{Paths: paths, Slug: testSlug, EnvVar: "KEY", Spec: proposedSpec(), Replaced: replaced}
+}
+
+func writeFile(t *testing.T, path, content string) {
+	t.Helper()
+	require.NoError(t, os.MkdirAll(filepath.Dir(path), 0o700))
+	require.NoError(t, os.WriteFile(path, []byte(content), 0o600))
+}
+
+// TestDecideWritesANewBinding pins that a name no user scope declares or
+// references is written.
+func TestDecideWritesANewBinding(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+
+	decision, err := Decide(request(configpaths.Get()))
+
+	require.NoError(t, err)
+	require.Equal(t, Decision{Outcome: Write, Reason: ""}, decision)
+}
+
+// TestDecideReusesTheSameBinding pins that a declaration that already is the
+// proposed binding, in either user scope, is reused rather than rewritten.
+func TestDecideReusesTheSameBinding(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	paths := configpaths.Get()
+	for _, dir := range []string{paths.UserConfigDir(), paths.UserSlugConfigDir(testSlug)} {
+		require.NoError(t, envsecret.WriteSecretSpec(dir, "KEY", proposedSpec()))
+	}
+	writeFile(t, filepath.Join(paths.UserSlugConfigDir(testSlug), "opencode", "opencode.json"), `{"key":"${KEY}"}`)
+
+	decision, err := Decide(request(paths))
+
+	require.NoError(t, err)
+	require.Equal(t, Reuse, decision.Outcome, "a declared binding's references are already active")
+}
+
+// TestDecideRefusesADifferentDeclaration pins that a declaration in either user
+// scope that differs from the proposed binding is a conflict, with a reason
+// that names the binding but not a value.
+func TestDecideRefusesADifferentDeclaration(t *testing.T) {
+	for _, scope := range []string{"generic", "per-slug"} {
+		configpathstest.WithMockConfigPaths(t)
+		paths := configpaths.Get()
+		dir := paths.UserConfigDir()
+		if scope == "per-slug" {
+			dir = paths.UserSlugConfigDir(testSlug)
+			require.NoError(t, envsecret.WriteSecretSpec(paths.UserConfigDir(), "KEY", proposedSpec()))
+		}
+		other := proposedSpec()
+		other.Value = "the-users-own-value"
+		require.NoError(t, envsecret.WriteSecretSpec(dir, "KEY", other))
+
+		decision, err := Decide(request(paths))
+
+		require.NoError(t, err)
+		require.Equal(t, Conflict, decision.Outcome, scope)
+		require.Contains(t, decision.Reason, "KEY", scope)
+		require.Contains(t, decision.Reason, dir, scope)
+		require.NotContains(t, decision.Reason, "the-users-own-value", scope)
+		require.NotContains(t, decision.Reason, `"v"`, scope)
+	}
+}
+
+// TestDecideRefusesALegacyDeclaration pins that a legacy env.secret line is a
+// declaration too: it has no placeholder, so it is never the proposed binding.
+func TestDecideRefusesALegacyDeclaration(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	paths := configpaths.Get()
+	writeFile(t, filepath.Join(paths.UserSlugConfigDir(testSlug), "env.secret"), "KEY=v@api.example\n")
+
+	decision, err := Decide(request(paths))
+
+	require.NoError(t, err)
+	require.Equal(t, Conflict, decision.Outcome)
+}
+
+// TestDecideIgnoresTheProjectScope pins that only the user scopes are
+// consulted: a project declaration is the applier's own rule.
+func TestDecideIgnoresTheProjectScope(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	paths := configpaths.Get()
+	for _, scope := range configpaths.ConfigScopes(paths, testSlug) {
+		if scope.Kind == configpaths.ScopeProject {
+			other := proposedSpec()
+			other.Value = "w"
+			require.NoError(t, envsecret.WriteSecretSpec(scope.Dir, "KEY", other))
+		}
+	}
+
+	decision, err := Decide(request(paths))
+
+	require.NoError(t, err)
+	require.Equal(t, Write, decision.Outcome)
+}
+
+// TestDecideRefusesActivatingAnOlderReference pins that a new binding is
+// refused when a user-scope agent config, of any agent and in either form,
+// already references the name without a declaration.
+func TestDecideRefusesActivatingAnOlderReference(t *testing.T) {
+	cases := map[string]struct{ file, content string }{
+		"a placeholder in the per-slug scope": {"opencode/opencode.json", `{"apiKey":"${KEY}"}`},
+		"a quoted name of another agent":      {"codex/config.toml", `env_key = "KEY"`},
+		"a single-quoted name, nested":        {"hermes/skills/x/config.yaml", `key_env: 'KEY'`},
+	}
+	for name, tc := range cases {
+		configpathstest.WithMockConfigPaths(t)
+		paths := configpaths.Get()
+		path := filepath.Join(paths.UserSlugConfigDir(testSlug), tc.file)
+		writeFile(t, path, tc.content)
+
+		decision, err := Decide(request(paths))
+
+		require.NoError(t, err, name)
+		require.Equal(t, Conflict, decision.Outcome, name)
+		require.Contains(t, decision.Reason, path, name)
+	}
+}
+
+// TestDecideRefusesActivatingAGenericScopeReference pins that the generic user
+// scope's agent configs count: they reach this repo's VM too.
+func TestDecideRefusesActivatingAGenericScopeReference(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	paths := configpaths.Get()
+	writeFile(t, filepath.Join(paths.UserConfigDir(), "opencode", "opencode.json"), `{"apiKey":"${KEY}"}`)
+
+	decision, err := Decide(request(paths))
+
+	require.NoError(t, err)
+	require.Equal(t, Conflict, decision.Outcome)
+}
+
+// TestDecideSkipsAReplacedConfigAndUnrelatedFiles pins that a file the same
+// transfer replaces, a file outside the agent config dirs, a symlink, and a
+// file that names a longer variable are not older references.
+func TestDecideSkipsAReplacedConfigAndUnrelatedFiles(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	paths := configpaths.Get()
+	slugDir := paths.UserSlugConfigDir(testSlug)
+	replaced := filepath.Join(slugDir, "opencode", "opencode.json")
+	writeFile(t, replaced, `{"apiKey":"${KEY}"}`)
+	writeFile(t, filepath.Join(slugDir, "notes", "readme.txt"), "${KEY}")
+	writeFile(t, filepath.Join(slugDir, "opencode", "other.json"), `{"apiKey":"${KEY_TWO}","name":"KEYS"}`)
+	outside := filepath.Join(t.TempDir(), "outside.json")
+	writeFile(t, outside, `{"apiKey":"${KEY}"}`)
+	require.NoError(t, os.Symlink(outside, filepath.Join(slugDir, "opencode", "linked.json")))
+
+	decision, err := Decide(request(paths, replaced))
+
+	require.NoError(t, err)
+	require.Equal(t, Write, decision.Outcome)
+}
+
+// TestDecideReportsUnreadableState pins that state Decide cannot read is an
+// error, so the caller refuses rather than assume no conflict.
+func TestDecideReportsUnreadableState(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	paths := configpaths.Get()
+	writeFile(t, filepath.Join(paths.UserConfigDir(), "env.secret.yaml"), "KEY: [unclosed\n")
+
+	_, err := Decide(request(paths))
+
+	require.Error(t, err)
+
+	configpathstest.WithMockConfigPaths(t)
+	paths = configpaths.Get()
+	unreadable := filepath.Join(paths.UserSlugConfigDir(testSlug), "opencode", "opencode.json")
+	require.NoError(t, os.MkdirAll(filepath.Dir(unreadable), 0o700))
+	require.NoError(t, os.WriteFile(unreadable, []byte("{}"), 0o000))
+
+	_, err = Decide(request(paths))
+
+	if os.Geteuid() != 0 {
+		require.Error(t, err)
+	}
+}

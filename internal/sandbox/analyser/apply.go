@@ -16,6 +16,7 @@ import (
 	"github.com/inoio/agents-sandbox/internal/sandbox/envsecret"
 	"github.com/inoio/agents-sandbox/internal/sandbox/options"
 	"github.com/inoio/agents-sandbox/internal/sandbox/resourceproposal"
+	"github.com/inoio/agents-sandbox/internal/sandbox/secretbinding"
 	"github.com/inoio/agents-sandbox/internal/sandbox/state"
 	"github.com/inoio/agents-sandbox/internal/termio"
 	"github.com/inoio/agents-sandbox/internal/viperconfig"
@@ -31,10 +32,6 @@ const skipFindingKey = "s"
 // nonInteractiveNotice is the single line a non-interactive run prints. It names
 // the commands that produce proposals, and the run writes nothing (invariant 6).
 const nonInteractiveNotice = "Learn-mode proposals need an interactive terminal; run `agents-sandbox run --learn` or `agents-sandbox config harden` to review them."
-
-// applyLockName is the per-slug lock file the applier takes over one finding's
-// per-slug writes.
-const applyLockName = "learn-apply.lock"
 
 // acquireApplyLock takes the per-slug mutation lock. It is a seam so a test can
 // drive the lock without a filesystem.
@@ -220,7 +217,7 @@ func lockApplyDestination(plans []plannedWrite, opts ApplyOptions) (func(), erro
 	if opts.Slug == "" || !anyPerSlugPlan(plans, opts) {
 		return func() {}, nil
 	}
-	return acquireApplyLock(opts.Slug, applyLockName)
+	return acquireApplyLock(opts.Slug, secretbinding.LockName)
 }
 
 // anyPerSlugPlan reports whether a plan writes inside the per-slug user scope
@@ -273,11 +270,11 @@ func planWrites(finding Finding, opts ApplyOptions) ([]plannedWrite, *refusal) {
 			return nil, refusal
 		}
 		if write.Secret != nil {
-			plan, refusal := planSecret(write, dir, opts)
+			secretPlans, refusal := planLearnedSecret(finding, write, dir, opts)
 			if refusal != nil {
 				return nil, refusal
 			}
-			plans = append(plans, plan)
+			plans = append(plans, secretPlans...)
 			continue
 		}
 		if write.FileMode != nil {
@@ -616,6 +613,79 @@ func validateManagedConfigName(name string) *refusal {
 	return nil
 }
 
+// decideBinding decides a learned binding against the user's existing state. It
+// is a seam so a test can drive an unreadable state.
+var decideBinding = secretbinding.Decide
+
+// planLearnedSecret plans a secret write and decides its binding. It returns no
+// plan when an existing declaration already is the binding, so nothing is
+// written.
+func planLearnedSecret(finding Finding, write Write, dir string, opts ApplyOptions) ([]plannedWrite, *refusal) {
+	plan, refusal := planSecret(write, dir, opts)
+	if refusal != nil {
+		return nil, refusal
+	}
+	reuse, refusal := decideLearnedBinding(finding, plan, opts)
+	if refusal != nil || reuse {
+		return nil, refusal
+	}
+	return []plannedWrite{plan}, nil
+}
+
+// decideLearnedBinding decides a learned per-slug secret addition against the
+// user scopes: it reports reuse when every existing declaration of the name is
+// the same binding, and refuses a different declaration or a new binding that
+// would activate an older agent config's reference. config harden's findings
+// are exempt: they move or narrow a secret the user already has.
+func decideLearnedBinding(finding Finding, plan plannedWrite, opts ApplyOptions) (bool, *refusal) {
+	secret := plan.write.Secret
+	if finding.Kind == KindConfig || secret.Remove || plan.write.Scope != ScopePerSlugUser {
+		return false, nil
+	}
+	decision, err := decideBinding(secretbinding.Request{
+		Paths:    opts.Paths,
+		Slug:     opts.Slug,
+		EnvVar:   secret.EnvVar,
+		Spec:     secretSpec(plan),
+		Replaced: managedConfigTargets(finding, opts),
+	})
+	if err != nil {
+		return false, &refusal{
+			note: fmt.Sprintf(
+				"secret %s: the existing secrets and agent configs cannot be read: %v",
+				secret.EnvVar,
+				err,
+			),
+			err: err.Error(),
+		}
+	}
+	switch decision.Outcome {
+	case secretbinding.Reuse:
+		return true, nil
+	case secretbinding.Conflict:
+		//exhaustruct:ignore // a binding conflict has no underlying error
+		return false, &refusal{note: decision.Reason}
+	case secretbinding.Write:
+	}
+	return false, nil
+}
+
+// managedConfigTargets returns the paths the finding's managed-config writes
+// replace.
+func managedConfigTargets(finding Finding, opts ApplyOptions) []string {
+	dir, refusal := managedConfigDir(opts)
+	if refusal != nil {
+		return nil
+	}
+	var targets []string
+	for _, write := range finding.Writes {
+		if write.ManagedConfig != nil {
+			targets = append(targets, filepath.Join(dir, write.ManagedConfig.Name))
+		}
+	}
+	return targets
+}
+
 // planSecret validates that the target secret file can be edited, resolves a
 // static secret's value in memory, and refuses a secret with no derivable host
 // or no resolvable value. Validating the file first means a finding whose
@@ -918,14 +988,20 @@ func executeSecret(plan plannedWrite, opts ApplyOptions) error {
 	if secret.Remove {
 		return envsecret.RemoveSecretSpec(plan.dir, secret.EnvVar)
 	}
-	return envsecret.WriteSecretSpec(plan.dir, secret.EnvVar, envsecret.SecretSpec{
+	return envsecret.WriteSecretSpec(plan.dir, secret.EnvVar, secretSpec(plan))
+}
+
+// secretSpec is the declaration a planned secret addition writes.
+func secretSpec(plan plannedWrite) envsecret.SecretSpec {
+	secret := plan.write.Secret
+	return envsecret.SecretSpec{
 		Value:                 plan.secretValue,
 		Host:                  "",
 		Hosts:                 secret.Hosts,
 		HeaderFields:          secret.HeaderFields,
 		Placeholder:           envsecret.PlaceholderFor(secret.EnvVar),
 		AllowAnyHostDangerous: false,
-	})
+	}
 }
 
 // executeProjectSecret removes a project-scope secret through the project trust

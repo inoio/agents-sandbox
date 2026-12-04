@@ -132,6 +132,13 @@ hand the project's secret to every clone of the repository. The report names the
 user config with `agents-sandbox config harden` (or by hand, for a legacy `env.secret` entry), then change the agent
 config in a new learning session.
 
+Learn mode, and seeding from your host setup, never overwrite a secret you already have. If your user config declares a
+secret of the same name with a different value, placeholder, or hosts, the secret and the config that uses it are left
+out and the report names the file that declares it. A declaration that already matches is used as it is. A secret is
+also left out when an agent config in your user config already references its name without declaring it, because writing
+the secret would switch that older reference on. When two host config files name the same secret with different values,
+the host seed copies neither file.
+
 If an agent's own login stored an API key in plain text in the sandbox home, for example `codex login --with-api-key`
 with a real key or an API key claude-code keeps as `primaryApiKey` in `~/.claude.json`, learn mode proposes to move it
 out: the key becomes an env secret in your per-slug config, and codex's `~/.codex/auth.json` is provisioned from the

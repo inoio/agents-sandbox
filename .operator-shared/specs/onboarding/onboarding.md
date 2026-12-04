@@ -91,7 +91,10 @@ directory-login cases are in [home read-back](learn-mode/home-read-back.md). The
 the agent's existing provision rules, classifies each credential, writes a placeholdered copy of each config file the
 agent's snippet pattern merges to the per-slug managed config and each static value to the per-slug `env.secret.yaml`,
 skips (and reports) a config file the merge would never read, and never copies a login store (and
-refuses a file that still holds an unclassified secret value).
+refuses a file that still holds an unclassified secret value). It writes under the per-slug `learn-apply.lock` and
+binds each static value through the applier's rule ([findings and apply](learn-mode/findings-and-apply.md)): a differing
+user-scope declaration or an older reference refuses the file, a matching declaration is reused. A name two candidate
+files claim with a different value or host scope refuses every file claiming it, whatever their order.
 
 The seed also copies the agent's instruction files verbatim into the per-slug managed agent config dir, at the same path
 relative to the directory of the agent's VM config file, so the config-dir mirror carries them into the VM. The set is an
