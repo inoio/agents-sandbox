@@ -378,6 +378,7 @@ func TestSideRequestRuleCoversEachHarnesssRequestKinds(t *testing.T) {
 		piAgentName:          {side: nil, turns: []string{turn}},
 		ohMyPiAgentName:      {side: []string{toolLess, smallModel}, turns: []string{turn}},
 		hermesAgentName:      {side: []string{toolLess}, turns: []string{turn}},
+		grokAgentName:        {side: []string{smallModel}, turns: []string{turn}},
 	}
 	for name, requests := range observed {
 		for _, body := range requests.side {

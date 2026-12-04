@@ -32,6 +32,7 @@ var coreSessionJourney = Journey{
 		qwenAgentName,
 		gooseAgentName,
 		mistralVibeAgentName,
+		grokAgentName,
 	},
 	Network: hostNetwork,
 	Steps: []Step{
