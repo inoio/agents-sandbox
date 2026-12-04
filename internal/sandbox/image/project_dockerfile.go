@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"fmt"
 	"sort"
+	"strconv"
 	"strings"
 
 	"github.com/inoio/agents-sandbox/internal/agent"
@@ -36,6 +37,9 @@ type parsedProjectDockerfile struct {
 	topLevelLines []int
 	// lastFrom is the index in lines of the last FROM instruction, or -1.
 	lastFrom int
+	// earlierStageCount is the number of project stages declared before the
+	// final FROM; renderer-owned stages follow them in the rendered Dockerfile.
+	earlierStageCount int
 	// stageBase maps each declared stage alias to the image token it builds on.
 	stageBase map[string]string
 	// finalRef is the final stage's base resolved through the stage aliases.
@@ -65,10 +69,15 @@ func parseProjectDockerfile(data []byte) parsedProjectDockerfile {
 	// bound, so any negative sentinel is equivalent.
 	// gomutants:disable-next-line INTEGER_INCREMENT reason="lastFrom is only compared with < 0 and sliced from a non-negative index so -1 and -2 are indistinguishable"
 	p.lastFrom = -1
+	fromCount := 0
 	for _, i := range instructionLines {
 		if keyword, _ := instruction(string(p.lines[i])); keyword == fromInstruction {
 			p.lastFrom = i
+			fromCount++
 		}
+	}
+	if p.lastFrom >= 0 {
+		p.earlierStageCount = fromCount - 1
 	}
 	lastImage, stageBase := scanFromStagesFrom(p.lines, instructionLines)
 	p.stageBase = stageBase
@@ -223,13 +232,59 @@ func (p parsedProjectDockerfile) reservedAliasError() error {
 // project's own aliases. Those stages are emitted before the custom base stage,
 // so such a FROM would make the runner inherit the tool-stage CA trust and the
 // CA-only environment. An ordinary custom base is not reserved.
+//
+// A build-argument reference in the final FROM is refused rather than resolved:
+// the launcher cannot know the value a builder will substitute, and the base
+// digest lookup reads the literal token. A literal base keeps the reserved-stage
+// check conclusive.
 func (p parsedProjectDockerfile) reservedReferenceError() error {
+	if strings.Contains(p.finalRef, "$") {
+		return fmt.Errorf(
+			"project Dockerfile final FROM %q references a build argument; use a literal base image",
+			p.finalRef,
+		)
+	}
 	for _, alias := range reservedStageAliases {
-		if strings.EqualFold(p.finalRef, alias) || imageRefMatches(p.finalRef, alias) {
+		if imageRefMatches(p.finalRef, alias) {
 			return fmt.Errorf(
 				"project Dockerfile builds its final stage on the reserved stage %q; use a different base image",
 				alias,
 			)
+		}
+	}
+	return nil
+}
+
+// reservedBodyReferenceError rejects a final-stage COPY or ADD that copies from
+// a renderer-owned stage. The runner does not inherit those stages, but an
+// explicit cross-stage copy could still carry the tool stage's build CA trust
+// store into the runner.
+func (p parsedProjectDockerfile) reservedBodyReferenceError() error {
+	instructionLines, _ := dockerfileLineIndices(p.bodyLines)
+	for _, i := range instructionLines {
+		keyword, rest := instruction(string(p.bodyLines[i]))
+		if keyword != copyInstruction && keyword != addInstruction {
+			continue
+		}
+		for field := range strings.FieldsSeq(rest) {
+			from, ok := strings.CutPrefix(field, "--from=")
+			if !ok {
+				continue
+			}
+			for _, alias := range reservedStageAliases {
+				if imageRefMatches(from, alias) {
+					return fmt.Errorf(
+						"project Dockerfile copies from the reserved stage %q; the tool stages are not available to the project body",
+						alias,
+					)
+				}
+			}
+			if index, err := strconv.Atoi(from); err == nil && index >= p.earlierStageCount {
+				return fmt.Errorf(
+					"project Dockerfile copies from stage index %d, which names a renderer-owned stage; copy from one of the project's own stages",
+					index,
+				)
+			}
 		}
 	}
 	return nil
@@ -241,7 +296,10 @@ func (p parsedProjectDockerfile) reservedError() error {
 	if err := p.reservedAliasError(); err != nil {
 		return err
 	}
-	return p.reservedReferenceError()
+	if err := p.reservedReferenceError(); err != nil {
+		return err
+	}
+	return p.reservedBodyReferenceError()
 }
 
 // render composes the per-project runner Dockerfile from per-tool multistage

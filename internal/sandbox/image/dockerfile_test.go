@@ -1274,6 +1274,75 @@ func TestRenderDockerfileCustomBaseAncestry(t *testing.T) {
 	}
 }
 
+// TestRenderDockerfileRejectsReservedStageThroughBuildArg pins that a final
+// FROM cannot hide a reserved stage behind a build-argument reference, whose
+// value the launcher cannot resolve before rendering.
+func TestRenderDockerfileRejectsReservedStageThroughBuildArg(t *testing.T) {
+	a, _ := agent.Lookup("opencode")
+	for _, project := range []string{
+		"ARG BASE=" + toolbaseStageAlias + "\nFROM ${BASE}\nRUN echo hi\n",
+		"ARG BASE=" + toolbaseStageAlias + "\nFROM $BASE\nRUN echo hi\n",
+	} {
+		_, err := RenderDockerfile(a, testAgentVersion, []byte(project), dockerOff)
+		if err == nil || !strings.Contains(err.Error(), "build argument") {
+			t.Errorf("project %q = %v, want the build-argument rejection", project, err)
+		}
+	}
+}
+
+// TestRenderDockerfileRejectsQualifiedReservedStage pins that a registry- or
+// namespace-qualified spelling of a reserved stage is still refused.
+func TestRenderDockerfileRejectsQualifiedReservedStage(t *testing.T) {
+	a, _ := agent.Lookup("opencode")
+	project := []byte("FROM docker.io/library/" + toolbaseStageAlias + ":latest\nRUN echo hi\n")
+	_, err := RenderDockerfile(a, testAgentVersion, project, dockerOff)
+	if err == nil || !strings.Contains(err.Error(), "reserved stage") {
+		t.Fatalf("error = %v, want the reserved-stage rejection", err)
+	}
+}
+
+// TestRenderDockerfileRejectsCopyFromReservedStage pins that a final-stage copy
+// cannot pull the tool stage's installed CA trust store into the runner.
+func TestRenderDockerfileRejectsCopyFromReservedStage(t *testing.T) {
+	a, _ := agent.Lookup("opencode")
+	for _, instruction := range []string{"COPY", "ADD"} {
+		project := []byte(
+			"FROM alpine:3.20\n" + instruction + " --from=" + toolbaseStageAlias + " /etc/ssl/certs/ca-certificates.crt /etc/ssl/certs/\n",
+		)
+		_, err := RenderDockerfile(a, testAgentVersion, project, dockerOff)
+		if err == nil || !strings.Contains(err.Error(), "reserved stage") {
+			t.Errorf("%s --from reserved = %v, want the reserved-stage rejection", instruction, err)
+		}
+	}
+}
+
+// TestRenderDockerfileAllowsCopyFromProjectStage pins that a cross-stage copy
+// from the project's own earlier stage stays valid, by name and by index.
+func TestRenderDockerfileAllowsCopyFromProjectStage(t *testing.T) {
+	a, _ := agent.Lookup("opencode")
+	for _, from := range []string{"build", "0"} {
+		project := []byte(
+			"FROM alpine:3.20 AS build\nRUN echo hi\nFROM alpine:3.20\nCOPY --from=" + from + " /hi /hi\n",
+		)
+		if _, err := RenderDockerfile(a, testAgentVersion, project, dockerOff); err != nil {
+			t.Errorf("COPY --from=%s of a project stage: %v", from, err)
+		}
+	}
+}
+
+// TestRenderDockerfileRejectsCopyFromRendererStageIndex pins that a numeric
+// stage index cannot reach a renderer-owned stage either.
+func TestRenderDockerfileRejectsCopyFromRendererStageIndex(t *testing.T) {
+	a, _ := agent.Lookup("opencode")
+	project := []byte(
+		"FROM alpine:3.20 AS build\nRUN echo hi\nFROM alpine:3.20\nCOPY --from=1 /etc/ssl/certs/ca-certificates.crt /etc/ssl/certs/\n",
+	)
+	_, err := RenderDockerfile(a, testAgentVersion, project, dockerOff)
+	if err == nil || !strings.Contains(err.Error(), "renderer-owned stage") {
+		t.Fatalf("error = %v, want the renderer-owned-stage rejection", err)
+	}
+}
+
 func TestRenderDockerfileDeterministic(t *testing.T) {
 	a, _ := agent.Lookup("opencode")
 	project := []byte("FROM ubuntu:24.04\n# agents-sandbox:docker\nRUN echo hi\n")

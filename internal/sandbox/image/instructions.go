@@ -2,17 +2,22 @@ package image
 
 import "strings"
 
-// fromInstruction is the FROM Dockerfile instruction keyword, upper-cased.
-const fromInstruction = "FROM"
+// fromInstruction, copyInstruction, and addInstruction are Dockerfile
+// instruction keywords, upper-cased.
+const (
+	fromInstruction = "FROM"
+	copyInstruction = "COPY"
+	addInstruction  = "ADD"
+)
 
 // dockerfileInstructions is the set of Dockerfile instruction keywords that
 // instruction recognises. Matching is case-insensitive: Docker accepts any
 // casing for an instruction keyword.
 var dockerfileInstructions = map[string]struct{}{
-	"ADD":           {},
+	addInstruction:  {},
 	"ARG":           {},
 	"CMD":           {},
-	"COPY":          {},
+	copyInstruction: {},
 	"ENTRYPOINT":    {},
 	"ENV":           {},
 	"EXPOSE":        {},

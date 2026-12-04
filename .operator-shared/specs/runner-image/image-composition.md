@@ -61,9 +61,12 @@ block a no-op. The tool base writes it to
 `UV_NATIVE_TLS`). The block is constant in the
 rendered Dockerfile, so the content identity stays reproducible; the bundle is host-dependent and is not part of the
 identity. The trust lives only in the tool stages, which the runner copies from, so the installed certificate store and
-the CA-only env do not reach the final image. The bundle file is in the same synthetic build context as the project
-body, so a body that broadly copies the context (`COPY . …`) also copies the public certificate, though nothing installs
-or trusts it there. A project Dockerfile body and `docker run` still need the docker CA recipe.
+the CA-only env do not reach the final image. The renderer refuses a final `FROM` that builds on a reserved stage, a
+final `FROM` that references a build argument (whose value it cannot resolve), and a final-stage `COPY`/`ADD` that
+copies `--from` a reserved stage, so the modified store cannot enter the runner through those routes. The bundle file
+is in the same synthetic build context as the project body, so a body that broadly copies the context (`COPY . …`)
+also copies the public certificate, though nothing installs or trusts it there. A project Dockerfile body and
+`docker run` still need the docker CA recipe.
 
 **Tool-tree ownership handover.** A plain `COPY --from=agents-sandbox-agent /opt/agents-sandbox /opt/agents-sandbox`
 preserves the source stage's root ownership, so the runner sets the owner at copy time. An agent whose install self-writes
