@@ -36,17 +36,22 @@ func SnippetNameMatches(pattern, name string) bool {
 // key; any other value in override replaces the base value. A key override sets
 // moves after base's other keys, in override's order: opencode layers its own
 // config files by appending each layer's permission rules and lets the last
-// match win, so a re-set key must come after the rules it overrides.
+// match win, so a re-set key must come after the rules it overrides. A nil
+// override, a top-level null snippet, adds nothing.
 func deepMerge(base, override *object) *object {
-	result := base.clone()
-	for _, key := range override.keys {
+	result := newObject()
+	for _, key := range base.orderedKeys() {
+		if _, overridden := override.get(key); !overridden {
+			result.set(key, base.values[key])
+		}
+	}
+	for _, key := range override.orderedKeys() {
 		value := override.values[key]
 		// deepMerge(nil, overrideObject) copies the override, so a non-object
 		// base value needs no special case: only the override decides.
 		if overrideObject, ok := value.(*object); ok {
-			value = deepMerge(result.childObject(key), overrideObject)
+			value = deepMerge(base.childObject(key), overrideObject)
 		}
-		result.remove(key)
 		result.set(key, value)
 	}
 	return result

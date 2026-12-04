@@ -397,3 +397,24 @@ func TestReconcileInsertsANewLauncherKeyAfterItsPredecessor(t *testing.T) {
 	}
 	assertMemberOrder(t, got.Content, "agent", "a", "b")
 }
+
+// TestLauncherOrderPlacesLauncherKeysAroundAgentKeys pins the member order
+// applyLauncherKeys writes: held launcher keys take the launcher's relative
+// order in their slots, a new launcher key follows its launcher predecessor, a
+// leading run of new keys goes before the first held launcher key, and agent
+// keys keep their slots.
+func TestLauncherOrderPlacesLauncherKeysAroundAgentKeys(t *testing.T) {
+	cases := map[string]struct{ live, launcher, want string }{
+		"held keys reordered around an agent key": {`{"b":1,"agent":1,"a":1}`, `{"a":1,"b":1}`, "a,agent,b"},
+		"a new key after its predecessor":         {`{"a":1,"agent":1}`, `{"a":1,"n":1}`, "a,n,agent"},
+		"a leading new key before the first held": {`{"agent":1,"b":1}`, `{"n":1,"b":1}`, "agent,n,b"},
+		"no held key appends the launcher":        {`{"agent":1}`, `{"n":1,"m":1}`, "agent,n,m"},
+		"an empty key name is a key like others":  {`{"":1,"agent":1}`, `{"":1,"n":1}`, ",n,agent"},
+	}
+	for name, tc := range cases {
+		got := strings.Join(launcherOrder(objectOf(t, tc.live), objectOf(t, tc.launcher)), ",")
+		if got != tc.want {
+			t.Errorf("%s: order = %q, want %q", name, got, tc.want)
+		}
+	}
+}

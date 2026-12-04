@@ -3,7 +3,6 @@ package configmerge
 import (
 	"bytes"
 	"fmt"
-	"slices"
 )
 
 // ReconcileAction is what to do with an agent's main config file in the VM.
@@ -125,62 +124,81 @@ func decodeOrEmpty(configPath string, data []byte) (*object, error) {
 // the launcher key before it (or before the first launcher key the file holds),
 // and every other key keeps its place.
 func applyLauncherKeys(base, live, launcher *object) *object {
-	// clone turns a nil live document into an empty one the assignments below
-	// can write into.
-	result := live.clone()
-	result.orderSubset(heldKeys(result, launcher.orderedKeys()))
-	for index, key := range launcher.orderedKeys() {
-		launcherValue := launcher.values[key]
+	result := newObject()
+	for _, key := range launcherOrder(live, launcher) {
+		value, inLauncher := launcher.get(key)
+		if !inLauncher {
+			if kept, keep := agentValue(base, live, key); keep {
+				result.set(key, kept)
+			}
+			continue
+		}
 		liveTable := live.childObject(key)
-		launcherTable, launcherIsTable := launcherValue.(*object)
-		if liveTable != nil && launcherIsTable {
-			launcherValue = applyLauncherKeys(base.childObject(key), liveTable, launcherTable)
+		if launcherTable, ok := value.(*object); ok && liveTable != nil {
+			value = applyLauncherKeys(base.childObject(key), liveTable, launcherTable)
 		}
-		if _, held := result.get(key); held {
-			result.set(key, launcherValue)
-			continue
-		}
-		result.insertAt(newKeyPosition(result, launcher.keys, index), key, launcherValue)
-	}
-	for _, key := range base.orderedKeys() {
-		if _, inLauncher := launcher.get(key); inLauncher {
-			continue
-		}
-		baseTable := base.childObject(key)
-		if baseTable == nil {
-			result.remove(key)
-			continue
-		}
-		// A dropped table: remove its keys, keep the agent's keys in it.
-		if nested := applyLauncherKeys(baseTable, live.childObject(key), nil); nested.len() > 0 {
-			result.set(key, nested)
-		} else {
-			result.remove(key)
-		}
+		result.set(key, value)
 	}
 	return result
 }
 
-// heldKeys returns the keys of order that document holds, in order's order.
-func heldKeys(document *object, order []string) []string {
-	return slices.DeleteFunc(slices.Clone(order), func(key string) bool {
-		_, held := document.get(key)
-		return !held
-	})
+// agentValue returns what stays of live's key, which the launcher does not
+// write: the agent's own value, nothing when the launcher wrote the key before
+// (it is in base), or for a table the launcher wrote before, the agent's keys
+// left in it, if any.
+func agentValue(base, live *object, key string) (any, bool) {
+	if _, launcherWroteIt := base.get(key); !launcherWroteIt {
+		return live.values[key], true
+	}
+	baseTable := base.childObject(key)
+	if baseTable == nil {
+		return nil, false
+	}
+	nested := applyLauncherKeys(baseTable, live.childObject(key), nil)
+	return nested, nested.len() > 0
 }
 
-// newKeyPosition returns where launcher key order[index], which document does
-// not hold yet, goes: right after order[index-1], which the caller placed
-// before it, or for the first launcher key before the first later launcher key
-// document holds, else at the end.
-func newKeyPosition(document *object, order []string, index int) int {
-	if index > 0 {
-		return document.position(order[index-1]) + 1
-	}
-	for _, later := range order[1:] {
-		if position := document.position(later); position >= 0 {
-			return position
+// launcherOrder returns the keys of live and launcher in the order
+// applyLauncherKeys writes them: live's order, with the launcher keys live holds
+// put into the launcher's relative order within the slots they occupy, and each
+// launcher key live lacks right after the launcher key before it (a leading run
+// before the first launcher key live holds, or at the end when live holds none).
+func launcherOrder(live, launcher *object) []string {
+	var leading []string
+	following := map[string][]string{}
+	var held []string
+	for _, key := range launcher.orderedKeys() {
+		switch _, inLive := live.get(key); {
+		case inLive:
+			held = append(held, key)
+		case len(held) == 0:
+			leading = append(leading, key)
+		default:
+			anchor := held[len(held)-1]
+			following[anchor] = append(following[anchor], key)
 		}
 	}
-	return document.len()
+	isHeld := make(map[string]bool, len(held))
+	for _, key := range held {
+		isHeld[key] = true
+	}
+	order := make([]string, 0, live.len()+launcher.len())
+	next := 0
+	for _, key := range live.orderedKeys() {
+		if !isHeld[key] {
+			order = append(order, key)
+			continue
+		}
+		if next == 0 {
+			order = append(order, leading...)
+		}
+		key = held[next]
+		next++
+		order = append(order, key)
+		order = append(order, following[key]...)
+	}
+	if len(held) == 0 {
+		order = append(order, leading...)
+	}
+	return order
 }

@@ -34,15 +34,6 @@ func newObject() *object {
 	return &object{keys: []string{}, values: map[string]any{}}
 }
 
-// clone returns a copy of o whose members can be set and removed without
-// changing o; nested values are shared. A nil o clones to an empty object.
-func (o *object) clone() *object {
-	if o == nil {
-		return newObject()
-	}
-	return &object{keys: slices.Clone(o.keys), values: maps.Clone(o.values)}
-}
-
 func (o *object) len() int {
 	if o == nil {
 		return 0
@@ -83,42 +74,6 @@ func (o *object) set(key string, value any) {
 	o.values[key] = value
 }
 
-// position returns key's index among o's members, or -1.
-func (o *object) position(key string) int {
-	return slices.Index(o.orderedKeys(), key)
-}
-
-// insertAt adds key, which o does not hold, at index.
-func (o *object) insertAt(index int, key string, value any) {
-	o.keys = slices.Insert(o.keys, index, key)
-	o.values[key] = value
-}
-
-// orderSubset puts the members named in order, all of which o holds, into that
-// relative order within the positions they occupy; every other member keeps
-// its position.
-func (o *object) orderSubset(order []string) {
-	named := make(map[string]bool, len(order))
-	for _, key := range order {
-		named[key] = true
-	}
-	next := 0
-	for index, key := range o.keys {
-		if named[key] {
-			o.keys[index] = order[next]
-			next++
-		}
-	}
-}
-
-func (o *object) remove(key string) {
-	if _, exists := o.values[key]; !exists {
-		return
-	}
-	delete(o.values, key)
-	o.keys = slices.DeleteFunc(o.keys, func(candidate string) bool { return candidate == key })
-}
-
 // MarshalJSON writes the members in order.
 func (o *object) MarshalJSON() ([]byte, error) {
 	var buffer bytes.Buffer
@@ -127,10 +82,7 @@ func (o *object) MarshalJSON() ([]byte, error) {
 		if index > 0 {
 			buffer.WriteByte(',')
 		}
-		name, err := json.Marshal(key)
-		if err != nil {
-			return nil, err
-		}
+		name, _ := json.Marshal(key) // a string always marshals
 		value, err := json.Marshal(o.values[key])
 		if err != nil {
 			return nil, err

@@ -94,26 +94,34 @@ func TestDecodeDocumentKeepsOrderUnderConcurrentDecodes(t *testing.T) {
 	group.Wait()
 }
 
-// TestOrderSubsetReordersOnlyTheNamedSlots pins that the named members take the
-// given relative order within the positions they hold, while every other member
-// keeps its position.
-func TestOrderSubsetReordersOnlyTheNamedSlots(t *testing.T) {
-	document := objectOf(t, `{"b": 1, "agent": 2, "a": 3}`)
-	document.orderSubset([]string{"a", "b"})
-	if strings.Join(document.keys, ",") != "a,agent,b" {
-		t.Errorf("keys = %v, want a,agent,b", document.keys)
-	}
-}
-
-// TestObjectSetKeepsAnExistingPosition pins the JavaScript assignment order the
-// snippet merge follows.
+// TestObjectSetKeepsAnExistingPosition pins the JavaScript assignment order a
+// decoded duplicate name follows.
 func TestObjectSetKeepsAnExistingPosition(t *testing.T) {
 	document := objectOf(t, `{"a": 1, "b": 2}`)
 	document.set("a", 3)
 	document.set("c", 4)
-	document.remove("b")
-	document.remove("missing")
-	if strings.Join(document.keys, ",") != "a,c" || document.values["a"] != 3 {
-		t.Errorf("document = %v %v, want a=3 then c", document.keys, document.values)
+	if strings.Join(document.keys, ",") != "a,b,c" || document.values["a"] != 3 {
+		t.Errorf("document = %v %v, want a=3, b, then c", document.keys, document.values)
+	}
+}
+
+// TestDecodeDocumentKeepsArraysPastTheDepthBound pins that an array nested past
+// maxOrderedDepth still decodes, its objects in key order.
+func TestDecodeDocumentKeepsArraysPastTheDepthBound(t *testing.T) {
+	depth := maxOrderedDepth + 1
+	data := []byte(strings.Repeat(`{"o":`, depth-1) + `[{"b":1,"a":2}]` + strings.Repeat("}", depth-1))
+	document, err := decodeSnippet("x.json", data)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for document.childObject("o") != nil {
+		document = document.childObject("o")
+	}
+	items, _ := document.values["o"].([]any)
+	if len(items) != 1 {
+		t.Fatalf("innermost array = %v, want one object", document.values["o"])
+	}
+	if item, _ := items[0].(*object); item == nil || strings.Join(item.keys, ",") != "a,b" {
+		t.Errorf("array item = %v, want an object in key order a,b", items[0])
 	}
 }

@@ -1049,3 +1049,50 @@ func TestDocumentsEqualComparesJSONMemberOrder(t *testing.T) {
 		t.Error("DocumentsEqual(reordered TOML) = false, want true")
 	}
 }
+
+// TestBuildMergedTreatsANullSnippetAsEmpty pins that a snippet holding a
+// top-level null adds nothing to the merge instead of aborting it.
+func TestBuildMergedTreatsANullSnippetAsEmpty(t *testing.T) {
+	dir := t.TempDir()
+	writeSnippet(t, dir, "opencode-a.json", `null`)
+	writeSnippet(t, dir, "opencode-b.json", `{"b": 1}`)
+	writeSnippet(t, dir, "opencode-c.json", `null`)
+	merged, err := BuildMerged("opencode.jsonc", "opencode*.json*", []string{dir})
+	if err != nil {
+		t.Fatalf("BuildMerged: %v", err)
+	}
+	if !DocumentsEqual("opencode.jsonc", merged.Content, []byte(`{"b": 1}`)) {
+		t.Errorf("merged = %s, want only b", merged.Content)
+	}
+}
+
+// TestBuildMergedWritesYAMLListsUnchanged pins that YAML lists, also of maps,
+// pass through the ordered document unchanged into YAML and TOML output.
+func TestBuildMergedWritesYAMLListsUnchanged(t *testing.T) {
+	dir := t.TempDir()
+	writeSnippet(t, dir, "pi-a.yaml", "list:\n  - b: 1\n    a: 2\n  - plain\n")
+	for _, path := range []string{"config.yaml", "config.toml"} {
+		merged, err := BuildMerged(path, "pi-*.yaml", []string{dir})
+		if err != nil {
+			t.Fatalf("%s: BuildMerged: %v", path, err)
+		}
+		want := "list:\n  - a: 2\n    b: 1\n  - plain\n"
+		if path == "config.toml" {
+			want = "list = [{a = 2, b = 1}, 'plain']\n"
+		}
+		if !DocumentsEqual(path, merged.Content, []byte(want)) {
+			t.Errorf("%s: merged = %s, want %s", path, merged.Content, want)
+		}
+	}
+}
+
+// TestDocumentsEqualTreatsTwoNullDocumentsAsEqual pins that two top-level null
+// documents compare equal and differ from a document with keys.
+func TestDocumentsEqualTreatsTwoNullDocumentsAsEqual(t *testing.T) {
+	if !DocumentsEqual("x.json", []byte("null"), []byte("null")) {
+		t.Error("DocumentsEqual(null, null) = false, want true")
+	}
+	if DocumentsEqual("x.json", []byte("null"), []byte(`{"a":1}`)) {
+		t.Error("DocumentsEqual(null, {a:1}) = true, want false")
+	}
+}
