@@ -55,6 +55,7 @@ func TestSDKStructFieldsAreClassified(t *testing.T) {
 		{"JobInfo", reflect.TypeFor[msbSdk.JobInfo](), jobInfoProjected, jobInfoNotModeled},
 		{"JobLogEntry", reflect.TypeFor[msbSdk.JobLogEntry](), jobLogEntryProjected, jobLogEntryNotModeled},
 		{"LogEntry", reflect.TypeFor[msbSdk.LogEntry](), logEntryProjected, logEntryNotModeled},
+		{"FsEntry", reflect.TypeFor[msbSdk.FsEntry](), fsEntryProjected, fsEntryNotModeled},
 		{
 			"SandboxConfig",
 			reflect.TypeFor[msbSdk.SandboxConfig](),
@@ -561,6 +562,22 @@ func TestLogEntriesFromPreservesNilAndFields(t *testing.T) {
 	if len(got) != 1 || got[0].Source != LogSourceSystem || got[0].SessionID != &session ||
 		!got[0].Timestamp.Equal(time.Unix(3, 0)) || string(got[0].Data) != "oom" || got[0].Cursor != "c2" {
 		t.Errorf("logEntriesFrom() = %+v, want every field projected", got)
+	}
+}
+
+func TestFsEntriesFromPreservesNilAndProjectsFields(t *testing.T) {
+	if got := fsEntriesFrom(nil); got != nil {
+		t.Errorf("fsEntriesFrom(nil) = %v, want nil", got)
+	}
+	got := fsEntriesFrom([]msbSdk.FsEntry{{
+		Path: "/run/x/docker.sock",
+		Kind: msbSdk.FsEntryKindFile,
+		Size: 42,
+		Mode: 0o600,
+	}})
+	if len(got) != 1 || got[0].Path != "/run/x/docker.sock" || got[0].Kind != FsEntryKindFile ||
+		got[0].Size != 42 || got[0].Mode != 0o600 {
+		t.Errorf("fsEntriesFrom() = %+v, want the entry projected with a string kind", got)
 	}
 }
 

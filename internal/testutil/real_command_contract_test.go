@@ -74,7 +74,7 @@ func realCommandUsesIn(fset *token.FileSet, file *ast.File, modulePath string, l
 			execName = local
 		}
 	}
-	markers := newTestEnvMarkers(fset, file, lines)
+	markers := newReasonMarkers(fset, file, lines, testEnvAllowMarker)
 	statements := fileStatements(file)
 	var uses []realCommandUse
 	record := func(call *ast.CallExpr, what string) {

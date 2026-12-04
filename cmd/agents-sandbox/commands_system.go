@@ -47,6 +47,10 @@ var agentVersionResolver image.AgentVersionResolver = image.DefaultAgentVersionR
 // Production uses image.Build.
 var buildRunnerImage = image.Build
 
+// ensureImageFn is the volume ops' injected image ensurer, the volume-op
+// counterpart of buildRunnerImage. Production uses image.EnsureImage.
+var ensureImageFn = image.EnsureImage
+
 // volumeOp describes one `volume` subcommand that replaces the project's home
 // volume (migrate, reset, edit).
 type volumeOp struct {
@@ -111,6 +115,17 @@ func buildVolumeOpsCmd(ui termio.UI, op volumeOp) *cobra.Command {
 	return cmd
 }
 
+// buildCACertificatesFromContext returns the configured extra CA files for the
+// runner-image build. It is nil when no resolver is present, matching the other
+// config-derived build inputs.
+func buildCACertificatesFromContext(ctx context.Context) []string {
+	r := resolverFromContext(ctx)
+	if r == nil {
+		return nil
+	}
+	return r.Config().BuildCACertificates
+}
+
 // prepareVolumeOp resolves the agent and ensures the runner image a volume op
 // seeds from through adoptAndPrepareImage. These ops resolve the latest release,
 // not the recorded baseline, but whatever they bake is still recorded as the
@@ -122,8 +137,8 @@ func prepareVolumeOp(c *cobra.Command, ui termio.UI, dryRun bool) (state.Key, im
 		return state.Key{}, image.ImageInfo{}, err
 	}
 	paths := configpaths.Get()
-	ensureImage := func(ctx context.Context, key state.Key) (image.ImageInfo, error) {
-		info, err := image.EnsureImage(
+	ensureImage := func(ctx context.Context, key state.Key, bindRoot string) (image.ImageInfo, error) {
+		info, err := ensureImageFn(
 			ctx,
 			docker.Get(),
 			paths,
@@ -139,8 +154,10 @@ func prepareVolumeOp(c *cobra.Command, ui termio.UI, dryRun bool) (state.Key, im
 				ResolveVersion: agentVersionResolver,
 				// The volume ops seed from an image but never publish or consume
 				// the CI build cache.
-				CacheFrom: nil,
-				CacheTo:   nil,
+				CacheFrom:           nil,
+				CacheTo:             nil,
+				BuildCACertificates: buildCACertificatesFromContext(c.Context()),
+				ProjectRoot:         bindRoot,
 			},
 			ui,
 		)
@@ -277,7 +294,7 @@ func buildBuildCmd(ui termio.UI) *cobra.Command {
 				cacheFrom = runoptions.SingleCacheEntry(cacheConfig.ImageCacheFrom)
 				cacheTo = runoptions.SingleCacheEntry(cacheConfig.ImageCacheTo)
 			}
-			buildImage := func(ctx context.Context, key state.Key) (image.ImageInfo, error) {
+			buildImage := func(ctx context.Context, key state.Key, bindRoot string) (image.ImageInfo, error) {
 				agentVersion, userProvided := prepare.ResolveAgentVersionForBuild(key, agentVersionPin)
 				return buildRunnerImage(
 					ctx,
@@ -288,14 +305,16 @@ func buildBuildCmd(ui termio.UI) *cobra.Command {
 					key.Slug,
 					image.ReadProjectDockerfile(paths),
 					image.BuildOptions{
-						Force:          force,
-						NoRebuild:      false,
-						AgentVersion:   agentVersion,
-						UserProvided:   userProvided,
-						Docker:         resolveBuildDockerSetting(cmd),
-						ResolveVersion: agentVersionResolver,
-						CacheFrom:      cacheFrom,
-						CacheTo:        cacheTo,
+						Force:               force,
+						NoRebuild:           false,
+						AgentVersion:        agentVersion,
+						UserProvided:        userProvided,
+						Docker:              resolveBuildDockerSetting(cmd),
+						ResolveVersion:      agentVersionResolver,
+						CacheFrom:           cacheFrom,
+						CacheTo:             cacheTo,
+						BuildCACertificates: buildCACertificatesFromContext(cmd.Context()),
+						ProjectRoot:         bindRoot,
 					},
 					ui,
 				)

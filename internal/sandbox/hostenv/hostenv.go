@@ -124,9 +124,10 @@ func resolveLocale(getenv func(string) string) string {
 
 // execCommand is the host git launcher. A var so an internal test injects a
 // fake (the notify/opener seam pattern).
-var execCommand = exec.Command
+var execCommand = exec.Command //hostexec:allow git resolves the host's global identity with its own include rules
 
 func gitConfigValue(key string) string {
+	//hostexec:allow git reads the host's global identity with its own include rules
 	out, err := execCommand("git", "config", "--global", key).Output()
 	if err != nil {
 		return ""

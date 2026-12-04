@@ -3,6 +3,7 @@ package msb
 import (
 	"context"
 	"errors"
+	"slices"
 	"testing"
 
 	msbSdk "github.com/superradcompany/microsandbox/sdk/go"
@@ -52,6 +53,51 @@ func TestRealSandboxFSDelegatesTransfers(t *testing.T) {
 	}
 	if toHost != [2]string{"/guest.txt", "host.txt"} {
 		t.Errorf("CopyToHost args = %v, want guest then host", toHost)
+	}
+}
+
+// TestRealSandboxFSProjectsListEntries pins that List returns launcher-owned
+// entries whose Kind is a string, so no SDK enum crosses the seam.
+func TestRealSandboxFSProjectsListEntries(t *testing.T) {
+	fs := realSandboxFS{SandboxFSOps: &msbSdk.SandboxFSOps{}}
+	var gotPath string
+	swapSeam(t, &realSandboxFSList,
+		func(_ *msbSdk.SandboxFSOps, _ context.Context, path string) ([]msbSdk.FsEntry, error) {
+			gotPath = path
+			return []msbSdk.FsEntry{
+				{Path: "/run/x/docker.sock", Kind: msbSdk.FsEntryKindFile, Size: 0, Mode: 0o600},
+				{Path: "/run/x/rootlesskit", Kind: msbSdk.FsEntryKindDirectory},
+			}, nil
+		})
+
+	entries, err := fs.List(context.Background(), "/run/x")
+	if err != nil {
+		t.Fatalf("List() error = %v", err)
+	}
+	if gotPath != "/run/x" {
+		t.Errorf("List path = %q, want /run/x", gotPath)
+	}
+	want := []FsEntry{
+		{Path: "/run/x/docker.sock", Kind: FsEntryKindFile, Size: 0, Mode: 0o600},
+		{Path: "/run/x/rootlesskit", Kind: FsEntryKindDirectory},
+	}
+	if !slices.Equal(entries, want) {
+		t.Errorf("List() = %#v, want %#v", entries, want)
+	}
+}
+
+// TestRealSandboxFSListPropagatesErrors pins that a failed SDK listing is
+// returned to the caller rather than read as an empty directory.
+func TestRealSandboxFSListPropagatesErrors(t *testing.T) {
+	cause := errors.New("list boom")
+	fs := realSandboxFS{SandboxFSOps: &msbSdk.SandboxFSOps{}}
+	swapSeam(t, &realSandboxFSList,
+		func(*msbSdk.SandboxFSOps, context.Context, string) ([]msbSdk.FsEntry, error) {
+			return nil, cause
+		})
+
+	if _, err := fs.List(context.Background(), "/run/x"); !errors.Is(err, cause) {
+		t.Fatalf("List() error = %v, want %v", err, cause)
 	}
 }
 

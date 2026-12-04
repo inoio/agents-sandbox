@@ -102,7 +102,7 @@ func TestEnsureDaemonStartsWhenUnhealthy(t *testing.T) {
 	if err := EnsureDaemon(context.Background(), opencodeResolved(t), false, false, sb, &testUI, seams, 0); err != nil {
 		t.Fatalf("EnsureDaemon failed: %v", err)
 	}
-	assertDetachedHelperLaunch(t, *calls, "agent-daemon", "opencode")
+	assertDetachedHelperLaunch(t, *calls, "opencode")
 	// The daemon runs as the sandbox default user, so its detached launch
 	// carries no exec user; a helper that added one would launch it as
 	// the wrong user.
@@ -138,7 +138,7 @@ func TestEnsureDaemonStartsServeOnlyOnExternalInterface(t *testing.T) {
 	if !strings.Contains(strings.Join((*calls)[0].Args, " "), "--hostname 0.0.0.0") {
 		t.Fatalf("serve-only daemon was not started with external-interface binding: %+v", *calls)
 	}
-	assertDetachedHelperLaunch(t, *calls, "agent-daemon", "opencode")
+	assertDetachedHelperLaunch(t, *calls, "opencode")
 }
 
 // TestEnsureDaemonProbesBeforeWaiting verifies that after launching the daemon

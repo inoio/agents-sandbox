@@ -283,8 +283,10 @@ Proves profile composition, `profile: none` DNS, the TLS-interception controls, 
   `openssl s_client -connect example.com:443 -showcerts </dev/null` shows the microsandbox CA as issuer. Set a host
   both `tls-bypass` and `egress-allow`: it is **denied** under the default strict mode and **reachable** with
   `network.disable-strict: true`.
-- [ ] **Step 9: docker CA trust (optional).** An in-VM `docker build` that reaches HTTPS fails certificate verification
-  until the `docs/recipes/docker-ca-trust.md` steps add the CA to the container bundle; then it succeeds.
+- [ ] **Step 9: docker CA trust (optional).** A `docker build` you run yourself that reaches HTTPS fails certificate
+  verification until the `docs/recipes/docker-ca-trust.md` derived CA-trusting base image adds the CA; then it
+  succeeds. The launcher's own runner-image tool stages need no step — they auto-trust the sandbox CA and keep it out
+  of the final image.
 - [ ] **Step 10: Findings.**
 
 ## Task 6 [I]: Agent matrix (changed bits)

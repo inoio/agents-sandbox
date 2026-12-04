@@ -88,6 +88,7 @@ func TestAliasSetIsExactlyTheObservations(t *testing.T) {
 		"SandboxConfig":           SandboxConfig{},
 		"MountConfig":             MountConfig{},
 		"PortBinding":             PortBinding{},
+		"FsEntry":                 FsEntry{},
 		"SandboxStatus":           SandboxStatus(""),
 		"LogSource":               LogSource(""),
 	}

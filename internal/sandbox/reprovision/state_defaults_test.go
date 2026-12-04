@@ -94,11 +94,13 @@ func TestProvisionAppliesStateDefaultsOnlyWhenTheyChangeSomething(t *testing.T) 
 	if fs.Writes[temporary] == nil {
 		t.Fatal("the state default was not written")
 	}
-	if !slices.Equal(exec, []string{"chmod 0600 " + temporary, "mv -f " + temporary + " " + claudeState}) ||
+	if !slices.Equal(exec, []string{"chmod 0600 " + temporary}) ||
+		!slices.Equal(fs.Renames, []msbtest.MockRenameCall{{Source: temporary, Destination: claudeState}}) ||
 		len(shell) != 1 || !strings.HasSuffix(shell[0], " "+claudeState) {
 		t.Errorf(
-			"exec = %v, shell = %v; want the state file made private, renamed into place, and chowned",
+			"exec = %v, renames = %v, shell = %v; want the state file made private, renamed into place, and chowned",
 			exec,
+			fs.Renames,
 			shell,
 		)
 	}
@@ -280,21 +282,6 @@ func (f failingStateFS) Read(ctx context.Context, path string) ([]byte, error) {
 	return f.TestFS.Read(ctx, path)
 }
 
-// renameFailingSandbox fails the rename's exec with an error.
-type renameFailingSandbox struct{ *msbtest.MockSandbox }
-
-func (s renameFailingSandbox) Exec(
-	ctx context.Context,
-	cmd string,
-	args []string,
-	req msb.ExecRequest,
-) (msb.ShellResult, error) {
-	if cmd == "mv" {
-		return nil, errors.New("exec boom")
-	}
-	return s.MockSandbox.Exec(ctx, cmd, args, req)
-}
-
 // TestProvisionNeverReplacesAStateFileItCannotRead: a state file holds the
 // agent's login and history, so a failed read must not look like a missing file.
 func TestProvisionNeverReplacesAStateFileItCannotRead(t *testing.T) {
@@ -327,15 +314,8 @@ func TestProvisionNeverReplacesAStateFileItCannotRead(t *testing.T) {
 func TestProvisionRemovesTheTemporaryStateFileOnAFailedRename(t *testing.T) {
 	cf := &ConfigFiles{StateDefaults: []StateDefault{{VMPath: claudeState, Keys: workspaceTrust()}}}
 	fs := msbtest.NewTestFS(nil)
-	sb := &msbtest.MockSandbox{FSValue_: fs, ShellCalls: &[]string{}, ExecOut: map[string]msb.ShellResult{
-		"mv -f " + claudeState + stateTempSuffix + " " + claudeState: msbtest.NewTestResult(
-			false,
-			1,
-			"",
-			"mv failed",
-			nil,
-		),
-	}}
+	fs.RenameErr = errors.New("mv failed")
+	sb := &msbtest.MockSandbox{FSValue_: fs, ShellCalls: &[]string{}}
 	err := Provision(context.Background(), sb, cf, testLogger(t))
 	if err == nil || !strings.Contains(err.Error(), "mv failed") {
 		t.Errorf("Provision = %v, want the rename failure", err)
@@ -390,8 +370,10 @@ func TestProvisionReportsRenameFailures(t *testing.T) {
 			"chmod 0600 " + claudeState + stateTempSuffix: msbtest.NewTestResult(false, 1, "", "chmod failed", nil),
 		},
 	}
-	execFailing := renameFailingSandbox{&msbtest.MockSandbox{FSValue_: msbtest.NewTestFS(nil), ShellCalls: &[]string{}}}
-	for name, sb := range map[string]msb.SandboxExecutor{"chmod": chmodFailing, "mv exec": execFailing} {
+	renameFailingFS := msbtest.NewTestFS(nil)
+	renameFailingFS.RenameErr = errors.New("rename boom")
+	renameFailing := &msbtest.MockSandbox{FSValue_: renameFailingFS, ShellCalls: &[]string{}}
+	for name, sb := range map[string]msb.SandboxExecutor{"chmod": chmodFailing, "rename": renameFailing} {
 		if err := Provision(context.Background(), sb, cf, testLogger(t)); err == nil {
 			t.Errorf("%s: a failed rename was not reported", name)
 		}

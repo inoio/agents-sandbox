@@ -4,15 +4,17 @@ import (
 	"bytes"
 	"regexp"
 	"strings"
+
+	"github.com/tonistiigi/go-csvvalue"
 )
 
 // heredocDirectives are the Dockerfile instructions that may declare a heredoc,
 // mirroring BuildKit's parser; ONBUILD can wrap one of them.
 var heredocDirectives = map[string]struct{}{
-	"RUN":     {},
-	"COPY":    {},
-	"ADD":     {},
-	"ONBUILD": {},
+	runInstruction:     {},
+	copyInstruction:    {},
+	addInstruction:     {},
+	onbuildInstruction: {},
 }
 
 // heredocOperator matches a BuildKit heredoc word: an optional file descriptor,
@@ -113,6 +115,111 @@ func instructionEnd(lines [][]byte, start int, escape byte) int {
 		}
 	}
 	return i
+}
+
+// logicalInstructionText returns the instruction that begins at start with its
+// continuation lines joined and the escape token removed, stopping before any
+// heredoc body. It joins the same way instructionEnd does, so a flag on a
+// continued line is read while heredoc content is not.
+func logicalInstructionText(lines [][]byte, start int, escape byte) string {
+	var logical strings.Builder
+	i := start
+	first := true
+	for i < len(lines) {
+		line := lineText(lines[i])
+		i++
+		// gomutants:disable-next-line EXPRESSION_REMOVE reason="the function is only called at an instruction start, which is never a comment or blank line"
+		if !first && isBlankOrComment(line) {
+			continue
+		}
+		first = false
+		if !lineContinues(line, escape) {
+			logical.WriteString(line)
+			break
+		}
+		logical.WriteString(stripContinuation(line, escape))
+	}
+	return logical.String()
+}
+
+// builderFlags returns the leading --flag words of an instruction's arguments,
+// with BuildKit's quote handling: quotes group a value and are removed, an
+// escaped character is kept literally, and the first word that does not start
+// with "--" ends the flags.
+func builderFlags(rest string, escape byte) []string {
+	var flags []string
+	for {
+		rest = strings.TrimLeft(rest, " \t\r\n\v\f")
+		if !strings.HasPrefix(rest, "--") {
+			return flags
+		}
+		flag, tail := nextFlagWord(rest, escape)
+		if flag == "--" {
+			return flags
+		}
+		flags = append(flags, flag)
+		rest = tail
+	}
+}
+
+// nextFlagWord returns the first word of rest with quotes and escapes resolved,
+// and the remainder after it.
+func nextFlagWord(rest string, escape byte) (string, string) {
+	var word strings.Builder
+	var quote byte
+	for i := 0; i < len(rest); i++ {
+		ch := rest[i]
+		switch {
+		case quote != 0:
+			if ch == quote {
+				quote = 0
+				continue
+			}
+			if ch == escape && i+1 < len(rest) {
+				i++
+				ch = rest[i]
+			}
+			word.WriteByte(ch)
+		case isDockerfileSpace(ch):
+			return word.String(), rest[i:]
+		case ch == '\'' || ch == '"':
+			quote = ch
+		case ch == escape && i+1 < len(rest):
+			i++
+			word.WriteByte(rest[i])
+		default:
+			word.WriteByte(ch)
+		}
+	}
+	return word.String(), ""
+}
+
+func isDockerfileSpace(ch byte) bool {
+	return ch == ' ' || ch == '\t' || ch == '\r' || ch == '\n' || ch == '\v' || ch == '\f'
+}
+
+// flagValue returns a builder flag's value for key, requiring the
+// "--key=value" form.
+func flagValue(flag, key string) (string, bool) {
+	return strings.CutPrefix(flag, "--"+key+"=")
+}
+
+// mountFromValues returns the from= values of a RUN --mount value list, decoded
+// the way BuildKit decodes its CSV options.
+func mountFromValues(mount string) []string {
+	options, err := csvvalue.Fields(mount, nil)
+	// gomutants:disable-next-line BRANCH_IF reason="a decode failure returns no options, so continuing with none yields the same empty result"
+	if err != nil {
+		return nil
+	}
+	var froms []string
+	for _, option := range options {
+		key, value, ok := strings.Cut(option, "=")
+		if ok && strings.EqualFold(strings.TrimSpace(key), "from") {
+			froms = append(froms, strings.TrimSpace(value))
+		}
+	}
+	return froms
 }
 
 // heredocDelimiters returns the heredocs an instruction declares. Only the

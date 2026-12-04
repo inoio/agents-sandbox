@@ -331,6 +331,34 @@ func TestBuildImageCacheSpecSurvivesAsOneEntry(t *testing.T) {
 	}
 }
 
+// The build-ca-certificates list reaches RunOptions, where prepare reads it into
+// the image build's extra CA files. Order is preserved; empty stays empty.
+func TestBuildCarriesBuildCACertificates(t *testing.T) {
+	r := viperconfig.NewResolverWithConfig(viperconfig.Config{
+		BuildCACertificates: []string{"/etc/ssl/certs/corp.pem", "/etc/ssl/certs/extra.pem"},
+	})
+	opts, err := Build(r.Config(), newRunCommand(), &termiotest.Mock{})
+	if err != nil {
+		t.Fatalf("Build: %v", err)
+	}
+	want := []string{"/etc/ssl/certs/corp.pem", "/etc/ssl/certs/extra.pem"}
+	if !slices.Equal(opts.BuildCACertificates, want) {
+		t.Errorf("BuildCACertificates = %v, want %v", opts.BuildCACertificates, want)
+	}
+
+	empty, err := Build(
+		viperconfig.NewResolverWithConfig(viperconfig.Config{}).Config(),
+		newRunCommand(),
+		&termiotest.Mock{},
+	)
+	if err != nil {
+		t.Fatalf("Build (empty config): %v", err)
+	}
+	if empty.BuildCACertificates != nil {
+		t.Errorf("BuildCACertificates = %v, want nil by default", empty.BuildCACertificates)
+	}
+}
+
 // TestBuildRecordsExplicitLimitFlags pins the limit flags' provenance: Build
 // records which of --memory, --disk-size, --workspace-quota and --tmp-size were
 // set explicitly, so a raise is not written as a config value the flag would

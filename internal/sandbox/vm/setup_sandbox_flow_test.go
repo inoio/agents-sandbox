@@ -356,7 +356,7 @@ func TestSetUpSandboxRestartsDaemonsOnReuseDecision(t *testing.T) {
 	if len(*calls) != 1 {
 		t.Errorf("expected opencode serve restart on restartDaemons=true, got %+v", *calls)
 	}
-	assertDetachedHelperLaunch(t, *calls, "agent-daemon", "opencode")
+	assertDetachedHelperLaunch(t, *calls, "opencode")
 }
 
 // TestSetUpSandboxSkipsRestartOnProvisionError verifies that when a daemon
