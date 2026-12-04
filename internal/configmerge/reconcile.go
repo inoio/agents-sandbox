@@ -3,8 +3,6 @@ package configmerge
 import (
 	"bytes"
 	"fmt"
-	"maps"
-	"reflect"
 )
 
 // ReconcileAction is what to do with an agent's main config file in the VM.
@@ -38,7 +36,7 @@ func LauncherContent(configPath string, launcher []byte) ([]byte, error) {
 	if err != nil {
 		return launcher, err
 	}
-	if len(document) == 0 {
+	if document.len() == 0 {
 		return nil, nil
 	}
 	return launcher, nil
@@ -83,10 +81,10 @@ func Reconcile(configPath string, base, live, launcher []byte) (Reconciliation, 
 	// LauncherContent already decoded the launcher document without error.
 	launcherDocument, _ := decodeOrEmpty(configPath, launcher)
 	result := applyLauncherKeys(baseDocument, liveDocument, launcherDocument)
-	if len(result) == 0 {
+	if result.len() == 0 {
 		return Reconciliation{Action: ReconcileRemove, Content: nil}, nil
 	}
-	if reflect.DeepEqual(result, liveDocument) {
+	if objectsEqual(result, liveDocument) {
 		// gomutants:disable-next-line RETURN_ZERO reason="the keep outcome is the zero Reconciliation"
 		return Reconciliation{Action: ReconcileKeep, Content: nil}, nil
 	}
@@ -100,65 +98,97 @@ func isEmptyDocument(data []byte) bool { return len(bytes.TrimSpace(data)) == 0 
 
 // decodeOrEmpty decodes data in configPath's format; an empty document, and a
 // top-level null document (YAML "null", "~" or "---"; JSON "null"), has no keys.
-func decodeOrEmpty(configPath string, data []byte) (map[string]any, error) {
+func decodeOrEmpty(configPath string, data []byte) (*object, error) {
 	if isEmptyDocument(data) {
-		// gomutants:disable-next-line RETURN_ZERO reason="an empty document is only read, never written into, so a nil map reads the same"
-		return map[string]any{}, nil
+		return newObject(), nil
 	}
-	document, err := decodeSnippet(configPath, data)
-	if err != nil {
-		return document, err
-	}
-	if document == nil {
-		// A top-level null decodes to a nil map without an error; it has no
-		// keys, so it must not reach a caller that writes into the map.
-		return map[string]any{}, nil
-	}
-	return document, nil
+	return decodeSnippet(configPath, data)
 }
 
 // applyLauncherKeys returns live with every key of launcher set to the
 // launcher's value and every key of base the launcher no longer writes removed;
 // a table on both sides is merged key by key, so the agent's keys inside it
-// survive.
-func applyLauncherKeys(base, live, launcher map[string]any) map[string]any {
-	result := maps.Clone(live)
-	if result == nil {
-		// A nil live document reads as a document with no keys; the clone keeps
-		// it nil, which the assignments below cannot write into.
-		result = map[string]any{}
-	}
-	for key := range unionKeys(base, launcher) {
-		launcherValue, inLauncher := launcher[key]
-		liveTable, liveIsTable := live[key].(map[string]any)
-		launcherTable, launcherIsTable := launcherValue.(map[string]any)
-		baseTable, _ := base[key].(map[string]any)
-		switch {
-		case liveIsTable && launcherIsTable:
-			result[key] = applyLauncherKeys(baseTable, liveTable, launcherTable)
-		case inLauncher:
-			result[key] = launcherValue
-		case baseTable != nil:
-			// A dropped table: remove its keys, keep the agent's keys in it.
-			if nested := applyLauncherKeys(baseTable, liveTable, nil); len(nested) > 0 {
-				result[key] = nested
-			} else {
-				delete(result, key)
+// survive. opencode reads a permission object's members as rules where the last
+// match wins, so order is part of the launcher's value: the launcher's keys
+// stand in the launcher's relative order, a new launcher key goes right after
+// the launcher key before it (or before the first launcher key the file holds),
+// and every other key keeps its place.
+func applyLauncherKeys(base, live, launcher *object) *object {
+	result := newObject()
+	for _, key := range launcherOrder(live, launcher) {
+		value, inLauncher := launcher.get(key)
+		if !inLauncher {
+			if kept, keep := agentValue(base, live, key); keep {
+				result.set(key, kept)
 			}
-		default:
-			delete(result, key)
+			continue
 		}
+		// A launcher table over no live table comes out as the launcher table.
+		if launcherTable, ok := value.(*object); ok {
+			value = applyLauncherKeys(base.childObject(key), live.childObject(key), launcherTable)
+		}
+		result.set(key, value)
 	}
 	return result
 }
 
-func unionKeys(a, b map[string]any) map[string]struct{} {
-	keys := make(map[string]struct{})
-	for key := range a {
-		keys[key] = struct{}{}
+// agentValue returns what stays of live's key, which the launcher does not
+// write: the agent's own value, nothing when the launcher wrote the key before
+// (it is in base), or for a table the launcher wrote before, the agent's keys
+// left in it, if any.
+func agentValue(base, live *object, key string) (any, bool) {
+	if _, launcherWroteIt := base.get(key); !launcherWroteIt {
+		return live.values[key], true
 	}
-	for key := range b {
-		keys[key] = struct{}{}
+	baseTable := base.childObject(key)
+	if baseTable == nil {
+		return nil, false
 	}
-	return keys
+	nested := applyLauncherKeys(baseTable, live.childObject(key), nil)
+	return nested, nested.len() > 0
+}
+
+// launcherOrder returns the keys of live and launcher in the order
+// applyLauncherKeys writes them: live's order, with the launcher keys live holds
+// put into the launcher's relative order within the slots they occupy, and each
+// launcher key live lacks right after the launcher key before it (a leading run
+// before the first launcher key live holds, or at the end when live holds none).
+func launcherOrder(live, launcher *object) []string {
+	var leading []string
+	following := map[string][]string{}
+	var held []string
+	for _, key := range launcher.orderedKeys() {
+		switch _, inLive := live.get(key); {
+		case inLive:
+			held = append(held, key)
+		case len(held) == 0:
+			leading = append(leading, key)
+		default:
+			anchor := held[len(held)-1]
+			following[anchor] = append(following[anchor], key)
+		}
+	}
+	isHeld := make(map[string]bool, len(held))
+	for _, key := range held {
+		isHeld[key] = true
+	}
+	var order []string
+	next := 0
+	for _, key := range live.orderedKeys() {
+		if !isHeld[key] {
+			order = append(order, key)
+			continue
+		}
+		if next == 0 {
+			order = append(order, leading...)
+		}
+		key = held[next]
+		next++
+		order = append(order, key)
+		order = append(order, following[key]...)
+	}
+	if len(held) == 0 {
+		order = append(order, leading...)
+	}
+	return order
 }
