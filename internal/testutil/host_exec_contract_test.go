@@ -261,13 +261,10 @@ func directLaunchIsSanctioned(
 		// The call is only part of its statement's work (`collect(execCommand(...))`).
 		// A marker that opens, closes or covers that statement sanctions the
 		// statement, not this launch, so only the launch's own marker lines count.
-		return markers.rangeHas(first, last)
+		return markers.rangeHas(first, last) || markers.standaloneAboveHas(first)
 	}
 	if markers.rangeHas(first, last) || markers.standaloneAboveHas(first) {
 		return true
-	}
-	if column, ok := markers.columns[fset.Position(call.End()).Line]; ok && column > fset.Position(call.Pos()).Column {
-		return true // the marker closes the call on its last line
 	}
 	if statement == nil {
 		// A package-level initializer is the whole declaration, so a marker anywhere
@@ -777,8 +774,9 @@ func (process) Output() []byte { return nil }
 func collect(processes ...any) {}
 
 func run() {
-	//hostexec:allow collecting the results is not itself a host command
-	collect(exec.Command("git", "status").Output())
+	collect(
+		exec.Command("git", "status").Output(),
+	) //hostexec:allow collecting the results is not itself a host command
 }
 `,
 			want: []string{"exec.Command(git)"},
@@ -861,11 +859,52 @@ var execCommand = exec.Command //hostexec:allow the desktop handler is the only 
 func collect(args ...any) {}
 
 func run() {
-	//hostexec:allow collecting the results is not itself a host command
-	collect(execCommand("git", "status"))
+	collect(
+		execCommand("git", "status"),
+	) //hostexec:allow collecting the results is not itself a host command
 }
 `,
 			want: []string{"exec.Command(git)"},
+		},
+		{
+			name: "a seam launch nested with its own standalone marker is sanctioned",
+			file: `package example
+
+import "os/exec"
+
+var execCommand = exec.Command //hostexec:allow the desktop handler is the only portable opener
+
+func collect(args ...any) {}
+
+func run() {
+	collect(
+		//hostexec:allow the nested launch is deliberate
+		execCommand("git", "status"),
+	)
+}
+`,
+			want: nil,
+		},
+		{
+			name: "a direct launch nested with its own standalone marker is sanctioned",
+			file: `package example
+
+import "os/exec"
+
+type process struct{}
+
+func (process) Output() []byte { return nil }
+
+func collect(args ...any) {}
+
+func run() {
+	collect(
+		//hostexec:allow the nested launch is deliberate
+		exec.Command("git", "status").Output(),
+	)
+}
+`,
+			want: nil,
 		},
 		{
 			name: "a seam launch wrapped in a marked call still needs its own marker",
