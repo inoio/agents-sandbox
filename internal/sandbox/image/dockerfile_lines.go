@@ -11,10 +11,10 @@ import (
 // heredocDirectives are the Dockerfile instructions that may declare a heredoc,
 // mirroring BuildKit's parser; ONBUILD can wrap one of them.
 var heredocDirectives = map[string]struct{}{
-	runInstruction:  {},
-	copyInstruction: {},
-	addInstruction:  {},
-	"ONBUILD":       {},
+	runInstruction:     {},
+	copyInstruction:    {},
+	addInstruction:     {},
+	onbuildInstruction: {},
 }
 
 // heredocOperator matches a BuildKit heredoc word: an optional file descriptor,

@@ -271,6 +271,9 @@ func (p parsedProjectDockerfile) reservedStageReferenceError() error {
 	escape := escapeToken(p.lines)
 	for _, i := range p.instructionLines {
 		keyword, rest := instruction(logicalInstructionText(p.lines, i, escape))
+		if keyword == onbuildInstruction {
+			keyword, rest = instruction(rest)
+		}
 		stageFroms, ok := reservedStageFroms(keyword)
 		if !ok {
 			continue
