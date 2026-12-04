@@ -279,6 +279,76 @@ func TestSourceDirsMirrorResolvedSource(t *testing.T) {
 	}
 }
 
+func TestLoadConfigFilesRetiresADropInCopyWhetherProvisioningIsOnOrOff(t *testing.T) {
+	for _, provisionHostConfig := range []bool{true, false} {
+		t.Run(fmt.Sprintf("provision-host-config=%v", provisionHostConfig), func(t *testing.T) {
+			configpathstest.WithMockConfigPaths(t)
+			hostHome := t.TempDir()
+			vmHome := t.TempDir()
+			ocConfig := filepath.Join(hostHome, ".config/opencode")
+			if err := os.MkdirAll(ocConfig, 0o755); err != nil {
+				t.Fatal(err)
+			}
+			testutil.WriteFile(t, ocConfig, "service.json", `{"password":"host"}`)
+
+			ui := termiotest.NewTestMock(t)
+			cf, err := LoadConfigFilesForHost(
+				agent.Resolve(opencodeTestAgent()), "", hostHome, vmHome, &ui, provisionHostConfig,
+			)
+			if err != nil {
+				t.Fatalf("LoadConfigFilesForHost: %v", err)
+			}
+
+			serviceFile := filepath.Join(vmHome, ".config", "opencode", "service.json")
+			if !slices.Contains(cf.Retired, serviceFile) {
+				t.Errorf("Retired = %v, want it to hold %s", cf.Retired, serviceFile)
+			}
+			if slices.Contains(cf.Remove, serviceFile) {
+				t.Errorf("Remove = %v, want %s only in Retired, so Materialize keeps it", cf.Remove, serviceFile)
+			}
+			if _, copied := cf.Provisioned[serviceFile]; copied {
+				t.Errorf("Provisioned holds %s, want it never copied", serviceFile)
+			}
+		})
+	}
+}
+
+func TestLoadConfigFilesLeavesARetiredPathToItsExplicitTarget(t *testing.T) {
+	for name, writeExplicitTarget := range map[string]func(t *testing.T, cp configpaths.ConfigPaths){
+		"home entry": func(t *testing.T, cp configpaths.ConfigPaths) {
+			testutil.WritePath(t, filepath.Join(cp.ProjectConfigDir(), "service.json"), `{"password":"own"}`)
+			testutil.WriteFile(t, cp.ProjectConfigDir(), "config.yaml",
+				"home:\n"+
+					"  .config/opencode/service.json:\n"+
+					"    source: service.json\n"+
+					"    keep-login: true\n")
+		},
+		"mirror": func(t *testing.T, cp configpaths.ConfigPaths) {
+			mirrorDir := configpathstest.CreateDir(filepath.Join(cp.ProjectConfigDirAbs(), "opencode"))
+			testutil.WriteFile(t, mirrorDir, "service.json", `{"password":"own"}`)
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			configpathstest.WithMockConfigPaths(t)
+			writeExplicitTarget(t, configpaths.Get())
+
+			ui := termiotest.NewTestMock(t)
+			cf, err := LoadConfigFiles(agent.Resolve(opencodeTestAgent()), "", &ui, true)
+			if err != nil {
+				t.Fatalf("LoadConfigFiles: %v", err)
+			}
+
+			serviceFile := "/home/dev/.config/opencode/service.json"
+			if slices.Contains(cf.Retired, serviceFile) {
+				t.Errorf("Retired = %v, want %s left to its explicit target", cf.Retired, serviceFile)
+			}
+			if cf.HomeFiles[serviceFile] == nil && cf.Mirror[serviceFile] == nil {
+				t.Errorf("no home or mirror file at %s", serviceFile)
+			}
+		})
+	}
+}
+
 // TestLoadConfigFilesRemovesStaleConfigWithSnippets verifies that when snippets
 // produce a merged config, the config-file family is excluded from the drop-in
 // copy and marked for removal so host config cannot shadow the merged config,

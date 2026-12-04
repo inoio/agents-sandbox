@@ -284,6 +284,20 @@ func TestProvisionJoinsErrors(t *testing.T) {
 	}
 }
 
+func TestProvisionRemovesTheRetiredPathsFromTheVM(t *testing.T) {
+	serviceFile := "/home/dev/.config/opencode/service.json"
+	fs := msbtest.NewTestFS(map[string][]byte{serviceFile: []byte(`{"password":"host"}`)})
+	sb := &msbtest.MockSandbox{FSValue_: fs, ShellCalls: &[]string{}}
+	cf := &ConfigFiles{Retired: []string{serviceFile}}
+
+	if err := Provision(context.Background(), sb, cf, testLogger(t)); err != nil {
+		t.Fatalf("Provision: %v", err)
+	}
+	if !slices.Equal(fs.Removed, []string{serviceFile}) {
+		t.Errorf("Removed = %v, want %s", fs.Removed, serviceFile)
+	}
+}
+
 // TestProvisionRemovesStalePaths verifies that Provision removes the marked
 // stale paths before writing the merged config.
 func TestProvisionRemovesStalePaths(t *testing.T) {

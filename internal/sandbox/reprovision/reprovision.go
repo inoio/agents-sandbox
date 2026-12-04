@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 
@@ -52,7 +53,7 @@ func Provision(ctx context.Context, sb msb.SandboxExecutor, cf *ConfigFiles, ui 
 	// Remove stale config first so it cannot shadow the files written below.
 	// Best-effort: a stale sibling of the main config only shadows it, so a
 	// failed removal is non-fatal.
-	removeStalePaths(ctx, fs, cf.Remove, ui)
+	removeStalePaths(ctx, fs, slices.Concat(cf.Remove, cf.Retired), ui)
 	store := &sandboxConfigStore{ctx: ctx, sb: sb, fs: fs, written: &paths}
 	if err := reconcileMainConfig(store, cf); err != nil {
 		return fmt.Errorf("write the agent's main config: %w", err)
