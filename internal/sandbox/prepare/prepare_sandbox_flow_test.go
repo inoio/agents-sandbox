@@ -2326,9 +2326,8 @@ func mustIdentity(t testing.TB, cwd string) git.Identity {
 }
 
 // assertDetachedHelperLaunch fails the test unless the recorded detached calls
-// are exactly one launch of binary under the helper marker; the marker shape is
-// what the kill path matches on, so the callers (dockerd, the daemon) are pinned
-// to it.
+// are exactly one direct launch of binary; the helper binary is what the kill
+// path matches on, so the callers (dockerd, the daemon) are pinned to it.
 func assertDetachedHelperLaunch(t *testing.T, calls []msbtest.MockDetachedCall, binary string) {
 	t.Helper()
 	if len(calls) != 1 {
