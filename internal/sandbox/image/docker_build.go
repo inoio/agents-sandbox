@@ -505,11 +505,7 @@ func assembleBuildCACertificates(configured []string, projectRoot string) (strin
 		if projectRoot == "" {
 			return "", fmt.Errorf("build CA certificates: project root is unknown")
 		}
-		absoluteRoot, err := filepath.Abs(projectRoot)
-		if err != nil {
-			return "", fmt.Errorf("resolve project root %s: %w", projectRoot, err)
-		}
-		root, err := filepath.EvalSymlinks(absoluteRoot)
+		root, err := filepath.EvalSymlinks(projectRoot)
 		if err != nil {
 			return "", fmt.Errorf("resolve project root %s: %w", projectRoot, err)
 		}
@@ -597,6 +593,10 @@ func readBuildCACertificate(projectRoot, path string) ([]byte, error) {
 	return data, nil
 }
 
+// statPath is os.Stat, a package var so a test can drive pathWithinRoot's
+// stat-failure branches without relying on a filesystem race.
+var statPath = os.Stat
+
 // pathWithinRoot reports whether path is root or lies below it, comparing real
 // filesystem identity rather than path strings. The inode comparison keeps the
 // check correct on a case-insensitive filesystem (APFS), where
@@ -609,13 +609,13 @@ func pathWithinRoot(root, path string) (bool, error) {
 	if !filepath.IsAbs(path) {
 		return false, fmt.Errorf("path %s is not absolute", path)
 	}
-	rootInfo, err := os.Stat(root)
+	rootInfo, err := statPath(root)
 	if err != nil {
 		return false, fmt.Errorf("stat project root %s: %w", root, err)
 	}
 	current := filepath.Clean(path)
 	for {
-		currentInfo, err := os.Stat(current)
+		currentInfo, err := statPath(current)
 		if err != nil {
 			return false, fmt.Errorf("stat %s: %w", current, err)
 		}

@@ -1469,6 +1469,108 @@ func TestAssembleBuildCACertificatesRejectsAnEmptyEntry(t *testing.T) {
 	}
 }
 
+// TestAssembleBuildCACertificatesRequiresAProjectRootForConfiguredFiles pins the
+// guard for a direct call with configured entries but no bind root.
+func TestAssembleBuildCACertificatesRequiresAProjectRootForConfiguredFiles(t *testing.T) {
+	_, err := assembleBuildCACertificates([]string{"corp.pem"}, "")
+	if err == nil || !strings.Contains(err.Error(), "project root is unknown") {
+		t.Fatalf("error = %v, want the missing-project-root error", err)
+	}
+}
+
+// TestAssembleBuildCACertificatesFailsOnUnresolvableProjectRoot pins that a bind
+// root that cannot be resolved fails before any configured entry is read.
+func TestAssembleBuildCACertificatesFailsOnUnresolvableProjectRoot(t *testing.T) {
+	root := filepath.Join(t.TempDir(), "missing")
+	_, err := assembleBuildCACertificates([]string{"corp.pem"}, root)
+	if err == nil || !strings.Contains(err.Error(), "resolve project root") {
+		t.Fatalf("error = %v, want the resolve-project-root error", err)
+	}
+}
+
+// TestAssembleBuildCACertificatesFailsWhenTheWorkingDirectoryIsGone pins that a
+// relative configured path whose absolute form cannot be computed fails as a
+// read error instead of reading an unresolved spelling.
+func TestAssembleBuildCACertificatesFailsWhenTheWorkingDirectoryIsGone(t *testing.T) {
+	projectRoot := t.TempDir()
+	dir := t.TempDir()
+	t.Chdir(dir)
+	if err := os.Remove(dir); err != nil {
+		t.Skipf("cannot remove cwd: %v", err)
+	}
+
+	_, err := assembleBuildCACertificates([]string{"corp.pem"}, projectRoot)
+	if err == nil || !strings.Contains(err.Error(), readBuildCAMessage) {
+		t.Fatalf("error = %v, want the read error from the failed absolute path", err)
+	}
+}
+
+// TestPathWithinRootReportsStatFailures pins the stat-error branches of the
+// containment walk through the statPath seam, without depending on a filesystem
+// race.
+func TestPathWithinRootReportsStatFailures(t *testing.T) {
+	root := t.TempDir()
+	candidate := filepath.Join(root, "ca.pem")
+	statErr := errors.New("stat boom")
+
+	t.Run("project root", func(t *testing.T) {
+		previous := statPath
+		t.Cleanup(func() { statPath = previous })
+		statPath = func(name string) (os.FileInfo, error) {
+			if name == root {
+				return nil, statErr
+			}
+			return os.Stat(name)
+		}
+
+		_, err := pathWithinRoot(root, candidate)
+		if !errors.Is(err, statErr) || !strings.Contains(err.Error(), "stat project root") {
+			t.Fatalf("error = %v, want the root stat failure", err)
+		}
+	})
+
+	t.Run("candidate", func(t *testing.T) {
+		previous := statPath
+		t.Cleanup(func() { statPath = previous })
+		statPath = func(name string) (os.FileInfo, error) {
+			if name == candidate {
+				return nil, statErr
+			}
+			return os.Stat(name)
+		}
+
+		_, err := pathWithinRoot(root, candidate)
+		if !errors.Is(err, statErr) || !strings.Contains(err.Error(), "stat "+candidate) {
+			t.Fatalf("error = %v, want the candidate stat failure", err)
+		}
+	})
+}
+
+// TestReadBuildCACertificateReportsAContainmentCheckError pins that a stat
+// failure during the containment walk is reported by the reader, not ignored.
+func TestReadBuildCACertificateReportsAContainmentCheckError(t *testing.T) {
+	projectRoot := t.TempDir()
+	caPath := writeCertificatePEM(t, t.TempDir(), "ca.pem", "outside")
+	realPath, err := filepath.EvalSymlinks(caPath)
+	if err != nil {
+		t.Fatalf("resolve %s: %v", caPath, err)
+	}
+	statErr := errors.New("stat boom")
+	previous := statPath
+	t.Cleanup(func() { statPath = previous })
+	statPath = func(name string) (os.FileInfo, error) {
+		if name == realPath {
+			return nil, statErr
+		}
+		return os.Stat(name)
+	}
+
+	_, err = readBuildCACertificate(projectRoot, caPath)
+	if !errors.Is(err, statErr) || !strings.Contains(err.Error(), "check build CA certificate") {
+		t.Fatalf("error = %v, want the containment check error", err)
+	}
+}
+
 // TestAssembleBuildCACertificatesFailsOnConfiguredFileWithoutCertificate pins
 // that an explicit CA file holding no certificate is an error naming the file.
 func TestAssembleBuildCACertificatesFailsOnConfiguredFileWithoutCertificate(t *testing.T) {
