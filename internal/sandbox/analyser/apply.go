@@ -725,21 +725,12 @@ func removeNewBindings(newBindings []plannedWrite) error {
 	return errors.Join(errs...)
 }
 
-// replacedTargets returns the paths the finding's managed-config and per-slug
-// home-file writes replace.
+// replacedTargets returns the paths the finding's managed-config writes
+// replace. A home-file write never replaces one: an already configured target
+// refuses it.
 func replacedTargets(finding Finding, opts ApplyOptions) []string {
 	var targets []string
 	for _, write := range finding.Writes {
-		if write.HomeFile != nil {
-			targets = append(
-				targets,
-				filepath.Join(
-					opts.Paths.UserSlugConfigDir(opts.Slug),
-					configpaths.HomeFileDirName,
-					write.HomeFile.Name,
-				),
-			)
-		}
 		if dir, refusal := managedConfigDir(opts); write.ManagedConfig != nil && refusal == nil {
 			targets = append(targets, filepath.Join(dir, write.ManagedConfig.Name))
 		}

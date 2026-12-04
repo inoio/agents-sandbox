@@ -76,8 +76,9 @@ plan is rebuilt under that lock. Every existing declaration of the name, structu
 (`envsecret.SpecsCompatible`: value, placeholder, case-folded host and header-field sets, no any-host flag); then the
 write is dropped and the declaration reused. Any other declaration refuses the secret, never overwriting, widening,
 or narrowing it. A name no user scope declares is refused while a file reaching the VM from a user scope already
-references it — any agent's config dir, or the source of any `home:` entry the scope provisions, read through symlinks
-as the merge and the mirror read them — other than a file the same finding replaces, so a new secret never activates an
+references it — any agent's config dir, read through symlinks as the merge and the mirror read it, or the source of any
+`home:` entry the scope provisions, searched only where provisioning copies it (a readable regular file, whatever its
+size) — other than a file the same finding replaces, recognized through symlinks, so a new secret never activates an
 older reference. A reference is the name as a whole word, which covers `$NAME`, `${NAME…}`, `{env:NAME}`, and a bare or
 quoted name a harness reads a variable's name from; an unrelated mention over-refuses, and Markdown is prose and not
 read. Unreadable state refuses. If a later write of the finding fails, the secret it newly bound is removed again; a

@@ -6,6 +6,7 @@
 package secretbinding
 
 import (
+	"bufio"
 	"errors"
 	"fmt"
 	"io/fs"
@@ -17,7 +18,6 @@ import (
 
 	"github.com/inoio/agents-sandbox/internal/agent"
 	"github.com/inoio/agents-sandbox/internal/configpaths"
-	"github.com/inoio/agents-sandbox/internal/configread"
 	"github.com/inoio/agents-sandbox/internal/homeconfig"
 	"github.com/inoio/agents-sandbox/internal/sandbox/envsecret"
 )
@@ -113,20 +113,46 @@ func userScopes(paths configpaths.ConfigPaths, slug string) []configpaths.Config
 // agent config file or a provisioned home source — other than a replaced one,
 // that references envVar, or "" when none does.
 func referencingConfig(scopes []configpaths.ConfigScope, envVar string, replaced []string) (string, error) {
-	scan := referenceScan{reference: referencePattern(envVar), replaced: replaced, visited: map[string]bool{}}
+	scan := referenceScan{
+		reference: referencePattern(envVar),
+		replaced:  resolvedPaths(replaced),
+		visited:   map[string]bool{},
+	}
 	for _, scope := range scopes {
-		roots, err := referenceRoots(scope)
-		if err != nil {
-			return "", err
-		}
-		for _, root := range roots {
-			found, err := scan.first(root)
+		for _, dir := range agentConfigDirs(scope) {
+			found, err := scan.first(dir)
 			if err != nil || found != "" {
 				return found, err
 			}
 		}
+		sources, err := homeSources(scope)
+		if err != nil {
+			return "", err
+		}
+		for _, source := range sources {
+			if found := scan.homeSource(source); found != "" {
+				return found, nil
+			}
+		}
 	}
 	return "", nil
+}
+
+// resolvedPaths resolves each path through its symlinks, keeping a path that
+// does not resolve as it is, so a file is recognized whichever path reaches it.
+func resolvedPaths(paths []string) []string {
+	resolved := make([]string, 0, len(paths))
+	for _, path := range paths {
+		resolved = append(resolved, resolvedPath(path))
+	}
+	return resolved
+}
+
+func resolvedPath(path string) string {
+	if resolved, err := filepath.EvalSymlinks(path); err == nil {
+		return resolved
+	}
+	return path
 }
 
 // referencePattern matches envVar as a whole word. That covers every form a
@@ -138,12 +164,11 @@ func referencePattern(envVar string) *regexp.Regexp {
 	return regexp.MustCompile(`\b` + regexp.QuoteMeta(envVar) + `\b`)
 }
 
-// referenceRoots returns every path of a scope whose files reach the VM: each
-// built-in agent's config dir, by its primary and alias names, whichever agent
-// the transfer runs for, and the source of each home: entry the scope's config
-// provisions.
-func referenceRoots(scope configpaths.ConfigScope) ([]string, error) {
-	var roots []string
+// agentConfigDirs returns each built-in agent's config dir in scope, by its
+// primary and alias names: a reference there reaches the VM, whichever agent
+// the transfer runs for.
+func agentConfigDirs(scope configpaths.ConfigScope) []string {
+	var dirs []string
 	for _, name := range agent.Names() {
 		profile, _ := agent.Lookup(name)
 		dirNames, err := agent.ConfigDirNames(profile)
@@ -151,18 +176,26 @@ func referenceRoots(scope configpaths.ConfigScope) ([]string, error) {
 			continue
 		}
 		for _, dirName := range dirNames {
-			roots = append(roots, scope.AgentConfigDir(dirName))
+			dirs = append(dirs, scope.AgentConfigDir(dirName))
 		}
 	}
+	slices.Sort(dirs)
+	return slices.Compact(dirs)
+}
+
+// homeSources returns the host source of each home: entry scope's config
+// provisions.
+func homeSources(scope configpaths.ConfigScope) ([]string, error) {
 	manifest, _, err := homeconfig.ReadHomeFromConfigDir(scope.Dir)
 	if err != nil {
 		return nil, err
 	}
+	sources := make([]string, 0, len(manifest))
 	for target, entry := range manifest {
-		roots = append(roots, homeconfig.ResolveManifestSource(target, entry.Source, scope.Dir))
+		sources = append(sources, homeconfig.ResolveManifestSource(target, entry.Source, scope.Dir))
 	}
-	slices.Sort(roots)
-	return slices.Compact(roots), nil
+	slices.Sort(sources)
+	return sources, nil
 }
 
 // referenceScan searches files for a reference. It follows symlinks, as the
@@ -188,14 +221,36 @@ func (scan referenceScan) first(path string) (string, error) {
 	if info.IsDir() {
 		return scan.firstInDir(path)
 	}
-	if !info.Mode().IsRegular() || isMarkdown(path) || slices.Contains(scan.replaced, path) {
+	if !info.Mode().IsRegular() || isMarkdown(path) {
 		return "", nil
 	}
-	data, err := configread.ReadFile(path)
+	return scan.matchFile(path)
+}
+
+// homeSource returns source when it references the variable. Provisioning
+// copies a regular file and skips a source it cannot read or that is a
+// directory, so only a readable regular file is searched, whatever its size.
+func (scan referenceScan) homeSource(source string) string {
+	info, err := os.Stat(source)
+	if err != nil || !info.Mode().IsRegular() {
+		return ""
+	}
+	found, _ := scan.matchFile(source)
+	return found
+}
+
+// matchFile searches one file, unless it is one the transfer replaces. It
+// streams the file, so a large one is searched rather than refused.
+func (scan referenceScan) matchFile(path string) (string, error) {
+	if slices.Contains(scan.replaced, resolvedPath(path)) {
+		return "", nil
+	}
+	file, err := os.Open(path)
 	if err != nil {
 		return "", fmt.Errorf("read %s: %w", path, err)
 	}
-	if scan.reference.Match(data) {
+	defer file.Close()
+	if scan.reference.MatchReader(bufio.NewReader(file)) {
 		return path, nil
 	}
 	return "", nil

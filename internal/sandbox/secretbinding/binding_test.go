@@ -3,6 +3,7 @@ package secretbinding
 import (
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/require"
@@ -274,4 +275,56 @@ func TestDecideReadsTheProvisionedHomeSources(t *testing.T) {
 	_, err := Decide(request(paths))
 
 	require.Error(t, err)
+}
+
+// TestDecideReadsHomeSourcesAsProvisioningDoes pins that a home: source is
+// searched only where provisioning copies it: a large file is searched rather
+// than refused, and a directory or an unreadable file, which provisioning
+// skips, neither refuses nor is searched.
+func TestDecideReadsHomeSourcesAsProvisioningDoes(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	paths := configpaths.Get()
+	slugDir := paths.UserSlugConfigDir(testSlug)
+	sources := t.TempDir()
+	large := filepath.Join(sources, "large.bin")
+	writeFile(t, large, strings.Repeat("x", 17<<20))
+	writeFile(t, filepath.Join(sources, "dir", "nested.json"), `{"k":"${KEY}"}`)
+	unreadable := filepath.Join(sources, "unreadable.json")
+	writeFile(t, unreadable, `{"k":"${KEY}"}`)
+	require.NoError(t, os.Chmod(unreadable, 0o000))
+	writeFile(t, filepath.Join(slugDir, "config.yaml"), "home:\n"+
+		"  .local/bin/tool: "+large+"\n"+
+		"  .dir: "+filepath.Join(sources, "dir")+"\n"+
+		"  .unreadable.json: "+unreadable+"\n"+
+		"  .missing: "+filepath.Join(sources, "missing")+"\n")
+
+	decision, err := Decide(request(paths))
+
+	require.NoError(t, err)
+	if os.Geteuid() != 0 {
+		require.Equal(t, Write, decision.Outcome)
+	}
+
+	writeFile(t, large, strings.Repeat("x", 17<<20)+" ${KEY}")
+
+	decision, err = Decide(request(paths))
+
+	require.NoError(t, err)
+	require.Equal(t, Conflict, decision.Outcome, "a large provisioned file is searched to its end")
+}
+
+// TestDecideRecognizesAReplacedFileThroughASymlinkedDir pins that a file the
+// transfer replaces is recognized when a symlinked alias dir reaches it first.
+func TestDecideRecognizesAReplacedFileThroughASymlinkedDir(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	paths := configpaths.Get()
+	slugDir := paths.UserSlugConfigDir(testSlug)
+	replaced := filepath.Join(slugDir, "opencode2", "opencode.json")
+	writeFile(t, replaced, `{"apiKey":"${KEY}"}`)
+	require.NoError(t, os.Symlink(filepath.Join(slugDir, "opencode2"), filepath.Join(slugDir, "opencode")))
+
+	decision, err := Decide(request(paths, replaced))
+
+	require.NoError(t, err)
+	require.Equal(t, Write, decision.Outcome)
 }

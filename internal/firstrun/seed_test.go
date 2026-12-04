@@ -1228,3 +1228,53 @@ func TestInstallHostFileKeepsASecretAnEarlierFileInstalled(t *testing.T) {
 	require.Error(t, err)
 	require.Contains(t, readSeedSecrets(t, scopeDir), "MOONSHOT_API_KEY")
 }
+
+// TestSeedFromHostRemovesTheSecretsOfAPartialSecretWrite pins that a file whose
+// second secret cannot be written takes back the first one it newly bound.
+func TestSeedFromHostRemovesTheSecretsOfAPartialSecretWrite(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	paths := configpaths.Get()
+	scopeDir := paths.UserSlugConfigDir("widget-abc")
+	run := testSeedRun(paths, scopeDir, filepath.Join(scopeDir, "hermes"))
+	file := admittedFile{newBindings: []readback.Credential{
+		{EnvVar: "FIRST_KEY", Value: "sk-first", Hosts: []string{"a.example"}},
+		{EnvVar: "SECOND_KEY", Value: "", Hosts: []string{"b.example"}},
+	}}
+
+	_, err := run.installHostFile(file, map[string]bool{})
+
+	require.Error(t, err)
+	require.NotContains(t, readSeedSecrets(t, scopeDir), "FIRST_KEY")
+}
+
+// TestSeedFromHostAdmitsTheRestAgainAfterAFailedFile pins that a file whose
+// install fails keeps its older copy, and the files after it are decided again
+// against that copy: here its reference refuses the next file's new secret.
+func TestSeedFromHostAdmitsTheRestAgainAfterAFailedFile(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	paths := configpaths.Get()
+	scopeDir := paths.UserSlugConfigDir("widget-abc")
+	targetDir := filepath.Join(scopeDir, "hermes")
+	run := testSeedRun(paths, scopeDir, targetDir)
+	// The first file's managed copy is a directory, so writing it fails; its
+	// older content references the second file's secret.
+	require.NoError(t, os.MkdirAll(filepath.Join(targetDir, "first.yaml"), 0o700))
+	require.NoError(t, os.WriteFile(filepath.Join(targetDir, "first.yaml", "older.yaml"),
+		[]byte("api_key: ${SECOND_KEY}\n"), 0o600))
+	prepared := []preparedFile{
+		{hostPath: "/host/first.yaml", path: "first.yaml", placeholdered: "a: 1\n"},
+		{
+			hostPath: "/host/second.yaml", path: "second.yaml",
+			credentials:   []readback.Credential{{EnvVar: "SECOND_KEY", Value: "sk-2", Hosts: []string{"b.example"}}},
+			placeholdered: "api_key: ${SECOND_KEY}\n",
+		},
+	}
+
+	migrated, failed, unbound := run.install(prepared)
+
+	require.Zero(t, migrated)
+	require.Equal(t, []string{"/host/first.yaml"}, failed)
+	require.Len(t, unbound, 1)
+	require.Contains(t, unbound[0], "/host/second.yaml")
+	require.NoFileExists(t, filepath.Join(scopeDir, "env.secret.yaml"))
+}
