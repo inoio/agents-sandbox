@@ -25,7 +25,7 @@ and evidence sit in the referenced section.
 | D4a | `npm` tied to its provider | proposed | the provider's own snapshot `npm` value, or `@ai-sdk/openai-compatible` for a custom id | §2 D4 |
 | D5 | Finite settings and display names | decided | rows for closed domains; names accepted within a bound | §2 |
 | D6 | Endpoints on the write-back | decided | `baseURL` and `mcp.*` unchanged | §2 |
-| D6a | Credential binding of `apiKey` | proposed | scope must cover the provider's endpoint host; managed reference unchanged | §2 D6 |
+| D6a | Credential binding of `apiKey` | proposed | scope must cover the provider's endpoint host; managed reference unchanged | §2 D6a |
 | D7 | Remote MCP on the seed | decided, list unwritten | an MCP path list with sources; unreviewed until written | §2 |
 | D8 | New providers and keys on the write-back | decided | individual consent, outside "Save all" | §2 |
 | D9 | User-authorized paths on the write-back | decided | held at their managed value | §2 |
@@ -90,8 +90,9 @@ and evidence sit in the referenced section.
 ## 1. Parser decision (decided 2026-12-03)
 
 **JSON family: `github.com/tailscale/hujson` → `Standardize` → `encoding/json/jsontext`.** hujson accepts
-exactly the JSONC subset; `Standardize` blank-fills comments and trailing commas with spaces, so line numbers
-and byte offsets stay those of the source. `jsontext` (stdlib, importable without an experiment flag on the
+the JSONC subset, except a `//` comment that ends the file without a newline (it reports an unexpected EOF;
+the transfer appends a newline first, which moves no offset); `Standardize` blank-fills comments and trailing commas with spaces, so line numbers
+and byte offsets stay those of the input it receives; diagnostics add back the length of a stripped BOM (§5). `jsontext` (stdlib, importable without an experiment flag on the
 pinned Go 1.27) then reads the standardized bytes as tokens, refuses duplicate member names, including escaped
 spellings, and yields offsets and JSON Pointers. The ordered tree is built from those tokens, with member names
 and strings decoded once (P1): hujson is the comment stripper only, so there is one interpretation of the
@@ -102,7 +103,7 @@ ordinary launcher loading only. Options considered and rejected: a hand-written 
 
 **YAML: `go.yaml.in/yaml/v4` `Node` API, no new dependency.** It keeps order, line/column, anchors, and aliases,
 but does **not** report duplicate keys at node level, and `Unmarshal` silently ignores a second document. The
-transfer walker therefore refuses duplicate keys, anchors/aliases, and any document after the first itself.
+transfer walker therefore refuses duplicate keys, anchors/aliases, tags, and any document after the first itself.
 A mapping key must be a scalar that resolves to `!!str`, so `true`, `1`, or `01` as a key refuses, and
 duplicates are compared on the decoded string, not on `Node.Value` spellings.
 
@@ -123,7 +124,8 @@ re-probe on a version bump). Probes ran the binary in a network-less container w
 | `//` and `/* */` comments, trailing commas in objects and arrays | accepted | accepted |
 | comment markers inside a string | accepted | accepted |
 | unquoted key, single-quoted string, hex number | **whole file silently ignored** | refused |
-| trailing data, a second top-level value, unterminated comment | **whole file silently ignored** | refused |
+| trailing data, a second top-level value, unterminated `/*` comment | **whole file silently ignored** | refused |
+| a final `//` comment without a trailing newline (probed 2026-12-04) | accepted | hujson refuses it; the transfer appends a newline first |
 | duplicate key, also as `a`-escaped spelling | accepted, **last wins** | refused |
 | a leading UTF-8 BOM (probed 2026-12-04) | accepted | `Standardize` refuses it; the transfer strips one leading BOM first |
 
@@ -198,7 +200,8 @@ verbatim (the only unknown key probed). v1-only names with no observed v2 action
   opencode2 expands a reference embedded in any string. A recognised reference refuses
   (`unauthorized-reference`) unless its row authorizes that form; only `provider.<id>.options.apiKey` does (see
   its row). An unterminated opening (`{env:`, `{file:`, or `${` without a closing `}`) refuses the same way,
-  since the transfer cannot tell how the harness reads it. Probed: `{env:HOME}` in a display name was expanded;
+  since the transfer cannot tell how the harness reads it; this extends the contract's lexer and is amended
+  there when the clauses fold. A user-authorized path does not admit a reference either. Probed: `{env:HOME}` in a display name was expanded;
   `{file:` and `${` were not probed, and the rule assumes every string and every form. The permission pattern alphabet excludes `{`, `}`, and `$`.
 - **G2 — credential-bearing paths admit no finite-domain row.** `options.apiKey`, MCP `headers`, and
   `oauth.clientSecret` (and the other excluded paths) never match a boolean, number, or enum rule: a numeric or enum-looking value there is a
@@ -225,9 +228,9 @@ verbatim (the only unknown key probed). v1-only names with no observed v2 action
 |---|---|---|---|
 | `$schema` | exactly `https://opencode.ai/config.json` or `https://v2.opencode.ai/config.json` (both cited in the schema evidence guide) | copy | copy |
 | `provider.<id>` (v1) | G3 provider id | copy | existing managed providers; a new one through D8 |
-| `provider.<id>.npm` | a provider `npm` value in the snapshot (D4) | copy | unchanged (G4) |
+| `provider.<id>.npm` | a provider `npm` value in the snapshot (D4); proposed: that provider's own value (D4a) | copy | unchanged (G4) |
 | `provider.<id>.options.baseURL` | `http(s)`, no userinfo, query, or fragment; path empty, `/`, or on the D1 list | copy | unchanged (G4) |
-| `provider.<id>.options.apiKey` | literal → classified static credential; the launcher placeholder `${NAME}` (a declaration binding, `envsecret.PlaceholderFor`) or a user reference `{env:NAME}` → valid only when `NAME` is a declared or applied dependency whose scope covers this provider (D6); `{file:…}` and any other form refuse | literal → `${<ID>_API_KEY}` plus the secret declaration whose msb placeholder it is, at that AST location only | the managed reference unchanged (D6); a new key only through D8 |
+| `provider.<id>.options.apiKey` | literal → classified static credential; the launcher placeholder `${NAME}` (a declaration binding, `envsecret.PlaceholderFor`) or a user reference `{env:NAME}` → valid only when `NAME` is a declared or applied dependency whose scope covers this provider (D6a); `{file:…}` and any other form refuse | literal → `${<ID>_API_KEY}` plus the secret declaration whose msb placeholder it is, at that AST location only | the managed reference unchanged (D6a); a new key only through D8 |
 | `provider.<id>.options.setCacheKey` | boolean | copy | copy |
 | any other `options` member | none: options pass through to the SDK, headers included | **excluded** | **excluded** |
 | `provider.<id>.name`, `provider.<id>.models.<m>.name` | display name: printable, at most 64 characters, G1 and the existing shape refusals (D5) | copy | copy |
@@ -283,10 +286,12 @@ display name or permission pattern can hold a token inside its allowed alphabet,
   alphabet plus the shape refusals passes; stated limitation: a token inside that alphabet is indistinguishable
   from a pattern. On the write-back the whole rule group must be unchanged (G4): under last-match-wins a removal
   or a reordering widens access as surely as a new rule.
-- **D4 — code selectors (2026-12-03): unchanged on write-back.** `npm` must equal that provider's own snapshot
-  `npm` value, or `@ai-sdk/openai-compatible` for a provider id outside the snapshot (27 distinct values on
-  2026-12-03, 285 of 326 providers on `@ai-sdk/openai-compatible`; tying it to the provider is D4a, proposed); `plugins` elements are npm
-  registry names; `shell` names a standard shell. On the write-back all three must be unchanged (G4).
+- **D4 — code selectors (2026-12-03): unchanged on write-back.** `npm` must be a snapshot `npm` value (27
+  distinct values on 2026-12-03, 285 of 326 providers on `@ai-sdk/openai-compatible`); `plugins` elements are
+  npm registry names; `shell` names a standard shell. On the write-back all three must be unchanged (G4).
+- **D4a — `npm` tied to its provider (proposed).** `npm` must equal that provider's own snapshot `npm` value,
+  or `@ai-sdk/openai-compatible` for a provider id outside the snapshot, since any of the 27 packages would
+  otherwise be accepted for any provider.
 - **D5 — finite domains and display names (2026-12-03).** Rows for booleans, closed sets, and bounded numbers on
   non-credential paths; display names are accepted within a length bound, G1, and the shape refusals, with the
   stated limitation that a secret written as a display name passes.
@@ -294,8 +299,8 @@ display name or permission pattern can hold a token inside its allowed alphabet,
   on the write-back (G4): a changed endpoint would redirect the provider's secret, a new MCP server adds a tool
   source to every later VM. `model`, `small_model`, `enabled_providers`, `disabled_providers`, and
   `websearch.provider` may change within their domains, since they cannot redirect a secret (they can redirect
-  data: O7). **Credential
-  binding** follows from the same rule: a provider's `apiKey` reference must name a secret whose host scope
+  data: O7).
+- **D6a — credential binding of `apiKey` (proposed).** It follows from D6: a provider's `apiKey` reference must name a secret whose host scope
   covers that provider's endpoint host (seed and write-back): the `baseURL` host, else the host of the
   provider's `api` URL in the snapshot; with neither, the credential refuses (`credential-unclassified`), never
   an any-host scope. On the write-back a managed reference must be unchanged; any different candidate value,
@@ -388,11 +393,14 @@ One entry point in `internal/configdecode`, separate from ordinary launcher load
   without a depth limit: at the 256 KiB worst case (262 144 nested `[`) `hujson.Parse` peaks at about 439 MB
   RSS (measured in review: 50 000 → 112 MB, 100 000 → 221 MB, 200 000 → 438 MB), and stack exhaustion in Go is
   fatal, not a recoverable panic. Only a pre-parse bound protects the parse, so a bracket-depth scan that skips
-  strings and comments refuses depth above 64 (`limit-exceeded`) before hujson sees the input.
+  strings and comments refuses depth above 64 (`limit-exceeded`) before hujson sees the input. The scan is a
+  bound only: it decides nothing about acceptance, which stays with hujson and jsontext, so it is not the
+  second grammar §1 rejects. Because an under-count would reopen the recursion hole, a differential fuzz test
+  requires that the scan never reports less depth than hujson's parsed tree.
 - `Encode(document)` serializes the checked tree in the source format family, members in order, comments
   removed. Classification, policy authorization, and credential replacement all operate on the same tree; the
   original bytes are never emitted.
-- JSON family: strip one leading UTF-8 BOM → bracket-depth scan → `hujson.Standardize` (one hujson parse) →
+- JSON family: strip one leading UTF-8 BOM → append a newline → bracket-depth scan → `hujson.Standardize` (one hujson parse) →
   `jsontext` token read building the tree (duplicate refusal, decoded names). Policy rows match decoded member
   names only, so `"\u0061piKey"` is `apiKey` and refuses as `excluded-path`, never as an unknown path the user
   tier could admit. YAML: `Node` walk refusing duplicate
@@ -409,7 +417,7 @@ order, numbered per document; an unreviewed entry renders at its first unnamed s
 | `harness-unsupported` | the harness has no reviewed transfer policy |
 | `unsupported-format` | the file's format has no strict parser yet (TOML) |
 | `invalid-syntax` | parse failure, including JSON5-only syntax, trailing data, a second document |
-| `ambiguous-document` | duplicate keys (also escaped spellings), both spellings of a v1/v2 pair, YAML anchors/aliases/tags |
+| `ambiguous-document` | duplicate keys (also escaped spellings), both spellings of a v1/v2 pair, YAML anchors/aliases/tags, a YAML key that does not resolve to `!!str` |
 | `unsupported-file` | a file outside the transfer file set (instruction files such as `AGENTS.md` are a separate boundary), or `config.json` (not seeded; see O3) |
 | `unsupported-path` | an unreviewed path (user-authorizable) |
 | `excluded-path` | a credential-bearing path no tier can admit |
@@ -417,7 +425,7 @@ order, numbered per document; an unreviewed entry renders at its first unnamed s
 | `credential-unclassified` | a value under a credential-bearing path the classifier cannot turn into a reference |
 | `credential-conflict` | conflicting credential identities (#959) |
 | `dependency-missing` | a reference whose secret is not declared or applied (#959) |
-| `unauthorized-reference` | a `{env:…}`, `{file:…}`, or `${…}` form where no row authorizes it (G1) |
+| `unauthorized-reference` | a `{env:…}`, `{file:…}`, or `${…}` form, or an unterminated opening of one, where no row authorizes it (G1); `{file:…}` at `apiKey` included |
 | `writeback-changed` | the write-back adds, changes, removes, or reorders a value G4 holds fixed |
 | `limit-exceeded` | the size, depth, or node bound |
 
@@ -431,9 +439,9 @@ That text is for `unsupported-path` only. It points at the user scope, not the c
 project directory. For `excluded-path` and `credential-unclassified` it instead says the file holds a
 credential, that credentials reach the VM only as secrets (`env.secret.yaml`), and that no pattern can admit the
 path; it never suggests copying the file. For `unauthorized-reference` it says the file uses a reference
-(`{env:…}`, `{file:…}`, or `${…}`) at `<location>` that the policy does not authorize; a user pattern can admit
-the path, but the reference itself still needs a compatible declared secret, so the text points at
-`env.secret.yaml` and never calls the value a credential. `learn.safe-key-patterns` is the Task 4b key;
+(`{env:…}`, `{file:…}`, or `${…}`) at `<location>` that the policy does not authorize, and that the user can
+remove it or move the value into a secret (`env.secret.yaml`); it never calls the value a credential and never
+offers a pattern, since no user pattern admits a reference (G1). `learn.safe-key-patterns` is the Task 4b key;
 the text ships with it.
 
 For `harness-unsupported`: "…automatic config transfer is not available for codex." Every other code uses one

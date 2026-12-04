@@ -62,7 +62,7 @@ G1–G4 are proposed (record §0).
   JSON5 currently reduces objects to maps; a second decode of that map cannot recover duplicates. Prefer
   existing parser facilities. If adequate strict parsing needs a dependency change or a bounded syntax
   subset, present that concrete choice before proceeding; do not write an independent regex grammar.
-- [x] Define a single strict transfer-document API in `configdecode`, with a bounded structural result,
+- [x] (API in record §5; its JSONC construction, P1, is proposed) Define a single strict transfer-document API in `configdecode`, with a bounded structural result,
   duplicate/ambiguity refusal, and safe reason codes. Ordinary launcher loading need not silently change.
 - [x] Establish whether supported permission/pattern objects depend on member insertion order, not only
   array order. Characterize overlapping rules in both orders against the pinned harness contract. Choose
@@ -82,7 +82,7 @@ G1–G4 are proposed (record §0).
 - [ ] (journey fixture and docs examples used; the #897 regressions are ported in Task 1) Use the journey's `opencodeProviderDocument`, both permission examples in `docs/configuration/agent.md`,
   and published #897 regressions. Use a non-sensitive path summary of the original 40/3 inputs only if
   available from their owner; otherwise retain their compatibility as unverified.
-- [x] Where available, pin schema evidence and review eligible configuration paths/roles before reusing its
+- [ ] (G2 proposed; its PIN and secret-enum fixtures are not tests yet) Where available, pin schema evidence and review eligible configuration paths/roles before reusing its
   validators. A finite enum or bounded integer is not automatically safe: test a numeric PIN and a secret
   enum under credential-bearing paths. Without a reliable schema, use versioned docs and fixtures.
 - [x] Establish policy revision/provenance and the maintenance checklist: upstream new/changed/removed
