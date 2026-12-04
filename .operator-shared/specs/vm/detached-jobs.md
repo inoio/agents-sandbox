@@ -72,10 +72,10 @@ read_if: Working on the VM's dockerd/agent-serve startup, readiness, or restart 
   `XDG_RUNTIME_DIR=/run/agents-sandbox/docker`; a helper left by an older launcher matches by the `dockerd` binary (or
   its legacy marker), so a rootful engine is killed. Before each launch, as root,
   `prepareRootlessDockerd` fails with a `--rebuild` hint when the image has `dockerd` but no `dockerd-rootless.sh`
-  (never a rootful fallback), then makes `/dev/net/tun` and `/dev/fuse` `0666` (the guest recreates them `0600` each
-  boot), creates the `dev`-owned runtime directory (`0700`) and data root `/var/lib/agents-sandbox/docker`, and links
+  (never a rootful fallback), then fails when `/dev/net/tun` is missing, creates the `dev`-owned runtime directory (`0700`) and data root `/var/lib/agents-sandbox/docker`, and links
   `/var/run/docker.sock` to the rootless socket, so clients and the `docker info`/`docker ps -q` probes need no
-  `DOCKER_HOST`. See `adr/0002-rootless-docker-engine.md`.
+  `DOCKER_HOST`. It leaves the device modes to the runtime's guest agent, which sets `/dev/net/tun` and `/dev/fuse` to
+  `0666` on every boot. See `adr/0002-rootless-docker-engine.md`.
 - **Engine teardown keeps residue cleanup.** Killing the engine job tears down rootlesskit and dockerd, but a
   `containerd` or `slirp4netns` helper and the runtime directory's sockets, pid files, and state may survive. Before a
   restart the launcher kills those two by scanning `/proc` with the shell's `kill` builtin (no `pkill`), then empties the
