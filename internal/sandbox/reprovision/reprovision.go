@@ -79,7 +79,9 @@ func Provision(ctx context.Context, sb msb.SandboxExecutor, cf *ConfigFiles, ui 
 
 // writeFileGroup writes each file's data, creating parent directories and
 // applying any configured mode. It returns every created directory and written
-// file for the caller's final chown.
+// file for the caller's final chown. Modes are applied together after the
+// writes, one chmod exec per distinct mode, so a group of files costs a few
+// execs rather than one per file.
 func writeFileGroup(
 	ctx context.Context,
 	sb msb.SandboxExecutor,
@@ -89,6 +91,7 @@ func writeFileGroup(
 	kind string,
 ) ([]string, error) {
 	var written []string
+	var modeTargets []fileMode
 	for path, data := range files {
 		made, err := mkdirAllFS(ctx, fs, filepath.Dir(path))
 		written = append(written, made...)
@@ -100,12 +103,40 @@ func writeFileGroup(
 		}
 		written = append(written, path)
 		if mode, ok := modes[path]; ok {
-			if err := chmodFile(ctx, sb, path, mode); err != nil {
-				return written, fmt.Errorf("chmod %s %s: %w", kind, path, err)
-			}
+			modeTargets = append(modeTargets, fileMode{path: path, mode: mode})
 		}
 	}
+	if err := applyFileModes(ctx, sb, modeTargets); err != nil {
+		return written, fmt.Errorf("chmod %s files: %w", kind, err)
+	}
 	return written, nil
+}
+
+// fileMode is a written path paired with the permission bits it needs.
+type fileMode struct {
+	path string
+	mode os.FileMode
+}
+
+// applyFileModes applies the permission bits after the SDK's root-owned writes.
+// One chmod exec carries every path that shares a mode, so the cost is a few
+// exec round-trips per provisioning run rather than one per file.
+func applyFileModes(ctx context.Context, sb msb.SandboxExecutor, targets []fileMode) error {
+	pathsByMode := make(map[os.FileMode][]string, len(targets))
+	for _, target := range targets {
+		pathsByMode[target.mode] = append(pathsByMode[target.mode], target.path)
+	}
+	for mode, paths := range pathsByMode {
+		args := append([]string{fmt.Sprintf("%04o", mode.Perm())}, paths...)
+		out, err := sb.Exec(ctx, "chmod", args, msb.ExecRequest{User: rootUser})
+		if err != nil {
+			return err
+		}
+		if !out.Success() {
+			return fmt.Errorf("%s", strings.TrimSpace(out.Stderr()))
+		}
+	}
+	return nil
 }
 
 // chmodFile applies ordinary host permission bits after the SDK writes a file.

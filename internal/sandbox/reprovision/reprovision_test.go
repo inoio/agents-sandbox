@@ -103,6 +103,73 @@ func TestProvisionChownsHomeFiles(t *testing.T) {
 	}
 }
 
+// TestProvisionBatchesChmodByMode pins that files sharing a mode are chmodded
+// with one exec per mode instead of one exec per file.
+func TestProvisionBatchesChmodByMode(t *testing.T) {
+	mode0644Paths := []string{
+		"/home/dev/.config/opencode/one.json",
+		"/home/dev/.config/opencode/two.json",
+	}
+	mode0755Paths := []string{
+		"/home/dev/.config/opencode/bin/one",
+		"/home/dev/.config/opencode/bin/two",
+	}
+	unmodedPath := "/home/dev/.config/opencode/plain.json"
+	provisioned := map[string][]byte{}
+	modes := map[string]os.FileMode{}
+	for _, p := range mode0644Paths {
+		provisioned[p] = []byte("x")
+		modes[p] = 0o644
+	}
+	for _, p := range mode0755Paths {
+		provisioned[p] = []byte("x")
+		modes[p] = 0o755
+	}
+	provisioned[unmodedPath] = []byte("x")
+	cf := &ConfigFiles{Provisioned: provisioned, Modes: modes}
+	var execCalls []string
+	sb := &msbtest.MockSandbox{FSValue_: msbtest.NewTestFS(nil), ExecCalls: &execCalls}
+
+	if err := Provision(context.Background(), sb, cf, testLogger(t)); err != nil {
+		t.Fatalf("Provision: %v", err)
+	}
+
+	var chmodCalls [][]string
+	for _, call := range execCalls {
+		if strings.HasPrefix(call, "chmod ") {
+			chmodCalls = append(chmodCalls, strings.Fields(call))
+		}
+	}
+	if len(chmodCalls) != 2 {
+		t.Fatalf("chmod calls = %v, want one per mode (2)", chmodCalls)
+	}
+	wantByMode := map[string][]string{"0644": mode0644Paths, "0755": mode0755Paths}
+	for _, call := range chmodCalls {
+		mode := call[1]
+		want, ok := wantByMode[mode]
+		if !ok {
+			t.Errorf("unexpected chmod mode %q in %v", mode, call)
+			continue
+		}
+		got := append([]string(nil), call[2:]...)
+		wantSorted := append([]string(nil), want...)
+		slices.Sort(got)
+		slices.Sort(wantSorted)
+		if !slices.Equal(got, wantSorted) {
+			t.Errorf("chmod %s paths = %v, want %v", mode, got, want)
+		}
+		delete(wantByMode, mode)
+	}
+	if len(wantByMode) != 0 {
+		t.Errorf("missing chmod calls for modes %v", wantByMode)
+	}
+	for _, call := range chmodCalls {
+		if slices.Contains(call, unmodedPath) {
+			t.Errorf("chmod %v included the file without a configured mode", call)
+		}
+	}
+}
+
 func TestProvisionReturnsHomeChmodError(t *testing.T) {
 	path := "/home/dev/.gitconfig"
 	cf := &ConfigFiles{

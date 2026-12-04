@@ -67,7 +67,11 @@ The label is the authority for an existing image and `HomeState.agent_version` i
 
 ### Boot provenance
 
-`SetUpSandbox` threads the project `state.Key` into `recordImageProvenance` (the caller already holds `k`). On boot it reads `HomeState(k)` and updates it in place — `agent_source`/`docker_source`, and for a tool-installed agent the version the `VersionProvider` detects, written to `agent_version` — so fingerprints and the offered set survive. It is a no-op when no state file exists, like every other pre-home-resolution writer. Warnings remain non-fatal.
+`SetUpSandbox` threads the project `state.Key` and the booting image's digest into `recordImageProvenance` (the caller already holds `k`). On boot it reads `HomeState(k)` and updates it in place — `agent_source`/`docker_source`, and for a tool-installed agent the version the `VersionProvider` detects, written to `agent_version` — so fingerprints and the offered set survive.
+
+The version command is skipped when the recorded state already names the booting image digest and holds a version. A tool-installed agent lives in the image, so its version cannot change without the digest changing; `prepare` has already persisted the image label's release for this run. A changed image, a missing version, or an unreadable state still runs the command (the write then reports the read error). This keeps a fresh boot of an unchanged image from paying an exec round-trip on every start.
+
+The write is a no-op when no state file exists, like every other pre-home-resolution writer. Warnings remain non-fatal.
 
 It must not be the only writer for any profile: every built-in profile implements `agent.VersionProvider` (in-VM detection) alongside the image label, so the "left empty on a fresh/repaired state, self-healed on boot" assumption holds for all of them. `TestRegisteredAgentsHaveVersionSources` (`internal/agent/version_sources_contract_test.go`) iterates the registry and fails for a profile without an `UpgradeChecker`, an `ImageSpec.VersionArg` or a `VersionProvider`. `TestAgentVersionFollowsTheImageLabel` (`cmd`) pins the label authority end to end for opencode2: after `build` and `run` the cache equals the label, and an offline unpinned run with a stale older cache neither rebuilds toward it nor keeps it.
 

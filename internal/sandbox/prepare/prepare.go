@@ -248,7 +248,7 @@ func PrepareSandbox(
 		}},
 		{ID: lifecycle.SetupSandbox, Run: func() error {
 			var err error
-			sandboxTarget, err = setupSandboxStage(ctx, session, sb, boot, plan, opts, ui)
+			sandboxTarget, err = setupSandboxStage(ctx, session, sb, boot, plan, imageInfo, opts, ui)
 			return err
 		}},
 	}
@@ -618,6 +618,7 @@ func setupSandboxStage(
 	sb msb.Sandbox,
 	boot vm.VMBoot,
 	plan reconfigPlan,
+	imageInfo image.ImageInfo,
 	opts options.RunOptions,
 	ui termio.UI,
 ) (string, error) {
@@ -637,6 +638,7 @@ func setupSandboxStage(
 			ui,
 			plan.decision.Restart,
 			boot,
+			imageInfo.Digest,
 			session.guestCWD,
 		)
 		if err != nil {
