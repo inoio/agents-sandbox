@@ -1348,6 +1348,81 @@ func TestAssembleBuildCACertificatesRejectsRelativePathInsideBindRoot(t *testing
 	}
 }
 
+// TestAssembleBuildCACertificatesRelativePathsFromASubdirectory pins both
+// directions of the relative-path rule when the launcher runs in a
+// subdirectory: a relative entry inside the bind root is rejected, and one that
+// climbs out of it is accepted. Resolving only the cleaned spelling would stop
+// the ancestor walk at "." and accept the first, and would refuse the second.
+func TestAssembleBuildCACertificatesRelativePathsFromASubdirectory(t *testing.T) {
+	bindRoot := t.TempDir()
+	subdirectory := filepath.Join(bindRoot, "sub")
+	if err := os.Mkdir(subdirectory, 0o755); err != nil {
+		t.Fatalf("create %s: %v", subdirectory, err)
+	}
+	writeCertificatePEM(t, subdirectory, "inside.pem", "inside")
+	outsideRoot := t.TempDir()
+	writeCertificatePEM(t, outsideRoot, "outside.pem", "outside")
+
+	outsidePrefix, err := filepath.Rel(subdirectory, outsideRoot)
+	if err != nil {
+		t.Fatalf("rel: %v", err)
+	}
+	outsideRelative := filepath.Join(outsidePrefix, "outside.pem")
+	t.Chdir(subdirectory)
+
+	tests := []struct {
+		name    string
+		path    string
+		wantSub string
+		wantPEM bool
+	}{
+		{name: "relative inside entry rejected", path: "inside.pem", wantSub: insideBindRootMessage},
+		{name: "relative outside entry accepted", path: outsideRelative, wantPEM: true},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			bundle, err := assembleBuildCACertificates([]string{tt.path}, bindRoot)
+			if tt.wantSub != "" {
+				if err == nil || !strings.Contains(err.Error(), tt.wantSub) {
+					t.Fatalf("error = %v, want it to contain %q", err, tt.wantSub)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("assembleBuildCACertificates: %v", err)
+			}
+			if !tt.wantPEM || !strings.Contains(bundle, "-----BEGIN CERTIFICATE-----") {
+				t.Errorf("bundle = %q, want the outside certificate", bundle)
+			}
+		})
+	}
+}
+
+// TestPathWithinRootRejectsRelativeInput pins that the ancestor walk refuses a
+// relative path instead of stopping at "." and reporting it outside the root.
+func TestPathWithinRootRejectsRelativeInput(t *testing.T) {
+	root := t.TempDir()
+	if _, err := pathWithinRoot(root, "corp.pem"); err == nil {
+		t.Fatal("pathWithinRoot accepted a relative path")
+	}
+}
+
+// TestReadBuildCACertificateDoesNotReadAnUnresolvablePath pins that a path that
+// cannot be resolved fails without a second read of the unchecked spelling,
+// which could race a symlink created between the two calls.
+func TestReadBuildCACertificateDoesNotReadAnUnresolvablePath(t *testing.T) {
+	bindRoot := t.TempDir()
+	missing := filepath.Join(bindRoot, "missing.pem")
+
+	_, err := readBuildCACertificate(bindRoot, missing)
+	if !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("error = %v, want it to wrap os.ErrNotExist", err)
+	}
+	if !strings.HasPrefix(err.Error(), readBuildCAMessage) {
+		t.Errorf("error = %v, want the read-error prefix %q", err, readBuildCAMessage)
+	}
+}
+
 // TestAssembleBuildCACertificatesFailsOnUnreadableConfiguredFile pins that an
 // explicit CA the user named must be readable; a typo must not silently produce
 // an untrusted image. errors.Is on the wrapped error kills the mutant that

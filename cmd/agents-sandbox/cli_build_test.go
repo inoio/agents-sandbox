@@ -905,7 +905,10 @@ func TestBuildCommandLeavesBuildCacheOffByDefault(t *testing.T) {
 // passes the configured extra CA files to the image build, so a build behind a
 // corporate TLS proxy can trust its CA.
 func TestBuildCommandCarriesBuildCACertificates(t *testing.T) {
-	initTestProjectDir(t)
+	// Run from a subdirectory, so the bind root (the checkout root) differs from
+	// the working directory and the ProjectRoot assertion below can tell them
+	// apart.
+	cwd := subdirectoryOfProject(t)
 	t.Setenv("AGENTS_SANDBOX_BUILD_CA_CERTIFICATES", "/etc/ssl/certs/corp.pem,/etc/ssl/certs/extra.pem")
 	cmd, _ := setupCommandFixtures(t, cmdBuild)
 
@@ -943,6 +946,9 @@ func TestBuildCommandCarriesBuildCACertificates(t *testing.T) {
 	}
 	if got.ProjectRoot != identity.BindRoot {
 		t.Errorf("ProjectRoot = %q, want the /workspace bind root %q", got.ProjectRoot, identity.BindRoot)
+	}
+	if got.ProjectRoot == cwd {
+		t.Errorf("ProjectRoot = %q equals the working directory; it must be the bind root", got.ProjectRoot)
 	}
 }
 

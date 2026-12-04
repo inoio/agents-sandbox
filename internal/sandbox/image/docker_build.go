@@ -557,27 +557,24 @@ func assembleBuildCACertificates(configured []string, projectRoot string) (strin
 // bytes consistent: a symlink repointed between the two cannot swap in a
 // different file.
 //
-// A path that does not resolve is read as spelled, so a missing file still
-// fails with a read error naming it.
+// The path is made absolute before resolving, so a relative entry is checked
+// against the bind root like an absolute one. A path that cannot be resolved
+// fails as a read error naming the configured spelling; nothing is read.
 func readBuildCACertificate(projectRoot, path string) ([]byte, error) {
-	configuredPath := filepath.Clean(path)
-	realPath, err := filepath.EvalSymlinks(configuredPath)
+	absolutePath, err := filepath.Abs(path)
 	if err != nil {
-		// The file is missing: the read below reports it, naming the configured
-		// spelling. Containment cannot be decided without a target, and the read
-		// fails before any bytes are trusted.
-		data, readErr := os.ReadFile(configuredPath)
-		if readErr != nil {
-			return nil, fmt.Errorf("read build CA certificate %s: %w", path, readErr)
-		}
-		return data, nil
+		return nil, fmt.Errorf("read build CA certificate %s: %w", path, err)
+	}
+	realPath, err := filepath.EvalSymlinks(absolutePath)
+	if err != nil {
+		return nil, fmt.Errorf("read build CA certificate %s: %w", path, err)
 	}
 	for _, candidate := range []struct {
 		name string
 		path string
 	}{
 		{name: "resolves to", path: realPath},
-		{name: "is", path: configuredPath},
+		{name: "is", path: absolutePath},
 	} {
 		inside, checkErr := pathWithinRoot(projectRoot, candidate.path)
 		if checkErr != nil {
@@ -604,10 +601,14 @@ func readBuildCACertificate(projectRoot, path string) ([]byte, error) {
 // filesystem identity rather than path strings. The inode comparison keeps the
 // check correct on a case-insensitive filesystem (APFS), where
 // "/Users/x/Project" and "/Users/x/project" name one directory but differ as
-// strings. Both arguments must already be symlink-resolved; walking the path's
-// ancestors also accepts a root reached through a symlinked ancestor and handles
-// a trailing separator and ".." after cleaning.
+// strings. Both arguments must be absolute; walking the path's ancestors also
+// accepts a root reached through a symlinked ancestor and handles a trailing
+// separator and ".." after cleaning. A relative path is refused, because its
+// ancestor walk would stop at "." and never reach the root.
 func pathWithinRoot(root, path string) (bool, error) {
+	if !filepath.IsAbs(path) {
+		return false, fmt.Errorf("path %s is not absolute", path)
+	}
 	rootInfo, err := os.Stat(root)
 	if err != nil {
 		return false, fmt.Errorf("stat project root %s: %w", root, err)

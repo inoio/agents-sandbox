@@ -22,6 +22,19 @@ import (
 	"github.com/inoio/agents-sandbox/internal/termio/termiotest"
 )
 
+// subdirectoryOfProject prepares an isolated project checkout and moves the
+// process into a subdirectory of it, returning that subdirectory. The resolved
+// bind root is then the checkout root, which differs from the working directory.
+func subdirectoryOfProject(t *testing.T) string {
+	t.Helper()
+	configpathstest.WithMockConfigPaths(t)
+	root := newOriginClone(t)
+	subdirectory := filepath.Join(root, "sub")
+	require.NoError(t, os.MkdirAll(subdirectory, 0o755))
+	t.Chdir(subdirectory)
+	return subdirectory
+}
+
 // recordingImageOperation returns an image operation that records the key it
 // was called with and returns the given result.
 func recordingImageOperation(
@@ -84,7 +97,9 @@ func TestAdoptAndPrepareImagePassesTheResolvedBindRoot(t *testing.T) {
 // ensure wiring: the bind root handed to the build comes from the resolved
 // identity, so the CA containment check sees the /workspace tree.
 func TestPrepareVolumeOpPassesTheResolvedBindRoot(t *testing.T) {
-	setupProjectImageFixture(t)
+	// Run from a subdirectory, so the bind root (the checkout root) differs from
+	// the working directory and the assertion below can tell them apart.
+	cwd := subdirectoryOfProject(t)
 	dockertest.WithNoopDockerMock(t)
 	withMockAgentVersion(t, "9.9.9")
 	msbtest.WithMsbMock(t, &msbtest.MockMsbClient{})
@@ -113,6 +128,7 @@ func TestPrepareVolumeOpPassesTheResolvedBindRoot(t *testing.T) {
 	identity, err := git.ResolveIdentity(".")
 	require.NoError(t, err)
 	require.Equal(t, identity.BindRoot, got.ProjectRoot)
+	require.NotEqual(t, cwd, got.ProjectRoot, "the bind root must not be the working directory")
 }
 
 func TestAdoptAndPrepareImageDryRunSkipsTheOperation(t *testing.T) {
