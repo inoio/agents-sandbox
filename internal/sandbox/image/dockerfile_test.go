@@ -1324,7 +1324,7 @@ func TestRenderDockerfileAllowsRunMountFromProjectStage(t *testing.T) {
 			t.Errorf("RUN --mount=%s of a project stage: %v", mount, err)
 		}
 	}
-	project := []byte("FROM alpine:3.20\nRUN --network=none /bin/true\nWORKDIR /src\nRUN echo hi\n")
+	project := []byte("FROM alpine:3.20\nRUN --network=none /bin/true\nWORKDIR /src\nWORKDIR --x\nRUN echo hi\n")
 	if _, err := RenderDockerfile(a, testAgentVersion, project, dockerOff); err != nil {
 		t.Errorf("RUN --network=none and WORKDIR: %v", err)
 	}
