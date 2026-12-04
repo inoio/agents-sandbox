@@ -7,10 +7,8 @@ package configmerge
 
 import (
 	"encoding/json"
-	"maps"
 	"os"
 	"path/filepath"
-	"reflect"
 	"slices"
 	"sort"
 	"strings"
@@ -33,23 +31,21 @@ func SnippetNameMatches(pattern, name string) bool {
 	return globmatch.NameMatches(pattern, name)
 }
 
-// deepMerge merges override into base recursively. Maps are merged key by key;
-// any other value in override replaces the base value.
-func deepMerge(base, override map[string]any) map[string]any {
-	result := make(map[string]any, len(base))
-	maps.Copy(result, base)
-	for k, v := range override {
-		if existing, ok := result[k]; ok {
-			overrideMap, ok2 := v.(map[string]any)
-			// deepMerge(nil, overrideMap) copies the override, so a non-map
-			// base value needs no special case: only the override decides.
-			if ok2 {
-				existingMap, _ := existing.(map[string]any)
-				result[k] = deepMerge(existingMap, overrideMap)
-				continue
-			}
+// deepMerge merges override into base recursively. Objects are merged key by
+// key; any other value in override replaces the base value. A key keeps the
+// position where base had it and a new key follows in override's order, as
+// opencode orders its own merged config layers.
+func deepMerge(base, override *object) *object {
+	result := base.clone()
+	for _, key := range override.keys {
+		value := override.values[key]
+		// deepMerge(nil, overrideObject) copies the override, so a non-object
+		// base value needs no special case: only the override decides.
+		if overrideObject, ok := value.(*object); ok {
+			result.set(key, deepMerge(result.childObject(key), overrideObject))
+			continue
 		}
-		result[k] = v
+		result.set(key, value)
 	}
 	return result
 }
@@ -74,8 +70,8 @@ func checkSnippetListing(dir, pattern string, entries []os.DirEntry) {
 	})
 }
 
-func scanSnippets(dirs []string, pattern string) (map[string]any, []string, []SkippedSnippet) {
-	var merged map[string]any
+func scanSnippets(dirs []string, pattern string) (*object, []string, []SkippedSnippet) {
+	var merged *object
 	var sources []string
 	var skipped []SkippedSnippet
 	for _, dir := range dirs {
@@ -119,7 +115,7 @@ func scanSnippets(dirs []string, pattern string) (map[string]any, []string, []Sk
 		}
 	}
 	if merged == nil {
-		merged = map[string]any{}
+		merged = newObject()
 	}
 	return merged, sources, skipped
 }
@@ -127,12 +123,8 @@ func scanSnippets(dirs []string, pattern string) (map[string]any, []string, []Sk
 // decodeSnippet decodes data in the format name's extension implies, defaulting
 // an unknown extension to the JSON family: a best-effort parse the caller skips
 // on failure.
-func decodeSnippet(name string, data []byte) (map[string]any, error) {
-	format, ok := configdecode.FormatFor(name)
-	if !ok {
-		format = configdecode.FormatJSON
-	}
-	return configdecode.Decode(format, data)
+func decodeSnippet(name string, data []byte) (*object, error) {
+	return decodeDocument(name, data)
 }
 
 // SkippedSnippet is a snippet file that matched the agent's pattern but could
@@ -176,23 +168,23 @@ func BuildMerged(configPath, pattern string, dirs []string) (MergedConfig, error
 // .yaml/.yml path, TOML for a .toml path, indented JSON otherwise. A YAML
 // config file (hermes' config.yaml) is both the agent's input and something
 // users edit, so it is never handed a JSON document under a .yaml name.
-func marshalConfig(configPath string, merged map[string]any) ([]byte, error) {
+func marshalConfig(configPath string, merged *object) ([]byte, error) {
 	format, ok := configdecode.FormatFor(configPath)
 	if !ok {
 		format = configdecode.FormatJSON
 	}
 	if format == configdecode.FormatTOML {
-		return toml.Marshal(merged)
+		return toml.Marshal(merged.plain())
 	}
 	if format == configdecode.FormatYAML {
-		return yaml.Marshal(merged)
+		return yaml.Marshal(merged.plain())
 	}
 	return marshalJSONConfig(merged)
 }
 
-// marshalJSONConfig encodes merged as indented JSON, which both JSON5 and JSONC
-// readers accept.
-func marshalJSONConfig(merged map[string]any) ([]byte, error) {
+// marshalJSONConfig encodes merged as indented JSON, members in order, which
+// both JSON5 and JSONC readers accept.
+func marshalJSONConfig(merged *object) ([]byte, error) {
 	data, err := json.MarshalIndent(merged, "", "  ")
 	if err != nil {
 		return nil, err
@@ -201,15 +193,16 @@ func marshalJSONConfig(merged map[string]any) ([]byte, error) {
 }
 
 // DocumentsEqual reports whether a and b decode to the same config document,
-// parsed in the format configPath's extension calls for. Either side failing
-// to parse counts as a difference.
+// parsed in the format configPath's extension calls for. A JSON-family document
+// must also list its object members in the same order; YAML and TOML key order
+// does not count. Either side failing to parse counts as a difference.
 func DocumentsEqual(configPath string, a, b []byte) bool {
 	documentA, aErr := decodeSnippet(configPath, a)
 	documentB, bErr := decodeSnippet(configPath, b)
 	if aErr != nil || bErr != nil {
 		return false
 	}
-	return reflect.DeepEqual(documentA, documentB)
+	return objectsEqual(documentA, documentB)
 }
 
 // MirrorEntry is one verbatim file the config-dir mirror provisions: its host

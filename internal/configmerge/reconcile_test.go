@@ -57,7 +57,7 @@ func TestReconcile(t *testing.T) {
 		},
 		"an unreadable base counts as none": {
 			base: `{not json`, live: `{"theme":"dark"}`, launcher: `{"model":"haiku"}`,
-			want: ReconcileWrite, wantContent: `{"model":"haiku","theme":"dark"}`,
+			want: ReconcileWrite, wantContent: `{"theme":"dark","model":"haiku"}`,
 		},
 		"a launcher change the file already has rewrites nothing": {
 			base: `{"model":"opus"}`, live: `{"model":"haiku"}`, launcher: `{"model":"haiku"}`,
@@ -93,7 +93,7 @@ func TestReconcile(t *testing.T) {
 		},
 		"a launcher table merges into the agent's table": {
 			base: `{"sandbox":"off"}`, live: `{"sandbox":{"x":1}}`, launcher: `{"sandbox":{"mode":"a"}}`,
-			want: ReconcileWrite, wantContent: `{"sandbox":{"mode":"a","x":1}}`,
+			want: ReconcileWrite, wantContent: `{"sandbox":{"x":1,"mode":"a"}}`,
 		},
 		"a launcher table replaces the agent's scalar": {
 			live: `{"sandbox":"off"}`, launcher: `{"sandbox":{"mode":"a"}}`,
@@ -279,13 +279,12 @@ func TestReconcileReportsAMarshalFailure(t *testing.T) {
 }
 
 // TestApplyLauncherKeysHandlesANilLiveDocument pins the defensive guard: a nil
-// live document (no keys) is written into without panicking, since maps.Clone
-// keeps a nil map nil. decodeOrEmpty never returns a nil map, but the guard keeps
-// applyLauncherKeys safe for any caller.
+// live document (no keys) is written into without panicking. decodeOrEmpty never
+// returns a nil object, but the guard keeps applyLauncherKeys safe for any caller.
 func TestApplyLauncherKeysHandlesANilLiveDocument(t *testing.T) {
-	got := applyLauncherKeys(nil, nil, map[string]any{"model": "haiku"})
-	if len(got) != 1 || got["model"] != "haiku" {
-		t.Errorf("applyLauncherKeys(nil, nil, launcher) = %v, want the launcher's key", got)
+	got := applyLauncherKeys(nil, nil, objectOf(t, `{"model": "haiku"}`))
+	if value, _ := got.get("model"); got.len() != 1 || value != "haiku" {
+		t.Errorf("applyLauncherKeys(nil, nil, launcher) = %v, want the launcher's key", got.plain())
 	}
 }
 
@@ -347,4 +346,26 @@ func bytesOrNil(text string) []byte {
 		return nil
 	}
 	return []byte(text)
+}
+
+// TestReconcileKeepsMemberOrder pins that a reconciled JSON-family main config
+// keeps the live file's member order, appends the launcher's new keys in the
+// launcher's order, and rewrites a live file whose launcher-owned object is
+// reordered, since the order of a permission object decides its effect.
+func TestReconcileKeepsMemberOrder(t *testing.T) {
+	got, err := Reconcile("opencode.jsonc", nil,
+		[]byte(`{"theme":"dark","model":"x"}`),
+		[]byte(`{"permission":{"bash":{"*":"ask","git status":"allow","git *":"deny"}}}`))
+	if err != nil || got.Action != ReconcileWrite {
+		t.Fatalf("Reconcile = %+v, %v; want a write", got, err)
+	}
+	assertMemberOrder(t, got.Content, "theme", "model", "permission", "*", "git status", "git *")
+
+	launcher := []byte(`{"permission":{"bash":{"*":"ask","git status":"allow","git *":"deny"}}}`)
+	reordered := []byte(`{"permission":{"bash":{"*":"ask","git *":"deny","git status":"allow"}}}`)
+	got, err = Reconcile("opencode.jsonc", launcher, reordered, launcher)
+	if err != nil || got.Action != ReconcileWrite {
+		t.Fatalf("Reconcile(reordered live) = %+v, %v; want a write", got, err)
+	}
+	assertMemberOrder(t, got.Content, "*", "git status", "git *")
 }

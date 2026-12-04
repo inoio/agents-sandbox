@@ -171,6 +171,9 @@ agent config directories (generic user, per-slug user, project), and written to 
 Matching files are parsed and **deep-merged** into one config document. The generic user directory is merged first, then
 the per-slug user directory, then the project directory; within each directory files are merged in alphabetical order,
 so later files override earlier ones.
+Object members keep their order: a key stays where it first appears and takes the later file's value, and a later file's
+new keys follow in that file's order. The order matters for opencode's `permission` object, where the last matching rule
+wins.
 Snippet parsing supports JSON, JSONC, JSON5, YAML, and TOML, chosen by file extension (YAML only applies to agents whose
 pattern includes YAML extensions, e.g. a pattern like `pi-*.{json,yaml}`). The merged config is written as TOML when the
 agent's VM config path ends in `.toml` (codex, kimi-code, grok-build, mistral-vibe), as YAML when it ends in `.yaml`/`.yml` (hermes, oh-my-pi, goose), and as JSON otherwise.

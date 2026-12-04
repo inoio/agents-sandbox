@@ -100,6 +100,15 @@ other site reads a discovered host file and uses `DecodeFile`. `configmerge` rea
 `projectguard.ReadFile` (over `configread.ReadFile`) and calls `Decode` because of the unknown-extension
 default below; `DecodeFile` deliberately carries no fallback format.
 
+`configmerge` keeps JSON-family object members in source order, because opencode matches a permission
+object's members as last-wins rules. `Decode` yields maps, so a second json5 pass over the same bytes reads
+each object's member names in order (`configmerge.decodeDocument`); a duplicate name keeps its first
+position and its last value, as opencode's JSONC reader builds it, and nesting deeper than 64 levels is a
+parse failure that bounds the extra pass. `BuildMerged` merges in that order: a key stays where it first
+appeared, taking the later snippet's value, and a later snippet's new keys follow in its order, as opencode
+merges its own config layers. `DocumentsEqual` therefore counts JSON-family member order; YAML and TOML
+documents are ordered by key, so their order never counts.
+
 `homeconfig.ParseHomeSection(data []byte, path string)` stays exported (its tests and
 `FuzzParseHomeSection` call it) as a thin `FormatYAML`-only decode into the shared `homeSection` extractor, so
 the extraction rules live once. `ReadHomeFromConfigDir` discovers via `configdecode.FindFile`, decodes via

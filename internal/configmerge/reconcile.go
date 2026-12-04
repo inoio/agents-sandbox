@@ -3,8 +3,6 @@ package configmerge
 import (
 	"bytes"
 	"fmt"
-	"maps"
-	"reflect"
 )
 
 // ReconcileAction is what to do with an agent's main config file in the VM.
@@ -38,7 +36,7 @@ func LauncherContent(configPath string, launcher []byte) ([]byte, error) {
 	if err != nil {
 		return launcher, err
 	}
-	if len(document) == 0 {
+	if document.len() == 0 {
 		return nil, nil
 	}
 	return launcher, nil
@@ -83,10 +81,10 @@ func Reconcile(configPath string, base, live, launcher []byte) (Reconciliation, 
 	// LauncherContent already decoded the launcher document without error.
 	launcherDocument, _ := decodeOrEmpty(configPath, launcher)
 	result := applyLauncherKeys(baseDocument, liveDocument, launcherDocument)
-	if len(result) == 0 {
+	if result.len() == 0 {
 		return Reconciliation{Action: ReconcileRemove, Content: nil}, nil
 	}
-	if reflect.DeepEqual(result, liveDocument) {
+	if objectsEqual(result, liveDocument) {
 		// gomutants:disable-next-line RETURN_ZERO reason="the keep outcome is the zero Reconciliation"
 		return Reconciliation{Action: ReconcileKeep, Content: nil}, nil
 	}
@@ -100,19 +98,19 @@ func isEmptyDocument(data []byte) bool { return len(bytes.TrimSpace(data)) == 0 
 
 // decodeOrEmpty decodes data in configPath's format; an empty document, and a
 // top-level null document (YAML "null", "~" or "---"; JSON "null"), has no keys.
-func decodeOrEmpty(configPath string, data []byte) (map[string]any, error) {
+func decodeOrEmpty(configPath string, data []byte) (*object, error) {
 	if isEmptyDocument(data) {
-		// gomutants:disable-next-line RETURN_ZERO reason="an empty document is only read, never written into, so a nil map reads the same"
-		return map[string]any{}, nil
+		// gomutants:disable-next-line RETURN_ZERO reason="an empty document is only read, never written into, so a nil object reads the same"
+		return newObject(), nil
 	}
 	document, err := decodeSnippet(configPath, data)
 	if err != nil {
 		return document, err
 	}
 	if document == nil {
-		// A top-level null decodes to a nil map without an error; it has no
-		// keys, so it must not reach a caller that writes into the map.
-		return map[string]any{}, nil
+		// A top-level null decodes to a nil object without an error; it has no
+		// keys, so it must not reach a caller that writes into it.
+		return newObject(), nil
 	}
 	return document, nil
 }
@@ -120,45 +118,40 @@ func decodeOrEmpty(configPath string, data []byte) (map[string]any, error) {
 // applyLauncherKeys returns live with every key of launcher set to the
 // launcher's value and every key of base the launcher no longer writes removed;
 // a table on both sides is merged key by key, so the agent's keys inside it
-// survive.
-func applyLauncherKeys(base, live, launcher map[string]any) map[string]any {
-	result := maps.Clone(live)
-	if result == nil {
-		// A nil live document reads as a document with no keys; the clone keeps
-		// it nil, which the assignments below cannot write into.
-		result = map[string]any{}
+// survive. Every key keeps its position in live and a new launcher key is
+// appended, but the launcher's keys always stand in the launcher's relative
+// order: opencode reads a permission object's members as rules where the last
+// match wins, so their order is part of the launcher's value.
+func applyLauncherKeys(base, live, launcher *object) *object {
+	// clone turns a nil live document into an empty one the assignments below
+	// can write into.
+	result := live.clone()
+	for _, key := range launcher.orderedKeys() {
+		launcherValue := launcher.values[key]
+		liveTable := live.childObject(key)
+		launcherTable, launcherIsTable := launcherValue.(*object)
+		if liveTable != nil && launcherIsTable {
+			result.set(key, applyLauncherKeys(base.childObject(key), liveTable, launcherTable))
+			continue
+		}
+		result.set(key, launcherValue)
 	}
-	for key := range unionKeys(base, launcher) {
-		launcherValue, inLauncher := launcher[key]
-		liveTable, liveIsTable := live[key].(map[string]any)
-		launcherTable, launcherIsTable := launcherValue.(map[string]any)
-		baseTable, _ := base[key].(map[string]any)
-		switch {
-		case liveIsTable && launcherIsTable:
-			result[key] = applyLauncherKeys(baseTable, liveTable, launcherTable)
-		case inLauncher:
-			result[key] = launcherValue
-		case baseTable != nil:
-			// A dropped table: remove its keys, keep the agent's keys in it.
-			if nested := applyLauncherKeys(baseTable, liveTable, nil); len(nested) > 0 {
-				result[key] = nested
-			} else {
-				delete(result, key)
-			}
-		default:
-			delete(result, key)
+	result.orderSubset(launcher.orderedKeys())
+	for _, key := range base.orderedKeys() {
+		if _, inLauncher := launcher.get(key); inLauncher {
+			continue
+		}
+		baseTable := base.childObject(key)
+		if baseTable == nil {
+			result.remove(key)
+			continue
+		}
+		// A dropped table: remove its keys, keep the agent's keys in it.
+		if nested := applyLauncherKeys(baseTable, live.childObject(key), nil); nested.len() > 0 {
+			result.set(key, nested)
+		} else {
+			result.remove(key)
 		}
 	}
 	return result
-}
-
-func unionKeys(a, b map[string]any) map[string]struct{} {
-	keys := make(map[string]struct{})
-	for key := range a {
-		keys[key] = struct{}{}
-	}
-	for key := range b {
-		keys[key] = struct{}{}
-	}
-	return keys
 }
