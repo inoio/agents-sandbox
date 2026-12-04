@@ -211,9 +211,11 @@ command surface and host listener, not SDK-client adoption, and is left as its o
 
 ### 1.9 Image-load materialization and registry credentials — surveyed
 
-**`--materialize` on `msb load` is unreachable from the Go SDK, and unnecessary here.** The CLI's
-`msb load --materialize layered|flat|all` calls `microsandbox_image::load_archive_with_materialization`
-directly, while the Go binding for the same operation is a fixed C ABI,
+**`--materialize` on `msb load` is unreachable from the Go SDK, and unnecessary here.** The flag
+exists only from msb v0.8.4: the pinned v0.8.3 CLI accepts no materialization option and loads
+through `microsandbox_image::load_archive_with`, while v0.8.4's
+`msb load --materialize layered|flat|all` calls `microsandbox_image::load_archive_with_materialization`.
+The Go binding for the same operation is a fixed C ABI,
 `msb_image_load_fn(cancel_id, input_path, tags_json, buf, buf_len)`, with no options slot;
 `Image.Load(ctx, path, tags...)` carries only the tags. Exposing it needs an upstream ABI change (a
 parameter or a second function) and a regenerated binding, so it cannot be added in this wrapper.
@@ -222,14 +224,19 @@ It also buys nothing today: materialization prepares a **flat** root disk for
 (`RootDiskMiB` → `RootDisk.Managed`); the layered layout is materialized on first create. Revisit
 only if the launcher adopts a flat root disk.
 
-**Registry credentials stay out of the msb create.** The runtime's local pull resolves credentials
-in this order: explicit SDK auth (`WithRegistryAuth`) → the OS keyring written by
-`msb registry login` → the microsandbox config's `registries.hosts.<host>.auth` → Docker's
-`~/.docker/config.json` credential helpers. Passing `WithRegistryAuth` would *override* that richer
+**Registry credentials stay out of the msb create.** Without a managed registry-auth override, the
+runtime's local pull resolves credentials in this order: explicit SDK auth (`WithRegistryAuth`) → the
+OS keyring written by `msb registry login` → the microsandbox config's
+`registries.hosts.<host>.auth` → Docker's `~/.docker/config.json` credential helpers. A managed
+`registries.hosts.<host>.auth` takes precedence over all of them, including explicit SDK auth, and a
+managed `auth: null` forces anonymous access. Passing `WithRegistryAuth` would *override* that richer
 lookup rather than feed it. The launcher does not use msb's pull path at all: `translate.go`'s drift
 register records `PullPolicy`, `RegistryAuth`, `RegistryCACerts` and `RegistryInsecure` as
-deliberately unset because the image stage guarantees the runtime image is already cached
-(`Image.Load` after the Docker build, see `specs/runner-image/image-cache-refresh.md`).
+deliberately unset because the image stage normally guarantees the runtime image is already cached
+(`Image.Load` after the Docker build, see `specs/runner-image/image-cache-refresh.md`). The exception
+is a failed cache refresh after a v0.7-to-v0.8 crossing: it warns and continues, and `EnsureLoaded`
+accepts the stale entry, which v0.8 then treats as remote and may pull, producing the documented
+`Not authorized` error.
 
 The path that does need registry credentials is the in-VM Docker engine (base-image pull and build).
 That engine never reads the Docker CLI config, so the launcher resolves credentials on the host
