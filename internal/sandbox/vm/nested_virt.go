@@ -13,9 +13,9 @@ import (
 // Linux on every host platform: a Linux host exposes VMX/SVM and Apple Silicon
 // uses libkrun on Hypervisor.framework to expose EL2, and in both cases the
 // guest's own kernel creates /dev/kvm as 0600 root:root on every boot. The
-// in-VM runtime opens the device as the sandbox user, so it is opened the way
-// the rootless Docker engine's /dev/net/tun and /dev/fuse are
-// (dockerdRootlessPrepareCmd).
+// in-VM runtime opens the device as the sandbox user, and the microsandbox
+// guest agent opens only /dev/fuse and /dev/net/tun to non-root users, so the
+// launcher opens /dev/kvm itself.
 const nestedVirtPrepareCmd = "chmod 0666 /dev/kvm"
 
 // ensureGuestKVM opens the guest KVM device to the sandbox user when nested

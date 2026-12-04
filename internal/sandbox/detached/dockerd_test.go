@@ -482,9 +482,9 @@ func TestStartDockerdIfPresentLaunchesDirectly(t *testing.T) {
 
 // TestStartDockerdPreparesTheRootlessRuntimeAsRoot pins the root-side setup the
 // rootless engine needs on every launch, in order: it runs as root before the
-// fuse-overlayfs probe (which runs as dev and needs the opened /dev/fuse), and
-// it makes the devices the guest recreates 0600 each boot usable by dev, creates
-// the dev-only runtime and data directories, and links the default socket.
+// fuse-overlayfs probe (which runs as dev), it checks for /dev/net/tun, creates
+// the dev-only runtime and data directories, and links the default socket. It
+// leaves the device modes to the runtime, which sets both devices to 0666.
 func TestStartDockerdPreparesTheRootlessRuntimeAsRoot(t *testing.T) {
 	ui := termiotest.NewTestMock(t)
 	sb := &userRecordingSandbox{MockSandbox: &msbtest.MockSandbox{
@@ -510,8 +510,6 @@ func TestStartDockerdPreparesTheRootlessRuntimeAsRoot(t *testing.T) {
 	for _, want := range []string{
 		"set -e",
 		"[ -c /dev/net/tun ] || { echo 'error: /dev/net/tun is missing; the rootless engine needs it for container networking' >&2; exit 1; }",
-		"chmod 0666 /dev/net/tun",
-		"chmod 0666 /dev/fuse",
 		"mkdir -p /run/agents-sandbox/docker /var/lib/agents-sandbox/docker",
 		"chown dev:dev /run/agents-sandbox/docker /var/lib/agents-sandbox/docker",
 		"chmod 0700 /run/agents-sandbox/docker",
@@ -520,6 +518,10 @@ func TestStartDockerdPreparesTheRootlessRuntimeAsRoot(t *testing.T) {
 		if !strings.Contains(dockerdRootlessPrepareCmd, want) {
 			t.Errorf("dockerdRootlessPrepareCmd missing %q:\n%s", want, dockerdRootlessPrepareCmd)
 		}
+	}
+	if strings.Contains(dockerdRootlessPrepareCmd, "/dev/fuse") ||
+		strings.Contains(dockerdRootlessPrepareCmd, "chmod 0666") {
+		t.Errorf("prepare = %q, want the device modes left to the runtime", dockerdRootlessPrepareCmd)
 	}
 }
 

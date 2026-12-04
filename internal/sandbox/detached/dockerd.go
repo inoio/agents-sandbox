@@ -40,15 +40,13 @@ const (
 	dockerdDefaultSocket = "/var/run/docker.sock"
 
 	// dockerdRootlessPrepareCmd sets up, as root, what the rootless engine
-	// cannot set up for itself. The guest recreates /dev/net/tun and /dev/fuse
-	// as 0600 on every boot, so it opens them to dev as a regular distro does;
-	// opening either grants nothing without the capability in a user namespace
-	// dev owns. It creates the dev-only runtime directory and the data root,
-	// and links the default socket path to the rootless socket.
+	// cannot set up for itself: the dev-only runtime directory, the data root,
+	// and the default socket path linked to the rootless socket. It needs no
+	// device setup: the runtime's guest agent sets /dev/net/tun and /dev/fuse to
+	// 0666 on every boot, and opening either grants nothing without the
+	// capability in a user namespace dev owns.
 	dockerdRootlessPrepareCmd = "set -e; " +
 		"[ -c /dev/net/tun ] || { echo 'error: /dev/net/tun is missing; the rootless engine needs it for container networking' >&2; exit 1; }; " +
-		"chmod 0666 /dev/net/tun; " +
-		"if [ -c /dev/fuse ]; then chmod 0666 /dev/fuse; fi; " +
 		"mkdir -p " + dockerdRuntimeDir + " " + dockerdDataRoot + "; " +
 		"chown " + guest.DefaultUser + ":" + guest.DefaultUser + " " + dockerdRuntimeDir + " " + dockerdDataRoot + "; " +
 		"chmod 0700 " + dockerdRuntimeDir + "; " +
@@ -71,8 +69,7 @@ const (
 
 	// fuseOverlayfsProbeCmd reports whether the runner image provides the
 	// fuse-overlayfs binary and a /dev/fuse the engine can use. It runs as dev,
-	// the user the rootless engine runs as, after dockerdRootlessPrepareCmd
-	// opened the device.
+	// the user the rootless engine runs as.
 	fuseOverlayfsProbeCmd = "command -v fuse-overlayfs >/dev/null 2>&1 && " +
 		"[ -c /dev/fuse ] && [ -r /dev/fuse ] && [ -w /dev/fuse ]"
 )

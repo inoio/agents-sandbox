@@ -321,7 +321,7 @@ through the msb FS API (a read error is fatal; absent or unparseable JSON counts
 left for dockerd to reject):
 
 - no `storage-driver` entry → probe the guest (`command -v fuse-overlayfs` plus a usable `/dev/fuse`, run as `dev`
-  like the engine, after the launcher opened the device): request `--storage-driver=fuse-overlayfs` when both are
+  like the engine; the runtime's guest agent sets the device to `0666`): request `--storage-driver=fuse-overlayfs` when both are
   present, else `--storage-driver=vfs`. A probe transport error falls back to `vfs` rather than failing the VM start.
 - `storage-driver` already `vfs` or `fuse-overlayfs` → start **without** the flag, because dockerd rejects a directive
   set both as a flag and in the configuration file even when the values agree (#287). This is the case that broke
