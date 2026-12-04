@@ -698,6 +698,14 @@ func TestPruneSurvivingClaims(t *testing.T) {
 			claims:    []volume.AdoptionClaim{{Slug: slug, Agent: "opencode"}},
 		},
 		{
+			name:           "removal retires the claim even if the volume is also owned elsewhere",
+			volumes:        []string{volumeName},
+			removed:        map[string]struct{}{volumeName: {}},
+			elsewhere:      map[string]struct{}{volumeName: {}},
+			claims:         []volume.AdoptionClaim{{Slug: slug, Agent: "opencode"}},
+			wantClaimDrops: true,
+		},
+		{
 			name:   "unmatched claim key is a no-op",
 			claims: []volume.AdoptionClaim{{Slug: slug, Agent: "absent"}},
 		},

@@ -67,8 +67,9 @@ func AdoptionClaims(root *state.RootState) []AdoptionClaim {
 	return claims
 }
 
-// compareAdoptionClaims orders claims by slug then agent, with a malformed claim
-// (which names no identity) last.
+// compareAdoptionClaims totally orders claims: well-formed claims by slug then
+// agent, then malformed claims (which name no identity) by checkout then volume,
+// so the report is deterministic even with several malformed claims.
 func compareAdoptionClaims(a, b AdoptionClaim) int {
 	if a.Malformed != b.Malformed {
 		if a.Malformed {
@@ -79,7 +80,13 @@ func compareAdoptionClaims(a, b AdoptionClaim) int {
 	if c := strings.Compare(a.Slug, b.Slug); c != 0 {
 		return c
 	}
-	return strings.Compare(a.Agent, b.Agent)
+	if c := strings.Compare(a.Agent, b.Agent); c != 0 {
+		return c
+	}
+	if c := strings.Compare(a.CheckoutSlug, b.CheckoutSlug); c != 0 {
+		return c
+	}
+	return strings.Compare(a.Volume, b.Volume)
 }
 
 // RemoveAdoptionClaim deletes the claim its legacy identity names and reports

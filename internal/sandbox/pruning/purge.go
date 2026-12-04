@@ -660,7 +660,7 @@ func (p *RemovalPlan) pruneSurvivingClaims(
 			_, wasPlanned := planned[claim.Volume]
 			_, wasRemoved := removed[claim.Volume]
 			_, keptElsewhere := elsewhere[claim.Volume]
-			if keptElsewhere || (wasPlanned && !wasRemoved) {
+			if !wasRemoved && (keptElsewhere || wasPlanned) {
 				// The volume survives the purge: keep its owner record.
 				continue
 			}

@@ -95,10 +95,11 @@ func TestAdoptionClaimsAreSortedAndCarryTheLegacyKey(t *testing.T) {
 	}
 }
 
-// TestCompareAdoptionClaimsOrdersMalformedLast pins the comparator directly in
-// both directions: a malformed claim sorts after a well-formed one, and the
-// slug/agent tie-breaks keep the report deterministic.
-func TestCompareAdoptionClaimsOrdersMalformedLast(t *testing.T) {
+// TestCompareAdoptionClaimsIsATotalOrder pins the comparator directly in both
+// directions: a malformed claim sorts after a well-formed one, the slug/agent
+// tie-breaks order well-formed claims, and two malformed claims order by checkout
+// then volume so the unstable sort is still deterministic.
+func TestCompareAdoptionClaimsIsATotalOrder(t *testing.T) {
 	wellFormed := AdoptionClaim{Slug: "a", Agent: "pi"}
 	malformed := AdoptionClaim{CheckoutSlug: "checkout", Volume: "volume", Malformed: true}
 	if got := compareAdoptionClaims(wellFormed, malformed); got >= 0 {
@@ -115,6 +116,44 @@ func TestCompareAdoptionClaimsOrdersMalformedLast(t *testing.T) {
 	}
 	if got := compareAdoptionClaims(AdoptionClaim{Slug: "a"}, AdoptionClaim{Slug: "b"}); got >= 0 {
 		t.Errorf("a vs b = %d, want < 0", got)
+	}
+
+	malformedByCheckout := AdoptionClaim{CheckoutSlug: "a", Volume: "vol-z", Malformed: true}
+	malformedByVolume := AdoptionClaim{CheckoutSlug: "b", Volume: "vol-a", Malformed: true}
+	if got := compareAdoptionClaims(malformedByCheckout, malformedByVolume); got >= 0 {
+		t.Errorf("malformed checkout a vs b = %d, want < 0", got)
+	}
+	if got := compareAdoptionClaims(malformedByVolume, malformedByCheckout); got <= 0 {
+		t.Errorf("malformed checkout b vs a = %d, want > 0", got)
+	}
+	if got := compareAdoptionClaims(
+		AdoptionClaim{CheckoutSlug: "a", Volume: "vol-a", Malformed: true},
+		AdoptionClaim{CheckoutSlug: "a", Volume: "vol-b", Malformed: true},
+	); got >= 0 {
+		t.Errorf("malformed volume vol-a vs vol-b = %d, want < 0", got)
+	}
+}
+
+// TestAdoptionClaimsTotalOrder pins that several malformed claims, which name no
+// identity, still come out in one fixed order across repeated enumerations of an
+// unordered map.
+func TestAdoptionClaimsTotalOrder(t *testing.T) {
+	root := state.RootState{
+		AdoptedHomeVolumes: map[string]state.AdoptedHomeVolume{
+			"no-separator-c": {CheckoutSlug: "checkout-c", Volume: "vol-c"},
+			"no-separator-b": {CheckoutSlug: "checkout-b", Volume: "vol-b"},
+			"no-separator-a": {CheckoutSlug: "checkout-a", Volume: "vol-a"},
+		},
+	}
+	want := []AdoptionClaim{
+		{CheckoutSlug: "checkout-a", Volume: "vol-a", Malformed: true},
+		{CheckoutSlug: "checkout-b", Volume: "vol-b", Malformed: true},
+		{CheckoutSlug: "checkout-c", Volume: "vol-c", Malformed: true},
+	}
+	for range 20 {
+		if claims := AdoptionClaims(&root); !slices.Equal(claims, want) {
+			t.Fatalf("AdoptionClaims = %+v, want %+v", claims, want)
+		}
 	}
 }
 
