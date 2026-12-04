@@ -1305,14 +1305,29 @@ func TestRenderDockerfileRejectsQualifiedReservedStage(t *testing.T) {
 // cannot pull the tool stage's installed CA trust store into the runner.
 func TestRenderDockerfileRejectsCopyFromReservedStage(t *testing.T) {
 	a, _ := agent.Lookup("opencode")
-	for _, instruction := range []string{"COPY", "ADD"} {
-		project := []byte(
-			"FROM alpine:3.20\n" + instruction + " --from=" + toolbaseStageAlias + " /etc/ssl/certs/ca-certificates.crt /etc/ssl/certs/\n",
-		)
+	for _, instruction := range []string{
+		"COPY --from=" + toolbaseStageAlias + " /etc/ssl/certs/ca-certificates.crt /etc/ssl/certs/",
+		"ADD --from=" + toolbaseStageAlias + " /etc/ssl/certs/ca-certificates.crt /etc/ssl/certs/",
+		"COPY --chown=dev:dev --from=" + toolbaseStageAlias + " /etc/ssl/certs/ca-certificates.crt /etc/ssl/certs/",
+	} {
+		project := []byte("FROM alpine:3.20\n" + instruction + "\n")
 		_, err := RenderDockerfile(a, testAgentVersion, project, dockerOff)
 		if err == nil || !strings.Contains(err.Error(), "reserved stage") {
-			t.Errorf("%s --from reserved = %v, want the reserved-stage rejection", instruction, err)
+			t.Errorf("%s = %v, want the reserved-stage rejection", instruction, err)
 		}
+	}
+}
+
+// TestRenderDockerfileRejectsCopyFromReservedStageAfterOtherInstructions pins
+// that a non-COPY instruction before the copy does not end the scan early.
+func TestRenderDockerfileRejectsCopyFromReservedStageAfterOtherInstructions(t *testing.T) {
+	a, _ := agent.Lookup("opencode")
+	project := []byte(
+		"FROM alpine:3.20\nRUN echo --from=" + toolbaseStageAlias + "\nCOPY --from=" + toolbaseStageAlias + " /etc/ssl/certs/ca-certificates.crt /etc/ssl/certs/\n",
+	)
+	_, err := RenderDockerfile(a, testAgentVersion, project, dockerOff)
+	if err == nil || !strings.Contains(err.Error(), "reserved stage") {
+		t.Fatalf("error = %v, want the reserved-stage rejection", err)
 	}
 }
 
@@ -1326,6 +1341,22 @@ func TestRenderDockerfileAllowsCopyFromProjectStage(t *testing.T) {
 		)
 		if _, err := RenderDockerfile(a, testAgentVersion, project, dockerOff); err != nil {
 			t.Errorf("COPY --from=%s of a project stage: %v", from, err)
+		}
+	}
+}
+
+// TestRenderDockerfileAllowsCopyFromExternalImageAndNonFlagFields pins that an
+// image reference and a plain source name are not read as stage indexes.
+func TestRenderDockerfileAllowsCopyFromExternalImageAndNonFlagFields(t *testing.T) {
+	a, _ := agent.Lookup("opencode")
+	for _, instruction := range []string{
+		"COPY --from=alpine:3.20 /hi /hi",
+		"COPY 0 /hi",
+		"RUN echo --from=" + toolbaseStageAlias,
+	} {
+		project := []byte("FROM alpine:3.20\n" + instruction + "\n")
+		if _, err := RenderDockerfile(a, testAgentVersion, project, dockerOff); err != nil {
+			t.Errorf("%s: %v", instruction, err)
 		}
 	}
 }

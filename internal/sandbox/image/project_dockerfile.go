@@ -76,6 +76,9 @@ func parseProjectDockerfile(data []byte) parsedProjectDockerfile {
 			fromCount++
 		}
 	}
+	// gomutants:disable-next-line CONDITIONALS_BOUNDARY reason="at lastFrom 0 the last FROM is the first FROM, so fromCount-1 is 0 either way"
+	// gomutants:disable-next-line INTEGER_DECREMENT reason="a project without a FROM has an empty body, so the negative sentinel is never read"
+	// gomutants:disable-next-line INTEGER_INCREMENT reason="at lastFrom 0 the last FROM is the first FROM, so fromCount-1 is 0 either way"
 	if p.lastFrom >= 0 {
 		p.earlierStageCount = fromCount - 1
 	}
