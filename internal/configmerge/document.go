@@ -277,13 +277,14 @@ func (value *rawValue) UnmarshalJSON(data []byte) error {
 // value; raw supplies the order. A duplicate name keeps its first position and
 // its last value, as plain already holds it. Order recovery never fails where
 // plain decoded: an object it cannot reread (json5 refuses an empty member name
-// as a map key) or one nested deeper than maxOrderedDepth keeps key order.
+// as a map key), with everything nested in it, or one nested deeper than
+// maxOrderedDepth keeps key order.
 func objectInSourceOrder(raw []byte, plain map[string]any, depth int) *object {
 	if depth > maxOrderedDepth {
 		return objectByKey(plain)
 	}
 	var members map[sourceKey]rawValue
-	if err := json5.Unmarshal(raw, &members); err != nil || len(members) < len(plain) {
+	if err := json5.Unmarshal(raw, &members); err != nil {
 		return objectByKey(plain)
 	}
 	keys := slices.SortedFunc(

@@ -105,12 +105,16 @@ object's members as last-wins rules. `Decode` yields maps, so a second json5 pas
 each object's member names in order (`configmerge.decodeDocument`); a duplicate name keeps its first
 position and its last value, as a JavaScript object built by opencode's JSONC reader does. The second pass
 never fails where `Decode` succeeded: an object it cannot reread (json5 refuses an empty member name as a
-map key) and every value nested deeper than 16 levels keep key order, which bounds the pass to about 16
-re-reads of the document. `BuildMerged` merges in that order: a key a later snippet sets again moves after
-the earlier snippet's other keys, and a later snippet's new keys follow in its order. That is how opencode
-layers its own config files (verified on v2.2.5: a global and a project `opencode.jsonc` yield the global
-file's permission rules followed by the project file's), so under last-match-wins a re-set rule overrides
-as it would natively. `DocumentsEqual` therefore counts JSON-family member order; YAML and TOML
+map key), with everything nested in it, and every value nested deeper than 16 levels keep key order, which
+bounds the pass to about 16 re-reads of the document. `BuildMerged` merges in that order: a key a later snippet sets again moves after
+the earlier snippet's other keys, and a later snippet's new keys follow in its order, so a later snippet's
+rule takes precedence. Within one permission key this matches how opencode 2.x layers its own config files
+(verified on v2.2.5: a global and a project `opencode.jsonc` yield the global file's rules followed by the
+project file's). Two limits are known and predate member order: one merged object cannot express native
+layering when a later snippet adds a wildcard key (`permission."*"`) beside a re-set tool key, whose earlier
+rules then still follow the wildcard; and opencode 1.x layers its own files with remeda `mergeDeep`, which
+keeps a re-set key's first position, so for the v1 profile the later snippet wins where 1.x natively would
+let the earlier position stand. `DocumentsEqual` therefore counts JSON-family member order; YAML and TOML
 documents are ordered by key, so their order never counts.
 
 `homeconfig.ParseHomeSection(data []byte, path string)` stays exported (its tests and

@@ -940,13 +940,15 @@ func TestScanSnippetsRefusesAfterAFailedListing(t *testing.T) {
 	}
 }
 
-// assertMemberOrder fails unless each of names occurs in content after the one
-// before it: the merged document lists those object members in that order.
+// assertMemberOrder fails unless each of names occurs as a member name in
+// content after the one before it: the document lists those object members in
+// that order. A member name is a quoted string followed by a colon, so an equal
+// value string does not match.
 func assertMemberOrder(t *testing.T, content []byte, names ...string) {
 	t.Helper()
 	position := -1
 	for _, name := range names {
-		quoted := `"` + name + `"`
+		quoted := `"` + name + `":`
 		next := strings.Index(string(content[position+1:]), quoted)
 		if next < 0 {
 			t.Fatalf("member %s missing after offset %d in:\n%s", quoted, position, content)
