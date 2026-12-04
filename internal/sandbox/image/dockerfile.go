@@ -232,8 +232,8 @@ func computeDockerfileID(rendered []byte, agentVersion string) string {
 // not provide, while v24 (no libatomic on x86_64/arm64) satisfies every npm
 // agent.
 const (
-	nodeVersion   = "v24.22.3"
-	dockerVersion = "29.7.2"
+	nodeVersion   = "v24.23.0"
+	dockerVersion = "29.10.1"
 )
 
 // dockerMarker and legacyDockerMarker are the comment lines a project
