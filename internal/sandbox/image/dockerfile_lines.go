@@ -4,6 +4,8 @@ import (
 	"bytes"
 	"regexp"
 	"strings"
+
+	"github.com/tonistiigi/go-csvvalue"
 )
 
 // heredocDirectives are the Dockerfile instructions that may declare a heredoc,
@@ -201,10 +203,15 @@ func flagValue(flag, key string) (string, bool) {
 	return strings.CutPrefix(flag, "--"+key+"=")
 }
 
-// mountFromValues returns the from= values of a RUN --mount value list.
+// mountFromValues returns the from= values of a RUN --mount value list, decoded
+// the way BuildKit decodes its CSV options.
 func mountFromValues(mount string) []string {
+	options, err := csvvalue.Fields(mount, nil)
+	if err != nil {
+		return nil
+	}
 	var froms []string
-	for option := range strings.SplitSeq(mount, ",") {
+	for _, option := range options {
 		key, value, ok := strings.Cut(option, "=")
 		if ok && strings.EqualFold(strings.TrimSpace(key), "from") {
 			froms = append(froms, strings.TrimSpace(value))

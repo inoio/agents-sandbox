@@ -62,7 +62,7 @@ block a no-op. The tool base writes it to
 rendered Dockerfile, so the content identity stays reproducible; the bundle is host-dependent and is not part of the
 identity. The trust lives only in the tool stages, which the runner copies from, so the installed certificate store and
 the CA-only env do not reach the final image. The renderer refuses a final `FROM` that builds on a reserved stage, a
-final `FROM` that references a build argument (whose value it cannot resolve), and a final-stage `COPY`/`ADD` or
+final `FROM` that references a build argument (whose value it cannot resolve), and any project-stage `COPY`/`ADD` or
 BuildKit `RUN --mount` that names a reserved stage, so the modified store cannot enter the runner through those
 routes. The bundle file
 is in the same synthetic build context as the project body, so a body that broadly copies the context (`COPY . …`)

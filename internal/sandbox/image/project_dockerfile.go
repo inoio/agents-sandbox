@@ -35,6 +35,9 @@ type parsedProjectDockerfile struct {
 	// topLevelLines is raw's top-level line indices (comments, blank lines, and
 	// instruction starts), shared by the diagnostic scan.
 	topLevelLines []int
+	// instructionLines is raw's instruction-start indices, shared by the
+	// stage-reference scan so it uses the full file's escape directive.
+	instructionLines []int
 	// lastFrom is the index in lines of the last FROM instruction, or -1.
 	lastFrom int
 	// earlierStageCount is the number of project stages declared before the
@@ -65,6 +68,7 @@ func parseProjectDockerfile(data []byte) parsedProjectDockerfile {
 	p.lines = dockerfileLines(data)
 	var instructionLines []int
 	instructionLines, p.topLevelLines = dockerfileLineIndices(p.lines)
+	p.instructionLines = instructionLines
 	// lastFrom is only ever compared with < 0 and used as a non-negative slice
 	// bound, so any negative sentinel is equivalent.
 	// gomutants:disable-next-line INTEGER_INCREMENT reason="lastFrom is only compared with < 0 and sliced from a non-negative index so -1 and -2 are indistinguishable"
@@ -258,15 +262,15 @@ func (p parsedProjectDockerfile) reservedReferenceError() error {
 	return nil
 }
 
-// reservedBodyReferenceError rejects a final-stage instruction that can reach a
-// renderer-owned stage. The runner does not inherit those stages, but an
-// explicit cross-stage copy or a BuildKit RUN mount could still carry the tool
-// stage's build CA trust store into the runner.
-func (p parsedProjectDockerfile) reservedBodyReferenceError() error {
-	instructionLines, _ := dockerfileLineIndices(p.bodyLines)
-	escape := escapeToken(p.bodyLines)
-	for _, i := range instructionLines {
-		keyword, rest := instruction(logicalInstructionText(p.bodyLines, i, escape))
+// reservedStageReferenceError rejects a project instruction that can reach a
+// renderer-owned stage, in any project stage rather than only the final one. The
+// runner does not inherit those stages, but a cross-stage copy or BuildKit RUN
+// mount could still carry the tool stage's build CA trust store into the runner,
+// and an earlier project stage could launder it into the final stage.
+func (p parsedProjectDockerfile) reservedStageReferenceError() error {
+	escape := escapeToken(p.lines)
+	for _, i := range p.instructionLines {
+		keyword, rest := instruction(logicalInstructionText(p.lines, i, escape))
 		stageFroms, ok := reservedStageFroms(keyword)
 		if !ok {
 			continue
@@ -334,7 +338,7 @@ func (p parsedProjectDockerfile) reservedError() error {
 	if err := p.reservedReferenceError(); err != nil {
 		return err
 	}
-	return p.reservedBodyReferenceError()
+	return p.reservedStageReferenceError()
 }
 
 // render composes the per-project runner Dockerfile from per-tool multistage
