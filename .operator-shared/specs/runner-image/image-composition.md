@@ -233,8 +233,9 @@ altogether — moving the daemon HTTP/SSE calls host-side — is #263.
 
 On top of the agent's tools, the launcher declares its own in-VM tools (`launcherGuestTools`), each with the feature that
 needs it, rendered as checks in the same final stage: `curl` for the host opener, which replays a browser-login callback
-inside the VM (#273), and `tar` for the home volume migrate, which copies the old volume onto the new one in a throwaway
-sandbox (`cp -a` cannot: a volume exposes the host's `security.selinux` xattr, whose read fails with `ERANGE`, #627).
+inside the VM (#273), and `tar` for creating and migrating home volumes, which copies the image's home directory into a
+fresh volume and the old volume onto the new one in a throwaway sandbox (`cp -a` cannot copy from a volume: it exposes
+the host's `security.selinux` xattr, whose read fails with `ERANGE`, #627).
 Both features are available to every agent, so these checks run for the daemonless ones too, and a custom base missing
 a tool fails the image build naming it instead of failing when the feature runs. Moving these tools out of the guest is
 #263.

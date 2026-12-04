@@ -571,11 +571,12 @@ type launcherGuestTool struct {
 // launcherGuestTools are verified in every runner image, so a custom base that
 // lacks one fails the image build naming the tool instead of failing when the
 // feature runs: curl replays a browser-login callback inside the VM for the
-// host opener (on by default), and tar copies the old home volume onto the new
-// one on migrate (volume.copyVolumeScript). The managed base provides both.
+// host opener (on by default), and tar both creates a fresh home volume from
+// the image and copies the old volume onto the new one on migrate
+// (volume.copyVolumeScript). The managed base provides both.
 var launcherGuestTools = []launcherGuestTool{
 	{name: "curl", reason: "required by the host opener"},
-	{name: "tar", reason: "required to migrate a home volume"},
+	{name: "tar", reason: "required to create and migrate a home volume"},
 }
 
 // launcherToolsBlock verifies the in-VM tools the launcher's own features need,

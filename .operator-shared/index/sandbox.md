@@ -31,7 +31,7 @@ read_if: Working in internal/sandbox (VM lifecycle, image building, docker/msb c
 
 ### `detached/` — Runtime-owned detached services
 
-- `job.go` (marker identity, stale-job kill, readiness await, health probe), `service.go` (the ensure-detached-service recipe), `dockerd.go` (rootless engine adapter: args, `daemon.json`, storage driver, prepare/cleanup), `daemon.go` (agent serve adapter and the health seam) — the recipe and its two adapters of `specs/vm/detached-jobs.md`, called by `vm.SetUpSandbox`.
+- `job.go` (direct-binary identity with a legacy marker match, stale-job kill, readiness await, health probe), `service.go` (the ensure-detached-service recipe), `dockerd.go` (rootless engine adapter: args, `daemon.json`, storage driver, prepare/cleanup), `daemon.go` (agent serve adapter and the health seam) — the recipe and its two adapters of `specs/vm/detached-jobs.md`, called by `vm.SetUpSandbox`.
 
 ### `docker/` — Docker client wrapper and guards
 

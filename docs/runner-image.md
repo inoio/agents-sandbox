@@ -253,9 +253,10 @@ base must meet these requirements:
   base needs `curl` even when the agent runs no daemon (the daemon agents' `curl` requirement covers the same tool). It
   is checked after your Dockerfile body runs, and a missing `curl` fails the build naming the tool. See
   [Opening links]({% link configuration/opening-links.md %}#logging-in-to-an-agent).
-- **For migrating the home volume**: `tar`. When the image changes and you choose **migrate**, the launcher copies
-  your old home volume onto the new one with `tar` inside the VM, so every custom base needs it. It is checked after
-  your Dockerfile body runs, and a missing `tar` fails the build naming the tool.
+- **For creating and migrating the home volume**: `tar`. A fresh volume is prefilled from the image, and when the image
+  changes and you choose **migrate**, the launcher copies your old home volume onto the new one, both with `tar` inside
+  the VM, so every custom base needs it. It is checked after your Dockerfile body runs, and a missing `tar` fails the
+  build naming the tool.
 - **For `hermes`**: the shared library `libatomic.so.1`. Hermes's provisioned Node.js links it on glibc, and the agent
   stage that installs it is discarded, so the base must provide it — `libatomic1` on Debian/Ubuntu, `libatomic` on
   Fedora/RHEL. It is resolved with `ldconfig` after your Dockerfile body runs, located from `PATH` or the standard sbin
