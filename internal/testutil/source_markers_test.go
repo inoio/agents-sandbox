@@ -100,7 +100,7 @@ func enclosingNode(nodes []ast.Node, position token.Position, fset *token.FileSe
 }
 
 // firstStartingWithin returns the syntax that starts first after position without
-// beginning past bound's end. A nil bound allows any node after position.
+// ending past bound's end. A nil bound allows any node after position.
 func firstStartingWithin(nodes []ast.Node, bound ast.Node, position token.Position, fset *token.FileSet) ast.Node {
 	var owner ast.Node
 	for _, node := range nodes {

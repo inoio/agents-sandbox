@@ -287,11 +287,12 @@ as `//testenv:allow`, shared through `source_markers_test.go` — placed where t
   statement — the statement's own markers. A wrapped initializer closes on its trailing marker
   (`exec.Command(\n…\n) //hostexec:allow …`). A `var` declaration that gives one variable one
   initializer — local or package-level — counts the initializer as its work (`//hostexec:allow …`
-  above `var cmd = exec.Command(…)`); one with several variables or initializers does not. A launch
-  nested in another call (`collect(execCommand(...))`) is not that statement's work, so the marker
-  that sanctions the enclosing statement or call does not sanction it: each launch routed through a
-  seam needs its own marker, and a new call site in an already-sanctioned package fails until it is
-  given one.
+  above `var cmd = exec.Command(…)`); one with several variables or initializers does not, and a
+  launch wrapped inside that initializer (`var cmds = collect(exec.Command(…))`) needs its own
+  marker. A launch nested in another call (`collect(execCommand(...))`) is not that statement's work,
+  so the marker that sanctions the enclosing statement or call does not sanction it: each launch
+  routed through a seam needs its own marker, and a new call site in an already-sanctioned package
+  fails until it is given one.
 - A launcher the code only references launches nothing itself, so the marker of the call that receives
   it does not cover it. The seam form `var execCommand = exec.Command //hostexec:allow …` carries its
   marker on the declaration; a value passed to another call (`build(exec.Command)`) is sanctioned by a

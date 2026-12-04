@@ -293,6 +293,11 @@ func packageDeclaring(fset *token.FileSet, markers reasonMarkers, file *ast.File
 		if !ok || len(value.Names) != 1 || len(value.Values) != 1 {
 			return false
 		}
+		if !expressionWorks(value.Values[0], call) {
+			// The call is only part of the initializer (`var commands = collect(exec.Command(...))`),
+			// so the declaration's marker sanctions the declaration, not this launch.
+			return false
+		}
 		return markers.standaloneAboveHasOwned(fset, general) || markers.hasOwnMarker(fset, general)
 	}
 	return false
@@ -301,7 +306,13 @@ func packageDeclaring(fset *token.FileSet, markers reasonMarkers, file *ast.File
 // statementWorkIs reports whether the statement's work is the launch call or a
 // method called on its result (`exec.Command(...).Output()`).
 func statementWorkIs(statement ast.Stmt, call *ast.CallExpr) bool {
-	work := statementExpression(statement)
+	return expressionWorks(statementExpression(statement), call)
+}
+
+// expressionWorks reports whether expression's work is the launch call or a method
+// called on its result, walking down the call chain (`exec.Command(...).Output()`).
+func expressionWorks(expression ast.Expr, call *ast.CallExpr) bool {
+	work := expression
 	for {
 		switch typed := work.(type) {
 		case *ast.CallExpr:
@@ -751,6 +762,19 @@ import "os/exec"
 var msbVersion, gitVersion = exec.Command("msb"), exec.Command("git")
 `,
 			want: []string{"exec.Command(msb)", "exec.Command(git)"},
+		},
+		{
+			name: "a marked package-level declaration does not sanction a launch inside a wrapper",
+			file: `package example
+
+import "os/exec"
+
+func collect(commands ...*exec.Cmd) []*exec.Cmd { return commands }
+
+//hostexec:allow the helper only forwards the commands it was given
+var commands = collect(exec.Command("git", "status"))
+`,
+			want: []string{"exec.Command(git)"},
 		},
 		{
 			name: "a wrapped package-level initializer without a marker is flagged",
