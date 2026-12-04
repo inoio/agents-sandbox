@@ -2776,24 +2776,6 @@ func TestApplyRefusesToActivateAnOlderManagedConfig(t *testing.T) {
 	assertNoFile(t, filepath.Join(scopeDir, "env.secret.yaml"))
 }
 
-// TestApplyWritesASecretWhoseOnlyReferenceItReplaces: the finding's own managed
-// config replaces the file that holds the reference, so it is not an older one.
-func TestApplyWritesASecretWhoseOnlyReferenceItReplaces(t *testing.T) {
-	configpathstest.WithMockConfigPaths(t)
-	cp := configpaths.Get()
-	scopeDir := cp.UserSlugConfigDir(testSlug)
-	require.NoError(t, os.MkdirAll(filepath.Join(scopeDir, "opencode2"), 0o700))
-	testutil.WriteFile(t, filepath.Join(scopeDir, "opencode2"), "opencode.jsonc", `{"apiKey":"${OPENAI_API_KEY}"}`)
-	finding := staticSecretFinding([]string{"api.openai.com"})
-	finding.Writes = append(finding.Writes, managedConfigFinding("opencode.jsonc", `{"model":"x"}`).Writes...)
-	ui, _ := interactiveUI()
-
-	results := Apply([]Finding{finding}, learnedSecretOptions(cp, ui))
-
-	require.Equal(t, OutcomeApplied, results[0].Outcome, "%+v", results[0])
-	require.Contains(t, readFile(t, filepath.Join(scopeDir, "env.secret.yaml")), "OPENAI_API_KEY")
-}
-
 // TestApplyRefusesASecretWhenTheBindingStateCannotBeRead: state the binding
 // decision cannot read refuses the secret rather than assume no conflict.
 func TestApplyRefusesASecretWhenTheBindingStateCannotBeRead(t *testing.T) {
@@ -2960,33 +2942,6 @@ func TestLockApplyDestinationLocksForAReusedPerSlugSecret(t *testing.T) {
 	require.NoError(t, err)
 	release()
 	require.True(t, called)
-}
-
-// TestApplyRemovesANewSecretWhenItsConfigFails: a finding whose managed config
-// cannot be written removes the secret it newly bound, so the secret cannot
-// activate the older copy the config was to replace; a declaration the user
-// had stays.
-func TestApplyRemovesANewSecretWhenItsConfigFails(t *testing.T) {
-	configpathstest.WithMockConfigPaths(t)
-	cp := configpaths.Get()
-	scopeDir := cp.UserSlugConfigDir(testSlug)
-	require.NoError(t, envsecret.WriteSecretSpec(scopeDir, "OTHER_KEY", envsecret.SecretSpec{
-		Value: "sk-users-own", Hosts: []string{"other.example"},
-	}))
-	// A file where the agent config dir belongs fails the managed-config write.
-	testutil.WriteFile(t, scopeDir, "opencode2", "x")
-	finding := staticSecretFinding([]string{"api.openai.com"})
-	finding.Writes = append(
-		finding.Writes,
-		managedConfigFinding("opencode.jsonc", `{"apiKey":"${OPENAI_API_KEY}"}`).Writes...)
-	ui, _ := interactiveUI()
-
-	results := Apply([]Finding{finding}, learnedSecretOptions(cp, ui))
-
-	require.Equal(t, OutcomeFailed, results[0].Outcome, "%+v", results[0])
-	secrets := readFile(t, filepath.Join(scopeDir, "env.secret.yaml"))
-	require.NotContains(t, secrets, "OPENAI_API_KEY")
-	require.Contains(t, secrets, "OTHER_KEY")
 }
 
 // TestApplyKeepsTheUsersStepWhenTheSecretIsReused: a reused secret still names

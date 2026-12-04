@@ -39,8 +39,16 @@ func DeclaredSecretSpecs(dir, envVar string) ([]SecretSpec, error) {
 	if err != nil {
 		return nil, err
 	}
-	if spec, ok := parseLegacySpecs(legacy, func(string, string) {})[envVar]; ok {
+	// A legacy line without a host still declares the name: the loader skips
+	// it with a warning, and the user meant it. It is returned as a spec with
+	// no value, which no binding is compatible with.
+	malformed := false
+	legacySpecs := parseLegacySpecs(legacy, func(key, _ string) { malformed = malformed || key == envVar })
+	if spec, ok := legacySpecs[envVar]; ok {
 		declared = append(declared, spec)
+	}
+	if malformed {
+		declared = append(declared, SecretSpec{})
 	}
 	return declared, nil
 }

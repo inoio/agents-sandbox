@@ -72,12 +72,13 @@ func SeedFromHost(f Facts, paths configpaths.ConfigPaths, hostHome string) (Seed
 
 	candidates, unmergeable := seedCandidates(f, hostHome)
 	run := seedRun{
-		agentName:  f.Agent,
-		paths:      paths,
-		slug:       f.Slug,
-		scopeDir:   scopeDir,
-		targetDir:  targetDir,
-		conflicted: conflictedSeedEnvVars(candidates),
+		agentName: f.Agent,
+		paths:     paths,
+		slug:      f.Slug,
+		scopeDir:  scopeDir,
+		targetDir: targetDir,
+		// The conflicts are computed from the prepared files below.
+		conflicted: nil,
 	}
 	var unseedable []string
 	var prepared []preparedFile
@@ -89,8 +90,16 @@ func SeedFromHost(f Facts, paths configpaths.ConfigPaths, hostHome string) (Seed
 		}
 		prepared = append(prepared, file)
 	}
-	migrated, failed, unbound := run.install(prepared)
-	unseedable = append(unseedable, failed...)
+	run.conflicted = conflictedSeedEnvVars(prepared)
+	admitted, unbound := run.admit(prepared)
+	migrated := 0
+	for _, file := range admitted {
+		if seeded, err := run.installHostFile(file); err != nil {
+			unseedable = append(unseedable, file.hostPath)
+		} else {
+			migrated += seeded
+		}
+	}
 	instructions := seedInstructions(profile, hostHome, targetDir)
 	skips := seedSkips{
 		unseedable:              append(unseedable, instructions.unseedable...),
@@ -144,19 +153,14 @@ func seedCandidates(f Facts, hostHome string) ([]seedCandidate, []string) {
 	return candidates, unmergeable
 }
 
-// conflictedSeedEnvVars returns the env-var names two of the candidates' inline
+// conflictedSeedEnvVars returns the env-var names two prepared files'
 // credentials claim with a different value or host scope. Such a name is not a
 // credential identity: whichever file the seed wrote first would win, so every
-// file claiming it is left unseeded instead, whatever the file order. A file
-// that cannot be read here is refused by the seed itself.
-func conflictedSeedEnvVars(candidates []seedCandidate) map[string]bool {
+// file claiming it is left unseeded instead, whatever the file order.
+func conflictedSeedEnvVars(prepared []preparedFile) map[string]bool {
 	claims := map[string][]envsecret.SecretSpec{}
-	for _, candidate := range candidates {
-		content, ok := readback.ReadCappedFile(candidate.hostPath, readback.MaxHashedBytes)
-		if !ok {
-			continue
-		}
-		for _, credential := range readback.InlineCredentialsIn(candidate.path, content) {
+	for _, file := range prepared {
+		for _, credential := range file.credentials {
 			claims[credential.EnvVar] = append(claims[credential.EnvVar], seedSecretSpec(credential))
 		}
 	}
@@ -291,64 +295,21 @@ func (run seedRun) prepareHostFile(candidate seedCandidate) (preparedFile, error
 	return preparedFile{seedCandidate: candidate, credentials: credentials, placeholdered: placeholdered}, nil
 }
 
-// admit decides every prepared file's bindings before the seed writes anything,
-// and returns the files it may install and the refused ones with their reason.
-// A managed copy only counts as replaced while its file is admitted: refusing a
-// file keeps its older copy, so the others are decided again against it until
-// no further file is refused.
+// admit decides every prepared file's bindings before the seed writes
+// anything, and returns the files it may install and the refused ones with
+// their reason.
 func (run seedRun) admit(prepared []preparedFile) ([]admittedFile, []string) {
+	var admitted []admittedFile
 	var refused []string
-	for {
-		replaced := make([]string, 0, len(prepared))
-		for _, file := range prepared {
-			replaced = append(replaced, run.managedCopy(file.seedCandidate))
-		}
-		var admitted []admittedFile
-		var stillPrepared []preparedFile
-		for _, file := range prepared {
-			newBindings, err := run.bindings(file.credentials, replaced)
-			if err != nil {
-				refused = append(refused, file.hostPath+" ("+err.Error()+")")
-				continue
-			}
-			stillPrepared = append(stillPrepared, file)
-			admitted = append(admitted, admittedFile{preparedFile: file, newBindings: newBindings})
-		}
-		if len(stillPrepared) == len(prepared) {
-			return admitted, refused
-		}
-		prepared = stillPrepared
-	}
-}
-
-// install admits and installs the prepared files, and returns the number of
-// static secrets migrated, the files whose install failed, and the refused ones
-// with their reason. A failed file keeps its older managed copy, which admit
-// counted as replaced, so the files not yet installed are admitted again
-// without it.
-func (run seedRun) install(prepared []preparedFile) (int, []string, []string) {
-	migrated := 0
-	var failed []string
-	installed := map[string]bool{}
-	admitted, unbound := run.admit(prepared)
-	for len(admitted) > 0 {
-		file := admitted[0]
-		seeded, err := run.installHostFile(file, installed)
-		if err == nil {
-			migrated += seeded
-			admitted = admitted[1:]
+	for _, file := range prepared {
+		newBindings, err := run.bindings(file.credentials)
+		if err != nil {
+			refused = append(refused, file.hostPath+" ("+err.Error()+")")
 			continue
 		}
-		failed = append(failed, file.hostPath)
-		var rest []preparedFile
-		for _, other := range admitted[1:] {
-			rest = append(rest, other.preparedFile)
-		}
-		var refused []string
-		admitted, refused = run.admit(rest)
-		unbound = append(unbound, refused...)
+		admitted = append(admitted, admittedFile{preparedFile: file, newBindings: newBindings})
 	}
-	return migrated, failed, unbound
+	return admitted, refused
 }
 
 // managedCopy is the path of candidate's managed copy.
@@ -357,23 +318,16 @@ func (run seedRun) managedCopy(candidate seedCandidate) string {
 }
 
 // installHostFile writes an admitted file's new secrets, then its managed copy,
-// and returns the number of static secrets it migrated. installed holds the
-// names an earlier file of this seed already installed; it gains this file's.
-// When the copy cannot be written, the secrets this file alone newly bound are
-// removed again: left behind, one would activate the older copy the failed
-// write was to replace.
-func (run seedRun) installHostFile(file admittedFile, installed map[string]bool) (int, error) {
+// and returns the number of static secrets it migrated. A secret left by a
+// failed copy write activates nothing: admit found no reference to its name.
+func (run seedRun) installHostFile(file admittedFile) (int, error) {
 	if err := writeSeedSecrets(run.scopeDir, file.newBindings); err != nil {
-		return 0, errors.Join(err, run.removeNewBindings(file, installed))
+		return 0, err
 	}
 	if err := atomicwrite.WriteFileMode(
 		run.managedCopy(file.seedCandidate), []byte(file.placeholdered), managedConfigMode,
 	); err != nil {
-		return 0, errors.Join(fmt.Errorf("write managed config %s: %w", file.path, err),
-			run.removeNewBindings(file, installed))
-	}
-	for _, credential := range file.newBindings {
-		installed[credential.EnvVar] = true
+		return 0, fmt.Errorf("write managed config %s: %w", file.path, err)
 	}
 	return len(file.credentials), nil
 }
@@ -409,7 +363,7 @@ func hostRelativePath(hostHome, hostPath string) string {
 // or one whose new secret would activate an older agent config's reference
 // refuses the file; one a user scope already declares as the same binding is
 // reused, not rewritten. Its errors name a binding and a path, never a value.
-func (run seedRun) bindings(credentials []readback.Credential, replaced []string) ([]readback.Credential, error) {
+func (run seedRun) bindings(credentials []readback.Credential) ([]readback.Credential, error) {
 	var newBindings []readback.Credential
 	for _, credential := range credentials {
 		if run.conflicted[credential.EnvVar] {
@@ -417,11 +371,10 @@ func (run seedRun) bindings(credentials []readback.Credential, replaced []string
 				credential.EnvVar)
 		}
 		decision, err := secretbinding.Decide(secretbinding.Request{
-			Paths:    run.paths,
-			Slug:     run.slug,
-			EnvVar:   credential.EnvVar,
-			Spec:     seedSecretSpec(credential),
-			Replaced: replaced,
+			Paths:  run.paths,
+			Slug:   run.slug,
+			EnvVar: credential.EnvVar,
+			Spec:   seedSecretSpec(credential),
 		})
 		if err != nil {
 			return nil, err
@@ -435,19 +388,6 @@ func (run seedRun) bindings(credentials []readback.Credential, replaced []string
 		}
 	}
 	return newBindings, nil
-}
-
-// removeNewBindings removes the secrets file alone newly bound: a secret an
-// earlier file of the seed installed stays, and removing one never written is
-// a no-op.
-func (run seedRun) removeNewBindings(file admittedFile, installed map[string]bool) error {
-	var errs []error
-	for _, credential := range file.newBindings {
-		if !installed[credential.EnvVar] {
-			errs = append(errs, envsecret.RemoveSecretSpec(run.scopeDir, credential.EnvVar))
-		}
-	}
-	return errors.Join(errs...)
 }
 
 // seedSecretSpec is the declaration the seed writes for credential.

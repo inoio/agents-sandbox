@@ -54,9 +54,6 @@ type Request struct {
 	Slug   string
 	EnvVar string
 	Spec   envsecret.SecretSpec
-	// Replaced are the agent config files the same transfer writes. Their
-	// current content is replaced, so a reference in it is not an older one.
-	Replaced []string
 }
 
 // Decide decides a proposed binding against the user scopes it would join: the
@@ -84,7 +81,7 @@ func Decide(request Request) (Decision, error) {
 	if declared {
 		return Decision{Outcome: Reuse, Reason: ""}, nil
 	}
-	referencing, err := referencingConfig(scopes, request.EnvVar, request.Replaced)
+	referencing, err := referencingConfig(scopes, request.EnvVar)
 	if err != nil {
 		return Decision{}, err
 	}
@@ -110,14 +107,13 @@ func userScopes(paths configpaths.ConfigPaths, slug string) []configpaths.Config
 }
 
 // referencingConfig returns the first file reaching the VM from scopes — an
-// agent config file or a provisioned home source — other than a replaced one,
-// that references envVar, or "" when none does.
-func referencingConfig(scopes []configpaths.ConfigScope, envVar string, replaced []string) (string, error) {
-	scan := referenceScan{
-		reference: referencePattern(envVar),
-		replaced:  resolvedPaths(replaced),
-		visited:   map[string]bool{},
-	}
+// agent config file or a provisioned home source — that references envVar, or
+// "" when none does. A file the transfer is about to replace counts too: if its
+// replacement then fails, the older content stays, and a secret written first
+// would activate it. With no reference anywhere, a secret left by a failed
+// later write activates nothing.
+func referencingConfig(scopes []configpaths.ConfigScope, envVar string) (string, error) {
+	scan := referenceScan{reference: referencePattern(envVar), visited: map[string]bool{}}
 	for _, scope := range scopes {
 		for _, dir := range agentConfigDirs(scope) {
 			found, err := scan.first(dir)
@@ -136,23 +132,6 @@ func referencingConfig(scopes []configpaths.ConfigScope, envVar string, replaced
 		}
 	}
 	return "", nil
-}
-
-// resolvedPaths resolves each path through its symlinks, keeping a path that
-// does not resolve as it is, so a file is recognized whichever path reaches it.
-func resolvedPaths(paths []string) []string {
-	resolved := make([]string, 0, len(paths))
-	for _, path := range paths {
-		resolved = append(resolved, resolvedPath(path))
-	}
-	return resolved
-}
-
-func resolvedPath(path string) string {
-	if resolved, err := filepath.EvalSymlinks(path); err == nil {
-		return resolved
-	}
-	return path
 }
 
 // referencePattern matches envVar as a whole word. That covers every form a
@@ -203,7 +182,6 @@ func homeSources(scope configpaths.ConfigScope) ([]string, error) {
 // resolved directory once, so a link cycle ends.
 type referenceScan struct {
 	reference *regexp.Regexp
-	replaced  []string
 	visited   map[string]bool
 }
 
@@ -239,13 +217,14 @@ func (scan referenceScan) homeSource(source string) string {
 	return found
 }
 
-// matchFile searches one file, unless it is one the transfer replaces. It
-// streams the file, so a large one is searched rather than refused.
+// openFile opens a file the scan reads. It is a seam so a test can fail a read
+// whatever the user it runs as.
+var openFile = os.Open
+
+// matchFile searches one file. It streams the file, so a large one is searched
+// rather than refused.
 func (scan referenceScan) matchFile(path string) (string, error) {
-	if slices.Contains(scan.replaced, resolvedPath(path)) {
-		return "", nil
-	}
-	file, err := os.Open(path)
+	file, err := openFile(path)
 	if err != nil {
 		return "", fmt.Errorf("read %s: %w", path, err)
 	}

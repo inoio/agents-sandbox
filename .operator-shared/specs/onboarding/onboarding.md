@@ -95,9 +95,9 @@ refuses a file that still holds an unclassified secret value). It writes under t
 binds each static value through the applier's rule ([findings and apply](learn-mode/findings-and-apply.md)): a differing
 user-scope declaration or an older reference refuses the file, a matching declaration is reused. A name two candidate
 files claim with a different value or host scope refuses every file claiming it, whatever their order. Every binding is
-decided before the first write, and only an admitted file's older managed copy counts as replaced: a file whose install
-fails takes back the secrets it alone newly bound and keeps its older copy, against which the files not yet installed
-are decided again. The refusal reason (binding and path, never a value) is named in the seed's error.
+decided before the first write, against the conflicts computed from the files as prepared; an older managed copy
+refuses like any other reference, also one the seed would replace. The refusal reason (binding and path, never a value)
+is named in the seed's error.
 
 The seed also copies the agent's instruction files verbatim into the per-slug managed agent config dir, at the same path
 relative to the directory of the agent's VM config file, so the config-dir mirror carries them into the VM. The set is an

@@ -20,8 +20,22 @@ func proposedSpec() envsecret.SecretSpec {
 	return envsecret.SecretSpec{Value: "v", Hosts: []string{"api.example"}, Placeholder: "${KEY}"}
 }
 
-func request(paths configpaths.ConfigPaths, replaced ...string) Request {
-	return Request{Paths: paths, Slug: testSlug, EnvVar: "KEY", Spec: proposedSpec(), Replaced: replaced}
+func request(paths configpaths.ConfigPaths) Request {
+	return Request{Paths: paths, Slug: testSlug, EnvVar: "KEY", Spec: proposedSpec()}
+}
+
+// failToOpen makes the scan's read of path fail, whatever the user the test
+// runs as.
+func failToOpen(t *testing.T, path string) {
+	t.Helper()
+	restore := openFile
+	openFile = func(name string) (*os.File, error) {
+		if name == path {
+			return nil, os.ErrPermission
+		}
+		return restore(name)
+	}
+	t.Cleanup(func() { openFile = restore })
 }
 
 func writeFile(t *testing.T, path, content string) {
@@ -156,25 +170,37 @@ func TestDecideRefusesActivatingAGenericScopeReference(t *testing.T) {
 	require.Equal(t, Conflict, decision.Outcome)
 }
 
-// TestDecideSkipsAReplacedConfigAndUnrelatedFiles pins that a file the same
-// transfer replaces, a file outside the agent config dirs, a symlink, and a
-// file that names a longer variable, Markdown prose, and a home/ file no home:
-// entry provisions are not older references.
-func TestDecideSkipsAReplacedConfigAndUnrelatedFiles(t *testing.T) {
+// TestDecideSkipsUnrelatedFiles pins that a file outside the agent config
+// dirs, a file that names a longer variable, Markdown prose, and a home/ file
+// no home: entry provisions are not older references.
+func TestDecideSkipsUnrelatedFiles(t *testing.T) {
 	configpathstest.WithMockConfigPaths(t)
 	paths := configpaths.Get()
 	slugDir := paths.UserSlugConfigDir(testSlug)
-	replaced := filepath.Join(slugDir, "opencode", "opencode.json")
-	writeFile(t, replaced, `{"apiKey":"${KEY}"}`)
 	writeFile(t, filepath.Join(slugDir, "notes", "readme.txt"), "${KEY}")
 	writeFile(t, filepath.Join(slugDir, "opencode", "other.json"), `{"apiKey":"${KEY_TWO}","name":"KEYS","x":"$KEYS"}`)
 	writeFile(t, filepath.Join(slugDir, "opencode", "skills", "x", "SKILL.md"), "Set ${KEY} first.")
+	writeFile(t, filepath.Join(slugDir, "opencode", "skills", "x", "NOTES.markdown"), "Set ${KEY} first.")
 	writeFile(t, filepath.Join(slugDir, "home", "unprovisioned.json"), `{"apiKey":"${KEY}"}`)
 
-	decision, err := Decide(request(paths, replaced))
+	decision, err := Decide(request(paths))
 
 	require.NoError(t, err)
 	require.Equal(t, Write, decision.Outcome)
+}
+
+// TestDecideCountsAFileTheTransferReplaces pins that a reference in a file the
+// transfer is about to replace refuses too: if the replacement fails, the
+// older content stays and the secret would activate it.
+func TestDecideCountsAFileTheTransferReplaces(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	paths := configpaths.Get()
+	writeFile(t, filepath.Join(paths.UserSlugConfigDir(testSlug), "opencode2", "opencode.json"), `{"apiKey":"${KEY}"}`)
+
+	decision, err := Decide(request(paths))
+
+	require.NoError(t, err)
+	require.Equal(t, Conflict, decision.Outcome)
 }
 
 // TestDecideReportsUnreadableState pins that state Decide cannot read is an
@@ -191,14 +217,13 @@ func TestDecideReportsUnreadableState(t *testing.T) {
 	configpathstest.WithMockConfigPaths(t)
 	paths = configpaths.Get()
 	unreadable := filepath.Join(paths.UserSlugConfigDir(testSlug), "opencode", "opencode.json")
-	require.NoError(t, os.MkdirAll(filepath.Dir(unreadable), 0o700))
-	require.NoError(t, os.WriteFile(unreadable, []byte("{}"), 0o000))
+	writeFile(t, unreadable, "{}")
+	failToOpen(t, unreadable)
 
 	_, err = Decide(request(paths))
 
-	if os.Geteuid() != 0 {
-		require.Error(t, err)
-	}
+	require.ErrorIs(t, err, os.ErrPermission)
+	require.ErrorContains(t, err, unreadable)
 }
 
 // TestDecideFollowsSymlinks pins that a symlinked config file or agent config
@@ -291,7 +316,7 @@ func TestDecideReadsHomeSourcesAsProvisioningDoes(t *testing.T) {
 	writeFile(t, filepath.Join(sources, "dir", "nested.json"), `{"k":"${KEY}"}`)
 	unreadable := filepath.Join(sources, "unreadable.json")
 	writeFile(t, unreadable, `{"k":"${KEY}"}`)
-	require.NoError(t, os.Chmod(unreadable, 0o000))
+	failToOpen(t, unreadable)
 	writeFile(t, filepath.Join(slugDir, "config.yaml"), "home:\n"+
 		"  .local/bin/tool: "+large+"\n"+
 		"  .dir: "+filepath.Join(sources, "dir")+"\n"+
@@ -301,9 +326,7 @@ func TestDecideReadsHomeSourcesAsProvisioningDoes(t *testing.T) {
 	decision, err := Decide(request(paths))
 
 	require.NoError(t, err)
-	if os.Geteuid() != 0 {
-		require.Equal(t, Write, decision.Outcome)
-	}
+	require.Equal(t, Write, decision.Outcome)
 
 	writeFile(t, large, strings.Repeat("x", 17<<20)+" ${KEY}")
 
@@ -311,20 +334,5 @@ func TestDecideReadsHomeSourcesAsProvisioningDoes(t *testing.T) {
 
 	require.NoError(t, err)
 	require.Equal(t, Conflict, decision.Outcome, "a large provisioned file is searched to its end")
-}
-
-// TestDecideRecognizesAReplacedFileThroughASymlinkedDir pins that a file the
-// transfer replaces is recognized when a symlinked alias dir reaches it first.
-func TestDecideRecognizesAReplacedFileThroughASymlinkedDir(t *testing.T) {
-	configpathstest.WithMockConfigPaths(t)
-	paths := configpaths.Get()
-	slugDir := paths.UserSlugConfigDir(testSlug)
-	replaced := filepath.Join(slugDir, "opencode2", "opencode.json")
-	writeFile(t, replaced, `{"apiKey":"${KEY}"}`)
-	require.NoError(t, os.Symlink(filepath.Join(slugDir, "opencode2"), filepath.Join(slugDir, "opencode")))
-
-	decision, err := Decide(request(paths, replaced))
-
-	require.NoError(t, err)
-	require.Equal(t, Write, decision.Outcome)
+	require.Contains(t, decision.Reason, large)
 }

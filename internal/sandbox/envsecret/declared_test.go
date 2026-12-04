@@ -25,6 +25,25 @@ func TestDeclaredSecretSpecsReadsBothFormats(t *testing.T) {
 	}, declared)
 }
 
+// TestDeclaredSecretSpecsCountsAMalformedLegacyLine pins that a legacy line the
+// loader skips for want of a host still declares its name, as a spec no
+// binding is compatible with, while another name's malformed line does not.
+func TestDeclaredSecretSpecsCountsAMalformedLegacyLine(t *testing.T) {
+	dir := t.TempDir()
+	require.NoError(t, os.WriteFile(filepath.Join(dir, "env.secret"), []byte("KEY=owned\nOTHER=x\n"), 0o600))
+
+	declared, err := DeclaredSecretSpecs(dir, "KEY")
+
+	require.NoError(t, err)
+	require.Equal(t, []SecretSpec{{}}, declared)
+	require.False(t, SpecsCompatible(declared[0], SecretSpec{Value: "owned", Hosts: []string{"a.example"}}))
+
+	declared, err = DeclaredSecretSpecs(dir, "THIRD")
+
+	require.NoError(t, err)
+	require.Empty(t, declared)
+}
+
 // TestDeclaredSecretSpecsTreatsAbsentFilesAsNoDeclaration pins that a scope
 // without secret files declares nothing and is no error.
 func TestDeclaredSecretSpecsTreatsAbsentFilesAsNoDeclaration(t *testing.T) {

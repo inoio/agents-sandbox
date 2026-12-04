@@ -1,7 +1,6 @@
 package analyser
 
 import (
-	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -198,7 +197,6 @@ func applyAcceptedFinding(finding Finding, plans []plannedWrite, opts ApplyOptio
 		return result
 	}
 
-	var newBindings []plannedWrite
 	for _, plan := range plans {
 		dir, err := executeWrite(plan, opts)
 		if err != nil {
@@ -206,11 +204,8 @@ func applyAcceptedFinding(finding Finding, plans []plannedWrite, opts ApplyOptio
 			// so an execution-time failure is an unexpected one: it fails the
 			// finding rather than reading as a skip.
 			result.Outcome = OutcomeFailed
-			result.Err = errors.Join(err, removeNewBindings(newBindings)).Error()
+			result.Err = err.Error()
 			return result
-		}
-		if plan.newBinding {
-			newBindings = append(newBindings, plan)
 		}
 		result.WroteDirs = append(result.WroteDirs, dir)
 	}
@@ -264,9 +259,6 @@ type plannedWrite struct {
 	write       Write
 	dir         string
 	secretValue string
-	// newBinding marks a learned secret no user scope declared, so the
-	// finding may remove it again when a later write of it fails.
-	newBinding bool
 }
 
 // refusal is a write the applier will not make: a shadowed key, a secret with no
@@ -310,13 +302,13 @@ func planWrites(finding Finding, opts ApplyOptions) ([]plannedWrite, *refusal) {
 			if refusal := planFileMode(dir); refusal != nil {
 				return nil, refusal
 			}
-			plans = append(plans, plannedWrite{write: write, dir: dir, secretValue: "", newBinding: false})
+			plans = append(plans, plannedWrite{write: write, dir: dir, secretValue: ""})
 			continue
 		}
 		if refusal := planConfigWrite(write, dir, opts); refusal != nil {
 			return nil, refusal
 		}
-		plans = append(plans, plannedWrite{write: write, dir: dir, secretValue: "", newBinding: false})
+		plans = append(plans, plannedWrite{write: write, dir: dir, secretValue: ""})
 	}
 	return plans, nil
 }
@@ -648,7 +640,7 @@ var decideBinding = secretbinding.Decide
 
 // planLearnedSecret plans a secret write and decides its binding. It returns no
 // plan when an existing declaration already is the binding, so nothing is
-// written, and marks a binding no user scope declared yet as new.
+// written.
 func planLearnedSecret(finding Finding, write Write, dir string, opts ApplyOptions) ([]plannedWrite, *refusal) {
 	plan, refusal := planSecret(write, dir, opts)
 	if refusal != nil {
@@ -658,7 +650,6 @@ func planLearnedSecret(finding Finding, write Write, dir string, opts ApplyOptio
 	if refusal != nil || outcome == secretbinding.Reuse {
 		return nil, refusal
 	}
-	plan.newBinding = outcome == secretbinding.Write
 	return []plannedWrite{plan}, nil
 }
 
@@ -673,11 +664,10 @@ func decideLearnedBinding(finding Finding, plan plannedWrite, opts ApplyOptions)
 		return 0, nil
 	}
 	decision, err := decideBinding(secretbinding.Request{
-		Paths:    opts.Paths,
-		Slug:     opts.Slug,
-		EnvVar:   secret.EnvVar,
-		Spec:     secretSpec(plan),
-		Replaced: replacedTargets(finding, opts),
+		Paths:  opts.Paths,
+		Slug:   opts.Slug,
+		EnvVar: secret.EnvVar,
+		Spec:   secretSpec(plan),
 	})
 	if err != nil {
 		return 0, &refusal{
@@ -713,31 +703,6 @@ func rewritesAnExistingSecret(finding Finding, plan plannedWrite) bool {
 	})
 }
 
-// removeNewBindings removes the secrets this finding newly bound before a later
-// write of it failed: left behind, such a secret would activate the older copy
-// the failed write was to replace. A declaration the user had, or one config
-// harden rewrote, is never removed.
-func removeNewBindings(newBindings []plannedWrite) error {
-	var errs []error
-	for _, plan := range newBindings {
-		errs = append(errs, envsecret.RemoveSecretSpec(plan.dir, plan.write.Secret.EnvVar))
-	}
-	return errors.Join(errs...)
-}
-
-// replacedTargets returns the paths the finding's managed-config writes
-// replace. A home-file write never replaces one: an already configured target
-// refuses it.
-func replacedTargets(finding Finding, opts ApplyOptions) []string {
-	var targets []string
-	for _, write := range finding.Writes {
-		if dir, refusal := managedConfigDir(opts); write.ManagedConfig != nil && refusal == nil {
-			targets = append(targets, filepath.Join(dir, write.ManagedConfig.Name))
-		}
-	}
-	return targets
-}
-
 // planSecret validates that the target secret file can be edited, resolves a
 // static secret's value in memory, and refuses a secret with no derivable host
 // or no resolvable value. Validating the file first means a finding whose
@@ -752,7 +717,7 @@ func planSecret(write Write, dir string, opts ApplyOptions) (plannedWrite, *refu
 		}
 	}
 	if write.Secret.Remove {
-		return plannedWrite{write: write, dir: dir, secretValue: "", newBinding: false}, nil
+		return plannedWrite{write: write, dir: dir, secretValue: ""}, nil
 	}
 	if len(write.Secret.Hosts) == 0 {
 		return plannedWrite{}, &refusal{
@@ -767,7 +732,7 @@ func planSecret(write Write, dir string, opts ApplyOptions) (plannedWrite, *refu
 			err:  "",
 		}
 	}
-	return plannedWrite{write: write, dir: dir, secretValue: value, newBinding: false}, nil
+	return plannedWrite{write: write, dir: dir, secretValue: value}, nil
 }
 
 // resolveSecretValue resolves a static secret's value through the caller's
