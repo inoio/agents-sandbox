@@ -221,9 +221,8 @@ func hostExecUsesIn(
 // A selector that is a call's function is a launch, judged by
 // directLaunchIsSanctioned. A selector that is only referenced passes the launcher
 // on: it launches nothing yet, so the marker of the call that receives it does not
-// cover it. A package-level declaration (the seam form) carries its marker on the
-// reference's line; a value inside a function needs a marker on that line or a
-// standalone marker above it.
+// cover it. The reference's own marker sanctions it, and so does the marker of the
+// package-level declaration that gives it a name (the seam form).
 func launcherUseIsSanctioned(
 	file *ast.File,
 	fset *token.FileSet,
@@ -233,17 +232,18 @@ func launcherUseIsSanctioned(
 	call *ast.CallExpr,
 ) bool {
 	if call == nil || unwrapParens(call.Fun) != ast.Expr(selector) {
-		// The code only references the launcher, so only a marker of the declaration
-		// that gives it a name sanctions it. A marker on the call that receives the
-		// value, or above the statement that does, sanctions that call, not the
-		// reference.
+		// The code only references the launcher, so only a marker on the reference
+		// itself, or one of the declaration that gives it a name, sanctions it. A
+		// marker on the call that receives the value, or above the statement that
+		// does, sanctions that call, not the reference.
+		if markers.hasOwnMarker(fset, selector) || markers.standaloneAboveHasOwned(fset, selector) {
+			return true
+		}
 		declaration := declaringNode(file, selector)
 		if declaration == nil {
 			return false
 		}
-		return markers.hasOwnMarker(fset, selector) ||
-			markers.hasOwnMarker(fset, declaration) ||
-			markers.standaloneAboveHasOwned(fset, declaration)
+		return markers.hasOwnMarker(fset, declaration) || markers.standaloneAboveHasOwned(fset, declaration)
 	}
 	return directLaunchIsSanctioned(file, fset, markers, statements, call)
 }
@@ -264,7 +264,12 @@ func declaringNode(file *ast.File, selector *ast.SelectorExpr) ast.Node {
 			if !ok || value.Pos() > selector.Pos() || selector.Pos() >= value.End() {
 				continue
 			}
-			if len(general.Specs) == 1 && len(value.Names) == 1 && len(value.Values) == 1 {
+			if len(value.Values) != 1 || unwrapParens(value.Values[0]) != ast.Expr(selector) {
+				// The initializer receives the launcher (`var command = register(exec.Command)`):
+				// the declaration does not name it as a seam.
+				return nil
+			}
+			if len(general.Specs) == 1 && len(value.Names) == 1 {
 				return general // a single declaration owns its standalone marker
 			}
 			return value
@@ -806,6 +811,36 @@ func collect(commands ...*exec.Cmd) []*exec.Cmd { return commands }
 var commands = collect(exec.Command("git", "status"))
 `,
 			want: []string{"exec.Command(git)"},
+		},
+		{
+			name: "a standalone marker on an undeclared reference sanctions it",
+			file: `package example
+
+import "os/exec"
+
+func register(command func(string, ...string) *exec.Cmd) {}
+
+func run() {
+	register(
+		//hostexec:allow the host opener is deliberate
+		exec.Command,
+	)
+}
+`,
+			want: nil,
+		},
+		{
+			name: "a marked package-level var does not sanction a reference its initializer receives",
+			file: `package example
+
+import "os/exec"
+
+func register(command func(string, ...string) *exec.Cmd) *exec.Cmd { return command("git") }
+
+//hostexec:allow registration does not launch a process
+var command = register(exec.Command)
+`,
+			want: []string{"exec.Command"},
 		},
 		{
 			name: "a marker on a receiving call does not sanction a launcher reference",

@@ -295,10 +295,11 @@ as `//testenv:allow`, shared through `source_markers_test.go` — placed where t
   routed through a seam needs its own marker, and a new call site in an already-sanctioned package
   fails until it is given one.
 - A launcher the code only references launches nothing itself, so the marker of the call that receives
-  it — on that call's line or above the statement — does not cover it. The seam form
-  `var execCommand = exec.Command //hostexec:allow …` carries its marker on the declaration, either on
-  its line or on a standalone line above it. A value passed to another call (`build(exec.Command)`) is
-  sanctioned only by a marker of a declaration that names it.
+  it — on that call's line or above the statement — does not cover it. A reference is sanctioned by its
+  own marker or a standalone line above it, or, when a package-level `var` declares it as its value,
+  by that declaration's marker (`var execCommand = exec.Command //hostexec:allow …`, on the line or
+  above it). A declaration whose initializer merely receives the reference
+  (`var command = register(exec.Command)`) does not name it.
 - A selector whose base resolves to a function-local object (a parameter, result, `:=` or `var`
   declaration or a local type named `exec`) is not a launcher, so a locally shadowed name is not
   reported. A callee that the parser leaves unresolved is matched by name, so it is the package seam

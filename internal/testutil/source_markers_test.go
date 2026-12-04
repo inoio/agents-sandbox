@@ -222,8 +222,8 @@ func (m reasonMarkers) hasOwnMarker(fset *token.FileSet, node ast.Node) bool {
 	return false
 }
 
-// standaloneAboveHasOwned reports whether a standalone marker on the line
-// immediately above start annotates the node that starts there.
+// standaloneAboveHasOwned reports whether the node owns a standalone marker on the
+// line immediately above it, the form that introduces the syntax below.
 func (m reasonMarkers) standaloneAboveHasOwned(fset *token.FileSet, node ast.Node) bool {
 	return m.owned[node.Pos()] && m.standaloneAboveHas(fset.Position(node.Pos()).Line)
 }
