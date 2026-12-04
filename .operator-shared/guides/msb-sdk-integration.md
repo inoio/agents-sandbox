@@ -219,10 +219,12 @@ The Go binding for the same operation is a fixed C ABI,
 `msb_image_load_fn(cancel_id, input_path, tags_json, buf, buf_len)`, with no options slot;
 `Image.Load(ctx, path, tags...)` carries only the tags. Exposing it needs an upstream ABI change (a
 parameter or a second function) and a regenerated binding, so it cannot be added in this wrapper.
-It also buys nothing today: materialization prepares a **flat** root disk for
-`msb create --root-disk flat:2G --pull never`, and the launcher creates a managed root disk
-(`RootDiskMiB` → `RootDisk.Managed`); the layered layout is materialized on first create. Revisit
-only if the launcher adopts a flat root disk.
+It also buys nothing today: the new option only adds a choice of layouts to prepare — `flat` builds
+the artifact for `msb create --root-disk flat:2G --pull never`, while `layered`/`all` additionally
+prepare layered artifacts. The pinned v0.8.3 `Image.Load` already materializes the layered artifacts
+during load (`load_archive_with` → `materialize_cached_layers_from_paths`), before any create, and
+the launcher creates a managed root disk (`RootDiskMiB` → `RootDisk.Managed`). Revisit only if the
+launcher adopts a flat root disk.
 
 **Registry credentials stay out of the msb create.** Without a managed registry-auth override, the
 runtime's local pull resolves credentials in this order: explicit SDK auth (`WithRegistryAuth`) → the
