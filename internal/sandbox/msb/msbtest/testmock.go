@@ -781,7 +781,9 @@ func (m *MockSandbox) ListJobs(ctx context.Context, query msb.JobQuery) ([]msb.J
 	return m.Jobs, nil
 }
 
-func (m *MockSandbox) Attach(_ context.Context, _ string, _ ...string) (int, error) {
+func (m *MockSandbox) Attach(_ context.Context, command string, args ...string) (int, error) {
+	m.AttachCmd = command
+	m.AttachArgs = args
 	return m.AttachCode, m.AttachErr
 }
 
