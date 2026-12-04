@@ -391,7 +391,7 @@ func TestRunAttachTracesWhyNoMemoryOffer(t *testing.T) {
 	ui := &termiotest.Mock{}
 	sb := &msbtest.MockSandbox{AttachCode: 0}
 
-	_ = runAttach(context.Background(), k, sb, "/workspace", ui,
+	_ = runAttach(context.Background(), k, sb, "/workspace", "", ui,
 		resolvedRunOptions(t, options.RunOptions{ReapPolicy: options.NewReapPolicy(false, 5)}), "-l")
 
 	traced := false

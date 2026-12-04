@@ -1255,6 +1255,7 @@ func TestNewSessionExposesThePlanLimitsNotTheConfigured(t *testing.T) {
 		nil,
 		sessionIdentity{key: state.Key{Slug: "s", Agent: "opencode"}},
 		"/target",
+		"",
 		opts,
 		plan,
 	)

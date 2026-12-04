@@ -6,7 +6,9 @@ import (
 	"fmt"
 
 	"github.com/inoio/agents-sandbox/internal/sandbox/docker"
+	"github.com/inoio/agents-sandbox/internal/sandbox/guest"
 	"github.com/inoio/agents-sandbox/internal/sandbox/image"
+	"github.com/inoio/agents-sandbox/internal/sandbox/loginshell"
 	"github.com/inoio/agents-sandbox/internal/sandbox/msb"
 	"github.com/inoio/agents-sandbox/internal/sandbox/naming"
 	"github.com/inoio/agents-sandbox/internal/sandbox/options"
@@ -264,7 +266,8 @@ func editVolumesInteractively(
 		ui.Infof("  New volume (target):  /dst")
 		ui.Infof("Type 'exit' to finish and return to the host.")
 		spin.Stop()
-		if _, err := sb.Attach(ctx, "/bin/bash", "-l"); err != nil {
+		loginShell := loginshell.Ensure(ctx, k, sb.FS(), info.Digest, guest.DefaultUser, ui)
+		if _, err := sb.Attach(ctx, loginShell, "-l"); err != nil {
 			ui.Warnf("shell exited with error: %v", err)
 		}
 		return nil

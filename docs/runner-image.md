@@ -205,7 +205,7 @@ provides a tool is left to that base (the runner's `PATH` prefers base binaries)
 
 Every tool lands under `/opt/agents-sandbox`; its binaries are exposed from `/opt/agents-sandbox/bin`, which the runner
 **appends** to `PATH` (append, so a base-provided binary keeps precedence). The agent attach and the interactive shell run
-`/bin/bash -l`, and `/etc/profile` on Debian and most distributions **resets** `PATH`, so the appended
+the resolved login shell, and `/etc/profile` on Debian and most distributions **resets** `PATH`, so the appended
 `/opt/agents-sandbox/bin` (and any project `ENV PATH` entry) would not survive a login shell. To keep the composed `PATH`
 effective there, the image records its composed `PATH` in the `AGENTS_SANDBOX_IMAGE_PATH` environment variable and installs
 `/etc/profile.d/agents-sandbox-path.sh`. `/etc/profile` sources `/etc/profile.d/*.sh` after its `PATH` reset, so the script
@@ -238,7 +238,9 @@ base must meet these requirements:
 
 - **shadow-utils** providing `groupadd` and `useradd` (used to create the `dev` user).
 - **A POSIX shell** — the `dev` user's login shell is set to the first of `bash`, `zsh`, `sh` found, falling back to
-  `/bin/sh`.
+  `/bin/sh`. The launcher runs that shell for `run`, `shell`, and the volume-edit session, so a base that provides only
+  a POSIX shell works; the shell must be POSIX, and its path is read from `/etc/passwd`. A base that already provides a
+  `dev` account keeps its shell, and a non-session shell such as `nologin` falls back to `/bin/sh`.
 - **A login profile that sources `/etc/profile.d/*.sh`** — the runner installs `/etc/profile.d/agents-sandbox-path.sh`
   to restore the composed `PATH` in login shells, so a base whose profile does not source `/etc/profile.d` will not get
   the merged `PATH`.

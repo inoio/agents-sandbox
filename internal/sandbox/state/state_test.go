@@ -678,3 +678,25 @@ func TestWriteInstalled(t *testing.T) {
 		t.Error("WriteInstalled(plain error) = true, want false")
 	}
 }
+
+func TestHomeStateLoginShellRoundTrips(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	k := Key{Slug: "proj", Agent: "opencode"}
+	if err := writeState(k, HomeState{
+		HomeVolume: "vol",
+		LoginShell: &LoginShellState{ImageDigest: "sha256:abc", Shell: "/usr/bin/zsh"},
+	}); err != nil {
+		t.Fatalf("writeState: %v", err)
+	}
+
+	got, err := ReadState(k)
+	if err != nil {
+		t.Fatalf("ReadState: %v", err)
+	}
+	if got.LoginShell == nil {
+		t.Fatal("LoginShell = nil, want the recorded shell")
+	}
+	if *got.LoginShell != (LoginShellState{ImageDigest: "sha256:abc", Shell: "/usr/bin/zsh"}) {
+		t.Errorf("LoginShell = %+v, want {sha256:abc /usr/bin/zsh}", *got.LoginShell)
+	}
+}
