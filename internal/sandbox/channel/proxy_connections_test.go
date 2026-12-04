@@ -77,16 +77,16 @@ func assertProxyConnectionsRejectsUntrackableWebsocketConnections(t *testing.T) 
 	tracked := &proxyConnection{Conn: server, owner: connections}
 	connections.active[tracked] = struct{}{}
 
-	if connections.attachWebsocket("", nil) {
-		t.Fatal("attachWebsocket accepted an empty remote address")
+	if connections.attachUpgrade("", nil) {
+		t.Fatal("attachUpgrade accepted an empty remote address")
 	}
 	connections.stopping = true
-	if connections.attachWebsocket(server.RemoteAddr().String(), nil) {
-		t.Fatal("attachWebsocket accepted a connection after shutdown began")
+	if connections.attachUpgrade(server.RemoteAddr().String(), nil) {
+		t.Fatal("attachUpgrade accepted a connection after shutdown began")
 	}
 	connections.stopping = false
-	if connections.attachWebsocket("different-remote", nil) {
-		t.Fatal("attachWebsocket matched an unrelated remote address")
+	if connections.attachUpgrade("different-remote", nil) {
+		t.Fatal("attachUpgrade matched an unrelated remote address")
 	}
 }
 
@@ -95,10 +95,10 @@ func assertProxyConnectionRejectsIOAfterWebsocketRelayShutdown(t *testing.T) {
 	client, peer := net.Pipe()
 	defer peer.Close()
 
-	relay := newWebsocketRelay(7, &proxyLog{})
+	relay := newUpgradeRelay(7, &proxyLog{})
 	relay.setClient(client)
 	connection := &proxyConnection{Conn: client}
-	connection.setWebsocketRelay(relay)
+	connection.setUpgradeRelay(relay)
 	relay.shutdown()
 
 	if _, err := connection.Read(make([]byte, 1)); !errors.Is(err, net.ErrClosed) {

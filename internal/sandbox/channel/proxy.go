@@ -110,7 +110,7 @@ type proxyState struct {
 
 type proxyRequest struct {
 	destination   *Destination
-	websocket     bool
+	upgrade       bool
 	sessionID     uint16
 	remoteAddress string
 }
@@ -193,6 +193,7 @@ func terminateProxy(ca tls.Certificate, state *proxyState, skipUpstreamVerify bo
 	// goproxy's own logger warns unconditionally; route it to the session log
 	// so it cannot interleave with the agent's TUI during a learning session.
 	proxy.Logger = state.logger()
+	proxy.TLSHandshakeErrorHandler = state.logger().handshakeFailed
 	// The observation proxy is the sandbox's egress, so it dials upstream
 	// directly instead of honouring a host proxy environment variable.
 	proxy.Tr.Proxy = nil
@@ -303,7 +304,7 @@ func (s *proxyState) onRequest(req *http.Request, ctx *goproxy.ProxyCtx) (*http.
 
 	ctx.UserData = &proxyRequest{
 		destination:   destination,
-		websocket:     isWebsocketUpgrade(req.Header),
+		upgrade:       isProtocolUpgrade(req.Header),
 		sessionID:     proxySessionID(ctx.Session),
 		remoteAddress: req.RemoteAddr,
 	}
@@ -353,27 +354,42 @@ func (s *proxyState) onResponse(resp *http.Response, ctx *goproxy.ProxyCtx) *htt
 		destination.Success = true
 		s.mu.Unlock()
 	}
-	if !requestData.websocket || resp.StatusCode != http.StatusSwitchingProtocols ||
-		!isWebsocketUpgrade(resp.Header) {
+	if !requestData.upgrade || resp.StatusCode != http.StatusSwitchingProtocols ||
+		!isProtocolUpgrade(resp.Header) {
 		return resp
 	}
 	upstream, ok := resp.Body.(io.ReadWriteCloser)
 	if !ok || s.connections == nil || s.log == nil {
 		return resp
 	}
-	relay := newWebsocketRelay(requestData.sessionID, s.log)
+	relay := newUpgradeRelay(requestData.sessionID, s.log)
 	relay.setUpstream(upstream)
-	if !s.connections.attachWebsocket(requestData.remoteAddress, relay) {
+	if !s.connections.attachUpgrade(requestData.remoteAddress, relay) {
 		relay.shutdown()
-		return rejectWebsocketUpgrade(resp)
+		return rejectUntrackableUpgrade(resp)
 	}
-	resp.Body = trackedWebsocketBody{body: upstream, relay: relay}
+	resp.Body = trackedUpgradeBody{body: upstream, relay: relay}
 	return resp
 }
 
-func isWebsocketUpgrade(header http.Header) bool {
-	return containsHeaderToken(header, "Connection", "Upgrade") &&
-		containsHeaderToken(header, "Upgrade", "websocket")
+// isProtocolUpgrade matches the upgrades goproxy relays: any non-empty Upgrade
+// header with an Upgrade connection token, WebSocket or not.
+func isProtocolUpgrade(header http.Header) bool {
+	return containsHeaderToken(header, "Connection", "Upgrade") && hasNonEmptyHeader(header, "Upgrade")
+}
+
+func hasNonEmptyHeader(header http.Header, name string) bool {
+	for key, values := range header {
+		if !strings.EqualFold(key, name) {
+			continue
+		}
+		for _, value := range values {
+			if strings.TrimSpace(value) != "" {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 func containsHeaderToken(header http.Header, name, want string) bool {
@@ -392,8 +408,8 @@ func containsHeaderToken(header http.Header, name, want string) bool {
 	return false
 }
 
-func rejectWebsocketUpgrade(response *http.Response) *http.Response {
-	const message = "observation proxy could not track this WebSocket connection\n"
+func rejectUntrackableUpgrade(response *http.Response) *http.Response {
+	const message = "observation proxy could not track this upgraded connection\n"
 	if response.Body != nil {
 		_ = response.Body.Close()
 	}

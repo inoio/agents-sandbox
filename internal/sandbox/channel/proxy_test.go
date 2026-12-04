@@ -1423,20 +1423,6 @@ func TestStopClosesAnEstablishedTunnelAndFreezesObservation(t *testing.T) {
 	}
 }
 
-type gatedHandshakeLogger struct {
-	logger  goproxy.Logger
-	started chan struct{}
-	release chan struct{}
-}
-
-func (l gatedHandshakeLogger) Printf(format string, arguments ...any) {
-	if format == handshakeFailureWarning {
-		close(l.started)
-		<-l.release
-	}
-	l.logger.Printf(format, arguments...)
-}
-
 func TestStopWaitsForPendingHandshakeDiagnostics(t *testing.T) {
 	handle, err := Start("127.0.0.1", false, nil)
 	if err != nil {
@@ -1448,7 +1434,12 @@ func TestStopWaitsForPendingHandshakeDiagnostics(t *testing.T) {
 	var releaseOnce sync.Once
 	unblock := func() { releaseOnce.Do(func() { close(release) }) }
 	defer func() { unblock(); handle.Stop() }()
-	proxy.Logger = gatedHandshakeLogger{logger: proxy.Logger, started: started, release: release}
+	recordFailure := proxy.TLSHandshakeErrorHandler
+	proxy.TLSHandshakeErrorHandler = func(target string, err error, ctx *goproxy.ProxyCtx) {
+		close(started)
+		<-release
+		recordFailure(target, err, ctx)
+	}
 	connection := openProxyTunnel(t, handle, "127.0.0.1:443")
 	secure := tls.Client(connection, &tls.Config{ServerName: "localhost", MinVersion: tls.VersionTLS12})
 	if err := secure.Handshake(); err == nil {
@@ -1457,7 +1448,7 @@ func TestStopWaitsForPendingHandshakeDiagnostics(t *testing.T) {
 	select {
 	case <-started:
 	case <-time.After(5 * time.Second):
-		t.Fatal("the failed handshake never reached the proxy logger")
+		t.Fatal("the failed handshake never reached the handshake error handler")
 	}
 	stopped := make(chan Observation, 1)
 	go func() { stopped <- handle.Stop() }()
@@ -1532,6 +1523,66 @@ func TestStopClosesADirectWebSocketUpgrade(t *testing.T) {
 	}
 }
 
+func TestDirectUpgradeRelaysTheReplyAfterTheClientHalfCloses(t *testing.T) {
+	for _, protocol := range upgradeProtocols {
+		t.Run(protocol, func(t *testing.T) { assertDirectUpgradeRelaysTheReplyAfterTheClientHalfCloses(t, protocol) })
+	}
+}
+
+// assertDirectUpgradeRelaysTheReplyAfterTheClientHalfCloses drives an upstream
+// that answers only once the client's stream ends, so the relay must forward
+// the client's half-close and keep the reverse direction open.
+func assertDirectUpgradeRelaysTheReplyAfterTheClientHalfCloses(t *testing.T, protocol string) {
+	t.Helper()
+	upstream := httptest.NewServer(http.HandlerFunc(func(writer http.ResponseWriter, _ *http.Request) {
+		connection, buffered, err := writer.(http.Hijacker).Hijack()
+		if err != nil {
+			return
+		}
+		defer connection.Close()
+		_, _ = buffered.WriteString(
+			"HTTP/1.1 101 Switching Protocols\r\nConnection: Upgrade\r\nUpgrade: " + protocol + "\r\n\r\n",
+		)
+		_ = buffered.Flush()
+		request, _ := io.ReadAll(buffered)
+		_, _ = connection.Write(append([]byte("reply to "), request...))
+	}))
+	defer upstream.Close()
+	handle, err := Start("127.0.0.1", false, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer handle.Stop()
+	//testenv:allow the test dials its own freshly bound loopback proxy
+	connection, err := net.DialTimeout("tcp", handle.Addr, time.Second)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer connection.Close()
+	_ = connection.SetDeadline(time.Now().Add(5 * time.Second))
+	_, err = io.WriteString(connection, "GET "+upstream.URL+"/socket HTTP/1.1\r\nHost: "+
+		strings.TrimPrefix(upstream.URL, "http://")+"\r\nConnection: Upgrade\r\nUpgrade: "+protocol+"\r\n\r\n")
+	if err != nil {
+		t.Fatal(err)
+	}
+	reader := bufio.NewReader(connection)
+	response, err := http.ReadResponse(reader, nil)
+	if err != nil || response.StatusCode != http.StatusSwitchingProtocols {
+		t.Fatalf("upgrade response = %v, %v", response, err)
+	}
+	if _, err := io.WriteString(connection, "ping"); err != nil {
+		t.Fatal(err)
+	}
+	if err := connection.(*net.TCPConn).CloseWrite(); err != nil {
+		t.Fatal(err)
+	}
+
+	reply, err := io.ReadAll(reader)
+	if err != nil || string(reply) != "reply to ping" {
+		t.Errorf("reply after the client's half-close = %q, %v, want %q", reply, err, "reply to ping")
+	}
+}
+
 type gatedCopyLogger struct {
 	next    goproxy.Logger
 	started chan struct{}
@@ -1540,7 +1591,7 @@ type gatedCopyLogger struct {
 }
 
 func (l gatedCopyLogger) Printf(format string, arguments ...any) {
-	if format == websocketCopyWarning {
+	if format == upgradeCopyWarning {
 		l.once.Do(func() {
 			close(l.started)
 			<-l.release
@@ -1549,7 +1600,18 @@ func (l gatedCopyLogger) Printf(format string, arguments ...any) {
 	l.next.Printf(format, arguments...)
 }
 
-func TestStopWaitsForDirectWebSocketResetWarning(t *testing.T) {
+// upgradeProtocols are the Upgrade tokens the relay tracks alike: goproxy
+// relays every valid 101, not only a WebSocket's.
+var upgradeProtocols = []string{"websocket", "example-protocol"}
+
+func TestStopWaitsForADirectUpgradeResetWarning(t *testing.T) {
+	for _, protocol := range upgradeProtocols {
+		t.Run(protocol, func(t *testing.T) { assertStopWaitsForADirectUpgradeResetWarning(t, protocol) })
+	}
+}
+
+func assertStopWaitsForADirectUpgradeResetWarning(t *testing.T, protocol string) {
+	t.Helper()
 	upgraded := make(chan struct{})
 	reset := make(chan struct{})
 	var resetOnce sync.Once
@@ -1560,7 +1622,7 @@ func TestStopWaitsForDirectWebSocketResetWarning(t *testing.T) {
 			return
 		}
 		_, _ = buffered.WriteString(
-			"HTTP/1.1 101 Switching Protocols\r\nConnection: Upgrade\r\nUpgrade: websocket\r\n\r\n",
+			"HTTP/1.1 101 Switching Protocols\r\nConnection: Upgrade\r\nUpgrade: " + protocol + "\r\n\r\n",
 		)
 		_ = buffered.Flush()
 		close(upgraded)
@@ -1596,7 +1658,7 @@ func TestStopWaitsForDirectWebSocketResetWarning(t *testing.T) {
 	defer client.Close()
 	_ = client.SetDeadline(time.Now().Add(5 * time.Second))
 	_, err = io.WriteString(client, "GET "+upstream.URL+"/socket HTTP/1.1\r\nHost: "+
-		strings.TrimPrefix(upstream.URL, "http://")+"\r\nConnection: Upgrade\r\nUpgrade: websocket\r\n\r\n")
+		strings.TrimPrefix(upstream.URL, "http://")+"\r\nConnection: Upgrade\r\nUpgrade: "+protocol+"\r\n\r\n")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1607,13 +1669,13 @@ func TestStopWaitsForDirectWebSocketResetWarning(t *testing.T) {
 	select {
 	case <-upgraded:
 	case <-time.After(5 * time.Second):
-		t.Fatal("upstream did not establish the WebSocket")
+		t.Fatal("upstream did not establish the upgrade")
 	}
 	triggerReset()
 	select {
 	case <-started:
 	case <-time.After(5 * time.Second):
-		t.Fatal("upstream reset did not reach goproxy's WebSocket relay warning")
+		t.Fatal("upstream reset did not reach goproxy's relay warning")
 	}
 
 	stopped := make(chan Observation, 1)
@@ -1631,11 +1693,11 @@ func TestStopWaitsForDirectWebSocketResetWarning(t *testing.T) {
 			t.Errorf("Stop observation = %+v, want the reset warning and its log", observation)
 		}
 	case <-time.After(5 * time.Second):
-		t.Fatal("Stop did not finish after recording the WebSocket reset warning")
+		t.Fatal("Stop did not finish after recording the reset warning")
 	}
 }
 
-func assertOnResponseLeavesUntrackedWebsocketResponsesUnchanged(t *testing.T) {
+func assertOnResponseLeavesUntrackedUpgradeResponsesUnchanged(t *testing.T) {
 	t.Helper()
 	response := &http.Response{StatusCode: http.StatusOK, Header: make(http.Header)}
 	if got := (&proxyState{}).onResponse(response, &goproxy.ProxyCtx{UserData: &Destination{}}); got != response {
@@ -1655,7 +1717,7 @@ func assertOnResponseLeavesUntrackedWebsocketResponsesUnchanged(t *testing.T) {
 		log:         &proxyLog{},
 		connections: &proxyConnections{},
 	}
-	requestData := &proxyRequest{destination: destination, websocket: true}
+	requestData := &proxyRequest{destination: destination, upgrade: true}
 	if got := state.onResponse(response, &goproxy.ProxyCtx{UserData: requestData}); got != response {
 		t.Fatal("onResponse replaced an upgrade response without a read-write body")
 	}
@@ -1664,7 +1726,7 @@ func assertOnResponseLeavesUntrackedWebsocketResponsesUnchanged(t *testing.T) {
 	}
 }
 
-func assertOnResponseRejectsAnUntrackableWebsocketUpgrade(t *testing.T) {
+func assertOnResponseRejectsAnUntrackableUpgrade(t *testing.T) {
 	t.Helper()
 	upstream, peer := net.Pipe()
 	defer peer.Close()
@@ -1684,7 +1746,7 @@ func assertOnResponseRejectsAnUntrackableWebsocketUpgrade(t *testing.T) {
 	}
 	requestData := &proxyRequest{
 		destination:   destination,
-		websocket:     true,
+		upgrade:       true,
 		sessionID:     7,
 		remoteAddress: "pipe",
 	}
@@ -1704,7 +1766,7 @@ func assertOnResponseRejectsAnUntrackableWebsocketUpgrade(t *testing.T) {
 	if err != nil {
 		t.Fatalf("read rejection body: %v", err)
 	}
-	if string(body) != "observation proxy could not track this WebSocket connection\n" {
+	if string(body) != "observation proxy could not track this upgraded connection\n" {
 		t.Errorf("rejection body = %q", body)
 	}
 	if !destination.Success {
@@ -1712,10 +1774,33 @@ func assertOnResponseRejectsAnUntrackableWebsocketUpgrade(t *testing.T) {
 	}
 }
 
-func TestOnResponseLeavesUntrackedWebsocketResponsesUnchanged(t *testing.T) {
-	assertOnResponseLeavesUntrackedWebsocketResponsesUnchanged(t)
+func TestOnResponseLeavesUntrackedUpgradeResponsesUnchanged(t *testing.T) {
+	assertOnResponseLeavesUntrackedUpgradeResponsesUnchanged(t)
 }
 
-func TestOnResponseRejectsAnUntrackableWebsocketUpgrade(t *testing.T) {
-	assertOnResponseRejectsAnUntrackableWebsocketUpgrade(t)
+func TestOnResponseRejectsAnUntrackableUpgrade(t *testing.T) {
+	assertOnResponseRejectsAnUntrackableUpgrade(t)
+}
+
+func TestIsProtocolUpgradeMatchesTheUpgradesGoproxyRelays(t *testing.T) {
+	cases := map[string]struct {
+		header http.Header
+		want   bool
+	}{
+		"websocket":             {http.Header{"Connection": {"Upgrade"}, "Upgrade": {"websocket"}}, true},
+		"other protocol":        {http.Header{"Connection": {"keep-alive, upgrade"}, "Upgrade": {"h2c"}}, true},
+		"later non-empty value": {http.Header{"Connection": {"Upgrade"}, "Upgrade": {" ", "h2c"}}, true},
+		"non-canonical key":     {http.Header{"Connection": {"Upgrade"}, "upgrade": {"h2c"}}, true},
+		"blank upgrade":         {http.Header{"Connection": {"Upgrade"}, "Upgrade": {"  "}}, false},
+		"no upgrade header":     {http.Header{"Connection": {"Upgrade"}}, false},
+		"no upgrade token":      {http.Header{"Connection": {"keep-alive"}, "Upgrade": {"websocket"}}, false},
+		"no connection header":  {http.Header{"Upgrade": {"websocket"}}, false},
+	}
+	for name, testCase := range cases {
+		t.Run(name, func(t *testing.T) {
+			if got := isProtocolUpgrade(testCase.header); got != testCase.want {
+				t.Errorf("isProtocolUpgrade(%v) = %v, want %v", testCase.header, got, testCase.want)
+			}
+		})
+	}
 }

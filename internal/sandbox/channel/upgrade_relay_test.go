@@ -3,6 +3,7 @@ package channel
 import (
 	"context"
 	"errors"
+	"io"
 	"net"
 	"testing"
 	"time"
@@ -10,7 +11,7 @@ import (
 
 func TestWebsocketRelayJoinsContextCancellationWarning(t *testing.T) {
 	logger := &proxyLog{}
-	relay := newWebsocketRelay(7, logger)
+	relay := newUpgradeRelay(7, logger)
 
 	if !relay.beginIO() {
 		t.Fatal("beginIO = false, want an active relay")
@@ -24,13 +25,13 @@ func TestWebsocketRelayJoinsContextCancellationWarning(t *testing.T) {
 		t.Fatalf("pending warnings = %d, want context cancellation to await goproxy's warning", pending)
 	}
 	logger.beginShutdown()
-	logger.Printf(websocketCopyWarning, int64(7), context.Canceled)
+	logger.Printf(upgradeCopyWarning, int64(7), context.Canceled)
 	relay.shutdown()
 }
 
 func TestWebsocketRelayCancelsClosedWriteWarning(t *testing.T) {
 	logger := &proxyLog{}
-	relay := newWebsocketRelay(7, logger)
+	relay := newUpgradeRelay(7, logger)
 
 	if !relay.beginIO() {
 		t.Fatal("beginIO = false, want first active write")
@@ -52,7 +53,7 @@ func TestWebsocketRelayCancelsClosedWriteWarning(t *testing.T) {
 
 func TestWebsocketRelayTracksShortWritesUntilLogged(t *testing.T) {
 	logger := &proxyLog{}
-	relay := newWebsocketRelay(7, logger)
+	relay := newUpgradeRelay(7, logger)
 
 	if !relay.beginIO() {
 		t.Fatal("beginIO = false, want an active write")
@@ -64,14 +65,14 @@ func TestWebsocketRelayTracksShortWritesUntilLogged(t *testing.T) {
 	if pending != 1 {
 		t.Fatalf("pending warnings = %d, want one warning for a short write", pending)
 	}
-	logger.Printf(websocketCopyWarning, int64(7), errors.New("short write"))
+	logger.Printf(upgradeCopyWarning, int64(7), errors.New("short write"))
 	relay.shutdown()
 }
 
 func TestWebsocketRelayShutdownWaitsForActiveIO(t *testing.T) {
 	client, peer := net.Pipe()
 	defer peer.Close()
-	relay := newWebsocketRelay(7, &proxyLog{})
+	relay := newUpgradeRelay(7, &proxyLog{})
 	relay.setClient(client)
 	if !relay.beginIO() {
 		t.Fatal("beginIO = false, want an active connection operation")
@@ -99,12 +100,12 @@ func TestWebsocketRelayShutdownWaitsForActiveIO(t *testing.T) {
 	}
 }
 
-func TestTrackedWebsocketBodyCloseClosesItsRelay(t *testing.T) {
+func TestTrackedUpgradeBodyCloseClosesItsRelay(t *testing.T) {
 	upstream, peer := net.Pipe()
 	defer peer.Close()
-	relay := newWebsocketRelay(7, &proxyLog{})
+	relay := newUpgradeRelay(7, &proxyLog{})
 	relay.setUpstream(upstream)
-	body := trackedWebsocketBody{body: upstream, relay: relay}
+	body := trackedUpgradeBody{body: upstream, relay: relay}
 
 	if err := body.Close(); err != nil {
 		t.Fatalf("Close: %v", err)
@@ -114,5 +115,62 @@ func TestTrackedWebsocketBodyCloseClosesItsRelay(t *testing.T) {
 	}
 	if _, err := body.Write([]byte("x")); !errors.Is(err, net.ErrClosed) {
 		t.Errorf("Write after Close = %v, want net.ErrClosed", err)
+	}
+}
+
+func TestTrackedUpgradeBodyForwardsTheClientHalfClose(t *testing.T) {
+	//testenv:allow the test binds a loopback listener to observe a real TCP half-close
+	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer listener.Close()
+	//testenv:allow the test dials its own loopback listener to observe a half-close
+	upstream, err := net.Dial("tcp", listener.Addr().String())
+	if err != nil {
+		t.Fatal(err)
+	}
+	peer, err := listener.Accept()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer peer.Close()
+	relay := newUpgradeRelay(7, &proxyLog{})
+	relay.setUpstream(upstream)
+	body := trackedUpgradeBody{body: upstream, relay: relay}
+	defer body.Close()
+
+	if err := body.CloseWrite(); err != nil {
+		t.Fatalf("CloseWrite: %v", err)
+	}
+	_ = peer.SetReadDeadline(time.Now().Add(2 * time.Second))
+	if count, err := peer.Read(make([]byte, 1)); count != 0 || !errors.Is(err, io.EOF) {
+		t.Errorf("upstream read after CloseWrite = %d, %v, want EOF", count, err)
+	}
+}
+
+func TestTrackedUpgradeBodyRefusesAHalfCloseItsUpstreamCannotDo(t *testing.T) {
+	upstream, peer := net.Pipe()
+	defer peer.Close()
+	relay := newUpgradeRelay(7, &proxyLog{})
+	relay.setUpstream(upstream)
+	body := trackedUpgradeBody{body: upstream, relay: relay}
+	defer body.Close()
+
+	if err := body.CloseWrite(); !errors.Is(err, errors.ErrUnsupported) {
+		t.Errorf("CloseWrite = %v, want errors.ErrUnsupported so goproxy stops waiting on the reverse direction", err)
+	}
+}
+
+func TestTrackedUpgradeBodyRefusesAHalfCloseAfterShutdown(t *testing.T) {
+	upstream, peer := net.Pipe()
+	defer peer.Close()
+	relay := newUpgradeRelay(7, &proxyLog{})
+	relay.setUpstream(upstream)
+	body := trackedUpgradeBody{body: upstream, relay: relay}
+	_ = body.Close()
+
+	if err := body.CloseWrite(); !errors.Is(err, net.ErrClosed) {
+		t.Errorf("CloseWrite after shutdown = %v, want net.ErrClosed", err)
 	}
 }
