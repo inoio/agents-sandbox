@@ -197,6 +197,7 @@ var Harnesses = map[string]Harness{
 	piAgentName:          piFamilyHarness(piModelsPath),
 	ohMyPiAgentName:      ohMyPiHarness(),
 	hermesAgentName:      hermesHarness,
+	grokAgentName:        grokHarness,
 }
 
 // continueFlag is the agent flag that continues the last session, shared by
