@@ -106,7 +106,15 @@ $ docker run --rm \
 ```
 
 Alternatively bake a derived image with the `Dockerfile` from the build section and run that, so the container trusts the
-CA on every start without the mount.
+CA on every start without the mount. `docker run` uses the in-VM engine, which cannot see the host-built base from the
+previous section, so build this copy inside the VM from the CA that is already there:
+
+```console
+$ mkdir ~/ca-base && cd ~/ca-base
+$ cp /usr/local/share/ca-certificates/microsandbox-ca.crt ./microsandbox-ca.crt
+$ docker build -t agents-sandbox-ca-base:debian .   # the in-VM dockerd
+$ docker run --rm agents-sandbox-ca-base:debian your-command
+```
 
 ## Related
 

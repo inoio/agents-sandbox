@@ -271,7 +271,15 @@ func buildFromPlan(
 	buildOpts BuildOptions,
 	ui termio.UI,
 ) error {
-	certificateBundle, err := assembleBuildCACertificates(buildOpts.BuildCACertificates)
+	var projectRoot string
+	if len(buildOpts.BuildCACertificates) > 0 {
+		root, err := os.Getwd()
+		if err != nil {
+			return fmt.Errorf("resolve project root: %w", err)
+		}
+		projectRoot = root
+	}
+	certificateBundle, err := assembleBuildCACertificates(buildOpts.BuildCACertificates, projectRoot)
 	if err != nil {
 		return err
 	}

@@ -1114,6 +1114,25 @@ func certificatePayloads(t *testing.T, bundle string) []string {
 	}
 }
 
+// stubBuildCASources replaces discovery for one test and restores the previous
+// resolver.
+func stubBuildCASources(t *testing.T, paths []string) {
+	t.Helper()
+	previous := buildCASourcePaths
+	t.Cleanup(func() { buildCASourcePaths = previous })
+	buildCASourcePaths = func() []string { return paths }
+}
+
+// TestProductionBuildCASourcePaths pins the launcher's discovery default. The
+// bundle may get broader only by editing this function, so adding or dropping a
+// runtime source is a visible change.
+func TestProductionBuildCASourcePaths(t *testing.T) {
+	want := []string{"/.msb/tls/host-cas.pem", "/.msb/tls/ca.pem"}
+	if got := productionBuildCASourcePaths(); !reflect.DeepEqual(got, want) {
+		t.Errorf("productionBuildCASourcePaths() = %v, want %v", got, want)
+	}
+}
+
 // TestAssembleBuildCACertificatesUnionsConfiguredAndDiscovered pins the bundle's
 // order: the configured files first, then the runtime sources. It also proves a
 // missing discovered path is skipped.
@@ -1121,11 +1140,9 @@ func TestAssembleBuildCACertificatesUnionsConfiguredAndDiscovered(t *testing.T) 
 	dir := t.TempDir()
 	configured := writeCertificatePEM(t, dir, "configured.pem", "configured")
 	discovered := writeCertificatePEM(t, dir, "discovered.pem", "discovered")
-	previous := buildCASourcePaths
-	t.Cleanup(func() { buildCASourcePaths = previous })
-	buildCASourcePaths = []string{filepath.Join(dir, "missing.pem"), discovered}
+	stubBuildCASources(t, []string{filepath.Join(dir, "missing.pem"), discovered})
 
-	bundle, err := assembleBuildCACertificates([]string{configured})
+	bundle, err := assembleBuildCACertificates([]string{configured}, t.TempDir())
 	if err != nil {
 		t.Fatalf("assembleBuildCACertificates: %v", err)
 	}
@@ -1144,11 +1161,9 @@ func TestAssembleBuildCACertificatesIgnoresAmbientNodeExtraCACerts(t *testing.T)
 	dir := t.TempDir()
 	environment := writeCertificatePEM(t, dir, "environment.pem", "environment")
 	t.Setenv(nodeExtraCACertsEnv, environment)
-	previous := buildCASourcePaths
-	t.Cleanup(func() { buildCASourcePaths = previous })
-	buildCASourcePaths = nil
+	stubBuildCASources(t, nil)
 
-	bundle, err := assembleBuildCACertificates(nil)
+	bundle, err := assembleBuildCACertificates(nil, "")
 	if err != nil {
 		t.Fatalf("assembleBuildCACertificates: %v", err)
 	}
@@ -1164,16 +1179,75 @@ func TestAssembleBuildCACertificatesDeduplicates(t *testing.T) {
 	configured := writeCertificatePEM(t, dir, "configured.pem", "same", "unique")
 	discovered := writeCertificatePEM(t, dir, "discovered.pem", "same")
 	t.Setenv(nodeExtraCACertsEnv, "")
-	previous := buildCASourcePaths
-	t.Cleanup(func() { buildCASourcePaths = previous })
-	buildCASourcePaths = []string{discovered}
+	stubBuildCASources(t, []string{discovered})
 
-	bundle, err := assembleBuildCACertificates([]string{configured})
+	bundle, err := assembleBuildCACertificates([]string{configured}, t.TempDir())
 	if err != nil {
 		t.Fatalf("assembleBuildCACertificates: %v", err)
 	}
 	if got, want := certificatePayloads(t, bundle), []string{"same", "unique"}; !reflect.DeepEqual(got, want) {
 		t.Errorf("bundle payloads = %v, want %v", got, want)
+	}
+}
+
+// TestAssembleBuildCACertificatesRejectsConfiguredPathInsideProject pins the
+// operator-controlled-source rule: a configured CA must resolve outside the
+// project checkout, including through a symlink. A missing file keeps today's
+// read error so a typo is reported the same way.
+func TestAssembleBuildCACertificatesRejectsConfiguredPathInsideProject(t *testing.T) {
+	projectRoot := t.TempDir()
+	outsideRoot := t.TempDir()
+	insideCertificate := writeCertificatePEM(t, projectRoot, "inside.pem", "inside")
+	outsideCertificate := writeCertificatePEM(t, outsideRoot, "outside.pem", "outside")
+	symlinkIntoProject := filepath.Join(outsideRoot, "linked.pem")
+	if err := os.Symlink(insideCertificate, symlinkIntoProject); err != nil {
+		t.Fatalf("symlink %s: %v", symlinkIntoProject, err)
+	}
+	missing := filepath.Join(outsideRoot, "missing.pem")
+
+	tests := []struct {
+		name    string
+		path    string
+		wantSub string
+	}{
+		{name: "outside root accepted", path: outsideCertificate},
+		{name: "inside root rejected", path: insideCertificate, wantSub: "is inside the project checkout"},
+		{name: "symlink into root rejected", path: symlinkIntoProject, wantSub: "is inside the project checkout"},
+		{name: "missing file errors as before", path: missing, wantSub: "read build CA certificate"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			_, err := assembleBuildCACertificates([]string{tt.path}, projectRoot)
+			if tt.wantSub == "" {
+				if err != nil {
+					t.Fatalf("assembleBuildCACertificates: %v", err)
+				}
+				return
+			}
+			if err == nil {
+				t.Fatalf("assembleBuildCACertificates(%s) = nil error, want %q", tt.path, tt.wantSub)
+			}
+			if !strings.Contains(err.Error(), tt.wantSub) || !strings.Contains(err.Error(), tt.path) {
+				t.Errorf("error = %v, want it to name %s and contain %q", err, tt.path, tt.wantSub)
+			}
+			if tt.wantSub == "read build CA certificate" && !errors.Is(err, os.ErrNotExist) {
+				t.Errorf("error = %v, want it to wrap os.ErrNotExist", err)
+			}
+		})
+	}
+}
+
+// TestAssembleBuildCACertificatesRejectsRelativePathInsideProject pins that a
+// relative configured path, resolved against the process working directory like
+// any other config path, is still recognised as inside the checkout.
+func TestAssembleBuildCACertificatesRejectsRelativePathInsideProject(t *testing.T) {
+	projectRoot := t.TempDir()
+	writeCertificatePEM(t, projectRoot, "corp.pem", "inside")
+	t.Chdir(projectRoot)
+
+	_, err := assembleBuildCACertificates([]string{"corp.pem"}, projectRoot)
+	if err == nil || !strings.Contains(err.Error(), "is inside the project checkout") {
+		t.Errorf("error = %v, want the inside-checkout rejection", err)
 	}
 }
 
@@ -1183,7 +1257,7 @@ func TestAssembleBuildCACertificatesDeduplicates(t *testing.T) {
 // ignores the read error and reports "no certificate" instead.
 func TestAssembleBuildCACertificatesFailsOnUnreadableConfiguredFile(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "missing.pem")
-	_, err := assembleBuildCACertificates([]string{path})
+	_, err := assembleBuildCACertificates([]string{path}, t.TempDir())
 	if !errors.Is(err, os.ErrNotExist) {
 		t.Fatalf("error = %v, want it to wrap os.ErrNotExist", err)
 	}
@@ -1201,7 +1275,7 @@ func TestAssembleBuildCACertificatesFailsOnConfiguredDirectory(t *testing.T) {
 		t.Fatalf("create %s: %v", dir, err)
 	}
 
-	_, err := assembleBuildCACertificates([]string{dir})
+	_, err := assembleBuildCACertificates([]string{dir}, t.TempDir())
 	if err == nil || !strings.Contains(err.Error(), dir) {
 		t.Errorf("error = %v, want a read error naming the directory %s", err, dir)
 	}
@@ -1219,7 +1293,7 @@ func TestAssembleBuildCACertificatesFailsOnConfiguredFileWithoutCertificate(t *t
 		t.Fatalf("write %s: %v", path, err)
 	}
 
-	_, err := assembleBuildCACertificates([]string{path})
+	_, err := assembleBuildCACertificates([]string{path}, t.TempDir())
 	if err == nil || !strings.Contains(err.Error(), path) || !strings.Contains(err.Error(), "contains no certificate") {
 		t.Errorf("error = %v, want it to name %s and the missing certificate", err, path)
 	}
@@ -1239,11 +1313,9 @@ func TestAssembleBuildCACertificatesSkipsDiscoveredFileWithoutCertificate(t *tes
 		t.Fatalf("write %s: %v", path, err)
 	}
 	t.Setenv(nodeExtraCACertsEnv, "")
-	previous := buildCASourcePaths
-	t.Cleanup(func() { buildCASourcePaths = previous })
-	buildCASourcePaths = []string{path}
+	stubBuildCASources(t, []string{path})
 
-	bundle, err := assembleBuildCACertificates(nil)
+	bundle, err := assembleBuildCACertificates(nil, "")
 	if err != nil {
 		t.Fatalf("assembleBuildCACertificates: %v", err)
 	}
@@ -1258,11 +1330,9 @@ func TestAssembleBuildCACertificatesSkipsDiscoveredFileWithoutCertificate(t *tes
 func TestAssembleBuildCACertificatesSkipsAbsentDiscoveredSource(t *testing.T) {
 	dir := t.TempDir()
 	t.Setenv(nodeExtraCACertsEnv, "")
-	previous := buildCASourcePaths
-	t.Cleanup(func() { buildCASourcePaths = previous })
-	buildCASourcePaths = []string{filepath.Join(dir, "missing.pem")}
+	stubBuildCASources(t, []string{filepath.Join(dir, "missing.pem")})
 
-	bundle, err := assembleBuildCACertificates(nil)
+	bundle, err := assembleBuildCACertificates(nil, "")
 	if err != nil {
 		t.Fatalf("assembleBuildCACertificates: %v", err)
 	}

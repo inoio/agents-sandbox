@@ -1767,10 +1767,12 @@ func TestRenderDockerfileToolbaseTrustsTheBuildCACertificates(t *testing.T) {
 	}
 }
 
-// TestRenderDockerfileKeepsBuildCAOutOfTheRunner pins that the trust never
-// reaches the final image: the runner does not inherit the tool base, so its
-// stage must carry neither the CA file nor the CA-only runtime env.
-func TestRenderDockerfileKeepsBuildCAOutOfTheRunner(t *testing.T) {
+// TestRenderDockerfileKeepsBuildCATrustOutOfTheRunner pins that the installed
+// trust and CA-only env stay out of the final image: the runner does not inherit
+// the tool base, so its stage must carry neither the CA file nor the CA-only
+// runtime env. The public bundle file is still in the build context, so a body
+// that copies the context can copy it without installing or trusting it.
+func TestRenderDockerfileKeepsBuildCATrustOutOfTheRunner(t *testing.T) {
 	a, _ := agent.Lookup("opencode")
 	runner := finalStage(t, mustRender(t, a, nil, dockerOff))
 	for _, unwanted := range []string{"agents-sandbox-build-ca", "NODE_EXTRA_CA_CERTS", "UV_NATIVE_TLS"} {

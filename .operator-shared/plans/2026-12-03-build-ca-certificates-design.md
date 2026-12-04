@@ -72,8 +72,9 @@ The rendered Dockerfile is constant; the value is host-dependent and stays out o
 - `build-ca-certificates` (`[]string` of host file paths), global or project config, with the derived
   `AGENTS_SANDBOX_BUILD_CA_CERTIFICATES` env var (comma-separated). No flag.
 - The paths are read on the host at build time as trusted operator inputs. A path inside the project checkout is a
-  path the agent can modify, so the bytes a build trusts are not the bytes an operator approved; keep configured files
-  outside the checkout (or otherwise operator-controlled).
+  path the agent can modify, so the bytes a build trusts are not the bytes an operator approved. A configured entry
+  that resolves (symlinks included) to the project checkout or below it is rejected with an error naming the path and
+  the rule; anything else, e.g. a CA under the operator's home directory, is accepted.
 - The standalone `build` command and the volume ops read it from the resolved config, like `image-cache-from`; the
   `run`/`shell` path threads it through `runoptions`/`options`/`prepare`.
 

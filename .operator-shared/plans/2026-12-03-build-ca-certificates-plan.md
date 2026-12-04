@@ -117,20 +117,21 @@ git commit -m "feat(image): add the build-ca-certificates config key"
 - Test: `internal/sandbox/image/docker_build_test.go`
 
 **Interfaces:**
-- Produces: `assembleBuildCACertificates(configured []string) (string, error)`; package var `buildCASourcePaths []string`.
+- Produces: `assembleBuildCACertificates(configured []string, projectRoot string) (string, error)`; the `buildCASourcePaths` resolver var backed by `productionBuildCASourcePaths()`.
 
 - [ ] **Step 1: Write the failing table tests**
 
 ```go
-func TestAssembleBuildCACertificatesUnionsConfiguredAndDiscovered(t *testing.T) // configured file + NODE_EXTRA_CA_CERTS + buildCASourcePaths entry; want all three blocks
+func TestProductionBuildCASourcePaths(t *testing.T)                            // pin the discovery default exactly
+func TestAssembleBuildCACertificatesUnionsConfiguredAndDiscovered(t *testing.T) // configured file + buildCASourcePaths entry; want both blocks
 func TestAssembleBuildCACertificatesDeduplicates(t *testing.T)                 // same cert in configured and discovered; want one block
+func TestAssembleBuildCACertificatesRejectsConfiguredPathInsideProject(t *testing.T) // outside accepted, inside/symlink rejected, missing read error
 func TestAssembleBuildCACertificatesFailsOnUnreadableConfiguredFile(t *testing.T) // want error containing the path
 func TestAssembleBuildCACertificatesFailsOnConfiguredFileWithoutCertificate(t *testing.T) // want error containing the path
 func TestAssembleBuildCACertificatesSkipsAbsentDiscoveredSource(t *testing.T)  // want "" and no error
-func TestAssembleBuildCACertificatesReadsNodeExtraCACerts(t *testing.T)        // t.Setenv("NODE_EXTRA_CA_CERTS", path)
 ```
 
-Save the previous `buildCASourcePaths` with `t.Cleanup`. Use `encoding/pem` in the test to assert the decoded count and DER equality, not string equality.
+Substitute the `buildCASourcePaths` resolver with `t.Cleanup`. Use `encoding/pem` in the test to assert the decoded count and DER equality, not string equality.
 
 - [ ] **Step 2: Run to verify they fail**
 
@@ -139,7 +140,7 @@ Expected: FAIL/compile error `undefined: assembleBuildCACertificates`.
 
 - [ ] **Step 3: Implement**
 
-Add `buildCASourcePaths` with `/.msb/tls/host-cas.pem` and `/.msb/tls/ca.pem` (the distro-store copies are deliberately not read). Implement `assembleBuildCACertificates` with `encoding/pem`: for each configured path (required), read and decode, erroring on a read failure or zero `CERTIFICATE` blocks; then `NODE_EXTRA_CA_CERTS` and `buildCASourcePaths` (optional, skip failures); deduplicate by `string(block.Bytes)`; `pem.EncodeToMemory` each surviving block into one bundle.
+Add `productionBuildCASourcePaths` returning `/.msb/tls/host-cas.pem` and `/.msb/tls/ca.pem` (the distro-store copies are deliberately not read), expose it as the `buildCASourcePaths` resolver var, and pin it with a test. Implement `assembleBuildCACertificates(configured, projectRoot)` with `encoding/pem`: for each configured path (required), reject a real path inside the project checkout (resolving symlinks), then read and decode, erroring on a read failure or zero `CERTIFICATE` blocks; then `buildCASourcePaths()` (optional, skip failures); deduplicate by `string(block.Bytes)`; `pem.EncodeToMemory` each surviving block into one bundle.
 
 - [ ] **Step 4: Run to verify pass**
 
@@ -174,7 +175,7 @@ Rename the existing CA tests to the generic names and values:
   empty bundle still yields the entry.
 - `TestRenderDockerfileToolbaseTrustsTheBuildCACertificates` asserts the `COPY` of the context file, the
   `[ -s ]`-gated `update-ca-certificates`, `NODE_EXTRA_CA_CERTS=/usr/local/share/ca-certificates/agents-sandbox-build-ca.crt`, `UV_NATIVE_TLS=1`.
-- `TestRenderDockerfileKeepsBuildCAOutOfTheRunner` asserts the runner lacks `agents-sandbox-build-ca`, `NODE_EXTRA_CA_CERTS`, `UV_NATIVE_TLS`.
+- `TestRenderDockerfileKeepsBuildCATrustOutOfTheRunner` asserts the runner lacks `agents-sandbox-build-ca`, `NODE_EXTRA_CA_CERTS`, `UV_NATIVE_TLS`.
 - `TestBuildRequestCarriesBuildCACertificates` sets `BuildOptions{BuildCACertificates: []string{caPath}}`, stubs the same BuildKit/docker mocks, and asserts the solve's context carries the PEM with no CA build arg.
 
 - [ ] **Step 2: Run to verify fail**

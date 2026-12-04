@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"path/filepath"
 	"strconv"
 	"strings"
 
@@ -46,10 +47,10 @@ type buildRequest struct {
 	docker     options.DockerSetting
 	// buildCACertificates is the PEM bundle the tool stages trust when the build
 	// runs inside a TLS-intercepting environment. It travels as a context file,
-	// so its size is not bounded by the per-variable environment limit, and the
-	// tool stages are not part of the final image. It is a host-dependent input
-	// like the dev user's uid/gid and is deliberately outside the content
-	// identity.
+	// so its size is not bounded by the per-variable environment limit; the
+	// installed trust and CA-only env stay in the tool stages, which are not part
+	// of the final image. It is a host-dependent input like the dev user's
+	// uid/gid and is deliberately outside the content identity.
 	buildCACertificates string
 	// cacheFrom and cacheTo forward the build cache configuration to the
 	// selected builder path: the classic builder ignores them, the BuildKit
@@ -459,27 +460,52 @@ func writeTarEntry(tw *tar.Writer, name string, content []byte, mode int64) erro
 	return nil
 }
 
-// buildCASourcePaths are the runtime files a sandbox publishes for a build to
-// trust without configuration. host-cas.pem is the host trust store when host-CA
-// shipping is enabled; ca.pem is the active interception CA. Both are runtime
-// state: an absent file means this build is not intercepted, so it trusts only
-// its image's normal roots. No ambient environment variable widens this set: a
-// CA inherited from the host must be named in build-ca-certificates, so all
-// trust outside the active runtime is an explicit operator decision. The paths
-// are a package var so a test can point the lookup at a temporary directory.
-var buildCASourcePaths = []string{
-	"/.msb/tls/host-cas.pem",
-	"/.msb/tls/ca.pem",
+// productionBuildCASourcePaths is the discovery set the launcher ships: the host
+// trust store when host-CA shipping is enabled, and the active interception CA.
+// Both are runtime state, and an absent file means this build is not intercepted.
+// No ambient environment variable widens the set: a CA inherited from the host
+// must be named in build-ca-certificates. A test pins this function, so adding or
+// dropping a source is a deliberate change.
+func productionBuildCASourcePaths() []string {
+	return []string{
+		"/.msb/tls/host-cas.pem",
+		"/.msb/tls/ca.pem",
+	}
 }
+
+// buildCASourcePaths resolves the paths discovery reads. It is a package var so a
+// test can substitute paths that do not exist on the host.
+var buildCASourcePaths = productionBuildCASourcePaths
 
 // assembleBuildCACertificates returns the PEM bundle the runner-image tool
 // stages trust: the configured extra CA files in order, then the CAs the running
 // environment publishes. A configured file that is unreadable or holds no
 // certificate fails the build; an absent discovered source is skipped.
-func assembleBuildCACertificates(configured []string) (string, error) {
+//
+// A configured file must resolve outside projectRoot. The project checkout is
+// writable by the agent, so a CA file inside it could change between the
+// operator's approval and the build and make installers trust bytes nobody
+// approved. The check resolves symlinks, so a link outside the checkout that
+// targets a file inside it is rejected too.
+func assembleBuildCACertificates(configured []string, projectRoot string) (string, error) {
+	var realProjectRoot string
+	if len(configured) > 0 {
+		if projectRoot == "" {
+			return "", fmt.Errorf("build CA certificates: project root is unknown")
+		}
+		root, err := filepath.EvalSymlinks(projectRoot)
+		if err != nil {
+			return "", fmt.Errorf("resolve project root %s: %w", projectRoot, err)
+		}
+		realProjectRoot = root
+	}
+
 	var blocks []*pem.Block
 	seen := make(map[string]struct{})
 	for _, path := range configured {
+		if err := rejectBuildCAPathInsideProject(realProjectRoot, path); err != nil {
+			return "", err
+		}
 		data, err := os.ReadFile(path)
 		if err != nil {
 			return "", fmt.Errorf("read build CA certificate %s: %w", path, err)
@@ -490,7 +516,7 @@ func assembleBuildCACertificates(configured []string) (string, error) {
 			return "", fmt.Errorf("build CA certificate %s contains no certificate", path)
 		}
 	}
-	for _, path := range buildCASourcePaths {
+	for _, path := range buildCASourcePaths() {
 		data, err := os.ReadFile(path)
 		// gomutants:disable-next-line BRANCH_IF reason="a failed os.ReadFile yields nil bytes, so dropping the continue decodes nothing and produces the same bundle"
 		if err != nil {
@@ -504,6 +530,54 @@ func assembleBuildCACertificates(configured []string) (string, error) {
 		bundle.Write(pem.EncodeToMemory(block))
 	}
 	return bundle.String(), nil
+}
+
+// rejectBuildCAPathInsideProject refuses a configured CA path whose real
+// location is projectRoot or below it. A path that does not resolve yet (missing
+// file) is left to the read, so the error still names the file as before.
+func rejectBuildCAPathInsideProject(projectRoot, path string) error {
+	realPath, resolved := realExistingPath(path)
+	if !resolved {
+		// The read that follows reports a missing or unresolvable path, naming
+		// the file exactly as before.
+		return nil
+	}
+	inside, err := pathInside(projectRoot, realPath)
+	if err != nil {
+		return fmt.Errorf("check build CA certificate %s: %w", path, err)
+	}
+	if inside {
+		return fmt.Errorf(
+			"build CA certificate %s is inside the project checkout %s; use a file outside the checkout that the agent cannot modify",
+			path,
+			projectRoot,
+		)
+	}
+	return nil
+}
+
+// realExistingPath resolves path to its absolute, symlink-free location,
+// reporting false when the path is missing or cannot be resolved.
+func realExistingPath(path string) (string, bool) {
+	absolutePath, err := filepath.Abs(path)
+	if err != nil {
+		return "", false
+	}
+	realPath, err := filepath.EvalSymlinks(absolutePath)
+	if err != nil {
+		return "", false
+	}
+	return realPath, true
+}
+
+// pathInside reports whether path is root or lies below it.
+func pathInside(root, path string) (bool, error) {
+	relative, err := filepath.Rel(root, path)
+	if err != nil {
+		return false, err
+	}
+	return relative == "." ||
+		(relative != ".." && !strings.HasPrefix(relative, ".."+string(filepath.Separator))), nil
 }
 
 // appendCACertificateBlocks decodes every CERTIFICATE block in data and appends

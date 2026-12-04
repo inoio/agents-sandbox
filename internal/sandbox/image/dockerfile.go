@@ -158,9 +158,11 @@ const (
 // build context, buildCACertificatesTemp is where the tool base COPYs it, and
 // buildCACertificatesFile is where the tool base installs it before updating the
 // system bundle. The bundle travels as a context file rather than a build arg so
-// its size is not bounded by the per-variable environment limit. It is
-// host-dependent and never reaches the final image: the tool stages are not in
-// its FROM lineage.
+// its size is not bounded by the per-variable environment limit. The installed
+// trust store and the CA-only env stay out of the final image because the tool
+// stages are not in its FROM lineage. The public bundle file itself sits in the
+// synthetic build context, so a project body that copies the context can copy it
+// without installing or trusting it.
 const (
 	buildCACertificatesAsset = "agents-sandbox-build-ca.crt"
 	buildCACertificatesTemp  = "/tmp/" + buildCACertificatesAsset

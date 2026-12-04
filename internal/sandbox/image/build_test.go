@@ -1446,9 +1446,7 @@ func TestBuildRequestCarriesCacheEntries(t *testing.T) {
 	// The test must not read the host's sandbox CA: stub the discovery sources
 	// to a nonexistent path, the way the CA tests do.
 	t.Setenv(nodeExtraCACertsEnv, "")
-	previous := buildCASourcePaths
-	t.Cleanup(func() { buildCASourcePaths = previous })
-	buildCASourcePaths = []string{filepath.Join(t.TempDir(), "absent.pem")}
+	stubBuildCASources(t, []string{filepath.Join(t.TempDir(), "absent.pem")})
 
 	var captured buildkitclient.SolveOpt
 	stubBuildKitClient(t, &fakeBuildKitSolver{solve: func(
@@ -1511,9 +1509,7 @@ func TestBuildRequestCarriesBuildCACertificates(t *testing.T) {
 		t.Fatalf("read CA: %v", err)
 	}
 	t.Setenv(nodeExtraCACertsEnv, "")
-	previous := buildCASourcePaths
-	t.Cleanup(func() { buildCASourcePaths = previous })
-	buildCASourcePaths = []string{filepath.Join(dir, "missing.pem")}
+	stubBuildCASources(t, []string{filepath.Join(dir, "missing.pem")})
 
 	var capturedContext []byte
 	stubBuildKitClient(t, &fakeBuildKitSolver{solve: func(
@@ -1565,9 +1561,7 @@ func TestBuildRequestCarriesBuildCACertificates(t *testing.T) {
 func TestBuildFromPlanFailsOnUnreadableBuildCACertificate(t *testing.T) {
 	clearActionsCacheEnv(t)
 	t.Setenv(nodeExtraCACertsEnv, "")
-	previous := buildCASourcePaths
-	t.Cleanup(func() { buildCASourcePaths = previous })
-	buildCASourcePaths = nil
+	stubBuildCASources(t, nil)
 
 	inspected := false
 	dockertest.WithDockerMock(t, &dockertest.MockDockerClient{
