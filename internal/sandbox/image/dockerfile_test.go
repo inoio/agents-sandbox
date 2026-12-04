@@ -1231,6 +1231,49 @@ func TestRenderDockerfileReservedAliasLowercaseFrom(t *testing.T) {
 	}
 }
 
+// TestRenderDockerfileRejectsReservedStageAsFinalBase pins that a project
+// final FROM cannot name a tool stage: the tool stages are emitted before the
+// custom base stage, so that base would inherit the tool-stage CA trust and the
+// CA-only env.
+func TestRenderDockerfileRejectsReservedStageAsFinalBase(t *testing.T) {
+	a, _ := agent.Lookup("opencode")
+	for _, alias := range reservedStageAliases {
+		project := []byte("FROM " + alias + "\nRUN echo hi\n")
+		_, err := RenderDockerfile(a, testAgentVersion, project, dockerOff)
+		if err == nil || !strings.Contains(err.Error(), "reserved stage") {
+			t.Errorf("final FROM %q = %v, want the reserved-stage rejection", alias, err)
+		}
+	}
+}
+
+// TestRenderDockerfileRejectsReservedStageThroughProjectAlias pins that
+// resolving the project's own aliases cannot hide a reserved stage as the final
+// base.
+func TestRenderDockerfileRejectsReservedStageThroughProjectAlias(t *testing.T) {
+	a, _ := agent.Lookup("opencode")
+	project := []byte("FROM " + toolbaseStageAlias + " AS mybase\nFROM mybase\nRUN echo hi\n")
+	_, err := RenderDockerfile(a, testAgentVersion, project, dockerOff)
+	if err == nil || !strings.Contains(err.Error(), "reserved stage") {
+		t.Fatalf("error = %v, want the reserved-stage rejection", err)
+	}
+}
+
+// TestRenderDockerfileCustomBaseAncestry pins that an ordinary custom base is
+// still accepted and remains the runner's ancestry, never a tool stage.
+func TestRenderDockerfileCustomBaseAncestry(t *testing.T) {
+	a, _ := agent.Lookup("opencode")
+	rendered := mustRender(t, a, []byte("FROM alpine:3.20\nRUN echo hi\n"), dockerOff)
+	if got := baseImageRef([]byte(rendered)); got != "alpine:3.20" {
+		t.Errorf("runner base ancestry = %q, want the custom base alpine:3.20", got)
+	}
+	if !strings.Contains(rendered, "FROM alpine:3.20 AS "+baseStageAlias) {
+		t.Errorf("rendered Dockerfile lacks the custom base stage:\n%s", rendered)
+	}
+	if strings.Contains(rendered, "FROM "+toolbaseStageAlias+" AS "+baseStageAlias) {
+		t.Errorf("custom base must not build on the tool base:\n%s", rendered)
+	}
+}
+
 func TestRenderDockerfileDeterministic(t *testing.T) {
 	a, _ := agent.Lookup("opencode")
 	project := []byte("FROM ubuntu:24.04\n# agents-sandbox:docker\nRUN echo hi\n")

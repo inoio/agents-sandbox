@@ -4,6 +4,7 @@ import (
 	"archive/tar"
 	"bytes"
 	"context"
+	"crypto/x509"
 	"encoding/json"
 	"encoding/pem"
 	"fmt"
@@ -12,6 +13,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"syscall"
 
 	"github.com/moby/moby/client"
 
@@ -549,48 +551,111 @@ func assembleBuildCACertificates(configured []string, projectRoot string) (strin
 }
 
 // readBuildCACertificate resolves a configured path once and reads exactly the
-// resolved file. Resolving before reading keeps the containment check and the
-// bytes consistent: a symlink repointed between the two cannot swap in a
-// different file.
+// resolved file. Resolution happens on the preserved spelling, so a ".." after a
+// symlinked directory follows the link before stepping to its parent. Reading
+// the resolved path keeps the containment check and the bytes consistent for a
+// symlink repointed before resolution; it cannot stop the resolved file or an
+// ancestor being replaced before the read opens it.
 //
-// The path is made absolute before resolving, so a relative entry is checked
-// against the bind root like an absolute one. A path that cannot be resolved
-// fails as a read error naming the configured spelling; nothing is read.
+// A relative entry is made absolute against the working directory without
+// cleaning it first, so its ".." is resolved by EvalSymlinks. A path that cannot
+// be resolved fails as a read error naming the configured spelling; nothing is
+// read.
 func readBuildCACertificate(projectRoot, path string) ([]byte, error) {
-	absolutePath, err := filepath.Abs(path)
+	lexicalPath, rawPath, err := configuredBuildCAPath(path)
 	if err != nil {
 		return nil, fmt.Errorf("read build CA certificate %s: %w", path, err)
 	}
-	realPath, err := filepath.EvalSymlinks(absolutePath)
+	realPath, err := filepath.EvalSymlinks(rawPath)
 	if err != nil {
 		return nil, fmt.Errorf("read build CA certificate %s: %w", path, err)
 	}
-	for _, candidate := range []struct {
-		name string
-		path string
-	}{
-		{name: "resolves to", path: realPath},
-		{name: "is", path: absolutePath},
-	} {
-		inside, checkErr := pathWithinRoot(projectRoot, candidate.path)
-		if checkErr != nil {
-			return nil, fmt.Errorf("check build CA certificate %s: %w", path, checkErr)
-		}
-		if inside {
-			return nil, fmt.Errorf(
-				"build CA certificate %s %s %s inside the /workspace bind root %s; use a CA file outside the bind root",
-				path,
-				candidate.name,
-				candidate.path,
-				projectRoot,
-			)
-		}
+	if rejectErr := rejectBuildCAPathInsideRoot(projectRoot, path, lexicalPath, realPath); rejectErr != nil {
+		return nil, rejectErr
 	}
-	data, err := os.ReadFile(realPath)
+	data, err := readRegularBuildCAFile(realPath)
 	if err != nil {
 		return nil, fmt.Errorf("read build CA certificate %s: %w", path, err)
 	}
 	return data, nil
+}
+
+// configuredBuildCAPath returns the configured path as a cleaned absolute
+// spelling (lexicalPath) and as an absolute but uncleaned spelling (rawPath).
+// rawPath keeps a ".." for EvalSymlinks to apply after resolving a symlinked
+// directory; filepath.Abs would clean it first and resolve the wrong target.
+func configuredBuildCAPath(path string) (string, string, error) {
+	rawPath := path
+	if !filepath.IsAbs(path) {
+		cwd, err := os.Getwd()
+		if err != nil {
+			return "", "", err
+		}
+		rawPath = cwd + string(filepath.Separator) + path
+	}
+	rawPath = trimTrailingSeparators(rawPath)
+	return filepath.Clean(rawPath), rawPath, nil
+}
+
+// trimTrailingSeparators removes trailing path separators while preserving the
+// ".." components EvalSymlinks must apply after a symlinked directory. Cleaning
+// would collapse those components lexically before symlink resolution.
+func trimTrailingSeparators(path string) string {
+	for len(path) > 1 && os.IsPathSeparator(path[len(path)-1]) {
+		path = path[:len(path)-1]
+	}
+	return path
+}
+
+// rejectBuildCAPathInsideRoot refuses a configured CA path that resolves inside
+// the bind root, and a configured spelling that lives inside it even when it
+// points outside (an agent-writable link could be repointed). The resolved-path
+// check is authoritative; the lexical check is skipped when the cleaned spelling
+// does not exist, which a ".." across a symlink can produce.
+func rejectBuildCAPathInsideRoot(projectRoot, configuredPath, lexicalPath, realPath string) error {
+	inside, err := pathWithinRoot(projectRoot, realPath)
+	if err != nil {
+		return fmt.Errorf("check build CA certificate %s: %w", configuredPath, err)
+	}
+	if inside {
+		return fmt.Errorf(
+			"build CA certificate %s resolves to %s inside the /workspace bind root %s; use a CA file outside the bind root",
+			configuredPath,
+			realPath,
+			projectRoot,
+		)
+	}
+	if lexicalPath == realPath {
+		return nil
+	}
+	if inside, err := pathWithinRoot(projectRoot, lexicalPath); err == nil && inside {
+		return fmt.Errorf(
+			"build CA certificate %s is inside the /workspace bind root %s; use a CA file outside the bind root",
+			configuredPath,
+			projectRoot,
+		)
+	}
+	return nil
+}
+
+// buildCAFileFlags opens a configured CA non-blocking, so a FIFO outside the
+// bind root cannot block the build before the descriptor is classified.
+const buildCAFileFlags = os.O_RDONLY | syscall.O_NONBLOCK
+
+// readRegularBuildCAFile opens and reads path, refusing anything but a regular
+// file. The check runs on the opened descriptor, so a replacement between the
+// open and the stat cannot turn it into another file type.
+func readRegularBuildCAFile(path string) ([]byte, error) {
+	f, err := os.OpenFile(path, buildCAFileFlags, 0)
+	if err != nil {
+		return nil, err
+	}
+	defer f.Close()
+	info, statErr := f.Stat()
+	if statErr != nil || !info.Mode().IsRegular() {
+		return nil, fmt.Errorf("not a regular file")
+	}
+	return io.ReadAll(f)
 }
 
 // statPath is os.Stat, a package var so a test can drive pathWithinRoot's
@@ -630,8 +695,10 @@ func pathWithinRoot(root, path string) (bool, error) {
 	}
 }
 
-// appendCACertificateBlocks decodes every CERTIFICATE block in data and appends
-// each distinct one, in order, reporting whether data held a certificate.
+// appendCACertificateBlocks decodes every certificate block in data and appends
+// each distinct valid one, in order, reporting whether data held a certificate.
+// A CERTIFICATE block that does not parse as X.509 is skipped rather than
+// installed in the build's trust store.
 func appendCACertificateBlocks(blocks []*pem.Block, data []byte, seen map[string]struct{}) ([]*pem.Block, bool) {
 	found := false
 	for {
@@ -641,6 +708,9 @@ func appendCACertificateBlocks(blocks []*pem.Block, data []byte, seen map[string
 		}
 		data = rest
 		if block.Type != "CERTIFICATE" {
+			continue
+		}
+		if _, err := x509.ParseCertificate(block.Bytes); err != nil {
 			continue
 		}
 		found = true

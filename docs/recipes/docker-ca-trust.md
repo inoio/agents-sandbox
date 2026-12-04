@@ -112,6 +112,13 @@ previous section, so build this copy inside the VM from the CA that is already t
 ```console
 $ mkdir ~/ca-base && cd ~/ca-base
 $ cp /usr/local/share/ca-certificates/microsandbox-ca.crt ./microsandbox-ca.crt
+$ cat > Dockerfile <<'EOF'
+FROM debian:trixie-slim
+COPY microsandbox-ca.crt /usr/local/share/ca-certificates/microsandbox-ca.crt
+RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates curl \
+ && update-ca-certificates \
+ && rm -rf /var/lib/apt/lists/*
+EOF
 $ docker build -t agents-sandbox-ca-base:debian .   # the in-VM dockerd
 $ docker run --rm agents-sandbox-ca-base:debian your-command
 ```

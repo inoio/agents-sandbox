@@ -218,6 +218,32 @@ func (p parsedProjectDockerfile) reservedAliasError() error {
 	return fmt.Errorf("project Dockerfile declares reserved stage alias(es): %s", strings.Join(collided, ", "))
 }
 
+// reservedReferenceError rejects a project Dockerfile whose final stage builds
+// on one of the renderer's reserved stage aliases, directly or through the
+// project's own aliases. Those stages are emitted before the custom base stage,
+// so such a FROM would make the runner inherit the tool-stage CA trust and the
+// CA-only environment. An ordinary custom base is not reserved.
+func (p parsedProjectDockerfile) reservedReferenceError() error {
+	for _, alias := range reservedStageAliases {
+		if strings.EqualFold(p.finalRef, alias) || imageRefMatches(p.finalRef, alias) {
+			return fmt.Errorf(
+				"project Dockerfile builds its final stage on the reserved stage %q; use a different base image",
+				alias,
+			)
+		}
+	}
+	return nil
+}
+
+// reservedError reports the reserved-alias and reserved-reference violations the
+// renderer refuses.
+func (p parsedProjectDockerfile) reservedError() error {
+	if err := p.reservedAliasError(); err != nil {
+		return err
+	}
+	return p.reservedReferenceError()
+}
+
 // render composes the per-project runner Dockerfile from per-tool multistage
 // stages. The node/agent/docker stages build on a tool-owned
 // agents-sandbox-toolbase (pinned debian:trixie-slim plus curl, ca-certificates,
@@ -232,23 +258,23 @@ func (p parsedProjectDockerfile) reservedAliasError() error {
 // the content identity and invalidates that stage's install layer even when the
 // builder does not fold the version build arg into the cache key.
 //
-// It returns an error when the project Dockerfile declares a reserved stage
-// alias.
+// It returns an error when the project Dockerfile declares or builds on a
+// reserved stage alias.
 func (p parsedProjectDockerfile) render(
 	a agent.Agent,
 	agentVersion string,
 	docker options.DockerSetting,
 ) ([]byte, error) {
-	if err := p.reservedAliasError(); err != nil {
+	if err := p.reservedError(); err != nil {
 		return nil, err
 	}
 	return p.renderValid(a, agentVersion, docker), nil
 }
 
-// renderValid renders a project Dockerfile that declares no reserved stage
-// alias, the only reason render fails. That depends on the project Dockerfile
-// alone, not on the agent version or docker setting, so a re-render of an
-// accepted project cannot fail.
+// renderValid renders a project Dockerfile that declares no reserved stage alias
+// and does not build on one, the only reasons render fails. That depends on the
+// project Dockerfile alone, not on the agent version or docker setting, so a
+// re-render of an accepted project cannot fail.
 func (p parsedProjectDockerfile) renderValid(
 	a agent.Agent,
 	agentVersion string,

@@ -48,10 +48,11 @@ type BuildOptions struct {
 	// configuration; a configured file that cannot be read fails the build.
 	BuildCACertificates []string
 	// ProjectRoot is the host directory bound at /workspace (git.Identity's
-	// BindRoot), the tree the agent can write. A configured build CA file must
-	// resolve outside it, so the build trusts only an operator-controlled source.
-	// Required when BuildCACertificates is non-empty; a build with configured CA
-	// files and no root fails closed rather than guessing the current directory.
+	// BindRoot). A configured build CA file must resolve outside it. The check
+	// excludes that bind root only; it does not prove the file is unwritable by
+	// the agent, since another mount can be agent-writable too. Required when
+	// BuildCACertificates is non-empty; a build with configured CA files and no
+	// root fails closed rather than guessing the current directory.
 	ProjectRoot string
 }
 
@@ -211,14 +212,15 @@ func renderBuildPlan(
 	docker options.DockerSetting,
 	agentVersion, identityVersion string,
 ) (buildPlan, error) {
-	if err := project.reservedAliasError(); err != nil {
+	if err := project.reservedError(); err != nil {
 		return buildPlan{}, err
 	}
 	return validBuildPlan(a, project, docker, agentVersion, identityVersion), nil
 }
 
-// validBuildPlan is renderBuildPlan for a project Dockerfile without reserved
-// stage aliases, which cannot fail (see renderValid).
+// validBuildPlan is renderBuildPlan for a project Dockerfile that neither
+// declares nor builds on a reserved stage alias, which cannot fail (see
+// renderValid).
 func validBuildPlan(
 	a agent.Agent,
 	project parsedProjectDockerfile,

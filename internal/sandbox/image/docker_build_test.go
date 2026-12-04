@@ -4,16 +4,25 @@ import (
 	"archive/tar"
 	"bytes"
 	"context"
+	"crypto/ed25519"
+	"crypto/rand"
+	"crypto/sha256"
+	"crypto/x509"
+	"crypto/x509/pkix"
 	"encoding/pem"
 	"errors"
 	"fmt"
 	"io"
+	"math/big"
+	"net"
 	"os"
 	"path/filepath"
 	"reflect"
 	"strconv"
 	"strings"
+	"syscall"
 	"testing"
+	"time"
 
 	"github.com/moby/moby/client"
 
@@ -1081,12 +1090,12 @@ func TestBuildOutputTailSplitsMultiLineChunks(t *testing.T) {
 // writeCertificatePEM writes one or more CERTIFICATE blocks to a file and
 // returns its path. The DER payload is arbitrary: the assembly validates the PEM
 // block type and identity, not the X.509 content.
-func writeCertificatePEM(t *testing.T, dir, name string, payloads ...string) string {
+func writeCertificatePEM(t *testing.T, dir, name string, labels ...string) string {
 	t.Helper()
 	var buf bytes.Buffer
-	for _, payload := range payloads {
-		if err := pem.Encode(&buf, &pem.Block{Type: "CERTIFICATE", Bytes: []byte(payload)}); err != nil {
-			t.Fatalf("encode certificate %q: %v", payload, err)
+	for _, label := range labels {
+		if err := pem.Encode(&buf, &pem.Block{Type: "CERTIFICATE", Bytes: testCertificateDER(t, label)}); err != nil {
+			t.Fatalf("encode certificate %q: %v", label, err)
 		}
 	}
 	path := filepath.Join(dir, name)
@@ -1096,8 +1105,28 @@ func writeCertificatePEM(t *testing.T, dir, name string, payloads ...string) str
 	return path
 }
 
-// certificatePayloads returns the DER payloads of every CERTIFICATE block in the
-// assembled bundle, in order.
+// testCertificateDER returns a deterministic self-signed certificate for label,
+// so the same label in a configured and a discovered source deduplicates by DER.
+func testCertificateDER(t *testing.T, label string) []byte {
+	t.Helper()
+	seed := sha256.Sum256([]byte(label))
+	key := ed25519.NewKeyFromSeed(seed[:])
+	template := &x509.Certificate{
+		SerialNumber: big.NewInt(1),
+		Subject:      pkix.Name{CommonName: label},
+		NotBefore:    time.Unix(0, 0),
+		NotAfter:     time.Unix(1<<31, 0),
+		KeyUsage:     x509.KeyUsageDigitalSignature,
+	}
+	der, err := x509.CreateCertificate(rand.Reader, template, template, key.Public(), key)
+	if err != nil {
+		t.Fatalf("create certificate %q: %v", label, err)
+	}
+	return der
+}
+
+// certificatePayloads returns each certificate's subject CN in the assembled
+// bundle, in order.
 func certificatePayloads(t *testing.T, bundle string) []string {
 	t.Helper()
 	var payloads []string
@@ -1108,9 +1137,14 @@ func certificatePayloads(t *testing.T, bundle string) []string {
 			return payloads
 		}
 		data = rest
-		if block.Type == "CERTIFICATE" {
-			payloads = append(payloads, string(block.Bytes))
+		if block.Type != "CERTIFICATE" {
+			continue
 		}
+		cert, err := x509.ParseCertificate(block.Bytes)
+		if err != nil {
+			t.Fatalf("parse assembled certificate: %v", err)
+		}
+		payloads = append(payloads, cert.Subject.CommonName)
 	}
 }
 
@@ -1569,6 +1603,119 @@ func TestReadBuildCACertificateReportsAContainmentCheckError(t *testing.T) {
 	if !errors.Is(err, statErr) || !strings.Contains(err.Error(), "check build CA certificate") {
 		t.Fatalf("error = %v, want the containment check error", err)
 	}
+}
+
+// TestAssembleBuildCACertificatesResolvesParentTraversalAfterSymlinks pins
+// that a ".." after a symlinked directory is applied to the link target, not to
+// the lexical spelling: cleaning before EvalSymlinks would resolve the wrong
+// file (or a missing one).
+func TestAssembleBuildCACertificatesResolvesParentTraversalAfterSymlinks(t *testing.T) {
+	base := t.TempDir()
+	deep := filepath.Join(base, "a", "b")
+	if err := os.MkdirAll(deep, 0o755); err != nil {
+		t.Fatalf("create %s: %v", deep, err)
+	}
+	writeCertificatePEM(t, filepath.Join(base, "a"), "corp.pem", "resolved")
+	live := filepath.Join(base, "live")
+	if err := os.Symlink(deep, live); err != nil {
+		t.Fatalf("symlink %s: %v", live, err)
+	}
+	configured := live + string(filepath.Separator) + ".." + string(filepath.Separator) + "corp.pem"
+
+	bundle, err := assembleBuildCACertificates([]string{configured}, t.TempDir())
+	if err != nil {
+		t.Fatalf("assembleBuildCACertificates: %v", err)
+	}
+	if got, want := certificatePayloads(t, bundle), []string{"resolved"}; !reflect.DeepEqual(got, want) {
+		t.Errorf("bundle payloads = %v, want %v", got, want)
+	}
+}
+
+// TestReadBuildCACertificateRejectsAFIFO pins that a configured FIFO outside the
+// bind root cannot block the build: the descriptor is opened non-blocking and
+// classified before any read.
+func TestReadBuildCACertificateRejectsAFIFO(t *testing.T) {
+	projectRoot := t.TempDir()
+	fifo := filepath.Join(t.TempDir(), "ca.pem")
+	if err := syscall.Mkfifo(fifo, 0o600); err != nil {
+		t.Skipf("cannot create a FIFO: %v", err)
+	}
+
+	done := make(chan error, 1)
+	go func() {
+		_, err := readBuildCACertificate(projectRoot, fifo)
+		done <- err
+	}()
+	select {
+	case err := <-done:
+		if err == nil || !strings.Contains(err.Error(), "not a regular file") {
+			t.Fatalf("error = %v, want the non-regular-file rejection", err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("readBuildCACertificate blocked on a FIFO")
+	}
+}
+
+// TestReadBuildCACertificateRejectsASocket pins that opening a configured Unix
+// socket fails instead of treating it as a readable CA file.
+func TestReadBuildCACertificateRejectsASocket(t *testing.T) {
+	projectRoot := t.TempDir()
+	socketPath := filepath.Join(t.TempDir(), "ca.sock")
+	listener, err := net.Listen("unix", socketPath) //testenv:allow creates the local socket the reader must refuse
+	if err != nil {
+		t.Skipf("cannot create a Unix socket: %v", err)
+	}
+	defer listener.Close()
+
+	if _, err := readBuildCACertificate(projectRoot, socketPath); err == nil {
+		t.Fatal("readBuildCACertificate accepted a Unix socket")
+	}
+}
+
+// TestAssembleBuildCACertificatesSkipsInvalidCertificateBlocks pins that a
+// CERTIFICATE PEM block whose body is not valid X.509 is not trusted, and that a
+// configured file with only such blocks reports the filename.
+func TestAssembleBuildCACertificatesSkipsInvalidCertificateBlocks(t *testing.T) {
+	dir := t.TempDir()
+	var invalidPEM bytes.Buffer
+	if err := pem.Encode(
+		&invalidPEM,
+		&pem.Block{Type: "CERTIFICATE", Bytes: []byte("not a certificate")},
+	); err != nil {
+		t.Fatalf("encode invalid certificate: %v", err)
+	}
+	mixed := filepath.Join(dir, "mixed.pem")
+	if err := os.WriteFile(
+		mixed,
+		append(mustCertificatePEM(t, "valid"), invalidPEM.Bytes()...),
+		0o644,
+	); err != nil {
+		t.Fatalf("write %s: %v", mixed, err)
+	}
+	invalidOnly := filepath.Join(dir, "invalid.pem")
+	if err := os.WriteFile(invalidOnly, invalidPEM.Bytes(), 0o644); err != nil {
+		t.Fatalf("write %s: %v", invalidOnly, err)
+	}
+
+	bundle, err := assembleBuildCACertificates([]string{mixed}, t.TempDir())
+	if err != nil {
+		t.Fatalf("assembleBuildCACertificates: %v", err)
+	}
+	if got, want := certificatePayloads(t, bundle), []string{"valid"}; !reflect.DeepEqual(got, want) {
+		t.Errorf("bundle payloads = %v, want %v", got, want)
+	}
+
+	_, err = assembleBuildCACertificates([]string{invalidOnly}, t.TempDir())
+	if err == nil || !strings.Contains(err.Error(), invalidOnly) ||
+		!strings.Contains(err.Error(), "contains no certificate") {
+		t.Fatalf("error = %v, want a no-certificate error naming %s", err, invalidOnly)
+	}
+}
+
+// mustCertificatePEM returns one real self-signed certificate encoded as PEM.
+func mustCertificatePEM(t *testing.T, label string) []byte {
+	t.Helper()
+	return pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: testCertificateDER(t, label)})
 }
 
 // TestAssembleBuildCACertificatesFailsOnConfiguredFileWithoutCertificate pins

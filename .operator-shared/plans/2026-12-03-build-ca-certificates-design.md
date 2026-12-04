@@ -75,7 +75,9 @@ The rendered Dockerfile is constant; the value is host-dependent and stays out o
   bound at `/workspace` (`git.Identity.BindRoot`), not the launcher's CWD: it is the enclosing checkout when the
   launcher starts in a subdirectory. A configured entry whose configured or resolved path (symlinks included) is that
   tree or below it is rejected at build time with an error naming the path and the rule; the bytes are read from the
-  resolved path, so a symlink cannot be repointed between the check and the read. An empty entry is rejected by name.
+  resolved path, so repointing the configured symlink after resolution cannot swap the file. That does not protect the
+  resolved file or any of its ancestors from being replaced before the read opens it. An empty entry is rejected by
+  name.
   Anything else, e.g. a CA under the operator's home directory, is accepted. A build with configured entries and no
   bind root fails closed. This is a containment rule, not a writability proof: an outside worktree's shared git dir and
   configured read-write mounts are also agent-reachable and are not checked.
