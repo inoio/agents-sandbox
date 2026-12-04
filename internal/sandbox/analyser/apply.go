@@ -646,22 +646,22 @@ func planLearnedSecret(finding Finding, write Write, dir string, opts ApplyOptio
 	if refusal != nil {
 		return nil, refusal
 	}
-	outcome, refusal := decideLearnedBinding(finding, plan, opts)
-	if refusal != nil || outcome == secretbinding.Reuse {
+	reuse, refusal := reusesLearnedBinding(finding, plan, opts)
+	if refusal != nil || reuse {
 		return nil, refusal
 	}
 	return []plannedWrite{plan}, nil
 }
 
-// decideLearnedBinding decides a learned per-slug secret addition against the
+// reusesLearnedBinding decides a learned per-slug secret addition against the
 // user scopes: it reports reuse when every existing declaration of the name is
 // the same binding, and refuses a different declaration or a new binding that
 // would activate an older agent config's reference. A config harden move or
 // narrowing is exempt: it rewrites a secret the user already has.
-func decideLearnedBinding(finding Finding, plan plannedWrite, opts ApplyOptions) (secretbinding.Outcome, *refusal) {
+func reusesLearnedBinding(finding Finding, plan plannedWrite, opts ApplyOptions) (bool, *refusal) {
 	secret := plan.write.Secret
 	if secret.Remove || plan.write.Scope != ScopePerSlugUser || rewritesAnExistingSecret(finding, plan) {
-		return 0, nil
+		return false, nil
 	}
 	decision, err := decideBinding(secretbinding.Request{
 		Paths:  opts.Paths,
@@ -670,7 +670,7 @@ func decideLearnedBinding(finding Finding, plan plannedWrite, opts ApplyOptions)
 		Spec:   secretSpec(plan),
 	})
 	if err != nil {
-		return 0, &refusal{
+		return false, &refusal{
 			note: fmt.Sprintf(
 				"secret %s: the existing secrets and agent configs cannot be read: %v",
 				secret.EnvVar,
@@ -681,9 +681,9 @@ func decideLearnedBinding(finding Finding, plan plannedWrite, opts ApplyOptions)
 	}
 	if decision.Outcome == secretbinding.Conflict {
 		//exhaustruct:ignore // a binding conflict has no underlying error
-		return 0, &refusal{note: decision.Reason}
+		return false, &refusal{note: decision.Reason}
 	}
-	return decision.Outcome, nil
+	return decision.Outcome == secretbinding.Reuse, nil
 }
 
 // rewritesAnExistingSecret reports whether a config harden finding moves the

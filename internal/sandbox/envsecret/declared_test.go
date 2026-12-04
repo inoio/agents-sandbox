@@ -6,6 +6,8 @@ import (
 	"testing"
 
 	"github.com/stretchr/testify/require"
+
+	"github.com/inoio/agents-sandbox/internal/projectguard"
 )
 
 // TestDeclaredSecretSpecsReadsBothFormats pins that a name declared in the
@@ -123,4 +125,33 @@ func TestSpecsCompatibleAcceptsOnlyTheSameBinding(t *testing.T) {
 	anyHost := proposed
 	anyHost.AllowAnyHostDangerous = true
 	require.False(t, SpecsCompatible(anyHost, anyHost), "an any-host binding is never reused")
+}
+
+// TestSpecsCompatibleRefusesAnAnyHostProposal pins that a proposal granting any
+// host never reuses a declaration, however alike the rest.
+func TestSpecsCompatibleRefusesAnAnyHostProposal(t *testing.T) {
+	existing := SecretSpec{Value: "v", Hosts: []string{"a.example"}}
+	proposed := existing
+	proposed.AllowAnyHostDangerous = true
+
+	require.True(t, SpecsCompatible(existing, existing))
+	require.False(t, SpecsCompatible(existing, proposed))
+}
+
+// TestDeclaredSecretSpecsRefusesADeletedApprovedFile pins that a guard refusal
+// of an approved, since deleted secret file is an error, not an absent file.
+func TestDeclaredSecretSpecsRefusesADeletedApprovedFile(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "env.secret.yaml")
+	content := []byte("KEY:\n  value: v\n  host: a.example\n")
+	require.NoError(t, os.WriteFile(path, content, 0o600))
+	t.Cleanup(projectguard.Install(
+		[]string{dir},
+		map[string]projectguard.Approval{path: projectguard.ApprovalOf(content)},
+	))
+	require.NoError(t, os.Remove(path))
+
+	_, err := DeclaredSecretSpecs(dir, "KEY")
+
+	require.ErrorIs(t, err, projectguard.ErrNotApproved)
 }

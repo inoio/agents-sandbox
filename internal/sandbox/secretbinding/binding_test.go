@@ -1,9 +1,11 @@
 package secretbinding
 
 import (
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"testing"
 
 	"github.com/stretchr/testify/require"
@@ -29,7 +31,7 @@ func request(paths configpaths.ConfigPaths) Request {
 func failToOpen(t *testing.T, path string) {
 	t.Helper()
 	restore := openFile
-	openFile = func(name string) (*os.File, error) {
+	openFile = func(name string) (io.ReadCloser, error) {
 		if name == path {
 			return nil, os.ErrPermission
 		}
@@ -335,4 +337,138 @@ func TestDecideReadsHomeSourcesAsProvisioningDoes(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, Conflict, decision.Outcome, "a large provisioned file is searched to its end")
 	require.Contains(t, decision.Reason, large)
+}
+
+// TestOutcomeZeroValueIsNoOutcome pins that an unset Decision decides nothing.
+func TestOutcomeZeroValueIsNoOutcome(t *testing.T) {
+	require.NotContains(t, []Outcome{Write, Reuse, Conflict}, Outcome(0))
+}
+
+// redirectOpen makes the scan's read of path return content, so a non-regular
+// path the scan must not read is told apart from one it reads.
+func redirectOpen(t *testing.T, path, content string) {
+	t.Helper()
+	substitute := filepath.Join(t.TempDir(), "substitute")
+	writeFile(t, substitute, content)
+	restore := openFile
+	openFile = func(name string) (io.ReadCloser, error) {
+		if name == path {
+			return restore(substitute)
+		}
+		return restore(name)
+	}
+	t.Cleanup(func() { openFile = restore })
+}
+
+// TestDecideReadsOnlyRegularFiles pins that a FIFO in an agent config dir or as
+// a home: source is not read: opening one would block the scan.
+func TestDecideReadsOnlyRegularFiles(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	paths := configpaths.Get()
+	slugDir := paths.UserSlugConfigDir(testSlug)
+	require.NoError(t, os.MkdirAll(filepath.Join(slugDir, "opencode"), 0o700))
+	inConfig := filepath.Join(slugDir, "opencode", "pipe")
+	require.NoError(t, syscall.Mkfifo(inConfig, 0o600))
+	redirectOpen(t, inConfig, "${KEY}")
+	asSource := filepath.Join(t.TempDir(), "source-pipe")
+	require.NoError(t, syscall.Mkfifo(asSource, 0o600))
+	writeFile(t, filepath.Join(slugDir, "config.yaml"), "home:\n  .pipe: "+asSource+"\n")
+
+	decision, err := Decide(request(paths))
+
+	require.NoError(t, err)
+	require.Equal(t, Write, decision.Outcome)
+
+	require.NoError(t, os.Remove(inConfig))
+	redirectOpen(t, asSource, "${KEY}")
+
+	decision, err = Decide(request(paths))
+
+	require.NoError(t, err)
+	require.Equal(t, Write, decision.Outcome)
+}
+
+// TestDecideReportsAConfigDirItCannotRead pins that a config dir path that
+// cannot be inspected or listed refuses rather than reads as empty.
+func TestDecideReportsAConfigDirItCannotRead(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	paths := configpaths.Get()
+	slugDir := paths.UserSlugConfigDir(testSlug)
+	require.NoError(t, os.RemoveAll(slugDir))
+	writeFile(t, slugDir, "a file where the scope dir belongs")
+
+	_, err := Decide(request(paths))
+
+	require.ErrorIs(t, err, syscall.ENOTDIR)
+
+	require.NoError(t, os.Remove(slugDir))
+	require.NoError(t, os.MkdirAll(filepath.Join(slugDir, "opencode"), 0o700))
+	restore := readDir
+	readDir = func(string) ([]os.DirEntry, error) { return nil, os.ErrPermission }
+	t.Cleanup(func() { readDir = restore })
+
+	_, err = Decide(request(paths))
+
+	require.ErrorIs(t, err, os.ErrPermission)
+}
+
+// failingAfter reads content, then fails.
+type failingAfter struct{ content *strings.Reader }
+
+func (reader failingAfter) Read(buffer []byte) (int, error) {
+	if reader.content.Len() == 0 {
+		return 0, os.ErrPermission
+	}
+	return reader.content.Read(buffer)
+}
+
+// TestDecideReportsAConfigThatFailsPartway pins that a config whose read fails
+// after content without a reference refuses, rather than reads as a clean
+// no-match, while the same content read cleanly does not.
+func TestDecideReportsAConfigThatFailsPartway(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	paths := configpaths.Get()
+	config := filepath.Join(paths.UserSlugConfigDir(testSlug), "opencode", "opencode.json")
+	writeFile(t, config, "{}")
+
+	decision, err := Decide(request(paths))
+
+	require.NoError(t, err)
+	require.Equal(t, Write, decision.Outcome)
+
+	restore := openFile
+	openFile = func(name string) (io.ReadCloser, error) {
+		if name == config {
+			return io.NopCloser(failingAfter{strings.NewReader("{}")}), nil
+		}
+		return restore(name)
+	}
+	t.Cleanup(func() { openFile = restore })
+
+	_, err = Decide(request(paths))
+
+	require.ErrorIs(t, err, os.ErrPermission)
+	require.ErrorContains(t, err, config)
+}
+
+// TestDecideNamesTheFirstHomeSourceInOrder pins that the reported reference is
+// stable across runs, though the home manifest is a map.
+func TestDecideNamesTheFirstHomeSourceInOrder(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	paths := configpaths.Get()
+	sources := t.TempDir()
+	var manifest strings.Builder
+	manifest.WriteString("home:\n")
+	for _, name := range []string{"a", "b", "c", "d", "e", "f"} {
+		writeFile(t, filepath.Join(sources, name), "${KEY}")
+		manifest.WriteString("  ." + name + ": " + filepath.Join(sources, name) + "\n")
+	}
+	writeFile(t, filepath.Join(paths.UserSlugConfigDir(testSlug), "config.yaml"), manifest.String())
+
+	for range 20 {
+		decision, err := Decide(request(paths))
+
+		require.NoError(t, err)
+		require.Contains(t, decision.Reason, filepath.Join(sources, "a"))
+	}
 }

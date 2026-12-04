@@ -2961,3 +2961,87 @@ func TestApplyKeepsTheUsersStepWhenTheSecretIsReused(t *testing.T) {
 	require.Equal(t, OutcomeNotApplicable, results[0].Outcome, "%+v", results[0])
 	require.Contains(t, results[0].Note, "Replace the inline value.")
 }
+
+// TestNothingToApplyNoteNamesOnlyTheUsersSteps pins the note of a finding that
+// plans nothing: one without a secret write is reported only, and a reused
+// secret names each non-empty step left to the user, but not a write's own text.
+func TestNothingToApplyNoteNamesOnlyTheUsersSteps(t *testing.T) {
+	require.Equal(t, "nothing to apply; this finding is reported only",
+		nothingToApplyNote(Finding{Writes: []Write{{Scope: ScopePerSlugUser, Text: "Do it."}}}))
+
+	finding := Finding{Writes: []Write{
+		{Scope: ScopePerSlugUser, Secret: &SecretWrite{EnvVar: "KEY"}, Text: "The secret's own text."},
+		{Scope: ScopePerSlugUser, Text: ""},
+		{Scope: ScopePerSlugUser, Text: "Replace the inline value."},
+	}}
+
+	require.Equal(t, "nothing to apply; your secret declaration already matches. Replace the inline value.",
+		nothingToApplyNote(finding))
+}
+
+// TestLockApplyDestinationIgnoresWritesThatAreNotPerSlugSecrets pins that a
+// finding with no plans takes no lock for a project secret or a per-slug write
+// that is not a secret.
+func TestLockApplyDestinationIgnoresWritesThatAreNotPerSlugSecrets(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	cp := configpaths.Get()
+	restore := acquireApplyLock
+	acquireApplyLock = func(string, string) (func(), error) {
+		t.Fatal("no lock expected")
+		return func() {}, nil
+	}
+	t.Cleanup(func() { acquireApplyLock = restore })
+
+	for _, write := range []Write{
+		{Scope: ScopeProject, Secret: &SecretWrite{EnvVar: "KEY"}},
+		{Scope: ScopePerSlugUser, Text: "Do it."},
+	} {
+		release, err := lockApplyDestination(Finding{Writes: []Write{write}}, nil,
+			ApplyOptions{Paths: cp, Slug: testSlug})
+
+		require.NoError(t, err)
+		release()
+	}
+}
+
+// TestReusesLearnedBindingDecidesOnlyPerSlugAdditions pins that a removal and a
+// write outside the per-slug scope are not decided as learned bindings.
+func TestReusesLearnedBindingDecidesOnlyPerSlugAdditions(t *testing.T) {
+	restore := decideBinding
+	decideBinding = func(secretbinding.Request) (secretbinding.Decision, error) {
+		t.Fatal("no decision expected")
+		return secretbinding.Decision{}, nil
+	}
+	t.Cleanup(func() { decideBinding = restore })
+
+	for _, write := range []Write{
+		{Scope: ScopeProject, Secret: &SecretWrite{EnvVar: "KEY"}},
+		{Scope: ScopePerSlugUser, Secret: &SecretWrite{EnvVar: "KEY", Remove: true}},
+	} {
+		reuse, refusal := reusesLearnedBinding(
+			Finding{Writes: []Write{write}},
+			plannedWrite{write: write},
+			ApplyOptions{},
+		)
+
+		require.False(t, reuse)
+		require.Nil(t, refusal)
+	}
+}
+
+// TestRewritesAnExistingSecretNeedsAProjectRemovalOfTheName pins that only a
+// project-scope removal of the same name makes a move: a non-secret project
+// write, a project addition, and a per-slug removal do not.
+func TestRewritesAnExistingSecretNeedsAProjectRemovalOfTheName(t *testing.T) {
+	added := Write{Scope: ScopePerSlugUser, Secret: &SecretWrite{EnvVar: "KEY"}}
+	plan := plannedWrite{write: added, dir: "/slug"}
+	for _, other := range []Write{
+		{Scope: ScopeProject, Text: "A project step."},
+		{Scope: ScopeProject, Secret: &SecretWrite{EnvVar: "KEY"}},
+		{Scope: ScopePerSlugUser, Secret: &SecretWrite{EnvVar: "KEY", Remove: true}},
+	} {
+		finding := Finding{Kind: KindConfig, Writes: []Write{other, added}}
+
+		require.False(t, rewritesAnExistingSecret(finding, plan))
+	}
+}

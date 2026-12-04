@@ -9,6 +9,7 @@ import (
 	"bufio"
 	"errors"
 	"fmt"
+	"io"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -32,6 +33,7 @@ type Outcome int
 const (
 	// Write: no user scope declares the name and no agent config references
 	// it, so the binding is new.
+	// gomutants:disable-next-line the outcomes are only compared, never stored; only a zero value that is none of them matters, which a test pins.
 	Write Outcome = iota + 1
 	// Reuse: every declaration of the name is the proposed binding, so writing
 	// it would change nothing.
@@ -150,16 +152,14 @@ func agentConfigDirs(scope configpaths.ConfigScope) []string {
 	var dirs []string
 	for _, name := range agent.Names() {
 		profile, _ := agent.Lookup(name)
-		dirNames, err := agent.ConfigDirNames(profile)
-		if err != nil {
-			continue
-		}
+		// A built-in profile always names its config dirs; one that cannot
+		// adds none.
+		dirNames, _ := agent.ConfigDirNames(profile)
 		for _, dirName := range dirNames {
 			dirs = append(dirs, scope.AgentConfigDir(dirName))
 		}
 	}
-	slices.Sort(dirs)
-	return slices.Compact(dirs)
+	return dirs
 }
 
 // homeSources returns the host source of each home: entry scope's config
@@ -217,9 +217,13 @@ func (scan referenceScan) homeSource(source string) string {
 	return found
 }
 
+// readDir lists a directory the scan reads. It is a seam so a test can fail a
+// listing whatever the user it runs as.
+var readDir = os.ReadDir
+
 // openFile opens a file the scan reads. It is a seam so a test can fail a read
 // whatever the user it runs as.
-var openFile = os.Open
+var openFile = func(path string) (io.ReadCloser, error) { return os.Open(path) }
 
 // matchFile searches one file. It streams the file, so a large one is searched
 // rather than refused.
@@ -229,14 +233,35 @@ func (scan referenceScan) matchFile(path string) (string, error) {
 		return "", fmt.Errorf("read %s: %w", path, err)
 	}
 	defer file.Close()
-	if scan.reference.MatchReader(bufio.NewReader(file)) {
+	reader := &failureRecordingReader{reader: bufio.NewReader(file), failure: nil}
+	matched := scan.reference.MatchReader(reader)
+	if reader.failure != nil {
+		return "", fmt.Errorf("read %s: %w", path, reader.failure)
+	}
+	if matched {
 		return path, nil
 	}
 	return "", nil
 }
 
+// failureRecordingReader keeps the read error regexp matching swallows, so a
+// file that fails partway is not taken for one without a reference.
+type failureRecordingReader struct {
+	reader  io.RuneReader
+	failure error
+}
+
+func (recording *failureRecordingReader) ReadRune() (rune, int, error) {
+	character, size, err := recording.reader.ReadRune()
+	if err != nil && !errors.Is(err, io.EOF) {
+		recording.failure = err
+	}
+	return character, size, err
+}
+
 func (scan referenceScan) firstInDir(dir string) (string, error) {
 	resolved, err := filepath.EvalSymlinks(dir)
+	// gomutants:disable-next-line the caller's Stat of dir succeeded just before, so only a concurrent removal fails here.
 	if err != nil {
 		return "", err
 	}
@@ -244,7 +269,7 @@ func (scan referenceScan) firstInDir(dir string) (string, error) {
 		return "", nil
 	}
 	scan.visited[resolved] = true
-	entries, err := os.ReadDir(dir)
+	entries, err := readDir(dir)
 	if err != nil {
 		return "", err
 	}

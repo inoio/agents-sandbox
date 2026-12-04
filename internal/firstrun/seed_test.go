@@ -1174,3 +1174,55 @@ func TestSeedFromHostKeepsTheOlderCopyOfARefusedFile(t *testing.T) {
 	require.Zero(t, migrated.Secrets)
 	require.NoFileExists(t, filepath.Join(paths.UserSlugConfigDir("widget-abc"), "env.secret.yaml"))
 }
+
+// TestSeedFromHostSeedsTheFilesAfterAnUnpreparableOne pins that a host file the
+// seed cannot prepare leaves the files after it to be seeded.
+func TestSeedFromHostSeedsTheFilesAfterAnUnpreparableOne(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	paths := configpaths.Get()
+	hostHome := t.TempDir()
+	writeHostFile(t, hostHome, hermesHostConfigPath, strings.Repeat("#", readback.MaxHashedBytes+1))
+	writeHostFile(t, hostHome, secondHermesConfigPath, hermesHostConfig)
+
+	migrated, err := SeedFromHost(
+		twoHermesFiles(hostHome, hermesHostConfigPath, secondHermesConfigPath), paths, hostHome)
+
+	require.Error(t, err)
+	require.Equal(t, 1, migrated.Secrets)
+}
+
+// TestSeedFromHostWrapsTheLockError pins that a lock failure keeps its cause.
+func TestSeedFromHostWrapsTheLockError(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	hostHome := t.TempDir()
+	writeHostFile(t, hostHome, hermesHostConfigPath, hermesHostConfig)
+	restore := acquireSeedLock
+	t.Cleanup(func() { acquireSeedLock = restore })
+	unavailable := errors.New("lock unavailable")
+	acquireSeedLock = func(string, string) (func(), error) { return nil, unavailable }
+
+	_, err := SeedFromHost(seedFacts(hostHome), configpaths.Get(), hostHome)
+
+	require.ErrorIs(t, err, unavailable)
+}
+
+// TestInstallHostFileWritesNoCopyWithoutItsSecrets pins that a file whose
+// secrets cannot be written gets no managed copy referencing them.
+func TestInstallHostFileWritesNoCopyWithoutItsSecrets(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	paths := configpaths.Get()
+	scopeDir := paths.UserSlugConfigDir("widget-abc")
+	targetDir := filepath.Join(scopeDir, "hermes")
+	run := testSeedRun(paths, scopeDir, targetDir)
+	file := admittedFile{
+		hostPath:      "/host/config.yaml",
+		path:          "config.yaml",
+		placeholdered: "api_key: ${KEY}\n",
+		newBindings:   []readback.Credential{{EnvVar: "KEY", Value: "", Hosts: []string{"a.example"}}},
+	}
+
+	_, err := run.installHostFile(file)
+
+	require.Error(t, err)
+	require.NoFileExists(t, filepath.Join(targetDir, "config.yaml"))
+}

@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"path/filepath"
+	"slices"
 	"strings"
 
 	"github.com/inoio/agents-sandbox/internal/agent"
@@ -166,11 +167,9 @@ func conflictedSeedEnvVars(prepared []preparedFile) map[string]bool {
 	}
 	conflicted := map[string]bool{}
 	for envVar, specs := range claims {
-		for _, spec := range specs[1:] {
-			if !envsecret.SpecsCompatible(spec, specs[0]) {
-				conflicted[envVar] = true
-			}
-		}
+		conflicted[envVar] = slices.ContainsFunc(specs, func(spec envsecret.SecretSpec) bool {
+			return !envsecret.SpecsCompatible(spec, specs[0])
+		})
 	}
 	return conflicted
 }
