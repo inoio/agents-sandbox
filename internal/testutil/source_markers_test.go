@@ -3,6 +3,7 @@ package testutil
 import (
 	"go/ast"
 	"go/token"
+	"sort"
 	"strings"
 )
 
@@ -16,16 +17,22 @@ type reasonMarkers struct {
 	lines   []string
 	onLine  map[int]bool
 	columns map[int]int
+	// owned records the markers whose comment is on the node's first line but
+	// starts before it: they annotate the node that encloses it, not the node.
+	owned map[token.Pos]bool
 }
 
 // newReasonMarkers collects the marker comments from a file parsed with
-// parser.ParseComments, keyed on the line they sit on.
+// parser.ParseComments, keyed on the line they sit on, and records which node
+// each one annotates.
 func newReasonMarkers(fset *token.FileSet, file *ast.File, lines []string, marker string) reasonMarkers {
 	markers := reasonMarkers{
 		lines:   lines,
 		onLine:  map[int]bool{},
 		columns: map[int]int{},
+		owned:   make(map[token.Pos]bool),
 	}
+	nodes := markerAnnotatedNodes(file)
 	for _, group := range file.Comments {
 		for _, comment := range group.List {
 			if !isReasonBearingMarker(comment.Text, marker) {
@@ -34,9 +41,107 @@ func newReasonMarkers(fset *token.FileSet, file *ast.File, lines []string, marke
 			position := fset.Position(comment.Pos())
 			markers.onLine[position.Line] = true
 			markers.columns[position.Line] = position.Column
+			if owner := markerOwner(fset, nodes, lines, position); owner != nil {
+				markers.owned[owner.Pos()] = true
+			}
 		}
 	}
 	return markers
+}
+
+// markerAnnotatedNodes lists the nodes a marker can annotate, in source order.
+// They are the syntax a reader attaches a host-command reason to: a call, a
+// function value, the statement around either, and a var specification.
+func markerAnnotatedNodes(file *ast.File) []ast.Node {
+	var nodes []ast.Node
+	ast.Inspect(file, func(node ast.Node) bool {
+		switch typed := node.(type) {
+		case *ast.CallExpr, *ast.SelectorExpr, *ast.ExprStmt, *ast.AssignStmt, *ast.ReturnStmt,
+			*ast.GenDecl, *ast.ValueSpec, *ast.DeclStmt, *ast.GoStmt, *ast.DeferStmt:
+			nodes = append(nodes, typed)
+		}
+		return true
+	})
+	sort.Slice(nodes, func(i, j int) bool { return nodes[i].Pos() < nodes[j].Pos() })
+	return nodes
+}
+
+// markerOwner returns the syntax a marker at position annotates, so a check asks
+// only about the markers belonging to the node it judges:
+//
+//   - a standalone marker (only whitespace before it on its line) annotates the
+//     first syntax that starts after it, else the innermost syntax that encloses
+//     it, as when a marker opens a wrapped call's arguments;
+//   - a trailing marker annotates the call whose closing line it follows, else the
+//     innermost syntax that encloses it.
+//
+// Ownership is on the node's start, so a marker inside a call's arguments belongs
+// to the inner syntax it annotates, not to the enclosing call.
+func markerOwner(fset *token.FileSet, nodes []ast.Node, lines []string, position token.Position) ast.Node {
+	if position.Column > 1 && strings.TrimSpace(lineBefore(lines, position.Line, position.Column)) == "" {
+		if owner := firstStartingAfter(nodes, position, fset); owner != nil {
+			return owner
+		}
+	}
+	if call := callEndingOn(nodes, position, fset); call != nil {
+		return call
+	}
+	return innermost(nodes, func(node ast.Node) bool { return encloses(node, position, fset) }, fset)
+}
+
+// firstStartingAfter returns the syntax that starts first after position.
+func firstStartingAfter(nodes []ast.Node, position token.Position, fset *token.FileSet) ast.Node {
+	var owner ast.Node
+	for _, node := range nodes {
+		start := fset.Position(node.Pos())
+		if start.Offset > position.Offset && (owner == nil || start.Offset < fset.Position(owner.Pos()).Offset) {
+			owner = node
+		}
+	}
+	return owner
+}
+
+// callEndingOn returns the call whose closing parenthesis the marker follows: the
+// call that ends furthest right on the marker's line.
+func callEndingOn(nodes []ast.Node, position token.Position, fset *token.FileSet) ast.Node {
+	var owner ast.Node
+	for _, node := range nodes {
+		if _, ok := node.(*ast.CallExpr); !ok || fset.Position(node.End()).Line != position.Line {
+			continue
+		}
+		if owner == nil || fset.Position(node.End()).Column > fset.Position(owner.End()).Column {
+			owner = node
+		}
+	}
+	return owner
+}
+
+// encloses reports whether node starts at or before position and still reaches its
+// line.
+func encloses(node ast.Node, position token.Position, fset *token.FileSet) bool {
+	return fset.Position(node.Pos()).Offset <= position.Offset && position.Line <= fset.Position(node.End()).Line
+}
+
+// innermost returns the last match in source order. Nodes are handed over in start
+// order, so of nested candidates the inner one comes last; two that start together
+// (a call and the statement around it) resolve to the call.
+func innermost(nodes []ast.Node, match func(ast.Node) bool, fset *token.FileSet) ast.Node {
+	var best ast.Node
+	for _, node := range nodes {
+		if match(node) && (best == nil || fset.Position(node.Pos()).Offset >= fset.Position(best.Pos()).Offset) {
+			best = node
+		}
+	}
+	return best
+}
+
+// lineBefore returns the text of line before column, the part of a line a marker
+// comment must follow.
+func lineBefore(lines []string, line, column int) string {
+	if line < 1 || line > len(lines) {
+		return ""
+	}
+	return lines[line-1][:min(column-1, len(lines[line-1]))]
 }
 
 // isReasonBearingMarker reports whether a comment's text is marker followed by a
@@ -52,9 +157,8 @@ func isReasonBearingMarker(text, marker string) bool {
 }
 
 // rangeHas reports whether any line in the inclusive 1-based range [start,end]
-// carries a marker comment. Scanning the range covers a call or statement that a
-// formatter wrapped, so the marker can sit anywhere in it rather than only on
-// its first line.
+// carries a marker comment, whoever it annotates. See hasOwnMarker for the
+// ownership-aware form.
 func (m reasonMarkers) rangeHas(start, end int) bool {
 	for line := start; line <= end; line++ {
 		if m.onLine[line] {
@@ -62,6 +166,29 @@ func (m reasonMarkers) rangeHas(start, end int) bool {
 		}
 	}
 	return false
+}
+
+// hasOwnMarker reports whether a marker the node owns sits on one of the node's
+// lines. rangeHas answers the same over raw lines, so a marker annotating syntax
+// inside the node's span counts; hasOwnMarker asks only about markers that
+// annotate the node itself.
+func (m reasonMarkers) hasOwnMarker(fset *token.FileSet, node ast.Node) bool {
+	if !m.owned[node.Pos()] {
+		return false
+	}
+	start, end := fset.Position(node.Pos()).Line, fset.Position(node.End()).Line
+	for line := start; line <= end; line++ {
+		if m.onLine[line] {
+			return true
+		}
+	}
+	return false
+}
+
+// standaloneAboveHasOwned reports whether a standalone marker on the line
+// immediately above start annotates the node that starts there.
+func (m reasonMarkers) standaloneAboveHasOwned(fset *token.FileSet, node ast.Node) bool {
+	return m.owned[node.Pos()] && m.standaloneAboveHas(fset.Position(node.Pos()).Line)
 }
 
 // standaloneAboveHas reports whether the line immediately above start is a

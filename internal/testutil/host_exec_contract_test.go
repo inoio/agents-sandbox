@@ -255,26 +255,22 @@ func directLaunchIsSanctioned(
 	statements []ast.Stmt,
 	call *ast.CallExpr,
 ) bool {
-	first, last := fset.Position(call.Pos()).Line, fset.Position(call.End()).Line
 	statement := innermostContainingStatement(statements, call)
 	if statement != nil && !statementWorkIs(statement, call) {
 		// The call is only part of its statement's work (`collect(execCommand(...))`).
 		// A marker that opens, closes or covers that statement sanctions the
-		// statement, not this launch, so only the launch's own marker lines and a
-		// standalone marker immediately above it count.
-		return markers.rangeHas(first, last) || markers.standaloneAboveHas(first)
+		// statement, not this launch, so only the launch's own markers count.
+		return markers.hasOwnMarker(fset, call) || markers.standaloneAboveHasOwned(fset, call)
 	}
-	if markers.rangeHas(first, last) || markers.standaloneAboveHas(first) {
+	if markers.hasOwnMarker(fset, call) || markers.standaloneAboveHasOwned(fset, call) {
 		return true
 	}
 	if statement == nil {
-		// A package-level initializer is the whole declaration, so a marker anywhere
-		// on the call's lines (including where a wrapped one closes) sanctions it.
-		return markers.standaloneAboveHas(first) ||
-			markers.rangeHas(fset.Position(call.Pos()).Line, fset.Position(call.End()).Line)
+		// A package-level initializer is the whole declaration, so its own marker
+		// anywhere on the call's lines (including where a wrapped one closes) applies.
+		return markers.standaloneAboveHasOwned(fset, call)
 	}
-	return markers.standaloneAboveHas(fset.Position(statement.Pos()).Line) ||
-		markers.rangeHas(fset.Position(statement.Pos()).Line, statementMarkerEndLine(fset, statement))
+	return markers.standaloneAboveHasOwned(fset, statement) || markers.hasOwnMarker(fset, statement)
 }
 
 // statementWorkIs reports whether the statement's work is the launch call or a
@@ -318,10 +314,28 @@ func statementExpression(statement ast.Stmt) ast.Expr {
 		return typed.Call
 	case *ast.DeferStmt:
 		return typed.Call
-	case *ast.DeclStmt, *ast.IfStmt, *ast.ForStmt, *ast.RangeStmt, *ast.SwitchStmt,
+	case *ast.DeclStmt:
+		return singleInitializer(typed)
+	case *ast.IfStmt, *ast.ForStmt, *ast.RangeStmt, *ast.SwitchStmt,
 		*ast.TypeSwitchStmt, *ast.SelectStmt, *ast.SendStmt, *ast.IncDecStmt, *ast.BlockStmt:
 	}
 	return nil
+}
+
+// singleInitializer returns the initializer of a local `var` declaration that
+// declares exactly one variable from one value, so a statement-level marker
+// sanctions it as the declaration's whole work. A declaration of several variables
+// or several values returns nil, leaving each initializer to its own marker.
+func singleInitializer(declaration *ast.DeclStmt) ast.Expr {
+	general, ok := declaration.Decl.(*ast.GenDecl)
+	if !ok || general.Tok != token.VAR || len(general.Specs) != 1 {
+		return nil
+	}
+	value, ok := general.Specs[0].(*ast.ValueSpec)
+	if !ok || len(value.Names) != 1 || len(value.Values) != 1 {
+		return nil
+	}
+	return value.Values[0]
 }
 
 // hostExecLauncherImport returns the import path a launcher selector's base
@@ -781,6 +795,82 @@ func run() {
 }
 `,
 			want: []string{"exec.Command(git)"},
+		},
+		{
+			name: "an unmarked outer launch is flagged though its argument is marked",
+			file: `package example
+
+import "os/exec"
+
+func wrap(value string, err error) string { return value }
+
+func run() {
+	_ = exec.Command(wrap(
+		//hostexec:allow the tool is probed before it runs
+		exec.LookPath("git"),
+	))
+}
+`,
+			want: []string{"exec.Command"},
+		},
+		{
+			name: "a trailing marker on the outer call's closing line sanctions it",
+			file: `package example
+
+import "os/exec"
+
+func wrap(value string) string { return value }
+
+func run() {
+	_ = exec.Command(wrap(
+		"git", "status",
+	)) //hostexec:allow the host git reports its version
+}
+`,
+			want: nil,
+		},
+		{
+			name: "an inner launch with its own marker is sanctioned",
+			file: `package example
+
+import "os/exec"
+
+func run() {
+	_ = exec.Command(
+		//hostexec:allow the host git reports its version
+		"git", "status",
+	)
+}
+`,
+			want: nil,
+		},
+		{
+			name: "a marked local var declaration sanctions its single initializer",
+			file: `package example
+
+import "os/exec"
+
+func run() {
+	//hostexec:allow the host git reports its version
+	var command = exec.Command("git", "status")
+	_ = command
+}
+`,
+			want: nil,
+		},
+		{
+			name: "a marked local var declaration does not sanction several initializers",
+			file: `package example
+
+import "os/exec"
+
+func run() {
+	//hostexec:allow the host git reports its version
+	var first, second = exec.Command("git"), exec.Command("docker")
+	_, _ = first, second
+}
+`,
+			want: []string{"exec.Command(git)", "exec.Command(docker)"},
 		},
 		{
 			name: "a marker on a wrapped package-level initializer sanctions it",
