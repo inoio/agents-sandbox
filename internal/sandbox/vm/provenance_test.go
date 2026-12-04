@@ -3,6 +3,7 @@ package vm
 import (
 	"context"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -229,6 +230,93 @@ func TestRecordImageProvenanceSkipsMissingState(t *testing.T) {
 	}
 }
 
+// TestAgentVersionNeedsDetection pins when a boot runs the agent's version
+// command: only an unchanged image with a recorded version is reused, and the
+// reuse is a read-only check that reports itself at verbose level.
+func TestAgentVersionNeedsDetection(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	cases := []struct {
+		name        string
+		digest      string
+		seed        *state.HomeState
+		unreadable  bool
+		want        bool
+		wantVerbose bool
+	}{
+		{
+			name:   "empty digest forces detection even when the recorded digest is empty",
+			digest: "",
+			seed:   &state.HomeState{AgentVersion: "1.0.0"},
+			want:   true,
+		},
+		{
+			name:        "unchanged image reuses the recorded version",
+			digest:      "image-digest",
+			seed:        &state.HomeState{ImageDigest: "image-digest", AgentVersion: "1.0.0"},
+			want:        false,
+			wantVerbose: true,
+		},
+		{
+			name:   "changed image with a recorded version detects",
+			digest: "new-digest",
+			seed:   &state.HomeState{ImageDigest: "old-digest", AgentVersion: "1.0.0"},
+			want:   true,
+		},
+		{
+			name:   "unchanged image without a version detects",
+			digest: "image-digest",
+			seed:   &state.HomeState{ImageDigest: "image-digest"},
+			want:   true,
+		},
+		{
+			name:   "missing state detects",
+			digest: "image-digest",
+			want:   true,
+		},
+		{
+			name:       "unreadable state detects",
+			digest:     "image-digest",
+			unreadable: true,
+			want:       true,
+		},
+	}
+	for i, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			k := state.Key{Slug: fmt.Sprintf("proj-%d", i), Agent: "opencode"}
+			if tc.seed != nil {
+				if err := seedHomeState(k, *tc.seed); err != nil {
+					t.Fatalf("seedHomeState: %v", err)
+				}
+			}
+			if tc.unreadable {
+				// A directory at the state path makes ReadState fail with a
+				// non-not-exist error.
+				if err := os.MkdirAll(filepath.Join(state.KeyDir(k), "state.yaml"), 0o700); err != nil {
+					t.Fatal(err)
+				}
+			}
+			writes := 0
+			restore := state.OverrideStateWriteForTest(func(string, []byte) error {
+				writes++
+				return nil
+			})
+			defer restore()
+
+			ui := &termiotest.Mock{}
+			if got := agentVersionNeedsDetection(k, tc.digest, ui); got != tc.want {
+				t.Errorf("agentVersionNeedsDetection = %v, want %v", got, tc.want)
+			}
+			if writes != 0 {
+				t.Errorf("agentVersionNeedsDetection wrote state %d times, want a read-only check", writes)
+			}
+			verbose := strings.Contains(strings.Join(ui.VerboseCalls, "\n"), "reusing recorded agent version")
+			if verbose != tc.wantVerbose {
+				t.Errorf("verbose reuse note = %v, want %v (calls %v)", verbose, tc.wantVerbose, ui.VerboseCalls)
+			}
+		})
+	}
+}
+
 // TestRecordImageProvenanceSkipsVersionForUserAgent pins that a user-provided
 // agent's version is not recorded: the tool does not own it.
 func TestRecordImageProvenanceSkipsVersionForUserAgent(t *testing.T) {
@@ -236,13 +324,23 @@ func TestRecordImageProvenanceSkipsVersionForUserAgent(t *testing.T) {
 	fs := msbtest.NewTestFS(map[string][]byte{
 		"/etc/agents-sandbox/agent-source": []byte("user\n"),
 	})
-	sb := &msbtest.MockSandbox{FSValue_: fs}
+	var shellCalls []string
+	sb := &msbtest.MockSandbox{
+		FSValue_:   fs,
+		ShellCalls: &shellCalls,
+		ShellOut: map[string]msb.ShellResult{
+			"opencode --version": msbtest.NewTestResult(true, 0, "0.5.0\n", "", nil),
+		},
+	}
 	k := state.Key{Slug: "proj", Agent: "opencode"}
 	if err := seedHomeState(k, state.NewHomeState("vol", "digest")); err != nil {
 		t.Fatalf("seedHomeState: %v", err)
 	}
 	recordImageProvenance(context.Background(), k, opencodeResolved(t), sb, "", &termiotest.Mock{})
 
+	if len(shellCalls) != 0 {
+		t.Errorf("shell calls = %v, want no version command for a user-provided agent", shellCalls)
+	}
 	hs, err := state.ReadState(k)
 	if err != nil {
 		t.Fatalf("ReadState: %v", err)
