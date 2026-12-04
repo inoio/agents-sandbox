@@ -341,12 +341,21 @@ func TestResolveCommitRejectsNonCommitObjectSelectors(t *testing.T) {
 
 	require.NoError(t, ResolveCommit(root, "main^{commit}"))
 	for _, revision := range []string{
+		"main^{}",
+		"main^{commit}^{}",
+	} {
+		t.Run("accepted "+revision, func(t *testing.T) {
+			require.NoError(t, ResolveCommit(root, revision))
+		})
+	}
+	for _, revision := range []string{
 		"main^{tree}",
 		"main^{blob}",
 		"main^{tag}",
 		"main^{object}",
-		"main^{}",
 		"main^{tree}^{commit}",
+		"main^{}^{tree}",
+		"main^{}^{}",
 	} {
 		t.Run(revision, func(t *testing.T) {
 			require.ErrorIs(t, ResolveCommit(root, revision), ErrRevisionNotFound)

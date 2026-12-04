@@ -39,13 +39,14 @@ func ResolveCommit(root, revision string) error {
 }
 
 // objectTypeSelector matches a ^{type} object selector. go-git's revision
-// resolver parses it but ignores the type, returning the base commit, so a
-// non-commit selector must be rejected before delegation.
+// resolver parses it but ignores the type, returning the base commit, so an
+// explicit non-commit type must be rejected before delegation. An empty type
+// peels to a commit, which is what the resolver returns anyway.
 var objectTypeSelector = regexp.MustCompile(`\^\{([a-zA-Z]*)\}`)
 
 func hasNonCommitObjectSelector(revision string) bool {
 	for _, match := range objectTypeSelector.FindAllStringSubmatch(revision, -1) {
-		if match[1] != "commit" {
+		if match[1] != "" && match[1] != "commit" {
 			return true
 		}
 	}
