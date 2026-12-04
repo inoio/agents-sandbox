@@ -1200,7 +1200,9 @@ func TestAssembleBuildCACertificatesDeduplicates(t *testing.T) {
 // TestAssembleBuildCACertificatesRejectsConfiguredPathInsideBindRoot pins the
 // operator-controlled-source rule: a configured CA must resolve outside the bind
 // root, including through a symlink, a parent traversal, or a trailing separator.
-// A missing file keeps today's read error so a typo is reported the same way.
+// A symlink inside the bind root is rejected even when it targets a file outside
+// it, and a symlink outside it that targets a file inside is rejected too. A
+// missing file keeps today's read error so a typo is reported the same way.
 //
 // The containment check compares os.SameFile inodes rather than path strings, so
 // a case-insensitive filesystem (APFS) cannot bypass it by naming the root with
@@ -1215,6 +1217,10 @@ func TestAssembleBuildCACertificatesRejectsConfiguredPathInsideBindRoot(t *testi
 	symlinkIntoProject := filepath.Join(outsideRoot, "linked.pem")
 	if err := os.Symlink(insideCertificate, symlinkIntoProject); err != nil {
 		t.Fatalf("symlink %s: %v", symlinkIntoProject, err)
+	}
+	symlinkOutOfProject := filepath.Join(projectRoot, "linked-out.pem")
+	if err := os.Symlink(outsideCertificate, symlinkOutOfProject); err != nil {
+		t.Fatalf("symlink %s: %v", symlinkOutOfProject, err)
 	}
 	symlinkedAncestor := filepath.Join(outsideRoot, "ancestor")
 	if err := os.Symlink(projectRoot, symlinkedAncestor); err != nil {
@@ -1239,31 +1245,36 @@ func TestAssembleBuildCACertificatesRejectsConfiguredPathInsideBindRoot(t *testi
 	}{
 		{name: "outside root accepted", path: outsideCertificate},
 		{name: "outside root with trailing separator accepted", path: outsideCertificate + separator},
-		{name: "inside root rejected", path: insideCertificate, wantSub: "is inside the /workspace bind root"},
+		{name: "inside root rejected", path: insideCertificate, wantSub: insideBindRootMessage},
 		{
 			name:    "inside root with trailing separator rejected",
 			path:    insideCertificate + separator,
-			wantSub: "is inside the /workspace bind root",
+			wantSub: insideBindRootMessage,
 		},
-		{name: "root itself rejected", path: projectRoot, wantSub: "is inside the /workspace bind root"},
+		{name: "root itself rejected", path: projectRoot, wantSub: insideBindRootMessage},
 		{
 			name:    "parent traversal into root rejected",
 			path:    subdirectory + separator + "..",
-			wantSub: "is inside the /workspace bind root",
+			wantSub: insideBindRootMessage,
 		},
-		{name: "symlink into root rejected", path: symlinkIntoProject, wantSub: "is inside the /workspace bind root"},
+		{name: "symlink into root rejected", path: symlinkIntoProject, wantSub: insideBindRootMessage},
+		{
+			name:    "symlink inside root pointing out of it rejected",
+			path:    symlinkOutOfProject,
+			wantSub: insideBindRootMessage,
+		},
 		{
 			name:    "symlinked ancestor of the path rejected",
 			path:    filepath.Join(symlinkedAncestor, "inside.pem"),
-			wantSub: "is inside the /workspace bind root",
+			wantSub: insideBindRootMessage,
 		},
 		{
 			name:    "symlinked root rejected",
 			root:    symlinkedRoot,
 			path:    insideCertificate,
-			wantSub: "is inside the /workspace bind root",
+			wantSub: insideBindRootMessage,
 		},
-		{name: "missing file errors as before", path: missing, wantSub: "read build CA certificate"},
+		{name: "missing file errors as before", path: missing, wantSub: readBuildCAMessage},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -1284,10 +1295,42 @@ func TestAssembleBuildCACertificatesRejectsConfiguredPathInsideBindRoot(t *testi
 			if !strings.Contains(err.Error(), tt.wantSub) || !strings.Contains(err.Error(), tt.path) {
 				t.Errorf("error = %v, want it to name %s and contain %q", err, tt.path, tt.wantSub)
 			}
-			if tt.wantSub == "read build CA certificate" && !errors.Is(err, os.ErrNotExist) {
+			if tt.wantSub == readBuildCAMessage && !errors.Is(err, os.ErrNotExist) {
 				t.Errorf("error = %v, want it to wrap os.ErrNotExist", err)
 			}
 		})
+	}
+}
+
+// Error-message fragments the CA tests assert on.
+const (
+	insideBindRootMessage = "inside the /workspace bind root"
+	readBuildCAMessage    = "read build CA certificate"
+)
+
+// TestReadBuildCACertificateReadsTheResolvedTarget pins that the bytes come from
+// the path the containment check resolved, not from the configured spelling, so
+// a symlink cannot be repointed between the check and the read to supply a
+// different file.
+func TestReadBuildCACertificateReadsTheResolvedTarget(t *testing.T) {
+	projectRoot := t.TempDir()
+	outsideRoot := t.TempDir()
+	outsideCertificate := writeCertificatePEM(t, outsideRoot, "outside.pem", "outside")
+	link := filepath.Join(outsideRoot, "linked.pem")
+	if err := os.Symlink(outsideCertificate, link); err != nil {
+		t.Fatalf("symlink %s: %v", link, err)
+	}
+
+	data, err := readBuildCACertificate(projectRoot, link)
+	if err != nil {
+		t.Fatalf("readBuildCACertificate: %v", err)
+	}
+	want, err := os.ReadFile(outsideCertificate)
+	if err != nil {
+		t.Fatalf("read %s: %v", outsideCertificate, err)
+	}
+	if !bytes.Equal(data, want) {
+		t.Errorf("bytes = %q, want the resolved target %q", data, want)
 	}
 }
 
@@ -1300,7 +1343,7 @@ func TestAssembleBuildCACertificatesRejectsRelativePathInsideBindRoot(t *testing
 	t.Chdir(projectRoot)
 
 	_, err := assembleBuildCACertificates([]string{"corp.pem"}, projectRoot)
-	if err == nil || !strings.Contains(err.Error(), "is inside the /workspace bind root") {
+	if err == nil || !strings.Contains(err.Error(), insideBindRootMessage) {
 		t.Errorf("error = %v, want the inside-checkout rejection", err)
 	}
 }
@@ -1332,6 +1375,22 @@ func TestAssembleBuildCACertificatesFailsOnConfiguredDirectory(t *testing.T) {
 	_, err := assembleBuildCACertificates([]string{dir}, t.TempDir())
 	if err == nil || !strings.Contains(err.Error(), dir) {
 		t.Errorf("error = %v, want a read error naming the directory %s", err, dir)
+	}
+}
+
+// TestAssembleBuildCACertificatesRejectsAnEmptyEntry pins that a trailing comma
+// in AGENTS_SANDBOX_BUILD_CA_CERTIFICATES (or an empty list item) is named as
+// such, instead of resolving the empty path to the working directory and
+// failing with a confusing read error.
+func TestAssembleBuildCACertificatesRejectsAnEmptyEntry(t *testing.T) {
+	_, err := assembleBuildCACertificates([]string{""}, t.TempDir())
+	if err == nil {
+		t.Fatal("assembleBuildCACertificates accepted an empty entry")
+	}
+	for _, want := range []string{"entry is empty", "build-ca-certificates", "AGENTS_SANDBOX_BUILD_CA_CERTIFICATES"} {
+		if !strings.Contains(err.Error(), want) {
+			t.Errorf("error = %v, want it to contain %q", err, want)
+		}
 	}
 }
 

@@ -47,6 +47,10 @@ var agentVersionResolver image.AgentVersionResolver = image.DefaultAgentVersionR
 // Production uses image.Build.
 var buildRunnerImage = image.Build
 
+// ensureImageFn is the volume ops' injected image ensurer, the volume-op
+// counterpart of buildRunnerImage. Production uses image.EnsureImage.
+var ensureImageFn = image.EnsureImage
+
 // volumeOp describes one `volume` subcommand that replaces the project's home
 // volume (migrate, reset, edit).
 type volumeOp struct {
@@ -134,7 +138,7 @@ func prepareVolumeOp(c *cobra.Command, ui termio.UI, dryRun bool) (state.Key, im
 	}
 	paths := configpaths.Get()
 	ensureImage := func(ctx context.Context, key state.Key, bindRoot string) (image.ImageInfo, error) {
-		info, err := image.EnsureImage(
+		info, err := ensureImageFn(
 			ctx,
 			docker.Get(),
 			paths,

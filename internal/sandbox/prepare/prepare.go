@@ -368,8 +368,14 @@ func resolveVersionStage(
 	}, nil
 }
 
+// ensureImageHook is the image entry point ensureImageStage calls. It is a
+// package var so the stage's test can capture the build options without a
+// docker daemon.
+var ensureImageHook = image.EnsureImage
+
 // ensureImageStage is the ensure-image stage: it builds or reuses the runner
-// image at the decided version and loads it into microsandbox.
+// image at the decided version and loads it into microsandbox. The image build
+// receives the session's bind root for the build CA containment check.
 func ensureImageStage(
 	ctx context.Context,
 	dclient docker.Client,
@@ -379,7 +385,7 @@ func ensureImageStage(
 	opts options.RunOptions,
 	ui termio.UI,
 ) (image.ImageInfo, error) {
-	imageInfo, err := image.EnsureImage(
+	imageInfo, err := ensureImageHook(
 		ctx,
 		dclient,
 		paths,

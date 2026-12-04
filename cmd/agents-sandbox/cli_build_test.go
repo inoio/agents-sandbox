@@ -937,6 +937,13 @@ func TestBuildCommandCarriesBuildCACertificates(t *testing.T) {
 	if !slices.Equal(got.BuildCACertificates, want) {
 		t.Errorf("BuildCACertificates = %v, want %v", got.BuildCACertificates, want)
 	}
+	identity, err := git.ResolveIdentity(".")
+	if err != nil {
+		t.Fatalf("resolve identity: %v", err)
+	}
+	if got.ProjectRoot != identity.BindRoot {
+		t.Errorf("ProjectRoot = %q, want the /workspace bind root %q", got.ProjectRoot, identity.BindRoot)
+	}
 }
 
 // TestBuildCommandLeavesBuildCACertificatesOffByDefault pins that a build
