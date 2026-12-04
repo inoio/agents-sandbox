@@ -1,19 +1,31 @@
-package state
+package resourceproposal
 
 import (
 	"errors"
 	"os"
+	"path/filepath"
 	"testing"
 	"time"
 
 	"github.com/inoio/agents-sandbox/internal/configpaths/configpathstest"
+	"github.com/inoio/agents-sandbox/internal/sandbox/state"
 )
 
-func diskStateKey() Key { return Key{Slug: "proj", Agent: "opencode"} }
+func diskStateKey() state.Key { return state.Key{Slug: "proj", Agent: "opencode"} }
 
-func readDiskPressure(t *testing.T, k Key) map[string]DiskPressureState {
+func seedDiskPressureState(t *testing.T, k state.Key, hs state.HomeState) {
 	t.Helper()
-	hs, err := ReadState(k)
+	if err := state.WithHomeState(k, func(cur *state.HomeState, _ bool) (bool, error) {
+		*cur = hs
+		return true, nil
+	}); err != nil {
+		t.Fatalf("seed state: %v", err)
+	}
+}
+
+func readDiskPressure(t *testing.T, k state.Key) map[string]state.DiskPressureState {
+	t.Helper()
+	hs, err := state.ReadState(k)
 	if err != nil {
 		t.Fatalf("ReadState: %v", err)
 	}
@@ -26,24 +38,22 @@ func TestRecordDiskPressureKeepsOtherKindsAndFields(t *testing.T) {
 	configpathstest.WithMockConfigPaths(t)
 	k := diskStateKey()
 	seen := time.Date(2026, 11, 6, 12, 0, 0, 0, time.UTC)
-	tmp := DiskPressureState{SeenAt: seen, SizeKiB: 2048, AvailKiB: 10}
-	if err := writeState(
-		k,
-		HomeState{HomeVolume: "vol", DiskPressure: map[string]DiskPressureState{"tmp": tmp}},
-	); err != nil {
-		t.Fatalf("writeState: %v", err)
-	}
+	tmp := state.DiskPressureState{SeenAt: seen, SizeKiB: 2048, AvailKiB: 10}
+	seedDiskPressureState(t, k, state.HomeState{
+		HomeVolume:   "vol",
+		DiskPressure: map[string]state.DiskPressureState{"tmp": tmp},
+	})
 
-	root := DiskPressureState{SeenAt: seen.Add(time.Hour), SizeKiB: 4096, AvailKiB: 100}
-	if stored, err := RecordDiskPressure(k, "root-disk", root); err != nil || stored != root {
-		t.Fatalf("RecordDiskPressure = %+v, %v; want %+v stored", stored, err, root)
+	root := state.DiskPressureState{SeenAt: seen.Add(time.Hour), SizeKiB: 4096, AvailKiB: 100}
+	if stored, err := recordDiskPressure(k, "root-disk", root); err != nil || stored != root {
+		t.Fatalf("recordDiskPressure = %+v, %v; want %+v stored", stored, err, root)
 	}
 
 	got := readDiskPressure(t, k)
 	if len(got) != 2 || got["root-disk"] != root || got["tmp"] != tmp {
 		t.Errorf("DiskPressure = %+v, want root-disk %+v and tmp %+v", got, root, tmp)
 	}
-	if hs, _ := ReadState(k); hs.HomeVolume != "vol" {
+	if hs, _ := state.ReadState(k); hs.HomeVolume != "vol" {
 		t.Errorf("HomeVolume = %q, want preserved vol", hs.HomeVolume)
 	}
 }
@@ -53,13 +63,11 @@ func TestRecordDiskPressureKeepsOtherKindsAndFields(t *testing.T) {
 func TestRecordDiskPressureStartsTheMap(t *testing.T) {
 	configpathstest.WithMockConfigPaths(t)
 	k := diskStateKey()
-	if err := writeState(k, HomeState{HomeVolume: "vol"}); err != nil {
-		t.Fatalf("writeState: %v", err)
-	}
-	tmp := DiskPressureState{SeenAt: time.Date(2026, 11, 6, 12, 0, 0, 0, time.UTC), SizeKiB: 2048}
+	seedDiskPressureState(t, k, state.HomeState{HomeVolume: "vol"})
+	tmp := state.DiskPressureState{SeenAt: time.Date(2026, 11, 6, 12, 0, 0, 0, time.UTC), SizeKiB: 2048}
 
-	if _, err := RecordDiskPressure(k, "tmp", tmp); err != nil {
-		t.Fatalf("RecordDiskPressure: %v", err)
+	if _, err := recordDiskPressure(k, "tmp", tmp); err != nil {
+		t.Fatalf("recordDiskPressure: %v", err)
 	}
 
 	if got := readDiskPressure(t, k); len(got) != 1 || got["tmp"] != tmp {
@@ -74,20 +82,20 @@ func TestDiskPressureWritersSkipMissingState(t *testing.T) {
 	k := diskStateKey()
 	now := time.Now()
 
-	hit := DiskPressureState{SeenAt: now}
-	if stored, err := RecordDiskPressure(k, "tmp", hit); err != nil || stored != hit {
-		t.Fatalf("RecordDiskPressure = %+v, %v; want the caller's hit back", stored, err)
+	hit := state.DiskPressureState{SeenAt: now}
+	if stored, err := recordDiskPressure(k, "tmp", hit); err != nil || stored != hit {
+		t.Fatalf("recordDiskPressure = %+v, %v; want the caller's hit back", stored, err)
 	}
-	if err := MarkDiskPressureOffered(k, "tmp", now, now); err != nil {
-		t.Fatalf("MarkDiskPressureOffered: %v", err)
+	if err := markDiskPressureOffered(k, "tmp", now, now); err != nil {
+		t.Fatalf("markDiskPressureOffered: %v", err)
 	}
-	if err := ClearDiskPressure(k, "tmp", now); err != nil {
-		t.Fatalf("ClearDiskPressure: %v", err)
+	if err := clearDiskPressure(k, "tmp", now); err != nil {
+		t.Fatalf("clearDiskPressure: %v", err)
 	}
-	if err := ClearDiskPressure(k, "tmp", time.Time{}); err != nil {
-		t.Fatalf("ClearDiskPressure(zero hit): %v", err)
+	if err := clearDiskPressure(k, "tmp", time.Time{}); err != nil {
+		t.Fatalf("clearDiskPressure(zero hit): %v", err)
 	}
-	if _, err := ReadState(k); !errors.Is(err, ErrStateNotFound) {
+	if _, err := state.ReadState(k); !errors.Is(err, state.ErrStateNotFound) {
 		t.Fatalf("ReadState error = %v, want ErrStateNotFound (no state created)", err)
 	}
 }
@@ -100,12 +108,10 @@ func TestMarkDiskPressureOfferedAnswersOnlyTheNamedHit(t *testing.T) {
 	k := diskStateKey()
 	seen := time.Date(2026, 11, 6, 12, 0, 0, 0, time.UTC)
 	answeredAt := seen.Add(time.Minute)
-	if err := writeState(k, HomeState{DiskPressure: map[string]DiskPressureState{
+	seedDiskPressureState(t, k, state.HomeState{DiskPressure: map[string]state.DiskPressureState{
 		"tmp":       {SeenAt: seen},
 		"root-disk": {SeenAt: seen.Add(time.Hour)},
-	}}); err != nil {
-		t.Fatalf("writeState: %v", err)
-	}
+	}})
 
 	for _, call := range []struct {
 		kind   string
@@ -116,8 +122,8 @@ func TestMarkDiskPressureOfferedAnswersOnlyTheNamedHit(t *testing.T) {
 		{kind: "workspace-quota", seenAt: seen},
 		{kind: "workspace-quota", seenAt: time.Time{}},
 	} {
-		if err := MarkDiskPressureOffered(k, call.kind, call.seenAt, answeredAt); err != nil {
-			t.Fatalf("MarkDiskPressureOffered(%s): %v", call.kind, err)
+		if err := markDiskPressureOffered(k, call.kind, call.seenAt, answeredAt); err != nil {
+			t.Fatalf("markDiskPressureOffered(%s): %v", call.kind, err)
 		}
 	}
 
@@ -140,14 +146,12 @@ func TestRecordDiskPressureKeepsAnExistingHit(t *testing.T) {
 	configpathstest.WithMockConfigPaths(t)
 	k := diskStateKey()
 	seen := time.Date(2026, 11, 6, 12, 0, 0, 0, time.UTC)
-	first := DiskPressureState{SeenAt: seen, SizeKiB: 2048, AvailKiB: 10, OfferedAt: seen.Add(time.Minute)}
-	if err := writeState(k, HomeState{DiskPressure: map[string]DiskPressureState{"tmp": first}}); err != nil {
-		t.Fatalf("writeState: %v", err)
-	}
+	first := state.DiskPressureState{SeenAt: seen, SizeKiB: 2048, AvailKiB: 10, OfferedAt: seen.Add(time.Minute)}
+	seedDiskPressureState(t, k, state.HomeState{DiskPressure: map[string]state.DiskPressureState{"tmp": first}})
 
-	stored, err := RecordDiskPressure(k, "tmp", DiskPressureState{SeenAt: seen.Add(time.Hour), SizeKiB: 2048})
+	stored, err := recordDiskPressure(k, "tmp", state.DiskPressureState{SeenAt: seen.Add(time.Hour), SizeKiB: 2048})
 	if err != nil || stored != first {
-		t.Fatalf("RecordDiskPressure = %+v, %v; want the existing hit %+v", stored, err, first)
+		t.Fatalf("recordDiskPressure = %+v, %v; want the existing hit %+v", stored, err, first)
 	}
 	if got := readDiskPressure(t, k)["tmp"]; got != first {
 		t.Errorf("tmp marker = %+v, want the existing hit %+v kept", got, first)
@@ -159,16 +163,16 @@ func TestRecordDiskPressureKeepsAnExistingHit(t *testing.T) {
 func TestRecordDiskPressureReportsAnUnreadableState(t *testing.T) {
 	configpathstest.WithMockConfigPaths(t)
 	k := diskStateKey()
-	if err := writeState(k, HomeState{}); err != nil {
-		t.Fatalf("writeState: %v", err)
+	if err := os.MkdirAll(state.KeyDir(k), 0o700); err != nil {
+		t.Fatalf("mkdir state dir: %v", err)
 	}
-	if err := os.WriteFile(stateFile(k), []byte("{ corrupt: [\n"), 0o600); err != nil {
+	if err := os.WriteFile(filepath.Join(state.KeyDir(k), "state.yaml"), []byte("{ corrupt: [\n"), 0o600); err != nil {
 		t.Fatalf("corrupt state: %v", err)
 	}
-	hit := DiskPressureState{SeenAt: time.Now()}
+	hit := state.DiskPressureState{SeenAt: time.Now()}
 
-	if stored, err := RecordDiskPressure(k, "tmp", hit); err == nil || stored != hit {
-		t.Errorf("RecordDiskPressure = %+v, %v; want the caller's hit and an error", stored, err)
+	if stored, err := recordDiskPressure(k, "tmp", hit); err == nil || stored != hit {
+		t.Errorf("recordDiskPressure = %+v, %v; want the caller's hit and an error", stored, err)
 	}
 }
 
@@ -179,16 +183,14 @@ func TestClearDiskPressureRemovesOnlyTheNamedHit(t *testing.T) {
 	configpathstest.WithMockConfigPaths(t)
 	k := diskStateKey()
 	seen := time.Date(2026, 11, 6, 12, 0, 0, 0, time.UTC)
-	if err := writeState(k, HomeState{DiskPressure: map[string]DiskPressureState{
+	seedDiskPressureState(t, k, state.HomeState{DiskPressure: map[string]state.DiskPressureState{
 		"tmp":       {SeenAt: seen},
 		"root-disk": {SeenAt: seen.Add(time.Hour)},
-	}}); err != nil {
-		t.Fatalf("writeState: %v", err)
-	}
+	}})
 
 	for _, kind := range []string{"tmp", "root-disk", "workspace-quota"} {
-		if err := ClearDiskPressure(k, kind, seen); err != nil {
-			t.Fatalf("ClearDiskPressure(%s): %v", kind, err)
+		if err := clearDiskPressure(k, kind, seen); err != nil {
+			t.Fatalf("clearDiskPressure(%s): %v", kind, err)
 		}
 	}
 

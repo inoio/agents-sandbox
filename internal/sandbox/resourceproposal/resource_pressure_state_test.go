@@ -1,4 +1,4 @@
-package state
+package resourceproposal
 
 import (
 	"errors"
@@ -6,27 +6,36 @@ import (
 	"time"
 
 	"github.com/inoio/agents-sandbox/internal/configpaths/configpathstest"
+	"github.com/inoio/agents-sandbox/internal/sandbox/state"
 )
+
+func seedResourcePressureState(t *testing.T, k state.Key, hs state.HomeState) {
+	t.Helper()
+	if err := state.WithHomeState(k, func(cur *state.HomeState, _ bool) (bool, error) {
+		*cur = hs
+		return true, nil
+	}); err != nil {
+		t.Fatalf("seed state: %v", err)
+	}
+}
 
 func TestRecordResourcePressureWritesExistingState(t *testing.T) {
 	configpathstest.WithMockConfigPaths(t)
-	k := Key{Slug: "proj", Agent: "opencode"}
-	if err := writeState(k, HomeState{HomeVolume: "vol"}); err != nil {
-		t.Fatalf("writeState: %v", err)
-	}
+	k := state.Key{Slug: "proj", Agent: "opencode"}
+	seedResourcePressureState(t, k, state.HomeState{HomeVolume: "vol"})
 
 	seenAt := time.Date(2026, 11, 4, 12, 0, 0, 0, time.UTC)
-	rp := ResourcePressureState{
+	rp := state.ResourcePressureState{
 		Kind:      "memory",
 		Evidence:  "oom-log",
 		Victim:    "opencode",
 		OOMSeenAt: seenAt,
 	}
-	if err := RecordResourcePressure(k, rp); err != nil {
-		t.Fatalf("RecordResourcePressure: %v", err)
+	if err := recordResourcePressure(k, rp); err != nil {
+		t.Fatalf("recordResourcePressure: %v", err)
 	}
 
-	got, err := ReadState(k)
+	got, err := state.ReadState(k)
 	if err != nil {
 		t.Fatalf("ReadState: %v", err)
 	}
@@ -46,46 +55,42 @@ func TestRecordResourcePressureWritesExistingState(t *testing.T) {
 
 func TestRecordResourcePressureSkipsMissingState(t *testing.T) {
 	configpathstest.WithMockConfigPaths(t)
-	k := Key{Slug: "proj", Agent: "opencode"}
+	k := state.Key{Slug: "proj", Agent: "opencode"}
 
-	if err := RecordResourcePressure(k, ResourcePressureState{Kind: "memory"}); err != nil {
-		t.Fatalf("RecordResourcePressure: %v", err)
+	if err := recordResourcePressure(k, state.ResourcePressureState{Kind: "memory"}); err != nil {
+		t.Fatalf("recordResourcePressure: %v", err)
 	}
-	if _, err := ReadState(k); !errors.Is(err, ErrStateNotFound) {
+	if _, err := state.ReadState(k); !errors.Is(err, state.ErrStateNotFound) {
 		t.Fatalf("ReadState error = %v, want ErrStateNotFound (no state created)", err)
 	}
 }
 
 func TestRecordResourcePressureSkipsUnchangedMarker(t *testing.T) {
 	configpathstest.WithMockConfigPaths(t)
-	k := Key{Slug: "proj", Agent: "opencode"}
-	rp := ResourcePressureState{Kind: "memory", OOMSeenAt: time.Date(2026, 11, 4, 12, 0, 0, 0, time.UTC)}
-	if err := writeState(k, HomeState{ResourcePressure: &rp}); err != nil {
-		t.Fatalf("writeState: %v", err)
-	}
+	k := state.Key{Slug: "proj", Agent: "opencode"}
+	rp := state.ResourcePressureState{Kind: "memory", OOMSeenAt: time.Date(2026, 11, 4, 12, 0, 0, 0, time.UTC)}
+	seedResourcePressureState(t, k, state.HomeState{ResourcePressure: &rp})
 
-	if err := RecordResourcePressure(k, rp); err != nil {
-		t.Fatalf("RecordResourcePressure: %v", err)
+	if err := recordResourcePressure(k, rp); err != nil {
+		t.Fatalf("recordResourcePressure: %v", err)
 	}
 }
 
 func TestMarkResourcePressureOfferedPreservesFields(t *testing.T) {
 	configpathstest.WithMockConfigPaths(t)
-	k := Key{Slug: "proj", Agent: "opencode"}
+	k := state.Key{Slug: "proj", Agent: "opencode"}
 	seenAt := time.Date(2026, 11, 4, 12, 0, 0, 0, time.UTC)
-	if err := writeState(k, HomeState{
+	seedResourcePressureState(t, k, state.HomeState{
 		HomeVolume:       "vol",
-		ResourcePressure: &ResourcePressureState{Kind: "memory", Victim: "cat", OOMSeenAt: seenAt},
-	}); err != nil {
-		t.Fatalf("writeState: %v", err)
-	}
+		ResourcePressure: &state.ResourcePressureState{Kind: "memory", Victim: "cat", OOMSeenAt: seenAt},
+	})
 
 	offeredAt := seenAt.Add(time.Hour)
-	if err := MarkResourcePressureOffered(k, seenAt, offeredAt); err != nil {
-		t.Fatalf("MarkResourcePressureOffered: %v", err)
+	if err := markResourcePressureOffered(k, seenAt, offeredAt); err != nil {
+		t.Fatalf("markResourcePressureOffered: %v", err)
 	}
 
-	got, err := ReadState(k)
+	got, err := state.ReadState(k)
 	if err != nil {
 		t.Fatalf("ReadState: %v", err)
 	}
@@ -105,20 +110,18 @@ func TestMarkResourcePressureOfferedPreservesFields(t *testing.T) {
 
 func TestMarkResourcePressureOfferedSkipsNewerHit(t *testing.T) {
 	configpathstest.WithMockConfigPaths(t)
-	k := Key{Slug: "proj", Agent: "opencode"}
+	k := state.Key{Slug: "proj", Agent: "opencode"}
 	answeredSeenAt := time.Date(2026, 11, 4, 12, 0, 0, 0, time.UTC)
 	newerSeenAt := answeredSeenAt.Add(time.Minute)
-	if err := writeState(k, HomeState{
-		ResourcePressure: &ResourcePressureState{Kind: "memory", OOMSeenAt: newerSeenAt},
-	}); err != nil {
-		t.Fatalf("writeState: %v", err)
+	seedResourcePressureState(t, k, state.HomeState{
+		ResourcePressure: &state.ResourcePressureState{Kind: "memory", OOMSeenAt: newerSeenAt},
+	})
+
+	if err := markResourcePressureOffered(k, answeredSeenAt, answeredSeenAt.Add(time.Hour)); err != nil {
+		t.Fatalf("markResourcePressureOffered: %v", err)
 	}
 
-	if err := MarkResourcePressureOffered(k, answeredSeenAt, answeredSeenAt.Add(time.Hour)); err != nil {
-		t.Fatalf("MarkResourcePressureOffered: %v", err)
-	}
-
-	got, err := ReadState(k)
+	got, err := state.ReadState(k)
 	if err != nil {
 		t.Fatalf("ReadState: %v", err)
 	}
@@ -129,15 +132,13 @@ func TestMarkResourcePressureOfferedSkipsNewerHit(t *testing.T) {
 
 func TestMarkResourcePressureOfferedSkipsAbsentMarker(t *testing.T) {
 	configpathstest.WithMockConfigPaths(t)
-	k := Key{Slug: "proj", Agent: "opencode"}
-	if err := writeState(k, HomeState{HomeVolume: "vol"}); err != nil {
-		t.Fatalf("writeState: %v", err)
-	}
+	k := state.Key{Slug: "proj", Agent: "opencode"}
+	seedResourcePressureState(t, k, state.HomeState{HomeVolume: "vol"})
 
-	if err := MarkResourcePressureOffered(k, time.Time{}, time.Now()); err != nil {
-		t.Fatalf("MarkResourcePressureOffered: %v", err)
+	if err := markResourcePressureOffered(k, time.Time{}, time.Now()); err != nil {
+		t.Fatalf("markResourcePressureOffered: %v", err)
 	}
-	got, err := ReadState(k)
+	got, err := state.ReadState(k)
 	if err != nil {
 		t.Fatalf("ReadState: %v", err)
 	}
@@ -150,12 +151,12 @@ func TestMarkResourcePressureOfferedSkipsAbsentMarker(t *testing.T) {
 // state at all is a no-op and never creates a fingerprint-less state file.
 func TestMarkResourcePressureOfferedSkipsMissingState(t *testing.T) {
 	configpathstest.WithMockConfigPaths(t)
-	k := Key{Slug: "proj", Agent: "opencode"}
+	k := state.Key{Slug: "proj", Agent: "opencode"}
 
-	if err := MarkResourcePressureOffered(k, time.Time{}, time.Now()); err != nil {
-		t.Fatalf("MarkResourcePressureOffered: %v", err)
+	if err := markResourcePressureOffered(k, time.Time{}, time.Now()); err != nil {
+		t.Fatalf("markResourcePressureOffered: %v", err)
 	}
-	if _, err := ReadState(k); !errors.Is(err, ErrStateNotFound) {
+	if _, err := state.ReadState(k); !errors.Is(err, state.ErrStateNotFound) {
 		t.Fatalf("ReadState error = %v, want ErrStateNotFound (no state created)", err)
 	}
 }

@@ -21,17 +21,3 @@ type TrustedInput struct {
 	Entries []string `yaml:"entries,omitempty"`
 	Digest  string   `yaml:"digest,omitempty"`
 }
-
-// ApprovedProjectLayer returns the approval recorded for a checkout.
-func (s *RootState) ApprovedProjectLayer(checkoutSlug string) (ApprovedProjectLayer, bool) {
-	approval, ok := s.ProjectTrust[checkoutSlug]
-	return approval, ok
-}
-
-// ApproveProjectLayer records a checkout's approval, replacing any earlier one.
-func (s *RootState) ApproveProjectLayer(checkoutSlug string, approval ApprovedProjectLayer) {
-	if s.ProjectTrust == nil {
-		s.ProjectTrust = map[string]ApprovedProjectLayer{}
-	}
-	s.ProjectTrust[checkoutSlug] = approval
-}

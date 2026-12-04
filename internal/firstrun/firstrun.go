@@ -94,7 +94,7 @@ func BuildFacts(agentName, slug, hostHome string, learnEnabled bool, paths confi
 		return Facts{}, err
 	}
 	hostFiles, hostSourceHash := HostFiles(a, hostHome)
-	prior, _, err := state.ReadFirstRun(slug, agentName)
+	prior, _, err := ReadFirstRun(slug, agentName)
 	if err != nil {
 		return Facts{}, fmt.Errorf("firstrun: read prior decision: %w", err)
 	}

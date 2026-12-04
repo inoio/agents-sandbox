@@ -38,25 +38,8 @@ func TestReadRootState_MissingFileReturnsZero(t *testing.T) {
 	if result == nil {
 		t.Fatal("expected non-nil zero RootState for missing file")
 	}
-	if _, ok := result.Migration("runtime_home"); ok {
+	if _, ok := result.Migrations["runtime_home"]; ok {
 		t.Error("expected pending (absent) runtime_home migration for missing file")
-	}
-}
-
-func TestMigrationRegistryRoundTrip(t *testing.T) {
-	configpathstest.WithMockConfigPaths(t)
-	if err := writeRootState(RootState{Migrations: map[string]Migration{
-		"runtime_home": {Status: MigrationCopying, Copied: []string{"a"}, Excluded: []string{"b"}},
-	}}); err != nil {
-		t.Fatalf("writeRootState: %v", err)
-	}
-	got, err := ReadRootState()
-	if err != nil {
-		t.Fatalf("ReadRootState: %v", err)
-	}
-	m, ok := got.Migration("runtime_home")
-	if !ok || m.Status != MigrationCopying || len(m.Copied) != 1 || m.Copied[0] != "a" || len(m.Excluded) != 1 {
-		t.Fatalf("migration = %+v, ok = %v", m, ok)
 	}
 }
 
@@ -82,55 +65,6 @@ func TestMigrationWireKeys(t *testing.T) {
 	entry, ok := reg["runtime_home"].(map[string]any)
 	if !ok || entry["status"] != "completed" {
 		t.Fatalf("runtime_home entry = %v, want status completed", reg["runtime_home"])
-	}
-}
-
-func TestMigrationAbsentIsPending(t *testing.T) {
-	var s RootState
-	if m, ok := s.Migration("runtime_home"); ok || m.Status != "" {
-		t.Fatalf("Migration() = %+v, %v; want zero and false", m, ok)
-	}
-}
-
-func TestSetMigrationInitializesRegistry(t *testing.T) {
-	var s RootState
-	s.SetMigration("runtime_home", Migration{Status: MigrationDismissed})
-	if s.Migrations["runtime_home"].Status != MigrationDismissed {
-		t.Fatalf("Migrations = %+v", s.Migrations)
-	}
-}
-
-func TestMigrationAcknowledgedRoundTrips(t *testing.T) {
-	if MigrationAcknowledged != "acknowledged" {
-		t.Fatalf("MigrationAcknowledged = %q, want \"acknowledged\"", MigrationAcknowledged)
-	}
-	rs := &RootState{}
-	rs.SetMigration("legacy_runtime_notice", Migration{Status: MigrationAcknowledged})
-	got, ok := rs.Migration("legacy_runtime_notice")
-	if !ok || got.Status != MigrationAcknowledged {
-		t.Fatalf("round-tripped migration = %+v (ok=%v), want acknowledged", got, ok)
-	}
-}
-
-func TestWithRootStatePreservesOtherMigrations(t *testing.T) {
-	configpathstest.WithMockConfigPaths(t)
-	if err := writeRootState(RootState{Migrations: map[string]Migration{
-		"other": {Status: MigrationCompleted},
-	}}); err != nil {
-		t.Fatalf("seed: %v", err)
-	}
-	if _, err := WithRootState(true, func(tx *RootTxn) error {
-		tx.State().SetMigration("runtime_home", Migration{Status: MigrationDismissed})
-		return tx.Commit()
-	}); err != nil {
-		t.Fatalf("WithRootState: %v", err)
-	}
-	got, _ := ReadRootState()
-	if got.Migrations["other"].Status != MigrationCompleted {
-		t.Errorf("other migration lost: %+v", got.Migrations)
-	}
-	if got.Migrations["runtime_home"].Status != MigrationDismissed {
-		t.Errorf("runtime_home not set: %+v", got.Migrations)
 	}
 }
 
@@ -351,94 +285,6 @@ func assertNoRootStateTempFiles(t *testing.T) {
 	}
 }
 
-func TestRootStateAdoptedHomeVolumeRoundTrip(t *testing.T) {
-	configpathstest.WithMockConfigPaths(t)
-	if err := writeRootState(RootState{AdoptedHomeVolumes: map[string]AdoptedHomeVolume{
-		adoptedHomeVolumeKey("widget-aaa", "opencode"): {CheckoutSlug: "widget-bbb", Volume: "home-1"},
-	}}); err != nil {
-		t.Fatalf("writeRootState: %v", err)
-	}
-	got, err := ReadRootState()
-	if err != nil {
-		t.Fatalf("ReadRootState: %v", err)
-	}
-	claim, ok := got.AdoptedHomeVolume("widget-aaa", "opencode")
-	if !ok || claim.CheckoutSlug != "widget-bbb" || claim.Volume != "home-1" {
-		t.Fatalf("claim = %+v (ok %v)", claim, ok)
-	}
-	if _, ok := got.AdoptedHomeVolume("widget-aaa", "pi"); ok {
-		t.Error("claim leaked across agents")
-	}
-}
-
-func TestRootStateForgetAdoptedHomeVolumeMatchesCheckoutAndVolume(t *testing.T) {
-	var s RootState
-	s.ClaimAdoptedHomeVolume("r", "opencode", "checkout-a", "vol-a")
-	s.ClaimAdoptedHomeVolume("r", "pi", "checkout-a", "vol-b")
-	s.ClaimAdoptedHomeVolume("r2", "opencode", "checkout-b", "vol-a")
-
-	s.ForgetAdoptedHomeVolume("checkout-a", "vol-a")
-
-	if _, ok := s.AdoptedHomeVolume("r", "opencode"); ok {
-		t.Error("matching claim not removed")
-	}
-	if _, ok := s.AdoptedHomeVolume("r", "pi"); !ok {
-		t.Error("another agent's claim of the same checkout removed")
-	}
-	if _, ok := s.AdoptedHomeVolume("r2", "opencode"); !ok {
-		t.Error("the same volume under another checkout removed")
-	}
-}
-
-// TestClearAdoptedHomeVolumeAbsentIsNoOp covers the write-skipping guard: clearing
-// a claim that is not there must not create a root state file where none existed.
-func TestClearAdoptedHomeVolumeAbsentIsNoOp(t *testing.T) {
-	configpathstest.WithMockConfigPaths(t)
-
-	if err := ClearAdoptedHomeVolume("checkout-a", "vol-a"); err != nil {
-		t.Fatalf("ClearAdoptedHomeVolume: %v", err)
-	}
-	if _, err := os.Stat(rootStateFile()); !os.IsNotExist(err) {
-		t.Errorf("ClearAdoptedHomeVolume created a root state file (stat err %v)", err)
-	}
-}
-
-// TestClearAdoptedHomeVolumeEmptyVolumeIsNoOp covers the guard for a volume-less
-// call: a recovered volume string that is empty has no claim to retire, so the
-// transaction must not run at all.
-func TestClearAdoptedHomeVolumeEmptyVolumeIsNoOp(t *testing.T) {
-	configpathstest.WithMockConfigPaths(t)
-
-	if err := ClearAdoptedHomeVolume("checkout-a", ""); err != nil {
-		t.Fatalf("ClearAdoptedHomeVolume: %v", err)
-	}
-	if _, err := os.Stat(rootStateFile()); !os.IsNotExist(err) {
-		t.Errorf("ClearAdoptedHomeVolume created a root state file (stat err %v)", err)
-	}
-}
-
-// TestClearAdoptedHomeVolumeCommitError covers the persistence failure: a claim
-// that is present is removed from the document, so the change is written and a
-// write failure is returned rather than silently dropped.
-func TestClearAdoptedHomeVolumeCommitError(t *testing.T) {
-	configpathstest.WithMockConfigPaths(t)
-
-	if err := writeRootState(RootState{AdoptedHomeVolumes: map[string]AdoptedHomeVolume{
-		adoptedHomeVolumeKey("widget-aaa", "opencode"): {CheckoutSlug: "checkout-a", Volume: "vol-a"},
-	}}); err != nil {
-		t.Fatalf("seed claim: %v", err)
-	}
-
-	wantErr := errors.New("marshal boom")
-	orig := marshalRootState
-	marshalRootState = func(any) ([]byte, error) { return nil, wantErr }
-	t.Cleanup(func() { marshalRootState = orig })
-
-	if err := ClearAdoptedHomeVolume("checkout-a", "vol-a"); !errors.Is(err, wantErr) {
-		t.Fatalf("ClearAdoptedHomeVolume() error = %v, want %v", err, wantErr)
-	}
-}
-
 func TestAgentCheckLivesUnderUpdates(t *testing.T) {
 	configpathstest.WithMockConfigPaths(t)
 	if err := writeRootState(RootState{Updates: Updates{Agents: map[string]AgentCheckState{
@@ -569,23 +415,6 @@ func TestUpdatesIsZeroKeepsLauncherState(t *testing.T) {
 	}
 }
 
-// TestClearAdoptedHomeVolumeEmptyVolumeSkipsLock pins that the empty-volume
-// no-op returns before taking (and reading under) the root lock, so an unrelated
-// corrupt root document does not turn the documented no-op into an error.
-func TestClearAdoptedHomeVolumeEmptyVolumeSkipsLock(t *testing.T) {
-	configpathstest.WithMockConfigPaths(t)
-	if err := os.MkdirAll(stateRoot(), 0o700); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(rootStateFile(), []byte("{ corrupt: [\n"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-
-	if err := ClearAdoptedHomeVolume("checkout-a", ""); err != nil {
-		t.Fatalf("ClearAdoptedHomeVolume with an empty volume = %v, want nil (no-op)", err)
-	}
-}
-
 // TestAgentCheckIntervalIsPinned pins the interval to a literal, so a test that
 // compares against the constant cannot hide a changed value.
 func TestAgentCheckIntervalIsPinned(t *testing.T) {
@@ -678,7 +507,7 @@ func TestParseRootStateLegacyAgentsFoldKeepsAdoptionClaims(t *testing.T) {
 	if got.Updates.Agents["opencode"].LatestVersion != "1.2.3" {
 		t.Fatalf("legacy agents key not folded: %+v", got.Updates.Agents)
 	}
-	claim, ok := got.AdoptedHomeVolume("widget-aaa", "opencode")
+	claim, ok := got.AdoptedHomeVolumes["widget-aaa/opencode"]
 	if !ok || claim.CheckoutSlug != "checkout-a" || claim.Volume != "vol-a" {
 		t.Fatalf("adoption claim dropped by the legacy fold: %+v", got.AdoptedHomeVolumes)
 	}

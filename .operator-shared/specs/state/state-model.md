@@ -1,6 +1,6 @@
 ---
 description: Contract for how the launcher persists state - launcher-global state is one root `state.yaml` document (with the `updates:` namespace and silent legacy folds), every read-modify-write goes through one locked transaction per document (`WithHomeState`/`RecoverHomeState`/`WithRootState`/`WithKeyLocks`/`RemoveHomeStateIf`), locks live under `<root>/locks/` and are never deleted, and `internal/atomicwrite` makes each write crash-durable with an installed-write error marker.
-read_if: Adding or changing launcher-global persisted state or the root `state.yaml` shape; changing any project/launcher state read-modify-write; the state locking primitives or recovery; `internal/upgrade`'s state seam; the `upgrade.json`/`updater.yaml` folds; or `internal/atomicwrite` and the callers that roll back a resource after a failed state write (the volume home actions).
+read_if: Adding or changing launcher-global persisted state or the root `state.yaml` shape; registering a feature-owned section in the state registry; changing any project/launcher state read-modify-write; the state locking primitives or recovery; `internal/upgrade`'s state seam; the `upgrade.json`/`updater.yaml` folds; or `internal/atomicwrite` and the callers that roll back a resource after a failed state write (the volume home actions).
 ---
 
 # State model
@@ -39,6 +39,31 @@ updates:
 
 This document owns the **shape and placement** of launcher-global state; `specs/state/upgrade-state.md` owns the **semantics** of the agent check state. The `RootState.updates.agents` field path is the current shape.
 
+### Feature-owned sections
+
+The document schema stays in `state`; each feature section's accessors and policy live in the package that owns the feature. This table is the complete registry of those sections. `pure` means the accessor runs inside a transaction its caller already holds; `txn` means it opens its own (`WithHomeState`/`WithRootState`). A `pure` accessor must never open a transaction — flock is not reentrant, so doing so inside an open closure self-deadlocks.
+
+| Document field | Wire type in `state` | Owning package | Accessors |
+|---|---|---|---|
+| `home.recovered_home_volume` | `HomeState.RecoveredHomeVolume` (`string`) | `internal/sandbox/volume` | `volume.RecordRecoveredHomeVolume` (`txn`, repair semantics) |
+| `home.resource_pressure` | `ResourcePressureState` | `internal/sandbox/resourceproposal` | unexported `recordResourcePressure`, `markResourcePressureOffered` (`txn`), reached through the `...BestEffort` wrappers |
+| `home.disk_pressure` | `DiskPressureState` | `internal/sandbox/resourceproposal` | unexported `recordDiskPressure`, `markDiskPressureOffered`, `clearDiskPressure` (`txn`), reached through the `...BestEffort` wrappers |
+| `home.learn` | `LearnSession`, `LearnManifestEntry` | `internal/sandbox/learn` | `learn.RecordSession` (`txn`), `learn.ReadSession` (snapshot read), `learn.ClearSession` (`txn`) |
+| `root.migrations` | `Migration`, `MigrationStatus` | `internal/sandbox/runtimemigration` | unexported `migration`/`setMigration` (`pure`) |
+| `root.adopted_home_volumes` | `AdoptedHomeVolume` | `internal/sandbox/volume` | `volume.AdoptedHomeVolume`, `volume.AdoptionClaims`, `volume.ClaimAdoptedHomeVolume`, `volume.RemoveAdoptionClaim` (`pure`); unexported `forgetAdoptedHomeVolume` (`pure`), `clearAdoptedHomeVolume` (`txn`) |
+| `root.project_trust` | `ApprovedProjectLayer`, `TrustedInput` | `internal/projecttrust` | unexported `approvedProjectLayer`/`approveProjectLayer` (`pure`) |
+| `root.learn_declines` | `LearnDecline` | `internal/sandbox/analyser` | unexported `recordLearnDecline`/`learnDeclined` (`txn`) |
+| `root.first_runs` | `FirstRunRecord`, `FirstRunChoice` | `internal/firstrun` | `firstrun.ReadFirstRun` (`txn`); unexported `recordFirstRun` (`txn`) |
+
+**Admission rule.** A feature adds a section to a shared document only when its marker is genuinely launcher-global or per-project (never a new file — see [Documents and scope](#documents-and-scope)), and its owner is added to this table in the same change. The section's read/record/mark/clear functions live with that owner, written against the exported document fields through the transaction primitives; `state` gains no accessor.
+
+**Retained core.** These are deliberately not feature-owned: they are lifecycle/core facts whose policy already lives outside `state` or is cross-cutting.
+
+- Config fingerprints (`env_state`, `secret_state`, `network_state`, `mount_state`) — reconfig decision core.
+- `agent_version`, `agent_source`, `docker_source` — runner-image provenance, written by `prepare`/`cmd`, read during recovery and upgrade.
+- `offered_versions` (`HomeState.Offered`/`MarkOffered`) — the image-rebuild prompt marker, owned by `prepare`'s upgrade flow.
+- `updates` (`launcher`, `agents`) — update-check state with its own contract in [upgrade-state.md](upgrade-state.md).
+
 ### Backwards compatibility (silent, no user interaction)
 
 Three legacy sources fold into `updates:`. Nothing prompts. For scalars a present new value wins over the legacy one; for the list-valued `dismissed_versions` the fold is a **per-element union**, so a user's "don't ask again for this version" is never lost by the migration (the fold runs before anything writes `updates.launcher`, so the union is normally a straight copy).
@@ -60,6 +85,8 @@ Three legacy sources fold into `updates:`. Nothing prompts. For scalars a presen
 - A `--dry-run` writes nothing: the folds run only on the paths that already mutate state, never in the side-effect-free preview.
 - A corrupt root document is never clobbered: `WithRootState` returns an error and the closure never runs.
 - Every root-state mutation goes through `WithRootState`; contention defers (`blocking=false`) rather than blocking startup or prompting.
+- A feature section's accessors live with its owning package; `state` owns the schema, the transaction
+  primitives, the path helpers, and the retained core (see [Feature-owned sections](#feature-owned-sections)).
 - **One binary per install.** A binary that predates this change does not know the `updates:` key, so if it writes the root document it drops that section (the upgrade-check cache and dismissals); the sections it does know (`migrations:`) survive. Accepted — the state root is internal 0.x state and the alternative (a transitional dual-write of the legacy keys) would contradict the one-document rule. No dual-write.
 
 ## Locked transactions

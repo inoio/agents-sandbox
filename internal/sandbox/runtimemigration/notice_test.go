@@ -190,7 +190,7 @@ func TestShowNoticeInteractiveMarksAcknowledged(t *testing.T) {
 		t.Fatalf("AcknowledgeCalls = %v, want exactly one", ui.AcknowledgeCalls)
 	}
 	root, _ := state.ReadRootState()
-	got, ok := root.Migration(LegacyRuntimeNoticeName)
+	got, ok := migration(root, LegacyRuntimeNoticeName)
 	if !ok || got.Status != state.MigrationAcknowledged {
 		t.Fatalf("notice entry = %+v (ok=%v), want acknowledged", got, ok)
 	}
@@ -215,7 +215,7 @@ func TestShowNoticeNonInteractivePrintsBoundedLineButDoesNotMark(t *testing.T) {
 		t.Errorf("non-interactive notice is not a single line: %q", line)
 	}
 	root, _ := state.ReadRootState()
-	if _, ok := root.Migration(LegacyRuntimeNoticeName); ok {
+	if _, ok := migration(root, LegacyRuntimeNoticeName); ok {
 		t.Error("non-interactive run recorded an acknowledgment")
 	}
 }
@@ -232,7 +232,7 @@ func TestShowNoticeAcknowledgeErrorWarnsAndContinues(t *testing.T) {
 		t.Error("no warning for an acknowledgment failure")
 	}
 	root, _ := state.ReadRootState()
-	if _, ok := root.Migration(LegacyRuntimeNoticeName); ok {
+	if _, ok := migration(root, LegacyRuntimeNoticeName); ok {
 		t.Error("a failed acknowledgment was recorded")
 	}
 }

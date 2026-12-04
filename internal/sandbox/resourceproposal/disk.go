@@ -162,17 +162,17 @@ func DetectAndOfferDiskRaise(
 		usage := limit.limitUsage(usages[limit.kind], limits)
 		if pressure.DiskRecovered(usage) {
 			if recorded {
-				clearDiskPressure(k, limit.kind, marker.SeenAt, ui)
+				clearDiskPressureBestEffort(k, limit.kind, marker.SeenAt, ui)
 			}
 			continue
 		}
 		// Record through the locked write even when a marker was already read,
 		// so the offer uses the marker stored now rather than the stale copy:
 		// another session may have recorded and answered a newer hit since the
-		// read. RecordDiskPressure keeps an existing marker and returns it, so
+		// read. recordDiskPressure keeps an existing marker and returns it, so
 		// an answered hit stays closed and an unanswered one stays offerable.
 		if pressure.DiskTripped(usage) {
-			marker = recordDiskPressure(k, limit.kind, state.DiskPressureState{
+			marker = recordDiskPressureBestEffort(k, limit.kind, state.DiskPressureState{
 				SeenAt:    time.Now(),
 				SizeKiB:   usage.SizeKiB,
 				AvailKiB:  usage.AvailKiB,
@@ -218,13 +218,13 @@ func offerDiskRaise(
 	if source, shadowed := ShadowSource(limit.key, opts.SetByFlag(limit.key)); shadowed {
 		ui.Warnf("The sandbox's %s is nearly full. It is set by %s, so raise it there (for example to %s).",
 			limit.name, source, formatMiB(suggestion.ProposedMiB))
-		markDiskPressureOffered(k, limit.kind, marker.SeenAt, ui)
+		markDiskPressureOfferedBestEffort(k, limit.kind, marker.SeenAt, ui)
 		return ""
 	}
 	if suggestion.ProposedMiB <= currentMiB {
 		ui.Warnf("The sandbox's %s is nearly full and already as large as %s %s; raise that first or free space.",
 			limit.name, maximumFor, formatMiB(maxMiB))
-		markDiskPressureOffered(k, limit.kind, marker.SeenAt, ui)
+		markDiskPressureOfferedBestEffort(k, limit.kind, marker.SeenAt, ui)
 		return ""
 	}
 	newMiB, accepted, err := askRaise(ui, raiseOffer{
@@ -237,7 +237,7 @@ func offerDiskRaise(
 		ui.Verbosef("disk raise prompt failed: %v", err)
 		return ""
 	}
-	markDiskPressureOffered(k, limit.kind, marker.SeenAt, ui)
+	markDiskPressureOfferedBestEffort(k, limit.kind, marker.SeenAt, ui)
 	if !accepted {
 		return ""
 	}
@@ -286,16 +286,16 @@ func measuredMiB(marker state.DiskPressureState) uint32 {
 	return uint32(marker.SizeKiB / kibPerMiB)
 }
 
-// recordDiskPressure records the hit and returns the marker to act on: the
-// stored one when another session recorded it first, or the hit itself when
-// recording fails.
-func recordDiskPressure(
+// recordDiskPressureBestEffort records the hit and returns the marker to act
+// on: the stored one when another session recorded it first, or the hit itself
+// when recording fails.
+func recordDiskPressureBestEffort(
 	k state.Key,
 	kind pressure.Kind,
 	hit state.DiskPressureState,
 	ui termio.Logger,
 ) state.DiskPressureState {
-	stored, err := state.RecordDiskPressure(k, string(kind), hit)
+	stored, err := recordDiskPressure(k, string(kind), hit)
 	if err != nil {
 		ui.Verbosef("recording the full %s failed: %v", kind, err)
 		return hit
@@ -303,14 +303,14 @@ func recordDiskPressure(
 	return stored
 }
 
-func markDiskPressureOffered(k state.Key, kind pressure.Kind, seenAt time.Time, ui termio.Logger) {
-	if err := state.MarkDiskPressureOffered(k, string(kind), seenAt, time.Now()); err != nil {
+func markDiskPressureOfferedBestEffort(k state.Key, kind pressure.Kind, seenAt time.Time, ui termio.Logger) {
+	if err := markDiskPressureOffered(k, string(kind), seenAt, time.Now()); err != nil {
 		ui.Verbosef("recording the %s raise answer failed: %v", kind, err)
 	}
 }
 
-func clearDiskPressure(k state.Key, kind pressure.Kind, seenAt time.Time, ui termio.Logger) {
-	if err := state.ClearDiskPressure(k, string(kind), seenAt); err != nil {
+func clearDiskPressureBestEffort(k state.Key, kind pressure.Kind, seenAt time.Time, ui termio.Logger) {
+	if err := clearDiskPressure(k, string(kind), seenAt); err != nil {
 		ui.Verbosef("clearing the recovered %s failed: %v", kind, err)
 	}
 }

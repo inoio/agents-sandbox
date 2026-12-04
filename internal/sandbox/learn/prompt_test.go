@@ -171,7 +171,7 @@ func TestFinishRecordsTheArtefactPath(t *testing.T) {
 		t.Fatal("Finish = nil error, want the forced analysis failure")
 	}
 
-	record, ok, err := state.ReadLearnSession(k)
+	record, ok, err := ReadSession(k)
 	if err != nil || !ok {
 		t.Fatalf("ReadLearnSession = ok=%v err=%v, want the surviving record", ok, err)
 	}
@@ -215,7 +215,7 @@ func TestPreserveForReplaySavesObservationAndKeepsSessionRecord(t *testing.T) {
 		t.Fatalf("PreserveForReplay: %v", err)
 	}
 
-	record, ok, err := state.ReadLearnSession(k)
+	record, ok, err := ReadSession(k)
 	if err != nil || !ok {
 		t.Fatalf("ReadLearnSession = ok=%v err=%v, want the replay record", ok, err)
 	}
@@ -620,7 +620,7 @@ func TestFinishSuccessSavesDeletesAndPrints(t *testing.T) {
 		t.Fatalf("Finish: %v", err)
 	}
 
-	record, ok, err := state.ReadLearnSession(k)
+	record, ok, err := ReadSession(k)
 	if err != nil {
 		t.Fatalf("ReadLearnSession: %v", err)
 	}
@@ -659,7 +659,7 @@ func TestFinishReportsTheSavedCaptureBeforeThePrompt(t *testing.T) {
 		Key: k, Slug: "proj", Agent: "opencode", Paths: configpaths.Get(), Home: "/home/vol", UI: ui,
 		BeforePrompt: func() {
 			events = append(events, "before")
-			record, ok, readErr := state.ReadLearnSession(k)
+			record, ok, readErr := ReadSession(k)
 			if readErr != nil || !ok || record.ArtefactPath == "" {
 				t.Errorf("session record = %+v, %v, %v; want the saved capture", record, ok, readErr)
 			}
@@ -846,8 +846,8 @@ func TestFinishNamesTheUndeterminedSourcesAndFinishes(t *testing.T) {
 			if want := choice == exitSaveAll; warned != want {
 				t.Errorf("warned = %v, want %v; WarnCalls = %q", warned, want, ui.WarnCalls)
 			}
-			if _, ok, err := state.ReadLearnSession(k); err != nil || ok {
-				t.Errorf("ReadLearnSession = ok=%v err=%v, want the record cleared", ok, err)
+			if _, ok, err := ReadSession(k); err != nil || ok {
+				t.Errorf("ReadSession = ok=%v err=%v, want the record cleared", ok, err)
 			}
 		})
 	}

@@ -6,11 +6,11 @@ import (
 	"fmt"
 	"path/filepath"
 	"slices"
-	"strings"
 
 	"github.com/inoio/agents-sandbox/internal/sandbox/msb"
 	"github.com/inoio/agents-sandbox/internal/sandbox/naming"
 	"github.com/inoio/agents-sandbox/internal/sandbox/state"
+	"github.com/inoio/agents-sandbox/internal/sandbox/volume"
 	"github.com/inoio/agents-sandbox/internal/termio"
 )
 
@@ -35,6 +35,10 @@ type RemovalPlan struct {
 	StateFiles     []string
 	Claims         []string
 	AdoptionClaims []string
+
+	// adoptionClaims is the typed form of AdoptionClaims: Execute retires them
+	// by legacy identity, which the report strings do not carry apart.
+	adoptionClaims []volume.AdoptionClaim
 
 	// scope is the slug/agent selection the plan targets. Execute re-derives
 	// home-volume ownership from it under the root lock, so a volume another
@@ -132,7 +136,8 @@ func PlanRemoval(ctx context.Context, slugs []string, agent string, ui termio.Lo
 		Images:            sortedStrings(images),
 		StateFiles:        sortedStrings(stateFiles),
 		Claims:            sortedStrings(claims),
-		AdoptionClaims:    sortedStrings(adoptionClaims),
+		AdoptionClaims:    sortedStrings(adoptionClaimLabels(adoptionClaims)),
+		adoptionClaims:    adoptionClaims,
 		scope:             scope,
 		hasRunningSandbox: hasRunning,
 	}, nil
@@ -319,14 +324,22 @@ func classifyVolumeOwners(
 			}
 		}
 	}
-	for claimKey, claim := range root.AdoptedHomeVolumes {
+	for _, claim := range volume.AdoptionClaims(root) {
+		if claim.Malformed {
+			// A claim with no reconstructable identity owns nothing, so fail
+			// closed: never claim its volume, and never let a purge delete it.
+			if claim.Volume != "" {
+				elsewhere[claim.Volume] = struct{}{}
+			}
+			continue
+		}
 		if claim.Volume == "" {
 			continue
 		}
 		// The claim's owner is the checkout, not the legacy identity the claim
 		// is keyed under: purging the checkout reclaims the volume, purging the
 		// legacy slug leaves the checkout's saved home untouched.
-		if scope.ownsClaim(claimKey, claim) {
+		if scope.ownsClaim(claim) {
 			owned[claim.Volume] = struct{}{}
 		} else {
 			elsewhere[claim.Volume] = struct{}{}
@@ -336,18 +349,14 @@ func classifyVolumeOwners(
 }
 
 // ownsClaim reports whether the scope owns an adoption claim: the claim holds
-// the target checkout and, when an agent is given, the claim's agent matches.
-// The legacy identity the claim is keyed under does not scope ownership — a
-// checkout's claim belongs to that checkout and to the key it names.
-func (s purgeScope) ownsClaim(claimKey string, claim state.AdoptedHomeVolume) bool {
+// the target checkout and, when an agent is given, the claim's legacy agent
+// matches. The legacy slug the claim is keyed under does not scope ownership —
+// a checkout's claim belongs to that checkout.
+func (s purgeScope) ownsClaim(claim volume.AdoptionClaim) bool {
 	if !s.ownsSlug(claim.CheckoutSlug) {
 		return false
 	}
-	if s.agent == "" {
-		return true
-	}
-	_, claimAgent, ok := strings.Cut(claimKey, "/")
-	return ok && claimAgent == s.agent
+	return s.agent == "" || s.agent == claim.Agent
 }
 
 // planImages returns the slug set's runner-image references; a reference that is
@@ -423,29 +432,40 @@ func planSandboxes(
 // planAdoptionClaims returns the root-state adoption claims the purge owns. A
 // claim is keyed by the legacy identity but owned by the checkout that adopted
 // the volume, so it is planned when the purge owns that checkout (and, under an
-// agent scope, that agent's claim). This is what keeps purging a legacy slug
-// from deleting a live checkout's recovery marker, and what lets purging a
-// checkout retire its own claims.
+// agent scope, that agent's claim). A malformed claim names no identity, so it
+// is never planned. This is what keeps purging a legacy slug from deleting a
+// live checkout's recovery marker, and what lets purging a checkout retire its
+// own claims.
 func planAdoptionClaims(
 	scope purgeScope,
 	root *state.RootState,
 	addKey func(state.Key),
-) map[string]struct{} {
-	claims := make(map[string]struct{})
-	for claimKey, claim := range root.AdoptedHomeVolumes {
-		if !scope.ownsClaim(claimKey, claim) {
+) []volume.AdoptionClaim {
+	claims := make([]volume.AdoptionClaim, 0)
+	for _, claim := range volume.AdoptionClaims(root) {
+		if claim.Malformed {
 			continue
 		}
-		slug, claimAgent, ok := strings.Cut(claimKey, "/")
-		if !ok {
+		if !scope.ownsClaim(claim) {
 			continue
 		}
-		if scope.ownsKey(state.Key{Slug: slug, Agent: claimAgent}) {
-			addKey(state.Key{Slug: slug, Agent: claimAgent})
+		key := state.Key{Slug: claim.Slug, Agent: claim.Agent}
+		if scope.ownsKey(key) {
+			addKey(key)
 		}
-		claims[claimKey] = struct{}{}
+		claims = append(claims, claim)
 	}
 	return claims
+}
+
+// adoptionClaimLabels renders claims as their legacy "slug/agent" identities,
+// the plan's stable report form.
+func adoptionClaimLabels(claims []volume.AdoptionClaim) map[string]struct{} {
+	labels := make(map[string]struct{}, len(claims))
+	for _, claim := range claims {
+		labels[claim.Key()] = struct{}{}
+	}
+	return labels
 }
 
 // planStateFiles returns the paths of the keys' state files that exist on disk.
@@ -602,7 +622,7 @@ func (p *RemovalPlan) removeVolumes(
 			}
 			removed[name] = struct{}{}
 		}
-		if p.pruneSurvivingClaims(txn.State(), removed) {
+		if p.pruneSurvivingClaims(txn.State(), removed, ownedElsewhere) {
 			return txn.Commit()
 		}
 		return nil
@@ -616,34 +636,38 @@ func (p *RemovalPlan) removeVolumes(
 
 // pruneSurvivingClaims deletes the planned adoption claims whose volume this run
 // removed or whose volume no longer exists, and keeps a claim whose volume
-// survived a failed removal. The kept claim is the surviving home's only owner
-// record when the checkout's state is gone, so dropping it would let another
-// checkout claim a home that still exists. It reports whether the document
-// changed.
+// survived a failed removal or was deliberately left in place because another
+// owner (or a malformed claim) still names it. The kept claim is the surviving
+// home's owner record when the checkout's state is gone, so dropping it would let
+// another checkout claim a home that still exists. It reports whether the
+// document changed.
 func (p *RemovalPlan) pruneSurvivingClaims(
 	root *state.RootState,
 	removed map[string]struct{},
+	elsewhere map[string]struct{},
 ) bool {
 	planned := make(map[string]struct{}, len(p.Volumes))
 	for _, name := range p.Volumes {
 		planned[name] = struct{}{}
 	}
 	changed := false
-	for _, claimKey := range p.AdoptionClaims {
-		claim, ok := root.AdoptedHomeVolumes[claimKey]
+	for _, plannedClaim := range p.adoptionClaims {
+		claim, ok := volume.AdoptedHomeVolume(root, plannedClaim.Slug, plannedClaim.Agent)
 		if !ok {
 			continue
 		}
 		if claim.Volume != "" {
 			_, wasPlanned := planned[claim.Volume]
 			_, wasRemoved := removed[claim.Volume]
-			if wasPlanned && !wasRemoved {
-				// The volume survived the purge: keep its owner record.
+			_, keptElsewhere := elsewhere[claim.Volume]
+			if !wasRemoved && (keptElsewhere || wasPlanned) {
+				// The volume survives the purge: keep its owner record.
 				continue
 			}
 		}
-		delete(root.AdoptedHomeVolumes, claimKey)
-		changed = true
+		if volume.RemoveAdoptionClaim(root, plannedClaim) {
+			changed = true
+		}
 	}
 	return changed
 }

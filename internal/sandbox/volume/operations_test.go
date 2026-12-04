@@ -854,7 +854,7 @@ func TestVolumeOp_UsesRecoveredHomeVolumeAsSource(t *testing.T) {
 	if err != nil {
 		t.Fatalf("ReadRootState: %v", err)
 	}
-	if _, ok := root.AdoptedHomeVolume("widget-aaa", "opencode"); ok {
+	if _, ok := AdoptedHomeVolume(root, "widget-aaa", "opencode"); ok {
 		t.Errorf("adoption claim not cleared after the volume op: %+v", root.AdoptedHomeVolumes)
 	}
 }

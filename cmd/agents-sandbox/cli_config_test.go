@@ -872,7 +872,7 @@ func seedLearnState(t *testing.T, key state.Key, record state.LearnSession) {
 	}); err != nil {
 		t.Fatalf("seed home volume: %v", err)
 	}
-	if err := state.RecordLearnSession(key, record); err != nil {
+	if err := learn.RecordSession(key, record); err != nil {
 		t.Fatalf("record learn session: %v", err)
 	}
 }
@@ -948,7 +948,7 @@ func TestConfigLearnRecreatedVolumeIsDiscarded(t *testing.T) {
 	if !strings.Contains(strings.Join(ui.InfoCalls, "\n"), "recreated") {
 		t.Errorf("InfoCalls = %v, want a recreated-volume report", ui.InfoCalls)
 	}
-	if _, ok, err := state.ReadLearnSession(key); err != nil || ok {
+	if _, ok, err := learn.ReadSession(key); err != nil || ok {
 		t.Errorf("ReadLearnSession = ok=%v err=%v, want the record cleared", ok, err)
 	}
 	if captured.called {
@@ -1066,7 +1066,7 @@ func TestConfigLearnConsumesTheRecord(t *testing.T) {
 	if err := cmd.Execute(); err != nil {
 		t.Fatalf("config learn: %v", err)
 	}
-	if _, ok, err := state.ReadLearnSession(key); err != nil || ok {
+	if _, ok, err := learn.ReadSession(key); err != nil || ok {
 		t.Errorf("ReadLearnSession = ok=%v err=%v, want the record cleared", ok, err)
 	}
 	if _, err := os.Stat(artefactPath); !os.IsNotExist(err) {

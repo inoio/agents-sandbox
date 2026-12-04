@@ -23,7 +23,7 @@ const (
 
 // journeyStatePaths is the isolated config-path resolver the seeding steps use:
 // the real resolver with only the user-state dir redirected under the journey's
-// home. state.RecordLearnSession and channel.Save resolve through
+// home. learn.RecordSession and channel.Save resolve through
 // configpaths.Get(), which a test build installs as a fail-fast double and which
 // would otherwise write the developer's real XDG state; the redirect keeps the
 // production state and artefact formats while confining every write to the

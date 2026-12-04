@@ -15,6 +15,7 @@ import (
 	"github.com/inoio/agents-sandbox/internal/sandbox/msb/msbtest"
 	"github.com/inoio/agents-sandbox/internal/sandbox/naming"
 	"github.com/inoio/agents-sandbox/internal/sandbox/state"
+	"github.com/inoio/agents-sandbox/internal/sandbox/volume"
 	"github.com/inoio/agents-sandbox/internal/termio/termiotest"
 	"github.com/inoio/agents-sandbox/internal/testutil"
 )
@@ -300,7 +301,7 @@ func TestExecuteDryRunDeletesNothing(t *testing.T) {
 	if err != nil {
 		t.Fatalf("ReadRootState: %v", err)
 	}
-	if _, ok := root.AdoptedHomeVolume(slug, "opencode"); !ok {
+	if _, ok := volume.AdoptedHomeVolume(root, slug, "opencode"); !ok {
 		t.Error("adoption claim must survive a dry-run")
 	}
 }
@@ -490,7 +491,7 @@ func TestExecuteRemovesAdoptionClaim(t *testing.T) {
 	configpathstest.WithMockConfigPaths(t)
 	const slug = "purge-claim-1mjusbm3wikhb0"
 	if _, err := state.WithRootState(true, func(txn *state.RootTxn) error {
-		txn.State().ClaimAdoptedHomeVolume(slug, "pi", slug, "legacy-volume")
+		volume.ClaimAdoptedHomeVolume(txn.State(), slug, "pi", slug, "legacy-volume")
 		return txn.Commit()
 	}); err != nil {
 		t.Fatalf("seed adoption claim: %v", err)
@@ -509,8 +510,59 @@ func TestExecuteRemovesAdoptionClaim(t *testing.T) {
 	if err != nil {
 		t.Fatalf("ReadRootState: %v", err)
 	}
-	if _, ok := root.AdoptedHomeVolume(slug, "pi"); ok {
+	if _, ok := volume.AdoptedHomeVolume(root, slug, "pi"); ok {
 		t.Errorf("adoption claim survived the purge: %+v", root.AdoptedHomeVolumes)
+	}
+}
+
+// TestExecuteKeepsValidClaimWhenMalformedClaimBlocksItsVolume pins the
+// regression: a malformed claim fails closed by keeping its volume out of the
+// purge plan, but a valid claim for that same surviving volume must not be
+// retired with it. Dropping the valid claim would leave the home's ownership
+// recorded only by a corrupt entry, letting a later age-based prune delete it.
+func TestExecuteKeepsValidClaimWhenMalformedClaimBlocksItsVolume(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	const checkout = "purge-claimblock-2nkvtdn4xjlic1"
+	const legacy = "purge-claimlegacy-2nkvtdn4xjlic1"
+	volumeName := naming.HomeVolumeName(checkout, "opencode", "20260101T000000")
+	if _, err := state.WithRootState(true, func(txn *state.RootTxn) error {
+		volume.ClaimAdoptedHomeVolume(txn.State(), legacy, "opencode", checkout, volumeName)
+		txn.State().AdoptedHomeVolumes["no-separator"] = state.AdoptedHomeVolume{
+			CheckoutSlug: checkout,
+			Volume:       volumeName,
+		}
+		return txn.Commit()
+	}); err != nil {
+		t.Fatalf("seed adoption claims: %v", err)
+	}
+	mock := &msbtest.MockMsbClient{
+		Volumes: []msb.VolumeHandle{&msbtest.MockVolumeHandle{Name_: volumeName}},
+	}
+	msbtest.WithMsbMock(t, mock)
+	testUI := termiotest.NewTestMock(t)
+
+	plan, err := PlanRemoval(context.Background(), []string{checkout}, "", &testUI)
+	if err != nil {
+		t.Fatalf("PlanRemoval: %v", err)
+	}
+	if len(plan.Volumes) != 0 {
+		t.Fatalf("Volumes = %v, want none: the malformed claim must exclude the volume", plan.Volumes)
+	}
+	if err := plan.Execute(context.Background(), false, false, &testUI); err != nil {
+		t.Fatalf("Execute: %v", err)
+	}
+	if slices.Contains(mock.RemovedVolumes, volumeName) {
+		t.Errorf("RemovedVolumes = %v, want %s kept in place", mock.RemovedVolumes, volumeName)
+	}
+	root, err := state.ReadRootState()
+	if err != nil {
+		t.Fatalf("ReadRootState: %v", err)
+	}
+	if _, ok := volume.AdoptedHomeVolume(root, legacy, "opencode"); !ok {
+		t.Error("the valid claim for the surviving volume was retired")
+	}
+	if _, ok := root.AdoptedHomeVolumes["no-separator"]; !ok {
+		t.Error("the malformed claim must be left untouched")
 	}
 }
 
@@ -666,7 +718,7 @@ func TestPlanRemovalKeepsAdoptionClaimOwnedByAnotherCheckout(t *testing.T) {
 	if err != nil {
 		t.Fatalf("ReadRootState: %v", err)
 	}
-	if _, ok := root.AdoptedHomeVolume(legacy, "opencode"); !ok {
+	if _, ok := volume.AdoptedHomeVolume(root, legacy, "opencode"); !ok {
 		t.Error("the live checkout's adoption claim must survive the legacy purge")
 	}
 }

@@ -1259,7 +1259,7 @@ func TestDetectAndOfferMemoryRaisePersistErrorWarns(t *testing.T) {
 func TestDetectAndOfferMemoryRaiseRecordWriteErrorIsBestEffort(t *testing.T) {
 	withFailingDetectStateDir(t)
 	ui := termiotest.NewTestMock(t)
-	recordResourcePressure(detectKey(), state.ResourcePressureState{}, &ui)
+	recordResourcePressureBestEffort(detectKey(), state.ResourcePressureState{}, &ui)
 	if !verboseContains(&ui, "recording the VM memory-limit hit failed") {
 		t.Errorf("verbose calls %v do not report the marker-write failure", ui.VerboseCalls)
 	}
@@ -1270,7 +1270,7 @@ func TestDetectAndOfferMemoryRaiseRecordWriteErrorIsBestEffort(t *testing.T) {
 func TestMarkResourcePressureOfferedErrorIsBestEffort(t *testing.T) {
 	withFailingDetectStateDir(t)
 	ui := termiotest.NewTestMock(t)
-	markResourcePressureOffered(detectKey(), time.Now(), &ui)
+	markResourcePressureOfferedBestEffort(detectKey(), time.Now(), &ui)
 	if !verboseContains(&ui, "recording the memory raise answer failed") {
 		t.Errorf("verbose calls %v do not report the answer-write failure", ui.VerboseCalls)
 	}

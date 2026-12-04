@@ -339,7 +339,7 @@ func TestOutcomeApplyRecordsLearned(t *testing.T) {
 		t.Error("Apply must set opts.Learn for a learning choice")
 	}
 
-	got, ok, err := state.ReadFirstRun("widget-abc", "pi")
+	got, ok, err := ReadFirstRun("widget-abc", "pi")
 	if err != nil {
 		t.Fatalf("ReadFirstRun: %v", err)
 	}
@@ -353,7 +353,7 @@ func TestOutcomeApplyRecordsLearned(t *testing.T) {
 		t.Errorf("recorded source hash = %q, want %q", got.SourceHash, "hostconfig-abc123")
 	}
 	if got.At.IsZero() {
-		t.Error("Apply must let RecordFirstRun stamp At")
+		t.Error("Apply must let recordFirstRun stamp At")
 	}
 }
 
@@ -379,7 +379,7 @@ func TestOutcomeApplyRecordsManual(t *testing.T) {
 		t.Errorf("ProvisionHostConfig = %v, want a pointer to true from the manual choice", opts.ProvisionHostConfig)
 	}
 
-	got, ok, err := state.ReadFirstRun("widget-abc", "pi")
+	got, ok, err := ReadFirstRun("widget-abc", "pi")
 	if err != nil {
 		t.Fatalf("ReadFirstRun: %v", err)
 	}

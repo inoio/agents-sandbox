@@ -10,6 +10,7 @@ import (
 	"github.com/inoio/agents-sandbox/internal/sandbox/msb"
 	"github.com/inoio/agents-sandbox/internal/sandbox/naming"
 	"github.com/inoio/agents-sandbox/internal/sandbox/state"
+	"github.com/inoio/agents-sandbox/internal/sandbox/volume"
 )
 
 // Candidate is one project slug discovered from the artifact union, with the
@@ -76,7 +77,8 @@ func EnumerateCandidates(ctx context.Context, age time.Duration) ([]Candidate, e
 	if err != nil {
 		return nil, err
 	}
-	if err := enumerateVolumeCandidates(ctx, references, root.AdoptedHomeVolumes, builderFor); err != nil {
+	claims := volume.AdoptionClaims(root)
+	if err := enumerateVolumeCandidates(ctx, references, claims, builderFor); err != nil {
 		return nil, err
 	}
 	if err := enumerateImageCandidates(ctx, builderFor); err != nil {
@@ -85,7 +87,7 @@ func EnumerateCandidates(ctx context.Context, age time.Duration) ([]Candidate, e
 	if err := enumerateSandboxCandidates(ctx, age, builderFor); err != nil {
 		return nil, err
 	}
-	enumerateAdoptionClaims(root.AdoptedHomeVolumes, builderFor)
+	enumerateAdoptionClaims(claims, builderFor)
 
 	candidates := make([]Candidate, 0, len(builders))
 	for slug, builder := range builders {
@@ -164,7 +166,7 @@ var noteStateFile = func(builder *candidateBuilder, key state.Key) error {
 func enumerateVolumeCandidates(
 	ctx context.Context,
 	references map[string][]state.Key,
-	claims map[string]state.AdoptedHomeVolume,
+	claims []volume.AdoptionClaim,
 	builderFor func(string) *candidateBuilder,
 ) error {
 	handles, err := msb.Get().ListVolumes(ctx)
@@ -195,24 +197,21 @@ func enumerateVolumeCandidates(
 // state key that references it plus the checkout of every adoption claim that
 // names it. A claim has no state file to reference (that is why it exists), so
 // without folding it in a live checkout's home would be attributed to the slug
-// its name embeds and the checkout could look retired.
+// its name embeds and the checkout could look retired. A malformed claim names
+// no identity and is skipped.
 func volumeOwners(
 	references map[string][]state.Key,
-	claims map[string]state.AdoptedHomeVolume,
+	claims []volume.AdoptionClaim,
 ) map[string][]state.Key {
 	owners := make(map[string][]state.Key, len(references))
 	for name, keys := range references {
 		owners[name] = append(owners[name], keys...)
 	}
-	for claimKey, claim := range claims {
-		if claim.Volume == "" || claim.CheckoutSlug == "" {
+	for _, claim := range claims {
+		if claim.Malformed || claim.Volume == "" || claim.CheckoutSlug == "" {
 			continue
 		}
-		_, agent, ok := strings.Cut(claimKey, "/")
-		if !ok {
-			continue
-		}
-		key := state.Key{Slug: claim.CheckoutSlug, Agent: agent}
+		key := state.Key{Slug: claim.CheckoutSlug, Agent: claim.Agent}
 		if !slices.Contains(owners[claim.Volume], key) {
 			owners[claim.Volume] = append(owners[claim.Volume], key)
 		}
@@ -299,21 +298,21 @@ func enumerateSandboxCandidates(
 // trace is the claim). The claim is keyed by the legacy identity but owned by the
 // checkout that adopted the volume, so the checkout — the identity whose purge
 // can actually remove the claim and its volume — is the candidate, not the legacy
-// key. A claim with no recorded checkout falls back to its legacy key.
+// key. A claim with no recorded checkout falls back to its legacy key. A
+// malformed claim names no identity, so it credits no candidate.
 func enumerateAdoptionClaims(
-	claims map[string]state.AdoptedHomeVolume,
+	claims []volume.AdoptionClaim,
 	builderFor func(string) *candidateBuilder,
 ) {
-	for claimKey, claim := range claims {
-		legacySlug, claimAgent, ok := strings.Cut(claimKey, "/")
-		if !ok {
+	for _, claim := range claims {
+		if claim.Malformed {
 			continue
 		}
 		ownerSlug := claim.CheckoutSlug
 		if ownerSlug == "" {
-			ownerSlug = legacySlug
+			ownerSlug = claim.Slug
 		}
-		builderFor(ownerSlug).keys[state.Key{Slug: ownerSlug, Agent: claimAgent}] = struct{}{}
+		builderFor(ownerSlug).keys[state.Key{Slug: ownerSlug, Agent: claim.Agent}] = struct{}{}
 	}
 }
 

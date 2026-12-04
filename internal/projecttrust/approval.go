@@ -122,7 +122,7 @@ func LoadApproval(checkoutSlug string) (state.ApprovedProjectLayer, bool, error)
 	if err != nil {
 		return state.ApprovedProjectLayer{}, false, fmt.Errorf("read project config approval: %w", err)
 	}
-	approval, found := root.ApprovedProjectLayer(checkoutSlug)
+	approval, found := approvedProjectLayer(root, checkoutSlug)
 	return approval, found, nil
 }
 
@@ -130,7 +130,7 @@ func LoadApproval(checkoutSlug string) (state.ApprovedProjectLayer, bool, error)
 // layer.
 func RecordApproval(checkoutSlug string, projection Projection) error {
 	_, err := state.WithRootState(true, func(txn *state.RootTxn) error {
-		txn.State().ApproveProjectLayer(checkoutSlug, toApproval(projection))
+		approveProjectLayer(txn.State(), checkoutSlug, toApproval(projection))
 		return txn.Commit()
 	})
 	if err != nil {
@@ -154,13 +154,13 @@ func ApproveSettingWrite(checkoutSlug, key string, value any) (func(), error) {
 	var previous state.ApprovedProjectLayer
 	var found bool
 	_, err := state.WithRootState(true, func(txn *state.RootTxn) error {
-		previous, found = txn.State().ApprovedProjectLayer(checkoutSlug)
+		previous, found = approvedProjectLayer(txn.State(), checkoutSlug)
 		if !found {
 			return nil
 		}
 		projection := fromApproval(previous)
 		setSetting(projection.Inputs, key, value)
-		txn.State().ApproveProjectLayer(checkoutSlug, toApproval(projection))
+		approveProjectLayer(txn.State(), checkoutSlug, toApproval(projection))
 		return txn.Commit()
 	})
 	if err != nil {
@@ -171,7 +171,7 @@ func ApproveSettingWrite(checkoutSlug, key string, value any) (func(), error) {
 			return
 		}
 		_, _ = state.WithRootState(true, func(txn *state.RootTxn) error {
-			txn.State().ApproveProjectLayer(checkoutSlug, previous)
+			approveProjectLayer(txn.State(), checkoutSlug, previous)
 			return txn.Commit()
 		})
 	}, nil
@@ -212,13 +212,13 @@ func ApproveSecretWrite(checkoutSlug, envVar string) (func(), error) {
 	var previous state.ApprovedProjectLayer
 	var found bool
 	_, err := state.WithRootState(true, func(txn *state.RootTxn) error {
-		previous, found = txn.State().ApprovedProjectLayer(checkoutSlug)
+		previous, found = approvedProjectLayer(txn.State(), checkoutSlug)
 		if !found {
 			return nil
 		}
 		projection := fromApproval(previous)
 		projection.Inputs = withoutSecretEntry(projection.Inputs, envVar)
-		txn.State().ApproveProjectLayer(checkoutSlug, toApproval(projection))
+		approveProjectLayer(txn.State(), checkoutSlug, toApproval(projection))
 		return txn.Commit()
 	})
 	if err != nil {
@@ -229,7 +229,7 @@ func ApproveSecretWrite(checkoutSlug, envVar string) (func(), error) {
 			return
 		}
 		_, _ = state.WithRootState(true, func(txn *state.RootTxn) error {
-			txn.State().ApproveProjectLayer(checkoutSlug, previous)
+			approveProjectLayer(txn.State(), checkoutSlug, previous)
 			return txn.Commit()
 		})
 	}, nil
@@ -276,14 +276,14 @@ func secretEntryNames(entry, envVar string) bool {
 func RefreshSecretFileInput(checkoutSlug, dir string) error {
 	path := filepath.Join(dir, configpaths.EnvSecretFileName+".yaml")
 	_, err := state.WithRootState(true, func(txn *state.RootTxn) error {
-		previous, _ := txn.State().ApprovedProjectLayer(checkoutSlug)
+		previous, _ := approvedProjectLayer(txn.State(), checkoutSlug)
 		projection := fromApproval(previous)
 		refreshed, changed := refreshFileInput(projection.Inputs, path)
 		if !changed {
 			return nil
 		}
 		projection.Inputs = refreshed
-		txn.State().ApproveProjectLayer(checkoutSlug, toApproval(projection))
+		approveProjectLayer(txn.State(), checkoutSlug, toApproval(projection))
 		return txn.Commit()
 	})
 	if err != nil {

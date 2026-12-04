@@ -361,8 +361,8 @@ func describeConfigDir(dir string) string {
 // home volume, and runs the same analysis the live after-run does. They are
 // package variables so a test drives the command without a live VM.
 var (
-	learnReadSession    = state.ReadLearnSession
-	learnClearSession   = state.ClearLearnSession
+	learnReadSession    = learn.ReadSession
+	learnClearSession   = learn.ClearSession
 	learnHomeVolume     = readback.HomeVolumePath
 	learnDeleteArtefact = channel.Delete
 	learnAnalyse        = learn.Analyse
