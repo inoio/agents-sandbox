@@ -16,6 +16,7 @@ func TestBuilderFlags(t *testing.T) {
 		{rest: `--from='agents-sandbox-toolbase' /src`, want: []string{"--from=agents-sandbox-toolbase"}},
 		{rest: `--mount=type=bind,\"from=build\" /bin/true`, want: []string{`--mount=type=bind,"from=build"`}},
 		{rest: `--from=a\ b /src`, want: []string{"--from=a b"}},
+		{rest: `--from="a\"b" /src`, want: []string{`--from=a"b`}},
 		{rest: "--from=a -- /src", want: []string{"--from=a"}},
 		{rest: "--from=a\\", want: []string{"--from=a\\"}},
 		{rest: "--from=\"a", want: []string{"--from=a"}},
