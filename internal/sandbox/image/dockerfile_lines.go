@@ -128,6 +128,7 @@ func logicalInstructionText(lines [][]byte, start int, escape byte) string {
 	for i < len(lines) {
 		line := lineText(lines[i])
 		i++
+		// gomutants:disable-next-line EXPRESSION_REMOVE reason="the function is only called at an instruction start, which is never a comment or blank line"
 		if !first && isBlankOrComment(line) {
 			continue
 		}
@@ -207,6 +208,7 @@ func flagValue(flag, key string) (string, bool) {
 // the way BuildKit decodes its CSV options.
 func mountFromValues(mount string) []string {
 	options, err := csvvalue.Fields(mount, nil)
+	// gomutants:disable-next-line BRANCH_IF reason="a decode failure returns no options, so continuing with none yields the same empty result"
 	if err != nil {
 		return nil
 	}

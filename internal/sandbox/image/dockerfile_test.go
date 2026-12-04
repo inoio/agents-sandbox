@@ -1317,6 +1317,7 @@ func TestRenderDockerfileRejectsCopyFromReservedStage(t *testing.T) {
 		"COPY --from=\"" + toolbaseStageAlias + "\" /etc/ssl/certs/ca-certificates.crt /etc/ssl/certs/",
 		"COPY --from='" + toolbaseStageAlias + "' /etc/ssl/certs/ca-certificates.crt /etc/ssl/certs/",
 		"COPY --from=" + strings.ToUpper(toolbaseStageAlias) + " /etc/ssl/certs/ca-certificates.crt /etc/ssl/certs/",
+		"COPY --from=docker.io/library/" + toolbaseStageAlias + ":latest /etc/ssl/certs/ca-certificates.crt /etc/ssl/certs/",
 		"COPY \\\n  --from=" + toolbaseStageAlias + " /etc/ssl/certs/ca-certificates.crt /etc/ssl/certs/",
 	} {
 		project := []byte("FROM alpine:3.20\n" + instruction + "\n")
@@ -1360,9 +1361,9 @@ func TestRenderDockerfileAllowsRunMountFromProjectStage(t *testing.T) {
 			t.Errorf("RUN --mount=%s of a project stage: %v", mount, err)
 		}
 	}
-	project := []byte("FROM alpine:3.20\nRUN --network=none /bin/true\n")
+	project := []byte("FROM alpine:3.20\nRUN --network=none /bin/true\nWORKDIR /src\nRUN echo hi\n")
 	if _, err := RenderDockerfile(a, testAgentVersion, project, dockerOff); err != nil {
-		t.Errorf("RUN --network=none: %v", err)
+		t.Errorf("RUN --network=none and WORKDIR: %v", err)
 	}
 }
 

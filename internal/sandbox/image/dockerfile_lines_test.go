@@ -16,7 +16,12 @@ func TestBuilderFlags(t *testing.T) {
 		{rest: `--from='agents-sandbox-toolbase' /src`, want: []string{"--from=agents-sandbox-toolbase"}},
 		{rest: `--mount=type=bind,\"from=build\" /bin/true`, want: []string{`--mount=type=bind,"from=build"`}},
 		{rest: `--from=a\ b /src`, want: []string{"--from=a b"}},
+		{rest: `--from=a\b`, want: []string{"--from=ab"}},
+		{rest: `--from="a b" /src`, want: []string{"--from=a b"}},
+		{rest: `--from="a" --chown=x /src`, want: []string{"--from=a", "--chown=x"}},
 		{rest: `--from="a\"b" /src`, want: []string{`--from=a"b`}},
+		{rest: `--from="a\`, want: []string{`--from=a\`}},
+		{rest: `--from="a\"`, want: []string{`--from=a"`}},
 		{rest: "--from=a -- /src", want: []string{"--from=a"}},
 		{rest: "--from=a\\", want: []string{"--from=a\\"}},
 		{rest: "--from=\"a", want: []string{"--from=a"}},
@@ -91,6 +96,7 @@ func TestLogicalInstructionText(t *testing.T) {
 		{name: "continuation", src: "COPY \\\n  --from=build /src /dst\n", want: "COPY   --from=build /src /dst"},
 		{name: "comment in continuation", src: "RUN a \\\n# note\n  b\n", want: "RUN a   b"},
 		{name: "heredoc body excluded", src: "RUN <<EOF\necho hi\nEOF\nRUN b\n", want: "RUN <<EOF"},
+		{name: "trailing continuation", src: "RUN a \\", want: "RUN a "},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
