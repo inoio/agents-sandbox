@@ -6,6 +6,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -1230,5 +1231,40 @@ func TestVolumeOpReportsAFailedVolumeCreate(t *testing.T) {
 	}
 	if len(mock.CreatedSandboxes) != 0 {
 		t.Errorf("created sandboxes %v, want no prefill after the failed create", mock.CreatedSandboxes)
+	}
+}
+
+func TestCmdEdit_UsesResolvedLoginShell(t *testing.T) {
+	mock, ui := setupVolumeOpsFixtures(t)
+	slug := "testproj-editShell"
+	seedHomeState(
+		state.Key{Slug: slug, Agent: "opencode"},
+		state.HomeState{HomeVolume: "old-vol", ImageDigest: "sha256:abc"},
+	)
+	sb := &msbtest.MockSandbox{
+		FSValue_: msbtest.NewTestFS(map[string][]byte{"/etc/passwd": []byte(
+			"dev:x:1000:1000::/home/dev:/usr/bin/zsh\n",
+		)}),
+	}
+	mock.CreateSandboxFn = func(_ context.Context, _ string, _ msb.SandboxSpec) (msb.Sandbox, error) {
+		return sb, nil
+	}
+	mock.CreateVolumeFn = func(_ context.Context, name string, _ msb.VolumeSpec) (msb.VolumeHandle, error) {
+		return &msbtest.MockVolumeHandle{Name_: name}, nil
+	}
+
+	err := CmdEdit(context.Background(), docker.Get(), state.Key{Slug: slug, Agent: "opencode"},
+		"",
+		image.ImageInfo{DockerTag: "img-tag", Ref: "img-tag", Digest: "sha256:abc"},
+		false, false, ui,
+	)
+	if err != nil {
+		t.Fatalf("CmdEdit: %v", err)
+	}
+	if sb.AttachCmd != "/usr/bin/zsh" {
+		t.Errorf("AttachCmd = %q, want /usr/bin/zsh", sb.AttachCmd)
+	}
+	if !slices.Equal(sb.AttachArgs, []string{"-l"}) {
+		t.Errorf("AttachArgs = %v, want [-l]", sb.AttachArgs)
 	}
 }
