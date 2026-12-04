@@ -275,20 +275,24 @@ the gate does not scan a file that only another platform compiles.
 A use is sanctioned by a reason-bearing `//hostexec:allow <reason>` marker — the same marker semantics
 as `//testenv:allow`, shared through `source_markers_test.go` — placed where the launch is:
 
-- A direct call (`exec.Command("git")`, `exec.Command(...).Output()`, `(exec.Command)(...)`) is
-  sanctioned by a marker on the call's lines, on a standalone line immediately above it, or — when the
-  call is the whole work of its statement — anywhere in that statement. A wrapped initializer closes
-  on the marker's line (`exec.Command(\n…\n) //hostexec:allow …`).
-- A launcher the code only references launches nothing itself, so the marker of the call or statement
-  that receives it does not cover it. The seam form `var execCommand = exec.Command //hostexec:allow …`
-  carries its marker on the declaration, and a value passed to another call
-  (`build(exec.Command)`, `collect(exec.Command(…).Output())`) needs a marker on the reference itself
-  or a standalone line above it. Each launch routed through a seam therefore needs its own marker: a
-  new call site in an already-sanctioned package fails until it is given one.
-- A selector whose base resolves to a function-local name (a parameter, result, `:=` or `var`
+- A launch call — a direct call (`exec.Command("git")`, `exec.Command(...).Output()`,
+  `(exec.Command)(...)`) or a call through a seam (`execCommand(...)`) — is sanctioned by a marker on
+  its own lines, on a standalone line immediately above it, on the line it closes on, or — when the
+  call is the whole work of its statement — anywhere in that statement. A wrapped initializer closes on
+  the marker's line (`exec.Command(\n…\n) //hostexec:allow …`). A launch nested in another call
+  (`collect(execCommand(...))`, `record(\n execCommand(...),\n) //hostexec:allow …`) is not that
+  statement's work, so the marker that sanctions the enclosing statement or call does not sanction it:
+  each launch routed through a seam needs its own marker, and a new call site in an already-sanctioned
+  package fails until it is given one.
+- A launcher the code only references launches nothing itself, so the marker of the call that receives
+  it does not cover it. The seam form `var execCommand = exec.Command //hostexec:allow …` carries its
+  marker on the declaration; a value passed to another call (`build(exec.Command)`) is sanctioned by a
+  marker on the reference's own line or a standalone line above it.
+- A selector whose base resolves to a function-local object (a parameter, result, `:=` or `var`
   declaration or a local type named `exec`) is not a launcher, so a locally shadowed name is not
-  reported. An unresolved callee named like a package seam is a same-file local when its file declares
-  the name inside a function, otherwise it is the seam (which may live in another file).
+  reported. A callee that the parser leaves unresolved is matched by name, so it is the package seam
+  even when that seam is declared in another file: a launch in a sibling file still fails without its
+  own marker.
 
 The scan is a source heuristic: it does not see a dot import, an `exec.Cmd` composite literal, an
 `exec.Command` function value copied into a second variable, a seam declared inside a function or

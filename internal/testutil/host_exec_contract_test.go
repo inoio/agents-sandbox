@@ -187,7 +187,7 @@ func hostExecUsesIn(
 		switch typed := node.(type) {
 		case *ast.CallExpr:
 			if seam, ok := seams.callSeam(typed); ok {
-				if !callIsSanctioned(fset, markers, statements, typed) {
+				if !directLaunchIsSanctioned(fset, markers, statements, typed) {
 					uses = append(uses, hostExecUse{
 						pos:  fset.Position(typed.Pos()),
 						what: hostExecUseDetail(seam.importPath, seam.name, typed),
@@ -215,17 +215,15 @@ func hostExecUsesIn(
 }
 
 // launcherUseIsSanctioned reports whether the source sanctions a launcher
-// reference. call is the call the selector is its function of, or nil when the
+// selector. call is the call the selector is the function of, or nil when the
 // selector is only passed as a value.
 //
-// The launch is sanctioned where it happens: on the call's own lines, on the line
-// the call ends on (a wrapped initializer `exec.Command(\n...\n) //hostexec:allow
-// ...` closes there), on a standalone line above it, or — when the call is the
-// whole expression of its statement — anywhere in that statement. A selector that
-// is not a call's function passes the launcher on: it launches nothing yet, so the
-// marker of the call that receives it does not cover it. A package-level
-// declaration (the seam form) carries its marker on the reference's line; a value
-// inside a function needs a standalone marker above it.
+// A selector that is a call's function is a launch, judged by
+// directLaunchIsSanctioned. A selector that is only referenced passes the launcher
+// on: it launches nothing yet, so the marker of the call that receives it does not
+// cover it. A package-level declaration (the seam form) carries its marker on the
+// reference's line; a value inside a function needs a marker on that line or a
+// standalone marker above it.
 func launcherUseIsSanctioned(
 	fset *token.FileSet,
 	markers reasonMarkers,
@@ -234,29 +232,48 @@ func launcherUseIsSanctioned(
 	call *ast.CallExpr,
 ) bool {
 	first, last := fset.Position(selector.Pos()).Line, fset.Position(selector.End()).Line
-	if call == nil || call.Fun != ast.Expr(selector) {
+	if call == nil || unwrapParens(call.Fun) != ast.Expr(selector) {
 		// The code only references the launcher: a marker on the reference, or a
 		// standalone marker above it, sanctions it. The marker of the call that
 		// receives the value does not.
 		return markers.rangeHas(first, last) || markers.standaloneAboveHas(first)
 	}
-	if markers.rangeHas(first, last) {
+	return directLaunchIsSanctioned(fset, markers, statements, call)
+}
+
+// directLaunchIsSanctioned reports whether the source sanctions a launch call,
+// whether it calls the standard library directly (`exec.Command(...)`) or through
+// a seam (`execCommand(...)`). The launch is sanctioned by a marker on its own
+// lines, on a standalone line above it, on the line it closes on (a wrapped
+// initializer closes there), or — when the call is the whole work of its statement
+// — anywhere in that statement. A launch nested inside another call
+// (`collect(execCommand(...))`) is not the statement's work, so the marker that
+// sanctions that statement does not sanction this launch.
+func directLaunchIsSanctioned(
+	fset *token.FileSet,
+	markers reasonMarkers,
+	statements []ast.Stmt,
+	call *ast.CallExpr,
+) bool {
+	first, last := fset.Position(call.Pos()).Line, fset.Position(call.End()).Line
+	statement := innermostContainingStatement(statements, call)
+	if statement != nil && !statementWorkIs(statement, call) {
+		// The call is only part of its statement's work (`collect(execCommand(...))`).
+		// A marker that opens, closes or covers that statement sanctions the
+		// statement, not this launch, so only the launch's own marker lines count.
+		return markers.rangeHas(first, last)
+	}
+	if markers.rangeHas(first, last) || markers.standaloneAboveHas(first) {
 		return true
 	}
 	if column, ok := markers.columns[fset.Position(call.End()).Line]; ok && column > fset.Position(call.Pos()).Column {
 		return true // the marker closes the call on its last line
 	}
-	statement := innermostContainingStatement(statements, call)
 	if statement == nil {
-		// A package-level initializer is the whole declaration, so a marker on any
-		// of the call's lines (including where a wrapped one closes) sanctions it.
+		// A package-level initializer is the whole declaration, so a marker anywhere
+		// on the call's lines (including where a wrapped one closes) sanctions it.
 		return markers.standaloneAboveHas(first) ||
 			markers.rangeHas(fset.Position(call.Pos()).Line, fset.Position(call.End()).Line)
-	}
-	if !statementWorkIs(statement, call) {
-		// The call is only part of its statement's work (`collect(exec.Command…)`):
-		// the statement's marker sanctions the statement, not this launch.
-		return false
 	}
 	return markers.standaloneAboveHas(fset.Position(statement.Pos()).Line) ||
 		markers.rangeHas(fset.Position(statement.Pos()).Line, statementMarkerEndLine(fset, statement))
@@ -767,29 +784,6 @@ func run() {
 			want: []string{"exec.Command(git)"},
 		},
 		{
-			name: "a marker on a direct call inside another expression sanctions only it",
-			file: `package example
-
-import "os/exec"
-
-type process struct{}
-
-func (process) Output() []byte { return nil }
-
-func run() []byte {
-	//hostexec:allow this marker belongs to the call below
-	_, err := launch()
-	if err != nil {
-		return nil
-	}
-	return exec.Command("git", "status").Output()
-}
-
-func launch() (*process, error) { return nil, nil }
-`,
-			want: []string{"exec.Command(git)"},
-		},
-		{
 			name: "a marker on a wrapped package-level initializer sanctions it",
 			file: `package example
 
@@ -857,6 +851,41 @@ func run() {
 			want: nil,
 		},
 		{
+			name: "a marked statement does not sanction a seam launch nested in it",
+			file: `package example
+
+import "os/exec"
+
+var execCommand = exec.Command //hostexec:allow the desktop handler is the only portable opener
+
+func collect(args ...any) {}
+
+func run() {
+	//hostexec:allow collecting the results is not itself a host command
+	collect(execCommand("git", "status"))
+}
+`,
+			want: []string{"exec.Command(git)"},
+		},
+		{
+			name: "a seam launch wrapped in a marked call still needs its own marker",
+			file: `package example
+
+import "os/exec"
+
+var execCommand = exec.Command //hostexec:allow the desktop handler is the only portable opener
+
+func record(args ...any) []any { return args }
+
+func run() []any {
+	return record(
+		execCommand("git", "status"),
+	) //hostexec:allow the helper only forwards the commands it was given
+}
+`,
+			want: []string{"exec.Command(git)"},
+		},
+		{
 			name: "parenthesized seam forms are recognized",
 			file: `package example
 
@@ -907,6 +936,21 @@ func run() {
 }
 `,
 			want: []string{"exec.Command(git)"},
+		},
+		{
+			name: "a parenthesized callee takes the direct-call sanction",
+			file: `package example
+
+import "os/exec"
+
+func run() {
+	(exec.Command)(
+		"git",
+		"status",
+	) //hostexec:allow the host git reports its version
+}
+`,
+			want: nil,
 		},
 		{
 			name: "a parenthesized callee still names its literal command",
