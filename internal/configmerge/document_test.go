@@ -1,7 +1,6 @@
 package configmerge
 
 import (
-	"errors"
 	"strings"
 	"sync"
 	"testing"
@@ -30,27 +29,44 @@ func TestDecodeDocumentOrdersYAMLByKey(t *testing.T) {
 	}
 }
 
-// TestDecodeDocumentBoundsNesting pins the depth bound that keeps order recovery
-// linear: a document nested one level past the bound is refused.
-func TestDecodeDocumentBoundsNesting(t *testing.T) {
+// TestDecodeDocumentKeepsKeyOrderPastTheDepthBound pins that member order is
+// recovered down to maxOrderedDepth and that a value nested deeper still
+// decodes, in key order, instead of failing.
+func TestDecodeDocumentKeepsKeyOrderPastTheDepthBound(t *testing.T) {
 	nested := func(depth int) []byte {
-		return []byte(strings.Repeat(`{"a":`, depth) + "1" + strings.Repeat("}", depth))
+		return []byte(strings.Repeat(`{"o":`, depth-1) + `{"b":1,"a":2}` + strings.Repeat("}", depth-1))
 	}
-	if _, err := decodeDocument("x.json", nested(maxObjectDepth)); err != nil {
-		t.Errorf("depth %d: %v, want accepted", maxObjectDepth, err)
+	innermost := func(document *object) *object {
+		for document.childObject("o") != nil {
+			document = document.childObject("o")
+		}
+		return document
 	}
-	if _, err := decodeDocument("x.json", nested(maxObjectDepth+1)); !errors.Is(err, errTooDeep) {
-		t.Errorf("depth %d: %v, want errTooDeep", maxObjectDepth+1, err)
+	cases := map[int]string{maxOrderedDepth: "b,a", maxOrderedDepth + 1: "a,b", 200: "a,b"}
+	for depth, want := range cases {
+		document, err := decodeDocument("x.json", nested(depth))
+		if err != nil {
+			t.Fatalf("depth %d: %v", depth, err)
+		}
+		if got := strings.Join(innermost(document).keys, ","); got != want {
+			t.Errorf("depth %d: innermost keys = %s, want %s", depth, got, want)
+		}
 	}
-	arrays := []byte(strings.Repeat("[", maxObjectDepth) + "1" + strings.Repeat("]", maxObjectDepth))
-	if _, err := decodeDocument(
-		"x.json",
-		append(append([]byte(`{"a":`), arrays...), '}'),
-	); !errors.Is(
-		err,
-		errTooDeep,
-	) {
-		t.Errorf("nested arrays: %v, want errTooDeep", err)
+}
+
+// TestDecodeDocumentAcceptsAnEmptyMemberName pins that an object json5 cannot
+// reread for its order (it refuses an empty member name as a map key) still
+// decodes, in key order, while its siblings keep source order.
+func TestDecodeDocumentAcceptsAnEmptyMemberName(t *testing.T) {
+	document := objectOf(t, `{"z": {"y": 1, "": 2}, "b": {"d": 1, "c": 2}}`)
+	if strings.Join(document.keys, ",") != "z,b" {
+		t.Errorf("keys = %v, want z,b", document.keys)
+	}
+	if got := strings.Join(document.childObject("z").keys, ","); got != ",y" {
+		t.Errorf("z keys = %q, want the key order of \"\" and y", got)
+	}
+	if got := strings.Join(document.childObject("b").keys, ","); got != "d,c" {
+		t.Errorf("b keys = %s, want d,c", got)
 	}
 }
 

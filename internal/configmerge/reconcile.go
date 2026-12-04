@@ -3,6 +3,7 @@ package configmerge
 import (
 	"bytes"
 	"fmt"
+	"slices"
 )
 
 // ReconcileAction is what to do with an agent's main config file in the VM.
@@ -118,25 +119,29 @@ func decodeOrEmpty(configPath string, data []byte) (*object, error) {
 // applyLauncherKeys returns live with every key of launcher set to the
 // launcher's value and every key of base the launcher no longer writes removed;
 // a table on both sides is merged key by key, so the agent's keys inside it
-// survive. Every key keeps its position in live and a new launcher key is
-// appended, but the launcher's keys always stand in the launcher's relative
-// order: opencode reads a permission object's members as rules where the last
-// match wins, so their order is part of the launcher's value.
+// survive. opencode reads a permission object's members as rules where the last
+// match wins, so order is part of the launcher's value: the launcher's keys
+// stand in the launcher's relative order, a new launcher key goes right after
+// the launcher key before it (or before the first launcher key the file holds),
+// and every other key keeps its place.
 func applyLauncherKeys(base, live, launcher *object) *object {
 	// clone turns a nil live document into an empty one the assignments below
 	// can write into.
 	result := live.clone()
-	for _, key := range launcher.orderedKeys() {
+	result.orderSubset(heldKeys(result, launcher.orderedKeys()))
+	for index, key := range launcher.orderedKeys() {
 		launcherValue := launcher.values[key]
 		liveTable := live.childObject(key)
 		launcherTable, launcherIsTable := launcherValue.(*object)
 		if liveTable != nil && launcherIsTable {
-			result.set(key, applyLauncherKeys(base.childObject(key), liveTable, launcherTable))
+			launcherValue = applyLauncherKeys(base.childObject(key), liveTable, launcherTable)
+		}
+		if _, held := result.get(key); held {
+			result.set(key, launcherValue)
 			continue
 		}
-		result.set(key, launcherValue)
+		result.insertAt(newKeyPosition(result, launcher.keys, index), key, launcherValue)
 	}
-	result.orderSubset(launcher.orderedKeys())
 	for _, key := range base.orderedKeys() {
 		if _, inLauncher := launcher.get(key); inLauncher {
 			continue
@@ -154,4 +159,28 @@ func applyLauncherKeys(base, live, launcher *object) *object {
 		}
 	}
 	return result
+}
+
+// heldKeys returns the keys of order that document holds, in order's order.
+func heldKeys(document *object, order []string) []string {
+	return slices.DeleteFunc(slices.Clone(order), func(key string) bool {
+		_, held := document.get(key)
+		return !held
+	})
+}
+
+// newKeyPosition returns where launcher key order[index], which document does
+// not hold yet, goes: right after order[index-1], which the caller placed
+// before it, or for the first launcher key before the first later launcher key
+// document holds, else at the end.
+func newKeyPosition(document *object, order []string, index int) int {
+	if index > 0 {
+		return document.position(order[index-1]) + 1
+	}
+	for _, later := range order[1:] {
+		if position := document.position(later); position >= 0 {
+			return position
+		}
+	}
+	return document.len()
 }

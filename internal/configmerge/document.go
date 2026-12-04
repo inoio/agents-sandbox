@@ -4,8 +4,6 @@ import (
 	"bytes"
 	"cmp"
 	"encoding/json"
-	"errors"
-	"fmt"
 	"maps"
 	"reflect"
 	"slices"
@@ -16,12 +14,12 @@ import (
 	"github.com/inoio/agents-sandbox/internal/configdecode"
 )
 
-// maxObjectDepth bounds how deeply a JSON-family document may nest objects and
-// arrays. Recovering member order re-reads each nested value, so the bound keeps
-// that cost linear in the document size.
-const maxObjectDepth = 64
-
-var errTooDeep = fmt.Errorf("nested deeper than %d levels", maxObjectDepth)
+// maxOrderedDepth bounds how deeply member order is recovered. Recovering it
+// re-reads each nested value, so the cost grows with depth times size; a value
+// nested deeper keeps key order, as every member did before order was kept.
+// opencode's order-sensitive objects (permission rules) sit within the first few
+// levels.
+const maxOrderedDepth = 16
 
 // object is a config object that keeps its members in order. A JSON-family
 // document keeps its source order, because opencode turns a permission object
@@ -83,6 +81,17 @@ func (o *object) set(key string, value any) {
 	if _, exists := o.values[key]; !exists {
 		o.keys = append(o.keys, key)
 	}
+	o.values[key] = value
+}
+
+// position returns key's index among o's members, or -1.
+func (o *object) position(key string) int {
+	return slices.Index(o.orderedKeys(), key)
+}
+
+// insertAt adds key, which o does not hold, at index.
+func (o *object) insertAt(index int, key string, value any) {
+	o.keys = slices.Insert(o.keys, index, key)
 	o.values[key] = value
 }
 
@@ -204,7 +213,7 @@ func decodeDocument(name string, data []byte) (*object, error) {
 	if format != configdecode.FormatJSON {
 		return objectByKey(plain), nil
 	}
-	return objectInSourceOrder(data, plain, 1)
+	return objectInSourceOrder(data, plain, 1), nil
 }
 
 // objectByKey converts a decoded map to an object ordered by key.
@@ -221,14 +230,18 @@ func valueByKey(value any) any {
 	case map[string]any:
 		return objectByKey(typed)
 	case []any:
-		items := make([]any, len(typed))
-		for index, item := range typed {
-			items[index] = valueByKey(item)
-		}
-		return items
+		return arrayByKey(typed)
 	default:
 		return value
 	}
+}
+
+func arrayByKey(plain []any) []any {
+	items := make([]any, len(plain))
+	for index, item := range plain {
+		items[index] = valueByKey(item)
+	}
+	return items
 }
 
 // memberSequence numbers decoded member names; see sourceKey.
@@ -249,71 +262,66 @@ func (key *sourceKey) UnmarshalText(text []byte) error {
 	return nil
 }
 
+// rawValue is a member's source text. Unlike json5.RawMessage it does not copy:
+// it aliases the bytes being decoded, so recovering order allocates no copies of
+// nested values.
+type rawValue []byte
+
+func (value *rawValue) UnmarshalJSON(data []byte) error {
+	*value = data
+	return nil
+}
+
 // objectInSourceOrder rebuilds plain, the json5 decode of the object raw, with
 // its members in source order. plain supplies each value's type and scalar
 // value; raw supplies the order. A duplicate name keeps its first position and
-// its last value, as plain already holds it.
-func objectInSourceOrder(raw []byte, plain map[string]any, depth int) (*object, error) {
-	if depth > maxObjectDepth {
-		return nil, errTooDeep
+// its last value, as plain already holds it. Order recovery never fails where
+// plain decoded: an object it cannot reread (json5 refuses an empty member name
+// as a map key) or one nested deeper than maxOrderedDepth keeps key order.
+func objectInSourceOrder(raw []byte, plain map[string]any, depth int) *object {
+	if depth > maxOrderedDepth {
+		return objectByKey(plain)
 	}
-	var members map[sourceKey]json5.RawMessage
-	if err := json5.Unmarshal(raw, &members); err != nil {
-		return nil, err
+	var members map[sourceKey]rawValue
+	if err := json5.Unmarshal(raw, &members); err != nil || len(members) < len(plain) {
+		return objectByKey(plain)
 	}
 	keys := slices.SortedFunc(
 		maps.Keys(members),
 		func(a, b sourceKey) int { return cmp.Compare(a.position, b.position) },
 	)
-	lastRaw := make(map[string]json5.RawMessage, len(keys))
+	lastRaw := make(map[string]rawValue, len(keys))
 	for _, key := range keys {
 		lastRaw[key.name] = members[key]
 	}
 	result := newObject()
 	for _, key := range keys {
-		if _, seen := result.get(key.name); seen {
-			continue
+		if _, seen := result.get(key.name); !seen {
+			result.set(key.name, valueInSourceOrder(lastRaw[key.name], plain[key.name], depth))
 		}
-		value, err := valueInSourceOrder(lastRaw[key.name], plain[key.name], depth)
-		if err != nil {
-			return nil, err
-		}
-		result.set(key.name, value)
 	}
-	return result, nil
+	return result
 }
 
-func valueInSourceOrder(raw json5.RawMessage, plain any, depth int) (any, error) {
+func valueInSourceOrder(raw rawValue, plain any, depth int) any {
 	switch typed := plain.(type) {
 	case map[string]any:
 		return objectInSourceOrder(raw, typed, depth+1)
 	case []any:
 		return arrayInSourceOrder(raw, typed, depth+1)
 	default:
-		return plain, nil
+		return plain
 	}
 }
 
-var errArrayMismatch = errors.New("array decoded to a different length")
-
-func arrayInSourceOrder(raw []byte, plain []any, depth int) ([]any, error) {
-	if depth > maxObjectDepth {
-		return nil, errTooDeep
-	}
-	var items []json5.RawMessage
-	if err := json5.Unmarshal(raw, &items); err != nil {
-		return nil, err
-	}
-	if len(items) != len(plain) {
-		return nil, errArrayMismatch
+func arrayInSourceOrder(raw []byte, plain []any, depth int) []any {
+	var items []rawValue
+	if depth > maxOrderedDepth || json5.Unmarshal(raw, &items) != nil || len(items) != len(plain) {
+		return arrayByKey(plain)
 	}
 	result := make([]any, len(items))
 	for index, item := range items {
-		value, err := valueInSourceOrder(item, plain[index], depth)
-		if err != nil {
-			return nil, err
-		}
-		result[index] = value
+		result[index] = valueInSourceOrder(item, plain[index], depth)
 	}
-	return result, nil
+	return result
 }

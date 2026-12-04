@@ -979,9 +979,11 @@ func TestBuildMergedKeepsObjectMemberOrder(t *testing.T) {
 }
 
 // TestBuildMergedOrdersAnObjectMergedAcrossLayers pins the order of one object
-// merged from two snippets, the way opencode merges its own config layers: a key
-// keeps the position where it first appeared (taking the later value), and a
-// later snippet's new keys follow in that snippet's order.
+// merged from two snippets. opencode layers its own config files by appending
+// each layer's permission rules (verified on v2.2.5 with a global and a project
+// opencode.jsonc), so a key a later snippet sets again moves after the earlier
+// snippet's other keys: `*` re-set to deny must come last, or `git status` would
+// still match the earlier `git status: allow`.
 func TestBuildMergedOrdersAnObjectMergedAcrossLayers(t *testing.T) {
 	user, project := t.TempDir(), t.TempDir()
 	writeSnippet(t, user, "opencode-permissions.json", `{"permission": {"bash": {"*": "ask", "git *": "deny"}}}`)
@@ -995,7 +997,7 @@ func TestBuildMergedOrdersAnObjectMergedAcrossLayers(t *testing.T) {
 	if err != nil {
 		t.Fatalf("BuildMerged: %v", err)
 	}
-	assertMemberOrder(t, merged.Content, "*", "git *", "git status")
+	assertMemberOrder(t, merged.Content, "git *", "git status", "*")
 	if !strings.Contains(string(merged.Content), `"*": "deny"`) {
 		t.Errorf("merged = %s, want the project's value for *", merged.Content)
 	}

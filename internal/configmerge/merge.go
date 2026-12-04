@@ -32,9 +32,10 @@ func SnippetNameMatches(pattern, name string) bool {
 }
 
 // deepMerge merges override into base recursively. Objects are merged key by
-// key; any other value in override replaces the base value. A key keeps the
-// position where base had it and a new key follows in override's order, as
-// opencode orders its own merged config layers.
+// key; any other value in override replaces the base value. A key override sets
+// moves after base's other keys, in override's order: opencode layers its own
+// config files by appending each layer's permission rules and lets the last
+// match win, so a re-set key must come after the rules it overrides.
 func deepMerge(base, override *object) *object {
 	result := base.clone()
 	for _, key := range override.keys {
@@ -42,9 +43,9 @@ func deepMerge(base, override *object) *object {
 		// deepMerge(nil, overrideObject) copies the override, so a non-object
 		// base value needs no special case: only the override decides.
 		if overrideObject, ok := value.(*object); ok {
-			result.set(key, deepMerge(result.childObject(key), overrideObject))
-			continue
+			value = deepMerge(result.childObject(key), overrideObject)
 		}
+		result.remove(key)
 		result.set(key, value)
 	}
 	return result

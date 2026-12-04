@@ -215,6 +215,11 @@ func TestReconcileReachesAFixedPoint(t *testing.T) {
 		"null launcher over a keyless agent file":       {live: `{}`, launcher: `null`},
 		"launcher with keys":                            {live: `{"a":1}`, launcher: `{"a":2}`},
 		"launcher that drops its last key":              {base: `{"a":1}`, live: `{"a":1}`, launcher: `{}`},
+		"launcher rules around an agent rule": {
+			base:     `{"p":{"*":"ask","git *":"deny","x":"deny"}}`,
+			live:     `{"p":{"git *":"deny","agent":"allow","*":"ask","x":"deny"}}`,
+			launcher: `{"p":{"new":"ask","*":"ask","git status":"allow","git *":"deny"}}`,
+		},
 	}
 	for name, tc := range cases {
 		live := bytesOrNil(tc.live)
@@ -368,4 +373,27 @@ func TestReconcileKeepsMemberOrder(t *testing.T) {
 		t.Fatalf("Reconcile(reordered live) = %+v, %v; want a write", got, err)
 	}
 	assertMemberOrder(t, got.Content, "*", "git status", "git *")
+}
+
+// TestReconcileInsertsANewLauncherKeyAfterItsPredecessor pins that a launcher
+// key added to an object the agent also wrote into lands right after the
+// launcher key before it, so the agent's own rule keeps its place after the
+// launcher's rules instead of falling between them.
+func TestReconcileInsertsANewLauncherKeyAfterItsPredecessor(t *testing.T) {
+	got, err := Reconcile("opencode.jsonc",
+		[]byte(`{"bash":{"*":"ask","git *":"deny"}}`),
+		[]byte(`{"bash":{"*":"ask","git *":"deny","rm *":"allow"}}`),
+		[]byte(`{"bash":{"*":"ask","git status":"allow","git *":"deny"}}`))
+	if err != nil || got.Action != ReconcileWrite {
+		t.Fatalf("Reconcile = %+v, %v; want a write", got, err)
+	}
+	assertMemberOrder(t, got.Content, "*", "git status", "git *", "rm *")
+
+	got, err = Reconcile("opencode.jsonc", nil,
+		[]byte(`{"bash":{"agent":"allow","b":"deny"}}`),
+		[]byte(`{"bash":{"a":"ask","b":"deny"}}`))
+	if err != nil || got.Action != ReconcileWrite {
+		t.Fatalf("Reconcile = %+v, %v; want a write", got, err)
+	}
+	assertMemberOrder(t, got.Content, "agent", "a", "b")
 }

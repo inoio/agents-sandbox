@@ -103,10 +103,14 @@ default below; `DecodeFile` deliberately carries no fallback format.
 `configmerge` keeps JSON-family object members in source order, because opencode matches a permission
 object's members as last-wins rules. `Decode` yields maps, so a second json5 pass over the same bytes reads
 each object's member names in order (`configmerge.decodeDocument`); a duplicate name keeps its first
-position and its last value, as opencode's JSONC reader builds it, and nesting deeper than 64 levels is a
-parse failure that bounds the extra pass. `BuildMerged` merges in that order: a key stays where it first
-appeared, taking the later snippet's value, and a later snippet's new keys follow in its order, as opencode
-merges its own config layers. `DocumentsEqual` therefore counts JSON-family member order; YAML and TOML
+position and its last value, as a JavaScript object built by opencode's JSONC reader does. The second pass
+never fails where `Decode` succeeded: an object it cannot reread (json5 refuses an empty member name as a
+map key) and every value nested deeper than 16 levels keep key order, which bounds the pass to about 16
+re-reads of the document. `BuildMerged` merges in that order: a key a later snippet sets again moves after
+the earlier snippet's other keys, and a later snippet's new keys follow in its order. That is how opencode
+layers its own config files (verified on v2.2.5: a global and a project `opencode.jsonc` yield the global
+file's permission rules followed by the project file's), so under last-match-wins a re-set rule overrides
+as it would natively. `DocumentsEqual` therefore counts JSON-family member order; YAML and TOML
 documents are ordered by key, so their order never counts.
 
 `homeconfig.ParseHomeSection(data []byte, path string)` stays exported (its tests and
