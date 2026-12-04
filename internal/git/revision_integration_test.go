@@ -4,7 +4,11 @@ package git
 
 import (
 	"path/filepath"
+	"strings"
 	"testing"
+
+	"github.com/go-git/go-git/v5/plumbing"
+	"github.com/stretchr/testify/require"
 
 	"github.com/inoio/agents-sandbox/internal/testutil"
 )
@@ -33,12 +37,14 @@ func TestResolveCommitReadsTheLinkedWorktreeReflog(t *testing.T) {
 	testutil.WriteFile(t, worktree, "second.txt", "second")
 	testutil.RunGit(t, worktree, "add", "second.txt")
 	testutil.RunGit(t, worktree, "commit", "-m", "second")
-	if err := ResolveCommit(worktree, "@{1}"); err != nil {
-		t.Errorf("ResolveCommit(%q, @{1}) = %v, want the prior worktree HEAD", worktree, err)
-	}
+	require.Equal(t,
+		plumbing.NewHash(strings.TrimSpace(testutil.RunGit(t, worktree, "rev-parse", "@{1}"))),
+		resolvedHash(t, worktree, "@{1}"),
+	)
 
 	testutil.RunGit(t, worktree, "checkout", "-b", "next")
-	if err := ResolveCommit(worktree, "@{-1}"); err != nil {
-		t.Errorf("ResolveCommit(%q, @{-1}) = %v, want the previous branch", worktree, err)
-	}
+	require.Equal(t,
+		plumbing.NewHash(strings.TrimSpace(testutil.RunGit(t, worktree, "rev-parse", "@{-1}"))),
+		resolvedHash(t, worktree, "@{-1}"),
+	)
 }

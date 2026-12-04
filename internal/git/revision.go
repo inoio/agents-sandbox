@@ -71,7 +71,7 @@ func branchUpstreamRef(repo *gogit.Repository, branchName string) (string, error
 	if err != nil {
 		return "", err
 	}
-	if branchName == "" || strings.EqualFold(branchName, "HEAD") {
+	if branchName == "" || branchName == "HEAD" {
 		head, err := repo.Head()
 		if err != nil {
 			return "", err
@@ -156,30 +156,49 @@ func parseReflogDepth(text string, minimum int) (int, bool) {
 	return depth, true
 }
 
-// resolveReflogSelector resolves a selector from the worktree's own HEAD
-// reflog. It reads only local files; the repository's storage resolves
-// logs/HEAD to the linked worktree's git dir when there is one.
+// resolveReflogSelector resolves a selector from local reflogs. @{-n} always
+// reads logs/HEAD, where checkout entries live; @{n} reads the current branch's
+// reflog when attached and logs/HEAD when detached, matching git.
 func resolveReflogSelector(repo *gogit.Repository, selector reflogSelector) (string, error) {
-	entries, err := headReflog(repo)
+	if selector.checkout {
+		entries, err := readReflog(repo, "logs/HEAD")
+		if err != nil {
+			return "", err
+		}
+		return previousBranch(entries, selector.depth)
+	}
+	entries, err := depthReflog(repo)
 	if err != nil {
 		return "", err
 	}
-	if selector.checkout {
-		return previousBranch(repo, entries, selector.depth)
-	}
 	if selector.depth >= len(entries) {
-		return "", fmt.Errorf("HEAD reflog has %d entries", len(entries))
+		return "", fmt.Errorf("reflog has %d entries", len(entries))
 	}
 	return entries[selector.depth].newHash.String(), nil
 }
 
-// headReflog returns the HEAD reflog newest first so a depth indexes directly.
-func headReflog(repo *gogit.Repository) ([]reflogEntry, error) {
+// depthReflog selects the reflog @{n} indexes: the current branch's own reflog
+// when attached, or the per-worktree logs/HEAD when detached.
+func depthReflog(repo *gogit.Repository) ([]reflogEntry, error) {
+	head, err := repo.Head()
+	if err != nil {
+		return nil, err
+	}
+	if head.Name().IsBranch() {
+		return readReflog(repo, "logs/"+head.Name().String())
+	}
+	return readReflog(repo, "logs/HEAD")
+}
+
+// readReflog returns path newest first so a depth indexes directly. The
+// repository's storage resolves the path to the linked worktree's git dir where
+// that path is worktree-local.
+func readReflog(repo *gogit.Repository, path string) ([]reflogEntry, error) {
 	storage, ok := repo.Storer.(*filesystem.Storage)
 	if !ok {
 		return nil, errors.New("repository storage cannot expose the reflog")
 	}
-	file, err := storage.Filesystem().Open("logs/HEAD")
+	file, err := storage.Filesystem().Open(path)
 	if err != nil {
 		return nil, err
 	}
@@ -216,24 +235,23 @@ func parseReflogEntry(line string) (reflogEntry, bool) {
 	return reflogEntry{newHash: plumbing.NewHash(fields[1]), message: message}, true
 }
 
-// previousBranch returns the branch checked out before the current one, scanning
-// checkout reflog entries newest first and skipping detached-HEAD sources.
-func previousBranch(repo *gogit.Repository, entries []reflogEntry, depth int) (string, error) {
+// previousBranch returns the source of the n-th most recent checkout. Every
+// checkout entry counts, including detached-HEAD hashes and since-deleted
+// branches; resolution of the selected value is left to the caller, so a
+// deleted ref or bad hash fails there exactly as it does in git.
+func previousBranch(entries []reflogEntry, depth int) (string, error) {
 	seen := 0
 	for _, entry := range entries {
 		from, ok := checkoutSource(entry.message)
 		if !ok {
 			continue
 		}
-		if _, err := repo.Reference(plumbing.NewBranchReferenceName(from), false); err != nil {
-			continue
-		}
 		seen++
 		if seen == depth {
-			return plumbing.NewBranchReferenceName(from).String(), nil
+			return from, nil
 		}
 	}
-	return "", fmt.Errorf("HEAD reflog has no previous branch at depth %d", depth)
+	return "", fmt.Errorf("HEAD reflog has no checkout at depth %d", depth)
 }
 
 func checkoutSource(message string) (string, bool) {

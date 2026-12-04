@@ -44,7 +44,29 @@ func TestResolveCommitResolvesTheCurrentBranchUpstream(t *testing.T) {
 
 	require.NoError(t, ResolveCommit(root, "@{u}"))
 	require.NoError(t, ResolveCommit(root, "@{upstream}"))
+	require.NoError(t, ResolveCommit(root, "@{U}"))
+	require.NoError(t, ResolveCommit(root, "@{UPSTREAM}"))
 	require.NoError(t, ResolveCommit(root, "main@{u}"))
+	require.NoError(t, ResolveCommit(root, "HEAD@{u}"))
+}
+
+func TestResolveCommitUsesTheExactHeadNameForABranch(t *testing.T) {
+	root := testutil.InitRepo(t)
+	repo := openRepo(t, root)
+	head := requireHead(t, repo)
+	setReference(t, repo, plumbing.NewBranchReferenceName("head"), head.Hash())
+	configureUpstream(t, repo, "main", "origin", plumbing.NewBranchReferenceName("main"))
+	configureUpstream(t, repo, "head", "origin", plumbing.NewBranchReferenceName("head"))
+	setReference(t, repo, plumbing.NewRemoteReferenceName("origin", "main"), head.Hash())
+	setReference(t, repo, plumbing.NewRemoteReferenceName("origin", "head"), head.Hash())
+
+	resolved, err := resolveRevision(repo, "head@{u}")
+	require.NoError(t, err)
+	require.Equal(t, "refs/remotes/origin/head", resolved)
+	resolved, err = resolveRevision(repo, "HEAD@{u}")
+	require.NoError(t, err)
+	require.Equal(t, "refs/remotes/origin/main", resolved)
+	require.ErrorIs(t, ResolveCommit(root, "Head@{u}"), ErrRevisionNotFound)
 }
 
 func TestResolveCommitResolvesANamedBranchUpstream(t *testing.T) {
@@ -90,11 +112,42 @@ func TestResolveCommitResolvesARemappedRemoteUpstream(t *testing.T) {
 	head := requireHead(t, repo)
 	configureUpstreamWithFetch(
 		t, repo, "main", "origin", plumbing.NewBranchReferenceName("release"),
+		"+refs/tags/*:refs/tags/*",
 		"+refs/heads/*:refs/remotes/company/*",
 	)
 	setReference(t, repo, plumbing.NewRemoteReferenceName("company", "release"), head.Hash())
 
 	require.NoError(t, ResolveCommit(root, "@{u}"))
+}
+
+func TestResolveCommitReportsAMissingRemote(t *testing.T) {
+	root := testutil.InitRepo(t)
+	repo := openRepo(t, root)
+	setRepoConfig(t, repo, func(cfg *gogitconfig.Config) {
+		cfg.Branches["main"] = branchConfig("main", "origin", plumbing.NewBranchReferenceName("release"))
+	})
+
+	require.ErrorIs(t, ResolveCommit(root, "@{u}"), ErrRevisionNotFound)
+}
+
+func TestResolveCommitReportsANonMatchingFetchRefspec(t *testing.T) {
+	root := testutil.InitRepo(t)
+	repo := openRepo(t, root)
+	configureUpstreamWithFetch(
+		t, repo, "main", "origin", plumbing.NewBranchReferenceName("release"),
+		"+refs/tags/*:refs/tags/*",
+	)
+
+	require.ErrorIs(t, ResolveCommit(root, "@{u}"), ErrRevisionNotFound)
+}
+
+func TestResolveCommitReportsAnUpstreamBranchWithoutItsRef(t *testing.T) {
+	root := testutil.InitRepo(t)
+	repo := openRepo(t, root)
+	configureUpstream(t, repo, "ghost", "origin", plumbing.NewBranchReferenceName("release"))
+	setReference(t, repo, plumbing.NewRemoteReferenceName("origin", "release"), requireHead(t, repo).Hash())
+
+	require.ErrorIs(t, ResolveCommit(root, "ghost@{u}"), ErrRevisionNotFound)
 }
 
 func TestResolveCommitReportsAMissingUpstreamTrackingRef(t *testing.T) {
@@ -120,11 +173,40 @@ func TestResolveCommitReportsABareUpstreamWithoutConfiguration(t *testing.T) {
 	require.ErrorIs(t, ResolveCommit(root, "@{u}"), ErrRevisionNotFound)
 }
 
-func TestResolveCommitResolvesHeadReflogDepths(t *testing.T) {
+// TestResolveCommitResolvesBranchReflogDepths pins that @{n} reads the current
+// branch's reflog, not logs/HEAD: the HEAD reflog here stops one entry short, so
+// a resolver reading it would fail at @{1}.
+func TestResolveCommitResolvesBranchReflogDepths(t *testing.T) {
 	root := testutil.InitRepo(t)
 	repo := openRepo(t, root)
 	initial := requireHead(t, repo).Hash()
 	second := commitFile(t, root, repo, "second.txt")
+
+	writeBranchReflog(t, repo, "main",
+		reflogLine(plumbing.ZeroHash, initial, "commit (initial): initial"),
+		reflogLine(initial, second, "commit: second"),
+	)
+	writeHeadReflog(t, repo,
+		reflogLine(plumbing.ZeroHash, initial, "commit (initial): initial"),
+	)
+
+	resolved, err := resolveRevision(repo, "@{2}")
+	require.Error(t, err)
+	require.Empty(t, resolved)
+	resolved, err = resolveRevision(repo, "@{1}")
+	require.NoError(t, err)
+	require.Equal(t, initial.String(), resolved)
+	require.NoError(t, ResolveCommit(root, "@{0}"))
+	require.NoError(t, ResolveCommit(root, "@{1}"))
+	require.ErrorIs(t, ResolveCommit(root, "@{2}"), ErrRevisionNotFound)
+}
+
+func TestResolveCommitResolvesHeadReflogDepthsWhenDetached(t *testing.T) {
+	root := testutil.InitRepo(t)
+	repo := openRepo(t, root)
+	initial := requireHead(t, repo).Hash()
+	second := commitFile(t, root, repo, "second.txt")
+	require.NoError(t, repo.Storer.SetReference(plumbing.NewHashReference(plumbing.HEAD, second)))
 
 	writeHeadReflog(t, repo,
 		reflogLine(plumbing.ZeroHash, initial, "commit (initial): initial"),
@@ -134,9 +216,7 @@ func TestResolveCommitResolvesHeadReflogDepths(t *testing.T) {
 	resolved, err := resolveRevision(repo, "@{1}")
 	require.NoError(t, err)
 	require.Equal(t, initial.String(), resolved)
-	require.NoError(t, ResolveCommit(root, "@{0}"))
 	require.NoError(t, ResolveCommit(root, "@{1}"))
-	require.ErrorIs(t, ResolveCommit(root, "@{2}"), ErrRevisionNotFound)
 }
 
 func TestResolveCommitReportsAShortReflog(t *testing.T) {
@@ -145,19 +225,25 @@ func TestResolveCommitReportsAShortReflog(t *testing.T) {
 	require.ErrorIs(t, ResolveCommit(root, "@{0}"), ErrRevisionNotFound)
 }
 
-func TestResolveCommitResolvesThePreviousBranch(t *testing.T) {
+func TestResolveCommitResolvesPreviousCheckoutDepth(t *testing.T) {
 	root := testutil.InitRepo(t)
 	repo := openRepo(t, root)
 	head := requireHead(t, repo)
 	setReference(t, repo, plumbing.NewBranchReferenceName("feature"), head.Hash())
 	writeHeadReflog(t, repo,
-		reflogLine(plumbing.ZeroHash, head.Hash(), "checkout: moving from feature to main"),
+		reflogLine(plumbing.ZeroHash, head.Hash(), "checkout: moving from main to feature"),
+		reflogLine(head.Hash(), head.Hash(), "checkout: moving from feature to main"),
 	)
 
-	require.NoError(t, ResolveCommit(root, "@{-1}"))
+	resolved, err := resolveRevision(repo, "@{-1}")
+	require.NoError(t, err)
+	require.Equal(t, "feature", resolved)
+	resolved, err = resolveRevision(repo, "@{-2}")
+	require.NoError(t, err)
+	require.Equal(t, "main", resolved)
 }
 
-func TestResolveCommitReportsAPreviousBranchFromADetachedHead(t *testing.T) {
+func TestResolveCommitResolvesAPreviousDetachedHead(t *testing.T) {
 	root := testutil.InitRepo(t)
 	repo := openRepo(t, root)
 	head := requireHead(t, repo)
@@ -165,17 +251,29 @@ func TestResolveCommitReportsAPreviousBranchFromADetachedHead(t *testing.T) {
 		reflogLine(plumbing.ZeroHash, head.Hash(), "checkout: moving from "+head.Hash().String()+" to main"),
 	)
 
-	require.ErrorIs(t, ResolveCommit(root, "@{-1}"), ErrRevisionNotFound)
+	resolved, err := resolveRevision(repo, "@{-1}")
+	require.NoError(t, err)
+	require.Equal(t, head.Hash().String(), resolved)
+	require.NoError(t, ResolveCommit(root, "@{-1}"))
 }
 
-func TestResolveCommitReportsAMissingPreviousBranch(t *testing.T) {
+// TestResolveCommitCountsDeletedPreviousBranchesAtDepth pins git's depth rule:
+// a since-deleted checkout source still occupies its slot, so @{-1} fails on
+// the missing branch while @{-2} resolves the older checkout.
+func TestResolveCommitCountsDeletedPreviousBranchesAtDepth(t *testing.T) {
 	root := testutil.InitRepo(t)
 	repo := openRepo(t, root)
+	head := requireHead(t, repo)
 	writeHeadReflog(t, repo,
-		reflogLine(plumbing.ZeroHash, requireHead(t, repo).Hash(), "checkout: moving from gone to main"),
+		reflogLine(plumbing.ZeroHash, head.Hash(), "checkout: moving from main to temp"),
+		reflogLine(head.Hash(), head.Hash(), "checkout: moving from temp to main"),
 	)
 
 	require.ErrorIs(t, ResolveCommit(root, "@{-1}"), ErrRevisionNotFound)
+	resolved, err := resolveRevision(repo, "@{-2}")
+	require.NoError(t, err)
+	require.Equal(t, "main", resolved)
+	require.NoError(t, ResolveCommit(root, "@{-2}"))
 }
 
 func TestResolveCommitRejectsMalformedReflogSelectors(t *testing.T) {
@@ -205,7 +303,10 @@ func TestResolveCommitReportsANonRepository(t *testing.T) {
 
 func openRepo(t *testing.T, root string) *gogit.Repository {
 	t.Helper()
-	repo, err := gogit.PlainOpen(root)
+	repo, err := gogit.PlainOpenWithOptions(root, &gogit.PlainOpenOptions{
+		DetectDotGit:          true,
+		EnableDotGitCommonDir: true,
+	})
 	require.NoError(t, err)
 	return repo
 }
@@ -242,27 +343,35 @@ func configureUpstreamWithFetch(
 	repo *gogit.Repository,
 	branchName, remote string,
 	merge plumbing.ReferenceName,
-	fetch string,
+	fetch ...string,
 ) {
 	t.Helper()
 	setRepoConfig(t, repo, func(cfg *gogitconfig.Config) {
-		cfg.Branches[branchName] = &gogitconfig.Branch{
-			Name:        branchName,
-			Remote:      remote,
-			Merge:       merge,
-			Rebase:      "",
-			Description: "",
-		}
+		cfg.Branches[branchName] = branchConfig(branchName, remote, merge)
 		if remote == "." {
 			return
+		}
+		refspecs := make([]gogitconfig.RefSpec, len(fetch))
+		for i, spec := range fetch {
+			refspecs[i] = gogitconfig.RefSpec(spec)
 		}
 		cfg.Remotes[remote] = &gogitconfig.RemoteConfig{
 			Name:   remote,
 			URLs:   []string{"https://example.invalid/repo.git"},
 			Mirror: false,
-			Fetch:  []gogitconfig.RefSpec{gogitconfig.RefSpec(fetch)},
+			Fetch:  refspecs,
 		}
 	})
+}
+
+func branchConfig(name, remote string, merge plumbing.ReferenceName) *gogitconfig.Branch {
+	return &gogitconfig.Branch{
+		Name:        name,
+		Remote:      remote,
+		Merge:       merge,
+		Rebase:      "",
+		Description: "",
+	}
 }
 
 func commitFile(t *testing.T, root string, repo *gogit.Repository, name string) plumbing.Hash {
@@ -292,15 +401,37 @@ func commitFile(t *testing.T, root string, repo *gogit.Repository, name string) 
 
 func writeHeadReflog(t *testing.T, repo *gogit.Repository, lines ...string) {
 	t.Helper()
+	writeReflog(t, repo, "logs/HEAD", lines...)
+}
+
+func writeBranchReflog(t *testing.T, repo *gogit.Repository, branch string, lines ...string) {
+	t.Helper()
+	writeReflog(t, repo, "logs/refs/heads/"+branch, lines...)
+}
+
+func writeReflog(t *testing.T, repo *gogit.Repository, path string, lines ...string) {
+	t.Helper()
 	storage, ok := repo.Storer.(*filesystem.Storage)
 	require.True(t, ok, "test repository must use filesystem storage")
 	fs := storage.Filesystem()
-	require.NoError(t, fs.MkdirAll("logs", 0o755))
-	file, err := fs.Create("logs/HEAD")
+	require.NoError(t, fs.MkdirAll(filepath.Dir(path), 0o755))
+	file, err := fs.Create(path)
 	require.NoError(t, err)
 	_, err = file.Write([]byte(strings.Join(lines, "\n") + "\n"))
 	require.NoError(t, err)
 	require.NoError(t, file.Close())
+}
+
+// resolvedHash returns the commit a revision resolves to through the same
+// mapping ResolveCommit applies.
+func resolvedHash(t *testing.T, root, revision string) plumbing.Hash {
+	t.Helper()
+	repo := openRepo(t, root)
+	resolved, err := resolveRevision(repo, revision)
+	require.NoError(t, err)
+	hash, err := repo.ResolveRevision(plumbing.Revision(resolved))
+	require.NoError(t, err)
+	return *hash
 }
 
 func reflogLine(previous, next plumbing.Hash, message string) string {
