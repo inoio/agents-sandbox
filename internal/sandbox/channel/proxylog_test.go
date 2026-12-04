@@ -8,15 +8,18 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/elazarl/goproxy"
 )
 
 func TestProxyLogShutdownKeepsGenuineWarningsButDropsLocalCancellation(t *testing.T) {
 	callbacks := 0
 	log := &proxyLog{onHandshakeFailure: func(uint16, string) bool { callbacks++; return true }}
 	log.beginShutdown()
-	log.Printf(handshakeFailureWarning, int64(1), "api.example:443", net.ErrClosed)
-	log.Printf(handshakeFailureWarning, int64(1), "api.example:443", context.Canceled)
-	log.Printf(handshakeFailureWarning, int64(1), "api.example:443", errors.New("remote error: tls: bad certificate"))
+	session := &goproxy.ProxyCtx{Session: 1}
+	log.handshakeFailed("api.example:443", net.ErrClosed, session)
+	log.handshakeFailed("api.example:443", context.Canceled, session)
+	log.handshakeFailed("api.example:443", errors.New("remote error: tls: bad certificate"), session)
 	log.Printf("unknown warning without arguments")
 	result := log.close()
 	if result.Warnings != 2 || result.UnattributedHandshakes != 0 || callbacks != 1 {
@@ -40,8 +43,8 @@ func TestProxyLogWritesScrubbedLinesAndCountsThem(t *testing.T) {
 
 	log.Printf("[%03d] WARN: Cannot read response from mitm'd server %v\n", int64(7),
 		errors.New(`Get "https://api.example/v1?key=query-secret": EOF`))
-	log.Printf("[%03d] WARN: Cannot handshake client %v %v\n", int64(8), "160.79.104.10:443",
-		errors.New("remote error: tls: bad certificate; token=error-secret"))
+	log.handshakeFailed("160.79.104.10:443",
+		errors.New("remote error: tls: bad certificate; token=error-secret"), &goproxy.ProxyCtx{Session: 8})
 	result := log.close()
 
 	content, err := os.ReadFile(path)
@@ -188,9 +191,9 @@ func TestProxyLogDoesNotOpenAfterClose(t *testing.T) {
 	}
 }
 
-func TestProxyLogCompletesWebsocketIOWarnings(t *testing.T) {
+func TestProxyLogCompletesUpgradeIOWarnings(t *testing.T) {
 	formats := []string{
-		websocketCopyWarning,
+		upgradeCopyWarning,
 		"[%03d] WARN: Cannot write response header from mitm'd client: %v\n",
 		"[%03d] WARN: Cannot flush response header from mitm'd client: %v\n",
 		"[%03d] WARN: Hijack error: %v\n",
@@ -198,7 +201,7 @@ func TestProxyLogCompletesWebsocketIOWarnings(t *testing.T) {
 	for _, format := range formats {
 		t.Run(format, func(t *testing.T) {
 			log := &proxyLog{}
-			group := log.registerWebsocketRelay(7)
+			group := log.registerUpgradeRelay(7)
 			group.addPendingWarning()
 			log.Printf(format, int64(7), errors.New("connection reset"))
 
@@ -212,13 +215,13 @@ func TestProxyLogCompletesWebsocketIOWarnings(t *testing.T) {
 	}
 }
 
-func TestProxyLogCompletesCancelledWebsocketWarningDuringShutdown(t *testing.T) {
+func TestProxyLogCompletesCancelledUpgradeWarningDuringShutdown(t *testing.T) {
 	log := &proxyLog{}
-	group := log.registerWebsocketRelay(7)
+	group := log.registerUpgradeRelay(7)
 	group.addPendingWarning()
 	log.beginShutdown()
 
-	log.Printf(websocketCopyWarning, int64(7), context.Canceled)
+	log.Printf(upgradeCopyWarning, int64(7), context.Canceled)
 
 	group.mu.Lock()
 	pending := group.pending
@@ -228,14 +231,15 @@ func TestProxyLogCompletesCancelledWebsocketWarningDuringShutdown(t *testing.T) 
 	}
 }
 
-func TestProxyLogRedactsWebsocketUpgradeWriteDetails(t *testing.T) {
+func TestProxyLogRedactsUpgradeUpgradeWriteDetails(t *testing.T) {
 	for _, testCase := range []struct {
 		format string
 		want   string
 	}{
-		{format: websocketWriteHeaderWarning, want: "WebSocket upgrade response"},
-		{format: websocketFlushHeaderWarning, want: "WebSocket upgrade response"},
-		{format: websocketHijackWarning, want: "hand off the WebSocket connection"},
+		{format: upgradeWriteHeaderWarning, want: "protocol upgrade response"},
+		{format: upgradeFlushHeaderWarning, want: "protocol upgrade response"},
+		{format: upgradeHijackWarning, want: "hand off the upgraded connection"},
+		{format: upgradeCopyWarning, want: "relay upgraded connection data"},
 	} {
 		t.Run(testCase.format, func(t *testing.T) {
 			path := filepath.Join(t.TempDir(), "proxy.log")
@@ -261,12 +265,12 @@ func TestProxyLogRedactsWebsocketUpgradeWriteDetails(t *testing.T) {
 	}
 }
 
-func assertProxyLogLeavesPendingWebsocketWarningForMalformedSessionID(t *testing.T) {
+func assertProxyLogLeavesPendingUpgradeWarningForMalformedSessionID(t *testing.T) {
 	t.Helper()
 	logger := &proxyLog{}
-	group := logger.registerWebsocketRelay(7)
+	group := logger.registerUpgradeRelay(7)
 	group.addPendingWarning()
-	logger.Printf(websocketCopyWarning, 7, errors.New("connection reset"))
+	logger.Printf(upgradeCopyWarning, 7, errors.New("connection reset"))
 
 	group.mu.Lock()
 	pending := group.pending
@@ -275,7 +279,7 @@ func assertProxyLogLeavesPendingWebsocketWarningForMalformedSessionID(t *testing
 		t.Fatalf("pending warnings = %d, want malformed session ID not to release a relay", pending)
 	}
 	group.cancelPendingWarning()
-	logger.unregisterWebsocketRelay(7, group)
+	logger.unregisterUpgradeRelay(7, group)
 }
 
 func assertProxyWarningSessionIDRejectsMissingAndUnexpectedValues(t *testing.T) {
@@ -290,41 +294,42 @@ func assertProxyWarningSessionIDRejectsMissingAndUnexpectedValues(t *testing.T) 
 	}
 }
 
-func assertProxyLogIgnoresUnmatchedWebsocketRelayUnregistration(t *testing.T) {
+func assertProxyLogIgnoresUnmatchedUpgradeRelayUnregistration(t *testing.T) {
 	t.Helper()
 	logger := &proxyLog{}
-	registered := logger.registerWebsocketRelay(7)
-	unmatched := newWebsocketRelayGroup()
-	logger.unregisterWebsocketRelay(7, unmatched)
+	registered := logger.registerUpgradeRelay(7)
+	unmatched := newUpgradeRelayGroup()
+	unmatched.retain()
+	logger.unregisterUpgradeRelay(7, unmatched)
 
 	logger.mu.Lock()
-	got := logger.websocketRelays[7]
+	got := logger.upgradeRelays[7]
 	logger.mu.Unlock()
 	if got != registered {
 		t.Fatal("unmatched relay unregistration removed the registered group")
 	}
-	logger.unregisterWebsocketRelay(7, registered)
+	logger.unregisterUpgradeRelay(7, registered)
 	logger.mu.Lock()
-	got = logger.websocketRelays[7]
+	got = logger.upgradeRelays[7]
 	logger.mu.Unlock()
 	if got != nil {
 		t.Error("idle relay group remains registered")
 	}
 }
 
-func TestProxyLogLeavesPendingWebsocketWarningForMalformedSessionID(t *testing.T) {
-	assertProxyLogLeavesPendingWebsocketWarningForMalformedSessionID(t)
+func TestProxyLogLeavesPendingUpgradeWarningForMalformedSessionID(t *testing.T) {
+	assertProxyLogLeavesPendingUpgradeWarningForMalformedSessionID(t)
 }
 
 func TestProxyWarningSessionIDRejectsMissingAndUnexpectedValues(t *testing.T) {
 	assertProxyWarningSessionIDRejectsMissingAndUnexpectedValues(t)
 }
 
-func TestProxyLogIgnoresUnmatchedWebsocketRelayUnregistration(t *testing.T) {
-	assertProxyLogIgnoresUnmatchedWebsocketRelayUnregistration(t)
+func TestProxyLogIgnoresUnmatchedUpgradeRelayUnregistration(t *testing.T) {
+	assertProxyLogIgnoresUnmatchedUpgradeRelayUnregistration(t)
 }
 
-func TestProxyLogReportsAHandshakeWarningWithItsTargetOnly(t *testing.T) {
+func TestProxyLogReportsAHandshakeFailureWithItsSessionAndTarget(t *testing.T) {
 	var sessions []uint16
 	var targets []string
 	log := &proxyLog{onHandshakeFailure: func(session uint16, target string) bool {
@@ -333,7 +338,7 @@ func TestProxyLogReportsAHandshakeWarningWithItsTargetOnly(t *testing.T) {
 		return true
 	}}
 
-	log.Printf("[%03d] WARN: Cannot handshake client %v %v\n", int64(1), "203.0.113.7:443", errors.New("EOF"))
+	log.handshakeFailed("203.0.113.7:443", errors.New("EOF"), &goproxy.ProxyCtx{Session: 1})
 
 	if len(targets) != 1 || targets[0] != "203.0.113.7:443" || len(sessions) != 1 || sessions[0] != 1 {
 		t.Errorf("handshake = sessions %v targets %v, want the session and target", sessions, targets)
@@ -353,7 +358,7 @@ func TestProxyLogClosesAfterTheHandshakeCallbackCompletes(t *testing.T) {
 	}}
 	printfDone := make(chan struct{})
 	go func() {
-		log.Printf(handshakeFailureWarning, int64(4), "api.example:443", errors.New("EOF"))
+		log.handshakeFailed("api.example:443", errors.New("EOF"), &goproxy.ProxyCtx{Session: 4})
 		close(printfDone)
 	}()
 	<-callbackStarted
@@ -374,33 +379,9 @@ func TestProxyLogClosesAfterTheHandshakeCallbackCompletes(t *testing.T) {
 
 func TestProxyLogCountsHandshakeWithoutCallbackAsUnattributed(t *testing.T) {
 	log := &proxyLog{}
-	log.Printf("[%03d] WARN: Cannot handshake client %v %v\n", 1, "203.0.113.7:443", "EOF")
+	log.handshakeFailed("203.0.113.7:443", errors.New("EOF"), &goproxy.ProxyCtx{Session: 1})
 	if result := log.close(); result.UnattributedHandshakes != 1 || result.WriteFailed {
 		t.Errorf("close = %+v, want the missing callback to count an unattributed handshake", result)
-	}
-}
-
-func TestProxyLogRequiresTheHandshakeErrorArgument(t *testing.T) {
-	called := false
-	log := &proxyLog{onHandshakeFailure: func(uint16, string) bool { called = true; return true }}
-	log.Printf(handshakeFailureWarning, int64(1), "api.example:443")
-	result := log.close()
-	if called || result.UnattributedHandshakes != 1 {
-		t.Errorf("close = %+v callback-called=%v, want missing-error warning left unattributed", result, called)
-	}
-}
-
-func TestProxyLogCountsAShortHandshakeWarningAsUnattributed(t *testing.T) {
-	called := false
-	log := &proxyLog{onHandshakeFailure: func(uint16, string) bool { called = true; return true }}
-
-	log.Printf("[%03d] WARN: Cannot handshake client\n", 1)
-
-	if called {
-		t.Error("a handshake warning without its target reported a failure")
-	}
-	if result := log.close(); result.Warnings != 1 || result.UnattributedHandshakes != 1 {
-		t.Errorf("close = %+v, want the warning counted and failure left unattributed", result)
 	}
 }
 
@@ -450,24 +431,6 @@ func TestProxyLogUsesSafeDialErrorCategory(t *testing.T) {
 	}
 }
 
-func TestProxyLogCountsMalformedHandshakeArgumentsAsUnattributed(t *testing.T) {
-	cases := map[string][]any{
-		"bad session type": {"session", "api.example:443", errors.New("EOF")},
-		"missing target":   {int64(1), "", errors.New("EOF")},
-		"bad target type":  {int64(1), 443, errors.New("EOF")},
-	}
-	for name, arguments := range cases {
-		t.Run(name, func(t *testing.T) {
-			log := &proxyLog{}
-			log.Printf(handshakeFailureWarning, arguments...)
-			result := log.close()
-			if result.Warnings != 1 || result.UnattributedHandshakes != 1 {
-				t.Errorf("close = %+v, want malformed handshake counted as unattributed", result)
-			}
-		})
-	}
-}
-
 func TestProxyLogClosesAFileReturnedWithAnOpenError(t *testing.T) {
 	file, err := os.CreateTemp(t.TempDir(), "proxy.log")
 	if err != nil {
@@ -492,7 +455,7 @@ func TestProxyLogBoundsItsOutput(t *testing.T) {
 		t.Fatal(err)
 	}
 	log := &proxyLog{file: file}
-	line, _ := safeProxyWarning("unknown format")
+	line := safeProxyWarning("unknown format")
 	for range 10 {
 		log.writeLineWithinLimit(line, 80)
 	}
@@ -648,5 +611,60 @@ func TestProxyLogReportsCloseFailure(t *testing.T) {
 	result := log.close()
 	if !result.WriteFailed || result.Path != path {
 		t.Errorf("close = %+v, want the close error with the persisted path", result)
+	}
+}
+
+func TestProxyLogCountsAHandshakeFailureWithoutASessionAsUnattributed(t *testing.T) {
+	called := false
+	log := &proxyLog{onHandshakeFailure: func(uint16, string) bool { called = true; return true }}
+
+	log.handshakeFailed("api.example:443", errors.New("EOF"), nil)
+
+	if result := log.close(); called || result.Warnings != 1 || result.UnattributedHandshakes != 1 {
+		t.Errorf("close = %+v callback-called=%v, want the failure counted and left unattributed", result, called)
+	}
+}
+
+func TestProxyLogLeavesGoproxysHandshakeWarningToTheCallback(t *testing.T) {
+	called := false
+	log := &proxyLog{onHandshakeFailure: func(uint16, string) bool { called = true; return true }}
+
+	log.Printf(handshakeFailureWarning, int64(1), "api.example:443", errors.New("EOF"))
+
+	if result := log.close(); called || result.Warnings != 0 || result.UnattributedHandshakes != 0 {
+		t.Errorf("close = %+v callback-called=%v, want goproxy's log line not parsed or counted", result, called)
+	}
+}
+
+func TestProxyLogIgnoresAHandshakeFailureAfterClose(t *testing.T) {
+	log := &proxyLog{}
+	log.close()
+
+	log.handshakeFailed("api.example:443", errors.New("EOF"), &goproxy.ProxyCtx{Session: 1})
+
+	if result := log.close(); result.Warnings != 0 || result.UnattributedHandshakes != 0 {
+		t.Errorf("close = %+v, want a failure after close left out of the snapshot", result)
+	}
+}
+
+func TestProxyLogIgnoresAHandshakeFailureAfterCloseWithoutAttributingIt(t *testing.T) {
+	called := false
+	log := &proxyLog{onHandshakeFailure: func(uint16, string) bool { called = true; return true }}
+	log.close()
+
+	log.handshakeFailed("api.example:443", errors.New("EOF"), &goproxy.ProxyCtx{Session: 1})
+
+	if called {
+		t.Error("a handshake failure after close reached the tunnel attribution")
+	}
+}
+
+func TestProxyLogCountsAClosedConnectionHandshakeFailureOutsideShutdown(t *testing.T) {
+	log := &proxyLog{}
+
+	log.handshakeFailed("api.example:443", net.ErrClosed, &goproxy.ProxyCtx{Session: 1})
+
+	if result := log.close(); result.Warnings != 1 || result.UnattributedHandshakes != 1 {
+		t.Errorf("close = %+v, want a failure outside shutdown counted", result)
 	}
 }

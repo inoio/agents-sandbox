@@ -2,6 +2,7 @@ package channel
 
 import (
 	"errors"
+	"io"
 	"net"
 	"testing"
 )
@@ -67,7 +68,7 @@ func TestProxyConnectionsRejectsAnAcceptRacingWithAbort(t *testing.T) {
 	connections.wait()
 }
 
-func assertProxyConnectionsRejectsUntrackableWebsocketConnections(t *testing.T) {
+func assertProxyConnectionsRejectsUntrackableUpgradedConnections(t *testing.T) {
 	t.Helper()
 	server, client := net.Pipe()
 	defer server.Close()
@@ -77,28 +78,28 @@ func assertProxyConnectionsRejectsUntrackableWebsocketConnections(t *testing.T) 
 	tracked := &proxyConnection{Conn: server, owner: connections}
 	connections.active[tracked] = struct{}{}
 
-	if connections.attachWebsocket("", nil) {
-		t.Fatal("attachWebsocket accepted an empty remote address")
+	if connections.attachUpgrade("", nil) {
+		t.Fatal("attachUpgrade accepted an empty remote address")
 	}
 	connections.stopping = true
-	if connections.attachWebsocket(server.RemoteAddr().String(), nil) {
-		t.Fatal("attachWebsocket accepted a connection after shutdown began")
+	if connections.attachUpgrade(server.RemoteAddr().String(), nil) {
+		t.Fatal("attachUpgrade accepted a connection after shutdown began")
 	}
 	connections.stopping = false
-	if connections.attachWebsocket("different-remote", nil) {
-		t.Fatal("attachWebsocket matched an unrelated remote address")
+	if connections.attachUpgrade("different-remote", nil) {
+		t.Fatal("attachUpgrade matched an unrelated remote address")
 	}
 }
 
-func assertProxyConnectionRejectsIOAfterWebsocketRelayShutdown(t *testing.T) {
+func assertProxyConnectionRejectsIOAfterUpgradeRelayShutdown(t *testing.T) {
 	t.Helper()
 	client, peer := net.Pipe()
 	defer peer.Close()
 
-	relay := newWebsocketRelay(7, &proxyLog{})
+	relay := newUpgradeRelay(7, &proxyLog{})
 	relay.setClient(client)
 	connection := &proxyConnection{Conn: client}
-	connection.setWebsocketRelay(relay)
+	connection.setUpgradeRelay(relay)
 	relay.shutdown()
 
 	if _, err := connection.Read(make([]byte, 1)); !errors.Is(err, net.ErrClosed) {
@@ -109,10 +110,37 @@ func assertProxyConnectionRejectsIOAfterWebsocketRelayShutdown(t *testing.T) {
 	}
 }
 
-func TestProxyConnectionsRejectsUntrackableWebsocketConnections(t *testing.T) {
-	assertProxyConnectionsRejectsUntrackableWebsocketConnections(t)
+func TestProxyConnectionsRejectsUntrackableUpgradedConnections(t *testing.T) {
+	assertProxyConnectionsRejectsUntrackableUpgradedConnections(t)
 }
 
-func TestProxyConnectionRejectsIOAfterWebsocketRelayShutdown(t *testing.T) {
-	assertProxyConnectionRejectsIOAfterWebsocketRelayShutdown(t)
+func TestProxyConnectionRejectsIOAfterUpgradeRelayShutdown(t *testing.T) {
+	assertProxyConnectionRejectsIOAfterUpgradeRelayShutdown(t)
+}
+
+func TestProxyConnectionShutsDownItsRelay(t *testing.T) {
+	for name, end := range map[string]func(*proxyConnection){
+		"close": func(connection *proxyConnection) { _ = connection.Close() },
+		"abort": func(connection *proxyConnection) { connection.abort() },
+	} {
+		t.Run(name, func(t *testing.T) {
+			client, clientPeer := net.Pipe()
+			defer clientPeer.Close()
+			upstream, upstreamPeer := net.Pipe()
+			defer upstreamPeer.Close()
+			owner := &proxyConnections{active: map[*proxyConnection]struct{}{}}
+			owner.workers.Add(1)
+			connection := &proxyConnection{Conn: client, owner: owner}
+			owner.active[connection] = struct{}{}
+			relay := newUpgradeRelay(7, &proxyLog{})
+			relay.setUpstream(upstream)
+			connection.setUpgradeRelay(relay)
+
+			end(connection)
+
+			if _, err := upstreamPeer.Write([]byte("x")); !errors.Is(err, io.ErrClosedPipe) {
+				t.Errorf("upstream write after %s = %v, want the relay's upstream closed", name, err)
+			}
+		})
+	}
 }
