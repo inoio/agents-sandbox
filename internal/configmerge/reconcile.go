@@ -103,16 +103,7 @@ func decodeOrEmpty(configPath string, data []byte) (*object, error) {
 		// gomutants:disable-next-line RETURN_ZERO reason="an empty document is only read, never written into, so a nil object reads the same"
 		return newObject(), nil
 	}
-	document, err := decodeSnippet(configPath, data)
-	if err != nil {
-		return document, err
-	}
-	if document == nil {
-		// A top-level null decodes to a nil object without an error; it has no
-		// keys, so it must not reach a caller that writes into it.
-		return newObject(), nil
-	}
-	return document, nil
+	return decodeSnippet(configPath, data)
 }
 
 // applyLauncherKeys returns live with every key of launcher set to the
@@ -133,9 +124,9 @@ func applyLauncherKeys(base, live, launcher *object) *object {
 			}
 			continue
 		}
-		liveTable := live.childObject(key)
-		if launcherTable, ok := value.(*object); ok && liveTable != nil {
-			value = applyLauncherKeys(base.childObject(key), liveTable, launcherTable)
+		// A launcher table over no live table comes out as the launcher table.
+		if launcherTable, ok := value.(*object); ok {
+			value = applyLauncherKeys(base.childObject(key), live.childObject(key), launcherTable)
 		}
 		result.set(key, value)
 	}
@@ -182,7 +173,7 @@ func launcherOrder(live, launcher *object) []string {
 	for _, key := range held {
 		isHeld[key] = true
 	}
-	order := make([]string, 0, live.len()+launcher.len())
+	var order []string
 	next := 0
 	for _, key := range live.orderedKeys() {
 		if !isHeld[key] {

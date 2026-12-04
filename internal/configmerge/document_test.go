@@ -20,12 +20,15 @@ func TestDecodeDocumentKeepsJSON5SourceOrder(t *testing.T) {
 // TestDecodeDocumentOrdersYAMLByKey pins that YAML keeps its key-sorted order,
 // as its encoder writes it.
 func TestDecodeDocumentOrdersYAMLByKey(t *testing.T) {
-	document, err := decodeSnippet("config.yaml", []byte("b: 1\na: 2\n"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	if strings.Join(document.keys, ",") != "a,b" {
-		t.Errorf("keys = %v, want a,b", document.keys)
+	// The flow form is also valid JSON, so only the format decides its order.
+	for _, data := range []string{"b: 1\na: 2\n", `{"b": 1, "a": 2}`} {
+		document, err := decodeSnippet("config.yaml", []byte(data))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if strings.Join(document.keys, ",") != "a,b" {
+			t.Errorf("%q: keys = %v, want a,b", data, document.keys)
+		}
 	}
 }
 
@@ -42,7 +45,8 @@ func TestDecodeDocumentKeepsKeyOrderPastTheDepthBound(t *testing.T) {
 		}
 		return document
 	}
-	cases := map[int]string{maxOrderedDepth: "b,a", maxOrderedDepth + 1: "a,b", 200: "a,b"}
+	// The bound is 16 levels, as the decoding spec states.
+	cases := map[int]string{16: "b,a", 17: "a,b", 200: "a,b"}
 	for depth, want := range cases {
 		document, err := decodeSnippet("x.json", nested(depth))
 		if err != nil {
@@ -58,12 +62,12 @@ func TestDecodeDocumentKeepsKeyOrderPastTheDepthBound(t *testing.T) {
 // reread for its order (it refuses an empty member name as a map key) still
 // decodes, in key order, while its siblings keep source order.
 func TestDecodeDocumentAcceptsAnEmptyMemberName(t *testing.T) {
-	document := objectOf(t, `{"z": {"y": 1, "": 2}, "b": {"d": 1, "c": 2}}`)
+	document := objectOf(t, `{"z": {"y": 1, "": 2, "a": 3}, "b": {"d": 1, "c": 2}}`)
 	if strings.Join(document.keys, ",") != "z,b" {
 		t.Errorf("keys = %v, want z,b", document.keys)
 	}
-	if got := strings.Join(document.childObject("z").keys, ","); got != ",y" {
-		t.Errorf("z keys = %q, want the key order of \"\" and y", got)
+	if got := strings.Join(document.childObject("z").keys, ","); got != ",a,y" {
+		t.Errorf("z keys = %q, want the key order of \"\", a, and y", got)
 	}
 	if got := strings.Join(document.childObject("b").keys, ","); got != "d,c" {
 		t.Errorf("b keys = %s, want d,c", got)
@@ -123,5 +127,57 @@ func TestDecodeDocumentKeepsArraysPastTheDepthBound(t *testing.T) {
 	}
 	if item, _ := items[0].(*object); item == nil || strings.Join(item.keys, ",") != "a,b" {
 		t.Errorf("array item = %v, want an object in key order a,b", items[0])
+	}
+}
+
+// TestDecodeDocumentCountsAnArrayAsOneLevel pins that an array is one nesting
+// level: an object inside an array keeps source order down to level 16.
+func TestDecodeDocumentCountsAnArrayAsOneLevel(t *testing.T) {
+	// objects levels hold the array, the array is one more level, and the
+	// object inside it one more again.
+	itemKeys := func(objects int) string {
+		data := strings.Repeat(`{"o":`, objects-1) + `{"o":[{"b":1,"a":2}]}` + strings.Repeat("}", objects-1)
+		document := objectOf(t, data)
+		for document.childObject("o") != nil {
+			document = document.childObject("o")
+		}
+		items, _ := document.values["o"].([]any)
+		item, _ := items[0].(*object)
+		return strings.Join(item.keys, ",")
+	}
+	if got := itemKeys(14); got != "b,a" {
+		t.Errorf("item at level 16: keys = %s, want source order b,a", got)
+	}
+	if got := itemKeys(15); got != "a,b" {
+		t.Errorf("item at level 17: keys = %s, want key order a,b", got)
+	}
+}
+
+// TestObjectsEqualCountsOrderOnlyWhereItIsKnown pins the comparison rules: a
+// known order must match, an unknown order on either side compares members
+// only, and a member's kind must match.
+func TestObjectsEqualCountsOrderOnlyWhereItIsKnown(t *testing.T) {
+	unknown := func(document string) *object {
+		decoded, err := decodeSnippet("x.yaml", []byte(document))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return decoded
+	}
+	cases := map[string]struct {
+		a, b *object
+		want bool
+	}{
+		"known order differs":             {objectOf(t, `{"b":1,"a":2}`), objectOf(t, `{"a":2,"b":1}`), false},
+		"unknown order, same members":     {unknown("a: x\nb: y\n"), objectOf(t, `{"b":"y","a":"x"}`), true},
+		"unknown order, a member more":    {unknown("a: x\n"), objectOf(t, `{"b":"y","a":"x"}`), false},
+		"unknown order, other member":     {unknown("a: x\nc: y\n"), objectOf(t, `{"b":"y","a":"x"}`), false},
+		"an object against a scalar":      {objectOf(t, `{"a":{}}`), objectOf(t, `{"a":1}`), false},
+		"an empty array against a scalar": {objectOf(t, `{"a":[]}`), objectOf(t, `{"a":"x"}`), false},
+	}
+	for name, tc := range cases {
+		if got := objectsEqual(tc.a, tc.b); got != tc.want {
+			t.Errorf("%s: objectsEqual = %v, want %v", name, got, tc.want)
+		}
 	}
 }

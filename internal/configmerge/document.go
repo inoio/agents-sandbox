@@ -39,9 +39,6 @@ func newObject() *object {
 }
 
 func (o *object) len() int {
-	if o == nil {
-		return 0
-	}
 	return len(o.keys)
 }
 
@@ -124,14 +121,11 @@ func plainValue(value any) any {
 	}
 }
 
-// objectsEqual reports whether a and b hold the same members in the same order;
+// objectsEqual reports whether a and b, both non-nil, hold the same members in the same order;
 // when either one's order is unknown, the same members in any order. Otherwise
 // a written object whose order cannot be read back would never compare equal
 // to what was written, and Reconcile would rewrite it on every run.
 func objectsEqual(a, b *object) bool {
-	if a == nil || b == nil {
-		return a == b
-	}
 	if a.orderUnknown || b.orderUnknown {
 		if a.len() != b.len() ||
 			slices.ContainsFunc(a.keys, func(key string) bool { _, held := b.get(key); return !held }) {
@@ -163,15 +157,15 @@ func valuesEqual(a, b any) bool {
 
 // decodeSnippet decodes data in the format name's extension implies,
 // defaulting an unknown extension to the JSON family: a best-effort parse the
-// caller skips on failure. A top-level null decodes to a nil object without an
-// error.
+// caller skips on failure. A top-level null decodes to an object without
+// members.
 func decodeSnippet(name string, data []byte) (*object, error) {
 	format, ok := configdecode.FormatFor(name)
 	if !ok {
 		format = configdecode.FormatJSON
 	}
 	plain, err := configdecode.Decode(format, data)
-	if err != nil || plain == nil {
+	if err != nil {
 		return nil, err
 	}
 	if format != configdecode.FormatJSON {
@@ -223,6 +217,7 @@ type sourceKey struct {
 
 func (key *sourceKey) UnmarshalText(text []byte) error {
 	key.name = string(text)
+	// gomutants:disable-next-line INTEGER_INCREMENT reason="only the rising order of positions counts, and any positive step keeps it"
 	key.position = memberSequence.Add(1)
 	return nil
 }
@@ -281,10 +276,14 @@ func valueInSourceOrder(raw rawValue, plain any, depth int) any {
 }
 
 func arrayInSourceOrder(raw []byte, plain []any, depth int) []any {
-	var items []rawValue
-	if depth > maxOrderedDepth || json5.Unmarshal(raw, &items) != nil || len(items) != len(plain) {
+	// gomutants:disable-next-line EXPRESSION_REMOVE,CONDITIONALS_BOUNDARY reason="an object below re-checks the depth itself, so this bound only caps the re-reads of deep arrays; the decoded result is the same"
+	if depth > maxOrderedDepth {
 		return arrayByKey(plain)
 	}
+	// raw is the array plain was decoded from, so it rereads without error and
+	// to as many items.
+	var items []rawValue
+	_ = json5.Unmarshal(raw, &items)
 	result := make([]any, len(items))
 	for index, item := range items {
 		result[index] = valueInSourceOrder(item, plain[index], depth)

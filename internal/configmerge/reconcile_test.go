@@ -103,6 +103,10 @@ func TestReconcile(t *testing.T) {
 			base: `{"p":{"a":1},"m":"x"}`, live: `{"p":{"a":1},"m":"x","t":"dark"}`, launcher: `{"m":"x"}`,
 			want: ReconcileWrite, wantContent: `{"m":"x","t":"dark"}`,
 		},
+		"a dropped table the agent turned into a scalar is removed": {
+			base: `{"p":{"a":1}}`, live: `{"p":"x","t":"dark"}`, launcher: `{"t":"dark"}`,
+			want: ReconcileWrite, wantContent: `{"t":"dark"}`,
+		},
 		"a dropped scalar the agent turned into a table is removed": {
 			base: `{"p":"x"}`, live: `{"p":{"a":1},"t":"dark"}`, launcher: `{"t":"dark"}`,
 			want: ReconcileWrite, wantContent: `{"t":"dark"}`,
@@ -281,7 +285,7 @@ func TestReconcileReportsAMarshalFailure(t *testing.T) {
 	if err == nil {
 		t.Fatal("Reconcile over an unmarshalable value = nil error, want the marshal failure")
 	}
-	if !strings.Contains(err.Error(), "unsupported value") {
+	if err.Error() != "json: unsupported value: NaN" {
 		t.Errorf("Reconcile error = %v, want the marshal failure", err)
 	}
 }
