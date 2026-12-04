@@ -126,6 +126,12 @@ start, which may recreate the sandbox.
 If agents-sandbox cannot attribute a secret to a destination, it leaves the secret in the sandbox home rather than
 guessing where it is safe to send.
 
+If your project config already defines a secret of the same name (in `.agents-sandbox/env.secret.yaml` or the legacy
+`env.secret`), learn mode does not write it, nor an agent config file that references it: the per-slug config would
+hand the project's secret to every clone of the repository. The report names the way out: move the secret into your
+user config with `agents-sandbox config harden` (or by hand, for a legacy `env.secret` entry), then change the agent
+config in a new learning session.
+
 If an agent's own login stored an API key in plain text in the sandbox home, for example `codex login --with-api-key`
 with a real key or an API key claude-code keeps as `primaryApiKey` in `~/.claude.json`, learn mode proposes to move it
 out: the key becomes an env secret in your per-slug config, and codex's `~/.codex/auth.json` is provisioned from the
