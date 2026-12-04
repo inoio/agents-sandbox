@@ -230,7 +230,7 @@ OS keyring written by `msb registry login` → the microsandbox config's
 `registries.hosts.<host>.auth` → Docker's `~/.docker/config.json` credential helpers. A managed
 `registries.hosts.<host>.auth` takes precedence over all of them, including explicit SDK auth, and a
 managed `auth: null` forces anonymous access. Passing `WithRegistryAuth` would *override* that richer
-lookup rather than feed it. The launcher does not use msb's pull path at all: `translate.go`'s drift
+lookup rather than feed it. The launcher does not normally use msb's pull path at all: `translate.go`'s drift
 register records `PullPolicy`, `RegistryAuth`, `RegistryCACerts` and `RegistryInsecure` as
 deliberately unset because the image stage normally guarantees the runtime image is already cached
 (`Image.Load` after the Docker build, see `specs/runner-image/image-cache-refresh.md`). The exception
