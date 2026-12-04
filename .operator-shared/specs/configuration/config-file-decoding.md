@@ -1,6 +1,6 @@
 ---
 description: Contract for reading and decoding launcher, home-manifest, and agent snippet config files - one `configdecode` core (`FindFile`/`FormatFor`/`Decode`/`DecodeFile`/`DecodeData`) over `configread`'s bounded read, `configpaths`' extension vocabulary, and `projectguard`'s approved-bytes check, with each loader's accepted-format set, error label, and parse-failure policy kept explicit rather than copied.
-read_if: Changing how a config file is read, classified, or JSON5/JSONC-normalized in `homeconfig`, `viperconfig` (`mergeDir`, `ParseLayerSettings`, the owner scan `layerSetsKey`), or `configmerge`; adding a config format; touching the launcher read path's YAML parser (viper's `yaml/v3` vs our `yaml/v4`), the `MergeConfig` -> `MergeConfigMap` seam, `configdecode.FindFile`'s approved-file refusal, or the project-config trust projection's `AllSettings`; or diagnosing a file one loader accepts and another rejects.
+read_if: Changing JSON-family member order in `configmerge` (`decodeSnippet`, `DocumentsEqual`); changing how a config file is read, classified, or JSON5/JSONC-normalized in `homeconfig`, `viperconfig` (`mergeDir`, `ParseLayerSettings`, the owner scan `layerSetsKey`), or `configmerge`; adding a config format; touching the launcher read path's YAML parser (viper's `yaml/v3` vs our `yaml/v4`), the `MergeConfig` -> `MergeConfigMap` seam, `configdecode.FindFile`'s approved-file refusal, or the project-config trust projection's `AllSettings`; or diagnosing a file one loader accepts and another rejects.
 ---
 
 # Config-file reading and decoding
@@ -101,21 +101,14 @@ other site reads a discovered host file and uses `DecodeFile`. `configmerge` rea
 default below; `DecodeFile` deliberately carries no fallback format.
 
 `configmerge` keeps JSON-family object members in source order, because opencode matches a permission
-object's members as last-wins rules. `Decode` yields maps, so a second json5 pass over the same bytes reads
-each object's member names in order (`configmerge.decodeDocument`); a duplicate name keeps its first
-position and its last value, as a JavaScript object built by opencode's JSONC reader does. The second pass
-never fails where `Decode` succeeded: an object it cannot reread (json5 refuses an empty member name as a
-map key), with everything nested in it, and every value nested deeper than 16 levels keep key order, which
-bounds the pass to about 16 re-reads of the document. `BuildMerged` merges in that order: a key a later snippet sets again moves after
-the earlier snippet's other keys, and a later snippet's new keys follow in its order, so a later snippet's
-rule takes precedence. Within one permission key this matches how opencode 2.x layers its own config files
-(verified on v2.2.5: a global and a project `opencode.jsonc` yield the global file's rules followed by the
-project file's). Two limits are known and predate member order: one merged object cannot express native
-layering when a later snippet adds a wildcard key (`permission."*"`) beside a re-set tool key, whose earlier
-rules then still follow the wildcard; and opencode 1.x layers its own files with remeda `mergeDeep`, which
-keeps a re-set key's first position, so for the v1 profile the later snippet wins where 1.x natively would
-let the earlier position stand. `DocumentsEqual` therefore counts JSON-family member order; YAML and TOML
-documents are ordered by key, so their order never counts.
+object's members as last-wins rules. `Decode` yields maps, so `configmerge.decodeSnippet` reads each
+object's member names in order with a second json5 pass over the same bytes. A duplicate name keeps its
+first position and its last value, as a JavaScript object built by opencode's JSONC reader does. The second
+pass never fails where `Decode` succeeded: an object it cannot reread (json5 refuses an empty member name as
+a map key), with everything nested in it, and every value nested deeper than 16 levels keep key order,
+which bounds the pass to about 16 re-reads of the document. `DocumentsEqual` therefore counts JSON-family
+member order; YAML and TOML documents are ordered by key, so their order never counts. How merge and
+reconcile place members is `specs/configuration/main-config-ownership.md`.
 
 `homeconfig.ParseHomeSection(data []byte, path string)` stays exported (its tests and
 `FuzzParseHomeSection` call it) as a thin `FormatYAML`-only decode into the shared `homeSection` extractor, so

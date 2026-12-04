@@ -20,7 +20,7 @@ func TestDecodeDocumentKeepsJSON5SourceOrder(t *testing.T) {
 // TestDecodeDocumentOrdersYAMLByKey pins that YAML keeps its key-sorted order,
 // as its encoder writes it.
 func TestDecodeDocumentOrdersYAMLByKey(t *testing.T) {
-	document, err := decodeDocument("config.yaml", []byte("b: 1\na: 2\n"))
+	document, err := decodeSnippet("config.yaml", []byte("b: 1\na: 2\n"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -44,7 +44,7 @@ func TestDecodeDocumentKeepsKeyOrderPastTheDepthBound(t *testing.T) {
 	}
 	cases := map[int]string{maxOrderedDepth: "b,a", maxOrderedDepth + 1: "a,b", 200: "a,b"}
 	for depth, want := range cases {
-		document, err := decodeDocument("x.json", nested(depth))
+		document, err := decodeSnippet("x.json", nested(depth))
 		if err != nil {
 			t.Fatalf("depth %d: %v", depth, err)
 		}
@@ -71,13 +71,14 @@ func TestDecodeDocumentAcceptsAnEmptyMemberName(t *testing.T) {
 }
 
 // TestDecodeDocumentKeepsOrderUnderConcurrentDecodes pins that decodes running
-// at the same time each keep their own source order.
+// at the same time each keep their own source order. A non-atomic sequence is
+// caught reliably only under -race (make test-race).
 func TestDecodeDocumentKeepsOrderUnderConcurrentDecodes(t *testing.T) {
 	var group sync.WaitGroup
 	for range 8 {
 		group.Go(func() {
 			for range 50 {
-				document, err := decodeDocument("x.json", []byte(`{"c":1,"a":2,"b":{"z":1,"y":2}}`))
+				document, err := decodeSnippet("x.json", []byte(`{"c":1,"a":2,"b":{"z":1,"y":2}}`))
 				if err != nil {
 					t.Error(err)
 					return

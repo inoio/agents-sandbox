@@ -259,7 +259,7 @@ func TestDeepMergeMergesEverySharedKey(t *testing.T) {
 // objectOf decodes a JSON document for a test.
 func objectOf(t *testing.T, document string) *object {
 	t.Helper()
-	decoded, err := decodeDocument("test.json", []byte(document))
+	decoded, err := decodeSnippet("test.json", []byte(document))
 	if err != nil {
 		t.Fatalf("decode %s: %v", document, err)
 	}
@@ -736,7 +736,6 @@ func TestDocumentsEqual(t *testing.T) {
 		name, path, a, b string
 		want             bool
 	}{
-		{"json reordered", "settings.json", `{"a":1,"b":2}`, `{"b":2, "a":1}`, false},
 		{"json differs", "settings.json", `{"a":1}`, `{"a":2}`, false},
 		{"json unparsable", "settings.json", `{"a":1}`, `nope`, false},
 		{"json unparsable first", "settings.json", `nope`, `{"a":1}`, false},

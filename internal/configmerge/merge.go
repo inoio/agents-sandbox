@@ -7,6 +7,7 @@ package configmerge
 
 import (
 	"encoding/json"
+	"errors"
 	"os"
 	"path/filepath"
 	"slices"
@@ -121,13 +122,6 @@ func scanSnippets(dirs []string, pattern string) (*object, []string, []SkippedSn
 	return merged, sources, skipped
 }
 
-// decodeSnippet decodes data in the format name's extension implies, defaulting
-// an unknown extension to the JSON family: a best-effort parse the caller skips
-// on failure.
-func decodeSnippet(name string, data []byte) (*object, error) {
-	return decodeDocument(name, data)
-}
-
 // SkippedSnippet is a snippet file that matched the agent's pattern but could
 // not be read or parsed, so it was left out of the merged config. Err carries
 // the read or parse failure.
@@ -187,6 +181,10 @@ func marshalConfig(configPath string, merged *object) ([]byte, error) {
 // both JSON5 and JSONC readers accept.
 func marshalJSONConfig(merged *object) ([]byte, error) {
 	data, err := json.MarshalIndent(merged, "", "  ")
+	if marshalerErr, ok := errors.AsType[*json.MarshalerError](err); ok {
+		// Report the value that failed, not the internal type that wrapped it.
+		err = marshalerErr.Unwrap()
+	}
 	if err != nil {
 		return nil, err
 	}

@@ -16,9 +16,8 @@ import (
 
 // maxOrderedDepth bounds how deeply member order is recovered. Recovering it
 // re-reads each nested value, so the cost grows with depth times size; a value
-// nested deeper keeps key order, as every member did before order was kept.
-// opencode's order-sensitive objects (permission rules) sit within the first few
-// levels.
+// nested deeper keeps key order. opencode's order-sensitive objects (permission
+// rules) sit within the first few levels.
 const maxOrderedDepth = 16
 
 // object is a config object that keeps its members in order. A JSON-family
@@ -198,10 +197,11 @@ func valuesEqual(a, b any) bool {
 	}
 }
 
-// decodeDocument decodes data in the format name's extension implies,
-// defaulting an unknown extension to the JSON family. A top-level null decodes
-// to a nil object without an error.
-func decodeDocument(name string, data []byte) (*object, error) {
+// decodeSnippet decodes data in the format name's extension implies,
+// defaulting an unknown extension to the JSON family: a best-effort parse the
+// caller skips on failure. A top-level null decodes to a nil object without an
+// error.
+func decodeSnippet(name string, data []byte) (*object, error) {
 	format, ok := configdecode.FormatFor(name)
 	if !ok {
 		format = configdecode.FormatJSON
