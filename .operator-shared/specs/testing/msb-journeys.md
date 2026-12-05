@@ -556,14 +556,16 @@ drives opencode2, the profile with a serve daemon, and every other harness carri
 with one commit (through go-git; no host `git` binary). The launcher-observable effects it asserts:
 
 - the launcher reports the created worktree and its guest directory, and a relaunch with the same name
-  reports reusing that same directory;
+  reports reusing that same directory and works in it again;
 - the host checkout's git dir registers the guest worktree, its `gitdir` pointing at the guest directory
   (the side effect `specs/worktrees/worktree-layout.md` documents);
 - the agent's tool write to a **relative** path lands in the guest worktree, read through a shell client,
   and not in the host project. The harness resolves a relative path against its working directory, so this
-  is what shows the attach target is the worktree, not `/workspace`.
+  is what shows the attach target is the worktree, not `/workspace`. The shell client is a check's aside:
+  the journey's active client is restored after it;
+- removing the worktree from a shell in the VM, the cleanup the docs direct, drops the host registration too.
 
-The worktree name carries a token unique to the suite run, because the guest worktree lives in the reused
+The worktree name is generated per run, at the first launch, because the guest worktree lives in the reused
 home volume; the name stays out of the step names, which the catalogue records. `--worktree` needs a
 daemon-based agent, so the TUI-only profiles carry that exemption; opencode supports it too and is not
 driven yet.

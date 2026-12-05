@@ -25,6 +25,8 @@ func TestWorktreeSessionJourneyCreatesWritesAndReuses(t *testing.T) {
 		"registers the guest worktree",
 		"is in the agent's worktree and not in the host project",
 		"reports it reuses the worktree",
+		"removes the worktree from a shell in the VM",
+		"no longer registers the worktree",
 	} {
 		if !strings.Contains(steps, want) {
 			t.Errorf("no step naming %q in:\n%s", want, steps)
@@ -33,8 +35,9 @@ func TestWorktreeSessionJourneyCreatesWritesAndReuses(t *testing.T) {
 	if len(worktreeSessionJourney.Harnesses) != 1 || worktreeSessionJourney.Harnesses[0] != opencode2AgentName {
 		t.Fatalf("harnesses = %v, want opencode2 only", worktreeSessionJourney.Harnesses)
 	}
-	if strings.ContainsAny(worktreeName, "/_ ") || worktreeName != strings.ToLower(worktreeName) {
-		t.Errorf("worktree name %q is no slug", worktreeName)
+	name := newWorktreeName()
+	if strings.ContainsAny(name, "/_ ") || name != strings.ToLower(name) {
+		t.Errorf("worktree name %q is no slug", name)
 	}
 }
 
@@ -91,20 +94,24 @@ func worktreeLauncher(t *testing.T, line string) *driver.Session {
 }
 
 func TestStepWaitWorktreeStoresAndPinsTheDirectory(t *testing.T) {
-	created := worktreeLauncher(t, `created worktree "`+worktreeName+`": /guest/wt`)
-	c := &Context{TB: t, Session: created}
+	const name = "journey-wt-test"
+	created := worktreeLauncher(t, `created worktree "`+name+`": /guest/wt`)
+	c := &Context{TB: t, Session: created, WorktreeName: name}
 
 	if err := StepWaitWorktree(worktreeCreated).Run(c); err != nil || c.WorktreeDir != "/guest/wt" {
 		t.Fatalf("created: dir = %q (%v), want /guest/wt", c.WorktreeDir, err)
 	}
 
-	c.Session = worktreeLauncher(t, `reusing existing worktree "`+worktreeName+`": /guest/elsewhere`)
+	c.Session = worktreeLauncher(t, `reusing existing worktree "`+name+`": /guest/elsewhere`)
 	err := StepWaitWorktree(worktreeReused).Run(c)
 	if err == nil || !strings.Contains(err.Error(), "want the created /guest/wt") {
 		t.Errorf("a reuse at another directory: %v", err)
 	}
 	if err := StepWaitWorktree(worktreeCreated).Run(&Context{TB: t}); err == nil {
 		t.Error("no session: got nil error")
+	}
+	if err := StepWaitWorktree(worktreeCreated).Run(&Context{TB: t, Session: created}); err == nil {
+		t.Error("no worktree name: got nil error")
 	}
 }
 
@@ -230,5 +237,78 @@ func TestStepAssertWorktreeFileReadsTheGuestWorktree(t *testing.T) {
 	err := StepAssertWorktreeFile(worktreeFile, worktreeFileContent).Run(worktreeShellContext(t, "other"))
 	if err == nil || !strings.Contains(err.Error(), "does not hold") {
 		t.Errorf("another content in the worktree: %v", err)
+	}
+}
+
+func TestStepAssertWorktreeFileKeepsTheActiveClient(t *testing.T) {
+	c := worktreeShellContext(t, worktreeFileContent)
+	active := worktreeLauncher(t, "the harness")
+	c.Session, c.Clients = active, []*driver.Session{active}
+
+	if err := StepAssertWorktreeFile(worktreeFile, worktreeFileContent).Run(c); err != nil {
+		t.Fatal(err)
+	}
+
+	if c.Session != active || len(c.Clients) != 1 {
+		t.Errorf("active client %p of %d, want the harness %p alone", c.Session, len(c.Clients), active)
+	}
+}
+
+func TestStepAssertWorktreeUnregisteredOnHost(t *testing.T) {
+	project := t.TempDir()
+	registration := filepath.Join(project, ".git", "worktrees", "wt")
+	if err := os.MkdirAll(registration, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(registration, "gitdir"), []byte("/guest/wt/.git\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	c := &Context{TB: t, Project: project, WorktreeDir: "/guest/wt"}
+
+	err := StepAssertWorktreeUnregisteredOnHost().Run(c)
+	if err == nil || !strings.Contains(err.Error(), "still registers") {
+		t.Errorf("a registration left: %v", err)
+	}
+
+	if err := os.RemoveAll(registration); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := StepAssertWorktreeUnregisteredOnHost().Run(c); err != nil {
+		t.Errorf("the registration removed: %v", err)
+	}
+	if err := StepAssertWorktreeUnregisteredOnHost().Run(&Context{TB: t, Project: project}); err == nil {
+		t.Error("no worktree directory: got nil error")
+	}
+}
+
+func TestStepRemoveWorktreeInGuestRunsTheGuestRemoval(t *testing.T) {
+	removal := func(t *testing.T, tail string) *Context {
+		t.Helper()
+		c := shellLoginContext(
+			t,
+			opencode2AgentName,
+			"git -C /workspace worktree remove --force "+shellQuote("/guest/wt"),
+		)
+		script, err := os.ReadFile(c.Binary)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(c.Binary, append(script, []byte(tail)...), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		c.WorktreeDir = "/guest/wt"
+		return c
+	}
+
+	if err := StepRemoveWorktreeInGuest().Run(removal(t, "")); err != nil {
+		t.Fatalf("a removal that succeeds: %v", err)
+	}
+	err := StepRemoveWorktreeInGuest().Run(removal(t, "exit 4\n"))
+	if err == nil || !strings.Contains(err.Error(), "exited 4") {
+		t.Errorf("a removal that fails: %v", err)
+	}
+	if err := StepRemoveWorktreeInGuest().Run(&Context{TB: t}); err == nil {
+		t.Error("no worktree directory: got nil error")
 	}
 }

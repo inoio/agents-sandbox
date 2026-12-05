@@ -490,10 +490,18 @@ Scenario: worktree-session
   And the harness shows the stub's reply
   # check
   And "journeys-worktree.txt" is in the agent's worktree and not in the host project
-  When the user switches to client 1
-  And the user quits the harness and the launcher exits 0
-  When the user runs `agents-sandbox run --worktree <name>`
+  When the user quits the harness and the launcher exits 0
+  And the stub answers the next turn by writing "journeys-worktree-relaunch.txt" relative to the agent's directory
+  And the user runs `agents-sandbox run --worktree <name>`
   Then the launcher reports it reuses the worktree
   Then the harness TUI comes up
+  When the user sends the prompt "journeys worktree relaunch turn"
+  # check
+  Then the harness shows the stub's reply
+  # check
+  And "journeys-worktree-relaunch.txt" is in the agent's worktree and not in the host project
   When the user quits the harness and the launcher exits 0
+  And the user removes the worktree from a shell in the VM
+  # check
+  Then the host checkout's git dir no longer registers the worktree
 ```

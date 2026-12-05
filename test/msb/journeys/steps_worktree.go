@@ -87,12 +87,22 @@ func StepScriptWriteRelativeFile(name, content string) Step {
 	}
 }
 
-// StepLaunchWorktree runs the harness in the journey's worktree. The name is
-// unique to the suite run, so it stays out of the step name the catalogue
-// records.
+// newWorktreeName returns a `--worktree` name unique to this run, a slug as the
+// flag requires: the guest worktree lives in the reused home volume, so an
+// earlier run's worktree of the same name would be reused rather than created.
+func newWorktreeName() string {
+	return "journey-wt-" + strconv.FormatInt(time.Now().UnixNano(), 36)
+}
+
+// StepLaunchWorktree runs the harness in the journey's worktree, naming it on
+// the first launch. The name is unique to the run, so it stays out of the step
+// name the catalogue records.
 func StepLaunchWorktree() Step {
 	return Step{Name: "the user runs `agents-sandbox run --worktree <name>`", Run: func(c *Context) error {
-		launchClient(c, []string{runCommand, "--worktree", worktreeName}, nil)
+		if c.WorktreeName == "" {
+			c.WorktreeName = newWorktreeName()
+		}
+		launchClient(c, []string{runCommand, "--worktree", c.WorktreeName}, nil)
 		return nil
 	}}
 }
@@ -124,11 +134,14 @@ func StepWaitWorktree(report worktreeReport) Step {
 		if err != nil {
 			return err
 		}
-		marker := report.verb + " worktree " + strconv.Quote(worktreeName)
+		if c.WorktreeName == "" {
+			return errors.New("no worktree name on the context; launch the worktree first")
+		}
+		marker := report.verb + " worktree " + strconv.Quote(c.WorktreeName)
 		if err = ses.WaitForMarker(marker, scaled(stubTurnTimeout)); err != nil {
 			return fmt.Errorf("the launcher did not report it %s: %w", report.words, err)
 		}
-		dir, err := worktreeDirIn(string(ses.Output()), report.verb, worktreeName)
+		dir, err := worktreeDirIn(string(ses.Output()), report.verb, c.WorktreeName)
 		if err != nil {
 			return err
 		}
@@ -188,7 +201,8 @@ func hostWorktreeRegistration(gitDir, guestDir string) error {
 
 // StepAssertWorktreeFile checks the agent's relative write landed in the guest
 // worktree, read through a shell client, and not in the host project: the
-// agent worked in the worktree, not in /workspace.
+// agent worked in the worktree, not in /workspace. The shell client does not
+// become the journey's active client.
 func StepAssertWorktreeFile(name, content string) Step {
 	return AsCheck(Step{
 		Name: strconv.Quote(name) + " is in the agent's worktree and not in the host project",
@@ -204,7 +218,7 @@ func StepAssertWorktreeFile(name, content string) Step {
 			if !errors.Is(err, os.ErrNotExist) {
 				return fmt.Errorf("check the host project for %s: %w", hostCopy, err)
 			}
-			code, ses, err := runInShell(c, "cat "+shellQuote(path.Join(c.WorktreeDir, name)))
+			code, ses, err := runInShellAside(c, "cat "+shellQuote(path.Join(c.WorktreeDir, name)))
 			if err != nil {
 				return err
 			}
@@ -215,4 +229,49 @@ func StepAssertWorktreeFile(name, content string) Step {
 			return nil
 		},
 	})
+}
+
+// runInShellAside runs command in a shell client like runInShell, then restores
+// the journey's active client and client list, so a check leaves no client
+// behind for the scenario to switch away from.
+func runInShellAside(c *Context, command string) (int, *driver.Session, error) {
+	active, clients := c.Session, c.Clients
+	defer func() { c.Session, c.Clients = active, clients }()
+	return runInShell(c, command)
+}
+
+// StepRemoveWorktreeInGuest removes the journey's worktree from a shell inside
+// the VM, the cleanup the docs direct before any host prune; the guest git
+// also drops the host registration.
+func StepRemoveWorktreeInGuest() Step {
+	return Step{Name: "the user removes the worktree from a shell in the VM", Run: func(c *Context) error {
+		if c.WorktreeDir == "" {
+			return errors.New("no worktree directory on the context; wait for the worktree first")
+		}
+		code, ses, err := runInShellAside(c, "git -C /workspace worktree remove --force "+shellQuote(c.WorktreeDir))
+		if err != nil {
+			return err
+		}
+		if code != 0 {
+			return fmt.Errorf("removing the worktree in the VM exited %d: %s", code, ses.OutputTail())
+		}
+		return nil
+	}}
+}
+
+// StepAssertWorktreeUnregisteredOnHost checks the guest-side removal dropped
+// the host checkout's registration of the worktree.
+func StepAssertWorktreeUnregisteredOnHost() Step {
+	return AsCheck(
+		Step{Name: "the host checkout's git dir no longer registers the worktree", Run: func(c *Context) error {
+			err := hostWorktreeRegistration(filepath.Join(c.ProjectDir(), ".git"), c.WorktreeDir)
+			if err == nil {
+				return fmt.Errorf("the host still registers the removed worktree %s", c.WorktreeDir)
+			}
+			if c.WorktreeDir == "" {
+				return err
+			}
+			return nil
+		}},
+	)
 }
