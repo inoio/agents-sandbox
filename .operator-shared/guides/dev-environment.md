@@ -83,10 +83,11 @@ what bounds it, not a size cap.
   `chmod g-w ~/.local/share` or run under `umask 022`. The default `~/.microsandbox`
   home used by a bare `msb` is unaffected (its ancestors are not group-writable).
   See `docs/troubleshooting.md` → Microsandbox runtime.
-- **Do not run a mutation sweep (`make mutation`, or `go run gomutants`) inside this VM.**
-  gomutants is memory-heavy (a per-package sweep spawns many test binaries) and its load
-  reliably OOMs the VM, which has no swap. Run it on the host, or read the advisory `mutation`
-  CI job's sticky PR comment instead. See `guides/mutation-testing.md`.
+- **Sweep mutants in this VM only through `make mutation`, and only a small scope.** Its
+  `MEMORY_CAP`/`WORKERS` defaults keep the sweep inside the VM's memory (three workers here), but
+  a whole package takes hours; a bare `go run gomutants` uses one worker per vCPU and OOMs the VM,
+  which has no swap. For a package-sized sweep use the host or the advisory `mutation` CI job's
+  sticky PR comment. See `guides/mutation-testing.md`.
 
 ## Running the msb suites in this VM
 

@@ -136,7 +136,8 @@ This project defaults to **test-driven development**:
 - `make mutation` runs [gomutants](https://github.com/gomutants/gomutants) on demand: it mutates the code and reports the
   mutants the tests do not notice. A surviving ("LIVED") mutant is either a missing assertion or a mutation that cannot
   change behaviour. By default it covers the whole module but only lines changed since the last release tag
-  (`PKG=./internal/foo` narrows it to one package; `FULL=1` runs every line). It is **never** a gate — not in
+  (`PKG=./internal/foo` narrows it to one package; `FULL=1` runs every line). `WORKERS` defaults to as many parallel workers as the
+  machine's memory holds at the per-mutant memory cap `MEMORY_CAP` (gomutants' `2GiB` default; `off` disables it). It is **never** a gate — not in
   `make check`, `make verify`, or as a required CI check — and a package takes minutes. Triage each survivor you take
   on: strengthen the test so the mutant now fails, delete the redundant construct, or record the reason in the source next
   to the mutant with `// gomutants:disable <TYPE> reason="..."`. A survivor left open is tracked debt, not a merge
