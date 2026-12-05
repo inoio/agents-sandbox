@@ -459,15 +459,9 @@ func (s *Session) WaitExit(timeout time.Duration) (int, error) {
 	return ExitCode(s.waitErr), nil
 }
 
-// Signal sends sig to the child alone, as a supervisor stopping it would. A
-// child already reaped is not signalled, since its pid could belong to an
-// unrelated process: that reports os.ErrProcessDone.
+// Signal sends sig to the child alone, as a supervisor stopping it would, and
+// reports os.ErrProcessDone once the child has been reaped.
 func (s *Session) Signal(sig os.Signal) error {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	if s.reaped {
-		return os.ErrProcessDone
-	}
 	return s.cmd.Process.Signal(sig)
 }
 

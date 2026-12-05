@@ -6,7 +6,9 @@ package journeys
 // credential a client connects with. The journey asserts the
 // launcher-observable effect — the URL answers from the host, refuses a client
 // without the printed credential and accepts it — and that each documented stop
-// (Ctrl-D, Ctrl-C, SIGTERM) leaves the launcher with exit 0. It runs on
+// leaves the launcher with exit 0. Ctrl-C stops the launch that booted the VM:
+// a terminal sends it to that launch's whole process group, which is where a
+// runtime the launcher spawned would sit. Ctrl-D and SIGTERM stop relaunches. It runs on
 // opencode2, whose profile owns a serve daemon with mandatory basic auth; the
 // mode itself is launcher-level, so the other harnesses carry an exemption.
 var serveOnlyJourney = Journey{
@@ -20,12 +22,12 @@ var serveOnlyJourney = Journey{
 		Then(StepWaitServeURL()),
 		And(StepAssertServeURLReachable()),
 		And(StepAssertServeURLRequiresAuth()),
+		When(StepStopServeOnly(serveStopCtrlC)),
+		When(StepLaunch("run", "--serve-only")),
+		Then(StepWaitServeURL()),
 		When(StepStopServeOnly(serveStopCtrlD)),
 		When(StepLaunch("run", "--serve-only")),
 		Then(StepWaitServeURL()),
 		When(StepStopServeOnly(serveStopSIGTERM)),
-		When(StepLaunch("run", "--serve-only")),
-		Then(StepWaitServeURL()),
-		When(StepStopServeOnly(serveStopCtrlC)),
 	},
 }

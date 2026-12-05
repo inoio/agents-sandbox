@@ -45,8 +45,8 @@ func TestServeOnlyJourneyPublishesProbesAndStops(t *testing.T) {
 func TestServeCredentialInReadsThePrintedCredential(t *testing.T) {
 	hint := opencode2Hint()
 	got, err := serveCredentialIn("\x1b[1m" + serveOnlyURLPrefix + "http://127.0.0.1:1\n\n" + hint + "\x1b[0m\n")
-	if err != nil || got != (serveCredential{user: "opencode", password: "opencode"}) {
-		t.Fatalf("credential = %+v (%v), want opencode:opencode", got, err)
+	if err != nil || got.user == "" || !strings.Contains(hint, `user "`+got.user+`" with password "`+got.password+`"`) {
+		t.Fatalf("credential = %+v (%v), want the one %q names", got, err, hint)
 	}
 	if _, err := serveCredentialIn(serveOnlyURLPrefix + "http://127.0.0.1:1\n"); err == nil {
 		t.Error("a message without a credential: got nil error")
@@ -97,7 +97,11 @@ func TestCheckServeAuthRequiresARefusalAndAnAcceptance(t *testing.T) {
 }
 
 func TestStepAssertServeURLRequiresAuthReadsTheSessionsCredential(t *testing.T) {
-	server := basicAuthServer(t, "opencode", "opencode")
+	credential, err := serveCredentialIn(opencode2Hint())
+	if err != nil {
+		t.Fatal(err)
+	}
+	server := basicAuthServer(t, credential.user, credential.password)
 	ses := driver.MustStartUnderPTY(
 		t,
 		"",
@@ -107,7 +111,7 @@ func TestStepAssertServeURLRequiresAuthReadsTheSessionsCredential(t *testing.T) 
 		"printf '%s\\n' "+shellQuote(opencode2Hint())+"; sleep 30",
 	)
 	t.Cleanup(ses.Close)
-	if err := ses.WaitForMarker("baked", 5*time.Second); err != nil {
+	if err := ses.WaitForMarker(`password "`, 5*time.Second); err != nil {
 		t.Fatal(err)
 	}
 	c := &Context{TB: t, Session: ses, ServeURL: strings.TrimSuffix(server.URL, "/")}
@@ -158,6 +162,27 @@ func TestStepStopServeOnlyRequiresACleanExit(t *testing.T) {
 	err := StepStopServeOnly(serveStopSIGTERM).Run(&Context{TB: t, Session: ses})
 	if err == nil || !strings.Contains(err.Error(), "exited 3") {
 		t.Errorf("a non-zero exit: %v", err)
+	}
+
+	exitedEarly := driver.MustStartUnderPTY(t, "", nil, "/bin/sh", "-c", "exit 0")
+	t.Cleanup(exitedEarly.Close)
+	if _, err := exitedEarly.WaitExit(5 * time.Second); err != nil {
+		t.Fatal(err)
+	}
+	err = StepStopServeOnly(serveStopCtrlD).Run(&Context{TB: t, Session: exitedEarly})
+	if err == nil || !strings.Contains(err.Error(), "before the stop") {
+		t.Errorf("a run that exited on its own: %v", err)
+	}
+
+	reapFails := driver.MustStartUnderPTY(t, "", nil, "/bin/sh", "-c",
+		"trap 'echo \"Warning: reap failed: boom\"; exit 0' TERM; echo ready; while :; do sleep 0.1; done")
+	t.Cleanup(reapFails.Close)
+	if err := reapFails.WaitForMarker("ready", 5*time.Second); err != nil {
+		t.Fatal(err)
+	}
+	err = StepStopServeOnly(serveStopSIGTERM).Run(&Context{TB: t, Session: reapFails})
+	if err == nil || !strings.Contains(err.Error(), "reap failure") {
+		t.Errorf("a teardown that failed to reap: %v", err)
 	}
 	if err := StepStopServeOnly(serveStopCtrlD).Run(&Context{TB: t}); err == nil {
 		t.Error("no session: got nil error")

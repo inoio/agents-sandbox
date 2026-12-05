@@ -451,11 +451,11 @@ Scenario: serve-only
   And the serve-only URL answers on the host
   # check
   And the serve-only URL refuses a client without the printed credential and accepts it
+  When the user stops serving with Ctrl-C and the launcher exits 0
+  When the user runs `agents-sandbox run --serve-only`
+  Then the launcher publishes a serve-only URL
   When the user stops serving with Ctrl-D and the launcher exits 0
   When the user runs `agents-sandbox run --serve-only`
   Then the launcher publishes a serve-only URL
   When the user stops serving with SIGTERM and the launcher exits 0
-  When the user runs `agents-sandbox run --serve-only`
-  Then the launcher publishes a serve-only URL
-  When the user stops serving with Ctrl-C and the launcher exits 0
 ```

@@ -534,15 +534,21 @@ cannot satisfy an assertion for a run whose provisioning did nothing.
 ### Serve-only (#791)
 
 `serve-only` (opencode2) drives `run --serve-only`: the launcher boots the project VM, starts the
-agent's serve daemon, publishes its guest port on the host loopback, and prints the URL a client
-connects to. The journey asserts the launcher-observable effect end to end: the printed message carries
-the daemon's own auth hint (opencode2's serve is basic auth, so a client can only connect with the
-named credential), the URL answers from the host (`StepAssertServeURLReachable`; any HTTP answer proves
-the port is published, and a connection error is the failure), and the stop key the message offers to a
-terminal stdin (Ctrl-D) leaves the launcher with exit 0. `serveOnlyURL` reads the ANSI-stripped output
-rather than `driver.MarkerText`, which drops every whitespace character and would run the URL into the
-line that follows it. The mode is launcher-level, so the journey drives opencode2, the profile with a
-serve daemon, and every other harness carries that exemption.
+agent's serve daemon, publishes its guest port on the host loopback, and prints the URL and the credential a
+client connects with. The journey asserts the launcher-observable effect end to end:
+
+- the printed message carries the daemon's own auth hint, and the URL answers from the host (any HTTP
+  answer proves the port is published; a connection error is the failure);
+- opencode2's guarded server-info route refuses a request without a credential (401) and accepts the
+  credential the message names (200), so the message hands a client exactly what the daemon accepts;
+- each documented stop leaves the launcher with exit 0 and no reap failure, sent while the run is still
+  serving. Ctrl-C stops the launch that booted the VM, because the terminal delivers it to that launch's
+  whole process group, where a runtime the launcher spawned would sit; Ctrl-D and SIGTERM stop
+  relaunches. SIGTERM goes to the launcher alone, as a supervisor sends it.
+
+`serveOnlyURL` reads the ANSI-stripped output rather than `driver.MarkerText`, which drops every whitespace
+character and would run the URL into the line that follows it. The mode is launcher-level, so the journey
+drives opencode2, the profile with a serve daemon, and every other harness carries that exemption.
 
 ### Production-closure gate
 

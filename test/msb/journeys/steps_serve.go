@@ -17,6 +17,11 @@ import (
 // serveOnlyURLPrefix introduces the launcher's serve-only connect line.
 const serveOnlyURLPrefix = "Connect a client to: "
 
+// serveOnlyDrainGrace bounds the wait for the output a stopped launcher wrote
+// just before exiting.
+// gomutants:disable-next-line INTEGER_DECREMENT,INTEGER_INCREMENT,ARITHMETIC_BASE reason="a flush ceiling, not a contract; the read loop usually ends at the exit"
+const serveOnlyDrainGrace = 2 * time.Second
+
 // serveOnlyProbeTimeout bounds the host's probe of the published port.
 // gomutants:disable-next-line INTEGER_DECREMENT,INTEGER_INCREMENT,ARITHMETIC_BASE reason="a probe ceiling against a loopback port, not a contract; the daemon answers immediately"
 const serveOnlyProbeTimeout = 10 * time.Second
@@ -220,13 +225,22 @@ var (
 	}}
 )
 
+// reapFailedWarning starts the warning the launcher prints when its teardown
+// cannot reap the VM it served from.
+const reapFailedWarning = "reap failed"
+
 // StepStopServeOnly stops a serve-only run the way stop names and waits for the
-// launcher to exit 0: every documented stop tears the run down cleanly.
+// launcher to exit 0: every documented stop tears the run down cleanly. The run
+// must still be serving when the stop is sent, so an exit of its own does not
+// pass for the stop's, and the teardown must not warn that it failed to reap.
 func StepStopServeOnly(stop serveStop) Step {
 	return Step{Name: "the user stops serving " + stop.name + " and the launcher exits 0", Run: func(c *Context) error {
 		ses, err := session(c)
 		if err != nil {
 			return err
+		}
+		if ses.HasExited() {
+			return fmt.Errorf("the serve-only run exited (%s) before the stop %s", ses.ExitStatus(), stop.name)
 		}
 		if err = stop.stop(ses); err != nil {
 			return fmt.Errorf("stop the serve-only run %s: %w", stop.name, err)
@@ -237,6 +251,10 @@ func StepStopServeOnly(stop serveStop) Step {
 		}
 		if code != 0 {
 			return fmt.Errorf("the launcher exited %d after a stop %s, want 0", code, stop.name)
+		}
+		ses.DrainOutput(scaled(serveOnlyDrainGrace))
+		if strings.Contains(driver.MarkerText(string(ses.Output())), driver.MarkerText(reapFailedWarning)) {
+			return fmt.Errorf("the stop %s left a reap failure: %s", stop.name, ses.OutputTail())
 		}
 		return nil
 	}}
