@@ -189,6 +189,7 @@ func probeServeURL(url string, credential *serveCredential) (int, error) {
 	defer cancel()
 	request, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
 	if err != nil {
+		// gomutants:disable-next-line INTEGER_DECREMENT,INTEGER_INCREMENT reason="the status is not read when the error is set"
 		return 0, fmt.Errorf("build the probe for %s: %w", url, err)
 	}
 	if credential != nil {
@@ -196,6 +197,7 @@ func probeServeURL(url string, credential *serveCredential) (int, error) {
 	}
 	response, err := client.Do(request)
 	if err != nil {
+		// gomutants:disable-next-line INTEGER_DECREMENT,INTEGER_INCREMENT reason="the status is not read when the error is set"
 		return 0, fmt.Errorf("probing %s from the host: %w", url, err)
 	}
 	_ = response.Body.Close()

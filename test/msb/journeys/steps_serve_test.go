@@ -103,8 +103,23 @@ func TestCheckServeAuthRequiresARefusalAndAnAcceptance(t *testing.T) {
 	if !errors.As(err, &transportErr) || !strings.Contains(err.Error(), "probing "+hangUp.URL+" from the host") {
 		t.Errorf("a daemon that hangs up: %v, want the wrapped transport error", err)
 	}
-	if err := checkServeAuth("http://[", credential); err == nil || !strings.Contains(err.Error(), "build the probe") {
-		t.Errorf("an unparsable URL: %v", err)
+	err = checkServeAuth("http://[", credential)
+	if !errors.As(err, &transportErr) || !strings.Contains(err.Error(), "build the probe") {
+		t.Errorf("an unparsable URL: %v, want the wrapped parse error", err)
+	}
+	refusesThenHangsUp := httptest.NewServer(http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) {
+		if _, _, ok := request.BasicAuth(); !ok {
+			writer.WriteHeader(http.StatusUnauthorized)
+			return
+		}
+		if connection, _, hijackErr := http.NewResponseController(writer).Hijack(); hijackErr == nil {
+			_ = connection.Close()
+		}
+	}))
+	t.Cleanup(refusesThenHangsUp.Close)
+	err = checkServeAuth(refusesThenHangsUp.URL, credential)
+	if err == nil || !strings.Contains(err.Error(), "probing") {
+		t.Errorf("a daemon that hangs up on the credentialed probe: %v, want the transport error", err)
 	}
 }
 
@@ -232,9 +247,10 @@ func TestStepStopServeOnlyRequiresACleanExit(t *testing.T) {
 	if err := unsent.WaitForMarker("ready", 5*time.Second); err != nil {
 		t.Fatal(err)
 	}
-	failing := serveStop{name: "with a broken key", stop: func(*driver.Session) error { return errors.New("pty gone") }}
+	ptyGone := errors.New("pty gone")
+	failing := serveStop{name: "with a broken key", stop: func(*driver.Session) error { return ptyGone }}
 	err = StepStopServeOnly(failing).Run(&Context{TB: t, Session: unsent})
-	if err == nil || !strings.Contains(err.Error(), "pty gone") {
+	if !errors.Is(err, ptyGone) {
 		t.Errorf("a stop that cannot be sent: %v", err)
 	}
 }
