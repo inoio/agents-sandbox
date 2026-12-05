@@ -98,11 +98,11 @@ that Part B delegates here. Where the two differ in detail, this plan governs th
 - [ ] Add a key literally equal to `deny` beside an unrelated deny permission: accepting output must never
   replace the permission effect. Under the raw-value-retention rule, whole-candidate refusal is valid;
   assert it leaves an existing snippet unchanged. Add a non-conflicting accepted positive control.
-- [ ] Add `corp-west`/`corp_west` with different keys/hosts: no shared placeholder, merged host proposal,
+- [x] (applier in #959; the seed's cross-file claims here) Add `corp-west`/`corp_west` with different keys/hosts: no shared placeholder, merged host proposal,
   or first/last-value resolution is permitted. Add explicit same-env-name conflicts across source files.
 - [ ] Drive actual findings through Apply: decline secret, accept config; also remembered decline and
   failing secret write. Expect no newly installed dependent config and no raw values in diagnostics.
-- [ ] Retain compatible-existing-secret and credential-free positive controls so blanket refusal cannot
+- [x] Retain compatible-existing-secret and credential-free positive controls so blanket refusal cannot
   satisfy the suite. Add existing-managed-config preservation on candidate refusal.
 - [ ] Port #897's useful failure cases, keeping attribution to behavior in commits rather than production
   comments. Reassess its accepted commands/prompts/paths instead of porting broad exemptions.
@@ -143,19 +143,19 @@ API agreed in Task 0); `readback` owns no second general-purpose parser.
   and the harness's supported reference semantics. Keep renewing credential stores excluded.
 - [ ] Stop treating an env-var name as sufficient identity for source resolution or host aggregation.
   Keep raw values in memory only. Do not persist a hash of a low-entropy credential as dependency metadata.
-- [ ] Refuse generated/explicit binding collisions with differing values or incompatible host/header scope,
+- [x] (user scopes via `secretbinding`; project scope in #1031) Refuse generated/explicit binding collisions with differing values or incompatible host/header scope,
   including existing declarations and effective higher-precedence scopes. Do not overwrite or broaden them.
-- [ ] Reuse only independently compatible bindings; equality of values is not authority to union hosts.
+- [x] Reuse only independently compatible bindings; equality of values is not authority to union hosts.
 - [ ] Test source order independence, provider normalization collisions, duplicate placeholders under
   different names, multi-file inputs, and collisions with existing broader/different/shadowed declarations.
-- [ ] Treat a static source and an **exposed** login key claiming one env-var name as one claim.
+- [x] (#959) Treat a static source and an **exposed** login key claiming one env-var name as one claim.
   `conflictedEnvVars` reads only `ReadBack.Static`, so a statically-configured credential and an exposed key
   with different values are not detected as a conflict, and both `secretFindings` and `exposedKeyFindings`
   propose a write for the name (the exposed finding's value resolves through `learn.Analysis.SecretValue`,
   which reads `ReadBack.Static` first). The shared identity rule must span static and exposed sources for a
   name before either path proposes it.
 - [ ] Keep network attribution derived from evidence/config, not a newly invented provider-host table.
-- [ ] In an intermediate fix without the strict document, refuse ambiguous identity conservatively and
+- [x] In an intermediate fix without the strict document, refuse ambiguous identity conservatively and
   state the remaining parser/heuristic limits. Do not infer exact AST locations from strings or names.
 
 ## Task 4 — contextual authorization and targeted transformation
@@ -219,23 +219,23 @@ assembly, and user-scope resolution in `internal/viperconfig`. The interactive s
 **Files:** `envsecret/write.go` and tests; `analyser/finding.go`, `apply.go` and tests; shared leaf helper
 only if required by both seed and Apply. Use `hostlock`, not a new locking library.
 
-- [ ] Represent config-to-secret dependencies without raw values in findings; the in-memory resolver uses
+- [x] (#959) Represent config-to-secret dependencies without raw values in findings; the in-memory resolver uses
   structural identity. Extend the existing model concretely rather than create a general workflow engine.
-- [ ] Prompt outside write locks. At apply time, acquire destination-wide coordination, revalidate the
+- [x] Prompt outside write locks. At apply time, acquire destination-wide coordination, revalidate the
   existing effective secret bindings and target state, then perform permitted writes.
-- [ ] Audit automatic mutations of the same secret destination (including removals/harden) so they honor
+- [x] (the applier, `config harden` through it, and the UC4 seed share `learn-apply.lock`) Audit automatic mutations of the same secret destination (including removals/harden) so they honor
   the same coordination. Lock identity follows shared per-slug state across checkouts and agents, with
   a defined ordering relative to existing state locks. Do not assume per-file atomic rename prevents lost updates.
-- [ ] Enforce new secret writes before dependent config installation. Skipped/declined/failed dependencies
+- [x] (#959) Enforce new secret writes before dependent config installation. Skipped/declined/failed dependencies
   cannot satisfy a config just because `proposedSecretEnvVars` contained their names. Save all obeys this too.
-- [ ] Compatible existing declarations permit reuse without overwriting user state; incompatibility refuses.
+- [x] Compatible existing declarations permit reuse without overwriting user state; incompatibility refuses.
 - [ ] Test preflight conflict = no candidate-related writes. Test secret succeeds/config fails = failure
   reported, compatible existing config retained unless installation itself already occurred, no automatic
   secret deletion/rollback. Handle `atomicwrite.ErrInstalled` honestly for each file.
 - [ ] Test concurrency with cooperating writers on the same repo slug and different checkouts/agents.
   Cover prompt-time changes, ordered locking, and repeated execution (`-count=2`). Do not claim protection
   against arbitrary external writers that ignore the lock or a crash-atomic multi-file transaction.
-- [ ] Test the activation conflict: an already-managed snippet holds `${ENVVAR}` with no (or a removed)
+- [x] Test the activation conflict: an already-managed snippet holds `${ENVVAR}` with no (or a removed)
   secret entry, and a new transfer proposes the same env-var name. The new secret must not be written in a
   way that silently activates the older placeholder; require compatible identity/scope or refuse. Cover the
   secret-succeeds/config-fails leftover-secret case against an older managed snippet.

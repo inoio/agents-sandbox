@@ -69,6 +69,23 @@ The [strict automatic-transfer contract](config-transfer.md) is the target repla
 heuristic behavior described below is the current implementation, not evidence that the strict target
 is implemented. In particular, a declaration's `placeholder:` and host/header scope are not yet checked
 against the config's use; only the declaration's presence is verified.
+
+A learned per-slug secret addition is decided against the user scopes (generic and per-slug) by
+`secretbinding.Decide`, shared with the UC4 seed and run under the per-slug `learn-apply.lock`, again when the
+plan is rebuilt under that lock. Every existing declaration of the name, structured or legacy, must be the same binding
+(`envsecret.SpecsCompatible`: value, placeholder, case-folded host and header-field sets, no any-host flag; a legacy
+line without a host still declares its name and is never compatible); then the
+write is dropped and the declaration reused. Any other declaration refuses the secret, never overwriting, widening,
+or narrowing it. A name no user scope declares is refused while a file reaching the VM from a user scope already
+references it — any agent's config dir, read through symlinks as the merge and the mirror read it, or the source of any
+`home:` entry the scope provisions, searched only where provisioning copies it (a readable regular file, whatever its
+size). A file the transfer is about to replace counts too: if its replacement fails, its older content stays. So a new
+secret is written only where nothing references its name yet, and a secret a failed later write leaves behind activates
+nothing; it is not rolled back. A reference is the name as a whole word, which covers `$NAME`, `${NAME…}`, `{env:NAME}`, and a bare or
+quoted name a harness reads a variable's name from; an unrelated mention over-refuses, and Markdown is prose and not
+read. Unreadable state refuses. The lock is taken whenever the finding writes a per-slug secret, also when
+the pre-prompt plan reused it. Only a `config harden` move out of the project scope (C1) or an in-place narrowing (C2) is exempt; its
+inline-config move (C7) adds a binding and is decided like a learned one.
 A follow-up (not #849) adds one confirmation for a changed security-relevant write-back candidate under
 `Save all`; the current accept-all semantics in Applying below remain in force until that lands.
 
@@ -233,10 +250,9 @@ bound to the configured secret's hosts is deliberate, not an implementation limi
 The cost is that a host the agent legitimately reached with a plain-text key outside the secret's hosts is not learned
 by attribution; the user adds it to the secret.
 
-**Known gap:** the config-entry fallback has no such bound. The guest can write that entry too, so an edited endpoint
-can still move an already configured secret to another host. [Strict config transfer](config-transfer.md) (#849)
-rules that out for existing declarations but is not implemented; until it is, the bound is not a security boundary
-against a compromised guest.
+The config-entry fallback has no such bound, and the guest can write that entry too. An edited endpoint cannot move a
+secret a user scope already declares: a different host set is a binding conflict (see The agent-config write-back), so
+the finding is refused. It still scopes a secret no user scope declares yet to the endpoint the entry names.
 
 ## Applying
 

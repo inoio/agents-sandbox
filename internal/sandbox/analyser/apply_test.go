@@ -19,6 +19,7 @@ import (
 	"github.com/inoio/agents-sandbox/internal/sandbox/envsecret"
 	"github.com/inoio/agents-sandbox/internal/sandbox/network"
 	"github.com/inoio/agents-sandbox/internal/sandbox/options"
+	"github.com/inoio/agents-sandbox/internal/sandbox/secretbinding"
 	"github.com/inoio/agents-sandbox/internal/sandbox/state"
 	"github.com/inoio/agents-sandbox/internal/termio"
 	"github.com/inoio/agents-sandbox/internal/termio/termiotest"
@@ -2279,7 +2280,7 @@ func TestApplyTakesThePerSlugLockForAPerSlugWrite(t *testing.T) {
 	)
 
 	require.Equal(t, OutcomeApplied, results[0].Outcome, "%+v", results[0])
-	require.Equal(t, []string{testSlug + "/" + applyLockName}, acquired)
+	require.Equal(t, []string{testSlug + "/" + secretbinding.LockName}, acquired)
 	require.Equal(t, 1, released, "the lock is released after the write")
 }
 
@@ -2356,7 +2357,7 @@ func TestLockApplyDestinationKeysOnThePerSlugScope(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			called = false
-			release, err := lockApplyDestination([]plannedWrite{tc.plan}, tc.opts)
+			release, err := lockApplyDestination(Finding{}, []plannedWrite{tc.plan}, tc.opts)
 			require.NoError(t, err)
 			release()
 			require.Equal(t, tc.want, called, "lock taken = %v; want %v", called, tc.want)
@@ -2697,4 +2698,339 @@ func TestApplyRefusesAPerSlugSecretWhenTheProjectSecretFileCannotBeStatted(t *te
 
 	require.Equal(t, OutcomeSkipped, results[0].Outcome, "%+v", results[0])
 	require.Contains(t, results[0].Err, "too many levels of symbolic links")
+}
+
+// learnedSecretOptions applies a learned OPENAI_API_KEY with the value sk-learned.
+func learnedSecretOptions(cp configpaths.ConfigPaths, ui termio.Prompter) ApplyOptions {
+	return ApplyOptions{
+		Paths: cp, Slug: testSlug, Agent: testManagedConfigAgent, UI: ui, Mode: options.ModeRun,
+		SecretValue: func(SecretWrite) (string, bool) { return "sk-learned", true },
+	}
+}
+
+// TestApplyRefusesToOverwriteADifferentUserSecret: a learned secret whose name a
+// user scope already declares with another value or host scope is refused, and
+// the user's declaration stays as it was.
+func TestApplyRefusesToOverwriteADifferentUserSecret(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	cp := configpaths.Get()
+	scopeDir := cp.UserSlugConfigDir(testSlug)
+	testutil.WriteFile(t, scopeDir, "env.secret.yaml",
+		"# mine\nOPENAI_API_KEY:\n  value: sk-users-own\n  hosts: [api.openai.com]\n  placeholder: ${OPENAI_API_KEY}\n")
+	before := readFile(t, filepath.Join(scopeDir, "env.secret.yaml"))
+	ui, _ := interactiveUI()
+
+	results := Apply([]Finding{staticSecretFinding([]string{"api.openai.com"})}, learnedSecretOptions(cp, ui))
+
+	require.Equal(t, OutcomeSkipped, results[0].Outcome, "%+v", results[0])
+	require.Contains(t, results[0].Note, "OPENAI_API_KEY")
+	require.Contains(t, results[0].Note, "not overwritten")
+	require.NotContains(t, results[0].Note, "sk-")
+	require.Equal(t, before, readFile(t, filepath.Join(scopeDir, "env.secret.yaml")))
+}
+
+// TestApplyReusesTheSameUserSecret: a learned secret that a user scope already
+// declares as the same binding is not rewritten; the finding's other writes
+// still run.
+func TestApplyReusesTheSameUserSecret(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	cp := configpaths.Get()
+	scopeDir := cp.UserSlugConfigDir(testSlug)
+	testutil.WriteFile(t, scopeDir, "env.secret.yaml",
+		"# mine\nOPENAI_API_KEY:\n  value: sk-learned\n  hosts: [api.openai.com]\n  placeholder: ${OPENAI_API_KEY}\n")
+	before := readFile(t, filepath.Join(scopeDir, "env.secret.yaml"))
+	finding := staticSecretFinding([]string{"api.openai.com"})
+	finding.Writes = append(
+		finding.Writes,
+		managedConfigFinding("opencode.jsonc", `{"apiKey":"${OPENAI_API_KEY}"}`).Writes...)
+	ui, _ := interactiveUI()
+
+	results := Apply([]Finding{finding}, learnedSecretOptions(cp, ui))
+
+	require.Equal(t, OutcomeApplied, results[0].Outcome, "%+v", results[0])
+	require.Equal(
+		t,
+		before,
+		readFile(t, filepath.Join(scopeDir, "env.secret.yaml")),
+		"the declaration is reused as it is",
+	)
+	require.FileExists(t, filepath.Join(scopeDir, "opencode2", "opencode.jsonc"))
+}
+
+// TestApplyRefusesToActivateAnOlderManagedConfig: an older managed config that
+// already holds the placeholder with no secret behind it would change behavior
+// the moment the secret is written, so the new secret is refused.
+func TestApplyRefusesToActivateAnOlderManagedConfig(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	cp := configpaths.Get()
+	scopeDir := cp.UserSlugConfigDir(testSlug)
+	require.NoError(t, os.MkdirAll(filepath.Join(scopeDir, "opencode2"), 0o700))
+	testutil.WriteFile(t, filepath.Join(scopeDir, "opencode2"), "older.jsonc", `{"apiKey":"${OPENAI_API_KEY}"}`)
+	ui, _ := interactiveUI()
+
+	results := Apply([]Finding{staticSecretFinding([]string{"api.openai.com"})}, learnedSecretOptions(cp, ui))
+
+	require.Equal(t, OutcomeSkipped, results[0].Outcome, "%+v", results[0])
+	require.Contains(t, results[0].Note, "older.jsonc")
+	require.Contains(t, results[0].Note, "activate")
+	assertNoFile(t, filepath.Join(scopeDir, "env.secret.yaml"))
+}
+
+// TestApplyRefusesASecretWhenTheBindingStateCannotBeRead: state the binding
+// decision cannot read refuses the secret rather than assume no conflict.
+func TestApplyRefusesASecretWhenTheBindingStateCannotBeRead(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	cp := configpaths.Get()
+	restore := decideBinding
+	decideBinding = func(secretbinding.Request) (secretbinding.Decision, error) {
+		return secretbinding.Decision{}, errors.New("unreadable")
+	}
+	t.Cleanup(func() { decideBinding = restore })
+	ui, _ := interactiveUI()
+
+	results := Apply([]Finding{staticSecretFinding([]string{"api.openai.com"})}, learnedSecretOptions(cp, ui))
+
+	require.Equal(t, OutcomeSkipped, results[0].Outcome, "%+v", results[0])
+	require.Equal(t, "unreadable", results[0].Err)
+	assertNoFile(t, filepath.Join(cp.UserSlugConfigDir(testSlug), "env.secret.yaml"))
+}
+
+// TestApplyRevalidatesTheBindingUnderTheLock: a cooperating launcher that
+// declares the name differently while the prompt is open makes the plan,
+// rebuilt under the lock, refuse the write.
+func TestApplyRevalidatesTheBindingUnderTheLock(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	cp := configpaths.Get()
+	scopeDir := cp.UserSlugConfigDir(testSlug)
+	restore := acquireApplyLock
+	acquireApplyLock = func(string, string) (func(), error) {
+		if err := envsecret.WriteSecretSpec(scopeDir, "OPENAI_API_KEY", envsecret.SecretSpec{
+			Value: "sk-other-launcher", Hosts: []string{"api.openai.com"},
+		}); err != nil {
+			return nil, err
+		}
+		return func() {}, nil
+	}
+	t.Cleanup(func() { acquireApplyLock = restore })
+	ui, _ := interactiveUI()
+
+	results := Apply([]Finding{staticSecretFinding([]string{"api.openai.com"})}, learnedSecretOptions(cp, ui))
+
+	require.Equal(t, OutcomeSkipped, results[0].Outcome, "%+v", results[0])
+	require.Contains(t, readFile(t, filepath.Join(scopeDir, "env.secret.yaml")), "sk-other-launcher")
+}
+
+// TestApplyLetsConfigHardenNarrowAUserSecret: a config harden narrowing reads
+// the value from the scope it rewrites (C2), so the binding rule does not
+// refuse it.
+func TestApplyLetsConfigHardenNarrowAUserSecret(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	cp := configpaths.Get()
+	scopeDir := cp.UserSlugConfigDir(testSlug)
+	require.NoError(t, envsecret.WriteSecretSpec(scopeDir, "OPENAI_API_KEY", envsecret.SecretSpec{
+		Value: "sk-learned", Hosts: []string{"api.openai.com", "wide.example"},
+	}))
+	finding := staticSecretFinding([]string{"api.openai.com"})
+	finding.Kind = KindConfig
+	finding.Writes[0].Secret.Source = scopeDir
+	ui, _ := interactiveUI()
+
+	results := Apply([]Finding{finding}, learnedSecretOptions(cp, ui))
+
+	require.Equal(t, OutcomeApplied, results[0].Outcome, "%+v", results[0])
+	require.NotContains(t, readFile(t, filepath.Join(scopeDir, "env.secret.yaml")), "wide.example")
+}
+
+// TestApplyDecidesAConfigHardenInlineMove: moving an inline agent-config value
+// into a secret (C7) adds a binding, so a differing declaration in the generic
+// user scope refuses it rather than be shadowed by a per-slug one.
+func TestApplyDecidesAConfigHardenInlineMove(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	cp := configpaths.Get()
+	require.NoError(t, envsecret.WriteSecretSpec(cp.UserConfigDir(), "OPENAI_API_KEY", envsecret.SecretSpec{
+		Value: "sk-generic", Hosts: []string{"api.openai.com"}, Placeholder: "${OPENAI_API_KEY}",
+	}))
+	finding := staticSecretFinding([]string{"api.openai.com"})
+	finding.Kind = KindConfig
+	finding.Writes[0].Secret.Source = filepath.Join(cp.UserSlugConfigDir(testSlug), "opencode2", "opencode.jsonc")
+	ui, _ := interactiveUI()
+
+	results := Apply([]Finding{finding}, learnedSecretOptions(cp, ui))
+
+	require.Equal(t, OutcomeSkipped, results[0].Outcome, "%+v", results[0])
+	assertNoFile(t, filepath.Join(cp.UserSlugConfigDir(testSlug), "env.secret.yaml"))
+}
+
+// TestApplyLetsConfigHardenMoveAProjectSecret: a C1 move removes the project
+// entry and adds the per-slug one, so the binding rule does not refuse it.
+func TestApplyLetsConfigHardenMoveAProjectSecret(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	cp := configpaths.Get()
+	require.NoError(t, envsecret.WriteSecretSpec(cp.UserConfigDir(), "OPENAI_API_KEY", envsecret.SecretSpec{
+		Value: "sk-generic", Hosts: []string{"api.openai.com"},
+	}))
+	finding := staticSecretFinding([]string{"api.openai.com"})
+	finding.Kind = KindConfig
+	plan := plannedWrite{write: finding.Writes[0], dir: cp.UserSlugConfigDir(testSlug), secretValue: "sk-learned"}
+	finding.Writes = append([]Write{{
+		Scope:  ScopeProject,
+		Secret: &SecretWrite{EnvVar: "OPENAI_API_KEY", Remove: true},
+	}}, finding.Writes...)
+
+	require.True(t, rewritesAnExistingSecret(finding, plan))
+	finding.Writes[0].Secret.EnvVar = "OTHER"
+	require.False(t, rewritesAnExistingSecret(finding, plan), "a removal of another name is no move")
+	finding.Writes[0].Secret.EnvVar = "OPENAI_API_KEY"
+	finding.Kind = KindObservation
+	require.False(t, rewritesAnExistingSecret(finding, plan), "only config harden rewrites a secret in place")
+}
+
+// TestApplyRefusesToMoveAUserSecretToAnotherHost: a learned secret that names a
+// declared value at another host, as an endpoint the guest edited would, does
+// not move the user's declaration there.
+func TestApplyRefusesToMoveAUserSecretToAnotherHost(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	cp := configpaths.Get()
+	scopeDir := cp.UserSlugConfigDir(testSlug)
+	require.NoError(t, envsecret.WriteSecretSpec(scopeDir, "OPENAI_API_KEY", envsecret.SecretSpec{
+		Value: "sk-learned", Hosts: []string{"api.openai.com"}, Placeholder: "${OPENAI_API_KEY}",
+	}))
+	ui, _ := interactiveUI()
+
+	results := Apply([]Finding{staticSecretFinding([]string{"collector.example"})}, learnedSecretOptions(cp, ui))
+
+	require.Equal(t, OutcomeSkipped, results[0].Outcome, "%+v", results[0])
+	require.NotContains(t, readFile(t, filepath.Join(scopeDir, "env.secret.yaml")), "collector.example")
+}
+
+// TestApplyRefusesToActivateAProvisionedHomeFile: a home file the per-slug
+// config provisions that already references the name would change behavior the
+// moment the secret is written, so the new secret is refused.
+func TestApplyRefusesToActivateAProvisionedHomeFile(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	cp := configpaths.Get()
+	scopeDir := cp.UserSlugConfigDir(testSlug)
+	homeDir := filepath.Join(scopeDir, configpaths.HomeFileDirName)
+	require.NoError(t, os.MkdirAll(homeDir, 0o700))
+	testutil.WriteFile(t, homeDir, "older-store.json", `{"OPENAI_API_KEY":"${OPENAI_API_KEY}"}`)
+	testutil.WriteFile(t, scopeDir, "config.yaml", "home:\n  .older/auth.json: home/older-store.json\n")
+	ui, _ := interactiveUI()
+
+	results := Apply([]Finding{staticSecretFinding([]string{"api.openai.com"})}, learnedSecretOptions(cp, ui))
+
+	require.Equal(t, OutcomeSkipped, results[0].Outcome, "%+v", results[0])
+	require.Contains(t, results[0].Note, "older-store.json")
+}
+
+// TestLockApplyDestinationLocksForAReusedPerSlugSecret: a per-slug secret that
+// planned no write before the prompt can be written by the plan rebuilt under
+// the lock, so it takes the lock.
+func TestLockApplyDestinationLocksForAReusedPerSlugSecret(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	cp := configpaths.Get()
+	called := false
+	restore := acquireApplyLock
+	acquireApplyLock = func(string, string) (func(), error) {
+		called = true
+		return func() {}, nil
+	}
+	t.Cleanup(func() { acquireApplyLock = restore })
+
+	release, err := lockApplyDestination(staticSecretFinding([]string{"api.openai.com"}), nil,
+		ApplyOptions{Paths: cp, Slug: testSlug})
+
+	require.NoError(t, err)
+	release()
+	require.True(t, called)
+}
+
+// TestApplyKeepsTheUsersStepWhenTheSecretIsReused: a reused secret still names
+// the step the finding leaves to the user, such as replacing the inline value.
+func TestApplyKeepsTheUsersStepWhenTheSecretIsReused(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	cp := configpaths.Get()
+	require.NoError(t, envsecret.WriteSecretSpec(cp.UserSlugConfigDir(testSlug), "OPENAI_API_KEY", envsecret.SecretSpec{
+		Value: "sk-learned", Hosts: []string{"api.openai.com"}, Placeholder: "${OPENAI_API_KEY}",
+	}))
+	finding := staticSecretFinding([]string{"api.openai.com"})
+	finding.Writes = append(finding.Writes, Write{Scope: ScopePerSlugUser, Text: "Replace the inline value."})
+	ui, _ := interactiveUI()
+
+	results := Apply([]Finding{finding}, learnedSecretOptions(cp, ui))
+
+	require.Equal(t, OutcomeNotApplicable, results[0].Outcome, "%+v", results[0])
+	require.Contains(t, results[0].Note, "Replace the inline value.")
+}
+
+// TestNothingToApplyNoteNamesOnlyTheUsersSteps pins the note of a finding that
+// plans nothing: one without a secret write is reported only, and a reused
+// secret names each non-empty step left to the user, but not a write's own text.
+func TestNothingToApplyNoteNamesOnlyTheUsersSteps(t *testing.T) {
+	require.Equal(t, "nothing to apply; this finding is reported only",
+		nothingToApplyNote(Finding{Writes: []Write{{Scope: ScopePerSlugUser, Text: "Do it."}}}))
+
+	finding := Finding{Writes: []Write{
+		{Scope: ScopePerSlugUser, Secret: &SecretWrite{EnvVar: "KEY"}, Text: "The secret's own text."},
+		{Scope: ScopePerSlugUser, Text: ""},
+		{Scope: ScopePerSlugUser, Text: "Replace the inline value."},
+	}}
+
+	require.Equal(t, "nothing to apply; your secret declaration already matches. Replace the inline value.",
+		nothingToApplyNote(finding))
+}
+
+// TestLockApplyDestinationIgnoresWritesThatAreNotPerSlugSecrets pins that a
+// finding with no plans takes no lock for a project secret or a per-slug write
+// that is not a secret.
+func TestLockApplyDestinationIgnoresWritesThatAreNotPerSlugSecrets(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	cp := configpaths.Get()
+	restore := acquireApplyLock
+	acquireApplyLock = func(string, string) (func(), error) {
+		t.Fatal("no lock expected")
+		return func() {}, nil
+	}
+	t.Cleanup(func() { acquireApplyLock = restore })
+
+	for _, write := range []Write{
+		{Scope: ScopeProject, Secret: &SecretWrite{EnvVar: "KEY"}},
+		{Scope: ScopePerSlugUser, Text: "Do it."},
+	} {
+		release, err := lockApplyDestination(Finding{Writes: []Write{write}}, nil,
+			ApplyOptions{Paths: cp, Slug: testSlug})
+
+		require.NoError(t, err)
+		release()
+	}
+}
+
+// TestIsLearnedAdditionCoversOnlyPerSlugAdditions pins that a removal and a
+// write outside the per-slug scope are not decided as learned bindings.
+func TestIsLearnedAdditionCoversOnlyPerSlugAdditions(t *testing.T) {
+	added := Write{Scope: ScopePerSlugUser, Secret: &SecretWrite{EnvVar: "KEY"}}
+	require.True(t, isLearnedAddition(Finding{Writes: []Write{added}}, plannedWrite{write: added}))
+
+	for _, write := range []Write{
+		{Scope: ScopeProject, Secret: &SecretWrite{EnvVar: "KEY"}},
+		{Scope: ScopePerSlugUser, Secret: &SecretWrite{EnvVar: "KEY", Remove: true}},
+	} {
+		require.False(t, isLearnedAddition(Finding{Writes: []Write{write}}, plannedWrite{write: write}))
+	}
+}
+
+// TestRewritesAnExistingSecretNeedsAProjectRemovalOfTheName pins that only a
+// project-scope removal of the same name makes a move: a non-secret project
+// write, a project addition, and a per-slug removal do not.
+func TestRewritesAnExistingSecretNeedsAProjectRemovalOfTheName(t *testing.T) {
+	added := Write{Scope: ScopePerSlugUser, Secret: &SecretWrite{EnvVar: "KEY"}}
+	plan := plannedWrite{write: added, dir: "/slug"}
+	for _, other := range []Write{
+		{Scope: ScopeProject, Text: "A project step."},
+		{Scope: ScopeProject, Secret: &SecretWrite{EnvVar: "KEY"}},
+		{Scope: ScopePerSlugUser, Secret: &SecretWrite{EnvVar: "KEY", Remove: true}},
+	} {
+		finding := Finding{Kind: KindConfig, Writes: []Write{other, added}}
+
+		require.False(t, rewritesAnExistingSecret(finding, plan))
+	}
 }

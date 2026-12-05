@@ -16,6 +16,7 @@ import (
 	"github.com/inoio/agents-sandbox/internal/sandbox/envsecret"
 	"github.com/inoio/agents-sandbox/internal/sandbox/options"
 	"github.com/inoio/agents-sandbox/internal/sandbox/resourceproposal"
+	"github.com/inoio/agents-sandbox/internal/sandbox/secretbinding"
 	"github.com/inoio/agents-sandbox/internal/sandbox/state"
 	"github.com/inoio/agents-sandbox/internal/termio"
 	"github.com/inoio/agents-sandbox/internal/viperconfig"
@@ -31,10 +32,6 @@ const skipFindingKey = "s"
 // nonInteractiveNotice is the single line a non-interactive run prints. It names
 // the commands that produce proposals, and the run writes nothing (invariant 6).
 const nonInteractiveNotice = "Learn-mode proposals need an interactive terminal; run `agents-sandbox run --learn` or `agents-sandbox config harden` to review them."
-
-// applyLockName is the per-slug lock file the applier takes over one finding's
-// per-slug writes.
-const applyLockName = "learn-apply.lock"
 
 // acquireApplyLock takes the per-slug mutation lock. It is a seam so a test can
 // drive the lock without a filesystem.
@@ -140,7 +137,7 @@ func applyFinding(finding Finding, opts ApplyOptions) ApplyResult {
 		// C3 with nothing to keep, C4 dropping the last wildcard): it is
 		// reported, not prompted, and nothing is written or declined.
 		result.Outcome = OutcomeNotApplicable
-		result.Note = "nothing to apply; this finding is reported only"
+		result.Note = nothingToApplyNote(finding)
 		return result
 	}
 
@@ -160,6 +157,22 @@ func applyFinding(finding Finding, opts ApplyOptions) ApplyResult {
 	return applyAcceptedFinding(finding, plans, opts, result)
 }
 
+// nothingToApplyNote explains a finding that plans no write. A secret write
+// plans nothing only when its declaration is reused; a step the finding leaves
+// to the user still has to reach them.
+func nothingToApplyNote(finding Finding) string {
+	if !slices.ContainsFunc(finding.Writes, func(write Write) bool { return write.Secret != nil }) {
+		return "nothing to apply; this finding is reported only"
+	}
+	parts := []string{"nothing to apply; your secret declaration already matches"}
+	for _, write := range finding.Writes {
+		if writeOnlyRendersText(write) && write.Text != "" {
+			parts = append(parts, write.Text)
+		}
+	}
+	return strings.Join(parts, ". ")
+}
+
 // applyAcceptedFinding performs an accepted finding's writes. A per-slug finding
 // is planned and written under the slug's mutation lock, so two cooperating
 // launchers on the same remote (different checkouts or agents) cannot interleave
@@ -168,7 +181,7 @@ func applyFinding(finding Finding, opts ApplyOptions) ApplyResult {
 // target state the plan read while the prompt was open are the ones it writes
 // against.
 func applyAcceptedFinding(finding Finding, plans []plannedWrite, opts ApplyOptions, result ApplyResult) ApplyResult {
-	release, lockErr := lockApplyDestination(plans, opts)
+	release, lockErr := lockApplyDestination(finding, plans, opts)
 	if lockErr != nil {
 		result.Outcome = OutcomeFailed
 		result.Err = lockErr.Error()
@@ -216,11 +229,16 @@ func recordDecline(slug, evidenceHash string) error {
 // same remote take the same lock. A finding whose writes are all project-scope
 // takes no per-slug lock: the project trust approvals gate those, and holding the
 // two kinds in an unbounded order would risk a deadlock.
-func lockApplyDestination(plans []plannedWrite, opts ApplyOptions) (func(), error) {
-	if opts.Slug == "" || !anyPerSlugPlan(plans, opts) {
+func lockApplyDestination(finding Finding, plans []plannedWrite, opts ApplyOptions) (func(), error) {
+	// A reused secret plans no write before the prompt, but the plan rebuilt
+	// under the lock may write it, so the finding's writes decide too.
+	perSlugSecret := slices.ContainsFunc(finding.Writes, func(write Write) bool {
+		return write.Scope == ScopePerSlugUser && write.Secret != nil
+	})
+	if opts.Slug == "" || !perSlugSecret && !anyPerSlugPlan(plans, opts) {
 		return func() {}, nil
 	}
-	return acquireApplyLock(opts.Slug, applyLockName)
+	return acquireApplyLock(opts.Slug, secretbinding.LockName)
 }
 
 // anyPerSlugPlan reports whether a plan writes inside the per-slug user scope
@@ -273,11 +291,11 @@ func planWrites(finding Finding, opts ApplyOptions) ([]plannedWrite, *refusal) {
 			return nil, refusal
 		}
 		if write.Secret != nil {
-			plan, refusal := planSecret(write, dir, opts)
+			secretPlans, refusal := planLearnedSecret(finding, write, dir, opts)
 			if refusal != nil {
 				return nil, refusal
 			}
-			plans = append(plans, plan)
+			plans = append(plans, secretPlans...)
 			continue
 		}
 		if write.FileMode != nil {
@@ -616,6 +634,73 @@ func validateManagedConfigName(name string) *refusal {
 	return nil
 }
 
+// decideBinding decides a learned binding against the user's existing state. It
+// is a seam so a test can drive an unreadable state.
+var decideBinding = secretbinding.Decide
+
+// planLearnedSecret plans a secret write and decides a learned per-slug
+// addition against the user scopes. It returns no plan when every existing
+// declaration of the name already is the binding, so nothing is written, and
+// refuses a different declaration or a new binding that would activate an
+// older reference.
+func planLearnedSecret(finding Finding, write Write, dir string, opts ApplyOptions) ([]plannedWrite, *refusal) {
+	plan, planRefusal := planSecret(write, dir, opts)
+	if planRefusal != nil {
+		return nil, planRefusal
+	}
+	if !isLearnedAddition(finding, plan) {
+		return []plannedWrite{plan}, nil
+	}
+	decision, err := decideBinding(secretbinding.Request{
+		Paths:  opts.Paths,
+		Slug:   opts.Slug,
+		EnvVar: write.Secret.EnvVar,
+		Spec:   secretSpec(plan),
+	})
+	if err != nil {
+		return nil, &refusal{
+			note: fmt.Sprintf(
+				"secret %s: the existing secrets and agent configs cannot be read: %v",
+				write.Secret.EnvVar,
+				err,
+			),
+			err: err.Error(),
+		}
+	}
+	if decision.Outcome == secretbinding.Conflict {
+		//exhaustruct:ignore // a binding conflict has no underlying error
+		return nil, &refusal{note: decision.Reason}
+	}
+	if decision.Outcome == secretbinding.Reuse {
+		return nil, nil
+	}
+	return []plannedWrite{plan}, nil
+}
+
+// isLearnedAddition reports whether plan adds a per-slug secret that is decided
+// as a new binding. A config harden move or narrowing is exempt: it rewrites a
+// secret the user already has.
+func isLearnedAddition(finding Finding, plan plannedWrite) bool {
+	return !plan.write.Secret.Remove && plan.write.Scope == ScopePerSlugUser && !rewritesAnExistingSecret(finding, plan)
+}
+
+// rewritesAnExistingSecret reports whether a config harden finding moves the
+// secret out of the project scope (C1: it removes the project entry) or
+// narrows it in place (C2: it reads the value from the scope it writes). An
+// inline-config move (C7) adds a new binding and is decided like a learned one.
+func rewritesAnExistingSecret(finding Finding, plan plannedWrite) bool {
+	if finding.Kind != KindConfig {
+		return false
+	}
+	if plan.write.Secret.Source == plan.dir {
+		return true
+	}
+	return slices.ContainsFunc(finding.Writes, func(write Write) bool {
+		return write.Scope == ScopeProject && write.Secret != nil && write.Secret.Remove &&
+			write.Secret.EnvVar == plan.write.Secret.EnvVar
+	})
+}
+
 // planSecret validates that the target secret file can be edited, resolves a
 // static secret's value in memory, and refuses a secret with no derivable host
 // or no resolvable value. Validating the file first means a finding whose
@@ -878,15 +963,11 @@ func secretFilePath(dir string) string {
 	return filepath.Join(dir, configpaths.EnvSecretFileName+".yaml")
 }
 
-// homeFileDir is the directory under a scope that holds its provisioned home
-// files, so the home: source stays relative to the scope's config file.
-const homeFileDir = "home"
-
 // executeHomeFile writes the home file under the scope's home/ directory and
 // maps its target to it with keep-login in the scope's config.
 func executeHomeFile(plan plannedWrite) error {
 	home := plan.write.HomeFile
-	source := filepath.Join(homeFileDir, home.Name)
+	source := filepath.Join(configpaths.HomeFileDirName, home.Name)
 	if err := atomicwrite.WriteFileMode(filepath.Join(plan.dir, source), home.Content, 0o600); err != nil {
 		// gomutants:disable-next-line ERRORF_WRAP reason="the applier reports the error only as ApplyResult.Err text, where %w and %v render the same"
 		return fmt.Errorf("write home file %s: %w", source, err)
@@ -896,7 +977,7 @@ func executeHomeFile(plan plannedWrite) error {
 
 func homeFileSetting(home *HomeFileWrite) map[string]any {
 	return map[string]any{
-		"source":     filepath.ToSlash(filepath.Join(homeFileDir, home.Name)),
+		"source":     filepath.ToSlash(filepath.Join(configpaths.HomeFileDirName, home.Name)),
 		"keep-login": true,
 	}
 }
@@ -918,14 +999,20 @@ func executeSecret(plan plannedWrite, opts ApplyOptions) error {
 	if secret.Remove {
 		return envsecret.RemoveSecretSpec(plan.dir, secret.EnvVar)
 	}
-	return envsecret.WriteSecretSpec(plan.dir, secret.EnvVar, envsecret.SecretSpec{
+	return envsecret.WriteSecretSpec(plan.dir, secret.EnvVar, secretSpec(plan))
+}
+
+// secretSpec is the declaration a planned secret addition writes.
+func secretSpec(plan plannedWrite) envsecret.SecretSpec {
+	secret := plan.write.Secret
+	return envsecret.SecretSpec{
 		Value:                 plan.secretValue,
 		Host:                  "",
 		Hosts:                 secret.Hosts,
 		HeaderFields:          secret.HeaderFields,
 		Placeholder:           envsecret.PlaceholderFor(secret.EnvVar),
 		AllowAnyHostDangerous: false,
-	})
+	}
 }
 
 // executeProjectSecret removes a project-scope secret through the project trust

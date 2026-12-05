@@ -47,7 +47,7 @@ read_if: Working in internal/sandbox (VM lifecycle, image building, docker/msb c
 
 ### `envsecret/` — Host env-var files and secret specs
 
-- `env.go`, `secrets.go` (`SecretSpec` with its `Placeholder` field, `PlaceholderFor`, `BuildSecretsFromSpecs`), `write.go` (`WriteSecretSpec`/`RemoveSecretSpec`) — loads host environment variable files and secret specs, and writes their `env.secret.yaml` entries
+- `env.go`, `secrets.go` (`SecretSpec` with its `Placeholder` field, `PlaceholderFor`, `BuildSecretsFromSpecs`), `write.go` (`WriteSecretSpec`/`RemoveSecretSpec`), `declared.go` (`DeclaredSecretSpecs`, `SpecsCompatible`: one name's existing declarations and the same-binding rule) — loads host environment variable files and secret specs, and writes their `env.secret.yaml` entries
 
 ### `guest/` — Guest account identity
 
@@ -138,6 +138,10 @@ read_if: Working in internal/sandbox (VM lifecycle, image building, docker/msb c
 ### `resourceproposal/` — Raise-limit proposal and persistence
 
 - `proposal.go`, `detect.go`, `disk.go` — offers to raise a memory/disk/workspace/tmp limit after a detected hit and persists an accepted raise to the owning config layer (`specs/resources/resource-limit-proposal.md`).
+
+### `secretbinding/` — Learned secret binding decision
+
+- `binding.go` — `Decide` (write / reuse / conflict for one learned env-var binding against the user scopes and their agent config dirs) and `LockName`, the per-slug lock the learn applier and the UC4 seed share.
 
 ### `runtime/` — Runtime selection and private runtime home
 

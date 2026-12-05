@@ -69,3 +69,7 @@ func (s ConfigScope) EnvSecretYAMLFile() string {
 func (s ConfigScope) AgentConfigDir(name string) string {
 	return filepath.Join(s.Dir, name)
 }
+
+// HomeFileDirName is the directory under a config scope that holds its
+// provisioned home files, so a home: source stays relative to the scope.
+const HomeFileDirName = "home"
