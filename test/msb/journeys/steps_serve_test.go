@@ -1,35 +1,166 @@
 package journeys
 
 import (
+	"net/http"
+	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
+
+	"github.com/inoio/agents-sandbox/internal/agent"
+	"github.com/inoio/agents-sandbox/test/msb/driver"
 )
 
 func TestServeOnlyJourneyPublishesProbesAndStops(t *testing.T) {
 	if serveOnlyJourney.Name != "serve-only" {
 		t.Fatalf("journey name = %q", serveOnlyJourney.Name)
 	}
-	var ownProject, serves, url, probe, stop bool
+	var names []string
 	for _, step := range serveOnlyJourney.Steps {
-		switch {
-		case strings.Contains(step.Name, "project of its own"):
-			ownProject = true
-		case strings.Contains(step.Name, "--serve-only"):
-			serves = true
-		case strings.Contains(step.Name, "publishes a serve-only URL"):
-			url = true
-		case strings.Contains(step.Name, "answers on the host"):
-			probe = true
-		case strings.Contains(step.Name, "stops serving"):
-			stop = true
+		names = append(names, step.Name)
+	}
+	steps := strings.Join(names, "\n")
+	for _, want := range []string{
+		"project of its own",
+		"--serve-only",
+		"publishes a serve-only URL",
+		"answers on the host",
+		"refuses a client without the printed credential",
+		"stops serving with Ctrl-D",
+		"stops serving with SIGTERM",
+		"stops serving with Ctrl-C",
+	} {
+		if !strings.Contains(steps, want) {
+			t.Errorf("no step naming %q in:\n%s", want, steps)
 		}
 	}
-	if !ownProject || !serves || !url || !probe || !stop {
-		t.Fatalf("steps: own project %v, serves %v, url %v, probe %v, stop %v; want all five",
-			ownProject, serves, url, probe, stop)
+	if launches := strings.Count(steps, "--serve-only"); launches != 3 {
+		t.Errorf("serve-only launches = %d, want one per stop", launches)
 	}
 	if len(serveOnlyJourney.Harnesses) != 1 || serveOnlyJourney.Harnesses[0] != opencode2AgentName {
 		t.Fatalf("harnesses = %v, want opencode2 only", serveOnlyJourney.Harnesses)
+	}
+}
+
+func TestServeCredentialInReadsThePrintedCredential(t *testing.T) {
+	hint := opencode2Hint()
+	got, err := serveCredentialIn("\x1b[1m" + serveOnlyURLPrefix + "http://127.0.0.1:1\n\n" + hint + "\x1b[0m\n")
+	if err != nil || got != (serveCredential{user: "opencode", password: "opencode"}) {
+		t.Fatalf("credential = %+v (%v), want opencode:opencode", got, err)
+	}
+	if _, err := serveCredentialIn(serveOnlyURLPrefix + "http://127.0.0.1:1\n"); err == nil {
+		t.Error("a message without a credential: got nil error")
+	}
+}
+
+// opencode2Hint is the auth hint the opencode2 profile prints.
+func opencode2Hint() string {
+	profile, _ := agent.Lookup(opencode2AgentName)
+	daemon, _ := agent.AsDaemonProvider(profile)
+	return daemon.DaemonAuthHint()
+}
+
+// basicAuthServer answers 200 to the credential user:password and 401 to any
+// other request, as opencode2's daemon does on its guarded routes.
+func basicAuthServer(t *testing.T, user, password string) *httptest.Server {
+	t.Helper()
+	server := httptest.NewServer(http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) {
+		gotUser, gotPassword, ok := request.BasicAuth()
+		if !ok || gotUser != user || gotPassword != password {
+			writer.WriteHeader(http.StatusUnauthorized)
+			return
+		}
+		writer.WriteHeader(http.StatusOK)
+	}))
+	t.Cleanup(server.Close)
+	return server
+}
+
+func TestCheckServeAuthRequiresARefusalAndAnAcceptance(t *testing.T) {
+	credential := serveCredential{user: "opencode", password: "opencode"}
+	if err := checkServeAuth(basicAuthServer(t, "opencode", "opencode").URL, credential); err != nil {
+		t.Fatalf("a daemon guarding the printed credential: %v", err)
+	}
+	err := checkServeAuth(basicAuthServer(t, "opencode", "other").URL, credential)
+	if err == nil || !strings.Contains(err.Error(), "with the printed credential answered 401") {
+		t.Errorf("a daemon refusing the printed credential: %v", err)
+	}
+	open := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {}))
+	t.Cleanup(open.Close)
+	err = checkServeAuth(open.URL, credential)
+	if err == nil || !strings.Contains(err.Error(), "without a credential answered 200") {
+		t.Errorf("an unguarded daemon: %v", err)
+	}
+	if err := checkServeAuth("http://127.0.0.1:1", credential); err == nil {
+		t.Error("an unreachable daemon: got nil error")
+	}
+}
+
+func TestStepAssertServeURLRequiresAuthReadsTheSessionsCredential(t *testing.T) {
+	server := basicAuthServer(t, "opencode", "opencode")
+	ses := driver.MustStartUnderPTY(
+		t,
+		"",
+		nil,
+		"/bin/sh",
+		"-c",
+		"printf '%s\\n' "+shellQuote(opencode2Hint())+"; sleep 30",
+	)
+	t.Cleanup(ses.Close)
+	if err := ses.WaitForMarker("baked", 5*time.Second); err != nil {
+		t.Fatal(err)
+	}
+	c := &Context{TB: t, Session: ses, ServeURL: strings.TrimSuffix(server.URL, "/")}
+
+	if err := StepAssertServeURLRequiresAuth().Run(c); err != nil {
+		t.Fatalf("a daemon accepting the printed credential: %v", err)
+	}
+	if err := StepAssertServeURLRequiresAuth().Run(&Context{TB: t}); err == nil {
+		t.Error("no session: got nil error")
+	}
+}
+
+func TestStepStopServeOnlyRequiresACleanExit(t *testing.T) {
+	for _, tc := range []struct {
+		stop serveStop
+		// script exits 0 on the stop it is told to expect and 1 on any other.
+		script string
+	}{
+		{serveStopCtrlD, "echo ready; cat >/dev/null; exit 0"},
+		{serveStopCtrlC, "trap 'exit 0' INT; echo ready; while :; do sleep 0.1; done"},
+		{serveStopSIGTERM, "trap 'exit 0' TERM; trap 'exit 1' INT; echo ready; while :; do sleep 0.1; done"},
+	} {
+		t.Run(tc.stop.name, func(t *testing.T) {
+			ses := driver.MustStartUnderPTY(t, "", nil, "/bin/sh", "-c", tc.script)
+			t.Cleanup(ses.Close)
+			if err := ses.WaitForMarker("ready", 5*time.Second); err != nil {
+				t.Fatal(err)
+			}
+
+			if err := StepStopServeOnly(tc.stop).Run(&Context{TB: t, Session: ses}); err != nil {
+				t.Fatalf("stop %s: %v", tc.stop.name, err)
+			}
+		})
+	}
+
+	ses := driver.MustStartUnderPTY(
+		t,
+		"",
+		nil,
+		"/bin/sh",
+		"-c",
+		"trap 'exit 3' TERM; echo ready; while :; do sleep 0.1; done",
+	)
+	t.Cleanup(ses.Close)
+	if err := ses.WaitForMarker("ready", 5*time.Second); err != nil {
+		t.Fatal(err)
+	}
+	err := StepStopServeOnly(serveStopSIGTERM).Run(&Context{TB: t, Session: ses})
+	if err == nil || !strings.Contains(err.Error(), "exited 3") {
+		t.Errorf("a non-zero exit: %v", err)
+	}
+	if err := StepStopServeOnly(serveStopCtrlD).Run(&Context{TB: t}); err == nil {
+		t.Error("no session: got nil error")
 	}
 }
 

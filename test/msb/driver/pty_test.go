@@ -762,3 +762,25 @@ func TestTuiLeft(t *testing.T) {
 		t.Error("TuiLeft = true for the enter sequence, want false")
 	}
 }
+
+// TestPTYSignalReachesTheChild pins that Signal delivers to the running child,
+// whose trap then exits, and that a reaped child is not signalled.
+func TestPTYSignalReachesTheChild(t *testing.T) {
+	ses := MustStartUnderPTY(t, "", nil, "/bin/sh", "-c", "trap 'exit 7' TERM; echo ready; while :; do sleep 0.1; done")
+	defer ses.Close()
+	if err := ses.WaitForMarker("ready", 5*time.Second); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := ses.Signal(syscall.SIGTERM); err != nil {
+		t.Fatalf("Signal: %v", err)
+	}
+
+	code, err := ses.WaitExit(5 * time.Second)
+	if err != nil || code != 7 {
+		t.Fatalf("exit code = %d (%v), want 7 from the TERM trap", code, err)
+	}
+	if err := ses.Signal(syscall.SIGTERM); !errors.Is(err, os.ErrProcessDone) {
+		t.Fatalf("Signal after exit = %v, want os.ErrProcessDone", err)
+	}
+}
