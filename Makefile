@@ -22,7 +22,7 @@ ZIG_MANAGED_ROOT = $(shell cd "$$HOME/.local/zig" 2>/dev/null && pwd -P)
 GOTESTSUM_VERSION = 1.13.0
 GOVULNCHECK_VERSION = v1.10.0
 ACTIONLINT_VERSION = v1.7.12
-GOMUTANTS_VERSION = v0.7.3
+GOMUTANTS_VERSION = v0.7.4
 DEADCODE_VERSION = v0.53.0
 # Per-binary cap for the unit suite: a wedged test panics with a stack dump
 # instead of blocking for go test's default 10m. Override for a slow machine.

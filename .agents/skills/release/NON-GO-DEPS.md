@@ -15,14 +15,15 @@ during [step 9](SKILL.md#9-post-release).
 | deadcode | `v0.53.0` | `Makefile` (`DEADCODE_VERSION`) |
 | x/tools | `0.53.0` | `.agents-sandbox/Dockerfile` (`ARG XTOOLS_VERSION`) |
 | gopls | `0.24.0` | `.agents-sandbox/Dockerfile` (`ARG GOPLS_VERSION`) |
-| gomutants | `v0.7.3` | `Makefile` (`GOMUTANTS_VERSION`) |
+| gomutants | `v0.7.4` | `Makefile` (`GOMUTANTS_VERSION`), `.agents-sandbox/Dockerfile` (`ARG GOMUTANTS_VERSION`) |
 | actionlint | `v1.7.12` | `Makefile` (`ACTIONLINT_VERSION`) |
 | zig | `0.17.1` | `Makefile` (`ZIG_VERSION`), `.agents-sandbox/Dockerfile`, `.github/workflows/ci.yml` |
-| gh | `2.105.0` | `.agents-sandbox/Dockerfile` |
+| gh | `2.106.1` | `.agents-sandbox/Dockerfile` (`ARG GH_VERSION`), `scripts/kvm-guest.sh` (fallback; reads the Dockerfile first) |
 | plantuml | `1.2026.10` | `.agents-sandbox/Dockerfile`, `.github/workflows/pages.yml` |
 | ast-grep-cli | `0.51.3` | `.agents-sandbox/Dockerfile` (`ARG AST_GREP_VERSION`) |
-| operator-helper | `1.13.0` | `.agents-sandbox/Dockerfile` (`ARG OPERATOR_HELPER_VERSION`) |
-| Node | `v24.22.3` | `internal/sandbox/image/dockerfile.go` (`nodeVersion`) — see below |
+| operator-helper | `1.14.1` | `.agents-sandbox/Dockerfile` (`ARG OPERATOR_HELPER_VERSION`) |
+| Node | `v24.23.0` | `internal/sandbox/image/dockerfile.go` (`nodeVersion`), `docs/runner-image.md`, `.operator-shared/specs/runner-image/image-composition.md` — see below |
+| Docker Engine (in-VM) | `29.10.1` | `internal/sandbox/image/dockerfile.go` (`dockerVersion`), asserted in `internal/sandbox/image/build_test.go` and `dockerfile_test.go` |
 
 A tool's version lives in more than one place; update every location in its row. Go is the exception: `ci.yml` reads
 `.go-version` directly via setup-go's `go-version-file`, so `.go-version` is the single source there and cannot drift.

@@ -681,8 +681,8 @@ func TestEnsureImageDockerAddsDockerVersionArg(t *testing.T) {
 	); err != nil {
 		t.Fatalf("EnsureImage: %v", err)
 	}
-	if gotArgs == nil || gotArgs["DOCKER_VERSION"] == nil || *gotArgs["DOCKER_VERSION"] != "29.7.2" {
-		t.Errorf("DOCKER_VERSION build arg = %v, want 29.7.2", gotArgs)
+	if gotArgs == nil || gotArgs["DOCKER_VERSION"] == nil || *gotArgs["DOCKER_VERSION"] != "29.10.1" {
+		t.Errorf("DOCKER_VERSION build arg = %v, want 29.10.1", gotArgs)
 	}
 }
 
