@@ -435,6 +435,7 @@ deadcode-test:
 #   make mutation PKG=./internal/foo     # one package, changed lines
 #   make mutation FULL=1                 # whole module, all lines (slow)
 #   make mutation ANNOTATIONS=github     # also print ::warning:: annotations (CI only)
+#   make mutation MEMORY_CAP=off         # no per-mutant memory cap, one worker per CPU
 PKG   ?= ./...
 TAGS  ?=
 SINCE ?= $(shell git describe --tags --abbrev=0)
@@ -443,11 +444,33 @@ FULL  ?=
 # `mutation` CI workflow sets ANNOTATIONS=github so each survivor lands on the
 # PR's diff; locally that output is just noise, hence the opt-in.
 ANNOTATIONS ?=
+# Caps each mutant's build or test process group (gomutants --memory-cap): a
+# group over it is killed and its mutant reads TIMED OUT. `off` disables it.
+MEMORY_CAP ?= 2GiB
+# Parallel mutant workers (gomutants --workers). The cap bounds one worker, not
+# their sum, so the default keeps WORKERS x MEMORY_CAP below the memory the
+# process may use (MemTotal, or its cgroup's memory.max when lower) with one
+# cap's worth left for the uncapped coverage and baseline runs: three workers in
+# the agent VM (MemTotal about 7.8 GiB), one per CPU on a large host. It stays
+# empty (one worker per CPU) when the cap is not whole GiB or the memory cannot
+# be read (macOS).
+MEMORY_GIB := $(shell { awk '/^MemTotal:/ { print $$2 * 1024 }' /proc/meminfo; \
+	cat "/sys/fs/cgroup$$(cut -d: -f3 /proc/self/cgroup)/memory.max"; } 2>/dev/null | \
+	awk '/^[0-9]+$$/ && (lowest == "" || $$1 < lowest) { lowest = $$1 } \
+	END { if (lowest != "") print int((lowest + 536870912) / 1073741824) }')
+MEMORY_CAP_GIB = $(filter-out 0,$(shell echo '$(MEMORY_CAP)' | sed -n 's/^0*\([1-9][0-9]*\)GiB$$/\1/p'))
+WORKERS ?= $(if $(and $(MEMORY_GIB),$(MEMORY_CAP_GIB)),$(shell \
+	workers=$$(( $(MEMORY_GIB) / $(MEMORY_CAP_GIB) - 1 )); cpus=$$(getconf _NPROCESSORS_ONLN); \
+	if [ "$$workers" -gt "$$cpus" ]; then workers=$$cpus; fi; \
+	if [ "$$workers" -lt 1 ]; then workers=1; fi; \
+	echo "$$workers"))
 mutation:
 	@test -n "$(FULL)" || test -n "$(SINCE)" || { \
 		echo "make mutation: cannot resolve a release tag; pass SINCE=<ref> or FULL=1"; exit 1; }
 	CGO_ENABLED=1 go run github.com/gomutants/gomutants@$(GOMUTANTS_VERSION) \
 		--detect-equivalent \
+		--memory-cap $(MEMORY_CAP) \
+		$(if $(WORKERS),--workers $(WORKERS)) \
 		$(if $(ANNOTATIONS),--annotations $(ANNOTATIONS)) \
 		$(if $(FULL),,--changed-since $(SINCE)) \
 		$(PKG)
