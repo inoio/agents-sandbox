@@ -37,12 +37,14 @@ func ensureGitCheckout(dir string) error {
 	if errors.Is(err, git.ErrRepositoryNotExists) {
 		repository, err = git.PlainInit(dir, false)
 	}
+	// gomutants:disable-next-line ERRORF_WRAP reason="no caller inspects go-git's open or init error; it is reported as text"
 	if err != nil {
 		return fmt.Errorf("open the project as a git checkout: %w", err)
 	}
 	if _, err = repository.Head(); err == nil {
 		return nil
 	}
+	// gomutants:disable-next-line INTEGER_DECREMENT,INTEGER_INCREMENT reason="the file's mode is not part of what the journey checks"
 	if err = os.WriteFile(filepath.Join(dir, worktreeSeedFile), []byte("journey checkout\n"), 0o600); err != nil {
 		return fmt.Errorf("write the checkout's first file: %w", err)
 	}
@@ -50,10 +52,13 @@ func ensureGitCheckout(dir string) error {
 	if err != nil {
 		return fmt.Errorf("open the checkout's working tree: %w", err)
 	}
+	// gomutants:disable-next-line BRANCH_IF reason="staging a file just written into a fresh go-git checkout has no failing input"
 	if _, err = tree.Add(worktreeSeedFile); err != nil {
 		return fmt.Errorf("stage the checkout's first file: %w", err)
 	}
+	// gomutants:disable-next-line INTEGER_DECREMENT,INTEGER_INCREMENT reason="any fixed commit time serves; the journey never reads it"
 	signature := &object.Signature{Name: "journeys", Email: "journeys@example.invalid", When: time.Unix(0, 0)}
+	// gomutants:disable-next-line BRANCH_IF reason="committing the staged file of a fresh go-git checkout has no failing input"
 	if _, err = tree.Commit(
 		"journey checkout",
 		&git.CommitOptions{Author: signature, Committer: signature},
@@ -91,6 +96,7 @@ func StepScriptWriteRelativeFile(name, content string) Step {
 // flag requires: the guest worktree lives in the reused home volume, so an
 // earlier run's worktree of the same name would be reused rather than created.
 func newWorktreeName() string {
+	// gomutants:disable-next-line INTEGER_DECREMENT,INTEGER_INCREMENT reason="any base up to 36 renders a lowercase slug"
 	return "journey-wt-" + strconv.FormatInt(time.Now().UnixNano(), 36)
 }
 
@@ -107,9 +113,15 @@ func StepLaunchWorktree() Step {
 	}}
 }
 
-// worktreeLinePattern matches the launcher's created or reused worktree line:
-// its verb, name, and guest directory.
-var worktreeLinePattern = regexp.MustCompile(`(created|reusing existing) worktree "([^"]+)": (\S+)`)
+// worktreeLinePattern matches the launcher's complete created or reused
+// worktree line: its verb, name, and guest directory. The line must have ended,
+// so a directory still being written is not taken for the whole one.
+var worktreeLinePattern = regexp.MustCompile(`(created|reusing existing) worktree "([^"]+)": (\S+)[^\n]*\n`)
+
+// worktreeLineTimeout bounds the wait for the rest of a worktree report line
+// whose start already appeared.
+// gomutants:disable-next-line INTEGER_DECREMENT,INTEGER_INCREMENT,ARITHMETIC_BASE reason="a ceiling for one line's flush, not a contract"
+const worktreeLineTimeout = 5 * time.Second
 
 // worktreeReport is how the launcher reports the journey's worktree: its
 // output verb and the step name's wording.
@@ -141,7 +153,15 @@ func StepWaitWorktree(report worktreeReport) Step {
 		if err = ses.WaitForMarker(marker, scaled(stubTurnTimeout)); err != nil {
 			return fmt.Errorf("the launcher did not report it %s: %w", report.words, err)
 		}
-		dir, err := worktreeDirIn(string(ses.Output()), report.verb, c.WorktreeName)
+		var dir string
+		err = pollUntil(scaled(worktreeLineTimeout), stubPollInterval, func() (bool, error) {
+			found, lineErr := worktreeDirIn(string(ses.Output()), report.verb, c.WorktreeName)
+			dir = found
+			return lineErr == nil, nil
+		}, func() error {
+			_, lineErr := worktreeDirIn(string(ses.Output()), report.verb, c.WorktreeName)
+			return lineErr
+		})
 		if err != nil {
 			return err
 		}
@@ -169,34 +189,47 @@ func worktreeDirIn(output, verb, name string) (string, error) {
 // the worktree's guest directory.
 func StepAssertWorktreeRegisteredOnHost() Step {
 	return AsCheck(Step{Name: "the host checkout's git dir registers the guest worktree", Run: func(c *Context) error {
-		return hostWorktreeRegistration(filepath.Join(c.ProjectDir(), ".git"), c.WorktreeDir)
+		registered, err := hostRegistersWorktree(filepath.Join(c.ProjectDir(), ".git"), c.WorktreeDir)
+		if err != nil {
+			return err
+		}
+		if !registered {
+			return fmt.Errorf("no host worktree registration points at %s", path.Join(c.WorktreeDir, ".git"))
+		}
+		return nil
 	}})
 }
 
-// hostWorktreeRegistration reports nil when gitDir/worktrees holds a
-// registration whose gitdir names guestDir's .git.
-func hostWorktreeRegistration(gitDir, guestDir string) error {
+// hostRegistersWorktree reports whether gitDir/worktrees holds a registration
+// whose gitdir names guestDir's .git. A missing worktrees dir or gitdir file is
+// no registration; any other read failure is an error, so an unreadable
+// registration never passes for an absent one.
+func hostRegistersWorktree(gitDir, guestDir string) (bool, error) {
 	if guestDir == "" {
-		return errors.New("no worktree directory on the context; wait for the worktree first")
+		return false, errors.New("no worktree directory on the context; wait for the worktree first")
 	}
 	registrations, err := os.ReadDir(filepath.Join(gitDir, "worktrees"))
+	if errors.Is(err, os.ErrNotExist) {
+		return false, nil
+	}
 	if err != nil {
-		return fmt.Errorf("read the host checkout's worktree registrations: %w", err)
+		return false, fmt.Errorf("read the host checkout's worktree registrations: %w", err)
 	}
 	want := path.Join(guestDir, ".git")
-	var seen []string
 	for _, registration := range registrations {
-		data, err := os.ReadFile(filepath.Join(gitDir, "worktrees", registration.Name(), "gitdir"))
-		if err != nil {
+		gitdirFile := filepath.Join(gitDir, "worktrees", registration.Name(), "gitdir")
+		data, err := os.ReadFile(gitdirFile)
+		if errors.Is(err, os.ErrNotExist) {
 			continue
 		}
-		recorded := strings.TrimSpace(string(data))
-		if recorded == want {
-			return nil
+		if err != nil {
+			return false, fmt.Errorf("read the host worktree registration %s: %w", gitdirFile, err)
 		}
-		seen = append(seen, recorded)
+		if strings.TrimSpace(string(data)) == want {
+			return true, nil
+		}
 	}
-	return fmt.Errorf("no host worktree registration points at %s; registered: %v", want, seen)
+	return false, nil
 }
 
 // StepAssertWorktreeFile checks the agent's relative write landed in the guest
@@ -219,9 +252,11 @@ func StepAssertWorktreeFile(name, content string) Step {
 				return fmt.Errorf("check the host project for %s: %w", hostCopy, err)
 			}
 			code, ses, err := runInShellAside(c, "cat "+shellQuote(path.Join(c.WorktreeDir, name)))
+			// gomutants:disable-next-line BRANCH_IF reason="runInShell fails only when the shell never exits, after the minutes-long login exit budget"
 			if err != nil {
 				return err
 			}
+			ses.DrainOutput(scaled(worktreeLineTimeout))
 			if code != 0 || !strings.Contains(string(ses.Output()), content) {
 				return fmt.Errorf("%s in the worktree does not hold %q (exit %d): %s",
 					name, content, code, ses.OutputTail())
@@ -249,6 +284,7 @@ func StepRemoveWorktreeInGuest() Step {
 			return errors.New("no worktree directory on the context; wait for the worktree first")
 		}
 		code, ses, err := runInShellAside(c, "git -C /workspace worktree remove --force "+shellQuote(c.WorktreeDir))
+		// gomutants:disable-next-line BRANCH_IF reason="runInShell fails only when the shell never exits, after the minutes-long login exit budget"
 		if err != nil {
 			return err
 		}
@@ -260,16 +296,17 @@ func StepRemoveWorktreeInGuest() Step {
 }
 
 // StepAssertWorktreeUnregisteredOnHost checks the guest-side removal dropped
-// the host checkout's registration of the worktree.
+// the host checkout's registration of the worktree; a registration that cannot
+// be read fails the check rather than passing for a removed one.
 func StepAssertWorktreeUnregisteredOnHost() Step {
 	return AsCheck(
 		Step{Name: "the host checkout's git dir no longer registers the worktree", Run: func(c *Context) error {
-			err := hostWorktreeRegistration(filepath.Join(c.ProjectDir(), ".git"), c.WorktreeDir)
-			if err == nil {
-				return fmt.Errorf("the host still registers the removed worktree %s", c.WorktreeDir)
-			}
-			if c.WorktreeDir == "" {
+			registered, err := hostRegistersWorktree(filepath.Join(c.ProjectDir(), ".git"), c.WorktreeDir)
+			if err != nil {
 				return err
+			}
+			if registered {
+				return fmt.Errorf("the host still registers the removed worktree %s", c.WorktreeDir)
 			}
 			return nil
 		}},
