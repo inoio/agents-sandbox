@@ -68,9 +68,10 @@ see `guides/mutation-testing.md` for the full survey and evidence.
   test process group over it is killed and reads `TIMED OUT`, except that a package whose tests exceed it without any
   mutant gets up to 4× it. `off` disables it; the coverage, baseline, and `--detect-equivalent` runs are never capped.
 - `WORKERS` — passed as `--workers`. The cap bounds one worker, not their sum, so the default is `memory / cap − 1`
-  (at least 1, at most one per CPU), where memory is `MemTotal` or the process's cgroup `memory.max` when lower, rounded
-  to whole GiB. That leaves one cap's worth for the uncapped runs; it is a sizing rule, not a guarantee, since the 4×
-  relaxation can exceed it. It gives three workers in the agent VM (`MemTotal` about 7.8 GiB) and one per CPU on a host
+  (at least 1, at most one per CPU), where memory is the lowest of `MemTotal` and the cgroup v2 `memory.max` of the
+  process's cgroup and every ancestor it can see, rounded to whole GiB (a limit above the cgroup namespace root, or a
+  cgroup v1 limit, is invisible). That leaves one cap's worth for the uncapped runs; it is a sizing rule, not a
+  guarantee, since the 4× relaxation can exceed it. It gives three workers in the agent VM (`MemTotal` about 7.8 GiB) and one per CPU on a host
   or CI runner with enough memory, and is empty (gomutants' one per CPU) when `MEMORY_CAP` is not whole GiB or the
   memory is unreadable (macOS). The measured VM result is in `guides/mutation-testing.md`.
 - `--detect-equivalent` is always on.

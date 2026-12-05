@@ -449,13 +449,16 @@ ANNOTATIONS ?=
 MEMORY_CAP ?= 2GiB
 # Parallel mutant workers (gomutants --workers). The cap bounds one worker, not
 # their sum, so the default keeps WORKERS x MEMORY_CAP below the memory the
-# process may use (MemTotal, or its cgroup's memory.max when lower) with one
-# cap's worth left for the uncapped coverage and baseline runs: three workers in
-# the agent VM (MemTotal about 7.8 GiB), one per CPU on a large host. It stays
-# empty (one worker per CPU) when the cap is not whole GiB or the memory cannot
-# be read (macOS).
-MEMORY_GIB := $(shell { awk '/^MemTotal:/ { print $$2 * 1024 }' /proc/meminfo; \
-	cat "/sys/fs/cgroup$$(cut -d: -f3 /proc/self/cgroup)/memory.max"; } 2>/dev/null | \
+# process may use (MemTotal, or the lowest cgroup v2 memory.max of its cgroup
+# and the ancestors it can see) with one cap's worth left for the uncapped
+# coverage and baseline runs: three workers in the agent VM (MemTotal about
+# 7.8 GiB), one per CPU on a large host. It stays empty (one worker per CPU)
+# when the cap is not whole GiB or the memory cannot be read (macOS).
+MEMORY_GIB := $(shell { awk '/^MemTotal:/ { printf "%.0f\n", $$2 * 1024 }' /proc/meminfo; \
+	cgroup=$$(sed -n 's/^0:://p' /proc/self/cgroup); \
+	while [ "$${cgroup#/}" != "$$cgroup" ] && [ "$$cgroup" != / ]; do \
+		cat "/sys/fs/cgroup$$cgroup/memory.max"; cgroup=$${cgroup%/*}; done; \
+	cat /sys/fs/cgroup/memory.max; } 2>/dev/null | \
 	awk '/^[0-9]+$$/ && (lowest == "" || $$1 < lowest) { lowest = $$1 } \
 	END { if (lowest != "") print int((lowest + 536870912) / 1073741824) }')
 MEMORY_CAP_GIB = $(filter-out 0,$(shell echo '$(MEMORY_CAP)' | sed -n 's/^0*\([1-9][0-9]*\)GiB$$/\1/p'))

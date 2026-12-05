@@ -10,9 +10,9 @@ Three concerns, one guide: the tool survey, survivor triage, and the multi-turn 
 > **In the agents-sandbox VM, sweep only through `make mutation`, and keep it small.** The VM has no swap, so
 > memory is the limit. gomutants' `--memory-cap` (default `MEMORY_CAP=2GiB`) bounds one worker's build or test process
 > group, not the sum, and its coverage and baseline runs are uncapped. The target therefore also derives `WORKERS` from
-> the memory the process may use (`memory / cap − 1`, at most one per CPU; `MemTotal` or the cgroup's `memory.max`): three
-> in the VM, where a bare `go run gomutants` takes one worker per vCPU and OOMs. Measured in an 8096 MiB cgroup without swap on a 24-CPU host, sweeping the 359
-> changed-line mutants of `internal/sandbox/vm`: 24 workers OOMed within 40 s with or without the cap (7.9 GiB peak);
+> the memory the process may use (`memory / cap − 1`, at most one per CPU; `MemTotal` or the lowest visible cgroup
+> `memory.max`): three in the VM, where a bare `go run gomutants` takes one worker per vCPU and OOMs. Measured in an
+> 8096 MiB cgroup without swap on a 24-CPU host, sweeping the 359 changed-line mutants of `internal/sandbox/vm`: 24 workers OOMed within 40 s with or without the cap (7.9 GiB peak);
 > 3 workers with the 2 GiB cap finished with no OOM kill (3.4 GiB peak) but took 6.7 hours. A package-sized sweep belongs
 > on the host or in the advisory `mutation` CI workflow, which runs on every code-changing PR and posts its survivors as
 > a sticky comment; in the VM, read that report rather than sweeping a whole package.
