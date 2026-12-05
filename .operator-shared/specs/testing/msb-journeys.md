@@ -550,6 +550,24 @@ client connects with. The journey asserts the launcher-observable effect end to 
 character and would run the URL into the line that follows it. The mode is launcher-level, so the journey
 drives opencode2, the profile with a serve daemon, and every other harness carries that exemption.
 
+### Worktree session (#791)
+
+`worktree-session` (opencode2) drives `run --worktree <name>` on a project the journey makes a git checkout
+with one commit (through go-git; no host `git` binary). The launcher-observable effects it asserts:
+
+- the launcher reports the created worktree and its guest directory, and a relaunch with the same name
+  reports reusing that same directory;
+- the host checkout's git dir registers the guest worktree, its `gitdir` pointing at the guest directory
+  (the side effect `specs/worktrees/worktree-layout.md` documents);
+- the agent's tool write to a **relative** path lands in the guest worktree, read through a shell client,
+  and not in the host project. The harness resolves a relative path against its working directory, so this
+  is what shows the attach target is the worktree, not `/workspace`.
+
+The worktree name carries a token unique to the suite run, because the guest worktree lives in the reused
+home volume; the name stays out of the step names, which the catalogue records. `--worktree` needs a
+daemon-based agent, so the TUI-only profiles carry that exemption; opencode supports it too and is not
+driven yet.
+
 ### Production-closure gate
 
 Add `internal/testutil/production_closure_contract_test.go`: run `go list -deps ./cmd/agents-sandbox`

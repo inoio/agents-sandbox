@@ -49,6 +49,9 @@ type Context struct {
 	Callback *CallbackAnswer
 	// ServeURL is set by StepWaitServeURL: the URL a serve-only run publishes.
 	ServeURL string
+	// WorktreeDir is set by StepWaitWorktree: the guest directory of the
+	// worktree a `--worktree` run attached to.
+	WorktreeDir string
 }
 
 // ProjectDir is the project dir the journey runs in: its own project when
