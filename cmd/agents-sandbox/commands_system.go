@@ -175,6 +175,11 @@ func buildDoctorCmd(ui termio.Logger) *cobra.Command {
 		Args:  cobra.NoArgs,
 		Short: "Check prerequisites",
 		RunE: func(cmd *cobra.Command, _ []string) error {
+			// The runtime check reaches the SDK, which must resolve the private
+			// runtime rather than one the user's environment names.
+			if err := applyPreviewHome(); err != nil {
+				return err
+			}
 			if !doctor.CheckAll(cmd.Context(), docker.Get(), ui) {
 				return errors.New("preflight failed")
 			}
