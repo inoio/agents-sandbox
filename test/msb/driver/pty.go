@@ -459,6 +459,12 @@ func (s *Session) WaitExit(timeout time.Duration) (int, error) {
 	return ExitCode(s.waitErr), nil
 }
 
+// Signal sends sig to the child alone, as a supervisor stopping it would, and
+// reports os.ErrProcessDone once the child has been reaped.
+func (s *Session) Signal(sig os.Signal) error {
+	return s.cmd.Process.Signal(sig)
+}
+
 // HasExited reports whether the child has been reaped. It reads the flag under
 // the same mutex waitProcess records it under.
 func (s *Session) HasExited() bool {
