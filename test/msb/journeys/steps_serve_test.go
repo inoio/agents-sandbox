@@ -1,8 +1,10 @@
 package journeys
 
 import (
+	"errors"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"strings"
 	"testing"
 	"time"
@@ -48,6 +50,10 @@ func TestServeCredentialInReadsThePrintedCredential(t *testing.T) {
 	if err != nil || got.user == "" || !strings.Contains(hint, `user "`+got.user+`" with password "`+got.password+`"`) {
 		t.Fatalf("credential = %+v (%v), want the one %q names", got, err, hint)
 	}
+	got, err = serveCredentialIn(`connect as user "alice" with password "secret".`)
+	if err != nil || got != (serveCredential{user: "alice", password: "secret"}) {
+		t.Fatalf("credential = %+v (%v), want alice:secret", got, err)
+	}
 	if _, err := serveCredentialIn(serveOnlyURLPrefix + "http://127.0.0.1:1\n"); err == nil {
 		t.Error("a message without a credential: got nil error")
 	}
@@ -91,9 +97,29 @@ func TestCheckServeAuthRequiresARefusalAndAnAcceptance(t *testing.T) {
 	if err == nil || !strings.Contains(err.Error(), "without a credential answered 200") {
 		t.Errorf("an unguarded daemon: %v", err)
 	}
-	if err := checkServeAuth("http://127.0.0.1:1", credential); err == nil {
-		t.Error("an unreachable daemon: got nil error")
+	hangUp := hangUpServer(t)
+	err = checkServeAuth(hangUp.URL, credential)
+	var transportErr *url.Error
+	if !errors.As(err, &transportErr) || !strings.Contains(err.Error(), "probing "+hangUp.URL+" from the host") {
+		t.Errorf("a daemon that hangs up: %v, want the wrapped transport error", err)
 	}
+	if err := checkServeAuth("http://[", credential); err == nil || !strings.Contains(err.Error(), "build the probe") {
+		t.Errorf("an unparsable URL: %v", err)
+	}
+}
+
+// hangUpServer closes every connection without answering, so a probe of it
+// fails in transport.
+func hangUpServer(t *testing.T) *httptest.Server {
+	t.Helper()
+	server := httptest.NewServer(http.HandlerFunc(func(writer http.ResponseWriter, _ *http.Request) {
+		connection, _, err := http.NewResponseController(writer).Hijack()
+		if err == nil {
+			_ = connection.Close()
+		}
+	}))
+	t.Cleanup(server.Close)
+	return server
 }
 
 func TestStepAssertServeURLRequiresAuthReadsTheSessionsCredential(t *testing.T) {
@@ -118,6 +144,19 @@ func TestStepAssertServeURLRequiresAuthReadsTheSessionsCredential(t *testing.T) 
 
 	if err := StepAssertServeURLRequiresAuth().Run(c); err != nil {
 		t.Fatalf("a daemon accepting the printed credential: %v", err)
+	}
+	c.ServeURL = strings.TrimSuffix(basicAuthServer(t, credential.user, "other").URL, "/")
+	if err := StepAssertServeURLRequiresAuth().Run(c); err == nil || !strings.Contains(err.Error(), "answered 401") {
+		t.Errorf("a daemon refusing the printed credential: %v", err)
+	}
+	noCredential := driver.MustStartUnderPTY(t, "", nil, "/bin/sh", "-c", "echo served; sleep 30")
+	t.Cleanup(noCredential.Close)
+	if err := noCredential.WaitForMarker("served", 5*time.Second); err != nil {
+		t.Fatal(err)
+	}
+	err = StepAssertServeURLRequiresAuth().Run(&Context{TB: t, Session: noCredential, ServeURL: c.ServeURL})
+	if err == nil || !strings.Contains(err.Error(), "names no basic-auth credential") {
+		t.Errorf("a message without a credential: %v", err)
 	}
 	if err := StepAssertServeURLRequiresAuth().Run(&Context{TB: t}); err == nil {
 		t.Error("no session: got nil error")
@@ -186,6 +225,17 @@ func TestStepStopServeOnlyRequiresACleanExit(t *testing.T) {
 	}
 	if err := StepStopServeOnly(serveStopCtrlD).Run(&Context{TB: t}); err == nil {
 		t.Error("no session: got nil error")
+	}
+
+	unsent := driver.MustStartUnderPTY(t, "", nil, "/bin/sh", "-c", "echo ready; sleep 30")
+	t.Cleanup(unsent.Close)
+	if err := unsent.WaitForMarker("ready", 5*time.Second); err != nil {
+		t.Fatal(err)
+	}
+	failing := serveStop{name: "with a broken key", stop: func(*driver.Session) error { return errors.New("pty gone") }}
+	err = StepStopServeOnly(failing).Run(&Context{TB: t, Session: unsent})
+	if err == nil || !strings.Contains(err.Error(), "pty gone") {
+		t.Errorf("a stop that cannot be sent: %v", err)
 	}
 }
 

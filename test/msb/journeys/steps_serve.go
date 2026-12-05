@@ -252,6 +252,7 @@ func StepStopServeOnly(stop serveStop) Step {
 		if code != 0 {
 			return fmt.Errorf("the launcher exited %d after a stop %s, want 0", code, stop.name)
 		}
+		// gomutants:disable-next-line STATEMENT_REMOVE reason="the flush races the exit: the read loop usually ends with it, so a test cannot tell a drained from an undrained output"
 		ses.DrainOutput(scaled(serveOnlyDrainGrace))
 		if strings.Contains(driver.MarkerText(string(ses.Output())), driver.MarkerText(reapFailedWarning)) {
 			return fmt.Errorf("the stop %s left a reap failure: %s", stop.name, ses.OutputTail())
