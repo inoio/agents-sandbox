@@ -80,6 +80,10 @@ any `msb` version they like without affecting agents-sandbox, and vice versa.
   concept are dropped. This is deliberate — supporting an
   externally configured runtime would reintroduce exactly the coupling this work
   removes. (A future opt-in could revisit it, but not now.)
+  The SDK's resolver still honours `MSB_PATH` and `MSB_LIBKRUNFW_PATH` ahead of
+  the home, so `runtime.ApplyHome` unsets both for the launcher process: a value a
+  user exported for a standalone `msb` would otherwise boot VMs with a runtime the
+  launcher never inspected.
 - `RuntimeIncomplete` is retained: it names a partial runtime pair, which the
   repair path handles by removing the stray files (`removeRuntimeFiles`) before
   the force-install.

@@ -34,6 +34,37 @@ func TestApplyHomeSetsMSBHome(t *testing.T) {
 	}
 }
 
+func TestApplyHomeDropsTheUsersRuntimePathOverrides(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	for _, name := range runtimePathOverrides {
+		t.Setenv(name, filepath.Join(t.TempDir(), "other-runtime"))
+	}
+
+	if _, err := ApplyHome(); err != nil {
+		t.Fatal(err)
+	}
+
+	for _, name := range []string{"MSB_PATH", "MSB_LIBKRUNFW_PATH"} {
+		//testenv:allow asserts the runtime overrides the ApplyHome step removed
+		if value, set := os.LookupEnv(name); set {
+			t.Errorf("%s = %q after ApplyHome, want it unset so the SDK uses the private runtime", name, value)
+		}
+	}
+}
+
+func TestApplyHomeWrapsUnsetenvError(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	testutil.UnsetEnv(t, "MSB_HOME")
+	wantErr := errors.New("unsetenv boom")
+	orig := unsetenv
+	unsetenv = func(string) error { return wantErr }
+	t.Cleanup(func() { unsetenv = orig })
+
+	if _, err := ApplyHome(); !errors.Is(err, wantErr) {
+		t.Fatalf("ApplyHome() error = %v, want %v", err, wantErr)
+	}
+}
+
 func TestApplyHomeWrapsSetenvError(t *testing.T) {
 	configpathstest.WithMockConfigPaths(t)
 	wantErr := errors.New("setenv boom")
