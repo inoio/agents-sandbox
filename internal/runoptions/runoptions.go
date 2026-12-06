@@ -177,9 +177,9 @@ func SingleCacheEntry(value string) []string {
 // flag-only runs.
 func ResolveDockerSetting(cmd *cobra.Command, cfg *viperconfig.Config) options.DockerSetting {
 	sources := flagDockerSources(cmd)
-	// An explicit config source contributes its value ranked by the layer it
-	// came from, so a canonical config key or AGENTS_SANDBOX_DOCKER beats the
-	// flag only when the flag is unset.
+	// An explicit config source contributes its value at the config layer's
+	// precedence: --docker wins when it is set, and the docker config key or
+	// AGENTS_SANDBOX_DOCKER applies when it is not.
 	if cfg != nil {
 		if cfg.DockerExplicit() {
 			sources = append(sources, viperconfig.DockerSourceValue{
