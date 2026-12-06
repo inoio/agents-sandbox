@@ -70,6 +70,12 @@ portability features.
   records, so a whole project's volumes go only through the purge path.
 - `volume create` — excluded: home volumes come from the runner image via
   `volume migrate`/`reset`/`edit`; a raw create would bypass that model.
+- `volume migrate`/`reset`/`edit` — create, prefill, and commit a replacement volume; a pre-commit failure removes it
+  and leaves the recorded source untouched. `volume edit` additionally confirms the login shell starts before the
+  interactive session. A shell that cannot start is a pre-commit failure and removes the replacement; a session that
+  started and then ended abnormally keeps the replacement (the operator may already have moved files into it from the
+  source), leaves the source recorded, and reports the kept volume's name. A session that exited nonzero without an
+  attach error commits, since the transfer may be complete.
 
 `image`:
 

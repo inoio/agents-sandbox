@@ -1230,16 +1230,17 @@ func TestCmdEdit_UsesResolvedLoginShell(t *testing.T) {
 }
 
 // TestCmdEditRemovesTheReplacementWhenTheShellCannotStart pins that a shell
-// the launcher cannot launch fails the edit instead of committing the
+// the launcher cannot start fails the edit instead of committing the
 // replacement: otherwise volumeOp would activate the prefilled volume and, with
 // rmOld, remove the source even though the editor never ran.
 func TestCmdEditRemovesTheReplacementWhenTheShellCannotStart(t *testing.T) {
 	mock, ui := setupVolumeOpsFixtures(t)
 	k := state.Key{Slug: "testproj-editNoShell", Agent: "opencode"}
 	seedHomeState(k, state.HomeState{HomeVolume: "old-vol", ImageDigest: "sha256:abc"})
-	launchErr := errors.New("exec: no such file")
 	sb := &msbtest.MockSandbox{
-		AttachErr: launchErr,
+		ExecOut: map[string]msb.ShellResult{
+			"/usr/bin/zsh -l -c true": msbtest.NewTestResult(false, 127, "", "no such file", nil),
+		},
 		FSValue_: msbtest.NewTestFS(map[string][]byte{"/etc/passwd": []byte(
 			"dev:x:1000:1000::/home/dev:/usr/bin/zsh\n",
 		)}),
@@ -1262,11 +1263,11 @@ func TestCmdEditRemovesTheReplacementWhenTheShellCannotStart(t *testing.T) {
 		image.ImageInfo{DockerTag: "img-tag", Ref: "img-tag", Digest: "sha256:abc"},
 		false, false, ui,
 	)
-	if !errors.Is(err, launchErr) {
-		t.Fatalf("CmdEdit error = %v, want it to wrap the launch failure %v", err, launchErr)
-	}
-	if !strings.Contains(err.Error(), "edit session via /usr/bin/zsh ended abnormally") {
+	if !strings.Contains(err.Error(), "edit session via /usr/bin/zsh could not start") {
 		t.Errorf("CmdEdit error = %v, want it to name the edit session and its shell", err)
+	}
+	if !strings.Contains(err.Error(), "exit status 127") {
+		t.Errorf("CmdEdit error = %v, want it to report the shell's failure to start", err)
 	}
 	if !slices.Contains(removed, createdVol) {
 		t.Errorf("removed volumes = %v, want the uncommitted replacement %q", removed, createdVol)
@@ -1277,6 +1278,63 @@ func TestCmdEditRemovesTheReplacementWhenTheShellCannotStart(t *testing.T) {
 	}
 	if st.HomeVolume != "old-vol" {
 		t.Errorf("HomeVolume = %q, want the untouched source old-vol", st.HomeVolume)
+	}
+}
+
+// TestCmdEditPreservesTheReplacementWhenTheSessionDrops pins that a failure
+// after the edit session started keeps the replacement: the operator may already
+// have moved files into it from the source, so removing it would destroy their
+// only copy. The source stays recorded, and the error names the kept volume.
+func TestCmdEditPreservesTheReplacementWhenTheSessionDrops(t *testing.T) {
+	mock, ui := setupVolumeOpsFixtures(t)
+	k := state.Key{Slug: "testproj-editDropped", Agent: "opencode"}
+	seedHomeState(k, state.HomeState{HomeVolume: "old-vol", ImageDigest: "sha256:abc"})
+	transportErr := errors.New("attach connection lost")
+	sb := &msbtest.MockSandbox{
+		AttachErr: transportErr,
+		FSValue_: msbtest.NewTestFS(map[string][]byte{"/etc/passwd": []byte(
+			"dev:x:1000:1000::/home/dev:/bin/sh\n",
+		)}),
+	}
+	mock.CreateSandboxFn = func(_ context.Context, _ string, _ msb.SandboxSpec) (msb.Sandbox, error) {
+		return sb, nil
+	}
+	var createdVol string
+	mock.CreateVolumeFn = func(_ context.Context, name string, _ msb.VolumeSpec) (msb.VolumeHandle, error) {
+		createdVol = name
+		return &msbtest.MockVolumeHandle{Name_: name}, nil
+	}
+	var removed []string
+	mock.RemoveVolumeFn = func(_ context.Context, name string) error {
+		removed = append(removed, name)
+		return nil
+	}
+
+	err := CmdEdit(context.Background(), docker.Get(), k, "",
+		image.ImageInfo{DockerTag: "img-tag", Ref: "img-tag", Digest: "sha256:abc"},
+		false, false, ui,
+	)
+	if !errors.Is(err, transportErr) {
+		t.Fatalf("CmdEdit error = %v, want it to wrap the dropped-session error %v", err, transportErr)
+	}
+	if createdVol == "" {
+		t.Fatal("expected the replacement volume to have been created")
+	}
+	if !strings.Contains(err.Error(), createdVol) {
+		t.Errorf("CmdEdit error = %v, want it to name the kept replacement %q", err, createdVol)
+	}
+	if !strings.Contains(err.Error(), "was kept") {
+		t.Errorf("CmdEdit error = %v, want it to say the replacement was kept", err)
+	}
+	if slices.Contains(removed, createdVol) {
+		t.Errorf("removed volumes = %v, want the replacement %q preserved", removed, createdVol)
+	}
+	st, readErr := state.ReadState(k)
+	if readErr != nil {
+		t.Fatalf("ReadState: %v", readErr)
+	}
+	if st.HomeVolume != "old-vol" {
+		t.Errorf("HomeVolume = %q, want the source old-vol still active", st.HomeVolume)
 	}
 }
 

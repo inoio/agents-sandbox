@@ -960,7 +960,10 @@ Create a new home volume from the image contents only (fresh, no copy).
 
 #### `agents-sandbox volume edit [volume-name]`
 
-Create a new volume alongside the old one, for manual data transfer.
+Create a new volume alongside the old one, for manual data transfer. The new volume is used only after the
+interactive session ends successfully. If the shell cannot start, the edit fails and the new volume is removed. If the
+session starts and then drops, the new volume is kept — it may already hold files moved from the old volume — its name
+is reported, and the old volume stays recorded until a later successful volume operation replaces it.
 
 - **Args:**
   - `[volume-name]` — optional; defaults to volume in state file

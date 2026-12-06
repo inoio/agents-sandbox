@@ -92,8 +92,10 @@ func (s *Session) HomeVolume() string {
 	return s.homeVolume
 }
 
-// ImageDigest returns the content identity of the runner image this session
-// prepared, which keys the recorded guest login shell.
+// ImageDigest returns the content identity of the runner image the connected VM
+// runs, which keys the recorded guest login shell. It is empty when that image
+// cannot be identified, so an image-keyed cache is bypassed rather than keyed on
+// a digest the VM does not run.
 func (s *Session) ImageDigest() string {
 	return s.imageDigest
 }
@@ -263,7 +265,35 @@ func PrepareSandbox(
 		return nil, err
 	}
 
-	return newSession(sb, session, sandboxTarget, imageInfo.Digest, opts, plan), nil
+	imageDigest := connectedImageDigest(
+		imageInfo.Digest, home.homeState.ImageDigest, plan.connectedImageRef, boot,
+	)
+	return newSession(sb, session, sandboxTarget, imageDigest, opts, plan), nil
+}
+
+// connectedImageDigest returns the runner-image digest the VM this session
+// connects to actually runs. A VM this run created or recreated (VMBootCreated)
+// runs the planned image. A kept existing VM runs the image its content-addressed
+// reference names: the planned digest when that reference matches it, otherwise
+// the recorded digest when the reference matches that. When neither digest
+// matches the live reference — including a kept VM whose record is stale after
+// an interrupted image switch — the digest is unknown (empty), so image-keyed
+// caches are bypassed rather than keyed on an image the VM does not run.
+func connectedImageDigest(
+	plannedDigest, recordedDigest, liveImageRef string,
+	boot vm.VMBoot,
+) string {
+	if boot == vm.VMBootCreated {
+		return plannedDigest
+	}
+	switch {
+	case image.MatchesContentID(liveImageRef, plannedDigest):
+		return plannedDigest
+	case recordedDigest != "" && image.MatchesContentID(liveImageRef, recordedDigest):
+		return recordedDigest
+	default:
+		return ""
+	}
 }
 
 // newSession builds the prepared session from the stages' outputs. The limits
@@ -478,8 +508,12 @@ func ensureHomeStage(
 type reconfigPlan struct {
 	configFiles *reprovision.ConfigFiles
 	existingVM  msb.SandboxHandle
-	decision    reconfigDecision
-	homeVolume  string
+	// connectedImageRef is the runner-image reference the existing VM was
+	// created with (empty without one), which identifies the image it runs when
+	// this run keeps it.
+	connectedImageRef string
+	decision          reconfigDecision
+	homeVolume        string
 	// limits are the run's resource limits, including raises accepted while
 	// planning.
 	limits plannedLimits
@@ -575,12 +609,17 @@ func planReconfigStage(
 		return reconfigPlan{}, err
 	}
 	ui.Verbosef("recreate: %v, restart: %v", decision.Recreate, decision.Restart)
+	connectedImageRef := ""
+	if live.config != nil {
+		connectedImageRef = live.config.Image
+	}
 	return reconfigPlan{
-		configFiles: configFiles,
-		existingVM:  live.handle,
-		decision:    decision,
-		homeVolume:  homeVolume,
-		limits:      plannedLimitsOf(opts),
+		configFiles:       configFiles,
+		existingVM:        live.handle,
+		connectedImageRef: connectedImageRef,
+		decision:          decision,
+		homeVolume:        homeVolume,
+		limits:            plannedLimitsOf(opts),
 	}, nil
 }
 

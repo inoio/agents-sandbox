@@ -113,6 +113,27 @@ func TestImageContentIDTrimsAndTruncates(t *testing.T) {
 	}
 }
 
+// TestMatchesContentID pins that a content-addressed reference matches the
+// digest it was built from, while a name reference or a different digest does
+// not.
+func TestMatchesContentID(t *testing.T) {
+	slug := "myproj-1abc1234defg5"
+	ref := naming.ContentImageRef(slug, "opencode", imageContentID(testDockerImageID))
+
+	if !MatchesContentID(ref, testDockerImageID) {
+		t.Errorf("MatchesContentID(%q, %q) = false, want true", ref, testDockerImageID)
+	}
+	if MatchesContentID(naming.RunnerImageRef(slug, "opencode"), testDockerImageID) {
+		t.Error("a name reference must not match a digest")
+	}
+	if MatchesContentID(ref, "sha256:other") {
+		t.Error("a different digest must not match the reference")
+	}
+	if MatchesContentID("foreign/image:tag", testDockerImageID) {
+		t.Error("a foreign reference must not match a digest")
+	}
+}
+
 func TestRenderBuildPlanRecordsHostUser(t *testing.T) {
 	plan, err := renderBuildPlan(agentOpencode(t), parseProjectDockerfile(nil), dockerOff, "1.2.3", "1.2.3")
 	if err != nil {

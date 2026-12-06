@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strings"
 
 	"github.com/inoio/agents-sandbox/internal/sandbox/docker"
 	"github.com/inoio/agents-sandbox/internal/sandbox/guest"
@@ -215,6 +216,12 @@ func volumeOp(
 	}
 
 	if err := cbs.main(client, dclient, oldVolume, newVolumeName); err != nil {
+		if _, preserved := errors.AsType[*editSessionPreservedError](err); preserved {
+			// The session started, so files may already have moved from the
+			// source into the replacement. Removing it could destroy their only
+			// copy; leave it for the operator under the name the error reports.
+			return err
+		}
 		cleanupCtx, cancel := context.WithTimeout(context.Background(), options.SandboxStopTimeout)
 		defer cancel()
 		vm.cleanupVolume(cleanupCtx, client, newVolumeName, ui)
@@ -243,11 +250,14 @@ func volumeOp(
 }
 
 // editVolumesInteractively attaches a login shell to a throwaway sandbox that
-// mounts the old volume at /src and the new one at /dst. Any attach error fails
-// the edit (the shell could not start, or the session was dropped mid-way), so
-// the caller removes the replacement instead of committing it; a session that
-// started and exited nonzero with no attach error still commits, since the user
-// may have finished the transfer regardless.
+// mounts the old volume at /src and the new one at /dst. The shell is first
+// started non-interactively, so a shell that cannot start fails before anything
+// can be transferred and the caller removes the replacement instead of
+// committing it. A failure after the interactive session started is reported as
+// an editSessionPreservedError: the replacement may already hold the operator's
+// files, so the caller keeps it rather than deleting their only copy. A session
+// that started and exited nonzero still commits, since the user may have
+// finished the transfer regardless.
 func editVolumesInteractively(
 	ctx context.Context,
 	dclient docker.Client,
@@ -270,13 +280,53 @@ func editVolumesInteractively(
 		ui.Infof("Type 'exit' to finish and return to the host.")
 		spin.Stop()
 		loginShell := loginshell.Ensure(ctx, k, sb.FS(), info.Digest, guest.DefaultUser, ui)
+		if err := confirmLoginShell(ctx, sb, loginShell); err != nil {
+			return fmt.Errorf("edit session via %s could not start: %w", loginShell, err)
+		}
 		exitCode, err := sb.Attach(ctx, loginShell, "-l")
 		if err != nil {
-			return fmt.Errorf("edit session via %s ended abnormally: %w", loginShell, err)
+			return &editSessionPreservedError{shell: loginShell, volume: newVolumeName, cause: err}
 		}
 		if exitCode != 0 {
 			ui.Verbosef("shell %s exited with status %d", loginShell, exitCode)
 		}
 		return nil
 	})
+}
+
+// confirmLoginShell starts loginShell non-interactively before the interactive
+// attach, distinguishing a shell that cannot start from a session that started
+// and then lost its connection. Only the latter can have transferred files into
+// the replacement volume.
+func confirmLoginShell(ctx context.Context, sb msb.Sandbox, loginShell string) error {
+	out, err := sb.Exec(ctx, loginShell, []string{"-l", "-c", "true"}, msb.ExecRequest{})
+	if err != nil {
+		return err
+	}
+	if !out.Success() {
+		return fmt.Errorf("exit status %d: %s", out.ExitCode(), strings.TrimSpace(out.Stderr()))
+	}
+	return nil
+}
+
+// editSessionPreservedError reports an edit session that started and then ended
+// abnormally. The replacement may already hold files moved from the source, so
+// volumeOp keeps it instead of removing it and surfaces its name here.
+type editSessionPreservedError struct {
+	shell  string
+	volume string
+	cause  error
+}
+
+func (e *editSessionPreservedError) Error() string {
+	return fmt.Sprintf(
+		"edit session via %s ended abnormally: %v; replacement home volume %q was kept with the files transferred so far",
+		e.shell,
+		e.cause,
+		e.volume,
+	)
+}
+
+func (e *editSessionPreservedError) Unwrap() error {
+	return e.cause
 }
