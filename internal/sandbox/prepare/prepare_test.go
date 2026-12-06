@@ -368,6 +368,47 @@ func TestResolveSessionIdentityErrorsWhenIdentityUnresolvable(t *testing.T) {
 	}
 }
 
+// TestResolveVersionStageLeavesLegacyUpdaterStateUntouched pins that preparation
+// no longer folds the retired updater.yaml: the file's bytes stay as written and
+// no legacy cadence reaches the root state. A pinned version short-circuits the
+// upgrade decision before any network or docker call.
+func TestResolveVersionStageLeavesLegacyUpdaterStateUntouched(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	legacyPath := filepath.Join(configpaths.Get().UserStateDir(), "updater.yaml")
+	const legacy = "agents:\n  opencode:\n    last_checked: 2020-01-01T00:00:00Z\n"
+	if err := os.MkdirAll(filepath.Dir(legacyPath), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(legacyPath, []byte(legacy), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	if _, err := resolveVersionStage(
+		context.Background(),
+		nil,
+		sessionIdentity{key: testVMKey(), agent: opencodeResolved(t)},
+		options.RunOptions{AgentVersion: "1.2.3"},
+		&termiotest.Mock{},
+	); err != nil {
+		t.Fatalf("resolveVersionStage: %v", err)
+	}
+
+	got, err := os.ReadFile(legacyPath)
+	if err != nil {
+		t.Fatalf("read legacy updater state: %v", err)
+	}
+	if string(got) != legacy {
+		t.Fatalf("legacy updater state changed: %q", got)
+	}
+	root, err := state.ReadRootState()
+	if err != nil {
+		t.Fatalf("read root state: %v", err)
+	}
+	if !root.AgentCheck("opencode").LastChecked.IsZero() {
+		t.Fatal("legacy updater cadence reached the root state")
+	}
+}
+
 func TestBuildOptionsCarriesNoRebuild(t *testing.T) {
 	got := buildOptions(options.RunOptions{NoRebuild: true}, "1.0.0", false, false, "/checkout")
 	if !got.NoRebuild {

@@ -12,7 +12,14 @@ nav_order: 30
 
 A direct upgrade is supported from the current minor and the two preceding minors. At 0.8 that is
 0.6, 0.7, and 0.8, so an install on 0.5 or earlier should run 0.6 once before upgrading. Patch
-releases need no intermediate step. State written by an older minor is not migrated.
+releases need no intermediate step.
+
+Migrations from an older minor are not guaranteed. The `upgrade.json` and `updater.yaml` files are
+ignored and left on disk; other out-of-window migrations, such as runtime-home copying and identity
+adoption, may still run. Running 0.6 first preserves the launcher's check cadence and dismissed
+versions. If you set `upgrade.mode` to `auto` or `auto-exit`, an extra check can install a newer
+release immediately, including one you dismissed; switch to `notify` before upgrading, or use the
+0.6 step.
 
 The rest of this page covers the 0.6 migration.
 

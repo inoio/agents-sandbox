@@ -33,8 +33,11 @@ depends on it; the runtime-home copy and legacy-volume handling keep theirs.
 The harm of skipping the migration decides how it is removed:
 
 - **Convenience-only** — check cadence, dismissed versions, the offered set, config fingerprints.
-  Delete the migration outright and note the removal in the changelog. The affected run re-establishes
-  the state at the cost of at most one extra check or prompt.
+  Delete the migration outright and note the removal in the changelog. The affected run
+  re-establishes the state at the cost of at most one extra check or prompt. When the lost state
+  gates an automatic action (a dismissed launcher version or a recent check time under
+  `upgrade.mode: auto`/`auto-exit`), that action can fire once sooner; the changelog and docs must
+  name the consequence and the supported upgrade path that avoids it.
 - **Destructive** — a home volume, credentials, or another resource whose loss is not self-healing, such
   as the #144 identity adoption. Replace the migration with a guard that detects the unsupported source
   and fails closed with a message naming the stepping-stone release, before touching the resource.
@@ -58,6 +61,6 @@ stepping-stone minor.
 
 - No generic startup version check. The window is a maintenance contract; only a migration whose loss is
   destructive adds a guard.
-- No downgrade guarantee. A document written by a newer binary is still refused by an older one
+- No downgrade guarantee. A document whose schema is newer than the reader supports is refused
   (`ErrStateSchemaUnsupported`); the window says nothing about rolling back.
 - No coverage of config or runtime compatibility, which have their own contracts.
