@@ -1282,6 +1282,10 @@ func TestCmdEditPreservesTheReplacementWhenTheProbeErrors(t *testing.T) {
 			if probe.AttachCmd != "" {
 				t.Errorf("AttachCmd = %q, want no interactive attach after a probe error", probe.AttachCmd)
 			}
+			if len(ui.SpinnerStopErrors) != 1 || !errors.Is(ui.SpinnerStopErrors[0], tt.probeErr) {
+				t.Errorf("spinner stop errors = %v, want one carrying the probe error %v",
+					ui.SpinnerStopErrors, tt.probeErr)
+			}
 			st, readErr := state.ReadState(k)
 			if readErr != nil {
 				t.Fatalf("ReadState: %v", readErr)
@@ -1468,10 +1472,19 @@ func TestCmdEditBoundedLoginShellProbe(t *testing.T) {
 	); err != nil {
 		t.Fatalf("CmdEdit: %v", err)
 	}
-	if probeReq.Timeout != loginShellProbeTimeout || loginShellProbeTimeout <= 0 ||
-		loginShellProbeTimeout > 30*time.Second {
-		t.Errorf("probe request timeout = %v, want the short bounded loginShellProbeTimeout %v",
-			probeReq.Timeout, loginShellProbeTimeout)
+	// The request must carry the literal bound, so a changed constant value is a
+	// test failure rather than a self-consistent comparison.
+	if probeReq.Timeout != 10*time.Second {
+		t.Errorf("probe request timeout = %v, want 10s", probeReq.Timeout)
+	}
+}
+
+// TestLoginShellProbeTimeout pins the probe's bound to a short value in the
+// same range as the other bounded guest probes (containerProbeTimeout,
+// diskProbeTimeout), so a changed constant is caught explicitly.
+func TestLoginShellProbeTimeout(t *testing.T) {
+	if loginShellProbeTimeout != 10*time.Second {
+		t.Errorf("loginShellProbeTimeout = %v, want 10s", loginShellProbeTimeout)
 	}
 }
 
@@ -1511,6 +1524,9 @@ func TestCmdEditProceedsWhenTheLoginShellProbeExitsNonzero(t *testing.T) {
 	}
 	if probe.AttachCmd != "/bin/sh" || !slices.Equal(probe.AttachArgs, []string{"-l"}) {
 		t.Errorf("attach = %q %v, want the interactive login shell", probe.AttachCmd, probe.AttachArgs)
+	}
+	if !slices.Contains(ui.InfoCalls, "Checking the /bin/sh login shell…") {
+		t.Errorf("info calls = %v, want the login-shell check line before the session", ui.InfoCalls)
 	}
 	if !containsSubstring(ui.VerboseCalls, "login shell probe /bin/sh -l -c true exited with status 1") {
 		t.Errorf("verbose calls = %v, want the nonzero probe exit reported", ui.VerboseCalls)
@@ -1608,6 +1624,46 @@ func TestCmdEditHandlesANilProbeResult(t *testing.T) {
 	}
 	if st.HomeVolume != "old-vol" {
 		t.Errorf("HomeVolume = %q, want the previously recorded old-vol", st.HomeVolume)
+	}
+}
+
+// TestCmdEditQuietAfterACleanSessionExit pins that a session that exits 0
+// reports no "exited with status" line, while the nonzero test below reports it:
+// the status line belongs to abnormal exits only.
+func TestCmdEditQuietAfterACleanSessionExit(t *testing.T) {
+	mock, ui := setupVolumeOpsFixtures(t)
+	k := state.Key{Slug: "testproj-editCleanExit", Agent: "opencode"}
+	seedHomeState(k, state.HomeState{HomeVolume: "old-vol", ImageDigest: "sha256:abc"})
+	sb := &msbtest.MockSandbox{
+		FSValue_: msbtest.NewTestFS(map[string][]byte{"/etc/passwd": []byte(
+			"dev:x:1000:1000::/home/dev:/bin/sh\n",
+		)}),
+	}
+	mock.CreateSandboxFn = func(_ context.Context, _ string, _ msb.SandboxSpec) (msb.Sandbox, error) {
+		return sb, nil
+	}
+	var createdVol string
+	mock.CreateVolumeFn = func(_ context.Context, name string, _ msb.VolumeSpec) (msb.VolumeHandle, error) {
+		createdVol = name
+		return &msbtest.MockVolumeHandle{Name_: name}, nil
+	}
+
+	err := CmdEdit(context.Background(), docker.Get(), k, "",
+		image.ImageInfo{DockerTag: "img-tag", Ref: "img-tag", Digest: "sha256:abc"},
+		false, false, ui,
+	)
+	if err != nil {
+		t.Fatalf("CmdEdit: %v", err)
+	}
+	if containsSubstring(ui.VerboseCalls, "exited with status") {
+		t.Errorf("verbose calls = %v, want no exit-status line after a clean exit", ui.VerboseCalls)
+	}
+	st, readErr := state.ReadState(k)
+	if readErr != nil {
+		t.Fatalf("ReadState: %v", readErr)
+	}
+	if st.HomeVolume != createdVol {
+		t.Errorf("HomeVolume = %q, want the committed replacement %q", st.HomeVolume, createdVol)
 	}
 }
 

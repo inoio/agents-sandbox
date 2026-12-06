@@ -132,6 +132,11 @@ func TestMatchesContentID(t *testing.T) {
 	if MatchesContentID("foreign/image:tag", testDockerImageID) {
 		t.Error("a foreign reference must not match a digest")
 	}
+	// A reference without a content id and an empty digest both derive an empty
+	// content id; the guard must keep that from reading as a match.
+	if MatchesContentID(naming.RunnerImageRef(slug, "opencode"), "") {
+		t.Error("a name reference must not match an empty digest")
+	}
 }
 
 func TestRenderBuildPlanRecordsHostUser(t *testing.T) {
