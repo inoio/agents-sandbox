@@ -134,14 +134,12 @@ fuzzed parsers, needs no VM or docker, and nothing is gated on it: a red run mea
 corpus seed before tagging.
 
 `make test-integration` and `make test-msb` exercise real docker and VMs and run both on a host and in a nested-virt
-development VM (use `make test-msb-in-vm` there). In-sandbox, the sandbox CA trust covers only the runner-image tool
-stages, so a project Dockerfile body or `docker run` that downloads over HTTPS needs a CA-trusting base, and that applies
-to the suite's fixtures: the Fedora cases (the `custom-base-fedora-docker`/`custom-base-docker-marker` cases,
-`TestRenderDockerfileBuildsEveryAgent`'s `custom-fedora` base, `TestRenderDockerfileToolLayersStayCached`, and
-`TestRenderDockerfileAgentVersionRebuildsInstall`) hard-code `FROM fedora:latest` + `dnf`, so the recipe has no effect
-until you edit each fixture to `FROM` the derived base — or run those cases outside the intercepted VM. The `test-msb`
-harness smoke suite starts every agent to its TUI in a real VM and needs KVM, a docker daemon, and network; the
-tag-triggered CI runs the integration suite before the release job.
+development VM (use `make test-msb-in-vm` there). Inside the intercepted VM, the integration build can fail at either its
+tool-stage or its project-body HTTPS downloads (the launcher trusts the sandbox CA only in the tool stages, and the test's
+build request carries no CA bundle), so run the suite outside the intercepted VM — or, to run it in-VM, supply the
+interception CA bundle to the build request and use a [CA-trusting base](../../../docs/recipes/docker-ca-trust.md) for the
+custom-base fixtures. The `test-msb` harness smoke suite starts every agent to its TUI in a real VM and needs KVM, a
+docker daemon, and network; the tag-triggered CI runs the integration suite before the release job.
 
 The advisory `mutation` workflow already sweeps each code change at merge time, so a release-time
 sweep is optional. Run `make mutation` only when you want a cross-PR view; it is never a gate. By
