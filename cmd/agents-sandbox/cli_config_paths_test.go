@@ -39,7 +39,6 @@ func TestConfigPathsPrintsLayersToStdout(t *testing.T) {
 		"  generic user config  " + cp.UserConfigDir(),
 		"  per-project user config  " + perSlug + "  (missing)",
 		"  project config  " + cp.ProjectConfigDir() + "  (missing)",
-		"  legacy env  OPENCODE_SANDBOX_*",
 		"  env  AGENTS_SANDBOX_*",
 		"  flags",
 		"repo slug:  " + slug,
@@ -122,7 +121,6 @@ func TestEnvLayerGlobCoversConfigLayers(t *testing.T) {
 		viperconfig.LayerNameGenericUserConfig: true,
 		viperconfig.LayerNamePerSlugUserConfig: true,
 		viperconfig.LayerNameProjectConfig:     true,
-		viperconfig.LayerNameLegacyEnv:         true,
 		viperconfig.LayerNameEnv:               true,
 		viperconfig.LayerNameFlags:             true,
 	}
@@ -132,7 +130,7 @@ func TestEnvLayerGlobCoversConfigLayers(t *testing.T) {
 			t.Errorf("layer name %q is not one of the exported LayerName* constants", layer.Name)
 		}
 		switch layer.Name {
-		case viperconfig.LayerNameLegacyEnv, viperconfig.LayerNameEnv:
+		case viperconfig.LayerNameEnv:
 			if envLayerGlob(layer.Name) == "" {
 				t.Errorf("env layer %q must map to a non-empty glob", layer.Name)
 			}

@@ -58,7 +58,7 @@ terminal, the un-explained session death) rather than leaving the user to diagno
 ## Non-goals
 
 - **The huh prompt backend.** Building on `termio.Prompter` is in scope; implementing the
-  deferred `OPENCODE_SANDBOX_PROMPT` backend (`specs/architecture/termio-ui.md`) is not. The prompt
+  deferred `AGENTS_SANDBOX_PROMPT` backend (`specs/architecture/termio-ui.md`) is not. The prompt
   must be implementable with the existing line backend (`Select`/`Input`).
 - **Auto-raising during a session.** The watcher observes; it never modifies resources
   mid-session. A user-opt-in auto-raise is a possible later addition.
@@ -249,8 +249,7 @@ pressure, and re-arming on the ratio alone would re-offer every launch.)
   (`Config.dockerSource`). Keys are matched **case-insensitively**, mirroring viper's resolution:
   a file spelling `Memory:` sets the effective `memory` and is the owner, and the in-place edit
   replaces that key's value while preserving the user's spelling.
-- **A non-file source wins.** If `memory` is supplied by env (`AGENTS_SANDBOX_MEMORY`, or the
-  deprecated `OPENCODE_SANDBOX_MEMORY` alias) or a flag, a persisted config value cannot take
+- **A non-file source wins.** If `memory` is supplied by env (`AGENTS_SANDBOX_MEMORY`) or a flag, a persisted config value cannot take
   effect. In that case, tell the user the value comes from a higher-precedence source instead of
   prompting, do not write a shadowed file value, and count the hit as answered. An accepted raise
   names the value and the config directory it was written to.
@@ -358,8 +357,7 @@ These are the author's calls, not user decisions; a builder may follow them as w
   OOM line, a second read up to it (no tail limit) supplies the boot start. Without a boot start or
   an uptime prefix, the entry timestamp stands in.
 - **env/flag provenance.** Reuse the derived key registry's env-var name (see
-  `specs/configuration/config-keys.md`) — which includes the deprecated `OPENCODE_SANDBOX_` alias bound
-  for the same key — plus whether the key's own flag was set explicitly
+  `specs/configuration/config-keys.md`) plus whether the key's own flag was set explicitly
   (`options.RunOptions.ExplicitFlags`, recorded by `runoptions.Build` for `--memory`,
   `--disk-size`, `--workspace-quota` and `--tmp-size`); when either supplies the key, do not
   write a shadowed config value and tell the user the source. `resourceproposal.PersistSetting`

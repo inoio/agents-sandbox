@@ -1,11 +1,8 @@
 package viperconfig
 
 // DockerSource identifies the explicit source a docker-capability value came
-// from. The constants are numbered by precedence, most significant first: every
-// canonical docker source outranks every deprecated dind alias, and within one
-// kind the higher layer wins (flag > env > config). That is the deprecation
-// policy's "replacement wins" rule: a deprecated alias resolves only when no
-// canonical source is set.
+// from. The constants are numbered by precedence, most significant first: flag
+// > env > config.
 type DockerSource uint8
 
 const (
@@ -13,26 +10,11 @@ const (
 	DockerSourceNone DockerSource = iota
 	// DockerSourceDockerFlag is the --docker flag.
 	DockerSourceDockerFlag
-	// DockerSourceDockerEnv is AGENTS_SANDBOX_DOCKER, or the deprecated
-	// OPENCODE_SANDBOX_DOCKER prefix.
+	// DockerSourceDockerEnv is AGENTS_SANDBOX_DOCKER.
 	DockerSourceDockerEnv
 	// DockerSourceDockerConfig is the docker config key.
 	DockerSourceDockerConfig
-	// DockerSourceDindFlag is the deprecated --dind flag.
-	DockerSourceDindFlag
-	// DockerSourceDindEnv is the deprecated AGENTS_SANDBOX_DIND variable, or
-	// the deprecated OPENCODE_SANDBOX_DIND prefix.
-	DockerSourceDindEnv
-	// DockerSourceDindConfig is the deprecated dind config key.
-	DockerSourceDindConfig
 )
-
-// Deprecated reports whether the source is a deprecated dind alias rather than
-// the canonical docker setting, so a caller can warn about the spelling in use.
-// It reads the enum's ordering: the deprecated aliases are the tail of the list.
-func (s DockerSource) Deprecated() bool {
-	return s >= DockerSourceDindFlag
-}
 
 // DockerSourceValue is one present docker-capability source and the value it
 // carries.

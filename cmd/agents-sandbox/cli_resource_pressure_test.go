@@ -38,7 +38,6 @@ func memoryPressureSandbox() *msbtest.MockSandbox {
 func withoutMemoryEnv(t *testing.T) {
 	t.Helper()
 	t.Setenv("AGENTS_SANDBOX_MEMORY", "")
-	t.Setenv("OPENCODE_SANDBOX_MEMORY", "")
 }
 
 // resolvedMemory re-reads the project's effective memory through the resolver
@@ -162,7 +161,6 @@ func diskPressureSandbox() *msbtest.MockSandbox {
 func withoutTmpSizeEnv(t *testing.T) {
 	t.Helper()
 	t.Setenv("AGENTS_SANDBOX_TMP_SIZE", "")
-	t.Setenv("OPENCODE_SANDBOX_TMP_SIZE", "")
 }
 
 // TestDiskPressureCleanExitOffersAndPersists drives `run` end to end: a session

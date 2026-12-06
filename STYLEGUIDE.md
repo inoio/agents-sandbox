@@ -112,8 +112,8 @@ Use one term per concept and the same term everywhere. These words are fixed:
 | agent | harness |
 | sandbox (for the VM as a whole); VM only for kernel or hypervisor detail | (do not alternate between the two for the same thing) |
 | worktree session | branch session |
-| `--docker` / `docker` | `--dind` / `dind` |
-| `AGENTS_SANDBOX_*` | `OPENCODE_SANDBOX_*` (only the deprecations page names the old prefix) |
+| `--docker` / `docker` | `--dind` / `dind` (removed) |
+| `AGENTS_SANDBOX_*` | `OPENCODE_SANDBOX_*` (removed) |
 
 "agent" is the program that runs inside the sandbox: opencode, opencode2, pi, Claude Code, or Codex. "harness" is internal
 test vocabulary and does not appear in `docs/`.

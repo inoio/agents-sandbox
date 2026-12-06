@@ -50,10 +50,8 @@ type parsedProjectDockerfile struct {
 	// managed reports whether the final stage uses a managed base reference.
 	managed bool
 	// dockerBase reports whether the final stage's base is the managed docker
-	// or the legacy dind base.
+	// base.
 	dockerBase bool
-	// dindBase reports whether the final stage's base is the legacy dind base.
-	dindBase bool
 	// marker is the first top-level docker marker in body, or "" when none.
 	marker string
 	// markerAt is the index in bodyLines of marker, or -1.
@@ -92,10 +90,8 @@ func parseProjectDockerfile(data []byte) parsedProjectDockerfile {
 
 	p.managed = len(bytes.TrimSpace(data)) == 0 ||
 		p.referencesImage(managedBaseRef) ||
-		p.referencesImage(managedBaseDindRef) ||
 		p.referencesImage(managedBaseDockerRef)
-	p.dindBase = p.referencesImage(managedBaseDindRef)
-	p.dockerBase = p.dindBase || p.referencesImage(managedBaseDockerRef)
+	p.dockerBase = p.referencesImage(managedBaseDockerRef)
 
 	switch {
 	case len(bytes.TrimSpace(data)) == 0:
@@ -133,8 +129,8 @@ func (p parsedProjectDockerfile) referencesImage(imageRef string) bool {
 }
 
 // asksDocker reports whether the project Dockerfile's content asks for docker:
-// its final stage builds on the managed docker or legacy dind base, or its
-// final-stage body carries a marker. It is independent of the resolved setting.
+// its final stage builds on the managed docker base, or its final-stage body
+// carries a marker. It is independent of the resolved setting.
 func (p parsedProjectDockerfile) asksDocker() bool {
 	return p.marker != "" || p.dockerBase
 }
@@ -176,32 +172,17 @@ func (p parsedProjectDockerfile) diagnostics(setting options.DockerSetting) Dock
 		d.Messages = append(d.Messages, "docker: on (project Dockerfile base)")
 	}
 
-	// Base-image deprecation (whole file, instruction-aware).
-	if p.dindBase {
-		d.Messages = append(
-			d.Messages,
-			"project Dockerfile uses the deprecated agents-sandbox/runner-base-dind base image; switch to agents-sandbox/runner-base-docker",
-		)
-	}
-
 	// Per-line marker scan: exactly one message per marker line. Heredoc bodies
 	// are skipped, so marker-like text inside a copied file stays inert.
 	for _, i := range p.topLevelLines {
 		text := strings.TrimSpace(lineText(p.lines[i]))
-		if marker, ok := dockerMarkerKind(text); ok {
+		if _, ok := dockerMarkerKind(text); ok {
 			// The FROM line is not a marker line, so i == lastFrom never occurs.
 			// gomutants:disable-next-line CONDITIONALS_BOUNDARY reason="a marker line is never the final FROM line, so i == lastFrom is unreachable"
 			if i <= p.lastFrom {
 				d.Messages = append(
 					d.Messages,
 					"project Dockerfile has a docker marker outside the final stage; it is ignored — move it into the final stage (after the last FROM)",
-				)
-				continue
-			}
-			if marker == legacyDockerMarker {
-				d.Messages = append(
-					d.Messages,
-					"project Dockerfile uses the deprecated # agents-sandbox:dind marker; switch to # agents-sandbox:docker",
 				)
 			}
 			continue
@@ -332,13 +313,29 @@ func (p parsedProjectDockerfile) reservedStageValueError(value string) error {
 	return nil
 }
 
-// reservedError reports the reserved-alias and reserved-reference violations the
-// renderer refuses.
+// removedBaseError rejects a project Dockerfile whose final stage builds on the
+// removed dind managed base. That base is no longer recognized; handing it to the
+// engine as an ordinary custom base would hide the removal.
+func (p parsedProjectDockerfile) removedBaseError() error {
+	if !imageRefMatches(p.finalRef, removedManagedBaseDindRef) {
+		return nil
+	}
+	return fmt.Errorf(
+		"project Dockerfile final FROM uses the removed base %q; use %q or %q",
+		removedManagedBaseDindRef, managedBaseDockerRef, managedBaseRef,
+	)
+}
+
+// reservedError reports the reserved-alias, reserved-reference, and removed-base
+// violations the renderer refuses.
 func (p parsedProjectDockerfile) reservedError() error {
 	if err := p.reservedAliasError(); err != nil {
 		return err
 	}
 	if err := p.reservedReferenceError(); err != nil {
+		return err
+	}
+	if err := p.removedBaseError(); err != nil {
 		return err
 	}
 	return p.reservedStageReferenceError()
@@ -359,7 +356,7 @@ func (p parsedProjectDockerfile) reservedError() error {
 // builder does not fold the version build arg into the cache key.
 //
 // It returns an error when the project Dockerfile declares or builds on a
-// reserved stage alias.
+// reserved stage alias, or uses the removed dind base.
 func (p parsedProjectDockerfile) render(
 	a agent.Agent,
 	agentVersion string,
@@ -371,10 +368,11 @@ func (p parsedProjectDockerfile) render(
 	return p.renderValid(a, agentVersion, docker), nil
 }
 
-// renderValid renders a project Dockerfile that declares no reserved stage alias
-// and does not build on one, the only reasons render fails. That depends on the
-// project Dockerfile alone, not on the agent version or docker setting, so a
-// re-render of an accepted project cannot fail.
+// renderValid renders a project Dockerfile that declares no reserved stage alias,
+// does not build on one, and does not use the removed dind base — the only
+// reasons render fails. That depends on the project Dockerfile alone, not on the
+// agent version or docker setting, so a re-render of an accepted project cannot
+// fail.
 func (p parsedProjectDockerfile) renderValid(
 	a agent.Agent,
 	agentVersion string,

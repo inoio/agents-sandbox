@@ -36,7 +36,7 @@
   - Description: How each agent opens a host link from inside the VM, the OSC 8 wrinkle, and the network-free VM→host opener transport.
   - Read If: Working on opening links/URLs on the host from inside the VM (#273), an in-VM `xdg-open` shim, agent opener behavior, or any VM→host action channel.
 - `guides/ai-code-review.md`
-  - Description: How this repo's two AI PR reviewers are set up - Greptile (the maintainer-run review skill) and CodeRabbit (repo config) - and the plan constraints on CodeRabbit's risk settings.
+  - Description: How this repo's AI PR reviewers are set up - the hosted Greptile reviewer on PRs and CodeRabbit (repo config), the maintainer-run correctness-review skill, and the plan constraints on CodeRabbit's risk settings.
   - Read If: Working on this repo's AI code-review setup or CodeRabbit configuration (merge/security risk instructions, path instructions, auto-approvals, tools); adding or replacing a reviewer bot; or diagnosing CodeRabbit behaviour such as a withheld approval.
 - `guides/branch-worktree-cleanup.md`
   - Description: How `scripts/cleanup-merged-branches.sh` (via `make cleanup-branches`) removes merged worktrees/branches and reports the rest, with its merge-detection tiers and safety guards.
@@ -168,7 +168,7 @@
 
 - `specs/runner-image/`
   - Description: Runner-image contracts: `buildkit-build.md`, `ca-trust-helper.md`, `image-build.md`, `image-cache-refresh.md`, `image-composition.md`, `login-shell-path.md`.
-  - Read If: The BuildKit builder selection/classic fallback or `DialHijack`, `image-cache-from`/`image-cache-to`, `build-ca-certificates`/`agents-sandbox-build-ca.crt`; TLS interception or secret-substitution failures in an app (Java/Gradle, Chrome), or the `msb-trust` helper; image build/caching or `BuildOptions.Force`/`--rebuild`, `image.EnsureImage`/`Build`/`EnsureLoaded`; the post-msb-crossing cache refresh, the `image-cache.version` marker/`image-cache.lock`, the `commandRefreshesImageCache` preflight predicate, the doctor image-cache line, or a `registry error: Not authorized` on a locally built image; `RenderDockerfile`/stage composition, layer caching, agent install methods, the `dind`/`docker` switch, or custom-base handling; or runner-image PATH/login-shell (`-l`) handling.
+  - Read If: The BuildKit builder selection/classic fallback or `DialHijack`, `image-cache-from`/`image-cache-to`, `build-ca-certificates`/`agents-sandbox-build-ca.crt`; TLS interception or secret-substitution failures in an app (Java/Gradle, Chrome), or the `msb-trust` helper; image build/caching or `BuildOptions.Force`/`--rebuild`, `image.EnsureImage`/`Build`/`EnsureLoaded`; the post-msb-crossing cache refresh, the `image-cache.version` marker/`image-cache.lock`, the `commandRefreshesImageCache` preflight predicate, the doctor image-cache line, or a `registry error: Not authorized` on a locally built image; `RenderDockerfile`/stage composition, layer caching, agent install methods, the `docker` switch, or custom-base handling; or runner-image PATH/login-shell (`-l`) handling.
 
 #### `specs/state/` - Persisted state model and upgrade/provenance state
 

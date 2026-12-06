@@ -4,6 +4,7 @@ package testutil
 import (
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"go.yaml.in/yaml/v4"
@@ -31,6 +32,19 @@ func WriteYAML(tb testing.TB, dir, name string, v map[string]any) {
 		tb.Fatalf("marshal yaml: %v", err)
 	}
 	WriteFile(tb, dir, name, string(data))
+}
+
+// ScrubRemovedLauncherEnv removes the removed launcher environment variables from
+// the process environment so a test suite does not fail fast on a developer's
+// ambient configuration. It unsets every OPENCODE_SANDBOX_* variable and
+// AGENTS_SANDBOX_DIND; NewResolver rejects both.
+func ScrubRemovedLauncherEnv() {
+	for _, entry := range os.Environ() {
+		name, _, _ := strings.Cut(entry, "=")
+		if strings.HasPrefix(name, "OPENCODE_SANDBOX_") || name == "AGENTS_SANDBOX_DIND" {
+			_ = os.Unsetenv(name)
+		}
+	}
 }
 
 // UnsetEnv removes name from the process environment for the test's duration

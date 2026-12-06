@@ -1381,7 +1381,6 @@ func TestPlanReconfigStageAppliesAnAcceptedRaiseToThisRun(t *testing.T) {
 			configpathstest.WithMockConfigPaths(t)
 			withoutMemoryEnv(t)
 			t.Setenv("AGENTS_SANDBOX_TMP_SIZE", "")
-			t.Setenv("OPENCODE_SANDBOX_TMP_SIZE", "")
 			handle := &msbtest.MockSandboxHandle{
 				Name_:      "vm",
 				Status_:    msb.SandboxStatusRunning,

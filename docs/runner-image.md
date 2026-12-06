@@ -323,26 +323,23 @@ commands, not only in non-login agent-executed commands.
 ## Docker-in-Docker
 
 Your project Dockerfile declares the Docker engine on its own. The engine is enabled when the final stage starts `FROM
-agents-sandbox/runner-base-docker:latest` (or the deprecated `runner-base-dind`) or when the final-stage body carries a
-`# agents-sandbox:docker` comment line. This holds for a custom base and a managed base alike, so a Dockerfile that asks
-for Docker needs no launcher config.
+agents-sandbox/runner-base-docker:latest` or when the final-stage body carries a `# agents-sandbox:docker` comment line.
+This holds for a custom base and a managed base alike, so a Dockerfile that asks for Docker needs no launcher config.
 
 Explicit config overrides that declaration **in both directions**. The `--docker` flag (on `build`, `run`, `shell`, or
-`build dockerfile`), the `docker` config key, and the `AGENTS_SANDBOX_DOCKER` environment variable — or a `dind`
-spelling — turn the engine off even when the Dockerfile asks for it, and on with no Dockerfile signal. The precedence is
-explicit config > Dockerfile content > off. A present-but-`false` value counts as explicit, so `docker: false`
-suppresses a Dockerfile signal rather than letting it re-enable the engine.
+`build dockerfile`), the `docker` config key, and the `AGENTS_SANDBOX_DOCKER` environment variable turn the engine off
+even when the Dockerfile asks for it, and on with no Dockerfile signal. The precedence is explicit config > Dockerfile
+content > off. A present-but-`false` value counts as explicit, so `docker: false` suppresses a Dockerfile signal rather
+than letting it re-enable the engine.
 
 Only a marker in the final stage (after the last `FROM`) enables Docker and places the injection block. A marker in an
 earlier stage is ignored, with a warning telling you to move it into the final stage. Enablement is case-sensitive:
 `# agents-sandbox:docker` enables and a case variant such as `# Agents-Sandbox:docker` does not, though it is reported as
 a near-miss warning so a case variant of the marker is caught. A typo inside the token (`# agents-sandbox:dockr`) is not
-caught and leaves the engine off without a diagnostic.
-
-The deprecated aliases `--dind`, the `dind` config key, and `AGENTS_SANDBOX_DIND` still work with lower precedence and
-print a one-time warning. A project Dockerfile using the legacy `runner-base-dind` base or the `# agents-sandbox:dind`
-marker keeps working and enables the engine, but warns on every run that ensures the runner image (including cached
-reuse).
+caught and leaves the engine off without a diagnostic, while the removed `# agents-sandbox:dind` spelling is reported as a
+near-miss so a stale marker is not silently ignored. A final `FROM agents-sandbox/runner-base-dind` is rejected by the
+renderer with an error naming `agents-sandbox/runner-base-docker` (or `agents-sandbox/runner-base`) rather than being
+treated as a custom base.
 
 The Docker stage installs the engine from a docker static binary tarball; the embedded managed base image installs
 `fuse-overlayfs` and its `libfuse3` runtime (the runner copies only `/opt/agents-sandbox` from the Docker stage, so the
@@ -388,7 +385,7 @@ The engine reads your image's `/etc/docker/daemon.json`. If it sets `"data-root"
 With a custom base, a thin `COPY --from=agents-sandbox-docker` plus an adopt step is appended after your Dockerfile body
 by default, so steps after it see `docker` (the heavy download stays in the cacheable Docker stage). To run your own steps
 immediately after the engine is installed, place a `# agents-sandbox:docker` comment line in the final stage where the
-block should be injected (the legacy `# agents-sandbox:dind` marker is still recognized, but warns on every ensure):
+block should be injected:
 
 ```dockerfile
 FROM ubuntu:24.04

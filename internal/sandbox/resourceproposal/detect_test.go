@@ -104,7 +104,6 @@ func detectRun(
 func TestDetectAndOfferMemoryRaiseOffersAndPersists(t *testing.T) {
 	configpathstest.WithMockConfigPaths(t)
 	testutil.UnsetEnv(t, "AGENTS_SANDBOX_MEMORY")
-	testutil.UnsetEnv(t, "OPENCODE_SANDBOX_MEMORY")
 	k := detectKey()
 	seedDetectState(t, k, state.HomeState{})
 	kill := time.Now()
@@ -140,7 +139,6 @@ func TestDetectAndOfferMemoryRaiseOffersAndPersists(t *testing.T) {
 func TestDetectAndOfferMemoryRaiseConfirmsTheWrittenConfig(t *testing.T) {
 	configpathstest.WithMockConfigPaths(t)
 	testutil.UnsetEnv(t, "AGENTS_SANDBOX_MEMORY")
-	testutil.UnsetEnv(t, "OPENCODE_SANDBOX_MEMORY")
 	k := detectKey()
 	seedDetectState(t, k, state.HomeState{})
 	r := &msbtest.MockSandbox{LogsResult: []msb.LogEntry{oomLogLine(time.Now())}}
@@ -178,7 +176,6 @@ func TestDetectAndOfferMemoryRaiseShadowedExplainsInsteadOfPrompting(t *testing.
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
 			configpathstest.WithMockConfigPaths(t)
-			testutil.UnsetEnv(t, "OPENCODE_SANDBOX_MEMORY")
 			t.Setenv("AGENTS_SANDBOX_MEMORY", tc.env)
 			k := detectKey()
 			seedDetectState(t, k, state.HomeState{})
@@ -234,7 +231,6 @@ func TestDetectAndOfferMemoryRaiseShadowedExplainsInsteadOfPrompting(t *testing.
 func TestDetectAndOfferMemoryRaiseAtTheBootMaximumExplains(t *testing.T) {
 	configpathstest.WithMockConfigPaths(t)
 	testutil.UnsetEnv(t, "AGENTS_SANDBOX_MEMORY")
-	testutil.UnsetEnv(t, "OPENCODE_SANDBOX_MEMORY")
 	k := detectKey()
 	seedDetectState(t, k, state.HomeState{})
 	r := &msbtest.MockSandbox{LogsResult: []msb.LogEntry{oomLogLine(time.Now())}}
@@ -271,7 +267,6 @@ func TestDetectAndOfferMemoryRaiseAtTheBootMaximumExplains(t *testing.T) {
 func TestDetectAndOfferMemoryRaiseAnsweredKillStaysAnsweredAfterStop(t *testing.T) {
 	configpathstest.WithMockConfigPaths(t)
 	testutil.UnsetEnv(t, "AGENTS_SANDBOX_MEMORY")
-	testutil.UnsetEnv(t, "OPENCODE_SANDBOX_MEMORY")
 	k := detectKey()
 	seedDetectState(t, k, state.HomeState{})
 	bootStart := time.Now().Add(-time.Minute)
@@ -458,7 +453,6 @@ func TestDetectAndOfferMemoryRaiseWarnsWhenTheHostLacksTheMemory(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			configpathstest.WithMockConfigPaths(t)
 			testutil.UnsetEnv(t, "AGENTS_SANDBOX_MEMORY")
-			testutil.UnsetEnv(t, "OPENCODE_SANDBOX_MEMORY")
 			k := detectKey()
 			seedDetectState(t, k, state.HomeState{})
 			r := &msbtest.MockSandbox{LogsResult: []msb.LogEntry{oomLogLine(time.Now())}}
@@ -1171,7 +1165,6 @@ func TestDetectAndOfferMemoryRaiseMetricsReadErrorIsBestEffort(t *testing.T) {
 func TestDetectAndOfferMemoryRaiseCurrentMemoryFallsBackToMetricsLimit(t *testing.T) {
 	configpathstest.WithMockConfigPaths(t)
 	testutil.UnsetEnv(t, "AGENTS_SANDBOX_MEMORY")
-	testutil.UnsetEnv(t, "OPENCODE_SANDBOX_MEMORY")
 	k := detectKey()
 	seedDetectState(t, k, state.HomeState{})
 	r := &msbtest.MockSandbox{
@@ -1233,7 +1226,6 @@ func TestDetectAndOfferMemoryRaisePersistErrorWarns(t *testing.T) {
 		InputFn:             func(string, string) (string, error) { return "8G", nil },
 	}
 	testutil.UnsetEnv(t, "AGENTS_SANDBOX_MEMORY")
-	testutil.UnsetEnv(t, "OPENCODE_SANDBOX_MEMORY")
 	configDir := configpaths.Get().UserSlugConfigDir(k.Slug)
 	if err := os.MkdirAll(configDir, 0o750); err != nil {
 		t.Fatalf("MkdirAll: %v", err)
@@ -1284,7 +1276,6 @@ func TestMarkResourcePressureOfferedErrorIsBestEffort(t *testing.T) {
 func TestDetectAndOfferMemoryRaiseUsesTheConfiguredFallbackWhenMetricsAreUnavailable(t *testing.T) {
 	configpathstest.WithMockConfigPaths(t)
 	testutil.UnsetEnv(t, "AGENTS_SANDBOX_MEMORY")
-	testutil.UnsetEnv(t, "OPENCODE_SANDBOX_MEMORY")
 	k := detectKey()
 	seedDetectState(t, k, state.HomeState{})
 	r := &msbtest.MockSandbox{
@@ -1322,7 +1313,6 @@ func TestDetectAndOfferMemoryRaiseUsesTheConfiguredFallbackWhenMetricsAreUnavail
 func TestDetectAndOfferMemoryRaisePrefersTheLiveMetricsLimitOverTheFallback(t *testing.T) {
 	configpathstest.WithMockConfigPaths(t)
 	testutil.UnsetEnv(t, "AGENTS_SANDBOX_MEMORY")
-	testutil.UnsetEnv(t, "OPENCODE_SANDBOX_MEMORY")
 	k := detectKey()
 	seedDetectState(t, k, state.HomeState{})
 	r := &msbtest.MockSandbox{

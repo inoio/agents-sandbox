@@ -61,39 +61,33 @@ func TestExecuteRootPreRunResolverError(t *testing.T) {
 	}
 }
 
-// TestExecuteWarnsOnLegacyEnvPrefix verifies that a deprecated
-// OPENCODE_SANDBOX_ variable still resolves and surfaces a warning once.
-func TestExecuteWarnsOnLegacyEnvPrefix(t *testing.T) {
+// TestExecuteFailsOnRemovedLegacyEnvVars pins that the removed
+// OPENCODE_SANDBOX_ prefix and AGENTS_SANDBOX_DIND variable now fail the run
+// with a migration error naming the replacement, and emit no deprecation
+// warning.
+func TestExecuteFailsOnRemovedLegacyEnvVars(t *testing.T) {
 	configpathstest.WithMockConfigPaths(t)
 	t.Setenv("OPENCODE_SANDBOX_CPUS", "4")
-	ui := &termiotest.Mock{}
-
-	if err := execute([]string{"version"}, ui); err != nil {
-		t.Fatalf("execute version: %v", err)
-	}
-	found := slices.ContainsFunc(ui.WarnCalls, func(w string) bool {
-		return strings.Contains(w, "OPENCODE_SANDBOX_CPUS")
-	})
-	if !found {
-		t.Errorf("expected deprecation warning mentioning OPENCODE_SANDBOX_CPUS, got %v", ui.WarnCalls)
-	}
-}
-
-// TestExecuteWarnsOnDockerDindAlias verifies the deprecated dind setting
-// surfaces a one-time docker-alias warning.
-func TestExecuteWarnsOnDockerDindAlias(t *testing.T) {
-	configpathstest.WithMockConfigPaths(t)
 	t.Setenv("AGENTS_SANDBOX_DIND", "true")
 	ui := &termiotest.Mock{}
 
-	if err := execute([]string{"version"}, ui); err != nil {
-		t.Fatalf("execute version: %v", err)
+	err := execute([]string{"version"}, ui)
+	if err == nil {
+		t.Fatal("expected a migration error for removed legacy env vars")
+	}
+	for _, want := range []string{
+		"OPENCODE_SANDBOX_CPUS", "AGENTS_SANDBOX_CPUS",
+		"AGENTS_SANDBOX_DIND", "AGENTS_SANDBOX_DOCKER",
+	} {
+		if !strings.Contains(err.Error(), want) {
+			t.Errorf("error %q does not mention %q", err, want)
+		}
 	}
 	found := slices.ContainsFunc(ui.WarnCalls, func(w string) bool {
-		return strings.Contains(w, "AGENTS_SANDBOX_DIND")
+		return strings.Contains(w, "OPENCODE_SANDBOX_") || strings.Contains(w, "AGENTS_SANDBOX_DIND")
 	})
-	if !found {
-		t.Errorf("expected docker deprecation warning mentioning AGENTS_SANDBOX_DIND, got %v", ui.WarnCalls)
+	if found {
+		t.Errorf("removed legacy env vars must not warn, got %v", ui.WarnCalls)
 	}
 }
 
