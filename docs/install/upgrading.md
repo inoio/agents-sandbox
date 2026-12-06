@@ -117,7 +117,9 @@ unknown flag. A removed config key or environment variable — including `dind`,
 `AGENTS_SANDBOX_DIND`, and the `OPENCODE_SANDBOX_*` prefix — now fails with an
 error naming the replacement, instead of resolving with a warning. The `stop` and
 `kill` commands are exempt, so an already-running VM can still be stopped or
-killed. [Deprecations]({% link deprecations.md %}) has the current register.
+killed. They do not read the removed `OPENCODE_SANDBOX_AGENT`; pass
+`--agent <name>` (for example `stop --agent pi`) to target the VM it selected.
+[Deprecations]({% link deprecations.md %}) has the current register.
 
 - `--dind` / `dind` / `AGENTS_SANDBOX_DIND` → `--docker` / `docker` / `AGENTS_SANDBOX_DOCKER` (removed in 0.8.0)
 - the `OPENCODE_SANDBOX_*` environment-variable prefix → `AGENTS_SANDBOX_*` (removed in 0.8.0)

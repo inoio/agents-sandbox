@@ -141,6 +141,42 @@ func TestStopKillAllowRemovedLauncherEnv(t *testing.T) {
 	}
 }
 
+// TestStopKillRequireExplicitAgentForRemovedAgentSelector pins that the
+// containment commands do not silently target the default agent when the removed
+// OPENCODE_SANDBOX_AGENT selected another VM: they refuse without an explicit
+// --agent, and succeed with it.
+func TestStopKillRequireExplicitAgentForRemovedAgentSelector(t *testing.T) {
+	t.Setenv("AGENTS_SANDBOX_AGENT", "")
+	t.Setenv("OPENCODE_SANDBOX_AGENT", "codex")
+
+	for _, tc := range []struct {
+		command    string
+		infoPrefix string
+	}{
+		{cmdStop, "stopped project VM: "},
+		{cmdKill, "killed project VM: "},
+	} {
+		t.Run(tc.command+" refuses without --agent", func(t *testing.T) {
+			cmd, _ := setupStopKillConfig(t, []string{tc.command}, nil)
+
+			err := cmd.Execute()
+			if err == nil {
+				t.Fatal("expected the removed agent selector to require --agent")
+			}
+			assertErrContains(t, err, `--agent "codex"`)
+		})
+
+		t.Run(tc.command+" accepts an explicit --agent", func(t *testing.T) {
+			initTestProjectDir(t)
+			ui := runStopKill(t, []string{tc.command, "--agent", "codex"}, func(m *msbtest.MockMsbClient) {
+				m.SetGotSandbox(&msbtest.MockSandboxHandle{Status_: sandboxmsb.SandboxStatusRunning})
+			})
+
+			assertInfoHasPrefix(t, ui, tc.infoPrefix)
+		})
+	}
+}
+
 func TestStopKillLifecycle(t *testing.T) {
 	t.Run("no project VM found", func(t *testing.T) {
 		for _, tc := range []struct {

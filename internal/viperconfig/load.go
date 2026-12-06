@@ -60,6 +60,28 @@ func commandAllowsRemovedEnv(cmd *cobra.Command) bool {
 	return cmd != nil && cmd.Annotations[AnnotationAllowsRemovedEnv] == "true"
 }
 
+// removedAgentSelectorError refuses a containment command when the removed
+// OPENCODE_SANDBOX_AGENT selected an agent and no explicit current selector
+// replaces it, so stop/kill cannot silently act on the default agent's VM. A
+// canonical AGENTS_SANDBOX_AGENT or an explicitly set --agent flag is an explicit
+// selector; an empty removed value is ignored.
+func removedAgentSelectorError(cmd *cobra.Command) error {
+	removedAgent := os.Getenv(removedAgentEnvVar)
+	if removedAgent == "" {
+		return nil
+	}
+	if os.Getenv(envVarName(EnvPrefix, keyAgent)) != "" {
+		return nil
+	}
+	if flag := findFlag(cmd, keyAgent); flag != nil && flag.Changed && flag.Value.String() != "" {
+		return nil
+	}
+	return fmt.Errorf(
+		"OPENCODE_SANDBOX_AGENT was removed; pass --agent %q to target the VM it selected, or unset it",
+		removedAgent,
+	)
+}
+
 // NewResolver builds a Resolver, loading config files, configuring the
 // AGENTS_SANDBOX_ env prefix, binding config-backed flags on cmd, and
 // validating. Config precedence (lowest to highest): generic user dir,
@@ -69,12 +91,16 @@ func commandAllowsRemovedEnv(cmd *cobra.Command) bool {
 // A removed environment variable in the process environment fails the
 // resolution with a migration error rather than being ignored, except on a
 // command annotated with AnnotationAllowsRemovedEnv (stop and kill, so a running
-// VM stays containable).
+// VM stays containable). On that containment path a removed
+// OPENCODE_SANDBOX_AGENT still requires an explicit --agent or canonical
+// selector, so the command cannot target the wrong VM.
 func NewResolver(cmd *cobra.Command, paths configpaths.ConfigPaths, slug string) (*Resolver, error) {
-	if !commandAllowsRemovedEnv(cmd) {
-		if err := removedEnvVarError(); err != nil {
+	if commandAllowsRemovedEnv(cmd) {
+		if err := removedAgentSelectorError(cmd); err != nil {
 			return nil, err
 		}
+	} else if err := removedEnvVarError(); err != nil {
+		return nil, err
 	}
 	v := viper.New()
 

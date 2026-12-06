@@ -20,6 +20,10 @@ const (
 	removedEnvPrefix = "OPENCODE_SANDBOX_"
 	// removedDindEnvVar is the removed docker-alias variable.
 	removedDindEnvVar = "AGENTS_SANDBOX_DIND"
+	// removedAgentEnvVar is the removed agent-selector variable. The containment
+	// commands stop and kill do not read it; they require --agent instead so they
+	// cannot silently target the default agent's VM.
+	removedAgentEnvVar = "OPENCODE_SANDBOX_AGENT"
 )
 
 // envKeyReplacer maps config-key separators to the underscore used in env

@@ -40,7 +40,10 @@ of every deprecation currently in force.
   while a removed marker spelling warns as a near miss. A removed form is never
   silently ignored. Exception: the `stop` and `kill` commands stay usable
   (`AnnotationAllowsRemovedEnv`), so an already-running VM can always be
-  stopped; every command that starts or builds a VM still fails fast.
+  stopped; every command that starts or builds a VM still fails fast. They do not
+  read the removed `OPENCODE_SANDBOX_AGENT`: without an explicit `--agent <name>`
+  (or canonical `AGENTS_SANDBOX_AGENT`), they refuse rather than target the
+  default agent's VM.
 
 ## Clean break vs shim
 

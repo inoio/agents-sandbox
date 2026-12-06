@@ -51,7 +51,9 @@ offending variable and its canonical `AGENTS_SANDBOX_<KEY>` / `AGENTS_SANDBOX_DO
 file that still sets the removed `dind` key fails validation with an error naming `docker`. Ignoring a
 restrictive removed setting such as `OPENCODE_SANDBOX_NETWORK_PROFILE` would silently widen egress.
 The `stop` and `kill` commands are exempt (they carry `AnnotationAllowsRemovedEnv`) so an already-running VM
-can always be stopped or killed; every command that starts or builds a VM still fails fast.
+can always be stopped or killed; every command that starts or builds a VM still fails fast. They do not read
+the removed `OPENCODE_SANDBOX_AGENT`: without an explicit `--agent <name>` (or canonical
+`AGENTS_SANDBOX_AGENT`), they refuse rather than target the default agent's VM.
 
 ## Tests
 

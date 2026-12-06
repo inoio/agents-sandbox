@@ -458,6 +458,93 @@ func TestResolverAllowsRemovedEnvOnlyOnAnnotatedCommands(t *testing.T) {
 	}
 }
 
+// TestResolverContainmentRequiresExplicitAgentForRemovedAgentSelector pins that a
+// containment command does not silently use the default agent when the removed
+// OPENCODE_SANDBOX_AGENT selected another VM: it refuses unless a canonical env
+// selector or an explicit --agent flag is present.
+func TestResolverContainmentRequiresExplicitAgentForRemovedAgentSelector(t *testing.T) {
+	annotatedStopCmd := func() *cobra.Command {
+		return &cobra.Command{
+			Use:         "stop",
+			Annotations: map[string]string{AnnotationAllowsRemovedEnv: "true"},
+		}
+	}
+
+	t.Run("removed agent without an explicit selector fails", func(t *testing.T) {
+		configpathstest.WithMockConfigPaths(t)
+		t.Setenv(envVarName(EnvPrefix, keyAgent), "")
+		t.Setenv(removedAgentEnvVar, "codex")
+
+		_, err := NewResolver(annotatedStopCmd(), configpaths.Get(), "")
+		if err == nil {
+			t.Fatal("NewResolver must reject the removed agent selector without an explicit selector")
+		}
+		for _, want := range []string{"OPENCODE_SANDBOX_AGENT", `--agent "codex"`} {
+			if !strings.Contains(err.Error(), want) {
+				t.Errorf("error %q does not mention %q", err, want)
+			}
+		}
+	})
+
+	t.Run("canonical agent selector wins", func(t *testing.T) {
+		configpathstest.WithMockConfigPaths(t)
+		t.Setenv(envVarName(EnvPrefix, keyAgent), "pi")
+		t.Setenv(removedAgentEnvVar, "codex")
+
+		r, err := NewResolver(annotatedStopCmd(), configpaths.Get(), "")
+		if err != nil {
+			t.Fatalf("NewResolver: %v", err)
+		}
+		if got := r.Agent(); got != "pi" {
+			t.Errorf("Agent() = %q, want the canonical pi selector", got)
+		}
+	})
+
+	t.Run("explicit agent flag wins", func(t *testing.T) {
+		configpathstest.WithMockConfigPaths(t)
+		t.Setenv(envVarName(EnvPrefix, keyAgent), "")
+		t.Setenv(removedAgentEnvVar, "codex")
+
+		cmd := annotatedStopCmd()
+		cmd.Flags().String(keyAgent, "opencode2", "")
+		if err := cmd.Flags().Set(keyAgent, "codex"); err != nil {
+			t.Fatalf("set --agent: %v", err)
+		}
+		r, err := NewResolver(cmd, configpaths.Get(), "")
+		if err != nil {
+			t.Fatalf("NewResolver: %v", err)
+		}
+		if got := r.Agent(); got != "codex" {
+			t.Errorf("Agent() = %q, want the explicit codex selector", got)
+		}
+	})
+
+	t.Run("empty explicit agent flag does not exempt", func(t *testing.T) {
+		configpathstest.WithMockConfigPaths(t)
+		t.Setenv(envVarName(EnvPrefix, keyAgent), "")
+		t.Setenv(removedAgentEnvVar, "codex")
+
+		cmd := annotatedStopCmd()
+		cmd.Flags().String(keyAgent, "opencode2", "")
+		if err := cmd.Flags().Set(keyAgent, ""); err != nil {
+			t.Fatalf("set --agent: %v", err)
+		}
+		if _, err := NewResolver(cmd, configpaths.Get(), ""); err == nil {
+			t.Fatal("an empty --agent must not satisfy the containment guard")
+		}
+	})
+
+	t.Run("empty removed agent selector is ignored", func(t *testing.T) {
+		configpathstest.WithMockConfigPaths(t)
+		t.Setenv(envVarName(EnvPrefix, keyAgent), "")
+		t.Setenv(removedAgentEnvVar, "")
+
+		if _, err := NewResolver(annotatedStopCmd(), configpaths.Get(), ""); err != nil {
+			t.Fatalf("NewResolver: %v", err)
+		}
+	})
+}
+
 // TestResolverRejectsRemovedDindConfigKey pins that a launcher config file
 // still containing the removed dind key is rejected, naming docker. A null value
 // counts too: the key is present even though viper cannot see a value.
