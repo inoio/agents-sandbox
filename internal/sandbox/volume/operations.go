@@ -308,6 +308,10 @@ func editVolumesInteractively(
 // (containerProbeTimeout, diskProbeTimeout).
 const loginShellProbeTimeout = 10 * time.Second
 
+// errLoginShellProbeNoResult is the cause of a probe that answered with neither
+// a result nor an error, which a conforming adapter never does.
+var errLoginShellProbeNoResult = errors.New("login-shell probe returned no result")
+
 // confirmLoginShell starts loginShell non-interactively before the interactive
 // attach, as a start check rather than a gate.
 //
@@ -336,7 +340,7 @@ func confirmLoginShell(ctx context.Context, sb msb.Sandbox, loginShell string, u
 		return startedOrUnknown
 	}
 	if out == nil {
-		return &editSessionStartError{shell: loginShell, cause: errors.New("the probe returned no result")}
+		return &editSessionStartError{shell: loginShell, cause: errLoginShellProbeNoResult}
 	}
 	if !out.Success() {
 		ui.Verbosef(

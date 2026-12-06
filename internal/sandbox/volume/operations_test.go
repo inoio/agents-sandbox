@@ -1612,8 +1612,18 @@ func TestCmdEditHandlesANilProbeResult(t *testing.T) {
 		image.ImageInfo{DockerTag: "img-tag", Ref: "img-tag", Digest: "sha256:abc"},
 		false, false, ui,
 	)
-	if err == nil || !strings.Contains(err.Error(), "the probe returned no result") {
-		t.Fatalf("CmdEdit error = %v, want the missing probe result reported", err)
+	if !errors.Is(err, errLoginShellProbeNoResult) {
+		t.Fatalf("CmdEdit error = %v, want it to wrap the no-result sentinel %v", err, errLoginShellProbeNoResult)
+	}
+	if got := errors.Unwrap(err); !errors.Is(got, errLoginShellProbeNoResult) {
+		t.Errorf("errors.Unwrap(err) = %v, want the no-result sentinel", got)
+	}
+	if got := errors.Unwrap(err); got == nil {
+		t.Error("edit session start error unwraps to nil, want the no-result sentinel")
+	}
+	if !strings.Contains(err.Error(), "edit session via /bin/sh could not start") ||
+		!strings.Contains(err.Error(), "login-shell probe returned no result") {
+		t.Errorf("CmdEdit error = %v, want it to name the shell and the missing probe result", err)
 	}
 	if !slices.Contains(removed, createdVol) {
 		t.Errorf("removed volumes = %v, want the uncommitted replacement %q", removed, createdVol)
