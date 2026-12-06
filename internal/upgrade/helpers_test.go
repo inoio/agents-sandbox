@@ -7,10 +7,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
-	"os"
 	"testing"
-
-	"github.com/inoio/agents-sandbox/internal/configpaths"
 )
 
 // serveReleases serves the release-list API from a JSON body.
@@ -67,18 +64,6 @@ func checksumLine(digest []byte, name string) string {
 
 // errBoom marks the failure cases exercised in TestUnderCellar.
 var errBoom = errors.New("boom")
-
-// writeLegacy writes the retired upgrade.json at the legacy path, creating the
-// user state directory first.
-func writeLegacy(t *testing.T, body string) {
-	t.Helper()
-	if err := os.MkdirAll(configpaths.Get().UserStateDir(), 0o700); err != nil {
-		t.Fatalf("create user state dir: %v", err)
-	}
-	if err := os.WriteFile(legacyStatePath(configpaths.Get()), []byte(body), 0o600); err != nil {
-		t.Fatalf("write legacy state: %v", err)
-	}
-}
 
 // serveLatest starts an httptest server that serves the latest-release API
 // and a release asset download, wiring the package endpoint overrides to it.

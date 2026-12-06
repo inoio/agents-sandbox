@@ -120,7 +120,7 @@ Invariants: default setup stays disabled while this workflow is the scanner (re-
 
 ## Fuzz workflow
 
-`.github/workflows/fuzz.yml` explores every fuzz target discovered in the module — the persisted state files (`state.FuzzParseState`), size and `--worktree` specs (`options.FuzzParseOptions`), configured mount-target validation (`mounts.FuzzResolveMountTarget`), the retired `updater.yaml` (`prepare.FuzzParseLegacyUpdaterState`), the project Dockerfile (`image.FuzzRenderDockerfile`), the `home:` manifest (`homeconfig.FuzzParseHomeSection`), `--older-than` durations (`viperconfig.FuzzParseHumanDuration`), and the naming package's round-trips (`naming.FuzzArtifactNameRoundTrip`, `naming.FuzzContentImageRefRoundTrip`, `naming.FuzzRunnerImageRefRoundTrip`) — on `ubuntu-latest`. These targets are pure Go: no KVM, no docker daemon, no network, so they run on a GitHub-hosted runner at all.
+`.github/workflows/fuzz.yml` explores every fuzz target discovered in the module — the persisted state files (`state.FuzzParseState`), size and `--worktree` specs (`options.FuzzParseOptions`), configured mount-target validation (`mounts.FuzzResolveMountTarget`), the project Dockerfile (`image.FuzzRenderDockerfile`), the `home:` manifest (`homeconfig.FuzzParseHomeSection`), `--older-than` durations (`viperconfig.FuzzParseHumanDuration`), and the naming package's round-trips (`naming.FuzzArtifactNameRoundTrip`, `naming.FuzzContentImageRefRoundTrip`, `naming.FuzzRunnerImageRefRoundTrip`) — on `ubuntu-latest`. These targets are pure Go: no KVM, no docker daemon, no network, so they run on a GitHub-hosted runner at all.
 
 | Trigger | Budget passed to `make fuzz` | Why |
 |---|---|---|

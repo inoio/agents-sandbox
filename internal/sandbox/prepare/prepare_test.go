@@ -19,7 +19,6 @@ import (
 	"github.com/inoio/agents-sandbox/internal/configpaths/configpathstest"
 	"github.com/inoio/agents-sandbox/internal/git"
 	"github.com/inoio/agents-sandbox/internal/sandbox/docker"
-	"github.com/inoio/agents-sandbox/internal/sandbox/docker/dockertest"
 	"github.com/inoio/agents-sandbox/internal/sandbox/envsecret"
 	"github.com/inoio/agents-sandbox/internal/sandbox/image"
 	"github.com/inoio/agents-sandbox/internal/sandbox/mounts"
@@ -366,38 +365,6 @@ func TestResolveSessionIdentityErrorsWhenIdentityUnresolvable(t *testing.T) {
 	)
 	if err == nil {
 		t.Fatal("resolveSessionIdentity succeeded with an unresolvable identity, want an error")
-	}
-}
-
-// TestDetermineAgentVersionRunsLegacyUpdaterMigration pins that the version
-// decision runs the retired updater.yaml fold: determineAgentVersion is its only
-// production caller, so a removed call would silently drop the migration. An
-// explicit pin makes resolveBuildVersion return without touching the network or
-// the injected docker client.
-func TestDetermineAgentVersionRunsLegacyUpdaterMigration(t *testing.T) {
-	configpathstest.WithMockConfigPaths(t)
-	if err := os.WriteFile(
-		legacyUpdaterStatePath(configpaths.Get()),
-		[]byte("agents:\n  opencode:\n    last_checked: 2020-01-01T00:00:00Z\n"),
-		0o600,
-	); err != nil {
-		t.Fatal(err)
-	}
-
-	if _, _, _, err := determineAgentVersion(
-		context.Background(),
-		configpaths.Get(),
-		&dockertest.MockDockerClient{},
-		testVMKey(),
-		opencodeResolved(t),
-		&termiotest.Mock{},
-		options.RunOptions{AgentVersion: "1.2.3"},
-	); err != nil {
-		t.Fatalf("determineAgentVersion: %v", err)
-	}
-
-	if _, err := os.Stat(legacyUpdaterStatePath(configpaths.Get())); !os.IsNotExist(err) {
-		t.Fatal("determineAgentVersion must run the legacy updater.yaml migration")
 	}
 }
 
