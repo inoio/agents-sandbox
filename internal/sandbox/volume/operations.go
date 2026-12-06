@@ -297,10 +297,12 @@ func editVolumesInteractively(
 // confirmLoginShell starts loginShell non-interactively before the interactive
 // attach, distinguishing a shell that cannot start from a session that started
 // and then lost its connection. Only the latter can have transferred files into
-// the replacement volume.
+// the replacement volume. A nonzero exit is the shell not starting (a login
+// profile that rejects `-c true`); a launcher-side exec error carries no result,
+// and then there is nothing to attach, so it is a launch failure too.
 func confirmLoginShell(ctx context.Context, sb msb.Sandbox, loginShell string) error {
 	out, err := sb.Exec(ctx, loginShell, []string{"-l", "-c", "true"}, msb.ExecRequest{})
-	if err != nil {
+	if out == nil {
 		return err
 	}
 	if !out.Success() {

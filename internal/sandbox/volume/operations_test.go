@@ -1281,6 +1281,151 @@ func TestCmdEditRemovesTheReplacementWhenTheShellCannotStart(t *testing.T) {
 	}
 }
 
+// TestCmdEditRemovesTheReplacementWhenTheLoginShellProfileFails pins that a
+// shell the launcher can start but whose login profile fails the non-interactive
+// probe is a launch failure too: the edit fails before any transfer can happen,
+// the replacement is removed, and the source stays recorded.
+func TestCmdEditRemovesTheReplacementWhenTheLoginShellProfileFails(t *testing.T) {
+	mock, ui := setupVolumeOpsFixtures(t)
+	k := state.Key{Slug: "testproj-editBadProfile", Agent: "opencode"}
+	seedHomeState(k, state.HomeState{HomeVolume: "old-vol", ImageDigest: "sha256:abc"})
+	sb := &msbtest.MockSandbox{
+		ExecOut: map[string]msb.ShellResult{
+			"/usr/bin/zsh -l -c true": msbtest.NewTestResult(false, 1, "", "profile: unexpected token", nil),
+		},
+		FSValue_: msbtest.NewTestFS(map[string][]byte{"/etc/passwd": []byte(
+			"dev:x:1000:1000::/home/dev:/usr/bin/zsh\n",
+		)}),
+	}
+	mock.CreateSandboxFn = func(_ context.Context, _ string, _ msb.SandboxSpec) (msb.Sandbox, error) {
+		return sb, nil
+	}
+	var createdVol string
+	mock.CreateVolumeFn = func(_ context.Context, name string, _ msb.VolumeSpec) (msb.VolumeHandle, error) {
+		createdVol = name
+		return &msbtest.MockVolumeHandle{Name_: name}, nil
+	}
+	var removed []string
+	mock.RemoveVolumeFn = func(_ context.Context, name string) error {
+		removed = append(removed, name)
+		return nil
+	}
+
+	err := CmdEdit(context.Background(), docker.Get(), k, "",
+		image.ImageInfo{DockerTag: "img-tag", Ref: "img-tag", Digest: "sha256:abc"},
+		false, false, ui,
+	)
+	if err == nil {
+		t.Fatal("CmdEdit error = nil, want the shell's failed login profile to fail the edit")
+	}
+	if !strings.Contains(err.Error(), "edit session via /usr/bin/zsh could not start") {
+		t.Errorf("CmdEdit error = %v, want it to name the edit session and its shell", err)
+	}
+	if !strings.Contains(err.Error(), "exit status 1") || !strings.Contains(err.Error(), "profile: unexpected token") {
+		t.Errorf("CmdEdit error = %v, want it to report the exit status and stderr", err)
+	}
+	if strings.Contains(err.Error(), "was kept") {
+		t.Errorf("CmdEdit error = %v, want a launch failure, not a preserved session", err)
+	}
+	if sb.AttachCmd != "" {
+		t.Errorf("AttachCmd = %q, want no interactive attach after a failed probe", sb.AttachCmd)
+	}
+	if createdVol == "" {
+		t.Fatal("expected the replacement volume to have been created")
+	}
+	if !slices.Contains(removed, createdVol) {
+		t.Errorf("removed volumes = %v, want the uncommitted replacement %q", removed, createdVol)
+	}
+	st, readErr := state.ReadState(k)
+	if readErr != nil {
+		t.Fatalf("ReadState: %v", readErr)
+	}
+	if st.HomeVolume != "old-vol" {
+		t.Errorf("HomeVolume = %q, want the untouched source old-vol", st.HomeVolume)
+	}
+}
+
+// TestCmdEditRemovesTheReplacementWhenTheProbeCannotRun pins that a launcher-side
+// exec failure of the login-shell probe is a launch failure too: the edit stops
+// at the probe, so no interactive session starts, the replacement is removed,
+// and the source stays recorded. Every step runs `sh -c` through Exec, so the
+// mock lets the prefill through and fails the probe.
+func TestCmdEditRemovesTheReplacementWhenTheProbeCannotRun(t *testing.T) {
+	mock, ui := setupVolumeOpsFixtures(t)
+	k := state.Key{Slug: "testproj-editProbeErr", Agent: "opencode"}
+	seedHomeState(k, state.HomeState{HomeVolume: "old-vol", ImageDigest: "sha256:abc"})
+	probeErr := errors.New("exec: no such file")
+	sb := &msbtest.MockSandbox{
+		FSValue_: msbtest.NewTestFS(map[string][]byte{"/etc/passwd": []byte(
+			"dev:x:1000:1000::/home/dev:/usr/bin/zsh\n",
+		)}),
+	}
+	probeCalls := 0
+	probe := &probeFailingSandbox{MockSandbox: sb, err: probeErr, calls: &probeCalls}
+	mock.CreateSandboxFn = func(_ context.Context, _ string, _ msb.SandboxSpec) (msb.Sandbox, error) {
+		return probe, nil
+	}
+	var createdVol string
+	mock.CreateVolumeFn = func(_ context.Context, name string, _ msb.VolumeSpec) (msb.VolumeHandle, error) {
+		createdVol = name
+		return &msbtest.MockVolumeHandle{Name_: name}, nil
+	}
+	var removed []string
+	mock.RemoveVolumeFn = func(_ context.Context, name string) error {
+		removed = append(removed, name)
+		return nil
+	}
+
+	err := CmdEdit(context.Background(), docker.Get(), k, "",
+		image.ImageInfo{DockerTag: "img-tag", Ref: "img-tag", Digest: "sha256:abc"},
+		false, false, ui,
+	)
+	if !errors.Is(err, probeErr) {
+		t.Fatalf("CmdEdit error = %v, want it to wrap the probe failure %v", err, probeErr)
+	}
+	if !strings.Contains(err.Error(), "edit session via /usr/bin/zsh could not start") {
+		t.Errorf("CmdEdit error = %v, want it to name the edit session and its shell", err)
+	}
+	if probeCalls != 1 {
+		t.Errorf("probe ran %d times, want once", probeCalls)
+	}
+	if sb.AttachCmd != "" {
+		t.Errorf("AttachCmd = %q, want no interactive attach after a failed probe", sb.AttachCmd)
+	}
+	if !slices.Contains(removed, createdVol) {
+		t.Errorf("removed volumes = %v, want the uncommitted replacement %q", removed, createdVol)
+	}
+	st, readErr := state.ReadState(k)
+	if readErr != nil {
+		t.Fatalf("ReadState: %v", readErr)
+	}
+	if st.HomeVolume != "old-vol" {
+		t.Errorf("HomeVolume = %q, want the untouched source old-vol", st.HomeVolume)
+	}
+}
+
+// probeFailingSandbox is a MockSandbox whose Exec fails with err when it runs
+// the given command, letting every other Exec (the prefill's `sh -c`) succeed.
+type probeFailingSandbox struct {
+	*msbtest.MockSandbox
+
+	err   error
+	calls *int
+}
+
+func (s *probeFailingSandbox) Exec(
+	ctx context.Context,
+	command string,
+	args []string,
+	req msb.ExecRequest,
+) (msb.ShellResult, error) {
+	if command == "sh" {
+		return s.MockSandbox.Exec(ctx, command, args, req)
+	}
+	*s.calls++
+	return nil, s.err
+}
+
 // TestCmdEditPreservesTheReplacementWhenTheSessionDrops pins that a failure
 // after the edit session started keeps the replacement: the operator may already
 // have moved files into it from the source, so removing it would destroy their
