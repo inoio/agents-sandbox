@@ -1296,9 +1296,16 @@ func TestCmdEditRunsTheStartCheckWithoutVolumes(t *testing.T) {
 // TestCmdEditFallsBackWhenTheLoginShellIsUnderAMount pins that the edit session
 // does not run a shell whose path a volume shadows: the mount-free check sees
 // the image's file, while the edit sandbox mounts /src or /dst over it. Such a
-// shell falls back to DefaultShell like any other unusable shell.
+// shell falls back to DefaultShell like any other unusable shell. A path with a
+// ".." element also falls back, because a volume-provided symlink can resolve it
+// into a mount despite the cleaned form.
 func TestCmdEditFallsBackWhenTheLoginShellIsUnderAMount(t *testing.T) {
-	for _, shell := range []string{"/src/bin/sh", "/dst/bin/sh", "/opt/../src/bin/sh"} {
+	for _, shell := range []string{
+		"/src/bin/sh",
+		"/dst/bin/sh",
+		"/opt/../src/bin/sh",
+		"/src/a/../../opt/bin/sh",
+	} {
 		t.Run(shell, func(t *testing.T) {
 			mock, ui := setupVolumeOpsFixtures(t)
 			k := state.Key{Slug: "testproj-editShellShadow", Agent: "opencode"}

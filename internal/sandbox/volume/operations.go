@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"path"
+	"slices"
 	"strings"
 	"time"
 
@@ -357,11 +358,16 @@ func checkLoginShell(
 	return loginShell, nil
 }
 
-// shellInsideAnEditMount reports whether shell is an edit mount point or a path
-// beneath one. The edit sandbox mounts volumes over /src and /dst, so a shell
-// resolved there in the mount-free check is not the executable the session
-// would run.
+// shellInsideAnEditMount reports whether shell is an edit mount point, a path
+// beneath one, or carries a ".." element. The edit sandbox mounts volumes over
+// /src and /dst, so a shell resolved there in the mount-free check is not the
+// executable the session would run. A ".." element is rejected outright: a
+// lexical clean cannot follow a volume-provided symlink, so the kernel could
+// resolve the path into a mount even when the cleaned form looks safe.
 func shellInsideAnEditMount(shell string) bool {
+	if slices.Contains(strings.Split(shell, "/"), "..") {
+		return true
+	}
 	clean := path.Clean(shell)
 	for _, mount := range []string{srcMount, dstMount} {
 		if clean == mount || strings.HasPrefix(clean, mount+"/") {
