@@ -52,7 +52,7 @@
   - Read If: Looking for dead or unreferenced production code, auditing whether a seam is still wired, or evaluating a dead-code linter; for the gate, the pin, or the `//deadcode:ignore` marker, read `specs/ci/quality-gates.md`.
 - `guides/dev-environment.md`
   - Description: The development VM's installed CLI tools, its `GOCACHE` placement, the in-sandbox `msb` suite path (nested-virt), the build-time CA trust, and its standing environment limitations.
-  - Read If: Choosing a CLI tool for a task; running `make test-msb` in the VM; or hitting an environment limitation such as an unusable SSH remote, an absent CI run on a conflicted PR, a docker build certificate failure, a "catalog ancestor ... permits path substitution" error from the launcher's runtime home, or a mutation sweep that OOMs the VM (a bare `go run gomutants`); a host journey's prefill failing with Docker Hub `Not authorized` for a local project image despite a successful prebuild; or questioning why `GOCACHE` is not on the home volume.
+  - Read If: Choosing a CLI tool for a task; running `make test-msb` in the VM; or hitting an environment limitation such as an unusable SSH remote, an absent CI run on a conflicted PR, a project Dockerfile body that cannot verify HTTPS, a "catalog ancestor ... permits path substitution" error from the launcher's runtime home, or a mutation sweep that OOMs the VM (a bare `go run gomutants`); a host journey's prefill failing with Docker Hub `Not authorized` for a local project image despite a successful prebuild; or questioning why `GOCACHE` is not on the home volume.
 - `guides/github-issue-workflow.md`
   - Description: How this repo tracks work on GitHub with the `gh` CLI, including the triage label vocabulary.
   - Read If: Creating, reading, labeling, or closing a GitHub issue; resolving the label vocabulary the `maintain` skill uses; or working through a skill that publishes to or reads from the issue tracker.
@@ -84,7 +84,7 @@
   - Description: Conventions for keeping this brain small and findable, and the structural rules `make brain-check` enforces.
   - Read If: Adding or editing a catalog entry, spec, plan, guide, or skill; writing a new freeform document; curating/retiring the brain; or a red `make brain-check` run.
 - `guides/podman-engine-testing.md`
-  - Description: How the alternative-engine claim is verified: the `integration-podman` job, rootless podman's unqualified-image refusal, and the dev VM's inability to run an engine build.
+  - Description: How the alternative-engine claim is verified: the `integration-podman` job, rootless podman's unqualified-image refusal, and why the podman check is CI-only while the dev VM's rootless docker serves the docker-dependent builds.
   - Read If: Verifying podman (or another Docker-API engine) against the integration suite, or investigating a build failure naming an unqualified image.
 - `guides/secret-placeholder-transcript-trap.md`
   - Description: Why a session dies once a microsandbox secret placeholder reaches the model context, how to observe the block, and the launcher's repair.

@@ -19,7 +19,7 @@ import (
 
 // The msb-tagged tests drive the real SDK and host runtime through
 // realMsbClient — the only place the adapter-over-SDK behavior actually runs.
-// They are host-only (`make test-msb`) because they need the native library and
+// They are `msb`-tagged (`make test-msb`) because they need the native library and
 // the developer's real microsandbox state; the untagged unit tests cover the
 // same adapters through the seam vars with fakes and never load the library.
 
