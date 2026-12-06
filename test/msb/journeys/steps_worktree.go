@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/go-git/go-git/v5"
+	"github.com/go-git/go-git/v5/plumbing"
 	"github.com/go-git/go-git/v5/plumbing/object"
 
 	"github.com/inoio/agents-sandbox/test/msb/driver"
@@ -45,8 +46,7 @@ func ensureGitCheckout(dir string) error {
 	if _, err = repository.Head(); err == nil {
 		return nil
 	}
-	// gomutants:disable-next-line INTEGER_DECREMENT,INTEGER_INCREMENT reason="the file's mode is not part of what the journey checks"
-	if err = os.WriteFile(filepath.Join(dir, worktreeSeedFile), []byte("journey checkout\n"), 0o600); err != nil {
+	if err = writeCheckoutSeedFile(dir); err != nil {
 		return fmt.Errorf("write the checkout's first file: %w", err)
 	}
 	tree, err := repository.Worktree()
@@ -59,15 +59,53 @@ func ensureGitCheckout(dir string) error {
 	}
 	// gomutants:disable-next-line INTEGER_DECREMENT,INTEGER_INCREMENT reason="any fixed commit time serves; the journey never reads it"
 	signature := &object.Signature{Name: "journeys", Email: "journeys@example.invalid", When: time.Unix(0, 0)}
-	return commitInitialCheckout(func() error {
-		_, commitErr := tree.Commit("journey checkout", &git.CommitOptions{Author: signature, Committer: signature})
-		return commitErr
-	})
+	return commitInitialCheckout(
+		tree.Commit,
+		&git.CommitOptions{Author: signature, Committer: signature},
+	)
 }
 
-func commitInitialCheckout(commit func() error) error {
-	if err := commit(); err != nil {
-		return fmt.Errorf("commit the checkout's first file: %w", err)
+func writeCheckoutSeedFile(dir string) error {
+	root, err := os.OpenRoot(dir)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = root.Close() }()
+
+	seedFile, err := root.OpenFile(
+		worktreeSeedFile,
+		os.O_CREATE|os.O_EXCL|os.O_WRONLY,
+		// gomutants:disable-next-line INTEGER_DECREMENT,INTEGER_INCREMENT reason="the seed file mode is not part of what the journey checks"
+		0o600,
+	)
+	if err != nil {
+		info, lstatErr := root.Lstat(worktreeSeedFile)
+		if lstatErr == nil {
+			if !info.Mode().IsRegular() {
+				return errors.New("the checkout's first file is not a regular file")
+			}
+			return nil
+		}
+		if !errors.Is(lstatErr, os.ErrNotExist) {
+			return lstatErr
+		}
+		return err
+	}
+
+	_, writeErr := seedFile.WriteString("journey checkout\n")
+	closeErr := seedFile.Close()
+	if writeErr != nil {
+		return writeErr
+	}
+	return closeErr
+}
+
+func commitInitialCheckout(
+	commit func(string, *git.CommitOptions) (plumbing.Hash, error),
+	options *git.CommitOptions,
+) error {
+	if _, commitErr := commit("journey checkout", options); commitErr != nil {
+		return fmt.Errorf("commit the checkout's first file: %w", commitErr)
 	}
 	return nil
 }
@@ -161,7 +199,7 @@ func stepWaitWorktree(report worktreeReport, totalWaitBudget time.Duration) Step
 		if err = ses.WaitForMarker(marker, totalWaitBudget); err != nil {
 			return fmt.Errorf("the launcher did not report it %s: %w", report.words, err)
 		}
-		lineWaitBudget := max(time.Until(deadline), 0)
+		lineWaitBudget := remainingWorktreeWaitBudget(deadline, time.Now())
 		dir, err := waitForWorktreeLineWithOutput(
 			ses.Output,
 			report.verb,
@@ -178,6 +216,10 @@ func stepWaitWorktree(report worktreeReport, totalWaitBudget time.Duration) Step
 		c.WorktreeDir = dir
 		return nil
 	}}
+}
+
+func remainingWorktreeWaitBudget(deadline, now time.Time) time.Duration {
+	return max(deadline.Sub(now), 0)
 }
 
 // waitForWorktreeLineWithOutput waits for the complete worktree report line and
@@ -255,16 +297,32 @@ const worktreeRegistrationMaxEntries = 1024
 // reads at 16 KiB so a regular file cannot exhaust host memory.
 const worktreeMetadataMaxBytes = 16 << 10
 
+type worktreeRegistrationOperations struct {
+	lstat    func(*os.Root, string) (os.FileInfo, error)
+	openFile func(*os.Root, string, int, os.FileMode) (*os.File, error)
+	stat     func(*os.File) (os.FileInfo, error)
+	readDir  func(*os.File, int) ([]os.DirEntry, error)
+}
+
+func defaultWorktreeRegistrationOperations() worktreeRegistrationOperations {
+	return worktreeRegistrationOperations{
+		lstat:    (*os.Root).Lstat,
+		openFile: (*os.Root).OpenFile,
+		stat:     (*os.File).Stat,
+		readDir:  (*os.File).ReadDir,
+	}
+}
+
 // hostRegistersWorktree reports whether the project's .git/worktrees directory
 // holds a regular gitdir file naming guestDir's .git. Reads stay inside the
 // project root; only a missing directory or metadata file means no registration.
 func hostRegistersWorktree(projectDir, guestDir string) (bool, error) {
-	return hostRegistersWorktreeWithReadDir(projectDir, guestDir, readWorktreeDirectoryEntries)
+	return hostRegistersWorktreeWithOperations(projectDir, guestDir, defaultWorktreeRegistrationOperations())
 }
 
-func hostRegistersWorktreeWithReadDir(
+func hostRegistersWorktreeWithOperations(
 	projectDir, guestDir string,
-	readDir func(*os.File) ([]os.DirEntry, error),
+	operations worktreeRegistrationOperations,
 ) (bool, error) {
 	if guestDir == "" {
 		return false, errors.New("no worktree directory on the context; wait for the worktree first")
@@ -275,16 +333,19 @@ func hostRegistersWorktreeWithReadDir(
 	}
 	defer func() { _ = root.Close() }()
 
-	registrationsDirectory, present, err := openWorktreeRegistrationsDirectory(root)
-	if err != nil || !present {
+	registrationsDirectory, present, err := openWorktreeRegistrationsDirectory(root, operations)
+	if !present {
 		return false, err
 	}
 	defer func() { _ = registrationsDirectory.Close() }()
-	return worktreeRegistrationExists(root, projectDir, registrationsDirectory, guestDir, readDir)
+	return worktreeRegistrationExists(root, projectDir, registrationsDirectory, guestDir, operations)
 }
 
-func openWorktreeRegistrationsDirectory(root *os.Root) (*os.File, bool, error) {
-	gitDirInfo, err := root.Lstat(".git")
+func openWorktreeRegistrationsDirectory(
+	root *os.Root,
+	operations worktreeRegistrationOperations,
+) (*os.File, bool, error) {
+	gitDirInfo, err := operations.lstat(root, ".git")
 	if errors.Is(err, os.ErrNotExist) {
 		return nil, false, nil
 	}
@@ -296,29 +357,33 @@ func openWorktreeRegistrationsDirectory(root *os.Root) (*os.File, bool, error) {
 	}
 
 	registrationsPath := filepath.Join(".git", "worktrees")
-	registrationsInfo, err := root.Lstat(registrationsPath)
+	registrationsInfo, err := operations.lstat(root, registrationsPath)
 	if errors.Is(err, os.ErrNotExist) {
 		return nil, false, nil
 	}
 	if err != nil {
 		return nil, false, err
 	}
-	if !registrationsInfo.IsDir() {
-		return nil, false, errors.New("the host checkout's worktree registrations are not a directory")
-	}
-	registrationsDirectory, err := root.OpenFile(registrationsPath, worktreeDirectoryOpenFlags, 0)
+	// O_DIRECTORY rejects non-directories; SameFile below rejects replacement after Lstat.
+	registrationsDirectory, err := operations.openFile(
+		root,
+		registrationsPath,
+		worktreeDirectoryOpenFlags,
+		// gomutants:disable-next-line INTEGER_INCREMENT reason="OpenFile ignores perm when O_CREATE is not set"
+		0,
+	)
 	if errors.Is(err, os.ErrNotExist) {
 		return nil, false, nil
 	}
 	if err != nil {
 		return nil, false, err
 	}
-	openedRegistrationsInfo, err := registrationsDirectory.Stat()
+	openedRegistrationsInfo, err := operations.stat(registrationsDirectory)
 	if err != nil {
 		_ = registrationsDirectory.Close()
 		return nil, false, err
 	}
-	if !openedRegistrationsInfo.IsDir() || !os.SameFile(registrationsInfo, openedRegistrationsInfo) {
+	if !os.SameFile(registrationsInfo, openedRegistrationsInfo) {
 		_ = registrationsDirectory.Close()
 		return nil, false, errors.New("the host checkout's worktree registrations changed while opening")
 	}
@@ -330,9 +395,9 @@ func worktreeRegistrationExists(
 	projectDir string,
 	registrationsDirectory *os.File,
 	guestDir string,
-	readDir func(*os.File) ([]os.DirEntry, error),
+	operations worktreeRegistrationOperations,
 ) (bool, error) {
-	registrations, err := readDir(registrationsDirectory)
+	registrations, err := readWorktreeDirectoryEntriesWith(registrationsDirectory, operations.readDir)
 	if errors.Is(err, os.ErrNotExist) {
 		return false, nil
 	}
@@ -349,7 +414,7 @@ func worktreeRegistrationExists(
 			)
 		}
 		gitdirFile := filepath.Join(registrationsPath, registration.Name(), "gitdir")
-		data, err := readRegularWorktreeMetadata(root, gitdirFile)
+		data, err := readRegularWorktreeMetadata(root, gitdirFile, operations)
 		if errors.Is(err, os.ErrNotExist) {
 			continue
 		}
@@ -367,8 +432,12 @@ func worktreeRegistrationExists(
 	return false, nil
 }
 
-func readWorktreeDirectoryEntries(directory *os.File) ([]os.DirEntry, error) {
-	registrations, err := directory.ReadDir(worktreeRegistrationMaxEntries + 1)
+func readWorktreeDirectoryEntriesWith(
+	directory *os.File,
+	readDir func(*os.File, int) ([]os.DirEntry, error),
+) ([]os.DirEntry, error) {
+	// gomutants:disable-next-line INTEGER_INCREMENT reason="any count above the 1024-entry cap is rejected; another sentinel entry cannot change the result"
+	registrations, err := readDir(directory, worktreeRegistrationMaxEntries+1)
 	if errors.Is(err, io.EOF) {
 		err = nil
 	}
@@ -384,8 +453,12 @@ func readWorktreeDirectoryEntries(directory *os.File) ([]os.DirEntry, error) {
 	return registrations, nil
 }
 
-func readRegularWorktreeMetadata(root *os.Root, name string) ([]byte, error) {
-	metadataInfo, err := root.Lstat(name)
+func readRegularWorktreeMetadata(
+	root *os.Root,
+	name string,
+	operations worktreeRegistrationOperations,
+) ([]byte, error) {
+	metadataInfo, err := operations.lstat(root, name)
 	if err != nil {
 		return nil, err
 	}
@@ -393,19 +466,32 @@ func readRegularWorktreeMetadata(root *os.Root, name string) ([]byte, error) {
 		return nil, errors.New("metadata is not a regular file")
 	}
 
-	file, err := root.OpenFile(name, worktreeMetadataOpenFlags, 0)
+	file, err := operations.openFile(
+		root,
+		name,
+		worktreeMetadataOpenFlags,
+		// gomutants:disable-next-line INTEGER_INCREMENT reason="OpenFile ignores perm when O_CREATE is not set"
+		0,
+	)
 	if err != nil {
 		return nil, err
 	}
 	defer func() { _ = file.Close() }()
-	info, err := file.Stat()
+	info, err := operations.stat(file)
 	if err != nil {
 		return nil, err
 	}
-	if !info.Mode().IsRegular() || !os.SameFile(metadataInfo, info) {
-		return nil, errors.New("metadata changed while opening or is not a regular file")
+	// The lstat-verified regular file and opened descriptor must be the same inode.
+	if !os.SameFile(metadataInfo, info) {
+		return nil, errors.New("metadata changed while opening")
 	}
-	data, err := io.ReadAll(io.LimitReader(file, worktreeMetadataMaxBytes+1))
+	return readBoundedWorktreeMetadata(file)
+}
+
+func readBoundedWorktreeMetadata(reader io.Reader) ([]byte, error) {
+	// Any byte beyond the cap is rejected, so a second sentinel byte cannot change the result.
+	// gomutants:disable-next-line INTEGER_INCREMENT reason="the extra byte only detects overflow; another sentinel byte cannot change acceptance"
+	data, err := io.ReadAll(io.LimitReader(reader, worktreeMetadataMaxBytes+1))
 	if err != nil {
 		return nil, err
 	}

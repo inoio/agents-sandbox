@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/go-git/go-git/v5"
+	"github.com/go-git/go-git/v5/plumbing"
 
 	"github.com/inoio/agents-sandbox/test/msb/driver"
 )
@@ -77,9 +78,79 @@ func TestEnsureGitCheckoutCommitsOnceAndKeepsAnExistingCheckout(t *testing.T) {
 
 func TestCommitInitialCheckoutPreservesCommitError(t *testing.T) {
 	cause := errors.New("commit failed")
-	err := commitInitialCheckout(func() error { return cause })
+	err := commitInitialCheckout(
+		func(string, *git.CommitOptions) (plumbing.Hash, error) { return plumbing.Hash{}, cause },
+		&git.CommitOptions{},
+	)
 	if !errors.Is(err, cause) || !strings.Contains(err.Error(), "commit the checkout's first file") {
 		t.Errorf("commit error = %v, want the wrapped cause", err)
+	}
+}
+
+func TestEnsureGitCheckoutRejectsSeedSymlinkWithoutChangingItsTarget(t *testing.T) {
+	project := t.TempDir()
+	if _, err := git.PlainInit(project, false); err != nil {
+		t.Fatal(err)
+	}
+	sentinel := filepath.Join(t.TempDir(), "outside-sentinel")
+	const sentinelContents = "leave this outside file unchanged"
+	if err := os.WriteFile(sentinel, []byte(sentinelContents), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(sentinel, filepath.Join(project, worktreeSeedFile)); err != nil {
+		t.Fatal(err)
+	}
+
+	err := ensureGitCheckout(project)
+	if err == nil || !strings.Contains(err.Error(), "write the checkout's first file") || errors.Unwrap(err) == nil {
+		t.Fatalf("seed symlink error = %v, want wrapped write context", err)
+	}
+	got, err := os.ReadFile(sentinel)
+	if err != nil || string(got) != sentinelContents {
+		t.Errorf("outside sentinel = %q (%v), want its original contents", got, err)
+	}
+}
+
+func TestEnsureGitCheckoutPreservesAndCommitsExistingRegularSeedFile(t *testing.T) {
+	project := t.TempDir()
+	if _, err := git.PlainInit(project, false); err != nil {
+		t.Fatal(err)
+	}
+	const contents = "preserve this existing README"
+	if err := os.WriteFile(filepath.Join(project, worktreeSeedFile), []byte(contents), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := ensureGitCheckout(project); err != nil {
+		t.Fatalf("create the initial commit: %v", err)
+	}
+	got, err := os.ReadFile(filepath.Join(project, worktreeSeedFile))
+	if err != nil || string(got) != contents {
+		t.Fatalf("README = %q (%v), want the existing contents", got, err)
+	}
+	repository, err := git.PlainOpen(project)
+	if err != nil {
+		t.Fatal(err)
+	}
+	head, err := repository.Head()
+	if err != nil {
+		t.Fatal(err)
+	}
+	commit, err := repository.CommitObject(head.Hash())
+	if err != nil {
+		t.Fatal(err)
+	}
+	tree, err := commit.Tree()
+	if err != nil {
+		t.Fatal(err)
+	}
+	committedFile, err := tree.File(worktreeSeedFile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	committedContents, err := committedFile.Contents()
+	if err != nil || committedContents != contents {
+		t.Errorf("committed README = %q (%v), want the existing contents", committedContents, err)
 	}
 }
 
@@ -207,6 +278,25 @@ func TestStepWaitWorktreeReturnsAnIncompleteLineError(t *testing.T) {
 	}
 }
 
+func TestRemainingWorktreeWaitBudgetClampsExpiredDeadlines(t *testing.T) {
+	deadline := time.Unix(1, 0)
+	for _, test := range []struct {
+		name string
+		now  time.Time
+		want time.Duration
+	}{
+		{name: "future", now: deadline.Add(-time.Second), want: time.Second},
+		{name: "at deadline", now: deadline, want: 0},
+		{name: "expired", now: deadline.Add(time.Second), want: 0},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			if got := remainingWorktreeWaitBudget(deadline, test.now); got != test.want {
+				t.Errorf("remaining budget = %s, want %s", got, test.want)
+			}
+		})
+	}
+}
+
 func TestHostRegistersWorktreeFindsTheGuestWorktree(t *testing.T) {
 	project := t.TempDir()
 	gitDir := filepath.Join(project, ".git")
@@ -279,7 +369,23 @@ func TestHostRegistersWorktreeReportsAnUnreadableRegistration(t *testing.T) {
 	if registered || err == nil || !strings.Contains(err.Error(), "not a directory") {
 		t.Errorf("a worktrees file: registered %v (%v), want a non-directory error", registered, err)
 	}
-
+	projectGitIsFile := t.TempDir()
+	if err := os.WriteFile(filepath.Join(projectGitIsFile, ".git"), nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	registered, err = hostRegistersWorktree(projectGitIsFile, "/guest/wt")
+	if registered || err == nil || !strings.Contains(err.Error(), ".git path is not a directory") {
+		t.Errorf("a regular file as .git: registered %v (%v), want a .git directory error", registered, err)
+	}
+	root, err := os.OpenRoot(projectGitIsFile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	directory, present, err := openWorktreeRegistrationsDirectory(root, defaultWorktreeRegistrationOperations())
+	_ = root.Close()
+	if directory != nil || present || err == nil || !strings.Contains(err.Error(), ".git path is not a directory") {
+		t.Errorf("a regular file as .git helper result: directory %v, present %v, error %v", directory, present, err)
+	}
 	gitdirIsDir := t.TempDir()
 	if err := os.MkdirAll(filepath.Join(gitdirIsDir, ".git", "worktrees", "wt", "gitdir"), 0o700); err != nil {
 		t.Fatal(err)
@@ -299,19 +405,331 @@ func TestHostRegistersWorktreeReportsAnUnreadableRegistration(t *testing.T) {
 	}
 }
 
+func TestHostRegistersWorktreeReturnsLstatErrors(t *testing.T) {
+	for _, target := range []string{".git", filepath.Join(".git", "worktrees")} {
+		t.Run(target, func(t *testing.T) {
+			project := t.TempDir()
+			registration := filepath.Join(project, ".git", "worktrees", "wt")
+			if err := os.MkdirAll(registration, 0o700); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(
+				filepath.Join(registration, "gitdir"),
+				[]byte("/guest/wt/.git\n"),
+				0o600,
+			); err != nil {
+				t.Fatal(err)
+			}
+			cause := errors.New("lstat failed")
+			operations := defaultWorktreeRegistrationOperations()
+			originalLstat := operations.lstat
+			operations.lstat = func(root *os.Root, name string) (os.FileInfo, error) {
+				info, err := originalLstat(root, name)
+				if name == target && err == nil {
+					return info, cause
+				}
+				return info, err
+			}
+
+			root, err := os.OpenRoot(project)
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { _ = root.Close() })
+			directory, present, err := openWorktreeRegistrationsDirectory(root, operations)
+			if directory != nil || present || !errors.Is(err, cause) {
+				t.Errorf(
+					"Lstat of %s: directory %v, present %v, error %v; want absent with the cause",
+					target,
+					directory,
+					present,
+					err,
+				)
+			}
+		})
+	}
+}
+
+func TestOpenWorktreeRegistrationsDirectoryHandlesOpenAndStatErrors(t *testing.T) {
+	newRoot := func(t *testing.T) *os.Root {
+		t.Helper()
+		project := t.TempDir()
+		if err := os.MkdirAll(filepath.Join(project, ".git", "worktrees"), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		root, err := os.OpenRoot(project)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = root.Close() })
+		return root
+	}
+
+	t.Run("open not-exist is absent", func(t *testing.T) {
+		root := newRoot(t)
+		operations := defaultWorktreeRegistrationOperations()
+		operations.openFile = func(*os.Root, string, int, os.FileMode) (*os.File, error) {
+			return nil, os.ErrNotExist
+		}
+		directory, present, err := openWorktreeRegistrationsDirectory(root, operations)
+		if directory != nil || present || err != nil {
+			t.Errorf("directory %v, present %v, error %v; want nil, false, nil", directory, present, err)
+		}
+	})
+
+	t.Run("gitdir file is rejected with a false presence result", func(t *testing.T) {
+		project := t.TempDir()
+		if err := os.WriteFile(filepath.Join(project, ".git"), nil, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		root, err := os.OpenRoot(project)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = root.Close() })
+		directory, present, err := openWorktreeRegistrationsDirectory(root, defaultWorktreeRegistrationOperations())
+		if directory != nil || present || err == nil || !strings.Contains(err.Error(), ".git path is not a directory") {
+			t.Errorf(
+				"directory %v, present %v, error %v; want false presence and a .git type error",
+				directory,
+				present,
+				err,
+			)
+		}
+	})
+
+	t.Run("open error is returned", func(t *testing.T) {
+		root := newRoot(t)
+		cause := errors.New("open failed")
+		operations := defaultWorktreeRegistrationOperations()
+		operations.openFile = func(*os.Root, string, int, os.FileMode) (*os.File, error) {
+			return nil, cause
+		}
+		directory, present, err := openWorktreeRegistrationsDirectory(root, operations)
+		if directory != nil || present || !errors.Is(err, cause) {
+			t.Errorf("directory %v, present %v, error %v; want nil, false, wrapped cause", directory, present, err)
+		}
+	})
+
+	t.Run("stat error is returned", func(t *testing.T) {
+		root := newRoot(t)
+		cause := errors.New("stat failed")
+		operations := defaultWorktreeRegistrationOperations()
+		operations.stat = func(file *os.File) (os.FileInfo, error) {
+			info, err := file.Stat()
+			if err != nil {
+				return nil, err
+			}
+			return info, cause
+		}
+		directory, present, err := openWorktreeRegistrationsDirectory(root, operations)
+		if directory != nil || present || !errors.Is(err, cause) {
+			t.Errorf("directory %v, present %v, error %v; want nil, false, wrapped cause", directory, present, err)
+		}
+	})
+
+	t.Run("replacement directory is rejected", func(t *testing.T) {
+		root := newRoot(t)
+		if err := root.Mkdir(".git/other", 0o700); err != nil {
+			t.Fatal(err)
+		}
+		operations := defaultWorktreeRegistrationOperations()
+		openFile := operations.openFile
+		operations.openFile = func(root *os.Root, name string, flags int, perm os.FileMode) (*os.File, error) {
+			if name == filepath.Join(".git", "worktrees") {
+				name = filepath.Join(".git", "other")
+			}
+			return openFile(root, name, flags, perm)
+		}
+		directory, present, err := openWorktreeRegistrationsDirectory(root, operations)
+		if directory != nil || present || err == nil ||
+			!strings.Contains(err.Error(), "changed while opening") {
+			t.Errorf("directory %v, present %v, error %v; want a changed-directory refusal", directory, present, err)
+		}
+	})
+}
+
+func TestReadRegularWorktreeMetadataHandlesOpenAndStatErrors(t *testing.T) {
+	project := t.TempDir()
+	metadataPath := filepath.Join(".git", "worktrees", "wt", "gitdir")
+	if err := os.MkdirAll(filepath.Dir(filepath.Join(project, metadataPath)), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(project, metadataPath), []byte("/guest/wt/.git\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(project, "replacement"), []byte("/guest/wt/.git\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	root, err := os.OpenRoot(project)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = root.Close() })
+
+	t.Run("lstat error is propagated", func(t *testing.T) {
+		cause := errors.New("metadata lstat failed")
+		operations := defaultWorktreeRegistrationOperations()
+		lstat := operations.lstat
+		operations.lstat = func(root *os.Root, name string) (os.FileInfo, error) {
+			info, err := lstat(root, name)
+			if name == metadataPath && err == nil {
+				return info, cause
+			}
+			return info, err
+		}
+		data, err := readRegularWorktreeMetadata(root, metadataPath, operations)
+		if data != nil || !errors.Is(err, cause) {
+			t.Errorf("metadata = %q, error = %v; want the lstat cause", data, err)
+		}
+	})
+
+	t.Run("open error is propagated", func(t *testing.T) {
+		cause := errors.New("metadata open failed")
+		operations := defaultWorktreeRegistrationOperations()
+		openFile := operations.openFile
+		operations.openFile = func(root *os.Root, name string, flags int, perm os.FileMode) (*os.File, error) {
+			if name == metadataPath {
+				return nil, cause
+			}
+			return openFile(root, name, flags, perm)
+		}
+		data, err := readRegularWorktreeMetadata(root, metadataPath, operations)
+		if data != nil || !errors.Is(err, cause) {
+			t.Errorf("metadata = %q, error = %v; want the open cause", data, err)
+		}
+	})
+
+	t.Run("stat error is propagated", func(t *testing.T) {
+		cause := errors.New("metadata stat failed")
+		operations := defaultWorktreeRegistrationOperations()
+		operations.stat = func(file *os.File) (os.FileInfo, error) {
+			info, err := file.Stat()
+			if err != nil {
+				return nil, err
+			}
+			return info, cause
+		}
+		data, err := readRegularWorktreeMetadata(root, metadataPath, operations)
+		if data != nil || !errors.Is(err, cause) {
+			t.Errorf("metadata = %q, error = %v; want the stat cause", data, err)
+		}
+	})
+
+	t.Run("opened descriptor must match the lstat inode", func(t *testing.T) {
+		operations := defaultWorktreeRegistrationOperations()
+		openFile := operations.openFile
+		operations.openFile = func(root *os.Root, name string, flags int, perm os.FileMode) (*os.File, error) {
+			if name == metadataPath {
+				name = "replacement"
+			}
+			return openFile(root, name, flags, perm)
+		}
+		data, err := readRegularWorktreeMetadata(root, metadataPath, operations)
+		if data != nil || err == nil || !strings.Contains(err.Error(), "metadata changed while opening") {
+			t.Errorf("metadata = %q, error = %v; want an inode replacement refusal", data, err)
+		}
+	})
+}
+
 func TestHostRegistersWorktreeReportsARegistrationDirectoryReadError(t *testing.T) {
 	project := t.TempDir()
 	if err := os.MkdirAll(filepath.Join(project, ".git", "worktrees"), 0o700); err != nil {
 		t.Fatal(err)
 	}
-	cause := errors.New("directory read failed")
-	registered, err := hostRegistersWorktreeWithReadDir(
+	missingReadOperations := defaultWorktreeRegistrationOperations()
+	missingReadOperations.readDir = func(*os.File, int) ([]os.DirEntry, error) {
+		return nil, os.ErrNotExist
+	}
+	if registered, err := hostRegistersWorktreeWithOperations(
 		project,
 		"/guest/wt",
-		func(*os.File) ([]os.DirEntry, error) { return nil, cause },
-	)
+		missingReadOperations,
+	); registered || err != nil {
+		t.Errorf("missing registration listing: registered %v (%v), want false, nil", registered, err)
+	}
+
+	cause := errors.New("directory read failed")
+	operations := defaultWorktreeRegistrationOperations()
+	operations.readDir = func(*os.File, int) ([]os.DirEntry, error) { return nil, cause }
+	registered, err := hostRegistersWorktreeWithOperations(project, "/guest/wt", operations)
 	if registered || !errors.Is(err, cause) {
 		t.Errorf("a registration directory read error: registered %v (%v), want the wrapped cause", registered, err)
+	}
+}
+
+type fixedWorktreeDirEntry struct {
+	name  string
+	isDir bool
+}
+
+func (entry fixedWorktreeDirEntry) Name() string { return entry.name }
+
+func (entry fixedWorktreeDirEntry) IsDir() bool { return entry.isDir }
+
+func (entry fixedWorktreeDirEntry) Type() os.FileMode {
+	if entry.isDir {
+		return os.ModeDir
+	}
+	return 0
+}
+
+func (entry fixedWorktreeDirEntry) Info() (os.FileInfo, error) {
+	return nil, errors.New("directory entry info is not used")
+}
+
+func TestHostRegistersWorktreeContinuesAfterRegistrationWithoutGitdir(t *testing.T) {
+	project := t.TempDir()
+	worktreesDir := filepath.Join(project, ".git", "worktrees")
+	missingGitdir := filepath.Join(worktreesDir, "a-missing")
+	matchingRegistration := filepath.Join(worktreesDir, "b-matching")
+	if err := os.MkdirAll(missingGitdir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(matchingRegistration, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(
+		filepath.Join(matchingRegistration, "gitdir"),
+		[]byte("/guest/wt/.git\n"),
+		0o600,
+	); err != nil {
+		t.Fatal(err)
+	}
+
+	operations := defaultWorktreeRegistrationOperations()
+	operations.readDir = func(*os.File, int) ([]os.DirEntry, error) {
+		return []os.DirEntry{
+			fixedWorktreeDirEntry{name: "a-missing", isDir: true},
+			fixedWorktreeDirEntry{name: "b-matching", isDir: true},
+		}, nil
+	}
+	registered, err := hostRegistersWorktreeWithOperations(project, "/guest/wt", operations)
+	if err != nil || !registered {
+		t.Errorf("a missing metadata entry before the match: registered %v (%v), want true", registered, err)
+	}
+}
+
+func TestHostRegistersWorktreeRejectsSymlinkedRegistrationDirectory(t *testing.T) {
+	project := t.TempDir()
+	worktreesDir := filepath.Join(project, ".git", "worktrees")
+	if err := os.MkdirAll(worktreesDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	registrationTarget := filepath.Join(project, "actual-registration")
+	if err := os.MkdirAll(registrationTarget, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(registrationTarget, "gitdir"), []byte("/guest/wt/.git\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(registrationTarget, filepath.Join(worktreesDir, "linked")); err != nil {
+		t.Fatal(err)
+	}
+
+	registered, err := hostRegistersWorktree(project, "/guest/wt")
+	if registered || err == nil || !strings.Contains(err.Error(), "is not a directory") {
+		t.Errorf("symlinked registration directory: registered %v (%v), want a closed failure", registered, err)
 	}
 }
 
@@ -336,23 +754,35 @@ func TestHostRegistersWorktreeReadsFromOpenedDirectory(t *testing.T) {
 			t.Errorf("worktree directory open flags omit %s", requiredFlag.name)
 		}
 	}
+	for _, requiredFlag := range []struct {
+		name string
+		flag int
+	}{
+		{name: "nonblocking metadata", flag: syscall.O_NONBLOCK},
+		{name: "no-follow metadata", flag: syscall.O_NOFOLLOW},
+	} {
+		if worktreeMetadataOpenFlags&requiredFlag.flag == 0 {
+			t.Errorf("worktree metadata open flags omit %s", requiredFlag.name)
+		}
+	}
+	if worktreeMetadataOpenFlags&syscall.O_ACCMODE != os.O_RDONLY {
+		t.Errorf("worktree metadata open flags are not read-only: %#x", worktreeMetadataOpenFlags)
+	}
 
 	readOpenedDirectory := false
-	registered, err := hostRegistersWorktreeWithReadDir(
-		project,
-		"/guest/wt",
-		func(directory *os.File) ([]os.DirEntry, error) {
-			info, err := directory.Stat()
-			if err != nil {
-				return nil, err
-			}
-			if !info.IsDir() {
-				return nil, errors.New("opened worktree registrations are not a directory")
-			}
-			readOpenedDirectory = true
-			return readWorktreeDirectoryEntries(directory)
-		},
-	)
+	operations := defaultWorktreeRegistrationOperations()
+	operations.readDir = func(directory *os.File, limit int) ([]os.DirEntry, error) {
+		info, err := directory.Stat()
+		if err != nil {
+			return nil, err
+		}
+		if !info.IsDir() {
+			return nil, errors.New("opened worktree registrations are not a directory")
+		}
+		readOpenedDirectory = true
+		return directory.ReadDir(limit)
+	}
+	registered, err := hostRegistersWorktreeWithOperations(project, "/guest/wt", operations)
 	if err != nil || !registered || !readOpenedDirectory {
 		t.Errorf(
 			"registered %v (%v), read opened directory %v; want a registered worktree",
@@ -360,6 +790,18 @@ func TestHostRegistersWorktreeReadsFromOpenedDirectory(t *testing.T) {
 			err,
 			readOpenedDirectory,
 		)
+	}
+}
+
+type worktreeMetadataErrorReader struct{ err error }
+
+func (reader worktreeMetadataErrorReader) Read([]byte) (int, error) { return 0, reader.err }
+
+func TestReadBoundedWorktreeMetadataReturnsReadErrors(t *testing.T) {
+	cause := errors.New("metadata read failed")
+	data, err := readBoundedWorktreeMetadata(worktreeMetadataErrorReader{err: cause})
+	if data != nil || !errors.Is(err, cause) {
+		t.Errorf("metadata = %q, error = %v; want the read cause", data, err)
 	}
 }
 
@@ -374,7 +816,7 @@ func TestReadWorktreeDirectoryEntriesCapsRegistrationCount(t *testing.T) {
 			return nil, err
 		}
 		defer func() { _ = directory.Close() }()
-		return readWorktreeDirectoryEntries(directory)
+		return readWorktreeDirectoryEntriesWith(directory, (*os.File).ReadDir)
 	}
 
 	entries, err := readEntries()
@@ -410,6 +852,17 @@ func TestHostRegistersWorktreeRejectsOversizeMetadata(t *testing.T) {
 	registration := filepath.Join(project, ".git", "worktrees", "wt")
 	if err := os.MkdirAll(registration, 0o700); err != nil {
 		t.Fatal(err)
+	}
+	validMetadata := []byte("/guest/wt/.git\n")
+	validMetadata = append(validMetadata, []byte(strings.Repeat(" ", worktreeMetadataMaxBytes-len(validMetadata)))...)
+	if len(validMetadata) != worktreeMetadataMaxBytes {
+		t.Fatalf("boundary metadata size = %d, want %d", len(validMetadata), worktreeMetadataMaxBytes)
+	}
+	if err := os.WriteFile(filepath.Join(registration, "gitdir"), validMetadata, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if registered, err := hostRegistersWorktree(project, "/guest/wt"); err != nil || !registered {
+		t.Fatalf("metadata exactly at limit: registered %v (%v), want true", registered, err)
 	}
 	if err := os.WriteFile(
 		filepath.Join(registration, "gitdir"),
@@ -706,8 +1159,10 @@ func TestEnsureGitCheckoutReportsACheckoutItCannotCommitIn(t *testing.T) {
 		t.Fatal(err)
 	}
 	err := ensureGitCheckout(readmeIsDir)
-	if !errors.Is(err, syscall.EISDIR) || !strings.Contains(err.Error(), "write the checkout's first file") {
-		t.Errorf("a first file that cannot be written: %v", err)
+	if err == nil || errors.Unwrap(err) == nil ||
+		!strings.Contains(err.Error(), "write the checkout's first file") ||
+		!strings.Contains(err.Error(), "not a regular file") {
+		t.Errorf("a directory at the seed path: %v, want wrapped non-regular-file error", err)
 	}
 
 	bare := t.TempDir()
