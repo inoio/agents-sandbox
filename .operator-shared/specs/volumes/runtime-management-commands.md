@@ -71,15 +71,15 @@ portability features.
 - `volume create` — excluded: home volumes come from the runner image via
   `volume migrate`/`reset`/`edit`; a raw create would bypass that model.
 - `volume migrate`/`reset`/`edit` — create, prefill, and commit a replacement volume; a pre-commit failure (the create,
-  the prefill, or — for `edit` — a login shell that could not start: the launcher's exec failed) removes the replacement
-  and leaves the previously recorded volume untouched. `volume edit` starts the login shell once non-interactively
-  before the interactive session. That probe is a start check, not a gate: its exit status is only logged, because some
-  login profiles legitimately fail `-c true` outside an interactive shell. A `msb.ErrExecTimeout` probe error means the
-  profile ran until the probe's bound, so it is treated like any other started-then-abnormal end. A shell that started
-  and then ended abnormally — a probe timeout, or a dropped attach after the session started — keeps the replacement (it
-  may already hold files moved out of the selected source), leaves the previously recorded volume recorded, and reports
-  the kept volume's name. A session that started and ended without an attach error commits, whatever its exit status;
-  `--rm` then removes the selected source (the volume mounted at `/src`).
+  the prefill, or — for `edit` — a login-shell exec that answers with no result at all) removes the replacement and
+  leaves the previously recorded volume untouched. `volume edit` starts the login shell once non-interactively before
+  the interactive session. That probe is a start check, not a gate: its exit status is only logged, because some login
+  profiles legitimately fail `-c true` outside an interactive shell. A probe *error* does not establish that the shell
+  never started — Exec blocks until the command exits, and a guest request dropped after the profile began surfaces as an
+  inner error — so any probe error (a timeout, a dropped request, a transport failure) keeps the replacement like a
+  dropped attach: it may already hold files moved out of the selected source, the previously recorded volume stays
+  recorded, and the error names the kept volume. A session that started and ended without an attach error commits,
+  whatever its exit status; `--rm` then removes the selected source (the volume mounted at `/src`).
 
 `image`:
 

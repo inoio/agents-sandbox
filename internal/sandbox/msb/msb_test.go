@@ -252,30 +252,6 @@ func TestIsJobNotRunning(t *testing.T) {
 	}
 }
 
-// TestIsExecTimeout covers the exec-timeout classifier: only the SDK's
-// ErrExecTimeout kind (optionally wrapped) counts, so a caller can tell a
-// bounded command that ran out of time from one that never started.
-func TestIsExecTimeout(t *testing.T) {
-	tests := []struct {
-		name string
-		err  error
-		want bool
-	}{
-		{"nil", nil, false},
-		{"plain error", errors.New("exec: no such file"), false},
-		{"sdk error, other kind", &msbSdk.Error{Kind: msbSdk.ErrInternal}, false},
-		{"exec timeout", &msbSdk.Error{Kind: msbSdk.ErrExecTimeout}, true},
-		{"wrapped exec timeout", fmt.Errorf("probe: %w", &msbSdk.Error{Kind: msbSdk.ErrExecTimeout}), true},
-	}
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			if got := IsExecTimeout(tt.err); got != tt.want {
-				t.Errorf("IsExecTimeout(%v) = %v, want %v", tt.err, got, tt.want)
-			}
-		})
-	}
-}
-
 func TestIsSandboxAlreadyExists(t *testing.T) {
 	exists := &msbSdk.Error{Kind: msbSdk.ErrSandboxAlreadyExists, Message: "sandbox already exists"}
 	volumeExists := &msbSdk.Error{Kind: msbSdk.ErrVolumeAlreadyExists, Message: "volume already exists"}

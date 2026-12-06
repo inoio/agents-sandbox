@@ -972,14 +972,14 @@ removes that argument's volume, not the recorded one: `volume edit A` while `B` 
 `--rm` removes `A`, leaving `B` in place.
 
 The new volume is **aborted** — left unrecorded and removed — when the edit fails before the session can start: the new
-volume's prefill fails, or the login shell could not start at all (the launcher could not exec it). The previously
-recorded volume is untouched in both cases.
+volume's prefill fails, or the pre-session login-shell exec answers with no result at all. The previously recorded
+volume is untouched in both cases.
 
-The new volume is **kept but not recorded** when the shell started and then the edit ended abnormally: the pre-session
-login-shell check hit its bound while the login profile was still running, or the attach dropped after the session
-started. The login profile or the operator may already have moved files from `/src` into it, so the edit reports the
-kept volume's name and leaves the previously recorded volume recorded (if `volume edit A` runs while `B` is recorded,
-`B` stays recorded). `--rm` is not applied in this case.
+The new volume is **kept but not recorded** when the edit ends abnormally after the shell may have run: the pre-session
+login-shell exec fails (a timeout, a dropped guest request, or any other exec error — the launcher cannot prove the
+shell never started), or the attach drops after the session started. The login profile or the operator may already have
+moved files from `/src` into it, so the edit reports the kept volume's name and leaves the previously recorded volume
+recorded (if `volume edit A` runs while `B` is recorded, `B` stays recorded). `--rm` is not applied in this case.
 
 A login profile that exits nonzero for the pre-session check (`<shell> -l -c true`, which some profiles refuse
 outside an interactive shell) does not abort the edit: the interactive session starts anyway, and its outcome decides

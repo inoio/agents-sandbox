@@ -255,14 +255,13 @@ func volumeOp(
 
 // editVolumesInteractively attaches a login shell to a throwaway sandbox that
 // mounts the old volume at /src and the new one at /dst. The shell is first
-// started non-interactively, separating a shell that never started from one
-// that ran its login profile. A confirmed pre-start failure removes the
-// replacement instead of committing it. A shell that started and then ended
-// abnormally — the probe hit its bound while the profile ran, or the attach
-// dropped — is reported as an editSessionPreservedError: its login profile may
-// already have moved the operator's files into the replacement, so the caller
-// keeps it rather than deleting their only copy. A session that started and
-// ended without an attach error still commits, whatever its exit status.
+// started non-interactively, as a start check. Its exit status is only logged.
+// A probe error — the SDK cannot prove the shell never started, so its login
+// profile may already have moved the operator's files into the replacement — and
+// a dropped attach are reported as an editSessionPreservedError, so the caller
+// keeps the replacement rather than deleting a possible only copy. A session
+// that started and ended without an attach error still commits, whatever its
+// exit status.
 func editVolumesInteractively(
 	ctx context.Context,
 	dclient docker.Client,
@@ -310,35 +309,31 @@ func editVolumesInteractively(
 const loginShellProbeTimeout = 10 * time.Second
 
 // confirmLoginShell starts loginShell non-interactively before the interactive
-// attach, separating a shell that never started from one that started and then
-// ran its login profile.
+// attach, as a start check rather than a gate.
 //
 // The probe's exit status is not a gate. Login profiles may legitimately fail
 // a non-interactive `-c true` (an interactive-only profile exits nonzero), so a
-// probe that ran is followed by the interactive attach regardless; a nonzero
-// exit is only reported at verbose level. What decides the replacement volume's
-// fate is the error:
+// probe that ran is always followed by the interactive attach; a nonzero exit is
+// only reported at verbose level.
 //
-//   - no error: the shell process started, so the replacement is committed by
-//     the attach as usual;
-//   - a timeout (msb.IsExecTimeout): the profile ran until the probe's bound,
-//     so it may already have moved files into the replacement, and the caller
-//     preserves it as an editSessionPreservedError;
-//   - any other error: a confirmed pre-start failure, so the caller removes the
-//     replacement and keeps the previous volume.
-//
-// The result is read only after err == nil: the SDK returns a nil result with
-// an error, and a typed nil result must not have its methods called.
+// What decides the replacement volume's fate is the error. The SDK cannot prove
+// in general that a failed exec never started the shell: Exec blocks until the
+// command exits, and a guest request dropped after the process began surfaces
+// as a plain internal error (the reserved never-started kinds are not emitted),
+// so the login profile may already have moved files from the source into the
+// replacement. The only answer that establishes that nothing ran is a result
+// without an error, so every probe error preserves the replacement as an
+// editSessionPreservedError and only a result-less answer from a misbehaving
+// adapter takes the pre-start path. The result is read only after err == nil:
+// the SDK returns a nil result with an error, and a typed nil result must not
+// have its methods called.
 func confirmLoginShell(ctx context.Context, sb msb.Sandbox, loginShell string, ui termio.Logger) error {
 	out, err := sb.Exec(ctx, loginShell, []string{"-l", "-c", "true"}, msb.ExecRequest{Timeout: loginShellProbeTimeout})
 	if err != nil {
-		if !msb.IsExecTimeout(err) {
-			return &editSessionStartError{shell: loginShell, cause: err}
-		}
 		// The volume name is filled in by the caller, which knows the
 		// replacement mounted at /dst.
-		startedThenTimedOut := &editSessionPreservedError{shell: loginShell, volume: "", cause: err}
-		return startedThenTimedOut
+		startedOrUnknown := &editSessionPreservedError{shell: loginShell, volume: "", cause: err}
+		return startedOrUnknown
 	}
 	if out == nil {
 		return &editSessionStartError{shell: loginShell, cause: errors.New("the probe returned no result")}
@@ -354,9 +349,10 @@ func confirmLoginShell(ctx context.Context, sb msb.Sandbox, loginShell string, u
 	return nil
 }
 
-// editSessionStartError reports an edit session whose login shell could not
-// start at all. Nothing ran in the shell, so the caller removes the replacement
-// and keeps the previous volume.
+// editSessionStartError reports a probe that answered with no result and no
+// error, which a conforming adapter never does. Nothing can be attributed to a
+// shell that produced no answer, so the caller removes the replacement and
+// keeps the previous volume.
 type editSessionStartError struct {
 	shell string
 	cause error

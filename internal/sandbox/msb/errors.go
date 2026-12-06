@@ -57,12 +57,6 @@ func IsJobNotRunning(err error) bool {
 	return errors.As(err, &jobErr) && jobErr.Code == "job_not_running"
 }
 
-// IsExecTimeout reports whether err is the microsandbox "command exceeded its
-// timeout" error, unwrapping any wrapped errors.
-func IsExecTimeout(err error) bool {
-	return msbSdk.IsKind(err, msbSdk.ErrExecTimeout)
-}
-
 // ErrResizeTimeout reports a live resize wait that reached its deadline with
 // some resource not converged. The caller receives the last observed statuses
 // separately.

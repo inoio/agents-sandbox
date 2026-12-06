@@ -1232,50 +1232,64 @@ func TestCmdEdit_UsesResolvedLoginShell(t *testing.T) {
 	}
 }
 
-// TestCmdEditRemovesTheReplacementWhenTheShellCannotStart pins that a shell the
-// launcher cannot start (the probe's exec fails, the shell never ran) fails the
-// edit instead of committing the replacement: otherwise volumeOp would activate
-// the prefilled volume and, with rmOld, remove the source even though the editor
-// never ran.
-func TestCmdEditRemovesTheReplacementWhenTheShellCannotStart(t *testing.T) {
-	mock, ui := setupVolumeOpsFixtures(t)
-	k := state.Key{Slug: "testproj-editNoShell", Agent: "opencode"}
-	seedHomeState(k, state.HomeState{HomeVolume: "old-vol", ImageDigest: "sha256:abc"})
-	launchErr := errors.New("exec: no such file")
-	probe := &scriptedProbeSandbox{MockSandbox: &msbtest.MockSandbox{}, probeErr: launchErr}
-	mock.CreateSandboxFn = func(_ context.Context, _ string, _ msb.SandboxSpec) (msb.Sandbox, error) {
-		return probe, nil
-	}
-	var createdVol string
-	mock.CreateVolumeFn = func(_ context.Context, name string, _ msb.VolumeSpec) (msb.VolumeHandle, error) {
-		createdVol = name
-		return &msbtest.MockVolumeHandle{Name_: name}, nil
-	}
-	var removed []string
-	mock.RemoveVolumeFn = func(_ context.Context, name string) error {
-		removed = append(removed, name)
-		return nil
-	}
+// TestCmdEditPreservesTheReplacementWhenTheProbeErrors pins that any probe
+// error preserves the replacement. The SDK cannot prove the shell never
+// started — Exec blocks until the command exits, and a guest request dropped
+// after the profile began surfaces as a plain internal error — so the profile
+// may already have moved files into the replacement. The edit names the kept
+// replacement and leaves the previously recorded volume recorded.
+func TestCmdEditPreservesTheReplacementWhenTheProbeErrors(t *testing.T) {
+	for _, tt := range []struct {
+		name     string
+		probeErr error
+	}{
+		{"timeout", &msbSdk.Error{Kind: msbSdk.ErrExecTimeout, Message: "exec timed out"}},
+		{"dropped guest request", &msbSdk.Error{Kind: msbSdk.ErrInternal, Message: "exec failed without an output"}},
+		{"transport", errors.New("exec: no such file")},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			mock, ui := setupVolumeOpsFixtures(t)
+			k := state.Key{Slug: "testproj-editProbeErr", Agent: "opencode"}
+			seedHomeState(k, state.HomeState{HomeVolume: "old-vol", ImageDigest: "sha256:abc"})
+			probe := &scriptedProbeSandbox{MockSandbox: &msbtest.MockSandbox{}, probeErr: tt.probeErr}
+			mock.CreateSandboxFn = func(_ context.Context, _ string, _ msb.SandboxSpec) (msb.Sandbox, error) {
+				return probe, nil
+			}
+			var createdVol string
+			mock.CreateVolumeFn = func(_ context.Context, name string, _ msb.VolumeSpec) (msb.VolumeHandle, error) {
+				createdVol = name
+				return &msbtest.MockVolumeHandle{Name_: name}, nil
+			}
+			var removed []string
+			mock.RemoveVolumeFn = func(_ context.Context, name string) error {
+				removed = append(removed, name)
+				return nil
+			}
 
-	err := CmdEdit(context.Background(), docker.Get(), k, "",
-		image.ImageInfo{DockerTag: "img-tag", Ref: "img-tag", Digest: "sha256:abc"},
-		false, false, ui,
-	)
-	if !errors.Is(err, launchErr) {
-		t.Fatalf("CmdEdit error = %v, want it to wrap the launch failure %v", err, launchErr)
-	}
-	if !strings.Contains(err.Error(), "edit session via /bin/sh could not start") {
-		t.Errorf("CmdEdit error = %v, want it to name the edit session and its shell", err)
-	}
-	if !slices.Contains(removed, createdVol) {
-		t.Errorf("removed volumes = %v, want the uncommitted replacement %q", removed, createdVol)
-	}
-	st, readErr := state.ReadState(k)
-	if readErr != nil {
-		t.Fatalf("ReadState: %v", readErr)
-	}
-	if st.HomeVolume != "old-vol" {
-		t.Errorf("HomeVolume = %q, want the untouched source old-vol", st.HomeVolume)
+			err := CmdEdit(context.Background(), docker.Get(), k, "",
+				image.ImageInfo{DockerTag: "img-tag", Ref: "img-tag", Digest: "sha256:abc"},
+				false, false, ui,
+			)
+			if !errors.Is(err, tt.probeErr) {
+				t.Fatalf("CmdEdit error = %v, want it to wrap the probe error %v", err, tt.probeErr)
+			}
+			if createdVol == "" || !strings.Contains(err.Error(), createdVol) {
+				t.Errorf("CmdEdit error = %v, want it to name the kept replacement %q", err, createdVol)
+			}
+			if slices.Contains(removed, createdVol) {
+				t.Errorf("removed volumes = %v, want the replacement %q preserved", removed, createdVol)
+			}
+			if probe.AttachCmd != "" {
+				t.Errorf("AttachCmd = %q, want no interactive attach after a probe error", probe.AttachCmd)
+			}
+			st, readErr := state.ReadState(k)
+			if readErr != nil {
+				t.Fatalf("ReadState: %v", readErr)
+			}
+			if st.HomeVolume != "old-vol" {
+				t.Errorf("HomeVolume = %q, want the previously recorded old-vol", st.HomeVolume)
+			}
+		})
 	}
 }
 
@@ -1342,7 +1356,9 @@ func runDroppedEdit(t *testing.T, rmOld bool) {
 	mock.CreateSandboxFn = func(_ context.Context, _ string, _ msb.SandboxSpec) (msb.Sandbox, error) {
 		return probe, nil
 	}
+	var replacement string
 	mock.CreateVolumeFn = func(_ context.Context, name string, _ msb.VolumeSpec) (msb.VolumeHandle, error) {
+		replacement = name
 		return &msbtest.MockVolumeHandle{Name_: name}, nil
 	}
 	mock.RemoveVolumeFn = func(_ context.Context, name string) error {
@@ -1356,6 +1372,15 @@ func runDroppedEdit(t *testing.T, rmOld bool) {
 	)
 	if err == nil || !strings.Contains(err.Error(), "was kept") {
 		t.Fatalf("CmdEdit error = %v, want the preserved-session error naming the kept replacement", err)
+	}
+	if replacement == "" {
+		t.Fatal("no replacement volume was created")
+	}
+	if !strings.Contains(err.Error(), replacement) {
+		t.Errorf("CmdEdit error = %v, want it to name the kept replacement %q", err, replacement)
+	}
+	if slices.Contains(removed, replacement) {
+		t.Errorf("removed volumes = %v, want the kept replacement %q preserved", removed, replacement)
 	}
 	st, readErr := state.ReadState(k)
 	if readErr != nil {
@@ -1502,62 +1527,10 @@ func TestCmdEditProceedsWhenTheLoginShellProbeExitsNonzero(t *testing.T) {
 	}
 }
 
-// TestCmdEditPreservesTheReplacementWhenTheProbeTimesOut pins that a probe that
-// hits its bound means the login profile ran and may already have moved files
-// into the replacement, so the replacement is preserved and named while the
-// previously recorded volume stays recorded.
-func TestCmdEditPreservesTheReplacementWhenTheProbeTimesOut(t *testing.T) {
-	mock, ui := setupVolumeOpsFixtures(t)
-	k := state.Key{Slug: "testproj-editProbeTimeout", Agent: "opencode"}
-	seedHomeState(k, state.HomeState{HomeVolume: "old-vol", ImageDigest: "sha256:abc"})
-	timeoutErr := &msbSdk.Error{Kind: msbSdk.ErrExecTimeout, Message: "exec timed out"}
-	probe := &scriptedProbeSandbox{MockSandbox: &msbtest.MockSandbox{}, probeErr: timeoutErr}
-	mock.CreateSandboxFn = func(_ context.Context, _ string, _ msb.SandboxSpec) (msb.Sandbox, error) {
-		return probe, nil
-	}
-	var createdVol string
-	mock.CreateVolumeFn = func(_ context.Context, name string, _ msb.VolumeSpec) (msb.VolumeHandle, error) {
-		createdVol = name
-		return &msbtest.MockVolumeHandle{Name_: name}, nil
-	}
-	var removed []string
-	mock.RemoveVolumeFn = func(_ context.Context, name string) error {
-		removed = append(removed, name)
-		return nil
-	}
-
-	err := CmdEdit(context.Background(), docker.Get(), k, "",
-		image.ImageInfo{DockerTag: "img-tag", Ref: "img-tag", Digest: "sha256:abc"},
-		false, false, ui,
-	)
-	if !errors.Is(err, timeoutErr) {
-		t.Fatalf("CmdEdit error = %v, want it to wrap the probe timeout %v", err, timeoutErr)
-	}
-	if createdVol == "" {
-		t.Fatal("expected the replacement volume to have been created")
-	}
-	if !strings.Contains(err.Error(), createdVol) || !strings.Contains(err.Error(), "was kept") {
-		t.Errorf("CmdEdit error = %v, want it to name the kept replacement %q", err, createdVol)
-	}
-	if slices.Contains(removed, createdVol) {
-		t.Errorf("removed volumes = %v, want the replacement %q preserved", removed, createdVol)
-	}
-	if probe.AttachCmd != "" {
-		t.Errorf("AttachCmd = %q, want no interactive attach after a probe timeout", probe.AttachCmd)
-	}
-	st, readErr := state.ReadState(k)
-	if readErr != nil {
-		t.Fatalf("ReadState: %v", readErr)
-	}
-	if st.HomeVolume != "old-vol" {
-		t.Errorf("HomeVolume = %q, want the previously recorded old-vol", st.HomeVolume)
-	}
-}
-
 // TestCmdEditHandlesATypedNilProbeResult pins that a probe answer whose result
 // is a typed nil (an adapter wrapping a nil SDK output) never has its methods
 // called. The SDK returns that shape with an error, so the error is classified
-// first: a timeout preserves the replacement instead of panicking on Success().
+// first: the replacement is preserved instead of panicking on Success().
 func TestCmdEditHandlesATypedNilProbeResult(t *testing.T) {
 	mock, ui := setupVolumeOpsFixtures(t)
 	k := state.Key{Slug: "testproj-editTypedNil", Agent: "opencode"}
