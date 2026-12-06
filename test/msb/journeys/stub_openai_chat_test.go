@@ -135,6 +135,9 @@ func TestStubStreamsAChatCompletionWhenAsked(t *testing.T) {
 			stopped = true
 		}
 	}
+	if err := scanner.Err(); err != nil {
+		t.Fatalf("read stream: %v", err)
+	}
 	if content.String() != stubReply(1) || !stopped || !done || !sawUsage {
 		t.Errorf(
 			"stream content = %q, stopped = %v, done = %v, usage = %v; want %q, a stop chunk, a usage chunk, and [DONE]",
@@ -188,18 +191,36 @@ func TestPromptEvidenceCountsCompletionRequestsNotModelProbes(t *testing.T) {
 	}
 }
 
-// opencode asks its small model for the session title; that answer must not
-// read as the turn's reply.
+// opencode asks its small model for the session title without tools; that
+// answer must not read as the turn's reply.
 func TestStubAnswersTheTitleModelWithADifferentReply(t *testing.T) {
 	provider := startTestStub(t)
 
-	response := postChat(t, provider, `{"model":"`+stubTitleModel+`","messages":[]}`)
+	response := postChat(t, provider, `{"model":"`+stubTitleModel+`","stream":true,"messages":[]}`)
 
-	var completion decodedCompletion
-	if err := json.NewDecoder(response.Body).Decode(&completion); err != nil {
-		t.Fatalf("decode completion: %v", err)
+	if got := response.Header.Get("Content-Type"); !strings.HasPrefix(got, "text/event-stream") {
+		t.Errorf("Content-Type = %q, want text/event-stream", got)
 	}
-	if got := completion.Choices[0].Message.Content; strings.HasPrefix(got, stubReplyPrefix) || got != stubTitleReply {
+	var content strings.Builder
+	scanner := bufio.NewScanner(response.Body)
+	for scanner.Scan() {
+		data, ok := strings.CutPrefix(scanner.Text(), "data: ")
+		if !ok || data == "[DONE]" {
+			continue
+		}
+		var chunk decodedCompletion
+		if err := json.Unmarshal([]byte(data), &chunk); err != nil {
+			t.Fatalf("decode chunk %q: %v", data, err)
+		}
+		if len(chunk.Choices) == 0 || chunk.Choices[0].Delta.Content == "" {
+			continue
+		}
+		content.WriteString(chunk.Choices[0].Delta.Content)
+	}
+	if err := scanner.Err(); err != nil {
+		t.Fatalf("read stream: %v", err)
+	}
+	if got := content.String(); strings.HasPrefix(got, stubReplyPrefix) || got != stubTitleReply {
 		t.Errorf("title reply = %q, want %q", got, stubTitleReply)
 	}
 }
@@ -287,18 +308,25 @@ func TestStubStreamsTheScriptedToolCall(t *testing.T) {
 			finished = true
 		}
 	}
+	if err := scanner.Err(); err != nil {
+		t.Fatalf("read stream: %v", err)
+	}
 	if name.String() != "write" || arguments.String() != writeCall.Arguments || !finished {
 		t.Errorf("streamed call = %q(%s), finished = %v; want the scripted call and a tool_calls finish",
 			name.String(), arguments.String(), finished)
 	}
 }
 
-// The title model never consumes the scripted call: it belongs to the turn.
+// grok titles a session with its main model while declaring the session_title
+// tool, so the small model alone does not identify a side request; a
+// small-model request carrying tools must still keep the scripted call for the
+// turn.
 func TestStubKeepsTheScriptedToolCallFromTheTitleModel(t *testing.T) {
 	provider := startTestStub(t)
 	provider.ScriptToolCall(writeCall)
 
-	_, _ = io.Copy(io.Discard, postChat(t, provider, `{"model":"`+stubTitleModel+`","messages":[]}`).Body)
+	titleRequest := `{"model":"` + stubTitleModel + `","stream":true,"tools":[{"type":"function"}]}`
+	_, _ = io.Copy(io.Discard, postChat(t, provider, titleRequest).Body)
 
 	var turn toolCallCompletion
 	if err := json.NewDecoder(postChat(t, provider, `{"model":"stub","tools":[{}],"messages":[]}`).Body).
@@ -306,7 +334,7 @@ func TestStubKeepsTheScriptedToolCallFromTheTitleModel(t *testing.T) {
 		t.Fatalf("decode: %v", err)
 	}
 	if len(turn.Choices[0].Message.ToolCalls) != 1 {
-		t.Errorf("turn = %+v, want the scripted call after a title request", turn)
+		t.Errorf("turn = %+v, want the scripted call after a tool-bearing title request", turn)
 	}
 }
 
@@ -353,18 +381,24 @@ func TestStubTreatsAToolLessRequestAsASideRequest(t *testing.T) {
 }
 
 // TestSideRequestRuleCoversEachHarnesssRequestKinds pins, per harness, which of
-// the rule's three request shapes (a turn with tools, a small-model request, a
-// tool-less main-model request) its side requests and turns took on a KVM host,
-// and that every harness in core-session is listed. Login-only journeys do not
-// issue a model prompt and need no provider request shape. The shapes are the rule's, not
-// captured bodies: a harness whose side request carries tools on the main
-// model, or whose turn carries none, breaks the rule and must be configured
-// around it (as oh-my-pi's adapter is) before the rule changes.
+// the rule's request shapes its side requests and turns took on a KVM host, and
+// that every harness in core-session is listed. A turn carries tools on the main
+// model; a side request is one for the small model without tools, a tool-less
+// main-model request, or a small-model request carrying tools (grok-build's
+// title). Login-only journeys do not issue a model prompt and need no provider
+// request shape. The shapes are the rule's, not captured bodies: a harness whose
+// side request carries tools on the main model, or whose turn carries none,
+// breaks the rule and must be configured around it (as oh-my-pi's and
+// grok-build's adapters are) before the rule changes.
 func TestSideRequestRuleCoversEachHarnesssRequestKinds(t *testing.T) {
 	const (
-		turn       = `{"model":"stub","stream":true,"tools":[{"type":"function"}]}`
-		smallModel = `{"model":"stub-title","stream":true,"messages":[]}`
-		toolLess   = `{"model":"stub","stream":true,"messages":[]}`
+		turn = `{"model":"stub","stream":true,"tools":[{"type":"function"}]}`
+		// grok defaults its session summary to the main model; the adapter
+		// redirects it to stub-title, whose request still declares session_title,
+		// so the small model alone does not make it a side request.
+		sessionTitle = `{"model":"stub-title","stream":true,"tools":[{"type":"function","function":{"name":"session_title"}}]}`
+		smallModel   = `{"model":"stub-title","stream":true,"messages":[]}`
+		toolLess     = `{"model":"stub","stream":true,"messages":[]}`
 	)
 	observed := map[string]struct{ side, turns []string }{
 		opencodeAgentName:    {side: []string{smallModel}, turns: []string{turn}},
@@ -378,7 +412,7 @@ func TestSideRequestRuleCoversEachHarnesssRequestKinds(t *testing.T) {
 		piAgentName:          {side: nil, turns: []string{turn}},
 		ohMyPiAgentName:      {side: []string{toolLess, smallModel}, turns: []string{turn}},
 		hermesAgentName:      {side: []string{toolLess}, turns: []string{turn}},
-		grokAgentName:        {side: []string{smallModel}, turns: []string{turn}},
+		grokAgentName:        {side: []string{sessionTitle}, turns: []string{turn}},
 	}
 	for name, requests := range observed {
 		for _, body := range requests.side {
