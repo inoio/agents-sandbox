@@ -1467,6 +1467,12 @@ func TestCmdEditPreservesTheReplacementWhenTheCommitFails(t *testing.T) {
 	if !strings.Contains(err.Error(), "home volume changed concurrently") {
 		t.Errorf("CmdEdit error = %v, want it to wrap the commit refusal", err)
 	}
+	if cause := errors.Unwrap(
+		err,
+	); cause == nil ||
+		!strings.Contains(cause.Error(), "home volume changed concurrently") {
+		t.Errorf("errors.Unwrap(error) = %v, want the commit refusal", cause)
+	}
 	if replacement == "" {
 		t.Fatal("no replacement volume was created")
 	}
