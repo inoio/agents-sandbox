@@ -1132,6 +1132,7 @@ func TestVolumeOpAbortsWhenHomeVolumeChangedConcurrently(t *testing.T) {
 					return true, nil
 				})
 			},
+			preserveReplacementOnCommitFailure: false,
 		},
 		ui,
 	)
@@ -1417,6 +1418,75 @@ func TestCmdEditSkipsRmWhenTheSessionDrops(t *testing.T) {
 	runDroppedEdit(t, true)
 }
 
+// TestCmdEditPreservesTheReplacementWhenTheCommitFails pins that a failed state
+// write after a completed edit session keeps the replacement: the operator moved
+// files into it from the source, so a commit refusal (for example another writer
+// changed the recorded home volume) must not delete their only copy. The other
+// writer's volume stays recorded, and --rm does not run.
+func TestCmdEditPreservesTheReplacementWhenTheCommitFails(t *testing.T) {
+	mock, ui := setupVolumeOpsFixtures(t)
+	k := state.Key{Slug: "testproj-editCommitFail", Agent: "opencode"}
+	seedHomeState(k, state.HomeState{HomeVolume: "recorded-vol", ImageDigest: "sha256:abc"})
+
+	var replacement string
+	mock.CreateVolumeFn = func(_ context.Context, name string, _ msb.VolumeSpec) (msb.VolumeHandle, error) {
+		replacement = name
+		return &msbtest.MockVolumeHandle{Name_: name}, nil
+	}
+	var removed []string
+	mock.RemoveVolumeFn = func(_ context.Context, name string) error {
+		removed = append(removed, name)
+		return nil
+	}
+	probe := &scriptedProbeSandbox{
+		MockSandbox: &msbtest.MockSandbox{},
+		attachFn: func(context.Context) (int, error) {
+			// Simulate another client changing the recorded home volume
+			// while the interactive edit session runs.
+			return 0, state.WithHomeState(k, func(cur *state.HomeState, _ bool) (bool, error) {
+				cur.HomeVolume = "concurrent-vol"
+				return true, nil
+			})
+		},
+		probeOut: msbtest.NewTestResult(true, 0, "", "", nil),
+	}
+	mock.CreateSandboxFn = func(_ context.Context, _ string, _ msb.SandboxSpec) (msb.Sandbox, error) {
+		return probe, nil
+	}
+
+	err := CmdEdit(context.Background(), docker.Get(), k, "selected-vol",
+		image.ImageInfo{DockerTag: "img-tag", Ref: "img-tag", Digest: "sha256:abc"},
+		true, false, ui,
+	)
+	if err == nil {
+		t.Fatal("CmdEdit error = nil, want the preserved-commit error")
+	}
+	if !strings.Contains(err.Error(), "was kept") || !strings.Contains(err.Error(), replacement) {
+		t.Errorf("CmdEdit error = %v, want it to name the kept replacement %q", err, replacement)
+	}
+	if !strings.Contains(err.Error(), "home volume changed concurrently") {
+		t.Errorf("CmdEdit error = %v, want it to wrap the commit refusal", err)
+	}
+	if replacement == "" {
+		t.Fatal("no replacement volume was created")
+	}
+	if slices.Contains(removed, replacement) {
+		t.Errorf("removed volumes = %v, want the kept replacement %q preserved", removed, replacement)
+	}
+	for _, volume := range []string{"selected-vol", "recorded-vol"} {
+		if slices.Contains(removed, volume) {
+			t.Errorf("removed volumes = %v, want %q kept (--rm must not run after a failed commit)", removed, volume)
+		}
+	}
+	st, readErr := state.ReadState(k)
+	if readErr != nil {
+		t.Fatalf("ReadState: %v", readErr)
+	}
+	if st.HomeVolume != "concurrent-vol" {
+		t.Errorf("HomeVolume = %q, want the concurrent writer's concurrent-vol preserved", st.HomeVolume)
+	}
+}
+
 // scriptedProbeSandbox is a MockSandbox whose Exec answers the login-shell
 // probe from a script, while every other Exec (the prefill's `sh -c`) succeeds.
 type scriptedProbeSandbox struct {
@@ -1429,6 +1499,18 @@ type scriptedProbeSandbox struct {
 	// typedNil returns a typed nil result with the error, the shape an adapter
 	// wrapping a nil SDK output produces on a launcher-side failure.
 	typedNil bool
+	// attachFn, when set, runs on the interactive Attach instead of the embedded
+	// mock's fixed result.
+	attachFn func(ctx context.Context) (int, error)
+}
+
+func (s *scriptedProbeSandbox) Attach(ctx context.Context, command string, args ...string) (int, error) {
+	s.AttachCmd = command
+	s.AttachArgs = args
+	if s.attachFn != nil {
+		return s.attachFn(ctx)
+	}
+	return s.MockSandbox.Attach(ctx, command, args...)
 }
 
 func (s *scriptedProbeSandbox) Exec(

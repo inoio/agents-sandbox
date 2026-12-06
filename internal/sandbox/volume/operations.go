@@ -70,6 +70,11 @@ type volMainFunc func(client msb.Client, dclient docker.Client, oldVolume, newVo
 type volCallbacks struct {
 	dryRun volDryRunFunc
 	main   volMainFunc
+	// preserveReplacementOnCommitFailure keeps the replacement volume when the
+	// final state write fails. edit sets it because its interactive session may
+	// already have moved files out of the source; migrate and reset have no
+	// session, so their replacement is safe to remove.
+	preserveReplacementOnCommitFailure bool
 }
 
 // CmdMigrate creates a new home volume, copies old files on top, updates state.
@@ -98,6 +103,7 @@ func CmdMigrate(
 			ui.Infof("migrated to new home volume %q (files copied from %q)", newVolumeName, oldVolume)
 			return nil
 		},
+		preserveReplacementOnCommitFailure: false,
 	}, ui)
 }
 
@@ -122,6 +128,7 @@ func CmdReset(
 			ui.Infof("reset to new home volume %q", newVolumeName)
 			return nil
 		},
+		preserveReplacementOnCommitFailure: false,
 	}, ui)
 }
 
@@ -158,6 +165,7 @@ func CmdEdit(
 			ui.Infof("exited interactive session, new volume: %q", newVolumeName)
 			return nil
 		},
+		preserveReplacementOnCommitFailure: true,
 	}, ui)
 }
 
@@ -235,8 +243,9 @@ func volumeOp(
 	// The operation replaced the volume a pending recovered-volume marker may
 	// still record, so commitNewHomeVolume clears it.
 	if err := commitNewHomeVolume(k, st.HomeVolume, newVolumeName, info.Digest, true); err != nil {
-		vm.cleanupUncommittedVolume(ctx, client, newVolumeName, err, ui)
-		return err
+		return handleCommitFailure(
+			ctx, client, vm, newVolumeName, err, cbs.preserveReplacementOnCommitFailure, ui,
+		)
 	}
 	// If the operation replaced a volume an identity adoption preserved, its
 	// claim is spent; retire it so it is not left stale.
@@ -391,4 +400,46 @@ func (e *editSessionPreservedError) Error() string {
 
 func (e *editSessionPreservedError) Unwrap() error {
 	return e.cause
+}
+
+// editCommitPreservedError reports an edit session that ran but whose
+// replacement volume could not be recorded as the project's home volume. The
+// replacement may hold files moved out of the source, so it is kept for the
+// operator to recover rather than removed.
+type editCommitPreservedError struct {
+	volume string
+	cause  error
+}
+
+func (e *editCommitPreservedError) Error() string {
+	return fmt.Sprintf(
+		"could not record the replacement home volume: %v; replacement home volume %q was kept with the files transferred during the edit session",
+		e.cause,
+		e.volume,
+	)
+}
+
+func (e *editCommitPreservedError) Unwrap() error {
+	return e.cause
+}
+
+// handleCommitFailure decides the replacement volume's fate after the final
+// state write failed. An edit session may already have moved files from the
+// source into the replacement, so edit preserves it and reports its name;
+// migrate and reset have no session, so their replacement is removed. A write
+// that installed the state despite returning an error is never cleaned up.
+func handleCommitFailure(
+	ctx context.Context,
+	client msb.Client,
+	vm *Manager,
+	name string,
+	commitErr error,
+	preserve bool,
+	ui termio.Logger,
+) error {
+	if preserve && !state.WriteInstalled(commitErr) {
+		return &editCommitPreservedError{volume: name, cause: commitErr}
+	}
+	vm.cleanupUncommittedVolume(ctx, client, name, commitErr, ui)
+	return commitErr
 }
