@@ -20,6 +20,7 @@ var Journeys = []Journey{
 	homeHookJourney,
 	agentConfigMergeJourney,
 	serveOnlyJourney,
+	worktreeSessionJourney,
 }
 
 // placedHarnesses lists every registered agent the journey table has placed.
@@ -113,6 +114,13 @@ var Exemptions = map[string]map[string]string{
 		serveOnlyJourney,
 		"the serve-only journey drives opencode2, the profile with a serve daemon; serve-only is a launcher-level mode (#791)",
 		nil,
+	),
+	worktreeSessionJourney.Name: exemptionsFor(
+		worktreeSessionJourney,
+		"`--worktree` needs a daemon-based agent; the other profiles run through the interactive TUI (#791)",
+		map[string]string{
+			opencodeAgentName: "opencode supports `--worktree` too, through its own worktree API; the journey drives opencode2 first (#791)",
+		},
 	),
 	exposedLoginKeyJourney.Name: exemptionsFor(
 		exposedLoginKeyJourney, exposedLoginKeyReason, nil,
