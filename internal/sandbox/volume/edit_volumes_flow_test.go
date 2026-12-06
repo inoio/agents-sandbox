@@ -916,3 +916,48 @@ func containsSubstring(calls []string, substr string) bool {
 	}
 	return false
 }
+
+// TestVolumeOpRemovesTheReplacementWhenThePrefillFails pins that a failed
+// prefill removes the replacement volume it just created: nothing was written
+// to it for the operator, so it must not linger as an orphan, and the previous
+// volume stays recorded.
+func TestVolumeOpRemovesTheReplacementWhenThePrefillFails(t *testing.T) {
+	mock, ui := setupVolumeOpsFixtures(t)
+	k := state.Key{Slug: "testproj-prefillFail", Agent: "opencode"}
+	seedHomeState(k, state.HomeState{HomeVolume: "old-vol", ImageDigest: "sha256:abc"})
+	prefillErr := errors.New("prefill copy failed")
+	mock.CreateSandboxFn = func(context.Context, string, msb.SandboxSpec) (msb.Sandbox, error) {
+		return &msbtest.MockSandbox{ExecErr: prefillErr}, nil
+	}
+	var createdVol string
+	mock.CreateVolumeFn = func(_ context.Context, name string, _ msb.VolumeSpec) (msb.VolumeHandle, error) {
+		createdVol = name
+		return &msbtest.MockVolumeHandle{Name_: name}, nil
+	}
+	var removed []string
+	mock.RemoveVolumeFn = func(_ context.Context, name string) error {
+		removed = append(removed, name)
+		return nil
+	}
+
+	err := CmdEdit(context.Background(), docker.Get(), k, "",
+		image.ImageInfo{DockerTag: "img-tag", Ref: "img-tag", Digest: "sha256:abc"},
+		false, false, ui,
+	)
+	if !errors.Is(err, prefillErr) {
+		t.Fatalf("CmdEdit error = %v, want it to wrap the prefill failure %v", err, prefillErr)
+	}
+	if createdVol == "" {
+		t.Fatal("expected the replacement volume to have been created")
+	}
+	if !slices.Contains(removed, createdVol) {
+		t.Errorf("removed volumes = %v, want the failed prefill's replacement %q removed", removed, createdVol)
+	}
+	st, readErr := state.ReadState(k)
+	if readErr != nil {
+		t.Fatalf("ReadState: %v", readErr)
+	}
+	if st.HomeVolume != "old-vol" {
+		t.Errorf("HomeVolume = %q, want the previous old-vol still recorded", st.HomeVolume)
+	}
+}
