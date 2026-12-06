@@ -1247,7 +1247,9 @@ func TestCmdEditRemovesTheReplacementWhenTheShellCannotStart(t *testing.T) {
 	mock.CreateSandboxFn = func(_ context.Context, _ string, _ msb.SandboxSpec) (msb.Sandbox, error) {
 		return sb, nil
 	}
+	var createdVol string
 	mock.CreateVolumeFn = func(_ context.Context, name string, _ msb.VolumeSpec) (msb.VolumeHandle, error) {
+		createdVol = name
 		return &msbtest.MockVolumeHandle{Name_: name}, nil
 	}
 	var removed []string
@@ -1263,8 +1265,11 @@ func TestCmdEditRemovesTheReplacementWhenTheShellCannotStart(t *testing.T) {
 	if !errors.Is(err, launchErr) {
 		t.Fatalf("CmdEdit error = %v, want it to wrap the launch failure %v", err, launchErr)
 	}
-	if !slices.Contains(removed, HomeVolumeName(k)) {
-		t.Errorf("removed volumes = %v, want the uncommitted replacement %q", removed, HomeVolumeName(k))
+	if !strings.Contains(err.Error(), "edit session via /usr/bin/zsh ended abnormally") {
+		t.Errorf("CmdEdit error = %v, want it to name the edit session and its shell", err)
+	}
+	if !slices.Contains(removed, createdVol) {
+		t.Errorf("removed volumes = %v, want the uncommitted replacement %q", removed, createdVol)
 	}
 	st, readErr := state.ReadState(k)
 	if readErr != nil {
@@ -1291,7 +1296,9 @@ func TestCmdEditCommitsAfterANonzeroSessionExit(t *testing.T) {
 	mock.CreateSandboxFn = func(_ context.Context, _ string, _ msb.SandboxSpec) (msb.Sandbox, error) {
 		return sb, nil
 	}
+	var createdVol string
 	mock.CreateVolumeFn = func(_ context.Context, name string, _ msb.VolumeSpec) (msb.VolumeHandle, error) {
+		createdVol = name
 		return &msbtest.MockVolumeHandle{Name_: name}, nil
 	}
 	var removed []string
@@ -1307,14 +1314,29 @@ func TestCmdEditCommitsAfterANonzeroSessionExit(t *testing.T) {
 	if err != nil {
 		t.Fatalf("CmdEdit: %v", err)
 	}
-	if slices.Contains(removed, HomeVolumeName(k)) {
+	if sb.AttachCmd != "/bin/sh" {
+		t.Errorf("AttachCmd = %q, want the shell that exited nonzero", sb.AttachCmd)
+	}
+	if slices.Contains(removed, createdVol) {
 		t.Errorf("removed volumes = %v, want the replacement committed, not removed", removed)
 	}
 	st, readErr := state.ReadState(k)
 	if readErr != nil {
 		t.Fatalf("ReadState: %v", readErr)
 	}
-	if st.HomeVolume != HomeVolumeName(k) {
-		t.Errorf("HomeVolume = %q, want the committed replacement %q", st.HomeVolume, HomeVolumeName(k))
+	if st.HomeVolume != createdVol {
+		t.Errorf("HomeVolume = %q, want the committed replacement %q", st.HomeVolume, createdVol)
 	}
+	if !containsSubstring(ui.VerboseCalls, "shell /bin/sh exited with status 1") {
+		t.Errorf("verbose calls = %v, want the nonzero exit status reported", ui.VerboseCalls)
+	}
+}
+
+func containsSubstring(calls []string, substr string) bool {
+	for _, call := range calls {
+		if strings.Contains(call, substr) {
+			return true
+		}
+	}
+	return false
 }

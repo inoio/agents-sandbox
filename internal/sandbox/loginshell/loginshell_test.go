@@ -33,6 +33,7 @@ func TestResolveRejectsUnusableEntries(t *testing.T) {
 		"relative shell": "dev:x:1000:1000::/home/dev:sh\n",
 		"nologin shell":  "dev:x:1000:1000::/home/dev:/usr/sbin/nologin\n",
 		"false shell":    "dev:x:1000:1000::/home/dev:/bin/false\n",
+		"true shell":     "dev:x:1000:1000::/home/dev:/bin/true\n",
 		"malformed line": "dev:x:1000\n",
 		"short entry":    "dev:x:1000:1000::/home/dev\n",
 	} {

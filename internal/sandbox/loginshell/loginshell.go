@@ -95,21 +95,22 @@ func Ensure(
 
 // recordedShell returns the shell remembered for imageDigest, if any. An empty
 // digest never matches. A state read error is logged and treated as a miss.
+// The read is lock-free: the document is replaced atomically, so a concurrent
+// writer yields either the previous or the next document, and the digest check
+// keeps a stale record from satisfying a different image.
 func recordedShell(k state.Key, imageDigest, user string, ui termio.Logger) (string, bool) {
 	if imageDigest == "" {
 		return "", false
 	}
-	var shell string
-	err := state.WithHomeState(k, func(cur *state.HomeState, _ bool) (bool, error) {
-		if cur.LoginShell != nil && cur.LoginShell.ImageDigest == imageDigest {
-			shell = cur.LoginShell.Shell
-		}
-		return false, nil
-	})
+	cur, err := state.ReadState(k)
 	if err != nil {
 		ui.Verbosef("could not read the recorded %s login shell: %v", user, err)
+		return "", false
 	}
-	return shell, shell != ""
+	if cur.LoginShell == nil || cur.LoginShell.ImageDigest != imageDigest {
+		return "", false
+	}
+	return cur.LoginShell.Shell, cur.LoginShell.Shell != ""
 }
 
 // remember records shell for imageDigest when a state document exists. An empty

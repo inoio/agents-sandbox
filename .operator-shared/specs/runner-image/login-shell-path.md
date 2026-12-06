@@ -54,8 +54,13 @@ The launcher runs the `dev` account's login shell for `run`, `shell`, and the vo
 runner-image digest, so an unchanged image is not re-probed on every attach; a changed digest resolves again. A
 resolution failure is not remembered, so a transient read error is retried on the next attach. A base that provides
 only a POSIX `sh` works. A missing user, an empty or non-absolute shell, a non-session shell
-(`nologin`/`false`/`true`), or an unreadable file falls back to `/bin/sh`. The same shell serves `--root`, whose own
-passwd entry may be `nologin`.
+(`nologin`/`false`/`true`), or an unreadable file falls back to `/bin/sh`, and a definitive fallback (a missing user or
+a non-session shell) is not cached either: only a successfully resolved path is remembered. The same shell serves
+`--root`, whose own passwd entry may be `nologin`.
+
+The cache keys on the runner-image digest, so an in-VM `/etc/passwd` edit is invisible to it: the recorded shell keeps
+serving until the image digest changes or the state record is cleared. The read is lock-free (an atomic document read);
+a concurrent writer yields the previous or next document and the digest check rejects a stale record.
 
 A custom base is expected to source `/etc/profile.d/*.sh` from its login profile; one that resets `PATH` without sourcing
 `/etc/profile.d` remains unsupported for interactive PATH merging. Acceptance is **resolution equivalence, not byte

@@ -49,7 +49,7 @@ The document schema stays in `state`; each feature section's accessors and polic
 | `home.resource_pressure` | `ResourcePressureState` | `internal/sandbox/resourceproposal` | unexported `recordResourcePressure`, `markResourcePressureOffered` (`txn`), reached through the `...BestEffort` wrappers |
 | `home.disk_pressure` | `DiskPressureState` | `internal/sandbox/resourceproposal` | unexported `recordDiskPressure`, `markDiskPressureOffered`, `clearDiskPressure` (`txn`), reached through the `...BestEffort` wrappers |
 | `home.learn` | `LearnSession`, `LearnManifestEntry` | `internal/sandbox/learn` | `learn.RecordSession` (`txn`), `learn.ReadSession` (snapshot read), `learn.ClearSession` (`txn`) |
-| `home.login_shell` | `LoginShellState` | `internal/sandbox/loginshell` | `loginshell.Ensure` (read and best-effort record inside its own `WithHomeState`) |
+| `home.login_shell` | `LoginShellState` | `internal/sandbox/loginshell` | `loginshell.Ensure` (lock-free `state.ReadState` snapshot; best-effort record inside its own `WithHomeState`) |
 | `root.migrations` | `Migration`, `MigrationStatus` | `internal/sandbox/runtimemigration` | unexported `migration`/`setMigration` (`pure`) |
 | `root.adopted_home_volumes` | `AdoptedHomeVolume` | `internal/sandbox/volume` | `volume.AdoptedHomeVolume`, `volume.AdoptionClaims`, `volume.ClaimAdoptedHomeVolume`, `volume.RemoveAdoptionClaim` (`pure`); unexported `forgetAdoptedHomeVolume` (`pure`), `clearAdoptedHomeVolume` (`txn`) |
 | `root.project_trust` | `ApprovedProjectLayer`, `TrustedInput` | `internal/projecttrust` | unexported `approvedProjectLayer`/`approveProjectLayer` (`pure`) |

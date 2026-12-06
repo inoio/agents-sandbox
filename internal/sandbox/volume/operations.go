@@ -243,10 +243,11 @@ func volumeOp(
 }
 
 // editVolumesInteractively attaches a login shell to a throwaway sandbox that
-// mounts the old volume at /src and the new one at /dst. A shell that cannot
-// start fails the edit, so the caller removes the replacement instead of
-// committing it; a session that starts and exits nonzero still commits, since
-// the user may have finished the transfer regardless.
+// mounts the old volume at /src and the new one at /dst. Any attach error fails
+// the edit (the shell could not start, or the session was dropped mid-way), so
+// the caller removes the replacement instead of committing it; a session that
+// started and exited nonzero with no attach error still commits, since the user
+// may have finished the transfer regardless.
 func editVolumesInteractively(
 	ctx context.Context,
 	dclient docker.Client,
@@ -271,7 +272,7 @@ func editVolumesInteractively(
 		loginShell := loginshell.Ensure(ctx, k, sb.FS(), info.Digest, guest.DefaultUser, ui)
 		exitCode, err := sb.Attach(ctx, loginShell, "-l")
 		if err != nil {
-			return fmt.Errorf("start %s: %w", loginShell, err)
+			return fmt.Errorf("edit session via %s ended abnormally: %w", loginShell, err)
 		}
 		if exitCode != 0 {
 			ui.Verbosef("shell %s exited with status %d", loginShell, exitCode)
