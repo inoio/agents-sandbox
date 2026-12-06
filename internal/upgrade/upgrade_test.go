@@ -20,7 +20,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/inoio/agents-sandbox/internal/configpaths"
 	"github.com/inoio/agents-sandbox/internal/configpaths/configpathstest"
 	"github.com/inoio/agents-sandbox/internal/termio"
 	"github.com/inoio/agents-sandbox/internal/termio/termiotest"
@@ -343,35 +342,6 @@ func TestCheckSubMinIntervalFails(t *testing.T) {
 	}
 }
 
-// A fold that cannot proceed is deferred, not stepped over: the process's view
-// of the launcher state is incomplete, so checking now could offer a version the
-// legacy file still dismisses. The check resumes once the fold succeeds.
-func TestCheckFoldFailureIsDeferred(t *testing.T) {
-	serveLatest(t, "2.0.0", nil)
-	ui := termiotest.Mock{}
-	opts := mockOptions(t, "1.0.0", ModeNotify)
-	opts.UI = &ui
-
-	// A directory at the legacy path makes the fold's read fail.
-	if err := os.Mkdir(legacyStatePath(configpaths.Get()), 0o700); err != nil {
-		t.Fatal(err)
-	}
-
-	res, err := Check(context.Background(), opts)
-	if err != nil {
-		t.Fatalf("a folded-state failure must not fail the check: %v", err)
-	}
-	if res.HasUpdate || res.Updated || res.Exit {
-		t.Fatalf("expected the check to be deferred, got %+v", res)
-	}
-	if len(ui.InfoCalls) != 0 {
-		t.Fatalf("expected no notification, got %v", ui.InfoCalls)
-	}
-	if len(ui.VerboseCalls) == 0 {
-		t.Fatal("expected a verbose log for the deferred migration")
-	}
-}
-
 func TestCheckUnparsableVersionIgnored(t *testing.T) {
 	serveLatest(t, "2.0.0", nil)
 	ui := termiotest.Mock{}
@@ -481,48 +451,6 @@ func TestCheckDefaultsIntervalAndStore(t *testing.T) {
 	}
 	if !res.HasUpdate {
 		t.Fatalf("expected an update notification, got %+v", res)
-	}
-}
-
-// A nil Store keeps the check in memory, so Check must not run the legacy-file
-// fold: the fold would save into the ephemeral memory store and then delete the
-// real upgrade.json, losing the dismissals and cadence for good. Paths is a real
-// resolver so the nil Store, not a nil Paths, is what suppresses the fold.
-func TestCheckNilStoreLeavesLegacyFileInPlace(t *testing.T) {
-	configpathstest.WithMockConfigPaths(t)
-	writeLegacy(t, `{"dismissed_versions":["1.5.2"]}`)
-	serveLatest(t, "2.0.0", nil)
-	ui := termiotest.Mock{}
-	opts := Options{
-		CurrentVersion: "1.0.0",
-		Mode:           ModeNotify,
-		Interval:       time.Hour,
-		Paths:          configpaths.Get(),
-		UI:             &ui,
-	}
-	if _, err := Check(context.Background(), opts); err != nil {
-		t.Fatalf("unexpected error: %v", err)
-	}
-	if _, err := os.Stat(legacyStatePath(configpaths.Get())); err != nil {
-		t.Fatalf("nil Store deleted the legacy upgrade.json: %v", err)
-	}
-}
-
-// A non-nil Store with a nil Paths resolver must skip the fold, not call
-// FoldLegacyState: the resolver is what locates upgrade.json, and Options
-// documents that a nil resolver folds nothing rather than crashing. The recent
-// LastChecked throttles the check, so no network is touched.
-func TestCheckNilPathsSkipsLegacyFold(t *testing.T) {
-	ui := termiotest.Mock{}
-	opts := Options{
-		CurrentVersion: "1.0.0",
-		Mode:           ModeNotify,
-		Interval:       time.Hour,
-		Store:          &fakeStore{state: LauncherState{LastChecked: time.Now()}},
-		UI:             &ui,
-	}
-	if _, err := Check(context.Background(), opts); err != nil {
-		t.Fatalf("unexpected error: %v", err)
 	}
 }
 
@@ -1378,17 +1306,14 @@ func copyTestBinary(t *testing.T) string {
 	return target
 }
 
-// mockOptions builds Options for a Check test. It isolates host config paths
-// because Check folds the retired upgrade.json from the user state directory.
+// mockOptions builds Options for a Check test.
 func mockOptions(t *testing.T, version string, mode Mode) Options {
 	t.Helper()
-	configpathstest.WithMockConfigPaths(t)
 	return Options{
 		CurrentVersion: version,
 		Mode:           mode,
 		Interval:       time.Hour,
 		Store:          &fakeStore{},
-		Paths:          configpaths.Get(),
 		UI:             &termiotest.Mock{},
 	}
 }

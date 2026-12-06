@@ -8,6 +8,14 @@ nav_order: 30
 
 # Upgrading to 0.6
 
+## Supported upgrade paths
+
+A direct upgrade is supported from the current minor and the two preceding minors. At 0.8 that is
+0.6, 0.7, and 0.8, so an install on 0.5 or earlier should run 0.6 once before upgrading. Patch
+releases need no intermediate step. State written by an older minor is not migrated.
+
+The rest of this page covers the 0.6 migration.
+
 ## Your system-wide microsandbox is now optional
 
 Up to 0.5.x, agents-sandbox used your system-wide microsandbox (`~/.microsandbox`)

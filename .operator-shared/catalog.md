@@ -173,8 +173,8 @@
 #### `specs/state/` - Persisted state model and upgrade/provenance state
 
 - `specs/state/`
-  - Description: State contracts: `state-model.md` and `upgrade-state.md`.
-  - Read If: Adding or changing launcher-global persisted state or the `state.yaml` shape; any state read-modify-write, the locking primitives, or recovery; `internal/atomicwrite`; or the upgrade prompt, `pendingUpgrade`/`resolveBuildVersion`/`recoverAgentVersion`, the `agent-version` label, `--agent-version`, or the `updater.yaml` migration.
+  - Description: State contracts: `state-model.md`, `upgrade-state.md`, and `upgrade-window.md` (the N−2 direct-upgrade window and the rule for retiring old-state migrations).
+  - Read If: Adding or changing launcher-global persisted state or the `state.yaml` shape; any state read-modify-write, the locking primitives, or recovery; `internal/atomicwrite`; or the upgrade prompt, `pendingUpgrade`/`resolveBuildVersion`/`recoverAgentVersion`, the `agent-version` label, `--agent-version`, or whether a state migration can be deleted.
 
 #### `specs/testing/` - Test coverage, isolation, and harness smoke tests
 

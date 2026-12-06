@@ -109,10 +109,10 @@ read_if: Working in internal/sandbox (VM lifecycle, image building, docker/msb c
 
 - `prepare.go` — `PrepareSandbox`, the ordered `lifecycle.Stage` list of the prepare-owned stages with one `…Stage` step per stage (`resolveIdentityStage` is the single place that resolves the identity, adopts a legacy one and builds the state key), and the returned `Session`
 - `preview.go` — `PreviewSandbox`/`Preview`: the read-only `--dry-run` variant of the same stages
-- `upgrade.go`, `upgrade_state.go`, `upgrade_migration.go` — the resolve-version decision (`resolveBuildVersion`, the upgrade prompt, `ResolveAgentVersionForBuild` shared with `build`) and the legacy `updater.yaml` fold
+- `upgrade.go`, `upgrade_state.go` — the resolve-version decision (`resolveBuildVersion`, the upgrade prompt, `ResolveAgentVersionForBuild` shared with `build`)
 - `reconfig.go` — the plan-reconfig decision: `readLiveProjectVM`, `resolveReconfigDecision`, `applyReconfigHomeAction`
 - `run_envstate.go`, `shared_git_dir_mount.go` — fingerprint persistence and the shared-git-dir mount for an outside-worktree checkout
-- `prepare_sandbox_flow_test.go` (the prepare flow through `PrepareSandbox`), `prepare_sandbox_flow_integration_test.go` — flow and `integration`-tagged tests; `upgrade_migration_test.go` holds `FuzzParseLegacyUpdaterState`: the retired `updater.yaml` reader is panic-free and folds a flat `last_checked` into the opencode agent entry
+- `prepare_sandbox_flow_test.go` (the prepare flow through `PrepareSandbox`), `prepare_sandbox_flow_integration_test.go` — flow and `integration`-tagged tests
 
 ### `pressure/` — VM resource-limit classification
 
