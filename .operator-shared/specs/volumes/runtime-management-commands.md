@@ -79,7 +79,11 @@ portability features.
   inner error — so any probe error (a timeout, a dropped request, a transport failure) keeps the replacement like a
   dropped attach: it may already hold files moved out of the selected source, the previously recorded volume stays
   recorded, and the error names the kept volume. A session that started and ended without an attach error commits,
-  whatever its exit status; `--rm` then removes the selected source (the volume mounted at `/src`).
+  whatever its exit status; `--rm` then removes the selected source (the volume mounted at `/src`). A commit refusal
+  after an edit session also keeps the replacement and reports it, because the session may have moved its only copy of
+  the files; this applies to `edit` only, whose session can write the replacement, not to `migrate`/`reset`. A kept
+  replacement is unrecorded, so it remains eligible for `volume prune` after the age threshold and must be recovered by
+  the operator before then.
 
 `image`:
 

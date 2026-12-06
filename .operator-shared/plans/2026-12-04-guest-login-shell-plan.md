@@ -1,5 +1,11 @@
 # Guest login shell Implementation Plan
 
+> **Status: implemented (PR #1029).** This file is the task record, not a resume point. Later review fixups made
+> three steps diverge from the code as first planned: the session caches the **connected VM's** digest rather than
+> the prepared `imageInfo.Digest`, `Resolve` rejects `nologin`/`false`/`true` through `usableLoginShell`, and the
+> volume-edit attach failure returns `editSessionPreservedError` instead of warning and continuing. The current
+> contract is `specs/runner-image/login-shell-path.md`.
+
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
 **Goal:** Run `run`, `shell`, and volume-edit attaches through the guest `dev` account's login shell instead of a hardcoded `/bin/bash`, resolving it once per runner-image digest and remembering it.
@@ -17,7 +23,7 @@
 - The resolved shell comes from the `dev` account for every attach user, including `--root`.
 - The cache is valid only when its recorded image digest equals the run's image digest; an empty digest bypasses the cache entirely.
 - `HomeStateSchema` 5 → 6; never edit an existing pinned field set in `schema_test.go`.
-- User-facing docs follow `STYLEGUIDE.md`; specs live in `.operator-shared/`; changelog fragment is `changelog.d/<PR-number>.changed.md` (guess `1027`, rename once the PR exists).
+- User-facing docs follow `STYLEGUIDE.md`; specs live in `.operator-shared/`; changelog fragment is `changelog.d/1029.changed.md`.
 
 ## Review Focus
 
@@ -376,7 +382,10 @@ func Ensure(ctx context.Context, k state.Key, files FileReader, imageDigest, use
 ```
 
 Implementation notes:
-- `Resolve`: guard `files == nil`, read `passwdPath`, split lines on `\n`, split each on `:`, match `fields[0] == user` with `len(fields) >= 7`, take `fields[6]`, require `strings.HasPrefix(shell, "/")`; return errors with `%s`/`%w` context.
+- `Resolve`: guard `files == nil`, read `passwdPath`, split lines on `\n`, split each on `:`, match
+  `fields[0] == user` with `len(fields) >= 7`, take `fields[6]`, require `strings.HasPrefix(shell, "/")`, and reject a
+  shell whose base name is `nologin`, `false`, or `true` so `Ensure` falls back to `DefaultShell`; return errors with
+  `%s`/`%w` context.
 - `Ensure`: if `imageDigest == ""`, skip lookup and recording. Otherwise read with `state.WithHomeState` (return `false` always) and accept only a non-nil record whose `ImageDigest` equals `imageDigest` and whose `Shell` is non-empty; a read error is `ui.Verbosef`. On a miss, call `Resolve`; on error, `ui.Verbosef("could not resolve the %s login shell: %v; using %s", ...)` and use `DefaultShell`. Record through `state.WithHomeState` with `if !exists { return false, nil }`, skip when the record is already equal, and `ui.Warnf("could not persist the guest login shell: %v (continuing)", err)` on failure.
 
 - [ ] **Step 4: Run the tests to verify they pass**
@@ -496,7 +505,7 @@ Expected: compile failure from the extra `""` argument, or the tests report `Att
 In `internal/sandbox/prepare/prepare.go`:
 - Add `imageDigest string` to `Session` and a `ImageDigest()` accessor returning it.
 - Change `newSession` to take `imageDigest string` after `sandboxTarget`, set the field.
-- Pass `imageInfo.Digest` from `PrepareSandbox`.
+- Pass the connected VM's digest from `PrepareSandbox`, through `connectedImageDigest(imageInfo.Digest, home.homeState.ImageDigest, plan.connectedImageRef, boot)`: a retained VM must record the digest it actually runs, not the image this run prepared, so the resolved shell is keyed to the running content.
 - Update the `newSession` call in `internal/sandbox/prepare/prepare_test.go` with an empty digest argument.
 
 - [ ] **Step 4: Use the resolved shell in `session/run.go`**
@@ -604,8 +613,12 @@ In `internal/sandbox/volume/operations.go`, replace the `/bin/bash` attach with:
 
 ```go
 loginShell := loginshell.Ensure(ctx, k, sb.FS(), info.Digest, guest.DefaultUser, ui)
-if _, err := sb.Attach(ctx, loginShell, "-l"); err != nil {
-	ui.Warnf("shell exited with error: %v", err)
+exitCode, err := sb.Attach(ctx, loginShell, "-l")
+if err != nil {
+	return &editSessionPreservedError{shell: loginShell, volume: newVolumeName, cause: err}
+}
+if exitCode != 0 {
+	ui.Verbosef("shell %s exited with status %d", loginShell, exitCode)
 }
 ```
 
@@ -633,7 +646,7 @@ git commit -m "feat(volume): open the edit session with the resolved login shell
 - Modify: `docs/runner-image.md`
 - Modify: `docs/configuration/launcher.md`
 - Modify: `.operator-shared/specs/runner-image/login-shell-path.md`
-- Create: `changelog.d/1027.changed.md`
+- Create: `changelog.d/1029.changed.md`
 
 **Interfaces:**
 - Consumes: the behavior from Tasks 1–4.
@@ -655,7 +668,7 @@ In `.operator-shared/specs/runner-image/login-shell-path.md`:
 
 - [ ] **Step 3: Add the changelog fragment**
 
-Create `changelog.d/1027.changed.md`:
+Create `changelog.d/1029.changed.md`:
 
 ```markdown
 Custom bases that provide only a POSIX shell now work: `run`, `shell`, and the volume-edit session start
@@ -667,13 +680,13 @@ remembered per runner-image digest, so it is not re-probed on every attach (#263
 
 Run: `make check-local-changes`
 
-Expected: PASS (or the changelog slug gate asks for the real PR number; then rename `1027` to the PR number and rerun).
+Expected: PASS (or the changelog slug gate asks for the real PR number; then rename `1029` if the PR number differs and rerun).
 
 - [ ] **Step 5: Commit**
 
 ```bash
 git add docs/runner-image.md docs/configuration/launcher.md \
-  .operator-shared/specs/runner-image/login-shell-path.md changelog.d/1027.changed.md
+  .operator-shared/specs/runner-image/login-shell-path.md changelog.d/1029.changed.md
 git commit -m "docs: describe the resolved guest login shell"
 ```
 

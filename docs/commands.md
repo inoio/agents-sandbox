@@ -977,9 +977,12 @@ volume is untouched in both cases.
 
 The new volume is **kept but not recorded** when the edit ends abnormally after the shell may have run: the pre-session
 login-shell exec fails (a timeout, a dropped guest request, or any other exec error — the launcher cannot prove the
-shell never started), or the attach drops after the session started. The login profile or the operator may already have
-moved files from `/src` into it, so the edit reports the kept volume's name and leaves the previously recorded volume
-recorded (if `volume edit A` runs while `B` is recorded, `B` stays recorded). `--rm` is not applied in this case.
+shell never started), the attach drops after the session started, or the final state write fails after the session
+ends (for example because another process changed the recorded home volume while the session was open). The login
+profile or the operator may already have moved files from `/src` into it, so the edit reports the kept volume's name
+and leaves the previously recorded volume recorded (if `volume edit A` runs while `B` is recorded, `B` stays recorded).
+`--rm` is not applied in this case. The kept replacement is not referenced by any state, so `volume prune` can reclaim
+it once it passes the age threshold; recover its files before then.
 
 A login profile that exits nonzero for the pre-session check (`<shell> -l -c true`, which some profiles refuse
 outside an interactive shell) does not abort the edit: the interactive session starts anyway, and its outcome decides

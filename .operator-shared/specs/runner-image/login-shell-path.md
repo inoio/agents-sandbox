@@ -63,7 +63,8 @@ resolution failure is not remembered, so a transient read error is retried on th
 only a POSIX `sh` works. A missing user, an empty or non-absolute shell, a non-session shell
 (`nologin`/`false`/`true`), or an unreadable file falls back to `/bin/sh`, and a definitive fallback (a missing user or
 a non-session shell) is not cached either: only a successfully resolved path is remembered. The same shell serves
-`--root`, whose own passwd entry may be `nologin`.
+`--root`, whose own passwd entry may be `nologin`; the target must therefore be trusted for root execution (root-owned
+and not writable by `dev`), because `--root` executes it as guest root.
 
 The cache keys on the connected VM's image digest, so an in-VM `/etc/passwd` edit is invisible to it: the recorded
 shell keeps serving until that digest changes or the state record is cleared. The read is lock-free (an atomic

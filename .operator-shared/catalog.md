@@ -306,7 +306,7 @@
   - Read If: Working on the guest login-shell resolution or its cache, the `loginshell` package, `HomeState.login_shell`, or why the launcher no longer hardcodes `/bin/bash`.
 - `plans/2026-12-04-guest-login-shell-plan.md`
   - Description: TDD implementation plan for the guest login-shell work: the state section and schema 6, the `loginshell` package, the session and volume-edit call sites, and the docs/spec/changelog.
-  - Read If: Executing or resuming the guest login-shell plan, or checking its task history.
+  - Read If: Checking the task history of the guest login-shell plan. The feature is implemented (PR #1029); do not resume the plan. For the current contract read `specs/runner-image/login-shell-path.md`.
 
 ### `research/` - Findings on external tools and services
 
