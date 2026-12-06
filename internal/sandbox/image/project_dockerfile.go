@@ -313,13 +313,29 @@ func (p parsedProjectDockerfile) reservedStageValueError(value string) error {
 	return nil
 }
 
-// reservedError reports the reserved-alias and reserved-reference violations the
-// renderer refuses.
+// removedBaseError rejects a project Dockerfile whose final stage builds on the
+// removed dind managed base. That base is no longer recognized; handing it to the
+// engine as an ordinary custom base would hide the removal.
+func (p parsedProjectDockerfile) removedBaseError() error {
+	if !imageRefMatches(p.finalRef, removedManagedBaseDindRef) {
+		return nil
+	}
+	return fmt.Errorf(
+		"project Dockerfile final FROM uses the removed base %q; use %q or %q",
+		removedManagedBaseDindRef, managedBaseDockerRef, managedBaseRef,
+	)
+}
+
+// reservedError reports the reserved-alias, reserved-reference, and removed-base
+// violations the renderer refuses.
 func (p parsedProjectDockerfile) reservedError() error {
 	if err := p.reservedAliasError(); err != nil {
 		return err
 	}
 	if err := p.reservedReferenceError(); err != nil {
+		return err
+	}
+	if err := p.removedBaseError(); err != nil {
 		return err
 	}
 	return p.reservedStageReferenceError()
@@ -340,7 +356,7 @@ func (p parsedProjectDockerfile) reservedError() error {
 // builder does not fold the version build arg into the cache key.
 //
 // It returns an error when the project Dockerfile declares or builds on a
-// reserved stage alias.
+// reserved stage alias, or uses the removed dind base.
 func (p parsedProjectDockerfile) render(
 	a agent.Agent,
 	agentVersion string,
@@ -352,10 +368,11 @@ func (p parsedProjectDockerfile) render(
 	return p.renderValid(a, agentVersion, docker), nil
 }
 
-// renderValid renders a project Dockerfile that declares no reserved stage alias
-// and does not build on one, the only reasons render fails. That depends on the
-// project Dockerfile alone, not on the agent version or docker setting, so a
-// re-render of an accepted project cannot fail.
+// renderValid renders a project Dockerfile that declares no reserved stage alias,
+// does not build on one, and does not use the removed dind base — the only
+// reasons render fails. That depends on the project Dockerfile alone, not on the
+// agent version or docker setting, so a re-render of an accepted project cannot
+// fail.
 func (p parsedProjectDockerfile) renderValid(
 	a agent.Agent,
 	agentVersion string,

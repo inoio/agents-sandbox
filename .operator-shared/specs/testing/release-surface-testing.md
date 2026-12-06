@@ -81,7 +81,7 @@ Failure modes the surface implies; each is pinned by a check in the task named.
 **Files:**
 - `scripts/surface-sweep.sh` — the isolation helper (committed; follows `test/msb/driver`'s isolation intent —
   the `RootFitsSandboxSocket` budget check and dropping the ambient `HOME`/`XDG_*`/`AGENTS_SANDBOX_*`/
-  `MSB_*` — but is sourced, not imported; that package is untagged test-support code under `test/`. Unlike
+  `OPENCODE_SANDBOX_*`/`MSB_*` — but is sourced, not imported; that package is untagged test-support code under `test/`. Unlike
   `driver.IsolatedEnv`'s strict allow-list it keeps the caller's wider shell env (`PATH`/`TERM`/`tmux`/…), because its
   `env` snippet is sourced into an interactive journey shell).
 - `test/scripts/surface_sweep_test.go` — its tests, runnable without a VM or a real `asb`.
@@ -94,7 +94,7 @@ Failure modes the surface implies; each is pinned by a check in the task named.
   every subcommand, and a relative `ASB_SURFACE_ROOT` is resolved absolute first.
 - `surface-sweep.sh env <journey>` → creates `<root>/runs/<journey>/{home,config,state,cache,tmp,project}` and prints
   shell `export` lines for `HOME`, `XDG_CONFIG_HOME`, `XDG_DATA_HOME` (the shared `data/`), `XDG_STATE_HOME`,
-  `XDG_CACHE_HOME`, `TMPDIR`, prefixed by `unset`s of the ambient `AGENTS_SANDBOX_*`/`MSB_*`;
+  `XDG_CACHE_HOME`, `TMPDIR`, prefixed by `unset`s of the ambient `AGENTS_SANDBOX_*`/`OPENCODE_SANDBOX_*`/`MSB_*`;
   `PATH`/`TERM`/etc. are inherited from the caller.
 - `surface-sweep.sh sweep` → `sandbox list -q` / `sandbox remove --force --yes` and `volume list -q` / `volume remove
   --force --yes` over the shared data home, then removes the runner images that appeared since `init`'s baseline

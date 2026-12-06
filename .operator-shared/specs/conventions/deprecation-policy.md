@@ -34,6 +34,11 @@ of every deprecation currently in force.
   stated condition.
 - **No undeprecated removals.** A user-facing flag/key/env/command is never
   removed outright; it is deprecated first, or the change is rejected.
+- **Removal fails loudly.** After removal, a CLI flag is unknown; a removed
+  config key or environment variable fails with an error naming its replacement;
+  a removed Dockerfile base reference is rejected where the launcher parses it,
+  while a removed marker spelling warns as a near miss. A removed form is never
+  silently ignored.
 
 ## Clean break vs shim
 
@@ -64,7 +69,9 @@ never a patch.
 - The `Deprecated` changelog entries and the register above are kept in sync in
   the same PR that introduces or removes a deprecation.
 - Every deprecation has a regression test asserting it still resolves with lower
-  precedence and emits one warning. The remaining flag/env/config/profile
+  precedence and emits one warning. A removal is tested too: removed environment
+  variables and config keys fail with the migration error, and a removed Dockerfile
+  base is rejected. The remaining flag/env/config/profile
   deprecation coverage lives with the owning unit: the `opencode` (v1) profile is
   asserted by `internal/agent/agent_test.go` and its warning by
   `internal/runoptions/runoptions_test.go`. A deprecation without a test is

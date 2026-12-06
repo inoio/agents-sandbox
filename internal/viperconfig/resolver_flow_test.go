@@ -329,6 +329,124 @@ func TestResolverAgentsSandboxEnvPrefix(t *testing.T) {
 	}
 }
 
+// TestResolverRejectsRemovedEnvPrefix pins that the removed
+// OPENCODE_SANDBOX_ prefix fails the resolution with a migration error naming
+// the canonical AGENTS_SANDBOX_ replacement, rather than being ignored.
+func TestResolverRejectsRemovedEnvPrefix(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	t.Setenv("OPENCODE_SANDBOX_CPUS", "4")
+
+	_, err := NewResolver(nil, configpaths.Get(), "")
+	if err == nil {
+		t.Fatal("NewResolver must reject the removed OPENCODE_SANDBOX_ prefix")
+	}
+	for _, want := range []string{"OPENCODE_SANDBOX_CPUS", "AGENTS_SANDBOX_CPUS"} {
+		if !strings.Contains(err.Error(), want) {
+			t.Errorf("error %q does not mention %q", err, want)
+		}
+	}
+}
+
+// TestResolverRejectsRemovedDindEnvVar pins that AGENTS_SANDBOX_DIND fails the
+// resolution with a migration error naming AGENTS_SANDBOX_DOCKER.
+func TestResolverRejectsRemovedDindEnvVar(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	t.Setenv("AGENTS_SANDBOX_DIND", "true")
+
+	_, err := NewResolver(nil, configpaths.Get(), "")
+	if err == nil {
+		t.Fatal("NewResolver must reject AGENTS_SANDBOX_DIND")
+	}
+	for _, want := range []string{"AGENTS_SANDBOX_DIND", "AGENTS_SANDBOX_DOCKER"} {
+		if !strings.Contains(err.Error(), want) {
+			t.Errorf("error %q does not mention %q", err, want)
+		}
+	}
+}
+
+// TestResolverRejectsEveryRemovedEnvVar pins that the migration error names
+// every offending variable, not only the first one found.
+func TestResolverRejectsEveryRemovedEnvVar(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	t.Setenv("OPENCODE_SANDBOX_CPUS", "4")
+	t.Setenv("OPENCODE_SANDBOX_MEMORY", "8G")
+	t.Setenv("OPENCODE_SANDBOX_DIND", "true")
+	t.Setenv("AGENTS_SANDBOX_DIND", "true")
+
+	_, err := NewResolver(nil, configpaths.Get(), "")
+	if err == nil {
+		t.Fatal("NewResolver must reject every removed environment variable")
+	}
+	for _, want := range []string{
+		"OPENCODE_SANDBOX_CPUS", "AGENTS_SANDBOX_CPUS",
+		"OPENCODE_SANDBOX_MEMORY", "AGENTS_SANDBOX_MEMORY",
+		"OPENCODE_SANDBOX_DIND", "AGENTS_SANDBOX_DIND", "AGENTS_SANDBOX_DOCKER",
+	} {
+		if !strings.Contains(err.Error(), want) {
+			t.Errorf("error %q does not mention %q", err, want)
+		}
+	}
+}
+
+// TestResolverCanonicalCPUsEnvStillResolves is the control beside the removed
+// prefix: the canonical AGENTS_SANDBOX_ variable keeps working.
+func TestResolverCanonicalCPUsEnvStillResolves(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	t.Setenv("AGENTS_SANDBOX_CPUS", "4")
+
+	r, err := NewResolver(nil, configpaths.Get(), "")
+	if err != nil {
+		t.Fatalf("NewResolver: %v", err)
+	}
+	if r.cfg.CPUs != 4 {
+		t.Errorf("CPUs = %d; want 4 from AGENTS_SANDBOX_CPUS", r.cfg.CPUs)
+	}
+}
+
+// TestResolverRejectsRemovedDindConfigKey pins that a launcher config file
+// still containing the removed dind key is rejected, naming docker. A null value
+// counts too: the key is present even though viper cannot see a value.
+func TestResolverRejectsRemovedDindConfigKey(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		content string
+	}{
+		{name: "true value", content: "dind: true\n"},
+		{name: "null value", content: "dind:\n"},
+		{name: "explicit null", content: "dind: null\n"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			configpathstest.WithMockConfigPaths(t)
+			testutil.WriteFile(t, configpaths.Get().UserConfigDir(), "config.yaml", tc.content)
+
+			_, err := NewResolver(nil, configpaths.Get(), "")
+			if err == nil {
+				t.Fatal("NewResolver must reject the removed dind config key")
+			}
+			for _, want := range []string{"dind", "docker"} {
+				if !strings.Contains(err.Error(), want) {
+					t.Errorf("error %q does not mention %q", err, want)
+				}
+			}
+		})
+	}
+}
+
+// TestResolverAcceptsDockerConfigKey is the control beside the removed dind
+// key: docker remains a valid config key.
+func TestResolverAcceptsDockerConfigKey(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	testutil.WriteYAML(t, configpaths.Get().UserConfigDir(), "config.yaml", map[string]any{"docker": true})
+
+	r, err := NewResolver(nil, configpaths.Get(), "")
+	if err != nil {
+		t.Fatalf("NewResolver: %v", err)
+	}
+	if !r.Config().Docker {
+		t.Error("Config().Docker = false, want true from the docker config key")
+	}
+}
+
 func TestResolverDottedKeyUsesAgentsEnvPrefix(t *testing.T) {
 	configpathstest.WithMockConfigPaths(t)
 	t.Setenv("AGENTS_SANDBOX_NETWORK_PROFILE", "private")

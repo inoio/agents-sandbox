@@ -1,14 +1,17 @@
 ---
-description: How this repo's two AI PR reviewers are set up - Greptile (the maintainer-run review skill) and CodeRabbit (repo config) - and the plan constraints on CodeRabbit's risk settings.
+description: How this repo's AI PR reviewers are set up - the hosted Greptile reviewer on PRs and CodeRabbit (repo config) - plus the maintainer-run correctness-review skill, and the plan constraints on CodeRabbit's risk settings.
 read_if: Working on this repo's AI code-review setup or CodeRabbit configuration (merge/security risk instructions, path instructions, auto-approvals, tools); adding or replacing a reviewer bot; or diagnosing CodeRabbit behaviour such as a withheld approval.
 ---
 
 # AI code review
 
-Two AI reviewers run on this repo, treated as peers - neither is the other's fallback:
+Two hosted AI reviewers run on this repo, treated as peers - neither is the other's fallback:
 
-- **Greptile** - driven by the repo skill `.agents/skills/correctness-review/`, the maintainer-run correctness axis beside the superpowers `code-review` skill. Conditional on the repo clearing Greptile's OSS bar (50+ stars, OSI license); see `research/greptile-oss-program-alternatives.md`.
+- **Greptile** - the hosted reviewer that comments on pull requests as `greptile-apps[bot]`. Conditional on the repo clearing Greptile's OSS bar (50+ stars, OSI license); see `research/greptile-oss-program-alternatives.md`.
 - **CodeRabbit** - configured in-repo by `.coderabbit.yaml` plus Markdown instruction documents in `.coderabbit/instructions/`. Free on public repos (Team-tier features, no application).
+
+Separately, `.agents/skills/correctness-review/` is a maintainer-run local correctness review. It dispatches a
+`reviewer-large` subagent and writes a report for the maintainer; it does not post to GitHub and does not run Greptile.
 
 ## CodeRabbit configuration
 

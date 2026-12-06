@@ -43,6 +43,14 @@ sets it.
 The bare `notify` key is deliberately absent from `envKeys` (and stays unbound): it would collide with the
 `notify.*` keys in viper, and `runoptions` reads `AGENTS_SANDBOX_NOTIFY` directly.
 
+## Removed forms fail fast
+
+`NewResolver` refuses a removed environment variable before merging any layer: every `OPENCODE_SANDBOX_<KEY>`
+present in the process environment, and `AGENTS_SANDBOX_DIND`, fails with a migration error naming every
+offending variable and its canonical `AGENTS_SANDBOX_<KEY>` / `AGENTS_SANDBOX_DOCKER` replacement. A config
+file that still sets the removed `dind` key fails validation with an error naming `docker`. Ignoring a
+restrictive removed setting such as `OPENCODE_SANDBOX_NETWORK_PROFILE` would silently widen egress.
+
 ## Tests
 
 `internal/viperconfig/configkeys_test.go` pins the env-key set as a golden list (a dropped or added key fails

@@ -684,7 +684,7 @@ func TestEnsureImageResolvesUnknownUserAgentOnlyForARebuild(t *testing.T) {
 }
 
 // TestEnsureImageDockerAddsDockerVersionArg verifies the docker build arg is only
-// passed when dind is enabled.
+// passed when docker is enabled.
 func TestEnsureImageDockerAddsDockerVersionArg(t *testing.T) {
 	configpathstest.WithMockConfigPaths(t)
 	withMockAgentVersion(t, "1.2.3")

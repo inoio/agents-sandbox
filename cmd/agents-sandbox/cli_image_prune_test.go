@@ -35,8 +35,8 @@ func TestImagePruneNonInteractiveRequiresYes(t *testing.T) {
 }
 
 func TestImagePrune(t *testing.T) {
-	t.Run("accepts and applies age flag", func(t *testing.T) {
-		// A 2d-old stale VM makes its image prunable with --age 1d, but not the 7d default.
+	t.Run("accepts and applies older-than flag", func(t *testing.T) {
+		// A 2d-old stale VM makes its image prunable with --older-than 1d, but not the 7d default.
 		m := &msbtest.MockMsbClient{
 			Sandboxes: []sandboxmsb.SandboxHandle{
 				&msbtest.MockSandboxHandle{

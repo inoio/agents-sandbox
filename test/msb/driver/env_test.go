@@ -419,6 +419,8 @@ func TestIsolatedEnvAllowlist(t *testing.T) {
 		"HOME=/real/home",
 		"XDG_DATA_HOME=/real/data",
 		"AGENTS_SANDBOX_NETWORK_PROFILE=public",
+		"OPENCODE_SANDBOX_NETWORK_PROFILE=none",
+		"AGENTS_SANDBOX_DIND=true",
 		"MSB_HOME=/real/msb",
 		"SECRET_TOKEN=leak",
 	}
@@ -448,6 +450,8 @@ func TestIsolatedEnvAllowlist(t *testing.T) {
 	}
 	for _, k := range []string{
 		"AGENTS_SANDBOX_NETWORK_PROFILE",
+		"OPENCODE_SANDBOX_NETWORK_PROFILE",
+		"AGENTS_SANDBOX_DIND",
 		"MSB_HOME",
 		"SECRET_TOKEN",
 	} {

@@ -294,9 +294,11 @@ wrapper for the same value would be reachable only from tests),
 `dockerStage`, `injectDockerBlock`, `dockerMergeBlock`, `dockerAdoptionBlock`.
 The provenance file `docker-source` already uses this token.
 
-The `dind` spelling was removed in 0.8.0: `--dind`, the `dind` config key, and `AGENTS_SANDBOX_DIND` are unknown, and
-the legacy `# agents-sandbox:dind` marker and `agents-sandbox/runner-base-dind` base no longer enable the engine. The
-stale marker still warns as a near miss; the stale base is treated as a custom base.
+The `dind` spelling was removed in 0.8.0: `--dind` is an unknown flag, and the `dind` config key or
+`AGENTS_SANDBOX_DIND` environment variable fails the resolution with an error naming `docker` /
+`AGENTS_SANDBOX_DOCKER`. The legacy `# agents-sandbox:dind` marker no longer enables the engine and still
+warns as a near miss. A final `FROM agents-sandbox/runner-base-dind` is rejected by `render` with an error
+naming `agents-sandbox/runner-base-docker` (or `agents-sandbox/runner-base`), not treated as a custom base.
 
 ## Storage driver: fuse-overlayfs with a vfs fallback
 

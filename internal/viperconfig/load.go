@@ -60,7 +60,12 @@ func fileLayer(name, dir string) ConfigLayer {
 // per-slug user dir (when slug is non-empty), project dir, env, flags. The
 // file layers and their order come from ConfigLayers so the merged order
 // matches the order ConfigLayers reports. cmd may be nil to skip flag binding.
+// A removed environment variable in the process environment fails the
+// resolution with a migration error rather than being ignored.
 func NewResolver(cmd *cobra.Command, paths configpaths.ConfigPaths, slug string) (*Resolver, error) {
+	if err := removedEnvVarError(); err != nil {
+		return nil, err
+	}
 	v := viper.New()
 
 	for _, layer := range ConfigLayers(paths, slug) {

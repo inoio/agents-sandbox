@@ -24,6 +24,9 @@ import (
 const (
 	managedBaseRef       = "agents-sandbox/runner-base"
 	managedBaseDockerRef = "agents-sandbox/runner-base-docker"
+	// removedManagedBaseDindRef is the removed dind base reference. A final FROM
+	// using it is refused rather than treated as an ordinary custom base.
+	removedManagedBaseDindRef = "agents-sandbox/runner-base-dind"
 )
 
 // distroBaseRef is the distro image the managed base builds on, rendered into
@@ -341,7 +344,8 @@ func firstMarkerIndex(lines [][]byte, topLevelLines []int, bodyStart int) int {
 // signals the diagnostics and identity already read.
 //
 // It returns an error when the project Dockerfile declares a reserved stage
-// alias.
+// alias, builds its final stage on a reserved stage, or uses the removed dind
+// managed base.
 func RenderDockerfile(
 	a agent.Agent,
 	agentVersion string,

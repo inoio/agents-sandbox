@@ -9,10 +9,12 @@ import (
 	"github.com/inoio/agents-sandbox/internal/git"
 	"github.com/inoio/agents-sandbox/internal/sandbox/msb"
 	"github.com/inoio/agents-sandbox/internal/termio"
+	"github.com/inoio/agents-sandbox/internal/testutil"
 	mocks "github.com/inoio/agents-sandbox/internal/testutil/mocks"
 )
 
 func TestMain(m *testing.M) {
+	testutil.ScrubRemovedLauncherEnv()
 	// The preflight resolves the same identity on every Execute; memoize it per
 	// working directory so the suite walks the tree once instead of hundreds of
 	// times. The memoized value is the real one, so slug/layer assertions hold.

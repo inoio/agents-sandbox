@@ -102,7 +102,7 @@ Each profile's `LatestVersion` (the upgrade-check source) must mirror the source
 
 - `build` / `image build` → `image.Build` → `Force = -r/--rebuild`.
 - `run` / `shell` → `PrepareSandbox` → `Force = opts.Rebuild` (`-r/--rebuild`). An accepted upgrade (`shallUpgrade`) is **not** a force; it triggers the build via the changed version identity.
-- `volume migrate` / `volume reset` / `volume edit` → `image.EnsureImage` → `Force = false`. Each still exposes `--rebuild` as a hidden, deprecated no-op (restored for one cycle — see `../conventions/deprecation-policy.md`); it never forces a clean rebuild.
+- `volume migrate` / `volume reset` / `volume edit` → `image.EnsureImage` → `Force = false`. The former `--rebuild` no-op was removed; it now fails as an unknown flag, and a clean rebuild is run with `agents-sandbox build` first.
 
 ## Failure reporting
 
@@ -120,7 +120,7 @@ exiting non-zero is not misreported.
 ## Invariants
 
 - `BuildOptions.Force` is the only input that bypasses the layer cache; a stale-image rebuild never does.
-- `--rebuild` on the volume subcommands is a deprecated no-op; the only real cache bypass is `BuildOptions.Force` on `build`/`run`/`shell`.
+- `--rebuild` on the volume subcommands was removed (it now fails as an unknown flag); run `agents-sandbox build` first. The only real cache bypass is `BuildOptions.Force` on `build`/`run`/`shell`.
 - The internal build helper parameter that maps to `NoCache` is named `noCache`, not `force`, so the cache meaning stays explicit at the build call.
 - The msb reference is a pure, deterministic function of `(slug, agent, docker image ID)`; no random uuid/hash — a repeat run for identical content resolves to the same reference and reimports nothing.
 - The content id is the **content** identity (the Docker image ID), never the `dockerfile-id` source signature: the source signature excludes the resolved base digest and the dev user's uid/gid, so it can match while the bytes differ (base tag move + `--rebuild`); keying the cache on it would silently reuse the wrong content.

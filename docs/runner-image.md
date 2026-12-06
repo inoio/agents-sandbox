@@ -337,8 +337,9 @@ earlier stage is ignored, with a warning telling you to move it into the final s
 `# agents-sandbox:docker` enables and a case variant such as `# Agents-Sandbox:docker` does not, though it is reported as
 a near-miss warning so a case variant of the marker is caught. A typo inside the token (`# agents-sandbox:dockr`) is not
 caught and leaves the engine off without a diagnostic, while the removed `# agents-sandbox:dind` spelling is reported as a
-near-miss so a stale marker is not silently ignored. The removed `runner-base-dind` base is no longer special-cased: it
-is treated like any custom base.
+near-miss so a stale marker is not silently ignored. A final `FROM agents-sandbox/runner-base-dind` is rejected by the
+renderer with an error naming `agents-sandbox/runner-base-docker` (or `agents-sandbox/runner-base`) rather than being
+treated as a custom base.
 
 The Docker stage installs the engine from a docker static binary tarball; the embedded managed base image installs
 `fuse-overlayfs` and its `libfuse3` runtime (the runner copies only `/opt/agents-sandbox` from the Docker stage, so the

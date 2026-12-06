@@ -61,17 +61,27 @@ func TestExecuteRootPreRunResolverError(t *testing.T) {
 	}
 }
 
-// TestExecuteIgnoresRemovedLegacyEnvVars pins that the removed
-// OPENCODE_SANDBOX_ prefix and AGENTS_SANDBOX_DIND variable have no effect and
-// emit no deprecation warning.
-func TestExecuteIgnoresRemovedLegacyEnvVars(t *testing.T) {
+// TestExecuteFailsOnRemovedLegacyEnvVars pins that the removed
+// OPENCODE_SANDBOX_ prefix and AGENTS_SANDBOX_DIND variable now fail the run
+// with a migration error naming the replacement, and emit no deprecation
+// warning.
+func TestExecuteFailsOnRemovedLegacyEnvVars(t *testing.T) {
 	configpathstest.WithMockConfigPaths(t)
 	t.Setenv("OPENCODE_SANDBOX_CPUS", "4")
 	t.Setenv("AGENTS_SANDBOX_DIND", "true")
 	ui := &termiotest.Mock{}
 
-	if err := execute([]string{"version"}, ui); err != nil {
-		t.Fatalf("execute version: %v", err)
+	err := execute([]string{"version"}, ui)
+	if err == nil {
+		t.Fatal("expected a migration error for removed legacy env vars")
+	}
+	for _, want := range []string{
+		"OPENCODE_SANDBOX_CPUS", "AGENTS_SANDBOX_CPUS",
+		"AGENTS_SANDBOX_DIND", "AGENTS_SANDBOX_DOCKER",
+	} {
+		if !strings.Contains(err.Error(), want) {
+			t.Errorf("error %q does not mention %q", err, want)
+		}
 	}
 	found := slices.ContainsFunc(ui.WarnCalls, func(w string) bool {
 		return strings.Contains(w, "OPENCODE_SANDBOX_") || strings.Contains(w, "AGENTS_SANDBOX_DIND")

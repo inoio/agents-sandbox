@@ -215,7 +215,10 @@ const (
 	keyPorts            = "ports"
 	keyAgent            = "agent"
 	// KeyDocker is the config key and CLI flag name for the docker capability.
-	KeyDocker          = "docker"
+	KeyDocker = "docker"
+	// keyDind is the removed docker alias; a config file that still sets it is
+	// rejected with a migration error.
+	keyDind            = "dind"
 	keyCPUs            = "cpus"
 	keyQuiet           = "quiet"
 	keyYes             = "yes"

@@ -19,6 +19,9 @@ profile keeps working with a one-time warning before it is removed.
 - Deprecated forms are **hidden from `--help`** but still honored.
 - A deprecated form survives **at least one minor release** after the release that introduces it, and its removal is
   announced in the release notes. A removal only lands in a minor release, never a patch.
+- Once removed, a form **fails rather than being ignored**: a removed CLI flag is an unknown flag, while a removed
+  config key or environment variable fails with an error naming its replacement. A removed Dockerfile base reference is
+  rejected where the launcher parses it; a removed marker spelling warns as a near miss.
 
 This list is the current register. It is also recorded in the `Deprecated` section of the
 [changelog](https://github.com/inoio/agents-sandbox/blob/main/CHANGELOG.md).
@@ -51,8 +54,11 @@ alike. Explicit `docker` config, `--docker`, or `AGENTS_SANDBOX_DOCKER` override
 including turning the engine off when the Dockerfile asks for it. See
 [Runner Image]({% link runner-image.md %}#docker-in-docker) for the precedence and the marker's final-stage scope.
 
-The removed `dind` spellings no longer enable the engine. A stale `# agents-sandbox:dind` marker now produces a near-miss
-warning naming the `# agents-sandbox:docker` spelling instead of being silently ignored:
+The removed `dind` spellings no longer configure the engine. A config file that still sets `dind`, or an environment
+that still sets `AGENTS_SANDBOX_DIND`, fails with an error naming the `docker` / `AGENTS_SANDBOX_DOCKER` replacement. A
+removed `agents-sandbox/runner-base-dind` final base is rejected by the renderer with an error naming
+`agents-sandbox/runner-base-docker` (or `agents-sandbox/runner-base`). A stale `# agents-sandbox:dind` marker produces a
+near-miss warning naming the `# agents-sandbox:docker` spelling:
 
 ```dockerfile
 FROM agents-sandbox/runner-base-docker

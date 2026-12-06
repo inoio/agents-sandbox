@@ -283,7 +283,8 @@ handle_target() {
 
 # Flag documentation vocabulary the styleguide forbids. Scoped to the migrated
 # docs tree; fenced code blocks are skipped so literal command output is exempt,
-# and the pages that document the rename may name the old prefix.
+# and inline code spans are stripped, so a page documenting the rename may name
+# the old prefix only inside backticks.
 check_terminology() {
   local file rel
   while IFS= read -r file; do

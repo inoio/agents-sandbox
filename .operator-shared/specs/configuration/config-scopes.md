@@ -84,7 +84,7 @@ func (s ConfigScope) AgentConfigDir(name string) string
 
 ### Per-input wiring
 
-- **Launcher config file** — `viperconfig.ConfigLayers` projects `ConfigScopes(paths, slug)` to the three file layers and appends the non-file `legacy env` / `env` / `flags` rows. `NewResolver` merges the same scopes.
+- **Launcher config file** — `viperconfig.ConfigLayers` projects `ConfigScopes(paths, slug)` to the three file layers and appends the non-file `env` / `flags` rows. `NewResolver` merges the same scopes.
 - **`home:` sources** — `NewResolver` and `reprovision` both load layers from `ConfigScopes(paths, slug)` dirs, ending the former double spelling.
 - **env files** — `envsecret.LoadEnvAndSecrets` reads each scope's `EnvFile()` in order, merging so later scopes win: generic < per-slug < project.
 - **secret files** — legacy specs for every scope in order, then YAML specs for every scope in order. This preserves the rule that a YAML entry always beats a legacy entry for the same key even across scopes; within a tier, later scopes win.

@@ -146,13 +146,15 @@ func TestSurfaceSweep(t *testing.T) {
 		t.Parallel()
 		h := newSurfaceSweepHarness(t)
 		leak := map[string]string{
-			"AGENTS_SANDBOX_NETWORK_PROFILE": "none",
-			"MSB_HOME":                       "/tmp/real",
+			"AGENTS_SANDBOX_NETWORK_PROFILE":   "none",
+			"OPENCODE_SANDBOX_NETWORK_PROFILE": "none",
+			"MSB_HOME":                         "/tmp/real",
 		}
 
 		result := h.run(leak, "env", "leaky")
 
 		assertContains(t, "env stdout", result.Stdout, "AGENTS_SANDBOX_NETWORK_PROFILE")
+		assertContains(t, "env stdout", result.Stdout, "OPENCODE_SANDBOX_NETWORK_PROFILE")
 		assertContains(t, "env stdout", result.Stdout, "MSB_HOME")
 
 		evalScript := filepath.Join(t.TempDir(), "eval-env.sh")
@@ -162,8 +164,8 @@ func TestSurfaceSweep(t *testing.T) {
 		evalResult := RunScript(t, h.root, leak, evalScript, h.root, h.scriptPath)
 
 		assertStatus(t, evalResult, 0)
-		if got := strings.TrimRight(evalResult.Stdout, "\n"); got != "unset|unset" {
-			t.Errorf("eval applied drops the ambient overrides = %q, want %q", got, "unset|unset")
+		if got := strings.TrimRight(evalResult.Stdout, "\n"); got != "unset|unset|unset" {
+			t.Errorf("eval applied drops the ambient overrides = %q, want %q", got, "unset|unset|unset")
 		}
 	})
 
@@ -414,7 +416,7 @@ const (
 // ambient override namespaces survived, so the harness asserts the unset line
 // actually drops them rather than merely naming them.
 const surfaceSweepEvalBody = `eval "$(ASB_SURFACE_ROOT="$1" bash "$2" env leaky)"
-printf '%s|%s\n' "${AGENTS_SANDBOX_NETWORK_PROFILE-unset}" "${MSB_HOME-unset}"
+printf '%s|%s|%s\n' "${AGENTS_SANDBOX_NETWORK_PROFILE-unset}" "${OPENCODE_SANDBOX_NETWORK_PROFILE-unset}" "${MSB_HOME-unset}"
 `
 
 // surfaceSweepAsbHandler serves the fake launcher `asb`. It logs each invocation

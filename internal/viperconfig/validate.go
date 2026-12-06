@@ -16,6 +16,9 @@ import (
 )
 
 func validate(v *viper.Viper) error {
+	if err := validateRemovedConfigKeys(v); err != nil {
+		return err
+	}
 	// prune-age validation does not gate on cpus being set, so run it
 	// before the cpus early-exit below.
 	if err := validatePruneAges(v); err != nil {
@@ -67,6 +70,16 @@ func validate(v *viper.Viper) error {
 	cpus := v.GetInt(keyCPUs)
 	if cpus < 0 || cpus > 255 {
 		return fmt.Errorf("launcher config cpus must be between 0 and 255, got %d", cpus)
+	}
+	return nil
+}
+
+// validateRemovedConfigKeys rejects a launcher config file that still sets a
+// removed key, naming the replacement. The key was accepted with a warning
+// before its removal.
+func validateRemovedConfigKeys(v *viper.Viper) error {
+	if v.InConfig(keyDind) || slices.Contains(v.AllKeys(), keyDind) {
+		return fmt.Errorf("launcher config key %s was removed; use %s", keyDind, KeyDocker)
 	}
 	return nil
 }

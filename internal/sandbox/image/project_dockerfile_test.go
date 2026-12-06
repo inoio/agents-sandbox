@@ -221,6 +221,70 @@ func TestEffectiveDockerImpliedByManagedDockerBase(t *testing.T) {
 	}
 }
 
+// TestRenderDockerfileRejectsRemovedDindBase pins that the removed
+// runner-base-dind base is refused before the build is handed to the engine,
+// naming the replacement, rather than silently treated as an ordinary custom
+// base.
+func TestRenderDockerfileRejectsRemovedDindBase(t *testing.T) {
+	a := agentOpencode(t)
+	project := []byte("FROM agents-sandbox/runner-base-dind:latest\nRUN echo hi\n")
+
+	_, err := RenderDockerfile(a, testAgentVersion, project, dockerOff)
+	if err == nil {
+		t.Fatal("RenderDockerfile must reject the removed runner-base-dind base")
+	}
+	for _, want := range []string{removedManagedBaseDindRef, managedBaseDockerRef} {
+		if !strings.Contains(err.Error(), want) {
+			t.Errorf("error %q does not mention %q", err, want)
+		}
+	}
+}
+
+// TestRenderDockerfileManagedDockerBaseStaysManaged is the control beside the
+// removed dind base: runner-base-docker is still a managed base that enables
+// docker.
+func TestRenderDockerfileManagedDockerBaseStaysManaged(t *testing.T) {
+	a := agentOpencode(t)
+	project := []byte("FROM agents-sandbox/runner-base-docker:latest\nRUN echo hi\n")
+
+	rendered, err := RenderDockerfile(a, testAgentVersion, project, dockerOff)
+	if err != nil {
+		t.Fatalf("RenderDockerfile: %v", err)
+	}
+	if !strings.Contains(string(rendered), " AS "+dockerStageAlias) {
+		t.Errorf("rendered Dockerfile lacks the docker stage for the managed docker base:\n%s", rendered)
+	}
+}
+
+// TestRenderDockerfileRejectsRemovedDindBaseThroughAlias pins that resolving the
+// project's own alias cannot hide the removed dind base as the final stage's
+// ancestry.
+func TestRenderDockerfileRejectsRemovedDindBaseThroughAlias(t *testing.T) {
+	a := agentOpencode(t)
+	project := []byte(
+		"FROM agents-sandbox/runner-base-dind AS base\nFROM base\nRUN echo hi\n",
+	)
+
+	_, err := RenderDockerfile(a, testAgentVersion, project, dockerOff)
+	if err == nil || !strings.Contains(err.Error(), managedBaseDockerRef) {
+		t.Fatalf("error = %v, want the removed-base rejection naming %q", err, managedBaseDockerRef)
+	}
+}
+
+// TestRenderDockerfileAllowsRemovedDindBaseInEarlierStage pins that the removed
+// base is refused only for the final stage: an earlier stage may still build on
+// it without affecting the runner's ancestry.
+func TestRenderDockerfileAllowsRemovedDindBaseInEarlierStage(t *testing.T) {
+	a := agentOpencode(t)
+	project := []byte(
+		"FROM agents-sandbox/runner-base-dind AS tools\nRUN echo hi\nFROM debian:trixie-slim\nRUN echo final\n",
+	)
+
+	if _, err := RenderDockerfile(a, testAgentVersion, project, dockerOff); err != nil {
+		t.Fatalf("RenderDockerfile: %v", err)
+	}
+}
+
 func TestEffectiveDockerContentSignals(t *testing.T) {
 	finalMarker := []byte("FROM debian:trixie-slim\n# agents-sandbox:docker\nRUN echo hi\n")
 	customBase := []byte("FROM debian:trixie-slim\nRUN echo hi\n")

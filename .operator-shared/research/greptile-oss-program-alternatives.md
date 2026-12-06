@@ -5,9 +5,11 @@ read_if: Evaluating Greptile's open-source program, its credit change, or AI cod
 
 # Greptile's open-source program and alternatives
 
-Research note, compiled 29 Nov 2026. This repo runs two AI reviewers as peers: Greptile via
-`.agents/skills/correctness-review/`, and CodeRabbit via `.coderabbit.yaml` (adopted alongside Greptile -
-see `guides/ai-code-review.md`), so a change to either vendor's free open-source terms is material here.
+Research note, compiled 29 Nov 2026. This repo runs two hosted AI reviewers as peers: Greptile, which comments
+on pull requests as `greptile-apps[bot]`, and CodeRabbit via `.coderabbit.yaml` (adopted alongside Greptile -
+see `guides/ai-code-review.md`), so a change to either vendor's free open-source terms is material here. The
+maintainer-run `.agents/skills/correctness-review/` skill is a separate local review: it dispatches a
+`reviewer-large` subagent, does not post to GitHub, and does not run Greptile.
 
 ## Verification of the Greptile claim
 
@@ -262,8 +264,9 @@ every vendor benchmark as directional — each vendor runs its own and comes out
 | Git hosts | GitHub, GitLab, Bitbucket, Azure DevOps | GitHub, GitLab |
 
 For this repo, CodeRabbit's OSS offer has no gate; Greptile's needs 50 OSI stars. Both are in use here as
-peers: Greptile via `.agents/skills/correctness-review/`, CodeRabbit via `.coderabbit.yaml` - see
-`guides/ai-code-review.md`.
+peers: Greptile as the hosted PR reviewer (`greptile-apps[bot]`), CodeRabbit via `.coderabbit.yaml` - see
+`guides/ai-code-review.md`. Separately, the `.agents/skills/correctness-review/` skill is a maintainer-run local
+correctness review that dispatches `reviewer-large`; it neither posts to GitHub nor runs Greptile.
 
 ### Paid pricing
 

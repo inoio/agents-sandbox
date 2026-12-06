@@ -227,8 +227,8 @@ func renderBuildPlan(
 }
 
 // validBuildPlan is renderBuildPlan for a project Dockerfile that neither
-// declares nor builds on a reserved stage alias, which cannot fail (see
-// renderValid).
+// declares nor builds on a reserved stage alias and does not use the removed
+// dind base, which cannot fail (see renderValid).
 func validBuildPlan(
 	a agent.Agent,
 	project parsedProjectDockerfile,

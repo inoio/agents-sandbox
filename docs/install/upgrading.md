@@ -112,9 +112,11 @@ To remove agents-sandbox itself, see [Uninstalling]({% link install/uninstall.md
 ## A footnote: completed renames
 
 These renames are a footnote to 0.6, not one of its headline stories. The old
-forms were removed in a later minor release and now fail as unknown rather than
-resolving with a warning; [Deprecations]({% link deprecations.md %}) has the
-current register.
+forms were removed in a later minor release. A removed CLI flag now fails as an
+unknown flag. A removed config key or environment variable — including `dind`,
+`AGENTS_SANDBOX_DIND`, and the `OPENCODE_SANDBOX_*` prefix — now fails with an
+error naming the replacement, instead of resolving with a warning.
+[Deprecations]({% link deprecations.md %}) has the current register.
 
 - `--dind` / `dind` / `AGENTS_SANDBOX_DIND` → `--docker` / `docker` / `AGENTS_SANDBOX_DOCKER` (removed in 0.8.0)
 - the `OPENCODE_SANDBOX_*` environment-variable prefix → `AGENTS_SANDBOX_*` (removed in 0.8.0)

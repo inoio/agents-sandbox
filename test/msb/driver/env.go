@@ -46,7 +46,7 @@ func HomeBase(root, name string) string {
 // uses, and the docker endpoint variables the runner-image build needs. The
 // docker endpoint variables carry a host endpoint, not agents-sandbox config or
 // state, so keeping them does not weaken the isolation; dropping HOME, XDG_*,
-// AGENTS_SANDBOX_*, and MSB_* is the point of it.
+// AGENTS_SANDBOX_*, OPENCODE_SANDBOX_*, and MSB_* is the point of it.
 var isolatedEnvKeep = []string{
 	"PATH", "TERM", "LANG", "LC_ALL", "LC_CTYPE",
 	"HTTP_PROXY", "HTTPS_PROXY", "NO_PROXY",
