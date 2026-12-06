@@ -341,7 +341,6 @@ func checkForUpgrade(ctx context.Context, r *launcherconfig.Resolver, ui termio.
 		AllowAnyVersion: upgradeAnyVersionEnabled(),
 		UI:              ui,
 		Store:           launcherStore{},
-		Paths:           configpaths.Get(),
 	})
 	if err != nil {
 		return false, err
