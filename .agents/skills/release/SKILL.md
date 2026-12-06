@@ -133,13 +133,14 @@ dispatch one (`gh workflow run fuzz.yml -f fuzztime=15m`) and wait for it. It ru
 fuzzed parsers, needs no VM or docker, and nothing is gated on it: a red run means a crasher to fix and commit as a
 corpus seed before tagging.
 
-`make test-integration` and `make test-msb` exercise real docker and VMs and run both on a host and in a nested-virt
-development VM (use `make test-msb-in-vm` there). Inside the intercepted VM, the integration build can fail at either its
-tool-stage or its project-body HTTPS downloads (the launcher trusts the sandbox CA only in the tool stages, and the test's
-build request carries no CA bundle), so run the suite outside the intercepted VM — or, to run it in-VM, supply the
-interception CA bundle to the build request and use a [CA-trusting base](../../../docs/recipes/docker-ca-trust.md) for the
-custom-base fixtures. The `test-msb` harness smoke suite starts every agent to its TUI in a real VM and needs KVM, a
-docker daemon, and network; the tag-triggered CI runs the integration suite before the release job.
+`make test-integration` and `make test-msb` exercise real docker and VMs. Inside the intercepted agents-sandbox VM the
+integration build can fail certificate verification: the test build requests (`testBuildRequest`) carry no CA bundle, so
+the tool-stage HTTPS installs trust no interception CA, and a project body's HTTPS downloads (the Fedora `dnf` fixtures)
+are not covered by the launcher's tool-stage-only trust. Run `make test-integration` outside the intercepted VM — on the
+host, or in a guest via `KVM_RUN='make test-integration' make kvm-run` (see
+`.operator-shared/guides/kvm-guest.md`). The `test-msb`
+harness smoke suite starts every agent to its TUI in a real VM and needs KVM, a docker daemon, and network and runs in a
+nested-virt VM too (`make test-msb-in-vm`); the tag-triggered CI runs the integration suite before the release job.
 
 The advisory `mutation` workflow already sweeps each code change at merge time, so a release-time
 sweep is optional. Run `make mutation` only when you want a cross-PR view; it is never a gate. By
