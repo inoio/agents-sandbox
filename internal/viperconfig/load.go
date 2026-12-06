@@ -54,6 +54,12 @@ func fileLayer(name, dir string) ConfigLayer {
 	return ConfigLayer{Name: name, Path: dir, Present: present}
 }
 
+// commandAllowsRemovedEnv reports whether cmd is marked to remain usable while a
+// removed launcher environment variable is present.
+func commandAllowsRemovedEnv(cmd *cobra.Command) bool {
+	return cmd != nil && cmd.Annotations[AnnotationAllowsRemovedEnv] == "true"
+}
+
 // NewResolver builds a Resolver, loading config files, configuring the
 // AGENTS_SANDBOX_ env prefix, binding config-backed flags on cmd, and
 // validating. Config precedence (lowest to highest): generic user dir,
@@ -61,10 +67,14 @@ func fileLayer(name, dir string) ConfigLayer {
 // file layers and their order come from ConfigLayers so the merged order
 // matches the order ConfigLayers reports. cmd may be nil to skip flag binding.
 // A removed environment variable in the process environment fails the
-// resolution with a migration error rather than being ignored.
+// resolution with a migration error rather than being ignored, except on a
+// command annotated with AnnotationAllowsRemovedEnv (stop and kill, so a running
+// VM stays containable).
 func NewResolver(cmd *cobra.Command, paths configpaths.ConfigPaths, slug string) (*Resolver, error) {
-	if err := removedEnvVarError(); err != nil {
-		return nil, err
+	if !commandAllowsRemovedEnv(cmd) {
+		if err := removedEnvVarError(); err != nil {
+			return nil, err
+		}
 	}
 	v := viper.New()
 
@@ -96,7 +106,11 @@ func NewResolver(cmd *cobra.Command, paths configpaths.ConfigPaths, slug string)
 	// gomutants:disable-next-line STATEMENT_REMOVE reason="false is the zero viper already yields for an unset key, so the default cannot change the decoded value"
 	v.SetDefault(keyProvisionHostConfig, false)
 
-	if err := validate(v); err != nil {
+	validateFn := validate
+	if commandAllowsRemovedEnv(cmd) {
+		validateFn = validateAllowRemovedKeys
+	}
+	if err := validateFn(v); err != nil {
 		return nil, err
 	}
 

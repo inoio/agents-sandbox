@@ -2,8 +2,24 @@ package viperconfig
 
 import (
 	"slices"
+	"strings"
 	"testing"
 )
+
+func TestRemovedEnvVarErrorWithoutOffenders(t *testing.T) {
+	if err := removedEnvVarError(); err != nil {
+		t.Fatalf("removedEnvVarError() = %v, want nil when no removed variable is set", err)
+	}
+}
+
+func TestRemovedEnvVarErrorReportsOneOffender(t *testing.T) {
+	t.Setenv("OPENCODE_SANDBOX_CPUS", "4")
+
+	err := removedEnvVarError()
+	if err == nil || !strings.Contains(err.Error(), "OPENCODE_SANDBOX_CPUS") {
+		t.Fatalf("removedEnvVarError() = %v, want the one removed variable named", err)
+	}
+}
 
 func TestEnvVarName(t *testing.T) {
 	tests := []struct {

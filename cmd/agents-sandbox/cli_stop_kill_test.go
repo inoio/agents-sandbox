@@ -112,6 +112,35 @@ func assertSpinnerHas(t *testing.T, ui *termiotest.Mock, msg string) {
 	t.Errorf("expected SpinnerCall %q; got: %v", msg, ui.SpinnerCalls)
 }
 
+// TestStopKillAllowRemovedLauncherEnv pins the containment exception at the CLI:
+// stop and kill stay usable while a removed launcher environment variable is
+// present, so an already-running VM can still be stopped or killed.
+func TestStopKillAllowRemovedLauncherEnv(t *testing.T) {
+	t.Setenv("OPENCODE_SANDBOX_CPUS", "4")
+	t.Setenv("AGENTS_SANDBOX_DIND", "true")
+
+	for _, tc := range []struct {
+		cmd        string
+		infoPrefix string
+	}{
+		{cmdStop, "stopped project VM: "},
+		{cmdKill, "killed project VM: "},
+	} {
+		t.Run(tc.cmd, func(t *testing.T) {
+			initTestProjectDir(t)
+			cmd, ui := setupStopKillConfig(t, []string{tc.cmd}, func(m *msbtest.MockMsbClient) {
+				m.SetGotSandbox(&msbtest.MockSandboxHandle{Status_: sandboxmsb.SandboxStatusRunning})
+			})
+			testutil.WriteYAML(t, configpaths.Get().UserConfigDir(), "config.yaml", map[string]any{"dind": true})
+
+			if err := cmd.Execute(); err != nil {
+				t.Fatalf("unexpected error: %v", err)
+			}
+			assertInfoHasPrefix(t, ui, tc.infoPrefix)
+		})
+	}
+}
+
 func TestStopKillLifecycle(t *testing.T) {
 	t.Run("no project VM found", func(t *testing.T) {
 		for _, tc := range []struct {

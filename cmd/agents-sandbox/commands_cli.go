@@ -484,6 +484,7 @@ func buildStopCmd(ui termio.UI) *cobra.Command {
 		Short: "Stop the project VM",
 		Annotations: map[string]string{
 			annotationAlsoAs: "sandbox stop",
+			launcherconfig.AnnotationAllowsRemovedEnv: "true",
 		},
 		RunE: projectVMControlRunE(ui, sandbox.StopProjectVM),
 	}
@@ -501,6 +502,7 @@ func buildKillCmd(ui termio.UI) *cobra.Command {
 		Short: "Force-kill the project VM",
 		Annotations: map[string]string{
 			annotationAlsoAs: "sandbox kill",
+			launcherconfig.AnnotationAllowsRemovedEnv: "true",
 		},
 		RunE: projectVMControlRunE(ui, sandbox.KillProjectVM),
 	}

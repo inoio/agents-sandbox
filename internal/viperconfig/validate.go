@@ -16,8 +16,21 @@ import (
 )
 
 func validate(v *viper.Viper) error {
-	if err := validateRemovedConfigKeys(v); err != nil {
-		return err
+	return validateWithRemovedKeyCheck(v, true)
+}
+
+// validateAllowRemovedKeys is validate without the removed-config-key rejection,
+// so stop and kill stay usable while a removed key is still in a config file and
+// an already-running VM remains containable.
+func validateAllowRemovedKeys(v *viper.Viper) error {
+	return validateWithRemovedKeyCheck(v, false)
+}
+
+func validateWithRemovedKeyCheck(v *viper.Viper, rejectRemovedKeys bool) error {
+	if rejectRemovedKeys {
+		if err := validateRemovedConfigKeys(v); err != nil {
+			return err
+		}
 	}
 	// prune-age validation does not gate on cpus being set, so run it
 	// before the cpus early-exit below.

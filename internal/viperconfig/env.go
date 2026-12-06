@@ -10,6 +10,10 @@ import (
 const (
 	// EnvPrefix is the launcher environment-variable prefix.
 	EnvPrefix = "AGENTS_SANDBOX"
+	// AnnotationAllowsRemovedEnv marks a command that must remain usable while a
+	// removed launcher environment variable is present, so an already-running VM
+	// can always be stopped or killed for containment. The value must be "true".
+	AnnotationAllowsRemovedEnv = "agents-sandbox/allows-removed-env"
 	// removedEnvPrefix is the removed launcher environment-variable prefix. A
 	// variable carrying it is refused rather than ignored: ignoring a restrictive
 	// setting such as OPENCODE_SANDBOX_NETWORK_PROFILE would silently widen egress.

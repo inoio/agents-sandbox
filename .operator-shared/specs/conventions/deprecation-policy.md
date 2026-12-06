@@ -38,7 +38,9 @@ of every deprecation currently in force.
   config key or environment variable fails with an error naming its replacement;
   a removed Dockerfile base reference is rejected where the launcher parses it,
   while a removed marker spelling warns as a near miss. A removed form is never
-  silently ignored.
+  silently ignored. Exception: the `stop` and `kill` commands stay usable
+  (`AnnotationAllowsRemovedEnv`), so an already-running VM can always be
+  stopped; every command that starts or builds a VM still fails fast.
 
 ## Clean break vs shim
 

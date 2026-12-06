@@ -403,6 +403,61 @@ func TestResolverCanonicalCPUsEnvStillResolves(t *testing.T) {
 	}
 }
 
+// TestResolverAllowsRemovedEnvOnlyOnAnnotatedCommands pins the containment
+// exception: only a command carrying AnnotationAllowsRemovedEnv may resolve with
+// a removed launcher env var present; an unannotated command, or one whose
+// annotation is not "true", still fails fast.
+func TestResolverAllowsRemovedEnvOnlyOnAnnotatedCommands(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	t.Setenv("OPENCODE_SANDBOX_CPUS", "4")
+	t.Setenv("AGENTS_SANDBOX_DIND", "true")
+
+	for _, tc := range []struct {
+		name    string
+		cmd     *cobra.Command
+		wantErr bool
+	}{
+		{
+			name:    "unannotated command fails",
+			cmd:     &cobra.Command{Use: "run"},
+			wantErr: true,
+		},
+		{
+			name: "annotated command resolves",
+			cmd: &cobra.Command{
+				Use:         "stop",
+				Annotations: map[string]string{AnnotationAllowsRemovedEnv: "true"},
+			},
+		},
+		{
+			name: "annotation that is not true does not exempt",
+			cmd: &cobra.Command{
+				Use:         "stop",
+				Annotations: map[string]string{AnnotationAllowsRemovedEnv: "false"},
+			},
+			wantErr: true,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			_, err := NewResolver(tc.cmd, configpaths.Get(), "")
+			if tc.wantErr {
+				if err == nil {
+					t.Fatal("NewResolver must reject a removed env var")
+				}
+				for _, want := range []string{"OPENCODE_SANDBOX_CPUS", "AGENTS_SANDBOX_DIND"} {
+					if !strings.Contains(err.Error(), want) {
+						t.Errorf("error %q does not mention %q", err, want)
+					}
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("NewResolver: %v", err)
+			}
+		})
+	}
+}
+
 // TestResolverRejectsRemovedDindConfigKey pins that a launcher config file
 // still containing the removed dind key is rejected, naming docker. A null value
 // counts too: the key is present even though viper cannot see a value.
@@ -414,6 +469,8 @@ func TestResolverRejectsRemovedDindConfigKey(t *testing.T) {
 		{name: "true value", content: "dind: true\n"},
 		{name: "null value", content: "dind:\n"},
 		{name: "explicit null", content: "dind: null\n"},
+		{name: "empty map", content: "dind: {}\n"},
+		{name: "nested map", content: "dind:\n  enabled: true\n"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			configpathstest.WithMockConfigPaths(t)
@@ -429,6 +486,22 @@ func TestResolverRejectsRemovedDindConfigKey(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+// TestResolverAllowsRemovedDindKeyOnAnnotatedCommand pins the containment
+// exception for the removed config key: an annotated stop/kill command resolves
+// even when a config file still sets dind, so the VM stays stoppable.
+func TestResolverAllowsRemovedDindKeyOnAnnotatedCommand(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	testutil.WriteFile(t, configpaths.Get().UserConfigDir(), "config.yaml", "dind:\n  enabled: true\n")
+	cmd := &cobra.Command{
+		Use:         "stop",
+		Annotations: map[string]string{AnnotationAllowsRemovedEnv: "true"},
+	}
+
+	if _, err := NewResolver(cmd, configpaths.Get(), ""); err != nil {
+		t.Fatalf("NewResolver on an annotated command must tolerate the removed dind key: %v", err)
 	}
 }
 

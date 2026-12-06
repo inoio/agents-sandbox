@@ -50,6 +50,8 @@ present in the process environment, and `AGENTS_SANDBOX_DIND`, fails with a migr
 offending variable and its canonical `AGENTS_SANDBOX_<KEY>` / `AGENTS_SANDBOX_DOCKER` replacement. A config
 file that still sets the removed `dind` key fails validation with an error naming `docker`. Ignoring a
 restrictive removed setting such as `OPENCODE_SANDBOX_NETWORK_PROFILE` would silently widen egress.
+The `stop` and `kill` commands are exempt (they carry `AnnotationAllowsRemovedEnv`) so an already-running VM
+can always be stopped or killed; every command that starts or builds a VM still fails fast.
 
 ## Tests
 
