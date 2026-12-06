@@ -241,8 +241,10 @@ base must meet these requirements:
   `/bin/sh`. The launcher runs that shell for `run`, `shell`, and the volume-edit session, so a base that provides only
   a POSIX shell works; the shell must be POSIX, and its path is read from `/etc/passwd`. A base that already provides a
   `dev` account keeps its shell, and a non-session shell such as `nologin` falls back to `/bin/sh`, so `/bin/sh` must
-  exist whenever that fallback can apply. The shell executable must be root-owned and not writable by `dev`:
-  `--root` runs the same shell as guest root, so a `dev`-controlled target would let the account execute code as root.
+  exist whenever that fallback can apply. The shell executable, every parent directory on its path, and any symlink it
+  resolves through must be root-owned and not writable by `dev` or any other non-root account: `--root` runs the same
+  shell as guest root, so a writable component or symlink target would let that account execute code as root. The same
+  requirement applies to `/bin/sh` when it is used as the fallback.
 - **A login profile that sources `/etc/profile.d/*.sh`** — the runner installs `/etc/profile.d/agents-sandbox-path.sh`
   to restore the composed `PATH` in login shells, so a base whose profile does not source `/etc/profile.d` will not get
   the merged `PATH`.
