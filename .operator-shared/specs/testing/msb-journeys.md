@@ -559,6 +559,9 @@ with one commit (through go-git; no host `git` binary). The launcher-observable 
   reports reusing that same directory and works in it again;
 - the host checkout's git dir registers the guest worktree, its `gitdir` pointing at the guest directory
   (the side effect `specs/worktrees/worktree-layout.md` documents);
+- because the guest can write the shared checkout, the host inspection stays rooted at the checkout and trusts only
+  regular `gitdir` metadata: it caps each file at 16 KiB and the scan at 1,024 registrations, treats missing entries as
+  absent, and fails closed on other inspection errors;
 - the agent's tool write to a **relative** path lands in the guest worktree, read through a shell client,
   and not in the host project. The harness resolves a relative path against its working directory, so this
   is what shows the attach target is the worktree, not `/workspace`. The shell client is a check's aside:
