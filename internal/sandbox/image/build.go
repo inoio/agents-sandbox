@@ -164,6 +164,14 @@ func EnsureImageWithClient(
 	}, nil
 }
 
+// MatchesContentID reports whether a runner image reference names the content
+// identified by digest. A reference without a content id (a name reference or a
+// foreign image) matches nothing.
+func MatchesContentID(ref, digest string) bool {
+	contentID := naming.ParseImageTag(ref).ContentID
+	return contentID != "" && contentID == imageContentID(digest)
+}
+
 // imageContentID derives the content id that keys the microsandbox reference
 // from Docker's image ID: the sha256: prefix stripped and truncated to a short,
 // filesystem-safe hex prefix. It is empty when the image ID is, so the caller

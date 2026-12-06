@@ -61,7 +61,7 @@ read_if: Working in internal/sandbox (VM lifecycle, image building, docker/msb c
 - `cache_refresh.go`, `cache_refresh_test.go` — `RefreshRunnerImages`/`EnsureCacheFresh`: the post-msb-crossing runner-image cache refresh, keyed on a marker and serialized by a lock in the private runtime home (`specs/runner-image/image-cache-refresh.md`)
 - `data/` — build-context assets embedded into the image: the managed-base `Dockerfile`, `agents-sandbox-path.sh` (profile.d `PATH` merge, 0644), `msb-trust.sh` (the vendored CA-trust helper, installed 0755; `msb-trust.LICENSE` beside it records provenance and is neither embedded nor shipped; see `specs/runner-image/ca-trust-helper.md`), and `xdg-open.sh` (the in-VM opener shim, installed 0755; see `guides/agent-link-opening.md`)
 - `render_integration_test.go` — `//go:build integration` docker-build tests for `RenderDockerfile` composition (no Dockerfile / managed base / custom Fedora base, each ± dind). Run via `make test-integration`; wired into CI as a required job on code-affecting PRs, main pushes, release tags, and manual dispatch (the gating contract is `specs/ci/ci-pipeline.md`; the `run-integration` label is retired). **Inside the agents-sandbox VM, microsandbox's egress-inspection CA can fail the integration build's certificate verification**: every test build request (`testBuildRequest`) carries no CA bundle, so the runner-image tool-stage HTTPS installs trust no interception CA, and a project body's HTTPS downloads (the Fedora `dnf` fixtures) are not covered by the launcher's tool-stage-only trust. Run `make test-integration` outside the intercepted VM — on the host, or via `REPO_BRANCH=<branch> make kvm-sync && KVM_RUN='make test-integration' make kvm-run` (the sync copies only committed work; `REPO_BRANCH` defaults to `main`). A user's own Dockerfile that downloads over HTTPS has the same gap and needs a [CA-trusting base](../../docs/recipes/docker-ca-trust.md); that recipe is not wired into these tests.
-- Custom-base requirements (shadow-utils, POSIX shell bash→zsh→sh, curl+tar, dind prereqs) and unsupported bases (Alpine/distroless/scratch) are documented in `docs/runner-image.md`.
+- Custom-base requirements (shadow-utils, a POSIX login shell, curl+tar, dind prereqs) and unsupported bases (Alpine/distroless/scratch) are documented in `docs/runner-image.md`.
 
 ### `learn/` — Learn-mode invocation (`run --learn`, `config learn`, the after-run)
 
@@ -71,6 +71,11 @@ read_if: Working in internal/sandbox (VM lifecycle, image building, docker/msb c
 ### `lifecycle/` — Run lifecycle vocabulary and trace
 
 - `lifecycle.go` — the `StageID` constants and `Order()` of `specs/vm/lifecycle.md` (`TestOrderMatchesSpec` parses the spec's stage table), the nil-safe `Trace` recorder, and `Run`, the loop that runs an ordered `Stage` list and records each stage. No stage logic: `cmd`, `prepare` and `session` own their stages.
+
+### `loginshell/` — Guest login-shell resolution
+
+- `loginshell.go` — `Resolve` reads the `dev` account's shell from `/etc/passwd`, rejecting a missing user, an empty or non-absolute shell, and the non-session shells `nologin`/`false`/`true`; `Ensure` returns the shell recorded in `HomeState.login_shell` for the image digest, or resolves and records it (`specs/runner-image/login-shell-path.md`, `specs/state/state-model.md`)
+- `loginshell_test.go`, `main_test.go` — unit tests.
 
 ### `mounts/` — Filesystem mount handling
 

@@ -33,7 +33,7 @@ terminal, the un-explained session death) rather than leaving the user to diagno
   `detached.EnsureDaemon`/`detached.StartDockerdIfPresent`), so a daemon that died while detached is already
   relaunched at next launch. The gap is the *reason* and any in-session handling.
 - **The interactive harness is an attached exec**: `session.runAttach` →
-  `sb.AttachWith(ctx, "/bin/bash", ["-l","-c","opencode attach …"])`. The host terminal's raw
+  `sb.AttachWith(ctx, <resolved login shell>, ["-l","-c","opencode attach …"])`. The host terminal's raw
   mode is owned by the SDK's Rust `attach` for the duration of the call.
 - **Limits are not observable to the launcher today.** The launcher's `msb.Sandbox` and
   `msb.SandboxHandle` seam interfaces declare neither `Metrics` nor `Logs`, although the pinned

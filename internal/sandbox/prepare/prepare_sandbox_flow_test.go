@@ -1281,6 +1281,82 @@ func TestPrepareSandboxRecreatesVMOnLiveMountChange(t *testing.T) {
 	}
 }
 
+// TestPrepareSandboxKeepsTheConnectedVMsImageDigestUntilRecreate pins that the
+// session reports the digest of the image the connected VM actually runs. When
+// an image change is deferred because another client is attached, the VM stays
+// on the old image, so the session must keep the old digest; once the run
+// recreates the VM on the new image, the session reports the new digest. A
+// session that reported the planned digest while keeping the old VM would key
+// the login-shell cache to an image the VM does not run.
+func TestPrepareSandboxKeepsTheConnectedVMsImageDigestUntilRecreate(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	stubPrepareSandboxImageDigest(t, "sha256:new")
+
+	slug := git.MustCheckoutSlug()
+	k := state.Key{Slug: slug, Agent: "opencode"}
+	shellOut := map[string]msb.ShellResult{dockerdBinaryCheckCmd: msbtest.NewTestResult(false, 1, "", "", nil)}
+	existing := existingProjectVMHandle(k)
+	existing.Cfg = &msb.SandboxConfig{Image: "proj:opencode.old"}
+	existing.ConnectSb = &msbtest.MockSandbox{Name_: "vm", FSValue_: msbtest.NewTestFS(nil), ShellOut: shellOut}
+	createdSb := &msbtest.MockSandbox{Name_: vm.ProjectVMName(k), FSValue_: msbtest.NewTestFS(nil), ShellOut: shellOut}
+	mock := &msbtest.MockMsbClient{
+		ImageGetFn:     func(_ context.Context, _ string) error { return nil },
+		CreatedSandbox: createdSb,
+		Volumes:        []msb.VolumeHandle{&msbtest.MockVolumeHandle{Name_: "home-vol"}},
+	}
+	mock.GetSandboxFn = func(_ context.Context, _ string) (msb.SandboxHandle, error) {
+		if existing.DidDestroy() {
+			return nil, &msbSdk.Error{Kind: msbSdk.ErrSandboxNotFound, Message: vm.ProjectVMName(k)}
+		}
+		return existing, nil
+	}
+	msbtest.WithMsbMock(t, mock)
+
+	if err := seedHomeState(k, state.HomeState{
+		HomeVolume:   "home-vol",
+		ImageDigest:  "sha256:old",
+		AgentVersion: "1.5.0",
+		AgentSource:  state.AgentSourceTool,
+	}); err != nil {
+		t.Fatalf("seedHomeState: %v", err)
+	}
+
+	release, err := state.AcquireClientLease(k)
+	if err != nil {
+		t.Fatalf("AcquireClientLease: %v", err)
+	}
+
+	keepUI := termiotest.NewTestMock(t)
+	keepUI.IsInteractiveResult = true
+	keepUI.SelectFn = func(string, []termio.Choice, string) (string, error) { return "k", nil }
+	opts := sandboxRunOptions(t, options.RunOptions{Agent: "opencode", HomeVolumeOnImageChange: "keep"})
+	kept, err := PrepareSandbox(context.Background(), opts, false, &keepUI)
+	if err != nil {
+		t.Fatalf("PrepareSandbox keeping the VM: %v", err)
+	}
+	if got := kept.ImageDigest(); got != "sha256:old" {
+		t.Errorf("ImageDigest() while keeping the old VM = %q, want the connected VM's sha256:old", got)
+	}
+	kept.Cleanup()
+	if existing.DidDestroy() {
+		t.Fatal("the existing VM was destroyed despite the deferred image change")
+	}
+
+	release()
+	recreateUI := termiotest.NewTestMock(t)
+	recreated, err := PrepareSandbox(context.Background(), opts, false, &recreateUI)
+	if err != nil {
+		t.Fatalf("PrepareSandbox recreating the VM: %v", err)
+	}
+	defer recreated.Cleanup()
+	if got := recreated.ImageDigest(); got != "sha256:new" {
+		t.Errorf("ImageDigest() after recreating the VM = %q, want the planned sha256:new", got)
+	}
+	if !existing.DidDestroy() {
+		t.Error("the existing VM was not destroyed for the confirmed image change")
+	}
+}
+
 // TestPrepareSandboxRunsDefaultAgentDaemon pins that a run with the default
 // agent resolves to a daemon profile and drives that profile's own start and
 // health commands. The other flow tests pin the v1 agent explicitly (their
@@ -2261,6 +2337,13 @@ func createdProjectVMNames(mock *msbtest.MockMsbClient) []string {
 // "sha256:abc123" without the network or a Docker daemon.
 func stubPrepareSandboxImage(t *testing.T) {
 	t.Helper()
+	stubPrepareSandboxImageDigest(t, "sha256:abc123")
+}
+
+// stubPrepareSandboxImageDigest stubs the runner image build and inspect so the
+// planned image digest is digest.
+func stubPrepareSandboxImageDigest(t *testing.T, digest string) {
+	t.Helper()
 
 	origUpgradeInfo := agentLatestVersion
 	agentLatestVersion = func(_ context.Context, _ agent.Agent) (string, error) { return "1.5.0", nil }
@@ -2272,7 +2355,7 @@ func stubPrepareSandboxImage(t *testing.T) {
 		},
 		ImageInspectFn: func(_ context.Context, _ string, _ ...client.ImageInspectOption) (client.ImageInspectResult, error) {
 			return client.ImageInspectResult{
-				ID: "sha256:abc123",
+				ID: digest,
 				Config: &dockerspec.DockerOCIImageConfig{
 					Labels: map[string]string{"org.agents-sandbox.agent": "opencode"},
 				},

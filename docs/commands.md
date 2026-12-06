@@ -960,7 +960,42 @@ Create a new home volume from the image contents only (fresh, no copy).
 
 #### `agents-sandbox volume edit [volume-name]`
 
-Create a new volume alongside the old one, for manual data transfer.
+Create a new volume alongside the previously recorded one, for manual data transfer. The session mounts the selected
+source volume at `/src` (the `[volume-name]` argument, or the recorded volume when it is omitted) and the new volume at
+`/dst`, so the operator moves files between them.
+
+The new volume **commits** — it becomes the project's recorded home volume — when the attach ends without an attach
+error, whatever the shell's exit status: a command that failed, a mistyped path, or a deliberate `exit` from a broken
+session still records the new volume. With `--rm`, the selected source volume (the one mounted at `/src`) is removed
+after such an exit, so check the transfer before exiting. When `[volume-name]` differs from the recorded volume, `--rm`
+removes that argument's volume, not the recorded one: `volume edit A` while `B` is recorded mounts `A` at `/src` and
+`--rm` removes `A`, leaving `B` in place.
+
+The new volume is **aborted** — left unrecorded and removed — when the edit fails before the session can start: the new
+volume's prefill fails, or the pre-session login-shell check fails (a timeout, a dropped guest request, a transport
+failure, or a result-less answer). That check runs in a separate sandbox with neither volume mounted, so its login
+profile cannot have read or written the source or the replacement; the previously recorded volume is untouched. A
+resolved shell path beneath `/src` or `/dst`, or one containing a `..` element, is not used for the session, because
+those mount points are replaced by volumes and a `..` can traverse a volume-provided symlink: the edit falls back to
+`/bin/sh` rather than run a volume-provided executable. Beyond that, the comparison is lexical; an image symlink that
+resolves into a mount is not detected, so a custom base must not configure one.
+
+The new volume is **kept but not recorded** when the edit ends abnormally after the shell may have run: the attach
+drops after the session started, or the final state write is refused because another process changed the recorded home
+volume while the session was open. The login profile or the operator may already have moved files from `/src` into it,
+so the edit reports the kept volume's name; the currently recorded volume (which may be a third volume another process
+recorded in the meantime, not necessarily the one named on the command line) stays recorded. `--rm` is not applied in
+this case. The kept replacement is not referenced by any state, so `volume prune` can reclaim it once it passes the age
+threshold; recover its files before then.
+
+The new volume is **recorded and kept, with the raw state-write error**, when the final state write installed the
+replacement in state but then failed to make the rename durable (for example a directory flush error). The replacement
+is the project's recorded home volume and the previously recorded volume is no longer recorded; the launcher does not
+remove the replacement, but it also does not report it as an unrecorded recovery volume.
+
+A login profile that exits nonzero for the pre-session check (`<shell> -l -c true`, which some profiles refuse
+outside an interactive shell) does not abort the edit: the interactive session starts anyway, and its outcome decides
+how the new volume is handled.
 
 - **Args:**
   - `[volume-name]` — optional; defaults to volume in state file

@@ -1255,6 +1255,7 @@ func TestNewSessionExposesThePlanLimitsNotTheConfigured(t *testing.T) {
 		nil,
 		sessionIdentity{key: state.Key{Slug: "s", Agent: "opencode"}},
 		"/target",
+		"sha256:runner",
 		opts,
 		plan,
 	)
@@ -1262,6 +1263,81 @@ func TestNewSessionExposesThePlanLimitsNotTheConfigured(t *testing.T) {
 	want := AppliedLimits{Memory: "12G", DiskSize: "4G", WorkspaceQuota: "16G", TmpSize: "2G"}
 	if got := s.AppliedLimits(); got != want {
 		t.Errorf("AppliedLimits() = %+v, want the plan's %+v, not the configured values", got, want)
+	}
+	if got := s.ImageDigest(); got != "sha256:runner" {
+		t.Errorf("ImageDigest() = %q, want the runner image digest", got)
+	}
+}
+
+// TestConnectedImageDigest pins which image the session keys an image-scoped
+// cache to: a VM this run created runs the planned image, a kept VM runs its
+// recorded image, and an unrecorded kept VM leaves the digest unknown so the
+// cache is bypassed.
+func TestConnectedImageDigest(t *testing.T) {
+	for _, tc := range []struct {
+		name           string
+		plannedDigest  string
+		recordedDigest string
+		liveImageRef   string
+		boot           vm.VMBoot
+		want           string
+	}{
+		{
+			name:           "created VM runs the planned image",
+			plannedDigest:  "sha256:new",
+			recordedDigest: "sha256:old",
+			liveImageRef:   "proj:opencode.old",
+			boot:           vm.VMBootCreated,
+			want:           "sha256:new",
+		},
+		{
+			name:           "connected VM runs its recorded image",
+			plannedDigest:  "sha256:new",
+			recordedDigest: "sha256:old",
+			liveImageRef:   "proj:opencode.old",
+			boot:           vm.VMBootConnected,
+			want:           "sha256:old",
+		},
+		{
+			name:           "started VM runs its recorded image",
+			plannedDigest:  "sha256:new",
+			recordedDigest: "sha256:old",
+			liveImageRef:   "proj:opencode.old",
+			boot:           vm.VMBootStarted,
+			want:           "sha256:old",
+		},
+		{
+			name:           "connected VM already runs the planned image",
+			plannedDigest:  "sha256:new",
+			recordedDigest: "sha256:old",
+			liveImageRef:   "proj:opencode.new",
+			boot:           vm.VMBootConnected,
+			want:           "sha256:new",
+		},
+		{
+			name:           "unrecorded kept VM leaves the digest unknown",
+			plannedDigest:  "sha256:new",
+			recordedDigest: "",
+			liveImageRef:   "",
+			boot:           vm.VMBootConnected,
+			want:           "",
+		},
+		{
+			name:           "stale record leaves the digest unknown",
+			plannedDigest:  "sha256:new",
+			recordedDigest: "sha256:new",
+			liveImageRef:   "proj:opencode.old",
+			boot:           vm.VMBootConnected,
+			want:           "",
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			got := connectedImageDigest(tc.plannedDigest, tc.recordedDigest, tc.liveImageRef, tc.boot)
+			if got != tc.want {
+				t.Errorf("connectedImageDigest(%q, %q, %q, %v) = %q, want %q",
+					tc.plannedDigest, tc.recordedDigest, tc.liveImageRef, tc.boot, got, tc.want)
+			}
+		})
 	}
 }
 

@@ -111,7 +111,7 @@ func (codexProfile) CredentialProbes() []string { return nil }
 // version the sandbox pins. The launcher's defaults come from the baked system
 // config, so the command carries no -c override.
 // Every forwarded argument is shell-quoted, because the command runs through
-// `bash -c`.
+// the guest login shell (`<shell> -l -c`).
 func (codexProfile) AttachCommand(_ string, args []string) string {
 	parts := []string{"codex", "--no-daemon"}
 	parts = append(parts, shellQuoteArgs(args)...)

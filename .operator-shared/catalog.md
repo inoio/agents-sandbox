@@ -301,6 +301,12 @@
 - `plans/2026-12-04-794-grok-core-session.md`
   - Description: Executed plan for the grok-build `core-session` slice of #794: the decision rule for a shared-session harness, the adapter (stub model + `stub-title` summary model, `--model stub`, `write` with `file_path`, always-approve), and the host-run outcome that grok's second client owns its session like opencode2's.
   - Read If: Working on the grok-build journey coverage, its stub config, or a harness whose session-title request carries tools; or resuming #794's remaining core-session/learn rollout.
+- `plans/2026-12-04-guest-login-shell-design.md`
+  - Description: Design for Phase 2 of #263: run `run`/`shell`/volume-edit attaches through the `dev` account's login shell from `/etc/passwd`, remembered in `HomeState.login_shell` per runner-image digest; records the runtime-read decision, the one-shell-for-root call, and the state schema bump.
+  - Read If: Working on the guest login-shell resolution or its cache, the `loginshell` package, `HomeState.login_shell`, or why the launcher no longer hardcodes `/bin/bash`.
+- `plans/2026-12-04-guest-login-shell-plan.md`
+  - Description: TDD implementation plan for the guest login-shell work: the state section and schema 6, the `loginshell` package, the session and volume-edit call sites, and the docs/spec/changelog.
+  - Read If: Checking the task history of the guest login-shell plan. The feature is implemented (PR #1029); do not resume the plan. For the current contract read `specs/runner-image/login-shell-path.md`.
 
 ### `research/` - Findings on external tools and services
 

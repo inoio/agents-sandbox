@@ -86,7 +86,7 @@ func (gooseProfile) ReadBackPaths() []string { return nil }
 func (gooseProfile) CredentialProbes() []string { return nil }
 
 // AttachCommand forwards every argument shell-quoted, because the command runs
-// through `bash -c`. Without arguments goose starts its default interactive
+// through the guest login shell (`<shell> -l -c`). Without arguments goose starts its default interactive
 // session.
 func (gooseProfile) AttachCommand(_ string, args []string) string {
 	parts := append([]string{"goose"}, shellQuoteArgs(args)...)
