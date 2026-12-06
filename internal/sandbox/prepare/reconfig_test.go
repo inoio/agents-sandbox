@@ -2553,7 +2553,6 @@ func resolvePreparedMemory(t *testing.T, slug string) string {
 func withoutMemoryEnv(t *testing.T) {
 	t.Helper()
 	t.Setenv("AGENTS_SANDBOX_MEMORY", "")
-	t.Setenv("OPENCODE_SANDBOX_MEMORY", "")
 }
 
 // TestDetectAndOfferMemoryRaiseNewerOOMOffersAndPersists pins the primary path:
@@ -3005,7 +3004,6 @@ func TestDetectAndOfferDiskRaiseAtLaunch(t *testing.T) {
 			configpathstest.WithMockConfigPaths(t)
 			for _, key := range []string{"DISK_SIZE", "WORKSPACE_QUOTA", "TMP_SIZE"} {
 				t.Setenv("AGENTS_SANDBOX_"+key, "")
-				t.Setenv("OPENCODE_SANDBOX_"+key, "")
 			}
 			k := testVMKey()
 			seen := time.Now().Add(-time.Hour)
