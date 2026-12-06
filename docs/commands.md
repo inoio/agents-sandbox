@@ -972,17 +972,22 @@ removes that argument's volume, not the recorded one: `volume edit A` while `B` 
 `--rm` removes `A`, leaving `B` in place.
 
 The new volume is **aborted** — left unrecorded and removed — when the edit fails before the session can start: the new
-volume's prefill fails, or the pre-session login-shell exec answers with no result at all. The previously recorded
-volume is untouched in both cases.
+volume's prefill fails, or the pre-session login-shell check fails (a timeout, a dropped guest request, a transport
+failure, or a result-less answer). That check runs in a separate sandbox with neither volume mounted, so its login
+profile cannot have read or written the source or the replacement; the previously recorded volume is untouched.
 
-The new volume is **kept but not recorded** when the edit ends abnormally after the shell may have run: the pre-session
-login-shell exec fails (a timeout, a dropped guest request, or any other exec error — the launcher cannot prove the
-shell never started), the attach drops after the session started, or the final state write fails after the session
-ends (for example because another process changed the recorded home volume while the session was open). The login
-profile or the operator may already have moved files from `/src` into it, so the edit reports the kept volume's name
-and leaves the previously recorded volume recorded (if `volume edit A` runs while `B` is recorded, `B` stays recorded).
-`--rm` is not applied in this case. The kept replacement is not referenced by any state, so `volume prune` can reclaim
-it once it passes the age threshold; recover its files before then.
+The new volume is **kept but not recorded** when the edit ends abnormally after the shell may have run: the attach
+drops after the session started, or the final state write is refused because another process changed the recorded home
+volume while the session was open. The login profile or the operator may already have moved files from `/src` into it,
+so the edit reports the kept volume's name; the currently recorded volume (which may be a third volume another process
+recorded in the meantime, not necessarily the one named on the command line) stays recorded. `--rm` is not applied in
+this case. The kept replacement is not referenced by any state, so `volume prune` can reclaim it once it passes the age
+threshold; recover its files before then.
+
+The new volume is **recorded and kept, with the raw state-write error**, when the final state write installed the
+replacement in state but then failed to make the rename durable (for example a directory flush error). The replacement
+is the project's recorded home volume and the previously recorded volume is no longer recorded; the launcher does not
+remove the replacement, but it also does not report it as an unrecorded recovery volume.
 
 A login profile that exits nonzero for the pre-session check (`<shell> -l -c true`, which some profiles refuse
 outside an interactive shell) does not abort the edit: the interactive session starts anyway, and its outcome decides

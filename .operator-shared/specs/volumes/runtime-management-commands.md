@@ -71,19 +71,20 @@ portability features.
 - `volume create` — excluded: home volumes come from the runner image via
   `volume migrate`/`reset`/`edit`; a raw create would bypass that model.
 - `volume migrate`/`reset`/`edit` — create, prefill, and commit a replacement volume; a pre-commit failure (the create,
-  the prefill, or — for `edit` — a login-shell exec that answers with no result at all) removes the replacement and
-  leaves the previously recorded volume untouched. `volume edit` starts the login shell once non-interactively before
-  the interactive session. That probe is a start check, not a gate: its exit status is only logged, because some login
-  profiles legitimately fail `-c true` outside an interactive shell. A probe *error* does not establish that the shell
-  never started — Exec blocks until the command exits, and a guest request dropped after the profile began surfaces as an
-  inner error — so any probe error (a timeout, a dropped request, a transport failure) keeps the replacement like a
-  dropped attach: it may already hold files moved out of the selected source, the previously recorded volume stays
-  recorded, and the error names the kept volume. A session that started and ended without an attach error commits,
-  whatever its exit status; `--rm` then removes the selected source (the volume mounted at `/src`). A commit refusal
-  after an edit session also keeps the replacement and reports it, because the session may have moved its only copy of
-  the files; this applies to `edit` only, whose session can write the replacement, not to `migrate`/`reset`. A kept
-  replacement is unrecorded, so it remains eligible for `volume prune` after the age threshold and must be recovered by
-  the operator before then.
+  the prefill, or — for `edit` — the login-shell start check) removes the replacement and leaves the previously recorded
+  volume untouched. `volume edit` resolves and start-checks the login shell in a separate throwaway sandbox with no
+  volume mounted, so a login profile cannot modify either the selected source or the replacement before the operator
+  has a terminal. The check is a start check, not a gate: its exit status is only logged, because some login profiles
+  legitimately fail `-c true` outside an interactive shell. Any check error (a timeout, a dropped request, a transport
+  failure, or a result-less answer) is a pre-start failure: nothing could have reached the volumes, so the replacement
+  is removed. A session that started and ended without an attach error commits, whatever its exit status; `--rm` then
+  removes the selected source (the volume mounted at `/src`). A commit refusal after an edit session keeps the
+  replacement and reports it, because the session may have moved its only copy of the files; the currently recorded
+  volume — which may be a third volume another writer recorded meanwhile — stays recorded. This applies to `edit` only,
+  whose session can write the replacement, not to `migrate`/`reset`. A final state write that installed the replacement
+  but failed to make the rename durable (`state.WriteInstalled`) leaves the replacement recorded and kept and returns
+  the raw error; the previously recorded volume is no longer recorded. A kept but unrecorded replacement remains
+  eligible for `volume prune` after the age threshold and must be recovered by the operator before then.
 
 `image`:
 

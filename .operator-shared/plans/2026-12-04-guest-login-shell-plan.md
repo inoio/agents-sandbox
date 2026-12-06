@@ -1,9 +1,10 @@
 # Guest login shell Implementation Plan
 
 > **Status: implemented (PR #1029).** This file is the task record, not a resume point. Later review fixups made
-> three steps diverge from the code as first planned: the session caches the **connected VM's** digest rather than
-> the prepared `imageInfo.Digest`, `Resolve` rejects `nologin`/`false`/`true` through `usableLoginShell`, and the
-> volume-edit attach failure returns `editSessionPreservedError` instead of warning and continuing. The current
+> four steps diverge from the code as first planned: the session caches the **connected VM's** digest rather than
+> the prepared `imageInfo.Digest`, `Resolve` rejects `nologin`/`false`/`true` through `usableLoginShell`, the
+> volume-edit attach failure returns `editSessionPreservedError` instead of warning and continuing, and the
+> volume-edit start check runs in a separate mount-free sandbox so a failed check aborts the edit. The current
 > contract is `specs/runner-image/login-shell-path.md`.
 
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.

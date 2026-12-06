@@ -44,6 +44,7 @@ type volumeOpScenario struct {
 	createVolumeErr bool
 	prefillErr      bool
 	copyErr         bool
+	probeCreateErr  bool
 	editCreateErr   bool
 }
 
@@ -67,18 +68,21 @@ func runVolumeOpScenario(t *testing.T, tc volumeOpScenario) {
 			return nil, errBoom
 		}
 	}
-	if tc.prefillErr || tc.copyErr || tc.editCreateErr {
-		// PrefillVolume is always the first CreateSandbox; migrate's
-		// CopyVolume and edit's own sandbox are the second.
+	if tc.prefillErr || tc.copyErr || tc.probeCreateErr || tc.editCreateErr {
+		// PrefillVolume is always the first CreateSandbox. Migrate's CopyVolume,
+		// edit's login-shell check (no mounts), and edit's interactive session
+		// (both volumes mounted) follow in that order.
 		calls := 0
-		mock.CreateSandboxFn = func(_ context.Context, _ string, _ msb.SandboxSpec) (msb.Sandbox, error) {
+		mock.CreateSandboxFn = func(_ context.Context, _ string, spec msb.SandboxSpec) (msb.Sandbox, error) {
 			calls++
 			switch {
 			case tc.prefillErr:
 				return nil, errBoom
 			case tc.copyErr && calls == 2:
 				return msbtest.NewMockSandbox(msbtest.SandboxOpts{ExecErr: errBoom}), nil
-			case tc.editCreateErr && calls == 2:
+			case tc.probeCreateErr && len(spec.Mounts) == 0:
+				return nil, errBoom
+			case tc.editCreateErr && len(spec.Mounts) == 2:
 				return nil, errBoom
 			default:
 				return &msbtest.MockSandbox{}, nil
@@ -231,6 +235,7 @@ func TestVolumeEdit(t *testing.T) {
 		{name: "no home volume in state", command: cmdEdit, writeState: true, emptyHomeVolume: true, wantErrPart: "no volume to operate on"},
 		{name: "create volume error", command: cmdEdit, writeState: true, createVolumeErr: true, wantErrPart: "create volume"},
 		{name: "prefill volume error", command: cmdEdit, writeState: true, prefillErr: true, wantErrPart: "prefill new volume"},
+		{name: "start-check sandbox error", command: cmdEdit, writeState: true, probeCreateErr: true, wantErrPart: "create login-shell check sandbox"},
 		{name: "edit sandbox error", command: cmdEdit, writeState: true, editCreateErr: true, wantErrPart: "create edit sandbox"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

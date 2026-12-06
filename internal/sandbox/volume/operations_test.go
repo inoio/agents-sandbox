@@ -922,10 +922,8 @@ func TestCmdEdit_DestroyFailureWarns(t *testing.T) {
 		state.HomeState{HomeVolume: "old-vol", ImageDigest: "sha256:abc"},
 	)
 
-	callCount := 0
-	mock.CreateSandboxFn = func(_ context.Context, name string, _ msb.SandboxSpec) (msb.Sandbox, error) {
-		callCount++
-		if callCount == 2 {
+	mock.CreateSandboxFn = func(_ context.Context, name string, spec msb.SandboxSpec) (msb.Sandbox, error) {
+		if len(spec.Mounts) == 2 {
 			return &msbtest.MockSandbox{Name_: name, DestroyErr: errors.New("destroy failed")}, nil
 		}
 		return msbtest.NewMockSandbox(msbtest.SandboxOpts{}), nil
@@ -1233,13 +1231,72 @@ func TestCmdEdit_UsesResolvedLoginShell(t *testing.T) {
 	}
 }
 
-// TestCmdEditPreservesTheReplacementWhenTheProbeErrors pins that any probe
-// error preserves the replacement. The SDK cannot prove the shell never
-// started — Exec blocks until the command exits, and a guest request dropped
-// after the profile began surfaces as a plain internal error — so the profile
-// may already have moved files into the replacement. The edit names the kept
-// replacement and leaves the previously recorded volume recorded.
-func TestCmdEditPreservesTheReplacementWhenTheProbeErrors(t *testing.T) {
+// TestCmdEditRunsTheStartCheckWithoutVolumes pins the isolation boundary: the
+// login-shell start check runs in a sandbox with no volume mounted, so a login
+// profile cannot write the source or the replacement before the operator has a
+// terminal. The interactive session then runs in a separate sandbox that mounts
+// both.
+func TestCmdEditRunsTheStartCheckWithoutVolumes(t *testing.T) {
+	mock, ui := setupVolumeOpsFixtures(t)
+	k := state.Key{Slug: "testproj-editProbeIsolation", Agent: "opencode"}
+	seedHomeState(k, state.HomeState{HomeVolume: "old-vol", ImageDigest: "sha256:abc"})
+	var probeReq msb.ExecRequest
+	probeSandbox := &scriptedProbeSandbox{
+		MockSandbox: &msbtest.MockSandbox{},
+		probeOut:    msbtest.NewTestResult(true, 0, "", "", nil),
+		probeReq:    &probeReq,
+	}
+	editSandbox := &msbtest.MockSandbox{}
+	var probeSpec, editSpec msb.SandboxSpec
+	mock.CreateSandboxFn = func(_ context.Context, _ string, spec msb.SandboxSpec) (msb.Sandbox, error) {
+		switch len(spec.Mounts) {
+		case 0:
+			probeSpec = spec
+			return probeSandbox, nil
+		case 2:
+			editSpec = spec
+			return editSandbox, nil
+		default:
+			return msbtest.NewMockSandbox(msbtest.SandboxOpts{}), nil
+		}
+	}
+	mock.CreateVolumeFn = func(_ context.Context, name string, _ msb.VolumeSpec) (msb.VolumeHandle, error) {
+		return &msbtest.MockVolumeHandle{Name_: name}, nil
+	}
+
+	if err := CmdEdit(context.Background(), docker.Get(), k, "",
+		image.ImageInfo{DockerTag: "img-tag", Ref: "img-tag", Digest: "sha256:abc"},
+		false, false, ui,
+	); err != nil {
+		t.Fatalf("CmdEdit: %v", err)
+	}
+	if len(probeSpec.Mounts) != 0 {
+		t.Errorf("start-check sandbox mounts = %v, want none", probeSpec.Mounts)
+	}
+	if probeReq.Timeout != 10*time.Second {
+		t.Errorf("start-check request on the mount-free sandbox = %+v, want the bounded probe", probeReq)
+	}
+	for _, target := range []string{srcMount, dstMount} {
+		if _, ok := editSpec.Mounts[target]; !ok {
+			t.Errorf("edit sandbox mounts = %v, want %s mounted", editSpec.Mounts, target)
+		}
+	}
+	if probeSandbox.AttachCmd != "" {
+		t.Errorf(
+			"AttachCmd on the start-check sandbox = %q, want the session on the edit sandbox",
+			probeSandbox.AttachCmd,
+		)
+	}
+	if editSandbox.AttachCmd != "/bin/sh" {
+		t.Errorf("AttachCmd on the edit sandbox = %q, want /bin/sh", editSandbox.AttachCmd)
+	}
+}
+
+// TestCmdEditRemovesTheReplacementWhenTheProbeErrors pins that a failed login
+// shell start check aborts the edit and removes the replacement. The check runs
+// in a sandbox with no volume mounted, so its login profile cannot have written
+// either volume and there is no transfer to preserve.
+func TestCmdEditRemovesTheReplacementWhenTheProbeErrors(t *testing.T) {
 	for _, tt := range []struct {
 		name     string
 		probeErr error
@@ -1274,11 +1331,14 @@ func TestCmdEditPreservesTheReplacementWhenTheProbeErrors(t *testing.T) {
 			if !errors.Is(err, tt.probeErr) {
 				t.Fatalf("CmdEdit error = %v, want it to wrap the probe error %v", err, tt.probeErr)
 			}
-			if createdVol == "" || !strings.Contains(err.Error(), createdVol) {
-				t.Errorf("CmdEdit error = %v, want it to name the kept replacement %q", err, createdVol)
+			if !strings.Contains(err.Error(), "could not start") {
+				t.Errorf("CmdEdit error = %v, want the pre-start error", err)
 			}
-			if slices.Contains(removed, createdVol) {
-				t.Errorf("removed volumes = %v, want the replacement %q preserved", removed, createdVol)
+			if createdVol == "" {
+				t.Fatal("expected the replacement volume to have been created")
+			}
+			if !slices.Contains(removed, createdVol) {
+				t.Errorf("removed volumes = %v, want the unstarted replacement %q removed", removed, createdVol)
 			}
 			if probe.AttachCmd != "" {
 				t.Errorf("AttachCmd = %q, want no interactive attach after a probe error", probe.AttachCmd)
@@ -1377,6 +1437,9 @@ func runDroppedEdit(t *testing.T, rmOld bool) {
 	)
 	if err == nil || !strings.Contains(err.Error(), "was kept") {
 		t.Fatalf("CmdEdit error = %v, want the preserved-session error naming the kept replacement", err)
+	}
+	if cause := errors.Unwrap(err); cause == nil || !strings.Contains(cause.Error(), "attach connection lost") {
+		t.Errorf("errors.Unwrap(error) = %v, want the attach failure", cause)
 	}
 	if replacement == "" {
 		t.Fatal("no replacement volume was created")
@@ -1634,7 +1697,7 @@ func TestCmdEditProceedsWhenTheLoginShellProbeExitsNonzero(t *testing.T) {
 // TestCmdEditHandlesATypedNilProbeResult pins that a probe answer whose result
 // is a typed nil (an adapter wrapping a nil SDK output) never has its methods
 // called. The SDK returns that shape with an error, so the error is classified
-// first: the replacement is preserved instead of panicking on Success().
+// first: the edit aborts and the replacement is removed.
 func TestCmdEditHandlesATypedNilProbeResult(t *testing.T) {
 	mock, ui := setupVolumeOpsFixtures(t)
 	k := state.Key{Slug: "testproj-editTypedNil", Agent: "opencode"}
@@ -1666,11 +1729,14 @@ func TestCmdEditHandlesATypedNilProbeResult(t *testing.T) {
 	if !errors.Is(err, probeErr) {
 		t.Fatalf("CmdEdit error = %v, want it to wrap the probe failure %v", err, probeErr)
 	}
-	if createdVol == "" || !strings.Contains(err.Error(), createdVol) {
-		t.Errorf("CmdEdit error = %v, want it to name the kept replacement %q", err, createdVol)
+	if !strings.Contains(err.Error(), "could not start") {
+		t.Errorf("CmdEdit error = %v, want the pre-start error", err)
 	}
-	if slices.Contains(removed, createdVol) {
-		t.Errorf("removed volumes = %v, want the replacement %q preserved", removed, createdVol)
+	if createdVol == "" {
+		t.Fatal("expected the replacement volume to have been created")
+	}
+	if !slices.Contains(removed, createdVol) {
+		t.Errorf("removed volumes = %v, want the unstarted replacement %q removed", removed, createdVol)
 	}
 }
 
