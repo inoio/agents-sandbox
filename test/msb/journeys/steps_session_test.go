@@ -6,33 +6,45 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 )
 
 func TestProjectFileProblem(t *testing.T) {
-	dir := t.TempDir()
+	suiteRoot := t.TempDir()
+	dir := filepath.Join(suiteRoot, "project")
+	if err := os.Mkdir(dir, 0o750); err != nil {
+		t.Fatal(err)
+	}
 	path := filepath.Join(dir, "journey.txt")
 
-	if problem := projectFileProblem(path, "hello"); problem == nil || !strings.Contains(problem.Error(), "not") {
+	if problem := projectFileProblem(suiteRoot, dir, "journey.txt", "hello"); problem == nil ||
+		!strings.Contains(problem.Error(), "not") {
 		t.Errorf("a missing file: problem = %v, want one", problem)
 	}
 	if err := os.WriteFile(path, []byte("other"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if problem := projectFileProblem(path, "hello"); problem == nil || !strings.Contains(problem.Error(), "other") {
+	if problem := projectFileProblem(suiteRoot, dir, "journey.txt", "hello"); problem == nil ||
+		!strings.Contains(problem.Error(), "other") {
 		t.Errorf("wrong content: problem = %v, want one naming the content", problem)
 	}
 	if err := os.WriteFile(path, []byte("hello\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if problem := projectFileProblem(path, "hello"); problem != nil {
+	if problem := projectFileProblem(suiteRoot, dir, "journey.txt", "hello"); problem != nil {
 		t.Errorf("the written file, owned by this user: problem = %v", problem)
 	}
 }
 
 func TestStepAssertProjectFileReadsTheJourneysProject(t *testing.T) {
-	ctx := &Context{TB: t, Project: t.TempDir()}
+	suiteRoot := t.TempDir()
+	project := filepath.Join(suiteRoot, "project")
+	if err := os.Mkdir(project, 0o750); err != nil {
+		t.Fatal(err)
+	}
+	ctx := &Context{TB: t, Root: suiteRoot, Project: project}
 	if err := os.WriteFile(filepath.Join(ctx.Project, "written.txt"), []byte("hi"), 0o600); err != nil {
 		t.Fatal(err)
 	}
@@ -87,7 +99,8 @@ func TestStepUseClientSwitchesTheActiveClient(t *testing.T) {
 
 func TestStepScriptWriteFileArmsTheAdaptersCall(t *testing.T) {
 	stub := &armingStub{}
-	ctx := &Context{TB: t, Stub: stub, Harness: opencode2Harness, Project: t.TempDir()}
+	project := t.TempDir()
+	ctx := &Context{TB: t, Root: project, Stub: stub, Harness: opencode2Harness, Project: project}
 
 	if err := StepScriptWriteFile("journey.txt", "hi").Run(ctx); err != nil {
 		t.Fatalf("StepScriptWriteFile: %v", err)
@@ -106,7 +119,7 @@ func TestStepScriptWriteFileCannotPassOnAStaleFixture(t *testing.T) {
 	if err := os.WriteFile(path, []byte("hi"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	ctx := &Context{TB: t, Project: project, Stub: &armingStub{}, Harness: opencode2Harness}
+	ctx := &Context{TB: t, Root: project, Project: project, Stub: &armingStub{}, Harness: opencode2Harness}
 	if err := StepScriptWriteFile("journey.txt", "hi").Run(ctx); err != nil {
 		t.Fatal(err)
 	}
@@ -130,7 +143,7 @@ func TestStepScriptWriteFileKeepsFixtureCleanupInsideTheProject(t *testing.T) {
 	}
 	for _, name := range []string{"../outside.txt", outside, "outside/outside.txt"} {
 		stub := &armingStub{}
-		ctx := &Context{TB: t, Project: project, Stub: stub, Harness: opencode2Harness}
+		ctx := &Context{TB: t, Root: outer, Project: project, Stub: stub, Harness: opencode2Harness}
 		err := StepScriptWriteFile(name, "hi").Run(ctx)
 		if err == nil {
 			t.Errorf("the cleanup accepted an outside path %q", name)
@@ -147,7 +160,9 @@ func TestStepScriptWriteFileKeepsFixtureCleanupInsideTheProject(t *testing.T) {
 }
 
 func TestClearProjectFixtureReportsAMissingProjectAndAnUnremovableEntry(t *testing.T) {
-	if err := clearProjectFixture(filepath.Join(t.TempDir(), "absent"), "a.txt"); !errors.Is(err, fs.ErrNotExist) {
+	suiteRoot := t.TempDir()
+	missingProject := filepath.Join(suiteRoot, "absent")
+	if err := clearProjectFixture(suiteRoot, missingProject, "a.txt"); !errors.Is(err, fs.ErrNotExist) {
 		t.Errorf("a missing project: error = %v, want the not-exist cause preserved", err)
 	}
 	project := t.TempDir()
@@ -157,12 +172,60 @@ func TestClearProjectFixtureReportsAMissingProjectAndAnUnremovableEntry(t *testi
 	if err := os.WriteFile(filepath.Join(project, "dir", "child"), []byte("x"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	err := clearProjectFixture(project, "dir")
+	err := clearProjectFixture(project, project, "dir")
 	if err == nil || !strings.Contains(err.Error(), "clear the previous project fixture") {
 		t.Fatalf("a non-empty directory: error = %v, want the fixture named", err)
 	}
 	if errors.Unwrap(err) == nil {
 		t.Errorf("the fixture error does not preserve its cause: %v", err)
+	}
+}
+
+func TestWriteProjectFixtureCreatesAPrivateFile(t *testing.T) {
+	project := t.TempDir()
+	previousUmask := syscall.Umask(0)
+	t.Cleanup(func() { syscall.Umask(previousUmask) })
+
+	content := []byte("fixture contents")
+	if err := writeProjectFixture(project, project, "fixture", content); err != nil {
+		t.Fatalf("writeProjectFixture: %v", err)
+	}
+	path := filepath.Join(project, "fixture")
+	got, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(got) != string(content) {
+		t.Errorf("fixture contents = %q, want %q", got, content)
+	}
+	info, err := os.Stat(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := info.Mode().Perm(); got != 0o600 {
+		t.Errorf("fixture mode = %#o, want %#o", got, os.FileMode(0o600))
+	}
+}
+
+func TestWriteProjectFixtureReportsOpenAndCreateFailures(t *testing.T) {
+	suiteRoot := t.TempDir()
+	missingProject := filepath.Join(suiteRoot, "missing")
+	if err := writeProjectFixture(
+		suiteRoot,
+		missingProject,
+		"fixture",
+		[]byte("contents"),
+	); !errors.Is(
+		err,
+		fs.ErrNotExist,
+	) {
+		t.Errorf("missing project error = %v, want the open cause preserved", err)
+	}
+
+	project := t.TempDir()
+	err := writeProjectFixture(project, project, filepath.Join("missing", "fixture"), []byte("contents"))
+	if !errors.Is(err, fs.ErrNotExist) || !strings.Contains(err.Error(), "create project fixture") {
+		t.Errorf("missing parent error = %v, want the create cause and context", err)
 	}
 }
 

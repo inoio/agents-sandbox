@@ -4,6 +4,8 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
+	"io/fs"
 	"maps"
 	"os"
 	"os/exec"
@@ -20,6 +22,8 @@ import (
 
 // guestWorkspace is where the project is bound inside the VM.
 const guestWorkspace = "/workspace"
+
+const projectFixtureReadLimit = 1 << 20
 
 // experimentalNoticeMarker is the part of the launcher's experimental-harness
 // notice a journey looks for.
@@ -94,7 +98,7 @@ func StepScriptWriteFile(name, content string) Step {
 		if c.Harness.Drive.WriteFileCall == nil {
 			return fmt.Errorf("the %s adapter declares no WriteFileCall", c.Agent)
 		}
-		if err := clearProjectFixture(c.ProjectDir(), name); err != nil {
+		if err := clearProjectFixture(c.Root, c.ProjectDir(), name); err != nil {
 			return err
 		}
 		c.Stub.ScriptToolCall(c.Harness.Drive.WriteFileCall(path.Join(guestWorkspace, name), content))
@@ -106,20 +110,121 @@ func StepScriptWriteFile(name, content string) Step {
 // project, so a reused project cannot satisfy a later file assertion on its own.
 func StepClearProjectFixture(name string) Step {
 	return Step{Name: "the project holds no " + name + " left by a previous run", Run: func(c *Context) error {
-		return clearProjectFixture(c.ProjectDir(), name)
+		return clearProjectFixture(c.Root, c.ProjectDir(), name)
 	}}
 }
 
-func clearProjectFixture(project, name string) error {
-	root, err := os.OpenRoot(project)
+func openJourneyProjectRoot(suiteRoot, project string) (*os.Root, error) {
+	root, err := os.OpenRoot(suiteRoot)
 	if err != nil {
-		return fmt.Errorf("open the journey project: %w", err)
+		return nil, fmt.Errorf("open suite root: %w", err)
+	}
+	projectPath, err := filepath.Rel(suiteRoot, project)
+	if err != nil {
+		_ = root.Close()
+		return nil, fmt.Errorf("relate journey project %s to suite root: %w", project, err)
+	}
+	if !filepath.IsLocal(projectPath) {
+		_ = root.Close()
+		return nil, fmt.Errorf("journey project %s is outside suite root %s", project, suiteRoot)
+	}
+	if projectPath != "." {
+		current := "."
+		for component := range strings.SplitSeq(projectPath, string(filepath.Separator)) {
+			current = filepath.Join(current, component)
+			info, inspectErr := root.Lstat(current)
+			if inspectErr != nil {
+				_ = root.Close()
+				return nil, fmt.Errorf("inspect journey project path %s: %w", current, inspectErr)
+			}
+			if !info.IsDir() {
+				_ = root.Close()
+				return nil, fmt.Errorf("journey project path %s is not a real directory", current)
+			}
+		}
+	}
+	projectRoot, err := root.OpenRoot(projectPath)
+	_ = root.Close()
+	if err != nil {
+		return nil, fmt.Errorf("open journey project: %w", err)
+	}
+	return projectRoot, nil
+}
+
+func clearProjectFixture(suiteRoot, project, name string) error {
+	root, err := openJourneyProjectRoot(suiteRoot, project)
+	if err != nil {
+		return err
 	}
 	defer func() { _ = root.Close() }()
 	if err = root.Remove(name); err != nil && !errors.Is(err, os.ErrNotExist) {
 		return fmt.Errorf("clear the previous project fixture %q: %w", name, err)
 	}
 	return nil
+}
+
+func writeProjectFixture(suiteRoot, project, name string, content []byte) error {
+	root, err := openJourneyProjectRoot(suiteRoot, project)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = root.Close() }()
+	if removeErr := root.Remove(name); removeErr != nil && !errors.Is(removeErr, os.ErrNotExist) {
+		return fmt.Errorf("remove previous project fixture %q: %w", name, removeErr)
+	}
+	file, err := root.OpenFile(name, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
+	if err != nil {
+		return fmt.Errorf("create project fixture %q: %w", name, err)
+	}
+	if _, err := file.Write(content); err != nil {
+		_ = file.Close()
+		return fmt.Errorf("write project fixture %q: %w", name, err)
+	}
+	if err := file.Close(); err != nil {
+		return fmt.Errorf("close project fixture %q: %w", name, err)
+	}
+	return nil
+}
+
+func readProjectFixture(suiteRoot, project, name string, sizeLimit int64) ([]byte, fs.FileInfo, error) {
+	if !filepath.IsLocal(name) {
+		return nil, nil, fmt.Errorf("project fixture path %q is not local", name)
+	}
+	root, err := openJourneyProjectRoot(suiteRoot, project)
+	if err != nil {
+		return nil, nil, err
+	}
+	defer func() { _ = root.Close() }()
+	info, err := root.Lstat(name)
+	if err != nil {
+		return nil, nil, err
+	}
+	if !info.Mode().IsRegular() {
+		return nil, nil, fmt.Errorf("project fixture %q is not a regular file", name)
+	}
+	if info.Size() > sizeLimit {
+		return nil, nil, fmt.Errorf("project fixture %q exceeds the %d-byte read limit", name, sizeLimit)
+	}
+	file, err := root.OpenFile(name, os.O_RDONLY|syscall.O_NONBLOCK, 0)
+	if err != nil {
+		return nil, nil, fmt.Errorf("open project fixture %q: %w", name, err)
+	}
+	defer func() { _ = file.Close() }()
+	info, err = file.Stat()
+	if err != nil {
+		return nil, nil, fmt.Errorf("stat project fixture %q: %w", name, err)
+	}
+	if !info.Mode().IsRegular() {
+		return nil, nil, fmt.Errorf("project fixture %q is not a regular file", name)
+	}
+	content, err := io.ReadAll(io.LimitReader(file, sizeLimit+1))
+	if err != nil {
+		return nil, nil, fmt.Errorf("read project fixture %q: %w", name, err)
+	}
+	if int64(len(content)) > sizeLimit {
+		return nil, nil, fmt.Errorf("project fixture %q exceeds the %d-byte read limit", name, sizeLimit)
+	}
+	return content, info, nil
 }
 
 // StepAssertProjectFile waits until the harness wrote name in the project on
@@ -132,29 +237,25 @@ func stepAssertProjectFile(name, content string, budget time.Duration) Step {
 	return AsCheck(Step{
 		Name: strconv.Quote(name) + " is in the project on the host, owned by the host user",
 		Run: func(c *Context) error {
-			filePath := filepath.Join(c.ProjectDir(), name)
 			return pollUntil(budget, stubPollInterval, func() (bool, error) {
-				return projectFileProblem(filePath, content) == nil, nil
+				return projectFileProblem(c.Root, c.ProjectDir(), name, content) == nil, nil
 			}, func() error {
-				return projectFileProblem(filePath, content)
+				return projectFileProblem(c.Root, c.ProjectDir(), name, content)
 			})
 		},
 	})
 }
 
-// projectFileProblem reports why filePath is not a file holding content
-// (trailing whitespace ignored) owned by the current user, or nil.
-func projectFileProblem(filePath, content string) error {
-	data, err := os.ReadFile(filePath)
+// projectFileProblem reports why name does not hold content (trailing
+// whitespace ignored) in the project and owned by the current user.
+func projectFileProblem(suiteRoot, project, name, content string) error {
+	filePath := filepath.Join(project, name)
+	data, info, err := readProjectFixture(suiteRoot, project, name, projectFixtureReadLimit)
 	if err != nil {
 		return fmt.Errorf("%s is not readable on the host: %w", filePath, err)
 	}
 	if got := strings.TrimRight(string(data), " \t\r\n"); got != content {
 		return fmt.Errorf("%s holds %q, want %q", filePath, got, content)
-	}
-	info, err := os.Stat(filePath)
-	if err != nil {
-		return fmt.Errorf("stat %s: %w", filePath, err)
 	}
 	stat, ok := info.Sys().(*syscall.Stat_t)
 	if !ok {

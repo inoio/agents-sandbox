@@ -143,6 +143,58 @@ func TestStepAssertStubServedNeedsAStub(t *testing.T) {
 	}
 }
 
+func TestStepOwnDockerProjectKeepsReusedImageAndCleansFreshImage(t *testing.T) {
+	for _, test := range []struct {
+		name             string
+		reusedRoot       bool
+		buildFails       bool
+		wantError        bool
+		wantCleanupCount int
+	}{
+		{name: "fresh root", wantCleanupCount: 1},
+		{name: "reused root", reusedRoot: true},
+		{name: "fresh root build fails after tag creation", buildFails: true, wantError: true, wantCleanupCount: 1},
+		{name: "reused root build fails", reusedRoot: true, buildFails: true, wantError: true},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			root := t.TempDir()
+			binary := filepath.Join(root, "agents-sandbox")
+			buildScript := "#!/bin/sh\nprintf '%s\\n' \"$@\" > \"$PWD/args\"\n"
+			if test.buildFails {
+				buildScript += "exit 1\n"
+			}
+			if err := os.WriteFile(binary, []byte(buildScript), 0o700); err != nil {
+				t.Fatalf("write fake launcher: %v", err)
+			}
+			tb := &recordingTB{}
+			ctx := &Context{
+				TB: tb, Root: root, RootReused: test.reusedRoot, Binary: binary, Agent: opencode2AgentName,
+			}
+
+			err := StepOwnDockerProject("docker").Run(ctx)
+			if (err != nil) != test.wantError {
+				t.Fatalf("StepOwnDockerProject() error = %v, wantError %t", err, test.wantError)
+			}
+			if !test.wantError {
+				if want := driver.ProjectDir(root, "opencode2-docker"); ctx.Project != want {
+					t.Errorf("Project = %q, want %q", ctx.Project, want)
+				}
+			}
+			if len(tb.cleanups) != test.wantCleanupCount {
+				t.Errorf("registered cleanups = %d, want %d", len(tb.cleanups), test.wantCleanupCount)
+			}
+			project := driver.ProjectDir(root, "opencode2-docker")
+			arguments, err := os.ReadFile(filepath.Join(project, "args"))
+			if err != nil {
+				t.Fatalf("read image build arguments: %v", err)
+			}
+			if !slices.Contains(strings.Fields(string(arguments)), "--docker") {
+				t.Errorf("image build arguments = %q, want --docker", arguments)
+			}
+		})
+	}
+}
+
 func TestWaitForReplySinceNeedsAReplySentAfterThePrompt(t *testing.T) {
 	stub := repliesStub{replies: []string{"stub-reply-1", "stub-reply-2"}}
 

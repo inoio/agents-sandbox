@@ -2,6 +2,7 @@ package driver
 
 import (
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"slices"
@@ -10,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/inoio/agents-sandbox/internal/git"
 	"github.com/inoio/agents-sandbox/internal/hostlock"
 )
 
@@ -35,18 +37,21 @@ func TestSmokeRootStaysShortEnoughForSandboxSockets(t *testing.T) {
 	}
 }
 
-// shortTempDir creates a unique directory under smokeRootBaseDefault. Its path
-// is short enough for a reuse root's derived sandbox control socket, and being
-// unique per invocation keeps a test from sharing (and deleting) a fixed /tmp
-// path another concurrent run uses.
+// shortTempDir creates a unique, symlink-resolved directory under
+// smokeRootBaseDefault. Its path leaves room for a short child under the sandbox
+// socket budget on macOS, where /tmp resolves to /private/tmp.
 func shortTempDir(t *testing.T) string {
 	t.Helper()
-	// mkdtemp (the ResolveSuiteRoot seam) with the short smokeRootBaseDefault,
-	// not t.TempDir: t.TempDir's test-named path under TMPDIR is too long for the
-	// socket budget.
-	dir, err := mkdtemp(smokeRootBaseDefault, smokeRootPrefix+"t-")
+	// mkdtemp (the ResolveSuiteRoot seam) with no prefix under the short
+	// smokeRootBaseDefault, not t.TempDir: t.TempDir's test-named path under
+	// TMPDIR is too long for the socket budget.
+	dir, err := mkdtemp(smokeRootBaseDefault, "")
 	if err != nil {
 		t.Fatalf("create short temp dir: %v", err)
+	}
+	dir, err = filepath.EvalSymlinks(dir)
+	if err != nil {
+		t.Fatalf("resolve short temp dir: %v", err)
 	}
 	t.Cleanup(func() { _ = os.RemoveAll(dir) })
 	return dir
@@ -73,11 +78,18 @@ func TestResolveSuiteRootReusesEnv(t *testing.T) {
 		t.Cleanup(release)
 	}
 
-	t.Setenv(SmokeRootReuseEnv, filepath.Join(t.TempDir(), strings.Repeat("x", sunPathLimit)))
+	tooLongBase, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatalf("resolve long-root fixture base: %v", err)
+	}
+	tooLongRoot := filepath.Join(tooLongBase, strings.Repeat("x", sunPathLimit))
+	t.Setenv(SmokeRootReuseEnv, tooLongRoot)
 	if _, reused, _, err := ResolveSuiteRoot(); err == nil {
 		t.Error("ResolveSuiteRoot = nil error, want a too-long reuse path rejected")
 	} else if reused {
 		t.Error("ResolveSuiteRoot reported a rejected reuse path as reused")
+	} else if want := fmt.Sprintf("%d-byte", len(MsbHomeUnderRoot(tooLongRoot))+sandboxSocketPathSuffix); !strings.Contains(err.Error(), want) {
+		t.Errorf("ResolveSuiteRoot error %q does not report the derived path length %q", err, want)
 	}
 
 	t.Setenv(SmokeRootReuseEnv, "")
@@ -94,20 +106,319 @@ func TestResolveSuiteRootReusesEnv(t *testing.T) {
 	}
 }
 
+func TestResolveSuiteRootRejectsRootsInsideACheckout(t *testing.T) {
+	base := shortTempDir(t)
+	t.Cleanup(func() { _ = os.RemoveAll(base) })
+	if err := os.MkdirAll(filepath.Join(base, ".git"), 0o750); err != nil {
+		t.Fatal(err)
+	}
+
+	reuseRoot := filepath.Join(base, "reuse")
+	t.Setenv(SmokeRootReuseEnv, reuseRoot)
+	if _, reused, release, err := ResolveSuiteRoot(); err == nil ||
+		!strings.Contains(err.Error(), "inside a Git repository") {
+		t.Fatalf(
+			"ResolveSuiteRoot reused checkout path: reused=%t release-present=%t error=%v",
+			reused,
+			release != nil,
+			err,
+		)
+	} else if reused ||
+		release != nil {
+		t.Fatalf("rejected reuse root returned reused=%t release-present=%t", reused, release != nil)
+	}
+	if _, err := os.Stat(reuseRoot); !os.IsNotExist(err) {
+		t.Errorf("rejected reuse root was created inside the checkout (stat error %v)", err)
+	}
+	bareRoot := filepath.Join(base, "b.git")
+	if err := os.MkdirAll(bareRoot, 0o750); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(bareRoot, "config"), []byte("[core]\n\tbare = true\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(bareRoot, "HEAD"), []byte("ref: refs/heads/main\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	bareIdentity, err := git.ResolveIdentity(bareRoot)
+	if err != nil {
+		t.Fatalf("ResolveIdentity(%q): %v", bareRoot, err)
+	}
+	if !bareIdentity.Bare || bareIdentity.WorktreeRoot == "" {
+		t.Fatalf("bare identity = %+v, want Bare and a non-empty WorktreeRoot", bareIdentity)
+	}
+	t.Setenv(SmokeRootReuseEnv, bareRoot)
+	if _, reused, release, err := ResolveSuiteRoot(); err == nil ||
+		!strings.Contains(err.Error(), "inside a Git repository") {
+		t.Fatalf(
+			"ResolveSuiteRoot bare checkout path: reused=%t release-present=%t error=%v",
+			reused,
+			release != nil,
+			err,
+		)
+	} else if reused ||
+		release != nil {
+		t.Fatalf("rejected bare root returned reused=%t release-present=%t", reused, release != nil)
+	}
+
+	originalMkdtemp := mkdtemp
+	called := false
+	mkdtemp = func(rootBase, _ string) (string, error) {
+		called = true
+		created := filepath.Join(rootBase, "fresh")
+		return created, os.Mkdir(created, 0o750)
+	}
+	t.Cleanup(func() { mkdtemp = originalMkdtemp })
+	t.Setenv(SmokeRootReuseEnv, "")
+	t.Setenv(smokeRootBaseEnv, base)
+	if _, reused, release, err := ResolveSuiteRoot(); err == nil ||
+		!strings.Contains(err.Error(), "inside a Git repository") {
+		t.Fatalf(
+			"ResolveSuiteRoot fresh checkout path: reused=%t release-present=%t error=%v",
+			reused,
+			release != nil,
+			err,
+		)
+	} else if reused ||
+		release != nil {
+		t.Fatalf("rejected fresh root returned reused=%t release-present=%t", reused, release != nil)
+	}
+	if called {
+		t.Error("fresh suite root was created below a Git repository before rejection")
+	}
+}
+
+func TestResolveSuiteRootRejectsUnresolvedGitMetadata(t *testing.T) {
+	root := shortTempDir(t)
+	t.Cleanup(func() { _ = os.RemoveAll(root) })
+	gitPointer := filepath.Join(root, ".git")
+	if err := os.WriteFile(gitPointer, []byte("not a gitdir\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	reuseRoot := filepath.Join(root, "cache")
+	t.Setenv(SmokeRootReuseEnv, reuseRoot)
+
+	if _, reused, release, err := ResolveSuiteRoot(); err == nil ||
+		!strings.Contains(err.Error(), "unresolved Git metadata") {
+		t.Fatalf("ResolveSuiteRoot accepted unresolved Git metadata: reused=%t release-present=%t error=%v",
+			reused, release != nil, err)
+	}
+	if _, err := os.Stat(reuseRoot); !os.IsNotExist(err) {
+		t.Errorf("rejected reuse root was created beside unresolved Git metadata (stat error %v)", err)
+	}
+}
+
+func TestResolveSuiteRootRejectsFileAndLoopRoots(t *testing.T) {
+	base := shortTempDir(t)
+	fileRoot := filepath.Join(base, "f")
+	if err := os.WriteFile(fileRoot, []byte("not a directory"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	loopRoot := filepath.Join(base, "l")
+	if err := os.Symlink("l", loopRoot); err != nil {
+		t.Fatal(err)
+	}
+
+	for _, test := range []struct {
+		name        string
+		root        string
+		wantMessage string
+	}{
+		{name: "file", root: fileRoot, wantMessage: "is not a directory"},
+		{
+			name:        "symlink loop",
+			root:        loopRoot,
+			wantMessage: "resolve reuse root symlinks",
+		},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			t.Setenv(SmokeRootReuseEnv, test.root)
+			if _, reused, release, err := ResolveSuiteRoot(); err == nil {
+				t.Fatal("ResolveSuiteRoot accepted an invalid root")
+			} else {
+				if reused || release != nil {
+					t.Errorf("rejected root returned reused=%t release-present=%t", reused, release != nil)
+				}
+				if !strings.Contains(err.Error(), test.wantMessage) {
+					t.Errorf("ResolveSuiteRoot error = %v, want %q", err, test.wantMessage)
+				}
+				if test.name == "symlink loop" && errors.Unwrap(err) == nil {
+					t.Errorf("ResolveSuiteRoot error = %v, want symlink-resolution cause preserved", err)
+				}
+			}
+		})
+	}
+}
+
+func TestResolveSuiteRootRejectsACreatedRootInsideARepository(t *testing.T) {
+	base := shortTempDir(t)
+	checkout := filepath.Join(base, "repo")
+	if err := os.MkdirAll(filepath.Join(checkout, ".git"), 0o750); err != nil {
+		t.Fatal(err)
+	}
+	createdRoot := filepath.Join(checkout, "smoke")
+	if err := os.Mkdir(createdRoot, 0o750); err != nil {
+		t.Fatal(err)
+	}
+	originalMkdtemp := mkdtemp
+	mkdtemp = func(string, string) (string, error) { return createdRoot, nil }
+	t.Cleanup(func() {
+		mkdtemp = originalMkdtemp
+		_ = os.RemoveAll(createdRoot)
+	})
+	t.Setenv(SmokeRootReuseEnv, "")
+	t.Setenv(smokeRootBaseEnv, base)
+
+	_, reused, release, err := ResolveSuiteRoot()
+	if err == nil || !strings.Contains(err.Error(), "inside a Git repository") {
+		t.Fatalf("ResolveSuiteRoot error = %v, want the created repository root refused", err)
+	}
+	if reused || release != nil {
+		t.Errorf("rejected root returned reused=%t release-present=%t", reused, release != nil)
+	}
+	if _, statErr := os.Stat(createdRoot); !os.IsNotExist(statErr) {
+		t.Errorf("rejected created root remains (stat error %v)", statErr)
+	}
+}
+
+func TestResolveSuiteRootReportsFreshRootSymlinkResolutionFailure(t *testing.T) {
+	base := shortTempDir(t)
+	createdRoot := filepath.Join(base, "loop")
+	if err := os.Symlink("loop", createdRoot); err != nil {
+		t.Fatal(err)
+	}
+	originalMkdtemp := mkdtemp
+	mkdtemp = func(string, string) (string, error) { return createdRoot, nil }
+	t.Cleanup(func() { mkdtemp = originalMkdtemp })
+	t.Setenv(SmokeRootReuseEnv, "")
+	t.Setenv(smokeRootBaseEnv, base)
+
+	_, reused, release, err := ResolveSuiteRoot()
+	if err == nil || !strings.Contains(err.Error(), "resolve suite root symlinks") || errors.Unwrap(err) == nil {
+		t.Fatalf("ResolveSuiteRoot error = %v, want wrapped symlink-resolution context", err)
+	}
+	if reused || release != nil {
+		t.Errorf("rejected root returned reused=%t release-present=%t", reused, release != nil)
+	}
+	if _, statErr := os.Lstat(createdRoot); !os.IsNotExist(statErr) {
+		t.Errorf("failed fresh root remains after resolution failure (lstat error %v)", statErr)
+	}
+}
+
+func TestResolveSuiteRootPreservesGitDirectoryResolutionFailure(t *testing.T) {
+	root := shortTempDir(t)
+	gitPointer := "gitdir: " + filepath.Join(root, "missing.git") + "\n"
+	if err := os.WriteFile(filepath.Join(root, ".git"), []byte(gitPointer), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv(SmokeRootReuseEnv, root)
+
+	_, reused, release, err := ResolveSuiteRoot()
+	if !errors.Is(err, os.ErrNotExist) || !strings.Contains(err.Error(), "resolve suite root identity from") {
+		t.Errorf("ResolveSuiteRoot error = %v, want the missing git-dir cause preserved", err)
+	}
+	if reused || release != nil {
+		t.Errorf("rejected root returned reused=%t release-present=%t", reused, release != nil)
+	}
+}
+
+func TestResolveSuiteRootCreatesPrivateReuseRoot(t *testing.T) {
+	base := shortTempDir(t)
+	setUmaskForTest(t, 0)
+	reuseRoot := filepath.Join(base, "reuse")
+	t.Setenv(SmokeRootReuseEnv, reuseRoot)
+
+	root, reused, release, err := ResolveSuiteRoot()
+	if err != nil {
+		t.Fatalf("ResolveSuiteRoot: %v", err)
+	}
+	if release != nil {
+		t.Cleanup(release)
+	}
+	if !reused || root != reuseRoot {
+		t.Fatalf("ResolveSuiteRoot = (%q, reused=%t), want (%q, true)", root, reused, reuseRoot)
+	}
+	info, err := os.Stat(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := info.Mode().Perm(); got != 0o750 {
+		t.Errorf("reuse root mode = %#o, want %#o", got, os.FileMode(0o750))
+	}
+}
+
+func TestGitMetadataEntryFindsTheNearestAncestor(t *testing.T) {
+	root := t.TempDir()
+	if err := os.WriteFile(filepath.Join(root, ".git"), []byte("unresolved"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	directory := filepath.Join(root, "nested", "child")
+	if err := os.MkdirAll(directory, 0o750); err != nil {
+		t.Fatal(err)
+	}
+
+	got, found, err := gitMetadataEntry(directory)
+	if err != nil {
+		t.Fatalf("gitMetadataEntry: %v", err)
+	}
+	if !found || got != root {
+		t.Errorf("gitMetadataEntry = (%q, found=%t), want nearest ancestor %q", got, found, root)
+	}
+}
+
+func TestGitMetadataEntryIgnoresNonDirectoryAncestors(t *testing.T) {
+	file := filepath.Join(t.TempDir(), "not-a-directory")
+	if err := os.WriteFile(file, []byte("file"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	got, found, err := gitMetadataEntry(filepath.Join(file, "child"))
+	if err != nil || found || got != "" {
+		t.Errorf("gitMetadataEntry below a file = (%q, found=%t, err=%v), want no entry and no error", got, found, err)
+	}
+}
+
+func TestResolveSuiteRootCanonicalizesReusedRootSymlinks(t *testing.T) {
+	checkout := shortTempDir(t)
+	t.Cleanup(func() { _ = os.RemoveAll(checkout) })
+	if err := os.MkdirAll(filepath.Join(checkout, ".git"), 0o750); err != nil {
+		t.Fatal(err)
+	}
+	target := shortTempDir(t)
+	t.Cleanup(func() { _ = os.RemoveAll(target) })
+	alias := filepath.Join(checkout, "c")
+	if err := os.Symlink(target, alias); err != nil {
+		t.Fatal(err)
+	}
+
+	wantRoot := filepath.Join(target, "a", "b")
+	t.Setenv(SmokeRootReuseEnv, filepath.Join(alias, "a", "b"))
+	root, reused, release, err := ResolveSuiteRoot()
+	if err != nil {
+		t.Fatalf("ResolveSuiteRoot: %v", err)
+	}
+	t.Cleanup(release)
+	if !reused || root != wantRoot {
+		t.Errorf("ResolveSuiteRoot = (%q, reused=%t), want canonical root %q", root, reused, wantRoot)
+	}
+}
+
 // TestSmokeRootBaseOverride pins that AGENTS_SANDBOX_MSB_ROOT_BASE moves a fresh
 // suite root, so a host whose /tmp is a RAM-backed tmpfs can create roots on a
 // disk-backed base. The mkdtemp seam keeps the returned root short enough for the
 // socket budget regardless of the (necessarily short) base's own length.
 func TestSmokeRootBaseOverride(t *testing.T) {
+	base := shortTempDir(t)
 	originalMkdtemp := mkdtemp
 	t.Cleanup(func() { mkdtemp = originalMkdtemp })
 	var gotBase, gotPrefix string
+	var created string
 	mkdtemp = func(base, prefix string) (string, error) {
 		gotBase, gotPrefix = base, prefix
-		return filepath.Join(base, "root"), nil
+		created = filepath.Join(base, "root")
+		return created, os.Mkdir(created, 0o750)
 	}
-
-	base := shortTempDir(t)
+	t.Cleanup(func() { _ = os.RemoveAll(created) })
 	t.Setenv(SmokeRootReuseEnv, "")
 	t.Setenv(smokeRootBaseEnv, base)
 
@@ -290,7 +601,7 @@ func TestResolveSuiteRootReportsCreateFailures(t *testing.T) {
 			t.Fatal(err)
 		}
 
-		t.Setenv(SmokeRootReuseEnv, filepath.Join(blocker, "child"))
+		t.Setenv(SmokeRootReuseEnv, filepath.Join(blocker, "c"))
 		_, reused, release, err := ResolveSuiteRoot()
 		if err == nil {
 			t.Fatal("ResolveSuiteRoot = nil error, want the create failure reported")

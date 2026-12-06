@@ -17,9 +17,27 @@ import (
 // gets its own project slug, VM, and home volume instead of the agent's shared
 // project, so a VM another journey left running cannot leak into it.
 func StepOwnProject(label string) Step {
-	return Step{Name: "the journey runs on a project of its own (" + label + ")", Run: func(c *Context) error {
+	return stepOwnProject(label, false)
+}
+
+// StepOwnDockerProject moves the journey onto its own project and builds its
+// runner image with the in-VM Docker engine enabled.
+func StepOwnDockerProject(label string) Step {
+	return stepOwnProject(label, true)
+}
+
+func stepOwnProject(label string, docker bool) Step {
+	name := "the journey runs on a project of its own (" + label + ")"
+	if docker {
+		name = "the journey runs on a Docker-enabled project of its own (" + label + ")"
+	}
+	return Step{Name: name, Run: func(c *Context) error {
 		project := driver.ProjectDir(c.Root, c.Agent+"-"+label)
-		if err := driver.BuildProjectImage(c.Root, c.Binary, project, c.Agent); err != nil {
+		tag, err := driver.BuildProjectImage(c.Root, c.Binary, project, c.Agent, docker)
+		if docker && !c.RootReused && tag != "" {
+			c.TB.Cleanup(func() { driver.CleanupRunnerImageTags(c.TB, c.Root, []string{tag}) })
+		}
+		if err != nil {
 			return err
 		}
 		c.Project = project
@@ -51,7 +69,8 @@ func StepPrebuildOwnProjectImage() Step {
 			}
 			c.TB.Cleanup(func() { driver.CleanupRunnerImageTags(c.TB, c.Root, []string{runnerImageTag}) })
 		}
-		return driver.BuildProjectImage(c.Root, c.Binary, projectDir, c.Agent)
+		_, err := driver.BuildProjectImage(c.Root, c.Binary, projectDir, c.Agent, false)
+		return err
 	}}
 }
 

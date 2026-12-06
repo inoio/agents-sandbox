@@ -29,6 +29,106 @@ func ProjectDir(root, name string) string {
 	return filepath.Join(root, projectsDirName, name)
 }
 
+func projectDirWithinRoot(root, name string, create bool) (string, error) {
+	if err := validateProjectName(name); err != nil {
+		return "", err
+	}
+	if err := validateSuiteRootOutsideCheckout(root); err != nil {
+		return "", err
+	}
+	projectsRoot, err := openProjectsDirectory(root, create)
+	if err != nil {
+		return "", err
+	}
+	defer func() { _ = projectsRoot.Close() }()
+	projectsPath := filepath.Join(root, projectsDirName)
+	if err := requireNonRepositoryDirectory(projectsPath, "suite projects directory"); err != nil {
+		return "", err
+	}
+	if err := ensureProjectDirectory(projectsRoot, name, create); err != nil {
+		return "", err
+	}
+	projectDir := ProjectDir(root, name)
+	if err := requireNonRepositoryDirectory(projectDir, "suite project directory"); err != nil {
+		return "", err
+	}
+	return projectDir, nil
+}
+
+func validateProjectName(name string) error {
+	if name == "." || name == ".." || filepath.Base(name) != name {
+		return fmt.Errorf("project name %q is not a local directory name", name)
+	}
+	return nil
+}
+
+func openProjectsDirectory(root string, create bool) (*os.Root, error) {
+	rootDirectory, err := os.OpenRoot(root)
+	if err != nil {
+		return nil, fmt.Errorf("open suite root %s: %w", root, err)
+	}
+	defer func() { _ = rootDirectory.Close() }()
+	if create {
+		if mkdirErr := rootDirectory.Mkdir(
+			projectsDirName,
+			0o750,
+		); mkdirErr != nil &&
+			!errors.Is(mkdirErr, os.ErrExist) {
+			return nil, fmt.Errorf("create projects directory: %w", mkdirErr)
+		}
+	}
+	projectsInfo, err := rootDirectory.Lstat(projectsDirName)
+	if err != nil {
+		return nil, fmt.Errorf("inspect projects directory: %w", err)
+	}
+	if !projectsInfo.IsDir() {
+		return nil, fmt.Errorf("suite projects path %q is not a real directory", projectsDirName)
+	}
+	projectsRoot, err := rootDirectory.OpenRoot(projectsDirName)
+	if err != nil {
+		return nil, fmt.Errorf("open projects directory: %w", err)
+	}
+	return projectsRoot, nil
+}
+
+func ensureProjectDirectory(projectsRoot *os.Root, name string, create bool) error {
+	if create {
+		if mkdirErr := projectsRoot.Mkdir(name, 0o750); mkdirErr != nil && !errors.Is(mkdirErr, os.ErrExist) {
+			return fmt.Errorf("create project directory %q: %w", name, mkdirErr)
+		}
+	}
+	projectInfo, err := projectsRoot.Lstat(name)
+	if err != nil {
+		return fmt.Errorf("inspect project directory %q: %w", name, err)
+	}
+	if !projectInfo.IsDir() {
+		return fmt.Errorf("project path %q is not a real directory", name)
+	}
+	return nil
+}
+
+func requireNonRepositoryDirectory(dir, description string) error {
+	resolvedDir, err := filepath.EvalSymlinks(dir)
+	if err != nil {
+		return fmt.Errorf("resolve %s path %s: %w", description, dir, err)
+	}
+	identity, err := git.ResolveIdentity(resolvedDir)
+	if err != nil {
+		return fmt.Errorf("resolve %s identity for %s: %w", description, resolvedDir, err)
+	}
+	if identity.WorktreeRoot != "" {
+		return fmt.Errorf("%s %s is inside a Git repository", description, dir)
+	}
+	metadataDirectory, found, err := gitMetadataEntry(resolvedDir)
+	if err != nil {
+		return err
+	}
+	if found {
+		return fmt.Errorf("%s %s has unresolved Git metadata at %s", description, dir, metadataDirectory)
+	}
+	return nil
+}
+
 // ProjectAgent is one project dir and the agent its runner image is built for.
 // Docker marks the image built with `--docker` (a docker-enabled VM).
 type ProjectAgent struct {
@@ -74,8 +174,7 @@ func runnerImageTags(root string, pairs []ProjectAgent) ([]string, error) {
 	tags := make([]string, 0, len(pairs))
 	var failures []error
 	for _, pair := range pairs {
-		dir := ProjectDir(root, pair.Project)
-		tag, err := RunnerImageTagForProject(dir, pair.Agent)
+		tag, err := RunnerImageTag(root, pair.Project, pair.Agent)
 		if err != nil {
 			failures = append(failures, err)
 			continue
@@ -83,6 +182,20 @@ func runnerImageTags(root string, pairs []ProjectAgent) ([]string, error) {
 		tags = append(tags, tag)
 	}
 	return tags, errors.Join(failures...)
+}
+
+// RunnerImageTag returns the runner-image tag BuildProjectImage or a prebuild
+// uses for project and agent.
+func RunnerImageTag(root, project, agentName string) (string, error) {
+	dir, err := projectDirWithinRoot(root, project, false)
+	if err != nil {
+		return "", fmt.Errorf("resolve project directory for %s: %w", project, err)
+	}
+	identity, err := git.ResolveIdentity(dir)
+	if err != nil {
+		return "", fmt.Errorf("resolve identity for %s: %w", dir, err)
+	}
+	return naming.DockerImageRef(identity.CheckoutSlug, agentName), nil
 }
 
 // runnerImageRemoveTimeout bounds one docker rmi so a wedged daemon cannot hang
