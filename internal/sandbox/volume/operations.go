@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+	"time"
 
 	"github.com/inoio/agents-sandbox/internal/sandbox/docker"
 	"github.com/inoio/agents-sandbox/internal/sandbox/guest"
@@ -277,12 +278,14 @@ func editVolumesInteractively(
 		ui.Infof("Both volumes mounted in session:")
 		ui.Infof("  Old volume (source):  /src")
 		ui.Infof("  New volume (target):  /dst")
-		ui.Infof("Type 'exit' to finish and return to the host.")
-		spin.Stop()
 		loginShell := loginshell.Ensure(ctx, k, sb.FS(), info.Digest, guest.DefaultUser, ui)
+		ui.Infof("Checking the %s login shell…", loginShell)
 		if err := confirmLoginShell(ctx, sb, loginShell); err != nil {
+			spin.StopError(err)
 			return fmt.Errorf("edit session via %s could not start: %w", loginShell, err)
 		}
+		ui.Infof("Type 'exit' to finish and return to the host.")
+		spin.Stop()
 		exitCode, err := sb.Attach(ctx, loginShell, "-l")
 		if err != nil {
 			return &editSessionPreservedError{shell: loginShell, volume: newVolumeName, cause: err}
@@ -294,14 +297,20 @@ func editVolumesInteractively(
 	})
 }
 
+// loginShellProbeTimeout bounds the login-shell probe, so a login profile that
+// blocks cannot stall volume edit. It matches the short bounded guest probes
+// (containerProbeTimeout, diskProbeTimeout).
+const loginShellProbeTimeout = 10 * time.Second
+
 // confirmLoginShell starts loginShell non-interactively before the interactive
 // attach, distinguishing a shell that cannot start from a session that started
 // and then lost its connection. Only the latter can have transferred files into
 // the replacement volume. A nonzero exit is the shell not starting (a login
 // profile that rejects `-c true`); a launcher-side exec error carries no result,
-// and then there is nothing to attach, so it is a launch failure too.
+// and then there is nothing to attach, so it is a launch failure too. The probe
+// is bounded, so a login profile that blocks cannot stall volume edit.
 func confirmLoginShell(ctx context.Context, sb msb.Sandbox, loginShell string) error {
-	out, err := sb.Exec(ctx, loginShell, []string{"-l", "-c", "true"}, msb.ExecRequest{})
+	out, err := sb.Exec(ctx, loginShell, []string{"-l", "-c", "true"}, msb.ExecRequest{Timeout: loginShellProbeTimeout})
 	if out == nil {
 		return err
 	}

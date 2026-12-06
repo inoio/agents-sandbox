@@ -289,7 +289,7 @@ func connectedImageDigest(
 	switch {
 	case image.MatchesContentID(liveImageRef, plannedDigest):
 		return plannedDigest
-	case recordedDigest != "" && image.MatchesContentID(liveImageRef, recordedDigest):
+	case image.MatchesContentID(liveImageRef, recordedDigest):
 		return recordedDigest
 	default:
 		return ""

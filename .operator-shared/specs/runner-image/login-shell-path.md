@@ -54,8 +54,10 @@ The launcher runs the `dev` account's login shell for `run`, `shell`, and the vo
 digest of the image the **connected VM** actually runs, so an unchanged image is not re-probed on every attach; a
 changed digest resolves again. When this run creates or recreates the VM, that digest is the planned image's. When it
 keeps an existing VM — an image change deferred because another client is attached, for example — it is the digest
-recorded when that VM was created, which can differ from the image this run prepared. An unknown digest (no recorded
-image for a kept VM) bypasses the cache rather than keying a resolution to an image the VM does not run. The
+recorded when that VM was created, which can differ from the image this run prepared. The digest is unknown when
+neither the planned nor the recorded digest matches the live reference (an interrupted image switch that left the
+record stale, or a legacy name-only reference that carries no content id), and that bypasses the cache rather than
+keying a resolution to an image the VM does not run. The
 volume-edit session's throwaway sandbox is created from its own image, so its digest is the image it runs. A
 resolution failure is not remembered, so a transient read error is retried on the next attach. A base that provides
 only a POSIX `sh` works. A missing user, an empty or non-absolute shell, a non-session shell

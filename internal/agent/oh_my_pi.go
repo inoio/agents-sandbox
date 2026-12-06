@@ -121,7 +121,7 @@ func (ohMyPiProfile) CredentialProbes() []string { return nil }
 // AttachCommand loads the launcher overlay, which turns off omp's startup
 // update check: the sandbox pins the baked version and offers upgrades itself.
 // Every forwarded argument is shell-quoted, because the command runs through
-// `bash -c`.
+// the guest login shell (`<shell> -l -c`).
 func (ohMyPiProfile) AttachCommand(_ string, args []string) string {
 	parts := []string{"omp", "--config", ohMyPiLauncherOverlay}
 	parts = append(parts, shellQuoteArgs(args)...)

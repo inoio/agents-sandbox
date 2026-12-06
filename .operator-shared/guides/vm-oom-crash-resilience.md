@@ -88,7 +88,7 @@ the launcher must infer from memory pressure or guest kernel logs, not read from
 ## 2. Host terminal corruption: mechanism and recovery
 
 **The launcher does not own the host terminal; the Rust SDK does, for the duration of `Attach`.**
-`session.runAttach` calls `sb.AttachWith(ctx, "/bin/bash", [...])` over the `internal/sandbox/msb`
+`session.runAttach` calls `sb.AttachWith(ctx, <resolved login shell>, [...])` over the `internal/sandbox/msb`
 seam. For the Unix path the SDK's `sdk/rust/lib/sandbox/attach.rs` (identical at `v0.7.11` and
 `main`) does, in `agent::attach`:
 

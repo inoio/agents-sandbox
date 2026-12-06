@@ -111,7 +111,8 @@ Resulting cache behaviour:
 - Every tool is exposed from **`/opt/agents-sandbox/bin`**, which the runner appends to `PATH` (append, so a base-provided
   binary keeps precedence). Node/npm live under `/opt/agents-sandbox`.
 - The image records its composed `PATH` in **`AGENTS_SANDBOX_IMAGE_PATH`** and installs
-  **`/etc/profile.d/agents-sandbox-path.sh`**. The agent attach and the interactive shell run `/bin/bash -l`, and
+  **`/etc/profile.d/agents-sandbox-path.sh`**. The agent attach and the interactive shell run the `dev` account's login
+  shell (resolved from `/etc/passwd`) with `-l`, and
   `/etc/profile` (Debian and most distributions) *resets* `PATH`, discarding the composed `PATH` (the appended
   `/opt/agents-sandbox/bin`, a project `ENV PATH` toolchain, base sbin dirs). `/etc/profile` sources `/etc/profile.d/*.sh`
   after the reset, so the script re-appends any missing `AGENTS_SANDBOX_IMAGE_PATH` entry; existing entries keep their

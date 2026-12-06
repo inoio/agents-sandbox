@@ -118,7 +118,7 @@ func (kimiCodeProfile) CredentialProbes() []string { return nil }
 func (kimiCodeProfile) EnvIndirectionKey() string { return "api_key_env" }
 
 // AttachCommand forwards every argument shell-quoted, because the command runs
-// through `bash -c`.
+// through the guest login shell (`<shell> -l -c`).
 func (kimiCodeProfile) AttachCommand(_ string, args []string) string {
 	parts := append([]string{"kimi"}, shellQuoteArgs(args)...)
 	return strings.Join(parts, " ")

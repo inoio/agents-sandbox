@@ -140,7 +140,7 @@ func (mistralVibeProfile) ReadBackPaths() []string {
 func (mistralVibeProfile) CredentialProbes() []string { return nil }
 
 // AttachCommand forwards every argument shell-quoted, because the command runs
-// through `bash -c`.
+// through the guest login shell (`<shell> -l -c`).
 func (mistralVibeProfile) AttachCommand(_ string, args []string) string {
 	parts := append([]string{"vibe"}, shellQuoteArgs(args)...)
 	return strings.Join(parts, " ")

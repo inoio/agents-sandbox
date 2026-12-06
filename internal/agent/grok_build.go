@@ -116,7 +116,7 @@ func (grokBuildProfile) ReadBackPaths() []string {
 func (grokBuildProfile) CredentialProbes() []string { return nil }
 
 // AttachCommand forwards every argument shell-quoted, because the command runs
-// through `bash -c`.
+// through the guest login shell (`<shell> -l -c`).
 func (grokBuildProfile) AttachCommand(_ string, args []string) string {
 	parts := append([]string{"grok"}, shellQuoteArgs(args)...)
 	return strings.Join(parts, " ")
