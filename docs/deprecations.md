@@ -16,8 +16,6 @@ profile keeps working with a one-time warning before it is removed.
   prints a **one-time warning** to stderr. A deprecated agent profile stays selectable and warns on every use.
 - The **replacement always wins**: a deprecated form resolves only when its replacement is unset. Setting both is not an
   error.
-- A deprecated project-Dockerfile spelling has no replacement to resolve against, so it warns on **every** ensure that
-  uses the Dockerfile (see [Project Dockerfiles](#project-dockerfiles)).
 - Deprecated forms are **hidden from `--help`** but still honored.
 - A deprecated form survives **at least one minor release** after the release that introduces it, and its removal is
   announced in the release notes. A removal only lands in a minor release, never a patch.
@@ -27,13 +25,6 @@ This list is the current register. It is also recorded in the `Deprecated` secti
 
 | Deprecated form | Replacement | Eligible removal |
 |---|---|---|
-| `--dind` flag, `dind` config key, `AGENTS_SANDBOX_DIND` | `--docker`, `docker`, `AGENTS_SANDBOX_DOCKER` | 0.8.0 |
-| `agents-sandbox/runner-base-dind` base image | `agents-sandbox/runner-base-docker` | 0.8.0 |
-| `# agents-sandbox:dind` Dockerfile marker | `# agents-sandbox:docker` | 0.8.0 |
-| `OPENCODE_SANDBOX_*` environment variables | `AGENTS_SANDBOX_*` | 0.8.0 |
-| `sandbox list --names` | global `-q` / `--quiet` | 0.8.0 |
-| `prune --age` (and `-a`) | `--older-than` | 0.8.0 |
-| `volume migrate` / `reset` / `edit` `--rebuild` | run `agents-sandbox build` first | 0.8.0 |
 | `opencode` (v1) agent profile | `opencode2` | 0.9.0 |
 
 The removal column is an **eligibility floor, not a promise**: a removed form only disappears in a minor release, never a
@@ -54,16 +45,14 @@ working and warns until its removal release; [Agents]({% link configuration/agen
 
 ## Project Dockerfiles
 
-A project Dockerfile enables the Docker engine by itself: a final-stage `# agents-sandbox:docker` marker or a `FROM
-agents-sandbox/runner-base-docker` base turns it on with no launcher config, for a custom base and a managed base alike.
-Explicit `docker` config, `--docker`, or `AGENTS_SANDBOX_DOCKER` overrides that declaration in both directions, including
-turning the engine off when the Dockerfile asks for it. See [Runner Image]({% link runner-image.md %}#docker-in-docker)
-for the precedence and the marker's final-stage scope.
+The Docker engine is enabled by a final-stage `# agents-sandbox:docker` marker or a `FROM
+agents-sandbox/runner-base-docker` base, which turns it on with no launcher config, for a custom base and a managed base
+alike. Explicit `docker` config, `--docker`, or `AGENTS_SANDBOX_DOCKER` overrides that declaration in both directions,
+including turning the engine off when the Dockerfile asks for it. See
+[Runner Image]({% link runner-image.md %}#docker-in-docker) for the precedence and the marker's final-stage scope.
 
-The legacy `dind` spellings still work as deprecated aliases. A project Dockerfile can reference the managed docker base
-or place the injection marker with the legacy `dind` spelling; agents-sandbox accepts both, enables the engine, and warns
-whenever the project Dockerfile is used to ensure the runner image (including when the cached image is reused). Prefer
-the `docker` spelling:
+The removed `dind` spellings no longer enable the engine. A stale `# agents-sandbox:dind` marker now produces a near-miss
+warning naming the `# agents-sandbox:docker` spelling instead of being silently ignored:
 
 ```dockerfile
 FROM agents-sandbox/runner-base-docker

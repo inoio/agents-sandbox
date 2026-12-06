@@ -61,28 +61,12 @@ func TestExecuteRootPreRunResolverError(t *testing.T) {
 	}
 }
 
-// TestExecuteWarnsOnLegacyEnvPrefix verifies that a deprecated
-// OPENCODE_SANDBOX_ variable still resolves and surfaces a warning once.
-func TestExecuteWarnsOnLegacyEnvPrefix(t *testing.T) {
+// TestExecuteIgnoresRemovedLegacyEnvVars pins that the removed
+// OPENCODE_SANDBOX_ prefix and AGENTS_SANDBOX_DIND variable have no effect and
+// emit no deprecation warning.
+func TestExecuteIgnoresRemovedLegacyEnvVars(t *testing.T) {
 	configpathstest.WithMockConfigPaths(t)
 	t.Setenv("OPENCODE_SANDBOX_CPUS", "4")
-	ui := &termiotest.Mock{}
-
-	if err := execute([]string{"version"}, ui); err != nil {
-		t.Fatalf("execute version: %v", err)
-	}
-	found := slices.ContainsFunc(ui.WarnCalls, func(w string) bool {
-		return strings.Contains(w, "OPENCODE_SANDBOX_CPUS")
-	})
-	if !found {
-		t.Errorf("expected deprecation warning mentioning OPENCODE_SANDBOX_CPUS, got %v", ui.WarnCalls)
-	}
-}
-
-// TestExecuteWarnsOnDockerDindAlias verifies the deprecated dind setting
-// surfaces a one-time docker-alias warning.
-func TestExecuteWarnsOnDockerDindAlias(t *testing.T) {
-	configpathstest.WithMockConfigPaths(t)
 	t.Setenv("AGENTS_SANDBOX_DIND", "true")
 	ui := &termiotest.Mock{}
 
@@ -90,10 +74,10 @@ func TestExecuteWarnsOnDockerDindAlias(t *testing.T) {
 		t.Fatalf("execute version: %v", err)
 	}
 	found := slices.ContainsFunc(ui.WarnCalls, func(w string) bool {
-		return strings.Contains(w, "AGENTS_SANDBOX_DIND")
+		return strings.Contains(w, "OPENCODE_SANDBOX_") || strings.Contains(w, "AGENTS_SANDBOX_DIND")
 	})
-	if !found {
-		t.Errorf("expected docker deprecation warning mentioning AGENTS_SANDBOX_DIND, got %v", ui.WarnCalls)
+	if found {
+		t.Errorf("removed legacy env vars must not warn, got %v", ui.WarnCalls)
 	}
 }
 

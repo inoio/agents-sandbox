@@ -185,9 +185,9 @@ would re-derive is not redundant code either: dropping it would ignore an error,
   Note each table entry "`mode.SkipsVM()` → `true`" was an operand removal *of the `&&`*, not a standalone expression
   replacement — once the `&&` is gone no condition mutant is generated at all.
 - **A selector argument that every caller ORs across calls is redundant — drop the parameter.** `hasDockerMarker(data,
-  want)` had exactly two callers, each `OR`-ing the current and legacy forms (`... dockerMarker`) `|| (... legacyDockerMarker)`,
-  so its `ok && marker == want` was equivalent to `marker != ""`: any match satisfied both calls' `OR`. Returning "any
-  marker" and dropping `want` deleted four unfalsifiable mutants (the `ok` removal, `&&`→`||`, `marker == want`→`true`, and
+  want)` had exactly two callers, each `OR`-ing the current and former marker forms, so its `ok && marker == want` was
+  equivalent to `marker != ""`: any match satisfied both calls' `OR`. Returning "any marker" and dropping `want` deleted
+  four unfalsifiable mutants (the `ok` removal, `&&`→`||`, `marker == want`→`true`, and
   the `==`→`!=` negation) instead of recording them.
 - **A later strip or short-circuit can make an earlier one unobservable, so hand-apply before recording.** In
   `internal/git`, `lastPathSegment`'s `://` strip, its `>= 0` bounds, and its `+3` arithmetic are all masked by the

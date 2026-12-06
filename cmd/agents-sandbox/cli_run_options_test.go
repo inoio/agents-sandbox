@@ -60,9 +60,6 @@ func TestRunAndShellHaveDockerFlags(t *testing.T) {
 		if flag := foundCmd.Flags().Lookup(flagDocker); flag == nil {
 			t.Errorf("%s command must have --docker flag", name)
 		}
-		if flag := foundCmd.Flags().Lookup(flagDind); flag == nil {
-			t.Errorf("%s command must keep the deprecated --dind alias", name)
-		}
 	}
 }
 

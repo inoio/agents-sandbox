@@ -9,19 +9,6 @@ import (
 	"github.com/inoio/agents-sandbox/internal/upgrade"
 )
 
-// LegacyEnvVars returns the deprecated-prefix environment variables that were
-// in effect (their AGENTS_SANDBOX_ counterpart was unset) when the resolver
-// was built, so the CLI can warn once.
-func (r *Resolver) LegacyEnvVars() []string {
-	return r.legacyEnv
-}
-
-// DockerLegacyAlias returns the deprecated dind source that was in effect
-// (empty when the canonical docker setting is used), so the CLI can warn once.
-func (r *Resolver) DockerLegacyAlias() string {
-	return r.dockerLegacy
-}
-
 // Slug returns the config slug the resolver was built for. A config write must
 // target this slug so it lands in a layer the resolver actually reads. A nil
 // resolver reports an empty slug (the caller then falls back to its own).

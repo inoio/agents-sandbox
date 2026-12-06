@@ -109,19 +109,19 @@ itself. Since agents-sandbox no longer requires the system-wide `msb` command,
 you can also uninstall a system-wide microsandbox the way you installed it.
 To remove agents-sandbox itself, see [Uninstalling]({% link install/uninstall.md %}).
 
-## A footnote: renamed flags and commands
+## A footnote: completed renames
 
-These renames are a footnote to 0.6, not one of its headline stories. The
-old forms still work with a one-time warning;
-[Deprecations]({% link deprecations.md %}) has the full table and removal
-targets.
+These renames are a footnote to 0.6, not one of its headline stories. The old
+forms were removed in a later minor release and now fail as unknown rather than
+resolving with a warning; [Deprecations]({% link deprecations.md %}) has the
+current register.
 
-- `--dind` / `dind` / `AGENTS_SANDBOX_DIND` → `--docker` / `docker` / `AGENTS_SANDBOX_DOCKER`
-- the `OPENCODE_SANDBOX_*` environment-variable prefix → `AGENTS_SANDBOX_*`
-- `sandbox list --names` → the global `-q` / `--quiet`
-- `prune --age` (and `-a`) → `--older-than`
-- `--opencode-version` → `--agent-version` (the alias was removed in 0.7.0)
-- `volume migrate|reset|edit --rebuild` → run `agents-sandbox build` first
+- `--dind` / `dind` / `AGENTS_SANDBOX_DIND` → `--docker` / `docker` / `AGENTS_SANDBOX_DOCKER` (removed in 0.8.0)
+- the `OPENCODE_SANDBOX_*` environment-variable prefix → `AGENTS_SANDBOX_*` (removed in 0.8.0)
+- `sandbox list --names` → the global `-q` / `--quiet` (removed in 0.8.0)
+- `prune --age` (and `-a`) → `--older-than` (removed in 0.8.0)
+- `--opencode-version` → `--agent-version` (removed in 0.7.0)
+- `volume migrate|reset|edit --rebuild` → run `agents-sandbox build` first (removed in 0.8.0)
 
 One behaviour changed rather than being aliased: `prune` and its `image`,
 `volume`, and `sandbox` subcommands now ask for confirmation before removing

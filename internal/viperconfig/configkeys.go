@@ -32,16 +32,8 @@ type configKey struct {
 var configKeysDerived = deriveConfigKeys()
 
 // configBindKeys are the keys bindConfigFlags offers to viper. It is the whole
-// derived set; bindConfigFlags skips keys with no matching flag. The deprecated
-// dind alias is deliberately absent: its --dind flag is handled by runoptions,
-// and binding it would make IsSet("dind") always true, turning the dind
-// precedence check into a spurious deprecation warning.
+// derived set; bindConfigFlags skips keys with no matching flag.
 var configBindKeys = configKeyNames(configKeysDerived)
-
-// configEnvKeys are the keys bound to the AGENTS_SANDBOX_<KEY> env vars (and
-// the deprecated OPENCODE_SANDBOX_<KEY> aliases): the derived set plus KeyDind,
-// the deprecated docker alias that has no Config field.
-var configEnvKeys = slices.Concat(configBindKeys, []string{KeyDind})
 
 // notifyEnvKeys are the notify.* keys. They are not in the derived set because
 // Notify is decoded outside viper (mapstructure:"-"), yet each has a documented
@@ -57,12 +49,11 @@ var notifyEnvKeys = []string{
 	keyNotifyOnDoneCommandsRunning,
 }
 
-// envKeys are every key bound to an environment variable: the derived set
-// (plus the deprecated dind alias) and the notify dotted keys. NewResolver
-// binds each to AGENTS_SANDBOX_<KEY> and the deprecated OPENCODE_SANDBOX_<KEY>
-// alias explicitly; it does not use viper's AutomaticEnv, which would resolve
-// any key (including config-file-only ones) from the environment.
-var envKeys = slices.Concat(configEnvKeys, notifyEnvKeys)
+// envKeys are every key bound to an environment variable: the derived set and
+// the notify dotted keys. NewResolver binds each to AGENTS_SANDBOX_<KEY>
+// explicitly; it does not use viper's AutomaticEnv, which would resolve any key
+// (including config-file-only ones) from the environment.
+var envKeys = slices.Concat(configBindKeys, notifyEnvKeys)
 
 // configKeyKinds maps a derived key to its Config field's Go kind.
 var configKeyKinds = func() map[string]reflect.Kind {

@@ -235,8 +235,8 @@ func TestImageBuildNounFormExists(t *testing.T) {
 
 func TestCLILogLevelFlagSetsLevel(t *testing.T) {
 	for _, args := range [][]string{
-		{"prune", "--age", "1m", "--log-level", "verbose", "--yes"},
-		{"prune", "--age", "1m", "-l", "verbose", "--yes"},
+		{"prune", "--older-than", "1m", "--log-level", "verbose", "--yes"},
+		{"prune", "--older-than", "1m", "-l", "verbose", "--yes"},
 	} {
 		t.Run(strings.Join(args, "_"), func(t *testing.T) {
 			configpathstest.WithMockConfigPaths(t)
@@ -266,7 +266,7 @@ func TestCLIPersistentYesAffectsUIAfterSubcommand(t *testing.T) {
 	dockertest.WithNoopDockerMock(t)
 
 	root := buildRootCmd(ui)
-	root.SetArgs([]string{"prune", "--age", "1m", "-n", "-y"})
+	root.SetArgs([]string{"prune", "--older-than", "1m", "-n", "-y"})
 
 	if err := root.Execute(); err != nil {
 		t.Fatalf("unexpected error: %v", err)
@@ -278,8 +278,8 @@ func TestCLIPersistentYesAffectsUIAfterSubcommand(t *testing.T) {
 
 func TestCLIQuietFlagSetsQuiet(t *testing.T) {
 	for _, args := range [][]string{
-		{"prune", "--age", "1m", "--quiet", "--yes"},
-		{"prune", "--age", "1m", "-q", "--yes"},
+		{"prune", "--older-than", "1m", "--quiet", "--yes"},
+		{"prune", "--older-than", "1m", "-q", "--yes"},
 	} {
 		t.Run(strings.Join(args, "_"), func(t *testing.T) {
 			configpathstest.WithMockConfigPaths(t)
@@ -309,7 +309,7 @@ func TestCLIQuietFlagFalseByDefault(t *testing.T) {
 	dockertest.WithNoopDockerMock(t)
 
 	root := buildRootCmd(ui)
-	root.SetArgs([]string{"prune", "--age", "1m", "--yes"})
+	root.SetArgs([]string{"prune", "--older-than", "1m", "--yes"})
 
 	if err := root.Execute(); err != nil {
 		t.Fatalf("unexpected error: %v", err)

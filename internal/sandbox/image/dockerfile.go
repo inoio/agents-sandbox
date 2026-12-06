@@ -18,13 +18,11 @@ import (
 	"github.com/inoio/agents-sandbox/internal/termio"
 )
 
-// managedBaseRef, managedBaseDindRef, and managedBaseDockerRef are the base
-// image references recognized in a project Dockerfile's final stage. They are
-// replaced with the embedded base tools block; the docker variants also imply
-// docker support. The -dind spelling is the deprecated alias of -docker.
+// managedBaseRef and managedBaseDockerRef are the base image references
+// recognized in a project Dockerfile's final stage. They are replaced with the
+// embedded base tools block; the docker variant also implies docker support.
 const (
 	managedBaseRef       = "agents-sandbox/runner-base"
-	managedBaseDindRef   = "agents-sandbox/runner-base-dind"
 	managedBaseDockerRef = "agents-sandbox/runner-base-docker"
 )
 
@@ -251,13 +249,9 @@ const (
 	dockerVersion = "29.10.1"
 )
 
-// dockerMarker and legacyDockerMarker are the comment lines a project
-// Dockerfile can place in its final stage to control where the thin docker
-// copy/adopt block runs. The dind spelling is the deprecated alias.
-const (
-	dockerMarker       = "# agents-sandbox:docker"
-	legacyDockerMarker = "# agents-sandbox:dind"
-)
+// dockerMarker is the comment line a project Dockerfile can place in its final
+// stage to control where the thin docker copy/adopt block runs.
+const dockerMarker = "# agents-sandbox:docker"
 
 // DockerfileDiagnostics is the classified result for one project Dockerfile:
 // the effective capability, its source, and at most one message per offending
@@ -279,8 +273,10 @@ func DiagnoseDockerfile(project []byte, setting options.DockerSetting) Dockerfil
 
 // nearMissDockerMarker reports whether a trimmed line looks like an injection
 // marker but is not the exact spelling: a comment naming the sandbox namespace
-// and docker/dind. Exact match enables (case-sensitive); lenient detection
-// warns (case-insensitive), so a case variant is still surfaced.
+// and docker/dind. The "dind" token also catches the removed legacy marker, so
+// a stale "# agents-sandbox:dind" warns instead of being silently ignored.
+// Exact match enables (case-sensitive); lenient detection warns
+// (case-insensitive), so a case variant is still surfaced.
 func nearMissDockerMarker(line string) bool {
 	if !strings.HasPrefix(line, "#") {
 		return false
@@ -309,25 +305,23 @@ func EmitProjectDockerfileDiagnostics(ui termio.Logger, project []byte, setting 
 }
 
 // dockerMarkerKind reports whether line, ignoring surrounding whitespace, is
-// the current or legacy docker injection marker, returning the matched marker.
-// It is the single place the marker comparison lives, shared by the diagnostic
-// scan and firstMarkerIndex so the two cannot drift.
+// the docker injection marker, returning the matched marker. It is the single
+// place the marker comparison lives, shared by the diagnostic scan and
+// firstMarkerIndex so the two cannot drift.
 func dockerMarkerKind(line string) (string, bool) {
 	marker := strings.TrimSpace(line)
-	switch marker {
-	case dockerMarker, legacyDockerMarker:
+	if marker == dockerMarker {
 		return marker, true
-	default:
-		return "", false
 	}
+	return "", false
 }
 
 // firstMarkerIndex returns the index in the final-stage body's lines of the
 // first top-level line at or after bodyStart carrying a docker injection marker,
-// current or legacy, or -1. Heredoc bodies are skipped, so marker text copied
-// into a file is not read as a marker. It reads the one shared walk's top-level
-// indices instead of re-lexing the body, translating the marker's file index
-// into the body's line space (body line i is file line bodyStart+i).
+// or -1. Heredoc bodies are skipped, so marker text copied into a file is not
+// read as a marker. It reads the one shared walk's top-level indices instead of
+// re-lexing the body, translating the marker's file index into the body's line
+// space (body line i is file line bodyStart+i).
 func firstMarkerIndex(lines [][]byte, topLevelLines []int, bodyStart int) int {
 	for _, i := range topLevelLines {
 		if i < bodyStart {

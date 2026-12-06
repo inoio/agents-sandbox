@@ -98,11 +98,6 @@ func TestRenderDockerfileBuilds(t *testing.T) {
 			[]byte("FROM agents-sandbox/runner-base-docker:latest\nRUN echo managed\n"),
 			dockerOff,
 		},
-		{
-			"managed-base-dind-implied",
-			[]byte("FROM agents-sandbox/runner-base-dind:latest\nRUN echo managed\n"),
-			dockerOff,
-		},
 		// #143: the image build's downloads run on the tool base, so a custom
 		// base needs no tar; curl is installed only because the daemon agent's
 		// in-VM runtime tool (curl) is checked at build time.

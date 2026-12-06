@@ -56,7 +56,6 @@ func registerRunFlags(cmd *cobra.Command) {
 	cmd.Flags().String(FlagDiskSize, "", "disk-size")
 	cmd.Flags().String(FlagWorkspaceQuota, "16G", "workspace-quota")
 	cmd.Flags().Bool("docker", false, "docker")
-	cmd.Flags().Bool("dind", false, "dind")
 }
 
 // newRunCommand builds a "run"-style command (no --root flag).
@@ -832,78 +831,6 @@ func TestResolveDockerSettingFromConfigExplicitOff(t *testing.T) {
 	}
 }
 
-func TestBuildDeprecatedDindFlag(t *testing.T) {
-	cmd := newRunCommand()
-	if err := cmd.Flags().Set("dind", "true"); err != nil {
-		t.Fatalf("set dind: %v", err)
-	}
-	opts, err := Build(viperconfig.NewResolverWithConfig(viperconfig.Config{}).Config(), cmd, &termiotest.Mock{})
-	if err != nil {
-		t.Fatalf("Build: %v", err)
-	}
-	if !opts.Docker.Enabled {
-		t.Error("opts.Docker.Enabled = false, want true from the deprecated --dind flag")
-	}
-}
-
-func TestBuildDockerFlagWinsOverDind(t *testing.T) {
-	cmd := newRunCommand()
-	if err := cmd.Flags().Set("dind", "true"); err != nil {
-		t.Fatalf("set dind: %v", err)
-	}
-	if err := cmd.Flags().Set("docker", "false"); err != nil {
-		t.Fatalf("set docker: %v", err)
-	}
-	opts, err := Build(viperconfig.NewResolverWithConfig(viperconfig.Config{}).Config(), cmd, &termiotest.Mock{})
-	if err != nil {
-		t.Fatalf("Build: %v", err)
-	}
-	if opts.Docker.Enabled {
-		t.Error("opts.Docker.Enabled = true, want --docker to win over --dind")
-	}
-}
-
-// The deprecation policy's "replacement wins" rule holds across layers: the
-// canonical docker config key beats the deprecated --dind flag, so the run path
-// resolves dind only when no docker source is set at all.
-func TestBuildDindFlagLosesToDockerConfig(t *testing.T) {
-	configpathstest.WithMockConfigPaths(t)
-	testutil.WriteYAML(t, configpaths.Get().UserConfigDir(), "config.yaml", map[string]any{"docker": false})
-
-	cmd := newRunCommand()
-	if err := cmd.Flags().Set("dind", "true"); err != nil {
-		t.Fatalf("set dind: %v", err)
-	}
-	r := mustResolver(t, cmd)
-	opts, err := Build(r.Config(), cmd, &termiotest.Mock{})
-	if err != nil {
-		t.Fatalf("Build: %v", err)
-	}
-	if want := (options.DockerSetting{Enabled: false, Explicit: true}); opts.Docker != want {
-		t.Errorf("opts.Docker = %+v, want %+v", opts.Docker, want)
-	}
-}
-
-// AGENTS_SANDBOX_DOCKER is the canonical env spelling, so it beats a
-// deprecated --dind flag in either direction.
-func TestBuildDindFlagLosesToDockerEnv(t *testing.T) {
-	configpathstest.WithMockConfigPaths(t)
-	t.Setenv("AGENTS_SANDBOX_DOCKER", "true")
-
-	cmd := newRunCommand()
-	if err := cmd.Flags().Set("dind", "false"); err != nil {
-		t.Fatalf("set dind: %v", err)
-	}
-	r := mustResolver(t, cmd)
-	opts, err := Build(r.Config(), cmd, &termiotest.Mock{})
-	if err != nil {
-		t.Fatalf("Build: %v", err)
-	}
-	if want := (options.DockerSetting{Enabled: true, Explicit: true}); opts.Docker != want {
-		t.Errorf("opts.Docker = %+v, want %+v", opts.Docker, want)
-	}
-}
-
 func TestBuildAgentVersionFlag(t *testing.T) {
 	configpathstest.WithMockConfigPaths(t)
 	cmd := newRunCommand()
@@ -1521,9 +1448,7 @@ func TestBuildNoticesExperimentalAgents(t *testing.T) {
 func TestBuildWarnsWhenADeprecatedAgentIsSelected(t *testing.T) {
 	for _, name := range agent.Names() {
 		t.Run(name, func(t *testing.T) {
-			for _, key := range []string{notifyEnvVar, legacyNotifyEnvVar} {
-				t.Setenv(key, "")
-			}
+			t.Setenv(notifyEnvVar, "")
 			cmd := newRunCommand()
 			if err := cmd.Flags().Set(FlagAgent, name); err != nil {
 				t.Fatalf("set agent: %v", err)
@@ -1840,39 +1765,6 @@ func TestBuildNotifyInvalidValue(t *testing.T) {
 	}
 }
 
-func TestBuildNotifyLegacyEnvOverridesConfig(t *testing.T) {
-	t.Setenv(legacyNotifyEnvVar, "audio")
-	ui := &termiotest.Mock{}
-	r := viperconfig.NewResolverWithConfig(viperconfig.Config{Notify: viperconfig.NotifyConfig{
-		Desktop: true,
-		Audio:   notify.AudioSystem,
-		OnInput: true, OnDone: true, OnError: true,
-	}})
-	cmd := newRunCommand()
-	opts, err := Build(r.Config(), cmd, ui)
-	if err != nil {
-		t.Fatalf("Build: %v", err)
-	}
-	if opts.Notify.Desktop || opts.Notify.Audio != notify.AudioSystem {
-		t.Errorf("legacy env override audio: got %+v, want desktop off audio system", opts.Notify)
-	}
-}
-
-func TestBuildNotifyAgentsEnvTakesPrecedenceOverLegacy(t *testing.T) {
-	t.Setenv(notifyEnvVar, "audio")
-	t.Setenv(legacyNotifyEnvVar, "desktop")
-	ui := &termiotest.Mock{}
-	r := viperconfig.NewResolverWithConfig(viperconfig.Config{})
-	cmd := newRunCommand()
-	opts, err := Build(r.Config(), cmd, ui)
-	if err != nil {
-		t.Fatalf("Build: %v", err)
-	}
-	if opts.Notify.Desktop || opts.Notify.Audio != notify.AudioSystem {
-		t.Errorf("AGENTS_ should win: got %+v, want desktop off audio system", opts.Notify)
-	}
-}
-
 func TestBuildNotifyRejectedForInteractiveAgent(t *testing.T) {
 	ui := &termiotest.Mock{}
 	cmd := newRunCommand()
@@ -1996,28 +1888,12 @@ func TestBuildPropagatesConfigResourceLimits(t *testing.T) {
 	}
 }
 
-// ResolveDockerSetting tolerates a command that never registered --dind.
-func TestResolveDockerSettingWithoutDindFlag(t *testing.T) {
+// ResolveDockerSetting tolerates a command that never registered --docker.
+func TestResolveDockerSettingWithoutDockerFlag(t *testing.T) {
 	got := ResolveDockerSetting(&cobra.Command{Use: "run"}, nil)
 
 	if got != (options.DockerSetting{}) {
 		t.Errorf("ResolveDockerSetting = %+v; want the zero setting", got)
-	}
-}
-
-// ResolveDockerSetting tolerates a command that registered --dind but not the
-// canonical --docker flag.
-func TestResolveDockerSettingWithoutDockerFlag(t *testing.T) {
-	cmd := &cobra.Command{Use: "run"}
-	cmd.Flags().Bool("dind", false, "")
-	if err := cmd.Flags().Set("dind", "true"); err != nil {
-		t.Fatalf("set dind: %v", err)
-	}
-
-	got := ResolveDockerSetting(cmd, nil)
-
-	if !got.Enabled || !got.Explicit {
-		t.Errorf("ResolveDockerSetting = %+v; want enabled and explicit from the deprecated --dind flag", got)
 	}
 }
 

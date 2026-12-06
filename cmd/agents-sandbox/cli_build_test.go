@@ -148,9 +148,6 @@ func TestBuildCommandHasDockerFlags(t *testing.T) {
 	if flag := foundCmd.Flags().Lookup(flagDocker); flag == nil {
 		t.Error("build command must have --docker flag")
 	}
-	if flag := foundCmd.Flags().Lookup(flagDind); flag == nil {
-		t.Error("build command must keep the deprecated --dind alias")
-	}
 }
 
 func TestBuildCommandHasAgentVersionFlag(t *testing.T) {
@@ -418,22 +415,6 @@ func TestBuildDockerfileCommand(t *testing.T) {
 		)
 
 		t.Run(
-			fmt.Sprintf("%s --dind (deprecated) adds the docker stage", strings.Join(commands, " ")),
-			func(t *testing.T) {
-				cmd, ui := setupCommandFixtures(t, append(commands, "--dind")...)
-
-				if err := cmd.Execute(); err != nil {
-					t.Fatalf("unexpected error: %v", err)
-				}
-
-				out := ui.StdOutBuffer.String()
-				if !strings.Contains(out, "agents-sandbox-docker") {
-					t.Errorf("dockerfile output with deprecated --dind must contain the docker stage; got:\n%s", out)
-				}
-			},
-		)
-
-		t.Run(
 			fmt.Sprintf("%s does not invoke docker", strings.Join(commands, " ")),
 			func(t *testing.T) {
 				cmd, ui := setupCommandFixtures(t, commands...)
@@ -458,9 +439,6 @@ func TestBuildDockerfileCommandHasDockerFlags(t *testing.T) {
 	}
 	if flag := foundCmd.Flags().Lookup(flagDocker); flag == nil {
 		t.Error("build dockerfile command must have --docker flag")
-	}
-	if flag := foundCmd.Flags().Lookup(flagDind); flag == nil {
-		t.Error("build dockerfile command must keep the deprecated --dind alias")
 	}
 	if flag := foundCmd.Flags().Lookup(flagAgent); flag == nil {
 		t.Error("build dockerfile command must have --agent flag")
@@ -503,11 +481,10 @@ func TestBuildDockerfileCommandReportsReservedAlias(t *testing.T) {
 	}
 }
 
-// TestResolveBuildDockerSetting pins the build's docker/dind precedence, the
-// same one the run path uses: --docker beats the deprecated --dind, either flag
-// beats the config, and a config value is explicit too, so a `docker: false`
-// overrides a project-Dockerfile content signal. Without any source docker is
-// off and not explicit.
+// TestResolveBuildDockerSetting pins the build's docker precedence, the same
+// one the run path uses: the --docker flag beats the config, and a config value
+// is explicit too, so a `docker: false` overrides a project-Dockerfile content
+// signal. Without any source docker is off and not explicit.
 func TestResolveBuildDockerSetting(t *testing.T) {
 	cases := []struct {
 		name   string
@@ -522,27 +499,11 @@ func TestResolveBuildDockerSetting(t *testing.T) {
 			want:  options.DockerSetting{Enabled: true, Explicit: true},
 		},
 		{
-			name:  "deprecated --dind",
-			flags: map[string]string{flagDind: "true"},
-			want:  options.DockerSetting{Enabled: true, Explicit: true},
-		},
-		{
-			name:  "--docker beats --dind",
-			flags: map[string]string{flagDind: "true", flagDocker: "false"},
-			want:  options.DockerSetting{Explicit: true},
-		},
-		{
 			name:   "config on",
 			config: map[string]any{"docker": true},
 			want:   options.DockerSetting{Enabled: true, Explicit: true},
 		},
 		{name: "config off", config: map[string]any{"docker": false}, want: options.DockerSetting{Explicit: true}},
-		{
-			name:   "config off beats --dind",
-			flags:  map[string]string{flagDind: "true"},
-			config: map[string]any{"docker": false},
-			want:   options.DockerSetting{Explicit: true},
-		},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {

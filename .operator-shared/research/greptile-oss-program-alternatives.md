@@ -6,7 +6,7 @@ read_if: Evaluating Greptile's open-source program, its credit change, or AI cod
 # Greptile's open-source program and alternatives
 
 Research note, compiled 29 Nov 2026. This repo runs two AI reviewers as peers: Greptile via
-`.agents/skills/greptile-review/`, and CodeRabbit via `.coderabbit.yaml` (adopted alongside Greptile -
+`.agents/skills/correctness-review/`, and CodeRabbit via `.coderabbit.yaml` (adopted alongside Greptile -
 see `guides/ai-code-review.md`), so a change to either vendor's free open-source terms is material here.
 
 ## Verification of the Greptile claim
@@ -262,7 +262,7 @@ every vendor benchmark as directional — each vendor runs its own and comes out
 | Git hosts | GitHub, GitLab, Bitbucket, Azure DevOps | GitHub, GitLab |
 
 For this repo, CodeRabbit's OSS offer has no gate; Greptile's needs 50 OSI stars. Both are in use here as
-peers: Greptile via `.agents/skills/greptile-review/`, CodeRabbit via `.coderabbit.yaml` - see
+peers: Greptile via `.agents/skills/correctness-review/`, CodeRabbit via `.coderabbit.yaml` - see
 `guides/ai-code-review.md`.
 
 ### Paid pricing
