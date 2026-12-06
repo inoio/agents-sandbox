@@ -67,7 +67,7 @@ func resolveAgent(name string) (agent.Agent, error) {
 		return nil, fmt.Errorf(
 			"unknown agent %q: must be one of %s",
 			name,
-			strings.Join(agent.Names(), ", "),
+			strings.Join(agent.AdvertisedNames(), ", "),
 		)
 	}
 	a, _ := agent.Lookup(name)

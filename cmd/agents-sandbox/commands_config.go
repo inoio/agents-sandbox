@@ -247,7 +247,7 @@ func configAgentFor(c *cobra.Command, args []string) (agent.Agent, error) {
 	}
 	a, ok := agent.Lookup(name)
 	if !ok {
-		return nil, fmt.Errorf("unknown agent %q: must be one of %s", name, strings.Join(agent.Names(), ", "))
+		return nil, fmt.Errorf("unknown agent %q: must be one of %s", name, strings.Join(agent.AdvertisedNames(), ", "))
 	}
 	return a, nil
 }

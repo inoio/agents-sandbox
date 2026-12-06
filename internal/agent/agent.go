@@ -101,11 +101,27 @@ func Lookup(name string) (Agent, bool) {
 	return a, ok
 }
 
-// Names returns the canonical names of all registered agents, sorted.
+// Names returns the canonical names of all registered agents, sorted. It
+// includes deprecated profiles so they stay selectable.
 func Names() []string {
 	names := make([]string, 0, len(registry))
 	for n := range registry {
 		names = append(names, n)
+	}
+	sort.Strings(names)
+	return names
+}
+
+// AdvertisedNames returns the canonical names of the agents a user is offered,
+// sorted. It omits a deprecated profile, which stays selectable through Lookup
+// and Names until its removal release.
+func AdvertisedNames() []string {
+	names := make([]string, 0, len(registry))
+	for name, profile := range registry {
+		if _, deprecated := profile.(Deprecated); deprecated {
+			continue
+		}
+		names = append(names, name)
 	}
 	sort.Strings(names)
 	return names

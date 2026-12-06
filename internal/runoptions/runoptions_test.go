@@ -1324,6 +1324,9 @@ func TestBuildUnknownAgent(t *testing.T) {
 	if want := "unknown agent"; !strings.Contains(err.Error(), want) {
 		t.Errorf("error = %q; want to contain %q", err, want)
 	}
+	if want := "must be one of " + strings.Join(agent.AdvertisedNames(), ", "); !strings.Contains(err.Error(), want) {
+		t.Errorf("error = %q; want the advertised agents %q", err, want)
+	}
 }
 
 // Build resolves the selected agent once into RunOptions.ResolvedAgent, so

@@ -433,8 +433,12 @@ func TestConfigAgentAmbiguousFlagAndPositional(t *testing.T) {
 
 func TestConfigAgentUnknownAgent(t *testing.T) {
 	cmd, _ := setupCommandFixtures(t, "config", "agent", "bogus")
-	if err := cmd.Execute(); err == nil {
+	err := cmd.Execute()
+	if err == nil {
 		t.Fatal("expected an error for an unknown agent")
+	}
+	if want := "must be one of " + strings.Join(agent.AdvertisedNames(), ", "); !strings.Contains(err.Error(), want) {
+		t.Errorf("error = %q; want the advertised agents %q", err, want)
 	}
 }
 
