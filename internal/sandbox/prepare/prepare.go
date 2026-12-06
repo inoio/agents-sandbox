@@ -208,7 +208,7 @@ func PrepareSandbox(
 		}},
 		{ID: lifecycle.ResolveVersion, Run: func() error {
 			var err error
-			version, err = resolveVersionStage(ctx, paths, dclient, session, opts, ui)
+			version, err = resolveVersionStage(ctx, dclient, session, opts, ui)
 			return err
 		}},
 		{ID: lifecycle.EnsureImage, Run: func() error {
@@ -379,15 +379,13 @@ type versionDecision struct {
 // resolveBuildVersion for the decision rules.
 func resolveVersionStage(
 	ctx context.Context,
-	paths configpaths.ConfigPaths,
 	dclient docker.Client,
 	session sessionIdentity,
 	opts options.RunOptions,
 	ui termio.UI,
 ) (versionDecision, error) {
-	agentVersion, shallUpgrade, offeredVersion, err := determineAgentVersion(
+	agentVersion, shallUpgrade, offeredVersion, err := resolveBuildVersion(
 		ctx,
-		paths,
 		dclient,
 		session.key,
 		session.agent,
@@ -729,22 +727,6 @@ func resolveSessionIdentity(
 		return agent.Resolved{}, git.Identity{}, vm.IdentityAdoption{}, err
 	}
 	return a, identity, adoption, nil
-}
-
-// determineAgentVersion decides the agent version for the run: the upgrade
-// decision, which may offer a rebuild up front and fold the legacy updater
-// state.
-func determineAgentVersion(
-	ctx context.Context,
-	paths configpaths.ConfigPaths,
-	dclient docker.Client,
-	k state.Key,
-	a agent.Resolved,
-	ui termio.UI,
-	opts options.RunOptions,
-) (string, bool, string, error) {
-	migrateLegacyUpdaterState(paths, ui)
-	return resolveBuildVersion(ctx, dclient, k, a, ui, opts)
 }
 
 func buildOptions(

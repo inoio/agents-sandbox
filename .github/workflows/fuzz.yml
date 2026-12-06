@@ -2,8 +2,8 @@ name: fuzz
 
 # Fuzzing explores the inputs a user or their files control: persisted state
 # files (per-project and launcher-global), size and worktree specs, configured
-# mounts, the retired updater.yaml, the project Dockerfile, the `home:`
-# manifest, `--older-than` durations, and image references. It is deliberately
+# mounts, the project Dockerfile, the `home:` manifest, `--older-than`
+# durations, and image references. It is deliberately
 # not a PR gate — the seed corpus and any committed crasher already run under
 # `make test`, and a time-budgeted explorer is nondeterministic — so a red run
 # here reports a crasher and never blocks a merge or a release.

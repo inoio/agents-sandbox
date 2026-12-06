@@ -19,7 +19,6 @@ import (
 	"github.com/inoio/agents-sandbox/internal/configpaths/configpathstest"
 	"github.com/inoio/agents-sandbox/internal/git"
 	"github.com/inoio/agents-sandbox/internal/sandbox/docker"
-	"github.com/inoio/agents-sandbox/internal/sandbox/docker/dockertest"
 	"github.com/inoio/agents-sandbox/internal/sandbox/envsecret"
 	"github.com/inoio/agents-sandbox/internal/sandbox/image"
 	"github.com/inoio/agents-sandbox/internal/sandbox/mounts"
@@ -369,35 +368,44 @@ func TestResolveSessionIdentityErrorsWhenIdentityUnresolvable(t *testing.T) {
 	}
 }
 
-// TestDetermineAgentVersionRunsLegacyUpdaterMigration pins that the version
-// decision runs the retired updater.yaml fold: determineAgentVersion is its only
-// production caller, so a removed call would silently drop the migration. An
-// explicit pin makes resolveBuildVersion return without touching the network or
-// the injected docker client.
-func TestDetermineAgentVersionRunsLegacyUpdaterMigration(t *testing.T) {
+// TestResolveVersionStageLeavesLegacyUpdaterStateUntouched pins that preparation
+// no longer folds the retired updater.yaml: the file's bytes stay as written and
+// no legacy cadence reaches the root state. A pinned version short-circuits the
+// upgrade decision before any network or docker call.
+func TestResolveVersionStageLeavesLegacyUpdaterStateUntouched(t *testing.T) {
 	configpathstest.WithMockConfigPaths(t)
-	if err := os.WriteFile(
-		legacyUpdaterStatePath(configpaths.Get()),
-		[]byte("agents:\n  opencode:\n    last_checked: 2020-01-01T00:00:00Z\n"),
-		0o600,
-	); err != nil {
+	legacyPath := filepath.Join(configpaths.Get().UserStateDir(), "updater.yaml")
+	const legacy = "agents:\n  opencode:\n    last_checked: 2020-01-01T00:00:00Z\n"
+	if err := os.MkdirAll(filepath.Dir(legacyPath), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(legacyPath, []byte(legacy), 0o600); err != nil {
 		t.Fatal(err)
 	}
 
-	if _, _, _, err := determineAgentVersion(
+	if _, err := resolveVersionStage(
 		context.Background(),
-		configpaths.Get(),
-		&dockertest.MockDockerClient{},
-		testVMKey(),
-		opencodeResolved(t),
-		&termiotest.Mock{},
+		nil,
+		sessionIdentity{key: testVMKey(), agent: opencodeResolved(t)},
 		options.RunOptions{AgentVersion: "1.2.3"},
+		&termiotest.Mock{},
 	); err != nil {
-		t.Fatalf("determineAgentVersion: %v", err)
+		t.Fatalf("resolveVersionStage: %v", err)
 	}
 
-	if _, err := os.Stat(legacyUpdaterStatePath(configpaths.Get())); !os.IsNotExist(err) {
-		t.Fatal("determineAgentVersion must run the legacy updater.yaml migration")
+	got, err := os.ReadFile(legacyPath)
+	if err != nil {
+		t.Fatalf("read legacy updater state: %v", err)
+	}
+	if string(got) != legacy {
+		t.Fatalf("legacy updater state changed: %q", got)
+	}
+	root, err := state.ReadRootState()
+	if err != nil {
+		t.Fatalf("read root state: %v", err)
+	}
+	if !root.AgentCheck("opencode").LastChecked.IsZero() {
+		t.Fatal("legacy updater cadence reached the root state")
 	}
 }
 

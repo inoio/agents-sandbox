@@ -14,13 +14,13 @@ import (
 var errRootStateLocked = errors.New("root state lock is held by another process")
 
 // launcherStore persists the launcher's upgrade-check state in the
-// launcher-global root state document (updates.launcher), so the retired
-// upgrade.json has a single home alongside every other launcher-global fact.
+// launcher-global root state document (updates.launcher), alongside every other
+// launcher-global fact.
 //
 // Every access goes through state.WithRootState, the only locked root-state
 // primitive: a contended lock (or an unreadable document) is reported as an
 // error rather than silently skipped, so upgrade.Check defers the check to a
-// later run and the legacy-file fold keeps its file instead of dropping state.
+// later run instead of acting on a false empty state.
 type launcherStore struct{}
 
 func (launcherStore) Load() (upgrade.LauncherState, error) {

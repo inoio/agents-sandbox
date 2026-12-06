@@ -1,6 +1,6 @@
 ---
 description: Contract for the agent upgrade-check and provenance state - machine-global network facts (`RootState.updates.agents`: cadence + cached `latest_version`) split from per-(slug, agent) image facts (`HomeState`: `agent_version`, `agent_source`, `docker_source`, `offered_versions`); the runner image's `agent-version` label is the authority and `agent_version` is a cache that the image-ensuring paths reconcile, so the prompt can never name another project's version and a stale cache never rebuilds the image to an older release.
-read_if: Changing the agent upgrade prompt, `pendingUpgrade`/`resolveBuildVersion`/`recoverAgentVersion`/`recordImageProvenance`, `PrepareSandbox`'s version handling, the release resolution (`agent.LatestVersion`, `image.BuildOptions.ResolveVersion`, `prepare.agentLatestVersion`), `image.EnsureImage`/`image.Build`/`ImageInfo`, the `agent-version` label, `--agent-version`, or the legacy `updater.yaml` migration; or diagnosing a prompt that names the wrong project's version, a run that silently rebuilds to an older release, a baseline that stays empty after deletion, or an accepted upgrade that reverts on the next run.
+read_if: Changing the agent upgrade prompt, `pendingUpgrade`/`resolveBuildVersion`/`recoverAgentVersion`/`recordImageProvenance`, `PrepareSandbox`'s version handling, the release resolution (`agent.LatestVersion`, `image.BuildOptions.ResolveVersion`, `prepare.agentLatestVersion`), `image.EnsureImage`/`image.Build`/`ImageInfo`, the `agent-version` label, or `--agent-version`; or diagnosing a prompt that names the wrong project's version, a run that silently rebuilds to an older release, a baseline that stays empty after deletion, or an accepted upgrade that reverts on the next run.
 ---
 
 # Agent upgrade and provenance state
@@ -21,7 +21,7 @@ Two documents, split by application:
 - `docker_source` — `tool` | `user`.
 - `offered_versions` — releases whose rebuild prompt this project has already shown (the "don't nag" gate).
 
-`updater.yaml` is retired.
+The retired `updater.yaml` is no longer read; the upgrade window (`upgrade-window.md`) put its ≤0.5 source out of support.
 
 **Why per-agent, not per-project:** the runner image and its version are per `(slug, agent)`; a project-wide `offered_versions` set would wrongly suppress agent B's prompt once agent A had offered the same version. The per-agent file is also the only project-scoped state document that exists; no new project-level file is introduced.
 
@@ -40,7 +40,7 @@ Two documents, split by application:
 
 The prompt (`promptUpgrade`) then names both `latest` and this project's `current` (`"Rebuild the runner image with <agent> <latest>? (current image has <current>)"`; the Rebuild choice reads `"Upgrade <agent> <current> → <latest>"`). Because that `current` is read from the project's own file, it cannot name another project's version.
 
-Under `--dry-run` (`ModePreview`), `resolveBuildVersion` is never reached: the session returns from the preview before it calls the setup hub, so no upgrade network check, state write, or legacy fold happens. The preview does report the version a real run would bake (the existing image's `agent-version` label, then the recorded cache) and says when the upgrade check is skipped; that reporting contract is `../architecture/dry-run-preview.md`.
+Under `--dry-run` (`ModePreview`), `resolveBuildVersion` is never reached: the session returns from the preview before it calls the setup hub, so no upgrade network check or state write happens. The preview does report the version a real run would bake (the existing image's `agent-version` label, then the recorded cache) and says when the upgrade check is skipped; that reporting contract is `../architecture/dry-run-preview.md`.
 
 ## Release resolution
 
@@ -86,16 +86,6 @@ It must not be the only writer for any profile: every built-in profile implement
 
 `--agent-version <v>` is recorded when `v` is baked, so a later unpinned run keeps `v` until a newer release is accepted or another pin is set. A pin stops being a one-shot override.
 
-## Migration (non-interactive, legacy-file-triggered)
-
-The presence of `<root>/updater.yaml` is the trigger. No user choice, no `migrations` registry entry.
-
-- Read the legacy file with the existing parser (including the flat-field fold). For each agent, if the global `AgentCheckState.last_checked` is **unset**, copy the legacy `last_checked` over; an already-present value wins.
-- `latest_version` is not carried (the legacy file never stored it).
-- `current_version`/`agent_source`/`docker_source`/`offered_versions` are not carried: they cannot be attributed to a project from a global, agent-keyed file. Each project re-detects its version and source on next boot, and its offered set resets, costing at most one extra prompt.
-- After the root-state write succeeds, delete `updater.yaml`. A missing, empty, or unparsable file folds nothing but is still deleted.
-- Best effort and silent: run once per startup before the upgrade check, under the same shared `RootState` flock as the upgrade path (non-blocking; skipped if held), and skipped entirely under `--dry-run`. On any failure, warn and continue, leaving `updater.yaml` for a later attempt.
-
 ## Invariants
 
 - **No cross-project version.** The prompt's `current` is always read from the launched project's `HomeState`.
@@ -104,28 +94,24 @@ The presence of `<root>/updater.yaml` is the trigger. No user choice, no `migrat
 - **No silent rebuild; offline reuse.** A project with an existing runner image never silently rebuilds to the latest release: the image's `agent-version` label is the baseline for a present image (recovered when empty and reconciled when it disagrees), so the normal prompt fires and a disagreeing cache cannot select an older build. An offline check reuses the existing image.
 - After any successful `run`/`shell`/`build`, `HomeState.agent_version` equals the runner image's baked release, or is empty only for a genuine first run (no image), a user-provided agent, or a non-release-sentinel image.
 - A pin is persistent: once baked, it survives later unpinned runs until a newer release is accepted or it is superseded by another pin. The cache is reconstructible from the image label whenever the image is present, and reconciliation does not recreate or re-import a VM (a cache write only).
-- **Migration never loses the cadence.** `last_checked` is folded only when unset; the legacy file is deleted only after a successful root-state write.
 - **Serialized writes.** Every `HomeState`/`RootState` read-modify-write goes through the locked transaction API and preserves fields the caller does not own (`specs/state/state-model.md`); the upgrade path acquires the root transaction non-blocking and defers when held.
 - **No partial state before home resolution.** Writers that run before the home volume is resolved (baseline recovery, the offered set) never create a state, so a state that exists at home resolution is never fingerprint-less by construction. Home recovery replaces a malformed state file wholesale under the lock.
 - **No network request under the root lock.** The agent-version request runs with the root lock released; the lock is taken only to read the cached check and to persist the refreshed one, and the re-check under the lock keeps the single-write property when two processes' checks overlap.
 - **A RootState read failure never writes.** A `RootState` read error must warn and return no offer without persisting, never overwrite the file with a zero-value document that would discard the `migrations` registry.
-- **`--dry-run` skips the upgrade check.** The preview returns before the setup hub, so there is no upgrade network check, no state persistence, and no legacy fold.
+- **`--dry-run` skips the upgrade check.** The preview returns before the setup hub, so there is no upgrade network check and no state persistence.
 
 ## Edge cases
 
 - First run after the change for a *pre-existing* project: `HomeState` has no `agent_version`, but the existing image carries the label, so `current` is recovered, the prompt fires, and the baseline is persisted. No silent rebuild.
 - A genuine first run (no existing image): no label to recover, `current == ""`, no prompt; the build resolves the latest release, and boot writes the baseline.
 - A project whose `state.yaml` was lost but whose image still exists: the baseline is recovered from the image label for this run but not persisted (no state file), so no partial state is created; home recovery then writes the state and a later run re-recovers the baseline to persist it.
-- Legacy `updater.yaml` present but global `last_checked` already set: no fold, file deleted.
-- A freshly folded `last_checked` intentionally defers the first check: if the legacy timestamp is recent, the first post-migration run is not due, so no network fetch happens, `latest_version` stays empty, and no prompt fires until the 24h window expires.
-- Concurrent launches: the shared flock serializes `RootState` writes and the fold; a held lock (e.g. an in-flight runtime-home copy campaign) makes the upgrade step and fold skip this run and retry next run.
-- `--dry-run`: `resolveBuildVersion` is skipped, the fold does not run, `updater.yaml` is left for a real run.
+- Concurrent launches: the shared flock serializes `RootState` writes; a held lock (e.g. an in-flight runtime-home copy campaign) makes the upgrade step skip this run and retry next run.
+- `--dry-run`: `resolveBuildVersion` is skipped, so the upgrade check does not run.
 
 ## Non-goals
 
 - No new project-level (cross-agent) state file. "Project-only" state means the existing per-agent `<slug>/<agent>/state.yaml`.
 - No project identity data (origin URL, workspace path, recency) is introduced.
-- No `migrations` registry entry; the legacy file itself is the trigger.
 - No prompt-order change; the prompt still fires before the image is built.
 - No new network probe (reconciliation reads a local image label). Correcting the `volume` subcommands' image path (they resolve the latest release rather than the recorded baseline) is a separate concern; this contract only requires that whatever they bake is recorded. Not moving the baseline back to a machine-global document.
-- `config harden`, `upgrade.json`, and launcher self-upgrade are untouched.
+- `config harden` and launcher self-upgrade are untouched.
