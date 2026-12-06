@@ -1098,46 +1098,6 @@ func TestCmdEdit_MainFails_RemovesVolume(t *testing.T) {
 	}
 }
 
-func TestCmdEdit_AttachError_Warns(t *testing.T) {
-	mock, ui := setupVolumeOpsFixtures(t)
-
-	slug := "testproj-aBc1234D"
-	seedHomeState(
-		state.Key{Slug: slug, Agent: "opencode"},
-		state.HomeState{HomeVolume: "old-vol", ImageDigest: "sha256:abc"},
-	)
-
-	mock.CreateSandboxFn = func(_ context.Context, _ string, _ msb.SandboxSpec) (msb.Sandbox, error) {
-		return msbtest.NewMockSandbox(msbtest.SandboxOpts{
-			AttachErr: errors.New("attach failed"),
-		}), nil
-	}
-	mock.CreateVolumeFn = func(_ context.Context, name string, _ msb.VolumeSpec) (msb.VolumeHandle, error) {
-		return &msbtest.MockVolumeHandle{Name_: name}, nil
-	}
-
-	err := CmdEdit(context.Background(), docker.Get(), state.Key{Slug: slug, Agent: "opencode"},
-		"",
-		image.ImageInfo{DockerTag: "img-tag", Ref: "img-tag", Digest: "sha256:abc"},
-		false,
-		false,
-		ui,
-	)
-	if err != nil {
-		t.Fatalf("unexpected error: %v", err)
-	}
-	// CmdEdit should return nil even if attach fails (it only warns)
-	var foundWarn bool
-	for _, call := range ui.WarnCalls {
-		if strings.Contains(call, "shell exited") {
-			foundWarn = true
-		}
-	}
-	if !foundWarn {
-		t.Errorf("expected warning about shell error, got: %v", ui.WarnCalls)
-	}
-}
-
 // TestVolumeOpAbortsWhenHomeVolumeChangedConcurrently pins the compare-and-set
 // guard: volumeOp snapshots the home volume, does its msb I/O outside the home
 // lock, then commits under the lock. If another writer changed home_volume in
@@ -1266,5 +1226,95 @@ func TestCmdEdit_UsesResolvedLoginShell(t *testing.T) {
 	}
 	if !slices.Equal(sb.AttachArgs, []string{"-l"}) {
 		t.Errorf("AttachArgs = %v, want [-l]", sb.AttachArgs)
+	}
+}
+
+// TestCmdEditRemovesTheReplacementWhenTheShellCannotStart pins that a shell
+// the launcher cannot launch fails the edit instead of committing the
+// replacement: otherwise volumeOp would activate the prefilled volume and, with
+// rmOld, remove the source even though the editor never ran.
+func TestCmdEditRemovesTheReplacementWhenTheShellCannotStart(t *testing.T) {
+	mock, ui := setupVolumeOpsFixtures(t)
+	k := state.Key{Slug: "testproj-editNoShell", Agent: "opencode"}
+	seedHomeState(k, state.HomeState{HomeVolume: "old-vol", ImageDigest: "sha256:abc"})
+	launchErr := errors.New("exec: no such file")
+	sb := &msbtest.MockSandbox{
+		AttachErr: launchErr,
+		FSValue_: msbtest.NewTestFS(map[string][]byte{"/etc/passwd": []byte(
+			"dev:x:1000:1000::/home/dev:/usr/bin/zsh\n",
+		)}),
+	}
+	mock.CreateSandboxFn = func(_ context.Context, _ string, _ msb.SandboxSpec) (msb.Sandbox, error) {
+		return sb, nil
+	}
+	mock.CreateVolumeFn = func(_ context.Context, name string, _ msb.VolumeSpec) (msb.VolumeHandle, error) {
+		return &msbtest.MockVolumeHandle{Name_: name}, nil
+	}
+	var removed []string
+	mock.RemoveVolumeFn = func(_ context.Context, name string) error {
+		removed = append(removed, name)
+		return nil
+	}
+
+	err := CmdEdit(context.Background(), docker.Get(), k, "",
+		image.ImageInfo{DockerTag: "img-tag", Ref: "img-tag", Digest: "sha256:abc"},
+		false, false, ui,
+	)
+	if !errors.Is(err, launchErr) {
+		t.Fatalf("CmdEdit error = %v, want it to wrap the launch failure %v", err, launchErr)
+	}
+	if !slices.Contains(removed, HomeVolumeName(k)) {
+		t.Errorf("removed volumes = %v, want the uncommitted replacement %q", removed, HomeVolumeName(k))
+	}
+	st, readErr := state.ReadState(k)
+	if readErr != nil {
+		t.Fatalf("ReadState: %v", readErr)
+	}
+	if st.HomeVolume != "old-vol" {
+		t.Errorf("HomeVolume = %q, want the untouched source old-vol", st.HomeVolume)
+	}
+}
+
+// TestCmdEditCommitsAfterANonzeroSessionExit pins that a shell that started and
+// exited nonzero still commits the replacement, since the user may have
+// finished the transfer before the shell failed.
+func TestCmdEditCommitsAfterANonzeroSessionExit(t *testing.T) {
+	mock, ui := setupVolumeOpsFixtures(t)
+	k := state.Key{Slug: "testproj-editExit", Agent: "opencode"}
+	seedHomeState(k, state.HomeState{HomeVolume: "old-vol", ImageDigest: "sha256:abc"})
+	sb := &msbtest.MockSandbox{
+		AttachCode: 1,
+		FSValue_: msbtest.NewTestFS(map[string][]byte{"/etc/passwd": []byte(
+			"dev:x:1000:1000::/home/dev:/bin/sh\n",
+		)}),
+	}
+	mock.CreateSandboxFn = func(_ context.Context, _ string, _ msb.SandboxSpec) (msb.Sandbox, error) {
+		return sb, nil
+	}
+	mock.CreateVolumeFn = func(_ context.Context, name string, _ msb.VolumeSpec) (msb.VolumeHandle, error) {
+		return &msbtest.MockVolumeHandle{Name_: name}, nil
+	}
+	var removed []string
+	mock.RemoveVolumeFn = func(_ context.Context, name string) error {
+		removed = append(removed, name)
+		return nil
+	}
+
+	err := CmdEdit(context.Background(), docker.Get(), k, "",
+		image.ImageInfo{DockerTag: "img-tag", Ref: "img-tag", Digest: "sha256:abc"},
+		false, false, ui,
+	)
+	if err != nil {
+		t.Fatalf("CmdEdit: %v", err)
+	}
+	if slices.Contains(removed, HomeVolumeName(k)) {
+		t.Errorf("removed volumes = %v, want the replacement committed, not removed", removed)
+	}
+	st, readErr := state.ReadState(k)
+	if readErr != nil {
+		t.Fatalf("ReadState: %v", readErr)
+	}
+	if st.HomeVolume != HomeVolumeName(k) {
+		t.Errorf("HomeVolume = %q, want the committed replacement %q", st.HomeVolume, HomeVolumeName(k))
 	}
 }

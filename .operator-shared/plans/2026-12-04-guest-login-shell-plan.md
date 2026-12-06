@@ -450,8 +450,8 @@ func TestRunAttachUsesTheResolvedShellForRoot(t *testing.T) {
 	sb := &msbtest.MockSandbox{
 		AttachCode: 0,
 		FSValue_: msbtest.NewTestFS(map[string][]byte{"/etc/passwd": []byte(
-			"dev:x:1000:1000::/home/dev:/bin/dash\n",
-			"root:x:0:0:root:/root:/usr/sbin/nologin\n",
+			"dev:x:1000:1000::/home/dev:/bin/dash\n" +
+				"root:x:0:0:root:/root:/usr/sbin/nologin\n",
 		)}),
 	}
 

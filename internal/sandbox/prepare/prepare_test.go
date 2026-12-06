@@ -1255,7 +1255,7 @@ func TestNewSessionExposesThePlanLimitsNotTheConfigured(t *testing.T) {
 		nil,
 		sessionIdentity{key: state.Key{Slug: "s", Agent: "opencode"}},
 		"/target",
-		"",
+		"sha256:runner",
 		opts,
 		plan,
 	)
@@ -1263,6 +1263,9 @@ func TestNewSessionExposesThePlanLimitsNotTheConfigured(t *testing.T) {
 	want := AppliedLimits{Memory: "12G", DiskSize: "4G", WorkspaceQuota: "16G", TmpSize: "2G"}
 	if got := s.AppliedLimits(); got != want {
 		t.Errorf("AppliedLimits() = %+v, want the plan's %+v, not the configured values", got, want)
+	}
+	if got := s.ImageDigest(); got != "sha256:runner" {
+		t.Errorf("ImageDigest() = %q, want the runner image digest", got)
 	}
 }
 

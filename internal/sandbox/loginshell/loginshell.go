@@ -70,8 +70,10 @@ func usableLoginShell(shell string) bool {
 }
 
 // Ensure returns the shell recorded for imageDigest, or resolves and records it.
-// An empty digest bypasses the record. Resolution and recording failures fall
-// back to DefaultShell / are logged and never fail the caller.
+// An empty digest bypasses the record. A resolution failure falls back to
+// DefaultShell and is not recorded, so a transient guest filesystem read error
+// is retried on the next attach. A recording failure is logged and never fails
+// the caller.
 func Ensure(
 	ctx context.Context,
 	k state.Key,
@@ -85,7 +87,7 @@ func Ensure(
 	shell, err := Resolve(ctx, files, user)
 	if err != nil {
 		ui.Verbosef("could not resolve the %s login shell: %v; using %s", user, err, DefaultShell)
-		shell = DefaultShell
+		return DefaultShell
 	}
 	remember(k, imageDigest, shell, ui)
 	return shell
@@ -98,16 +100,14 @@ func recordedShell(k state.Key, imageDigest, user string, ui termio.Logger) (str
 		return "", false
 	}
 	var shell string
-	err := state.WithHomeState(k, func(cur *state.HomeState, exists bool) (bool, error) {
-		if exists && cur.LoginShell != nil &&
-			cur.LoginShell.ImageDigest == imageDigest && cur.LoginShell.Shell != "" {
+	err := state.WithHomeState(k, func(cur *state.HomeState, _ bool) (bool, error) {
+		if cur.LoginShell != nil && cur.LoginShell.ImageDigest == imageDigest {
 			shell = cur.LoginShell.Shell
 		}
 		return false, nil
 	})
 	if err != nil {
 		ui.Verbosef("could not read the recorded %s login shell: %v", user, err)
-		return "", false
 	}
 	return shell, shell != ""
 }
@@ -120,9 +120,6 @@ func remember(k state.Key, imageDigest, shell string, ui termio.Logger) {
 	}
 	err := state.WithHomeState(k, func(cur *state.HomeState, exists bool) (bool, error) {
 		if !exists {
-			return false, nil
-		}
-		if cur.LoginShell != nil && cur.LoginShell.ImageDigest == imageDigest && cur.LoginShell.Shell == shell {
 			return false, nil
 		}
 		cur.LoginShell = &state.LoginShellState{ImageDigest: imageDigest, Shell: shell}

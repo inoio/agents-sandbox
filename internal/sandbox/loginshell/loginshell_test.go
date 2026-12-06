@@ -5,6 +5,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/inoio/agents-sandbox/internal/configpaths/configpathstest"
@@ -33,6 +34,7 @@ func TestResolveRejectsUnusableEntries(t *testing.T) {
 		"nologin shell":  "dev:x:1000:1000::/home/dev:/usr/sbin/nologin\n",
 		"false shell":    "dev:x:1000:1000::/home/dev:/bin/false\n",
 		"malformed line": "dev:x:1000\n",
+		"short entry":    "dev:x:1000:1000::/home/dev\n",
 	} {
 		t.Run(name, func(t *testing.T) {
 			fs := msbtest.NewTestFS(map[string][]byte{"/etc/passwd": []byte(passwd)})
@@ -45,9 +47,17 @@ func TestResolveRejectsUnusableEntries(t *testing.T) {
 
 func TestResolveReportsAReadFailure(t *testing.T) {
 	fs := msbtest.NewTestFS(nil)
-	fs.ReadErr = errors.New("boom")
-	if _, err := loginshell.Resolve(context.Background(), fs, "dev"); err == nil {
-		t.Fatal("Resolve error = nil, want the read failure")
+	readErr := errors.New("boom")
+	fs.ReadErr = readErr
+	_, err := loginshell.Resolve(context.Background(), fs, "dev")
+	if !errors.Is(err, readErr) {
+		t.Fatalf("Resolve error = %v, want it to wrap the read failure %v", err, readErr)
+	}
+}
+
+func TestResolveRejectsAMissingFilesystem(t *testing.T) {
+	if _, err := loginshell.Resolve(context.Background(), nil, "dev"); err == nil {
+		t.Fatal("Resolve error = nil, want a missing-filesystem error")
 	}
 }
 
@@ -149,6 +159,7 @@ func TestEnsureFallsBackWhenResolutionFails(t *testing.T) {
 	k := state.Key{Slug: "proj", Agent: "opencode"}
 	fs := msbtest.NewTestFS(nil)
 	fs.ReadErr = errors.New("boom")
+	ui := &termiotest.Mock{}
 
 	if got := loginshell.Ensure(
 		context.Background(),
@@ -156,12 +167,43 @@ func TestEnsureFallsBackWhenResolutionFails(t *testing.T) {
 		fs,
 		"",
 		"dev",
+		ui,
+	); got != loginshell.DefaultShell {
+		t.Fatalf("Ensure = %q, want %q", got, loginshell.DefaultShell)
+	}
+	if len(ui.VerboseCalls) == 0 || !strings.Contains(ui.VerboseCalls[0], "using "+loginshell.DefaultShell) {
+		t.Errorf("verbose calls = %v, want the fallback to %s reported", ui.VerboseCalls, loginshell.DefaultShell)
+	}
+	if _, err := state.ReadState(k); !errors.Is(err, state.ErrStateNotFound) {
+		t.Fatalf("ReadState error = %v, want no state created", err)
+	}
+}
+
+func TestEnsureDoesNotCacheAFailedResolution(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	k := state.Key{Slug: "proj", Agent: "opencode"}
+	seedHome(t, k)
+	recordLoginShell(t, k, state.LoginShellState{ImageDigest: "sha256:old", Shell: "/bin/dash"})
+	fs := msbtest.NewTestFS(nil)
+	fs.ReadErr = errors.New("transient")
+
+	if got := loginshell.Ensure(
+		context.Background(),
+		k,
+		fs,
+		"sha256:new",
+		"dev",
 		&termiotest.Mock{},
 	); got != loginshell.DefaultShell {
 		t.Fatalf("Ensure = %q, want %q", got, loginshell.DefaultShell)
 	}
-	if _, err := state.ReadState(k); !errors.Is(err, state.ErrStateNotFound) {
-		t.Fatalf("ReadState error = %v, want no state created", err)
+	hs, err := state.ReadState(k)
+	if err != nil {
+		t.Fatalf("ReadState: %v", err)
+	}
+	want := state.LoginShellState{ImageDigest: "sha256:old", Shell: "/bin/dash"}
+	if hs.LoginShell == nil || *hs.LoginShell != want {
+		t.Errorf("LoginShell = %+v, want the failed resolution not cached (%+v)", hs.LoginShell, want)
 	}
 }
 
@@ -177,6 +219,34 @@ func TestEnsureSurvivesAnUnreadableState(t *testing.T) {
 	fs := msbtest.NewTestFS(map[string][]byte{"/etc/passwd": []byte(
 		"dev:x:1000:1000::/home/dev:/bin/sh\n",
 	)})
+	ui := &termiotest.Mock{}
+
+	if got := loginshell.Ensure(
+		context.Background(),
+		k,
+		fs,
+		"sha256:one",
+		"dev",
+		ui,
+	); got != "/bin/sh" {
+		t.Fatalf("Ensure = %q, want the resolved /bin/sh", got)
+	}
+	if !containsCall(ui.VerboseCalls, "could not read the recorded dev login shell") {
+		t.Errorf("verbose calls = %v, want the unreadable record reported", ui.VerboseCalls)
+	}
+	if !containsCall(ui.WarnCalls, "could not persist the guest login shell") {
+		t.Errorf("warn calls = %v, want the failed persist reported", ui.WarnCalls)
+	}
+}
+
+func TestEnsureReResolvesWhenTheRecordedShellIsEmpty(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	k := state.Key{Slug: "proj", Agent: "opencode"}
+	seedHome(t, k)
+	recordLoginShell(t, k, state.LoginShellState{ImageDigest: "sha256:one", Shell: ""})
+	fs := msbtest.NewTestFS(map[string][]byte{"/etc/passwd": []byte(
+		"dev:x:1000:1000::/home/dev:/usr/bin/zsh\n",
+	)})
 
 	if got := loginshell.Ensure(
 		context.Background(),
@@ -185,8 +255,8 @@ func TestEnsureSurvivesAnUnreadableState(t *testing.T) {
 		"sha256:one",
 		"dev",
 		&termiotest.Mock{},
-	); got != "/bin/sh" {
-		t.Fatalf("Ensure = %q, want the resolved /bin/sh", got)
+	); got != "/usr/bin/zsh" {
+		t.Fatalf("Ensure = %q, want the re-resolved /usr/bin/zsh", got)
 	}
 }
 
@@ -202,6 +272,23 @@ func TestEnsureSkipsTheCacheWithoutADigest(t *testing.T) {
 	if got := loginshell.Ensure(context.Background(), k, fs, "", "dev", &termiotest.Mock{}); got != "/bin/sh" {
 		t.Fatalf("Ensure = %q, want /bin/sh (empty digest bypasses the cache)", got)
 	}
+	hs, err := state.ReadState(k)
+	if err != nil {
+		t.Fatalf("ReadState: %v", err)
+	}
+	want := state.LoginShellState{ImageDigest: "", Shell: "/bin/false"}
+	if hs.LoginShell == nil || *hs.LoginShell != want {
+		t.Errorf("LoginShell = %+v, want the empty-digest record untouched at %+v", hs.LoginShell, want)
+	}
+}
+
+func containsCall(calls []string, substr string) bool {
+	for _, call := range calls {
+		if strings.Contains(call, substr) {
+			return true
+		}
+	}
+	return false
 }
 
 func seedHome(t *testing.T, k state.Key) {

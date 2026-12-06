@@ -51,8 +51,9 @@ needed, because every affected context is a login shell and login shells source 
 
 The launcher runs the `dev` account's login shell for `run`, `shell`, and the volume-edit session, read from
 `/etc/passwd` through the sandbox filesystem. The resolved path is remembered in `HomeState.login_shell` keyed by the
-runner-image digest, so an unchanged image is not re-probed on every attach; a changed digest resolves again. A base
-that provides only a POSIX `sh` works. A missing user, an empty or non-absolute shell, a non-session shell
+runner-image digest, so an unchanged image is not re-probed on every attach; a changed digest resolves again. A
+resolution failure is not remembered, so a transient read error is retried on the next attach. A base that provides
+only a POSIX `sh` works. A missing user, an empty or non-absolute shell, a non-session shell
 (`nologin`/`false`/`true`), or an unreadable file falls back to `/bin/sh`. The same shell serves `--root`, whose own
 passwd entry may be `nologin`.
 
