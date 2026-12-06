@@ -960,10 +960,22 @@ Create a new home volume from the image contents only (fresh, no copy).
 
 #### `agents-sandbox volume edit [volume-name]`
 
-Create a new volume alongside the old one, for manual data transfer. The new volume is used only after the
-interactive session ends successfully. If the shell cannot start, the edit fails and the new volume is removed. If the
-session starts and then drops, the new volume is kept — it may already hold files moved from the old volume — its name
-is reported, and the old volume stays recorded until a later successful volume operation replaces it.
+Create a new volume alongside the previously recorded one, for manual data transfer. The session mounts the recorded
+volume at `/src` and the new volume at `/dst`, so the operator moves files between them.
+
+The new volume **commits** — it becomes the project's recorded home volume — when the attach ends without an attach
+error, whatever the shell's exit status: a command that failed, a mistyped path, or a deliberate `exit` from a broken
+session still records the new volume. With `--rm-old` the previously recorded volume is removed after such an exit, so
+check the transfer before exiting.
+
+The new volume is **aborted** — left unrecorded and removed — only when the login shell could not start at all (the
+launcher could not exec it), since nothing ran and nothing was transferred.
+
+The new volume is **kept but not recorded** when the shell started and then failed on its own: a login profile that
+exits nonzero during the pre-session check it runs (`<shell> -l -c true`), or a dropped attach after the session
+started. Its login profile or the operator may already have moved files from the recorded volume into it, so the edit
+reports the kept volume's name and leaves the previously recorded volume recorded (if `volume edit A` runs while `B` is
+recorded, `B` stays recorded). `--rm-old` is not applied in this case.
 
 - **Args:**
   - `[volume-name]` — optional; defaults to volume in state file

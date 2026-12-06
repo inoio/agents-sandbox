@@ -213,6 +213,9 @@ func volumeOp(
 
 	vm := NewManager(dclient)
 	if err := vm.PrefillVolume(ctx, client, k, newVol.Name(), info, ui); err != nil {
+		cleanupCtx, cancel := context.WithTimeout(context.Background(), options.SandboxStopTimeout)
+		defer cancel()
+		vm.cleanupVolume(cleanupCtx, client, newVolumeName, ui)
 		return fmt.Errorf("prefill new volume: %w", err)
 	}
 
@@ -254,11 +257,11 @@ func volumeOp(
 // mounts the old volume at /src and the new one at /dst. The shell is first
 // started non-interactively, so a shell that cannot start fails before anything
 // can be transferred and the caller removes the replacement instead of
-// committing it. A failure after the interactive session started is reported as
-// an editSessionPreservedError: the replacement may already hold the operator's
-// files, so the caller keeps it rather than deleting their only copy. A session
-// that started and exited nonzero still commits, since the user may have
-// finished the transfer regardless.
+// committing it. A shell that started and then ended abnormally is reported as
+// an editSessionPreservedError: its login profile may already have run commands
+// that moved the operator's files, so the caller keeps the replacement rather
+// than deleting their only copy. A session that started and exited nonzero still
+// commits, since the user may have finished the transfer regardless.
 func editVolumesInteractively(
 	ctx context.Context,
 	dclient docker.Client,
@@ -282,7 +285,10 @@ func editVolumesInteractively(
 		ui.Infof("Checking the %s login shell…", loginShell)
 		if err := confirmLoginShell(ctx, sb, loginShell); err != nil {
 			spin.StopError(err)
-			return fmt.Errorf("edit session via %s could not start: %w", loginShell, err)
+			if preserved, ok := errors.AsType[*editSessionPreservedError](err); ok {
+				preserved.volume = newVolumeName
+			}
+			return err
 		}
 		ui.Infof("Type 'exit' to finish and return to the host.")
 		spin.Stop()
@@ -303,26 +309,57 @@ func editVolumesInteractively(
 const loginShellProbeTimeout = 10 * time.Second
 
 // confirmLoginShell starts loginShell non-interactively before the interactive
-// attach, distinguishing a shell that cannot start from a session that started
-// and then lost its connection. Only the latter can have transferred files into
-// the replacement volume. A nonzero exit is the shell not starting (a login
-// profile that rejects `-c true`); a launcher-side exec error carries no result,
-// and then there is nothing to attach, so it is a launch failure too. The probe
-// is bounded, so a login profile that blocks cannot stall volume edit.
+// attach, distinguishing a shell that could not start from a shell that started
+// and then ended abnormally. The distinction decides the replacement volume's
+// fate: a shell that never started has touched no files, so the caller removes
+// the replacement, while a shell whose login profile failed has run and may
+// have moved files into the replacement, so the caller preserves it.
+//
+// An exec error or a nil result means the launcher could not start the shell.
+// A nonzero exit means the shell started and its login profile failed; that is
+// an editSessionPreservedError whose volume name the caller fills in, because
+// only the caller knows which replacement is mounted at /dst. The probe is
+// bounded, so a login profile that blocks cannot stall volume edit.
 func confirmLoginShell(ctx context.Context, sb msb.Sandbox, loginShell string) error {
 	out, err := sb.Exec(ctx, loginShell, []string{"-l", "-c", "true"}, msb.ExecRequest{Timeout: loginShellProbeTimeout})
 	if out == nil {
-		return err
+		return &editSessionStartError{shell: loginShell, cause: err}
 	}
 	if !out.Success() {
-		return fmt.Errorf("exit status %d: %s", out.ExitCode(), strings.TrimSpace(out.Stderr()))
+		startedThenFailed := &editSessionPreservedError{
+			shell:  loginShell,
+			volume: "",
+			cause: fmt.Errorf(
+				"login shell exited with status %d: %s",
+				out.ExitCode(),
+				strings.TrimSpace(out.Stderr()),
+			),
+		}
+		return startedThenFailed
 	}
 	return nil
 }
 
+// editSessionStartError reports an edit session whose login shell could not
+// start at all. Nothing ran in the shell, so the caller removes the replacement
+// and keeps the previous volume.
+type editSessionStartError struct {
+	shell string
+	cause error
+}
+
+func (e *editSessionStartError) Error() string {
+	return fmt.Sprintf("edit session via %s could not start: %v", e.shell, e.cause)
+}
+
+func (e *editSessionStartError) Unwrap() error {
+	return e.cause
+}
+
 // editSessionPreservedError reports an edit session that started and then ended
-// abnormally. The replacement may already hold files moved from the source, so
-// volumeOp keeps it instead of removing it and surfaces its name here.
+// abnormally: the interactive attach dropped, or the login profile failed the
+// pre-session probe. The replacement may already hold files moved from the
+// source, so volumeOp keeps it instead of removing it and surfaces its name here.
 type editSessionPreservedError struct {
 	shell  string
 	volume string
