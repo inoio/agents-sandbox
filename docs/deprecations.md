@@ -23,7 +23,8 @@ profile keeps working with a one-time warning before it is removed.
   config key or environment variable fails with an error naming its replacement. A removed Dockerfile base reference is
   rejected where the launcher parses it; a removed marker spelling warns as a near miss. The `stop` and `kill` commands
   are exempt, so an already-running VM can always be stopped or killed. They do not read the removed
-  `OPENCODE_SANDBOX_AGENT`; pass `--agent <name>` (for example `stop --agent pi`) to target the VM it selected.
+  `OPENCODE_SANDBOX_AGENT`; pass `--agent <name>` (for example `agents-sandbox stop --agent pi`) to target the VM it
+  selected.
 
 This list is the current register. It is also recorded in the `Deprecated` section of the
 [changelog](https://github.com/inoio/agents-sandbox/blob/main/CHANGELOG.md).

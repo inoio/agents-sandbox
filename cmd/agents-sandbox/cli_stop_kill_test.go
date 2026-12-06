@@ -166,6 +166,17 @@ func TestStopKillRequireExplicitAgentForRemovedAgentSelector(t *testing.T) {
 			assertErrContains(t, err, `--agent "codex"`)
 		})
 
+		t.Run(tc.command+" refuses an empty --agent even with the canonical selector", func(t *testing.T) {
+			t.Setenv("AGENTS_SANDBOX_AGENT", "pi")
+			cmd, _ := setupStopKillConfig(t, []string{tc.command, "--agent", ""}, nil)
+
+			err := cmd.Execute()
+			if err == nil {
+				t.Fatal("expected an empty --agent to keep the removed agent selector guard")
+			}
+			assertErrContains(t, err, `--agent "codex"`)
+		})
+
 		t.Run(tc.command+" accepts an explicit --agent", func(t *testing.T) {
 			initTestProjectDir(t)
 			ui := runStopKill(t, []string{tc.command, "--agent", "codex"}, func(m *msbtest.MockMsbClient) {

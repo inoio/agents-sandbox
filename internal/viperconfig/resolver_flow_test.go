@@ -534,6 +534,21 @@ func TestResolverContainmentRequiresExplicitAgentForRemovedAgentSelector(t *test
 		}
 	})
 
+	t.Run("empty explicit agent flag does not defer to the canonical selector", func(t *testing.T) {
+		configpathstest.WithMockConfigPaths(t)
+		t.Setenv(envVarName(EnvPrefix, keyAgent), "pi")
+		t.Setenv(removedAgentEnvVar, "codex")
+
+		cmd := annotatedStopCmd()
+		cmd.Flags().String(keyAgent, "opencode2", "")
+		if err := cmd.Flags().Set(keyAgent, ""); err != nil {
+			t.Fatalf("set --agent: %v", err)
+		}
+		if _, err := NewResolver(cmd, configpaths.Get(), ""); err == nil {
+			t.Fatal("an empty --agent must not fall through to the canonical selector")
+		}
+	})
+
 	t.Run("empty removed agent selector is ignored", func(t *testing.T) {
 		configpathstest.WithMockConfigPaths(t)
 		t.Setenv(envVarName(EnvPrefix, keyAgent), "")

@@ -70,10 +70,11 @@ func removedAgentSelectorError(cmd *cobra.Command) error {
 	if removedAgent == "" {
 		return nil
 	}
-	if os.Getenv(envVarName(EnvPrefix, keyAgent)) != "" {
-		return nil
-	}
-	if flag := findFlag(cmd, keyAgent); flag != nil && flag.Changed && flag.Value.String() != "" {
+	if flag := findFlag(cmd, keyAgent); flag != nil && flag.Changed {
+		if flag.Value.String() != "" {
+			return nil
+		}
+	} else if os.Getenv(envVarName(EnvPrefix, keyAgent)) != "" {
 		return nil
 	}
 	return fmt.Errorf(
