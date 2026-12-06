@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"path"
 	"strings"
 	"time"
 
@@ -361,8 +362,9 @@ func checkLoginShell(
 // resolved there in the mount-free check is not the executable the session
 // would run.
 func shellInsideAnEditMount(shell string) bool {
+	clean := path.Clean(shell)
 	for _, mount := range []string{srcMount, dstMount} {
-		if shell == mount || strings.HasPrefix(shell, mount+"/") {
+		if clean == mount || strings.HasPrefix(clean, mount+"/") {
 			return true
 		}
 	}

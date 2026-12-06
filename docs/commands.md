@@ -976,7 +976,8 @@ volume's prefill fails, or the pre-session login-shell check fails (a timeout, a
 failure, or a result-less answer). That check runs in a separate sandbox with neither volume mounted, so its login
 profile cannot have read or written the source or the replacement; the previously recorded volume is untouched. A
 resolved shell path beneath `/src` or `/dst` is not used for the session, because those mount points are replaced by
-volumes: the edit falls back to `/bin/sh` rather than run a volume-provided executable.
+volumes: the edit falls back to `/bin/sh` rather than run a volume-provided executable. The comparison is lexical; an
+image symlink that resolves into a mount is not detected, so a custom base must not configure one.
 
 The new volume is **kept but not recorded** when the edit ends abnormally after the shell may have run: the attach
 drops after the session started, or the final state write is refused because another process changed the recorded home

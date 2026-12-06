@@ -1298,7 +1298,7 @@ func TestCmdEditRunsTheStartCheckWithoutVolumes(t *testing.T) {
 // the image's file, while the edit sandbox mounts /src or /dst over it. Such a
 // shell falls back to DefaultShell like any other unusable shell.
 func TestCmdEditFallsBackWhenTheLoginShellIsUnderAMount(t *testing.T) {
-	for _, shell := range []string{"/src/bin/sh", "/dst/bin/sh"} {
+	for _, shell := range []string{"/src/bin/sh", "/dst/bin/sh", "/opt/../src/bin/sh"} {
 		t.Run(shell, func(t *testing.T) {
 			mock, ui := setupVolumeOpsFixtures(t)
 			k := state.Key{Slug: "testproj-editShellShadow", Agent: "opencode"}
