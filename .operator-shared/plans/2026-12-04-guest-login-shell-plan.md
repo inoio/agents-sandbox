@@ -7,7 +7,8 @@
 > volume-edit start check runs in a separate mount-free sandbox so a failed check aborts the edit. The current
 > contract is `specs/runner-image/login-shell-path.md`.
 
-> **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
+> **For agentic workers:** Historical record only — do not execute this plan. The work landed in PR #1029; the status
+> note above and the current specs are authoritative.
 
 **Goal:** Run `run`, `shell`, and volume-edit attaches through the guest `dev` account's login shell instead of a hardcoded `/bin/bash`, resolving it once per runner-image digest and remembering it.
 

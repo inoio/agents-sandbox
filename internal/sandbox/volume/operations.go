@@ -312,7 +312,9 @@ func editVolumesInteractively(
 // in a throwaway sandbox with no volume mounted, so the login profile cannot
 // modify either the source or the replacement. A check failure is therefore a
 // pre-start failure: nothing was transferred and the caller may remove the
-// replacement.
+// replacement. A shell path beneath an edit mount is replaced by DefaultShell,
+// because the mount-free check would otherwise test the image's file while the
+// session would run the volume's.
 func checkLoginShell(
 	ctx context.Context,
 	dclient docker.Client,
@@ -328,6 +330,18 @@ func checkLoginShell(
 		spinnerLabel: "Checking the guest login shell",
 	}, ui, func(sb msb.Sandbox, spin termio.Spinner) error {
 		loginShell = loginshell.Ensure(ctx, k, sb.FS(), info.Digest, guest.DefaultUser, ui)
+		if shellInsideAnEditMount(loginShell) {
+			// The mount-free check sees the image's file at this path, but the
+			// edit sandbox mounts a volume over it. Never run the session
+			// through a volume-provided executable; fall back like any other
+			// unusable shell.
+			ui.Verbosef(
+				"login shell %s resolves beneath a volume mount; using %s for the edit session",
+				loginShell,
+				loginshell.DefaultShell,
+			)
+			loginShell = loginshell.DefaultShell
+		}
 		ui.Infof("Checking the %s login shell…", loginShell)
 		if err := confirmLoginShell(ctx, sb, loginShell, ui); err != nil {
 			spin.StopError(err)
@@ -340,6 +354,19 @@ func checkLoginShell(
 		return "", err
 	}
 	return loginShell, nil
+}
+
+// shellInsideAnEditMount reports whether shell is an edit mount point or a path
+// beneath one. The edit sandbox mounts volumes over /src and /dst, so a shell
+// resolved there in the mount-free check is not the executable the session
+// would run.
+func shellInsideAnEditMount(shell string) bool {
+	for _, mount := range []string{srcMount, dstMount} {
+		if shell == mount || strings.HasPrefix(shell, mount+"/") {
+			return true
+		}
+	}
+	return false
 }
 
 // loginShellProbeTimeout bounds the login-shell probe, so a login profile that

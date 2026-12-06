@@ -18,6 +18,7 @@ import (
 	"github.com/inoio/agents-sandbox/internal/sandbox/docker"
 	"github.com/inoio/agents-sandbox/internal/sandbox/docker/dockertest"
 	"github.com/inoio/agents-sandbox/internal/sandbox/image"
+	"github.com/inoio/agents-sandbox/internal/sandbox/loginshell"
 	"github.com/inoio/agents-sandbox/internal/sandbox/msb"
 	"github.com/inoio/agents-sandbox/internal/sandbox/msb/msbtest"
 	"github.com/inoio/agents-sandbox/internal/sandbox/naming"
@@ -1289,6 +1290,47 @@ func TestCmdEditRunsTheStartCheckWithoutVolumes(t *testing.T) {
 	}
 	if editSandbox.AttachCmd != "/bin/sh" {
 		t.Errorf("AttachCmd on the edit sandbox = %q, want /bin/sh", editSandbox.AttachCmd)
+	}
+}
+
+// TestCmdEditFallsBackWhenTheLoginShellIsUnderAMount pins that the edit session
+// does not run a shell whose path a volume shadows: the mount-free check sees
+// the image's file, while the edit sandbox mounts /src or /dst over it. Such a
+// shell falls back to DefaultShell like any other unusable shell.
+func TestCmdEditFallsBackWhenTheLoginShellIsUnderAMount(t *testing.T) {
+	for _, shell := range []string{"/src/bin/sh", "/dst/bin/sh"} {
+		t.Run(shell, func(t *testing.T) {
+			mock, ui := setupVolumeOpsFixtures(t)
+			k := state.Key{Slug: "testproj-editShellShadow", Agent: "opencode"}
+			seedHomeState(k, state.HomeState{HomeVolume: "old-vol", ImageDigest: "sha256:abc"})
+			probe := &scriptedProbeSandbox{
+				MockSandbox: &msbtest.MockSandbox{
+					FSValue_: msbtest.NewTestFS(map[string][]byte{"/etc/passwd": []byte(
+						"dev:x:1000:1000::/home/dev:" + shell + "\n",
+					)}),
+				},
+				probeOut: msbtest.NewTestResult(true, 0, "", "", nil),
+			}
+			mock.CreateSandboxFn = func(_ context.Context, _ string, _ msb.SandboxSpec) (msb.Sandbox, error) {
+				return probe, nil
+			}
+			mock.CreateVolumeFn = func(_ context.Context, name string, _ msb.VolumeSpec) (msb.VolumeHandle, error) {
+				return &msbtest.MockVolumeHandle{Name_: name}, nil
+			}
+
+			if err := CmdEdit(context.Background(), docker.Get(), k, "",
+				image.ImageInfo{DockerTag: "img-tag", Ref: "img-tag", Digest: "sha256:abc"},
+				false, false, ui,
+			); err != nil {
+				t.Fatalf("CmdEdit: %v", err)
+			}
+			if probe.AttachCmd != loginshell.DefaultShell {
+				t.Errorf("AttachCmd = %q, want the fallback %q", probe.AttachCmd, loginshell.DefaultShell)
+			}
+			if !containsSubstring(ui.VerboseCalls, shell+" resolves beneath a volume mount") {
+				t.Errorf("verbose calls = %v, want the mount-shadow fallback reported", ui.VerboseCalls)
+			}
+		})
 	}
 }
 
