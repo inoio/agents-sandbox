@@ -400,10 +400,10 @@ func TestSelectPromptNamesVictimOnlyForOOM(t *testing.T) {
 	}
 }
 
-// TestPersistSettingRejectsEnvShadow pins that either env name supplying the key
-// refuses to write a shadowed value.
+// TestPersistSettingRejectsEnvShadow pins that the AGENTS_SANDBOX_ env name
+// supplying the key refuses to write a shadowed value.
 func TestPersistSettingRejectsEnvShadow(t *testing.T) {
-	for _, name := range []string{"AGENTS_SANDBOX_MEMORY", "OPENCODE_SANDBOX_MEMORY"} {
+	for _, name := range []string{"AGENTS_SANDBOX_MEMORY"} {
 		t.Run(name, func(t *testing.T) {
 			configpathstest.WithMockConfigPaths(t)
 			t.Setenv(name, "8G")
@@ -429,7 +429,6 @@ func TestPersistSettingRejectsEnvShadow(t *testing.T) {
 func TestPersistSettingShadowNamesTheKeysSource(t *testing.T) {
 	configpathstest.WithMockConfigPaths(t)
 	testutil.UnsetEnv(t, "AGENTS_SANDBOX_MEMORY")
-	testutil.UnsetEnv(t, "OPENCODE_SANDBOX_MEMORY")
 	t.Setenv("AGENTS_SANDBOX_DISK_SIZE", "16G")
 
 	if _, err := PersistSetting(configpaths.Get(), testSlug, testCheckoutSlug, "disk-size", "20G", false); err == nil ||
@@ -470,7 +469,6 @@ func TestPersistSettingRejectsFlagShadow(t *testing.T) {
 func TestPersistSettingWritesToOwningLayer(t *testing.T) {
 	configpathstest.WithMockConfigPaths(t)
 	testutil.UnsetEnv(t, "AGENTS_SANDBOX_MEMORY")
-	testutil.UnsetEnv(t, "OPENCODE_SANDBOX_MEMORY")
 	cp := configpaths.Get()
 	owner := cp.UserSlugConfigDir(testSlug)
 	writeMemoryConfig(t, owner, "2G")
@@ -494,7 +492,6 @@ func TestPersistSettingWritesToOwningLayer(t *testing.T) {
 func TestPersistSettingOverwritesDifferentlyCasedOwnerKey(t *testing.T) {
 	configpathstest.WithMockConfigPaths(t)
 	testutil.UnsetEnv(t, "AGENTS_SANDBOX_MEMORY")
-	testutil.UnsetEnv(t, "OPENCODE_SANDBOX_MEMORY")
 	cp := configpaths.Get()
 	testutil.WriteFile(t, cp.ProjectConfigDir(), "config.yaml", "Memory: 4G\n")
 
@@ -515,7 +512,6 @@ func TestPersistSettingOverwritesDifferentlyCasedOwnerKey(t *testing.T) {
 func TestPersistSettingDefaultsToUserSlugLayer(t *testing.T) {
 	configpathstest.WithMockConfigPaths(t)
 	testutil.UnsetEnv(t, "AGENTS_SANDBOX_MEMORY")
-	testutil.UnsetEnv(t, "OPENCODE_SANDBOX_MEMORY")
 	cp := configpaths.Get()
 
 	dir, err := PersistSetting(cp, testSlug, testCheckoutSlug, memoryKey, "8192M", false)
@@ -535,7 +531,6 @@ func TestPersistSettingDefaultsToUserSlugLayer(t *testing.T) {
 func TestPersistSettingWritesToProjectLayer(t *testing.T) {
 	configpathstest.WithMockConfigPaths(t)
 	testutil.UnsetEnv(t, "AGENTS_SANDBOX_MEMORY")
-	testutil.UnsetEnv(t, "OPENCODE_SANDBOX_MEMORY")
 	cp := configpaths.Get()
 	writeMemoryConfig(t, cp.ProjectConfigDir(), "4G")
 
@@ -584,7 +579,6 @@ func projectLayerApproved(t *testing.T, cp configpaths.ConfigPaths) bool {
 func TestPersistSettingKeepsAnApprovedProjectLayerApproved(t *testing.T) {
 	configpathstest.WithMockConfigPaths(t)
 	testutil.UnsetEnv(t, "AGENTS_SANDBOX_MEMORY")
-	testutil.UnsetEnv(t, "OPENCODE_SANDBOX_MEMORY")
 	cp := configpaths.Get()
 	writeMemoryConfig(t, cp.ProjectConfigDir(), "4G")
 	approveProjectLayer(t, cp)
@@ -603,7 +597,6 @@ func TestPersistSettingKeepsAnApprovedProjectLayerApproved(t *testing.T) {
 func TestPersistSettingWritesNothingWhenTheApprovalFails(t *testing.T) {
 	configpathstest.WithMockConfigPaths(t)
 	testutil.UnsetEnv(t, "AGENTS_SANDBOX_MEMORY")
-	testutil.UnsetEnv(t, "OPENCODE_SANDBOX_MEMORY")
 	cp := configpaths.Get()
 	writeMemoryConfig(t, cp.ProjectConfigDir(), "4G")
 	configFile := filepath.Join(cp.ProjectConfigDir(), "config.yaml")
@@ -630,7 +623,6 @@ func TestPersistSettingWritesNothingWhenTheApprovalFails(t *testing.T) {
 func TestPersistSettingRestoresTheApprovalWhenTheWriteFails(t *testing.T) {
 	configpathstest.WithMockConfigPaths(t)
 	testutil.UnsetEnv(t, "AGENTS_SANDBOX_MEMORY")
-	testutil.UnsetEnv(t, "OPENCODE_SANDBOX_MEMORY")
 	cp := configpaths.Get()
 	testutil.WriteFile(t, cp.ProjectConfigDir(), "config.json5", "{\n  // comment\n  memory: '2G',\n}\n")
 	approveProjectLayer(t, cp)
@@ -649,7 +641,6 @@ func TestPersistSettingRestoresTheApprovalWhenTheWriteFails(t *testing.T) {
 func TestPersistSettingSurfacesWriteFailure(t *testing.T) {
 	configpathstest.WithMockConfigPaths(t)
 	testutil.UnsetEnv(t, "AGENTS_SANDBOX_MEMORY")
-	testutil.UnsetEnv(t, "OPENCODE_SANDBOX_MEMORY")
 	cp := configpaths.Get()
 	dir := cp.UserSlugConfigDir(testSlug)
 	const json5 = "{\n  // comment\n  \"memory\": \"2G\",\n}\n"
@@ -766,7 +757,6 @@ func TestPersistSettingRejectsAnUnresolvedConfigDir(t *testing.T) {
 			// tree, not the package directory.
 			t.Chdir(t.TempDir())
 			testutil.UnsetEnv(t, "AGENTS_SANDBOX_MEMORY")
-			testutil.UnsetEnv(t, "OPENCODE_SANDBOX_MEMORY")
 
 			if _, err := PersistSetting(
 				unresolvableConfigPaths{slugDir: tc.slugDir}, testSlug, testCheckoutSlug, memoryKey, "8192M", false,

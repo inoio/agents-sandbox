@@ -472,12 +472,9 @@ func registerSharedRunShellFlags(cmd *cobra.Command) {
 	registerDockerFlags(cmd)
 }
 
-// registerDockerFlags registers the canonical --docker flag and the deprecated
-// --dind alias on cmd.
+// registerDockerFlags registers the --docker flag on cmd.
 func registerDockerFlags(cmd *cobra.Command) {
 	cmd.Flags().Bool(flagDocker, false, "Bake the Docker engine into the runner image")
-	cmd.Flags().Bool(flagDind, false, "Deprecated alias for --docker")
-	_ = cmd.Flags().MarkDeprecated(flagDind, "use --docker instead")
 }
 
 func buildStopCmd(ui termio.UI) *cobra.Command {

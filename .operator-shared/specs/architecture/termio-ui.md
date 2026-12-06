@@ -53,13 +53,13 @@ concurrent use.
 ## Deferred design (not on main)
 
 The following is design for a prompt backend that is **not on `main`**: there is no `termio.ParsePromptBackend`, no
-`OPENCODE_SANDBOX_PROMPT`, and no `huh`/`bubbletea`/`charm` dependency in `go.mod`. It is retained here as the scoping
+`AGENTS_SANDBOX_PROMPT`, and no `huh`/`bubbletea`/`charm` dependency in `go.mod`. It is retained here as the scoping
 rationale for any future prompt-backend work and is subject to change when implemented.
 
 ### Decision: huh for prompts only; ambient output stays hand-rolled
 
 - **`huh` is used only for interactive prompts** (`Select`/`Input`, arrow-key menus). The `huh` and `huh-accessible` values of
-  `OPENCODE_SANDBOX_PROMPT` select it.
+  `AGENTS_SANDBOX_PROMPT` select it.
 - **Spinners, tables, and log/verbose output stay on the hand-rolled line writer.** They are *ambient*: they render while other
   code (Docker/apt streams, subprocess output) writes to the same terminal, so they must emit self-contained full-line writes.
 - **The huh (bubbletea) spinner was prototyped and rejected.** See the corruption rationale below.
@@ -68,7 +68,7 @@ rationale for any future prompt-backend work and is subject to change when imple
 
 ### Prompt switch
 
-`OPENCODE_SANDBOX_PROMPT` (env only, parsed by `termio.ParsePromptBackend`) selects the **prompt** backend. Values: `line`
+`AGENTS_SANDBOX_PROMPT` (env only, parsed by `termio.ParsePromptBackend`) selects the **prompt** backend. Values: `line`
 (default), `huh`, `huh-accessible`. `huh` and `huh-accessible` use charmbracelet/huh for `Select`/`Input`; `line` is the original
 hand-rolled line prompts. Spinners and all other output are unaffected by this setting. Non-interactive invocations (piped input
 or `--yes`) always return the default choice regardless of backend.

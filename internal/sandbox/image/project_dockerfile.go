@@ -50,10 +50,8 @@ type parsedProjectDockerfile struct {
 	// managed reports whether the final stage uses a managed base reference.
 	managed bool
 	// dockerBase reports whether the final stage's base is the managed docker
-	// or the legacy dind base.
+	// base.
 	dockerBase bool
-	// dindBase reports whether the final stage's base is the legacy dind base.
-	dindBase bool
 	// marker is the first top-level docker marker in body, or "" when none.
 	marker string
 	// markerAt is the index in bodyLines of marker, or -1.
@@ -92,10 +90,8 @@ func parseProjectDockerfile(data []byte) parsedProjectDockerfile {
 
 	p.managed = len(bytes.TrimSpace(data)) == 0 ||
 		p.referencesImage(managedBaseRef) ||
-		p.referencesImage(managedBaseDindRef) ||
 		p.referencesImage(managedBaseDockerRef)
-	p.dindBase = p.referencesImage(managedBaseDindRef)
-	p.dockerBase = p.dindBase || p.referencesImage(managedBaseDockerRef)
+	p.dockerBase = p.referencesImage(managedBaseDockerRef)
 
 	switch {
 	case len(bytes.TrimSpace(data)) == 0:
@@ -133,8 +129,8 @@ func (p parsedProjectDockerfile) referencesImage(imageRef string) bool {
 }
 
 // asksDocker reports whether the project Dockerfile's content asks for docker:
-// its final stage builds on the managed docker or legacy dind base, or its
-// final-stage body carries a marker. It is independent of the resolved setting.
+// its final stage builds on the managed docker base, or its final-stage body
+// carries a marker. It is independent of the resolved setting.
 func (p parsedProjectDockerfile) asksDocker() bool {
 	return p.marker != "" || p.dockerBase
 }
@@ -176,32 +172,17 @@ func (p parsedProjectDockerfile) diagnostics(setting options.DockerSetting) Dock
 		d.Messages = append(d.Messages, "docker: on (project Dockerfile base)")
 	}
 
-	// Base-image deprecation (whole file, instruction-aware).
-	if p.dindBase {
-		d.Messages = append(
-			d.Messages,
-			"project Dockerfile uses the deprecated agents-sandbox/runner-base-dind base image; switch to agents-sandbox/runner-base-docker",
-		)
-	}
-
 	// Per-line marker scan: exactly one message per marker line. Heredoc bodies
 	// are skipped, so marker-like text inside a copied file stays inert.
 	for _, i := range p.topLevelLines {
 		text := strings.TrimSpace(lineText(p.lines[i]))
-		if marker, ok := dockerMarkerKind(text); ok {
+		if _, ok := dockerMarkerKind(text); ok {
 			// The FROM line is not a marker line, so i == lastFrom never occurs.
 			// gomutants:disable-next-line CONDITIONALS_BOUNDARY reason="a marker line is never the final FROM line, so i == lastFrom is unreachable"
 			if i <= p.lastFrom {
 				d.Messages = append(
 					d.Messages,
 					"project Dockerfile has a docker marker outside the final stage; it is ignored — move it into the final stage (after the last FROM)",
-				)
-				continue
-			}
-			if marker == legacyDockerMarker {
-				d.Messages = append(
-					d.Messages,
-					"project Dockerfile uses the deprecated # agents-sandbox:dind marker; switch to # agents-sandbox:docker",
 				)
 			}
 			continue

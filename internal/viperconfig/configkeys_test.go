@@ -159,7 +159,7 @@ func TestUpstreamCACertsIsNotAConfigKey(t *testing.T) {
 // struct tags (#360). This golden list is the user-visible surface: a key
 // disappearing from (or appearing in) a derived list changes which env vars and
 // flags the launcher honors, so it must fail here first.
-func TestConfigEnvKeysGoldenSet(t *testing.T) {
+func TestConfigBindKeysGoldenSet(t *testing.T) {
 	want := []string{
 		keyAutoPruneAge, keyManualPruneAge,
 		"memory", "tmp-size", "disk-size", "workspace-quota",
@@ -180,13 +180,12 @@ func TestConfigEnvKeysGoldenSet(t *testing.T) {
 		KeyHomeVolumeOnImageChange,
 		"image-cache-from", "image-cache-to",
 		"build-ca-certificates",
-		KeyDind,
 	}
-	got := slices.Clone(configEnvKeys)
+	got := slices.Clone(configBindKeys)
 	slices.Sort(got)
 	slices.Sort(want)
 	if !slices.Equal(got, want) {
-		t.Errorf("configEnvKeys = %v, want %v", got, want)
+		t.Errorf("configBindKeys = %v, want %v", got, want)
 	}
 }
 
@@ -195,7 +194,7 @@ func TestConfigEnvKeysGoldenSet(t *testing.T) {
 // key must be present. The bare "notify" key is deliberately absent: it would
 // collide with the notify.* keys in viper and is read by runoptions directly.
 func TestEnvKeysCoverEveryEnvironmentVariable(t *testing.T) {
-	for _, key := range slices.Concat(configEnvKeys, notifyEnvKeys) {
+	for _, key := range slices.Concat(configBindKeys, notifyEnvKeys) {
 		if !slices.Contains(envKeys, key) {
 			t.Errorf("envKeys is missing %q", key)
 		}
@@ -213,14 +212,8 @@ func TestEnvKeysCoverEveryEnvironmentVariable(t *testing.T) {
 }
 
 // configBindKeys is offered to bindConfigFlags, which skips keys with no
-// matching flag. It must cover every config-backed flag and must not contain
-// the deprecated dind alias: binding --dind to viper would make
-// IsSet("dind") always true, turning the dind precedence check into a spurious
-// deprecation warning (see resolveDockerAlias).
+// matching flag. It must cover every config-backed flag.
 func TestConfigBindKeysCoverTheConfigBackedFlags(t *testing.T) {
-	if slices.Contains(configBindKeys, KeyDind) {
-		t.Error("configBindKeys must not contain the deprecated dind alias")
-	}
 	for _, key := range []string{
 		keyCPUs, "memory", "tmp-size", "disk-size", "workspace-quota",
 		keyYes, keyQuiet, "log-level", keyAgent, KeyDocker, KeyOpenLinks,

@@ -925,10 +925,10 @@ func TestEnsureImageFailsWhenAStepFails(t *testing.T) {
 	}
 }
 
-// TestEnsureImageWarnsOnLegacyDockerfileForms verifies the warnings are emitted
-// through the UI when a project Dockerfile using a legacy dind spelling is
-// ensured for building.
-func TestEnsureImageWarnsOnLegacyDockerfileForms(t *testing.T) {
+// TestEnsureImageWarnsOnStaleDindMarker verifies a project Dockerfile still
+// carrying the removed dind marker warns as a near miss when it is ensured for
+// building, instead of being silently ignored.
+func TestEnsureImageWarnsOnStaleDindMarker(t *testing.T) {
 	configpathstest.WithMockConfigPaths(t)
 	withMockAgentVersion(t, "1.2.3")
 	a := agentOpencode(t)
@@ -950,7 +950,7 @@ func TestEnsureImageWarnsOnLegacyDockerfileForms(t *testing.T) {
 		},
 	})
 
-	project := []byte("FROM agents-sandbox/runner-base-dind\n# agents-sandbox:dind\nRUN echo hi\n")
+	project := []byte("FROM debian:trixie-slim\n# agents-sandbox:dind\nRUN echo hi\n")
 	ui := &termiotest.Mock{}
 	if _, err := EnsureImageWithClient(
 		context.Background(),
@@ -965,66 +965,8 @@ func TestEnsureImageWarnsOnLegacyDockerfileForms(t *testing.T) {
 	}
 
 	joined := strings.Join(ui.WarnCalls, "\n")
-	for _, want := range []string{"runner-base-dind", "# agents-sandbox:dind"} {
-		if !strings.Contains(joined, want) {
-			t.Errorf("expected a deprecation warning mentioning %q, got %v", want, ui.WarnCalls)
-		}
-	}
-}
-
-// TestEnsureImageWarnsOnEveryEnsure pins the documented behavior that the
-// project-Dockerfile deprecations warn on every ensure, including a cached
-// reuse: a Dockerfile carrying both legacy forms yields two warnings per call.
-func TestEnsureImageWarnsOnEveryEnsure(t *testing.T) {
-	configpathstest.WithMockConfigPaths(t)
-	withMockAgentVersion(t, "1.2.3")
-	a := agentOpencode(t)
-
-	dockertest.WithDockerMock(t, &dockertest.MockDockerClient{
-		ImageInspectFn: func(_ context.Context, ref string, _ ...client.ImageInspectOption) (client.ImageInspectResult, error) {
-			if ref == "debian:trixie-slim" {
-				return client.ImageInspectResult{ID: "sha256:base"}, nil
-			}
-			return client.ImageInspectResult{
-				ID: "sha256:existing",
-				Config: &dockerspec.DockerOCIImageConfig{
-					Labels: map[string]string{dockerfileIDLabelKey: "stale"},
-				},
-			}, nil
-		},
-		ImageBuildFn: func(_ context.Context, _ io.Reader, _ client.ImageBuildOptions) (client.ImageBuildResult, error) {
-			return client.ImageBuildResult{Body: io.NopCloser(strings.NewReader(""))}, nil
-		},
-	})
-
-	project := []byte("FROM agents-sandbox/runner-base-dind\n# agents-sandbox:dind\nRUN echo hi\n")
-	ui := &termiotest.Mock{}
-	for range 2 {
-		if _, err := EnsureImageWithClient(
-			context.Background(),
-			docker.Get(),
-			a,
-			project,
-			"proj",
-			BuildOptions{},
-			ui,
-		); err != nil {
-			t.Fatalf("EnsureImageWithClient: %v", err)
-		}
-	}
-
-	count := 0
-	for _, warning := range ui.WarnCalls {
-		if strings.Contains(warning, "runner-base-dind") || strings.Contains(warning, "# agents-sandbox:dind") {
-			count++
-		}
-	}
-	if count != 4 {
-		t.Errorf(
-			"expected 2 deprecation warnings per ensure across 2 ensures (4 total), got %d: %v",
-			count,
-			ui.WarnCalls,
-		)
+	if !strings.Contains(joined, "# agents-sandbox:dind") {
+		t.Errorf("expected a near-miss warning mentioning the stale dind marker, got %v", ui.WarnCalls)
 	}
 }
 

@@ -5,7 +5,6 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
-	"strings"
 	"testing"
 
 	dockerspec "github.com/moby/docker-image-spec/specs-go/v1"
@@ -187,28 +186,6 @@ func TestPreviewImageSurfacesRenderError(t *testing.T) {
 	)
 	if err == nil {
 		t.Fatal("expected a render error for a reserved stage alias")
-	}
-}
-
-// TestPreviewImageWarnsOnLegacyDockerfile pins parity with EnsureImage: the
-// preview surfaces the same project-Dockerfile deprecation warnings.
-func TestPreviewImageWarnsOnLegacyDockerfile(t *testing.T) {
-	dockertest.WithNoopDockerMock(t)
-	a := agentOpencode(t)
-	project := []byte("FROM agents-sandbox/runner-base-dind\n# agents-sandbox:dind\nRUN echo hi\n")
-	ui := &termiotest.Mock{}
-
-	if _, err := previewRunnerImage(context.Background(), docker.Get(), a, project, "slug",
-		BuildOptions{AgentVersion: testAgentVersion}, ui,
-	); err != nil {
-		t.Fatalf("previewRunnerImage: %v", err)
-	}
-
-	joined := strings.Join(ui.WarnCalls, "\n")
-	for _, want := range []string{"runner-base-dind", "# agents-sandbox:dind"} {
-		if !strings.Contains(joined, want) {
-			t.Errorf("expected a deprecation warning mentioning %q, got %v", want, ui.WarnCalls)
-		}
 	}
 }
 

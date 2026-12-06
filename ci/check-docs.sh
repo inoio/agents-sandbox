@@ -318,8 +318,8 @@ check_terminology() {
         low = tolower(scrub)
         if (low ~ /(^|[^[:alnum:]_])harness([^[:alnum:]_]|$)/)
           printf "%s:%d: terminology: \"harness\" is internal vocabulary; use \"agent\"\n", rel, NR
-        if (rel != "docs/deprecations.md" && rel != "docs/install/upgrading.md" && scrub ~ /OPENCODE_SANDBOX_/)
-          printf "%s:%d: terminology: the OPENCODE_SANDBOX_ prefix is named only on the deprecations and upgrading pages\n", rel, NR
+        if (scrub ~ /OPENCODE_SANDBOX_/)
+          printf "%s:%d: terminology: the OPENCODE_SANDBOX_ prefix was removed; use AGENTS_SANDBOX_\n", rel, NR
         if (low ~ /(^|[^[:alnum:]_])(simply|easy|quickly)([^[:alnum:]_]|$)/ || low ~ /let\047s/)
           printf "%s:%d: terminology: avoid the filler words \"simply\", \"easy\", \"quickly\", and \"let\047s\"\n", rel, NR
         if (low ~ /(^|[^[:alnum:]_])(above|below)([^[:alnum:]_]|$)/)

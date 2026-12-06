@@ -7,7 +7,7 @@ read_if: Working on this repo's AI code-review setup or CodeRabbit configuration
 
 Two AI reviewers run on this repo, treated as peers - neither is the other's fallback:
 
-- **Greptile** - driven by the repo skill `.agents/skills/greptile-review/`, the maintainer-run correctness axis beside the superpowers `code-review` skill. Conditional on the repo clearing Greptile's OSS bar (50+ stars, OSI license); see `research/greptile-oss-program-alternatives.md`.
+- **Greptile** - driven by the repo skill `.agents/skills/correctness-review/`, the maintainer-run correctness axis beside the superpowers `code-review` skill. Conditional on the repo clearing Greptile's OSS bar (50+ stars, OSI license); see `research/greptile-oss-program-alternatives.md`.
 - **CodeRabbit** - configured in-repo by `.coderabbit.yaml` plus Markdown instruction documents in `.coderabbit/instructions/`. Free on public repos (Team-tier features, no application).
 
 ## CodeRabbit configuration

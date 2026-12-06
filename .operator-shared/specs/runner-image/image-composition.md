@@ -1,6 +1,6 @@
 ---
-description: Contract for how the per-project runner Dockerfile is composed into per-tool multistage stages so tool-owned layers (apt tools, node, agent, docker) cache independently of the user body, the base, and each other; includes when the node stage is emitted (agent node dependency), the native vs npm agent install methods, and the `dind` → `docker` rename with deprecated aliases.
-read_if: Changing RenderDockerfile/stage composition, image layer caching, build-time CA trust in the tool stages (`build-ca-certificates`/`agents-sandbox-build-ca.crt`/`NODE_EXTRA_CA_CERTS`/`UV_NATIVE_TLS`), which agents need node, agent install methods (native installer vs npm), the `ImageSpec.OwnsToolTree` tool-tree ownership (`COPY --chown=dev:dev`, the `devUserBlock` `dev`-group guarantee), the `ImageSpec.RunnerCommand` runner-stage setup (`/etc/grok/requirements.toml`), the dind/docker switch or marker, the Dockerfile-content docker enablement, its explicit-config precedence and the shared docker/dind source precedence (`viperconfig.EffectiveDockerSource`), the unified dockerfile diagnostics, custom-base handling, the node pin/libatomic dependency (node-removal direction), tool install paths (/opt/agents-sandbox), login-shell PATH handling (AGENTS_SANDBOX_IMAGE_PATH, the /etc/profile.d merge script), the dockerd storage driver (fuse-overlayfs with a vfs fallback), or the rootless engine's build-time prerequisites.
+description: Contract for how the per-project runner Dockerfile is composed into per-tool multistage stages so tool-owned layers (apt tools, node, agent, docker) cache independently of the user body, the base, and each other; includes when the node stage is emitted (agent node dependency), the native vs npm agent install methods, and the `docker` capability token.
+read_if: Changing RenderDockerfile/stage composition, image layer caching, build-time CA trust in the tool stages (`build-ca-certificates`/`agents-sandbox-build-ca.crt`/`NODE_EXTRA_CA_CERTS`/`UV_NATIVE_TLS`), which agents need node, agent install methods (native installer vs npm), the `ImageSpec.OwnsToolTree` tool-tree ownership (`COPY --chown=dev:dev`, the `devUserBlock` `dev`-group guarantee), the `ImageSpec.RunnerCommand` runner-stage setup (`/etc/grok/requirements.toml`), the docker switch or marker, the Dockerfile-content docker enablement, its explicit-config precedence and the docker source precedence (`viperconfig.EffectiveDockerSource`), the unified dockerfile diagnostics, custom-base handling, the node pin/libatomic dependency (node-removal direction), tool install paths (/opt/agents-sandbox), login-shell PATH handling (AGENTS_SANDBOX_IMAGE_PATH, the /etc/profile.d merge script), the dockerd storage driver (fuse-overlayfs with a vfs fallback), or the rootless engine's build-time prerequisites.
 ---
 
 # Runner image composition and tool-layer caching
@@ -189,15 +189,15 @@ into that tree and overwrites any same-named file a base placed inside it, which
 ## Docker marker
 
 The heavy docker install lives in the `agents-sandbox-docker` stage. The final-stage `# agents-sandbox:docker` marker
-(and the legacy `# agents-sandbox:dind`) inject a thin `COPY --from=agents-sandbox-docker` plus adopt step at the marker,
+injects a thin `COPY --from=agents-sandbox-docker` plus adopt step at the marker,
 so steps after it see `docker`; without a marker that copy+adopt is appended after the body, matching the previous
 default. The download itself stays cacheable.
 
 The marker is also an **enable** signal, not only a position. The project
 Dockerfile is lexed once into a `parsedProjectDockerfile` (`parseProjectDockerfile`), and
 `effectiveDocker(DockerSetting)` is the single decision site over that value: the capability is on
-when the final-stage body carries either marker **or** the final stage's base resolves to the
-managed `runner-base-docker`/`runner-base-dind` alias (`parsedProjectDockerfile.referencesImage`).
+when the final-stage body carries the marker **or** the final stage's base resolves to the
+managed `runner-base-docker` reference (`parsedProjectDockerfile.referencesImage`).
 Both content signals work for a custom base and a managed base alike. The renderer, the diagnostic
 classifier, and the image identity all consume the one parsed value, so the marker position, the
 enablement, and the recorded identity cannot disagree. Only the final-stage body is scanned, so a
@@ -209,25 +209,21 @@ inert for enablement, positioning, and diagnostics, so text the lexer reads as h
 continuation is never rewritten by the injection.
 
 **Precedence.** Explicit launcher config wins in both directions:
-`explicit config/flag/env (either value) > Dockerfile content > off`. "Explicit" is the canonical `docker` source (config
-key present, `--docker` changed, `AGENTS_SANDBOX_DOCKER` or the legacy `OPENCODE_SANDBOX_DOCKER` non-empty) **or** any
-deprecated `dind` source present (`dind`
-config key, `--dind` changed, `AGENTS_SANDBOX_DIND` non-empty), including a present-but-`false` value, so a project
-configured `dind: false` suppresses a content signal rather than having it re-enabled by a marker. This is a deliberate
-inversion of the earlier OR: a `runner-base-docker` base no longer beats an explicit `docker: false`.
+`explicit config/flag/env (either value) > Dockerfile content > off`. "Explicit" is the `docker` source (config
+key present, `--docker` changed, or `AGENTS_SANDBOX_DOCKER` non-empty), including a present-but-`false` value, so a
+project configured `docker: false` suppresses a content signal rather than having it re-enabled by a marker. This is a
+deliberate inversion of the earlier OR: a `runner-base-docker` base no longer beats an explicit `docker: false`.
 
 Among the explicit sources the ranking is one rule, implemented once: `viperconfig.EffectiveDockerSource` over the
-`DockerSource` enum ranks the canonical docker flag > env > config above the deprecated dind flag > env > config. Every
-canonical source therefore outranks every deprecated alias **regardless of layer**, which is the deprecation policy's
-"replacement wins" applied across layers too: a `docker: false` config beats a true `--dind`, and
-`AGENTS_SANDBOX_DOCKER=true` beats a false `--dind`. The config/env/`--docker` layers are folded in `NewResolver` (which
-owns the viper instance) and the changed `--docker`/`--dind` flags are folded over that resolved config by
+`DockerSource` enum ranks the docker flag > env > config. The config/env/`--docker` layers are folded in `NewResolver`
+(which owns the viper instance) and the changed `--docker` flag is folded over that resolved config by
 `runoptions.ResolveDockerSetting`, which both the run/shell path (`runoptions.Build`) and the build command
 (`resolveBuildDockerSetting`) call — so the build path cannot drift from the run path.
 
 **Case.** Enablement is case-sensitive (`dockerMarkerKind` matches the exact token); near-miss detection is deliberately
-case-insensitive (`nearMissDockerMarker`) so a case variant is still surfaced and told the exact spelling. Typos inside
-the token (`dockr`) are not caught.
+case-insensitive (`nearMissDockerMarker`) so a case variant is still surfaced and told the exact spelling. The token
+`dind` stays in the near-miss rule, so the removed `# agents-sandbox:dind` marker still warns. Typos inside the token
+(`dockr`) are not caught.
 
 **Diagnostics.** One pure classifier and one emitter, both in `internal/sandbox/image`
 (`DiagnoseDockerfile`/`DockerfileDiagnostics` and `EmitDockerfileDiagnostics`), serve every emission
@@ -297,10 +293,9 @@ wrapper for the same value would be reachable only from tests),
 `dockerStage`, `injectDockerBlock`, `dockerMergeBlock`, `dockerAdoptionBlock`.
 The provenance file `docker-source` already uses this token.
 
-Deprecated aliases stay accepted at lower precedence with a one-time warning, mirroring the `OPENCODE_SANDBOX_` →
-`AGENTS_SANDBOX_` env-prefix deprecation: `--dind`, the `dind` config key, and `AGENTS_SANDBOX_DIND`. User-authored
-inputs that keep working: the `# agents-sandbox:dind` marker and a `FROM agents-sandbox/runner-base-dind` both still
-enable the engine, and each warns on every ensure; `agents-sandbox/runner-base-docker` is the new-name variant.
+The `dind` spelling was removed in 0.8.0: `--dind`, the `dind` config key, and `AGENTS_SANDBOX_DIND` are unknown, and
+the legacy `# agents-sandbox:dind` marker and `agents-sandbox/runner-base-dind` base no longer enable the engine. The
+stale marker still warns as a near miss; the stale base is treated as a custom base.
 
 ## Storage driver: fuse-overlayfs with a vfs fallback
 

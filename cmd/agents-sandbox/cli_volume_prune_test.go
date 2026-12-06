@@ -62,7 +62,7 @@ func TestVolumePrune(t *testing.T) {
 	})
 
 	t.Run("invalid age error", func(t *testing.T) {
-		cmd, _ := setupCommandFixtures(t, "volume", "prune", "--age", "invalid", "--yes")
+		cmd, _ := setupCommandFixtures(t, "volume", "prune", "--older-than", "invalid", "--yes")
 		msbtest.WithMsbMock(t, &msbtest.MockMsbClient{})
 		err := cmd.Execute()
 		if err == nil {
