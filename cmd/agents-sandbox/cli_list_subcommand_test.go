@@ -361,31 +361,16 @@ func TestListSandboxesBothFlagsRunningWins(t *testing.T) {
 	}
 }
 
-func TestListSandboxesQuietNames(t *testing.T) {
-	mock := &msbtest.MockMsbClient{}
-	mock.Sandboxes = []sandboxmsb.SandboxHandle{
-		projectSandbox("agents-sandbox-vm-alpha", nil),
-		projectSandbox("agents-sandbox-vm-beta", nil),
+// TestListNamesFlagRemoved pins that the deprecated --names alias is gone; the
+// global --quiet/-q prints identifiers only.
+func TestListNamesFlagRemoved(t *testing.T) {
+	cmd, _ := setupCommandFixtures(t, cmdList, "--names")
+	err := cmd.Execute()
+	if err == nil {
+		t.Fatal("list --names must be rejected after the alias removal")
 	}
-	cmd, ui := setupCommandFixtures(t, cmdList, "--names")
-	msbtest.WithMsbMock(t, mock)
-	if err := cmd.Execute(); err != nil {
-		t.Fatalf("unexpected error: %v", err)
-	}
-	for _, want := range []string{"agents-sandbox-vm-alpha", "agents-sandbox-vm-beta"} {
-		if !containsNormalized(ui.PrintCalls, want) {
-			t.Errorf("PrintCalls missing name %q; got: %v", want, ui.PrintCalls)
-		}
-	}
-	if containsNormalized(ui.OutCalls, "NAME IMAGE STATUS CREATED") {
-		t.Errorf("column header should be absent in quiet mode; got: %v", ui.OutCalls)
-	}
-	listCmd, _, err := cmd.Find([]string{cmdList})
-	if err != nil {
-		t.Fatalf("find list command: %v", err)
-	}
-	if flag := listCmd.Flags().Lookup(pFlagNames); flag == nil || flag.Deprecated == "" {
-		t.Errorf("--names should be marked deprecated, got %+v", flag)
+	if !strings.Contains(err.Error(), "names") {
+		t.Errorf("error = %q, want it to name the unknown --names flag", err)
 	}
 }
 
@@ -469,11 +454,6 @@ func TestListSandboxesFormatJSON(t *testing.T) {
 	if s.Created.IsZero() || s.Updated.IsZero() {
 		t.Errorf("created/updated should unmarshal as times, got %v / %v", s.Created, s.Updated)
 	}
-}
-
-func TestListSandboxesFormatJSONAndNamesConflict(t *testing.T) {
-	runListCmdTest(t, []string{cmdList, "--names", "--format", "json"},
-		func(_ *msbtest.MockMsbClient) {}, nil, nil, true, "mutually exclusive")
 }
 
 func TestListSandboxesFormatJSONQuietConflict(t *testing.T) {

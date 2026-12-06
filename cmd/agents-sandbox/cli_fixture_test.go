@@ -89,9 +89,7 @@ var stopKillFlags = []FlagSet{
 // pruneAgeFlags contains --older-than threshold variations for the prune
 // command. All represent different valid age specifications that should produce
 // the same command structure (only the value differs at this layer). One
-// variation is enough: the deprecated --age/-a spellings are covered by
-// TestPruneAgeDeprecated and TestDeprecatedFlagAliasesWarnExactlyOnce, and
-// TestPruneOlderThan covers the value.
+// variation is enough: TestPruneOlderThan covers the value.
 var pruneAgeFlags = []FlagSet{
 	{"--older-than", "7d"},
 }

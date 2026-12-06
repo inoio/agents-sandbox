@@ -67,20 +67,8 @@ func TestResolvePruneAgeSmallPositiveResolverValue(t *testing.T) {
 	}
 }
 
-// TestResolvePruneAgeErrorReturnsZero pins the zero duration on both error paths.
+// TestResolvePruneAgeErrorReturnsZero pins the zero duration on the error path.
 func TestResolvePruneAgeErrorReturnsZero(t *testing.T) {
-	t.Run("conflicting flags", func(t *testing.T) {
-		cmd := buildPruneCmd(&termiotest.Mock{})
-		_ = cmd.Flags().Set(flagOlderThan, "7d")
-		_ = cmd.Flags().Set(flagAge, "7d")
-		got, err := resolvePruneAge(cmd)
-		if err == nil {
-			t.Fatal("expected a conflict error")
-		}
-		if got != 0 {
-			t.Errorf("duration = %v, want 0 on error", got)
-		}
-	})
 	t.Run("invalid age", func(t *testing.T) {
 		cmd := buildPruneCmd(&termiotest.Mock{})
 		_ = cmd.Flags().Set(flagOlderThan, "bogus")
@@ -329,8 +317,8 @@ func TestPrune(t *testing.T) {
 	})
 
 	t.Run("invalid age error", func(t *testing.T) {
-		// --age "invalid" must not be overridden by fixture flags.
-		runPruneTestError(t, []string{"prune", "--age", "invalid"}, "invalid age")
+		// --older-than "invalid" must not be overridden by fixture flags.
+		runPruneTestError(t, []string{"prune", "--older-than", "invalid"}, "invalid age")
 	})
 
 	t.Run("docker client error", func(t *testing.T) {
@@ -768,28 +756,16 @@ func TestPruneOlderThanInvalid(t *testing.T) {
 	runPruneTestError(t, []string{"prune", "--older-than", "nope"}, "invalid age")
 }
 
-func TestPruneOlderThanAndAgeConflict(t *testing.T) {
-	runPruneTestError(t, []string{"prune", "--older-than", "7d", "--age", "7d"},
-		"use either --older-than or --age, not both")
-}
-
-func TestPruneAgeDeprecated(t *testing.T) {
-	runPruneTestWithFlags(t, []string{"--age", "2w"}, func(m *msbtest.MockMsbClient) {
-		m.Sandboxes = append(m.Sandboxes, &msbtest.MockSandboxHandle{
-			Name_:      "agents-sandbox-vm-staleproject-1mjusbm3wikhb0",
-			Status_:    sandboxmsb.SandboxStatusStopped,
-			UpdatedAt_: time.Now().Add(-15 * 24 * time.Hour),
-		})
-	}, staleSummary("Pruned", 1, 0))
-
-	cmd, _ := setupCommandFixtures(t, "prune")
-	pruneCmd, _, err := cmd.Find([]string{cmdPrune})
-	if err != nil {
-		t.Fatalf("find prune command: %v", err)
+// TestPruneAgeAliasRemoved pins that the deprecated --age alias is gone; only
+// --older-than sets the threshold.
+func TestPruneAgeAliasRemoved(t *testing.T) {
+	cmd, _ := setupCommandFixtures(t, "prune", "--age", "2w")
+	err := cmd.Execute()
+	if err == nil {
+		t.Fatal("prune --age must be rejected after the alias removal")
 	}
-	flag := pruneCmd.Flags().Lookup(flagAge)
-	if flag == nil || flag.Deprecated == "" {
-		t.Fatal("--age flag must be marked deprecated")
+	if !strings.Contains(err.Error(), "age") {
+		t.Errorf("error = %q, want it to name the unknown --age flag", err)
 	}
 }
 
@@ -823,7 +799,7 @@ func runPruneTestWithAge(t *testing.T, age string, setupMock func(m *msbtest.Moc
 	t.Helper()
 	mock := &msbtest.MockMsbClient{}
 	setupMock(mock)
-	cmd, ui := setupCommandFixtures(t, "prune", "--yes", "--age", age)
+	cmd, ui := setupCommandFixtures(t, "prune", "--yes", "--older-than", age)
 	msbtest.WithMsbMock(t, mock)
 
 	if err := cmd.Execute(); err != nil {
@@ -861,7 +837,7 @@ func checkSummary(t *testing.T, outCalls []string, expected string) {
 // TestPruneCatalogError pins that prune stops when it cannot list the live
 // sandboxes, surfacing the ListSandboxes error.
 func TestPruneCatalogError(t *testing.T) {
-	cmd, _ := setupCommandFixtures(t, "prune", "--age", "7d", "--yes")
+	cmd, _ := setupCommandFixtures(t, "prune", "--older-than", "7d", "--yes")
 	mock := &msbtest.MockMsbClient{}
 	mock.ListSandboxesErr = errBoom
 	msbtest.WithMsbMock(t, mock)

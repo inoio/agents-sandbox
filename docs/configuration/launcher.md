@@ -127,9 +127,8 @@ Configuration is resolved in this order (later entries override earlier ones):
 2. **User-level** — `~/.config/agents-sandbox/`
 3. **User per-slug** — `~/.config/agents-sandbox/<slug>/`
 4. **Project-level** — `.agents-sandbox/`
-5. **Legacy environment variables** — the pre-rename prefix (see [Deprecations]({% link deprecations.md %}))
-6. **Environment variables** — `AGENTS_SANDBOX_<KEY>`
-7. **CLI flags** — always win when explicitly passed
+5. **Environment variables** — `AGENTS_SANDBOX_<KEY>`
+6. **CLI flags** — always win when explicitly passed
 
 ## Configuration file
 
@@ -144,7 +143,7 @@ Configuration is resolved in this order (later entries override earlier ones):
 | `tmp-size`                      | `--tmp-size`             | `AGENTS_SANDBOX_TMP_SIZE`                                       | Size of `/tmp` tmpfs in the sandbox. Defaults to `min(2 GiB, memory/2)` and must be less than `memory`. A non-positive value, or one at least the memory limit, is rejected with an error.                                                 |
 | `workspace-quota`               | `--workspace-quota`      | `AGENTS_SANDBOX_WORKSPACE_QUOTA`                                | Guest-write quota for the `/workspace` bind mount (e.g. `32G`), bounding writes on top of the host repo. Default `16G`. Applied at VM creation; a change triggers recreation. A non-positive or invalid value is rejected with an error. |
 | `auto-prune-age`                | —                        | `AGENTS_SANDBOX_AUTO_PRUNE_AGE`                                 | Auto-prune threshold for `run`/`shell` (default: 30d, only in config). Reclaims stale VMs, runner images, dangling Docker images, runtime RAM, and internal state — never a home volume.                                                                   |
-| `manual-prune-age`              | `--older-than`           | `AGENTS_SANDBOX_MANUAL_PRUNE_AGE`                               | Default prune age threshold for `prune`, `image prune`, `volume prune`, and `sandbox prune` (`--age` is a deprecated alias)                                                                                               |
+| `manual-prune-age`              | `--older-than`           | `AGENTS_SANDBOX_MANUAL_PRUNE_AGE`                               | Default prune age threshold for `prune`, `image prune`, `volume prune`, and `sandbox prune`                                                                                               |
 | `auto-stop-on-active-sessions`  | —                        | `AGENTS_SANDBOX_AUTO_STOP_ON_ACTIVE_SESSIONS`                   | Stop VM immediately on client detach without waiting for active sessions (default: false, only in config; `busy` sessions are never cut off)                                                                              |
 | `auto-stop-timeout`             | —                        | `AGENTS_SANDBOX_AUTO_STOP_TIMEOUT`                              | Idle timeout after last client detaches (default: 10s, only in config)                                                                                                                                                    |
 | `max-lifetime`                  | —                        | `AGENTS_SANDBOX_MAX_LIFETIME`                                   | VM uptime since its last start, independent of activity; unset means unlimited (a positive whole number of seconds, only in config; applied at creation, a change takes effect on the next VM creation)                  |
@@ -171,7 +170,7 @@ Configuration is resolved in this order (later entries override earlier ones):
 | `agent`                         | `--agent`                | `AGENTS_SANDBOX_AGENT`                                          | Agent profile name to run, build, and provision (default `opencode2`, see [Agent configuration]({% link configuration/agent.md %}))                                                                                                        |
 | `provision-host-config`         | —                        | `AGENTS_SANDBOX_PROVISION_HOST_CONFIG`                          | Copy the agent's host config + credentials into the VM (default: false; set true to opt in, see [Drop-in provisioning]({% link configuration/agent.md %}#drop-in-provisioning-opt-in))                                               |
 | `open-links`                    | `--open-links`           | `AGENTS_SANDBOX_OPEN_LINKS`                                     | Open links from the VM (`xdg-open`) in the host's browser (default: true; set false to turn it off, see [Opening links]({% link configuration/opening-links.md %}))                                                                                     |
-| `docker`                        | `--docker`               | `AGENTS_SANDBOX_DOCKER`                                         | Append the Docker engine block to the runner image; overrides the project Dockerfile's declaration in both directions (explicit config > Dockerfile content > off; `dind` is a deprecated alias)                                                                                                             |
+| `docker`                        | `--docker`               | `AGENTS_SANDBOX_DOCKER`                                         | Append the Docker engine block to the runner image; overrides the project Dockerfile's declaration in both directions (explicit config > Dockerfile content > off)                                                                                                             |
 | `image-cache-from`              | —                        | `AGENTS_SANDBOX_IMAGE_CACHE_FROM`                               | One BuildKit build-cache spec for the runner-image build, e.g. `type=registry,ref=ghcr.io/OWNER/REPO:buildcache,mode=max`. Empty by default — CI sets it to restore the build cache; local builds leave it empty |
 | `image-cache-to`                | —                        | `AGENTS_SANDBOX_IMAGE_CACHE_TO`                                 | One BuildKit build-cache spec for the runner-image build, e.g. `type=registry,ref=ghcr.io/OWNER/REPO:buildcache,mode=max`. Empty by default — CI sets it to publish the cache; local builds leave it empty  |
 | `build-ca-certificates`         | —                        | `AGENTS_SANDBOX_BUILD_CA_CERTIFICATES`                          | Extra CA files the runner-image build trusts in its tool stages, as a YAML list or comma-separated env value. The sandbox interception CA is detected automatically; an unreadable or certificate-less configured file fails the build. Each file is read on the host at build time and must resolve (symlinks included) outside the host directory bound at `/workspace`; a path or symlink inside it is rejected. This is a containment rule, not a proof the file is unwritable by the agent (an outside worktree's shared git dir or a configured read-write mount can be too). A CA-only change does not trigger a rebuild; after withdrawing trust, run `agents-sandbox build -r` and recreate affected VMs (see [Trust the Sandbox CA in Docker]({% link recipes/docker-ca-trust.md %})) |
@@ -195,11 +194,8 @@ and the CLI-only `network.proxy (override)` row. Env vars take precedence over c
 but lose to an explicitly passed CLI flag. The prefix is `AGENTS_SANDBOX_`; dashes and dots in the field name become
 underscores.
 
-The pre-rename environment-variable prefix (see [Deprecations]({% link deprecations.md %})) is still
-accepted as a deprecated alias. It sits between config files and `AGENTS_SANDBOX_` in precedence,
-and using one prints a one-time deprecation warning. When both prefixes set the same field, the
-`AGENTS_SANDBOX_` value wins. The alias will be removed in a future release; migrate your
-configuration to `AGENTS_SANDBOX_`.
+The environment-variable prefix is `AGENTS_SANDBOX_`; dashes and dots in the field name become
+underscores. This is the only prefix: the pre-rename prefix was removed in 0.8.0.
 
 Action toggles (`--rebuild`, `--dry-run`, `--force`, ...) are CLI-only and cannot be set via
 config file or env var.

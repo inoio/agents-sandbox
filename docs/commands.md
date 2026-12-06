@@ -69,7 +69,7 @@ Arguments after `--` are forwarded to the agent. Arguments before `--` that don'
 | `--notify`     | —     | `off`     | Notify on session status: `on`, `off`, `desktop`, or `audio` (both `--notify <mode>` and `--notify=<mode>` work; bare `--notify` = `on`). Overridable via `AGENTS_SANDBOX_NOTIFY`. Only applies to the `opencode` and `opencode2` agents (the only agents with a session event stream). |
 | `--open-links` | —    | `true`   | Open links from the VM (`xdg-open`) in the host's browser; `--open-links false` or `--open-links=false` turns it off. Overridable via `AGENTS_SANDBOX_OPEN_LINKS`. See [Opening links]({% link configuration/opening-links.md %}). |
 | `--nested-virt` | —   | `false`  | Enable nested virtualization (guest KVM), so the VM can run its own VMs — for example a microsandbox inside the sandbox. Off by default. Applied at VM creation; on each boot the launcher attempts to open the guest KVM device to the sandbox user, warning and continuing if it cannot, and a change to the setting on an existing VM — enabling or disabling — triggers a recreation (deferred when another client is attached; applied with a warning when alone); if the runtime cannot report the live setting, a change may go undetected; to be certain, set `nested-virt` to the value you want and make `AGENTS_SANDBOX_NESTED_VIRT` agree — the environment variable overrides the config key, so unset it or set it to the same value — then `agents-sandbox stop --force` and re-run `agents-sandbox run`, passing `--agent <name>` to both if you did not start with the configured or default agent. Requires host nesting support (Linux x86-64 or Apple Silicon macOS). Also settable via the `nested-virt` config key and `AGENTS_SANDBOX_NESTED_VIRT`. |
-| `--docker`     | —     | `false`  | Bake the Docker engine into the runner image; overrides the project Dockerfile's declaration in both directions (`--dind` is a deprecated alias)                                                               |
+| `--docker`     | —     | `false`  | Bake the Docker engine into the runner image; overrides the project Dockerfile's declaration in both directions                                                               |
 
 **Aliases:** `sandbox run`
 
@@ -91,7 +91,7 @@ agents-sandbox shell -w bugfix-fix-thing
 | Flag       | Short | Default | Purpose                                                          |
 |------------|-------|---------|------------------------------------------------------------------|
 | `--root`   | —     | `false` | Attach the shell as root (debug/maintenance). Only available on shell. |
-| `--docker` | —     | `false` | Bake the Docker engine into the runner image; overrides the project Dockerfile's declaration in both directions (`--dind` is a deprecated alias) |
+| `--docker` | —     | `false` | Bake the Docker engine into the runner image; overrides the project Dockerfile's declaration in both directions |
 
 **Aliases:** `sh`, `sandbox shell`
 
@@ -99,7 +99,7 @@ agents-sandbox shell -w bugfix-fix-thing
 
 ### build
 
-Build or rebuild the runner Docker image. If `.agents-sandbox/Dockerfile` exists in the project directory, it's layered on top of the base image. In a bare checkout the project directory is the bare root next to `.git`, so the Dockerfile is read from there; a worktree-level `.agents-sandbox/` is ignored, with a warning. The Docker engine is included when the project Dockerfile declares it — a final-stage `# agents-sandbox:docker` marker or a `runner-base-docker`/`runner-base-dind` base — or when explicit `docker` config, `--docker`, or `AGENTS_SANDBOX_DOCKER` asks for it. Explicit config overrides the Dockerfile declaration in both directions, so `docker: false` turns the engine off even for a Dockerfile that asks for it. The precedence is explicit config > Dockerfile content > off. See [Runner Image]({% link runner-image.md %}#docker-in-docker).
+Build or rebuild the runner Docker image. If `.agents-sandbox/Dockerfile` exists in the project directory, it's layered on top of the base image. In a bare checkout the project directory is the bare root next to `.git`, so the Dockerfile is read from there; a worktree-level `.agents-sandbox/` is ignored, with a warning. The Docker engine is included when the project Dockerfile declares it — a final-stage `# agents-sandbox:docker` marker or a `runner-base-docker` base — or when explicit `docker` config, `--docker`, or `AGENTS_SANDBOX_DOCKER` asks for it. Explicit config overrides the Dockerfile declaration in both directions, so `docker: false` turns the engine off even for a Dockerfile that asks for it. The precedence is explicit config > Dockerfile content > off. See [Runner Image]({% link runner-image.md %}#docker-in-docker).
 
 ```console
 agents-sandbox build        # build or update if needed
@@ -115,7 +115,7 @@ agents-sandbox build --agent-version 0.5.0  # pin a specific agent version
 | `--dry-run`          | `-n`  | `false`  | Dry run without building or installing the microsandbox runtime |
 | `--agent`            | —     | `opencode2` | Coding-agent profile to build: `opencode2` (default), `opencode`, `claude-code`, `codex`, `pi`, or another [built-in agent]({% link configuration/agent.md %}#built-in-agents). Without it, the configured `agent` (or `AGENTS_SANDBOX_AGENT`). |
 | `--agent-version`    | —     | `""`     | Pin the version agents-sandbox installs into the image (default: latest). Ignored for a user-provided agent |
-| `--docker`           | —     | `false`  | Bake the Docker engine into the runner image; overrides the project Dockerfile's declaration in both directions (`--dind` is a deprecated alias) |
+| `--docker`           | —     | `false`  | Bake the Docker engine into the runner image; overrides the project Dockerfile's declaration in both directions |
 
 > The version flag does not replace an agent already supplied by a custom base or project Dockerfile.
 
@@ -137,7 +137,7 @@ agents-sandbox build dockerfile --agent claude-code
 |-------------------|-------|------------|-------------------------------------------------------------|
 | `--agent`         | —     | `opencode2` | Coding-agent profile to build: `opencode2`, `opencode`, `claude-code`, `codex`, `pi`, or another [built-in agent]({% link configuration/agent.md %}#built-in-agents). Without it, the configured `agent` (or `AGENTS_SANDBOX_AGENT`). |
 | `--agent-version` | —     | `""`       | Pin the agent version rendered into the preview (default: no pinned default) |
-| `--docker`        | —     | `false`    | Bake the Docker engine into the runner image; overrides the project Dockerfile's declaration in both directions (`--dind` is a deprecated alias) |
+| `--docker`        | —     | `false`    | Bake the Docker engine into the runner image; overrides the project Dockerfile's declaration in both directions |
 
 **Aliases:** `image build dockerfile`
 
@@ -262,7 +262,6 @@ agents-sandbox prune --purge               # purge the current checkout's projec
 | Flag           | Short | Default | Purpose                            |
 |----------------|-------|---------|------------------------------------|
 | `--older-than` | —     | `config` | Prune threshold. Falls back to `manual-prune-age` from config, then to `7d` (e.g. `24h`, `7d`). Rejects a non-positive value. |
-| `--age`        | `-a`  | —       | Deprecated alias for `--older-than`. Hidden; still honored but warns. Setting both is an error. |
 | `--dry-run`    | `-n`  | `false` | Preview what would be pruned (no confirmation) |
 | `--format`     | —     | `""`    | Output format. `json` prints a structured report on stdout. |
 | `--purge`      | —     | —       | Purge one project instead of pruning (see [`prune --purge`](#prune---purge)). Optional value or positional target. |
@@ -326,7 +325,6 @@ agents-sandbox image prune --format json        # machine-readable report on std
 | Flag           | Short | Default | Purpose                                                                             |
 |----------------|-------|---------|-------------------------------------------------------------------------------------|
 | `--older-than` | —     | `config` | Prune threshold. Falls back to `manual-prune-age` from config, then to `7d` (e.g. `24h`, `7d`). |
-| `--age`        | `-a`  | —       | Deprecated alias for `--older-than`. Hidden; still honored but warns. Setting both is an error. |
 | `--dry-run`    | `-n`  | `false` | Show what would be pruned without deleting (no confirmation)                        |
 | `--format`     | —     | `""`    | Output format. `json` prints a structured report on stdout.                         |
 
@@ -353,7 +351,6 @@ agents-sandbox volume prune --format json       # machine-readable report on std
 | Flag           | Short | Default | Purpose                                                                             |
 |----------------|-------|---------|-------------------------------------------------------------------------------------|
 | `--older-than` | —     | `config` | Prune threshold. Falls back to `manual-prune-age` from config, then to `7d` (e.g. `24h`, `7d`). |
-| `--age`        | `-a`  | —       | Deprecated alias for `--older-than`. Hidden; still honored but warns. Setting both is an error. |
 | `--dry-run`    | `-n`  | `false` | Show what would be pruned without deleting (no confirmation)                        |
 | `--format`     | —     | `""`    | Output format. `json` prints a structured report on stdout.                         |
 
@@ -377,7 +374,6 @@ agents-sandbox sandbox prune --format json      # machine-readable report on std
 | Flag           | Short | Default | Purpose                                                                             |
 |----------------|-------|---------|-------------------------------------------------------------------------------------|
 | `--older-than` | —     | `config` | Prune threshold. Falls back to `manual-prune-age` from config, then to `7d` (e.g. `24h`, `7d`). |
-| `--age`        | `-a`  | —       | Deprecated alias for `--older-than`. Hidden; still honored but warns. Setting both is an error. |
 | `--dry-run`    | `-n`  | `false` | Show what would be pruned without deleting (no confirmation)                        |
 | `--format`     | —     | `""`    | Output format. `json` prints a structured report on stdout.                         |
 
@@ -469,7 +465,6 @@ top-level array on stdout). The two are mutually exclusive.
 | `--limit`    | —     | `0`     | Limit the number of sandboxes listed (`0` = no limit).                                                   |
 | `--running`  | —     | `false` | Only list running sandboxes.                                                                             |
 | `--stopped`  | —     | `false` | Only list stopped sandboxes.                                                                            |
-| `--names`    | —     | `false` | Deprecated alias for `--quiet`. Hidden; still honored but warns.                                         |
 | `--format`   | —     | `""`    | Output format. `json` prints a top-level array of `{name,status,image,created,updated,labels}` objects. |
 
 `--running` wins over `--stopped` when both are set.
@@ -557,7 +552,6 @@ config layers (lowest to highest precedence):
   generic user config  /home/me/.config/agents-sandbox
   per-project user config  /home/me/.config/agents-sandbox/myproject-<hash>  (missing)
   project config  /work/repo/.agents-sandbox  (missing)
-  legacy env  OPENCODE_SANDBOX_*
   env  AGENTS_SANDBOX_*
   flags
 repo slug:  myproject-<hash>

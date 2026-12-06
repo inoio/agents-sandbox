@@ -208,45 +208,10 @@ func TestReferencesImageTrueWhenLastStageReusesAliasOfBase(t *testing.T) {
 	}
 }
 
-func TestReferencesImageDetectsDindImage(t *testing.T) {
-	dockerfile := []byte("FROM agents-sandbox/runner-base-dind:latest\nRUN echo hi\n")
-	if !parseProjectDockerfile(dockerfile).referencesImage("agents-sandbox/runner-base-dind") {
-		t.Error("expected referencesImage=true for Dockerfile with dind FROM")
-	}
-}
-
-func TestReferencesImageReturnsFalseForPlainBase(t *testing.T) {
-	dockerfile := []byte("FROM agents-sandbox/runner-base:latest\nRUN echo hi\n")
-	if parseProjectDockerfile(dockerfile).referencesImage("agents-sandbox/runner-base-dind") {
-		t.Error("expected referencesImage=false for plain base Dockerfile")
-	}
-}
-
-func TestReferencesImageReturnsFalseForDindOtherImage(t *testing.T) {
-	dockerfile := []byte("FROM debian:trixie-slim\nRUN echo hi\n")
-	if parseProjectDockerfile(dockerfile).referencesImage("agents-sandbox/runner-base-dind") {
-		t.Error("expected referencesImage=false for non-base Dockerfile")
-	}
-}
-
-func TestReferencesImageIgnoresDindComment(t *testing.T) {
-	dockerfile := []byte("# FROM agents-sandbox/runner-base-dind:latest\nFROM debian:trixie-slim\n")
-	if parseProjectDockerfile(dockerfile).referencesImage("agents-sandbox/runner-base-dind") {
-		t.Error("expected referencesImage=false for commented FROM")
-	}
-}
-
-func TestReferencesImageDindDoesNotMatchBase(t *testing.T) {
-	dockerfile := []byte("FROM agents-sandbox/runner-base-dind:latest\nRUN echo hi\n")
-	if parseProjectDockerfile(dockerfile).referencesImage("agents-sandbox/runner-base") {
-		t.Error("expected referencesImage=false for dind Dockerfile with base image identifier (no false positive)")
-	}
-}
-
-func TestEffectiveDindImpliedByManagedDindBase(t *testing.T) {
-	project := []byte("FROM agents-sandbox/runner-base-dind:latest\n")
+func TestEffectiveDockerImpliedByManagedDockerBase(t *testing.T) {
+	project := []byte("FROM agents-sandbox/runner-base-docker:latest\n")
 	if !parseProjectDockerfile(project).effectiveDocker(dockerOff) {
-		t.Error("expected docker to be implied by the managed dind base")
+		t.Error("expected docker to be implied by the managed docker base")
 	}
 	if parseProjectDockerfile(nil).effectiveDocker(dockerOff) {
 		t.Error("expected docker to be off without a flag or managed docker base")
@@ -266,14 +231,7 @@ func TestEffectiveDockerContentSignals(t *testing.T) {
 		want    bool
 	}{
 		{"marker enables with no config", finalMarker, dockerOff, true},
-		{
-			"legacy marker enables with no config",
-			[]byte("FROM debian:trixie-slim\n# agents-sandbox:dind\nRUN echo hi\n"),
-			dockerOff,
-			true,
-		},
 		{"managed docker base enables", []byte("FROM agents-sandbox/runner-base-docker\n"), dockerOff, true},
-		{"managed dind base enables", []byte("FROM agents-sandbox/runner-base-dind\n"), dockerOff, true},
 		{"no signal stays off", customBase, dockerOff, false},
 		{"explicit off beats marker", finalMarker, options.DockerSetting{Enabled: false, Explicit: true}, false},
 		{

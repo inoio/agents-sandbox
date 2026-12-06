@@ -261,7 +261,7 @@ configuration or state. Each run creates one temp root, shared by all subtests, 
   never share a `HOME` or a seeded config, while `XDG_DATA_HOME` stays `<root>/data` so every harness shares one
   microsandbox home (the image cache);
 - the child environment is built from an **allowlist**, dropping inherited `HOME`, `XDG_*`,
-  `AGENTS_SANDBOX_*`, `OPENCODE_SANDBOX_*`, and `MSB_*`; the inherited variables kept include `PATH`, `TERM`, `LANG`,
+  `AGENTS_SANDBOX_*`, and `MSB_*`; the inherited variables kept include `PATH`, `TERM`, `LANG`,
   `LC_ALL`, `LC_CTYPE`, and the `HTTP_PROXY`/`HTTPS_PROXY`/`NO_PROXY` family. It sets
   `HOME=<root>/runs/<name>/home`, `XDG_CONFIG_HOME=<root>/runs/<name>/config`, `XDG_DATA_HOME=<root>/data`,
   `XDG_STATE_HOME=<root>/runs/<name>/state`, `XDG_CACHE_HOME=<root>/runs/<name>/cache`, and

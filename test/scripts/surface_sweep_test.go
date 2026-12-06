@@ -147,14 +147,12 @@ func TestSurfaceSweep(t *testing.T) {
 		h := newSurfaceSweepHarness(t)
 		leak := map[string]string{
 			"AGENTS_SANDBOX_NETWORK_PROFILE": "none",
-			"OPENCODE_SANDBOX_CPUS":          "99",
 			"MSB_HOME":                       "/tmp/real",
 		}
 
 		result := h.run(leak, "env", "leaky")
 
 		assertContains(t, "env stdout", result.Stdout, "AGENTS_SANDBOX_NETWORK_PROFILE")
-		assertContains(t, "env stdout", result.Stdout, "OPENCODE_SANDBOX_CPUS")
 		assertContains(t, "env stdout", result.Stdout, "MSB_HOME")
 
 		evalScript := filepath.Join(t.TempDir(), "eval-env.sh")

@@ -102,12 +102,11 @@ func TestComputeDockerfileIDFoldsTrustHelperLicense(t *testing.T) {
 // TestDiagnoseDockerfile verifies the classified result for one project
 // Dockerfile: the effective capability and its source, plus one message per
 // offending line. It covers the two content signals, config suppression, the
-// earlier-stage marker, near-miss case handling, and the legacy deprecations.
+// earlier-stage marker, near-miss case handling, and the removed legacy spellings.
 func TestDiagnoseDockerfile(t *testing.T) {
-	baseWarn := "project Dockerfile uses the deprecated agents-sandbox/runner-base-dind base image; switch to agents-sandbox/runner-base-docker"
-	markerWarn := "project Dockerfile uses the deprecated # agents-sandbox:dind marker; switch to # agents-sandbox:docker"
 	earlierWarn := "project Dockerfile has a docker marker outside the final stage; it is ignored — move it into the final stage (after the last FROM)"
 	nearMissWarn := `project Dockerfile has a near-miss docker marker "# Agents-Sandbox:docker"; use "# agents-sandbox:docker"`
+	legacyMarkerWarn := `project Dockerfile has a near-miss docker marker "# agents-sandbox:dind"; use "# agents-sandbox:docker"`
 	dockerExplicitOff := options.DockerSetting{Enabled: false, Explicit: true}
 	dockerExplicitOn := options.DockerSetting{Enabled: true, Explicit: true}
 	cases := []struct {
@@ -147,14 +146,6 @@ func TestDiagnoseDockerfile(t *testing.T) {
 			want:    []string{"docker: off (config); project Dockerfile asks for docker"},
 		},
 		{
-			name:    "config suppresses dind base",
-			project: "FROM agents-sandbox/runner-base-dind\nRUN echo hi\n",
-			setting: dockerExplicitOff,
-			enabled: false,
-			source:  "config",
-			want:    []string{"docker: off (config); project Dockerfile asks for docker", baseWarn},
-		},
-		{
 			name:    "explicit on wins with content",
 			project: "FROM debian:trixie-slim\n# agents-sandbox:docker\nRUN echo hi\n",
 			setting: dockerExplicitOn,
@@ -170,30 +161,23 @@ func TestDiagnoseDockerfile(t *testing.T) {
 		},
 		{
 			name:    "earlier-stage marker ignored",
-			project: "FROM debian:trixie-slim AS x\n# agents-sandbox:dind\nFROM debian:trixie-slim\nRUN echo hi\n",
+			project: "FROM debian:trixie-slim AS x\n# agents-sandbox:docker\nFROM debian:trixie-slim\nRUN echo hi\n",
 			setting: dockerOff,
 			want:    []string{earlierWarn},
 		},
 		{
-			name: "dind base warns and enables", project: "FROM agents-sandbox/runner-base-dind\nRUN echo hi\n",
-			setting: dockerOff, enabled: true, source: "Dockerfile base",
-			want: []string{"docker: on (project Dockerfile base)", baseWarn},
-		},
-		{
-			name:    "final legacy marker warns and enables",
+			name:    "former dind marker warns as a near miss",
 			project: "FROM debian:trixie-slim\n# agents-sandbox:dind\nRUN echo hi\n",
 			setting: dockerOff,
-			enabled: true,
-			source:  "Dockerfile marker",
-			want:    []string{"docker: on (project Dockerfile marker)", markerWarn},
+			enabled: false,
+			want:    []string{legacyMarkerWarn},
 		},
 		{
 			name:    "earlier-stage marker does not stop the scan",
 			project: "FROM debian:trixie-slim AS x\n# agents-sandbox:docker\nFROM debian:trixie-slim\n# agents-sandbox:dind\nRUN echo hi\n",
 			setting: dockerOff,
-			enabled: true,
-			source:  "Dockerfile marker",
-			want:    []string{"docker: on (project Dockerfile marker)", earlierWarn, markerWarn},
+			enabled: false,
+			want:    []string{earlierWarn, legacyMarkerWarn},
 		},
 		{
 			name:    "final marker does not stop the scan",
@@ -248,8 +232,9 @@ func TestDiagnoseDockerfile(t *testing.T) {
 }
 
 // TestNearMissDockerMarker pins the detection rule: a comment naming the
-// sandbox namespace and docker/dind is a near miss only when it is not an exact
+// sandbox namespace and docker/dind is a near miss unless it is the exact
 // marker, and the detection is case-insensitive even though enablement is not.
+// The removed dind marker is a near miss too, so a stale marker still warns.
 func TestNearMissDockerMarker(t *testing.T) {
 	cases := []struct {
 		name string
@@ -257,7 +242,7 @@ func TestNearMissDockerMarker(t *testing.T) {
 		want bool
 	}{
 		{name: "exact current marker", line: dockerMarker, want: false},
-		{name: "exact legacy marker", line: legacyDockerMarker, want: false},
+		{name: "former dind marker", line: "# agents-sandbox:dind", want: true},
 		{name: "case variant", line: "# Agents-Sandbox:docker", want: true},
 		{name: "legacy case variant", line: "# agents-sandbox:DIND", want: true},
 		{name: "plain comment", line: "# just a comment", want: false},
@@ -281,7 +266,7 @@ func TestEmitProjectDockerfileDiagnostics(t *testing.T) {
 	projectFile := filepath.Join(dir, configpaths.DockerFileName)
 	if err := os.WriteFile(
 		projectFile,
-		[]byte("FROM debian:trixie-slim\n# agents-sandbox:dind\nRUN echo hi\n"),
+		[]byte("FROM debian:trixie-slim\n# agents-sandbox:docker\nRUN echo hi\n"),
 		0o644,
 	); err != nil {
 		t.Fatalf("write project Dockerfile: %v", err)
@@ -294,7 +279,7 @@ func TestEmitProjectDockerfileDiagnostics(t *testing.T) {
 	EmitProjectDockerfileDiagnostics(ui, ReadProjectDockerfile(configpaths.Get()), dockerOff)
 
 	joined := strings.Join(ui.WarnCalls, "\n")
-	for _, want := range []string{"docker: on (project Dockerfile marker)", "# agents-sandbox:dind"} {
+	for _, want := range []string{"docker: on (project Dockerfile marker)"} {
 		if !strings.Contains(joined, want) {
 			t.Errorf("expected a diagnostic mentioning %q, got %v", want, ui.WarnCalls)
 		}
@@ -1105,23 +1090,6 @@ func TestRenderDockerfileManagedBaseFrom(t *testing.T) {
 	}
 }
 
-func TestRenderDockerfileDindFromImpliesDocker(t *testing.T) {
-	a, _ := agent.Lookup("opencode")
-	project := []byte("FROM agents-sandbox/runner-base-dind:latest\nRUN echo hi\n")
-	s := mustRender(t, a, project, dockerOff)
-	if !strings.Contains(s, "agents-sandbox-docker") {
-		t.Error("a runner-base-dind FROM must imply docker")
-	}
-	// The dind base is a managed base, so its final FROM must resolve to the
-	// embedded base tools block, not be kept as a custom base.
-	if !strings.Contains(s, "FROM "+distroBaseRef+" AS "+baseStageAlias) {
-		t.Errorf("a managed dind base must be replaced with the embedded base tools block; got:\n%s", s)
-	}
-	if strings.Contains(s, "agents-sandbox/runner-base-dind") {
-		t.Errorf("the managed dind base reference must be replaced, not kept; got:\n%s", s)
-	}
-}
-
 func TestRenderDockerfileDockerFromImpliesDocker(t *testing.T) {
 	a, _ := agent.Lookup("opencode")
 	project := []byte("FROM agents-sandbox/runner-base-docker:latest\nRUN echo hi\n")
@@ -1159,23 +1127,6 @@ func TestRenderDockerfileDockerMarkerInjection(t *testing.T) {
 	}
 	if prereqIdx >= copyIdx || copyIdx >= tailIdx {
 		t.Error("the docker copy must be injected at the marker, after prerequisites and before the tail")
-	}
-}
-
-func TestRenderDockerfileLegacyDindMarkerInjection(t *testing.T) {
-	a, _ := agent.Lookup("opencode")
-	project := []byte(
-		"FROM ubuntu:24.04\n" +
-			"RUN apt-get install -y iptables\n" +
-			"# agents-sandbox:dind\n" +
-			"RUN echo post-dind\n",
-	)
-	s := mustRender(t, a, project, dockerOn)
-	if strings.Contains(s, "# agents-sandbox:dind") {
-		t.Error("the legacy dind marker must be replaced in the rendered Dockerfile")
-	}
-	if !strings.Contains(s, "COPY --from=agents-sandbox-docker") {
-		t.Error("the legacy dind marker must still inject the docker copy")
 	}
 }
 
@@ -1698,9 +1649,9 @@ func TestCustomBaseStageReusesDeclaredAlias(t *testing.T) {
 }
 
 func TestInjectDockerBlockMarkerWithoutTrailingNewline(t *testing.T) {
-	got, injected := injectDockerBlockForTest("RUN prereq\n# agents-sandbox:dind", true)
+	got, injected := injectDockerBlockForTest("RUN prereq\n# agents-sandbox:docker", true)
 	if !injected {
-		t.Fatal("expected injection at the legacy dind marker")
+		t.Fatal("expected injection at the docker marker")
 	}
 	want := "RUN prereq\n" + dockerMergeBlock()
 	if got != want {

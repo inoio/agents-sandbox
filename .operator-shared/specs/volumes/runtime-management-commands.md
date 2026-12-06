@@ -260,8 +260,7 @@ never `0`.
   it is reachable only from `volume prune`, `prune --purge`, and
   `sandbox remove --purge`, never from auto-prune or the batch `prune`.
 - **Age threshold**: `--older-than` is the canonical flag (msb's spelling),
-  defaulting to `7d` and parsed with `viperconfig.ParseHumanDuration`; `--age` is
-  deprecated (hidden, warns, still honored; both set together is an error).
+  defaulting to `7d` and parsed with `viperconfig.ParseHumanDuration`.
 - **Prune report**: `prune` and each group `prune` support `--format json` and
   `-q`. The JSON object carries the per-group counts (`sandboxes`, `volumes`,
   `images`, `docker_images`), a `dry_run` flag, and a `details` array of

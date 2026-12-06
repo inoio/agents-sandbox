@@ -106,12 +106,6 @@ func buildVolumeOpsCmd(ui termio.UI, op volumeOp) *cobra.Command {
 	cmd.Flags().BoolVar(&removeOld, flagRemove, false, op.removeHelp)
 	cmd.Flags().Bool(flagDryRun, false, "Show what would be done")
 	cmd.Flags().String(flagAgent, defaultAgentName, "Coding agent profile")
-	// --rebuild was dropped from these volume ops without a deprecation cycle
-	// (migrate/reset shipped it in 0.5.0). Restore it on all three as a hidden
-	// no-op for one cycle: they ensure the runner image but never force a clean
-	// rebuild.
-	cmd.Flags().Bool(flagRebuild, false, "Deprecated no-op; run 'agents-sandbox build' to rebuild the runner image")
-	_ = cmd.Flags().MarkDeprecated(flagRebuild, "run 'agents-sandbox build' to rebuild the runner image")
 	return cmd
 }
 
@@ -195,7 +189,6 @@ func buildListCmd(ui termio.UI) *cobra.Command {
 		limit     uint32
 		running   bool
 		stopped   bool
-		namesOnly bool
 		format    string
 	)
 	cmd := &cobra.Command{
@@ -207,7 +200,7 @@ func buildListCmd(ui termio.UI) *cobra.Command {
 			annotationAlsoAs: "sandbox list",
 		},
 		RunE: func(cmd *cobra.Command, _ []string) error {
-			mode, err := cliout.ResolveMode(format, ui.Quiet() || namesOnly)
+			mode, err := cliout.ResolveMode(format, ui.Quiet())
 			if err != nil {
 				return err
 			}
@@ -232,8 +225,6 @@ func buildListCmd(ui termio.UI) *cobra.Command {
 			return cliout.PrintList(ui, mode, sandboxes, "No sandboxes found.", view.SandboxPrinter{})
 		},
 	}
-	cmd.Flags().BoolVar(&namesOnly, pFlagNames, false, "Print only sandbox names")
-	_ = cmd.Flags().MarkDeprecated(pFlagNames, "use --quiet")
 	cmd.Flags().
 		StringArrayVar(&labelsStr, flagLabel, nil, "Only show sandboxes carrying this label KEY=VALUE (repeatable, all must match)")
 	cmd.Flags().Uint32Var(&limit, flagLimit, 0, "Limit the number of sandboxes shown")
@@ -257,7 +248,7 @@ func parseLabelFlags(values []string) (map[string]string, error) {
 
 // resolveBuildDockerSetting returns the effective docker setting for a build.
 // It resolves through runoptions.ResolveDockerSetting — the same shared
-// docker/dind precedence the run path uses, so a build and a run of one project
+// docker precedence the run path uses, so a build and a run of one project
 // cannot disagree — reading the resolver from the command context (a nil one
 // resolves from the changed flags alone).
 func resolveBuildDockerSetting(cmd *cobra.Command) options.DockerSetting {

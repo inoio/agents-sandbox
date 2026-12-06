@@ -47,20 +47,6 @@ func configSlugFromContext(ctx context.Context) string {
 // defaultAgentName is the fallback agent used when --agent is not provided.
 const defaultAgentName = agent.DefaultAgentName
 
-// warnLegacyEnvVars emits a one-time deprecation warning for each
-// OPENCODE_SANDBOX_ variable still in effect.
-func warnLegacyEnvVars(ui termio.Logger, r *launcherconfig.Resolver) {
-	if legacy := r.LegacyEnvVars(); len(legacy) > 0 {
-		ui.Warnf(
-			"deprecated environment variable(s) %s in use; switch to the AGENTS_SANDBOX_ prefix",
-			strings.Join(legacy, ", "),
-		)
-	}
-	if alias := r.DockerLegacyAlias(); alias != "" {
-		ui.Warnf("deprecated %s in use; switch to the docker/AGENTS_SANDBOX_DOCKER spelling", alias)
-	}
-}
-
 // effectiveConfigSlug returns the slug whose per-slug user config directory the
 // launcher should read at the CLI boundary. It is the repo slug — shared by
 // every clone of a remote — except for a bare root whose legacy config directory
@@ -163,7 +149,6 @@ func buildRootCmd(ui termio.UI) *cobra.Command {
 		if err != nil {
 			return err
 		}
-		warnLegacyEnvVars(ui, r)
 		cmd.SetContext(context.WithValue(cmd.Context(), (*launcherConfigKey)(nil), r))
 		if settingsErr := applyCLISettings(cmd, ui, r); settingsErr != nil {
 			return settingsErr

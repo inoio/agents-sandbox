@@ -80,7 +80,7 @@ Failure modes the surface implies; each is pinned by a check in the task named.
 
 **Files:**
 - `scripts/surface-sweep.sh` — the isolation helper (committed; follows `test/msb/driver`'s isolation intent —
-  the `RootFitsSandboxSocket` budget check and dropping the ambient `HOME`/`XDG_*`/`AGENTS_SANDBOX_*`/`OPENCODE_SANDBOX_*`/
+  the `RootFitsSandboxSocket` budget check and dropping the ambient `HOME`/`XDG_*`/`AGENTS_SANDBOX_*`/
   `MSB_*` — but is sourced, not imported; that package is untagged test-support code under `test/`. Unlike
   `driver.IsolatedEnv`'s strict allow-list it keeps the caller's wider shell env (`PATH`/`TERM`/`tmux`/…), because its
   `env` snippet is sourced into an interactive journey shell).
@@ -94,7 +94,7 @@ Failure modes the surface implies; each is pinned by a check in the task named.
   every subcommand, and a relative `ASB_SURFACE_ROOT` is resolved absolute first.
 - `surface-sweep.sh env <journey>` → creates `<root>/runs/<journey>/{home,config,state,cache,tmp,project}` and prints
   shell `export` lines for `HOME`, `XDG_CONFIG_HOME`, `XDG_DATA_HOME` (the shared `data/`), `XDG_STATE_HOME`,
-  `XDG_CACHE_HOME`, `TMPDIR`, prefixed by `unset`s of the ambient `AGENTS_SANDBOX_*`/`OPENCODE_SANDBOX_*`/`MSB_*`;
+  `XDG_CACHE_HOME`, `TMPDIR`, prefixed by `unset`s of the ambient `AGENTS_SANDBOX_*`/`MSB_*`;
   `PATH`/`TERM`/etc. are inherited from the caller.
 - `surface-sweep.sh sweep` → `sandbox list -q` / `sandbox remove --force --yes` and `volume list -q` / `volume remove
   --force --yes` over the shared data home, then removes the runner images that appeared since `init`'s baseline
@@ -159,8 +159,7 @@ Config shapes are owned by `docs/get-started.md`/`docs/sandboxes.md`.
 - [ ] **Step 1: Read-only surface.** `asb --help`, `asb help run`, `asb tree`, `asb version`, `asb completion
   bash|zsh|fish|powershell`, `asb config paths`, `asb config agent opencode2`, `asb config home`, `asb list`,
   `asb image list`, `asb volume list`, `asb df`. Expected: every command exits 0 and its output matches `docs/commands.md`
-  (flags, aliases, columns); a deprecated form (`--names`, `--age`, `--dind`) is honored with a
-  warning. Evidence: captured output. (Design coverage item 1.)
+  (flags, aliases, columns); a removed form (`--names`, `--age`, `--dind`) fails as an unknown flag.
 - [ ] **Step 2: Doctor.** `asb doctor`. Expected: each prerequisite reported; on a healthy host all pass. Evidence:
   capture stdout.
 - [ ] **Step 2: `--dry-run` writes nothing.** Snapshot **bytes and metadata** of every isolated root, run the command,

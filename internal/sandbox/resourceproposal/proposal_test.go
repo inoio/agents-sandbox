@@ -400,10 +400,10 @@ func TestSelectPromptNamesVictimOnlyForOOM(t *testing.T) {
 	}
 }
 
-// TestPersistSettingRejectsEnvShadow pins that either env name supplying the key
-// refuses to write a shadowed value.
+// TestPersistSettingRejectsEnvShadow pins that the AGENTS_SANDBOX_ env name
+// supplying the key refuses to write a shadowed value.
 func TestPersistSettingRejectsEnvShadow(t *testing.T) {
-	for _, name := range []string{"AGENTS_SANDBOX_MEMORY", "OPENCODE_SANDBOX_MEMORY"} {
+	for _, name := range []string{"AGENTS_SANDBOX_MEMORY"} {
 		t.Run(name, func(t *testing.T) {
 			configpathstest.WithMockConfigPaths(t)
 			t.Setenv(name, "8G")

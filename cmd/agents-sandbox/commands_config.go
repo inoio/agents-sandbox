@@ -140,8 +140,6 @@ func printConfigLayers(ui termio.Output, slug, repoSlug string) {
 // env layer, or "" for the flags layer.
 func envLayerGlob(name string) string {
 	switch name {
-	case viperconfig.LayerNameLegacyEnv:
-		return "  OPENCODE_SANDBOX_*"
 	case viperconfig.LayerNameEnv:
 		return "  AGENTS_SANDBOX_*"
 	default:

@@ -42,7 +42,6 @@ func TestConfigLayersOrderAndPaths(t *testing.T) {
 		"generic user config",
 		"per-project user config",
 		"project config",
-		"legacy env",
 		"env",
 		"flags",
 	}
@@ -61,7 +60,6 @@ func TestConfigLayersOrderAndPaths(t *testing.T) {
 		cp.ProjectConfigDir(),
 		"",
 		"",
-		"",
 	}
 	for i, want := range wantPaths {
 		if layers[i].Path != want {
@@ -69,7 +67,7 @@ func TestConfigLayersOrderAndPaths(t *testing.T) {
 		}
 	}
 
-	wantPresent := []bool{true, false, false, false, false, false}
+	wantPresent := []bool{true, false, false, false, false}
 	for i, want := range wantPresent {
 		if layers[i].Present != want {
 			t.Errorf("layer %d present = %v, want %v", i, layers[i].Present, want)
