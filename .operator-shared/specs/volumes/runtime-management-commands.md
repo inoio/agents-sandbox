@@ -71,12 +71,15 @@ portability features.
 - `volume create` — excluded: home volumes come from the runner image via
   `volume migrate`/`reset`/`edit`; a raw create would bypass that model.
 - `volume migrate`/`reset`/`edit` — create, prefill, and commit a replacement volume; a pre-commit failure (the create,
-  the prefill, or — for `edit` — a login shell that could not start) removes the replacement and leaves the previously
-  recorded volume untouched. `volume edit` confirms the login shell starts before the interactive session. A shell that
-  started and then ended abnormally — a nonzero probe exit from a failing login profile, or a dropped attach after the
-  session started — keeps the replacement (it may already hold files moved out of the source), leaves the previously
-  recorded volume recorded, and reports the kept volume's name. A session that started and ended without an attach
-  error commits, whatever its exit status.
+  the prefill, or — for `edit` — a login shell that could not start: the launcher's exec failed) removes the replacement
+  and leaves the previously recorded volume untouched. `volume edit` starts the login shell once non-interactively
+  before the interactive session. That probe is a start check, not a gate: its exit status is only logged, because some
+  login profiles legitimately fail `-c true` outside an interactive shell. A `msb.ErrExecTimeout` probe error means the
+  profile ran until the probe's bound, so it is treated like any other started-then-abnormal end. A shell that started
+  and then ended abnormally — a probe timeout, or a dropped attach after the session started — keeps the replacement (it
+  may already hold files moved out of the selected source), leaves the previously recorded volume recorded, and reports
+  the kept volume's name. A session that started and ended without an attach error commits, whatever its exit status;
+  `--rm` then removes the selected source (the volume mounted at `/src`).
 
 `image`:
 

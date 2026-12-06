@@ -960,22 +960,30 @@ Create a new home volume from the image contents only (fresh, no copy).
 
 #### `agents-sandbox volume edit [volume-name]`
 
-Create a new volume alongside the previously recorded one, for manual data transfer. The session mounts the recorded
-volume at `/src` and the new volume at `/dst`, so the operator moves files between them.
+Create a new volume alongside the previously recorded one, for manual data transfer. The session mounts the selected
+source volume at `/src` (the `[volume-name]` argument, or the recorded volume when it is omitted) and the new volume at
+`/dst`, so the operator moves files between them.
 
 The new volume **commits** — it becomes the project's recorded home volume — when the attach ends without an attach
 error, whatever the shell's exit status: a command that failed, a mistyped path, or a deliberate `exit` from a broken
-session still records the new volume. With `--rm-old` the previously recorded volume is removed after such an exit, so
-check the transfer before exiting.
+session still records the new volume. With `--rm`, the selected source volume (the one mounted at `/src`) is removed
+after such an exit, so check the transfer before exiting. When `[volume-name]` differs from the recorded volume, `--rm`
+removes that argument's volume, not the recorded one: `volume edit A` while `B` is recorded mounts `A` at `/src` and
+`--rm` removes `A`, leaving `B` in place.
 
-The new volume is **aborted** — left unrecorded and removed — only when the login shell could not start at all (the
-launcher could not exec it), since nothing ran and nothing was transferred.
+The new volume is **aborted** — left unrecorded and removed — when the edit fails before the session can start: the new
+volume's prefill fails, or the login shell could not start at all (the launcher could not exec it). The previously
+recorded volume is untouched in both cases.
 
-The new volume is **kept but not recorded** when the shell started and then failed on its own: a login profile that
-exits nonzero during the pre-session check it runs (`<shell> -l -c true`), or a dropped attach after the session
-started. Its login profile or the operator may already have moved files from the recorded volume into it, so the edit
-reports the kept volume's name and leaves the previously recorded volume recorded (if `volume edit A` runs while `B` is
-recorded, `B` stays recorded). `--rm-old` is not applied in this case.
+The new volume is **kept but not recorded** when the shell started and then the edit ended abnormally: the pre-session
+login-shell check hit its bound while the login profile was still running, or the attach dropped after the session
+started. The login profile or the operator may already have moved files from `/src` into it, so the edit reports the
+kept volume's name and leaves the previously recorded volume recorded (if `volume edit A` runs while `B` is recorded,
+`B` stays recorded). `--rm` is not applied in this case.
+
+A login profile that exits nonzero for the pre-session check (`<shell> -l -c true`, which some profiles refuse
+outside an interactive shell) does not abort the edit: the interactive session starts anyway, and its outcome decides
+how the new volume is handled.
 
 - **Args:**
   - `[volume-name]` — optional; defaults to volume in state file

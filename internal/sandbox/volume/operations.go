@@ -255,13 +255,14 @@ func volumeOp(
 
 // editVolumesInteractively attaches a login shell to a throwaway sandbox that
 // mounts the old volume at /src and the new one at /dst. The shell is first
-// started non-interactively, so a shell that cannot start fails before anything
-// can be transferred and the caller removes the replacement instead of
-// committing it. A shell that started and then ended abnormally is reported as
-// an editSessionPreservedError: its login profile may already have run commands
-// that moved the operator's files, so the caller keeps the replacement rather
-// than deleting their only copy. A session that started and exited nonzero still
-// commits, since the user may have finished the transfer regardless.
+// started non-interactively, separating a shell that never started from one
+// that ran its login profile. A confirmed pre-start failure removes the
+// replacement instead of committing it. A shell that started and then ended
+// abnormally — the probe hit its bound while the profile ran, or the attach
+// dropped — is reported as an editSessionPreservedError: its login profile may
+// already have moved the operator's files into the replacement, so the caller
+// keeps it rather than deleting their only copy. A session that started and
+// ended without an attach error still commits, whatever its exit status.
 func editVolumesInteractively(
 	ctx context.Context,
 	dclient docker.Client,
@@ -283,7 +284,7 @@ func editVolumesInteractively(
 		ui.Infof("  New volume (target):  /dst")
 		loginShell := loginshell.Ensure(ctx, k, sb.FS(), info.Digest, guest.DefaultUser, ui)
 		ui.Infof("Checking the %s login shell…", loginShell)
-		if err := confirmLoginShell(ctx, sb, loginShell); err != nil {
+		if err := confirmLoginShell(ctx, sb, loginShell, ui); err != nil {
 			spin.StopError(err)
 			if preserved, ok := errors.AsType[*editSessionPreservedError](err); ok {
 				preserved.volume = newVolumeName
@@ -309,33 +310,46 @@ func editVolumesInteractively(
 const loginShellProbeTimeout = 10 * time.Second
 
 // confirmLoginShell starts loginShell non-interactively before the interactive
-// attach, distinguishing a shell that could not start from a shell that started
-// and then ended abnormally. The distinction decides the replacement volume's
-// fate: a shell that never started has touched no files, so the caller removes
-// the replacement, while a shell whose login profile failed has run and may
-// have moved files into the replacement, so the caller preserves it.
+// attach, separating a shell that never started from one that started and then
+// ran its login profile.
 //
-// An exec error or a nil result means the launcher could not start the shell.
-// A nonzero exit means the shell started and its login profile failed; that is
-// an editSessionPreservedError whose volume name the caller fills in, because
-// only the caller knows which replacement is mounted at /dst. The probe is
-// bounded, so a login profile that blocks cannot stall volume edit.
-func confirmLoginShell(ctx context.Context, sb msb.Sandbox, loginShell string) error {
+// The probe's exit status is not a gate. Login profiles may legitimately fail
+// a non-interactive `-c true` (an interactive-only profile exits nonzero), so a
+// probe that ran is followed by the interactive attach regardless; a nonzero
+// exit is only reported at verbose level. What decides the replacement volume's
+// fate is the error:
+//
+//   - no error: the shell process started, so the replacement is committed by
+//     the attach as usual;
+//   - a timeout (msb.IsExecTimeout): the profile ran until the probe's bound,
+//     so it may already have moved files into the replacement, and the caller
+//     preserves it as an editSessionPreservedError;
+//   - any other error: a confirmed pre-start failure, so the caller removes the
+//     replacement and keeps the previous volume.
+//
+// The result is read only after err == nil: the SDK returns a nil result with
+// an error, and a typed nil result must not have its methods called.
+func confirmLoginShell(ctx context.Context, sb msb.Sandbox, loginShell string, ui termio.Logger) error {
 	out, err := sb.Exec(ctx, loginShell, []string{"-l", "-c", "true"}, msb.ExecRequest{Timeout: loginShellProbeTimeout})
+	if err != nil {
+		if !msb.IsExecTimeout(err) {
+			return &editSessionStartError{shell: loginShell, cause: err}
+		}
+		// The volume name is filled in by the caller, which knows the
+		// replacement mounted at /dst.
+		startedThenTimedOut := &editSessionPreservedError{shell: loginShell, volume: "", cause: err}
+		return startedThenTimedOut
+	}
 	if out == nil {
-		return &editSessionStartError{shell: loginShell, cause: err}
+		return &editSessionStartError{shell: loginShell, cause: errors.New("the probe returned no result")}
 	}
 	if !out.Success() {
-		startedThenFailed := &editSessionPreservedError{
-			shell:  loginShell,
-			volume: "",
-			cause: fmt.Errorf(
-				"login shell exited with status %d: %s",
-				out.ExitCode(),
-				strings.TrimSpace(out.Stderr()),
-			),
-		}
-		return startedThenFailed
+		ui.Verbosef(
+			"login shell probe %s -l -c true exited with status %d: %s",
+			loginShell,
+			out.ExitCode(),
+			strings.TrimSpace(out.Stderr()),
+		)
 	}
 	return nil
 }
