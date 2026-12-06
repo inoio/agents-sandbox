@@ -267,7 +267,7 @@ source of truth and its steps are type-checked. It reads as Gherkin anyway:
 
 The learn-mode journeys cover **opencode2 and oh-my-pi** (the exposed-login-key journeys cover codex and
 claude-code); core-session covers opencode, opencode2, claude-code, codex,
-pi, oh-my-pi, hermes, kimi-code, qwen-code, goose, and mistral-vibe; `harness-login` covers codex, claude-code, opencode2, pi, and oh-my-pi; `mcp-oauth-login`
+pi, oh-my-pi, hermes, kimi-code, qwen-code, goose, grok-build, and mistral-vibe; `harness-login` covers codex, claude-code, opencode2, pi, and oh-my-pi; `mcp-oauth-login`
 covers opencode, codex, claude-code, opencode2, pi, oh-my-pi, and hermes. Only codex and claude-code have the
 provider-login journey's stored-login check. The rest of the #852 slice waits for the product: on claude-code and pi the
 read-back finds no host-scoped credential to learn. codex's inline token is learned, but its journeys wait for a
@@ -276,7 +276,7 @@ rewrite (the exemption reasons in `table.go` name each blocker: #821, #849/#873,
 
 ### Rules the harnesses taught
 
-Eleven core-session harnesses joined with an adapter each and no harness branch in shared code (the refactor hypothesis of
+Twelve core-session harnesses joined with an adapter each and no harness branch in shared code (the refactor hypothesis of
 #851 held at every step). What they taught is now the rule:
 
 - **A harness's natural config is often closed to the journey.** Its own config file is frequently the
@@ -288,7 +288,9 @@ Eleven core-session harnesses joined with an adapter each and no harness branch 
   harness setting. Numbered replies, the one-shot tool call, and the side-request split work for all.
 - **A side request is one for the small model or without tools**; it gets `stubTitleReply`, no numbered reply,
   and is not a turn. A non-chat request (a model probe) is never a turn. An undecodable turn is answered 400 and
-  recorded. A real tool-less turn would be misread; a journey driving one must refine the rule.
+  recorded. A real tool-less turn would be misread; a journey driving one must refine the rule. A harness that
+  titles a session with its main model while still declaring a `session_title` tool (grok-build) breaks the rule
+  unless its adapter points `models.session_summary` at a `stub-title` model.
 - **A turn failure prints the harness's own view when the adapter provides diagnostics.** `Diagnostics` is logged
   by `StepAssertStubServed` when no turn reaches the stub; `ReplyDiagnostics` is logged by `StepAssertReplyShown`
   when no reply arrives or appears in the TUI, before the sweep removes the VM. opencode2 prints sessions and
@@ -360,6 +362,11 @@ Eleven core-session harnesses joined with an adapter each and no harness branch 
   `--continue`; the hint row under its input line as the readiness marker (its banner precedes input); it probes
   `GET /v1/models` and `POST /api/show` before its first turn. It dominates core-session's wall time. Its MCP OAuth
   server is in a `mcp_servers` YAML snippet and signs in through `hermes mcp login`.
+- **grok-build:** a `config*.toml` snippet declares `[model.stub]` and `[model.stub-title]` at the stub, selects
+  `stub` as `[models] default` and `stub-title` as `models.session_summary`, and sets
+  `[ui] permission_mode = "always-approve"`; `--model stub` pins the selection, `write` takes `file_path`, and
+  `--continue` resumes. Its title request declares the `session_title` tool, so only the summary-model setting keeps
+  it a side request.
 - **mistral-vibe:** an OpenAI-style provider in a `config*.toml` snippet whose `api_key_env_var` names a dummy key in
   the launcher env file, with that model active; `write_file` with `path`/`content`, `default_approval_policy:
   auto-approve`, and `--continue`. It requires a usage chunk in a streamed chat completion, which the stub now sends.
