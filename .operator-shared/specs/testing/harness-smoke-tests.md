@@ -38,8 +38,10 @@ KVM host, or in the development VM when `nested-virt` is enabled; the runner-ima
 interception CA automatically, so no base-image patch is needed. The host-vs-sandbox tuning is owned by the
 environment, not by a target: `AGENTS_SANDBOX_MSB_PARALLEL`, `..._VM_CPUS`, `..._TIMEOUT_FACTOR`,
 `..._DOCKER_READY_TIMEOUT`, and `..._DAEMON_READY_TIMEOUT` come from the dev VM's `.agents-sandbox/env` and are
-exported by the hosted workflow, while a host run leaves them unset and keeps the memory-derived limit. A
-dev VM created before these values existed does not carry them: recreate it before relying on the nested tuning.
+exported by the hosted workflow, while a host run leaves them unset and keeps the memory-derived limit. The
+launcher reads the project config, which in the bare layout is the bare root's `.agents-sandbox/env` (a symlink to the
+`config` worktree's copy, not a worktree-local file), and bakes it into a VM at creation: put the values there first,
+then recreate a dev VM created before them; recreating one while the file lacks them still boots with host defaults.
 Every target runs under `scripts/with-msb-lock.sh` (see "Per-checkout run lock" below). The KVM guest's `make kvm-run`
 still drives `make test-msb-in-vm`, now a deprecated wrapper that sets the old nested preset and calls `make test-msb`.
 `make compile-all` compiles it (`-tags 'integration msb'`) so a tagged-only compile regression is caught on every PR.
@@ -270,7 +272,7 @@ configuration or state. Each run creates one temp root, shared by all subtests, 
   OOM; on a quiet host the limit wins and the run is unchanged. A refusal is named (`driver.ErrMemoryGate`, with the
   observed and needed MiB). With nothing held and no recent release, an `Acquire` refuses immediately — no release could free memory for
   one VM. A release does not free memory at once, though: a smoke VM is created detached and outlives its launcher, and the runtime only
-  stops it after its idle timeout, so the sample right after a release still counts the released VM. The pool therefore keeps sampling
+  stops it after its idle timeout, or later still while the session reaper sees a client keep the VM busy, so the sample right after a release still counts the released VM. The pool therefore keeps sampling
   for up to two `options.DefaultVMIdleTimeout` intervals (20 s) from the last release before refusing, so a teardown is not turned into an
   admission failure; past that window it refuses with the same error, so a genuinely too-small host fails fast instead of waiting. When
   harnesses are held, an `Acquire` that does not fit waits for a release, and refuses with the same error once a 30-minute budget
