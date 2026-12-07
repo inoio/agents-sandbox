@@ -13,7 +13,7 @@ import "github.com/inoio/agents-sandbox/test/msb/driver"
 type Context struct {
 	TB         driver.TB   // the *testing.T the runner passed in
 	Root       string      // the suite root from driver.Prepare
-	RootReused bool        // a persistent suite root whose runner images are retained
+	RootReused bool        // the suite reused its root and retains runner-image tags
 	Binary     string      // the built launcher
 	Spec       driver.Spec // driver.Specs[agent]
 	Agent      string      // the journey's registered agent name
@@ -30,6 +30,8 @@ type Context struct {
 	// prompts maps a client to where its last prompt started, so a reply check
 	// only accepts what followed.
 	prompts map[*driver.Session]promptMark
+	// dockerBuildRunID ties the host-visible Docker result to this journey run.
+	dockerBuildRunID string
 	// Stub is set by the step that seeds the stub: the host-side destination the journey's
 	// agent sends to, kept so a later step or a host accept can inspect it.
 	Stub StubProvider

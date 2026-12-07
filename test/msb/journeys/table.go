@@ -21,6 +21,7 @@ var Journeys = []Journey{
 	agentConfigMergeJourney,
 	serveOnlyJourney,
 	worktreeSessionJourney,
+	dockerInSandboxJourney,
 }
 
 // placedHarnesses lists every registered agent the journey table has placed.
@@ -80,6 +81,7 @@ const (
 	mcpLoginReason               = "the MCP-OAuth journey covers remote OAuth flows in the current adapter set; other harnesses remain in the rollout (#794, #875)"
 	exposedLoginKeyReason        = "learn mode inspects only codex's and claude-code's login stores for a plain-text API key (#873, #892)"
 	proxyObservationExemptReason = "whether a stub route passes the learn proxy does not depend on the harness; one answers it (#955)"
+	dockerInSandboxReason        = "the Docker-in-sandbox journey drives opencode2; Docker is a launcher-level capability (#791)"
 )
 
 // Exemptions records, per journey, why a registered harness is not driven by
@@ -122,6 +124,7 @@ var Exemptions = map[string]map[string]string{
 			opencodeAgentName: "opencode supports `--worktree` too, through its own worktree API; the journey drives opencode2 first (#791)",
 		},
 	),
+	dockerInSandboxJourney.Name: exemptionsFor(dockerInSandboxJourney, dockerInSandboxReason, nil),
 	exposedLoginKeyJourney.Name: exemptionsFor(
 		exposedLoginKeyJourney, exposedLoginKeyReason, nil,
 	),

@@ -503,3 +503,32 @@ Scenario: worktree-session
   # check
   Then the host checkout's git dir no longer registers the worktree
 ```
+
+## docker-in-sandbox
+
+Runs on: opencode2
+
+Network profile: `host`
+
+Not yet:
+
+- claude-code, codex, goose, grok-build, hermes, kimi-code, mistral-vibe, oh-my-pi, opencode, pi, qwen-code: the Docker-in-sandbox journey drives opencode2; Docker is a launcher-level capability (#791)
+
+```gherkin
+Scenario: docker-in-sandbox
+  Given the journey runs on a Docker-enabled project of its own (docker)
+  And a fresh isolated home
+  And the stub provider is provisioned into the VM
+  And the launcher is configured with the harness's stub settings
+  And the host prepares a fresh Docker run ID and guest script
+  When the user runs `agents-sandbox run --docker`
+  Then the harness TUI comes up
+  When the stub asks opencode2 to run the guest Docker script
+  And the user sends the prompt "journeys build and run Docker inside the sandbox"
+  Then the stub provider served the turn
+  # check
+  And the harness shows the stub's reply
+  # check
+  And the guest Docker image ran and reported its version to the host
+  When the user quits the harness and the launcher exits 0
+```

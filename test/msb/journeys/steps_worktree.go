@@ -244,7 +244,7 @@ func StepScriptWriteRelativeFile(name, content string) Step {
 			if c.Harness.Drive.WriteFileCall == nil {
 				return fmt.Errorf("the %s adapter declares no WriteFileCall", c.Agent)
 			}
-			if err := clearProjectFixture(c.ProjectDir(), name); err != nil {
+			if err := clearProjectFixture(c.Root, c.ProjectDir(), name); err != nil {
 				return err
 			}
 			c.Stub.ScriptToolCall(c.Harness.Drive.WriteFileCall(name, content))

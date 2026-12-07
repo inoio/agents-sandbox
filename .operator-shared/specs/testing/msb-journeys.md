@@ -195,8 +195,9 @@ per-journey state it asserts must live in the journey's own isolated HOME (a fre
 by `driver.IsolatedEnv`). The shared VM also carries state between journeys: a later journey attaches to the VM an
 earlier one started, with that run's network policy and any agent session still running in it. A journey that
 needs its own VM starts with `StepOwnProject(<label>)`, which builds the agent's runner image in
-`<agent>-<label>` (cheap, the prebuild's layers are cached) and points the journey's project there; the teardown
-sweep covers it, since it removes every sandbox in the suite's isolated home.
+`<agent>-<label>` and points the journey's project there; the teardown sweep covers it, since it removes every sandbox
+in the suite's isolated home. The shared test-root contract in [`harness-smoke-tests.md`](harness-smoke-tests.md) keeps
+these child project directories' identities distinct and rejects symlinks that could redirect them outside the suite.
 
 ### Journey model: scenarios, steps, harnesses
 
@@ -605,6 +606,20 @@ The worktree name is generated per run, at the first launch, because the guest w
 home volume; the name stays out of the step names, which the catalogue records. `--worktree` needs a
 daemon-based agent, so the TUI-only profiles carry that exemption; opencode supports it too and is not
 driven yet.
+
+### Docker in the sandbox (#791)
+
+`docker-in-sandbox` exercises the in-VM Docker path through an opencode2 bash tool call, not through a
+host shell attach. Its own project builds and runs with `--docker`. The host prepares a guest script in
+the bound project; that script builds a `FROM scratch` image from the guest's statically linked
+`dockerd`, runs it, and only then writes a random per-run ID and Docker version into the workspace. The
+host reads a regular marker file through the suite-rooted project handle with a 1 KiB bound and checks
+both values, so a symlink, special file, oversized result, stale marker, or stub reply cannot pass for a
+successful container run.
+The image uses no registry, and the journey needs no real provider or registry credentials. The
+launcher capability is harness-independent; opencode2 drives it, with the other profiles exempted.
+Other host assertions of guest-written project files use the same suite-rooted, symlink-rejecting reader
+with a 1 MiB bound; the Docker result uses its narrower limit.
 
 ### Production-closure gate
 

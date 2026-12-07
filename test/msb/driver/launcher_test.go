@@ -2,6 +2,7 @@ package driver
 
 import (
 	"errors"
+	"os"
 	"path/filepath"
 	"regexp"
 	"slices"
@@ -86,6 +87,109 @@ func TestImageBuildArgsAddsDockerOnlyWhenAsked(t *testing.T) {
 		want,
 	) {
 		t.Errorf("ImageBuildArgs(opencode, true) = %v, want %v", got, want)
+	}
+}
+
+//testenv:allow the builder is exercised with a temporary fake launcher
+func TestBuildProjectImagePassesItsDockerSetting(t *testing.T) {
+	for _, test := range []struct {
+		name   string
+		docker bool
+	}{{name: "without docker"}, {name: "with docker", docker: true}} {
+		t.Run(test.name, func(t *testing.T) {
+			root := t.TempDir()
+			t.Setenv(smokeImageCacheFromEnv, "type=gha,scope=runner")
+			t.Setenv(smokeImageCacheToEnv, "type=gha,scope=runner")
+			binary := filepath.Join(root, "agents-sandbox")
+			if err := os.WriteFile(
+				binary,
+				[]byte(
+					"#!/bin/sh\nprintf '%s\\n' \"$@\" > \"$PWD/args\"\nprintf '%s\\n%s\\n' \"$AGENTS_SANDBOX_IMAGE_CACHE_FROM\" \"$AGENTS_SANDBOX_IMAGE_CACHE_TO\" > \"$PWD/cache\"\n",
+				),
+				0o700,
+			); err != nil {
+				t.Fatalf("write fake launcher: %v", err)
+			}
+			project := ProjectDir(root, "project")
+
+			tag, err := BuildProjectImage(root, binary, project, "opencode2", test.docker)
+			if err != nil {
+				t.Fatalf("BuildProjectImage: %v", err)
+			}
+			if want, err := RunnerImageTag(root, "project", "opencode2"); err != nil || tag != want {
+				t.Errorf("BuildProjectImage tag = %q, want %q (resolve error %v)", tag, want, err)
+			}
+			arguments, err := os.ReadFile(filepath.Join(project, "args"))
+			if err != nil {
+				t.Fatalf("read launcher arguments: %v", err)
+			}
+			want := "build\n--agent\nopencode2\n"
+			if test.docker {
+				want += "--docker\n"
+			}
+			if string(arguments) != want {
+				t.Errorf("launcher arguments = %q, want %q", arguments, want)
+			}
+			variant := "opencode2"
+			if test.docker {
+				variant += "-docker"
+			}
+			cache, err := os.ReadFile(filepath.Join(project, "cache"))
+			if err != nil {
+				t.Fatalf("read image cache variables: %v", err)
+			}
+			wantCache := "type=gha,scope=runner-" + variant + "\n" + "type=gha,scope=runner-" + variant + "\n"
+			if string(cache) != wantCache {
+				t.Errorf("image cache variables = %q, want %q", cache, wantCache)
+			}
+		})
+	}
+}
+
+func TestBuildProjectImageDoesNotFollowASymlinkedProject(t *testing.T) {
+	root := t.TempDir()
+	projects := filepath.Join(root, projectsDirName)
+	if err := os.Mkdir(projects, 0o750); err != nil {
+		t.Fatal(err)
+	}
+	outside := t.TempDir()
+	project := ProjectDir(root, "linked-project")
+	if err := os.Symlink(outside, project); err != nil {
+		t.Fatal(err)
+	}
+	binary := filepath.Join(root, "agents-sandbox")
+	if err := os.WriteFile(binary, []byte("#!/bin/sh\ntouch \"$PWD/build-ran\"\n"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+
+	if _, err := BuildProjectImage(root, binary, project, "opencode2", true); err == nil {
+		t.Fatal("BuildProjectImage accepted a symlinked project")
+	}
+	if _, err := os.Stat(filepath.Join(outside, "build-ran")); !os.IsNotExist(err) {
+		t.Fatalf("fake build ran before rejecting the project symlink (stat error %v)", err)
+	}
+}
+
+func TestBuildProjectImageRejectsAProjectOutsideItsSuiteRoot(t *testing.T) {
+	root, project := t.TempDir(), t.TempDir()
+	binary := filepath.Join(root, "agents-sandbox")
+	if err := os.WriteFile(binary, []byte("#!/bin/sh\ntouch \"$PWD/build-ran\"\n"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := BuildProjectImage(root, binary, project, "opencode2", true); err == nil {
+		t.Fatal("BuildProjectImage accepted a project outside its suite root")
+	}
+	attemptedProject := ProjectDir(root, filepath.Base(project))
+	if _, err := os.Stat(filepath.Join(attemptedProject, "build-ran")); !os.IsNotExist(err) {
+		t.Errorf("the build ran for an outside project (stat error %v)", err)
+	}
+}
+
+func TestBuildProjectImagePreservesMissingSuiteRootCause(t *testing.T) {
+	root := filepath.Join(t.TempDir(), "missing")
+	_, err := BuildProjectImage(root, "", ProjectDir(root, "project"), "opencode2", true)
+	if !errors.Is(err, os.ErrNotExist) || !strings.Contains(err.Error(), "prepare project dir") {
+		t.Errorf("BuildProjectImage error = %v, want the missing-root cause and context", err)
 	}
 }
 
