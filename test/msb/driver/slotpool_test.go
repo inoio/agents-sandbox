@@ -282,6 +282,70 @@ func TestSlotPoolWaitsForReclaimedMemoryRightAfterARelease(t *testing.T) {
 	second.await(t)()
 }
 
+// TestSlotPoolResamplesMemoryWhileHeldAfterARelease pins that a waiter blocked
+// by a held slot still re-reads memory during the reclaim window: the release
+// that freed its logical slot leaves its VM's memory counted, and once that
+// memory comes back the grant must happen without any further release.
+func TestSlotPoolResamplesMemoryWhileHeldAfterARelease(t *testing.T) {
+	memory := scriptedMemoryMiB(9 * 1024)
+	pool := newTestSlotPool(t, 3, memory)
+	pool.reclaim = time.Minute
+	pool.poll = 5 * time.Millisecond
+
+	first := mustAcquire(t, pool)
+	second := mustAcquire(t, pool)
+
+	// The first cell releases while its detached VM still holds its pages, so
+	// the pool keeps its memory in the sample even though only one slot remains
+	// held, and the third acquire cannot fit yet.
+	memory.set(3 * 1024)
+	first()
+	third := startAcquire(t, pool)
+	third.expectWaiting(t)
+
+	// Headroom recovers without another release: the reclaim-window timer must
+	// wake the waiter to resample and grant.
+	memory.set(9 * 1024)
+	released := third.await(t)
+	if held := pool.Held(); held != 2 {
+		t.Errorf("held slots after the reclaimed grant = %d, want 2", held)
+	}
+	released()
+	second()
+	if held := pool.Held(); held != 0 {
+		t.Errorf("held slots after every release = %d, want 0", held)
+	}
+}
+
+// TestSlotPoolRefusesAfterTheReclaimWindowWithSlotsHeld pins that the resample
+// does not turn into an indefinite grant: memory that stays short past the
+// reclaim window leaves the waiter waiting for a release and it still refuses
+// when the budget expires.
+func TestSlotPoolRefusesAfterTheReclaimWindowWithSlotsHeld(t *testing.T) {
+	memory := scriptedMemoryMiB(9 * 1024)
+	pool := newSlotPool(3, memory.source, 120*time.Millisecond, t.Logf)
+	pool.reclaim = 20 * time.Millisecond
+	pool.poll = 5 * time.Millisecond
+
+	first := mustAcquire(t, pool)
+	second := mustAcquire(t, pool)
+	defer second()
+
+	memory.set(3 * 1024)
+	first()
+
+	release, err := pool.Acquire()
+	if !errors.Is(err, ErrMemoryGate) || release != nil {
+		t.Fatalf("Acquire = (%v, %v), want ErrMemoryGate and no release", release != nil, err)
+	}
+	if !strings.Contains(err.Error(), "waited the whole budget for a release") {
+		t.Errorf("error %q does not name the expired wait budget", err)
+	}
+	if held := pool.Held(); held != 1 {
+		t.Errorf("held slots after the refusal = %d, want the remaining slot alone", held)
+	}
+}
+
 // TestSlotPoolRefusesAfterTheReclaimWindow pins the bound on that wait: memory
 // that never comes back must fail the acquire with the memory-gate error naming
 // the sample, not burn the whole wait budget.

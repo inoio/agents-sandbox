@@ -128,12 +128,35 @@ func (p *SlotPool) Acquire() (func(), error) {
 			}
 			continue
 		}
+		if err := p.waitWhileHeld(notify, budget); err != nil {
+			return nil, err
+		}
+	}
+}
+
+// waitWhileHeld blocks until a release wakes the pool or the budget expires,
+// re-reading memory on the poll interval while the reclaim window is open. A
+// recent release may already have freed the waiter's logical slot while its
+// VM's pages are still coming back, so recovering headroom must grant without
+// another release; with no recent release only the slot count blocks and a
+// release is the one event that can grant.
+func (p *SlotPool) waitWhileHeld(notify chan struct{}, budget <-chan time.Time) error {
+	reclaim := p.reclaimRemaining()
+	if reclaim <= 0 {
 		select {
 		case <-notify:
 		case <-budget:
-			return nil, p.gateError("waited the whole budget for a release")
+			return p.gateError("waited the whole budget for a release")
 		}
+		return nil
 	}
+	select {
+	case <-notify:
+	case <-time.After(min(reclaim, p.poll)):
+	case <-budget:
+		return p.gateError("waited the whole budget for a release")
+	}
+	return nil
 }
 
 // blockedState reports the held slot count and the channel the next release

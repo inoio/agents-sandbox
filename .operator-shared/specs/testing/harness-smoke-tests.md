@@ -275,8 +275,10 @@ configuration or state. Each run creates one temp root, shared by all subtests, 
   stops it after its idle timeout, or later still while the session reaper sees a client keep the VM busy, so the sample right after a release still counts the released VM. The pool therefore keeps sampling
   for up to two `options.DefaultVMIdleTimeout` intervals (20 s) from the last release before refusing, so a teardown is not turned into an
   admission failure; past that window it refuses with the same error, so a genuinely too-small host fails fast instead of waiting. When
-  harnesses are held, an `Acquire` that does not fit waits for a release, and refuses with the same error once a 30-minute budget
-  expires, so a downward revision waits rather than oversubscribing and a wedged harness cannot
+  harnesses are held, an `Acquire` that does not fit waits for a release, but while the reclaim window is open it also
+  resamples memory on the reclaim poll interval — the slot may have been released while the freed VM's pages are still
+  coming back, so recovering headroom grants without another release. It refuses with the same error once a 30-minute
+  budget expires, so a downward revision waits rather than oversubscribing and a wedged harness cannot
   hang the pool. `AGENTS_SANDBOX_MSB_PARALLEL` overrides the limit (the dev VM's env pins it:
   2 on the repo's 8 GiB config default, 4 on a 12–16 GiB VM), so the memory sizing applies to a host run that leaves it
   unset. The pool bounds the VM count, not `-parallel`, so even a bare `go test -tags msb ./...` cannot
