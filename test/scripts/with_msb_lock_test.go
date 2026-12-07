@@ -174,14 +174,16 @@ func TestWithMsbLock(t *testing.T) {
 }
 
 // TestWithMsbLockHostileFiles pins that a guest-writable lock directory cannot
-// block the wrapper: a FIFO (directly or through a symlink) or an oversized
-// heartbeat is unreadable, so the lock is refused as stale, not hung on.
+// block the wrapper or write through a link: a FIFO (directly or through a
+// symlink), a dangling symlink, or an oversized heartbeat is unreadable, and the
+// lock is refused as stale without creating the link's target.
 func TestWithMsbLockHostileFiles(t *testing.T) {
 	t.Parallel()
 
 	cases := []struct {
 		name   string
 		mutate func(t *testing.T, lock string)
+		verify func(t *testing.T, lock, log string)
 	}{
 		{
 			name: "FIFO owner",
@@ -227,6 +229,51 @@ func TestWithMsbLockHostileFiles(t *testing.T) {
 			},
 		},
 		{
+			name: "dangling symlink owner",
+			mutate: func(t *testing.T, lock string) {
+				t.Helper()
+				path := filepath.Join(lock, "owner")
+				if err := os.Remove(path); err != nil {
+					t.Fatalf("remove owner: %v", err)
+				}
+				if err := os.Symlink(filepath.Join(lock, "dangling-target"), path); err != nil {
+					t.Fatalf("link owner to a missing target: %v", err)
+				}
+			},
+			verify: func(t *testing.T, lock, _ string) {
+				t.Helper()
+				if _, err := os.Lstat(filepath.Join(lock, "dangling-target")); !errors.Is(err, os.ErrNotExist) {
+					t.Errorf("the read followed a dangling symlink and created its target (stat err: %v)", err)
+				}
+			},
+		},
+		{
+			name: "symlink to a regular owner file",
+			mutate: func(t *testing.T, lock string) {
+				t.Helper()
+				outside := filepath.Join(filepath.Dir(lock), "host-owner")
+				// The id matches the fresh heartbeat writeMsbLock wrote, so an
+				// unfollowed link would make the lock look live and print the
+				// host file as the owner.
+				if err := os.WriteFile(outside, []byte("host=secret-host pid=1 id=fifo\n"), 0o644); err != nil {
+					t.Fatalf("write host owner file: %v", err)
+				}
+				path := filepath.Join(lock, "owner")
+				if err := os.Remove(path); err != nil {
+					t.Fatalf("remove owner: %v", err)
+				}
+				if err := os.Symlink(outside, path); err != nil {
+					t.Fatalf("link owner to the host file: %v", err)
+				}
+			},
+			verify: func(t *testing.T, _, log string) {
+				t.Helper()
+				if strings.Contains(log, "secret-host") {
+					t.Errorf("the read followed a symlink to a host file:\n%s", log)
+				}
+			},
+		},
+		{
 			name: "oversized heartbeat",
 			mutate: func(t *testing.T, lock string) {
 				t.Helper()
@@ -268,6 +315,9 @@ func TestWithMsbLockHostileFiles(t *testing.T) {
 			}
 			if strings.Contains(log, "should-not-run") {
 				t.Errorf("the command ran on an unreadable lock:\n%s", log)
+			}
+			if testCase.verify != nil {
+				testCase.verify(t, msbLockPath(dir), log)
 			}
 		})
 	}
