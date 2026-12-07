@@ -51,7 +51,7 @@ read_if: Executing or resuming the cold-prebuild deadline fix; changing `test/ms
 - Consumes: `smokeBinary`, `ProjectDir`, `ImageBuildArgs`, `primeSuiteImageCache`, `prebuildConcurrency`, `prepareTimeout`.
 - Produces: `var prebuildImageTimeout time.Duration` (default `30 * time.Minute`).
 
-- [ ] **Step 1: Write the failing test**
+- [x] **Step 1: Write the failing test**
 
 In `test/msb/driver/launcher_test.go` (`package driver`), add a test that:
 
@@ -66,7 +66,7 @@ Do not assert the exact error text for the timeout: `exec.CommandContext` report
 
 Run `go test ./test/msb/driver/ -run TestBuildHarnessImagesPerImageDeadline -count=1` — expect FAIL (`prebuildImageTimeout` undefined, and with the shared context the error also names `fast`).
 
-- [ ] **Step 2: Implement the deadlines**
+- [x] **Step 2: Implement the deadlines**
 
 In `launcher.go`:
 
@@ -104,11 +104,11 @@ build := exec.CommandContext(imageCtx, smokeBinary, args...)
 
 Run `go test ./test/msb/driver/ -run TestBuildHarnessImagesPerImageDeadline -count=1` — expect PASS.
 
-- [ ] **Step 3: Run the package and the lint gate**
+- [x] **Step 3: Run the package and the lint gate**
 
 `go test ./test/msb/driver/ -count=1` and `make lint` — expect PASS.
 
-- [ ] **Step 4: Commit**
+- [x] **Step 4: Commit**
 
 ```bash
 git add test/msb/driver/launcher.go test/msb/driver/launcher_test.go
@@ -121,15 +121,15 @@ git commit -m "fix(msb): give each prebuild image its own deadline"
 - Modify: `.operator-shared/specs/testing/harness-smoke-tests.md` (the prebuild paragraph, near the `prepareTimeout` description)
 - Create: `changelog.d/<number>.fixed.md`
 
-- [ ] **Step 1: Document the contract**
+- [x] **Step 1: Document the contract**
 
 State that the image prebuild gives each image `prebuildImageTimeout` (30 min) under a cancel-only parent context, so a slow image fails alone and names itself, while the launcher build keeps `prepareTimeout`.
 
-- [ ] **Step 2: Changelog**
+- [x] **Step 2: Changelog**
 
 `scripts/new-changelog-fragment.sh fixed 'The msb prebuild gives each runner image its own 30-minute deadline, so one slow image no longer fails the whole cold prebuild.'`
 
-- [ ] **Step 3: True cold acceptance (manual, destructive)**
+- [x] **Step 3: True cold acceptance (manual, destructive)**
 
 Only when no other msb run holds the lock:
 
@@ -141,11 +141,13 @@ docker builder prune -af
 
 Run `make test-msb-startup-cold` on a wiped cache (or `make test-msb-cold` for both packages) and record: total wall time, every `prebuilt … in …` line, and PASS/FAIL. Expect PASS with hermes among the slowest builds and no `context deadline exceeded`.
 
-- [ ] **Step 4: Verify the docs gate**
+Result 2026-12-07 (wiped images and build cache): PASS, 2072.7 s (34 m 33 s). Slowest images: hermes 18 m 49 s, mistral-vibe 4 m 9 s, pi 3 m 28 s, claude-code 3 m 13 s, docker-storage 3 m 13 s; the other eight 40 s–2 m 2 s. Harness phase 8 m 4 s (slowest docker-storage-driver 194.6 s, qwen-code 167.2 s, opencode 165.6 s). The old shared 30-minute context would have killed this run around hermes' load.
+
+- [x] **Step 4: Verify the docs gate**
 
 `make docs-linkcheck brain-check` — expect PASS.
 
-- [ ] **Step 5: Commit**
+- [x] **Step 5: Commit**
 
 ```bash
 git add .operator-shared/specs/testing/harness-smoke-tests.md changelog.d
