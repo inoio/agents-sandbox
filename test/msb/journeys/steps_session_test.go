@@ -1,6 +1,7 @@
 package journeys
 
 import (
+	"bytes"
 	"errors"
 	"io/fs"
 	"os"
@@ -290,6 +291,54 @@ func TestProjectFileProblemReadsUpToTheFixtureLimit(t *testing.T) {
 	if problem := projectFileProblem(suiteRoot, suiteRoot, "large.txt", content+"x"); problem == nil ||
 		!strings.Contains(problem.Error(), "exceeds") {
 		t.Errorf("a file past the read limit: problem = %v, want the read limit to refuse it", problem)
+	}
+}
+
+func TestReadProjectFixtureRejectsSymlinksAndOversizedFiles(t *testing.T) {
+	root := t.TempDir()
+	project := filepath.Join(root, "project")
+	if err := os.Mkdir(project, 0o750); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := readProjectFixture(root, t.TempDir(), dockerBuildResultFile, dockerBuildResultLimit); err == nil {
+		t.Fatal("readProjectFixture accepted a project outside the suite root")
+	}
+	outside := filepath.Join(t.TempDir(), "outside-marker")
+	validMarker := []byte(dockerTestRunID + "\nDocker version 29.7.2, build unit-test\n")
+	if err := os.WriteFile(outside, validMarker, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	resultPath := filepath.Join(project, dockerBuildResultFile)
+	if err := os.Symlink(outside, resultPath); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := readProjectFixture(root, project, dockerBuildResultFile, dockerBuildResultLimit); err == nil ||
+		!strings.Contains(err.Error(), "regular file") {
+		t.Fatalf("symlink result error = %v, want the non-regular-file refusal", err)
+	}
+	if content, err := os.ReadFile(outside); err != nil || string(content) != string(validMarker) {
+		t.Fatalf("outside marker = %q, %v; want unchanged content", content, err)
+	}
+	if err := os.Remove(resultPath); err != nil {
+		t.Fatal(err)
+	}
+	if err := syscall.Mkfifo(resultPath, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := readProjectFixture(root, project, dockerBuildResultFile, dockerBuildResultLimit); err == nil ||
+		!strings.Contains(err.Error(), "regular file") {
+		t.Fatalf("FIFO result error = %v, want the non-regular-file refusal", err)
+	}
+	if err := os.Remove(resultPath); err != nil {
+		t.Fatal(err)
+	}
+	oversized := bytes.Repeat([]byte("x"), dockerBuildResultLimit+1)
+	if err := os.WriteFile(resultPath, oversized, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := readProjectFixture(root, project, dockerBuildResultFile, dockerBuildResultLimit); err == nil ||
+		!strings.Contains(err.Error(), "exceeds") {
+		t.Fatalf("oversized result error = %v, want the bounded-read refusal", err)
 	}
 }
 
