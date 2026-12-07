@@ -160,10 +160,18 @@ This project defaults to **test-driven development**:
   best-effort acceptance run (`.github/workflows/msb.yml`), and an advisory run on every pull request
   (`.github/workflows/msb-pr.yml`) so a harness regression is visible before merging without blocking enqueueing or
   merging. The development VM is itself a nested-virt sandbox that opens `/dev/kvm`, so when the host supports nested
-  virtualization run the in-guest variants there (`make test-msb-in-vm`, `make test-msb-journeys-in-vm`). To run the
+  virtualization the same `make test-msb` and `make test-msb-journeys` targets run there; the nested tuning comes from
+  `AGENTS_SANDBOX_MSB_*` in its environment, not from a separate target. Every msb make target takes one per-checkout
+  lock, so a host run and an in-sandbox run of the same checkout cannot contend; a direct `go test -tags msb` run is
+  not locked. The launcher reads the values from its project config when it creates the VM — in the bare layout, the
+  bare root's `.agents-sandbox/env` (a symlink to the `config` worktree's copy, not a worktree-local file). Put them
+  there first, then recreate the dev VM, ending any other attached client first since the launcher then prompts and its
+  default keeps the current VM; recreating while that file lacks them still boots with host defaults.
+  To run the
   suites outside the sandbox, build a libvirt guest with `make kvm-up`, pull a checkout into it from the host with
   `make kvm-sync`, and run the suite inside it with `make kvm-run` (`KVM_RUN` selects the command, default
-  `make test-msb-in-vm`); the guest needs nested virtualization too. The same guest is provisioned to run an
+  `make test-msb-in-vm`, a deprecated wrapper that sets the old nested preset and calls `make test-msb`); the guest
+  needs nested virtualization too. The same guest is provisioned to run an
   **agent** on the repo — so it can build the launcher and
   drive real VMs — via `make kvm-agent-up` (one command: ensure the guest is up, wait for cloud-init, pull, materialize
   the config, and attach) or its steps `make kvm-agent-provision` (materialize the agent config) and `make kvm-agent`

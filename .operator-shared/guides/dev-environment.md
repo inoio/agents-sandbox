@@ -95,11 +95,21 @@ The dev VM is provisioned with `nested-virt: true`, and the launcher opens `/dev
 user at boot, so the suites run in-sandbox on a host with nested virtualization. The standing
 `/opt/asb-reuse` root is created by the startup hook.
 
-This VM is itself a nested guest, so run the in-guest variants here: `make test-msb-in-vm` and
-`make test-msb-journeys-in-vm`. They cap each smoke VM's vCPUs, default the parallel-harness count to
-`MSB_GUEST_PARALLEL` (2), and scale the readiness ceilings; `make test-msb-in-vm` also serializes the
-two `msb` packages. Nested guests are slower than host KVM. The in-guest targets do not size their
-parallel harnesses from free memory, so on a smaller or loaded VM, set `MSB_PARALLEL=1`.
+Run the same targets here as on a host: `make test-msb`, `make test-msb-startup`,
+`make test-msb-journeys`. The nested tuning is not in the targets; it comes from
+`AGENTS_SANDBOX_MSB_*` in this VM's `.agents-sandbox/env` — a per-VM vCPU cap, the readiness/quit
+timeout factor, and the parallel count sized to the VM's memory. The repo's tracked env ships
+`AGENTS_SANDBOX_MSB_PARALLEL=2` for its 8 GiB config default; on a 12–16 GiB VM raise it to 4 (the two
+memory sizes are equivalent for tuning; 16 GiB measured ~98 s at 4, against ~116–124 s at 2–3 on
+8 GiB). The launcher bakes these values into a VM when it is created, and it reads them from the bare
+root's project config: `/workspace/.agents-sandbox/env`, which this layout symlinks to the `config`
+worktree's copy — not from the worktree you launch in. Put the values in that file first, then recreate
+the VM (or let the launcher replace it); end any other attached client first, since the launcher then
+prompts and its default keeps the current VM with its old tuning. A dev VM started before this change,
+or recreated while that file lacks the values, keeps host defaults and can oversubscribe its few vCPUs.
+Nested guests are slower than host KVM. Every msb make target takes a per-checkout lock, so a host run
+and an in-sandbox run of one checkout cannot contend; a direct `go test -tags msb` run is not locked. A
+held lock fails fast with `Error 75`, naming the owner.
 
 ## Reused journey cache on a KVM host
 

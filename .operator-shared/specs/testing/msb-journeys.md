@@ -34,9 +34,8 @@ triages and adapts the test rather than treating the failure as a product regres
 - Changing `make test-msb`'s contract (every registered harness reaches its TUI and exits cleanly).
 - A PR gate: `msb`-tagged suites need KVM + docker + network, so they stay off the merge path
   (`make compile-all` still compiles them on every PR). A nightly, manually dispatched
-  GitHub-hosted job runs them as a best-effort acceptance tier (`make test-msb-journeys-in-vm`,
-  the journeys counterpart to the smoke suite's `test-msb-in-vm`; see
-  `specs/ci/ci-pipeline.md`, "The hosted msb workflow").
+  GitHub-hosted job runs them as a best-effort acceptance tier (`make test-msb-journeys`;
+  see `specs/ci/ci-pipeline.md`, "The hosted msb workflow").
 - Real credentials or real egress. A journey uses a host-side stub provider; the assertion is about
   what the launcher observed, not about model output.
 - A new generic acceptance framework; v1 is the learn-mode journeys + the machinery they need.
@@ -741,8 +740,8 @@ hand-drive the same flows under the sweep's isolation.
 `AGENTS_SANDBOX_SMOKE_ROOT=<sweep>/smoke`, the env var `test/msb/driver` resolves; the suite's
 image/data home, temp tree, and reuse lock all live inside that root. (`AGENTS_SANDBOX_MSB_TEST_HOME`
 is the `internal/sandbox/msb` runtime's reuse home, which the journeys suite does not read.) No new
-interface and no second lock; the Go suite's existing reuse lock serializes the spine's invocation
-against any other carry-over run. The `test-msb-journeys` target derives the var from its
+interface; the target's per-checkout run lock (`scripts/with-msb-lock.sh`) and the suite's root lock
+both serialize the spine's invocation against any other run. The `test-msb-journeys` target derives the var from its
 `MSB_REUSE_ROOT` make variable, so the spine sets `MSB_REUSE_ROOT=<sweep>` when it invokes the target.
 
 - Exploratory finding → new/extended automated journey test (recorded as an issue, then implemented).

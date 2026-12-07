@@ -1,4 +1,4 @@
-.PHONY: build build-release build-release-all bootstrap test test-uncached fuzz test-race test-integration test-msb test-msb-cold test-msb-journeys test-msb-in-vm test-msb-journeys-in-vm msb-reuse-root compile-all vulncheck deadcode deadcode-test mutation coverage coverage-junit lint actionlint fmt validate-fmt run cleanup-branches cleanup-branches-test surface-sweep-test test-scrubbed test-hermetic test-hermetic-sentinel envelope-test check check-test verify print-check-targets check-local-changes check-branch-changes check-selected changed-files-test changed-targets-test changelog-presence all clean install-bash-completion install-head install-head-and-bash-completion upgrade-deps docs-diagrams docs-linkcheck docs-linkcheck-test ci-guards-check ci-guards-check-test changelog-check changelog-check-test enqueue-pr-test backport-audit-test open-backport-pr-test new-changelog-fragment-test kvm-guest-test kvm-up kvm-sync kvm-prime kvm-ssh kvm-run kvm-agent kvm-agent-up kvm-agent-provision kvm-sync-back kvm-pause kvm-down event-base-test classify-changes-test brain-check brain-check-test shellcheck docs-serve
+.PHONY: build build-release build-release-all bootstrap test test-uncached fuzz test-race test-integration test-msb test-msb-startup test-msb-sdk test-msb-cold test-msb-startup-cold test-msb-journeys test-msb-in-vm test-msb-journeys-in-vm msb-reuse-root compile-all vulncheck deadcode deadcode-test mutation coverage coverage-junit lint actionlint fmt validate-fmt run cleanup-branches cleanup-branches-test surface-sweep-test test-scrubbed test-hermetic test-hermetic-sentinel envelope-test check check-test verify print-check-targets check-local-changes check-branch-changes check-selected changed-files-test changed-targets-test changelog-presence all clean install-bash-completion install-head install-head-and-bash-completion upgrade-deps docs-diagrams docs-linkcheck docs-linkcheck-test ci-guards-check ci-guards-check-test changelog-check changelog-check-test enqueue-pr-test backport-audit-test open-backport-pr-test new-changelog-fragment-test kvm-guest-test kvm-up kvm-sync kvm-prime kvm-ssh kvm-run kvm-agent kvm-agent-up kvm-agent-provision kvm-sync-back kvm-pause kvm-down event-base-test classify-changes-test brain-check brain-check-test shellcheck docs-serve
 
 VERSION ?= dev
 
@@ -39,6 +39,19 @@ INTEGRATION_PARALLEL ?= 4
 # the image builds lengthens the one binary that dominates the run.
 INTEGRATION_TIMEOUT ?= 60m
 MSB_PARALLEL ?=
+# The msb suite targets select the suite and the cache only; the host-vs-sandbox
+# tuning lives in the environment (AGENTS_SANDBOX_MSB_PARALLEL, ..._VM_CPUS,
+# ..._TIMEOUT_FACTOR, and the readiness ceilings). The dev VM's
+# .agents-sandbox/env carries the nested preset and a host run leaves them unset.
+# Only an explicit MSB_PARALLEL is forwarded — an empty assignment would clobber
+# the environment's value.
+MSB_PARALLEL_ENV = $(if $(MSB_PARALLEL),AGENTS_SANDBOX_MSB_PARALLEL=$(MSB_PARALLEL))
+MSB_STARTUP_PACKAGES := ./test/msb/startup/...
+MSB_SDK_PACKAGES := ./internal/sandbox/msb/...
+# Every msb recipe runs under this lock, which lives in the checkout's git common
+# directory: a host run and an in-sandbox run of the same checkout name the same
+# file and cannot start VMs at the same time.
+MSB_LOCK := scripts/with-msb-lock.sh
 # Per-smoke-VM vCPU cap for the in-guest KVM run (`test-msb-in-vm`). Each smoke
 # VM otherwise claims every host vCPU, so parallel harnesses oversubscribe a
 # nested guest's few vCPUs. Passed as AGENTS_SANDBOX_MSB_VM_CPUS.
@@ -262,11 +275,27 @@ msb-reuse-root:
 # each agent's runner image is rebuilt in place under one tag. The home outlives
 # the run, so remove $(MSB_REUSE_ROOT) to start fresh, and a reused home is held
 # under a lock so a second run waits rather than racing. Add -v for timings.
+#
+# test-msb-startup runs only the harness smoke tests, test-msb-sdk only the
+# real-client msb tests, and test-msb both (serialized with -p 1, since each
+# package starts its own VMs).
+test-msb-startup: msb-reuse-root
+	AGENTS_SANDBOX_SMOKE_ROOT=$(MSB_REUSE_ROOT)/smoke \
+	AGENTS_SANDBOX_MSB_TEST_HOME=$(MSB_REUSE_ROOT)/msb \
+	$(MSB_PARALLEL_ENV) \
+	CGO_ENABLED=1 $(MSB_LOCK) go test -tags msb -timeout 60m -count=1 $(MSB_STARTUP_PACKAGES)
+
+test-msb-sdk: msb-reuse-root
+	AGENTS_SANDBOX_SMOKE_ROOT=$(MSB_REUSE_ROOT)/smoke \
+	AGENTS_SANDBOX_MSB_TEST_HOME=$(MSB_REUSE_ROOT)/msb \
+	$(MSB_PARALLEL_ENV) \
+	CGO_ENABLED=1 $(MSB_LOCK) go test -tags msb -timeout 60m -count=1 $(MSB_SDK_PACKAGES)
+
 test-msb: msb-reuse-root
 	AGENTS_SANDBOX_SMOKE_ROOT=$(MSB_REUSE_ROOT)/smoke \
 	AGENTS_SANDBOX_MSB_TEST_HOME=$(MSB_REUSE_ROOT)/msb \
-	AGENTS_SANDBOX_MSB_PARALLEL=$(MSB_PARALLEL) \
-	CGO_ENABLED=1 go test -tags msb -timeout 60m -count=1 ./test/msb/startup/... ./internal/sandbox/msb/...
+	$(MSB_PARALLEL_ENV) \
+	CGO_ENABLED=1 $(MSB_LOCK) go test -tags msb -p 1 -timeout 60m -count=1 $(MSB_STARTUP_PACKAGES) $(MSB_SDK_PACKAGES)
 
 # Like test-msb, but on a fresh, isolated microsandbox home that caches nothing
 # between runs. It forces the reuse variables unset, so an exported
@@ -276,9 +305,17 @@ test-msb: msb-reuse-root
 # the same 10+ GiB of runner images a tmpfs /tmp cannot. The suite removes the
 # runner images it built (and its temp root),
 # untagging only the leaf so the classic builder's layer cache survives, so a
-# cold run leaves no tagged runner image.
+# cold run leaves no tagged runner image. test-msb-startup-cold is the same for
+# the startup suite alone.
 test-msb-cold: msb-reuse-root
-	AGENTS_SANDBOX_SMOKE_ROOT= AGENTS_SANDBOX_MSB_TEST_HOME= AGENTS_SANDBOX_MSB_ROOT_BASE=$(MSB_REUSE_ROOT) AGENTS_SANDBOX_MSB_PARALLEL=$(MSB_PARALLEL) CGO_ENABLED=1 go test -tags msb -timeout 60m -count=1 ./test/msb/startup/... ./internal/sandbox/msb/...
+	AGENTS_SANDBOX_SMOKE_ROOT= AGENTS_SANDBOX_MSB_TEST_HOME= AGENTS_SANDBOX_MSB_ROOT_BASE=$(MSB_REUSE_ROOT) \
+	$(MSB_PARALLEL_ENV) \
+	CGO_ENABLED=1 $(MSB_LOCK) go test -tags msb -p 1 -timeout 60m -count=1 $(MSB_STARTUP_PACKAGES) $(MSB_SDK_PACKAGES)
+
+test-msb-startup-cold: msb-reuse-root
+	AGENTS_SANDBOX_SMOKE_ROOT= AGENTS_SANDBOX_MSB_TEST_HOME= AGENTS_SANDBOX_MSB_ROOT_BASE=$(MSB_REUSE_ROOT) \
+	$(MSB_PARALLEL_ENV) \
+	CGO_ENABLED=1 $(MSB_LOCK) go test -tags msb -timeout 60m -count=1 $(MSB_STARTUP_PACKAGES)
 
 # The harness-journey acceptance suite: drives full user journeys (v1: learn
 # mode on opencode2) through real harnesses in real VMs, beyond the startup
@@ -296,42 +333,31 @@ JOURNEYS_RUN = $(if $(JOURNEY)$(HARNESS),-run 'TestHarnessJourneys/^$(or $(JOURN
 test-msb-journeys: msb-reuse-root
 	AGENTS_SANDBOX_SMOKE_ROOT=$(MSB_REUSE_ROOT)/smoke \
 	AGENTS_SANDBOX_JOURNEYS_JOURNEY=$(JOURNEY) AGENTS_SANDBOX_JOURNEYS_HARNESS=$(HARNESS) \
-	AGENTS_SANDBOX_MSB_PARALLEL=$(MSB_PARALLEL) \
-	CGO_ENABLED=1 go test -tags msb -timeout 60m -count=1 $(JOURNEYS_RUN) ./test/msb/journeys/...
+	$(MSB_PARALLEL_ENV) \
+	CGO_ENABLED=1 $(MSB_LOCK) go test -tags msb -timeout 60m -count=1 $(JOURNEYS_RUN) ./test/msb/journeys/...
 
-# The in-guest variant `kvm-run` drives by default: the same caching suite as
-# test-msb, with changes that only matter on a nested guest. The two msb-tagged
-# packages run serialized (`-p 1`), because each starts its own VMs and a nested
-# guest cannot absorb both at once; each smoke VM's vCPUs are capped
-# (AGENTS_SANDBOX_MSB_VM_CPUS), because a project VM otherwise claims every guest
-# vCPU; the parallel-harness count defaults to MSB_GUEST_PARALLEL instead of the
-# host-sized heuristic; and the readiness/quit ceilings are scaled
-# (AGENTS_SANDBOX_MSB_TIMEOUT_FACTOR). The host targets are unchanged — the cap
-# env var is unset, the parallel default is untouched, and the factor is unset.
+# Deprecated: the shared targets plus the environment's AGENTS_SANDBOX_MSB_*
+# tuning replace the nested-guest variants. They keep the old nested preset until
+# the KVM guest is removed, and are deleted with it.
 test-msb-in-vm: msb-reuse-root
+	@echo "deprecated: test-msb-in-vm is replaced by test-msb, with the nested tuning in the environment (AGENTS_SANDBOX_MSB_*); running test-msb"
 	AGENTS_SANDBOX_MSB_VM_CPUS=$(MSB_GUEST_VM_CPUS) \
 	AGENTS_SANDBOX_MSB_TIMEOUT_FACTOR=$(MSB_GUEST_TIMEOUT_FACTOR) \
 	AGENTS_SANDBOX_MSB_DOCKER_READY_TIMEOUT=$(MSB_GUEST_DOCKER_READY_TIMEOUT) \
 	AGENTS_SANDBOX_MSB_DAEMON_READY_TIMEOUT=$(MSB_GUEST_DAEMON_READY_TIMEOUT) \
-	AGENTS_SANDBOX_SMOKE_ROOT=$(MSB_REUSE_ROOT)/smoke \
-	AGENTS_SANDBOX_MSB_TEST_HOME=$(MSB_REUSE_ROOT)/msb \
 	AGENTS_SANDBOX_MSB_PARALLEL=$(or $(MSB_PARALLEL),$(MSB_GUEST_PARALLEL)) \
-	CGO_ENABLED=1 go test -tags msb -p 1 -timeout 60m -count=1 ./test/msb/startup/... ./internal/sandbox/msb/...
+	$(MAKE) test-msb
 
-# The in-guest variant of `test-msb-journeys`, the journeys counterpart to
-# test-msb-in-vm: the same nested-guest tuning (capped vCPUs, scaled ceilings,
-# small parallelism) the suite needs on a host that is itself a guest. It is one
-# package, so there is no `-p 1`. JOURNEY and HARNESS narrow it like the host
-# target.
+# Deprecated journeys counterpart of test-msb-in-vm, kept until the KVM guest is
+# removed. One package, so the shared target already handles serialization.
 test-msb-journeys-in-vm: msb-reuse-root
+	@echo "deprecated: test-msb-journeys-in-vm is replaced by test-msb-journeys, with the nested tuning in the environment (AGENTS_SANDBOX_MSB_*); running test-msb-journeys"
 	AGENTS_SANDBOX_MSB_VM_CPUS=$(MSB_GUEST_VM_CPUS) \
 	AGENTS_SANDBOX_MSB_TIMEOUT_FACTOR=$(MSB_GUEST_TIMEOUT_FACTOR) \
 	AGENTS_SANDBOX_MSB_DOCKER_READY_TIMEOUT=$(MSB_GUEST_DOCKER_READY_TIMEOUT) \
 	AGENTS_SANDBOX_MSB_DAEMON_READY_TIMEOUT=$(MSB_GUEST_DAEMON_READY_TIMEOUT) \
-	AGENTS_SANDBOX_SMOKE_ROOT=$(MSB_REUSE_ROOT)/smoke \
-	AGENTS_SANDBOX_JOURNEYS_JOURNEY=$(JOURNEY) AGENTS_SANDBOX_JOURNEYS_HARNESS=$(HARNESS) \
 	AGENTS_SANDBOX_MSB_PARALLEL=$(or $(MSB_PARALLEL),$(MSB_GUEST_PARALLEL)) \
-	CGO_ENABLED=1 go test -tags msb -timeout 60m -count=1 $(JOURNEYS_RUN) ./test/msb/journeys/...
+	$(MAKE) test-msb-journeys JOURNEY=$(JOURNEY) HARNESS=$(HARNESS)
 
 # Host-only KVM-guest workflow. These build a libvirt guest (cloud-init seeds
 # docker, Go, msb, and the repo), pull a checkout into it from the host, and run

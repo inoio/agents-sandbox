@@ -93,11 +93,19 @@ Common development commands (run from the Go module root):
 - `make compile-all` — compile every test binary including `integration`-tagged files without a docker daemon (catches
   tagged-only compile regressions; run by CI on every PR). Its `-run='^$'` output reads `[no tests to run]` for every
   package — that is compile-only, not skipped tests.
-- `make test-msb` — run the `msb`-tagged harness smoke tests, which start every registered harness to its full-screen
-  TUI in a real microsandbox VM, reusing a standing microsandbox home so images and layers are cached between runs.
-  `make test-msb-cold` runs the same suite on a fresh home and removes the runner images it built. It needs KVM, a
-  docker daemon, and network, and runs on a KVM host or in this VM when `nested-virt` is enabled (nested guests are
-  slower: run `make test-msb-in-vm` here, and set `MSB_PARALLEL=1` on a small or loaded VM). Excluded from
+- `make test-msb` — run the `msb`-tagged harness smoke tests and the real-client `msb` tests, which start every
+  registered harness to its full-screen TUI in a real microsandbox VM, reusing a standing microsandbox home so images
+  and layers are cached between runs. `make test-msb-startup` runs only the smoke tests, `make test-msb-sdk` only the
+  `internal/sandbox/msb` client tests, and `make test-msb-cold`/`make test-msb-startup-cold` run on a fresh home and
+  remove the runner images they built. They need KVM, a docker daemon, and network, and run on a KVM host or in this VM
+  when `nested-virt` is enabled. A target selects only the suite and the cache; the nested-guest tuning comes from
+  `AGENTS_SANDBOX_MSB_*` in the environment (this VM's `.agents-sandbox/env` carries it, a host run leaves it unset), and
+  every msb make target takes one per-checkout lock so a host run and an in-sandbox run cannot contend. A direct
+  `go test -tags msb` run bypasses the lock. The launcher bakes the values into a VM at creation from its
+  project config, which in this bare layout is the bare root's `.agents-sandbox/env` (a symlink to the `config`
+  worktree's copy, not a worktree-local file): put them there first, then recreate a dev VM created before the
+  `AGENTS_SANDBOX_MSB_*` env change, ending any other attached client first since the launcher then prompts and its
+  default keeps the current VM; recreating one while the file lacks them still boots with host defaults. Excluded from
   `make check`/`make test` via the `msb` build tag; `make compile-all` still compiles it. Run one (or a single test via
   `CGO_ENABLED=1 go test -tags msb -run <Test> ./internal/sandbox/msb/`).
 - `make lint`/`golangci-lint run` — run the linter over the `integration`, `msb`, and `microsandbox_ffi_path`
