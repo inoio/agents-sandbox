@@ -1,14 +1,18 @@
 package driver
 
 import (
+	"errors"
 	"fmt"
 	"math"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
+	"syscall"
 	"time"
 
+	"github.com/inoio/agents-sandbox/internal/git"
 	"github.com/inoio/agents-sandbox/internal/hostlock"
 	"github.com/inoio/agents-sandbox/internal/sysinfo"
 )
@@ -330,43 +334,37 @@ func AcquireReuseLock(dir string) (func(), error) {
 
 // ResolveSuiteRoot returns the suite's shared root, whether it is a reused
 // directory, and the release for the exclusive lock a reused directory is held
-// under (nil for a fresh root). A set SmokeRootReuseEnv reuses that directory —
-// resolved to an absolute path and validated to fit the sandbox socket path
-// budget — so the microsandbox image cache under it survives between runs;
-// otherwise a fresh temp root is created under smokeRootBase() (the
-// smokeRootBaseEnv override, else smokeRootBaseDefault) for the caller to remove,
-// validated to the same budget. The lock serializes runs that share a root, so a
-// finishing run's sandbox sweep cannot destroy VMs another run is still using.
+// under (nil for a fresh root). The root must fit the sandbox socket path budget
+// and sit outside Git repositories so its per-project directories keep distinct
+// identities. A set SmokeRootReuseEnv reuses that directory so the microsandbox
+// image cache survives between runs; otherwise a fresh temp root is created under
+// smokeRootBase() (the smokeRootBaseEnv override, else smokeRootBaseDefault) for
+// the caller to remove. The lock serializes runs that share a root, so a finishing
+// run's sandbox sweep cannot destroy VMs another run is still using.
 func ResolveSuiteRoot() (string, bool, func(), error) {
 	//testenv:allow the smoke suite reads its own reuse-root override
 	if dir := os.Getenv(SmokeRootReuseEnv); dir != "" {
-		reuseRoot, err := absPath(dir)
+		reuseRoot, release, err := resolveReusedSuiteRoot(dir)
 		if err != nil {
-			return "", false, nil, fmt.Errorf("resolve reuse root %s: %w", dir, err)
-		}
-		if !RootFitsSandboxSocket(reuseRoot) {
-			return "", false, nil, fmt.Errorf(
-				"%s=%q derives a %d-byte sandbox control-socket path, at or above the %d-byte sun_path limit",
-				SmokeRootReuseEnv, reuseRoot,
-				len(MsbHomeUnderRoot(reuseRoot))+sandboxSocketPathSuffix, sunPathLimit)
-		}
-		// reuseRoot is an explicit operator opt-in (the reuse root), not request
-		// data.
-		if err = os.MkdirAll(reuseRoot, 0o750); err != nil {
-			return "", false, nil, fmt.Errorf("create reuse root %s: %w", reuseRoot, err)
-		}
-		release, err := AcquireReuseLock(reuseRoot)
-		if err != nil {
-			return "", false, nil, fmt.Errorf("lock reuse root %s: %w", reuseRoot, err)
+			return "", false, nil, err
 		}
 		return reuseRoot, true, release, nil
 	}
-	root, err := mkdtemp(smokeRootBase(), smokeRootPrefix)
+	rootBase := smokeRootBase()
+	if err := validateSuiteRootOutsideCheckout(rootBase); err != nil {
+		return "", false, nil, err
+	}
+	createdRoot, err := mkdtemp(rootBase, smokeRootPrefix)
 	if err != nil {
 		return "", false, nil, err
 	}
+	root, err := canonicalSuiteRootPath(createdRoot)
+	if err != nil {
+		_ = os.Remove(createdRoot)
+		return "", false, nil, fmt.Errorf("resolve suite root symlinks %s: %w", createdRoot, err)
+	}
 	if !RootFitsSandboxSocket(root) {
-		_ = os.Remove(root)
+		_ = os.Remove(createdRoot)
 		return "", false, nil, fmt.Errorf(
 			"suite root %q derives a %d-byte sandbox control-socket path, at or above the %d-byte sun_path limit; set %s to a shorter base",
 			root,
@@ -375,12 +373,131 @@ func ResolveSuiteRoot() (string, bool, func(), error) {
 			smokeRootBaseEnv,
 		)
 	}
+	if err := validateSuiteRootOutsideCheckout(root); err != nil {
+		_ = os.Remove(createdRoot)
+		return "", false, nil, err
+	}
 	return root, false, nil, nil
 }
 
+func resolveReusedSuiteRoot(dir string) (string, func(), error) {
+	reuseRoot, err := canonicalSuiteRootPath(dir)
+	if err != nil {
+		return "", nil, fmt.Errorf("resolve reuse root symlinks %s: %w", dir, err)
+	}
+	if !RootFitsSandboxSocket(reuseRoot) {
+		return "", nil, fmt.Errorf(
+			"%s=%q derives a %d-byte sandbox control-socket path, at or above the %d-byte sun_path limit",
+			SmokeRootReuseEnv, reuseRoot,
+			len(MsbHomeUnderRoot(reuseRoot))+sandboxSocketPathSuffix, sunPathLimit)
+	}
+	if err = validateSuiteRootOutsideCheckout(reuseRoot); err != nil {
+		return "", nil, err
+	}
+	// reuseRoot is an explicit operator opt-in (the reuse root), not request
+	// data.
+	if err = os.MkdirAll(reuseRoot, 0o750); err != nil {
+		return "", nil, fmt.Errorf("create reuse root %s: %w", reuseRoot, err)
+	}
+	release, err := AcquireReuseLock(reuseRoot)
+	if err != nil {
+		return "", nil, fmt.Errorf("lock reuse root %s: %w", reuseRoot, err)
+	}
+	return reuseRoot, release, nil
+}
+
+func canonicalSuiteRootPath(root string) (string, error) {
+	absoluteRoot, err := absPath(root)
+	if err != nil {
+		return "", fmt.Errorf("make suite root absolute: %w", err)
+	}
+	candidate := absoluteRoot
+	var missing []string
+	for {
+		_, statErr := os.Lstat(candidate)
+		if statErr == nil {
+			resolved, resolveErr := filepath.EvalSymlinks(candidate)
+			if resolveErr != nil {
+				return "", fmt.Errorf("resolve existing path %s: %w", candidate, resolveErr)
+			}
+			for _, component := range slices.Backward(missing) {
+				resolved = filepath.Join(resolved, component)
+			}
+			return resolved, nil
+		}
+		if errors.Is(statErr, syscall.ENOTDIR) {
+			return absoluteRoot, nil
+		}
+		if !errors.Is(statErr, os.ErrNotExist) {
+			return "", fmt.Errorf("inspect suite root path %s: %w", candidate, statErr)
+		}
+		parent := filepath.Dir(candidate)
+		// gomutants:disable-next-line BRANCH_IF reason="Lstat of the filesystem root never reports ErrNotExist, so the walk stops there first"
+		if parent == candidate {
+			return "", fmt.Errorf("suite root %s has no existing ancestor", root)
+		}
+		missing = append(missing, filepath.Base(candidate))
+		candidate = parent
+	}
+}
+
+func validateSuiteRootOutsideCheckout(root string) error {
+	existingDirectory := root
+	for {
+		info, err := os.Stat(existingDirectory)
+		if err == nil {
+			if !info.IsDir() {
+				return fmt.Errorf("suite root ancestor %s is not a directory", existingDirectory)
+			}
+			break
+		}
+		if errors.Is(err, syscall.ENOTDIR) {
+			return nil
+		}
+		if !errors.Is(err, os.ErrNotExist) {
+			return fmt.Errorf("inspect suite root ancestor %s: %w", existingDirectory, err)
+		}
+		parent := filepath.Dir(existingDirectory)
+		// gomutants:disable-next-line BRANCH_IF reason="Stat of the filesystem root never reports ErrNotExist, so the walk stops there first"
+		if parent == existingDirectory {
+			return fmt.Errorf("suite root %s has no existing directory ancestor", root)
+		}
+		existingDirectory = parent
+	}
+	identity, err := git.ResolveIdentity(existingDirectory)
+	if err != nil {
+		return fmt.Errorf("resolve suite root identity from %s: %w", existingDirectory, err)
+	}
+	if identity.WorktreeRoot != "" {
+		return fmt.Errorf(
+			"suite root %q is inside a Git repository; choose a root outside it so project identities stay isolated",
+			root,
+		)
+	}
+	return rejectGitMetadata(identity.BindRoot, func(metadataDirectory string) error {
+		return fmt.Errorf("suite root %q has unresolved Git metadata at %s", root, metadataDirectory)
+	})
+}
+
+// rejectGitMetadata returns found's error for the nearest of dir and its
+// ancestors holding a .git entry, and nil when none does.
+func rejectGitMetadata(dir string, found func(metadataDirectory string) error) error {
+	for current := dir; ; current = filepath.Dir(current) {
+		if _, err := os.Lstat(filepath.Join(current, ".git")); err == nil {
+			return found(current)
+		} else if !errors.Is(err, os.ErrNotExist) && !errors.Is(err, syscall.ENOTDIR) {
+			return fmt.Errorf("inspect Git metadata in %s: %w", current, err)
+		}
+		parent := filepath.Dir(current)
+		if parent == current {
+			return nil
+		}
+	}
+}
+
 // mkdtemp is the seam ResolveSuiteRoot creates a fresh root through, and absPath
-// the seam it resolves the reuse root through. A test replaces one to assert its
-// failure branch.
+// the seam canonicalSuiteRootPath makes a root absolute through. A test replaces
+// one to assert its failure branch.
 var (
 	mkdtemp = os.MkdirTemp
 	absPath = filepath.Abs

@@ -592,9 +592,21 @@ func TestPTYDrainOutputStopsAfterTheGrace(t *testing.T) {
 	const grace = 10 * time.Millisecond
 
 	start := time.Now()
-	ses.DrainOutput(grace)
+	if ses.DrainOutput(grace) {
+		t.Error("DrainOutput reported a finished read loop, want the grace timeout reported")
+	}
 	if elapsed := time.Since(start); elapsed < grace {
 		t.Errorf("DrainOutput returned after %s, want it to wait out the %s grace", elapsed, grace)
+	}
+}
+
+func TestPTYDrainOutputReportsAFinishedReadLoop(t *testing.T) {
+	readDone := make(chan struct{})
+	close(readDone)
+	ses := &Session{readDone: readDone}
+
+	if !ses.DrainOutput(time.Minute) {
+		t.Error("DrainOutput reported a timeout, want the finished read loop reported")
 	}
 }
 

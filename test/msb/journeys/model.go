@@ -11,14 +11,15 @@ import "github.com/inoio/agents-sandbox/test/msb/driver"
 // Context is the mutable state one journey's steps share. The runner builds it
 // once per journey and passes the same pointer to every step in order.
 type Context struct {
-	TB     driver.TB   // the *testing.T the runner passed in
-	Root   string      // the suite root from driver.Prepare
-	Binary string      // the built launcher
-	Spec   driver.Spec // driver.Specs[agent]
-	Agent  string      // the journey's registered agent name
-	Home   string      // this journey's isolated HOME base (HOME and the XDG dirs)
-	// Project is the journey's own project dir, set by StepOwnProject; empty
-	// means the agent's shared project (see ProjectDir).
+	TB         driver.TB   // the *testing.T the runner passed in
+	Root       string      // the suite root from driver.Prepare
+	RootReused bool        // the suite reused its root and retains runner-image tags
+	Binary     string      // the built launcher
+	Spec       driver.Spec // driver.Specs[agent]
+	Agent      string      // the journey's registered agent name
+	Home       string      // this journey's isolated HOME base (HOME and the XDG dirs)
+	// Project is the journey's selected project directory; empty means the
+	// agent's shared project (see ProjectDir).
 	Project string
 	// Harness is the agent's journey adapter (Harnesses[Agent]).
 	Harness Harness
@@ -29,6 +30,8 @@ type Context struct {
 	// prompts maps a client to where its last prompt started, so a reply check
 	// only accepts what followed.
 	prompts map[*driver.Session]promptMark
+	// dockerBuildRunID ties the host-visible Docker result to this journey run.
+	dockerBuildRunID string
 	// Stub is set by the step that seeds the stub: the host-side destination the journey's
 	// agent sends to, kept so a later step or a host accept can inspect it.
 	Stub StubProvider
@@ -49,10 +52,20 @@ type Context struct {
 	Callback *CallbackAnswer
 	// ServeURL is set by StepWaitServeURL: the URL a serve-only run publishes.
 	ServeURL string
+	// WorktreeName is set by StepLaunchWorktree's first launch: the run's
+	// unique `--worktree` name.
+	WorktreeName string
+	// WorktreeDir is set by StepWaitWorktree: the guest directory of the
+	// worktree a `--worktree` run attached to.
+	WorktreeDir string
+	// cleanupRegistrar is nil in unit tests that must not start guest launchers.
+	cleanupRegistrar          func(func())
+	worktreeCleanupRegistered bool
+	worktreeCleanupComplete   bool
 }
 
-// ProjectDir is the project dir the journey runs in: its own project when
-// StepOwnProject set one, else the agent's shared project.
+// ProjectDir is the project dir the journey runs in: its selected project when
+// a project-selection step set one, else the agent's shared project.
 func (c *Context) ProjectDir() string {
 	if c.Project != "" {
 		return c.Project
