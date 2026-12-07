@@ -356,3 +356,52 @@ func startRawSession(t *testing.T, script string) *Session {
 	}
 	return ses
 }
+
+// TestBuildHarnessImagesPerImageDeadline pins that the prebuild's deadline is
+// per image: one slow image must time out alone, while its siblings still build
+// and the error names only the slow image. A shared context would fail them all.
+func TestBuildHarnessImagesPerImageDeadline(t *testing.T) {
+	logPath := filepath.Join(t.TempDir(), "invocations")
+	script := filepath.Join(t.TempDir(), "fake-build")
+	source := "#!/bin/sh\n" +
+		"printf '%s\\n' \"$3\" >> " + logPath + "\n" +
+		"if [ \"$3\" = slow ]; then sleep 1; fi\n" +
+		"exit 0\n"
+	if err := os.WriteFile(script, []byte(source), 0o755); err != nil {
+		t.Fatalf("write fake build: %v", err)
+	}
+
+	previousBinary := smokeBinary
+	smokeBinary = script
+	t.Cleanup(func() { smokeBinary = previousBinary })
+
+	t.Cleanup(swapPrimeSuiteImageCache(func(TB, string) error { return nil }))
+
+	previousTimeout := prebuildImageTimeout
+	prebuildImageTimeout = 100 * time.Millisecond
+	t.Cleanup(func() { prebuildImageTimeout = previousTimeout })
+
+	err := BuildHarnessImages(t, t.TempDir(), []ProjectAgent{
+		{Project: "fast", Agent: "fast"},
+		{Project: "slow", Agent: "slow"},
+	})
+	if err == nil {
+		t.Fatal("BuildHarnessImages = nil, want the slow image's deadline error")
+	}
+	if !strings.Contains(err.Error(), "slow") {
+		t.Errorf("error does not name the slow image: %v", err)
+	}
+	if strings.Contains(err.Error(), "fast") {
+		t.Errorf("error also names the fast image, so the deadline was shared: %v", err)
+	}
+
+	invocations, readErr := os.ReadFile(logPath)
+	if readErr != nil {
+		t.Fatalf("read invocations: %v", readErr)
+	}
+	for _, agent := range []string{"fast", "slow"} {
+		if !strings.Contains(string(invocations), agent) {
+			t.Errorf("agent %q was never invoked; log:\n%s", agent, invocations)
+		}
+	}
+}
