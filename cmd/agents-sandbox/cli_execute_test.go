@@ -274,67 +274,79 @@ func TestRunLearnArtefactPruneReportsVerbose(t *testing.T) {
 
 // TestMainProcess exercises the real main() entrypoint in a subprocess so that
 // os.Exit is not invoked in the test process itself. It covers both the
-// successful version path (exit 0) and the error path (exit 1).
+// successful version path, generic error path, and sandbox exit-code propagation.
 func TestMainProcess(t *testing.T) {
 	t.Run("version exits zero with output", func(t *testing.T) {
-		out, exitCode := runMainHelper(t, []string{"version"})
+		out, exitCode, helperTempDir := runMainHelper(t, []string{"version"})
 		if exitCode != 0 {
 			t.Fatalf("exit code = %d, want 0; output: %s", exitCode, out)
 		}
 		if !strings.Contains(out, "agents-sandbox") {
 			t.Errorf("expected version output, got %q", out)
 		}
+		assertHelperTempDirIsParentOwned(t, helperTempDir)
 	})
 
 	t.Run("error exits non-zero", func(t *testing.T) {
-		out, exitCode := runMainHelper(t, []string{"run", "--agent", "bogus"})
+		out, exitCode, helperTempDir := runMainHelper(t, []string{"run", "--agent", "bogus"})
 		if exitCode != 1 {
 			t.Fatalf("exit code = %d, want 1; output: %s", exitCode, out)
 		}
 		if !strings.Contains(out, "Error") {
 			t.Errorf("expected main to report the error, got %q", out)
 		}
+		assertHelperTempDirIsParentOwned(t, helperTempDir)
 	})
 
 	t.Run("sandbox exit error propagates code", func(t *testing.T) {
-		cmd := exec.Command(os.Args[0], "-test.run=TestMainHelperProcessExitError")
-		//testenv:allow the re-exec'd helper child needs the parent's environment
-		cmd.Env = append(os.Environ(),
+		out, exitCode, helperTempDir := runTestHelperProcess(t, "TestMainHelperProcessExitError",
 			"GO_WANT_MAIN_HELPER=1",
 		)
-		out, err := cmd.CombinedOutput()
-		exitCode := 0
-		if err != nil {
-			if exitErr, ok := errors.AsType[*exec.ExitError](err); ok {
-				exitCode = exitErr.ExitCode()
-			} else {
-				t.Fatalf("running helper: %v", err)
-			}
-		}
 		if exitCode != 5 {
 			t.Errorf("exit code = %d, want 5; output: %s", exitCode, out)
 		}
+		assertHelperTempDirIsParentOwned(t, helperTempDir)
 	})
 }
 
 // runMainHelper re-executes the test binary with GO_WANT_MAIN_HELPER=1 so the
 // helper test bodies below run main() in a clean process.
-func runMainHelper(t *testing.T, args []string) (string, int) {
+func runMainHelper(t *testing.T, args []string) (string, int, string) {
 	t.Helper()
-	cmd := exec.Command(os.Args[0], "-test.run=TestMainHelperProcess")
-	//testenv:allow the re-exec'd helper child needs the parent's environment
-	cmd.Env = append(os.Environ(),
+	return runTestHelperProcess(t, "TestMainHelperProcess",
 		"GO_WANT_MAIN_HELPER=1",
 		"GO_MAIN_ARGS="+strings.Join(args, ","),
 	)
+}
+
+func runTestHelperProcess(t *testing.T, testName string, environmentOverrides ...string) (string, int, string) {
+	t.Helper()
+	helperTempDir := t.TempDir()
+	cmd := exec.Command(os.Args[0], "-test.run="+testName)
+	//testenv:allow the helper inherits the parent environment and gets a parent-owned TMPDIR
+	childEnvironment := os.Environ()
+	childEnvironment = append(childEnvironment, "TMPDIR="+helperTempDir)
+	childEnvironment = append(childEnvironment, environmentOverrides...)
+	cmd.Env = childEnvironment
 	out, err := cmd.CombinedOutput()
 	if err != nil {
 		if exitErr, ok := errors.AsType[*exec.ExitError](err); ok {
-			return string(out), exitErr.ExitCode()
+			return string(out), exitErr.ExitCode(), helperTempDir
 		}
 		t.Fatalf("running helper: %v", err)
 	}
-	return string(out), 0
+	return string(out), 0, helperTempDir
+}
+
+func assertHelperTempDirIsParentOwned(t *testing.T, helperTempDir string) {
+	t.Helper()
+	entries, err := os.ReadDir(helperTempDir)
+	if err != nil {
+		t.Fatalf("read helper temp dir %s: %v", helperTempDir, err)
+	}
+	if !slices.ContainsFunc(entries, os.DirEntry.IsDir) {
+		t.Fatalf("helper process did not create a temp directory under parent-owned %s", helperTempDir)
+	}
 }
 
 func TestMainHelperProcess(t *testing.T) {

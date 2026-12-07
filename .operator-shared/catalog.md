@@ -179,8 +179,8 @@
 #### `specs/testing/` - Test coverage, isolation, and harness smoke tests
 
 - `specs/testing/`
-  - Description: Test contracts: `test-coverage.md`, `test-isolation.md`, `harness-smoke-tests.md`, `msb-journeys.md`, `release-surface-testing.md`, `shell-script-harnesses.md`.
-  - Read If: Deciding what to test or triaging a failing `codecov/patch`/`codecov/project`; adding a test package/`TestMain`/double, debugging a test that reads real host state or fails under `-count>1`, the `//testenv:allow` ambient gate, or a state/config write to an unresolved root; the harness smoke tests (`make test-msb`/`test-msb-cold`) or the journeys suite (`test/msb/journeys`, `make test-msb-journeys`, provider browser-login or MCP OAuth coverage); a Go `test/scripts` harness or the `RunScript`/`gittest`/`fakecmd` helpers; or verifying a release before tagging or running the surface sweep.
+  - Description: Test contracts: `test-coverage.md`, `test-isolation.md` (including parent-owned temp roots for helper subprocesses that call `os.Exit`), `harness-smoke-tests.md`, `msb-journeys.md`, `release-surface-testing.md`, `shell-script-harnesses.md`.
+  - Read If: Deciding what to test or triaging a failing `codecov/patch`/`codecov/project`; adding a test package/`TestMain`/double, debugging a test that reads real host state, fails under `-count>1`, or leaves `TestMainHelperProcess*` temp directories behind, the `//testenv:allow` ambient gate, or a state/config write to an unresolved root; the harness smoke tests (`make test-msb`/`test-msb-cold`) or the journeys suite (`test/msb/journeys`, `make test-msb-journeys`, provider browser-login or MCP OAuth coverage); a Go `test/scripts` harness or the `RunScript`/`gittest`/`fakecmd` helpers; or verifying a release before tagging or running the surface sweep.
 
 #### `specs/vm/` - VM lifecycle and per-VM behaviours
 
