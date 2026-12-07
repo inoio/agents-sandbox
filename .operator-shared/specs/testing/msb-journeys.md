@@ -172,7 +172,11 @@ on screen cannot pass for the turn's reply, and a title request does not count a
   goes through the proxy, plain HTTP included: the CONNECT tunnel carries it and the proxy detects HTTP inside.
   The address is docker's default bridge, or else the first private IPv4 of an interface that is up and not a VPN.
   The bridge's address is not on the LAN; without it (macOS, for one) the stub listens on a LAN address for the
-  journey's duration, serving canned replies to a dummy key. Not tried on macOS or the nested guest. Verified on a KVM host with msb 0.8.3 (`proxy-observes-the-stub` and `attribution-observed-pair`).
+  journey's duration, serving canned replies to a dummy key. The advertised address must fall outside the guest pool
+  the launcher passes (`network-profiles.md`): a nested guest otherwise takes the host's address for its own and the
+  dial never leaves the machine. `proxy-observes-the-stub` fails exactly that way in the nested guest until the
+  launcher avoids the host's addresses. Verified on a KVM host with msb 0.8.3 (`proxy-observes-the-stub` and
+  `attribution-observed-pair`); verified in the nested guest with the host-avoiding pool.
 - **A proxied journey has its own project.** The proxy ends with its session, and a fresh home knows no earlier run, so
   on a shared project it attaches to a VM still pointing at the stopped proxy and every dial is refused.
 
