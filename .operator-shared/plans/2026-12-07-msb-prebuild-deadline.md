@@ -34,7 +34,7 @@ read_if: Executing or resuming the cold-prebuild deadline fix; changing `test/ms
 ## Review Focus
 
 - **One slow image, many fast ones:** with a per-image deadline the fast images must still succeed and the error must name only the slow image (a shared context would fail them all).
-- **Cancellation on early return:** a build error must still stop the remaining in-flight builds (no leaked `exec.Cmd` after `BuildHarnessImages` returns).
+- **Cancellation on early return:** one image's failure does not stop its siblings — every build runs to completion and the errors are joined — so nothing is left running once `BuildHarnessImages` returns; only a fatal error before the builds start (a project directory it cannot create) aborts the run.
 - **The launcher build's budget is unchanged:** `prepareTimeout` still bounds `go build`, and the prebuild does not extend it.
 - **Steady-state cost:** warm prebuilds (~0.3–2.6 s each) must be unaffected; the deadline only matters when one image is slow.
 - **Cold acceptance:** after the fix, a true cold prebuild completes without a deadline error and reports every image's duration.

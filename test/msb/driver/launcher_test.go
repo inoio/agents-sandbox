@@ -372,10 +372,10 @@ func TestPrebuildImageTimeoutIsThirtyMinutes(t *testing.T) {
 // per image: one slow image must time out alone, while its siblings still build
 // and the error names only the slow image. A shared context would fail them all.
 func TestBuildHarnessImagesPerImageDeadline(t *testing.T) {
-	logPath := filepath.Join(t.TempDir(), "invocations")
+	logPath := filepath.Join(t.TempDir(), "invocation log")
 	script := filepath.Join(t.TempDir(), "fake-build")
 	source := "#!/bin/sh\n" +
-		"printf '%s\\n' \"$3\" >> " + logPath + "\n" +
+		"printf '%s\\n' \"$3\" >> " + shellQuote(logPath) + "\n" +
 		"if [ \"$3\" = slow ]; then sleep 1; fi\n" +
 		"exit 0\n"
 	if err := os.WriteFile(script, []byte(source), 0o755); err != nil {
@@ -415,4 +415,53 @@ func TestBuildHarnessImagesPerImageDeadline(t *testing.T) {
 			t.Errorf("agent %q was never invoked; log:\n%s", agent, invocations)
 		}
 	}
+}
+
+// TestBuildHarnessImagesKeepsQueuedBuildsWithinTheirOwnDeadline pins that a
+// build waiting for a concurrency slot is bounded by its own deadline, not by
+// the run's makespan. Eight builds at two at a time outlast one 350ms budget
+// together, so a deadline shared across the prebuild would expire on the last
+// wave; each image's own 350ms covers its 100ms build with room to spare.
+func TestBuildHarnessImagesKeepsQueuedBuildsWithinTheirOwnDeadline(t *testing.T) {
+	logPath := filepath.Join(t.TempDir(), "invocation log")
+	script := filepath.Join(t.TempDir(), "fake-build")
+	source := "#!/bin/sh\n" +
+		"printf '%s\\n' \"$3\" >> " + shellQuote(logPath) + "\n" +
+		"sleep 0.1\n" +
+		"exit 0\n"
+	if err := os.WriteFile(script, []byte(source), 0o755); err != nil {
+		t.Fatalf("write fake build: %v", err)
+	}
+
+	previousBinary := smokeBinary
+	smokeBinary = script
+	t.Cleanup(func() { smokeBinary = previousBinary })
+
+	t.Cleanup(swapPrimeSuiteImageCache(func(TB, string) error { return nil }))
+
+	previousTimeout := prebuildImageTimeout
+	prebuildImageTimeout = 350 * time.Millisecond
+	t.Cleanup(func() { prebuildImageTimeout = previousTimeout })
+
+	pairs := make([]ProjectAgent, 8)
+	for index := range pairs {
+		pairs[index] = ProjectAgent{Project: "project-" + string(rune('a'+index)), Agent: "agent"}
+	}
+	if err := BuildHarnessImages(t, t.TempDir(), pairs); err != nil {
+		t.Fatalf("BuildHarnessImages = %v, want every queued build to keep its own deadline", err)
+	}
+
+	invocations, readErr := os.ReadFile(logPath)
+	if readErr != nil {
+		t.Fatalf("read invocations: %v", readErr)
+	}
+	if got := strings.Count(string(invocations), "agent\n"); got != len(pairs) {
+		t.Errorf("%d builds ran, want %d; log:\n%s", got, len(pairs), invocations)
+	}
+}
+
+// shellQuote returns s as a single-quoted shell word, so a temporary path with
+// spaces or quotes still reads as one argument in a fake build script.
+func shellQuote(s string) string {
+	return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'"
 }
