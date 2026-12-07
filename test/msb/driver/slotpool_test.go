@@ -1,0 +1,267 @@
+package driver
+
+import (
+	"errors"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"testing"
+	"time"
+)
+
+// scriptedMemory is a memory source a test drives by hand: availableMiB is the
+// figure the next grant reads, and set changes it without touching the pool.
+type scriptedMemory struct {
+	available atomic.Int64
+}
+
+func scriptedMemoryMiB(mib int) *scriptedMemory {
+	m := &scriptedMemory{}
+	m.available.Store(int64(mib))
+	return m
+}
+
+func (m *scriptedMemory) source() int { return int(m.available.Load()) }
+
+func (m *scriptedMemory) set(mib int) { m.available.Store(int64(mib)) }
+
+// newTestSlotPool builds a pool over a scripted memory figure with a wait
+// budget long enough that only an explicit release lets a wait end.
+func newTestSlotPool(t *testing.T, limit int, memory *scriptedMemory) *SlotPool {
+	t.Helper()
+	return newSlotPool(limit, memory.source, time.Minute, t.Logf)
+}
+
+// slotAcquisition is one Acquire running on its own goroutine, so a test can
+// observe a wait without blocking the assertions that must run meanwhile: the
+// goroutine's completion is the channel the test reads, standing in for a wait.
+type slotAcquisition struct {
+	release chan func()
+	err     chan error
+	// finished closes once the goroutine has stopped touching the test, so a
+	// deferred await does not leave it reporting after the test ended.
+	finished chan struct{}
+}
+
+func startAcquire(t *testing.T, pool *SlotPool) *slotAcquisition {
+	t.Helper()
+	a := &slotAcquisition{
+		release:  make(chan func(), 1),
+		err:      make(chan error, 1),
+		finished: make(chan struct{}),
+	}
+	go func() {
+		defer close(a.finished)
+		release, err := pool.Acquire()
+		if err != nil {
+			a.err <- err
+			return
+		}
+		a.release <- release
+	}()
+	t.Cleanup(func() { <-a.finished })
+	return a
+}
+
+// expectWaiting asserts the acquisition has neither returned nor failed. The
+// timer bounds the observation of the wait; it never decides a passing grant.
+func (a *slotAcquisition) expectWaiting(t *testing.T) {
+	t.Helper()
+	select {
+	case release := <-a.release:
+		release()
+		t.Fatal("the acquire returned while it should have waited")
+	case err := <-a.err:
+		t.Fatalf("the acquire failed while it should have waited: %v", err)
+	case <-time.After(20 * time.Millisecond):
+	}
+}
+
+// await returns the acquisition's release, failing if it has not returned.
+func (a *slotAcquisition) await(t *testing.T) func() {
+	t.Helper()
+	select {
+	case release := <-a.release:
+		return release
+	case err := <-a.err:
+		t.Fatalf("the waiting acquire failed: %v", err)
+		return nil
+	case <-time.After(10 * time.Second):
+		t.Fatal("the waiting acquire never returned")
+		return nil
+	}
+}
+
+func mustAcquire(t *testing.T, pool *SlotPool) func() {
+	t.Helper()
+	release, err := pool.Acquire()
+	if err != nil {
+		t.Fatalf("acquire: %v", err)
+	}
+	return release
+}
+
+func TestSlotPoolGrantsTheCapAndBlocksTheNext(t *testing.T) {
+	pool := newTestSlotPool(t, 2, scriptedMemoryMiB(64*1024))
+	first := mustAcquire(t, pool)
+	second := mustAcquire(t, pool)
+
+	third := startAcquire(t, pool)
+	third.expectWaiting(t)
+
+	first()
+	third.await(t)()
+	second()
+	if held := pool.Held(); held != 0 {
+		t.Errorf("held slots after every release = %d, want 0", held)
+	}
+}
+
+func TestSlotPoolFitsFewerGrantsThanTheCapWhenMemoryTightens(t *testing.T) {
+	for _, tc := range []struct {
+		name         string
+		availableMiB int
+		want         int
+	}{
+		{"plenty of headroom grants the cap", 9 * 1024, 4},
+		{"a partial VM does not round up", 5 * 1024, 2},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			memory := scriptedMemoryMiB(tc.availableMiB)
+			pool := newTestSlotPool(t, 4, memory)
+			var releases []func()
+			for granted := range tc.want {
+				releases = append(releases, mustAcquire(t, pool))
+				if held := pool.Held(); held != granted+1 {
+					t.Fatalf("held slots = %d, want %d", held, granted+1)
+				}
+			}
+			waiting := startAcquire(t, pool)
+			defer func() {
+				// The waiting acquire only ends once the memory it lacked comes
+				// back; the cleanup holds the goroutine's exit last, after this.
+				memory.set(64 * 1024)
+				for _, release := range releases {
+					release()
+				}
+				<-waiting.finished
+			}()
+			waiting.expectWaiting(t)
+		})
+	}
+}
+
+func TestSlotPoolRefusesImmediatelyWhenNothingFits(t *testing.T) {
+	pool := newTestSlotPool(t, 4, scriptedMemoryMiB(3*1024))
+
+	release, err := pool.Acquire()
+
+	if !errors.Is(err, ErrMemoryGate) || release != nil {
+		t.Fatalf("Acquire = (%v, %v), want ErrMemoryGate and no release", release != nil, err)
+	}
+	for _, want := range []string{"1536", "3072"} {
+		if !strings.Contains(err.Error(), want) {
+			t.Errorf("error %q does not name %s MiB", err, want)
+		}
+	}
+	if held := pool.Held(); held != 0 {
+		t.Errorf("a refused acquire holds %d slots, want 0", held)
+	}
+}
+
+func TestSlotPoolWaitsForAReleaseRatherThanRefusing(t *testing.T) {
+	pool := newTestSlotPool(t, 2, scriptedMemoryMiB(HarnessHostReserveMiB+SmokeWorkingSetMiB))
+	first := mustAcquire(t, pool)
+
+	second := startAcquire(t, pool)
+	second.expectWaiting(t)
+	if held := pool.Held(); held != 1 {
+		t.Fatalf("held slots = %d while memory fits only one, want 1", held)
+	}
+
+	first()
+	second.await(t)()
+}
+
+func TestSlotPoolGivesUpWaitingAfterTheBudget(t *testing.T) {
+	const budget = 20 * time.Millisecond
+	pool := newSlotPool(1, scriptedMemoryMiB(64*1024).source, budget, t.Logf)
+	defer mustAcquire(t, pool)()
+
+	started := time.Now()
+	release, err := pool.Acquire()
+
+	if !errors.Is(err, ErrMemoryGate) || release != nil {
+		t.Fatalf("the blocked Acquire = (%v, %v), want ErrMemoryGate after the budget", release != nil, err)
+	}
+	if elapsed := time.Since(started); elapsed < budget {
+		t.Errorf("the acquire gave up after %s, before its %s budget", elapsed, budget)
+	}
+	if held := pool.Held(); held != 1 {
+		t.Errorf("held slots = %d after the timeout, want the first slot alone", held)
+	}
+}
+
+func TestSlotPoolReleaseIsIdempotent(t *testing.T) {
+	pool := newTestSlotPool(t, 2, scriptedMemoryMiB(64*1024))
+	first := mustAcquire(t, pool)
+	second := mustAcquire(t, pool)
+
+	first()
+	first()
+
+	if held := pool.Held(); held != 1 {
+		t.Fatalf("held slots after releasing one twice = %d, want 1 (the other)", held)
+	}
+	second()
+	if held := pool.Held(); held != 0 {
+		t.Errorf("held slots after both releases = %d, want 0", held)
+	}
+}
+
+func TestSlotPoolNeverHoldsMoreThanTheCapConcurrently(t *testing.T) {
+	const (
+		limit      = 3
+		goroutines = 12
+	)
+	pool := newTestSlotPool(t, limit, scriptedMemoryMiB(64*1024))
+	var inFlight, peak, arrivals atomic.Int64
+	var reached, done sync.WaitGroup
+	reached.Add(limit)
+
+	for range goroutines {
+		done.Go(func() {
+			release := mustAcquire(t, pool)
+			defer release()
+			now := inFlight.Add(1)
+			for {
+				seen := peak.Load()
+				if seen >= now || peak.CompareAndSwap(seen, now) {
+					break
+				}
+			}
+			if now > limit {
+				t.Errorf("grants in flight = %d, above the cap %d", now, limit)
+				inFlight.Add(-1)
+				return
+			}
+			// Every goroutine that holds a slot arrives here, so the peak is taken
+			// under contention rather than one grant at a time: the first limit
+			// goroutines to arrive hold their slots while the rest compete. Only
+			// those limit arrivals open the gate, so it cannot wait forever.
+			if arrived := arrivals.Add(1); arrived <= limit {
+				reached.Done()
+			}
+			reached.Wait()
+			inFlight.Add(-1)
+		})
+	}
+	done.Wait()
+
+	if peak := peak.Load(); peak != limit {
+		t.Errorf("peak concurrent grants = %d, want exactly the cap %d", peak, limit)
+	}
+	if held := pool.Held(); held != 0 {
+		t.Errorf("held slots after every release = %d, want 0", held)
+	}
+}
