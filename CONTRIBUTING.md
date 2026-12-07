@@ -165,7 +165,8 @@ This project defaults to **test-driven development**:
   lock, so a host run and an in-sandbox run of the same checkout cannot contend; a direct `go test -tags msb` run is
   not locked. The launcher reads the values from its project config when it creates the VM — in the bare layout, the
   bare root's `.agents-sandbox/env` (a symlink to the `config` worktree's copy, not a worktree-local file). Put them
-  there first, then recreate the dev VM; recreating while that file lacks them still boots with host defaults.
+  there first, then recreate the dev VM, ending any other attached client first since the launcher then prompts and its
+  default keeps the current VM; recreating while that file lacks them still boots with host defaults.
   To run the
   suites outside the sandbox, build a libvirt guest with `make kvm-up`, pull a checkout into it from the host with
   `make kvm-sync`, and run the suite inside it with `make kvm-run` (`KVM_RUN` selects the command, default
