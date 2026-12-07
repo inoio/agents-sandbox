@@ -217,6 +217,9 @@
 - `plans/2026-11-28-strict-config-transfer.md`
   - Description: TDD plan for the strict automatic config-transfer boundary, including the policy/parser feasibility gate, structural credential identities, dependent writes, and whole-config acceptance.
   - Read If: Executing #849 after the #897 assessment; defining transfer policies or implementing the sanitizer refactor, collision refusal, Apply dependencies, or their operational acceptance tests.
+- `plans/2026-12-06-agent-deprecations.md`
+  - Description: TDD plan for #1042 P1-8, P1-9, P1-10: P1-10 shipped in #1050 (advertised lists hide deprecated profiles); P1-8 removed the opencode2 pre-GA beta comparator behind an `AcceptsVersion` guard; P1-9 deprecates `allow_any_host_dangerous` (removal 0.10.0); P1-6 (opencode v1 removal) is deferred to a removal-time plan.
+  - Read If: Executing or resuming the remaining #1042 agent-deprecation work, or planning the later opencode v1 removal.
 
 ### `research/` - Findings on external tools and services
 
