@@ -262,7 +262,7 @@ func waitFor(t *testing.T, what string, cond func() bool) {
 }
 
 func processAlive(pid int) bool {
-	return syscall.Kill(pid, 0) == nil
+	return syscall.Kill(pid, 0) == nil //testenv:allow the lock test inspects a real child process it started
 }
 
 func msbLockPath(dir string) string { return filepath.Join(dir, ".msb-run.lock") }
