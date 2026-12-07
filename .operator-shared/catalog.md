@@ -179,8 +179,8 @@
 #### `specs/testing/` - Test coverage, isolation, and harness smoke tests
 
 - `specs/testing/`
-  - Description: Test contracts: `test-coverage.md`, `test-isolation.md` (including parent-owned temp roots for helper subprocesses that call `os.Exit`), `harness-smoke-tests.md`, `msb-journeys.md`, `release-surface-testing.md`, `shell-script-harnesses.md`.
-  - Read If: Deciding what to test or triaging a failing `codecov/patch`/`codecov/project`; adding a test package/`TestMain`/double, debugging a test that reads real host state, fails under `-count>1`, or leaves `TestMainHelperProcess*` temp directories behind, the `//testenv:allow` ambient gate, or a state/config write to an unresolved root; the harness smoke tests (`make test-msb`/`test-msb-cold`) or the journeys suite (`test/msb/journeys`, `make test-msb-journeys`, provider browser-login or MCP OAuth coverage); a Go `test/scripts` harness or the `RunScript`/`gittest`/`fakecmd` helpers; or verifying a release before tagging or running the surface sweep.
+  - Description: Test contracts: `test-coverage.md`, `test-isolation.md` (including parent-owned temp roots for helper subprocesses that call `os.Exit`), `harness-smoke-tests.md`, `msb-journeys.md`, `run-lock.md` (the per-checkout run lock serializing the msb suites, `mutation`, and `test-integration`), `release-surface-testing.md`, `shell-script-harnesses.md`.
+  - Read If: Deciding what to test or triaging a failing `codecov/patch`/`codecov/project`; adding a test package/`TestMain`/double, debugging a test that reads real host state, fails under `-count>1`, or leaves `TestMainHelperProcess*` temp directories behind, the `//testenv:allow` ambient gate, or a state/config write to an unresolved root; the harness smoke tests (`make test-msb`/`test-msb-cold`) or the journeys suite (`test/msb/journeys`, `make test-msb-journeys`, provider browser-login or MCP OAuth coverage); the per-checkout run lock or which resource-bound targets serialize; a Go `test/scripts` harness or the `RunScript`/`gittest`/`fakecmd` helpers; or verifying a release before tagging or running the surface sweep.
 
 #### `specs/vm/` - VM lifecycle and per-VM behaviours
 
@@ -222,7 +222,7 @@
   - Read If: Executing or resuming the remaining #1042 agent-deprecation work, or planning the later opencode v1 removal; changing an `agent.VersionAcceptor` (`opencode2Profile.AcceptsVersion`, `prepare.acceptsVersion`, the retired pre-GA beta comparator) or the version space a profile accepts; or touching the `allow_any_host_dangerous` warning or config key.
 - `plans/2026-12-07-msb-suite-targets.md`
   - Description: TDD plan for the msb suite target shape — suite+cache targets shared by host and dev-VM runs, environment-owned `AGENTS_SANDBOX_MSB_*` tuning, a per-checkout cross-environment run lock, and the `test-msb-in-vm` deprecation.
-  - Read If: Executing or resuming the msb target refactor; changing `test-msb*` targets, the msb tuning environment variables, `scripts/with-msb-lock.sh`, or `.github/workflows/msb-suite.yml`; deciding where in-sandbox suite tuning lives.
+  - Read If: Executing or resuming the msb target refactor; changing `test-msb*` targets, the msb tuning environment variables, `scripts/with-run-lock.sh` (now also the shared resource run lock, see `specs/testing/run-lock.md`), or `.github/workflows/msb-suite.yml`; deciding where in-sandbox suite tuning lives.
 - `plans/2026-12-07-msb-slot-pool.md`
   - Description: TDD plan for the msb slot pool — a per-grant memory gate (`driver.SlotPool`) under the environment's parallel cap, replacing the one-shot parallel count in the startup smoke and journeys suites.
   - Read If: Executing or resuming the msb slot-pool work; changing harness admission (`HarnessConcurrency`/`HarnessConcurrencyFor`, `test/msb/driver/slotpool.go`), the smoke/journeys slot wiring, or what `AGENTS_SANDBOX_MSB_PARALLEL` means.

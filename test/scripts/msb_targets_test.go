@@ -22,7 +22,7 @@ func TestMsbTargets(t *testing.T) {
 	const (
 		startupPackages = "./test/msb/startup/..."
 		sdkPackages     = "./internal/sandbox/msb/..."
-		lock            = "scripts/with-msb-lock.sh"
+		lock            = "scripts/with-run-lock.sh"
 	)
 
 	testCases := []struct {
