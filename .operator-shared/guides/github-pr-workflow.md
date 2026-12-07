@@ -106,4 +106,7 @@ reference.
 
 `make check-local-changes` runs the presence check (`changelog-presence`) locally before you push. It is
 the one thing the fast loop adds over `make check`, so when a finalizing `make check` follows, skip the
-loop and run `make changelog-presence` instead.
+loop and run the check on its own in the mode matching the loop you skipped: `make changelog-presence`
+for uncommitted changes, `make changelog-presence MODE=branch` for committed branch changes (add
+`BASE=<ref>` when the branch is not based on `origin/main`). The bare form defaults to `MODE=local`,
+which diffs only the uncommitted tree against `HEAD`.
