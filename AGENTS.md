@@ -73,9 +73,14 @@ Common development commands (run from the Go module root):
   at a time, `CHECK_PROGRESS=1`/`0` forces the status line). Execute `make check` when finalizing work; if
   it reports unformatted files, run `make fmt` to fix them. `make verify` adds `test-race`, `vulncheck`,
   and `deadcode` to the heavy set.
-- `make check-local-changes` / `make check-branch-changes` — a fast inner loop while iterating:
+- `make check-local-changes` / `make check-branch-changes` — a fast inner loop between edits:
   run only the targets a change can affect — the `make check` gate targets plus the selectable-only
-  `*-test` harnesses (the map lives in `scripts/changed-targets.sh`). Use `make check` before finalizing.
+  `*-test` harnesses (the map lives in `scripts/changed-targets.sh`). It pays only when the edit loop
+  runs after it: skip it when `make check` follows closely (typically the finalize step), because it
+  repeats most of the gate. Its one addition over `make check` is the changelog presence check
+  (`changelog-presence`, which `make check` does not run): use `make changelog-presence MODE=branch` as
+  soon as the branch holds commits, since the bare form (`MODE=local`) inspects only the uncommitted tree
+  against `HEAD` and passes with nothing uncommitted to look at.
 - `go run ./cmd/agents-sandbox --dry-run` — build and run locally without producing a binary or starting interactively
   (skips launching the agent)
 - `make test`/`go test ./...` — run all tests. `make test` passes `-tags microsandbox_ffi_path`, which keeps the
