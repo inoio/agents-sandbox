@@ -3,6 +3,7 @@ package scripts
 import (
 	"os"
 	"path/filepath"
+	"strconv"
 	"testing"
 
 	"github.com/inoio/agents-sandbox/internal/testutil"
@@ -111,6 +112,28 @@ func TestNewChangelogFragment(t *testing.T) {
 		}
 	})
 
+	t.Run("a fragment created after the check is not overwritten", func(t *testing.T) {
+		t.Parallel()
+		repo := testutil.InitRepo(t)
+		destination := filepath.Join(repo, "changelog.d", "700.fixed.md")
+
+		// The script checks for the fragment, then creates changelog.d, then
+		// writes. Redefine mkdir in the sourcing shell so it plants the fragment
+		// the check just missed, the way a concurrent invocation would.
+		wrapper := writeRaceWrapper(t, script, destination)
+
+		result := RunScript(t, repo, map[string]string{
+			"NEW_CHANGELOG_FRAGMENT_FAKE_GH": "fail",
+			"PATH":                           binDir + string(os.PathListSeparator) + envOption("PATH"),
+		}, wrapper, "fixed", "Fix.", "700")
+
+		assertStatus(t, result, 1)
+		assertContains(t, "stderr", result.Stderr, "already exists")
+		if content := readText(t, destination); content != "raced (#700)\n" {
+			t.Errorf("fragment = %q, want the concurrently created one intact", content)
+		}
+	})
+
 	t.Run("writes at the repository root from a subdirectory", func(t *testing.T) {
 		t.Parallel()
 		repo := testutil.InitRepo(t)
@@ -200,6 +223,28 @@ func runNewFragment(t *testing.T, repo, script, binDir, argvPath, latest string,
 		env["GH_ARGV"] = argvPath
 	}
 	return RunScript(t, repo, env, script, args...)
+}
+
+// writeRaceWrapper writes a bash script that sources the fragment helper with
+// mkdir redefined to create the directory and then plant destination, so the
+// helper's final write meets a fragment created after its existence check. The
+// script forwards its own arguments to the helper, so RunScript drives it like
+// the helper itself.
+func writeRaceWrapper(tb testing.TB, script, destination string) string {
+	tb.Helper()
+	path := filepath.Join(tb.TempDir(), "race.sh")
+	content := "#!/usr/bin/env bash\n" +
+		"set -euo pipefail\n" +
+		"mkdir() {\n" +
+		"  command mkdir \"$@\"\n" +
+		"  printf '%s\\n' 'raced (#700)' >" + strconv.Quote(destination) + "\n" +
+		"}\n" +
+		"export -f mkdir\n" +
+		"source " + strconv.Quote(script) + " \"$@\"\n"
+	if err := os.WriteFile(path, []byte(content), 0o700); err != nil {
+		tb.Fatalf("write race wrapper: %v", err)
+	}
+	return path
 }
 
 // newChangelogFragmentFakeGh serves the script's single `gh api` call, exiting
