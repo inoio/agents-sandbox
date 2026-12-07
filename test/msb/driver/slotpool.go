@@ -78,7 +78,7 @@ func (p *SlotPool) Acquire() (func(), error) {
 	deadline := time.Now().Add(p.wait)
 	for {
 		if !p.tryGrant() {
-			if _, err := p.waitForRelease(deadline); err != nil {
+			if err := p.waitForRelease(deadline); err != nil {
 				return nil, err
 			}
 			continue
@@ -89,24 +89,24 @@ func (p *SlotPool) Acquire() (func(), error) {
 
 // waitForRelease blocks until a slot is released or the deadline passes,
 // failing with ErrMemoryGate at once when nothing is held to release.
-func (p *SlotPool) waitForRelease(deadline time.Time) (struct{}, error) {
+func (p *SlotPool) waitForRelease(deadline time.Time) error {
 	p.mu.Lock()
 	held, notify := p.granted, p.notify
 	p.mu.Unlock()
 	if held == 0 {
-		return struct{}{}, p.gateError("cannot fit one smoke VM")
+		return p.gateError("cannot fit one smoke VM")
 	}
 	remaining := time.Until(deadline)
 	if remaining <= 0 {
-		return struct{}{}, p.gateError("waited the whole budget for a release")
+		return p.gateError("waited the whole budget for a release")
 	}
 	timer := time.NewTimer(remaining)
 	defer timer.Stop()
 	select {
 	case <-notify:
-		return struct{}{}, nil
+		return nil
 	case <-timer.C:
-		return struct{}{}, p.gateError("waited the whole budget for a release")
+		return p.gateError("waited the whole budget for a release")
 	}
 }
 
