@@ -2079,6 +2079,7 @@ func TestBuildHomeVolumeOnImageChangeFromConfig(t *testing.T) {
 // TestBuildAcceptsDeprecatedProfile pins that a deprecated profile stays
 // selectable: it is hidden from advertised lists, not removed.
 func TestBuildAcceptsDeprecatedProfile(t *testing.T) {
+	t.Setenv(notifyEnvVar, "")
 	cmd := newRunCommand()
 	if err := cmd.Flags().Set(FlagAgent, "opencode"); err != nil {
 		t.Fatalf("set agent: %v", err)

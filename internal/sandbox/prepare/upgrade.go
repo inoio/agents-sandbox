@@ -267,9 +267,9 @@ func pendingUpgrade(
 // persisted without a checker), so a caller must also consult whether a checker
 // exists (as pendingUpgrade does). The bool is false when the check could not run
 // — the lock was held, the root state was unreadable, or the version request
-// failed — and the caller must then defer the upgrade step. A root-state write
-// failure is warned and does not suppress the offer: the freshly fetched version
-// is still used this run.
+// failed — or when the profile rejects the fetched release — and the caller must
+// then defer the upgrade step. A root-state write failure is warned and does not
+// suppress the offer: the freshly fetched version is still used this run.
 func checkAgentUpgrade(
 	ctx context.Context,
 	a agent.Agent,
@@ -280,7 +280,7 @@ func checkAgentUpgrade(
 	if !ok {
 		return state.AgentCheckState{}, false
 	}
-	if !entry.DueForCheck(now()) && acceptsCachedVersion(a, entry.LatestVersion) {
+	if !entry.DueForCheck(now()) && acceptsVersion(a, entry.LatestVersion) {
 		return entry, true
 	}
 
@@ -289,6 +289,14 @@ func checkAgentUpgrade(
 		// Offline or unreachable: never fail the session, and leave the
 		// once-per-day window open so the next online run retries.
 		ui.Warnf("could not check for %s updates: %v", a.Name(), latestErr)
+		return state.AgentCheckState{}, false
+	}
+	if !acceptsVersion(a, latest) {
+		// The channel can still serve a release the profile rejects; comparing it
+		// would order two pre-GA betas as beta-9999 > beta-10000 and offer a
+		// downgrade. Treat it like an unavailable check: warn, offer nothing, and
+		// leave the window open so the next run re-resolves.
+		ui.Warnf("could not check for %s updates: release %s is not accepted", a.Name(), latest)
 		return state.AgentCheckState{}, false
 	}
 	// A successful check refreshes the once-per-day window regardless of whether
@@ -316,13 +324,13 @@ func readAgentCheck(a agent.Agent, ui termio.Logger) (state.AgentCheckState, boo
 	return entry, ok
 }
 
-// acceptsCachedVersion reports whether a profile accepts a cached latest
-// version. A profile that constrains its version space rejects a cache an older
-// launcher wrote, so the check re-resolves instead of offering an unusable
-// version: the deprecated opencode v1 profile rejects the 2.x releases opencode2
-// shares a repository with, and opencode2 rejects a pre-GA 0.0.0-beta-<build>
-// release, which cannot be compared as semver.
-func acceptsCachedVersion(a agent.Agent, version string) bool {
+// acceptsVersion reports whether a profile accepts a latest version, cached or
+// freshly fetched. A profile that constrains its version space rejects a release
+// it cannot offer, so the check re-resolves or defers instead of offering an
+// unusable version: the deprecated opencode v1 profile rejects the 2.x releases
+// opencode2 shares a repository with, and opencode2 rejects a pre-GA
+// 0.0.0-beta-<build> release, which cannot be compared as semver.
+func acceptsVersion(a agent.Agent, version string) bool {
 	acceptor, ok := a.(agent.VersionAcceptor)
 	return !ok || acceptor.AcceptsVersion(version)
 }
@@ -337,7 +345,7 @@ func recordAgentCheck(a agent.Agent, refreshed state.AgentCheckState, ui termio.
 	entry := refreshed
 	ok, err := state.WithRootState(false, func(txn *state.RootTxn) error {
 		current := txn.State().AgentCheck(a.Name())
-		if !current.DueForCheck(now()) && acceptsCachedVersion(a, current.LatestVersion) {
+		if !current.DueForCheck(now()) && acceptsVersion(a, current.LatestVersion) {
 			// Another process refreshed the window while the version request ran:
 			// keep its fresher entry and write nothing. A cached entry the profile
 			// rejects is refreshed even when the window is fresh.

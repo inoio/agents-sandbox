@@ -131,7 +131,7 @@ func TestPrepareSandboxUpgradeRebuildsImage(t *testing.T) {
 	configpathstest.WithMockConfigPaths(t)
 
 	origUpgradeInfo := agentLatestVersion
-	agentLatestVersion = func(_ context.Context, _ agent.Agent) (string, error) { return "2.0.0", nil }
+	agentLatestVersion = func(_ context.Context, _ agent.Agent) (string, error) { return "1.9.6", nil }
 	t.Cleanup(func() { agentLatestVersion = origUpgradeInfo })
 
 	// The upgrade prompt accepts the rebuild, so shallUpgrade is true.
@@ -219,7 +219,7 @@ func TestPrepareSandboxRecordsTheOfferedUpgradeOnAFreshProject(t *testing.T) {
 	installPrepareSandboxDockerMock(t)
 	installPrepareSandboxMSBMock(t)
 	withExistingAgentVersionValue(t, "1.0.0")
-	withMockAgentLatestVersion(t, "2.0.0")
+	withMockAgentLatestVersion(t, "1.9.6")
 	k := state.Key{Slug: git.MustCheckoutSlug(), Agent: "opencode"}
 	ui := termiotest.NewTestMock(t)
 
@@ -238,8 +238,8 @@ func TestPrepareSandboxRecordsTheOfferedUpgradeOnAFreshProject(t *testing.T) {
 	if err != nil {
 		t.Fatalf("ReadState: %v", err)
 	}
-	if !hs.Offered("2.0.0") {
-		t.Errorf("offered versions = %v, want 2.0.0 recorded", hs.OfferedVersions)
+	if !hs.Offered("1.9.6") {
+		t.Errorf("offered versions = %v, want 1.9.6 recorded", hs.OfferedVersions)
 	}
 }
 
@@ -2008,7 +2008,8 @@ func TestPrepareSandboxStopsAtTheFailingStage(t *testing.T) {
 				); err != nil {
 					t.Fatalf("seedHomeState: %v", err)
 				}
-				withMockAgentLatestVersion(t, "2.0.0")
+				installPrepareSandboxDockerMock(t)
+				withMockAgentLatestVersion(t, "1.9.6")
 				return arrangement{
 					opts: sandboxRunOptions(t, options.RunOptions{Agent: "opencode"}),
 					ui:   interactiveUI(t, func(string) (string, error) { return "", cause }),
