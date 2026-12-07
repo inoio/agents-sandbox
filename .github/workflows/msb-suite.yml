@@ -93,7 +93,13 @@ jobs:
       # ubuntu-24.04 is the one x64 image with /dev/kvm, and it ships the moby
       # worker, so the store is enabled here explicitly rather than by picking
       # a newer image (ubuntu-latest has no KVM device at all).
+      #
+      # Only a run that carries a cache ref needs this: an uncached run (a fork
+      # PR, whose read-only token cannot read the cache) passes no spec at all,
+      # so the runner's default worker builds fine and no Docker restart sits
+      # between it and the suite.
       - name: Enable the containerd image store for the cache exporter
+        if: ${{ inputs.cache-ref != '' }}
         run: |
           cfg=/etc/docker/daemon.json
           work=$(mktemp -d)
