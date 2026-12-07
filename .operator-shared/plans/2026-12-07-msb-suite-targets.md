@@ -50,16 +50,16 @@ read_if: Executing or resuming the msb target refactor; changing `test-msb*` tar
 
 **Interfaces:**
 - Consumes: nothing.
-- Produces: `with-msb-lock.sh [--print-lock] [--] <command> [args...]`; exit `75` when held; env `MSB_RUN_LOCK` (absolute override), `MSB_RUN_LOCK_STALE_SECONDS` (default `600`), `MSB_RUN_LOCK_HEARTBEAT_SECONDS` (default `30`).
+- Produces: `with-msb-lock.sh [--print-lock] [--] <command> [args...]`; exit `75` when held; env `MSB_RUN_LOCK` (absolute override), `MSB_RUN_LOCK_STALE_SECONDS` (default `600`), `MSB_RUN_LOCK_HEARTBEAT_SECONDS` (default `30`), `MSB_RUN_LOCK_TERM_GRACE_SECONDS` (default `10`).
 
 - [ ] **Step 1: Write the failing harness**
 
 In `test/scripts/with_msb_lock_test.go`, use `RunScript(t, dir, env, repositoryScript(t, "with-msb-lock.sh"), args...)`. Cases:
 - runs `sh -c 'exit 0'` in a temp dir and exits `0`; the lock directory is gone afterwards;
 - propagates `sh -c 'exit 7'` as `7`;
-- a pre-created `$root/.msb-run.lock` with `owner` and a fresh `heartbeat` (epoch seconds) makes a second run exit `75` and print the lock path and owner;
+- a pre-created `$root/.msb-run.lock` with `owner` and a per-owner `heartbeat.<id>` (epoch seconds) makes a second run exit `75` and print the lock path and owner;
 - a pre-created lock whose `heartbeat` is `$(date +%s)` minus 3600 with `MSB_RUN_LOCK_STALE_SECONDS=1` is taken over and removed on exit;
-- `--print-lock` from a linked worktree of a temp repo prints `<repo>/.msb-run.lock` (create the repo with `porcelainGit(t, dir, "init")`, commit a file, then `git worktree add`).
+- `--print-lock` from a linked worktree of a temp repo prints `<repo>/.git/.msb-run.lock` (create the repo with `porcelainGit(t, dir, "init")`, commit a file, then `git worktree add`).
 
 Run: `go test ./test/scripts/ -run TestWithMsbLock -count=1` — expect FAIL (script missing).
 
@@ -69,14 +69,14 @@ Run: `go test ./test/scripts/ -run TestWithMsbLock -count=1` — expect FAIL (sc
 
 ```bash
 if common=$(git rev-parse --path-format=absolute --git-common-dir 2>/dev/null) && [ -n "$common" ]; then
-  root=$(dirname "$common")
+  root=$common
 else
   root=$PWD
 fi
 lock=${MSB_RUN_LOCK:-"$root/.msb-run.lock"}
 ```
 
-`--print-lock` prints `$lock` and exits. Acquire with `mkdir "$lock"`; on failure read `$lock/owner`, compute staleness from `date +%s` minus the contents of `$lock/heartbeat`, remove and retry once when stale, else print a message and exit `75`. On success write `owner` (`host=… pid=$$ started=…`) and `heartbeat`, start a background loop refreshing `heartbeat`, trap `EXIT INT TERM HUP` to kill it and `rm -rf "$lock"`, then `"$@"`.
+`--print-lock` prints `$lock` and exits. Acquire with `mkdir "$lock"`; on failure read `$lock/owner`'s `id` token, compute staleness from `date +%s` minus `$lock/heartbeat.<id>` (only after checking it is decimal), and take over by renaming the directory to a unique aside name and re-checking the directory actually moved, else print a message and exit `75`. On success write `owner` (`host=… pid=$$ started=… id=…`) and `heartbeat.<id>`, start a background loop that stops when the directory no longer names its token, and trap `EXIT INT TERM HUP` to terminate the command's process group (TERM, bounded wait, KILL), then rename-and-verify the lock before removing it.
 
 - [ ] **Step 3: Verify the harness passes**
 

@@ -383,17 +383,23 @@ sandbox sweep stays separate because it needs
 the binary and a reachable docker daemon, and the reuse lock is released after it (cleanups run LIFO), so a
 waiting run only proceeds once the sweep sharing the root is done.
 
-**Per-checkout run lock.** Every msb target's recipe runs through `scripts/with-msb-lock.sh`, which takes a
-directory lock at `<git-common-dir>/../.msb-run.lock` — the one path every worktree of a checkout shares, including
-the host's worktrees and the sandbox's `/workspace` bind mount. The lock holds an `owner` and a heartbeat refreshed
-every `MSB_RUN_LOCK_HEARTBEAT_SECONDS` (30 s); a run that finds it held is refused with exit `75` from the lock
-script (through `make`, `Error 75` and make exits `2`) and names the owner and lock path, and a lock whose heartbeat
-is older than `MSB_RUN_LOCK_STALE_SECONDS` (600 s) is taken over, so a killed run cannot wedge every later one. The
-heartbeat loop exits when its owner does, and a process releases only the lock it still owns, so a
-`SIGKILL`ed or stale-but-alive owner can neither hold the lock forever nor delete a successor's. Takeover is an
-atomic rename, so two contenders cannot both win. This serializes at a different level from the root lock above: the root lock serializes runs
-that share one `AGENTS_SANDBOX_SMOKE_ROOT`, while the per-checkout lock also stops a host run and an in-sandbox run
-from starting VMs at the same time, which would otherwise oversubscribe the host's KVM and memory invisibly.
+**Per-checkout run lock.** Every msb make target's recipe runs through `scripts/with-msb-lock.sh`, which takes a
+directory lock at `<git-common-dir>/.msb-run.lock` — the one path every worktree of a checkout shares: a plain
+checkout binds the checkout root (so the lock is `<repo>/.git/.msb-run.lock`), a bare layout binds the common
+directory itself, and an outside linked worktree mounts its shared git dir at its host path. A host run and the
+sandbox's `/workspace` run therefore contend on the same directory. (A direct `go test -tags msb` bypasses the lock;
+only the make targets take it.) The lock holds an `owner` line and a per-owner `heartbeat.<id>` file refreshed every
+`MSB_RUN_LOCK_HEARTBEAT_SECONDS` (30 s); a run that finds it held is refused with exit `75` from the lock script
+(through `make`, `Error 75` and make exits `2`) and names the owner and lock path, and a lock whose heartbeat is older
+than `MSB_RUN_LOCK_STALE_SECONDS` (600 s) is taken over, so a killed run cannot wedge every later one. Takeover and
+release each rename the lock directory to a unique aside name and then judge the directory they actually hold, so a
+check of one lock can never move or delete another; a former owner's heartbeat writes only its own token's file and
+stops once the directory no longer names it. On INT/TERM/HUP the wrapper terminates the command's whole process group,
+waits for it, escalates to `SIGKILL` after `MSB_RUN_LOCK_TERM_GRACE_SECONDS` (10 s), and releases the lock only after
+the tree is gone, keeping its heartbeat alive until then. This serializes at a different level from the root lock
+above: the root lock serializes runs that share one `AGENTS_SANDBOX_SMOKE_ROOT`, while the per-checkout lock also
+stops a host run and an in-sandbox run from starting VMs at the same time, which would otherwise oversubscribe the
+host's KVM and memory invisibly.
 
 ## Non-goals
 
