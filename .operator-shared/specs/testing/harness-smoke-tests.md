@@ -394,9 +394,12 @@ only the make targets take it.) The lock holds an `owner` line and a per-owner `
 than `MSB_RUN_LOCK_STALE_SECONDS` (600 s) is taken over, so a killed run cannot wedge every later one. Takeover and
 release each rename the lock directory to a unique aside name and then judge the directory they actually hold, so a
 check of one lock can never move or delete another; a former owner's heartbeat writes only its own token's file and
-stops once the directory no longer names it. On INT/TERM/HUP the wrapper terminates the command's whole process group,
-waits for it, escalates to `SIGKILL` after `MSB_RUN_LOCK_TERM_GRACE_SECONDS` (10 s), and releases the lock only after
-the tree is gone, keeping its heartbeat alive until then. This serializes at a different level from the root lock
+stops once the directory no longer names it. A run that loses its lock to a takeover terminates its own command tree
+rather than continuing unlocked, with detection bounded by one heartbeat interval. On INT/TERM/HUP the wrapper
+terminates the command's whole process group, waits for it, escalates to `SIGKILL` after
+`MSB_RUN_LOCK_TERM_GRACE_SECONDS` (10 s), and releases the lock only after the tree is gone, keeping its heartbeat
+alive until then; on a normal exit it likewise waits for the command's process group (escalating after the same grace)
+before releasing. This serializes at a different level from the root lock
 above: the root lock serializes runs that share one `AGENTS_SANDBOX_SMOKE_ROOT`, while the per-checkout lock also
 stops a host run and an in-sandbox run from starting VMs at the same time, which would otherwise oversubscribe the
 host's KVM and memory invisibly.
