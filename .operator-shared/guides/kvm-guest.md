@@ -41,8 +41,9 @@ make kvm-down               # destroy the guest and its disk (the base image sta
 make kvm-agent-up           # one command: ensure up + cloud-init + pull + provision + attach (gh sign-in from GITHUB_PAT)
 ```
 
-`make kvm-run` defaults to `make test-msb-in-vm`, the in-guest variant of `make test-msb`: the same caching
-suite, with changes that only matter on a nested guest. The two `msb`-tagged packages run serialized
+`make kvm-run` defaults to `make test-msb-in-vm`, a deprecated wrapper that sets the old nested preset and calls
+`make test-msb` (the shared target plus `AGENTS_SANDBOX_MSB_*` in the environment replace it). The two `msb`-tagged
+packages run serialized
 (`go test -p 1`), because each starts its own VMs and a nested guest cannot absorb both at once. Each smoke
 VM's vCPUs are capped (`MSB_GUEST_VM_CPUS`, default 2, passed as `AGENTS_SANDBOX_MSB_VM_CPUS`), because a
 project VM otherwise claims every guest vCPU. The parallel-harness count defaults to

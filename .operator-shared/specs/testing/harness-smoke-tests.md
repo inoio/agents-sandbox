@@ -1,6 +1,7 @@
 ---
 description: Contract for the `msb`-tagged harness smoke tests that start every registered harness to its TUI in a real microsandbox VM (readiness by alternate-screen marker, a startup-line marker, or a settled wait; optional seeded home files, via the isolated home or the launcher config's `home:` manifest), the per-harness isolated home tree with a shared microsandbox image cache, the parallel subtests sized to the host's free memory and the bounded image prebuild, the smaller per-VM memory cap, the reusable-root escape hatch, and the isolation that keeps them off the developer's existing agents-sandbox state.
-read_if: Adding or changing the harness smoke tests, the `msb` build tag, `make test-msb`/`make test-msb-cold` or
+read_if: Adding or changing the harness smoke tests, the `msb` build tag, the `test-msb*` targets, the msb
+  run lock, `AGENTS_SANDBOX_MSB_*` or
   `AGENTS_SANDBOX_SMOKE_ROOT`, the harness quit-press table, the readiness signals, ceilings or timeout factor, the
   pty session (`Session.Write`/`TapUntilMarker`/`QuitUntilMarker`), the per-harness home split or how the harnesses' concurrency is
   bounded, or when a harness's TUI startup or quit behavior changes.
@@ -29,15 +30,18 @@ The same gap means a newly registered harness has no test that it starts at all.
 ## Contract
 
 **Tag and location.** The suite lives in package `test/msb/startup/` behind the build tag `msb` (a tag names the
-runtime it requires, as `integration` names a real docker daemon). `make test-msb` runs it, together with the
-`msb`-tagged real-client tests in `internal/sandbox/msb/` (`realstack_msb_test.go`); it is not part of
-`make check`, `make test`, or the default CI. The suite runs on a KVM host, or in the development VM when
-`nested-virt` is enabled; the runner-image prebuild trusts the sandbox interception CA automatically, so no
-base-image patch is needed. The KVM guest's `make kvm-run` drives `make test-msb-in-vm` instead: the same suite with
-the two packages serialized (`go test -p 1`), each smoke VM's vCPUs capped, the readiness/quit ceilings scaled, and
-the parallel-harness count pinned to `MSB_GUEST_PARALLEL` (2, overridable with `MSB_PARALLEL`) instead of the host's
-memory-derived count; `make test-msb-journeys-in-vm` applies the latter three deltas. `make compile-all` compiles it
-(`-tags 'integration msb'`) so a tagged-only compile regression is caught on every PR.
+runtime it requires, as `integration` names a real docker daemon). The targets select the suite and the cache only:
+`make test-msb-startup` runs the startup package, `make test-msb-sdk` the `msb`-tagged real-client tests in
+`internal/sandbox/msb/` (`realstack_msb_test.go`), `make test-msb` both (serialized with `go test -p 1`), and the
+`-cold` variants on a fresh home. None is part of `make check`, `make test`, or the default CI. The suite runs on a
+KVM host, or in the development VM when `nested-virt` is enabled; the runner-image prebuild trusts the sandbox
+interception CA automatically, so no base-image patch is needed. The host-vs-sandbox tuning is owned by the
+environment, not by a target: `AGENTS_SANDBOX_MSB_PARALLEL`, `..._VM_CPUS`, `..._TIMEOUT_FACTOR`,
+`..._DOCKER_READY_TIMEOUT`, and `..._DAEMON_READY_TIMEOUT` come from the dev VM's `.agents-sandbox/env` and are
+exported by the hosted workflow, while a host run leaves them unset and keeps the memory-derived parallel count.
+Every target runs under `scripts/with-msb-lock.sh` (see "Per-checkout run lock" below). The KVM guest's `make kvm-run`
+still drives `make test-msb-in-vm`, now a deprecated wrapper that sets the old nested preset and calls `make test-msb`.
+`make compile-all` compiles it (`-tags 'integration msb'`) so a tagged-only compile regression is caught on every PR.
 
 **Scope of the assertion.** For every name in `agent.Names()`, the suite starts the harness the way a user does
 (`agents-sandbox run --agent <name> --yes` under a pseudo-terminal, `github.com/creack/pty`) and asserts:
@@ -117,15 +121,15 @@ sleep — hermes' banner marker ends its wait as soon as the CLI is up. An alter
 marker wait (180s) instead.
 
 `AGENTS_SANDBOX_MSB_TIMEOUT_FACTOR` (a positive float, unset = 1) multiplies every readiness ceiling
-(`settledReadyTimeout`, `heavyweightReadyTimeout`, `driver.TuiReadyTimeout`) and `driver.QuitTimeout`, so the in-guest
-`make test-msb-in-vm` can give a nested guest's slower start and teardown a proportionally larger budget. It does
+(`settledReadyTimeout`, `heavyweightReadyTimeout`, `driver.TuiReadyTimeout`) and `driver.QuitTimeout`, so an
+in-sandbox run can give a nested guest's slower start and teardown a proportionally larger budget. It does
 not scale the quit press/retry cadence: those are tuned to qwen-code's sub-1.2s "press again" chaining window and
 a longer interval would stop the exit chaining. At the default 1 a host run is byte-for-byte unchanged.
 
 The ceilings are the only margin against CPU starvation, and that can come from outside the guest: a nested KVM
 guest shares the host's cores, so a busy host — or any concurrent guest `run`/`shell` that is not vCPU-capped
-(`--cpus`) — can make a harness miss its ceiling even when the suite runs alone. The in-guest
-`MSB_GUEST_TIMEOUT_FACTOR` default is 3 for this reason; `MSB_GUEST_VM_CPUS` (2) stays the per-VM cap. kimi-code
+(`--cpus`) — can make a harness miss its ceiling even when the suite runs alone. The dev VM's env sets
+`AGENTS_SANDBOX_MSB_TIMEOUT_FACTOR=3` and `AGENTS_SANDBOX_MSB_VM_CPUS=2` for this reason. kimi-code
 carries the tightest ceiling (no `ReadyTimeoutOverride`, so `settledReadyTimeout` × factor), so it is the first
 harness to miss when the box is loaded.
 
@@ -251,12 +255,12 @@ configuration or state. Each run creates one temp root, shared by all subtests, 
   (`driver.HarnessConcurrencyFor`: as many `driver.SmokeWorkingSetMiB` (1.5 GiB) VMs as fit after a fixed 2 GiB host reserve — the
   host OS, docker, and the concurrently running `internal/sandbox/msb` test binary — never fewer than one). The
   count is read via `sysinfo.AvailableMemoryMiB` (falling back to `TotalMemoryGiB`), and `AGENTS_SANDBOX_MSB_PARALLEL`
-  overrides it; the in-guest `make test-msb-in-vm`/`make test-msb-journeys-in-vm` pin that override to
-  `MSB_GUEST_PARALLEL` (2, overridable with `MSB_PARALLEL`), so the memory sizing applies to the host targets only.
+  overrides it; the dev VM's env pins that override (2 on the repo's 8 GiB config default, 4 on a 12–16 GiB VM), so the
+  memory sizing applies to a host run that leaves it unset.
   It is enforced by the semaphore, not `-parallel`, so even a bare `go test -tags msb ./...` cannot
   start a VM per harness; each smoke run boots its VM at `--memory` `driver.SmokeMemorySpec()` (2 GiB) instead of the
-  launcher's 4 GiB default, and — when `AGENTS_SANDBOX_MSB_VM_CPUS` is set (the in-guest `make test-msb-in-vm`
-  sets it) — caps vCPUs with `--cpus`, because a project VM otherwise claims every host vCPU and parallel
+  launcher's 4 GiB default, and — when `AGENTS_SANDBOX_MSB_VM_CPUS` is set (the dev VM's env sets it) — caps vCPUs
+  with `--cpus`, because a project VM otherwise claims every host vCPU and parallel
   harnesses oversubscribe a nested guest. The working set, not the VM ceiling, sizes the count because a guest allocates only the
   pages it touches (virtio-mem); it tracks the heaviest harness (measured peaks under 0.5 GiB for pi, over 1 GiB for
   opencode2), so sizing on the lightest would oversubscribe the host. Each harness gets its own home base
@@ -279,7 +283,7 @@ configuration or state. Each run creates one temp root, shared by all subtests, 
   otherwise hide the active context `docker.RealClient()` resolved in the parent;
 - the launcher readiness-timeout overrides reach the child through the suite's **own namespace**, not the
   launcher's: `AGENTS_SANDBOX_MSB_DOCKER_READY_TIMEOUT` / `AGENTS_SANDBOX_MSB_DAEMON_READY_TIMEOUT` (set by the
-  in-guest `make test-msb-in-vm`) are rewritten to `AGENTS_SANDBOX_DOCKER_READY_TIMEOUT` /
+  dev VM's env) are rewritten to `AGENTS_SANDBOX_DOCKER_READY_TIMEOUT` /
   `AGENTS_SANDBOX_DAEMON_READY_TIMEOUT` in the child env. A host that happens to export the launcher's variable
   still has it dropped by the allowlist, so only the suite's opt-in crosses;
 - the **prebuild** env additionally carries the environment's GitHub API token when one is set (`driver.WithGitHubToken`,
@@ -372,6 +376,15 @@ sandbox sweep stays separate because it needs
 the binary and a reachable docker daemon, and the reuse lock is released after it (cleanups run LIFO), so a
 waiting run only proceeds once the sweep sharing the root is done.
 
+**Per-checkout run lock.** Every msb target's recipe runs through `scripts/with-msb-lock.sh`, which takes a
+directory lock at `<git-common-dir>/../.msb-run.lock` — the one path every worktree of a checkout shares, including
+the host's worktrees and the sandbox's `/workspace` bind mount. The lock holds an `owner` and a heartbeat refreshed
+every `MSB_RUN_LOCK_HEARTBEAT_SECONDS` (30 s); a run that finds it held exits `75` and names the owner and lock path,
+and a lock whose heartbeat is older than `MSB_RUN_LOCK_STALE_SECONDS` (600 s) is taken over, so a killed run cannot
+wedge every later one. This serializes at a different level from the root lock above: the root lock serializes runs
+that share one `AGENTS_SANDBOX_SMOKE_ROOT`, while the per-checkout lock also stops a host run and an in-sandbox run
+from starting VMs at the same time, which would otherwise oversubscribe the host's KVM and memory invisibly.
+
 ## Non-goals
 
 - TUI content or behaviour beyond reaching the full-screen TUI and leaving it on its quit key.
@@ -381,7 +394,7 @@ waiting run only proceeds once the sweep sharing the root is done.
 - Agent version resolution, the upgrade prompt, or the image build.
 - Running on every PR. The suite needs KVM, docker, and network, so it stays off the merge path; a nightly (and manually
   dispatched) GitHub-hosted job runs it as a best-effort acceptance tier (`.github/workflows/msb.yml`, `make
-  test-msb-in-vm`). GitHub-hosted x64 Linux runners expose `/dev/kvm` only through unsupported nested virtualization, and
+  test-msb`). GitHub-hosted x64 Linux runners expose `/dev/kvm` only through unsupported nested virtualization, and
   the arm64 and macOS fleets expose none, so the job is never a required check.
 
 ## Risks and open items
@@ -402,6 +415,6 @@ waiting run only proceeds once the sweep sharing the root is done.
   multi-GB runner image into the microsandbox cache, which dominates the suite's wall time; the caching `make test-msb`
   keeps the home (`AGENTS_SANDBOX_SMOKE_ROOT`) so the transfer is paid once, and on a KVM host the prebuilds and
   harness subtests run with small bounded concurrency (the harness count sized to the host's free memory). In a
-  nested-virt sandbox the same applies, but `make test-msb-in-vm` and `make test-msb-journeys-in-vm` default the
-  harness count to `MSB_GUEST_PARALLEL` (2) instead of sizing it from memory; `MSB_PARALLEL` overrides it. Running in
-  either place absorbs the remaining cost.
+  nested-virt sandbox the same applies, but the environment's `AGENTS_SANDBOX_MSB_PARALLEL` sets the harness count
+  instead of the memory heuristic; the dev VM's env pins it (2 on the repo's 8 GiB default, 4 on 12–16 GiB). Running
+  in either place absorbs the remaining cost.
