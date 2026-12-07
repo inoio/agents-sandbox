@@ -524,9 +524,13 @@ done
 # Every job in every workflow bounds itself with a timeout; a hung job otherwise
 # burns a runner for the default 360 minutes. Scanning every workflow, not just
 # ci.yml, is what keeps a job added to a sibling workflow from slipping through.
+# A job that calls a reusable workflow is exempt: GitHub does not support
+# `timeout-minutes` on it, and the called workflow's own jobs carry theirs.
 while IFS=$'\t' read -r file job; do
   [[ -n "$file" ]] || continue
-  block_matches "$(workflow_job_block "$file" "$job")" '^    timeout-minutes:[[:space:]]*[0-9]+' \
+  block="$(workflow_job_block "$file" "$job")"
+  block_matches "$block" '^    uses:' && continue
+  block_matches "$block" '^    timeout-minutes:[[:space:]]*[0-9]+' \
     || report "$(basename "$file"): '$job' is missing a job-level timeout-minutes"
 done < <(
   for file in "$ROOT"/.github/workflows/*.yml; do
@@ -608,22 +612,62 @@ top_level_on_block() {
   ' "$1"
 }
 
-# --- The hosted msb workflow. --------------------------------------------------
+# --- The hosted msb workflows. -------------------------------------------------
 #
-# The msb workflow exports its own BuildKit cache ref, so its job raises
-# `packages: write`; it must stay off the pull_request event, or a same-repo PR
-# would run behind the write token. It is the nightly/dispatch acceptance tier
-# for the KVM-only suites (`make test-msb-in-vm` and
-# `make test-msb-journeys-in-vm`), never a required check, so it must keep a
-# schedule or a manual trigger. A checkout without the file is not checked.
+# The KVM-only suites are one body (`msb-suite.yml`) shared by two callers that
+# split the token: `msb.yml` is the nightly/dispatch acceptance tier and the
+# only writer of the suite's BuildKit cache ref (`:msb-buildcache`), so it raises
+# `packages: write` and must stay off the pull_request event, or a PR would run
+# behind the write token; it must also keep a schedule or a manual trigger.
+# `msb-pr.yml` is the advisory PR signal: it must keep its pull_request trigger,
+# must not join the merge queue, and must hold no write scope — it calls the
+# suite with `cache-write: false`. `msb-suite.yml` must declare no permissions
+# block, because a called workflow can only reduce the caller's grants, so one
+# there would either strip the nightly's export or grant it to the PR caller.
+# Checkouts without a file are not checked.
 MSB_YML="$ROOT/.github/workflows/msb.yml"
+MSB_PR_YML="$ROOT/.github/workflows/msb-pr.yml"
+MSB_SUITE_YML="$ROOT/.github/workflows/msb-suite.yml"
+msb_suite_use='^[[:space:]]*uses:[[:space:]]*\./\.github/workflows/msb-suite\.yml[[:space:]]*$'
 if [[ -f "$MSB_YML" ]]; then
   msb_on="$(top_level_on_block "$MSB_YML")"
+  msb_yml="$(<"$MSB_YML")"
   if block_matches "$msb_on" "^[[:space:]]*[\"']?pull_request[\"']?[[:space:]]*:"; then
     report "msb.yml: declares pull_request but holds packages: write (the write token must not reach PR code)"
   fi
   if ! block_matches "$msb_on" "^[[:space:]]*[\"']?(schedule|workflow_dispatch)[\"']?[[:space:]]*:"; then
     report "msb.yml: has neither a schedule nor a workflow_dispatch trigger (a host-only acceptance tier must stay off the merge path)"
+  fi
+  block_matches "$msb_yml" "$msb_suite_use" \
+    || report "msb.yml: does not call the shared msb-suite.yml (the nightly and PR tiers must run identical steps)"
+  block_matches "$msb_yml" '^[[:space:]]*packages:[[:space:]]*write[[:space:]]*$' \
+    || report "msb.yml: no longer holds packages: write (the nightly is the only writer of the msb build cache)"
+  block_matches "$msb_yml" '^[[:space:]]*cache-write:[[:space:]]*true[[:space:]]*$' \
+    || report "msb.yml: no longer exports the msb build cache (cache-write: true is missing)"
+fi
+if [[ -f "$MSB_PR_YML" ]]; then
+  msb_pr_on="$(top_level_on_block "$MSB_PR_YML")"
+  msb_pr_yml="$(<"$MSB_PR_YML")"
+  if ! block_matches "$msb_pr_on" "^[[:space:]]*[\"']?pull_request[\"']?[[:space:]]*:"; then
+    report "msb-pr.yml: has no pull_request trigger (the advisory PR signal is gone)"
+  fi
+  if block_matches "$msb_pr_on" "^[[:space:]]*[\"']?merge_group[\"']?[[:space:]]*:"; then
+    report "msb-pr.yml: declares merge_group (an advisory suite must not join the merge queue)"
+  fi
+  if block_matches "$msb_pr_yml" '^[[:space:]]*packages:[[:space:]]*write[[:space:]]*$'; then
+    report "msb-pr.yml: grants packages: write (the write token must not reach PR code)"
+  fi
+  block_matches "$msb_pr_yml" "$msb_suite_use" \
+    || report "msb-pr.yml: does not call the shared msb-suite.yml (the nightly and PR tiers must run identical steps)"
+  block_matches "$msb_pr_yml" '^[[:space:]]*cache-write:[[:space:]]*false[[:space:]]*$' \
+    || report "msb-pr.yml: does not pass cache-write: false (a pull request must not export the msb build cache)"
+fi
+if [[ -f "$MSB_SUITE_YML" ]]; then
+  if ! block_matches "$(top_level_on_block "$MSB_SUITE_YML")" "^[[:space:]]*[\"']?workflow_call[\"']?[[:space:]]*:"; then
+    report "msb-suite.yml: has no workflow_call trigger (the shared suite body must stay reusable)"
+  fi
+  if block_matches "$(<"$MSB_SUITE_YML")" '^[[:space:]]*permissions:'; then
+    report "msb-suite.yml: declares a permissions block (a called workflow can only reduce the caller's grants)"
   fi
 fi
 

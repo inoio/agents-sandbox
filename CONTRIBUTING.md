@@ -155,9 +155,11 @@ This project defaults to **test-driven development**:
   `run-integration-podman` label and run on the schedule: podman advertises only the classic builder, so it neither
   exercises the BuildKit path nor uses the cache, and it stays a tested engine without adding the build to every PR.
 - The `msb`-tagged suites (`make test-msb`, `make test-msb-journeys`) start real microsandbox VMs, so they need a KVM
-  host. `make compile-all` compiles them on every PR, and they are never a required check; a nightly, manually
-  dispatched GitHub-hosted job (`.github/workflows/msb.yml`, on x64 Linux only) runs them as a best-effort acceptance
-  tier. The development VM is itself a nested-virt sandbox that opens `/dev/kvm`, so when the host supports nested
+  host. `make compile-all` compiles them on every PR, and they are never a required check. A GitHub-hosted job
+  (`.github/workflows/msb-suite.yml`, on x64 Linux only) runs them in two tiers: a nightly, manually dispatched
+  best-effort acceptance run (`.github/workflows/msb.yml`), and an advisory run on every pull request
+  (`.github/workflows/msb-pr.yml`) so a harness regression is visible before merging without blocking enqueueing or
+  merging. The development VM is itself a nested-virt sandbox that opens `/dev/kvm`, so when the host supports nested
   virtualization run the in-guest variants there (`make test-msb-in-vm`, `make test-msb-journeys-in-vm`). To run the
   suites outside the sandbox, build a libvirt guest with `make kvm-up`, pull a checkout into it from the host with
   `make kvm-sync`, and run the suite inside it with `make kvm-run` (`KVM_RUN` selects the command, default
