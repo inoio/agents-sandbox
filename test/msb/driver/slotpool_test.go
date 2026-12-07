@@ -112,19 +112,22 @@ func TestSlotPoolWaitBudgetPinsTheDefault(t *testing.T) {
 }
 
 // TestSlotPoolRaisesTheLimitToAtLeastOne pins the floor on the limit: a
-// non-positive limit must still admit one harness, or the suite could never
-// start a VM.
+// non-positive limit must still admit exactly one harness. A second acquire
+// waits, so the floor is one and not merely positive.
 func TestSlotPoolRaisesTheLimitToAtLeastOne(t *testing.T) {
 	for _, limit := range []int{0, -2} {
 		t.Run(fmt.Sprintf("limit=%d", limit), func(t *testing.T) {
 			pool := newTestSlotPool(t, limit, scriptedMemoryMiB(64*1024))
-
-			release := mustAcquire(t, pool)
-
+			first := mustAcquire(t, pool)
 			if held := pool.Held(); held != 1 {
-				t.Errorf("held slots with limit %d = %d, want the one floor grant", limit, held)
+				t.Fatalf("held slots with limit %d = %d, want the one floor grant", limit, held)
 			}
-			release()
+
+			second := startAcquire(t, pool)
+			second.expectWaiting(t)
+
+			first()
+			second.await(t)()
 		})
 	}
 }
