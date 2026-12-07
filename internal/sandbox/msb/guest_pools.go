@@ -44,17 +44,32 @@ type guestPools struct {
 	IPv6 netip.Prefix
 }
 
-// hostInterfaceAddresses enumerates the addresses the host itself holds. The
-// guest must not be addressed from a pool holding one of them, so the guest would
-// otherwise treat a connection to the host's address as its own: the packet never
-// reaches the runtime's outbound path, and with it neither TLS interception nor a
-// configured proxy. A nested agents-sandbox run hits this every time, because the
-// outer sandbox's guest address comes from the same default pool.
-var hostInterfaceAddresses = func() ([]netip.Addr, error) {
-	interfaceAddresses, err := net.InterfaceAddrs()
+// hostInterfaceAddresses is the seam tests pin; it reports the addresses the host
+// itself holds. The guest must not be addressed from a pool holding one of them,
+// so the guest would otherwise treat a connection to the host's address as its
+// own: the packet never reaches the runtime's outbound path, and with it neither
+// TLS interception nor a configured proxy. A nested agents-sandbox run hits this
+// every time, because the outer sandbox's guest address comes from the same
+// default pool.
+var hostInterfaceAddresses = discoverHostAddresses
+
+// discoverHostAddresses enumerates the host's interface addresses.
+func discoverHostAddresses() ([]netip.Addr, error) {
+	interfaceAddresses, err := interfaceAddrs()
 	if err != nil {
 		return nil, fmt.Errorf("list the host's interface addresses: %w", err)
 	}
+	return usableInterfaceAddresses(interfaceAddresses), nil
+}
+
+// interfaceAddrs is a seam for the enumeration failure, which a real host cannot
+// be made to produce.
+var interfaceAddrs = net.InterfaceAddrs
+
+// usableInterfaceAddresses keeps the entries that carry an IP network. A host
+// reports address kinds the pool comparison cannot use, and an address that does
+// not parse is skipped rather than failing the whole enumeration.
+func usableInterfaceAddresses(interfaceAddresses []net.Addr) []netip.Addr {
 	addresses := make([]netip.Addr, 0, len(interfaceAddresses))
 	for _, interfaceAddress := range interfaceAddresses {
 		network, ok := interfaceAddress.(*net.IPNet)
@@ -67,7 +82,7 @@ var hostInterfaceAddresses = func() ([]netip.Addr, error) {
 		}
 		addresses = append(addresses, address.Unmap())
 	}
-	return addresses, nil
+	return addresses
 }
 
 // chooseGuestPools picks a pool per family that holds none of hostAddresses. A

@@ -115,7 +115,7 @@ func TestRunInShellAsideForCleanupReturnsStartFailure(t *testing.T) {
 func TestRunInShellAsideForCleanupReturnsTheCommandError(t *testing.T) {
 	root := t.TempDir()
 	binary := filepath.Join(root, "launcher")
-	if err := os.WriteFile(binary, []byte("#!/bin/sh\nprintf 'dev@vm:/workspace$ '\nsleep 0.3\n"), 0o700); err != nil {
+	if err := os.WriteFile(binary, []byte("#!/bin/sh\nprintf 'dev@vm:/workspace$ '\nread _line\n"), 0o700); err != nil {
 		t.Fatal(err)
 	}
 	context := &Context{
@@ -125,7 +125,14 @@ func TestRunInShellAsideForCleanupReturnsTheCommandError(t *testing.T) {
 	cause := errors.New("command failed")
 
 	code, session, outputComplete, err := runCleanupShell(context, "true",
-		func(shellCommandSession, string) (int, error) { return 7, cause })
+		func(shell shellCommandSession, _ string) (int, error) {
+			// The fixture blocks on read after its prompt, so the command releases it
+			// instead of racing its exit; the drain then has output to finish.
+			if writeErr := shell.Write([]byte("\n")); writeErr != nil {
+				t.Fatalf("release the cleanup shell fixture: %v", writeErr)
+			}
+			return 7, cause
+		})
 	if code != 7 || session == nil || !outputComplete || !errors.Is(err, cause) {
 		t.Errorf("cleanup shell = %d, %v, complete %v, %v; want 7, a session, complete output, and the command error",
 			code, session, outputComplete, err)
