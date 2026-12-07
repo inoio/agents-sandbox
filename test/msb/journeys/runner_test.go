@@ -90,36 +90,53 @@ func TestRunHarnessCellSchedulesParallelismAndReleasesItsSlot(t *testing.T) {
 			parallel := false
 			ran := false
 			slots := driver.NewSlotPool(1, t.Logf)
-			runHarnessCell(Journey{SerialHarnesses: serial}, func() { parallel = true }, slots, t, func() {
-				ran = true
-				if held := slots.Held(); held != 1 || parallel == serial {
-					t.Errorf("held slots %d, parallel %t, serial %t", held, parallel, serial)
+			t.Run("cell", func(t *testing.T) {
+				runHarnessCell(Journey{SerialHarnesses: serial}, func() { parallel = true }, slots, t, func() {
+					ran = true
+					if held := slots.Held(); held != 1 || parallel == serial {
+						t.Errorf("held slots %d, parallel %t, serial %t", held, parallel, serial)
+					}
+				})
+				if held := slots.Held(); held != 1 {
+					t.Errorf("held slots after the cell body = %d, want 1 until its cleanup runs", held)
 				}
 			})
 			if !ran || slots.Held() != 0 {
-				t.Fatalf("ran %t, held slots %d; want execution and a released slot", ran, slots.Held())
+				t.Fatalf(
+					"ran %t, held slots %d; want execution and a slot released by the cell's cleanup",
+					ran,
+					slots.Held(),
+				)
 			}
 		})
 	}
 }
 
-// TestRunHarnessCellHoldsItsSlotUntilTheCellReturns pins that the cell keeps
-// its slot for its whole life: a deferred step (a harness's teardown) still
-// runs with the slot held, and only the cell's return frees it, so a parallel
-// journey never overlaps another cell's teardown.
-func TestRunHarnessCellHoldsItsSlotUntilTheCellReturns(t *testing.T) {
+// TestRunHarnessCellHoldsItsSlotThroughTheCellCleanup pins that the slot is
+// released by a cleanup registered before the cell's body: the body's own
+// teardown (a launcher close, image and worktree cleanup) still runs with the
+// slot held, and only then does it free, so two cells never overlap one's
+// teardown with the other's boot.
+func TestRunHarnessCellHoldsItsSlotThroughTheCellCleanup(t *testing.T) {
 	slots := driver.NewSlotPool(1, t.Logf)
-	heldDuringTeardown := -1
+	heldDuringTeardown, heldDuringCleanup := -1, -1
 
-	runHarnessCell(Journey{}, func() {}, slots, t, func() {
-		defer func() { heldDuringTeardown = slots.Held() }()
+	t.Run("cell", func(t *testing.T) {
+		runHarnessCell(Journey{}, func() {}, slots, t, func() {
+			defer func() { heldDuringTeardown = slots.Held() }()
+			t.Cleanup(func() { heldDuringCleanup = slots.Held() })
+		})
 	})
 
-	if heldDuringTeardown != 1 {
-		t.Errorf("held slots during the cell's teardown = %d, want 1", heldDuringTeardown)
+	if heldDuringTeardown != 1 || heldDuringCleanup != 1 {
+		t.Errorf(
+			"held slots during the cell's teardown = %d and cleanup = %d, want 1 for both",
+			heldDuringTeardown,
+			heldDuringCleanup,
+		)
 	}
 	if held := slots.Held(); held != 0 {
-		t.Errorf("held slots after the cell returned = %d, want 0", held)
+		t.Errorf("held slots after the cell's cleanups = %d, want 0", held)
 	}
 }
 

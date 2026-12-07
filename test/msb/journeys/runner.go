@@ -18,6 +18,7 @@ type journeyTB interface {
 	Errorf(format string, args ...any)
 	Fatalf(format string, args ...any)
 	Skipf(format string, args ...any)
+	Cleanup(cleanup func())
 }
 
 // slotAcquirer is the part of the memory-gated pool the runner uses.
@@ -28,7 +29,10 @@ type slotAcquirer interface {
 // runHarnessCell schedules one harness within its journey: it takes a slot from
 // the memory-gated pool, so a cell only starts a VM when the host can hold it.
 // A serial journey finishes each cell, including its subtest cleanup, before
-// the next starts, and the cell holds its slot for its whole life.
+// the next starts, and the cell holds its slot for its whole life: the release
+// is registered before the cell's body, so the body's own cleanups (a launcher
+// close, image and worktree cleanup) run first under cleanups' last-in-first-out
+// order, and only then does the slot free.
 func runHarnessCell(journey Journey, parallel func(), slots slotAcquirer, tb journeyTB, run func()) {
 	if !journey.SerialHarnesses {
 		parallel()
@@ -38,7 +42,7 @@ func runHarnessCell(journey Journey, parallel func(), slots slotAcquirer, tb jou
 		tb.Fatalf("acquire a harness slot: %v", err)
 		return
 	}
-	defer release()
+	tb.Cleanup(release)
 	run()
 }
 
