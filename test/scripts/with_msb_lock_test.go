@@ -176,7 +176,10 @@ func TestWithMsbLock(t *testing.T) {
 // TestWithMsbLockHostileFiles pins that a guest-writable lock directory cannot
 // block the wrapper or write through a link: a FIFO (directly or through a
 // symlink), a dangling symlink, or an oversized heartbeat is unreadable, and the
-// lock is refused as stale without creating the link's target.
+// lock is refused as stale without creating the link's target. The symlink cases
+// split the guards: a link to a host file pins read_bounded's own symlink check,
+// while the link-to-FIFO and dangling-link cases pin the regular-file test and
+// the absence of a hang.
 func TestWithMsbLockHostileFiles(t *testing.T) {
 	t.Parallel()
 
@@ -212,7 +215,7 @@ func TestWithMsbLockHostileFiles(t *testing.T) {
 			},
 		},
 		{
-			name: "symlink to a FIFO owner",
+			name: "symlink to a FIFO owner is not opened",
 			mutate: func(t *testing.T, lock string) {
 				t.Helper()
 				target := filepath.Join(lock, "fifo-target")
@@ -229,7 +232,7 @@ func TestWithMsbLockHostileFiles(t *testing.T) {
 			},
 		},
 		{
-			name: "dangling symlink owner",
+			name: "dangling symlink owner does not create its target",
 			mutate: func(t *testing.T, lock string) {
 				t.Helper()
 				path := filepath.Join(lock, "owner")
@@ -274,7 +277,7 @@ func TestWithMsbLockHostileFiles(t *testing.T) {
 			},
 		},
 		{
-			name: "oversized heartbeat",
+			name: "oversized heartbeat is not read as a live beat",
 			mutate: func(t *testing.T, lock string) {
 				t.Helper()
 				if err := os.WriteFile(

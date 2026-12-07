@@ -125,14 +125,14 @@ fi
 # read_bounded prints at most limit bytes of a regular file, or nothing. The
 # lock directory is guest-writable, so every read of it must reject FIFOs and
 # symlinks and cap the bytes: an unbounded read could block or exhaust the
-# caller. A symlink is refused before the open because the read-write open below
-# is O_CREAT, and following a dangling link would create an empty file at its
-# target (a host path) that the byte cap does not bound. The read-write open is
-# deliberate: a read-only open blocks on a FIFO until a writer appears, and bash
-# exposes neither O_NONBLOCK nor O_NOFOLLOW (macOS dd rejects iflag=nonblock, so
-# dd cannot replace it there). What remains is a same-user race: a path swapped
-# for a link between the check and the open can still create an empty target or
-# read a host file, though the read stays capped at limit bytes.
+# caller. A symlink is refused before the open so a link to a host file is never
+# read at all; the regular-file test then keeps a FIFO (including a link that
+# resolves to one) from being opened. The read-write open is deliberate: a
+# read-only open blocks on a FIFO until a writer appears, and bash exposes
+# neither O_NONBLOCK nor O_NOFOLLOW (macOS dd rejects iflag=nonblock, so dd
+# cannot replace it there). What remains is a same-user race: a path swapped for
+# a link between the check and the open can still create an empty target or read
+# a host file, though the read stays capped at limit bytes.
 read_bounded() {
   local path=$1 limit=$2
   if [ -L "$path" ]; then
