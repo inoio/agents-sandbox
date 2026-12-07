@@ -35,7 +35,9 @@ read_if: Executing or resuming the msb target refactor; changing `test-msb*` tar
 ## Review Focus
 
 - **Cross-worktree resolution:** running `make test-msb` from a linked worktree and from the dev VM must name the same lock file (git common dir, not `--show-toplevel`).
-- **Stale lock after a kill:** a `SIGKILL` leaves the lock and heartbeat behind; a later run must take over once the heartbeat ages out, not wedge all msb work.
+- **Stale lock after a kill:** a `SIGKILL` leaves the lock and heartbeat behind. The next invocation exits `75` and
+  preserves the lock, naming the manual recovery: a human runs `rm -rf <lock>` after confirming no protected work
+  remains. No run takes over automatically.
 - **Empty-variable clobber:** `MSB_PARALLEL=` unset must not erase the dev VM's `AGENTS_SANDBOX_MSB_PARALLEL`.
 - **CI drift:** the hosted workflow must keep the nested tuning and the SDK coverage after the target rename, and its retry/comments must name the new targets.
 - **Effective env path and memory:** the dev VM boots from the shared project config; the values must land in the `.agents-sandbox/env` the launcher actually injects, and the parallel value must match that VM's memory (P4 at 12/16 GiB, treated as equivalent; P2 at the repo's 8 GiB default).

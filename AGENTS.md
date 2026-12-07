@@ -96,8 +96,10 @@ Common development commands (run from the Go module root):
   when `nested-virt` is enabled. A target selects only the suite and the cache; the nested-guest tuning comes from
   `AGENTS_SANDBOX_MSB_*` in the environment (this VM's `.agents-sandbox/env` carries it, a host run leaves it unset), and
   every msb make target takes one per-checkout lock so a host run and an in-sandbox run cannot contend. A direct
-  `go test -tags msb` run bypasses the lock. A dev VM created before the `AGENTS_SANDBOX_MSB_*` env change must be
-  recreated before it carries the nested tuning. Excluded from
+  `go test -tags msb` run bypasses the lock. The launcher bakes the values into a VM at creation from its
+  project config, which in this bare layout is the bare root's `.agents-sandbox/env` (a symlink to the `config`
+  worktree's copy, not a worktree-local file): put them there first, then recreate a dev VM created before the
+  `AGENTS_SANDBOX_MSB_*` env change; recreating one while the file lacks them still boots with host defaults. Excluded from
   `make check`/`make test` via the `msb` build tag; `make compile-all` still compiles it. Run one (or a single test via
   `CGO_ENABLED=1 go test -tags msb -run <Test> ./internal/sandbox/msb/`).
 - `make lint`/`golangci-lint run` — run the linter over the `integration`, `msb`, and `microsandbox_ffi_path`

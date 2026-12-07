@@ -38,8 +38,10 @@ KVM host, or in the development VM when `nested-virt` is enabled; the runner-ima
 interception CA automatically, so no base-image patch is needed. The host-vs-sandbox tuning is owned by the
 environment, not by a target: `AGENTS_SANDBOX_MSB_PARALLEL`, `..._VM_CPUS`, `..._TIMEOUT_FACTOR`,
 `..._DOCKER_READY_TIMEOUT`, and `..._DAEMON_READY_TIMEOUT` come from the dev VM's `.agents-sandbox/env` and are
-exported by the hosted workflow, while a host run leaves them unset and keeps the memory-derived parallel count. A
-dev VM created before these values existed does not carry them: recreate it before relying on the nested tuning.
+exported by the hosted workflow, while a host run leaves them unset and keeps the memory-derived parallel count. The
+launcher reads the project config, which in the bare layout is the bare root's `.agents-sandbox/env` (a symlink to the
+`config` worktree's copy, not a worktree-local file), and bakes it into a VM at creation: put the values there first,
+then recreate a dev VM created before them; recreating one while the file lacks them still boots with host defaults.
 Every target runs under `scripts/with-msb-lock.sh` (see "Per-checkout run lock" below). The KVM guest's `make kvm-run`
 still drives `make test-msb-in-vm`, now a deprecated wrapper that sets the old nested preset and calls `make test-msb`.
 `make compile-all` compiles it (`-tags 'integration msb'`) so a tagged-only compile regression is caught on every PR.
