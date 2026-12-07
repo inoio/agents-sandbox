@@ -11,6 +11,8 @@ import (
 	"testing"
 	"time"
 
+	gogit "github.com/go-git/go-git/v5"
+
 	"github.com/inoio/agents-sandbox/internal/agent"
 	"github.com/inoio/agents-sandbox/internal/git"
 	"github.com/inoio/agents-sandbox/internal/sandbox/naming"
@@ -157,6 +159,52 @@ func TestHarnessRunnerImageTagsAllMissing(t *testing.T) {
 	}
 	if len(tags) != 0 {
 		t.Errorf("tags = %v, want none when no project dir resolves", tags)
+	}
+}
+
+func TestCleanupRunnerImageTagsUsesCapturedTagAfterGitDirectoryChanges(t *testing.T) {
+	root := t.TempDir()
+	projectDir := ProjectDir(root, "captured-image")
+	if err := os.MkdirAll(projectDir, 0o750); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := gogit.PlainInit(projectDir, false); err != nil {
+		t.Fatal(err)
+	}
+	capturedTag, err := RunnerImageTagForProject(projectDir, "opencode")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := tagFor(t, projectDir, "opencode"); capturedTag != want {
+		t.Fatalf("captured tag = %q, want %q", capturedTag, want)
+	}
+	if err := os.RemoveAll(filepath.Join(projectDir, ".git")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(filepath.Join(projectDir, ".git-alt"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(projectDir, ".git"), []byte("gitdir: .git-alt\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	changedTag, err := RunnerImageTagForProject(projectDir, "opencode")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if changedTag == capturedTag {
+		t.Fatalf("fixture retained tag %q after Git directory changed to %q", capturedTag, changedTag)
+	}
+
+	var removedTags []string
+	originalRemoveDockerImage := removeDockerImage
+	t.Cleanup(func() { removeDockerImage = originalRemoveDockerImage })
+	removeDockerImage = func(_ []string, tag string) ([]byte, error) {
+		removedTags = append(removedTags, tag)
+		return nil, nil
+	}
+	CleanupRunnerImageTags(&recordingTB{TB: t}, root, []string{capturedTag})
+	if !slices.Equal(removedTags, []string{capturedTag}) {
+		t.Errorf("removed tags = %v, want the captured pre-build tag %q", removedTags, capturedTag)
 	}
 }
 

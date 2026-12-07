@@ -1,10 +1,13 @@
 package journeys
 
 import (
+	"errors"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
+	"time"
 )
 
 // launchShellCommand reports a shell that exits before its prompt, so a caller
@@ -25,5 +28,167 @@ func TestLaunchShellCommandReportsAMissingPrompt(t *testing.T) {
 	}
 	if !strings.Contains(err.Error(), shellPromptMarker) && !strings.Contains(err.Error(), "exited") {
 		t.Errorf("error = %v, want the missing-prompt or early-exit reason", err)
+	}
+}
+
+type fakeShellCommandSession struct {
+	exited    bool
+	writeErr  error
+	waitCode  int
+	waitErr   error
+	waitCalls int
+}
+
+func (session *fakeShellCommandSession) HasExited() bool { return session.exited }
+
+func (session *fakeShellCommandSession) Write([]byte) error { return session.writeErr }
+
+func (*fakeShellCommandSession) OutputTail() string { return "fake shell output" }
+
+func (session *fakeShellCommandSession) WaitExit(time.Duration) (int, error) {
+	session.waitCalls++
+	return session.waitCode, session.waitErr
+}
+
+func TestRunShellCommandReturnsInputFailureWithoutWaiting(t *testing.T) {
+	cause := errors.New("terminal write failed")
+	session := &fakeShellCommandSession{writeErr: cause, waitCode: 7}
+
+	code, err := runShellCommand(session, "true")
+	if code != 0 || !errors.Is(err, cause) {
+		t.Errorf("runShellCommand = %d, %v; want zero and the input error", code, err)
+	}
+	if session.waitCalls != 0 {
+		t.Errorf("WaitExit called %d times after input failed, want none", session.waitCalls)
+	}
+}
+
+func TestRunShellCommandReturnsWaitFailure(t *testing.T) {
+	cause := errors.New("process wait failed")
+	session := &fakeShellCommandSession{exited: true, waitCode: 7, waitErr: cause}
+
+	code, err := runShellCommand(session, "true")
+	if code != 7 || !errors.Is(err, cause) {
+		t.Errorf("runShellCommand = %d, %v; want exit 7 and the wait error", code, err)
+	}
+	if session.waitCalls != 1 {
+		t.Errorf("WaitExit called %d times, want once", session.waitCalls)
+	}
+}
+
+func TestRunInShellReturnsCommandFailure(t *testing.T) {
+	root := t.TempDir()
+	binary := filepath.Join(root, "launcher")
+	if err := os.WriteFile(binary, []byte("#!/bin/sh\nexit 0\n"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	context := &Context{
+		TB: t, Root: root, Home: t.TempDir(), Project: root, Binary: binary,
+		Agent: opencode2AgentName, Harness: opencode2Harness,
+	}
+	cause := errors.New("journey shell command failed")
+
+	code, session, err := runInShellWithCommandRunner(
+		context,
+		"true",
+		func(shellCommandSession, string) (int, error) { return 0, cause },
+	)
+	if code != 0 || session == nil || !errors.Is(err, cause) {
+		t.Errorf("runInShell = %d, %v, %v; want zero, a session, and the command error", code, session, err)
+	}
+}
+
+func TestRunInShellAsideForCleanupReturnsStartFailure(t *testing.T) {
+	root, home, project := t.TempDir(), t.TempDir(), t.TempDir()
+	context := &Context{
+		Root: root, Home: home, Project: project, Agent: opencode2AgentName,
+		Binary: filepath.Join(t.TempDir(), "missing-launcher"), Harness: opencode2Harness,
+	}
+
+	code, session, err := runInShellAsideForCleanup(context, "true")
+	if code != 0 || session != nil || err == nil || !errors.Is(err, os.ErrNotExist) ||
+		!strings.Contains(err.Error(), "start cleanup shell") {
+		t.Errorf("cleanup shell start = %d, %v, %v; want zero, nil, wrapped start error", code, session, err)
+	}
+}
+
+func TestRunInShellAsideForCleanupReturnsTheCommandError(t *testing.T) {
+	root := t.TempDir()
+	binary := filepath.Join(root, "launcher")
+	if err := os.WriteFile(binary, []byte("#!/bin/sh\nexit 0\n"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	context := &Context{
+		Root: root, Home: t.TempDir(), Project: t.TempDir(), Binary: binary,
+		Agent: opencode2AgentName, Harness: opencode2Harness,
+	}
+	cause := errors.New("command failed")
+
+	code, session, outputComplete, err := runCleanupShell(context, "true",
+		func(shellCommandSession, string) (int, error) { return 7, cause })
+	if code != 7 || session == nil || !outputComplete || !errors.Is(err, cause) {
+		t.Errorf("cleanup shell = %d, %v, complete %v, %v; want 7, a session, complete output, and the command error",
+			code, session, outputComplete, err)
+	}
+	if context.Session != nil || len(context.Clients) != 0 {
+		t.Errorf("cleanup shell changed the journey clients: %v, %v", context.Session, context.Clients)
+	}
+}
+
+type recordingCleanupShell struct {
+	fakeShellCommandSession
+
+	calls        []string
+	grace        time.Duration
+	drainStalled bool
+}
+
+func (session *recordingCleanupShell) DrainOutput(grace time.Duration) bool {
+	session.calls = append(session.calls, "drain")
+	session.grace = grace
+	return !session.drainStalled
+}
+
+func (session *recordingCleanupShell) Close() {
+	session.calls = append(session.calls, "close")
+}
+
+func TestRunInShellAsideForCleanupDrainsOutputBeforeClosing(t *testing.T) {
+	for _, test := range []struct {
+		name         string
+		code         int
+		err          error
+		drainStalled bool
+	}{
+		{name: "command succeeds"},
+		{name: "command fails", code: 7, err: errors.New("cleanup shell command failed")},
+		{name: "drain stalls", drainStalled: true},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			session := &recordingCleanupShell{drainStalled: test.drainStalled}
+			code, outputComplete, err := finishCleanupShell(
+				session,
+				"cleanup",
+				func(passedSession shellCommandSession, command string) (int, error) {
+					if passedSession != session || command != "cleanup" {
+						t.Errorf("run command = %v, %q; want the cleanup session and command", passedSession, command)
+					}
+					session.calls = append(session.calls, "run")
+					return test.code, test.err
+				},
+			)
+			if code != test.code || !errors.Is(err, test.err) {
+				t.Errorf("cleanup shell = %d (%v), want %d (%v)", code, err, test.code, test.err)
+			}
+			if outputComplete == test.drainStalled {
+				t.Errorf("cleanup shell output complete = %v, want %v", outputComplete, !test.drainStalled)
+			}
+			if want := []string{"run", "drain", "close"}; !slices.Equal(session.calls, want) {
+				t.Errorf("cleanup shell calls = %v, want %v", session.calls, want)
+			}
+			if want := scaled(worktreeLineTimeout); session.grace != want {
+				t.Errorf("drain grace = %s, want %s", session.grace, want)
+			}
+		})
 	}
 }
