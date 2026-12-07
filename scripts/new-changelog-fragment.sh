@@ -59,16 +59,18 @@ if [[ -e "$destination" ]]; then
 fi
 
 mkdir -p "$root/changelog.d"
-# noclobber makes the redirect itself the final check: a fragment another
-# invocation created after the existence check above stays intact, and this one
-# exits non-zero instead of truncating it. Run the write in a fresh, minimal bash
-# rather than a subshell of the inherited one: many bash builds (Debian's, and
-# so CI's) did not inherit errexit there until 4.4, and the failure this guards
-# must abort the script, not just the write.
-# shellcheck disable=SC2016 # the bash -c body's $1 and $2 are that shell's positional arguments
-if ! env -u BASH_ENV bash -c 'set -o noclobber && printf "%s\n" "$1" >"$2"' \
-  new-changelog-fragment "$text" "$destination" 2>/dev/null; then
+# Write the whole fragment to a temporary file and publish it by hard-linking:
+# link fails when the destination exists, so an intervening fragment stays
+# intact, and an interrupted write leaves nothing at the final path to be
+# mistaken for a complete fragment.
+temporary="$(mktemp "$root/changelog.d/.new-changelog-fragment.XXXXXX")"
+trap 'rm -f "$temporary"' EXIT
+printf '%s\n' "$text" >"$temporary"
+chmod 644 "$temporary"
+if ! ln "$temporary" "$destination" 2>/dev/null; then
   printf '%s: already exists: %s\n' "$(basename "$0")" "$destination" >&2
   exit 1
 fi
+rm -f "$temporary"
+trap - EXIT
 printf '%s\n' "$destination"

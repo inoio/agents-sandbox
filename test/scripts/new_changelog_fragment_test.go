@@ -3,7 +3,6 @@ package scripts
 import (
 	"os"
 	"path/filepath"
-	"strconv"
 	"testing"
 
 	"github.com/inoio/agents-sandbox/internal/testutil"
@@ -120,10 +119,12 @@ func TestNewChangelogFragment(t *testing.T) {
 		// The script checks for the fragment, then creates changelog.d, then
 		// writes. Redefine mkdir in the sourcing shell so it plants the fragment
 		// the check just missed, the way a concurrent invocation would.
-		wrapper := writeRaceWrapper(t, script, destination)
+		wrapper := writeRaceWrapper(t)
 
 		result := RunScript(t, repo, map[string]string{
 			"NEW_CHANGELOG_FRAGMENT_FAKE_GH": "fail",
+			"NEW_CHANGELOG_FRAGMENT_SCRIPT":  script,
+			"NEW_CHANGELOG_FRAGMENT_DEST":    destination,
 			"PATH":                           binDir + string(os.PathListSeparator) + envOption("PATH"),
 		}, wrapper, "fixed", "Fix.", "700")
 
@@ -226,21 +227,22 @@ func runNewFragment(t *testing.T, repo, script, binDir, argvPath, latest string,
 }
 
 // writeRaceWrapper writes a bash script that sources the fragment helper with
-// mkdir redefined to create the directory and then plant destination, so the
-// helper's final write meets a fragment created after its existence check. The
-// script forwards its own arguments to the helper, so RunScript drives it like
-// the helper itself.
-func writeRaceWrapper(tb testing.TB, script, destination string) string {
+// mkdir redefined to create the directory and then plant the destination, so
+// the helper's final publication meets a fragment created after its existence
+// check. It reads both paths from the environment rather than embedding them in
+// shell source, and forwards its own arguments to the helper, so RunScript
+// drives it like the helper itself.
+func writeRaceWrapper(tb testing.TB) string {
 	tb.Helper()
 	path := filepath.Join(tb.TempDir(), "race.sh")
 	content := "#!/usr/bin/env bash\n" +
 		"set -euo pipefail\n" +
 		"mkdir() {\n" +
 		"  command mkdir \"$@\"\n" +
-		"  printf '%s\\n' 'raced (#700)' >" + strconv.Quote(destination) + "\n" +
+		"  printf '%s\\n' 'raced (#700)' >\"$NEW_CHANGELOG_FRAGMENT_DEST\"\n" +
 		"}\n" +
 		"export -f mkdir\n" +
-		"source " + strconv.Quote(script) + " \"$@\"\n"
+		"source \"$NEW_CHANGELOG_FRAGMENT_SCRIPT\" \"$@\"\n"
 	if err := os.WriteFile(path, []byte(content), 0o700); err != nil {
 		tb.Fatalf("write race wrapper: %v", err)
 	}
