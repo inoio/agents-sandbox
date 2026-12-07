@@ -398,8 +398,9 @@ stops once the directory no longer names it. A run that loses its lock to a take
 rather than continuing unlocked, with detection bounded by one heartbeat interval. On INT/TERM/HUP the wrapper
 terminates the command's whole process group, waits for it, escalates to `SIGKILL` after
 `MSB_RUN_LOCK_TERM_GRACE_SECONDS` (10 s), and releases the lock only after the tree is gone, keeping its heartbeat
-alive until then; on a normal exit it likewise waits for the command's process group (escalating after the same grace)
-before releasing. This serializes at a different level from the root lock
+alive until then; on a normal exit it likewise waits for the command's process group, escalating after the same grace,
+so a drain can take up to about twice the grace plus five seconds. A stale threshold at or below the heartbeat interval
+is warned about at startup, because a taken-over run now stops its own tree. This serializes at a different level from the root lock
 above: the root lock serializes runs that share one `AGENTS_SANDBOX_SMOKE_ROOT`, while the per-checkout lock also
 stops a host run and an in-sandbox run from starting VMs at the same time, which would otherwise oversubscribe the
 host's KVM and memory invisibly.

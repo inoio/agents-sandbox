@@ -101,9 +101,9 @@ Run the same targets here as on a host: `make test-msb`, `make test-msb-startup`
 timeout factor, and the parallel count sized to the VM's memory. The repo's tracked env ships
 `AGENTS_SANDBOX_MSB_PARALLEL=2` for its 8 GiB config default; on a 12–16 GiB VM raise it to 4 (the two
 memory sizes are equivalent for tuning; 16 GiB measured ~98 s at 4, against ~116–124 s at 2–3 on
-8 GiB). Nested guests are slower than host KVM. Every msb target takes a per-checkout lock, so a host
-run and an in-sandbox run of one checkout cannot contend; a held lock fails fast with `Error 75`,
-naming the owner.
+8 GiB). Nested guests are slower than host KVM. Every msb make target takes a per-checkout lock, so a
+host run and an in-sandbox run of one checkout cannot contend; a direct `go test -tags msb` run is not
+locked. A held lock fails fast with `Error 75`, naming the owner.
 
 ## Reused journey cache on a KVM host
 
