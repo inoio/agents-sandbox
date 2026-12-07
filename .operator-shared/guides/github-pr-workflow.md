@@ -106,9 +106,10 @@ reference.
 
 `make check-local-changes` runs the presence check (`changelog-presence`) locally before you push. It is
 the one thing the fast loop adds over `make check`, so when a finalizing `make check` follows, skip the
-loop and run the check on its own: `make changelog-presence` for uncommitted changes, or
-`make changelog-presence MODE=branch` once the branch has commits — the bare form inspects only the
-uncommitted tree against `HEAD`, so it passes with nothing uncommitted to look at. Add `BASE=<ref>` when
+loop and run the check on its own: `make changelog-presence` while the changes are uncommitted, or
+`make changelog-presence MODE=branch` once anything is committed — branch mode diffs the merge base
+against the working tree, so it sees committed and uncommitted changes together. Add `BASE=<ref>` when
 the branch is not based on `origin/main`, such as a stacked PR; a "base ref unresolvable" message means
-nothing was checked. Commit the fragment before either form: only committed files reach CI. The modes and
-what each diff includes are specified in `../specs/ci/quality-gates.md`.
+nothing was checked. Commit the fragment before you rely on CI, which sees only committed files: once a
+fragment is committed, the bare form no longer counts it, so switch to `MODE=branch`. The modes and what
+each diff includes are specified in `../specs/ci/quality-gates.md`.
