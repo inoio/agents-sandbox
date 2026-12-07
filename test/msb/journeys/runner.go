@@ -20,11 +20,16 @@ type journeyTB interface {
 	Skipf(format string, args ...any)
 }
 
+// slotAcquirer is the part of the memory-gated pool the runner uses.
+type slotAcquirer interface {
+	Acquire() (release func(), err error)
+}
+
 // runHarnessCell schedules one harness within its journey: it takes a slot from
 // the memory-gated pool, so a cell only starts a VM when the host can hold it.
 // A serial journey finishes each cell, including its subtest cleanup, before
 // the next starts, and the cell holds its slot for its whole life.
-func runHarnessCell(journey Journey, parallel func(), slots *driver.SlotPool, tb journeyTB, run func()) {
+func runHarnessCell(journey Journey, parallel func(), slots slotAcquirer, tb journeyTB, run func()) {
 	if !journey.SerialHarnesses {
 		parallel()
 	}

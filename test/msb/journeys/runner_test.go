@@ -43,6 +43,11 @@ func (r *recordingTB) Cleanup(cleanup func()) {
 	r.cleanups = append(r.cleanups, cleanup)
 }
 
+// slotAcquireFunc stands in for the memory-gated pool in a runner test.
+type slotAcquireFunc func() (func(), error)
+
+func (f slotAcquireFunc) Acquire() (func(), error) { return f() }
+
 // fixedClock advances one second per call, so step durations are predictable.
 func fixedClock() func() time.Time {
 	current := time.Unix(0, 0)
@@ -115,6 +120,30 @@ func TestRunHarnessCellHoldsItsSlotUntilTheCellReturns(t *testing.T) {
 	}
 	if held := slots.Held(); held != 0 {
 		t.Errorf("held slots after the cell returned = %d, want 0", held)
+	}
+}
+
+// TestRunHarnessCellFailsTheTestWhenItCannotAcquireASlot pins that a refused
+// slot ends the cell: the runner reports the failure through Fatalf and runs
+// neither the cell nor the release the failed acquire never granted.
+func TestRunHarnessCellFailsTheTestWhenItCannotAcquireASlot(t *testing.T) {
+	tb := &recordingTB{}
+	released, ran := false, false
+	slots := slotAcquireFunc(func() (func(), error) {
+		return func() { released = true }, driver.ErrMemoryGate
+	})
+
+	runHarnessCell(Journey{}, func() {}, slots, tb, func() { ran = true })
+
+	if len(tb.fatals) != 1 || !strings.Contains(tb.fatals[0], "acquire a harness slot") ||
+		!strings.Contains(tb.fatals[0], driver.ErrMemoryGate.Error()) {
+		t.Errorf("fatals = %q, want one naming the failed slot acquire", tb.fatals)
+	}
+	if ran {
+		t.Error("the cell ran without holding a slot")
+	}
+	if released {
+		t.Error("the failed acquire's release was called")
 	}
 }
 

@@ -75,7 +75,7 @@ func hostAvailableMemoryMiB() int {
 // wait budget expires. A grant returns a release the caller must call; a failed
 // Acquire returns no release.
 func (p *SlotPool) Acquire() (func(), error) {
-	deadline := time.Now().Add(p.wait)
+	budget := time.After(p.wait)
 	for {
 		if p.tryGrant() {
 			return p.releaseFunc(), nil
@@ -90,15 +90,9 @@ func (p *SlotPool) Acquire() (func(), error) {
 			}
 			return nil, p.gateError("cannot fit one smoke VM")
 		}
-		remaining := time.Until(deadline)
-		if remaining <= 0 {
-			return nil, p.gateError("waited the whole budget for a release")
-		}
-		timer := time.NewTimer(remaining)
 		select {
 		case <-notify:
-			timer.Stop()
-		case <-timer.C:
+		case <-budget:
 			return nil, p.gateError("waited the whole budget for a release")
 		}
 	}

@@ -2,6 +2,7 @@ package driver
 
 import (
 	"errors"
+	"fmt"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -101,6 +102,55 @@ func mustAcquire(t *testing.T, pool *SlotPool) func() {
 	return release
 }
 
+// TestSlotPoolWaitBudgetPinsTheDefault pins the shipped budget as a concrete
+// duration, not against the constant it is derived from: a shorter or longer
+// literal would still equal itself.
+func TestSlotPoolWaitBudgetPinsTheDefault(t *testing.T) {
+	if got := slotPoolWaitBudget; got != 1800*time.Second {
+		t.Errorf("slotPoolWaitBudget = %s, want 1800s (30m)", got)
+	}
+}
+
+// TestSlotPoolRaisesTheLimitToAtLeastOne pins the floor on the limit: a
+// non-positive limit must still admit one harness, or the suite could never
+// start a VM.
+func TestSlotPoolRaisesTheLimitToAtLeastOne(t *testing.T) {
+	for _, limit := range []int{0, -2} {
+		t.Run(fmt.Sprintf("limit=%d", limit), func(t *testing.T) {
+			pool := newTestSlotPool(t, limit, scriptedMemoryMiB(64*1024))
+
+			release := mustAcquire(t, pool)
+
+			if held := pool.Held(); held != 1 {
+				t.Errorf("held slots with limit %d = %d, want the one floor grant", limit, held)
+			}
+			release()
+		})
+	}
+}
+
+// TestSlotPoolLogsEachGrant pins the per-grant line the suite log shows: the
+// slot's ordinal, the limit, and the memory figure the grant was sized from.
+func TestSlotPoolLogsEachGrant(t *testing.T) {
+	var lines []string
+	pool := newSlotPool(2, scriptedMemoryMiB(9*1024).source, time.Minute, func(format string, args ...any) {
+		lines = append(lines, fmt.Sprintf(format, args...))
+	})
+
+	first := mustAcquire(t, pool)
+	second := mustAcquire(t, pool)
+
+	want := []string{
+		"memory gate: slot 1/2 (available 9216 MiB)",
+		"memory gate: slot 2/2 (available 9216 MiB)",
+	}
+	if strings.Join(lines, "\n") != strings.Join(want, "\n") {
+		t.Errorf("grant log = %q, want %q", lines, want)
+	}
+	first()
+	second()
+}
+
 func TestSlotPoolGrantsTheCapAndBlocksTheNext(t *testing.T) {
 	pool := newTestSlotPool(t, 2, scriptedMemoryMiB(64*1024))
 	first := mustAcquire(t, pool)
@@ -159,9 +209,9 @@ func TestSlotPoolRefusesImmediatelyWhenNothingFits(t *testing.T) {
 	if !errors.Is(err, ErrMemoryGate) || release != nil {
 		t.Fatalf("Acquire = (%v, %v), want ErrMemoryGate and no release", release != nil, err)
 	}
-	for _, want := range []string{"1536", "3072"} {
+	for _, want := range []string{"1536", "3072", "3584 MiB needed"} {
 		if !strings.Contains(err.Error(), want) {
-			t.Errorf("error %q does not name %s MiB", err, want)
+			t.Errorf("error %q does not name %q", err, want)
 		}
 	}
 	if held := pool.Held(); held != 0 {
@@ -186,16 +236,29 @@ func TestSlotPoolWaitsForAReleaseRatherThanRefusing(t *testing.T) {
 func TestSlotPoolGivesUpWaitingAfterTheBudget(t *testing.T) {
 	const budget = 20 * time.Millisecond
 	pool := newSlotPool(1, scriptedMemoryMiB(64*1024).source, budget, t.Logf)
-	defer mustAcquire(t, pool)()
+	held := mustAcquire(t, pool)
+	defer held()
 
 	started := time.Now()
-	release, err := pool.Acquire()
-
-	if !errors.Is(err, ErrMemoryGate) || release != nil {
-		t.Fatalf("the blocked Acquire = (%v, %v), want ErrMemoryGate after the budget", release != nil, err)
-	}
-	if elapsed := time.Since(started); elapsed < budget {
-		t.Errorf("the acquire gave up after %s, before its %s budget", elapsed, budget)
+	waiting := startAcquire(t, pool)
+	select {
+	case err := <-waiting.err:
+		if !errors.Is(err, ErrMemoryGate) {
+			t.Fatalf("the blocked Acquire failed with %v, want ErrMemoryGate", err)
+		}
+		if !strings.Contains(err.Error(), "waited the whole budget for a release") {
+			t.Errorf("error %q does not name the expired wait budget", err)
+		}
+		if elapsed := time.Since(started); elapsed < budget {
+			t.Errorf("the acquire gave up after %s, before its %s budget", elapsed, budget)
+		}
+	case release := <-waiting.release:
+		release()
+		t.Fatal("the blocked Acquire was granted, want ErrMemoryGate after the budget")
+	case <-time.After(5 * time.Second):
+		// Without the budget branch the acquire keeps waiting for a release;
+		// the deferred release below would then grant it after this failure.
+		t.Fatal("the blocked Acquire never gave up waiting")
 	}
 	if held := pool.Held(); held != 1 {
 		t.Errorf("held slots = %d after the timeout, want the first slot alone", held)
