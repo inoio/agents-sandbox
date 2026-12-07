@@ -51,6 +51,15 @@ func BuildSecretsFromSpecs(
 	var secrets []msb.SecretEntry
 	for _, envVar := range envVars {
 		spec := specs[envVar]
+		if spec.AllowAnyHostDangerous {
+			ui.Warnf(
+				"Secret '%s' sets allow_any_host_dangerous, which is deprecated and eligible for removal in 0.10.0; "+
+					"list its host or hosts explicitly and remove the field "+
+					"('agents-sandbox config harden' rewrites a per-slug or project secret, and reports a "+
+					"generic-user-scope or hostless one).",
+				envVar,
+			)
+		}
 		if spec.Host == "" && len(spec.Hosts) == 0 && !spec.AllowAnyHostDangerous {
 			ui.Warnf("Secret '%s' has no hosts or allow_any_host_dangerous; dropping", envVar)
 			continue
@@ -134,6 +143,9 @@ func ParseSecretSpecLegacy(filename string, ui termio.Logger) map[string]SecretS
 // readSecretFile reads a secret file, warning about one that is too large or
 // changed since the project config was approved.
 func readSecretFile(filename string, ui termio.Logger) ([]byte, bool) {
+	if ui == nil {
+		ui = termio.DiscardLogger()
+	}
 	data, err := projectguard.ReadFile(filename, configread.ReadFile)
 	if err != nil {
 		if errors.Is(err, configread.ErrTooLarge) || errors.Is(err, projectguard.ErrNotApproved) {
@@ -184,6 +196,9 @@ func ParseSecretSpecYAML(filename string, ui termio.Logger) map[string]SecretSpe
 
 // ParseSecretSpecYAMLData parses the YAML secret file data read from filename.
 func ParseSecretSpecYAMLData(filename string, data []byte, ui termio.Logger) map[string]SecretSpec {
+	if ui == nil {
+		ui = termio.DiscardLogger()
+	}
 	specs := make(map[string]SecretSpec)
 	if err := yaml.Unmarshal(data, &specs); err != nil {
 		ui.Warnf("Parsing secret file '%s' as YAML: %v", filename, err)

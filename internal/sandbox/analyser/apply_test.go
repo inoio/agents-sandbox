@@ -8,9 +8,11 @@ import (
 	"strings"
 	"syscall"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/require"
 	"go.yaml.in/yaml/v4"
+	"golang.org/x/sys/unix"
 
 	"github.com/inoio/agents-sandbox/internal/agent"
 	"github.com/inoio/agents-sandbox/internal/configpaths"
@@ -119,7 +121,7 @@ func TestApplyManagedConfigWritesTheFile(t *testing.T) {
 	)
 
 	if results[0].Outcome != OutcomeApplied {
-		t.Fatalf("outcome = %q (%s); want applied", results[0].Outcome, results[0].Err)
+		t.Fatalf("outcome = %q (%s) note=%q; want applied", results[0].Outcome, results[0].Err, results[0].Note)
 	}
 	if *answered != 1 {
 		t.Errorf("the write asked %d prompts; want one", *answered)
@@ -724,6 +726,41 @@ func TestApplySecretSetsThePlaceholder(t *testing.T) {
 	}
 }
 
+// TestApplySecretKeepsACarriedPlaceholder pins that a write that names a
+// placeholder keeps it: a narrowing rewrites the declaration with the value the
+// user's agent config already sends, not the env-var default.
+func TestApplySecretKeepsACarriedPlaceholder(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	cp := configpaths.Get()
+	ui, _ := interactiveUI()
+
+	finding := Finding{
+		Kind:     KindConfig,
+		Evidence: Evidence{Summary: "static secret CUSTOM_TOKEN allows any host"},
+		Writes: []Write{{
+			Scope: ScopePerSlugUser,
+			Secret: &SecretWrite{
+				EnvVar:      "CUSTOM_TOKEN",
+				Hosts:       []string{"api.example"},
+				Placeholder: "msb-custom",
+				Source:      cp.UserSlugConfigDir(testSlug),
+			},
+		}},
+	}
+	results := Apply([]Finding{finding}, ApplyOptions{
+		Paths: cp, Slug: testSlug, UI: ui, Mode: options.ModeRun,
+		SecretValue: func(SecretWrite) (string, bool) { return "sk-secret", true },
+	})
+	if results[0].Outcome != OutcomeApplied {
+		t.Fatalf("outcome = %q (%s); want applied", results[0].Outcome, results[0].Err)
+	}
+
+	content := readFile(t, filepath.Join(cp.UserSlugConfigDir(testSlug), "env.secret.yaml"))
+	if !strings.Contains(content, "placeholder: msb-custom") {
+		t.Errorf("env.secret.yaml = %q; want the carried placeholder msb-custom", content)
+	}
+}
+
 func TestApplyProjectScopeIsGated(t *testing.T) {
 	t.Run("project scope extends the approval", func(t *testing.T) {
 		configpathstest.WithMockConfigPaths(t)
@@ -1315,7 +1352,7 @@ func TestApplyProjectSecretMoveKeepsTheApproval(t *testing.T) {
 	})
 
 	if results[0].Outcome != OutcomeApplied {
-		t.Fatalf("outcome = %q (%s); want applied", results[0].Outcome, results[0].Err)
+		t.Fatalf("outcome = %q (%s) note=%q; want applied", results[0].Outcome, results[0].Err, results[0].Note)
 	}
 	if !projectLayerApproved(t, cp) {
 		t.Error(
@@ -2840,6 +2877,72 @@ func TestApplyRevalidatesTheBindingUnderTheLock(t *testing.T) {
 	require.Contains(t, readFile(t, filepath.Join(scopeDir, "env.secret.yaml")), "sk-other-launcher")
 }
 
+// TestApplyReResolvesThePlaceholderUnderTheLock: a rewritten secret resolves its
+// placeholder from the source at apply time, so a placeholder changed while the
+// prompt was open is written current rather than stale.
+func TestApplyReResolvesThePlaceholderUnderTheLock(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	cp := configpaths.Get()
+	scopeDir := cp.UserSlugConfigDir(testSlug)
+	require.NoError(t, envsecret.WriteSecretSpec(scopeDir, "OPENAI_API_KEY", envsecret.SecretSpec{
+		Value: "sk-learned", Hosts: []string{"api.openai.com", "wide.example"}, Placeholder: "msb-before",
+	}))
+	restore := acquireApplyLock
+	acquireApplyLock = func(string, string) (func(), error) {
+		if err := envsecret.WriteSecretSpec(scopeDir, "OPENAI_API_KEY", envsecret.SecretSpec{
+			Value: "sk-learned", Hosts: []string{"api.openai.com", "wide.example"}, Placeholder: "msb-after",
+		}); err != nil {
+			return nil, err
+		}
+		return func() {}, nil
+	}
+	t.Cleanup(func() { acquireApplyLock = restore })
+
+	// The finding captured msb-before before the prompt; the plan rebuilt under
+	// the lock has to write what the source declares by then.
+	finding := staticSecretFinding([]string{"api.openai.com"})
+	finding.Kind = KindConfig
+	finding.Writes[0].Secret.Source = scopeDir
+	finding.Writes[0].Secret.Placeholder = "msb-before"
+	ui, _ := interactiveUI()
+	applyOptions := learnedSecretOptions(cp, ui)
+	applyOptions.SecretPlaceholder = func(write SecretWrite) (string, bool) {
+		specs := envsecret.ParseSecretSpecYAML(filepath.Join(write.Source, configpaths.EnvSecretFileName+".yaml"), ui)
+		placeholder := specs[write.EnvVar].Placeholder
+		return placeholder, placeholder != ""
+	}
+
+	results := Apply([]Finding{finding}, applyOptions)
+
+	require.Equal(t, OutcomeApplied, results[0].Outcome, "%+v", results[0])
+	written := readFile(t, filepath.Join(scopeDir, "env.secret.yaml"))
+	require.Contains(t, written, "placeholder: msb-after")
+	require.NotContains(t, written, "msb-before")
+	require.Equal(t, "msb-before", finding.Writes[0].Secret.Placeholder,
+		"the rebuilt plan leaves the finding's own write untouched")
+}
+
+// TestApplyKeepsTheCarriedPlaceholderWithoutAResolver: a session proposal has no
+// placeholder resolver, so the placeholder its finding carries is written as is.
+func TestApplyKeepsTheCarriedPlaceholderWithoutAResolver(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	cp := configpaths.Get()
+	scopeDir := cp.UserSlugConfigDir(testSlug)
+	require.NoError(t, envsecret.WriteSecretSpec(scopeDir, "OPENAI_API_KEY", envsecret.SecretSpec{
+		Value: "sk-learned", Hosts: []string{"api.openai.com", "wide.example"}, Placeholder: "msb-carried",
+	}))
+	finding := staticSecretFinding([]string{"api.openai.com"})
+	finding.Kind = KindConfig
+	finding.Writes[0].Secret.Source = scopeDir
+	finding.Writes[0].Secret.Placeholder = "msb-carried"
+	ui, _ := interactiveUI()
+
+	results := Apply([]Finding{finding}, learnedSecretOptions(cp, ui))
+
+	require.Equal(t, OutcomeApplied, results[0].Outcome, "%+v", results[0])
+	require.Contains(t, readFile(t, filepath.Join(scopeDir, "env.secret.yaml")), "placeholder: msb-carried")
+}
+
 // TestApplyLetsConfigHardenNarrowAUserSecret: a config harden narrowing reads
 // the value from the scope it rewrites (C2), so the binding rule does not
 // refuse it.
@@ -2882,7 +2985,9 @@ func TestApplyDecidesAConfigHardenInlineMove(t *testing.T) {
 }
 
 // TestApplyLetsConfigHardenMoveAProjectSecret: a C1 move removes the project
-// entry and adds the per-slug one, so the binding rule does not refuse it.
+// entry and adds the per-slug one, so the binding rule does not refuse it. The
+// same exemption covers C7's inline copy of that entry: its own write adds a
+// binding, but the same run's project removal is where the binding is decided.
 func TestApplyLetsConfigHardenMoveAProjectSecret(t *testing.T) {
 	configpathstest.WithMockConfigPaths(t)
 	cp := configpaths.Get()
@@ -2903,6 +3008,255 @@ func TestApplyLetsConfigHardenMoveAProjectSecret(t *testing.T) {
 	finding.Writes[0].Secret.EnvVar = "OPENAI_API_KEY"
 	finding.Kind = KindObservation
 	require.False(t, rewritesAnExistingSecret(finding, plan), "only config harden rewrites a secret in place")
+
+	inlinePlan := plannedWrite{
+		write:       Write{Scope: ScopePerSlugUser, Secret: &SecretWrite{EnvVar: "OPENAI_API_KEY", Source: "inline"}},
+		dir:         cp.UserSlugConfigDir(testSlug),
+		secretValue: "sk-learned",
+	}
+	finding.Kind = KindConfig
+	require.True(t, rewritesAnExistingSecret(finding, inlinePlan),
+		"C7's inline copy of the entry the same run moves is exempt too")
+	finding.Writes = finding.Writes[1:]
+	require.False(t, rewritesAnExistingSecret(finding, inlinePlan),
+		"without the project removal the inline copy is a new binding")
+}
+
+// TestApplyRefusesAMoveThatActivatesACustomPlaceholder pins the fail-closed check
+// on a project→per-slug move: when an agent config reaching the VM already
+// references the entry's custom placeholder, writing it at the shared per-slug
+// scope would substitute the secret there before the removal, so the move is
+// refused whole and the project entry stays.
+func TestApplyRefusesAMoveThatActivatesACustomPlaceholder(t *testing.T) {
+	for _, tc := range []struct {
+		name      string
+		reference string
+		refused   bool
+	}{
+		{name: "the token itself", reference: "msb-custom", refused: true},
+		{name: "a reference macro", reference: "${OPENAI_API_KEY}", refused: true},
+		{name: "a prose mention", reference: "see the docs on msb-customization", refused: false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			configpathstest.WithMockConfigPaths(t)
+			cp := configpaths.Get()
+			projectSecret := filepath.Join(cp.ProjectConfigDir(), configpaths.EnvSecretFileName+".yaml")
+			testutil.WriteFile(t, cp.ProjectConfigDir(), configpaths.EnvSecretFileName+".yaml",
+				"OPENAI_API_KEY:\n  value: sk-project\n  host: api.openai.com\n  placeholder: msb-custom\n")
+			agentDir := filepath.Join(cp.UserSlugConfigDir(testSlug), "opencode")
+			require.NoError(t, os.MkdirAll(agentDir, 0o750))
+			testutil.WriteFile(t, agentDir, "snippet.jsonc", `{"note":"`+tc.reference+`"}`)
+
+			finding := projectMoveFinding()
+			ui, _ := interactiveUI()
+			applyOptions := ApplyOptions{
+				Paths: cp, Slug: testSlug, CheckoutSlug: "checkout", UI: ui, Mode: options.ModeRun,
+				SecretValue: func(SecretWrite) (string, bool) { return "sk-project", true },
+			}
+			applyOptions.SecretPlaceholder = hardenPlaceholderResolver(applyOptions)
+			results := Apply([]Finding{finding}, applyOptions)
+
+			remaining, err := os.ReadFile(projectSecret)
+			require.NoError(t, err)
+			if tc.refused {
+				require.Equal(t, OutcomeSkipped, results[0].Outcome, "%+v", results[0])
+				require.Contains(t, results[0].Note, "already references it")
+				require.Contains(t, string(remaining), "sk-project", "the project entry must stay")
+				assertNoFile(t, filepath.Join(cp.UserSlugConfigDir(testSlug), configpaths.EnvSecretFileName+".yaml"))
+				return
+			}
+			require.Equal(t, OutcomeApplied, results[0].Outcome, "%+v", results[0])
+			require.NotContains(t, string(remaining), "sk-project")
+			moved := readFile(t, filepath.Join(cp.UserSlugConfigDir(testSlug), configpaths.EnvSecretFileName+".yaml"))
+			require.Contains(t, moved, "placeholder: msb-custom")
+		})
+	}
+}
+
+// hardenPlaceholderResolver is the placeholder resolver config harden wires: a
+// declaration at the finding's source is authoritative, its absent placeholder
+// included, and only a source that declares none falls through to the per-slug
+// and project scopes.
+func hardenPlaceholderResolver(opts ApplyOptions) func(SecretWrite) (string, bool) {
+	return func(write SecretWrite) (string, bool) {
+		declaration := func(dir string) (envsecret.SecretSpec, bool) {
+			specs := envsecret.ParseSecretSpecYAML(
+				filepath.Join(dir, configpaths.EnvSecretFileName+".yaml"),
+				termio.DiscardLogger(),
+			)
+			spec, declared := specs[write.EnvVar]
+			return spec, declared
+		}
+		if write.Source != "" {
+			if spec, declared := declaration(write.Source); declared {
+				return spec.Placeholder, true
+			}
+		}
+		for _, kind := range []configpaths.ScopeKind{configpaths.ScopeProject, configpaths.ScopePerSlugUser} {
+			for _, scope := range configpaths.ConfigScopes(opts.Paths, opts.Slug) {
+				if scope.Kind != kind {
+					continue
+				}
+				if spec, declared := declaration(scope.Dir); declared {
+					return spec.Placeholder, spec.Placeholder != ""
+				}
+			}
+		}
+		return "", false
+	}
+}
+
+// projectMoveFinding is C1's shape for OPENAI_API_KEY: the project removal plus
+// the per-slug addition, with the entry's placeholder on both.
+func projectMoveFinding() Finding {
+	//exhaustruct:ignore // a config finding reports no denial and no count
+	return Finding{
+		Kind:     KindConfig,
+		Evidence: Evidence{Summary: "static secret OPENAI_API_KEY is committed in the project scope"},
+		Writes: []Write{
+			{
+				Scope:  ScopeProject,
+				Secret: &SecretWrite{EnvVar: "OPENAI_API_KEY", Hosts: []string{"api.openai.com"}, Remove: true},
+				Target: "msb-custom",
+			},
+			{
+				Scope: ScopePerSlugUser,
+				Secret: &SecretWrite{
+					EnvVar: "OPENAI_API_KEY", Hosts: []string{"api.openai.com"}, Placeholder: "msb-custom",
+				},
+				Target: "msb-custom",
+			},
+		},
+	}
+}
+
+// TestApplyAllowsAMoveWithADefaultPlaceholder pins that the activation check is
+// limited to a custom placeholder: a moved entry with no `placeholder` declares
+// the env-var default, and its per-slug write cannot activate an older reference
+// that the move did not introduce.
+func TestApplyAllowsAMoveWithADefaultPlaceholder(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	cp := configpaths.Get()
+	testutil.WriteFile(t, cp.ProjectConfigDir(), configpaths.EnvSecretFileName+".yaml",
+		"OPENAI_API_KEY:\n  value: sk-project\n  host: api.openai.com\n")
+	agentDir := filepath.Join(cp.UserSlugConfigDir(testSlug), "opencode")
+	require.NoError(t, os.MkdirAll(agentDir, 0o750))
+	testutil.WriteFile(t, agentDir, "snippet.jsonc", `{"note":"${OPENAI_API_KEY}"}`)
+
+	finding := projectMoveFinding()
+	finding.Writes[0].Target = ""
+	finding.Writes[1].Secret.Placeholder = ""
+	finding.Writes[1].Target = ""
+	ui, _ := interactiveUI()
+	applyOptions := ApplyOptions{
+		Paths: cp, Slug: testSlug, CheckoutSlug: "checkout", UI: ui, Mode: options.ModeRun,
+		SecretValue: func(SecretWrite) (string, bool) { return "sk-project", true },
+	}
+	applyOptions.SecretPlaceholder = hardenPlaceholderResolver(applyOptions)
+	results := Apply([]Finding{finding}, applyOptions)
+
+	require.Equal(t, OutcomeApplied, results[0].Outcome, "%+v", results[0])
+}
+
+// TestPlaceholderReferencesWalksALinkCycleOnce pins that the walk shares one
+// visited set across every root: a directory symlink back to its parent neither
+// loops nor hides a later file, and a cycle whose target holds no reference ends.
+func TestPlaceholderReferencesWalksALinkCycleOnce(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	cp := configpaths.Get()
+	agentDir := filepath.Join(cp.UserSlugConfigDir(testSlug), "opencode")
+	require.NoError(t, os.MkdirAll(filepath.Join(agentDir, "nested"), 0o750))
+	require.NoError(t, os.Symlink(agentDir, filepath.Join(agentDir, "nested", "loop")))
+	testutil.WriteFile(t, agentDir, "nested.jsonc", `{"note":"msb-custom"}`)
+
+	found, err := placeholderReferences(cp, testSlug, "msb-custom", "OPENAI_API_KEY", "")
+	require.NoError(t, err)
+	require.Equal(t, filepath.Join(agentDir, "nested.jsonc"), found)
+}
+
+// TestPlaceholderReferencesDoesNotOpenAFifo pins that the walk skips a
+// non-regular entry instead of opening it: a reference-shaped pipe cannot block
+// the audit, and a regular file beside it is still scanned.
+func TestPlaceholderReferencesDoesNotOpenAFifo(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	cp := configpaths.Get()
+	agentDir := filepath.Join(cp.UserSlugConfigDir(testSlug), "opencode")
+	require.NoError(t, os.MkdirAll(agentDir, 0o750))
+	require.NoError(t, unix.Mkfifo(filepath.Join(agentDir, "a-pipe"), 0o600))
+
+	done := make(chan struct{})
+	var found string
+	var err error
+	go func() {
+		defer close(done)
+		found, err = placeholderReferences(cp, testSlug, "msb-custom", "OPENAI_API_KEY", "")
+	}()
+	select {
+	case <-done:
+	case <-time.After(5 * time.Second):
+		t.Fatal("the activation scan blocked on a FIFO")
+	}
+	require.NoError(t, err)
+	require.Empty(t, found, "a pipe holds no reference")
+
+	testutil.WriteFile(t, agentDir, "b-config.jsonc", `{"note":"msb-custom"}`)
+	found, err = placeholderReferences(cp, testSlug, "msb-custom", "OPENAI_API_KEY", "")
+	require.NoError(t, err)
+	require.Equal(t, filepath.Join(agentDir, "b-config.jsonc"), found)
+}
+
+// TestPlaceholderReferencesFollowsAFileSymlink pins that a symlink to a regular
+// file outside the tree is still scanned, as the config merge reads it.
+func TestPlaceholderReferencesFollowsAFileSymlink(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	cp := configpaths.Get()
+	agentDir := filepath.Join(cp.UserSlugConfigDir(testSlug), "opencode")
+	require.NoError(t, os.MkdirAll(agentDir, 0o750))
+	target := filepath.Join(t.TempDir(), "config.jsonc")
+	testutil.WritePath(t, target, `{"note":"msb-custom"}`)
+	require.NoError(t, os.Symlink(target, filepath.Join(agentDir, "linked.jsonc")))
+
+	found, err := placeholderReferences(cp, testSlug, "msb-custom", "OPENAI_API_KEY", "")
+	require.NoError(t, err)
+	require.Equal(t, filepath.Join(agentDir, "linked.jsonc"), found)
+}
+
+// TestPlaceholderReferencesSkipsProseAndSecretFiles pins what the activation scan
+// reads: a Markdown instruction file and the scope's secret files are no
+// reference, while an agent config file is, and a token matches only whole.
+func TestPlaceholderReferencesSkipsProseAndSecretFiles(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	cp := configpaths.Get()
+	agentDir := filepath.Join(cp.UserSlugConfigDir(testSlug), "opencode")
+	require.NoError(t, os.MkdirAll(agentDir, 0o750))
+	testutil.WriteFile(t, agentDir, "AGENTS.md", "Use msb-custom here.")
+	if found, err := placeholderReferences(
+		cp,
+		testSlug,
+		"msb-custom",
+		"OPENAI_API_KEY",
+		"",
+	); err != nil ||
+		found != "" {
+		t.Fatalf("Markdown reference = %q, %v; want none", found, err)
+	}
+
+	testutil.WriteFile(t, agentDir, "snippet.jsonc", `{"note":"xmsb-customization"}`)
+	if found, err := placeholderReferences(
+		cp,
+		testSlug,
+		"msb-custom",
+		"OPENAI_API_KEY",
+		"",
+	); err != nil ||
+		found != "" {
+		t.Fatalf("substring reference = %q, %v; want none", found, err)
+	}
+
+	testutil.WriteFile(t, agentDir, "snippet.jsonc", `{"note":"msb-custom"}`)
+	found, err := placeholderReferences(cp, testSlug, "msb-custom", "OPENAI_API_KEY", "")
+	require.NoError(t, err)
+	require.Equal(t, filepath.Join(agentDir, "snippet.jsonc"), found)
 }
 
 // TestApplyRefusesToMoveAUserSecretToAnotherHost: a learned secret that names a
@@ -3061,12 +3415,65 @@ func TestApplyKeepsTheUsersStepWhenTheSecretIsReused(t *testing.T) {
 	require.Contains(t, results[0].Note, "Replace the inline value.")
 }
 
+// TestApplyReuseNamesTheConfirmedPlaceholder pins that a replayed inline move
+// whose declaration already matches is reported with the placeholder the
+// declaration carries now, not the one the scan proposed: the user copies the
+// token the runtime substitutes.
+func TestApplyReuseNamesTheConfirmedPlaceholder(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	cp := configpaths.Get()
+	scopeDir := cp.UserSlugConfigDir(testSlug)
+	require.NoError(t, envsecret.WriteSecretSpec(scopeDir, "CUSTOM_KEY", envsecret.SecretSpec{
+		Value: "sk-inline", Hosts: []string{"api.openai.com"}, Placeholder: "msb-edited",
+	}))
+	reference := Reference{EnvVar: "CUSTOM_KEY"}
+	finding := Finding{
+		Kind:     KindConfig,
+		Evidence: Evidence{Summary: "static secret CUSTOM_KEY is inline in the managed agent config"},
+		Writes: []Write{
+			{Scope: ScopePerSlugUser, Secret: &SecretWrite{
+				EnvVar: "CUSTOM_KEY", Hosts: []string{"api.openai.com"},
+				Source: filepath.Join(scopeDir, "opencode2", "opencode.jsonc"),
+			}},
+			{Scope: ScopePerSlugUser, Text: reference.Text("${CUSTOM_KEY}"), Reference: &reference},
+		},
+	}
+	ui, _ := interactiveUI()
+	applyOptions := learnedSecretOptions(cp, ui)
+	applyOptions.SecretValue = func(SecretWrite) (string, bool) { return "sk-inline", true }
+	// The declaration's token is what the applier decides and reports on.
+	applyOptions.SecretPlaceholder = func(write SecretWrite) (string, bool) {
+		return envsecret.ParseSecretSpecYAML(
+			filepath.Join(cp.UserSlugConfigDir(testSlug), configpaths.EnvSecretFileName+".yaml"),
+			ui,
+		)[write.EnvVar].Placeholder, true
+	}
+
+	results := Apply([]Finding{finding}, applyOptions)
+
+	require.Equal(t, OutcomeNotApplicable, results[0].Outcome, "%+v", results[0])
+	require.Contains(t, results[0].Note, "the reference msb-edited")
+	require.NotContains(t, results[0].Note, "${CUSTOM_KEY}")
+}
+
+// TestNothingToApplyNoteKeepsATextOnlyReferenceStep pins that a reference step
+// without a resolved binding keeps the finding's own text: only a step carrying a
+// Reference is rendered for the confirmed placeholder, so another caller's text is
+// never rewritten.
+func TestNothingToApplyNoteKeepsATextOnlyReferenceStep(t *testing.T) {
+	require.Equal(t, "nothing to apply; your secret declaration already matches. The secret's own text.",
+		nothingToApplyNote(Finding{Writes: []Write{
+			{Scope: ScopePerSlugUser, Secret: &SecretWrite{EnvVar: "KEY"}},
+			{Scope: ScopePerSlugUser, Text: "The secret's own text."},
+		}}, ApplyOptions{}))
+}
+
 // TestNothingToApplyNoteNamesOnlyTheUsersSteps pins the note of a finding that
 // plans nothing: one without a secret write is reported only, and a reused
 // secret names each non-empty step left to the user, but not a write's own text.
 func TestNothingToApplyNoteNamesOnlyTheUsersSteps(t *testing.T) {
 	require.Equal(t, "nothing to apply; this finding is reported only",
-		nothingToApplyNote(Finding{Writes: []Write{{Scope: ScopePerSlugUser, Text: "Do it."}}}))
+		nothingToApplyNote(Finding{Writes: []Write{{Scope: ScopePerSlugUser, Text: "Do it."}}}, ApplyOptions{}))
 
 	finding := Finding{Writes: []Write{
 		{Scope: ScopePerSlugUser, Secret: &SecretWrite{EnvVar: "KEY"}, Text: "The secret's own text."},
@@ -3075,7 +3482,7 @@ func TestNothingToApplyNoteNamesOnlyTheUsersSteps(t *testing.T) {
 	}}
 
 	require.Equal(t, "nothing to apply; your secret declaration already matches. Replace the inline value.",
-		nothingToApplyNote(finding))
+		nothingToApplyNote(finding, ApplyOptions{}))
 }
 
 // TestLockApplyDestinationIgnoresWritesThatAreNotPerSlugSecrets pins that a

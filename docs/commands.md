@@ -594,8 +594,15 @@ It writes nothing non-interactively or under `--dry-run`, and the global `--yes`
 It audits:
 
 - a static secret committed in the project config → move it to the per-slug user config (a project removal plus a
-  per-slug addition). Removing it from the file does not remove it from git history — rotate the credential.
-- a secret that allows any host (`allow_any_host_dangerous`) → drop the flag, keeping its declared hosts.
+  per-slug addition), keeping the entry's `placeholder`. An entry with a custom `placeholder` is reported, not moved,
+  when an agent config reaching the VM already references that placeholder: writing it at the per-slug scope, shared by
+  every clone of the remote, would substitute the secret there before the project entry is removed. That check reads
+  this clone's project agent config and the generic and per-slug user configs; another clone's project agent config is
+  not checked, so check those before moving a custom-`placeholder` secret shared across clones. Removing it from the
+  file does not remove it from git history — rotate the credential.
+- a secret that allows any host (`allow_any_host_dangerous`) → drop the field, keeping its declared hosts and its
+  `placeholder` (a generic-user-scope secret, a secret with no hosts, or a secret with an empty `value` is reported
+  instead).
 - a network profile that is not the terminal `none` → narrow it to `none`, keeping your current `egress-allow` list. A
   broad profile with an empty allow list is reported, not changed, because narrowing it would deny all egress; the same
   holds when its only allow entries are wildcards the next item would drop.
@@ -606,7 +613,13 @@ It audits:
   your managed config from a real session (that surface is experimental; enable it with
   `AGENTS_SANDBOX_EXPERIMENTAL_LEARN_MODE=true` or `experimental.learn-mode: true`).
 - a static secret left inline in a managed agent config → move the value to `env.secret.yaml` and tell you to
-  replace the literal with a `${VAR}` reference in the config (the agent-config edit lands in a later release).
+  replace the literal with a reference in the config: that secret's placeholder, which is a per-slug or project
+  declaration's custom one when that entry carries it, and `${VAR}` otherwise. A move the per-slug secret file already
+  matches still prints the reference step, because the literal in the agent config stays until you replace it by hand
+  (harden edits no config). When the per-slug secret file already declares the credential **when the scan runs**, the
+  inline secret is reported without guidance, because harden never overwrites the value and host scope you set there;
+  a declaration that appears only later in the same run (the project move executing before the inline finding) does
+  not, and the reference step prints. The agent-config edit lands in a later release.
 
 A change to a setting your project owns is written to the project config, which goes through the
 [project-config trust gate]({% link configuration/launcher.md %}#approving-project-config-changes); everything else is

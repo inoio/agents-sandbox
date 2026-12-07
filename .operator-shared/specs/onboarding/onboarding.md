@@ -130,8 +130,10 @@ remembered, keyed on a hash of the evidence. The shipped finding set is C1–C7 
 - `provision-host-config: true` → turn it off, after deriving a managed config with `run --learn`
   ([learn mode](learn-mode.md) supersedes the old host-first migration path).
 - a static secret committed in the project scope → move it to the per-slug user scope (a project removal plus a
-  per-slug addition).
-- a secret with `allow_any_host_dangerous` → drop the flag, keeping its declared hosts.
+  per-slug addition, keeping the entry's `placeholder`; an entry whose custom placeholder an agent config already
+  references is reported, not moved, because the shared per-slug scope would activate it).
+- a secret with the `allow_any_host_dangerous` field and declared hosts → drop the field, keeping its hosts and its
+  `placeholder` (a generic-user-scope, hostless, or empty-valued secret is reported, not rewritten).
 - an `env.secret.yaml` mode not `0600` → tighten it (the generic user scope is skipped).
 - a static secret left inline in a managed agent config → move it to `env.secret.yaml`; the finding names the
   reference to keep in the config, and the agent-config edit lands with S10.

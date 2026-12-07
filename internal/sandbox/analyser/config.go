@@ -101,7 +101,8 @@ func projectSecretMoveFinding(scope configpaths.ConfigScope, envVar string, spec
 			HeaderFields: headerFields,
 			Remove:       true,
 		},
-		Text: "Removing the secret from the file does not remove it from git history; rotate the credential.",
+		Target: spec.Placeholder,
+		Text:   "Removing the secret from the file does not remove it from git history; rotate the credential.",
 	}
 	//exhaustruct:ignore // an addition names no value and never removes
 	add := Write{
@@ -111,6 +112,7 @@ func projectSecretMoveFinding(scope configpaths.ConfigScope, envVar string, spec
 			EnvVar:       envVar,
 			Hosts:        hosts,
 			HeaderFields: headerFields,
+			Placeholder:  spec.Placeholder,
 			Source:       scope.Dir,
 		},
 		Text: "The per-slug user config scopes this secret, keyed by the repo slug, so it applies to every clone of the remote.",
@@ -153,17 +155,20 @@ func dangerousSecretFinding(scope configpaths.ConfigScope, envVar string, spec e
 		//exhaustruct:ignore // a reported-only finding proposes no write
 		return Finding{Evidence: evidence, Kind: KindConfig}
 	}
+	//exhaustruct:ignore // a proposal names no provider and never removes
+	target := &SecretWrite{
+		EnvVar:       envVar,
+		Hosts:        hosts,
+		HeaderFields: headerFields,
+		Placeholder:  spec.Placeholder,
+		Source:       scope.Dir,
+	}
 	//exhaustruct:ignore // a secret write names no config key and no mode
 	write := Write{
-		Scope: scopeWriteScope(scope.Kind),
-		//exhaustruct:ignore // a proposal never removes
-		Secret: &SecretWrite{
-			EnvVar:       envVar,
-			Hosts:        hosts,
-			HeaderFields: headerFields,
-			Source:       scope.Dir,
-		},
-		Text: "This drops allow_any_host_dangerous and keeps the declared host list.",
+		Scope:  scopeWriteScope(scope.Kind),
+		Secret: target,
+		Target: secretWriteToken(target),
+		Text:   "This drops allow_any_host_dangerous and keeps the declared host list.",
 	}
 	//exhaustruct:ignore // EvidenceHash is stamped by ConfigFindings
 	return Finding{Evidence: evidence, Writes: []Write{write}, Kind: KindConfig}
@@ -371,7 +376,7 @@ func (f ConfigFacts) inlineConfigFindings() []Finding {
 		for _, name := range names {
 			findings = append(
 				findings,
-				inlineConfigFindingsInScope(scope, scope.AgentConfigDir(name), declared)...,
+				inlineConfigFindingsInScope(scope, f.Scopes, f.Logger, scope.AgentConfigDir(name), declared)...,
 			)
 		}
 	}
@@ -401,6 +406,43 @@ func (f ConfigFacts) perSlugSecretEnvVars() map[string]bool {
 	return nil
 }
 
+// secretWriteToken is the guest-visible placeholder a per-slug write acts on. An
+// empty value marks a write the activation scan does not cover: a removal names
+// no token, and a session proposal learns its own declaration at apply time.
+func secretWriteToken(secret *SecretWrite) string {
+	if secret == nil || secret.Remove || secret.Placeholder == "" {
+		return ""
+	}
+	return secret.Placeholder
+}
+
+// prominentPlaceholder is C7's placeholder resolver: the placeholder an existing
+// declaration of envVar already carries. A per-slug declaration wins over a
+// project one, as a per-slug entry takes precedence, and a project entry counts
+// because C1 moves that entry into the per-slug scope in the same run. The first
+// declaration found is authoritative, its absent placeholder included: the write
+// re-declares the value and hosts the credential declares, so a generic
+// declaration's token would name a secret that does not actually substitute
+// here. The default env-var placeholder is used when no per-slug or project entry
+// declares the name. A declaration the parse cannot confirm yields the default
+// too, so a malformed file never aborts the audit.
+func prominentPlaceholder(scopes []configpaths.ConfigScope, envVar string, logger termio.Logger) string {
+	for _, kind := range []configpaths.ScopeKind{configpaths.ScopePerSlugUser, configpaths.ScopeProject} {
+		for _, scope := range scopes {
+			if scope.Kind != kind {
+				continue
+			}
+			if spec, declared := envsecret.ParseSecretSpecYAML(scope.EnvSecretYAMLFile(), logger)[envVar]; declared {
+				if spec.Placeholder != "" {
+					return spec.Placeholder
+				}
+				return envsecret.PlaceholderFor(envVar)
+			}
+		}
+	}
+	return envsecret.PlaceholderFor(envVar)
+}
+
 // inlineConfigFindingsInScope classifies every regular file under the scope's
 // agent config dir and returns a finding per inline static credential. A file
 // that is a login store or the dotenv (SkipsInlineCredentials) is never read as
@@ -410,6 +452,8 @@ func (f ConfigFacts) perSlugSecretEnvVars() map[string]bool {
 // contributes nothing.
 func inlineConfigFindingsInScope(
 	scope configpaths.ConfigScope,
+	scopes []configpaths.ConfigScope,
+	logger termio.Logger,
 	dir string,
 	declared map[string]bool,
 ) []Finding {
@@ -434,7 +478,7 @@ func inlineConfigFindingsInScope(
 			continue
 		}
 		for _, credential := range readback.InlineCredentialsIn(path, data) {
-			if finding, ok := inlineConfigFinding(scope, credential, declared); ok {
+			if finding, ok := inlineConfigFinding(scope, scopes, logger, credential, declared); ok {
 				findings = append(findings, finding)
 			}
 		}
@@ -452,6 +496,8 @@ func inlineConfigFindingsInScope(
 // the other.
 func inlineConfigFinding(
 	scope configpaths.ConfigScope,
+	scopes []configpaths.ConfigScope,
+	logger termio.Logger,
 	credential readback.Credential,
 	declared map[string]bool,
 ) (Finding, bool) {
@@ -475,23 +521,27 @@ func inlineConfigFinding(
 		//exhaustruct:ignore // a reported-only finding proposes no write
 		return Finding{Evidence: evidence, Kind: KindConfig}, true
 	}
+	//exhaustruct:ignore // a proposal never removes
+	inlineSecret := &SecretWrite{
+		EnvVar:      credential.EnvVar,
+		Provider:    credential.Provider,
+		Hosts:       hosts,
+		Placeholder: prominentPlaceholder(scopes, credential.EnvVar, logger),
+		Source:      credential.Source,
+	}
 	//exhaustruct:ignore // a secret write names no config key and no mode
 	secretWrite := Write{
-		Scope: ScopePerSlugUser,
-		//exhaustruct:ignore // a proposal never removes
-		Secret: &SecretWrite{
-			EnvVar:   credential.EnvVar,
-			Provider: credential.Provider,
-			Hosts:    hosts,
-			Source:   credential.Source,
-		},
-		Text: "This moves the value to env.secret.yaml at the per-slug user scope.",
+		Scope:  ScopePerSlugUser,
+		Secret: inlineSecret,
+		Target: secretWriteToken(inlineSecret),
+		Text:   "This moves the value to env.secret.yaml at the per-slug user scope.",
 	}
+	reference := Reference{EnvVar: credential.EnvVar}
 	//exhaustruct:ignore // the reference write carries only its scope and text
 	referenceWrite := Write{
-		Scope: scopeWriteScope(scope.Kind),
-		Text: "In the agent config, replace the literal value with the reference ${" +
-			credential.EnvVar + "}; the runtime substitutes it for the declared hosts.",
+		Scope:     scopeWriteScope(scope.Kind),
+		Text:      reference.Text(secretWrite.Secret.Placeholder),
+		Reference: &reference,
 	}
 	//exhaustruct:ignore // EvidenceHash is stamped by ConfigFindings
 	return Finding{Evidence: evidence, Writes: []Write{secretWrite, referenceWrite}, Kind: KindConfig}, true

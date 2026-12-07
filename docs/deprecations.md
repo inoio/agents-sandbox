@@ -13,7 +13,8 @@ profile keeps working with a one-time warning before it is removed.
 **How a deprecation behaves:**
 
 - A renamed flag, config key, or environment variable still works with **lower precedence** than its replacement and
-  prints a **one-time warning** to stderr. A deprecated agent profile stays selectable and warns on every use.
+  prints a **one-time warning** to stderr. A deprecated agent profile stays selectable and warns on every use, and a
+  deprecated secret field warns on every run.
 - The **replacement always wins**: a deprecated form resolves only when its replacement is unset. Setting both is not an
   error.
 - Deprecated forms are **hidden from `--help`** but still honored.
@@ -32,6 +33,7 @@ This list is the current register. It is also recorded in the `Deprecated` secti
 | Deprecated form | Replacement | Eligible removal |
 |---|---|---|
 | `opencode` (v1) agent profile | `opencode2` | 0.9.0 |
+| `allow_any_host_dangerous` secret field | list `host`/`hosts` explicitly, then remove the field (`config harden` rewrites a per-slug or project secret that declares hosts; a generic-user-scope, hostless, or empty-valued secret is reported, as is a project secret whose custom `placeholder` an agent config already references — update that reference and remove the field by hand) | 0.10.0 |
 
 The removal column is an **eligibility floor, not a promise**: a removed form only disappears in a minor release, never a
 patch.

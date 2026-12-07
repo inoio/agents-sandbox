@@ -14,7 +14,9 @@ of every deprecation currently in force.
 ## Rules
 
 - **Works, warns, hides.** A deprecated flag / config key / env var / command /
-  agent profile keeps working and prints a **one-time warning** to stderr. A
+  agent profile / secret field keeps working and prints a **warning** to stderr:
+  one-time for a renamed form, on every run for the deprecated
+  `allow_any_host_dangerous` secret field (one warning per secret per run). A
   renamed flag, key, or env var also gives its replacement **higher
   precedence**. A deprecated form is hidden from `--help` and the advertised
   lists but still honored.
@@ -68,6 +70,7 @@ of every deprecation currently in force.
 | Deprecated form | Replacement | Eligible removal |
 |---|---|---|
 | `opencode` (v1) agent profile | `opencode2` | 0.9.0 |
+| `allow_any_host_dangerous` secret field | list `host`/`hosts` explicitly, then remove the field (`config harden` rewrites a per-slug or project secret that declares hosts; a generic-user-scope, hostless, or empty-valued secret is reported, as is a project secret whose custom `placeholder` an agent config already references — update that reference and remove the field by hand) | 0.10.0 |
 
 Eligibility is a floor, not a promise; a removal only lands in a minor release,
 never a patch.
@@ -77,13 +80,17 @@ never a patch.
 - The `Deprecated` changelog entries and the register above are kept in sync in
   the same PR that introduces or removes a deprecation.
 - Every deprecation has a regression test asserting it still resolves with lower
-  precedence and emits one warning. A removal is tested too: removed environment
+  precedence and emits one warning. A deprecation whose replacement is not an
+  in-band alias (the `allow_any_host_dangerous` secret field) instead pins that
+  the form still works and warns. A removal is tested too: removed environment
   variables and config keys fail with the migration error, and a removed Dockerfile
   base is rejected. The remaining flag/env/config/profile
   deprecation coverage lives with the owning unit: the `opencode` (v1) profile is
   asserted by `internal/agent/agent_test.go` and its warning by
-  `internal/runoptions/runoptions_test.go`. A deprecation without a test is
-  incomplete.
+  `internal/runoptions/runoptions_test.go`. The `allow_any_host_dangerous` secret
+  field is covered by `internal/sandbox/envsecret/secrets_test.go`, which asserts
+  the secret stays provisioned and pins the warning's text. A deprecation without a
+  test is incomplete.
 - The docs `deprecations.md` page mirrors the rules above (works/warns/hides,
   replacement precedence, minimum lifetime, clean-break-vs-shim, no undeprecated
   removals) alongside the register, updated from the register by hand (small,
