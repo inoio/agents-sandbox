@@ -26,8 +26,9 @@ const (
 
 // TestHarnessJourneys drives each journey in the table against real
 // microsandbox VMs: the journeys one after another, and a journey's harnesses
-// in parallel, as many at once as driver.HarnessConcurrency allows (the
-// startup smoke's limit), except for journeys marked SerialHarnesses to avoid
+// in parallel, at most as many at once as driver.HarnessConcurrency allows (the
+// startup smoke's limit) and only while the host's memory fits each one
+// (driver.SlotPool), except for journeys marked SerialHarnesses to avoid
 // shared host callback ports. Each harness has its own project, so parallel cells
 // never share a VM, and the journeys' order keeps a harness's shared project
 // to one journey at a time. It requires /dev/kvm, a docker daemon,
@@ -69,12 +70,13 @@ func TestHarnessJourneys(t *testing.T) {
 	verifyNoSandboxes(t, root, binary, "after project image prebuild")
 
 	driver.SpaceLaunches(driver.LaunchSpacing)
-	slots := make(chan struct{}, driver.HarnessConcurrency())
+	slots := driver.NewSlotPool(driver.HarnessConcurrency(), t.Logf)
+	t.Logf("running up to %d harness cells at once", driver.HarnessConcurrency())
 	for _, journey := range Journeys {
 		t.Run(journey.Name, func(t *testing.T) {
 			for _, harness := range journey.Harnesses {
 				t.Run(harness, func(t *testing.T) {
-					runHarnessCell(journey, t.Parallel, slots, func() {
+					runHarnessCell(journey, t.Parallel, slots, t, func() {
 						runJourney(t, journeyContext(t, root, binary, rootReused, journey, harness), journey, time.Now)
 					})
 				})

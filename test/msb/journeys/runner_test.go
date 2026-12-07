@@ -84,17 +84,37 @@ func TestRunHarnessCellSchedulesParallelismAndReleasesItsSlot(t *testing.T) {
 		t.Run(fmt.Sprintf("serial=%t", serial), func(t *testing.T) {
 			parallel := false
 			ran := false
-			slots := make(chan struct{}, 1)
-			runHarnessCell(Journey{SerialHarnesses: serial}, func() { parallel = true }, slots, func() {
+			slots := driver.NewSlotPool(1, t.Logf)
+			runHarnessCell(Journey{SerialHarnesses: serial}, func() { parallel = true }, slots, t, func() {
 				ran = true
-				if len(slots) != 1 || parallel == serial {
-					t.Errorf("occupied slots %d, parallel %t, serial %t", len(slots), parallel, serial)
+				if held := slots.Held(); held != 1 || parallel == serial {
+					t.Errorf("held slots %d, parallel %t, serial %t", held, parallel, serial)
 				}
 			})
-			if !ran || len(slots) != 0 {
-				t.Fatalf("ran %t, slots left %d; want execution and a released slot", ran, len(slots))
+			if !ran || slots.Held() != 0 {
+				t.Fatalf("ran %t, held slots %d; want execution and a released slot", ran, slots.Held())
 			}
 		})
+	}
+}
+
+// TestRunHarnessCellHoldsItsSlotUntilTheCellReturns pins that the cell keeps
+// its slot for its whole life: a deferred step (a harness's teardown) still
+// runs with the slot held, and only the cell's return frees it, so a parallel
+// journey never overlaps another cell's teardown.
+func TestRunHarnessCellHoldsItsSlotUntilTheCellReturns(t *testing.T) {
+	slots := driver.NewSlotPool(1, t.Logf)
+	heldDuringTeardown := -1
+
+	runHarnessCell(Journey{}, func() {}, slots, t, func() {
+		defer func() { heldDuringTeardown = slots.Held() }()
+	})
+
+	if heldDuringTeardown != 1 {
+		t.Errorf("held slots during the cell's teardown = %d, want 1", heldDuringTeardown)
+	}
+	if held := slots.Held(); held != 0 {
+		t.Errorf("held slots after the cell returned = %d, want 0", held)
 	}
 }
 

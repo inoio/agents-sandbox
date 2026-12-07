@@ -20,14 +20,20 @@ type journeyTB interface {
 	Skipf(format string, args ...any)
 }
 
-// runHarnessCell schedules one harness within its journey. Serial journeys
-// finish each cell, including its subtest cleanup, before the next starts.
-func runHarnessCell(journey Journey, parallel func(), slots chan struct{}, run func()) {
+// runHarnessCell schedules one harness within its journey: it takes a slot from
+// the memory-gated pool, so a cell only starts a VM when the host can hold it.
+// A serial journey finishes each cell, including its subtest cleanup, before
+// the next starts, and the cell holds its slot for its whole life.
+func runHarnessCell(journey Journey, parallel func(), slots *driver.SlotPool, tb journeyTB, run func()) {
 	if !journey.SerialHarnesses {
 		parallel()
 	}
-	slots <- struct{}{}
-	defer func() { <-slots }()
+	release, err := slots.Acquire()
+	if err != nil {
+		tb.Fatalf("acquire a harness slot: %v", err)
+		return
+	}
+	defer release()
 	run()
 }
 

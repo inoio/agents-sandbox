@@ -22,8 +22,10 @@ import (
 // the shared root and binary, then the isolated-env docker preflight, then the
 // image prebuild (the first docker-dependent step), then the harnesses.
 //
-// The per-harness subtests run in parallel, bounded by a semaphore sized to the
-// host's free memory (driver.HarnessConcurrency); each gets its own prepared HOME
+// The per-harness subtests run in parallel, bounded by driver.HarnessConcurrency
+// (the host's free memory and CPUs) and admitted by a memory-gated pool
+// (driver.SlotPool) that re-checks the host's memory at every grant; each gets
+// its own prepared HOME
 // tree (driver.HomeBase) while sharing the root's microsandbox home, so the image
 // cache stays common.
 //
@@ -48,8 +50,8 @@ func TestHarnessSmoke(t *testing.T) {
 	driver.PrebuildImages(t, root)
 
 	driver.SpaceLaunches(driver.LaunchSpacing)
-	slots := make(chan struct{}, driver.HarnessConcurrency())
-	t.Logf("running up to %d smoke subtests in parallel", cap(slots))
+	slots := driver.NewSlotPool(driver.HarnessConcurrency(), t.Logf)
+	t.Logf("running up to %d smoke subtests in parallel", driver.HarnessConcurrency())
 	for _, name := range agent.Names() {
 		spec, ok := driver.Specs[name]
 		if !ok {
@@ -58,8 +60,7 @@ func TestHarnessSmoke(t *testing.T) {
 		network := spec.NetworkOrDefault()
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
-			slots <- struct{}{}
-			defer func() { <-slots }()
+			acquireHarnessSlot(t, slots)
 			homeBase := driver.HomeBase(root, name)
 			if err := driver.PrepareHome(homeBase); err != nil {
 				t.Fatalf("prepare %s home: %v", name, err)
@@ -104,8 +105,20 @@ func TestHarnessSmoke(t *testing.T) {
 	// slot pool.
 	t.Run("docker-storage-driver", func(t *testing.T) {
 		t.Parallel()
-		slots <- struct{}{}
-		defer func() { <-slots }()
+		acquireHarnessSlot(t, slots)
 		runDockerStorageDriverSmoke(t, root, binary)
 	})
+}
+
+// acquireHarnessSlot takes a slot from the suite's pool for the calling subtest's
+// whole life, ending the subtest when the host's memory cannot hold its VM. The
+// pool's release is registered with t.Cleanup, not deferred, so it runs after
+// the subtest's own cleanups (a leaked VM is swept first) and always frees.
+func acquireHarnessSlot(t *testing.T, slots *driver.SlotPool) {
+	t.Helper()
+	release, err := slots.Acquire()
+	if err != nil {
+		t.Fatalf("acquire a harness slot: %v", err)
+	}
+	t.Cleanup(release)
 }
