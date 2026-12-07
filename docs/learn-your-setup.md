@@ -146,18 +146,19 @@ mapping before retrying, since declaring the secret would leave the plain-text s
 place. If the moved target's provisioned source references the secret as `${OPENAI_API_KEY}`, the move is still blocked
 until you remove the reference or declare the secret; the reference is the only thing that blocks it then. The move is
 also refused when a `home:` mapping in your per-slug or project config already uses `.codex/auth.json`, or already
-provisions the file the move would write, `home/codex-auth.json`: remove that mapping, in addition to addressing any
-secret reference, before retrying. When two host config files name the same secret with different values, the host seed
-copies neither file.
+provisions the file the move would write, `home/codex-auth.json` — by its path or through a symlink or hard link to it:
+remove that mapping, in addition to addressing any secret reference, before retrying. When two host config files name
+the same secret with different values, the host seed copies neither file.
 
 If an agent's own login stored an API key in plain text in the sandbox home, for example `codex login --with-api-key`
 with a real key or an API key claude-code keeps as `primaryApiKey` in `~/.claude.json`, learn mode proposes to move it
 out: the key becomes an env secret in your per-slug config, and codex's `~/.codex/auth.json` is provisioned from the
 host with the secret's placeholder, replacing the plain-text key at the next start. A ChatGPT sign-in you make in the VM
 later is left alone. If `~/.codex/auth.json` already holds a sign-in that codex renews, the launcher keeps that file at
-startup, so the placeholder store is not written. The report then tells you to open `~/.codex/auth.json` inside the VM,
-set its `OPENAI_API_KEY` to the output of `printenv OPENAI_API_KEY`, keep its other fields, and restart. Removing the
-field would leave nothing for the secret to replace. claude-code reads the key from the secret; run `/logout` in it once
+startup, so the placeholder store is not written. The report then tells you to accept the secret and start again once
+no other client is attached, so the next VM applies it; in that VM, set `OPENAI_API_KEY` in `~/.codex/auth.json` to the
+output of `printenv OPENAI_API_KEY`, keep its other fields, and start again. The current VM may predate the secret, so
+its `OPENAI_API_KEY` can still be empty; removing the field instead would leave nothing for the secret to replace. claude-code reads the key from the secret; run `/logout` in it once
 so it drops the stored key. On its next start claude-code asks whether to use the `ANTHROPIC_API_KEY` it found: answer
 **Yes**. Its preselected **No** leaves the secret unused.
 

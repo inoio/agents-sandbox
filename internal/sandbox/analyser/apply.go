@@ -804,9 +804,10 @@ func planConfigKey(write Write, dir string, opts ApplyOptions) *refusal {
 // planHomeFile refuses a provisioned home file the finding does not own. No
 // scope may already address its target: the finding replaces it, not overwrites
 // its mapping. And no other entry of the scopes that could address the file
-// may resolve to it: the write would change what that mapping provisions, and
-// that mapping may stay after the finding's own one is dropped. A file
-// provisioning reports missing (not there) is nobody's, so it is replaced.
+// may resolve to it, by path or by file identity (a symlink or hard link to
+// it): the write would change what that mapping provisions, and that mapping
+// may stay after the finding's own one is dropped. A file provisioning reports
+// missing (not there) is nobody's, so it is replaced.
 func planHomeFile(home *HomeFileWrite, dir string, opts ApplyOptions) *refusal {
 	// The project config's base may be relative to the working directory, so a
 	// resolved source is compared in absolute form; both sides of a comparison
@@ -833,19 +834,17 @@ func planHomeFile(home *HomeFileWrite, dir string, opts ApplyOptions) *refusal {
 				}
 			}
 			source := homeconfig.ResolveManifestSource(target, entry.Source, scopeDir)
-			resolvedSource, pathErr := filepath.Abs(source)
-			if pathErr != nil || resolvedSource != file {
-				continue
-			}
-			return &refusal{
-				note: fmt.Sprintf(
-					"home target %s in %s is already provisioned from %s, which this change would replace; "+
-						"remove that mapping, or point it elsewhere, before retrying",
-					target,
-					scopeDir,
-					filepath.ToSlash(filepath.Join(configpaths.HomeFileDirName, home.Name)),
-				),
-				err: "",
+			if refersToFile(source, file) {
+				return &refusal{
+					note: fmt.Sprintf(
+						"home target %s in %s is already provisioned from %s, which this change would replace; "+
+							"remove that mapping, or point it elsewhere, before retrying",
+						target,
+						scopeDir,
+						filepath.ToSlash(filepath.Join(configpaths.HomeFileDirName, home.Name)),
+					),
+					err: "",
+				}
 			}
 		}
 	}
@@ -853,6 +852,66 @@ func planHomeFile(home *HomeFileWrite, dir string, opts ApplyOptions) *refusal {
 		return &refusal{note: fmt.Sprintf("%s cannot be edited: %v", dir, err), err: err.Error()}
 	}
 	return nil
+}
+
+// refersToFile reports whether source is file, by path or by identity: the
+// path comparison is the cheap first check, os.SameFile catches a symlinked or
+// hard-linked source, and a source that does not exist yet is compared by the
+// path its symlinks resolve to, so a dangling link aimed at file is caught
+// before a write creates it. A source whose last link does not exist matches
+// nothing.
+func refersToFile(source, file string) bool {
+	if cleanAbs(source) == file {
+		return true
+	}
+	info, err := os.Stat(source)
+	if err != nil {
+		if target, isLink := siblingLinkTarget(source); isLink {
+			return target == file
+		}
+		return cleanAbs(resolveSymlinks(source)) == file
+	}
+	target, targetErr := os.Stat(file)
+	return targetErr == nil && os.SameFile(info, target)
+}
+
+// resolveSymlinks resolves source's symlinks and leaves the part that does not
+// exist as it is, so a path not created yet still reports its existing prefix
+// resolved. A link that cannot be read stays, which matches no file.
+func resolveSymlinks(source string) string {
+	resolved, err := filepath.EvalSymlinks(source)
+	if err == nil {
+		return resolved
+	}
+	parent := filepath.Dir(source)
+	if parent == source {
+		return source
+	}
+	return filepath.Join(resolveSymlinks(parent), filepath.Base(source))
+}
+
+// siblingLinkTarget returns the path source links to when source is a symlink,
+// existing or dangling, which is what resolves a dangling link: EvalSymlinks
+// reads the link's parent and its target, not the link itself.
+func siblingLinkTarget(source string) (string, bool) {
+	target, err := os.Readlink(source)
+	if err != nil {
+		return "", false
+	}
+	if !filepath.IsAbs(target) {
+		target = filepath.Join(filepath.Dir(source), target)
+	}
+	return resolveSymlinks(target), true
+}
+
+// cleanAbs returns path in absolute, cleaned form, or as cleaned when it cannot
+// be made absolute.
+func cleanAbs(path string) string {
+	absolute, err := filepath.Abs(path)
+	if err != nil {
+		return filepath.Clean(path)
+	}
+	return absolute
 }
 
 // configDirEditable reports whether the config file a write would edit in dir

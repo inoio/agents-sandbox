@@ -116,9 +116,11 @@ plain-text key.
 A store that also holds a renewing login (a non-empty refresh token at any depth, the rule
 `reprovision.HoldsRenewingLogin` applies for keep-login) reports the key with a follow-up alongside the provisioned store:
 keep-login keeps the whole existing file at startup, so the placeholder is never written and the key stays in the
-sandbox. The follow-up names the store and the env var and tells the user to set that field in the store, inside the
-VM, to the output of `printenv <ENVVAR>`, keeping the other fields, then restart: the store has to reach the secret's
-placeholder by hand, and a removed field would leave nothing for the substitution to replace. The store write stays for
+sandbox. The follow-up names the store and the env var: after accepting the secret, start again once no other client is
+attached, so the next VM applies it, then, in that VM, set the field to the output of `printenv <ENVVAR>`, keeping the
+other fields, and start again. The current VM may predate the secret, so reading the variable there can yield nothing;
+the store has to reach the secret's guest value by hand, since a removed field would leave nothing for the substitution
+to replace. The store write stays for
 when the store is later absent or replaced; only a harness that provisions a store (codex) gets this follow-up, and
 claude-code's `/logout` one stays as it is.
 

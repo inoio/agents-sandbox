@@ -355,7 +355,7 @@ func TestApplyRefusesAnExistingHomeTargetBeforeWriting(t *testing.T) {
 // change what that mapping installs, even if the finding's own mapping is later
 // dropped. The finding is skipped before anything is written, and the existing
 // source keeps its bytes. The mapping may sit in either scope that can address
-// the file.
+// the file, and reach it through a path, a symlink, or a hard link.
 //
 // perSlugSource stands in for the per-slug config dir, which an absolute project
 // source names directly: the two dirs are not siblings.
@@ -365,6 +365,12 @@ func TestApplyRefusesASourceAnotherMappingProvisions(t *testing.T) {
 		name    string
 		project bool
 		config  string
+		// link creates the other mapping's source, when it is not the home file
+		// itself; source is the mapping's relative source then, and dangling
+		// leaves the home file absent so the link points at a path not there yet.
+		link     func(t *testing.T, slugDir, source string)
+		source   string
+		dangling bool
 	}{
 		{
 			name:   "a relative source in the per-slug scope",
@@ -375,15 +381,46 @@ func TestApplyRefusesASourceAnotherMappingProvisions(t *testing.T) {
 			project: true,
 			config:  "home:\n  .config/codex: " + perSlugSource + "/home/codex-auth.json\n",
 		},
+		{
+			name:   "a symlinked source pointing at the file",
+			source: "home/other.json",
+			link: func(t *testing.T, slugDir, source string) {
+				require.NoError(t, os.Symlink("codex-auth.json", filepath.Join(slugDir, source)))
+			},
+			config: "home:\n  .config/codex: home/other.json\n",
+		},
+		{
+			name:     "a dangling symlinked source pointing at the file",
+			source:   "home/other.json",
+			dangling: true,
+			link: func(t *testing.T, slugDir, source string) {
+				require.NoError(t, os.Symlink("codex-auth.json", filepath.Join(slugDir, source)))
+			},
+			config: "home:\n  .config/codex: home/other.json\n",
+		},
+		{
+			name:   "a hard link to the file",
+			source: "home/other.json",
+			link: func(t *testing.T, slugDir, source string) {
+				require.NoError(t, os.Link(filepath.Join(slugDir, "home", "codex-auth.json"),
+					filepath.Join(slugDir, source)))
+			},
+			config: "home:\n  .config/codex: home/other.json\n",
+		},
 	} {
 		t.Run(entry.name, func(t *testing.T) {
 			configpathstest.WithMockConfigPaths(t)
 			cp := configpaths.Get()
 			slugDir := cp.UserSlugConfigDir(testSlug)
-			require.NoError(t, os.MkdirAll(filepath.Join(slugDir, configpaths.HomeFileDirName), 0o700))
+			homeDir := filepath.Join(slugDir, "home")
+			require.NoError(t, os.MkdirAll(homeDir, 0o700))
 			const existing = `{"provisioned":"by-another-mapping"}`
-			require.NoError(t, os.WriteFile(filepath.Join(slugDir, configpaths.HomeFileDirName, "codex-auth.json"),
-				[]byte(existing), 0o600))
+			if !entry.dangling {
+				require.NoError(t, os.WriteFile(filepath.Join(homeDir, "codex-auth.json"), []byte(existing), 0o600))
+			}
+			if entry.link != nil {
+				entry.link(t, slugDir, entry.source)
+			}
 			configDir := slugDir
 			if entry.project {
 				configDir = cp.ProjectConfigDir()
@@ -402,9 +439,11 @@ func TestApplyRefusesASourceAnotherMappingProvisions(t *testing.T) {
 			require.Contains(t, results[0].Note, "home/codex-auth.json")
 			require.Zero(t, *answered, "the finding is refused before its prompt")
 			require.NoFileExists(t, filepath.Join(slugDir, "env.secret.yaml"))
-			content, err := os.ReadFile(filepath.Join(slugDir, configpaths.HomeFileDirName, "codex-auth.json"))
-			require.NoError(t, err)
-			require.JSONEq(t, existing, string(content), "the source another mapping provisions is left as it is")
+			if !entry.dangling {
+				content, err := os.ReadFile(filepath.Join(homeDir, "codex-auth.json"))
+				require.NoError(t, err)
+				require.JSONEq(t, existing, string(content), "the source another mapping provisions is left as it is")
+			}
 			after, err := os.ReadFile(filepath.Join(configDir, "config.yaml"))
 			require.NoError(t, err)
 			require.Equal(t, config, string(after), "the other mapping is left as it is")

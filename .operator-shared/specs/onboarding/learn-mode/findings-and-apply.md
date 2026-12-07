@@ -267,11 +267,12 @@ the finding is refused. It still scopes a secret no user scope declares yet to t
   top-level accept-all, never `--yes`); Not now writes nothing and records nothing. The prompt first drops terminal input
   typed for the agent's session and not consumed (`DiscardTypeAhead`): a surplus Ctrl-D after the one that quit
   the TUI would otherwise read as end of input, fail the after-run, and leave the session unsaved.
-- Applying is interactive and per finding, and a finding's writes each name their own scope and are applied together
-  (a move applies both writes or neither). A decline is remembered, keyed on a hash of the evidence, and re-armed
-  when the evidence changes. The hash is canonical — list fields are sorted — so it is stable across runs for the
-  same observation and changes with any evidence change. The record lives in the user state dir, keyed by repo slug,
-  so it survives a config-dir reset and is shared by clones.
+- Applying is interactive and per finding, and a finding's writes each name their own scope and are planned together
+  before any of them runs: a refusal writes none and leaves every file untouched, while an unexpected failure during
+  execution can stop after an earlier write (see below). A decline is remembered, keyed on a hash of the evidence,
+  and re-armed when the evidence changes. The hash is canonical — list fields are sorted — so it is stable across runs
+  for the same observation and changes with any evidence change. The record lives in the user state dir, keyed by
+  repo slug, so it survives a config-dir reset and is shared by clones.
 - A per-slug finding's writes are planned and written under the repo slug's mutation lock
   (`state.AcquireSlugLock`, under the never-deleted state lock directory), taken after the prompt, so two cooperating
   launchers on different checkouts or agents of the same remote cannot interleave their secret and managed-config
@@ -289,22 +290,27 @@ the finding is refused. It still scopes a secret no user scope declares yet to t
   that was overfull can never be completed, and the next `run --learn` takes a fresh baseline anyway.
 - An **exposed login key** is applied as one finding: the key becomes an env secret in the per-slug scope (its
   value read from the store, in memory only) and, for a harness that reads it from its store (codex), the store is
-  provisioned with the secret's `${ENVVAR}` placeholder. Both writes apply together, since a placeholder without its
-  secret breaks the harness. A harness that reads the key from its environment (claude-code) gets the secret and a
-  one-time follow-up (`/logout`) for the key its existing home volume still holds. A store that also holds a
-  renewing login keeps its key past the next start, because keep-login preserves the whole file: the same finding
-  then adds a one-time follow-up naming the store and the env var, to remove the key inside the VM. A login key claims
-  its env-var name like a static credential does: when it and another key or a static credential name the same env var
-  with a different value or host set, the name is ambiguous and refused (header hints are compared only between static
-  credentials, since a login key has none).
+  provisioned with the secret's `${ENVVAR}` placeholder. Both writes are planned together, so a refusal writes neither,
+  since a placeholder without its secret breaks the harness. A harness that reads the key from its environment
+  (claude-code) gets the secret and a one-time follow-up (`/logout`) for the key its existing home volume still
+  holds. A store that also holds a renewing login keeps its key past the next start, because keep-login preserves the
+  whole file: the same finding then adds a one-time follow-up naming the store and the env var, to remove the key
+  inside the VM. A login key claims its env-var name like a static credential does: when it and another key or a
+  static credential name the same env var with a different value or host set, the name is ambiguous and refused
+  (header hints are compared only between static credentials, since a login key has none).
 - Before any write of an exposed-key finding, the applier validates the proposed `home:` document edit and refuses
   an existing mapping to the same target in the per-slug or project scope (including an equivalent relative spelling).
   Literal guest-path segments match case-sensitively. It also refuses when another entry of those two scopes resolves
-  (`homeconfig.ResolveManifestSource`) to the file the write would create (`<scope>/home/<name>`): replacing that source
-  would change what the other target provisions, which may stay after the finding's own mapping is dropped. The refusal
+  (`homeconfig.ResolveManifestSource`) to the file the write would create (`<scope>/home/<name>`) — by path or by file
+  identity (`os.SameFile`, which covers a hard link), a source not there yet by the path its symlinks resolve to, so a
+  dangling link aimed at the file is caught before the write creates it: replacing that source would change what the
+  other target provisions, which may stay after the finding's own mapping is dropped. The refusal
   names the mapping and asks the user to remove it or point it elsewhere. A file no entry resolves to, such as one left
-  behind by a dropped mapping, is the finding's to replace. A refusal leaves the secret and provisioned source
-  untouched; unexpected filesystem failures during execution are reported as failures, not guaranteed to roll back.
+  behind by a dropped mapping, is the finding's to replace. A refusal happens before any write and leaves the secret
+  and provisioned source untouched. An unexpected filesystem failure during execution is reported as a failure after
+  whatever earlier writes ran: it can leave the secret written without its home mapping (the secret is written first),
+  which the section above covers — the retry completes the mapping and reuses the declaration that already matches —
+  and nothing is rolled back.
 - `keep-login` has the same semantics for VM provisioning and `config provision --target`: a JSON store with a
   non-empty refresh token is preserved. An absent, unreadable, or unrecognised store is provisioned from the source.
 - A non-interactive run writes no proposal and prints one line naming the command that produces it. `--learn` is

@@ -77,11 +77,12 @@ func TestReadReportsNoExposedKeyForAnotherAgentsStore(t *testing.T) {
 	require.Empty(t, readBack.Exposed)
 }
 
-// TestReadTellsTheUserToRemoveAKeyFromAKeptRenewingLogin: keep-login preserves
+// TestReadTellsTheUserHowToReplaceAKeyInAKeptRenewingLogin: keep-login preserves
 // an existing renewing login at startup, so a store that holds one keeps its
 // plain-text key instead of taking the placeholder store. The report says the
-// key stays in the sandbox, and how to reach the placeholder there: a removed
-// field would leave nothing for the secret to replace.
+// key stays in the sandbox, and how to reach the placeholder there: in a VM that
+// already has the secret, since the current one may predate it and a removed
+// field would leave nothing to replace.
 func TestReadTellsTheUserHowToReplaceAKeyInAKeptRenewingLogin(t *testing.T) {
 	t.Parallel()
 	home := t.TempDir()
@@ -94,7 +95,9 @@ func TestReadTellsTheUserHowToReplaceAKeyInAKeptRenewingLogin(t *testing.T) {
 	require.Len(t, readBack.Exposed, 1)
 	followUp := readBack.Exposed[0].FollowUp
 	require.Equal(t, keptRenewingLoginFollowUp(".codex/auth.json", "OPENAI_API_KEY"), followUp)
-	require.Contains(t, followUp, "set OPENAI_API_KEY in ~/"+codexAuthPath+" inside the VM to the output of "+
+	require.Less(t, strings.Index(followUp, "start again"), strings.Index(followUp, "printenv"),
+		"the environment is read after a start that applies the secret, since the current VM may predate it")
+	require.Contains(t, followUp, "set OPENAI_API_KEY in ~/"+codexAuthPath+" to the output of "+
 		"`printenv OPENAI_API_KEY`")
 	require.Contains(t, followUp, "keeping its other fields")
 	require.NotContains(t, followUp, "remove OPENAI_API_KEY", "a removed field leaves no placeholder to fill")
