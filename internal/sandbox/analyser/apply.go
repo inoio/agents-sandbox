@@ -323,8 +323,10 @@ type refusal struct {
 // its first write runs. It returns the plans, or the first refusal.
 func planWrites(finding Finding, opts ApplyOptions) ([]plannedWrite, *refusal) {
 	plans := make([]plannedWrite, 0, len(finding.Writes))
-	if refusal := refuseFinding(finding, opts); refusal != nil {
-		return nil, refusal
+	if finding.Kind != KindConfig {
+		if refusal := refuseProjectDefinedSecrets(finding, opts); refusal != nil {
+			return nil, refusal
+		}
 	}
 	for _, write := range finding.Writes {
 		if writeOnlyRendersText(write) {
@@ -358,16 +360,6 @@ func planWrites(finding Finding, opts ApplyOptions) ([]plannedWrite, *refusal) {
 		plans = append(plans, plannedWrite{write: write, dir: dir, secretValue: ""})
 	}
 	return plans, nil
-}
-
-// refuseFinding applies the refusal a finding's kind carries before any write is
-// planned: a learned finding must not hand a project secret to every clone, and a
-// config harden move must not activate a custom placeholder.
-func refuseFinding(finding Finding, opts ApplyOptions) *refusal {
-	if finding.Kind == KindConfig {
-		return refuseActivatedPlaceholder(finding, opts)
-	}
-	return refuseProjectDefinedSecrets(finding, opts)
 }
 
 func planConfigWrite(write Write, dir string, opts ApplyOptions) *refusal {
@@ -706,6 +698,10 @@ func planLearnedSecret(finding Finding, write Write, dir string, opts ApplyOptio
 	if planRefusal != nil {
 		return nil, planRefusal
 	}
+	//exhaustruct:ignore // the guard reads only the writes' scopes and tokens
+	if refusal := refuseActivatedPlaceholder(Finding{Writes: []Write{plan.write}}, opts); refusal != nil {
+		return nil, refusal
+	}
 	if !isLearnedAddition(finding, plan) {
 		return []plannedWrite{plan}, nil
 	}
@@ -797,39 +793,52 @@ func planSecret(write Write, dir string, opts ApplyOptions) (plannedWrite, *refu
 			err:  err.Error(),
 		}
 	}
-	write = withCurrentPlaceholder(write, opts)
-	if write.Secret.Remove {
-		return plannedWrite{write: write, dir: dir, secretValue: ""}, nil
+	resolved := withCurrentPlaceholder(write, opts)
+	if resolved.Secret.Remove {
+		return plannedWrite{write: resolved, dir: dir, secretValue: ""}, nil
 	}
-	if len(write.Secret.Hosts) == 0 {
+	if len(resolved.Secret.Hosts) == 0 {
 		return plannedWrite{}, &refusal{
 			note: fmt.Sprintf("secret %s has no derivable host; it stays in the sandbox home", write.Secret.EnvVar),
 			err:  "",
 		}
 	}
-	value, ok := resolveSecretValue(write.Secret, opts)
+	value, ok := resolveSecretValue(resolved.Secret, opts)
 	if !ok || value == "" {
 		return plannedWrite{}, &refusal{
 			note: fmt.Sprintf("secret %s has no resolvable value; it is not migrated", write.Secret.EnvVar),
 			err:  "",
 		}
 	}
-	return plannedWrite{write: write, dir: dir, secretValue: value}, nil
+	return plannedWrite{write: resolved, dir: dir, secretValue: value}, nil
 }
 
 // withCurrentPlaceholder returns write holding the placeholder its source
-// declares now, when the caller can resolve one; the finding's own copy is left
-// untouched, so a rebuilt plan never writes a stale placeholder.
+// declares now, when the caller can resolve it; the finding's own copy is left
+// untouched, so a rebuilt plan never carries a stale placeholder. A source the
+// caller reports as declaring no token clears the carried one, so the env-var
+// default applies rather than a token the source no longer declares. A write with
+// no carried token is left to its own default. A per-slug write's target follows
+// the resolved token, so the activation guard sees what is written.
 func withCurrentPlaceholder(write Write, opts ApplyOptions) Write {
 	if opts.SecretPlaceholder == nil {
 		return write
 	}
+	carried := write.Secret.Placeholder != ""
 	placeholder, ok := opts.SecretPlaceholder(*write.Secret)
-	if !ok || placeholder == "" {
+	if !ok && !carried {
 		return write
+	}
+	if !ok {
+		placeholder = secretWriteToken(write.Secret)
 	}
 	secret := *write.Secret
 	secret.Placeholder = placeholder
+	// A write that names a token to act on keeps its target current; one that
+	// carries only its declaration's placeholder marks the target now.
+	if write.Target != "" || write.Secret.Placeholder != "" {
+		write.Target = placeholderFor(&secret)
+	}
 	write.Secret = &secret
 	return write
 }
@@ -1191,16 +1200,22 @@ func executeSecret(plan plannedWrite, opts ApplyOptions) error {
 	return envsecret.WriteSecretSpec(plan.dir, secret.EnvVar, secretSpec(plan))
 }
 
+// placeholderFor is the guest-visible placeholder a declared secret resolves to:
+// the custom one it names, or the env-var default when it names none.
+func placeholderFor(secret *SecretWrite) string {
+	if secret.Placeholder != "" {
+		return secret.Placeholder
+	}
+	return envsecret.PlaceholderFor(secret.EnvVar)
+}
+
 // secretSpec is the declaration a planned secret addition writes. It keeps the
 // placeholder the rewritten declaration already carries, so an agent config
 // that sends it keeps matching the secret; a new declaration takes the env-var
 // placeholder.
 func secretSpec(plan plannedWrite) envsecret.SecretSpec {
 	secret := plan.write.Secret
-	placeholder := secret.Placeholder
-	if placeholder == "" {
-		placeholder = envsecret.PlaceholderFor(secret.EnvVar)
-	}
+	placeholder := placeholderFor(secret)
 	//exhaustruct:ignore // the writer never sets the dangerous field, and the single host stays unset
 	return envsecret.SecretSpec{
 		Value:                 plan.secretValue,

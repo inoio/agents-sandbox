@@ -8,9 +8,11 @@ import (
 	"strings"
 	"syscall"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/require"
 	"go.yaml.in/yaml/v4"
+	"golang.org/x/sys/unix"
 
 	"github.com/inoio/agents-sandbox/internal/agent"
 	"github.com/inoio/agents-sandbox/internal/configpaths"
@@ -119,7 +121,7 @@ func TestApplyManagedConfigWritesTheFile(t *testing.T) {
 	)
 
 	if results[0].Outcome != OutcomeApplied {
-		t.Fatalf("outcome = %q (%s); want applied", results[0].Outcome, results[0].Err)
+		t.Fatalf("outcome = %q (%s) note=%q; want applied", results[0].Outcome, results[0].Err, results[0].Note)
 	}
 	if *answered != 1 {
 		t.Errorf("the write asked %d prompts; want one", *answered)
@@ -1350,7 +1352,7 @@ func TestApplyProjectSecretMoveKeepsTheApproval(t *testing.T) {
 	})
 
 	if results[0].Outcome != OutcomeApplied {
-		t.Fatalf("outcome = %q (%s); want applied", results[0].Outcome, results[0].Err)
+		t.Fatalf("outcome = %q (%s) note=%q; want applied", results[0].Outcome, results[0].Err, results[0].Note)
 	}
 	if !projectLayerApproved(t, cp) {
 		t.Error(
@@ -3047,10 +3049,12 @@ func TestApplyRefusesAMoveThatActivatesACustomPlaceholder(t *testing.T) {
 
 			finding := projectMoveFinding()
 			ui, _ := interactiveUI()
-			results := Apply([]Finding{finding}, ApplyOptions{
+			applyOptions := ApplyOptions{
 				Paths: cp, Slug: testSlug, CheckoutSlug: "checkout", UI: ui, Mode: options.ModeRun,
 				SecretValue: func(SecretWrite) (string, bool) { return "sk-project", true },
-			})
+			}
+			applyOptions.SecretPlaceholder = hardenPlaceholderResolver(applyOptions)
+			results := Apply([]Finding{finding}, applyOptions)
 
 			remaining, err := os.ReadFile(projectSecret)
 			require.NoError(t, err)
@@ -3066,6 +3070,39 @@ func TestApplyRefusesAMoveThatActivatesACustomPlaceholder(t *testing.T) {
 			moved := readFile(t, filepath.Join(cp.UserSlugConfigDir(testSlug), configpaths.EnvSecretFileName+".yaml"))
 			require.Contains(t, moved, "placeholder: msb-custom")
 		})
+	}
+}
+
+// hardenPlaceholderResolver is the placeholder resolver config harden wires: a
+// declaration at the finding's source is authoritative, its absent placeholder
+// included, and only a source that declares none falls through to the per-slug
+// and project scopes.
+func hardenPlaceholderResolver(opts ApplyOptions) func(SecretWrite) (string, bool) {
+	return func(write SecretWrite) (string, bool) {
+		declaration := func(dir string) (envsecret.SecretSpec, bool) {
+			specs := envsecret.ParseSecretSpecYAML(
+				filepath.Join(dir, configpaths.EnvSecretFileName+".yaml"),
+				termio.DiscardLogger(),
+			)
+			spec, declared := specs[write.EnvVar]
+			return spec, declared
+		}
+		if write.Source != "" {
+			if spec, declared := declaration(write.Source); declared {
+				return spec.Placeholder, true
+			}
+		}
+		for _, kind := range []configpaths.ScopeKind{configpaths.ScopeProject, configpaths.ScopePerSlugUser} {
+			for _, scope := range configpaths.ConfigScopes(opts.Paths, opts.Slug) {
+				if scope.Kind != kind {
+					continue
+				}
+				if spec, declared := declaration(scope.Dir); declared {
+					return spec.Placeholder, spec.Placeholder != ""
+				}
+			}
+		}
+		return "", false
 	}
 }
 
@@ -3087,6 +3124,7 @@ func projectMoveFinding() Finding {
 				Secret: &SecretWrite{
 					EnvVar: "OPENAI_API_KEY", Hosts: []string{"api.openai.com"}, Placeholder: "msb-custom",
 				},
+				Target: "msb-custom",
 			},
 		},
 	}
@@ -3108,13 +3146,79 @@ func TestApplyAllowsAMoveWithADefaultPlaceholder(t *testing.T) {
 	finding := projectMoveFinding()
 	finding.Writes[0].Target = ""
 	finding.Writes[1].Secret.Placeholder = ""
+	finding.Writes[1].Target = ""
 	ui, _ := interactiveUI()
-	results := Apply([]Finding{finding}, ApplyOptions{
+	applyOptions := ApplyOptions{
 		Paths: cp, Slug: testSlug, CheckoutSlug: "checkout", UI: ui, Mode: options.ModeRun,
 		SecretValue: func(SecretWrite) (string, bool) { return "sk-project", true },
-	})
+	}
+	applyOptions.SecretPlaceholder = hardenPlaceholderResolver(applyOptions)
+	results := Apply([]Finding{finding}, applyOptions)
 
 	require.Equal(t, OutcomeApplied, results[0].Outcome, "%+v", results[0])
+}
+
+// TestPlaceholderReferencesWalksALinkCycleOnce pins that the walk shares one
+// visited set across every root: a directory symlink back to its parent neither
+// loops nor hides a later file, and a cycle whose target holds no reference ends.
+func TestPlaceholderReferencesWalksALinkCycleOnce(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	cp := configpaths.Get()
+	agentDir := filepath.Join(cp.UserSlugConfigDir(testSlug), "opencode")
+	require.NoError(t, os.MkdirAll(filepath.Join(agentDir, "nested"), 0o750))
+	require.NoError(t, os.Symlink(agentDir, filepath.Join(agentDir, "nested", "loop")))
+	testutil.WriteFile(t, agentDir, "nested.jsonc", `{"note":"msb-custom"}`)
+
+	found, err := placeholderReferences(cp, testSlug, "msb-custom", "OPENAI_API_KEY", "")
+	require.NoError(t, err)
+	require.Equal(t, filepath.Join(agentDir, "nested.jsonc"), found)
+}
+
+// TestPlaceholderReferencesDoesNotOpenAFifo pins that the walk skips a
+// non-regular entry instead of opening it: a reference-shaped pipe cannot block
+// the audit, and a regular file beside it is still scanned.
+func TestPlaceholderReferencesDoesNotOpenAFifo(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	cp := configpaths.Get()
+	agentDir := filepath.Join(cp.UserSlugConfigDir(testSlug), "opencode")
+	require.NoError(t, os.MkdirAll(agentDir, 0o750))
+	require.NoError(t, unix.Mkfifo(filepath.Join(agentDir, "a-pipe"), 0o600))
+
+	done := make(chan struct{})
+	var found string
+	var err error
+	go func() {
+		defer close(done)
+		found, err = placeholderReferences(cp, testSlug, "msb-custom", "OPENAI_API_KEY", "")
+	}()
+	select {
+	case <-done:
+	case <-time.After(5 * time.Second):
+		t.Fatal("the activation scan blocked on a FIFO")
+	}
+	require.NoError(t, err)
+	require.Empty(t, found, "a pipe holds no reference")
+
+	testutil.WriteFile(t, agentDir, "b-config.jsonc", `{"note":"msb-custom"}`)
+	found, err = placeholderReferences(cp, testSlug, "msb-custom", "OPENAI_API_KEY", "")
+	require.NoError(t, err)
+	require.Equal(t, filepath.Join(agentDir, "b-config.jsonc"), found)
+}
+
+// TestPlaceholderReferencesFollowsAFileSymlink pins that a symlink to a regular
+// file outside the tree is still scanned, as the config merge reads it.
+func TestPlaceholderReferencesFollowsAFileSymlink(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	cp := configpaths.Get()
+	agentDir := filepath.Join(cp.UserSlugConfigDir(testSlug), "opencode")
+	require.NoError(t, os.MkdirAll(agentDir, 0o750))
+	target := filepath.Join(t.TempDir(), "config.jsonc")
+	testutil.WritePath(t, target, `{"note":"msb-custom"}`)
+	require.NoError(t, os.Symlink(target, filepath.Join(agentDir, "linked.jsonc")))
+
+	found, err := placeholderReferences(cp, testSlug, "msb-custom", "OPENAI_API_KEY", "")
+	require.NoError(t, err)
+	require.Equal(t, filepath.Join(agentDir, "linked.jsonc"), found)
 }
 
 // TestPlaceholderReferencesSkipsProseAndSecretFiles pins what the activation scan
@@ -3126,17 +3230,31 @@ func TestPlaceholderReferencesSkipsProseAndSecretFiles(t *testing.T) {
 	agentDir := filepath.Join(cp.UserSlugConfigDir(testSlug), "opencode")
 	require.NoError(t, os.MkdirAll(agentDir, 0o750))
 	testutil.WriteFile(t, agentDir, "AGENTS.md", "Use msb-custom here.")
-	if found, err := placeholderReferences(cp, testSlug, "msb-custom", "OPENAI_API_KEY"); err != nil || found != "" {
+	if found, err := placeholderReferences(
+		cp,
+		testSlug,
+		"msb-custom",
+		"OPENAI_API_KEY",
+		"",
+	); err != nil ||
+		found != "" {
 		t.Fatalf("Markdown reference = %q, %v; want none", found, err)
 	}
 
 	testutil.WriteFile(t, agentDir, "snippet.jsonc", `{"note":"xmsb-customization"}`)
-	if found, err := placeholderReferences(cp, testSlug, "msb-custom", "OPENAI_API_KEY"); err != nil || found != "" {
+	if found, err := placeholderReferences(
+		cp,
+		testSlug,
+		"msb-custom",
+		"OPENAI_API_KEY",
+		"",
+	); err != nil ||
+		found != "" {
 		t.Fatalf("substring reference = %q, %v; want none", found, err)
 	}
 
 	testutil.WriteFile(t, agentDir, "snippet.jsonc", `{"note":"msb-custom"}`)
-	found, err := placeholderReferences(cp, testSlug, "msb-custom", "OPENAI_API_KEY")
+	found, err := placeholderReferences(cp, testSlug, "msb-custom", "OPENAI_API_KEY", "")
 	require.NoError(t, err)
 	require.Equal(t, filepath.Join(agentDir, "snippet.jsonc"), found)
 }

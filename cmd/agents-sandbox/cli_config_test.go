@@ -1695,13 +1695,81 @@ func TestConfigHardenInlineMoveWaitsForTheProjectMove(t *testing.T) {
 	if err := cmd.Execute(); err != nil {
 		t.Fatalf("config harden: %v", err)
 	}
+	// The inline copy borrows the retained entry's custom token. The activation
+	// guard stays silent for a finding that must remove a project entry (the
+	// test above covers it), so the binding rule refuses the copy instead: its
+	// own file references the env var the project declaration still provides.
 	joined := strings.Join(ui.InfoCalls, "\n")
 	if !strings.Contains(joined, "skipped static secret CUSTOM_KEY is inline") ||
 		!strings.Contains(joined, "already references CUSTOM_KEY without a declaration") {
-		t.Errorf("InfoCalls = %v, want the inline copy skipped against the retained entry", ui.InfoCalls)
+		t.Errorf("InfoCalls = %v, want the inline copy refused against the retained entry", ui.InfoCalls)
 	}
 	if _, err := os.Stat(hardenScopeSecretFile(t, slug)); !os.IsNotExist(err) {
 		t.Errorf("config harden wrote a per-slug secret for a limited acceptance (stat err = %v)", err)
+	}
+}
+
+// TestConfigHardenRefusesABorrowedTokenReferencedElsewhere pins the guard without
+// a project move: an inline credential borrows an existing project declaration's
+// custom token, and a per-slug agent config already references that token, so the
+// inline write alone (the project move declined) would activate it and is
+// refused. With no such reference the write applies with the borrowed token.
+func TestConfigHardenRefusesABorrowedTokenReferencedElsewhere(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		extra   string
+		refused bool
+	}{
+		{name: "a per-slug config references the token", extra: "[[msb-custom]]\n", refused: true},
+		{name: "nothing references the token", extra: "unrelated = true\n"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			initTestProjectDir(t)
+			cmd, ui := setupCommandFixtures(t, cmdConfig, cmdHarden)
+			stubPrepareMSBRuntime(t)
+			slug := hardenSlug(t, cmd)
+			testutil.WritePath(
+				t,
+				filepath.Join(configpaths.Get().ProjectConfigDir(), configpaths.EnvSecretFileName+".yaml"),
+				"WIDGET_TOKEN:\n  value: sk-inline\n  host: api.openai.com\n  placeholder: msb-custom\n",
+			)
+			agentDir := configpathstest.CreateDir(
+				filepath.Join(configpaths.Get().UserSlugConfigDir(slug), mustOpencode(t).ConfigDirName()),
+			)
+			testutil.WritePath(
+				t,
+				filepath.Join(agentDir, "opencode.jsonc"),
+				`{"provider":{"openai":{"env":{"CUSTOM_KEY":"sk-inline"},"options":{"baseURL":"https://api.openai.com/v1"}}}}`,
+			)
+			testutil.WritePath(t, filepath.Join(agentDir, "extra.jsonc"), tc.extra)
+			approveProjectConfig(t)
+			acceptEveryFinding(ui)
+			ui.SelectFn = func(prompt string, _ []termio.Choice, _ string) (string, error) {
+				// Decline the project move, so the inline copy is planned on
+				// its own against the declaration still in place.
+				if strings.Contains(prompt, "committed in the project scope") {
+					return "s", nil
+				}
+				return "a", nil
+			}
+
+			if err := cmd.Execute(); err != nil {
+				t.Fatalf("config harden: %v", err)
+			}
+			joined := strings.Join(ui.InfoCalls, "\n")
+			if tc.refused {
+				if !strings.Contains(joined, "already references it") {
+					t.Fatalf("InfoCalls = %v, want the borrowed token's activation refused", ui.InfoCalls)
+				}
+			}
+			// Both runs leave the per-slug secret unwritten: the reference is
+			// either the token's or, without it, the inline file's own env var,
+			// which the binding rule refuses once the declaration it relied on
+			// stays in the project scope.
+			if _, err := os.Stat(hardenScopeSecretFile(t, slug)); !os.IsNotExist(err) {
+				t.Errorf("config harden wrote the per-slug secret file (stat err = %v)", err)
+			}
+		})
 	}
 }
 

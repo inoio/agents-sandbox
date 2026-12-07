@@ -155,18 +155,20 @@ func dangerousSecretFinding(scope configpaths.ConfigScope, envVar string, spec e
 		//exhaustruct:ignore // a reported-only finding proposes no write
 		return Finding{Evidence: evidence, Kind: KindConfig}
 	}
+	//exhaustruct:ignore // a proposal names no provider and never removes
+	target := &SecretWrite{
+		EnvVar:       envVar,
+		Hosts:        hosts,
+		HeaderFields: headerFields,
+		Placeholder:  spec.Placeholder,
+		Source:       scope.Dir,
+	}
 	//exhaustruct:ignore // a secret write names no config key and no mode
 	write := Write{
-		Scope: scopeWriteScope(scope.Kind),
-		//exhaustruct:ignore // a proposal never removes
-		Secret: &SecretWrite{
-			EnvVar:       envVar,
-			Hosts:        hosts,
-			HeaderFields: headerFields,
-			Placeholder:  spec.Placeholder,
-			Source:       scope.Dir,
-		},
-		Text: "This drops allow_any_host_dangerous and keeps the declared host list.",
+		Scope:  scopeWriteScope(scope.Kind),
+		Secret: target,
+		Target: secretWriteToken(target),
+		Text:   "This drops allow_any_host_dangerous and keeps the declared host list.",
 	}
 	//exhaustruct:ignore // EvidenceHash is stamped by ConfigFindings
 	return Finding{Evidence: evidence, Writes: []Write{write}, Kind: KindConfig}
@@ -404,6 +406,16 @@ func (f ConfigFacts) perSlugSecretEnvVars() map[string]bool {
 	return nil
 }
 
+// secretWriteToken is the guest-visible placeholder a per-slug write acts on. An
+// empty value marks a write the activation scan does not cover: a removal names
+// no token, and a session proposal learns its own declaration at apply time.
+func secretWriteToken(secret *SecretWrite) string {
+	if secret == nil || secret.Remove || secret.Placeholder == "" {
+		return ""
+	}
+	return secret.Placeholder
+}
+
 // prominentPlaceholder is C7's placeholder resolver: the placeholder an existing
 // declaration of envVar already carries. A per-slug declaration wins over a
 // project one, as a per-slug entry takes precedence, and a project entry counts
@@ -509,18 +521,20 @@ func inlineConfigFinding(
 		//exhaustruct:ignore // a reported-only finding proposes no write
 		return Finding{Evidence: evidence, Kind: KindConfig}, true
 	}
+	//exhaustruct:ignore // a proposal never removes
+	inlineSecret := &SecretWrite{
+		EnvVar:      credential.EnvVar,
+		Provider:    credential.Provider,
+		Hosts:       hosts,
+		Placeholder: prominentPlaceholder(scopes, credential.EnvVar, logger),
+		Source:      credential.Source,
+	}
 	//exhaustruct:ignore // a secret write names no config key and no mode
 	secretWrite := Write{
-		Scope: ScopePerSlugUser,
-		//exhaustruct:ignore // a proposal never removes
-		Secret: &SecretWrite{
-			EnvVar:      credential.EnvVar,
-			Provider:    credential.Provider,
-			Hosts:       hosts,
-			Placeholder: prominentPlaceholder(scopes, credential.EnvVar, logger),
-			Source:      credential.Source,
-		},
-		Text: "This moves the value to env.secret.yaml at the per-slug user scope.",
+		Scope:  ScopePerSlugUser,
+		Secret: inlineSecret,
+		Target: secretWriteToken(inlineSecret),
+		Text:   "This moves the value to env.secret.yaml at the per-slug user scope.",
 	}
 	reference := Reference{EnvVar: credential.EnvVar}
 	//exhaustruct:ignore // the reference write carries only its scope and text
