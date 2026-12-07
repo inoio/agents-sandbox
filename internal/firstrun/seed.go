@@ -370,10 +370,11 @@ func (run seedRun) bindings(credentials []readback.Credential) ([]readback.Crede
 				credential.EnvVar)
 		}
 		decision, err := secretbinding.Decide(secretbinding.Request{
-			Paths:  run.paths,
-			Slug:   run.slug,
-			EnvVar: credential.EnvVar,
-			Spec:   seedSecretSpec(credential),
+			Paths:            run.paths,
+			Slug:             run.slug,
+			EnvVar:           credential.EnvVar,
+			Spec:             seedSecretSpec(credential),
+			MovedHomeTargets: nil,
 		})
 		if err != nil {
 			return nil, err

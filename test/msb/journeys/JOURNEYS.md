@@ -129,6 +129,7 @@ Scenario: attribution-observed-pair
   When the user quits the harness and the learn exit prompt appears
   # check
   Then the learn proxy attributed the real credential to the stub's host
+  When the host removes the secret declaration the session started with
   When the user answers the exit prompt with Save all
   # check
   Then the per-slug scope holds the learned credential

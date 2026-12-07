@@ -1068,6 +1068,32 @@ func TestDescribeLayersSortsPairsByVMPath(t *testing.T) {
 	}
 }
 
+// TestBuildHomeFilesCollapsesSpellingsOfOneVM: two spellings of one VM path
+// stay two manifest keys, so provisioning installs one source under the path
+// and drops the other. A binding decision cannot treat the dropped entry as
+// replaced, so a moved target is matched by its exact manifest spelling only
+// (secretbinding.Request.MovedHomeTargets).
+func TestBuildHomeFilesCollapsesSpellingsOfOneVM(t *testing.T) {
+	user := t.TempDir()
+	proj := t.TempDir()
+	testutil.WritePath(t, filepath.Join(proj, "plain.json"), `{"KEY":"sk-plain"}`)
+	testutil.WritePath(t, filepath.Join(proj, "placeholder.json"), `{"KEY":"${KEY}"}`)
+	writeHomeConfig(t, proj, ""+
+		".codex/auth.json: plain.json\n"+
+		".codex/auth.json/: placeholder.json\n")
+
+	files, _, _, err := BuildHomeFilesWithModes([]string{user, proj}, vmHome, nil)
+	if err != nil {
+		t.Fatalf("BuildHomeFilesWithModes: %v", err)
+	}
+	if len(files) != 1 {
+		t.Fatalf("got %d provisioned files, want one VM path: %v", len(files), files)
+	}
+	if got := string(files["/home/dev/.codex/auth.json"].Data); got != `{"KEY":"${KEY}"}` {
+		t.Errorf("the later raw-sorted spelling did not overwrite the earlier one: %s", got)
+	}
+}
+
 func TestDescribeLayersProjectWinsOnOverlap(t *testing.T) {
 	user := t.TempDir()
 	proj := t.TempDir()

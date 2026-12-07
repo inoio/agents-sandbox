@@ -327,6 +327,40 @@ func TestStepSeedStubSecretConfiguresTheHarnesssKeyForTheStub(t *testing.T) {
 	}
 }
 
+// TestStepRemoveStubSecretDropsTheDeclaration pins that the step clears the
+// host declaration the session started with, leaving the run's loaded secret
+// alone, so the after-run learns a new binding.
+func TestStepRemoveStubSecretDropsTheDeclaration(t *testing.T) {
+	c := &Context{
+		TB:      t,
+		Agent:   opencode2AgentName,
+		Harness: opencode2Harness,
+		Home:    t.TempDir(),
+		Stub:    fakeStubProvider{},
+	}
+	if err := StepSeedStubSecret().Run(c); err != nil {
+		t.Fatal(err)
+	}
+	if err := StepRemoveStubSecret().Run(c); err != nil {
+		t.Fatal(err)
+	}
+	data, err := os.ReadFile(filepath.Join(c.Home, "config", "agents-sandbox", "env.secret.yaml"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var secrets map[string]envsecret.SecretSpec
+	if err := yaml.Unmarshal(data, &secrets); err != nil {
+		t.Fatal(err)
+	}
+	if _, declared := secrets[stubCredentialEnvVar]; declared {
+		t.Errorf("secrets = %+v, want no %s declaration", secrets, stubCredentialEnvVar)
+	}
+	c.Harness.Learn = nil
+	if err := StepRemoveStubSecret().Run(c); err == nil || !strings.Contains(err.Error(), "learn facts") {
+		t.Errorf("without learn facts: err = %v", err)
+	}
+}
+
 func TestContextStubHost(t *testing.T) {
 	for name, stub := range map[string]StubProvider{"no stub": nil, "no host": hostlessStub{}, "unparsable": unparsableStub{}} {
 		c := &Context{Stub: stub, Harness: opencode2Harness}

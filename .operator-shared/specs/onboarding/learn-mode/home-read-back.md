@@ -113,6 +113,17 @@ secret's guest value (microsandbox's default `$MSB_<NAME>`, or an explicit `${â€
 what the documented route and the provisioned store leave; a custom `placeholder:` is not recognised and reads as a
 plain-text key.
 
+A store that also holds a renewing login (a non-empty refresh token at any depth, the rule
+`reprovision.HoldsRenewingLogin` applies for keep-login) reports the key with a follow-up alongside the provisioned store:
+keep-login keeps the whole existing file at startup, so the placeholder is never written and the key stays in the
+sandbox. The follow-up names the store and the env var: after accepting the secret, start again once no other client is
+attached, so the next VM applies it, then, in that VM, set the field to the output of `printenv <ENVVAR>`, keeping the
+other fields, and start again. The current VM may predate the secret, so reading the variable there can yield nothing;
+the store has to reach the secret's guest value by hand, since a removed field would leave nothing for the substitution
+to replace. The store write stays for
+when the store is later absent or replaced; only a harness that provisions a store (codex) gets this follow-up, and
+claude-code's `/logout` one stays as it is.
+
 The store is read directly, not through the manifest, so declaring an exposed-key store adds nothing to the config
 write-back (`~/.claude.json` also holds onboarding and per-project state that must never be copied). The sandboxed
 agent controls the home, so the read stays inside it (`os.Root`: a symlinked file or parent leading out is refused),
