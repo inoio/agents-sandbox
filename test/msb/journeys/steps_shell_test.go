@@ -76,6 +76,52 @@ func TestRunShellCommandReturnsWaitFailure(t *testing.T) {
 	}
 }
 
+type fakePromptSession struct {
+	marker    string
+	markerErr error
+	writeErr  error
+	waitErr   error
+}
+
+func (session *fakePromptSession) WaitForAnyMarker(time.Duration, ...string) (string, error) {
+	return session.marker, session.markerErr
+}
+
+func (session *fakePromptSession) Write([]byte) error { return session.writeErr }
+
+func (session *fakePromptSession) WaitForMarker(string, time.Duration) error {
+	return session.waitErr
+}
+
+// TestWaitForShellPromptWrapsTheReconfigAnswerWriteFailure pins that a failed
+// answer to the reconfig prompt is reported, not swallowed by the following
+// prompt wait.
+func TestWaitForShellPromptWrapsTheReconfigAnswerWriteFailure(t *testing.T) {
+	cause := errors.New("terminal write failed")
+	session := &fakePromptSession{marker: reconfigPromptMarker, writeErr: cause}
+
+	err := waitForShellPrompt(session)
+	if !errors.Is(err, cause) {
+		t.Errorf("waitForShellPrompt error = %v, want it to wrap the write cause", err)
+	}
+	if err == nil || !strings.Contains(err.Error(), "answer the launcher's reconfig prompt") {
+		t.Errorf("waitForShellPrompt error = %v, want the reconfig-answer context", err)
+	}
+}
+
+// TestWaitForShellPromptReturnsThePostAnswerPromptFailure pins that a shell
+// which never shows its prompt after the reconfig answer is not treated as
+// ready.
+func TestWaitForShellPromptReturnsThePostAnswerPromptFailure(t *testing.T) {
+	cause := errors.New("shell prompt never appeared")
+	session := &fakePromptSession{marker: reconfigPromptMarker, waitErr: cause}
+
+	err := waitForShellPrompt(session)
+	if !errors.Is(err, cause) {
+		t.Errorf("waitForShellPrompt error = %v, want the prompt wait cause", err)
+	}
+}
+
 func TestRunInShellReturnsCommandFailure(t *testing.T) {
 	root := t.TempDir()
 	binary := filepath.Join(root, "launcher")
@@ -98,6 +144,25 @@ func TestRunInShellReturnsCommandFailure(t *testing.T) {
 	}
 }
 
+// TestRunInShellReturnsThePromptFailure pins that a shell exiting before its
+// prompt is reported instead of the command being typed into the dead session.
+func TestRunInShellReturnsThePromptFailure(t *testing.T) {
+	root := t.TempDir()
+	binary := filepath.Join(root, "launcher")
+	if err := os.WriteFile(binary, []byte("#!/bin/sh\nexit 7\n"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	context := &Context{
+		TB: t, Root: root, Home: t.TempDir(), Project: root, Binary: binary,
+		Agent: opencode2AgentName, Harness: opencode2Harness,
+	}
+
+	code, session, err := runInShellWithCommandRunner(context, "true", runShellCommand)
+	if code != 0 || session == nil || err == nil {
+		t.Errorf("runInShell = %d, %v, %v; want zero, a session, and the prompt error", code, session, err)
+	}
+}
+
 func TestRunInShellAsideForCleanupReturnsStartFailure(t *testing.T) {
 	root, home, project := t.TempDir(), t.TempDir(), t.TempDir()
 	context := &Context{
@@ -109,6 +174,33 @@ func TestRunInShellAsideForCleanupReturnsStartFailure(t *testing.T) {
 	if code != 0 || session != nil || err == nil || !errors.Is(err, os.ErrNotExist) ||
 		!strings.Contains(err.Error(), "start cleanup shell") {
 		t.Errorf("cleanup shell start = %d, %v, %v; want zero, nil, wrapped start error", code, session, err)
+	}
+}
+
+// TestRunInShellAsideForCleanupReportsAPromptFailure pins that a cleanup shell
+// exiting before its prompt releases the session and reports the prompt failure
+// rather than running the command against a dead client.
+func TestRunInShellAsideForCleanupReportsAPromptFailure(t *testing.T) {
+	root := t.TempDir()
+	binary := filepath.Join(root, "launcher")
+	if err := os.WriteFile(binary, []byte("#!/bin/sh\nexit 7\n"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	context := &Context{
+		Root: root, Home: t.TempDir(), Project: t.TempDir(), Binary: binary,
+		Agent: opencode2AgentName, Harness: opencode2Harness,
+	}
+
+	code, session, outputComplete, err := runCleanupShell(context, "true", runShellCommand)
+	if code != 0 || session == nil || outputComplete || err == nil ||
+		!strings.Contains(err.Error(), "wait for the cleanup shell prompt") {
+		t.Errorf(
+			"cleanup shell = %d, %v, complete %v, %v; want zero, a session, incomplete output, and the prompt error",
+			code,
+			session,
+			outputComplete,
+			err,
+		)
 	}
 }
 

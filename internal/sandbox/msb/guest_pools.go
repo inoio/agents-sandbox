@@ -30,7 +30,7 @@ var guestIPv4PoolCandidates = func() []netip.Prefix {
 // guestIPv6PoolCandidates lists unique-local /48s in preference order, starting
 // with the runtime's default.
 var guestIPv6PoolCandidates = func() []netip.Prefix {
-	candidates := make([]netip.Prefix, 0, 16)
+	var candidates []netip.Prefix
 	for thirdHextet := 0x62; thirdHextet < 0x72; thirdHextet++ {
 		candidates = append(candidates, netip.PrefixFrom(
 			netip.AddrFrom16([16]byte{0xfd, 0x42, 0x6d, 0x73, 0x00, byte(thirdHextet)}), 48))

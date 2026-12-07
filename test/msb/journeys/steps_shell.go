@@ -23,13 +23,22 @@ func launchShellCommand(c *Context, command string) error {
 	return c.Session.Write([]byte(command + "; exit\r"))
 }
 
+// shellPromptSession is the driver surface waitForShellPrompt needs. *driver.Session
+// satisfies it; the tests use a fake to reach the answer-write and prompt-wait
+// failures a real pty cannot be made to produce deterministically.
+type shellPromptSession interface {
+	WaitForAnyMarker(timeout time.Duration, markers ...string) (string, error)
+	Write([]byte) error
+	WaitForMarker(marker string, timeout time.Duration) error
+}
+
 // waitForShellPrompt waits for a new shell's prompt, answering the launcher's
 // reconfig prompt with its default first when the launch asks it. A journey
 // attaches a shell to the VM its own run created, whose policy a plain shell
 // launch does not reproduce (a learn-mode run's observation proxy is the common
 // case); taking the prompt's default keeps that VM instead of typing the command
 // into the prompt.
-func waitForShellPrompt(session *driver.Session) error {
+func waitForShellPrompt(session shellPromptSession) error {
 	marker, err := session.WaitForAnyMarker(
 		scaled(shellPromptTimeout), reconfigPromptMarker, shellPromptMarker)
 	if err != nil {
