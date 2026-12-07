@@ -269,12 +269,45 @@ func fillStalledPTY(t *testing.T, ses *Session) {
 	t.Fatal("pty input buffer never filled: one MiB of polled writes completed")
 }
 
+// TestPTYWriteTimeoutDefaultsToFiveSeconds pins the production write bound: a
+// stall test shortens ptyWriteTimeout, so a relaxed default would otherwise go
+// unnoticed — a caller's write would stall for half a minute before its own
+// budget could report the step it was driving. It checks both the constant and
+// the var Write reads, since an initializer is not the constant's value. The
+// literal is deliberate, as for pruning's autoPruneDefaultThreshold: comparing
+// against ptyWriteTimeoutDefault accepts any value the constant itself takes.
+// The test is not parallel and every shortening test restores the var, so it
+// reads the production value.
+func TestPTYWriteTimeoutDefaultsToFiveSeconds(t *testing.T) {
+	if ptyWriteTimeoutDefault != 5*time.Second {
+		t.Errorf("ptyWriteTimeoutDefault = %v, want 5s", ptyWriteTimeoutDefault)
+	}
+	if ptyWriteTimeout != 5*time.Second {
+		t.Errorf("ptyWriteTimeout = %v, want the production 5s", ptyWriteTimeout)
+	}
+}
+
+// shortenPTYWriteTimeout drops the write bound for a stall test: it waits the
+// bound out for real, so the production 5s would cost the package ~20s and the
+// elapsed duration is the only thing the assertion does not care about. It
+// writes a package var, so it must not be combined with t.Parallel: the
+// shortening completes before the parallel wave starts, while a test it ran in
+// would read the bound concurrently with another one's restore.
+func shortenPTYWriteTimeout(t *testing.T) {
+	t.Helper()
+	original := ptyWriteTimeout
+	ptyWriteTimeout = 100 * time.Millisecond
+	t.Cleanup(func() { ptyWriteTimeout = original })
+}
+
 // TestPTYWriteReportsAStalledSlave pins the write bound: a slave that has
 // stopped reading its pty fills the kernel buffer, where a bare write blocks
 // forever and outlasts every caller's own deadline. Write must fail within its
 // bound instead, so a caller like TapUntilMarker can enforce its budget and
 // report the step it was driving rather than letting the whole suite hang.
 func TestPTYWriteReportsAStalledSlave(t *testing.T) {
+	shortenPTYWriteTimeout(t)
+
 	ses := MustStartUnderPTY(t, "", nil, "/bin/sh", "-c", "sleep 30")
 	defer ses.Close()
 
@@ -305,6 +338,8 @@ func TestPTYWriteReportsAStalledSlave(t *testing.T) {
 // restarted, and the wait must resume. A stalled slave must still end in the
 // write timeout, not surface the interruption as the write's failure.
 func TestPTYWriteRetriesAWaitInterruptedByASignal(t *testing.T) {
+	shortenPTYWriteTimeout(t)
+
 	ses := MustStartUnderPTY(t, "", nil, "/bin/sh", "-c", "sleep 30")
 	defer ses.Close()
 

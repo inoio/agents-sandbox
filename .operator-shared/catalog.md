@@ -90,7 +90,7 @@
   - Description: Why a session dies once a microsandbox secret placeholder reaches the model context, how to observe the block, and the launcher's repair.
   - Read If: Diagnosing a model turn blocked by a secret violation, working on `secrets.common.allow-placeholder-for`/`BuildSecretsFromSpecs`/`placeholderHostsFor`, or envsecret passthrough hosts.
 - `guides/test-runtime-cost.md`
-  - Description: Where `go test ./...` wall time goes and the seams that set failure latency.
+  - Description: Where `go test ./...` wall time goes — the fixed test-binary link cost plus the script suites that now set the test phase — and the seams that set failure latency.
   - Read If: Speeding up `make test`, diagnosing a slow or hanging test run, adding a polling/wait seam or a `TestMain`, adding a real-SDK test, or deciding whether a test may consume a production timeout budget.
 - `guides/vm-oom-crash-resilience.md`
   - Description: How the microVM enforces memory/disk/CPU limits, why an OOM kill is invisible from the launcher, how a sandbox can report no live metrics slot, the detect-and-propose mitigation path, and the host procedure for diagnosing a missing metrics slot.
