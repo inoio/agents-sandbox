@@ -79,7 +79,7 @@ func TestRunShellCommandReturnsWaitFailure(t *testing.T) {
 func TestRunInShellReturnsCommandFailure(t *testing.T) {
 	root := t.TempDir()
 	binary := filepath.Join(root, "launcher")
-	if err := os.WriteFile(binary, []byte("#!/bin/sh\nexit 0\n"), 0o700); err != nil {
+	if err := os.WriteFile(binary, []byte("#!/bin/sh\nprintf 'dev@vm:/workspace$ '\nsleep 30\n"), 0o700); err != nil {
 		t.Fatal(err)
 	}
 	context := &Context{
@@ -115,7 +115,7 @@ func TestRunInShellAsideForCleanupReturnsStartFailure(t *testing.T) {
 func TestRunInShellAsideForCleanupReturnsTheCommandError(t *testing.T) {
 	root := t.TempDir()
 	binary := filepath.Join(root, "launcher")
-	if err := os.WriteFile(binary, []byte("#!/bin/sh\nexit 0\n"), 0o700); err != nil {
+	if err := os.WriteFile(binary, []byte("#!/bin/sh\nprintf 'dev@vm:/workspace$ '\nsleep 0.3\n"), 0o700); err != nil {
 		t.Fatal(err)
 	}
 	context := &Context{
@@ -190,5 +190,64 @@ func TestRunInShellAsideForCleanupDrainsOutputBeforeClosing(t *testing.T) {
 				t.Errorf("drain grace = %s, want %s", session.grace, want)
 			}
 		})
+	}
+}
+
+// TestRunInShellKeepsTheCurrentVMWhenTheReconfigPromptAppears pins that a shell
+// launched beside a VM whose recorded policy differs from its launch's (a
+// learn-mode run's observation proxy, say) takes the prompt's default instead of
+// typing its command into the prompt and reading the rejected input as output.
+func TestRunInShellKeepsTheCurrentVMWhenTheReconfigPromptAppears(t *testing.T) {
+	root := t.TempDir()
+	binary := filepath.Join(root, "launcher")
+	script := `#!/bin/sh
+printf 'Project VM config changed:\n'
+printf 'Applying requires rebuilding the VM, which would disconnect 1 active session(s).\n'
+printf '  k) Keep current VM (default) - defer this change\n'
+printf '  default [k] '
+IFS= read -r answer
+[ -z "$answer" ] || exit 9
+printf 'dev@vm:/workspace$ '
+IFS= read -r command
+[ "$command" = "echo hi; exit" ] || exit 8
+exit 0
+`
+	if err := os.WriteFile(binary, []byte(script), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	context := &Context{
+		TB: t, Root: root, Home: t.TempDir(), Project: t.TempDir(), Binary: binary,
+		Agent: opencode2AgentName, Harness: opencode2Harness,
+	}
+
+	code, session, err := runInShellWithCommandRunner(context, "echo hi", runShellCommand)
+	if err != nil || code != 0 {
+		t.Fatalf("runInShell = %d, %v; want 0 and no error (session: %s)", code, err, session.OutputTail())
+	}
+}
+
+// TestRunInShellRunsTheCommandOnceTheShellPromptAppears pins that waiting for
+// the prompt does not disturb the plain launch: the command is typed on the
+// prompt it already waited for.
+func TestRunInShellRunsTheCommandOnceTheShellPromptAppears(t *testing.T) {
+	root := t.TempDir()
+	binary := filepath.Join(root, "launcher")
+	script := `#!/bin/sh
+printf 'dev@vm:/workspace$ '
+IFS= read -r command
+[ "$command" = "echo hi; exit" ] || exit 8
+exit 0
+`
+	if err := os.WriteFile(binary, []byte(script), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	context := &Context{
+		TB: t, Root: root, Home: t.TempDir(), Project: t.TempDir(), Binary: binary,
+		Agent: opencode2AgentName, Harness: opencode2Harness,
+	}
+
+	code, session, err := runInShellWithCommandRunner(context, "echo hi", runShellCommand)
+	if err != nil || code != 0 {
+		t.Fatalf("runInShell = %d, %v; want 0 and no error (session: %s)", code, err, session.OutputTail())
 	}
 }

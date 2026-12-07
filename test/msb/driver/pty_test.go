@@ -831,3 +831,37 @@ func TestPTYSignalReachesTheChild(t *testing.T) {
 		t.Fatalf("Signal after exit = %v, want os.ErrProcessDone", err)
 	}
 }
+
+// TestPTYWaitForAnyMarkerReturnsTheMarkerThatAppeared pins the wait a shell
+// launch uses to tell the shell prompt from the launcher's reconfig prompt: both
+// are valid readiness signals, and the caller needs to know which one it saw.
+func TestPTYWaitForAnyMarkerReturnsTheMarkerThatAppeared(t *testing.T) {
+	ses := MustStartUnderPTY(t, "", nil, "/bin/sh", "-c", "printf 'Applying requires rebuilding the VM'; sleep 30")
+	defer ses.Close()
+
+	marker, err := ses.WaitForAnyMarker(5*time.Second, "dev@", "Applying requires")
+	if err != nil {
+		t.Fatalf("WaitForAnyMarker: %v", err)
+	}
+	if marker != "Applying requires" {
+		t.Errorf("marker = %q, want %q", marker, "Applying requires")
+	}
+}
+
+// TestPTYWaitForAnyMarkerNamesEveryMarkerOnTimeout pins the wait's failure: the
+// error has to say which signals it waited for, or a launch that hung is
+// indistinguishable from a launcher failure.
+func TestPTYWaitForAnyMarkerNamesEveryMarkerOnTimeout(t *testing.T) {
+	ses := MustStartUnderPTY(t, "", nil, "/bin/sh", "-c", "sleep 30")
+	defer ses.Close()
+
+	_, err := ses.WaitForAnyMarker(50*time.Millisecond, "dev@", "Applying requires")
+	if err == nil {
+		t.Fatal("WaitForAnyMarker = nil, want a timeout error")
+	}
+	for _, marker := range []string{"dev@", "Applying requires"} {
+		if !strings.Contains(err.Error(), marker) {
+			t.Errorf("error %q does not name marker %q", err, marker)
+		}
+	}
+}

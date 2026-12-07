@@ -279,6 +279,12 @@ read-back finds no host-scoped credential to learn. codex's inline token is lear
 codex key-path policy under #849's planned strict config transfer, and need codex `Learn` facts for its `env_key`
 rewrite (the exemption reasons in `table.go` name each blocker: #821, #849/#873, #820/#849). The rollout harnesses are #794.
 
+- **A shell beside the journey's run takes the launcher's reconfig prompt default.** A shell client (assertions,
+  cleanup, diagnostics) launches without the run's learn overlay, so the launcher sees a policy change and asks whether
+  to apply it. The shell steps answer the prompt with its default — keep the current VM — and then wait for the shell
+  prompt; typing the command into the prompt only produced `invalid input` repeats and hid the harness diagnostics of a
+  real failure.
+
 ### Rules the harnesses taught
 
 Twelve core-session harnesses joined with an adapter each and no harness branch in shared code (the refactor hypothesis of

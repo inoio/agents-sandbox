@@ -8,6 +8,7 @@ import (
 	"math"
 	"os"
 	"os/exec"
+	"strconv"
 	"strings"
 	"sync"
 	"syscall"
@@ -390,28 +391,54 @@ func MarkerText(s string) string {
 // arrives as "Welcome\e[1Cto\e[1CClaude\e[1CCode" and neither a raw nor an
 // ANSI-only match would find it.
 func (s *Session) WaitForMarker(marker string, timeout time.Duration) error {
-	needle := MarkerText(marker)
+	_, err := s.WaitForAnyMarker(timeout, marker)
+	return err
+}
+
+// WaitForAnyMarker waits until the session's output contains one of markers and
+// returns that marker. It is for a launch that has more than one valid readiness
+// signal, such as a shell prompt or the launcher's reconfig prompt, where the
+// caller must know which one it saw. The match and the budget are
+// WaitForMarker's.
+func (s *Session) WaitForAnyMarker(timeout time.Duration, markers ...string) (string, error) {
+	needles := make([]string, len(markers))
+	for index, marker := range markers {
+		needles[index] = MarkerText(marker)
+	}
 	deadline := time.Now().Add(timeout)
 	for {
-		if strings.Contains(MarkerText(string(s.Output())), needle) && !s.HasExited() {
-			return nil
+		output := MarkerText(string(s.Output()))
+		for index, needle := range needles {
+			if strings.Contains(output, needle) && !s.HasExited() {
+				return markers[index], nil
+			}
 		}
 		if s.HasExited() {
 			s.DrainOutput(ptyDrainGrace)
-			return fmt.Errorf(
-				"no readiness marker %q before the process exited (%s); output: %s",
-				marker, s.ExitStatus(), s.OutputTail())
+			return "", fmt.Errorf(
+				"no readiness marker %s before the process exited (%s); output: %s",
+				quotedMarkers(markers), s.ExitStatus(), s.OutputTail())
 		}
 		if !time.Now().Before(deadline) {
-			return fmt.Errorf(
-				"no readiness marker %q within %s (process still running); output: %s",
-				marker, timeout, s.OutputTail())
+			return "", fmt.Errorf(
+				"no readiness marker %s within %s (process still running); output: %s",
+				quotedMarkers(markers), timeout, s.OutputTail())
 		}
 		select {
 		case <-time.After(ptyPollInterval):
 		case <-s.waitDone:
 		}
 	}
+}
+
+// quotedMarkers renders markers for a readiness error, keeping the single-marker
+// wording WaitForMarker had.
+func quotedMarkers(markers []string) string {
+	quoted := make([]string, len(markers))
+	for index, marker := range markers {
+		quoted[index] = strconv.Quote(marker)
+	}
+	return strings.Join(quoted, ", ")
 }
 
 // TapUntilMarker writes key to the session on the quit-press interval until its
