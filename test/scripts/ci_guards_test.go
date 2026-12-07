@@ -555,7 +555,29 @@ func TestCIGuards(t *testing.T) {
 		t.Parallel()
 		f := newCIGuardsFixture(t)
 		f.replace(".github/workflows/msb-pr.yml", "      packages: read\n", "      packages: write\n")
-		ciGuardsExpect(t, f.root, 1, "msb-pr.yml: grants packages: write")
+		ciGuardsExpect(t, f.root, 1, "msb-pr.yml: grants a write scope")
+	})
+
+	t.Run("msb PR workflow granting contents: write", func(t *testing.T) {
+		t.Parallel()
+		f := newCIGuardsFixture(t)
+		f.replace(
+			".github/workflows/msb-pr.yml",
+			"      packages: read\n",
+			"      packages: read\n      contents: write\n",
+		)
+		ciGuardsExpect(t, f.root, 1, "msb-pr.yml: grants a write scope")
+	})
+
+	t.Run("msb PR workflow granting write-all", func(t *testing.T) {
+		t.Parallel()
+		f := newCIGuardsFixture(t)
+		f.replace(
+			".github/workflows/msb-pr.yml",
+			"    permissions:\n      contents: read\n      packages: read\n",
+			"    permissions: write-all\n",
+		)
+		ciGuardsExpect(t, f.root, 1, "msb-pr.yml: grants a write scope")
 	})
 
 	t.Run("msb PR workflow exporting the cache", func(t *testing.T) {

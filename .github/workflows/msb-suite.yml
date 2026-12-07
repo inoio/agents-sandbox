@@ -73,7 +73,7 @@ jobs:
       # model): a dispatch on another ref reads the cache but must not overwrite
       # what the nightly reads. The PR caller passes false, so no pull request
       # can write the cache.
-      AGENTS_SANDBOX_MSB_IMAGE_CACHE_TO: ${{ inputs.cache-write && github.ref == 'refs/heads/main' && format('type=registry,ref={0},mode=max', inputs.cache-ref) || '' }}
+      AGENTS_SANDBOX_MSB_IMAGE_CACHE_TO: ${{ inputs.cache-write && inputs.cache-ref != '' && github.ref == 'refs/heads/main' && format('type=registry,ref={0},mode=max', inputs.cache-ref) || '' }}
     steps:
       # The job can hold `packages: write`, and runs repo code via make, so keep
       # the job token out of .git/config: no step here pushes with git (gh and

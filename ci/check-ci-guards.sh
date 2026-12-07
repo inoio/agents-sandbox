@@ -654,8 +654,9 @@ if [[ -f "$MSB_PR_YML" ]]; then
   if block_matches "$msb_pr_on" "^[[:space:]]*[\"']?merge_group[\"']?[[:space:]]*:"; then
     report "msb-pr.yml: declares merge_group (an advisory suite must not join the merge queue)"
   fi
-  if block_matches "$msb_pr_yml" '^[[:space:]]*packages:[[:space:]]*write[[:space:]]*$'; then
-    report "msb-pr.yml: grants packages: write (the write token must not reach PR code)"
+  if block_matches "$msb_pr_yml" '^[[:space:]]*[A-Za-z-]+:[[:space:]]*write[[:space:]]*$' \
+    || block_matches "$msb_pr_yml" '^[[:space:]]*permissions:[[:space:]]*write-all[[:space:]]*$'; then
+    report "msb-pr.yml: grants a write scope (the write token must not reach PR code)"
   fi
   block_matches "$msb_pr_yml" "$msb_suite_use" \
     || report "msb-pr.yml: does not call the shared msb-suite.yml (the nightly and PR tiers must run identical steps)"
