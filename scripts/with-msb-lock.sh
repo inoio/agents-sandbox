@@ -103,14 +103,8 @@ if ! mkdir "$lock" 2>/dev/null; then
   fi
 fi
 
-# Write the heartbeat before the owner so a contender never sees an owner
-# without a heartbeat.
-date +%s > "$lock/heartbeat"
-printf 'host=%s pid=%s started=%s\n' \
-  "$(hostname 2>/dev/null || echo unknown)" "$$" "$(date -u +%Y-%m-%dT%H:%M:%SZ)" > "$lock/owner"
-
 owner_pid=$$
-owner_line=$(cat "$lock/owner")
+owner_line=
 child=
 heartbeat_pid=
 # shellcheck disable=SC2329 # invoked by the traps below
@@ -124,13 +118,24 @@ cleanup() {
   fi
   # Release only the lock this process still owns: a run whose heartbeat went
   # stale can have been taken over, and its exit must not delete the new
-  # owner's lock.
-  if [ "$(cat "$lock/owner" 2>/dev/null || true)" = "$owner_line" ]; then
+  # owner's lock. An empty owner_line means this process created the lock but has
+  # not published it yet; no contender can have taken it over that fast.
+  if [ -z "$owner_line" ] || [ "$(cat "$lock/owner" 2>/dev/null || true)" = "$owner_line" ]; then
     rm -rf "$lock"
   fi
 }
+# Install the traps before the owner file exists: the owner is the readiness
+# signal a caller (and the test) watches, so publishing it earlier lets a signal
+# arrive before there is a trap to handle it, which would leave the lock behind.
 trap cleanup EXIT
 trap 'exit 130' INT TERM HUP
+
+# Write the heartbeat before the owner so a contender never sees an owner
+# without a heartbeat.
+date +%s > "$lock/heartbeat"
+printf 'host=%s pid=%s started=%s\n' \
+  "$(hostname 2>/dev/null || echo unknown)" "$$" "$(date -u +%Y-%m-%dT%H:%M:%SZ)" > "$lock/owner"
+owner_line=$(cat "$lock/owner")
 
 # The heartbeat must not outlive its owner. A SIGKILL leaves this subshell
 # orphaned, so it checks the owner is still alive before each beat; otherwise it
