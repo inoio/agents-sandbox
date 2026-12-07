@@ -166,6 +166,18 @@ func TestChangedTargets(t *testing.T) {
 			"# x",
 			[]string{"open-backport-pr-test", "compile-all", "lint", "test", "validate-fmt"},
 		},
+		{
+			"modified new-changelog-fragment script",
+			"scripts/new-changelog-fragment.sh",
+			"# x",
+			[]string{"new-changelog-fragment-test", "shellcheck"},
+		},
+		{
+			"modified new-changelog-fragment Go harness",
+			"test/scripts/new_changelog_fragment_test.go",
+			"# x",
+			[]string{"new-changelog-fragment-test", "compile-all", "lint", "test", "validate-fmt"},
+		},
 		{"modified envelope driver", "scripts/hermetic-envelope.sh", "# x", []string{"envelope-test", "shellcheck"}},
 		{
 			"modified envelope Go harness",

@@ -88,14 +88,20 @@ no checks is waiting here, not broken.
 
 A behavior change needs a `changelog.d/<PR-number>.<type>.md` fragment, `<type>` one of
 `added`/`changed`/`deprecated`/`docs`/`fixed`; docs-only and test-only changes need none. The
-filename's `<slug>` **must equal the pull-request number**, which CI enforces — so create the
-fragment after the PR exists, or guess it as one past the highest PR/issue number:
+filename's `<slug>` **must equal the pull-request number**, which CI enforces. Create it with the
+helper once the PR exists:
 
 ```
-gh pr list --state all --limit 1 --json number -q '.[0].number'
+scripts/new-changelog-fragment.sh <type> '<description>' <PR-number>
 ```
+
+Before the PR exists, omit the number: the script guesses one past the latest PR or issue (the two
+share one number space), so if the guess was wrong, rename the file and update the reference the
+script added.
 
 End the fragment text with a `(#<number>)` reference — the PR number when no issue applies, otherwise the
-issue number. The filename's slug is not the reference.
+issue number. The script appends it unless the description already ends with one, so when the change
+closes an issue, put `(#<issue>)` in the description yourself; the filename's slug is not the
+reference.
 
 `make check-local-changes` runs the presence check (`changelog-presence`) locally before you push.
