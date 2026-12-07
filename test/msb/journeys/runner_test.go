@@ -48,6 +48,20 @@ type slotAcquireFunc func() (func(), error)
 
 func (f slotAcquireFunc) Acquire() (func(), error) { return f() }
 
+// countingSlots is a deterministic slot source for the runner's own tests: it
+// counts grants and reports them through Held, without the pool's read of the
+// host's memory, so the tests pass on a host that could not admit a smoke VM.
+type countingSlots struct {
+	held int
+}
+
+func (s *countingSlots) Acquire() (func(), error) {
+	s.held++
+	return func() { s.held-- }, nil
+}
+
+func (s *countingSlots) Held() int { return s.held }
+
 // fixedClock advances one second per call, so step durations are predictable.
 func fixedClock() func() time.Time {
 	current := time.Unix(0, 0)
@@ -89,7 +103,7 @@ func TestRunHarnessCellSchedulesParallelismAndReleasesItsSlot(t *testing.T) {
 		t.Run(fmt.Sprintf("serial=%t", serial), func(t *testing.T) {
 			parallel := false
 			ran := false
-			slots := driver.NewSlotPool(1, t.Logf)
+			slots := &countingSlots{}
 			t.Run("cell", func(t *testing.T) {
 				runHarnessCell(Journey{SerialHarnesses: serial}, func() { parallel = true }, slots, t, func() {
 					ran = true
@@ -118,7 +132,7 @@ func TestRunHarnessCellSchedulesParallelismAndReleasesItsSlot(t *testing.T) {
 // slot held, and only then does it free, so two cells never overlap one's
 // teardown with the other's boot.
 func TestRunHarnessCellHoldsItsSlotThroughTheCellCleanup(t *testing.T) {
-	slots := driver.NewSlotPool(1, t.Logf)
+	slots := &countingSlots{}
 	heldDuringTeardown, heldDuringCleanup := -1, -1
 
 	t.Run("cell", func(t *testing.T) {
