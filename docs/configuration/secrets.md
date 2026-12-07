@@ -65,8 +65,8 @@ TRUSTED_KEY:
 An empty `value` is valid and will be passed through unchanged.
 
 > **Deprecated:** `allow_any_host_dangerous` still works but is deprecated and eligible for removal in 0.10.0. List the
-> hosts explicitly with `host`/`hosts`; `agents-sandbox config harden` narrows it when hosts are declared, and reports a
-> dangerous secret that declares none.
+> hosts explicitly with `host`/`hosts`; `agents-sandbox config harden` narrows a per-slug or project secret when hosts
+> are declared, and reports a dangerous secret that declares none.
 
 ## Precedence
 

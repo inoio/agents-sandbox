@@ -80,8 +80,10 @@ never a patch.
   base is rejected. The remaining flag/env/config/profile
   deprecation coverage lives with the owning unit: the `opencode` (v1) profile is
   asserted by `internal/agent/agent_test.go` and its warning by
-  `internal/runoptions/runoptions_test.go`. A deprecation without a test is
-  incomplete.
+  `internal/runoptions/runoptions_test.go`. The `allow_any_host_dangerous` secret
+  field is covered by `internal/sandbox/envsecret/secrets_test.go`, which asserts
+  the secret stays provisioned and changes what it warns. A deprecation without a
+  test is incomplete.
 - The docs `deprecations.md` page mirrors the rules above (works/warns/hides,
   replacement precedence, minimum lifetime, clean-break-vs-shim, no undeprecated
   removals) alongside the register, updated from the register by hand (small,

@@ -237,6 +237,22 @@ func TestBuildSecretsFromSpecsWarnsOnDangerousFlag(t *testing.T) {
 	}
 }
 
+func TestBuildSecretsFromSpecsWarnsWithHostsDeclared(t *testing.T) {
+	testUI := termiotest.NewTestMock(t)
+	BuildSecretsFromSpecs(map[string]SecretSpec{
+		"DECLARED": {Value: "v", AllowAnyHostDangerous: true, Hosts: []string{"api.example"}},
+	}, nil, &testUI)
+	if len(testUI.WarnCalls) != 1 {
+		t.Fatalf("WarnCalls = %v, want the deprecation warning", testUI.WarnCalls)
+	}
+	warning := testUI.WarnCalls[0]
+	for _, want := range []string{"DECLARED", "allow_any_host_dangerous", "0.10.0", "config harden"} {
+		if !strings.Contains(warning, want) {
+			t.Errorf("warning %q missing %q", warning, want)
+		}
+	}
+}
+
 func TestBuildSecretsFromSpecsWarnsOncePerDangerousSecret(t *testing.T) {
 	testUI := termiotest.NewTestMock(t)
 	BuildSecretsFromSpecs(map[string]SecretSpec{
@@ -244,8 +260,19 @@ func TestBuildSecretsFromSpecsWarnsOncePerDangerousSecret(t *testing.T) {
 		"TWO":   {Value: "v", AllowAnyHostDangerous: true},
 		"THREE": {Value: "v", Hosts: []string{"api.example"}},
 	}, nil, &testUI)
-	if got := strings.Count(strings.Join(testUI.WarnCalls, "\n"), "allow_any_host_dangerous"); got != 2 {
-		t.Errorf("warnings = %d, want one per dangerous secret (2)", got)
+	var deprecationWarnings []string
+	for _, warn := range testUI.WarnCalls {
+		if strings.Contains(warn, "allow_any_host_dangerous") {
+			deprecationWarnings = append(deprecationWarnings, warn)
+		}
+	}
+	if len(deprecationWarnings) != 2 {
+		t.Fatalf("deprecation warnings = %q, want one per dangerous secret (2)", deprecationWarnings)
+	}
+	for envVar, warning := range map[string]string{"ONE": deprecationWarnings[0], "TWO": deprecationWarnings[1]} {
+		if !strings.Contains(warning, "'"+envVar+"'") {
+			t.Errorf("warning %q does not name %s", warning, envVar)
+		}
 	}
 }
 
