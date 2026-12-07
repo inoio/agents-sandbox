@@ -59,18 +59,28 @@ func HarnessRunnerImageTags(root string) ([]string, error) {
 	return runnerImageTags(root, SuiteProjectAgents())
 }
 
+// RunnerImageTagForProject derives the runner-image tag from a project's
+// checkout identity and the agent built for it.
+func RunnerImageTagForProject(projectDir, agentName string) (string, error) {
+	identity, err := git.ResolveIdentity(projectDir)
+	if err != nil {
+		return "", fmt.Errorf("resolve identity for %s: %w", projectDir, err)
+	}
+	return naming.DockerImageRef(identity.CheckoutSlug, agentName), nil
+}
+
 // runnerImageTags derives the runner-image tag of each pair's project dir.
 func runnerImageTags(root string, pairs []ProjectAgent) ([]string, error) {
 	tags := make([]string, 0, len(pairs))
 	var failures []error
 	for _, pair := range pairs {
 		dir := ProjectDir(root, pair.Project)
-		identity, err := git.ResolveIdentity(dir)
+		tag, err := RunnerImageTagForProject(dir, pair.Agent)
 		if err != nil {
-			failures = append(failures, fmt.Errorf("resolve identity for %s: %w", dir, err))
+			failures = append(failures, err)
 			continue
 		}
-		tags = append(tags, naming.DockerImageRef(identity.CheckoutSlug, pair.Agent))
+		tags = append(tags, tag)
 	}
 	return tags, errors.Join(failures...)
 }
@@ -110,6 +120,12 @@ func CleanupRunnerImagesFor(tb TB, root string, pairs []ProjectAgent) {
 	if err != nil {
 		tb.Logf("cleanup: some runner image tags could not be derived: %v", err)
 	}
+	CleanupRunnerImageTags(tb, root, tags)
+}
+
+// CleanupRunnerImageTags best-effort removes captured runner-image tags without
+// rereading project identities.
+func CleanupRunnerImageTags(tb TB, root string, tags []string) {
 	//testenv:allow cleanup builds the isolated env from the suite's own
 	env := IsolatedEnv(root, root, os.Environ())
 	for _, tag := range tags {
