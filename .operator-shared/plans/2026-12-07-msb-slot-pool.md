@@ -51,7 +51,7 @@ read_if: Executing or resuming the msb slot-pool work; changing `driver.HarnessC
 - Consumes: `SmokeWorkingSetMiB`, `HarnessHostReserveMiB`, `harnessMemoryMiB`, `sysinfo`.
 - Produces: `NewSlotPool(cap int) *SlotPool`; `(*SlotPool).Acquire() (release func(), err error)`; `ErrMemoryGate`.
 
-- [ ] **Step 1: Write the failing tests**
+- [x] **Step 1: Write the failing tests**
 
 In `slotpool_test.go` (`package driver`), with an unexported constructor taking the memory source, wait budget, and logger:
 
@@ -65,7 +65,7 @@ In `slotpool_test.go` (`package driver`), with an unexported constructor taking 
 
 Run `go test ./test/msb/driver/ -run TestSlotPool -count=1` — expect FAIL (type missing).
 
-- [ ] **Step 2: Implement the pool**
+- [x] **Step 2: Implement the pool**
 
 ```go
 type SlotPool struct {
@@ -87,7 +87,7 @@ func (p *SlotPool) Acquire() (func(), error)
 
 Run `go test ./test/msb/driver/ -run TestSlotPool -race -count=1` — expect PASS.
 
-- [ ] **Step 3: Commit**
+- [x] **Step 3: Commit**
 
 ```bash
 git add test/msb/driver/slotpool.go test/msb/driver/slotpool_test.go
@@ -105,11 +105,11 @@ git commit -m "feat(msb): gate each harness slot on live host memory"
 - Consumes: `driver.NewSlotPool`, `(*SlotPool).Acquire`.
 - Produces: `runHarnessCell(journey Journey, parallel func(), slots *driver.SlotPool, run func())`.
 
-- [ ] **Step 1: Update the journeys runner test first**
+- [x] **Step 1: Update the journeys runner test first**
 
 `runner_test.go` builds a `*driver.SlotPool` (cap 1) instead of `chan struct{}`, asserts the same serial/parallel behaviour, and adds a case where the cell's release happens after `run` returns (the pool reports zero held slots). Run `go test ./test/msb/journeys/ -count=1` — expect FAIL to compile.
 
-- [ ] **Step 2: Replace the channels**
+- [x] **Step 2: Replace the channels**
 
 In `smoke_msb_test.go` and `journeys_msb_test.go`, construct `slots := driver.NewSlotPool(driver.HarnessConcurrency())` and replace `slots <- struct{}{}` / `<-slots` with:
 
@@ -125,7 +125,7 @@ Keep the existing `t.Logf` of the cap. In `runner.go`, the acquire moves inside 
 
 Run `go test ./test/msb/journeys/ ./test/msb/driver/ -count=1` and `go vet -tags msb ./test/msb/...` — expect PASS.
 
-- [ ] **Step 3: Commit**
+- [x] **Step 3: Commit**
 
 ```bash
 git add test/msb/startup/smoke_msb_test.go test/msb/journeys/runner.go test/msb/journeys/journeys_msb_test.go test/msb/journeys/runner_test.go
@@ -139,15 +139,15 @@ git commit -m "refactor(msb): take harness slots from the memory-gated pool"
 - Modify: `.operator-shared/guides/dev-environment.md` (the `AGENTS_SANDBOX_MSB_PARALLEL` sentence)
 - Create: `changelog.d/<number>.changed.md`
 
-- [ ] **Step 1: State the contract**
+- [x] **Step 1: State the contract**
 
 In the spec's concurrency bullet, say the parallel count is an upper bound and that each subtest acquires a slot that re-checks `MemAvailable` against `SmokeWorkingSetMiB`, refusing with a named memory-gate error only when nothing is held. In the dev-environment guide, call the env value a cap. Changelog: "The msb suites admit each harness only when free memory still fits its working set; `AGENTS_SANDBOX_MSB_PARALLEL` is now the upper bound."
 
-- [ ] **Step 2: Verify**
+- [x] **Step 2: Verify**
 
 Run `make docs-linkcheck brain-check` — expect PASS.
 
-- [ ] **Step 3: Commit**
+- [x] **Step 3: Commit**
 
 ```bash
 git add .operator-shared/specs/testing/harness-smoke-tests.md .operator-shared/guides/dev-environment.md changelog.d
@@ -156,14 +156,14 @@ git commit -m "docs(msb): describe the memory-gated slot pool"
 
 ### Task 4: Whole-change verification
 
-- [ ] **Step 1: Fast gates**
+- [x] **Step 1: Fast gates**
 
 `go test -race ./test/msb/driver/ ./test/msb/journeys/ -count=1`, `make shellcheck`, `make check-branch-changes`. Expect PASS.
 
-- [ ] **Step 2: Full gate**
+- [x] **Step 2: Full gate**
 
 `make check`. Expect PASS.
 
-- [ ] **Step 3: One real warm run (manual, optional in this task)**
+- [x] **Step 3: One real warm run (manual, optional in this task)**
 
 `make test-msb-startup` on the warm root with the env preset. The log must show the cap (`running up to N smoke subtests in parallel`) and a per-grant line; the run must stay green. Do not run it while another msb target holds the lock.
