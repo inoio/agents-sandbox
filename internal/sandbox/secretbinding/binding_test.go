@@ -191,6 +191,95 @@ func TestDecideSkipsUnrelatedFiles(t *testing.T) {
 	require.Equal(t, Write, decision.Outcome)
 }
 
+// TestDecideReadsOnlySubstitutionInAMovedHomeSource pins that the source of a
+// home target the same transfer replaces does not refuse on its bare name: an
+// exposed login store holds the key under its own field, not a reference to the
+// binding. A substitution form there still refuses.
+func TestDecideReadsOnlySubstitutionInAMovedHomeSource(t *testing.T) {
+	const target = ".codex/auth.json"
+	cases := map[string]struct {
+		content string
+		want    Outcome
+	}{
+		"the store's own field":      {`{"KEY":"sk-the-key"}`, Write},
+		"a longer name":              {`{"KEYS":"${KEY_TWO}"}`, Write},
+		"a placeholder":              {`{"KEY":"${KEY}"}`, Conflict},
+		"a reference with a default": {`{"KEY":"${KEY:-none}"}`, Conflict},
+		"a shell reference":          {`{"KEY":"$KEY"}`, Conflict},
+		"opencode's reference":       {`{"KEY":"{env:KEY}"}`, Conflict},
+	}
+	for name, tc := range cases {
+		t.Run(name, func(t *testing.T) {
+			configpathstest.WithMockConfigPaths(t)
+			paths := configpaths.Get()
+			writeFile(t, filepath.Join(paths.UserConfigDir(), "config.yaml"), "home:\n  "+target+": home/store.json\n")
+			writeFile(t, filepath.Join(paths.UserConfigDir(), "home", "store.json"), tc.content)
+
+			decision, err := Decide(Request{
+				Paths: paths, Slug: testSlug, EnvVar: "KEY", Spec: proposedSpec(),
+				MovedHomeTargets: []string{target},
+			})
+
+			require.NoError(t, err, name)
+			require.Equal(t, tc.want, decision.Outcome, name)
+		})
+	}
+}
+
+// TestDecideCountsABareNameInAnUnmovedHomeSource pins that only the moved
+// target is read for substitution forms: another provisioned source that names
+// the binding still refuses.
+func TestDecideCountsABareNameInAnUnmovedHomeSource(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	paths := configpaths.Get()
+	writeFile(t, filepath.Join(paths.UserConfigDir(), "config.yaml"),
+		"home:\n  .codex/auth.json: home/store.json\n  .codex/config.toml: home/config.toml\n")
+	writeFile(t, filepath.Join(paths.UserConfigDir(), "home", "store.json"), `{"KEY":"sk-the-key"}`)
+	writeFile(t, filepath.Join(paths.UserConfigDir(), "home", "config.toml"), `env_key = "KEY"`)
+
+	decision, err := Decide(Request{
+		Paths: paths, Slug: testSlug, EnvVar: "KEY", Spec: proposedSpec(),
+		MovedHomeTargets: []string{".codex/auth.json"},
+	})
+
+	require.NoError(t, err)
+	require.Equal(t, Conflict, decision.Outcome)
+	require.Contains(t, decision.Reason, "config.toml")
+}
+
+// TestDecideDoesNotMoveADifferentlySpelledHomeTarget pins that a moved target
+// is its exact manifest spelling: an entry that resolves to the same VM path
+// but is spelled differently survives provisioning beside the replacement, so
+// its source still refuses a bare name. Treating it as moved would let the
+// secret in while the plaintext entry stays installed.
+func TestDecideDoesNotMoveADifferentlySpelledHomeTarget(t *testing.T) {
+	const target = ".codex/auth.json"
+	for name, spelling := range map[string]string{
+		"a trailing slash": target + "/",
+		"a leading dot":    "./" + target,
+	} {
+		t.Run(name, func(t *testing.T) {
+			configpathstest.WithMockConfigPaths(t)
+			paths := configpaths.Get()
+			writeFile(
+				t,
+				filepath.Join(paths.UserConfigDir(), "config.yaml"),
+				"home:\n  "+spelling+": home/store.json\n",
+			)
+			writeFile(t, filepath.Join(paths.UserConfigDir(), "home", "store.json"), `{"KEY":"sk-the-key"}`)
+
+			decision, err := Decide(Request{
+				Paths: paths, Slug: testSlug, EnvVar: "KEY", Spec: proposedSpec(),
+				MovedHomeTargets: []string{target},
+			})
+
+			require.NoError(t, err, name)
+			require.Equal(t, Conflict, decision.Outcome, name)
+			require.Contains(t, decision.Reason, "store.json", name)
+		})
+	}
+}
+
 // TestDecideCountsAFileTheTransferReplaces pins that a reference in a file the
 // transfer is about to replace refuses too: if the replacement fails, the
 // older content stays and the secret would activate it.

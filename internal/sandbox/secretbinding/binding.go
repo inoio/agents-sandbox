@@ -56,6 +56,15 @@ type Request struct {
 	Slug   string
 	EnvVar string
 	Spec   envsecret.SecretSpec
+	// MovedHomeTargets are the home targets the same transfer replaces with the
+	// secret's placeholder, such as the login store an exposed key moves out of.
+	// Their source may hold the key under the name; that is the store's own
+	// field, not a reference to the binding, so only a substitution form there
+	// refuses. Every other source and agent config is searched for any mention.
+	// A target is identified exactly: a manifest entry that spells the same VM
+	// path differently is another entry, so it is not moved and its source is
+	// searched for any mention.
+	MovedHomeTargets []string
 }
 
 // Decide decides a proposed binding against the user scopes it would join: the
@@ -83,7 +92,7 @@ func Decide(request Request) (Decision, error) {
 	if declared {
 		return Decision{Outcome: Reuse, Reason: ""}, nil
 	}
-	referencing, err := referencingConfig(scopes, request.EnvVar)
+	referencing, err := referencingConfig(scopes, request.EnvVar, request.MovedHomeTargets)
 	if err != nil {
 		return Decision{}, err
 	}
@@ -112,10 +121,17 @@ func userScopes(paths configpaths.ConfigPaths, slug string) []configpaths.Config
 // agent config file or a provisioned home source — that references envVar, or
 // "" when none does. A file the transfer is about to replace counts too: if its
 // replacement then fails, the older content stays, and a secret written first
-// would activate it. With no reference anywhere, a secret left by a failed
-// later write activates nothing.
-func referencingConfig(scopes []configpaths.ConfigScope, envVar string) (string, error) {
-	scan := referenceScan{reference: referencePattern(envVar), visited: map[string]bool{}}
+// would activate it. A moved home target is read only for substitution forms:
+// its source holds the key under the name, not a reference to the binding. With
+// no reference anywhere, a secret left by a failed later write activates
+// nothing.
+func referencingConfig(scopes []configpaths.ConfigScope, envVar string, movedTargets []string) (string, error) {
+	scan := referenceScan{
+		reference:    referencePattern(envVar),
+		substitution: substitutionReferencePattern(envVar),
+		movedTargets: movedTargets,
+		visited:      map[string]bool{},
+	}
 	for _, scope := range scopes {
 		for _, dir := range agentConfigDirs(scope) {
 			found, err := scan.first(dir)
@@ -128,7 +144,7 @@ func referencingConfig(scopes []configpaths.ConfigScope, envVar string) (string,
 			return "", err
 		}
 		for _, source := range sources {
-			if found := scan.homeSource(source); found != "" {
+			if found := scan.homeReference(source); found != "" {
 				return found, nil
 			}
 		}
@@ -143,6 +159,15 @@ func referencingConfig(scopes []configpaths.ConfigScope, envVar string) (string,
 // closed: an unrelated mention of the name over-refuses.
 func referencePattern(envVar string) *regexp.Regexp {
 	return regexp.MustCompile(`\b` + regexp.QuoteMeta(envVar) + `\b`)
+}
+
+// substitutionReferencePattern matches the forms a provisioned file is
+// substituted in: ${NAME...}, $NAME, and opencode's {env:NAME}. A bare name is
+// absent, because a moved home source holds its key under the name rather than
+// referencing the binding.
+func substitutionReferencePattern(envVar string) *regexp.Regexp {
+	name := regexp.QuoteMeta(envVar)
+	return regexp.MustCompile(`\$\{` + name + `\b|\$` + name + `\b|\{env:` + name + `\}`)
 }
 
 // agentConfigDirs returns each built-in agent's config dir in scope, by its
@@ -162,18 +187,28 @@ func agentConfigDirs(scope configpaths.ConfigScope) []string {
 	return dirs
 }
 
+// homeSource is one home: entry: the VM-home target and the host source the
+// scope provisions it from.
+type homeSource struct {
+	Target string
+	Source string
+}
+
 // homeSources returns the host source of each home: entry scope's config
-// provisions.
-func homeSources(scope configpaths.ConfigScope) ([]string, error) {
+// provisions, in source order so the scan is deterministic.
+func homeSources(scope configpaths.ConfigScope) ([]homeSource, error) {
 	manifest, _, err := homeconfig.ReadHomeFromConfigDir(scope.Dir)
 	if err != nil {
 		return nil, err
 	}
-	sources := make([]string, 0, len(manifest))
+	sources := make([]homeSource, 0, len(manifest))
 	for target, entry := range manifest {
-		sources = append(sources, homeconfig.ResolveManifestSource(target, entry.Source, scope.Dir))
+		sources = append(sources, homeSource{
+			Target: target,
+			Source: homeconfig.ResolveManifestSource(target, entry.Source, scope.Dir),
+		})
 	}
-	slices.Sort(sources)
+	slices.SortFunc(sources, func(a, b homeSource) int { return strings.Compare(a.Source, b.Source) })
 	return sources, nil
 }
 
@@ -181,8 +216,10 @@ func homeSources(scope configpaths.ConfigScope) ([]string, error) {
 // config merge and the config-dir mirror read through them, and visits each
 // resolved directory once, so a link cycle ends.
 type referenceScan struct {
-	reference *regexp.Regexp
-	visited   map[string]bool
+	reference    *regexp.Regexp
+	substitution *regexp.Regexp
+	movedTargets []string
+	visited      map[string]bool
 }
 
 // first returns the first file under path that references the variable. A
@@ -202,18 +239,26 @@ func (scan referenceScan) first(path string) (string, error) {
 	if !info.Mode().IsRegular() || isMarkdown(path) {
 		return "", nil
 	}
-	return scan.matchFile(path)
+	return scan.matchFile(path, scan.reference)
 }
 
-// homeSource returns source when it references the variable. Provisioning
-// copies a regular file and skips a source it cannot read or that is a
-// directory, so only a readable regular file is searched, whatever its size.
-func (scan referenceScan) homeSource(source string) string {
-	info, err := os.Stat(source)
+// homeReference returns source's path when it references the variable.
+// Provisioning copies a regular file and skips a source it cannot read or that
+// is a directory, so only a readable regular file is searched, whatever its
+// size. A source provisioning a moved target is searched only for substitution
+// forms. A moved target is identified exactly, by its manifest spelling: a
+// differently spelled entry for the same VM path is still provisioned, so its
+// source keeps the whole-word rule.
+func (scan referenceScan) homeReference(source homeSource) string {
+	info, err := os.Stat(source.Source)
 	if err != nil || !info.Mode().IsRegular() {
 		return ""
 	}
-	found, _ := scan.matchFile(source)
+	pattern := scan.reference
+	if slices.Contains(scan.movedTargets, source.Target) {
+		pattern = scan.substitution
+	}
+	found, _ := scan.matchFile(source.Source, pattern)
 	return found
 }
 
@@ -229,16 +274,16 @@ var readDir = os.ReadDir
 // whatever the user it runs as.
 var openFile = func(path string) (io.ReadCloser, error) { return os.Open(path) }
 
-// matchFile searches one file. It streams the file, so a large one is searched
-// rather than refused.
-func (scan referenceScan) matchFile(path string) (string, error) {
+// matchFile searches one file for pattern. It streams the file, so a large one
+// is searched rather than refused.
+func (scan referenceScan) matchFile(path string, pattern *regexp.Regexp) (string, error) {
 	file, err := openFile(path)
 	if err != nil {
 		return "", fmt.Errorf("read %s: %w", path, err)
 	}
 	defer file.Close()
 	reader := &failureRecordingReader{reader: bufio.NewReader(file), failure: nil}
-	matched := scan.reference.MatchReader(reader)
+	matched := pattern.MatchReader(reader)
 	if reader.failure != nil {
 		return "", fmt.Errorf("read %s: %w", path, reader.failure)
 	}

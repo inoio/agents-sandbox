@@ -37,7 +37,11 @@ var attributionScope = ScopeWant{
 //
 // It runs under hostNetwork, which admits the stub, so the stub is a used
 // destination and the analyser locks egress to it. It has its own project for the
-// reason proxyObservationJourney names.
+// reason proxyObservationJourney names. Before the exit prompt is answered it
+// removes the configured secret's host declaration: the after-run decides a
+// learned binding against the host state at apply time and would reuse an
+// identical one, so the learned secret is written only once the declaration is
+// gone.
 //
 // `--learn` skips the first-run menu (firstRunMenu returns early when --learn is
 // set), so firstrun.SeedFromHost does not run; the seeded host config reaches the
@@ -62,6 +66,7 @@ var attributionJourney = Journey{
 		And(StepAssertReplyShown()),
 		When(StepQuit()),
 		Then(StepAssertCredentialAttributed()),
+		When(StepRemoveStubSecret()),
 		When(StepChooseExit(exitSaveAllKey)),
 		Then(StepAssertScopeWritten(attributionScope)),
 		And(StepAssertNetworkNotWidened(runNetworkPolicy)),

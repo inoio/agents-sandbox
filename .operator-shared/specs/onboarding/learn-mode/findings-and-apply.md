@@ -79,9 +79,15 @@ write is dropped and the declaration reused. Any other declaration refuses the s
 or narrowing it. A name no user scope declares is refused while a file reaching the VM from a user scope already
 references it — any agent's config dir, read through symlinks as the merge and the mirror read it, or the source of any
 `home:` entry the scope provisions, searched only where provisioning copies it (a readable regular file, whatever its
-size). A file the transfer is about to replace counts too: if its replacement fails, its older content stays. So a new
+size). A file the transfer is about to replace counts too: if its replacement fails, its older content stays. A moved
+home target is the exception: the store an exposed login key is moved out of holds the key under the name as its own
+field, not as a reference to the binding, so its source is searched only for substitution forms (`$NAME`, `${NAME…}`,
+`{env:NAME}`). A moved target is its exact manifest spelling: a differently spelled entry for the same VM path stays a
+separate entry that provisioning may install, so it is not moved and its source keeps the whole-word rule. So a new
 secret is written only where nothing references its name yet, and a secret a failed later write leaves behind activates
-nothing; it is not rolled back. A reference is the name as a whole word, which covers `$NAME`, `${NAME…}`, `{env:NAME}`, and a bare or
+nothing; it is not rolled back. A retry after the secret write but before its home mapping finishes the mapping: a
+declaration that already matches is reused, and the moved target then narrows that finding's scan.
+A reference is the name as a whole word, which covers `$NAME`, `${NAME…}`, `{env:NAME}`, and a bare or
 quoted name a harness reads a variable's name from; an unrelated mention over-refuses, and Markdown is prose and not
 read. Unreadable state refuses. The lock is taken whenever the finding writes a per-slug secret, also when
 the pre-prompt plan reused it. Only a `config harden` move out of the project scope (C1) or an in-place narrowing (C2) is exempt; its
@@ -261,11 +267,12 @@ the finding is refused. It still scopes a secret no user scope declares yet to t
   top-level accept-all, never `--yes`); Not now writes nothing and records nothing. The prompt first drops terminal input
   typed for the agent's session and not consumed (`DiscardTypeAhead`): a surplus Ctrl-D after the one that quit
   the TUI would otherwise read as end of input, fail the after-run, and leave the session unsaved.
-- Applying is interactive and per finding, and a finding's writes each name their own scope and are applied together
-  (a move applies both writes or neither). A decline is remembered, keyed on a hash of the evidence, and re-armed
-  when the evidence changes. The hash is canonical — list fields are sorted — so it is stable across runs for the
-  same observation and changes with any evidence change. The record lives in the user state dir, keyed by repo slug,
-  so it survives a config-dir reset and is shared by clones.
+- Applying is interactive and per finding, and a finding's writes each name their own scope and are planned together
+  before any of them runs: a refusal writes none and leaves every file untouched, while an unexpected failure during
+  execution can stop after an earlier write (see below). A decline is remembered, keyed on a hash of the evidence,
+  and re-armed when the evidence changes. The hash is canonical — list fields are sorted — so it is stable across runs
+  for the same observation and changes with any evidence change. The record lives in the user state dir, keyed by
+  repo slug, so it survives a config-dir reset and is shared by clones.
 - A per-slug finding's writes are planned and written under the repo slug's mutation lock
   (`state.AcquireSlugLock`, under the never-deleted state lock directory), taken after the prompt, so two cooperating
   launchers on different checkouts or agents of the same remote cannot interleave their secret and managed-config
@@ -283,16 +290,27 @@ the finding is refused. It still scopes a secret no user scope declares yet to t
   that was overfull can never be completed, and the next `run --learn` takes a fresh baseline anyway.
 - An **exposed login key** is applied as one finding: the key becomes an env secret in the per-slug scope (its
   value read from the store, in memory only) and, for a harness that reads it from its store (codex), the store is
-  provisioned with the secret's `${ENVVAR}` placeholder. Both writes apply together, since a placeholder without its
-  secret breaks the harness. A harness that reads the key from its environment (claude-code) gets the secret and a
-  one-time follow-up (`/logout`) for the key its existing home volume still holds. A login key claims its env-var
-  name like a static credential does: when it and another key or a static credential name the same env var with a
-  different value or host set, the name is ambiguous and refused (header hints are compared only between static
-  credentials, since a login key has none).
+  provisioned with the secret's `${ENVVAR}` placeholder. Both writes are planned together, so a refusal writes neither,
+  since a placeholder without its secret breaks the harness. A harness that reads the key from its environment
+  (claude-code) gets the secret and a one-time follow-up (`/logout`) for the key its existing home volume still
+  holds. A store that also holds a renewing login keeps its key past the next start, because keep-login preserves the
+  whole file: the same finding then adds a one-time follow-up naming the store and the env var, to set the store's
+  field to the value `printenv` reports for that env var in the next VM, keeping the store's other fields. A login key claims its env-var name like a static credential does: when it and another key or a
+  static credential name the same env var with a different value or host set, the name is ambiguous and refused
+  (header hints are compared only between static credentials, since a login key has none).
 - Before any write of an exposed-key finding, the applier validates the proposed `home:` document edit and refuses
   an existing mapping to the same target in the per-slug or project scope (including an equivalent relative spelling).
-  Literal guest-path segments match case-sensitively. A refusal leaves the secret and provisioned source untouched;
-  unexpected filesystem failures during execution are reported as failures, not guaranteed to roll back.
+  Literal guest-path segments match case-sensitively. It also refuses when another entry of those two scopes resolves
+  (`homeconfig.ResolveManifestSource`) to the file the write would create (`<scope>/home/<name>`) — by path or by file
+  identity (`os.SameFile`, which covers a hard link), a source not there yet by the path its symlinks resolve to, so a
+  dangling link aimed at the file is caught before the write creates it: replacing that source would change what the
+  other target provisions, which may stay after the finding's own mapping is dropped. The refusal
+  names the mapping and asks the user to remove it or point it elsewhere. A file no entry resolves to, such as one left
+  behind by a dropped mapping, is the finding's to replace. A refusal happens before any write and leaves the secret
+  and provisioned source untouched. An unexpected filesystem failure during execution is reported as a failure after
+  whatever earlier writes ran: it can leave the secret written without its home mapping (the secret is written first),
+  which the section above covers — the retry completes the mapping and reuses the declaration that already matches —
+  and nothing is rolled back.
 - `keep-login` has the same semantics for VM provisioning and `config provision --target`: a JSON store with a
   non-empty refresh token is preserved. An absent, unreadable, or unrecognised store is provisioned from the source.
 - A non-interactive run writes no proposal and prints one line naming the command that produces it. `--learn` is
