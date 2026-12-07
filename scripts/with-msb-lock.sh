@@ -28,10 +28,16 @@
 #                                    path is rejected: it would silently give
 #                                    each working directory its own lock.
 #   MSB_RUN_LOCK_STALE_SECONDS       heartbeat age after which a lock is stale
-#                                    (default 600)
+#                                    (default 600); at or below the heartbeat
+#                                    interval the script warns, because a
+#                                    taken-over run stops its own command tree
 #   MSB_RUN_LOCK_HEARTBEAT_SECONDS   heartbeat refresh interval (default 30)
 #   MSB_RUN_LOCK_TERM_GRACE_SECONDS  time the command tree gets to exit after
-#                                    TERM before it is killed (default 10)
+#                                    TERM before it is killed (default 10). A
+#                                    normal exit that leaves a process group
+#                                    behind waits this long, then TERMs and can
+#                                    wait it again, so cleanup can take about
+#                                    2x grace plus 5 s.
 #
 # The command runs in its own process group; on INT/TERM/HUP the wrapper stops
 # the whole group and releases the lock only after it is gone, exiting 130, 143,
@@ -79,6 +85,18 @@ fi
 stale_seconds=${MSB_RUN_LOCK_STALE_SECONDS:-600}
 heartbeat_seconds=${MSB_RUN_LOCK_HEARTBEAT_SECONDS:-30}
 term_grace_seconds=${MSB_RUN_LOCK_TERM_GRACE_SECONDS:-10}
+case "$stale_seconds:$heartbeat_seconds:$term_grace_seconds" in
+  *[!0-9:]*)
+    echo "error: the MSB_RUN_LOCK_*_SECONDS values must be whole numbers (stale=$stale_seconds heartbeat=$heartbeat_seconds grace=$term_grace_seconds)" >&2
+    exit 2
+    ;;
+esac
+if [ "$stale_seconds" -le "$heartbeat_seconds" ]; then
+  # A live run is taken over once its heartbeat ages past the stale threshold,
+  # and a taken-over run stops its own command tree: too small a threshold lets
+  # a healthy run kill itself.
+  echo "warning: MSB_RUN_LOCK_STALE_SECONDS ($stale_seconds) is not greater than MSB_RUN_LOCK_HEARTBEAT_SECONDS ($heartbeat_seconds); a live run can be taken over" >&2
+fi
 
 # owner_id prints the `id` token of an owner line, or nothing when it has none.
 owner_id() {
@@ -92,7 +110,10 @@ owner_id() {
 }
 
 lock_owner_id() {
-  owner_id "$(cat "$1/owner" 2>/dev/null || true)"
+  # Bound and type-check the guest-writable owner line: a FIFO would block the
+  # read, and a huge file would make the shell hold it all in memory.
+  [ -f "$1/owner" ] || return 0
+  owner_id "$(head -c 512 "$1/owner" 2>/dev/null || true)"
 }
 
 # write_heartbeat stamps this process's heartbeat file in the lock directory.
@@ -139,10 +160,13 @@ lock_is_stale() {
 }
 
 report_held() {
-  local owner
-  # The owner line lives in a guest-writable directory: print only printable
-  # characters so it cannot rewrite the operator's terminal.
-  owner=$(cat "$lock/owner" 2>/dev/null | LC_ALL=C tr -c '[:print:]' ' ' || true)
+  local owner=
+  # The owner line lives in a guest-writable directory: read a bounded regular
+  # file and print only printable characters, so a huge file or a FIFO cannot
+  # flood or block the terminal.
+  if [ -f "$lock/owner" ]; then
+    owner=$(head -c 200 "$lock/owner" 2>/dev/null | LC_ALL=C tr -c '[:print:]' ' ' || true)
+  fi
   echo "error: another msb run holds $lock" >&2
   if [ -n "$owner" ]; then
     echo "  owner: $owner" >&2
@@ -151,14 +175,29 @@ report_held() {
 }
 
 # restore_aside puts a live lock directory back after a takeover moved it, or
-# fails loudly. It never renames into an occupied path: a rename onto an existing
-# directory would nest the live lock inside the other one, producing two owners.
+# fails loudly. It never leaves the live lock nested inside another one: the
+# rename is attempted directly (a pre-check could not be atomic), the nesting a
+# rename produces is detected, and the aside is moved back out.
 restore_aside() {
-  local aside=$1
-  if [ -e "$lock" ] || [ -L "$lock" ]; then
-    echo "warning: a live lock was moved aside to $aside while another run took $lock; that run must be stopped" >&2
-  elif ! mv "$aside" "$lock" 2>/dev/null; then
-    echo "warning: $aside was a live lock that could not be restored; the lock is inconsistent" >&2
+  local aside=$1 nested
+  # Rename unconditionally: a check-then-rename cannot be atomic, and a rename
+  # onto an existing directory nests the aside inside it rather than failing,
+  # which would leave two owners. Detect that and move the aside back out.
+  if ! mv "$aside" "$lock" 2>/dev/null; then
+    if [ -e "$lock" ] || [ -L "$lock" ]; then
+      echo "warning: a live lock was moved aside to $aside while another run took $lock; that run must be stopped" >&2
+    else
+      echo "warning: $aside was a live lock that could not be restored; the lock is inconsistent" >&2
+    fi
+    return 0
+  fi
+  nested="$lock/$(basename "$aside")"
+  if [ -d "$nested" ]; then
+    if mv "$nested" "$aside" 2>/dev/null; then
+      echo "warning: a live lock was moved aside to $aside while another run took $lock; that run must be stopped" >&2
+    else
+      echo "warning: $aside was a live lock that could not be restored; the lock is inconsistent" >&2
+    fi
   fi
 }
 

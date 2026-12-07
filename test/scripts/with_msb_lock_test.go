@@ -259,6 +259,52 @@ func TestWithMsbLockErrors(t *testing.T) {
 		}
 	})
 
+	t.Run("a stale threshold that cannot outrun the heartbeat is warned about", func(t *testing.T) {
+		t.Parallel()
+		dir := t.TempDir()
+		result := runWithMsbLock(t, dir, map[string]string{
+			"MSB_RUN_LOCK_STALE_SECONDS":     "10",
+			"MSB_RUN_LOCK_HEARTBEAT_SECONDS": "30",
+		}, "sh", "-c", "echo ran")
+		if result.Status != 0 {
+			t.Fatalf("exit status = %d, want 0 (stderr: %s)", result.Status, result.Stderr)
+		}
+		if !strings.Contains(result.Stderr, "not greater than") {
+			t.Errorf("stderr = %q, want a warning about the stale threshold", result.Stderr)
+		}
+	})
+
+	t.Run("the held-lock owner line is bounded", func(t *testing.T) {
+		t.Parallel()
+		dir := t.TempDir()
+		lock := msbLockPath(dir)
+		if err := os.MkdirAll(lock, 0o755); err != nil {
+			t.Fatalf("create lock dir: %v", err)
+		}
+		owner := "host=big pid=1 id=big " + strings.Repeat("A", 300) + "TAILMARKER"
+		if err := os.WriteFile(filepath.Join(lock, "owner"), []byte(owner+"\n"), 0o644); err != nil {
+			t.Fatalf("write owner: %v", err)
+		}
+		if err := os.WriteFile(
+			filepath.Join(lock, "heartbeat.big"),
+			[]byte(strconv.FormatInt(time.Now().Unix(), 10)+"\n"),
+			0o644,
+		); err != nil {
+			t.Fatalf("write heartbeat: %v", err)
+		}
+		result := runWithMsbLock(t, dir, nil, "sh", "-c", "echo should-not-run")
+		if result.Status != 75 {
+			t.Fatalf("exit status = %d, want 75 (stderr: %s)", result.Status, result.Stderr)
+		}
+		output := result.Stdout + result.Stderr
+		if strings.Contains(output, "TAILMARKER") {
+			t.Errorf("output carries the unbounded tail of the owner line: %q", output)
+		}
+		if len(output) > 2048 {
+			t.Errorf("output is %d bytes, want the owner line bounded", len(output))
+		}
+	})
+
 	t.Run("the held-lock owner line is sanitized", func(t *testing.T) {
 		t.Parallel()
 		dir := t.TempDir()
