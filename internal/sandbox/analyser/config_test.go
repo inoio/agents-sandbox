@@ -200,6 +200,29 @@ func TestConfigFindingsDropsDangerousFlagWithHosts(t *testing.T) {
 	require.Contains(t, write.Text, "allow_any_host_dangerous")
 }
 
+// TestConfigFindingsKeepsThePlaceholderItRewrites pins that the C1 move and the
+// C2 narrowing carry the parsed spec's placeholder, so the applier rewrites the
+// declaration with the placeholder the agent config already sends.
+func TestConfigFindingsKeepsThePlaceholderItRewrites(t *testing.T) {
+	f := configFacts(t, &viperconfig.Config{})
+	writeSecretFile(t, f.Paths.ProjectConfigDir(),
+		"PROJECT_KEY:\n  value: sk-project\n  host: api.widget.example\n  placeholder: msb-project\n")
+	writeSecretFile(t, f.Paths.UserSlugConfigDir(testSlug),
+		"CUSTOM_TOKEN:\n  value: sk-dangerous\n  host: api.example\n  placeholder: msb-custom\n"+
+			"  allow_any_host_dangerous: true\n")
+
+	findings := ConfigFindings(f)
+
+	move := findingWithSecretFor(t, findings, "PROJECT_KEY")
+	add := secretWriteFor(t, move, false)
+	require.Equal(t, "msb-project", add.Secret.Placeholder)
+	require.Empty(t, secretWriteFor(t, move, true).Secret.Placeholder,
+		"the removal write carries no placeholder")
+
+	narrow := findingWithSecretFor(t, findings, "CUSTOM_TOKEN")
+	require.Equal(t, "msb-custom", secretWriteFor(t, narrow, false).Secret.Placeholder)
+}
+
 // TestConfigFindingsReportsDangerousWithoutHosts pins C2's foot-gun: a
 // dangerous secret with no host has nothing to narrow to, so it is reported and
 // proposes no write.

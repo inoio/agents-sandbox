@@ -602,7 +602,9 @@ func hardenSecretValue(
 // secretValueFromSource resolves envVar from the exact location a finding came
 // from: a scope directory's env.secret.yaml, or an agent config file's inline
 // credential. Resolving from the source rather than by precedence keeps a move's
-// value with its own entry when the same env var is declared in another scope.
+// value with its own entry when the same env var is declared in another scope. A
+// declaration with an empty value resolves as an empty value: the empty value is
+// valid and passed through unchanged, so it is never filled in from elsewhere.
 func secretValueFromSource(source, envVar string, ui termio.Logger) (string, bool) {
 	info, err := os.Stat(source)
 	if err != nil {
@@ -612,10 +614,8 @@ func secretValueFromSource(source, envVar string, ui termio.Logger) (string, boo
 		return inlineCredentialValueInFile(source, envVar)
 	}
 	specs := envsecret.ParseSecretSpecYAML(filepath.Join(source, configpaths.EnvSecretFileName+".yaml"), ui)
-	// An absent env var yields the zero spec, whose value is empty, so the
-	// value check alone covers it.
-	spec := specs[envVar]
-	if spec.Value == "" {
+	spec, declared := specs[envVar]
+	if !declared {
 		return "", false
 	}
 	return spec.Value, true

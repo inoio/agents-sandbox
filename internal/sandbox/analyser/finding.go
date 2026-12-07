@@ -157,7 +157,11 @@ type SecretWrite struct {
 	Provider     string
 	Hosts        []string
 	HeaderFields []string
-	Remove       bool
+	// Placeholder is the guest-visible value the rewritten declaration keeps
+	// when the finding rewrites a secret the user already declared. It is empty
+	// for a new declaration, which takes the env-var placeholder.
+	Placeholder string
+	Remove      bool
 	// Source is where the value is read from when the write is applied: a scope
 	// directory (read from its env.secret.yaml) or an agent config file (read
 	// from its inline credential). It identifies a location, never a value. It

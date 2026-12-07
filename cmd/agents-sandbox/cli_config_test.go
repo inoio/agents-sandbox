@@ -1593,6 +1593,102 @@ func TestConfigHardenMovesAProjectSecret(t *testing.T) {
 	}
 }
 
+// TestConfigHardenKeepsACustomPlaceholderWhenNarrowing pins that a per-slug
+// secret narrowed in place keeps the placeholder it declares: an agent config
+// that sends that placeholder still matches the rewritten declaration, so the
+// rewrite never falls back to the env-var placeholder.
+func TestConfigHardenKeepsACustomPlaceholderWhenNarrowing(t *testing.T) {
+	initTestProjectDir(t)
+	cmd, ui := setupCommandFixtures(t, cmdConfig, cmdHarden)
+	stubPrepareMSBRuntime(t)
+	acceptEveryFinding(ui)
+	slug := hardenSlug(t, cmd)
+	secretFile := hardenScopeSecretFile(t, slug)
+	testutil.WritePath(t, secretFile,
+		"CUSTOM_TOKEN:\n  value: sk-custom\n  host: api.widget.example\n  placeholder: msb-custom-token\n"+
+			"  allow_any_host_dangerous: true\n")
+
+	if err := cmd.Execute(); err != nil {
+		t.Fatalf("config harden: %v", err)
+	}
+	written, err := os.ReadFile(secretFile)
+	if err != nil {
+		t.Fatalf("config harden did not leave the secret file: %v", err)
+	}
+	for _, want := range []string{"placeholder: msb-custom-token", "value: sk-custom"} {
+		if !strings.Contains(string(written), want) {
+			t.Errorf("secret file = %q, want %q", written, want)
+		}
+	}
+	if strings.Contains(string(written), "allow_any_host_dangerous") {
+		t.Errorf("secret file = %q, want the deprecated field dropped", written)
+	}
+	if strings.Contains(string(written), "placeholder: ${CUSTOM_TOKEN}") {
+		t.Errorf("secret file = %q, want the custom placeholder kept rather than the env-var one", written)
+	}
+}
+
+// TestConfigHardenKeepsACustomPlaceholderWhenMovingAProjectSecret pins the same
+// for C1: the per-slug declaration a project-scope move adds carries the project
+// entry's placeholder, so the agent config that sends it keeps matching.
+func TestConfigHardenKeepsACustomPlaceholderWhenMovingAProjectSecret(t *testing.T) {
+	initTestProjectDir(t)
+	cmd, ui := setupCommandFixtures(t, cmdConfig, cmdHarden)
+	stubPrepareMSBRuntime(t)
+	projectSecret := filepath.Join(configpaths.Get().ProjectConfigDir(), configpaths.EnvSecretFileName+".yaml")
+	testutil.WritePath(t, projectSecret,
+		"WIDGET_TOKEN:\n  value: sk-project-secret\n  hosts:\n    - api.widget.example\n  placeholder: msb-widget\n")
+	approveProjectConfig(t)
+	acceptEveryFinding(ui)
+	slug := hardenSlug(t, cmd)
+
+	if err := cmd.Execute(); err != nil {
+		t.Fatalf("config harden: %v", err)
+	}
+	written, err := os.ReadFile(hardenScopeSecretFile(t, slug))
+	if err != nil {
+		t.Fatalf("config harden did not write the per-slug secret file: %v", err)
+	}
+	if !strings.Contains(string(written), "placeholder: msb-widget") {
+		t.Errorf("per-slug secret file = %q, want the project entry's placeholder kept", written)
+	}
+}
+
+// TestConfigHardenDoesNotFillAnEmptySecretFromAnotherScope pins that an empty
+// per-slug secret with the deprecated field is reported, not rewritten: the empty
+// value is valid and passed through unchanged, so harden never substitutes a
+// same-named generic secret's value for it, and the file stays as it was.
+func TestConfigHardenDoesNotFillAnEmptySecretFromAnotherScope(t *testing.T) {
+	initTestProjectDir(t)
+	cmd, ui := setupCommandFixtures(t, cmdConfig, cmdHarden)
+	stubPrepareMSBRuntime(t)
+	testutil.WriteFile(t, configpaths.Get().UserConfigDir(), configpaths.EnvSecretFileName+".yaml",
+		"CUSTOM_TOKEN:\n  value: sk-generic\n  host: api.generic.example\n")
+	slug := hardenSlug(t, cmd)
+	secretFile := hardenScopeSecretFile(t, slug)
+	const original = "CUSTOM_TOKEN:\n  hosts:\n    - api.widget.example\n  allow_any_host_dangerous: true\n"
+	testutil.WritePath(t, secretFile, original)
+	acceptEveryFinding(ui)
+
+	if err := cmd.Execute(); err != nil {
+		t.Fatalf("config harden: %v", err)
+	}
+	written, err := os.ReadFile(secretFile)
+	if err != nil {
+		t.Fatalf("config harden removed the per-slug secret file: %v", err)
+	}
+	if string(written) != original {
+		t.Errorf("per-slug secret file = %q, want it unchanged (%q)", written, original)
+	}
+	if strings.Contains(string(written), "sk-generic") {
+		t.Errorf("per-slug secret file = %q, want no generic-scope value substituted", written)
+	}
+	joined := strings.Join(ui.InfoCalls, "\n")
+	if !strings.Contains(joined, "skipped") || !strings.Contains(joined, "no resolvable value") {
+		t.Errorf("InfoCalls = %v, want the finding reported as having no resolvable value", ui.InfoCalls)
+	}
+}
+
 // TestConfigHardenLeavesAnUnapprovedProjectLayerAlone pins that a project
 // secret whose layer is unapproved is reported once and never read or moved:
 // the trust gate excludes the layer, and config harden writes nothing for it.
@@ -1779,16 +1875,20 @@ func TestSecretValueFromScopesSkipsAnEmptyValue(t *testing.T) {
 	}
 }
 
-// TestSecretValueFromSourceSkipsAnEmptyValue pins that a scope directory whose
-// env var carries no value yields no value.
-func TestSecretValueFromSourceSkipsAnEmptyValue(t *testing.T) {
+// TestSecretValueFromSourceResolvesADeclaredEmptyValue pins that a scope
+// directory that declares the env var with no value resolves it as an empty
+// value, so a caller never substitutes a same-named value from another scope.
+func TestSecretValueFromSourceResolvesADeclaredEmptyValue(t *testing.T) {
 	configpathstest.WithMockConfigPaths(t)
 	dir := t.TempDir()
 	testutil.WriteFile(t, dir, configpaths.EnvSecretFileName+".yaml", "CUSTOM_TOKEN:\n  host: api.example\n")
 
 	value, ok := secretValueFromSource(dir, "CUSTOM_TOKEN", &termiotest.Mock{})
-	if ok || value != "" {
-		t.Fatalf("secretValueFromSource over an empty value = %q, %v; want no value", value, ok)
+	if !ok || value != "" {
+		t.Fatalf("secretValueFromSource over a declared empty value = %q, %v; want (\"\", true)", value, ok)
+	}
+	if _, ok := secretValueFromSource(dir, "MISSING_TOKEN", &termiotest.Mock{}); ok {
+		t.Fatal("secretValueFromSource over an absent env var resolved a value")
 	}
 }
 

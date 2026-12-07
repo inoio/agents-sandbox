@@ -722,6 +722,41 @@ func TestApplySecretSetsThePlaceholder(t *testing.T) {
 	}
 }
 
+// TestApplySecretKeepsACarriedPlaceholder pins that a write that names a
+// placeholder keeps it: a narrowing rewrites the declaration with the value the
+// user's agent config already sends, not the env-var default.
+func TestApplySecretKeepsACarriedPlaceholder(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	cp := configpaths.Get()
+	ui, _ := interactiveUI()
+
+	finding := Finding{
+		Kind:     KindConfig,
+		Evidence: Evidence{Summary: "static secret CUSTOM_TOKEN allows any host"},
+		Writes: []Write{{
+			Scope: ScopePerSlugUser,
+			Secret: &SecretWrite{
+				EnvVar:      "CUSTOM_TOKEN",
+				Hosts:       []string{"api.example"},
+				Placeholder: "msb-custom",
+				Source:      cp.UserSlugConfigDir(testSlug),
+			},
+		}},
+	}
+	results := Apply([]Finding{finding}, ApplyOptions{
+		Paths: cp, Slug: testSlug, UI: ui, Mode: options.ModeRun,
+		SecretValue: func(SecretWrite) (string, bool) { return "sk-secret", true },
+	})
+	if results[0].Outcome != OutcomeApplied {
+		t.Fatalf("outcome = %q (%s); want applied", results[0].Outcome, results[0].Err)
+	}
+
+	content := readFile(t, filepath.Join(cp.UserSlugConfigDir(testSlug), "env.secret.yaml"))
+	if !strings.Contains(content, "placeholder: msb-custom") {
+		t.Errorf("env.secret.yaml = %q; want the carried placeholder msb-custom", content)
+	}
+}
+
 func TestApplyProjectScopeIsGated(t *testing.T) {
 	t.Run("project scope extends the approval", func(t *testing.T) {
 		configpathstest.WithMockConfigPaths(t)

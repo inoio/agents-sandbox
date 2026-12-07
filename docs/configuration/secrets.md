@@ -67,8 +67,10 @@ An empty `value` is valid and will be passed through unchanged.
 > **Warning:** `allow_any_host_dangerous` still works but is deprecated and eligible for removal in 0.10.0. Declare
 > `host`/`hosts` explicitly and remove the field: the warning continues for as long as the field is set, whatever hosts
 > are declared. `agents-sandbox config harden` drops the field from a per-slug user secret in place and moves a secret in
-> the project scope to the per-slug user scope without it; a secret in the generic user scope (the top-level
-> `env.secret.yaml`), and a secret that declares no hosts, are reported rather than rewritten.
+> the project scope to the per-slug user scope without it, keeping a custom `placeholder` either way; a secret in the
+> generic user scope (the top-level `env.secret.yaml`), and a secret that declares no hosts, are reported rather than
+> rewritten. Harden also leaves a secret with an empty `value` untouched and reports it, so remove the field from that
+> secret by hand.
 
 ## Precedence
 

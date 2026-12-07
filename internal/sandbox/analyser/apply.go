@@ -1002,15 +1002,23 @@ func executeSecret(plan plannedWrite, opts ApplyOptions) error {
 	return envsecret.WriteSecretSpec(plan.dir, secret.EnvVar, secretSpec(plan))
 }
 
-// secretSpec is the declaration a planned secret addition writes.
+// secretSpec is the declaration a planned secret addition writes. It keeps the
+// placeholder the rewritten declaration already carries, so an agent config
+// that sends it keeps matching the secret; a new declaration takes the env-var
+// placeholder.
 func secretSpec(plan plannedWrite) envsecret.SecretSpec {
 	secret := plan.write.Secret
+	placeholder := secret.Placeholder
+	if placeholder == "" {
+		placeholder = envsecret.PlaceholderFor(secret.EnvVar)
+	}
+	//exhaustruct:ignore // the writer never sets the dangerous field, and the single host stays unset
 	return envsecret.SecretSpec{
 		Value:                 plan.secretValue,
 		Host:                  "",
 		Hosts:                 secret.Hosts,
 		HeaderFields:          secret.HeaderFields,
-		Placeholder:           envsecret.PlaceholderFor(secret.EnvVar),
+		Placeholder:           placeholder,
 		AllowAnyHostDangerous: false,
 	}
 }
