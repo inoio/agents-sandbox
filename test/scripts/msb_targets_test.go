@@ -1,6 +1,7 @@
 package scripts
 
 import (
+	"path/filepath"
 	"strings"
 	"testing"
 )
@@ -108,10 +109,23 @@ func TestMsbTargets(t *testing.T) {
 		// test-msb: the recipe must actually invoke `make test-msb`.
 		recursion := -1
 		for offset, line := range strings.Split(after, "\n") {
-			if strings.Contains(line, "make") && strings.HasSuffix(line, " test-msb") {
-				recursion = offset
-				break
+			fields := strings.Fields(line)
+			if len(fields) < 2 || filepath.Base(fields[0]) != "make" || fields[len(fields)-1] != "test-msb" {
+				continue
 			}
+			// Reject any flag (a dry-run flag would print the recipe, not run it).
+			hasFlag := false
+			for _, arg := range fields[1 : len(fields)-1] {
+				if strings.HasPrefix(arg, "-") {
+					hasFlag = true
+					break
+				}
+			}
+			if hasFlag {
+				continue
+			}
+			recursion = offset
+			break
 		}
 		if recursion < 0 {
 			t.Fatalf("test-msb-in-vm does not run `make test-msb` after the warning:\n%s", output)

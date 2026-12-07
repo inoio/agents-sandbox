@@ -20,12 +20,13 @@
 #
 # The lock is a directory holding an `owner` line (with an `id` token) and a
 # `heartbeat.<id>` file (epoch seconds). A run that finds it held exits 75 and
-# names the owner; a lock whose heartbeat has aged past
-# MSB_RUN_LOCK_STALE_SECONDS is taken over, so a killed run cannot wedge every
-# later one. Takeover and release each rename the lock directory to a unique
-# aside name first and then judge the directory they actually hold, so a check of
-# one lock can never delete another. The heartbeat loop writes only its own
-# token's file and stops once the directory no longer names it.
+# names the owner. A lock whose heartbeat has aged past
+# MSB_RUN_LOCK_STALE_SECONDS is refused the same way, naming the manual recovery:
+# it is never taken over automatically, because a crashed or suspended run may
+# still have a VM or test process alive. Release renames the lock directory to a
+# unique aside name before judging it, so it never deletes another run's lock.
+# The heartbeat loop writes only its own token's file and stops once the
+# directory no longer names it.
 #
 # Environment:
 #   MSB_RUN_LOCK                     absolute lock path override (default:
@@ -46,8 +47,9 @@
 #
 # The command runs in its own process group; on INT/TERM/HUP the wrapper stops
 # the whole group and releases the lock only after it is gone, exiting 130, 143,
-# or 129 respectively. A run that loses its lock to a takeover stops its own
-# command tree the same way instead of continuing unlocked.
+# or 129 respectively. A run whose lock is replaced (for example by a manual
+# recovery) stops its own command tree the same way instead of continuing
+# unlocked.
 #
 # --print-lock prints the resolved lock path and exits 0 without acquiring it.
 
@@ -103,25 +105,39 @@ fi
 stale_seconds=${MSB_RUN_LOCK_STALE_SECONDS:-600}
 heartbeat_seconds=${MSB_RUN_LOCK_HEARTBEAT_SECONDS:-30}
 term_grace_seconds=${MSB_RUN_LOCK_TERM_GRACE_SECONDS:-10}
-case "$stale_seconds:$heartbeat_seconds:$term_grace_seconds" in
-  *[!0-9:]*)
-    echo "error: the MSB_RUN_LOCK_*_SECONDS values must be whole numbers (stale=$stale_seconds heartbeat=$heartbeat_seconds grace=$term_grace_seconds)" >&2
-    exit 2
-    ;;
-esac
+require_seconds() {
+  case "$2" in
+    '' | *[!0-9]*)
+      echo "error: $1 must be a whole number of seconds (got '$2')" >&2
+      exit 2
+      ;;
+  esac
+}
+require_seconds MSB_RUN_LOCK_STALE_SECONDS "$stale_seconds"
+require_seconds MSB_RUN_LOCK_HEARTBEAT_SECONDS "$heartbeat_seconds"
+require_seconds MSB_RUN_LOCK_TERM_GRACE_SECONDS "$term_grace_seconds"
 if [ "$stale_seconds" -le "$heartbeat_seconds" ]; then
-  # A live run is taken over once its heartbeat ages past the stale threshold,
-  # and a taken-over run stops its own command tree: too small a threshold lets
-  # a healthy run kill itself.
-  echo "warning: MSB_RUN_LOCK_STALE_SECONDS ($stale_seconds) is not greater than MSB_RUN_LOCK_HEARTBEAT_SECONDS ($heartbeat_seconds); a live run can be taken over" >&2
+  # A live run older than one heartbeat would be reported as stale, sending the
+  # operator to clear a lock that a healthy run still holds.
+  echo "warning: MSB_RUN_LOCK_STALE_SECONDS ($stale_seconds) is not greater than MSB_RUN_LOCK_HEARTBEAT_SECONDS ($heartbeat_seconds); a live run's lock will be reported as stale" >&2
 fi
 
 # read_bounded prints at most limit bytes of a regular file, or nothing. The
 # lock directory is guest-writable, so every read of it must reject FIFOs and
-# cap the bytes: an unbounded read could block or exhaust the caller.
+# cap the bytes: an unbounded read could block or exhaust the caller. The file
+# is opened once and judged through /dev/fd/3, so a path swapped between the
+# check and the read cannot turn into a FIFO read (the pre-check only keeps a
+# missing path from being created by the read-write open).
 read_bounded() {
-  [ -f "$1" ] || return 0
-  head -c "$2" "$1" 2>/dev/null || true
+  local path=$1 limit=$2
+  [ -f "$path" ] || return 0
+  if ! exec 3<>"$path" 2>/dev/null; then
+    return 0
+  fi
+  if [ -f /dev/fd/3 ]; then
+    head -c "$limit" <&3 2>/dev/null || true
+  fi
+  exec 3<&-
 }
 
 # owner_id prints the `id` token of an owner line, or nothing when it has none.
@@ -195,10 +211,21 @@ report_held() {
   echo "  wait for it to finish; if that run is gone, clear the lock with: rm -rf '$lock'" >&2
 }
 
-# restore_aside puts a live lock directory back after a takeover moved it, or
-# fails loudly. It never leaves the live lock nested inside another one: the
+# report_stale refuses a stale lock and names the manual recovery. It is not
+# taken over automatically: a crashed, suspended, or killed run may still have a
+# VM or test process alive, so only an operator can decide it is safe to clear.
+report_stale() {
+  echo "error: the msb run lock $lock is stale (no live heartbeat)" >&2
+  echo "  a crashed, suspended, or killed run may still have a VM or test process alive," >&2
+  echo "  so it is not taken over automatically" >&2
+  echo "  confirm no msb run is using this checkout, then clear it with: rm -rf '$lock'" >&2
+}
+
+# restore_aside puts a live lock directory back after release moved it, or fails
+# loudly. It never leaves the live lock nested inside another one: the
 # rename is attempted directly (a pre-check could not be atomic), the nesting a
 # rename produces is detected, and the aside is moved back out.
+# shellcheck disable=SC2329 # invoked by the trap-installed cleanup via release
 restore_aside() {
   local aside=$1 nested
   # Rename unconditionally: a check-then-rename cannot be atomic, and a rename
@@ -222,7 +249,10 @@ restore_aside() {
   fi
 }
 
-# acquire takes the lock, or returns 1 without touching a live owner's lock.
+lock_stale=false
+
+# acquire takes the lock, or returns 1 without touching an existing one. A stale
+# lock is still an existing lock: the caller refuses it for manual recovery.
 acquire() {
   local mkdir_error
   if mkdir_error=$(mkdir "$lock" 2>&1); then
@@ -233,34 +263,18 @@ acquire() {
     echo "  set MSB_RUN_LOCK to a writable absolute path" >&2
     exit 2
   fi
-  if ! lock_is_stale "$lock"; then
-    return 1
+  if lock_is_stale "$lock"; then
+    lock_stale=true
   fi
-  # Rename before re-checking: the directory inspected below is exactly the one
-  # this process moved, and exactly one contender can win the rename. A
-  # successor installed between the first check and the rename is judged fresh
-  # and put back rather than deleted.
-  local aside="$lock.stale.$$.$RANDOM"
-  rm -rf "$aside" 2>/dev/null || true
-  if ! mv "$lock" "$aside" 2>/dev/null; then
-    return 1
-  fi
-  # Test seam: a positive value widens the window between the rename and its
-  # re-check so the harness can reproduce a third contender deterministically.
-  if [ -n "${MSB_RUN_LOCK_TEST_ASIDE_WINDOW_SECONDS:-}" ]; then
-    sleep "$MSB_RUN_LOCK_TEST_ASIDE_WINDOW_SECONDS"
-  fi
-  if ! lock_is_stale "$aside"; then
-    restore_aside "$aside"
-    return 1
-  fi
-  rm -rf "$aside"
-  mkdir "$lock" 2>/dev/null || return 1
-  return 0
+  return 1
 }
 
 if ! acquire; then
-  report_held
+  if [ "$lock_stale" = true ]; then
+    report_stale
+  else
+    report_held
+  fi
   exit 75
 fi
 
@@ -273,6 +287,8 @@ heartbeat_pid=
 released=false
 published=false
 stopping=false
+launching=false
+pending_exit=
 
 # terminate_tree stops the command's whole process group, waits until it is gone,
 # and escalates to SIGKILL after the bounded grace period.
@@ -349,13 +365,26 @@ cleanup() {
   fi
   release
 }
+
+# on_signal records a termination request. A signal that arrives between the
+# command's fork and the `child=$!` assignment is recorded instead of exiting,
+# so the launched tree is torn down once its pid is known.
+# shellcheck disable=SC2329 # invoked by the traps below
+on_signal() {
+  if [ "$launching" = true ]; then
+    pending_exit=$1
+    return 0
+  fi
+  stopping=true
+  exit "$1"
+}
 # Install the traps before the owner file exists: the owner is the readiness
 # signal a caller (and the test) watches, so publishing it earlier lets a signal
 # arrive before there is a trap to handle it, which would leave the lock behind.
 trap cleanup EXIT
-trap 'stopping=true; exit 130' INT
-trap 'stopping=true; exit 143' TERM
-trap 'stopping=true; exit 129' HUP
+trap 'on_signal 130' INT
+trap 'on_signal 143' TERM
+trap 'on_signal 129' HUP
 
 # Write the heartbeat before the owner so a contender never sees an owner
 # without a heartbeat.
@@ -386,9 +415,9 @@ published=true
   trap 'kill "$beat_pid" 2>/dev/null; exit 0' TERM INT
   while kill -0 "$owner_pid" 2>/dev/null; do
     if [ "$(lock_owner_id "$lock")" != "$token" ]; then
-      # Ownership is gone (a takeover judged the heartbeat stale): stop the run
+      # Ownership is gone (a manual recovery replaced the lock): stop the run
       # rather than overlap with the new owner. The wrapper's TERM handler
-      # terminates the command tree; release will not touch the successor's lock.
+      # terminates the command tree; release will not touch the replaced lock.
       kill -TERM "$owner_pid" 2>/dev/null || true
       exit 0
     fi
@@ -404,8 +433,14 @@ heartbeat_pid=$!
 # tree, not just the direct child. `set -m` is the portable way to do that in a
 # non-interactive shell (setsid is absent on macOS).
 set -m
+launching=true
 "$@" &
 child=$!
+launching=false
+if [ -n "$pending_exit" ]; then
+  stopping=true
+  exit "$pending_exit"
+fi
 # Leave job control again: -m would put later background jobs (none remain, but
 # the trap's helpers may fork) in groups of their own.
 set +m
