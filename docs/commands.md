@@ -595,7 +595,8 @@ It audits:
 
 - a static secret committed in the project config → move it to the per-slug user config (a project removal plus a
   per-slug addition). Removing it from the file does not remove it from git history — rotate the credential.
-- a secret that allows any host (`allow_any_host_dangerous`) → drop the flag, keeping its declared hosts.
+- a secret that allows any host (`allow_any_host_dangerous`) → drop the flag, keeping its declared hosts (a
+  generic-user-scope secret, or one with no hosts, is reported instead).
 - a network profile that is not the terminal `none` → narrow it to `none`, keeping your current `egress-allow` list. A
   broad profile with an empty allow list is reported, not changed, because narrowing it would deny all egress; the same
   holds when its only allow entries are wildcards the next item would drop.

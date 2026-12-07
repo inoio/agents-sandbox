@@ -64,11 +64,11 @@ TRUSTED_KEY:
 
 An empty `value` is valid and will be passed through unchanged.
 
-> **Deprecated:** `allow_any_host_dangerous` still works but is deprecated and eligible for removal in 0.10.0. Declare
-> `host`/`hosts` explicitly *and remove the field*: the warning continues for as long as the field is set, whatever hosts
-> are declared. `agents-sandbox config harden` drops the field from a per-slug user secret in place and moves a project
-> secret to the per-slug scope without it; a generic-user-scope secret, and a secret that declares no hosts, are reported
-> rather than rewritten.
+> **Warning:** `allow_any_host_dangerous` still works but is deprecated and eligible for removal in 0.10.0. Declare
+> `host`/`hosts` explicitly and remove the field: the warning continues for as long as the field is set, whatever hosts
+> are declared. `agents-sandbox config harden` drops the field from a per-slug user secret in place and moves a secret in
+> the project scope to the per-slug user scope without it; a secret in the generic user scope (the top-level
+> `env.secret.yaml`), and a secret that declares no hosts, are reported rather than rewritten.
 
 ## Precedence
 

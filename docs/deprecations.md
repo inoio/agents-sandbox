@@ -13,7 +13,8 @@ profile keeps working with a one-time warning before it is removed.
 **How a deprecation behaves:**
 
 - A renamed flag, config key, or environment variable still works with **lower precedence** than its replacement and
-  prints a **one-time warning** to stderr. A deprecated agent profile stays selectable and warns on every use.
+  prints a **one-time warning** to stderr. A deprecated agent profile stays selectable and warns on every use, and a
+  deprecated secret field warns on every run.
 - The **replacement always wins**: a deprecated form resolves only when its replacement is unset. Setting both is not an
   error.
 - Deprecated forms are **hidden from `--help`** but still honored.

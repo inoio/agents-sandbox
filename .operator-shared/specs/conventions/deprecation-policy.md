@@ -82,7 +82,7 @@ never a patch.
   asserted by `internal/agent/agent_test.go` and its warning by
   `internal/runoptions/runoptions_test.go`. The `allow_any_host_dangerous` secret
   field is covered by `internal/sandbox/envsecret/secrets_test.go`, which asserts
-  the secret stays provisioned and changes what it warns. A deprecation without a
+  the secret stays provisioned and pins the warning's text. A deprecation without a
   test is incomplete.
 - The docs `deprecations.md` page mirrors the rules above (works/warns/hides,
   replacement precedence, minimum lifetime, clean-break-vs-shim, no undeprecated

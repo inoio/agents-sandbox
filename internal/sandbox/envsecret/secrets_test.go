@@ -231,7 +231,7 @@ func TestBuildSecretsFromSpecsWarnsOnDangerousFlag(t *testing.T) {
 	}
 	warnings := strings.Join(testUI.WarnCalls, "\n")
 	for _, want := range []string{
-		"DANGER", "allow_any_host_dangerous", "deprecated", "0.10.0", "remove the flag", "config harden",
+		"DANGER", "allow_any_host_dangerous", "deprecated", "0.10.0", "remove the field", "config harden",
 	} {
 		if !strings.Contains(warnings, want) {
 			t.Errorf("warning %q missing %q", warnings, want)
@@ -249,8 +249,8 @@ func TestBuildSecretsFromSpecsWarnsWithHostsDeclared(t *testing.T) {
 	}
 	warning := testUI.WarnCalls[0]
 	for _, want := range []string{
-		"DECLARED", "allow_any_host_dangerous", "0.10.0", "list its host or hosts explicitly and remove the flag",
-		"config harden", "per-slug or project secret",
+		"DECLARED", "allow_any_host_dangerous", "0.10.0", "list its host or hosts explicitly and remove the field",
+		"config harden", "reports a generic-user-scope or hostless one",
 	} {
 		if !strings.Contains(warning, want) {
 			t.Errorf("warning %q missing %q", warning, want)

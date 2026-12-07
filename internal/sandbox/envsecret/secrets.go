@@ -54,8 +54,9 @@ func BuildSecretsFromSpecs(
 		if spec.AllowAnyHostDangerous {
 			ui.Warnf(
 				"Secret '%s' sets allow_any_host_dangerous, which is deprecated and eligible for removal in 0.10.0; "+
-					"list its host or hosts explicitly and remove the flag "+
-					"('agents-sandbox config harden' rewrites a per-slug or project secret).",
+					"list its host or hosts explicitly and remove the field "+
+					"('agents-sandbox config harden' rewrites a per-slug or project secret, and reports a "+
+					"generic-user-scope or hostless one).",
 				envVar,
 			)
 		}
