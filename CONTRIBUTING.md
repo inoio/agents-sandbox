@@ -219,7 +219,8 @@ rather than in the queue; the podman suite is not in the queue either.
 - Add a changelog **fragment**, don't edit `CHANGELOG.md`. For any user-visible change, create
   `changelog.d/<slug>.<type>.md`: `<slug>` is the PR number and `<type>` one of `added`, `changed`,
   `deprecated`, `docs`, `fixed`. The file holds one bullet's text, without the leading `- `, wrapped
-  like the rest of the changelog; keep the `(#issue)` reference in that text. If you add the fragment
+  like the rest of the changelog; end that text with a `(#<number>)` reference — the fragment slug's PR
+  number when no issue applies — so the release entry links to the change. If you add the fragment
   before opening the PR, guess the slug as the next number after the highest existing PR and rename
   the file to the real PR number after opening it — the `changelog` check fails a PR whose fragment
   slug is not its own number. A change spanning two

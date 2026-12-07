@@ -95,4 +95,7 @@ fragment after the PR exists, or guess it as one past the highest PR/issue numbe
 gh pr list --state all --limit 1 --json number -q '.[0].number'
 ```
 
+End the fragment text with a `(#<number>)` reference — the PR number when no issue applies, otherwise the
+issue number. The filename's slug is not the reference.
+
 `make check-local-changes` runs the presence check (`changelog-presence`) locally before you push.

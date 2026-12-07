@@ -9,8 +9,9 @@ between releases.
 Create `changelog.d/<slug>.<type>.md`, where:
 
 - `<slug>` is the **PR number**. It is unique across pull requests, so two PRs cannot pick the same
-  filename — an issue number is shared when several PRs close the same issue. Put the `(#issue)`
-  reference in the bullet text, where it already lives. If you write the fragment before the PR
+  filename — an issue number is shared when several PRs close the same issue. The bullet text ends
+  with a `(#<number>)` reference: the PR number when no issue applies, otherwise the issue number.
+  The filename alone is not the reference. If you write the fragment before the PR
   exists, use the next number after the highest existing PR as the slug
   (`gh pr list --state all --limit 1 --json number` names it); the `changelog` CI check fails a pull
   request whose added fragment slug is not its own PR number, so rename the fragment to the real

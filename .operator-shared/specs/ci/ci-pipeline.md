@@ -183,7 +183,7 @@ A fragment is one file in `changelog.d/` at the repository root:
 
 - **Name**: `<slug>.<type>.md`.
   - `<type>` is one of `added`, `changed`, `deprecated`, `docs`, `fixed` — exactly the `CHANGELOG.md` section.
-  - `<slug>` is the **PR number** (unique by construction, which removes the conflict). An issue number is not: two PRs that close the same issue collide. A descriptive slug is not used either. The issue/PR reference (`(#432)`) stays in the bullet text, so the filename needs only uniqueness.
+  - `<slug>` is the **PR number** (unique by construction, which removes the conflict). An issue number is not: two PRs that close the same issue collide. A descriptive slug is not used either. The bullet text ends with a `(#<number>)` reference — the PR number when no issue applies, otherwise the issue number — so the filename needs only uniqueness and the release entry links to the change.
   - Several entries of the same type from one PR number them: `<slug>.<type>-<n>.md`, `<n>` from `1`. A single entry omits the ordinal.
 - **Content**: exactly the text of one `CHANGELOG.md` bullet, without the leading `- `, continuation lines indented two spaces. One fragment becomes one bullet; a change spanning two sections uses two fragments.
 - The directory may carry a short `README.md` (rendered in GitHub's directory view, read by agents). The check ignores the towncrier-standard set — `README.md`, `README.rst`, `README`, `.gitignore`, `.gitkeep`, `.keep`.
