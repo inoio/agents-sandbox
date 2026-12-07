@@ -21,9 +21,10 @@ import (
 func lockEnvironment(t *testing.T, dir string, env map[string]string) map[string]string {
 	t.Helper()
 	pinned := map[string]string{
-		"MSB_RUN_LOCK":                   filepath.Join(dir, ".msb-run.lock"),
-		"MSB_RUN_LOCK_HEARTBEAT_SECONDS": "30",
-		"MSB_RUN_LOCK_STALE_SECONDS":     "600",
+		"MSB_RUN_LOCK":                    filepath.Join(dir, ".msb-run.lock"),
+		"MSB_RUN_LOCK_HEARTBEAT_SECONDS":  "30",
+		"MSB_RUN_LOCK_STALE_SECONDS":      "600",
+		"MSB_RUN_LOCK_TERM_GRACE_SECONDS": "10",
 	}
 	maps.Copy(pinned, env)
 	return pinned
@@ -61,26 +62,6 @@ func TestWithMsbLock(t *testing.T) {
 		}
 	}
 
-	// writeLock seeds a lock directory owned by owner under token.
-	writeLock := func(t *testing.T, dir, owner, token string, heartbeat time.Time) {
-		t.Helper()
-		lock := lockPath(dir)
-		if err := os.MkdirAll(lock, 0o755); err != nil {
-			t.Fatalf("create lock dir: %v", err)
-		}
-		line := owner + " id=" + token + "\n"
-		if err := os.WriteFile(filepath.Join(lock, "owner"), []byte(line), 0o644); err != nil {
-			t.Fatalf("write owner: %v", err)
-		}
-		if err := os.WriteFile(
-			filepath.Join(lock, "heartbeat."+token),
-			[]byte(strconv.FormatInt(heartbeat.Unix(), 10)+"\n"),
-			0o644,
-		); err != nil {
-			t.Fatalf("write heartbeat: %v", err)
-		}
-	}
-
 	t.Run("runs the command and releases the lock", func(t *testing.T) {
 		t.Parallel()
 		dir := t.TempDir()
@@ -107,7 +88,7 @@ func TestWithMsbLock(t *testing.T) {
 	t.Run("refuses a held lock naming owner and path", func(t *testing.T) {
 		t.Parallel()
 		dir := t.TempDir()
-		writeLock(t, dir, "host=other pid=123", "other", time.Now())
+		writeMsbLock(t, dir, "host=other pid=123", "other", time.Now())
 		result := runWithMsbLock(t, dir, nil, "sh", "-c", "echo should-not-run")
 		if result.Status != 75 {
 			t.Fatalf("exit status = %d, want 75 (stderr: %s)", result.Status, result.Stderr)
@@ -127,7 +108,7 @@ func TestWithMsbLock(t *testing.T) {
 	t.Run("takes over a stale lock", func(t *testing.T) {
 		t.Parallel()
 		dir := t.TempDir()
-		writeLock(t, dir, "host=dead pid=9", "dead", time.Now().Add(-time.Hour))
+		writeMsbLock(t, dir, "host=dead pid=9", "dead", time.Now().Add(-time.Hour))
 		result := runWithMsbLock(
 			t,
 			dir,
@@ -167,8 +148,15 @@ func TestWithMsbLock(t *testing.T) {
 			t.Errorf("a heartbeat was evaluated as a shell expression (stat err: %v)", err)
 		}
 	})
+}
 
-	t.Run("print-lock resolves the git common directory from a linked worktree", func(t *testing.T) {
+// TestWithMsbLockResolution pins the lock path across the layouts the launcher
+// binds: a checkout (the checkout root is mounted), an outside worktree (its
+// shared git dir is mounted at its host path), and a bare layout (the common dir
+// itself is mounted).
+func TestWithMsbLockResolution(t *testing.T) {
+	t.Parallel()
+	t.Run("print-lock resolves the shared git dir from a checkout and an outside worktree", func(t *testing.T) {
 		t.Parallel()
 		repo := t.TempDir()
 		gitInit(t, repo)
@@ -179,11 +167,13 @@ func TestWithMsbLock(t *testing.T) {
 		}
 		gitWriteAndCommit(t, repo, "initial")
 
+		// The worktree is outside the checkout, so the launcher binds it as its own
+		// checkout and mounts the shared git dir at its host path.
 		worktree := filepath.Join(t.TempDir(), "wt")
 		gitRun(t, repo, "worktree", "add", worktree)
 
 		want := filepath.Join(repo, ".git", ".msb-run.lock")
-		for name, dir := range map[string]string{"main checkout": repo, "linked worktree": worktree} {
+		for name, dir := range map[string]string{"main checkout": repo, "outside worktree": worktree} {
 			result := runWithMsbLockResolution(t, dir)
 			if result.Status != 0 {
 				t.Fatalf("%s: exit status = %d, want 0 (stderr: %s)", name, result.Status, result.Stderr)
@@ -191,6 +181,94 @@ func TestWithMsbLock(t *testing.T) {
 			if got := strings.TrimSpace(result.Stdout); got != want {
 				t.Errorf("%s: lock path = %q, want %q", name, got, want)
 			}
+		}
+	})
+
+	t.Run("print-lock resolves the bare root's common dir for a bare layout", func(t *testing.T) {
+		t.Parallel()
+		repo := t.TempDir()
+		gitInit(t, repo)
+		gitConfig(t, repo, "user.name", "Test User")
+		gitConfig(t, repo, "user.email", "test@example.com")
+		if err := os.WriteFile(filepath.Join(repo, "tracked.txt"), []byte("x\n"), 0o644); err != nil {
+			t.Fatalf("write tracked file: %v", err)
+		}
+		gitWriteAndCommit(t, repo, "initial")
+
+		bare := filepath.Join(t.TempDir(), "repo.git")
+		gitRun(t, repo, "clone", "--bare", "-q", repo, bare)
+		worktree := filepath.Join(t.TempDir(), "wt")
+		gitRun(t, bare, "worktree", "add", worktree)
+
+		want := filepath.Join(bare, ".msb-run.lock")
+		for name, dir := range map[string]string{"bare root": bare, "bare layout worktree": worktree} {
+			result := runWithMsbLockResolution(t, dir)
+			if result.Status != 0 {
+				t.Fatalf("%s: exit status = %d, want 0 (stderr: %s)", name, result.Status, result.Stderr)
+			}
+			if got := strings.TrimSpace(result.Stdout); got != want {
+				t.Errorf("%s: lock path = %q, want %q", name, got, want)
+			}
+		}
+	})
+}
+
+// TestWithMsbLockErrors pins the failures that must not be mistaken for a held
+// lock.
+func TestWithMsbLockErrors(t *testing.T) {
+	t.Parallel()
+	t.Run("a creation failure names the real error, not a held lock", func(t *testing.T) {
+		t.Parallel()
+		dir := t.TempDir()
+		missing := filepath.Join(dir, "missing", "lock")
+		result := runWithMsbLock(t, dir, map[string]string{"MSB_RUN_LOCK": missing}, "sh", "-c", "echo should-not-run")
+		if result.Status != 2 {
+			t.Fatalf("exit status = %d, want 2 (stderr: %s)", result.Status, result.Stderr)
+		}
+		output := result.Stdout + result.Stderr
+		if !strings.Contains(output, "cannot create") {
+			t.Errorf("output %q does not report the creation failure", output)
+		}
+		if strings.Contains(output, "another msb run holds") {
+			t.Errorf("output %q blames a held lock", output)
+		}
+		if strings.Contains(result.Stdout, "should-not-run") {
+			t.Errorf("the command ran without a lock: %q", result.Stdout)
+		}
+	})
+
+	t.Run("a relative lock path is rejected", func(t *testing.T) {
+		t.Parallel()
+		dir := t.TempDir()
+		result := runWithMsbLock(
+			t,
+			dir,
+			map[string]string{"MSB_RUN_LOCK": "relative.lock"},
+			"sh",
+			"-c",
+			"echo should-not-run",
+		)
+		if result.Status != 2 {
+			t.Fatalf("exit status = %d, want 2 (stderr: %s)", result.Status, result.Stderr)
+		}
+		if !strings.Contains(result.Stderr, "absolute") {
+			t.Errorf("stderr = %q, want it to require an absolute path", result.Stderr)
+		}
+		if strings.Contains(result.Stdout, "should-not-run") {
+			t.Errorf("the command ran with a relative lock path: %q", result.Stdout)
+		}
+	})
+
+	t.Run("the held-lock owner line is sanitized", func(t *testing.T) {
+		t.Parallel()
+		dir := t.TempDir()
+		writeMsbLock(t, dir, "host=x pid=1 \x1b[31mevil", "other", time.Now())
+		result := runWithMsbLock(t, dir, nil, "sh", "-c", "echo should-not-run")
+		if result.Status != 75 {
+			t.Fatalf("exit status = %d, want 75 (stderr: %s)", result.Status, result.Stderr)
+		}
+		if strings.Contains(result.Stdout+result.Stderr, "\x1b") {
+			t.Errorf("output carries the raw escape sequence: %q", result.Stdout+result.Stderr)
 		}
 	})
 }
@@ -265,11 +343,154 @@ func processAlive(pid int) bool {
 	return syscall.Kill(pid, 0) == nil //testenv:allow the lock test inspects a real child process it started
 }
 
+// writeMsbLock seeds a lock directory owned by owner under token.
+func writeMsbLock(t *testing.T, dir, owner, token string, heartbeat time.Time) {
+	t.Helper()
+	lock := msbLockPath(dir)
+	if err := os.MkdirAll(lock, 0o755); err != nil {
+		t.Fatalf("create lock dir: %v", err)
+	}
+	line := owner + " id=" + token + "\n"
+	if err := os.WriteFile(filepath.Join(lock, "owner"), []byte(line), 0o644); err != nil {
+		t.Fatalf("write owner: %v", err)
+	}
+	if err := os.WriteFile(
+		filepath.Join(lock, "heartbeat."+token),
+		[]byte(strconv.FormatInt(heartbeat.Unix(), 10)+"\n"),
+		0o644,
+	); err != nil {
+		t.Fatalf("write heartbeat: %v", err)
+	}
+}
+
 func msbLockPath(dir string) string { return filepath.Join(dir, ".msb-run.lock") }
 
 func msbLockOwnerLine(t *testing.T, dir string) string {
 	t.Helper()
 	return strings.TrimSpace(readText(t, filepath.Join(msbLockPath(dir), "owner")))
+}
+
+// TestWithMsbLockOwnership pins what happens when a run loses its lock to a
+// takeover, or when a takeover displaces a live lock.
+func TestWithMsbLockOwnership(t *testing.T) {
+	lockPath := msbLockPath
+	ownerLine := msbLockOwnerLine
+	t.Run("a run that loses its lock stops its own tree and leaves the successor alone", func(t *testing.T) {
+		dir := t.TempDir()
+		pidFile := filepath.Join(dir, "first.pid")
+		// The first owner beats every second, so it notices a stolen lock within
+		// one heartbeat interval.
+		first := startWithMsbLock(t, dir, map[string]string{"MSB_RUN_LOCK_HEARTBEAT_SECONDS": "1"},
+			"sh", "-c", "echo $$ > \"$1\"; exec sleep 30", "sh", pidFile)
+		waitFor(t, "the first owner", func() bool {
+			return ownerLine(t, dir) != ""
+		})
+		waitFor(t, "the first owner's command", func() bool {
+			return readText(t, pidFile) != ""
+		})
+		commandPID, err := strconv.Atoi(strings.TrimSpace(readText(t, pidFile)))
+		if err != nil {
+			t.Fatalf("parse command pid: %v", err)
+		}
+
+		// Simulate the takeover deterministically: move the first owner's lock
+		// aside and install a successor at the path.
+		if err := os.Rename(lockPath(dir), lockPath(dir)+".test-takeover"); err != nil {
+			t.Fatalf("move the first owner's lock aside: %v", err)
+		}
+		if err := os.MkdirAll(lockPath(dir), 0o755); err != nil {
+			t.Fatalf("create the successor lock: %v", err)
+		}
+		successorOwner := "host=successor pid=999 id=successor"
+		if err := os.WriteFile(
+			filepath.Join(lockPath(dir), "owner"), []byte(successorOwner+"\n"), 0o644,
+		); err != nil {
+			t.Fatalf("write the successor owner: %v", err)
+		}
+		if err := os.WriteFile(
+			filepath.Join(lockPath(dir), "heartbeat.successor"),
+			[]byte(strconv.FormatInt(time.Now().Unix(), 10)+"\n"),
+			0o644,
+		); err != nil {
+			t.Fatalf("write the successor heartbeat: %v", err)
+		}
+
+		// Losing ownership must stop the run, not let it continue unlocked.
+		done := make(chan error, 1)
+		go func() { done <- first.reap() }()
+		select {
+		case err := <-done:
+			if err == nil {
+				t.Error("the run that lost its lock exited successfully, want a terminated run")
+			}
+		case <-time.After(10 * time.Second):
+			t.Fatal("the run that lost its lock kept running")
+		}
+		if processAlive(commandPID) {
+			t.Errorf("the run's command %d survived the loss of the lock", commandPID)
+		}
+		if got := ownerLine(t, dir); got != successorOwner {
+			t.Errorf("former owner changed the successor's lock (owner = %q)", got)
+		}
+	})
+
+	t.Run("a live lock moved aside is never nested into an occupied path", func(t *testing.T) {
+		dir := t.TempDir()
+		writeMsbLock(t, dir, "host=dead pid=9", "dead", time.Now().Add(-time.Hour))
+		cmd := startWithMsbLock(t, dir, map[string]string{
+			"MSB_RUN_LOCK_STALE_SECONDS":             "60",
+			"MSB_RUN_LOCK_TEST_ASIDE_WINDOW_SECONDS": "2",
+		}, "sh", "-c", "echo should-not-run")
+
+		asides, err := filepath.Glob(lockPath(dir) + ".stale.*")
+		if err != nil {
+			t.Fatalf("glob the aside directory: %v", err)
+		}
+		waitFor(t, "the takeover rename", func() bool {
+			asides, err = filepath.Glob(lockPath(dir) + ".stale.*")
+			return err == nil && len(asides) == 1
+		})
+		aside := asides[0]
+
+		// The moved directory turns out to be live, and a third contender takes
+		// the now-free path before it is judged.
+		if err := os.WriteFile(filepath.Join(aside, "heartbeat.dead"),
+			[]byte(strconv.FormatInt(time.Now().Unix(), 10)+"\n"), 0o644); err != nil {
+			t.Fatalf("refresh the moved lock's heartbeat: %v", err)
+		}
+		if err := os.MkdirAll(lockPath(dir), 0o755); err != nil {
+			t.Fatalf("create the third contender's lock: %v", err)
+		}
+		thirdOwner := "host=third pid=777 id=third"
+		if err := os.WriteFile(filepath.Join(lockPath(dir), "owner"), []byte(thirdOwner+"\n"), 0o644); err != nil {
+			t.Fatalf("write the third contender's owner: %v", err)
+		}
+
+		done := make(chan error, 1)
+		go func() { done <- cmd.reap() }()
+		select {
+		case err := <-done:
+			exitErr, ok := errors.AsType[*exec.ExitError](err)
+			if !ok || exitErr.ExitCode() != 75 {
+				t.Fatalf("exit = %v, want 75", err)
+			}
+		case <-time.After(10 * time.Second):
+			t.Fatal("the refused takeover did not exit")
+		}
+		log := readText(t, cmd.logPath)
+		if !strings.Contains(log, "must be stopped") {
+			t.Errorf("output %q does not warn about the displaced live lock", log)
+		}
+		if _, err := os.Stat(filepath.Join(lockPath(dir), filepath.Base(aside))); !errors.Is(err, os.ErrNotExist) {
+			t.Errorf("the live lock was nested into %s (stat err: %v)", lockPath(dir), err)
+		}
+		if got := ownerLine(t, dir); got != thirdOwner {
+			t.Errorf("the third contender's owner changed (owner = %q)", got)
+		}
+		if strings.Contains(log, "should-not-run") {
+			t.Errorf("the command ran while the lock was contended: %q", log)
+		}
+	})
 }
 
 // TestWithMsbLockProcess pins the lock's behaviour across process lifecycle
@@ -313,38 +534,6 @@ func TestWithMsbLockProcess(t *testing.T) {
 		}
 	})
 
-	t.Run("a taken-over owner does not release the new owner's lock", func(t *testing.T) {
-		dir := t.TempDir()
-		// A takes the lock and heartbeats once (interval far beyond the run), so
-		// its heartbeat goes stale while it still owns the lock.
-		first := startWithMsbLock(t, dir, map[string]string{"MSB_RUN_LOCK_HEARTBEAT_SECONDS": "1000"}, "sleep", "2")
-		waitFor(t, "the first owner", func() bool {
-			return ownerLine(t, dir) != ""
-		})
-		time.Sleep(1200 * time.Millisecond) //testenv:allow the first owner's heartbeat ages in real seconds
-
-		second := startWithMsbLock(t, dir, map[string]string{"MSB_RUN_LOCK_STALE_SECONDS": "0"}, "sleep", "4")
-		wantOwner := "pid=" + strconv.Itoa(second.cmd.Process.Pid)
-		waitFor(t, "the second owner to take over", func() bool {
-			return strings.Contains(ownerLine(t, dir), wantOwner)
-		})
-
-		if err := first.reap(); err != nil {
-			t.Fatalf("first lock script: %v", err)
-		}
-		time.Sleep(200 * time.Millisecond) //testenv:allow give the exited owner's cleanup a moment to run
-		if got := ownerLine(t, dir); !strings.Contains(got, wantOwner) {
-			t.Fatalf("first owner's exit removed the second owner's lock (owner = %q)", got)
-		}
-
-		if err := second.reap(); err != nil {
-			t.Fatalf("second lock script: %v", err)
-		}
-		if _, err := os.Stat(lockPath(dir)); !errors.Is(err, os.ErrNotExist) {
-			t.Errorf("lock still exists after the second owner exited (stat err: %v)", err)
-		}
-	})
-
 	t.Run("exactly one of many contenders takes over a stale lock", func(t *testing.T) {
 		dir := t.TempDir()
 		lock := lockPath(dir)
@@ -360,7 +549,10 @@ func TestWithMsbLockProcess(t *testing.T) {
 		}
 
 		const contenders = 8
-		env := map[string]string{"MSB_RUN_LOCK_STALE_SECONDS": "1"}
+		env := map[string]string{
+			"MSB_RUN_LOCK_STALE_SECONDS":     "5",
+			"MSB_RUN_LOCK_HEARTBEAT_SECONDS": "1",
+		}
 		processes := make([]*lockProcess, 0, contenders)
 		for range contenders {
 			processes = append(processes, startWithMsbLock(t, dir, env, "sh", "-c", "sleep 3"))
@@ -411,6 +603,26 @@ func TestWithMsbLockTermination(t *testing.T) {
 				err,
 				readText(t, cmd.logPath),
 			)
+		}
+	})
+
+	t.Run("a normal exit waits for a leftover process group", func(t *testing.T) {
+		dir := t.TempDir()
+		pidFile := filepath.Join(dir, "grandchild.pid")
+		result := runWithMsbLock(t, dir, map[string]string{"MSB_RUN_LOCK_TERM_GRACE_SECONDS": "1"},
+			"sh", "-c", "sleep 30 & echo $! > \"$1\"; exit 0", "sh", pidFile)
+		if result.Status != 0 {
+			t.Fatalf("exit status = %d, want 0 (stderr: %s)", result.Status, result.Stderr)
+		}
+		grandchild, err := strconv.Atoi(strings.TrimSpace(readText(t, pidFile)))
+		if err != nil {
+			t.Fatalf("parse grandchild pid: %v", err)
+		}
+		if processAlive(grandchild) {
+			t.Errorf("grandchild %d survived the command's direct exit", grandchild)
+		}
+		if _, err := os.Stat(msbLockPath(dir)); !errors.Is(err, os.ErrNotExist) {
+			t.Errorf("lock still exists after the tree drained (stat err: %v)", err)
 		}
 	})
 

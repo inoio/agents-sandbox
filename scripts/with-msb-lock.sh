@@ -24,12 +24,19 @@
 #
 # Environment:
 #   MSB_RUN_LOCK                     absolute lock path override (default:
-#                                    <git-common-dir>/.msb-run.lock)
+#                                    <git-common-dir>/.msb-run.lock). A relative
+#                                    path is rejected: it would silently give
+#                                    each working directory its own lock.
 #   MSB_RUN_LOCK_STALE_SECONDS       heartbeat age after which a lock is stale
 #                                    (default 600)
 #   MSB_RUN_LOCK_HEARTBEAT_SECONDS   heartbeat refresh interval (default 30)
 #   MSB_RUN_LOCK_TERM_GRACE_SECONDS  time the command tree gets to exit after
 #                                    TERM before it is killed (default 10)
+#
+# The command runs in its own process group; on INT/TERM/HUP the wrapper stops
+# the whole group and releases the lock only after it is gone, exiting 130, 143,
+# or 129 respectively. A run that loses its lock to a takeover stops its own
+# command tree the same way instead of continuing unlocked.
 #
 # --print-lock prints the resolved lock path and exits 0 without acquiring it.
 
@@ -51,6 +58,13 @@ else
   root=$PWD
 fi
 lock=${MSB_RUN_LOCK:-"$root/.msb-run.lock"}
+case "$lock" in
+  /*) ;;
+  *)
+    echo "error: the msb run lock path must be absolute (got '$lock'); set MSB_RUN_LOCK to an absolute path" >&2
+    exit 2
+    ;;
+esac
 
 if [ "$print_lock_only" = true ]; then
   printf '%s\n' "$lock"
@@ -126,7 +140,9 @@ lock_is_stale() {
 
 report_held() {
   local owner
-  owner=$(cat "$lock/owner" 2>/dev/null || true)
+  # The owner line lives in a guest-writable directory: print only printable
+  # characters so it cannot rewrite the operator's terminal.
+  owner=$(cat "$lock/owner" 2>/dev/null | LC_ALL=C tr -c '[:print:]' ' ' || true)
   echo "error: another msb run holds $lock" >&2
   if [ -n "$owner" ]; then
     echo "  owner: $owner" >&2
@@ -134,10 +150,28 @@ report_held() {
   echo "  wait for it to finish; if that run is gone, clear the lock with: rm -rf '$lock'" >&2
 }
 
+# restore_aside puts a live lock directory back after a takeover moved it, or
+# fails loudly. It never renames into an occupied path: a rename onto an existing
+# directory would nest the live lock inside the other one, producing two owners.
+restore_aside() {
+  local aside=$1
+  if [ -e "$lock" ] || [ -L "$lock" ]; then
+    echo "warning: a live lock was moved aside to $aside while another run took $lock; that run must be stopped" >&2
+  elif ! mv "$aside" "$lock" 2>/dev/null; then
+    echo "warning: $aside was a live lock that could not be restored; the lock is inconsistent" >&2
+  fi
+}
+
 # acquire takes the lock, or returns 1 without touching a live owner's lock.
 acquire() {
-  if mkdir "$lock" 2>/dev/null; then
+  local mkdir_error
+  if mkdir_error=$(mkdir "$lock" 2>&1); then
     return 0
+  fi
+  if [ ! -e "$lock" ] && [ ! -L "$lock" ]; then
+    echo "error: cannot create the msb run lock $lock: $mkdir_error" >&2
+    echo "  set MSB_RUN_LOCK to a writable absolute path" >&2
+    exit 2
   fi
   if ! lock_is_stale "$lock"; then
     return 1
@@ -151,10 +185,13 @@ acquire() {
   if ! mv "$lock" "$aside" 2>/dev/null; then
     return 1
   fi
+  # Test seam: a positive value widens the window between the rename and its
+  # re-check so the harness can reproduce a third contender deterministically.
+  if [ -n "${MSB_RUN_LOCK_TEST_ASIDE_WINDOW_SECONDS:-}" ]; then
+    sleep "$MSB_RUN_LOCK_TEST_ASIDE_WINDOW_SECONDS"
+  fi
   if ! lock_is_stale "$aside"; then
-    if ! mv "$aside" "$lock" 2>/dev/null; then
-      echo "warning: $aside was a live lock that a concurrent run already replaced; the lock is inconsistent" >&2
-    fi
+    restore_aside "$aside"
     return 1
   fi
   rm -rf "$aside"
@@ -213,26 +250,31 @@ release() {
   if [ -n "$heartbeat_pid" ]; then
     kill "$heartbeat_pid" 2>/dev/null || true
   fi
+  local aside="$lock.release.$$.$RANDOM" owner
+  rm -rf "$aside" 2>/dev/null || true
   if [ "$published" = false ]; then
-    # This process created the directory but the owner line may still be
-    # unpublished or only just written. Remove it while it is provably still
-    # ours; a takeover writes its own owner, which this leaves in place.
-    local owner
+    # The owner line may still be unpublished, so the directory is ours while it
+    # has no owner or carries our own line. Rename before judging it: a check and
+    # a later `rm -rf` by pathname could otherwise delete a successor's owner.
     owner=$(cat "$lock/owner" 2>/dev/null || true)
+    if [ -n "$owner" ] && [ "$owner" != "$owner_line" ]; then
+      return 0
+    fi
+    mv "$lock" "$aside" 2>/dev/null || return 0
+    owner=$(cat "$aside/owner" 2>/dev/null || true)
     if [ -z "$owner" ] || [ "$owner" = "$owner_line" ]; then
-      rm -rf "$lock"
+      rm -rf "$aside"
+    else
+      restore_aside "$aside"
     fi
     return 0
   fi
   [ "$(lock_owner_id "$lock")" = "$token" ] || return 0
-  local aside="$lock.release.$$.$RANDOM"
-  rm -rf "$aside" 2>/dev/null || true
   mv "$lock" "$aside" 2>/dev/null || return 0
   if [ "$(lock_owner_id "$aside")" = "$token" ]; then
     rm -rf "$aside"
   else
-    mv "$aside" "$lock" 2>/dev/null ||
-      echo "warning: $aside was a successor's lock and could not be restored" >&2
+    restore_aside "$aside"
   fi
 }
 
@@ -251,7 +293,9 @@ cleanup() {
 # signal a caller (and the test) watches, so publishing it earlier lets a signal
 # arrive before there is a trap to handle it, which would leave the lock behind.
 trap cleanup EXIT
-trap 'stopping=true; exit 130' INT TERM HUP
+trap 'stopping=true; exit 130' INT
+trap 'stopping=true; exit 143' TERM
+trap 'stopping=true; exit 129' HUP
 
 # Write the heartbeat before the owner so a contender never sees an owner
 # without a heartbeat.
@@ -273,14 +317,21 @@ published=true
 # this subshell orphaned, so it checks the owner is still alive before each
 # beat; otherwise it would refresh the lock forever and wedge every later run.
 # It also stops as soon as the lock directory no longer names this token, so a
-# taken-over owner cannot refresh its successor's heartbeat. Its sleep runs as a
-# child so the trap can kill it: a surviving `sleep` would keep the caller's
-# output pipe open after the script exits.
+# taken-over owner cannot refresh its successor's heartbeat - and it terminates
+# its own command tree instead of keeping it running without the lock. Its sleep
+# runs as a child so the trap can kill it: a surviving `sleep` would keep the
+# caller's output pipe open after the script exits.
 (
   beat_pid=
   trap 'kill "$beat_pid" 2>/dev/null; exit 0' TERM INT
   while kill -0 "$owner_pid" 2>/dev/null; do
-    [ "$(lock_owner_id "$lock")" = "$token" ] || exit 0
+    if [ "$(lock_owner_id "$lock")" != "$token" ]; then
+      # Ownership is gone (a takeover judged the heartbeat stale): stop the run
+      # rather than overlap with the new owner. The wrapper's TERM handler
+      # terminates the command tree; release will not touch the successor's lock.
+      kill -TERM "$owner_pid" 2>/dev/null || true
+      exit 0
+    fi
     write_heartbeat "$lock" "$token"
     sleep "$heartbeat_seconds" &
     beat_pid=$!
@@ -300,4 +351,18 @@ child=$!
 set +m
 status=0
 wait "$child" || status=$?
+# The direct child exiting does not mean its tree has: a test binary can leave
+# grandchildren behind. Keep the lock until the group is gone, escalating after
+# the bounded grace, so the next run never overlaps a straggler.
+if [ -n "$child" ]; then
+  waited=0
+  while kill -0 "-$child" 2>/dev/null; do
+    if [ "$waited" -ge "$term_grace_seconds" ]; then
+      terminate_tree
+      break
+    fi
+    sleep 1
+    waited=$((waited + 1))
+  done
+fi
 exit "$status"
