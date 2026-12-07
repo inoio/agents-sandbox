@@ -267,9 +267,10 @@ configuration or state. Each run creates one temp root, shared by all subtests, 
   `available − HarnessHostReserveMiB ≥ SmokeWorkingSetMiB × (granted+1)`, so a host whose memory tightens mid-run (another
   process, a VM that grew past its assumed working set) gets fewer concurrent harnesses instead of a VM started into an
   OOM; on a quiet host the limit wins and the run is unchanged. A refusal is named (`driver.ErrMemoryGate`, with the
-  observed and needed MiB) and happens only when nothing is held — no release could free memory for one VM. When
-  harnesses are held, an `Acquire` that does not fit waits for a release (up to a 30-minute budget), so a downward
-  revision waits rather than oversubscribing. `AGENTS_SANDBOX_MSB_PARALLEL` overrides the limit (the dev VM's env pins it:
+  observed and needed MiB). An immediate refusal happens only when nothing is held — no release could free memory for
+  one VM; when harnesses are held, an `Acquire` that does not fit waits for a release, and refuses with the same error
+  once a 30-minute budget expires, so a downward revision waits rather than oversubscribing and a wedged harness cannot
+  hang the pool. `AGENTS_SANDBOX_MSB_PARALLEL` overrides the limit (the dev VM's env pins it:
   2 on the repo's 8 GiB config default, 4 on a 12–16 GiB VM), so the memory sizing applies to a host run that leaves it
   unset. The pool bounds the VM count, not `-parallel`, so even a bare `go test -tags msb ./...` cannot
   start a VM per harness; each smoke run boots its VM at `--memory` `driver.SmokeMemorySpec()` (2 GiB) instead of the

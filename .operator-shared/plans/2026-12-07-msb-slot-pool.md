@@ -83,7 +83,7 @@ func NewSlotPool(cap int) *SlotPool // wires sysinfo and logf=t.Logf-compatible 
 func (p *SlotPool) Acquire() (func(), error)
 ```
 
-`Acquire` loops under the mutex: grant when `granted < cap` and the memory test holds (increment, log `memory gate: slot %d/%d (available %d MiB)`); return `ErrMemoryGate` when `granted == 0` and one cannot fit; otherwise wait on the notification channel for the remaining budget. `release` decrements once (`sync.Once`) and closes+replaces `notify`. Default wait `30 * time.Minute`; unexported constructor overrides it.
+`Acquire` loops under the mutex: grant when `granted < cap` and the memory test holds (increment, log `memory gate: slot %d/%d (available %d MiB)`); return `ErrMemoryGate` when `granted == 0` and one cannot fit; otherwise wait on the notification channel or a single wait-budget timer. `release` decrements once (`sync.Once`) and closes+replaces `notify`. Default wait `30 * time.Minute`; unexported constructor overrides it.
 
 Run `go test ./test/msb/driver/ -run TestSlotPool -race -count=1` — expect PASS.
 
@@ -118,10 +118,10 @@ release, err := slots.Acquire()
 if err != nil {
     t.Fatalf("acquire harness slot: %v", err)
 }
-defer release()
+t.Cleanup(release)
 ```
 
-Keep the existing `t.Logf` of the cap. In `runner.go`, the acquire moves inside `runHarnessCell` with the same semantics (serial journeys still run one cell at a time).
+Keep the existing `t.Logf` of the cap. In `runner.go`, the acquire moves inside `runHarnessCell`: the release is registered with `tb.Cleanup` before the cell body runs, so the cell holds its slot through its own cleanups (cleanups run last-in-first-out) and serial journeys still run one cell at a time.
 
 Run `go test ./test/msb/journeys/ ./test/msb/driver/ -count=1` and `go vet -tags msb ./test/msb/...` — expect PASS.
 

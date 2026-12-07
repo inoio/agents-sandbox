@@ -29,10 +29,10 @@ DEADCODE_VERSION = v0.53.0
 TEST_TIMEOUT ?= 5m
 # Bounded concurrency for the docker/VM-dependent tiers' parallel stages; both suites are
 # otherwise serial across their top-level tests. test-integration uses
-# INTEGRATION_PARALLEL. test-msb sizes its parallel harnesses from the host's
-# free memory (test/msb/driver) and is additionally capped by an internal
-# semaphore, so a bare `go test -tags msb` cannot start a VM per harness; set
-# MSB_PARALLEL to a count to force it instead of the memory-derived default.
+# INTEGRATION_PARALLEL. test-msb's limit on parallel harnesses is the host's
+# free-memory heuristic (test/msb/driver) capped by its memory-gated slot pool,
+# so a bare `go test -tags msb` cannot start a VM per harness; set
+# MSB_PARALLEL to a count to override the memory-derived upper bound.
 INTEGRATION_PARALLEL ?= 4
 # Per-binary cap for the integration suite. The default mirrors the intent of
 # the unit suite's cap; the serialized podman job raises it, since serializing
