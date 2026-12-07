@@ -35,13 +35,11 @@ const (
 // ptyWriteTimeout bounds how long Write waits for a stalled pty slave to accept
 // input before reporting an error. A slave that has stopped reading its pty
 // fills the kernel buffer, where a bare write blocks forever and outlasts every
-// caller's own deadline. It is a var with a named default so a stall test can
-// shorten it: the bound only has to elapse, and no test can observe the exact
-// value without pinning it tautologically.
-// gomutants:disable-next-line INTEGER_INCREMENT,INTEGER_DECREMENT reason="a write timeout is a soft bound; every seconds-scale value behaves identically at every caller and no test can observe the exact one without pinning it tautologically"
+// caller's own deadline. It is a var so a stall test can shorten it, where the
+// elapsed duration is the one thing the assertion does not care about.
 var ptyWriteTimeout = ptyWriteTimeoutDefault
 
-// ptyWriteTimeoutDefault is the production write bound.
+// ptyWriteTimeoutDefault is the production write bound; a test pins the literal.
 const ptyWriteTimeoutDefault = 5 * time.Second
 
 // altScreenLeave is the sequence a harness emits as it gives the alternate

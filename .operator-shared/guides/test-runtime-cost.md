@@ -191,14 +191,17 @@ with a stack dump instead of blocking for Go's default 10 minutes per package.
   waited the production 5 s bound out; at 100 ms they cost the driver package ~0.2 s instead of ~20 s. Shorten it
   in the test that waits it, with `t.Cleanup` restoring the original, not in `TestMain` — that leaves the
   production value visible and scopes the change to the stall cases, matching `spinnerInterval` and
-  `waitQuiescentPollInterval`.
+  `waitQuiescentPollInterval`. Because the tests shorten it, nothing else fails if the default drifts, so pin the
+  literal in one test (`TestPTYWriteTimeoutDefaultsToFiveSeconds`, as pruning pins
+  `autoPruneDefaultThreshold`); comparing against the constant accepts any value it takes.
 - **Parallelize a migrated shell harness's serial cases** (done: the `test/scripts` KvmGuest cases). Every other
   case in that package already ran `t.Parallel`; the KvmGuest group ran first, serially, for ~11 s. Each case owns
   a `t.TempDir` and an explicit child environment (no `t.Setenv`/`os.Chdir` in the package), so they belong in the
   parallel wave.
 - **Memoize a subprocess closure lookup** (done: `productionClosure` in `internal/testutil`). Three gates ran
   `go list -deps` (~2.4 s warm each); two ask for the same CLI closure. A `(root, package)` memo cuts the package
-  by ~2 s. The next closure gate must use `productionClosure`.
+  by ~2 s. The next closure gate must use `productionClosure`. Pin the memo with fixture modules as well as the real
+  ones: two roots and two packages in one root must answer separately, which a key that drops either part would not.
 - **Memoize a per-test-constant lookup behind a seam** (done for the cmd preflight identity). A value that only
   depends on the working directory was recomputed on every `Execute()`; a `resolveIdentity` seam plus a cwd-keyed memo
   in `TestMain` computes it once per directory (~23% of the package). Key the memo on the resolved path when the

@@ -269,9 +269,23 @@ func fillStalledPTY(t *testing.T, ses *Session) {
 	t.Fatal("pty input buffer never filled: one MiB of polled writes completed")
 }
 
+// TestPTYWriteTimeoutDefaultsToFiveSeconds pins the production write bound: a
+// stall test shortens ptyWriteTimeout, so a relaxed default would otherwise go
+// unnoticed — a caller's write would stall for half a minute before its own
+// budget could report the step it was driving. The literal is deliberate, as
+// for pruning's autoPruneDefaultThreshold: a comparison against
+// ptyWriteTimeoutDefault accepts any value the constant itself takes.
+func TestPTYWriteTimeoutDefaultsToFiveSeconds(t *testing.T) {
+	if ptyWriteTimeoutDefault != 5*time.Second {
+		t.Errorf("ptyWriteTimeoutDefault = %v, want 5s", ptyWriteTimeoutDefault)
+	}
+}
+
 // shortenPTYWriteTimeout drops the write bound for a stall test: it waits the
 // bound out for real, so the production 5s would cost the package ~20s and the
-// elapsed duration is the only thing the assertion does not care about.
+// elapsed duration is the only thing the assertion does not care about. The
+// package runs its tests serially, so the restore cannot race another test's
+// write.
 func shortenPTYWriteTimeout(t *testing.T) {
 	t.Helper()
 	original := ptyWriteTimeout
