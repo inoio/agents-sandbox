@@ -77,37 +77,39 @@ func hostAvailableMemoryMiB() int {
 func (p *SlotPool) Acquire() (func(), error) {
 	deadline := time.Now().Add(p.wait)
 	for {
-		if !p.tryGrant() {
-			if err := p.waitForRelease(deadline); err != nil {
-				return nil, err
-			}
-			continue
+		if p.tryGrant() {
+			return p.releaseFunc(), nil
 		}
-		return p.releaseFunc(), nil
+		held, notify := p.blockedState()
+		if held == 0 {
+			// Nothing is held, so no release can help. Re-check once anyway: a
+			// concurrent grant-and-release may have freed the memory this pass
+			// failed on, and refusing then would fail the suite spuriously.
+			if p.tryGrant() {
+				return p.releaseFunc(), nil
+			}
+			return nil, p.gateError("cannot fit one smoke VM")
+		}
+		remaining := time.Until(deadline)
+		if remaining <= 0 {
+			return nil, p.gateError("waited the whole budget for a release")
+		}
+		timer := time.NewTimer(remaining)
+		select {
+		case <-notify:
+			timer.Stop()
+		case <-timer.C:
+			return nil, p.gateError("waited the whole budget for a release")
+		}
 	}
 }
 
-// waitForRelease blocks until a slot is released or the deadline passes,
-// failing with ErrMemoryGate at once when nothing is held to release.
-func (p *SlotPool) waitForRelease(deadline time.Time) error {
+// blockedState reports the held slot count and the channel the next release
+// closes.
+func (p *SlotPool) blockedState() (int, chan struct{}) {
 	p.mu.Lock()
-	held, notify := p.granted, p.notify
-	p.mu.Unlock()
-	if held == 0 {
-		return p.gateError("cannot fit one smoke VM")
-	}
-	remaining := time.Until(deadline)
-	if remaining <= 0 {
-		return p.gateError("waited the whole budget for a release")
-	}
-	timer := time.NewTimer(remaining)
-	defer timer.Stop()
-	select {
-	case <-notify:
-		return nil
-	case <-timer.C:
-		return p.gateError("waited the whole budget for a release")
-	}
+	defer p.mu.Unlock()
+	return p.granted, p.notify
 }
 
 // tryGrant takes a slot when the limit and the host's memory allow it.

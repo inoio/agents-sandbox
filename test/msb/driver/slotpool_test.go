@@ -265,3 +265,25 @@ func TestSlotPoolNeverHoldsMoreThanTheCapConcurrently(t *testing.T) {
 		t.Errorf("held slots after every release = %d, want 0", held)
 	}
 }
+
+// TestSlotPoolRechecksBeforeRefusing pins the second look a failed grant takes
+// when nothing is held: a concurrent grant-and-release can free the memory that
+// failed the first check, and refusing then would fail a healthy run.
+func TestSlotPoolRechecksBeforeRefusing(t *testing.T) {
+	t.Parallel()
+	var calls atomic.Int32
+	memory := func() int {
+		// The first check sees a host too small for one VM; the re-check sees a
+		// host that has just freed the memory.
+		if calls.Add(1) == 1 {
+			return 3 * 1024
+		}
+		return 16 * 1024
+	}
+	pool := newSlotPool(4, memory, time.Minute, t.Logf)
+	release, err := pool.Acquire()
+	if err != nil {
+		t.Fatalf("Acquire after the memory freed up: %v", err)
+	}
+	release()
+}
