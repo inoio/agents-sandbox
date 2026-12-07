@@ -317,9 +317,11 @@ func readAgentCheck(a agent.Agent, ui termio.Logger) (state.AgentCheckState, boo
 }
 
 // acceptsCachedVersion reports whether a profile accepts a cached latest
-// version. A profile that constrains its version space (the deprecated opencode
-// v1 profile) rejects a cache an older launcher wrote for the shared release
-// repository, so the check re-resolves instead of offering an unusable version.
+// version. A profile that constrains its version space rejects a cache an older
+// launcher wrote, so the check re-resolves instead of offering an unusable
+// version: the deprecated opencode v1 profile rejects the 2.x releases opencode2
+// shares a repository with, and opencode2 rejects a pre-GA 0.0.0-beta-<build>
+// release, which cannot be compared as semver.
 func acceptsCachedVersion(a agent.Agent, version string) bool {
 	acceptor, ok := a.(agent.VersionAcceptor)
 	return !ok || acceptor.AcceptsVersion(version)
