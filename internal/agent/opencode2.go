@@ -261,7 +261,14 @@ func (opencode2Profile) LatestVersion(ctx context.Context) (string, error) {
 }
 
 func (opencode2Profile) NewerThan(a, b string) (bool, error) {
-	return newerOpenCode2Than(a, b)
+	return newerVersionThan(a, b)
+}
+
+// AcceptsVersion rejects a cached pre-GA beta so the upgrade check re-resolves
+// it instead of comparing two 0.0.0-beta-<build> values as semver (whose
+// prerelease identifiers compare lexically, not numerically).
+func (opencode2Profile) AcceptsVersion(version string) bool {
+	return !isOpenCode2PreGABeta(version)
 }
 
 // VersionCmd and ParseVersion let the launcher read the version baked into the

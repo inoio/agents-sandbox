@@ -96,7 +96,7 @@ The image-ensuring paths are the writers of record for the baseline: `image.Ensu
 Each profile's `LatestVersion` (the upgrade-check source) must mirror the source that profile's upstream installer actually resolves, so the pinned version is always one the installer can fetch:
 
 - `opencode` → GitHub `releases/latest`; `pi` → `pi.dev`; `claude-code` → npm `latest` dist-tag.
-- `opencode2` → the opencode update API's `latest` channel (`https://opencode.ai/update/api/latest/cli/npm`), the same endpoint `https://opencode.ai/v2/install` queries when unpinned. Do **not** read an npm dist-tag here: the deprecated `@opencode-ai/cli` `beta` tag resolves to a version whose platform tarball ships `bin/opencode2`, which the v2 installer (expecting `bin/opencode`) cannot install, so the runner-image build fails at the installer's `mv` step. The `0.0.0-beta-<build>` numeric-comparison path in `newerOpenCode2Than` is retained only to compare against a previously baked pre-GA snapshot.
+- `opencode2` → the opencode update API's `latest` channel (`https://opencode.ai/update/api/latest/cli/npm`), the same endpoint `https://opencode.ai/v2/install` queries when unpinned. Do **not** read an npm dist-tag here: the deprecated `@opencode-ai/cli` `beta` tag resolves to a version whose platform tarball ships `bin/opencode2`, which the v2 installer (expecting `bin/opencode`) cannot install, so the runner-image build fails at the installer's `mv` step. The `0.0.0-beta-<build>` shape needs no comparison of its own: a cached beta is rejected by the profile's `AcceptsVersion` guard, so `checkAgentUpgrade` re-resolves it to a GA release instead of ordering build numbers as semver.
 
 ## Callers
 

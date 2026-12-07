@@ -820,6 +820,47 @@ func TestResolveBuildVersionRefreshesAnIncompatibleCachedVersion(t *testing.T) {
 	}
 }
 
+// TestResolveBuildVersionRefreshesACachedPreGABeta pins the post-GA repair: a
+// cached 0.0.0-beta-<build> latest is re-resolved instead of compared against
+// the recorded beta, where plain semver orders the build numbers lexically.
+func TestResolveBuildVersionRefreshesACachedPreGABeta(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	k := state.Key{Slug: "proj", Agent: "opencode2"}
+	seedAgentState(t, k, "0.0.0-beta-9999", state.AgentSourceTool)
+	if err := seedRootState(state.RootState{Updates: state.Updates{Agents: map[string]state.AgentCheckState{
+		"opencode2": {LastChecked: now(), LatestVersion: "0.0.0-beta-10000"},
+	}}}); err != nil {
+		t.Fatalf("seedRootState: %v", err)
+	}
+
+	origLatest := agentLatestVersion
+	defer func() { agentLatestVersion = origLatest }()
+	agentLatestVersion = func(_ context.Context, _ agent.Agent) (string, error) {
+		return "2.2.6", nil
+	}
+
+	opts := options.RunOptions{Agent: "opencode2"}
+	ui := &termiotest.Mock{IsInteractiveResult: true}
+
+	got, upgraded, _, err := resolveBuildVersion(context.Background(), docker.Get(), k, resolvedOpencode2(t), ui, opts)
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if got != "2.2.6" {
+		t.Errorf("expected the refreshed 2.2.6 release, got %q", got)
+	}
+	if !upgraded {
+		t.Error("expected the refreshed release to be offered")
+	}
+	root, err := state.ReadRootState()
+	if err != nil {
+		t.Fatalf("ReadRootState: %v", err)
+	}
+	if cached := root.AgentCheck("opencode2").LatestVersion; cached != "2.2.6" {
+		t.Errorf("cached latest = %q, want the refresh to replace the beta", cached)
+	}
+}
+
 func TestResolveBuildVersionDoesNotReOfferVersion(t *testing.T) {
 	configpathstest.WithMockConfigPaths(t)
 	k := state.Key{Slug: "proj", Agent: "opencode"}
