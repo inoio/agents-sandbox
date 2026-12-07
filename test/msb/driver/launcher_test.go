@@ -358,7 +358,7 @@ func startRawSession(t *testing.T, script string) *Session {
 }
 
 // TestPrebuildImageTimeoutIsThirtyMinutes pins the literal budget: the
-// behavioral test above overrides the variable with a millisecond deadline, so
+// behavioral test below overrides the variable with a millisecond deadline, so
 // nothing else observes the default, and an off-by-one-minute change is not
 // observable through a fake binary that has to be waited out either. Thirty
 // minutes is ~1.5× the worst cold image measured in-sandbox.
