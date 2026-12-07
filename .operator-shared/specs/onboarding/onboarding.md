@@ -131,7 +131,8 @@ remembered, keyed on a hash of the evidence. The shipped finding set is C1–C7 
   ([learn mode](learn-mode.md) supersedes the old host-first migration path).
 - a static secret committed in the project scope → move it to the per-slug user scope (a project removal plus a
   per-slug addition).
-- a secret with `allow_any_host_dangerous` → drop the flag, keeping its declared hosts.
+- a secret with the `allow_any_host_dangerous` field and declared hosts → drop the field, keeping its hosts (a
+  generic-user-scope or hostless secret is reported, not rewritten).
 - an `env.secret.yaml` mode not `0600` → tighten it (the generic user scope is skipped).
 - a static secret left inline in a managed agent config → move it to `env.secret.yaml`; the finding names the
   reference to keep in the config, and the agent-config edit lands with S10.

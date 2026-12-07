@@ -33,7 +33,7 @@ This list is the current register. It is also recorded in the `Deprecated` secti
 | Deprecated form | Replacement | Eligible removal |
 |---|---|---|
 | `opencode` (v1) agent profile | `opencode2` | 0.9.0 |
-| `allow_any_host_dangerous` secret field | list `host`/`hosts` explicitly, then remove the field (`config harden` rewrites a per-slug or project secret; a generic-user-scope secret is reported) | 0.10.0 |
+| `allow_any_host_dangerous` secret field | list `host`/`hosts` explicitly, then remove the field (`config harden` rewrites a per-slug or project secret that declares hosts; a generic-user-scope or hostless secret is reported) | 0.10.0 |
 
 The removal column is an **eligibility floor, not a promise**: a removed form only disappears in a minor release, never a
 patch.
