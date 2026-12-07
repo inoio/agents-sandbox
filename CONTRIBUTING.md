@@ -188,7 +188,7 @@ If you change a CLI command or flag, update the relevant docs in the same PR.
 3. Make your changes, following the testing and formatting rules above.
 4. Add a `changelog.d/` fragment for any change that touches production code (see [Changelog & versioning](#changelog--versioning)).
 5. Run `make check` and make sure it passes.
-6. Run `make changelog-presence MODE=branch` (or `BASE=<ref>` for a base other than `origin/main`) so a committed production-code change without a fragment fails here rather than in CI.
+6. Commit the fragment, then run `make changelog-presence MODE=branch` (with `BASE=<ref>` for a base other than `origin/main`) so a production-code change without a committed fragment fails here rather than in CI; an untracked `changelog.d/` file satisfies the local check but not CI. A "base ref unresolvable" message means nothing was checked — fetch and resolve the base, then rerun.
 7. Open a pull request and fill out the template.
 8. Address review feedback; keep the commit history clean.
 
@@ -231,9 +231,11 @@ rather than in the queue; the podman suite is not in the queue either.
   number. A change spanning two sections uses two files; several entries of the same type are numbered
   (`103.changed-1.md`, `103.changed-2.md`). The required `changelog` check enforces a fragment for
   production-code changes; a docs-only or test-only change needs none. To catch a missing fragment
-  before you push, run `make changelog-presence MODE=branch` on the branch (with `BASE=<ref>` when it
-  is based on something other than `origin/main`, such as a stacked PR). `CHANGELOG.md` is assembled
-  from the fragments at release time, so no two pull requests touch it. See `changelog.d/README.md`.
+  before you push, commit it and run `make changelog-presence MODE=branch` (with `BASE=<ref>` when the
+  branch is based on something other than `origin/main`, such as a stacked PR). Only committed files
+  reach CI, so an untracked fragment passes locally and fails there, and an unresolvable base makes the
+  check skip rather than fail — resolve it and rerun. `CHANGELOG.md` is assembled from the fragments at
+  release time, so no two pull requests touch it. See `changelog.d/README.md`.
 
 ## Security
 
