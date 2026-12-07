@@ -535,15 +535,16 @@ func runConfigHarden(cmd *cobra.Command, ui termio.UI) error {
 		return nil
 	}
 
-	//exhaustruct:ignore // SecretValue is set below; a config-only run accepts no --yes
+	//exhaustruct:ignore // SecretValue and SecretPlaceholder are set below; a config-only run accepts no --yes
 	opts := analyser.ApplyOptions{
-		Paths:        paths,
-		Slug:         slug,
-		CheckoutSlug: identity.CheckoutSlug,
-		UI:           ui,
-		Mode:         runoptions.ResolveMode(cmd),
-		SetByFlag:    func(string) bool { return false },
-		SecretValue:  hardenSecretValue(scopes, agentNameForHarden(cmd), ui),
+		Paths:             paths,
+		Slug:              slug,
+		CheckoutSlug:      identity.CheckoutSlug,
+		UI:                ui,
+		Mode:              runoptions.ResolveMode(cmd),
+		SetByFlag:         func(string) bool { return false },
+		SecretValue:       hardenSecretValue(scopes, agentNameForHarden(cmd), ui),
+		SecretPlaceholder: hardenSecretPlaceholder(scopes, ui),
 	}
 	results := analyser.Apply(findings, opts)
 	switch {
@@ -597,6 +598,51 @@ func hardenSecretValue(
 		}
 		return secretValueFromAgentConfigs(scopes, dirNames, write.EnvVar)
 	}
+}
+
+// hardenSecretPlaceholder resolves the placeholder a rewritten secret keeps from
+// the declaration the plan is rebuilt against at apply time, so a placeholder
+// changed while the prompt was open is not written stale. It mirrors
+// hardenSecretValue's source-then-scopes lookup.
+func hardenSecretPlaceholder(
+	scopes []configpaths.ConfigScope,
+	ui termio.Logger,
+) func(analyser.SecretWrite) (string, bool) {
+	return func(write analyser.SecretWrite) (string, bool) {
+		if placeholder, ok := placeholderFromSource(write.Source, write.EnvVar, ui); ok {
+			return placeholder, true
+		}
+		return placeholderFromScopes(scopes, write.EnvVar, ui)
+	}
+}
+
+// placeholderFromSource returns the placeholder declared at a finding's source.
+// A source that is not a scope directory declares none: prompt text and guidance
+// never name an inline credential's env var as a reference macro, so the
+// site-controlled file is not parsed that way.
+func placeholderFromSource(source, envVar string, ui termio.Logger) (string, bool) {
+	if source == "" {
+		return "", false
+	}
+	if info, err := os.Stat(source); err != nil || !info.IsDir() {
+		return "", false
+	}
+	specs := envsecret.ParseSecretSpecYAML(filepath.Join(source, configpaths.EnvSecretFileName+".yaml"), ui)
+	placeholder := specs[envVar].Placeholder
+	return placeholder, placeholder != ""
+}
+
+// placeholderFromScopes returns the placeholder of the highest-precedence scope
+// whose env.secret.yaml declares envVar with one, mirroring
+// secretValueFromScopes' walk and read guard.
+func placeholderFromScopes(scopes []configpaths.ConfigScope, envVar string, ui termio.Logger) (string, bool) {
+	for _, scope := range slices.Backward(scopes) {
+		specs := envsecret.ParseSecretSpecYAML(scope.EnvSecretYAMLFile(), ui)
+		if spec := specs[envVar]; spec.Placeholder != "" {
+			return spec.Placeholder, true
+		}
+	}
+	return "", false
 }
 
 // secretValueFromSource resolves envVar from the exact location a finding came

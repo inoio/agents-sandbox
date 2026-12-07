@@ -53,6 +53,12 @@ type ApplyOptions struct {
 	// SecretValue resolves a finding's static secret value in memory (from the
 	// read-back); it is never persisted and never logged. nil for config-only.
 	SecretValue func(w SecretWrite) (string, bool)
+	// SecretPlaceholder re-resolves the placeholder a rewritten declaration
+	// keeps, from the same source the value came from, when the plan is rebuilt
+	// at apply time. A non-empty result replaces the placeholder the finding
+	// carried, so a placeholder changed while the prompt was open is not written
+	// stale. nil keeps the carried placeholder (a session proposal).
+	SecretPlaceholder func(w SecretWrite) (string, bool)
 	// AcceptAll applies every finding without asking. It is set only by an
 	// explicit top-level "Save all", never by --yes.
 	AcceptAll bool
@@ -685,9 +691,11 @@ func isLearnedAddition(finding Finding, plan plannedWrite) bool {
 }
 
 // rewritesAnExistingSecret reports whether a config harden finding moves the
-// secret out of the project scope (C1: it removes the project entry) or
-// narrows it in place (C2: it reads the value from the scope it writes). An
-// inline-config move (C7) adds a new binding and is decided like a learned one.
+// secret out of the project scope (C1: it removes the project entry) or narrows
+// it in place (C2: it reads the value from the scope it writes). A C7 inline move
+// is decided like a learned one, but is exempt when the same run moves a project
+// entry of its env var: that entry's removal is part of the same acceptance, so
+// the C1 move is where the binding is decided, not the C7 copy of it.
 func rewritesAnExistingSecret(finding Finding, plan plannedWrite) bool {
 	if finding.Kind != KindConfig {
 		return false
@@ -695,6 +703,12 @@ func rewritesAnExistingSecret(finding Finding, plan plannedWrite) bool {
 	if plan.write.Secret.Source == plan.dir {
 		return true
 	}
+	return movesAProjectSecret(finding, plan)
+}
+
+// movesAProjectSecret reports whether finding removes the project-scope entry of
+// plan's env var.
+func movesAProjectSecret(finding Finding, plan plannedWrite) bool {
 	return slices.ContainsFunc(finding.Writes, func(write Write) bool {
 		return write.Scope == ScopeProject && write.Secret != nil && write.Secret.Remove &&
 			write.Secret.EnvVar == plan.write.Secret.EnvVar
@@ -706,7 +720,9 @@ func rewritesAnExistingSecret(finding Finding, plan plannedWrite) bool {
 // or no resolvable value. Validating the file first means a finding whose
 // removal or addition would fail on an unparseable file is refused whole, before
 // any of its writes run. A static secret is never migrated without a host and
-// never gains allow_any_host_dangerous; a login credential is never read.
+// never gains allow_any_host_dangerous; a login credential is never read. The
+// placeholder is re-read too: a rewrite keeps the source's current placeholder,
+// not the one the finding captured before the prompt.
 func planSecret(write Write, dir string, opts ApplyOptions) (plannedWrite, *refusal) {
 	if err := envsecret.ValidateSecretFile(dir); err != nil {
 		return plannedWrite{}, &refusal{
@@ -714,6 +730,7 @@ func planSecret(write Write, dir string, opts ApplyOptions) (plannedWrite, *refu
 			err:  err.Error(),
 		}
 	}
+	write = withCurrentPlaceholder(write, opts)
 	if write.Secret.Remove {
 		return plannedWrite{write: write, dir: dir, secretValue: ""}, nil
 	}
@@ -731,6 +748,23 @@ func planSecret(write Write, dir string, opts ApplyOptions) (plannedWrite, *refu
 		}
 	}
 	return plannedWrite{write: write, dir: dir, secretValue: value}, nil
+}
+
+// withCurrentPlaceholder returns write holding the placeholder its source
+// declares now, when the caller can resolve one; the finding's own copy is left
+// untouched, so a rebuilt plan never writes a stale placeholder.
+func withCurrentPlaceholder(write Write, opts ApplyOptions) Write {
+	if opts.SecretPlaceholder == nil {
+		return write
+	}
+	placeholder, ok := opts.SecretPlaceholder(*write.Secret)
+	if !ok || placeholder == "" {
+		return write
+	}
+	secret := *write.Secret
+	secret.Placeholder = placeholder
+	write.Secret = &secret
+	return write
 }
 
 // resolveSecretValue resolves a static secret's value through the caller's

@@ -2855,6 +2855,72 @@ func TestApplyRevalidatesTheBindingUnderTheLock(t *testing.T) {
 	require.Contains(t, readFile(t, filepath.Join(scopeDir, "env.secret.yaml")), "sk-other-launcher")
 }
 
+// TestApplyReResolvesThePlaceholderUnderTheLock: a rewritten secret resolves its
+// placeholder from the source at apply time, so a placeholder changed while the
+// prompt was open is written current rather than stale.
+func TestApplyReResolvesThePlaceholderUnderTheLock(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	cp := configpaths.Get()
+	scopeDir := cp.UserSlugConfigDir(testSlug)
+	require.NoError(t, envsecret.WriteSecretSpec(scopeDir, "OPENAI_API_KEY", envsecret.SecretSpec{
+		Value: "sk-learned", Hosts: []string{"api.openai.com", "wide.example"}, Placeholder: "msb-before",
+	}))
+	restore := acquireApplyLock
+	acquireApplyLock = func(string, string) (func(), error) {
+		if err := envsecret.WriteSecretSpec(scopeDir, "OPENAI_API_KEY", envsecret.SecretSpec{
+			Value: "sk-learned", Hosts: []string{"api.openai.com", "wide.example"}, Placeholder: "msb-after",
+		}); err != nil {
+			return nil, err
+		}
+		return func() {}, nil
+	}
+	t.Cleanup(func() { acquireApplyLock = restore })
+
+	// The finding captured msb-before before the prompt; the plan rebuilt under
+	// the lock has to write what the source declares by then.
+	finding := staticSecretFinding([]string{"api.openai.com"})
+	finding.Kind = KindConfig
+	finding.Writes[0].Secret.Source = scopeDir
+	finding.Writes[0].Secret.Placeholder = "msb-before"
+	ui, _ := interactiveUI()
+	applyOptions := learnedSecretOptions(cp, ui)
+	applyOptions.SecretPlaceholder = func(write SecretWrite) (string, bool) {
+		specs := envsecret.ParseSecretSpecYAML(filepath.Join(write.Source, configpaths.EnvSecretFileName+".yaml"), ui)
+		placeholder := specs[write.EnvVar].Placeholder
+		return placeholder, placeholder != ""
+	}
+
+	results := Apply([]Finding{finding}, applyOptions)
+
+	require.Equal(t, OutcomeApplied, results[0].Outcome, "%+v", results[0])
+	written := readFile(t, filepath.Join(scopeDir, "env.secret.yaml"))
+	require.Contains(t, written, "placeholder: msb-after")
+	require.NotContains(t, written, "msb-before")
+	require.Equal(t, "msb-before", finding.Writes[0].Secret.Placeholder,
+		"the rebuilt plan leaves the finding's own write untouched")
+}
+
+// TestApplyKeepsTheCarriedPlaceholderWithoutAResolver: a session proposal has no
+// placeholder resolver, so the placeholder its finding carries is written as is.
+func TestApplyKeepsTheCarriedPlaceholderWithoutAResolver(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	cp := configpaths.Get()
+	scopeDir := cp.UserSlugConfigDir(testSlug)
+	require.NoError(t, envsecret.WriteSecretSpec(scopeDir, "OPENAI_API_KEY", envsecret.SecretSpec{
+		Value: "sk-learned", Hosts: []string{"api.openai.com", "wide.example"}, Placeholder: "msb-carried",
+	}))
+	finding := staticSecretFinding([]string{"api.openai.com"})
+	finding.Kind = KindConfig
+	finding.Writes[0].Secret.Source = scopeDir
+	finding.Writes[0].Secret.Placeholder = "msb-carried"
+	ui, _ := interactiveUI()
+
+	results := Apply([]Finding{finding}, learnedSecretOptions(cp, ui))
+
+	require.Equal(t, OutcomeApplied, results[0].Outcome, "%+v", results[0])
+	require.Contains(t, readFile(t, filepath.Join(scopeDir, "env.secret.yaml")), "placeholder: msb-carried")
+}
+
 // TestApplyLetsConfigHardenNarrowAUserSecret: a config harden narrowing reads
 // the value from the scope it rewrites (C2), so the binding rule does not
 // refuse it.
@@ -2897,7 +2963,9 @@ func TestApplyDecidesAConfigHardenInlineMove(t *testing.T) {
 }
 
 // TestApplyLetsConfigHardenMoveAProjectSecret: a C1 move removes the project
-// entry and adds the per-slug one, so the binding rule does not refuse it.
+// entry and adds the per-slug one, so the binding rule does not refuse it. The
+// same exemption covers C7's inline copy of that entry: its own write adds a
+// binding, but the same run's project removal is where the binding is decided.
 func TestApplyLetsConfigHardenMoveAProjectSecret(t *testing.T) {
 	configpathstest.WithMockConfigPaths(t)
 	cp := configpaths.Get()
@@ -2918,6 +2986,18 @@ func TestApplyLetsConfigHardenMoveAProjectSecret(t *testing.T) {
 	finding.Writes[0].Secret.EnvVar = "OPENAI_API_KEY"
 	finding.Kind = KindObservation
 	require.False(t, rewritesAnExistingSecret(finding, plan), "only config harden rewrites a secret in place")
+
+	inlinePlan := plannedWrite{
+		write:       Write{Scope: ScopePerSlugUser, Secret: &SecretWrite{EnvVar: "OPENAI_API_KEY", Source: "inline"}},
+		dir:         cp.UserSlugConfigDir(testSlug),
+		secretValue: "sk-learned",
+	}
+	finding.Kind = KindConfig
+	require.True(t, rewritesAnExistingSecret(finding, inlinePlan),
+		"C7's inline copy of the entry the same run moves is exempt too")
+	finding.Writes = finding.Writes[1:]
+	require.False(t, rewritesAnExistingSecret(finding, inlinePlan),
+		"without the project removal the inline copy is a new binding")
 }
 
 // TestApplyRefusesToMoveAUserSecretToAnotherHost: a learned secret that names a

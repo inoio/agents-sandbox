@@ -1561,6 +1561,95 @@ func TestConfigHardenMovesAnInlineConfigSecret(t *testing.T) {
 	}
 }
 
+// TestConfigHardenMovesAProjectSecretWithACustomPlaceholderAndAnInlineCopy pins
+// the C1/C7 interaction: the project entry moves with its custom placeholder, and
+// the inline copy of the same credential is moved too, its guidance naming that
+// placeholder rather than the default, so neither is refused as a binding
+// conflict.
+func TestConfigHardenMovesAProjectSecretWithACustomPlaceholderAndAnInlineCopy(t *testing.T) {
+	initTestProjectDir(t)
+	cmd, ui := setupCommandFixtures(t, cmdConfig, cmdHarden)
+	stubPrepareMSBRuntime(t)
+	var prompts []string
+	ui.IsInteractiveResult = true
+	ui.SelectFn = func(prompt string, _ []termio.Choice, _ string) (string, error) {
+		prompts = append(prompts, prompt)
+		return "a", nil
+	}
+	slug := hardenSlug(t, cmd)
+	projectSecret := filepath.Join(configpaths.Get().ProjectConfigDir(), configpaths.EnvSecretFileName+".yaml")
+	testutil.WritePath(t, projectSecret,
+		"CUSTOM_KEY:\n  value: sk-inline\n  host: api.openai.com\n  placeholder: msb-custom\n")
+	agentDir := configpathstest.CreateDir(
+		filepath.Join(configpaths.Get().UserSlugConfigDir(slug), mustOpencode(t).ConfigDirName()),
+	)
+	testutil.WritePath(t, filepath.Join(agentDir, "opencode.jsonc"),
+		`{"provider":{"openai":{"env":{"CUSTOM_KEY":"sk-inline"},"options":{"baseURL":"https://api.openai.com/v1"}}}}`)
+	approveProjectConfig(t)
+
+	if err := cmd.Execute(); err != nil {
+		t.Fatalf("config harden: %v", err)
+	}
+	joined := strings.Join(ui.InfoCalls, "\n") + "\n" + strings.Join(prompts, "\n")
+	if strings.Contains(joined, "different value, placeholder") ||
+		strings.Contains(joined, "already references") {
+		t.Errorf("harden reported a binding conflict:\n%s", joined)
+	}
+	if !strings.Contains(joined, "replace the literal value with the reference msb-custom") {
+		t.Errorf("guidance does not name the preserved placeholder:\n%s", joined)
+	}
+	written, err := os.ReadFile(hardenScopeSecretFile(t, slug))
+	if err != nil {
+		t.Fatalf("config harden did not write the per-slug secret file: %v", err)
+	}
+	if !strings.Contains(string(written), "placeholder: msb-custom") {
+		t.Errorf("per-slug secret file = %q, want the custom placeholder kept", written)
+	}
+	if strings.Contains(string(written), "placeholder: ${CUSTOM_KEY}") {
+		t.Errorf("per-slug secret file = %q, want no default placeholder", written)
+	}
+}
+
+// TestConfigHardenInlineMoveWaitsForTheProjectMove pins the ordering rule: when
+// the project entry's move is declined, the inline copy of the same credential is
+// skipped against the entry still in place (its name would stay referenced
+// without a new declaration), and a later run that accepts the move also moves
+// the inline copy.
+func TestConfigHardenInlineMoveWaitsForTheProjectMove(t *testing.T) {
+	initTestProjectDir(t)
+	cmd, ui := setupCommandFixtures(t, cmdConfig, cmdHarden)
+	stubPrepareMSBRuntime(t)
+	slug := hardenSlug(t, cmd)
+	projectSecret := filepath.Join(configpaths.Get().ProjectConfigDir(), configpaths.EnvSecretFileName+".yaml")
+	testutil.WritePath(t, projectSecret,
+		"CUSTOM_KEY:\n  value: sk-inline\n  host: api.openai.com\n  placeholder: msb-custom\n")
+	agentDir := configpathstest.CreateDir(
+		filepath.Join(configpaths.Get().UserSlugConfigDir(slug), mustOpencode(t).ConfigDirName()),
+	)
+	testutil.WritePath(t, filepath.Join(agentDir, "opencode.jsonc"),
+		`{"provider":{"openai":{"env":{"CUSTOM_KEY":"sk-inline"},"options":{"baseURL":"https://api.openai.com/v1"}}}}`)
+	approveProjectConfig(t)
+	ui.IsInteractiveResult = true
+	ui.SelectFn = func(prompt string, _ []termio.Choice, _ string) (string, error) {
+		if strings.Contains(prompt, "committed in the project scope") {
+			return "s", nil
+		}
+		return "a", nil
+	}
+
+	if err := cmd.Execute(); err != nil {
+		t.Fatalf("config harden: %v", err)
+	}
+	joined := strings.Join(ui.InfoCalls, "\n")
+	if !strings.Contains(joined, "skipped static secret CUSTOM_KEY is inline") ||
+		!strings.Contains(joined, "already references CUSTOM_KEY without a declaration") {
+		t.Errorf("InfoCalls = %v, want the inline copy skipped against the retained entry", ui.InfoCalls)
+	}
+	if _, err := os.Stat(hardenScopeSecretFile(t, slug)); !os.IsNotExist(err) {
+		t.Errorf("config harden wrote a per-slug secret for a limited acceptance (stat err = %v)", err)
+	}
+}
+
 // TestConfigHardenMovesAProjectSecret pins the other secret-value source: a
 // static secret committed in the approved project scope resolves from the
 // scope's env.secret.yaml and is moved to the per-slug user scope (removed from
@@ -1628,9 +1717,10 @@ func TestConfigHardenKeepsACustomPlaceholderWhenNarrowing(t *testing.T) {
 	}
 }
 
-// TestConfigHardenKeepsACustomPlaceholderWhenMovingAProjectSecret pins the same
-// for C1: the per-slug declaration a project-scope move adds carries the project
-// entry's placeholder, so the agent config that sends it keeps matching.
+// TestConfigHardenReResolvesThePlaceholderUnderTheLock pins that a rewritten
+// secret resolves its placeholder from the source at apply time, not from the
+// finding captured before the prompt: a placeholder changed while the prompt was
+// open would otherwise be written stale and break the agent config just updated.
 func TestConfigHardenKeepsACustomPlaceholderWhenMovingAProjectSecret(t *testing.T) {
 	initTestProjectDir(t)
 	cmd, ui := setupCommandFixtures(t, cmdConfig, cmdHarden)
@@ -2041,6 +2131,55 @@ func TestHardenSecretValueReadsAScopeSource(t *testing.T) {
 
 	if !ok || value != "sk-per-slug" {
 		t.Fatalf("scope source value = %q, %v; want the scope value sk-per-slug", value, ok)
+	}
+}
+
+// TestHardenSecretPlaceholderReResolvesTheSource pins that the placeholder a
+// rewrite keeps is read from the source at apply time: the resolver returns the
+// placeholder the source declares now, so the plan rebuilt under the lock never
+// writes the one the finding captured before the prompt.
+func TestHardenSecretPlaceholderReResolvesTheSource(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	paths := configpaths.Get()
+	slug := "widget-abc"
+	dir := paths.UserSlugConfigDir(slug)
+	testutil.WriteFile(t, dir, configpaths.EnvSecretFileName+".yaml",
+		"CUSTOM_TOKEN:\n  value: sk-custom\n  host: api.widget.example\n  placeholder: msb-before\n")
+
+	resolve := hardenSecretPlaceholder(configpaths.ConfigScopes(paths, slug), &termiotest.Mock{})
+	write := analyser.SecretWrite{
+		EnvVar: "CUSTOM_TOKEN", Hosts: []string{"api.widget.example"}, Placeholder: "msb-stale",
+		Source: dir,
+	}
+
+	placeholder, ok := resolve(write)
+	if !ok || placeholder != "msb-before" {
+		t.Fatalf("hardenSecretPlaceholder = %q, %v; want the source's current msb-before", placeholder, ok)
+	}
+	if write.Placeholder != "msb-stale" {
+		t.Errorf("the resolver changed the finding's write (placeholder %q)", write.Placeholder)
+	}
+}
+
+// TestHardenSecretPlaceholderFallsBackToTheScopes pins that a write whose source
+// carries no placeholder resolves the declaration by precedence, and that an
+// inline credential's source (a site-controlled file) supplies none.
+func TestHardenSecretPlaceholderFallsBackToTheScopes(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	paths := configpaths.Get()
+	slug := "widget-abc"
+	testutil.WriteFile(t, paths.UserSlugConfigDir(slug), configpaths.EnvSecretFileName+".yaml",
+		"CUSTOM_TOKEN:\n  value: sk-custom\n  host: api.widget.example\n")
+
+	resolve := hardenSecretPlaceholder(configpaths.ConfigScopes(paths, slug), &termiotest.Mock{})
+	if placeholder, ok := resolve(analyser.SecretWrite{EnvVar: "CUSTOM_TOKEN"}); ok || placeholder != "" {
+		t.Errorf("source-less declared secret = %q, %v; want no placeholder (the default applies)", placeholder, ok)
+	}
+
+	inline := filepath.Join(t.TempDir(), "opencode.jsonc")
+	testutil.WritePath(t, inline, "placeholder: msb-inline\n")
+	if placeholder, ok := resolve(analyser.SecretWrite{EnvVar: "TOKEN", Source: inline}); ok || placeholder != "" {
+		t.Errorf("inline source = %q, %v; want no placeholder read from an agent config file", placeholder, ok)
 	}
 }
 

@@ -373,7 +373,7 @@ func (f ConfigFacts) inlineConfigFindings() []Finding {
 		for _, name := range names {
 			findings = append(
 				findings,
-				inlineConfigFindingsInScope(scope, scope.AgentConfigDir(name), declared)...,
+				inlineConfigFindingsInScope(scope, f.Scopes, scope.AgentConfigDir(name), declared)...,
 			)
 		}
 	}
@@ -403,6 +403,32 @@ func (f ConfigFacts) perSlugSecretEnvVars() map[string]bool {
 	return nil
 }
 
+// prominentPlaceholder is C7's placeholder resolver: the placeholder an existing
+// declaration of envVar already carries. A per-slug declaration wins over a
+// project one, as a per-slug entry takes precedence, and a project entry's
+// placeholder counts because C1 moves that entry into the per-slug scope in the
+// same run. The proposed write keeps the value and hosts the credential declares,
+// so the entry a move or narrowing of the same credential produced is compatible
+// with it. The default env-var placeholder is returned when no declaration
+// carries one.
+func prominentPlaceholder(scopes []configpaths.ConfigScope, envVar string) string {
+	var projectPlaceholder string
+	for _, scope := range scopes {
+		placeholder := envsecret.ParseSecretSpecYAML(scope.EnvSecretYAMLFile(), nil)[envVar].Placeholder
+		if placeholder == "" {
+			continue
+		}
+		if scope.Kind != configpaths.ScopeProject {
+			return placeholder
+		}
+		projectPlaceholder = placeholder
+	}
+	if projectPlaceholder != "" {
+		return projectPlaceholder
+	}
+	return envsecret.PlaceholderFor(envVar)
+}
+
 // inlineConfigFindingsInScope classifies every regular file under the scope's
 // agent config dir and returns a finding per inline static credential. A file
 // that is a login store or the dotenv (SkipsInlineCredentials) is never read as
@@ -412,6 +438,7 @@ func (f ConfigFacts) perSlugSecretEnvVars() map[string]bool {
 // contributes nothing.
 func inlineConfigFindingsInScope(
 	scope configpaths.ConfigScope,
+	scopes []configpaths.ConfigScope,
 	dir string,
 	declared map[string]bool,
 ) []Finding {
@@ -436,7 +463,7 @@ func inlineConfigFindingsInScope(
 			continue
 		}
 		for _, credential := range readback.InlineCredentialsIn(path, data) {
-			if finding, ok := inlineConfigFinding(scope, credential, declared); ok {
+			if finding, ok := inlineConfigFinding(scope, scopes, credential, declared); ok {
 				findings = append(findings, finding)
 			}
 		}
@@ -454,6 +481,7 @@ func inlineConfigFindingsInScope(
 // the other.
 func inlineConfigFinding(
 	scope configpaths.ConfigScope,
+	scopes []configpaths.ConfigScope,
 	credential readback.Credential,
 	declared map[string]bool,
 ) (Finding, bool) {
@@ -482,18 +510,19 @@ func inlineConfigFinding(
 		Scope: ScopePerSlugUser,
 		//exhaustruct:ignore // a proposal never removes
 		Secret: &SecretWrite{
-			EnvVar:   credential.EnvVar,
-			Provider: credential.Provider,
-			Hosts:    hosts,
-			Source:   credential.Source,
+			EnvVar:      credential.EnvVar,
+			Provider:    credential.Provider,
+			Hosts:       hosts,
+			Placeholder: prominentPlaceholder(scopes, credential.EnvVar),
+			Source:      credential.Source,
 		},
 		Text: "This moves the value to env.secret.yaml at the per-slug user scope.",
 	}
 	//exhaustruct:ignore // the reference write carries only its scope and text
 	referenceWrite := Write{
 		Scope: scopeWriteScope(scope.Kind),
-		Text: "In the agent config, replace the literal value with the reference ${" +
-			credential.EnvVar + "}; the runtime substitutes it for the declared hosts.",
+		Text: "In the agent config, replace the literal value with the reference " +
+			secretWrite.Secret.Placeholder + "; the runtime substitutes it for the declared hosts.",
 	}
 	//exhaustruct:ignore // EvidenceHash is stamped by ConfigFindings
 	return Finding{Evidence: evidence, Writes: []Write{secretWrite, referenceWrite}, Kind: KindConfig}, true

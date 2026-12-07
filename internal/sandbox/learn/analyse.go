@@ -142,6 +142,7 @@ func analyse(
 	}
 	a.ReadBack = readBackState
 
+	//exhaustruct:ignore // a session proposal keeps the placeholder its read-back resolved; it has no source to re-read it from
 	results := applyFindings(a.Findings(ui), analyser.ApplyOptions{
 		Paths:        a.Paths,
 		Slug:         a.Slug,
