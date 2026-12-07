@@ -38,7 +38,8 @@ KVM host, or in the development VM when `nested-virt` is enabled; the runner-ima
 interception CA automatically, so no base-image patch is needed. The host-vs-sandbox tuning is owned by the
 environment, not by a target: `AGENTS_SANDBOX_MSB_PARALLEL`, `..._VM_CPUS`, `..._TIMEOUT_FACTOR`,
 `..._DOCKER_READY_TIMEOUT`, and `..._DAEMON_READY_TIMEOUT` come from the dev VM's `.agents-sandbox/env` and are
-exported by the hosted workflow, while a host run leaves them unset and keeps the memory-derived parallel count.
+exported by the hosted workflow, while a host run leaves them unset and keeps the memory-derived parallel count. A
+dev VM created before these values existed does not carry them: recreate it before relying on the nested tuning.
 Every target runs under `scripts/with-msb-lock.sh` (see "Per-checkout run lock" below). The KVM guest's `make kvm-run`
 still drives `make test-msb-in-vm`, now a deprecated wrapper that sets the old nested preset and calls `make test-msb`.
 `make compile-all` compiles it (`-tags 'integration msb'`) so a tagged-only compile regression is caught on every PR.
@@ -393,17 +394,21 @@ current directory, where the two sides would take different locks; `MSB_RUN_LOCK
 override and then owns the sharing guarantee. (A direct `go test -tags msb` bypasses the lock; only the make targets
 take it.) The lock holds an `owner` line and a per-owner `heartbeat.<id>` file refreshed every
 `MSB_RUN_LOCK_HEARTBEAT_SECONDS` (30 s); a run that finds it held is refused with exit `75` from the lock script
-(through `make`, `Error 75` and make exits `2`) and names the owner and lock path, and a lock whose heartbeat is older
-than `MSB_RUN_LOCK_STALE_SECONDS` (600 s) is taken over, so a killed run cannot wedge every later one. Takeover and
-release each rename the lock directory to a unique aside name and then judge the directory they actually hold, so a
-check of one lock can never move or delete another; a former owner's heartbeat writes only its own token's file and
-stops once the directory no longer names it. A run that loses its lock to a takeover terminates its own command tree
-rather than continuing unlocked, with detection bounded by one heartbeat interval. On INT/TERM/HUP the wrapper
+(through `make`, `Error 75` and make exits `2`) and names the owner and lock path. A lock whose heartbeat is older
+than `MSB_RUN_LOCK_STALE_SECONDS` (600 s) is refused the same way with the manual recovery (`rm -rf <lock>`): it is
+never taken over automatically, because a crashed, suspended, or killed run may still have a VM or test process alive
+and a pathname lock cannot see the other environment's process table. Stale recovery therefore needs a human; a stale
+lock is still an existing lock. Release renames the lock directory to a unique aside name before judging it, so a run
+never deletes another run's lock; a former owner's heartbeat writes only its own token's file and stops once the
+directory no longer names it, and a run whose lock is replaced (for example by a manual recovery) terminates its own
+command tree rather than continuing unlocked, with detection bounded by one heartbeat interval. On INT/TERM/HUP the wrapper
 terminates the command's whole process group, waits for it, escalates to `SIGKILL` after
 `MSB_RUN_LOCK_TERM_GRACE_SECONDS` (10 s), and releases the lock only after the tree is gone, keeping its heartbeat
 alive until then; on a normal exit it likewise waits for the command's process group, escalating after the same grace,
-so a drain can take up to about twice the grace plus five seconds. A stale threshold at or below the heartbeat interval
-is warned about at startup, because a taken-over run now stops its own tree. This serializes at a different level from the root lock
+so a drain can take up to about twice the grace plus five seconds. PTY-launched harness sessions run in their own
+session, so the wrapper's process-group termination does not reach them; the driver closes them in test cleanup, and
+a forcibly killed test binary can leave one running briefly. A stale threshold at or below the heartbeat interval
+is warned about at startup, because a healthy run's lock would then be reported as stale. This serializes at a different level from the root lock
 above: the root lock serializes runs that share one `AGENTS_SANDBOX_SMOKE_ROOT`, while the per-checkout lock also
 stops a host run and an in-sandbox run from starting VMs at the same time, which would otherwise oversubscribe the
 host's KVM and memory invisibly.

@@ -2,6 +2,7 @@ package scripts
 
 import (
 	"errors"
+	"io"
 	"maps"
 	"os"
 	"os/exec"
@@ -105,7 +106,7 @@ func TestWithMsbLock(t *testing.T) {
 		}
 	})
 
-	t.Run("takes over a stale lock", func(t *testing.T) {
+	t.Run("refuses a stale lock with the manual recovery", func(t *testing.T) {
 		t.Parallel()
 		dir := t.TempDir()
 		writeMsbLock(t, dir, "host=dead pid=9", "dead", time.Now().Add(-time.Hour))
@@ -115,15 +116,27 @@ func TestWithMsbLock(t *testing.T) {
 			map[string]string{"MSB_RUN_LOCK_STALE_SECONDS": "1"},
 			"sh",
 			"-c",
-			"echo took-over",
+			"echo should-not-run",
 		)
-		if result.Status != 0 {
-			t.Fatalf("exit status = %d, want 0 (stderr: %s)", result.Status, result.Stderr)
+		if result.Status != 75 {
+			t.Fatalf("exit status = %d, want 75 (stderr: %s)", result.Status, result.Stderr)
 		}
-		if !strings.Contains(result.Stdout, "took-over") {
-			t.Errorf("stdout = %q, want the command to have run", result.Stdout)
+		if strings.Contains(result.Stdout, "should-not-run") {
+			t.Errorf("the command ran on a stale lock: %q", result.Stdout)
 		}
-		assertLockGone(t, dir)
+		output := result.Stdout + result.Stderr
+		if !strings.Contains(output, "is stale") {
+			t.Errorf("output %q does not call the lock stale", output)
+		}
+		if !strings.Contains(output, "rm -rf '"+lockPath(dir)+"'") {
+			t.Errorf("output %q does not name the manual recovery", output)
+		}
+		if !strings.Contains(output, "not taken over automatically") {
+			t.Errorf("output %q does not explain why there is no takeover", output)
+		}
+		if _, err := os.Stat(lockPath(dir)); err != nil {
+			t.Errorf("the stale lock was removed (stat err: %v)", err)
+		}
 	})
 
 	t.Run("a non-numeric heartbeat is treated as stale, not evaluated", func(t *testing.T) {
@@ -140,9 +153,19 @@ func TestWithMsbLock(t *testing.T) {
 		if err := os.WriteFile(filepath.Join(lock, "heartbeat.x"), []byte(injection+"\n"), 0o644); err != nil {
 			t.Fatalf("write heartbeat: %v", err)
 		}
-		result := runWithMsbLock(t, dir, map[string]string{"MSB_RUN_LOCK_STALE_SECONDS": "0"}, "sh", "-c", "echo ran")
-		if result.Status != 0 {
-			t.Fatalf("exit status = %d, want 0 (stderr: %s)", result.Status, result.Stderr)
+		result := runWithMsbLock(
+			t,
+			dir,
+			map[string]string{"MSB_RUN_LOCK_STALE_SECONDS": "0"},
+			"sh",
+			"-c",
+			"echo should-not-run",
+		)
+		if result.Status != 75 {
+			t.Fatalf("exit status = %d, want 75 (stderr: %s)", result.Status, result.Stderr)
+		}
+		if !strings.Contains(result.Stderr, "is stale") {
+			t.Errorf("stderr = %q, want the lock refused as stale", result.Stderr)
 		}
 		if _, err := os.Stat(filepath.Join(dir, "pwned")); !errors.Is(err, os.ErrNotExist) {
 			t.Errorf("a heartbeat was evaluated as a shell expression (stat err: %v)", err)
@@ -151,7 +174,8 @@ func TestWithMsbLock(t *testing.T) {
 }
 
 // TestWithMsbLockHostileFiles pins that a guest-writable lock directory cannot
-// block the wrapper: a FIFO or an oversized heartbeat is unreadable, not a hang.
+// block the wrapper: a FIFO (directly or through a symlink) or an oversized
+// heartbeat is unreadable, so the lock is refused as stale, not hung on.
 func TestWithMsbLockHostileFiles(t *testing.T) {
 	t.Parallel()
 
@@ -186,6 +210,23 @@ func TestWithMsbLockHostileFiles(t *testing.T) {
 			},
 		},
 		{
+			name: "symlink to a FIFO owner",
+			mutate: func(t *testing.T, lock string) {
+				t.Helper()
+				target := filepath.Join(lock, "fifo-target")
+				if err := syscall.Mkfifo(target, 0o644); err != nil {
+					t.Fatalf("create FIFO target: %v", err)
+				}
+				path := filepath.Join(lock, "owner")
+				if err := os.Remove(path); err != nil {
+					t.Fatalf("remove owner: %v", err)
+				}
+				if err := os.Symlink("fifo-target", path); err != nil {
+					t.Fatalf("link owner to the FIFO: %v", err)
+				}
+			},
+		},
+		{
 			name: "oversized heartbeat",
 			mutate: func(t *testing.T, lock string) {
 				t.Helper()
@@ -209,22 +250,24 @@ func TestWithMsbLockHostileFiles(t *testing.T) {
 
 			cmd := startWithMsbLock(t, dir,
 				map[string]string{"MSB_RUN_LOCK_STALE_SECONDS": "1"},
-				"sh", "-c", "echo ran")
+				"sh", "-c", "echo should-not-run")
 			done := make(chan error, 1)
 			go func() { done <- cmd.reap() }()
 			select {
 			case err := <-done:
-				if err != nil {
-					t.Errorf("the wrapper failed: %v\n%s", err, readText(t, cmd.logPath))
+				exitErr, ok := errors.AsType[*exec.ExitError](err)
+				if !ok || exitErr.ExitCode() != 75 {
+					t.Errorf("the wrapper did not refuse the stale lock: %v\n%s", err, readText(t, cmd.logPath))
 				}
 			case <-time.After(15 * time.Second):
 				t.Fatal("the wrapper blocked on a hostile lock entry")
 			}
-			if !strings.Contains(readText(t, cmd.logPath), "ran") {
-				t.Errorf(
-					"the command did not run after the unreadable lock was taken over:\n%s",
-					readText(t, cmd.logPath),
-				)
+			log := readText(t, cmd.logPath)
+			if !strings.Contains(log, "is stale") {
+				t.Errorf("the unreadable lock was not refused as stale:\n%s", log)
+			}
+			if strings.Contains(log, "should-not-run") {
+				t.Errorf("the command ran on an unreadable lock:\n%s", log)
 			}
 		})
 	}
@@ -297,6 +340,30 @@ func TestWithMsbLockResolution(t *testing.T) {
 // lock.
 func TestWithMsbLockErrors(t *testing.T) {
 	t.Parallel()
+	t.Run("each timing value is validated separately", func(t *testing.T) {
+		t.Parallel()
+		dir := t.TempDir()
+		result := runWithMsbLock(t, dir, map[string]string{"MSB_RUN_LOCK_STALE_SECONDS": "1:2"},
+			"sh", "-c", "echo should-not-run")
+		if result.Status != 2 {
+			t.Fatalf("exit status = %d, want 2 (stderr: %s)", result.Status, result.Stderr)
+		}
+		if !strings.Contains(result.Stderr, "MSB_RUN_LOCK_STALE_SECONDS") {
+			t.Errorf("stderr = %q, want it to name the invalid setting", result.Stderr)
+		}
+		if strings.Contains(result.Stdout, "should-not-run") {
+			t.Errorf("the command ran with an invalid timing value: %q", result.Stdout)
+		}
+
+		// Zero is a valid value (no retry wait / immediate escalation).
+		zeroDir := t.TempDir()
+		zero := runWithMsbLock(t, zeroDir, map[string]string{"MSB_RUN_LOCK_TERM_GRACE_SECONDS": "0"},
+			"sh", "-c", "echo ran")
+		if zero.Status != 0 {
+			t.Fatalf("zero grace: exit status = %d, want 0 (stderr: %s)", zero.Status, zero.Stderr)
+		}
+	})
+
 	t.Run("refuses to run when the common dir cannot be resolved", func(t *testing.T) {
 		t.Parallel()
 		dir := t.TempDir()
@@ -424,6 +491,19 @@ func TestWithMsbLockErrors(t *testing.T) {
 // the surviving grandchild.
 func startWithMsbLock(t *testing.T, dir string, env map[string]string, args ...string) *lockProcess {
 	t.Helper()
+	return startWithMsbLockExtra(t, dir, env, nil, args...)
+}
+
+// startWithMsbLockExtra is startWithMsbLock with descriptors inherited by the
+// wrapper and its command, so a test can watch them close by EOF.
+func startWithMsbLockExtra(
+	t *testing.T,
+	dir string,
+	env map[string]string,
+	extraFiles []*os.File,
+	args ...string,
+) *lockProcess {
+	t.Helper()
 	script := repositoryScript(t, "with-msb-lock.sh")
 	// Read the script so cmd/go records it as a test-cache input, as RunScript does.
 	if _, err := os.ReadFile(script); err != nil {
@@ -441,6 +521,7 @@ func startWithMsbLock(t *testing.T, dir string, env map[string]string, args ...s
 	) //testenv:allow the child lock process needs the caller's PATH, like RunScript's own child
 	cmd.Stdout = logFile
 	cmd.Stderr = logFile
+	cmd.ExtraFiles = extraFiles
 	if err := cmd.Start(); err != nil {
 		t.Fatalf("start lock script: %v", err)
 	}
@@ -468,6 +549,45 @@ type lockProcess struct {
 
 func (p *lockProcess) reap() error { return p.wait() }
 
+// startWithMsbLockAndProbe starts the wrapper with an inherited pipe. eof
+// closes only when every process holding the write end is gone, which is
+// independent evidence for a descendant that outlives the wrapper (a zombie
+// pid check would not see a surviving TERM-ignoring process).
+func startWithMsbLockAndProbe(
+	t *testing.T,
+	dir string,
+	env map[string]string,
+	args ...string,
+) (*lockProcess, <-chan struct{}) {
+	t.Helper()
+	readEnd, writeEnd, err := os.Pipe()
+	if err != nil {
+		t.Fatalf("create the descendant probe pipe: %v", err)
+	}
+	process := startWithMsbLockExtra(t, dir, env, []*os.File{writeEnd}, args...)
+	if err := writeEnd.Close(); err != nil {
+		t.Fatalf("close the parent's probe write end: %v", err)
+	}
+	t.Cleanup(func() { _ = readEnd.Close() })
+	eof := make(chan struct{})
+	go func() {
+		_, _ = io.Copy(io.Discard, readEnd)
+		close(eof)
+	}()
+	return process, eof
+}
+
+// waitForEOF fails unless every holder of the probe pipe's write end is gone
+// within timeout.
+func waitForEOF(t *testing.T, eof <-chan struct{}, timeout time.Duration) {
+	t.Helper()
+	select {
+	case <-eof:
+	case <-time.After(timeout):
+		t.Fatal("a descendant survived the wrapper (the probe pipe never reached EOF)")
+	}
+}
+
 // waitFor polls cond for up to five seconds, or fails the test.
 func waitFor(t *testing.T, what string, cond func() bool) {
 	t.Helper()
@@ -484,8 +604,18 @@ func waitFor(t *testing.T, what string, cond func() bool) {
 	t.Fatalf("timed out after %s waiting for %s", timeout, what)
 }
 
+// processAlive reports whether pid names a running process. A zombie still
+// answers signal 0, so the state from ps decides: a reaped-but-not-yet-gone
+// process is dead for the test's purpose.
 func processAlive(pid int) bool {
-	return syscall.Kill(pid, 0) == nil //testenv:allow the lock test inspects a real child process it started
+	if err := syscall.Kill(pid, 0); err != nil { //testenv:allow the lock test inspects a real child process it started
+		return false
+	}
+	out, err := exec.Command("ps", "-o", "stat=", "-p", strconv.Itoa(pid)).Output()
+	if err != nil {
+		return false
+	}
+	return !strings.HasPrefix(strings.TrimSpace(string(out)), "Z")
 }
 
 // writeMsbLock seeds a lock directory owned by owner under token.
@@ -515,12 +645,12 @@ func msbLockOwnerLine(t *testing.T, dir string) string {
 	return strings.TrimSpace(readText(t, filepath.Join(msbLockPath(dir), "owner")))
 }
 
-// TestWithMsbLockOwnership pins what happens when a run loses its lock to a
-// takeover, or when a takeover displaces a live lock.
+// TestWithMsbLockOwnership pins what happens when a run's lock is replaced
+// (for example by the manual recovery of a lock it still holds).
 func TestWithMsbLockOwnership(t *testing.T) {
 	lockPath := msbLockPath
 	ownerLine := msbLockOwnerLine
-	t.Run("a run that loses its lock stops its own tree and leaves the successor alone", func(t *testing.T) {
+	t.Run("a run whose lock is replaced stops its own tree and leaves the replacement alone", func(t *testing.T) {
 		dir := t.TempDir()
 		pidFile := filepath.Join(dir, "first.pid")
 		// The first owner beats every second, so it notices a stolen lock within
@@ -538,9 +668,9 @@ func TestWithMsbLockOwnership(t *testing.T) {
 			t.Fatalf("parse command pid: %v", err)
 		}
 
-		// Simulate the takeover deterministically: move the first owner's lock
-		// aside and install a successor at the path.
-		if err := os.Rename(lockPath(dir), lockPath(dir)+".test-takeover"); err != nil {
+		// Simulate a manual recovery that replaced a lock its run still holds:
+		// move the first owner's lock aside and install a fresh lock at the path.
+		if err := os.Rename(lockPath(dir), lockPath(dir)+".test-replaced"); err != nil {
 			t.Fatalf("move the first owner's lock aside: %v", err)
 		}
 		if err := os.MkdirAll(lockPath(dir), 0o755); err != nil {
@@ -575,72 +705,14 @@ func TestWithMsbLockOwnership(t *testing.T) {
 			t.Errorf("the run's command %d survived the loss of the lock", commandPID)
 		}
 		if got := ownerLine(t, dir); got != successorOwner {
-			t.Errorf("former owner changed the successor's lock (owner = %q)", got)
-		}
-	})
-
-	t.Run("a live lock moved aside is never nested into an occupied path", func(t *testing.T) {
-		dir := t.TempDir()
-		writeMsbLock(t, dir, "host=dead pid=9", "dead", time.Now().Add(-time.Hour))
-		cmd := startWithMsbLock(t, dir, map[string]string{
-			"MSB_RUN_LOCK_STALE_SECONDS":             "60",
-			"MSB_RUN_LOCK_TEST_ASIDE_WINDOW_SECONDS": "2",
-		}, "sh", "-c", "echo should-not-run")
-
-		asides, err := filepath.Glob(lockPath(dir) + ".stale.*")
-		if err != nil {
-			t.Fatalf("glob the aside directory: %v", err)
-		}
-		waitFor(t, "the takeover rename", func() bool {
-			asides, err = filepath.Glob(lockPath(dir) + ".stale.*")
-			return err == nil && len(asides) == 1
-		})
-		aside := asides[0]
-
-		// The moved directory turns out to be live, and a third contender takes
-		// the now-free path before it is judged.
-		if err := os.WriteFile(filepath.Join(aside, "heartbeat.dead"),
-			[]byte(strconv.FormatInt(time.Now().Unix(), 10)+"\n"), 0o644); err != nil {
-			t.Fatalf("refresh the moved lock's heartbeat: %v", err)
-		}
-		if err := os.MkdirAll(lockPath(dir), 0o755); err != nil {
-			t.Fatalf("create the third contender's lock: %v", err)
-		}
-		thirdOwner := "host=third pid=777 id=third"
-		if err := os.WriteFile(filepath.Join(lockPath(dir), "owner"), []byte(thirdOwner+"\n"), 0o644); err != nil {
-			t.Fatalf("write the third contender's owner: %v", err)
-		}
-
-		done := make(chan error, 1)
-		go func() { done <- cmd.reap() }()
-		select {
-		case err := <-done:
-			exitErr, ok := errors.AsType[*exec.ExitError](err)
-			if !ok || exitErr.ExitCode() != 75 {
-				t.Fatalf("exit = %v, want 75", err)
-			}
-		case <-time.After(10 * time.Second):
-			t.Fatal("the refused takeover did not exit")
-		}
-		log := readText(t, cmd.logPath)
-		if !strings.Contains(log, "must be stopped") {
-			t.Errorf("output %q does not warn about the displaced live lock", log)
-		}
-		if _, err := os.Stat(filepath.Join(lockPath(dir), filepath.Base(aside))); !errors.Is(err, os.ErrNotExist) {
-			t.Errorf("the live lock was nested into %s (stat err: %v)", lockPath(dir), err)
-		}
-		if got := ownerLine(t, dir); got != thirdOwner {
-			t.Errorf("the third contender's owner changed (owner = %q)", got)
-		}
-		if strings.Contains(log, "should-not-run") {
-			t.Errorf("the command ran while the lock was contended: %q", log)
+			t.Errorf("the replaced run changed the new owner's lock (owner = %q)", got)
 		}
 	})
 }
 
 // TestWithMsbLockProcess pins the lock's behaviour across process lifecycle
-// events a unit run cannot reproduce: a SIGKILLed owner, a takeover, and
-// concurrent contenders.
+// events a unit run cannot reproduce: a SIGKILLed owner and concurrent
+// contenders, both of which meet a refused lock rather than a takeover.
 func TestWithMsbLockProcess(t *testing.T) {
 	lockPath := func(dir string) string { return filepath.Join(dir, ".msb-run.lock") }
 
@@ -649,7 +721,7 @@ func TestWithMsbLockProcess(t *testing.T) {
 		return strings.TrimSpace(readText(t, filepath.Join(lockPath(dir), "owner")))
 	}
 
-	t.Run("a killed run does not hold the lock forever", func(t *testing.T) {
+	t.Run("a killed run's lock is refused for manual recovery", func(t *testing.T) {
 		dir := t.TempDir()
 		cmd := startWithMsbLock(t, dir, map[string]string{"MSB_RUN_LOCK_HEARTBEAT_SECONDS": "1"}, "sleep", "8")
 		waitFor(t, "the lock", func() bool {
@@ -660,8 +732,7 @@ func TestWithMsbLockProcess(t *testing.T) {
 		}
 		_ = cmd.reap()
 
-		// Let the one-second stale threshold pass. A heartbeat that survives its
-		// owner keeps refreshing, so the lock would never age out.
+		// Let the one-second stale threshold pass.
 		time.Sleep(2500 * time.Millisecond) //testenv:allow the stale threshold is measured in real seconds
 		result := runWithMsbLock(
 			t,
@@ -669,53 +740,42 @@ func TestWithMsbLockProcess(t *testing.T) {
 			map[string]string{"MSB_RUN_LOCK_STALE_SECONDS": "1"},
 			"sh",
 			"-c",
-			"echo took-over",
+			"echo should-not-run",
 		)
-		if result.Status != 0 {
-			t.Fatalf("a killed run's lock was not taken over: status = %d (stderr: %s)", result.Status, result.Stderr)
+		if result.Status != 75 {
+			t.Fatalf("exit status = %d, want 75 (stderr: %s)", result.Status, result.Stderr)
 		}
-		if !strings.Contains(result.Stdout, "took-over") {
-			t.Errorf("stdout = %q, want the command to have run", result.Stdout)
+		if !strings.Contains(result.Stderr, "is stale") {
+			t.Errorf("stderr = %q, want the killed run's lock refused as stale", result.Stderr)
+		}
+		if _, err := os.Stat(lockPath(dir)); err != nil {
+			t.Errorf("the stale lock was removed (stat err: %v)", err)
 		}
 	})
 
-	t.Run("exactly one of many contenders takes over a stale lock", func(t *testing.T) {
+	t.Run("every contender is refused a stale lock", func(t *testing.T) {
 		dir := t.TempDir()
-		lock := lockPath(dir)
-		if err := os.MkdirAll(lock, 0o755); err != nil {
-			t.Fatalf("create lock dir: %v", err)
-		}
-		if err := os.WriteFile(filepath.Join(lock, "owner"), []byte("host=dead pid=9 id=dead\n"), 0o644); err != nil {
-			t.Fatalf("write owner: %v", err)
-		}
-		old := strconv.FormatInt(time.Now().Add(-time.Hour).Unix(), 10)
-		if err := os.WriteFile(filepath.Join(lock, "heartbeat.dead"), []byte(old+"\n"), 0o644); err != nil {
-			t.Fatalf("write heartbeat: %v", err)
-		}
+		writeMsbLock(t, dir, "host=dead pid=9", "dead", time.Now().Add(-time.Hour))
 
 		const contenders = 8
-		env := map[string]string{
-			"MSB_RUN_LOCK_STALE_SECONDS":     "5",
-			"MSB_RUN_LOCK_HEARTBEAT_SECONDS": "1",
-		}
+		env := map[string]string{"MSB_RUN_LOCK_STALE_SECONDS": "5"}
 		processes := make([]*lockProcess, 0, contenders)
 		for range contenders {
-			processes = append(processes, startWithMsbLock(t, dir, env, "sh", "-c", "sleep 3"))
+			processes = append(processes, startWithMsbLock(t, dir, env, "sh", "-c", "echo should-not-run"))
 		}
-		winner := 0
 		for _, process := range processes {
 			err := process.reap()
 			// A refused run exits 75, which Wait reports as an *exec.ExitError.
-			switch exitErr, ok := errors.AsType[*exec.ExitError](err); {
-			case err == nil:
-				winner++
-			case ok && exitErr.ExitCode() == 75:
-			default:
-				t.Errorf("contender failed: %v", err)
+			exitErr, ok := errors.AsType[*exec.ExitError](err)
+			if !ok || exitErr.ExitCode() != 75 {
+				t.Errorf("contender did not exit 75: %v\n%s", err, readText(t, process.logPath))
+			}
+			if strings.Contains(readText(t, process.logPath), "should-not-run") {
+				t.Errorf("a contender ran on a stale lock:\n%s", readText(t, process.logPath))
 			}
 		}
-		if winner != 1 {
-			t.Errorf("%d contenders ran, want exactly 1", winner)
+		if _, err := os.Stat(lockPath(dir)); err != nil {
+			t.Errorf("the stale lock was removed (stat err: %v)", err)
 		}
 	})
 }
@@ -774,8 +834,13 @@ func TestWithMsbLockTermination(t *testing.T) {
 	t.Run("a termination reaches the whole command tree", func(t *testing.T) {
 		dir := t.TempDir()
 		pidFile := filepath.Join(dir, "grandchild.pid")
-		cmd := startWithMsbLock(t, dir, nil,
-			"sh", "-c", "sleep 30 & echo $! > \"$1\"; wait", "sh", pidFile)
+		// Both the leader and the grandchild ignore TERM, so only the KILL
+		// escalation can end them; both inherit the probe pipe.
+		cmd, eof := startWithMsbLockAndProbe(t, dir,
+			map[string]string{"MSB_RUN_LOCK_TERM_GRACE_SECONDS": "1"},
+			"sh", "-c",
+			`trap '' TERM; ( trap '' TERM; exec sleep 30 ) & echo $! > "$1"; while :; do sleep 0.2; done`,
+			"sh", pidFile)
 		waitFor(t, "the lock", func() bool {
 			return msbLockOwnerLine(t, dir) != ""
 		})
@@ -801,6 +866,7 @@ func TestWithMsbLockTermination(t *testing.T) {
 		case <-time.After(10 * time.Second):
 			t.Fatal("the lock script did not exit within 10s of SIGTERM")
 		}
+		waitForEOF(t, eof, 5*time.Second)
 		if processAlive(grandchild) {
 			t.Errorf("grandchild %d survived the lock owner's termination", grandchild)
 		}
@@ -812,8 +878,18 @@ func TestWithMsbLockTermination(t *testing.T) {
 	t.Run("the lock is held until a TERM-ignoring tree is killed", func(t *testing.T) {
 		dir := t.TempDir()
 		started := filepath.Join(dir, "started")
-		cmd := startWithMsbLock(t, dir, map[string]string{"MSB_RUN_LOCK_TERM_GRACE_SECONDS": "2"},
-			"sh", "-c", `trap '' TERM; echo started > "$1"; while :; do sleep 0.2; done`, "sh", started)
+		pidFile := filepath.Join(dir, "grandchild.pid")
+		cmd, eof := startWithMsbLockAndProbe(
+			t,
+			dir,
+			map[string]string{"MSB_RUN_LOCK_TERM_GRACE_SECONDS": "2"},
+			"sh",
+			"-c",
+			`trap '' TERM; ( trap '' TERM; exec sleep 30 ) & echo $! > "$1"; echo started > "$2"; while :; do sleep 0.2; done`,
+			"sh",
+			pidFile,
+			started,
+		)
 		waitFor(t, "the command to start", func() bool {
 			return readText(t, started) != ""
 		})
@@ -834,6 +910,14 @@ func TestWithMsbLockTermination(t *testing.T) {
 		case <-done:
 		case <-time.After(10 * time.Second):
 			t.Fatal("the lock script did not escalate within 10s")
+		}
+		waitForEOF(t, eof, 5*time.Second)
+		grandchild, err := strconv.Atoi(strings.TrimSpace(readText(t, pidFile)))
+		if err != nil {
+			t.Fatalf("parse grandchild pid: %v", err)
+		}
+		if processAlive(grandchild) {
+			t.Errorf("grandchild %d survived the TERM-ignoring tree", grandchild)
 		}
 		if _, err := os.Stat(msbLockPath(dir)); !errors.Is(err, os.ErrNotExist) {
 			t.Errorf(
