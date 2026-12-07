@@ -114,11 +114,13 @@ what the documented route and the provisioned store leave; a custom `placeholder
 plain-text key.
 
 A store that also holds a renewing login (a non-empty refresh token at any depth, the rule
-[keep-login](findings-and-apply.md#applying) uses) reports the key with a follow-up alongside the provisioned store:
+`reprovision.HoldsRenewingLogin` applies for keep-login) reports the key with a follow-up alongside the provisioned store:
 keep-login keeps the whole existing file at startup, so the placeholder is never written and the key stays in the
-sandbox. The follow-up names the store and the env var, telling the user to remove the key inside the VM and start
-again. The store write stays for when the store is later absent or replaced; only a harness that provisions a store
-(codex) gets this follow-up, and claude-code's `/logout` one stays as it is.
+sandbox. The follow-up names the store and the env var and tells the user to set that field in the store, inside the
+VM, to the output of `printenv <ENVVAR>`, keeping the other fields, then restart: the store has to reach the secret's
+placeholder by hand, and a removed field would leave nothing for the substitution to replace. The store write stays for
+when the store is later absent or replaced; only a harness that provisions a store (codex) gets this follow-up, and
+claude-code's `/logout` one stays as it is.
 
 The store is read directly, not through the manifest, so declaring an exposed-key store adds nothing to the config
 write-back (`~/.claude.json` also holds onboarding and per-project state that must never be copied). The sandboxed

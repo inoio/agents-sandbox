@@ -3,6 +3,7 @@ package analyser
 import (
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/require"
@@ -347,6 +348,95 @@ func TestApplyRefusesAnExistingHomeTargetBeforeWriting(t *testing.T) {
 			require.NoDirExists(t, filepath.Join(slugDir, "home"))
 		})
 	}
+}
+
+// TestApplyRefusesASourceAnotherMappingProvisions: the home file the finding
+// writes is a source another target already provisions, so replacing it would
+// change what that mapping installs, even if the finding's own mapping is later
+// dropped. The finding is skipped before anything is written, and the existing
+// source keeps its bytes. The mapping may sit in either scope that can address
+// the file.
+//
+// perSlugSource stands in for the per-slug config dir, which an absolute project
+// source names directly: the two dirs are not siblings.
+func TestApplyRefusesASourceAnotherMappingProvisions(t *testing.T) {
+	const perSlugSource = "<per-slug-config-dir>"
+	for _, entry := range []struct {
+		name    string
+		project bool
+		config  string
+	}{
+		{
+			name:   "a relative source in the per-slug scope",
+			config: "home:\n  .config/codex: home/codex-auth.json\n",
+		},
+		{
+			name:    "the per-slug file from the project scope",
+			project: true,
+			config:  "home:\n  .config/codex: " + perSlugSource + "/home/codex-auth.json\n",
+		},
+	} {
+		t.Run(entry.name, func(t *testing.T) {
+			configpathstest.WithMockConfigPaths(t)
+			cp := configpaths.Get()
+			slugDir := cp.UserSlugConfigDir(testSlug)
+			require.NoError(t, os.MkdirAll(filepath.Join(slugDir, configpaths.HomeFileDirName), 0o700))
+			const existing = `{"provisioned":"by-another-mapping"}`
+			require.NoError(t, os.WriteFile(filepath.Join(slugDir, configpaths.HomeFileDirName, "codex-auth.json"),
+				[]byte(existing), 0o600))
+			configDir := slugDir
+			if entry.project {
+				configDir = cp.ProjectConfigDir()
+			}
+			config := strings.ReplaceAll(entry.config, perSlugSource, slugDir)
+			require.NoError(t, os.WriteFile(filepath.Join(configDir, "config.yaml"), []byte(config), 0o600))
+			ui, answered := interactiveUI()
+
+			results := Apply([]Finding{exposedKeyFindingFor(t, exposedCodexKey)}, ApplyOptions{
+				Paths: cp, Slug: testSlug, Agent: "codex", UI: ui, Mode: options.ModeRun,
+				SecretValue: func(SecretWrite) (string, bool) { return exposedCodexKey.Value, true },
+			})
+
+			require.Equal(t, OutcomeSkipped, results[0].Outcome, "%+v", results[0])
+			require.Contains(t, results[0].Note, ".config/codex")
+			require.Contains(t, results[0].Note, "home/codex-auth.json")
+			require.Zero(t, *answered, "the finding is refused before its prompt")
+			require.NoFileExists(t, filepath.Join(slugDir, "env.secret.yaml"))
+			content, err := os.ReadFile(filepath.Join(slugDir, configpaths.HomeFileDirName, "codex-auth.json"))
+			require.NoError(t, err)
+			require.JSONEq(t, existing, string(content), "the source another mapping provisions is left as it is")
+			after, err := os.ReadFile(filepath.Join(configDir, "config.yaml"))
+			require.NoError(t, err)
+			require.Equal(t, config, string(after), "the other mapping is left as it is")
+		})
+	}
+}
+
+// TestApplyReplacesASourceNoMappingProvisions: a home file in the scope's home
+// directory that no manifest entry resolves to, such as one left behind by a
+// dropped mapping, is the finding's to replace.
+func TestApplyReplacesASourceNoMappingProvisions(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	cp := configpaths.Get()
+	slugDir := cp.UserSlugConfigDir(testSlug)
+	require.NoError(t, os.MkdirAll(filepath.Join(slugDir, configpaths.HomeFileDirName), 0o700))
+	source := filepath.Join(slugDir, configpaths.HomeFileDirName, "codex-auth.json")
+	require.NoError(t, os.WriteFile(source, []byte(`{"provisioned":"by-another-mapping"}`), 0o600))
+	require.NoError(t, os.WriteFile(filepath.Join(slugDir, configpaths.HomeFileDirName, "codex-cli.json"),
+		[]byte(`{"target":"x"}`), 0o600))
+	require.NoError(t, os.WriteFile(filepath.Join(slugDir, "config.yaml"),
+		[]byte("home:\n  .config/codex: home/codex-cli.json\n"), 0o600))
+	ui, _ := interactiveUI()
+
+	results := Apply([]Finding{exposedKeyFindingFor(t, exposedCodexKey)}, ApplyOptions{
+		Paths: cp, Slug: testSlug, Agent: "codex", UI: ui, Mode: options.ModeRun,
+		SecretValue: func(SecretWrite) (string, bool) { return exposedCodexKey.Value, true },
+	})
+
+	require.Equal(t, OutcomeApplied, results[0].Outcome, "%+v", results[0])
+	content, err := os.ReadFile(source)
+	require.NoError(t, err)
+	require.JSONEq(t, provisionedCodexStore, string(content))
 }
 
 func TestApplyRefusesAHomeFileNameThatLeavesItsDirectory(t *testing.T) {

@@ -79,10 +79,13 @@ var exposedKeyStores = []exposedKeyStore{
 // keptRenewingLoginFollowUp is the one-time step for a key left in a store the
 // launcher keeps: keep-login preserves an existing renewing login, so the
 // provisioned placeholder store is not written and the key stays where it is.
+// The store has to reach the secret's placeholder by hand, since a removed
+// field leaves nothing for the secret's substitution to replace.
 func keptRenewingLoginFollowUp(source, envVar string) string {
-	return "The launcher keeps an existing renewing login in ~/" + source + ", so the store keeping the " +
-		envVar + " placeholder is not written: remove " + envVar + " from ~/" + source +
-		" inside the VM, then start again so the secret supplies it."
+	return "The launcher keeps an existing renewing login in ~/" + source + ", so the store with the " +
+		envVar + " placeholder is not written: set " + envVar + " in ~/" + source + " inside the VM to the " +
+		"output of `printenv " + envVar + "`, keeping its other fields, then restart so the secret replaces " +
+		"that value."
 }
 
 // maxExposedKeyStoreBytes bounds the read of a store: the sandboxed agent

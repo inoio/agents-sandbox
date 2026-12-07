@@ -80,8 +80,9 @@ func TestReadReportsNoExposedKeyForAnotherAgentsStore(t *testing.T) {
 // TestReadTellsTheUserToRemoveAKeyFromAKeptRenewingLogin: keep-login preserves
 // an existing renewing login at startup, so a store that holds one keeps its
 // plain-text key instead of taking the placeholder store. The report says the
-// key stays in the sandbox, and where to remove it.
-func TestReadTellsTheUserToRemoveAKeyFromAKeptRenewingLogin(t *testing.T) {
+// key stays in the sandbox, and how to reach the placeholder there: a removed
+// field would leave nothing for the secret to replace.
+func TestReadTellsTheUserHowToReplaceAKeyInAKeptRenewingLogin(t *testing.T) {
 	t.Parallel()
 	home := t.TempDir()
 	writeFile(t, home, ".codex/auth.json",
@@ -91,9 +92,12 @@ func TestReadTellsTheUserToRemoveAKeyFromAKeptRenewingLogin(t *testing.T) {
 
 	require.NoError(t, err)
 	require.Len(t, readBack.Exposed, 1)
-	require.Equal(t, keptRenewingLoginFollowUp(".codex/auth.json", "OPENAI_API_KEY"), readBack.Exposed[0].FollowUp)
-	require.Contains(t, readBack.Exposed[0].FollowUp, "~/"+codexAuthPath)
-	require.Contains(t, readBack.Exposed[0].FollowUp, "OPENAI_API_KEY")
+	followUp := readBack.Exposed[0].FollowUp
+	require.Equal(t, keptRenewingLoginFollowUp(".codex/auth.json", "OPENAI_API_KEY"), followUp)
+	require.Contains(t, followUp, "set OPENAI_API_KEY in ~/"+codexAuthPath+" inside the VM to the output of "+
+		"`printenv OPENAI_API_KEY`")
+	require.Contains(t, followUp, "keeping its other fields")
+	require.NotContains(t, followUp, "remove OPENAI_API_KEY", "a removed field leaves no placeholder to fill")
 }
 
 // TestReadPassesOverARenewingLoginAKeepLoginWouldNotKeep: only a non-empty

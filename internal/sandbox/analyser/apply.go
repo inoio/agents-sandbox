@@ -801,13 +801,27 @@ func planConfigKey(write Write, dir string, opts ApplyOptions) *refusal {
 	return nil
 }
 
+// planHomeFile refuses a provisioned home file the finding does not own. No
+// scope may already address its target: the finding replaces it, not overwrites
+// its mapping. And no other entry of the scopes that could address the file
+// may resolve to it: the write would change what that mapping provisions, and
+// that mapping may stay after the finding's own one is dropped. A file
+// provisioning reports missing (not there) is nobody's, so it is replaced.
 func planHomeFile(home *HomeFileWrite, dir string, opts ApplyOptions) *refusal {
+	// The project config's base may be relative to the working directory, so a
+	// resolved source is compared in absolute form; both sides of a comparison
+	// resolve against the same configuration either way.
+	absoluteDir, err := filepath.Abs(dir)
+	if err != nil {
+		return &refusal{note: fmt.Sprintf("%s cannot be resolved: %v", dir, err), err: err.Error()}
+	}
+	file := filepath.Join(absoluteDir, configpaths.HomeFileDirName, home.Name)
 	for _, scopeDir := range []string{dir, opts.Paths.ProjectConfigDir()} {
 		manifest, _, err := homeconfig.ReadHomeFromConfigDir(scopeDir)
 		if err != nil {
 			return &refusal{note: fmt.Sprintf("%s cannot be read for editing: %v", scopeDir, err), err: err.Error()}
 		}
-		for target := range manifest {
+		for target, entry := range manifest {
 			if filepath.Clean(target) == filepath.Clean(home.Target) {
 				return &refusal{
 					note: fmt.Sprintf(
@@ -817,6 +831,21 @@ func planHomeFile(home *HomeFileWrite, dir string, opts ApplyOptions) *refusal {
 					),
 					err: "",
 				}
+			}
+			source := homeconfig.ResolveManifestSource(target, entry.Source, scopeDir)
+			resolvedSource, pathErr := filepath.Abs(source)
+			if pathErr != nil || resolvedSource != file {
+				continue
+			}
+			return &refusal{
+				note: fmt.Sprintf(
+					"home target %s in %s is already provisioned from %s, which this change would replace; "+
+						"remove that mapping, or point it elsewhere, before retrying",
+					target,
+					scopeDir,
+					filepath.ToSlash(filepath.Join(configpaths.HomeFileDirName, home.Name)),
+				),
+				err: "",
 			}
 		}
 	}

@@ -299,8 +299,12 @@ the finding is refused. It still scopes a secret no user scope declares yet to t
   credentials, since a login key has none).
 - Before any write of an exposed-key finding, the applier validates the proposed `home:` document edit and refuses
   an existing mapping to the same target in the per-slug or project scope (including an equivalent relative spelling).
-  Literal guest-path segments match case-sensitively. A refusal leaves the secret and provisioned source untouched;
-  unexpected filesystem failures during execution are reported as failures, not guaranteed to roll back.
+  Literal guest-path segments match case-sensitively. It also refuses when another entry of those two scopes resolves
+  (`homeconfig.ResolveManifestSource`) to the file the write would create (`<scope>/home/<name>`): replacing that source
+  would change what the other target provisions, which may stay after the finding's own mapping is dropped. The refusal
+  names the mapping and asks the user to remove it or point it elsewhere. A file no entry resolves to, such as one left
+  behind by a dropped mapping, is the finding's to replace. A refusal leaves the secret and provisioned source
+  untouched; unexpected filesystem failures during execution are reported as failures, not guaranteed to roll back.
 - `keep-login` has the same semantics for VM provisioning and `config provision --target`: a JSON store with a
   non-empty refresh token is preserved. An absent, unreadable, or unrecognised store is provisioned from the source.
 - A non-interactive run writes no proposal and prints one line naming the command that produces it. `--learn` is
