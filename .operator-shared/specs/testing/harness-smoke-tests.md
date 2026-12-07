@@ -268,9 +268,13 @@ configuration or state. Each run creates one temp root, shared by all subtests, 
   `available − HarnessHostReserveMiB ≥ SmokeWorkingSetMiB × (granted+1)`, so a host whose memory tightens mid-run (another
   process, a VM that grew past its assumed working set) gets fewer concurrent harnesses instead of a VM started into an
   OOM; on a quiet host the limit wins and the run is unchanged. A refusal is named (`driver.ErrMemoryGate`, with the
-  observed and needed MiB). An immediate refusal happens only when nothing is held — no release could free memory for
-  one VM; when harnesses are held, an `Acquire` that does not fit waits for a release, and refuses with the same error
-  once a 30-minute budget expires, so a downward revision waits rather than oversubscribing and a wedged harness cannot
+  observed and needed MiB). With nothing held and no recent release, an `Acquire` refuses immediately — no release could free memory for
+  one VM. A release does not free memory at once, though: a smoke VM is created detached and outlives its launcher, and the runtime only
+  stops it after its idle timeout, so the sample right after a release still counts the released VM. The pool therefore keeps sampling
+  for up to two `options.DefaultVMIdleTimeout` intervals (20 s) from the last release before refusing, so a teardown is not turned into an
+  admission failure; past that window it refuses with the same error, so a genuinely too-small host fails fast instead of waiting. When
+  harnesses are held, an `Acquire` that does not fit waits for a release, and refuses with the same error once a 30-minute budget
+  expires, so a downward revision waits rather than oversubscribing and a wedged harness cannot
   hang the pool. `AGENTS_SANDBOX_MSB_PARALLEL` overrides the limit (the dev VM's env pins it:
   2 on the repo's 8 GiB config default, 4 on a 12–16 GiB VM), so the memory sizing applies to a host run that leaves it
   unset. The pool bounds the VM count, not `-parallel`, so even a bare `go test -tags msb ./...` cannot

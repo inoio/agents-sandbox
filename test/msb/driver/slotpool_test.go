@@ -204,6 +204,32 @@ func TestSlotPoolFitsFewerGrantsThanTheCapWhenMemoryTightens(t *testing.T) {
 	}
 }
 
+// TestSlotPoolGatesOnAMemoryDecreaseAfterAGrant pins that every grant re-reads
+// the memory source: a slot granted while the host had 9 GiB must not let a
+// second one through after the host drops to 4 GiB, even though the limit still
+// has room. Restoring the memory alone cannot wake the waiter (nothing is
+// released yet), so the release is what ends the wait.
+func TestSlotPoolGatesOnAMemoryDecreaseAfterAGrant(t *testing.T) {
+	memory := scriptedMemoryMiB(9 * 1024)
+	pool := newTestSlotPool(t, 4, memory)
+	first := mustAcquire(t, pool)
+
+	memory.set(4 * 1024)
+	second := startAcquire(t, pool)
+	second.expectWaiting(t)
+
+	memory.set(9 * 1024)
+	first()
+	released := second.await(t)
+	if held := pool.Held(); held != 1 {
+		t.Errorf("held slots after the release and the waiting grant = %d, want 1", held)
+	}
+	released()
+	if held := pool.Held(); held != 0 {
+		t.Errorf("held slots after both releases = %d, want 0", held)
+	}
+}
+
 func TestSlotPoolRefusesImmediatelyWhenNothingFits(t *testing.T) {
 	pool := newTestSlotPool(t, 4, scriptedMemoryMiB(3*1024))
 
@@ -234,6 +260,51 @@ func TestSlotPoolWaitsForAReleaseRatherThanRefusing(t *testing.T) {
 
 	first()
 	second.await(t)()
+}
+
+func TestSlotPoolWaitsForReclaimedMemoryRightAfterARelease(t *testing.T) {
+	memory := scriptedMemoryMiB(9 * 1024)
+	pool := newTestSlotPool(t, 4, memory)
+	pool.reclaim = time.Minute
+	pool.poll = 5 * time.Millisecond
+
+	first := mustAcquire(t, pool)
+	memory.set(3 * 1024)
+	first()
+
+	// The VM outlives the launcher and is only stopped by the runtime's idle
+	// timer, so a fresh acquire right after the release still observes the old
+	// VM's memory: it must wait for the reclaim, not refuse with nothing held.
+	second := startAcquire(t, pool)
+	second.expectWaiting(t)
+
+	memory.set(9 * 1024)
+	second.await(t)()
+}
+
+// TestSlotPoolRefusesAfterTheReclaimWindow pins the bound on that wait: memory
+// that never comes back must fail the acquire with the memory-gate error naming
+// the sample, not burn the whole wait budget.
+func TestSlotPoolRefusesAfterTheReclaimWindow(t *testing.T) {
+	memory := scriptedMemoryMiB(9 * 1024)
+	pool := newSlotPool(4, memory.source, 200*time.Millisecond, t.Logf)
+	pool.reclaim = 50 * time.Millisecond
+	pool.poll = 5 * time.Millisecond
+
+	first := mustAcquire(t, pool)
+	memory.set(3 * 1024)
+	first()
+
+	release, err := pool.Acquire()
+	if !errors.Is(err, ErrMemoryGate) || release != nil {
+		t.Fatalf("Acquire = (%v, %v), want ErrMemoryGate and no release", release != nil, err)
+	}
+	if !strings.Contains(err.Error(), "cannot fit one smoke VM") {
+		t.Errorf("error %q does not name the memory that never came back", err)
+	}
+	if held := pool.Held(); held != 0 {
+		t.Errorf("a refused acquire holds %d slots, want 0", held)
+	}
 }
 
 func TestSlotPoolGivesUpWaitingAfterTheBudget(t *testing.T) {
