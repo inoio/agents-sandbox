@@ -50,6 +50,17 @@ var opencode2Harness = Harness{
 		WriteFileCall: func(guestPath, content string) ToolCall {
 			return ToolCall{Name: "write", Arguments: writeToolArguments("path", guestPath, content)}
 		},
+		// opencode2's question tool opens a form, which the daemon announces
+		// as form.created, the event its notify watcher reads as input.
+		QuestionCall: func(question string) ToolCall {
+			return ToolCall{Name: "question", Arguments: mustJSON(map[string]any{
+				"questions": []map[string]any{{
+					"question": question,
+					"header":   "journeys",
+					"options":  []map[string]string{{"label": "Yes", "description": "carry on"}},
+				}},
+			})}
+		},
 		ResumeArgs:  []string{continueFlag},
 		Diagnostics: opencode2Diagnostics,
 	},

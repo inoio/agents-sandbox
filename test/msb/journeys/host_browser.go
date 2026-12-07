@@ -64,19 +64,7 @@ func newHostBrowser(dir string) (*HostBrowser, error) {
 
 // FirstOnPath returns env with the fake handler's dir first on PATH.
 func (b *HostBrowser) FirstOnPath(env []string) []string {
-	out := make([]string, 0, len(env)+1)
-	found := false
-	for _, entry := range env {
-		if value, ok := strings.CutPrefix(entry, "PATH="); ok {
-			entry = "PATH=" + b.dir + string(os.PathListSeparator) + value
-			found = true
-		}
-		out = append(out, entry)
-	}
-	if !found {
-		out = append(out, "PATH="+b.dir)
-	}
-	return out
+	return firstOnPath(env, b.dir)
 }
 
 // Opened returns the links the handler was asked to open, in order.

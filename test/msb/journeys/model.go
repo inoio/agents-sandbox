@@ -38,6 +38,11 @@ type Context struct {
 	// Browser is set by StepFakeHostBrowser: the host's link handler the
 	// journey's launcher runs, standing in for the user's browser.
 	Browser *HostBrowser
+	// Notifier is set by StepFakeDesktopNotifier: the host's desktop notifier
+	// every later launch runs, the most recent one. Notifiers holds every fake notifier by
+	// its label, so a check can read one client's notifications.
+	Notifier  *HostNotifier
+	Notifiers map[string]*HostNotifier
 	// Login is set by StepAssertLoginLinkOpened: the harness's authorization
 	// link and the callback it names.
 	Login *LoginLink

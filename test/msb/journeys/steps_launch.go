@@ -203,6 +203,9 @@ func launcherInvocation(c *Context, launcherArgs, agentArgs []string) (string, [
 	if c.Browser != nil {
 		environment = c.Browser.FirstOnPath(environment)
 	}
+	if c.Notifier != nil {
+		environment = c.Notifier.FirstOnPath(environment)
+	}
 	return c.ProjectDir(), environment, arguments
 }
 

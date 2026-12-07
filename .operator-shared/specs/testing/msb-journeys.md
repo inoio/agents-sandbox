@@ -620,6 +620,31 @@ launcher capability is harness-independent; opencode2 drives it, with the other 
 Other host assertions of guest-written project files use the same suite-rooted, symlink-rejecting reader
 with a 1 MiB bound; the Docker result uses its narrower limit.
 
+### Notifications (#791)
+
+`notify` (opencode2) drives `run --notify desktop` and asserts what the launcher asks the host to show. A
+fake desktop notifier, named like the launcher's command (`notify-send`, `osascript` on macOS), is first on
+each launcher's `PATH` and records title and body instead of showing them; each client gets its own, so a
+check reads one client's notifications. A check matches the title from `specs/agents/notify.md` alone: the
+body names the session once the watcher learned its title, and a new session's first done can come before
+that. The journey runs with no `notify.*` key configured, so `--notify` alone must deliver every trigger.
+
+- **done:** a plain turn's reply is followed by `agent done`; so is the answered question's turn below,
+  which also drains that done before the error turn.
+- **input:** the stub answers a turn with the adapter's `QuestionCall`. opencode2's `question` tool opens a
+  form, `form.created` is an input event, and the launcher shows `input requested`. The journey answers in
+  the TUI (Enter takes the first option), and the turn ends with a reply.
+- **error:** the stub fails a turn with a 400 (`ScriptTurnFailure`). opencode2 does not retry a client
+  error and ends the execution with `session.execution.failed`, so the launcher shows `session error`.
+- **off:** a second client attaches without `--notify`, the first one quits, and the second sends a
+  turn; its notifier shows nothing within a settle after the reply. The first client must quit first:
+  every client of a project competes for one claim per event (`internal/notify` dedup), so a watcher
+  still running there could win the claim and hide a notification the second client wrongly shows.
+
+The probes behind these choices ran against opencode2 v2.4.5: its default permissions run a `shell` tool
+call without asking, so a permission prompt would need a config change, while the `question` tool needs
+none. opencode (v1) has an event stream too and is not driven yet; the other profiles have none.
+
 ### Production-closure gate
 
 Add `internal/testutil/production_closure_contract_test.go`: run `go list -deps ./cmd/agents-sandbox`
