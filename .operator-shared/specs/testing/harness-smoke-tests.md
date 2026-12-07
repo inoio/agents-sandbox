@@ -235,8 +235,10 @@ configuration or state. Each run creates one temp root, shared by all subtests, 
 - The suite root — fresh or reused — is outside any Git repository. The per-project directories below it need distinct
   path-derived identities; a root inside a checkout would make sibling projects share one runner-image tag and VM.
   `driver.ResolveSuiteRoot` rejects a root inside a regular or bare repository before creating a reused root or building
-  images. The `projects/` directory and each project entry must be real non-Git directories, not symlinks; the driver
-  rejects repository-backed paths and symlinks before build or image-tag cleanup can follow them into host state.
+  images. The `projects/` directory must be a real non-Git directory, and each project entry a real directory that is
+  either outside any repository or the root of its own checkout with a real `.git` directory (the worktree journey's
+  project). The driver rejects symlinks, gitfiles, bare repositories, and enclosing repositories before build or
+  image-tag cleanup can follow them into host state.
 - the root is created under a **short base** — `smokeRootBaseDefault` (`/tmp`) or the `AGENTS_SANDBOX_MSB_ROOT_BASE`
   override — not the host's `TMPDIR`: microsandbox
   derives its sandbox control-socket path from the private home under `XDG_DATA_HOME` (`<root>/data/agents-sandbox/msb`)

@@ -114,7 +114,9 @@ func TestProjectDirWithinRootRejectsSymlinks(t *testing.T) {
 }
 
 func TestProjectDirWithinRootRejectsRepositories(t *testing.T) {
-	for _, name := range []string{"projects directory", "bare projects directory", "project directory", "malformed git entry"} {
+	for _, name := range []string{
+		"projects directory", "bare projects directory", "linked project gitdir", "symlinked project gitdir", "malformed git entry",
+	} {
 		t.Run(name, func(t *testing.T) {
 			root := t.TempDir()
 			projects := filepath.Join(root, projectsDirName)
@@ -141,8 +143,21 @@ func TestProjectDirWithinRootRejectsRepositories(t *testing.T) {
 				); err != nil {
 					t.Fatal(err)
 				}
-			case "project directory":
-				if err := os.MkdirAll(filepath.Join(ProjectDir(root, "runner"), ".git"), 0o750); err != nil {
+			case "linked project gitdir", "symlinked project gitdir":
+				outsideGitDir := filepath.Join(t.TempDir(), ".git")
+				if err := os.Mkdir(outsideGitDir, 0o750); err != nil {
+					t.Fatal(err)
+				}
+				project := ProjectDir(root, "runner")
+				if err := os.Mkdir(project, 0o750); err != nil {
+					t.Fatal(err)
+				}
+				gitEntry := filepath.Join(project, ".git")
+				if name == "symlinked project gitdir" {
+					if err := os.Symlink(outsideGitDir, gitEntry); err != nil {
+						t.Fatal(err)
+					}
+				} else if err := os.WriteFile(gitEntry, []byte("gitdir: "+outsideGitDir+"\n"), 0o600); err != nil {
 					t.Fatal(err)
 				}
 			case "malformed git entry":
@@ -167,6 +182,26 @@ func TestProjectDirWithinRootRejectsRepositories(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+func TestProjectWithinRootAcceptsAProjectThatIsItsOwnCheckout(t *testing.T) {
+	root := t.TempDir()
+	project := ProjectDir(root, "runner")
+	if err := os.MkdirAll(filepath.Join(project, ".git"), 0o750); err != nil {
+		t.Fatal(err)
+	}
+
+	got, err := projectWithinRoot(root, "runner", false)
+	if err != nil {
+		t.Fatalf("projectWithinRoot: %v", err)
+	}
+	resolvedProject, err := filepath.EvalSymlinks(project)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.Identity.WorktreeRoot != resolvedProject {
+		t.Errorf("worktree root = %q, want the project itself %q", got.Identity.WorktreeRoot, resolvedProject)
 	}
 }
 
@@ -312,7 +347,7 @@ func TestEnsureProjectDirectoryPreservesMissingDirectoryCause(t *testing.T) {
 
 func TestRequireNonRepositoryDirectoryPreservesPathResolutionFailure(t *testing.T) {
 	missing := filepath.Join(t.TempDir(), "missing")
-	_, err := requireNonRepositoryDirectory(missing, "suite project directory")
+	err := requireNonRepositoryDirectory(missing, "suite project directory")
 	if !errors.Is(err, fs.ErrNotExist) || !strings.Contains(err.Error(), "resolve suite project directory identity") {
 		t.Errorf("requireNonRepositoryDirectory error = %v, want the missing-path cause preserved", err)
 	}
@@ -325,7 +360,7 @@ func TestRequireNonRepositoryDirectoryPreservesGitDirectoryResolutionFailure(t *
 		t.Fatal(err)
 	}
 
-	_, err := requireNonRepositoryDirectory(project, "suite project directory")
+	err := requireNonRepositoryDirectory(project, "suite project directory")
 	if !errors.Is(err, fs.ErrNotExist) || !strings.Contains(err.Error(), "resolve suite project directory identity") {
 		t.Errorf("requireNonRepositoryDirectory error = %v, want the missing git-dir cause preserved", err)
 	}

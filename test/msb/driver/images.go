@@ -55,18 +55,40 @@ func projectWithinRoot(root, name string, create bool) (suiteProject, error) {
 	}
 	defer func() { _ = projectsRoot.Close() }()
 	projectsPath := filepath.Join(root, projectsDirName)
-	if _, err = requireNonRepositoryDirectory(projectsPath, "suite projects directory"); err != nil {
+	if err = requireNonRepositoryDirectory(projectsPath, "suite projects directory"); err != nil {
 		return suiteProject{}, err
 	}
 	if err = ensureProjectDirectory(projectsRoot, name, create); err != nil {
 		return suiteProject{}, err
 	}
 	projectDir := ProjectDir(root, name)
-	identity, err := requireNonRepositoryDirectory(projectDir, "suite project directory")
+	identity, err := requireOwnProjectIdentity(projectDir)
 	if err != nil {
 		return suiteProject{}, err
 	}
 	return suiteProject{Dir: projectDir, Identity: identity}, nil
+}
+
+// requireOwnProjectIdentity returns the checkout identity of a project dir below
+// a verified non-Git projects directory. The project is either outside any
+// repository or the root of its own checkout with a real .git directory, so
+// its identity never comes from an enclosing, linked, or bare repository.
+func requireOwnProjectIdentity(projectDir string) (git.Identity, error) {
+	const description = "suite project directory"
+	identity, err := resolveSuiteDirectoryIdentity(projectDir, description)
+	// gomutants:disable-next-line EXPRESSION_REMOVE reason="resolveSuiteDirectoryIdentity fails only with an empty WorktreeRoot, so the second operand returns the error too"
+	if err != nil || identity.WorktreeRoot == "" {
+		return identity, err
+	}
+	gitEntry, err := os.Lstat(filepath.Join(identity.BindRoot, ".git"))
+	// gomutants:disable-next-line BRANCH_IF reason="the resolver just found this .git entry, so only a concurrent removal fails here"
+	if err != nil {
+		return git.Identity{}, fmt.Errorf("inspect %s Git entry for %s: %w", description, projectDir, err)
+	}
+	if !gitEntry.IsDir() {
+		return git.Identity{}, fmt.Errorf("%s %s is inside a Git repository it does not own", description, projectDir)
+	}
+	return identity, nil
 }
 
 func validateProjectName(name string) error {
@@ -121,15 +143,29 @@ func ensureProjectDirectory(projectsRoot *os.Root, name string, create bool) err
 	return nil
 }
 
-// requireNonRepositoryDirectory returns the checkout identity of dir, which must
-// be neither inside a Git repository nor below unresolved Git metadata.
-func requireNonRepositoryDirectory(dir, description string) (git.Identity, error) {
+// requireNonRepositoryDirectory requires that dir is neither inside a Git
+// repository nor below unresolved Git metadata.
+func requireNonRepositoryDirectory(dir, description string) error {
+	identity, err := resolveSuiteDirectoryIdentity(dir, description)
+	if err != nil {
+		return err
+	}
+	if identity.WorktreeRoot != "" {
+		return fmt.Errorf("%s %s is inside a Git repository", description, dir)
+	}
+	return nil
+}
+
+// resolveSuiteDirectoryIdentity returns dir's checkout identity. Outside a
+// repository it also refuses Git metadata the resolver did not recognize, in dir
+// or any ancestor.
+func resolveSuiteDirectoryIdentity(dir, description string) (git.Identity, error) {
 	identity, err := git.ResolveIdentity(dir)
 	if err != nil {
 		return git.Identity{}, fmt.Errorf("resolve %s identity for %s: %w", description, dir, err)
 	}
 	if identity.WorktreeRoot != "" {
-		return git.Identity{}, fmt.Errorf("%s %s is inside a Git repository", description, dir)
+		return identity, nil
 	}
 	return identity, rejectGitMetadata(identity.BindRoot, func(metadataDirectory string) error {
 		return fmt.Errorf("%s %s has unresolved Git metadata at %s", description, dir, metadataDirectory)

@@ -128,7 +128,7 @@ func TestStepPrebuildOwnProjectImageReturnsBuildFailure(t *testing.T) {
 	cleanupRecorder := &journeyCleanupRecorder{TB: t}
 	c := &Context{
 		TB: cleanupRecorder, Root: root, Binary: binary,
-		Project: filepath.Join(root, "selected-project"), Agent: opencode2AgentName,
+		Project: driver.ProjectDir(root, "opencode2-selected"), Agent: opencode2AgentName,
 	}
 	if err := os.MkdirAll(c.Project, 0o750); err != nil {
 		t.Fatal(err)
@@ -210,7 +210,7 @@ func TestPrebuildOwnProjectImageCleanupUsesCapturedTagAfterGitDirectoryChanges(t
 func TestPrebuildOwnProjectImageKeepsReusedRootImage(t *testing.T) {
 	cleanupRecorder := &journeyCleanupRecorder{TB: t}
 	root := t.TempDir()
-	project := filepath.Join(root, "opencode2-worktree")
+	project := driver.ProjectDir(root, "opencode2-worktree")
 	if err := os.MkdirAll(project, 0o750); err != nil {
 		t.Fatal(err)
 	}
@@ -2712,14 +2712,18 @@ type scriptedStub struct {
 func (s scriptedStub) ScriptToolCall(call ToolCall) { *s.calls = append(*s.calls, call) }
 
 func TestStepScriptWriteRelativeFileScriptsARelativePath(t *testing.T) {
-	project := t.TempDir()
+	root := t.TempDir()
+	project := driver.ProjectDir(root, "opencode2-worktree")
+	if err := os.MkdirAll(project, 0o750); err != nil {
+		t.Fatal(err)
+	}
 	stale := filepath.Join(project, worktreeFile)
 	if err := os.WriteFile(stale, []byte("stale"), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	var calls []ToolCall
 	c := &Context{
-		TB: t, Project: project, Agent: opencode2AgentName, Harness: Harnesses[opencode2AgentName],
+		TB: t, Root: root, Project: project, Agent: opencode2AgentName, Harness: Harnesses[opencode2AgentName],
 		Stub: scriptedStub{calls: &calls},
 	}
 
@@ -2739,9 +2743,9 @@ func TestStepScriptWriteRelativeFileScriptsARelativePath(t *testing.T) {
 		t.Errorf("no stub: %v", err)
 	}
 	if err := StepScriptWriteRelativeFile(worktreeFile, "x").Run(&Context{
-		TB: t, Project: filepath.Join(project, "missing"), Harness: Harnesses[opencode2AgentName],
+		TB: t, Root: root, Project: filepath.Join(project, "missing"), Harness: Harnesses[opencode2AgentName],
 		Stub: scriptedStub{calls: &calls},
-	}); err == nil || !strings.Contains(err.Error(), "open the journey project") {
+	}); !errors.Is(err, os.ErrNotExist) {
 		t.Errorf("a project that cannot be opened: %v", err)
 	}
 	if err := StepScriptWriteRelativeFile(worktreeFile, "x").Run(
