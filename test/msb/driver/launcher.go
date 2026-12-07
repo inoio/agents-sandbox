@@ -204,7 +204,7 @@ func BuildHarnessImages(tb TB, root string, pairs []ProjectAgent) error {
 	inherited := os.Environ()
 	baseEnv := WithGitHubToken(IsolatedEnv(root, root, inherited), inherited)
 	for _, pair := range pairs {
-		if _, err := projectDirWithinRoot(root, pair.Project, true); err != nil {
+		if _, err := projectWithinRoot(root, pair.Project, true); err != nil {
 			return fmt.Errorf("create project dir for %s: %w", pair.Project, err)
 		}
 	}
@@ -216,7 +216,7 @@ func BuildHarnessImages(tb TB, root string, pairs []ProjectAgent) error {
 		builds.Go(func() {
 			semaphore <- struct{}{}
 			defer func() { <-semaphore }()
-			projectDir, err := projectDirWithinRoot(root, pair.Project, false)
+			project, err := projectWithinRoot(root, pair.Project, false)
 			if err != nil {
 				buildErrors[index] = fmt.Errorf("open project dir for %s: %w", pair.Project, err)
 				return
@@ -225,7 +225,7 @@ func BuildHarnessImages(tb TB, root string, pairs []ProjectAgent) error {
 			args := ImageBuildArgs(pair.Agent, pair.Docker)
 			build := exec.CommandContext(ctx, smokeBinary, args...)
 
-			build.Dir = projectDir
+			build.Dir = project.Dir
 			build.Env = withImageCache(baseEnv, inherited, imageCacheVariant(pair))
 			started := time.Now()
 			out, err := build.CombinedOutput()
@@ -397,14 +397,11 @@ func BuildProjectImage(root, binary, projectDir, agentName string, docker bool) 
 	if filepath.Clean(ProjectDir(root, projectName)) != filepath.Clean(projectDir) {
 		return "", fmt.Errorf("project image path %s is outside suite root %s", projectDir, root)
 	}
-	projectDir, err := projectDirWithinRoot(root, projectName, true)
+	project, err := projectWithinRoot(root, projectName, true)
 	if err != nil {
 		return "", fmt.Errorf("prepare project dir %s: %w", projectDir, err)
 	}
-	imageTag, err := RunnerImageTag(root, projectName, agentName)
-	if err != nil {
-		return "", fmt.Errorf("derive runner-image tag for project %s: %w", projectName, err)
-	}
+	imageTag := project.runnerImageTag(agentName)
 	ctx, cancel := context.WithTimeout(context.Background(), prepareTimeout)
 	defer cancel()
 	//testenv:allow the image build runs under the host environment it authenticates from

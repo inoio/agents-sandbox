@@ -176,12 +176,10 @@ func writeProjectFixture(suiteRoot, project, name string, content []byte) error 
 	if err != nil {
 		return fmt.Errorf("create project fixture %q: %w", name, err)
 	}
-	if _, err := file.Write(content); err != nil {
-		_ = file.Close()
+	_, writeErr := file.Write(content)
+	// gomutants:disable-next-line BRANCH_IF reason="writing and closing a freshly created regular file fails only on a failing disk"
+	if err := errors.Join(writeErr, file.Close()); err != nil {
 		return fmt.Errorf("write project fixture %q: %w", name, err)
-	}
-	if err := file.Close(); err != nil {
-		return fmt.Errorf("close project fixture %q: %w", name, err)
 	}
 	return nil
 }
@@ -202,22 +200,25 @@ func readProjectFixture(suiteRoot, project, name string, sizeLimit int64) ([]byt
 	if !info.Mode().IsRegular() {
 		return nil, nil, fmt.Errorf("project fixture %q is not a regular file", name)
 	}
-	if info.Size() > sizeLimit {
-		return nil, nil, fmt.Errorf("project fixture %q exceeds the %d-byte read limit", name, sizeLimit)
-	}
+	// O_NONBLOCK keeps a FIFO swapped in after the Lstat from blocking the open.
+	// gomutants:disable-next-line INVERT_BITWISE,INTEGER_INCREMENT reason="the Lstat above already refuses a FIFO, and the mode is unused without O_CREATE"
 	file, err := root.OpenFile(name, os.O_RDONLY|syscall.O_NONBLOCK, 0)
 	if err != nil {
 		return nil, nil, fmt.Errorf("open project fixture %q: %w", name, err)
 	}
 	defer func() { _ = file.Close() }()
 	info, err = file.Stat()
+	// gomutants:disable-next-line BRANCH_IF reason="fstat of an open descriptor does not fail"
 	if err != nil {
 		return nil, nil, fmt.Errorf("stat project fixture %q: %w", name, err)
 	}
+	// gomutants:disable-next-line BRANCH_IF reason="only an entry swapped after the Lstat above reaches this check"
 	if !info.Mode().IsRegular() {
 		return nil, nil, fmt.Errorf("project fixture %q is not a regular file", name)
 	}
+	// gomutants:disable-next-line INTEGER_INCREMENT reason="reading any byte past the limit refuses the fixture alike"
 	content, err := io.ReadAll(io.LimitReader(file, sizeLimit+1))
+	// gomutants:disable-next-line BRANCH_IF reason="reading an open regular file fails only on a failing disk"
 	if err != nil {
 		return nil, nil, fmt.Errorf("read project fixture %q: %w", name, err)
 	}
@@ -240,7 +241,7 @@ func stepAssertProjectFile(name, content string, budget time.Duration) Step {
 			return pollUntil(budget, stubPollInterval, func() (bool, error) {
 				return projectFileProblem(c.Root, c.ProjectDir(), name, content) == nil, nil
 			}, func() error {
-				return projectFileProblem(c.Root, c.ProjectDir(), name, content)
+				return fmt.Errorf("within %s: %w", budget, projectFileProblem(c.Root, c.ProjectDir(), name, content))
 			})
 		},
 	})

@@ -195,6 +195,40 @@ func TestStepOwnDockerProjectKeepsReusedImageAndCleansFreshImage(t *testing.T) {
 	}
 }
 
+func TestStepOwnProjectCleansOnlyADockerImageItTagged(t *testing.T) {
+	t.Run("a project without Docker", func(t *testing.T) {
+		root := t.TempDir()
+		binary := filepath.Join(root, "agents-sandbox")
+		if err := os.WriteFile(binary, []byte("#!/bin/sh\nexit 0\n"), 0o700); err != nil {
+			t.Fatalf("write fake launcher: %v", err)
+		}
+		tb := &recordingTB{}
+		ctx := &Context{TB: tb, Root: root, Binary: binary, Agent: opencode2AgentName}
+
+		if err := StepOwnProject("plain").Run(ctx); err != nil {
+			t.Fatalf("StepOwnProject() error = %v", err)
+		}
+		if len(tb.cleanups) != 0 {
+			t.Errorf("registered cleanups = %d, want none for an image without Docker", len(tb.cleanups))
+		}
+	})
+	t.Run("a Docker project that fails before its tag", func(t *testing.T) {
+		root := t.TempDir()
+		if err := os.WriteFile(filepath.Join(root, "projects"), []byte("not a directory"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		tb := &recordingTB{}
+		ctx := &Context{TB: tb, Root: root, Binary: filepath.Join(root, "agents-sandbox"), Agent: opencode2AgentName}
+
+		if err := StepOwnDockerProject("docker").Run(ctx); err == nil {
+			t.Fatal("StepOwnDockerProject() = nil error, want the projects path refused")
+		}
+		if len(tb.cleanups) != 0 {
+			t.Errorf("registered cleanups = %d, want none without a tag", len(tb.cleanups))
+		}
+	})
+}
+
 func TestWaitForReplySinceNeedsAReplySentAfterThePrompt(t *testing.T) {
 	stub := repliesStub{replies: []string{"stub-reply-1", "stub-reply-2"}}
 

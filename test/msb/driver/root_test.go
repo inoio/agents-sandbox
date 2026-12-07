@@ -3,6 +3,7 @@ package driver
 import (
 	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"slices"
@@ -347,7 +348,7 @@ func TestResolveSuiteRootCreatesPrivateReuseRoot(t *testing.T) {
 	}
 }
 
-func TestGitMetadataEntryFindsTheNearestAncestor(t *testing.T) {
+func TestRejectGitMetadataReportsTheNearestAncestor(t *testing.T) {
 	root := t.TempDir()
 	if err := os.WriteFile(filepath.Join(root, ".git"), []byte("unresolved"), 0o600); err != nil {
 		t.Fatal(err)
@@ -356,25 +357,70 @@ func TestGitMetadataEntryFindsTheNearestAncestor(t *testing.T) {
 	if err := os.MkdirAll(directory, 0o750); err != nil {
 		t.Fatal(err)
 	}
+	errFound := errors.New("metadata found")
 
-	got, found, err := gitMetadataEntry(directory)
-	if err != nil {
-		t.Fatalf("gitMetadataEntry: %v", err)
-	}
-	if !found || got != root {
-		t.Errorf("gitMetadataEntry = (%q, found=%t), want nearest ancestor %q", got, found, root)
+	var got string
+	err := rejectGitMetadata(directory, func(metadataDirectory string) error {
+		got = metadataDirectory
+		return errFound
+	})
+	if !errors.Is(err, errFound) || got != root {
+		t.Errorf("rejectGitMetadata = (%v, reported %q), want the found error for nearest ancestor %q", err, got, root)
 	}
 }
 
-func TestGitMetadataEntryIgnoresNonDirectoryAncestors(t *testing.T) {
+func TestRejectGitMetadataIgnoresNonDirectoryAncestors(t *testing.T) {
 	file := filepath.Join(t.TempDir(), "not-a-directory")
 	if err := os.WriteFile(file, []byte("file"), 0o600); err != nil {
 		t.Fatal(err)
 	}
 
-	got, found, err := gitMetadataEntry(filepath.Join(file, "child"))
-	if err != nil || found || got != "" {
-		t.Errorf("gitMetadataEntry below a file = (%q, found=%t, err=%v), want no entry and no error", got, found, err)
+	err := rejectGitMetadata(filepath.Join(file, "child"), func(metadataDirectory string) error {
+		return fmt.Errorf("unexpected metadata at %s", metadataDirectory)
+	})
+	if err != nil {
+		t.Errorf("rejectGitMetadata below a file = %v, want no entry and no error", err)
+	}
+}
+
+func TestRejectGitMetadataReportsAnUninspectableAncestor(t *testing.T) {
+	locked := filepath.Join(t.TempDir(), "locked")
+	if err := os.Mkdir(locked, 0o750); err != nil {
+		t.Fatal(err)
+	}
+	lockDirectoryForTest(t, locked, 0o000)
+
+	err := rejectGitMetadata(filepath.Join(locked, "child"), func(metadataDirectory string) error {
+		return fmt.Errorf("unexpected metadata at %s", metadataDirectory)
+	})
+	if !errors.Is(err, fs.ErrPermission) || !strings.Contains(err.Error(), "inspect Git metadata") {
+		t.Errorf("rejectGitMetadata error = %v, want the wrapped inspection failure", err)
+	}
+}
+
+func TestCanonicalSuiteRootPathReportsUnresolvableAndUninspectablePaths(t *testing.T) {
+	base := t.TempDir()
+	dangling := filepath.Join(base, "dangling")
+	if err := os.Symlink(filepath.Join(base, "missing"), dangling); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := canonicalSuiteRootPath(dangling); !errors.Is(err, fs.ErrNotExist) ||
+		!strings.Contains(err.Error(), "resolve existing path") {
+		t.Errorf("dangling symlink error = %v, want the wrapped resolution failure", err)
+	}
+
+	locked := filepath.Join(base, "locked")
+	if err := os.Mkdir(locked, 0o750); err != nil {
+		t.Fatal(err)
+	}
+	lockDirectoryForTest(t, locked, 0o000)
+	if _, err := canonicalSuiteRootPath(filepath.Join(locked, "root")); !errors.Is(err, fs.ErrPermission) ||
+		!strings.Contains(err.Error(), "inspect suite root path") {
+		t.Errorf("uninspectable root error = %v, want the wrapped inspection failure", err)
+	}
+	if err := validateSuiteRootOutsideCheckout(filepath.Join(locked, "root")); !errors.Is(err, fs.ErrPermission) ||
+		!strings.Contains(err.Error(), "inspect suite root ancestor") {
+		t.Errorf("uninspectable ancestor error = %v, want the wrapped inspection failure", err)
 	}
 }
 

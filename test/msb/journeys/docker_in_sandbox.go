@@ -2,10 +2,8 @@ package journeys
 
 import (
 	"crypto/rand"
-	"encoding/hex"
 	"errors"
 	"fmt"
-	"io"
 	"os"
 	"path"
 	"path/filepath"
@@ -73,11 +71,8 @@ printf '%s\n' "$version"
 // current journey.
 func StepPrepareDockerBuild() Step {
 	return Step{Name: "the host prepares a fresh Docker run ID and guest script", Run: func(c *Context) error {
-		encodedRunID, err := dockerBuildRunID(rand.Reader)
-		if err != nil {
-			return fmt.Errorf("generate Docker run ID: %w", err)
-		}
-		if err = clearProjectFixture(c.Root, c.ProjectDir(), dockerBuildResultFile); err != nil {
+		runID := dockerBuildRunID()
+		if err := clearProjectFixture(c.Root, c.ProjectDir(), dockerBuildResultFile); err != nil {
 			return err
 		}
 		guestProject, err := dockerGuestProjectPath(c)
@@ -88,21 +83,19 @@ func StepPrepareDockerBuild() Step {
 			c.Root,
 			c.ProjectDir(),
 			dockerBuildScriptFile,
-			[]byte(dockerBuildScript(encodedRunID, guestProject)),
+			[]byte(dockerBuildScript(runID, guestProject)),
 		); err != nil {
 			return fmt.Errorf("write Docker build script into the project: %w", err)
 		}
-		c.dockerBuildRunID = encodedRunID
+		c.dockerBuildRunID = runID
 		return nil
 	}}
 }
 
-func dockerBuildRunID(randomSource io.Reader) (string, error) {
-	var runID [16]byte
-	if _, err := io.ReadFull(randomSource, runID[:]); err != nil {
-		return "", fmt.Errorf("read random bytes: %w", err)
-	}
-	return hex.EncodeToString(runID[:]), nil
+// dockerBuildRunID is a random, lowercase run ID that is valid in a Docker image
+// name.
+func dockerBuildRunID() string {
+	return strings.ToLower(rand.Text())
 }
 
 // StepArmDockerBuildToolCall makes the next model turn ask opencode2's bash
@@ -139,6 +132,7 @@ func dockerGuestProjectPath(c *Context) (string, error) {
 		return "", err
 	}
 	projectDir, err := filepath.EvalSymlinks(c.ProjectDir())
+	// gomutants:disable-next-line BRANCH_IF reason="journeyIdentity just resolved the same path, so only a concurrent removal fails here"
 	if err != nil {
 		return "", fmt.Errorf("resolve Docker journey project %s: %w", c.ProjectDir(), err)
 	}
@@ -184,6 +178,7 @@ func stepAssertDockerBuildResult(budget time.Duration) Step {
 					return false, nil
 				}
 				if err != nil {
+					// gomutants:disable-next-line RETURN_TRUE reason="pollUntil returns a check error whatever done reports"
 					return false, fmt.Errorf("read Docker result from the project: %w", err)
 				}
 				result = data

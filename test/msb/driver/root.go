@@ -381,11 +381,7 @@ func ResolveSuiteRoot() (string, bool, func(), error) {
 }
 
 func resolveReusedSuiteRoot(dir string) (string, func(), error) {
-	reuseRoot, err := absPath(dir)
-	if err != nil {
-		return "", nil, fmt.Errorf("resolve reuse root %s: %w", dir, err)
-	}
-	reuseRoot, err = canonicalSuiteRootPath(reuseRoot)
+	reuseRoot, err := canonicalSuiteRootPath(dir)
 	if err != nil {
 		return "", nil, fmt.Errorf("resolve reuse root symlinks %s: %w", dir, err)
 	}
@@ -411,7 +407,7 @@ func resolveReusedSuiteRoot(dir string) (string, func(), error) {
 }
 
 func canonicalSuiteRootPath(root string) (string, error) {
-	absoluteRoot, err := filepath.Abs(root)
+	absoluteRoot, err := absPath(root)
 	if err != nil {
 		return "", fmt.Errorf("make suite root absolute: %w", err)
 	}
@@ -436,6 +432,7 @@ func canonicalSuiteRootPath(root string) (string, error) {
 			return "", fmt.Errorf("inspect suite root path %s: %w", candidate, statErr)
 		}
 		parent := filepath.Dir(candidate)
+		// gomutants:disable-next-line BRANCH_IF reason="Lstat of the filesystem root never reports ErrNotExist, so the walk stops there first"
 		if parent == candidate {
 			return "", fmt.Errorf("suite root %s has no existing ancestor", root)
 		}
@@ -461,18 +458,15 @@ func validateSuiteRootOutsideCheckout(root string) error {
 			return fmt.Errorf("inspect suite root ancestor %s: %w", existingDirectory, err)
 		}
 		parent := filepath.Dir(existingDirectory)
+		// gomutants:disable-next-line BRANCH_IF reason="Stat of the filesystem root never reports ErrNotExist, so the walk stops there first"
 		if parent == existingDirectory {
 			return fmt.Errorf("suite root %s has no existing directory ancestor", root)
 		}
 		existingDirectory = parent
 	}
-	resolvedDirectory, err := filepath.EvalSymlinks(existingDirectory)
+	identity, err := git.ResolveIdentity(existingDirectory)
 	if err != nil {
-		return fmt.Errorf("resolve suite root ancestor %s: %w", existingDirectory, err)
-	}
-	identity, err := git.ResolveIdentity(resolvedDirectory)
-	if err != nil {
-		return fmt.Errorf("resolve suite root identity from %s: %w", resolvedDirectory, err)
+		return fmt.Errorf("resolve suite root identity from %s: %w", existingDirectory, err)
 	}
 	if identity.WorktreeRoot != "" {
 		return fmt.Errorf(
@@ -480,33 +474,30 @@ func validateSuiteRootOutsideCheckout(root string) error {
 			root,
 		)
 	}
-	metadataDirectory, found, err := gitMetadataEntry(resolvedDirectory)
-	if err != nil {
-		return err
-	}
-	if found {
+	return rejectGitMetadata(identity.BindRoot, func(metadataDirectory string) error {
 		return fmt.Errorf("suite root %q has unresolved Git metadata at %s", root, metadataDirectory)
-	}
-	return nil
+	})
 }
 
-func gitMetadataEntry(dir string) (string, bool, error) {
+// rejectGitMetadata returns found's error for the nearest of dir and its
+// ancestors holding a .git entry, and nil when none does.
+func rejectGitMetadata(dir string, found func(metadataDirectory string) error) error {
 	for current := dir; ; current = filepath.Dir(current) {
 		if _, err := os.Lstat(filepath.Join(current, ".git")); err == nil {
-			return current, true, nil
+			return found(current)
 		} else if !errors.Is(err, os.ErrNotExist) && !errors.Is(err, syscall.ENOTDIR) {
-			return "", false, fmt.Errorf("inspect Git metadata in %s: %w", current, err)
+			return fmt.Errorf("inspect Git metadata in %s: %w", current, err)
 		}
 		parent := filepath.Dir(current)
 		if parent == current {
-			return "", false, nil
+			return nil
 		}
 	}
 }
 
 // mkdtemp is the seam ResolveSuiteRoot creates a fresh root through, and absPath
-// the seam it resolves the reuse root through. A test replaces one to assert its
-// failure branch.
+// the seam canonicalSuiteRootPath makes a root absolute through. A test replaces
+// one to assert its failure branch.
 var (
 	mkdtemp = os.MkdirTemp
 	absPath = filepath.Abs

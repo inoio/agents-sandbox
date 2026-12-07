@@ -29,30 +29,44 @@ func ProjectDir(root, name string) string {
 	return filepath.Join(root, projectsDirName, name)
 }
 
-func projectDirWithinRoot(root, name string, create bool) (string, error) {
+// suiteProject is a validated project directory under the suite root and the
+// checkout identity the launcher derives for it.
+type suiteProject struct {
+	Dir      string
+	Identity git.Identity
+}
+
+// runnerImageTag is the runner-image tag the launcher builds for the project
+// and agentName.
+func (project suiteProject) runnerImageTag(agentName string) string {
+	return naming.DockerImageRef(project.Identity.CheckoutSlug, agentName)
+}
+
+func projectWithinRoot(root, name string, create bool) (suiteProject, error) {
 	if err := validateProjectName(name); err != nil {
-		return "", err
+		return suiteProject{}, err
 	}
 	if err := validateSuiteRootOutsideCheckout(root); err != nil {
-		return "", err
+		return suiteProject{}, err
 	}
 	projectsRoot, err := openProjectsDirectory(root, create)
 	if err != nil {
-		return "", err
+		return suiteProject{}, err
 	}
 	defer func() { _ = projectsRoot.Close() }()
 	projectsPath := filepath.Join(root, projectsDirName)
-	if err := requireNonRepositoryDirectory(projectsPath, "suite projects directory"); err != nil {
-		return "", err
+	if _, err = requireNonRepositoryDirectory(projectsPath, "suite projects directory"); err != nil {
+		return suiteProject{}, err
 	}
-	if err := ensureProjectDirectory(projectsRoot, name, create); err != nil {
-		return "", err
+	if err = ensureProjectDirectory(projectsRoot, name, create); err != nil {
+		return suiteProject{}, err
 	}
 	projectDir := ProjectDir(root, name)
-	if err := requireNonRepositoryDirectory(projectDir, "suite project directory"); err != nil {
-		return "", err
+	identity, err := requireNonRepositoryDirectory(projectDir, "suite project directory")
+	if err != nil {
+		return suiteProject{}, err
 	}
-	return projectDir, nil
+	return suiteProject{Dir: projectDir, Identity: identity}, nil
 }
 
 func validateProjectName(name string) error {
@@ -107,26 +121,19 @@ func ensureProjectDirectory(projectsRoot *os.Root, name string, create bool) err
 	return nil
 }
 
-func requireNonRepositoryDirectory(dir, description string) error {
-	resolvedDir, err := filepath.EvalSymlinks(dir)
+// requireNonRepositoryDirectory returns the checkout identity of dir, which must
+// be neither inside a Git repository nor below unresolved Git metadata.
+func requireNonRepositoryDirectory(dir, description string) (git.Identity, error) {
+	identity, err := git.ResolveIdentity(dir)
 	if err != nil {
-		return fmt.Errorf("resolve %s path %s: %w", description, dir, err)
-	}
-	identity, err := git.ResolveIdentity(resolvedDir)
-	if err != nil {
-		return fmt.Errorf("resolve %s identity for %s: %w", description, resolvedDir, err)
+		return git.Identity{}, fmt.Errorf("resolve %s identity for %s: %w", description, dir, err)
 	}
 	if identity.WorktreeRoot != "" {
-		return fmt.Errorf("%s %s is inside a Git repository", description, dir)
+		return git.Identity{}, fmt.Errorf("%s %s is inside a Git repository", description, dir)
 	}
-	metadataDirectory, found, err := gitMetadataEntry(resolvedDir)
-	if err != nil {
-		return err
-	}
-	if found {
+	return identity, rejectGitMetadata(identity.BindRoot, func(metadataDirectory string) error {
 		return fmt.Errorf("%s %s has unresolved Git metadata at %s", description, dir, metadataDirectory)
-	}
-	return nil
+	})
 }
 
 // ProjectAgent is one project dir and the agent its runner image is built for.
@@ -187,15 +194,11 @@ func runnerImageTags(root string, pairs []ProjectAgent) ([]string, error) {
 // RunnerImageTag returns the runner-image tag BuildProjectImage or a prebuild
 // uses for project and agent.
 func RunnerImageTag(root, project, agentName string) (string, error) {
-	dir, err := projectDirWithinRoot(root, project, false)
+	suiteProject, err := projectWithinRoot(root, project, false)
 	if err != nil {
 		return "", fmt.Errorf("resolve project directory for %s: %w", project, err)
 	}
-	identity, err := git.ResolveIdentity(dir)
-	if err != nil {
-		return "", fmt.Errorf("resolve identity for %s: %w", dir, err)
-	}
-	return naming.DockerImageRef(identity.CheckoutSlug, agentName), nil
+	return suiteProject.runnerImageTag(agentName), nil
 }
 
 // runnerImageRemoveTimeout bounds one docker rmi so a wedged daemon cannot hang

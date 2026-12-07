@@ -52,8 +52,9 @@ func TestStepAssertProjectFileReadsTheJourneysProject(t *testing.T) {
 	if err := stepAssertProjectFile("written.txt", "hi", time.Millisecond).Run(ctx); err != nil {
 		t.Fatalf("a written file: %v", err)
 	}
-	if err := stepAssertProjectFile("never.txt", "hi", 50*time.Millisecond).Run(ctx); err == nil {
-		t.Fatal("a file never written: got nil error")
+	err := stepAssertProjectFile("never.txt", "hi", 50*time.Millisecond).Run(ctx)
+	if !errors.Is(err, fs.ErrNotExist) {
+		t.Fatalf("a file never written: error = %v, want the missing-file cause preserved", err)
 	}
 }
 
@@ -270,5 +271,142 @@ func TestStepConfigureLauncherEnvWritesTheMarkerAndTheAdaptersEnv(t *testing.T) 
 	}
 	if err := StepConfigureLauncherEnv().Run(&Context{TB: t, Home: t.TempDir()}); err == nil {
 		t.Error("no stub on the context: got nil error")
+	}
+}
+
+func TestProjectFileProblemReadsUpToTheFixtureLimit(t *testing.T) {
+	suiteRoot := t.TempDir()
+	const fixtureLimit = 1 << 20
+	content := strings.Repeat("x", fixtureLimit)
+	if err := os.WriteFile(filepath.Join(suiteRoot, "large.txt"), []byte(content), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if problem := projectFileProblem(suiteRoot, suiteRoot, "large.txt", content); problem != nil {
+		t.Errorf("a file at the read limit: problem = %v, want none", problem)
+	}
+	if err := os.WriteFile(filepath.Join(suiteRoot, "large.txt"), []byte(content+"x"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if problem := projectFileProblem(suiteRoot, suiteRoot, "large.txt", content+"x"); problem == nil ||
+		!strings.Contains(problem.Error(), "exceeds") {
+		t.Errorf("a file past the read limit: problem = %v, want the read limit to refuse it", problem)
+	}
+}
+
+func TestReadProjectFixtureRefusesNonLocalAndUnopenableFixtures(t *testing.T) {
+	project := t.TempDir()
+	if _, _, err := readProjectFixture(project, project, "../outside", 1); err == nil ||
+		!strings.Contains(err.Error(), "is not local") {
+		t.Errorf("a non-local fixture: error = %v, want the path refused", err)
+	}
+
+	if os.Geteuid() == 0 {
+		t.Skip("running as root: file modes do not restrict access")
+	}
+	if err := os.WriteFile(filepath.Join(project, "locked"), []byte("x"), 0o000); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := readProjectFixture(project, project, "locked", 1); !errors.Is(err, fs.ErrPermission) ||
+		!strings.Contains(err.Error(), "open project fixture") {
+		t.Errorf("an unreadable fixture: error = %v, want the wrapped open failure", err)
+	}
+}
+
+func TestReadProjectFixtureReturnsAFixtureAtItsLimit(t *testing.T) {
+	project := t.TempDir()
+	if err := os.WriteFile(filepath.Join(project, "fixture"), []byte("12345"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	content, _, err := readProjectFixture(project, project, "fixture", 5)
+	if err != nil || string(content) != "12345" {
+		t.Errorf("readProjectFixture = (%q, %v), want the whole fixture", content, err)
+	}
+	if _, _, err := readProjectFixture(project, project, "fixture", 4); err == nil ||
+		!strings.Contains(err.Error(), "exceeds the 4-byte read limit") {
+		t.Errorf("a fixture past the limit: error = %v, want the read limit to refuse it", err)
+	}
+}
+
+func TestOpenJourneyProjectRootRefusesProjectsItCannotConfine(t *testing.T) {
+	suiteRoot := t.TempDir()
+	realProject := filepath.Join(suiteRoot, "real", "project")
+	if err := os.MkdirAll(realProject, 0o750); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(filepath.Join(suiteRoot, "parent"), 0o750); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(realProject, filepath.Join(suiteRoot, "parent", "link")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(filepath.Join(suiteRoot, "real"), filepath.Join(suiteRoot, "toplink")); err != nil {
+		t.Fatal(err)
+	}
+	for _, test := range []struct {
+		name        string
+		suiteRoot   string
+		project     string
+		wantText    string
+		wantWrapped bool
+	}{
+		{name: "missing suite root", suiteRoot: filepath.Join(suiteRoot, "absent"), project: realProject, wantText: "open suite root", wantWrapped: true},
+		{name: "relative suite root", suiteRoot: ".", project: realProject, wantText: "relate journey project", wantWrapped: true},
+		{name: "outside the suite root", suiteRoot: suiteRoot, project: t.TempDir(), wantText: "is outside suite root"},
+		{
+			name:      "symlinked first component",
+			suiteRoot: suiteRoot,
+			project:   filepath.Join(suiteRoot, "toplink", "project"),
+			wantText:  "is not a real directory",
+		},
+		{
+			name:      "symlinked later component",
+			suiteRoot: suiteRoot,
+			project:   filepath.Join(suiteRoot, "parent", "link"),
+			wantText:  "is not a real directory",
+		},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			root, err := openJourneyProjectRoot(test.suiteRoot, test.project)
+			if err == nil {
+				_ = root.Close()
+			}
+			if err == nil || !strings.Contains(err.Error(), test.wantText) {
+				t.Errorf("openJourneyProjectRoot error = %v, want it to contain %q", err, test.wantText)
+			}
+			if test.wantWrapped && errors.Unwrap(err) == nil {
+				t.Errorf("openJourneyProjectRoot error = %v, want its cause preserved", err)
+			}
+		})
+	}
+}
+
+func TestOpenJourneyProjectRootReportsAnUnopenableProject(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("running as root: directory modes do not restrict access")
+	}
+	suiteRoot := t.TempDir()
+	project := filepath.Join(suiteRoot, "project")
+	if err := os.Mkdir(project, 0o000); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(project, 0o700) })
+
+	root, err := openJourneyProjectRoot(suiteRoot, project)
+	if err == nil {
+		_ = root.Close()
+	}
+	if !errors.Is(err, fs.ErrPermission) || !strings.Contains(err.Error(), "open journey project") {
+		t.Errorf("openJourneyProjectRoot error = %v, want the wrapped open failure", err)
+	}
+}
+
+func TestWriteProjectFixtureWrapsAnUnremovablePreviousEntry(t *testing.T) {
+	project := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(project, "fixture", "child"), 0o750); err != nil {
+		t.Fatal(err)
+	}
+	err := writeProjectFixture(project, project, "fixture", []byte("contents"))
+	if err == nil || !strings.Contains(err.Error(), "remove previous project fixture") || errors.Unwrap(err) == nil {
+		t.Errorf("a non-empty directory in the way: error = %v, want the wrapped removal failure", err)
 	}
 }

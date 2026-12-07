@@ -2,13 +2,13 @@ package journeys
 
 import (
 	"bytes"
-	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"io/fs"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -19,24 +19,17 @@ import (
 
 const dockerTestRunID = "0123456789abcdef0123456789abcdef"
 
-func TestDockerBuildRunIDReadsSixteenRandomBytes(t *testing.T) {
-	got, err := dockerBuildRunID(bytes.NewReader([]byte{
-		0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07, 0x08,
-		0x09, 0x0a, 0x0b, 0x0c, 0x0d, 0x0e, 0x0f, 0x10,
-	}))
-	if err != nil {
-		t.Fatalf("dockerBuildRunID: %v", err)
+func TestDockerBuildRunIDIsAFreshImageNameComponent(t *testing.T) {
+	first, second := dockerBuildRunID(), dockerBuildRunID()
+	if !dockerRunIDPattern.MatchString(first) {
+		t.Errorf("dockerBuildRunID() = %q, want lowercase base32 text", first)
 	}
-	if want := "0102030405060708090a0b0c0d0e0f10"; got != want {
-		t.Errorf("dockerBuildRunID() = %q, want %q", got, want)
+	if first == second {
+		t.Errorf("dockerBuildRunID() returned %q twice, want a fresh ID per run", first)
 	}
 }
 
-func TestDockerBuildRunIDReturnsRandomReadFailures(t *testing.T) {
-	if _, err := dockerBuildRunID(bytes.NewReader([]byte{0x01})); err == nil {
-		t.Fatal("dockerBuildRunID() = nil error, want the short-read failure")
-	}
-}
+var dockerRunIDPattern = regexp.MustCompile(`^[a-z2-7]{26}$`)
 
 func TestDockerBuildScriptRunsDockerBeforeWritingItsResult(t *testing.T) {
 	for _, test := range []struct {
@@ -141,20 +134,31 @@ func writeDockerScriptTool(t *testing.T, path, contents string) {
 
 func TestDockerResultProblemRejectsStaleAndMalformedResults(t *testing.T) {
 	for _, test := range []struct {
-		name    string
-		content string
-		wantErr bool
+		name        string
+		content     string
+		wantErrText string
 	}{
 		{name: "current Docker version", content: dockerTestRunID + "\nDocker version 29.7.2, build unit-test\n"},
-		{name: "stale run", content: "ffffffffffffffffffffffffffffffff\nDocker version 29.7.2, build unit-test\n", wantErr: true},
-		{name: "not a Docker version", content: dockerTestRunID + "\nversion unknown\n", wantErr: true},
-		{name: "extra lines", content: dockerTestRunID + "\nDocker version 29.7.2\nextra\n", wantErr: true},
-		{name: "missing version", content: dockerTestRunID + "\n", wantErr: true},
+		{
+			name:        "stale run",
+			content:     "ffffffffffffffffffffffffffffffff\nDocker version 29.7.2, build unit-test\n",
+			wantErrText: `run ID "ffffffffffffffffffffffffffffffff" does not match`,
+		},
+		{
+			name:        "not a Docker version",
+			content:     dockerTestRunID + "\nversion unknown\n",
+			wantErrText: `"version unknown" does not contain a Docker version`,
+		},
+		{name: "extra lines", content: dockerTestRunID + "\nDocker version 29.7.2\nextra\n", wantErrText: "has 3 lines"},
+		{name: "missing version", content: dockerTestRunID + "\n", wantErrText: "has 1 lines"},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			err := dockerResultProblem([]byte(test.content), dockerTestRunID)
-			if (err != nil) != test.wantErr {
-				t.Errorf("dockerResultProblem() = %v, wantErr %t", err, test.wantErr)
+			if test.wantErrText == "" && err != nil {
+				t.Errorf("dockerResultProblem() = %v, want none", err)
+			}
+			if test.wantErrText != "" && (err == nil || !strings.Contains(err.Error(), test.wantErrText)) {
+				t.Errorf("dockerResultProblem() = %v, want it to contain %q", err, test.wantErrText)
 			}
 		})
 	}
@@ -179,9 +183,8 @@ func TestStepPrepareDockerBuildCreatesFreshScriptAndRunID(t *testing.T) {
 	if err := StepPrepareDockerBuild().Run(ctx); err != nil {
 		t.Fatalf("StepPrepareDockerBuild: %v", err)
 	}
-	decodedRunID, err := hex.DecodeString(ctx.dockerBuildRunID)
-	if err != nil || len(decodedRunID) != 16 {
-		t.Fatalf("docker build run ID %q is not 16 random bytes encoded as hex", ctx.dockerBuildRunID)
+	if !dockerRunIDPattern.MatchString(ctx.dockerBuildRunID) {
+		t.Fatalf("docker build run ID %q is not a fresh lowercase run ID", ctx.dockerBuildRunID)
 	}
 	if _, err := os.Stat(resultPath); !os.IsNotExist(err) {
 		t.Fatalf("prior Docker result still exists (stat error %v)", err)
@@ -280,11 +283,12 @@ func TestStepPrepareDockerBuildPreservesProjectIdentityFailures(t *testing.T) {
 
 func TestDockerGuestProjectPathUsesTheBindRoot(t *testing.T) {
 	for _, test := range []struct {
-		name     string
-		bindRoot string
-		project  string
-		want     string
-		wantErr  bool
+		name        string
+		bindRoot    string
+		project     string
+		want        string
+		wantErrText string
+		wantWrapped bool
 	}{
 		{
 			name:     "project at bind root",
@@ -305,18 +309,34 @@ func TestDockerGuestProjectPathUsesTheBindRoot(t *testing.T) {
 			want:     "/workspace/asb smoke/project",
 		},
 		{
-			name:     "project outside bind root",
-			bindRoot: "/repo",
-			project:  "/tmp/project",
-			wantErr:  true,
+			name:        "project outside bind root",
+			bindRoot:    "/repo",
+			project:     "/tmp/project",
+			wantErrText: "is outside bind root",
+		},
+		{
+			name:        "relative bind root",
+			bindRoot:    "repo",
+			project:     "/repo/project",
+			wantErrText: "relate Docker journey project",
+			wantWrapped: true,
 		},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			got, err := dockerGuestProjectPathFor(test.bindRoot, test.project)
-			if (err != nil) != test.wantErr {
-				t.Fatalf("dockerGuestProjectPath() error = %v, wantErr %t", err, test.wantErr)
+			if test.wantErrText != "" {
+				if err == nil || !strings.Contains(err.Error(), test.wantErrText) {
+					t.Fatalf("dockerGuestProjectPath() error = %v, want it to contain %q", err, test.wantErrText)
+				}
+				if test.wantWrapped && errors.Unwrap(err) == nil {
+					t.Fatalf("dockerGuestProjectPath() error = %v, want its cause preserved", err)
+				}
+				return
 			}
-			if !test.wantErr && got != test.want {
+			if err != nil {
+				t.Fatalf("dockerGuestProjectPath() error = %v", err)
+			}
+			if got != test.want {
 				t.Errorf("dockerGuestProjectPath() = %q, want %q", got, test.want)
 			}
 		})
@@ -495,6 +515,28 @@ func TestReadProjectFixtureRejectsSymlinksAndOversizedFiles(t *testing.T) {
 	if _, _, err := readProjectFixture(root, project, dockerBuildResultFile, dockerBuildResultLimit); err == nil ||
 		!strings.Contains(err.Error(), "exceeds") {
 		t.Fatalf("oversized result error = %v, want the bounded-read refusal", err)
+	}
+}
+
+func TestStepAssertDockerBuildResultReadsResultsUpToItsLimit(t *testing.T) {
+	project := t.TempDir()
+	ctx := &Context{TB: t, Root: project, Project: project, dockerBuildRunID: dockerTestRunID}
+	resultPath := filepath.Join(project, dockerBuildResultFile)
+	prefix := dockerTestRunID + "\nDocker version "
+	const resultLimit = 1024
+	atLimit := prefix + strings.Repeat("x", resultLimit-len(prefix)-1) + "\n"
+	if err := os.WriteFile(resultPath, []byte(atLimit), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := stepAssertDockerBuildResult(time.Millisecond).Run(ctx); err != nil {
+		t.Errorf("a %d-byte result: %v, want it accepted", len(atLimit), err)
+	}
+	if err := os.WriteFile(resultPath, []byte("x"+atLimit), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := stepAssertDockerBuildResult(time.Millisecond).Run(ctx); err == nil ||
+		!strings.Contains(err.Error(), "exceeds") {
+		t.Errorf("a %d-byte result: %v, want the read limit to refuse it", len(atLimit)+1, err)
 	}
 }
 

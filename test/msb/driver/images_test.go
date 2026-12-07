@@ -6,6 +6,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"strings"
 	"syscall"
@@ -102,7 +103,7 @@ func TestProjectDirWithinRootRejectsSymlinks(t *testing.T) {
 				}
 			}
 
-			if _, err := projectDirWithinRoot(root, "runner", true); err == nil {
+			if _, err := projectWithinRoot(root, "runner", true); err == nil {
 				t.Fatal("project path with a symlink was accepted")
 			}
 			if _, err := os.Stat(filepath.Join(target, "runner")); !errors.Is(err, fs.ErrNotExist) {
@@ -155,7 +156,7 @@ func TestProjectDirWithinRootRejectsRepositories(t *testing.T) {
 				}
 			}
 
-			if _, err := projectDirWithinRoot(root, "runner", true); err == nil {
+			if _, err := projectWithinRoot(root, "runner", true); err == nil {
 				t.Fatal("project path inside a Git repository was accepted")
 			} else if name != "malformed git entry" && !strings.Contains(err.Error(), "inside a Git repository") {
 				t.Errorf("error = %v, want the repository refusal", err)
@@ -179,7 +180,7 @@ func TestProjectDirWithinRootRejectsASuiteRootInsideARepository(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	if _, err := projectDirWithinRoot(root, "runner", true); err == nil ||
+	if _, err := projectWithinRoot(root, "runner", true); err == nil ||
 		!strings.Contains(err.Error(), "inside a Git repository") {
 		t.Fatalf("projectDirWithinRoot error = %v, want suite root refused as a repository", err)
 	}
@@ -192,19 +193,26 @@ func TestProjectDirWithinRootIsIdempotentAndCreatesPrivateDirectories(t *testing
 	root := t.TempDir()
 	setUmaskForTest(t, 0)
 
-	first, err := projectDirWithinRoot(root, "runner", true)
+	first, err := projectWithinRoot(root, "runner", true)
 	if err != nil {
-		t.Fatalf("first projectDirWithinRoot: %v", err)
+		t.Fatalf("first projectWithinRoot: %v", err)
 	}
-	second, err := projectDirWithinRoot(root, "runner", true)
+	second, err := projectWithinRoot(root, "runner", true)
 	if err != nil {
-		t.Fatalf("second projectDirWithinRoot: %v", err)
+		t.Fatalf("second projectWithinRoot: %v", err)
 	}
-	if second != first {
-		t.Errorf("projectDirWithinRoot paths = %q and %q, want the same path", first, second)
+	if second.Dir != first.Dir {
+		t.Errorf("projectWithinRoot paths = %q and %q, want the same path", first.Dir, second.Dir)
+	}
+	identity, err := git.ResolveIdentity(first.Dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !reflect.DeepEqual(first.Identity, identity) {
+		t.Errorf("projectWithinRoot identity = %+v, want the launcher's %+v", first.Identity, identity)
 	}
 
-	for _, dir := range []string{filepath.Join(root, projectsDirName), first} {
+	for _, dir := range []string{filepath.Join(root, projectsDirName), first.Dir} {
 		info, err := os.Stat(dir)
 		if err != nil {
 			t.Fatalf("stat %s: %v", dir, err)
@@ -222,6 +230,73 @@ func TestOpenProjectsDirectoryPreservesMissingDirectoryCause(t *testing.T) {
 	}
 }
 
+func TestOpenProjectsDirectoryReportsACreateFailure(t *testing.T) {
+	root := t.TempDir()
+	lockDirectoryForTest(t, root, 0o500)
+
+	_, err := openProjectsDirectory(root, true)
+	if !errors.Is(err, fs.ErrPermission) || !strings.Contains(err.Error(), "create projects directory") {
+		t.Errorf("openProjectsDirectory error = %v, want the wrapped create failure", err)
+	}
+}
+
+func TestOpenProjectsDirectoryRejectsASymlinkToADirectoryInsideTheRoot(t *testing.T) {
+	root := t.TempDir()
+	if err := os.Mkdir(filepath.Join(root, "real"), 0o750); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink("real", filepath.Join(root, projectsDirName)); err != nil {
+		t.Fatal(err)
+	}
+
+	_, err := openProjectsDirectory(root, false)
+	if err == nil || !strings.Contains(err.Error(), "is not a real directory") {
+		t.Errorf("openProjectsDirectory error = %v, want the symlinked projects path refused", err)
+	}
+}
+
+func TestOpenProjectsDirectoryReportsAnUnopenableDirectory(t *testing.T) {
+	root := t.TempDir()
+	projects := filepath.Join(root, projectsDirName)
+	if err := os.Mkdir(projects, 0o750); err != nil {
+		t.Fatal(err)
+	}
+	lockDirectoryForTest(t, projects, 0o000)
+
+	_, err := openProjectsDirectory(root, false)
+	if !errors.Is(err, fs.ErrPermission) || !strings.Contains(err.Error(), "open projects directory") {
+		t.Errorf("openProjectsDirectory error = %v, want the wrapped open failure", err)
+	}
+}
+
+func TestEnsureProjectDirectoryReportsACreateFailure(t *testing.T) {
+	projects := t.TempDir()
+	projectsRoot, err := os.OpenRoot(projects)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = projectsRoot.Close() })
+	lockDirectoryForTest(t, projects, 0o500)
+
+	err = ensureProjectDirectory(projectsRoot, "runner", true)
+	if !errors.Is(err, fs.ErrPermission) || !strings.Contains(err.Error(), "create project directory") {
+		t.Errorf("ensureProjectDirectory error = %v, want the wrapped create failure", err)
+	}
+}
+
+// lockDirectoryForTest sets dir's mode for the test and restores it afterwards,
+// skipping as root, whom directory modes do not restrict.
+func lockDirectoryForTest(t *testing.T, dir string, mode fs.FileMode) {
+	t.Helper()
+	if os.Geteuid() == 0 {
+		t.Skip("running as root: directory modes do not restrict access")
+	}
+	if err := os.Chmod(dir, mode); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(dir, 0o700) })
+}
+
 func TestEnsureProjectDirectoryPreservesMissingDirectoryCause(t *testing.T) {
 	projectsRoot, err := os.OpenRoot(t.TempDir())
 	if err != nil {
@@ -237,8 +312,8 @@ func TestEnsureProjectDirectoryPreservesMissingDirectoryCause(t *testing.T) {
 
 func TestRequireNonRepositoryDirectoryPreservesPathResolutionFailure(t *testing.T) {
 	missing := filepath.Join(t.TempDir(), "missing")
-	err := requireNonRepositoryDirectory(missing, "suite project directory")
-	if !errors.Is(err, fs.ErrNotExist) || !strings.Contains(err.Error(), "resolve suite project directory path") {
+	_, err := requireNonRepositoryDirectory(missing, "suite project directory")
+	if !errors.Is(err, fs.ErrNotExist) || !strings.Contains(err.Error(), "resolve suite project directory identity") {
 		t.Errorf("requireNonRepositoryDirectory error = %v, want the missing-path cause preserved", err)
 	}
 }
@@ -250,7 +325,7 @@ func TestRequireNonRepositoryDirectoryPreservesGitDirectoryResolutionFailure(t *
 		t.Fatal(err)
 	}
 
-	err := requireNonRepositoryDirectory(project, "suite project directory")
+	_, err := requireNonRepositoryDirectory(project, "suite project directory")
 	if !errors.Is(err, fs.ErrNotExist) || !strings.Contains(err.Error(), "resolve suite project directory identity") {
 		t.Errorf("requireNonRepositoryDirectory error = %v, want the missing git-dir cause preserved", err)
 	}
@@ -260,7 +335,7 @@ func TestProjectDirWithinRootRejectsInvalidNames(t *testing.T) {
 	root := t.TempDir()
 	for _, name := range []string{"", ".", "..", "../outside", "nested/project", filepath.Join(root, "absolute")} {
 		t.Run(name, func(t *testing.T) {
-			if _, err := projectDirWithinRoot(root, name, true); err == nil {
+			if _, err := projectWithinRoot(root, name, true); err == nil {
 				t.Errorf("projectDirWithinRoot accepted invalid project name %q", name)
 			}
 		})
@@ -306,7 +381,7 @@ func TestProjectDirWithinRootRejectsFilesystemFiles(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
-			if _, err := projectDirWithinRoot(root, projectName, true); err == nil {
+			if _, err := projectWithinRoot(root, projectName, true); err == nil {
 				t.Fatal("projectDirWithinRoot accepted a file where a directory is required")
 			}
 		})
@@ -346,7 +421,7 @@ func TestHarnessRunnerImageTagsCoverEveryProject(t *testing.T) {
 
 func TestRunnerImageTagMatchesTheProjectIdentity(t *testing.T) {
 	root := t.TempDir()
-	if _, err := projectDirWithinRoot(root, "docker", true); err != nil {
+	if _, err := projectWithinRoot(root, "docker", true); err != nil {
 		t.Fatal(err)
 	}
 	want := tagFor(t, ProjectDir(root, "docker"), "opencode2")
