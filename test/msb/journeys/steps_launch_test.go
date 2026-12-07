@@ -1,11 +1,13 @@
 package journeys
 
 import (
+	"errors"
 	"net/http"
 	"os"
 	"path/filepath"
 	"slices"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
@@ -141,6 +143,92 @@ func TestStepAssertStubServedNeedsAStub(t *testing.T) {
 	}
 }
 
+func TestStepOwnDockerProjectKeepsReusedImageAndCleansFreshImage(t *testing.T) {
+	for _, test := range []struct {
+		name             string
+		reusedRoot       bool
+		buildFails       bool
+		wantError        bool
+		wantCleanupCount int
+	}{
+		{name: "fresh root", wantCleanupCount: 1},
+		{name: "reused root", reusedRoot: true},
+		{name: "fresh root build fails after tag creation", buildFails: true, wantError: true, wantCleanupCount: 1},
+		{name: "reused root build fails", reusedRoot: true, buildFails: true, wantError: true},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			root := t.TempDir()
+			binary := filepath.Join(root, "agents-sandbox")
+			buildScript := "#!/bin/sh\nprintf '%s\\n' \"$@\" > \"$PWD/args\"\n"
+			if test.buildFails {
+				buildScript += "exit 1\n"
+			}
+			if err := os.WriteFile(binary, []byte(buildScript), 0o700); err != nil {
+				t.Fatalf("write fake launcher: %v", err)
+			}
+			tb := &recordingTB{}
+			ctx := &Context{
+				TB: tb, Root: root, RootReused: test.reusedRoot, Binary: binary, Agent: opencode2AgentName,
+			}
+
+			err := StepOwnDockerProject("docker").Run(ctx)
+			if (err != nil) != test.wantError {
+				t.Fatalf("StepOwnDockerProject() error = %v, wantError %t", err, test.wantError)
+			}
+			if !test.wantError {
+				if want := driver.ProjectDir(root, "opencode2-docker"); ctx.Project != want {
+					t.Errorf("Project = %q, want %q", ctx.Project, want)
+				}
+			}
+			if len(tb.cleanups) != test.wantCleanupCount {
+				t.Errorf("registered cleanups = %d, want %d", len(tb.cleanups), test.wantCleanupCount)
+			}
+			project := driver.ProjectDir(root, "opencode2-docker")
+			arguments, err := os.ReadFile(filepath.Join(project, "args"))
+			if err != nil {
+				t.Fatalf("read image build arguments: %v", err)
+			}
+			if !slices.Contains(strings.Fields(string(arguments)), "--docker") {
+				t.Errorf("image build arguments = %q, want --docker", arguments)
+			}
+		})
+	}
+}
+
+func TestStepOwnProjectCleansOnlyADockerImageItTagged(t *testing.T) {
+	t.Run("a project without Docker", func(t *testing.T) {
+		root := t.TempDir()
+		binary := filepath.Join(root, "agents-sandbox")
+		if err := os.WriteFile(binary, []byte("#!/bin/sh\nexit 0\n"), 0o700); err != nil {
+			t.Fatalf("write fake launcher: %v", err)
+		}
+		tb := &recordingTB{}
+		ctx := &Context{TB: tb, Root: root, Binary: binary, Agent: opencode2AgentName}
+
+		if err := StepOwnProject("plain").Run(ctx); err != nil {
+			t.Fatalf("StepOwnProject() error = %v", err)
+		}
+		if len(tb.cleanups) != 0 {
+			t.Errorf("registered cleanups = %d, want none for an image without Docker", len(tb.cleanups))
+		}
+	})
+	t.Run("a Docker project that fails before its tag", func(t *testing.T) {
+		root := t.TempDir()
+		if err := os.WriteFile(filepath.Join(root, "projects"), []byte("not a directory"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		tb := &recordingTB{}
+		ctx := &Context{TB: tb, Root: root, Binary: filepath.Join(root, "agents-sandbox"), Agent: opencode2AgentName}
+
+		if err := StepOwnDockerProject("docker").Run(ctx); err == nil {
+			t.Fatal("StepOwnDockerProject() = nil error, want the projects path refused")
+		}
+		if len(tb.cleanups) != 0 {
+			t.Errorf("registered cleanups = %d, want none without a tag", len(tb.cleanups))
+		}
+	})
+}
+
 func TestWaitForReplySinceNeedsAReplySentAfterThePrompt(t *testing.T) {
 	stub := repliesStub{replies: []string{"stub-reply-1", "stub-reply-2"}}
 
@@ -255,6 +343,72 @@ func TestLaunchArgvPassesTheAdaptersLaunchArgsOnlyToARun(t *testing.T) {
 	if run[0] != "asb" || !slices.Contains(run, "--no-rebuild") ||
 		run[slices.Index(run, "--agent")+1] != "claude-code" {
 		t.Errorf("run argv = %v, want the binary, the agent, and --no-rebuild", run)
+	}
+}
+
+func TestLauncherInvocationReturnsTheIsolatedEnvironment(t *testing.T) {
+	root, home, project := t.TempDir(), t.TempDir(), t.TempDir()
+	context := &Context{
+		Root: root, Home: home, Project: project, Binary: "agents-sandbox",
+		Agent: opencode2AgentName, Harness: opencode2Harness,
+	}
+
+	directory, environment, _ := launcherInvocation(context, []string{"shell"}, nil)
+	if directory != project {
+		t.Errorf("launch directory = %q, want %q", directory, project)
+	}
+	for _, expected := range []string{
+		"HOME=" + filepath.Join(home, "home"),
+		"XDG_DATA_HOME=" + filepath.Join(root, "data"),
+	} {
+		if !slices.Contains(environment, expected) {
+			t.Errorf("isolated environment omits %q", expected)
+		}
+	}
+}
+
+func TestLaunchClientAddsTheSessionToTheJourneyClients(t *testing.T) {
+	root := t.TempDir()
+	binary := filepath.Join(root, "launcher")
+	if err := os.WriteFile(binary, []byte("#!/bin/sh\n[ \"$1\" = shell ] || exit 91\n"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	context := &Context{
+		TB: t, Root: root, Home: t.TempDir(), Project: root, Binary: binary,
+		Agent: opencode2AgentName, Harness: opencode2Harness,
+	}
+
+	launchClient(context, []string{"shell"}, nil)
+	if context.Session == nil {
+		t.Fatal("launchClient did not set the active session")
+	}
+	if len(context.Clients) != 1 || context.Clients[0] != context.Session {
+		t.Errorf("journey clients = %v, want the launched session %p", context.Clients, context.Session)
+	}
+	if code, err := context.Session.WaitExit(5 * time.Second); err != nil || code != 0 {
+		t.Errorf("launcher exit = %d, %v; want a clean exit from the shell subcommand", code, err)
+	}
+}
+
+func TestPrebuildOwnProjectImageReportsRunnerImageTagFailure(t *testing.T) {
+	root := t.TempDir()
+	projectParent := filepath.Join(root, "not-a-directory")
+	if err := os.WriteFile(projectParent, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	cleanupRecorder := &journeyCleanupRecorder{TB: t}
+	context := &Context{
+		TB: cleanupRecorder, Root: root, Home: t.TempDir(),
+		Project: filepath.Join(projectParent, "project"), Agent: opencode2AgentName,
+	}
+
+	err := StepPrebuildOwnProjectImage().Run(context)
+	if err == nil || !strings.Contains(err.Error(), "resolve runner image cleanup tag") ||
+		!errors.Is(err, syscall.ENOTDIR) {
+		t.Errorf("prebuild error = %v, want the wrapped runner-image identity failure", err)
+	}
+	if len(cleanupRecorder.cleanups) != 0 {
+		t.Errorf("runner-image derivation failure registered %d cleanups, want none", len(cleanupRecorder.cleanups))
 	}
 }
 

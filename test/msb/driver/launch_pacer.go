@@ -30,18 +30,32 @@ func SpaceLaunches(spacing time.Duration) {
 	launches.spacing = spacing
 }
 
-// MustLaunch is MustStartUnderPTY for a launcher run that may start a VM: it waits
-// for the run's turn first (SpaceLaunches).
+// MustLaunch starts a launcher under a pseudo-terminal after waiting for its
+// turn. A start failure is fatal, and the session is registered for tb cleanup.
 func MustLaunch(tb TB, dir string, env []string, argv ...string) *Session {
 	// gomutants:disable-next-line STATEMENT_REMOVE reason="Helper only moves a failure's reported line"
 	tb.Helper()
+	session, err := TryLaunch(dir, env, argv...)
+	if err != nil {
+		tb.Fatalf("start %v under pty: %v", argv, err)
+	}
+	tb.Cleanup(session.Close)
+	return session
+}
+
+// TryLaunch starts a launcher under a pseudo-terminal after waiting for its
+// turn. The caller owns cleanup; a start failure is returned instead of fatal.
+func TryLaunch(dir string, env []string, argv ...string) (*Session, error) {
 	launches.mu.Lock()
 	defer launches.mu.Unlock()
 	//testenv:allow the pacing wait is the purpose; only an msb suite sets a spacing
 	time.Sleep(launches.wait(time.Now()))
-	session := MustStartUnderPTY(tb, dir, env, argv...)
+	session, err := StartUnderPTY(dir, env, argv)
+	if err != nil {
+		return nil, err
+	}
 	launches.started(time.Now())
-	return session
+	return session, nil
 }
 
 // wait is how long a start at now has to wait for its turn; the caller holds mu.

@@ -290,6 +290,14 @@ would re-derive is not redundant code either: dropping it would ignore an error,
   test support therefore fills with `tb.Helper()`/`tb.Fatalf`/mode-literal survivors that no consumer test can kill; moving
   the helper into its consumer as a `*_helpers_test.go` (the `test/scripts` pattern, `specs/testing/shell-script-harnesses.md`)
   deletes the whole family at once rather than triaging each. Prefer the re-home over recording or a linkname-free seam.
+- **`crypto/rand` cannot fail since Go 1.24, so its error branch is unkillable: drop it.** `rand.Read` and `rand.Text`
+  never return an error (the runtime aborts instead), and a seam taking an `io.Reader` only to test a short read keeps a
+  branch production never reaches. The docker journey's run ID became `strings.ToLower(rand.Text())`.
+- **A caller's `return err` after a helper whose error only a direct test can provoke survives; move the caller's
+  outcome into the helper.** `rejectGitMetadata(dir, found func(string) error)` returns the caller's own "found" error,
+  so the callers have no branch left; the helper's own error path is killed directly (an unsearchable ancestor makes
+  `Lstat` fail with `EACCES`). Likewise return the value a later step re-derives (the project's `git.Identity`) instead
+  of resolving it twice, which deletes the second, unreachable error branch.
 - **`--detect-equivalent` compares assembly, not behaviour.** A mutation that is logically equivalent but compiles to
   different code still reports LIVED, and must be closed by hand (delete or record).
 - **A "restore the factory" mutant (`Get = orig` removed from a `t.Cleanup`) needs a type or behavioural check, not a
