@@ -20,6 +20,9 @@ of every deprecation currently in force.
   renamed flag, key, or env var also gives its replacement **higher
   precedence**. A deprecated form is hidden from `--help` and the advertised
   lists but still honored.
+- **Two enumeration sets.** `agent.Names()` is the selectable and validation set
+  and includes deprecated profiles; `agent.AdvertisedNames()` is the user-facing
+  list and excludes them. A new internal enumeration uses `Names()`.
 - **Replacement wins.** The new form always takes precedence; the old form
   resolves only when the new one is unset. Both set together is not an error
   unless a specific pair is ambiguous (then follow the existing per-flag rule).

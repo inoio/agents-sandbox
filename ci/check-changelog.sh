@@ -108,10 +108,11 @@ check_presence() {
 
 # When the PR number is known (CI passes it for pull_request events), the slug of
 # each fragment this changeset adds must equal it. The fragment is often authored
-# before the PR exists, so its slug is a guess (the next number after the highest
-# existing PR); this check is what turns that guess into a gate. Only fragments
-# present in the tree count: the release PR deletes every fragment, and a deleted
-# path (which `git diff --name-only` reports) must not be compared to its number.
+# before the PR exists, so its slug is a guess (the next number after the latest
+# PR or issue; both share one number space); this check is what turns that guess
+# into a gate. Only fragments present in the tree count: the release PR deletes
+# every fragment, and a deleted path (which `git diff --name-only` reports) must
+# not be compared to its number.
 check_pr_slug() {
   local line base slug
   [[ -n "$PR_NUMBER" ]] || return 0

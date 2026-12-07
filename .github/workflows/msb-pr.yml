@@ -1,0 +1,33 @@
+name: msb (pull request)
+
+# The advisory pull-request signal for the KVM-only `msb` suites: the same
+# `msb-suite.yml` body the nightly runs, on every pull request (and only a pull
+# request — it is not a `merge_group` workflow, so the merge queue neither runs
+# it nor waits for it).
+#
+# It is not a required check, so a red run never blocks enqueuing or merging; it
+# exists so a reviewer can see whether a change breaks a real harness before
+# landing it. The workflow holds no write scope: it may only read the suite's
+# BuildKit cache, and that only for a same-repo PR (a fork's read-only token has
+# no `packages` scope, so such a run is uncached instead of failing the login).
+# `ci/check-ci-guards.sh` pins the read-only split.
+on:
+  pull_request:
+
+permissions:
+  contents: read
+
+# A re-pushed PR cancels its superseded suite run rather than paying for both.
+concurrency:
+  group: msb-pr-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  msb:
+    permissions:
+      contents: read
+      packages: read
+    uses: ./.github/workflows/msb-suite.yml
+    with:
+      cache-ref: ${{ github.event.pull_request.head.repo.full_name == github.repository && 'ghcr.io/inoio/agents-sandbox:msb-buildcache' || '' }}
+      cache-write: false

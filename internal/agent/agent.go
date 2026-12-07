@@ -42,8 +42,9 @@ type Deprecated interface {
 }
 
 // VersionAcceptor is implemented by a profile that only accepts releases from
-// part of the version space. A cached latest version that the profile rejects is
-// re-resolved instead of being offered as an upgrade.
+// part of the version space. A latest version the profile rejects — cached or
+// freshly fetched — is re-resolved or deferred instead of being offered as an
+// upgrade.
 type VersionAcceptor interface {
 	AcceptsVersion(version string) bool
 }

@@ -142,7 +142,8 @@ coverage.
 
 | harness | key | how it ends |
 | --- | --- | --- |
-| `opencode`, `opencode2` | `0x04` (Ctrl-D) | their documented `app_exit`; they leave once a tap lands after the TUI has finished coming up |
+| `opencode` | `0x04` (Ctrl-D) | its documented `app_exit`; it leaves once a tap lands after the TUI has finished coming up |
+| `opencode2` | `0x04` (Ctrl-D) | its documented `app.exit`; seeded (below) past the release-highlights dialog, which binds no exit key and otherwise swallows the taps |
 | `pi` | `0x04` (Ctrl-D) | documented `app.exit`; leaves on the first tap |
 | `oh-my-pi` | `0x04` (Ctrl-D) | documented `app.exit`, inherited from pi, which it forks; readied on its no-model startup warning |
 | `claude-code` | `0x03` (Ctrl-C) | seeded past its first-run onboarding (below), it lands on its prompt; repeated presses leave it — its screen announces "Press Ctrl-C again to exit", and three is what a user found; readied on its startup-splash marker |
@@ -177,7 +178,10 @@ the VM home independently of `ProvisionRules`. `claude-code` needs it: its first
 the `~/.claude/settings.json` the agent's rules copy. Current releases stop there at onboarding — a theme picker and a
 workspace-trust dialog — whose only quit key aborts the launch with exit 1, so no quit key could leave the subtest 0.
 The seed sets `hasCompletedOnboarding` and pre-trusts the guest working directory (the project dir is not a repository,
-so it binds at `/workspace`), so claude-code reaches its prompt, where repeated Ctrl-C exits 0.
+so it binds at `/workspace`), so claude-code reaches its prompt, where repeated Ctrl-C exits 0. `opencode2` seeds its CLI
+settings (`.config/opencode/cli.json`, `"highlights": false`) through the manifest too, so both the smoke test and a
+journey get them: a fresh home makes the first start after an update open the release-highlights dialog, whose modal
+keymap binds only Enter and the scrolling keys, so it swallows Ctrl-D and the prompt the journey types.
 
 **Tap until it goes, then assert the exit.** `driver.Quit` taps the harness's key in pairs until the process exits, for at most
 `driver.QuitTimeout` (15s), then asserts exit code 0. The two presses of a pair are one `driver.QuitPressInterval` (400ms) apart, so a

@@ -1,0 +1,272 @@
+name: msb suite
+
+# The body of the KVM-only `msb` suites, shared by the two callers that give it
+# different trust: `msb.yml` (the nightly/dispatch acceptance tier, which may
+# export the suite's BuildKit cache) and `msb-pr.yml` (the advisory pull-request
+# signal, which may only read it). Keeping the steps here means the two tiers
+# cannot drift, and keeping the permissions in the callers means the PR caller
+# never holds a write token.
+#
+# The suites start real microsandbox VMs, so they need KVM, a docker daemon, and
+# network. On a GitHub-hosted runner that means x64 Linux only: the standard
+# ubuntu runners expose /dev/kvm (nested virtualization is undocumented and
+# unsupported there), while the arm64 fleet exposes no KVM and the arm64 macOS
+# runners cannot nest. It drives the same nested-guest make targets the KVM
+# guest drives (`make kvm-run`), so a hosted run and a guest run differ only in
+# the host.
+on:
+  workflow_call:
+    inputs:
+      suite:
+        description: Which suite to run
+        type: string
+        default: both
+      journey:
+        description: Narrow the journeys suite to one journey (exact name, e.g. uc1)
+        type: string
+        default: ""
+      harness:
+        description: Narrow the journeys suite to one harness (exact name, e.g. opencode2)
+        type: string
+        default: ""
+      cache-ref:
+        description: BuildKit registry cache ref to import; empty disables caching
+        type: string
+        default: ""
+      cache-write:
+        description: "Export the cache ref on a main-ref run (requires packages: write in the caller)"
+        type: boolean
+        default: false
+
+# No `permissions:` block: a called workflow's permissions are intersected with,
+# and can only reduce, the caller job's. The callers own the split — the
+# nightly grants `packages: write`, the PR caller only `packages: read` — so
+# declaring `contents: read` here would strip the nightly's export scope, and
+# declaring `packages: write` here would hand it to the PR caller too.
+
+jobs:
+  msb:
+    name: msb (nested)
+    # ubuntu-24.04, the newest x64 image that still exposes /dev/kvm: the
+    # ubuntu-latest image (26.04) has no KVM device, and the arm64 and macOS
+    # fleets expose none either. Its Docker 28 defaults to the legacy moby
+    # worker, so the job enables the containerd image store below — the cache
+    # export needs the containerd worker (see that step).
+    runs-on: ubuntu-24.04
+    # A cold prebuild of twelve runner images plus twelve harness VMs and the
+    # journeys suite is long; the bound is the workflow default (six hours)
+    # rather than a value the suite is expected to approach.
+    timeout-minutes: 360
+    env:
+      # Authenticate the prebuild's agent release resolution against
+      # api.github.com (see `integration` in ci.yml).
+      GH_TOKEN: ${{ github.token }}
+      # The driver forwards these into the launcher `build` child, keyed per
+      # image (test/msb/driver/buildcache.go). The ref is the suite's own
+      # (`:msb-buildcache`, distinct from the integration `:buildcache`), so a
+      # run restores the layers the previous one exported; the first run is
+      # cold. An empty ref crosses nothing, which is how a fork PR runs (its
+      # read-only token has no `packages` scope, so the login would fail).
+      AGENTS_SANDBOX_MSB_IMAGE_CACHE_FROM: ${{ inputs.cache-ref != '' && format('type=registry,ref={0}', inputs.cache-ref) || '' }}
+      # Only the nightly caller passes cache-write, and only a run on
+      # `refs/heads/main` exports (`integration-cache-writer`'s single-writer
+      # model): a dispatch on another ref reads the cache but must not overwrite
+      # what the nightly reads. The PR caller passes false, so no pull request
+      # can write the cache.
+      AGENTS_SANDBOX_MSB_IMAGE_CACHE_TO: ${{ inputs.cache-write && inputs.cache-ref != '' && github.ref == 'refs/heads/main' && format('type=registry,ref={0},mode=max', inputs.cache-ref) || '' }}
+    steps:
+      # The job can hold `packages: write`, and runs repo code via make, so keep
+      # the job token out of .git/config: no step here pushes with git (gh and
+      # docker login use the token via env), so the credential is not needed.
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: .go-version
+          cache: true
+
+      # The BuildKit registry cache export needs the containerd image store:
+      # its worker registers the `registry` cache exporter, while Docker 28's
+      # default legacy moby worker registers only `inline` and fails
+      # `type=registry` with `unknown cache exporter: "registry"`.
+      # ubuntu-24.04 is the one x64 image with /dev/kvm, and it ships the moby
+      # worker, so the store is enabled here explicitly rather than by picking
+      # a newer image (ubuntu-latest has no KVM device at all).
+      #
+      # Only a run that carries a cache ref needs this: an uncached run (a fork
+      # PR, whose read-only token cannot read the cache) passes no spec at all,
+      # so the runner's default worker builds fine and no Docker restart sits
+      # between it and the suite.
+      - name: Enable the containerd image store for the cache exporter
+        if: ${{ inputs.cache-ref != '' }}
+        run: |
+          cfg=/etc/docker/daemon.json
+          work=$(mktemp -d)
+          # Preserve whatever the runner image already configures (log driver,
+          # etc.); only set the feature flag, falling back to a fresh object.
+          if sudo test -s "$cfg"; then
+            sudo cp "$cfg" "$work/daemon.json"
+            jq '.features["containerd-snapshotter"] = true' "$work/daemon.json" >"$work/merged.json"
+          else
+            echo '{"features":{"containerd-snapshotter":true}}' >"$work/merged.json"
+          fi
+          sudo install -m 0644 "$work/merged.json" "$cfg"
+          sudo systemctl restart docker
+          docker info --format 'storage driver: {{.Driver}}'
+
+      # The runner user is not in the `kvm` group, and usermod cannot fix that
+      # mid-job, so open the device to everyone. The gate fails loudly: without
+      # it the suite's driver.Preflight would skip (a green, empty run).
+      #
+      # The device is not on every host: nested virtualization on GitHub-hosted
+      # runners is undocumented and unsupported, and the same ubuntu-24.04 image
+      # has exposed /dev/kvm on some runs and not others, so this gate does
+      # fail a run now and then. Poll briefly for a slow udev trigger, then
+      # dump what the host offers before failing.
+      - name: Enable /dev/kvm
+        run: |
+          # The static_node rule only creates the node if the kvm module is
+          # loaded; load it (and the vendor one) where the host allows it.
+          sudo modprobe kvm 2>/dev/null || true
+          sudo modprobe kvm_intel 2>/dev/null || sudo modprobe kvm_amd 2>/dev/null || true
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' \
+            | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+          for _ in $(seq 1 10); do
+            [ -r /dev/kvm ] && [ -w /dev/kvm ] && break
+            sleep 1
+          done
+          if [ ! -r /dev/kvm ] || [ ! -w /dev/kvm ]; then
+            echo "::error::/dev/kvm is not available on this runner (nested virtualization is unsupported here)"
+            ls -l /dev/kvm 2>&1 || true
+            sudo modprobe kvm 2>&1 || true
+            grep -cE '^vmx|^svm' /proc/cpuinfo 2>/dev/null || true
+            exit 1
+          fi
+          echo "KVM is readable and writable"
+
+      # Install the runtime at the exact version the launcher links, so the
+      # runtime and the SDK cannot skew: the installer's `latest` resolution
+      # drifts ahead of the go.mod pin. The installer is verified against a
+      # repository-pinned SHA-256 rather than the release's own
+      # checksums.sha256, which a substituted release could change in lockstep;
+      # a go.mod bump must update the pin (the step fails loudly on drift). The
+      # installer then verifies the runtime bundle itself. Fetching the version
+      # from go.mod also avoids the anonymous GitHub API `latest` call the
+      # installer would make, which a shared hosted-runner IP can rate-limit.
+      - name: Install the microsandbox runtime
+        env:
+          # SHA-256 of the install.sh release asset for the version pinned by
+          # go.mod's github.com/superradcompany/microsandbox/sdk/go requirement.
+          # A go.mod bump must update this pin (the step fails loudly on drift).
+          MSB_INSTALL_SHA256: 15ca4cdbe18636700ecc23790e21660273c4b891751f9a9a97564cd38d4deeb2
+        run: |
+          set -euo pipefail
+          version=$(go list -m -f '{{.Version}}' github.com/superradcompany/microsandbox/sdk/go)
+          base="https://github.com/superradcompany/microsandbox/releases/download/${version}"
+          work=$(mktemp -d)
+          curl -fsSL "${base}/install.sh" -o "${work}/install.sh"
+          echo "${MSB_INSTALL_SHA256}  ${work}/install.sh" | sha256sum -c --quiet -
+          MSB_INSTALL_VERSION="${version}" sh "${work}/install.sh"
+          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+      - name: Check the host
+        id: host
+        run: |
+          df -h /
+          msb doctor
+
+      # The suite caches 10+ GiB of runner images under MSB_REUSE_ROOT and holds
+      # it for both steps, so the journeys suite rides the smoke suite's image
+      # cache instead of re-transferring every image. The root must not sit under
+      # a group- or other-writable ancestor: microsandbox refuses such a storage
+      # root as vulnerable to path substitution, and the runner image's /opt is
+      # group-writable (the Makefile default /opt/asb-reuse failed with "catalog
+      # ancestor /opt permits path substitution"). $HOME's ancestors are not.
+      - name: Create the standing reuse root
+        run: |
+          echo "MSB_REUSE_ROOT=$HOME/asb-reuse" >> "$GITHUB_ENV"
+          mkdir -p "$HOME/asb-reuse"
+
+      # The prebuild runs with an isolated HOME (driver.IsolatedEnv), so Docker
+      # would look for credentials in the isolated home and export the cache
+      # anonymously (403). Pin DOCKER_CONFIG outside it: the driver preserves
+      # DOCKER_CONFIG, and both the docker login and the launcher's BuildKit
+      # session read the credential from there.
+      - name: Log in to GHCR for the BuildKit cache
+        if: ${{ inputs.cache-ref != '' }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_ACTOR: ${{ github.actor }}
+        run: |
+          echo "DOCKER_CONFIG=$HOME/.docker" >> "$GITHUB_ENV"
+          export DOCKER_CONFIG="$HOME/.docker"
+          echo "$GH_TOKEN" | docker login ghcr.io -u "$GH_ACTOR" --password-stdin
+
+      # The nested-guest profile caps each VM's vCPUs, scales the readiness and
+      # quit ceilings, and holds parallelism at 2: a hosted runner is itself a
+      # guest on a shared host, so the fixed host budgets time out there. The
+      # whole target is retried once on the same warm root, because a
+      # starved host is the common failure and a retry costs only the test
+      # phase; a pass on retry is annotated so the flake stays visible. A
+      # caller can run the journeys suite alone (`suite: journeys`).
+      - name: Harness smoke (retried once)
+        if: ${{ steps.host.outcome == 'success' && inputs.suite != 'journeys' }}
+        run: |
+          umask 022
+          set -o pipefail
+          for attempt in 1 2; do
+            if make test-msb-in-vm 2>&1 | tee "smoke-attempt-${attempt}.log"; then
+              if [ "$attempt" -gt 1 ]; then
+                echo "::warning::test-msb-in-vm passed only on attempt ${attempt}; the first attempt was a host-starvation flake"
+              fi
+              exit 0
+            fi
+            echo "::warning::test-msb-in-vm failed on attempt ${attempt}"
+          done
+          echo "::error::test-msb-in-vm failed on both attempts"
+          exit 1
+
+      # Run even when the smoke step failed, so one run surfaces every broken
+      # journey rather than hiding them behind the smoke result — but only once
+      # the host checks passed, so a missing /dev/kvm or runtime fails the job
+      # instead of launching journeys against a broken host. A caller can skip
+      # it (`suite: smoke`) or narrow it to one cell with the journey/harness
+      # inputs.
+      - name: Harness journeys (retried once)
+        if: ${{ !cancelled() && steps.host.outcome == 'success' && inputs.suite != 'smoke' }}
+        env:
+          JOURNEY: ${{ inputs.journey }}
+          HARNESS: ${{ inputs.harness }}
+        run: |
+          umask 022
+          set -o pipefail
+          # Keep the selectors as data across the make boundary: only the safe
+          # set reaches make, so a crafted input cannot become a make target or
+          # shell word.
+          for selector in "$JOURNEY" "$HARNESS"; do
+            if [[ -n "$selector" && ! "$selector" =~ ^[A-Za-z0-9_-]+$ ]]; then
+              echo "::error::the journey/harness selector contains characters outside [A-Za-z0-9_-]: ${selector}"
+              exit 1
+            fi
+          done
+          for attempt in 1 2; do
+            if make test-msb-journeys-in-vm JOURNEY="$JOURNEY" HARNESS="$HARNESS" 2>&1 | tee "journeys-attempt-${attempt}.log"; then
+              if [ "$attempt" -gt 1 ]; then
+                echo "::warning::test-msb-journeys-in-vm passed only on attempt ${attempt}; the first attempt was a host-starvation flake"
+              fi
+              exit 0
+            fi
+            echo "::warning::test-msb-journeys-in-vm failed on attempt ${attempt}"
+          done
+          echo "::error::test-msb-journeys-in-vm failed on both attempts"
+          exit 1
+
+      - name: Upload the suite logs
+        if: failure()
+        uses: actions/upload-artifact@v7
+        with:
+          name: msb-logs
+          path: "*-attempt-*.log"
+          if-no-files-found: ignore
