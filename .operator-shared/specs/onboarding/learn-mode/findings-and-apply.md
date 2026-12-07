@@ -272,9 +272,11 @@ the finding is refused. It still scopes a secret no user scope declares yet to t
   launchers on different checkouts or agents of the same remote cannot interleave their secret and managed-config
   writes. The plan is rebuilt under the lock, so the declarations and target state it read while the prompt was open
   are the ones it writes against. A rewritten secret re-resolves both the value and the `placeholder` it keeps from its
-  source then, so a placeholder changed while the prompt was open is not written stale. A project-scope write takes no
-  per-slug lock: the trust approvals gate it, and holding the two lock kinds in an unbounded order would risk a
-  deadlock.
+  source then, following the value's rule: a declaration at the source is authoritative, its absent placeholder included,
+  and only a source that declares nothing falls through to the scopes. The binding decision uses that resolved
+  placeholder too, so the binding judged and the note shown are the ones that would be written, and a placeholder changed
+  while the prompt was open is never written stale. A project-scope write takes no per-slug lock: the trust approvals
+  gate it, and holding the two lock kinds in an unbounded order would risk a deadlock.
 - A **report-only** finding (a write that carries only text) makes no machine change: the applier asks nothing and
   records no decline, and every caller that applies findings (the after-run summary and the `config learn` replay)
   prints its evidence and guidance as a warning.
@@ -367,12 +369,15 @@ git history — harden says so and points at rotating the credential.
   moved to `env.secret.yaml`, using the read-back classification ([home
   read-back](home-read-back.md) fact 2): the provider, hosts, and env-var name come from the entry that holds the key,
   never a guessed host. The value is read in memory only to re-write it. The move target is the per-slug user scope, so
-  an inline credential whose env var the per-slug `env.secret.yaml` already declares is reported, not moved: the write
-  would replace the value and host scope the user set there (the same reason C2 reports a generic-scope dangerous
-  secret, whose only target is likewise the per-slug scope). The proposed declaration keeps the placeholder an existing
-  declaration of the env var already carries — a per-slug one over a project one, the project entry counting because C1
-  moves it in the same run — and defaults to `${ENVVAR}` only when none does. A project entry moved by C1 therefore stays
-  compatible with the inline copy, and the guidance names the placeholder that is actually written.
+  an inline credential whose env var the per-slug `env.secret.yaml` already declares is reported without reference
+  guidance, not moved: the write would replace the value and host scope the user set there (the same reason C2 reports a
+  generic-scope dangerous secret, whose only target is likewise the per-slug scope). A scope secret file the parser
+  cannot read supplies no placeholder and never aborts the audit. The proposed declaration keeps the placeholder the
+  first existing declaration of the env var carries — per-slug before project, the project entry counting because C1
+  moves it in the same run — and defaults to `${ENVVAR}` when that declaration carries none or none exists. A
+  generic-scope declaration's token is never borrowed: the write declares the per-slug entry, which would not substitute
+  it. A project entry moved by C1 therefore stays compatible with the inline copy, and the guidance names the
+  placeholder that is actually written.
 
 **A write targets the key's owner.** A launcher-config key is written at the project scope when the project layer
 owns it — `viperconfig.LayerSettingOwner` names the highest-precedence file layer that sets a key — and at the
@@ -381,12 +386,14 @@ shadowed, so the owner rule is what makes the change take effect. A project-scop
 and is reported, never forced when refused.
 
 **C7's reference write is declarative for now.** C7 emits the secret write (the move to `env.secret.yaml`) plus a
-text-only write naming the reference the config should keep: the placeholder the secret write carries (the existing
-declaration's custom one, else `${<ENVVAR>}`), since the finding is harness-agnostic and the declarative write edits no
-config. Choosing the reference form — including a harness's native
-`api_key_env = "<ENVVAR>"` where it does not expand `${VAR}` (kimi) — is a property of the write-back, not the finding.
-The actual agent-config edit lands with the S10 managed-config write-back; the finding shape is shared, but the edit and
-the native form are S10's.
+text-only write naming the reference the config should keep: the placeholder the binding is confirmed or written with
+(the existing declaration's custom one, else `${<ENVVAR>}`), since the finding is harness-agnostic and the declarative
+write edits no config. The step carries its env var (`Write.Reference`), so the applier renders it for the binding it
+actually resolves at plan time rather than the scan's guess: the binding decision and the note of a zero-plan reuse
+re-read the declaration's placeholder, so a token edited between the scan and the apply is the one the user is told to
+keep. Choosing the reference form — including a harness's native `api_key_env = "<ENVVAR>"` where it does not expand
+`${VAR}` (kimi) — is a property of the write-back, not the finding. The actual agent-config edit lands with the S10
+managed-config write-back; the finding shape is shared, but the edit and the native form are S10's.
 
 **The generic user scope is not a file-mode target (R8).** C5 skips `ScopeGenericUser`: the applier's file-mode target
 is only the per-slug user or project scope, and a file mode cannot be shadowed, so a generic-scope finding would

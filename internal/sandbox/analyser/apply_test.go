@@ -3077,12 +3077,65 @@ func TestApplyKeepsTheUsersStepWhenTheSecretIsReused(t *testing.T) {
 	require.Contains(t, results[0].Note, "Replace the inline value.")
 }
 
+// TestApplyReuseNamesTheConfirmedPlaceholder pins that a replayed inline move
+// whose declaration already matches is reported with the placeholder the
+// declaration carries now, not the one the scan proposed: the user copies the
+// token the runtime substitutes.
+func TestApplyReuseNamesTheConfirmedPlaceholder(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	cp := configpaths.Get()
+	scopeDir := cp.UserSlugConfigDir(testSlug)
+	require.NoError(t, envsecret.WriteSecretSpec(scopeDir, "CUSTOM_KEY", envsecret.SecretSpec{
+		Value: "sk-inline", Hosts: []string{"api.openai.com"}, Placeholder: "msb-edited",
+	}))
+	reference := Reference{EnvVar: "CUSTOM_KEY"}
+	finding := Finding{
+		Kind:     KindConfig,
+		Evidence: Evidence{Summary: "static secret CUSTOM_KEY is inline in the managed agent config"},
+		Writes: []Write{
+			{Scope: ScopePerSlugUser, Secret: &SecretWrite{
+				EnvVar: "CUSTOM_KEY", Hosts: []string{"api.openai.com"},
+				Source: filepath.Join(scopeDir, "opencode2", "opencode.jsonc"),
+			}},
+			{Scope: ScopePerSlugUser, Text: reference.Text("${CUSTOM_KEY}"), Reference: &reference},
+		},
+	}
+	ui, _ := interactiveUI()
+	applyOptions := learnedSecretOptions(cp, ui)
+	applyOptions.SecretValue = func(SecretWrite) (string, bool) { return "sk-inline", true }
+	// The declaration's token is what the applier decides and reports on.
+	applyOptions.SecretPlaceholder = func(write SecretWrite) (string, bool) {
+		return envsecret.ParseSecretSpecYAML(
+			filepath.Join(cp.UserSlugConfigDir(testSlug), configpaths.EnvSecretFileName+".yaml"),
+			ui,
+		)[write.EnvVar].Placeholder, true
+	}
+
+	results := Apply([]Finding{finding}, applyOptions)
+
+	require.Equal(t, OutcomeNotApplicable, results[0].Outcome, "%+v", results[0])
+	require.Contains(t, results[0].Note, "the reference msb-edited")
+	require.NotContains(t, results[0].Note, "${CUSTOM_KEY}")
+}
+
+// TestNothingToApplyNoteKeepsATextOnlyReferenceStep pins that a reference step
+// without a resolved binding keeps the finding's own text: only a step carrying a
+// Reference is rendered for the confirmed placeholder, so another caller's text is
+// never rewritten.
+func TestNothingToApplyNoteKeepsATextOnlyReferenceStep(t *testing.T) {
+	require.Equal(t, "nothing to apply; your secret declaration already matches. The secret's own text.",
+		nothingToApplyNote(Finding{Writes: []Write{
+			{Scope: ScopePerSlugUser, Secret: &SecretWrite{EnvVar: "KEY"}},
+			{Scope: ScopePerSlugUser, Text: "The secret's own text."},
+		}}, ApplyOptions{}))
+}
+
 // TestNothingToApplyNoteNamesOnlyTheUsersSteps pins the note of a finding that
 // plans nothing: one without a secret write is reported only, and a reused
 // secret names each non-empty step left to the user, but not a write's own text.
 func TestNothingToApplyNoteNamesOnlyTheUsersSteps(t *testing.T) {
 	require.Equal(t, "nothing to apply; this finding is reported only",
-		nothingToApplyNote(Finding{Writes: []Write{{Scope: ScopePerSlugUser, Text: "Do it."}}}))
+		nothingToApplyNote(Finding{Writes: []Write{{Scope: ScopePerSlugUser, Text: "Do it."}}}, ApplyOptions{}))
 
 	finding := Finding{Writes: []Write{
 		{Scope: ScopePerSlugUser, Secret: &SecretWrite{EnvVar: "KEY"}, Text: "The secret's own text."},
@@ -3091,7 +3144,7 @@ func TestNothingToApplyNoteNamesOnlyTheUsersSteps(t *testing.T) {
 	}}
 
 	require.Equal(t, "nothing to apply; your secret declaration already matches. Replace the inline value.",
-		nothingToApplyNote(finding))
+		nothingToApplyNote(finding, ApplyOptions{}))
 }
 
 // TestLockApplyDestinationIgnoresWritesThatAreNotPerSlugSecrets pins that a

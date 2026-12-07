@@ -2134,6 +2134,62 @@ func TestHardenSecretValueReadsAScopeSource(t *testing.T) {
 	}
 }
 
+// TestConfigHardenToleratesAMalformedScopeSecret pins that a scope secret file the
+// parser cannot read never aborts the audit: the inline credential still yields
+// its finding with the default placeholder, and an unrelated finding is reported.
+func TestConfigHardenToleratesAMalformedScopeSecret(t *testing.T) {
+	initTestProjectDir(t)
+	cmd, ui := setupCommandFixtures(t, cmdConfig, cmdHarden)
+	stubPrepareMSBRuntime(t)
+	acceptEveryFinding(ui)
+	slug := hardenSlug(t, cmd)
+	testutil.WriteFile(t, configpaths.Get().UserSlugConfigDir(slug), configpaths.EnvSecretFileName+".yaml",
+		"BROKEN_KEY: [unterminated\n")
+	agentDir := configpathstest.CreateDir(
+		filepath.Join(configpaths.Get().UserSlugConfigDir(slug), mustOpencode(t).ConfigDirName()),
+	)
+	testutil.WritePath(t, filepath.Join(agentDir, "opencode.jsonc"),
+		`{"provider":{"openai":{"options":{"apiKey":"sk-inline","baseURL":"https://api.openai.com/v1"}}}}`)
+
+	if err := cmd.Execute(); err != nil {
+		t.Fatalf("config harden aborted on a malformed scope secret: %v", err)
+	}
+	joined := strings.Join(ui.InfoCalls, "\n")
+	if !strings.Contains(joined, "the network profile public admits broad egress") {
+		t.Errorf("InfoCalls = %v, want the unrelated finding still reported", ui.InfoCalls)
+	}
+	if !strings.Contains(joined, "skipped static secret OPENAI_API_KEY") {
+		t.Errorf("InfoCalls = %v, want the inline finding still reported", ui.InfoCalls)
+	}
+}
+
+// TestHardenSecretPlaceholderStopsAtTheSourceDeclaration pins that a token from
+// another scope never joins a value from the source: a per-slug declaration
+// without a placeholder keeps the env-var default even when a same-named generic
+// declaration carries a custom token, and only a source that declares nothing
+// falls through to the scopes.
+func TestHardenSecretPlaceholderStopsAtTheSourceDeclaration(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	paths := configpaths.Get()
+	slug := "widget-abc"
+	testutil.WriteFile(t, paths.UserConfigDir(), configpaths.EnvSecretFileName+".yaml",
+		"CUSTOM_TOKEN:\n  value: sk-generic\n  host: api.example\n  placeholder: msb-generic\n")
+	testutil.WriteFile(t, paths.UserSlugConfigDir(slug), configpaths.EnvSecretFileName+".yaml",
+		"CUSTOM_TOKEN:\n  value: sk-per-slug\n  host: api.widget.example\n")
+
+	resolve := hardenSecretPlaceholder(configpaths.ConfigScopes(paths, slug), &termiotest.Mock{})
+
+	source := analyser.SecretWrite{
+		EnvVar: "CUSTOM_TOKEN", Hosts: []string{"api.widget.example"}, Source: paths.UserSlugConfigDir(slug),
+	}
+	if placeholder, ok := resolve(source); ok || placeholder != "" {
+		t.Errorf("source-declared token = %q, %v; want the env-var default (no token)", placeholder, ok)
+	}
+	if placeholder, ok := resolve(analyser.SecretWrite{EnvVar: "CUSTOM_TOKEN"}); !ok || placeholder != "msb-generic" {
+		t.Errorf("source-less token = %q, %v; want the scope walk's msb-generic", placeholder, ok)
+	}
+}
+
 // TestHardenSecretPlaceholderReResolvesTheSource pins that the placeholder a
 // rewrite keeps is read from the source at apply time: the resolver returns the
 // placeholder the source declares now, so the plan rebuilt under the lock never

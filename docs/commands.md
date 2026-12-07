@@ -609,8 +609,11 @@ It audits:
   your managed config from a real session (that surface is experimental; enable it with
   `AGENTS_SANDBOX_EXPERIMENTAL_LEARN_MODE=true` or `experimental.learn-mode: true`).
 - a static secret left inline in a managed agent config → move the value to `env.secret.yaml` and tell you to
-  replace the literal with a reference in the config: that secret's placeholder, which is an existing declaration's
-  custom one when the same credential is already declared (the agent-config edit lands in a later release).
+  replace the literal with a reference in the config: that secret's placeholder, which is a per-slug or project
+  declaration's custom one when that entry carries it, and `${VAR}` otherwise. A move the per-slug secret file already
+  matches makes no change and points at nothing to replace; when that file already declares the credential, the inline
+  secret is reported without guidance, because harden never overwrites the value and host scope you set there (the
+  agent-config edit lands in a later release).
 
 A change to a setting your project owns is written to the project config, which goes through the
 [project-config trust gate]({% link configuration/launcher.md %}#approving-project-config-changes); everything else is

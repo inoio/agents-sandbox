@@ -143,7 +143,7 @@ func applyFinding(finding Finding, opts ApplyOptions) ApplyResult {
 		// C3 with nothing to keep, C4 dropping the last wildcard): it is
 		// reported, not prompted, and nothing is written or declined.
 		result.Outcome = OutcomeNotApplicable
-		result.Note = nothingToApplyNote(finding)
+		result.Note = nothingToApplyNote(finding, opts)
 		return result
 	}
 
@@ -165,18 +165,61 @@ func applyFinding(finding Finding, opts ApplyOptions) ApplyResult {
 
 // nothingToApplyNote explains a finding that plans no write. A secret write
 // plans nothing only when its declaration is reused; a step the finding leaves
-// to the user still has to reach them.
-func nothingToApplyNote(finding Finding) string {
+// to the user still has to reach them, rendered with the binding a reuse actually
+// confirms rather than the one the scan proposed.
+func nothingToApplyNote(finding Finding, opts ApplyOptions) string {
 	if !slices.ContainsFunc(finding.Writes, func(write Write) bool { return write.Secret != nil }) {
 		return "nothing to apply; this finding is reported only"
 	}
 	parts := []string{"nothing to apply; your secret declaration already matches"}
 	for _, write := range finding.Writes {
-		if writeOnlyRendersText(write) && write.Text != "" {
-			parts = append(parts, write.Text)
+		if !writeOnlyRendersText(write) || write.Text == "" {
+			continue
 		}
+		parts = append(parts, confirmedReferenceText(finding, write, opts))
 	}
 	return strings.Join(parts, ". ")
+}
+
+// confirmedReferenceText renders a reference step with the placeholder the scope's
+// file declares for its name now; a step that names no reference keeps its text,
+// and so does one whose name the file no longer declares.
+func confirmedReferenceText(finding Finding, write Write, opts ApplyOptions) string {
+	if write.Reference == nil {
+		return write.Text
+	}
+	placeholder, declared := confirmedSecretPlaceholders(finding, opts)[write.Scope][write.Reference.EnvVar]
+	if !declared {
+		return write.Text
+	}
+	return write.Reference.Text(*placeholder)
+}
+
+// confirmedSecretPlaceholders returns, per scope, the placeholder the scope's
+// secret file declares for each name a secret write names now, which may differ
+// from the one the scan proposed before an edit. A name the file no longer
+// declares is absent, so its step keeps the scan's text. The read is a probe:
+// the reuse was already decided, so its diagnostics are not repeated.
+func confirmedSecretPlaceholders(finding Finding, opts ApplyOptions) map[Scope]map[string]*string {
+	confirmed := make(map[Scope]map[string]*string)
+	for _, write := range finding.Writes {
+		if write.Secret == nil || write.Scope == ScopeProject {
+			continue
+		}
+		specs := envsecret.ParseSecretSpecYAML(
+			filepath.Join(opts.Paths.UserSlugConfigDir(opts.Slug), configpaths.EnvSecretFileName+".yaml"),
+			termio.DiscardLogger(),
+		)
+		spec, declared := specs[write.Secret.EnvVar]
+		if !declared {
+			continue
+		}
+		if confirmed[write.Scope] == nil {
+			confirmed[write.Scope] = make(map[string]*string)
+		}
+		confirmed[write.Scope][write.Secret.EnvVar] = &spec.Placeholder
+	}
+	return confirmed
 }
 
 // applyAcceptedFinding performs an accepted finding's writes. A per-slug finding
@@ -648,7 +691,8 @@ var decideBinding = secretbinding.Decide
 // addition against the user scopes. It returns no plan when every existing
 // declaration of the name already is the binding, so nothing is written, and
 // refuses a different declaration or a new binding that would activate an
-// older reference.
+// older reference. The decision uses the write's resolved placeholder, so the
+// binding judged is the one that would be written.
 func planLearnedSecret(finding Finding, write Write, dir string, opts ApplyOptions) ([]plannedWrite, *refusal) {
 	plan, planRefusal := planSecret(write, dir, opts)
 	if planRefusal != nil {

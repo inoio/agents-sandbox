@@ -600,36 +600,37 @@ func hardenSecretValue(
 	}
 }
 
-// hardenSecretPlaceholder resolves the placeholder a rewritten secret keeps from
-// the declaration the plan is rebuilt against at apply time, so a placeholder
-// changed while the prompt was open is not written stale. It mirrors
-// hardenSecretValue's source-then-scopes lookup.
+// hardenSecretPlaceholder resolves the placeholder a rewritten secret keeps,
+// following the same rule as hardenSecretValue so token and value stay one
+// declaration's: a declaration at the finding's source is authoritative, its
+// absent placeholder included (the env-var default applies), and only when the
+// source declares nothing does the scope walk resolve one.
 func hardenSecretPlaceholder(
 	scopes []configpaths.ConfigScope,
 	ui termio.Logger,
 ) func(analyser.SecretWrite) (string, bool) {
 	return func(write analyser.SecretWrite) (string, bool) {
-		if placeholder, ok := placeholderFromSource(write.Source, write.EnvVar, ui); ok {
-			return placeholder, true
+		if placeholder, declared := declaredPlaceholderFromSource(write.Source, write.EnvVar, ui); declared {
+			return placeholder, placeholder != ""
 		}
 		return placeholderFromScopes(scopes, write.EnvVar, ui)
 	}
 }
 
-// placeholderFromSource returns the placeholder declared at a finding's source.
-// A source that is not a scope directory declares none: prompt text and guidance
-// never name an inline credential's env var as a reference macro, so the
-// site-controlled file is not parsed that way.
-func placeholderFromSource(source, envVar string, ui termio.Logger) (string, bool) {
+// declaredPlaceholderFromSource returns the placeholder declared at a finding's
+// source and whether that source declares env var at all. A source that is not a
+// scope directory declares nothing: prompt text and guidance never name an inline
+// credential's env var as a reference macro, so the site-controlled file is not
+// parsed that way.
+func declaredPlaceholderFromSource(source, envVar string, ui termio.Logger) (string, bool) {
 	if source == "" {
 		return "", false
 	}
 	if info, err := os.Stat(source); err != nil || !info.IsDir() {
 		return "", false
 	}
-	specs := envsecret.ParseSecretSpecYAML(filepath.Join(source, configpaths.EnvSecretFileName+".yaml"), ui)
-	placeholder := specs[envVar].Placeholder
-	return placeholder, placeholder != ""
+	declaration, declared := secretDeclarationAtSource(source, envVar, ui)
+	return declaration.Placeholder, declared
 }
 
 // placeholderFromScopes returns the placeholder of the highest-precedence scope
@@ -659,12 +660,20 @@ func secretValueFromSource(source, envVar string, ui termio.Logger) (string, boo
 	if !info.IsDir() {
 		return inlineCredentialValueInFile(source, envVar)
 	}
-	specs := envsecret.ParseSecretSpecYAML(filepath.Join(source, configpaths.EnvSecretFileName+".yaml"), ui)
-	spec, declared := specs[envVar]
+	spec, declared := secretDeclarationAtSource(source, envVar, ui)
 	if !declared {
 		return "", false
 	}
 	return spec.Value, true
+}
+
+// secretDeclarationAtSource returns the spec a scope directory's env.secret.yaml
+// declares for envVar and whether it declares the name, so a value and a
+// placeholder resolve from one parse with the same presence rule.
+func secretDeclarationAtSource(source, envVar string, ui termio.Logger) (envsecret.SecretSpec, bool) {
+	specs := envsecret.ParseSecretSpecYAML(filepath.Join(source, configpaths.EnvSecretFileName+".yaml"), ui)
+	spec, declared := specs[envVar]
+	return spec, declared
 }
 
 // secretValueFromScopes returns the literal value of envVar from the highest-

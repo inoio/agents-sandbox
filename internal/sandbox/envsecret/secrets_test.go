@@ -2,6 +2,7 @@ package envsecret
 
 import (
 	"maps"
+	"os"
 	"path/filepath"
 	"reflect"
 	"slices"
@@ -158,6 +159,26 @@ func TestParseSecretSpecYAMLMultilineValue(t *testing.T) {
 	want := "line1\nline2\n"
 	if got != want {
 		t.Errorf("multiline value = %q, want %q", got, want)
+	}
+}
+
+// TestParseSecretSpecYAMLToleratesANilLogger pins that a caller that only probes
+// a file's contents can pass no logger: a malformed file yields no specs instead
+// of a panic, and a readable one still parses.
+func TestParseSecretSpecYAMLToleratesANilLogger(t *testing.T) {
+	dir := t.TempDir()
+	malformed := filepath.Join(dir, "malformed", "env.secret.yaml")
+	_ = os.MkdirAll(filepath.Dir(malformed), 0o750)
+	testutil.WritePath(t, malformed, "{ not valid yaml\n")
+	if specs := ParseSecretSpecYAML(malformed, nil); specs != nil {
+		t.Errorf("malformed file with a nil logger = %#v, want no specs", specs)
+	}
+
+	valid := filepath.Join(dir, "valid", "env.secret.yaml")
+	_ = os.MkdirAll(filepath.Dir(valid), 0o750)
+	testutil.WritePath(t, valid, "FOO:\n  value: v\n  host: h.example\n")
+	if specs := ParseSecretSpecYAML(valid, nil); specs["FOO"].Value != "v" {
+		t.Errorf("valid file with a nil logger = %#v, want FOO", specs)
 	}
 }
 

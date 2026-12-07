@@ -143,6 +143,9 @@ func ParseSecretSpecLegacy(filename string, ui termio.Logger) map[string]SecretS
 // readSecretFile reads a secret file, warning about one that is too large or
 // changed since the project config was approved.
 func readSecretFile(filename string, ui termio.Logger) ([]byte, bool) {
+	if ui == nil {
+		ui = termio.DiscardLogger()
+	}
 	data, err := projectguard.ReadFile(filename, configread.ReadFile)
 	if err != nil {
 		if errors.Is(err, configread.ErrTooLarge) || errors.Is(err, projectguard.ErrNotApproved) {
@@ -193,6 +196,9 @@ func ParseSecretSpecYAML(filename string, ui termio.Logger) map[string]SecretSpe
 
 // ParseSecretSpecYAMLData parses the YAML secret file data read from filename.
 func ParseSecretSpecYAMLData(filename string, data []byte, ui termio.Logger) map[string]SecretSpec {
+	if ui == nil {
+		ui = termio.DiscardLogger()
+	}
 	specs := make(map[string]SecretSpec)
 	if err := yaml.Unmarshal(data, &specs); err != nil {
 		ui.Warnf("Parsing secret file '%s' as YAML: %v", filename, err)

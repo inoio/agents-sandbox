@@ -109,6 +109,9 @@ type Write struct {
 	// Text is the user-facing sentence the applier renders in the accept
 	// prompt, beside the finding's evidence. It never carries a secret value.
 	Text string
+	// Reference marks a declarative step rendered for the binding's placeholder
+	// (Text is its default), nil otherwise.
+	Reference *Reference
 }
 
 // FileModeWrite changes the mode of one of the scope's known files. It targets
@@ -167,6 +170,21 @@ type SecretWrite struct {
 	// from its inline credential). It identifies a location, never a value. It
 	// is empty for a session proposal, whose value the home read-back resolves.
 	Source string
+}
+
+// Reference is a declarative step that tells the user which placeholder to keep
+// in an agent config in place of a literal credential. Its text is rendered for
+// the placeholder the binding is confirmed or written with, never for the one the
+// scan guessed, so a token the user copies is the one the runtime substitutes.
+type Reference struct {
+	// EnvVar is the secret the reference names.
+	EnvVar string
+}
+
+// Text renders the step for placeholder.
+func (r Reference) Text(placeholder string) string {
+	return "In the agent config, replace the literal value with the reference " +
+		placeholder + "; the runtime substitutes it for the declared hosts."
 }
 
 // Finding is one proposed change with the evidence that justifies it. Its

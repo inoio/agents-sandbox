@@ -373,7 +373,7 @@ func (f ConfigFacts) inlineConfigFindings() []Finding {
 		for _, name := range names {
 			findings = append(
 				findings,
-				inlineConfigFindingsInScope(scope, f.Scopes, scope.AgentConfigDir(name), declared)...,
+				inlineConfigFindingsInScope(scope, f.Scopes, f.Logger, scope.AgentConfigDir(name), declared)...,
 			)
 		}
 	}
@@ -405,26 +405,27 @@ func (f ConfigFacts) perSlugSecretEnvVars() map[string]bool {
 
 // prominentPlaceholder is C7's placeholder resolver: the placeholder an existing
 // declaration of envVar already carries. A per-slug declaration wins over a
-// project one, as a per-slug entry takes precedence, and a project entry's
-// placeholder counts because C1 moves that entry into the per-slug scope in the
-// same run. The proposed write keeps the value and hosts the credential declares,
-// so the entry a move or narrowing of the same credential produced is compatible
-// with it. The default env-var placeholder is returned when no declaration
-// carries one.
-func prominentPlaceholder(scopes []configpaths.ConfigScope, envVar string) string {
-	var projectPlaceholder string
-	for _, scope := range scopes {
-		placeholder := envsecret.ParseSecretSpecYAML(scope.EnvSecretYAMLFile(), nil)[envVar].Placeholder
-		if placeholder == "" {
-			continue
+// project one, as a per-slug entry takes precedence, and a project entry counts
+// because C1 moves that entry into the per-slug scope in the same run. The first
+// declaration found is authoritative, its absent placeholder included: the write
+// re-declares the value and hosts the credential declares, so a generic
+// declaration's token would name a secret that does not actually substitute
+// here. The default env-var placeholder is used when no per-slug or project entry
+// declares the name. A declaration the parse cannot confirm yields the default
+// too, so a malformed file never aborts the audit.
+func prominentPlaceholder(scopes []configpaths.ConfigScope, envVar string, logger termio.Logger) string {
+	for _, kind := range []configpaths.ScopeKind{configpaths.ScopePerSlugUser, configpaths.ScopeProject} {
+		for _, scope := range scopes {
+			if scope.Kind != kind {
+				continue
+			}
+			if spec, declared := envsecret.ParseSecretSpecYAML(scope.EnvSecretYAMLFile(), logger)[envVar]; declared {
+				if spec.Placeholder != "" {
+					return spec.Placeholder
+				}
+				return envsecret.PlaceholderFor(envVar)
+			}
 		}
-		if scope.Kind != configpaths.ScopeProject {
-			return placeholder
-		}
-		projectPlaceholder = placeholder
-	}
-	if projectPlaceholder != "" {
-		return projectPlaceholder
 	}
 	return envsecret.PlaceholderFor(envVar)
 }
@@ -439,6 +440,7 @@ func prominentPlaceholder(scopes []configpaths.ConfigScope, envVar string) strin
 func inlineConfigFindingsInScope(
 	scope configpaths.ConfigScope,
 	scopes []configpaths.ConfigScope,
+	logger termio.Logger,
 	dir string,
 	declared map[string]bool,
 ) []Finding {
@@ -463,7 +465,7 @@ func inlineConfigFindingsInScope(
 			continue
 		}
 		for _, credential := range readback.InlineCredentialsIn(path, data) {
-			if finding, ok := inlineConfigFinding(scope, scopes, credential, declared); ok {
+			if finding, ok := inlineConfigFinding(scope, scopes, logger, credential, declared); ok {
 				findings = append(findings, finding)
 			}
 		}
@@ -482,6 +484,7 @@ func inlineConfigFindingsInScope(
 func inlineConfigFinding(
 	scope configpaths.ConfigScope,
 	scopes []configpaths.ConfigScope,
+	logger termio.Logger,
 	credential readback.Credential,
 	declared map[string]bool,
 ) (Finding, bool) {
@@ -513,16 +516,17 @@ func inlineConfigFinding(
 			EnvVar:      credential.EnvVar,
 			Provider:    credential.Provider,
 			Hosts:       hosts,
-			Placeholder: prominentPlaceholder(scopes, credential.EnvVar),
+			Placeholder: prominentPlaceholder(scopes, credential.EnvVar, logger),
 			Source:      credential.Source,
 		},
 		Text: "This moves the value to env.secret.yaml at the per-slug user scope.",
 	}
+	reference := Reference{EnvVar: credential.EnvVar}
 	//exhaustruct:ignore // the reference write carries only its scope and text
 	referenceWrite := Write{
-		Scope: scopeWriteScope(scope.Kind),
-		Text: "In the agent config, replace the literal value with the reference " +
-			secretWrite.Secret.Placeholder + "; the runtime substitutes it for the declared hosts.",
+		Scope:     scopeWriteScope(scope.Kind),
+		Text:      reference.Text(secretWrite.Secret.Placeholder),
+		Reference: &reference,
 	}
 	//exhaustruct:ignore // EvidenceHash is stamped by ConfigFindings
 	return Finding{Evidence: evidence, Writes: []Write{secretWrite, referenceWrite}, Kind: KindConfig}, true

@@ -467,6 +467,43 @@ func TestConfigFindingsInlineSecretTakesThePerSlugPlaceholderOverTheProjectOne(t
 		"another env var's per-slug placeholder must not be borrowed")
 }
 
+// TestConfigFindingsToleratesAMalformedScopeSecret pins that resolving an inline
+// credential's placeholder never aborts the audit: a scope file the parser cannot
+// read yields the default placeholder, and the unrelated inline finding is still
+// produced.
+func TestConfigFindingsToleratesAMalformedScopeSecret(t *testing.T) {
+	f := configFacts(t, &viperconfig.Config{Agent: "opencode"})
+	writeSecretFile(t, f.Paths.UserSlugConfigDir(testSlug), "BROKEN_KEY: [unterminated\n")
+	dir := filepath.Join(f.Paths.UserSlugConfigDir(testSlug), "opencode")
+	require.NoError(t, os.MkdirAll(dir, 0o750))
+	testutil.WriteFile(t, dir, "opencode.jsonc",
+		`{"provider":{"openai":{"options":{"apiKey":"sk-inline","baseURL":"https://api.openai.com/v1"}}}}`)
+
+	findings := ConfigFindings(f)
+
+	finding := findingWithSecretFor(t, findings, "OPENAI_API_KEY")
+	secret := secretWriteFor(t, finding, false)
+	require.Equal(t, "${OPENAI_API_KEY}", secret.Secret.Placeholder,
+		"an unparseable declaration supplies no custom placeholder")
+}
+
+// TestProminentPlaceholderIgnoresAGenericDeclaration pins C7's placeholder order:
+// a generic-scope declaration's token is never borrowed, because the write
+// declares the per-slug entry the inline credential resolves against; a
+// declaration found first is authoritative, its absent placeholder included.
+func TestProminentPlaceholderIgnoresAGenericDeclaration(t *testing.T) {
+	f := configFacts(t, &viperconfig.Config{Agent: "opencode"})
+	writeSecretFile(t, f.Paths.UserConfigDir(),
+		"CUSTOM_KEY:\n  value: sk-generic\n  host: api.example\n  placeholder: msb-generic\n")
+
+	require.Equal(t, "${CUSTOM_KEY}", prominentPlaceholder(f.Scopes, "CUSTOM_KEY", f.Logger),
+		"a generic declaration must not supply a per-slug binding's placeholder")
+
+	writeSecretFile(t, f.Paths.ProjectConfigDir(), "CUSTOM_KEY:\n  value: sk-project\n  host: api.example\n")
+	require.Equal(t, "${CUSTOM_KEY}", prominentPlaceholder(f.Scopes, "CUSTOM_KEY", f.Logger),
+		"a project entry that declares the name is authoritative, even without a placeholder")
+}
+
 // TestConfigFindingsReportsAnInlineCredentialThePerSlugScopeAlreadyDeclares pins
 // that C7 does not move an inline credential whose env var the per-slug secret
 // file already declares: C7's only secret target is the per-slug scope, so the
@@ -723,7 +760,7 @@ func TestInlineConfigFindingsInScopeSkipsDirectories(t *testing.T) {
 	dir := t.TempDir()
 	require.NoError(t, os.MkdirAll(filepath.Join(dir, "nested"), 0o750))
 
-	require.Empty(t, inlineConfigFindingsInScope(scope, []configpaths.ConfigScope{scope}, dir, nil))
+	require.Empty(t, inlineConfigFindingsInScope(scope, []configpaths.ConfigScope{scope}, nil, dir, nil))
 }
 
 // TestInlineConfigFindingRejectsAnIncompleteCredential pins that a credential
@@ -733,7 +770,7 @@ func TestInlineConfigFindingRejectsAnIncompleteCredential(t *testing.T) {
 	f := configFacts(t, &viperconfig.Config{Network: network.Policy{Profiles: []network.Profile{network.ProfileNone}}})
 	scope := f.Scopes[len(f.Scopes)-1]
 
-	_, ok := inlineConfigFinding(scope, []configpaths.ConfigScope{scope}, readback.Credential{}, nil)
+	_, ok := inlineConfigFinding(scope, []configpaths.ConfigScope{scope}, nil, readback.Credential{}, nil)
 
 	require.False(t, ok, "an empty credential cannot be moved to env.secret.yaml")
 }
@@ -858,6 +895,7 @@ func TestInlineConfigFindingsInScopeReturnsNothingWhenTheDirCannotBeRead(t *test
 		inlineConfigFindingsInScope(
 			scope,
 			[]configpaths.ConfigScope{scope},
+			nil,
 			filepath.Join(t.TempDir(), "missing"),
 			nil,
 		),
@@ -875,7 +913,7 @@ func TestInlineConfigFindingsInScopeSkipsALoginStore(t *testing.T) {
 	testutil.WriteFile(t, dir, "auth.json",
 		`{"provider":{"openai":{"options":{"apiKey":"sk-inline","baseURL":"https://api.openai.com/v1"}}}}`)
 
-	findings := inlineConfigFindingsInScope(scope, []configpaths.ConfigScope{scope}, dir, nil)
+	findings := inlineConfigFindingsInScope(scope, []configpaths.ConfigScope{scope}, nil, dir, nil)
 
 	require.Empty(t, findings, "a login store is never read as a managed config")
 }
@@ -893,7 +931,7 @@ func TestInlineConfigFindingsInScopeProcessesEveryEntry(t *testing.T) {
 	testutil.WriteFile(t, dir, "c-opencode.jsonc",
 		`{"provider":{"openai":{"options":{"apiKey":"sk-inline","baseURL":"https://api.openai.com/v1"}}}}`)
 
-	findings := inlineConfigFindingsInScope(scope, []configpaths.ConfigScope{scope}, dir, nil)
+	findings := inlineConfigFindingsInScope(scope, []configpaths.ConfigScope{scope}, nil, dir, nil)
 
 	require.Len(t, findings, 1)
 	require.Contains(t, findings[0].Evidence.Summary, "OPENAI_API_KEY")
@@ -927,7 +965,7 @@ func TestInlineConfigFindingRequiresEachField(t *testing.T) {
 		{name: "no value", credential: without(func(c *readback.Credential) { c.Value = "" })},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			_, ok := inlineConfigFinding(scope, []configpaths.ConfigScope{scope}, tc.credential, nil)
+			_, ok := inlineConfigFinding(scope, []configpaths.ConfigScope{scope}, nil, tc.credential, nil)
 			require.Equal(t, tc.wantOK, ok)
 		})
 	}
