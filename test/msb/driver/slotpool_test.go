@@ -230,6 +230,32 @@ func TestSlotPoolGatesOnAMemoryDecreaseAfterAGrant(t *testing.T) {
 	}
 }
 
+// TestSlotPoolRefusesOnlyAnEmptyPool pins that the refusal consults the pool at
+// the moment of the decision: a slot a peer took after the failed attempt can
+// still be released, so its waiter must wait instead of failing.
+func TestSlotPoolRefusesOnlyAnEmptyPool(t *testing.T) {
+	memory := scriptedMemoryMiB(3 * 1024)
+	pool := newTestSlotPool(t, 4, memory)
+
+	if err := pool.emptyPoolRefusal(); !errors.Is(err, ErrMemoryGate) {
+		t.Fatalf("empty pool refusal = %v, want ErrMemoryGate", err)
+	}
+
+	memory.set(9 * 1024)
+	release := mustAcquire(t, pool)
+	memory.set(3 * 1024)
+	if err := pool.emptyPoolRefusal(); err != nil {
+		t.Fatalf("refusal with a slot held = %v, want the wait to go on", err)
+	}
+
+	release()
+	// A fresh release's VM memory is still on its way back, so refusing now
+	// would fail a waiter the reclaim window can still serve.
+	if err := pool.emptyPoolRefusal(); err != nil {
+		t.Fatalf("refusal right after a release = %v, want the wait to go on", err)
+	}
+}
+
 func TestSlotPoolRefusesImmediatelyWhenNothingFits(t *testing.T) {
 	pool := newTestSlotPool(t, 4, scriptedMemoryMiB(3*1024))
 
@@ -351,7 +377,7 @@ func TestSlotPoolRefusesAfterTheReclaimWindowWithSlotsHeld(t *testing.T) {
 // the sample, not burn the whole wait budget.
 func TestSlotPoolRefusesAfterTheReclaimWindow(t *testing.T) {
 	memory := scriptedMemoryMiB(9 * 1024)
-	pool := newSlotPool(4, memory.source, 200*time.Millisecond, t.Logf)
+	pool := newSlotPool(4, memory.source, 5*time.Second, t.Logf)
 	pool.reclaim = 50 * time.Millisecond
 	pool.poll = 5 * time.Millisecond
 

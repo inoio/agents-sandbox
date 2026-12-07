@@ -103,8 +103,9 @@ timeout factor, and the parallel count sized to the VM's memory. The repo's trac
 memory sizes are equivalent for tuning; 16 GiB measured ~98 s at 4, against ~116–124 s at 2–3 on
 8 GiB). The value is a cap on the harness count, not a promise of it: each harness is still admitted by the
 suite's memory gate, which grants a slot only while the VM's available memory fits another smoke VM's 1.5 GiB
-working set after the 2 GiB host reserve, so an 8 GiB VM runs 2 and a 12–16 GiB one gets 4 when the memory is
-actually free. The launcher bakes these values into a VM when it is created, and it reads them from the bare
+working set after the 2 GiB host reserve and one working set for each slot already held, so an 8 GiB VM runs 2
+and a 16 GiB one gets 4; a 12 GiB one gets 3, because the gate keeps a held VM's full working set reserved even
+while the sample shows only its current use. The launcher bakes these values into a VM when it is created, and it reads them from the bare
 root's project config: `/workspace/.agents-sandbox/env`, which this layout symlinks to the `config`
 worktree's copy — not from the worktree you launch in. Put the values in that file first, then recreate
 the VM (or let the launcher replace it); end any other attached client first, since the launcher then

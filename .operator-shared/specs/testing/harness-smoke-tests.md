@@ -268,9 +268,13 @@ configuration or state. Each run creates one temp root, shared by all subtests, 
   one. The limit is how many harnesses would be *useful*; it is an upper bound, not a safety limit. Each subtest (and
   each journey cell, via `runHarnessCell`) calls `(*driver.SlotPool).Acquire`, which re-reads the host's memory
   (`sysinfo.AvailableMemoryMiB`, falling back to `TotalMemoryGiB`) and grants only while
-  `available − HarnessHostReserveMiB ≥ SmokeWorkingSetMiB × (granted+1)`, so a host whose memory tightens mid-run (another
-  process, a VM that grew past its assumed working set) gets fewer concurrent harnesses instead of a VM started into an
-  OOM; on a quiet host the limit wins and the run is unchanged. A refusal is named (`driver.ErrMemoryGate`, with the
+  `available − HarnessHostReserveMiB ≥ SmokeWorkingSetMiB × (granted+1)`, reserving a working set for every held slot as well
+  as the candidate: the sample already counts each running VM's current use, but a held VM may still grow toward its
+  working set, so the full set stays reserved for it and a host whose VMs sit well below their peak admits one fewer than
+  current use alone would allow — the safe direction. A host whose memory tightens mid-run (another process, a VM that grew
+  past its assumed working set) gets fewer concurrent harnesses instead of a VM started into an OOM, and on a quiet host
+  the limit wins and the run is unchanged. A host with no available figure (macOS reports none) falls back to total memory
+  and cannot see pressure there. A refusal is named (`driver.ErrMemoryGate`, with the
   observed and needed MiB). With nothing held and no recent release, an `Acquire` refuses immediately — no release could free memory for
   one VM. A release does not free memory at once, though: a smoke VM is created detached and outlives its launcher, and the runtime only
   stops it after its idle timeout, or later still while the session reaper sees a client keep the VM busy, so the sample right after a release still counts the released VM. The pool therefore keeps sampling

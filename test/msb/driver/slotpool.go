@@ -115,7 +115,12 @@ func (p *SlotPool) Acquire() (func(), error) {
 			}
 			reclaim := p.reclaimRemaining()
 			if reclaim <= 0 {
-				return nil, p.gateError("cannot fit one smoke VM")
+				// The retry may have lost the free slot to a peer: that slot's
+				// release can still free memory, so only refuse an empty pool.
+				if err := p.emptyPoolRefusal(); err != nil {
+					return nil, err
+				}
+				continue
 			}
 			// A recent release's VM memory is still on its way back. Sample
 			// again before the window ends, and let a concurrent grant-and-
@@ -167,6 +172,19 @@ func (p *SlotPool) blockedState() (int, chan struct{}) {
 	return p.granted, p.notify
 }
 
+// emptyPoolRefusal reports why an empty pool cannot admit a VM, or nil when a
+// slot was granted, or a release landed, after the failed attempt: either can
+// still free memory, so its waiter must go on waiting rather than fail.
+func (p *SlotPool) emptyPoolRefusal() error {
+	if p.reclaimRemaining() > 0 {
+		return nil
+	}
+	if held, _ := p.blockedState(); held > 0 {
+		return nil
+	}
+	return p.gateError("cannot fit one smoke VM")
+}
+
 // reclaimRemaining is how long the pool still waits for a released cell's VM
 // memory: the reclaim window measured from the last release, or zero when no
 // release is recent enough — including when there never was one.
@@ -179,7 +197,13 @@ func (p *SlotPool) reclaimRemaining() time.Duration {
 	return max(p.lastRelease.Add(p.reclaim).Sub(p.now()), 0)
 }
 
-// tryGrant takes a slot when the limit and the host's memory allow it.
+// tryGrant takes a slot when the limit and the host's memory allow it. The check
+// reserves a working set for every held slot and one for the candidate: the
+// sample already counts each running VM's current use, but a held VM may still
+// grow toward its working set, so reserving the full set for it is what keeps a
+// later grant from starting a VM into an OOM. The cost is conservative: a host
+// whose VMs sit well below their peak admits one fewer than current use alone
+// would allow, which is the safe direction.
 func (p *SlotPool) tryGrant() bool {
 	p.mu.Lock()
 	defer p.mu.Unlock()

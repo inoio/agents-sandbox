@@ -9,7 +9,7 @@ read_if: Executing or resuming the msb slot-pool work; changing `driver.HarnessC
 
 **Goal:** Replace the one-shot parallel-harness count with a pool that admits each subtest only when the host's free memory can still hold another smoke VM's working set, while the environment's `AGENTS_SANDBOX_MSB_PARALLEL` (or the CPU/load bound) stays the upper limit.
 
-**Architecture:** The existing `HarnessConcurrency()` keeps its meaning as the cap — it is the measured sweet spot, not a safety limit — and a new `driver.SlotPool` gates each acquisition against live memory. A grant is refused immediately when no slot is held and one cannot fit (the box is genuinely too small), and waits for a release when other harnesses are running. Both the startup smoke and the journeys suite take slots from the pool instead of a fixed-size channel.
+**Architecture:** The existing `HarnessConcurrency()` keeps its meaning as the cap — it is the measured sweet spot, not a safety limit — and a new `driver.SlotPool` gates each acquisition against live memory. A grant is refused immediately when no slot is held, no recent release's memory is still coming back, and one cannot fit (the box is genuinely too small), and waits for a release — or for a released VM's memory to be reclaimed — when other harnesses are running. Both the startup smoke and the journeys suite take slots from the pool instead of a fixed-size channel.
 
 **Tech Stack:** Go, `internal/sysinfo` for `MemAvailable`, `testing` with a fake memory source.
 
@@ -18,8 +18,8 @@ read_if: Executing or resuming the msb slot-pool work; changing `driver.HarnessC
 ## Design
 
 - **Two limits, different jobs.** The cap (`HarnessConcurrency()`: the explicit override, else the CPU/load and start-memory heuristic) says *how many would be useful*; the gate says *how many are safe right now*. On a quiet host the cap wins and the run is unchanged. When memory tightens (another process, a VM that grew past its assumed working set), the gate grants fewer instead of starting a VM into an OOM.
-- **Grant rule.** Admit when `granted < cap` and `availableMiB - HarnessHostReserveMiB >= SmokeWorkingSetMiB * (granted+1)`. `availableMiB` is re-read at every grant; `SmokeWorkingSetMiB` (1536) and `HarnessHostReserveMiB` (2048) stay the existing constants, so the arithmetic matches today's heuristic. A host that reports no available figure (macOS) falls back to total memory, as `harnessMemoryMiB` already does.
-- **Refusal is named, not an OOM.** If nothing is granted and one slot cannot fit, `Acquire` fails at once with `ErrMemoryGate` and the observed numbers. If slots are granted, it waits for a release and re-checks, bounded by a wait budget (30 min, injectable for tests) so a wedged harness cannot hang the pool forever.
+- **Grant rule.** Admit when `granted < cap` and `availableMiB - HarnessHostReserveMiB >= SmokeWorkingSetMiB * (granted+1)`, reserving a working set for every held slot as well as the candidate: the sample already counts each running VM's current use, but a held VM may still grow toward its working set, so a host whose VMs sit well below their peak admits one fewer than current use alone would allow — the safe direction. `availableMiB` is re-read at every grant; `SmokeWorkingSetMiB` (1536) and `HarnessHostReserveMiB` (2048) stay the existing constants, so the arithmetic matches today's heuristic. A host that reports no available figure (macOS) falls back to total memory, as `harnessMemoryMiB` already does, and cannot see memory pressure there.
+- **Refusal is named, not an OOM.** If nothing is granted, no reclaim window remains, and one slot cannot fit, `Acquire` fails at once with `ErrMemoryGate` and the observed numbers. If slots are granted, or a recent release's VM memory is still on its way back, it waits — re-sampling memory during the reclaim window — and re-checks, bounded by a wait budget (30 min, injectable for tests) so a wedged harness cannot hang the pool forever.
 - **No new knob.** `AGENTS_SANDBOX_MSB_PARALLEL` becomes "at most this many", and the docs say so. CI's 2 and the dev VM's 4 are unchanged; a smaller/loaded VM simply gets fewer grants without a second variable.
 - **Scope.** `test/msb/startup` and `test/msb/journeys` both acquire from the same `*SlotPool` type, each suite constructing its own pool. `internal/sandbox/msb` starts its own single VM and does not use the pool.
 
@@ -83,7 +83,7 @@ func NewSlotPool(cap int) *SlotPool // wires sysinfo and logf=t.Logf-compatible 
 func (p *SlotPool) Acquire() (func(), error)
 ```
 
-`Acquire` loops under the mutex: grant when `granted < cap` and the memory test holds (increment, log `memory gate: slot %d/%d (available %d MiB)`); return `ErrMemoryGate` when `granted == 0` and one cannot fit; otherwise wait on the notification channel or a single wait-budget timer. `release` decrements once (`sync.Once`) and closes+replaces `notify`. Default wait `30 * time.Minute`; unexported constructor overrides it.
+`Acquire` loops under the mutex: grant when `granted < cap` and the memory test holds (increment, log `memory gate: slot %d/%d (available %d MiB)`); return `ErrMemoryGate` when `granted == 0`, no reclaim window remains, and one cannot fit; otherwise wait on the notification channel, a reclaim-window poll, or a single wait-budget timer. `release` decrements once (`sync.Once`) and closes+replaces `notify`. Default wait `30 * time.Minute`; unexported constructor overrides it.
 
 Run `go test ./test/msb/driver/ -run TestSlotPool -race -count=1` — expect PASS.
 
