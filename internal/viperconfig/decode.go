@@ -99,26 +99,16 @@ func durationDecodeHook() mapstructure.DecodeHookFunc {
 	}
 }
 
-// decodeNotify reads the notify: section from dotted viper keys. It returns an
-// inactive config when no notify key is set; otherwise channels are read as-is
-// and triggers default to true. The done-subtree toggles default to false: only
-// a fully-at-rest session alerts.
+// decodeNotify reads the notify: section from dotted viper keys over
+// notify.DefaultConfig: a key that is not set keeps its default.
 func decodeNotify(v *viper.Viper) NotifyConfig {
-	cfg := NotifyConfig{Audio: notify.AudioOff}
-	if !v.IsSet(keyNotifyDesktop) && !v.IsSet(keyNotifyAudio) &&
-		!v.IsSet(keyNotifyOnInput) && !v.IsSet(keyNotifyOnDone) && !v.IsSet(keyNotifyOnError) &&
-		!v.IsSet(keyNotifyOnDoneSubagentsRunning) && !v.IsSet(keyNotifyOnDoneCommandsRunning) {
-		return cfg
-	}
+	cfg := notify.DefaultConfig()
 	cfg.Desktop = v.GetBool(keyNotifyDesktop)
 	if s := v.GetString(keyNotifyAudio); s != "" {
 		if m, err := notify.ParseAudioMode(s); err == nil {
 			cfg.Audio = m
 		}
 	}
-	cfg.OnInput = true
-	cfg.OnDone = true
-	cfg.OnError = true
 	if v.IsSet(keyNotifyOnInput) {
 		cfg.OnInput = v.GetBool(keyNotifyOnInput)
 	}
