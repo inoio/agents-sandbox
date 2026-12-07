@@ -593,8 +593,10 @@ convention into an enforced gate. Reuses `internal/testutil`'s existing `TestMai
   text in its store (`~/.codex/auth.json`, `~/.claude.json`). The journey overlays the key on the stub seeds
   through the `home:` manifest (claude-code's `.claude.json` keeps its onboarding state), runs `run --learn`
   to the TUI, quits with "Save all", and asserts the per-slug scope holds the key as an env secret for the
-  provider's host. For codex it also asserts the keep-login `home:` entry and its placeholdered copy, and,
-  through a shell client (which provisions the home on connecting), that the VM's `auth.json` now holds the
+  provider's host. The store's source, provisioned from the generic user scope, names the key's env var only as
+  its own field; the binding decision reads a moved store for substitution forms, so the move still applies.
+  For codex it also asserts the keep-login `home:` entry and its placeholdered copy, and, through a shell client
+  (which provisions the home on connecting), that the VM's `auth.json` now holds the
   `${OPENAI_API_KEY}` placeholder instead of the key: the learned per-slug entry outranks the journey's own
   generic seed per target. A synthetic renewing login must survive the next shell's provisioning. After
   `stop` and `volume reset --rm`, another shell must recover the placeholdered store from the same host scope.
@@ -643,9 +645,12 @@ records the real baseline would drop the replay's managed-config assertion.
 **Attribution journey.** The attribution journey (`test/msb/journeys/attribution.go`) drives `run --learn` over the
 proxied route and proves that the observation scopes the learned secret. It configures the stub's key as a host
 secret allowed for the stub and leaves the same key in plain text in the harness's config, the state attribution needs.
-It checks the saved observation for that credential's real value at the stub's host, then the learned secret's host
-**and** header. The host cannot tell the two sources apart, since the config entry must name it for the turn to reach the
-stub; the header can, because an inline key names none. That observed hosts *replace* the entry's is covered by the
+After the session starts, it removes the host declaration the run loaded: the after-run decides a learned binding
+against the host state at apply time and would reuse an identical declaration, so clearing it lets the applier write
+the observed binding as a new secret. It checks the saved observation for that credential's real value at the stub's
+host, then the learned secret's host **and** header. The host cannot tell the two sources apart, since the config
+entry must name it for the turn to reach the stub; the header can, because an inline key names none. That observed
+hosts *replace* the entry's is covered by the
 analyser's unit tests only. Without the secrets' hand-over to the proxy both checks fail
 (tried on both harnesses). It runs under `host` rather than the agent spec's default `none`, so the stub is a used
 destination, and `StepAssertNetworkLockedToStub` checks the lock the analyser derives (`none` plus the stub).

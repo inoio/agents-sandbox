@@ -652,10 +652,11 @@ func planLearnedSecret(finding Finding, write Write, dir string, opts ApplyOptio
 		return []plannedWrite{plan}, nil
 	}
 	decision, err := decideBinding(secretbinding.Request{
-		Paths:  opts.Paths,
-		Slug:   opts.Slug,
-		EnvVar: write.Secret.EnvVar,
-		Spec:   secretSpec(plan),
+		Paths:            opts.Paths,
+		Slug:             opts.Slug,
+		EnvVar:           write.Secret.EnvVar,
+		Spec:             secretSpec(plan),
+		MovedHomeTargets: movedHomeTargets(finding),
 	})
 	if err != nil {
 		return nil, &refusal{
@@ -675,6 +676,20 @@ func planLearnedSecret(finding Finding, write Write, dir string, opts ApplyOptio
 		return nil, nil
 	}
 	return []plannedWrite{plan}, nil
+}
+
+// movedHomeTargets returns the VM-home targets the finding replaces with the
+// secret's placeholder. An exposed login key's store is one: its source holds
+// the key under the env-var name, which the binding decision reads as the
+// store's own field rather than a reference.
+func movedHomeTargets(finding Finding) []string {
+	var targets []string
+	for _, write := range finding.Writes {
+		if write.HomeFile != nil {
+			targets = append(targets, write.HomeFile.Target)
+		}
+	}
+	return targets
 }
 
 // isLearnedAddition reports whether plan adds a per-slug secret that is decided

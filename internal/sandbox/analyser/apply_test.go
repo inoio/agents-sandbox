@@ -10,6 +10,7 @@ import (
 	"testing"
 
 	"github.com/stretchr/testify/require"
+	"go.yaml.in/yaml/v4"
 
 	"github.com/inoio/agents-sandbox/internal/agent"
 	"github.com/inoio/agents-sandbox/internal/configpaths"
@@ -19,6 +20,7 @@ import (
 	"github.com/inoio/agents-sandbox/internal/sandbox/envsecret"
 	"github.com/inoio/agents-sandbox/internal/sandbox/network"
 	"github.com/inoio/agents-sandbox/internal/sandbox/options"
+	"github.com/inoio/agents-sandbox/internal/sandbox/readback"
 	"github.com/inoio/agents-sandbox/internal/sandbox/secretbinding"
 	"github.com/inoio/agents-sandbox/internal/sandbox/state"
 	"github.com/inoio/agents-sandbox/internal/termio"
@@ -2729,6 +2731,24 @@ func TestApplyRefusesToOverwriteADifferentUserSecret(t *testing.T) {
 	require.Equal(t, before, readFile(t, filepath.Join(scopeDir, "env.secret.yaml")))
 }
 
+// TestApplyWritesAHeaderScopedLearnedSecret pins that a newly learned secret
+// carries the header scope the observation supplied.
+func TestApplyWritesAHeaderScopedLearnedSecret(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	cp := configpaths.Get()
+	finding := staticSecretFinding([]string{"api.openai.com"})
+	finding.Writes[0].Secret.HeaderFields = []string{"authorization"}
+	ui, _ := interactiveUI()
+
+	results := Apply([]Finding{finding}, learnedSecretOptions(cp, ui))
+
+	require.Equal(t, OutcomeApplied, results[0].Outcome, "%+v", results[0])
+	path := filepath.Join(cp.UserSlugConfigDir(testSlug), "env.secret.yaml")
+	var secrets map[string]envsecret.SecretSpec
+	require.NoError(t, yaml.Unmarshal([]byte(readFile(t, path)), &secrets))
+	require.Equal(t, []string{"authorization"}, secrets["OPENAI_API_KEY"].HeaderFields)
+}
+
 // TestApplyReusesTheSameUserSecret: a learned secret that a user scope already
 // declares as the same binding is not rewritten; the finding's other writes
 // still run.
@@ -2920,6 +2940,33 @@ func TestApplyRefusesToActivateAProvisionedHomeFile(t *testing.T) {
 
 	require.Equal(t, OutcomeSkipped, results[0].Outcome, "%+v", results[0])
 	require.Contains(t, results[0].Note, "older-store.json")
+}
+
+// TestApplyMovesAnExposedKeyOutOfAProvisionedStore pins that a login store
+// provisioned from a user scope is moved even though its source names the env
+// var: the store holds the plain-text key under the name, not a reference to the
+// binding.
+func TestApplyMovesAnExposedKeyOutOfAProvisionedStore(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	cp := configpaths.Get()
+	const target = ".codex/auth.json"
+	testutil.WriteFile(t, cp.UserConfigDir(), "config.yaml", "home:\n  "+target+": home/store.json\n")
+	require.NoError(t, os.MkdirAll(filepath.Join(cp.UserConfigDir(), "home"), 0o700))
+	testutil.WriteFile(t, filepath.Join(cp.UserConfigDir(), "home"), "store.json",
+		`{"OPENAI_API_KEY":"sk-exposed"}`)
+	finding := exposedKeyFinding(readback.ExposedKey{
+		Source: target, Provider: "openai", EnvVar: "OPENAI_API_KEY", Hosts: []string{"api.openai.com"},
+		Value:            "sk-exposed",
+		ProvisionedStore: `{"auth_mode":"apikey","OPENAI_API_KEY":%q}` + "\n",
+	})
+	ui, _ := interactiveUI()
+
+	results := Apply([]Finding{finding}, learnedSecretOptions(cp, ui))
+
+	require.Equal(t, OutcomeApplied, results[0].Outcome, "%+v", results[0])
+	scopeDir := cp.UserSlugConfigDir(testSlug)
+	require.Contains(t, readFile(t, filepath.Join(scopeDir, "env.secret.yaml")), "OPENAI_API_KEY")
+	require.Contains(t, readFile(t, filepath.Join(scopeDir, "config.yaml")), target)
 }
 
 // TestLockApplyDestinationLocksForAReusedPerSlugSecret: a per-slug secret that

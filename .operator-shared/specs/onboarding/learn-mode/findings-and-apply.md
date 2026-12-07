@@ -79,9 +79,11 @@ write is dropped and the declaration reused. Any other declaration refuses the s
 or narrowing it. A name no user scope declares is refused while a file reaching the VM from a user scope already
 references it — any agent's config dir, read through symlinks as the merge and the mirror read it, or the source of any
 `home:` entry the scope provisions, searched only where provisioning copies it (a readable regular file, whatever its
-size). A file the transfer is about to replace counts too: if its replacement fails, its older content stays. So a new
-secret is written only where nothing references its name yet, and a secret a failed later write leaves behind activates
-nothing; it is not rolled back. A reference is the name as a whole word, which covers `$NAME`, `${NAME…}`, `{env:NAME}`, and a bare or
+size). A file the transfer is about to replace counts too: if its replacement fails, its older content stays. A moved
+home target is the exception: the store an exposed login key is moved out of holds the key under the name as its own
+field, not as a reference to the binding, so its source is searched only for substitution forms (`$NAME`, `${NAME…}`,
+`{env:NAME}`). So a new secret is written only where nothing references its name yet, and a secret a failed later write
+leaves behind activates nothing; it is not rolled back. A reference is the name as a whole word, which covers `$NAME`, `${NAME…}`, `{env:NAME}`, and a bare or
 quoted name a harness reads a variable's name from; an unrelated mention over-refuses, and Markdown is prose and not
 read. Unreadable state refuses. The lock is taken whenever the finding writes a per-slug secret, also when
 the pre-prompt plan reused it. Only a `config harden` move out of the project scope (C1) or an in-place narrowing (C2) is exempt; its
