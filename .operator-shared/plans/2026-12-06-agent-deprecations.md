@@ -15,6 +15,11 @@ read_if: Executing #1042 P1-8/P1-9/P1-10; touching `agent.AdvertisedNames`, `ope
 
 **Spec:** Issue #1042 (P1-8, P1-9, P1-10) and `.operator-shared/specs/conventions/deprecation-policy.md`.
 
+## Status
+
+P1-10 shipped in #1050; P1-8 and P1-9 are implemented (P1-9 on its own branch); P1-6 is deferred to a
+removal-time plan.
+
 ## Global Constraints
 
 - **No opencode v1 removal in this plan.** P1-6's profile deletion and `ConfigDirAliases` removal are deliberately excluded: the deprecation only becomes removal-eligible after 0.8.0 ships it (commit `35689b34`). Write that removal plan at removal time, against the then-current `main`.
@@ -29,7 +34,7 @@ read_if: Executing #1042 P1-8/P1-9/P1-10; touching `agent.AdvertisedNames`, `ope
 ## Review Focus
 
 - **A removed comparator leaves a two-beta comparison reachable.** Pinned by Task 2's `TestResolveBuildVersionRefreshesACachedPreGABeta` and `TestOpencode2AcceptsVersionRejectsPreGABeta`.
-- **Hiding deprecated profiles also hides them from selection.** Pinned by Task 1's `TestLookupStillFindsDeprecatedProfile`, `TestResolveAgentAcceptsDeprecatedProfile`, and `TestRunOptionsBuildAcceptsDeprecatedProfile`.
+- **Hiding deprecated profiles also hides them from selection.** Pinned by Task 1's `TestLookupStillFindsDeprecatedProfile`, `TestResolveAgentAcceptsDeprecatedProfile`, and `TestBuildAcceptsDeprecatedProfile`.
 - **An internal iteration switches to `AdvertisedNames` and loses the deprecated profile's config dirs.** Pinned by Task 1's `TestNamesStillIncludesDeprecatedProfile` and by leaving the reprovision/secretbinding/trust callers untouched.
 - **The P1-9 warning changes behavior (drops the flag or the secret).** Pinned by Task 3's `TestBuildSecretsFromSpecsDangerousFlagStillSubstitutesEveryHost` and `TestBuildSecretsFromSpecsDangerousFlagWithHostsKeepsHosts`.
 - **The warning fires for a safe host-only secret or is emitted more than once per secret.** Pinned by Task 3's `TestBuildSecretsFromSpecsNoWarningWithoutDangerousFlag` and `TestBuildSecretsFromSpecsWarnsOncePerDangerousSecret`.
@@ -37,6 +42,10 @@ read_if: Executing #1042 P1-8/P1-9/P1-10; touching `agent.AdvertisedNames`, `ope
 ---
 
 ### Task 1: Advertised names exclude deprecated profiles (P1-10)
+
+**Satisfied by #1050** (merged as `a471c518`): `AdvertisedNames` and the three error-site switches are already
+on `main`; do not re-implement them. This branch keeps only the two selection tests from Step 5
+(`TestBuildAcceptsDeprecatedProfile`, `TestResolveAgentAcceptsDeprecatedProfile`).
 
 **Files:**
 - Modify: `internal/agent/agent.go`
@@ -51,7 +60,7 @@ read_if: Executing #1042 P1-8/P1-9/P1-10; touching `agent.AdvertisedNames`, `ope
 - Produces: `func AdvertisedNames() []string` in package `agent` — sorted canonical names of every registered profile that does not implement `agent.Deprecated`.
 - Consumes: `registry`, `Deprecated` (both already exist).
 
-- [ ] **Step 1: Write the failing agent-list tests**
+- [x] **Step 1: Write the failing agent-list tests**
 
 Append to `internal/agent/agent_test.go`:
 
@@ -86,12 +95,12 @@ func TestLookupStillFindsDeprecatedProfile(t *testing.T) {
 
 Add the `slices` import if it is not already present.
 
-- [ ] **Step 2: Run the tests and confirm they fail**
+- [x] **Step 2: Run the tests and confirm they fail**
 
 Run: `go test ./internal/agent -run 'TestAdvertisedNames|TestNamesStill|TestLookupStillFindsDeprecated' -count=1`
 Expected: `TestAdvertisedNamesHidesDeprecatedProfiles` fails to compile (`agent.AdvertisedNames` undefined); the other two pass.
 
-- [ ] **Step 3: Implement `AdvertisedNames`**
+- [x] **Step 3: Implement `AdvertisedNames`**
 
 In `internal/agent/agent.go`, below `Names`, add:
 
@@ -113,7 +122,7 @@ func AdvertisedNames() []string {
 }
 ```
 
-- [ ] **Step 4: Switch the user-facing messages to `AdvertisedNames`**
+- [x] **Step 4: Switch the user-facing messages to `AdvertisedNames`**
 
 Keep every `slices.Contains(agent.Names(), name)` validation. Change only the two name lists in the error text:
 
@@ -123,7 +132,7 @@ Keep every `slices.Contains(agent.Names(), name)` validation. Change only the tw
 
 All three call `strings.Join(agent.AdvertisedNames(), ", ")`.
 
-- [ ] **Step 5: Write the failing selection tests**
+- [x] **Step 5: Write the failing selection tests**
 
 In `internal/runoptions/runoptions_test.go`, follow the `TestBuildUnknownAgent` pattern (`newRunCommand`, set `FlagAgent`, `Build`):
 
@@ -184,14 +193,14 @@ func TestResolveAgentAcceptsDeprecatedProfile(t *testing.T) {
 
 Adjust the helper names to the test package's existing conventions.
 
-- [ ] **Step 6: Run the tests, then the package gates**
+- [x] **Step 6: Run the tests, then the package gates**
 
 Run: `go test ./internal/agent ./internal/runoptions ./cmd/agents-sandbox -count=1`
 Expected: PASS.
 
 Run: `make lint` and fix any style findings.
 
-- [ ] **Step 7: Commit**
+- [x] **Step 7: Commit**
 
 ```bash
 git add internal/agent/agent.go internal/agent/agent_test.go internal/runoptions/runoptions.go internal/runoptions/runoptions_test.go cmd/agents-sandbox/commands.go cmd/agents-sandbox/commands_config.go cmd/agents-sandbox/cli_run_shell_test.go
@@ -214,7 +223,7 @@ git commit -m "fix(agent): hide deprecated profiles from advertised lists"
 - Produces: `opencode2Profile.AcceptsVersion(version string) bool` — false for a v-prefixed or bare `0.0.0-beta-*` string, true otherwise.
 - Changes: `opencode2Profile.NewerThan` delegates to `newerVersionThan`.
 
-- [ ] **Step 1: Write the failing agent tests**
+- [x] **Step 1: Write the failing agent tests**
 
 Replace `TestOpencode2NewerThanBetaBuilds` and `TestOpencode2BetaBuildNumber` in `internal/agent/opencode2_release_test.go` with:
 
@@ -272,12 +281,12 @@ func TestOpencode2NewerThanUsesPlainSemver(t *testing.T) {
 
 Delete the duplicate `TestOpencode2NewerThanBetaBuilds` from `internal/agent/opencode2_test.go` (around line 392); keep its `TestOpencode2NewerThanInvalidVersion`.
 
-- [ ] **Step 2: Run the tests and confirm they fail**
+- [x] **Step 2: Run the tests and confirm they fail**
 
 Run: `go test ./internal/agent -run 'TestOpencode2AcceptsVersion|TestOpencode2NewerThanUsesPlainSemver' -count=1`
 Expected: FAIL — `opencode2Profile` has no `AcceptsVersion`, and `NewerThan` still orders beta builds numerically.
 
-- [ ] **Step 3: Replace the comparator with the guard**
+- [x] **Step 3: Replace the comparator with the guard**
 
 In `internal/agent/opencode2_release.go`:
 
@@ -304,7 +313,7 @@ func (opencode2Profile) AcceptsVersion(version string) bool {
 }
 ```
 
-- [ ] **Step 4: Write the failing re-resolution test**
+- [x] **Step 4: Write the failing re-resolution test**
 
 In `internal/sandbox/prepare/upgrade_test.go`, mirror `TestResolveBuildVersionRefreshesAnIncompatibleCachedVersion` for opencode2:
 
@@ -364,12 +373,12 @@ func resolvedOpencode2(t *testing.T) agent.Resolved {
 }
 ```
 
-- [ ] **Step 5: Run the tests and confirm the new re-resolution test passes with the guard**
+- [x] **Step 5: Run the tests and confirm the new re-resolution test passes with the guard**
 
 Run: `go test ./internal/agent ./internal/sandbox/prepare -run 'TestOpencode2|TestResolveBuildVersionRefreshes' -count=1`
 Expected: PASS. If the re-resolution test passes **before** Step 3, the test is not exercising the guard; re-check that the seeded `LastChecked` is `now()` (not due) and the cached value is a beta.
 
-- [ ] **Step 6: Commit**
+- [x] **Step 6: Commit**
 
 ```bash
 git add internal/agent/opencode2.go internal/agent/opencode2_release.go internal/agent/opencode2_release_test.go internal/agent/opencode2_test.go internal/sandbox/prepare/upgrade_test.go internal/sandbox/prepare/helpers_test.go
@@ -379,6 +388,8 @@ git commit -m "refactor(agent): drop the opencode2 pre-GA beta version comparato
 ---
 
 ### Task 3: Deprecate `allow_any_host_dangerous` (P1-9)
+
+**Implemented on its own branch** (`chore/1042-allow-any-host-deprecation`); not part of this branch's changes.
 
 **Files:**
 - Modify: `internal/sandbox/envsecret/secrets.go`
@@ -392,7 +403,7 @@ git commit -m "refactor(agent): drop the opencode2 pre-GA beta version comparato
 - Changes: `BuildSecretsFromSpecs` warns once per spec whose `AllowAnyHostDangerous` is true; the returned `[]msb.SecretEntry` and every host/placeholder rule are unchanged.
 - Produces: a register row in both the spec and the docs page: deprecated form `allow_any_host_dangerous` secret field, replacement "list `host`/`hosts` explicitly (`config harden` rewrites it)", eligible removal `0.10.0`.
 
-- [ ] **Step 1: Write the failing warning tests**
+- [x] **Step 1: Write the failing warning tests**
 
 In `internal/sandbox/envsecret/secrets_test.go`, add:
 
@@ -438,12 +449,12 @@ func TestBuildSecretsFromSpecsNoWarningWithoutDangerousFlag(t *testing.T) {
 
 Use the existing `termiotest` import and `testUI` conventions in the file; if the file uses `testutil`/`termiotest.Mock` already, reuse the local name.
 
-- [ ] **Step 2: Run the tests and confirm they fail**
+- [x] **Step 2: Run the tests and confirm they fail**
 
 Run: `go test ./internal/sandbox/envsecret -run 'TestBuildSecretsFromSpecs.*Dangerous|TestBuildSecretsFromSpecsNoWarning' -count=1`
 Expected: FAIL — no warning is emitted.
 
-- [ ] **Step 3: Emit the warning**
+- [x] **Step 3: Emit the warning**
 
 In `BuildSecretsFromSpecs`, inside the `for _, envVar := range envVars` loop, before the drop check:
 
@@ -458,12 +469,12 @@ if spec.AllowAnyHostDangerous {
 
 Leave the `len(hosts) == 0 → "*"` branch and the `placeholderHostsFor` behavior untouched.
 
-- [ ] **Step 4: Run the tests**
+- [x] **Step 4: Run the tests**
 
 Run: `go test ./internal/sandbox/envsecret -count=1`
 Expected: PASS, including the existing `TestBuildSecretsFromSpecsAllowAnyHostDangerous*` behavior tests.
 
-- [ ] **Step 5: Record the deprecation**
+- [x] **Step 5: Record the deprecation**
 
 Add to the register in `.operator-shared/specs/conventions/deprecation-policy.md` (below the opencode v1 row):
 
@@ -486,7 +497,7 @@ secret for every host. List the hosts explicitly with `host`/`hosts`; `agents-sa
 dangerous secret to its declared hosts.
 ```
 
-- [ ] **Step 6: Commit**
+- [x] **Step 6: Commit**
 
 ```bash
 git add internal/sandbox/envsecret/secrets.go internal/sandbox/envsecret/secrets_test.go docs/configuration/secrets.md docs/deprecations.md .operator-shared/specs/conventions/deprecation-policy.md changelog.d
@@ -498,37 +509,30 @@ git commit -m "feat(secrets): deprecate allow_any_host_dangerous"
 ### Task 4: Changelog, tracker, brain, and the full gate
 
 **Files:**
-- Add: `changelog.d/<PR-number>.changed.md` (P1-8) and, if not shared, `changelog.d/<PR-number>.fixed.md` (P1-10)
+- Add: `changelog.d/1053.changed.md` (P1-8); P1-10 needs no fragment because #1050 ships `changelog.d/1050.changed.md`
 - Modify: `.operator-shared/catalog.md`
 - Modify: issue #1042 (Decisions table only)
 
-- [ ] **Step 1: Add the P1-8/P1-10 changelog fragments**
+- [x] **Step 1: Add the P1-8 changelog fragment**
 
-P1-8 (`changed`):
+P1-8 (`changed`, PR #1053):
 
 ```markdown
 Removed the opencode2 pre-GA beta version comparison. A cached `0.0.0-beta-<build>` latest is now re-resolved instead
-of compared numerically, so upgrades from state recorded before opencode 2's GA still work.
+of compared numerically, so upgrades from state recorded before opencode 2's GA still work (#1042).
 ```
 
-P1-10 (`fixed`):
-
-```markdown
-The deprecated `opencode` (v1) profile is now hidden from advertised agent lists, as its deprecation announced. It
-remains selectable with `--agent opencode` until its removal.
-```
-
-- [ ] **Step 2: Add the plan to the brain catalog**
+- [x] **Step 2: Add the plan to the brain catalog**
 
 In `.operator-shared/catalog.md`, under `### \`plans/\``, after the last entry, add:
 
 ```markdown
 - `plans/2026-12-06-agent-deprecations.md`
-  - Description: TDD plan for #1042 P1-8, P1-9, and P1-10: the opencode2 pre-GA beta comparator removal behind an `AcceptsVersion` guard, the `allow_any_host_dangerous` deprecation (removal 0.10.0), and advertised agent lists that hide deprecated profiles. Explicitly excludes the opencode v1 removal (P1-6), planned when it is removed.
-  - Read If: Executing #1042 P1-8/P1-9/P1-10, or planning the later opencode v1 removal.
+  - Description: TDD plan for #1042 P1-8, P1-9, P1-10: P1-10 shipped in #1050 (advertised lists hide deprecated profiles); P1-8 removed the opencode2 pre-GA beta comparator behind an `AcceptsVersion` guard; P1-9 deprecates `allow_any_host_dangerous` (removal 0.10.0); P1-6 (opencode v1 removal) is deferred to a removal-time plan.
+  - Read If: Executing or resuming the remaining #1042 agent-deprecation work, or planning the later opencode v1 removal.
 ```
 
-- [ ] **Step 3: Update the tracker decisions**
+- [x] **Step 3: Update the tracker decisions**
 
 Edit #1042's Decisions table (via `gh issue edit`):
 
@@ -539,12 +543,12 @@ Edit #1042's Decisions table (via `gh issue edit`):
 
 Do not tick the P1-6 checklist item; the profile remains.
 
-- [ ] **Step 4: Run the full gate**
+- [x] **Step 4: Run the full gate**
 
 Run: `make check`
 Expected: all targets PASS, including `docs`, `brain-check`, and the changed-target selection. If formatting fails, run `make fmt` and re-run.
 
-- [ ] **Step 5: Verify the behavior end to end**
+- [x] **Step 5: Verify the behavior end to end**
 
 Run:
 
@@ -555,7 +559,7 @@ go run ./cmd/agents-sandbox --dry-run --agent bogus
 
 Expected: the first resolves the deprecated profile and previews; the second fails with an `unknown agent` message that names `opencode2` but not the exact `opencode` token.
 
-- [ ] **Step 6: Commit and open the PRs**
+- [x] **Step 6: Commit and open the PRs**
 
 Commit the changelog/brain/tracker edits, then open two PRs: Task 1+2 together (agent package + prepare test) and Task 3 separately (secrets deprecation). Both reference #1042 and name the item(s) they complete.
 

@@ -63,7 +63,9 @@ func opencodeResolved(t *testing.T) agent.Resolved {
 	return agent.Resolve(opencodeAgent(t))
 }
 
-func resolvedOpencode2(t *testing.T) agent.Resolved {
+// opencode2Resolved returns the opencode2 profile with its capabilities
+// resolved, for tests that need a non-default profile's resolved value.
+func opencode2Resolved(t *testing.T) agent.Resolved {
 	t.Helper()
 	a, ok := agent.Lookup("opencode2")
 	if !ok {

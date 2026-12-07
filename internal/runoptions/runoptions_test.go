@@ -2075,3 +2075,20 @@ func TestBuildHomeVolumeOnImageChangeFromConfig(t *testing.T) {
 		t.Errorf("opts.HomeVolumeOnImageChange = %q, want ask from the config", opts.HomeVolumeOnImageChange)
 	}
 }
+
+// TestBuildAcceptsDeprecatedProfile pins that a deprecated profile stays
+// selectable: it is hidden from advertised lists, not removed.
+func TestBuildAcceptsDeprecatedProfile(t *testing.T) {
+	cmd := newRunCommand()
+	if err := cmd.Flags().Set(FlagAgent, "opencode"); err != nil {
+		t.Fatalf("set agent: %v", err)
+	}
+	var r *viperconfig.Resolver
+	opts, err := Build(r.Config(), cmd, &termiotest.Mock{})
+	if err != nil {
+		t.Fatalf("Build with deprecated agent: %v", err)
+	}
+	if opts.Agent != "opencode" {
+		t.Errorf("Agent = %q, want opencode", opts.Agent)
+	}
+}

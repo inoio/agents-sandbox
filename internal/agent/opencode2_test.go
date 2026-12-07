@@ -443,7 +443,10 @@ func TestOpencode2NewerThanInvalidVersion(t *testing.T) {
 	a, _ := agent.Lookup("opencode2")
 	checker := mustChecker(t, a)
 	if _, err := checker.NewerThan("not-a-version", "0.0.0-beta-18866"); err == nil {
-		t.Error("NewerThan(invalid) should error")
+		t.Error("NewerThan(invalid latest) should error")
+	}
+	if _, err := checker.NewerThan("2.2.6", "not-a-version"); err == nil {
+		t.Error("NewerThan(invalid current) should error")
 	}
 }
 

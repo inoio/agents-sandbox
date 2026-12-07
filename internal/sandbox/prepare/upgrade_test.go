@@ -842,7 +842,7 @@ func TestResolveBuildVersionRefreshesACachedPreGABeta(t *testing.T) {
 	opts := options.RunOptions{Agent: "opencode2"}
 	ui := &termiotest.Mock{IsInteractiveResult: true}
 
-	got, upgraded, _, err := resolveBuildVersion(context.Background(), docker.Get(), k, resolvedOpencode2(t), ui, opts)
+	got, upgraded, _, err := resolveBuildVersion(context.Background(), docker.Get(), k, opencode2Resolved(t), ui, opts)
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
