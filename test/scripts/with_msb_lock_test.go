@@ -150,6 +150,86 @@ func TestWithMsbLock(t *testing.T) {
 	})
 }
 
+// TestWithMsbLockHostileFiles pins that a guest-writable lock directory cannot
+// block the wrapper: a FIFO or an oversized heartbeat is unreadable, not a hang.
+func TestWithMsbLockHostileFiles(t *testing.T) {
+	t.Parallel()
+
+	cases := []struct {
+		name   string
+		mutate func(t *testing.T, lock string)
+	}{
+		{
+			name: "FIFO owner",
+			mutate: func(t *testing.T, lock string) {
+				t.Helper()
+				path := filepath.Join(lock, "owner")
+				if err := os.Remove(path); err != nil {
+					t.Fatalf("remove owner: %v", err)
+				}
+				if err := syscall.Mkfifo(path, 0o644); err != nil {
+					t.Fatalf("create owner FIFO: %v", err)
+				}
+			},
+		},
+		{
+			name: "FIFO heartbeat",
+			mutate: func(t *testing.T, lock string) {
+				t.Helper()
+				path := filepath.Join(lock, "heartbeat.fifo")
+				if err := os.Remove(path); err != nil {
+					t.Fatalf("remove heartbeat: %v", err)
+				}
+				if err := syscall.Mkfifo(path, 0o644); err != nil {
+					t.Fatalf("create heartbeat FIFO: %v", err)
+				}
+			},
+		},
+		{
+			name: "oversized heartbeat",
+			mutate: func(t *testing.T, lock string) {
+				t.Helper()
+				if err := os.WriteFile(
+					filepath.Join(lock, "heartbeat.fifo"),
+					[]byte(strings.Repeat("9", 1<<20)),
+					0o644,
+				); err != nil {
+					t.Fatalf("write oversized heartbeat: %v", err)
+				}
+			},
+		},
+	}
+
+	for _, testCase := range cases {
+		t.Run(testCase.name, func(t *testing.T) {
+			t.Parallel()
+			dir := t.TempDir()
+			writeMsbLock(t, dir, "host=fifo pid=1", "fifo", time.Now())
+			testCase.mutate(t, msbLockPath(dir))
+
+			cmd := startWithMsbLock(t, dir,
+				map[string]string{"MSB_RUN_LOCK_STALE_SECONDS": "1"},
+				"sh", "-c", "echo ran")
+			done := make(chan error, 1)
+			go func() { done <- cmd.reap() }()
+			select {
+			case err := <-done:
+				if err != nil {
+					t.Errorf("the wrapper failed: %v\n%s", err, readText(t, cmd.logPath))
+				}
+			case <-time.After(15 * time.Second):
+				t.Fatal("the wrapper blocked on a hostile lock entry")
+			}
+			if !strings.Contains(readText(t, cmd.logPath), "ran") {
+				t.Errorf(
+					"the command did not run after the unreadable lock was taken over:\n%s",
+					readText(t, cmd.logPath),
+				)
+			}
+		})
+	}
+}
+
 // TestWithMsbLockResolution pins the lock path across the layouts the launcher
 // binds: a checkout (the checkout root is mounted), an outside worktree (its
 // shared git dir is mounted at its host path), and a bare layout (the common dir
@@ -217,6 +297,25 @@ func TestWithMsbLockResolution(t *testing.T) {
 // lock.
 func TestWithMsbLockErrors(t *testing.T) {
 	t.Parallel()
+	t.Run("refuses to run when the common dir cannot be resolved", func(t *testing.T) {
+		t.Parallel()
+		dir := t.TempDir()
+		result := RunScript(t, dir, map[string]string{"MSB_RUN_LOCK": ""},
+			repositoryScript(t, "with-msb-lock.sh"), "sh", "-c", "echo should-not-run")
+		if result.Status != 2 {
+			t.Fatalf("exit status = %d, want 2 (stderr: %s)", result.Status, result.Stderr)
+		}
+		if !strings.Contains(result.Stderr, "cannot resolve") {
+			t.Errorf("stderr = %q, want the refusal to name the unresolvable common dir", result.Stderr)
+		}
+		if strings.Contains(result.Stdout, "should-not-run") {
+			t.Errorf("the command ran without a lock: %q", result.Stdout)
+		}
+		if _, err := os.Stat(filepath.Join(dir, ".msb-run.lock")); !errors.Is(err, os.ErrNotExist) {
+			t.Errorf("a fallback lock was created (stat err: %v)", err)
+		}
+	})
+
 	t.Run("a creation failure names the real error, not a held lock", func(t *testing.T) {
 		t.Parallel()
 		dir := t.TempDir()

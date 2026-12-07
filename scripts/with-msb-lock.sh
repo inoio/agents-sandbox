@@ -13,6 +13,11 @@
 # host run and an in-sandbox run therefore contend on the same directory instead
 # of silently oversubscribing KVM and memory.
 #
+# The lock path is resolved from the git common directory; when that cannot be
+# resolved (for example a sandbox that cannot resolve the gitdir mount) the
+# script refuses to run rather than fall back to the current directory, which
+# would give the host and the VM different locks. MSB_RUN_LOCK overrides it.
+#
 # The lock is a directory holding an `owner` line (with an `id` token) and a
 # `heartbeat.<id>` file (epoch seconds). A run that finds it held exits 75 and
 # names the owner; a lock whose heartbeat has aged past
@@ -58,12 +63,25 @@ if [ "${1:-}" = "--" ]; then
   shift
 fi
 
-if common=$(git rev-parse --path-format=absolute --git-common-dir 2>/dev/null) && [ -n "$common" ]; then
-  root=$common
-else
-  root=$PWD
+lock=${MSB_RUN_LOCK:-}
+if [ -z "$lock" ]; then
+  # The default must be one path the host and the VM both see. A $PWD fallback
+  # would silently give each side its own lock (e.g. when the sandbox cannot
+  # resolve the gitdir), so refuse instead of running unserialized.
+  if ! common=$(git rev-parse --path-format=absolute --git-common-dir 2>/dev/null) || [ -z "$common" ]; then
+    echo "error: cannot resolve this checkout's git common directory, so the shared msb lock path is unknown; refusing to run without a lock" >&2
+    echo "  if the VM cannot resolve the gitdir mount, fix the mount; to override deliberately, set MSB_RUN_LOCK to an absolute path" >&2
+    exit 2
+  fi
+  case "$common" in
+    /*) ;;
+    *)
+      echo "error: git returned a non-absolute common directory ('$common'); refusing to run without a shared lock" >&2
+      exit 2
+      ;;
+  esac
+  lock="$common/.msb-run.lock"
 fi
-lock=${MSB_RUN_LOCK:-"$root/.msb-run.lock"}
 case "$lock" in
   /*) ;;
   *)
@@ -98,6 +116,14 @@ if [ "$stale_seconds" -le "$heartbeat_seconds" ]; then
   echo "warning: MSB_RUN_LOCK_STALE_SECONDS ($stale_seconds) is not greater than MSB_RUN_LOCK_HEARTBEAT_SECONDS ($heartbeat_seconds); a live run can be taken over" >&2
 fi
 
+# read_bounded prints at most limit bytes of a regular file, or nothing. The
+# lock directory is guest-writable, so every read of it must reject FIFOs and
+# cap the bytes: an unbounded read could block or exhaust the caller.
+read_bounded() {
+  [ -f "$1" ] || return 0
+  head -c "$2" "$1" 2>/dev/null || true
+}
+
 # owner_id prints the `id` token of an owner line, or nothing when it has none.
 owner_id() {
   local line=$1 rest
@@ -110,10 +136,7 @@ owner_id() {
 }
 
 lock_owner_id() {
-  # Bound and type-check the guest-writable owner line: a FIFO would block the
-  # read, and a huge file would make the shell hold it all in memory.
-  [ -f "$1/owner" ] || return 0
-  owner_id "$(head -c 512 "$1/owner" 2>/dev/null || true)"
+  owner_id "$(read_bounded "$1/owner" 512)"
 }
 
 # write_heartbeat stamps this process's heartbeat file in the lock directory.
@@ -136,7 +159,7 @@ heartbeat_age() {
   local dir=$1 token beat now
   token=$(lock_owner_id "$dir")
   [ -n "$token" ] || return 0
-  beat=$(cat "$dir/heartbeat.$token" 2>/dev/null || true)
+  beat=$(read_bounded "$dir/heartbeat.$token" 32)
   case "$beat" in
     '' | *[!0-9]*) return 0 ;;
   esac
@@ -163,10 +186,8 @@ report_held() {
   local owner=
   # The owner line lives in a guest-writable directory: read a bounded regular
   # file and print only printable characters, so a huge file or a FIFO cannot
-  # flood or block the terminal.
-  if [ -f "$lock/owner" ]; then
-    owner=$(head -c 200 "$lock/owner" 2>/dev/null | LC_ALL=C tr -c '[:print:]' ' ' || true)
-  fi
+  # flood the terminal.
+  owner=$(read_bounded "$lock/owner" 200 | LC_ALL=C tr -c '[:print:]' ' ' || true)
   echo "error: another msb run holds $lock" >&2
   if [ -n "$owner" ]; then
     echo "  owner: $owner" >&2
@@ -295,12 +316,12 @@ release() {
     # The owner line may still be unpublished, so the directory is ours while it
     # has no owner or carries our own line. Rename before judging it: a check and
     # a later `rm -rf` by pathname could otherwise delete a successor's owner.
-    owner=$(cat "$lock/owner" 2>/dev/null || true)
+    owner=$(read_bounded "$lock/owner" 512)
     if [ -n "$owner" ] && [ "$owner" != "$owner_line" ]; then
       return 0
     fi
     mv "$lock" "$aside" 2>/dev/null || return 0
-    owner=$(cat "$aside/owner" 2>/dev/null || true)
+    owner=$(read_bounded "$aside/owner" 512)
     if [ -z "$owner" ] || [ "$owner" = "$owner_line" ]; then
       rm -rf "$aside"
     else
@@ -346,7 +367,7 @@ if ! (set -C; printf '%s\n' "$owner_line" > "$lock/owner") 2>/dev/null; then
   echo "error: lost $lock while publishing its owner" >&2
   exit 75
 fi
-if [ "$(cat "$lock/owner" 2>/dev/null || true)" != "$owner_line" ]; then
+if [ "$(read_bounded "$lock/owner" 512)" != "$owner_line" ]; then
   echo "error: another run claimed $lock during acquisition" >&2
   exit 75
 fi

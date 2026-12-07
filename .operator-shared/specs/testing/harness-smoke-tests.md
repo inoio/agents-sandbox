@@ -387,8 +387,11 @@ waiting run only proceeds once the sweep sharing the root is done.
 directory lock at `<git-common-dir>/.msb-run.lock` — the one path every worktree of a checkout shares: a plain
 checkout binds the checkout root (so the lock is `<repo>/.git/.msb-run.lock`), a bare layout binds the common
 directory itself, and an outside linked worktree mounts its shared git dir at its host path. A host run and the
-sandbox's `/workspace` run therefore contend on the same directory. (A direct `go test -tags msb` bypasses the lock;
-only the make targets take it.) The lock holds an `owner` line and a per-owner `heartbeat.<id>` file refreshed every
+sandbox's `/workspace` run therefore contend on the same directory. When the common directory cannot be resolved (for
+example because the VM cannot resolve the gitdir mount), the script refuses to run instead of falling back to the
+current directory, where the two sides would take different locks; `MSB_RUN_LOCK` is the deliberate absolute-path
+override and then owns the sharing guarantee. (A direct `go test -tags msb` bypasses the lock; only the make targets
+take it.) The lock holds an `owner` line and a per-owner `heartbeat.<id>` file refreshed every
 `MSB_RUN_LOCK_HEARTBEAT_SECONDS` (30 s); a run that finds it held is refused with exit `75` from the lock script
 (through `make`, `Error 75` and make exits `2`) and names the owner and lock path, and a lock whose heartbeat is older
 than `MSB_RUN_LOCK_STALE_SECONDS` (600 s) is taken over, so a killed run cannot wedge every later one. Takeover and
