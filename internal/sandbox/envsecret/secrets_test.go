@@ -5,6 +5,7 @@ import (
 	"path/filepath"
 	"reflect"
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/inoio/agents-sandbox/internal/sandbox/msb"
@@ -217,6 +218,44 @@ func TestBuildSecretsFromSpecsAllowAnyHostDangerousWithHostsPreservesHosts(t *te
 	}
 	if len(secrets[0].Allow) != 1 || secrets[0].Allow[0] != "h.example" {
 		t.Errorf("Allow = %v, want [h.example]", secrets[0].Allow)
+	}
+}
+
+func TestBuildSecretsFromSpecsWarnsOnDangerousFlag(t *testing.T) {
+	testUI := termiotest.NewTestMock(t)
+	secrets := BuildSecretsFromSpecs(map[string]SecretSpec{
+		"DANGER": {Value: "v", AllowAnyHostDangerous: true},
+	}, nil, &testUI)
+	if len(secrets) != 1 {
+		t.Fatalf("expected the dangerous secret to stay provisioned, got %d", len(secrets))
+	}
+	warnings := strings.Join(testUI.WarnCalls, "\n")
+	for _, want := range []string{"DANGER", "allow_any_host_dangerous", "deprecated", "0.10.0"} {
+		if !strings.Contains(warnings, want) {
+			t.Errorf("warning %q missing %q", warnings, want)
+		}
+	}
+}
+
+func TestBuildSecretsFromSpecsWarnsOncePerDangerousSecret(t *testing.T) {
+	testUI := termiotest.NewTestMock(t)
+	BuildSecretsFromSpecs(map[string]SecretSpec{
+		"ONE":   {Value: "v", AllowAnyHostDangerous: true},
+		"TWO":   {Value: "v", AllowAnyHostDangerous: true},
+		"THREE": {Value: "v", Hosts: []string{"api.example"}},
+	}, nil, &testUI)
+	if got := strings.Count(strings.Join(testUI.WarnCalls, "\n"), "allow_any_host_dangerous"); got != 2 {
+		t.Errorf("warnings = %d, want one per dangerous secret (2)", got)
+	}
+}
+
+func TestBuildSecretsFromSpecsNoWarningWithoutDangerousFlag(t *testing.T) {
+	testUI := termiotest.NewTestMock(t)
+	BuildSecretsFromSpecs(map[string]SecretSpec{
+		"SAFE": {Value: "v", Hosts: []string{"api.example"}},
+	}, nil, &testUI)
+	if len(testUI.WarnCalls) != 0 {
+		t.Errorf("WarnCalls = %v, want none", testUI.WarnCalls)
 	}
 }
 

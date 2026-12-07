@@ -51,6 +51,13 @@ func BuildSecretsFromSpecs(
 	var secrets []msb.SecretEntry
 	for _, envVar := range envVars {
 		spec := specs[envVar]
+		if spec.AllowAnyHostDangerous {
+			ui.Warnf(
+				"Secret '%s' sets allow_any_host_dangerous, deprecated and eligible for removal in 0.10.0; "+
+					"list its host or hosts explicitly ('agents-sandbox config harden' rewrites it).",
+				envVar,
+			)
+		}
 		if spec.Host == "" && len(spec.Hosts) == 0 && !spec.AllowAnyHostDangerous {
 			ui.Warnf("Secret '%s' has no hosts or allow_any_host_dangerous; dropping", envVar)
 			continue

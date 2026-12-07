@@ -64,6 +64,9 @@ TRUSTED_KEY:
 
 An empty `value` is valid and will be passed through unchanged.
 
+> **Deprecated:** `allow_any_host_dangerous` still works but is deprecated and eligible for removal in 0.10.0. List the
+> hosts explicitly with `host`/`hosts`; `agents-sandbox config harden` rewrites a dangerous secret to its declared hosts.
+
 ## Precedence
 
 Secrets are read from three scopes — generic user, per-slug user, and project — and files are merged from lowest to
