@@ -88,8 +88,11 @@ report_held() {
 }
 
 if ! mkdir "$lock" 2>/dev/null; then
-  if lock_is_stale; then
-    rm -rf "$lock"
+  # Take over atomically: a rename succeeds for exactly one contender, so two
+  # runs cannot both decide they won the stale lock.
+  aside="$lock.stale.$$"
+  if lock_is_stale && rm -rf "$aside" && mv "$lock" "$aside" 2>/dev/null; then
+    rm -rf "$aside"
     if ! mkdir "$lock" 2>/dev/null; then
       report_held
       exit 75
@@ -106,23 +109,51 @@ date +%s > "$lock/heartbeat"
 printf 'host=%s pid=%s started=%s\n' \
   "$(hostname 2>/dev/null || echo unknown)" "$$" "$(date -u +%Y-%m-%dT%H:%M:%SZ)" > "$lock/owner"
 
+owner_pid=$$
+owner_line=$(cat "$lock/owner")
+child=
 heartbeat_pid=
+# shellcheck disable=SC2329 # invoked by the traps below
 cleanup() {
   trap - EXIT
+  if [ -n "$child" ]; then
+    kill "$child" 2>/dev/null || true
+  fi
   if [ -n "$heartbeat_pid" ]; then
     kill "$heartbeat_pid" 2>/dev/null || true
   fi
-  rm -rf "$lock"
+  # Release only the lock this process still owns: a run whose heartbeat went
+  # stale can have been taken over, and its exit must not delete the new
+  # owner's lock.
+  if [ "$(cat "$lock/owner" 2>/dev/null || true)" = "$owner_line" ]; then
+    rm -rf "$lock"
+  fi
 }
 trap cleanup EXIT
 trap 'exit 130' INT TERM HUP
 
+# The heartbeat must not outlive its owner. A SIGKILL leaves this subshell
+# orphaned, so it checks the owner is still alive before each beat; otherwise it
+# would refresh the lock forever and wedge every later run. Its sleep runs as a
+# child so the trap can kill it: a surviving `sleep` would keep the caller's
+# output pipe open after the script exits.
 (
-  while :; do
+  beat_pid=
+  trap 'kill "$beat_pid" 2>/dev/null; exit 0' TERM INT
+  while kill -0 "$owner_pid" 2>/dev/null; do
     date +%s > "$lock/heartbeat" 2>/dev/null || exit 0
-    sleep "$heartbeat_seconds"
+    sleep "$heartbeat_seconds" &
+    beat_pid=$!
+    wait "$beat_pid" 2>/dev/null || true
   done
 ) &
 heartbeat_pid=$!
 
-"$@"
+# Run the command in the background and wait for it, so INT/TERM interrupt the
+# wait and reach the trap immediately; a foreground command defers the trap
+# until it finishes, which invites an operator to escalate to SIGKILL.
+"$@" &
+child=$!
+status=0
+wait "$child" || status=$?
+exit "$status"

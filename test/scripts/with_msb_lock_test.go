@@ -3,11 +3,15 @@ package scripts
 import (
 	"errors"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strconv"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
+
+	"github.com/inoio/agents-sandbox/internal/testutil"
 )
 
 // runWithMsbLock drives scripts/with-msb-lock.sh in dir.
@@ -133,6 +137,154 @@ func TestWithMsbLock(t *testing.T) {
 			if got, want := strings.TrimSpace(result.Stdout), lockPath(repo); got != want {
 				t.Errorf("%s: lock path = %q, want %q", name, got, want)
 			}
+		}
+	})
+}
+
+// startWithMsbLock launches the lock script as a real child process so a test
+// can signal it. Output goes to a per-process file, not a pipe: a test kills the
+// wrapper while its command keeps running, and a pipe would make Wait block on
+// the surviving grandchild.
+func startWithMsbLock(t *testing.T, dir string, env map[string]string, args ...string) *exec.Cmd {
+	t.Helper()
+	script := repositoryScript(t, "with-msb-lock.sh")
+	// Read the script so cmd/go records it as a test-cache input, as RunScript does.
+	if _, err := os.ReadFile(script); err != nil {
+		t.Fatalf("read script %s: %v", script, err)
+	}
+	logPath := filepath.Join(t.TempDir(), "process.log")
+	logFile, err := os.OpenFile(logPath, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o644)
+	if err != nil {
+		t.Fatalf("open process log: %v", err)
+	}
+	cmd := exec.Command("bash", append([]string{script}, args...)...)
+	cmd.Dir = dir
+	cmd.Env = withRaceExitSleepDisabled(
+		overlayEnvironment(testutil.GitIsolationEnvironment(os.Environ()), env),
+	) //testenv:allow the child lock process needs the caller's PATH, like RunScript's own child
+	cmd.Stdout = logFile
+	cmd.Stderr = logFile
+	if err := cmd.Start(); err != nil {
+		t.Fatalf("start lock script: %v", err)
+	}
+	t.Cleanup(func() {
+		_ = cmd.Process.Kill()
+		_ = cmd.Wait()
+		_ = logFile.Close()
+		if t.Failed() {
+			t.Logf("lock script %v output:\n%s", args, readText(t, logPath))
+		}
+	})
+	return cmd
+}
+
+// waitFor polls cond for up to five seconds, or fails the test.
+func waitFor(t *testing.T, what string, cond func() bool) {
+	t.Helper()
+	const timeout = 5 * time.Second
+	deadline := time.Now().Add(timeout)
+	for time.Now().Before(deadline) {
+		if cond() {
+			return
+		}
+		time.Sleep(
+			20 * time.Millisecond,
+		) //testenv:allow the lock heartbeat is wall-clock based; polling it must let real time pass
+	}
+	t.Fatalf("timed out after %s waiting for %s", timeout, what)
+}
+
+// TestWithMsbLockProcess pins the lock's behaviour across process lifecycle
+// events a unit run cannot reproduce: a SIGKILLed owner, a takeover, and a
+// termination request.
+func TestWithMsbLockProcess(t *testing.T) {
+	lockPath := func(dir string) string { return filepath.Join(dir, ".msb-run.lock") }
+
+	ownerLine := func(t *testing.T, dir string) string {
+		t.Helper()
+		return strings.TrimSpace(readText(t, filepath.Join(lockPath(dir), "owner")))
+	}
+
+	t.Run("a killed run does not hold the lock forever", func(t *testing.T) {
+		dir := t.TempDir()
+		cmd := startWithMsbLock(t, dir, map[string]string{"MSB_RUN_LOCK_HEARTBEAT_SECONDS": "1"}, "sleep", "8")
+		waitFor(t, "the lock", func() bool {
+			return ownerLine(t, dir) != ""
+		})
+		if err := cmd.Process.Kill(); err != nil {
+			t.Fatalf("kill the lock owner: %v", err)
+		}
+		_ = cmd.Wait()
+
+		// Let the one-second stale threshold pass. A heartbeat that survives its
+		// owner keeps refreshing, so the lock would never age out.
+		time.Sleep(2500 * time.Millisecond) //testenv:allow the stale threshold is measured in real seconds
+		result := runWithMsbLock(
+			t,
+			dir,
+			map[string]string{"MSB_RUN_LOCK_STALE_SECONDS": "1"},
+			"sh",
+			"-c",
+			"echo took-over",
+		)
+		if result.Status != 0 {
+			t.Fatalf("a killed run's lock was not taken over: status = %d (stderr: %s)", result.Status, result.Stderr)
+		}
+		if !strings.Contains(result.Stdout, "took-over") {
+			t.Errorf("stdout = %q, want the command to have run", result.Stdout)
+		}
+	})
+
+	t.Run("a taken-over owner does not release the new owner's lock", func(t *testing.T) {
+		dir := t.TempDir()
+		// A takes the lock and heartbeats once (interval far beyond the run), so
+		// its heartbeat goes stale while it still owns the lock.
+		first := startWithMsbLock(t, dir, map[string]string{"MSB_RUN_LOCK_HEARTBEAT_SECONDS": "1000"}, "sleep", "2")
+		waitFor(t, "the first owner", func() bool {
+			return ownerLine(t, dir) != ""
+		})
+		time.Sleep(1200 * time.Millisecond) //testenv:allow the first owner's heartbeat ages in real seconds
+
+		second := startWithMsbLock(t, dir, map[string]string{"MSB_RUN_LOCK_STALE_SECONDS": "0"}, "sleep", "4")
+		wantOwner := "pid=" + strconv.Itoa(second.Process.Pid)
+		waitFor(t, "the second owner to take over", func() bool {
+			return strings.Contains(ownerLine(t, dir), wantOwner)
+		})
+
+		if err := first.Wait(); err != nil {
+			t.Fatalf("first lock script: %v", err)
+		}
+		time.Sleep(200 * time.Millisecond) //testenv:allow give the exited owner's cleanup a moment to run
+		if got := ownerLine(t, dir); !strings.Contains(got, wantOwner) {
+			t.Fatalf("first owner's exit removed the second owner's lock (owner = %q)", got)
+		}
+
+		if err := second.Wait(); err != nil {
+			t.Fatalf("second lock script: %v", err)
+		}
+		if _, err := os.Stat(lockPath(dir)); !errors.Is(err, os.ErrNotExist) {
+			t.Errorf("lock still exists after the second owner exited (stat err: %v)", err)
+		}
+	})
+
+	t.Run("a terminated run forwards the signal and releases the lock", func(t *testing.T) {
+		dir := t.TempDir()
+		cmd := startWithMsbLock(t, dir, nil, "sleep", "30")
+		waitFor(t, "the lock", func() bool {
+			return ownerLine(t, dir) != ""
+		})
+		if err := cmd.Process.Signal(syscall.SIGTERM); err != nil {
+			t.Fatalf("signal the lock owner: %v", err)
+		}
+		done := make(chan error, 1)
+		go func() { done <- cmd.Wait() }()
+		select {
+		case <-done:
+		case <-time.After(5 * time.Second):
+			t.Fatal("the lock script did not exit within 5s of SIGTERM")
+		}
+		if _, err := os.Stat(lockPath(dir)); !errors.Is(err, os.ErrNotExist) {
+			t.Errorf("lock still exists after the owner was terminated (stat err: %v)", err)
 		}
 	})
 }
