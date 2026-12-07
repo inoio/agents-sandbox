@@ -861,6 +861,9 @@ func TestResolveBuildVersionRefreshesACachedPreGABeta(t *testing.T) {
 	}
 }
 
+// TestResolveBuildVersionDoesNotReOfferVersion pins the offered-set gate: a
+// release this project was already offered is not offered again, even though
+// the cached and freshly fetched latest still name it.
 func TestResolveBuildVersionDoesNotReOfferVersion(t *testing.T) {
 	configpathstest.WithMockConfigPaths(t)
 	k := state.Key{Slug: "proj", Agent: "opencode"}
@@ -869,19 +872,19 @@ func TestResolveBuildVersionDoesNotReOfferVersion(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	hs.OfferedVersions = []string{"2.0.0"}
+	hs.OfferedVersions = []string{"1.9.6"}
 	if err := seedHomeState(k, *hs); err != nil {
 		t.Fatal(err)
 	}
 	if err := seedRootState(state.RootState{Updates: state.Updates{Agents: map[string]state.AgentCheckState{
-		"opencode": {LastChecked: now().Add(-25 * time.Hour), LatestVersion: "2.0.0"},
+		"opencode": {LastChecked: now().Add(-25 * time.Hour), LatestVersion: "1.9.6"},
 	}}}); err != nil {
 		t.Fatal(err)
 	}
 
 	origLatest := agentLatestVersion
 	defer func() { agentLatestVersion = origLatest }()
-	agentLatestVersion = func(_ context.Context, _ agent.Agent) (string, error) { return "2.0.0", nil }
+	agentLatestVersion = func(_ context.Context, _ agent.Agent) (string, error) { return "1.9.6", nil }
 
 	opts := options.RunOptions{Agent: "opencode"}
 	ui := &termiotest.Mock{IsInteractiveResult: true}
@@ -940,20 +943,23 @@ func TestResolveBuildVersionRecordsOfferedBeforePrompt(t *testing.T) {
 	}
 }
 
+// TestResolveBuildVersionUnparsableLatestKeepsCurrent pins the comparison arm
+// through the flow: opencode2 accepts a non-beta string, so it reaches NewerThan,
+// whose plain semver parse fails. An unparsable latest must never fail the
+// session or offer an upgrade.
 func TestResolveBuildVersionUnparsableLatestKeepsCurrent(t *testing.T) {
 	configpathstest.WithMockConfigPaths(t)
-	k := state.Key{Slug: "proj", Agent: "opencode"}
+	k := state.Key{Slug: "proj", Agent: "opencode2"}
 	seedAgentState(t, k, "1.0.0", state.AgentSourceTool)
 
 	origLatest := agentLatestVersion
 	defer func() { agentLatestVersion = origLatest }()
-	// An unparsable latest version must never fail the session or offer an upgrade.
 	agentLatestVersion = func(_ context.Context, _ agent.Agent) (string, error) { return "not-a-version", nil }
 
-	opts := options.RunOptions{Agent: "opencode"}
+	opts := options.RunOptions{Agent: "opencode2"}
 	ui := &termiotest.Mock{IsInteractiveResult: true}
 
-	got, upgraded, _, err := resolveBuildVersion(context.Background(), docker.Get(), k, opencodeResolved(t), ui, opts)
+	got, upgraded, _, err := resolveBuildVersion(context.Background(), docker.Get(), k, opencode2Resolved(t), ui, opts)
 	if err != nil {
 		t.Fatalf("unparsable latest version must not fail the session, got: %v", err)
 	}

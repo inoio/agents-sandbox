@@ -264,9 +264,10 @@ func (opencode2Profile) NewerThan(a, b string) (bool, error) {
 	return newerVersionThan(a, b)
 }
 
-// AcceptsVersion rejects a cached pre-GA beta so the upgrade check re-resolves
-// it instead of comparing two 0.0.0-beta-<build> values as semver (whose
-// prerelease identifiers compare lexically, not numerically).
+// AcceptsVersion rejects a pre-GA beta so the upgrade check never compares two
+// 0.0.0-beta-<build> values as semver (whose prerelease identifiers compare
+// lexically, not numerically): a cached beta is re-resolved, a freshly fetched
+// one is deferred (warn, no offer, window open).
 func (opencode2Profile) AcceptsVersion(version string) bool {
 	return !isOpenCode2PreGABeta(version)
 }

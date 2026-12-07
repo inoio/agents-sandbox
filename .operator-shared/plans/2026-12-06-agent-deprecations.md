@@ -9,7 +9,7 @@ read_if: Executing #1042 P1-8/P1-9/P1-10; touching `agent.AdvertisedNames`, `ope
 
 **Goal:** Land the three non-removal items from #1042's P1 group: complete the opencode v1 deprecation so a deprecated profile is hidden from advertised lists but still selectable (P1-10), remove the opencode2 pre-GA beta version comparator while keeping cached pre-GA state safe (P1-8), and deprecate `allow_any_host_dangerous` with an eligible removal in 0.10.0 (P1-9).
 
-**Architecture:** P1-10 splits the agent registry's two list meanings: `Names()` stays "every registered, selectable profile" for validation and internal iteration, and a new `AdvertisedNames()` excludes profiles implementing `agent.Deprecated` for user-facing lists and error messages. P1-8 deletes the numeric beta-build comparison and makes `NewerThan` plain semver; `opencode2Profile` instead implements `agent.VersionAcceptor`, rejecting a cached `0.0.0-beta-*` so `checkAgentUpgrade` re-resolves it before any comparison. P1-9 adds one warning in `envsecret.BuildSecretsFromSpecs`, the single run-time path that turns specs into VM secrets, and records the deprecation in the register and docs without changing behavior.
+**Architecture:** P1-10 splits the agent registry's two list meanings: `Names()` stays "every registered, selectable profile" for validation and internal iteration, and a new `AdvertisedNames()` excludes profiles implementing `agent.Deprecated` for user-facing lists and error messages. P1-8 deletes the numeric beta-build comparison and makes `NewerThan` plain semver; `opencode2Profile` instead implements `agent.VersionAcceptor`, rejecting a `0.0.0-beta-*`, so `checkAgentUpgrade` re-resolves a cached one before any comparison and defers a freshly fetched one (warn, no offer, window open). P1-9 adds one warning in `envsecret.BuildSecretsFromSpecs`, the single run-time path that turns specs into VM secrets, and records the deprecation in the register and docs without changing behavior.
 
 **Tech Stack:** Go 1.27, module `github.com/inoio/agents-sandbox`, golangci-lint, Viper/Cobra.
 
@@ -26,14 +26,14 @@ removal-time plan.
 - **No removal of `allow_any_host_dangerous`.** P1-9 is a deprecation: the field keeps working exactly as today. Eligible removal is 0.10.0; a later plan owns it.
 - `Names()` remains the selectable set. Internal callers that must see every registered profile — `internal/sandbox/reprovision.SlugHasUserInputs`, `internal/sandbox/secretbinding.agentConfigDirs`, `cmd/agents-sandbox.allAgentConfigDirNames` — keep using it. Only user-facing listings switch to `AdvertisedNames()`.
 - A deprecated profile must stay resolvable by `run`, `shell`, `build`, `volume`, `stop`, `kill`, `config agent`, and the root command. `Lookup` and the validation predicate stay unchanged.
-- `AcceptsVersion` is consulted only for a **cached latest** version (`prepare.acceptsCachedVersion`), never for the recorded current version. Rejecting every `0.0.0-beta-*` value is therefore sufficient and must force a re-resolution, not an error.
+- `AcceptsVersion` is consulted for the **cached latest** version and for the **freshly fetched release** (`prepare.acceptsVersion`), never for the recorded current version. Rejecting every `0.0.0-beta-*` value is therefore sufficient: a rejected cache must force a re-resolution, and a rejected fresh release a deferral, never an error.
 - Keep the opencode2 update-API resolution (`opencode2UpdateAPIURL`, `latestOpenCode2Version`) — P1-8 removes only the beta-build comparison.
 - Format with `make fmt` (never `go fmt`); lint with `make lint` (never `go vet`); `make check` before finalizing.
 - Two user-visible changes need changelog fragments: P1-8 uses `changelog.d/<PR-number>.changed.md`; P1-9 uses `changelog.d/<PR-number>.deprecated.md`. P1-10 makes the already-shipped deprecation's announced behavior true; it can share the P1-8 fragment or use its own `fixed` fragment.
 
 ## Review Focus
 
-- **A removed comparator leaves a two-beta comparison reachable.** Pinned by Task 2's `TestResolveBuildVersionRefreshesACachedPreGABeta` and `TestOpencode2AcceptsVersionRejectsPreGABeta`.
+- **A removed comparator leaves a two-beta comparison reachable.** Pinned by Task 2's `TestOpencode2AcceptsVersionRejectsPreGABeta`, `TestResolveBuildVersionRefreshesACachedPreGABeta` (cached beta), `TestCheckAgentUpgradeIgnoresFreshReleaseTheProfileRejects` (fresh beta at the check) and `TestResolveBuildVersionDoesNotOfferAFreshRejectedRelease` (fresh beta through the flow: no offer, no prompt).
 - **Hiding deprecated profiles also hides them from selection.** Pinned by Task 1's `TestLookupStillFindsDeprecatedProfile`, `TestResolveAgentAcceptsDeprecatedProfile`, and `TestBuildAcceptsDeprecatedProfile`.
 - **An internal iteration switches to `AdvertisedNames` and loses the deprecated profile's config dirs.** Pinned by Task 1's `TestNamesStillIncludesDeprecatedProfile` and by leaving the reprovision/secretbinding/trust callers untouched.
 - **The P1-9 warning changes behavior (drops the flag or the secret).** Pinned by Task 3's `TestBuildSecretsFromSpecsDangerousFlagStillSubstitutesEveryHost` and `TestBuildSecretsFromSpecsDangerousFlagWithHostsKeepsHosts`.
@@ -519,7 +519,8 @@ P1-8 (`changed`, PR #1053):
 
 ```markdown
 Removed the opencode2 pre-GA beta version comparison. A cached `0.0.0-beta-<build>` latest is now re-resolved instead
-of compared numerically, so upgrades from state recorded before opencode 2's GA still work (#1042).
+of compared numerically, and a freshly fetched one is ignored (no upgrade offered, retried next run), so upgrades from
+state recorded before opencode 2's GA still work (#1042).
 ```
 
 - [x] **Step 2: Add the plan to the brain catalog**
