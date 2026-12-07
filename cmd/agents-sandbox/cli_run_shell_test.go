@@ -1089,3 +1089,20 @@ func TestRunDryRunVMReportsMaxLifetimeFromConfig(t *testing.T) {
 		t.Errorf("info = %v, want a max-lifetime report", ui.InfoCalls)
 	}
 }
+
+// TestResolveAgentAcceptsDeprecatedProfile pins that a deprecated profile stays
+// resolvable while staying out of the unknown-agent error's name list.
+func TestResolveAgentAcceptsDeprecatedProfile(t *testing.T) {
+	if _, err := resolveAgent("opencode"); err != nil {
+		t.Fatalf("resolveAgent(opencode) = %v, want the deprecated profile accepted", err)
+	}
+	_, err := resolveAgent("bogus")
+	if err == nil {
+		t.Fatal("expected an unknown-agent error")
+	}
+	for token := range strings.SplitSeq(err.Error(), ", ") {
+		if strings.TrimSpace(token) == "opencode" {
+			t.Errorf("error advertises the deprecated profile: %v", err)
+		}
+	}
+}

@@ -389,21 +389,44 @@ func TestOpencode2LatestVersionCancelledCtx(t *testing.T) {
 	}
 }
 
-func TestOpencode2NewerThanBetaBuilds(t *testing.T) {
+func TestOpencode2AcceptsVersionRejectsPreGABeta(t *testing.T) {
 	a, _ := agent.Lookup("opencode2")
-	checker := mustChecker(t, a)
-	tests := []struct {
+	acceptor, ok := a.(agent.VersionAcceptor)
+	if !ok {
+		t.Fatal("opencode2 must implement agent.VersionAcceptor for cached pre-GA versions")
+	}
+	for _, tc := range []struct {
+		version string
+		want    bool
+	}{
+		{version: "2.2.6", want: true},
+		{version: "v2.2.6", want: true},
+		{version: "0.0.0-beta-18866", want: false},
+		{version: "v0.0.0-beta-5", want: false},
+		{version: "1.19.6", want: true},
+		{version: "", want: true},
+	} {
+		if got := acceptor.AcceptsVersion(tc.version); got != tc.want {
+			t.Errorf("AcceptsVersion(%q) = %v, want %v", tc.version, got, tc.want)
+		}
+	}
+}
+
+func TestOpencode2NewerThanUsesPlainSemver(t *testing.T) {
+	a, _ := agent.Lookup("opencode2")
+	checker, ok := agent.AsUpgradeChecker(a)
+	if !ok {
+		t.Fatal("opencode2 should implement UpgradeChecker")
+	}
+	for _, tc := range []struct {
 		name string
 		a, b string
 		want bool
 	}{
-		{name: "newer beta build", a: "0.0.0-beta-18866", b: "0.0.0-beta-17823", want: true},
-		{name: "older beta build", a: "0.0.0-beta-17823", b: "0.0.0-beta-18866", want: false},
-		{name: "equal beta build", a: "0.0.0-beta-18866", b: "0.0.0-beta-18866", want: false},
-		{name: "cross digit length newer", a: "0.0.0-beta-10000", b: "0.0.0-beta-9999", want: true},
-		{name: "cross digit length older", a: "0.0.0-beta-9999", b: "0.0.0-beta-10000", want: false},
-	}
-	for _, tc := range tests {
+		{name: "newer release", a: "2.2.7", b: "2.2.6", want: true},
+		{name: "older release", a: "2.2.6", b: "2.2.7", want: false},
+		{name: "GA newer than beta", a: "2.2.6", b: "0.0.0-beta-18866", want: true},
+	} {
 		t.Run(tc.name, func(t *testing.T) {
 			got, err := checker.NewerThan(tc.a, tc.b)
 			if err != nil {
@@ -420,7 +443,10 @@ func TestOpencode2NewerThanInvalidVersion(t *testing.T) {
 	a, _ := agent.Lookup("opencode2")
 	checker := mustChecker(t, a)
 	if _, err := checker.NewerThan("not-a-version", "0.0.0-beta-18866"); err == nil {
-		t.Error("NewerThan(invalid) should error")
+		t.Error("NewerThan(invalid latest) should error")
+	}
+	if _, err := checker.NewerThan("2.2.6", "not-a-version"); err == nil {
+		t.Error("NewerThan(invalid current) should error")
 	}
 }
 
