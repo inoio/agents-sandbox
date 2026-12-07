@@ -2,6 +2,7 @@ package runoptions
 
 import (
 	"errors"
+	"os"
 	"slices"
 	"strings"
 	"testing"
@@ -1756,6 +1757,81 @@ func TestBuildNotifyFlagOverridesEnv(t *testing.T) {
 	if !opts.Notify.Desktop || opts.Notify.Audio != notify.AudioOff {
 		t.Errorf("flag override desktop: got %+v, want desktop on audio off", opts.Notify)
 	}
+}
+
+// A user who configured no notify key and only passes --notify gets every
+// trigger, as the trigger toggles' defaults promise: the override turns a
+// channel on and must not leave the triggers off.
+func TestBuildNotifyFlagAloneDeliversEveryTrigger(t *testing.T) {
+	for _, mode := range []string{"on", "desktop", "audio"} {
+		t.Run(mode, func(t *testing.T) {
+			configpathstest.WithMockConfigPaths(t)
+			isolateLauncherEnv(t)
+			cmd := newRunCommand()
+			if err := cmd.Flags().Set(FlagNotify, mode); err != nil {
+				t.Fatalf("set notify: %v", err)
+			}
+			opts, err := Build(mustResolver(t, cmd).Config(), cmd, &termiotest.Mock{})
+			if err != nil {
+				t.Fatalf("Build: %v", err)
+			}
+			if !opts.Notify.Active() || !opts.Notify.OnInput || !opts.Notify.OnDone || !opts.Notify.OnError {
+				t.Errorf(
+					"--notify %s without notify config = %+v, want active with every trigger on",
+					mode,
+					opts.Notify,
+				)
+			}
+		})
+	}
+}
+
+func TestBuildNotifyWithoutConfigDefaultsEveryTrigger(t *testing.T) {
+	isolateLauncherEnv(t)
+	cmd := newRunCommand()
+	if err := cmd.Flags().Set(FlagNotify, "desktop"); err != nil {
+		t.Fatalf("set notify: %v", err)
+	}
+	opts, err := Build(nil, cmd, &termiotest.Mock{})
+	if err != nil {
+		t.Fatalf("Build: %v", err)
+	}
+	if !opts.Notify.Desktop || !opts.Notify.OnInput || !opts.Notify.OnDone || !opts.Notify.OnError {
+		t.Errorf("--notify desktop without a config = %+v, want desktop with every trigger on", opts.Notify)
+	}
+}
+
+// The same holds when AGENTS_SANDBOX_NOTIFY alone turns a channel on.
+func TestBuildNotifyEnvAloneDeliversEveryTrigger(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	isolateLauncherEnv(t)
+	t.Setenv(notifyEnvVar, "desktop")
+	cmd := newRunCommand()
+	opts, err := Build(mustResolver(t, cmd).Config(), cmd, &termiotest.Mock{})
+	if err != nil {
+		t.Fatalf("Build: %v", err)
+	}
+	if !opts.Notify.Desktop || !opts.Notify.OnInput || !opts.Notify.OnDone || !opts.Notify.OnError {
+		t.Errorf(
+			"%s=desktop without notify config = %+v, want desktop with every trigger on",
+			notifyEnvVar,
+			opts.Notify,
+		)
+	}
+}
+
+// isolateLauncherEnv clears every AGENTS_SANDBOX_* variable and pins the
+// default agent, so no host launcher setting (a notify key, a VM size, an
+// agent without a daemon) changes or fails the resolved options.
+func isolateLauncherEnv(t *testing.T) {
+	t.Helper()
+	//testenv:allow lists the host's launcher variables only to clear them
+	for _, entry := range os.Environ() {
+		if name, _, _ := strings.Cut(entry, "="); strings.HasPrefix(name, "AGENTS_SANDBOX_") {
+			testutil.UnsetEnv(t, name)
+		}
+	}
+	t.Setenv("AGENTS_SANDBOX_AGENT", defaultAgentName)
 }
 
 func TestBuildNotifyInvalidValue(t *testing.T) {

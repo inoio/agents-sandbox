@@ -90,6 +90,22 @@ func TestApplyOverride(t *testing.T) {
 	}
 }
 
+func TestDefaultConfigIsInactiveWithEveryTriggerOn(t *testing.T) {
+	cfg := DefaultConfig()
+	if cfg.Active() {
+		t.Errorf("DefaultConfig() = %+v is active, want no channel on", cfg)
+	}
+	if !cfg.OnInput || !cfg.OnDone || !cfg.OnError {
+		t.Errorf("DefaultConfig() = %+v, want the input, done, and error triggers on", cfg)
+	}
+	if cfg.OnDoneSubagentsRunning || cfg.OnDoneCommandsRunning {
+		t.Errorf("DefaultConfig() = %+v, want the done-reason toggles off", cfg)
+	}
+	if enabled := ApplyOverride(cfg, OverrideDesktop); !triggersEnabled(enabled, Notification{Trigger: TriggerDone}) {
+		t.Errorf("--notify desktop over the default config drops a quiet done: %+v", enabled)
+	}
+}
+
 func TestConfigActive(t *testing.T) {
 	cases := []struct {
 		name string

@@ -27,8 +27,9 @@ The `notify:` block controls the channels and the triggers:
 Notifications are inactive unless at least one channel is enabled (`desktop` true or `audio` not `off`). When inactive,
 the trigger toggles have no effect.
 
-Once the `notify:` section is active (any key set), `on-input`, `on-done`, and `on-error` default to **true**; only the
-two `on-done-*-running` reason toggles default to `false`.
+The trigger defaults hold whether or not you set any `notify:` key: `on-input`, `on-done`, and `on-error` default to
+**true**, so `--notify desktop` alone delivers every trigger. Only the two `on-done-*-running` reason toggles default to
+`false`.
 
 A done alert fires when its pending reasons are enabled. `on-done` gates the empty set (the session is fully at rest),
 and each reason toggle gates its own reason. `opencode2` reports the reasons; `opencode` (v1) never carries any, so its

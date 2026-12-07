@@ -26,6 +26,15 @@ type Config struct {
 	OnDoneCommandsRunning  bool
 }
 
+// DefaultConfig is the notify config before any setting applies: no channel
+// is on, so it is inactive, and the input, done, and error triggers are on, so
+// a channel turned on later (a config key, AGENTS_SANDBOX_NOTIFY, or --notify)
+// delivers them. The done-reason toggles stay off: only a session fully at
+// rest alerts.
+func DefaultConfig() Config {
+	return Config{Audio: AudioOff, OnInput: true, OnDone: true, OnError: true}
+}
+
 // Active reports whether any notification channel is enabled. Only the two
 // real channel modes count: an empty (zero-value) AudioMode must be inactive.
 func (c Config) Active() bool {

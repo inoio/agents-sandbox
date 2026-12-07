@@ -326,7 +326,7 @@ func resolveNotify(
 				)
 			}
 			ui.Warnf("notifications not supported by agent %q (no daemon/event stream); ignoring", a.Profile.Name())
-			opts.Notify = notify.Config{Audio: notify.AudioOff}
+			opts.Notify = notify.DefaultConfig()
 		}
 	}
 	return nil
@@ -335,7 +335,7 @@ func resolveNotify(
 // resolveNotifyConfig resolves the effective notify config with precedence
 // flag > env > config, then validates the value.
 func resolveNotifyConfig(cfg *viperconfig.Config, cmd *cobra.Command) (notify.Config, error) {
-	resolved := notify.Config{Audio: notify.AudioOff}
+	resolved := notify.DefaultConfig()
 	if cfg != nil {
 		resolved = cfg.Notify
 		if resolved.Audio == "" {
