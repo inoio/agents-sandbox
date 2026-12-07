@@ -5,6 +5,7 @@ import (
 	"strings"
 
 	"github.com/inoio/agents-sandbox/internal/sandbox/envsecret"
+	"github.com/inoio/agents-sandbox/internal/sandbox/reprovision"
 )
 
 // ExposedKey is an API key a harness's own login stored in plain text in the
@@ -75,6 +76,15 @@ var exposedKeyStores = []exposedKeyStore{
 	},
 }
 
+// keptRenewingLoginFollowUp is the one-time step for a key left in a store the
+// launcher keeps: keep-login preserves an existing renewing login, so the
+// provisioned placeholder store is not written and the key stays where it is.
+func keptRenewingLoginFollowUp(source, envVar string) string {
+	return "The launcher keeps an existing renewing login in ~/" + source + ", so the store keeping the " +
+		envVar + " placeholder is not written: remove " + envVar + " from ~/" + source +
+		" inside the VM, then start again so the secret supplies it."
+}
+
 // maxExposedKeyStoreBytes bounds the read of a store: the sandboxed agent
 // controls the file. A larger file is not inspected.
 //
@@ -91,28 +101,41 @@ func exposedKeys(home, agentName string) []ExposedKey {
 		if store.agent != agentName {
 			continue
 		}
-		if value, ok := plainTextKey(home, store.key.Source, store.field); ok {
-			key := store.key
-			key.Value = value
-			exposed = append(exposed, key)
+		document, ok := decodeStore(home, store.key.Source)
+		if !ok {
+			continue
 		}
+		value, ok := plainTextKey(document, store.field)
+		if !ok {
+			continue
+		}
+		key := store.key
+		key.Value = value
+		if key.ProvisionedStore != "" && reprovision.HoldsRenewingLogin(document) {
+			key.FollowUp = keptRenewingLoginFollowUp(key.Source, key.EnvVar)
+		}
+		exposed = append(exposed, key)
 	}
 	return exposed
 }
 
-// plainTextKey returns the non-empty literal string in field of the JSON object
-// at source, relative to home, and whether it holds one. The sandboxed agent
-// controls the home, so the read stays inside it (a symlinked file or parent
-// that leads out of it is refused), never blocks (a FIFO opens non-blocking),
-// takes only a regular file, as checked on the opened file, and is bounded. A
-// store that fails any of these reads as nothing, and nothing, like anything
-// that is not a JSON object, decodes to no field. A secret's placeholder is no
-// plain-text key.
-func plainTextKey(home, source, field string) (string, bool) {
+// decodeStore returns the JSON object at source, relative to home. The
+// sandboxed agent controls the home, so the read stays inside it (a symlinked
+// file or parent that leads out of it is refused), never blocks (a FIFO opens
+// non-blocking), takes only a regular file, as checked on the opened file, and
+// is bounded. A store that fails any of these reads, or that is not a JSON
+// object, decodes to nothing.
+func decodeStore(home, source string) (map[string]any, bool) {
 	content, _ := ReadHomeFile(home, source, maxExposedKeyStoreBytes)
 	var document map[string]any
-	// A failed decode leaves document nil, which holds no field.
+	// A failed decode leaves document nil, which is no store.
 	_ = json.Unmarshal(content, &document)
+	return document, document != nil
+}
+
+// plainTextKey returns the non-empty literal string in field of a decoded store
+// and whether it holds one. A secret's placeholder is no plain-text key.
+func plainTextKey(document map[string]any, field string) (string, bool) {
 	value, _ := document[field].(string)
 	if value == "" || isSecretPlaceholder(value) {
 		return "", false

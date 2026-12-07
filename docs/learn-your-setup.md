@@ -137,16 +137,22 @@ secret of the same name with a different value, placeholder, hosts, or header fi
 uses it are left out, and the report names the config directory that declares it. A declaration that already matches is used as it is. A secret is
 also left out when an agent config or a provisioned home file in your user config already mentions its name without a
 declaration, because writing the secret would switch that older reference on; remove the reference, or declare the
-secret yourself, to let it through. A login store learn moves a plain-text key out of does not block the move over its
-own field name, which is where the key lived; if the provisioned source of that store references the secret as
-`${OPENAI_API_KEY}`, the move is still blocked until you remove the reference or declare the secret. When two host
-config files name the same secret with different values, the host seed copies neither file.
+secret yourself, to let it through. The login store learn moves a plain-text key out of does not block the move over
+its own field name, which is where the key lived: the refusal is about that field name as the target's spelling, not a
+reference to the secret. This exception covers only the target spelled exactly `.codex/auth.json` in your `home:`
+mapping. A differently spelled entry for the same VM path, such as `./.codex/auth.json`, is not the moved target, so the
+store's bare field name no longer counts as the store itself and blocks the move; remove that entry, or declare the
+secret. If the moved target's provisioned source references the secret as `${OPENAI_API_KEY}`, the move is still
+blocked until you remove the reference or declare the secret; the reference is the only thing that blocks it then. When
+two host config files name the same secret with different values, the host seed copies neither file.
 
 If an agent's own login stored an API key in plain text in the sandbox home, for example `codex login --with-api-key`
 with a real key or an API key claude-code keeps as `primaryApiKey` in `~/.claude.json`, learn mode proposes to move it
 out: the key becomes an env secret in your per-slug config, and codex's `~/.codex/auth.json` is provisioned from the
 host with the secret's placeholder, replacing the plain-text key at the next start. A ChatGPT sign-in you make in the VM
-later is left alone. claude-code reads the key from the secret; run `/logout` in it once so it drops the stored key. On
+later is left alone. If `~/.codex/auth.json` already holds a sign-in that codex renews, the launcher keeps that file at
+startup, so the placeholder store is not written and the report tells you to remove the key inside the VM instead.
+claude-code reads the key from the secret; run `/logout` in it once so it drops the stored key. On
 its next start claude-code asks whether to use the `ANTHROPIC_API_KEY` it found: answer **Yes**. Its preselected **No**
 leaves the secret unused.
 

@@ -64,6 +64,8 @@ func TestReadReportsNoExposedKeyWithoutAPlainTextKey(t *testing.T) {
 	}
 }
 
+// TestReadReportsNoExposedKeyForAnotherAgentsStore: another agent's login store
+// is not inspected for the key, whatever it holds.
 func TestReadReportsNoExposedKeyForAnotherAgentsStore(t *testing.T) {
 	t.Parallel()
 	home := t.TempDir()
@@ -73,6 +75,51 @@ func TestReadReportsNoExposedKeyForAnotherAgentsStore(t *testing.T) {
 
 	require.NoError(t, err)
 	require.Empty(t, readBack.Exposed)
+}
+
+// TestReadTellsTheUserToRemoveAKeyFromAKeptRenewingLogin: keep-login preserves
+// an existing renewing login at startup, so a store that holds one keeps its
+// plain-text key instead of taking the placeholder store. The report says the
+// key stays in the sandbox, and where to remove it.
+func TestReadTellsTheUserToRemoveAKeyFromAKeptRenewingLogin(t *testing.T) {
+	t.Parallel()
+	home := t.TempDir()
+	writeFile(t, home, ".codex/auth.json",
+		`{"auth_mode":"apikey","OPENAI_API_KEY":"sk-proj-real","tokens":{"access_token":"a","refresh_token":"r"}}`)
+
+	readBack, err := Read(home, "codex", Manifest{})
+
+	require.NoError(t, err)
+	require.Len(t, readBack.Exposed, 1)
+	require.Equal(t, keptRenewingLoginFollowUp(".codex/auth.json", "OPENAI_API_KEY"), readBack.Exposed[0].FollowUp)
+	require.Contains(t, readBack.Exposed[0].FollowUp, "~/"+codexAuthPath)
+	require.Contains(t, readBack.Exposed[0].FollowUp, "OPENAI_API_KEY")
+}
+
+// TestReadPassesOverARenewingLoginAKeepLoginWouldNotKeep: only a non-empty
+// refresh token keeps the store, so an empty one, a non-string one, or one a
+// string merely mentions leaves the placeholder store written and needs no
+// follow-up.
+func TestReadPassesOverARenewingLoginAKeepLoginWouldNotKeep(t *testing.T) {
+	t.Parallel()
+	for name, content := range map[string]string{
+		"only the key":               `{"auth_mode":"apikey","OPENAI_API_KEY":"sk-proj-real"}`,
+		"empty refresh token":        `{"OPENAI_API_KEY":"sk-proj-real","tokens":{"refresh_token":""}}`,
+		"refresh token not a string": `{"OPENAI_API_KEY":"sk-proj-real","refresh_token":7}`,
+		"another field naming it":    `{"OPENAI_API_KEY":"sk-proj-real","note":"refresh_token"}`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			home := t.TempDir()
+			writeFile(t, home, ".codex/auth.json", content)
+
+			readBack, err := Read(home, "codex", Manifest{})
+
+			require.NoError(t, err)
+			require.Equal(t, []ExposedKey{codexExposedKey}, readBack.Exposed,
+				"a store keep-login writes needs no follow-up")
+		})
+	}
 }
 
 func TestReadDoesNotFollowAStoreSymlink(t *testing.T) {

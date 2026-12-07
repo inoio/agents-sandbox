@@ -37,6 +37,14 @@ func holdsRenewingLogin(data []byte) bool {
 	var document any
 	// A failed decode leaves document nil, which holds no refresh token.
 	_ = json.Unmarshal(data, &document)
+	return HoldsRenewingLogin(document)
+}
+
+// HoldsRenewingLogin reports whether a JSON value holds a non-empty refresh
+// token at any depth: the login keep-login preserves. learn mode asks it of a
+// store it moves a plain-text key out of, since the same rule decides whether
+// the key is ever replaced, so a store that is not JSON holds none.
+func HoldsRenewingLogin(document any) bool {
 	return containsRefreshToken(document)
 }
 
