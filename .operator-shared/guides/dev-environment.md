@@ -107,11 +107,12 @@ working set after the 2 GiB host reserve, so an 8 GiB VM runs 2 and a 12–16 Gi
 actually free. The launcher bakes these values into a VM when it is created, and it reads them from the bare
 root's project config: `/workspace/.agents-sandbox/env`, which this layout symlinks to the `config`
 worktree's copy — not from the worktree you launch in. Put the values in that file first, then recreate
-the VM (or let the launcher replace it). A dev VM started before this change, or recreated while that
-file lacks the values, keeps host defaults and can oversubscribe its few vCPUs. Nested guests are slower than
-host KVM. Every msb make target takes a per-checkout lock, so a
-host run and an in-sandbox run of one checkout cannot contend; a direct `go test -tags msb` run is not
-locked. A held lock fails fast with `Error 75`, naming the owner.
+the VM (or let the launcher replace it); end any other attached client first, since the launcher then
+prompts and its default keeps the current VM with its old tuning. A dev VM started before this change,
+or recreated while that file lacks the values, keeps host defaults and can oversubscribe its few vCPUs.
+Nested guests are slower than host KVM. Every msb make target takes a per-checkout lock, so a host run
+and an in-sandbox run of one checkout cannot contend; a direct `go test -tags msb` run is not locked. A
+held lock fails fast with `Error 75`, naming the owner.
 
 ## Reused journey cache on a KVM host
 
