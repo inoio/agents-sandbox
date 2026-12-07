@@ -103,8 +103,26 @@ func TestMsbTargets(t *testing.T) {
 		if warning < 0 {
 			t.Fatalf("test-msb-in-vm prints no deprecation warning:\n%s", output)
 		}
-		if shared := strings.Index(output[warning:], "test-msb"); shared < 0 {
-			t.Errorf("test-msb-in-vm does not invoke test-msb after the warning:\n%s", output)
+		after := output[warning:]
+		// A complete recursive command line, not the warning's own mention of
+		// test-msb: the recipe must actually invoke `make test-msb`.
+		recursion := -1
+		for offset, line := range strings.Split(after, "\n") {
+			if strings.Contains(line, "make") && strings.HasSuffix(line, " test-msb") {
+				recursion = offset
+				break
+			}
+		}
+		if recursion < 0 {
+			t.Fatalf("test-msb-in-vm does not run `make test-msb` after the warning:\n%s", output)
+		}
+		// The recursive make prints its own expanded recipe, which must carry the
+		// lock and both suites.
+		recipes := strings.Join(strings.Split(after, "\n")[recursion:], "\n")
+		for _, want := range []string{startupPackages, sdkPackages, lock} {
+			if !strings.Contains(recipes, want) {
+				t.Errorf("test-msb-in-vm's recursive recipe does not contain %q:\n%s", want, recipes)
+			}
 		}
 	})
 }
