@@ -3,7 +3,13 @@
 package journeys
 
 import (
+	"bytes"
+	"context"
+	"fmt"
 	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -13,8 +19,9 @@ import (
 // The make target's JOURNEY and HARNESS selection, which also narrows the
 // prebuild to the images the selected cells drive.
 const (
-	journeySelectionEnv = "AGENTS_SANDBOX_JOURNEYS_JOURNEY"
-	harnessSelectionEnv = "AGENTS_SANDBOX_JOURNEYS_HARNESS"
+	journeySelectionEnv         = "AGENTS_SANDBOX_JOURNEYS_JOURNEY"
+	harnessSelectionEnv         = "AGENTS_SANDBOX_JOURNEYS_HARNESS"
+	journeyRuntimeWarmupTimeout = 10 * time.Minute
 )
 
 // TestHarnessJourneys drives each journey in the table against real
@@ -32,27 +39,34 @@ const (
 // scenario reads top-to-bottom and a failure points at one line.
 //
 // Each journey runs once per harness it lists, as TestHarnessJourneys/<journey>/
-// <harness>. A journey drives the harness's shared project
-// (driver.ProjectDir(root, harness)) unless it starts with StepOwnProject, so
-// journeys on the shared project share one VM and home volume and the sweep only
-// runs at suite start and teardown. Per-journey state a step asserts must
+// <harness>. A journey uses the harness's shared project
+// (driver.ProjectDir(root, harness)) unless it starts with a project-selection
+// step. Journeys that stay on the shared project share one VM and home volume;
+// the sweep runs at suite start and teardown. Per-journey state a step asserts must
 // therefore live in that journey's isolated HOME (a fresh t.TempDir per run, via
 // driver.IsolatedEnv), never in the shared volume or project dir.
 func TestHarnessJourneys(t *testing.T) {
 	driver.Preflight(t)
 	root, binary := driver.Prepare(t)
+	rootReused := driver.SmokeRootReused()
 	driver.PreflightDocker(t, root)
-	// Clear a reused root's leftovers before anything starts, and sweep again at
-	// teardown so a failed journey cannot leak a VM (see the startup suite).
+	warmupSucceeded := warmupSandboxRuntime(root, binary, journeyRuntimeWarmupTimeout, t.Logf)
+	// Sweep reused-root leftovers before project setup. The bounded check only
+	// runs now if the runtime warmup succeeded; otherwise prebuild may provision it.
 	driver.SweepSandboxes(t, root, binary, "journeys")
 	// Register cleanup after the docker preflight so a skip touches nothing, but
 	// before the prebuild so a prebuild failure cannot leak the root.
 	t.Cleanup(func() { driver.SweepSandboxes(t, root, binary, "cleanup") })
+	if warmupSucceeded {
+		verifyNoSandboxes(t, root, binary, "after suite-start sweep")
+	}
 	selection := journeySelection(t)
-	if !driver.SmokeRootReused() {
+	if !rootReused {
 		t.Cleanup(func() { driver.CleanupRunnerImagesFor(t, root, selection) })
 	}
 	driver.PrebuildImagesFor(t, root, selection)
+	driver.SweepSandboxes(t, root, binary, "journeys after prebuild")
+	verifyNoSandboxes(t, root, binary, "after project image prebuild")
 
 	driver.SpaceLaunches(driver.LaunchSpacing)
 	slots := make(chan struct{}, driver.HarnessConcurrency())
@@ -61,9 +75,89 @@ func TestHarnessJourneys(t *testing.T) {
 			for _, harness := range journey.Harnesses {
 				t.Run(harness, func(t *testing.T) {
 					runHarnessCell(journey, t.Parallel, slots, func() {
-						runJourney(t, journeyContext(t, root, binary, journey, harness), journey, time.Now)
+						runJourney(t, journeyContext(t, root, binary, rootReused, journey, harness), journey, time.Now)
 					})
 				})
+			}
+		})
+	}
+}
+
+func warmupSandboxRuntime(root, binary string, timeout time.Duration, logf func(string, ...any)) bool {
+	ctx, cancel := context.WithTimeout(context.Background(), timeout)
+	defer cancel()
+	command := exec.CommandContext(ctx, binary, "sandbox", "list", "-q")
+	//testenv:allow runtime warmup uses the same isolated suite home as prebuild
+	command.Env = driver.IsolatedEnv(root, root, os.Environ())
+	output, err := command.CombinedOutput()
+	if err != nil {
+		logf("runtime warmup failed; prebuild will provision it: %v\n%s", err, output)
+		return false
+	}
+	return true
+}
+
+func verifyNoSandboxes(t *testing.T, root, binary, phase string) {
+	t.Helper()
+	list, cancelList := driver.BoundedLauncher(root, binary, "sandbox", "list", "-q")
+	var stderr bytes.Buffer
+	list.Stderr = &stderr
+	output, err := list.Output()
+	cancelList()
+	if err != nil {
+		t.Fatalf("%s: `sandbox list -q` failed: %v\n%s%s", phase, err, output, stderr.Bytes())
+	}
+	if remaining := strings.TrimSpace(string(output)); remaining != "" {
+		t.Fatalf("%s: sandboxes remain:\n%s", phase, remaining)
+	}
+}
+
+func TestWarmupSandboxRuntimeReportsSuccessAndFallback(t *testing.T) {
+	if journeyRuntimeWarmupTimeout <= 30*time.Second {
+		t.Fatalf("runtime warmup timeout = %s, want a long budget above the bounded probe", journeyRuntimeWarmupTimeout)
+	}
+	for _, test := range []struct {
+		name        string
+		script      string
+		timeout     time.Duration
+		wantSuccess bool
+		wantLog     string
+	}{
+		{
+			name:        "success",
+			script:      "#!/bin/sh\n[ \"$1 $2 $3\" = 'sandbox list -q' ] || exit 91\nexit 0\n",
+			timeout:     time.Second,
+			wantSuccess: true,
+		},
+		{
+			name:    "launcher failure falls back to prebuild",
+			script:  "#!/bin/sh\nprintf 'runtime unavailable\\n' >&2\nexit 7\n",
+			timeout: time.Second,
+			wantLog: "prebuild will provision it",
+		},
+		{
+			name:    "runtime timeout falls back to prebuild",
+			script:  "#!/bin/sh\nwhile :; do :; done\n",
+			timeout: 50 * time.Millisecond,
+			wantLog: "prebuild will provision it",
+		},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			root := t.TempDir()
+			binary := filepath.Join(root, "launcher")
+			if err := os.WriteFile(binary, []byte(test.script), 0o700); err != nil {
+				t.Fatal(err)
+			}
+			var logs []string
+			logf := func(format string, arguments ...any) {
+				logs = append(logs, fmt.Sprintf(format, arguments...))
+			}
+			gotSuccess := warmupSandboxRuntime(root, binary, test.timeout, logf)
+			if gotSuccess != test.wantSuccess {
+				t.Errorf("warmup success = %v, want %v", gotSuccess, test.wantSuccess)
+			}
+			if test.wantLog != "" && !strings.Contains(strings.Join(logs, "\n"), test.wantLog) {
+				t.Errorf("warmup logs = %v, want %q", logs, test.wantLog)
 			}
 		})
 	}
@@ -72,7 +166,7 @@ func TestHarnessJourneys(t *testing.T) {
 // journeyContext builds the context one (journey, harness) run starts from: the
 // journey's spec for the harness (journeySpec), its journey adapter, and a
 // fresh HOME.
-func journeyContext(t *testing.T, root, binary string, journey Journey, harness string) *Context {
+func journeyContext(t *testing.T, root, binary string, rootReused bool, journey Journey, harness string) *Context {
 	t.Helper()
 	spec, ok := driver.Specs[harness]
 	if !ok {
@@ -83,8 +177,15 @@ func journeyContext(t *testing.T, root, binary string, journey Journey, harness 
 		t.Fatalf("journey %q names harness %q with no journey adapter", journey.Name, harness)
 	}
 	return &Context{
-		TB: t, Root: root, Binary: binary, Spec: journeySpec(spec, journey, adapter), Agent: harness,
-		Harness: adapter, Home: t.TempDir(),
+		TB:               t,
+		Root:             root,
+		RootReused:       rootReused,
+		Binary:           binary,
+		Spec:             journeySpec(spec, journey, adapter),
+		Agent:            harness,
+		Harness:          adapter,
+		Home:             t.TempDir(),
+		cleanupRegistrar: t.Cleanup,
 	}
 }
 

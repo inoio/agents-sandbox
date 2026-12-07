@@ -456,3 +456,50 @@ Scenario: serve-only
   Then the launcher publishes a serve-only URL
   When the user stops serving with SIGTERM and the launcher exits 0
 ```
+
+## worktree-session
+
+Runs on: opencode2
+
+Network profile: `host`
+
+Not yet:
+
+- claude-code, codex, goose, grok-build, hermes, kimi-code, mistral-vibe, oh-my-pi, pi, qwen-code: `--worktree` needs a daemon-based agent; the other profiles run through the interactive TUI (#791)
+- opencode: opencode supports `--worktree` too, through its own worktree API; the journey drives opencode2 first (#791)
+
+```gherkin
+Scenario: worktree-session
+  Given the journey selects its own project (worktree)
+  And a fresh isolated home
+  And the stub provider is provisioned into the VM
+  And the launcher is configured with the harness's stub settings
+  And the project is a git checkout with a commit
+  And the selected project's runner image is prebuilt
+  And the stub answers the next turn by writing "journeys-worktree.txt" relative to the agent's directory
+  When the user runs `agents-sandbox run --worktree <name>`
+  Then the launcher reports it created the worktree
+  # check
+  And the host checkout's git dir registers the guest worktree
+  Then the harness TUI comes up
+  When the user sends the prompt "journeys worktree turn"
+  Then the stub provider served the turn
+  # check
+  And the harness shows the stub's reply
+  # check
+  And "journeys-worktree.txt" is in the agent's worktree and not in the host project
+  When the user quits the harness and the launcher exits 0
+  And the stub answers the next turn by writing "journeys-worktree-relaunch.txt" relative to the agent's directory
+  And the user runs `agents-sandbox run --worktree <name>`
+  Then the launcher reports it reuses the worktree
+  Then the harness TUI comes up
+  When the user sends the prompt "journeys worktree relaunch turn"
+  # check
+  Then the harness shows the stub's reply
+  # check
+  And "journeys-worktree-relaunch.txt" is in the agent's worktree and not in the host project
+  When the user quits the harness and the launcher exits 0
+  And the user removes the worktree from a shell in the VM
+  # check
+  Then the host checkout's git dir no longer registers the worktree
+```

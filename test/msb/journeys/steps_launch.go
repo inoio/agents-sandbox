@@ -27,6 +27,34 @@ func StepOwnProject(label string) Step {
 	}}
 }
 
+// StepSelectOwnProject selects an isolated project without building its image.
+func StepSelectOwnProject(label string) Step {
+	return Step{Name: "the journey selects its own project (" + label + ")", Run: func(c *Context) error {
+		project := driver.ProjectDir(c.Root, c.Agent+"-"+label)
+		// gomutants:disable-next-line INTEGER_DECREMENT,INTEGER_INCREMENT reason="the exact project-directory mode is not a journey contract; it only needs to be writable by the test process"
+		if err := os.MkdirAll(project, 0o750); err != nil {
+			return fmt.Errorf("create project dir %s: %w", project, err)
+		}
+		c.Project = project
+		return nil
+	}}
+}
+
+// StepPrebuildOwnProjectImage builds the runner image for the selected project.
+func StepPrebuildOwnProjectImage() Step {
+	return Step{Name: "the selected project's runner image is prebuilt", Run: func(c *Context) error {
+		projectDir := c.ProjectDir()
+		if !c.RootReused {
+			runnerImageTag, err := driver.RunnerImageTagForProject(projectDir, c.Agent)
+			if err != nil {
+				return fmt.Errorf("resolve runner image cleanup tag for %s: %w", projectDir, err)
+			}
+			c.TB.Cleanup(func() { driver.CleanupRunnerImageTags(c.TB, c.Root, []string{runnerImageTag}) })
+		}
+		return driver.BuildProjectImage(c.Root, c.Binary, projectDir, c.Agent)
+	}}
+}
+
 // StepFreshHome prepares a journey's isolated HOME, so it starts with no host
 // config and no managed layer: no first-run decision exists and the menu is
 // offered.
@@ -144,14 +172,19 @@ func StepLaunch(args ...string) Step {
 // launchClient starts the launcher with launchArgv's arguments, makes the
 // session the active client, and adds it to the journey's clients.
 func launchClient(c *Context, launcherArgs, agentArgs []string) {
-	argv := launchArgv(c, launcherArgs, agentArgs)
-	//testenv:allow the journey launcher runs under the host environment it isolates from
-	env := driver.IsolatedEnv(c.Root, c.Home, os.Environ())
-	if c.Browser != nil {
-		env = c.Browser.FirstOnPath(env)
-	}
-	c.Session = driver.MustLaunch(c.TB, c.ProjectDir(), env, argv...)
+	directory, environment, arguments := launcherInvocation(c, launcherArgs, agentArgs)
+	c.Session = driver.MustLaunch(c.TB, directory, environment, arguments...)
 	c.Clients = append(c.Clients, c.Session)
+}
+
+func launcherInvocation(c *Context, launcherArgs, agentArgs []string) (string, []string, []string) {
+	arguments := launchArgv(c, launcherArgs, agentArgs)
+	//testenv:allow the journey launcher runs under the host environment it isolates from
+	environment := driver.IsolatedEnv(c.Root, c.Home, os.Environ())
+	if c.Browser != nil {
+		environment = c.Browser.FirstOnPath(environment)
+	}
+	return c.ProjectDir(), environment, arguments
 }
 
 // runCommand is the launcher command that starts the agent.

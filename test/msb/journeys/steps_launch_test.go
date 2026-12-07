@@ -1,11 +1,13 @@
 package journeys
 
 import (
+	"errors"
 	"net/http"
 	"os"
 	"path/filepath"
 	"slices"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
@@ -255,6 +257,72 @@ func TestLaunchArgvPassesTheAdaptersLaunchArgsOnlyToARun(t *testing.T) {
 	if run[0] != "asb" || !slices.Contains(run, "--no-rebuild") ||
 		run[slices.Index(run, "--agent")+1] != "claude-code" {
 		t.Errorf("run argv = %v, want the binary, the agent, and --no-rebuild", run)
+	}
+}
+
+func TestLauncherInvocationReturnsTheIsolatedEnvironment(t *testing.T) {
+	root, home, project := t.TempDir(), t.TempDir(), t.TempDir()
+	context := &Context{
+		Root: root, Home: home, Project: project, Binary: "agents-sandbox",
+		Agent: opencode2AgentName, Harness: opencode2Harness,
+	}
+
+	directory, environment, _ := launcherInvocation(context, []string{"shell"}, nil)
+	if directory != project {
+		t.Errorf("launch directory = %q, want %q", directory, project)
+	}
+	for _, expected := range []string{
+		"HOME=" + filepath.Join(home, "home"),
+		"XDG_DATA_HOME=" + filepath.Join(root, "data"),
+	} {
+		if !slices.Contains(environment, expected) {
+			t.Errorf("isolated environment omits %q", expected)
+		}
+	}
+}
+
+func TestLaunchClientAddsTheSessionToTheJourneyClients(t *testing.T) {
+	root := t.TempDir()
+	binary := filepath.Join(root, "launcher")
+	if err := os.WriteFile(binary, []byte("#!/bin/sh\n[ \"$1\" = shell ] || exit 91\n"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	context := &Context{
+		TB: t, Root: root, Home: t.TempDir(), Project: root, Binary: binary,
+		Agent: opencode2AgentName, Harness: opencode2Harness,
+	}
+
+	launchClient(context, []string{"shell"}, nil)
+	if context.Session == nil {
+		t.Fatal("launchClient did not set the active session")
+	}
+	if len(context.Clients) != 1 || context.Clients[0] != context.Session {
+		t.Errorf("journey clients = %v, want the launched session %p", context.Clients, context.Session)
+	}
+	if code, err := context.Session.WaitExit(5 * time.Second); err != nil || code != 0 {
+		t.Errorf("launcher exit = %d, %v; want a clean exit from the shell subcommand", code, err)
+	}
+}
+
+func TestPrebuildOwnProjectImageReportsRunnerImageTagFailure(t *testing.T) {
+	root := t.TempDir()
+	projectParent := filepath.Join(root, "not-a-directory")
+	if err := os.WriteFile(projectParent, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	cleanupRecorder := &journeyCleanupRecorder{TB: t}
+	context := &Context{
+		TB: cleanupRecorder, Root: root, Home: t.TempDir(),
+		Project: filepath.Join(projectParent, "project"), Agent: opencode2AgentName,
+	}
+
+	err := StepPrebuildOwnProjectImage().Run(context)
+	if err == nil || !strings.Contains(err.Error(), "resolve runner image cleanup tag") ||
+		!errors.Is(err, syscall.ENOTDIR) {
+		t.Errorf("prebuild error = %v, want the wrapped runner-image identity failure", err)
+	}
+	if len(cleanupRecorder.cleanups) != 0 {
+		t.Errorf("runner-image derivation failure registered %d cleanups, want none", len(cleanupRecorder.cleanups))
 	}
 }
 
