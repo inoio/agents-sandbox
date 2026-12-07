@@ -357,6 +357,17 @@ func startRawSession(t *testing.T, script string) *Session {
 	return ses
 }
 
+// TestPrebuildImageTimeoutIsThirtyMinutes pins the literal budget: the
+// behavioral test above overrides the variable with a millisecond deadline, so
+// nothing else observes the default, and an off-by-one-minute change is not
+// observable through a fake binary that has to be waited out either. Thirty
+// minutes is ~1.5× the worst cold image measured in-sandbox.
+func TestPrebuildImageTimeoutIsThirtyMinutes(t *testing.T) {
+	if prebuildImageTimeout != 30*time.Minute {
+		t.Errorf("prebuildImageTimeout = %v, want 30m", prebuildImageTimeout)
+	}
+}
+
 // TestBuildHarnessImagesPerImageDeadline pins that the prebuild's deadline is
 // per image: one slow image must time out alone, while its siblings still build
 // and the error names only the slow image. A shared context would fail them all.
