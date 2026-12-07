@@ -72,8 +72,8 @@ Run these from the module root:
 | `make lint`          | Run the linter                                             |
 | `make fmt`           | Format all source files                                    |
 | `make check`         | Format, lint, test, and the brain check — prints one line per target (runtime, CPU seconds, heavy/light lane), a total, and failing logs (a live status line on a terminal); run before finalizing any change |
-| `make check-local-changes` | Fast inner loop: run only the checks the uncommitted working tree affects |
-| `make check-branch-changes` | Fast inner loop: run only the checks the branch (since `origin/main`) affects |
+| `make check-local-changes` | Fast inner loop: run only the checks the uncommitted working tree affects; skip it when `make check` follows soon |
+| `make check-branch-changes` | Fast inner loop: run only the checks the branch (since `origin/main`) affects; skip it when `make check` follows soon |
 | `make verify`        | Read-only CI-parity check: format-check, lint, test, race, vulncheck, deadcode |
 | `make build`         | Build the `agents-sandbox` binary                        |
 | `make coverage`      | Run tests and print the coverage total                     |

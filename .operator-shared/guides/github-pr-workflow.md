@@ -104,4 +104,6 @@ issue number. The script appends it unless the description already ends with one
 closes an issue, put `(#<issue>)` in the description yourself; the filename's slug is not the
 reference.
 
-`make check-local-changes` runs the presence check (`changelog-presence`) locally before you push.
+`make check-local-changes` runs the presence check (`changelog-presence`) locally before you push. It is
+the one thing the fast loop adds over `make check`, so when a finalizing `make check` follows, skip the
+loop and run `make changelog-presence` instead.
