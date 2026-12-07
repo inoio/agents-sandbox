@@ -108,5 +108,6 @@ reference.
 the one thing the fast loop adds over `make check`, so when a finalizing `make check` follows, skip the
 loop and run the check on its own in the mode matching the loop you skipped: `make changelog-presence`
 for uncommitted changes, `make changelog-presence MODE=branch` for committed branch changes (add
-`BASE=<ref>` when the branch is not based on `origin/main`). The bare form defaults to `MODE=local`,
-which diffs only the uncommitted tree against `HEAD`.
+`BASE=<ref>` when the branch is not based on `origin/main`, such as a stacked PR). The bare form
+defaults to `MODE=local`: the tracked diff against `HEAD` plus untracked files, so an uncommitted
+`changelog.d/<number>.<type>.md` counts.

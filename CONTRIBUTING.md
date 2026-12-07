@@ -73,7 +73,7 @@ Run these from the module root:
 | `make fmt`           | Format all source files                                    |
 | `make check`         | Format, lint, test, and the brain check — prints one line per target (runtime, CPU seconds, heavy/light lane), a total, and failing logs (a live status line on a terminal); run before finalizing any change |
 | `make check-local-changes` | Fast inner loop: run only the checks the uncommitted working tree affects; skip it when `make check` follows soon and run `make changelog-presence` instead |
-| `make check-branch-changes` | Fast inner loop: run only the checks the branch (since `origin/main`) affects; skip it when `make check` follows soon and run `make changelog-presence MODE=branch` instead |
+| `make check-branch-changes` | Fast inner loop: run only the checks the branch (since `origin/main`) affects; skip it when `make check` follows soon and run `make changelog-presence MODE=branch` instead (`BASE=<ref>` for another base) |
 | `make verify`        | Read-only CI-parity check: format-check, lint, test, race, vulncheck, deadcode |
 | `make build`         | Build the `agents-sandbox` binary                        |
 | `make coverage`      | Run tests and print the coverage total                     |
@@ -188,8 +188,9 @@ If you change a CLI command or flag, update the relevant docs in the same PR.
 3. Make your changes, following the testing and formatting rules above.
 4. Add a `changelog.d/` fragment for any change that touches production code (see [Changelog & versioning](#changelog--versioning)).
 5. Run `make check` and make sure it passes.
-6. Open a pull request and fill out the template.
-7. Address review feedback; keep the commit history clean.
+6. Run `make changelog-presence MODE=branch` (or `BASE=<ref>` for a base other than `origin/main`) so a committed production-code change without a fragment fails here rather than in CI.
+7. Open a pull request and fill out the template.
+8. Address review feedback; keep the commit history clean.
 
 ### Merging
 
@@ -229,8 +230,10 @@ rather than in the queue; the podman suite is not in the queue either.
   reference the script added, since the `changelog` check fails a PR whose fragment slug is not its own
   number. A change spanning two sections uses two files; several entries of the same type are numbered
   (`103.changed-1.md`, `103.changed-2.md`). The required `changelog` check enforces a fragment for
-  production-code changes; a docs-only or test-only change needs none. `CHANGELOG.md` is assembled from
-  the fragments at release time, so no two pull requests touch it. See `changelog.d/README.md`.
+  production-code changes; a docs-only or test-only change needs none. To catch a missing fragment
+  before you push, run `make changelog-presence MODE=branch` on the branch (with `BASE=<ref>` when it
+  is based on something other than `origin/main`, such as a stacked PR). `CHANGELOG.md` is assembled
+  from the fragments at release time, so no two pull requests touch it. See `changelog.d/README.md`.
 
 ## Security
 
