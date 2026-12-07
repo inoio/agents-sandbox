@@ -104,9 +104,9 @@ memory sizes are equivalent for tuning; 16 GiB measured ~98 s at 4, against ~116
 8 GiB). The value is a cap on the harness count, not a promise of it: each harness is still admitted by the
 suite's memory gate, which grants a slot only while the VM's available memory fits another smoke VM's 1.5 GiB
 working set after the 2 GiB host reserve, so an 8 GiB VM runs 2 and a 12–16 GiB one gets 4 when the memory is
-actually free. Nested guests are slower than host KVM. Every msb target takes a per-checkout lock, so a host
-run and an in-sandbox run of one checkout cannot contend; a held lock fails fast with `Error 75`,
-naming the owner.
+actually free. Nested guests are slower than host KVM. Every msb make target takes a per-checkout lock, so a
+host run and an in-sandbox run of one checkout cannot contend; a direct `go test -tags msb` run is not
+locked. A held lock fails fast with `Error 75`, naming the owner.
 
 ## Reused journey cache on a KVM host
 

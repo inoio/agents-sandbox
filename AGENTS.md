@@ -95,7 +95,8 @@ Common development commands (run from the Go module root):
   remove the runner images they built. They need KVM, a docker daemon, and network, and run on a KVM host or in this VM
   when `nested-virt` is enabled. A target selects only the suite and the cache; the nested-guest tuning comes from
   `AGENTS_SANDBOX_MSB_*` in the environment (this VM's `.agents-sandbox/env` carries it, a host run leaves it unset), and
-  every msb target takes one per-checkout lock so a host run and an in-sandbox run cannot contend. Excluded from
+  every msb make target takes one per-checkout lock so a host run and an in-sandbox run cannot contend. A direct
+  `go test -tags msb` run bypasses the lock. Excluded from
   `make check`/`make test` via the `msb` build tag; `make compile-all` still compiles it. Run one (or a single test via
   `CGO_ENABLED=1 go test -tags msb -run <Test> ./internal/sandbox/msb/`).
 - `make lint`/`golangci-lint run` — run the linter over the `integration`, `msb`, and `microsandbox_ffi_path`

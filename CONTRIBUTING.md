@@ -161,8 +161,9 @@ This project defaults to **test-driven development**:
   (`.github/workflows/msb-pr.yml`) so a harness regression is visible before merging without blocking enqueueing or
   merging. The development VM is itself a nested-virt sandbox that opens `/dev/kvm`, so when the host supports nested
   virtualization the same `make test-msb` and `make test-msb-journeys` targets run there; the nested tuning comes from
-  `AGENTS_SANDBOX_MSB_*` in its environment, not from a separate target. Every msb target takes one per-checkout lock,
-  so a host run and an in-sandbox run of the same checkout cannot contend. To run the
+  `AGENTS_SANDBOX_MSB_*` in its environment, not from a separate target. Every msb make target takes one per-checkout
+  lock, so a host run and an in-sandbox run of the same checkout cannot contend; a direct `go test -tags msb` run is
+  not locked. To run the
   suites outside the sandbox, build a libvirt guest with `make kvm-up`, pull a checkout into it from the host with
   `make kvm-sync`, and run the suite inside it with `make kvm-run` (`KVM_RUN` selects the command, default
   `make test-msb-in-vm`, a deprecated wrapper that sets the old nested preset and calls `make test-msb`); the guest
