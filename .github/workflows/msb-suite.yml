@@ -74,6 +74,15 @@ jobs:
       # what the nightly reads. The PR caller passes false, so no pull request
       # can write the cache.
       AGENTS_SANDBOX_MSB_IMAGE_CACHE_TO: ${{ inputs.cache-write && inputs.cache-ref != '' && github.ref == 'refs/heads/main' && format('type=registry,ref={0},mode=max', inputs.cache-ref) || '' }}
+      # A hosted runner is itself a nested guest on a shared host, so the suite
+      # runs with the nested profile: capped per-VM vCPUs, scaled readiness and
+      # quit ceilings, and a small parallel count. The targets select only the
+      # suite and the cache; this environment supplies the tuning.
+      AGENTS_SANDBOX_MSB_PARALLEL: "2"
+      AGENTS_SANDBOX_MSB_VM_CPUS: "2"
+      AGENTS_SANDBOX_MSB_TIMEOUT_FACTOR: "3"
+      AGENTS_SANDBOX_MSB_DOCKER_READY_TIMEOUT: "90s"
+      AGENTS_SANDBOX_MSB_DAEMON_READY_TIMEOUT: "180s"
     steps:
       # The job can hold `packages: write`, and runs repo code via make, so keep
       # the job token out of .git/config: no step here pushes with git (gh and
@@ -204,7 +213,7 @@ jobs:
           export DOCKER_CONFIG="$HOME/.docker"
           echo "$GH_TOKEN" | docker login ghcr.io -u "$GH_ACTOR" --password-stdin
 
-      # The nested-guest profile caps each VM's vCPUs, scales the readiness and
+      # The nested profile above caps each VM's vCPUs, scales the readiness and
       # quit ceilings, and holds parallelism at 2: a hosted runner is itself a
       # guest on a shared host, so the fixed host budgets time out there. The
       # whole target is retried once on the same warm root, because a
@@ -217,15 +226,15 @@ jobs:
           umask 022
           set -o pipefail
           for attempt in 1 2; do
-            if make test-msb-in-vm 2>&1 | tee "smoke-attempt-${attempt}.log"; then
+            if make test-msb 2>&1 | tee "smoke-attempt-${attempt}.log"; then
               if [ "$attempt" -gt 1 ]; then
-                echo "::warning::test-msb-in-vm passed only on attempt ${attempt}; the first attempt was a host-starvation flake"
+                echo "::warning::test-msb passed only on attempt ${attempt}; the first attempt was a host-starvation flake"
               fi
               exit 0
             fi
-            echo "::warning::test-msb-in-vm failed on attempt ${attempt}"
+            echo "::warning::test-msb failed on attempt ${attempt}"
           done
-          echo "::error::test-msb-in-vm failed on both attempts"
+          echo "::error::test-msb failed on both attempts"
           exit 1
 
       # Run even when the smoke step failed, so one run surfaces every broken
@@ -252,15 +261,15 @@ jobs:
             fi
           done
           for attempt in 1 2; do
-            if make test-msb-journeys-in-vm JOURNEY="$JOURNEY" HARNESS="$HARNESS" 2>&1 | tee "journeys-attempt-${attempt}.log"; then
+            if make test-msb-journeys JOURNEY="$JOURNEY" HARNESS="$HARNESS" 2>&1 | tee "journeys-attempt-${attempt}.log"; then
               if [ "$attempt" -gt 1 ]; then
-                echo "::warning::test-msb-journeys-in-vm passed only on attempt ${attempt}; the first attempt was a host-starvation flake"
+                echo "::warning::test-msb-journeys passed only on attempt ${attempt}; the first attempt was a host-starvation flake"
               fi
               exit 0
             fi
-            echo "::warning::test-msb-journeys-in-vm failed on attempt ${attempt}"
+            echo "::warning::test-msb-journeys failed on attempt ${attempt}"
           done
-          echo "::error::test-msb-journeys-in-vm failed on both attempts"
+          echo "::error::test-msb-journeys failed on both attempts"
           exit 1
 
       - name: Upload the suite logs
