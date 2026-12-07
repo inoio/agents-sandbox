@@ -1,5 +1,5 @@
 ---
-description: Where `go test ./...` wall time actually goes (test-binary linking, not test bodies), how the unit and integration suites drop the SDK's ~36 MB embedded native library, and the per-package timeout seams that decide failure latency.
+description: Where `go test ./...` wall time actually goes — a fixed test-binary link cost plus the script suites that now set the test phase — how the unit and integration suites drop the SDK's ~36 MB embedded native library, and the per-package timeout seams that decide failure latency.
 read_if: Trying to speed up `go test`/`make test`, investigating a slow or hanging test run, adding a polling/wait seam or a `TestMain`, adding a real-SDK test, or deciding whether a test may consume a production timeout budget.
 ---
 
@@ -26,7 +26,6 @@ and an idle host falls back toward the earlier baseline. Measured 2026-10-24 (16
 
 A 2026-11-07 re-measurement on a shared VM saw the same few-seconds gap. That split held until the Go
 `test/scripts` migration: it is now a test-body cost, not a build cost, and the levers below target it.
-
 
 `make test-uncached` is `make test` plus `-count=1`, so it re-runs every test rather than returning Go's cached
 result — the target to use when measuring or profiling test bodies. A second `make test` on an unchanged tree is
@@ -129,15 +128,14 @@ separately; it returns the real identity, so the config-slug assertions keep the
 `git.ResolveIdentity`. Remaining cmd cost is `NewResolver` (~17%) — real config assembly the config tests depend on —
 and `t.TempDir` cleanup, neither worth removing.
 
-There is no `t.Parallel()` in the default unit suite. It is not absent by oversight:
-`configpaths.WithMockConfigPaths` uses `t.Setenv`, and the `InstallFailFast*`/`Get` seams are
-process-global, so within-package parallelism is precluded by the same design that makes the
-fail-fast defaults work. The script harness package is the exception: its cases each own a
-temp dir and an explicit child environment, so `test/scripts` runs every case with
-`t.Parallel()` (including the KvmGuest cases, which must not stay serial: they used to spend
-~11 s before the parallel batch even started). The docker/VM-dependent tiers use it where their
-shared state allows: the integration image-build subtests, and the harness subtests (each with
-its own prepared HOME tree).
+Within-package parallelism is where a package's shared state allows it: `configpaths.WithMockConfigPaths` uses
+`t.Setenv`, and the `InstallFailFast*`/`Get` seams are process-global, so the `internal/` packages that rely on
+those stay serial. The script harnesses are the exception. `test/scripts` gives every case its own temp dir and an
+explicit child environment, so the whole package runs `t.Parallel()` (including the KvmGuest cases, which must not
+stay serial: they used to spend ~11 s before the parallel batch even started); the one case there that swaps
+`os.Args` (`TestDispatchReturnsMinusOneWhenNotAFake`) stays serial. `test/msb/driver` parallelizes only its two
+independent quit-dwell subtests. The docker/VM-dependent tiers use it where their shared state allows: the
+integration image-build subtests, and the harness subtests (each with its own prepared HOME tree).
 
 ## Timeout seams and failure latency
 
@@ -192,8 +190,9 @@ with a stack dump instead of blocking for Go's default 10 minutes per package.
   in the test that waits it, with `t.Cleanup` restoring the original, not in `TestMain` — that leaves the
   production value visible and scopes the change to the stall cases, matching `spinnerInterval` and
   `waitQuiescentPollInterval`. Because the tests shorten it, nothing else fails if the default drifts, so pin the
-  literal in one test (`TestPTYWriteTimeoutDefaultsToFiveSeconds`, as pruning pins
-  `autoPruneDefaultThreshold`); comparing against the constant accepts any value it takes.
+  literal in one test (`TestPTYWriteTimeoutDefaultsToFiveSeconds`, as pruning pins `autoPruneDefaultThreshold`):
+  compare the var production reads as well as the constant, since an initializer is not the constant's value, and
+  never let that test run in parallel with a shortening one.
 - **Parallelize a migrated shell harness's serial cases** (done: the `test/scripts` KvmGuest cases). Every other
   case in that package already ran `t.Parallel`; the KvmGuest group ran first, serially, for ~11 s. Each case owns
   a `t.TempDir` and an explicit child environment (no `t.Setenv`/`os.Chdir` in the package), so they belong in the
