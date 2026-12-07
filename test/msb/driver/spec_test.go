@@ -185,6 +185,24 @@ func TestHermesSeedsAConfiguredHomeAndMarker(t *testing.T) {
 	}
 }
 
+// TestOpencode2SeedsHighlightsOff pins why opencode2's subtest seeds its CLI
+// settings: a fresh home makes the first start after an update open the
+// "What's new" dialog, whose modal keymap binds no exit key, so the Ctrl-D
+// quit taps never reach app.exit. Turning highlights off avoids the dialog.
+func TestOpencode2SeedsHighlightsOff(t *testing.T) {
+	spec, ok := Specs["opencode2"]
+	if !ok {
+		t.Fatal("opencode2 has no smoke-test spec")
+	}
+	cfg, ok := spec.Seeds.HomeManifest[opencode2SmokeConfigPath]
+	if !ok {
+		t.Fatalf("opencode2 Seeds.HomeManifest missing %s", opencode2SmokeConfigPath)
+	}
+	if !strings.Contains(cfg, `"highlights": false`) {
+		t.Errorf("opencode2 seeded CLI config must turn highlights off:\n%s", cfg)
+	}
+}
+
 // TestClaudeCodeReadiesOnAMarker pins that claude-code's normal-buffer renderer
 // also readies on a startup marker, rather than its subtest waiting out the
 // whole settle.
