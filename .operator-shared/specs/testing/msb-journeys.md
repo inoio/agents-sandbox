@@ -194,8 +194,9 @@ per-journey state it asserts must live in the journey's own isolated HOME (a fre
 by `driver.IsolatedEnv`). The shared VM also carries state between journeys: a later journey attaches to the VM an
 earlier one started, with that run's network policy and any agent session still running in it. A journey that
 needs its own VM starts with `StepOwnProject(<label>)`, which builds the agent's runner image in
-`<agent>-<label>` (cheap, the prebuild's layers are cached) and points the journey's project there; the teardown
-sweep covers it, since it removes every sandbox in the suite's isolated home.
+`<agent>-<label>` and points the journey's project there; the teardown sweep covers it, since it removes every sandbox
+in the suite's isolated home. The shared test-root contract in [`harness-smoke-tests.md`](harness-smoke-tests.md) keeps
+these child project directories' identities distinct and rejects symlinks that could redirect them outside the suite.
 
 ### Journey model: scenarios, steps, harnesses
 
@@ -555,6 +556,69 @@ client connects with. The journey asserts the launcher-observable effect end to 
 `serveOnlyURL` reads the ANSI-stripped output rather than `driver.MarkerText`, which drops every whitespace
 character and would run the URL into the line that follows it. The mode is launcher-level, so the journey
 drives opencode2, the profile with a serve daemon, and every other harness carries that exemption.
+
+### Worktree session (#791)
+
+`worktree-session` (opencode2) drives `run --worktree <name>` on a project the journey makes a git checkout
+with one commit (through go-git; no host `git` binary). It selects its own project, initializes the checkout,
+and only then prebuilds its runner image, so the prebuild and subsequent `run --no-rebuild` resolve the same
+checkout identity. The launcher-observable effects it asserts:
+
+- the launcher reports the created worktree and its guest directory, and a relaunch with the same name
+  reports reusing that same directory and works in it again;
+- the host checkout's git dir registers the guest worktree, its `gitdir` pointing at the guest directory
+  (the side effect `specs/worktrees/worktree-layout.md` documents);
+- because the guest can write the shared checkout, the host inspection stays rooted at the checkout and trusts only
+  regular `gitdir` metadata: it caps each file at 16 KiB and the scan at 1,024 registrations. After listing, it resolves
+  registration children and their `gitdir` files only through pinned directory roots, refuses symlinks and non-directories
+  as registrations, and rechecks each child against its pinned identity after reading its metadata. `.git/worktrees`
+  and `gitdir` count as absent only if missing at their first lookup; a missing `gitdir` also requires the child to
+  still match. If either path disappears between lookup and open, or a listed child disappears or changes identity,
+  the check fails. The scan also fails closed on a directory listing error or if `.git/worktrees` disappears or changes
+  identity before its final recheck. Before go-git opens an existing `.git`, the host rejects gitfiles, symlinks, and special
+  files throughout that tree, refuses `.git/objects/info/alternates` case-insensitively, and caps the recursive scan at
+  4,096 entries and the cumulative size of its regular files at 16 MiB. A bare repository at the project root is
+  refused rather than wrapped in a new nested `.git` checkout.
+  Only `plumbing.ErrReferenceNotFound` means the checkout has no HEAD commit; other HEAD errors are returned without
+  seeding the project.
+- the agent's tool write to a **relative** path lands in the guest worktree, read through a shell client,
+  and not in the host project. The harness resolves a relative path against its working directory, so this
+  is what shows the attach target is the worktree, not `/workspace`. The shell client is a check's aside:
+  the journey's active client is restored after it;
+- removing the worktree from a shell in the VM, the cleanup the docs direct, drops the host registration too.
+
+The suite first tries a 10-minute `sandbox list -q` under the isolated home to warm the microsandbox runtime. A failed
+warmup is logged and leaves runtime provisioning to the image prebuild; the best-effort sweep is followed by a short
+fail-closed list check when warmup succeeded, and always by another sweep and check after prebuild. Fresh roots capture
+the worktree project's runner-image tag after the checkout identity exists and register that immutable tag for cleanup
+before the image build, so cleanup never rereads guest-writable `.git`; reused roots retain it. The worktree cleanup
+callback is registered while waiting for the report. On a later failure it uses a guest shell to remove the worktree
+and verifies the host registration is gone, recovering the complete directory from buffered launcher output if needed.
+If no report was recorded, it queries `git -C /workspace worktree list --porcelain`
+  through `head -c` with a 16 KiB cap and matches the generated worktree basename before shell-quoting the path. Output
+  reaching the cap is treated as possibly truncated and fails closed; the bounded command preserves Git's exit status,
+  and only newline-terminated porcelain records are accepted. Cleanup errors are logged without replacing the journey
+  failure; if the cleanup shell cannot start, the host registration check still runs. The normal host unregistration
+  assertion marks this cleanup complete.
+
+The worktree name is generated per run, at the first launch, because the guest worktree lives in the reused
+home volume; the name stays out of the step names, which the catalogue records. `--worktree` needs a
+daemon-based agent, so the TUI-only profiles carry that exemption; opencode supports it too and is not
+driven yet.
+
+### Docker in the sandbox (#791)
+
+`docker-in-sandbox` exercises the in-VM Docker path through an opencode2 bash tool call, not through a
+host shell attach. Its own project builds and runs with `--docker`. The host prepares a guest script in
+the bound project; that script builds a `FROM scratch` image from the guest's statically linked
+`dockerd`, runs it, and only then writes a random per-run ID and Docker version into the workspace. The
+host reads a regular marker file through the suite-rooted project handle with a 1 KiB bound and checks
+both values, so a symlink, special file, oversized result, stale marker, or stub reply cannot pass for a
+successful container run.
+The image uses no registry, and the journey needs no real provider or registry credentials. The
+launcher capability is harness-independent; opencode2 drives it, with the other profiles exempted.
+Other host assertions of guest-written project files use the same suite-rooted, symlink-rejecting reader
+with a 1 MiB bound; the Docker result uses its narrower limit.
 
 ### Production-closure gate
 

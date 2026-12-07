@@ -204,7 +204,7 @@ func BuildHarnessImages(tb TB, root string, pairs []ProjectAgent) error {
 	inherited := os.Environ()
 	baseEnv := WithGitHubToken(IsolatedEnv(root, root, inherited), inherited)
 	for _, pair := range pairs {
-		if err := os.MkdirAll(ProjectDir(root, pair.Project), 0o750); err != nil {
+		if _, err := projectWithinRoot(root, pair.Project, true); err != nil {
 			return fmt.Errorf("create project dir for %s: %w", pair.Project, err)
 		}
 	}
@@ -216,11 +216,16 @@ func BuildHarnessImages(tb TB, root string, pairs []ProjectAgent) error {
 		builds.Go(func() {
 			semaphore <- struct{}{}
 			defer func() { <-semaphore }()
+			project, err := projectWithinRoot(root, pair.Project, false)
+			if err != nil {
+				buildErrors[index] = fmt.Errorf("open project dir for %s: %w", pair.Project, err)
+				return
+			}
 
 			args := ImageBuildArgs(pair.Agent, pair.Docker)
 			build := exec.CommandContext(ctx, smokeBinary, args...)
 
-			build.Dir = ProjectDir(root, pair.Project)
+			build.Dir = project.Dir
 			build.Env = withImageCache(baseEnv, inherited, imageCacheVariant(pair))
 			started := time.Now()
 			out, err := build.CombinedOutput()
@@ -382,28 +387,39 @@ func ImageBuildArgs(agentName string, docker bool) []string {
 var projectImageBuilds = make(chan struct{}, prebuildConcurrency)
 
 // BuildProjectImage builds agentName's runner image for projectDir, creating the
-// dir, so a `run --no-rebuild` there finds its image. A journey that runs on a
-// project of its own calls it; the docker layers the prebuild cached make it
-// cheap.
-func BuildProjectImage(root, binary, projectDir, agentName string) error {
+// dir, so a `run --no-rebuild` there finds its image. docker controls whether the
+// in-VM engine is included. It returns the tag derived from the validated
+// project identity.
+func BuildProjectImage(root, binary, projectDir, agentName string, docker bool) (string, error) {
 	projectImageBuilds <- struct{}{}
 	defer func() { <-projectImageBuilds }()
-	if err := os.MkdirAll(projectDir, 0o750); err != nil {
-		return fmt.Errorf("create project dir %s: %w", projectDir, err)
+	projectName := filepath.Base(projectDir)
+	if filepath.Clean(ProjectDir(root, projectName)) != filepath.Clean(projectDir) {
+		return "", fmt.Errorf("project image path %s is outside suite root %s", projectDir, root)
 	}
+	project, err := projectWithinRoot(root, projectName, true)
+	if err != nil {
+		return "", fmt.Errorf("prepare project dir %s: %w", projectDir, err)
+	}
+	imageTag := project.runnerImageTag(agentName)
 	ctx, cancel := context.WithTimeout(context.Background(), prepareTimeout)
 	defer cancel()
 	//testenv:allow the image build runs under the host environment it authenticates from
 	inherited := os.Environ()
-	args := ImageBuildArgs(agentName, false)
+	args := ImageBuildArgs(agentName, docker)
 	build := exec.CommandContext(ctx, binary, args...)
 
 	build.Dir = projectDir
-	build.Env = withImageCache(WithGitHubToken(IsolatedEnv(root, root, inherited), inherited), inherited, agentName)
+	cacheVariant := imageCacheVariant(ProjectAgent{Agent: agentName, Docker: docker})
+	build.Env = withImageCache(
+		WithGitHubToken(IsolatedEnv(root, root, inherited), inherited),
+		inherited,
+		cacheVariant,
+	)
 	if out, err := build.CombinedOutput(); err != nil {
-		return fmt.Errorf("build %s image for %s: %w\n%s", agentName, projectDir, err, out)
+		return imageTag, fmt.Errorf("build %s image for %s: %w\n%s", agentName, projectDir, err, out)
 	}
-	return nil
+	return imageTag, nil
 }
 
 // SweepSandboxes best-effort destroys any sandbox left in the isolated home. It

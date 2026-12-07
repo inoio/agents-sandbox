@@ -514,11 +514,14 @@ func KillProcessGroupWith(signal func(pid int, sig syscall.Signal) error, cmd *e
 // DrainOutput waits up to grace for the read loop to flush output written just
 // before exit. The read loop can stall past the exit, so it bounds the wait: a
 // grandchild still holding the pty keeps the master open, and the loop then
-// never sees EOF.
-func (s *Session) DrainOutput(grace time.Duration) {
+// never sees EOF. It reports whether the read loop finished, so a caller that
+// parses the whole output can tell a complete capture from a truncated one.
+func (s *Session) DrainOutput(grace time.Duration) bool {
 	select {
 	case <-s.readDone:
+		return true
 	case <-time.After(grace):
+		return false
 	}
 }
 

@@ -14,10 +14,11 @@ import (
 // recordingTB records what the runner reports. Fatalf only records: the runner
 // must return after it, as it would after a real t.Fatalf.
 type recordingTB struct {
-	logs   []string
-	errors []string
-	fatals []string
-	skips  []string
+	logs     []string
+	errors   []string
+	fatals   []string
+	skips    []string
+	cleanups []func()
 }
 
 func (r *recordingTB) Helper() {}
@@ -36,6 +37,10 @@ func (r *recordingTB) Fatalf(format string, args ...any) {
 
 func (r *recordingTB) Skipf(format string, args ...any) {
 	r.skips = append(r.skips, fmt.Sprintf(format, args...))
+}
+
+func (r *recordingTB) Cleanup(cleanup func()) {
+	r.cleanups = append(r.cleanups, cleanup)
 }
 
 // fixedClock advances one second per call, so step durations are predictable.
