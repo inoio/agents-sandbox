@@ -4,3 +4,18 @@
 # bounded by the VM's root disk. It is ephemeral, so the cache rebuilds after the
 # VM is recreated.
 GOCACHE=/var/tmp/go-build
+
+# msb suite tuning for a run inside this development VM (a nested guest). The
+# suite's targets select the suite and the cache only; the host-vs-sandbox
+# tuning is the environment's job, and a host run leaves it unset.
+#
+# Keep the parallel count in step with this VM's memory: the repo's config ships
+# an 8 GiB VM, where 2 is the safe default (4 x 1.5 GiB working set + 2 GiB
+# reserve = 8 GiB). On a 12-16 GiB VM raise it to 4 (12 and 16 GiB are equivalent
+# for tuning; 16 GiB measured ~98 s at 4, against ~116-124 s at 2-3 on 8 GiB).
+# Never raise it on a VM whose config memory has not been raised too.
+AGENTS_SANDBOX_MSB_PARALLEL=2
+AGENTS_SANDBOX_MSB_VM_CPUS=2
+AGENTS_SANDBOX_MSB_TIMEOUT_FACTOR=3
+AGENTS_SANDBOX_MSB_DOCKER_READY_TIMEOUT=90s
+AGENTS_SANDBOX_MSB_DAEMON_READY_TIMEOUT=180s
