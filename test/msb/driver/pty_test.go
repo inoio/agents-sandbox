@@ -269,12 +269,24 @@ func fillStalledPTY(t *testing.T, ses *Session) {
 	t.Fatal("pty input buffer never filled: one MiB of polled writes completed")
 }
 
+// shortenPTYWriteTimeout drops the write bound for a stall test: it waits the
+// bound out for real, so the production 5s would cost the package ~20s and the
+// elapsed duration is the only thing the assertion does not care about.
+func shortenPTYWriteTimeout(t *testing.T) {
+	t.Helper()
+	original := ptyWriteTimeout
+	ptyWriteTimeout = 100 * time.Millisecond
+	t.Cleanup(func() { ptyWriteTimeout = original })
+}
+
 // TestPTYWriteReportsAStalledSlave pins the write bound: a slave that has
 // stopped reading its pty fills the kernel buffer, where a bare write blocks
 // forever and outlasts every caller's own deadline. Write must fail within its
 // bound instead, so a caller like TapUntilMarker can enforce its budget and
 // report the step it was driving rather than letting the whole suite hang.
 func TestPTYWriteReportsAStalledSlave(t *testing.T) {
+	shortenPTYWriteTimeout(t)
+
 	ses := MustStartUnderPTY(t, "", nil, "/bin/sh", "-c", "sleep 30")
 	defer ses.Close()
 
@@ -305,6 +317,8 @@ func TestPTYWriteReportsAStalledSlave(t *testing.T) {
 // restarted, and the wait must resume. A stalled slave must still end in the
 // write timeout, not surface the interruption as the write's failure.
 func TestPTYWriteRetriesAWaitInterruptedByASignal(t *testing.T) {
+	shortenPTYWriteTimeout(t)
+
 	ses := MustStartUnderPTY(t, "", nil, "/bin/sh", "-c", "sleep 30")
 	defer ses.Close()
 

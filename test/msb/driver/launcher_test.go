@@ -51,6 +51,8 @@ func TestExitSaveTimeoutExceedsQuitTimeout(t *testing.T) {
 // loop reports the key it was pressing, so a stalled pty fails with the step
 // named rather than the bare write timeout.
 func TestQuitNamesTheKeyWhenTheWriteStalls(t *testing.T) {
+	shortenPTYWriteTimeout(t)
+
 	ses := MustStartUnderPTY(t, "", nil, "/bin/sh", "-c", "sleep 30")
 	defer ses.Close()
 
@@ -98,6 +100,9 @@ const promptUnlessTapped = `stty raw -echo min 0 time 10; ` +
 // written after the harness left, however it shows that: there the key would end
 // the launcher before its prompt.
 func TestQuitUntilMarkerStopsTappingOnceTheHarnessLeft(t *testing.T) {
+	t.Parallel()
+	// These prove a dwell, but the two dwells are independent: overlap them so
+	// the second prompt's second does not serialize behind the first.
 	for name, script := range map[string]string{
 		"terminal restored": `printf READY; old=$(stty -g); stty raw -echo; dd bs=1 count=1 >/dev/null 2>&1; ` +
 			`stty "$old"; sleep 0.3; ` + promptUnlessTapped,
@@ -105,6 +110,7 @@ func TestQuitUntilMarkerStopsTappingOnceTheHarnessLeft(t *testing.T) {
 			`printf '\033[?1049l'; ` + promptUnlessTapped,
 	} {
 		t.Run(name, func(t *testing.T) {
+			t.Parallel()
 			ses := startRawSession(t, script)
 			if err := QuitUntilMarker(ses, []byte{CtrlC}, "SAVE_PROMPT", 10*time.Second); err != nil {
 				t.Fatalf("QuitUntilMarker: %v", err)
@@ -131,6 +137,8 @@ func TestQuitUntilMarkerTapsAgain(t *testing.T) {
 // TestQuitUntilMarkerNamesTheKeyWhenTheWriteStalls pins that a stalled terminal
 // is reported instead of waited out.
 func TestQuitUntilMarkerNamesTheKeyWhenTheWriteStalls(t *testing.T) {
+	shortenPTYWriteTimeout(t)
+
 	ses := MustStartUnderPTY(t, "", nil, "/bin/sh", "-c", "sleep 30")
 	defer ses.Close()
 	if _, err := term.MakeRaw(ses.fd); err != nil {

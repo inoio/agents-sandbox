@@ -6,6 +6,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 )
 
@@ -123,6 +124,10 @@ func readProductionSources(t *testing.T, root string) {
 // without the -test variant.
 func productionClosure(t *testing.T, root, pkg string) []string {
 	t.Helper()
+	key := root + "\x00" + pkg
+	if cached, ok := productionClosureCache.Load(key); ok {
+		return cached.([]string)
+	}
 	list := exec.Command("go", "list", "-deps", pkg)
 	list.Dir = root
 	out, err := list.CombinedOutput()
@@ -133,8 +138,15 @@ func productionClosure(t *testing.T, root, pkg string) []string {
 	if len(dependencies) == 0 {
 		t.Fatalf("go list -deps %s printed no dependencies", pkg)
 	}
+	productionClosureCache.Store(key, dependencies)
 	return dependencies
 }
+
+// productionClosureCache memoizes productionClosure by (root, package): two
+// gates check the CLI closure and one checks the driver's, and each `go list
+// -deps` costs seconds. The module is static for the life of a test binary, so
+// a cached closure cannot go stale.
+var productionClosureCache sync.Map // root+"\x00"+pkg -> []string
 
 // isTestOnlyDependency reports whether the dependency path is one the production
 // closure must not link: `testing` itself, a package whose final path element is

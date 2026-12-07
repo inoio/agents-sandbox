@@ -25,18 +25,24 @@ const (
 	ptyDrainGrace = 500 * time.Millisecond
 	// ptyOutputTailLimit caps the output an error message quotes.
 	ptyOutputTailLimit = 500
-	// ptyWriteTimeout bounds how long Write waits for a stalled pty slave to
-	// accept input before reporting an error. A slave that has stopped reading
-	// its pty fills the kernel buffer, where a bare write blocks forever and
-	// outlasts every caller's own deadline.
-	// gomutants:disable-next-line INTEGER_INCREMENT,INTEGER_DECREMENT reason="a write timeout is a soft bound; every seconds-scale value behaves identically at every caller and no test can observe the exact one without pinning it tautologically"
-	ptyWriteTimeout = 5 * time.Second
 	// fallbackTerminalRows and fallbackTerminalCols size the child's terminal
 	// when the test process has none to inherit. A full-screen TUI renders
 	// into zero columns without a size, so a fallback is required.
 	fallbackTerminalRows = 40
 	fallbackTerminalCols = 120
 )
+
+// ptyWriteTimeout bounds how long Write waits for a stalled pty slave to accept
+// input before reporting an error. A slave that has stopped reading its pty
+// fills the kernel buffer, where a bare write blocks forever and outlasts every
+// caller's own deadline. It is a var with a named default so a stall test can
+// shorten it: the bound only has to elapse, and no test can observe the exact
+// value without pinning it tautologically.
+// gomutants:disable-next-line INTEGER_INCREMENT,INTEGER_DECREMENT reason="a write timeout is a soft bound; every seconds-scale value behaves identically at every caller and no test can observe the exact one without pinning it tautologically"
+var ptyWriteTimeout = ptyWriteTimeoutDefault
+
+// ptyWriteTimeoutDefault is the production write bound.
+const ptyWriteTimeoutDefault = 5 * time.Second
 
 // altScreenLeave is the sequence a harness emits as it gives the alternate
 // screen back while quitting: its own teardown signal, and the point past which
