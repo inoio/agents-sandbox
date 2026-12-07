@@ -87,7 +87,7 @@ These agents ship as built-in profiles:
 > The launcher prints a notice when an experimental agent is selected.
 
 `--worktree` and `--serve-only` are rejected for every agent other than opencode and opencode2 (they run no daemon); they run through the
-interactive TUI instead. Passing an unsupported `--agent` name reports the valid names in its error message.
+interactive TUI instead. Passing an unsupported `--agent` name reports the advertised (non-deprecated) names in its error message.
 
 > **Note:** opencode2 server auth — v2's `serve` requires HTTP basic auth on every `/api/*` route and would otherwise generate a
 > random password the launcher cannot know. The runner image therefore bakes a fixed `OPENCODE_SERVER_PASSWORD`, and the

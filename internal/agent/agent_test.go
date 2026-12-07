@@ -1,6 +1,7 @@
 package agent_test
 
 import (
+	"slices"
 	"testing"
 
 	"github.com/inoio/agents-sandbox/internal/agent"
@@ -38,6 +39,26 @@ func TestNamesIncludesOpencode(t *testing.T) {
 	}
 	if !found {
 		t.Errorf("Names() = %v, want to include opencode", names)
+	}
+}
+
+// TestAdvertisedNamesHideDeprecatedProfiles pins the deprecation policy's
+// "hidden from the advertised lists" clause: a retired profile stays selectable
+// but is absent from the names a user is offered.
+func TestAdvertisedNamesHideDeprecatedProfiles(t *testing.T) {
+	advertised := agent.AdvertisedNames()
+	if slices.Contains(advertised, "opencode") {
+		t.Errorf("AdvertisedNames() = %v, want the deprecated opencode profile hidden", advertised)
+	}
+	if !slices.Contains(advertised, agent.DefaultAgentName) {
+		t.Errorf("AdvertisedNames() = %v, want the default %q", advertised, agent.DefaultAgentName)
+	}
+	for _, name := range agent.Names() {
+		a, _ := agent.Lookup(name)
+		_, deprecated := a.(agent.Deprecated)
+		if got, want := slices.Contains(advertised, name), !deprecated; got != want {
+			t.Errorf("AdvertisedNames() contains %q = %v, want %v", name, got, want)
+		}
 	}
 }
 

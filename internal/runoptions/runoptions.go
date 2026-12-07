@@ -272,7 +272,7 @@ func resolveAgentAndValidate(
 		return agent.Resolved{}, fmt.Errorf(
 			"unknown agent %q: must be one of %s",
 			opts.Agent,
-			strings.Join(agent.Names(), ", "),
+			strings.Join(agent.AdvertisedNames(), ", "),
 		)
 	}
 	a, _ := agent.Lookup(opts.Agent)

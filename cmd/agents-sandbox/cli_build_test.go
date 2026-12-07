@@ -712,8 +712,18 @@ func TestBuildCommandsRejectAnUnknownAgent(t *testing.T) {
 	for _, args := range [][]string{{"build", "--agent", "bogus"}, {"build", "dockerfile", "--agent", "bogus"}} {
 		t.Run(strings.Join(args[:len(args)-2], " "), func(t *testing.T) {
 			cmd, _ := setupCommandFixtures(t, args...)
-			if err := cmd.Execute(); err == nil || !strings.Contains(err.Error(), `unknown agent "bogus"`) {
+			err := cmd.Execute()
+			if err == nil || !strings.Contains(err.Error(), `unknown agent "bogus"`) {
 				t.Fatalf("error = %v, want the unknown agent refused", err)
+			}
+			if want := "must be one of " + strings.Join(
+				agent.AdvertisedNames(),
+				", ",
+			); !strings.Contains(
+				err.Error(),
+				want,
+			) {
+				t.Errorf("error = %q; want the advertised agents %q", err, want)
 			}
 		})
 	}
