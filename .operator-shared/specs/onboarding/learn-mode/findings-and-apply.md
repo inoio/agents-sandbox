@@ -294,8 +294,8 @@ the finding is refused. It still scopes a secret no user scope declares yet to t
   since a placeholder without its secret breaks the harness. A harness that reads the key from its environment
   (claude-code) gets the secret and a one-time follow-up (`/logout`) for the key its existing home volume still
   holds. A store that also holds a renewing login keeps its key past the next start, because keep-login preserves the
-  whole file: the same finding then adds a one-time follow-up naming the store and the env var, to remove the key
-  inside the VM. A login key claims its env-var name like a static credential does: when it and another key or a
+  whole file: the same finding then adds a one-time follow-up naming the store and the env var, to set the store's
+  field to the value `printenv` reports for that env var in the next VM, keeping the store's other fields. A login key claims its env-var name like a static credential does: when it and another key or a
   static credential name the same env var with a different value or host set, the name is ambiguous and refused
   (header hints are compared only between static credentials, since a login key has none).
 - Before any write of an exposed-key finding, the applier validates the proposed `home:` document edit and refuses
