@@ -137,9 +137,10 @@ secret of the same name with a different value, placeholder, hosts, or header fi
 uses it are left out, and the report names the config directory that declares it. A declaration that already matches is used as it is. A secret is
 also left out when an agent config or a provisioned home file in your user config already mentions its name without a
 declaration, because writing the secret would switch that older reference on; remove the reference, or declare the
-secret yourself, to let it through. A login store learn moves a plain-text key out of does not block the move: its
-own field name is where the key lived. When two host config files name the same secret with different values, the host
-seed copies neither file.
+secret yourself, to let it through. A login store learn moves a plain-text key out of does not block the move over its
+own field name, which is where the key lived; if the provisioned source of that store references the secret as
+`${OPENAI_API_KEY}`, the move is still blocked until you remove the reference or declare the secret. When two host
+config files name the same secret with different values, the host seed copies neither file.
 
 If an agent's own login stored an API key in plain text in the sandbox home, for example `codex login --with-api-key`
 with a real key or an API key claude-code keeps as `primaryApiKey` in `~/.claude.json`, learn mode proposes to move it

@@ -2969,6 +2969,58 @@ func TestApplyMovesAnExposedKeyOutOfAProvisionedStore(t *testing.T) {
 	require.Contains(t, readFile(t, filepath.Join(scopeDir, "config.yaml")), target)
 }
 
+// TestApplyRefusesAnExposedKeyItsProvisionedStoreReferences: only the exact
+// target the finding replaces is read for substitution forms. Here the store is
+// provisioned from a source that carries the placeholder, which the finding
+// does not replace with anything, so the key is refused rather than activated.
+func TestApplyRefusesAnExposedKeyItsProvisionedStoreReferences(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	cp := configpaths.Get()
+	const target = ".codex/auth.json"
+	testutil.WriteFile(t, cp.UserConfigDir(), "config.yaml", "home:\n  "+target+": home/store.json\n")
+	require.NoError(t, os.MkdirAll(filepath.Join(cp.UserConfigDir(), "home"), 0o700))
+	testutil.WriteFile(t, filepath.Join(cp.UserConfigDir(), "home"), "store.json",
+		`{"OPENAI_API_KEY":"${OPENAI_API_KEY}"}`)
+	finding := exposedKeyFinding(readback.ExposedKey{
+		Source: target, Provider: "openai", EnvVar: "OPENAI_API_KEY", Hosts: []string{"api.openai.com"},
+		Value:            "sk-exposed",
+		ProvisionedStore: `{"auth_mode":"apikey","OPENAI_API_KEY":%q}` + "\n",
+	})
+	ui, _ := interactiveUI()
+
+	results := Apply([]Finding{finding}, learnedSecretOptions(cp, ui))
+
+	require.Equal(t, OutcomeSkipped, results[0].Outcome, "%+v", results[0])
+	require.Contains(t, results[0].Note, "store.json")
+	assertNoFile(t, filepath.Join(cp.UserSlugConfigDir(testSlug), "env.secret.yaml"))
+}
+
+// TestApplyRefusesADifferentlySpelledProvisionedStore: a manifest entry that
+// resolves to the replaced target under another spelling is another entry, and
+// provisioning installs one of them. It is not the target the finding replaces,
+// so its bare name still refuses the key.
+func TestApplyRefusesADifferentlySpelledProvisionedStore(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	cp := configpaths.Get()
+	const target = ".codex/auth.json"
+	testutil.WriteFile(t, cp.UserConfigDir(), "config.yaml", "home:\n  "+target+"/: home/store.json\n")
+	require.NoError(t, os.MkdirAll(filepath.Join(cp.UserConfigDir(), "home"), 0o700))
+	testutil.WriteFile(t, filepath.Join(cp.UserConfigDir(), "home"), "store.json",
+		`{"OPENAI_API_KEY":"sk-exposed"}`)
+	finding := exposedKeyFinding(readback.ExposedKey{
+		Source: target, Provider: "openai", EnvVar: "OPENAI_API_KEY", Hosts: []string{"api.openai.com"},
+		Value:            "sk-exposed",
+		ProvisionedStore: `{"auth_mode":"apikey","OPENAI_API_KEY":%q}` + "\n",
+	})
+	ui, _ := interactiveUI()
+
+	results := Apply([]Finding{finding}, learnedSecretOptions(cp, ui))
+
+	require.Equal(t, OutcomeSkipped, results[0].Outcome, "%+v", results[0])
+	require.Contains(t, results[0].Note, "store.json")
+	assertNoFile(t, filepath.Join(cp.UserSlugConfigDir(testSlug), "env.secret.yaml"))
+}
+
 // TestLockApplyDestinationLocksForAReusedPerSlugSecret: a per-slug secret that
 // planned no write before the prompt can be written by the plan rebuilt under
 // the lock, so it takes the lock.

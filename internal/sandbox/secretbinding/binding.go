@@ -61,6 +61,9 @@ type Request struct {
 	// Their source may hold the key under the name; that is the store's own
 	// field, not a reference to the binding, so only a substitution form there
 	// refuses. Every other source and agent config is searched for any mention.
+	// A target is identified exactly: a manifest entry that spells the same VM
+	// path differently is another entry, so it is not moved and its source is
+	// searched for any mention.
 	MovedHomeTargets []string
 }
 
@@ -243,16 +246,16 @@ func (scan referenceScan) first(path string) (string, error) {
 // Provisioning copies a regular file and skips a source it cannot read or that
 // is a directory, so only a readable regular file is searched, whatever its
 // size. A source provisioning a moved target is searched only for substitution
-// forms.
+// forms. A moved target is identified exactly, by its manifest spelling: a
+// differently spelled entry for the same VM path is still provisioned, so its
+// source keeps the whole-word rule.
 func (scan referenceScan) homeReference(source homeSource) string {
 	info, err := os.Stat(source.Source)
 	if err != nil || !info.Mode().IsRegular() {
 		return ""
 	}
 	pattern := scan.reference
-	if slices.ContainsFunc(scan.movedTargets, func(target string) bool {
-		return filepath.Clean(target) == filepath.Clean(source.Target)
-	}) {
+	if slices.Contains(scan.movedTargets, source.Target) {
 		pattern = scan.substitution
 	}
 	found, _ := scan.matchFile(source.Source, pattern)

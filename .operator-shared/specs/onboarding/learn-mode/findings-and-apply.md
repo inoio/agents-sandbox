@@ -82,8 +82,12 @@ references it — any agent's config dir, read through symlinks as the merge and
 size). A file the transfer is about to replace counts too: if its replacement fails, its older content stays. A moved
 home target is the exception: the store an exposed login key is moved out of holds the key under the name as its own
 field, not as a reference to the binding, so its source is searched only for substitution forms (`$NAME`, `${NAME…}`,
-`{env:NAME}`). So a new secret is written only where nothing references its name yet, and a secret a failed later write
-leaves behind activates nothing; it is not rolled back. A reference is the name as a whole word, which covers `$NAME`, `${NAME…}`, `{env:NAME}`, and a bare or
+`{env:NAME}`). A moved target is its exact manifest spelling: a differently spelled entry for the same VM path stays a
+separate entry that provisioning may install, so it is not moved and its source keeps the whole-word rule. So a new
+secret is written only where nothing references its name yet, and a secret a failed later write leaves behind activates
+nothing; it is not rolled back. A retry after the secret write but before its home mapping finishes the mapping: a
+declaration that already matches is reused, and the moved target then narrows that finding's scan.
+A reference is the name as a whole word, which covers `$NAME`, `${NAME…}`, `{env:NAME}`, and a bare or
 quoted name a harness reads a variable's name from; an unrelated mention over-refuses, and Markdown is prose and not
 read. Unreadable state refuses. The lock is taken whenever the finding writes a per-slug secret, also when
 the pre-prompt plan reused it. Only a `config harden` move out of the project scope (C1) or an in-place narrowing (C2) is exempt; its
