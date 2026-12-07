@@ -1533,6 +1533,61 @@ func hardenScopeSecretFile(t *testing.T, slug string) string {
 	return filepath.Join(configpaths.Get().UserSlugConfigDir(slug), configpaths.EnvSecretFileName+".yaml")
 }
 
+// TestConfigHardenRefusesAMoveThatActivatesACustomPlaceholder pins the fail-closed
+// activation check end to end: a sibling clone's per-slug agent config that already
+// references the project entry's custom placeholder refuses the move, leaving the
+// project entry in place; without such a reference the move applies and keeps the
+// custom placeholder.
+func TestConfigHardenRefusesAMoveThatActivatesACustomPlaceholder(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		snippet string
+		applied bool
+	}{
+		{name: "referenced in a sibling config", snippet: "\"auth\": \"msb-custom\"", applied: false},
+		{name: "not referenced", snippet: "\"model\": \"o3\"", applied: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			initTestProjectDir(t)
+			cmd, ui := setupCommandFixtures(t, cmdConfig, cmdHarden)
+			stubPrepareMSBRuntime(t)
+			acceptEveryFinding(ui)
+			slug := hardenSlug(t, cmd)
+			testutil.WritePath(
+				t,
+				filepath.Join(configpaths.Get().ProjectConfigDir(), configpaths.EnvSecretFileName+".yaml"),
+				"WIDGET_TOKEN:\n  value: sk-project\n  host: api.widget.example\n  placeholder: msb-custom\n",
+			)
+			agentDir := configpathstest.CreateDir(
+				filepath.Join(configpaths.Get().UserSlugConfigDir(slug), mustOpencode(t).ConfigDirName()),
+			)
+			testutil.WritePath(t, filepath.Join(agentDir, "opencode.jsonc"), "{"+tc.snippet+"}")
+			approveProjectConfig(t)
+
+			if err := cmd.Execute(); err != nil {
+				t.Fatalf("config harden: %v", err)
+			}
+			joined := strings.Join(ui.InfoCalls, "\n")
+			if !tc.applied {
+				if !strings.Contains(joined, "already references it") {
+					t.Fatalf("InfoCalls = %v, want the activation refusal", ui.InfoCalls)
+				}
+				if _, err := os.Stat(hardenScopeSecretFile(t, slug)); !os.IsNotExist(err) {
+					t.Errorf("config harden moved a refused entry (stat err = %v)", err)
+				}
+				return
+			}
+			written, err := os.ReadFile(hardenScopeSecretFile(t, slug))
+			if err != nil {
+				t.Fatalf("config harden did not write the per-slug secret file: %v", err)
+			}
+			if !strings.Contains(string(written), "placeholder: msb-custom") {
+				t.Errorf("per-slug secret file = %q, want the custom placeholder kept", written)
+			}
+		})
+	}
+}
+
 // TestConfigHardenMovesAnInlineConfigSecret pins the load-bearing secret-value
 // source: an inline credential in a managed agent config file resolves in memory
 // (without it every C7 add is refused) and lands in the per-slug env.secret.yaml.
@@ -2185,8 +2240,33 @@ func TestHardenSecretPlaceholderStopsAtTheSourceDeclaration(t *testing.T) {
 	if placeholder, ok := resolve(source); ok || placeholder != "" {
 		t.Errorf("source-declared token = %q, %v; want the env-var default (no token)", placeholder, ok)
 	}
-	if placeholder, ok := resolve(analyser.SecretWrite{EnvVar: "CUSTOM_TOKEN"}); !ok || placeholder != "msb-generic" {
-		t.Errorf("source-less token = %q, %v; want the scope walk's msb-generic", placeholder, ok)
+	if placeholder, ok := resolve(analyser.SecretWrite{EnvVar: "CUSTOM_TOKEN"}); ok || placeholder != "" {
+		t.Errorf("source-less token = %q, %v; want no token from the generic scope", placeholder, ok)
+	}
+}
+
+// TestHardenSecretPlaceholderWalksProjectThenPerSlug pins the scope walk a
+// source-less write falls through to: harden rewrites the project or per-slug
+// scope, so those supply a token, project before per-slug as the merge
+// precedence orders them, and the generic user scope never does.
+func TestHardenSecretPlaceholderWalksProjectThenPerSlug(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	paths := configpaths.Get()
+	slug := "widget-abc"
+	testutil.WriteFile(t, paths.UserConfigDir(), configpaths.EnvSecretFileName+".yaml",
+		"WIDGET_TOKEN:\n  value: sk-generic\n  host: api.example\n  placeholder: msb-generic\n")
+	testutil.WriteFile(t, paths.UserSlugConfigDir(slug), configpaths.EnvSecretFileName+".yaml",
+		"WIDGET_TOKEN:\n  value: sk-per-slug\n  host: api.widget.example\n  placeholder: msb-per-slug\n")
+	testutil.WriteFile(t, paths.ProjectConfigDir(), configpaths.EnvSecretFileName+".yaml",
+		"WIDGET_TOKEN:\n  value: sk-project\n  host: api.widget.example\n  placeholder: msb-project\n")
+
+	resolve := hardenSecretPlaceholder(configpaths.ConfigScopes(paths, slug), &termiotest.Mock{})
+
+	if placeholder, ok := resolve(analyser.SecretWrite{EnvVar: "WIDGET_TOKEN"}); !ok || placeholder != "msb-project" {
+		t.Errorf("token = %q, %v; want the project scope's msb-project first", placeholder, ok)
+	}
+	if placeholder, ok := resolve(analyser.SecretWrite{EnvVar: "OTHER_TOKEN"}); ok || placeholder != "" {
+		t.Errorf("token = %q, %v; want none for a name no rewrite scope declares", placeholder, ok)
 	}
 }
 

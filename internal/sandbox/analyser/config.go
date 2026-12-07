@@ -101,7 +101,8 @@ func projectSecretMoveFinding(scope configpaths.ConfigScope, envVar string, spec
 			HeaderFields: headerFields,
 			Remove:       true,
 		},
-		Text: "Removing the secret from the file does not remove it from git history; rotate the credential.",
+		Target: spec.Placeholder,
+		Text:   "Removing the secret from the file does not remove it from git history; rotate the credential.",
 	}
 	//exhaustruct:ignore // an addition names no value and never removes
 	add := Write{

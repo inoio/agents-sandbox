@@ -112,6 +112,10 @@ type Write struct {
 	// Reference marks a declarative step rendered for the binding's placeholder
 	// (Text is its default), nil otherwise.
 	Reference *Reference
+	// Target is the guest-visible placeholder the write acts on: a removal
+	// carries the placeholder of the entry it removes, so the applier can tell
+	// whether the same token is referenced elsewhere. Empty for other writes.
+	Target string
 }
 
 // FileModeWrite changes the mode of one of the scope's known files. It targets

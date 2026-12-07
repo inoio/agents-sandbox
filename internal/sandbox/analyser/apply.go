@@ -323,10 +323,8 @@ type refusal struct {
 // its first write runs. It returns the plans, or the first refusal.
 func planWrites(finding Finding, opts ApplyOptions) ([]plannedWrite, *refusal) {
 	plans := make([]plannedWrite, 0, len(finding.Writes))
-	if finding.Kind != KindConfig {
-		if refusal := refuseProjectDefinedSecrets(finding, opts); refusal != nil {
-			return nil, refusal
-		}
+	if refusal := refuseFinding(finding, opts); refusal != nil {
+		return nil, refusal
 	}
 	for _, write := range finding.Writes {
 		if writeOnlyRendersText(write) {
@@ -360,6 +358,16 @@ func planWrites(finding Finding, opts ApplyOptions) ([]plannedWrite, *refusal) {
 		plans = append(plans, plannedWrite{write: write, dir: dir, secretValue: ""})
 	}
 	return plans, nil
+}
+
+// refuseFinding applies the refusal a finding's kind carries before any write is
+// planned: a learned finding must not hand a project secret to every clone, and a
+// config harden move must not activate a custom placeholder.
+func refuseFinding(finding Finding, opts ApplyOptions) *refusal {
+	if finding.Kind == KindConfig {
+		return refuseActivatedPlaceholder(finding, opts)
+	}
+	return refuseProjectDefinedSecrets(finding, opts)
 }
 
 func planConfigWrite(write Write, dir string, opts ApplyOptions) *refusal {

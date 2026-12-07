@@ -594,8 +594,10 @@ It writes nothing non-interactively or under `--dry-run`, and the global `--yes`
 It audits:
 
 - a static secret committed in the project config → move it to the per-slug user config (a project removal plus a
-  per-slug addition), keeping the entry's `placeholder`. Removing it from the file does not remove it from git history —
-  rotate the credential.
+  per-slug addition), keeping the entry's `placeholder`. An entry with a custom `placeholder` is reported, not moved,
+  when an agent config already references that placeholder: writing it at the per-slug scope, shared by every clone of
+  the remote, would substitute the secret there before the project entry is removed. Removing it from the file does not
+  remove it from git history — rotate the credential.
 - a secret that allows any host (`allow_any_host_dangerous`) → drop the field, keeping its declared hosts and its
   `placeholder` (a generic-user-scope secret, a secret with no hosts, or a secret with an empty `value` is reported
   instead).
@@ -611,9 +613,10 @@ It audits:
 - a static secret left inline in a managed agent config → move the value to `env.secret.yaml` and tell you to
   replace the literal with a reference in the config: that secret's placeholder, which is a per-slug or project
   declaration's custom one when that entry carries it, and `${VAR}` otherwise. A move the per-slug secret file already
-  matches makes no change and points at nothing to replace; when that file already declares the credential, the inline
-  secret is reported without guidance, because harden never overwrites the value and host scope you set there (the
-  agent-config edit lands in a later release).
+  matches still prints the reference step, because the literal in the agent config stays until you replace it by hand
+  (harden edits no config). When that file already declares the credential, the inline secret is reported without
+  guidance, because harden never overwrites the value and host scope you set there (the agent-config edit lands in a
+  later release).
 
 A change to a setting your project owns is written to the project config, which goes through the
 [project-config trust gate]({% link configuration/launcher.md %}#approving-project-config-changes); everything else is

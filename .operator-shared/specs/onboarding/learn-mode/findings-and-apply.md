@@ -343,8 +343,12 @@ git history — harden says so and points at rotating the credential.
 **The finding set (settled).** Each finding is one of:
 
 - **C1 — a static secret in the project scope.** One finding per committed key, with two writes: a project-scope
-  removal and a per-slug addition carrying the same hosts and header fields. A project secret is moved whole; it is
-  never also narrowed in place, which would let the narrowing rewrite re-create the entry the move removed.
+  removal and a per-slug addition carrying the same hosts, header fields, and `placeholder`. A project secret is moved
+  whole; it is never also narrowed in place, which would let the narrowing rewrite re-create the entry the move removed.
+  A move that keeps a custom `placeholder` is refused whole, before the removal, when an agent config reaching the VM
+  (any scope's agent config dirs, Markdown skipped) already references that token or the `${ENVVAR}` macro: the move
+  re-declares a binding the new-binding reference scan exempts, so it would substitute the secret at the shared per-slug
+  scope before the project entry is gone. The note names the referencing file and the way out.
 - **C2 — an over-broad secret scope.** A secret with `allow_any_host_dangerous` and at least one host is rewritten in
   place without the flag. The applier's secret writer always writes `AllowAnyHostDangerous: false`, so the rewrite is
   the drop. C2 fires in the per-slug user scope, outside the project scope where C1 moves the secret whole. Two cases
@@ -388,7 +392,8 @@ and is reported, never forced when refused.
 **C7's reference write is declarative for now.** C7 emits the secret write (the move to `env.secret.yaml`) plus a
 text-only write naming the reference the config should keep: the placeholder the binding is confirmed or written with
 (the existing declaration's custom one, else `${<ENVVAR>}`), since the finding is harness-agnostic and the declarative
-write edits no config. The step carries its env var (`Write.Reference`), so the applier renders it for the binding it
+write edits no config. The step prints also when the move is a zero-plan reuse: the matching declaration needs no write,
+but the inline literal stays until the user replaces it by hand. The step carries its env var (`Write.Reference`), so the applier renders it for the binding it
 actually resolves at plan time rather than the scan's guess: the binding decision and the note of a zero-plan reuse
 re-read the declaration's placeholder, so a token edited between the scan and the apply is the one the user is told to
 keep. Choosing the reference form — including a harness's native `api_key_env = "<ENVVAR>"` where it does not expand

@@ -3000,6 +3000,127 @@ func TestApplyLetsConfigHardenMoveAProjectSecret(t *testing.T) {
 		"without the project removal the inline copy is a new binding")
 }
 
+// TestApplyRefusesAMoveThatActivatesACustomPlaceholder pins the fail-closed check
+// on a project→per-slug move: when an agent config reaching the VM already
+// references the entry's custom placeholder, writing it at the shared per-slug
+// scope would substitute the secret there before the removal, so the move is
+// refused whole and the project entry stays.
+func TestApplyRefusesAMoveThatActivatesACustomPlaceholder(t *testing.T) {
+	for _, tc := range []struct {
+		name      string
+		reference string
+		refused   bool
+	}{
+		{name: "the token itself", reference: "msb-custom", refused: true},
+		{name: "a reference macro", reference: "${OPENAI_API_KEY}", refused: true},
+		{name: "a prose mention", reference: "see the docs on msb-customization", refused: false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			configpathstest.WithMockConfigPaths(t)
+			cp := configpaths.Get()
+			projectSecret := filepath.Join(cp.ProjectConfigDir(), configpaths.EnvSecretFileName+".yaml")
+			testutil.WriteFile(t, cp.ProjectConfigDir(), configpaths.EnvSecretFileName+".yaml",
+				"OPENAI_API_KEY:\n  value: sk-project\n  host: api.openai.com\n  placeholder: msb-custom\n")
+			agentDir := filepath.Join(cp.UserSlugConfigDir(testSlug), "opencode")
+			require.NoError(t, os.MkdirAll(agentDir, 0o750))
+			testutil.WriteFile(t, agentDir, "snippet.jsonc", `{"note":"`+tc.reference+`"}`)
+
+			finding := projectMoveFinding()
+			ui, _ := interactiveUI()
+			results := Apply([]Finding{finding}, ApplyOptions{
+				Paths: cp, Slug: testSlug, CheckoutSlug: "checkout", UI: ui, Mode: options.ModeRun,
+				SecretValue: func(SecretWrite) (string, bool) { return "sk-project", true },
+			})
+
+			remaining, err := os.ReadFile(projectSecret)
+			require.NoError(t, err)
+			if tc.refused {
+				require.Equal(t, OutcomeSkipped, results[0].Outcome, "%+v", results[0])
+				require.Contains(t, results[0].Note, "already references it")
+				require.Contains(t, string(remaining), "sk-project", "the project entry must stay")
+				assertNoFile(t, filepath.Join(cp.UserSlugConfigDir(testSlug), configpaths.EnvSecretFileName+".yaml"))
+				return
+			}
+			require.Equal(t, OutcomeApplied, results[0].Outcome, "%+v", results[0])
+			require.NotContains(t, string(remaining), "sk-project")
+			moved := readFile(t, filepath.Join(cp.UserSlugConfigDir(testSlug), configpaths.EnvSecretFileName+".yaml"))
+			require.Contains(t, moved, "placeholder: msb-custom")
+		})
+	}
+}
+
+// projectMoveFinding is C1's shape for OPENAI_API_KEY: the project removal plus
+// the per-slug addition, with the entry's placeholder on both.
+func projectMoveFinding() Finding {
+	//exhaustruct:ignore // a config finding reports no denial and no count
+	return Finding{
+		Kind:     KindConfig,
+		Evidence: Evidence{Summary: "static secret OPENAI_API_KEY is committed in the project scope"},
+		Writes: []Write{
+			{
+				Scope:  ScopeProject,
+				Secret: &SecretWrite{EnvVar: "OPENAI_API_KEY", Hosts: []string{"api.openai.com"}, Remove: true},
+				Target: "msb-custom",
+			},
+			{
+				Scope: ScopePerSlugUser,
+				Secret: &SecretWrite{
+					EnvVar: "OPENAI_API_KEY", Hosts: []string{"api.openai.com"}, Placeholder: "msb-custom",
+				},
+			},
+		},
+	}
+}
+
+// TestApplyAllowsAMoveWithADefaultPlaceholder pins that the activation check is
+// limited to a custom placeholder: a moved entry with no `placeholder` declares
+// the env-var default, and its per-slug write cannot activate an older reference
+// that the move did not introduce.
+func TestApplyAllowsAMoveWithADefaultPlaceholder(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	cp := configpaths.Get()
+	testutil.WriteFile(t, cp.ProjectConfigDir(), configpaths.EnvSecretFileName+".yaml",
+		"OPENAI_API_KEY:\n  value: sk-project\n  host: api.openai.com\n")
+	agentDir := filepath.Join(cp.UserSlugConfigDir(testSlug), "opencode")
+	require.NoError(t, os.MkdirAll(agentDir, 0o750))
+	testutil.WriteFile(t, agentDir, "snippet.jsonc", `{"note":"${OPENAI_API_KEY}"}`)
+
+	finding := projectMoveFinding()
+	finding.Writes[0].Target = ""
+	finding.Writes[1].Secret.Placeholder = ""
+	ui, _ := interactiveUI()
+	results := Apply([]Finding{finding}, ApplyOptions{
+		Paths: cp, Slug: testSlug, CheckoutSlug: "checkout", UI: ui, Mode: options.ModeRun,
+		SecretValue: func(SecretWrite) (string, bool) { return "sk-project", true },
+	})
+
+	require.Equal(t, OutcomeApplied, results[0].Outcome, "%+v", results[0])
+}
+
+// TestPlaceholderReferencesSkipsProseAndSecretFiles pins what the activation scan
+// reads: a Markdown instruction file and the scope's secret files are no
+// reference, while an agent config file is, and a token matches only whole.
+func TestPlaceholderReferencesSkipsProseAndSecretFiles(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	cp := configpaths.Get()
+	agentDir := filepath.Join(cp.UserSlugConfigDir(testSlug), "opencode")
+	require.NoError(t, os.MkdirAll(agentDir, 0o750))
+	testutil.WriteFile(t, agentDir, "AGENTS.md", "Use msb-custom here.")
+	if found, err := placeholderReferences(cp, testSlug, "msb-custom", "OPENAI_API_KEY"); err != nil || found != "" {
+		t.Fatalf("Markdown reference = %q, %v; want none", found, err)
+	}
+
+	testutil.WriteFile(t, agentDir, "snippet.jsonc", `{"note":"xmsb-customization"}`)
+	if found, err := placeholderReferences(cp, testSlug, "msb-custom", "OPENAI_API_KEY"); err != nil || found != "" {
+		t.Fatalf("substring reference = %q, %v; want none", found, err)
+	}
+
+	testutil.WriteFile(t, agentDir, "snippet.jsonc", `{"note":"msb-custom"}`)
+	found, err := placeholderReferences(cp, testSlug, "msb-custom", "OPENAI_API_KEY")
+	require.NoError(t, err)
+	require.Equal(t, filepath.Join(agentDir, "snippet.jsonc"), found)
+}
+
 // TestApplyRefusesToMoveAUserSecretToAnotherHost: a learned secret that names a
 // declared value at another host, as an endpoint the guest edited would, does
 // not move the user's declaration there.

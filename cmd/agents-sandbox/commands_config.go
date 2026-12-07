@@ -633,14 +633,21 @@ func declaredPlaceholderFromSource(source, envVar string, ui termio.Logger) (str
 	return declaration.Placeholder, declared
 }
 
-// placeholderFromScopes returns the placeholder of the highest-precedence scope
-// whose env.secret.yaml declares envVar with one, mirroring
-// secretValueFromScopes' walk and read guard.
+// placeholderFromScopes returns the placeholder of the highest-precedence per-slug
+// or project scope whose env.secret.yaml declares envVar with one, project first,
+// with the same read guard as secretValueFromScopes. The generic user scope is
+// excluded: harden rewrites only the per-slug or project scope, and a generic
+// declaration's token would name a secret the rewrite does not write.
 func placeholderFromScopes(scopes []configpaths.ConfigScope, envVar string, ui termio.Logger) (string, bool) {
-	for _, scope := range slices.Backward(scopes) {
-		specs := envsecret.ParseSecretSpecYAML(scope.EnvSecretYAMLFile(), ui)
-		if spec := specs[envVar]; spec.Placeholder != "" {
-			return spec.Placeholder, true
+	for _, kind := range []configpaths.ScopeKind{configpaths.ScopeProject, configpaths.ScopePerSlugUser} {
+		for _, scope := range slices.Backward(scopes) {
+			if scope.Kind != kind {
+				continue
+			}
+			specs := envsecret.ParseSecretSpecYAML(scope.EnvSecretYAMLFile(), ui)
+			if spec := specs[envVar]; spec.Placeholder != "" {
+				return spec.Placeholder, true
+			}
 		}
 	}
 	return "", false
