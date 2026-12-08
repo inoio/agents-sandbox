@@ -312,6 +312,23 @@ func TestChangedTargets(t *testing.T) {
 		assertSorted(t, "untracked new Go", runMap(t, repo.Dir(), "local", "", nil).Stdout, goDocs...)
 	})
 
+	t.Run("module input drops scoped lint", func(t *testing.T) {
+		t.Parallel()
+		repo := newMapRepo(t)
+		repo.Write("go.mod", "module example.com/x\n\ngo 1.27\n")
+		repo.Write("internal/foo/foo.go", "package foo // x\n")
+		assertSorted(
+			t,
+			"go.mod plus Go",
+			runMap(t, repo.Dir(), "local", "", nil).Stdout,
+			"compile-all",
+			"docs-linkcheck",
+			"lint",
+			"test",
+			"validate-fmt",
+		)
+	})
+
 	t.Run("failing ls-files is an error", func(t *testing.T) {
 		t.Parallel()
 		repo := newMapRepo(t)

@@ -6,8 +6,9 @@
 # `make check` gate targets plus the selectable-only `*-test` harnesses (a full
 # `make check` covers those through `test`, but a scripting change selects one on
 # its own). Whole targets are selected or skipped, except `lint-changed`, which
-# lints only the packages the diff touches; `lint` stays the full-module gate.
-# An unrecognized path selects the full `make check` set (fail safe), as does an
+# lints only the packages the diff touches; `lint` stays the full-module gate
+# and drops `lint-changed` when both would run. An unrecognized path selects the
+# full `make check` set (fail safe), as does an
 # unresolvable base ref; that set is printed by make's `print-check-targets`
 # (the accumulated `CHECK_TARGETS`) so the fail-safe cannot drift from what
 # `make check` actually runs.
@@ -170,6 +171,13 @@ if [[ -z "$selected" ]]; then
 fi
 
 if [[ -n "$selected" ]]; then
-  printf '%s' "$selected" | LC_ALL=C sort -u
+  selected="$(printf '%s' "$selected" | LC_ALL=C sort -u)"
+  # A module input such as go.mod already selects the full `lint`, and
+  # changed-packages.sh answers `./...` for that diff, so `lint-changed` would
+  # repeat the same run.
+  if grep -qx 'lint' <<<"$selected"; then
+    selected="$(grep -vx 'lint-changed' <<<"$selected")"
+  fi
+  printf '%s\n' "$selected"
 fi
 exit 0

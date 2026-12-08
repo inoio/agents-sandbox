@@ -81,6 +81,20 @@ func TestChangedPackages(t *testing.T) {
 		assertFileList(t, runChangedPackages(t, repo.Dir(), "local", ""), "./cmd/app", "./internal/deep/a/b")
 	})
 
+	t.Run("nested module is excluded", func(t *testing.T) {
+		t.Parallel()
+		repo := newChangedPackagesRepo(t)
+		repo.Write("nested/module/main.go", "package main // x\n")
+		assertFileList(t, runChangedPackages(t, repo.Dir(), "local", ""))
+	})
+
+	t.Run("root package beside a nested module is selected", func(t *testing.T) {
+		t.Parallel()
+		repo := newChangedPackagesRepo(t)
+		repo.Write("nested/top.go", "package nested // x\n")
+		assertFileList(t, runChangedPackages(t, repo.Dir(), "local", ""), "./nested")
+	})
+
 	t.Run("non-Go change selects nothing", func(t *testing.T) {
 		t.Parallel()
 		repo := newChangedPackagesRepo(t)
@@ -146,6 +160,9 @@ func newChangedPackagesRepo(tb testing.TB) *Repo {
 	repo.Write("internal/foo/extra.go", "package foo\n")
 	repo.Write("internal/solo/solo.go", "package solo\n")
 	repo.Write("cmd/app/main.go", "package main\n")
+	repo.Write("nested/module/go.mod", "module example.com/nested\n\ngo 1.27\n")
+	repo.Write("nested/module/main.go", "package main\n")
+	repo.Write("nested/top.go", "package nested\n")
 	repo.Write("README.md", "# t\n")
 	repo.Commit("base")
 	return repo

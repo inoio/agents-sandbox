@@ -82,6 +82,18 @@ has_go_file() {
   return 1
 }
 
+# A nested module has a go.mod below the repository root, so the root module's
+# `go list`/lint does not own its packages; a change there must not select a
+# directory the root-module lint cannot load.
+in_nested_module() {
+  local relative="$1"
+  while [[ "$relative" != "." ]]; do
+    [[ -e "$repo/$relative/go.mod" ]] && return 0
+    relative="$(dirname "$relative")"
+  done
+  return 1
+}
+
 packages=""
 while IFS= read -r path; do
   [[ -n "$path" ]] || continue
@@ -95,6 +107,7 @@ while IFS= read -r path; do
   esac
   directory="$(dirname "$path")"
   [[ -d "$repo/$directory" ]] || continue
+  in_nested_module "$directory" && continue
   has_go_file "$repo/$directory" || continue
   packages="$packages./$directory"$'\n'
 done <<<"$files"
