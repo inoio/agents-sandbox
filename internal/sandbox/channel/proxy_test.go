@@ -736,6 +736,22 @@ func TestProxyStateStopReturnsAllProxyLogStatus(t *testing.T) {
 	}
 }
 
+// TestProxyStateStopReleasesTheTunnelIndex: the tunnel index grows with every
+// CONNECT, so a stopped handle keeps only its observation, not the index.
+func TestProxyStateStopReleasesTheTunnelIndex(t *testing.T) {
+	state := &proxyState{server: new(http.Server), recorder: new(recorder)}
+	state.observeConnect("203.0.113.7:443", 1)
+
+	observation := state.stop()
+
+	if len(observation.Destinations) != 1 {
+		t.Fatalf("destinations = %+v, want the tunnel kept in the observation", observation.Destinations)
+	}
+	if state.failTunnel(1, "203.0.113.7:443") {
+		t.Error("failTunnel attributed a session after Stop, want the tunnel index released")
+	}
+}
+
 func TestProxyStateFailTunnelReturnsWhetherItMatchedTheSession(t *testing.T) {
 	state := &proxyState{recorder: new(recorder)}
 	state.observeConnect("203.0.113.7:443", 1)

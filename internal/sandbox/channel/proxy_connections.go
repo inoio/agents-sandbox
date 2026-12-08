@@ -5,8 +5,12 @@ import (
 	"sync"
 )
 
-// proxyConnections owns accepted connections and joins their shutdown before
-// the proxy freezes its observation.
+// proxyConnections owns accepted connections and joins their close before the
+// proxy freezes its observation. The join covers the MITM handshake callbacks,
+// which run before goproxy closes the client connection, but not a handler that
+// is still processing a request when the server closes its connection; such a
+// handler can reach the recorder after the observation is frozen, and never
+// changes it.
 type proxyConnections struct {
 	net.Listener
 

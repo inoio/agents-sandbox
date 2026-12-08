@@ -174,6 +174,13 @@ func (r *recorder) failTunnel(session int64, connectTarget string) bool {
 	return true
 }
 
+// releaseTunnels drops the session index once the observation is final; it
+// grows with every CONNECT and nothing that reaches the observation reads it
+// after the proxy stops.
+func (r *recorder) releaseTunnels() {
+	r.tunnelsBySession = nil
+}
+
 // deny records that a request to a destination was refused by this proxy's own
 // dial. It marks every entry with that host, IP, port, path and protocol denied
 // and not successful, and records the destination when the denial arrived before
