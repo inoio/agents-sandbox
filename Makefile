@@ -103,6 +103,13 @@ KVM_AGENT_NAME ?= opencode2
 # no env var — the ~36 MB library simply leaves the test binary. The msb-tagged
 # tests keep the embed: they are the tests that load it.
 NO_EMBEDDED_FFI_TAG = microsandbox_ffi_path
+# Trim the checkout path out of compiled packages so the Go build cache keys
+# them by content, not location: a fresh worktree then reuses the export data
+# golangci-lint and `go test` load instead of recompiling the module and its test
+# variants. Every check/verify-path target uses it, or they compile separate
+# cache variants of every dependency. `build`/`run` stay untrimmed so the dev
+# binary keeps absolute debug paths, which costs a second, untrimmed variant.
+GOFLAGS_TRIMPATH = GOFLAGS="-trimpath$(if $(GOFLAGS), $(GOFLAGS))"
 
 ARTIFACT = agents-sandbox-$(GOOS)-$(GOARCH)
 
@@ -201,17 +208,17 @@ bootstrap:
 TEST_COUNT = $(if $(AGENTS_SANDBOX_HERMETIC_SENTINEL),-count=1,)
 
 test:
-	CGO_ENABLED=1 go test -tags $(NO_EMBEDDED_FFI_TAG) -timeout $(TEST_TIMEOUT) $(TEST_COUNT) ./...
+	$(GOFLAGS_TRIMPATH) CGO_ENABLED=1 go test -tags $(NO_EMBEDDED_FFI_TAG) -timeout $(TEST_TIMEOUT) $(TEST_COUNT) ./...
 
 test-uncached:
-	CGO_ENABLED=1 go test -tags $(NO_EMBEDDED_FFI_TAG) -timeout $(TEST_TIMEOUT) -count=1 ./...
+	$(GOFLAGS_TRIMPATH) CGO_ENABLED=1 go test -tags $(NO_EMBEDDED_FFI_TAG) -timeout $(TEST_TIMEOUT) -count=1 ./...
 
 # Race-detector run across the module. The launcher runs concurrent state
 # transactions, legacy-volume copy campaigns, daemon health polling, and
 # watchers, so a data race is a real bug; kept out of `test`/`check` because
 # it is substantially slower.
 test-race:
-	CGO_ENABLED=1 go test -tags $(NO_EMBEDDED_FFI_TAG) -race ./...
+	$(GOFLAGS_TRIMPATH) CGO_ENABLED=1 go test -tags $(NO_EMBEDDED_FFI_TAG) -race ./...
 
 # Drive the fuzz targets with generated input for a bounded time per target.
 # The seed corpus (and any committed crasher) already runs as part of `make
@@ -238,7 +245,7 @@ fuzz:
 		for target in $$targets; do \
 			matched=$$((matched + 1)); \
 			echo "== fuzz $$pkg $$target"; \
-			CGO_ENABLED=1 go test -run='^$$' -fuzz="^$$target$$" -fuzztime=$(FUZZTIME) "./$$pkg" || status=1; \
+			$(GOFLAGS_TRIMPATH) CGO_ENABLED=1 go test -run='^$$' -fuzz="^$$target$$" -fuzztime=$(FUZZTIME) "./$$pkg" || status=1; \
 		done; \
 	done; \
 	if [ -n "$(FUZZTARGET)" ] && [ "$$matched" -eq 0 ]; then echo "no fuzz target found for FUZZTARGET='$(FUZZTARGET)'"; exit 1; fi; \
@@ -431,7 +438,7 @@ kvm-pause:
 # integration`, `//go:build msb`) so a regression that only breaks tagged code
 # is caught without a docker daemon or VM. `-run=^$` matches no test.
 compile-all:
-	CGO_ENABLED=1 go test -tags 'integration msb' -run='^$$' ./...
+	$(GOFLAGS_TRIMPATH) CGO_ENABLED=1 go test -tags 'integration msb' -run='^$$' ./...
 
 # Scan the module for reachable vulnerabilities against the Go vulnerability
 # database. Needs network access on first run (and to refresh the DB); exits
@@ -511,19 +518,19 @@ mutation:
 		$(PKG)
 
 coverage:
-	CGO_ENABLED=1 go test -tags $(NO_EMBEDDED_FFI_TAG) -timeout $(TEST_TIMEOUT) -coverprofile=coverage.out ./...
+	$(GOFLAGS_TRIMPATH) CGO_ENABLED=1 go test -tags $(NO_EMBEDDED_FFI_TAG) -timeout $(TEST_TIMEOUT) -coverprofile=coverage.out ./...
 	go tool cover -func=coverage.out | tail -1
 
 # Single test run that also emits JUnit XML (junit.xml) for Codecov Test Analytics.
 coverage-junit:
-	CGO_ENABLED=1 go run gotest.tools/gotestsum@v$(GOTESTSUM_VERSION) --junitfile junit.xml -- -tags $(NO_EMBEDDED_FFI_TAG) -timeout $(TEST_TIMEOUT) -coverprofile=coverage.out ./...
+	$(GOFLAGS_TRIMPATH) CGO_ENABLED=1 go run gotest.tools/gotestsum@v$(GOTESTSUM_VERSION) --junitfile junit.xml -- -tags $(NO_EMBEDDED_FFI_TAG) -timeout $(TEST_TIMEOUT) -coverprofile=coverage.out ./...
 	go tool cover -func=coverage.out | tail -1
 
 # Lint the whole module, including the integration, msb, and
 # microsandbox_ffi_path build-tagged files that golangci-lint's default build
 # constraints otherwise omit.
 lint:
-	golangci-lint run --build-tags 'integration msb microsandbox_ffi_path' ./...
+	$(GOFLAGS_TRIMPATH) golangci-lint run --build-tags 'integration msb microsandbox_ffi_path' ./...
 
 fmt:
 	golangci-lint fmt ./...
