@@ -30,7 +30,8 @@ matters only when you want host/VM-consistent, contained worktrees.
 
 ## Setup
 
-Requires git ≥ 2.48 (for `worktree.useRelativePaths`).
+Requires git ≥ 2.48 (for `worktree.useRelativePaths`) on the host and in the sandbox. The default runner image ships a
+recent enough git; a [custom base]({% link runner-image.md %}#the-base-image-contract) must provide one itself.
 
 ```console
 mkdir myproject

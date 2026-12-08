@@ -788,6 +788,18 @@ func TestRenderDockerfileManagedBaseInstallsFuseOverlayfs(t *testing.T) {
 	}
 }
 
+// TestRenderDockerfileManagedBaseInstallsGitFromBackports pins the managed
+// base's git source: trixie's git 2.47 refuses a repository whose host git
+// (>= 2.48) recorded relative worktrees, so git comes from trixie-backports.
+func TestRenderDockerfileManagedBaseInstallsGitFromBackports(t *testing.T) {
+	base := string(embeddedBaseToolsBlock)
+	for _, want := range []string{"Suites: trixie-backports", "install -y --no-install-recommends -t trixie-backports git"} {
+		if !strings.Contains(base, want) {
+			t.Errorf("the managed base must contain %q; got:\n%s", want, base)
+		}
+	}
+}
+
 // TestRenderDockerfileOwnsAgentToolTreeAtCopy guards the ownership handover: an
 // agent that writes into its own installation at runtime (hermes) declares the
 // paths, so the runner's tool-tree COPY carries --chown=dev:dev and hands the

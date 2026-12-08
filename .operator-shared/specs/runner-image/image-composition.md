@@ -300,6 +300,14 @@ The `dind` spelling was removed in 0.8.0: `--dind` is an unknown flag, and the `
 warns as a near miss. A final `FROM agents-sandbox/runner-base-dind` is rejected by `render` with an error
 naming `agents-sandbox/runner-base-docker` (or `agents-sandbox/runner-base`), not treated as a custom base.
 
+## Managed base: git from trixie-backports
+
+Host git 2.48 and later records `extensions.relativeWorktrees` when it adds a worktree with relative paths, which the
+bare-worktrees recipe requires, and git before 2.48 refuses any repository carrying that extension. The managed base
+therefore installs git from `trixie-backports` rather than trixie's 2.47, so git works in the VM on such a checkout
+(#1066; `TestRenderDockerfileManagedBaseInstallsGitFromBackports`). Backports carry no Debian security advisories; that is accepted for the guest's git. A custom base
+must provide git 2.48 or later itself for that layout.
+
 ## Storage driver: fuse-overlayfs with a vfs fallback
 
 The kernel cannot back `overlay2` on the microsandbox filesystem (an overlay upper on the guest overlay, and virtiofs,
