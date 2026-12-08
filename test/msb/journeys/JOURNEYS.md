@@ -502,6 +502,18 @@ Scenario: worktree-session
   And the user removes the worktree from a shell in the VM
   # check
   Then the host checkout's git dir no longer registers the worktree
+  Given the user adds a worktree of the project on the host under .worktrees
+  And the stub answers the next turn by writing "journeys-host-worktree.txt" relative to the agent's directory
+  When the user runs `agents-sandbox run` from a subdirectory of the host worktree
+  Then the harness TUI comes up
+  When the user sends the prompt "journeys host worktree turn"
+  # check
+  Then the harness shows the stub's reply
+  # check
+  And "journeys-host-worktree.txt" is in the host worktree's subdirectory the user launched from
+  # check
+  And the guest starts in the host worktree's subdirectory below /workspace, where git resolves the worktree
+  When the user quits the harness and the launcher exits 0
 ```
 
 ## docker-in-sandbox

@@ -103,6 +103,11 @@ func openOrInitializeCheckoutWithLstat(
 	if err := inspectGitDirectory(root, gitDirInfo, defaultWorktreeRegistrationOperations()); err != nil {
 		return nil, fmt.Errorf("inspect the project git directory: %w", err)
 	}
+	// A host-worktree journey interrupted before its cleanup leaves the
+	// extension go-git refuses to open.
+	if err := dropRelativeWorktreesExtension(root); err != nil {
+		return nil, err
+	}
 	return git.PlainOpenWithOptions(dir, &git.PlainOpenOptions{DetectDotGit: false})
 }
 

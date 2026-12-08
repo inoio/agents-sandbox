@@ -63,6 +63,12 @@ type Context struct {
 	// WorktreeDir is set by StepWaitWorktree: the guest directory of the
 	// worktree a `--worktree` run attached to.
 	WorktreeDir string
+	// HostWorktree is set by StepAddHostWorktree: the host path of the
+	// worktree the user added in the project.
+	HostWorktree string
+	// LaunchDir is where the journey's launches start; empty means the
+	// project dir (see LaunchDirectory).
+	LaunchDir string
 	// cleanupRegistrar is nil in unit tests that must not start guest launchers.
 	cleanupRegistrar          func(func())
 	worktreeCleanupRegistered bool
@@ -76,6 +82,15 @@ func (c *Context) ProjectDir() string {
 		return c.Project
 	}
 	return driver.ProjectDir(c.Root, c.Agent)
+}
+
+// LaunchDirectory is the host directory the journey's launches start in: the
+// launch dir a step set, else the project dir.
+func (c *Context) LaunchDirectory() string {
+	if c.LaunchDir != "" {
+		return c.LaunchDir
+	}
+	return c.ProjectDir()
 }
 
 // promptMark is where a client's last prompt started: its output length and the

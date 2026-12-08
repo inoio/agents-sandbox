@@ -3546,3 +3546,40 @@ func TestIsBareRepositoryRootReturnsFalseWhenInspectionFails(t *testing.T) {
 		})
 	}
 }
+
+func TestEnsureGitCheckoutOpensACheckoutAnInterruptedJourneyExtended(t *testing.T) {
+	project := t.TempDir()
+	if err := ensureGitCheckout(project); err != nil {
+		t.Fatal(err)
+	}
+	configPath := filepath.Join(project, ".git", "config")
+	config, err := os.ReadFile(configPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	extended := string(config) + "[extensions]\n\trelativeWorktrees = true\n"
+	if err := os.WriteFile(configPath, []byte(extended), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := ensureGitCheckout(project); err != nil {
+		t.Errorf("a checkout left with the relativeWorktrees extension: %v, want it opened", err)
+	}
+	if reopened, _ := os.ReadFile(
+		configPath,
+	); strings.Contains(
+		strings.ToLower(string(reopened)),
+		"relativeworktrees",
+	) {
+		t.Error("the extension outlived the reopen")
+	}
+
+	if err := os.Remove(configPath); err != nil {
+		t.Fatal(err)
+	}
+	if err := ensureGitCheckout(
+		project,
+	); err == nil ||
+		!strings.Contains(err.Error(), "read the checkout's git config") {
+		t.Errorf("a checkout without a git config: error = %v, want its read named", err)
+	}
+}
