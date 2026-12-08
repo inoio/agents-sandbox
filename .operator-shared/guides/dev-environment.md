@@ -1,6 +1,6 @@
 ---
-description: The development VM's installed CLI tools, its `GOCACHE` placement, the in-sandbox `msb` suite path (nested-virt), the build-time CA trust, and the standing environment limitations (remote git over SSH, CI trigger behavior on conflicted PRs, a project Dockerfile body that cannot verify HTTPS during image builds, and the group-writable-ancestor storage-root refusal).
-read_if: Choosing a CLI tool for a task; running `make test-msb` in the VM; or hitting an environment limitation such as an unusable SSH remote, an absent CI run on a conflicted PR, a project Dockerfile body that cannot verify HTTPS, or a "catalog ancestor ... permits path substitution" storage-root refusal on the launcher's private runtime home; or questioning why `GOCACHE` is not on the home volume.
+description: The development VM's installed CLI tools, its `GOCACHE` placement, how its Operator preamble version is chosen, the in-sandbox `msb` suite path (nested-virt), the build-time CA trust, and the standing environment limitations (remote git over SSH, CI trigger behavior on conflicted PRs, a project Dockerfile body that cannot verify HTTPS during image builds, and the group-writable-ancestor storage-root refusal).
+read_if: Choosing a CLI tool for a task; running `make test-msb` in the VM; or hitting an environment limitation such as an unusable SSH remote, an absent CI run on a conflicted PR, a project Dockerfile body that cannot verify HTTPS, or a "catalog ancestor ... permits path substitution" storage-root refusal on the launcher's private runtime home; questioning why `GOCACHE` is not on the home volume; or asking which Operator preamble (v2.0 or v2.1) a dev VM gets, or pinning it with `settings.json` in `~/.operator`.
 ---
 
 # Development environment
@@ -88,6 +88,34 @@ what bounds it, not a size cap.
   a whole package takes hours; a bare `go run gomutants` uses one worker per vCPU and OOMs the VM,
   which has no swap. For a package-sized sweep use the host or the advisory `mutation` CI job's
   sticky PR comment. See `guides/mutation-testing.md`.
+
+## Operator preamble version
+
+The dev image ships the operator-helper CLI. The Operator plugin of each harness injects one of two Operator
+preambles; v2.1 differs from v2.0 only in its Project Index wording, which maps project content rather than only
+code. The Claude Code and Codex plugins call `operator-helper preamble`, so the version pinned by
+`ARG OPERATOR_HELPER_VERSION` decides for them. The opencode, opencode-v2, and pi plugins render the preamble
+in-process from the `@aerovato/operator-core` they bundle, so their own plugin version decides; whether a given
+plugin release already carries the rules below is unverified. The rules, as checked against the 1.14.1 bundle
+(recheck them when the pin moves):
+
+- A `settings.json` in `~/.operator` with `{"preamble":{"beta":true}}` selects v2.1. No setting selects v2.0.
+- Otherwise a SHA-256 of `/etc/machine-id` puts 20% of machines on v2.1. A missing, malformed, or all-zero id
+  selects v2.0.
+
+`default-jre` pulls `systemd` into the dev image, and the `systemd` package's install writes `/etc/machine-id`
+when the image is built. Every dev VM from one build therefore shares the id and its version, and a `system`
+stage that re-runs (not served from the layer cache) draws a new id that can switch the version. A package
+change that stops pulling in `systemd` removes the id and moves every dev VM to v2.0.
+microsandbox does not create the id at boot, so an image without one, such as the `debian:forky-slim` base,
+always selects v2.0.
+
+The dev VM does not seed `settings.json`. The file is user state on the home volume, the two versions differ
+in one passage, and a seeding path would have to track a schema that operator-helper owns. To pin v2.1 in a
+VM, write the snippet above to `settings.json` in `~/.operator`. operator-helper rewrites a parseable file
+without unknown keys and wrongly typed values, so `"beta": "true"` (a string) is dropped and the rollout
+applies. It leaves an unparseable file untouched, uses the default settings, adds a warning to every session's
+preamble, and reports `Settings: Error` in `operator-helper memory check`.
 
 ## Running the msb suites in this VM
 
