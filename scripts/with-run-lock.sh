@@ -13,8 +13,10 @@
 # The lock lives inside the git common directory, the one path every worktree of
 # a checkout shares - and the one path the host's worktrees and the sandbox's
 # bind mount both see: a plain checkout binds the checkout root (the lock is then
-# `<repo>/.git/.run.lock`), a bare layout binds the common directory itself,
-# and an outside linked worktree mounts its shared git dir at its host path. A
+# `<repo>/.git/.run.lock`), a bare layout binds the bare git dir itself
+# (`<repo>.git/.run.lock`) or the checkout root holding its `.git`
+# (`<root>/.git/.run.lock`), and an outside linked worktree mounts its shared git
+# dir at its host path. A
 # host run and an in-sandbox run therefore contend on the same directory instead
 # of silently oversubscribing KVM and memory.
 #
@@ -44,11 +46,15 @@
 #                                  taken-over run stops its own command tree
 #   RUN_LOCK_HEARTBEAT_SECONDS     heartbeat refresh interval (default 30)
 #   RUN_LOCK_TERM_GRACE_SECONDS    time the command tree gets to exit after
-#                                  TERM before it is killed (default 10). A
-#                                  normal exit that leaves a process group
-#                                  behind waits this long, then TERMs and can
-#                                  wait it again, so cleanup can take about
-#                                  2x grace plus 5 s.
+#                                  TERM before it is killed (default 10, at
+#                                  least 1). A zero grace is refused: it would
+#                                  SIGKILL the command before tools such as
+#                                  gomutants can stop the worker process groups
+#                                  they started, releasing the lock while those
+#                                  workers still run. A normal exit that leaves
+#                                  a process group behind waits this long, then
+#                                  TERMs and can wait it again, so cleanup can
+#                                  take about 2x grace plus 5 s.
 #
 # The command runs in its own process group; on INT/TERM/HUP the wrapper stops
 # the whole group and releases the lock only after it is gone, exiting 130, 143,
@@ -121,6 +127,14 @@ require_seconds() {
 require_seconds RUN_LOCK_STALE_SECONDS "$stale_seconds"
 require_seconds RUN_LOCK_HEARTBEAT_SECONDS "$heartbeat_seconds"
 require_seconds RUN_LOCK_TERM_GRACE_SECONDS "$term_grace_seconds"
+if [ "$term_grace_seconds" -lt 1 ]; then
+  # A zero grace escalates to SIGKILL the moment the direct child exits or a
+  # signal arrives. A tool that puts its workers in separate process groups
+  # (gomutants --memory-cap does) gets no chance to stop them, so the lock
+  # would be released while those workers still run.
+  echo "error: RUN_LOCK_TERM_GRACE_SECONDS must be at least 1 (got $term_grace_seconds); a zero grace can release the lock before the command's process groups have drained" >&2
+  exit 2
+fi
 if [ "$stale_seconds" -le "$heartbeat_seconds" ]; then
   # A live run older than one heartbeat would be reported as stale, sending the
   # operator to clear a lock that a healthy run still holds.

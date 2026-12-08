@@ -22,9 +22,10 @@ msb` (or any direct test command) bypasses the lock; only the make targets take 
 ## Contract
 
 - The lock is a directory at `<git-common-dir>/.run.lock` — the one path every worktree of a checkout shares. A plain
-  checkout binds the checkout root (so the lock is `<repo>/.git/.run.lock`), a bare layout binds the common directory
-  itself, and an outside linked worktree mounts its shared git dir at its host path. A host run and the sandbox's
-  `/workspace` run therefore contend on the same directory.
+  checkout binds the checkout root (so the lock is `<repo>/.git/.run.lock`); a bare layout binds either the bare git
+  dir itself (`<repo>.git/.run.lock`) or the checkout root holding its `.git` (`<root>/.git/.run.lock`), so every
+  worktree of that bare checkout still names one lock; and an outside linked worktree mounts its shared git dir at its
+  host path. A host run and the sandbox's `/workspace` run therefore contend on the same directory.
 - When the common directory cannot be resolved (for example because the VM cannot resolve the gitdir mount), the
   script refuses to run (`exit 2`) instead of falling back to the current directory, where the two sides would take
   different locks. `RUN_LOCK` is the deliberate absolute-path override and then owns the sharing guarantee.
@@ -40,7 +41,9 @@ msb` (or any direct test command) bypasses the lock; only the make targets take 
   and a run whose lock is replaced (for example by a manual recovery) terminates its own command tree rather than
   continuing unlocked, with detection bounded by one heartbeat interval.
 - On INT/TERM/HUP the wrapper terminates the command's whole process group, waits for it, escalates to `SIGKILL`
-  after `RUN_LOCK_TERM_GRACE_SECONDS` (10 s), and releases the lock only after the tree is gone, keeping its
+  after `RUN_LOCK_TERM_GRACE_SECONDS` (10 s, at least 1; a zero grace is refused because it would kill the command
+  before worker process groups such as gomutants' can drain, releasing the lock while those workers still run), and
+  releases the lock only after the tree is gone, keeping its
   heartbeat alive until then. On a normal exit it likewise waits for the command's process group, escalating after the
   same grace, so a drain can take up to about twice the grace plus five seconds. PTY-launched harness sessions run in
   their own session, so the wrapper's process-group termination does not reach them; the smoke driver closes them in
@@ -54,3 +57,12 @@ msb` (or any direct test command) bypasses the lock; only the make targets take 
 The lock serializes at a different level from the smoke suite's root lock: the root lock serializes runs that share
 one `AGENTS_SANDBOX_SMOKE_ROOT`, while this per-checkout lock also stops a host run and an in-sandbox run from
 starting VMs, sweeping mutants, or building images at the same time.
+
+## Rollout and availability
+
+- Before the wrapper was generalized, the lock path was `<git-common-dir>/.msb-run.lock`. The two paths do not refuse
+  each other, so two worktrees of one checkout pinned on either side of the change can overlap a resource-bound run.
+  Drain the in-flight run before switching, or keep every caller on the same side of the change.
+- The lock directory is writable by the sandbox. A writer there can create a held or stale lock and make the host's
+  `mutation` and `test-integration` targets refuse until an operator clears it; that refusal is deliberate, the lock
+  has no automatic expiry, and recovery (`rm -rf <lock>`) stays an operator decision.

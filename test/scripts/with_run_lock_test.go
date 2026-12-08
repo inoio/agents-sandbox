@@ -408,12 +408,20 @@ func TestRunLockErrors(t *testing.T) {
 			t.Errorf("the command ran with an invalid timing value: %q", result.Stdout)
 		}
 
-		// Zero is a valid value (no retry wait / immediate escalation).
+		// Zero grace is refused: it would SIGKILL the command before worker
+		// process groups such as gomutants' can drain, releasing the lock while
+		// they still run.
 		zeroDir := t.TempDir()
 		zero := runUnderLock(t, zeroDir, map[string]string{"RUN_LOCK_TERM_GRACE_SECONDS": "0"},
-			"sh", "-c", "echo ran")
-		if zero.Status != 0 {
-			t.Fatalf("zero grace: exit status = %d, want 0 (stderr: %s)", zero.Status, zero.Stderr)
+			"sh", "-c", "echo should-not-run")
+		if zero.Status != 2 {
+			t.Fatalf("zero grace: exit status = %d, want 2 (stderr: %s)", zero.Status, zero.Stderr)
+		}
+		if !strings.Contains(zero.Stderr, "RUN_LOCK_TERM_GRACE_SECONDS") {
+			t.Errorf("stderr = %q, want it to name the invalid setting", zero.Stderr)
+		}
+		if strings.Contains(zero.Stdout, "should-not-run") {
+			t.Errorf("the command ran with a zero grace: %q", zero.Stdout)
 		}
 	})
 

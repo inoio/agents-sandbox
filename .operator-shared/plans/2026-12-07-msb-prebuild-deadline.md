@@ -13,7 +13,7 @@ read_if: Executing or resuming the cold-prebuild deadline fix; changing `test/ms
 
 **Tech Stack:** Go `context`, `test/msb/driver`, a shell-script fake binary.
 
-**Spec:** the cold-run evidence in `.operator-shared/plans/2026-12-07-msb-suite-targets.md`'s sibling notes and `.operator-shared/specs/testing/harness-smoke-tests.md` (the prebuild paragraph). The durable clause lands in that spec.
+**Spec:** the cold-run evidence in `.operator-shared/specs/testing/harness-smoke-tests.md` (the prebuild paragraph). The durable clause lands in that spec.
 
 ## Design
 
