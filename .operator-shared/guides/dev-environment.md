@@ -97,9 +97,10 @@ code. The Claude Code and Codex plugins call `operator-helper preamble`, so the 
 `ARG OPERATOR_HELPER_VERSION` decides for them. The opencode, opencode-v2, and pi plugins render the preamble
 in-process from the `@aerovato/operator-core` they bundle, so the plugin version decides. The repo does not pin
 it: it comes from the harness config on the home volume (typically `@latest`) and the copy the harness has
-cached there. `@aerovato/operator-opencode-v2` 2.5.0 carries the same rules as the CLI; 2.3.0 still
-choose between v1.1 and v2.0 through the `OPERATOR_PREAMBLE_BETA` environment variable and ignore
-`settings.json`. The opencode and pi plugins are unchecked. The rules, as checked against CLI 1.14.1 and
+cached there. `@aerovato/operator-opencode-v2` 2.5.0 carries the same rules as the CLI. 2.3.0 ignores
+`settings.json` and chooses between v1.1 and v2.0: `OPERATOR_PREAMBLE_BETA=1` forces v2.0, otherwise the
+machine-id hash puts 20% on v2.0 and the rest, or a missing id, on v1.1. The opencode and pi plugins are
+unchecked. The rules, as checked against CLI 1.14.1 and
 opencode-v2 2.5.0 (recheck them when either moves):
 
 - A `settings.json` in `~/.operator` with `{"preamble":{"beta":true}}` selects v2.1. No setting selects v2.0.
@@ -107,11 +108,11 @@ opencode-v2 2.5.0 (recheck them when either moves):
   selects v2.0.
 
 `default-jre` pulls `systemd` into the dev image, and the `systemd` package's install writes `/etc/machine-id`
-when the image is built. Every dev VM from one build therefore shares the id and its version, and a `system`
-stage that re-runs (not served from the layer cache) draws a new id that can switch the version. A package
-change that stops pulling in `systemd` removes the id and moves every dev VM to v2.0.
-microsandbox does not create the id at boot, so an image without one, such as the `debian:forky-slim` base,
-always selects v2.0.
+when the image is built. Unless `settings.json` selects v2.1, every dev VM from one build therefore shares the
+id and its rollout version, and a `system` stage that re-runs (not served from the layer cache) draws a new id
+that can switch it. A package change that stops pulling in `systemd` removes the id and moves every dev VM
+without that setting to v2.0. microsandbox does not create the id at boot, so an image without one, such as the
+`debian:forky-slim` base, selects v2.0 unless the setting selects v2.1.
 
 The dev VM does not seed `settings.json`. The file is user state on the home volume, the two versions differ
 in one passage, and a seeding path would have to track a schema that operator-helper owns. To pin v2.1 in a
