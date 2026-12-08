@@ -14,7 +14,7 @@ import (
 
 func TestProxyLogShutdownKeepsGenuineWarningsButDropsLocalCancellation(t *testing.T) {
 	callbacks := 0
-	log := &proxyLog{onHandshakeFailure: func(uint16, string) bool { callbacks++; return true }}
+	log := &proxyLog{onHandshakeFailure: func(int64, string) bool { callbacks++; return true }}
 	log.beginShutdown()
 	session := &goproxy.ProxyCtx{Session: 1}
 	log.handshakeFailed("api.example:443", net.ErrClosed, session)
@@ -34,8 +34,8 @@ func TestProxyLogWritesScrubbedLinesAndCountsThem(t *testing.T) {
 		t.Fatal(err)
 	}
 	var failed []string
-	var sessions []uint16
-	log := &proxyLog{file: file, onHandshakeFailure: func(session uint16, target string) bool {
+	var sessions []int64
+	log := &proxyLog{file: file, onHandshakeFailure: func(session int64, target string) bool {
 		sessions = append(sessions, session)
 		failed = append(failed, target)
 		return true
@@ -330,18 +330,20 @@ func TestProxyLogIgnoresUnmatchedUpgradeRelayUnregistration(t *testing.T) {
 }
 
 func TestProxyLogReportsAHandshakeFailureWithItsSessionAndTarget(t *testing.T) {
-	var sessions []uint16
+	var sessions []int64
 	var targets []string
-	log := &proxyLog{onHandshakeFailure: func(session uint16, target string) bool {
+	log := &proxyLog{onHandshakeFailure: func(session int64, target string) bool {
 		sessions = append(sessions, session)
 		targets = append(targets, target)
 		return true
 	}}
 
-	log.handshakeFailed("203.0.113.7:443", errors.New("EOF"), &goproxy.ProxyCtx{Session: 1})
+	const beyondSixteenBits = int64(1)<<16 + 1
+	log.handshakeFailed("203.0.113.7:443", errors.New("EOF"), &goproxy.ProxyCtx{Session: beyondSixteenBits})
 
-	if len(targets) != 1 || targets[0] != "203.0.113.7:443" || len(sessions) != 1 || sessions[0] != 1 {
-		t.Errorf("handshake = sessions %v targets %v, want the session and target", sessions, targets)
+	if len(targets) != 1 || targets[0] != "203.0.113.7:443" ||
+		len(sessions) != 1 || sessions[0] != beyondSixteenBits {
+		t.Errorf("handshake = sessions %v targets %v, want the full session and target", sessions, targets)
 	}
 	if result := log.close(); result.Path != "" || result.Warnings != 1 || result.UnattributedHandshakes != 0 {
 		t.Errorf("close = %+v, want no file and one attributed warning", result)
@@ -351,7 +353,7 @@ func TestProxyLogReportsAHandshakeFailureWithItsSessionAndTarget(t *testing.T) {
 func TestProxyLogClosesAfterTheHandshakeCallbackCompletes(t *testing.T) {
 	callbackStarted := make(chan struct{})
 	releaseCallback := make(chan struct{})
-	log := &proxyLog{onHandshakeFailure: func(uint16, string) bool {
+	log := &proxyLog{onHandshakeFailure: func(int64, string) bool {
 		close(callbackStarted)
 		<-releaseCallback
 		return true
@@ -616,7 +618,7 @@ func TestProxyLogReportsCloseFailure(t *testing.T) {
 
 func TestProxyLogCountsAHandshakeFailureWithoutASessionAsUnattributed(t *testing.T) {
 	called := false
-	log := &proxyLog{onHandshakeFailure: func(uint16, string) bool { called = true; return true }}
+	log := &proxyLog{onHandshakeFailure: func(int64, string) bool { called = true; return true }}
 
 	log.handshakeFailed("api.example:443", errors.New("EOF"), nil)
 
@@ -627,7 +629,7 @@ func TestProxyLogCountsAHandshakeFailureWithoutASessionAsUnattributed(t *testing
 
 func TestProxyLogLeavesGoproxysHandshakeWarningToTheCallback(t *testing.T) {
 	called := false
-	log := &proxyLog{onHandshakeFailure: func(uint16, string) bool { called = true; return true }}
+	log := &proxyLog{onHandshakeFailure: func(int64, string) bool { called = true; return true }}
 
 	log.Printf(handshakeFailureWarning, int64(1), "api.example:443", errors.New("EOF"))
 
@@ -649,7 +651,7 @@ func TestProxyLogIgnoresAHandshakeFailureAfterClose(t *testing.T) {
 
 func TestProxyLogIgnoresAHandshakeFailureAfterCloseWithoutAttributingIt(t *testing.T) {
 	called := false
-	log := &proxyLog{onHandshakeFailure: func(uint16, string) bool { called = true; return true }}
+	log := &proxyLog{onHandshakeFailure: func(int64, string) bool { called = true; return true }}
 	log.close()
 
 	log.handshakeFailed("api.example:443", errors.New("EOF"), &goproxy.ProxyCtx{Session: 1})

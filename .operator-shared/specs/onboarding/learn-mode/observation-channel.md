@@ -148,10 +148,11 @@ the after-run reports an unattributed failure count.
 
 **Handshake failures use goproxy's session number, not an IP heuristic.** goproxy reports each failed client handshake
 to the proxy's `TLSHandshakeErrorHandler` with the CONNECT target and the request context; the channel never recovers
-them by parsing a log line. It keys tunnels by the 16-bit session number, follows the number when SNI names the
-tunnel, and charges the failure only when both the session and target still match. A missing, mismatched, or reused
-session number is left unattributed and counted in the artefact; the channel never guesses which host behind a shared
-IP failed.
+them by parsing a log line. It keys tunnels by the CONNECT's full 64-bit session number, which goproxy never reuses
+within one proxy, follows the number when SNI names the tunnel, and charges the failure only when both the session and
+target still match. A missing or mismatched session is left unattributed and counted in the artefact; the channel never
+guesses which host behind a shared IP failed. Only the upgrade relay's warning join keeps goproxy's 16-bit warning
+number, because the warning line is its only source.
 
 **Every protocol upgrade is relayed and joined at teardown.** goproxy relays any valid `101 Switching Protocols`, not
 only a WebSocket's, so the channel tracks each upgraded connection alike: Stop closes both ends and waits for its

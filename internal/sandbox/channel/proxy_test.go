@@ -649,8 +649,8 @@ func TestProxyRecordsConnectTunnelWhenMitmHandshakeFails(t *testing.T) {
 	}
 	handshakeFailed := make(chan struct{}, 1)
 	recordFailure := handle.state.logger().onHandshakeFailure
-	handle.state.logger().onHandshakeFailure = func(sessionID uint16, target string) bool {
-		attributed := recordFailure(sessionID, target)
+	handle.state.logger().onHandshakeFailure = func(session int64, target string) bool {
+		attributed := recordFailure(session, target)
 		handshakeFailed <- struct{}{}
 		return attributed
 	}
