@@ -41,6 +41,11 @@ const (
 	launcherPackage = "github.com/inoio/agents-sandbox/cmd/agents-sandbox"
 )
 
+// prebuildImageTimeout bounds one runner image's build and load. The deadline is
+// per image: a cold prebuild builds thirteen images, and a single slow image used
+// to consume the whole shared budget and kill every later one.
+var prebuildImageTimeout = 30 * time.Minute
+
 // The suite creates one shared root, builds the launcher into it once, and
 // prebuilds every harness image once. Each phase is guarded by its own
 // sync.Once; the stored error is reported by every caller so a failed phase
@@ -197,7 +202,7 @@ func PrebuildImagesFor(tb TB, root string, pairs []ProjectAgent) {
 func BuildHarnessImages(tb TB, root string, pairs []ProjectAgent) error {
 	tb.Helper()
 
-	ctx, cancel := context.WithTimeout(context.Background(), prepareTimeout)
+	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 
 	//testenv:allow the prebuild runs under the host environment it authenticates from
@@ -223,7 +228,9 @@ func BuildHarnessImages(tb TB, root string, pairs []ProjectAgent) error {
 			}
 
 			args := ImageBuildArgs(pair.Agent, pair.Docker)
-			build := exec.CommandContext(ctx, smokeBinary, args...)
+			imageCtx, imageCancel := context.WithTimeout(ctx, prebuildImageTimeout)
+			defer imageCancel()
+			build := exec.CommandContext(imageCtx, smokeBinary, args...)
 
 			build.Dir = project.Dir
 			build.Env = withImageCache(baseEnv, inherited, imageCacheVariant(pair))

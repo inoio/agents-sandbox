@@ -226,6 +226,9 @@
 - `plans/2026-12-07-msb-slot-pool.md`
   - Description: TDD plan for the msb slot pool — a per-grant memory gate (`driver.SlotPool`) under the environment's parallel cap, replacing the one-shot parallel count in the startup smoke and journeys suites.
   - Read If: Executing or resuming the msb slot-pool work; changing harness admission (`HarnessConcurrency`/`HarnessConcurrencyFor`, `test/msb/driver/slotpool.go`), the smoke/journeys slot wiring, or what `AGENTS_SANDBOX_MSB_PARALLEL` means.
+- `plans/2026-12-07-msb-prebuild-deadline.md`
+  - Description: TDD plan for the msb prebuild's per-image deadline — one shared 30-minute context currently kills the whole cold prebuild when a single slow image outlives it.
+  - Read If: Executing or resuming the cold-prebuild deadline fix; changing `test/msb/driver/launcher.go`'s `BuildHarnessImages`, `prepareTimeout`, or `prebuildConcurrency`; diagnosing a cold `make test-msb-cold` that fails with a context deadline while images are still building.
 
 ### `research/` - Findings on external tools and services
 

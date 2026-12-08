@@ -349,6 +349,9 @@ The isolated data home forces microsandbox to install its private runtime and bu
 image on first run; that cost is paid once per run, during the image prebuild rather than inside any harness's
 TUI window. The prebuild builds each image in its own project dir, up to `prebuildConcurrency` (2) at a time,
 because the stage is dominated by the multi-GB `docker save | msb ImageLoad` transfer, which contends on disk.
+Each image build carries its own `prebuildImageTimeout` (30 minutes) under a cancel-only parent context, so an
+image that outlives its budget fails alone — naming its agent and project — instead of spending a shared deadline
+that kills every image after it.
 Once every build succeeded, the prebuild also **primes the runner-image cache**
 (`image.RefreshRunnerImages` in the suite's microsandbox home, `driver.primeSuiteImageCache`): the launcher runs
 that one-time post-crossing refresh before its first sandbox-creating command, and on a cold root it takes ~74s —
