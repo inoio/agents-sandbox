@@ -1180,6 +1180,9 @@ func networkConfig(spec NetworkSpec) (*msbSdk.NetworkConfig, error) {
 	}
 	cfg.Rules = slices.Concat(gatewayDNSRules, denyRules, profileRules, allowRules)
 	cfg.DisableStrict = spec.DisableStrict
+	pools := guestPoolsForHost()
+	cfg.IPv4Pool = pools.IPv4.String()
+	cfg.IPv6Pool = pools.IPv6.String()
 	switch spec.InterceptTLS {
 	case InterceptOn:
 		cfg.TLS = tlsConfig(spec.TLSBypass, spec.UpstreamCACerts)

@@ -17,10 +17,41 @@ const keyRetypeInterval = 2 * time.Second
 // completing any interactive exchange.
 func launchShellCommand(c *Context, command string) error {
 	launchClient(c, []string{"shell"}, nil)
-	if err := c.Session.WaitForMarker(shellPromptMarker, scaled(shellPromptTimeout)); err != nil {
+	if err := waitForShellPrompt(c.Session); err != nil {
 		return err
 	}
 	return c.Session.Write([]byte(command + "; exit\r"))
+}
+
+// shellPromptSession is the driver surface waitForShellPrompt needs. *driver.Session
+// satisfies it; the tests use a fake to reach the answer-write and prompt-wait
+// failures a real pty cannot be made to produce deterministically.
+type shellPromptSession interface {
+	WaitForAnyMarker(timeout time.Duration, markers ...string) (string, error)
+	Write([]byte) error
+	WaitForMarker(marker string, timeout time.Duration) error
+}
+
+// waitForShellPrompt waits for a new shell's prompt, answering the launcher's
+// reconfig prompt with its default first when the launch asks it. A journey
+// attaches a shell to the VM its own run created, whose policy a plain shell
+// launch does not reproduce (a learn-mode run's observation proxy is the common
+// case); taking the prompt's default keeps that VM instead of typing the command
+// into the prompt.
+func waitForShellPrompt(session shellPromptSession) error {
+	marker, err := session.WaitForAnyMarker(
+		scaled(shellPromptTimeout), reconfigPromptMarker, shellPromptMarker)
+	if err != nil {
+		return err
+	}
+	if marker != reconfigPromptMarker {
+		return nil
+	}
+	// The default (keep the current VM) is an empty answer.
+	if err := session.Write([]byte("\r")); err != nil {
+		return fmt.Errorf("answer the launcher's reconfig prompt: %w", err)
+	}
+	return session.WaitForMarker(shellPromptMarker, scaled(shellPromptTimeout))
 }
 
 // typeUntilExit types input into ses until the process exits or budget
@@ -59,6 +90,9 @@ func runInShellWithCommandRunner(
 	runCommand func(shellCommandSession, string) (int, error),
 ) (int, *driver.Session, error) {
 	launchClient(c, []string{"shell"}, nil)
+	if err := waitForShellPrompt(c.Session); err != nil {
+		return 0, c.Session, err
+	}
 	code, err := runCommand(c.Session, command)
 	return code, c.Session, err
 }
@@ -84,6 +118,12 @@ func runCleanupShell(
 	if err != nil {
 		// gomutants:disable-next-line RETURN_TRUE reason="callers read outputComplete only when err is nil"
 		return 0, nil, false, fmt.Errorf("start cleanup shell: %w", err)
+	}
+	if promptErr := waitForShellPrompt(session); promptErr != nil {
+		// The session is closed through finishCleanupShell's own flow below only
+		// when the command runs; a prompt failure still has to release the client.
+		session.Close()
+		return 0, session, false, fmt.Errorf("wait for the cleanup shell prompt: %w", promptErr)
 	}
 	code, outputComplete, err = finishCleanupShell(session, command, runCommand)
 	// gomutants:disable-next-line RETURN_TRUE reason="passes finishCleanupShell's drain result through, which its own test pins; a stalled drain on a real session costs the whole drain grace"

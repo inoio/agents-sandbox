@@ -1,6 +1,6 @@
 ---
-description: Contract for the launcher's composable network profiles: public/private/host compose into one microsandbox policy, none is terminal and allowlist-only, the config/env/flag surfaces accept a scalar, comma string, or list, and the fingerprint keeps one profile= line per profile so single-profile digests (and existing VMs) do not change.
-read_if: Changing network.Policy, profile parsing or validation (ParseProfile, ParseProfiles, viperconfig profileEntries/normalizeNetworkProfile/stringToSliceDecodeHook), the network.profile / --network / AGENTS_SANDBOX_NETWORK_PROFILE surface, or network fingerprinting and its VM-reconfiguration trigger.
+description: Contract for the launcher's composable network profiles: public/private/host compose into one microsandbox policy, none is terminal and allowlist-only, the config/env/flag surfaces accept a scalar, comma string, or list, the guest address pool avoids the host's own interface addresses, and the fingerprint keeps one profile= line per profile so single-profile digests (and existing VMs) do not change.
+read_if: Changing network.Policy, profile parsing or validation (ParseProfile, ParseProfiles, viperconfig profileEntries/normalizeNetworkProfile/stringToSliceDecodeHook), the network.profile / --network / AGENTS_SANDBOX_NETWORK_PROFILE surface, the guest address pools (guestPoolsForHost), or network fingerprinting and its VM-reconfiguration trigger; or diagnosing a guest that cannot reach a host interface address and is refused locally.
 ---
 
 # Network profiles
@@ -70,6 +70,33 @@ policy likewise contributes a `gateway-dns=omitted` line (#233), so a VM created
 recreated once without it; each marker reaches state after its recreate, so it fires only once. Policies whose emitted
 rules are identical before and after — no deny entries alongside a composed profile, and no `none` profile — get no
 marker and keep their historical fingerprint, so they are not recreated.
+
+## Guest addressing stays off the host's own addresses
+
+microsandbox derives each sandbox's guest address from `NetworkConfig.IPv4Pool`/`IPv6Pool` and the sandbox slot; its
+defaults are `172.16.0.0/12` and `fd42:6d73:62::/48`. If the host itself holds the derived address, the guest takes the
+host's address for its own: a connection from the guest to a host service on that address is delivered locally, is
+refused, and never reaches the runtime's outbound path — so neither TLS interception nor a configured proxy sees it.
+A nested agents-sandbox run hits this systematically, because the outer sandbox's guest address is derived from the same
+default pool and the first inner sandbox lands on it.
+
+`guestPoolsForHost` (`internal/sandbox/msb/guest_pools.go`) therefore enumerates the host's interface addresses and
+passes the first candidate pool per family that holds none of them. The runtime's default is the first candidate, so a
+host with no collision keeps microsandbox's addresses and nothing changes; a family whose candidates all collide keeps
+the default anyway. A host that cannot enumerate its interfaces also keeps the defaults: a possible collision is a worse
+route, not a reason to refuse every sandbox.
+
+The comparison sees addresses the host *holds*, not destinations it can *reach*. A private or VPN route into the chosen
+candidate block can therefore hold a service whose address coincides with the one the runtime derives for a guest; the
+guest treats that address as its own and the dial never takes the outbound path. This is rarer than the nested-host case
+above (the derived address must land exactly on the service, not merely in the same block) and the selection cannot see
+it: enumerating a host's routes is not portable, and the pool is a creation-time runtime input with no launcher override.
+An affected deployment avoids it by keeping the service's address out of the block the launcher chose — the chosen pool is
+the first candidate in preference order that holds no host address, so renumbering or moving the routed destination is
+the available remedy.
+
+The pool is a creation-time runtime input, not a policy field, so it is not part of `Policy.Fingerprint()`: an existing
+VM keeps the pool it was created with, and a host whose interfaces change does not prompt a recreate.
 
 ## Fingerprint stability (do not drift)
 
