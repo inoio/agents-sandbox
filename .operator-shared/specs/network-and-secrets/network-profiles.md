@@ -86,6 +86,15 @@ host with no collision keeps microsandbox's addresses and nothing changes; a fam
 the default anyway. A host that cannot enumerate its interfaces also keeps the defaults: a possible collision is a worse
 route, not a reason to refuse every sandbox.
 
+The comparison sees addresses the host *holds*, not destinations it can *reach*. A private or VPN route into the chosen
+candidate block can therefore hold a service whose address coincides with the one the runtime derives for a guest; the
+guest treats that address as its own and the dial never takes the outbound path. This is rarer than the nested-host case
+above (the derived address must land exactly on the service, not merely in the same block) and the selection cannot see
+it: enumerating a host's routes is not portable, and the pool is a creation-time runtime input with no launcher override.
+An affected deployment avoids it by keeping the service's address out of the block the launcher chose — the chosen pool is
+the first candidate in preference order that holds no host address, so renumbering or moving the routed destination is
+the available remedy.
+
 The pool is a creation-time runtime input, not a policy field, so it is not part of `Policy.Fingerprint()`: an existing
 VM keeps the pool it was created with, and a host whose interfaces change does not prompt a recreate.
 

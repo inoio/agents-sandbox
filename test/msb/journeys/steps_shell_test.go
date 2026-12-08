@@ -125,7 +125,7 @@ func TestWaitForShellPromptReturnsThePostAnswerPromptFailure(t *testing.T) {
 func TestRunInShellReturnsCommandFailure(t *testing.T) {
 	root := t.TempDir()
 	binary := filepath.Join(root, "launcher")
-	if err := os.WriteFile(binary, []byte("#!/bin/sh\nprintf 'dev@vm:/workspace$ '\nsleep 30\n"), 0o700); err != nil {
+	if err := os.WriteFile(binary, []byte("#!/bin/sh\nprintf 'dev@vm:/workspace$ '\nread _line\n"), 0o700); err != nil {
 		t.Fatal(err)
 	}
 	context := &Context{
