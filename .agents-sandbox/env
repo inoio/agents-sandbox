@@ -11,11 +11,22 @@ GOCACHE=/var/tmp/go-build
 #
 # Keep the parallel count in step with this VM's memory: the repo's config ships
 # an 8 GiB VM, where 2 is the safe default (4 x 1.5 GiB working set + 2 GiB
-# reserve = 8 GiB). On a 12-16 GiB VM raise it to 4 (12 and 16 GiB are equivalent
-# for tuning; 16 GiB measured ~98 s at 4, against ~116-124 s at 2-3 on 8 GiB).
-# Never raise it on a VM whose config memory has not been raised too.
+# reserve = 8 GiB). On a 12-16 GiB VM raise it to 6 (12 and 16 GiB are equivalent
+# for tuning; the journey matrix at 16 GiB measured 686-823 s at 6, and the
+# suite's own memory gate refuses a seventh slot there anyway, so a larger count
+# buys nothing). Never raise it on a VM whose config memory has not been raised
+# too.
 AGENTS_SANDBOX_MSB_PARALLEL=2
-AGENTS_SANDBOX_MSB_VM_CPUS=2
+
+# One vCPU per harness VM. The inner VMs are latency-bound, not CPU-bound: the
+# outer guest never exceeded 26% CPU on average with up to 7 VMs running, and
+# each VM used well under one core. What a larger cap does cost is fan-out -
+# the launcher gives every host CPU to a VM when unset, so an uncapped run is 16
+# vCPU threads per VM, and under nesting those extra threads pay for expensive
+# L2-to-L1 exits instead of doing work. Raising the cap measured neutral at 4
+# and 1.8x slower uncapped; one vCPU with 6 slots was the fastest clean
+# configuration (686-823 s against a 353 s warm host run).
+AGENTS_SANDBOX_MSB_VM_CPUS=1
 AGENTS_SANDBOX_MSB_TIMEOUT_FACTOR=3
 AGENTS_SANDBOX_MSB_DOCKER_READY_TIMEOUT=90s
 AGENTS_SANDBOX_MSB_DAEMON_READY_TIMEOUT=180s
