@@ -1,4 +1,4 @@
-.PHONY: build build-release build-release-all bootstrap test test-uncached fuzz test-race test-integration test-msb test-msb-startup test-msb-sdk test-msb-cold test-msb-startup-cold test-msb-journeys test-msb-in-vm test-msb-journeys-in-vm msb-reuse-root compile-all vulncheck deadcode deadcode-test mutation coverage coverage-junit lint actionlint fmt validate-fmt run cleanup-branches cleanup-branches-test surface-sweep-test test-scrubbed test-hermetic test-hermetic-sentinel envelope-test check check-test verify print-check-targets check-local-changes check-branch-changes check-selected changed-files-test changed-targets-test changelog-presence all clean install-bash-completion install-head install-head-and-bash-completion upgrade-deps docs-diagrams docs-linkcheck docs-linkcheck-test ci-guards-check ci-guards-check-test changelog-check changelog-check-test enqueue-pr-test backport-audit-test open-backport-pr-test new-changelog-fragment-test kvm-guest-test kvm-up kvm-sync kvm-prime kvm-ssh kvm-run kvm-agent kvm-agent-up kvm-agent-provision kvm-sync-back kvm-pause kvm-down event-base-test classify-changes-test brain-check brain-check-test shellcheck docs-serve
+.PHONY: build build-release build-release-all bootstrap test test-uncached fuzz test-race test-integration test-msb test-msb-startup test-msb-sdk test-msb-cold test-msb-startup-cold test-msb-journeys test-msb-in-vm test-msb-journeys-in-vm msb-reuse-root compile-all vulncheck deadcode deadcode-test mutation coverage coverage-junit lint lint-changed actionlint fmt validate-fmt run cleanup-branches cleanup-branches-test surface-sweep-test test-scrubbed test-hermetic test-hermetic-sentinel envelope-test check check-test verify print-check-targets check-local-changes check-branch-changes check-selected changed-files-test changed-packages-test changed-targets-test changelog-presence all clean install-bash-completion install-head install-head-and-bash-completion upgrade-deps docs-diagrams docs-linkcheck docs-linkcheck-test ci-guards-check ci-guards-check-test changelog-check changelog-check-test enqueue-pr-test backport-audit-test open-backport-pr-test new-changelog-fragment-test kvm-guest-test kvm-up kvm-sync kvm-prime kvm-ssh kvm-run kvm-agent kvm-agent-up kvm-agent-provision kvm-sync-back kvm-pause kvm-down event-base-test classify-changes-test brain-check brain-check-test shellcheck docs-serve
 
 VERSION ?= dev
 
@@ -532,6 +532,15 @@ coverage-junit:
 lint:
 	$(GOFLAGS_TRIMPATH) golangci-lint run --build-tags 'integration msb microsandbox_ffi_path' ./...
 
+# Lint only the packages a diff touches, for the diff-gated fast loop
+# (check-local-changes/check-branch-changes). `make check` and CI keep the
+# full-module `lint`.
+lint-changed:
+	@packages="$$(./scripts/changed-packages.sh $${BASE:+--base $$BASE} $(MODE))" || exit $$?; \
+	if [ -z "$$packages" ]; then echo "lint-changed: no changed Go packages"; exit 0; fi; \
+	echo "lint-changed:" $$packages; \
+	$(GOFLAGS_TRIMPATH) golangci-lint run --build-tags 'integration msb microsandbox_ffi_path' $$packages
+
 fmt:
 	golangci-lint fmt ./...
 
@@ -713,7 +722,7 @@ check-branch-changes:
 # handed. MODE/BASE feed changelog-presence; CHECK_RUNNER is a test seam.
 CHECK_RUNNER ?= ./scripts/check.sh
 check-selected:
-	@MODE="$(MODE)" BASE="$(BASE)" CHECK_HEAVY_TARGETS="$(filter $(TARGETS),$(CHECK_HEAVY_TARGETS))" JOBS=$(JOBS) $(CHECK_RUNNER) $(TARGETS) changelog-presence
+	@MODE="$(MODE)" BASE="$(BASE)" CHECK_HEAVY_TARGETS="$(filter $(TARGETS),$(CHECK_HEAVY_TARGETS))$(if $(filter lint-changed,$(TARGETS)), lint-changed)" JOBS=$(JOBS) $(CHECK_RUNNER) $(TARGETS) changelog-presence
 
 # Changelog presence in the fast loop: a code change with no changelog.d/
 # fragment should fail locally, not only in CI. The changed paths come from
@@ -741,6 +750,10 @@ changelog-presence:
 # Test the changed-file enumerator itself (fixtures only: never touches this repo).
 changed-files-test:
 	CGO_ENABLED=1 go test -tags $(NO_EMBEDDED_FFI_TAG) -count=1 ./test/scripts/ -run ChangedFiles
+
+# Test the changed-package script itself (fixtures only: never touches this repo).
+changed-packages-test:
+	CGO_ENABLED=1 go test -tags $(NO_EMBEDDED_FFI_TAG) -count=1 ./test/scripts/ -run ChangedPackages
 
 # Test the changed-file map script itself (fixtures only: never touches this repo).
 changed-targets-test:

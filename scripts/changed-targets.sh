@@ -5,11 +5,12 @@
 # Prints, one per line and sorted, the targets a change can affect: the
 # `make check` gate targets plus the selectable-only `*-test` harnesses (a full
 # `make check` covers those through `test`, but a scripting change selects one on
-# its own). Whole targets are selected or skipped; nothing is scoped inside a
-# target. An unrecognized path selects the full `make check` set (fail safe), as
-# does an unresolvable base ref; that set is printed by make's
-# `print-check-targets` (the accumulated `CHECK_TARGETS`) so the fail-safe cannot
-# drift from what `make check` actually runs.
+# its own). Whole targets are selected or skipped, except `lint-changed`, which
+# lints only the packages the diff touches; `lint` stays the full-module gate.
+# An unrecognized path selects the full `make check` set (fail safe), as does an
+# unresolvable base ref; that set is printed by make's `print-check-targets`
+# (the accumulated `CHECK_TARGETS`) so the fail-safe cannot drift from what
+# `make check` actually runs.
 #
 # This backs `make check-local-changes` and `make check-branch-changes`, the
 # fast inner loop while iterating. It is not a gate: run `make check` before
@@ -105,7 +106,8 @@ if [[ -z "$selected" ]]; then
     [[ -n "$path" ]] || continue
     known=0
     case "$path" in
-      *.go|go.mod|go.sum|.golangci.yml) add_targets validate-fmt lint test compile-all; known=1 ;;
+      *.go) add_targets validate-fmt lint-changed test compile-all; known=1 ;;
+      go.mod|go.sum|.golangci.yml) add_targets validate-fmt lint test compile-all; known=1 ;;
     esac
     case "$path" in
       cmd/*.go|internal/*.go) add_targets docs-linkcheck; known=1 ;;
@@ -129,6 +131,7 @@ if [[ -z "$selected" ]]; then
       ci/check-deadcode.sh|test/scripts/deadcode_test.go|ci/deadcodecheck/*) add_targets deadcode-test; known=1 ;;
       .github/workflows/*) add_targets actionlint ci-guards-check; known=1 ;;
       scripts/changed-files.sh|test/scripts/changed_files_test.go) add_targets changed-files-test; known=1 ;;
+      scripts/changed-packages.sh|test/scripts/changed_packages_test.go) add_targets changed-packages-test; known=1 ;;
       scripts/changed-targets.sh|test/scripts/changed_targets_test.go) add_targets changed-targets-test; known=1 ;;
       scripts/check.sh|test/scripts/check_test.go) add_targets check-test; known=1 ;;
       scripts/cleanup-merged-branches.sh|test/scripts/cleanup_merged_branches_test.go) add_targets cleanup-branches-test; known=1 ;;
