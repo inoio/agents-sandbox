@@ -229,7 +229,8 @@ image installs. See [Opening links]({% link configuration/opening-links.md %}).
 
 By default the base tools block starts from `debian:trixie-slim` and installs the recommended CLI tools: `git`,
 `ripgrep`, `jq`, `yq`, `curl`, `wget`, `xz-utils`, `file`, `gawk`, `less`, `lz4`, `moreutils`, `lsof`, `strace`,
-`parallel`, `uuid-runtime`, and `iptables`.
+`parallel`, `uuid-runtime`, and `iptables`. `git` comes from `trixie-backports`, because trixie's own git (2.47) cannot
+open a repository with relative worktrees (see [Bare checkout with worktrees]({% link recipes/bare-worktrees.md %})).
 
 A project Dockerfile whose `FROM` is any other image is treated as a **custom base**: your final `FROM` becomes the base
 stage the runner builds on, while the node, agent, and optional docker stages build on the tool base, independent of your
@@ -251,6 +252,9 @@ base must meet these requirements:
 - **For the host time zone**: zoneinfo (`tzdata` on Debian/Ubuntu). The launcher defaults the host's zone into `TZ`
   (see [Configuration files and environment variables]({% link configuration/launcher.md %}#environment-variables)); a
   base without zoneinfo's data stays on UTC, and its `date` will not match the host.
+- **For relative worktrees**: git 2.48 or later, if you use git inside the sandbox on a checkout whose worktrees record
+  relative paths (`worktree.useRelativePaths`). An older git refuses such a repository with `unknown repository
+  extension found: relativeworktrees`.
 - **For Docker only**: the runtime prerequisites `iptables`, `git`, `ps`, and `xz`, plus what the rootless engine needs:
   `newuidmap` and `newgidmap` (Debian/Ubuntu package `uidmap`, Fedora `shadow-utils`), `slirp4netns`, and `ip`
   (`iproute2`). These are checked after your Dockerfile body runs, so they may be installed in the body or an earlier

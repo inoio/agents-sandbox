@@ -4,8 +4,11 @@ FROM docker.io/library/debian:trixie-slim
 # line's comment names its dependee). The Docker system packages must be here:
 # the docker stage installs only the static tarballs into toolDir, which is all
 # the runner copies from it, so a system package the engine needs has to come
-# from this base.
-RUN apt update \
+# from this base. git comes from trixie-backports: trixie's git 2.47 refuses a
+# repository whose host git (>= 2.48) recorded relative worktrees.
+RUN printf '%s\n' 'Types: deb' 'URIs: http://deb.debian.org/debian' 'Suites: trixie-backports' 'Components: main' \
+      'Signed-By: /usr/share/keyrings/debian-archive-keyring.gpg' > /etc/apt/sources.list.d/trixie-backports.sources \
+ && apt update \
  && apt install -y --no-install-recommends \
       # tls, microsandbox certificate provisioning target
       ca-certificates \
@@ -13,8 +16,6 @@ RUN apt update \
       curl wget rsync tar zip unzip xz-utils zstd lz4 \
       # installing/verifying third-party software (apt keys, release signatures)
       gnupg \
-      # source control
-      git \
       # code search, file/tree inspection
       ripgrep fd-find file tree \
       # manual pages and paging
@@ -33,4 +34,5 @@ RUN apt update \
       libatomic1 \
       # rootless Docker: fuse-overlayfs (pulls libfuse3-4), uidmap/slirp4netns/iproute2/iptables runtime
       fuse-overlayfs uidmap slirp4netns iproute2 iptables \
+ && apt install -y --no-install-recommends -t trixie-backports git \
  && rm -rf /var/lib/apt/lists/*
