@@ -83,6 +83,19 @@ refuse_if_conflicted() {
   esac
 }
 
+# The merge queue refuses a PR whose newest review still requests changes, and a
+# dropped entry costs a queue round-trip to learn. Refuse it here instead, naming
+# the review so the fix (resolve the addressed threads, request a re-review) is
+# the next step rather than a queue ejection.
+refuse_if_changes_requested() {
+  local decision
+  decision="$(gh pr view "$pr" --json reviewDecision -q .reviewDecision 2>/dev/null || true)"
+  if [[ "$decision" == "CHANGES_REQUESTED" ]]; then
+    printf 'enqueue-pr: PR #%s has a CHANGES_REQUESTED review; resolve the addressed threads and request a re-review before enqueueing\n' "$pr" >&2
+    return 1
+  fi
+}
+
 # `gh pr checks` exits non-zero both when a check failed and when no checks are
 # reported yet (a push GitHub has not registered). Wait the latter out so a
 # freshly pushed PR is not mistaken for a failure; any other result returns at
@@ -238,6 +251,7 @@ enqueue_pr() {
   # A conflict can appear while the checks run (another PR merged first); refuse
   # it before the request rather than enqueueing an entry the queue will eject.
   refuse_if_conflicted || return 1
+  refuse_if_changes_requested || return 1
 
   printf 'enqueue-pr: PR #%s: enqueueing\n' "$pr"
   local head="$watched_head" status

@@ -175,6 +175,38 @@ func TestEnqueuePr(t *testing.T) {
 		assertNotContains(t, "argv", h.argv(), "merge-async")
 	})
 
+	t.Run("a review still requesting changes refuses the enqueue", func(t *testing.T) {
+		t.Parallel()
+		h := newEnqueuePrHarness(t)
+
+		result := h.run(
+			`{"state":"OPEN","id":"PR_19","headRefOid":"same-head","reviewDecision":"CHANGES_REQUESTED"}`,
+			nil,
+			nil,
+			"42",
+		)
+
+		assertStatus(t, result, 1)
+		assertContains(t, "stderr", result.Stderr, "CHANGES_REQUESTED")
+		assertContains(t, "stderr", result.Stderr, "request a re-review")
+		assertNotContains(t, "argv", h.argv(), "merge-async")
+	})
+
+	t.Run("an approving review enqueues", func(t *testing.T) {
+		t.Parallel()
+		h := newEnqueuePrHarness(t)
+
+		result := h.run(
+			`{"state":"OPEN","id":"PR_20","headRefOid":"same-head","reviewDecision":"APPROVED"}`,
+			nil,
+			nil,
+			"42",
+		)
+
+		assertStatus(t, result, 0)
+		assertContains(t, "argv", h.argv(), "merge-async")
+	})
+
 	t.Run("stack refuses a base outside the stack", func(t *testing.T) {
 		t.Parallel()
 		h := newEnqueuePrHarness(t)
