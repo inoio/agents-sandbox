@@ -19,7 +19,7 @@ read_if: Executing or resuming the cold-prebuild deadline fix; changing `test/ms
 
 - `prepareTimeout` (30 min) keeps bounding the launcher build. The prebuild loop no longer inherits it.
 - New `prebuildImageTimeout = 30 * time.Minute` bounds each image build and its `EnsureLoaded` transfer. 30 min is ~1.5× the observed worst in-sandbox image (hermes, 19 m 20 s under two concurrent cold builds), and the deadline is per image, so 13 slow images no longer share one budget.
-- A per-image timeout sets that image's error to `context.DeadlineExceeded`; the joined error already carries the agent and project, so the failure says which image timed out.
+- A per-image timeout fails that image's build with the wrapped process error; the joined error already carries the agent and project, so the failure says which image timed out. Callers do not check `errors.Is(err, context.DeadlineExceeded)`: `exec.CommandContext` reports the killed process, not necessarily the deadline error.
 - The parent context is cancel-only (`context.WithCancel`) so returning early (a fatal prebuild error) still stops in-flight builds; it has no deadline of its own.
 - Test seam: `var prebuildImageTimeout = 30 * time.Minute`, replaced in the test and restored with `t.Cleanup`. `smokeBinary` and `primeSuiteImageCache` are already package vars the test can set.
 
@@ -38,6 +38,7 @@ read_if: Executing or resuming the cold-prebuild deadline fix; changing `test/ms
 - **The launcher build's budget is unchanged:** `prepareTimeout` still bounds `go build`, and the prebuild does not extend it.
 - **Steady-state cost:** warm prebuilds (~0.3–2.6 s each) must be unaffected; the deadline only matters when one image is slow.
 - **Cold acceptance:** after the fix, a true cold prebuild completes without a deadline error and reports every image's duration.
+- **Aggregate time stays inside the suite timeout:** per-image deadlines no longer bound the prebuild as a whole — with `prebuildConcurrency` at 2 the run can approach half the sum of the image budgets. The cold target keeps `-timeout 60m`, which the recorded 34.6-minute run clears with margin. A run that approaches that limit means several images each sit near their deadline; raise the cold target's timeout for that image set rather than the per-image budget, which would hide the slow image.
 
 ---
 
@@ -131,15 +132,16 @@ State that the image prebuild gives each image `prebuildImageTimeout` (30 min) u
 
 - [x] **Step 3: True cold acceptance (manual, destructive)**
 
-Only when no other msb run holds the lock:
+Only when no other msb run holds the lock. Remove the cached images the target reuses, then run it on the wiped cache:
 
 ```bash
-make test-msb-startup-cold    # after removing the cached images the target reuses
-docker rmi $(docker images -q 'agents-sandbox/runner-*') 2>/dev/null || true
-docker builder prune -af
+docker builder prune -af   # clears the shared builder cache for every project on this daemon, not just the smoke images — isolate the daemon or accept that cost
+GOFLAGS=-v AGENTS_SANDBOX_MSB_IMAGE_CACHE_FROM= make test-msb-startup-cold   # -v records every `prebuilt … in …` line; the empty cache source forces every layer to rebuild
 ```
 
-Run `make test-msb-startup-cold` on a wiped cache (or `make test-msb-cold` for both packages) and record: total wall time, every `prebuilt … in …` line, and PASS/FAIL. Expect PASS with hermes among the slowest builds and no `context deadline exceeded`.
+Run it on a wiped builder cache. The cold target removes the runner images it builds, so a completed cold run leaves none behind; after an interrupted run, remove only that run's leftover smoke tags by name — never with an `agents-sandbox/runner-*` wildcard, which also matches ordinary projects' runner images.
+
+Record total wall time, every `prebuilt … in …` line, and PASS/FAIL. Expect PASS with hermes among the slowest builds and no `context deadline exceeded`.
 
 Result 2026-12-07 (wiped images and build cache): PASS, 2072.7 s (34 m 33 s). Slowest images: hermes 18 m 49 s, mistral-vibe 4 m 9 s, pi 3 m 28 s, claude-code 3 m 13 s, docker-storage 3 m 13 s; the other eight 40 s–2 m 2 s. Harness phase 8 m 4 s (slowest docker-storage-driver 194.6 s, qwen-code 167.2 s, opencode 165.6 s). The old shared 30-minute context would have killed this run around hermes' load.
 
