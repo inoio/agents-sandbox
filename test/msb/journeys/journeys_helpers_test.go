@@ -44,6 +44,8 @@ func (fakeStubProvider) Requests() []StubRequest { return nil }
 
 func (fakeStubProvider) ScriptToolCall(ToolCall) {}
 
+func (fakeStubProvider) ScriptTurnFailure() {}
+
 func (fakeStubProvider) Replies() []string { return nil }
 
 func (fakeStubProvider) Stop() {}

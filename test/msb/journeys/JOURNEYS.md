@@ -532,3 +532,55 @@ Scenario: docker-in-sandbox
   And the guest Docker image ran and reported its version to the host
   When the user quits the harness and the launcher exits 0
 ```
+
+## notify
+
+Runs on: opencode2
+
+Network profile: `host`
+
+Not yet:
+
+- claude-code, codex, goose, grok-build, hermes, kimi-code, mistral-vibe, oh-my-pi, pi, qwen-code: notifications read the agent daemon's session event stream, which only opencode and opencode2 expose (#791)
+- opencode: opencode exposes a session event stream too; the journey drives opencode2 first (#791)
+
+```gherkin
+Scenario: notify
+  Given the journey runs on a project of its own (notify)
+  And a fresh isolated home
+  And the stub provider is provisioned into the VM
+  And the launcher is configured with the harness's stub settings
+  And the host's desktop notifier is a recorder (notifying client)
+  When the user runs `agents-sandbox run --notify desktop`
+  Then the harness TUI comes up
+  When the user sends the prompt "journeys notify done turn"
+  # check
+  Then the harness shows the stub's reply
+  # check
+  And the notifying client notifier shows "agents-sandbox: agent done"
+  When the stub answers the next turn by asking "Journeys notify question?"
+  And the user sends the prompt "journeys notify input turn"
+  # check
+  Then the notifying client notifier shows "agents-sandbox: input requested"
+  When the user answers "Journeys notify question?"
+  # check
+  Then the harness shows the stub's reply
+  # check
+  And the notifying client notifier shows "agents-sandbox: agent done"
+  When the stub fails the next turn
+  And the user sends the prompt "journeys notify error turn"
+  # check
+  Then the notifying client notifier shows "agents-sandbox: session error"
+  Given the host's desktop notifier is a recorder (quiet client)
+  When another client runs `agents-sandbox run` on the same project
+  Then the harness TUI comes up
+  When the user switches to client 1
+  And the user quits the harness and the launcher exits 0
+  And the user switches to client 2
+  And the user sends the prompt "journeys notify quiet client turn"
+  # check
+  Then the harness shows the stub's reply
+  # check
+  And the quiet client notifier shows nothing
+  When the user quits the harness and the launcher exits 0
+```

@@ -22,6 +22,7 @@ var Journeys = []Journey{
 	serveOnlyJourney,
 	worktreeSessionJourney,
 	dockerInSandboxJourney,
+	notifyJourney,
 }
 
 // placedHarnesses lists every registered agent the journey table has placed.
@@ -125,6 +126,13 @@ var Exemptions = map[string]map[string]string{
 		},
 	),
 	dockerInSandboxJourney.Name: exemptionsFor(dockerInSandboxJourney, dockerInSandboxReason, nil),
+	notifyJourney.Name: exemptionsFor(
+		notifyJourney,
+		"notifications read the agent daemon's session event stream, which only opencode and opencode2 expose (#791)",
+		map[string]string{
+			opencodeAgentName: "opencode exposes a session event stream too; the journey drives opencode2 first (#791)",
+		},
+	),
 	exposedLoginKeyJourney.Name: exemptionsFor(
 		exposedLoginKeyJourney, exposedLoginKeyReason, nil,
 	),
