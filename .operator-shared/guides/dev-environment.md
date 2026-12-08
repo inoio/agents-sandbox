@@ -95,9 +95,12 @@ The dev image ships the operator-helper CLI. The Operator plugin of each harness
 preambles; v2.1 differs from v2.0 only in its Project Index wording, which maps project content rather than only
 code. The Claude Code and Codex plugins call `operator-helper preamble`, so the version pinned by
 `ARG OPERATOR_HELPER_VERSION` decides for them. The opencode, opencode-v2, and pi plugins render the preamble
-in-process from the `@aerovato/operator-core` they bundle, so their own plugin version decides; whether a given
-plugin release already carries the rules below is unverified. The rules, as checked against the 1.14.1 bundle
-(recheck them when the pin moves):
+in-process from the `@aerovato/operator-core` they bundle, so the plugin version decides. The repo does not pin
+it: it comes from the harness config on the home volume (typically `@latest`) and the copy the harness has
+cached there. `@aerovato/operator-opencode-v2` 2.5.0 carries the same rules as the CLI; 2.3.0 still
+choose between v1.1 and v2.0 through the `OPERATOR_PREAMBLE_BETA` environment variable and ignore
+`settings.json`. The opencode and pi plugins are unchecked. The rules, as checked against CLI 1.14.1 and
+opencode-v2 2.5.0 (recheck them when either moves):
 
 - A `settings.json` in `~/.operator` with `{"preamble":{"beta":true}}` selects v2.1. No setting selects v2.0.
 - Otherwise a SHA-256 of `/etc/machine-id` puts 20% of machines on v2.1. A missing, malformed, or all-zero id
