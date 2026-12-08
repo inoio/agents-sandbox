@@ -57,7 +57,10 @@ escapes. A release-time sweep over the previous tag is optional — a cross-PR v
 but needs `/cmd/gremlins` in the `go run` path, copies the whole module per run, no overlay, no `-race`) and the rest;
 see `guides/mutation-testing.md` for the full survey and evidence.
 
-`make mutation` wraps `CGO_ENABLED=1 go run github.com/gomutants/gomutants@$(GOMUTANTS_VERSION)` with knobs:
+`make mutation` wraps `CGO_ENABLED=1 scripts/with-run-lock.sh go run github.com/gomutants/gomutants@$(GOMUTANTS_VERSION)`.
+The shared per-checkout run lock (see [run-lock](../testing/run-lock.md)) keeps a sweep from overlapping an msb suite
+or integration run on the same checkout: its workers saturate the CPUs and the memory cap multiplies across them.
+Its knobs:
 
 - `PKG` (default `./...`) — the package argument.
 - `SINCE` (default `$(git describe --tags --abbrev=0)`) — passed as `--changed-since`; see the scope contract above.

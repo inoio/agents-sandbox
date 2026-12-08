@@ -1,7 +1,7 @@
 ---
 description: Contract for the `msb`-tagged harness smoke tests that start every registered harness to its TUI in a real microsandbox VM (readiness by alternate-screen marker, a startup-line marker, or a settled wait; optional seeded home files, via the isolated home or the launcher config's `home:` manifest), the per-harness isolated home tree with a shared microsandbox image cache, the parallel subtests sized to the host's free memory and the bounded image prebuild, the smaller per-VM memory cap, the reusable-root escape hatch, and the isolation that keeps them off the developer's existing agents-sandbox state.
-read_if: Adding or changing the harness smoke tests, the `msb` build tag, the `test-msb*` targets, the msb
-  run lock, `AGENTS_SANDBOX_MSB_*` or
+read_if: Adding or changing the harness smoke tests, the `msb` build tag, the `test-msb*` targets,
+  `AGENTS_SANDBOX_MSB_*` or
   `AGENTS_SANDBOX_SMOKE_ROOT`, the harness quit-press table, the readiness signals, ceilings or timeout factor, the
   pty session (`Session.Write`/`TapUntilMarker`/`QuitUntilMarker`), the per-harness home split or how the harnesses' concurrency is
   bounded, or when a harness's TUI startup or quit behavior changes.
@@ -43,7 +43,8 @@ launcher reads the project config, which in the bare layout is the bare root's `
 `config` worktree's copy, not a worktree-local file), and bakes it into a VM at creation: put the values there first,
 then recreate a dev VM created before them, ending any other attached client first (the launcher then prompts and its
 default keeps the current VM). Recreating one while the file lacks the values still boots with host defaults.
-Every target runs under `scripts/with-msb-lock.sh` (see "Per-checkout run lock" below). The KVM guest's `make kvm-run`
+Every target runs under `scripts/with-run-lock.sh`, the shared per-checkout run lock (see
+[run-lock](run-lock.md)). The KVM guest's `make kvm-run`
 still drives `make test-msb-in-vm`, now a deprecated wrapper that sets the old nested preset and calls `make test-msb`.
 `make compile-all` compiles it (`-tags 'integration msb'`) so a tagged-only compile regression is caught on every PR.
 
@@ -408,34 +409,12 @@ sandbox sweep stays separate because it needs
 the binary and a reachable docker daemon, and the reuse lock is released after it (cleanups run LIFO), so a
 waiting run only proceeds once the sweep sharing the root is done.
 
-**Per-checkout run lock.** Every msb make target's recipe runs through `scripts/with-msb-lock.sh`, which takes a
-directory lock at `<git-common-dir>/.msb-run.lock` — the one path every worktree of a checkout shares: a plain
-checkout binds the checkout root (so the lock is `<repo>/.git/.msb-run.lock`), a bare layout binds the common
-directory itself, and an outside linked worktree mounts its shared git dir at its host path. A host run and the
-sandbox's `/workspace` run therefore contend on the same directory. When the common directory cannot be resolved (for
-example because the VM cannot resolve the gitdir mount), the script refuses to run instead of falling back to the
-current directory, where the two sides would take different locks; `MSB_RUN_LOCK` is the deliberate absolute-path
-override and then owns the sharing guarantee. (A direct `go test -tags msb` bypasses the lock; only the make targets
-take it.) The lock holds an `owner` line and a per-owner `heartbeat.<id>` file refreshed every
-`MSB_RUN_LOCK_HEARTBEAT_SECONDS` (30 s); a run that finds it held is refused with exit `75` from the lock script
-(through `make`, `Error 75` and make exits `2`) and names the owner and lock path. A lock whose heartbeat is older
-than `MSB_RUN_LOCK_STALE_SECONDS` (600 s) is refused the same way with the manual recovery (`rm -rf <lock>`): it is
-never taken over automatically, because a crashed, suspended, or killed run may still have a VM or test process alive
-and a pathname lock cannot see the other environment's process table. Stale recovery therefore needs a human; a stale
-lock is still an existing lock. Release renames the lock directory to a unique aside name before judging it, so a run
-never deletes another run's lock; a former owner's heartbeat writes only its own token's file and stops once the
-directory no longer names it, and a run whose lock is replaced (for example by a manual recovery) terminates its own
-command tree rather than continuing unlocked, with detection bounded by one heartbeat interval. On INT/TERM/HUP the wrapper
-terminates the command's whole process group, waits for it, escalates to `SIGKILL` after
-`MSB_RUN_LOCK_TERM_GRACE_SECONDS` (10 s), and releases the lock only after the tree is gone, keeping its heartbeat
-alive until then; on a normal exit it likewise waits for the command's process group, escalating after the same grace,
-so a drain can take up to about twice the grace plus five seconds. PTY-launched harness sessions run in their own
-session, so the wrapper's process-group termination does not reach them; the driver closes them in test cleanup, and
-a forcibly killed test binary can leave one running briefly. A stale threshold at or below the heartbeat interval
-is warned about at startup, because a healthy run's lock would then be reported as stale. This serializes at a different level from the root lock
-above: the root lock serializes runs that share one `AGENTS_SANDBOX_SMOKE_ROOT`, while the per-checkout lock also
-stops a host run and an in-sandbox run from starting VMs at the same time, which would otherwise oversubscribe the
-host's KVM and memory invisibly.
+**Per-checkout run lock.** Every msb make target's recipe runs through `scripts/with-run-lock.sh`, the shared lock
+that also serializes `make mutation` and `make test-integration` (see [run-lock](run-lock.md) for the path resolution,
+`RUN_LOCK*` variables, refusal/stale/release behaviour, and why the CPU-only targets stay outside it). It is a
+different level from the root lock above: the root lock serializes runs that share one `AGENTS_SANDBOX_SMOKE_ROOT`,
+while the per-checkout lock stops a host run and an in-sandbox run from starting VMs at the same time, which would
+otherwise oversubscribe the host's KVM and memory invisibly.
 
 ## Non-goals
 

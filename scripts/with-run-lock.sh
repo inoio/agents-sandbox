@@ -1,27 +1,34 @@
 #!/usr/bin/env bash
 #
-# with-msb-lock.sh - serialize msb suite runs through one lock per checkout.
+# with-run-lock.sh - serialize resource-bound runs through one lock per checkout.
 #
 # Usage:
-#   with-msb-lock.sh [--print-lock] [--] <command> [args...]
+#   with-run-lock.sh [--print-lock] [--] <command> [args...]
+#
+# The make targets that start VMs (the msb suites), sweep mutants, or build
+# docker images (integration) run through this wrapper. Those runs compete for
+# the same host memory, CPUs, and daemons, so one lock keeps them sequential
+# instead of letting two silently oversubscribe the host.
 #
 # The lock lives inside the git common directory, the one path every worktree of
 # a checkout shares - and the one path the host's worktrees and the sandbox's
 # bind mount both see: a plain checkout binds the checkout root (the lock is then
-# `<repo>/.git/.msb-run.lock`), a bare layout binds the common directory itself,
-# and an outside linked worktree mounts its shared git dir at its host path. A
+# `<repo>/.git/.run.lock`), a bare layout binds the bare git dir itself
+# (`<repo>.git/.run.lock`) or the checkout root holding its `.git`
+# (`<root>/.git/.run.lock`), and an outside linked worktree mounts its shared git
+# dir at its host path. A
 # host run and an in-sandbox run therefore contend on the same directory instead
 # of silently oversubscribing KVM and memory.
 #
 # The lock path is resolved from the git common directory; when that cannot be
 # resolved (for example a sandbox that cannot resolve the gitdir mount) the
 # script refuses to run rather than fall back to the current directory, which
-# would give the host and the VM different locks. MSB_RUN_LOCK overrides it.
+# would give the host and the VM different locks. RUN_LOCK overrides it.
 #
 # The lock is a directory holding an `owner` line (with an `id` token) and a
 # `heartbeat.<id>` file (epoch seconds). A run that finds it held exits 75 and
 # names the owner. A lock whose heartbeat has aged past
-# MSB_RUN_LOCK_STALE_SECONDS is refused the same way, naming the manual recovery:
+# RUN_LOCK_STALE_SECONDS is refused the same way, naming the manual recovery:
 # it is never taken over automatically, because a crashed or suspended run may
 # still have a VM or test process alive. Release renames the lock directory to a
 # unique aside name before judging it, so it never deletes another run's lock.
@@ -29,21 +36,25 @@
 # directory no longer names it.
 #
 # Environment:
-#   MSB_RUN_LOCK                     absolute lock path override (default:
-#                                    <git-common-dir>/.msb-run.lock). A relative
-#                                    path is rejected: it would silently give
-#                                    each working directory its own lock.
-#   MSB_RUN_LOCK_STALE_SECONDS       heartbeat age after which a lock is stale
-#                                    (default 600); at or below the heartbeat
-#                                    interval the script warns, because a
-#                                    taken-over run stops its own command tree
-#   MSB_RUN_LOCK_HEARTBEAT_SECONDS   heartbeat refresh interval (default 30)
-#   MSB_RUN_LOCK_TERM_GRACE_SECONDS  time the command tree gets to exit after
-#                                    TERM before it is killed (default 10). A
-#                                    normal exit that leaves a process group
-#                                    behind waits this long, then TERMs and can
-#                                    wait it again, so cleanup can take about
-#                                    2x grace plus 5 s.
+#   RUN_LOCK                       absolute lock path override (default:
+#                                  <git-common-dir>/.run.lock). A relative
+#                                  path is rejected: it would silently give
+#                                  each working directory its own lock.
+#   RUN_LOCK_STALE_SECONDS         heartbeat age after which a lock is stale
+#                                  (default 600); at or below the heartbeat
+#                                  interval the script warns, because a
+#                                  taken-over run stops its own command tree
+#   RUN_LOCK_HEARTBEAT_SECONDS     heartbeat refresh interval (default 30)
+#   RUN_LOCK_TERM_GRACE_SECONDS    time the command tree gets to exit after
+#                                  TERM before it is killed (default 10, at
+#                                  least 1). A zero grace is refused: it would
+#                                  SIGKILL the command before tools such as
+#                                  gomutants can stop the worker process groups
+#                                  they started, releasing the lock while those
+#                                  workers still run. A normal exit that leaves
+#                                  a process group behind waits this long, then
+#                                  TERMs and can wait it again, so cleanup can
+#                                  take about 2x grace plus 5 s.
 #
 # The command runs in its own process group; on INT/TERM/HUP the wrapper stops
 # the whole group and releases the lock only after it is gone, exiting 130, 143,
@@ -65,14 +76,14 @@ if [ "${1:-}" = "--" ]; then
   shift
 fi
 
-lock=${MSB_RUN_LOCK:-}
+lock=${RUN_LOCK:-}
 if [ -z "$lock" ]; then
   # The default must be one path the host and the VM both see. A $PWD fallback
   # would silently give each side its own lock (e.g. when the sandbox cannot
   # resolve the gitdir), so refuse instead of running unserialized.
   if ! common=$(git rev-parse --path-format=absolute --git-common-dir 2>/dev/null) || [ -z "$common" ]; then
-    echo "error: cannot resolve this checkout's git common directory, so the shared msb lock path is unknown; refusing to run without a lock" >&2
-    echo "  if the VM cannot resolve the gitdir mount, fix the mount; to override deliberately, set MSB_RUN_LOCK to an absolute path" >&2
+    echo "error: cannot resolve this checkout's git common directory, so the shared run lock path is unknown; refusing to run without a lock" >&2
+    echo "  if the VM cannot resolve the gitdir mount, fix the mount; to override deliberately, set RUN_LOCK to an absolute path" >&2
     exit 2
   fi
   case "$common" in
@@ -82,12 +93,12 @@ if [ -z "$lock" ]; then
       exit 2
       ;;
   esac
-  lock="$common/.msb-run.lock"
+  lock="$common/.run.lock"
 fi
 case "$lock" in
   /*) ;;
   *)
-    echo "error: the msb run lock path must be absolute (got '$lock'); set MSB_RUN_LOCK to an absolute path" >&2
+    echo "error: the run lock path must be absolute (got '$lock'); set RUN_LOCK to an absolute path" >&2
     exit 2
     ;;
 esac
@@ -98,13 +109,13 @@ if [ "$print_lock_only" = true ]; then
 fi
 
 if [ "$#" -eq 0 ]; then
-  echo "usage: with-msb-lock.sh [--print-lock] [--] <command> [args...]" >&2
+  echo "usage: with-run-lock.sh [--print-lock] [--] <command> [args...]" >&2
   exit 2
 fi
 
-stale_seconds=${MSB_RUN_LOCK_STALE_SECONDS:-600}
-heartbeat_seconds=${MSB_RUN_LOCK_HEARTBEAT_SECONDS:-30}
-term_grace_seconds=${MSB_RUN_LOCK_TERM_GRACE_SECONDS:-10}
+stale_seconds=${RUN_LOCK_STALE_SECONDS:-600}
+heartbeat_seconds=${RUN_LOCK_HEARTBEAT_SECONDS:-30}
+term_grace_seconds=${RUN_LOCK_TERM_GRACE_SECONDS:-10}
 require_seconds() {
   case "$2" in
     '' | *[!0-9]*)
@@ -113,13 +124,21 @@ require_seconds() {
       ;;
   esac
 }
-require_seconds MSB_RUN_LOCK_STALE_SECONDS "$stale_seconds"
-require_seconds MSB_RUN_LOCK_HEARTBEAT_SECONDS "$heartbeat_seconds"
-require_seconds MSB_RUN_LOCK_TERM_GRACE_SECONDS "$term_grace_seconds"
+require_seconds RUN_LOCK_STALE_SECONDS "$stale_seconds"
+require_seconds RUN_LOCK_HEARTBEAT_SECONDS "$heartbeat_seconds"
+require_seconds RUN_LOCK_TERM_GRACE_SECONDS "$term_grace_seconds"
+if [ "$term_grace_seconds" -lt 1 ]; then
+  # A zero grace escalates to SIGKILL the moment the direct child exits or a
+  # signal arrives. A tool that puts its workers in separate process groups
+  # (gomutants --memory-cap does) gets no chance to stop them, so the lock
+  # would be released while those workers still run.
+  echo "error: RUN_LOCK_TERM_GRACE_SECONDS must be at least 1 (got $term_grace_seconds); a zero grace can release the lock before the command's process groups have drained" >&2
+  exit 2
+fi
 if [ "$stale_seconds" -le "$heartbeat_seconds" ]; then
   # A live run older than one heartbeat would be reported as stale, sending the
   # operator to clear a lock that a healthy run still holds.
-  echo "warning: MSB_RUN_LOCK_STALE_SECONDS ($stale_seconds) is not greater than MSB_RUN_LOCK_HEARTBEAT_SECONDS ($heartbeat_seconds); a live run's lock will be reported as stale" >&2
+  echo "warning: RUN_LOCK_STALE_SECONDS ($stale_seconds) is not greater than RUN_LOCK_HEARTBEAT_SECONDS ($heartbeat_seconds); a live run's lock will be reported as stale" >&2
 fi
 
 # read_bounded prints at most limit bytes of a regular file, or nothing. The
@@ -212,7 +231,7 @@ report_held() {
   # file and print only printable characters, so a huge file or a FIFO cannot
   # flood the terminal.
   owner=$(read_bounded "$lock/owner" 200 | LC_ALL=C tr -c '[:print:]' ' ' || true)
-  echo "error: another msb run holds $lock" >&2
+  echo "error: another run holds $lock" >&2
   if [ -n "$owner" ]; then
     echo "  owner: $owner" >&2
   fi
@@ -223,10 +242,10 @@ report_held() {
 # taken over automatically: a crashed, suspended, or killed run may still have a
 # VM or test process alive, so only an operator can decide it is safe to clear.
 report_stale() {
-  echo "error: the msb run lock $lock is stale (no live heartbeat)" >&2
+  echo "error: the run lock $lock is stale (no live heartbeat)" >&2
   echo "  a crashed, suspended, or killed run may still have a VM or test process alive," >&2
   echo "  so it is not taken over automatically" >&2
-  echo "  confirm no msb run is using this checkout, then clear it with: rm -rf '$lock'" >&2
+  echo "  confirm no resource-bound run is using this checkout, then clear it with: rm -rf '$lock'" >&2
 }
 
 # restore_aside puts a live lock directory back after release moved it, or fails
@@ -267,8 +286,8 @@ acquire() {
     return 0
   fi
   if [ ! -e "$lock" ] && [ ! -L "$lock" ]; then
-    echo "error: cannot create the msb run lock $lock: $mkdir_error" >&2
-    echo "  set MSB_RUN_LOCK to a writable absolute path" >&2
+    echo "error: cannot create the run lock $lock: $mkdir_error" >&2
+    echo "  set RUN_LOCK to a writable absolute path" >&2
     exit 2
   fi
   if lock_is_stale "$lock"; then

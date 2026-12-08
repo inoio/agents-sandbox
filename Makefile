@@ -48,10 +48,12 @@ MSB_PARALLEL ?=
 MSB_PARALLEL_ENV = $(if $(MSB_PARALLEL),AGENTS_SANDBOX_MSB_PARALLEL=$(MSB_PARALLEL))
 MSB_STARTUP_PACKAGES := ./test/msb/startup/...
 MSB_SDK_PACKAGES := ./internal/sandbox/msb/...
-# Every msb recipe runs under this lock, which lives in the checkout's git common
-# directory: a host run and an in-sandbox run of the same checkout name the same
-# file and cannot start VMs at the same time.
-MSB_LOCK := scripts/with-msb-lock.sh
+# Every resource-bound recipe runs under this lock, which lives in the
+# checkout's git common directory: a host run and an in-sandbox run of the same
+# checkout name the same file and cannot start VMs, sweep mutants, or build
+# docker images at the same time. It is a make variable rather than RUN_LOCK so
+# it cannot shadow the wrapper's RUN_LOCK path override.
+RUN_LOCK_SCRIPT := scripts/with-run-lock.sh
 # Per-smoke-VM vCPU cap for the in-guest KVM run (`test-msb-in-vm`). Each smoke
 # VM otherwise claims every host vCPU, so parallel harnesses oversubscribe a
 # nested guest's few vCPUs. Passed as AGENTS_SANDBOX_MSB_VM_CPUS.
@@ -246,9 +248,11 @@ fuzz:
 # in internal/sandbox/image and the real Docker-daemon delegation tests in
 # internal/sandbox/docker. Excluded from `test`/`check` via the `integration`
 # build tag. Requires a working docker daemon and network access (base image
-# pulls, agent installs, registry round-trips).
+# pulls, agent installs, registry round-trips). The parallel image builds are
+# disk- and CPU-heavy and share the docker daemon with the msb suite, so the
+# target takes the shared run lock.
 test-integration:
-	CGO_ENABLED=1 go test -tags 'integration $(NO_EMBEDDED_FFI_TAG)' -timeout $(INTEGRATION_TIMEOUT) -count=1 -parallel $(INTEGRATION_PARALLEL) ./...
+	CGO_ENABLED=1 $(RUN_LOCK_SCRIPT) go test -tags 'integration $(NO_EMBEDDED_FFI_TAG)' -timeout $(INTEGRATION_TIMEOUT) -count=1 -parallel $(INTEGRATION_PARALLEL) ./...
 
 # Harness smoke tests plus the real-client msb tests: start every registered
 # harness to its TUI in a real microsandbox VM, and drive the real SDK client
@@ -283,19 +287,19 @@ test-msb-startup: msb-reuse-root
 	AGENTS_SANDBOX_SMOKE_ROOT=$(MSB_REUSE_ROOT)/smoke \
 	AGENTS_SANDBOX_MSB_TEST_HOME=$(MSB_REUSE_ROOT)/msb \
 	$(MSB_PARALLEL_ENV) \
-	CGO_ENABLED=1 $(MSB_LOCK) go test -tags msb -timeout 60m -count=1 $(MSB_STARTUP_PACKAGES)
+	CGO_ENABLED=1 $(RUN_LOCK_SCRIPT) go test -tags msb -timeout 60m -count=1 $(MSB_STARTUP_PACKAGES)
 
 test-msb-sdk: msb-reuse-root
 	AGENTS_SANDBOX_SMOKE_ROOT=$(MSB_REUSE_ROOT)/smoke \
 	AGENTS_SANDBOX_MSB_TEST_HOME=$(MSB_REUSE_ROOT)/msb \
 	$(MSB_PARALLEL_ENV) \
-	CGO_ENABLED=1 $(MSB_LOCK) go test -tags msb -timeout 60m -count=1 $(MSB_SDK_PACKAGES)
+	CGO_ENABLED=1 $(RUN_LOCK_SCRIPT) go test -tags msb -timeout 60m -count=1 $(MSB_SDK_PACKAGES)
 
 test-msb: msb-reuse-root
 	AGENTS_SANDBOX_SMOKE_ROOT=$(MSB_REUSE_ROOT)/smoke \
 	AGENTS_SANDBOX_MSB_TEST_HOME=$(MSB_REUSE_ROOT)/msb \
 	$(MSB_PARALLEL_ENV) \
-	CGO_ENABLED=1 $(MSB_LOCK) go test -tags msb -p 1 -timeout 60m -count=1 $(MSB_STARTUP_PACKAGES) $(MSB_SDK_PACKAGES)
+	CGO_ENABLED=1 $(RUN_LOCK_SCRIPT) go test -tags msb -p 1 -timeout 60m -count=1 $(MSB_STARTUP_PACKAGES) $(MSB_SDK_PACKAGES)
 
 # Like test-msb, but on a fresh, isolated microsandbox home that caches nothing
 # between runs. It forces the reuse variables unset, so an exported
@@ -310,12 +314,12 @@ test-msb: msb-reuse-root
 test-msb-cold: msb-reuse-root
 	AGENTS_SANDBOX_SMOKE_ROOT= AGENTS_SANDBOX_MSB_TEST_HOME= AGENTS_SANDBOX_MSB_ROOT_BASE=$(MSB_REUSE_ROOT) \
 	$(MSB_PARALLEL_ENV) \
-	CGO_ENABLED=1 $(MSB_LOCK) go test -tags msb -p 1 -timeout 60m -count=1 $(MSB_STARTUP_PACKAGES) $(MSB_SDK_PACKAGES)
+	CGO_ENABLED=1 $(RUN_LOCK_SCRIPT) go test -tags msb -p 1 -timeout 60m -count=1 $(MSB_STARTUP_PACKAGES) $(MSB_SDK_PACKAGES)
 
 test-msb-startup-cold: msb-reuse-root
 	AGENTS_SANDBOX_SMOKE_ROOT= AGENTS_SANDBOX_MSB_TEST_HOME= AGENTS_SANDBOX_MSB_ROOT_BASE=$(MSB_REUSE_ROOT) \
 	$(MSB_PARALLEL_ENV) \
-	CGO_ENABLED=1 $(MSB_LOCK) go test -tags msb -timeout 60m -count=1 $(MSB_STARTUP_PACKAGES)
+	CGO_ENABLED=1 $(RUN_LOCK_SCRIPT) go test -tags msb -timeout 60m -count=1 $(MSB_STARTUP_PACKAGES)
 
 # The harness-journey acceptance suite: drives full user journeys (v1: learn
 # mode on opencode2) through real harnesses in real VMs, beyond the startup
@@ -334,7 +338,7 @@ test-msb-journeys: msb-reuse-root
 	AGENTS_SANDBOX_SMOKE_ROOT=$(MSB_REUSE_ROOT)/smoke \
 	AGENTS_SANDBOX_JOURNEYS_JOURNEY=$(JOURNEY) AGENTS_SANDBOX_JOURNEYS_HARNESS=$(HARNESS) \
 	$(MSB_PARALLEL_ENV) \
-	CGO_ENABLED=1 $(MSB_LOCK) go test -tags msb -timeout 60m -count=1 $(JOURNEYS_RUN) ./test/msb/journeys/...
+	CGO_ENABLED=1 $(RUN_LOCK_SCRIPT) go test -tags msb -timeout 60m -count=1 $(JOURNEYS_RUN) ./test/msb/journeys/...
 
 # Deprecated: the shared targets plus the environment's AGENTS_SANDBOX_MSB_*
 # tuning replace the nested-guest variants. They keep the old nested preset until
@@ -456,7 +460,9 @@ deadcode-test:
 # stays out of check/verify and is never a required CI check (the `mutation`
 # workflow runs it on every code-changing PR). By default it mutates
 # only lines changed since the last release tag; FULL=1 runs every mutant and
-# PKG picks the package(s).
+# PKG picks the package(s). Its workers saturate the CPUs and its memory cap
+# multiplies across them, so it takes the shared run lock and cannot overlap an
+# msb suite or integration run on the same checkout.
 #   make mutation                        # whole module, lines changed since the last tag
 #   make mutation PKG=./internal/foo     # one package, changed lines
 #   make mutation FULL=1                 # whole module, all lines (slow)
@@ -496,7 +502,7 @@ WORKERS ?= $(if $(and $(MEMORY_GIB),$(MEMORY_CAP_GIB)),$(shell \
 mutation:
 	@test -n "$(FULL)" || test -n "$(SINCE)" || { \
 		echo "make mutation: cannot resolve a release tag; pass SINCE=<ref> or FULL=1"; exit 1; }
-	CGO_ENABLED=1 go run github.com/gomutants/gomutants@$(GOMUTANTS_VERSION) \
+	CGO_ENABLED=1 $(RUN_LOCK_SCRIPT) go run github.com/gomutants/gomutants@$(GOMUTANTS_VERSION) \
 		--detect-equivalent \
 		--memory-cap $(MEMORY_CAP) \
 		$(if $(WORKERS),--workers $(WORKERS)) \

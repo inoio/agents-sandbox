@@ -776,8 +776,8 @@ hand-drive the same flows under the sweep's isolation.
 `AGENTS_SANDBOX_SMOKE_ROOT=<sweep>/smoke`, the env var `test/msb/driver` resolves; the suite's
 image/data home, temp tree, and reuse lock all live inside that root. (`AGENTS_SANDBOX_MSB_TEST_HOME`
 is the `internal/sandbox/msb` runtime's reuse home, which the journeys suite does not read.) No new
-interface; the target's per-checkout run lock (`scripts/with-msb-lock.sh`) and the suite's root lock
-both serialize the spine's invocation against any other run. The `test-msb-journeys` target derives the var from its
+interface; the target's per-checkout run lock (`scripts/with-run-lock.sh`, see [run-lock](run-lock.md)) and the
+suite's root lock both serialize the spine's invocation against any other run. The `test-msb-journeys` target derives the var from its
 `MSB_REUSE_ROOT` make variable, so the spine sets `MSB_REUSE_ROOT=<sweep>` when it invokes the target.
 
 - Exploratory finding → new/extended automated journey test (recorded as an issue, then implemented).
