@@ -206,7 +206,7 @@ func launcherInvocation(c *Context, launcherArgs, agentArgs []string) (string, [
 	if c.Notifier != nil {
 		environment = c.Notifier.FirstOnPath(environment)
 	}
-	return c.ProjectDir(), environment, arguments
+	return c.LaunchDirectory(), environment, arguments
 }
 
 // runCommand is the launcher command that starts the agent.

@@ -597,6 +597,21 @@ checkout identity. The launcher-observable effects it asserts:
   is what shows the attach target is the worktree, not `/workspace`. The shell client is a check's aside:
   the journey's active client is restored after it;
 - removing the worktree from a shell in the VM, the cleanup the docs direct, drops the host registration too.
+- a worktree the user then adds on the host, nested in the checkout under `.worktrees` with relative paths, is driven
+  from a subdirectory (the `/workspace` bind rule of `specs/worktrees/worktree-layout.md`): the agent's relative write
+  lands on the host in that subdirectory, and a shell client launched there starts in
+  `/workspace/.worktrees/<name>/<subdir>`, so `/workspace` is the checkout, and resolves the worktree with the guest's
+  git (which needs git 2.48 or later, `specs/runner-image/image-composition.md`).
+
+The guest has written the checkout by the time the host worktree is added, and host git follows what the checkout's
+git dir and config say (a `commondir`, a promisor remote's lazy fetch, an environment `GIT_COMMON_DIR`). So the
+journey runs no host git: it writes the layout `git worktree add --no-checkout --relative-paths --detach` writes
+(the worktree's `.git` pointer, the registration's `commondir`, `gitdir` and `HEAD`, and
+`extensions.relativeWorktrees` in `.git/config`) through an `os.Root` on the project, creating every file exclusively,
+after the git-dir inspection the checkout seed runs. The cleanup removes it the same way; a cleanup that fails fails
+the journey. The checkout seed removes a leftover extension; other leftovers of an interrupted run are not repaired.
+An `integration`-tagged test (`steps_host_worktree_integration_test.go`) pins the layout to the one host git writes
+for the same add, and has host git resolve and list the step's worktree.
 
 The suite first tries a 10-minute `sandbox list -q` under the isolated home to warm the microsandbox runtime. A failed
 warmup is logged and leaves runtime provisioning to the image prebuild; the best-effort sweep is followed by a short

@@ -305,7 +305,8 @@ naming `agents-sandbox/runner-base-docker` (or `agents-sandbox/runner-base`), no
 Host git 2.48 and later records `extensions.relativeWorktrees` when it adds a worktree with relative paths, which the
 bare-worktrees recipe requires, and git before 2.48 refuses any repository carrying that extension. The managed base
 therefore installs git from `trixie-backports` rather than trixie's 2.47, so git works in the VM on such a checkout
-(#1066; `TestRenderDockerfileManagedBaseInstallsGitFromBackports`). Backports carry no Debian security advisories; that is accepted for the guest's git. A custom base
+(#1066; `TestRenderDockerfileManagedBaseInstallsGitFromBackports`, and the `worktree-session` journey's host-worktree
+part on a real VM). Backports carry no Debian security advisories; that is accepted for the guest's git. A custom base
 must provide git 2.48 or later itself for that layout.
 
 ## Storage driver: fuse-overlayfs with a vfs fallback

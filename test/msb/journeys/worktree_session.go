@@ -18,7 +18,10 @@ const (
 // to a relative path lands in the worktree rather than in the host project, a
 // relaunch with the same name reuses the worktree and works in it again, and
 // removing the worktree in the guest, as the docs direct, drops the host
-// registration too. It runs on opencode2;
+// registration too. A worktree the user then adds on the host, nested in the
+// checkout, is driven from a subdirectory: /workspace stays the checkout, the
+// agent starts in that subdirectory, and git resolves the worktree in the
+// guest (specs/worktrees/worktree-layout.md). It runs on opencode2;
 // `--worktree` needs a daemon-based agent, so the other harnesses carry an
 // exemption.
 var worktreeSessionJourney = Journey{
@@ -52,5 +55,14 @@ var worktreeSessionJourney = Journey{
 		When(StepQuitToExit()),
 		And(StepRemoveWorktreeInGuest()),
 		Then(StepAssertWorktreeUnregisteredOnHost()),
+		Given(StepAddHostWorktree()),
+		And(StepScriptWriteRelativeFile(hostWorktreeFile, hostWorktreeFileContent)),
+		When(StepLaunchFromHostWorktree()),
+		Then(StepWaitReady()),
+		When(StepSendPrompt(hostWorktreePrompt)),
+		Then(StepAssertReplyShown()),
+		And(StepAssertHostWorktreeFile(hostWorktreeFile, hostWorktreeFileContent)),
+		And(StepAssertHostWorktreeSession()),
+		When(StepQuitToExit()),
 	},
 }
