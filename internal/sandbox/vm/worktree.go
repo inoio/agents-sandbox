@@ -6,6 +6,8 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
+	"time"
 
 	"github.com/inoio/agents-sandbox/internal/agent"
 	"github.com/inoio/agents-sandbox/internal/git"
@@ -55,9 +57,38 @@ func findWorktreeDir(dirs []string, slug string) (string, bool) {
 	return "", false
 }
 
+// worktreeResolveAttempts bounds how often the agent's resolve command is run
+// after a failure the daemon can recover from. The route registers the project
+// as a side effect and answers 503, or refuses the connection, while it is still
+// loading that project, so a single attempt turns a brief unreadiness into a
+// failed launch.
+const worktreeResolveAttempts = 5
+
+// worktreeResolveRetryDelay is the pause before another resolve attempt. It is a
+// test seam, so a test does not spend its budget sleeping.
+var worktreeResolveRetryDelay = 200 * time.Millisecond
+
+// transientResolveExitCodes are the command exit codes that mean "the daemon is
+// not ready yet" rather than "the request is wrong": curl's 7 (cannot connect),
+// 22 (an HTTP error, which is what the daemon's 503 becomes), and 28 (the
+// request timed out). A 4xx also lands in 22 and therefore costs the retry
+// budget, after which the daemon's own message is reported unchanged.
+var transientResolveExitCodes = []int{7, 22, 28}
+
+// transientResolveError marks a resolve failure another attempt can recover
+// from, so the retry loop can tell a daemon that is still loading apart from a
+// request it will keep rejecting.
+type transientResolveError struct{ err error }
+
+func (e transientResolveError) Error() string { return e.err.Error() }
+
+func (e transientResolveError) Unwrap() error { return e.err }
+
 // resolveWorktreeProject resolves the launch directory to the daemon project the
 // worktree routes are scoped to. An agent whose routes are global has no resolve
-// command and returns the zero project without shelling out.
+// command and returns the zero project without shelling out. A transient daemon
+// failure is retried a bounded number of times, because the daemon can be ready
+// for its health route while it still rejects the project registration.
 func resolveWorktreeProject(
 	ctx context.Context, sb msb.Sandbox, provider agent.WorktreeProvider, target string,
 ) (agent.WorktreeProject, error) {
@@ -65,14 +96,40 @@ func resolveWorktreeProject(
 	if command == "" {
 		return agent.WorktreeProject{}, nil
 	}
+	for attempt := 1; ; attempt++ {
+		project, err := attemptWorktreeProjectResolve(ctx, sb, provider, command, target)
+		if err == nil {
+			return project, nil
+		}
+		var transient transientResolveError
+		if !errors.As(err, &transient) || attempt >= worktreeResolveAttempts {
+			return agent.WorktreeProject{}, err
+		}
+		select {
+		case <-ctx.Done():
+			return agent.WorktreeProject{}, err
+		case <-time.After(worktreeResolveRetryDelay):
+		}
+	}
+}
+
+// attemptWorktreeProjectResolve runs the resolve command once and marks the
+// failures the retry loop may run again.
+func attemptWorktreeProjectResolve(
+	ctx context.Context, sb msb.Sandbox, provider agent.WorktreeProvider, command, target string,
+) (agent.WorktreeProject, error) {
 	out, err := sb.Shell(ctx, command, msb.ExecRequest{})
 	if err != nil {
 		return agent.WorktreeProject{}, fmt.Errorf("resolve project for %q: %w", target, err)
 	}
 	if !out.Success() {
-		return agent.WorktreeProject{}, fmt.Errorf(
+		failure := fmt.Errorf(
 			"resolve project for %q failed (exit %d): %s", target, out.ExitCode(), out.Stderr(),
 		)
+		if slices.Contains(transientResolveExitCodes, out.ExitCode()) {
+			return agent.WorktreeProject{}, transientResolveError{err: failure}
+		}
+		return agent.WorktreeProject{}, failure
 	}
 	project, ok := provider.WorktreeParseProject(out.Stdout())
 	if !ok {

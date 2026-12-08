@@ -926,3 +926,125 @@ func infoCallContains(calls []string, parts ...string) bool {
 	}
 	return false
 }
+
+// sequencedResolveSandbox answers every shell command with a fixed sequence of
+// results, so a test can make a daemon transiently unready before it answers.
+type sequencedResolveSandbox struct {
+	msb.Sandbox
+
+	results []msb.ShellResult
+	calls   int
+}
+
+func (s *sequencedResolveSandbox) Shell(context.Context, string, msb.ExecRequest) (msb.ShellResult, error) {
+	s.calls++
+	if s.calls > len(s.results) {
+		return s.results[len(s.results)-1], nil
+	}
+	return s.results[s.calls-1], nil
+}
+
+// opencode2Provider returns opencode2's worktree provider, whose resolve command
+// talks to the v2 daemon.
+func opencode2Provider(t *testing.T) agent.WorktreeProvider {
+	t.Helper()
+	provider, ok := agent.AsWorktreeProvider(opencode2Agent(t))
+	if !ok {
+		t.Fatal("opencode2 does not implement WorktreeProvider")
+	}
+	return provider
+}
+
+// noResolveRetryDelay removes the pause between resolve attempts, so a test
+// exercising a retry does not spend its budget sleeping.
+func noResolveRetryDelay(t *testing.T) {
+	t.Helper()
+	original := worktreeResolveRetryDelay
+	worktreeResolveRetryDelay = 0
+	t.Cleanup(func() { worktreeResolveRetryDelay = original })
+}
+
+// TestResolveWorktreeProjectRetriesATransientDaemonAnswer pins that the resolve
+// step rides out a daemon that is up but not yet serving: v2 answers 503 on
+// /api/location while it is still loading the project, and one attempt would
+// turn that into a failed launch.
+func TestResolveWorktreeProjectRetriesATransientDaemonAnswer(t *testing.T) {
+	noResolveRetryDelay(t)
+	sb := &sequencedResolveSandbox{results: []msb.ShellResult{
+		msbtest.NewTestResult(false, 22, "", "curl: (22) The requested URL returned error: 503", nil),
+		msbtest.NewTestResult(true, 0, `{"project":{"id":"abc","canonical":"/repo"}}`, "", nil),
+	}}
+
+	project, err := resolveWorktreeProject(
+		context.Background(), sb, opencode2Provider(t), mounts.WorkspaceMountPath,
+	)
+	if err != nil {
+		t.Fatalf("resolveWorktreeProject: %v", err)
+	}
+	if want := (agent.WorktreeProject{ID: "abc", Canonical: "/repo"}); project != want {
+		t.Errorf("project = %+v, want %+v", project, want)
+	}
+	if sb.calls != 2 {
+		t.Errorf("shell calls = %d, want 2 (one transient failure, one success)", sb.calls)
+	}
+}
+
+// TestResolveWorktreeProjectStopsAfterTheLastAttempt pins that an unready daemon
+// cannot hang the launch: the retries are bounded, and the last failure is the
+// error the user sees.
+func TestResolveWorktreeProjectStopsAfterTheLastAttempt(t *testing.T) {
+	noResolveRetryDelay(t)
+	const unavailable = "curl: (22) The requested URL returned error: 503"
+	sb := &sequencedResolveSandbox{results: []msb.ShellResult{
+		msbtest.NewTestResult(false, 22, "", unavailable, nil),
+	}}
+
+	_, err := resolveWorktreeProject(
+		context.Background(), sb, opencode2Provider(t), mounts.WorkspaceMountPath,
+	)
+	if err == nil || !strings.Contains(err.Error(), "503") {
+		t.Fatalf("resolveWorktreeProject = %v, want the daemon's 503", err)
+	}
+	if sb.calls != worktreeResolveAttempts {
+		t.Errorf("shell calls = %d, want %d (every attempt, then stop)", sb.calls, worktreeResolveAttempts)
+	}
+}
+
+// TestResolveWorktreeProjectDoesNotRetryAPermanentFailure pins that a failure
+// the daemon will keep returning is reported at once, so a real error is not
+// hidden behind a retry budget.
+func TestResolveWorktreeProjectDoesNotRetryAPermanentFailure(t *testing.T) {
+	noResolveRetryDelay(t)
+	sb := &sequencedResolveSandbox{results: []msb.ShellResult{
+		msbtest.NewTestResult(false, 1, "", "invalid input", nil),
+	}}
+
+	_, err := resolveWorktreeProject(
+		context.Background(), sb, opencode2Provider(t), mounts.WorkspaceMountPath,
+	)
+	if err == nil || !strings.Contains(err.Error(), "invalid input") {
+		t.Fatalf("resolveWorktreeProject = %v, want the permanent failure", err)
+	}
+	if sb.calls != 1 {
+		t.Errorf("shell calls = %d, want 1 (a permanent failure is not retried)", sb.calls)
+	}
+}
+
+// TestResolveWorktreeProjectSkipsAnAgentWithoutAResolveCommand pins that the v1
+// path, which has no resolve route, still shells out for nothing.
+func TestResolveWorktreeProjectSkipsAnAgentWithoutAResolveCommand(t *testing.T) {
+	sb := &sequencedResolveSandbox{}
+
+	project, err := resolveWorktreeProject(
+		context.Background(), sb, mustWorktreeProvider(t), mounts.WorkspaceMountPath,
+	)
+	if err != nil {
+		t.Fatalf("resolveWorktreeProject: %v", err)
+	}
+	if project != (agent.WorktreeProject{}) {
+		t.Errorf("project = %+v, want the zero project", project)
+	}
+	if sb.calls != 0 {
+		t.Errorf("shell calls = %d, want 0 (no resolve route)", sb.calls)
+	}
+}
