@@ -22,7 +22,10 @@ through the merge queue, and the two side effects that commonly stall one.
    The GraphQL `enqueuePullRequest` mutation also works for a plain PR but is **refused for a PR that
    was stacked on another one**, which is why the script uses the REST call for every PR.
    `scripts/enqueue-pr.sh <n>` does the wait-and-enqueue in one call, and refuses (non-zero) a PR that
-   has merge conflicts, since a conflicted PR runs no checks and the queue will eject it. It watches
+   has merge conflicts, since a conflicted PR runs no checks and the queue will eject it. It also refuses
+   a PR whose newest review still requests changes (`reviewDecision: CHANGES_REQUESTED`) — the queue
+   would eject that too — and names the review so the next step is resolving the addressed threads and
+   requesting a re-review. It watches
    exactly the required checks (`gh pr checks --required`), so a red advisory check (`codecov/patch`,
    `mutation`, `hermetic`) does not hold an enqueue back — only a required failure or a conflict does.
 3. The queue rebuilds the PR on the current `main` and re-runs the required checks there, so a PR
@@ -38,6 +41,19 @@ so GitHub does not retarget a manually stacked PR by itself.
 
 `gh pr checks <n> --watch` (and `gh run watch`) wait for results in one call — prefer them over a
 `sleep`/`gh pr checks` poll loop.
+
+**Iterating on a stack.** Finish the bottom PR's reviewer rounds before pushing the PR above it. Rewriting
+the lower branch (amend, force-push) makes the upper branch's commits sit on a parent that no longer
+exists in the stack, and it has to be rebuilt:
+
+```
+git rebase --onto <new-lower-tip> <old-lower-tip> <upper-branch>
+git push --force-with-lease=<upper-branch>:<old-upper-tip> origin <upper-branch>
+```
+
+Each rebuild spends a reviewer round on the upper PR, so request its review after the final rebase, not
+before. The stacked commits reach `main` through the lower PR's merge, so the upper PR's diff shrinks to
+its own commits once the lower one lands.
 
 ## Native GitHub stacks
 

@@ -24,6 +24,22 @@ Separately, `.agents/skills/correctness-review/` is a maintainer-run local corre
 - **`auto_approvals.max_merge_risk: low`** makes CodeRabbit approve routine pull requests and hold Moderate and above for a human. This is independent of the merge queue.
 - **Trust:** with the configuration file in the repo, a trusted same-repo pull request is reviewed with its own branch's configuration. To pin every review to the default branch, set the web UI's Configuration source to Default branch and turn off Allow configuration changes from trusted PRs.
 
+## Review rounds
+
+`auto_review.base_branches` covers `^main$` and `^release/.*$` only, so a PR stacked on another PR gets no
+automatic review: comment `@coderabbitai review` after each push to it.
+
+A review request is bound to the head it was issued on. Pushing, retargeting the base, or updating the
+branch between the comment and the run makes CodeRabbit answer *"Pull request base or head changed"* and
+post no review at all. Retarget and update first, then ask once; don't push while a review is running.
+
+CodeRabbit reviews incrementally. A small delta can come back `COMMENTED` with no actionable findings and
+no decision, which leaves an older `CHANGES_REQUESTED` standing as the PR's review decision. Reply on each
+addressed thread with the commit or test that closes it, resolve the threads, and request the review again;
+`mergeStateStatus: CLEAN` with no `CHANGES_REQUESTED` is enqueueable even when the newest review is
+`COMMENTED`. `scripts/enqueue-pr.sh` refuses a PR whose decision is still `CHANGES_REQUESTED`, so the queue
+never has to eject it.
+
 ## Not covered here
 
 Whether a pull request needs a human reviewer, the merge queue, and the required-check set are `specs/ci/ci-pipeline.md`; this guide covers only the AI-reviewer setup.

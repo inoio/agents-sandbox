@@ -43,6 +43,10 @@ When working on `/workspace/main` worktree, don't commit/revert/stash etc yourse
 by other agents/humans. Always ask the user how to finalize the session. When starting real work, move off of the main
 checkout into a dedicated worktree.
 
+Landing a PR — reviewer rounds, stacked PRs, the merge queue: use `.agents/skills/handle-pr-feedback`; the
+mechanics are in `.operator-shared/guides/github-pr-workflow.md` and the reviewer rounds in
+`.operator-shared/guides/ai-code-review.md`.
+
 ## Development environment
 
 Installed CLI tools, the in-sandbox `msb` suite path, and the VM's standing limitations (remote git
