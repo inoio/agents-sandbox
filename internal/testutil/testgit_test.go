@@ -7,8 +7,8 @@ import (
 )
 
 // TestGitIsolationEnvironmentNeutralizesAmbientGitConfig pins the exact env
-// RunGit hands git: the developer's global/system config, askpass programs, and
-// per-invocation config channels are dropped and replaced with non-interactive
+// RunGit hands git: the developer's global/system config, askpass programs,
+// per-invocation config channels, and repository-location variables are dropped and replaced with non-interactive
 // defaults, so a fixture commit can never reach a signing or credential prompt.
 // The real-git behaviour is pinned separately in testgit_integration_test.go.
 func TestGitIsolationEnvironmentNeutralizesAmbientGitConfig(t *testing.T) {
@@ -22,6 +22,16 @@ func TestGitIsolationEnvironmentNeutralizesAmbientGitConfig(t *testing.T) {
 		"GIT_ASKPASS=ksshaskpass",
 		"SSH_ASKPASS=ksshaskpass",
 		"SSH_ASKPASS_REQUIRE=force",
+		"GIT_DIR=/home/dev/other/.git",
+		"GIT_WORK_TREE=/home/dev/other",
+		"GIT_COMMON_DIR=/home/dev/other/.git",
+		"GIT_INDEX_FILE=/home/dev/other/.git/index",
+		"GIT_OBJECT_DIRECTORY=/home/dev/other/.git/objects",
+		"GIT_ALTERNATE_OBJECT_DIRECTORIES=/home/dev/other/.git/objects",
+		"GIT_NAMESPACE=other",
+		"GIT_PREFIX=sub/",
+		"GIT_CEILING_DIRECTORIES=/home",
+		"GIT_DISCOVERY_ACROSS_FILESYSTEM=1",
 		"PATH=/usr/bin",
 	})
 

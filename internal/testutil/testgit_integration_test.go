@@ -171,3 +171,19 @@ func TestInitRepoReportsAnExistingRepository(t *testing.T) {
 		t.Errorf("InitRepo fatal message %q does not mention repository init", message)
 	}
 }
+
+func TestRunGit_IgnoresAnInheritedRepositoryLocation(t *testing.T) {
+	other := InitRepo(t)
+	repo := InitRepo(t)
+	t.Setenv("GIT_DIR", filepath.Join(other, ".git"))
+	t.Setenv("GIT_COMMON_DIR", filepath.Join(other, ".git"))
+	RunGit(t, repo, "branch", "fixture-only")
+	if out := RunGit(t, repo, "branch", "--list", "fixture-only"); !strings.Contains(out, "fixture-only") {
+		t.Errorf("the fixture has no branch fixture-only: %q", out)
+	}
+	t.Setenv("GIT_DIR", "")
+	t.Setenv("GIT_COMMON_DIR", "")
+	if out := RunGit(t, other, "branch", "--list", "fixture-only"); out != "" {
+		t.Errorf("the inherited repository got the fixture's branch: %q", out)
+	}
+}

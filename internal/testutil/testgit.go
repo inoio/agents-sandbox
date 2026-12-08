@@ -19,7 +19,9 @@ import (
 // configuration neutralized, so a test that shells out to git can neither read
 // nor prompt through the host's global or system config — commit signing
 // (which pops a GUI askpass such as ksshaskpass), a credential helper, or an
-// askpass program. The fixtures pin any git setting they depend on themselves.
+// askpass program — nor be pointed at another repository by an inherited
+// repository-location variable such as GIT_DIR or GIT_COMMON_DIR. The fixtures
+// pin any git setting they depend on themselves.
 //
 // It is the exported entry point for a caller outside testutil that builds a
 // child process environment; isAmbientGitSetting stays unexported so a caller
@@ -45,11 +47,16 @@ func GitIsolationEnvironment(environ []string) []string {
 // programs, or git's per-invocation config channels (GIT_CONFIG_PARAMETERS and
 // the GIT_CONFIG_COUNT/GIT_CONFIG_KEY_n/GIT_CONFIG_VALUE_n triplet), which stay
 // active even when the config files are disabled — a poisoned commit.gpgsign
-// would still sign and prompt.
+// would still sign and prompt. It also covers the variables that locate the
+// repository, which would send a fixture's git commands to whichever
+// repository the developer's shell or a git hook exported.
 func isAmbientGitSetting(name string) bool {
 	switch name {
 	case "GIT_CONFIG_GLOBAL", "GIT_CONFIG_SYSTEM", "GIT_CONFIG_PARAMETERS", "GIT_CONFIG_COUNT",
-		"GIT_ASKPASS", "SSH_ASKPASS", "SSH_ASKPASS_REQUIRE":
+		"GIT_ASKPASS", "SSH_ASKPASS", "SSH_ASKPASS_REQUIRE",
+		"GIT_DIR", "GIT_WORK_TREE", "GIT_COMMON_DIR", "GIT_INDEX_FILE", "GIT_OBJECT_DIRECTORY",
+		"GIT_ALTERNATE_OBJECT_DIRECTORIES", "GIT_NAMESPACE", "GIT_PREFIX", "GIT_CEILING_DIRECTORIES",
+		"GIT_DISCOVERY_ACROSS_FILESYSTEM":
 		return true
 	}
 	return strings.HasPrefix(name, "GIT_CONFIG_KEY_") || strings.HasPrefix(name, "GIT_CONFIG_VALUE_")
