@@ -252,9 +252,10 @@ Two structural costs dominate, neither visible from the call sites:
 
 Both tiers run their independent stages with small bounded concurrency: `t.Parallel` on the
 integration build subtests (the `INTEGRATION_PARALLEL` knob), and in `test-msb` a small internal
-image-prebuild pool plus a number of parallel harness subtests sized to the host's **free memory**
-(`driver.HarnessConcurrencyFor`: 1.5 GiB working-set VMs after a 2 GiB host reserve; `AGENTS_SANDBOX_MSB_PARALLEL`/`MSB_PARALLEL`
-overrides it). Each smoke run boots its VM at `--memory 2G` rather than the launcher's 4 GiB default; the count uses
+image-prebuild pool plus a number of parallel harness subtests admitted by a memory-gated pool
+(`driver.SlotPool`): the limit is `driver.HarnessConcurrencyFor` (1.5 GiB working-set VMs after a 2 GiB host reserve;
+`AGENTS_SANDBOX_MSB_PARALLEL`/`MSB_PARALLEL` overrides it), and each grant re-checks the host's free memory, so the
+limit is an upper bound and a host whose memory tightens runs fewer harnesses at once. Each smoke run boots its VM at `--memory 2G` rather than the launcher's 4 GiB default; the count uses
 a working-set estimate, not that ceiling, because a guest allocates only the pages it touches.
 Each harness gets its own prepared HOME tree (`driver.PrepareHome`), so overlapping harnesses never share a
 home. Both tiers stay serial across their top-level tests — a top-level case mutates the process-global

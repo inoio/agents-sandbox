@@ -38,11 +38,11 @@ KVM host, or in the development VM when `nested-virt` is enabled; the runner-ima
 interception CA automatically, so no base-image patch is needed. The host-vs-sandbox tuning is owned by the
 environment, not by a target: `AGENTS_SANDBOX_MSB_PARALLEL`, `..._VM_CPUS`, `..._TIMEOUT_FACTOR`,
 `..._DOCKER_READY_TIMEOUT`, and `..._DAEMON_READY_TIMEOUT` come from the dev VM's `.agents-sandbox/env` and are
-exported by the hosted workflow, while a host run leaves them unset and keeps the memory-derived parallel count. The
+exported by the hosted workflow, while a host run leaves them unset and keeps the memory-derived limit. The
 launcher reads the project config, which in the bare layout is the bare root's `.agents-sandbox/env` (a symlink to the
 `config` worktree's copy, not a worktree-local file), and bakes it into a VM at creation: put the values there first,
-then recreate a dev VM created before them, end any other attached client first (the launcher then prompts and its
-default keeps the current VM); recreating one while the file lacks them still boots with host defaults.
+then recreate a dev VM created before them, ending any other attached client first (the launcher then prompts and its
+default keeps the current VM). Recreating one while the file lacks the values still boots with host defaults.
 Every target runs under `scripts/with-msb-lock.sh` (see "Per-checkout run lock" below). The KVM guest's `make kvm-run`
 still drives `make test-msb-in-vm`, now a deprecated wrapper that sets the old nested preset and calls `make test-msb`.
 `make compile-all` compiles it (`-tags 'integration msb'`) so a tagged-only compile regression is caught on every PR.
@@ -262,13 +262,31 @@ configuration or state. Each run creates one temp root, shared by all subtests, 
   transactions lose all eight attempts fails with `database is locked` (#979). It is a workaround for the runtime's
   deferred transactions (superradcompany/microsandbox#2212, fix in #2213 there) and makes the contention rarer, since
   the work before a VM starts varies. Drop it once a runtime with that fix is pinned;
-- the per-harness subtests run **in parallel**, bounded by a semaphore sized from the host's **free memory**
-  (`driver.HarnessConcurrencyFor`: as many `driver.SmokeWorkingSetMiB` (1.5 GiB) VMs as fit after a fixed 2 GiB host reserve — the
-  host OS, docker, and the concurrently running `internal/sandbox/msb` test binary — never fewer than one). The
-  count is read via `sysinfo.AvailableMemoryMiB` (falling back to `TotalMemoryGiB`), and `AGENTS_SANDBOX_MSB_PARALLEL`
-  overrides it; the dev VM's env pins that override (2 on the repo's 8 GiB config default, 4 on a 12–16 GiB VM), so the
-  memory sizing applies to a host run that leaves it unset.
-  It is enforced by the semaphore, not `-parallel`, so even a bare `go test -tags msb ./...` cannot
+- the per-harness subtests run **in parallel**, admitted by a memory-gated slot pool (`driver.SlotPool`) whose limit
+  is `driver.HarnessConcurrencyFor`: as many `driver.SmokeWorkingSetMiB` (1.5 GiB) VMs as fit after a fixed 2 GiB host
+  reserve — the host OS, docker, and the concurrently running `internal/sandbox/msb` test binary — never fewer than
+  one. The limit is how many harnesses would be *useful*; it is an upper bound, not a safety limit. Each subtest (and
+  each journey cell, via `runHarnessCell`) calls `(*driver.SlotPool).Acquire`, which re-reads the host's memory
+  (`sysinfo.AvailableMemoryMiB`, falling back to `TotalMemoryGiB`) and grants only while
+  `available − HarnessHostReserveMiB ≥ SmokeWorkingSetMiB × (granted+1)`, reserving a working set for every held slot as well
+  as the candidate: the sample already counts each running VM's current use, but a held VM may still grow toward its
+  working set, so the full set stays reserved for it and a host whose VMs sit well below their peak admits one fewer than
+  current use alone would allow — the safe direction. A host whose memory tightens mid-run (another process, a VM that grew
+  past its assumed working set) gets fewer concurrent harnesses instead of a VM started into an OOM, and on a quiet host
+  the limit wins and the run is unchanged. A host with no available figure (macOS reports none) falls back to total memory
+  and cannot see pressure there. A refusal is named (`driver.ErrMemoryGate`, with the
+  observed and needed MiB). With nothing held and no recent release, an `Acquire` refuses immediately — no release could free memory for
+  one VM. A release does not free memory at once, though: a smoke VM is created detached and outlives its launcher, and the runtime only
+  stops it after its idle timeout, or later still while the session reaper sees a client keep the VM busy, so the sample right after a release still counts the released VM. The pool therefore keeps sampling
+  for up to two `options.DefaultVMIdleTimeout` intervals (20 s) from the last release before refusing, so a teardown is not turned into an
+  admission failure; past that window it refuses with the same error, so a genuinely too-small host fails fast instead of waiting. When
+  harnesses are held, an `Acquire` that does not fit waits for a release, but while the reclaim window is open it also
+  resamples memory on the reclaim poll interval — the slot may have been released while the freed VM's pages are still
+  coming back, so recovering headroom grants without another release. It refuses with the same error once a 30-minute
+  budget expires, so a downward revision waits rather than oversubscribing and a wedged harness cannot
+  hang the pool. `AGENTS_SANDBOX_MSB_PARALLEL` overrides the limit (the dev VM's env pins it:
+  2 on the repo's 8 GiB config default, 4 on a 12–16 GiB VM), so the memory sizing applies to a host run that leaves it
+  unset. The pool bounds the VM count, not `-parallel`, so even a bare `go test -tags msb ./...` cannot
   start a VM per harness; each smoke run boots its VM at `--memory` `driver.SmokeMemorySpec()` (2 GiB) instead of the
   launcher's 4 GiB default, and — when `AGENTS_SANDBOX_MSB_VM_CPUS` is set (the dev VM's env sets it) — caps vCPUs
   with `--cpus`, because a project VM otherwise claims every host vCPU and parallel
@@ -445,7 +463,8 @@ host's KVM and memory invisibly.
 - Twelve harnesses mean twelve runner-image builds on a cold home. The cold home also re-transfers each
   multi-GB runner image into the microsandbox cache, which dominates the suite's wall time; the caching `make test-msb`
   keeps the home (`AGENTS_SANDBOX_SMOKE_ROOT`) so the transfer is paid once, and on a KVM host the prebuilds and
-  harness subtests run with small bounded concurrency (the harness count sized to the host's free memory). In a
-  nested-virt sandbox the same applies, but the environment's `AGENTS_SANDBOX_MSB_PARALLEL` sets the harness count
-  instead of the memory heuristic; the dev VM's env pins it (2 on the repo's 8 GiB default, 4 on 12–16 GiB). Running
+  harness subtests run with small bounded concurrency (the limit sized to the host's free memory, each grant
+  re-checked by the memory gate). In a nested-virt sandbox the same applies, but the environment's
+  `AGENTS_SANDBOX_MSB_PARALLEL` sets the pool's limit instead of the memory heuristic's count, and the gate still
+  applies; the dev VM's env pins it (2 on the repo's 8 GiB default, 4 on 12–16 GiB). Running
   in either place absorbs the remaining cost.

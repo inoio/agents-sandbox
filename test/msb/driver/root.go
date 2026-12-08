@@ -86,9 +86,10 @@ const SmokeWorkingSetMiB = 1536
 // time as this suite.
 const HarnessHostReserveMiB = 2048
 
-// HarnessConcurrencyOverrideEnv forces the parallel-harness count, for a host
-// the memory heuristic sizes badly or for debugging. Unset (or empty) uses the
-// memory-derived default.
+// HarnessConcurrencyOverrideEnv sets the parallel-harness limit, for a host
+// the memory heuristic sizes badly or for debugging. It is an upper bound: the
+// slot pool's memory gate still admits fewer when the host cannot hold them.
+// Unset (or empty) uses the memory-derived default.
 const HarnessConcurrencyOverrideEnv = "AGENTS_SANDBOX_MSB_PARALLEL"
 
 // agentFlag is the launcher flag naming the agent a run or build drives.
@@ -149,11 +150,12 @@ func harnessConcurrencyByMemory(freeMiB int) int {
 	return 1
 }
 
-// HarnessConcurrency is the number of harness VMs to run at once: an explicit
+// HarnessConcurrency is the limit on harness VMs to run at once: an explicit
 // HarnessConcurrencyOverrideEnv override, else the count the host's free memory
-// and remaining CPUs fit, else one. It is enforced by a semaphore in the smoke
-// suite, not only by `-parallel`, so even a bare `go test -tags msb ./...`
-// cannot start a VM per harness.
+// and remaining CPUs fit, else one. It is an upper bound, not a safety limit:
+// the slot pool re-checks the host's memory at each grant, so a bare
+// `go test -tags msb ./...` cannot start a VM per harness and a host whose
+// memory tightens mid-run admits fewer.
 func HarnessConcurrency() int {
 	//testenv:allow the smoke suite sizes its parallelism from its own override
 	if override := os.Getenv(HarnessConcurrencyOverrideEnv); override != "" {

@@ -223,6 +223,9 @@
 - `plans/2026-12-07-msb-suite-targets.md`
   - Description: TDD plan for the msb suite target shape — suite+cache targets shared by host and dev-VM runs, environment-owned `AGENTS_SANDBOX_MSB_*` tuning, a per-checkout cross-environment run lock, and the `test-msb-in-vm` deprecation.
   - Read If: Executing or resuming the msb target refactor; changing `test-msb*` targets, the msb tuning environment variables, `scripts/with-msb-lock.sh`, or `.github/workflows/msb-suite.yml`; deciding where in-sandbox suite tuning lives.
+- `plans/2026-12-07-msb-slot-pool.md`
+  - Description: TDD plan for the msb slot pool — a per-grant memory gate (`driver.SlotPool`) under the environment's parallel cap, replacing the one-shot parallel count in the startup smoke and journeys suites.
+  - Read If: Executing or resuming the msb slot-pool work; changing harness admission (`HarnessConcurrency`/`HarnessConcurrencyFor`, `test/msb/driver/slotpool.go`), the smoke/journeys slot wiring, or what `AGENTS_SANDBOX_MSB_PARALLEL` means.
 
 ### `research/` - Findings on external tools and services
 
