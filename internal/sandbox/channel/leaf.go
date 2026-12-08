@@ -25,12 +25,11 @@ import (
 // session would skip it and leave its tunnel unnamed.
 func mitmTLSConfig(
 	ca tls.Certificate,
-	onServerName func(connectTarget, serverName string, sessionID uint16),
+	onServerName func(connectTarget, serverName string, session int64),
 ) func(host string, ctx *goproxy.ProxyCtx) (*tls.Config, error) {
 	issuer := newLeafIssuer(ca)
 	return func(host string, ctx *goproxy.ProxyCtx) (*tls.Config, error) {
 		connectHost, _ := splitHostPort(host)
-		sessionID := proxySessionID(ctx.Session)
 		//nolint:exhaustruct_v5 // a terminating server config sets only the certificate hook, tickets, and the version floor
 		return &tls.Config{
 			MinVersion:             tls.VersionTLS12,
@@ -40,7 +39,7 @@ func mitmTLSConfig(
 				if name == "" {
 					name = connectHost
 				} else {
-					onServerName(host, name, sessionID)
+					onServerName(host, name, ctx.Session)
 				}
 				return issuer.leafFor(name)
 			},

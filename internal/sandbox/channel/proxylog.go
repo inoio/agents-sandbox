@@ -51,7 +51,7 @@ type proxyLog struct {
 	stopping           bool
 	result             proxyLogResult
 	upgradeRelays      map[uint16]*upgradeRelayGroup
-	onHandshakeFailure func(sessionID uint16, connectTarget string) bool
+	onHandshakeFailure func(session int64, connectTarget string) bool
 }
 
 // Printf implements goproxy's Logger. It counts every warning, but writes only
@@ -93,7 +93,7 @@ func (l *proxyLog) handshakeFailed(connectTarget string, err error, ctx *goproxy
 	}
 	l.warnings++
 	attributed := ctx != nil && l.onHandshakeFailure != nil &&
-		l.onHandshakeFailure(proxySessionID(ctx.Session), connectTarget)
+		l.onHandshakeFailure(ctx.Session, connectTarget)
 	if !attributed {
 		l.unattributed++
 	}

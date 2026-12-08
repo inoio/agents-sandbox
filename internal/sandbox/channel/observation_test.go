@@ -280,23 +280,33 @@ func TestRecorderFailTunnelCorrelatesConcurrentNamedTunnelsSharingTheIP(t *testi
 	}
 }
 
-func TestRecorderLeavesAReusedSessionIDUnattributed(t *testing.T) {
+// TestRecorderFailTunnelKeysByTheFullSession: goproxy's session numbers are
+// 64-bit, so two tunnels whose sessions share the low 16 bits stay apart and a
+// handshake failure is charged only to its own tunnel.
+func TestRecorderFailTunnelKeysByTheFullSession(t *testing.T) {
+	const lowBitsShared = int64(1)<<16 + 9
 	r := new(recorder)
 	r.observeTunnel(9, "203.0.113.7", "203.0.113.7", 443)
 	r.nameTunnel(9, "203.0.113.7", 443, "api.example")
-	r.observeTunnel(9, "203.0.113.7", "203.0.113.7", 443)
-	r.nameTunnel(9, "203.0.113.7", 443, "www.example")
+	r.observeTunnel(lowBitsShared, "203.0.113.7", "203.0.113.7", 443)
+	r.nameTunnel(lowBitsShared, "203.0.113.7", 443, "www.example")
 
-	if r.failTunnel(9, "203.0.113.7:443") {
-		t.Fatal("failTunnel charged a reused session ID")
+	if !r.failTunnel(9, "203.0.113.7:443") {
+		t.Fatal("failTunnel did not attribute the earlier session")
 	}
-	destinations := r.result(Observation{}).Destinations
-	for _, destination := range destinations {
-		if destination.Failed != 0 {
-			t.Errorf("destination %+v has Failed=%d, want no guessed attribution", destination, destination.Failed)
+
+	for _, destination := range r.result(Observation{}).Destinations {
+		want := 0
+		if destination.Host == "api.example" {
+			want = 1
 		}
-		if destination.Host == "www.example" {
-			t.Errorf("destination %+v was named through a reused session ID", destination)
+		if destination.Failed != want {
+			t.Errorf(
+				"destination %+v Failed = %d, want %d for the session that failed",
+				destination,
+				destination.Failed,
+				want,
+			)
 		}
 	}
 }
