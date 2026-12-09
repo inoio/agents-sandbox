@@ -131,13 +131,13 @@ func TestTransferYAMLOffsetIndexesLines(t *testing.T) {
 
 	var document yaml.Node
 	require.NoError(t, yaml.Unmarshal(data, &document))
-	lineStarts := yamlLineStarts(data)
+	offsets := newYAMLOffsets(data)
 
-	require.Len(t, strings.Split(string(data), "\n"), len(lineStarts))
+	require.Len(t, strings.Split(string(data), "\n"), len(offsets.lineStarts))
 
 	var assertOffsets func(node *yaml.Node)
 	assertOffsets = func(node *yaml.Node) {
-		require.Equal(t, referenceYAMLOffset(data, node), transferYAMLOffset(lineStarts, data, node),
+		require.Equal(t, referenceYAMLOffset(data, node), offsets.offset(node),
 			"line %d column %d", node.Line, node.Column)
 		for _, child := range node.Content {
 			assertOffsets(child)
@@ -145,7 +145,7 @@ func TestTransferYAMLOffsetIndexesLines(t *testing.T) {
 	}
 	assertOffsets(&document)
 
-	require.True(t, strings.HasPrefix(string(data[lineStarts[200]:]), "unicode:"))
+	require.True(t, strings.HasPrefix(string(data[offsets.lineStarts[200]:]), "unicode:"))
 }
 
 func requireInternalRefusal(t *testing.T, err error, want TransferReason) {
@@ -158,7 +158,7 @@ func requireInternalRefusal(t *testing.T, err error, want TransferReason) {
 
 func TestTransferYAMLReaderRefusesANonDocumentAndAStream(t *testing.T) {
 	data := []byte("a: 1\n")
-	reader := transferYAMLReader{data: data, lineStarts: yamlLineStarts(data)}
+	reader := transferYAMLReader{offsets: newYAMLOffsets(data)}
 
 	_, err := reader.readDocument(&yaml.Node{Kind: yaml.MappingNode, Line: 1, Column: 1}, nil, 1)
 	requireInternalRefusal(t, err, TransferInvalidSyntax)
@@ -185,15 +185,15 @@ func TestTransferDepthScanToleratesUnterminatedConstructs(t *testing.T) {
 
 func TestTransferYAMLOffsetHandlesAnInvalidNode(t *testing.T) {
 	data := []byte("a: 1\n")
-	lineStarts := yamlLineStarts(data)
-	require.Equal(t, 0, transferYAMLOffset(lineStarts, data, nil))
-	require.Equal(t, 0, transferYAMLOffset(lineStarts, data, &yaml.Node{Line: 0, Column: 1}))
-	require.Equal(t, len(data), transferYAMLOffset(lineStarts, data, &yaml.Node{Line: 99, Column: 1}))
+	offsets := newYAMLOffsets(data)
+	require.Equal(t, 0, offsets.offset(nil))
+	require.Equal(t, 0, offsets.offset(&yaml.Node{Line: 0, Column: 1}))
+	require.Equal(t, len(data), offsets.offset(&yaml.Node{Line: 99, Column: 1}))
 }
 
 func TestReadMappingRefusesAnOddContentList(t *testing.T) {
 	data := []byte("a: 1\n")
-	reader := transferYAMLReader{data: data, lineStarts: yamlLineStarts(data)}
+	reader := transferYAMLReader{offsets: newYAMLOffsets(data)}
 	_, err := reader.readMapping(&yaml.Node{
 		Kind:    yaml.MappingNode,
 		Line:    1,
@@ -215,7 +215,7 @@ func TestTransferDepthScanHandlesATrailingSlash(t *testing.T) {
 
 func TestTransferYAMLReaderRefusesTooManyNodes(t *testing.T) {
 	data := []byte("a: 1\n")
-	reader := transferYAMLReader{data: data, lineStarts: yamlLineStarts(data), nodes: MaxTransferNodes}
+	reader := transferYAMLReader{offsets: newYAMLOffsets(data), nodes: MaxTransferNodes}
 	_, err := reader.readNode(
 		&yaml.Node{Kind: yaml.ScalarNode, Tag: yamlTagInt, Value: "1", Line: 1, Column: 1},
 		nil,
@@ -226,7 +226,7 @@ func TestTransferYAMLReaderRefusesTooManyNodes(t *testing.T) {
 
 func TestTransferYAMLReaderRefusesAnUnknownNodeKind(t *testing.T) {
 	data := []byte("a: 1\n")
-	reader := transferYAMLReader{data: data, lineStarts: yamlLineStarts(data)}
+	reader := transferYAMLReader{offsets: newYAMLOffsets(data)}
 	_, err := reader.readNode(&yaml.Node{Kind: yaml.Kind(99), Line: 1, Column: 1}, nil, 1)
 	requireInternalRefusal(t, err, TransferInvalidSyntax)
 }
@@ -269,3 +269,33 @@ func TestEncodeJSONReportsAWriterError(t *testing.T) {
 type errorWriter struct{}
 
 func (errorWriter) Write([]byte) (int, error) { return 0, errors.New("write failed") }
+
+// TestTransferYAMLOffsetHandlesOneLongFlowLine pins the indexed columns on a
+// single-line flow sequence, where resolving a column from the line start per
+// node would be quadratic.
+func TestTransferYAMLOffsetHandlesOneLongFlowLine(t *testing.T) {
+	var builder strings.Builder
+	builder.WriteString("items: [")
+	for index := range 500 {
+		if index > 0 {
+			builder.WriteString(", ")
+		}
+		builder.WriteString(strconv.Itoa(index))
+	}
+	builder.WriteString("]\n")
+	data := []byte(builder.String())
+
+	var document yaml.Node
+	require.NoError(t, yaml.Unmarshal(data, &document))
+	offsets := newYAMLOffsets(data)
+
+	var assertOffsets func(node *yaml.Node)
+	assertOffsets = func(node *yaml.Node) {
+		require.Equal(t, referenceYAMLOffset(data, node), offsets.offset(node),
+			"line %d column %d", node.Line, node.Column)
+		for _, child := range node.Content {
+			assertOffsets(child)
+		}
+	}
+	assertOffsets(&document)
+}

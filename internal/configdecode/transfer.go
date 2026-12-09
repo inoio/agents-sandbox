@@ -170,13 +170,13 @@ func parseTransferYAML(format Format, data []byte, maxBytes int) (*TransferDocum
 	if err := decoder.Decode(&document); err != nil {
 		return nil, transferRefusal(TransferInvalidSyntax, 0, nil)
 	}
-	lineStarts := yamlLineStarts(data)
+	offsets := newYAMLOffsets(data)
 	var second yaml.Node
 	if err := decoder.Decode(&second); !errors.Is(err, io.EOF) {
-		return nil, transferRefusal(TransferInvalidSyntax, transferYAMLOffset(lineStarts, data, &second), nil)
+		return nil, transferRefusal(TransferInvalidSyntax, offsets.offset(&second), nil)
 	}
 
-	reader := transferYAMLReader{data: data, lineStarts: lineStarts, nodes: 0}
+	reader := transferYAMLReader{offsets: offsets, nodes: 0}
 	root, err := reader.readDocument(&document, nil, 1)
 	if err != nil {
 		return nil, err
@@ -185,20 +185,19 @@ func parseTransferYAML(format Format, data []byte, maxBytes int) (*TransferDocum
 }
 
 type transferYAMLReader struct {
-	data       []byte
-	lineStarts []int
-	nodes      int
+	offsets *yamlOffsets
+	nodes   int
 }
 
 func (r *transferYAMLReader) readDocument(document *yaml.Node, path []string, depth int) (*TransferValue, error) {
 	if document.Kind != yaml.DocumentNode || len(document.Content) != 1 {
-		return nil, transferRefusal(TransferInvalidSyntax, transferYAMLOffset(r.lineStarts, r.data, document), path)
+		return nil, transferRefusal(TransferInvalidSyntax, r.offsets.offset(document), path)
 	}
 	return r.readNode(document.Content[0], path, depth)
 }
 
 func (r *transferYAMLReader) readNode(node *yaml.Node, path []string, depth int) (*TransferValue, error) {
-	offset := transferYAMLOffset(r.lineStarts, r.data, node)
+	offset := r.offsets.offset(node)
 	if node.Kind == yaml.AliasNode || node.Anchor != "" {
 		return nil, transferRefusal(TransferAmbiguousDocument, offset, path)
 	}
@@ -247,7 +246,7 @@ func (r *transferYAMLReader) readNode(node *yaml.Node, path []string, depth int)
 
 func (r *transferYAMLReader) readMapping(node *yaml.Node, path []string, depth int) (*TransferValue, error) {
 	if len(node.Content)%2 != 0 {
-		return nil, transferRefusal(TransferInvalidSyntax, transferYAMLOffset(r.lineStarts, r.data, node), path)
+		return nil, transferRefusal(TransferInvalidSyntax, r.offsets.offset(node), path)
 	}
 	value := &TransferValue{
 		Kind:     TransferObject,
@@ -255,12 +254,12 @@ func (r *transferYAMLReader) readMapping(node *yaml.Node, path []string, depth i
 		Tag:      "",
 		Members:  nil,
 		Elements: nil,
-		Offset:   transferYAMLOffset(r.lineStarts, r.data, node),
+		Offset:   r.offsets.offset(node),
 	}
 	seen := make(map[string]struct{}, len(node.Content)/2)
 	for index := 0; index < len(node.Content); index += 2 {
 		key := node.Content[index]
-		keyOffset := transferYAMLOffset(r.lineStarts, r.data, key)
+		keyOffset := r.offsets.offset(key)
 		if key.Kind != yaml.ScalarNode || key.ShortTag() != yamlTagString || key.Anchor != "" {
 			return nil, transferRefusal(TransferAmbiguousDocument, keyOffset, path)
 		}
@@ -286,7 +285,7 @@ func (r *transferYAMLReader) readSequence(node *yaml.Node, path []string, depth 
 		Tag:      "",
 		Members:  nil,
 		Elements: nil,
-		Offset:   transferYAMLOffset(r.lineStarts, r.data, node),
+		Offset:   r.offsets.offset(node),
 	}
 	for index, element := range node.Content {
 		elementValue, err := r.readNode(element, appendPath(path, strconv.Itoa(index)), depth+1)
@@ -312,30 +311,57 @@ func transferYAMLScalarKind(tag string) (TransferKind, bool) {
 	return TransferNull, false
 }
 
-// yamlLineStarts returns the byte offset of the first character of every line
-// in data, so a node's line resolves without rescanning the document prefix.
-func yamlLineStarts(data []byte) []int {
-	starts := make([]int, 1, bytes.Count(data, []byte{'\n'})+1)
-	for index, b := range data {
-		if b == '\n' {
-			starts = append(starts, index+1)
-		}
-	}
-	return starts
+// yamlOffsets maps a YAML node's 1-based line and character column to a byte
+// offset without rescanning the document for every node. lineStarts holds each
+// line's byte start; columns holds every line's byte offset per character, so a
+// valid position resolves in constant time even on one long flow line.
+type yamlOffsets struct {
+	data       []byte
+	lineStarts []int
+	columns    [][]int
 }
 
-// transferYAMLOffset converts a node's line and column, counted in characters,
-// to a byte offset in data, resolving the line from the precomputed starts.
-func transferYAMLOffset(lineStarts []int, data []byte, node *yaml.Node) int {
+func newYAMLOffsets(data []byte) *yamlOffsets {
+	offsets := &yamlOffsets{data: data, lineStarts: nil, columns: nil}
+	lineStart := 0
+	columns := make([]int, 0, 64)
+	for index := 0; index < len(data); {
+		columns = append(columns, index)
+		if data[index] == '\n' {
+			offsets.lineStarts = append(offsets.lineStarts, lineStart)
+			offsets.columns = append(offsets.columns, columns)
+			index++
+			lineStart = index
+			columns = make([]int, 0, 64)
+			continue
+		}
+		_, size := utf8.DecodeRune(data[index:])
+		index += size
+	}
+	offsets.lineStarts = append(offsets.lineStarts, lineStart)
+	offsets.columns = append(offsets.columns, columns)
+	return offsets
+}
+
+// offset converts a node's line and column, counted in characters, to a byte
+// offset. An invalid or past-the-end position keeps the previous results: zero
+// for a missing position and the data length past the last line.
+func (o *yamlOffsets) offset(node *yaml.Node) int {
 	if node == nil || node.Line < 1 || node.Column < 1 {
 		return 0
 	}
-	if node.Line > len(lineStarts) {
-		return len(data)
+	if node.Line > len(o.lineStarts) {
+		return len(o.data)
 	}
-	index := lineStarts[node.Line-1]
-	for column := 1; column < node.Column && index < len(data); column++ {
-		_, size := utf8.DecodeRune(data[index:])
+	columns := o.columns[node.Line-1]
+	if node.Column-1 < len(columns) {
+		return columns[node.Column-1]
+	}
+	// Only a malformed position reaches a column past the recorded line; keep
+	// the old scan for it so the result is unchanged.
+	index := o.lineStarts[node.Line-1]
+	for column := 1; column < node.Column && index < len(o.data); column++ {
+		_, size := utf8.DecodeRune(o.data[index:])
 		index += size
 	}
 	return index
