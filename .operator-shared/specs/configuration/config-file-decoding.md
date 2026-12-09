@@ -1,6 +1,6 @@
 ---
-description: Contract for reading and decoding launcher, home-manifest, and agent snippet config files - one `configdecode` core (`FindFile`/`FormatFor`/`Decode`/`DecodeFile`/`DecodeData`) over `configread`'s bounded read, `configpaths`' extension vocabulary, and `projectguard`'s approved-bytes check, with each loader's accepted-format set, error label, and parse-failure policy kept explicit rather than copied.
-read_if: Changing JSON-family member order in `configmerge` (`decodeSnippet`, `DocumentsEqual`); changing how a config file is read, classified, or JSON5/JSONC-normalized in `homeconfig`, `viperconfig` (`mergeDir`, `ParseLayerSettings`, the owner scan `layerSetsKey`), or `configmerge`; adding a config format; touching the launcher read path's YAML parser (viper's `yaml/v3` vs our `yaml/v4`), the `MergeConfig` -> `MergeConfigMap` seam, `configdecode.FindFile`'s approved-file refusal, or the project-config trust projection's `AllSettings`; or diagnosing a file one loader accepts and another rejects.
+description: Contract for reading and decoding launcher, home-manifest, and agent snippet config files - one `configdecode` core (`FindFile`/`FormatFor`/`Decode`/`DecodeFile`/`DecodeData`) over `configread`'s bounded read, `configpaths`' extension vocabulary, and `projectguard`'s approved-bytes check, plus the transfer-only `ParseTransfer`/`Encode` document, with each loader's accepted-format set, error label, and parse-failure policy kept explicit rather than copied.
+read_if: Changing JSON-family member order in `configmerge` (`decodeSnippet`, `DocumentsEqual`); changing how a config file is read, classified, or JSON5/JSONC-normalized in `homeconfig`, `viperconfig` (`mergeDir`, `ParseLayerSettings`, the owner scan `layerSetsKey`), or `configmerge`; adding a config format; changing the strict transfer document (`configdecode.ParseTransfer`/`Encode`, `internal/configdecode/transfer.go`, its hujson/jsontext/yaml/v4 parsers, or the depth/node bounds); touching the launcher read path's YAML parser (viper's `yaml/v3` vs our `yaml/v4`), the `MergeConfig` -> `MergeConfigMap` seam, `configdecode.FindFile`'s approved-file refusal, or the project-config trust projection's `AllSettings`; or diagnosing a file one loader accepts and another rejects.
 ---
 
 # Config-file reading and decoding
@@ -30,7 +30,7 @@ parser-free because its importer set is wide.
 
 ## The core
 
-`internal/configdecode` exposes five functions:
+The loading path uses five functions:
 
 ```go
 // Format is the serialization family a config file's extension implies.
@@ -117,6 +117,34 @@ reconcile place members is `specs/configuration/main-config-ownership.md`.
 the extraction rules live once. `ReadHomeFromConfigDir` discovers via `configdecode.FindFile`, decodes via
 `DecodeFile` (so `.json5` is read with json5), and shares only the extractor; `ParseHomeConfig(path, data)`
 is the same extraction over bytes already read, which the trust projection uses.
+
+## The strict transfer document
+
+Automatic config transfer does not use `Decode`: a map cannot keep a duplicate key, a member's source order, or a
+value's location, and the sanitizer must replace a credential where it was classified. `configdecode` also exposes a
+transfer-only pair, called by `readback.SanitizeConfig` and nothing on the ordinary loading path:
+
+```go
+// ParseTransfer parses one JSON-family or YAML document into an ordered tree.
+// It refuses duplicates, extra documents, and unsupported YAML forms; an error
+// is value-free (a reason code, a byte offset, and the decoded path).
+func ParseTransfer(format Format, data []byte, maxBytes int) (*TransferDocument, error)
+
+// Encode serializes the checked tree in its source format family, members in
+// order, without comments.
+func Encode(document *TransferDocument) ([]byte, error)
+```
+
+JSON-family input is the JSONC subset — comments and trailing commas, no JSON5-only syntax — because hujson strips
+those and `jsontext` reads the tokens; a JSON5 document that `Decode` accepts is refused here. Member names are
+compared and matched decoded, so `"\u0061piKey"` is `apiKey`. YAML uses the `yaml/v4` `Node` API and refuses a
+duplicate key, an anchor/alias, a tag outside the core scalar/map/seq set, a mapping key that does not resolve to
+`!!str`, and a second document. TOML is `TransferUnsupportedFormat` until a TOML harness gets a transfer policy.
+
+The caller passes its own byte bound (`readback.MaxHashedBytes`). `ParseTransfer` additionally refuses depth above 64
+and more than 100 000 nodes. The depth scan runs before hujson, whose parser recurses without a limit and would die of
+fatal stack exhaustion rather than return an error. A leading UTF-8 BOM is stripped and a newline appended, so a final
+`//` comment parses and byte offsets stay those of the input.
 
 ## Divergences, made explicit
 
