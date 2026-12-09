@@ -54,31 +54,31 @@ jobs:
           if [ -z "$tag" ]; then tag="${DISPATCH_TAG}"; fi
           if [ -z "$tag" ] && [ "${GITHUB_REF_TYPE}" = "tag" ]; then tag="${GITHUB_REF_NAME}"; fi
 
-          # The site advertises only a published final release. Prints
-          # "<draft> <prerelease>" for the tag's GitHub release and succeeds;
-          # returns 1 when the release does not exist, so the caller can fall
-          # back from a missing release; any other failure (auth, rate limit,
-          # network) reports its real cause and exits, because treating it as
-          # "no release" would either pick a wrong tag or hide the cause.
-          # `gh api --include` prints the HTTP status line even on a failed
-          # request, and gh never exits 0 on an HTTP error, so the status line
-          # is what separates a 404 from every other failure.
+          # The site advertises only a published final release. read_release
+          # prints "<draft> <prerelease>" for the tag's GitHub release with
+          # status 0; a missing release (HTTP 404) is status 1, so a caller can
+          # fall back from it; any other failure (auth, rate limit, network) is
+          # status 2 after printing its real cause, and must not be read as "no
+          # release", which would either pick a wrong tag or hide the cause. It
+          # reports through its status rather than exiting, because errexit is
+          # ignored for a command whose status a caller tests.
           read_release() {
             local candidate="$1" output status=0
-            local -a command=(gh api --include "repos/${GITHUB_REPOSITORY}/releases/tags/${candidate}"
-              --jq '[.draft, .prerelease] | map(tostring) | join(" ")')
             # 2>&1 and `|| status=$?`: `set -e` would otherwise exit on the
-            # assignment, and the real stderr would never reach the report.
-            output="$("${command[@]}" 2>&1)" || status=$?
+            # assignment, and the real error would never reach the report. gh
+            # exits non-zero on every HTTP error and names the code in its
+            # error line, which is what tells a 404 from the rest.
+            output="$(gh api "repos/${GITHUB_REPOSITORY}/releases/tags/${candidate}" \
+              --jq '[.draft, .prerelease] | map(tostring) | join(" ")' 2>&1)" || status=$?
             if [ "$status" -eq 0 ]; then
               printf '%s\n' "$output"
-              return
+              return 0
             fi
-            case "$output" in
-              'HTTP/'*' 404 '*) return 1 ;;
-            esac
+            if [[ "$output" == *"(HTTP 404)"* ]]; then
+              return 1
+            fi
             printf '::error::cannot read the GitHub release for %s: %s\n' "$candidate" "${output:-gh exited ${status}}" >&2
-            exit 1
+            return 2
           }
 
           if [ -z "$tag" ]; then
@@ -93,10 +93,13 @@ jobs:
               version="${candidate#v}"; version="${version%%+*}"
               case "$version" in *-*) continue;; esac
               checked=$((checked + 1))
-              if state="$(read_release "$candidate")" && [ "$state" = "false false" ]; then
-                tag="$candidate"
-                break
-              fi
+              state=""
+              read_status=0
+              state="$(read_release "$candidate")" || read_status=$?
+              case "$read_status" in
+                0) if [ "$state" = "false false" ]; then tag="$candidate"; break; fi ;;
+                2) exit 1 ;;
+              esac
             done <<<"$(git tag --list 'v*' --sort=-v:refname)"
             if [ -z "$tag" ]; then
               echo "::error::no final tag with a published GitHub release (checked ${checked} final tag(s))" >&2
@@ -107,10 +110,13 @@ jobs:
             # the same predicate: a final-named tag whose release is still draft,
             # never published (the attest gate failed), or flagged prerelease
             # must not reach the site.
-            if ! state="$(read_release "$tag")"; then
-              echo "::error::no published GitHub release for ${tag}" >&2
-              exit 1
-            fi
+            state=""
+            read_status=0
+            state="$(read_release "$tag")" || read_status=$?
+            case "$read_status" in
+              1) echo "::error::no published GitHub release for ${tag}" >&2; exit 1 ;;
+              2) exit 1 ;;
+            esac
             if [ "$state" != "false false" ]; then
               echo "::error::the GitHub release for ${tag} is not a published final release (draft=${state% *}, prerelease=${state#* })" >&2
               exit 1
