@@ -62,9 +62,10 @@ git push --force-with-lease=<upper-branch>:<old-upper-tip> origin <upper-branch>
 
 `git rebase --onto` drops merge commits, and `--rebase-merges` does not preserve edits made only in one.
 Before rebasing, list them (`git log --merges --oneline <old-lower-tip>..<upper-branch>`), inspect each
-with `git show --cc <merge>`, and reapply on the rebuilt branch any change that differs from all parents
-before pushing. Branches whose only merges came from `gh pr update-branch` are unaffected. If an edit is
-missed, the old tip is in the reflog and is the `--force-with-lease` value.
+with `git show -m <merge>` against each parent, and reapply on the rebuilt branch every intentional edit,
+including one that matches a single parent, before pushing. Branches whose only merges came from
+`gh pr update-branch` are unaffected. If an edit is missed, the old tip is in the reflog and is the
+`--force-with-lease` value.
 
 Required checks are scoped to the head commit: retargeting an upper PR changes its base, not its head, so
 the results observed before the retarget remain the checks GitHub requires for that head. The merge
