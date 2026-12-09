@@ -329,8 +329,11 @@ func TestBuildRejectsInvalidMemoryAutogrowMax(t *testing.T) {
 			if err == nil {
 				t.Fatalf("expected an error for memory-autogrow.max %q", spec)
 			}
-			if want := "--memory-autogrow.max"; !strings.Contains(err.Error(), want) {
+			if want := "memory-autogrow.max"; !strings.Contains(err.Error(), want) {
 				t.Errorf("error = %q; want to contain %q", err, want)
+			}
+			if strings.Contains(err.Error(), "--memory-autogrow.max") {
+				t.Errorf("error = %q; must not name a flag the key does not have", err)
 			}
 		})
 	}

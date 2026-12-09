@@ -1,7 +1,6 @@
 package options
 
 import (
-	"strings"
 	"testing"
 )
 
@@ -215,7 +214,7 @@ func TestValidateSizes(t *testing.T) {
 		diskSize    string
 		quota       string
 		autogrowMax string
-		wantErrPart string
+		wantErr     string
 	}{
 		{name: "all defaults"},
 		{name: "typical", memory: "8G", tmpSize: "2G", diskSize: "16G", quota: "16G"},
@@ -224,27 +223,62 @@ func TestValidateSizes(t *testing.T) {
 		{name: "memory at floor", memory: "128M"},
 		{name: "tmp just below memory", memory: "4G", tmpSize: "3968M"},
 		{name: "tmp below floor memory is implicit", memory: "128M", tmpSize: "64M"},
-		{name: "memory below floor", memory: "64M", wantErrPart: "--memory"},
-		{name: "memory zero", memory: "0", wantErrPart: "--memory"},
-		{name: "memory unparseable", memory: "bogus", wantErrPart: "invalid --memory"},
-		{name: "tmp zero", memory: "4G", tmpSize: "0", wantErrPart: "--tmp-size"},
-		{name: "tmp at memory", memory: "4G", tmpSize: "4G", wantErrPart: "--tmp-size"},
-		{name: "tmp at default memory", tmpSize: "4096M", wantErrPart: "must be below memory 4096M"},
-		{name: "tmp at explicit memory names it", memory: "2G", tmpSize: "2G", wantErrPart: "must be below memory 2G"},
-		{name: "tmp above memory", memory: "4G", tmpSize: "8G", wantErrPart: "--tmp-size"},
-		{name: "tmp unparseable", memory: "4G", tmpSize: "bogus", wantErrPart: "invalid --tmp-size"},
-		{name: "disk zero", diskSize: "0", wantErrPart: "--disk-size"},
-		{name: "disk unparseable", diskSize: "bogus", wantErrPart: "invalid --disk-size"},
-		{name: "quota zero", quota: "0", wantErrPart: "--workspace-quota"},
-		{name: "quota unparseable", quota: "bogus", wantErrPart: "invalid --workspace-quota"},
+		{name: "memory below floor", memory: "64M", wantErr: "--memory 64M is below the 128M minimum"},
+		{name: "memory zero", memory: "0", wantErr: "--memory 0 is below the 128M minimum"},
+		{
+			name:    "memory unparseable",
+			memory:  "bogus",
+			wantErr: `invalid --memory "bogus": expected a size like 8G, 512M, or 4096`,
+		},
+		{name: "tmp zero", memory: "4G", tmpSize: "0", wantErr: "--tmp-size 0 must be greater than 0"},
+		{name: "tmp at memory", memory: "4G", tmpSize: "4G", wantErr: "--tmp-size 4G must be below memory 4G"},
+		{
+			name:    "tmp at default memory",
+			tmpSize: "4096M",
+			wantErr: "--tmp-size 4096M must be below memory 4096M",
+		},
+		{
+			name:    "tmp at explicit memory names it",
+			memory:  "2G",
+			tmpSize: "2G",
+			wantErr: "--tmp-size 2G must be below memory 2G",
+		},
+		{name: "tmp above memory", memory: "4G", tmpSize: "8G", wantErr: "--tmp-size 8G must be below memory 4G"},
+		{
+			name:    "tmp unparseable",
+			memory:  "4G",
+			tmpSize: "bogus",
+			wantErr: `invalid --tmp-size "bogus": expected a size like 2G, 512M, or 2048`,
+		},
+		{name: "disk zero", diskSize: "0", wantErr: "--disk-size 0 must be greater than 0"},
+		{
+			name:     "disk unparseable",
+			diskSize: "bogus",
+			wantErr:  `invalid --disk-size "bogus": expected a size like 16G, 512M, or 4096`,
+		},
+		{name: "quota zero", quota: "0", wantErr: "--workspace-quota 0 must be greater than 0"},
+		{
+			name:    "quota unparseable",
+			quota:   "bogus",
+			wantErr: `invalid --workspace-quota "bogus": expected a size like 16G, 512M, or 4096`,
+		},
 		{name: "autogrow max set", memory: "4G", autogrowMax: "6G"},
-		{name: "autogrow max zero", autogrowMax: "0", wantErrPart: "--memory-autogrow.max"},
-		{name: "autogrow max unparseable", autogrowMax: "bogus", wantErrPart: "invalid --memory-autogrow.max"},
+		// Config-only key: no CLI flag, so the message must not read "--…".
+		{
+			name:        "autogrow max zero",
+			autogrowMax: "0",
+			wantErr:     "memory-autogrow.max 0 must be greater than 0",
+		},
+		{
+			name:        "autogrow max unparseable",
+			autogrowMax: "bogus",
+			wantErr:     `invalid memory-autogrow.max "bogus": expected a size like 6G, 512M, or 6144`,
+		},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			err := ValidateSizes(tc.memory, tc.tmpSize, tc.diskSize, tc.quota, tc.autogrowMax)
-			if tc.wantErrPart == "" {
+			if tc.wantErr == "" {
 				if err != nil {
 					t.Fatalf("ValidateSizes(%q, %q, %q, %q, %q) = %v, want nil",
 						tc.memory, tc.tmpSize, tc.diskSize, tc.quota, tc.autogrowMax, err)
@@ -252,11 +286,11 @@ func TestValidateSizes(t *testing.T) {
 				return
 			}
 			if err == nil {
-				t.Fatalf("ValidateSizes(%q, %q, %q, %q, %q) = nil, want an error containing %q",
-					tc.memory, tc.tmpSize, tc.diskSize, tc.quota, tc.autogrowMax, tc.wantErrPart)
+				t.Fatalf("ValidateSizes(%q, %q, %q, %q, %q) = nil, want %q",
+					tc.memory, tc.tmpSize, tc.diskSize, tc.quota, tc.autogrowMax, tc.wantErr)
 			}
-			if !strings.Contains(err.Error(), tc.wantErrPart) {
-				t.Errorf("error = %q, want to contain %q", err, tc.wantErrPart)
+			if got := err.Error(); got != tc.wantErr {
+				t.Errorf("error = %q, want %q", got, tc.wantErr)
 			}
 		})
 	}

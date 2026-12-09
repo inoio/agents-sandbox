@@ -439,6 +439,7 @@ func TestUnderPressureAll(t *testing.T) {
 		{name: "small limit just below 80 percent", used: 1638, limit: 2048, want: false},
 		{name: "small limit below 80 percent despite low free", used: 1024, limit: 2048, want: false},
 		{name: "large limit trips at one GiB free", used: 31744, limit: 32768, want: true},
+		{name: "one MiB above the free floor", used: 31743, limit: 32768, want: false},
 		{name: "large limit above one GiB free", used: 30720, limit: 32768, want: false},
 		{name: "at the limit", used: 2048, limit: 2048, want: true},
 		// An exhausted limit is zero headroom, not a wrapped free-space count.

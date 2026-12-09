@@ -2434,15 +2434,22 @@ func TestRealSandboxHandleWaitForResizeOperationsPropagatesOtherError(t *testing
 }
 
 // TestRealSandboxResizeSurfaceDelegates asserts the live sandbox satisfies the
-// narrow SandboxResizer role and that both of its methods reuse the handle's
-// translation, so a caller holding only the role sees the launcher's
-// SandboxModificationResult and []ResizeStatus with the SDK errors translated.
+// narrow SandboxResizer role, threads its own SDK handle into both seams, and
+// reuses the handle's translation, so a caller holding only the role sees the
+// launcher's SandboxModificationResult and []ResizeStatus with the SDK errors
+// translated.
 func TestRealSandboxResizeSurfaceDelegates(t *testing.T) {
 	var _ SandboxResizer = realSandbox{}
 
+	handle := &msbSdk.Sandbox{}
+	const waitTimeout = 90 * time.Second
+
 	swapSeam(t, &realSandboxHandleModifyWithResizeTracking, func(
-		_ *msbSdk.Sandbox, _ context.Context, opts msbSdk.ModifyOptions,
+		sb *msbSdk.Sandbox, _ context.Context, opts msbSdk.ModifyOptions,
 	) (*msbSdk.SandboxModificationResult, error) {
+		if sb != handle {
+			t.Fatalf("ModifyWithResizeTracking() handle = %p, want the sandbox's %p", sb, handle)
+		}
 		if opts.MemoryMiB != 6144 {
 			t.Fatalf("ModifyWithResizeTracking() memory = %v, want 6144", opts.MemoryMiB)
 		}
@@ -2454,8 +2461,14 @@ func TestRealSandboxResizeSurfaceDelegates(t *testing.T) {
 		}, nil
 	})
 	swapSeam(t, &realSandboxHandleWaitForResizeOperations, func(
-		_ *msbSdk.Sandbox, _ context.Context, ops []msbSdk.ResizeOperation, _ time.Duration,
+		sb *msbSdk.Sandbox, _ context.Context, ops []msbSdk.ResizeOperation, timeout time.Duration,
 	) ([]msbSdk.ResourceResizeStatus, error) {
+		if sb != handle {
+			t.Fatalf("WaitForResizeOperations() handle = %p, want the sandbox's %p", sb, handle)
+		}
+		if timeout != waitTimeout {
+			t.Fatalf("WaitForResizeOperations() timeout = %v, want %v", timeout, waitTimeout)
+		}
 		if len(ops) != 1 || ops[0].ID != "op-1" {
 			t.Fatalf("WaitForResizeOperations() ops = %+v, want the accepted op-1", ops)
 		}
@@ -2464,7 +2477,7 @@ func TestRealSandboxResizeSurfaceDelegates(t *testing.T) {
 		}}, nil
 	})
 
-	resizer := realSandbox{}
+	resizer := realSandbox{sandbox: handle}
 	result, err := resizer.ModifyWithResizeTracking(context.Background(), ModifyOptions{MemoryMiB: 6144})
 	if err != nil {
 		t.Fatalf("ModifyWithResizeTracking() error = %v", err)
@@ -2476,7 +2489,7 @@ func TestRealSandboxResizeSurfaceDelegates(t *testing.T) {
 	}
 
 	statuses, err := resizer.WaitForResizeOperations(
-		context.Background(), result.Operations, time.Second,
+		context.Background(), result.Operations, waitTimeout,
 	)
 	if err != nil || len(statuses) != 1 || statuses[0].Resource != ResizeResourceMemory ||
 		statuses[0].State != ResizeConvergenceApplied {

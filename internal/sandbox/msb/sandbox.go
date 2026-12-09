@@ -83,16 +83,11 @@ type SandboxResourceControl interface {
 // accepted. It is the narrow dependency of a caller that only drives live
 // resource convergence, without the rest of SandboxResourceControl.
 type SandboxResizer interface {
-	// ModifyWithResizeTracking applies a modification and returns the exact
-	// live resize operations the runtime accepted, for a bounded wait. The
-	// operations are empty when nothing was staged live (a dry run, a non-live
-	// change, or an older runtime).
+	// ModifyWithResizeTracking has the contract documented on
+	// SandboxResourceControl.
 	ModifyWithResizeTracking(ctx context.Context, opts ModifyOptions) (*SandboxModificationResult, error)
-	// WaitForResizeOperations waits, up to timeout, for the supplied operations
-	// to converge, returning each resource's observed state. On a timeout it
-	// returns the partial statuses with ErrResizeTimeout; on a wait failure it
-	// returns a *ResizeWaitError. An applied operation is not inferred from the
-	// plan.
+	// WaitForResizeOperations has the contract documented on
+	// SandboxResourceControl.
 	WaitForResizeOperations(ctx context.Context, ops []ResizeOperation, timeout time.Duration) ([]ResizeStatus, error)
 }
 

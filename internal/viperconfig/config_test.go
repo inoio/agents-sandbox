@@ -28,6 +28,8 @@ func TestLearnModeEnabled(t *testing.T) {
 // Config from a config file.
 func TestMemoryAutogrowFromFile(t *testing.T) {
 	configpathstest.WithMockConfigPaths(t)
+	t.Setenv("AGENTS_SANDBOX_MEMORY_AUTOGROW_ENABLED", "")
+	t.Setenv("AGENTS_SANDBOX_MEMORY_AUTOGROW_MAX", "")
 	testutil.WriteYAML(t, configpaths.Get().UserConfigDir(), "config.yaml", map[string]any{
 		"memory-autogrow": map[string]any{
 			"enabled": true,

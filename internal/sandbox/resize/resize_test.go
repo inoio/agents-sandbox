@@ -3,7 +3,6 @@ package resize
 import (
 	"context"
 	"errors"
-	"strings"
 	"testing"
 	"time"
 
@@ -35,8 +34,9 @@ func TestApplyLiveChangeRefusedSurfaces(t *testing.T) {
 		time.Second,
 	)
 
-	if err == nil || !strings.Contains(err.Error(), "memory is guest-refused") {
-		t.Fatalf("error = %v, want a memory guest-refused error", err)
+	if want := "live resource change did not converge: memory is guest-refused"; err == nil ||
+		err.Error() != want {
+		t.Fatalf("error = %v, want %q", err, want)
 	}
 }
 
@@ -54,6 +54,13 @@ func TestApplyLiveChangeModifyError(t *testing.T) {
 	if !errors.Is(err, modifyFailed) {
 		t.Fatalf("error = %v, want the modify error", err)
 	}
+	if want := "modify VM resources: " + modifyFailed.Error(); err.Error() != want {
+		t.Errorf("error = %q, want %q", err, want)
+	}
+	if len(resizer.ModifiedOptions) != 1 ||
+		resizer.ModifiedOptions[0].Policy != msb.ModificationPolicyNoRestart {
+		t.Errorf("modified %+v, want the failing modify staged as no-restart", resizer.ModifiedOptions)
+	}
 	if len(resizer.ResizeWaitTimeouts) != 0 {
 		t.Errorf("waited on %d operations after a modify error, want none", len(resizer.ResizeWaitTimeouts))
 	}
@@ -61,23 +68,35 @@ func TestApplyLiveChangeModifyError(t *testing.T) {
 
 // A nil modify result means nothing was staged, so there is nothing to wait on.
 func TestApplyLiveChangeNoOperations(t *testing.T) {
-	resizer := &msbtest.MockSandboxHandle{ModifyWithResizeTrackingResult: nil}
+	cases := []struct {
+		name   string
+		result *msb.SandboxModificationResult
+	}{
+		{name: "nil result", result: nil},
+		// An older runtime answers with a result, but stages nothing live.
+		{name: "empty operations", result: &msb.SandboxModificationResult{}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			resizer := &msbtest.MockSandboxHandle{ModifyWithResizeTrackingResult: tc.result}
 
-	err := ApplyLiveChange(
-		context.Background(),
-		resizer,
-		msb.ModifyOptions{MemoryMiB: 4096},
-		time.Second,
-	)
-	if err != nil {
-		t.Fatalf("ApplyLiveChange() error = %v, want nil", err)
-	}
-	if len(resizer.ModifiedOptions) != 1 ||
-		resizer.ModifiedOptions[0].Policy != msb.ModificationPolicyNoRestart {
-		t.Errorf("modified %+v, want one no-restart modification", resizer.ModifiedOptions)
-	}
-	if len(resizer.ResizeWaitTimeouts) != 0 {
-		t.Errorf("waited despite no operations")
+			err := ApplyLiveChange(
+				context.Background(),
+				resizer,
+				msb.ModifyOptions{MemoryMiB: 4096},
+				time.Second,
+			)
+			if err != nil {
+				t.Fatalf("ApplyLiveChange() error = %v, want nil", err)
+			}
+			if len(resizer.ModifiedOptions) != 1 ||
+				resizer.ModifiedOptions[0].Policy != msb.ModificationPolicyNoRestart {
+				t.Errorf("modified %+v, want one no-restart modification", resizer.ModifiedOptions)
+			}
+			if len(resizer.ResizeWaitTimeouts) != 0 {
+				t.Errorf("waited despite no operations")
+			}
+		})
 	}
 }
 
@@ -101,8 +120,8 @@ func TestApplyLiveChangePlanConflict(t *testing.T) {
 		time.Second,
 	)
 
-	if err == nil || !strings.Contains(err.Error(), "resource change not applied: memory: no") {
-		t.Fatalf("error = %v, want the plan conflict", err)
+	if want := "resource change not applied: memory: no"; err == nil || err.Error() != want {
+		t.Fatalf("error = %v, want %q", err, want)
 	}
 	if len(resizer.ResizeWaitTimeouts) != 0 {
 		t.Errorf("waited despite a plan conflict")
@@ -151,9 +170,8 @@ func TestApplyLiveChangeWaitFailure(t *testing.T) {
 		time.Second,
 	)
 
-	if err == nil || !strings.Contains(err.Error(), "could not confirm the live resource change") ||
-		!strings.Contains(err.Error(), "superseded") {
-		t.Fatalf("error = %v, want the wait failure reason", err)
+	if want := "could not confirm the live resource change: superseded"; err == nil || err.Error() != want {
+		t.Fatalf("error = %v, want %q", err, want)
 	}
 }
 
@@ -179,8 +197,9 @@ func TestApplyLiveChangeWaitTransportError(t *testing.T) {
 	if !errors.Is(err, transportErr) {
 		t.Fatalf("error = %v, want the wait transport error", err)
 	}
-	if !strings.Contains(err.Error(), "wait for the live resource change") {
-		t.Errorf("error = %v, want it to name the wait", err)
+	if want := "wait for the live resource change: " + transportErr.Error(); err == nil ||
+		err.Error() != want {
+		t.Errorf("error = %v, want %q", err, want)
 	}
 }
 
@@ -209,11 +228,9 @@ func TestApplyLiveChangeTimeoutUnreadResource(t *testing.T) {
 		time.Second,
 	)
 
-	if err == nil || !strings.Contains(err.Error(), "memory is not reported") {
-		t.Fatalf("error = %v, want the unread memory operation reported", err)
-	}
-	if strings.Contains(err.Error(), "cpus") {
-		t.Errorf("error = %v, must not report applied cpus", err)
+	if want := "live resource change did not converge: memory is not reported"; err == nil ||
+		err.Error() != want {
+		t.Fatalf("error = %v, want %q", err, want)
 	}
 }
 
