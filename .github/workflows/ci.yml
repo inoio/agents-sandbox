@@ -831,6 +831,7 @@ jobs:
           cat checksums.txt
 
       - name: Create GitHub Release
+        id: create-release
         uses: softprops/action-gh-release@88b783939ccdbabad21b9a37510aed7fad5f2e60 # v3
         with:
           tag_name: ${{ github.ref_name }}
@@ -884,11 +885,16 @@ jobs:
 
       # Last, and independent of the Homebrew steps: a failed dispatch must not
       # skip them, and a failed bump must not leave the published Release
-      # without its docs. A prerelease never dispatches, because pages.yml
-      # shares one `concurrency` group with `cancel-in-progress`, so an
-      # eventually-blocked dispatch could cancel a running stable build.
+      # without its docs. It dispatches only for a release that was created
+      # successfully -- `!cancelled()` drops the implicit success(), so without
+      # the outcome test a partial create (a published release missing its
+      # files) would still deploy. The positive `IS_PRERELEASE == 'false'` is
+      # the same rule: a missing classification (the classify step failed) must
+      # not dispatch a canary, because pages.yml shares one `concurrency` group
+      # with `cancel-in-progress`, so an eventually-blocked dispatch could
+      # cancel a running stable build.
       - name: Deploy the docs for this release
-        if: ${{ !cancelled() && env.IS_PRERELEASE != 'true' }}
+        if: ${{ !cancelled() && steps.create-release.outcome == 'success' && env.IS_PRERELEASE == 'false' }}
         env:
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ github.ref_name }}

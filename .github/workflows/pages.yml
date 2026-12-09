@@ -26,10 +26,11 @@ jobs:
   # one that names a prerelease tag).
   #
   # A `v*` tag push does not trigger this workflow: the site advertises only a
-  # published release, and a tag can exist without one when the release job or
-  # the attest gate fails. `release: published` is the success event. Without
-  # an explicit tag, a manual dispatch defaults to the newest final tag that has
-  # a published release, so it falls back rather than failing the guard.
+  # published final release, and a tag can exist without one when the release
+  # job or the attest gate fails. `release: published` is the success event.
+  # Without an explicit tag, a manual dispatch defaults to the newest final tag
+  # that has a published final release, so it falls back rather than failing the
+  # guard; an explicit tag must pass the same check.
   classify:
     runs-on: ubuntu-latest
     timeout-minutes: 10
@@ -52,35 +53,68 @@ jobs:
           tag="${RELEASE_TAG}"
           if [ -z "$tag" ]; then tag="${DISPATCH_TAG}"; fi
           if [ -z "$tag" ] && [ "${GITHUB_REF_TYPE}" = "tag" ]; then tag="${GITHUB_REF_NAME}"; fi
+
+          # The site advertises only a published final release. Prints
+          # "<draft> <prerelease>" for the tag's GitHub release and succeeds;
+          # returns 1 when the release does not exist, so the caller can fall
+          # back from a missing release; any other failure (auth, rate limit,
+          # network) reports its real cause and exits, because treating it as
+          # "no release" would either pick a wrong tag or hide the cause.
+          # `gh api --include` prints the HTTP status line even on a failed
+          # request, and gh never exits 0 on an HTTP error, so the status line
+          # is what separates a 404 from every other failure.
+          read_release() {
+            local candidate="$1" output status=0
+            local -a command=(gh api --include "repos/${GITHUB_REPOSITORY}/releases/tags/${candidate}"
+              --jq '[.draft, .prerelease] | map(tostring) | join(" ")')
+            # 2>&1 and `|| status=$?`: `set -e` would otherwise exit on the
+            # assignment, and the real stderr would never reach the report.
+            output="$("${command[@]}" 2>&1)" || status=$?
+            if [ "$status" -eq 0 ]; then
+              printf '%s\n' "$output"
+              return
+            fi
+            case "$output" in
+              'HTTP/'*' 404 '*) return 1 ;;
+            esac
+            printf '::error::cannot read the GitHub release for %s: %s\n' "$candidate" "${output:-gh exited ${status}}" >&2
+            exit 1
+          }
+
           if [ -z "$tag" ]; then
             # No explicit tag: default to the newest final tag that has a
-            # published release. Skipping prerelease-suffixed versions keeps a
-            # dispatch off a canary; requiring a published, non-draft release
-            # keeps it off a final tag whose release never published (for
-            # example, the attest gate failed), which the guard below would
-            # otherwise reject instead of falling back to an older release.
+            # published final release. Skipping prerelease-suffixed versions
+            # keeps a dispatch off a canary; requiring a published, non-draft
+            # release keeps it off a final tag whose release never published
+            # (for example, the attest gate failed), falling back to an older
+            # release rather than failing the guard.
+            checked=0
             while read -r candidate; do
               version="${candidate#v}"; version="${version%%+*}"
               case "$version" in *-*) continue;; esac
-              if release_json="$(gh release view "$candidate" --json isDraft,isPrerelease 2>/dev/null)" \
-                && [ "$(jq -r '.isDraft' <<<"$release_json")" = "false" ] \
-                && [ "$(jq -r '.isPrerelease' <<<"$release_json")" = "false" ]; then
+              checked=$((checked + 1))
+              if state="$(read_release "$candidate")" && [ "$state" = "false false" ]; then
                 tag="$candidate"
                 break
               fi
             done <<<"$(git tag --list 'v*' --sort=-v:refname)"
             if [ -z "$tag" ]; then
-              echo "::error::no final tag with a published, non-prerelease GitHub release" >&2
+              echo "::error::no final tag with a published GitHub release (checked ${checked} final tag(s))" >&2
               exit 1
             fi
-          fi
-          # A manual dispatch can name any tag; the site must not advertise one
-          # whose release never published (for example, the attest gate failed).
-          # The default selection above already requires a published release.
-          if [ "${GITHUB_EVENT_NAME}" != "release" ] \
-            && ! gh release view "$tag" >/dev/null 2>&1; then
-            echo "::error::no published GitHub release for ${tag}" >&2
-            exit 1
+          elif [ "${GITHUB_EVENT_NAME}" != "release" ]; then
+            # A manual or publish-dispatched tag bypasses the loop, so it gets
+            # the same predicate: a final-named tag whose release is still draft,
+            # never published (the attest gate failed), or flagged prerelease
+            # must not reach the site.
+            if ! state="$(read_release "$tag")"; then
+              echo "::error::no published GitHub release for ${tag}" >&2
+              exit 1
+            fi
+            if [ "$state" != "false false" ]; then
+              echo "::error::the GitHub release for ${tag} is not a published final release (draft=${state% *}, prerelease=${state#* })" >&2
+              exit 1
+            fi
           fi
           echo "tag=${tag}" >> "$GITHUB_OUTPUT"
           # Classify by the semver prerelease part, not a hyphen test: build
