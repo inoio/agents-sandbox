@@ -37,9 +37,8 @@ CodeRabbit reviews incrementally. A re-review can come back `COMMENTED` with no 
 approval: a standing `CHANGES_REQUESTED` is cleared only by an explicit approving review or by a dismissal
 from someone authorized to dismiss it, not by a newer `COMMENTED` review. Reply on each addressed thread
 with the commit or test that closes it, resolve the threads, and request the review again;
-`mergeStateStatus: CLEAN` with no `CHANGES_REQUESTED` is enqueueable. `scripts/enqueue-pr.sh` reads GitHub's
-aggregate `reviewDecision` and refuses on an observed `CHANGES_REQUESTED` — a preflight, not a guarantee
-the queue will not eject the PR.
+`mergeStateStatus: CLEAN` with no `CHANGES_REQUESTED` is enqueueable. `scripts/enqueue-pr.sh` refuses an
+observed `CHANGES_REQUESTED`; its preflight and limits are in `.operator-shared/guides/github-pr-workflow.md`.
 
 ## Not covered here
 

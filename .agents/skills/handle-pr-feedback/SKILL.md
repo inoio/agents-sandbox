@@ -25,8 +25,8 @@ Request a reviewer round on a settled head: retarget the base and update the bra
 
 When a fresh finding contradicts one you already implemented, stop and raise the decision instead of implementing the newer one: the two pending findings mean the reviewer and the earlier fix disagree about a contract the user owns.
 
-Land with `scripts/enqueue-pr.sh <PR>` (or `--stack <bottom> … <top>`) once the required checks pass. It is a
-preflight: it refuses a conflict and an observed `CHANGES_REQUESTED` review decision before submitting, not a
-guarantee that the queue will not eject the PR. Required checks are scoped to the head commit, so
+Land with `scripts/enqueue-pr.sh <PR>` (or `--stack <bottom> … <top>`) once the required checks pass. Its
+preflight refuses a conflict and an observed `CHANGES_REQUESTED` review decision
+(`.operator-shared/guides/github-pr-workflow.md`). Required checks are scoped to the head commit, so
 retargeting a stacked upper PR keeps the results observed for that head; the merge queue re-runs them on
 the rebuilt merge commit and ejects only if that run fails, as for any PR.

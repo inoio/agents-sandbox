@@ -24,13 +24,13 @@ through the merge queue, and the two side effects that commonly stall one.
    `scripts/enqueue-pr.sh <n>` does the wait-and-enqueue in one call, and refuses (non-zero) a PR that
    has merge conflicts, since a conflicted PR runs no checks and the queue will eject it. It also refuses
    a PR whose aggregate review decision requests changes (`reviewDecision: CHANGES_REQUESTED`), naming
-   the review that still requests changes so the next step is resolving the addressed threads and
+   it when it can identify the review so the next step is resolving the addressed threads and
    requesting a re-review. This is a preflight, not a queue guarantee: it stops submission on the
    decision it reads, and on a decision it cannot read, but a decision changed after the read is not
    covered. The decision is GitHub's aggregate, not the newest review — a newer `COMMENTED` review does
    not clear an older `CHANGES_REQUESTED`. It watches
    exactly the required checks (`gh pr checks --required`), so a red advisory check (`codecov/patch`,
-   `mutation`, `hermetic`) does not hold an enqueue back — only a required failure or a conflict does.
+   `mutation`, `hermetic`) does not hold an enqueue back — only a required check failure does.
 3. The queue rebuilds the PR on the current `main` and re-runs the required checks there, so a PR
    that only passed against a stale base is rejected. `integration` is skipped on the queue ref (a
    skipped required check reports Success), so the queue does not pay the image build.

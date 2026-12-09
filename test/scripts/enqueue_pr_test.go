@@ -142,6 +142,24 @@ func TestEnqueuePr(t *testing.T) {
 		assertNotContains(t, "argv", h.argv(), "pulls/42/merge-async")
 	})
 
+	t.Run("stack refuses an upper PR whose review requests changes", func(t *testing.T) {
+		t.Parallel()
+		h := newEnqueuePrHarness(t)
+
+		result := h.runStack(map[string]string{
+			"41": `{"state":"OPEN","id":"PR_41","baseRefName":"main","headRefName":"feat-a","headRefOid":"a41"}`,
+			"42": `{"state":"OPEN","id":"PR_42","baseRefName":"feat-a","headRefName":"feat-b","headRefOid":"b42",` +
+				`"reviewDecision":"CHANGES_REQUESTED","reviews":[]}`,
+		}, map[string]string{"GH_STACK_MERGE": "1"}, "41", "42")
+
+		assertStatus(t, result, 1)
+		assertContains(t, "stderr", result.Stderr, "CHANGES_REQUESTED")
+		assertContains(t, "argv", h.argv(), "pulls/41/merge-async")
+		// The upper PR's guard refuses before it pays for its check watch.
+		assertNotContains(t, "argv", h.argv(), "pr checks 42")
+		assertNotContains(t, "argv", h.argv(), "pulls/42/merge-async")
+	})
+
 	t.Run("stack stops on a conflict found while waiting for checks", func(t *testing.T) {
 		t.Parallel()
 		h := newEnqueuePrHarness(t)
@@ -190,6 +208,7 @@ func TestEnqueuePr(t *testing.T) {
 
 		assertStatus(t, result, 1)
 		assertContains(t, "stderr", result.Stderr, "could not read its review decision; not enqueueing")
+		assertNotContains(t, "argv", h.argv(), "pr checks")
 		assertNotContains(t, "argv", h.argv(), "merge-async")
 	})
 
@@ -217,6 +236,7 @@ func TestEnqueuePr(t *testing.T) {
 		assertNotContains(t, "stderr", result.Stderr, "earlier-reviewer")
 		assertNotContains(t, "stderr", result.Stderr, "greptile-apps[bot]")
 		assertContains(t, "argv", h.argv(), "pr view 42 --json reviews")
+		assertNotContains(t, "argv", h.argv(), "pr checks")
 		assertNotContains(t, "argv", h.argv(), "merge-async")
 	})
 
@@ -237,6 +257,29 @@ func TestEnqueuePr(t *testing.T) {
 		assertContains(t, "stderr", result.Stderr, "has a CHANGES_REQUESTED review;")
 		assertNotContains(t, "stderr", result.Stderr, "review from")
 		assertNotContains(t, "stderr", result.Stderr, "null at null")
+		assertNotContains(t, "argv", h.argv(), "pr checks")
+		assertNotContains(t, "argv", h.argv(), "merge-async")
+	})
+
+	t.Run("a decision that changes during the check watch refuses the enqueue", func(t *testing.T) {
+		t.Parallel()
+		h := newEnqueuePrHarness(t)
+
+		// The early read approves, so the check watch runs; the late read sees
+		// the request for changes and must refuse before the enqueue.
+		result := h.run(
+			`{"state":"OPEN","id":"PR_21","headRefOid":"same-head","reviews":[]}`,
+			nil,
+			map[string]string{
+				"GH_REVIEW_DECISION_AFTER":      "1",
+				"GH_REVIEW_DECISION_READS_FILE": filepath.Join(h.workDir, "review_decision_reads"),
+			},
+			"42",
+		)
+
+		assertStatus(t, result, 1)
+		assertContains(t, "stderr", result.Stderr, "CHANGES_REQUESTED")
+		assertContains(t, "argv", h.argv(), "pr checks 42 --required --watch")
 		assertNotContains(t, "argv", h.argv(), "merge-async")
 	})
 
@@ -643,6 +686,16 @@ func enqueuePrFakeGh(args []string) (handled bool, stdout, stderr string, status
 func enqueuePrView(args []string) (string, string, int) {
 	if status := enqueuePrEnvInt("GH_REVIEW_DECISION_EXIT"); status != 0 && requestsJSONField(args, "reviewDecision") {
 		return "", "gh: could not read the review decision\n", status
+	}
+	if after := enqueuePrEnvInt("GH_REVIEW_DECISION_AFTER"); after > 0 && requestsJSONField(args, "reviewDecision") {
+		path := envOption("GH_REVIEW_DECISION_READS_FILE")
+		reads := enqueuePrReadCount(path)
+		_ = enqueuePrWriteCount(path, reads+1)
+		decision := "APPROVED"
+		if reads >= after {
+			decision = "CHANGES_REQUESTED"
+		}
+		return serveDocument(args, `{"reviewDecision":"`+decision+`"}`)
 	}
 	if after := enqueuePrEnvInt("GH_STATE_CLOSED_AFTER"); after > 0 && requestsJSONField(args, "state") {
 		path := envOption("GH_STATE_READS_FILE")

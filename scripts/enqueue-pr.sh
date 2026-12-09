@@ -265,8 +265,8 @@ enqueue_pr() {
     return 1
   fi
 
-  # Nothing the check watch cannot change: refuse a decision already observed so
-  # a blocked PR does not pay the full required-check watch first.
+  # The check watch cannot change the review decision, so refuse an observed one
+  # before paying for it.
   refuse_if_changes_requested || return 1
 
   printf 'enqueue-pr: PR #%s: waiting for checks\n' "$pr"
