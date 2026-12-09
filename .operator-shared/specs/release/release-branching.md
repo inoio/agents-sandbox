@@ -144,10 +144,9 @@ query: enumerate what should be on the branch and verify each is.
   import-only — the cache-reading `integration` reader runs, the single cache writer stays on `main`.
 - **Protecting the line is a manual admin step**: a `protect release/*` ruleset must require the same
   six branch checks `protect main` does, without the merge queue. Until it exists, the branch runs CI
-  but does not enforce it. `race`/`deadcode` are absent from `release.needs` (they do not block
-  publishing), which is only sound because `tag-guard` plus that ruleset prove the tagged tree passed
-  them; adding them to `release.needs` is the backstop if a release branch is ever pushed without the
-  ruleset.
+  but does not enforce it. `race` and `deadcode` now gate a release tag through `release.needs`
+  (alongside `lint`/`test`/`integration`/`integration-podman`/`hermetic`), so a branch pushed without the
+  ruleset still cannot publish a tree that fails them.
 - **A `release/*` PR merges directly**, not through `main`'s queue: `gh pr merge <n> --merge` once the
   ruleset's checks pass. A required check the changeset makes inert reports `SKIPPED` and still satisfies
   the ruleset, so a wait loop must accept it.

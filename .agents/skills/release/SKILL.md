@@ -124,7 +124,7 @@ A micro tags an older line, which cannot inherit this: `make test-hermetic` **fa
 strict netns tier reads files a `chmod` should deny, because the permission fixtures were repaired on `main`
 after that line was cut and the line's `ci.yml` carries no `hermetic` job. Whether the envelope gates the
 release is the **tagged line's** `release.needs`, not a constant (`main`:
-`[tag-guard, lint, test, integration, integration-podman, hermetic]`; `release/0.7`:
+`[tag-guard, lint, test, race, deadcode, integration, integration-podman, hermetic]`; `release/0.7`:
 `[lint, test, integration, integration-podman]`). So on an older line a red local envelope is expected, not a
 release blocker — that line's tag CI is the authority.
 
@@ -238,7 +238,7 @@ gh api "repos/$repo/git/refs" -f ref="refs/tags/vX.Y.Z" -f sha="$sha"
 ```
 
 CI then cross-compiles the three targets, publishes the GitHub Release with auto-generated notes,
-bumps the Homebrew formula, and publishes the docs.
+bumps the Homebrew formula, and then dispatches the docs deploy for a final release.
 
 ### 8. Set the release notes
 

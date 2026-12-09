@@ -21,9 +21,11 @@ on:
     # default branch only.
     - cron: "43 2 * * *"
 
-# Least privilege for every job. The release pipeline's `publish` job raises this
-# for itself (contents + pull-requests write, to publish the Release and open the
-# Homebrew bump PR).
+# Least privilege for every job. The release pipeline raises the default in two
+# places: `publish` takes contents + pull-requests write to publish the Release
+# and open the Homebrew bump PR, plus actions write to dispatch the docs deploy,
+# and `attest` takes the OIDC and attestation scopes to sign provenance. Every
+# other job keeps contents: read.
 permissions:
   contents: read
 
@@ -53,8 +55,9 @@ jobs:
       code: ${{ steps.filter.outputs.code }}
       exec: ${{ steps.filter.outputs.exec }}
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
+          persist-credentials: false
           fetch-depth: 0
       - name: Classify the changeset
         id: filter
@@ -107,8 +110,9 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
+          persist-credentials: false
           fetch-depth: 0
       - name: Compute changed files
         env:
@@ -154,14 +158,16 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
-      - uses: actions/checkout@v7
-      - uses: actions/setup-go@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7
         with:
           go-version-file: .go-version
           cache: true
-      # Third-party actions are pinned to a commit SHA (Dependabot maintains the
-      # SHA beside its `# vN` comment); GitHub-owned `actions/*` and `github/*`
-      # stay on their moving major tag.
+      # Every action, GitHub-owned included, is pinned to a commit SHA
+      # (Dependabot maintains the SHA beside its `# vN` comment), so a moved tag
+      # cannot change what the release build runs.
       - uses: golangci/golangci-lint-action@ba0d7d2ec06a0ea1cb5fa41b2e4a3ab91d21278a # v9
         if: ${{ github.event_name == 'merge_group' || needs.changes.outputs.exec != 'false' }}
         # Keep in sync with the Makefile's GOFLAGS_TRIMPATH: the lint step must
@@ -223,8 +229,10 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
-      - uses: actions/checkout@v7
-      - uses: actions/setup-go@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7
         with:
           go-version-file: .go-version
           cache: true
@@ -257,8 +265,10 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
-      - uses: actions/checkout@v7
-      - uses: actions/setup-go@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7
         with:
           go-version-file: .go-version
           cache: true
@@ -280,8 +290,10 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
-      - uses: actions/checkout@v7
-      - uses: actions/setup-go@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7
         with:
           go-version-file: .go-version
           cache: true
@@ -297,8 +309,10 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
-      - uses: actions/checkout@v7
-      - uses: actions/setup-go@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7
         with:
           go-version-file: .go-version
           cache: true
@@ -322,8 +336,10 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
-      - uses: actions/checkout@v7
-      - uses: actions/setup-go@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7
         with:
           go-version-file: .go-version
           cache: true
@@ -399,8 +415,10 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
-      - uses: actions/checkout@v7
-      - uses: actions/setup-go@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7
         with:
           go-version-file: .go-version
           cache: true
@@ -455,8 +473,10 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
-      - uses: actions/checkout@v7
-      - uses: actions/setup-go@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7
         with:
           go-version-file: .go-version
           cache: true
@@ -481,8 +501,10 @@ jobs:
       AGENTS_SANDBOX_IMAGE_CACHE_TO: ''
       AGENTS_SANDBOX_CACHE_REPORT: ${{ github.workspace }}/runner-image-cache-report.txt
     steps:
-      - uses: actions/checkout@v7
-      - uses: actions/setup-go@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7
         with:
           go-version-file: .go-version
           cache: true
@@ -524,8 +546,10 @@ jobs:
       INTEGRATION_PARALLEL: "1"
       INTEGRATION_TIMEOUT: 45m
     steps:
-      - uses: actions/checkout@v7
-      - uses: actions/setup-go@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7
         with:
           go-version-file: .go-version
           cache: true
@@ -555,8 +579,9 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
+          persist-credentials: false
           fetch-depth: 0
       - name: The tag must be on main or a release branch
         run: |
@@ -579,7 +604,7 @@ jobs:
   release:
     name: release (${{ matrix.target }})
     if: startsWith(github.ref, 'refs/tags/')
-    needs: [tag-guard, lint, test, integration, integration-podman, hermetic]
+    needs: [tag-guard, lint, test, race, deadcode, integration, integration-podman, hermetic]
     runs-on: ubuntu-latest
     timeout-minutes: 30
     strategy:
@@ -589,18 +614,21 @@ jobs:
           - target: linux-amd64
             goos: linux
             goarch: amd64
-            zig_target: x86_64-linux-gnu
+            zig_target: x86_64-linux-gnu.2.28
           - target: linux-arm64
             goos: linux
             goarch: arm64
-            zig_target: aarch64-linux-gnu
+            zig_target: aarch64-linux-gnu.2.28
           - target: darwin-arm64
             goos: darwin
             goarch: arm64
             zig_target: aarch64-macos.11.0-none
+    # The attestation runs in its own job (`attest`) so the build and
+    # smoke-test steps here never hold OIDC or attestation write authority.
     steps:
-      - uses: actions/checkout@v7
-
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
       - name: Install zig
         run: |
           ZIG_VERSION=0.17.1
@@ -628,7 +656,7 @@ jobs:
           cp .github/stubs/Security.tbd      "$DARWIN/System/Library/Frameworks/Security.framework/"
           cp .github/stubs/libresolv.tbd     "$DARWIN/usr/lib/"
 
-      - uses: actions/setup-go@v7
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7
         with:
           go-version-file: .go-version
           cache: true
@@ -637,20 +665,50 @@ jobs:
         run: |
           echo "BARE_VERSION=${GITHUB_REF_NAME#v}" >> "$GITHUB_ENV"
 
+      - name: Verify the module cache
+        run: |
+          go mod download
+          go mod verify
+          # go mod download can fill a missing go.sum entry; a release must build
+          # exactly the tagged module metadata.
+          git diff --exit-code -- go.mod go.sum
+
       - name: Build release binary
         run: make build-release VERSION="${BARE_VERSION}"
         env:
+          # Fail rather than silently editing go.mod/go.sum during a release.
+          GOFLAGS: -mod=readonly
           GOOS: ${{ matrix.goos }}
           GOARCH: ${{ matrix.goarch }}
           ZIG_TARGET: ${{ matrix.zig_target }}
 
       - name: Validate binary
         run: |
+          set -euo pipefail
           f="agents-sandbox-${{ matrix.target }}"
           test -s "$f"
           # Verify the correct executable format per target via magic header.
           if [ "${{ matrix.goos }}" = "linux" ]; then
             [ "$(od -An -tx1 -N4 "$f" | tr -d ' \n')" = "7f454c46" ]   # \x7fELF
+            # The bundled SDK FFI library needs glibc >= 2.28; assert the launcher
+            # did not silently target a newer floor than the library requires.
+            dynamic_symbols="$(objdump -T "$f")"
+            floor="$(printf '%s\n' "$dynamic_symbols" | grep -o 'GLIBC_[0-9.]*' | sort -Vu | tail -1 || true)"
+            if [ -z "$floor" ]; then
+              echo "::error::could not read a GLIBC requirement from $f" >&2
+              exit 1
+            fi
+            if ! printf '%s\n' "$floor" "GLIBC_2.28" | sort -V -C; then
+              echo "::error::$f requires $floor, above the glibc 2.28 floor the bundled FFI library needs" >&2
+              exit 1
+            fi
+            # zig's external linker strips only when -s reaches it; a regression
+            # here silently ships the symbol table and debug sections.
+            section_headers="$(readelf -S "$f")"
+            if grep -Eq '\.symtab|\.debug_' <<<"$section_headers"; then
+              echo "::error::$f is not stripped; -extldflags=-s did not reach zig's linker" >&2
+              exit 1
+            fi
           else
             [ "$(od -An -tx1 -N4 "$f" | tr -d ' \n')" = "cffaedfe" ]   # Mach-O 64
           fi
@@ -660,27 +718,86 @@ jobs:
           fi
           file "$f"
 
+      - name: Record the artifact digest
+        run: |
+          mkdir -p digest
+          sha256sum "agents-sandbox-${{ matrix.target }}" > "digest/agents-sandbox-${{ matrix.target }}.sha256"
+
       - name: Upload artifact
-        uses: actions/upload-artifact@v7
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: agents-sandbox-${{ matrix.target }}
-          path: agents-sandbox-${{ matrix.target }}
+          path: |
+            agents-sandbox-${{ matrix.target }}
+            digest/agents-sandbox-${{ matrix.target }}.sha256
           if-no-files-found: error
+
+  # The signer is isolated from the build and smoke-test steps: this job runs no
+  # build code. It downloads the exact uploaded artifact, checks it against the
+  # digest recorded during validation, and only then attests it.
+  attest:
+    name: attest (${{ matrix.target }})
+    if: startsWith(github.ref, 'refs/tags/')
+    needs: [release]
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      id-token: write
+      attestations: write
+      artifact-metadata: write
+    strategy:
+      fail-fast: false
+      matrix:
+        target: [linux-amd64, linux-arm64, darwin-arm64]
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          name: agents-sandbox-${{ matrix.target }}
+          path: dist
+      - name: Verify the recorded digest
+        run: |
+          set -euo pipefail
+          binary="dist/agents-sandbox-${{ matrix.target }}"
+          record="dist/digest/agents-sandbox-${{ matrix.target }}.sha256"
+          mapfile -t lines < "$record"
+          if [ "${#lines[@]}" -ne 1 ]; then
+            echo "::error::$record must name exactly one file" >&2
+            exit 1
+          fi
+          read -r recorded_hash recorded_name <<< "${lines[0]}"
+          if [[ ! "$recorded_hash" =~ ^[0-9a-f]{64}$ ]] \
+            || [ "$recorded_name" != "agents-sandbox-${{ matrix.target }}" ]; then
+            echo "::error::$record is not a single well-formed entry for agents-sandbox-${{ matrix.target }}" >&2
+            exit 1
+          fi
+          actual_hash="$(sha256sum "$binary" | cut -d' ' -f1)"
+          if [ "$actual_hash" != "$recorded_hash" ]; then
+            echo "::error::$binary does not match the recorded digest" >&2
+            exit 1
+          fi
+      - name: Attest the validated binary
+        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4
+        with:
+          subject-path: dist/agents-sandbox-${{ matrix.target }}
 
   publish:
     name: publish
     if: startsWith(github.ref, 'refs/tags/')
-    needs: [release]
+    needs: [release, attest]
     runs-on: ubuntu-latest
     timeout-minutes: 15
     permissions:
       contents: write
       pull-requests: write
+      # `gh workflow run` dispatches the docs deploy; a release created with
+      # GITHUB_TOKEN does not itself trigger the `release: published` event.
+      actions: write
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           ref: main
-      - uses: actions/download-artifact@v8
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
         with:
           path: artifacts
       - name: Classify release tag
@@ -714,6 +831,7 @@ jobs:
           cat checksums.txt
 
       - name: Create GitHub Release
+        id: create-release
         uses: softprops/action-gh-release@88b783939ccdbabad21b9a37510aed7fad5f2e60 # v3
         with:
           tag_name: ${{ github.ref_name }}
@@ -721,7 +839,7 @@ jobs:
           generate_release_notes: true
           prerelease: ${{ env.IS_PRERELEASE }}
           files: |
-            artifacts/*/*
+            artifacts/*/agents-sandbox-*
             artifacts/checksums.txt
 
       - name: Bump Homebrew formula
@@ -764,3 +882,22 @@ jobs:
             || echo "An open bump PR already exists; it was updated by the force-push."
           gh pr merge --auto --squash "$branch" \
             || echo "Auto-merge not available for this repo; merge the bump PR manually."
+
+      # Last, and independent of the Homebrew steps: a failed dispatch must not
+      # skip them, and a failed bump must not leave the published Release
+      # without its docs. It dispatches only for a release that was created
+      # successfully -- `!cancelled()` drops the implicit success(), so without
+      # the outcome test a partial create (a published release missing its
+      # files) would still deploy. The positive `IS_PRERELEASE == 'false'` is
+      # the same rule: a missing classification (the classify step failed) must
+      # not dispatch a canary, because pages.yml shares one `concurrency` group
+      # with `cancel-in-progress`, so an eventually-blocked dispatch could
+      # cancel a running stable build.
+      - name: Deploy the docs for this release
+        if: ${{ !cancelled() && steps.create-release.outcome == 'success' && env.IS_PRERELEASE == 'false' }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.ref_name }}
+        # A release created with GITHUB_TOKEN does not trigger the
+        # `release: published` workflow event, so dispatch the docs deploy.
+        run: gh workflow run pages.yml --ref main -f tag="$TAG"

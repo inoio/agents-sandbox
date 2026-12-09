@@ -187,15 +187,28 @@ Required change:
   release), so strip a `+…` suffix before looking for the prerelease hyphen. It is independent of canary eligibility —
   the flag is true for `-rc.N`/`-alpha.N` too.
 - The Homebrew bump steps are skipped for a prerelease tag, so the tap keeps pointing at a full release.
+  The docs dispatch is not one of them: it runs only for a final release (`env.IS_PRERELEASE == 'false'`, so a failed
+  classification dispatches nothing), and it runs after the Homebrew steps with an `!cancelled()` guard, so neither a
+  failed dispatch can block the Homebrew handoff nor a failed bump can leave a published Release without its docs. It
+  also requires `Create GitHub Release` to have succeeded: `!cancelled()` alone drops the implicit `success()`, and a
+  partial create can leave a published release that pages.yml's existence check would accept.
 
 The `release` job already resolves `BARE_VERSION=${GITHUB_REF_NAME#v}` and bakes it into the binary, so a canary reports
 its own version and is comparable; no change is needed there.
 
-Docs publishing falls out of the same classification. `.github/workflows/pages.yml` triggers on `release: published`, on
-`v*` tag pushes, and on manual dispatch, so a canary tag would otherwise stamp the canary version into the footer. Its
-`classify` job resolves the tag (release tag, dispatch input, tag ref, else the newest final release tag) and sets a
-`prerelease` output by the same semver-prerelease-part rule; `build`/`deploy` runs only when that output is not `true`,
-and the guard is unconditional — a manually dispatched prerelease tag is blocked too.
+Docs publishing falls out of the same classification. `.github/workflows/pages.yml` triggers on `release: published` and
+on manual dispatch; a `v*` tag push is deliberately not a trigger, because the site advertises only a published release
+and a tag can exist when the release job or the attest gate failed. Because `publish` creates the Release with
+`GITHUB_TOKEN` (and that token does not trigger `release` workflows), its final step also runs
+`gh workflow run pages.yml --ref main -f tag=<tag>` after creating the Release; the `release: published` trigger
+still covers a release a maintainer publishes by hand. A manual or dispatched tag must be a published final release.
+A canary tag would otherwise stamp the canary version into the footer. Its `classify` job resolves the tag (release
+tag, dispatch input, else the newest published final release tag — for each final tag newest-first, the first whose
+GitHub release exists and is neither draft nor prerelease) and applies that same published/draft/prerelease check to
+an explicitly named tag before setting a `prerelease` output by the semver-prerelease-part rule; `build`/`deploy` runs
+only when that output is not `true`, and the guard is unconditional — a manually dispatched prerelease tag is blocked
+too. Only a missing release (HTTP 404) is skipped or reported as unpublished; any other lookup failure (auth, rate
+limit, network) fails the step with its real error.
 
 Two constraints fall out on the publishing side: canary numbers must increase monotonically per version and a published
 canary tag must never be re-pushed (the check is version-string based, so a moved tag is neither newer nor re-offered),

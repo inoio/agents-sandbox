@@ -232,6 +232,9 @@
 - `research/msb-base64-secret-substitution.md`
   - Description: Verifies against the microsandbox runtime source, model types, SDK, changelog and docs that the secret proxy substitutes a placeholder inside an `Authorization: Basic <base64>` header (decodes, replaces, re-encodes); verdict yes since v0.4.4-v0.4.6, so issue #999's base64 premise is wrong and the real blocker is hook-vs-dockerd ordering.
   - Read If: Answering whether base64/Basic-auth placeholders substitute, working issue #999 (docker login / registry auth from a startup hook), reviewing the "base64 wrapping defeats substitution" claim, or considering a substitution-aware Basic-auth path.
+- `research/release-binary-hardening.md`
+  - Description: Sourced survey of pre-release hardening for the Go release binaries — what `-trimpath`/`-buildvcs`/`-s -w`/build-id actually do (and do not do), why Go ignores `SOURCE_DATE_EPOCH`, why CGO caps reproducibility, why the SDK's FFI `.so` sets the glibc 2.28 floor, and verdicts on attestation, SBOM, signing, `go mod verify`, and reproducible-build checks.
+  - Read If: Changing the `build-release` flags or `release`/`publish` workflow jobs; adding provenance attestation, an SBOM, tag signing, or a reproducible-build check; deciding the Zig glibc target; or answering whether a release-binary property (reproducibility, `netgo`, static linking) is achievable.
 - `research/greptile-oss-program-alternatives.md`
   - Description: Verifies Greptile's open-source program terms (the reported 300→100 credits/month change), surveys AI code-review alternatives for open source projects, and gives a CodeRabbit-vs-Greptile head-to-head (approach, OSS terms, pricing, accuracy, fit).
   - Read If: Evaluating Greptile's open-source terms or credit change, comparing CodeRabbit vs Greptile, choosing an AI code reviewer for this repo, or replacing/adding a reviewer bot; for the adopted setup, see `guides/ai-code-review.md`.
