@@ -102,16 +102,23 @@ func canReplaceCredentialPaths(params SanitizeParams) bool {
 }
 
 // replaceCredentialPaths parses content once, rewrites the scalar at each
-// credential's path, and encodes the tree. A path that does not hold the
-// credential's value, a refused document, or an encode failure reports false:
-// the caller refuses the file rather than substitute elsewhere.
+// credential's path, and encodes the tree. Identical records for one path — the
+// same value and binding reached through two classifications — are coalesced, so
+// only one replacement is attempted. A conflicting record for one path, a path
+// that does not hold the credential's value, a refused document, or an encode
+// failure reports false: the caller refuses the file rather than substitute
+// elsewhere.
 func replaceCredentialPaths(content []byte, params SanitizeParams) (string, bool) {
+	credentials, ok := coalesceCredentialsByPath(params.Credentials)
+	if !ok {
+		return "", false
+	}
 	format, _ := configdecode.FormatFor(params.Path)
 	document, err := configdecode.ParseTransfer(format, content, len(content))
 	if err != nil {
 		return "", false
 	}
-	for _, credential := range params.Credentials {
+	for _, credential := range credentials {
 		if credential.EnvVar == "" || (params.AllowedEnvVars != nil && !params.AllowedEnvVars[credential.EnvVar]) {
 			return "", false
 		}
@@ -121,10 +128,51 @@ func replaceCredentialPaths(content []byte, params SanitizeParams) (string, bool
 		}
 	}
 	encoded, err := configdecode.Encode(document)
-	if err != nil {
-		return "", false
+	return string(encoded), err == nil
+}
+
+// coalesceCredentialsByPath groups credentials by decoded path. One record per
+// path is kept; a second record for the same path is accepted only when its
+// value and binding match, so repeated classification of one node replaces it
+// once. A path with conflicting records reports false, and the caller refuses.
+func coalesceCredentialsByPath(credentials []Credential) ([]Credential, bool) {
+	coalesced := make([]Credential, 0, len(credentials))
+	indexByPath := make(map[string]int, len(credentials))
+	for _, credential := range credentials {
+		key := credentialPathKey(credential.Path)
+		index, seen := indexByPath[key]
+		if !seen {
+			indexByPath[key] = len(coalesced)
+			coalesced = append(coalesced, credential)
+			continue
+		}
+		if !sameCredentialBinding(coalesced[index], credential) {
+			return nil, false
+		}
 	}
-	return string(encoded), true
+	return coalesced, true
+}
+
+// credentialPathKey encodes a path unambiguously: a length prefix per segment
+// keeps a segment containing a separator from colliding with another path.
+func credentialPathKey(path []string) string {
+	var builder strings.Builder
+	for _, segment := range path {
+		builder.WriteString(strconv.Itoa(len(segment)))
+		builder.WriteByte(':')
+		builder.WriteString(segment)
+	}
+	return builder.String()
+}
+
+// sameCredentialBinding reports whether two records at one path name the same
+// replacement: the value it holds, the env-var name, and the hosts and header
+// field the credential is scoped by.
+func sameCredentialBinding(a, b Credential) bool {
+	return a.Value == b.Value &&
+		a.EnvVar == b.EnvVar &&
+		a.Field == b.Field &&
+		slices.Equal(a.Hosts, b.Hosts)
 }
 
 // replaceTransferScalar sets the string at path to replacement when it currently
