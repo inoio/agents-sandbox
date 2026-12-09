@@ -81,7 +81,9 @@
 `internal/modelsdev/gen/extract_test.go`, fixture JSON shaped like `models.dev/api.json` (`{"<id>": {"npm": "...", "api": "https://api.example.com/v1", "models": {"<model>": {"family": "..."}}}}`):
 
 - `TestExtractKeepsOnlyPolicyFields`: output parses as a catalogue; the provider's `NPM`, `APIHost`, `APIPath`, model ids and families are kept; a price, a display name, and a limit in the fixture are absent from the output bytes.
-- `TestExtractRejectsANonHTTPSAPIURL`: a provider whose `api` is `http://` or unparseable fails with an error naming the provider id.
+- `TestExtractRejectsANonLoopbackHTTPAPIURL`: a provider whose `api` is a non-loopback `http://` URL, or is unparseable, fails with an error naming the provider id.
+- `TestExtractAcceptsALoopbackHTTPAPIURL`: `http://localhost:1234/v1` yields `APIHost` `localhost:1234` and `APIPath` `/v1`; `http://127.0.0.1:1234` and `http://[::1]:1234` are accepted too.
+- `TestExtractDropsATemplatedAPIURL`: a provider whose `api` is `https://${HOST}/v1`, or whose path carries `${TENANT}`, keeps the provider with its models, families, and `npm`, sets `APIHost`/`APIPath` empty, and does not fail the feed.
 - `TestExtractIsDeterministic`: two runs over the same fixture produce identical bytes (providers and models sorted).
 - `TestExtractRecordsProvenance`: the output's `source`, `fetchedAt`, and `sourceSha256` equal the arguments.
 
@@ -92,7 +94,7 @@ Expected: build failure, `undefined: Extract`.
 
 - [ ] **Step 3: Implement `Extract` and the generator `main`**
 
-`Extract` decodes the upstream document into `map[string]struct{NPM string; API string; Models map[string]struct{Family string}}`, validates each `api` as an absolute `https` URL (empty allowed), keeps `Host` and the cleaned `Path`, sorts ids, and marshals the `Catalogue` with two-space indentation. `main` reads `-source` (default `https://models.dev/api.json`), `-out` (default `internal/modelsdev/data/catalogue.json`), fetches over HTTPS, hashes the body with SHA-256, calls `Extract` with `time.Now().UTC()`, and writes the file with `0o644`.
+`Extract` decodes the upstream document into `map[string]struct{NPM string; API string; Models map[string]struct{Family string}}`, validates each `api` (empty allowed), keeps `Host` and the cleaned `Path`, sorts ids, and marshals the `Catalogue` with two-space indentation. `api` validation accepts `https://` as today and `http://` only when the host is loopback (`net.ParseIP(host).IsLoopback()` for `127.0.0.1`/`::1`, or the host `localhost`); an unparseable URL and a non-loopback `http://` URL fail with the provider id named. models.dev publishes loopback `http://` endpoints for local model servers (e.g. `lmstudio`) and templated URLs, so a URL containing `{` or `}` is not parsed: it contributes no host and no path — the provider keeps its models, families, and `npm` with `APIHost`/`APIPath` empty — and does not fail the feed. This matches Task 0 D1 ("templated URLs contribute nothing"). `main` reads `-source` (default `https://models.dev/api.json`), `-out` (default `internal/modelsdev/data/catalogue.json`), fetches over HTTPS, hashes the body with SHA-256, calls `Extract` with `time.Now().UTC()`, and writes the file with `0o644`.
 
 - [ ] **Step 4: Add the make target and generate the pinned file**
 
@@ -492,8 +494,8 @@ git commit -m "feat(readback): replace credentials and resolve references in the
 **Files:**
 - Create: `internal/learnpatterns/patterns.go`
 - Create: `internal/learnpatterns/patterns_test.go`
-- Modify: `internal/viperconfig/validate.go` (validate pattern entries on load)
-- Test: `internal/learnpatterns/patterns_test.go`, `internal/viperconfig/validate_test.go`
+- Modify: `internal/viperconfig/load_test.go` (project-layer entries must not fail loading)
+- Test: `internal/learnpatterns/patterns_test.go`, `internal/viperconfig/load_test.go`
 
 **Interfaces:**
 - Consumes: `keypattern.Compile` (Task 2); `configpaths.ConfigScopes`; `configdecode.FindFile`/`DecodeFile`; `viperconfig.WriteSettingAt`.
@@ -519,22 +521,22 @@ git commit -m "feat(readback): replace credentials and resolve references in the
 - `TestLoadRejectsAnInvalidPattern`: `"**"` produces a diagnostic and is not in `Patterns`.
 - `TestLoadIgnoresAProjectEntryAndDiagnoses`: the project scope's entry never becomes a pattern; one diagnostic names the project scope.
 - `TestAppendWritesThePerSlugUserScope`: `Append` adds `learn.safe-key-patterns.<agent>` to the per-slug config file and does not duplicate an existing entry.
-- `TestAppendRejectsAnUncompilablePattern`: `Append` with `"**"` returns an error and writes nothing.
+- `TestAppendRejectsAnUncompilablePattern`: `Append` with `"**"` returns an error naming the harness key and writes nothing; the error does not echo the raw pattern.
 
-`internal/viperconfig/validate_test.go`: `TestValidateRefusesAnInvalidSafeKeyPattern` — a loaded config whose `learn.safe-key-patterns.opencode2` holds `"**"` fails validation with the key named and no pattern value echoed.
+`internal/viperconfig/load_test.go`: `TestProjectSafeKeyPatternDoesNotFailLoading` — a project-scope `learn.safe-key-patterns.opencode2: ["**"]` loads successfully with learn mode on and with it off, and `learnpatterns.Load` ignores the project entry with a diagnostic, so it never authorizes a path. Validation does not run on the merged config, which cannot tell the project layer it must ignore from a user layer; validating there would fail every launcher command on a project entry that the tier already drops.
 
 - [ ] **Step 2: Run the tests to verify they fail**
 
-Run: `go test ./internal/learnpatterns ./internal/viperconfig -run 'TestLoad|TestAppend|TestValidateRefusesAnInvalidSafeKeyPattern' -v`
+Run: `go test ./internal/learnpatterns ./internal/viperconfig -run 'TestLoad|TestAppend|TestProjectSafeKeyPattern' -v`
 Expected: build failure, `undefined: Load`.
 
 - [ ] **Step 3: Implement the tier store**
 
-`Load` iterates `configpaths.ConfigScopes(paths, slug)`, reads each scope's `config.<ext>` through `configdecode.FindFile`/`DecodeFile`, and reads the nested `learn.safe-key-patterns.<agent>` list. A generic-user or per-slug-user entry compiles into `Patterns`; a project-scope entry is dropped with one diagnostic; an invalid entry is dropped with a diagnostic naming the scope and the raw pattern. `Append` compiles every raw pattern first, reads the per-slug scope's current list, appends the new ones without duplicates, and writes through `viperconfig.WriteSettingAt(scope.Dir, []string{"learn", "safe-key-patterns", agentName}, merged)`.
+`Load` iterates `configpaths.ConfigScopes(paths, slug)`, reads each scope's `config.<ext>` through `configdecode.FindFile`/`DecodeFile`, and reads the nested `learn.safe-key-patterns.<agent>` list. A generic-user or per-slug-user entry compiles into `Patterns`; a project-scope entry is dropped with one diagnostic; an invalid user entry is dropped with a diagnostic naming the scope and the raw pattern, and never authorizes a path. `Append` compiles every raw pattern first, reads the per-slug scope's current list, appends the new ones without duplicates, and writes through `viperconfig.WriteSettingAt(scope.Dir, []string{"learn", "safe-key-patterns", agentName}, merged)`. A pattern `Append` cannot compile is rejected before any write, with an error that names the harness key and omits the raw pattern.
 
-- [ ] **Step 4: Validate on load**
+- [ ] **Step 4: Validate the user scope, not the merged config**
 
-`validate.go` reads `learn.safe-key-patterns` (a map of harness name to list) and fails with `learn.safe-key-patterns.<harness>: <entry> is not a valid path pattern` for any entry `keypattern.Compile` rejects. The message never echoes a config value: only the key and the pattern text.
+Validation happens where the scope is known, not in `viperconfig`'s `NewResolver`/`validate`. `learnpatterns.Load` validates each user-scope entry and drops an invalid one with its diagnostic; `Append` rejects an uncompilable pattern before writing. `validate.go` does not validate `learn.safe-key-patterns`: it runs on the merged viper config, which includes the project layer that `Load` must ignore, and it runs for every launcher command even when learn mode is off — so a project entry like `["**"]` must not fail launcher config loading. The consequence is that an invalid user entry is dropped with a diagnostic and never authorizes a path; it does not fail the whole launcher config for unrelated commands.
 
 - [ ] **Step 5: Run the tests to verify they pass**
 
@@ -544,7 +546,7 @@ Expected: PASS.
 - [ ] **Step 6: Commit**
 
 ```bash
-git add internal/learnpatterns internal/viperconfig/validate.go internal/viperconfig/validate_test.go
+git add internal/learnpatterns internal/viperconfig/load_test.go
 git commit -m "feat(learn): add the user-authorized path tier (#849)"
 ```
 
@@ -566,12 +568,22 @@ git commit -m "feat(learn): add the user-authorized path tier (#849)"
   type DeclareOffer struct {
       Agent    string
       HostPath string
-      Paths    [][]string // the declarable refusals, rendered locations
+      // Paths are display-only: the declarable refusals' rendered locations,
+      // e.g. ["mcp", "<key 1>"]. Use Pattern for the pattern to append.
+      Paths   [][]string
+      decoded [][]string // decoded key paths, parallel to Paths
   }
+  // Pattern returns the exact dot-joined path pattern for the Paths entry at
+  // index; ok is false for an out-of-range index. The rendered "<key N>" in
+  // Paths cannot match the decoded document, so the appended pattern comes
+  // from here, not from Paths.
+  func (o DeclareOffer) Pattern(index int) (pattern string, ok bool)
   type SeedOptions struct {
       Patterns []keypattern.Pattern
       // Declare runs the point-of-refusal offer. nil means non-interactive: it
-      // writes no pattern and does not re-walk.
+      // writes no pattern and does not re-walk. On acceptance, append
+      // offer.Pattern(i) for each accepted entry, not offer.Paths, so the
+      // re-walk matches the decoded paths.
       Declare func(DeclareOffer) (raw []string, accepted bool)
   }
   func SeedFromHost(f Facts, paths configpaths.ConfigPaths, hostHome string, opts SeedOptions) (SeedResult, error)
@@ -587,8 +599,8 @@ git commit -m "feat(learn): add the user-authorized path tier (#849)"
 - `TestSeedSkipsABenignConfigJSON`: a `config.json` holding only `$schema` is reported as skipped while `opencode.jsonc` installs; O3 refuses the unit only for a fixed-group member.
 - `TestSeedRefusesAV1V2PairSplitAcrossTheUnit`: `permission` in `opencode.json` and `permissions` in `opencode.jsonc` refuse the unit as `ambiguous-document`.
 - `TestSeedRequiresAPreexistingReferenceDeclaration`: an `opencode.jsonc` whose only reference is a pre-existing `${EXISTING}` refuses until a compatible user-scope declaration exists; with one it installs and writes no new secret.
-- `TestSeedOffersToDeclareOnlyUnsupportedPaths`: a local `mcp` server yields a `DeclareOffer` naming `mcp.<key 1>`; an `excluded-path` refusal yields no offer.
-- `TestSeedWritesTheDeclaredPatternOnAcceptanceAndReWalks`: an accepting `Declare` gets the pattern appended to the per-slug scope, and the same run then installs the file.
+- `TestSeedOffersToDeclareOnlyUnsupportedPaths`: a local `mcp` server named `srv` yields a `DeclareOffer` whose `Paths[0]` is `mcp.<key 1>` (display) while `Pattern(0)` is `mcp.srv` (the decoded path); an `excluded-path` refusal yields no offer.
+- `TestSeedWritesTheDeclaredPatternOnAcceptanceAndReWalks`: an accepting `Declare` gets `mcp.srv` — the decoded pattern, not the rendered `mcp.<key 1>` — appended to the per-slug scope, and the same run then installs the file.
 
 `cmd/agents-sandbox/cli_cli_test.go`: `TestCLISeedRunsTheDeclareOfferOnlyInteractively` — an interactive first run prompts once and a non-interactive run does not.
 
@@ -599,7 +611,7 @@ Expected: build failure, `unknown field opts`.
 
 - [ ] **Step 3: Replace sanitization with the transfer**
 
-`prepareHostFile` calls `readback.Transfer` with `Direction: TransferSeed`, the resolved patterns, and the declared env vars (from `envsecret` across user scopes). It stores `TransferResult` in `preparedFile`; `placeholderStaticValues` and the `readback.ClassifyConfigContent` pre-check are removed here (the transfer classifies). `seedCandidates` treats the harness's merged names as one unit. `config.json` is a member even though the launcher merges no snippet by its name: it is unseeded, and it refuses the unit only when it holds a path the policy marks `CompareExact`/`CompareOrderedGroup` (O3's "holding G4-class content"); a benign `config.json` is reported and skipped. The unit pass parses each member and refuses the unit as `ambiguous-document` when the v1 and v2 spellings of one pair are split across files. `admit` decides every name in `TransferResult.Dependencies`, not the credential list, so a pre-existing reference needs its declaration like an introduced one. When any member refuses, `installHostFile` skips the whole unit with `Render`. The declare offer runs after the prepare pass: if every refusal for a file is `unsupported-path`, call `opts.Declare`; on acceptance `learnpatterns.Append` then re-prepare that file once.
+`prepareHostFile` calls `readback.Transfer` with `Direction: TransferSeed`, the resolved patterns, and the declared env vars (from `envsecret` across user scopes). It stores `TransferResult` in `preparedFile`; `placeholderStaticValues` and the `readback.ClassifyConfigContent` pre-check are removed here (the transfer classifies). `seedCandidates` treats the harness's merged names as one unit. `config.json` is a member even though the launcher merges no snippet by its name: it is unseeded, and it refuses the unit only when it holds a path the policy marks `CompareExact`/`CompareOrderedGroup` (O3's "holding G4-class content"); a benign `config.json` is reported and skipped. The unit pass parses each member and refuses the unit as `ambiguous-document` when the v1 and v2 spellings of one pair are split across files. `admit` decides every name in `TransferResult.Dependencies`, not the credential list, so a pre-existing reference needs its declaration like an introduced one. When any member refuses, `installHostFile` skips the whole unit with `Render`. The declare offer runs after the prepare pass: if every refusal for a file is `unsupported-path`, build a `DeclareOffer` whose `Paths` holds the rendered locations for display and whose unexported `decoded` holds the corresponding decoded key paths, then call `opts.Declare`. On acceptance, build the appended patterns from `offer.Pattern(index)` over the accepted entries — the decoded paths, not the rendered `Paths` — because the display `<key N>` cannot match the decoded document; pass them to `learnpatterns.Append`, then re-prepare that file once.
 
 - [ ] **Step 4: Run the tests to verify they pass**
 
