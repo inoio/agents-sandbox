@@ -360,6 +360,86 @@ func TestPressureWatcherDeliversEverySample(t *testing.T) {
 	}
 }
 
+// recordingHook collects delivered samples; it runs on the watcher goroutine,
+// so callers serialise through its mutex.
+type recordingHook struct {
+	mu       sync.Mutex
+	samples  []*msb.Metrics
+	delivery chan struct{}
+	once     sync.Once
+}
+
+func (r *recordingHook) record(m *msb.Metrics) {
+	r.mu.Lock()
+	r.samples = append(r.samples, m)
+	r.mu.Unlock()
+	r.once.Do(func() { close(r.delivery) })
+}
+
+func (r *recordingHook) snapshot() []*msb.Metrics {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return append([]*msb.Metrics(nil), r.samples...)
+}
+
+// TestPressureWatcherDeliversPolledSamples pins that the callback also fires on
+// the polling fallback, the supervisor's only sample source when the stream is
+// unavailable.
+func TestPressureWatcherDeliversPolledSamples(t *testing.T) {
+	stubPressureWatchInterval(t)
+	sample := &msb.Metrics{MemoryBytes: 950 << 20, MemoryLimitBytes: 1000 << 20}
+	sb := &countingMetricsSandbox{
+		MockSandbox: &msbtest.MockSandbox{
+			MetricsResult:    sample,
+			MetricsStreamErr: errors.New("no metrics slot"),
+		},
+		firstSample: make(chan struct{}),
+	}
+	hook := &recordingHook{delivery: make(chan struct{})}
+
+	stop := startPressureWatcher(context.Background(), sb, pressure.DefaultThreshold(), hook.record)
+	select {
+	case <-hook.delivery:
+	case <-time.After(time.Second):
+		t.Fatal("the callback was not called for a polled sample")
+	}
+	if summary := stop(); !summary.Tripped {
+		t.Fatalf("summary = %+v, want the polled tripped sample", summary)
+	}
+	if got := hook.snapshot(); len(got) == 0 || got[0] != sample {
+		t.Fatalf("callback samples = %v, want the polled snapshot delivered", got)
+	}
+}
+
+// TestPressureWatcherDoesNotDeliverNilSnapshot pins the hook's contract that it
+// only ever sees a non-nil sample: a poll that reads (nil, nil) folds nothing
+// and delivers nothing, mirroring the stream path's treatment of a nil snapshot.
+func TestPressureWatcherDoesNotDeliverNilSnapshot(t *testing.T) {
+	stubPressureWatchInterval(t)
+	hook := &recordingHook{delivery: make(chan struct{})}
+	sb := &countingMetricsSandbox{
+		MockSandbox: &msbtest.MockSandbox{
+			MetricsResult:    nil,
+			MetricsStreamErr: errors.New("no metrics slot"),
+		},
+		firstSample: make(chan struct{}),
+	}
+
+	stop := startPressureWatcher(context.Background(), sb, pressure.DefaultThreshold(), hook.record)
+	<-sb.firstSample
+	select {
+	case <-hook.delivery:
+		t.Fatalf("callback received %v, want no delivery for a nil snapshot", hook.snapshot())
+	case <-time.After(20 * time.Millisecond): //testenv:allow a negative assertion: a nil poll must never be delivered
+	}
+	if summary := stop(); summary.MinHeadroomFraction != 1.0 {
+		t.Fatalf("summary = %+v, want untripped 1.0", summary)
+	}
+	if got := hook.snapshot(); len(got) != 0 {
+		t.Fatalf("callback samples = %v, want none for nil snapshots", got)
+	}
+}
+
 // TestPressureWatcherFallsBackToPollingOnOpenError pins that a stream that
 // cannot start still observes through the polling fallback.
 func TestPressureWatcherFallsBackToPollingOnOpenError(t *testing.T) {
