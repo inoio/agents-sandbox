@@ -314,7 +314,7 @@ git commit -m "feat(keypattern): add the user path-pattern matcher (#849)"
 - `TestTransferCollectsEveryRefusal`: two unreviewed paths yield two `unsupported-path` refusals, in document order.
 - `TestTransferRendersDynamicKeysPerDocument`: unnamed keys render `<key 1>`, `<key 2>`, … in document order across the whole document, so a key under a later parent continues the numbering.
 - `TestTransferRefusesAnUnknownEmptyContainer`: an empty object/array at an unnamed path refuses; at an allowed path it is allowed.
-- `TestTransferAuthorizesAContainerWithItsChildren`: `mcp.srv` (an object) is admitted by `mcp.**` even though the policy marks the container unreviewed, and each child is still walked and must match the pattern too; `mcp.*` alone does not clear the container.
+- `TestTransferAuthorizesAContainerWithItsChildren`: `mcp.srv` (an object) is admitted by `mcp.**` even though the policy marks the container unreviewed, and each child is still walked and must match the pattern too; with `mcp.*` alone the container `mcp.srv` matches and clears, but `mcp.srv.command` does not, so the document still refuses.
 - `TestTransferAdmitsOnlyUnsupportedPathsForTheTier`: a credential-bearing refusal and a domain refusal stay refused with the tier present; only `unsupported-path` leaves are admitted and listed in `Approved`.
 - `TestTransferRefusesASecretShapedValueUnderAUserPath`: `mcp.srv.command = ["curl", "-H", "Authorization: Bearer …"]` refuses even with `mcp.**` declared.
 - `TestTransferRefusesASecretShapedKeyUnderAUserContainer`: `{"settings":{"apiKey":{}}}` with `settings` and `settings.apiKey` declared refuses as `excluded-path`; the empty object has no leaf, so the container's member keys must be shape-checked before it clears.
@@ -329,7 +329,7 @@ Expected: build failure, `undefined: Transfer`.
 
 - [ ] **Step 3: Implement the walker and decisions**
 
-`Transfer` resolves `PolicyFor(req.Agent)`. With a policy, it refuses a policy-unsupported file as `unsupported-file`. Without one it runs tier-only: `Automatic` is false, the known formats are file-supported, every path is `Unreviewed`, and only a matching user pattern can authorize an entry. Either way it calls `configdecode.ParseTransfer` and walks the tree in document order. Every object member and container asks `DecidesContainer` then `Decides`; a `Refuse`/`Unreviewed` appends a refusal; `StaticCredential` records the location for Task 5; `AuthorizedReference` records the reference and its name. The tier is applied during the walk: an `Unreviewed` leaf becomes `Approved` when a pattern matches its path, and an `Unreviewed` container is cleared only when a pattern matches the container's path — its member keys are checked first and its children are still walked, each authorized on its own. A leaf that carries a reference (`${…}`, `{env:…}`, `{file:…}`, or an unterminated opening) stays `unauthorized-reference` even when a pattern matches; the tier admits paths, never references (G1). The shape rules (secret-shaped key or value, credential header or connection string, env/header table entry) run on every leaf and every member key of a cleared container, whether the leaf was authorized by a reviewed policy or by the tier; a recognizable credential refuses as `excluded-path`. A refusal's `Location` is rendered at the moment it is recorded — statically named segments stay literal, every other segment is `<key N>` from one document-level counter — so raw decoded key text never reaches `Render`, a log, or a finding. After the walk it collects `Dependencies` from every reference in the encoded content, introduced or pre-existing, and encodes only when `len(Refusals) == 0`.
+`Transfer` resolves `PolicyFor(req.Agent)`. With a policy, it refuses a policy-unsupported file as `unsupported-file`. Without one it runs tier-only: `Automatic` is false, the known formats are file-supported, every path is `Unreviewed`, and only a matching user pattern can authorize an entry. Either way it calls `configdecode.ParseTransfer` and walks the tree in document order. Every object member and container asks `DecidesContainer` then `Decides`; a `Refuse`/`Unreviewed` appends a refusal; `StaticCredential` records the location for Task 5; `AuthorizedReference` records the reference and its name. The tier is applied during the walk: an `Unreviewed` leaf becomes `Approved` when a pattern matches its path, and an `Unreviewed` container is cleared only when a pattern matches the container's path — its member keys are checked first and its children are still walked, each authorized on its own. A leaf or member key that carries a reference (`${…}`, `{env:…}`, `{file:…}`, or an unterminated opening) stays `unauthorized-reference` even when a pattern matches; the tier admits paths, never references (G1). The shape rules (secret-shaped key or value, credential header or connection string, env/header table entry) run on every leaf and every member key of a cleared container, whether authorized by a reviewed policy or by the tier; a recognizable credential refuses as `excluded-path`. Two exemptions keep the authorized transform possible: a leaf whose policy decision is `StaticCredential` is skipped by the shape rules because Task 5 replaces it, and the member key of such a path is skipped because the policy names it. A refusal's `Location` is rendered at the moment it is recorded — statically named segments stay literal, every other segment is `<key N>` from one document-level counter — so raw decoded key text never reaches `Render`, a log, or a finding. After the walk it collects `Dependencies` from every reference in the encoded content, introduced or pre-existing, and encodes only when `len(Refusals) == 0`.
 
 - [ ] **Step 4: Implement the refusal rendering**
 
@@ -602,7 +602,7 @@ git commit -m "feat(firstrun): seed opencode2 through the strict transfer (#849)
 - Modify: `internal/sandbox/analyser/managed_config.go`, `internal/sandbox/analyser/finding.go`, `internal/sandbox/analyser/apply.go`
 - Modify: `internal/sandbox/learn/analyse.go`, `internal/sandbox/learn/prompt.go`
 - Modify: `.operator-shared/specs/state/state-model.md` (the additive `LearnSession` fields)
-- Test: `internal/configmerge/layers_test.go`, `transfer_writeback_test.go`, `analyser/managed_config_test.go`, `analyser/apply_test.go`, `learn/analyse_test.go`, `session/run_test.go`, `cmd/agents-sandbox/cli_config_test.go`
+- Test: `internal/configmerge/layers_test.go`, `transfer_writeback_test.go`, `analyser/managed_config_test.go`, `analyser/apply_test.go`, `learn/analyse_test.go`, `learn/prompt_test.go`, `session/run_test.go`, `cmd/agents-sandbox/cli_config_test.go`
 
 **Interfaces:**
 - Consumes: `Transfer` (Tasks 3–5); `configmerge`; `reprovision.ResolveConfigSource` (primary vs legacy config dir); `learnpatterns.Load`.
@@ -627,15 +627,18 @@ git commit -m "feat(firstrun): seed opencode2 through the strict transfer (#849)
   func ManagedConfigLayersFor(agentName, configSlug string) (ManagedConfigLayers, error)
 
   // package learn
-  // AgentConfigSnapshot is the merged config the launcher provisioned at start,
-  // captured before the agent could edit the VM home (O1).
+  // AgentConfigSnapshot is the launcher content the run provisioned as the
+  // agent's main config (merged snippets, or the host drop-in fallback),
+  // captured before the agent could edit the VM home (O1). Content holds no raw
+  // credential: classified literals are placeholders before it is persisted.
   type AgentConfigSnapshot struct {
       Path    string
       Content []byte
   }
   // Analysis and FinishInput gain AgentConfig AgentConfigSnapshot.
-  // state.LearnSession gains AgentConfigPath string: the snapshot is stored as a
-  // file beside the learn artefact, not inlined in state.yaml.
+  // state.LearnSession gains AgentConfigPath string: the sanitized snapshot is
+  // stored as an owner-only file beside the learn artefact and deleted with the
+  // record, not inlined in state.yaml.
 
   // package readback
   // CompareManagedEffect compares the candidate's original document (before
@@ -685,7 +688,8 @@ git commit -m "feat(firstrun): seed opencode2 through the strict transfer (#849)
 `analyser/managed_config_test.go`: `TestManagedConfigUsesTheStrictTransfer`, `TestManagedConfigConsentFindingIsNeverAcceptedBySaveAll`, `TestManagedConfigPrunesAHigherLayerKey`, `TestManagedConfigPruneLeavesNoFinding`, `TestManagedConfigConsentFindingsPrecedeTheMainFinding`, `TestManagedConfigPreexistingReferenceRequiresDeclaration`.
 `analyser/apply_test.go`: `TestApplyNeverAcceptsAConsentFindingUnderSaveAll`.
 `learn/analyse_test.go`: `TestAnalysisUsesTheRecordedBaselineOnReplay`, `TestAnalysisPassesThePatterns`.
-`session/run_test.go`: `TestRunLearnPassesTheProvisionedAgentConfigSnapshot`.
+`session/run_test.go`: `TestRunLearnPassesTheProvisionedAgentConfigSnapshot`, `TestRunLearnSnapshotUsesTheHostDropInFallback`.
+`learn/prompt_test.go`: `TestPreserveForReplayWritesNoCredentialLiteral` (the snapshot holds the placeholder, not the literal, and is `0o600`), `TestPreserveForReplayDropsAnUnclassifiableSecretBaseline` (path recorded empty), `TestConsumingTheRecordDeletesTheSnapshot`.
 
 - [ ] **Step 3: Run the tests to verify they fail**
 
@@ -694,7 +698,7 @@ Expected: build failure, `undefined: BuildLayers`.
 
 - [ ] **Step 4: Implement the layered merge and the recorded baseline**
 
-`BuildLayers` reuses `scanSnippets`' per-file decode and merge order, substituting the candidate in its layer and recording the owning layer per decoded key path. `reprovision.ManagedConfigLayersFor` resolves the agent's snippet pattern and agent-config dirs through `ResolveConfigSource` (primary or legacy dir), not raw `ConfigScopes`; the project layer is absent when `WithProjectLayer` is off. The baseline is not rescanned: `prepare.Session` exposes the merged config `prepare` already loaded (`reprovision.ConfigFiles.Merged`/`MergedPath`), `session.Run` passes it in `learn.FinishInput.AgentConfig`, `learn.PreserveForReplay` writes it as a file beside the learn artefact and records that path in `state.LearnSession.AgentConfigPath`, and `runConfigLearn` reads the file into `Analysis`. `reprovision.ManagedConfigEffect` implements `ManagedEffect`: `Baseline` returns the snapshot, `Proposed` folds the candidate into the current layers. An empty snapshot means first write-back (O1). `learn.analyse` loads the tier with `var loadPatterns = learnpatterns.Load` and passes both to `ManagedConfigFacts`.
+`BuildLayers` reuses `scanSnippets`' per-file decode and merge order, substituting the candidate in its layer and recording the owning layer per decoded key path. `reprovision.ManagedConfigLayersFor` resolves the agent's snippet pattern and agent-config dirs through `ResolveConfigSource` (primary or legacy dir), not raw `ConfigScopes`; the project layer is absent when `WithProjectLayer` is off. The baseline is not rescanned: `prepare.Session` exposes the launcher content `prepare` already computed — a new `(*reprovision.ConfigFiles).ProvisionedMainConfig()` returning `mainConfigContent()` (merged snippets, or the host drop-in fallback when no snippet exists) with `MergedPath` — `session.Run` passes it in `learn.FinishInput.AgentConfig`, and the live run compares against it in memory. For replay, the snapshot is persisted only after the same credential transform the transfer uses: every classified credential literal is replaced by its placeholder, references stay, and a secret-shaped value the transform cannot classify makes the snapshot unavailable (recorded as empty, so replay uses first-write-back semantics). The sanitized file is written `0o600` beside the learn artefact, `state.LearnSession.AgentConfigPath` records it, and consuming the record deletes it with the artefact. `runConfigLearn` reads it into `Analysis`; an empty path means no baseline. `reprovision.ManagedConfigEffect` implements `ManagedEffect`: `Baseline` returns the snapshot, `Proposed` folds the candidate into the current layers. An empty snapshot means first write-back (O1). `learn.analyse` loads the tier with `var loadPatterns = learnpatterns.Load` and passes both to `ManagedConfigFacts`.
 
 - [ ] **Step 5: Implement G4, D8, and D9 over the merged effect**
 
