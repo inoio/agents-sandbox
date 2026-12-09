@@ -115,12 +115,13 @@ when the image is built, so every dev VM from one build shares the id. Under the
 without one, such as the `debian:forky-slim` base, has no id either. A harness on an older plugin, such as
 opencode-v2 2.3.0, applies its own rules to the same id.
 
-The dev VM does not seed `settings.json`. The file is user state on the home volume, the two versions differ
-in one passage, and a seeding path would have to track a schema that operator-helper owns. To pin v2.1 in a
-VM, write the snippet above to `settings.json` in `~/.operator`. operator-helper rewrites a parseable file
-without unknown keys and wrongly typed values, so `"beta": "true"` (a string) is dropped and the rollout
-applies. It leaves an unparseable file untouched, uses the default settings, adds a warning to every session's
-preamble, and reports `Settings: Error` in `operator-helper memory check`.
+The dev VM does not seed `settings.json`, and a missing file is normal: `operator-helper memory check` neither
+creates nor reports it. The file is user state on the home volume, the two versions differ in one passage, and a
+seeding path would have to track a schema that operator-helper owns. To pin v2.1 in a VM, write the snippet
+above to `settings.json` in `~/.operator`. operator-helper rewrites a parseable file without unknown keys and
+wrongly typed values, so `"beta": "true"` (a string) is dropped and the rollout applies. It leaves an
+unparseable file untouched, uses the default settings, adds a warning to every session's preamble, and reports
+`Settings: Error` in `operator-helper memory check`.
 
 ## Running the msb suites in this VM
 
