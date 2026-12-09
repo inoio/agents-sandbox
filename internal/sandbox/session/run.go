@@ -733,16 +733,20 @@ func stopSupervision(
 }
 
 // logSupervisorOutcome reports what the memory supervisor did at verbose level,
-// outside the attach's terminal ownership: each confirmed step, the stop reason,
-// and whether the host guard applied. The ceiling stop names both the grown-to
-// value and the ceiling, so starting at the ceiling and growing to it read
-// differently.
+// outside the attach's terminal ownership: each confirmed step, whether the host
+// guard applied or skipped a step, and the stop reason. A host skip does not end
+// supervision, so it is reported independently of the stop reason. The ceiling
+// stop without growth states the ceiling only, since the live limit can sit
+// above it; a ceiling reached by growing names the grown-to value too.
 func logSupervisorOutcome(outcome autogrow.Outcome, ui termio.Logger) {
 	for _, step := range outcome.Steps {
 		ui.Verbosef("memory auto-grow: %d MiB to %d MiB", step.FromMiB, step.ToMiB)
 	}
 	if outcome.HostUnknown {
 		ui.Verbosef("memory auto-grow: host memory availability was unknown, so the host guard was not applied")
+	}
+	if outcome.SkippedByHost {
+		ui.Verbosef("memory auto-grow skipped a step: the host had no room to grow")
 	}
 	switch {
 	case outcome.Err != nil:
@@ -751,7 +755,7 @@ func logSupervisorOutcome(outcome autogrow.Outcome, ui termio.Logger) {
 		ui.Verbosef("memory auto-grow stopped with an unconfirmed step")
 	case outcome.AtCeiling && outcome.GrownToMiB == 0:
 		ui.Verbosef(
-			"memory auto-grow stopped at the ceiling: the memory limit is already at %d MiB",
+			"memory auto-grow stopped at the ceiling: the memory limit is already at or above the %d MiB ceiling",
 			outcome.CeilingMiB,
 		)
 	case outcome.AtCeiling:
@@ -759,8 +763,6 @@ func logSupervisorOutcome(outcome autogrow.Outcome, ui termio.Logger) {
 			"memory auto-grow stopped at the ceiling: grew to %d MiB of %d MiB",
 			outcome.GrownToMiB, outcome.CeilingMiB,
 		)
-	case outcome.SkippedByHost:
-		ui.Verbosef("memory auto-grow skipped a step: the host had no room to grow")
 	}
 }
 
