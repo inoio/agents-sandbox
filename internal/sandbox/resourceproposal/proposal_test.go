@@ -513,7 +513,7 @@ func TestPersistSettingOverwritesDifferentlyCasedOwnerKey(t *testing.T) {
 // value: a bool setting is stored as a YAML boolean, not a quoted string.
 func TestPersistSettingWritesBool(t *testing.T) {
 	configpathstest.WithMockConfigPaths(t)
-	testutil.UnsetEnv(t, "AGENTS_SANDBOX_MEMORY_AUTO_GROW_ENABLED")
+	testutil.UnsetEnv(t, "AGENTS_SANDBOX_MEMORY_AUTOGROW_ENABLED")
 	cp := configpaths.Get()
 
 	dir, err := PersistSetting(cp, testSlug, testCheckoutSlug, "memory-autogrow.enabled", true, false)

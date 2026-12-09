@@ -88,6 +88,54 @@ func TestOfferEnableAutogrowNonInteractive(t *testing.T) {
 	}
 }
 
+// TestOfferEnableAutogrowNoKnownCeilingDoesNotPrompt pins the zero-ceiling
+// guard: without an applied memory or explicit maximum there is no ceiling to
+// promise, so the offer explains and writes nothing.
+func TestOfferEnableAutogrowNoKnownCeilingDoesNotPrompt(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	testutil.UnsetEnv(t, "AGENTS_SANDBOX_MEMORY_AUTOGROW_ENABLED")
+	ui := &termiotest.Mock{IsInteractiveResult: true}
+
+	if OfferEnableAutogrow(permanentRaiseKey(), options.RunOptions{}, configpaths.Get(), 0, 0, ui) {
+		t.Error("OfferEnableAutogrow = true without a known ceiling, want false")
+	}
+	if len(ui.ConfirmCalls) != 0 {
+		t.Errorf("Confirm called %d times, want none without a known ceiling", len(ui.ConfirmCalls))
+	}
+	if !verboseContains(ui, "no known ceiling") {
+		t.Errorf("verbose calls %q do not explain the missing ceiling", ui.VerboseCalls)
+	}
+	if _, ok := viperconfig.SettingValue(
+		configpaths.Get(), permanentRaiseKey().Slug, autogrowEnabledKey,
+	); ok {
+		t.Error("memory-autogrow.enabled written without a known ceiling")
+	}
+}
+
+// TestOfferEnableAutogrowExplainsAnEnvShadow pins the shadowing rule: an
+// environment source is explained instead of prompting and writing config that
+// could not take effect.
+func TestOfferEnableAutogrowExplainsAnEnvShadow(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	t.Setenv("AGENTS_SANDBOX_MEMORY_AUTOGROW_ENABLED", "true")
+	ui := &termiotest.Mock{IsInteractiveResult: true}
+
+	if OfferEnableAutogrow(permanentRaiseKey(), options.RunOptions{}, configpaths.Get(), 4096, 16384, ui) {
+		t.Error("OfferEnableAutogrow = true under an env shadow, want false")
+	}
+	if len(ui.ConfirmCalls) != 0 {
+		t.Errorf("Confirm called %d times, want none under the env shadow", len(ui.ConfirmCalls))
+	}
+	if !warnContains(ui, "AGENTS_SANDBOX_MEMORY_AUTOGROW_ENABLED") {
+		t.Errorf("warnings %q do not name the shadowing environment variable", ui.WarnCalls)
+	}
+	if _, ok := viperconfig.SettingValue(
+		configpaths.Get(), permanentRaiseKey().Slug, autogrowEnabledKey,
+	); ok {
+		t.Error("memory-autogrow.enabled written despite the env shadow")
+	}
+}
+
 // memoryHit is the OOM signal the ceiling tests offer for.
 func memoryHit() pressure.Signal {
 	return pressure.Signal{

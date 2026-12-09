@@ -81,12 +81,8 @@ func supervisorConfig(opts options.RunOptions, bootMaxMiB uint32) autogrow.Confi
 		return autogrow.Config{}
 	}
 	appliedMiB := options.ParseMemory(opts.Memory)
-	ceilingMiB, source := autogrow.ResolveCeiling(bootMaxMiB, appliedMiB, autogrowMaxMiB(opts))
-	return autogrow.Config{
-		CeilingMiB:    ceilingMiB,
-		CeilingSource: source,
-		BootMaxMiB:    bootMaxMiB,
-	}
+	ceilingMiB, _ := autogrow.ResolveCeiling(bootMaxMiB, appliedMiB, autogrowMaxMiB(opts))
+	return autogrow.Config{CeilingMiB: ceilingMiB}
 }
 
 // autogrowMaxMiB is the configured explicit auto-grow ceiling, or zero when

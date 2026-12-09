@@ -305,7 +305,10 @@ func presentMemoryRaise(
 		ProposedMiB: SuggestRaise(currentMiB, limits.BootMaxMiB),
 		BootMaxMiB:  limits.BootMaxMiB,
 	}
-	basisMiB := currentMiB
+	// The enable offer derives its ceiling from the memory this run applied, not
+	// the limit the hit was detected at: deriving from a live limit would
+	// ratchet the ceiling up after every unpinned growth.
+	basisMiB := appliedMiB
 	var persisted string
 	shadow, shadowed := ShadowSource(memoryKey, opts.SetByFlag(memoryKey))
 	switch {
@@ -347,7 +350,8 @@ func presentMemoryRaise(
 
 // offerEnableAfterHit offers to enable auto-grow after a memory hit answered its
 // raise decision, unless it is already on. basisMiB is the ceiling's derivation
-// basis: the raised value when a raise was accepted, else the current limit.
+// basis: the raised value when a raise was accepted, else the memory the run
+// applied.
 func offerEnableAfterHit(
 	k state.Key,
 	opts options.RunOptions,

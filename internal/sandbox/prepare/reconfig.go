@@ -307,8 +307,12 @@ func detectAndOfferMemoryRaise(
 	raised, _ := resourceproposal.DetectAndOfferMemoryRaise(
 		ctx, k, live.handle, hs.ResourcePressure,
 		resourceproposal.MemoryLimits{
-			CurrentMiB:         currentMiB,
-			FallbackCurrentMiB: currentMiB,
+			CurrentMiB: currentMiB,
+			// The enable offer derives its ceiling from the memory this run
+			// will apply, never from the VM's recorded limit: an unpinned growth
+			// leaves the record above the configured value, and the next
+			// launch's reconcile shrinks it back.
+			FallbackCurrentMiB: options.ParseMemory(opts.Memory),
 			BootMaxMiB:         bootMaxMemoryMiB(live),
 			HostAvailableMiB:   hostAvailableMiB,
 			HostAvailableKnown: hostAvailableKnown,

@@ -161,8 +161,8 @@
 #### `specs/resources/` - Resource-limit detection and proposal
 
 - `specs/resources/`
-  - Description: `resource-limit-proposal.md` — detecting a project-VM memory-OOM or full-disk limit hit and proposing a raise.
-  - Read If: Working on the OOM/disk limit-hit detector or raise proposal, the `pressure`/`resourceproposal` packages, the `msb.Sandbox.Metrics`/`Logs` seam, persistence of `memory`/`disk-size`/`workspace-quota`/`tmp-size`, the live root-disk grow, or the automatic terminal reset after an attach.
+  - Description: Resource contracts: `resource-limit-proposal.md` — detecting a project-VM memory-OOM or full-disk limit hit and proposing a raise; `memory-autogrow.md` — the opt-in mid-session memory supervisor, its ceiling and host budget, and the enable/make-permanent offers.
+  - Read If: Working on the OOM/disk limit-hit detector or raise proposal, the `pressure`/`resourceproposal` packages, the `msb.Sandbox.Metrics`/`Logs` seam, persistence of `memory`/`disk-size`/`workspace-quota`/`tmp-size`, the live root-disk grow, or the automatic terminal reset after an attach; or mid-session memory auto-grow, the `memory-autogrow.enabled`/`memory-autogrow.max` keys, the derived auto-grow ceiling, the growth step and host-reserve guard, or a VM whose memory grew without the config changing.
 
 #### `specs/runner-image/` - Runner image build, composition, PATH, CA trust
 

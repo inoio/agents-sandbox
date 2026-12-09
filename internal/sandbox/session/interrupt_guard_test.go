@@ -323,6 +323,46 @@ func TestGuardedUIReleasesWhileAQuestionWaits(t *testing.T) {
 	}
 }
 
+// observingConfirmUI runs onConfirm inside Confirm, so a test can inspect the
+// guard while the question waits.
+type observingConfirmUI struct {
+	termio.UI
+
+	onConfirm func()
+}
+
+func (u observingConfirmUI) Confirm(string, bool) (bool, error) {
+	u.onConfirm()
+	return true, nil
+}
+
+// TestGuardedUIReleasesWhileAConfirmWaits pins that a Confirm prompt also drops
+// the interrupt hold, so Ctrl-C at it keeps its default meaning.
+func TestGuardedUIReleasesWhileAConfirmWaits(t *testing.T) {
+	guard := newInterruptGuard(t.Context(), &termiotest.Mock{})
+	defer guard.close()
+	guard.hold()
+	asked := 0
+	ui := observingConfirmUI{
+		UI: &termiotest.Mock{},
+		onConfirm: func() {
+			asked++
+			if guard.stop != nil {
+				t.Error("the guard holds while the confirm waits")
+			}
+		},
+	}
+
+	got, err := guard.promptingUI(ui).Confirm("q", true)
+
+	if !got || err != nil || asked != 1 {
+		t.Errorf("confirm = %v, %v after %d questions", got, err, asked)
+	}
+	if guard.stop == nil {
+		t.Error("the guard does not hold after the answer")
+	}
+}
+
 func TestNilInterruptGuardDoesNothing(t *testing.T) {
 	var guard *interruptGuard
 	guard.hold()

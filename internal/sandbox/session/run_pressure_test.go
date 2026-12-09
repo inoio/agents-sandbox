@@ -1186,7 +1186,7 @@ func TestServeOnlySkipsPromptsWhenNonInteractive(t *testing.T) {
 		options.RunOptions{Agent: "opencode", Memory: "4G", MemoryAutogrowEnabled: true},
 		&msb.Metrics{MemoryBytes: 4000 << 20, MemoryLimitBytes: 4096 << 20},
 		[]msb.LogEntry{sessionOOMLogLine(time.Now())},
-		2,
+		1,
 	)
 
 	if calls := run.resizer.recorded(); len(calls) < 1 {
@@ -1225,7 +1225,7 @@ func TestServeOnlyOffersPermanenceAfterGrowth(t *testing.T) {
 		options.RunOptions{Agent: "opencode", Memory: "4G", MemoryAutogrowEnabled: true},
 		&msb.Metrics{MemoryBytes: 4000 << 20, MemoryLimitBytes: 4096 << 20},
 		[]msb.LogEntry{sessionOOMLogLine(time.Now())},
-		2,
+		1,
 	)
 
 	if selects != 1 {
@@ -1240,6 +1240,23 @@ func TestServeOnlyOffersPermanenceAfterGrowth(t *testing.T) {
 	}
 }
 
+// TestLogSupervisorOutcomeReportsAlreadyAtTheCeiling pins the zero-growth
+// ceiling wording: a VM that started at its ceiling must not read as "grew to 0
+// MiB".
+func TestLogSupervisorOutcomeReportsAlreadyAtTheCeiling(t *testing.T) {
+	ui := &termiotest.Mock{}
+
+	logSupervisorOutcome(autogrow.Outcome{CeilingMiB: 4200, AtCeiling: true}, ui)
+
+	report := strings.Join(ui.VerboseCalls, "\n")
+	if !strings.Contains(report, "already at") || !strings.Contains(report, "4200") {
+		t.Errorf("verbose calls %q do not report the VM already at its 4200 MiB ceiling", ui.VerboseCalls)
+	}
+	if strings.Contains(report, "grew to 0") {
+		t.Errorf("verbose calls %q report a zero growth", ui.VerboseCalls)
+	}
+}
+
 // TestSupervisorConfigResolvesFromTheAppliedMemory pins the ceiling basis: an
 // unset memory resolves the launcher's default rather than zero (which would
 // silently disable growth), a zero config is returned when disabled, and an
@@ -1250,8 +1267,7 @@ func TestSupervisorConfigResolvesFromTheAppliedMemory(t *testing.T) {
 	}
 
 	derived := supervisorConfig(options.RunOptions{MemoryAutogrowEnabled: true}, 8192)
-	if derived.CeilingMiB != 6144 || derived.CeilingSource != autogrow.CeilingDerived ||
-		derived.BootMaxMiB != 8192 {
+	if derived.CeilingMiB != 6144 {
 		t.Errorf("supervisorConfig(unset memory) = %+v, want a 6144 MiB derived ceiling", derived)
 	}
 
@@ -1260,7 +1276,7 @@ func TestSupervisorConfigResolvesFromTheAppliedMemory(t *testing.T) {
 		Memory:                "4G",
 		MemoryAutogrowMax:     "5G",
 	}, 8192)
-	if explicit.CeilingMiB != 5120 || explicit.CeilingSource != autogrow.CeilingExplicit {
+	if explicit.CeilingMiB != 5120 {
 		t.Errorf("supervisorConfig(explicit max) = %+v, want an explicit 5120 MiB ceiling", explicit)
 	}
 }

@@ -2,7 +2,6 @@ package autogrow
 
 import (
 	"context"
-	"fmt"
 	"math"
 	"sync"
 	"time"
@@ -23,12 +22,9 @@ var (
 	convergeTimeout  = 10 * time.Second
 )
 
-// Config carries the auto-grow ceiling and its origin. A zero CeilingMiB
-// disables supervision.
+// Config carries the auto-grow ceiling. A zero CeilingMiB disables supervision.
 type Config struct {
-	CeilingMiB    uint32
-	CeilingSource CeilingSource
-	BootMaxMiB    uint32
+	CeilingMiB uint32
 }
 
 // Step is one applied growth from the memory target that was live to the one
@@ -48,7 +44,9 @@ type Outcome struct {
 	// can tell a stop at the ceiling from growth that never reached it.
 	CeilingMiB uint32
 	AtCeiling  bool
-	// SkippedByHost reports growth stopped because the host had no room.
+	// SkippedByHost reports a growth step was skipped because the host had no
+	// room. The supervisor keeps running: a later sample can grow once the host
+	// frees memory.
 	SkippedByHost bool
 	// HostUnknown reports growth proceeded without the host-availability guard
 	// because the host figure was unknown.
@@ -148,11 +146,11 @@ func (s *Supervisor) stop() {
 	}
 }
 
-// run evaluates the newest sample on each wake and keeps evaluating while a
-// confirmed step leaves the sample under pressure. Each iteration re-checks the
-// trip predicate against the new limit, so a 5 % step normally clears it; Observe
-// refreshes the newest sample during convergence and the ceiling bounds the loop,
-// so it must not be reduced to a single re-evaluation.
+// run evaluates each newest sample once and acts while it stays under pressure.
+// A confirmed step normally lifts free memory above the trip; re-evaluating the
+// same sample is wrong because its live limit predates the step, so the loop
+// waits for the next sample. Observe publishes that as a wake, so a sample that
+// arrived during the convergence wait is evaluated immediately.
 func (s *Supervisor) run() {
 	defer close(s.done)
 	for {
@@ -161,15 +159,10 @@ func (s *Supervisor) run() {
 			return
 		case <-s.wake:
 		}
-		for {
-			grown, done := s.evaluate()
-			s.signalEvaluated()
-			if done {
-				return
-			}
-			if !grown {
-				break
-			}
+		stop := s.evaluate()
+		s.signalEvaluated()
+		if stop {
+			return
 		}
 	}
 }
@@ -183,32 +176,36 @@ func (s *Supervisor) signalEvaluated() {
 	}
 }
 
-// evaluate decides one growth step from the newest sample. It reports whether a
-// step was confirmed and whether the supervisor should stop.
-func (s *Supervisor) evaluate() (bool, bool) {
+// evaluate decides one growth step from the newest sample and reports whether
+// the supervisor should stop. A host skip is recorded but is not a stop: the
+// loop waits for the next sample.
+func (s *Supervisor) evaluate() bool {
 	if s.ctx.Err() != nil {
-		return false, true
+		return true
 	}
 	m, currentMiB, ok := s.snapshot()
 	if !ok {
-		return false, false
+		return false
 	}
+	liveMiB := bytesToMiB(m.MemoryLimitBytes)
 	usedMiB := bytesToMiB(m.MemoryBytes)
-	if !pressure.UnderPressureAll(usedMiB, currentMiB, GrowthThreshold()) {
-		return false, false
+	if !pressure.UnderPressureAll(usedMiB, liveMiB, GrowthThreshold()) {
+		return false
 	}
 	targetMiB := growthTargetMiB(currentMiB, s.cfg.CeilingMiB)
-	if targetMiB <= currentMiB {
+	if targetMiB <= liveMiB {
+		// The basis advanced to the live limit, so only the ceiling can hold the
+		// target at or below it: the VM is already at the ceiling.
 		s.recordCeiling()
-		return false, true
+		return true
 	}
-	allowed, hostKnown := s.hostAllowsGrowth(targetMiB - currentMiB)
+	allowed, hostKnown := s.hostAllowsGrowth(targetMiB - liveMiB)
 	if !hostKnown {
 		s.recordHostUnknown()
 	}
 	if !allowed {
-		s.recordHostReserve()
-		return false, true
+		s.recordHostSkip()
+		return false
 	}
 	applied, err := resize.ApplyLiveChange(
 		s.ctx,
@@ -218,28 +215,30 @@ func (s *Supervisor) evaluate() (bool, bool) {
 	)
 	if err != nil {
 		s.recordApplyError(err)
-		return false, true
+		return true
 	}
 	if !applied {
-		s.recordApplyError(fmt.Errorf("live memory change to %d MiB staged no operation", targetMiB))
-		return false, true
+		// Another client may already have staged the same target; nothing grew
+		// here, so keep supervising from the newest sample and claim nothing.
+		return false
 	}
-	return s.recordStep(Step{FromMiB: currentMiB, ToMiB: targetMiB})
+	return s.recordStep(Step{FromMiB: liveMiB, ToMiB: targetMiB})
 }
 
-// snapshot returns the newest sample and the current memory target, seeding the
-// target from the first known sample limit.
+// snapshot returns the newest sample and the growth basis, advancing the basis
+// to the sample's live limit so a stale tracked value never drives a step. A
+// sample with no known limit is ignored.
 func (s *Supervisor) snapshot() (*msb.Metrics, uint32, bool) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.stopped || s.latest == nil {
 		return nil, 0, false
 	}
-	if s.currentMiB == 0 {
-		limitMiB := bytesToMiB(s.latest.MemoryLimitBytes)
-		if limitMiB == 0 {
-			return nil, 0, false
-		}
+	limitMiB := bytesToMiB(s.latest.MemoryLimitBytes)
+	if limitMiB == 0 {
+		return nil, 0, false
+	}
+	if limitMiB > s.currentMiB {
 		s.currentMiB = limitMiB
 	}
 	return s.latest, s.currentMiB, true
@@ -268,21 +267,23 @@ func (s *Supervisor) recordHostUnknown() {
 	s.outcome.HostUnknown = true
 }
 
-func (s *Supervisor) recordStep(step Step) (bool, bool) {
+func (s *Supervisor) recordStep(step Step) bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.stopped {
-		return false, true
+		return true
 	}
-	s.currentMiB = step.ToMiB
+	if step.ToMiB > s.currentMiB {
+		s.currentMiB = step.ToMiB
+	}
 	s.outcome.GrownToMiB = step.ToMiB
 	s.outcome.Steps = append(s.outcome.Steps, step)
 	if step.ToMiB >= s.cfg.CeilingMiB {
 		s.stopped = true
 		s.outcome.AtCeiling = true
-		return true, true
+		return true
 	}
-	return true, false
+	return false
 }
 
 func (s *Supervisor) recordCeiling() {
@@ -295,13 +296,14 @@ func (s *Supervisor) recordCeiling() {
 	s.outcome.AtCeiling = true
 }
 
-func (s *Supervisor) recordHostReserve() {
+// recordHostSkip notes a step skipped because the host had no room. It never
+// stops the supervisor: a later sample can grow once the host frees memory.
+func (s *Supervisor) recordHostSkip() {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.stopped {
 		return
 	}
-	s.stopped = true
 	s.outcome.SkippedByHost = true
 }
 

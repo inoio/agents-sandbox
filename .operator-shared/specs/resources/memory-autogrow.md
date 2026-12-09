@@ -305,9 +305,11 @@ final target. The user-facing offers in §7 carry the numbers; there is no separ
   that already persisted a raise does not double-prompt; non-interactive records without
   prompting; declining leaves `memory` untouched; serve-only runs the OOM log scan and enable
   offer at exit as well as the make-permanent offer.
-- Real VM (`msb` tag / KVM host): a 5 % step is accepted and converges live without pausing the
-  VM; the trigger fires before the guest reaches the limit; growth stops at the ceiling; a
-  non-persisted growth is shrunk back at the next launch, and a persisted one is not.
+- Real VM (`msb` tag / KVM host), **deferred follow-up, not in this change**: a 5 % step is
+  accepted and converges live without pausing the VM; the trigger fires before the guest reaches
+  the limit; growth stops at the ceiling; a non-persisted growth is shrunk back at the next
+  launch, and a persisted one is not. The live-modify path it would exercise is already covered by
+  the launch reconcile on real VMs, and the supervisor only reuses that applier.
 
 ## Staging
 

@@ -2602,6 +2602,38 @@ func TestDetectAndOfferMemoryRaiseNewerOOMOffersAndPersists(t *testing.T) {
 	}
 }
 
+// TestDetectAndOfferMemoryRaiseEnableOfferUsesTheConfiguredMemory pins the enable
+// offer's ceiling basis: a VM whose recorded memory is an unpinned growth (6144)
+// is shrunk back to the configured 4G by this launch's reconcile, so the offer
+// must derive from 4G, not the recorded 6144.
+func TestDetectAndOfferMemoryRaiseEnableOfferUsesTheConfiguredMemory(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	withoutMemoryEnv(t)
+	testutil.UnsetEnv(t, "AGENTS_SANDBOX_MEMORY_AUTOGROW_ENABLED")
+	k := testVMKey()
+	seedEmptyHomeState(t, k)
+	kill := time.Date(2026, 2, 20, 0, 0, 0, 0, time.UTC)
+	cfg := &msb.SandboxConfig{MemoryMiB: 6144, MaxMemoryMiB: 8192}
+	handle := &msbtest.MockSandboxHandle{Cfg: cfg, LogsResult: []msb.LogEntry{memoryRaiseLogEntry(kill)}}
+	ui := &termiotest.Mock{
+		IsInteractiveResult: true,
+		SelectFn:            func(string, []termio.Choice, string) (string, error) { return "keep", nil },
+	}
+
+	detectAndOfferMemoryRaise(
+		context.Background(), liveProjectVM{handle: handle, config: cfg}, k,
+		options.RunOptions{Memory: "4G"}, pressureHomeState(t, k), configpaths.Get(), ui,
+	)
+
+	if len(ui.ConfirmCalls) != 1 {
+		t.Fatalf("Confirm called %d times, want the one enable offer", len(ui.ConfirmCalls))
+	}
+	if want := "up to 6G (50% above the applied 4G"; !strings.Contains(ui.ConfirmCalls[0], want) {
+		t.Errorf("enable prompt %q does not derive its ceiling from the configured 4G (%q)",
+			ui.ConfirmCalls[0], want)
+	}
+}
+
 // TestDetectAndOfferMemoryRaiseReadsTheHostFigureSeam pins that the offer
 // derives its host-available figure from the host-figure seam: with the host
 // unable to hand out the raise, the warning is emitted.
@@ -2832,8 +2864,9 @@ func TestDetectAndOfferMemoryRaisePreservesHeadroomSeenTime(t *testing.T) {
 }
 
 // TestDetectAndOfferMemoryRaiseCurrentMemoryFallbacks pins the suggestion
-// basis: the metrics limit when the live config is unreadable, and no offer
-// when neither is known (a zero basis would pre-fill a decrease).
+// basis: the metrics limit when the live config is unreadable, and the memory
+// the run applies (the launcher default) when the config is unreadable and no
+// memory is configured.
 func TestDetectAndOfferMemoryRaiseCurrentMemoryFallbacks(t *testing.T) {
 	t.Run("metrics limit when the config is unreadable", func(t *testing.T) {
 		configpathstest.WithMockConfigPaths(t)
@@ -2854,33 +2887,21 @@ func TestDetectAndOfferMemoryRaiseCurrentMemoryFallbacks(t *testing.T) {
 		}
 	})
 
-	t.Run("no offer when neither is known", func(t *testing.T) {
+	t.Run("applied default when no memory is configured", func(t *testing.T) {
 		configpathstest.WithMockConfigPaths(t)
 		withoutMemoryEnv(t)
 		k := testVMKey()
 		seedEmptyHomeState(t, k)
-		kill := time.Now()
 		handle := &msbtest.MockSandboxHandle{
-			LogsResult: []msb.LogEntry{memoryRaiseLogEntry(kill)},
+			LogsResult: []msb.LogEntry{memoryRaiseLogEntry(time.Now())},
 		}
-		var selects int
-		ui := &termiotest.Mock{
-			IsInteractiveResult: true,
-			SelectFn: func(string, []termio.Choice, string) (string, error) {
-				selects++
-				return "raise", nil
-			},
-		}
+		ui, inputDefault := raiseUI(t)
 		detectAndOfferMemoryRaise(
 			context.Background(), liveProjectVM{handle: handle}, k,
 			options.RunOptions{}, pressureHomeState(t, k), configpaths.Get(), ui,
 		)
-		if selects != 0 {
-			t.Fatalf("Select called %d times, want 0 without a known limit", selects)
-		}
-		marker := readPressureMarker(t, k)
-		if marker == nil || !marker.OOMSeenAt.Equal(kill) || !marker.OfferedAt.IsZero() {
-			t.Fatalf("marker = %+v, want the kill recorded but unanswered", marker)
+		if *inputDefault != "5G" {
+			t.Errorf("Input default = %q, want 5G from the applied default 4G", *inputDefault)
 		}
 	})
 }

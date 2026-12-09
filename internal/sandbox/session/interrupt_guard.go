@@ -146,3 +146,9 @@ func (u guardedUI) Input(prompt, defaultValue string) (string, error) {
 	defer u.guard.hold()
 	return u.UI.Input(prompt, defaultValue)
 }
+
+func (u guardedUI) Confirm(prompt string, defaultYes bool) (bool, error) {
+	u.guard.release()
+	defer u.guard.hold()
+	return u.UI.Confirm(prompt, defaultYes)
+}

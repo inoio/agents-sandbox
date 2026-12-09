@@ -749,13 +749,18 @@ func logSupervisorOutcome(outcome autogrow.Outcome, ui termio.Logger) {
 		ui.Verbosef("memory auto-grow stopped on error: %v", outcome.Err)
 	case outcome.Unconfirmed:
 		ui.Verbosef("memory auto-grow stopped with an unconfirmed step")
-	case outcome.SkippedByHost:
-		ui.Verbosef("memory auto-grow stopped: the host has no room to grow")
+	case outcome.AtCeiling && outcome.GrownToMiB == 0:
+		ui.Verbosef(
+			"memory auto-grow stopped at the ceiling: the memory limit is already at %d MiB",
+			outcome.CeilingMiB,
+		)
 	case outcome.AtCeiling:
 		ui.Verbosef(
 			"memory auto-grow stopped at the ceiling: grew to %d MiB of %d MiB",
 			outcome.GrownToMiB, outcome.CeilingMiB,
 		)
+	case outcome.SkippedByHost:
+		ui.Verbosef("memory auto-grow skipped a step: the host had no room to grow")
 	}
 }
 
