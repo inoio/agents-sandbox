@@ -36,6 +36,9 @@ project or user env before starting. `opencode2` (v2) requires basic
 auth on its `/api/*` routes with a credential baked into the runner image — connect as username
 `opencode` with password `opencode`.
 
+A Claude plan needs the **Claude Agent** provider, which runs Claude Code inside the sandbox. Install it with
+[Use Claude Agent in an OpenCode 2 Sandbox]({% link recipes/claude-agent.md %}).
+
 ## Why the project must live at `/workspace`
 
 An opencode server is bound to the directory it starts in — that directory
