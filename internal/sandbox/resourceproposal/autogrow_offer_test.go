@@ -26,7 +26,7 @@ func permanentRaiseKey() state.Key {
 
 // TestOfferEnableAutogrowNamesTheCeilingSource pins the explanation of where
 // the ceiling comes from: a derived ceiling, a pinned explicit one, and one
-// already at the host maximum.
+// already at the VM's boot maximum.
 func TestOfferEnableAutogrowNamesTheCeilingSource(t *testing.T) {
 	tests := []struct {
 		name         string
@@ -37,7 +37,7 @@ func TestOfferEnableAutogrowNamesTheCeilingSource(t *testing.T) {
 	}{
 		{
 			name: "derived", appliedMiB: 4096, bootMaxMiB: 16384,
-			wantInPrompt: "up to 6G (50% above the applied 4G, capped at the host maximum 16G)",
+			wantInPrompt: "up to 6G (50% above the applied 4G, capped at the VM's boot maximum 16G)",
 		},
 		{
 			name: "explicit", appliedMiB: 4096, bootMaxMiB: 16384, explicitMax: "8G",
@@ -45,7 +45,7 @@ func TestOfferEnableAutogrowNamesTheCeilingSource(t *testing.T) {
 		},
 		{
 			name: "explicit at the boot maximum", appliedMiB: 4096, bootMaxMiB: 16384, explicitMax: "16G",
-			wantInPrompt: "up to 16G (the host maximum 16G)",
+			wantInPrompt: "up to 16G (the VM's boot maximum 16G)",
 		},
 		{
 			name: "already at the boot maximum", appliedMiB: 16384, bootMaxMiB: 16384,
@@ -277,9 +277,9 @@ func TestOfferCeilingRaiseSkipsWhenConfigRaisedDuringThePrompt(t *testing.T) {
 	}
 }
 
-// TestPresentMemoryRaiseAtBootMaxExplains pins the unmovable case: an explicit
-// ceiling already at the boot maximum cannot be raised by any config write, so
-// the offer explains that instead of prompting.
+// TestPresentMemoryRaiseAtBootMaxExplains pins the unmovable case: the live limit
+// is both the auto-grow ceiling and the offer cap, so even a recreate raise
+// cannot exceed it and the offer explains that instead of prompting.
 func TestPresentMemoryRaiseAtBootMaxExplains(t *testing.T) {
 	configpathstest.WithMockConfigPaths(t)
 	testutil.UnsetEnv(t, "AGENTS_SANDBOX_MEMORY")
@@ -317,7 +317,7 @@ func TestPresentMemoryRaiseAtBootMaxExplains(t *testing.T) {
 		t.Error("prompted for a ceiling no config write could raise")
 	}
 	if !warnContains(ui, "no config change") {
-		t.Errorf("warnings %q do not explain that no config change can raise the ceiling", ui.WarnCalls)
+		t.Errorf("warnings %q do not explain that no config change can raise the limit", ui.WarnCalls)
 	}
 	if memory, ok := viperconfig.SettingValue(configpaths.Get(), k.Slug, memoryKey); ok {
 		t.Errorf("memory = %v written at the boot-maximum ceiling", memory)

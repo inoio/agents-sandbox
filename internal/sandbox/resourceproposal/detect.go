@@ -283,8 +283,11 @@ func presentMemoryRaise(
 	}
 	// A hit at the auto-grow ceiling needs whichever key actually moves the
 	// limit: an explicit memory-autogrow.max, or the memory setting that the
-	// derived ceiling tracks. A ceiling at the boot maximum cannot be raised by
-	// any config write.
+	// derived ceiling tracks. A ceiling clamped by the VM's boot maximum below
+	// the host's current figure does not need one: the memory raise below
+	// persists memory and recreates the VM with that larger boot maximum, so the
+	// explain-and-stop branch fires only when even the raise's offer cap
+	// (BootMaxMiB) cannot exceed the live limit.
 	appliedMiB := limits.FallbackCurrentMiB
 	if appliedMiB == 0 {
 		appliedMiB = currentMiB

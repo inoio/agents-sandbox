@@ -1450,7 +1450,7 @@ func TestPresentMemoryRaiseUsesTheAcceptedRaiseAsCeilingBasis(t *testing.T) {
 	if len(ui.ConfirmCalls) != 1 {
 		t.Fatalf("Confirm called %d times, want 1 enable offer", len(ui.ConfirmCalls))
 	}
-	if want := "up to 12G (50% above the applied 8G, capped at the host maximum 16G)"; !strings.Contains(
+	if want := "up to 12G (50% above the applied 8G, capped at the VM's boot maximum 16G)"; !strings.Contains(
 		ui.ConfirmCalls[0],
 		want,
 	) {

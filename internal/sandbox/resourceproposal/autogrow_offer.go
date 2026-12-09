@@ -76,8 +76,8 @@ func explicitAutogrowMaxMiB(opts options.RunOptions) uint32 {
 
 // offerCeilingRaise offers to raise a configured memory-autogrow.max after a hit
 // at that ceiling, validating a new value above the current ceiling and at or
-// below the live VM's maximum (bootMaxMiB), and persists it. It returns the
-// persisted ceiling
+// below the VM's boot maximum (bootMaxMiB), which is what caps the ceiling, and
+// persists it. It returns the persisted ceiling
 // setting, or "", and whether the user answered the offer (accept or decline),
 // so the caller can advance the recorded hit; a prompt failure or a
 // non-interactive run leaves it unanswered. Raising memory instead could not
@@ -119,7 +119,7 @@ func offerCeilingRaise(
 	newMiB, accepted, err := askRaise(ui, raiseOffer{
 		question:   "The sandbox hit the memory auto-grow ceiling. Raise the auto-grow ceiling?",
 		limitName:  "auto-grow ceiling",
-		maximumFor: "the host maximum",
+		maximumFor: "the VM's boot maximum",
 		suggestion: suggestion,
 	})
 	if err != nil {
@@ -188,17 +188,17 @@ func enableAutogrowPrompt(
 func ceilingExplanation(appliedMiB, bootMaxMiB uint32, source autogrow.CeilingSource) string {
 	switch source {
 	case autogrow.CeilingBootMax:
-		return "the host maximum " + formatMiB(bootMaxMiB)
+		return "the VM's boot maximum " + formatMiB(bootMaxMiB)
 	case autogrow.CeilingExplicit:
 		return "your configured memory-autogrow.max"
 	case autogrow.CeilingDerived:
 		explanation := "50% above the applied " + formatMiB(appliedMiB)
 		if bootMaxMiB > 0 {
-			explanation += ", capped at the host maximum " + formatMiB(bootMaxMiB)
+			explanation += ", capped at the VM's boot maximum " + formatMiB(bootMaxMiB)
 		}
 		return explanation
 	}
-	return "the host maximum " + formatMiB(bootMaxMiB)
+	return "the VM's boot maximum " + formatMiB(bootMaxMiB)
 }
 
 // OfferPermanentRaise offers to keep a memory growth the supervisor confirmed by
