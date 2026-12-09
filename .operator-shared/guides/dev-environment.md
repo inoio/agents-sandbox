@@ -99,13 +99,13 @@ Run the same targets here as on a host: `make test-msb`, `make test-msb-startup`
 `make test-msb-journeys`. The nested tuning is not in the targets; it comes from
 `AGENTS_SANDBOX_MSB_*` in this VM's `.agents-sandbox/env` — a per-VM vCPU cap, the readiness/quit
 timeout factor, and the parallel count sized to the VM's memory. The repo's tracked env ships
-`AGENTS_SANDBOX_MSB_PARALLEL=2` for its 8 GiB config default; on a 16 GiB VM raise it to 6. The value is a
-cap on the harness count, not a promise of it: each harness is still admitted by
-the suite's memory gate, which grants a slot only while the VM's available memory fits another smoke VM's 1.5 GiB
-working set after the 2 GiB host reserve and one working set for each slot already held, so an 8 GiB VM runs 2
-and a 16 GiB one gets 6; a 12 GiB one admits fewer, because the gate sizes from available memory and keeps a
-held VM's full working set reserved even while the sample shows only its current use. The measured rationale for
-these numbers lives in the env comment. The launcher bakes these values into a VM when it is created, and it reads them from the bare
+`AGENTS_SANDBOX_MSB_PARALLEL=2` for its 8 GiB config default; on a 16 GiB VM raise it to 6. That pin sets the
+cap: it is not a promise of that many harnesses, because each is still admitted by the suite's memory gate, which
+can grant fewer when the VM's available memory is short. The gate grants a slot only while the available memory
+fits another smoke VM's 1.5 GiB working set after the 2 GiB host reserve and one working set for each slot
+already held, so six slots need 11,264 MiB available, and it keeps a held VM's full working set reserved even
+while the sample shows only its current use. 12 GiB VMs can admit fewer than 6. The measured rationale for these
+numbers lives in the env comment. The launcher bakes these values into a VM when it is created, and it reads them from the bare
 root's project config: `/workspace/.agents-sandbox/env`, which this layout symlinks to the `config`
 worktree's copy — not from the worktree you launch in. Put the values in that file first, then recreate
 the VM (or let the launcher replace it); end any other attached client first, since the launcher then
