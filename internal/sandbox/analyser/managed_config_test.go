@@ -879,10 +879,10 @@ func TestManagedConfigRefusesAnEscapedStaticValueInAKey(t *testing.T) {
 	require.NotEmpty(t, logger.WarnCalls, "an escaped value stored as a key must be reported")
 }
 
-// TestManagedConfigWritesAYAMLFileWithANonStringKeyAndNoSecret pins that the
-// map[any]any walk does not over-refuse: a YAML config with a non-string key and
-// no secret value is written back rather than dropped.
-func TestManagedConfigWritesAYAMLFileWithANonStringKeyAndNoSecret(t *testing.T) {
+// TestManagedConfigRefusesAYAMLFileWithANonStringKey pins the strict transfer
+// policy: a YAML mapping with a non-string key is ambiguous, so the file is
+// refused whole rather than written back with the strict check bypassed.
+func TestManagedConfigRefusesAYAMLFileWithANonStringKey(t *testing.T) {
 	home := t.TempDir()
 	const configPath = ".hermes/config.yaml"
 	writeManagedConfig(t, home, configPath, "model:\n  provider: openai\n  123: x\n")
@@ -893,7 +893,7 @@ func TestManagedConfigWritesAYAMLFileWithANonStringKeyAndNoSecret(t *testing.T) 
 		ReadBack: changedConfigBack(configPath),
 	})
 
-	require.Len(t, findings, 1)
+	require.Empty(t, findings)
 }
 
 // TestManagedConfigRefusesAnEscapedValueBehindANonStringKey pins the decoded

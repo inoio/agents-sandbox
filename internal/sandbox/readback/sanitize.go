@@ -3,6 +3,7 @@ package readback
 import (
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"unicode"
 
@@ -52,12 +53,7 @@ type SanitizeParams struct {
 // known-format document that no longer parses is refused because that escaped
 // form cannot be ruled out.
 func SanitizeConfig(content []byte, params SanitizeParams) (string, bool) {
-	sanitized, ok := substituteCredentialValues(
-		string(content),
-		params.Credentials,
-		params.IndirectionKey,
-		params.AllowedEnvVars,
-	)
+	sanitized, ok := replaceCredentialValues(content, params)
 	if !ok {
 		return "", false
 	}
@@ -68,6 +64,104 @@ func SanitizeConfig(content []byte, params SanitizeParams) (string, bool) {
 		return "", false
 	}
 	return sanitized, true
+}
+
+// replaceCredentialValues rewrites each credential at its classified document
+// location when every credential carries one; otherwise it keeps the text
+// substitution, so a dotenv, a command string, and a native-indirection harness
+// are unchanged.
+func replaceCredentialValues(content []byte, params SanitizeParams) (string, bool) {
+	if canReplaceCredentialPaths(params) {
+		return replaceCredentialPaths(content, params)
+	}
+	return substituteCredentialValues(
+		string(content),
+		params.Credentials,
+		params.IndirectionKey,
+		params.AllowedEnvVars,
+	)
+}
+
+// canReplaceCredentialPaths reports whether every credential names a path into a
+// JSON or YAML document. Native indirection edits the assignment key, which a
+// scalar replacement cannot do, so it keeps the text path.
+func canReplaceCredentialPaths(params SanitizeParams) bool {
+	if len(params.Credentials) == 0 || params.IndirectionKey != "" {
+		return false
+	}
+	format, ok := configdecode.FormatFor(params.Path)
+	if !ok || (format != configdecode.FormatJSON && format != configdecode.FormatYAML) {
+		return false
+	}
+	for _, credential := range params.Credentials {
+		if len(credential.Path) == 0 {
+			return false
+		}
+	}
+	return true
+}
+
+// replaceCredentialPaths parses content once, rewrites the scalar at each
+// credential's path, and encodes the tree. A path that does not hold the
+// credential's value, a refused document, or an encode failure reports false:
+// the caller refuses the file rather than substitute elsewhere.
+func replaceCredentialPaths(content []byte, params SanitizeParams) (string, bool) {
+	format, _ := configdecode.FormatFor(params.Path)
+	document, err := configdecode.ParseTransfer(format, content, len(content))
+	if err != nil {
+		return "", false
+	}
+	for _, credential := range params.Credentials {
+		if credential.EnvVar == "" || (params.AllowedEnvVars != nil && !params.AllowedEnvVars[credential.EnvVar]) {
+			return "", false
+		}
+		placeholder := envsecret.PlaceholderFor(credential.EnvVar)
+		if !replaceTransferScalar(document.Root, credential.Path, credential.Value, placeholder) {
+			return "", false
+		}
+	}
+	encoded, err := configdecode.Encode(document)
+	if err != nil {
+		return "", false
+	}
+	return string(encoded), true
+}
+
+// replaceTransferScalar sets the string at path to replacement when it currently
+// holds value. A path segment is a member key in an object or a decimal index in
+// an array; a missing path, a wrong node kind, or a mismatched value reports
+// false.
+func replaceTransferScalar(
+	node *configdecode.TransferValue,
+	path []string,
+	value, replacement string,
+) bool {
+	if len(path) == 0 {
+		if node.Kind != configdecode.TransferString || node.Scalar != value {
+			return false
+		}
+		node.Scalar = replacement
+		return true
+	}
+	switch node.Kind {
+	case configdecode.TransferObject:
+		for index := range node.Members {
+			member := &node.Members[index]
+			if member.Key == path[0] {
+				return replaceTransferScalar(member.Value, path[1:], value, replacement)
+			}
+		}
+	case configdecode.TransferArray:
+		index, err := strconv.Atoi(path[0])
+		if err != nil || index < 0 || index >= len(node.Elements) {
+			return false
+		}
+		return replaceTransferScalar(node.Elements[index], path[1:], value, replacement)
+	case configdecode.TransferString, configdecode.TransferNumber,
+		configdecode.TransferBool, configdecode.TransferNull:
+		return false
+	}
+	return false
 }
 
 // holdsUndeclaredSecretValue reports whether content still holds a non-reference

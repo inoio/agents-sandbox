@@ -1364,3 +1364,100 @@ func TestSanitizeConfigJudgesQueryParamsAsSecretByDefault(t *testing.T) {
 		})
 	}
 }
+
+// TestSanitizeConfigReplacesTheClassifiedNodeInPlace pins document replacement:
+// when a credential carries its decoded path, only that scalar is rewritten and
+// an equal string elsewhere is neither touched nor mistaken for the credential.
+func TestSanitizeConfigReplacesTheClassifiedNodeInPlace(t *testing.T) {
+	const content = `{"provider":{"x":{"options":{"apiKey":"sk-live-x","baseURL":"https://x.example"}}}}`
+
+	sanitized, ok := SanitizeConfig([]byte(content), SanitizeParams{
+		Path: "opencode.jsonc",
+		Credentials: []Credential{{
+			EnvVar: "X_API_KEY",
+			Value:  "sk-live-x",
+			Path:   []string{"provider", "x", "options", "apiKey"},
+		}},
+	})
+
+	require.True(t, ok)
+	require.Contains(t, sanitized, `"apiKey": "${X_API_KEY}"`)
+	require.NotContains(t, sanitized, "sk-live-x")
+	require.Contains(t, sanitized, "https://x.example")
+}
+
+// TestSanitizeConfigReplacesOnlyTheClassifiedNode pins that an equal value at an
+// unrelated location is not rewritten: the value-remains check refuses the
+// candidate instead, so the caller never copies an ambiguous file.
+func TestSanitizeConfigReplacesOnlyTheClassifiedNode(t *testing.T) {
+	const content = `{"provider":{"x":{"options":{"apiKey":"sk-live-x"}}},"note":"sk-live-x"}`
+
+	_, ok := SanitizeConfig([]byte(content), SanitizeParams{
+		Path: "opencode.jsonc",
+		Credentials: []Credential{{
+			EnvVar: "X_API_KEY",
+			Value:  "sk-live-x",
+			Path:   []string{"provider", "x", "options", "apiKey"},
+		}},
+		AllCredentials: []Credential{{EnvVar: "X_API_KEY", Value: "sk-live-x"}},
+	})
+
+	require.False(t, ok)
+}
+
+// TestSanitizeConfigKeepsMemberOrderAfterReplacement pins that the encoded
+// document preserves the order of its members.
+func TestSanitizeConfigKeepsMemberOrderAfterReplacement(t *testing.T) {
+	const content = `{"zeta":"z","provider":{"x":{"options":{"apiKey":"sk-live-x","baseURL":"u"}}},"alpha":"a"}`
+
+	sanitized, ok := SanitizeConfig([]byte(content), SanitizeParams{
+		Path: "opencode.jsonc",
+		Credentials: []Credential{{
+			EnvVar: "X_API_KEY",
+			Value:  "sk-live-x",
+			Path:   []string{"provider", "x", "options", "apiKey"},
+		}},
+	})
+
+	require.True(t, ok)
+	previous := -1
+	for _, member := range []string{`"zeta"`, `"provider"`, `"x"`, `"options"`, `"apiKey"`, `"baseURL"`, `"alpha"`} {
+		index := strings.Index(sanitized, member)
+		require.Greaterf(t, index, previous, "%s keeps its position", member)
+		previous = index
+	}
+}
+
+// TestSanitizeConfigFallsBackToTextWithoutAPath pins the pre-slice behaviour: a
+// credential that came from a non-config classifier has no path, so it is still
+// substituted by text.
+func TestSanitizeConfigFallsBackToTextWithoutAPath(t *testing.T) {
+	sanitized, ok := SanitizeConfig([]byte(`{"apiKey":"sk-live-x"}`), SanitizeParams{
+		Path:        "opencode.jsonc",
+		Credentials: []Credential{{EnvVar: "OPENAI_API_KEY", Value: "sk-live-x"}},
+	})
+
+	require.True(t, ok)
+	require.Contains(t, sanitized, "${OPENAI_API_KEY}")
+	require.NotContains(t, sanitized, "sk-live-x")
+}
+
+// TestSanitizeConfigFallsBackToNativeIndirection pins that a harness with a
+// native indirection key keeps the text rewrite even when the credential has a
+// path: native indirection edits the key, so document replacement cannot.
+func TestSanitizeConfigFallsBackToNativeIndirection(t *testing.T) {
+	sanitized, ok := SanitizeConfig([]byte(`{"apiKey":"sk-live-x"}`), SanitizeParams{
+		Path: "opencode.jsonc",
+		Credentials: []Credential{{
+			EnvVar: "X_API_KEY",
+			Value:  "sk-live-x",
+			Path:   []string{"apiKey"},
+		}},
+		IndirectionKey: "apiKeyEnv",
+	})
+
+	require.True(t, ok)
+	require.Contains(t, sanitized, "apiKeyEnv")
+	require.Contains(t, sanitized, "X_API_KEY")
+	require.NotContains(t, sanitized, "sk-live-x")
+}

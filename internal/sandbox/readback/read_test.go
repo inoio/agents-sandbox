@@ -1554,5 +1554,47 @@ env_key = "OTHER_API_KEY"
 		EnvVar:   "CORP_API_KEY",
 		Hosts:    []string{"llm.corp.example"},
 		Value:    "sk-corp-inline",
+		Path:     []string{"model_providers", "corp", "experimental_bearer_token"},
 	}, credentials[0])
+}
+
+// TestReadRecordsTheCredentialPath pins the decoded location a classified
+// credential was found at, so a sanitizer can replace the value in place. A
+// provider entry's own key, its options key, and its env key each extend the
+// provider's path; a credential that does not come from a config document (a
+// dotenv, a login store) carries no path.
+func TestReadRecordsTheCredentialPath(t *testing.T) {
+	for name, test := range map[string]struct {
+		document string
+		path     []string
+	}{
+		"options key": {
+			document: `{"provider":{"openai":{"options":{"apiKey":"sk-inline"}}}}`,
+			path:     []string{"provider", "openai", "options", "apiKey"},
+		},
+		"entry key": {
+			document: `{"provider":{"openai":{"apiKey":"sk-inline"}}}`,
+			path:     []string{"provider", "openai", "apiKey"},
+		},
+		"env key": {
+			document: `{"provider":{"openai":{"env":{"OPENAI_API_KEY":"sk-inline"}}}}`,
+			path:     []string{"provider", "openai", "env", "OPENAI_API_KEY"},
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			credentials := InlineCredentialsIn("opencode.jsonc", []byte(test.document))
+
+			require.Len(t, credentials, 1)
+			require.Equal(t, test.path, credentials[0].Path)
+		})
+	}
+
+	dotenv := staticCredentials(".env", []byte("OPENAI_API_KEY=sk-dotenv\n"))
+	require.Len(t, dotenv, 1)
+	require.Nil(t, dotenv[0].Path)
+
+	_, login, err := ClassifyConfigContent(".codex/auth.json", []byte("{}"), "codex")
+	require.NoError(t, err)
+	require.Len(t, login, 1)
+	require.Nil(t, login[0].Path)
 }
