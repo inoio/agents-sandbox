@@ -37,7 +37,7 @@ and evidence sit in the referenced section.
 | O5 | How strict are `options` members and `plugins`? | open | see below | — |
 | O6 | May a credential go to an `http://` endpoint? | open | see below | — |
 | O7 | How do D8 and G4 fit the contract's deferral? | open | see below | — |
-| O8 | Permission order before #1000 is fixed | open | see below | — |
+| O8 | Permission order in the launcher's snippet merge | decided (2026-12-09) | #1032 keeps member order; accept v1 `permission` objects | — |
 
 ### Open decisions
 
@@ -80,12 +80,13 @@ and evidence sit in the referenced section.
   built-in provider the user never configured. **Recommendation:** amend the contract's deferral paragraph and
   add Task 6 items for G4 and D8 in Slice C; a model or provider change on the write-back that targets a
   provider outside the baseline goes through D8, keyed or not.
-- **O8 — permission order before #1000.** The launcher's snippet merge sorts object keys today (#1000), which
-  reorders v1 `permission` objects in the VM and would make G4 see a reordering on every write-back.
-  **Recommendation:** #1000 is a prerequisite of Slice C; until it lands, the transfer accepts the v2
-  `permissions` array and refuses a v1 `permission` object with more than one member at any level, since the
-  sort reorders overlapping keys across actions too (`{"bash": "allow", "*": "deny"}` ends with `bash: allow`
-  once `*` sorts first).
+- **O8 — permission order in the launcher's snippet merge (decided 2026-12-09).** The concern was #1000: the
+  snippet merge sorted object keys, which reorders v1 `permission` objects in the VM and would make G4 see a
+  reordering on every write-back. #1000 is fixed: #1032 keeps JSON object member order through the merge, with
+  its own tests. So the transfer accepts a v1 `permission` object on the same terms as the v2 `permissions`
+  array; the interim rule that refused any multi-member v1 object is dropped. Slice C keeps a regression test
+  that a transferred multi-member `permission` object keeps its order through the snippet merge, so a later
+  merge change cannot silently reintroduce the widening.
 
 ## 1. Parser decision (decided 2026-12-03)
 
@@ -137,7 +138,7 @@ re-probe on a version bump). Probes ran the binary in a network-less container w
   `findLast` over matching rules: the last match wins. Reversing the members reverses the rules, so
   `git status` moves from `deny` (last match `git *`) to `ask` (last match `*`). A transfer through an
   unordered Go map can change an effective permission; the AST serializer preserves member order. The launcher's
-  own snippet merge loses this order today (#1000; O8).
+  own snippet merge sorted object keys until #1032; it now keeps member order (O8).
 - hujson has no tagged releases; pin its pseudo-version in `go.mod` (probed: `v0.0.0-20261128205455-cb690bbf4833`,
   BSD-3-Clause).
 - **Parser error text is not safe diagnostics.** hujson reports the offending literal (`invalid literal: <text>`)
@@ -359,7 +360,7 @@ Task 4b is a precondition of a usable boundary, not an extra.
 
 Sibling files in the directory that do not match the snippet pattern are not seeded. The opt-in drop-in
 (`provision-host-config: true`) copies the directory raw, including a credential-bearing sibling file; that is
-outside #849's transfer boundary and tracked in #992.
+outside #849's transfer boundary; the specific `service.json` leak was tracked in #992 and fixed in #1030.
 
 ## 4. Catalogue snapshot, provenance, and maintenance
 
@@ -473,8 +474,8 @@ value stores, not transfer candidates: the read-back records or classifies them 
 
 - The parser chain is settled (P; its construction, P1, is proposed) and preserves what opencode2 honours
   among the probed inputs: its JSONC grammar, a leading BOM, and member order.
-  Duplicate keys, which opencode2 resolves last-wins, are refused. The launcher's own merge must keep that order
-  too (#1000).
+  Duplicate keys, which opencode2 resolves last-wins, are refused. The launcher's own merge keeps that order
+  since #1032 (O8, decided 2026-12-09).
 - A provider setup survives on the seed: the journey fixture passes, and a real config's provider, models, and
   finite settings have rows (structurally; their values were not read).
 - Typical protection rules survive on the seed (D3); the docs' examples need a quoted JSONC copy as fixtures.
@@ -484,4 +485,4 @@ value stores, not transfer candidates: the read-back records or classifies them 
 - A real config with a local MCP server refuses whole: the boundary is usable only together with the
   user-authorized path tier (Task 4b).
 - **Review asks:** confirm or change the proposed entries of §0 (P1, D4a, D6a, G1–G4) and decide
-  O1–O8. Until then the exit gate is not passed.
+  O1–O7. Until then the exit gate is not passed.
