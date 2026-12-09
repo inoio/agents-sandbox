@@ -48,6 +48,8 @@ type Session struct {
 	homeVolume        string
 	imageDigest       string
 	appliedLimits     AppliedLimits
+	resizer           msb.SandboxResizer
+	bootMaxMemoryMiB  uint32
 }
 
 // Cleanup releases the sandbox handle. It is safe to call on a nil session.
@@ -61,6 +63,21 @@ func (s *Session) Cleanup() {
 // not created (e.g. --dry-run-vm).
 func (s *Session) Sandbox() msb.Sandbox {
 	return s.sb
+}
+
+// Resizer returns the connected sandbox as a live-resize driver. It is nil when
+// the sandbox cannot drive live resizes, which leaves auto-grow disabled rather
+// than failing the session.
+func (s *Session) Resizer() msb.SandboxResizer {
+	return s.resizer
+}
+
+// BootMaxMemoryMiB returns the VM's creation-time memory ceiling, which no live
+// resize can exceed: the plan's value when the plan stage read it, otherwise the
+// host figure a freshly created VM would boot with. A zero plan value means the
+// plan stage learned nothing, not that the maximum is zero.
+func (s *Session) BootMaxMemoryMiB() uint32 {
+	return s.bootMaxMemoryMiB
 }
 
 // Target returns the agent attach target directory.
@@ -306,6 +323,11 @@ func newSession(
 	opts options.RunOptions,
 	plan reconfigPlan,
 ) *Session {
+	resizer, _ := sb.(msb.SandboxResizer)
+	bootMaxMemoryMiB := plan.bootMaxMemoryMiB
+	if bootMaxMemoryMiB == 0 {
+		bootMaxMemoryMiB = vm.BootMaxMemoryMiB()
+	}
 	return &Session{
 		sb:                sb,
 		name:              vm.ProjectVMName(session.key),
@@ -318,6 +340,8 @@ func newSession(
 		homeVolume:        plan.homeVolume,
 		imageDigest:       imageDigest,
 		appliedLimits:     appliedLimitsOf(plan.limits),
+		resizer:           resizer,
+		bootMaxMemoryMiB:  bootMaxMemoryMiB,
 	}
 }
 
@@ -515,6 +539,9 @@ type reconfigPlan struct {
 	// limits are the run's resource limits, including raises accepted while
 	// planning.
 	limits plannedLimits
+	// bootMaxMemoryMiB is the live VM's creation-time memory ceiling (0 when the
+	// plan stage could not read it).
+	bootMaxMemoryMiB uint32
 }
 
 // plannedLimits are the resource-limit settings a run applies.
@@ -618,6 +645,7 @@ func planReconfigStage(
 		decision:          decision,
 		homeVolume:        homeVolume,
 		limits:            plannedLimitsOf(opts),
+		bootMaxMemoryMiB:  bootMaxMemoryMiB(live),
 	}, nil
 }
 

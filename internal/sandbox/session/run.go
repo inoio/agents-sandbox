@@ -43,6 +43,8 @@ type preparedSandbox interface {
 	HomeVolume() string
 	ImageDigest() string
 	AppliedLimits() prepare.AppliedLimits
+	Resizer() msb.SandboxResizer
+	BootMaxMemoryMiB() uint32
 }
 
 // prepareSandbox is a test seam swapped in tests to avoid real VM setup.

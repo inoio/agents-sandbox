@@ -1239,6 +1239,59 @@ func TestSessionAccessors(t *testing.T) {
 	nilSession.Cleanup()
 }
 
+// TestNewSessionExposesResizerAndBootMax pins the two values the auto-grow
+// supervisor reads off the prepared session: the live sandbox as a
+// msb.SandboxResizer, and the VM's boot maximum from the plan, falling back to
+// the host figure when the plan stage learned nothing.
+func TestNewSessionExposesResizerAndBootMax(t *testing.T) {
+	sb := &resizeTrackingSandbox{MockSandbox: &msbtest.MockSandbox{Name_: "vm"}}
+
+	s := newSession(
+		sb,
+		sessionIdentity{key: state.Key{Slug: "s", Agent: "opencode"}},
+		"/target",
+		"",
+		options.RunOptions{},
+		reconfigPlan{bootMaxMemoryMiB: 8192},
+	)
+	if s.Resizer() == nil {
+		t.Error("Resizer() = nil, want the sandbox as a msb.SandboxResizer")
+	}
+	if got := s.BootMaxMemoryMiB(); got != 8192 {
+		t.Errorf("BootMaxMemoryMiB() = %d, want the plan's 8192", got)
+	}
+
+	fallback := newSession(
+		sb,
+		sessionIdentity{key: state.Key{Slug: "s", Agent: "opencode"}},
+		"/target",
+		"",
+		options.RunOptions{},
+		reconfigPlan{},
+	)
+	if got, want := fallback.BootMaxMemoryMiB(), vm.BootMaxMemoryMiB(); got != want {
+		t.Errorf("BootMaxMemoryMiB() = %d, want the host fallback %d", got, want)
+	}
+}
+
+// resizeTrackingSandbox is a msb.Sandbox that also implements
+// msb.SandboxResizer, as the live project sandbox does.
+type resizeTrackingSandbox struct {
+	*msbtest.MockSandbox
+}
+
+func (s *resizeTrackingSandbox) ModifyWithResizeTracking(
+	context.Context, msb.ModifyOptions,
+) (*msb.SandboxModificationResult, error) {
+	return &msb.SandboxModificationResult{}, nil
+}
+
+func (s *resizeTrackingSandbox) WaitForResizeOperations(
+	context.Context, []msb.ResizeOperation, time.Duration,
+) ([]msb.ResizeStatus, error) {
+	return nil, nil
+}
+
 func TestSessionGuestCWD(t *testing.T) {
 	s := &Session{guestCWD: "/workspace/sub"}
 	if got := s.GuestCWD(); got != "/workspace/sub" {
