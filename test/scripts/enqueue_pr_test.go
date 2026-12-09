@@ -161,9 +161,11 @@ func TestEnqueuePr(t *testing.T) {
 		t.Parallel()
 		h := newEnqueuePrHarness(t)
 
-		// load_pr, then watch_checks' first conflict probe see a clean PR; the
-		// probe inside wait_for_checks' loop sees the conflict.
+		// load_pr, the early review-decision read, and watch_checks' first
+		// conflict probe see a clean PR; the probe inside wait_for_checks' loop
+		// sees the conflict.
 		result := h.run(`[`+
+			`{"state":"OPEN","id":"PR_14"},`+
 			`{"state":"OPEN","id":"PR_14"},`+
 			`{"state":"OPEN","id":"PR_14"},`+
 			`{"state":"OPEN","id":"PR_14","mergeable":"CONFLICTING","mergeStateStatus":"DIRTY"}]`,
@@ -213,6 +215,7 @@ func TestEnqueuePr(t *testing.T) {
 		// review does not supersede the decision.
 		assertContains(t, "stderr", result.Stderr, "coderabbitai[bot] at 2026-12-02T10:00:00Z")
 		assertNotContains(t, "stderr", result.Stderr, "earlier-reviewer")
+		assertNotContains(t, "stderr", result.Stderr, "greptile-apps[bot]")
 		assertContains(t, "argv", h.argv(), "pr view 42 --json reviews")
 		assertNotContains(t, "argv", h.argv(), "merge-async")
 	})
@@ -221,10 +224,10 @@ func TestEnqueuePr(t *testing.T) {
 		t.Parallel()
 		h := newEnqueuePrHarness(t)
 
-		// No reviews array: the secondary lookup fails, but the decision is
-		// authoritative and the generic refusal still stands.
+		// gh answers `reviews: []` when no review requests changes; the
+		// secondary lookup yields nothing and the generic refusal still stands.
 		result := h.run(
-			`{"state":"OPEN","id":"PR_19","headRefOid":"same-head","reviewDecision":"CHANGES_REQUESTED"}`,
+			`{"state":"OPEN","id":"PR_19","headRefOid":"same-head","reviewDecision":"CHANGES_REQUESTED","reviews":[]}`,
 			nil,
 			nil,
 			"42",
@@ -233,6 +236,7 @@ func TestEnqueuePr(t *testing.T) {
 		assertStatus(t, result, 1)
 		assertContains(t, "stderr", result.Stderr, "has a CHANGES_REQUESTED review;")
 		assertNotContains(t, "stderr", result.Stderr, "review from")
+		assertNotContains(t, "stderr", result.Stderr, "null at null")
 		assertNotContains(t, "argv", h.argv(), "merge-async")
 	})
 
