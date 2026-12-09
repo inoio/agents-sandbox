@@ -64,10 +64,14 @@ type TransferMember struct {
 }
 
 // TransferValue is one node of the ordered transfer tree. Scalar holds a
-// decoded string, or the canonical JSON text of a number, bool, or null.
+// decoded string, or the canonical JSON text of a number, bool, or null. Tag is
+// a YAML scalar's tag, preserved so a number whose text looks like another form
+// (`0x1E`, `1e3`) keeps the tag that decides its decoded value; it is empty for
+// JSON and for containers.
 type TransferValue struct {
 	Kind     TransferKind
 	Scalar   string
+	Tag      string
 	Members  []TransferMember
 	Elements []*TransferValue
 	Offset   int
@@ -150,9 +154,6 @@ func parseTransferJSON(format Format, data []byte, maxBytes int) (*TransferDocum
 	if err != nil {
 		return nil, err
 	}
-	if _, err := reader.decoder.ReadToken(); !errors.Is(err, io.EOF) {
-		return nil, transferRefusal(TransferInvalidSyntax, int(reader.decoder.InputOffset())+offsetBase, nil)
-	}
 	return &TransferDocument{Format: format, Root: root}, nil
 }
 
@@ -169,12 +170,13 @@ func parseTransferYAML(format Format, data []byte, maxBytes int) (*TransferDocum
 	if err := decoder.Decode(&document); err != nil {
 		return nil, transferRefusal(TransferInvalidSyntax, 0, nil)
 	}
+	lineStarts := yamlLineStarts(data)
 	var second yaml.Node
 	if err := decoder.Decode(&second); !errors.Is(err, io.EOF) {
-		return nil, transferRefusal(TransferInvalidSyntax, transferYAMLOffset(data, &second), nil)
+		return nil, transferRefusal(TransferInvalidSyntax, transferYAMLOffset(lineStarts, data, &second), nil)
 	}
 
-	reader := transferYAMLReader{data: data, nodes: 0}
+	reader := transferYAMLReader{data: data, lineStarts: lineStarts, nodes: 0}
 	root, err := reader.readDocument(&document, nil, 1)
 	if err != nil {
 		return nil, err
@@ -183,19 +185,20 @@ func parseTransferYAML(format Format, data []byte, maxBytes int) (*TransferDocum
 }
 
 type transferYAMLReader struct {
-	data  []byte
-	nodes int
+	data       []byte
+	lineStarts []int
+	nodes      int
 }
 
 func (r *transferYAMLReader) readDocument(document *yaml.Node, path []string, depth int) (*TransferValue, error) {
 	if document.Kind != yaml.DocumentNode || len(document.Content) != 1 {
-		return nil, transferRefusal(TransferInvalidSyntax, transferYAMLOffset(r.data, document), path)
+		return nil, transferRefusal(TransferInvalidSyntax, transferYAMLOffset(r.lineStarts, r.data, document), path)
 	}
 	return r.readNode(document.Content[0], path, depth)
 }
 
 func (r *transferYAMLReader) readNode(node *yaml.Node, path []string, depth int) (*TransferValue, error) {
-	offset := transferYAMLOffset(r.data, node)
+	offset := transferYAMLOffset(r.lineStarts, r.data, node)
 	if node.Kind == yaml.AliasNode || node.Anchor != "" {
 		return nil, transferRefusal(TransferAmbiguousDocument, offset, path)
 	}
@@ -232,7 +235,9 @@ func (r *transferYAMLReader) readNode(node *yaml.Node, path []string, depth int)
 			// null keeps the canonical text so Encode writes a value that parses.
 			scalar = "null"
 		}
-		return transferScalar(kind, scalar, offset), nil
+		value := transferScalar(kind, scalar, offset)
+		value.Tag = node.ShortTag()
+		return value, nil
 	case yaml.DocumentNode, yaml.AliasNode, yaml.StreamNode:
 		return nil, transferRefusal(TransferInvalidSyntax, offset, path)
 	default:
@@ -242,19 +247,20 @@ func (r *transferYAMLReader) readNode(node *yaml.Node, path []string, depth int)
 
 func (r *transferYAMLReader) readMapping(node *yaml.Node, path []string, depth int) (*TransferValue, error) {
 	if len(node.Content)%2 != 0 {
-		return nil, transferRefusal(TransferInvalidSyntax, transferYAMLOffset(r.data, node), path)
+		return nil, transferRefusal(TransferInvalidSyntax, transferYAMLOffset(r.lineStarts, r.data, node), path)
 	}
 	value := &TransferValue{
 		Kind:     TransferObject,
 		Scalar:   "",
+		Tag:      "",
 		Members:  nil,
 		Elements: nil,
-		Offset:   transferYAMLOffset(r.data, node),
+		Offset:   transferYAMLOffset(r.lineStarts, r.data, node),
 	}
 	seen := make(map[string]struct{}, len(node.Content)/2)
 	for index := 0; index < len(node.Content); index += 2 {
 		key := node.Content[index]
-		keyOffset := transferYAMLOffset(r.data, key)
+		keyOffset := transferYAMLOffset(r.lineStarts, r.data, key)
 		if key.Kind != yaml.ScalarNode || key.ShortTag() != yamlTagString || key.Anchor != "" {
 			return nil, transferRefusal(TransferAmbiguousDocument, keyOffset, path)
 		}
@@ -277,9 +283,10 @@ func (r *transferYAMLReader) readSequence(node *yaml.Node, path []string, depth 
 	value := &TransferValue{
 		Kind:     TransferArray,
 		Scalar:   "",
+		Tag:      "",
 		Members:  nil,
 		Elements: nil,
-		Offset:   transferYAMLOffset(r.data, node),
+		Offset:   transferYAMLOffset(r.lineStarts, r.data, node),
 	}
 	for index, element := range node.Content {
 		elementValue, err := r.readNode(element, appendPath(path, strconv.Itoa(index)), depth+1)
@@ -305,19 +312,28 @@ func transferYAMLScalarKind(tag string) (TransferKind, bool) {
 	return TransferNull, false
 }
 
+// yamlLineStarts returns the byte offset of the first character of every line
+// in data, so a node's line resolves without rescanning the document prefix.
+func yamlLineStarts(data []byte) []int {
+	starts := make([]int, 1, bytes.Count(data, []byte{'\n'})+1)
+	for index, b := range data {
+		if b == '\n' {
+			starts = append(starts, index+1)
+		}
+	}
+	return starts
+}
+
 // transferYAMLOffset converts a node's line and column, counted in characters,
-// to a byte offset in data.
-func transferYAMLOffset(data []byte, node *yaml.Node) int {
+// to a byte offset in data, resolving the line from the precomputed starts.
+func transferYAMLOffset(lineStarts []int, data []byte, node *yaml.Node) int {
 	if node == nil || node.Line < 1 || node.Column < 1 {
 		return 0
 	}
-	index := 0
-	for line := 1; line < node.Line && index < len(data); {
-		if data[index] == '\n' {
-			line++
-		}
-		index++
+	if node.Line > len(lineStarts) {
+		return len(data)
 	}
+	index := lineStarts[node.Line-1]
 	for column := 1; column < node.Column && index < len(data); column++ {
 		_, size := utf8.DecodeRune(data[index:])
 		index += size
@@ -342,7 +358,7 @@ func (r *transferReader) readValue(path []string) (*TransferValue, error) {
 		return nil, transferRefusal(TransferLimitExceeded, offset, path)
 	}
 
-	switch token.Kind() {
+	switch token.Kind() { //nolint:exhaustive // KindNull is the default branch; every other kind has a case.
 	case jsontext.KindBeginObject:
 		return r.readObject(path, offset)
 	case jsontext.KindBeginArray:
@@ -353,23 +369,27 @@ func (r *transferReader) readValue(path []string) (*TransferValue, error) {
 		return transferScalar(TransferNumber, token.String(), offset), nil
 	case jsontext.KindTrue, jsontext.KindFalse:
 		return transferScalar(TransferBool, token.String(), offset), nil
-	case jsontext.KindNull:
-		return transferScalar(TransferNull, token.String(), offset), nil
 	case jsontext.KindInvalid, jsontext.KindEndObject, jsontext.KindEndArray:
 		return nil, r.invalidSyntax()
 	default:
-		return nil, r.invalidSyntax()
+		// Every other jsontext.Kind has a case above, so this is KindNull.
+		return transferScalar(TransferNull, token.String(), offset), nil
 	}
 }
 
 func (r *transferReader) readObject(path []string, offset int) (*TransferValue, error) {
-	value := &TransferValue{Kind: TransferObject, Scalar: "", Members: nil, Elements: nil, Offset: offset}
+	value := &TransferValue{Kind: TransferObject, Scalar: "", Tag: "", Members: nil, Elements: nil, Offset: offset}
 	seen := make(map[string]struct{})
-	for r.decoder.PeekKind() != jsontext.KindEndObject {
+	for {
 		key, err := r.decoder.ReadToken()
-		if err != nil || key.Kind() != jsontext.KindString {
+		if err != nil {
 			return nil, r.invalidSyntax()
 		}
+		if key.Kind() == jsontext.KindEndObject {
+			return value, nil
+		}
+		// The decoder reports a non-string member name as an error, so the token
+		// is a string here.
 		name := key.String()
 		keyOffset := int(r.decoder.InputOffset()) + r.offsetBase
 		memberPath := appendPath(path, name)
@@ -384,14 +404,10 @@ func (r *transferReader) readObject(path []string, offset int) (*TransferValue, 
 		}
 		value.Members = append(value.Members, TransferMember{Key: name, KeyOffset: keyOffset, Value: memberValue})
 	}
-	if _, err := r.decoder.ReadToken(); err != nil {
-		return nil, r.invalidSyntax()
-	}
-	return value, nil
 }
 
 func (r *transferReader) readArray(path []string, offset int) (*TransferValue, error) {
-	value := &TransferValue{Kind: TransferArray, Scalar: "", Members: nil, Elements: nil, Offset: offset}
+	value := &TransferValue{Kind: TransferArray, Scalar: "", Tag: "", Members: nil, Elements: nil, Offset: offset}
 	for index := 0; r.decoder.PeekKind() != jsontext.KindEndArray; index++ {
 		element, err := r.readValue(appendPath(path, strconv.Itoa(index)))
 		if err != nil {
@@ -399,9 +415,8 @@ func (r *transferReader) readArray(path []string, offset int) (*TransferValue, e
 		}
 		value.Elements = append(value.Elements, element)
 	}
-	if _, err := r.decoder.ReadToken(); err != nil {
-		return nil, r.invalidSyntax()
-	}
+	// PeekKind just reported the end token, so consuming it cannot fail.
+	_, _ = r.decoder.ReadToken()
 	return value, nil
 }
 
@@ -414,7 +429,7 @@ func transferRefusal(reason TransferReason, offset int, path []string) *Transfer
 }
 
 func transferScalar(kind TransferKind, scalar string, offset int) *TransferValue {
-	return &TransferValue{Kind: kind, Scalar: scalar, Members: nil, Elements: nil, Offset: offset}
+	return &TransferValue{Kind: kind, Scalar: scalar, Tag: "", Members: nil, Elements: nil, Offset: offset}
 }
 
 func appendPath(path []string, segment string) []string {
@@ -445,20 +460,26 @@ func Encode(document *TransferDocument) ([]byte, error) {
 
 func encodeTransferJSON(root *TransferValue) ([]byte, error) {
 	var buffer bytes.Buffer
-	encoder := jsontext.NewEncoder(&buffer, jsontext.WithIndent("  "))
-	if err := writeTransferJSON(encoder, root); err != nil {
+	if err := encodeTransferJSONTo(&buffer, root); err != nil {
 		return nil, err
 	}
 	buffer.WriteByte('\n')
 	return buffer.Bytes(), nil
 }
 
+// encodeTransferJSONTo writes the tree to writer. Extract for a test that needs
+// to exercise an encoder write error, which a bytes.Buffer never produces.
+func encodeTransferJSONTo(writer io.Writer, root *TransferValue) error {
+	encoder := jsontext.NewEncoder(writer, jsontext.WithIndent("  "))
+	return writeTransferJSON(encoder, root)
+}
+
 func writeTransferJSON(encoder *jsontext.Encoder, value *TransferValue) error {
 	switch value.Kind {
 	case TransferObject:
-		if err := encoder.WriteToken(jsontext.BeginObject); err != nil {
-			return err
-		}
+		// A begin token is buffered, so it cannot fail here; a later flush
+		// reports any writer error at the end token.
+		_ = encoder.WriteToken(jsontext.BeginObject)
 		for _, member := range value.Members {
 			if err := encoder.WriteToken(jsontext.String(member.Key)); err != nil {
 				return err
@@ -469,9 +490,9 @@ func writeTransferJSON(encoder *jsontext.Encoder, value *TransferValue) error {
 		}
 		return encoder.WriteToken(jsontext.EndObject)
 	case TransferArray:
-		if err := encoder.WriteToken(jsontext.BeginArray); err != nil {
-			return err
-		}
+		// A begin token is buffered, so it cannot fail here; a later flush
+		// reports any writer error at the end token.
+		_ = encoder.WriteToken(jsontext.BeginArray)
 		for _, element := range value.Elements {
 			if err := writeTransferJSON(encoder, element); err != nil {
 				return err
@@ -520,21 +541,59 @@ func transferYAMLNode(value *TransferValue) (*yaml.Node, error) {
 		}
 		return node, nil
 	case TransferString:
-		return &yaml.Node{Kind: yaml.ScalarNode, Tag: yamlTagString, Value: value.Scalar}, nil
+		return &yaml.Node{
+			Kind:  yaml.ScalarNode,
+			Tag:   transferYAMLScalarTag(value, yamlTagString),
+			Value: value.Scalar,
+		}, nil
 	case TransferNumber:
-		return &yaml.Node{Kind: yaml.ScalarNode, Tag: transferYAMLNumberTag(value.Scalar), Value: value.Scalar}, nil
+		numberTag := transferYAMLScalarTag(value, transferYAMLNumberTag(value.Scalar))
+		return &yaml.Node{
+			Kind:  yaml.ScalarNode,
+			Tag:   numberTag,
+			Value: value.Scalar,
+			Style: transferYAMLNumberStyle(numberTag, value.Scalar),
+		}, nil
 	case TransferBool:
-		return &yaml.Node{Kind: yaml.ScalarNode, Tag: yamlTagBool, Value: value.Scalar}, nil
+		return &yaml.Node{
+			Kind:  yaml.ScalarNode,
+			Tag:   transferYAMLScalarTag(value, yamlTagBool),
+			Value: value.Scalar,
+		}, nil
 	case TransferNull:
-		return &yaml.Node{Kind: yaml.ScalarNode, Tag: yamlTagNull, Value: value.Scalar}, nil
+		return &yaml.Node{
+			Kind:  yaml.ScalarNode,
+			Tag:   transferYAMLScalarTag(value, yamlTagNull),
+			Value: value.Scalar,
+		}, nil
 	default:
 		return nil, transferRefusal(TransferInvalidSyntax, value.Offset, nil)
 	}
 }
 
-// transferYAMLNumberTag keeps an integer's text an integer while rendering a
-// decimal or exponent form as a float. The tag decides the emitted form; the
-// parse maps both back to TransferNumber.
+// transferYAMLScalarTag returns the tag a parsed scalar carried, or the kind's
+// default when the tree came from JSON or otherwise has none.
+func transferYAMLScalarTag(value *TransferValue, fallback string) string {
+	if value.Tag != "" {
+		return value.Tag
+	}
+	return fallback
+}
+
+// transferYAMLNumberStyle forces the explicit tag when the scalar's text would
+// infer a different one; otherwise the marshaller would drop it and the decoded
+// value could change.
+func transferYAMLNumberStyle(tag, scalar string) yaml.Style {
+	if tag != transferYAMLNumberTag(scalar) {
+		return yaml.TaggedStyle
+	}
+	return 0
+}
+
+// transferYAMLNumberTag is the fallback for a number that carries no parsed tag
+// (a JSON-sourced tree): keep an integer's text an integer while rendering a
+// decimal or exponent form as a float. A parsed YAML scalar keeps its own tag,
+// so `0x1E` stays `!!int` and `!!float 1` stays `!!float` regardless of its text.
 func transferYAMLNumberTag(scalar string) string {
 	if strings.ContainsAny(scalar, ".eE") {
 		return yamlTagFloat

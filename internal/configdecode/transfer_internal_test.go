@@ -2,10 +2,16 @@ package configdecode
 
 import (
 	"bytes"
+	"errors"
+	"strconv"
+	"strings"
 	"testing"
+	"unicode/utf8"
 
+	"github.com/go-json-experiment/json/jsontext"
 	"github.com/stretchr/testify/require"
 	"github.com/tailscale/hujson"
+	"go.yaml.in/yaml/v4"
 )
 
 // transferTreeDepth is the parsed tree's nesting depth: a scalar is 0, and a
@@ -89,3 +95,177 @@ func withoutTransferBOMAndWithNewline(data []byte) []byte {
 	content = append([]byte(nil), content...)
 	return append(content, '\n')
 }
+
+// referenceYAMLOffset is the pre-index implementation: it rescans the document
+// prefix for every node. TestTransferYAMLOffsetIndexesLines pins that the
+// indexed lookup returns the same byte for every node, including after many
+// lines and a multibyte line.
+func referenceYAMLOffset(data []byte, node *yaml.Node) int {
+	if node == nil || node.Line < 1 || node.Column < 1 {
+		return 0
+	}
+	index := 0
+	for line := 1; line < node.Line && index < len(data); {
+		if data[index] == '\n' {
+			line++
+		}
+		index++
+	}
+	for column := 1; column < node.Column && index < len(data); column++ {
+		_, size := utf8.DecodeRune(data[index:])
+		index += size
+	}
+	return index
+}
+
+func TestTransferYAMLOffsetIndexesLines(t *testing.T) {
+	var builder strings.Builder
+	for index := range 200 {
+		builder.WriteString("key")
+		builder.WriteString(strconv.Itoa(index))
+		builder.WriteString(": value\n")
+	}
+	builder.WriteString("unicode: \"héllo → 世界\"\n")
+	builder.WriteString("last: 1\n")
+	data := []byte(builder.String())
+
+	var document yaml.Node
+	require.NoError(t, yaml.Unmarshal(data, &document))
+	lineStarts := yamlLineStarts(data)
+
+	require.Len(t, strings.Split(string(data), "\n"), len(lineStarts))
+
+	var assertOffsets func(node *yaml.Node)
+	assertOffsets = func(node *yaml.Node) {
+		require.Equal(t, referenceYAMLOffset(data, node), transferYAMLOffset(lineStarts, data, node),
+			"line %d column %d", node.Line, node.Column)
+		for _, child := range node.Content {
+			assertOffsets(child)
+		}
+	}
+	assertOffsets(&document)
+
+	require.True(t, strings.HasPrefix(string(data[lineStarts[200]:]), "unicode:"))
+}
+
+func requireInternalRefusal(t *testing.T, err error, want TransferReason) {
+	t.Helper()
+	require.Error(t, err)
+	var refusal *TransferError
+	require.ErrorAs(t, err, &refusal)
+	require.Equal(t, want, refusal.Reason, "error: %v", err)
+}
+
+func TestTransferYAMLReaderRefusesANonDocumentAndAStream(t *testing.T) {
+	data := []byte("a: 1\n")
+	reader := transferYAMLReader{data: data, lineStarts: yamlLineStarts(data)}
+
+	_, err := reader.readDocument(&yaml.Node{Kind: yaml.MappingNode, Line: 1, Column: 1}, nil, 1)
+	requireInternalRefusal(t, err, TransferInvalidSyntax)
+
+	_, err = reader.readNode(&yaml.Node{Kind: yaml.StreamNode, Line: 1, Column: 1}, nil, 1)
+	requireInternalRefusal(t, err, TransferInvalidSyntax)
+
+	_, err = reader.readNode(&yaml.Node{Kind: yaml.DocumentNode, Line: 1, Column: 1}, nil, 1)
+	requireInternalRefusal(t, err, TransferInvalidSyntax)
+}
+
+// TestTransferDepthScanToleratesUnterminatedConstructs pins the scan's bounds:
+// an unterminated string or block comment, and a slash that opens neither, run
+// to the end without a panic or an offset.
+func TestTransferDepthScanToleratesUnterminatedConstructs(t *testing.T) {
+	for _, input := range []string{
+		`{"a":"unterminated`,
+		`{"a": /* unterminated`,
+		`{"a": /not-a-comment`,
+	} {
+		require.Equal(t, -1, transferDepthExceededAt([]byte(input), MaxTransferDepth), input)
+	}
+}
+
+func TestTransferYAMLOffsetHandlesAnInvalidNode(t *testing.T) {
+	data := []byte("a: 1\n")
+	lineStarts := yamlLineStarts(data)
+	require.Equal(t, 0, transferYAMLOffset(lineStarts, data, nil))
+	require.Equal(t, 0, transferYAMLOffset(lineStarts, data, &yaml.Node{Line: 0, Column: 1}))
+	require.Equal(t, len(data), transferYAMLOffset(lineStarts, data, &yaml.Node{Line: 99, Column: 1}))
+}
+
+func TestReadMappingRefusesAnOddContentList(t *testing.T) {
+	data := []byte("a: 1\n")
+	reader := transferYAMLReader{data: data, lineStarts: yamlLineStarts(data)}
+	_, err := reader.readMapping(&yaml.Node{
+		Kind:    yaml.MappingNode,
+		Line:    1,
+		Column:  1,
+		Content: []*yaml.Node{{Kind: yaml.ScalarNode, Value: "a"}},
+	}, nil, 1)
+	requireInternalRefusal(t, err, TransferInvalidSyntax)
+}
+
+func TestReadValueRefusesAnEmptyDecoder(t *testing.T) {
+	reader := transferReader{decoder: jsontext.NewDecoder(strings.NewReader(""))}
+	_, err := reader.readValue(nil)
+	requireInternalRefusal(t, err, TransferInvalidSyntax)
+}
+
+func TestTransferDepthScanHandlesATrailingSlash(t *testing.T) {
+	require.Equal(t, -1, transferDepthExceededAt([]byte("/"), MaxTransferDepth))
+}
+
+func TestTransferYAMLReaderRefusesTooManyNodes(t *testing.T) {
+	data := []byte("a: 1\n")
+	reader := transferYAMLReader{data: data, lineStarts: yamlLineStarts(data), nodes: MaxTransferNodes}
+	_, err := reader.readNode(
+		&yaml.Node{Kind: yaml.ScalarNode, Tag: yamlTagInt, Value: "1", Line: 1, Column: 1},
+		nil,
+		1,
+	)
+	requireInternalRefusal(t, err, TransferLimitExceeded)
+}
+
+func TestTransferYAMLReaderRefusesAnUnknownNodeKind(t *testing.T) {
+	data := []byte("a: 1\n")
+	reader := transferYAMLReader{data: data, lineStarts: yamlLineStarts(data)}
+	_, err := reader.readNode(&yaml.Node{Kind: yaml.Kind(99), Line: 1, Column: 1}, nil, 1)
+	requireInternalRefusal(t, err, TransferInvalidSyntax)
+}
+
+func TestReadValueRefusesAClosingToken(t *testing.T) {
+	for _, input := range []string{"[]", "{}"} {
+		decoder := jsontext.NewDecoder(strings.NewReader(input))
+		_, err := decoder.ReadToken()
+		require.NoError(t, err)
+		reader := transferReader{decoder: decoder}
+		_, err = reader.readValue(nil)
+		requireInternalRefusal(t, err, TransferInvalidSyntax)
+	}
+}
+
+func TestTransferReaderRefusesMalformedDocuments(t *testing.T) {
+	for _, input := range []string{"{1:2}", `{"a" 1}`, `{"a":}`, `{"a":1`, `[1`} {
+		decoder := jsontext.NewDecoder(strings.NewReader(input), jsontext.AllowDuplicateNames(true))
+		reader := transferReader{decoder: decoder}
+		token, err := decoder.ReadToken()
+		require.NoError(t, err, input)
+		if token.Kind() == jsontext.KindBeginObject {
+			_, err = reader.readObject(nil, 0)
+		} else if token.Kind() == jsontext.KindBeginArray {
+			_, err = reader.readArray(nil, 0)
+		}
+		requireInternalRefusal(t, err, TransferInvalidSyntax)
+	}
+}
+
+func TestEncodeJSONReportsAWriterError(t *testing.T) {
+	root := &TransferValue{Kind: TransferObject, Members: []TransferMember{{
+		Key:   "a",
+		Value: &TransferValue{Kind: TransferString, Scalar: "x"},
+	}}}
+	err := encodeTransferJSONTo(errorWriter{}, root)
+	require.Error(t, err)
+}
+
+type errorWriter struct{}
+
+func (errorWriter) Write([]byte) (int, error) { return 0, errors.New("write failed") }

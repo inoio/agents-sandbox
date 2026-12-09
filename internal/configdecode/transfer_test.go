@@ -205,6 +205,7 @@ func requireTransferTreeEqual(t *testing.T, want, got *configdecode.TransferValu
 	t.Helper()
 	require.Equal(t, want.Kind, got.Kind)
 	require.Equal(t, want.Scalar, got.Scalar)
+	require.Equal(t, want.Tag, got.Tag)
 	require.Len(t, got.Members, len(want.Members))
 	for index, member := range want.Members {
 		require.Equal(t, member.Key, got.Members[index].Key)
@@ -296,6 +297,30 @@ func TestEncodeEscapesAString(t *testing.T) {
 	require.NoError(t, err)
 	require.Len(t, document.Root.Members, 1)
 	require.Equal(t, "quote \" backslash \\ newline \n end", document.Root.Members[0].Value.Scalar)
+}
+
+// TestEncodePreservesYAMLNumericTags pins that a scalar's parsed tag, not its
+// text, decides the emitted numeric form: a `!!float` integer keeps its float
+// tag, and a hexadecimal integer keeps `!!int` despite containing an 'E'.
+func TestEncodePreservesYAMLNumericTags(t *testing.T) {
+	for _, test := range []struct {
+		input string
+		tag   string
+	}{
+		{"n: !!float 9007199254740993\n", "!!float"},
+		{"n: 0x1E\n", "!!int"},
+	} {
+		document, err := configdecode.ParseTransfer(configdecode.FormatYAML, []byte(test.input), len(test.input))
+		require.NoError(t, err, test.input)
+		require.Equal(t, test.tag, document.Root.Members[0].Value.Tag)
+
+		encoded, err := configdecode.Encode(document)
+		require.NoError(t, err, test.input)
+		reparsed, err := configdecode.ParseTransfer(configdecode.FormatYAML, encoded, len(encoded))
+		require.NoError(t, err, "encoded YAML: %s", encoded)
+		requireTransferTreeEqual(t, document.Root, reparsed.Root)
+		require.Equal(t, test.tag, reparsed.Root.Members[0].Value.Tag)
+	}
 }
 
 func TestEncodeWritesYAML(t *testing.T) {
@@ -425,4 +450,124 @@ func TestEncodeRoundTripsAnImplicitYAMLNull(t *testing.T) {
 		require.NoError(t, err, "input %q encoded %q", input, encoded)
 		requireTransferTreeEqual(t, document.Root, reparsed.Root)
 	}
+}
+
+func TestEncodeRefusesATOMLDocument(t *testing.T) {
+	document := &configdecode.TransferDocument{
+		Format: configdecode.FormatTOML,
+		Root:   &configdecode.TransferValue{Kind: configdecode.TransferNull, Scalar: "null"},
+	}
+	_, err := configdecode.Encode(document)
+	requireTransferRefusal(t, err, configdecode.TransferUnsupportedFormat)
+}
+
+func TestEncodeRefusesAnUnknownKind(t *testing.T) {
+	for _, format := range []configdecode.Format{configdecode.FormatJSON, configdecode.FormatYAML} {
+		document := &configdecode.TransferDocument{
+			Format: format,
+			Root:   &configdecode.TransferValue{Kind: configdecode.TransferKind(99)},
+		}
+		_, err := configdecode.Encode(document)
+		requireTransferRefusal(t, err, configdecode.TransferInvalidSyntax)
+	}
+}
+
+func TestParseTransferRefusesAnOversizedYAMLDocument(t *testing.T) {
+	_, err := configdecode.ParseTransfer(configdecode.FormatYAML, []byte("a: 1\n"), 2)
+	requireTransferRefusal(t, err, configdecode.TransferLimitExceeded)
+}
+
+func TestParseTransferRefusesAnUnknownFormat(t *testing.T) {
+	_, err := configdecode.ParseTransfer(configdecode.Format(99), []byte("{}"), 2)
+	requireTransferRefusal(t, err, configdecode.TransferUnsupportedFormat)
+}
+
+func TestParseTransferRefusesATaggedMappingOrSequence(t *testing.T) {
+	for _, body := range []string{
+		"a: !foo {b: 1}\n",
+		"a: !foo [1]\n",
+	} {
+		_, err := configdecode.ParseTransfer(configdecode.FormatYAML, []byte(body), len(body))
+		requireTransferRefusal(t, err, configdecode.TransferAmbiguousDocument)
+	}
+}
+
+func TestParseTransferRefusesYAMLDepthAboveTheBound(t *testing.T) {
+	for _, body := range []string{
+		strings.Repeat("{a: ", 66) + "1" + strings.Repeat("}", 66),
+		strings.Repeat("[", 66) + strings.Repeat("]", 66),
+	} {
+		_, err := configdecode.ParseTransfer(configdecode.FormatYAML, []byte(body), len(body))
+		requireTransferRefusal(t, err, configdecode.TransferLimitExceeded)
+	}
+}
+
+func TestParseTransferPropagatesASequenceElementRefusal(t *testing.T) {
+	body := "- !foo x\n"
+	_, err := configdecode.ParseTransfer(configdecode.FormatYAML, []byte(body), len(body))
+	requireTransferRefusal(t, err, configdecode.TransferAmbiguousDocument)
+}
+
+func TestEncodeYAMLDerivesATagWhenNoneIsStored(t *testing.T) {
+	document := &configdecode.TransferDocument{
+		Format: configdecode.FormatYAML,
+		Root: &configdecode.TransferValue{
+			Kind: configdecode.TransferObject,
+			Members: []configdecode.TransferMember{{
+				Key:   "n",
+				Value: &configdecode.TransferValue{Kind: configdecode.TransferNumber, Scalar: "1"},
+			}},
+		},
+	}
+	encoded, err := configdecode.Encode(document)
+	require.NoError(t, err)
+
+	reparsed, err := configdecode.ParseTransfer(configdecode.FormatYAML, encoded, len(encoded))
+	require.NoError(t, err, "encoded YAML: %s", encoded)
+	require.Equal(t, "!!int", reparsed.Root.Members[0].Value.Tag)
+}
+
+func TestEncodeRefusesAnUnknownKindNestedInYAML(t *testing.T) {
+	for _, root := range []*configdecode.TransferValue{
+		{Kind: configdecode.TransferObject, Members: []configdecode.TransferMember{{
+			Key:   "a",
+			Value: &configdecode.TransferValue{Kind: configdecode.TransferKind(99)},
+		}}},
+		{Kind: configdecode.TransferArray, Elements: []*configdecode.TransferValue{
+			{Kind: configdecode.TransferKind(99)},
+		}},
+	} {
+		_, err := configdecode.Encode(&configdecode.TransferDocument{Format: configdecode.FormatYAML, Root: root})
+		requireTransferRefusal(t, err, configdecode.TransferInvalidSyntax)
+	}
+}
+
+func TestEncodeRefusesAnUnknownKindNestedInJSON(t *testing.T) {
+	for _, root := range []*configdecode.TransferValue{
+		{Kind: configdecode.TransferObject, Members: []configdecode.TransferMember{{
+			Key:   "a",
+			Value: &configdecode.TransferValue{Kind: configdecode.TransferKind(99)},
+		}}},
+		{Kind: configdecode.TransferArray, Elements: []*configdecode.TransferValue{
+			{Kind: configdecode.TransferKind(99)},
+		}},
+	} {
+		_, err := configdecode.Encode(&configdecode.TransferDocument{Format: configdecode.FormatJSON, Root: root})
+		requireTransferRefusal(t, err, configdecode.TransferInvalidSyntax)
+	}
+}
+
+func TestEncodeJSONRefusesAnInvalidUTF8Key(t *testing.T) {
+	document := &configdecode.TransferDocument{
+		Format: configdecode.FormatJSON,
+		Root: &configdecode.TransferValue{
+			Kind: configdecode.TransferObject,
+			Members: []configdecode.TransferMember{{
+				Key:   "\xff",
+				Value: &configdecode.TransferValue{Kind: configdecode.TransferString, Scalar: "x"},
+			}},
+		},
+	}
+	_, err := configdecode.Encode(document)
+	require.Error(t, err)
 }
