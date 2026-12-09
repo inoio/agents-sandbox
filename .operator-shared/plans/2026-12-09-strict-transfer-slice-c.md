@@ -13,8 +13,8 @@
 ## Global Constraints
 
 - One strict interpretation: policy rows match decoded member names, so `"\u0061piKey"` is `apiKey`; policy rows never see raw spellings.
-- Every refusal is value-free: a reason code from Task 0 §6, a byte offset, and a rendered location. Never a parser excerpt, a scalar value, or an untrusted key's text.
-- Refusal precedence is fixed (Task 0 §6): `invalid-syntax`, `limit-exceeded`, `ambiguous-document` > `excluded-path`, `credential-unclassified`, `unauthorized-reference`, `credential-conflict`, `dependency-missing` > `writeback-changed` > `value-outside-domain` > `unsupported-path` > `unsupported-file`. `unsupported-format` stops before any walk; `harness-unsupported` reports that automatic transfer is unavailable but does not stop the tier-only walk.
+- Every refusal is value-free: a reason code from Task 0 §6, plus the write-back-only `baseline-missing`/`baseline-unrecordable` defined here, and — for a path refusal — a byte offset and a rendered location. Never a parser excerpt, a scalar value, or an untrusted key's text.
+- Refusal precedence is fixed (Task 0 §6): `invalid-syntax`, `limit-exceeded`, `ambiguous-document` > `excluded-path`, `credential-unclassified`, `unauthorized-reference`, `credential-conflict`, `dependency-missing` > `writeback-changed`, `baseline-missing`, `baseline-unrecordable` > `value-outside-domain` > `unsupported-path` > `unsupported-file`. `unsupported-format` stops before any walk; `harness-unsupported` reports that automatic transfer is unavailable but does not stop the tier-only walk.
 - Both entry points call the same walker. Every harness without a policy gets the `harness-unsupported` report and runs tier-only; no heuristic fallback survives.
 - opencode2's file set is `config.json`, `opencode.json`, `opencode.jsonc` under `.config/opencode/`. The three are one transfer unit (O3); `config.json` is not seeded (`unsupported-file`).
 - Scope decisions are those of Task 0 §0: O1 baseline, O2 per-slug delta, O3 unit, O4 paths-only tier with a seed-only declare offer, O5 options/plugins, O6 https-only credentials, O7 D8/G4 now, O8 v1 permission order.
@@ -31,9 +31,9 @@
 - A `config.json` in the seed's unit is unseeded; when it holds a fixed group (a deny rule, a code selector, an endpoint) it refuses the whole unit, so neither it nor `opencode.jsonc` installs. A benign `config.json` is reported and skipped. (Task 7)
 - A harness with no reviewed policy still honours a user-declared path (tier-only), while the run reports that automatic transfer is unavailable; without a declared path it writes nothing. (Tasks 3, 9)
 - Both spellings of a v1/v2 pair in one unit (`permission` + `permissions`, `plugin` + `plugins`, `snapshot` + `snapshots`, `compaction.reserved` + `compaction.buffer`) refuse as `ambiguous-document`; one spelling is normalized once for the G4 comparison. (Tasks 4, 8)
-- A credential-shaped value under a non-credential path (a display name, a permission resource, a `baseURL` host label) must not pass because the path was authorized; the shape rules run before path authorization. (Tasks 3, 4)
+- A credential-shaped value under a non-credential path (a display name, a permission resource, a `baseURL` host label) must not pass because the path was authorized; the shape rules run before user-tier authorization (the reviewed-policy exemptions are deliberate). (Tasks 3, 4)
 - `Save all` must not approve a D8 provider/key consent, and a declined or failed secret must leave its dependent config uninstalled. (Task 8)
-- A first write-back with no managed baseline (learn mode's core case) admits an addition only through D8 individual consent, not as `writeback-changed` and not silently. (Task 8)
+- A first write-back against a verified empty managed baseline (learn mode's core case) admits an addition only through D8 individual consent, not as `writeback-changed` and not silently; a missing (`baseline-missing`) or unrecordable (`baseline-unrecordable`) baseline refuses the write-back instead of becoming first-write. (Task 8)
 
 ---
 
@@ -218,6 +218,8 @@ git commit -m "feat(keypattern): add the user path-pattern matcher (#849)"
       ReasonDependencyMissing    TransferReason = "dependency-missing"
       ReasonUnauthorizedReference TransferReason = "unauthorized-reference"
       ReasonWriteBackChanged     TransferReason = "writeback-changed"
+      ReasonBaselineMissing      TransferReason = "baseline-missing"
+      ReasonBaselineUnrecordable TransferReason = "baseline-unrecordable"
       ReasonLimitExceeded        TransferReason = "limit-exceeded"
   )
 
@@ -303,11 +305,14 @@ git commit -m "feat(keypattern): add the user path-pattern matcher (#849)"
 
   func Transfer(req TransferRequest) TransferResult
   func PolicyFor(agentName string) (TransferPolicy, bool)
+  // RenderBaseline renders a baseline-missing/baseline-unrecordable reason once
+  // per agent; unlike Render it takes no file and no location.
+  func RenderBaseline(agent string, reason TransferReason) string
   ```
 
 - [ ] **Step 1: Write the failing walker tests**
 
-`internal/sandbox/readback/transfer_test.go`, with a test policy fixture (a small allow/refuse predicate over paths):
+`internal/sandbox/readback/transfer_test.go`, with a test policy fixture (a small allow/refuse predicate over paths that answers `Allow`/`Refuse`/`Unreviewed`/`StaticCredential`/`AuthorizedReference` and honours `DeclaredEnvVars` host scoping, so the disposition and negative-reference cases below can drive it):
 - `TestTransferRunsTierOnlyForAHarnessWithoutAPolicy`: no policy plus one matching pattern approves that leaf and sets `Automatic == false`; a sibling unreviewed leaf still refuses `unsupported-path`.
 - `TestTransferWithoutAPolicyAndNoPatternsRefusesEverything`: no policy and no patterns yields only `unsupported-path` refusals and no content.
 - `TestTransferRefusesAnAmbiguousDocumentBeforeWalking`: duplicate-key JSON returns `ambiguous-document`, trailing data returns `invalid-syntax`, and neither yields unknown-path refusals.
@@ -320,6 +325,7 @@ git commit -m "feat(keypattern): add the user path-pattern matcher (#849)"
 - `TestTransferRefusesASecretShapedKeyUnderAUserContainer`: `{"settings":{"apiKey":{}}}` with `settings` and `settings.apiKey` declared refuses as `excluded-path`; the empty object has no leaf, so the container's member keys must be shape-checked before it clears.
 - `TestTransferRefusesAnUnsixTerminatedOrUnauthorizedReference`: `${X` and `{file:...}` render `unauthorized-reference` where no row authorizes them.
 - `TestTransferRefusesAReferenceUnderAUserPath`: a well-formed `${ENVVAR}` under a declared `mcp.**` path stays `unauthorized-reference`; the tier never admits a reference (G1).
+- `TestTransferExemptsThePolicyNamedKeyOfAnAuthorizedReference`: a `provider.x.options.apiKey` holding `${X_API_KEY}` whose declaration covers the provider host passes without `excluded-path`; the same member key holding an undeclared `${X}` or `{file:/etc/key}` still refuses, but only with the leaf's own `unauthorized-reference`, never `excluded-path`; a reference-shaped member key under a user-declared path that no policy names still refuses `unauthorized-reference`; and a secret-shaped member key on a path no policy names still refuses `excluded-path`.
 - `TestRefusalPrecedence`: refusals spanning every class render the highest class only, and the message never contains input text.
 
 - [ ] **Step 2: Run the tests to verify they fail**
@@ -329,11 +335,11 @@ Expected: build failure, `undefined: Transfer`.
 
 - [ ] **Step 3: Implement the walker and decisions**
 
-`Transfer` resolves `PolicyFor(req.Agent)`. With a policy, it refuses a policy-unsupported file as `unsupported-file`. Without one it runs tier-only: `Automatic` is false, the known formats are file-supported, every path is `Unreviewed`, and only a matching user pattern can authorize an entry. Either way it calls `configdecode.ParseTransfer` and walks the tree in document order. Every object member and container asks `DecidesContainer` then `Decides`; a `Refuse`/`Unreviewed` appends a refusal; `StaticCredential` records the location for Task 5; `AuthorizedReference` records the reference and its name. The tier is applied during the walk: an `Unreviewed` leaf becomes `Approved` when a pattern matches its path, and an `Unreviewed` container is cleared only when a pattern matches the container's path — its member keys are checked first and its children are still walked, each authorized on its own. A leaf or member key that carries a reference (`${…}`, `{env:…}`, `{file:…}`, or an unterminated opening) stays `unauthorized-reference` even when a pattern matches; the tier admits paths, never references (G1). The shape rules (secret-shaped key or value, credential header or connection string, env/header table entry) run on every leaf and every member key of a cleared container, whether authorized by a reviewed policy or by the tier; a recognizable credential refuses as `excluded-path`. Two exemptions keep the authorized transform possible: a leaf whose policy decision is `StaticCredential` is skipped by the shape rules because Task 5 replaces it, and the member key of such a path is skipped because the policy names it. A refusal's `Location` is rendered at the moment it is recorded — statically named segments stay literal, every other segment is `<key N>` from one document-level counter — so raw decoded key text never reaches `Render`, a log, or a finding. After the walk it collects `Dependencies` from every reference in the encoded content, introduced or pre-existing, and encodes only when `len(Refusals) == 0`.
+`Transfer` resolves `PolicyFor(req.Agent)`. With a policy, it refuses a policy-unsupported file as `unsupported-file`. Without one it runs tier-only: `Automatic` is false, the known formats are file-supported, every path is `Unreviewed`, and only a matching user pattern can authorize an entry. Either way it calls `configdecode.ParseTransfer` and walks the tree in document order. Every object member and container asks `DecidesContainer` then `Decides`; a `Refuse`/`Unreviewed` appends a refusal; `StaticCredential` records the location for Task 5; `AuthorizedReference` records the reference and its name. The tier is applied during the walk: an `Unreviewed` leaf becomes `Approved` when a pattern matches its path, and an `Unreviewed` container is cleared only when a pattern matches the container's path — its member keys are checked first and its children are still walked, each authorized on its own. A leaf or member key that carries a reference (`${…}`, `{env:…}`, `{file:…}`, or an unterminated opening) stays `unauthorized-reference` even when a pattern matches; the tier admits paths, never references (G1). The shape rules (secret-shaped key or value, credential header or connection string, env/header table entry) run on every value leaf, every dynamic or unnamed member key, and the member keys of a cleared container, whether authorized by a reviewed policy or by the tier; a recognizable credential refuses as `excluded-path`. The one exemption keeps the authorized transform possible: a member key whose exact path the reviewed policy statically names (the `apiKey` member of `provider.<id>.options.apiKey`) is never shape-checked, because a reviewed policy is expected to name it and the leaf's own decision carries the reason. `StaticCredential` there is replaced by Task 5; `AuthorizedReference` there still needs its declaration and host scope; and a refused reference there keeps its refusal reason — an undeclared `${X}`, a wrong host scope, or a `{file:…}` yields `unauthorized-reference`/`credential-conflict`, never `excluded-path`. `{file:…}` at `apiKey` therefore renders `unauthorized-reference`, matching Task 0 §6 and Task 5. Every dynamic or unnamed member key, and every key at a path no policy names, is still shape-checked, so a secret-shaped key there refuses `excluded-path`; a reference at a path no policy authorizes refuses `unauthorized-reference`. A refusal's `Location` is rendered at the moment it is recorded — statically named segments stay literal, every other segment is `<key N>` from one document-level counter — so raw decoded key text never reaches `Render`, a log, or a finding. After the walk it collects `Dependencies` from every reference in the encoded content, introduced or pre-existing, and encodes only when `len(Refusals) == 0`.
 
 - [ ] **Step 4: Implement the refusal rendering**
 
-`transfer_refusal.go`: reason rank table, `Highest([]TransferRefusal) (TransferRefusal, bool)`, `Render(file string, direction Direction, refusals []TransferRefusal) string` producing the Task 0 §6 texts. `Render` receives only the file name, the direction, and the already-rendered locations; it never receives content, a raw key, or a value.
+`transfer_refusal.go`: reason rank table, `Highest([]TransferRefusal) (TransferRefusal, bool)`, `Render(file string, direction Direction, refusals []TransferRefusal) string` producing the Task 0 §6 texts. The precedence table carries every reason code, including the write-back-only `baseline-missing` and `baseline-unrecordable`, which sit in the same tier. Both are the baseline condition, not a path: they are session-level, carry no location or byte offset, omit the `(at …)` clause, and are rendered once per agent rather than per config file, so they get their own `RenderBaseline(agent string, reason TransferReason) string` instead of going through the per-file `Render`. `baseline-missing` says the launch baseline was not recorded, no new managed version is installed, and the agent should be started again with learn mode to record one. `baseline-unrecordable` says nothing was recorded because the launch content held a credential that could not be replaced by a secret placeholder, no new managed version is installed, and the value should be moved into `env.secret.yaml` and the agent started again. `Render` receives only the file name, the direction, and the already-rendered locations; it never receives content, a raw key, or a value.
 
 - [ ] **Step 5: Run the tests to verify they pass**
 
@@ -596,13 +602,16 @@ git commit -m "feat(firstrun): seed opencode2 through the strict transfer (#849)
 - Modify: `internal/configmerge/merge.go` (layered build with ownership)
 - Modify: `internal/sandbox/reprovision/config_files.go` (export the resolved managed-config layer set)
 - Modify: `internal/sandbox/prepare/prepare.go` (expose the provisioned merged config)
-- Modify: `internal/sandbox/session/run.go` (pass the snapshot to `learn.FinishInput`)
+- Modify: `internal/sandbox/session/run.go` (pass the provisioned snapshot to `learn.CaptureBaseline`)
+- Modify: `internal/sandbox/learn/run.go` (capture and persist the baseline snapshot)
 - Modify: `internal/sandbox/state/learn_session.go` (record the snapshot for replay)
+- Modify: `internal/sandbox/state/schema.go`, `internal/sandbox/state/schema_test.go` (schema 7 with the pinned `learn.agent_config_path`/`learn.agent_config_state` fields)
 - Modify: `cmd/agents-sandbox/commands_config.go` (replay passes the recorded snapshot)
 - Modify: `internal/sandbox/analyser/managed_config.go`, `internal/sandbox/analyser/finding.go`, `internal/sandbox/analyser/apply.go`
-- Modify: `internal/sandbox/learn/analyse.go`, `internal/sandbox/learn/prompt.go`
-- Modify: `.operator-shared/specs/state/state-model.md` (the additive `LearnSession` fields)
-- Test: `internal/configmerge/layers_test.go`, `transfer_writeback_test.go`, `analyser/managed_config_test.go`, `analyser/apply_test.go`, `learn/analyse_test.go`, `learn/prompt_test.go`, `session/run_test.go`, `cmd/agents-sandbox/cli_config_test.go`
+- Modify: `internal/sandbox/learn/analyse.go`, `internal/sandbox/learn/prompt.go`, `internal/sandbox/learn/session_state.go` (clear the snapshot with the record)
+- Modify: `internal/sandbox/learn/prompt_test.go` (retarget or delete the tests `PreserveForReplay` no longer owns)
+- Modify: `.operator-shared/specs/state/state-model.md` (the additive `LearnSession` fields and the schema-7 entry)
+- Test: `internal/configmerge/layers_test.go`, `transfer_writeback_test.go`, `analyser/managed_config_test.go`, `analyser/apply_test.go`, `learn/analyse_test.go`, `learn/run_test.go`, `learn/session_state_test.go`, `learn/prompt_test.go`, `state/schema_test.go`, `session/run_test.go`, `cmd/agents-sandbox/cli_config_test.go`
 
 **Interfaces:**
 - Consumes: `Transfer` (Tasks 3–5); `configmerge`; `reprovision.ResolveConfigSource` (primary vs legacy config dir); `learnpatterns.Load`.
@@ -634,34 +643,68 @@ git commit -m "feat(firstrun): seed opencode2 through the strict transfer (#849)
   type AgentConfigSnapshot struct {
       Path    string
       Content []byte
+      // State records whether the content is present, verified empty,
+      // missing (no record, including one written before the field existed),
+      // or unrecordable (the capture refused to persist a credential it could
+      // not replace, so nothing was stored).
+      State   state.LearnBaselineState
   }
-  // Analysis and FinishInput gain AgentConfig AgentConfigSnapshot.
-  // state.LearnSession gains AgentConfigPath string: the sanitized snapshot is
-  // stored as an owner-only file beside the learn artefact and deleted with the
-  // record, not inlined in state.yaml.
+
+  // package state
+  // LearnBaselineState records how the run-start managed config was captured.
+  // The zero value means no baseline was recorded — a record written before this
+  // field existed (a legacy or partially upgraded state), or one that carries an
+  // explicit "capture never ran" marker — so it never reads as a verified empty
+  // baseline. A crash inside capture leaves no record at all.
+  type LearnBaselineState string
+  const (
+      LearnBaselineMissing      LearnBaselineState = ""            // zero value
+      LearnBaselineEmpty        LearnBaselineState = "empty"
+      LearnBaselinePresent      LearnBaselineState = "present"
+      LearnBaselineUnrecordable LearnBaselineState = "unrecordable"
+  )
+
+  // Analysis gains AgentConfig AgentConfigSnapshot. learn.CaptureBaseline takes
+  // the snapshot so it is persisted before attach; the live analysis reuses the
+  // Run's in-memory copy.
+  // state.LearnSession gains AgentConfigPath string and AgentConfigState
+  // LearnBaselineState: the sanitized snapshot is stored as an owner-only file
+  // beside the learn artefact and deleted with the record, not inlined in
+  // state.yaml. A non-empty AgentConfigPath only accompanies
+  // LearnBaselinePresent.
 
   // package readback
   // CompareManagedEffect compares the candidate's original document (before
   // credential replacement, for D6a), the proposed merged effect, and the
   // recorded baseline. patterns identify D9 paths the policy does not name.
+  // baselineState tells a missing or unrecordable baseline (refuse) from a
+  // verified empty one (O1 consent).
   func CompareManagedEffect(
       baseline, candidateOriginal, proposed *configdecode.TransferDocument,
+      baselineState state.LearnBaselineState,
       policy TransferPolicy,
       patterns []keypattern.Pattern,
   ) ([]TransferRefusal, []Consent)
 
   // package analyser
   type ManagedEffect interface {
-      Baseline() (merged []byte, err error) // the recorded snapshot, not a rescan
+      // Baseline returns the recorded snapshot, not a rescan, and its recorded
+      // state (missing, empty, present, or unrecordable).
+      Baseline() (merged []byte, baselineState state.LearnBaselineState, err error)
       Proposed(name string, content []byte) (merged []byte, owned [][]string, err error)
   }
   type ManagedConfigFacts struct {
       // existing fields …
       Patterns []keypattern.Pattern
-      Effect   ManagedEffect // nil: no managed effect available; no comparison
+      // Effect is the managed comparison. Production always supplies one: the
+      // baseline condition is carried by its state and refuses, so a missing or
+      // refused baseline never falls back to a heuristic write. A nil Effect is
+      // only a unit-test double for tests that do not exercise the comparison:
+      // it bypasses the comparison. No production caller passes nil.
+      Effect   ManagedEffect
   }
   ```
-  `Finding` gains `RequiresIndividualConsent bool`; `applyFinding` prompts even under `AcceptAll` when it is set. A nil `Effect` keeps the pre-G4 behavior for the tests that do not exercise the comparison: the candidate is written without a baseline/delta, and only a policy-licensed agent can reach that path.
+  `Finding` gains `RequiresIndividualConsent bool`; `applyFinding` prompts even under `AcceptAll` when it is set.
 
 - [ ] **Step 1: Write the failing layer tests**
 
@@ -682,27 +725,39 @@ git commit -m "feat(firstrun): seed opencode2 through the strict transfer (#849)
 - `TestWriteBackRefusesARemovedUserApprovedPath`: a declared path present in the baseline and dropped from the candidate is `writeback-changed`.
 - `TestWriteBackRefusesALiteralWhereTheBaselineHoldsAReference`: the candidate's `apiKey` is a literal and the baseline's is `${X_API_KEY}`; refused (D6a) even though replacement would produce the same placeholder.
 - `TestWriteBackReportsANewProviderAsAConsent`: a new `provider.<id>` yields `ConsentProvider`; a new literal `apiKey` yields `ConsentAPIKey` derived from the candidate's credentials with the target host; `Save all` does not grant either.
-- `TestWriteBackFirstBaselineAdditionNeedsConsent`: an empty baseline plus a provider addition yields consent, not `writeback-changed` (O1).
+- `TestWriteBackFirstBaselineAdditionNeedsConsent`: a verified empty baseline (`LearnBaselineEmpty`) plus a provider addition yields consent, not `writeback-changed` (O1).
+- `TestWriteBackRefusesAMissingBaseline`: a `LearnBaselineMissing` baseline yields one `baseline-missing` refusal with no consents and no delta, whatever the candidate adds; the rendered text omits the `(at …)` clause and names no file.
+- `TestWriteBackRefusesAnUnrecordableBaseline`: a `LearnBaselineUnrecordable` baseline yields one `baseline-unrecordable` refusal with no consents and no delta.
+- `TestWriteBackConsentsAMissingKeyAgainstAPresentBaseline`: against a `LearnBaselinePresent` baseline, a candidate that adds a provider or `apiKey` the baseline lacks still yields D8 consent, not `writeback-changed`.
 - `TestWriteBackWritesOnlyThePerSlugDelta`: a key owned by the generic or project layer is absent from the written content; the finding text names the higher layer, not the value (O2).
 
 `analyser/managed_config_test.go`: `TestManagedConfigUsesTheStrictTransfer`, `TestManagedConfigConsentFindingIsNeverAcceptedBySaveAll`, `TestManagedConfigPrunesAHigherLayerKey`, `TestManagedConfigPruneLeavesNoFinding`, `TestManagedConfigConsentFindingsPrecedeTheMainFinding`, `TestManagedConfigPreexistingReferenceRequiresDeclaration`.
 `analyser/apply_test.go`: `TestApplyNeverAcceptsAConsentFindingUnderSaveAll`.
-`learn/analyse_test.go`: `TestAnalysisUsesTheRecordedBaselineOnReplay`, `TestAnalysisPassesThePatterns`.
+`learn/analyse_test.go`: `TestAnalysisUsesTheRecordedBaselineOnReplay`, `TestAnalysisPassesThePatterns`, `TestAnalysisRefusesAMissingBaseline`.
 `session/run_test.go`: `TestRunLearnPassesTheProvisionedAgentConfigSnapshot`, `TestRunLearnSnapshotUsesTheHostDropInFallback`.
-`learn/prompt_test.go`: `TestPreserveForReplayWritesNoCredentialLiteral` (the snapshot holds the placeholder, not the literal, and is `0o600`), `TestPreserveForReplayDropsAnUnclassifiableSecretBaseline` (path recorded empty), `TestConsumingTheRecordDeletesTheSnapshot`.
+`learn/run_test.go` (`CaptureBaseline` lives in `learn/run.go`): `TestCaptureBaselineWritesNoCredentialLiteral` (the snapshot holds the placeholder, not the literal, and is `0o600`), `TestCaptureBaselineRecordsTheSnapshotBeforeAttach` (the initial session record carries `LearnBaselinePresent` and a `0o600` snapshot file before attach), `TestCaptureBaselineRecordsAVerifiedEmptyBaseline` (empty provided content records `LearnBaselineEmpty` with no snapshot file), `TestCaptureBaselineRecordsAnUnrecordableBaseline` (launcher content holding a credential the transform cannot replace records `LearnBaselineUnrecordable` and writes no snapshot file).
+`learn/session_state_test.go` (`ClearSession` lives in `learn/session_state.go`): `TestClearingTheRecordDeletesTheSnapshot` (both the `config learn` consumption and `Finish`'s interactive "Not now" path delete the snapshot file with the artefact).
+`learn/prompt_test.go`: since `PreserveForReplay` no longer owns snapshot persistence, `TestPreserveForReplayWritesNoCredentialLiteral`, `TestPreserveForReplayDropsAnUnclassifiableSecretBaseline`, and `TestConsumingTheRecordDeletesTheSnapshot` are retargeted or deleted — the first two move to the `CaptureBaseline` tests above, and the deletion moves to `learn/session_state_test.go`.
+`cmd/agents-sandbox/cli_config_test.go`: `TestConfigLearnReplaysALegacySessionRefusingTheWriteBack` — a session record with the `AgentConfigState` field absent (the zero value) and no artefact replays, warns with `baseline-missing`, and writes nothing. Crash-before-teardown coverage stays in `TestCaptureBaselineRecordsTheSnapshotBeforeAttach`, since a crash inside capture leaves no record.
 
 - [ ] **Step 3: Run the tests to verify they fail**
 
-Run: `go test -tags microsandbox_ffi_path ./internal/configmerge ./internal/sandbox/readback ./internal/sandbox/analyser ./internal/sandbox/learn ./internal/sandbox/session -run 'TestBuildLayers|TestWriteBack|TestManagedConfig|TestApplyNeverAccepts|TestAnalysis|TestRunLearnPasses' -v`
+Run: `go test -tags microsandbox_ffi_path ./internal/configmerge ./internal/sandbox/readback ./internal/sandbox/analyser ./internal/sandbox/learn ./internal/sandbox/session ./internal/sandbox/state ./cmd/agents-sandbox -run 'TestBuildLayers|TestWriteBack|TestManagedConfig|TestApplyNeverAccepts|TestAnalysis|TestRunLearn|TestCaptureBaseline|TestClearingTheRecord|TestConfigLearnReplays|TestHomeStateSchemaFieldsArePinned' -v`
 Expected: build failure, `undefined: BuildLayers`.
 
 - [ ] **Step 4: Implement the layered merge and the recorded baseline**
 
-`BuildLayers` reuses `scanSnippets`' per-file decode and merge order, substituting the candidate in its layer and recording the owning layer per decoded key path. `reprovision.ManagedConfigLayersFor` resolves the agent's snippet pattern and agent-config dirs through `ResolveConfigSource` (primary or legacy dir), not raw `ConfigScopes`; the project layer is absent when `WithProjectLayer` is off. The baseline is not rescanned: `prepare.Session` exposes the launcher content `prepare` already computed — a new `(*reprovision.ConfigFiles).ProvisionedMainConfig()` returning `mainConfigContent()` (merged snippets, or the host drop-in fallback when no snippet exists) with `MergedPath` — `session.Run` passes it in `learn.FinishInput.AgentConfig`, and the live run compares against it in memory. For replay, the snapshot is persisted only after the same credential transform the transfer uses: every classified credential literal is replaced by its placeholder, references stay, and a secret-shaped value the transform cannot classify makes the snapshot unavailable (recorded as empty, so replay uses first-write-back semantics). The sanitized file is written `0o600` beside the learn artefact, `state.LearnSession.AgentConfigPath` records it, and consuming the record deletes it with the artefact. `runConfigLearn` reads it into `Analysis`; an empty path means no baseline. `reprovision.ManagedConfigEffect` implements `ManagedEffect`: `Baseline` returns the snapshot, `Proposed` folds the candidate into the current layers. An empty snapshot means first write-back (O1). `learn.analyse` loads the tier with `var loadPatterns = learnpatterns.Load` and passes both to `ManagedConfigFacts`.
+`BuildLayers` reuses `scanSnippets`' per-file decode and merge order, substituting the candidate in its layer and recording the owning layer per decoded key path. `reprovision.ManagedConfigLayersFor` resolves the agent's snippet pattern and agent-config dirs through `ResolveConfigSource` (primary or legacy dir), not raw `ConfigScopes`; the project layer is absent when `WithProjectLayer` is off. The baseline is not rescanned: `prepare.Session` exposes the launcher content `prepare` already computed — a new `(*reprovision.ConfigFiles).ProvisionedMainConfig()` returning `mainConfigContent()` (merged snippets, or the host drop-in fallback when no snippet exists) with `MergedPath` — and `session.Run` hands it to `learn.CaptureBaseline` after prepare and before attach; the live run compares against it in memory.
+
+`CaptureBaseline` persists the baseline before attach, so a crash before attach leaves a usable record. Empty provided content means the launcher produced no content, hence no snapshot: it records `AgentConfigState: LearnBaselineEmpty` with no `AgentConfigPath`. Non-empty content goes through the baseline transform: it replaces every path the policy classifies as a credential with its placeholder, then applies the transfer's shape rules to the whole document. Any secret-shaped literal that remains — a path the policy did not classify (a harness with no policy) or one it excludes (`mcp.*.headers`, `mcp.*.oauth`) — makes the snapshot unrecordable: it records `LearnBaselineUnrecordable` and writes no snapshot file, so no raw secret reaches disk. Otherwise it writes the sanitized snapshot `0o600` beside the learn artefact and records `AgentConfigState: LearnBaselinePresent` and `AgentConfigPath` in the initial session record. The baseline is never recorded as empty unless the content was empty.
+
+`state.LearnSession` gains `AgentConfigPath`/`AgentConfigState`, which bumps `HomeStateSchema` to 7 in `internal/sandbox/state/schema.go` and adds the schema-7 field-set entry in `schema_test.go`; an older binary refuses a schema-7 document with its upgrade message rather than round-tripping the fields away. `learn.PreserveForReplay` now only saves the observation artefact: it neither records nor sanitizes the snapshot (it still records the observation artefact path).
+
+Replay (`runConfigLearn`) gates on the recorded state, not on whether a snapshot path exists. `LearnBaselineEmpty` needs no snapshot file: it means first write-back (O1). `LearnBaselinePresent` requires a readable snapshot; a missing or unreadable file refuses as `baseline-missing`. The zero-value `LearnBaselineMissing` — a record written before the field existed (a legacy or partially upgraded state), or one marked as never having captured — refuses as `baseline-missing`, and `LearnBaselineUnrecordable` refuses as `baseline-unrecordable`. An empty `AgentConfigPath` does not by itself mean "no baseline"; the recorded state decides. Against a `Present` baseline, a missing provider or key still goes through D8 consent in the comparison, not `writeback-changed`. Clearing the record — both the `config learn` consumption and `Finish`'s interactive "Not now" path — deletes the snapshot file with the artefact. `reprovision.ManagedConfigEffect` implements `ManagedEffect`: `Baseline` returns the snapshot and its state, `Proposed` folds the candidate into the current layers. `learn.analyse` loads the tier with `var loadPatterns = learnpatterns.Load` and passes both to `ManagedConfigFacts`.
 
 - [ ] **Step 5: Implement G4, D8, and D9 over the merged effect**
 
-`ManagedConfigFindings` runs the candidate through `Transfer` for authorization and replacement, then asks the effect for the proposed merged content (the candidate folded into its layer over generic/per-slug/project). `CompareManagedEffect` parses the recorded baseline, the candidate's `Original` document, and the proposed merged document. For every policy path whose `Compare` is not `CompareNone` it compares the normalized merged value or ordered group; a difference is `writeback-changed`. Credential paths compare the *candidate's original* value with the baseline, so a literal where the managed config holds a reference refuses (D6a). Every path matching a `patterns` entry is compared exactly, whether or not the policy names it, and in both directions, so a removed declared path also refuses (D9). A baseline-missing provider entry or credential yields `ConsentProvider` (from the comparison) or `ConsentAPIKey` (from `TransferResult.Credentials` and `hostsForProvider`), not `writeback-changed` (O1, D8).
+`ManagedConfigFindings` runs the candidate through `Transfer` for authorization and replacement, then asks the effect for the proposed merged content (the candidate folded into its layer over generic/per-slug/project). `CompareManagedEffect` parses the recorded baseline, the candidate's `Original` document, and the proposed merged document. For every policy path whose `Compare` is not `CompareNone` it compares the normalized merged value or ordered group; a difference is `writeback-changed`. Credential paths compare the *candidate's original* value with the baseline, so a literal where the managed config holds a reference refuses (D6a). Every path matching a `patterns` entry is compared exactly, whether or not the policy names it, and in both directions, so a removed declared path also refuses (D9). Against a `LearnBaselineEmpty` baseline, a missing provider entry or credential yields `ConsentProvider` (from the comparison) or `ConsentAPIKey` (from `TransferResult.Credentials` and `hostsForProvider`), not `writeback-changed` (O1, D8); against a `LearnBaselinePresent` baseline a missing provider or key goes through the same D8 consent, not `writeback-changed`. A `LearnBaselineMissing` baseline makes `CompareManagedEffect` return one `baseline-missing` refusal, and `LearnBaselineUnrecordable` one `baseline-unrecordable` refusal, each with no consents and no delta; `ManagedConfigFindings` renders it once per agent with `RenderBaseline` (no location, no `(at …)`) without a managed finding. In both cases no new managed version is installed. For `baseline-missing`, the remedy is re-running with learn mode, which records a baseline; for `baseline-unrecordable`, the launch content holds a credential that must move into `env.secret.yaml` before a re-run can record one.
 
 - [ ] **Step 6: Prune the delta and order consent findings**
 
@@ -710,7 +765,7 @@ After a clean comparison, rebuild the managed content from the candidate restric
 
 - [ ] **Step 7: Run the tests to verify they pass**
 
-Run: `go test -tags microsandbox_ffi_path ./internal/configmerge ./internal/sandbox/readback ./internal/sandbox/analyser ./internal/sandbox/learn ./internal/sandbox/session -count=2`
+Run: `go test -tags microsandbox_ffi_path ./internal/configmerge ./internal/sandbox/readback ./internal/sandbox/analyser ./internal/sandbox/learn ./internal/sandbox/session ./internal/sandbox/state -count=2`
 Expected: PASS.
 
 - [ ] **Step 8: Commit**
@@ -734,7 +789,7 @@ git commit -m "feat(analyse): apply G4, per-slug delta, and D8 consent on write-
 - Test: `internal/sandbox/readback/sanitize_test.go`, `transfer_matrix_test.go`, `internal/firstrun/seed_test.go`, `internal/sandbox/analyser/managed_config_test.go`
 
 **Interfaces:**
-- Consumes: `readback.Transfer` and `TransferResult.Automatic` (Task 3); `Render` (Task 3).
+- Consumes: `readback.Transfer` and `TransferResult.Automatic` (Task 3); `Render`/`RenderBaseline` (Task 3).
 - Produces: no new API. Deletes `SanitizeConfig`, `SanitizeParams`, `replaceCredentialValues`, `canReplaceCredentialPaths`, `replaceCredentialPaths`, `substituteCredentialValues`, `holdsUndeclaredSecretValue`, and `retainsCredentialValue`; keeps `looksLikeSecretValue`/`TextLeaksSecret` for the instruction seed and `ClassifyConfigContent`/`InlineCredentialsIn` for the read-back's credential findings.
 
 - [ ] **Step 1: Write the failing retirement tests**
@@ -788,7 +843,7 @@ git commit -m "feat(learn): retire the heuristic transfer and report unsupported
 
 - [ ] **Step 1: Fold the policy into the target contract**
 
-Move the settled clauses from the Task 0 record into `config-transfer.md`: the opencode2 policy rows and their domains, G1–G4, O1–O8, the reason codes and precedence, the refusal texts, and the user-tier clauses. The record keeps only the probe evidence, the snapshot provenance, and a pointer to the spec. The spec's "Status and scope" no longer calls itself a target-only contract; it states the implemented boundary and its stated limitations.
+Move the settled clauses from the Task 0 record into `config-transfer.md`: the opencode2 policy rows and their domains, G1–G4, O1–O8, the reason codes and precedence (including the write-back-only `baseline-missing` and `baseline-unrecordable` codes and their texts), the refusal texts, and the user-tier clauses. The record keeps only the probe evidence, the snapshot provenance, and a pointer to the spec. The spec's "Status and scope" no longer calls itself a target-only contract; it states the implemented boundary and its stated limitations.
 
 - [ ] **Step 2: Update the learn-mode specs and user docs**
 
