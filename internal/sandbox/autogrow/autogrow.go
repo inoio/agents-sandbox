@@ -2,6 +2,7 @@ package autogrow
 
 import (
 	"context"
+	"fmt"
 	"math"
 	"sync"
 	"time"
@@ -143,7 +144,10 @@ func (s *Supervisor) stop() {
 }
 
 // run evaluates the newest sample on each wake and keeps evaluating while a
-// confirmed step leaves the sample under pressure.
+// confirmed step leaves the sample under pressure. Each iteration re-checks the
+// trip predicate against the new limit, so a 5 % step normally clears it; Observe
+// refreshes the newest sample during convergence and the ceiling bounds the loop,
+// so it must not be reduced to a single re-evaluation.
 func (s *Supervisor) run() {
 	defer close(s.done)
 	for {
@@ -197,13 +201,18 @@ func (s *Supervisor) evaluate() (bool, bool) {
 		s.recordHostReserve()
 		return false, true
 	}
-	if err := resize.ApplyLiveChange(
+	applied, err := resize.ApplyLiveChange(
 		s.ctx,
 		s.resizer,
 		msb.ModifyOptions{MemoryMiB: targetMiB},
 		convergeTimeout,
-	); err != nil {
+	)
+	if err != nil {
 		s.recordApplyError(err)
+		return false, true
+	}
+	if !applied {
+		s.recordApplyError(fmt.Errorf("live memory change to %d MiB staged no operation", targetMiB))
 		return false, true
 	}
 	return s.recordStep(Step{FromMiB: currentMiB, ToMiB: targetMiB})
@@ -261,6 +270,9 @@ func (s *Supervisor) recordStep(step Step) (bool, bool) {
 func (s *Supervisor) recordCeiling() {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if s.stopped {
+		return
+	}
 	s.stopped = true
 	s.outcome.AtCeiling = true
 }
@@ -268,6 +280,9 @@ func (s *Supervisor) recordCeiling() {
 func (s *Supervisor) recordHostReserve() {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if s.stopped {
+		return
+	}
 	s.stopped = true
 	s.outcome.SkippedByHost = true
 }

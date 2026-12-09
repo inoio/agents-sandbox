@@ -15,40 +15,41 @@ import (
 // ApplyLiveChange stages mo with NoRestart and waits up to timeout on the resize
 // operations the runtime accepted, reporting any resource that did not apply. A
 // returned plan is not completion: only the wait decides whether CPU and memory
-// applied. A nil result, or a plan with no operations, means nothing was staged
-// live. A refused shrink fails the modify call before any operation, and is
-// reported as such.
+// applied. It reports applied=true only when the runtime accepted at least one
+// operation and every accepted operation converged. A nil result, or a plan with
+// no operations, means nothing was staged live. A refused shrink fails the modify
+// call before any operation, and is reported as such.
 func ApplyLiveChange(
 	ctx context.Context,
 	resizer msb.SandboxResizer,
 	mo msb.ModifyOptions,
 	timeout time.Duration,
-) error {
+) (bool, error) {
 	mo.Policy = msb.ModificationPolicyNoRestart
 	result, err := resizer.ModifyWithResizeTracking(ctx, mo)
 	if err != nil {
-		return fmt.Errorf("modify VM resources: %w", err)
+		return false, fmt.Errorf("modify VM resources: %w", err)
 	}
 	if result != nil && result.Plan != nil && len(result.Plan.Conflicts) > 0 {
-		return fmt.Errorf("resource change not applied: %s", summarizeConflicts(result.Plan.Conflicts))
+		return false, fmt.Errorf("resource change not applied: %s", summarizeConflicts(result.Plan.Conflicts))
 	}
 	if result == nil || len(result.Operations) == 0 {
-		return nil
+		return false, nil
 	}
 	statuses, waitErr := resizer.WaitForResizeOperations(ctx, result.Operations, timeout)
 	if waitErr != nil {
 		var waitFailure *msb.ResizeWaitError
 		switch {
 		case errors.As(waitErr, &waitFailure):
-			return fmt.Errorf("could not confirm the live resource change: %s", waitFailure.Reason)
+			return false, fmt.Errorf("could not confirm the live resource change: %s", waitFailure.Reason)
 		case !errors.Is(waitErr, msb.ErrResizeTimeout):
-			return fmt.Errorf("wait for the live resource change: %w", waitErr)
+			return false, fmt.Errorf("wait for the live resource change: %w", waitErr)
 		}
 	}
 	if unconfirmed := unconfirmedResizes(result.Operations, statuses); len(unconfirmed) > 0 {
-		return fmt.Errorf("live resource change did not converge: %s", strings.Join(unconfirmed, "; "))
+		return false, fmt.Errorf("live resource change did not converge: %s", strings.Join(unconfirmed, "; "))
 	}
-	return nil
+	return true, nil
 }
 
 // unconfirmedResizes names each accepted operation whose observed state is not

@@ -45,7 +45,7 @@ func reconcileResourceConfig(
 	mo := buildModifyOptions(cfg, opts, ui)
 	memoryRequested := opts.Memory != ""
 	if stagedModification(mo) {
-		if err := resize.ApplyLiveChange(ctx, handle, mo, resizeConvergeTimeout); err != nil {
+		if _, err := resize.ApplyLiveChange(ctx, handle, mo, resizeConvergeTimeout); err != nil {
 			return err
 		}
 	}

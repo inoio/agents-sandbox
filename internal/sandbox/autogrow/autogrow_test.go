@@ -9,16 +9,18 @@ import (
 
 	"github.com/inoio/agents-sandbox/internal/sandbox/msb"
 	"github.com/inoio/agents-sandbox/internal/termio"
+	"github.com/inoio/agents-sandbox/internal/termio/termiotest"
 )
 
 // recordingResizer records every modification and reports the memory operation
 // it accepted as applied. The apply hook runs inside ModifyWithResizeTracking so
 // a test can hold a step in flight.
 type recordingResizer struct {
-	mu      sync.Mutex
-	calls   []msb.ModifyOptions
-	apply   func(context.Context) error
-	entered chan struct{}
+	mu           sync.Mutex
+	calls        []msb.ModifyOptions
+	apply        func(context.Context) error
+	noOperations bool
+	entered      chan struct{}
 }
 
 func newRecordingResizer() *recordingResizer {
@@ -35,6 +37,9 @@ func (r *recordingResizer) ModifyWithResizeTracking(
 	select {
 	case r.entered <- struct{}{}:
 	default:
+	}
+	if r.noOperations {
+		return &msb.SandboxModificationResult{}, nil
 	}
 	if r.apply != nil {
 		if err := r.apply(ctx); err != nil {
@@ -279,5 +284,105 @@ func TestSupervisorUnconfirmedAtStop(t *testing.T) {
 	}
 	if again := supervisor.Stop(); again.Unconfirmed != outcome.Unconfirmed || again.GrownToMiB != 0 {
 		t.Errorf("second Stop = %+v; want the same unconfirmed outcome", again)
+	}
+}
+
+// TestSupervisorNilResizerDisabled starts no work when there is no resizer.
+func TestSupervisorNilResizerDisabled(t *testing.T) {
+	supervisor := Start(context.Background(), nil, Config{CeilingMiB: 8192}, termio.DiscardLogger())
+
+	select {
+	case <-supervisor.done:
+	default:
+		t.Fatal("supervisor with a nil resizer started a goroutine")
+	}
+	supervisor.Observe(tripMetrics())
+	outcome := supervisor.Stop()
+
+	if outcome.GrownToMiB != 0 || len(outcome.Steps) != 0 || outcome.AtCeiling ||
+		outcome.SkippedByHost || outcome.Unconfirmed || outcome.Err != nil {
+		t.Errorf("outcome = %+v; want the zero value", outcome)
+	}
+}
+
+// TestSupervisorUnknownHostAvailability grows without the host guard when the
+// host figure is unknown, and says so.
+func TestSupervisorUnknownHostAvailability(t *testing.T) {
+	previous := hostAvailableMiB
+	hostAvailableMiB = func() (uint32, bool) { return 0, false }
+	t.Cleanup(func() { hostAvailableMiB = previous })
+
+	resizer := newRecordingResizer()
+	ui := termiotest.NewTestMock(t)
+	supervisor := Start(context.Background(), resizer, Config{CeilingMiB: 8192}, &ui)
+
+	supervisor.Observe(tripMetrics())
+	awaitEvaluation(t, supervisor)
+	outcome := supervisor.Stop()
+
+	calls := resizer.recorded()
+	if len(calls) != 1 || calls[0].MemoryMiB != 4301 {
+		t.Fatalf("modify calls = %+v; want one 4301 MiB growth", calls)
+	}
+	if outcome.SkippedByHost || outcome.GrownToMiB != 4301 {
+		t.Errorf("outcome = %+v; want growth with the host guard unapplied", outcome)
+	}
+	if len(ui.VerboseCalls) == 0 {
+		t.Error("no verbose diagnostic for an unknown host figure")
+	}
+}
+
+// TestSupervisorNothingStagedIsNotGrowth stops when the runtime accepted no live
+// operation, so an unapplied change is never reported as grown.
+func TestSupervisorNothingStagedIsNotGrowth(t *testing.T) {
+	stubHostAvailableMiB(t, 1<<16)
+	resizer := newRecordingResizer()
+	resizer.noOperations = true
+	supervisor := Start(context.Background(), resizer, Config{CeilingMiB: 8192}, termio.DiscardLogger())
+
+	supervisor.Observe(tripMetrics())
+	awaitEvaluation(t, supervisor)
+	outcome := supervisor.Stop()
+
+	if calls := resizer.recorded(); len(calls) != 1 {
+		t.Errorf("modify calls = %d; want 1", len(calls))
+	}
+	if outcome.GrownToMiB != 0 || len(outcome.Steps) != 0 {
+		t.Errorf("unstaged change reported as grown: %+v", outcome)
+	}
+	if outcome.Err == nil {
+		t.Error("Err = nil; want the not-staged report")
+	}
+}
+
+// TestSupervisorCanceledApplyIsUnconfirmed records an apply that fails because
+// teardown canceled it as unconfirmed rather than as an apply error.
+func TestSupervisorCanceledApplyIsUnconfirmed(t *testing.T) {
+	stubHostAvailableMiB(t, 1<<16)
+	entered := make(chan struct{})
+	resizer := newRecordingResizer()
+	resizer.apply = func(ctx context.Context) error {
+		close(entered)
+		<-ctx.Done()
+		return ctx.Err()
+	}
+	supervisor := Start(context.Background(), resizer, Config{CeilingMiB: 8192}, termio.DiscardLogger())
+	supervisor.Observe(tripMetrics())
+
+	select {
+	case <-entered:
+	case <-time.After(2 * time.Second):
+		t.Fatal("supervisor did not start the step")
+	}
+	outcome := supervisor.Stop()
+
+	if !outcome.Unconfirmed {
+		t.Errorf("Unconfirmed = false; want true (%+v)", outcome)
+	}
+	if outcome.Err != nil {
+		t.Errorf("Err = %v; want nil for a teardown-canceled apply", outcome.Err)
+	}
+	if outcome.GrownToMiB != 0 || len(outcome.Steps) != 0 {
+		t.Errorf("canceled apply reported as grown: %+v", outcome)
 	}
 }
