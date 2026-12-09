@@ -10,13 +10,12 @@ GOCACHE=/var/tmp/go-build
 # tuning is the environment's job, and a host run leaves it unset.
 #
 # Keep the parallel count in step with this VM's memory: the repo's config ships
-# an 8 GiB VM, where 2 is the safe default (4 x 1.5 GiB working set + 2 GiB
-# reserve = 8 GiB). On a 12-16 GiB VM raise it to 6 (12 and 16 GiB are equivalent
-# for tuning; the journey matrix at 16 GiB measured 686-823 s at 6, and in those
-# runs the suite's own memory gate did not admit a seventh slot, so a larger
-# count bought nothing there - the gate can admit one when the memory is
-# available). Never raise it on a VM whose config memory has not been raised
-# too.
+# an 8 GiB VM (8096M here), where 2 is the safe default (each 1.5 GiB working
+# set plus a 2 GiB reserve). On a 16 GiB VM raise it to 6 (the journey matrix at
+# 16 GiB measured 686-823 s at 6). A 12 GiB VM admits fewer slots because the
+# gate sizes from available memory, and the only 7-slot run measured here
+# (uncapped vCPUs) was slower, so a larger count was not shown to help). Never
+# raise it on a VM whose config memory has not been raised too.
 AGENTS_SANDBOX_MSB_PARALLEL=2
 
 # One vCPU per harness VM. The inner VMs are latency-bound, not CPU-bound: the
@@ -24,9 +23,10 @@ AGENTS_SANDBOX_MSB_PARALLEL=2
 # each VM used well under one core. What a larger cap does cost is fan-out -
 # the launcher gives every host CPU to a VM when unset, so an uncapped run is 16
 # vCPU threads per VM, and under nesting those extra threads pay for expensive
-# L2-to-L1 exits instead of doing work. Raising the cap measured neutral at 4
-# and 1.8x slower uncapped; one vCPU with 6 slots was the fastest clean
-# configuration (686-823 s against a 353 s warm host run).
+# L2-to-L1 exits instead of doing work. Raising the cap measured neutral at 2-4
+# vCPUs and 1.8x slower uncapped; one vCPU with 6 slots matched the 2-vCPU run
+# (686/691/823 s against 714 s) with narrower fan-out, well behind a 353 s warm
+# host run.
 AGENTS_SANDBOX_MSB_VM_CPUS=1
 AGENTS_SANDBOX_MSB_TIMEOUT_FACTOR=3
 AGENTS_SANDBOX_MSB_DOCKER_READY_TIMEOUT=90s

@@ -134,7 +134,7 @@ a longer interval would stop the exit chaining. At the default 1 a host run is b
 The ceilings are the only margin against CPU starvation, and that can come from outside the guest: a nested KVM
 guest shares the host's cores, so a busy host — or any concurrent guest `run`/`shell` that is not vCPU-capped
 (`--cpus`) — can make a harness miss its ceiling even when the suite runs alone. The dev VM's env sets
-`AGENTS_SANDBOX_MSB_TIMEOUT_FACTOR=3` and `AGENTS_SANDBOX_MSB_VM_CPUS=2` for this reason. kimi-code
+`AGENTS_SANDBOX_MSB_TIMEOUT_FACTOR=3` and `AGENTS_SANDBOX_MSB_VM_CPUS=1` for this reason. kimi-code
 carries the tightest ceiling (no `ReadyTimeoutOverride`, so `settledReadyTimeout` × factor), so it is the first
 harness to miss when the box is loaded.
 
@@ -286,7 +286,7 @@ configuration or state. Each run creates one temp root, shared by all subtests, 
   coming back, so recovering headroom grants without another release. It refuses with the same error once a 30-minute
   budget expires, so a downward revision waits rather than oversubscribing and a wedged harness cannot
   hang the pool. `AGENTS_SANDBOX_MSB_PARALLEL` overrides the limit (the dev VM's env pins it:
-  2 on the repo's 8 GiB config default, 4 on a 12–16 GiB VM), so the memory sizing applies to a host run that leaves it
+  2 on the repo's 8 GiB config default, 6 on a 16 GiB VM), so the memory sizing applies to a host run that leaves it
   unset. The pool bounds the VM count, not `-parallel`, so even a bare `go test -tags msb ./...` cannot
   start a VM per harness; each smoke run boots its VM at `--memory` `driver.SmokeMemorySpec()` (2 GiB) instead of the
   launcher's 4 GiB default, and — when `AGENTS_SANDBOX_MSB_VM_CPUS` is set (the dev VM's env sets it) — caps vCPUs
@@ -448,5 +448,5 @@ otherwise oversubscribe the host's KVM and memory invisibly.
   harness subtests run with small bounded concurrency (the limit sized to the host's free memory, each grant
   re-checked by the memory gate). In a nested-virt sandbox the same applies, but the environment's
   `AGENTS_SANDBOX_MSB_PARALLEL` sets the pool's limit instead of the memory heuristic's count, and the gate still
-  applies; the dev VM's env pins it (2 on the repo's 8 GiB default, 4 on 12–16 GiB). Running
+  applies; the dev VM's env pins it (2 on the repo's 8 GiB default, 6 on a 16 GiB VM). Running
   in either place absorbs the remaining cost.
