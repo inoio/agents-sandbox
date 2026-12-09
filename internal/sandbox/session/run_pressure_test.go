@@ -719,16 +719,26 @@ func (r *recordingResizer) recorded() []msb.ModifyOptions {
 }
 
 // oneShotMetricsStream delivers one sample, then blocks until the watch context
-// is cancelled.
+// is cancelled. secondRecv, when set, is closed when Recv is called after the
+// sample was delivered: the watcher folds the sample synchronously before that
+// call, so a test can wait on it to observe the post-fold state.
 type oneShotMetricsStream struct {
-	sample    *msb.Metrics
-	delivered bool
+	sample     *msb.Metrics
+	delivered  bool
+	secondRecv chan struct{}
 }
 
 func (s *oneShotMetricsStream) Recv(ctx context.Context) (*msb.Metrics, error) {
 	if !s.delivered {
 		s.delivered = true
 		return s.sample, nil
+	}
+	if s.secondRecv != nil {
+		select {
+		case <-s.secondRecv:
+		default:
+			close(s.secondRecv)
+		}
 	}
 	<-ctx.Done()
 	return nil, ctx.Err()
@@ -1001,6 +1011,13 @@ func (r *stepGatedResizer) WaitForResizeOperations(
 	return r.recordingResizer.WaitForResizeOperations(ctx, ops, timeout)
 }
 
+// serveOnlySupervisedRun is what a serve-only run exposes to a test: the
+// resizer that received growth requests and the exec commands the session ran.
+type serveOnlySupervisedRun struct {
+	resizer   *stepGatedResizer
+	execCalls []string
+}
+
 // runServeOnlySupervised runs the serve-only body with a tripped sample until
 // the supervisor has requested the wanted number of growth steps, then ends the
 // serve the way a user does (cancelling the context) and waits for it to return.
@@ -1010,8 +1027,9 @@ func runServeOnlySupervised(
 	ui *termiotest.Mock,
 	opts options.RunOptions,
 	sample *msb.Metrics,
+	logs []msb.LogEntry,
 	steps int,
-) *stepGatedResizer {
+) serveOnlySupervisedRun {
 	t.Helper()
 	configpathstest.WithMockConfigPaths(t)
 	t.Setenv("AGENTS_SANDBOX_MEMORY", "")
@@ -1019,11 +1037,14 @@ func runServeOnlySupervised(
 	k := state.Key{Slug: slug, Agent: "opencode"}
 	seedSessionHomeState(t, k)
 	resizer := &stepGatedResizer{recordingResizer: &recordingResizer{firstCall: make(chan struct{})}}
+	sampled := make(chan struct{})
+	var execCalls []string
 	sb := &msbtest.MockSandbox{
 		Name_:               "test-vm",
-		MetricsStreamResult: &oneShotMetricsStream{sample: sample},
+		MetricsStreamResult: &oneShotMetricsStream{sample: sample, secondRecv: sampled},
 		MetricsResult:       sample,
-		LogsResult:          []msb.LogEntry{sessionOOMLogLine(time.Now())},
+		LogsResult:          logs,
+		ExecCalls:           &execCalls,
 	}
 
 	ctx, cancel := context.WithCancel(context.Background())
@@ -1045,6 +1066,11 @@ func runServeOnlySupervised(
 			resourceSupervision{Resizer: resizer, BootMaxMiB: 8192},
 		)
 	}()
+	select {
+	case <-sampled:
+	case <-time.After(2 * time.Second):
+		t.Fatal("serve-only did not sample metrics")
+	}
 	for range 5000 {
 		if len(resizer.recorded()) >= steps {
 			break
@@ -1061,7 +1087,7 @@ func runServeOnlySupervised(
 	if !reached {
 		t.Fatalf("the serve-only supervisor requested %d growth steps, want %d", len(resizer.recorded()), steps)
 	}
-	return resizer
+	return serveOnlySupervisedRun{resizer: resizer, execCalls: append([]string(nil), execCalls...)}
 }
 
 // TestServeOnlyRunsSupervisorAndLogScan pins the serve-only scope: the same
@@ -1070,26 +1096,75 @@ func runServeOnlySupervised(
 // the logged OOM.
 func TestServeOnlyRunsSupervisorAndLogScan(t *testing.T) {
 	var selects int
+	var clientsDuringOffer int
+	const slug = "serveonlysupervise"
 	ui := &termiotest.Mock{
 		IsInteractiveResult: true,
-		SelectFn:            func(string, []termio.Choice, string) (string, error) { selects++; return "keep", nil },
+		SelectFn: func(string, []termio.Choice, string) (string, error) {
+			selects++
+			clientsDuringOffer = state.CountActiveClients(state.Key{Slug: slug, Agent: "opencode"})
+			return "keep", nil
+		},
 	}
 
-	resizer := runServeOnlySupervised(
+	run := runServeOnlySupervised(
 		t,
-		"serveonlysupervise",
+		slug,
 		ui,
 		options.RunOptions{Agent: "opencode", Memory: "4G", MemoryAutogrowEnabled: true},
 		&msb.Metrics{MemoryBytes: 3300 << 20, MemoryLimitBytes: 4096 << 20},
+		[]msb.LogEntry{sessionOOMLogLine(time.Now())},
 		1,
 	)
 
-	calls := resizer.recorded()
+	calls := run.resizer.recorded()
 	if len(calls) != 1 || calls[0].MemoryMiB != 4301 {
 		t.Fatalf("resize calls = %+v, want one 5%% step to 4301 MiB", calls)
 	}
 	if selects != 1 {
 		t.Errorf("Select called %d times, want the logged OOM offered once", selects)
+	}
+	// The offer runs before withClientSession releases the lease and reaps.
+	if clientsDuringOffer != 1 {
+		t.Errorf("active clients during the offer = %d, want the serving client still counted", clientsDuringOffer)
+	}
+	if slices.Contains(run.execCalls, diskProbeKey()) {
+		t.Errorf("exec calls %q, want no disk probe in serve-only", run.execCalls)
+	}
+}
+
+// TestServeOnlyDoesNotOfferFromTheWitnessedHeadroom pins the zero summary: the
+// pressure trip the serve watcher saw is not an end-of-serve offer, so with no
+// OOM line nothing prompts or writes. The witnessed-headroom offer stays
+// attach-only.
+func TestServeOnlyDoesNotOfferFromTheWitnessedHeadroom(t *testing.T) {
+	var selects int
+	const slug = "serveonlyheadroom"
+	ui := &termiotest.Mock{
+		IsInteractiveResult: true,
+		SelectFn:            func(string, []termio.Choice, string) (string, error) { selects++; return "keep", nil },
+		ConfirmResult:       true,
+	}
+
+	// Auto-grow off leaves the supervisor a no-op while the pressure watcher
+	// still records the trip, so only the scan's summary could prompt.
+	runServeOnlySupervised(
+		t,
+		slug,
+		ui,
+		options.RunOptions{Agent: "opencode", Memory: "4G"},
+		&msb.Metrics{MemoryBytes: 4000 << 20, MemoryLimitBytes: 4096 << 20},
+		nil,
+		0,
+	)
+
+	if selects != 0 || len(ui.ConfirmCalls) != 0 {
+		t.Errorf("prompts = %d select, %q confirm, want none from a witnessed headroom trip", selects, ui.ConfirmCalls)
+	}
+	for _, key := range []string{"memory", "memory-autogrow.enabled", "memory-autogrow.max"} {
+		if value, ok := viperconfig.SettingValue(configpaths.Get(), slug, key); ok {
+			t.Errorf("%s = %v written, want nothing", key, value)
+		}
 	}
 }
 
@@ -1104,16 +1179,17 @@ func TestServeOnlySkipsPromptsWhenNonInteractive(t *testing.T) {
 		InputFn:             func(prompt, defaultValue string) (string, error) { selects++; return defaultValue, nil },
 	}
 
-	resizer := runServeOnlySupervised(
+	run := runServeOnlySupervised(
 		t,
 		"serveonlyquiet",
 		ui,
 		options.RunOptions{Agent: "opencode", Memory: "4G", MemoryAutogrowEnabled: true},
 		&msb.Metrics{MemoryBytes: 4000 << 20, MemoryLimitBytes: 4096 << 20},
+		[]msb.LogEntry{sessionOOMLogLine(time.Now())},
 		2,
 	)
 
-	if calls := resizer.recorded(); len(calls) < 1 {
+	if calls := run.resizer.recorded(); len(calls) < 1 {
 		t.Fatalf("resize calls = %d, want at least the first growth the permanence path covers", len(calls))
 	}
 	if selects != 0 || len(ui.ConfirmCalls) != 0 {
@@ -1148,6 +1224,7 @@ func TestServeOnlyOffersPermanenceAfterGrowth(t *testing.T) {
 		ui,
 		options.RunOptions{Agent: "opencode", Memory: "4G", MemoryAutogrowEnabled: true},
 		&msb.Metrics{MemoryBytes: 4000 << 20, MemoryLimitBytes: 4096 << 20},
+		[]msb.LogEntry{sessionOOMLogLine(time.Now())},
 		2,
 	)
 

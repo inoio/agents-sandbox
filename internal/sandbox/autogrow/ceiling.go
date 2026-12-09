@@ -27,7 +27,8 @@ const (
 // explicitMaxMiB wins; otherwise the ceiling derives from appliedMiB. A non-zero
 // bootMaxMiB clamps the result, and a zero one means the maximum is unknown, so
 // no clamp applies. The result is reported as CeilingBootMax when it reaches a
-// non-zero boot maximum. A zero appliedMiB yields a zero ceiling (no growth).
+// non-zero boot maximum. On the derived path, a zero appliedMiB yields a zero
+// ceiling (no growth); an explicit maximum still wins.
 func ResolveCeiling(bootMaxMiB, appliedMiB, explicitMaxMiB uint32) (uint32, CeilingSource) {
 	ceilingMiB := explicitMaxMiB
 	source := CeilingExplicit

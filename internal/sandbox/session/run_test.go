@@ -3205,6 +3205,57 @@ func TestRunServeOnlyLogsKeeperError(t *testing.T) {
 	}
 }
 
+// deadlineRecordingObserver records the deadline the post-session scan runs
+// under. The reads fail immediately; only the bound is under test.
+type deadlineRecordingObserver struct {
+	*msbtest.MockSandbox
+
+	logsDeadline    time.Time
+	metricsDeadline time.Time
+}
+
+func (s *deadlineRecordingObserver) Logs(ctx context.Context, _ msb.LogQuery) ([]msb.LogEntry, error) {
+	s.logsDeadline, _ = ctx.Deadline()
+	return nil, errors.New("logs refused")
+}
+
+func (s *deadlineRecordingObserver) Metrics(ctx context.Context) (*msb.Metrics, error) {
+	s.metricsDeadline, _ = ctx.Deadline()
+	return nil, errors.New("metrics refused")
+}
+
+// TestRunServeOnlyBoundsThePostSessionScan pins that the end-of-serve OOM and
+// metrics scan carries its own timeout: the serve context is already cancelled,
+// so without a bound a wedged read could not be escaped by another interrupt.
+func TestRunServeOnlyBoundsThePostSessionScan(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	orig := keepVMAlive
+	keepVMAlive = func(context.Context, msb.SandboxActivity, time.Duration) func() error {
+		return func() error { return nil }
+	}
+	defer func() { keepVMAlive = orig }()
+
+	sb := &deadlineRecordingObserver{MockSandbox: &msbtest.MockSandbox{}}
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	started := time.Now()
+	_ = runServeOnly(
+		ctx, opencodeResolved(t), state.Key{}, sb, options.RunOptions{},
+		resourceSupervision{}, &termiotest.Mock{}, 4096, 90*time.Second, false,
+	)
+
+	const wantTimeout = 10 * time.Second
+	for name, deadline := range map[string]time.Time{
+		"logs":    sb.logsDeadline,
+		"metrics": sb.metricsDeadline,
+	} {
+		if deadline.IsZero() || deadline.Before(started.Add(wantTimeout)) ||
+			deadline.After(started.Add(wantTimeout+time.Second)) {
+			t.Errorf("%s deadline = %v, want %v after the call", name, deadline, wantTimeout)
+		}
+	}
+}
+
 // TestRunDryRunVMReportsMaxLifetime pins the positive lifetime report and its
 // literal boundary on the would-start-line's path: only a bound greater than
 // zero is reported, including the smallest one.

@@ -265,24 +265,21 @@ func runServeOnly(
 
 	// A serve holds the VM with no attach, so the supervisor and the pressure
 	// watcher sample for the whole serve exactly as the attach path does.
-	supervisor := autogrow.Start(ctx, supervision.Resizer, supervisorConfig(opts, supervision.BootMaxMiB), ui)
+	supervisor := autogrow.Start(ctx, supervision.Resizer, supervisorConfig(opts, supervision.BootMaxMiB))
 	stopPressure := startPressureWatcher(ctx, sb, pressure.DefaultThreshold(), supervisor.Observe)
 	<-ctx.Done()
 
 	// Stop sampling and read the summary while the VM is still alive and before
 	// the lease is released and the VM reaped.
-	summary := stopPressure()
-	outcome := supervisor.Stop()
-	logSupervisorOutcome(outcome, ui)
-	if summary.ReadErr != nil {
-		ui.Verbosef("pressure watcher: metrics read failed: %v", summary.ReadErr)
-	}
+	_, outcome := stopSupervision(stopPressure, supervisor, ui)
 	// The serve ends by cancelling ctx, so the scan must not inherit that
-	// cancellation: it still reads the running VM's log and metrics.
-	scanCtx := context.WithoutCancel(ctx)
+	// cancellation: it still reads the running VM's log and metrics. Its own
+	// timeout keeps a wedged read escapable without a second interrupt.
+	scanCtx, cancelScan := context.WithTimeout(context.WithoutCancel(ctx), postSessionScanTimeout)
+	defer cancelScan()
 	// The serve observed no headroom trip to attribute, so the zero summary
 	// makes the scan offer only from a logged OOM.
-	scanSummary := pressureSummary{MinHeadroomFraction: 0, Tripped: false, ReadErr: nil}
+	var scanSummary pressureSummary
 	_, repairPersisted := offerMemoryRaiseAfterAttach(
 		scanCtx, k, sb, scanSummary, supervision.BootMaxMiB, opts, ui,
 	)
@@ -656,7 +653,7 @@ func runGuardedAttach(
 			// after the watcher is drained, so no sample reaches a stopped
 			// loop. The supervisor never prompts while the attach owns the
 			// terminal; its outcome is logged at verbose level below.
-			supervisor := autogrow.Start(ctx, supervision.Resizer, supervisorConfig(opts, supervision.BootMaxMiB), ui)
+			supervisor := autogrow.Start(ctx, supervision.Resizer, supervisorConfig(opts, supervision.BootMaxMiB))
 			stopPressure := startPressureWatcher(ctx, sb, pressure.DefaultThreshold(), supervisor.Observe)
 			attachReq := msb.AttachRequest{Cwd: guestCWD}
 			if opts.Root {
@@ -677,12 +674,7 @@ func runGuardedAttach(
 			}
 			// Stop sampling and read the summary while the VM is still alive
 			// and before the lease is released and the VM reaped.
-			summary := stopPressure()
-			outcome := supervisor.Stop()
-			logSupervisorOutcome(outcome, ui)
-			if summary.ReadErr != nil {
-				ui.Verbosef("pressure watcher: metrics read failed: %v", summary.ReadErr)
-			}
+			summary, outcome := stopSupervision(stopPressure, supervisor, ui)
 			ui.Verbosef(
 				"memory pressure during attach: min headroom fraction %.2f, tripped %v",
 				summary.MinHeadroomFraction,
@@ -721,6 +713,25 @@ func runGuardedAttach(
 	)
 }
 
+// stopSupervision stops the pressure watcher and the supervisor, logs what the
+// supervisor did and any watcher read error, and returns the summary. It is
+// shared by the attach and serve-only lifetimes so they stop and summarise the
+// same way; the caller runs it while the VM is still alive and before the lease
+// is released and the VM reaped.
+func stopSupervision(
+	stopPressure func() pressureSummary,
+	supervisor *autogrow.Supervisor,
+	ui termio.Logger,
+) (pressureSummary, autogrow.Outcome) {
+	summary := stopPressure()
+	outcome := supervisor.Stop()
+	logSupervisorOutcome(outcome, ui)
+	if summary.ReadErr != nil {
+		ui.Verbosef("pressure watcher: metrics read failed: %v", summary.ReadErr)
+	}
+	return summary, outcome
+}
+
 // logSupervisorOutcome reports what the memory supervisor did at verbose level,
 // outside the attach's terminal ownership: each confirmed step, the stop reason,
 // and whether the host guard applied. The ceiling stop names both the grown-to
@@ -731,7 +742,7 @@ func logSupervisorOutcome(outcome autogrow.Outcome, ui termio.Logger) {
 		ui.Verbosef("memory auto-grow: %d MiB to %d MiB", step.FromMiB, step.ToMiB)
 	}
 	if outcome.HostUnknown {
-		ui.Verbosef("memory auto-grow grew without the host guard: host memory availability unknown")
+		ui.Verbosef("memory auto-grow: host memory availability was unknown, so the host guard was not applied")
 	}
 	switch {
 	case outcome.Err != nil:

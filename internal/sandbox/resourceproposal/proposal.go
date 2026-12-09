@@ -158,8 +158,8 @@ func formatMiB(mib uint32) string {
 	return fmt.Sprintf("%dM", mib)
 }
 
-// PersistSetting writes value for the limit setting key to the config layer that
-// owns the key, defaulting to the per-project user config, and returns that
+// PersistSetting writes value for a setting key to the config layer that owns
+// the key, defaulting to the per-project user config, and returns that
 // directory. It returns an error rather than writing a shadowed value when a
 // flag (setByFlag) or an environment variable supplies the key. A write to the
 // project config also extends the checkout's project config approval by the

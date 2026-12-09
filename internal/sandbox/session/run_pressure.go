@@ -100,6 +100,11 @@ func autogrowMaxMiB(opts options.RunOptions) uint32 {
 // end of a session.
 const diskProbeTimeout = 10 * time.Second
 
+// postSessionScanTimeout bounds the end-of-serve OOM/metrics scan, so a wedged
+// log or metrics read cannot hang a process whose signal context is already
+// cancelled.
+const postSessionScanTimeout = 10 * time.Second
+
 // offerDiskRaiseAfterAttach probes the VM's disk limits with an in-guest df and
 // offers to raise any that ran short. It runs after every attach end except a
 // signal, since disk pressure rarely ends a session. Best-effort: a failed probe

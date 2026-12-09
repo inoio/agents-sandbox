@@ -18,6 +18,7 @@ import (
 	"github.com/inoio/agents-sandbox/internal/configpaths"
 	"github.com/inoio/agents-sandbox/internal/configpaths/configpathstest"
 	"github.com/inoio/agents-sandbox/internal/git"
+	"github.com/inoio/agents-sandbox/internal/hostfigures"
 	"github.com/inoio/agents-sandbox/internal/sandbox/docker"
 	"github.com/inoio/agents-sandbox/internal/sandbox/envsecret"
 	"github.com/inoio/agents-sandbox/internal/sandbox/image"
@@ -1261,6 +1262,9 @@ func TestNewSessionExposesResizerAndBootMax(t *testing.T) {
 		t.Errorf("BootMaxMemoryMiB() = %d, want the plan's 8192", got)
 	}
 
+	// Pin the host figure so the fallback assertion bites instead of comparing
+	// two zeroes on a host whose RAM cannot be read.
+	t.Cleanup(hostfigures.OverrideTotalMemoryGiBForTest(func() int { return 64 }))
 	fallback := newSession(
 		sb,
 		sessionIdentity{key: state.Key{Slug: "s", Agent: "opencode"}},
@@ -1269,8 +1273,20 @@ func TestNewSessionExposesResizerAndBootMax(t *testing.T) {
 		options.RunOptions{},
 		reconfigPlan{},
 	)
-	if got, want := fallback.BootMaxMemoryMiB(), vm.BootMaxMemoryMiB(); got != want {
+	if got, want := fallback.BootMaxMemoryMiB(), uint32(64*1024); got != want {
 		t.Errorf("BootMaxMemoryMiB() = %d, want the host fallback %d", got, want)
+	}
+
+	plain := newSession(
+		&msbtest.MockSandbox{Name_: "vm"},
+		sessionIdentity{key: state.Key{Slug: "s", Agent: "opencode"}},
+		"/target",
+		"",
+		options.RunOptions{},
+		reconfigPlan{},
+	)
+	if got := plain.Resizer(); got != nil {
+		t.Errorf("Resizer() = %v for a sandbox without live resize, want nil", got)
 	}
 }
 

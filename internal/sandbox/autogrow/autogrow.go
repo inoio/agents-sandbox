@@ -11,7 +11,6 @@ import (
 	"github.com/inoio/agents-sandbox/internal/sandbox/msb"
 	"github.com/inoio/agents-sandbox/internal/sandbox/pressure"
 	"github.com/inoio/agents-sandbox/internal/sandbox/resize"
-	"github.com/inoio/agents-sandbox/internal/termio"
 )
 
 // hostReserveMiB is the host memory a growth step must leave untouched.
@@ -70,7 +69,6 @@ func GrowthThreshold() pressure.Threshold {
 type Supervisor struct {
 	resizer msb.SandboxResizer
 	cfg     Config
-	ui      termio.Logger
 	ctx     context.Context
 	cancel  context.CancelFunc
 
@@ -90,11 +88,10 @@ type Supervisor struct {
 
 // Start creates a supervisor. A zero ceiling or a nil resizer makes it a no-op
 // that observes nothing and stops immediately. The caller owns Stop.
-func Start(ctx context.Context, r msb.SandboxResizer, cfg Config, ui termio.Logger) *Supervisor {
+func Start(ctx context.Context, r msb.SandboxResizer, cfg Config) *Supervisor {
 	s := new(Supervisor)
 	s.resizer = r
 	s.cfg = cfg
-	s.ui = ui
 	s.wake = make(chan struct{}, 1)
 	s.evaluated = make(chan struct{}, 1)
 	s.done = make(chan struct{})

@@ -8,8 +8,6 @@ import (
 	"time"
 
 	"github.com/inoio/agents-sandbox/internal/sandbox/msb"
-	"github.com/inoio/agents-sandbox/internal/termio"
-	"github.com/inoio/agents-sandbox/internal/termio/termiotest"
 )
 
 // recordingResizer records every modification and reports the memory operation
@@ -103,7 +101,7 @@ func awaitEvaluation(t *testing.T, s *Supervisor) {
 func TestSupervisorGrowsOnTrip(t *testing.T) {
 	stubHostAvailableMiB(t, 1<<16)
 	resizer := newRecordingResizer()
-	supervisor := Start(context.Background(), resizer, Config{CeilingMiB: 8192}, termio.DiscardLogger())
+	supervisor := Start(context.Background(), resizer, Config{CeilingMiB: 8192})
 
 	supervisor.Observe(tripMetrics())
 	awaitEvaluation(t, supervisor)
@@ -135,7 +133,7 @@ func TestSupervisorGrowsOnTrip(t *testing.T) {
 func TestSupervisorStopsAtCeiling(t *testing.T) {
 	stubHostAvailableMiB(t, 1<<16)
 	resizer := newRecordingResizer()
-	supervisor := Start(context.Background(), resizer, Config{CeilingMiB: 4200}, termio.DiscardLogger())
+	supervisor := Start(context.Background(), resizer, Config{CeilingMiB: 4200})
 
 	supervisor.Observe(tripMetrics())
 	awaitEvaluation(t, supervisor)
@@ -161,7 +159,7 @@ func TestSupervisorStopsAtCeiling(t *testing.T) {
 func TestSupervisorSkipsUnknownLimit(t *testing.T) {
 	stubHostAvailableMiB(t, 1<<16)
 	resizer := newRecordingResizer()
-	supervisor := Start(context.Background(), resizer, Config{CeilingMiB: 8192}, termio.DiscardLogger())
+	supervisor := Start(context.Background(), resizer, Config{CeilingMiB: 8192})
 
 	supervisor.Observe(&msb.Metrics{MemoryBytes: uint64(4000) << 20})
 	awaitEvaluation(t, supervisor)
@@ -181,7 +179,7 @@ func TestSupervisorStopsOnNonApplied(t *testing.T) {
 	stubHostAvailableMiB(t, 1<<16)
 	resizer := newRecordingResizer()
 	resizer.apply = func(context.Context) error { return errors.New("guest refused") }
-	supervisor := Start(context.Background(), resizer, Config{CeilingMiB: 8192}, termio.DiscardLogger())
+	supervisor := Start(context.Background(), resizer, Config{CeilingMiB: 8192})
 
 	supervisor.Observe(tripMetrics())
 	awaitEvaluation(t, supervisor)
@@ -204,7 +202,7 @@ func TestSupervisorHostReserve(t *testing.T) {
 	deltaMiB := StepMiB(4096)
 	stubHostAvailableMiB(t, deltaMiB+hostReserveMiB-1)
 	resizer := newRecordingResizer()
-	supervisor := Start(context.Background(), resizer, Config{CeilingMiB: 8192}, termio.DiscardLogger())
+	supervisor := Start(context.Background(), resizer, Config{CeilingMiB: 8192})
 
 	supervisor.Observe(tripMetrics())
 	awaitEvaluation(t, supervisor)
@@ -225,7 +223,7 @@ func TestSupervisorHostReserve(t *testing.T) {
 func TestSupervisorDisabled(t *testing.T) {
 	stubHostAvailableMiB(t, 1<<16)
 	resizer := newRecordingResizer()
-	supervisor := Start(context.Background(), resizer, Config{}, termio.DiscardLogger())
+	supervisor := Start(context.Background(), resizer, Config{})
 
 	select {
 	case <-supervisor.done:
@@ -260,7 +258,7 @@ func TestSupervisorUnconfirmedAtStop(t *testing.T) {
 		<-release
 		return nil
 	}
-	supervisor := Start(context.Background(), resizer, Config{CeilingMiB: 8192}, termio.DiscardLogger())
+	supervisor := Start(context.Background(), resizer, Config{CeilingMiB: 8192})
 	supervisor.Observe(tripMetrics())
 
 	select {
@@ -289,7 +287,7 @@ func TestSupervisorUnconfirmedAtStop(t *testing.T) {
 
 // TestSupervisorNilResizerDisabled starts no work when there is no resizer.
 func TestSupervisorNilResizerDisabled(t *testing.T) {
-	supervisor := Start(context.Background(), nil, Config{CeilingMiB: 8192}, termio.DiscardLogger())
+	supervisor := Start(context.Background(), nil, Config{CeilingMiB: 8192})
 
 	select {
 	case <-supervisor.done:
@@ -306,16 +304,14 @@ func TestSupervisorNilResizerDisabled(t *testing.T) {
 }
 
 // TestSupervisorUnknownHostAvailability grows without the host guard when the
-// host figure is unknown, records the unguarded growth on the outcome, and
-// writes nothing to the terminal while the supervisor runs.
+// host figure is unknown and records the unguarded growth on the outcome.
 func TestSupervisorUnknownHostAvailability(t *testing.T) {
 	previous := hostAvailableMiB
 	hostAvailableMiB = func() (uint32, bool) { return 0, false }
 	t.Cleanup(func() { hostAvailableMiB = previous })
 
 	resizer := newRecordingResizer()
-	ui := termiotest.NewTestMock(t)
-	supervisor := Start(context.Background(), resizer, Config{CeilingMiB: 8192}, &ui)
+	supervisor := Start(context.Background(), resizer, Config{CeilingMiB: 8192})
 
 	supervisor.Observe(tripMetrics())
 	awaitEvaluation(t, supervisor)
@@ -328,12 +324,6 @@ func TestSupervisorUnknownHostAvailability(t *testing.T) {
 	if !outcome.HostUnknown || outcome.SkippedByHost || outcome.GrownToMiB != 4301 {
 		t.Errorf("outcome = %+v; want growth with the host guard unapplied and HostUnknown set", outcome)
 	}
-	if len(ui.VerboseCalls) != 0 || len(ui.InfoCalls) != 0 || len(ui.WarnCalls) != 0 {
-		t.Errorf(
-			"terminal writes during supervision: verbose %q info %q warn %q, want none",
-			ui.VerboseCalls, ui.InfoCalls, ui.WarnCalls,
-		)
-	}
 }
 
 // TestSupervisorNothingStagedIsNotGrowth stops when the runtime accepted no live
@@ -342,7 +332,7 @@ func TestSupervisorNothingStagedIsNotGrowth(t *testing.T) {
 	stubHostAvailableMiB(t, 1<<16)
 	resizer := newRecordingResizer()
 	resizer.noOperations = true
-	supervisor := Start(context.Background(), resizer, Config{CeilingMiB: 8192}, termio.DiscardLogger())
+	supervisor := Start(context.Background(), resizer, Config{CeilingMiB: 8192})
 
 	supervisor.Observe(tripMetrics())
 	awaitEvaluation(t, supervisor)
@@ -370,7 +360,7 @@ func TestSupervisorCanceledApplyIsUnconfirmed(t *testing.T) {
 		<-ctx.Done()
 		return ctx.Err()
 	}
-	supervisor := Start(context.Background(), resizer, Config{CeilingMiB: 8192}, termio.DiscardLogger())
+	supervisor := Start(context.Background(), resizer, Config{CeilingMiB: 8192})
 	supervisor.Observe(tripMetrics())
 
 	select {
