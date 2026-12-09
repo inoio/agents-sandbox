@@ -74,28 +74,15 @@ func explicitAutogrowMaxMiB(opts options.RunOptions) uint32 {
 	return ceilingMiB
 }
 
-// OfferCeilingRaise offers to raise a configured memory-autogrow.max after a hit
+// offerCeilingRaise offers to raise a configured memory-autogrow.max after a hit
 // at that ceiling, validating a new value above the current ceiling and at or
 // below the boot maximum, and persists it. It returns the persisted ceiling
-// setting, or "". Raising memory instead could not help here: it lifts only the
-// derived ceiling, and an explicit one is pinned. A value the config already
-// holds, a shadowing environment variable, a non-interactive run, and a prompt
-// or persist failure all write nothing.
-func OfferCeilingRaise(
-	k state.Key,
-	currentCeilingMiB, bootMaxMiB uint32,
-	opts options.RunOptions,
-	paths configpaths.ConfigPaths,
-	ui termio.UI,
-) string {
-	persisted, _ := offerCeilingRaise(k, currentCeilingMiB, bootMaxMiB, opts, paths, ui)
-	return persisted
-}
-
-// offerCeilingRaise asks for a new auto-grow ceiling and persists an accepted
-// one. The bool reports whether the user answered the offer (accept or decline),
-// so the caller can advance the recorded hit; a prompt failure leaves it
-// unanswered for a later run.
+// setting, or "", and whether the user answered the offer (accept or decline),
+// so the caller can advance the recorded hit; a prompt failure or a
+// non-interactive run leaves it unanswered. Raising memory instead could not
+// help here: it lifts only the derived ceiling, and an explicit one is pinned. A
+// value the config already holds, a shadowing environment variable, a
+// non-interactive run, and a prompt or persist failure all write nothing.
 func offerCeilingRaise(
 	k state.Key,
 	currentCeilingMiB, bootMaxMiB uint32,
@@ -103,6 +90,10 @@ func offerCeilingRaise(
 	paths configpaths.ConfigPaths,
 	ui termio.UI,
 ) (string, bool) {
+	if !ui.IsInteractive() {
+		ui.Verbosef("not offering an auto-grow ceiling raise non-interactively")
+		return "", false
+	}
 	slug := configSlug(opts, k)
 	suggestion := Suggestion{
 		CurrentMiB:  currentCeilingMiB,

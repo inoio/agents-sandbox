@@ -46,8 +46,10 @@ type MemoryLimits struct {
 // marker (nil for none); the re-arm path rewrites only this function's local
 // copy, never the caller's struct. witnessedHeadroomTrip reports a
 // trip the caller already observed in-session so a headroom offer still fires
-// when the fresh metrics read has recovered. limits bounds the offer. It returns the memory setting it persisted (e.g. "8192M"), or "".
-// It never returns an
+// when the fresh metrics read has recovered. limits bounds the offer. It returns
+// the memory setting it persisted (e.g. "8192M"), or "". A raise of an explicit
+// memory-autogrow.max ceiling writes that key, not memory, so it returns "": the
+// caller's applied memory must not change. It never returns an
 // error and never fails the caller: read, prompt, and persist failures are
 // logged and swallowed.
 //
@@ -244,8 +246,10 @@ func reArmAnsweredHeadroom(
 // presentMemoryRaise offers hit for an answer and persists an accepted raise. A
 // non-interactive UI records the hit unanswered: it neither offers nor advances
 // the marker, so the next interactive run offers it. It returns the persisted
-// memory setting, or "". A prompt or persist failure is logged, never returned,
-// so detection stays best-effort.
+// memory setting, or "". A ceiling raise at an explicit auto-grow maximum
+// persists memory-autogrow.max instead and returns "": it is not a memory raise,
+// so it must not become the caller's applied memory. A prompt or persist failure
+// is logged, never returned, so detection stays best-effort.
 func presentMemoryRaise(
 	hit pressure.Signal,
 	hitAt time.Time,
@@ -280,13 +284,13 @@ func presentMemoryRaise(
 			markResourcePressureOfferedBestEffort(k, hitAt, ui)
 			return ""
 		case autogrow.CeilingExplicit:
-			persisted, answered := offerCeilingRaise(
+			_, answered := offerCeilingRaise(
 				k, ceilingMiB, limits.BootMaxMiB, opts, paths, ui,
 			)
 			if answered {
 				markResourcePressureOfferedBestEffort(k, hitAt, ui)
 			}
-			return persisted
+			return ""
 		case autogrow.CeilingDerived:
 			// Raising memory lifts the derived ceiling, so the normal offer below
 			// applies.

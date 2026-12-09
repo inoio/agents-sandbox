@@ -1,6 +1,7 @@
 package resourceproposal
 
 import (
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
@@ -123,20 +124,23 @@ func TestPresentMemoryRaiseAtExplicitCeilingRaisesTheCeiling(t *testing.T) {
 		t.Fatalf("memory-autogrow.max not written; persisted = %q", persisted)
 	}
 	writtenMiB, parsed := configSizeMiB(raw)
-	if !parsed || writtenMiB <= 5120 {
-		t.Errorf("memory-autogrow.max = %v (%d MiB, parsed %v), want a size above 5120", raw, writtenMiB, parsed)
+	if !parsed || writtenMiB <= 5120 || writtenMiB > 8192 {
+		t.Errorf(
+			"memory-autogrow.max = %v (%d MiB, parsed %v), want a size above 5120 and at most 8192",
+			raw, writtenMiB, parsed,
+		)
 	}
-	if persisted != raw {
-		t.Errorf("presentMemoryRaise = %q, want the written ceiling %v", persisted, raw)
+	if persisted != "" {
+		t.Errorf("presentMemoryRaise = %q, want no memory setting for a ceiling raise", persisted)
 	}
 	if memory, ok := viperconfig.SettingValue(configpaths.Get(), k.Slug, memoryKey); ok {
 		t.Errorf("memory = %v written at an explicit ceiling; want only memory-autogrow.max", memory)
 	}
 }
 
-// TestOfferCeilingRaiseSkipsWhenConfigAlreadyHigher pins the anti-downgrade
-// guard: a ceiling another client already raised in the config is not offered
-// again and never overwritten with a lower value.
+// TestOfferCeilingRaiseSkipsWhenConfigAlreadyHigher pins the pre-prompt
+// anti-downgrade guard: a ceiling another client already raised in the config is
+// not offered again and never overwritten with a lower value.
 func TestOfferCeilingRaiseSkipsWhenConfigAlreadyHigher(t *testing.T) {
 	configpathstest.WithMockConfigPaths(t)
 	testutil.UnsetEnv(t, "AGENTS_SANDBOX_MEMORY_AUTOGROW_MAX")
@@ -155,10 +159,14 @@ func TestOfferCeilingRaiseSkipsWhenConfigAlreadyHigher(t *testing.T) {
 		},
 	}
 
-	if persisted := OfferCeilingRaise(
+	persisted, answered := offerCeilingRaise(
 		k, 5120, 8192, options.RunOptions{}, configpaths.Get(), ui,
-	); persisted != "" {
-		t.Errorf("OfferCeilingRaise = %q, want no write over the higher ceiling", persisted)
+	)
+	if persisted != "" {
+		t.Errorf("offerCeilingRaise = %q, want no write over the higher ceiling", persisted)
+	}
+	if !answered {
+		t.Error("offerCeilingRaise answered = false, want the already-raised ceiling to answer the hit")
 	}
 
 	if prompted {
@@ -168,6 +176,44 @@ func TestOfferCeilingRaiseSkipsWhenConfigAlreadyHigher(t *testing.T) {
 		configpaths.Get(), k.Slug, autogrowMaxKey,
 	); ceiling != "8192M" {
 		t.Errorf("memory-autogrow.max = %v, want the untouched 8192M", ceiling)
+	}
+}
+
+// TestOfferCeilingRaiseSkipsWhenConfigRaisedDuringThePrompt pins the post-answer
+// anti-downgrade re-check: another client raising the ceiling while the prompt is
+// open must not be lowered by the answer this run collected.
+func TestOfferCeilingRaiseSkipsWhenConfigRaisedDuringThePrompt(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	testutil.UnsetEnv(t, "AGENTS_SANDBOX_MEMORY_AUTOGROW_MAX")
+	k := permanentRaiseKey()
+	dir := configpaths.Get().UserSlugConfigDir(k.Slug)
+	if err := viperconfig.WriteSetting(dir, autogrowMaxKey, "5120M"); err != nil {
+		t.Fatalf("seed ceiling: %v", err)
+	}
+	ui := &termiotest.Mock{
+		IsInteractiveResult: true,
+		SelectFn:            func(string, []termio.Choice, string) (string, error) { return "raise", nil },
+		InputFn: func(_ string, defaultValue string) (string, error) {
+			if err := viperconfig.WriteSetting(dir, autogrowMaxKey, "8192M"); err != nil {
+				t.Fatalf("raise the ceiling mid-prompt: %v", err)
+			}
+			return defaultValue, nil
+		},
+	}
+
+	persisted, answered := offerCeilingRaise(
+		k, 5120, 8192, options.RunOptions{}, configpaths.Get(), ui,
+	)
+	if persisted != "" {
+		t.Errorf("offerCeilingRaise = %q, want no write over the concurrent raise", persisted)
+	}
+	if !answered {
+		t.Error("offerCeilingRaise answered = false, want the answered prompt to advance the hit")
+	}
+	if ceiling, _ := viperconfig.SettingValue(
+		configpaths.Get(), k.Slug, autogrowMaxKey,
+	); ceiling != "8192M" {
+		t.Errorf("memory-autogrow.max = %v, want the concurrent 8192M preserved", ceiling)
 	}
 }
 
@@ -288,6 +334,114 @@ func TestPresentMemoryRaiseAtExplicitCeilingNonInteractive(t *testing.T) {
 	}
 	if _, ok := viperconfig.SettingValue(configpaths.Get(), k.Slug, memoryKey); ok {
 		t.Error("memory written non-interactively")
+	}
+}
+
+// seedCeilingHit records an unanswered OOM marker matching hitAt, so a ceiling
+// offer under test can be checked for advancing it.
+func seedCeilingHit(t *testing.T, k state.Key, hitAt time.Time) {
+	t.Helper()
+	seedDetectState(t, k, state.HomeState{ResourcePressure: &state.ResourcePressureState{
+		Kind: "memory", Evidence: string(pressure.EvidenceOOMLog), Victim: "opencode", OOMSeenAt: hitAt,
+	}})
+}
+
+// TestPresentMemoryRaiseAtExplicitCeilingDeclineAnswersTheHit pins a declined
+// ceiling raise: nothing is written, and the decline answers the hit so it is
+// not offered again.
+func TestPresentMemoryRaiseAtExplicitCeilingDeclineAnswersTheHit(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	testutil.UnsetEnv(t, "AGENTS_SANDBOX_MEMORY")
+	testutil.UnsetEnv(t, "AGENTS_SANDBOX_MEMORY_AUTOGROW_MAX")
+	k := permanentRaiseKey()
+	hitAt := time.Now()
+	seedCeilingHit(t, k, hitAt)
+	ui := &termiotest.Mock{
+		IsInteractiveResult: true,
+		SelectFn:            func(string, []termio.Choice, string) (string, error) { return "keep", nil },
+	}
+
+	persisted := presentMemoryRaise(
+		memoryHit(), hitAt,
+		MemoryLimits{CurrentMiB: 5120, BootMaxMiB: 8192, AutogrowEnabled: true, AutogrowMaxMiB: 5120},
+		k, options.RunOptions{MemoryAutogrowMax: "5120M"}, configpaths.Get(), ui,
+	)
+
+	if persisted != "" {
+		t.Errorf("presentMemoryRaise = %q, want no write after a decline", persisted)
+	}
+	if _, ok := viperconfig.SettingValue(configpaths.Get(), k.Slug, autogrowMaxKey); ok {
+		t.Error("memory-autogrow.max written after a decline")
+	}
+	if marker := readDetectMarker(t, k); marker == nil || marker.OfferedAt.IsZero() {
+		t.Errorf("marker = %+v, want the declined hit answered", marker)
+	}
+}
+
+// TestPresentMemoryRaiseAtExplicitCeilingPromptErrorLeavesHitUnanswered pins
+// that a failed ceiling prompt writes nothing and leaves the hit unanswered, so
+// a later interactive run offers it again.
+func TestPresentMemoryRaiseAtExplicitCeilingPromptErrorLeavesHitUnanswered(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	testutil.UnsetEnv(t, "AGENTS_SANDBOX_MEMORY")
+	testutil.UnsetEnv(t, "AGENTS_SANDBOX_MEMORY_AUTOGROW_MAX")
+	k := permanentRaiseKey()
+	hitAt := time.Now()
+	seedCeilingHit(t, k, hitAt)
+	ui := &termiotest.Mock{
+		IsInteractiveResult: true,
+		SelectFn:            func(string, []termio.Choice, string) (string, error) { return "", errors.New("prompt boom") },
+	}
+
+	persisted := presentMemoryRaise(
+		memoryHit(), hitAt,
+		MemoryLimits{CurrentMiB: 5120, BootMaxMiB: 8192, AutogrowEnabled: true, AutogrowMaxMiB: 5120},
+		k, options.RunOptions{MemoryAutogrowMax: "5120M"}, configpaths.Get(), ui,
+	)
+
+	if persisted != "" {
+		t.Errorf("presentMemoryRaise = %q, want no write after a prompt error", persisted)
+	}
+	if _, ok := viperconfig.SettingValue(configpaths.Get(), k.Slug, autogrowMaxKey); ok {
+		t.Error("memory-autogrow.max written after a prompt error")
+	}
+	if marker := readDetectMarker(t, k); marker == nil || !marker.OfferedAt.IsZero() {
+		t.Errorf("marker = %+v, want the hit left unanswered", marker)
+	}
+	if !verboseContains(ui, "auto-grow ceiling raise prompt failed") {
+		t.Errorf("verbose calls %v do not report the prompt failure", ui.VerboseCalls)
+	}
+}
+
+// TestOfferCeilingRaiseNonInteractive pins the helper's own non-interactive
+// contract: it prompts nothing, writes nothing, and reports the hit unanswered.
+func TestOfferCeilingRaiseNonInteractive(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	testutil.UnsetEnv(t, "AGENTS_SANDBOX_MEMORY_AUTOGROW_MAX")
+	k := permanentRaiseKey()
+	var prompted bool
+	ui := &termiotest.Mock{
+		SelectFn: func(string, []termio.Choice, string) (string, error) {
+			prompted = true
+			return "raise", nil
+		},
+	}
+
+	persisted, answered := offerCeilingRaise(
+		k, 5120, 8192, options.RunOptions{}, configpaths.Get(), ui,
+	)
+
+	if persisted != "" {
+		t.Errorf("offerCeilingRaise = %q, want no write", persisted)
+	}
+	if answered {
+		t.Error("offerCeilingRaise answered = true, want the hit left unanswered")
+	}
+	if prompted {
+		t.Error("prompted non-interactively")
+	}
+	if _, ok := viperconfig.SettingValue(configpaths.Get(), k.Slug, autogrowMaxKey); ok {
+		t.Error("memory-autogrow.max written non-interactively")
 	}
 }
 
