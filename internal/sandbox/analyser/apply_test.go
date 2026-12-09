@@ -2034,6 +2034,26 @@ func TestPlanWritesKeepsWritesAfterASkippedOrFileModeWrite(t *testing.T) {
 	require.Len(t, plans, 2, "the file-mode and secret writes are planned past the text-only one")
 }
 
+// TestNewApplyBatchIndexesNoRemovalAndKeepsProposingPastOne: a removal proposes
+// no binding, and a later write in the same finding is still indexed, so the
+// dependent config of a name a removal mentions is judged against the proposal
+// (or its absence), never against the removal.
+func TestNewApplyBatchIndexesNoRemovalAndKeepsProposingPastOne(t *testing.T) {
+	finding := Finding{
+		Writes: []Write{
+			{Scope: ScopePerSlugUser, Secret: &SecretWrite{EnvVar: "OPENAI_API_KEY", Remove: true}},
+			staticSecretFinding([]string{"api.openai.example"}).Writes[0],
+		},
+	}
+
+	batch := newApplyBatch([]Finding{finding})
+
+	proposed, indexed := batch.proposedSecrets["OPENAI_API_KEY"]
+	require.True(t, indexed, "the proposal after the removal is indexed")
+	require.False(t, proposed.Remove, "the removal itself is not indexed")
+	require.Equal(t, []string{"api.openai.example"}, proposed.Hosts)
+}
+
 // dependentManagedConfigFinding builds one per-slug managed-config finding whose
 // content references OPENAI_API_KEY as a placeholder: the dependency a secret
 // finding has to satisfy before the applier installs the file.
@@ -2160,6 +2180,8 @@ func TestApplyPreflightConflictWritesNothing(t *testing.T) {
 	require.Equal(t, OutcomeSkipped, results[0].Outcome, "%+v", results[0])
 	require.Equal(t, OutcomeSkipped, results[1].Outcome, "%+v", results[1])
 	require.Contains(t, results[1].Note, "OPENAI_API_KEY")
+	require.Contains(t, results[1].Note, "is already declared",
+		"the config is refused for the conflicting binding, not for an undeclared name")
 	require.Empty(t, results[1].WroteDirs)
 	require.Equal(t, before, readFile(t, secretsPath),
 		"the conflicting existing declaration is untouched")
@@ -2325,6 +2347,71 @@ func TestApplyChecksEveryRequiredSecretName(t *testing.T) {
 	require.Equal(t, OutcomeSkipped, results[0].Outcome, "%+v", results[0])
 	require.Contains(t, results[0].Note, "MISSING")
 	assertNoFile(t, filepath.Join(cp.UserSlugConfigDir(testSlug), "opencode2", "opencode.jsonc"))
+}
+
+// TestApplyChecksEveryRequiredNameAfterAProposedDependency: a name the transfer
+// proposes does not end the check after it is satisfied; a later undeclared name
+// still refuses the file.
+func TestApplyChecksEveryRequiredNameAfterAProposedDependency(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	cp := configpaths.Get()
+	require.NoError(t, envsecret.WriteSecretSpec(
+		cp.UserSlugConfigDir(testSlug),
+		"OPENAI_API_KEY",
+		envsecret.SecretSpec{
+			Value:       "sk-learned",
+			Hosts:       []string{"api.openai.example"},
+			Placeholder: "${OPENAI_API_KEY}",
+		},
+	))
+	ui, _ := interactiveUI()
+	finding := managedConfigFinding("opencode.jsonc", `{"a":"${OPENAI_API_KEY}","b":"${MISSING}"}`)
+	finding.Writes[0].ManagedConfig.RequiresEnvVars = []string{"OPENAI_API_KEY", "MISSING"}
+
+	results := Apply(
+		[]Finding{staticSecretFinding([]string{"api.openai.example"}), finding},
+		learnedSecretOptions(cp, ui),
+	)
+
+	require.Equal(t, OutcomeSkipped, results[1].Outcome, "%+v", results[1])
+	require.Contains(t, results[1].Note, "MISSING")
+	assertNoFile(t, filepath.Join(cp.UserSlugConfigDir(testSlug), "opencode2", "opencode.jsonc"))
+}
+
+// TestProposedSecretSpecReportsOnlyAResolvableValue: the dependency is judged
+// against a spec only when the proposal resolves a non-empty value; a value the
+// resolver reports as absent, or an empty one, cannot back a placeholder.
+func TestProposedSecretSpecReportsOnlyAResolvableValue(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	cp := configpaths.Get()
+	secret := &SecretWrite{EnvVar: "OPENAI_API_KEY", Hosts: []string{"api.openai.example"}}
+
+	cases := []struct {
+		name     string
+		value    string
+		resolved bool
+		wantSpec bool
+	}{
+		{name: "resolvable value", value: "sk-live", resolved: true, wantSpec: true},
+		{name: "empty value", value: "", resolved: true, wantSpec: false},
+		{name: "resolution reports no value", value: "sk-live", resolved: false, wantSpec: false},
+		{name: "no value and no resolution", value: "", resolved: false, wantSpec: false},
+	}
+	for _, testCase := range cases {
+		t.Run(testCase.name, func(t *testing.T) {
+			opts := ApplyOptions{
+				Paths: cp, Slug: testSlug, Mode: options.ModeRun,
+				SecretValue: func(SecretWrite) (string, bool) { return testCase.value, testCase.resolved },
+			}
+
+			spec, ok := proposedSecretSpec(secret, opts)
+
+			require.Equal(t, testCase.wantSpec, ok)
+			if testCase.wantSpec {
+				require.Equal(t, testCase.value, spec.Value)
+			}
+		})
+	}
 }
 
 // TestApplyIgnoresAProjectScopeDeclaration: the placeholder must be declared in a
@@ -2973,6 +3060,51 @@ func TestApplyRefusesASecretWhenTheBindingStateCannotBeRead(t *testing.T) {
 	require.Equal(t, OutcomeSkipped, results[0].Outcome, "%+v", results[0])
 	require.Equal(t, "unreadable", results[0].Err)
 	assertNoFile(t, filepath.Join(cp.UserSlugConfigDir(testSlug), "env.secret.yaml"))
+}
+
+// TestApplyRefusesADependentConfigWhoseProposedSecretHasNoValue: a proposal
+// whose value cannot be resolved is not the binding the config would use, so the
+// config is refused rather than installed against a placeholder with no value.
+func TestApplyRefusesADependentConfigWhoseProposedSecretHasNoValue(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	cp := configpaths.Get()
+	ui, _ := interactiveUI()
+	opts := learnedSecretOptions(cp, ui)
+	opts.SecretValue = func(SecretWrite) (string, bool) { return "", true }
+
+	results := Apply(
+		[]Finding{staticSecretFinding([]string{"api.openai.example"}), dependentManagedConfigFinding()},
+		opts,
+	)
+
+	require.Equal(t, OutcomeSkipped, results[0].Outcome, "%+v", results[0])
+	require.Equal(t, OutcomeSkipped, results[1].Outcome, "%+v", results[1])
+	require.Contains(t, results[1].Note, "value cannot be resolved")
+	assertNoFile(t, filepath.Join(cp.UserSlugConfigDir(testSlug), "opencode2", "opencode.jsonc"))
+}
+
+// TestApplyRefusesADependentConfigWhenTheProposedBindingCannotBeDecided: state
+// the proposed binding cannot be decided against refuses the dependent config
+// with the read error, rather than reading as an undeclared name.
+func TestApplyRefusesADependentConfigWhenTheProposedBindingCannotBeDecided(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	cp := configpaths.Get()
+	restore := decideBinding
+	decideBinding = func(secretbinding.Request) (secretbinding.Decision, error) {
+		return secretbinding.Decision{}, errors.New("unreadable")
+	}
+	t.Cleanup(func() { decideBinding = restore })
+	ui, _ := interactiveUI()
+
+	results := Apply(
+		[]Finding{staticSecretFinding([]string{"api.openai.example"}), dependentManagedConfigFinding()},
+		learnedSecretOptions(cp, ui),
+	)
+
+	require.Equal(t, OutcomeSkipped, results[1].Outcome, "%+v", results[1])
+	require.Equal(t, "unreadable", results[1].Err)
+	require.Contains(t, results[1].Note, "cannot be read")
+	assertNoFile(t, filepath.Join(cp.UserSlugConfigDir(testSlug), "opencode2", "opencode.jsonc"))
 }
 
 // TestApplyRevalidatesTheBindingUnderTheLock: a cooperating launcher that
