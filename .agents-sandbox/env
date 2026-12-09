@@ -11,10 +11,10 @@ GOCACHE=/var/tmp/go-build
 #
 # Keep the parallel count in step with this VM's memory: the repo's config ships
 # an 8 GiB VM (8096M here), where 2 is the safe default (each 1.5 GiB working
-# set plus a 2 GiB reserve). On a 16 GiB VM raise it to 6 (the journey matrix at
-# 16 GiB measured 686-823 s at 6). A 12 GiB VM admits fewer slots because the
+# set plus a 2 GiB reserve). On a 16 GiB VM raise it to 6: the journey matrix at
+# 16 GiB measured 686-823 s at 6. A 12 GiB VM admits fewer slots because the
 # gate sizes from available memory, and the only 7-slot run measured here
-# (uncapped vCPUs) was slower, so a larger count was not shown to help). Never
+# (uncapped vCPUs) was slower, so a larger count was not shown to help. Never
 # raise it on a VM whose config memory has not been raised too.
 AGENTS_SANDBOX_MSB_PARALLEL=2
 
