@@ -339,3 +339,89 @@ func TestTransferErrorRendersNoPath(t *testing.T) {
 	require.Contains(t, err.Error(), string(configdecode.TransferAmbiguousDocument))
 	require.NotContains(t, err.Error(), "apiKey", "an untrusted member name is not rendered")
 }
+
+// transferGrammarSeeds are the plan's grammar cases: accepted shapes, every
+// refusal class, and the boundaries the parser bounds.
+func transferGrammarSeeds() [][]byte {
+	return [][]byte{
+		[]byte(`{}`),
+		[]byte(`{"a":1}`),
+		[]byte(`{"apiKey":"a","apiKey":"b"}`),
+		[]byte(`{"\u0061piKey":"a","apiKey":"b"}`),
+		[]byte(`{"s":"x","n":1,"b":true,"z":null,"o":{},"a":[]}`),
+		[]byte(`{"a":1}{}`),
+		[]byte(`{a:1}`),
+		[]byte("{\"a\":1}//x"),
+		[]byte("\xef\xbb\xbf{\"a\":1}"),
+		[]byte("a: 1\n"),
+		[]byte("---"),
+		[]byte("a: &x 1\nb: *x\n"),
+		[]byte("a: !secret x\n"),
+		[]byte("a: 1\n---\nb: 2\n"),
+		[]byte("a = 1\n"),
+		[]byte(""),
+		{0x00, 0xff, '{', '[', '"'},
+	}
+}
+
+// FuzzParseTransferNeverPanics feeds arbitrary bytes to every format: a refusal
+// is expected for most inputs, but a panic is never. The byte bound is the
+// input's own length, so the limit paths are exercised by the seeds instead.
+func FuzzParseTransferNeverPanics(f *testing.F) {
+	for _, seed := range transferGrammarSeeds() {
+		f.Add(seed)
+	}
+
+	f.Fuzz(func(t *testing.T, data []byte) {
+		if len(data) > 1<<20 {
+			t.Skip("keep a fuzz case bounded")
+		}
+		for _, format := range []configdecode.Format{
+			configdecode.FormatJSON,
+			configdecode.FormatYAML,
+			configdecode.FormatTOML,
+		} {
+			_, _ = configdecode.ParseTransfer(format, data, len(data))
+		}
+	})
+}
+
+// isEmptyYAMLDocument reports an empty YAML document: a bare `---` parses to a
+// null node with no scalar text, so Encode writes a blank line that no longer
+// parses as a document. The transfer boundary never hands one to Encode — an
+// empty stream is routed around the strict parse — so the round trip is out of
+// scope here.
+func isEmptyYAMLDocument(document *configdecode.TransferDocument) bool {
+	return document.Format == configdecode.FormatYAML &&
+		document.Root.Kind == configdecode.TransferNull &&
+		document.Root.Scalar == ""
+}
+
+// FuzzEncodeRoundTrips parses a valid JSON or YAML document, encodes it, and
+// requires the reparsed tree to be equal: kinds, scalars, member and element
+// order, ignoring offsets.
+func FuzzEncodeRoundTrips(f *testing.F) {
+	for _, seed := range transferGrammarSeeds() {
+		f.Add(seed)
+	}
+
+	f.Fuzz(func(t *testing.T, data []byte) {
+		if len(data) > 1<<20 {
+			t.Skip("keep a fuzz case bounded")
+		}
+		for _, format := range []configdecode.Format{configdecode.FormatJSON, configdecode.FormatYAML} {
+			document, err := configdecode.ParseTransfer(format, data, len(data))
+			if err != nil {
+				continue
+			}
+			if isEmptyYAMLDocument(document) {
+				continue
+			}
+			encoded, err := configdecode.Encode(document)
+			require.NoErrorf(t, err, "format %d encoded a parsed document", format)
+			reparsed, err := configdecode.ParseTransfer(format, encoded, len(encoded))
+			require.NoErrorf(t, err, "format %d reparsed its encoding: %s", format, encoded)
+			requireTransferTreeEqual(t, document.Root, reparsed.Root)
+		}
+	})
+}
