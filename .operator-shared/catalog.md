@@ -226,6 +226,9 @@
 - `plans/2026-12-07-msb-prebuild-deadline.md`
   - Description: TDD plan for the msb prebuild's per-image deadline — one shared 30-minute context currently kills the whole cold prebuild when a single slow image outlives it.
   - Read If: Executing or resuming the cold-prebuild deadline fix; changing `test/msb/driver/launcher.go`'s `BuildHarnessImages`, `prepareTimeout`, or `prebuildConcurrency`; diagnosing a cold `make test-msb-cold` that fails with a context deadline while images are still building.
+- `plans/2026-12-09-strict-transfer-slice-c.md`
+  - Description: TDD plan for Slice C of #849: the opencode2 policy table, the pinned models.dev catalogue, the user-authorized path tier, the strict seed and write-back wiring (O1/O2/G4/D8/D9), and the per-run unsupported-harness report.
+  - Read If: Executing or resuming the strict transfer enablement; changing the transfer walker in `internal/sandbox/readback`, `internal/modelsdev`, `internal/learnpatterns`, `learn.safe-key-patterns`, `configmerge.BuildLayers`, or the seed/write-back callers; or deciding how a path refusal is declared or a write-back provider consent is granted.
 
 ### `research/` - Findings on external tools and services
 
