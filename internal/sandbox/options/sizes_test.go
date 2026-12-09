@@ -214,6 +214,7 @@ func TestValidateSizes(t *testing.T) {
 		tmpSize     string
 		diskSize    string
 		quota       string
+		autogrowMax string
 		wantErrPart string
 	}{
 		{name: "all defaults"},
@@ -236,20 +237,23 @@ func TestValidateSizes(t *testing.T) {
 		{name: "disk unparseable", diskSize: "bogus", wantErrPart: "invalid --disk-size"},
 		{name: "quota zero", quota: "0", wantErrPart: "--workspace-quota"},
 		{name: "quota unparseable", quota: "bogus", wantErrPart: "invalid --workspace-quota"},
+		{name: "autogrow max set", memory: "4G", autogrowMax: "6G"},
+		{name: "autogrow max zero", autogrowMax: "0", wantErrPart: "--memory-autogrow.max"},
+		{name: "autogrow max unparseable", autogrowMax: "bogus", wantErrPart: "invalid --memory-autogrow.max"},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			err := ValidateSizes(tc.memory, tc.tmpSize, tc.diskSize, tc.quota)
+			err := ValidateSizes(tc.memory, tc.tmpSize, tc.diskSize, tc.quota, tc.autogrowMax)
 			if tc.wantErrPart == "" {
 				if err != nil {
-					t.Fatalf("ValidateSizes(%q, %q, %q, %q) = %v, want nil",
-						tc.memory, tc.tmpSize, tc.diskSize, tc.quota, err)
+					t.Fatalf("ValidateSizes(%q, %q, %q, %q, %q) = %v, want nil",
+						tc.memory, tc.tmpSize, tc.diskSize, tc.quota, tc.autogrowMax, err)
 				}
 				return
 			}
 			if err == nil {
-				t.Fatalf("ValidateSizes(%q, %q, %q, %q) = nil, want an error containing %q",
-					tc.memory, tc.tmpSize, tc.diskSize, tc.quota, tc.wantErrPart)
+				t.Fatalf("ValidateSizes(%q, %q, %q, %q, %q) = nil, want an error containing %q",
+					tc.memory, tc.tmpSize, tc.diskSize, tc.quota, tc.autogrowMax, tc.wantErrPart)
 			}
 			if !strings.Contains(err.Error(), tc.wantErrPart) {
 				t.Errorf("error = %q, want to contain %q", err, tc.wantErrPart)

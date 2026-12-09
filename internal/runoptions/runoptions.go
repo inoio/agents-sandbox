@@ -98,6 +98,8 @@ func Build(cfg *viperconfig.Config, cmd *cobra.Command, ui termio.Logger) (optio
 		opts.TmpSize = cfg.TmpSize
 		opts.DiskSize = cfg.DiskSize
 		opts.WorkspaceQuota = cfg.WorkspaceQuota
+		opts.MemoryAutogrowEnabled = cfg.MemoryAutogrow.Enabled
+		opts.MemoryAutogrowMax = cfg.MemoryAutogrow.Max
 		opts.ReapPolicy = options.NewReapPolicy(cfg.AutoStopOnActiveSessions, cfg.AutoStopMaxSessionRetries)
 		opts.IdleTimeout = cfg.AutoStopTimeout
 		opts.MaxLifetime = cfg.MaxLifetime
@@ -417,11 +419,17 @@ func resolvePorts(cfg *viperconfig.Config, cmd *cobra.Command, opts *options.Run
 	return nil
 }
 
-// resolveSizes validates the resolved memory, tmp-size, disk-size, and
-// workspace-quota specs against the shared size contract. It runs after the
-// flag > env > config merge, so a bad flag is caught the same as a bad config
-// value, and it is the only size validation: viperconfig.validate sees only the
-// config-file layer and would miss a flag.
+// resolveSizes validates the resolved memory, tmp-size, disk-size,
+// workspace-quota, and memory-autogrow.max specs against the shared size
+// contract. It runs after the flag > env > config merge, so a bad flag is caught
+// the same as a bad config value, and it is the only size validation:
+// viperconfig.validate sees only the config-file layer and would miss a flag.
 func resolveSizes(opts *options.RunOptions) error {
-	return options.ValidateSizes(opts.Memory, opts.TmpSize, opts.DiskSize, opts.WorkspaceQuota)
+	return options.ValidateSizes(
+		opts.Memory,
+		opts.TmpSize,
+		opts.DiskSize,
+		opts.WorkspaceQuota,
+		opts.MemoryAutogrowMax,
+	)
 }

@@ -178,6 +178,7 @@ func TestConfigBindKeysGoldenSet(t *testing.T) {
 		keyUpgradeMode, keyUpgradeInterval, keyUpgradeChannel,
 		keyExperimentalLearnMode,
 		KeyHomeVolumeOnImageChange,
+		keyMemoryAutogrowEnabled, keyMemoryAutogrowMax,
 		"image-cache-from", "image-cache-to",
 		"build-ca-certificates",
 	}

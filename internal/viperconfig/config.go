@@ -106,6 +106,8 @@ type Config struct {
 	Upgrade UpgradeConfig `mapstructure:"upgrade"`
 	// HomeVolume holds the home-volume settings.
 	HomeVolume HomeVolumeConfig `mapstructure:"home-volume"`
+	// MemoryAutogrow holds the opt-in mid-session memory-grow settings.
+	MemoryAutogrow MemoryAutogrowConfig `mapstructure:"memory-autogrow"`
 	// Notify holds the resolved notify config. It is decoded separately (not
 	// via viper.Unmarshal) from dotted keys so the AGENTS_SANDBOX_NOTIFY env
 	// override — the bare "notify" key — cannot collide with the nested
@@ -157,6 +159,17 @@ type HomeVolumeConfig struct {
 	// OnImageChange answers the home-volume question when the runner image
 	// changed: keep, migrate, reset, or ask (show the dialog). Empty means keep.
 	OnImageChange string `mapstructure:"on-image-change"`
+}
+
+// MemoryAutogrowConfig holds the opt-in mid-session memory auto-grow settings.
+type MemoryAutogrowConfig struct {
+	// Enabled turns on the supervisor that grows the VM's live memory target
+	// while the guest approaches its limit. Off by default.
+	Enabled bool `mapstructure:"enabled"`
+	// Max is the launcher-side auto-grow ceiling, distinct from the VM's boot
+	// maximum: no grow targets above it. Empty derives memory + 50 %, rounded up
+	// to a whole GiB.
+	Max string `mapstructure:"max"`
 }
 
 // Resolver resolves launcher config with precedence flag > env > config > default.
@@ -231,7 +244,11 @@ const (
 	// KeyHomeVolumeOnImageChange answers the home-volume question on an image
 	// change.
 	KeyHomeVolumeOnImageChange = "home-volume.on-image-change"
-	keyProvisionHostConfig     = "provision-host-config"
+	// keyMemoryAutogrowEnabled and keyMemoryAutogrowMax name the opt-in
+	// mid-session memory auto-grow block.
+	keyMemoryAutogrowEnabled = "memory-autogrow.enabled"
+	keyMemoryAutogrowMax     = "memory-autogrow.max"
+	keyProvisionHostConfig   = "provision-host-config"
 	// KeyOpenLinks is the config key and CLI flag name for the open-links setting.
 	KeyOpenLinks     = "open-links"
 	keyNotifyDesktop = "notify.desktop"
