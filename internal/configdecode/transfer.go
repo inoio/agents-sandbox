@@ -6,9 +6,11 @@ import (
 	"fmt"
 	"io"
 	"strconv"
+	"unicode/utf8"
 
 	"github.com/go-json-experiment/json/jsontext"
 	"github.com/tailscale/hujson"
+	"go.yaml.in/yaml/v4"
 )
 
 // TransferReason is the value-free class of a transfer parse refusal.
@@ -79,14 +81,25 @@ type TransferDocument struct {
 
 var utf8BOM = []byte{0xef, 0xbb, 0xbf}
 
-// ParseTransfer parses data as a strict transfer document. Only the JSON family
-// is supported; YAML and TOML refuse with TransferUnsupportedFormat. The parse
+// ParseTransfer parses data as a strict transfer document. The JSON family and
+// YAML are supported; TOML refuses with TransferUnsupportedFormat. The parse
 // enforces the caller's byte bound, MaxTransferDepth, and MaxTransferNodes, and
-// refuses duplicate member names, trailing data, and JSON5-only syntax.
+// refuses duplicate member names, trailing data, a second YAML document,
+// JSON5-only syntax, and YAML anchors, aliases, custom tags, and non-string keys.
 func ParseTransfer(format Format, data []byte, maxBytes int) (*TransferDocument, error) {
-	if format != FormatJSON {
+	switch format {
+	case FormatJSON:
+		return parseTransferJSON(format, data, maxBytes)
+	case FormatYAML:
+		return parseTransferYAML(format, data, maxBytes)
+	case FormatTOML:
+		return nil, transferRefusal(TransferUnsupportedFormat, 0, nil)
+	default:
 		return nil, transferRefusal(TransferUnsupportedFormat, 0, nil)
 	}
+}
+
+func parseTransferJSON(format Format, data []byte, maxBytes int) (*TransferDocument, error) {
 	if len(data) > maxBytes {
 		return nil, transferRefusal(TransferLimitExceeded, 0, nil)
 	}
@@ -128,6 +141,169 @@ func ParseTransfer(format Format, data []byte, maxBytes int) (*TransferDocument,
 		return nil, transferRefusal(TransferInvalidSyntax, int(reader.decoder.InputOffset())+offsetBase, nil)
 	}
 	return &TransferDocument{Format: format, Root: root}, nil
+}
+
+// parseTransferYAML decodes exactly one YAML document into a node tree and
+// walks it. The yaml decoder does not report duplicate mapping keys and ignores
+// a second document, so the walker refuses both itself.
+func parseTransferYAML(format Format, data []byte, maxBytes int) (*TransferDocument, error) {
+	if len(data) > maxBytes {
+		return nil, transferRefusal(TransferLimitExceeded, 0, nil)
+	}
+
+	decoder := yaml.NewDecoder(bytes.NewReader(data))
+	var document yaml.Node
+	if err := decoder.Decode(&document); err != nil {
+		return nil, transferRefusal(TransferInvalidSyntax, 0, nil)
+	}
+	var second yaml.Node
+	if err := decoder.Decode(&second); !errors.Is(err, io.EOF) {
+		return nil, transferRefusal(TransferInvalidSyntax, transferYAMLOffset(data, &second), nil)
+	}
+
+	reader := transferYAMLReader{data: data, nodes: 0}
+	root, err := reader.readDocument(&document, nil, 1)
+	if err != nil {
+		return nil, err
+	}
+	return &TransferDocument{Format: format, Root: root}, nil
+}
+
+type transferYAMLReader struct {
+	data  []byte
+	nodes int
+}
+
+func (r *transferYAMLReader) readDocument(document *yaml.Node, path []string, depth int) (*TransferValue, error) {
+	if document.Kind != yaml.DocumentNode || len(document.Content) != 1 {
+		return nil, transferRefusal(TransferInvalidSyntax, transferYAMLOffset(r.data, document), path)
+	}
+	return r.readNode(document.Content[0], path, depth)
+}
+
+func (r *transferYAMLReader) readNode(node *yaml.Node, path []string, depth int) (*TransferValue, error) {
+	offset := transferYAMLOffset(r.data, node)
+	if node.Kind == yaml.AliasNode || node.Anchor != "" {
+		return nil, transferRefusal(TransferAmbiguousDocument, offset, path)
+	}
+	r.nodes++
+	if r.nodes > MaxTransferNodes {
+		return nil, transferRefusal(TransferLimitExceeded, offset, path)
+	}
+
+	switch node.Kind {
+	case yaml.MappingNode:
+		if node.ShortTag() != "!!map" {
+			return nil, transferRefusal(TransferAmbiguousDocument, offset, path)
+		}
+		if depth > MaxTransferDepth {
+			return nil, transferRefusal(TransferLimitExceeded, offset, path)
+		}
+		return r.readMapping(node, path, depth)
+	case yaml.SequenceNode:
+		if node.ShortTag() != "!!seq" {
+			return nil, transferRefusal(TransferAmbiguousDocument, offset, path)
+		}
+		if depth > MaxTransferDepth {
+			return nil, transferRefusal(TransferLimitExceeded, offset, path)
+		}
+		return r.readSequence(node, path, depth)
+	case yaml.ScalarNode:
+		kind, supported := transferYAMLScalarKind(node.ShortTag())
+		if !supported {
+			return nil, transferRefusal(TransferAmbiguousDocument, offset, path)
+		}
+		return transferScalar(kind, node.Value, offset), nil
+	case yaml.DocumentNode, yaml.AliasNode, yaml.StreamNode:
+		return nil, transferRefusal(TransferInvalidSyntax, offset, path)
+	default:
+		return nil, transferRefusal(TransferInvalidSyntax, offset, path)
+	}
+}
+
+func (r *transferYAMLReader) readMapping(node *yaml.Node, path []string, depth int) (*TransferValue, error) {
+	if len(node.Content)%2 != 0 {
+		return nil, transferRefusal(TransferInvalidSyntax, transferYAMLOffset(r.data, node), path)
+	}
+	value := &TransferValue{
+		Kind:     TransferObject,
+		Scalar:   "",
+		Members:  nil,
+		Elements: nil,
+		Offset:   transferYAMLOffset(r.data, node),
+	}
+	seen := make(map[string]struct{}, len(node.Content)/2)
+	for index := 0; index < len(node.Content); index += 2 {
+		key := node.Content[index]
+		keyOffset := transferYAMLOffset(r.data, key)
+		if key.Kind != yaml.ScalarNode || key.ShortTag() != "!!str" || key.Anchor != "" {
+			return nil, transferRefusal(TransferAmbiguousDocument, keyOffset, path)
+		}
+		memberPath := appendPath(path, key.Value)
+		if _, duplicate := seen[key.Value]; duplicate {
+			return nil, transferRefusal(TransferAmbiguousDocument, keyOffset, memberPath)
+		}
+		seen[key.Value] = struct{}{}
+
+		memberValue, err := r.readNode(node.Content[index+1], memberPath, depth+1)
+		if err != nil {
+			return nil, err
+		}
+		value.Members = append(value.Members, TransferMember{Key: key.Value, KeyOffset: keyOffset, Value: memberValue})
+	}
+	return value, nil
+}
+
+func (r *transferYAMLReader) readSequence(node *yaml.Node, path []string, depth int) (*TransferValue, error) {
+	value := &TransferValue{
+		Kind:     TransferArray,
+		Scalar:   "",
+		Members:  nil,
+		Elements: nil,
+		Offset:   transferYAMLOffset(r.data, node),
+	}
+	for index, element := range node.Content {
+		elementValue, err := r.readNode(element, appendPath(path, strconv.Itoa(index)), depth+1)
+		if err != nil {
+			return nil, err
+		}
+		value.Elements = append(value.Elements, elementValue)
+	}
+	return value, nil
+}
+
+func transferYAMLScalarKind(tag string) (TransferKind, bool) {
+	switch tag {
+	case "!!str":
+		return TransferString, true
+	case "!!int", "!!float":
+		return TransferNumber, true
+	case "!!bool":
+		return TransferBool, true
+	case "!!null":
+		return TransferNull, true
+	}
+	return TransferNull, false
+}
+
+// transferYAMLOffset converts a node's line and column, counted in characters,
+// to a byte offset in data.
+func transferYAMLOffset(data []byte, node *yaml.Node) int {
+	if node == nil || node.Line < 1 || node.Column < 1 {
+		return 0
+	}
+	index := 0
+	for line := 1; line < node.Line && index < len(data); {
+		if data[index] == '\n' {
+			line++
+		}
+		index++
+	}
+	for column := 1; column < node.Column && index < len(data); column++ {
+		_, size := utf8.DecodeRune(data[index:])
+		index += size
+	}
+	return index
 }
 
 type transferReader struct {

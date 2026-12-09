@@ -127,6 +127,80 @@ func TestParseTransferReportsAScalarKind(t *testing.T) {
 	}
 }
 
+func parseTransferYAML(t *testing.T, body string) (*configdecode.TransferDocument, error) {
+	t.Helper()
+	return configdecode.ParseTransfer(configdecode.FormatYAML, []byte(body), len(body))
+}
+
+func TestParseTransferRefusesADuplicateYAMLKey(t *testing.T) {
+	for _, body := range []string{
+		"a: 1\na: 2\n",
+		"a: 1\n\"a\": 2\n",
+	} {
+		_, err := parseTransferYAML(t, body)
+		requireTransferRefusal(t, err, configdecode.TransferAmbiguousDocument)
+	}
+}
+
+func TestParseTransferRefusesANonStringYAMLKey(t *testing.T) {
+	for _, body := range []string{
+		"true: 1\n",
+		"1: 1\n",
+	} {
+		_, err := parseTransferYAML(t, body)
+		requireTransferRefusal(t, err, configdecode.TransferAmbiguousDocument)
+	}
+}
+
+func TestParseTransferRefusesAYAMLAlias(t *testing.T) {
+	for _, body := range []string{
+		"a: &x 1\nb: *x\n",
+		"a: &x 1\n",
+	} {
+		_, err := parseTransferYAML(t, body)
+		requireTransferRefusal(t, err, configdecode.TransferAmbiguousDocument)
+	}
+}
+
+func TestParseTransferRefusesACustomYAMLTag(t *testing.T) {
+	_, err := parseTransferYAML(t, "a: !secret x\n")
+	requireTransferRefusal(t, err, configdecode.TransferAmbiguousDocument)
+}
+
+func TestParseTransferRefusesASecondYAMLDocument(t *testing.T) {
+	_, err := parseTransferYAML(t, "a: 1\n---\nb: 2\n")
+	requireTransferRefusal(t, err, configdecode.TransferInvalidSyntax)
+}
+
+func TestParseTransferPreservesYAMLMappingOrder(t *testing.T) {
+	document, err := parseTransferYAML(t, "b: 1\na: 2\n")
+	require.NoError(t, err)
+	require.Len(t, document.Root.Members, 2)
+	require.Equal(t, "b", document.Root.Members[0].Key)
+	require.Equal(t, "a", document.Root.Members[1].Key)
+	require.Less(t, document.Root.Members[0].KeyOffset, document.Root.Members[1].KeyOffset)
+}
+
+func TestParseTransferMapsYAMLScalars(t *testing.T) {
+	body := "s: x\nn: 1\nf: 1.5\nb: true\nz: null\nt: !!str 5\nq: \"5\"\n"
+	document, err := parseTransferYAML(t, body)
+	require.NoError(t, err)
+
+	wantKinds := map[string]configdecode.TransferKind{
+		"s": configdecode.TransferString,
+		"n": configdecode.TransferNumber,
+		"f": configdecode.TransferNumber,
+		"b": configdecode.TransferBool,
+		"z": configdecode.TransferNull,
+		"t": configdecode.TransferString,
+		"q": configdecode.TransferString,
+	}
+	require.Len(t, document.Root.Members, len(wantKinds))
+	for _, member := range document.Root.Members {
+		require.Equal(t, wantKinds[member.Key], member.Value.Kind, "member %q", member.Key)
+	}
+}
+
 // TestTransferErrorRendersNoPath: the error text is safe to log or show; the
 // decoded path stays a field for a policy-aware caller to redact and render.
 func TestTransferErrorRendersNoPath(t *testing.T) {
