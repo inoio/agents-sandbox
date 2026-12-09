@@ -11,22 +11,26 @@ GOCACHE=/var/tmp/go-build
 #
 # Keep the parallel count in step with this VM's memory: the repo's config ships
 # an 8 GiB VM (8096M in config.yaml), where 2 is the safe default (each 1.5 GiB
-# working set plus a 2 GiB reserve). On a 16 GiB VM raise it to 6: the journey
-# matrix at 16 GiB measured 686-823 s at 6. 12 GiB VMs can admit fewer than 6:
-# the gate sizes from available memory, and the only 7-slot run measured here
-# (uncapped vCPUs) was slower, so a larger count was not shown to help. Never
-# raise it on a VM whose config memory has not been raised too.
+# working set plus a 2 GiB reserve, and the gate reserves a full working set for
+# every slot already held, so the base guest use takes the rest). On a 16 GiB VM
+# raise it to 6: the journey matrix at 16 GiB measured 686-823 s at 6. 12 GiB
+# VMs can admit fewer than 6: the gate sizes from available memory, and the only
+# 7-slot run measured here (uncapped vCPUs) was slower, so a larger count was
+# not shown to help. Never raise it on a VM whose config memory has not been
+# raised too.
 AGENTS_SANDBOX_MSB_PARALLEL=2
 
 # One vCPU per harness VM. The inner VMs are latency-bound, not CPU-bound: the
 # outer guest never exceeded 26% CPU on average with up to 7 VMs running, and
 # each VM used well under one core. What a larger cap does cost is fan-out -
-# the launcher gives every host CPU to a VM when unset, so an uncapped run is 16
-# vCPU threads per VM, and under nesting those extra threads pay for expensive
-# nested VM exits instead of doing work. Raising the cap measured neutral at 2-4
-# vCPUs, while uncapped runs measured 870-1411 s; one vCPU with 6 slots
-# bracketed the 2-vCPU run (686/691/823 s against 714 s) with narrower fan-out,
-# well behind a 353 s warm host run.
+# the launcher gives every host CPU to a VM when unset, so an uncapped run is
+# one vCPU thread per host CPU (16 on this VM) per VM, and under nesting those
+# threads compete for the guest's cores and add nested-exit overhead while they
+# are runnable. Raising the cap from 1 to 2 measured neutral (686-823 s against
+# 714 s), and 4 vCPUs was neutral on the opencode2 column only; an uncapped run
+# with 7 slots measured 870 s with one failure, and host-default timeouts
+# 1411 s. One vCPU with 6 slots bracketed the 2-vCPU run (686/691/823 s against
+# 714 s) with narrower fan-out, well behind a 353 s warm host run.
 AGENTS_SANDBOX_MSB_VM_CPUS=1
 AGENTS_SANDBOX_MSB_TIMEOUT_FACTOR=3
 AGENTS_SANDBOX_MSB_DOCKER_READY_TIMEOUT=90s

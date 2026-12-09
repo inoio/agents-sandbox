@@ -134,7 +134,8 @@ a longer interval would stop the exit chaining. At the default 1 a host run is b
 The ceilings are the only margin against CPU starvation, and that can come from outside the guest: a nested KVM
 guest shares the host's cores, so a busy host — or any concurrent guest `run`/`shell` that is not vCPU-capped
 (`--cpus`) — can make a harness miss its ceiling even when the suite runs alone. The dev VM's env sets
-`AGENTS_SANDBOX_MSB_TIMEOUT_FACTOR=3` and `AGENTS_SANDBOX_MSB_VM_CPUS=1` for this reason. kimi-code
+`AGENTS_SANDBOX_MSB_TIMEOUT_FACTOR=3` for this margin and `AGENTS_SANDBOX_MSB_VM_CPUS=1` to stop each suite VM
+claiming every guest vCPU. kimi-code
 carries the tightest ceiling (no `ReadyTimeoutOverride`, so `settledReadyTimeout` × factor), so it is the first
 harness to miss when the box is loaded.
 

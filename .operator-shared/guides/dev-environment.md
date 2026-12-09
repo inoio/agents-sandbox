@@ -105,8 +105,8 @@ can grant fewer when the VM's available memory is short. The gate grants a slot 
 fits another smoke VM's 1.5 GiB working set after the 2 GiB host reserve and one working set for each slot
 already held, so six slots need 11,264 MiB available, and it keeps a held VM's full working set reserved even
 while the sample shows only its current use. 12 GiB VMs can admit fewer than 6. The measured rationale for these
-numbers lives in the env comment. The launcher bakes these values into a VM when it is created, and it reads them from the bare
-root's project config: `/workspace/.agents-sandbox/env`, which this layout symlinks to the `config`
+numbers lives in the env comment. The launcher bakes these values into a VM when it is created, and it reads them
+from the bare root's project config: `/workspace/.agents-sandbox/env`, which this layout symlinks to the `config`
 worktree's copy — not from the worktree you launch in. Put the values in that file first, then recreate
 the VM (or let the launcher replace it); end any other attached client first, since the launcher then
 prompts and its default keeps the current VM with its old tuning. A dev VM started before this change,
