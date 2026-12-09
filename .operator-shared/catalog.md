@@ -202,9 +202,6 @@
 
 ### `plans/` - TDD implementation plans
 
-- `plans/2026-11-15-learn-mode-spike.md`
-  - Description: Validation spike for learn mode: the host-run experiments behind the observation channel, with S1's per-harness home read-back still open (opencode2 only). Harness: `spike/learn-mode/`.
-  - Read If: Picking up the unrun per-harness read-back (S1), rerunning an experiment, or checking an unverified observation-channel assumption (proxy reachability under `none`, egress bypass, denial logging, DNS coverage, per-harness credential layout).
 - `plans/2026-11-20-harness-promotion-e2e.md`
   - Description: Manual e2e runbook and promotion bar for dropping the experimental flag from claude-code, codex, and pi for 0.8 (#783): isolated journeys A–I, known blockers (#767, #768), and the results table.
   - Read If: Running or resuming the 0.8 harness e2e pass, or deciding whether an agent profile may drop `Experimental()`.
