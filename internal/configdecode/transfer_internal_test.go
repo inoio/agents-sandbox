@@ -299,3 +299,25 @@ func TestTransferYAMLOffsetHandlesOneLongFlowLine(t *testing.T) {
 	}
 	assertOffsets(&document)
 }
+
+// TestTransferYAMLOffsetHandlesBlankLines: a line with no characters keeps an
+// empty column table, so many blank lines cost one line start each, and the
+// node after them still resolves.
+func TestTransferYAMLOffsetHandlesBlankLines(t *testing.T) {
+	data := []byte(strings.Repeat("\n", 1000) + "a: 1\n")
+	var document yaml.Node
+	require.NoError(t, yaml.Unmarshal(data, &document))
+	offsets := newYAMLOffsets(data)
+
+	var assertOffsets func(node *yaml.Node)
+	assertOffsets = func(node *yaml.Node) {
+		if node.Line > 0 {
+			require.Equal(t, referenceYAMLOffset(data, node), offsets.offset(node),
+				"line %d column %d", node.Line, node.Column)
+		}
+		for _, child := range node.Content {
+			assertOffsets(child)
+		}
+	}
+	assertOffsets(&document)
+}

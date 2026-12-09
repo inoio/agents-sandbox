@@ -324,7 +324,7 @@ type yamlOffsets struct {
 func newYAMLOffsets(data []byte) *yamlOffsets {
 	offsets := &yamlOffsets{data: data, lineStarts: nil, columns: nil}
 	lineStart := 0
-	columns := make([]int, 0, 64)
+	var columns []int
 	for index := 0; index < len(data); {
 		columns = append(columns, index)
 		if data[index] == '\n' {
@@ -332,7 +332,7 @@ func newYAMLOffsets(data []byte) *yamlOffsets {
 			offsets.columns = append(offsets.columns, columns)
 			index++
 			lineStart = index
-			columns = make([]int, 0, 64)
+			columns = nil
 			continue
 		}
 		_, size := utf8.DecodeRune(data[index:])
