@@ -299,9 +299,12 @@ func TestDecodeNotifyReadsEveryKeyIndependently(t *testing.T) {
 		want NotifyConfig
 	}{
 		{
+			// No channel is on, so the section is inactive; the trigger
+			// defaults still hold, so a --notify or AGENTS_SANDBOX_NOTIFY
+			// override that turns a channel on delivers every trigger.
 			name: "no key set",
 			set:  func(*viper.Viper) {},
-			want: NotifyConfig{Audio: off},
+			want: NotifyConfig{Audio: off, OnInput: true, OnDone: true, OnError: true},
 		},
 		{
 			name: "desktop only",

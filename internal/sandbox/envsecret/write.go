@@ -162,6 +162,25 @@ func SecretSpecNames(dir string) (map[string]bool, error) {
 	return names, nil
 }
 
+// LegacySecretSpecNames returns the env-var names dir's legacy env.secret
+// defines, read as the loader reads them: a line without a host defines none.
+// An absent file defines none; a file the project guard refuses or that cannot
+// be read is an error.
+func LegacySecretSpecNames(dir string) (map[string]bool, error) {
+	data, err := readSecretFileAt(filepath.Join(dir, configpaths.EnvSecretFileName))
+	// A refusal wraps fs.ErrNotExist when the approved file has been deleted, so
+	// it is an error although it also reads as absent. An absent file parses as
+	// no lines.
+	if errors.Is(err, projectguard.ErrNotApproved) || err != nil && !errors.Is(err, os.ErrNotExist) {
+		return nil, err
+	}
+	names := map[string]bool{}
+	for name := range parseLegacySpecs(data, func(string, string) {}) {
+		names[name] = true
+	}
+	return names, nil
+}
+
 // readSecretFileAt reads path through the project guard, verifying the approved
 // bytes at the link path the guard keys its approval on; the read itself follows
 // a symlink to its target, so a symlinked file is read at its target while

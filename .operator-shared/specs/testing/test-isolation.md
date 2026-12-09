@@ -1,6 +1,6 @@
 ---
-description: Contract for keeping tests off real host state - where test doubles and fail-fast installers live (the `<pkg>/<name>test` test-support subpackages), the fail-fast seam mocks installed by every test package's TestMain, the external-TestMain rule, the file-scope vs declaration-scope `//deadcode:ignore` policy, the host-home redirect in WithMockConfigPaths, the seam import-chain exceptions, the msb-tagged isolated runtime home and its stop-then-remove sandbox teardown, the rule that seam overrides must be restored so the suite stays idempotent under -count>1, the trap that a dependency memoizing an environment variable (docker/cli `config.Dir()`) is not isolated by t.Setenv, the absolute-write-root invariant that guards every state/config write funnel at the consumer so an unresolved root cannot write relative to the process CWD, the hermetic envelope (`make test-scrubbed`/`test-hermetic`) with its uid-0 strict tier, the host-figure seam (`internal/hostfigures`) shared by `vm`/`prepare`/`session`, and the `--sentinel` pass that pins the host RAM/CPU/available-memory figures to non-host sentinels.
-read_if: Adding a test package, a test double, or a TestMain; deciding where a test double or fail-fast installer lives; debugging a test that reads or writes real host state (config, home, docker, msb, doctor), an msb-tagged test that leaks a sandbox/VM, a test that passes at -count=1 but fails under -count>1, or a state/config/lock write that must reject a path that did not resolve to an absolute root; the hermetic envelope targets (`make test-scrubbed`/`test-hermetic`) or a failure only the scrubbed/uid-0 run sees; when a test's DOCKER_CONFIG/HOME no longer reaches docker/cli's config loading; or when a test depends on the host's RAM or CPU count, or a host-figure read (`--sentinel`) must be pinned or seamed.
+description: Contract for keeping tests off real host state - where test doubles and fail-fast installers live (the `<pkg>/<name>test` test-support subpackages), the fail-fast seam mocks installed by every test package's TestMain, the external-TestMain rule, the file-scope vs declaration-scope `//deadcode:ignore` policy, the host-home redirect in WithMockConfigPaths, the seam import-chain exceptions, the parent-owned TMPDIR for helper subprocesses that call os.Exit, the msb-tagged isolated runtime home and its stop-then-remove sandbox teardown, the rule that seam overrides must be restored so the suite stays idempotent under -count>1, the trap that a dependency memoizing an environment variable (docker/cli `config.Dir()`) is not isolated by t.Setenv, the absolute-write-root invariant that guards every state/config write funnel at the consumer so an unresolved root cannot write relative to the process CWD, the hermetic envelope (`make test-scrubbed`/`test-hermetic`) with its uid-0 strict tier, the host-figure seam (`internal/hostfigures`) shared by `vm`/`prepare`/`session`, and the `--sentinel` pass that pins the host RAM/CPU/available-memory figures to non-host sentinels.
+read_if: Adding a test package, a test double, or a TestMain; deciding where a test double or fail-fast installer lives; debugging a test that reads or writes real host state (config, home, docker, msb, doctor), an msb-tagged test that leaks a sandbox/VM, a re-exec helper that leaves `TestMainHelperProcess*` directories in `TMPDIR`, a test that passes at -count=1 but fails under -count>1, or a state/config/lock write that must reject a path that did not resolve to an absolute root; the hermetic envelope targets (`make test-scrubbed`/`test-hermetic`) or a failure only the scrubbed/uid-0 run sees; when a test's DOCKER_CONFIG/HOME no longer reaches docker/cli's config loading; or when a test depends on the host's RAM or CPU count, or a host-figure read (`--sentinel`) must be pinned or seamed.
 ---
 
 # Test isolation
@@ -98,6 +98,10 @@ package reads instead carries a **declaration-scope** marker naming that reader 
 `notify/testseam.go`/`opener/testseam.go` (`reason="test seam: only notifytest sets it"`). Both forms are required: an
 unmarked test-support symbol fails `make deadcode`, and a marker whose symbol is no longer test-only is a stale marker
 the gate rejects.
+
+## Helper-process temp directories
+
+A test subprocess that exits through `os.Exit` skips `testing.T` cleanup, including cleanup of `t.TempDir()`. When the child needs temporary directories, its parent creates a `t.TempDir()` and passes that path as the child's `TMPDIR`. Any child temp directories left by `os.Exit` then stay inside the parent-owned tree and are removed by the parent's normal test cleanup.
 
 ## The SDK and the native library
 
@@ -256,6 +260,62 @@ forms (`net.Dialer.Dial`, `net.DefaultResolver.LookupHost`, `net.ListenTCP`), an
 Those stay a review responsibility; the gate guards against the common direct form regressing.
 
 `TestAmbientEnvironmentUses` pins the scanner and the marker semantics.
+
+## Production host-command gate
+
+The launcher reaches Docker, microsandbox, and git through their in-process SDKs, so a production
+shell-out is a deliberate exception. Four packages own the remaining host commands: `opener`
+(`open`/`xdg-open`), `notify` (`osascript`/`notify-send`, the audio players, and their `LookPath`),
+`hostenv` (`git config --global` for the commit identity), and `runtime` (`msb --version` before the
+FFI library loads). Everything else stays in-process.
+
+`TestProductionCodeLaunchesNoUnsanctionedHostCommand` (`internal/testutil/host_exec_contract_test.go`)
+enforces that: it scans the non-test sources of the CLI's production closure
+(`go list -deps ./cmd/agents-sandbox`) that the host platform's default build compiles, and fails on
+`os/exec`'s `Command`/`CommandContext`/`LookPath`, `os.StartProcess`, and
+`syscall.Exec`/`ForkExec`. The package set and build-file selection come from the host GOOS/GOARCH, so
+the gate does not scan a file that only another platform compiles.
+
+A use is sanctioned by a reason-bearing `//hostexec:allow <reason>` marker — the same marker semantics
+as `//testenv:allow`, shared through `source_markers_test.go` — placed where the launch is:
+
+- Each marker belongs to the syntax it annotates, and a launch is judged only by its own markers. A
+  standalone marker (only whitespace before it, at any indentation) annotates the first syntax that
+  starts after it within the innermost syntax enclosing it, else that enclosing syntax; a trailing
+  marker annotates the call whose closing line it follows, else the innermost syntax enclosing it. So a
+  marker opening a wrapped call's arguments belongs to the argument it opens — or to the enclosing call
+  when that argument is a literal — rather than to a later launch, and an unmarked outer `exec.Command`
+  is still flagged when an argument it computes is itself marked.
+- A launch call — a direct call (`exec.Command("git")`, `exec.Command(...).Output()`,
+  `(exec.Command)(...)`) or a call through a seam (`execCommand(...)`) — is sanctioned by its own
+  markers, a standalone line immediately above it, or — when the call is the whole work of its
+  statement — the statement's own markers. A wrapped initializer closes on its trailing marker
+  (`exec.Command(\n…\n) //hostexec:allow …`). A `var` declaration that gives one variable one
+  initializer — local or package-level — counts the initializer as its work (`//hostexec:allow …`
+  above `var cmd = exec.Command(…)`); one with several variables or initializers does not, and a
+  launch wrapped inside that initializer (`var cmds = collect(exec.Command(…))`) needs its own
+  marker. A launch nested in another call (`collect(execCommand(...))`) is not that statement's work,
+  so the marker that sanctions the enclosing statement or call does not sanction it: each launch
+  routed through a seam needs its own marker, and a new call site in an already-sanctioned package
+  fails until it is given one.
+- A launcher the code only references launches nothing itself, so the marker of the call that receives
+  it — on that call's line or above the statement — does not cover it. A reference is sanctioned by its
+  own marker or a standalone line above it, or, when a package-level `var` declares it as its value,
+  by that declaration's marker (`var execCommand = exec.Command //hostexec:allow …`, on the line or
+  above it). A declaration whose initializer merely receives the reference
+  (`var command = register(exec.Command)`) does not name it.
+- A selector whose base resolves to a function-local object (a parameter, result, `:=` or `var`
+  declaration or a local type named `exec`) is not a launcher, so a locally shadowed name is not
+  reported. A callee that the parser leaves unresolved is matched by name, so it is the package seam
+  even when that seam is declared in another file: a launch in a sibling file still fails without its
+  own marker.
+
+The scan is a source heuristic: it does not see a dot import, an `exec.Cmd` composite literal, an
+`exec.Command` function value copied into a second variable, a seam declared inside a function or
+reached through a second variable, a launcher method value, or a command string assembled elsewhere.
+A marker on a line shared with other work is read positionally: a launch needs its marker on its own
+line, on the call it closes, or in a statement the launch is the whole work of. Those limits stay a
+review responsibility; the gate stops the common regression.
 
 ## Host-figure seams and the sentinel pass
 

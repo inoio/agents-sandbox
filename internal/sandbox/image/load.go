@@ -2,6 +2,7 @@ package image
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"slices"
 
@@ -36,6 +37,11 @@ func imageRefCandidates(info ImageInfo) []string {
 // candidate set is derived from info.Identity, so a reference the launcher
 // rendered is never parsed back. Loading directly avoids removing a manifest
 // that an existing VM may still reference.
+//
+// The Docker export names the inspected image id (info.Digest), not the mutable
+// tag, so a concurrent rebuild that retags the image between the inspect and the
+// save cannot load content the recorded digest does not name. When no digest is
+// recorded, the tag is the only handle left and is used as-is.
 func EnsureLoaded(
 	ctx context.Context,
 	dclient docker.Client,
@@ -64,8 +70,16 @@ func EnsureLoaded(
 	}
 	ui.Verbosef("loading image %s into microsandbox: %s", info.Ref, loadReason)
 
+	exportRef := info.Digest
+	if exportRef == "" {
+		exportRef = info.DockerTag
+	}
 	spin := ui.Spinner("Loading image into microsandbox")
-	saveResult, err := dclient.ImageSave(ctx, []string{info.DockerTag})
+	if exportRef == "" {
+		spin.StopError(errNoImageToExport)
+		return ImageInfo{}, fmt.Errorf("cannot export Docker image: %w", errNoImageToExport)
+	}
+	saveResult, err := dclient.ImageSave(ctx, []string{exportRef})
 	if err != nil {
 		spin.StopError(err)
 		return ImageInfo{}, fmt.Errorf("cannot export Docker image: %w", err)
@@ -78,6 +92,10 @@ func EnsureLoaded(
 	spin.Stop()
 	return info, nil
 }
+
+// errNoImageToExport reports an ImageInfo that names neither an inspected image
+// id nor a Docker tag, so there is nothing to export.
+var errNoImageToExport = errors.New("image info records no image id or tag")
 
 // cachedCandidateMatches reports whether the cached image under candidate holds
 // info's content. The content-addressed reference encodes the content id (the

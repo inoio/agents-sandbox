@@ -91,7 +91,13 @@ directory-login cases are in [home read-back](learn-mode/home-read-back.md). The
 the agent's existing provision rules, classifies each credential, writes a placeholdered copy of each config file the
 agent's snippet pattern merges to the per-slug managed config and each static value to the per-slug `env.secret.yaml`,
 skips (and reports) a config file the merge would never read, and never copies a login store (and
-refuses a file that still holds an unclassified secret value).
+refuses a file that still holds an unclassified secret value). It writes under the per-slug `learn-apply.lock` and
+binds each static value through the applier's rule ([findings and apply](learn-mode/findings-and-apply.md)): a differing
+user-scope declaration or an older reference refuses the file, a matching declaration is reused. A name two candidate
+files claim with a different value or host scope refuses every file claiming it, whatever their order. Every binding is
+decided before the first write, against the conflicts computed from the files as prepared; an older managed copy
+refuses like any other reference, also one the seed would replace. The refusal reason (binding and path, never a value)
+is named in the seed's error.
 
 The seed also copies the agent's instruction files verbatim into the per-slug managed agent config dir, at the same path
 relative to the directory of the agent's VM config file, so the config-dir mirror carries them into the VM. The set is an
@@ -124,8 +130,10 @@ remembered, keyed on a hash of the evidence. The shipped finding set is C1–C7 
 - `provision-host-config: true` → turn it off, after deriving a managed config with `run --learn`
   ([learn mode](learn-mode.md) supersedes the old host-first migration path).
 - a static secret committed in the project scope → move it to the per-slug user scope (a project removal plus a
-  per-slug addition).
-- a secret with `allow_any_host_dangerous` → drop the flag, keeping its declared hosts.
+  per-slug addition, keeping the entry's `placeholder`; an entry whose custom placeholder an agent config already
+  references is reported, not moved, because the shared per-slug scope would activate it).
+- a secret with the `allow_any_host_dangerous` field and declared hosts → drop the field, keeping its hosts and its
+  `placeholder` (a generic-user-scope, hostless, or empty-valued secret is reported, not rewritten).
 - an `env.secret.yaml` mode not `0600` → tighten it (the generic user scope is skipped).
 - a static secret left inline in a managed agent config → move it to `env.secret.yaml`; the finding names the
   reference to keep in the config, and the agent-config edit lands with S10.

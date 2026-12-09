@@ -247,23 +247,23 @@ func TestBuildMergedUsesCallerPattern(t *testing.T) {
 }
 
 func TestDeepMergeMergesEverySharedKey(t *testing.T) {
-	base := map[string]any{
-		"m": map[string]any{"a": 1},
-		"n": map[string]any{"c": 3},
-	}
-	override := map[string]any{
-		"m": map[string]any{"b": 2},
-		"n": map[string]any{"d": 4},
-	}
+	base := objectOf(t, `{"m": {"a": 1}, "n": {"c": 3}}`)
+	override := objectOf(t, `{"m": {"b": 2}, "n": {"d": 4}}`)
 	got := deepMerge(base, override)
-	m, _ := got["m"].(map[string]any)
-	n, _ := got["n"].(map[string]any)
-	if m["a"] != 1 || m["b"] != 2 {
-		t.Errorf("m = %v, want a=1 b=2", m)
+	want := objectOf(t, `{"m": {"a": 1, "b": 2}, "n": {"c": 3, "d": 4}}`)
+	if !objectsEqual(got, want) {
+		t.Errorf("deepMerge = %v, want %v", got.plain(), want.plain())
 	}
-	if n["c"] != 3 || n["d"] != 4 {
-		t.Errorf("n = %v, want c=3 d=4", n)
+}
+
+// objectOf decodes a JSON document for a test.
+func objectOf(t *testing.T, document string) *object {
+	t.Helper()
+	decoded, err := decodeSnippet("test.json", []byte(document))
+	if err != nil {
+		t.Fatalf("decode %s: %v", document, err)
 	}
+	return decoded
 }
 
 func TestBuildMergedSkipsUnparsableSnippet(t *testing.T) {
@@ -550,7 +550,7 @@ func TestScanSnippetsReturnsNonNilEmptyMap(t *testing.T) {
 	if merged == nil {
 		t.Error("merged = nil, want a non-nil empty map")
 	}
-	if len(merged) != 0 {
+	if merged.len() != 0 {
 		t.Errorf("merged = %v, want empty", merged)
 	}
 }
@@ -575,7 +575,7 @@ func TestScanSnippetsSkipsDirectoryOnPartialReadError(t *testing.T) {
 	if len(sources) != 0 {
 		t.Errorf("sources = %v, want none", sources)
 	}
-	if len(merged) != 0 {
+	if merged.len() != 0 {
 		t.Errorf("merged = %v, want empty", merged)
 	}
 }
@@ -736,8 +736,8 @@ func TestDocumentsEqual(t *testing.T) {
 		name, path, a, b string
 		want             bool
 	}{
-		{"json reordered", "settings.json", `{"a":1,"b":2}`, `{"b":2, "a":1}`, true},
 		{"json differs", "settings.json", `{"a":1}`, `{"a":2}`, false},
+		{"json null against empty", "settings.json", `null`, `{}`, true},
 		{"json unparsable", "settings.json", `{"a":1}`, `nope`, false},
 		{"json unparsable first", "settings.json", `nope`, `{"a":1}`, false},
 		{"toml reformatted", "config.toml", "a = 1\n[t]\nx = \"y\"\n", "t = { x = \"y\" }\na = 1\n", true},
@@ -803,7 +803,7 @@ func TestScanSnippetsSkipsASnippetChangedSinceItsApproval(t *testing.T) {
 		path: projectguard.ApprovalOf([]byte(`{"a": 1}`)),
 	}))
 	writeSnippet(t, dir, "opencode-a.json", `{"a": 2}`)
-	if merged, _, _ := scanSnippets([]string{dir}, "opencode*.json*"); len(merged) != 0 {
+	if merged, _, _ := scanSnippets([]string{dir}, "opencode*.json*"); merged.len() != 0 {
 		t.Errorf("merged = %v, want the changed snippet skipped", merged)
 	}
 	if !errors.Is(projectguard.Violation(), projectguard.ErrNotApproved) {
@@ -910,7 +910,7 @@ func TestScanSnippetsAcceptsACompleteListing(t *testing.T) {
 		filepath.Join(dir, "notes.md"):                projectguard.ApprovalOf([]byte(`x`)),
 	})
 	defer restore()
-	if merged, _, _ := scanSnippets([]string{dir}, "opencode*.json*"); len(merged) != 2 {
+	if merged, _, _ := scanSnippets([]string{dir}, "opencode*.json*"); merged.len() != 2 {
 		t.Errorf("merged = %v, want both approved snippets", merged)
 	}
 	if projectguard.Violation() != nil {
@@ -937,5 +937,163 @@ func TestScanSnippetsRefusesAfterAFailedListing(t *testing.T) {
 	scanSnippets([]string{dir}, "opencode*.json*")
 	if !errors.Is(projectguard.Violation(), projectguard.ErrNotApproved) {
 		t.Errorf("Violation() = %v, want the unlisted snippet refused", projectguard.Violation())
+	}
+}
+
+// assertMemberOrder fails unless each of names occurs as a member name in
+// content after the one before it: the document lists those object members in
+// that order. A member name is a quoted string followed by a colon, so an equal
+// value string does not match.
+func assertMemberOrder(t *testing.T, content []byte, names ...string) {
+	t.Helper()
+	position := -1
+	for _, name := range names {
+		quoted := `"` + name + `":`
+		next := strings.Index(string(content[position+1:]), quoted)
+		if next < 0 {
+			t.Fatalf("member %s missing after offset %d in:\n%s", quoted, position, content)
+		}
+		position += 1 + next
+	}
+}
+
+// TestBuildMergedKeepsObjectMemberOrder pins that a JSON-family snippet's object
+// members reach the VM config in source order: opencode turns a v1 permission
+// object into rules in member order and the last matching rule wins, so a sorted
+// object would let `git status` match `git status: allow` instead of `git *: deny`.
+func TestBuildMergedKeepsObjectMemberOrder(t *testing.T) {
+	cases := map[string]string{
+		"opencode-permissions.json": `{"permission": {"bash": {"*": "ask", "git status": "allow", "git *": "deny"}}}`,
+		"opencode-permissions.json5": "{\n  // unquoted keys, as in the docs\n  permission: {\n    bash: {\n" +
+			"      \"*\": \"ask\",\n      'git status': \"allow\",\n      \"git *\": \"deny\",\n    },\n  },\n}",
+	}
+	for name, content := range cases {
+		t.Run(name, func(t *testing.T) {
+			dir := t.TempDir()
+			writeSnippet(t, dir, name, content)
+			merged, err := BuildMerged("opencode.jsonc", "opencode*.json*", []string{dir})
+			if err != nil {
+				t.Fatalf("BuildMerged: %v", err)
+			}
+			assertMemberOrder(t, merged.Content, "*", "git status", "git *")
+		})
+	}
+}
+
+// TestBuildMergedOrdersAnObjectMergedAcrossLayers pins the order of one object
+// merged from two snippets. opencode layers its own config files by appending
+// each layer's permission rules (verified on v2.2.5 with a global and a project
+// opencode.jsonc), so a key a later snippet sets again moves after the earlier
+// snippet's other keys: `*` re-set to deny must come last, or `git status` would
+// still match the earlier `git status: allow`.
+func TestBuildMergedOrdersAnObjectMergedAcrossLayers(t *testing.T) {
+	user, project := t.TempDir(), t.TempDir()
+	writeSnippet(t, user, "opencode-permissions.json", `{"permission": {"bash": {"*": "ask", "git *": "deny"}}}`)
+	writeSnippet(
+		t,
+		project,
+		"opencode-permissions.json",
+		`{"permission": {"bash": {"git status": "allow", "*": "deny"}}}`,
+	)
+	merged, err := BuildMerged("opencode.jsonc", "opencode*.json*", []string{user, project})
+	if err != nil {
+		t.Fatalf("BuildMerged: %v", err)
+	}
+	assertMemberOrder(t, merged.Content, "git *", "git status", "*")
+	if !strings.Contains(string(merged.Content), `"*": "deny"`) {
+		t.Errorf("merged = %s, want the project's value for *", merged.Content)
+	}
+}
+
+// TestBuildMergedKeepsTheFirstPositionOfADuplicateKey pins that a duplicate key
+// keeps its first position and takes its last value, as opencode's JSONC reader
+// builds the object.
+func TestBuildMergedKeepsTheFirstPositionOfADuplicateKey(t *testing.T) {
+	dir := t.TempDir()
+	writeSnippet(t, dir, "opencode-a.json", `{"b": 1, "a": 2, "b": 3}`)
+	merged, err := BuildMerged("opencode.jsonc", "opencode*.json*", []string{dir})
+	if err != nil {
+		t.Fatalf("BuildMerged: %v", err)
+	}
+	assertMemberOrder(t, merged.Content, "b", "a")
+	if !strings.Contains(string(merged.Content), `"b": 3`) {
+		t.Errorf("merged = %s, want the last value of b", merged.Content)
+	}
+}
+
+// TestBuildMergedKeepsMemberOrderInsideArrays pins source order for objects
+// nested in arrays.
+func TestBuildMergedKeepsMemberOrderInsideArrays(t *testing.T) {
+	dir := t.TempDir()
+	writeSnippet(t, dir, "opencode-a.json", `{"list": [{"z": 1, "y": 2}]}`)
+	merged, err := BuildMerged("opencode.jsonc", "opencode*.json*", []string{dir})
+	if err != nil {
+		t.Fatalf("BuildMerged: %v", err)
+	}
+	assertMemberOrder(t, merged.Content, "z", "y")
+}
+
+// TestDocumentsEqualComparesJSONMemberOrder pins that a reordered JSON-family
+// document differs (its order can change a permission), while YAML and TOML
+// documents compare without regard to key order.
+func TestDocumentsEqualComparesJSONMemberOrder(t *testing.T) {
+	if DocumentsEqual("opencode.jsonc", []byte(`{"a":1,"b":2}`), []byte(`{"b":2,"a":1}`)) {
+		t.Error("DocumentsEqual(reordered JSON) = true, want false")
+	}
+	if !DocumentsEqual("opencode.jsonc", []byte(`{"a":1,"b":2}`), []byte(`{ "a": 1, "b": 2 }`)) {
+		t.Error("DocumentsEqual(reformatted JSON) = false, want true")
+	}
+	if !DocumentsEqual("config.yaml", []byte("a: 1\nb: 2\n"), []byte("b: 2\na: 1\n")) {
+		t.Error("DocumentsEqual(reordered YAML) = false, want true")
+	}
+	if !DocumentsEqual("config.toml", []byte("a = 1\nb = 2\n"), []byte("b = 2\na = 1\n")) {
+		t.Error("DocumentsEqual(reordered TOML) = false, want true")
+	}
+}
+
+// TestBuildMergedTreatsANullSnippetAsEmpty pins that a snippet holding a
+// top-level null adds nothing to the merge instead of aborting it.
+func TestBuildMergedTreatsANullSnippetAsEmpty(t *testing.T) {
+	dir := t.TempDir()
+	writeSnippet(t, dir, "opencode-a.json", `null`)
+	writeSnippet(t, dir, "opencode-b.json", `{"b": 1}`)
+	writeSnippet(t, dir, "opencode-c.json", `null`)
+	merged, err := BuildMerged("opencode.jsonc", "opencode*.json*", []string{dir})
+	if err != nil {
+		t.Fatalf("BuildMerged: %v", err)
+	}
+	if !DocumentsEqual("opencode.jsonc", merged.Content, []byte(`{"b": 1}`)) {
+		t.Errorf("merged = %s, want only b", merged.Content)
+	}
+}
+
+// TestBuildMergedWritesYAMLListsUnchanged pins that YAML lists, also of maps,
+// pass through the ordered document unchanged into YAML and TOML output.
+func TestBuildMergedWritesYAMLListsUnchanged(t *testing.T) {
+	dir := t.TempDir()
+	writeSnippet(t, dir, "pi-a.yaml", "list:\n  - b: 1\n    a: 2\n  - plain\n")
+	for _, path := range []string{"config.yaml", "config.toml"} {
+		merged, err := BuildMerged(path, "pi-*.yaml", []string{dir})
+		if err != nil {
+			t.Fatalf("%s: BuildMerged: %v", path, err)
+		}
+		want := "list:\n  - a: 2\n    b: 1\n  - plain\n"
+		if path == "config.toml" {
+			want = "list = [{a = 2, b = 1}, 'plain']\n"
+		}
+		if !DocumentsEqual(path, merged.Content, []byte(want)) {
+			t.Errorf("%s: merged = %s, want %s", path, merged.Content, want)
+		}
+	}
+}
+
+// TestDocumentsEqualTreatsTwoNullDocumentsAsEqual pins that two top-level null
+// documents compare equal and differ from a document with keys.
+func TestDocumentsEqualTreatsTwoNullDocumentsAsEqual(t *testing.T) {
+	if !DocumentsEqual("x.json", []byte("null"), []byte("null")) {
+		t.Error("DocumentsEqual(null, null) = false, want true")
+	}
+	if DocumentsEqual("x.json", []byte("null"), []byte(`{"a":1}`)) {
+		t.Error("DocumentsEqual(null, {a:1}) = true, want false")
 	}
 }

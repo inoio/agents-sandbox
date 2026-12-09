@@ -194,6 +194,85 @@ func TestEnsureLoadedFailsWhenTheImageTransferFails(t *testing.T) {
 	}
 }
 
+// TestEnsureLoadedExportsTheInspectedImageID pins that the Docker export names
+// the image id the caller inspected, not the mutable tag: a concurrent rebuild
+// that retags the image between the inspect and the save must not load content
+// the recorded digest does not name. A missing digest falls back to the tag (the
+// only handle left), and an ImageInfo naming neither exports nothing.
+func TestEnsureLoadedExportsTheInspectedImageID(t *testing.T) {
+	cases := []struct {
+		name    string
+		info    ImageInfo
+		wantRef string
+	}{
+		{
+			name:    "digest is preferred over the mutable tag",
+			info:    ImageInfo{DockerTag: "repo:tag", Ref: "repo:tag", Digest: "sha256:new"},
+			wantRef: "sha256:new",
+		},
+		{
+			name:    "tag is the fallback without a digest",
+			info:    ImageInfo{DockerTag: "repo:tag", Ref: "repo:tag"},
+			wantRef: "repo:tag",
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			configpathstest.WithMockConfigPaths(t)
+			var saved []string
+			dockertest.WithDockerMock(t, &dockertest.MockDockerClient{
+				ImageSaveFn: func(
+					_ context.Context, refs []string, _ ...client.ImageSaveOption,
+				) (client.ImageSaveResult, error) {
+					saved = slices.Clone(refs)
+					return io.NopCloser(strings.NewReader("tar")), nil
+				},
+			})
+			msbClient := &msbtest.MockMsbClient{
+				ImageGetFn: func(context.Context, string) error { return errors.New("not cached") },
+			}
+
+			if _, err := EnsureLoaded(
+				context.Background(), docker.Get(), msbClient, tc.info, &termiotest.Mock{},
+			); err != nil {
+				t.Fatalf("EnsureLoaded: %v", err)
+			}
+			if want := []string{tc.wantRef}; !slices.Equal(saved, want) {
+				t.Errorf("ImageSave refs = %v, want %v", saved, want)
+			}
+		})
+	}
+}
+
+// TestEnsureLoadedRefusesAnImageWithNoExportableReference pins that an ImageInfo
+// naming neither an image id nor a tag fails before any Docker save, rather than
+// exporting an empty reference.
+func TestEnsureLoadedRefusesAnImageWithNoExportableReference(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	saved := false
+	dockertest.WithDockerMock(t, &dockertest.MockDockerClient{
+		ImageSaveFn: func(
+			context.Context, []string, ...client.ImageSaveOption,
+		) (client.ImageSaveResult, error) {
+			saved = true
+			return io.NopCloser(strings.NewReader("tar")), nil
+		},
+	})
+	msbClient := &msbtest.MockMsbClient{
+		ImageGetFn: func(context.Context, string) error { return errors.New("not cached") },
+	}
+
+	_, err := EnsureLoaded(
+		context.Background(), docker.Get(), msbClient, ImageInfo{Ref: "some-ref"}, &termiotest.Mock{},
+	)
+	if !errors.Is(err, errNoImageToExport) {
+		t.Errorf("EnsureLoaded error = %v, want it to wrap %v", err, errNoImageToExport)
+	}
+	if saved {
+		t.Error("EnsureLoaded saved an image despite having no exportable reference")
+	}
+}
+
 // TestEnsureLoadedDecision pins the load decision table: the content digest is
 // authoritative, and a cached image that records no digest is unknown content
 // that must be reloaded. The dockerfile-id label is never trusted as a
@@ -306,8 +385,8 @@ func TestEnsureLoadedReloadsStaleContentUnderSameRef(t *testing.T) {
 	rTag := runnerTag("test-project", a.Name())
 	dockertest.WithDockerMock(t, &dockertest.MockDockerClient{
 		ImageSaveFn: func(_ context.Context, refs []string, _ ...client.ImageSaveOption) (client.ImageSaveResult, error) {
-			if len(refs) != 1 || refs[0] != rTag {
-				t.Errorf("ImageSave refs = %v, want %q", refs, rTag)
+			if len(refs) != 1 || refs[0] != "sha256:docker-new" {
+				t.Errorf("ImageSave refs = %v, want the inspected image id %q", refs, "sha256:docker-new")
 			}
 			return io.NopCloser(strings.NewReader("tar-data")), nil
 		},
@@ -390,8 +469,8 @@ func TestEnsureLoadedLoadsWhenNotCached(t *testing.T) {
 	configpathstest.WithMockConfigPaths(t)
 	dockertest.WithDockerMock(t, &dockertest.MockDockerClient{
 		ImageSaveFn: func(_ context.Context, refs []string, _ ...client.ImageSaveOption) (client.ImageSaveResult, error) {
-			if len(refs) != 1 || refs[0] != "agents-sandbox/runner-test-project:abc" {
-				t.Errorf("ImageSave refs = %v, want runner tag %q", refs, "agents-sandbox/runner-test-project:abc")
+			if len(refs) != 1 || refs[0] != "sha256:new" {
+				t.Errorf("ImageSave refs = %v, want the inspected image id %q", refs, "sha256:new")
 			}
 			return io.NopCloser(strings.NewReader("tar-data")), nil
 		},
@@ -640,8 +719,8 @@ func TestEnsureLoadedLoadsUnderContentRefWhenNoCandidateMatches(t *testing.T) {
 	if err != nil {
 		t.Fatalf("EnsureLoaded: %v", err)
 	}
-	if len(savedRefs) != 1 || savedRefs[0] != dockerTag {
-		t.Errorf("ImageSave refs = %v, want the Docker tag %q", savedRefs, dockerTag)
+	if len(savedRefs) != 1 || savedRefs[0] != "sha256:new" {
+		t.Errorf("ImageSave refs = %v, want the inspected image id %q", savedRefs, "sha256:new")
 	}
 	if len(msbClient.LoadedImages) != 1 || msbClient.LoadedImages[0] != contentRef {
 		t.Errorf("LoadedImages = %v, want the content ref %q", msbClient.LoadedImages, contentRef)

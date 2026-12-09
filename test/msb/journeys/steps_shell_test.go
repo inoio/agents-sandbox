@@ -1,10 +1,13 @@
 package journeys
 
 import (
+	"errors"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
+	"time"
 )
 
 // launchShellCommand reports a shell that exits before its prompt, so a caller
@@ -25,5 +28,325 @@ func TestLaunchShellCommandReportsAMissingPrompt(t *testing.T) {
 	}
 	if !strings.Contains(err.Error(), shellPromptMarker) && !strings.Contains(err.Error(), "exited") {
 		t.Errorf("error = %v, want the missing-prompt or early-exit reason", err)
+	}
+}
+
+type fakeShellCommandSession struct {
+	exited    bool
+	writeErr  error
+	waitCode  int
+	waitErr   error
+	waitCalls int
+}
+
+func (session *fakeShellCommandSession) HasExited() bool { return session.exited }
+
+func (session *fakeShellCommandSession) Write([]byte) error { return session.writeErr }
+
+func (*fakeShellCommandSession) OutputTail() string { return "fake shell output" }
+
+func (session *fakeShellCommandSession) WaitExit(time.Duration) (int, error) {
+	session.waitCalls++
+	return session.waitCode, session.waitErr
+}
+
+func TestRunShellCommandReturnsInputFailureWithoutWaiting(t *testing.T) {
+	cause := errors.New("terminal write failed")
+	session := &fakeShellCommandSession{writeErr: cause, waitCode: 7}
+
+	code, err := runShellCommand(session, "true")
+	if code != 0 || !errors.Is(err, cause) {
+		t.Errorf("runShellCommand = %d, %v; want zero and the input error", code, err)
+	}
+	if session.waitCalls != 0 {
+		t.Errorf("WaitExit called %d times after input failed, want none", session.waitCalls)
+	}
+}
+
+func TestRunShellCommandReturnsWaitFailure(t *testing.T) {
+	cause := errors.New("process wait failed")
+	session := &fakeShellCommandSession{exited: true, waitCode: 7, waitErr: cause}
+
+	code, err := runShellCommand(session, "true")
+	if code != 7 || !errors.Is(err, cause) {
+		t.Errorf("runShellCommand = %d, %v; want exit 7 and the wait error", code, err)
+	}
+	if session.waitCalls != 1 {
+		t.Errorf("WaitExit called %d times, want once", session.waitCalls)
+	}
+}
+
+type fakePromptSession struct {
+	marker    string
+	markerErr error
+	writeErr  error
+	waitErr   error
+}
+
+func (session *fakePromptSession) WaitForAnyMarker(time.Duration, ...string) (string, error) {
+	return session.marker, session.markerErr
+}
+
+func (session *fakePromptSession) Write([]byte) error { return session.writeErr }
+
+func (session *fakePromptSession) WaitForMarker(string, time.Duration) error {
+	return session.waitErr
+}
+
+// TestWaitForShellPromptWrapsTheReconfigAnswerWriteFailure pins that a failed
+// answer to the reconfig prompt is reported, not swallowed by the following
+// prompt wait.
+func TestWaitForShellPromptWrapsTheReconfigAnswerWriteFailure(t *testing.T) {
+	cause := errors.New("terminal write failed")
+	session := &fakePromptSession{marker: reconfigPromptMarker, writeErr: cause}
+
+	err := waitForShellPrompt(session)
+	if !errors.Is(err, cause) {
+		t.Errorf("waitForShellPrompt error = %v, want it to wrap the write cause", err)
+	}
+	if err == nil || !strings.Contains(err.Error(), "answer the launcher's reconfig prompt") {
+		t.Errorf("waitForShellPrompt error = %v, want the reconfig-answer context", err)
+	}
+}
+
+// TestWaitForShellPromptReturnsThePostAnswerPromptFailure pins that a shell
+// which never shows its prompt after the reconfig answer is not treated as
+// ready.
+func TestWaitForShellPromptReturnsThePostAnswerPromptFailure(t *testing.T) {
+	cause := errors.New("shell prompt never appeared")
+	session := &fakePromptSession{marker: reconfigPromptMarker, waitErr: cause}
+
+	err := waitForShellPrompt(session)
+	if !errors.Is(err, cause) {
+		t.Errorf("waitForShellPrompt error = %v, want the prompt wait cause", err)
+	}
+}
+
+func TestRunInShellReturnsCommandFailure(t *testing.T) {
+	root := t.TempDir()
+	binary := filepath.Join(root, "launcher")
+	if err := os.WriteFile(binary, []byte("#!/bin/sh\nprintf 'dev@vm:/workspace$ '\nread _line\n"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	context := &Context{
+		TB: t, Root: root, Home: t.TempDir(), Project: root, Binary: binary,
+		Agent: opencode2AgentName, Harness: opencode2Harness,
+	}
+	cause := errors.New("journey shell command failed")
+
+	code, session, err := runInShellWithCommandRunner(
+		context,
+		"true",
+		func(shellCommandSession, string) (int, error) { return 0, cause },
+	)
+	if code != 0 || session == nil || !errors.Is(err, cause) {
+		t.Errorf("runInShell = %d, %v, %v; want zero, a session, and the command error", code, session, err)
+	}
+}
+
+// TestRunInShellReturnsThePromptFailure pins that a shell exiting before its
+// prompt is reported instead of the command being typed into the dead session.
+func TestRunInShellReturnsThePromptFailure(t *testing.T) {
+	root := t.TempDir()
+	binary := filepath.Join(root, "launcher")
+	if err := os.WriteFile(binary, []byte("#!/bin/sh\nexit 7\n"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	context := &Context{
+		TB: t, Root: root, Home: t.TempDir(), Project: root, Binary: binary,
+		Agent: opencode2AgentName, Harness: opencode2Harness,
+	}
+
+	code, session, err := runInShellWithCommandRunner(context, "true", runShellCommand)
+	if code != 0 || session == nil || err == nil {
+		t.Errorf("runInShell = %d, %v, %v; want zero, a session, and the prompt error", code, session, err)
+	}
+}
+
+func TestRunInShellAsideForCleanupReturnsStartFailure(t *testing.T) {
+	root, home, project := t.TempDir(), t.TempDir(), t.TempDir()
+	context := &Context{
+		Root: root, Home: home, Project: project, Agent: opencode2AgentName,
+		Binary: filepath.Join(t.TempDir(), "missing-launcher"), Harness: opencode2Harness,
+	}
+
+	code, session, err := runInShellAsideForCleanup(context, "true")
+	if code != 0 || session != nil || err == nil || !errors.Is(err, os.ErrNotExist) ||
+		!strings.Contains(err.Error(), "start cleanup shell") {
+		t.Errorf("cleanup shell start = %d, %v, %v; want zero, nil, wrapped start error", code, session, err)
+	}
+}
+
+// TestRunInShellAsideForCleanupReportsAPromptFailure pins that a cleanup shell
+// exiting before its prompt releases the session and reports the prompt failure
+// rather than running the command against a dead client.
+func TestRunInShellAsideForCleanupReportsAPromptFailure(t *testing.T) {
+	root := t.TempDir()
+	binary := filepath.Join(root, "launcher")
+	if err := os.WriteFile(binary, []byte("#!/bin/sh\nexit 7\n"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	context := &Context{
+		Root: root, Home: t.TempDir(), Project: t.TempDir(), Binary: binary,
+		Agent: opencode2AgentName, Harness: opencode2Harness,
+	}
+
+	code, session, outputComplete, err := runCleanupShell(context, "true", runShellCommand)
+	if code != 0 || session == nil || outputComplete || err == nil ||
+		!strings.Contains(err.Error(), "wait for the cleanup shell prompt") {
+		t.Errorf(
+			"cleanup shell = %d, %v, complete %v, %v; want zero, a session, incomplete output, and the prompt error",
+			code,
+			session,
+			outputComplete,
+			err,
+		)
+	}
+}
+
+func TestRunInShellAsideForCleanupReturnsTheCommandError(t *testing.T) {
+	root := t.TempDir()
+	binary := filepath.Join(root, "launcher")
+	if err := os.WriteFile(binary, []byte("#!/bin/sh\nprintf 'dev@vm:/workspace$ '\nread _line\n"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	context := &Context{
+		Root: root, Home: t.TempDir(), Project: t.TempDir(), Binary: binary,
+		Agent: opencode2AgentName, Harness: opencode2Harness,
+	}
+	cause := errors.New("command failed")
+
+	code, session, outputComplete, err := runCleanupShell(context, "true",
+		func(shell shellCommandSession, _ string) (int, error) {
+			// The fixture blocks on read after its prompt, so the command releases it
+			// instead of racing its exit; the drain then has output to finish.
+			if writeErr := shell.Write([]byte("\n")); writeErr != nil {
+				t.Fatalf("release the cleanup shell fixture: %v", writeErr)
+			}
+			return 7, cause
+		})
+	if code != 7 || session == nil || !outputComplete || !errors.Is(err, cause) {
+		t.Errorf("cleanup shell = %d, %v, complete %v, %v; want 7, a session, complete output, and the command error",
+			code, session, outputComplete, err)
+	}
+	if context.Session != nil || len(context.Clients) != 0 {
+		t.Errorf("cleanup shell changed the journey clients: %v, %v", context.Session, context.Clients)
+	}
+}
+
+type recordingCleanupShell struct {
+	fakeShellCommandSession
+
+	calls        []string
+	grace        time.Duration
+	drainStalled bool
+}
+
+func (session *recordingCleanupShell) DrainOutput(grace time.Duration) bool {
+	session.calls = append(session.calls, "drain")
+	session.grace = grace
+	return !session.drainStalled
+}
+
+func (session *recordingCleanupShell) Close() {
+	session.calls = append(session.calls, "close")
+}
+
+func TestRunInShellAsideForCleanupDrainsOutputBeforeClosing(t *testing.T) {
+	for _, test := range []struct {
+		name         string
+		code         int
+		err          error
+		drainStalled bool
+	}{
+		{name: "command succeeds"},
+		{name: "command fails", code: 7, err: errors.New("cleanup shell command failed")},
+		{name: "drain stalls", drainStalled: true},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			session := &recordingCleanupShell{drainStalled: test.drainStalled}
+			code, outputComplete, err := finishCleanupShell(
+				session,
+				"cleanup",
+				func(passedSession shellCommandSession, command string) (int, error) {
+					if passedSession != session || command != "cleanup" {
+						t.Errorf("run command = %v, %q; want the cleanup session and command", passedSession, command)
+					}
+					session.calls = append(session.calls, "run")
+					return test.code, test.err
+				},
+			)
+			if code != test.code || !errors.Is(err, test.err) {
+				t.Errorf("cleanup shell = %d (%v), want %d (%v)", code, err, test.code, test.err)
+			}
+			if outputComplete == test.drainStalled {
+				t.Errorf("cleanup shell output complete = %v, want %v", outputComplete, !test.drainStalled)
+			}
+			if want := []string{"run", "drain", "close"}; !slices.Equal(session.calls, want) {
+				t.Errorf("cleanup shell calls = %v, want %v", session.calls, want)
+			}
+			if want := scaled(worktreeLineTimeout); session.grace != want {
+				t.Errorf("drain grace = %s, want %s", session.grace, want)
+			}
+		})
+	}
+}
+
+// TestRunInShellKeepsTheCurrentVMWhenTheReconfigPromptAppears pins that a shell
+// launched beside a VM whose recorded policy differs from its launch's (a
+// learn-mode run's observation proxy, say) takes the prompt's default instead of
+// typing its command into the prompt and reading the rejected input as output.
+func TestRunInShellKeepsTheCurrentVMWhenTheReconfigPromptAppears(t *testing.T) {
+	root := t.TempDir()
+	binary := filepath.Join(root, "launcher")
+	script := `#!/bin/sh
+printf 'Project VM config changed:\n'
+printf 'Applying requires rebuilding the VM, which would disconnect 1 active session(s).\n'
+printf '  k) Keep current VM (default) - defer this change\n'
+printf '  default [k] '
+IFS= read -r answer
+[ -z "$answer" ] || exit 9
+printf 'dev@vm:/workspace$ '
+IFS= read -r command
+[ "$command" = "echo hi; exit" ] || exit 8
+exit 0
+`
+	if err := os.WriteFile(binary, []byte(script), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	context := &Context{
+		TB: t, Root: root, Home: t.TempDir(), Project: t.TempDir(), Binary: binary,
+		Agent: opencode2AgentName, Harness: opencode2Harness,
+	}
+
+	code, session, err := runInShellWithCommandRunner(context, "echo hi", runShellCommand)
+	if err != nil || code != 0 {
+		t.Fatalf("runInShell = %d, %v; want 0 and no error (session: %s)", code, err, session.OutputTail())
+	}
+}
+
+// TestRunInShellRunsTheCommandOnceTheShellPromptAppears pins that waiting for
+// the prompt does not disturb the plain launch: the command is typed on the
+// prompt it already waited for.
+func TestRunInShellRunsTheCommandOnceTheShellPromptAppears(t *testing.T) {
+	root := t.TempDir()
+	binary := filepath.Join(root, "launcher")
+	script := `#!/bin/sh
+printf 'dev@vm:/workspace$ '
+IFS= read -r command
+[ "$command" = "echo hi; exit" ] || exit 8
+exit 0
+`
+	if err := os.WriteFile(binary, []byte(script), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	context := &Context{
+		TB: t, Root: root, Home: t.TempDir(), Project: t.TempDir(), Binary: binary,
+		Agent: opencode2AgentName, Harness: opencode2Harness,
+	}
+
+	code, session, err := runInShellWithCommandRunner(context, "echo hi", runShellCommand)
+	if err != nil || code != 0 {
+		t.Fatalf("runInShell = %d, %v; want 0 and no error (session: %s)", code, err, session.OutputTail())
 	}
 }

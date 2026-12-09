@@ -13,7 +13,9 @@ import (
 // codex writes through exec_command with a shell command line; the line must
 // write exactly the content, apostrophes included.
 func TestCodexWriteFileCallWritesTheContentThroughTheShell(t *testing.T) {
-	path := filepath.Join(t.TempDir(), "it's.txt")
+	project := t.TempDir()
+	const name = "it's.txt"
+	path := filepath.Join(project, name)
 	call := codexHarness.Drive.WriteFileCall(path, "the stub's tool call")
 	var arguments map[string]string
 	if err := json.Unmarshal([]byte(call.Arguments), &arguments); err != nil {
@@ -27,7 +29,7 @@ func TestCodexWriteFileCallWritesTheContentThroughTheShell(t *testing.T) {
 	if out, err := exec.CommandContext(t.Context(), "sh", "-c", arguments["cmd"]).CombinedOutput(); err != nil {
 		t.Fatalf("sh -c %q: %v\n%s", arguments["cmd"], err, out)
 	}
-	if problem := projectFileProblem(path, "the stub's tool call"); problem != nil {
+	if problem := projectFileProblem(project, project, name, "the stub's tool call"); problem != nil {
 		t.Error(problem)
 	}
 }

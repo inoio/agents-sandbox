@@ -85,14 +85,14 @@ provider-owned split avoids an adapter per consumer.
   `DiskCompactionResult` stay launcher-owned because they rename a field type, narrow their fields, or
   carry a method.
 - **Filesystem.** `SandboxFS` is a launcher-owned interface whose method set stays
-  launcher-owned; the launcher `realSandboxFS` adapter embeds the SDK `*SandboxFSOps` and
-  exposes the two transfer delegations as the testable method-expression seams
-  `realSandboxFSCopyFromHost`/`realSandboxFSCopyToHost`. (`*msbSdk.SandboxFSOps` happens to
-  satisfy the interface — the adapter exists to keep the seam launcher-owned and the
-  delegations unit-testable without the native library, not to add missing methods.) Both
-  transfers take plain paths and return an error; no SDK type crosses the seam.
-  `CopyFromHost` does not create a missing parent directory, so the consumer `sandbox cp`
-  Mkdirs a nested guest parent first.
+  launcher-owned; the launcher `realSandboxFS` adapter embeds the SDK `*SandboxFSOps` for the
+  simple read/write operations and projects the rest through testable method-expression seams
+  `realSandboxFSList`/`realSandboxFSCopyFromHost`/`realSandboxFSCopyToHost`. The SDK type no
+  longer satisfies the interface directly: `List` returns the launcher-owned `FsEntry`, projected
+  from the SDK `FsEntry` with `Kind` as a launcher string rather than the SDK enum (drift register:
+  `fsEntryProjected`/`fsEntryNotModeled`). Both transfers take plain paths and return an error; no
+  SDK type crosses the seam. `CopyFromHost` does not create a missing parent directory, so the
+  consumer `sandbox cp` Mkdirs a nested guest parent first.
 - **Live stream handles.** A method-carrying handle the SDK returns is a launcher-owned interface, not
   an SDK alias: `MetricsStream(ctx, interval)` is declared on **both** `SandboxObserver` and
   `SandboxResourceControl` and returns the launcher `MetricsStream` (`Recv(ctx) (*Metrics, error)`;
@@ -106,8 +106,8 @@ provider-owned split avoids an adapter per consumer.
   and `realSandboxHandle` both delegate through it.
 - **Target.** No production file outside `internal/sandbox/msb` imports `msbSdk`, pinned by
   `phase4_boundary_test.go` (no residue: the boundary has zero exemptions). The scan scopes to this
-  module: a nested directory carrying its own `go.mod` owns its own import graph and is skipped, so
-  the throwaway spike modules under `spike/` may import the SDK. `storage`, `pressure`,
+  module: a nested directory carrying its own `go.mod` owns its own import graph and is skipped.
+  `storage`, `pressure`,
   `resourceproposal`, `image` and `session` were the first to drop it (`phase3_boundary_test.go`);
   `reconfig`, `prepare`, `vm`, `volume` and `pruning` dropped it with the Phase-4b read-back model;
   `runtime` dropped it with the runtime-residue follow-up, which moved its
@@ -190,8 +190,8 @@ files.
 
 ## Status
 
-- **Landed (#196 Phase 0):** six dead adapter methods deleted (`Sandbox.Stop`, `Job.ID`,
-  `SandboxFS.Stat`/`List`/`ReadStream`, `VolumeHandle.IsDefault`; docker `ImageTag`/`ImageRemove`);
+- **Landed (#196 Phase 0):** the dead adapter methods deleted (`Sandbox.Stop`, `Job.ID`,
+  `SandboxFS.Stat`/`ReadStream`, `VolumeHandle.IsDefault`; docker `ImageTag`/`ImageRemove`);
   `CreateVolume` resolves the created volume through `getVolume` so `realVolumeHandle` wraps one
   `*msbSdk.VolumeHandle` with direct delegation (no silent-zero type switch).
 - **Landed (#196 Phase 1):** the roles and composites above; `roles_boundary_test.go` pins
@@ -269,13 +269,17 @@ files.
   `realSandboxFS` adapter wrapping `*msbSdk.SandboxFSOps` (returned by `realSandbox.FS`).
   Their consumer is the cwd-scoped `sandbox cp`/`copy` command
   (specs/volumes/runtime-management-commands.md).
+- **Landed (#1009):** `SandboxFS.List` returns the launcher-owned `FsEntry` (SDK `FsEntry` → launcher
+  `FsEntry`), projecting the SDK enum `Kind` onto a launcher string. `fsEntryProjected`/
+  `fsEntryNotModeled` cover the SDK struct; the dockerd residue cleanup is the consumer.
 - **Landed (#921):** `SandboxSpec` gained `NestedVirt`, projected by `sandboxOptions` to
   `msbSdk.WithNestedVirt(true)` only when set, with the field moved from `sandboxConfigNotModeled` to
   the projected set. It is a create-time option reached through the `nested-virt` config key /
   `--nested-virt` / `AGENTS_SANDBOX_NESTED_VIRT`. The read-back `SandboxConfig` gained a matching
   `NestedVirt *bool` (nil = unknown), projected by `sandboxConfigFrom` from
-  `inspection.Spec.Resources.NestedVirt`; a desired `NestedVirt` of false against a live VM created
-  with it on is a recreate trigger (`reconfig.nestedVirtChange`, the revocation path), while enabling
-  it on an existing VM still takes effect at the next recreate. The remaining create-time knobs (flat
+  `inspection.Spec.Resources.NestedVirt`; any known live `NestedVirt` that differs
+  from the desired value is a recreate trigger (`reconfig.nestedVirtChange`) —
+  enabling and disabling both recreate — while a `nil` (unknown) live value never
+  does. The remaining create-time knobs (flat
   root disk, CPU placement, THP, named `scripts`, port connection limits, `guest_clock`) and typed
   creation progress are recorded as declines in `guides/msb-sdk-integration.md` §1.7.

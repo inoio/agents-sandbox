@@ -13,12 +13,21 @@ of every deprecation currently in force.
 
 ## Rules
 
-- **Works, warns, hides.** A deprecated flag / config key / env var / command
-  keeps working with **lower precedence** than its replacement and prints a
-  **one-time warning** to stderr. It is hidden from `--help` but still honored.
+- **Works, warns, hides.** A deprecated flag / config key / env var / command /
+  agent profile / secret field keeps working and prints a **warning** to stderr:
+  one-time for a renamed form, on every run for the deprecated
+  `allow_any_host_dangerous` secret field (one warning per secret per run). A
+  renamed flag, key, or env var also gives its replacement **higher
+  precedence**. A deprecated form is hidden from `--help` and the advertised
+  lists but still honored.
+- **Two enumeration sets.** `agent.Names()` is the selectable and validation set
+  and includes deprecated profiles; `agent.AdvertisedNames()` is the user-facing
+  list and excludes them. A new internal enumeration uses `Names()`.
 - **Replacement wins.** The new form always takes precedence; the old form
   resolves only when the new one is unset. Both set together is not an error
   unless a specific pair is ambiguous (then follow the existing per-flag rule).
+  An agent profile's replacement describes the recommended successor; the old
+  profile stays selectable until removal.
 - **Two surfaces.** Every deprecation is listed in `CHANGELOG.md` under
   `Deprecated` (with its replacement) **and** in a docs "Deprecations" section
   (see `docs/`), so it is discoverable without reading the changelog.
@@ -30,6 +39,16 @@ of every deprecation currently in force.
   stated condition.
 - **No undeprecated removals.** A user-facing flag/key/env/command is never
   removed outright; it is deprecated first, or the change is rejected.
+- **Removal fails loudly.** After removal, a CLI flag is unknown; a removed
+  config key or environment variable fails with an error naming its replacement;
+  a removed Dockerfile base reference is rejected where the launcher parses it,
+  while a removed marker spelling warns as a near miss. A removed form is never
+  silently ignored. Exception: the `stop` and `kill` commands stay usable
+  (`AnnotationAllowsRemovedEnv`), so an already-running VM can always be
+  stopped; every command that starts or builds a VM still fails fast. They do not
+  read the removed `OPENCODE_SANDBOX_AGENT`: without an explicit `--agent <name>`
+  (or canonical `AGENTS_SANDBOX_AGENT`), they refuse rather than target the
+  default agent's VM.
 
 ## Clean break vs shim
 
@@ -45,22 +64,13 @@ of every deprecation currently in force.
   the minimum-lifetime rule. If a removal slipped out without a deprecation
   cycle, **restore it as a hidden deprecated alias/no-op for one cycle** rather
   than shipping the removal.
-  - **0.6.0 correction:** `--rebuild` on `volume migrate`/`reset`/`edit` (present
-    in 0.5.0, removed in this range) **was restored as a hidden deprecated no-op
-    that warns**, removable at its 0.8.0 eligibility. Point users at
-    `agents-sandbox build`.
 
 ## Register (current)
 
 | Deprecated form | Replacement | Eligible removal |
 |---|---|---|
-| `--dind` / `dind` config key / `AGENTS_SANDBOX_DIND` | `--docker` / `docker` / `AGENTS_SANDBOX_DOCKER` | 0.8.0 |
-| `runner-base-dind` image reference | `runner-base-docker` | 0.8.0 |
-| `# agents-sandbox:dind` Dockerfile marker | `# agents-sandbox:docker` | 0.8.0 |
-| `OPENCODE_SANDBOX_*` env prefix | `AGENTS_SANDBOX_*` | 0.8.0 |
-| `sandbox list --names` | global `-q`/`--quiet` | 0.8.0 |
-| `prune --age` / `-a` | `--older-than` | 0.8.0 |
-| `volume migrate`/`reset`/`edit` `--rebuild` (restored no-op) | run `agents-sandbox build` first | 0.8.0 |
+| `opencode` (v1) agent profile | `opencode2` | 0.9.0 |
+| `allow_any_host_dangerous` secret field | list `host`/`hosts` explicitly, then remove the field (`config harden` rewrites a per-slug or project secret that declares hosts; a generic-user-scope, hostless, or empty-valued secret is reported, as is a project secret whose custom `placeholder` an agent config already references — update that reference and remove the field by hand) | 0.10.0 |
 
 Eligibility is a floor, not a promise; a removal only lands in a minor release,
 never a patch.
@@ -70,12 +80,16 @@ never a patch.
 - The `Deprecated` changelog entries and the register above are kept in sync in
   the same PR that introduces or removes a deprecation.
 - Every deprecation has a regression test asserting it still resolves with lower
-  precedence and emits one warning. `cmd/agents-sandbox/cli_deprecations_test.go`
-  covers the flag/env/config aliases and asserts the warning fires exactly once.
-  The project-Dockerfile spellings (`runner-base-dind` base and the
-  `# agents-sandbox:dind` marker) have no lower-precedence replacement to resolve
-  against; they warn on every `EnsureImage` (including cached reuse) and are
-  covered by `internal/sandbox/image/deprecation_test.go`. A deprecation without a
+  precedence and emits one warning. A deprecation whose replacement is not an
+  in-band alias (the `allow_any_host_dangerous` secret field) instead pins that
+  the form still works and warns. A removal is tested too: removed environment
+  variables and config keys fail with the migration error, and a removed Dockerfile
+  base is rejected. The remaining flag/env/config/profile
+  deprecation coverage lives with the owning unit: the `opencode` (v1) profile is
+  asserted by `internal/agent/agent_test.go` and its warning by
+  `internal/runoptions/runoptions_test.go`. The `allow_any_host_dangerous` secret
+  field is covered by `internal/sandbox/envsecret/secrets_test.go`, which asserts
+  the secret stays provisioned and pins the warning's text. A deprecation without a
   test is incomplete.
 - The docs `deprecations.md` page mirrors the rules above (works/warns/hides,
   replacement precedence, minimum lifetime, clean-break-vs-shim, no undeprecated

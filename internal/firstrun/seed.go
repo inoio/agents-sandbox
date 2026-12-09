@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"path/filepath"
+	"slices"
 	"strings"
 
 	"github.com/inoio/agents-sandbox/internal/agent"
@@ -12,6 +13,8 @@ import (
 	"github.com/inoio/agents-sandbox/internal/configpaths"
 	"github.com/inoio/agents-sandbox/internal/sandbox/envsecret"
 	"github.com/inoio/agents-sandbox/internal/sandbox/readback"
+	"github.com/inoio/agents-sandbox/internal/sandbox/secretbinding"
+	"github.com/inoio/agents-sandbox/internal/sandbox/state"
 )
 
 // managedConfigMode is the mode of a seeded managed config file: it holds
@@ -62,9 +65,73 @@ func SeedFromHost(f Facts, paths configpaths.ConfigPaths, hostHome string) (Seed
 		Kind: configpaths.ScopePerSlugUser,
 		Dir:  scopeDir,
 	}.AgentConfigDir(dirNames[0])
+	release, err := acquireSeedLock(f.Slug, secretbinding.LockName)
+	if err != nil {
+		return SeedResult{}, fmt.Errorf("firstrun: %w", err)
+	}
+	defer release()
 
+	candidates, unmergeable := seedCandidates(f, hostHome)
+	run := seedRun{
+		agentName: f.Agent,
+		paths:     paths,
+		slug:      f.Slug,
+		scopeDir:  scopeDir,
+		targetDir: targetDir,
+		// The conflicts are computed from the prepared files below.
+		conflicted: nil,
+	}
+	var unseedable []string
+	var prepared []preparedFile
+	for _, candidate := range candidates {
+		file, err := run.prepareHostFile(candidate)
+		if err != nil {
+			unseedable = append(unseedable, candidate.hostPath)
+			continue
+		}
+		prepared = append(prepared, file)
+	}
+	run.conflicted = conflictedSeedEnvVars(prepared)
+	admitted, unbound := run.admit(prepared)
 	migrated := 0
-	var unseedable, unmergeable []string
+	for _, file := range admitted {
+		if seeded, err := run.installHostFile(file); err != nil {
+			unseedable = append(unseedable, file.hostPath)
+		} else {
+			migrated += seeded
+		}
+	}
+	instructions := seedInstructions(profile, hostHome, targetDir)
+	skips := seedSkips{
+		unseedable:              append(unseedable, instructions.unseedable...),
+		unbound:                 unbound,
+		unmergeable:             unmergeable,
+		secretShapedInstruction: instructions.secretShaped,
+		scriptedSkills:          instructions.scriptedSkills,
+		escapingLinks:           instructions.escapingLinks,
+		overCapInstructions:     instructions.overCap,
+	}
+	result := SeedResult{Secrets: migrated, InstructionFiles: instructions.copied, InstructionDir: targetDir}
+	return result, skips.err()
+}
+
+// acquireSeedLock takes the per-slug lock the learn applier takes too, so the
+// seed decides and writes its bindings while no cooperating launcher changes
+// them. It is a seam so a test can observe or fail it.
+var acquireSeedLock = state.AcquireSlugLock
+
+// seedCandidate is one host config file the seed tries to copy: its host path
+// and its home-relative path the classifier reads.
+type seedCandidate struct {
+	hostPath string
+	path     string
+}
+
+// seedCandidates returns the host config files the seed tries to copy, and the
+// config files it skips because the agent's merge never reads their name.
+func seedCandidates(f Facts, hostHome string) ([]seedCandidate, []string) {
+	var candidates []seedCandidate
+	var unmergeable []string
 	for _, hostPath := range f.HostFiles {
 		if readback.SkipsInlineCredentials(hostPath) {
 			// The dotenv and the login stores are value stores: they are never
@@ -82,23 +149,40 @@ func SeedFromHost(f Facts, paths configpaths.ConfigPaths, hostHome string) (Seed
 			unmergeable = append(unmergeable, hostPath)
 			continue
 		}
-		if seeded, err := seedOneHostFile(f.Agent, path, hostPath, scopeDir, targetDir); err != nil {
-			unseedable = append(unseedable, hostPath)
-		} else {
-			migrated += seeded
+		candidates = append(candidates, seedCandidate{hostPath: hostPath, path: path})
+	}
+	return candidates, unmergeable
+}
+
+// conflictedSeedEnvVars returns the env-var names two prepared files'
+// credentials claim with a different value or host scope. Such a name is not a
+// credential identity: whichever file the seed wrote first would win, so every
+// file claiming it is left unseeded instead, whatever the file order.
+func conflictedSeedEnvVars(prepared []preparedFile) map[string]bool {
+	claims := map[string][]envsecret.SecretSpec{}
+	for _, file := range prepared {
+		for _, credential := range file.credentials {
+			claims[credential.EnvVar] = append(claims[credential.EnvVar], seedSecretSpec(credential))
 		}
 	}
-	instructions := seedInstructions(profile, hostHome, targetDir)
-	skips := seedSkips{
-		unseedable:              append(unseedable, instructions.unseedable...),
-		unmergeable:             unmergeable,
-		secretShapedInstruction: instructions.secretShaped,
-		scriptedSkills:          instructions.scriptedSkills,
-		escapingLinks:           instructions.escapingLinks,
-		overCapInstructions:     instructions.overCap,
+	conflicted := map[string]bool{}
+	for envVar, specs := range claims {
+		conflicted[envVar] = slices.ContainsFunc(specs, func(spec envsecret.SecretSpec) bool {
+			return !envsecret.SpecsCompatible(spec, specs[0])
+		})
 	}
-	result := SeedResult{Secrets: migrated, InstructionFiles: instructions.copied, InstructionDir: targetDir}
-	return result, skips.err()
+	return conflicted
+}
+
+// seedRun is what seeding one host file needs from the whole seed: where it
+// writes, and the bindings the other candidates and the user's state impose.
+type seedRun struct {
+	agentName  string
+	paths      configpaths.ConfigPaths
+	slug       string
+	scopeDir   string
+	targetDir  string
+	conflicted map[string]bool
 }
 
 // SeedResult is what SeedFromHost wrote: the number of static secrets it
@@ -113,6 +197,7 @@ type SeedResult struct {
 // seedSkips are the host files the seed left uncopied, by reason.
 type seedSkips struct {
 	unseedable              []string
+	unbound                 []string
 	unmergeable             []string
 	secretShapedInstruction []string
 	scriptedSkills          []string
@@ -134,6 +219,7 @@ func (s seedSkips) err() error {
 		}
 	}
 	addList("skipped %d host file(s) that could not be seeded: %s", s.unseedable)
+	addList("skipped %d host config file(s) whose secret could not be bound: %s", s.unbound)
 	addList("skipped %d host config file(s) the agent merges no snippet for: %s", s.unmergeable)
 	addList("skipped %d instruction file(s) that look like they hold a secret: %s", s.secretShapedInstruction)
 	addList("skipped %d skill(s) with non-Markdown files; use the drop-in or copy them yourself: %s",
@@ -167,39 +253,82 @@ func truncatedList(paths []string) string {
 		strings.Join(paths[:maxListedSkips], ", "), len(paths)-maxListedSkips)
 }
 
-// seedOneHostFile seeds one host config file and returns the number of static
-// secrets it migrated. It reads the file under the read-back cap, classifies it,
-// substitutes every classified value, and refuses — with an error — a file it
-// cannot sanitize, so a raw value never reaches the managed scope.
-func seedOneHostFile(
-	agentName, path, hostPath, scopeDir, targetDir string,
-) (int, error) {
-	content, ok := readback.ReadCappedFile(hostPath, readback.MaxHashedBytes)
+// preparedFile is a host config file the seed can sanitize: its credentials,
+// held in memory only, and the placeholdered content of its managed copy.
+type preparedFile struct {
+	seedCandidate
+
+	credentials   []readback.Credential
+	placeholdered string
+}
+
+// admittedFile is a prepared file whose bindings all hold, with the secrets the
+// seed writes for it (a reused declaration is not rewritten).
+type admittedFile struct {
+	preparedFile
+
+	newBindings []readback.Credential
+}
+
+// prepareHostFile reads one host config file under the read-back cap,
+// classifies it, and substitutes every classified value, refusing — with an
+// error — a file it cannot sanitize, so a raw value never reaches the managed
+// scope. It writes nothing.
+func (run seedRun) prepareHostFile(candidate seedCandidate) (preparedFile, error) {
+	content, ok := readback.ReadCappedFile(candidate.hostPath, readback.MaxHashedBytes)
 	if !ok {
-		return 0, fmt.Errorf("unreadable or over the %d-byte cap", readback.MaxHashedBytes)
+		return preparedFile{}, fmt.Errorf("unreadable or over the %d-byte cap", readback.MaxHashedBytes)
 	}
 	// gomutants:disable-next-line BRANCH_IF reason="a known-format decode failure is refused identically downstream: SanitizeConfig retains the value and leaves the file unseeded either way"
-	if _, _, err := readback.ClassifyConfigContent(path, content, agentName); err != nil {
-		return 0, err
+	if _, _, err := readback.ClassifyConfigContent(candidate.path, content, run.agentName); err != nil {
+		return preparedFile{}, err
 	}
 	// The classification carries no value, so re-read the credentials to
 	// substitute them in memory.
-	credentials := readback.InlineCredentialsIn(path, content)
-	placeholdered, ok := placeholderStaticValues(path, content, credentials, nativeEnvIndirectionKey(agentName))
+	credentials := readback.InlineCredentialsIn(candidate.path, content)
+	placeholdered, ok := placeholderStaticValues(
+		candidate.path, content, credentials, nativeEnvIndirectionKey(run.agentName))
 	if !ok {
-		return 0, errors.New("a credential could not be replaced by a placeholder")
+		return preparedFile{}, errors.New("a credential could not be replaced by a placeholder")
 	}
-	if err := writeSeedSecrets(scopeDir, credentials); err != nil {
+	return preparedFile{seedCandidate: candidate, credentials: credentials, placeholdered: placeholdered}, nil
+}
+
+// admit decides every prepared file's bindings before the seed writes
+// anything, and returns the files it may install and the refused ones with
+// their reason.
+func (run seedRun) admit(prepared []preparedFile) ([]admittedFile, []string) {
+	var admitted []admittedFile
+	var refused []string
+	for _, file := range prepared {
+		newBindings, err := run.bindings(file.credentials)
+		if err != nil {
+			refused = append(refused, file.hostPath+" ("+err.Error()+")")
+			continue
+		}
+		admitted = append(admitted, admittedFile{preparedFile: file, newBindings: newBindings})
+	}
+	return admitted, refused
+}
+
+// managedCopy is the path of candidate's managed copy.
+func (run seedRun) managedCopy(candidate seedCandidate) string {
+	return filepath.Join(run.targetDir, filepath.Base(candidate.hostPath))
+}
+
+// installHostFile writes an admitted file's new secrets, then its managed copy,
+// and returns the number of static secrets it migrated. A secret left by a
+// failed copy write activates nothing: admit found no reference to its name.
+func (run seedRun) installHostFile(file admittedFile) (int, error) {
+	if err := writeSeedSecrets(run.scopeDir, file.newBindings); err != nil {
 		return 0, err
 	}
 	if err := atomicwrite.WriteFileMode(
-		filepath.Join(targetDir, filepath.Base(hostPath)),
-		[]byte(placeholdered),
-		managedConfigMode,
+		run.managedCopy(file.seedCandidate), []byte(file.placeholdered), managedConfigMode,
 	); err != nil {
-		return 0, fmt.Errorf("write managed config %s: %w", path, err)
+		return 0, fmt.Errorf("write managed config %s: %w", file.path, err)
 	}
-	return len(credentials), nil
+	return len(file.credentials), nil
 }
 
 // nativeEnvIndirectionKey returns the config key the agent's harness reads an
@@ -228,16 +357,54 @@ func hostRelativePath(hostHome, hostPath string) string {
 	return filepath.ToSlash(rel)
 }
 
+// bindings returns the credentials whose secret the seed writes: a credential
+// another host file claims differently, one a user scope declares differently,
+// or one whose new secret would activate an older agent config's reference
+// refuses the file; one a user scope already declares as the same binding is
+// reused, not rewritten. Its errors name a binding and a path, never a value.
+func (run seedRun) bindings(credentials []readback.Credential) ([]readback.Credential, error) {
+	var newBindings []readback.Credential
+	for _, credential := range credentials {
+		if run.conflicted[credential.EnvVar] {
+			return nil, fmt.Errorf("%s is claimed with a different value or host scope by another host config",
+				credential.EnvVar)
+		}
+		decision, err := secretbinding.Decide(secretbinding.Request{
+			Paths:            run.paths,
+			Slug:             run.slug,
+			EnvVar:           credential.EnvVar,
+			Spec:             seedSecretSpec(credential),
+			MovedHomeTargets: nil,
+		})
+		if err != nil {
+			return nil, err
+		}
+		switch decision.Outcome {
+		case secretbinding.Conflict:
+			return nil, errors.New(decision.Reason)
+		case secretbinding.Write:
+			newBindings = append(newBindings, credential)
+		case secretbinding.Reuse:
+		}
+	}
+	return newBindings, nil
+}
+
+// seedSecretSpec is the declaration the seed writes for credential.
+func seedSecretSpec(credential readback.Credential) envsecret.SecretSpec {
+	return envsecret.SecretSpec{
+		Value:       credential.Value,
+		Hosts:       credential.Hosts,
+		Placeholder: envsecret.PlaceholderFor(credential.EnvVar),
+	}
+}
+
 // writeSeedSecrets writes each static credential to the per-slug secret file
 // through the shared secret writer, so the value lands exactly where the VM
 // build reads it. The value is never logged; only env.secret.yaml holds it.
 func writeSeedSecrets(dir string, credentials []readback.Credential) error {
 	for _, credential := range credentials {
-		err := envsecret.WriteSecretSpec(dir, credential.EnvVar, envsecret.SecretSpec{
-			Value:       credential.Value,
-			Hosts:       credential.Hosts,
-			Placeholder: envsecret.PlaceholderFor(credential.EnvVar),
-		})
+		err := envsecret.WriteSecretSpec(dir, credential.EnvVar, seedSecretSpec(credential))
 		if err != nil {
 			return fmt.Errorf("firstrun: write secret %s: %w", credential.EnvVar, err)
 		}

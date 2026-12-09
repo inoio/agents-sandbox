@@ -32,6 +32,15 @@ type Config struct {
 	// empty.
 	ImageCacheFrom string `mapstructure:"image-cache-from"`
 	ImageCacheTo   string `mapstructure:"image-cache-to"`
+	// BuildCACertificates lists extra CA files the runner-image build trusts in
+	// its tool stages. The sandbox's interception CA and any host CA bundle it
+	// publishes are detected without configuration; these files cover a host
+	// that intercepts TLS with its own CA. At build time each path must resolve
+	// outside the host directory bound at /workspace, which the agent can modify;
+	// an inside path is rejected. The installed trust and CA-only env do not reach
+	// the final image, though a project body that copies the build context can
+	// copy the public bundle file.
+	BuildCACertificates []string `mapstructure:"build-ca-certificates"`
 	// ProvisionHostConfig controls whether the agent's host config files are
 	// copied into the VM (drop-in provisioning). Default false; provisioning is
 	// an explicit opt-in.
@@ -86,10 +95,10 @@ type Config struct {
 	// resolved at the run boundary, never read from a config file or env.
 	ConfigSlug string `mapstructure:"-"`
 
-	// dockerSource names the explicit docker or deprecated dind source the
-	// resolved docker value came from (DockerSourceNone when none), so the
-	// value overrides any project-Dockerfile content signal. A
-	// present-but-false value is an explicit source.
+	// dockerSource names the explicit docker source the resolved docker value
+	// came from (DockerSourceNone when none), so the value overrides any
+	// project-Dockerfile content signal. A present-but-false value is an
+	// explicit source.
 	dockerSource DockerSource
 
 	// Upgrade controls checking for and installing newer agents-sandbox
@@ -157,12 +166,6 @@ type Resolver struct {
 	// effectiveConfigSlug): the per-slug user config directory it reads is
 	// keyed by it, and a config write must target the same slug.
 	slug string
-	// legacyEnv holds deprecated-prefix variables that were in effect when the
-	// resolver was built. The CLI surfaces them once as a deprecation warning.
-	legacyEnv []string
-	// dockerLegacy names the deprecated dind source in effect (empty when the
-	// canonical docker setting is used). The CLI surfaces it once.
-	dockerLegacy string
 }
 
 // ConfigLayer is one launcher-config source. The three file layers carry the
@@ -180,7 +183,6 @@ const (
 	LayerNameGenericUserConfig = "generic user config"
 	LayerNamePerSlugUserConfig = "per-project user config"
 	LayerNameProjectConfig     = "project config"
-	LayerNameLegacyEnv         = "legacy env"
 	LayerNameEnv               = "env"
 	LayerNameFlags             = "flags"
 )
@@ -214,8 +216,9 @@ const (
 	keyAgent            = "agent"
 	// KeyDocker is the config key and CLI flag name for the docker capability.
 	KeyDocker = "docker"
-	// KeyDind is the deprecated alias for the docker capability.
-	KeyDind            = "dind"
+	// keyDind is the removed docker alias; a config file that still sets it is
+	// rejected with a migration error.
+	keyDind            = "dind"
 	keyCPUs            = "cpus"
 	keyQuiet           = "quiet"
 	keyYes             = "yes"
@@ -242,5 +245,5 @@ const (
 	keyNotifyOnDoneCommandsRunning  = "notify.on-done-commands-running"
 )
 
-// The env-var and CLI-flag key sets (configEnvKeys, configBindKeys) are derived
+// The env-var and CLI-flag key sets (envKeys, configBindKeys) are derived
 // from the Config struct tags in configkeys.go.

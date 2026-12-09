@@ -264,35 +264,9 @@ func TestConfigDockerSource(t *testing.T) {
 			want: DockerSourceDockerEnv,
 		},
 		{
-			name: "deprecated canonical env prefix",
-			env:  [][2]string{{"OPENCODE_SANDBOX_DOCKER", "true"}},
-			want: DockerSourceDockerEnv,
-		},
-		{
 			name: "canonical flag",
 			flag: KeyDocker,
 			want: DockerSourceDockerFlag,
-		},
-		{
-			name:      "deprecated dind config key",
-			configYML: "dind: true\n",
-			want:      DockerSourceDindConfig,
-		},
-		{
-			name: "deprecated dind env",
-			env:  [][2]string{{"AGENTS_SANDBOX_DIND", "true"}},
-			want: DockerSourceDindEnv,
-		},
-		{
-			name: "deprecated dind env prefix",
-			env:  [][2]string{{"OPENCODE_SANDBOX_DIND", "true"}},
-			want: DockerSourceDindEnv,
-		},
-		{
-			name:      "canonical config beats a dind env",
-			env:       [][2]string{{"AGENTS_SANDBOX_DIND", "true"}},
-			configYML: "docker: false\n",
-			want:      DockerSourceDockerConfig,
 		},
 	}
 
@@ -353,41 +327,298 @@ func TestResolverAgentsSandboxEnvPrefix(t *testing.T) {
 	if r.cfg.CPUs != 6 {
 		t.Errorf("CPUs = %d; want 6 (AGENTS_SANDBOX_ env overrides config)", r.cfg.CPUs)
 	}
-	if got := r.LegacyEnvVars(); len(got) != 0 {
-		t.Errorf("LegacyEnvVars = %v; want none", got)
+}
+
+// TestResolverRejectsRemovedEnvPrefix pins that the removed
+// OPENCODE_SANDBOX_ prefix fails the resolution with a migration error naming
+// the canonical AGENTS_SANDBOX_ replacement, rather than being ignored.
+func TestResolverRejectsRemovedEnvPrefix(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	t.Setenv("OPENCODE_SANDBOX_CPUS", "4")
+
+	_, err := NewResolver(nil, configpaths.Get(), "")
+	if err == nil {
+		t.Fatal("NewResolver must reject the removed OPENCODE_SANDBOX_ prefix")
+	}
+	for _, want := range []string{"OPENCODE_SANDBOX_CPUS", "AGENTS_SANDBOX_CPUS"} {
+		if !strings.Contains(err.Error(), want) {
+			t.Errorf("error %q does not mention %q", err, want)
+		}
 	}
 }
 
-func TestResolverLegacyEnvPrefixStillWorks(t *testing.T) {
+// TestResolverRejectsRemovedDindEnvVar pins that AGENTS_SANDBOX_DIND fails the
+// resolution with a migration error naming AGENTS_SANDBOX_DOCKER.
+func TestResolverRejectsRemovedDindEnvVar(t *testing.T) {
 	configpathstest.WithMockConfigPaths(t)
-	t.Setenv("OPENCODE_SANDBOX_CPUS", "6")
+	t.Setenv("AGENTS_SANDBOX_DIND", "true")
+
+	_, err := NewResolver(nil, configpaths.Get(), "")
+	if err == nil {
+		t.Fatal("NewResolver must reject AGENTS_SANDBOX_DIND")
+	}
+	for _, want := range []string{"AGENTS_SANDBOX_DIND", "AGENTS_SANDBOX_DOCKER"} {
+		if !strings.Contains(err.Error(), want) {
+			t.Errorf("error %q does not mention %q", err, want)
+		}
+	}
+}
+
+// TestResolverRejectsEveryRemovedEnvVar pins that the migration error names
+// every offending variable, not only the first one found.
+func TestResolverRejectsEveryRemovedEnvVar(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	t.Setenv("OPENCODE_SANDBOX_CPUS", "4")
+	t.Setenv("OPENCODE_SANDBOX_MEMORY", "8G")
+	t.Setenv("OPENCODE_SANDBOX_DIND", "true")
+	t.Setenv("AGENTS_SANDBOX_DIND", "true")
+
+	_, err := NewResolver(nil, configpaths.Get(), "")
+	if err == nil {
+		t.Fatal("NewResolver must reject every removed environment variable")
+	}
+	for _, want := range []string{
+		"OPENCODE_SANDBOX_CPUS", "AGENTS_SANDBOX_CPUS",
+		"OPENCODE_SANDBOX_MEMORY", "AGENTS_SANDBOX_MEMORY",
+		"OPENCODE_SANDBOX_DIND", "AGENTS_SANDBOX_DIND", "AGENTS_SANDBOX_DOCKER",
+	} {
+		if !strings.Contains(err.Error(), want) {
+			t.Errorf("error %q does not mention %q", err, want)
+		}
+	}
+}
+
+// TestResolverCanonicalCPUsEnvStillResolves is the control beside the removed
+// prefix: the canonical AGENTS_SANDBOX_ variable keeps working.
+func TestResolverCanonicalCPUsEnvStillResolves(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	t.Setenv("AGENTS_SANDBOX_CPUS", "4")
 
 	r, err := NewResolver(nil, configpaths.Get(), "")
 	if err != nil {
 		t.Fatalf("NewResolver: %v", err)
 	}
-	if r.cfg.CPUs != 6 {
-		t.Errorf("CPUs = %d; want 6 (legacy env still resolves)", r.cfg.CPUs)
-	}
-	if got := r.LegacyEnvVars(); !slices.Contains(got, "OPENCODE_SANDBOX_CPUS") {
-		t.Errorf("LegacyEnvVars = %v; want it to contain OPENCODE_SANDBOX_CPUS", got)
+	if r.cfg.CPUs != 4 {
+		t.Errorf("CPUs = %d; want 4 from AGENTS_SANDBOX_CPUS", r.cfg.CPUs)
 	}
 }
 
-func TestResolverAgentsEnvTakesPrecedenceOverLegacy(t *testing.T) {
+// TestResolverAllowsRemovedEnvOnlyOnAnnotatedCommands pins the containment
+// exception: only a command carrying AnnotationAllowsRemovedEnv may resolve with
+// a removed launcher env var present; an unannotated command, or one whose
+// annotation is not "true", still fails fast.
+func TestResolverAllowsRemovedEnvOnlyOnAnnotatedCommands(t *testing.T) {
 	configpathstest.WithMockConfigPaths(t)
-	t.Setenv("AGENTS_SANDBOX_CPUS", "7")
-	t.Setenv("OPENCODE_SANDBOX_CPUS", "6")
+	t.Setenv("OPENCODE_SANDBOX_CPUS", "4")
+	t.Setenv("AGENTS_SANDBOX_DIND", "true")
+
+	for _, tc := range []struct {
+		name    string
+		cmd     *cobra.Command
+		wantErr bool
+	}{
+		{
+			name:    "unannotated command fails",
+			cmd:     &cobra.Command{Use: "run"},
+			wantErr: true,
+		},
+		{
+			name: "annotated command resolves",
+			cmd: &cobra.Command{
+				Use:         "stop",
+				Annotations: map[string]string{AnnotationAllowsRemovedEnv: "true"},
+			},
+		},
+		{
+			name: "annotation that is not true does not exempt",
+			cmd: &cobra.Command{
+				Use:         "stop",
+				Annotations: map[string]string{AnnotationAllowsRemovedEnv: "false"},
+			},
+			wantErr: true,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			_, err := NewResolver(tc.cmd, configpaths.Get(), "")
+			if tc.wantErr {
+				if err == nil {
+					t.Fatal("NewResolver must reject a removed env var")
+				}
+				for _, want := range []string{"OPENCODE_SANDBOX_CPUS", "AGENTS_SANDBOX_DIND"} {
+					if !strings.Contains(err.Error(), want) {
+						t.Errorf("error %q does not mention %q", err, want)
+					}
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("NewResolver: %v", err)
+			}
+		})
+	}
+}
+
+// TestResolverContainmentRequiresExplicitAgentForRemovedAgentSelector pins that a
+// containment command does not silently use the default agent when the removed
+// OPENCODE_SANDBOX_AGENT selected another VM: it refuses unless a canonical env
+// selector or an explicit --agent flag is present.
+func TestResolverContainmentRequiresExplicitAgentForRemovedAgentSelector(t *testing.T) {
+	annotatedStopCmd := func() *cobra.Command {
+		return &cobra.Command{
+			Use:         "stop",
+			Annotations: map[string]string{AnnotationAllowsRemovedEnv: "true"},
+		}
+	}
+
+	t.Run("removed agent without an explicit selector fails", func(t *testing.T) {
+		configpathstest.WithMockConfigPaths(t)
+		t.Setenv(envVarName(EnvPrefix, keyAgent), "")
+		t.Setenv(removedAgentEnvVar, "codex")
+
+		_, err := NewResolver(annotatedStopCmd(), configpaths.Get(), "")
+		if err == nil {
+			t.Fatal("NewResolver must reject the removed agent selector without an explicit selector")
+		}
+		for _, want := range []string{"OPENCODE_SANDBOX_AGENT", `--agent "codex"`} {
+			if !strings.Contains(err.Error(), want) {
+				t.Errorf("error %q does not mention %q", err, want)
+			}
+		}
+	})
+
+	t.Run("canonical agent selector wins", func(t *testing.T) {
+		configpathstest.WithMockConfigPaths(t)
+		t.Setenv(envVarName(EnvPrefix, keyAgent), "pi")
+		t.Setenv(removedAgentEnvVar, "codex")
+
+		r, err := NewResolver(annotatedStopCmd(), configpaths.Get(), "")
+		if err != nil {
+			t.Fatalf("NewResolver: %v", err)
+		}
+		if got := r.Agent(); got != "pi" {
+			t.Errorf("Agent() = %q, want the canonical pi selector", got)
+		}
+	})
+
+	t.Run("explicit agent flag wins", func(t *testing.T) {
+		configpathstest.WithMockConfigPaths(t)
+		t.Setenv(envVarName(EnvPrefix, keyAgent), "")
+		t.Setenv(removedAgentEnvVar, "codex")
+
+		cmd := annotatedStopCmd()
+		cmd.Flags().String(keyAgent, "opencode2", "")
+		if err := cmd.Flags().Set(keyAgent, "codex"); err != nil {
+			t.Fatalf("set --agent: %v", err)
+		}
+		r, err := NewResolver(cmd, configpaths.Get(), "")
+		if err != nil {
+			t.Fatalf("NewResolver: %v", err)
+		}
+		if got := r.Agent(); got != "codex" {
+			t.Errorf("Agent() = %q, want the explicit codex selector", got)
+		}
+	})
+
+	t.Run("empty explicit agent flag does not exempt", func(t *testing.T) {
+		configpathstest.WithMockConfigPaths(t)
+		t.Setenv(envVarName(EnvPrefix, keyAgent), "")
+		t.Setenv(removedAgentEnvVar, "codex")
+
+		cmd := annotatedStopCmd()
+		cmd.Flags().String(keyAgent, "opencode2", "")
+		if err := cmd.Flags().Set(keyAgent, ""); err != nil {
+			t.Fatalf("set --agent: %v", err)
+		}
+		if _, err := NewResolver(cmd, configpaths.Get(), ""); err == nil {
+			t.Fatal("an empty --agent must not satisfy the containment guard")
+		}
+	})
+
+	t.Run("empty explicit agent flag does not defer to the canonical selector", func(t *testing.T) {
+		configpathstest.WithMockConfigPaths(t)
+		t.Setenv(envVarName(EnvPrefix, keyAgent), "pi")
+		t.Setenv(removedAgentEnvVar, "codex")
+
+		cmd := annotatedStopCmd()
+		cmd.Flags().String(keyAgent, "opencode2", "")
+		if err := cmd.Flags().Set(keyAgent, ""); err != nil {
+			t.Fatalf("set --agent: %v", err)
+		}
+		if _, err := NewResolver(cmd, configpaths.Get(), ""); err == nil {
+			t.Fatal("an empty --agent must not fall through to the canonical selector")
+		}
+	})
+
+	t.Run("empty removed agent selector is ignored", func(t *testing.T) {
+		configpathstest.WithMockConfigPaths(t)
+		t.Setenv(envVarName(EnvPrefix, keyAgent), "")
+		t.Setenv(removedAgentEnvVar, "")
+
+		if _, err := NewResolver(annotatedStopCmd(), configpaths.Get(), ""); err != nil {
+			t.Fatalf("NewResolver: %v", err)
+		}
+	})
+}
+
+// TestResolverRejectsRemovedDindConfigKey pins that a launcher config file
+// still containing the removed dind key is rejected, naming docker. A null value
+// counts too: the key is present even though viper cannot see a value.
+func TestResolverRejectsRemovedDindConfigKey(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		content string
+	}{
+		{name: "true value", content: "dind: true\n"},
+		{name: "null value", content: "dind:\n"},
+		{name: "explicit null", content: "dind: null\n"},
+		{name: "empty map", content: "dind: {}\n"},
+		{name: "nested map", content: "dind:\n  enabled: true\n"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			configpathstest.WithMockConfigPaths(t)
+			testutil.WriteFile(t, configpaths.Get().UserConfigDir(), "config.yaml", tc.content)
+
+			_, err := NewResolver(nil, configpaths.Get(), "")
+			if err == nil {
+				t.Fatal("NewResolver must reject the removed dind config key")
+			}
+			for _, want := range []string{"dind", "docker"} {
+				if !strings.Contains(err.Error(), want) {
+					t.Errorf("error %q does not mention %q", err, want)
+				}
+			}
+		})
+	}
+}
+
+// TestResolverAllowsRemovedDindKeyOnAnnotatedCommand pins the containment
+// exception for the removed config key: an annotated stop/kill command resolves
+// even when a config file still sets dind, so the VM stays stoppable.
+func TestResolverAllowsRemovedDindKeyOnAnnotatedCommand(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	testutil.WriteFile(t, configpaths.Get().UserConfigDir(), "config.yaml", "dind:\n  enabled: true\n")
+	cmd := &cobra.Command{
+		Use:         "stop",
+		Annotations: map[string]string{AnnotationAllowsRemovedEnv: "true"},
+	}
+
+	if _, err := NewResolver(cmd, configpaths.Get(), ""); err != nil {
+		t.Fatalf("NewResolver on an annotated command must tolerate the removed dind key: %v", err)
+	}
+}
+
+// TestResolverAcceptsDockerConfigKey is the control beside the removed dind
+// key: docker remains a valid config key.
+func TestResolverAcceptsDockerConfigKey(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	testutil.WriteYAML(t, configpaths.Get().UserConfigDir(), "config.yaml", map[string]any{"docker": true})
 
 	r, err := NewResolver(nil, configpaths.Get(), "")
 	if err != nil {
 		t.Fatalf("NewResolver: %v", err)
 	}
-	if r.cfg.CPUs != 7 {
-		t.Errorf("CPUs = %d; want 7 (AGENTS_ wins over legacy)", r.cfg.CPUs)
-	}
-	if got := r.LegacyEnvVars(); len(got) != 0 {
-		t.Errorf("LegacyEnvVars = %v; want none when the new prefix is set", got)
+	if !r.Config().Docker {
+		t.Error("Config().Docker = false, want true from the docker config key")
 	}
 }
 
@@ -414,72 +645,6 @@ func TestResolverProvisionHostConfigDefaultsOff(t *testing.T) {
 	}
 	if r.ProvisionHostConfig() {
 		t.Error("ProvisionHostConfig() = true, want the default false")
-	}
-}
-
-// TestNewResolverResolvesDockerAgainstTheDindAlias pins how the deprecated
-// dind config key meets the docker sources: without any source docker is off,
-// and an explicit docker env value or --docker flag beats `dind: true` and
-// reports no legacy alias. Whenever the dind key decides (`dind: false`, or
-// `dind: true` with --docker unset), it is reported as the alias used.
-func TestNewResolverResolvesDockerAgainstTheDindAlias(t *testing.T) {
-	cases := []struct {
-		name      string
-		dind      any // nil: no dind key
-		env       string
-		flag      []string // nil: no --docker flag defined
-		wantOn    bool
-		wantAlias string
-	}{
-		{name: "no source"},
-		{name: "dind false", dind: false, wantAlias: "the dind config key"},
-		{name: "docker env false beats dind true", dind: true, env: "false"},
-		{name: "--docker beats dind", dind: true, flag: []string{"--" + KeyDocker}, wantOn: true},
-		{
-			name:      "unset --docker leaves dind",
-			dind:      true,
-			flag:      []string{},
-			wantOn:    true,
-			wantAlias: "the dind config key",
-		},
-	}
-	for _, tc := range cases {
-		t.Run(tc.name, func(t *testing.T) {
-			configpathstest.WithMockConfigPaths(t)
-			if tc.dind != nil {
-				testutil.WriteYAML(
-					t,
-					configpaths.Get().ProjectConfigDir(),
-					"config.yaml",
-					map[string]any{"dind": tc.dind},
-				)
-			}
-			if tc.env != "" {
-				t.Setenv("AGENTS_SANDBOX_DOCKER", tc.env)
-			}
-			var root *cobra.Command
-			if tc.flag != nil {
-				root = &cobra.Command{Use: "root"}
-				root.PersistentFlags().Bool(KeyDocker, false, "")
-				if err := root.ParseFlags(tc.flag); err != nil {
-					t.Fatalf("ParseFlags: %v", err)
-				}
-			}
-
-			r, err := NewResolver(root, configpaths.Get(), "some-slug")
-			if err != nil {
-				t.Fatalf("NewResolver: %v", err)
-			}
-			if r.Config().Docker != tc.wantOn || r.DockerLegacyAlias() != tc.wantAlias {
-				t.Errorf(
-					"docker %v, alias %q; want %v, %q",
-					r.Config().Docker,
-					r.DockerLegacyAlias(),
-					tc.wantOn,
-					tc.wantAlias,
-				)
-			}
-		})
 	}
 }
 
@@ -1523,61 +1688,10 @@ func TestDockerFromConfig(t *testing.T) {
 	if !r.Config().Docker {
 		t.Error("Config().Docker = false, want true from config")
 	}
-	if r.DockerLegacyAlias() != "" {
-		t.Errorf("DockerLegacyAlias() = %q, want empty for the canonical key", r.DockerLegacyAlias())
-	}
-}
-
-// TestDindConfigAlias verifies the deprecated dind config key still enables
-// docker and is surfaced as a legacy alias for a one-time warning.
-func TestDindConfigAlias(t *testing.T) {
-	configpathstest.WithMockConfigPaths(t)
-	if err := os.MkdirAll(configpaths.Get().ProjectConfigDir(), 0o755); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(
-		filepath.Join(configpaths.Get().ProjectConfigDir(), "config.yaml"),
-		[]byte("dind: true\n"),
-		0o600,
-	); err != nil {
-		t.Fatal(err)
-	}
-	r, err := NewResolver(nil, configpaths.Get(), "some-slug")
-	if err != nil {
-		t.Fatalf("NewResolver: %v", err)
-	}
-	if !r.Config().Docker {
-		t.Error("Config().Docker = false, want true from the deprecated dind key")
-	}
-	if got := r.DockerLegacyAlias(); got != "the dind config key" {
-		t.Errorf("DockerLegacyAlias() = %q, want the dind config key", got)
-	}
-}
-
-// TestDockerConfigWinsOverDindAlias verifies the canonical key has precedence.
-func TestDockerConfigWinsOverDindAlias(t *testing.T) {
-	configpathstest.WithMockConfigPaths(t)
-	if err := os.MkdirAll(configpaths.Get().ProjectConfigDir(), 0o755); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(
-		filepath.Join(configpaths.Get().ProjectConfigDir(), "config.yaml"),
-		[]byte("docker: false\ndind: true\n"),
-		0o600,
-	); err != nil {
-		t.Fatal(err)
-	}
-	r, err := NewResolver(nil, configpaths.Get(), "some-slug")
-	if err != nil {
-		t.Fatalf("NewResolver: %v", err)
-	}
-	if r.Config().Docker {
-		t.Error("Config().Docker = true, want the canonical docker key to win")
-	}
 }
 
 // TestDockerExplicitFromEnv verifies AGENTS_SANDBOX_DOCKER marks docker as
-// explicitly set, so the deprecated dind alias is not surfaced.
+// explicitly set.
 func TestDockerExplicitFromEnv(t *testing.T) {
 	configpathstest.WithMockConfigPaths(t)
 	t.Setenv("AGENTS_SANDBOX_DOCKER", "true")
@@ -1587,34 +1701,6 @@ func TestDockerExplicitFromEnv(t *testing.T) {
 	}
 	if !r.Config().Docker {
 		t.Error("Config().Docker = false, want true from AGENTS_SANDBOX_DOCKER")
-	}
-	if r.DockerLegacyAlias() != "" {
-		t.Errorf("DockerLegacyAlias() = %q, want empty when docker is explicit", r.DockerLegacyAlias())
-	}
-}
-
-// TestDockerExplicitFromLegacyEnv verifies the deprecated OPENCODE_SANDBOX_
-// prefix is surfaced as explicit too, so a legacy value overrides a project
-// Dockerfile in both directions instead of being read by viper then ignored.
-func TestDockerExplicitFromLegacyEnv(t *testing.T) {
-	for _, value := range []string{"true", "false"} {
-		t.Run(value, func(t *testing.T) {
-			configpathstest.WithMockConfigPaths(t)
-			t.Setenv("OPENCODE_SANDBOX_DOCKER", value)
-			r, err := NewResolver(nil, configpaths.Get(), "some-slug")
-			if err != nil {
-				t.Fatalf("NewResolver: %v", err)
-			}
-			if !r.Config().DockerExplicit() {
-				t.Error("Config().DockerExplicit() = false, want true from OPENCODE_SANDBOX_DOCKER")
-			}
-			if got, want := r.Config().Docker, value == "true"; got != want {
-				t.Errorf("Config().Docker = %v, want %v from OPENCODE_SANDBOX_DOCKER", got, want)
-			}
-			if r.DockerLegacyAlias() != "" {
-				t.Errorf("DockerLegacyAlias() = %q, want empty when docker is explicit", r.DockerLegacyAlias())
-			}
-		})
 	}
 }
 
@@ -1634,9 +1720,6 @@ func TestDockerExplicitFromFlag(t *testing.T) {
 	if !r.Config().Docker {
 		t.Error("Config().Docker = false, want true from --docker")
 	}
-	if r.DockerLegacyAlias() != "" {
-		t.Errorf("DockerLegacyAlias() = %q, want empty for the --docker flag", r.DockerLegacyAlias())
-	}
 }
 
 func TestDockerExplicit(t *testing.T) {
@@ -1653,16 +1736,6 @@ func TestDockerExplicit(t *testing.T) {
 			t.Error("docker key false must resolve off")
 		}
 	})
-	t.Run("dind config key", func(t *testing.T) {
-		writeUserConfig(t, map[string]any{"dind": false})
-		r, err := NewResolver(nil, configpaths.Get(), "")
-		if err != nil {
-			t.Fatalf("NewResolver: %v", err)
-		}
-		if !r.Config().DockerExplicit() {
-			t.Error("dind key present must be explicit")
-		}
-	})
 	t.Run("nothing set", func(t *testing.T) {
 		configpathstest.WithMockConfigPaths(t)
 		r, err := NewResolver(nil, configpaths.Get(), "")
@@ -1673,51 +1746,6 @@ func TestDockerExplicit(t *testing.T) {
 			t.Error("no docker source must not be explicit")
 		}
 	})
-	t.Run("dind env", func(t *testing.T) {
-		configpathstest.WithMockConfigPaths(t)
-		t.Setenv("AGENTS_SANDBOX_DIND", "true")
-		r, err := NewResolver(nil, configpaths.Get(), "")
-		if err != nil {
-			t.Fatalf("NewResolver: %v", err)
-		}
-		if !r.Config().DockerExplicit() {
-			t.Error("AGENTS_SANDBOX_DIND must be explicit")
-		}
-	})
-}
-
-// TestDindFromEnvAlias verifies AGENTS_SANDBOX_DIND enables docker and is
-// reported as the deprecated source.
-func TestDindFromEnvAlias(t *testing.T) {
-	configpathstest.WithMockConfigPaths(t)
-	t.Setenv("AGENTS_SANDBOX_DIND", "true")
-	r, err := NewResolver(nil, configpaths.Get(), "some-slug")
-	if err != nil {
-		t.Fatalf("NewResolver: %v", err)
-	}
-	if !r.Config().Docker {
-		t.Error("Config().Docker = false, want true from AGENTS_SANDBOX_DIND")
-	}
-	if got := r.DockerLegacyAlias(); got != "AGENTS_SANDBOX_DIND" {
-		t.Errorf("DockerLegacyAlias() = %q, want AGENTS_SANDBOX_DIND", got)
-	}
-}
-
-// TestDindFromLegacyEnvAlias verifies the deprecated OPENCODE_SANDBOX_DIND
-// prefix enables docker and is reported with the generic dind source name.
-func TestDindFromLegacyEnvAlias(t *testing.T) {
-	configpathstest.WithMockConfigPaths(t)
-	t.Setenv("OPENCODE_SANDBOX_DIND", "true")
-	r, err := NewResolver(nil, configpaths.Get(), "some-slug")
-	if err != nil {
-		t.Fatalf("NewResolver: %v", err)
-	}
-	if !r.Config().Docker {
-		t.Error("Config().Docker = false, want true from OPENCODE_SANDBOX_DIND")
-	}
-	if got := r.DockerLegacyAlias(); got != "dind" {
-		t.Errorf("DockerLegacyAlias() = %q, want the generic dind source for the legacy env prefix", got)
-	}
 }
 
 func TestPerSlugConfigPrecedence(t *testing.T) {
@@ -1883,24 +1911,6 @@ func TestResolverNotifyDottedEnvVars(t *testing.T) {
 	}
 	if cfg.OnInput || cfg.OnDone || cfg.OnError {
 		t.Errorf("triggers = input:%v done:%v error:%v, want all false from env", cfg.OnInput, cfg.OnDone, cfg.OnError)
-	}
-}
-
-// The deprecated OPENCODE_SANDBOX_ prefix is bound for the notify dotted keys
-// too, and surfaced as a legacy variable in effect.
-func TestResolverNotifyLegacyEnvVars(t *testing.T) {
-	configpathstest.WithMockConfigPaths(t)
-	t.Setenv("OPENCODE_SANDBOX_NOTIFY_AUDIO", "bell")
-
-	r, err := NewResolver(nil, configpaths.Get(), "")
-	if err != nil {
-		t.Fatalf("NewResolver: %v", err)
-	}
-	if got := resolverNotify(r).Audio; got != notify.AudioBell {
-		t.Errorf("Audio = %q, want bell from OPENCODE_SANDBOX_NOTIFY_AUDIO", got)
-	}
-	if got := r.LegacyEnvVars(); !slices.Contains(got, "OPENCODE_SANDBOX_NOTIFY_AUDIO") {
-		t.Errorf("LegacyEnvVars = %v, want it to contain OPENCODE_SANDBOX_NOTIFY_AUDIO", got)
 	}
 }
 

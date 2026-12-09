@@ -5,7 +5,9 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"regexp"
 	"strings"
+	"syscall"
 	"time"
 
 	"github.com/inoio/agents-sandbox/internal/agent"
@@ -14,6 +16,11 @@ import (
 
 // serveOnlyURLPrefix introduces the launcher's serve-only connect line.
 const serveOnlyURLPrefix = "Connect a client to: "
+
+// serveOnlyDrainGrace bounds the wait for the output a stopped launcher wrote
+// just before exiting.
+// gomutants:disable-next-line INTEGER_DECREMENT,INTEGER_INCREMENT,ARITHMETIC_BASE reason="a flush ceiling, not a contract; the read loop usually ends at the exit"
+const serveOnlyDrainGrace = 2 * time.Second
 
 // serveOnlyProbeTimeout bounds the host's probe of the published port.
 // gomutants:disable-next-line INTEGER_DECREMENT,INTEGER_INCREMENT,ARITHMETIC_BASE reason="a probe ceiling against a loopback port, not a contract; the daemon answers immediately"
@@ -97,44 +104,160 @@ func StepAssertServeURLReachable() Step {
 		if c.ServeURL == "" {
 			return errors.New("no serve-only URL on the context; wait for it first")
 		}
-		client := &http.Client{
-			Timeout: serveOnlyProbeTimeout,
-			//testenv:allow the serve-only probe dials the launcher's own loopback binding
-			Transport: &http.Transport{Proxy: nil},
-		}
-		ctx, cancel := context.WithTimeout(context.Background(), serveOnlyProbeTimeout)
-		defer cancel()
-		request, err := http.NewRequestWithContext(ctx, http.MethodGet, c.ServeURL, nil)
+		status, err := probeServeURL(c.ServeURL, nil)
 		if err != nil {
-			return fmt.Errorf("build the probe for %s: %w", c.ServeURL, err)
+			return err
 		}
-		response, err := client.Do(request)
-		if err != nil {
-			return fmt.Errorf("probing %s from the host: %w", c.ServeURL, err)
-		}
-		defer func() { _ = response.Body.Close() }()
-		c.TB.Logf("serve-only probe %s answered %d", c.ServeURL, response.StatusCode)
+		c.TB.Logf("serve-only probe %s answered %d", c.ServeURL, status)
 		return nil
 	}})
 }
 
-// StepStopServeOnly stops a serve-only run with the key its own message offers a
-// terminal stdin (Ctrl-D) and waits for the launcher to exit 0.
-func StepStopServeOnly() Step {
-	return Step{Name: "the user stops serving and the launcher exits 0", Run: func(c *Context) error {
+// serveAuthProbePath is the opencode2 daemon's server-info route, which its
+// basic auth guards; the launcher's own health probe reads it too.
+const serveAuthProbePath = "/api/info"
+
+// serveCredentialPattern matches the credential a mandatory-auth hint names.
+var serveCredentialPattern = regexp.MustCompile(`user "([^"]+)" with password "([^"]+)"`)
+
+// serveCredential is a basic-auth credential the serve-only message names.
+type serveCredential struct {
+	user     string
+	password string
+}
+
+// serveCredentialIn returns the credential the serve-only output names, read
+// from the ANSI-stripped output as a client's user would copy it.
+func serveCredentialIn(output string) (serveCredential, error) {
+	match := serveCredentialPattern.FindStringSubmatch(driver.StripANSI([]byte(output)))
+	if match == nil {
+		return serveCredential{}, errors.New("the serve-only message names no basic-auth credential")
+	}
+	return serveCredential{user: match[1], password: match[2]}, nil
+}
+
+// StepAssertServeURLRequiresAuth checks the published daemon's basic auth from
+// the host: a request without a credential is refused with 401, and one with
+// the credential the launcher's message names is answered with 200, so the
+// message hands a client exactly what the daemon accepts.
+func StepAssertServeURLRequiresAuth() Step {
+	return AsCheck(Step{
+		Name: "the serve-only URL refuses a client without the printed credential and accepts it",
+		Run: func(c *Context) error {
+			ses, err := session(c)
+			if err != nil {
+				return err
+			}
+			credential, err := serveCredentialIn(string(ses.Output()))
+			if err != nil {
+				return err
+			}
+			return checkServeAuth(c.ServeURL+serveAuthProbePath, credential)
+		},
+	})
+}
+
+// checkServeAuth probes url without and with credential and requires a 401 and
+// then a 200.
+func checkServeAuth(url string, credential serveCredential) error {
+	status, err := probeServeURL(url, nil)
+	if err != nil {
+		return err
+	}
+	if status != http.StatusUnauthorized {
+		return fmt.Errorf("%s without a credential answered %d, want %d", url, status, http.StatusUnauthorized)
+	}
+	status, err = probeServeURL(url, &credential)
+	if err != nil {
+		return err
+	}
+	if status != http.StatusOK {
+		return fmt.Errorf("%s with the printed credential answered %d, want %d", url, status, http.StatusOK)
+	}
+	return nil
+}
+
+// probeServeURL requests url from the host, with credential as basic auth when
+// it is non-nil, and returns the answer's status.
+func probeServeURL(url string, credential *serveCredential) (int, error) {
+	client := &http.Client{
+		Timeout: serveOnlyProbeTimeout,
+		//testenv:allow the serve-only probe dials the launcher's own loopback binding
+		Transport: &http.Transport{Proxy: nil},
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), serveOnlyProbeTimeout)
+	defer cancel()
+	request, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
+	if err != nil {
+		// gomutants:disable-next-line INTEGER_DECREMENT,INTEGER_INCREMENT reason="the status is not read when the error is set"
+		return 0, fmt.Errorf("build the probe for %s: %w", url, err)
+	}
+	if credential != nil {
+		request.SetBasicAuth(credential.user, credential.password)
+	}
+	response, err := client.Do(request)
+	if err != nil {
+		// gomutants:disable-next-line INTEGER_DECREMENT,INTEGER_INCREMENT reason="the status is not read when the error is set"
+		return 0, fmt.Errorf("probing %s from the host: %w", url, err)
+	}
+	_ = response.Body.Close()
+	return response.StatusCode, nil
+}
+
+// serveStop is one way a user or a supervisor stops a serve-only run.
+type serveStop struct {
+	// name completes the step name: "the user stops serving <name>".
+	name string
+	stop func(*driver.Session) error
+}
+
+var (
+	// serveStopCtrlD is the key the serve-only message offers a terminal stdin.
+	serveStopCtrlD = serveStop{name: "with Ctrl-D", stop: func(ses *driver.Session) error {
+		return ses.Write([]byte{driver.CtrlD})
+	}}
+	// serveStopCtrlC is the interrupt key, which the terminal turns into a
+	// SIGINT to the launcher's process group.
+	serveStopCtrlC = serveStop{name: "with Ctrl-C", stop: func(ses *driver.Session) error {
+		return ses.Write([]byte{driver.CtrlC})
+	}}
+	// serveStopSIGTERM is a supervisor's stop: SIGTERM to the launcher alone.
+	serveStopSIGTERM = serveStop{name: "with SIGTERM", stop: func(ses *driver.Session) error {
+		return ses.Signal(syscall.SIGTERM)
+	}}
+)
+
+// reapFailedWarning starts the warning the launcher prints when its teardown
+// cannot reap the VM it served from.
+const reapFailedWarning = "reap failed"
+
+// StepStopServeOnly stops a serve-only run the way stop names and waits for the
+// launcher to exit 0: every documented stop tears the run down cleanly. The run
+// must still be serving when the stop is sent, so an exit of its own does not
+// pass for the stop's, and the teardown must not warn that it failed to reap.
+func StepStopServeOnly(stop serveStop) Step {
+	return Step{Name: "the user stops serving " + stop.name + " and the launcher exits 0", Run: func(c *Context) error {
 		ses, err := session(c)
 		if err != nil {
 			return err
 		}
-		if err = ses.Write([]byte{driver.CtrlD}); err != nil {
-			return fmt.Errorf("stop the serve-only run: %w", err)
+		if ses.HasExited() {
+			return fmt.Errorf("the serve-only run exited (%s) before the stop %s", ses.ExitStatus(), stop.name)
+		}
+		if err = stop.stop(ses); err != nil {
+			return fmt.Errorf("stop the serve-only run %s: %w", stop.name, err)
 		}
 		code, err := ses.WaitExit(scaled(stubTurnTimeout))
 		if err != nil {
 			return err
 		}
 		if code != 0 {
-			return fmt.Errorf("the launcher exited %d, want 0", code)
+			return fmt.Errorf("the launcher exited %d after a stop %s, want 0", code, stop.name)
+		}
+		// gomutants:disable-next-line STATEMENT_REMOVE reason="the flush races the exit: the read loop usually ends with it, so a test cannot tell a drained from an undrained output"
+		ses.DrainOutput(scaled(serveOnlyDrainGrace))
+		if strings.Contains(driver.MarkerText(string(ses.Output())), driver.MarkerText(reapFailedWarning)) {
+			return fmt.Errorf("the stop %s left a reap failure: %s", stop.name, ses.OutputTail())
 		}
 		return nil
 	}}

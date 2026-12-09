@@ -112,6 +112,82 @@ func assertSpinnerHas(t *testing.T, ui *termiotest.Mock, msg string) {
 	t.Errorf("expected SpinnerCall %q; got: %v", msg, ui.SpinnerCalls)
 }
 
+// TestStopKillAllowRemovedLauncherEnv pins the containment exception at the CLI:
+// stop and kill stay usable while a removed launcher environment variable is
+// present, so an already-running VM can still be stopped or killed.
+func TestStopKillAllowRemovedLauncherEnv(t *testing.T) {
+	t.Setenv("OPENCODE_SANDBOX_CPUS", "4")
+	t.Setenv("AGENTS_SANDBOX_DIND", "true")
+
+	for _, tc := range []struct {
+		cmd        string
+		infoPrefix string
+	}{
+		{cmdStop, "stopped project VM: "},
+		{cmdKill, "killed project VM: "},
+	} {
+		t.Run(tc.cmd, func(t *testing.T) {
+			initTestProjectDir(t)
+			cmd, ui := setupStopKillConfig(t, []string{tc.cmd}, func(m *msbtest.MockMsbClient) {
+				m.SetGotSandbox(&msbtest.MockSandboxHandle{Status_: sandboxmsb.SandboxStatusRunning})
+			})
+			testutil.WriteYAML(t, configpaths.Get().UserConfigDir(), "config.yaml", map[string]any{"dind": true})
+
+			if err := cmd.Execute(); err != nil {
+				t.Fatalf("unexpected error: %v", err)
+			}
+			assertInfoHasPrefix(t, ui, tc.infoPrefix)
+		})
+	}
+}
+
+// TestStopKillRequireExplicitAgentForRemovedAgentSelector pins that the
+// containment commands do not silently target the default agent when the removed
+// OPENCODE_SANDBOX_AGENT selected another VM: they refuse without an explicit
+// --agent, and succeed with it.
+func TestStopKillRequireExplicitAgentForRemovedAgentSelector(t *testing.T) {
+	t.Setenv("AGENTS_SANDBOX_AGENT", "")
+	t.Setenv("OPENCODE_SANDBOX_AGENT", "codex")
+
+	for _, tc := range []struct {
+		command    string
+		infoPrefix string
+	}{
+		{cmdStop, "stopped project VM: "},
+		{cmdKill, "killed project VM: "},
+	} {
+		t.Run(tc.command+" refuses without --agent", func(t *testing.T) {
+			cmd, _ := setupStopKillConfig(t, []string{tc.command}, nil)
+
+			err := cmd.Execute()
+			if err == nil {
+				t.Fatal("expected the removed agent selector to require --agent")
+			}
+			assertErrContains(t, err, `--agent "codex"`)
+		})
+
+		t.Run(tc.command+" refuses an empty --agent even with the canonical selector", func(t *testing.T) {
+			t.Setenv("AGENTS_SANDBOX_AGENT", "pi")
+			cmd, _ := setupStopKillConfig(t, []string{tc.command, "--agent", ""}, nil)
+
+			err := cmd.Execute()
+			if err == nil {
+				t.Fatal("expected an empty --agent to keep the removed agent selector guard")
+			}
+			assertErrContains(t, err, `--agent "codex"`)
+		})
+
+		t.Run(tc.command+" accepts an explicit --agent", func(t *testing.T) {
+			initTestProjectDir(t)
+			ui := runStopKill(t, []string{tc.command, "--agent", "codex"}, func(m *msbtest.MockMsbClient) {
+				m.SetGotSandbox(&msbtest.MockSandboxHandle{Status_: sandboxmsb.SandboxStatusRunning})
+			})
+
+			assertInfoHasPrefix(t, ui, tc.infoPrefix)
+		})
+	}
+}
+
 func TestStopKillLifecycle(t *testing.T) {
 	t.Run("no project VM found", func(t *testing.T) {
 		for _, tc := range []struct {

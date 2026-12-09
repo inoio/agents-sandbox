@@ -34,4 +34,4 @@ Subindexes:
 - `cmd/` — the Cobra CLI entry point, command wiring, and output renderers; see the [cmd subindex](cmd.md).
 - `internal/` — the core packages outside `internal/sandbox`; see the [internal subindex](internal.md).
 - `internal/sandbox/` — VM lifecycle, docker, image, msb, volumes, pruning, sessions, state; see the [sandbox subindex](sandbox.md).
-- `scripts/`, `spike/`, `test/`, `ci/`, `docs/`, `Formula/`, `.github/`, `.agents-sandbox/`, `.agents/skills/` — maintenance scripts, CI gates and their Go harnesses, the docs site, Homebrew, the dev-VM image, and the repo skills; see the [tooling subindex](tooling.md).
+- `scripts/`, `test/`, `ci/`, `docs/`, `Formula/`, `.github/`, `.agents-sandbox/`, `.agents/skills/` — maintenance scripts, CI gates and their Go harnesses, the docs site, Homebrew, the dev-VM image, and the repo skills; see the [tooling subindex](tooling.md).

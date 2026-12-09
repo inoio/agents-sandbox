@@ -30,10 +30,10 @@ terminal, the un-explained session death) rather than leaving the user to diagno
   choice.
   This path triggers on **desired-vs-live config drift**, never on a limit actually being hit.
 - **The serve daemon and dockerd are re-ensured on every run** (`vm.SetUpSandbox` →
-  `ensureDaemon`/`startDockerdIfPresent`), so a daemon that died while detached is already
+  `detached.EnsureDaemon`/`detached.StartDockerdIfPresent`), so a daemon that died while detached is already
   relaunched at next launch. The gap is the *reason* and any in-session handling.
 - **The interactive harness is an attached exec**: `session.runAttach` →
-  `sb.AttachWith(ctx, "/bin/bash", ["-l","-c","opencode attach …"])`. The host terminal's raw
+  `sb.AttachWith(ctx, <resolved login shell>, ["-l","-c","opencode attach …"])`. The host terminal's raw
   mode is owned by the SDK's Rust `attach` for the duration of the call.
 - **Limits are not observable to the launcher today.** The launcher's `msb.Sandbox` and
   `msb.SandboxHandle` seam interfaces declare neither `Metrics` nor `Logs`, although the pinned
@@ -58,7 +58,7 @@ terminal, the un-explained session death) rather than leaving the user to diagno
 ## Non-goals
 
 - **The huh prompt backend.** Building on `termio.Prompter` is in scope; implementing the
-  deferred `OPENCODE_SANDBOX_PROMPT` backend (`specs/architecture/termio-ui.md`) is not. The prompt
+  deferred `AGENTS_SANDBOX_PROMPT` backend (`specs/architecture/termio-ui.md`) is not. The prompt
   must be implementable with the existing line backend (`Select`/`Input`).
 - **Auto-raising during a session.** The watcher observes; it never modifies resources
   mid-session. A user-opt-in auto-raise is a possible later addition.
@@ -249,8 +249,7 @@ pressure, and re-arming on the ratio alone would re-offer every launch.)
   (`Config.dockerSource`). Keys are matched **case-insensitively**, mirroring viper's resolution:
   a file spelling `Memory:` sets the effective `memory` and is the owner, and the in-place edit
   replaces that key's value while preserving the user's spelling.
-- **A non-file source wins.** If `memory` is supplied by env (`AGENTS_SANDBOX_MEMORY`, or the
-  deprecated `OPENCODE_SANDBOX_MEMORY` alias) or a flag, a persisted config value cannot take
+- **A non-file source wins.** If `memory` is supplied by env (`AGENTS_SANDBOX_MEMORY`) or a flag, a persisted config value cannot take
   effect. In that case, tell the user the value comes from a higher-precedence source instead of
   prompting, do not write a shadowed file value, and count the hit as answered. An accepted raise
   names the value and the config directory it was written to.
@@ -358,15 +357,14 @@ These are the author's calls, not user decisions; a builder may follow them as w
   OOM line, a second read up to it (no tail limit) supplies the boot start. Without a boot start or
   an uptime prefix, the entry timestamp stands in.
 - **env/flag provenance.** Reuse the derived key registry's env-var name (see
-  `specs/configuration/config-keys.md`) — which includes the deprecated `OPENCODE_SANDBOX_` alias bound
-  for the same key — plus whether the key's own flag was set explicitly
+  `specs/configuration/config-keys.md`) plus whether the key's own flag was set explicitly
   (`options.RunOptions.ExplicitFlags`, recorded by `runoptions.Build` for `--memory`,
   `--disk-size`, `--workspace-quota` and `--tmp-size`); when either supplies the key, do not
   write a shadowed config value and tell the user the source. `resourceproposal.PersistSetting`
   and `ShadowSource` apply this to every limit key.
 - **Detection scope.** The watcher + post-attach handling live in the shared attach path so both
   `Run` and `Shell` get them. The detached serve-daemon death is handled at the `SetUpSandbox` /
-  `ensureDaemon` re-ensure (next launch, via marker + log), not by a second watcher.
+  `detached.EnsureDaemon` re-ensure (next launch, via marker + log), not by a second watcher.
   `--serve-only` (no attach) is next-launch only.
 - **Timing.** Post-attach detection, the prompt, and the marker write run inside `runAttach`'s
   closure, before `withClientSession` releases the lease and reaps, so the VM is still alive and

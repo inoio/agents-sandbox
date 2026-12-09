@@ -14,8 +14,10 @@ import (
 )
 
 // projectImageOperation ensures or builds the runner image for the adopted
-// project key.
-type projectImageOperation func(ctx context.Context, key state.Key) (image.ImageInfo, error)
+// project key. bindRoot is the host directory bound at /workspace, which the
+// image build needs so a configured CA file inside the agent-writable tree is
+// rejected.
+type projectImageOperation func(ctx context.Context, key state.Key, bindRoot string) (image.ImageInfo, error)
 
 // adoptAndPrepareImage resolves the project identity, adopts a legacy one like
 // PrepareSandbox does, runs the caller's image operation for the adopted key,
@@ -48,7 +50,7 @@ func adoptAndPrepareImage(
 	if dryRun {
 		return key, image.ImageInfo{}, nil
 	}
-	info, err := prepareImage(ctx, key)
+	info, err := prepareImage(ctx, key, identity.BindRoot)
 	if err != nil {
 		return state.Key{}, image.ImageInfo{}, err
 	}

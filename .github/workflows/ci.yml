@@ -164,6 +164,10 @@ jobs:
       # stay on their moving major tag.
       - uses: golangci/golangci-lint-action@ba0d7d2ec06a0ea1cb5fa41b2e4a3ab91d21278a # v9
         if: ${{ github.event_name == 'merge_group' || needs.changes.outputs.exec != 'false' }}
+        # Keep in sync with the Makefile's GOFLAGS_TRIMPATH: the lint step must
+        # use the same cache variant as `make compile-all` and the test jobs.
+        env:
+          GOFLAGS: -trimpath
         with:
           version: v2.15
           # Include the integration, msb, and microsandbox_ffi_path build-tagged
@@ -710,7 +714,7 @@ jobs:
           cat checksums.txt
 
       - name: Create GitHub Release
-        uses: softprops/action-gh-release@8a0cd651e5b2365bd640854a3fa5dfc70e4875f3 # v3
+        uses: softprops/action-gh-release@88b783939ccdbabad21b9a37510aed7fad5f2e60 # v3
         with:
           tag_name: ${{ github.ref_name }}
           name: "agents-sandbox ${{ github.ref_name }}"

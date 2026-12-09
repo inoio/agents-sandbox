@@ -15,6 +15,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -450,6 +451,42 @@ func TestStubAnswersAnUndecodableTurnWithBadRequest(t *testing.T) {
 	requests := provider.Requests()
 	if len(requests) != 1 || requests[0].DecodeError == "" || servedTurn(requests) {
 		t.Errorf("requests = %+v, want one recorded with its decode error and not a turn", requests)
+	}
+}
+
+func TestStubFailsTheNextTurnOnceWhenScripted(t *testing.T) {
+	provider := startTestStub(t)
+	provider.ScriptTurnFailure()
+
+	side := postChat(t, provider, `{"model":"stub-title","messages":[{"role":"user","content":"title"}]}`)
+	failed := postChat(t, provider, `{"model":"stub","tools":[{}],"messages":[{"role":"user","content":"hello"}]}`)
+	answered := postChat(t, provider, `{"model":"stub","tools":[{}],"messages":[{"role":"user","content":"again"}]}`)
+
+	if side.StatusCode != http.StatusOK {
+		t.Errorf("side request status = %d, want 200: a side request does not take the failure", side.StatusCode)
+	}
+	if failed.StatusCode != http.StatusBadRequest {
+		t.Errorf("scripted turn status = %d, want 400, which a client does not retry", failed.StatusCode)
+	}
+	if contentType := failed.Header.Get("Content-Type"); contentType != "application/json" {
+		t.Errorf("scripted turn Content-Type = %q, want application/json", contentType)
+	}
+	var failure struct {
+		Error struct {
+			Message string `json:"message"`
+		} `json:"error"`
+	}
+	if err := json.NewDecoder(failed.Body).Decode(&failure); err != nil || failure.Error.Message == "" {
+		t.Errorf("scripted turn body = %+v (%v), want an OpenAI-shaped error with a message", failure, err)
+	}
+	if answered.StatusCode != http.StatusOK {
+		t.Errorf("turn after the failure status = %d, want 200: the failure is armed once", answered.StatusCode)
+	}
+	if replies := provider.Replies(); !slices.Equal(replies, []string{stubReply(1)}) {
+		t.Errorf("replies = %v, want only the turn after the failure answered", replies)
+	}
+	if turns := countTurns(provider.Requests()); turns != 2 {
+		t.Errorf("turns = %d, want the failed turn recorded as one of two", turns)
 	}
 }
 

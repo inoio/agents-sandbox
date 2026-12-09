@@ -1,6 +1,6 @@
 ---
 description: Contract for reading and decoding launcher, home-manifest, and agent snippet config files - one `configdecode` core (`FindFile`/`FormatFor`/`Decode`/`DecodeFile`/`DecodeData`) over `configread`'s bounded read, `configpaths`' extension vocabulary, and `projectguard`'s approved-bytes check, with each loader's accepted-format set, error label, and parse-failure policy kept explicit rather than copied.
-read_if: Changing how a config file is read, classified, or JSON5/JSONC-normalized in `homeconfig`, `viperconfig` (`mergeDir`, `ParseLayerSettings`, the owner scan `layerSetsKey`), or `configmerge`; adding a config format; touching the launcher read path's YAML parser (viper's `yaml/v3` vs our `yaml/v4`), the `MergeConfig` -> `MergeConfigMap` seam, `configdecode.FindFile`'s approved-file refusal, or the project-config trust projection's `AllSettings`; or diagnosing a file one loader accepts and another rejects.
+read_if: Changing JSON-family member order in `configmerge` (`decodeSnippet`, `DocumentsEqual`); changing how a config file is read, classified, or JSON5/JSONC-normalized in `homeconfig`, `viperconfig` (`mergeDir`, `ParseLayerSettings`, the owner scan `layerSetsKey`), or `configmerge`; adding a config format; touching the launcher read path's YAML parser (viper's `yaml/v3` vs our `yaml/v4`), the `MergeConfig` -> `MergeConfigMap` seam, `configdecode.FindFile`'s approved-file refusal, or the project-config trust projection's `AllSettings`; or diagnosing a file one loader accepts and another rejects.
 ---
 
 # Config-file reading and decoding
@@ -99,6 +99,18 @@ Only `configmerge.DocumentsEqual` has no host file to read: it compares the merg
 other site reads a discovered host file and uses `DecodeFile`. `configmerge` reads through
 `projectguard.ReadFile` (over `configread.ReadFile`) and calls `Decode` because of the unknown-extension
 default below; `DecodeFile` deliberately carries no fallback format.
+
+`configmerge` keeps JSON-family object members in source order, because opencode matches a permission
+object's members as last-wins rules. `Decode` yields maps, so `configmerge.decodeSnippet` reads each
+object's member names in order with a second json5 pass over the same bytes. A duplicate name keeps its
+first position and its last value, as a JavaScript object built by opencode's JSONC reader does. The second
+pass never fails where `Decode` succeeded: an object it cannot reread (json5 refuses an empty member name as
+a map key), with everything nested in it, and every value nested deeper than 16 levels keep key order,
+which bounds the pass to about 16 re-reads of the document. `DocumentsEqual` therefore counts JSON-family
+member order, except for an object whose order is unknown (that fallback, and every YAML or TOML object):
+there only the members count, so a written object that reads back key-sorted still compares equal and
+`Reconcile` keeps reaching a fixed point. How merge and
+reconcile place members is `specs/configuration/main-config-ownership.md`.
 
 `homeconfig.ParseHomeSection(data []byte, path string)` stays exported (its tests and
 `FuzzParseHomeSection` call it) as a thin `FormatYAML`-only decode into the shared `homeSection` extractor, so

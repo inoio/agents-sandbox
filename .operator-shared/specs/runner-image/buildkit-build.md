@@ -127,5 +127,5 @@ volume ops set the keys to nil: they seed from an image and never publish or con
 
 - Windows native images are out of scope (the launcher targets Linux and macOS Apple Silicon).
 - The render and the content-addressed reference are unchanged; only the builder that consumes the render changes.
-- The repository engine cannot run on the dev VM, so the BuildKit path is verified on a host (`make test-integration`
-  / `make test-msb`), like the rest of the engine build.
+- The BuildKit path is verified by `make test-integration` / `make test-msb`, against the docker engine the launcher
+  talks to — on a host or in a nested-virt sandbox.

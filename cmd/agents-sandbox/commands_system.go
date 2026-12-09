@@ -47,6 +47,10 @@ var agentVersionResolver image.AgentVersionResolver = image.DefaultAgentVersionR
 // Production uses image.Build.
 var buildRunnerImage = image.Build
 
+// ensureImageFn is the volume ops' injected image ensurer, the volume-op
+// counterpart of buildRunnerImage. Production uses image.EnsureImage.
+var ensureImageFn = image.EnsureImage
+
 // volumeOp describes one `volume` subcommand that replaces the project's home
 // volume (migrate, reset, edit).
 type volumeOp struct {
@@ -102,13 +106,18 @@ func buildVolumeOpsCmd(ui termio.UI, op volumeOp) *cobra.Command {
 	cmd.Flags().BoolVar(&removeOld, flagRemove, false, op.removeHelp)
 	cmd.Flags().Bool(flagDryRun, false, "Show what would be done")
 	cmd.Flags().String(flagAgent, defaultAgentName, "Coding agent profile")
-	// --rebuild was dropped from these volume ops without a deprecation cycle
-	// (migrate/reset shipped it in 0.5.0). Restore it on all three as a hidden
-	// no-op for one cycle: they ensure the runner image but never force a clean
-	// rebuild.
-	cmd.Flags().Bool(flagRebuild, false, "Deprecated no-op; run 'agents-sandbox build' to rebuild the runner image")
-	_ = cmd.Flags().MarkDeprecated(flagRebuild, "run 'agents-sandbox build' to rebuild the runner image")
 	return cmd
+}
+
+// buildCACertificatesFromContext returns the configured extra CA files for the
+// runner-image build. It is nil when no resolver is present, matching the other
+// config-derived build inputs.
+func buildCACertificatesFromContext(ctx context.Context) []string {
+	r := resolverFromContext(ctx)
+	if r == nil {
+		return nil
+	}
+	return r.Config().BuildCACertificates
 }
 
 // prepareVolumeOp resolves the agent and ensures the runner image a volume op
@@ -122,8 +131,8 @@ func prepareVolumeOp(c *cobra.Command, ui termio.UI, dryRun bool) (state.Key, im
 		return state.Key{}, image.ImageInfo{}, err
 	}
 	paths := configpaths.Get()
-	ensureImage := func(ctx context.Context, key state.Key) (image.ImageInfo, error) {
-		info, err := image.EnsureImage(
+	ensureImage := func(ctx context.Context, key state.Key, bindRoot string) (image.ImageInfo, error) {
+		info, err := ensureImageFn(
 			ctx,
 			docker.Get(),
 			paths,
@@ -139,8 +148,10 @@ func prepareVolumeOp(c *cobra.Command, ui termio.UI, dryRun bool) (state.Key, im
 				ResolveVersion: agentVersionResolver,
 				// The volume ops seed from an image but never publish or consume
 				// the CI build cache.
-				CacheFrom: nil,
-				CacheTo:   nil,
+				CacheFrom:           nil,
+				CacheTo:             nil,
+				BuildCACertificates: buildCACertificatesFromContext(c.Context()),
+				ProjectRoot:         bindRoot,
 			},
 			ui,
 		)
@@ -158,6 +169,11 @@ func buildDoctorCmd(ui termio.Logger) *cobra.Command {
 		Args:  cobra.NoArgs,
 		Short: "Check prerequisites",
 		RunE: func(cmd *cobra.Command, _ []string) error {
+			// The runtime check reaches the SDK, which must resolve the private
+			// runtime rather than one the user's environment names.
+			if err := applyPreviewHome(); err != nil {
+				return err
+			}
 			if !doctor.CheckAll(cmd.Context(), docker.Get(), ui) {
 				return errors.New("preflight failed")
 			}
@@ -173,7 +189,6 @@ func buildListCmd(ui termio.UI) *cobra.Command {
 		limit     uint32
 		running   bool
 		stopped   bool
-		namesOnly bool
 		format    string
 	)
 	cmd := &cobra.Command{
@@ -185,7 +200,7 @@ func buildListCmd(ui termio.UI) *cobra.Command {
 			annotationAlsoAs: "sandbox list",
 		},
 		RunE: func(cmd *cobra.Command, _ []string) error {
-			mode, err := cliout.ResolveMode(format, ui.Quiet() || namesOnly)
+			mode, err := cliout.ResolveMode(format, ui.Quiet())
 			if err != nil {
 				return err
 			}
@@ -210,8 +225,6 @@ func buildListCmd(ui termio.UI) *cobra.Command {
 			return cliout.PrintList(ui, mode, sandboxes, "No sandboxes found.", view.SandboxPrinter{})
 		},
 	}
-	cmd.Flags().BoolVar(&namesOnly, pFlagNames, false, "Print only sandbox names")
-	_ = cmd.Flags().MarkDeprecated(pFlagNames, "use --quiet")
 	cmd.Flags().
 		StringArrayVar(&labelsStr, flagLabel, nil, "Only show sandboxes carrying this label KEY=VALUE (repeatable, all must match)")
 	cmd.Flags().Uint32Var(&limit, flagLimit, 0, "Limit the number of sandboxes shown")
@@ -235,7 +248,7 @@ func parseLabelFlags(values []string) (map[string]string, error) {
 
 // resolveBuildDockerSetting returns the effective docker setting for a build.
 // It resolves through runoptions.ResolveDockerSetting — the same shared
-// docker/dind precedence the run path uses, so a build and a run of one project
+// docker precedence the run path uses, so a build and a run of one project
 // cannot disagree — reading the resolver from the command context (a nil one
 // resolves from the changed flags alone).
 func resolveBuildDockerSetting(cmd *cobra.Command) options.DockerSetting {
@@ -277,7 +290,7 @@ func buildBuildCmd(ui termio.UI) *cobra.Command {
 				cacheFrom = runoptions.SingleCacheEntry(cacheConfig.ImageCacheFrom)
 				cacheTo = runoptions.SingleCacheEntry(cacheConfig.ImageCacheTo)
 			}
-			buildImage := func(ctx context.Context, key state.Key) (image.ImageInfo, error) {
+			buildImage := func(ctx context.Context, key state.Key, bindRoot string) (image.ImageInfo, error) {
 				agentVersion, userProvided := prepare.ResolveAgentVersionForBuild(key, agentVersionPin)
 				return buildRunnerImage(
 					ctx,
@@ -288,14 +301,16 @@ func buildBuildCmd(ui termio.UI) *cobra.Command {
 					key.Slug,
 					image.ReadProjectDockerfile(paths),
 					image.BuildOptions{
-						Force:          force,
-						NoRebuild:      false,
-						AgentVersion:   agentVersion,
-						UserProvided:   userProvided,
-						Docker:         resolveBuildDockerSetting(cmd),
-						ResolveVersion: agentVersionResolver,
-						CacheFrom:      cacheFrom,
-						CacheTo:        cacheTo,
+						Force:               force,
+						NoRebuild:           false,
+						AgentVersion:        agentVersion,
+						UserProvided:        userProvided,
+						Docker:              resolveBuildDockerSetting(cmd),
+						ResolveVersion:      agentVersionResolver,
+						CacheFrom:           cacheFrom,
+						CacheTo:             cacheTo,
+						BuildCACertificates: buildCACertificatesFromContext(cmd.Context()),
+						ProjectRoot:         bindRoot,
 					},
 					ui,
 				)

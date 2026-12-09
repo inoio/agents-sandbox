@@ -16,6 +16,7 @@ import (
 	"github.com/inoio/agents-sandbox/internal/sandbox/msb/msbtest"
 	"github.com/inoio/agents-sandbox/internal/sandbox/naming"
 	"github.com/inoio/agents-sandbox/internal/sandbox/state"
+	"github.com/inoio/agents-sandbox/internal/sandbox/volume"
 )
 
 // TestEnumerateCandidatesFindsSlugWithNoStateDir pins the union's core promise:
@@ -350,10 +351,10 @@ func TestEnumerateCandidatesIncludesAdoptionClaims(t *testing.T) {
 	}
 }
 
-func seedAdoptionClaim(t *testing.T, slug, agent, checkoutSlug, volume string) {
+func seedAdoptionClaim(t *testing.T, slug, agent, checkoutSlug, volumeName string) {
 	t.Helper()
 	_, err := state.WithRootState(true, func(txn *state.RootTxn) error {
-		txn.State().ClaimAdoptedHomeVolume(slug, agent, checkoutSlug, volume)
+		volume.ClaimAdoptedHomeVolume(txn.State(), slug, agent, checkoutSlug, volumeName)
 		return txn.Commit()
 	})
 	if err != nil {
@@ -529,23 +530,6 @@ func TestEnumerateSourceListErrors(t *testing.T) {
 	})
 }
 
-// TestEnumerateAdoptionClaimsEdgeCases pins that a claim key carrying no
-// separator is skipped rather than fabricating a slug.
-func TestEnumerateAdoptionClaimsEdgeCases(t *testing.T) {
-	configpathstest.WithMockConfigPaths(t)
-	var seen []string
-	collect := func(slug string) *candidateBuilder {
-		seen = append(seen, slug)
-		return &candidateBuilder{keys: map[state.Key]struct{}{}}
-	}
-	enumerateAdoptionClaims(map[string]state.AdoptedHomeVolume{
-		"no-separator": {CheckoutSlug: "checkout", Volume: "volume"},
-	}, collect)
-	if len(seen) != 0 {
-		t.Errorf("builder slugs = %v, want none for a key without a separator", seen)
-	}
-}
-
 // TestEnumerateCandidatesAttributesAdoptedVolumeToItsCheckout pins that a
 // legacy-named volume a checkout adopted surfaces as that checkout, not as the
 // ownerless legacy slug whose purge could not remove it. An orphan legacy-named
@@ -650,23 +634,23 @@ func TestEnumerateCandidatesAttributesClaimOnlyVolumeToItsCheckout(t *testing.T)
 
 // TestVolumeOwners pins the ownership index: a volume is owned by every state
 // key that references it plus the checkout of every well-formed claim that names
-// it, deduplicated, while a malformed or empty claim is ignored so it cannot
+// it, deduplicated, while an empty or malformed claim is ignored so it cannot
 // fabricate an owner.
 func TestVolumeOwners(t *testing.T) {
 	references := map[string][]state.Key{
 		"referenced": {{Slug: "state-slug", Agent: "opencode"}},
 	}
-	claims := map[string]state.AdoptedHomeVolume{
+	claims := []volume.AdoptionClaim{
 		// A claim on a referenced volume adds its checkout alongside the state key.
-		"legacy/opencode": {CheckoutSlug: "checkout", Volume: "referenced"},
+		{Slug: "legacy", Agent: "opencode", CheckoutSlug: "checkout", Volume: "referenced"},
 		// A second claim resolving to an existing owner is not duplicated.
-		"legacy2/opencode": {CheckoutSlug: "state-slug", Volume: "referenced"},
+		{Slug: "legacy2", Agent: "opencode", CheckoutSlug: "state-slug", Volume: "referenced"},
 		// A claim-only volume is owned by its checkout.
-		"legacy/pi": {CheckoutSlug: "checkout", Volume: "claimed"},
-		// These must be ignored: no separator, no checkout, no volume.
-		"no-separator":        {CheckoutSlug: "checkout", Volume: "ignored"},
-		"nocheckout/opencode": {Volume: "ignored"},
-		"novolume/opencode":   {CheckoutSlug: "checkout"},
+		{Slug: "legacy", Agent: "pi", CheckoutSlug: "checkout", Volume: "claimed"},
+		// These must be ignored: no checkout, no volume, or no identity.
+		{Slug: "nocheckout", Agent: "opencode", Volume: "ignored"},
+		{Slug: "novolume", Agent: "opencode", CheckoutSlug: "checkout"},
+		{CheckoutSlug: "checkout", Volume: "malformed", Malformed: true},
 	}
 	owners := volumeOwners(references, claims)
 

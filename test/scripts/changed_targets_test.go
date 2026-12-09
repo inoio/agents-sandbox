@@ -12,7 +12,7 @@ import (
 )
 
 // goDocs is the target set a changed Go file selects.
-var goDocs = []string{"compile-all", "docs-linkcheck", "lint", "test", "validate-fmt"}
+var goDocs = []string{"compile-all", "docs-linkcheck", "lint-changed", "test", "validate-fmt"}
 
 // TestChangedTargets ports every case of the bash harness scripts/test-changed-targets.sh.
 func TestChangedTargets(t *testing.T) {
@@ -48,7 +48,7 @@ func TestChangedTargets(t *testing.T) {
 				"compile-all",
 				"docs-linkcheck",
 				"docs-linkcheck-test",
-				"lint",
+				"lint-changed",
 				"test",
 				"validate-fmt",
 			},
@@ -68,7 +68,7 @@ func TestChangedTargets(t *testing.T) {
 				"changelog-check-test",
 				"ci-guards-check",
 				"compile-all",
-				"lint",
+				"lint-changed",
 				"test",
 				"validate-fmt",
 			},
@@ -78,7 +78,7 @@ func TestChangedTargets(t *testing.T) {
 			"modified deadcode Go harness",
 			"test/scripts/deadcode_test.go",
 			"# x",
-			[]string{"deadcode-test", "compile-all", "lint", "test", "validate-fmt"},
+			[]string{"deadcode-test", "compile-all", "lint-changed", "test", "validate-fmt"},
 		},
 		{
 			"modified brain checker",
@@ -90,7 +90,7 @@ func TestChangedTargets(t *testing.T) {
 			"modified brain-check Go harness",
 			"test/scripts/brain_check_test.go",
 			"# x",
-			[]string{"brain-check", "brain-check-test", "compile-all", "lint", "test", "validate-fmt"},
+			[]string{"brain-check", "brain-check-test", "compile-all", "lint-changed", "test", "validate-fmt"},
 		},
 		{
 			"modified changed-files script",
@@ -102,14 +102,26 @@ func TestChangedTargets(t *testing.T) {
 			"modified changed-files test",
 			"test/scripts/changed_files_test.go",
 			"# x",
-			[]string{"changed-files-test", "compile-all", "lint", "test", "validate-fmt"},
+			[]string{"changed-files-test", "compile-all", "lint-changed", "test", "validate-fmt"},
+		},
+		{
+			"modified changed-packages script",
+			"scripts/changed-packages.sh",
+			"# x",
+			[]string{"changed-packages-test", "shellcheck"},
+		},
+		{
+			"modified changed-packages Go harness",
+			"test/scripts/changed_packages_test.go",
+			"# x",
+			[]string{"changed-packages-test", "compile-all", "lint-changed", "test", "validate-fmt"},
 		},
 		{"modified check runner", "scripts/check.sh", "# x", []string{"check-test", "shellcheck"}},
 		{
 			"modified check Go harness",
 			"test/scripts/check_test.go",
 			"# x",
-			[]string{"check-test", "compile-all", "lint", "test", "validate-fmt"},
+			[]string{"check-test", "compile-all", "lint-changed", "test", "validate-fmt"},
 		},
 		{
 			"modified upstream-drift script",
@@ -121,7 +133,7 @@ func TestChangedTargets(t *testing.T) {
 			"modified upstream-drift Go harness",
 			"test/scripts/upstream_drift_test.go",
 			"# x",
-			[]string{"upstream-drift-test", "compile-all", "lint", "test", "validate-fmt"},
+			[]string{"upstream-drift-test", "compile-all", "lint-changed", "test", "validate-fmt"},
 		},
 		{
 			"modified rebase-status script",
@@ -133,14 +145,14 @@ func TestChangedTargets(t *testing.T) {
 			"modified rebase-status Go harness",
 			"test/scripts/rebase_status_test.go",
 			"# x",
-			[]string{"rebase-status-test", "compile-all", "lint", "test", "validate-fmt"},
+			[]string{"rebase-status-test", "compile-all", "lint-changed", "test", "validate-fmt"},
 		},
 		{"modified enqueue-pr script", "scripts/enqueue-pr.sh", "# x", []string{"enqueue-pr-test", "shellcheck"}},
 		{
 			"modified enqueue-pr Go harness",
 			"test/scripts/enqueue_pr_test.go",
 			"# x",
-			[]string{"enqueue-pr-test", "compile-all", "lint", "test", "validate-fmt"},
+			[]string{"enqueue-pr-test", "compile-all", "lint-changed", "test", "validate-fmt"},
 		},
 		{
 			"modified backport-audit script",
@@ -152,7 +164,7 @@ func TestChangedTargets(t *testing.T) {
 			"modified backport-audit Go harness",
 			"test/scripts/backport_audit_test.go",
 			"# x",
-			[]string{"backport-audit-test", "compile-all", "lint", "test", "validate-fmt"},
+			[]string{"backport-audit-test", "compile-all", "lint-changed", "test", "validate-fmt"},
 		},
 		{
 			"modified open-backport-pr script",
@@ -164,14 +176,26 @@ func TestChangedTargets(t *testing.T) {
 			"modified open-backport-pr Go harness",
 			"test/scripts/open_backport_pr_test.go",
 			"# x",
-			[]string{"open-backport-pr-test", "compile-all", "lint", "test", "validate-fmt"},
+			[]string{"open-backport-pr-test", "compile-all", "lint-changed", "test", "validate-fmt"},
+		},
+		{
+			"modified new-changelog-fragment script",
+			"scripts/new-changelog-fragment.sh",
+			"# x",
+			[]string{"new-changelog-fragment-test", "shellcheck"},
+		},
+		{
+			"modified new-changelog-fragment Go harness",
+			"test/scripts/new_changelog_fragment_test.go",
+			"# x",
+			[]string{"new-changelog-fragment-test", "compile-all", "lint-changed", "test", "validate-fmt"},
 		},
 		{"modified envelope driver", "scripts/hermetic-envelope.sh", "# x", []string{"envelope-test", "shellcheck"}},
 		{
 			"modified envelope Go harness",
 			"test/scripts/envelope_test.go",
 			"# x",
-			[]string{"envelope-test", "compile-all", "lint", "test", "validate-fmt"},
+			[]string{"envelope-test", "compile-all", "lint-changed", "test", "validate-fmt"},
 		},
 		{
 			"modified cleanup script",
@@ -183,7 +207,7 @@ func TestChangedTargets(t *testing.T) {
 			"modified cleanup Go harness",
 			"test/scripts/cleanup_merged_branches_test.go",
 			"# x",
-			[]string{"cleanup-branches-test", "compile-all", "lint", "test", "validate-fmt"},
+			[]string{"cleanup-branches-test", "compile-all", "lint-changed", "test", "validate-fmt"},
 		},
 		{
 			"modified ci-guards checker",
@@ -195,7 +219,7 @@ func TestChangedTargets(t *testing.T) {
 			"modified ci-guards Go harness",
 			"test/scripts/ci_guards_test.go",
 			"# x",
-			[]string{"ci-guards-check", "ci-guards-check-test", "compile-all", "lint", "test", "validate-fmt"},
+			[]string{"ci-guards-check", "ci-guards-check-test", "compile-all", "lint-changed", "test", "validate-fmt"},
 		},
 		{
 			"modified change classifier",
@@ -207,7 +231,7 @@ func TestChangedTargets(t *testing.T) {
 			"modified classify-changes Go harness",
 			"test/scripts/classify_changes_test.go",
 			"# x",
-			[]string{"ci-guards-check", "classify-changes-test", "compile-all", "lint", "test", "validate-fmt"},
+			[]string{"ci-guards-check", "classify-changes-test", "compile-all", "lint-changed", "test", "validate-fmt"},
 		},
 		{
 			"modified base-SHA resolver",
@@ -219,7 +243,7 @@ func TestChangedTargets(t *testing.T) {
 			"modified event-base Go harness",
 			"test/scripts/event_base_test.go",
 			"# x",
-			[]string{"ci-guards-check", "event-base-test", "compile-all", "lint", "test", "validate-fmt"},
+			[]string{"ci-guards-check", "event-base-test", "compile-all", "lint-changed", "test", "validate-fmt"},
 		},
 		{"modified workflow", ".github/workflows/ci.yml", "# x", []string{"actionlint", "ci-guards-check"}},
 		{
@@ -232,7 +256,7 @@ func TestChangedTargets(t *testing.T) {
 			"modified surface-sweep Go harness",
 			"test/scripts/surface_sweep_test.go",
 			"# x",
-			[]string{"surface-sweep-test", "compile-all", "lint", "test", "validate-fmt"},
+			[]string{"surface-sweep-test", "compile-all", "lint-changed", "test", "validate-fmt"},
 		},
 		{
 			"modified changed-targets script",
@@ -244,7 +268,7 @@ func TestChangedTargets(t *testing.T) {
 			"modified changed-targets Go harness",
 			"test/scripts/changed_targets_test.go",
 			"# x",
-			[]string{"changed-targets-test", "compile-all", "lint", "test", "validate-fmt"},
+			[]string{"changed-targets-test", "compile-all", "lint-changed", "test", "validate-fmt"},
 		},
 		{"modified dev-VM auth script", ".agents-sandbox/github-auth.sh", "# x", []string{"shellcheck"}},
 		{
@@ -286,6 +310,23 @@ func TestChangedTargets(t *testing.T) {
 		repo := newMapRepo(t)
 		repo.Write("internal/new/new.go", "package new\n")
 		assertSorted(t, "untracked new Go", runMap(t, repo.Dir(), "local", "", nil).Stdout, goDocs...)
+	})
+
+	t.Run("module input drops scoped lint", func(t *testing.T) {
+		t.Parallel()
+		repo := newMapRepo(t)
+		repo.Write("go.mod", "module example.com/x\n\ngo 1.27\n")
+		repo.Write("internal/foo/foo.go", "package foo // x\n")
+		assertSorted(
+			t,
+			"go.mod plus Go",
+			runMap(t, repo.Dir(), "local", "", nil).Stdout,
+			"compile-all",
+			"docs-linkcheck",
+			"lint",
+			"test",
+			"validate-fmt",
+		)
 	})
 
 	t.Run("failing ls-files is an error", func(t *testing.T) {

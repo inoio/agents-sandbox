@@ -16,6 +16,7 @@ import (
 	"github.com/inoio/agents-sandbox/internal/configpaths/configpathstest"
 	"github.com/inoio/agents-sandbox/internal/sandbox/envsecret"
 	"github.com/inoio/agents-sandbox/internal/sandbox/readback"
+	"github.com/inoio/agents-sandbox/internal/sandbox/secretbinding"
 	"github.com/inoio/agents-sandbox/internal/termio/termiotest"
 )
 
@@ -517,10 +518,10 @@ func TestSeedFromHostReportsAFailedManagedWrite(t *testing.T) {
 	require.Error(t, err)
 }
 
-// TestSeedOneHostFilePreservesTheManagedWriteCause pins the ERRORF_WRAP
+// TestSeedHostFilePreservesTheManagedWriteCause pins the ERRORF_WRAP
 // contract of the managed-config write: the OS cause stays reachable through the
 // wrapper, so a caller can tell the write failure apart.
-func TestSeedOneHostFilePreservesTheManagedWriteCause(t *testing.T) {
+func TestSeedHostFilePreservesTheManagedWriteCause(t *testing.T) {
 	configpathstest.WithMockConfigPaths(t)
 	paths := configpaths.Get()
 	hostHome := t.TempDir()
@@ -529,23 +530,17 @@ func TestSeedOneHostFilePreservesTheManagedWriteCause(t *testing.T) {
 	targetDir := filepath.Join(scopeDir, "hermes")
 	require.NoError(t, os.WriteFile(targetDir, []byte("x"), 0o644))
 
-	migrated, err := seedOneHostFile(
-		"hermes",
-		hermesHostConfigPath,
-		filepath.Join(hostHome, hermesHostConfigPath),
-		scopeDir,
-		targetDir,
-	)
+	migrated, err := seedOneFile(testSeedRun(paths, scopeDir, targetDir), hostHome)
 
 	require.Error(t, err)
 	require.Zero(t, migrated)
 	require.ErrorIs(t, err, syscall.ENOTDIR, "the OS cause must stay reachable through the wrapper")
 }
 
-// TestSeedOneHostFileReportsZeroOnEachFailure pins the returned migration count
+// TestSeedHostFileReportsZeroOnEachFailure pins the returned migration count
 // on every failure path: SeedFromHost discards the count when the error is
 // returned, so each path is only observable through a direct call.
-func TestSeedOneHostFileReportsZeroOnEachFailure(t *testing.T) {
+func TestSeedHostFileReportsZeroOnEachFailure(t *testing.T) {
 	configpathstest.WithMockConfigPaths(t)
 	paths := configpaths.Get()
 
@@ -553,8 +548,7 @@ func TestSeedOneHostFileReportsZeroOnEachFailure(t *testing.T) {
 		hostHome := t.TempDir()
 		writeHostFile(t, hostHome, hermesHostConfigPath, strings.Repeat("x", readback.MaxHashedBytes+1))
 		scopeDir := paths.UserSlugConfigDir("slug-overcap")
-		migrated, err := seedOneHostFile("hermes", hermesHostConfigPath,
-			filepath.Join(hostHome, hermesHostConfigPath), scopeDir, filepath.Join(scopeDir, "hermes"))
+		migrated, err := seedOneFile(testSeedRun(paths, scopeDir, filepath.Join(scopeDir, "hermes")), hostHome)
 		require.Error(t, err)
 		require.Zero(t, migrated)
 	})
@@ -564,8 +558,7 @@ func TestSeedOneHostFileReportsZeroOnEachFailure(t *testing.T) {
 		writeHostFile(t, hostHome, hermesHostConfigPath,
 			"model:\n  provider: openai\n  api_key: sk\nbroken: !!int notanint\n")
 		scopeDir := paths.UserSlugConfigDir("slug-undecodable")
-		migrated, err := seedOneHostFile("hermes", hermesHostConfigPath,
-			filepath.Join(hostHome, hermesHostConfigPath), scopeDir, filepath.Join(scopeDir, "hermes"))
+		migrated, err := seedOneFile(testSeedRun(paths, scopeDir, filepath.Join(scopeDir, "hermes")), hostHome)
 		require.Error(t, err)
 		require.Zero(t, migrated)
 	})
@@ -574,8 +567,7 @@ func TestSeedOneHostFileReportsZeroOnEachFailure(t *testing.T) {
 		hostHome := t.TempDir()
 		writeHostFile(t, hostHome, hermesHostConfigPath, "model:\n  provider: moonshot\n  api_key: sk-inline\n")
 		scopeDir := paths.UserSlugConfigDir("slug-unscopable")
-		migrated, err := seedOneHostFile("hermes", hermesHostConfigPath,
-			filepath.Join(hostHome, hermesHostConfigPath), scopeDir, filepath.Join(scopeDir, "hermes"))
+		migrated, err := seedOneFile(testSeedRun(paths, scopeDir, filepath.Join(scopeDir, "hermes")), hostHome)
 		require.Error(t, err)
 		require.Zero(t, migrated)
 	})
@@ -585,8 +577,7 @@ func TestSeedOneHostFileReportsZeroOnEachFailure(t *testing.T) {
 		writeHostFile(t, hostHome, hermesHostConfigPath, hermesHostConfig)
 		scopeDir := paths.UserSlugConfigDir("slug-secret")
 		require.NoError(t, os.WriteFile(filepath.Join(scopeDir, "env.secret.yaml"), []byte("\tnot: [valid"), 0o600))
-		migrated, err := seedOneHostFile("hermes", hermesHostConfigPath,
-			filepath.Join(hostHome, hermesHostConfigPath), scopeDir, filepath.Join(scopeDir, "hermes"))
+		migrated, err := seedOneFile(testSeedRun(paths, scopeDir, filepath.Join(scopeDir, "hermes")), hostHome)
 		require.Error(t, err)
 		require.Zero(t, migrated)
 	})
@@ -597,8 +588,7 @@ func TestSeedOneHostFileReportsZeroOnEachFailure(t *testing.T) {
 		scopeDir := paths.UserSlugConfigDir("slug-managed")
 		targetDir := filepath.Join(scopeDir, "hermes")
 		require.NoError(t, os.WriteFile(targetDir, []byte("x"), 0o644))
-		migrated, err := seedOneHostFile("hermes", hermesHostConfigPath,
-			filepath.Join(hostHome, hermesHostConfigPath), scopeDir, targetDir)
+		migrated, err := seedOneFile(testSeedRun(paths, scopeDir, targetDir), hostHome)
 		require.Error(t, err)
 		require.Zero(t, migrated)
 	})
@@ -952,4 +942,287 @@ func TestNativeEnvIndirectionKeyIsEmptyWithoutADeclaration(t *testing.T) {
 	require.Empty(t, nativeEnvIndirectionKey("no-such-agent"))
 	require.Empty(t, nativeEnvIndirectionKey("hermes"))
 	require.Equal(t, "env_key", nativeEnvIndirectionKey("codex"))
+}
+
+// testSeedRun is the seed run one host file needs, with no other candidate
+// claiming a name and no managed copy replaced.
+func testSeedRun(paths configpaths.ConfigPaths, scopeDir, targetDir string) seedRun {
+	return seedRun{
+		agentName:  "hermes",
+		paths:      paths,
+		slug:       filepath.Base(scopeDir),
+		scopeDir:   scopeDir,
+		targetDir:  targetDir,
+		conflicted: map[string]bool{},
+	}
+}
+
+// seedOneFile prepares, admits, and installs the hermes host config alone.
+func seedOneFile(run seedRun, hostHome string) (int, error) {
+	file, err := run.prepareHostFile(seedCandidate{
+		hostPath: filepath.Join(hostHome, hermesHostConfigPath),
+		path:     hermesHostConfigPath,
+	})
+	if err != nil {
+		return 0, err
+	}
+	admitted, refused := run.admit([]preparedFile{file})
+	if len(refused) > 0 {
+		return 0, errors.New(refused[0])
+	}
+	return run.installHostFile(admitted[0])
+}
+
+// secondHermesConfigPath is a second host config the hermes merge reads.
+const secondHermesConfigPath = ".hermes/config-second.yaml"
+
+// hermesConfigWithKey is hermesHostConfig with another inline key: the same
+// env-var name, MOONSHOT_API_KEY, claimed with a different value.
+func hermesConfigWithKey(key string) string {
+	return strings.Replace(hermesHostConfig, "sk-inline", key, 1)
+}
+
+func twoHermesFiles(hostHome string, order ...string) Facts {
+	facts := seedFacts(hostHome)
+	facts.HostFiles = nil
+	for _, path := range order {
+		facts.HostFiles = append(facts.HostFiles, filepath.Join(hostHome, path))
+	}
+	return facts
+}
+
+// TestSeedFromHostRefusesANameTwoFilesClaimDifferently pins that two host files
+// deriving one env-var name with different values seed neither, in either file
+// order: no first or last value wins, and no secret is written.
+func TestSeedFromHostRefusesANameTwoFilesClaimDifferently(t *testing.T) {
+	for _, order := range [][]string{
+		{hermesHostConfigPath, secondHermesConfigPath},
+		{secondHermesConfigPath, hermesHostConfigPath},
+	} {
+		configpathstest.WithMockConfigPaths(t)
+		paths := configpaths.Get()
+		hostHome := t.TempDir()
+		writeHostFile(t, hostHome, hermesHostConfigPath, hermesHostConfig)
+		writeHostFile(t, hostHome, secondHermesConfigPath, hermesConfigWithKey("sk-other"))
+
+		migrated, err := SeedFromHost(twoHermesFiles(hostHome, order...), paths, hostHome)
+
+		require.Error(t, err)
+		require.Contains(t, err.Error(), "config-second.yaml")
+		require.NotContains(t, err.Error(), "sk-")
+		require.Zero(t, migrated.Secrets)
+		slugDir := paths.UserSlugConfigDir("widget-abc")
+		require.NoFileExists(t, filepath.Join(slugDir, "env.secret.yaml"))
+		require.NoFileExists(t, filepath.Join(slugDir, "hermes", "config.yaml"))
+		require.NoFileExists(t, filepath.Join(slugDir, "hermes", "config-second.yaml"))
+	}
+}
+
+// TestSeedFromHostSeedsANameTwoFilesClaimAlike pins the positive control: two
+// files that claim one name with the same binding both seed, sharing one
+// declaration.
+func TestSeedFromHostSeedsANameTwoFilesClaimAlike(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	paths := configpaths.Get()
+	hostHome := t.TempDir()
+	writeHostFile(t, hostHome, hermesHostConfigPath, hermesHostConfig)
+	writeHostFile(t, hostHome, secondHermesConfigPath, hermesHostConfig)
+
+	migrated, err := SeedFromHost(
+		twoHermesFiles(hostHome, hermesHostConfigPath, secondHermesConfigPath), paths, hostHome)
+
+	require.NoError(t, err)
+	require.Equal(t, 2, migrated.Secrets)
+	secrets := readSeedSecrets(t, paths.UserSlugConfigDir("widget-abc"))
+	require.Equal(t, "sk-inline", secrets["MOONSHOT_API_KEY"].Value)
+}
+
+// TestSeedFromHostKeepsADifferentUserSecret pins that a name a user scope
+// already declares differently leaves the file unseeded and the declaration as
+// the user wrote it.
+func TestSeedFromHostKeepsADifferentUserSecret(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	paths := configpaths.Get()
+	hostHome := t.TempDir()
+	writeHostFile(t, hostHome, hermesHostConfigPath, hermesHostConfig)
+	require.NoError(t, envsecret.WriteSecretSpec(paths.UserConfigDir(), "MOONSHOT_API_KEY", envsecret.SecretSpec{
+		Value: "sk-users-own", Hosts: []string{"api.custom.example"}, Placeholder: "${MOONSHOT_API_KEY}",
+	}))
+	before, err := os.ReadFile(filepath.Join(paths.UserConfigDir(), "env.secret.yaml"))
+	require.NoError(t, err)
+
+	migrated, err := SeedFromHost(seedFacts(hostHome), paths, hostHome)
+
+	require.Error(t, err)
+	require.Zero(t, migrated.Secrets)
+	require.NoFileExists(t, filepath.Join(paths.UserSlugConfigDir("widget-abc"), "env.secret.yaml"))
+	after, err := os.ReadFile(filepath.Join(paths.UserConfigDir(), "env.secret.yaml"))
+	require.NoError(t, err)
+	require.Equal(t, before, after)
+}
+
+// TestSeedFromHostReusesTheSameUserSecret pins that a name a user scope already
+// declares as the same binding seeds the config without rewriting the secret.
+func TestSeedFromHostReusesTheSameUserSecret(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	paths := configpaths.Get()
+	hostHome := t.TempDir()
+	writeHostFile(t, hostHome, hermesHostConfigPath, hermesHostConfig)
+	slugDir := paths.UserSlugConfigDir("widget-abc")
+	testSecrets := "# mine\nMOONSHOT_API_KEY:\n  value: sk-inline\n  hosts: [api.custom.example]\n" +
+		"  placeholder: ${MOONSHOT_API_KEY}\n"
+	require.NoError(t, os.WriteFile(filepath.Join(slugDir, "env.secret.yaml"), []byte(testSecrets), 0o600))
+
+	migrated, err := SeedFromHost(seedFacts(hostHome), paths, hostHome)
+
+	require.NoError(t, err)
+	require.Equal(t, 1, migrated.Secrets)
+	require.FileExists(t, filepath.Join(slugDir, "hermes", "config.yaml"))
+	after, err := os.ReadFile(filepath.Join(slugDir, "env.secret.yaml"))
+	require.NoError(t, err)
+	require.Equal(t, testSecrets, string(after))
+}
+
+// TestSeedFromHostRefusesToActivateAnOlderManagedConfig pins that a new secret
+// is not written when a managed config already references its name without a
+// declaration — also the copy the seed is about to replace, whose older content
+// stays if the replacement fails.
+func TestSeedFromHostRefusesToActivateAnOlderManagedConfig(t *testing.T) {
+	for _, name := range []string{"older.yaml", "config.yaml"} {
+		configpathstest.WithMockConfigPaths(t)
+		paths := configpaths.Get()
+		hostHome := t.TempDir()
+		writeHostFile(t, hostHome, hermesHostConfigPath, hermesHostConfig)
+		agentDir := filepath.Join(paths.UserSlugConfigDir("widget-abc"), "hermes")
+		require.NoError(t, os.MkdirAll(agentDir, 0o700))
+		require.NoError(t, os.WriteFile(filepath.Join(agentDir, name), []byte("api_key: ${MOONSHOT_API_KEY}\n"), 0o600))
+
+		_, err := SeedFromHost(seedFacts(hostHome), paths, hostHome)
+
+		require.Error(t, err, name)
+		require.Contains(t, err.Error(), filepath.Join(agentDir, name), name)
+		require.NoFileExists(t, filepath.Join(paths.UserSlugConfigDir("widget-abc"), "env.secret.yaml"), name)
+	}
+}
+
+// TestSeedFromHostTakesTheSlugLock pins that the seed writes under the per-slug
+// lock the learn applier takes, and writes nothing when it cannot take it.
+func TestSeedFromHostTakesTheSlugLock(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	paths := configpaths.Get()
+	hostHome := t.TempDir()
+	writeHostFile(t, hostHome, hermesHostConfigPath, hermesHostConfig)
+	restore := acquireSeedLock
+	t.Cleanup(func() { acquireSeedLock = restore })
+	var locked []string
+	acquireSeedLock = func(slug, name string) (func(), error) {
+		locked = append(locked, slug+"/"+name)
+		return func() {}, nil
+	}
+
+	_, err := SeedFromHost(seedFacts(hostHome), paths, hostHome)
+
+	require.NoError(t, err)
+	require.Equal(t, []string{"widget-abc/" + secretbinding.LockName}, locked)
+
+	acquireSeedLock = func(string, string) (func(), error) { return nil, errors.New("lock unavailable") }
+
+	_, err = SeedFromHost(seedFacts(hostHome), paths, hostHome)
+
+	require.ErrorContains(t, err, "lock unavailable")
+}
+
+// TestSeedFromHostRefusesWhenTheBindingStateCannotBeRead pins that a user
+// secret file the seed cannot parse refuses the file rather than assume the
+// name is free.
+func TestSeedFromHostRefusesWhenTheBindingStateCannotBeRead(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	paths := configpaths.Get()
+	hostHome := t.TempDir()
+	writeHostFile(t, hostHome, hermesHostConfigPath, hermesHostConfig)
+	require.NoError(
+		t,
+		os.WriteFile(filepath.Join(paths.UserConfigDir(), "env.secret.yaml"), []byte("\tnot: [valid"), 0o600),
+	)
+
+	migrated, err := SeedFromHost(seedFacts(hostHome), paths, hostHome)
+
+	require.Error(t, err)
+	require.Zero(t, migrated.Secrets)
+}
+
+// TestSeedFromHostKeepsTheOlderCopyOfARefusedFile pins that a file the seed
+// refuses keeps its older managed copy, and that copy's reference then refuses
+// the secret another file would add.
+func TestSeedFromHostKeepsTheOlderCopyOfARefusedFile(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	paths := configpaths.Get()
+	hostHome := t.TempDir()
+	writeHostFile(t, hostHome, hermesHostConfigPath, hermesHostConfig)
+	writeHostFile(t, hostHome, secondHermesConfigPath, "model: [unclosed\n")
+	agentDir := filepath.Join(paths.UserSlugConfigDir("widget-abc"), "hermes")
+	require.NoError(t, os.MkdirAll(agentDir, 0o700))
+	olderCopy := filepath.Join(agentDir, "config-second.yaml")
+	require.NoError(t, os.WriteFile(olderCopy, []byte("api_key: ${MOONSHOT_API_KEY}\n"), 0o600))
+
+	migrated, err := SeedFromHost(
+		twoHermesFiles(hostHome, hermesHostConfigPath, secondHermesConfigPath), paths, hostHome)
+
+	require.Error(t, err)
+	require.Contains(t, err.Error(), "could not be bound")
+	require.Contains(t, err.Error(), olderCopy, "the reason names the older reference")
+	require.Zero(t, migrated.Secrets)
+	require.NoFileExists(t, filepath.Join(paths.UserSlugConfigDir("widget-abc"), "env.secret.yaml"))
+}
+
+// TestSeedFromHostSeedsTheFilesAfterAnUnpreparableOne pins that a host file the
+// seed cannot prepare leaves the files after it to be seeded.
+func TestSeedFromHostSeedsTheFilesAfterAnUnpreparableOne(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	paths := configpaths.Get()
+	hostHome := t.TempDir()
+	writeHostFile(t, hostHome, hermesHostConfigPath, strings.Repeat("#", readback.MaxHashedBytes+1))
+	writeHostFile(t, hostHome, secondHermesConfigPath, hermesHostConfig)
+
+	migrated, err := SeedFromHost(
+		twoHermesFiles(hostHome, hermesHostConfigPath, secondHermesConfigPath), paths, hostHome)
+
+	require.Error(t, err)
+	require.Equal(t, 1, migrated.Secrets)
+}
+
+// TestSeedFromHostWrapsTheLockError pins that a lock failure keeps its cause.
+func TestSeedFromHostWrapsTheLockError(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	hostHome := t.TempDir()
+	writeHostFile(t, hostHome, hermesHostConfigPath, hermesHostConfig)
+	restore := acquireSeedLock
+	t.Cleanup(func() { acquireSeedLock = restore })
+	unavailable := errors.New("lock unavailable")
+	acquireSeedLock = func(string, string) (func(), error) { return nil, unavailable }
+
+	_, err := SeedFromHost(seedFacts(hostHome), configpaths.Get(), hostHome)
+
+	require.ErrorIs(t, err, unavailable)
+}
+
+// TestInstallHostFileWritesNoCopyWithoutItsSecrets pins that a file whose
+// secrets cannot be written gets no managed copy referencing them.
+func TestInstallHostFileWritesNoCopyWithoutItsSecrets(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	paths := configpaths.Get()
+	scopeDir := paths.UserSlugConfigDir("widget-abc")
+	targetDir := filepath.Join(scopeDir, "hermes")
+	run := testSeedRun(paths, scopeDir, targetDir)
+	file := admittedFile{
+		hostPath:      "/host/config.yaml",
+		path:          "config.yaml",
+		placeholdered: "api_key: ${KEY}\n",
+		newBindings:   []readback.Credential{{EnvVar: "KEY", Value: "", Hosts: []string{"a.example"}}},
+	}
+
+	_, err := run.installHostFile(file)
+
+	require.Error(t, err)
+	require.NoFileExists(t, filepath.Join(targetDir, "config.yaml"))
 }

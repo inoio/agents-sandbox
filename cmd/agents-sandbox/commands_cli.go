@@ -341,7 +341,6 @@ func checkForUpgrade(ctx context.Context, r *launcherconfig.Resolver, ui termio.
 		AllowAnyVersion: upgradeAnyVersionEnabled(),
 		UI:              ui,
 		Store:           launcherStore{},
-		Paths:           configpaths.Get(),
 	})
 	if err != nil {
 		return false, err
@@ -426,7 +425,7 @@ func buildShellCmd(ui termio.UI) *cobra.Command {
 // on the given command.
 func registerRunFlags(cmd *cobra.Command) {
 	cmd.Flags().
-		StringP(flagWorktree, "w", "", "(opencode, opencode2) Run in an isolated worktree named <name>, optionally starting from the local base ref <name>:<base>")
+		StringP(flagWorktree, "w", "", "(opencode2) Run in an isolated worktree named <name>, optionally starting from the local base ref <name>:<base>")
 	cmd.Flags().
 		BoolP(flagServeOnly, "s", false, "(opencode, opencode2) Serve on a dynamically allocated host port (http://127.0.0.1:<port>) for clients like Opencode Desktop, without attaching the TUI")
 	cmd.Flags().
@@ -472,12 +471,9 @@ func registerSharedRunShellFlags(cmd *cobra.Command) {
 	registerDockerFlags(cmd)
 }
 
-// registerDockerFlags registers the canonical --docker flag and the deprecated
-// --dind alias on cmd.
+// registerDockerFlags registers the --docker flag on cmd.
 func registerDockerFlags(cmd *cobra.Command) {
 	cmd.Flags().Bool(flagDocker, false, "Bake the Docker engine into the runner image")
-	cmd.Flags().Bool(flagDind, false, "Deprecated alias for --docker")
-	_ = cmd.Flags().MarkDeprecated(flagDind, "use --docker instead")
 }
 
 func buildStopCmd(ui termio.UI) *cobra.Command {
@@ -487,6 +483,7 @@ func buildStopCmd(ui termio.UI) *cobra.Command {
 		Short: "Stop the project VM",
 		Annotations: map[string]string{
 			annotationAlsoAs: "sandbox stop",
+			launcherconfig.AnnotationAllowsRemovedEnv: "true",
 		},
 		RunE: projectVMControlRunE(ui, sandbox.StopProjectVM),
 	}
@@ -504,6 +501,7 @@ func buildKillCmd(ui termio.UI) *cobra.Command {
 		Short: "Force-kill the project VM",
 		Annotations: map[string]string{
 			annotationAlsoAs: "sandbox kill",
+			launcherconfig.AnnotationAllowsRemovedEnv: "true",
 		},
 		RunE: projectVMControlRunE(ui, sandbox.KillProjectVM),
 	}

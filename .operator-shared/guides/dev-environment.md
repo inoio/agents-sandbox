@@ -1,6 +1,6 @@
 ---
-description: The development VM's installed CLI tools, its `GOCACHE` placement, and the standing environment limitations (remote git over SSH, CI trigger behavior on conflicted PRs, TLS interception during image builds, and the group-writable-ancestor storage-root refusal).
-read_if: Choosing a CLI tool for a task, or hitting an environment limitation such as an unusable SSH remote, an absent CI run on a conflicted PR, a self-signed-cert docker build failure, or a "catalog ancestor ... permits path substitution" storage-root refusal on the launcher's private runtime home; or questioning why `GOCACHE` is not on the home volume.
+description: The development VM's installed CLI tools, its `GOCACHE` placement, the in-sandbox `msb` suite path (nested-virt), the build-time CA trust, and the standing environment limitations (remote git over SSH, CI trigger behavior on conflicted PRs, a project Dockerfile body that cannot verify HTTPS during image builds, and the group-writable-ancestor storage-root refusal).
+read_if: Choosing a CLI tool for a task; running `make test-msb` in the VM; or hitting an environment limitation such as an unusable SSH remote, an absent CI run on a conflicted PR, a project Dockerfile body that cannot verify HTTPS, or a "catalog ancestor ... permits path substitution" storage-root refusal on the launcher's private runtime home; or questioning why `GOCACHE` is not on the home volume.
 ---
 
 # Development environment
@@ -69,24 +69,12 @@ what bounds it, not a size cap.
 - GitHub only runs `pull_request` workflows when the PR is mergeable. While a PR has merge
   conflicts, the `ci` workflows (`lint`, `test`, codecov) silently do **not** run — they are
   absent, not failed. Rebase to resolve the conflict and they trigger on the next push.
-- microsandbox injects a TLS cert into the VM for egress inspection. This can cause docker image
-  builds to fail with self-signed cert errors. Workaround (example base image):
-
-  ```
-  # 1. Build a CA-trusting replacement for debian:trixie-slim.
-  mkdir -p /tmp/cabase && cd /tmp/cabase
-  cp /usr/local/share/ca-certificates/microsandbox-ca.crt ./
-  cat > Dockerfile <<'EOF'
-  FROM debian:trixie-slim
-  COPY microsandbox-ca.crt /usr/local/share/ca-certificates/microsandbox-ca.crt
-  RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates && \
-  update-ca-certificates && rm -rf /var/lib/apt/lists/*
-  EOF
-  docker build -t debian:trixie-slim .
-
-  # 2. Build the runner image as usual.
-  go run ./cmd/agents-sandbox build -r
-  ```
+- microsandbox injects a TLS cert into the VM for egress inspection. The launcher trusts the CA the
+  sandbox publishes in the runner image's tool stages (the agent, Node, and Docker installs)
+  automatically, and trusts any extra CA files listed in `build-ca-certificates`, so `build` and
+  `make test-msb` work without patching a base image; the CA trust is not installed in the final image. A
+  **project Dockerfile body** or `docker run` that reaches HTTPS still fails certificate verification
+  and needs a derived CA-trusting base — see `docs/recipes/docker-ca-trust.md`.
 - The launcher's private runtime home is `~/.local/share/agents-sandbox/msb`
   (`$XDG_DATA_HOME/agents-sandbox/msb`). microsandbox refuses a storage root that
   has a group- or other-writable ancestor, and this VM runs with `umask 002`, so
@@ -95,10 +83,38 @@ what bounds it, not a size cap.
   `chmod g-w ~/.local/share` or run under `umask 022`. The default `~/.microsandbox`
   home used by a bare `msb` is unaffected (its ancestors are not group-writable).
   See `docs/troubleshooting.md` → Microsandbox runtime.
-- **Do not run a mutation sweep (`make mutation`, or `go run gomutants`) inside this VM.**
-  gomutants is memory-heavy (a per-package sweep spawns many test binaries) and its load
-  reliably OOMs the VM, which has no swap. Run it on the host, or read the advisory `mutation`
-  CI job's sticky PR comment instead. See `guides/mutation-testing.md`.
+- **Sweep mutants in this VM only through `make mutation`, and only a small scope.** Its
+  `MEMORY_CAP`/`WORKERS` defaults keep the sweep inside the VM's memory (three workers here), but
+  a whole package takes hours; a bare `go run gomutants` uses one worker per vCPU and OOMs the VM,
+  which has no swap. For a package-sized sweep use the host or the advisory `mutation` CI job's
+  sticky PR comment. See `guides/mutation-testing.md`.
+
+## Running the msb suites in this VM
+
+The dev VM is provisioned with `nested-virt: true`, and the launcher opens `/dev/kvm` to the sandbox
+user at boot, so the suites run in-sandbox on a host with nested virtualization. The standing
+`/opt/asb-reuse` root is created by the startup hook.
+
+Run the same targets here as on a host: `make test-msb`, `make test-msb-startup`,
+`make test-msb-journeys`. The nested tuning is not in the targets; it comes from
+`AGENTS_SANDBOX_MSB_*` in this VM's `.agents-sandbox/env` — a per-VM vCPU cap, the readiness/quit
+timeout factor, and the parallel count sized to the VM's memory. The repo's tracked env ships
+`AGENTS_SANDBOX_MSB_PARALLEL=2` for its 8 GiB config default; on a 16 GiB VM raise it to 6. That pin sets the
+cap: it is not a promise of that many harnesses, because each is still admitted by the suite's memory gate, which
+can grant fewer when the VM's available memory is short. The gate grants a slot only while the available memory
+fits another smoke VM's 1.5 GiB working set after the 2 GiB host reserve and one working set for each slot
+already held, so six slots need 11,264 MiB available, and it keeps a held VM's full working set reserved even
+while the sample shows only its current use. 12 GiB VMs can admit fewer than 6. The measured rationale for these
+numbers lives in the env comment. The launcher bakes these values into a VM when it is created, and it reads them
+from the bare root's project config: `/workspace/.agents-sandbox/env`, which this layout symlinks to the `config`
+worktree's copy — not from the worktree you launch in. Put the values in that file first, then recreate
+the VM (or let the launcher replace it); end any other attached client first, since the launcher then
+prompts and its default keeps the current VM with its old tuning. A dev VM started before this change,
+or recreated while that file lacks the values, keeps host defaults and can oversubscribe its few vCPUs.
+Nested guests are slower than host KVM. The resource-bound make targets (`test-msb*`, `test-msb-journeys`,
+`mutation`, `test-integration`) take a shared per-checkout lock (`specs/testing/run-lock.md`), so a host run
+and an in-sandbox run of one checkout cannot contend; a direct `go test -tags msb` (or `-tags integration`)
+run is not locked. A held lock fails fast with `Error 75`, naming the owner.
 
 ## Reused journey cache on a KVM host
 

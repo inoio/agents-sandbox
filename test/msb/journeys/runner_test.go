@@ -14,10 +14,11 @@ import (
 // recordingTB records what the runner reports. Fatalf only records: the runner
 // must return after it, as it would after a real t.Fatalf.
 type recordingTB struct {
-	logs   []string
-	errors []string
-	fatals []string
-	skips  []string
+	logs     []string
+	errors   []string
+	fatals   []string
+	skips    []string
+	cleanups []func()
 }
 
 func (r *recordingTB) Helper() {}
@@ -37,6 +38,29 @@ func (r *recordingTB) Fatalf(format string, args ...any) {
 func (r *recordingTB) Skipf(format string, args ...any) {
 	r.skips = append(r.skips, fmt.Sprintf(format, args...))
 }
+
+func (r *recordingTB) Cleanup(cleanup func()) {
+	r.cleanups = append(r.cleanups, cleanup)
+}
+
+// slotAcquireFunc stands in for the memory-gated pool in a runner test.
+type slotAcquireFunc func() (func(), error)
+
+func (f slotAcquireFunc) Acquire() (func(), error) { return f() }
+
+// countingSlots is a deterministic slot source for the runner's own tests: it
+// counts grants and reports them through Held, without the pool's read of the
+// host's memory, so the tests pass on a host that could not admit a smoke VM.
+type countingSlots struct {
+	held int
+}
+
+func (s *countingSlots) Acquire() (func(), error) {
+	s.held++
+	return func() { s.held-- }, nil
+}
+
+func (s *countingSlots) Held() int { return s.held }
 
 // fixedClock advances one second per call, so step durations are predictable.
 func fixedClock() func() time.Time {
@@ -79,17 +103,78 @@ func TestRunHarnessCellSchedulesParallelismAndReleasesItsSlot(t *testing.T) {
 		t.Run(fmt.Sprintf("serial=%t", serial), func(t *testing.T) {
 			parallel := false
 			ran := false
-			slots := make(chan struct{}, 1)
-			runHarnessCell(Journey{SerialHarnesses: serial}, func() { parallel = true }, slots, func() {
-				ran = true
-				if len(slots) != 1 || parallel == serial {
-					t.Errorf("occupied slots %d, parallel %t, serial %t", len(slots), parallel, serial)
+			slots := &countingSlots{}
+			t.Run("cell", func(t *testing.T) {
+				runHarnessCell(Journey{SerialHarnesses: serial}, func() { parallel = true }, slots, t, func() {
+					ran = true
+					if held := slots.Held(); held != 1 || parallel == serial {
+						t.Errorf("held slots %d, parallel %t, serial %t", held, parallel, serial)
+					}
+				})
+				if held := slots.Held(); held != 1 {
+					t.Errorf("held slots after the cell body = %d, want 1 until its cleanup runs", held)
 				}
 			})
-			if !ran || len(slots) != 0 {
-				t.Fatalf("ran %t, slots left %d; want execution and a released slot", ran, len(slots))
+			if !ran || slots.Held() != 0 {
+				t.Fatalf(
+					"ran %t, held slots %d; want execution and a slot released by the cell's cleanup",
+					ran,
+					slots.Held(),
+				)
 			}
 		})
+	}
+}
+
+// TestRunHarnessCellHoldsItsSlotThroughTheCellCleanup pins that the slot is
+// released by a cleanup registered before the cell's body: the body's own
+// teardown (a launcher close, image and worktree cleanup) still runs with the
+// slot held, and only then does it free, so two cells never overlap one's
+// teardown with the other's boot.
+func TestRunHarnessCellHoldsItsSlotThroughTheCellCleanup(t *testing.T) {
+	slots := &countingSlots{}
+	heldDuringTeardown, heldDuringCleanup := -1, -1
+
+	t.Run("cell", func(t *testing.T) {
+		runHarnessCell(Journey{}, func() {}, slots, t, func() {
+			defer func() { heldDuringTeardown = slots.Held() }()
+			t.Cleanup(func() { heldDuringCleanup = slots.Held() })
+		})
+	})
+
+	if heldDuringTeardown != 1 || heldDuringCleanup != 1 {
+		t.Errorf(
+			"held slots during the cell's teardown = %d and cleanup = %d, want 1 for both",
+			heldDuringTeardown,
+			heldDuringCleanup,
+		)
+	}
+	if held := slots.Held(); held != 0 {
+		t.Errorf("held slots after the cell's cleanups = %d, want 0", held)
+	}
+}
+
+// TestRunHarnessCellFailsTheTestWhenItCannotAcquireASlot pins that a refused
+// slot ends the cell: the runner reports the failure through Fatalf and runs
+// neither the cell nor the release the failed acquire never granted.
+func TestRunHarnessCellFailsTheTestWhenItCannotAcquireASlot(t *testing.T) {
+	tb := &recordingTB{}
+	released, ran := false, false
+	slots := slotAcquireFunc(func() (func(), error) {
+		return func() { released = true }, driver.ErrMemoryGate
+	})
+
+	runHarnessCell(Journey{}, func() {}, slots, tb, func() { ran = true })
+
+	if len(tb.fatals) != 1 || !strings.Contains(tb.fatals[0], "acquire a harness slot") ||
+		!strings.Contains(tb.fatals[0], driver.ErrMemoryGate.Error()) {
+		t.Errorf("fatals = %q, want one naming the failed slot acquire", tb.fatals)
+	}
+	if ran {
+		t.Error("the cell ran without holding a slot")
+	}
+	if released {
+		t.Error("the failed acquire's release was called")
 	}
 }
 

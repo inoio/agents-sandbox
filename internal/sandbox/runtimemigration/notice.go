@@ -32,10 +32,10 @@ func showNotice(ui termio.UI) error {
 		ui.Warnf("skipping legacy runtime notice: %v", err)
 		return nil
 	}
-	if _, acknowledged := rootState.Migration(LegacyRuntimeNoticeName); acknowledged {
+	if _, acknowledged := migration(rootState, LegacyRuntimeNoticeName); acknowledged {
 		return nil
 	}
-	migration, _ := rootState.Migration(MigrationName)
+	m, _ := migration(rootState, MigrationName)
 
 	artifacts, err := detectLegacyArtifactsFor()
 	if err != nil {
@@ -49,7 +49,7 @@ func showNotice(ui termio.UI) error {
 		_ = ui.Acknowledge(noticeSummaryLine())
 		return nil
 	}
-	uncopied, err := uncopiedLegacyVolumes(migration, artifacts.HomeVolumes)
+	uncopied, err := uncopiedLegacyVolumes(m, artifacts.HomeVolumes)
 	if err != nil {
 		// Conservative: without the private listing, treat every legacy volume as
 		// uncopied so the notice never prints a command that could delete data.
@@ -77,10 +77,10 @@ func noticeSummaryLine() string {
 // re-reading first so a concurrent session's write is never clobbered.
 func acknowledgeNotice() error {
 	_, err := state.WithRootState(true, func(tx *state.RootTxn) error {
-		if _, ok := tx.State().Migration(LegacyRuntimeNoticeName); ok {
+		if _, ok := migration(tx.State(), LegacyRuntimeNoticeName); ok {
 			return nil
 		}
-		tx.State().SetMigration(LegacyRuntimeNoticeName, state.Migration{Status: state.MigrationAcknowledged})
+		setMigration(tx.State(), LegacyRuntimeNoticeName, state.Migration{Status: state.MigrationAcknowledged})
 		return tx.Commit()
 	})
 	return err

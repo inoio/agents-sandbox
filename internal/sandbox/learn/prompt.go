@@ -10,6 +10,7 @@ import (
 	"github.com/inoio/agents-sandbox/internal/sandbox/channel"
 	"github.com/inoio/agents-sandbox/internal/sandbox/network"
 	"github.com/inoio/agents-sandbox/internal/sandbox/options"
+	"github.com/inoio/agents-sandbox/internal/sandbox/readback"
 	"github.com/inoio/agents-sandbox/internal/sandbox/state"
 	"github.com/inoio/agents-sandbox/internal/termio"
 )
@@ -161,7 +162,7 @@ func (r *Run) Finish(ctx context.Context, in FinishInput) error {
 		return err
 	}
 
-	if err := state.ClearLearnSession(in.Key); err != nil {
+	if err := ClearSession(in.Key); err != nil {
 		in.UI.Warnf("learn mode: clearing the session record failed: %v", err)
 	}
 	if artefactPath != "" {
@@ -174,7 +175,8 @@ func (r *Run) Finish(ctx context.Context, in FinishInput) error {
 }
 
 // printSummary reports what the after-run learned, with the denied destinations
-// as a separate note, and the report-only findings (PrintReported).
+// as a separate note, the report-only findings (PrintReported), and the sources
+// it could not determine (PrintUndetermined).
 func printSummary(ui termio.UI, summary Summary) {
 	ui.Infof(
 		"agents-sandbox learned: %d services reached, %d keys used.",
@@ -185,6 +187,26 @@ func printSummary(ui termio.UI, summary Summary) {
 		ui.Infof("Denied destinations (never auto-allowed): %s", strings.Join(summary.Denied, ", "))
 	}
 	PrintReported(ui, summary.Results)
+	PrintUndetermined(ui, summary.Undetermined)
+}
+
+// PrintUndetermined warns once with the read-back sources the session could not
+// determine, named by their home path: what the session changed there may be
+// missed, and the session is finished all the same. Every caller that analyses a session prints it: the live after-run and
+// the config learn replay.
+func PrintUndetermined(ui termio.Logger, sources []string) {
+	if len(sources) == 0 {
+		return
+	}
+	paths := make([]string, 0, len(sources))
+	for _, source := range sources {
+		paths = append(paths, "~/"+readback.SourcePath(source))
+	}
+	ui.Warnf(
+		"Learn mode could not fully read %s in the sandbox home (an unreadable store, or a directory too large to "+
+			"list), so it may have missed what the session changed there.",
+		strings.Join(paths, ", "),
+	)
 }
 
 // PrintProxyDiagnostics reports observation failures before later analysis or

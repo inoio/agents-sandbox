@@ -516,6 +516,109 @@ func TestCIGuards(t *testing.T) {
 		ciGuardsExpect(t, f.root, 0, "")
 	})
 
+	t.Run("msb nightly dropping its cache writer scope", func(t *testing.T) {
+		t.Parallel()
+		f := newCIGuardsFixture(t)
+		f.replace(".github/workflows/msb.yml", "      packages: write\n", "")
+		ciGuardsExpect(t, f.root, 1, "msb.yml: no longer holds packages: write")
+	})
+
+	t.Run("msb nightly no longer exporting the cache", func(t *testing.T) {
+		t.Parallel()
+		f := newCIGuardsFixture(t)
+		f.replace(".github/workflows/msb.yml", "cache-write: true", "cache-write: false")
+		ciGuardsExpect(t, f.root, 1, "msb.yml: no longer exports the msb build cache")
+	})
+
+	t.Run("msb nightly dropping the shared suite call", func(t *testing.T) {
+		t.Parallel()
+		f := newCIGuardsFixture(t)
+		f.replace(".github/workflows/msb.yml", "    uses: ./.github/workflows/msb-suite.yml\n", "")
+		ciGuardsExpect(t, f.root, 1, "msb.yml: does not call the shared msb-suite.yml")
+	})
+
+	t.Run("msb PR workflow dropping its pull_request trigger", func(t *testing.T) {
+		t.Parallel()
+		f := newCIGuardsFixture(t)
+		f.replace(".github/workflows/msb-pr.yml", "  pull_request:\n", "  workflow_dispatch:\n")
+		ciGuardsExpect(t, f.root, 1, "msb-pr.yml: has no pull_request trigger")
+	})
+
+	t.Run("msb PR workflow joining the merge queue", func(t *testing.T) {
+		t.Parallel()
+		f := newCIGuardsFixture(t)
+		f.replace(".github/workflows/msb-pr.yml", "  pull_request:\n", "  pull_request:\n  merge_group:\n")
+		ciGuardsExpect(t, f.root, 1, "msb-pr.yml: declares merge_group")
+	})
+
+	t.Run("msb PR workflow granting packages: write", func(t *testing.T) {
+		t.Parallel()
+		f := newCIGuardsFixture(t)
+		f.replace(".github/workflows/msb-pr.yml", "      packages: read\n", "      packages: write\n")
+		ciGuardsExpect(t, f.root, 1, "msb-pr.yml: grants a write scope")
+	})
+
+	t.Run("msb PR workflow granting contents: write", func(t *testing.T) {
+		t.Parallel()
+		f := newCIGuardsFixture(t)
+		f.replace(
+			".github/workflows/msb-pr.yml",
+			"      packages: read\n",
+			"      packages: read\n      contents: write\n",
+		)
+		ciGuardsExpect(t, f.root, 1, "msb-pr.yml: grants a write scope")
+	})
+
+	t.Run("msb PR workflow granting write-all", func(t *testing.T) {
+		t.Parallel()
+		f := newCIGuardsFixture(t)
+		f.replace(
+			".github/workflows/msb-pr.yml",
+			"    permissions:\n      contents: read\n      packages: read\n",
+			"    permissions: write-all\n",
+		)
+		ciGuardsExpect(t, f.root, 1, "msb-pr.yml: grants a write scope")
+	})
+
+	t.Run("msb PR workflow exporting the cache", func(t *testing.T) {
+		t.Parallel()
+		f := newCIGuardsFixture(t)
+		f.replace(".github/workflows/msb-pr.yml", "cache-write: false", "cache-write: true")
+		ciGuardsExpect(t, f.root, 1, "msb-pr.yml: does not pass cache-write: false")
+	})
+
+	t.Run("msb PR workflow dropping the shared suite call", func(t *testing.T) {
+		t.Parallel()
+		f := newCIGuardsFixture(t)
+		f.replace(".github/workflows/msb-pr.yml", "    uses: ./.github/workflows/msb-suite.yml\n", "")
+		ciGuardsExpect(t, f.root, 1, "msb-pr.yml: does not call the shared msb-suite.yml")
+	})
+
+	t.Run("msb shared suite no longer reusable", func(t *testing.T) {
+		t.Parallel()
+		f := newCIGuardsFixture(t)
+		f.replace(".github/workflows/msb-suite.yml", "  workflow_call:\n", "  workflow_dispatch:\n")
+		ciGuardsExpect(t, f.root, 1, "msb-suite.yml: has no workflow_call trigger")
+	})
+
+	t.Run("msb shared suite declaring permissions", func(t *testing.T) {
+		t.Parallel()
+		f := newCIGuardsFixture(t)
+		f.replace(
+			".github/workflows/msb-suite.yml",
+			"jobs:\n",
+			"permissions:\n  contents: read\n\njobs:\n",
+		)
+		ciGuardsExpect(t, f.root, 1, "msb-suite.yml: declares a permissions block")
+	})
+
+	t.Run("msb shared suite losing its job timeout", func(t *testing.T) {
+		t.Parallel()
+		f := newCIGuardsFixture(t)
+		f.removeLines(".github/workflows/msb-suite.yml", "timeout-minutes", false)
+		ciGuardsExpect(t, f.root, 1, "msb-suite.yml: 'msb' is missing a job-level timeout-minutes")
+	})
+
 	t.Run("this repository", func(t *testing.T) {
 		t.Parallel()
 		ciGuardsExpect(t, repositoryRoot(t), 0, "")
@@ -564,6 +667,8 @@ func newCIGuardsFixture(t *testing.T) *ciGuardsFixture {
 	f.write(".github/workflows/mutation.yml", ciGuardsMutationContent)
 	f.write(".github/workflows/codeql.yml", ciGuardsCodeQLContent)
 	f.write(".github/workflows/msb.yml", ciGuardsMSBContent)
+	f.write(".github/workflows/msb-pr.yml", ciGuardsMSBPRContent)
+	f.write(".github/workflows/msb-suite.yml", ciGuardsMSBSuiteContent)
 	f.write("ci/check-changelog.sh", ciGuardsChangelogContent)
 	return f
 }
@@ -758,13 +863,46 @@ jobs:
     runs-on: ubuntu-latest
 `
 
-// ciGuardsMSBContent is the hosted msb workflow: a schedule plus a manual
-// dispatch, off the merge path, with a bounded job. Mutations add a
-// pull_request trigger or drop the triggers, which the msb guard must reject.
+// ciGuardsMSBContent is the nightly caller of the shared msb suite: a schedule
+// plus a manual dispatch, off the merge path, holding `packages: write` for the
+// cache export. Mutations add a pull_request trigger or drop the triggers,
+// which the msb guard must reject.
 const ciGuardsMSBContent = `on:
   schedule:
     - cron: "53 3 * * *"
   workflow_dispatch:
+
+jobs:
+  msb:
+    permissions:
+      contents: read
+      packages: write
+    uses: ./.github/workflows/msb-suite.yml
+    with:
+      cache-ref: ghcr.io/inoio/agents-sandbox:msb-buildcache
+      cache-write: true
+`
+
+// ciGuardsMSBPRContent is the advisory pull-request caller: read-only, calling
+// the shared suite without cache export.
+const ciGuardsMSBPRContent = `on:
+  pull_request:
+
+jobs:
+  msb:
+    permissions:
+      contents: read
+      packages: read
+    uses: ./.github/workflows/msb-suite.yml
+    with:
+      cache-write: false
+`
+
+// ciGuardsMSBSuiteContent is the shared suite body. It declares no permissions
+// (a called workflow can only reduce the caller's) and carries the timeout the
+// reusable-workflow callers cannot.
+const ciGuardsMSBSuiteContent = `on:
+  workflow_call:
 
 jobs:
   msb:

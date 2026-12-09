@@ -5,8 +5,12 @@ import (
 	"sync"
 )
 
-// proxyConnections owns accepted connections and joins their shutdown before
-// the proxy freezes its observation.
+// proxyConnections owns accepted connections and joins their close before the
+// proxy freezes its observation. The join covers the MITM handshake callbacks,
+// which run before goproxy closes the client connection, but not a handler that
+// is still processing a request when the server closes its connection; such a
+// handler can reach the recorder after the observation is frozen, and never
+// changes it.
 type proxyConnections struct {
 	net.Listener
 
@@ -21,7 +25,7 @@ type proxyConnection struct {
 
 	owner   *proxyConnections
 	relayMu sync.RWMutex
-	relay   *websocketRelay
+	relay   *upgradeRelay
 	once    sync.Once
 }
 
@@ -66,7 +70,7 @@ func (l *proxyConnections) wait() { l.workers.Wait() }
 func (c *proxyConnection) Close() error {
 	err := c.Conn.Close()
 	c.once.Do(func() {
-		if relay := c.websocketRelay(); relay != nil {
+		if relay := c.upgradeRelay(); relay != nil {
 			relay.shutdown()
 		}
 		c.owner.mu.Lock()
@@ -78,7 +82,7 @@ func (c *proxyConnection) Close() error {
 }
 
 func (c *proxyConnection) Read(buffer []byte) (int, error) {
-	relay := c.websocketRelay()
+	relay := c.upgradeRelay()
 	if relay != nil && !relay.beginIO() {
 		return 0, net.ErrClosed
 	}
@@ -90,7 +94,7 @@ func (c *proxyConnection) Read(buffer []byte) (int, error) {
 }
 
 func (c *proxyConnection) Write(buffer []byte) (int, error) {
-	relay := c.websocketRelay()
+	relay := c.upgradeRelay()
 	if relay != nil && !relay.beginIO() {
 		return 0, net.ErrClosed
 	}
@@ -101,27 +105,27 @@ func (c *proxyConnection) Write(buffer []byte) (int, error) {
 	return count, err
 }
 
-func (c *proxyConnection) setWebsocketRelay(relay *websocketRelay) {
+func (c *proxyConnection) setUpgradeRelay(relay *upgradeRelay) {
 	c.relayMu.Lock()
 	c.relay = relay
 	c.relayMu.Unlock()
 }
 
-func (c *proxyConnection) websocketRelay() *websocketRelay {
+func (c *proxyConnection) upgradeRelay() *upgradeRelay {
 	c.relayMu.RLock()
 	defer c.relayMu.RUnlock()
 	return c.relay
 }
 
 func (c *proxyConnection) abort() {
-	if relay := c.websocketRelay(); relay != nil {
+	if relay := c.upgradeRelay(); relay != nil {
 		relay.shutdown()
 		return
 	}
 	_ = c.Conn.Close()
 }
 
-func (l *proxyConnections) attachWebsocket(remoteAddress string, relay *websocketRelay) bool {
+func (l *proxyConnections) attachUpgrade(remoteAddress string, relay *upgradeRelay) bool {
 	if remoteAddress == "" {
 		return false
 	}
@@ -134,7 +138,7 @@ func (l *proxyConnections) attachWebsocket(remoteAddress string, relay *websocke
 		if connection.RemoteAddr().String() != remoteAddress {
 			continue
 		}
-		connection.setWebsocketRelay(relay)
+		connection.setUpgradeRelay(relay)
 		relay.setClient(connection.Conn)
 		return true
 	}

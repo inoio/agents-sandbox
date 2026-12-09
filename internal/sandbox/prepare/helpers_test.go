@@ -63,6 +63,17 @@ func opencodeResolved(t *testing.T) agent.Resolved {
 	return agent.Resolve(opencodeAgent(t))
 }
 
+// opencode2Resolved returns the opencode2 profile with its capabilities
+// resolved, for tests that need a non-default profile's resolved value.
+func opencode2Resolved(t *testing.T) agent.Resolved {
+	t.Helper()
+	a, ok := agent.Lookup("opencode2")
+	if !ok {
+		t.Fatal("opencode2 agent not registered")
+	}
+	return agent.Resolve(a)
+}
+
 // resolvedRunOptions returns opts with ResolvedAgent set as runoptions.Build
 // would: the profile named by opts.Agent (the default when empty), with its
 // capabilities resolved. Tests that construct RunOptions directly use it so the

@@ -2,11 +2,12 @@
 #
 # kvm-guest.sh — host-side provisioner for the `msb`-tagged test suites.
 #
-# Run this on a KVM host, not inside the agents-sandbox development VM: the dev
-# VM has no working /dev/kvm, so the msb suites must run one level above it.
-# The guest this builds *is* the KVM host for those suites: the launcher runs
-# directly in it as a host session, and the microsandbox VMs it creates are
-# nested. The guest is deliberately NOT an agents-sandbox sandbox.
+# Run this on a KVM host. The guest this builds *is* the KVM host for those
+# suites: the launcher runs directly in it as a host session, and the
+# microsandbox VMs it creates are nested. A nested-virt agents-sandbox
+# development VM can run the suites in-sandbox too; this guest is the option
+# that keeps them outside the sandbox. The guest is deliberately NOT an
+# agents-sandbox sandbox.
 #
 # Guest: Ubuntu cloud image (resolute), seeded by cloud-init. The spike and the
 # first successful host boot used it; the Debian forky daily did not reach DHCP
@@ -138,7 +139,7 @@ fi
 
 if [ -z "${GH_VERSION:-}" ]; then
   GH_VERSION="$(sed -n 's/^ARG GH_VERSION=//p' "$repo_root/.agents-sandbox/Dockerfile" 2>/dev/null | head -1 | tr -d '[:space:]' || true)"
-  [ -n "$GH_VERSION" ] || GH_VERSION="2.105.0"
+  [ -n "$GH_VERSION" ] || GH_VERSION="2.106.1"
 fi
 
 case "$(uname -m)" in

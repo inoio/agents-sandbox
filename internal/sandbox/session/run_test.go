@@ -416,7 +416,7 @@ func TestRunAttachEmitsTerminalResetAfterAbnormalEnd(t *testing.T) {
 	}
 	release()
 
-	_ = runAttach(context.Background(), state.Key{Slug: "resetattach", Agent: "opencode"}, sb, "/workspace/sub", ui,
+	_ = runAttach(context.Background(), state.Key{Slug: "resetattach", Agent: "opencode"}, sb, "/workspace/sub", "", ui,
 		resolvedRunOptions(t, options.RunOptions{ReapPolicy: options.NewReapPolicy(false, 5)}), "-l")
 	if got := written(); !strings.Contains(got, termio.TerminalResetSequence) {
 		t.Fatalf("terminal received %q, want the terminal reset sequence", got)
@@ -432,8 +432,16 @@ func TestRunAttachSkipsTerminalResetAfterCleanExit(t *testing.T) {
 	ui, written := newTerminalStdoutUI(t)
 	sb := &msbtest.MockSandbox{AttachCode: 0}
 
-	if err := runAttach(context.Background(), state.Key{Slug: "resetclean", Agent: "opencode"}, sb, "/workspace", ui,
-		resolvedRunOptions(t, options.RunOptions{ReapPolicy: options.NewReapPolicy(false, 5)}), "-l"); err != nil {
+	if err := runAttach(
+		context.Background(),
+		state.Key{Slug: "resetclean", Agent: "opencode"},
+		sb,
+		"/workspace",
+		"",
+		ui,
+		resolvedRunOptions(t, options.RunOptions{ReapPolicy: options.NewReapPolicy(false, 5)}),
+		"-l",
+	); err != nil {
 		t.Fatalf("runAttach failed: %v", err)
 	}
 	if got := written(); strings.Contains(got, termio.TerminalResetSequence) {
@@ -450,7 +458,7 @@ func TestRunAttachSkipsTerminalResetForNonTerminal(t *testing.T) {
 	ui := &termiotest.Mock{}
 	sb := &msbtest.MockSandbox{AttachCode: -1}
 
-	_ = runAttach(context.Background(), state.Key{Slug: "resetpipe", Agent: "opencode"}, sb, "/workspace/sub", ui,
+	_ = runAttach(context.Background(), state.Key{Slug: "resetpipe", Agent: "opencode"}, sb, "/workspace/sub", "", ui,
 		resolvedRunOptions(t, options.RunOptions{ReapPolicy: options.NewReapPolicy(false, 5)}), "-l")
 	if got := ui.StdOutBuffer.String(); got != "" {
 		t.Fatalf("StdOut = %q, want no reset for a non-terminal", got)
@@ -2374,7 +2382,7 @@ func TestRunAttachClientLeaseFailureWarns(t *testing.T) {
 	ui := &termiotest.Mock{}
 	sb := &msbtest.MockSandbox{AttachCode: 0}
 
-	err := runAttach(context.Background(), state.Key{Slug: slug, Agent: "opencode"}, sb, "/workspace", ui,
+	err := runAttach(context.Background(), state.Key{Slug: slug, Agent: "opencode"}, sb, "/workspace", "", ui,
 		resolvedRunOptions(t, options.RunOptions{ReapPolicy: options.NewReapPolicy(true, 5)}), "-l")
 	if err != nil {
 		t.Fatalf("runAttach: expected success despite lease failure, got %v", err)
@@ -2404,7 +2412,7 @@ func TestRunAttachUsesAttachWithForRoot(t *testing.T) {
 	}
 	release()
 
-	err = runAttach(context.Background(), state.Key{Slug: "roottest", Agent: "opencode"}, sb, "/workspace/sub", ui,
+	err = runAttach(context.Background(), state.Key{Slug: "roottest", Agent: "opencode"}, sb, "/workspace/sub", "", ui,
 		resolvedRunOptions(t, options.RunOptions{Root: true, ReapPolicy: options.NewReapPolicy(false, 5)}), "-l")
 	if err != nil {
 		t.Fatalf("runAttach failed: %v", err)
@@ -2429,8 +2437,16 @@ func TestRunAttachDefaultDoesNotUseRoot(t *testing.T) {
 	}
 	release()
 
-	err = runAttach(context.Background(), state.Key{Slug: "defaulttest", Agent: "opencode"}, sb, "/workspace/sub", ui,
-		resolvedRunOptions(t, options.RunOptions{ReapPolicy: options.NewReapPolicy(false, 5)}), "-l")
+	err = runAttach(
+		context.Background(),
+		state.Key{Slug: "defaulttest", Agent: "opencode"},
+		sb,
+		"/workspace/sub",
+		"",
+		ui,
+		resolvedRunOptions(t, options.RunOptions{ReapPolicy: options.NewReapPolicy(false, 5)}),
+		"-l",
+	)
 	if err != nil {
 		t.Fatalf("runAttach failed: %v", err)
 	}
@@ -2447,7 +2463,7 @@ func TestRunAttachPropagatesAttachError(t *testing.T) {
 	ui := &termiotest.Mock{}
 	sb := &msbtest.MockSandbox{AttachErr: errors.New("attach boom")}
 
-	err := runAttach(context.Background(), state.Key{Slug: "errproj", Agent: "opencode"}, sb, "/workspace", ui,
+	err := runAttach(context.Background(), state.Key{Slug: "errproj", Agent: "opencode"}, sb, "/workspace", "", ui,
 		resolvedRunOptions(t, options.RunOptions{ReapPolicy: options.NewReapPolicy(true, 5)}), "-l")
 	if err == nil {
 		t.Fatal("expected error when attach fails")
@@ -2462,7 +2478,7 @@ func TestRunAttachReturnsExitErrorForNonZeroCode(t *testing.T) {
 	ui := &termiotest.Mock{}
 	sb := &msbtest.MockSandbox{AttachCode: 3}
 
-	err := runAttach(context.Background(), state.Key{Slug: "exitproj", Agent: "opencode"}, sb, "/workspace", ui,
+	err := runAttach(context.Background(), state.Key{Slug: "exitproj", Agent: "opencode"}, sb, "/workspace", "", ui,
 		resolvedRunOptions(t, options.RunOptions{ReapPolicy: options.NewReapPolicy(true, 5)}), "-l")
 	var exitErr *sandbox.ExitError
 	if !errors.As(err, &exitErr) || exitErr.Code != 3 {
@@ -2481,7 +2497,7 @@ func TestRunAttachWarnsOnReapFailure(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
 
-	err := runAttach(ctx, state.Key{Slug: "reaperrproj", Agent: "opencode"}, sb, "/workspace", ui,
+	err := runAttach(ctx, state.Key{Slug: "reaperrproj", Agent: "opencode"}, sb, "/workspace", "", ui,
 		resolvedRunOptions(t, options.RunOptions{Agent: "opencode", ReapPolicy: options.NewReapPolicy(false, 5)}), "-l")
 	if err != nil {
 		t.Fatalf("runAttach should not fail on reap error: %v", err)
@@ -2635,7 +2651,7 @@ func TestRunPostAttachOOMOffersAndDeclineRecords(t *testing.T) {
 		MetricsResult: &msb.Metrics{MemoryBytes: 1024 << 20, MemoryLimitBytes: 4096 << 20},
 	}
 
-	err := runAttach(context.Background(), k, sb, "/workspace", ui,
+	err := runAttach(context.Background(), k, sb, "/workspace", "", ui,
 		resolvedRunOptions(t, options.RunOptions{ReapPolicy: options.NewReapPolicy(true, 5)}), "-l")
 
 	var exitErr *sandbox.ExitError
@@ -2683,7 +2699,7 @@ func TestRunAttachSignalSkipsTheOfferAndStillReaps(t *testing.T) {
 		},
 	}
 
-	_ = runAttach(context.Background(), k, sb, "/workspace", ui,
+	_ = runAttach(context.Background(), k, sb, "/workspace", "", ui,
 		resolvedRunOptions(t, options.RunOptions{ReapPolicy: options.NewReapPolicy(true, 5)}), "-l")
 
 	if selects != 0 {
@@ -2748,7 +2764,7 @@ func TestRunAttachReportsWatcherReadErrorsAfterTheAttach(t *testing.T) {
 		return 0, nil
 	}
 
-	_ = runAttach(context.Background(), k, sb, "/workspace", ui,
+	_ = runAttach(context.Background(), k, sb, "/workspace", "", ui,
 		resolvedRunOptions(t, options.RunOptions{ReapPolicy: options.NewReapPolicy(true, 5)}), "-l")
 
 	if linesDuringAttach != 0 {
@@ -2789,7 +2805,7 @@ func TestRunAttachPromptsOutsideTheSignalScope(t *testing.T) {
 		},
 	}
 
-	_ = runAttach(context.Background(), k, sb, "/workspace", ui,
+	_ = runAttach(context.Background(), k, sb, "/workspace", "", ui,
 		resolvedRunOptions(t, options.RunOptions{ReapPolicy: options.NewReapPolicy(true, 5)}), "-l")
 
 	if attachDone == nil {
@@ -2817,7 +2833,7 @@ func TestRunPostAttachCleanExitNoOffer(t *testing.T) {
 		MetricsResult: &msb.Metrics{MemoryBytes: 1024 << 20, MemoryLimitBytes: 4096 << 20},
 	}
 
-	err := runAttach(context.Background(), k, sb, "/workspace", ui,
+	err := runAttach(context.Background(), k, sb, "/workspace", "", ui,
 		resolvedRunOptions(t, options.RunOptions{ReapPolicy: options.NewReapPolicy(true, 5)}), "-l")
 	if err != nil {
 		t.Fatalf("runAttach = %v, want nil", err)
@@ -2844,7 +2860,7 @@ func TestRunAttachResetsTheTerminalAfterASignal(t *testing.T) {
 		return 0, nil
 	}}
 
-	_ = runAttach(context.Background(), state.Key{Slug: "signalreset", Agent: "opencode"}, sb, "/workspace", ui,
+	_ = runAttach(context.Background(), state.Key{Slug: "signalreset", Agent: "opencode"}, sb, "/workspace", "", ui,
 		resolvedRunOptions(t, options.RunOptions{ReapPolicy: options.NewReapPolicy(false, 5)}), "-l")
 
 	if got := written(); !strings.Contains(got, termio.TerminalResetSequence) {
@@ -2865,6 +2881,7 @@ func TestRunAttachProbesDiskAfterEveryEndButASignal(t *testing.T) {
 			state.Key{Slug: "diskclean", Agent: "opencode"},
 			sb,
 			"/workspace",
+			"",
 			&termiotest.Mock{},
 			resolvedRunOptions(t, options.RunOptions{ReapPolicy: options.NewReapPolicy(false, 5)}),
 			"-l",
@@ -2892,6 +2909,7 @@ func TestRunAttachProbesDiskAfterEveryEndButASignal(t *testing.T) {
 			state.Key{Slug: "disksignal", Agent: "opencode"},
 			sb,
 			"/workspace",
+			"",
 			&termiotest.Mock{},
 			resolvedRunOptions(t, options.RunOptions{ReapPolicy: options.NewReapPolicy(false, 5)}),
 			"-l",
@@ -2924,7 +2942,7 @@ func TestRunAttachCanceledParentIsNotASignal(t *testing.T) {
 		},
 	}
 
-	_ = runAttach(ctx, k, sb, "/workspace", ui,
+	_ = runAttach(ctx, k, sb, "/workspace", "", ui,
 		resolvedRunOptions(t, options.RunOptions{ReapPolicy: options.NewReapPolicy(true, 5)}), "-l")
 
 	if selects != 1 {
@@ -2945,7 +2963,7 @@ func TestRunPostAttachLogReadErrorDoesNotFail(t *testing.T) {
 	}
 	sb := &msbtest.MockSandbox{AttachCode: -1, LogsErr: errors.New("logs boom")}
 
-	err := runAttach(context.Background(), k, sb, "/workspace", ui,
+	err := runAttach(context.Background(), k, sb, "/workspace", "", ui,
 		resolvedRunOptions(t, options.RunOptions{ReapPolicy: options.NewReapPolicy(true, 5)}), "-l")
 
 	var exitErr *sandbox.ExitError
@@ -2973,7 +2991,7 @@ func TestRunPostAttachReadStateErrorLogsAndContinues(t *testing.T) {
 	}
 	sb := &msbtest.MockSandbox{AttachCode: -1}
 
-	err := runAttach(context.Background(), k, sb, "/workspace", ui,
+	err := runAttach(context.Background(), k, sb, "/workspace", "", ui,
 		resolvedRunOptions(t, options.RunOptions{ReapPolicy: options.NewReapPolicy(true, 5)}), "-l")
 
 	var exitErr *sandbox.ExitError
@@ -3196,5 +3214,74 @@ func TestEffectiveIdleTimeout(t *testing.T) {
 		if got := effectiveIdleTimeout(tc.configured); got != tc.want {
 			t.Errorf("effectiveIdleTimeout(%v) = %v, want %v", tc.configured, got, tc.want)
 		}
+	}
+}
+
+func TestRunAttachUsesTheResolvedLoginShell(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	ui := &termiotest.Mock{}
+	sb := &msbtest.MockSandbox{
+		AttachCode: 0,
+		FSValue_: msbtest.NewTestFS(map[string][]byte{"/etc/passwd": []byte(
+			"dev:x:1000:1000::/home/dev:/usr/bin/zsh\n",
+		)}),
+	}
+
+	err := runAttach(context.Background(), state.Key{Slug: "shelltest", Agent: "opencode"}, sb, "/workspace", "", ui,
+		resolvedRunOptions(t, options.RunOptions{ReapPolicy: options.NewReapPolicy(false, 5)}), "-l")
+	if err != nil {
+		t.Fatalf("runAttach: %v", err)
+	}
+	if sb.AttachCmd != "/usr/bin/zsh" {
+		t.Errorf("AttachCmd = %q, want /usr/bin/zsh", sb.AttachCmd)
+	}
+	if !slices.Equal(sb.AttachArgs, []string{"-l"}) {
+		t.Errorf("AttachArgs = %v, want [-l]", sb.AttachArgs)
+	}
+}
+
+func TestRunAttachUsesTheResolvedShellForRoot(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	ui := &termiotest.Mock{}
+	sb := &msbtest.MockSandbox{
+		AttachCode: 0,
+		FSValue_: msbtest.NewTestFS(map[string][]byte{"/etc/passwd": []byte(
+			"dev:x:1000:1000::/home/dev:/bin/dash\n" +
+				"root:x:0:0:root:/root:/usr/sbin/nologin\n",
+		)}),
+	}
+
+	err := runAttach(context.Background(), state.Key{Slug: "rootshell", Agent: "opencode"}, sb, "/workspace", "", ui,
+		resolvedRunOptions(t, options.RunOptions{Root: true, ReapPolicy: options.NewReapPolicy(false, 5)}), "-l")
+	if err != nil {
+		t.Fatalf("runAttach: %v", err)
+	}
+	if sb.AttachCmd != "/bin/dash" {
+		t.Errorf("AttachCmd = %q, want the dev account's /bin/dash", sb.AttachCmd)
+	}
+}
+
+func TestRunAttachFallsBackToShWhenTheShellCannotBeResolved(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	ui := &termiotest.Mock{}
+	fs := msbtest.NewTestFS(nil)
+	fs.ReadErr = errors.New("boom")
+	sb := &msbtest.MockSandbox{AttachCode: 0, FSValue_: fs}
+
+	err := runAttach(
+		context.Background(),
+		state.Key{Slug: "shellfallback", Agent: "opencode"},
+		sb,
+		"/workspace",
+		"",
+		ui,
+		resolvedRunOptions(t, options.RunOptions{ReapPolicy: options.NewReapPolicy(false, 5)}),
+		"-l",
+	)
+	if err != nil {
+		t.Fatalf("runAttach: %v", err)
+	}
+	if sb.AttachCmd != "/bin/sh" {
+		t.Errorf("AttachCmd = %q, want /bin/sh", sb.AttachCmd)
 	}
 }

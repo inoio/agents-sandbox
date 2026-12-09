@@ -16,6 +16,7 @@ import (
 
 	"github.com/inoio/agents-sandbox/internal/sandbox/channel"
 	"github.com/inoio/agents-sandbox/internal/sandbox/envsecret"
+	"github.com/inoio/agents-sandbox/internal/sandbox/learn"
 	"github.com/inoio/agents-sandbox/internal/sandbox/state"
 	"github.com/inoio/agents-sandbox/test/msb/driver"
 )
@@ -156,7 +157,7 @@ func StepSeedLearnSession() Step {
 			// in the volume.
 			Baseline: nil,
 		}
-		if err := state.RecordLearnSession(key, record); err != nil {
+		if err := learn.RecordSession(key, record); err != nil {
 			return fmt.Errorf("record the seed session: %w", err)
 		}
 		return nil
@@ -349,6 +350,24 @@ func StepSeedStubSecret() Step {
 			filepath.Join(c.Home, isolatedConfigDir, launcherConfigDirName),
 			learn.CredentialEnvVar,
 			envsecret.SecretSpec{Value: stubProviderAPIKey, Hosts: []string{host}},
+		)
+	}}
+}
+
+// StepRemoveStubSecret removes the host declaration StepSeedStubSecret wrote,
+// after the session has started with it. The run keeps the secret it loaded,
+// but the after-run decides the learned binding against the host state at apply
+// time: an identical declaration is reused and a different one refused, so the
+// journey clears it to learn the observed binding as a new secret.
+func StepRemoveStubSecret() Step {
+	return Step{Name: "the host removes the secret declaration the session started with", Run: func(c *Context) error {
+		learn, err := learnFacts(c)
+		if err != nil {
+			return err
+		}
+		return envsecret.RemoveSecretSpec(
+			filepath.Join(c.Home, isolatedConfigDir, launcherConfigDirName),
+			learn.CredentialEnvVar,
 		)
 	}}
 }

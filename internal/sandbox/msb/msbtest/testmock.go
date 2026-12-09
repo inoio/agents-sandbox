@@ -781,7 +781,9 @@ func (m *MockSandbox) ListJobs(ctx context.Context, query msb.JobQuery) ([]msb.J
 	return m.Jobs, nil
 }
 
-func (m *MockSandbox) Attach(_ context.Context, _ string, _ ...string) (int, error) {
+func (m *MockSandbox) Attach(_ context.Context, command string, args ...string) (int, error) {
+	m.AttachCmd = command
+	m.AttachArgs = args
 	return m.AttachCode, m.AttachErr
 }
 
@@ -1056,6 +1058,12 @@ type MockCopyCall struct {
 	Destination string
 }
 
+// MockRenameCall records one in-sandbox rename.
+type MockRenameCall struct {
+	Source      string
+	Destination string
+}
+
 // TestFS is a test double for SandboxFS that supports configurable file contents
 // and error injection.
 type TestFS struct {
@@ -1064,9 +1072,15 @@ type TestFS struct {
 	WriteErr       error
 	MkdirErr       error
 	CopyErr        error
+	RenameErr      error
+	RemoveDirErr   error
+	ListErr        error
+	Entries        map[string][]msb.FsEntry
 	Writes         map[string][]byte
 	Mkdirs         []string
 	Removed        []string
+	RemovedDirs    []string
+	Renames        []MockRenameCall
 	CopiedFromHost []MockCopyCall
 	CopiedToHost   []MockCopyCall
 }
@@ -1121,8 +1135,31 @@ func (t *TestFS) Read(_ context.Context, path string) ([]byte, error) {
 	return nil, fmt.Errorf("file not found: %s", path)
 }
 
+func (t *TestFS) List(_ context.Context, path string) ([]msb.FsEntry, error) {
+	if t.ListErr != nil {
+		return nil, t.ListErr
+	}
+	return t.Entries[path], nil
+}
+
 func (t *TestFS) Remove(_ context.Context, path string) error {
 	t.Removed = append(t.Removed, path)
+	return nil
+}
+
+func (t *TestFS) RemoveDir(_ context.Context, path string) error {
+	if t.RemoveDirErr != nil {
+		return t.RemoveDirErr
+	}
+	t.RemovedDirs = append(t.RemovedDirs, path)
+	return nil
+}
+
+func (t *TestFS) Rename(_ context.Context, source, destination string) error {
+	if t.RenameErr != nil {
+		return t.RenameErr
+	}
+	t.Renames = append(t.Renames, MockRenameCall{Source: source, Destination: destination})
 	return nil
 }
 

@@ -220,7 +220,7 @@ func TestCopyVolumesAbortsWhenFailedCopyLeavesDestination(t *testing.T) {
 		t.Fatal("CopyVolumes() error = nil, want a campaign-scoped abort when the partial cannot be removed")
 	}
 	root, _ := state.ReadRootState()
-	if m, _ := root.Migration(MigrationName); m.Status != state.MigrationCopying {
+	if m, _ := migration(root, MigrationName); m.Status != state.MigrationCopying {
 		t.Fatalf("status = %q, want copying (campaign left open for a retry)", m.Status)
 	}
 }
@@ -237,7 +237,7 @@ func TestCopyVolumesStartListingErrorAborts(t *testing.T) {
 		t.Fatal("CopyVolumes() error = nil, want the listing failure to abort the campaign")
 	}
 	root, _ := state.ReadRootState()
-	if m, ok := root.Migration(MigrationName); ok && m.Status == state.MigrationCopying {
+	if m, ok := migration(root, MigrationName); ok && m.Status == state.MigrationCopying {
 		t.Fatalf("status = %q, want still pending (no campaign started)", m.Status)
 	}
 }
@@ -278,7 +278,7 @@ func TestCopyVolumesPreservesAlreadyPresentTarget(t *testing.T) {
 		t.Errorf("RemovedVolumes = %v, want already-present %q left alone", client.RemovedVolumes, present)
 	}
 	root, _ := state.ReadRootState()
-	if m, _ := root.Migration(MigrationName); m.Status != state.MigrationCompleted {
+	if m, _ := migration(root, MigrationName); m.Status != state.MigrationCompleted {
 		t.Fatalf("status = %q, want completed", m.Status)
 	}
 }
@@ -303,7 +303,7 @@ func TestCopyVolumesRecordsProgressAndCompletes(t *testing.T) {
 		t.Fatalf("CopyVolumes: %v", err)
 	}
 	root, _ := state.ReadRootState()
-	m, _ := root.Migration(MigrationName)
+	m, _ := migration(root, MigrationName)
 	if m.Status != state.MigrationCompleted {
 		t.Fatalf("status = %q, want completed", m.Status)
 	}
@@ -336,7 +336,7 @@ func TestCopyVolumesExcludesVolumeScopedFailureAndCompletes(t *testing.T) {
 				return nil, errors.New("volume boom")
 			}
 			root, _ := state.ReadRootState()
-			midCampaign, _ = root.Migration(MigrationName)
+			midCampaign, _ = migration(root, MigrationName)
 			return &msbtest.MockVolumeHandle{Name_: n, Path_: target}, nil
 		},
 	}
@@ -349,7 +349,7 @@ func TestCopyVolumesExcludesVolumeScopedFailureAndCompletes(t *testing.T) {
 		t.Fatalf("mid-campaign migration = %+v, want copying with %q excluded", midCampaign, bad)
 	}
 	root, _ := state.ReadRootState()
-	m, _ := root.Migration(MigrationName)
+	m, _ := migration(root, MigrationName)
 	if m.Status != state.MigrationCompleted || len(m.Excluded) != 0 {
 		t.Fatalf("migration = %+v, want completed with Excluded dropped", m)
 	}
@@ -464,7 +464,7 @@ func TestCopyVolumesExcludesCopyTreeFailureAndCompletes(t *testing.T) {
 		t.Fatalf("CopyVolumes: %v", err)
 	}
 	root, _ := state.ReadRootState()
-	if m, _ := root.Migration(MigrationName); m.Status != state.MigrationCompleted {
+	if m, _ := migration(root, MigrationName); m.Status != state.MigrationCompleted {
 		t.Fatalf("status = %q, want completed", m.Status)
 	}
 	if len(ui.WarnCalls) == 0 {
@@ -521,7 +521,7 @@ func TestCopyVolumesTerminalIsNoOp(t *testing.T) {
 		if err != nil {
 			t.Fatalf("status %q: read root state: %v", status, err)
 		}
-		if got, _ := root.Migration(MigrationName); got.Status != status {
+		if got, _ := migration(root, MigrationName); got.Status != status {
 			t.Errorf("status %q: migration = %q, want the terminal status preserved", status, got.Status)
 		}
 	}

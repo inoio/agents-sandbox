@@ -9,7 +9,9 @@ Status: designed. The observation approach is settled by a host-side spike (run 
 always, plus a launcher-owned terminating proxy (C) for the destination and attribution facts. The spike confirmed
 that termination works, that the credential header name and destination are visible, and that proxying adds no
 measurable cost. The end-to-end agent turn through the proxy was verified on 2026-11-22 for claude-code, pi, and
-codex. One part is still open: the per-harness read-back check (S1) ran only for opencode2.
+codex. The per-harness read-back check (S1) ran for all seven harnesses whose layouts the
+[home read-back](learn-mode/home-read-back.md) contract describes (opencode2 on 2026-11-15; the other six on
+2026-12-09, on the env-secret route); a populated pi `auth.json` remains unverified.
 
 This page is the hub. The contracts it points at:
 
@@ -105,10 +107,11 @@ Approach A, the analyser, `config harden`, and the channel need nothing that is 
 interception config surfaces (`#149`, `#151`) and the channel's own upstream-CA projection (S4) have landed. Their
 constraints are in [the observation channel](learn-mode/observation-channel.md).
 
-Phasing (landed): the spike (run 2026-11-15; S1 for opencode2 only), the read-back (S5), the analyser and `config
-harden` (S6/S8), the channel's own code (S4, which adds facts 4–7 and therefore UC2's detection signal), the `run
---learn` invocation and after-run (S7), the managed-config write-back (S10), the inline read-back (S11), and the
-first-run flow (S9) have all landed. A secret scoped by attribution carries the observed `header_fields`.
+Phasing (landed): the spike (run 2026-11-15; S1 for opencode2 then, the remaining six on 2026-12-09), the read-back
+(S5), the analyser and `config harden` (S6/S8), the channel's own code (S4, which adds facts 4–7 and therefore UC2's
+detection signal), the `run --learn` invocation and after-run (S7), the managed-config write-back (S10), the inline
+read-back (S11), and the first-run flow (S9) have all landed. A secret scoped by attribution carries the observed
+`header_fields`.
 
 ## Deferred
 

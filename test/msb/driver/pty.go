@@ -8,6 +8,7 @@ import (
 	"math"
 	"os"
 	"os/exec"
+	"strconv"
 	"strings"
 	"sync"
 	"syscall"
@@ -25,18 +26,22 @@ const (
 	ptyDrainGrace = 500 * time.Millisecond
 	// ptyOutputTailLimit caps the output an error message quotes.
 	ptyOutputTailLimit = 500
-	// ptyWriteTimeout bounds how long Write waits for a stalled pty slave to
-	// accept input before reporting an error. A slave that has stopped reading
-	// its pty fills the kernel buffer, where a bare write blocks forever and
-	// outlasts every caller's own deadline.
-	// gomutants:disable-next-line INTEGER_INCREMENT,INTEGER_DECREMENT reason="a write timeout is a soft bound; every seconds-scale value behaves identically at every caller and no test can observe the exact one without pinning it tautologically"
-	ptyWriteTimeout = 5 * time.Second
 	// fallbackTerminalRows and fallbackTerminalCols size the child's terminal
 	// when the test process has none to inherit. A full-screen TUI renders
 	// into zero columns without a size, so a fallback is required.
 	fallbackTerminalRows = 40
 	fallbackTerminalCols = 120
 )
+
+// ptyWriteTimeout bounds how long Write waits for a stalled pty slave to accept
+// input before reporting an error. A slave that has stopped reading its pty
+// fills the kernel buffer, where a bare write blocks forever and outlasts every
+// caller's own deadline. It is a var so a stall test can shorten it, where the
+// elapsed duration is the one thing the assertion does not care about.
+var ptyWriteTimeout = ptyWriteTimeoutDefault
+
+// ptyWriteTimeoutDefault is the production write bound; a test pins the literal.
+const ptyWriteTimeoutDefault = 5 * time.Second
 
 // altScreenLeave is the sequence a harness emits as it gives the alternate
 // screen back while quitting: its own teardown signal, and the point past which
@@ -386,28 +391,54 @@ func MarkerText(s string) string {
 // arrives as "Welcome\e[1Cto\e[1CClaude\e[1CCode" and neither a raw nor an
 // ANSI-only match would find it.
 func (s *Session) WaitForMarker(marker string, timeout time.Duration) error {
-	needle := MarkerText(marker)
+	_, err := s.WaitForAnyMarker(timeout, marker)
+	return err
+}
+
+// WaitForAnyMarker waits until the session's output contains one of markers and
+// returns that marker. It is for a launch that has more than one valid readiness
+// signal, such as a shell prompt or the launcher's reconfig prompt, where the
+// caller must know which one it saw. The match and the budget are
+// WaitForMarker's.
+func (s *Session) WaitForAnyMarker(timeout time.Duration, markers ...string) (string, error) {
+	needles := make([]string, len(markers))
+	for index, marker := range markers {
+		needles[index] = MarkerText(marker)
+	}
 	deadline := time.Now().Add(timeout)
 	for {
-		if strings.Contains(MarkerText(string(s.Output())), needle) && !s.HasExited() {
-			return nil
+		output := MarkerText(string(s.Output()))
+		for index, needle := range needles {
+			if strings.Contains(output, needle) && !s.HasExited() {
+				return markers[index], nil
+			}
 		}
 		if s.HasExited() {
 			s.DrainOutput(ptyDrainGrace)
-			return fmt.Errorf(
-				"no readiness marker %q before the process exited (%s); output: %s",
-				marker, s.ExitStatus(), s.OutputTail())
+			return "", fmt.Errorf(
+				"no readiness marker %s before the process exited (%s); output: %s",
+				quotedMarkers(markers), s.ExitStatus(), s.OutputTail())
 		}
 		if !time.Now().Before(deadline) {
-			return fmt.Errorf(
-				"no readiness marker %q within %s (process still running); output: %s",
-				marker, timeout, s.OutputTail())
+			return "", fmt.Errorf(
+				"no readiness marker %s within %s (process still running); output: %s",
+				quotedMarkers(markers), timeout, s.OutputTail())
 		}
 		select {
 		case <-time.After(ptyPollInterval):
 		case <-s.waitDone:
 		}
 	}
+}
+
+// quotedMarkers renders markers for a readiness error, keeping the single-marker
+// wording WaitForMarker had.
+func quotedMarkers(markers []string) string {
+	quoted := make([]string, len(markers))
+	for index, marker := range markers {
+		quoted[index] = strconv.Quote(marker)
+	}
+	return strings.Join(quoted, ", ")
 }
 
 // TapUntilMarker writes key to the session on the quit-press interval until its
@@ -459,6 +490,12 @@ func (s *Session) WaitExit(timeout time.Duration) (int, error) {
 	return ExitCode(s.waitErr), nil
 }
 
+// Signal sends sig to the child alone, as a supervisor stopping it would, and
+// reports os.ErrProcessDone once the child has been reaped.
+func (s *Session) Signal(sig os.Signal) error {
+	return s.cmd.Process.Signal(sig)
+}
+
 // HasExited reports whether the child has been reaped. It reads the flag under
 // the same mutex waitProcess records it under.
 func (s *Session) HasExited() bool {
@@ -508,11 +545,14 @@ func KillProcessGroupWith(signal func(pid int, sig syscall.Signal) error, cmd *e
 // DrainOutput waits up to grace for the read loop to flush output written just
 // before exit. The read loop can stall past the exit, so it bounds the wait: a
 // grandchild still holding the pty keeps the master open, and the loop then
-// never sees EOF.
-func (s *Session) DrainOutput(grace time.Duration) {
+// never sees EOF. It reports whether the read loop finished, so a caller that
+// parses the whole output can tell a complete capture from a truncated one.
+func (s *Session) DrainOutput(grace time.Duration) bool {
 	select {
 	case <-s.readDone:
+		return true
 	case <-time.After(grace):
+		return false
 	}
 }
 

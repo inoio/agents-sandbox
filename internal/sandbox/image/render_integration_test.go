@@ -60,8 +60,8 @@ func recordCachedAgentVersion(t *testing.T, a agent.Agent, version string) {
 
 // TestRenderDockerfileBuilds builds a real image for the Dockerfile composition
 // cases TestRenderDockerfileBuildsEveryAgent does not cover: the
-// docker-enablement surface (config, marker, and the implied base-ref/dind
-// forms) and a custom tar-less base (#143). These run real docker builds and are
+// docker-enablement surface (config, marker, and the implied base-ref forms) and
+// a custom tar-less base (#143). These run real docker builds and are
 // excluded from the main suite via the `integration` build tag; run with
 // `make test-integration`. They require a working docker daemon and network
 // access (base image pulls and the node/docker/agent installs baked into the
@@ -96,11 +96,6 @@ func TestRenderDockerfileBuilds(t *testing.T) {
 		{
 			"managed-base-docker-implied",
 			[]byte("FROM agents-sandbox/runner-base-docker:latest\nRUN echo managed\n"),
-			dockerOff,
-		},
-		{
-			"managed-base-dind-implied",
-			[]byte("FROM agents-sandbox/runner-base-dind:latest\nRUN echo managed\n"),
 			dockerOff,
 		},
 		// #143: the image build's downloads run on the tool base, so a custom

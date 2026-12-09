@@ -46,6 +46,7 @@ type Session struct {
 	servePortDeferred bool
 	key               state.Key
 	homeVolume        string
+	imageDigest       string
 	appliedLimits     AppliedLimits
 }
 
@@ -89,6 +90,14 @@ func (s *Session) ServePortDeferred() bool {
 // HomeVolume returns the name of the home volume mounted at /home/dev.
 func (s *Session) HomeVolume() string {
 	return s.homeVolume
+}
+
+// ImageDigest returns the content identity of the runner image the connected VM
+// runs, which keys the recorded guest login shell. It is empty when that image
+// cannot be identified, so an image-keyed cache is bypassed rather than keyed on
+// a digest the VM does not run.
+func (s *Session) ImageDigest() string {
+	return s.imageDigest
 }
 
 // AppliedLimits are the resource-limit settings a prepared run applied,
@@ -199,7 +208,7 @@ func PrepareSandbox(
 		}},
 		{ID: lifecycle.ResolveVersion, Run: func() error {
 			var err error
-			version, err = resolveVersionStage(ctx, paths, dclient, session, opts, ui)
+			version, err = resolveVersionStage(ctx, dclient, session, opts, ui)
 			return err
 		}},
 		{ID: lifecycle.EnsureImage, Run: func() error {
@@ -248,7 +257,7 @@ func PrepareSandbox(
 		}},
 		{ID: lifecycle.SetupSandbox, Run: func() error {
 			var err error
-			sandboxTarget, err = setupSandboxStage(ctx, session, sb, boot, plan, opts, ui)
+			sandboxTarget, err = setupSandboxStage(ctx, session, sb, boot, plan, imageInfo, opts, ui)
 			return err
 		}},
 	}
@@ -256,7 +265,35 @@ func PrepareSandbox(
 		return nil, err
 	}
 
-	return newSession(sb, session, sandboxTarget, opts, plan), nil
+	imageDigest := connectedImageDigest(
+		imageInfo.Digest, home.homeState.ImageDigest, plan.connectedImageRef, boot,
+	)
+	return newSession(sb, session, sandboxTarget, imageDigest, opts, plan), nil
+}
+
+// connectedImageDigest returns the runner-image digest the VM this session
+// connects to actually runs. A VM this run created or recreated (VMBootCreated)
+// runs the planned image. A kept existing VM runs the image its content-addressed
+// reference names: the planned digest when that reference matches it, otherwise
+// the recorded digest when the reference matches that. When neither digest
+// matches the live reference — including a kept VM whose record is stale after
+// an interrupted image switch — the digest is unknown (empty), so image-keyed
+// caches are bypassed rather than keyed on an image the VM does not run.
+func connectedImageDigest(
+	plannedDigest, recordedDigest, liveImageRef string,
+	boot vm.VMBoot,
+) string {
+	if boot == vm.VMBootCreated {
+		return plannedDigest
+	}
+	switch {
+	case image.MatchesContentID(liveImageRef, plannedDigest):
+		return plannedDigest
+	case image.MatchesContentID(liveImageRef, recordedDigest):
+		return recordedDigest
+	default:
+		return ""
+	}
 }
 
 // newSession builds the prepared session from the stages' outputs. The limits
@@ -265,7 +302,7 @@ func PrepareSandbox(
 func newSession(
 	sb msb.Sandbox,
 	session sessionIdentity,
-	sandboxTarget string,
+	sandboxTarget, imageDigest string,
 	opts options.RunOptions,
 	plan reconfigPlan,
 ) *Session {
@@ -279,6 +316,7 @@ func newSession(
 		servePortDeferred: plan.decision.ServePortDeferred,
 		key:               session.key,
 		homeVolume:        plan.homeVolume,
+		imageDigest:       imageDigest,
 		appliedLimits:     appliedLimitsOf(plan.limits),
 	}
 }
@@ -341,15 +379,13 @@ type versionDecision struct {
 // resolveBuildVersion for the decision rules.
 func resolveVersionStage(
 	ctx context.Context,
-	paths configpaths.ConfigPaths,
 	dclient docker.Client,
 	session sessionIdentity,
 	opts options.RunOptions,
 	ui termio.UI,
 ) (versionDecision, error) {
-	agentVersion, shallUpgrade, offeredVersion, err := determineAgentVersion(
+	agentVersion, shallUpgrade, offeredVersion, err := resolveBuildVersion(
 		ctx,
-		paths,
 		dclient,
 		session.key,
 		session.agent,
@@ -368,8 +404,14 @@ func resolveVersionStage(
 	}, nil
 }
 
+// ensureImageHook is the image entry point ensureImageStage calls. It is a
+// package var so the stage's test can capture the build options without a
+// docker daemon.
+var ensureImageHook = image.EnsureImage
+
 // ensureImageStage is the ensure-image stage: it builds or reuses the runner
-// image at the decided version and loads it into microsandbox.
+// image at the decided version and loads it into microsandbox. The image build
+// receives the session's bind root for the build CA containment check.
 func ensureImageStage(
 	ctx context.Context,
 	dclient docker.Client,
@@ -379,14 +421,14 @@ func ensureImageStage(
 	opts options.RunOptions,
 	ui termio.UI,
 ) (image.ImageInfo, error) {
-	imageInfo, err := image.EnsureImage(
+	imageInfo, err := ensureImageHook(
 		ctx,
 		dclient,
 		paths,
 		session.agent.Profile,
 		session.key.Slug,
 		image.ReadProjectDockerfile(paths),
-		buildOptions(opts, version.buildVersion, opts.Rebuild, version.userProvided),
+		buildOptions(opts, version.buildVersion, opts.Rebuild, version.userProvided, session.identity.BindRoot),
 		ui,
 	)
 	if err != nil {
@@ -464,8 +506,12 @@ func ensureHomeStage(
 type reconfigPlan struct {
 	configFiles *reprovision.ConfigFiles
 	existingVM  msb.SandboxHandle
-	decision    reconfigDecision
-	homeVolume  string
+	// connectedImageRef is the runner-image reference the existing VM was
+	// created with (empty without one), which identifies the image it runs when
+	// this run keeps it.
+	connectedImageRef string
+	decision          reconfigDecision
+	homeVolume        string
 	// limits are the run's resource limits, including raises accepted while
 	// planning.
 	limits plannedLimits
@@ -561,12 +607,17 @@ func planReconfigStage(
 		return reconfigPlan{}, err
 	}
 	ui.Verbosef("recreate: %v, restart: %v", decision.Recreate, decision.Restart)
+	connectedImageRef := ""
+	if live.config != nil {
+		connectedImageRef = live.config.Image
+	}
 	return reconfigPlan{
-		configFiles: configFiles,
-		existingVM:  live.handle,
-		decision:    decision,
-		homeVolume:  homeVolume,
-		limits:      plannedLimitsOf(opts),
+		configFiles:       configFiles,
+		existingVM:        live.handle,
+		connectedImageRef: connectedImageRef,
+		decision:          decision,
+		homeVolume:        homeVolume,
+		limits:            plannedLimitsOf(opts),
 	}, nil
 }
 
@@ -618,6 +669,7 @@ func setupSandboxStage(
 	sb msb.Sandbox,
 	boot vm.VMBoot,
 	plan reconfigPlan,
+	imageInfo image.ImageInfo,
 	opts options.RunOptions,
 	ui termio.UI,
 ) (string, error) {
@@ -637,6 +689,7 @@ func setupSandboxStage(
 			ui,
 			plan.decision.Restart,
 			boot,
+			imageInfo.Digest,
 			session.guestCWD,
 		)
 		if err != nil {
@@ -676,36 +729,27 @@ func resolveSessionIdentity(
 	return a, identity, adoption, nil
 }
 
-// determineAgentVersion decides the agent version for the run: the upgrade
-// decision, which may offer a rebuild up front and fold the legacy updater
-// state.
-func determineAgentVersion(
-	ctx context.Context,
-	paths configpaths.ConfigPaths,
-	dclient docker.Client,
-	k state.Key,
-	a agent.Resolved,
-	ui termio.UI,
+func buildOptions(
 	opts options.RunOptions,
-) (string, bool, string, error) {
-	migrateLegacyUpdaterState(paths, ui)
-	return resolveBuildVersion(ctx, dclient, k, a, ui, opts)
-}
-
-func buildOptions(opts options.RunOptions, agentVersion string, force, userProvided bool) image.BuildOptions {
+	agentVersion string,
+	force, userProvided bool,
+	projectRoot string,
+) image.BuildOptions {
 	return image.BuildOptions{
 		Force:        force,
 		NoRebuild:    opts.NoRebuild,
 		AgentVersion: agentVersion,
 		UserProvided: userProvided,
 		Docker:       opts.Docker,
+		ProjectRoot:  projectRoot,
 		// Route the image build's release resolution through the prepare seam
 		// (buildVersionResolver by default, or the injected options.Seams
 		// AgentLatestVersion), which defaults to the same agentLatestVersion
 		// lookup the upgrade check uses.
-		ResolveVersion: agentVersionResolverFor(opts.Seams),
-		CacheFrom:      opts.CacheFrom,
-		CacheTo:        opts.CacheTo,
+		ResolveVersion:      agentVersionResolverFor(opts.Seams),
+		CacheFrom:           opts.CacheFrom,
+		CacheTo:             opts.CacheTo,
+		BuildCACertificates: opts.BuildCACertificates,
 	}
 }
 

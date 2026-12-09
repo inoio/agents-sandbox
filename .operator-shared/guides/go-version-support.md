@@ -79,8 +79,8 @@ internal/sandbox/docker/dockertest/testmock.go:160:3: unknown field Config in st
 
 $ go mod edit -go=1.26.8 && GOTOOLCHAIN=go1.27.4 go build ./...
 internal/sandbox/docker/dockertest/testmock.go:160:3: use of promoted field InspectResponse.Config in struct literal of type "github.com/moby/moby/client".ImageInspectResult requires go1.27 or later (-lang was set to go1.26; check go.mod)
-internal/sandbox/vm/detached_service.go:118:15: use of promoted field ExecRequest.User in struct literal of type msb.JobSpec requires go1.27 or later (-lang was set to go1.26; check go.mod)
-internal/sandbox/vm/detached_service.go:118:39: use of promoted field ExecRequest.Env in struct literal of type msb.JobSpec requires go1.27 or later (-lang was set to go1.26; check go.mod)
+internal/sandbox/detached/service.go:129:15: use of promoted field ExecRequest.User in struct literal of type msb.JobSpec requires go1.27 or later (-lang was set to go1.26; check go.mod)
+internal/sandbox/detached/service.go:129:39: use of promoted field ExecRequest.Env in struct literal of type msb.JobSpec requires go1.27 or later (-lang was set to go1.26; check go.mod)
 ```
 
 At `go 1.27.0` the module is green (real downloaded toolchain, from the copy):

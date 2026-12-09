@@ -1,14 +1,17 @@
 ---
-description: How this repo's two AI PR reviewers are set up - Greptile (the maintainer-run review skill) and CodeRabbit (repo config) - and the plan constraints on CodeRabbit's risk settings.
-read_if: Working on this repo's AI code-review setup or CodeRabbit configuration (merge/security risk instructions, path instructions, auto-approvals, tools); adding or replacing a reviewer bot; or diagnosing CodeRabbit behaviour such as a withheld approval.
+description: How this repo's AI PR reviewers are set up - the hosted Greptile reviewer on PRs and CodeRabbit (repo config), the maintainer-run correctness-review skill, the plan constraints on CodeRabbit's risk settings, and the reviewer-round and enqueue-preflight mechanics that follow from them.
+read_if: Working on this repo's AI code-review setup or CodeRabbit configuration (merge/security risk instructions, path instructions, auto-approvals, tools); adding or replacing a reviewer bot; running a reviewer round and landing the result; or diagnosing CodeRabbit behaviour such as a withheld approval or `scripts/enqueue-pr.sh` refusing a PR on its review decision.
 ---
 
 # AI code review
 
-Two AI reviewers run on this repo, treated as peers - neither is the other's fallback:
+Two hosted AI reviewers run on this repo, treated as peers - neither is the other's fallback:
 
-- **Greptile** - driven by the repo skill `.agents/skills/greptile-review/`, the maintainer-run correctness axis beside the superpowers `code-review` skill. Conditional on the repo clearing Greptile's OSS bar (50+ stars, OSI license); see `research/greptile-oss-program-alternatives.md`.
+- **Greptile** - the hosted reviewer that comments on pull requests as `greptile-apps[bot]`. Conditional on the repo clearing Greptile's OSS bar (50+ stars, OSI license); see `research/greptile-oss-program-alternatives.md`.
 - **CodeRabbit** - configured in-repo by `.coderabbit.yaml` plus Markdown instruction documents in `.coderabbit/instructions/`. Free on public repos (Team-tier features, no application).
+
+Separately, `.agents/skills/correctness-review/` is a maintainer-run local correctness review. It dispatches a
+`reviewer-large` subagent and writes a report for the maintainer; it does not post to GitHub and does not run Greptile.
 
 ## CodeRabbit configuration
 
@@ -21,6 +24,22 @@ Two AI reviewers run on this repo, treated as peers - neither is the other's fal
 - **`auto_approvals.max_merge_risk: low`** makes CodeRabbit approve routine pull requests and hold Moderate and above for a human. This is independent of the merge queue.
 - **Trust:** with the configuration file in the repo, a trusted same-repo pull request is reviewed with its own branch's configuration. To pin every review to the default branch, set the web UI's Configuration source to Default branch and turn off Allow configuration changes from trusted PRs.
 
+## Review rounds
+
+`auto_review.base_branches` covers `^main$` and `^release/.*$` only, so a PR stacked on another PR gets no
+automatic review: comment `@coderabbitai review` after each push to it.
+
+A review request is bound to the head it was issued on. Pushing, retargeting the base, or updating the
+branch between the comment and the run makes CodeRabbit answer *"Pull request base or head changed"* and
+post no review at all. Retarget and update first, then ask once; don't push while a review is running.
+
+CodeRabbit reviews incrementally. A re-review can come back `COMMENTED` with no decision, which is not an
+approval: a standing `CHANGES_REQUESTED` is cleared only by an explicit approving review or by a dismissal
+from someone authorized to dismiss it, not by a newer `COMMENTED` review. Reply on each addressed thread
+with the commit or test that closes it, resolve the threads, and request the review again;
+`mergeStateStatus: CLEAN` with no `CHANGES_REQUESTED` is enqueueable. `scripts/enqueue-pr.sh` refuses an
+observed `CHANGES_REQUESTED`; its preflight and limits are in `.operator-shared/guides/github-pr-workflow.md`.
+
 ## Not covered here
 
-Whether a pull request needs a human reviewer, the merge queue, and the required-check set are `specs/ci/ci-pipeline.md`; this guide covers only the AI-reviewer setup.
+Whether a pull request needs a human reviewer, the merge queue, and the required-check set are `specs/ci/ci-pipeline.md`; this guide covers the reviewers and how to run their rounds.

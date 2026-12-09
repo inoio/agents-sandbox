@@ -68,8 +68,8 @@ Arguments after `--` are forwarded to the agent. Arguments before `--` that don'
 | `--agent`      | —     | `opencode2` | Coding-agent profile to run: `opencode2` (default), `opencode`, `claude-code`, `codex`, `pi`, or another [built-in agent]({% link configuration/agent.md %}#built-in-agents).                                                      |
 | `--notify`     | —     | `off`     | Notify on session status: `on`, `off`, `desktop`, or `audio` (both `--notify <mode>` and `--notify=<mode>` work; bare `--notify` = `on`). Overridable via `AGENTS_SANDBOX_NOTIFY`. Only applies to the `opencode` and `opencode2` agents (the only agents with a session event stream). |
 | `--open-links` | —    | `true`   | Open links from the VM (`xdg-open`) in the host's browser; `--open-links false` or `--open-links=false` turns it off. Overridable via `AGENTS_SANDBOX_OPEN_LINKS`. See [Opening links]({% link configuration/opening-links.md %}). |
-| `--nested-virt` | —   | `false`  | Enable nested virtualization (guest KVM), so the VM can run its own VMs — for example a microsandbox inside the sandbox. Off by default. Applied at VM creation; enabling it on an existing VM takes effect at the next recreate (`agents-sandbox stop --agent opencode2 --force`, then `agents-sandbox run --agent opencode2 --nested-virt`, or with the `nested-virt` config key set; substitute your own agent name), while turning it off on a VM created with it on triggers a recreation (deferred when another client is attached; applied with a warning when alone); if the runtime cannot report the live setting, a disable may go undetected; to be certain, set `nested-virt` to `false` (or remove it) and clear `AGENTS_SANDBOX_NESTED_VIRT`, then `agents-sandbox stop --agent opencode2 --force` and re-run `agents-sandbox run --agent opencode2`. Requires host nesting support (Linux x86-64 or Apple Silicon macOS). Also settable via the `nested-virt` config key and `AGENTS_SANDBOX_NESTED_VIRT`. |
-| `--docker`     | —     | `false`  | Bake the Docker engine into the runner image; overrides the project Dockerfile's declaration in both directions (`--dind` is a deprecated alias)                                                               |
+| `--nested-virt` | —   | `false`  | Enable nested virtualization (guest KVM), so the VM can run its own VMs — for example a microsandbox inside the sandbox. Off by default. Applied at VM creation; on each boot the launcher attempts to open the guest KVM device to the sandbox user, warning and continuing if it cannot, and a change to the setting on an existing VM — enabling or disabling — triggers a recreation (deferred when another client is attached; applied with a warning when alone); if the runtime cannot report the live setting, a change may go undetected; to be certain, set `nested-virt` to the value you want and make `AGENTS_SANDBOX_NESTED_VIRT` agree — the environment variable overrides the config key, so unset it or set it to the same value — then `agents-sandbox stop --force` and re-run `agents-sandbox run`, passing `--agent <name>` to both if you did not start with the configured or default agent. Requires host nesting support (Linux x86-64 or Apple Silicon macOS). Also settable via the `nested-virt` config key and `AGENTS_SANDBOX_NESTED_VIRT`. |
+| `--docker`     | —     | `false`  | Bake the Docker engine into the runner image; overrides the project Dockerfile's declaration in both directions                                                               |
 
 **Aliases:** `sandbox run`
 
@@ -91,7 +91,7 @@ agents-sandbox shell -w bugfix-fix-thing
 | Flag       | Short | Default | Purpose                                                          |
 |------------|-------|---------|------------------------------------------------------------------|
 | `--root`   | —     | `false` | Attach the shell as root (debug/maintenance). Only available on shell. |
-| `--docker` | —     | `false` | Bake the Docker engine into the runner image; overrides the project Dockerfile's declaration in both directions (`--dind` is a deprecated alias) |
+| `--docker` | —     | `false` | Bake the Docker engine into the runner image; overrides the project Dockerfile's declaration in both directions |
 
 **Aliases:** `sh`, `sandbox shell`
 
@@ -99,7 +99,7 @@ agents-sandbox shell -w bugfix-fix-thing
 
 ### build
 
-Build or rebuild the runner Docker image. If `.agents-sandbox/Dockerfile` exists in the project directory, it's layered on top of the base image. In a bare checkout the project directory is the bare root next to `.git`, so the Dockerfile is read from there; a worktree-level `.agents-sandbox/` is ignored, with a warning. The Docker engine is included when the project Dockerfile declares it — a final-stage `# agents-sandbox:docker` marker or a `runner-base-docker`/`runner-base-dind` base — or when explicit `docker` config, `--docker`, or `AGENTS_SANDBOX_DOCKER` asks for it. Explicit config overrides the Dockerfile declaration in both directions, so `docker: false` turns the engine off even for a Dockerfile that asks for it. The precedence is explicit config > Dockerfile content > off. See [Runner Image]({% link runner-image.md %}#docker-in-docker).
+Build or rebuild the runner Docker image. If `.agents-sandbox/Dockerfile` exists in the project directory, it's layered on top of the base image. In a bare checkout the project directory is the bare root next to `.git`, so the Dockerfile is read from there; a worktree-level `.agents-sandbox/` is ignored, with a warning. The Docker engine is included when the project Dockerfile declares it — a final-stage `# agents-sandbox:docker` marker or a `runner-base-docker` base — or when explicit `docker` config, `--docker`, or `AGENTS_SANDBOX_DOCKER` asks for it. Explicit config overrides the Dockerfile declaration in both directions, so `docker: false` turns the engine off even for a Dockerfile that asks for it. The precedence is explicit config > Dockerfile content > off. See [Runner Image]({% link runner-image.md %}#docker-in-docker).
 
 ```console
 agents-sandbox build        # build or update if needed
@@ -115,7 +115,7 @@ agents-sandbox build --agent-version 0.5.0  # pin a specific agent version
 | `--dry-run`          | `-n`  | `false`  | Dry run without building or installing the microsandbox runtime |
 | `--agent`            | —     | `opencode2` | Coding-agent profile to build: `opencode2` (default), `opencode`, `claude-code`, `codex`, `pi`, or another [built-in agent]({% link configuration/agent.md %}#built-in-agents). Without it, the configured `agent` (or `AGENTS_SANDBOX_AGENT`). |
 | `--agent-version`    | —     | `""`     | Pin the version agents-sandbox installs into the image (default: latest). Ignored for a user-provided agent |
-| `--docker`           | —     | `false`  | Bake the Docker engine into the runner image; overrides the project Dockerfile's declaration in both directions (`--dind` is a deprecated alias) |
+| `--docker`           | —     | `false`  | Bake the Docker engine into the runner image; overrides the project Dockerfile's declaration in both directions |
 
 > The version flag does not replace an agent already supplied by a custom base or project Dockerfile.
 
@@ -137,7 +137,7 @@ agents-sandbox build dockerfile --agent claude-code
 |-------------------|-------|------------|-------------------------------------------------------------|
 | `--agent`         | —     | `opencode2` | Coding-agent profile to build: `opencode2`, `opencode`, `claude-code`, `codex`, `pi`, or another [built-in agent]({% link configuration/agent.md %}#built-in-agents). Without it, the configured `agent` (or `AGENTS_SANDBOX_AGENT`). |
 | `--agent-version` | —     | `""`       | Pin the agent version rendered into the preview (default: no pinned default) |
-| `--docker`        | —     | `false`    | Bake the Docker engine into the runner image; overrides the project Dockerfile's declaration in both directions (`--dind` is a deprecated alias) |
+| `--docker`        | —     | `false`    | Bake the Docker engine into the runner image; overrides the project Dockerfile's declaration in both directions |
 
 **Aliases:** `image build dockerfile`
 
@@ -262,7 +262,6 @@ agents-sandbox prune --purge               # purge the current checkout's projec
 | Flag           | Short | Default | Purpose                            |
 |----------------|-------|---------|------------------------------------|
 | `--older-than` | —     | `config` | Prune threshold. Falls back to `manual-prune-age` from config, then to `7d` (e.g. `24h`, `7d`). Rejects a non-positive value. |
-| `--age`        | `-a`  | —       | Deprecated alias for `--older-than`. Hidden; still honored but warns. Setting both is an error. |
 | `--dry-run`    | `-n`  | `false` | Preview what would be pruned (no confirmation) |
 | `--format`     | —     | `""`    | Output format. `json` prints a structured report on stdout. |
 | `--purge`      | —     | —       | Purge one project instead of pruning (see [`prune --purge`](#prune---purge)). Optional value or positional target. |
@@ -326,7 +325,6 @@ agents-sandbox image prune --format json        # machine-readable report on std
 | Flag           | Short | Default | Purpose                                                                             |
 |----------------|-------|---------|-------------------------------------------------------------------------------------|
 | `--older-than` | —     | `config` | Prune threshold. Falls back to `manual-prune-age` from config, then to `7d` (e.g. `24h`, `7d`). |
-| `--age`        | `-a`  | —       | Deprecated alias for `--older-than`. Hidden; still honored but warns. Setting both is an error. |
 | `--dry-run`    | `-n`  | `false` | Show what would be pruned without deleting (no confirmation)                        |
 | `--format`     | —     | `""`    | Output format. `json` prints a structured report on stdout.                         |
 
@@ -353,7 +351,6 @@ agents-sandbox volume prune --format json       # machine-readable report on std
 | Flag           | Short | Default | Purpose                                                                             |
 |----------------|-------|---------|-------------------------------------------------------------------------------------|
 | `--older-than` | —     | `config` | Prune threshold. Falls back to `manual-prune-age` from config, then to `7d` (e.g. `24h`, `7d`). |
-| `--age`        | `-a`  | —       | Deprecated alias for `--older-than`. Hidden; still honored but warns. Setting both is an error. |
 | `--dry-run`    | `-n`  | `false` | Show what would be pruned without deleting (no confirmation)                        |
 | `--format`     | —     | `""`    | Output format. `json` prints a structured report on stdout.                         |
 
@@ -377,7 +374,6 @@ agents-sandbox sandbox prune --format json      # machine-readable report on std
 | Flag           | Short | Default | Purpose                                                                             |
 |----------------|-------|---------|-------------------------------------------------------------------------------------|
 | `--older-than` | —     | `config` | Prune threshold. Falls back to `manual-prune-age` from config, then to `7d` (e.g. `24h`, `7d`). |
-| `--age`        | `-a`  | —       | Deprecated alias for `--older-than`. Hidden; still honored but warns. Setting both is an error. |
 | `--dry-run`    | `-n`  | `false` | Show what would be pruned without deleting (no confirmation)                        |
 | `--format`     | —     | `""`    | Output format. `json` prints a structured report on stdout.                         |
 
@@ -469,7 +465,6 @@ top-level array on stdout). The two are mutually exclusive.
 | `--limit`    | —     | `0`     | Limit the number of sandboxes listed (`0` = no limit).                                                   |
 | `--running`  | —     | `false` | Only list running sandboxes.                                                                             |
 | `--stopped`  | —     | `false` | Only list stopped sandboxes.                                                                            |
-| `--names`    | —     | `false` | Deprecated alias for `--quiet`. Hidden; still honored but warns.                                         |
 | `--format`   | —     | `""`    | Output format. `json` prints a top-level array of `{name,status,image,created,updated,labels}` objects. |
 
 `--running` wins over `--stopped` when both are set.
@@ -557,7 +552,6 @@ config layers (lowest to highest precedence):
   generic user config  /home/me/.config/agents-sandbox
   per-project user config  /home/me/.config/agents-sandbox/myproject-<hash>  (missing)
   project config  /work/repo/.agents-sandbox  (missing)
-  legacy env  OPENCODE_SANDBOX_*
   env  AGENTS_SANDBOX_*
   flags
 repo slug:  myproject-<hash>
@@ -600,8 +594,15 @@ It writes nothing non-interactively or under `--dry-run`, and the global `--yes`
 It audits:
 
 - a static secret committed in the project config → move it to the per-slug user config (a project removal plus a
-  per-slug addition). Removing it from the file does not remove it from git history — rotate the credential.
-- a secret that allows any host (`allow_any_host_dangerous`) → drop the flag, keeping its declared hosts.
+  per-slug addition), keeping the entry's `placeholder`. An entry with a custom `placeholder` is reported, not moved,
+  when an agent config reaching the VM already references that placeholder: writing it at the per-slug scope, shared by
+  every clone of the remote, would substitute the secret there before the project entry is removed. That check reads
+  this clone's project agent config and the generic and per-slug user configs; another clone's project agent config is
+  not checked, so check those before moving a custom-`placeholder` secret shared across clones. Removing it from the
+  file does not remove it from git history — rotate the credential.
+- a secret that allows any host (`allow_any_host_dangerous`) → drop the field, keeping its declared hosts and its
+  `placeholder` (a generic-user-scope secret, a secret with no hosts, or a secret with an empty `value` is reported
+  instead).
 - a network profile that is not the terminal `none` → narrow it to `none`, keeping your current `egress-allow` list. A
   broad profile with an empty allow list is reported, not changed, because narrowing it would deny all egress; the same
   holds when its only allow entries are wildcards the next item would drop.
@@ -612,7 +613,13 @@ It audits:
   your managed config from a real session (that surface is experimental; enable it with
   `AGENTS_SANDBOX_EXPERIMENTAL_LEARN_MODE=true` or `experimental.learn-mode: true`).
 - a static secret left inline in a managed agent config → move the value to `env.secret.yaml` and tell you to
-  replace the literal with a `${VAR}` reference in the config (the agent-config edit lands in a later release).
+  replace the literal with a reference in the config: that secret's placeholder, which is a per-slug or project
+  declaration's custom one when that entry carries it, and `${VAR}` otherwise. A move the per-slug secret file already
+  matches still prints the reference step, because the literal in the agent config stays until you replace it by hand
+  (harden edits no config). When the per-slug secret file already declares the credential **when the scan runs**, the
+  inline secret is reported without guidance, because harden never overwrites the value and host scope you set there;
+  a declaration that appears only later in the same run (the project move executing before the inline finding) does
+  not, and the reference step prints. The agent-config edit lands in a later release.
 
 A change to a setting your project owns is written to the project config, which goes through the
 [project-config trust gate]({% link configuration/launcher.md %}#approving-project-config-changes); everything else is
@@ -960,7 +967,42 @@ Create a new home volume from the image contents only (fresh, no copy).
 
 #### `agents-sandbox volume edit [volume-name]`
 
-Create a new volume alongside the old one, for manual data transfer.
+Create a new volume alongside the previously recorded one, for manual data transfer. The session mounts the selected
+source volume at `/src` (the `[volume-name]` argument, or the recorded volume when it is omitted) and the new volume at
+`/dst`, so the operator moves files between them.
+
+The new volume **commits** — it becomes the project's recorded home volume — when the attach ends without an attach
+error, whatever the shell's exit status: a command that failed, a mistyped path, or a deliberate `exit` from a broken
+session still records the new volume. With `--rm`, the selected source volume (the one mounted at `/src`) is removed
+after such an exit, so check the transfer before exiting. When `[volume-name]` differs from the recorded volume, `--rm`
+removes that argument's volume, not the recorded one: `volume edit A` while `B` is recorded mounts `A` at `/src` and
+`--rm` removes `A`, leaving `B` in place.
+
+The new volume is **aborted** — left unrecorded and removed — when the edit fails before the session can start: the new
+volume's prefill fails, or the pre-session login-shell check fails (a timeout, a dropped guest request, a transport
+failure, or a result-less answer). That check runs in a separate sandbox with neither volume mounted, so its login
+profile cannot have read or written the source or the replacement; the previously recorded volume is untouched. A
+resolved shell path beneath `/src` or `/dst`, or one containing a `..` element, is not used for the session, because
+those mount points are replaced by volumes and a `..` can traverse a volume-provided symlink: the edit falls back to
+`/bin/sh` rather than run a volume-provided executable. Beyond that, the comparison is lexical; an image symlink that
+resolves into a mount is not detected, so a custom base must not configure one.
+
+The new volume is **kept but not recorded** when the edit ends abnormally after the shell may have run: the attach
+drops after the session started, or the final state write is refused because another process changed the recorded home
+volume while the session was open. The login profile or the operator may already have moved files from `/src` into it,
+so the edit reports the kept volume's name; the currently recorded volume (which may be a third volume another process
+recorded in the meantime, not necessarily the one named on the command line) stays recorded. `--rm` is not applied in
+this case. The kept replacement is not referenced by any state, so `volume prune` can reclaim it once it passes the age
+threshold; recover its files before then.
+
+The new volume is **recorded and kept, with the raw state-write error**, when the final state write installed the
+replacement in state but then failed to make the rename durable (for example a directory flush error). The replacement
+is the project's recorded home volume and the previously recorded volume is no longer recorded; the launcher does not
+remove the replacement, but it also does not report it as an unrecorded recovery volume.
+
+A login profile that exits nonzero for the pre-session check (`<shell> -l -c true`, which some profiles refuse
+outside an interactive shell) does not abort the edit: the interactive session starts anyway, and its outcome decides
+how the new volume is handled.
 
 - **Args:**
   - `[volume-name]` — optional; defaults to volume in state file

@@ -430,3 +430,28 @@ func TestSecretValueResolvesAnExposedLoginKey(t *testing.T) {
 		t.Errorf("SecretValue = (%q, %v), want (sk-proj, true)", value, ok)
 	}
 }
+
+// TestAnalyseCarriesTheUndeterminedSources pins that the summary names the
+// read-back sources the session could not determine, so the after-run reports
+// them instead of finishing as if the read-back were complete.
+func TestAnalyseCarriesTheUndeterminedSources(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+
+	origRead, origApply := readBack, applyFindings
+	//exhaustruct:ignore // only the undetermined sources matter
+	readBack = func(string, string, readback.Manifest) (readback.ReadBack, error) {
+		return readback.ReadBack{Unreadable: []string{".kimi-code/credentials/*.json"}}, nil
+	}
+	applyFindings = func([]analyser.Finding, analyser.ApplyOptions) []analyser.ApplyResult { return nil }
+	t.Cleanup(func() { readBack, applyFindings = origRead, origApply })
+
+	//exhaustruct:ignore // a read-back-only analysis
+	summary, err := Analyse(context.Background(), Analysis{Agent: "kimi-code", Home: "/home/vol"},
+		&termiotest.Mock{}, options.ModeRun, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := []string{".kimi-code/credentials/*.json"}; !slices.Equal(summary.Undetermined, want) {
+		t.Errorf("Undetermined = %v, want %v", summary.Undetermined, want)
+	}
+}

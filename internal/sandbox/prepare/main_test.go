@@ -9,10 +9,12 @@ import (
 	"github.com/inoio/agents-sandbox/internal/sandbox/docker"
 	"github.com/inoio/agents-sandbox/internal/sandbox/msb"
 	"github.com/inoio/agents-sandbox/internal/termio"
+	"github.com/inoio/agents-sandbox/internal/testutil"
 	"github.com/inoio/agents-sandbox/internal/testutil/mocks"
 )
 
 func TestMain(m *testing.M) {
+	testutil.ScrubRemovedLauncherEnv()
 	// Pin the host's available memory so the memory-raise offer does not depend
 	// on the machine running the suite; the mocks fail-fast installer re-pins the
 	// host figures to sentinels under the hermetic sentinel pass.

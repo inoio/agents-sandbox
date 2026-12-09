@@ -148,6 +148,17 @@ var (
 	}
 	logEntryNotModeled = map[string]string{}
 
+	// fsEntryProjected names every field of msbSdk.FsEntry the launcher
+	// projects onto FsEntry; fsEntryNotModeled is empty because every field is
+	// projected.
+	fsEntryProjected = map[string]struct{}{
+		"Path": {},
+		"Kind": {},
+		"Size": {},
+		"Mode": {},
+	}
+	fsEntryNotModeled = map[string]string{}
+
 	// sandboxConfigProjected names every field of msbSdk.SandboxConfig the
 	// adapter sets through a creation option.
 	sandboxConfigProjected = map[string]struct{}{
@@ -576,6 +587,24 @@ func logEntriesFrom(entries []msbSdk.LogEntry) []LogEntry {
 			Timestamp: entry.Timestamp,
 			Data:      entry.Data,
 			Cursor:    entry.Cursor,
+		}
+	}
+	return out
+}
+
+// fsEntriesFrom translates a slice of SDK filesystem entries, preserving nil as
+// nil. The SDK kind becomes the launcher's string kind.
+func fsEntriesFrom(entries []msbSdk.FsEntry) []FsEntry {
+	if entries == nil {
+		return nil
+	}
+	out := make([]FsEntry, len(entries))
+	for i, entry := range entries {
+		out[i] = FsEntry{
+			Path: entry.Path,
+			Kind: string(entry.Kind),
+			Size: entry.Size,
+			Mode: entry.Mode,
 		}
 	}
 	return out
@@ -1151,6 +1180,9 @@ func networkConfig(spec NetworkSpec) (*msbSdk.NetworkConfig, error) {
 	}
 	cfg.Rules = slices.Concat(gatewayDNSRules, denyRules, profileRules, allowRules)
 	cfg.DisableStrict = spec.DisableStrict
+	pools := guestPoolsForHost()
+	cfg.IPv4Pool = pools.IPv4.String()
+	cfg.IPv6Pool = pools.IPv6.String()
 	switch spec.InterceptTLS {
 	case InterceptOn:
 		cfg.TLS = tlsConfig(spec.TLSBypass, spec.UpstreamCACerts)

@@ -31,6 +31,9 @@ type StubProvider interface {
 	// ScriptToolCall makes the stub answer the next main-model turn with call
 	// instead of its text reply, once; the turn after it gets the text reply.
 	ScriptToolCall(call ToolCall)
+	// ScriptTurnFailure makes the stub answer the next main-model turn with a
+	// client error, once, which a harness reports rather than retries.
+	ScriptTurnFailure()
 	// Requests returns the requests the stub served so far, in arrival order,
 	// so a journey can assert that a turn reached it.
 	Requests() []StubRequest
@@ -192,6 +195,7 @@ type stubProvider struct {
 	mu       sync.Mutex
 	requests []StubRequest
 	toolCall *ToolCall
+	failTurn bool
 	replies  []string
 }
 
@@ -242,6 +246,10 @@ func (p *stubProvider) ServeHTTP(response http.ResponseWriter, request *http.Req
 	}
 	path := request.URL.Path
 	if protocol, ok := turnProtocolFor(path); ok {
+		if p.takeTurnFailure(completion.side()) {
+			serveTurnFailure(response)
+			return
+		}
 		call, reply := p.answerFor(completion.side())
 		protocol.serve(response, completion, call, reply)
 		return
@@ -318,6 +326,40 @@ func (p *stubProvider) ScriptToolCall(call ToolCall) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	p.toolCall = &call
+}
+
+// ScriptTurnFailure arms a failure for the next main-model turn.
+func (p *stubProvider) ScriptTurnFailure() {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.failTurn = true
+}
+
+// takeTurnFailure reports whether a turn (not a side request) is to fail,
+// disarming the failure.
+func (p *stubProvider) takeTurnFailure(side bool) bool {
+	if side {
+		return false
+	}
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	failing := p.failTurn
+	p.failTurn = false
+	return failing
+}
+
+// stubTurnFailureMessage is the error a scripted turn failure carries.
+const stubTurnFailureMessage = "stub: scripted turn failure"
+
+// serveTurnFailure answers a turn with an OpenAI-shaped invalid-request error,
+// whichever protocol the turn used. A 400 is a client error, so a harness
+// reports it instead of retrying.
+func serveTurnFailure(response http.ResponseWriter) {
+	response.Header().Set("Content-Type", "application/json")
+	response.WriteHeader(http.StatusBadRequest)
+	_, _ = response.Write([]byte(mustJSON(map[string]any{
+		"error": map[string]string{"message": stubTurnFailureMessage, "type": "invalid_request_error"},
+	})))
 }
 
 func (p *stubProvider) record(request StubRequest) {

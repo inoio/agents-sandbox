@@ -92,11 +92,7 @@ type Observation struct {
 type recorder struct {
 	destinations     []*Destination
 	attribution      []Attribution
-	tunnelsBySession map[uint16]tunnelSession
-}
-
-type tunnelSession struct {
-	destination *Destination
+	tunnelsBySession map[int64]*Destination
 }
 
 // observe folds one request into the artefact and returns the destination entry
@@ -120,32 +116,27 @@ func (r *recorder) observe(host, ip, path, protocol string, port uint16) *Destin
 }
 
 // observeTunnel records an accepted CONNECT and associates it with goproxy's
-// session number. The logger carries the same 16-bit session number in a
-// handshake warning, so SNI naming and failure accounting can follow one
-// tunnel even when other hosts share its IP.
-func (r *recorder) observeTunnel(sessionID uint16, host, ip string, port uint16) {
+// session number. goproxy hands the CONNECT's full, never-reused session to the
+// TLS config and the handshake-error handler too, so SNI naming and failure
+// accounting follow one tunnel even when other hosts share its IP.
+func (r *recorder) observeTunnel(session int64, host, ip string, port uint16) {
 	tunnel := r.observe(host, ip, "", ConnectProtocol, port)
 	tunnel.Success = true
 	if r.tunnelsBySession == nil {
-		r.tunnelsBySession = make(map[uint16]tunnelSession)
+		r.tunnelsBySession = make(map[int64]*Destination)
 	}
-	if _, ok := r.tunnelsBySession[sessionID]; ok {
-		r.tunnelsBySession[sessionID] = tunnelSession{destination: nil}
-		return
-	}
-	r.tunnelsBySession[sessionID] = tunnelSession{destination: tunnel}
+	r.tunnelsBySession[session] = tunnel
 }
 
 // nameTunnel moves the session's CONNECT entry onto the hostname from its TLS
 // SNI. The IP stays on the named entry; the IP-only entry loses that tunnel and
-// disappears once it has none left. A session number collision or unknown
-// session is left unnamed rather than charging the wrong tunnel.
-func (r *recorder) nameTunnel(sessionID uint16, connectIP string, port uint16, hostname string) {
-	tracked := r.tunnelsBySession[sessionID]
-	if tracked.destination == nil {
+// disappears once it has none left. An unknown session is left unnamed rather
+// than charging the wrong tunnel.
+func (r *recorder) nameTunnel(session int64, connectIP string, port uint16, hostname string) {
+	tunnel := r.tunnelsBySession[session]
+	if tunnel == nil {
 		return
 	}
-	tunnel := tracked.destination
 	if tunnel.Host != connectIP || tunnel.Port != port {
 		return
 	}
@@ -159,29 +150,35 @@ func (r *recorder) nameTunnel(sessionID uint16, connectIP string, port uint16, h
 		if tunnel.Count <= 0 {
 			r.destinations = slices.Delete(r.destinations, index, index+1)
 		}
-		r.tunnelsBySession[sessionID] = tunnelSession{destination: named}
+		r.tunnelsBySession[session] = named
 		return
 	}
 }
 
-// failTunnel records a failed terminating handshake on the CONNECT session that
-// goproxy names in its warning. A missing, reused, or mismatched session is left
-// unattributed rather than charged to a plausible but unverified destination.
-func (r *recorder) failTunnel(sessionID uint16, connectTarget string) bool {
+// failTunnel records a failed terminating handshake on the CONNECT session
+// goproxy reports it for. A missing or mismatched session is left unattributed
+// rather than charged to a plausible but unverified destination.
+func (r *recorder) failTunnel(session int64, connectTarget string) bool {
 	host, port := splitHostPort(connectTarget)
 	if parsed := net.ParseIP(host); parsed != nil {
 		host = parsed.String()
 	}
-	tracked := r.tunnelsBySession[sessionID]
-	if tracked.destination == nil {
+	tunnel := r.tunnelsBySession[session]
+	if tunnel == nil {
 		return false
 	}
-	tunnel := tracked.destination
 	if tunnel.Port != port || (tunnel.Host != host && tunnel.IP != host) {
 		return false
 	}
 	tunnel.Failed++
 	return true
+}
+
+// releaseTunnels drops the session index once the observation is final; it
+// grows with every CONNECT and nothing that reaches the observation reads it
+// after the proxy stops.
+func (r *recorder) releaseTunnels() {
+	r.tunnelsBySession = nil
 }
 
 // deny records that a request to a destination was refused by this proxy's own

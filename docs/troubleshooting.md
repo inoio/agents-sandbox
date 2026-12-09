@@ -305,8 +305,8 @@ part after the **last** `@` is the host policy tag — values may contain `@`. I
 secret is dropped with a warning.
 
 For `env.secret.yaml`, values may contain `@` without issues. Ensure the entry defines either `host`, `hosts`, or
-`allow_any_host_dangerous: true` — entries with no hosts definition are silently skipped. An empty `value` is valid
-and passed through unchanged.
+`allow_any_host_dangerous: true` — entries with no hosts definition are dropped with a warning. An empty `value` is
+valid and passed through unchanged.
 
 ## Forbidden: Request blocked by network policy
 

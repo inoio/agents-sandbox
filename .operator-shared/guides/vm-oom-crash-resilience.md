@@ -88,7 +88,7 @@ the launcher must infer from memory pressure or guest kernel logs, not read from
 ## 2. Host terminal corruption: mechanism and recovery
 
 **The launcher does not own the host terminal; the Rust SDK does, for the duration of `Attach`.**
-`session.runAttach` calls `sb.AttachWith(ctx, "/bin/bash", [...])` over the `internal/sandbox/msb`
+`session.runAttach` calls `sb.AttachWith(ctx, <resolved login shell>, [...])` over the `internal/sandbox/msb`
 seam. For the Unix path the SDK's `sdk/rust/lib/sandbox/attach.rs` (identical at `v0.7.11` and
 `main`) does, in `agent::attach`:
 
@@ -216,9 +216,9 @@ probe. Still unverified: reading it through the SDK's `handle.Logs(LogSourceSyst
 *stopped* sandbox (the CLI read it while running).
 
 **Dead daemon / job crash — already partly covered.** `ensureDetachedService`
-(`internal/sandbox/vm/detached_service.go`) polls the service health and fails fast on
-`JobInfo.ExitCode != nil` (crash detection), and `vm.SetUpSandbox` calls `ensureDaemon(... false …)`
-and `startDockerdIfPresent` on **every** `run` (not only on boot), so a daemon or dockerd that died
+(`internal/sandbox/detached/service.go`) polls the service health and fails fast on
+`JobInfo.ExitCode != nil` (crash detection), and `vm.SetUpSandbox` calls `detached.EnsureDaemon(... false …)`
+and `detached.StartDockerdIfPresent` on **every** `run` (not only on boot), so a daemon or dockerd that died
 while no client was attached **is already re-launched on the next launch**. What is missing is
 (a) the *reason* it died being surfaced, and (b) any recovery *during* an attached session.
 
@@ -298,7 +298,7 @@ Ranked; each names the seam, cost/risk, and whether it is verified or needs a KV
    threshold that predicts a kill.
 
 2. **Re-ensure the daemon/dockerd on next launch with a reason (mostly present).**
-   `vm.SetUpSandbox` → `ensureDaemon`/`startDockerdIfPresent` already restart a dead service on the
+   `vm.SetUpSandbox` → `detached.EnsureDaemon`/`detached.StartDockerdIfPresent` already restart a dead service on the
    next `run`, keyed off the health pre-check and `JobInfo.ExitCode != nil`. *Gap to close:* log the
    dead job's recorded command and `-1` exit code coherently ("the serve daemon exited by signal
    since the last run"), and warn that any running containers were stopped with a restarted dockerd
@@ -351,8 +351,8 @@ Ranked; each names the seam, cost/risk, and whether it is verified or needs a KV
 
 ### Diagnosing a missing metrics slot
 
-Host-only (needs KVM, a docker daemon, and the pinned runtime); the slot is a runtime property, so
-the launcher cannot repair it.
+KVM-dependent (needs KVM, a docker daemon, and the pinned runtime; a nested-virt sandbox also works);
+the slot is a runtime property, so the launcher cannot repair it.
 
 1. **Version pair.** `agents-sandbox doctor` names the private runtime path. Compare the installed
    runtime build against the pinned SDK (`go.mod`'s

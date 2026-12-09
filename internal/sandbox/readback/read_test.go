@@ -54,6 +54,60 @@ func TestReadRecordsClaudeCodeProfileLogin(t *testing.T) {
 	require.False(t, IsCredentialStorePath(".config/anthropic/configs/default.json"))
 }
 
+// TestReadReportsAnOverfullLoginStoreUnreadable: a glob login store over the
+// directory entry bound is reported unreadable by its glob, never as a partial
+// list of logins.
+func TestReadReportsAnOverfullLoginStoreUnreadable(t *testing.T) {
+	home := t.TempDir()
+	for index := range 257 {
+		writeFile(t, home, filepath.Join(".kimi-code/credentials", fmt.Sprintf("%05d.json", index)), "{}")
+	}
+	rb, err := Read(home, "kimi-code", Manifest{})
+	require.NoError(t, err)
+	require.Empty(t, rb.Login)
+	require.Equal(t, []string{".kimi-code/credentials/*.json"}, rb.Unreadable)
+}
+
+// TestReadReportsAGlobOverfullAtTheBaselineUnreadable: a glob that was over
+// the listing bound when the session began hides its files' changes, so it is
+// undetermined even when the directory is listable now.
+func TestReadReportsAGlobOverfullAtTheBaselineUnreadable(t *testing.T) {
+	home := t.TempDir()
+	writeFile(t, home, ".kimi-code/credentials/a.json", "{}")
+	baseline := Manifest{Entries: []ManifestEntry{
+		{Key: ".kimi-code/credentials/*.json", Size: 0, ModTime: time.Time{}, Hash: unreadableProbeHash},
+		{Key: "opencode2:opencode2-sqlite", Size: 0, ModTime: time.Time{}, Hash: unreadableProbeHash},
+		{Key: ".kimi-code/credentials/*", Size: 2, ModTime: time.Unix(1, 0), Hash: "a"},
+	}}
+	rb, err := Read(home, "kimi-code", baseline)
+	require.NoError(t, err)
+	require.Equal(
+		t,
+		[]string{".kimi-code/credentials/*.json"},
+		rb.Unreadable,
+		"only the baseline's overfull glob is undetermined; a probe is read in full this run, and a file named like a glob is a file",
+	)
+}
+
+func TestReadNamesAGlobOverfullAtBothEndsOnce(t *testing.T) {
+	home := t.TempDir()
+	for index := range 257 {
+		writeFile(t, home, filepath.Join(".kimi-code/credentials", fmt.Sprintf("%05d.json", index)), "{}")
+	}
+	baseline := Manifest{Entries: []ManifestEntry{
+		{Key: ".kimi-code/credentials/*.json", Size: 0, ModTime: time.Time{}, Hash: unreadableProbeHash},
+	}}
+	rb, err := Read(home, "kimi-code", baseline)
+	require.NoError(t, err)
+	require.Equal(t, []string{".kimi-code/credentials/*.json"}, rb.Unreadable)
+}
+
+func TestSourcePathNamesAProbeByItsStore(t *testing.T) {
+	require.Equal(t, ".local/share/opencode/opencode.db", SourcePath("opencode2:opencode2-sqlite"))
+	require.Equal(t, ".kimi-code/credentials/*.json", SourcePath(".kimi-code/credentials/*.json"))
+	require.Equal(t, "other:probe", SourcePath("other:probe"), "an unknown probe keeps its source")
+}
+
 func TestReadUnknownAgentIsEmpty(t *testing.T) {
 	rb, err := Read(t.TempDir(), "no-such-agent", Manifest{})
 	if err != nil || len(rb.Static)+len(rb.Login) != 0 {

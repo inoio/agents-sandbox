@@ -66,18 +66,21 @@ func writeGuestOwnerFile(t *testing.T, artifactDir, branch string) {
 }
 
 func TestKvmGuestUsageWithoutSubcommand(t *testing.T) {
+	t.Parallel()
 	result := RunScript(t, t.TempDir(), nil, repositoryScript(t, "kvm-guest.sh"))
 	assertStatus(t, result, 2)
 	assertContains(t, "usage", result.Stderr, "usage:")
 }
 
 func TestKvmGuestRejectsUnknownSubcommand(t *testing.T) {
+	t.Parallel()
 	result := RunScript(t, t.TempDir(), nil, repositoryScript(t, "kvm-guest.sh"), "boot")
 	assertStatus(t, result, 2)
 	assertContains(t, "usage", result.Stderr, "usage:")
 }
 
 func TestKvmGuestRenderWritesCloudInitAndDomain(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	cacheDir := filepath.Join(dir, "image-cache")
 	env := kvmGuestEnv(dir)
@@ -122,6 +125,7 @@ func TestKvmGuestRenderWritesCloudInitAndDomain(t *testing.T) {
 }
 
 func TestKvmGuestRenderDefaultsTheImageCacheToLibvirtDir(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	result := RunScript(t, dir, kvmGuestEnv(dir), repositoryScript(t, "kvm-guest.sh"), "render")
 	assertStatus(t, result, 0)
@@ -134,6 +138,7 @@ func TestKvmGuestRenderDefaultsTheImageCacheToLibvirtDir(t *testing.T) {
 // disk, seed, and XML default under the image cache (a fixed, host-global,
 // AppArmor-safe tree) rather than $PWD, so worktrees do not each grow a copy.
 func TestKvmGuestRenderDefaultsArtifactsUnderTheImageCache(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	cacheDir := filepath.Join(dir, "image-cache")
 	env := kvmGuestEnv(dir)
@@ -151,6 +156,7 @@ func TestKvmGuestRenderDefaultsArtifactsUnderTheImageCache(t *testing.T) {
 }
 
 func TestKvmGuestFirewallAcceptsTheBridgeInInputAndDockerUser(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	argvPath := filepath.Join(dir, "nft-argv")
 	env := kvmGuestEnv(dir)
@@ -171,6 +177,7 @@ func TestKvmGuestFirewallAcceptsTheBridgeInInputAndDockerUser(t *testing.T) {
 }
 
 func TestKvmGuestRunForwardsTheCommandOverSSH(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	argvPath := filepath.Join(dir, "ssh-argv")
 	env := kvmGuestEnv(dir)
@@ -191,6 +198,7 @@ func TestKvmGuestRunForwardsTheCommandOverSSH(t *testing.T) {
 // interactive session: an SSH TTY (the TUI needs one) running the command inside
 // a named tmux session, so a dropped connection leaves the agent running.
 func TestKvmGuestAgentAllocatesATTYAndRunsInAGuestTmux(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	argvPath := filepath.Join(dir, "ssh-argv")
 	env := kvmGuestEnv(dir)
@@ -212,6 +220,7 @@ func TestKvmGuestAgentAllocatesATTYAndRunsInAGuestTmux(t *testing.T) {
 // caller-supplied command through unchanged, so credentials ride in as an inline
 // `VAR=value` assignment the guest shell interprets.
 func TestKvmGuestAgentForwardsAnInlineCredentialCommand(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	argvPath := filepath.Join(dir, "ssh-argv")
 	env := kvmGuestEnv(dir)
@@ -259,6 +268,7 @@ func agentUpEnv(t *testing.T, dir string) map[string]string {
 // recreate an existing domain: `virsh start` on a running domain fails, and
 // create's check_host refuses an existing domain outright.
 func TestKvmGuestAgentUpLeavesARunningGuestAlone(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	env := agentUpEnv(t, dir)
 	env["VIRSH_DOMINFO_OK"] = "1"
@@ -275,6 +285,7 @@ func TestKvmGuestAgentUpLeavesARunningGuestAlone(t *testing.T) {
 // TestKvmGuestAgentUpStartsAStoppedGuest pins that a defined-but-stopped guest
 // (after a host reboot) is started, not rebuilt.
 func TestKvmGuestAgentUpStartsAStoppedGuest(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	env := agentUpEnv(t, dir)
 	env["VIRSH_DOMINFO_OK"] = "1"
@@ -292,6 +303,7 @@ func TestKvmGuestAgentUpStartsAStoppedGuest(t *testing.T) {
 // TestKvmGuestAgentUpGatesOnCloudInitBeforeSyncing pins the order: the cloud-init
 // gate precedes syncing, provisioning, and attaching.
 func TestKvmGuestAgentUpGatesOnCloudInitBeforeSyncing(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	env := agentUpEnv(t, dir)
 	env["VIRSH_DOMINFO_OK"] = "1"
@@ -320,6 +332,7 @@ func TestKvmGuestAgentUpGatesOnCloudInitBeforeSyncing(t *testing.T) {
 // TestKvmGuestAgentUpFailsWhenCloudInitFails pins that a failed cloud-init
 // aborts before syncing into a half-provisioned guest.
 func TestKvmGuestAgentUpFailsWhenCloudInitFails(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	env := agentUpEnv(t, dir)
 	env["VIRSH_DOMINFO_OK"] = "1"
@@ -340,6 +353,7 @@ func TestKvmGuestAgentUpFailsWhenCloudInitFails(t *testing.T) {
 // path: re-running the command against a guest that already has the session must
 // reattach, not sync_in over the live agent's work.
 func TestKvmGuestAgentUpReattachesWithoutSyncingOverALiveSession(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	env := agentUpEnv(t, dir)
 	env["VIRSH_DOMINFO_OK"] = "1"
@@ -361,6 +375,7 @@ func TestKvmGuestAgentUpReattachesWithoutSyncingOverALiveSession(t *testing.T) {
 // that cannot reach the guest is not read as "no live session": sync must not
 // run on an unknown session state.
 func TestKvmGuestAgentUpRefusesToSyncWhenTheSessionProbeFails(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	env := agentUpEnv(t, dir)
 	env["VIRSH_DOMINFO_OK"] = "1"
@@ -378,8 +393,10 @@ func TestKvmGuestAgentUpRefusesToSyncWhenTheSessionProbeFails(t *testing.T) {
 // character that would end or expand the remote shell layers, not just the
 // single quote.
 func TestKvmGuestAgentUpRejectsUnsafeCommandCharacters(t *testing.T) {
+	t.Parallel()
 	for _, unsafe := range []string{"'", `"`, "$", "`", `\`} {
 		t.Run(unsafe, func(t *testing.T) {
+			t.Parallel()
 			dir := t.TempDir()
 			env := agentUpEnv(t, dir)
 
@@ -397,6 +414,7 @@ func TestKvmGuestAgentUpRejectsUnsafeCommandCharacters(t *testing.T) {
 // carrying a single quote is rejected before any guest contact: it would end the
 // single-quoted remote string early and corrupt the command silently.
 func TestKvmGuestAgentUpRejectsASingleQuoteInTheCommand(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	env := agentUpEnv(t, dir)
 
@@ -413,6 +431,7 @@ func TestKvmGuestAgentUpRejectsASingleQuoteInTheCommand(t *testing.T) {
 // never the command line. The guest's git targets the host (ensure_guest_git_remote),
 // not GitHub, so no GitHub insteadOf rewrite is set up here.
 func TestKvmGuestAgentUpSignsGhInFromTheHostPat(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	env := agentUpEnv(t, dir)
 	env["VIRSH_DOMINFO_OK"] = "1"
@@ -435,6 +454,7 @@ func TestKvmGuestAgentUpSignsGhInFromTheHostPat(t *testing.T) {
 // TestKvmGuestAgentUpSkipsGhSignInWithoutAPat pins the no-op: an unset token
 // means the flow behaves exactly as before.
 func TestKvmGuestAgentUpSkipsGhSignInWithoutAPat(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	env := agentUpEnv(t, dir)
 	env["VIRSH_DOMINFO_OK"] = "1"
@@ -450,6 +470,7 @@ func TestKvmGuestAgentUpSkipsGhSignInWithoutAPat(t *testing.T) {
 // identity step rewrites the guest ~/.gitconfig, so it must run before gh
 // configures its credential helper there.
 func TestKvmGuestAgentUpWritesTheIdentityBeforeGhSignIn(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	env := agentUpEnv(t, dir)
 	env["VIRSH_DOMINFO_OK"] = "1"
@@ -475,6 +496,7 @@ func TestKvmGuestAgentUpWritesTheIdentityBeforeGhSignIn(t *testing.T) {
 // TestKvmGuestAgentUpFailsWhenGhSignInFails pins that a missing or rejected gh
 // is fatal, naming the rebuild.
 func TestKvmGuestAgentUpFailsWhenGhSignInFails(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	env := agentUpEnv(t, dir)
 	env["VIRSH_DOMINFO_OK"] = "1"
@@ -494,6 +516,7 @@ func TestKvmGuestAgentUpFailsWhenGhSignInFails(t *testing.T) {
 // TestKvmGuestAgentRejectsASingleQuoteInTheCommand pins the same guard on the
 // direct `agent` subcommand.
 func TestKvmGuestAgentRejectsASingleQuoteInTheCommand(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	env := kvmGuestEnv(dir)
 	env["SSH_ARGV"] = filepath.Join(dir, "ssh-argv")
@@ -509,6 +532,7 @@ func TestKvmGuestAgentRejectsASingleQuoteInTheCommand(t *testing.T) {
 // `agent-provision` ships the host's launcher config to the guest and runs the
 // launcher's own `config provision` there, targeting the guest home.
 func TestKvmGuestAgentProvisionSyncsConfigAndMaterializes(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	home := filepath.Join(dir, "home")
 	if err := os.MkdirAll(filepath.Join(home, ".config", "agents-sandbox"), 0o755); err != nil {
@@ -546,6 +570,7 @@ func TestKvmGuestAgentProvisionSyncsConfigAndMaterializes(t *testing.T) {
 // gives the guest a committable identity without shipping the rest of the host's
 // ~/.gitconfig (credential helpers, aliases, signing config).
 func TestKvmGuestAgentProvisionCopiesOnlyTheUserIdentity(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	home := filepath.Join(dir, "home")
 	if err := os.MkdirAll(home, 0o755); err != nil {
@@ -593,6 +618,7 @@ func TestKvmGuestAgentProvisionCopiesOnlyTheUserIdentity(t *testing.T) {
 // a host whose gitconfig carries no user.name/user.email writes nothing, rather
 // than shipping the rest of the file over the guest's own identity.
 func TestKvmGuestAgentProvisionKeepsTheGuestIdentityWithoutAHostIdentity(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	home := filepath.Join(dir, "home")
 	if err := os.MkdirAll(home, 0o755); err != nil {
@@ -643,6 +669,7 @@ func kvmGuestSyncEnv(t *testing.T, dir string) map[string]string {
 // generated once under the host-global state dir, its public half is authorized
 // for git-shell on the host, and its private half is installed in the guest.
 func TestKvmGuestSyncGeneratesAndAuthorizesTheHostKey(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	env := kvmGuestSyncEnv(t, dir)
 
@@ -663,6 +690,7 @@ func TestKvmGuestSyncGeneratesAndAuthorizesTheHostKey(t *testing.T) {
 // rotation (state dir wiped, or a moved key): a stale marker line is replaced,
 // not left to make the guest's new key fail auth, and not duplicated.
 func TestKvmGuestSyncReplacesARotatedAuthorizedKey(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	env := kvmGuestSyncEnv(t, dir)
 	authorizedPath := filepath.Join(dir, "home", ".ssh", "authorized_keys")
@@ -691,6 +719,7 @@ func TestKvmGuestSyncReplacesARotatedAuthorizedKey(t *testing.T) {
 // but carries a different comment, so the rewrite must leave it intact rather
 // than silently revoke another admin's (or tool's) git access.
 func TestKvmGuestSyncPreservesForeignGitShellKeys(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	env := kvmGuestSyncEnv(t, dir)
 	authorizedPath := filepath.Join(dir, "home", ".ssh", "authorized_keys")
@@ -716,6 +745,7 @@ func TestKvmGuestSyncPreservesForeignGitShellKeys(t *testing.T) {
 
 // TestKvmGuestSyncKeepsOneAuthorizedKeyLineOnRerun pins idempotency.
 func TestKvmGuestSyncKeepsOneAuthorizedKeyLineOnRerun(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	env := kvmGuestSyncEnv(t, dir)
 
@@ -733,6 +763,7 @@ func TestKvmGuestSyncKeepsOneAuthorizedKeyLineOnRerun(t *testing.T) {
 // the key line merged onto it — the merged line would both break the existing key
 // and hide the appended key's options from sshd.
 func TestKvmGuestSyncAppendsTheKeyAfterAMissingTrailingNewline(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	env := kvmGuestSyncEnv(t, dir)
 	authorizedPath := filepath.Join(dir, "home", ".ssh", "authorized_keys")
@@ -760,6 +791,7 @@ func TestKvmGuestSyncAppendsTheKeyAfterAMissingTrailingNewline(t *testing.T) {
 // the guest key is authorized. A substring idempotency check would mistake the
 // merged line for the whole line and skip the repair.
 func TestKvmGuestSyncRepairsAPreviouslyMergedKeyLine(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	env := kvmGuestSyncEnv(t, dir)
 	authorizedPath := filepath.Join(dir, "home", ".ssh", "authorized_keys")
@@ -791,6 +823,7 @@ func TestKvmGuestSyncRepairsAPreviouslyMergedKeyLine(t *testing.T) {
 // git-upload-pack/git-receive-pack, so `ssh … true` would always fail on a
 // correctly configured host.
 func TestKvmGuestSyncFailsWhenTheGuestCannotReachTheHost(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	env := kvmGuestSyncEnv(t, dir)
 	env["SSH_FAIL_CONTAINS"] = "git ls-remote origin"
@@ -809,6 +842,7 @@ func TestKvmGuestSyncFailsWhenTheGuestCannotReachTheHost(t *testing.T) {
 // repository-local (not `--global`): `agent-provision` truncates the guest's
 // ~/.gitconfig, which would wipe a global rewrite and send pushes back to GitHub.
 func TestKvmGuestSyncRoutesOriginToTheHost(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	env := kvmGuestSyncEnv(t, dir)
 
@@ -834,6 +868,7 @@ func TestKvmGuestSyncRoutesOriginToTheHost(t *testing.T) {
 // two insteadOf rules for the same origin URL would let the stale one shadow the
 // new one, so a moved host would stick.
 func TestKvmGuestSyncReplacesAStaleRewriteOnAChangedHost(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	env := kvmGuestSyncEnv(t, dir)
 
@@ -851,6 +886,7 @@ func TestKvmGuestSyncReplacesAStaleRewriteOnAChangedHost(t *testing.T) {
 // moved over the host's authorized_keys — that would drop the user's other keys
 // and can lock them out of the host.
 func TestKvmGuestSyncPreservesAuthorizedKeysWhenTheRewriteFails(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	env := kvmGuestSyncEnv(t, dir)
 	env["GREP_READ_ERROR"] = "1"
@@ -880,6 +916,7 @@ func TestKvmGuestSyncPreservesAuthorizedKeysWhenTheRewriteFails(t *testing.T) {
 // host's branch in the guest, fast-forward only — not an rsync that would
 // clobber the agent's tree.
 func TestKvmGuestSyncPullsFromTheHostInsteadOfRsyncing(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	env := kvmGuestSyncEnv(t, dir)
 	env["RSYNC_ARGV"] = filepath.Join(dir, "rsync-argv")
@@ -899,6 +936,7 @@ func TestKvmGuestSyncPullsFromTheHostInsteadOfRsyncing(t *testing.T) {
 // script, not left to split the command: a name like `feat/x;id` must reach git
 // as one argument, not run `id`.
 func TestKvmGuestSyncQuotesAShellMetacharacterBranch(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	env := kvmGuestSyncEnv(t, dir)
 	env["REPO_BRANCH"] = "feat/x;id"
@@ -916,6 +954,7 @@ func TestKvmGuestSyncQuotesAShellMetacharacterBranch(t *testing.T) {
 // embedded safely in the remote `bash -lc` script even when double-quoted, so
 // sync refuses it before touching the host or the guest.
 func TestKvmGuestSyncRejectsABranchNameThatCannotBeQuoted(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	env := kvmGuestSyncEnv(t, dir)
 	env["REPO_BRANCH"] = "feat/$(id)"
@@ -930,6 +969,7 @@ func TestKvmGuestSyncRejectsABranchNameThatCannotBeQuoted(t *testing.T) {
 // quote: the branch is embedded in a single-quoted remote script, so a name like
 // `fix/it's` must be refused, not left to end the script early.
 func TestKvmGuestSyncRejectsABranchNameWithASingleQuote(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	env := kvmGuestSyncEnv(t, dir)
 	env["REPO_BRANCH"] = "fix/it's"
@@ -943,6 +983,7 @@ func TestKvmGuestSyncRejectsABranchNameWithASingleQuote(t *testing.T) {
 // TestKvmGuestSyncRefusesWhenTheGuestCannotFastForward pins that a diverged guest
 // branch aborts sync — never a reset that would clobber the agent's work.
 func TestKvmGuestSyncRefusesWhenTheGuestCannotFastForward(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	env := kvmGuestSyncEnv(t, dir)
 	env["SSH_FAIL_CONTAINS"] = "git merge --ff-only"
@@ -957,6 +998,7 @@ func TestKvmGuestSyncRefusesWhenTheGuestCannotFastForward(t *testing.T) {
 // every guest branch lands under refs/remotes/kvm-guest/*, leaving local
 // branches untouched.
 func TestKvmGuestSyncBackFetchesEveryGuestBranchIntoTheNamespace(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	gitLog := filepath.Join(dir, "git-argv")
 	env := kvmGuestEnv(dir)
@@ -978,6 +1020,7 @@ func TestKvmGuestSyncBackFetchesEveryGuestBranchIntoTheNamespace(t *testing.T) {
 // only that branch is fetched, into the local branch of the same name, without
 // force or --update-head-ok.
 func TestKvmGuestSyncBackFetchesOneBranchIntoALocalBranch(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	gitLog := filepath.Join(dir, "git-argv")
 	env := kvmGuestEnv(dir)
@@ -1001,6 +1044,7 @@ func TestKvmGuestSyncBackFetchesOneBranchIntoALocalBranch(t *testing.T) {
 // so a later commit silently reverts the fetch. The checked-out branch is
 // reached through the kvm-guest/<name> namespace and merged instead.
 func TestKvmGuestSyncBackNeverUpdatesACheckedOutBranchInPlace(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	gitLog := filepath.Join(dir, "git-argv")
 	env := kvmGuestEnv(dir)
@@ -1020,6 +1064,7 @@ func TestKvmGuestSyncBackNeverUpdatesACheckedOutBranchInPlace(t *testing.T) {
 // TestKvmGuestSyncBackPropagatesAFetchFailure pins that a failing fetch is not
 // swallowed: set -e must surface git's non-zero status.
 func TestKvmGuestSyncBackPropagatesAFetchFailure(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	gitLog := filepath.Join(dir, "git-argv")
 	env := kvmGuestEnv(dir)
@@ -1038,6 +1083,7 @@ func TestKvmGuestSyncBackPropagatesAFetchFailure(t *testing.T) {
 // the guest's cached state from the host: its runner images over docker
 // save|ssh docker load, and its microsandbox home over rsync.
 func TestKvmGuestPrimeCopiesImagesAndHome(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	dockerLog := filepath.Join(dir, "docker-argv")
 	sshLog := filepath.Join(dir, "ssh-argv")
@@ -1083,6 +1129,7 @@ func TestKvmGuestPrimeCopiesImagesAndHome(t *testing.T) {
 // TestKvmGuestPrimeWarnsWhenTheHostHasNoCache pins that a host with nothing
 // built warns and copies nothing, rather than opening a transfer to the guest.
 func TestKvmGuestPrimeWarnsWhenTheHostHasNoCache(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	sshLog := filepath.Join(dir, "ssh-argv")
 	env := kvmGuestEnv(dir)
@@ -1103,6 +1150,7 @@ func TestKvmGuestPrimeWarnsWhenTheHostHasNoCache(t *testing.T) {
 // TestKvmGuestSyncProceedsWhenTheOwnerBranchHoldsTheGuest pins that the branch
 // that already holds the guest proceeds without resuming or recreating it.
 func TestKvmGuestSyncProceedsWhenTheOwnerBranchHoldsTheGuest(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	// kvmGuestSyncEnv records this branch as the guest's holder and fakes the
 	// guest as running, so acquire_guest is a no-op.
@@ -1125,6 +1173,7 @@ func TestKvmGuestSyncProceedsWhenTheOwnerBranchHoldsTheGuest(t *testing.T) {
 // TestKvmGuestSyncRefusesAGuestHeldByAnotherBranch pins the cross-branch guard:
 // a running guest owned by another branch is refused, by name, before any sync.
 func TestKvmGuestSyncRefusesAGuestHeldByAnotherBranch(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	env := kvmGuestEnv(dir)
 	lockKvmGuest(t, env)
@@ -1144,6 +1193,7 @@ func TestKvmGuestSyncRefusesAGuestHeldByAnotherBranch(t *testing.T) {
 // TestKvmGuestSyncRefusesARunningGuestWithoutAnOwnerLabel pins the pre-lock case:
 // a running guest with no label is refused, never silently adopted.
 func TestKvmGuestSyncRefusesARunningGuestWithoutAnOwnerLabel(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	env := kvmGuestEnv(dir)
 	env["VIRSH_DOMINFO_OK"] = "1"
@@ -1172,6 +1222,7 @@ func assertOwnerLabeledAtLeaseProbe(t *testing.T, capturePath string) {
 // reads it as a pre-lock guest and is invited to take it over, so a label
 // written only after the wait leaves exactly that window open.
 func TestKvmGuestRunLabelsAPausedGuestBeforeWaitingForItsLease(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	env := kvmGuestEnv(dir)
 	env["VIRSH_DOMINFO_OK"] = "1"
@@ -1195,6 +1246,7 @@ func TestKvmGuestRunLabelsAPausedGuestBeforeWaitingForItsLease(t *testing.T) {
 // resumed, not refused: acquire_guest must treat it as a suspended-but-defined
 // guest rather than an unmodelled unexpected state, so recovery is one resume.
 func TestKvmGuestRunResumesAPMSuspendedGuest(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	env := kvmGuestEnv(dir)
 	env["VIRSH_DOMINFO_OK"] = "1"
@@ -1217,6 +1269,7 @@ func TestKvmGuestRunResumesAPMSuspendedGuest(t *testing.T) {
 // TestKvmGuestRunLabelsAStoppedGuestBeforeWaitingForItsLease pins the same
 // ordering on the start arm, which re-ensures the default network first.
 func TestKvmGuestRunLabelsAStoppedGuestBeforeWaitingForItsLease(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	env := kvmGuestEnv(dir)
 	env["VIRSH_DOMINFO_OK"] = "1"
@@ -1238,6 +1291,7 @@ func TestKvmGuestRunLabelsAStoppedGuestBeforeWaitingForItsLease(t *testing.T) {
 // TestKvmGuestRunRefusesAnUnexpectedState pins that a state the lock does not
 // model is refused by name rather than mis-locked.
 func TestKvmGuestRunRefusesAnUnexpectedState(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	env := kvmGuestEnv(dir)
 	env["VIRSH_DOMINFO_OK"] = "1"
@@ -1253,6 +1307,7 @@ func TestKvmGuestRunRefusesAnUnexpectedState(t *testing.T) {
 // TestKvmGuestPauseSuspendsTheGuestAndReleasesTheLock pins the hand-off: pause
 // suspends the running guest and drops the owner label, keeping the disk.
 func TestKvmGuestPauseSuspendsTheGuestAndReleasesTheLock(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	env := kvmGuestEnv(dir)
 	lockKvmGuest(t, env)
@@ -1271,6 +1326,7 @@ func TestKvmGuestPauseSuspendsTheGuestAndReleasesTheLock(t *testing.T) {
 // TestKvmGuestPauseOnAnAbsentGuestIsANoOp pins idempotence: pausing a guest that
 // is not there succeeds without touching libvirt.
 func TestKvmGuestPauseOnAnAbsentGuestIsANoOp(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	env := kvmGuestEnv(dir)
 	env["VIRSH_ARGV"] = filepath.Join(dir, "virsh-argv")
@@ -1292,6 +1348,7 @@ func TestKvmGuestPauseOnAnAbsentGuestIsANoOp(t *testing.T) {
 // mis-permitted libvirt is not read as an absent guest: pause dies, and the
 // owner label is left for the real holder rather than cleared.
 func TestKvmGuestPauseFailsWhenTheStateQueryFails(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	env := kvmGuestEnv(dir)
 	writeGuestOwnerFile(t, dir, "feat/793-msb-journeys")
@@ -1314,6 +1371,7 @@ func TestKvmGuestPauseFailsWhenTheStateQueryFails(t *testing.T) {
 // so pause dies and leaves the owner label rather than treating the guest as
 // free and handoff-able.
 func TestKvmGuestPauseFailsWhenTheStateReadFails(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	env := kvmGuestEnv(dir)
 	writeGuestOwnerFile(t, dir, "feat/793-msb-journeys")
@@ -1336,6 +1394,7 @@ func TestKvmGuestPauseFailsWhenTheStateReadFails(t *testing.T) {
 // acquire_guest: the branch that already holds the guest is a no-op, so the
 // create path (define/start, which need a hypervisor) is never reached.
 func TestKvmGuestUpOnAHeldGuestIsANoOp(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	env := kvmGuestEnv(dir)
 	lockKvmGuest(t, env)
@@ -1361,6 +1420,7 @@ func TestKvmGuestUpOnAHeldGuestIsANoOp(t *testing.T) {
 // booting — the state a competing branch used to see as an unlabeled guest — and
 // asserts the label was already there when create polled for the lease.
 func TestKvmGuestUpOnAnAbsentGuestLabelsItBeforeAnyReadinessWait(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	env := kvmGuestEnv(dir)
 	env["VIRSH_ARGV"] = filepath.Join(dir, "virsh-argv")
@@ -1391,6 +1451,7 @@ func TestKvmGuestUpOnAnAbsentGuestLabelsItBeforeAnyReadinessWait(t *testing.T) {
 // branch: without a branch name the lock key would fall back to `main` and let a
 // detached checkout impersonate main's guest.
 func TestKvmGuestSyncRefusesADetachedCheckout(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	env := kvmGuestEnv(dir)
 	delete(env, "REPO_BRANCH") // resolve the branch from git (the faked git prints nothing)
@@ -1411,6 +1472,7 @@ func TestKvmGuestSyncRefusesADetachedCheckout(t *testing.T) {
 // TestKvmGuestPauseOnAPausedGuestIsANoOp pins idempotence for the already-paused
 // arm: pause succeeds, does not re-suspend, and still drops the label.
 func TestKvmGuestPauseOnAPausedGuestIsANoOp(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	env := kvmGuestEnv(dir)
 	env["VIRSH_DOMINFO_OK"] = "1"
@@ -1432,6 +1494,7 @@ func TestKvmGuestPauseOnAPausedGuestIsANoOp(t *testing.T) {
 // unexpected state, and it still drops the owner label so another branch can
 // take the guest.
 func TestKvmGuestPauseOnAPMSuspendedGuestIsANoOp(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	env := kvmGuestEnv(dir)
 	env["VIRSH_DOMINFO_OK"] = "1"
@@ -1451,6 +1514,7 @@ func TestKvmGuestPauseOnAPMSuspendedGuestIsANoOp(t *testing.T) {
 // TestKvmGuestDownClearsTheLabelWhenTheDomainIsUndefined pins Review Focus item
 // 4: down clears a stale label even when the domain is already gone.
 func TestKvmGuestDownClearsTheLabelWhenTheDomainIsUndefined(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	env := kvmGuestEnv(dir)
 	writeGuestOwnerFile(t, dir, "feat/793-msb-journeys")
@@ -1467,6 +1531,7 @@ func TestKvmGuestDownClearsTheLabelWhenTheDomainIsUndefined(t *testing.T) {
 // unreachable or mis-permitted libvirt is not read as an undefined domain, so
 // down dies without deleting the disk or clearing the owner label.
 func TestKvmGuestDownFailsWhenTheStateQueryFails(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	diskPath := filepath.Join(dir, "asb-kvm-test.qcow2")
 	if err := os.WriteFile(diskPath, []byte("disk"), 0o644); err != nil {
@@ -1497,6 +1562,7 @@ func TestKvmGuestDownFailsWhenTheStateQueryFails(t *testing.T) {
 // model is refused by name, leaving the disk of a guest in an unknown state
 // alone rather than removing it.
 func TestKvmGuestDownRefusesAnUnexpectedState(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	diskPath := filepath.Join(dir, "asb-kvm-test.qcow2")
 	if err := os.WriteFile(diskPath, []byte("disk"), 0o644); err != nil {
@@ -1523,6 +1589,7 @@ func TestKvmGuestDownRefusesAnUnexpectedState(t *testing.T) {
 }
 
 func TestKvmGuestRunRejectsNoCommand(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	env := kvmGuestEnv(dir)
 	env["PATH"] = kvmGuestPath(t, "virsh", "ssh")
@@ -1533,6 +1600,7 @@ func TestKvmGuestRunRejectsNoCommand(t *testing.T) {
 }
 
 func TestKvmGuestDownDestroysTheDomain(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	argvPath := filepath.Join(dir, "virsh-argv")
 	env := kvmGuestEnv(dir)
@@ -1557,6 +1625,7 @@ func TestKvmGuestDownDestroysTheDomain(t *testing.T) {
 // `pmsuspended` domain like a paused one: it is a defined guest the lock can hand
 // over, not an unexpected state that refuses to remove its disk.
 func TestKvmGuestDownDestroysAPMSuspendedGuest(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	argvPath := filepath.Join(dir, "virsh-argv")
 	env := kvmGuestEnv(dir)
@@ -1578,6 +1647,7 @@ func TestKvmGuestDownDestroysAPMSuspendedGuest(t *testing.T) {
 }
 
 func TestKvmGuestDownKeepsTheCachedBaseImage(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	cacheDir := filepath.Join(dir, "image-cache")
 	imagePath := filepath.Join(cacheDir, "guest.qcow2")

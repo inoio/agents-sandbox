@@ -11,8 +11,8 @@ import (
 
 	"github.com/inoio/agents-sandbox/internal/configpaths"
 	"github.com/inoio/agents-sandbox/internal/configpaths/configpathstest"
+	"github.com/inoio/agents-sandbox/internal/firstrun"
 	"github.com/inoio/agents-sandbox/internal/sandbox/options"
-	"github.com/inoio/agents-sandbox/internal/sandbox/state"
 	"github.com/inoio/agents-sandbox/internal/termio"
 	"github.com/inoio/agents-sandbox/internal/termio/termiotest"
 )
@@ -153,7 +153,7 @@ func TestFirstRunMenuDoesNotRecordWhenNotOffered(t *testing.T) {
 	err := firstRunMenu(&termiotest.Mock{}, &options.RunOptions{LearnModeEnabled: true}, "widget-abc", "pi")
 
 	require.NoError(t, err)
-	_, ok, readErr := state.ReadFirstRun("widget-abc", "pi")
+	_, ok, readErr := firstrun.ReadFirstRun("widget-abc", "pi")
 	require.NoError(t, readErr)
 	require.False(t, ok, "a menu that was not offered must not record a decision")
 }

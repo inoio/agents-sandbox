@@ -20,6 +20,16 @@ import (
 // opencode2ProbeID is the credential-probe name opencode2's profile declares.
 const opencode2ProbeID = "opencode2-sqlite"
 
+// SourcePath names a ReadBack.Unreadable source as a sandbox-home-relative
+// path: a credential probe becomes the store it reads, and a declared path is
+// returned as is.
+func SourcePath(source string) string {
+	if _, probe, _ := strings.Cut(source, ":"); probe == opencode2ProbeID {
+		return opencode2DatabasePath
+	}
+	return source
+}
+
 // opencode2DatabasePath is where opencode2 keeps its credential rows, relative
 // to the sandbox home.
 const opencode2DatabasePath = ".local/share/opencode/opencode.db"

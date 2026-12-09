@@ -78,6 +78,9 @@ type Driving struct {
 	// WriteFileCall is the harness's tool call that writes content to the
 	// guest's absolute path, which the stub answers a turn with.
 	WriteFileCall func(guestPath, content string) ToolCall
+	// QuestionCall is the harness's tool call that asks the user question and
+	// waits for the answer, which the stub answers a turn with.
+	QuestionCall func(question string) ToolCall
 	// Setup, when set, is the harness's own first-start setup screen, which it
 	// shows when the journey's settings (StubSetup.Snippets) are not in place:
 	// in a learn journey, which keeps the launcher unconfigured so the
@@ -197,6 +200,7 @@ var Harnesses = map[string]Harness{
 	piAgentName:          piFamilyHarness(piModelsPath),
 	ohMyPiAgentName:      ohMyPiHarness(),
 	hermesAgentName:      hermesHarness,
+	grokAgentName:        grokHarness,
 }
 
 // continueFlag is the agent flag that continues the last session, shared by

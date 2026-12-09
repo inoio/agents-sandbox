@@ -14,10 +14,11 @@ import (
 
 	msbSdk "github.com/superradcompany/microsandbox/sdk/go"
 
+	"github.com/inoio/agents-sandbox/internal/agent"
 	"github.com/inoio/agents-sandbox/internal/configpaths"
 	"github.com/inoio/agents-sandbox/internal/configpaths/configpathstest"
+	"github.com/inoio/agents-sandbox/internal/git"
 	"github.com/inoio/agents-sandbox/internal/sandbox/docker"
-	"github.com/inoio/agents-sandbox/internal/sandbox/docker/dockertest"
 	"github.com/inoio/agents-sandbox/internal/sandbox/envsecret"
 	"github.com/inoio/agents-sandbox/internal/sandbox/image"
 	"github.com/inoio/agents-sandbox/internal/sandbox/mounts"
@@ -367,42 +368,106 @@ func TestResolveSessionIdentityErrorsWhenIdentityUnresolvable(t *testing.T) {
 	}
 }
 
-// TestDetermineAgentVersionRunsLegacyUpdaterMigration pins that the version
-// decision runs the retired updater.yaml fold: determineAgentVersion is its only
-// production caller, so a removed call would silently drop the migration. An
-// explicit pin makes resolveBuildVersion return without touching the network or
-// the injected docker client.
-func TestDetermineAgentVersionRunsLegacyUpdaterMigration(t *testing.T) {
+// TestResolveVersionStageLeavesLegacyUpdaterStateUntouched pins that preparation
+// no longer folds the retired updater.yaml: the file's bytes stay as written and
+// no legacy cadence reaches the root state. A pinned version short-circuits the
+// upgrade decision before any network or docker call.
+func TestResolveVersionStageLeavesLegacyUpdaterStateUntouched(t *testing.T) {
 	configpathstest.WithMockConfigPaths(t)
-	if err := os.WriteFile(
-		legacyUpdaterStatePath(configpaths.Get()),
-		[]byte("agents:\n  opencode:\n    last_checked: 2020-01-01T00:00:00Z\n"),
-		0o600,
-	); err != nil {
+	legacyPath := filepath.Join(configpaths.Get().UserStateDir(), "updater.yaml")
+	const legacy = "agents:\n  opencode:\n    last_checked: 2020-01-01T00:00:00Z\n"
+	if err := os.MkdirAll(filepath.Dir(legacyPath), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(legacyPath, []byte(legacy), 0o600); err != nil {
 		t.Fatal(err)
 	}
 
-	if _, _, _, err := determineAgentVersion(
+	if _, err := resolveVersionStage(
 		context.Background(),
-		configpaths.Get(),
-		&dockertest.MockDockerClient{},
-		testVMKey(),
-		opencodeResolved(t),
-		&termiotest.Mock{},
+		nil,
+		sessionIdentity{key: testVMKey(), agent: opencodeResolved(t)},
 		options.RunOptions{AgentVersion: "1.2.3"},
+		&termiotest.Mock{},
 	); err != nil {
-		t.Fatalf("determineAgentVersion: %v", err)
+		t.Fatalf("resolveVersionStage: %v", err)
 	}
 
-	if _, err := os.Stat(legacyUpdaterStatePath(configpaths.Get())); !os.IsNotExist(err) {
-		t.Fatal("determineAgentVersion must run the legacy updater.yaml migration")
+	got, err := os.ReadFile(legacyPath)
+	if err != nil {
+		t.Fatalf("read legacy updater state: %v", err)
+	}
+	if string(got) != legacy {
+		t.Fatalf("legacy updater state changed: %q", got)
+	}
+	root, err := state.ReadRootState()
+	if err != nil {
+		t.Fatalf("read root state: %v", err)
+	}
+	if !root.AgentCheck("opencode").LastChecked.IsZero() {
+		t.Fatal("legacy updater cadence reached the root state")
 	}
 }
 
 func TestBuildOptionsCarriesNoRebuild(t *testing.T) {
-	got := buildOptions(options.RunOptions{NoRebuild: true}, "1.0.0", false, false)
+	got := buildOptions(options.RunOptions{NoRebuild: true}, "1.0.0", false, false, "/checkout")
 	if !got.NoRebuild {
 		t.Error("buildOptions dropped NoRebuild")
+	}
+}
+
+func TestBuildOptionsCarriesBuildCACertificates(t *testing.T) {
+	want := []string{"/etc/ssl/certs/corp.pem"}
+	got := buildOptions(options.RunOptions{BuildCACertificates: want}, "1.0.0", false, false, "/checkout")
+	if !reflect.DeepEqual(got.BuildCACertificates, want) {
+		t.Errorf("BuildCACertificates = %v, want %v", got.BuildCACertificates, want)
+	}
+}
+
+func TestBuildOptionsCarriesTheProjectBindRoot(t *testing.T) {
+	got := buildOptions(options.RunOptions{}, "1.0.0", false, false, "/checkout")
+	if got.ProjectRoot != "/checkout" {
+		t.Errorf("ProjectRoot = %q, want the bind root", got.ProjectRoot)
+	}
+}
+
+// TestEnsureImageStagePassesTheSessionBindRoot pins the run/shell path wiring:
+// the image build receives the resolved session identity's bind root, so the CA
+// containment check sees the /workspace tree rather than a subdirectory.
+func TestEnsureImageStagePassesTheSessionBindRoot(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+
+	var got image.BuildOptions
+	orig := ensureImageHook
+	ensureImageHook = func(
+		_ context.Context,
+		_ docker.Client,
+		_ configpaths.ConfigPaths,
+		_ agent.Agent,
+		_ string,
+		_ []byte,
+		opts image.BuildOptions,
+		_ termio.UI,
+	) (image.ImageInfo, error) {
+		got = opts
+		return image.ImageInfo{AgentVersion: "9.9.9"}, nil
+	}
+	t.Cleanup(func() { ensureImageHook = orig })
+
+	session := sessionIdentity{identity: git.Identity{BindRoot: "/the/bind/root"}}
+	if _, err := ensureImageStage(
+		context.Background(),
+		docker.Get(),
+		configpaths.Get(),
+		session,
+		versionDecision{buildVersion: "9.9.9"},
+		options.RunOptions{},
+		&termiotest.Mock{},
+	); err != nil {
+		t.Fatalf("ensureImageStage: %v", err)
+	}
+	if got.ProjectRoot != "/the/bind/root" {
+		t.Errorf("ProjectRoot = %q, want the session bind root", got.ProjectRoot)
 	}
 }
 
@@ -1198,6 +1263,7 @@ func TestNewSessionExposesThePlanLimitsNotTheConfigured(t *testing.T) {
 		nil,
 		sessionIdentity{key: state.Key{Slug: "s", Agent: "opencode"}},
 		"/target",
+		"sha256:runner",
 		opts,
 		plan,
 	)
@@ -1205,6 +1271,81 @@ func TestNewSessionExposesThePlanLimitsNotTheConfigured(t *testing.T) {
 	want := AppliedLimits{Memory: "12G", DiskSize: "4G", WorkspaceQuota: "16G", TmpSize: "2G"}
 	if got := s.AppliedLimits(); got != want {
 		t.Errorf("AppliedLimits() = %+v, want the plan's %+v, not the configured values", got, want)
+	}
+	if got := s.ImageDigest(); got != "sha256:runner" {
+		t.Errorf("ImageDigest() = %q, want the runner image digest", got)
+	}
+}
+
+// TestConnectedImageDigest pins which image the session keys an image-scoped
+// cache to: a VM this run created runs the planned image, a kept VM runs its
+// recorded image, and an unrecorded kept VM leaves the digest unknown so the
+// cache is bypassed.
+func TestConnectedImageDigest(t *testing.T) {
+	for _, tc := range []struct {
+		name           string
+		plannedDigest  string
+		recordedDigest string
+		liveImageRef   string
+		boot           vm.VMBoot
+		want           string
+	}{
+		{
+			name:           "created VM runs the planned image",
+			plannedDigest:  "sha256:new",
+			recordedDigest: "sha256:old",
+			liveImageRef:   "proj:opencode.old",
+			boot:           vm.VMBootCreated,
+			want:           "sha256:new",
+		},
+		{
+			name:           "connected VM runs its recorded image",
+			plannedDigest:  "sha256:new",
+			recordedDigest: "sha256:old",
+			liveImageRef:   "proj:opencode.old",
+			boot:           vm.VMBootConnected,
+			want:           "sha256:old",
+		},
+		{
+			name:           "started VM runs its recorded image",
+			plannedDigest:  "sha256:new",
+			recordedDigest: "sha256:old",
+			liveImageRef:   "proj:opencode.old",
+			boot:           vm.VMBootStarted,
+			want:           "sha256:old",
+		},
+		{
+			name:           "connected VM already runs the planned image",
+			plannedDigest:  "sha256:new",
+			recordedDigest: "sha256:old",
+			liveImageRef:   "proj:opencode.new",
+			boot:           vm.VMBootConnected,
+			want:           "sha256:new",
+		},
+		{
+			name:           "unrecorded kept VM leaves the digest unknown",
+			plannedDigest:  "sha256:new",
+			recordedDigest: "",
+			liveImageRef:   "",
+			boot:           vm.VMBootConnected,
+			want:           "",
+		},
+		{
+			name:           "stale record leaves the digest unknown",
+			plannedDigest:  "sha256:new",
+			recordedDigest: "sha256:new",
+			liveImageRef:   "proj:opencode.old",
+			boot:           vm.VMBootConnected,
+			want:           "",
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			got := connectedImageDigest(tc.plannedDigest, tc.recordedDigest, tc.liveImageRef, tc.boot)
+			if got != tc.want {
+				t.Errorf("connectedImageDigest(%q, %q, %q, %v) = %q, want %q",
+					tc.plannedDigest, tc.recordedDigest, tc.liveImageRef, tc.boot, got, tc.want)
+			}
+		})
 	}
 }
 
@@ -1240,7 +1381,6 @@ func TestPlanReconfigStageAppliesAnAcceptedRaiseToThisRun(t *testing.T) {
 			configpathstest.WithMockConfigPaths(t)
 			withoutMemoryEnv(t)
 			t.Setenv("AGENTS_SANDBOX_TMP_SIZE", "")
-			t.Setenv("OPENCODE_SANDBOX_TMP_SIZE", "")
 			handle := &msbtest.MockSandboxHandle{
 				Name_:      "vm",
 				Status_:    msb.SandboxStatusRunning,

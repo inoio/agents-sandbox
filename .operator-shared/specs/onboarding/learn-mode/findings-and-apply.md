@@ -27,6 +27,19 @@ One finding shape serves both a learning session and config-only analysis (`conf
   ineffective no-op where the project layer owns the key, and invariant 4 forbids the proposal overriding a
   user-set project entry. When the project layer owns a proposed key, the applier reports the finding and skips
   the write.
+- **A per-slug secret the project scope defines is reported, not written.** The applier refuses a per-slug secret
+  addition whose env-var name the project's `env.secret.yaml` or legacy `env.secret` defines, and a managed agent
+  config that references such a name, also when a user scope declares it too. The per-slug scope reaches every clone
+  of the remote: a project `env.secret.yaml` entry would shadow the write here while other clones received it, and a
+  legacy `env.secret` entry would lose to it, because a YAML entry beats a legacy one across scopes. The managed
+  config would reach every clone while the project secret does not. Writing the learned value under another name was
+  rejected (#976): it still hands the value to every clone, and a harness that reads a fixed variable would not find
+  it. The refusal names the next step for the project file's format: move the secret with `config harden` (C1 moves
+  `env.secret.yaml` entries only) or by hand for a legacy entry, then change the agent config in a new learning
+  session. A project secret file that cannot be read refuses the write as well, and a project layer withheld because
+  it awaits approval is still read, since it takes effect once approved; `config harden` sees only an approved
+  layer, so the refusal then asks for the approval first. `config harden`'s findings are exempt: they
+  move (C1) or narrow (C2) a secret the user already has and never add a learned one.
 - **A per-slug write is YAML-only.** The applier edits a config file format-preservingly by rewriting its document
   tree, so a per-slug config in JSON, JSONC, or JSON5 is reported and skipped rather than converted to YAML.
 - **A harden move writes two scopes.** A static secret wrongly committed in the project scope is removed from the
@@ -56,6 +69,30 @@ The [strict automatic-transfer contract](config-transfer.md) is the target repla
 heuristic behavior described below is the current implementation, not evidence that the strict target
 is implemented. In particular, a declaration's `placeholder:` and host/header scope are not yet checked
 against the config's use; only the declaration's presence is verified.
+
+A learned per-slug secret addition is decided against the user scopes (generic and per-slug) by
+`secretbinding.Decide`, shared with the UC4 seed and run under the per-slug `learn-apply.lock`, again when the
+plan is rebuilt under that lock. Every existing declaration of the name, structured or legacy, must be the same binding
+(`envsecret.SpecsCompatible`: value, placeholder, case-folded host and header-field sets, no any-host flag; a legacy
+line without a host still declares its name and is never compatible); then the
+write is dropped and the declaration reused. Any other declaration refuses the secret, never overwriting, widening,
+or narrowing it. A name no user scope declares is refused while a file reaching the VM from a user scope already
+references it — any agent's config dir, read through symlinks as the merge and the mirror read it, or the source of any
+`home:` entry the scope provisions, searched only where provisioning copies it (a readable regular file, whatever its
+size). A file the transfer is about to replace counts too: if its replacement fails, its older content stays. A moved
+home target is the exception: the store an exposed login key is moved out of holds the key under the name as its own
+field, not as a reference to the binding, so its source is searched only for substitution forms (`$NAME`, `${NAME…}`,
+`{env:NAME}`). A moved target is its exact manifest spelling: a differently spelled entry for the same VM path stays a
+separate entry that provisioning may install, so it is not moved and its source keeps the whole-word rule. So a new
+secret is written only where nothing references its name yet, and a secret a failed later write leaves behind activates
+nothing; it is not rolled back. A retry after the secret write but before its home mapping finishes the mapping: a
+declaration that already matches is reused, and the moved target then narrows that finding's scan.
+A reference is the name as a whole word, which covers `$NAME`, `${NAME…}`, `{env:NAME}`, and a bare or
+quoted name a harness reads a variable's name from; an unrelated mention over-refuses, and Markdown is prose and not
+read. Unreadable state refuses. The lock is taken whenever the finding writes a per-slug secret, also when
+the pre-prompt plan reused it. Only a `config harden` move out of the project scope (C1) or an in-place narrowing (C2) is exempt; its
+inline-config move (C7) adds a binding and is decided like a learned one, except that the project removal of the same
+run exempts it: the entry it copies is removed by that acceptance, so the C1 move is where the binding is decided.
 A follow-up (not #849) adds one confirmation for a changed security-relevant write-back candidate under
 `Save all`; the current accept-all semantics in Applying below remain in force until that lands.
 
@@ -220,10 +257,9 @@ bound to the configured secret's hosts is deliberate, not an implementation limi
 The cost is that a host the agent legitimately reached with a plain-text key outside the secret's hosts is not learned
 by attribution; the user adds it to the secret.
 
-**Known gap:** the config-entry fallback has no such bound. The guest can write that entry too, so an edited endpoint
-can still move an already configured secret to another host. [Strict config transfer](config-transfer.md) (#849)
-rules that out for existing declarations but is not implemented; until it is, the bound is not a security boundary
-against a compromised guest.
+The config-entry fallback has no such bound, and the guest can write that entry too. An edited endpoint cannot move a
+secret a user scope already declares: a different host set is a binding conflict (see The agent-config write-back), so
+the finding is refused. It still scopes a secret no user scope declares yet to the endpoint the entry names.
 
 ## Applying
 
@@ -232,32 +268,54 @@ against a compromised guest.
   top-level accept-all, never `--yes`); Not now writes nothing and records nothing. The prompt first drops terminal input
   typed for the agent's session and not consumed (`DiscardTypeAhead`): a surplus Ctrl-D after the one that quit
   the TUI would otherwise read as end of input, fail the after-run, and leave the session unsaved.
-- Applying is interactive and per finding, and a finding's writes each name their own scope and are applied together
-  (a move applies both writes or neither). A decline is remembered, keyed on a hash of the evidence, and re-armed
-  when the evidence changes. The hash is canonical — list fields are sorted — so it is stable across runs for the
-  same observation and changes with any evidence change. The record lives in the user state dir, keyed by repo slug,
-  so it survives a config-dir reset and is shared by clones.
+- Applying is interactive and per finding, and a finding's writes each name their own scope and are planned together
+  before any of them runs: a refusal writes none and leaves every file untouched, while an unexpected failure during
+  execution can stop after an earlier write (see below). A decline is remembered, keyed on a hash of the evidence,
+  and re-armed when the evidence changes. The hash is canonical — list fields are sorted — so it is stable across runs
+  for the same observation and changes with any evidence change. The record lives in the user state dir, keyed by
+  repo slug, so it survives a config-dir reset and is shared by clones.
 - A per-slug finding's writes are planned and written under the repo slug's mutation lock
   (`state.AcquireSlugLock`, under the never-deleted state lock directory), taken after the prompt, so two cooperating
   launchers on different checkouts or agents of the same remote cannot interleave their secret and managed-config
   writes. The plan is rebuilt under the lock, so the declarations and target state it read while the prompt was open
-  are the ones it writes against. A project-scope write takes no per-slug lock: the trust approvals gate it, and
-  holding the two lock kinds in an unbounded order would risk a deadlock.
+  are the ones it writes against. A rewritten secret re-resolves both the value and the `placeholder` it keeps from its
+  source then, following the value's rule: a declaration at the source is authoritative, its absent placeholder included,
+  and only a source that declares nothing falls through to the scopes. The binding decision uses that resolved
+  placeholder too, so the binding judged and the note shown are the ones that would be written, and a placeholder changed
+  while the prompt was open is never written stale. A project-scope write takes no per-slug lock: the trust approvals
+  gate it, and holding the two lock kinds in an unbounded order would risk a deadlock.
 - A **report-only** finding (a write that carries only text) makes no machine change: the applier asks nothing and
   records no decline, and every caller that applies findings (the after-run summary and the `config learn` replay)
   prints its evidence and guidance as a warning.
+- A read-back source the session could not determine (`ReadBack.Unreadable`: an unreadable credential probe, or a
+  glob directory over the listing bound at the end of the session or at its baseline) is named by its home path in
+  one warning by both callers that analyse a session, saying what the session changed there may be missed (a glob
+  overfull only at the baseline still yields its current credentials, but no config change). The session is finished all
+  the same — the record cleared and the capture deleted: an unreadable store usually stays unreadable, a baseline
+  that was overfull can never be completed, and the next `run --learn` takes a fresh baseline anyway.
 - An **exposed login key** is applied as one finding: the key becomes an env secret in the per-slug scope (its
   value read from the store, in memory only) and, for a harness that reads it from its store (codex), the store is
-  provisioned with the secret's `${ENVVAR}` placeholder. Both writes apply together, since a placeholder without its
-  secret breaks the harness. A harness that reads the key from its environment (claude-code) gets the secret and a
-  one-time follow-up (`/logout`) for the key its existing home volume still holds. A login key claims its env-var
-  name like a static credential does: when it and another key or a static credential name the same env var with a
-  different value or host set, the name is ambiguous and refused (header hints are compared only between static
-  credentials, since a login key has none).
+  provisioned with the secret's `${ENVVAR}` placeholder. Both writes are planned together, so a refusal writes neither,
+  since a placeholder without its secret breaks the harness. A harness that reads the key from its environment
+  (claude-code) gets the secret and a one-time follow-up (`/logout`) for the key its existing home volume still
+  holds. A store that also holds a renewing login keeps its key past the next start, because keep-login preserves the
+  whole file: the same finding then adds a one-time follow-up naming the store and the env var, to set the store's
+  field to the value `printenv` reports for that env var in the next VM, keeping the store's other fields. A login key claims its env-var name like a static credential does: when it and another key or a
+  static credential name the same env var with a different value or host set, the name is ambiguous and refused
+  (header hints are compared only between static credentials, since a login key has none).
 - Before any write of an exposed-key finding, the applier validates the proposed `home:` document edit and refuses
   an existing mapping to the same target in the per-slug or project scope (including an equivalent relative spelling).
-  Literal guest-path segments match case-sensitively. A refusal leaves the secret and provisioned source untouched;
-  unexpected filesystem failures during execution are reported as failures, not guaranteed to roll back.
+  Literal guest-path segments match case-sensitively. It also refuses when another entry of those two scopes resolves
+  (`homeconfig.ResolveManifestSource`) to the file the write would create (`<scope>/home/<name>`) — by path or by file
+  identity (`os.SameFile`, which covers a hard link), a source not there yet by the path its symlinks resolve to, so a
+  dangling link aimed at the file is caught before the write creates it: replacing that source would change what the
+  other target provisions, which may stay after the finding's own mapping is dropped. The refusal
+  names the mapping and asks the user to remove it or point it elsewhere. A file no entry resolves to, such as one left
+  behind by a dropped mapping, is the finding's to replace. A refusal happens before any write and leaves the secret
+  and provisioned source untouched. An unexpected filesystem failure during execution is reported as a failure after
+  whatever earlier writes ran: it can leave the secret written without its home mapping (the secret is written first),
+  which the section above covers — the retry completes the mapping and reuses the declaration that already matches —
+  and nothing is rolled back.
 - `keep-login` has the same semantics for VM provisioning and `config provision --target`: a JSON store with a
   non-empty refresh token is preserved. An absent, unreadable, or unrecognised store is provisioned from the source.
 - A non-interactive run writes no proposal and prints one line naming the command that produces it. `--learn` is
@@ -303,8 +361,10 @@ git history — harden says so and points at rotating the credential.
 **The finding set (settled).** Each finding is one of:
 
 - **C1 — a static secret in the project scope.** One finding per committed key, with two writes: a project-scope
-  removal and a per-slug addition carrying the same hosts and header fields. A project secret is moved whole; it is
-  never also narrowed in place, which would let the narrowing rewrite re-create the entry the move removed.
+  removal and a per-slug addition carrying the same hosts, header fields, and `placeholder`. A project secret is moved
+  whole; it is never also narrowed in place, which would let the narrowing rewrite re-create the entry the move removed.
+  A recorded decline at one scope does not evaluate the other, so a declined move leaves its entry in place and a later
+  inline copy of it is refused against that entry.
 - **C2 — an over-broad secret scope.** A secret with `allow_any_host_dangerous` and at least one host is rewritten in
   place without the flag. The applier's secret writer always writes `AllowAnyHostDangerous: false`, so the rewrite is
   the drop. C2 fires in the per-slug user scope, outside the project scope where C1 moves the secret whole. Two cases
@@ -329,9 +389,15 @@ git history — harden says so and points at rotating the credential.
   moved to `env.secret.yaml`, using the read-back classification ([home
   read-back](home-read-back.md) fact 2): the provider, hosts, and env-var name come from the entry that holds the key,
   never a guessed host. The value is read in memory only to re-write it. The move target is the per-slug user scope, so
-  an inline credential whose env var the per-slug `env.secret.yaml` already declares is reported, not moved: the write
-  would replace the value and host scope the user set there (the same reason C2 reports a generic-scope dangerous
-  secret, whose only target is likewise the per-slug scope).
+  an inline credential whose env var the per-slug `env.secret.yaml` already declares is reported without reference
+  guidance, not moved: the write would replace the value and host scope the user set there (the same reason C2 reports a
+  generic-scope dangerous secret, whose only target is likewise the per-slug scope). A scope secret file the parser
+  cannot read supplies no placeholder and never aborts the audit. The proposed declaration keeps the placeholder the
+  first existing declaration of the env var carries — per-slug before project, the project entry counting because C1
+  moves it in the same run — and defaults to `${ENVVAR}` when that declaration carries none or none exists. A
+  generic-scope declaration's token is never borrowed: the write declares the per-slug entry, which would not substitute
+  it. A project entry moved by C1 therefore stays compatible with the inline copy, and the guidance names the
+  placeholder that is actually written.
 
 **A write targets the key's owner.** A launcher-config key is written at the project scope when the project layer
 owns it — `viperconfig.LayerSettingOwner` names the highest-precedence file layer that sets a key — and at the
@@ -340,11 +406,24 @@ shadowed, so the owner rule is what makes the change take effect. A project-scop
 and is reported, never forced when refused.
 
 **C7's reference write is declarative for now.** C7 emits the secret write (the move to `env.secret.yaml`) plus a
-text-only write naming the reference the config should keep: always the `${<ENVVAR>}` placeholder, since the finding is
-harness-agnostic and the declarative write edits no config. Choosing the reference form — including a harness's native
-`api_key_env = "<ENVVAR>"` where it does not expand `${VAR}` (kimi) — is a property of the write-back, not the finding.
-The actual agent-config edit lands with the S10 managed-config write-back; the finding shape is shared, but the edit and
-the native form are S10's.
+text-only write naming the reference the config should keep: the placeholder the binding is confirmed or written with
+(the existing declaration's custom one, else `${<ENVVAR>}`), since the finding is harness-agnostic and the declarative
+write edits no config. The step prints also when the move is a zero-plan reuse: the matching declaration needs no write,
+but the inline literal stays until the user replaces it by hand. The step carries its env var (`Write.Reference`), so the applier renders it for the binding it
+actually resolves at plan time rather than the scan's guess: the binding decision and the note of a zero-plan reuse
+re-read the declaration's placeholder, so a token edited between the scan and the apply is the one the user is told to
+keep. Choosing the reference form — including a harness's native `api_key_env = "<ENVVAR>"` where it does not expand
+`${VAR}` (kimi) — is a property of the write-back, not the finding. The actual agent-config edit lands with the S10
+managed-config write-back; the finding shape is shared, but the edit and the native form are S10's.
+
+**Every per-slug secret write passes the activation guard.** A write that declares a custom `placeholder` — a project
+move, an in-place narrowing, or an inline credential borrowing an existing declaration's token — is refused whole when an
+agent config reaching the VM (every scope's agent config dirs, Markdown skipped, regular files only) already references
+that token or its `${ENVVAR}` macro, because the shared per-slug scope would substitute the secret for that reference.
+The binding check exempts a name a user scope already declares, so it does not cover this; the guard runs on each
+resolved per-slug write instead, before anything is written, and names the referencing file and the way out. Two writes
+introduce no token and are exempt: one whose placeholder is the env-var default, and one whose finding removes the
+project entry the run relinquishes — references it finds belong to the declaration that acceptance deletes.
 
 **The generic user scope is not a file-mode target (R8).** C5 skips `ScopeGenericUser`: the applier's file-mode target
 is only the per-slug user or project scope, and a file mode cannot be shadowed, so a generic-scope finding would

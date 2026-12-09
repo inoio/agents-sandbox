@@ -59,20 +59,14 @@ const defaultAgentName = agent.DefaultAgentName
 const LearnGateMessage = "learn mode is experimental and off by default; " +
 	"set AGENTS_SANDBOX_EXPERIMENTAL_LEARN_MODE=true or experimental.learn-mode: true"
 
-// notifyEnvVar is the primary environment variable override for --notify.
+// notifyEnvVar is the environment variable override for --notify.
 const notifyEnvVar = viperconfig.EnvPrefix + "_NOTIFY"
 
-// legacyNotifyEnvVar is the deprecated --notify override.
-const legacyNotifyEnvVar = viperconfig.LegacyEnvPrefix + "_NOTIFY"
-
 // notifyEnvOverride returns the effective --notify environment override and the
-// variable name it came from, preferring AGENTS_SANDBOX_NOTIFY over the
-// deprecated OPENCODE_SANDBOX_NOTIFY. Both are empty when neither is set.
+// variable name it came from, or two empty strings when it is unset.
 func notifyEnvOverride() (string, string) {
-	for _, candidate := range []string{notifyEnvVar, legacyNotifyEnvVar} {
-		if v := os.Getenv(candidate); v != "" {
-			return v, candidate
-		}
+	if v := os.Getenv(notifyEnvVar); v != "" {
+		return v, notifyEnvVar
 	}
 	return "", ""
 }
@@ -122,6 +116,7 @@ func Build(cfg *viperconfig.Config, cmd *cobra.Command, ui termio.Logger) (optio
 		opts.AllowPlaceholderFor = cfg.Secrets.Common.AllowPlaceholderFor
 		opts.CacheFrom = SingleCacheEntry(cfg.ImageCacheFrom)
 		opts.CacheTo = SingleCacheEntry(cfg.ImageCacheTo)
+		opts.BuildCACertificates = cfg.BuildCACertificates
 		opts.ConfigSlug = cfg.ConfigSlug
 	} else {
 		opts.OpenLinks, _ = cmd.Flags().GetBool(FlagOpenLinks)
@@ -148,6 +143,15 @@ func Build(cfg *viperconfig.Config, cmd *cobra.Command, ui termio.Logger) (optio
 	if a.Profile.Experimental() {
 		ui.Infof("%s is experimental — not well tested with agents-sandbox", a.Profile.Name())
 	}
+	if deprecated, ok := a.Profile.(agent.Deprecated); ok {
+		d := deprecated.Deprecation()
+		ui.Warnf(
+			"%s is deprecated and will be removed in %s — use %s",
+			a.Profile.Name(),
+			d.Removal,
+			d.Replacement,
+		)
+	}
 
 	return opts, nil
 }
@@ -166,16 +170,16 @@ func SingleCacheEntry(value string) []string {
 }
 
 // ResolveDockerSetting returns the effective docker setting for cmd's changed
-// --docker/--dind flags folded over cfg, the resolved launcher config, through
-// the shared docker/dind precedence. Both the run/shell path (Build) and the
-// build command resolve the setting here, so the two cannot drift. A nil config
+// --docker flag folded over cfg, the resolved launcher config, through the
+// shared docker precedence. Both the run/shell path (Build) and the build
+// command resolve the setting here, so the two cannot drift. A nil config
 // leaves the flag result (or zero) in place, so --docker is not dropped in
 // flag-only runs.
 func ResolveDockerSetting(cmd *cobra.Command, cfg *viperconfig.Config) options.DockerSetting {
 	sources := flagDockerSources(cmd)
-	// An explicit config source contributes its value ranked by the layer it
-	// came from, so a canonical config key or AGENTS_SANDBOX_DOCKER beats the
-	// deprecated --dind flag.
+	// An explicit config source contributes its value at the config layer's
+	// precedence: --docker wins when it is set, and the docker config key or
+	// AGENTS_SANDBOX_DOCKER applies when it is not.
 	if cfg != nil {
 		if cfg.DockerExplicit() {
 			sources = append(sources, viperconfig.DockerSourceValue{
@@ -198,21 +202,14 @@ func ResolveDockerSetting(cmd *cobra.Command, cfg *viperconfig.Config) options.D
 	return options.DockerSetting{Enabled: enabled, Explicit: false}
 }
 
-// flagDockerSources lists the changed --docker and --dind flags on cmd, each
-// with the value it carries. A command that does not register one of the flags
-// contributes nothing for it.
+// flagDockerSources lists the changed --docker flag on cmd with the value it
+// carries. A command that does not register the flag contributes nothing.
 func flagDockerSources(cmd *cobra.Command) []viperconfig.DockerSourceValue {
 	var sources []viperconfig.DockerSourceValue
 	if flag := cmd.Flags().Lookup(viperconfig.KeyDocker); flag != nil && flag.Changed {
 		value, _ := cmd.Flags().GetBool(viperconfig.KeyDocker)
 		sources = append(sources, viperconfig.DockerSourceValue{
 			Source: viperconfig.DockerSourceDockerFlag, Value: value,
-		})
-	}
-	if flag := cmd.Flags().Lookup(viperconfig.KeyDind); flag != nil && flag.Changed {
-		value, _ := cmd.Flags().GetBool(viperconfig.KeyDind)
-		sources = append(sources, viperconfig.DockerSourceValue{
-			Source: viperconfig.DockerSourceDindFlag, Value: value,
 		})
 	}
 	return sources
@@ -275,7 +272,7 @@ func resolveAgentAndValidate(
 		return agent.Resolved{}, fmt.Errorf(
 			"unknown agent %q: must be one of %s",
 			opts.Agent,
-			strings.Join(agent.Names(), ", "),
+			strings.Join(agent.AdvertisedNames(), ", "),
 		)
 	}
 	a, _ := agent.Lookup(opts.Agent)
@@ -329,7 +326,7 @@ func resolveNotify(
 				)
 			}
 			ui.Warnf("notifications not supported by agent %q (no daemon/event stream); ignoring", a.Profile.Name())
-			opts.Notify = notify.Config{Audio: notify.AudioOff}
+			opts.Notify = notify.DefaultConfig()
 		}
 	}
 	return nil
@@ -338,7 +335,7 @@ func resolveNotify(
 // resolveNotifyConfig resolves the effective notify config with precedence
 // flag > env > config, then validates the value.
 func resolveNotifyConfig(cfg *viperconfig.Config, cmd *cobra.Command) (notify.Config, error) {
-	resolved := notify.Config{Audio: notify.AudioOff}
+	resolved := notify.DefaultConfig()
 	if cfg != nil {
 		resolved = cfg.Notify
 		if resolved.Audio == "" {

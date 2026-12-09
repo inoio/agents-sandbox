@@ -101,7 +101,7 @@ RUN GOBIN=/usr/local/bin go install \
     golang.org/x/tools/cmd/goimports@v${XTOOLS_VERSION} \
     golang.org/x/tools/cmd/deadcode@v${XTOOLS_VERSION}
 ARG GOVULNCHECK_VERSION=1.10.0
-ARG GOMUTANTS_VERSION=0.7.3
+ARG GOMUTANTS_VERSION=0.7.4
 # govulncheck: the `make vulncheck` scanner (part of `make verify`), and
 # gomutants: the on-demand `make mutation` tool. Both follow the deadcode
 # rationale - prebuilt so the target reuses the module cache instead of
@@ -163,7 +163,7 @@ FROM fetch AS extras
 #   gh auth setup-git
 # fi
 # ```
-ARG GH_VERSION=2.105.0
+ARG GH_VERSION=2.106.1
 RUN curl -fsSL "https://github.com/cli/cli/releases/download/v${GH_VERSION}/gh_${GH_VERSION}_linux_$(dpkg --print-architecture).deb" -o /tmp/gh.deb \
  && dpkg-deb -x /tmp/gh.deb /opt/gh \
  && rm -f /tmp/gh.deb
@@ -223,7 +223,7 @@ RUN mkdir -p /usr/local/plantuml \
 # built-ins, so it runs on Debian's nodejs with no npm/npx. The hand-pinned
 # version (see .agents/skills/release/NON-GO-DEPS.md) also means its npm/bun
 # self-update cannot run, which is fine for a baked dev image.
-ARG OPERATOR_HELPER_VERSION=1.13.0
+ARG OPERATOR_HELPER_VERSION=1.14.1
 RUN curl -fsSL "https://registry.npmjs.org/@aerovato/operator-helper/-/operator-helper-${OPERATOR_HELPER_VERSION}.tgz" -o /tmp/operator-helper.tgz \
  && mkdir -p /opt/operator-helper \
  && tar -xzf /tmp/operator-helper.tgz -C /opt/operator-helper --strip-components=1 \

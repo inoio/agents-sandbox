@@ -64,6 +64,8 @@ func TestReadReportsNoExposedKeyWithoutAPlainTextKey(t *testing.T) {
 	}
 }
 
+// TestReadReportsNoExposedKeyForAnotherAgentsStore: another agent's login store
+// is not inspected for the key, whatever it holds.
 func TestReadReportsNoExposedKeyForAnotherAgentsStore(t *testing.T) {
 	t.Parallel()
 	home := t.TempDir()
@@ -73,6 +75,58 @@ func TestReadReportsNoExposedKeyForAnotherAgentsStore(t *testing.T) {
 
 	require.NoError(t, err)
 	require.Empty(t, readBack.Exposed)
+}
+
+// TestReadTellsTheUserHowToReplaceAKeyInAKeptRenewingLogin: keep-login preserves
+// an existing renewing login at startup, so a store that holds one keeps its
+// plain-text key instead of taking the placeholder store. The report says the
+// key stays in the sandbox, and how to reach the placeholder there: in a VM that
+// already has the secret, since the current one may predate it and a removed
+// field would leave nothing to replace.
+func TestReadTellsTheUserHowToReplaceAKeyInAKeptRenewingLogin(t *testing.T) {
+	t.Parallel()
+	home := t.TempDir()
+	writeFile(t, home, ".codex/auth.json",
+		`{"auth_mode":"apikey","OPENAI_API_KEY":"sk-proj-real","tokens":{"access_token":"a","refresh_token":"r"}}`)
+
+	readBack, err := Read(home, "codex", Manifest{})
+
+	require.NoError(t, err)
+	require.Len(t, readBack.Exposed, 1)
+	followUp := readBack.Exposed[0].FollowUp
+	require.Equal(t, keptRenewingLoginFollowUp(".codex/auth.json", "OPENAI_API_KEY"), followUp)
+	require.Less(t, strings.Index(followUp, "start again"), strings.Index(followUp, "printenv"),
+		"the environment is read after a start that applies the secret, since the current VM may predate it")
+	require.Contains(t, followUp, "set OPENAI_API_KEY in ~/"+codexAuthPath+" to the output of "+
+		"`printenv OPENAI_API_KEY`")
+	require.Contains(t, followUp, "keeping its other fields")
+	require.NotContains(t, followUp, "remove OPENAI_API_KEY", "a removed field leaves no placeholder to fill")
+}
+
+// TestReadPassesOverARenewingLoginAKeepLoginWouldNotKeep: only a non-empty
+// refresh token keeps the store, so an empty one, a non-string one, or one a
+// string merely mentions leaves the placeholder store written and needs no
+// follow-up.
+func TestReadPassesOverARenewingLoginAKeepLoginWouldNotKeep(t *testing.T) {
+	t.Parallel()
+	for name, content := range map[string]string{
+		"only the key":               `{"auth_mode":"apikey","OPENAI_API_KEY":"sk-proj-real"}`,
+		"empty refresh token":        `{"OPENAI_API_KEY":"sk-proj-real","tokens":{"refresh_token":""}}`,
+		"refresh token not a string": `{"OPENAI_API_KEY":"sk-proj-real","refresh_token":7}`,
+		"another field naming it":    `{"OPENAI_API_KEY":"sk-proj-real","note":"refresh_token"}`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			home := t.TempDir()
+			writeFile(t, home, ".codex/auth.json", content)
+
+			readBack, err := Read(home, "codex", Manifest{})
+
+			require.NoError(t, err)
+			require.Equal(t, []ExposedKey{codexExposedKey}, readBack.Exposed,
+				"a store keep-login writes needs no follow-up")
+		})
+	}
 }
 
 func TestReadDoesNotFollowAStoreSymlink(t *testing.T) {

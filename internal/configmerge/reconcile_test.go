@@ -57,7 +57,7 @@ func TestReconcile(t *testing.T) {
 		},
 		"an unreadable base counts as none": {
 			base: `{not json`, live: `{"theme":"dark"}`, launcher: `{"model":"haiku"}`,
-			want: ReconcileWrite, wantContent: `{"model":"haiku","theme":"dark"}`,
+			want: ReconcileWrite, wantContent: `{"theme":"dark","model":"haiku"}`,
 		},
 		"a launcher change the file already has rewrites nothing": {
 			base: `{"model":"opus"}`, live: `{"model":"haiku"}`, launcher: `{"model":"haiku"}`,
@@ -93,7 +93,7 @@ func TestReconcile(t *testing.T) {
 		},
 		"a launcher table merges into the agent's table": {
 			base: `{"sandbox":"off"}`, live: `{"sandbox":{"x":1}}`, launcher: `{"sandbox":{"mode":"a"}}`,
-			want: ReconcileWrite, wantContent: `{"sandbox":{"mode":"a","x":1}}`,
+			want: ReconcileWrite, wantContent: `{"sandbox":{"x":1,"mode":"a"}}`,
 		},
 		"a launcher table replaces the agent's scalar": {
 			live: `{"sandbox":"off"}`, launcher: `{"sandbox":{"mode":"a"}}`,
@@ -102,6 +102,10 @@ func TestReconcile(t *testing.T) {
 		"a dropped table left without keys is removed": {
 			base: `{"p":{"a":1},"m":"x"}`, live: `{"p":{"a":1},"m":"x","t":"dark"}`, launcher: `{"m":"x"}`,
 			want: ReconcileWrite, wantContent: `{"m":"x","t":"dark"}`,
+		},
+		"a dropped table the agent turned into a scalar is removed": {
+			base: `{"p":{"a":1}}`, live: `{"p":"x","t":"dark"}`, launcher: `{"t":"dark"}`,
+			want: ReconcileWrite, wantContent: `{"t":"dark"}`,
 		},
 		"a dropped scalar the agent turned into a table is removed": {
 			base: `{"p":"x"}`, live: `{"p":{"a":1},"t":"dark"}`, launcher: `{"t":"dark"}`,
@@ -215,6 +219,14 @@ func TestReconcileReachesAFixedPoint(t *testing.T) {
 		"null launcher over a keyless agent file":       {live: `{}`, launcher: `null`},
 		"launcher with keys":                            {live: `{"a":1}`, launcher: `{"a":2}`},
 		"launcher that drops its last key":              {base: `{"a":1}`, live: `{"a":1}`, launcher: `{}`},
+		"an agent object whose order cannot be read back": {
+			live: `{"":1,"z":1}`, launcher: `{"e":0,"b":2,"d":[0,{}]}`,
+		},
+		"launcher rules around an agent rule": {
+			base:     `{"p":{"*":"ask","git *":"deny","x":"deny"}}`,
+			live:     `{"p":{"git *":"deny","agent":"allow","*":"ask","x":"deny"}}`,
+			launcher: `{"p":{"new":"ask","*":"ask","git status":"allow","git *":"deny"}}`,
+		},
 	}
 	for name, tc := range cases {
 		live := bytesOrNil(tc.live)
@@ -273,19 +285,18 @@ func TestReconcileReportsAMarshalFailure(t *testing.T) {
 	if err == nil {
 		t.Fatal("Reconcile over an unmarshalable value = nil error, want the marshal failure")
 	}
-	if !strings.Contains(err.Error(), "unsupported value") {
+	if err.Error() != "json: unsupported value: NaN" {
 		t.Errorf("Reconcile error = %v, want the marshal failure", err)
 	}
 }
 
 // TestApplyLauncherKeysHandlesANilLiveDocument pins the defensive guard: a nil
-// live document (no keys) is written into without panicking, since maps.Clone
-// keeps a nil map nil. decodeOrEmpty never returns a nil map, but the guard keeps
-// applyLauncherKeys safe for any caller.
+// live document (no keys) is written into without panicking. decodeOrEmpty never
+// returns a nil object, but the guard keeps applyLauncherKeys safe for any caller.
 func TestApplyLauncherKeysHandlesANilLiveDocument(t *testing.T) {
-	got := applyLauncherKeys(nil, nil, map[string]any{"model": "haiku"})
-	if len(got) != 1 || got["model"] != "haiku" {
-		t.Errorf("applyLauncherKeys(nil, nil, launcher) = %v, want the launcher's key", got)
+	got := applyLauncherKeys(nil, nil, objectOf(t, `{"model": "haiku"}`))
+	if value, _ := got.get("model"); got.len() != 1 || value != "haiku" {
+		t.Errorf("applyLauncherKeys(nil, nil, launcher) = %v, want the launcher's key", got.plain())
 	}
 }
 
@@ -347,4 +358,70 @@ func bytesOrNil(text string) []byte {
 		return nil
 	}
 	return []byte(text)
+}
+
+// TestReconcileKeepsMemberOrder pins that a reconciled JSON-family main config
+// keeps the live file's member order, appends the launcher's new keys in the
+// launcher's order, and rewrites a live file whose launcher-owned object is
+// reordered, since the order of a permission object decides its effect.
+func TestReconcileKeepsMemberOrder(t *testing.T) {
+	got, err := Reconcile("opencode.jsonc", nil,
+		[]byte(`{"theme":"dark","model":"x"}`),
+		[]byte(`{"permission":{"bash":{"*":"ask","git status":"allow","git *":"deny"}}}`))
+	if err != nil || got.Action != ReconcileWrite {
+		t.Fatalf("Reconcile = %+v, %v; want a write", got, err)
+	}
+	assertMemberOrder(t, got.Content, "theme", "model", "permission", "*", "git status", "git *")
+
+	launcher := []byte(`{"permission":{"bash":{"*":"ask","git status":"allow","git *":"deny"}}}`)
+	reordered := []byte(`{"permission":{"bash":{"*":"ask","git *":"deny","git status":"allow"}}}`)
+	got, err = Reconcile("opencode.jsonc", launcher, reordered, launcher)
+	if err != nil || got.Action != ReconcileWrite {
+		t.Fatalf("Reconcile(reordered live) = %+v, %v; want a write", got, err)
+	}
+	assertMemberOrder(t, got.Content, "*", "git status", "git *")
+}
+
+// TestReconcileInsertsANewLauncherKeyAfterItsPredecessor pins that a launcher
+// key added to an object the agent also wrote into lands right after the
+// launcher key before it, so the agent's own rule keeps its place after the
+// launcher's rules instead of falling between them.
+func TestReconcileInsertsANewLauncherKeyAfterItsPredecessor(t *testing.T) {
+	got, err := Reconcile("opencode.jsonc",
+		[]byte(`{"bash":{"*":"ask","git *":"deny"}}`),
+		[]byte(`{"bash":{"*":"ask","git *":"deny","rm *":"allow"}}`),
+		[]byte(`{"bash":{"*":"ask","git status":"allow","git *":"deny"}}`))
+	if err != nil || got.Action != ReconcileWrite {
+		t.Fatalf("Reconcile = %+v, %v; want a write", got, err)
+	}
+	assertMemberOrder(t, got.Content, "*", "git status", "git *", "rm *")
+
+	got, err = Reconcile("opencode.jsonc", nil,
+		[]byte(`{"bash":{"agent":"allow","b":"deny"}}`),
+		[]byte(`{"bash":{"a":"ask","b":"deny"}}`))
+	if err != nil || got.Action != ReconcileWrite {
+		t.Fatalf("Reconcile = %+v, %v; want a write", got, err)
+	}
+	assertMemberOrder(t, got.Content, "agent", "a", "b")
+}
+
+// TestLauncherOrderPlacesLauncherKeysAroundAgentKeys pins the member order
+// applyLauncherKeys writes: held launcher keys take the launcher's relative
+// order in their slots, a new launcher key follows its launcher predecessor, a
+// leading run of new keys goes before the first held launcher key, and agent
+// keys keep their slots.
+func TestLauncherOrderPlacesLauncherKeysAroundAgentKeys(t *testing.T) {
+	cases := map[string]struct{ live, launcher, want string }{
+		"held keys reordered around an agent key": {`{"b":1,"agent":1,"a":1}`, `{"a":1,"b":1}`, "a,agent,b"},
+		"a new key after its predecessor":         {`{"a":1,"agent":1}`, `{"a":1,"n":1}`, "a,n,agent"},
+		"a leading new key before the first held": {`{"agent":1,"b":1}`, `{"n":1,"b":1}`, "agent,n,b"},
+		"no held key appends the launcher":        {`{"agent":1}`, `{"n":1,"m":1}`, "agent,n,m"},
+		"an empty key name is a key like others":  {`{"":1,"agent":1}`, `{"":1,"n":1}`, ",n,agent"},
+	}
+	for name, tc := range cases {
+		got := strings.Join(launcherOrder(objectOf(t, tc.live), objectOf(t, tc.launcher)), ",")
+		if got != tc.want {
+			t.Errorf("%s: order = %q, want %q", name, got, tc.want)
+		}
+	}
 }

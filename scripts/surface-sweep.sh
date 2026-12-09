@@ -8,7 +8,8 @@
 # <root>/runs/<journey>, away from the maintainer's real state. It also drops the
 # ambient AGENTS_SANDBOX_*/OPENCODE_SANDBOX_*/MSB_* namespaces, so an inherited
 # override (internal/viperconfig binds AGENTS_SANDBOX_<KEY> for every derived
-# key) cannot silently change what a journey measures; the wider shell env
+# key, and now fails fast on the removed OPENCODE_SANDBOX_ prefix) cannot
+# silently change what a journey measures; the wider shell env
 # (PATH/TERM/tmux/...) stays, since the `env` snippet is sourced into an
 # interactive journey shell.
 #
@@ -123,9 +124,10 @@ cmd_env() {
   local name="${1:?usage: surface-sweep env <journey>}"
   local base="$ROOT/runs/$name"
   mkdir -p "$base/home" "$base/config" "$base/state" "$base/cache" "$base/tmp" "$base/project"
-  # Drop the ambient config-override namespaces (AGENTS_SANDBOX_<KEY> and its
-  # OPENCODE_SANDBOX_/MSB_ aliases); enumerated from the current env, so no key
-  # list is needed.
+  # Drop the ambient config-override namespaces (AGENTS_SANDBOX_<KEY>,
+  # OPENCODE_SANDBOX_<KEY>, and MSB_); enumerated from the current env, so no
+  # key list is needed. The removed OPENCODE_SANDBOX_ prefix must go too: the
+  # launcher fails fast on it.
   local leaked=() var
   while read -r var; do
     case "$var" in

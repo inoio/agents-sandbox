@@ -1,4 +1,4 @@
-.PHONY: build build-release build-release-all bootstrap test test-uncached fuzz test-race test-integration test-msb test-msb-cold test-msb-journeys test-msb-in-vm test-msb-journeys-in-vm test-msb-reuse msb-reuse-root compile-all vulncheck deadcode deadcode-test mutation coverage coverage-junit lint actionlint fmt validate-fmt run cleanup-branches cleanup-branches-test surface-sweep-test test-scrubbed test-hermetic test-hermetic-sentinel envelope-test check check-test verify print-check-targets check-local-changes check-branch-changes check-selected changed-files-test changed-targets-test changelog-presence all clean install-bash-completion install-head install-head-and-bash-completion upgrade-deps docs-diagrams docs-linkcheck docs-linkcheck-test ci-guards-check ci-guards-check-test changelog-check changelog-check-test enqueue-pr-test backport-audit-test open-backport-pr-test kvm-guest-test kvm-up kvm-sync kvm-prime kvm-ssh kvm-run kvm-agent kvm-agent-up kvm-agent-provision kvm-sync-back kvm-pause kvm-down event-base-test classify-changes-test brain-check brain-check-test shellcheck docs-serve
+.PHONY: build build-release build-release-all bootstrap test test-uncached fuzz test-race test-integration test-msb test-msb-startup test-msb-sdk test-msb-cold test-msb-startup-cold test-msb-journeys test-msb-in-vm test-msb-journeys-in-vm msb-reuse-root compile-all vulncheck deadcode deadcode-test mutation coverage coverage-junit lint lint-changed actionlint fmt validate-fmt run cleanup-branches cleanup-branches-test surface-sweep-test test-scrubbed test-hermetic test-hermetic-sentinel envelope-test check check-test verify print-check-targets check-local-changes check-branch-changes check-selected changed-files-test changed-packages-test changed-targets-test changelog-presence all clean install-bash-completion install-head install-head-and-bash-completion upgrade-deps docs-diagrams docs-linkcheck docs-linkcheck-test ci-guards-check ci-guards-check-test changelog-check changelog-check-test enqueue-pr-test backport-audit-test open-backport-pr-test new-changelog-fragment-test kvm-guest-test kvm-up kvm-sync kvm-prime kvm-ssh kvm-run kvm-agent kvm-agent-up kvm-agent-provision kvm-sync-back kvm-pause kvm-down event-base-test classify-changes-test brain-check brain-check-test shellcheck docs-serve
 
 VERSION ?= dev
 
@@ -22,23 +22,38 @@ ZIG_MANAGED_ROOT = $(shell cd "$$HOME/.local/zig" 2>/dev/null && pwd -P)
 GOTESTSUM_VERSION = 1.13.0
 GOVULNCHECK_VERSION = v1.10.0
 ACTIONLINT_VERSION = v1.7.12
-GOMUTANTS_VERSION = v0.7.3
+GOMUTANTS_VERSION = v0.7.4
 DEADCODE_VERSION = v0.53.0
 # Per-binary cap for the unit suite: a wedged test panics with a stack dump
 # instead of blocking for go test's default 10m. Override for a slow machine.
 TEST_TIMEOUT ?= 5m
-# Bounded concurrency for the host-only tiers' parallel stages; both suites are
+# Bounded concurrency for the docker/VM-dependent tiers' parallel stages; both suites are
 # otherwise serial across their top-level tests. test-integration uses
-# INTEGRATION_PARALLEL. test-msb sizes its parallel harnesses from the host's
-# free memory (test/msb/driver) and is additionally capped by an internal
-# semaphore, so a bare `go test -tags msb` cannot start a VM per harness; set
-# MSB_PARALLEL to a count to force it instead of the memory-derived default.
+# INTEGRATION_PARALLEL. test-msb's limit on parallel harnesses is the host's
+# free-memory heuristic (test/msb/driver) capped by its memory-gated slot pool,
+# so a bare `go test -tags msb` cannot start a VM per harness; set
+# MSB_PARALLEL to a count to override the memory-derived upper bound.
 INTEGRATION_PARALLEL ?= 4
 # Per-binary cap for the integration suite. The default mirrors the intent of
 # the unit suite's cap; the serialized podman job raises it, since serializing
 # the image builds lengthens the one binary that dominates the run.
 INTEGRATION_TIMEOUT ?= 60m
 MSB_PARALLEL ?=
+# The msb suite targets select the suite and the cache only; the host-vs-sandbox
+# tuning lives in the environment (AGENTS_SANDBOX_MSB_PARALLEL, ..._VM_CPUS,
+# ..._TIMEOUT_FACTOR, and the readiness ceilings). The dev VM's
+# .agents-sandbox/env carries the nested preset and a host run leaves them unset.
+# Only an explicit MSB_PARALLEL is forwarded — an empty assignment would clobber
+# the environment's value.
+MSB_PARALLEL_ENV = $(if $(MSB_PARALLEL),AGENTS_SANDBOX_MSB_PARALLEL=$(MSB_PARALLEL))
+MSB_STARTUP_PACKAGES := ./test/msb/startup/...
+MSB_SDK_PACKAGES := ./internal/sandbox/msb/...
+# Every resource-bound recipe runs under this lock, which lives in the
+# checkout's git common directory: a host run and an in-sandbox run of the same
+# checkout name the same file and cannot start VMs, sweep mutants, or build
+# docker images at the same time. It is a make variable rather than RUN_LOCK so
+# it cannot shadow the wrapper's RUN_LOCK path override.
+RUN_LOCK_SCRIPT := scripts/with-run-lock.sh
 # Per-smoke-VM vCPU cap for the in-guest KVM run (`test-msb-in-vm`). Each smoke
 # VM otherwise claims every host vCPU, so parallel harnesses oversubscribe a
 # nested guest's few vCPUs. Passed as AGENTS_SANDBOX_MSB_VM_CPUS.
@@ -71,9 +86,11 @@ MSB_GUEST_DAEMON_READY_TIMEOUT ?= 180s
 # The KVM guest pre-creates it in cloud-init (scripts/kvm-guest.sh). Remove it to
 # start fresh.
 MSB_REUSE_ROOT ?= /opt/asb-reuse
-# Host-only: the msb suites need a KVM host, and the dev VM has no working
-# /dev/kvm. `make kvm-up` builds a libvirt guest and these run the suite inside
-# it. See .operator-shared/guides/kvm-guest.md. Never run by CI.
+# The msb suites need KVM and a docker daemon; they run on a KVM host or in a
+# nested-virt development VM. `make kvm-up` builds a libvirt guest and these run
+# the suite inside it when you want it outside the sandbox; the guest needs
+# nested virtualization too. See .operator-shared/guides/kvm-guest.md. Never run
+# by CI.
 KVM_RUN ?= make test-msb-in-vm
 # The agent command `make kvm-agent` runs in the guest, and the agent profile
 # `make kvm-agent-provision` materializes. Override KVM_AGENT to pass a command
@@ -86,6 +103,13 @@ KVM_AGENT_NAME ?= opencode2
 # no env var — the ~36 MB library simply leaves the test binary. The msb-tagged
 # tests keep the embed: they are the tests that load it.
 NO_EMBEDDED_FFI_TAG = microsandbox_ffi_path
+# Trim the checkout path out of compiled packages so the Go build cache keys
+# them by content, not location: a fresh worktree then reuses the export data
+# golangci-lint and `go test` load instead of recompiling the module and its test
+# variants. Every check/verify-path target uses it, or they compile separate
+# cache variants of every dependency. `build`/`run` stay untrimmed so the dev
+# binary keeps absolute debug paths, which costs a second, untrimmed variant.
+GOFLAGS_TRIMPATH = GOFLAGS="-trimpath$(if $(GOFLAGS), $(GOFLAGS))"
 
 ARTIFACT = agents-sandbox-$(GOOS)-$(GOARCH)
 
@@ -184,17 +208,17 @@ bootstrap:
 TEST_COUNT = $(if $(AGENTS_SANDBOX_HERMETIC_SENTINEL),-count=1,)
 
 test:
-	CGO_ENABLED=1 go test -tags $(NO_EMBEDDED_FFI_TAG) -timeout $(TEST_TIMEOUT) $(TEST_COUNT) ./...
+	$(GOFLAGS_TRIMPATH) CGO_ENABLED=1 go test -tags $(NO_EMBEDDED_FFI_TAG) -timeout $(TEST_TIMEOUT) $(TEST_COUNT) ./...
 
 test-uncached:
-	CGO_ENABLED=1 go test -tags $(NO_EMBEDDED_FFI_TAG) -timeout $(TEST_TIMEOUT) -count=1 ./...
+	$(GOFLAGS_TRIMPATH) CGO_ENABLED=1 go test -tags $(NO_EMBEDDED_FFI_TAG) -timeout $(TEST_TIMEOUT) -count=1 ./...
 
 # Race-detector run across the module. The launcher runs concurrent state
 # transactions, legacy-volume copy campaigns, daemon health polling, and
 # watchers, so a data race is a real bug; kept out of `test`/`check` because
 # it is substantially slower.
 test-race:
-	CGO_ENABLED=1 go test -tags $(NO_EMBEDDED_FFI_TAG) -race ./...
+	$(GOFLAGS_TRIMPATH) CGO_ENABLED=1 go test -tags $(NO_EMBEDDED_FFI_TAG) -race ./...
 
 # Drive the fuzz targets with generated input for a bounded time per target.
 # The seed corpus (and any committed crasher) already runs as part of `make
@@ -221,7 +245,7 @@ fuzz:
 		for target in $$targets; do \
 			matched=$$((matched + 1)); \
 			echo "== fuzz $$pkg $$target"; \
-			CGO_ENABLED=1 go test -run='^$$' -fuzz="^$$target$$" -fuzztime=$(FUZZTIME) "./$$pkg" || status=1; \
+			$(GOFLAGS_TRIMPATH) CGO_ENABLED=1 go test -run='^$$' -fuzz="^$$target$$" -fuzztime=$(FUZZTIME) "./$$pkg" || status=1; \
 		done; \
 	done; \
 	if [ -n "$(FUZZTARGET)" ] && [ "$$matched" -eq 0 ]; then echo "no fuzz target found for FUZZTARGET='$(FUZZTARGET)'"; exit 1; fi; \
@@ -231,15 +255,18 @@ fuzz:
 # in internal/sandbox/image and the real Docker-daemon delegation tests in
 # internal/sandbox/docker. Excluded from `test`/`check` via the `integration`
 # build tag. Requires a working docker daemon and network access (base image
-# pulls, agent installs, registry round-trips).
+# pulls, agent installs, registry round-trips). The parallel image builds are
+# disk- and CPU-heavy and share the docker daemon with the msb suite, so the
+# target takes the shared run lock.
 test-integration:
-	CGO_ENABLED=1 go test -tags 'integration $(NO_EMBEDDED_FFI_TAG)' -timeout $(INTEGRATION_TIMEOUT) -count=1 -parallel $(INTEGRATION_PARALLEL) ./...
+	CGO_ENABLED=1 $(RUN_LOCK_SCRIPT) go test -tags 'integration $(NO_EMBEDDED_FFI_TAG)' -timeout $(INTEGRATION_TIMEOUT) -count=1 -parallel $(INTEGRATION_PARALLEL) ./...
 
 # Harness smoke tests plus the real-client msb tests: start every registered
 # harness to its TUI in a real microsandbox VM, and drive the real SDK client
-# against the host runtime. Host-only (needs /dev/kvm, a docker daemon, and
-# network); excluded from test/check via the `msb` build tag. These keep the
-# embedded native library: they are the tests that actually load it.
+# against the host runtime. Needs /dev/kvm, a docker daemon, and network, and
+# runs on a KVM host or a nested-virt sandbox; excluded from test/check via the
+# `msb` build tag. These keep the embedded native library: they are the tests
+# that actually load it.
 #
 # Ensure the standing reuse root exists before `test-msb` runs. Without it the
 # suite either fails deep in the image prebuild (a tmpfs root) or hits a bare
@@ -259,11 +286,27 @@ msb-reuse-root:
 # each agent's runner image is rebuilt in place under one tag. The home outlives
 # the run, so remove $(MSB_REUSE_ROOT) to start fresh, and a reused home is held
 # under a lock so a second run waits rather than racing. Add -v for timings.
+#
+# test-msb-startup runs only the harness smoke tests, test-msb-sdk only the
+# real-client msb tests, and test-msb both (serialized with -p 1, since each
+# package starts its own VMs).
+test-msb-startup: msb-reuse-root
+	AGENTS_SANDBOX_SMOKE_ROOT=$(MSB_REUSE_ROOT)/smoke \
+	AGENTS_SANDBOX_MSB_TEST_HOME=$(MSB_REUSE_ROOT)/msb \
+	$(MSB_PARALLEL_ENV) \
+	CGO_ENABLED=1 $(RUN_LOCK_SCRIPT) go test -tags msb -timeout 60m -count=1 $(MSB_STARTUP_PACKAGES)
+
+test-msb-sdk: msb-reuse-root
+	AGENTS_SANDBOX_SMOKE_ROOT=$(MSB_REUSE_ROOT)/smoke \
+	AGENTS_SANDBOX_MSB_TEST_HOME=$(MSB_REUSE_ROOT)/msb \
+	$(MSB_PARALLEL_ENV) \
+	CGO_ENABLED=1 $(RUN_LOCK_SCRIPT) go test -tags msb -timeout 60m -count=1 $(MSB_SDK_PACKAGES)
+
 test-msb: msb-reuse-root
 	AGENTS_SANDBOX_SMOKE_ROOT=$(MSB_REUSE_ROOT)/smoke \
 	AGENTS_SANDBOX_MSB_TEST_HOME=$(MSB_REUSE_ROOT)/msb \
-	AGENTS_SANDBOX_MSB_PARALLEL=$(MSB_PARALLEL) \
-	CGO_ENABLED=1 go test -tags msb -timeout 60m -count=1 ./test/msb/startup/... ./internal/sandbox/msb/...
+	$(MSB_PARALLEL_ENV) \
+	CGO_ENABLED=1 $(RUN_LOCK_SCRIPT) go test -tags msb -p 1 -timeout 60m -count=1 $(MSB_STARTUP_PACKAGES) $(MSB_SDK_PACKAGES)
 
 # Like test-msb, but on a fresh, isolated microsandbox home that caches nothing
 # between runs. It forces the reuse variables unset, so an exported
@@ -273,9 +316,17 @@ test-msb: msb-reuse-root
 # the same 10+ GiB of runner images a tmpfs /tmp cannot. The suite removes the
 # runner images it built (and its temp root),
 # untagging only the leaf so the classic builder's layer cache survives, so a
-# cold run leaves no tagged runner image.
+# cold run leaves no tagged runner image. test-msb-startup-cold is the same for
+# the startup suite alone.
 test-msb-cold: msb-reuse-root
-	AGENTS_SANDBOX_SMOKE_ROOT= AGENTS_SANDBOX_MSB_TEST_HOME= AGENTS_SANDBOX_MSB_ROOT_BASE=$(MSB_REUSE_ROOT) AGENTS_SANDBOX_MSB_PARALLEL=$(MSB_PARALLEL) CGO_ENABLED=1 go test -tags msb -timeout 60m -count=1 ./test/msb/startup/... ./internal/sandbox/msb/...
+	AGENTS_SANDBOX_SMOKE_ROOT= AGENTS_SANDBOX_MSB_TEST_HOME= AGENTS_SANDBOX_MSB_ROOT_BASE=$(MSB_REUSE_ROOT) \
+	$(MSB_PARALLEL_ENV) \
+	CGO_ENABLED=1 $(RUN_LOCK_SCRIPT) go test -tags msb -p 1 -timeout 60m -count=1 $(MSB_STARTUP_PACKAGES) $(MSB_SDK_PACKAGES)
+
+test-msb-startup-cold: msb-reuse-root
+	AGENTS_SANDBOX_SMOKE_ROOT= AGENTS_SANDBOX_MSB_TEST_HOME= AGENTS_SANDBOX_MSB_ROOT_BASE=$(MSB_REUSE_ROOT) \
+	$(MSB_PARALLEL_ENV) \
+	CGO_ENABLED=1 $(RUN_LOCK_SCRIPT) go test -tags msb -timeout 60m -count=1 $(MSB_STARTUP_PACKAGES)
 
 # The harness-journey acceptance suite: drives full user journeys (v1: learn
 # mode on opencode2) through real harnesses in real VMs, beyond the startup
@@ -283,8 +334,9 @@ test-msb-cold: msb-reuse-root
 # image cache through AGENTS_SANDBOX_SMOKE_ROOT (so a journey's budget only
 # absorbs its VM start), and the shared reuse lock serializes the two targets;
 # it does not read AGENTS_SANDBOX_MSB_TEST_HOME, the internal/sandbox/msb
-# runtime's reuse home. Host-only; excluded from test/check via the `msb` build
-# tag. See .operator-shared/specs/testing/msb-journeys.md.
+# runtime's reuse home. Needs KVM and docker; runs on a KVM host or a
+# nested-virt sandbox; excluded from test/check via the `msb` build tag. See
+# .operator-shared/specs/testing/msb-journeys.md.
 # JOURNEY and HARNESS narrow test-msb-journeys to TestHarnessJourneys/<journey>/<harness>
 # (each an exact name; either may be left out); the suite prebuilds only those cells' images.
 JOURNEYS_RUN = $(if $(JOURNEY)$(HARNESS),-run 'TestHarnessJourneys/^$(or $(JOURNEY),.*)$$/^$(or $(HARNESS),.*)$$')
@@ -292,47 +344,36 @@ JOURNEYS_RUN = $(if $(JOURNEY)$(HARNESS),-run 'TestHarnessJourneys/^$(or $(JOURN
 test-msb-journeys: msb-reuse-root
 	AGENTS_SANDBOX_SMOKE_ROOT=$(MSB_REUSE_ROOT)/smoke \
 	AGENTS_SANDBOX_JOURNEYS_JOURNEY=$(JOURNEY) AGENTS_SANDBOX_JOURNEYS_HARNESS=$(HARNESS) \
-	AGENTS_SANDBOX_MSB_PARALLEL=$(MSB_PARALLEL) \
-	CGO_ENABLED=1 go test -tags msb -timeout 60m -count=1 $(JOURNEYS_RUN) ./test/msb/journeys/...
+	$(MSB_PARALLEL_ENV) \
+	CGO_ENABLED=1 $(RUN_LOCK_SCRIPT) go test -tags msb -timeout 60m -count=1 $(JOURNEYS_RUN) ./test/msb/journeys/...
 
-# The in-guest variant `kvm-run` drives by default: the same caching suite as
-# test-msb, with changes that only matter on a nested guest. The two msb-tagged
-# packages run serialized (`-p 1`), because each starts its own VMs and a nested
-# guest cannot absorb both at once; each smoke VM's vCPUs are capped
-# (AGENTS_SANDBOX_MSB_VM_CPUS), because a project VM otherwise claims every guest
-# vCPU; the parallel-harness count defaults to MSB_GUEST_PARALLEL instead of the
-# host-sized heuristic; and the readiness/quit ceilings are scaled
-# (AGENTS_SANDBOX_MSB_TIMEOUT_FACTOR). The host targets are unchanged — the cap
-# env var is unset, the parallel default is untouched, and the factor is unset.
+# Deprecated: the shared targets plus the environment's AGENTS_SANDBOX_MSB_*
+# tuning replace the nested-guest variants. They keep the old nested preset until
+# the KVM guest is removed, and are deleted with it.
 test-msb-in-vm: msb-reuse-root
+	@echo "deprecated: test-msb-in-vm is replaced by test-msb, with the nested tuning in the environment (AGENTS_SANDBOX_MSB_*); running test-msb"
 	AGENTS_SANDBOX_MSB_VM_CPUS=$(MSB_GUEST_VM_CPUS) \
 	AGENTS_SANDBOX_MSB_TIMEOUT_FACTOR=$(MSB_GUEST_TIMEOUT_FACTOR) \
 	AGENTS_SANDBOX_MSB_DOCKER_READY_TIMEOUT=$(MSB_GUEST_DOCKER_READY_TIMEOUT) \
 	AGENTS_SANDBOX_MSB_DAEMON_READY_TIMEOUT=$(MSB_GUEST_DAEMON_READY_TIMEOUT) \
-	AGENTS_SANDBOX_SMOKE_ROOT=$(MSB_REUSE_ROOT)/smoke \
-	AGENTS_SANDBOX_MSB_TEST_HOME=$(MSB_REUSE_ROOT)/msb \
 	AGENTS_SANDBOX_MSB_PARALLEL=$(or $(MSB_PARALLEL),$(MSB_GUEST_PARALLEL)) \
-	CGO_ENABLED=1 go test -tags msb -p 1 -timeout 60m -count=1 ./test/msb/startup/... ./internal/sandbox/msb/...
+	$(MAKE) test-msb
 
-# The in-guest variant of `test-msb-journeys`, the journeys counterpart to
-# test-msb-in-vm: the same nested-guest tuning (capped vCPUs, scaled ceilings,
-# small parallelism) the suite needs on a host that is itself a guest. It is one
-# package, so there is no `-p 1`. JOURNEY and HARNESS narrow it like the host
-# target.
+# Deprecated journeys counterpart of test-msb-in-vm, kept until the KVM guest is
+# removed. One package, so the shared target already handles serialization.
 test-msb-journeys-in-vm: msb-reuse-root
+	@echo "deprecated: test-msb-journeys-in-vm is replaced by test-msb-journeys, with the nested tuning in the environment (AGENTS_SANDBOX_MSB_*); running test-msb-journeys"
 	AGENTS_SANDBOX_MSB_VM_CPUS=$(MSB_GUEST_VM_CPUS) \
 	AGENTS_SANDBOX_MSB_TIMEOUT_FACTOR=$(MSB_GUEST_TIMEOUT_FACTOR) \
 	AGENTS_SANDBOX_MSB_DOCKER_READY_TIMEOUT=$(MSB_GUEST_DOCKER_READY_TIMEOUT) \
 	AGENTS_SANDBOX_MSB_DAEMON_READY_TIMEOUT=$(MSB_GUEST_DAEMON_READY_TIMEOUT) \
-	AGENTS_SANDBOX_SMOKE_ROOT=$(MSB_REUSE_ROOT)/smoke \
-	AGENTS_SANDBOX_JOURNEYS_JOURNEY=$(JOURNEY) AGENTS_SANDBOX_JOURNEYS_HARNESS=$(HARNESS) \
 	AGENTS_SANDBOX_MSB_PARALLEL=$(or $(MSB_PARALLEL),$(MSB_GUEST_PARALLEL)) \
-	CGO_ENABLED=1 go test -tags msb -timeout 60m -count=1 $(JOURNEYS_RUN) ./test/msb/journeys/...
+	$(MAKE) test-msb-journeys JOURNEY=$(JOURNEY) HARNESS=$(HARNESS)
 
 # Host-only KVM-guest workflow. These build a libvirt guest (cloud-init seeds
 # docker, Go, msb, and the repo), pull a checkout into it from the host, and run
-# a command there — the msb suites need a KVM host, which the dev VM is not. They
-# are never run by CI. See .operator-shared/guides/kvm-guest.md.
+# a command there — the msb suites need a KVM host, which a non-nested dev VM is
+# not. They are never run by CI. See .operator-shared/guides/kvm-guest.md.
 kvm-up:
 	scripts/kvm-guest.sh up
 
@@ -397,7 +438,7 @@ kvm-pause:
 # integration`, `//go:build msb`) so a regression that only breaks tagged code
 # is caught without a docker daemon or VM. `-run=^$` matches no test.
 compile-all:
-	CGO_ENABLED=1 go test -tags 'integration msb' -run='^$$' ./...
+	$(GOFLAGS_TRIMPATH) CGO_ENABLED=1 go test -tags 'integration msb' -run='^$$' ./...
 
 # Scan the module for reachable vulnerabilities against the Go vulnerability
 # database. Needs network access on first run (and to refresh the DB); exits
@@ -426,11 +467,14 @@ deadcode-test:
 # stays out of check/verify and is never a required CI check (the `mutation`
 # workflow runs it on every code-changing PR). By default it mutates
 # only lines changed since the last release tag; FULL=1 runs every mutant and
-# PKG picks the package(s).
+# PKG picks the package(s). Its workers saturate the CPUs and its memory cap
+# multiplies across them, so it takes the shared run lock and cannot overlap an
+# msb suite or integration run on the same checkout.
 #   make mutation                        # whole module, lines changed since the last tag
 #   make mutation PKG=./internal/foo     # one package, changed lines
 #   make mutation FULL=1                 # whole module, all lines (slow)
 #   make mutation ANNOTATIONS=github     # also print ::warning:: annotations (CI only)
+#   make mutation MEMORY_CAP=off         # no per-mutant memory cap, one worker per CPU
 PKG   ?= ./...
 TAGS  ?=
 SINCE ?= $(shell git describe --tags --abbrev=0)
@@ -439,29 +483,63 @@ FULL  ?=
 # `mutation` CI workflow sets ANNOTATIONS=github so each survivor lands on the
 # PR's diff; locally that output is just noise, hence the opt-in.
 ANNOTATIONS ?=
+# Caps each mutant's build or test process group (gomutants --memory-cap): a
+# group over it is killed and its mutant reads TIMED OUT. `off` disables it.
+MEMORY_CAP ?= 2GiB
+# Parallel mutant workers (gomutants --workers). The cap bounds one worker, not
+# their sum, so the default keeps WORKERS x MEMORY_CAP below the memory the
+# process may use (MemTotal, or the lowest cgroup v2 memory.max of its cgroup
+# and the ancestors it can see) with one cap's worth left for the uncapped
+# coverage and baseline runs: three workers in the agent VM (MemTotal about
+# 7.8 GiB), one per CPU on a large host. It stays empty (one worker per CPU)
+# when the cap is not whole GiB or the memory cannot be read (macOS).
+MEMORY_GIB := $(shell { awk '/^MemTotal:/ { printf "%.0f\n", $$2 * 1024 }' /proc/meminfo; \
+	cgroup=$$(sed -n 's/^0:://p' /proc/self/cgroup); \
+	while [ "$${cgroup#/}" != "$$cgroup" ] && [ "$$cgroup" != / ]; do \
+		cat "/sys/fs/cgroup$$cgroup/memory.max"; cgroup=$${cgroup%/*}; done; \
+	cat /sys/fs/cgroup/memory.max; } 2>/dev/null | \
+	awk '/^[0-9]+$$/ && (lowest == "" || $$1 < lowest) { lowest = $$1 } \
+	END { if (lowest != "") print int((lowest + 536870912) / 1073741824) }')
+MEMORY_CAP_GIB = $(filter-out 0,$(shell echo '$(MEMORY_CAP)' | sed -n 's/^0*\([1-9][0-9]*\)GiB$$/\1/p'))
+WORKERS ?= $(if $(and $(MEMORY_GIB),$(MEMORY_CAP_GIB)),$(shell \
+	workers=$$(( $(MEMORY_GIB) / $(MEMORY_CAP_GIB) - 1 )); cpus=$$(getconf _NPROCESSORS_ONLN); \
+	if [ "$$workers" -gt "$$cpus" ]; then workers=$$cpus; fi; \
+	if [ "$$workers" -lt 1 ]; then workers=1; fi; \
+	echo "$$workers"))
 mutation:
 	@test -n "$(FULL)" || test -n "$(SINCE)" || { \
 		echo "make mutation: cannot resolve a release tag; pass SINCE=<ref> or FULL=1"; exit 1; }
-	CGO_ENABLED=1 go run github.com/gomutants/gomutants@$(GOMUTANTS_VERSION) \
+	CGO_ENABLED=1 $(RUN_LOCK_SCRIPT) go run github.com/gomutants/gomutants@$(GOMUTANTS_VERSION) \
 		--detect-equivalent \
+		--memory-cap $(MEMORY_CAP) \
+		$(if $(WORKERS),--workers $(WORKERS)) \
 		$(if $(ANNOTATIONS),--annotations $(ANNOTATIONS)) \
 		$(if $(FULL),,--changed-since $(SINCE)) \
 		$(PKG)
 
 coverage:
-	CGO_ENABLED=1 go test -tags $(NO_EMBEDDED_FFI_TAG) -timeout $(TEST_TIMEOUT) -coverprofile=coverage.out ./...
+	$(GOFLAGS_TRIMPATH) CGO_ENABLED=1 go test -tags $(NO_EMBEDDED_FFI_TAG) -timeout $(TEST_TIMEOUT) -coverprofile=coverage.out ./...
 	go tool cover -func=coverage.out | tail -1
 
 # Single test run that also emits JUnit XML (junit.xml) for Codecov Test Analytics.
 coverage-junit:
-	CGO_ENABLED=1 go run gotest.tools/gotestsum@v$(GOTESTSUM_VERSION) --junitfile junit.xml -- -tags $(NO_EMBEDDED_FFI_TAG) -timeout $(TEST_TIMEOUT) -coverprofile=coverage.out ./...
+	$(GOFLAGS_TRIMPATH) CGO_ENABLED=1 go run gotest.tools/gotestsum@v$(GOTESTSUM_VERSION) --junitfile junit.xml -- -tags $(NO_EMBEDDED_FFI_TAG) -timeout $(TEST_TIMEOUT) -coverprofile=coverage.out ./...
 	go tool cover -func=coverage.out | tail -1
 
 # Lint the whole module, including the integration, msb, and
 # microsandbox_ffi_path build-tagged files that golangci-lint's default build
 # constraints otherwise omit.
 lint:
-	golangci-lint run --build-tags 'integration msb microsandbox_ffi_path' ./...
+	$(GOFLAGS_TRIMPATH) golangci-lint run --build-tags 'integration msb microsandbox_ffi_path' ./...
+
+# Lint only the packages a diff touches, for the diff-gated fast loop
+# (check-local-changes/check-branch-changes). `make check` and CI keep the
+# full-module `lint`.
+lint-changed:
+	@packages="$$(./scripts/changed-packages.sh $${BASE:+--base $$BASE} $(MODE))" || exit $$?; \
+	if [ -z "$$packages" ]; then echo "lint-changed: no changed Go packages"; exit 0; fi; \
+	echo "lint-changed:" $$packages; \
+	$(GOFLAGS_TRIMPATH) golangci-lint run --build-tags 'integration msb microsandbox_ffi_path' $$packages
 
 fmt:
 	golangci-lint fmt ./...
@@ -558,6 +636,10 @@ backport-audit-test:
 open-backport-pr-test:
 	CGO_ENABLED=1 go test -tags $(NO_EMBEDDED_FFI_TAG) -count=1 ./test/scripts/ -run OpenBackport
 
+# Test the changelog-fragment helper itself (fixtures only: fakes gh, never touches this repo).
+new-changelog-fragment-test:
+	CGO_ENABLED=1 go test -tags $(NO_EMBEDDED_FFI_TAG) -count=1 ./test/scripts/ -run NewChangelogFragment
+
 # Test the libvirt guest provisioner's arg handling, cloud-init seed, and
 # domain XML (fixtures only: fakes virsh/ssh/rsync, never touches a hypervisor).
 kvm-guest-test:
@@ -640,7 +722,7 @@ check-branch-changes:
 # handed. MODE/BASE feed changelog-presence; CHECK_RUNNER is a test seam.
 CHECK_RUNNER ?= ./scripts/check.sh
 check-selected:
-	@MODE="$(MODE)" BASE="$(BASE)" CHECK_HEAVY_TARGETS="$(filter $(TARGETS),$(CHECK_HEAVY_TARGETS))" JOBS=$(JOBS) $(CHECK_RUNNER) $(TARGETS) changelog-presence
+	@MODE="$(MODE)" BASE="$(BASE)" CHECK_HEAVY_TARGETS="$(filter $(TARGETS),$(CHECK_HEAVY_TARGETS))$(if $(filter lint-changed,$(TARGETS)), lint-changed)" JOBS=$(JOBS) $(CHECK_RUNNER) $(TARGETS) changelog-presence
 
 # Changelog presence in the fast loop: a code change with no changelog.d/
 # fragment should fail locally, not only in CI. The changed paths come from
@@ -669,11 +751,15 @@ changelog-presence:
 changed-files-test:
 	CGO_ENABLED=1 go test -tags $(NO_EMBEDDED_FFI_TAG) -count=1 ./test/scripts/ -run ChangedFiles
 
+# Test the changed-package script itself (fixtures only: never touches this repo).
+changed-packages-test:
+	CGO_ENABLED=1 go test -tags $(NO_EMBEDDED_FFI_TAG) -count=1 ./test/scripts/ -run ChangedPackages
+
 # Test the changed-file map script itself (fixtures only: never touches this repo).
 changed-targets-test:
 	CGO_ENABLED=1 go test -tags $(NO_EMBEDDED_FFI_TAG) -count=1 ./test/scripts/ -run ChangedTargets
 
-all: fmt lint shellcheck test docs-linkcheck docs-linkcheck-test changelog-check changelog-check-test build cleanup-branches-test changed-files-test upstream-drift-test rebase-status-test enqueue-pr-test backport-audit-test open-backport-pr-test
+all: fmt lint shellcheck test docs-linkcheck docs-linkcheck-test changelog-check changelog-check-test build cleanup-branches-test changed-files-test upstream-drift-test rebase-status-test enqueue-pr-test backport-audit-test open-backport-pr-test new-changelog-fragment-test
 
 clean:
 	rm -f agents-sandbox

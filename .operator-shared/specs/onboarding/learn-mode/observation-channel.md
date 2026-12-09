@@ -146,11 +146,19 @@ pinning and missing session-CA trust look the same to the proxy, and a pinned cl
 the session is identifiable, the warning names the host or IP and describes possible causes, not a diagnosis; otherwise
 the after-run reports an unattributed failure count.
 
-**Handshake failures use goproxy's session number, not an IP heuristic.** goproxy includes its 16-bit session number and
-the CONNECT target in the handshake warning. The channel associates that number with the accepted CONNECT, follows it
-when SNI names the tunnel, and charges the failure only when both the session and target still match. A missing,
-mismatched, or reused session number is left unattributed and counted in the artefact; the channel never guesses which
-host behind a shared IP failed.
+**Handshake failures use goproxy's session number, not an IP heuristic.** goproxy reports each failed client handshake
+to the proxy's `TLSHandshakeErrorHandler` with the CONNECT target and the request context; the channel never recovers
+them by parsing a log line. It keys tunnels by the CONNECT's full 64-bit session number, which goproxy never reuses
+within one proxy, follows the number when SNI names the tunnel, and charges the failure only when both the session and
+target still match. A missing or mismatched session is left unattributed and counted in the artefact; the channel never
+guesses which host behind a shared IP failed. Only the upgrade relay's warning join keeps goproxy's 16-bit warning
+number, because the warning line is its only source.
+
+**Every protocol upgrade is relayed and joined at teardown.** goproxy relays any valid `101 Switching Protocols`, not
+only a WebSocket's, so the channel tracks each upgraded connection alike: Stop closes both ends and waits for its
+pending relay warnings. A client's half-close is forwarded upstream, so a protocol that answers after the client's
+stream ends still gets its reply; the relay then stays open until the upstream ends its side or Stop closes it. An upgrade the channel cannot track is answered `502 Bad Gateway` instead of being
+relayed untracked.
 
 **The proxy log is a separate, bounded diagnostic file.** The proxy's warnings go to a unique
 `<UserStateDir>/learn/proxy-logs/<startUnix>-<unique>.log` file (0600), opened on the first warning only, so a clean

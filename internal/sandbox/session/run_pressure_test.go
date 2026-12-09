@@ -140,7 +140,6 @@ func TestOfferMemoryRaiseAfterAttachDeclinedSaysNothingAboutTheNextRun(t *testin
 func TestOfferMemoryRaiseAfterAttachSaysTheRaiseAppliesNextRun(t *testing.T) {
 	configpathstest.WithMockConfigPaths(t)
 	t.Setenv("AGENTS_SANDBOX_MEMORY", "")
-	t.Setenv("OPENCODE_SANDBOX_MEMORY", "")
 	k := state.Key{Slug: "nextrunoffer", Agent: "opencode"}
 	seedSessionHomeState(t, k)
 	ui := &termiotest.Mock{
@@ -254,7 +253,6 @@ func diskProbeKey() string {
 func TestOfferMemoryRaiseAfterAttachUsesConfiguredMemoryWhenMetricsFail(t *testing.T) {
 	configpathstest.WithMockConfigPaths(t)
 	t.Setenv("AGENTS_SANDBOX_MEMORY", "")
-	t.Setenv("OPENCODE_SANDBOX_MEMORY", "")
 	k := state.Key{Slug: "fallbacklimit", Agent: "opencode"}
 	seedSessionHomeState(t, k)
 	var inputDefault string
@@ -287,7 +285,6 @@ func TestOfferMemoryRaiseAfterAttachUsesConfiguredMemoryWhenMetricsFail(t *testi
 func TestRunOffersFromTheAppliedMemoryLimit(t *testing.T) {
 	configpathstest.WithMockConfigPaths(t)
 	t.Setenv("AGENTS_SANDBOX_MEMORY", "")
-	t.Setenv("OPENCODE_SANDBOX_MEMORY", "")
 	k := state.Key{Slug: "appliedmemory", Agent: "opencode"}
 	seedSessionHomeState(t, k)
 	var inputDefault string
@@ -329,7 +326,6 @@ func TestRunOffersFromTheAppliedMemoryLimit(t *testing.T) {
 func TestShellOffersFromTheAppliedMemoryLimit(t *testing.T) {
 	configpathstest.WithMockConfigPaths(t)
 	t.Setenv("AGENTS_SANDBOX_MEMORY", "")
-	t.Setenv("OPENCODE_SANDBOX_MEMORY", "")
 	k := state.Key{Slug: "shellappliedmemory", Agent: "opencode"}
 	seedSessionHomeState(t, k)
 	var inputDefault string
@@ -391,7 +387,7 @@ func TestRunAttachTracesWhyNoMemoryOffer(t *testing.T) {
 	ui := &termiotest.Mock{}
 	sb := &msbtest.MockSandbox{AttachCode: 0}
 
-	_ = runAttach(context.Background(), k, sb, "/workspace", ui,
+	_ = runAttach(context.Background(), k, sb, "/workspace", "", ui,
 		resolvedRunOptions(t, options.RunOptions{ReapPolicy: options.NewReapPolicy(false, 5)}), "-l")
 
 	traced := false
@@ -410,9 +406,7 @@ func TestRunAttachTracesWhyNoMemoryOffer(t *testing.T) {
 // user learns it applies on the next run.
 func TestOfferDiskRaiseAfterAttachOffersAFullTmp(t *testing.T) {
 	configpathstest.WithMockConfigPaths(t)
-	for _, key := range []string{"AGENTS_SANDBOX_TMP_SIZE", "OPENCODE_SANDBOX_TMP_SIZE"} {
-		t.Setenv(key, "")
-	}
+	t.Setenv("AGENTS_SANDBOX_TMP_SIZE", "")
 	k := state.Key{Slug: "diskoffer", Agent: "opencode"}
 	seedSessionHomeState(t, k)
 	var suggested string
@@ -569,9 +563,7 @@ func TestOfferDiskRaiseAfterAttachHonoursTheRecordedState(t *testing.T) {
 // not the probe, decides, so the probe's markers must reach the core.
 func TestOfferDiskRaiseAfterAttachOffersARecordedHitInTheBand(t *testing.T) {
 	configpathstest.WithMockConfigPaths(t)
-	for _, key := range []string{"AGENTS_SANDBOX_TMP_SIZE", "OPENCODE_SANDBOX_TMP_SIZE"} {
-		t.Setenv(key, "")
-	}
+	t.Setenv("AGENTS_SANDBOX_TMP_SIZE", "")
 	k := state.Key{Slug: "diskband", Agent: "opencode"}
 	seen := time.Now().Add(-time.Hour)
 	if err := state.RecoverHomeState(k, func(hs *state.HomeState, _ bool) (bool, error) {

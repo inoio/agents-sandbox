@@ -135,7 +135,7 @@ func (qwenCodeProfile) ReadBackPaths() []string {
 func (qwenCodeProfile) CredentialProbes() []string { return nil }
 
 // AttachCommand forwards every argument shell-quoted, because the command runs
-// through `bash -c`.
+// through the guest login shell (`<shell> -l -c`).
 func (qwenCodeProfile) AttachCommand(_ string, args []string) string {
 	parts := append([]string{"qwen"}, shellQuoteArgs(args)...)
 	return strings.Join(parts, " ")

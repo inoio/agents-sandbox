@@ -145,6 +145,8 @@ func TestHelpCommandShowsHelp(t *testing.T) {
 	}
 }
 
+// TestBuildRunShellHelpListDockerFlag pins that the docker capability is
+// advertised as --docker and that the removed --dind alias is absent.
 func TestBuildRunShellHelpListDockerFlag(t *testing.T) {
 	for _, path := range [][]string{{"build"}, {"run"}, {"shell"}} {
 		t.Run(strings.Join(path, "_"), func(t *testing.T) {
@@ -153,7 +155,7 @@ func TestBuildRunShellHelpListDockerFlag(t *testing.T) {
 				t.Errorf("expected %q help to list --docker flag:\n%s", strings.Join(path, " "), out)
 			}
 			if strings.Contains(out, "--dind") {
-				t.Errorf("deprecated --dind flag must be hidden from %q help:\n%s", strings.Join(path, " "), out)
+				t.Errorf("removed --dind flag must not appear in %q help:\n%s", strings.Join(path, " "), out)
 			}
 		})
 	}

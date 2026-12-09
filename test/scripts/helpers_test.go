@@ -32,6 +32,12 @@ func fakeGhHandler(args []string) (string, string, int) {
 			return "", "fake gh: record argv: " + err.Error() + "\n", 1
 		}
 	}
+	// new-changelog-fragment's fake gh serves its one `api` call; it activates
+	// only when its own tests set NEW_CHANGELOG_FRAGMENT_FAKE_GH, so every other
+	// case keeps the shared behaviour untouched.
+	if handled, stdout, stderr, status := newChangelogFragmentFakeGh(args); handled {
+		return stdout, stderr, status
+	}
 	// cleanup-merged-branches' fake gh is specialized (a repo slug, canned PR
 	// record lines, a failing api call); it activates only when its own tests set
 	// CLEANUP_MERGED_BRANCHES_FAKE_GH, so every other case keeps the shared

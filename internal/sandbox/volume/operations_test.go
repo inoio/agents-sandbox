@@ -3,11 +3,11 @@ package volume
 import (
 	"context"
 	"errors"
-	"io"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/inoio/agents-sandbox/internal/configpaths"
 	"github.com/inoio/agents-sandbox/internal/configpaths/configpathstest"
@@ -20,6 +20,12 @@ import (
 	"github.com/inoio/agents-sandbox/internal/sandbox/state"
 	"github.com/inoio/agents-sandbox/internal/termio/termiotest"
 )
+
+// TestCheckForActiveVMs pins which sandboxes block a volume migrate or reset:
+// a project VM of the same slug that is running or starting, or whose status is
+// not known to be inactive. Task sandboxes (by name or by label, the label
+// winning), other slugs' VMs and stopped VMs do not block, and the scan goes on
+// past them. A sandbox list that cannot be read fails with its cause.
 
 // TestCheckForActiveVMs pins which sandboxes block a volume migrate or reset:
 // a project VM of the same slug that is running or starting, or whose status is
@@ -322,7 +328,7 @@ func TestCmdMigrate_NonDryRun_Success(t *testing.T) {
 	mock.CreateSandboxFn = func(_ context.Context, _ string, _ msb.SandboxSpec) (msb.Sandbox, error) {
 		return msbtest.NewMockSandbox(msbtest.SandboxOpts{
 			ExecOut: map[string]msb.ShellResult{
-				"sh -c cp -a /home/dev/. /mnt/home/ && chown -R dev:dev /mnt/home": msbtest.NewTestResult(
+				"sh -c " + prefillScript(): msbtest.NewTestResult(
 					true,
 					0,
 					"",
@@ -854,7 +860,7 @@ func TestVolumeOp_UsesRecoveredHomeVolumeAsSource(t *testing.T) {
 	if err != nil {
 		t.Fatalf("ReadRootState: %v", err)
 	}
-	if _, ok := root.AdoptedHomeVolume("widget-aaa", "opencode"); ok {
+	if _, ok := AdoptedHomeVolume(root, "widget-aaa", "opencode"); ok {
 		t.Errorf("adoption claim not cleared after the volume op: %+v", root.AdoptedHomeVolumes)
 	}
 }
@@ -885,255 +891,6 @@ func TestVolumeOp_ClearsRecoveredHomeVolumeWithExplicitSource(t *testing.T) {
 	}
 	if st.RecoveredHomeVolume != "" {
 		t.Errorf("RecoveredHomeVolume = %q, want the marker cleared", st.RecoveredHomeVolume)
-	}
-}
-
-func TestCmdEdit_LoadImageFails(t *testing.T) {
-	_, ui := setupVolumeOpsFixtures(t)
-	dockertest.WithDefaultErrorDockerMock(t)
-
-	slug := "testproj-aBc1234D"
-	seedHomeState(
-		state.Key{Slug: slug, Agent: "opencode"},
-		state.HomeState{HomeVolume: "old-vol", ImageDigest: "sha256:abc"},
-	)
-
-	err := CmdEdit(context.Background(), docker.Get(), state.Key{Slug: slug, Agent: "opencode"},
-		"",
-		image.ImageInfo{DockerTag: "img-tag", Ref: "img-tag", Digest: "sha256:abc"},
-		false,
-		false,
-		ui,
-	)
-	if err == nil || !strings.Contains(err.Error(), "load runner image") || errors.Unwrap(err) == nil {
-		t.Fatalf("expected load runner image error, got: %v", err)
-	}
-}
-
-func TestCmdEdit_DestroyFailureWarns(t *testing.T) {
-	mock, ui := setupVolumeOpsFixtures(t)
-	slug := "testproj-aBc1234D"
-	seedHomeState(
-		state.Key{Slug: slug, Agent: "opencode"},
-		state.HomeState{HomeVolume: "old-vol", ImageDigest: "sha256:abc"},
-	)
-
-	callCount := 0
-	mock.CreateSandboxFn = func(_ context.Context, name string, _ msb.SandboxSpec) (msb.Sandbox, error) {
-		callCount++
-		if callCount == 2 {
-			return &msbtest.MockSandbox{Name_: name, DestroyErr: errors.New("destroy failed")}, nil
-		}
-		return msbtest.NewMockSandbox(msbtest.SandboxOpts{}), nil
-	}
-
-	err := CmdEdit(context.Background(), docker.Get(), state.Key{Slug: slug, Agent: "opencode"},
-		"",
-		image.ImageInfo{DockerTag: "img-tag", Ref: "img-tag", Digest: "sha256:abc"},
-		false,
-		false,
-		ui,
-	)
-	if err != nil {
-		t.Fatalf("CmdEdit: %v", err)
-	}
-	var warned bool
-	for _, c := range ui.WarnCalls {
-		if strings.Contains(c, "failed to destroy edit sandbox") {
-			warned = true
-		}
-	}
-	if !warned {
-		t.Errorf("expected an edit destroy-failure warning, got %v", ui.WarnCalls)
-	}
-}
-
-func TestCmdEdit_LoadImageFailsInMain(t *testing.T) {
-	mock, ui := setupVolumeOpsFixtures(t)
-
-	slug := "testproj-aBc1234D"
-	seedHomeState(
-		state.Key{Slug: slug, Agent: "opencode"},
-		state.HomeState{HomeVolume: "old-vol", ImageDigest: "sha256:abc"},
-	)
-
-	loadCalls := 0
-	mock.ImageLoadFn = func(_ context.Context, _ string, _ io.Reader) error {
-		loadCalls++
-		if loadCalls == 2 {
-			return errors.New("image load failed")
-		}
-		return nil
-	}
-
-	err := CmdEdit(context.Background(), docker.Get(), state.Key{Slug: slug, Agent: "opencode"},
-		"",
-		image.ImageInfo{DockerTag: "img-tag", Ref: "img-tag", Digest: "sha256:abc"},
-		false,
-		false,
-		ui,
-	)
-	if err == nil || !strings.Contains(err.Error(), "load runner image") || errors.Unwrap(err) == nil {
-		t.Fatalf("expected load runner image error, got: %v", err)
-	}
-}
-
-func TestCmdEdit_DryRun(t *testing.T) {
-	_, ui := setupVolumeOpsFixtures(t)
-
-	slug := "testproj-aBc1234D"
-	seedHomeState(
-		state.Key{Slug: slug, Agent: "opencode"},
-		state.HomeState{HomeVolume: "old-vol", ImageDigest: "sha256:abc"},
-	)
-
-	err := CmdEdit(context.Background(), docker.Get(), state.Key{Slug: slug, Agent: "opencode"},
-		"",
-		image.ImageInfo{DockerTag: "img-tag", Ref: "img-tag", Digest: "sha256:abc"},
-		false,
-		true,
-		ui,
-	)
-	if err != nil {
-		t.Fatalf("unexpected error: %v", err)
-	}
-	if len(ui.InfoCalls) != 1 {
-		t.Fatalf("expected 1 Info call, got %d: %v", len(ui.InfoCalls), ui.InfoCalls)
-	}
-	if !strings.Contains(ui.InfoCalls[0], "dry-run") {
-		t.Errorf("unexpected dry-run message: %q", ui.InfoCalls[0])
-	}
-	if !strings.Contains(ui.InfoCalls[0], "alongside") {
-		t.Errorf("expected 'alongside' in message: %q", ui.InfoCalls[0])
-	}
-}
-
-func TestCmdEdit_MainPath(t *testing.T) {
-	mock, ui := setupVolumeOpsFixtures(t)
-	resolutions := msbtest.WithCountingMsbMock(t, mock)
-
-	slug := "testproj-aBc1234D"
-	seedHomeState(
-		state.Key{Slug: slug, Agent: "opencode"},
-		state.HomeState{HomeVolume: "old-vol", ImageDigest: "sha256:abc"},
-	)
-
-	mock.CreateSandboxFn = func(_ context.Context, _ string, _ msb.SandboxSpec) (msb.Sandbox, error) {
-		return msbtest.NewMockSandbox(msbtest.SandboxOpts{}), nil
-	}
-	mock.CreateVolumeFn = func(_ context.Context, name string, _ msb.VolumeSpec) (msb.VolumeHandle, error) {
-		return &msbtest.MockVolumeHandle{Name_: name}, nil
-	}
-
-	err := CmdEdit(context.Background(), docker.Get(), state.Key{Slug: slug, Agent: "opencode"},
-		"",
-		image.ImageInfo{DockerTag: "img-tag", Ref: "img-tag", Digest: "sha256:abc"},
-		false,
-		false,
-		ui,
-	)
-	if err != nil {
-		t.Fatalf("unexpected error: %v", err)
-	}
-	if *resolutions != 1 {
-		t.Errorf("msb.Get resolved %d times, want once per CmdEdit", *resolutions)
-	}
-
-	// Should have created the home volume
-	if len(mock.CreatedSandboxes) == 0 {
-		t.Error("expected sandbox creation for edit")
-	}
-}
-
-func TestCmdEdit_MainFails_RemovesVolume(t *testing.T) {
-	mock, ui := setupVolumeOpsFixtures(t)
-
-	slug := "testproj-aBc1234D"
-	seedHomeState(
-		state.Key{Slug: slug, Agent: "opencode"},
-		state.HomeState{HomeVolume: "old-vol", ImageDigest: "sha256:abc"},
-	)
-
-	var createdVol string
-	var sandboxCount int
-	mock.CreateSandboxFn = func(_ context.Context, _ string, _ msb.SandboxSpec) (msb.Sandbox, error) {
-		sandboxCount++
-		if sandboxCount == 1 {
-			// First call is from PrefillVolume — succeed
-			return msbtest.NewMockSandbox(msbtest.SandboxOpts{}), nil
-		}
-		// Second call is from CmdEdit main — fail
-		return nil, errors.New("create edit sandbox failed")
-	}
-	mock.CreateVolumeFn = func(_ context.Context, name string, _ msb.VolumeSpec) (msb.VolumeHandle, error) {
-		createdVol = name
-		return &msbtest.MockVolumeHandle{Name_: name}, nil
-	}
-
-	err := CmdEdit(context.Background(), docker.Get(), state.Key{Slug: slug, Agent: "opencode"},
-		"",
-		image.ImageInfo{DockerTag: "img-tag", Ref: "img-tag", Digest: "sha256:abc"},
-		false,
-		false,
-		ui,
-	)
-	if err == nil {
-		t.Fatal("expected error, got nil")
-	}
-	if !strings.Contains(err.Error(), "create edit sandbox") {
-		t.Errorf("unexpected error: %v", err)
-	}
-	if createdVol == "" {
-		t.Fatal("expected new volume to have been created")
-	}
-	var cleanedUp bool
-	for _, v := range mock.RemovedVolumes {
-		if v == createdVol {
-			cleanedUp = true
-		}
-	}
-	if !cleanedUp {
-		t.Errorf("expected new volume %q to be removed on error; removed=%v", createdVol, mock.RemovedVolumes)
-	}
-}
-
-func TestCmdEdit_AttachError_Warns(t *testing.T) {
-	mock, ui := setupVolumeOpsFixtures(t)
-
-	slug := "testproj-aBc1234D"
-	seedHomeState(
-		state.Key{Slug: slug, Agent: "opencode"},
-		state.HomeState{HomeVolume: "old-vol", ImageDigest: "sha256:abc"},
-	)
-
-	mock.CreateSandboxFn = func(_ context.Context, _ string, _ msb.SandboxSpec) (msb.Sandbox, error) {
-		return msbtest.NewMockSandbox(msbtest.SandboxOpts{
-			AttachErr: errors.New("attach failed"),
-		}), nil
-	}
-	mock.CreateVolumeFn = func(_ context.Context, name string, _ msb.VolumeSpec) (msb.VolumeHandle, error) {
-		return &msbtest.MockVolumeHandle{Name_: name}, nil
-	}
-
-	err := CmdEdit(context.Background(), docker.Get(), state.Key{Slug: slug, Agent: "opencode"},
-		"",
-		image.ImageInfo{DockerTag: "img-tag", Ref: "img-tag", Digest: "sha256:abc"},
-		false,
-		false,
-		ui,
-	)
-	if err != nil {
-		t.Fatalf("unexpected error: %v", err)
-	}
-	// CmdEdit should return nil even if attach fails (it only warns)
-	var foundWarn bool
-	for _, call := range ui.WarnCalls {
-		if strings.Contains(call, "shell exited") {
-			foundWarn = true
-		}
-	}
-	if !foundWarn {
-		t.Errorf("expected warning about shell error, got: %v", ui.WarnCalls)
 	}
 }
 
@@ -1168,6 +925,7 @@ func TestVolumeOpAbortsWhenHomeVolumeChangedConcurrently(t *testing.T) {
 					return true, nil
 				})
 			},
+			preserveReplacementOnCommitFailure: false,
 		},
 		ui,
 	)
@@ -1230,5 +988,14 @@ func TestVolumeOpReportsAFailedVolumeCreate(t *testing.T) {
 	}
 	if len(mock.CreatedSandboxes) != 0 {
 		t.Errorf("created sandboxes %v, want no prefill after the failed create", mock.CreatedSandboxes)
+	}
+}
+
+// TestLoginShellProbeTimeout pins the probe's bound to a short value in the
+// same range as the other bounded guest probes (containerProbeTimeout,
+// diskProbeTimeout), so a changed constant is caught explicitly.
+func TestLoginShellProbeTimeout(t *testing.T) {
+	if loginShellProbeTimeout != 10*time.Second {
+		t.Errorf("loginShellProbeTimeout = %v, want 10s", loginShellProbeTimeout)
 	}
 }

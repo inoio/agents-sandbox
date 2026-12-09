@@ -15,8 +15,12 @@ import (
 //
 // Schema 0 (no schema: key) is the unversioned document written before
 // versioning; it is read as the current schema and stamped on the next write.
+//
+// A field addition also updates the Feature-owned sections registry in
+// .operator-shared/specs/state/state-model.md, which names the owning package
+// for every feature marker.
 const (
-	HomeStateSchema = 5
+	HomeStateSchema = 6
 	RootStateSchema = 4
 )
 

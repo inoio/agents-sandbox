@@ -10,6 +10,12 @@ import (
 )
 
 func TestMain(m *testing.M) {
+	// Clear the build CA search paths, so no test reads a dev VM's
+	// /.msb/tls/*. Discovery reads only these paths, so an ambient
+	// NODE_EXTRA_CA_CERTS cannot leak into a test's bundle. The override keeps
+	// the production resolver wiring intact for TestProductionBuildCASourcePaths
+	// to assert (it only returns paths, it does not read them).
+	buildCASourcePathsOverride = func() []string { return nil }
 	// Point the process at an isolated microsandbox home before any SDK call, so
 	// the msb-tagged image-cache crossing test never touches the developer's real
 	// msb state. A set AGENTS_SANDBOX_MSB_TEST_HOME reuses and keeps that home (its

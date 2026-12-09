@@ -15,8 +15,10 @@ import (
 	"github.com/inoio/agents-sandbox/internal/configpaths"
 	"github.com/inoio/agents-sandbox/internal/notify"
 	"github.com/inoio/agents-sandbox/internal/sandbox/channel"
+	"github.com/inoio/agents-sandbox/internal/sandbox/guest"
 	"github.com/inoio/agents-sandbox/internal/sandbox/learn"
 	"github.com/inoio/agents-sandbox/internal/sandbox/lifecycle"
+	"github.com/inoio/agents-sandbox/internal/sandbox/loginshell"
 	"github.com/inoio/agents-sandbox/internal/sandbox/msb"
 	"github.com/inoio/agents-sandbox/internal/sandbox/network"
 	"github.com/inoio/agents-sandbox/internal/sandbox/options"
@@ -39,6 +41,7 @@ type preparedSandbox interface {
 	GuestCWD() string
 	Key() state.Key
 	HomeVolume() string
+	ImageDigest() string
 	AppliedLimits() prepare.AppliedLimits
 }
 
@@ -330,13 +333,14 @@ func Run(ctx context.Context, opts options.RunOptions, mode options.Mode, ui ter
 
 	setup := buildAttachCommand(a, ses.Target(), opts.Args)
 	ui.Verbosef("%s", setup)
-	// Run as a login shell so /etc/profile and ~/.profile are sourced,
-	// putting tools installed under /usr/local/go/bin and ~/go/bin on
-	// PATH for the agent and its child shells. The image's composed PATH
-	// is restored by the /etc/profile.d/agents-sandbox-path.sh merge.
+	// Run through the resolved guest login shell so /etc/profile and
+	// ~/.profile are sourced, putting tools installed under /usr/local/go/bin
+	// and ~/go/bin on PATH for the agent and its child shells. The image's
+	// composed PATH is restored by the /etc/profile.d/agents-sandbox-path.sh
+	// merge.
 	guard := guardLearnTeardown(ctx, learnRun, ui)
 	defer guard.close()
-	attachErr := runGuardedAttach(ctx, guard, k, sb, ses.GuestCWD(), ui, opts, "-l", "-c", setup)
+	attachErr := runGuardedAttach(ctx, guard, k, sb, ses.GuestCWD(), ses.ImageDigest(), ui, opts, "-l", "-c", setup)
 
 	if learnRun != nil {
 		finishLearnAfterRun(ctx, learnRun, learn.FinishInput{
@@ -538,7 +542,7 @@ func Shell(ctx context.Context, opts options.RunOptions, mode options.Mode, ui t
 	stopHostOpener := startHostOpener(ctx, ses, opts.OpenLinks, ui)
 	defer stopHostOpener()
 
-	return runAttach(ctx, ses.Key(), sb, ses.GuestCWD(), ui, opts, "-l")
+	return runAttach(ctx, ses.Key(), sb, ses.GuestCWD(), ses.ImageDigest(), ui, opts, "-l")
 }
 
 func finalizeRun(attachErr error, exitCode int) error {
@@ -563,12 +567,12 @@ func runAttach(
 	ctx context.Context,
 	k state.Key,
 	sb msb.Sandbox,
-	guestCWD string,
+	guestCWD, imageDigest string,
 	ui termio.UI,
 	opts options.RunOptions,
-	bashArgs ...string,
+	shellArgs ...string,
 ) error {
-	return runGuardedAttach(ctx, nil, k, sb, guestCWD, ui, opts, bashArgs...)
+	return runGuardedAttach(ctx, nil, k, sb, guestCWD, imageDigest, ui, opts, shellArgs...)
 }
 
 // runGuardedAttach is runAttach with an interrupt guard that holds from the end
@@ -578,10 +582,10 @@ func runGuardedAttach(
 	guard *interruptGuard,
 	k state.Key,
 	sb msb.Sandbox,
-	guestCWD string,
+	guestCWD, imageDigest string,
 	ui termio.UI,
 	opts options.RunOptions,
-	bashArgs ...string,
+	shellArgs ...string,
 ) error {
 	return withClientSession(
 		guard.teardown(ctx),
@@ -596,9 +600,10 @@ func runGuardedAttach(
 			stopPressure := startPressureWatcher(ctx, sb, pressure.DefaultThreshold())
 			attachReq := msb.AttachRequest{Cwd: guestCWD}
 			if opts.Root {
-				attachReq.User = sandbox.RootUser
+				attachReq.User = guest.RootUser
 			}
-			exitCode, interrupted, attachErr := attachUntilSignal(ctx, sb, guard, bashArgs, attachReq)
+			loginShell := loginshell.Ensure(ctx, k, sb.FS(), imageDigest, guest.DefaultUser, ui)
+			exitCode, interrupted, attachErr := attachUntilSignal(ctx, sb, guard, loginShell, shellArgs, attachReq)
 			// The guest TUI's emulator modes (alternate screen, mouse) survive
 			// a killed TUI; clear them before the launcher's post-attach
 			// messages re-enter the terminal. A clean exit restored them
@@ -651,12 +656,13 @@ func attachUntilSignal(
 	ctx context.Context,
 	sb msb.SandboxAttacher,
 	guard *interruptGuard,
-	bashArgs []string,
+	shell string,
+	shellArgs []string,
 	attachReq msb.AttachRequest,
 ) (int, bool, error) {
 	attachCtx, stopSignals := signal.NotifyContext(ctx, os.Interrupt, syscall.SIGTERM)
 	defer stopSignals()
-	exitCode, attachErr := sb.AttachWith(attachCtx, "/bin/bash", bashArgs, attachReq)
+	exitCode, attachErr := sb.AttachWith(attachCtx, shell, shellArgs, attachReq)
 	guard.hold()
 	return exitCode, attachCtx.Err() != nil && ctx.Err() == nil, attachErr
 }

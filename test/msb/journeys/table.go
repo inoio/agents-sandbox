@@ -20,6 +20,9 @@ var Journeys = []Journey{
 	homeHookJourney,
 	agentConfigMergeJourney,
 	serveOnlyJourney,
+	worktreeSessionJourney,
+	dockerInSandboxJourney,
+	notifyJourney,
 }
 
 // placedHarnesses lists every registered agent the journey table has placed.
@@ -79,6 +82,7 @@ const (
 	mcpLoginReason               = "the MCP-OAuth journey covers remote OAuth flows in the current adapter set; other harnesses remain in the rollout (#794, #875)"
 	exposedLoginKeyReason        = "learn mode inspects only codex's and claude-code's login stores for a plain-text API key (#873, #892)"
 	proxyObservationExemptReason = "whether a stub route passes the learn proxy does not depend on the harness; one answers it (#955)"
+	dockerInSandboxReason        = "the Docker-in-sandbox journey drives opencode2; Docker is a launcher-level capability (#791)"
 )
 
 // Exemptions records, per journey, why a registered harness is not driven by
@@ -113,6 +117,21 @@ var Exemptions = map[string]map[string]string{
 		serveOnlyJourney,
 		"the serve-only journey drives opencode2, the profile with a serve daemon; serve-only is a launcher-level mode (#791)",
 		nil,
+	),
+	worktreeSessionJourney.Name: exemptionsFor(
+		worktreeSessionJourney,
+		"`--worktree` needs a daemon-based agent; the other profiles run through the interactive TUI (#791)",
+		map[string]string{
+			opencodeAgentName: "opencode supports `--worktree` too, through its own worktree API; the journey drives opencode2 first (#791)",
+		},
+	),
+	dockerInSandboxJourney.Name: exemptionsFor(dockerInSandboxJourney, dockerInSandboxReason, nil),
+	notifyJourney.Name: exemptionsFor(
+		notifyJourney,
+		"notifications read the agent daemon's session event stream, which only opencode and opencode2 expose (#791)",
+		map[string]string{
+			opencodeAgentName: "opencode exposes a session event stream too; the journey drives opencode2 first (#791)",
+		},
 	),
 	exposedLoginKeyJourney.Name: exemptionsFor(
 		exposedLoginKeyJourney, exposedLoginKeyReason, nil,

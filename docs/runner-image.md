@@ -16,7 +16,13 @@ The image is built to rebuild fast and stay lean. Its tools — the base CLI too
 optional Docker engine — live in separate build stages whose layers are reused unchanged, so editing your project's
 Dockerfile body does not re-run the tool installs, and the same tool layers are shared across every project on the machine. Node
 is present only for the agent that needs it, and the image build's downloads need no `curl` or `tar` from your base — they
-run on the tool base.
+run on the tool base. The tool stages also trust the CA a TLS-intercepting environment publishes (the sandbox's
+interception CA, or the host CA bundle a sandbox ships) plus any files listed in `build-ca-certificates`, so the agent
+and Node downloads succeed without adding the CA to your project Dockerfile; that trust and its CA-only environment
+never reach the final image. The bundle is one of the synthetic build context's files, so a project body that broadly
+copies the context (`COPY . …`) copies the public certificate too, without installing or trusting it. A project
+Dockerfile body that fetches over HTTPS still needs the CA — see
+[Trust the CA in Docker]({% link recipes/docker-ca-trust.md %}).
 
 ## Building and managing images
 
@@ -199,7 +205,7 @@ provides a tool is left to that base (the runner's `PATH` prefers base binaries)
 
 Every tool lands under `/opt/agents-sandbox`; its binaries are exposed from `/opt/agents-sandbox/bin`, which the runner
 **appends** to `PATH` (append, so a base-provided binary keeps precedence). The agent attach and the interactive shell run
-`/bin/bash -l`, and `/etc/profile` on Debian and most distributions **resets** `PATH`, so the appended
+the resolved login shell, and `/etc/profile` on Debian and most distributions **resets** `PATH`, so the appended
 `/opt/agents-sandbox/bin` (and any project `ENV PATH` entry) would not survive a login shell. To keep the composed `PATH`
 effective there, the image records its composed `PATH` in the `AGENTS_SANDBOX_IMAGE_PATH` environment variable and installs
 `/etc/profile.d/agents-sandbox-path.sh`. `/etc/profile` sources `/etc/profile.d/*.sh` after its `PATH` reset, so the script
@@ -223,7 +229,8 @@ image installs. See [Opening links]({% link configuration/opening-links.md %}).
 
 By default the base tools block starts from `debian:trixie-slim` and installs the recommended CLI tools: `git`,
 `ripgrep`, `jq`, `yq`, `curl`, `wget`, `xz-utils`, `file`, `gawk`, `less`, `lz4`, `moreutils`, `lsof`, `strace`,
-`parallel`, `uuid-runtime`, and `iptables`.
+`parallel`, `uuid-runtime`, and `iptables`. `git` comes from `trixie-backports`, because trixie's own git (2.47) cannot
+open a repository with relative worktrees (see [Bare checkout with worktrees]({% link recipes/bare-worktrees.md %})).
 
 A project Dockerfile whose `FROM` is any other image is treated as a **custom base**: your final `FROM` becomes the base
 stage the runner builds on, while the node, agent, and optional docker stages build on the tool base, independent of your
@@ -232,13 +239,22 @@ base must meet these requirements:
 
 - **shadow-utils** providing `groupadd` and `useradd` (used to create the `dev` user).
 - **A POSIX shell** — the `dev` user's login shell is set to the first of `bash`, `zsh`, `sh` found, falling back to
-  `/bin/sh`.
+  `/bin/sh`. The launcher runs that shell for `run`, `shell`, and the volume-edit session, so a base that provides only
+  a POSIX shell works; the shell must be POSIX, and its path is read from `/etc/passwd`. A base that already provides a
+  `dev` account keeps its shell, and a non-session shell such as `nologin` falls back to `/bin/sh`, so `/bin/sh` must
+  exist whenever that fallback can apply. The shell executable, every parent directory on its path, and any symlink it
+  resolves through must be root-owned and not writable by `dev` or any other non-root account: `--root` runs the same
+  shell as guest root, so a writable component or symlink target would let that account execute code as root. The same
+  requirement applies to `/bin/sh` when it is used as the fallback.
 - **A login profile that sources `/etc/profile.d/*.sh`** — the runner installs `/etc/profile.d/agents-sandbox-path.sh`
   to restore the composed `PATH` in login shells, so a base whose profile does not source `/etc/profile.d` will not get
   the merged `PATH`.
 - **For the host time zone**: zoneinfo (`tzdata` on Debian/Ubuntu). The launcher defaults the host's zone into `TZ`
   (see [Configuration files and environment variables]({% link configuration/launcher.md %}#environment-variables)); a
   base without zoneinfo's data stays on UTC, and its `date` will not match the host.
+- **For relative worktrees**: git 2.48 or later, if you use git inside the sandbox on a checkout whose worktrees record
+  relative paths (`worktree.useRelativePaths`). An older git refuses such a repository with `unknown repository
+  extension found: relativeworktrees`.
 - **For Docker only**: the runtime prerequisites `iptables`, `git`, `ps`, and `xz`, plus what the rootless engine needs:
   `newuidmap` and `newgidmap` (Debian/Ubuntu package `uidmap`, Fedora `shadow-utils`), `slirp4netns`, and `ip`
   (`iproute2`). These are checked after your Dockerfile body runs, so they may be installed in the body or an earlier
@@ -253,9 +269,10 @@ base must meet these requirements:
   base needs `curl` even when the agent runs no daemon (the daemon agents' `curl` requirement covers the same tool). It
   is checked after your Dockerfile body runs, and a missing `curl` fails the build naming the tool. See
   [Opening links]({% link configuration/opening-links.md %}#logging-in-to-an-agent).
-- **For migrating the home volume**: `tar`. When the image changes and you choose **migrate**, the launcher copies
-  your old home volume onto the new one with `tar` inside the VM, so every custom base needs it. It is checked after
-  your Dockerfile body runs, and a missing `tar` fails the build naming the tool.
+- **For creating and migrating the home volume**: `tar`. A fresh volume is prefilled from the image, and when the image
+  changes and you choose **migrate**, the launcher copies your old home volume onto the new one, both with `tar` inside
+  the VM, so every custom base needs it. It is checked after your Dockerfile body runs, and a missing `tar` fails the
+  build naming the tool.
 - **For `hermes`**: the shared library `libatomic.so.1`. Hermes's provisioned Node.js links it on glibc, and the agent
   stage that installs it is discarded, so the base must provide it — `libatomic1` on Debian/Ubuntu, `libatomic` on
   Fedora/RHEL. It is resolved with `ldconfig` after your Dockerfile body runs, located from `PATH` or the standard sbin
@@ -310,26 +327,23 @@ commands, not only in non-login agent-executed commands.
 ## Docker-in-Docker
 
 Your project Dockerfile declares the Docker engine on its own. The engine is enabled when the final stage starts `FROM
-agents-sandbox/runner-base-docker:latest` (or the deprecated `runner-base-dind`) or when the final-stage body carries a
-`# agents-sandbox:docker` comment line. This holds for a custom base and a managed base alike, so a Dockerfile that asks
-for Docker needs no launcher config.
+agents-sandbox/runner-base-docker:latest` or when the final-stage body carries a `# agents-sandbox:docker` comment line.
+This holds for a custom base and a managed base alike, so a Dockerfile that asks for Docker needs no launcher config.
 
 Explicit config overrides that declaration **in both directions**. The `--docker` flag (on `build`, `run`, `shell`, or
-`build dockerfile`), the `docker` config key, and the `AGENTS_SANDBOX_DOCKER` environment variable — or a `dind`
-spelling — turn the engine off even when the Dockerfile asks for it, and on with no Dockerfile signal. The precedence is
-explicit config > Dockerfile content > off. A present-but-`false` value counts as explicit, so `docker: false`
-suppresses a Dockerfile signal rather than letting it re-enable the engine.
+`build dockerfile`), the `docker` config key, and the `AGENTS_SANDBOX_DOCKER` environment variable turn the engine off
+even when the Dockerfile asks for it, and on with no Dockerfile signal. The precedence is explicit config > Dockerfile
+content > off. A present-but-`false` value counts as explicit, so `docker: false` suppresses a Dockerfile signal rather
+than letting it re-enable the engine.
 
 Only a marker in the final stage (after the last `FROM`) enables Docker and places the injection block. A marker in an
 earlier stage is ignored, with a warning telling you to move it into the final stage. Enablement is case-sensitive:
 `# agents-sandbox:docker` enables and a case variant such as `# Agents-Sandbox:docker` does not, though it is reported as
 a near-miss warning so a case variant of the marker is caught. A typo inside the token (`# agents-sandbox:dockr`) is not
-caught and leaves the engine off without a diagnostic.
-
-The deprecated aliases `--dind`, the `dind` config key, and `AGENTS_SANDBOX_DIND` still work with lower precedence and
-print a one-time warning. A project Dockerfile using the legacy `runner-base-dind` base or the `# agents-sandbox:dind`
-marker keeps working and enables the engine, but warns on every run that ensures the runner image (including cached
-reuse).
+caught and leaves the engine off without a diagnostic, while the removed `# agents-sandbox:dind` spelling is reported as a
+near-miss so a stale marker is not silently ignored. A final `FROM agents-sandbox/runner-base-dind` is rejected by the
+renderer with an error naming `agents-sandbox/runner-base-docker` (or `agents-sandbox/runner-base`) rather than being
+treated as a custom base.
 
 The Docker stage installs the engine from a docker static binary tarball; the embedded managed base image installs
 `fuse-overlayfs` and its `libfuse3` runtime (the runner copies only `/opt/agents-sandbox` from the Docker stage, so the
@@ -375,7 +389,7 @@ The engine reads your image's `/etc/docker/daemon.json`. If it sets `"data-root"
 With a custom base, a thin `COPY --from=agents-sandbox-docker` plus an adopt step is appended after your Dockerfile body
 by default, so steps after it see `docker` (the heavy download stays in the cacheable Docker stage). To run your own steps
 immediately after the engine is installed, place a `# agents-sandbox:docker` comment line in the final stage where the
-block should be injected (the legacy `# agents-sandbox:dind` marker is still recognized, but warns on every ensure):
+block should be injected:
 
 ```dockerfile
 FROM ubuntu:24.04
@@ -394,7 +408,7 @@ RUN install -Dm755 /usr/local/bin/docker-buildx /usr/libexec/docker/cli-plugins/
 
 ## Node and the agent
 
-The `agents-sandbox-node` stage installs Node.js (`v24.22.3`, official tarball) into `/opt/agents-sandbox`, and it is
+The `agents-sandbox-node` stage installs Node.js (`v24.23.0`, official tarball) into `/opt/agents-sandbox`, and it is
 emitted only when the selected agent requires node — today only `pi`. The `agents-sandbox-agent` stage installs the
 selected agent into `/opt/agents-sandbox`. Both build on the tool base, so they do not depend on your base; whether the
 base already provides node, the agent, or `dockerd` is resolved after the user body by the `/etc/agents-sandbox/agent-source`

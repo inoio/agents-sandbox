@@ -34,9 +34,8 @@ triages and adapts the test rather than treating the failure as a product regres
 - Changing `make test-msb`'s contract (every registered harness reaches its TUI and exits cleanly).
 - A PR gate: `msb`-tagged suites need KVM + docker + network, so they stay off the merge path
   (`make compile-all` still compiles them on every PR). A nightly, manually dispatched
-  GitHub-hosted job runs them as a best-effort acceptance tier (`make test-msb-journeys-in-vm`,
-  the journeys counterpart to the smoke suite's `test-msb-in-vm`; see
-  `specs/ci/ci-pipeline.md`, "The hosted msb workflow").
+  GitHub-hosted job runs them as a best-effort acceptance tier (`make test-msb-journeys`;
+  see `specs/ci/ci-pipeline.md`, "The hosted msb workflow").
 - Real credentials or real egress. A journey uses a host-side stub provider; the assertion is about
   what the launcher observed, not about model output.
 - A new generic acceptance framework; v1 is the learn-mode journeys + the machinery they need.
@@ -172,7 +171,11 @@ on screen cannot pass for the turn's reply, and a title request does not count a
   goes through the proxy, plain HTTP included: the CONNECT tunnel carries it and the proxy detects HTTP inside.
   The address is docker's default bridge, or else the first private IPv4 of an interface that is up and not a VPN.
   The bridge's address is not on the LAN; without it (macOS, for one) the stub listens on a LAN address for the
-  journey's duration, serving canned replies to a dummy key. Not tried on macOS or the nested guest. Verified on a KVM host with msb 0.8.3 (`proxy-observes-the-stub` and `attribution-observed-pair`).
+  journey's duration, serving canned replies to a dummy key. The advertised address must fall outside the guest pool
+  the launcher passes (`network-profiles.md`): a nested guest otherwise takes the host's address for its own and the
+  dial never leaves the machine. `proxy-observes-the-stub` fails exactly that way in the nested guest until the
+  launcher avoids the host's addresses. Verified on a KVM host with msb 0.8.3 (`proxy-observes-the-stub` and
+  `attribution-observed-pair`); verified in the nested guest with the host-avoiding pool.
 - **A proxied journey has its own project.** The proxy ends with its session, and a fresh home knows no earlier run, so
   on a shared project it attaches to a VM still pointing at the stopped proxy and every dial is refused.
 
@@ -195,8 +198,9 @@ per-journey state it asserts must live in the journey's own isolated HOME (a fre
 by `driver.IsolatedEnv`). The shared VM also carries state between journeys: a later journey attaches to the VM an
 earlier one started, with that run's network policy and any agent session still running in it. A journey that
 needs its own VM starts with `StepOwnProject(<label>)`, which builds the agent's runner image in
-`<agent>-<label>` (cheap, the prebuild's layers are cached) and points the journey's project there; the teardown
-sweep covers it, since it removes every sandbox in the suite's isolated home.
+`<agent>-<label>` and points the journey's project there; the teardown sweep covers it, since it removes every sandbox
+in the suite's isolated home. The shared test-root contract in [`harness-smoke-tests.md`](harness-smoke-tests.md) keeps
+these child project directories' identities distinct and rejects symlinks that could redirect them outside the suite.
 
 ### Journey model: scenarios, steps, harnesses
 
@@ -211,8 +215,9 @@ source of truth and its steps are type-checked. It reads as Gherkin anyway:
   dependency, not the keyword: "Then the harness TUI comes up" is an action. Final assertions are checks, so
   one run reports every broken check that does not block the chain.
 - **Parallel harnesses, serial journeys.** The journeys run one after another; a journey's harnesses run in
-  parallel, as many at once as `driver.HarnessConcurrency` allows (the startup smoke's limit, sized by memory
-  and free CPUs), with spaced launches (`harness-smoke-tests.md`).
+  parallel, at most as many at once as `driver.HarnessConcurrency` allows (the startup smoke's limit, sized by
+  memory and free CPUs) and only while the host's memory fits each VM (`driver.SlotPool`, which a cell holds for
+  its whole life, its cleanup included), with spaced launches (`harness-smoke-tests.md`).
   A journey with `SerialHarnesses` runs each harness and its subtest cleanup before starting the next:
   `harness-login` needs this because several providers use port 1455, which their separate VMs isolate but
   their host callback forwarders cannot share.
@@ -267,16 +272,22 @@ source of truth and its steps are type-checked. It reads as Gherkin anyway:
 
 The learn-mode journeys cover **opencode2 and oh-my-pi** (the exposed-login-key journeys cover codex and
 claude-code); core-session covers opencode, opencode2, claude-code, codex,
-pi, oh-my-pi, hermes, kimi-code, qwen-code, goose, and mistral-vibe; `harness-login` covers codex, claude-code, opencode2, pi, and oh-my-pi; `mcp-oauth-login`
+pi, oh-my-pi, hermes, kimi-code, qwen-code, goose, grok-build, and mistral-vibe; `harness-login` covers codex, claude-code, opencode2, pi, and oh-my-pi; `mcp-oauth-login`
 covers opencode, codex, claude-code, opencode2, pi, oh-my-pi, and hermes. Only codex and claude-code have the
 provider-login journey's stored-login check. The rest of the #852 slice waits for the product: on claude-code and pi the
 read-back finds no host-scoped credential to learn. codex's inline token is learned, but its journeys wait for a
 codex key-path policy under #849's planned strict config transfer, and need codex `Learn` facts for its `env_key`
 rewrite (the exemption reasons in `table.go` name each blocker: #821, #849/#873, #820/#849). The rollout harnesses are #794.
 
+- **A shell beside the journey's run takes the launcher's reconfig prompt default.** A shell client (assertions,
+  cleanup, diagnostics) launches without the run's learn overlay, so the launcher sees a policy change and asks whether
+  to apply it. The shell steps answer the prompt with its default — keep the current VM — and then wait for the shell
+  prompt; typing the command into the prompt only produced `invalid input` repeats and hid the harness diagnostics of a
+  real failure.
+
 ### Rules the harnesses taught
 
-Eleven core-session harnesses joined with an adapter each and no harness branch in shared code (the refactor hypothesis of
+Twelve core-session harnesses joined with an adapter each and no harness branch in shared code (the refactor hypothesis of
 #851 held at every step). What they taught is now the rule:
 
 - **A harness's natural config is often closed to the journey.** Its own config file is frequently the
@@ -288,7 +299,9 @@ Eleven core-session harnesses joined with an adapter each and no harness branch 
   harness setting. Numbered replies, the one-shot tool call, and the side-request split work for all.
 - **A side request is one for the small model or without tools**; it gets `stubTitleReply`, no numbered reply,
   and is not a turn. A non-chat request (a model probe) is never a turn. An undecodable turn is answered 400 and
-  recorded. A real tool-less turn would be misread; a journey driving one must refine the rule.
+  recorded. A real tool-less turn would be misread; a journey driving one must refine the rule. A harness that
+  titles a session with its main model while still declaring a `session_title` tool (grok-build) breaks the rule
+  unless its adapter points `models.session_summary` at a `stub-title` model.
 - **A turn failure prints the harness's own view when the adapter provides diagnostics.** `Diagnostics` is logged
   by `StepAssertStubServed` when no turn reaches the stub; `ReplyDiagnostics` is logged by `StepAssertReplyShown`
   when no reply arrives or appears in the TUI, before the sweep removes the VM. opencode2 prints sessions and
@@ -360,6 +373,11 @@ Eleven core-session harnesses joined with an adapter each and no harness branch 
   `--continue`; the hint row under its input line as the readiness marker (its banner precedes input); it probes
   `GET /v1/models` and `POST /api/show` before its first turn. It dominates core-session's wall time. Its MCP OAuth
   server is in a `mcp_servers` YAML snippet and signs in through `hermes mcp login`.
+- **grok-build:** a `config*.toml` snippet declares `[model.stub]` and `[model.stub-title]` at the stub, selects
+  `stub` as `[models] default` and `stub-title` as `models.session_summary`, and sets
+  `[ui] permission_mode = "always-approve"`; `--model stub` pins the selection, `write` takes `file_path`, and
+  `--continue` resumes. Its title request declares the `session_title` tool, so only the summary-model setting keeps
+  it a side request.
 - **mistral-vibe:** an OpenAI-style provider in a `config*.toml` snippet whose `api_key_env_var` names a dummy key in
   the launcher env file, with that model active; `write_file` with `path`/`content`, `default_approval_policy:
   auto-approve`, and `--continue`. It requires a usage chunk in a streamed chat completion, which the stub now sends.
@@ -534,15 +552,124 @@ cannot satisfy an assertion for a run whose provisioning did nothing.
 ### Serve-only (#791)
 
 `serve-only` (opencode2) drives `run --serve-only`: the launcher boots the project VM, starts the
-agent's serve daemon, publishes its guest port on the host loopback, and prints the URL a client
-connects to. The journey asserts the launcher-observable effect end to end: the printed message carries
-the daemon's own auth hint (opencode2's serve is basic auth, so a client can only connect with the
-named credential), the URL answers from the host (`StepAssertServeURLReachable`; any HTTP answer proves
-the port is published, and a connection error is the failure), and the stop key the message offers to a
-terminal stdin (Ctrl-D) leaves the launcher with exit 0. `serveOnlyURL` reads the ANSI-stripped output
-rather than `driver.MarkerText`, which drops every whitespace character and would run the URL into the
-line that follows it. The mode is launcher-level, so the journey drives opencode2, the profile with a
-serve daemon, and every other harness carries that exemption.
+agent's serve daemon, publishes its guest port on the host loopback, and prints the URL and the credential a
+client connects with. The journey asserts the launcher-observable effect end to end:
+
+- the printed message carries the daemon's own auth hint, and the URL answers from the host (any HTTP
+  answer proves the port is published; a connection error is the failure);
+- opencode2's guarded server-info route refuses a request without a credential (401) and accepts the
+  credential the message names (200), so the message hands a client exactly what the daemon accepts;
+- each documented stop leaves the launcher with exit 0 and no reap failure, sent while the run is still
+  serving. Ctrl-C stops the launch that booted the VM, because the terminal delivers it to that launch's
+  whole process group, where a runtime the launcher spawned would sit; Ctrl-D and SIGTERM stop
+  relaunches. SIGTERM goes to the launcher alone, as a supervisor sends it.
+
+`serveOnlyURL` reads the ANSI-stripped output rather than `driver.MarkerText`, which drops every whitespace
+character and would run the URL into the line that follows it. The mode is launcher-level, so the journey
+drives opencode2, the profile with a serve daemon, and every other harness carries that exemption.
+
+### Worktree session (#791)
+
+`worktree-session` (opencode2) drives `run --worktree <name>` on a project the journey makes a git checkout
+with one commit (through go-git; no host `git` binary). It selects its own project, initializes the checkout,
+and only then prebuilds its runner image, so the prebuild and subsequent `run --no-rebuild` resolve the same
+checkout identity. The launcher-observable effects it asserts:
+
+- the launcher reports the created worktree and its guest directory, and a relaunch with the same name
+  reports reusing that same directory and works in it again;
+- the host checkout's git dir registers the guest worktree, its `gitdir` pointing at the guest directory
+  (the side effect `specs/worktrees/worktree-layout.md` documents);
+- because the guest can write the shared checkout, the host inspection stays rooted at the checkout and trusts only
+  regular `gitdir` metadata: it caps each file at 16 KiB and the scan at 1,024 registrations. After listing, it resolves
+  registration children and their `gitdir` files only through pinned directory roots, refuses symlinks and non-directories
+  as registrations, and rechecks each child against its pinned identity after reading its metadata. `.git/worktrees`
+  and `gitdir` count as absent only if missing at their first lookup; a missing `gitdir` also requires the child to
+  still match. If either path disappears between lookup and open, or a listed child disappears or changes identity,
+  the check fails. The scan also fails closed on a directory listing error or if `.git/worktrees` disappears or changes
+  identity before its final recheck. Before go-git opens an existing `.git`, the host rejects gitfiles, symlinks, and special
+  files throughout that tree, refuses `.git/objects/info/alternates` case-insensitively, and caps the recursive scan at
+  4,096 entries and the cumulative size of its regular files at 16 MiB. A bare repository at the project root is
+  refused rather than wrapped in a new nested `.git` checkout.
+  Only `plumbing.ErrReferenceNotFound` means the checkout has no HEAD commit; other HEAD errors are returned without
+  seeding the project.
+- the agent's tool write to a **relative** path lands in the guest worktree, read through a shell client,
+  and not in the host project. The harness resolves a relative path against its working directory, so this
+  is what shows the attach target is the worktree, not `/workspace`. The shell client is a check's aside:
+  the journey's active client is restored after it;
+- removing the worktree from a shell in the VM, the cleanup the docs direct, drops the host registration too.
+- a worktree the user then adds on the host, nested in the checkout under `.worktrees` with relative paths, is driven
+  from a subdirectory (the `/workspace` bind rule of `specs/worktrees/worktree-layout.md`): the agent's relative write
+  lands on the host in that subdirectory, and a shell client launched there starts in
+  `/workspace/.worktrees/<name>/<subdir>`, so `/workspace` is the checkout, and resolves the worktree with the guest's
+  git (which needs git 2.48 or later, `specs/runner-image/image-composition.md`).
+
+The guest has written the checkout by the time the host worktree is added, and host git follows what the checkout's
+git dir and config say (a `commondir`, a promisor remote's lazy fetch, an environment `GIT_COMMON_DIR`). So the
+journey runs no host git: it writes the layout `git worktree add --no-checkout --relative-paths --detach` writes
+(the worktree's `.git` pointer, the registration's `commondir`, `gitdir` and `HEAD`, and
+`extensions.relativeWorktrees` in `.git/config`) through an `os.Root` on the project, creating every file exclusively,
+after the git-dir inspection the checkout seed runs. The cleanup removes it the same way; a cleanup that fails fails
+the journey. The checkout seed removes a leftover extension; other leftovers of an interrupted run are not repaired.
+An `integration`-tagged test (`steps_host_worktree_integration_test.go`) pins the layout to the one host git writes
+for the same add, and has host git resolve and list the step's worktree.
+
+The suite first tries a 10-minute `sandbox list -q` under the isolated home to warm the microsandbox runtime. A failed
+warmup is logged and leaves runtime provisioning to the image prebuild; the best-effort sweep is followed by a short
+fail-closed list check when warmup succeeded, and always by another sweep and check after prebuild. Fresh roots capture
+the worktree project's runner-image tag after the checkout identity exists and register that immutable tag for cleanup
+before the image build, so cleanup never rereads guest-writable `.git`; reused roots retain it. The worktree cleanup
+callback is registered while waiting for the report. On a later failure it uses a guest shell to remove the worktree
+and verifies the host registration is gone, recovering the complete directory from buffered launcher output if needed.
+If no report was recorded, it queries `git -C /workspace worktree list --porcelain`
+  through `head -c` with a 16 KiB cap and matches the generated worktree basename before shell-quoting the path. Output
+  reaching the cap is treated as possibly truncated and fails closed; the bounded command preserves Git's exit status,
+  and only newline-terminated porcelain records are accepted. Cleanup errors are logged without replacing the journey
+  failure; if the cleanup shell cannot start, the host registration check still runs. The normal host unregistration
+  assertion marks this cleanup complete.
+
+The worktree name is generated per run, at the first launch, because the guest worktree lives in the reused
+home volume; the name stays out of the step names, which the catalogue records. `--worktree` needs a
+daemon-based agent, so the TUI-only profiles carry that exemption; opencode supports it too and is not
+driven yet.
+
+### Docker in the sandbox (#791)
+
+`docker-in-sandbox` exercises the in-VM Docker path through an opencode2 bash tool call, not through a
+host shell attach. Its own project builds and runs with `--docker`. The host prepares a guest script in
+the bound project; that script builds a `FROM scratch` image from the guest's statically linked
+`dockerd`, runs it, and only then writes a random per-run ID and Docker version into the workspace. The
+host reads a regular marker file through the suite-rooted project handle with a 1 KiB bound and checks
+both values, so a symlink, special file, oversized result, stale marker, or stub reply cannot pass for a
+successful container run.
+The image uses no registry, and the journey needs no real provider or registry credentials. The
+launcher capability is harness-independent; opencode2 drives it, with the other profiles exempted.
+Other host assertions of guest-written project files use the same suite-rooted, symlink-rejecting reader
+with a 1 MiB bound; the Docker result uses its narrower limit.
+
+### Notifications (#791)
+
+`notify` (opencode2) drives `run --notify desktop` and asserts what the launcher asks the host to show. A
+fake desktop notifier, named like the launcher's command (`notify-send`, `osascript` on macOS), is first on
+each launcher's `PATH` and records title and body instead of showing them; each client gets its own, so a
+check reads one client's notifications. A check matches the title from `specs/agents/notify.md` alone: the
+body names the session once the watcher learned its title, and a new session's first done can come before
+that. The journey runs with no `notify.*` key configured, so `--notify` alone must deliver every trigger.
+
+- **done:** a plain turn's reply is followed by `agent done`; so is the answered question's turn below,
+  which also drains that done before the error turn.
+- **input:** the stub answers a turn with the adapter's `QuestionCall`. opencode2's `question` tool opens a
+  form, `form.created` is an input event, and the launcher shows `input requested`. The journey answers in
+  the TUI (Enter takes the first option), and the turn ends with a reply.
+- **error:** the stub fails a turn with a 400 (`ScriptTurnFailure`). opencode2 does not retry a client
+  error and ends the execution with `session.execution.failed`, so the launcher shows `session error`.
+- **off:** a second client attaches without `--notify`, the first one quits, and the second sends a
+  turn; its notifier shows nothing within a settle after the reply. The first client must quit first:
+  every client of a project competes for one claim per event (`internal/notify` dedup), so a watcher
+  still running there could win the claim and hide a notification the second client wrongly shows.
+
+The probes behind these choices ran against opencode2 v2.4.5: its default permissions run a `shell` tool
+call without asking, so a permission prompt would need a config change, while the `question` tool needs
+none. opencode (v1) has an event stream too and is not driven yet; the other profiles have none.
 
 ### Production-closure gate
 
@@ -573,15 +700,17 @@ convention into an enforced gate. Reuses `internal/testutil`'s existing `TestMai
   a **preliminary `run --learn`** that reaches the TUI, quits, and answers the exit prompt with
   "Not now": it creates the VM and home volume, provisions the stub provider into the home (where it
   persists for the replay's read-back), writes nothing, and clears its own session record. The
-  journey then seeds the record and a scrubbed observation through `state.RecordLearnSession` and
+  journey then seeds the record and a scrubbed observation through `learn.RecordSession` and
   `channel.Save` under an isolated state root.
 
 - **`learn-exposed-login-key`** (codex, claude-code) — a harness's own login left an API key in plain
   text in its store (`~/.codex/auth.json`, `~/.claude.json`). The journey overlays the key on the stub seeds
   through the `home:` manifest (claude-code's `.claude.json` keeps its onboarding state), runs `run --learn`
   to the TUI, quits with "Save all", and asserts the per-slug scope holds the key as an env secret for the
-  provider's host. For codex it also asserts the keep-login `home:` entry and its placeholdered copy, and,
-  through a shell client (which provisions the home on connecting), that the VM's `auth.json` now holds the
+  provider's host. The store's source, provisioned from the generic user scope, names the key's env var only as
+  its own field; the binding decision reads a moved store for substitution forms, so the move still applies.
+  For codex it also asserts the keep-login `home:` entry and its placeholdered copy, and, through a shell client
+  (which provisions the home on connecting), that the VM's `auth.json` now holds the
   `${OPENAI_API_KEY}` placeholder instead of the key: the learned per-slug entry outranks the journey's own
   generic seed per target. A synthetic renewing login must survive the next shell's provisioning. After
   `stop` and `volume reset --rm`, another shell must recover the placeholdered store from the same host scope.
@@ -630,9 +759,12 @@ records the real baseline would drop the replay's managed-config assertion.
 **Attribution journey.** The attribution journey (`test/msb/journeys/attribution.go`) drives `run --learn` over the
 proxied route and proves that the observation scopes the learned secret. It configures the stub's key as a host
 secret allowed for the stub and leaves the same key in plain text in the harness's config, the state attribution needs.
-It checks the saved observation for that credential's real value at the stub's host, then the learned secret's host
-**and** header. The host cannot tell the two sources apart, since the config entry must name it for the turn to reach the
-stub; the header can, because an inline key names none. That observed hosts *replace* the entry's is covered by the
+After the session starts, it removes the host declaration the run loaded: the after-run decides a learned binding
+against the host state at apply time and would reuse an identical declaration, so clearing it lets the applier write
+the observed binding as a new secret. It checks the saved observation for that credential's real value at the stub's
+host, then the learned secret's host **and** header. The host cannot tell the two sources apart, since the config
+entry must name it for the turn to reach the stub; the header can, because an inline key names none. That observed
+hosts *replace* the entry's is covered by the
 analyser's unit tests only. Without the secrets' hand-over to the proxy both checks fail
 (tried on both harnesses). It runs under `host` rather than the agent spec's default `none`, so the stub is a used
 destination, and `StepAssertNetworkLockedToStub` checks the lock the analyser derives (`none` plus the stub).
@@ -659,8 +791,8 @@ hand-drive the same flows under the sweep's isolation.
 `AGENTS_SANDBOX_SMOKE_ROOT=<sweep>/smoke`, the env var `test/msb/driver` resolves; the suite's
 image/data home, temp tree, and reuse lock all live inside that root. (`AGENTS_SANDBOX_MSB_TEST_HOME`
 is the `internal/sandbox/msb` runtime's reuse home, which the journeys suite does not read.) No new
-interface and no second lock; the Go suite's existing reuse lock serializes the spine's invocation
-against any other carry-over run. The `test-msb-journeys` target derives the var from its
+interface; the target's per-checkout run lock (`scripts/with-run-lock.sh`, see [run-lock](run-lock.md)) and the
+suite's root lock both serialize the spine's invocation against any other run. The `test-msb-journeys` target derives the var from its
 `MSB_REUSE_ROOT` make variable, so the spine sets `MSB_REUSE_ROOT=<sweep>` when it invokes the target.
 
 - Exploratory finding → new/extended automated journey test (recorded as an issue, then implemented).

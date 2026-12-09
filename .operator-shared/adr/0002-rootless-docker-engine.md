@@ -1,6 +1,6 @@
 ---
-description: Decision to run the agent's Docker engine rootless as `dev` (rootlesskit + `dockerd-rootless.sh`) instead of a rootful `dockerd` reached through the `docker` group; covers the missing-prerequisite policy (fail the build), the data root on the VM root disk, the socket path and `/var/run/docker.sock` symlink, the `/dev/fuse` and `/dev/net/tun` permission fix, and where each prerequisite comes from.
-read_if: Changing how the in-VM Docker engine is installed, started, or reached (`dockerAdoptionBlock`, `vm/dockerd.go`), its prerequisites or storage driver, the docker socket path, or evaluating podman/a daemonless builder/an authz proxy instead.
+description: Decision to run the agent's Docker engine rootless as `dev` (rootlesskit + `dockerd-rootless.sh`) instead of a rootful `dockerd` reached through the `docker` group; covers the missing-prerequisite policy (fail the build), the data root on the VM root disk, the socket path and `/var/run/docker.sock` symlink, the `/dev/fuse` and `/dev/net/tun` permissions, and where each prerequisite comes from.
+read_if: Changing how the in-VM Docker engine is installed, started, or reached (`dockerAdoptionBlock`, `detached/dockerd.go`), its prerequisites or storage driver, the docker socket path, or evaluating podman/a daemonless builder/an authz proxy instead.
 ---
 
 # Run the agent's Docker engine rootless
@@ -80,8 +80,9 @@ Option 1. The settled rules:
   image (the docs promise those edits are preserved). The launcher passes `--config-file /etc/docker/daemon.json` when
   the file exists, and the #287 rule generalizes: a launcher flag (`--storage-driver`, `--data-root`) is dropped when
   the file already sets that key, because dockerd rejects a directive set both ways.
-- **The launcher makes `/dev/fuse` and `/dev/net/tun` world-accessible (`0666`) at every engine start**, because the
-  guest recreates them `0600` each boot. Opening either device grants nothing by itself: mounting FUSE or creating a
+- **`/dev/fuse` and `/dev/net/tun` are world-accessible (`0666`)**, the usual distro mode. Since microsandbox 0.8.4
+  the runtime's guest agent sets it when it mounts `devtmpfs`, so the launcher no longer opens the devices at engine
+  start (#1026). Opening either device grants nothing by itself: mounting FUSE or creating a
   tap device still needs the matching capability in a user namespace the caller owns, which is the standard distro
   permission model.
 - **No migration of rootful engine data.** Images and containers created by the old rootful daemon in
@@ -95,8 +96,8 @@ Option 1. The settled rules:
   changelog state these limits.
 - A custom base that enables docker must add `uidmap`, `slirp4netns`, and `iproute2`; the build error names the
   missing one.
-- `vm/dockerd.go` starts `dockerd-rootless.sh` as `dev`; the `fuse-overlayfs` probe runs as `dev`, after the device
-  permissions are fixed. A `daemon.json` that sets `data-root` to a directory `dev` cannot write fails the engine
+- `detached/dockerd.go` starts `dockerd-rootless.sh` as `dev`; the `fuse-overlayfs` probe runs as `dev` against the
+  runtime's `0666` `/dev/fuse`. A `daemon.json` that sets `data-root` to a directory `dev` cannot write fails the engine
   start with dockerd's own error in the job log tail.
 - A VM still running an image built before this change is replaced on the next start, because the rendered Dockerfile
   changes the image's content identity; the launcher still reports a clear error, naming `--rebuild`, when an image

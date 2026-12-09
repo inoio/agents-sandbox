@@ -8,7 +8,6 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
-	"strings"
 
 	"github.com/inoio/agents-sandbox/internal/agent"
 	"github.com/inoio/agents-sandbox/internal/atomicwrite"
@@ -158,7 +157,7 @@ func replaceStateInSandbox(
 	if err := fs.Write(ctx, temporary, data); err != nil {
 		return fmt.Errorf("write agent state %s: %w", path, err)
 	}
-	if err := renamePrivate(ctx, sb, temporary, path); err != nil {
+	if err := renamePrivate(ctx, sb, fs, temporary, path); err != nil {
 		_ = fs.Remove(ctx, temporary)
 		return fmt.Errorf("replace agent state %s: %w", path, err)
 	}
@@ -166,18 +165,11 @@ func replaceStateInSandbox(
 }
 
 // renamePrivate makes temporary private and renames it over path.
-func renamePrivate(ctx context.Context, sb msb.SandboxExecutor, temporary, path string) error {
+func renamePrivate(ctx context.Context, sb msb.SandboxExecutor, fs msb.SandboxFS, temporary, path string) error {
 	if err := chmodFile(ctx, sb, temporary, stateFileMode); err != nil {
 		return err
 	}
-	out, err := sb.Exec(ctx, "mv", []string{"-f", temporary, path}, msb.ExecRequest{User: rootUser})
-	if err != nil {
-		return err
-	}
-	if !out.Success() {
-		return errors.New(strings.TrimSpace(out.Stderr()))
-	}
-	return nil
+	return fs.Rename(ctx, temporary, path)
 }
 
 // materializeStateDefaults is applyStateDefaultsInSandbox for a host directory.

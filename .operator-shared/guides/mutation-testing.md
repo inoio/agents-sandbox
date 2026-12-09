@@ -7,12 +7,17 @@ read_if: Evaluating or changing a Go mutation-testing tool or the `make mutation
 
 Three concerns, one guide: the tool survey, survivor triage, and the multi-turn sweep runbook.
 
-> **Standing rule: do not run a mutation sweep inside the agents-sandbox VM.** A gomutants sweep is
-> memory-heavy and reliably OOMs the VM (the same virtio-mem cap that has no swap; see
-> `guides/vm-oom-crash-resilience.md`). Run it on the host, or rely on the advisory `mutation` CI
-> workflow, which runs on every code-changing PR and posts its survivors as a sticky comment. A
-> session working in the VM reads the CI report rather than invoking `make mutation`/`go run
-> gomutants` locally.
+> **In the agents-sandbox VM, sweep only through `make mutation`, and keep it small.** The VM has no swap, so
+> memory is the limit. gomutants' `--memory-cap` (default `MEMORY_CAP=2GiB`) bounds one worker's build or test process
+> group, not the sum, and its coverage and baseline runs are uncapped. The target therefore also derives `WORKERS` from
+> the memory the process may use (`memory / cap − 1`, at most one per CPU; `MemTotal` or the lowest visible cgroup
+> `memory.max`): three in the VM, where a bare `go run gomutants` takes one worker per vCPU and OOMs. Measured in an
+> 8096 MiB cgroup without swap on a 24-CPU host, sweeping the 359 changed-line mutants of `internal/sandbox/vm`: 24 workers OOMed within 40 s with or without the cap (7.9 GiB peak);
+> 3 workers with the 2 GiB cap finished with no OOM kill (3.4 GiB peak) but took 6.7 hours. A package-sized sweep belongs
+> on the host or in the advisory `mutation` CI workflow, which runs on every code-changing PR and posts its survivors as
+> a sticky comment; in the VM, read that report rather than sweeping a whole package. The target takes the shared
+> per-checkout run lock (see `specs/testing/run-lock.md`), so a sweep refuses to start while an msb suite or integration
+> run holds it, including one running on the host against the same checkout.
 
 
 ## Mutation testing for Go — tool survey
@@ -26,7 +31,7 @@ All invocations below were executed in this sandbox with `go version go1.27.1 li
 | | gomutants | gremlins | go-mutesting (avito) | go-mutesting (zimmski) | ooze | gomu |
 |---|---|---|---|---|---|---|
 | `go run <root>@<ver>` | ✅ root `main.go` — **works** | ❌ root is a library; must use `/cmd/gremlins` | ❌ `/cmd/go-mutesting` | ❌ `/cmd/go-mutesting` | ❌ library only | ❌ `/cmd/gomu` |
-| Latest tag / module path | `v0.7.3`, root pkg | `v0.6.0`, `cmd/gremlins` | `v2.3.1` — **unusable** (no `/v2`), pin pseudo-version | no tags (pseudo `v0.0.0-2021…`) | `v0.2.0` | `v0.3.0`, `cmd/gomu` |
+| Latest tag / module path | `v0.7.4`, root pkg | `v0.6.0`, `cmd/gremlins` | `v2.3.1` — **unusable** (no `/v2`), pin pseudo-version | no tags (pseudo `v0.0.0-2021…`) | `v0.2.0` | `v0.3.0`, `cmd/gomu` |
 | Per-package scope | package patterns (`./internal/foo`) | one path arg (subtree) | targets (dirs/pkg) | targets (dirs/pkg) | package of the test file | one path arg |
 | Go supported (go.mod) | `go 1.26.10` | `go 1.25.0` | `go 1.27` | `go 1.10` | `go 1.25` | `go 1.26.0` |
 | Maintenance (as of 2026-10-21) | pushed 2026-10-21, 13★, 3 open | pushed 2026-06-26, 448★, 64 open | pushed 2026-10-02, 279★, 25 open | pushed 2024-07-04, 43 open | pushed 2026-10-13, 290★ | pushed 2026-10-18, 46★ |
@@ -39,9 +44,9 @@ All invocations below were executed in this sandbox with `go version go1.27.1 li
 ### gomutants
 
 - Repo `github.com/gomutants/gomutants`; module root package is `main`. `go install github.com/gomutants/gomutants@<ver>` is the documented install, and the Claude plugin "falls back to `go run github.com/gomutants/gomutants@latest`" ([README](https://github.com/gomutants/gomutants)).
-- **`go run github.com/gomutants/gomutants@v0.7.3 --help` works** here on go1.27.1 (downloaded and printed usage). `go.mod` requires only `gopkg.in/yaml.v3`, `go 1.26.10` ([go.mod](https://raw.githubusercontent.com/gomutants/gomutants/main/go.mod)); "The minimum supported version of Go for gomutants is **1.26**" ([README](https://github.com/gomutants/gomutants)).
+- **`go run github.com/gomutants/gomutants@v0.7.4 --help` works** here on go1.27.1 (downloaded and printed usage). `go.mod` requires only `gopkg.in/yaml.v3`, `go 1.26.10` ([go.mod](https://raw.githubusercontent.com/gomutants/gomutants/main/go.mod)); "The minimum supported version of Go for gomutants is **1.26**" ([README](https://github.com/gomutants/gomutants)).
 - Per-package: usage is `gomutants [flags] <package patterns>`, e.g. `gomutants ./internal/mypackage` or `gomutants -v ./internal/foo` ([README](https://github.com/gomutants/gomutants)); package patterns are positional.
-- Scope to changed lines: `--changed-since <ref>` keeps only mutants on lines added/modified vs `git diff --unified=0 --merge-base <ref>`, includes uncommitted edits to tracked files, and requires a **new** file to be `git add`ed to be visible. On a shallow clone (no reachable merge base) it fails with a hint rather than silently widening. **The flag is `--changed-since` in the pinned v0.7.3** — verified by running `go run github.com/gomutants/gomutants@v0.7.3 --changed-since v0.5.0 --dry-run ./internal/humanize` (works) and `-n v0.5.0` (`flag provided but not defined: -n`, exit 2). An earlier verbal summary said `-n`; it is wrong for this pin ([README](https://github.com/gomutants/gomutants), [flags.go](https://github.com/gomutants/gomutants/blob/main/flags.go)).
+- Scope to changed lines: `--changed-since <ref>` keeps only mutants on lines added/modified vs `git diff --unified=0 --merge-base <ref>`, includes uncommitted edits to tracked files, and requires a **new** file to be `git add`ed to be visible. On a shallow clone (no reachable merge base) it fails with a hint rather than silently widening. **The flag is `--changed-since` in the pinned v0.7.4** — verified by running `go run github.com/gomutants/gomutants@v0.7.4 --changed-since v0.5.0 --dry-run ./internal/humanize` (works) and `-n v0.5.0` (`flag provided but not defined: -n`, exit 2). An earlier verbal summary said `-n`; it is wrong for this pin ([README](https://github.com/gomutants/gomutants), [flags.go](https://github.com/gomutants/gomutants/blob/main/flags.go)).
 - Output/triage: JSON report by default (`--output`/`-o`, default `mutation-report.json`), plus `--stryker-output`, `--html-output`, `--annotations github`; statuses `KILLED`, `LIVED`, `NOT COVERED`, `NOT VIABLE`, `TIMED OUT`, `INFRA ERROR`, `EQUIVALENT`; `--list-mutators`. Equivalent/uninteresting mutants are recorded via inline `// gomutants:disable`, `disable-next-line`, `disable-func`, `disable-regexp` and call-site `--exclude-calls` globs ([README](https://github.com/gomutants/gomutants)).
 - GitHub annotations: `--annotations github` (the only accepted value) writes one `::warning file=<path>,line=<n>,col=<n>::Mutant LIVED — <TYPE> (<original> → <replacement>)` per LIVED mutant to stdout, with `%`/CR/LF escaped in the message and `%`/`:`/`,` in the path. It does **not** gate — a non-zero exit needs an explicit `--threshold-efficacy`/`--threshold-mcover` (both default `0`) — so annotations surface survivors without failing the job. GitHub caps the annotation channel at **10 warnings per step** (50 per job), so a larger survivor set needs an uncapped surface (a PR comment, the step summary, or the report artifact).
 - Applied by `go test -overlay` — "the source tree is never rewritten" ([README](https://github.com/gomutants/gomutants)). Speed features: content-addressed cache, per-test coverage routing, adaptive per-mutant timeouts. The README's own benchmarks put it ~1.5–1.8× faster than gremlins on medium single-package targets (self-reported; treat as a claim).
@@ -182,9 +187,9 @@ would re-derive is not redundant code either: dropping it would ignore an error,
   Note each table entry "`mode.SkipsVM()` → `true`" was an operand removal *of the `&&`*, not a standalone expression
   replacement — once the `&&` is gone no condition mutant is generated at all.
 - **A selector argument that every caller ORs across calls is redundant — drop the parameter.** `hasDockerMarker(data,
-  want)` had exactly two callers, each `OR`-ing the current and legacy forms (`... dockerMarker`) `|| (... legacyDockerMarker)`,
-  so its `ok && marker == want` was equivalent to `marker != ""`: any match satisfied both calls' `OR`. Returning "any
-  marker" and dropping `want` deleted four unfalsifiable mutants (the `ok` removal, `&&`→`||`, `marker == want`→`true`, and
+  want)` had exactly two callers, each `OR`-ing the current and former marker forms, so its `ok && marker == want` was
+  equivalent to `marker != ""`: any match satisfied both calls' `OR`. Returning "any marker" and dropping `want` deleted
+  four unfalsifiable mutants (the `ok` removal, `&&`→`||`, `marker == want`→`true`, and
   the `==`→`!=` negation) instead of recording them.
 - **A later strip or short-circuit can make an earlier one unobservable, so hand-apply before recording.** In
   `internal/git`, `lastPathSegment`'s `://` strip, its `>= 0` bounds, and its `+3` arithmetic are all masked by the
@@ -287,6 +292,14 @@ would re-derive is not redundant code either: dropping it would ignore an error,
   test support therefore fills with `tb.Helper()`/`tb.Fatalf`/mode-literal survivors that no consumer test can kill; moving
   the helper into its consumer as a `*_helpers_test.go` (the `test/scripts` pattern, `specs/testing/shell-script-harnesses.md`)
   deletes the whole family at once rather than triaging each. Prefer the re-home over recording or a linkname-free seam.
+- **`crypto/rand` cannot fail since Go 1.24, so its error branch is unkillable: drop it.** `rand.Read` and `rand.Text`
+  never return an error (the runtime aborts instead), and a seam taking an `io.Reader` only to test a short read keeps a
+  branch production never reaches. The docker journey's run ID became `strings.ToLower(rand.Text())`.
+- **A caller's `return err` after a helper whose error only a direct test can provoke survives; move the caller's
+  outcome into the helper.** `rejectGitMetadata(dir, found func(string) error)` returns the caller's own "found" error,
+  so the callers have no branch left; the helper's own error path is killed directly (an unsearchable ancestor makes
+  `Lstat` fail with `EACCES`). Likewise return the value a later step re-derives (the project's `git.Identity`) instead
+  of resolving it twice, which deletes the second, unreachable error branch.
 - **`--detect-equivalent` compares assembly, not behaviour.** A mutation that is logically equivalent but compiles to
   different code still reports LIVED, and must be closed by hand (delete or record).
 - **A "restore the factory" mutant (`Get = orig` removed from a `t.Cleanup`) needs a type or behavioural check, not a

@@ -110,7 +110,7 @@ type proxyState struct {
 
 type proxyRequest struct {
 	destination   *Destination
-	websocket     bool
+	upgrade       bool
 	sessionID     uint16
 	remoteAddress string
 }
@@ -193,6 +193,7 @@ func terminateProxy(ca tls.Certificate, state *proxyState, skipUpstreamVerify bo
 	// goproxy's own logger warns unconditionally; route it to the session log
 	// so it cannot interleave with the agent's TUI during a learning session.
 	proxy.Logger = state.logger()
+	proxy.TLSHandshakeErrorHandler = state.logger().handshakeFailed
 	// The observation proxy is the sandbox's egress, so it dials upstream
 	// directly instead of honouring a host proxy environment variable.
 	proxy.Tr.Proxy = nil
@@ -214,7 +215,7 @@ func terminateProxy(ca tls.Certificate, state *proxyState, skipUpstreamVerify bo
 	}
 	proxy.OnRequest().HandleConnect(goproxy.FuncHttpsHandler(
 		func(host string, ctx *goproxy.ProxyCtx) (*goproxy.ConnectAction, string) {
-			state.observeConnect(host, proxySessionID(ctx.Session))
+			state.observeConnect(host, ctx.Session)
 			return mitm, host
 		},
 	))
@@ -230,7 +231,7 @@ func terminateProxy(ca tls.Certificate, state *proxyState, skipUpstreamVerify bo
 // the request inside the tunnel is never seen (nil header names). A host that
 // also terminates appears twice — once here as "connect" and once as its own
 // "https" destination with attribution.
-func (s *proxyState) observeConnect(host string, sessionID uint16) {
+func (s *proxyState) observeConnect(host string, session int64) {
 	hostname, port := splitHostPort(host)
 	ip := ""
 	if parsed := net.ParseIP(hostname); parsed != nil {
@@ -241,14 +242,14 @@ func (s *proxyState) observeConnect(host string, sessionID uint16) {
 	}
 
 	s.mu.Lock()
-	s.recorder.observeTunnel(sessionID, hostname, ip, port)
+	s.recorder.observeTunnel(session, hostname, ip, port)
 	s.mu.Unlock()
 }
 
 // nameTunnel records the SNI hostname a client sent through a tunnel it opened
 // by IP, so the tunnel is attributed to the host rather than the address. A
 // tunnel opened by hostname, or a handshake without SNI, needs no naming.
-func (s *proxyState) nameTunnel(connectTarget, serverName string, sessionID uint16) {
+func (s *proxyState) nameTunnel(connectTarget, serverName string, session int64) {
 	targetHost, port := splitHostPort(connectTarget)
 	parsed := net.ParseIP(targetHost)
 	if serverName == "" || parsed == nil || serverName == parsed.String() {
@@ -256,11 +257,12 @@ func (s *proxyState) nameTunnel(connectTarget, serverName string, sessionID uint
 	}
 	connectIP := parsed.String()
 	s.mu.Lock()
-	s.recorder.nameTunnel(sessionID, connectIP, port, serverName)
+	s.recorder.nameTunnel(session, connectIP, port, serverName)
 	s.mu.Unlock()
 }
 
-// proxySessionID returns the 16-bit session number goproxy writes in warnings.
+// proxySessionID returns the 16-bit session number goproxy writes in warnings,
+// which the upgrade relay groups use to join a warning to its relay.
 func proxySessionID(session int64) uint16 { return uint16(session & 0xFFFF) }
 
 // splitHostPort returns a CONNECT target's host and port, leaving the port zero
@@ -303,7 +305,7 @@ func (s *proxyState) onRequest(req *http.Request, ctx *goproxy.ProxyCtx) (*http.
 
 	ctx.UserData = &proxyRequest{
 		destination:   destination,
-		websocket:     isWebsocketUpgrade(req.Header),
+		upgrade:       isProtocolUpgrade(req.Header),
 		sessionID:     proxySessionID(ctx.Session),
 		remoteAddress: req.RemoteAddr,
 	}
@@ -353,27 +355,42 @@ func (s *proxyState) onResponse(resp *http.Response, ctx *goproxy.ProxyCtx) *htt
 		destination.Success = true
 		s.mu.Unlock()
 	}
-	if !requestData.websocket || resp.StatusCode != http.StatusSwitchingProtocols ||
-		!isWebsocketUpgrade(resp.Header) {
+	if !requestData.upgrade || resp.StatusCode != http.StatusSwitchingProtocols ||
+		!isProtocolUpgrade(resp.Header) {
 		return resp
 	}
 	upstream, ok := resp.Body.(io.ReadWriteCloser)
 	if !ok || s.connections == nil || s.log == nil {
 		return resp
 	}
-	relay := newWebsocketRelay(requestData.sessionID, s.log)
+	relay := newUpgradeRelay(requestData.sessionID, s.log)
 	relay.setUpstream(upstream)
-	if !s.connections.attachWebsocket(requestData.remoteAddress, relay) {
+	if !s.connections.attachUpgrade(requestData.remoteAddress, relay) {
 		relay.shutdown()
-		return rejectWebsocketUpgrade(resp)
+		return rejectUntrackableUpgrade(resp)
 	}
-	resp.Body = trackedWebsocketBody{body: upstream, relay: relay}
+	resp.Body = trackedUpgradeBody{body: upstream, relay: relay}
 	return resp
 }
 
-func isWebsocketUpgrade(header http.Header) bool {
-	return containsHeaderToken(header, "Connection", "Upgrade") &&
-		containsHeaderToken(header, "Upgrade", "websocket")
+// isProtocolUpgrade matches the upgrades goproxy relays: any non-empty Upgrade
+// header with an Upgrade connection token, WebSocket or not.
+func isProtocolUpgrade(header http.Header) bool {
+	return containsHeaderToken(header, "Connection", "Upgrade") && hasNonEmptyHeader(header, "Upgrade")
+}
+
+func hasNonEmptyHeader(header http.Header, name string) bool {
+	for key, values := range header {
+		if !strings.EqualFold(key, name) {
+			continue
+		}
+		for _, value := range values {
+			if strings.TrimSpace(value) != "" {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 func containsHeaderToken(header http.Header, name, want string) bool {
@@ -392,8 +409,8 @@ func containsHeaderToken(header http.Header, name, want string) bool {
 	return false
 }
 
-func rejectWebsocketUpgrade(response *http.Response) *http.Response {
-	const message = "observation proxy could not track this WebSocket connection\n"
+func rejectUntrackableUpgrade(response *http.Response) *http.Response {
+	const message = "observation proxy could not track this upgraded connection\n"
 	if response.Body != nil {
 		_ = response.Body.Close()
 	}
@@ -477,6 +494,7 @@ func (s *proxyState) finish() {
 	s.mu.Lock()
 	//exhaustruct:ignore // the recorder fills destinations and attribution; Stop sets diagnostic fields below
 	observation := s.recorder.result(Observation{})
+	s.recorder.releaseTunnels()
 	s.mu.Unlock()
 
 	_ = os.Remove(s.caFile)
@@ -501,9 +519,9 @@ func (s *proxyState) logger() *proxyLog {
 }
 
 // failTunnel records a handshake the client aborted on the tunnel it belongs to.
-func (s *proxyState) failTunnel(sessionID uint16, connectTarget string) bool {
+func (s *proxyState) failTunnel(session int64, connectTarget string) bool {
 	s.mu.Lock()
-	attributed := s.recorder.failTunnel(sessionID, connectTarget)
+	attributed := s.recorder.failTunnel(session, connectTarget)
 	s.mu.Unlock()
 	return attributed
 }

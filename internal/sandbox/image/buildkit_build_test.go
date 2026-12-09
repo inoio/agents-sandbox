@@ -277,7 +277,7 @@ func TestBuildKitWriteContextWritesDockerfileAndContextFiles(t *testing.T) {
 
 	dir := t.TempDir()
 	dockerfile := []byte("FROM scratch\nRUN echo hi\n")
-	if err := writeBuildKitContext(dir, dockerfile); err != nil {
+	if err := writeBuildKitContext(dir, dockerfile, ""); err != nil {
 		t.Fatalf("writeBuildKitContext: %v", err)
 	}
 
@@ -851,7 +851,7 @@ func TestBuildKitWriteContextReportsDockerfileWriteFailure(t *testing.T) {
 		t.Fatalf("mkdir Dockerfile dir: %v", err)
 	}
 
-	err := writeBuildKitContext(dir, []byte("FROM scratch\n"))
+	err := writeBuildKitContext(dir, []byte("FROM scratch\n"), "")
 	if err == nil || !strings.Contains(err.Error(), "write build context Dockerfile") {
 		t.Fatalf("writeBuildKitContext error = %v, want the Dockerfile write failure", err)
 	}
@@ -866,7 +866,7 @@ func TestBuildKitWriteContextReportsDockerfileChmodFailure(t *testing.T) {
 	wantErr := errors.New("chmod boom")
 	stubContextChmod(t, func(string, os.FileMode) error { return wantErr })
 
-	err := writeBuildKitContext(t.TempDir(), []byte("FROM scratch\n"))
+	err := writeBuildKitContext(t.TempDir(), []byte("FROM scratch\n"), "")
 	if err == nil || !strings.Contains(err.Error(), "chmod build context Dockerfile") {
 		t.Fatalf("writeBuildKitContext error = %v, want the Dockerfile chmod failure", err)
 	}
@@ -885,7 +885,7 @@ func TestBuildKitWriteContextReportsContextFileWriteFailure(t *testing.T) {
 		t.Fatalf("mkdir %s dir: %v", first, err)
 	}
 
-	err := writeBuildKitContext(dir, []byte("FROM scratch\n"))
+	err := writeBuildKitContext(dir, []byte("FROM scratch\n"), "")
 	if err == nil || !strings.Contains(err.Error(), "write build context "+first) {
 		t.Fatalf("writeBuildKitContext error = %v, want the %s write failure", err, first)
 	}
@@ -907,7 +907,7 @@ func TestBuildKitWriteContextReportsContextFileChmodFailure(t *testing.T) {
 		return nil
 	})
 
-	err := writeBuildKitContext(t.TempDir(), []byte("FROM scratch\n"))
+	err := writeBuildKitContext(t.TempDir(), []byte("FROM scratch\n"), "")
 	if err == nil || !strings.Contains(err.Error(), "chmod build context "+first) {
 		t.Fatalf("writeBuildKitContext error = %v, want the %s chmod failure", err, first)
 	}

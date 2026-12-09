@@ -43,12 +43,13 @@ func TestSetUpSandboxUsesTheThreadedResolvedAgent(t *testing.T) {
 		testVMKey(),
 		sb,
 		opencodeResolved(t),
-		options.RunOptions{Agent: "does-not-exist"},
+		withTestReadiness(options.RunOptions{Agent: "does-not-exist"}),
 		seams,
 		&reprovision.ConfigFiles{},
 		&ui,
 		false,
 		VMBootConnected,
+		"",
 		mounts.WorkspaceMountPath,
 	); err != nil {
 		t.Fatalf("SetUpSandbox with a threaded resolved agent error = %v", err)
@@ -86,12 +87,13 @@ func TestSetUpSandboxContinuesWhenProvisioningFails(t *testing.T) {
 		testVMKey(),
 		sb,
 		opencodeResolved(t),
-		options.RunOptions{Agent: "opencode"},
+		withTestReadiness(options.RunOptions{Agent: "opencode"}),
 		seams,
 		cfs,
 		&ui,
 		false,
 		VMBootStarted,
+		"",
 		mounts.WorkspaceMountPath,
 	); err != nil {
 		t.Fatalf("SetUpSandbox: %v", err)
@@ -129,12 +131,13 @@ func TestSetUpSandboxReportsADaemonThatCannotStart(t *testing.T) {
 		testVMKey(),
 		sb,
 		opencodeResolved(t),
-		options.RunOptions{Agent: "opencode"},
+		withTestReadiness(options.RunOptions{Agent: "opencode"}),
 		seams,
 		cfs,
 		&ui,
 		false,
 		VMBootConnected,
+		"",
 		mounts.WorkspaceMountPath,
 	)
 	if !errors.Is(err, startFailed) {
@@ -276,12 +279,13 @@ func TestSetUpSandboxReportsWhatItDoes(t *testing.T) {
 		testVMKey(),
 		sb,
 		opencodeResolved(t),
-		options.RunOptions{Agent: "opencode"},
+		withTestReadiness(options.RunOptions{Agent: "opencode"}),
 		seams,
 		cfs,
 		&ui,
 		true,
 		VMBootConnected,
+		"",
 		mounts.WorkspaceMountPath,
 	); err != nil {
 		t.Fatalf("SetUpSandbox (restart): %v", err)
@@ -335,8 +339,18 @@ func TestSetUpSandboxRestartsDaemonsOnReuseDecision(t *testing.T) {
 		t.Fatalf("LoadConfigFiles: %v", err)
 	}
 	target, err := SetUpSandbox(
-		context.Background(), testVMKey(), sb, opencodeResolved(t), options.RunOptions{Agent: "opencode"},
-		seams, cfs, &ui, true, VMBootStarted, mounts.WorkspaceMountPath,
+		context.Background(),
+		testVMKey(),
+		sb,
+		opencodeResolved(t),
+		withTestReadiness(options.RunOptions{Agent: "opencode"}),
+		seams,
+		cfs,
+		&ui,
+		true,
+		VMBootStarted,
+		"",
+		mounts.WorkspaceMountPath,
 	)
 	if err != nil {
 		t.Fatalf("SetUpSandbox: %v", err)
@@ -347,7 +361,7 @@ func TestSetUpSandboxRestartsDaemonsOnReuseDecision(t *testing.T) {
 	if len(*calls) != 1 {
 		t.Errorf("expected opencode serve restart on restartDaemons=true, got %+v", *calls)
 	}
-	assertDetachedHelperLaunch(t, *calls, "agent-daemon", "opencode")
+	assertDetachedHelperLaunch(t, *calls, "opencode")
 }
 
 // TestSetUpSandboxSkipsRestartOnProvisionError verifies that when a daemon
@@ -379,12 +393,13 @@ func TestSetUpSandboxSkipsRestartOnProvisionError(t *testing.T) {
 		testVMKey(),
 		sb,
 		opencodeResolved(t),
-		options.RunOptions{Agent: "opencode"},
+		withTestReadiness(options.RunOptions{Agent: "opencode"}),
 		seams,
 		cfs,
 		&ui,
 		true,
 		VMBootStarted,
+		"",
 		mounts.WorkspaceMountPath,
 	)
 	if err != nil {
@@ -444,12 +459,13 @@ func TestSetUpSandboxProvisionsUpdatedConfigOnKeep(t *testing.T) {
 		testVMKey(),
 		sb,
 		opencodeResolved(t),
-		options.RunOptions{Agent: "opencode"},
+		withTestReadiness(options.RunOptions{Agent: "opencode"}),
 		seams,
 		cfs,
 		ui,
 		false, // restart=false (user chose "keep")
 		VMBootStarted,
+		"",
 		mounts.WorkspaceMountPath,
 	)
 	if err != nil {
@@ -496,12 +512,13 @@ func TestSetUpSandboxRunsHooksOnlyOnBoot(t *testing.T) {
 				testVMKey(),
 				sb,
 				opencodeResolved(t),
-				options.RunOptions{Agent: "opencode"},
+				withTestReadiness(options.RunOptions{Agent: "opencode"}),
 				seams,
 				cfs,
 				ui,
 				false,
 				tc.boot,
+				"",
 				mounts.WorkspaceMountPath,
 			)
 			if err != nil {
@@ -540,12 +557,13 @@ func TestSetUpSandboxRunsHooksNonInteractivelyUnderServeOnly(t *testing.T) {
 		testVMKey(),
 		sb,
 		opencodeResolved(t),
-		options.RunOptions{Agent: "opencode", ServeOnly: true},
+		withTestReadiness(options.RunOptions{Agent: "opencode", ServeOnly: true}),
 		seams,
 		cfs,
 		ui,
 		false,
 		VMBootStarted,
+		"",
 		mounts.WorkspaceMountPath,
 	); err != nil {
 		t.Fatalf("SetUpSandbox: %v", err)
@@ -600,12 +618,13 @@ func TestSetUpSandboxAbortsTheRunOnInterruptedHook(t *testing.T) {
 		testVMKey(),
 		sb,
 		opencodeResolved(t),
-		options.RunOptions{Agent: "opencode"},
+		withTestReadiness(options.RunOptions{Agent: "opencode"}),
 		seams,
 		cfs,
 		ui,
 		false,
 		VMBootStarted,
+		"",
 		mounts.WorkspaceMountPath,
 	)
 	var exitErr *ExitError
@@ -647,12 +666,13 @@ func TestSetUpSandboxReturnsGuestCWD(t *testing.T) {
 		testVMKey(),
 		sb,
 		opencodeResolved(t),
-		options.RunOptions{Agent: "opencode"},
+		withTestReadiness(options.RunOptions{Agent: "opencode"}),
 		seams,
 		cfs,
 		ui,
 		false,
 		VMBootStarted,
+		"",
 		"/workspace/sub",
 	)
 	if err != nil {
@@ -660,6 +680,57 @@ func TestSetUpSandboxReturnsGuestCWD(t *testing.T) {
 	}
 	if target != "/workspace/sub" {
 		t.Errorf("target = %q, want %q", target, "/workspace/sub")
+	}
+}
+
+// TestSetUpSandboxOpensKVMOnlyWhenNestedVirtIsEnabled pins the call-site gate:
+// the device step runs on any boot with nested-virt on — including a restart
+// boot, whose VM may have been idle-stopped and started again — and not without
+// it or on a mere attach to a running VM.
+func TestSetUpSandboxOpensKVMOnlyWhenNestedVirtIsEnabled(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		nested  bool
+		boot    VMBoot
+		restart bool
+		want    bool
+	}{
+		{name: "nested-virt on, a boot", nested: true, boot: VMBootStarted, want: true},
+		{name: "nested-virt on, a restart boot", nested: true, boot: VMBootStarted, restart: true, want: true},
+		{name: "nested-virt off, a boot", nested: false, boot: VMBootStarted, want: false},
+		{name: "nested-virt on, a connected VM", nested: true, boot: VMBootConnected, want: false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			configpathstest.WithMockConfigPaths(t)
+			ui := termiotest.NewTestMock(t)
+			sb := &userRecordingSandbox{
+				MockSandbox: &msbtest.MockSandbox{Name_: "vm", FSValue_: msbtest.NewTestFS(nil)},
+			}
+
+			if _, err := SetUpSandbox(
+				context.Background(),
+				testVMKey(),
+				sb,
+				opencodeResolved(t),
+				withTestReadiness(
+					options.RunOptions{Agent: "opencode", NestedVirt: tc.nested},
+				),
+				healthyOpencodeDaemon(t),
+				&reprovision.ConfigFiles{},
+				&ui,
+				tc.restart,
+				tc.boot,
+				"",
+				mounts.WorkspaceMountPath,
+			); err != nil {
+				t.Fatalf("SetUpSandbox: %v", err)
+			}
+
+			got := slices.Contains(sb.commands, nestedVirtPrepareCmd)
+			if got != tc.want {
+				t.Errorf("ran %s = %v, want %v (commands: %v)", nestedVirtPrepareCmd, got, tc.want, sb.commands)
+			}
+		})
 	}
 }
 
@@ -689,12 +760,13 @@ func setUpOpencodeSandbox(
 		testVMKey(),
 		sb,
 		opencodeResolved(t),
-		options.RunOptions{Agent: "opencode"},
+		withTestReadiness(options.RunOptions{Agent: "opencode"}),
 		seams,
 		cfs,
 		ui,
 		false,
 		boot,
+		"",
 		mounts.WorkspaceMountPath,
 	)
 	return err
@@ -738,12 +810,13 @@ func setUpSandboxProvisionsConfig(t *testing.T) {
 		testVMKey(),
 		sb,
 		opencodeResolved(t),
-		options.RunOptions{Agent: "opencode"},
+		withTestReadiness(options.RunOptions{Agent: "opencode"}),
 		seams,
 		cfs,
 		ui,
 		false,
 		VMBootStarted,
+		"",
 		mounts.WorkspaceMountPath,
 	)
 	if err != nil {
@@ -771,7 +844,8 @@ func TestSetUpSandboxShowsTheSnippetTipOnlyOnANewProjectVM(t *testing.T) {
 		cfs := &reprovision.ConfigFiles{SuggestedSnippetDir: "~/.config/agents-sandbox/opencode"}
 
 		if _, err := SetUpSandbox(context.Background(), testVMKey(), sb, opencodeResolved(t),
-			options.RunOptions{Agent: "opencode"}, healthyOpencodeDaemon(t), cfs, &ui, false, boot,
+			withTestReadiness(options.RunOptions{Agent: "opencode"}), healthyOpencodeDaemon(t), cfs, &ui, false, boot,
+			"",
 			mounts.WorkspaceMountPath); err != nil {
 			t.Fatalf("boot %v: SetUpSandbox: %v", boot, err)
 		}
@@ -788,9 +862,22 @@ func TestSetUpSandboxShowsNoSnippetTipOnceAConfigDirExists(t *testing.T) {
 	ui := termiotest.NewTestMock(t)
 	sb := &msbtest.MockSandbox{Name_: "vm", FSValue_: msbtest.NewTestFS(nil), ShellCalls: &[]string{}}
 
-	if _, err := SetUpSandbox(context.Background(), testVMKey(), sb, opencodeResolved(t),
-		options.RunOptions{Agent: "opencode"}, healthyOpencodeDaemon(t), &reprovision.ConfigFiles{}, &ui, false,
-		VMBootCreated, mounts.WorkspaceMountPath); err != nil {
+	if _, err := SetUpSandbox(
+		context.Background(),
+		testVMKey(),
+		sb,
+		opencodeResolved(t),
+		withTestReadiness(
+			options.RunOptions{Agent: "opencode"},
+		),
+		healthyOpencodeDaemon(t),
+		&reprovision.ConfigFiles{},
+		&ui,
+		false,
+		VMBootCreated,
+		"",
+		mounts.WorkspaceMountPath,
+	); err != nil {
 		t.Fatalf("SetUpSandbox: %v", err)
 	}
 

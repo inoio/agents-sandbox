@@ -8,6 +8,21 @@ nav_order: 30
 
 # Upgrading to 0.6
 
+## Supported upgrade paths
+
+A direct upgrade is supported from the current minor and the two preceding minors. At 0.8 that is
+0.6, 0.7, and 0.8, so an install on 0.5 or earlier should run 0.6 once before upgrading. Patch
+releases need no intermediate step.
+
+Migrations from an older minor are not guaranteed. The `upgrade.json` and `updater.yaml` files are
+ignored and left on disk; other out-of-window migrations, such as runtime-home copying and identity
+adoption, may still run. Running 0.6 first preserves the launcher's check cadence and dismissed
+versions. If you set `upgrade.mode` to `auto` or `auto-exit`, an extra check can install a newer
+release immediately, including one you dismissed; switch to `notify` before upgrading, or use the
+0.6 step.
+
+The rest of this page covers the 0.6 migration.
+
 ## Your system-wide microsandbox is now optional
 
 Up to 0.5.x, agents-sandbox used your system-wide microsandbox (`~/.microsandbox`)
@@ -109,19 +124,24 @@ itself. Since agents-sandbox no longer requires the system-wide `msb` command,
 you can also uninstall a system-wide microsandbox the way you installed it.
 To remove agents-sandbox itself, see [Uninstalling]({% link install/uninstall.md %}).
 
-## A footnote: renamed flags and commands
+## A footnote: completed renames
 
-These renames are a footnote to 0.6, not one of its headline stories. The
-old forms still work with a one-time warning;
-[Deprecations]({% link deprecations.md %}) has the full table and removal
-targets.
+These renames are a footnote to 0.6, not one of its headline stories. The old
+forms were removed in a later minor release. A removed CLI flag now fails as an
+unknown flag. A removed config key or environment variable — including `dind`,
+`AGENTS_SANDBOX_DIND`, and the `OPENCODE_SANDBOX_*` prefix — now fails with an
+error naming the replacement, instead of resolving with a warning. The `stop` and
+`kill` commands are exempt, so an already-running VM can still be stopped or
+killed. They do not read the removed `OPENCODE_SANDBOX_AGENT`; pass
+`--agent <name>` (for example `agents-sandbox stop --agent pi`) to target the VM it selected.
+[Deprecations]({% link deprecations.md %}) has the current register.
 
-- `--dind` / `dind` / `AGENTS_SANDBOX_DIND` → `--docker` / `docker` / `AGENTS_SANDBOX_DOCKER`
-- the `OPENCODE_SANDBOX_*` environment-variable prefix → `AGENTS_SANDBOX_*`
-- `sandbox list --names` → the global `-q` / `--quiet`
-- `prune --age` (and `-a`) → `--older-than`
-- `--opencode-version` → `--agent-version` (the alias was removed in 0.7.0)
-- `volume migrate|reset|edit --rebuild` → run `agents-sandbox build` first
+- `--dind` / `dind` / `AGENTS_SANDBOX_DIND` → `--docker` / `docker` / `AGENTS_SANDBOX_DOCKER` (removed in 0.8.0)
+- the `OPENCODE_SANDBOX_*` environment-variable prefix → `AGENTS_SANDBOX_*` (removed in 0.8.0)
+- `sandbox list --names` → the global `-q` / `--quiet` (removed in 0.8.0)
+- `prune --age` (and `-a`) → `--older-than` (removed in 0.8.0)
+- `--opencode-version` → `--agent-version` (removed in 0.7.0)
+- `volume migrate|reset|edit --rebuild` → run `agents-sandbox build` first (removed in 0.8.0)
 
 One behaviour changed rather than being aliased: `prune` and its `image`,
 `volume`, and `sandbox` subcommands now ask for confirmation before removing

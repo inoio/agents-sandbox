@@ -26,7 +26,8 @@
 #
 # Exit status: 0 when every PR is merged or was enqueued (with --stack: merged),
 # 1 when a PR's checks failed, a PR has merge conflicts, was closed, has a base
-# outside the stack, was dropped from the queue, or the enqueue request failed,
+# outside the stack, was dropped from the queue, still has a CHANGES_REQUESTED
+# review decision (or one that cannot be read), or the enqueue request failed,
 # 2 on a usage error.
 
 set -euo pipefail
@@ -81,6 +82,44 @@ refuse_if_conflicted() {
       return 1
       ;;
   esac
+}
+
+# The merge queue refuses a PR whose review decision requests changes, and a
+# refused or dropped entry costs a queue round-trip to learn. This is a
+# preflight, not a guarantee the queue will not eject the PR: it stops
+# submission on an observed CHANGES_REQUESTED decision, and on a decision it
+# cannot read, but a decision changed after the read is not covered.
+#
+# It reads GitHub's aggregate reviewDecision, not the newest review: a newer
+# COMMENTED review leaves an older CHANGES_REQUESTED standing. When that is the
+# decision, name the authors whose latest effective (APPROVED or
+# CHANGES_REQUESTED) review still requests changes, so the fix (resolve the
+# addressed threads, request a re-review) is the next step. The secondary read
+# is best effort — the decision itself is authoritative.
+refuse_if_changes_requested() {
+  local decision
+  if ! decision="$(gh pr view "$pr" --json reviewDecision -q .reviewDecision 2>/dev/null)"; then
+    printf 'enqueue-pr: PR #%s: could not read its review decision; not enqueueing\n' "$pr" >&2
+    return 1
+  fi
+  if [[ "$decision" != "CHANGES_REQUESTED" ]]; then
+    return 0
+  fi
+  local review
+  review="$(gh pr view "$pr" --json reviews \
+    -q '[.reviews[] | select(.state == "APPROVED" or .state == "CHANGES_REQUESTED")]
+      | sort_by(.author.login)
+      | group_by(.author.login)
+      | map(sort_by(.submittedAt) | last | select(.state == "CHANGES_REQUESTED")
+            | "\(.author.login) at \(.submittedAt)")
+      | join(", ")' \
+    2>/dev/null || true)"
+  if [[ -n "$review" ]]; then
+    printf 'enqueue-pr: PR #%s has a CHANGES_REQUESTED review from %s; resolve the addressed threads and request a re-review before enqueueing\n' "$pr" "$review" >&2
+  else
+    printf 'enqueue-pr: PR #%s has a CHANGES_REQUESTED review; resolve the addressed threads and request a re-review before enqueueing\n' "$pr" >&2
+  fi
+  return 1
 }
 
 # `gh pr checks` exits non-zero both when a check failed and when no checks are
@@ -232,12 +271,18 @@ enqueue_pr() {
     return 1
   fi
 
+  # Refuse an observed decision before paying for the check watch. The watch does
+  # not write it, but it can change while the watch runs, so it is re-read below.
+  refuse_if_changes_requested || return 1
+
   printf 'enqueue-pr: PR #%s: waiting for checks\n' "$pr"
   watch_checks || return 1
 
   # A conflict can appear while the checks run (another PR merged first); refuse
   # it before the request rather than enqueueing an entry the queue will eject.
   refuse_if_conflicted || return 1
+  # Re-read after the watch: the decision can change while the checks run.
+  refuse_if_changes_requested || return 1
 
   printf 'enqueue-pr: PR #%s: enqueueing\n' "$pr"
   local head="$watched_head" status

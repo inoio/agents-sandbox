@@ -118,6 +118,7 @@ type fakePrepared struct {
 	guestCWD          string
 	key               state.Key
 	homeVolume        string
+	imageDigest       string
 	limits            prepare.AppliedLimits
 }
 
@@ -136,6 +137,8 @@ func (f *fakePrepared) GuestCWD() string { return f.guestCWD }
 func (f *fakePrepared) Key() state.Key { return f.key }
 
 func (f *fakePrepared) HomeVolume() string { return f.homeVolume }
+
+func (f *fakePrepared) ImageDigest() string { return f.imageDigest }
 
 func (f *fakePrepared) AppliedLimits() prepare.AppliedLimits { return f.limits }
 

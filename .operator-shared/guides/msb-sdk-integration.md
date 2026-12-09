@@ -149,9 +149,14 @@ owns the surface (SFTP is not a second path to it; see §1.8).
 `NestedVirt` is adopted: `nested-virt: true` (or `--nested-virt`, `AGENTS_SANDBOX_NESTED_VIRT`) enables guest KVM so
 the project VM can run its own VMs (an inner microsandbox), applied at creation only, behind the existing
 `SandboxSpec`/`sandboxOptions` seam (the field moved from `sandboxConfigNotModeled` to the projected set). It requires
-host nesting support (Linux x86-64 or Apple Silicon macOS); an unsupported host fails the create. The read-back
-`SandboxConfig` carries the live `nested_virt` flag, and turning it off on a VM created with it on is a recreate
-trigger (the revocation path) while enabling it on an existing VM takes effect at the next recreate. The rest of the
+host nesting support (Linux x86-64 or Apple Silicon macOS); an unsupported host fails the create. The guest is Linux
+on every host and the nested device is its own kernel's `/dev/kvm` — microsandbox does not emulate it: a Linux host
+exposes VMX/SVM, and Apple Silicon uses libkrun on Hypervisor.framework to expose EL2. microsandbox creates the node
+as `0600 root:root` on every boot, so the launcher opens it to the sandbox user on both platforms
+(`vm.ensureGuestKVM`). The read-back
+`SandboxConfig` carries the live `nested_virt` flag, and any known live value that differs from the desired one is a
+recreate trigger (`reconfig.nestedVirtChange`) — enabling and disabling both recreate — while a `nil` (unknown) value
+never does. The rest of the
 section is settled as declined:
 
 - **Flat root disk + clone strategies — decline.** The SDK documents flat roots as unsupported with patches and
@@ -203,6 +208,46 @@ section is settled as declined:
 The one separable angle — making a launcher-managed VM reachable by standard tooling
 (`scp`/`rsync`/editors) through the *external* SSH server (`PrepareServer`/`msb ssh serve`) — is a new
 command surface and host listener, not SDK-client adoption, and is left as its own future decision.
+
+### 1.9 Image-load materialization and registry credentials — surveyed
+
+**`--materialize` on `msb load` is unreachable from the Go SDK, and unnecessary here.** The flag
+exists only from msb v0.8.4: the pinned v0.8.3 CLI accepts no materialization option and loads
+through `microsandbox_image::load_archive_with`, while v0.8.4's
+`msb load --materialize layered|flat|all` calls `microsandbox_image::load_archive_with_materialization`.
+The Go binding for the same operation is a fixed C ABI,
+`msb_image_load_fn(cancel_id, input_path, tags_json, buf, buf_len)`, with no options slot;
+`Image.Load(ctx, path, tags...)` carries only the tags. Exposing it needs an upstream ABI change (a
+parameter or a second function) and a regenerated binding, so it cannot be added in this wrapper.
+It also buys nothing today: the new option only adds a choice of layouts to prepare — `flat` builds
+the artifact for `msb create --root-disk flat:2G --pull never`, while `layered`/`all` additionally
+prepare layered artifacts. The pinned v0.8.3 `Image.Load` already materializes the layered artifacts
+during load (`load_archive_with` → `materialize_cached_layers_from_paths`), before any create, and
+the launcher creates a managed root disk (`RootDiskMiB` → `RootDisk.Managed`) unless a system
+managed config overrides `sandbox_defaults.oci.root_disk`, which takes precedence over the SDK
+options even under the launcher's private home. Revisit materialization whenever the effective disk
+is flat, not only if the launcher itself adopts one.
+
+**Registry credentials stay out of the msb create.** Without a managed registry-auth override, the
+runtime's local pull resolves credentials in this order: explicit SDK auth (`WithRegistryAuth`) → the
+OS keyring written by `msb registry login` → the microsandbox config's
+`registries.hosts.<host>.auth` → Docker's `~/.docker/config.json` credential helpers. A managed
+`registries.hosts.<host>.auth` takes precedence over all of them, including explicit SDK auth, and a
+managed `auth: null` forces anonymous access. Passing `WithRegistryAuth` would *override* that richer
+lookup rather than feed it. The launcher does not normally use msb's pull path at all: `translate.go`'s drift
+register records `PullPolicy`, `RegistryAuth`, `RegistryCACerts` and `RegistryInsecure` as
+deliberately unset because the image stage normally guarantees the runtime image is already cached
+(`Image.Load` after the Docker build, see `specs/runner-image/image-cache-refresh.md`). The exception
+is a failed cache refresh after a v0.7-to-v0.8 crossing: it warns and continues, and `EnsureLoaded`
+accepts the stale entry, which v0.8 then treats as remote and may pull, producing the documented
+`Not authorized` error.
+
+The path that does need registry credentials is the in-VM Docker engine (base-image pull and build).
+That engine never reads the Docker CLI config, so the launcher resolves credentials on the host
+through `docker/cli` and sends them per request (`X-Registry-Auth` / `X-Registry-Config`,
+`internal/sandbox/docker/registryauth.go`). microsandbox cannot serve that path — it is a different
+daemon and API. If an msb pull ever becomes a real path, rely on the runtime's own resolver (or its
+`registries.ca_certs` for a corporate CA) instead of passing explicit auth.
 
 ## 2. Where further adaptation is possible
 

@@ -79,7 +79,28 @@ database shape for opencode2 alone: `~/.config/opencode/` is empty, and the API 
 `key` is a static credential whose `key` field is read; any other type (`oauth`) is a login whose value is not read
 out. Its sessions and transcripts are in the same
 DB, with prompt history and small state files under `~/.local/state/opencode/` and its log under
-`~/.local/share/opencode/log/`. The other harnesses' layouts are unverified.
+`~/.local/share/opencode/log/`.
+
+Read-back was checked against a real session for seven harnesses (opencode2 on 2026-11-15, the other six on
+2026-12-09): `opencode2` and `opencode` keep session state in a SQLite database; `codex`, `claude-code`, `pi`,
+`hermes`, and `oh-my-pi` keep it in their own config dir. None keeps its config or credential facts outside the home
+volume. Their credential and destination shapes differ:
+
+- **codex** writes `~/.codex/auth.json` (the inline key `codex login --with-api-key` stores), `config.toml`,
+  `history.jsonl`, and six SQLite stores (`state_*`, `logs_*`, `thread_history_*`, `memories_*`, `goals_*`,
+  `queue_*`). Its rollout JSONL under `~/.codex/sessions/` names the destination host and the API error.
+- **claude-code** writes `~/.claude.json` (onboarding, trust, `customApiKeyResponses`), `settings.json`, per-project
+  JSONL transcripts under `~/.claude/projects/`, `history.jsonl`, and session key files under `~/.claude/sessions/`.
+  Accepting its env-key prompt writes a fingerprint of the key into `customApiKeyResponses.approved`, not the key.
+- **pi** writes `settings.json`, `models-store.json`, an `auth.json` that stays `{}` on the env-secret route, and
+  session JSONL under `~/.pi/agent/sessions/`; neither the session nor any log names a host.
+- **hermes** writes `config.yaml`, an `auth.json` credential pool (`secret_fingerprint`, `base_url`, no raw key on
+  the env-secret route), `kanban.db`, `cron/`, and `logs/` whose `agent.log`/`errors.log` name the destination and
+  the failure.
+- **oh-my-pi** writes `config.yml`, empty `auth_credentials`/`user_secrets` tables in `agent.db` on the env-secret
+  route, session JSONL with no host, and logs that name `api.anthropic.com/v1/messages` with the HTTP status.
+- **opencode** (v1) writes `~/.local/share/opencode/opencode.db`, state under `~/.local/state/opencode/`, and a log
+  that names provider and model but no destination host.
 
 Login credentials found here are recorded (presence, source, provider) but **never copied out of the sandbox**
 (invariant 2).
@@ -113,6 +134,17 @@ secret's guest value (microsandbox's default `$MSB_<NAME>`, or an explicit `${�
 what the documented route and the provisioned store leave; a custom `placeholder:` is not recognised and reads as a
 plain-text key.
 
+A store that also holds a renewing login (a non-empty refresh token at any depth, the rule
+`reprovision.HoldsRenewingLogin` applies for keep-login) reports the key with a follow-up alongside the provisioned store:
+keep-login keeps the whole existing file at startup, so the placeholder is never written and the key stays in the
+sandbox. The follow-up names the store and the env var: after accepting the secret, start again once no other client is
+attached, so the next VM applies it, then, in that VM, set the field to the output of `printenv <ENVVAR>`, keeping the
+other fields, and start again. The current VM may predate the secret, so reading the variable there can yield nothing;
+the store has to reach the secret's guest value by hand, since a removed field would leave nothing for the substitution
+to replace. The store write stays for
+when the store is later absent or replaced; only a harness that provisions a store (codex) gets this follow-up, and
+claude-code's `/logout` one stays as it is.
+
 The store is read directly, not through the manifest, so declaring an exposed-key store adds nothing to the config
 write-back (`~/.claude.json` also holds onboarding and per-project state that must never be copied). The sandboxed
 agent controls the home, so the read stays inside it (`os.Root`: a symlinked file or parent leading out is refused),
@@ -128,7 +160,14 @@ walk, the endpoint hosts, exposed login keys, and the write-back's candidate fil
 symlinked file or parent leading out of it is refused; one that stays inside is followed), opens non-blocking (a FIFO
 cannot hang the after-run), takes only a regular file as checked on the opened file, and is bounded. Directory
 enumeration also opens non-blocking and checks the opened descriptor through `ReadDir`, so a FIFO replacing a
-declared directory cannot hang the scan. Otherwise a
+declared directory cannot hang the scan. Only a glob declared path lists its directory, and at most 256 directory entries (files it
+does not match and subdirectories count too); an overfull one is recorded as one manifest entry keyed by the glob with
+the unreadable digest and named in `ReadBack.Unreadable`, never read as a partial list. An overfull config directory
+(opencode's) offers no write-back and an unreadable probe no credential; the after-run names both, and a glob that was
+overfull at the baseline too (see
+[findings and apply](findings-and-apply.md#applying)). A file under a glob that is overfull in either the baseline or the current manifest is not reported
+changed — its earlier or later state was never listed, so it is no evidence of a session change — while the glob
+entry's own appearance or disappearance is. An exact declared path is read directly. Otherwise a
 planted symlink would pull a host file into the read-back, and from there into a proposed secret or a managed config
 the next run provisions back into the VM. The home is not project config, so the project trust gate does not apply.
 SQLite opens opencode2's database by path, so the probe requires a regular file inside the home first and records
@@ -147,15 +186,20 @@ that detection lands. A manifest must expect large, frequently-changing files in
 dir — opencode2's `opencode.db` is ~13 MB, almost all of it a churny model catalog — so a whole-file hash changes
 often and only a changed entry is evidence, not every refreshed line. A credential-probe entry carries neither size
 nor mtime and is compared on its row digest alone; that digest covers only the rows the probe selected, never the
-store file, so a catalog change does not fire it.
+store file, so a catalog change does not fire it. The same rule covers a session's large non-config trees: exclude
+codex's `~/.codex/.tmp/` (a cloned plugin marketplace, ~62 MB), claude-code's `~/.claude/plugins/`, opencode's
+`node_modules` and `.npm` cache, and oh-my-pi's `~/.omp/natives/` (~155 MB).
 
 ## Open validation
 
-- **Per-harness read-back** — verified for opencode2 only. The other harnesses' layouts, and whether any keep
-  config outside the home volume (a socket, a keychain, a read-only image path), are unverified. If a harness keeps
-  its config outside the home volume, the copy-back source for that harness becomes the observation channel or a
-  startup-hook export, not the home volume. The inline-key and glob-login-store classification is harness-agnostic;
-  the kimi profile declares `.kimi-code/config.toml` and `.kimi-code/credentials/*.json`, so its shapes are exercised
-  against the real profile.
-- The home volume's database and WAL are live while the VM runs; a stopped-versus-running dump must confirm the WAL
-  checkpoints into the main file before read-back relies on reading it.
+- **Per-harness read-back** — checked against a real session for the seven harnesses above (opencode2 on
+  2026-11-15; the other six on 2026-12-09, on the env-secret route), with one gap: a populated pi `auth.json` (saved
+  API keys and OAuth credentials) was never observed — only `{}` on that route. None of them keeps config outside the
+  home volume. A harness outside that set is still unverified: if one keeps its config outside the home volume (a
+  socket, a keychain, a read-only image path), the copy-back source for it becomes the observation channel or a
+  startup-hook export. The inline-key and glob-login-store classification is harness-agnostic; the kimi profile
+  declares `.kimi-code/config.toml` and `.kimi-code/credentials/*.json`, so its shapes are exercised against the real
+  profile.
+- **Database WAL** — a stopped VM does not imply a checkpointed store. With the VM stopped, codex's stores were
+  4 KB main files beside 200 KB–1.2 MB `-wal` files, and hermes and oh-my-pi keep their stores the same way. Read
+  every store through SQLite with its WAL present; hashing or copying only the main file can lose the newest rows.

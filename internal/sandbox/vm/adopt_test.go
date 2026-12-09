@@ -22,6 +22,7 @@ import (
 	"github.com/inoio/agents-sandbox/internal/sandbox/msb/msbtest"
 	"github.com/inoio/agents-sandbox/internal/sandbox/naming"
 	"github.com/inoio/agents-sandbox/internal/sandbox/state"
+	"github.com/inoio/agents-sandbox/internal/sandbox/volume"
 	"github.com/inoio/agents-sandbox/internal/termio/termiotest"
 	"github.com/inoio/agents-sandbox/internal/testutil"
 )
@@ -173,7 +174,7 @@ func TestAdoptLegacyIdentityPersistRecoveredVolumeFailureFailsClosed(t *testing.
 	if rootErr != nil {
 		t.Fatalf("ReadRootState: %v", rootErr)
 	}
-	if _, ok := root.AdoptedHomeVolume(adoptRepoSlug, adoptAgentName); !ok {
+	if _, ok := volume.AdoptedHomeVolume(root, adoptRepoSlug, adoptAgentName); !ok {
 		t.Error("the claim must commit before the marker, leaving the volume owned on a marker failure")
 	}
 }
@@ -431,7 +432,7 @@ func TestAdoptLegacyIdentityLiveLegacyVMWithoutHomeMountSkipsTheClaim(t *testing
 	if rootErr != nil {
 		t.Fatalf("ReadRootState: %v", rootErr)
 	}
-	if claim, ok := root.AdoptedHomeVolume(adoptRepoSlug, adoptAgentName); ok {
+	if claim, ok := volume.AdoptedHomeVolume(root, adoptRepoSlug, adoptAgentName); ok {
 		t.Errorf("a legacy VM with no home mount must not claim a volume: %+v", claim)
 	}
 	if statePresent(t, adoptCheckoutKey()) {
@@ -1703,7 +1704,7 @@ func TestAdoptLegacyIdentityClaimsSharedVolumeOnce(t *testing.T) {
 	if err != nil {
 		t.Fatalf("ReadRootState: %v", err)
 	}
-	claim, ok := root.AdoptedHomeVolume(adoptRepoSlug, adoptAgentName)
+	claim, ok := volume.AdoptedHomeVolume(root, adoptRepoSlug, adoptAgentName)
 	if !ok || claim.CheckoutSlug != identityA.CheckoutSlug || claim.Volume != legacyVolume {
 		t.Errorf("claim = %+v (present %v), want %q owning %q", claim, ok, identityA.CheckoutSlug, legacyVolume)
 	}
@@ -1796,42 +1797,6 @@ func TestAdoptionLockKeysErrorsOnUnreadableSlug(t *testing.T) {
 		t.Fatal("expected an unreadable slug to fail the lock-set derivation")
 	} else if !strings.Contains(err.Error(), "list legacy state") {
 		t.Errorf("error = %v, want the enumeration failure", err)
-	}
-}
-
-// TestPersistRecoveredHomeVolumeEmptyIsNoOp pins the guard for a VM with no
-// home mount: there is nothing to preserve, so no state is written.
-func TestPersistRecoveredHomeVolumeEmptyIsNoOp(t *testing.T) {
-	configpathstest.WithMockConfigPaths(t)
-
-	if err := persistRecoveredHomeVolume(adoptCheckoutKey(), ""); err != nil {
-		t.Fatalf("persistRecoveredHomeVolume: %v", err)
-	}
-	if statePresent(t, adoptCheckoutKey()) {
-		t.Error("an empty recovered volume must not write a state file")
-	}
-}
-
-// TestPersistRecoveredHomeVolumeReadError pins the write failure's wrapping: a
-// directory at the state file path makes the recovery read fail with a
-// non-not-found error, so the recorded volume is reported rather than lost.
-func TestPersistRecoveredHomeVolumeReadError(t *testing.T) {
-	configpathstest.WithMockConfigPaths(t)
-
-	k := adoptCheckoutKey()
-	if err := os.MkdirAll(filepath.Join(state.KeyDir(k), "state.yaml"), 0o700); err != nil {
-		t.Fatal(err)
-	}
-
-	err := persistRecoveredHomeVolume(k, adoptLegacyVolume)
-	if err == nil {
-		t.Fatal("expected a read error to fail the recovered-volume write")
-	}
-	if !strings.Contains(err.Error(), "record the recovered home volume") {
-		t.Errorf("error = %v, want it to name the recovered-volume write", err)
-	}
-	if !errors.As(err, new(*os.PathError)) {
-		t.Errorf("error = %v, want it to preserve the filesystem cause", err)
 	}
 }
 

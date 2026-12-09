@@ -146,8 +146,19 @@ var Specs = map[string]Spec{
 	"mistral-vibe": {QuitKey: []byte{CtrlC}, Network: "", KeepsNormalBuffer: false},
 	// opencode's editor owns Ctrl-C, so its TUI leaves on Ctrl-D.
 	opencodeAgentName: {QuitKey: []byte{CtrlD}, Network: "", KeepsNormalBuffer: false},
-	"opencode2":       {QuitKey: []byte{CtrlD}, Network: "", KeepsNormalBuffer: false},
-	"pi":              {QuitKey: []byte{CtrlD}, Network: "", KeepsNormalBuffer: false},
+	// opencode2's fresh home makes the first start after an update open its
+	// "What's new" highlights dialog, whose modal keymap binds only Enter and the
+	// scrolling keys, so it swallows the Ctrl-D quit taps instead of passing them
+	// to app.exit. The seeded CLI settings turn that dialog off; they go through
+	// the home: manifest because the journeys merge only that route, and they hit
+	// the dialog too when they type their prompt.
+	"opencode2": {
+		QuitKey:           []byte{CtrlD},
+		Network:           "",
+		KeepsNormalBuffer: false,
+		Seeds:             Seeds{HomeManifest: map[string]string{opencode2SmokeConfigPath: opencode2SmokeConfig}},
+	},
+	"pi": {QuitKey: []byte{CtrlD}, Network: "", KeepsNormalBuffer: false},
 }
 
 // settledReadyTimeout bounds the readiness wait for a harness whose TUI keeps
@@ -189,6 +200,16 @@ const ClaudeCodeConfigPath = ".claude.json"
 // onboarding's only quit key aborts the launch with exit 1, which the subtest's
 // exit-0 assertion rejects. Both keys are the guest's, not the host's.
 const ClaudeCodeSmokeConfig = `{"hasCompletedOnboarding": true, "projects": {"/workspace": {"hasTrustDialogAccepted": true}}}`
+
+// opencode2SmokeConfigPath is opencode2's terminal-client settings file,
+// VM-home-relative.
+const opencode2SmokeConfigPath = ".config/opencode/cli.json"
+
+// opencode2SmokeConfig keeps the release-highlights dialog from opening on a
+// fresh home. The dialog is a modal that binds no exit key, so it blocks the
+// smoke test's Ctrl-D quit; opencode2 reads `highlights` from cli.json.
+const opencode2SmokeConfig = `{"highlights": false}
+`
 
 // kimiCodeReadyMarker is the title of kimi-code's welcome banner, printed when
 // its prompt comes up.

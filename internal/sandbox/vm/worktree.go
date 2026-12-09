@@ -2,10 +2,14 @@ package vm
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"os"
 	"path/filepath"
+	"time"
 
 	"github.com/inoio/agents-sandbox/internal/agent"
+	"github.com/inoio/agents-sandbox/internal/git"
 	"github.com/inoio/agents-sandbox/internal/sandbox/mounts"
 	"github.com/inoio/agents-sandbox/internal/sandbox/msb"
 	"github.com/inoio/agents-sandbox/internal/sandbox/options"
@@ -14,15 +18,30 @@ import (
 
 const defaultTargetDir = mounts.WorkspaceMountPath
 
-// validateWorktreeBase confirms the base ref resolves among existing local refs
-// inside the VM. It never fetches: the ref must already be present locally.
-func validateWorktreeBase(ctx context.Context, sb msb.Sandbox, dir, base string) error {
-	out, err := sb.Exec(ctx, "git", []string{"-C", dir, "rev-parse", "--verify", base + "^{commit}"}, msb.ExecRequest{})
+// resolveWorktreeBase resolves a worktree base in the host checkout. The guest
+// /workspace bind is the same repository, so resolving on the host keeps git out
+// of the guest. The launch directory is the process working directory: callers
+// carry only the guest CWD this far, and threading the host directory through
+// them would widen every SetUpSandbox/ResolveTarget call for no behavioural
+// change. It is a test seam.
+var resolveWorktreeBase = func(base string) error {
+	cwd, err := os.Getwd()
+	if err != nil {
+		return err
+	}
+	return git.ResolveCommit(cwd, base)
+}
+
+// validateWorktreeBase confirms the base ref resolves among the checkout's
+// existing local refs. It never fetches: the ref must already be present
+// locally.
+func validateWorktreeBase(base string) error {
+	err := resolveWorktreeBase(base)
+	if errors.Is(err, git.ErrRevisionNotFound) {
+		return fmt.Errorf("base %q does not resolve locally (no fetch is performed)", base)
+	}
 	if err != nil {
 		return fmt.Errorf("check base %q: %w", base, err)
-	}
-	if !out.Success() {
-		return fmt.Errorf("base %q does not resolve locally (no fetch is performed)", base)
 	}
 	return nil
 }
@@ -37,9 +56,44 @@ func findWorktreeDir(dirs []string, slug string) (string, bool) {
 	return "", false
 }
 
+// worktreeResolveDeadline is the total time the resolve step waits for a daemon
+// that is still loading the project. It is this step's own bound, sized to the
+// project-load window the launch waits for next, so a slow load is not retried
+// beyond it. It is a test seam.
+var worktreeResolveDeadline = 15 * time.Second
+
+// worktreeResolveRetryDelay is the pause before another resolve attempt. It is a
+// test seam, so a test does not spend its budget sleeping.
+var worktreeResolveRetryDelay = 200 * time.Millisecond
+
+// isTransientResolveExitCode reports whether an exit code means "the daemon is
+// not ready yet" rather than "the request is wrong": curl's 7 (cannot connect),
+// 22 (an HTTP error, which is what the daemon's 503 becomes), and 28 (the
+// request timed out). A 4xx also lands in 22, so it spends the whole deadline
+// before the deadline cause is appended to the daemon's message.
+func isTransientResolveExitCode(code int) bool {
+	switch code {
+	case 7, 22, 28:
+		return true
+	default:
+		return false
+	}
+}
+
+// transientResolveError marks a resolve failure another attempt can recover
+// from, so the retry loop can tell a daemon that is still loading apart from a
+// request it will keep rejecting.
+type transientResolveError struct{ err error }
+
+func (e transientResolveError) Error() string { return e.err.Error() }
+
+func (e transientResolveError) Unwrap() error { return e.err }
+
 // resolveWorktreeProject resolves the launch directory to the daemon project the
 // worktree routes are scoped to. An agent whose routes are global has no resolve
-// command and returns the zero project without shelling out.
+// command and returns the zero project without shelling out. A transient daemon
+// failure is retried until worktreeResolveDeadline, because the daemon can be
+// ready for its health route while it still rejects the project registration.
 func resolveWorktreeProject(
 	ctx context.Context, sb msb.Sandbox, provider agent.WorktreeProvider, target string,
 ) (agent.WorktreeProject, error) {
@@ -47,14 +101,59 @@ func resolveWorktreeProject(
 	if command == "" {
 		return agent.WorktreeProject{}, nil
 	}
+	resolveCtx, cancel := context.WithTimeout(ctx, worktreeResolveDeadline)
+	defer cancel()
+
+	var lastErr error
+	for {
+		if err := resolveCtx.Err(); err != nil {
+			return agent.WorktreeProject{}, resolveCancellationError(target, lastErr, err)
+		}
+		project, err := attemptWorktreeProjectResolve(resolveCtx, sb, provider, command, target)
+		if err == nil {
+			return project, nil
+		}
+		if _, ok := errors.AsType[transientResolveError](err); !ok {
+			if resolveCtx.Err() != nil && lastErr != nil {
+				return agent.WorktreeProject{}, resolveCancellationError(target, lastErr, resolveCtx.Err())
+			}
+			return agent.WorktreeProject{}, err
+		}
+		lastErr = err
+		select {
+		case <-resolveCtx.Done():
+			return agent.WorktreeProject{}, resolveCancellationError(target, lastErr, resolveCtx.Err())
+		case <-time.After(worktreeResolveRetryDelay):
+		}
+	}
+}
+
+// resolveCancellationError reports why resolution stopped, keeping the last
+// daemon failure when a retry was already under way.
+func resolveCancellationError(target string, lastErr, cause error) error {
+	if lastErr != nil {
+		return fmt.Errorf("%w: %w", lastErr, cause)
+	}
+	return fmt.Errorf("resolve project for %q: %w", target, cause)
+}
+
+// attemptWorktreeProjectResolve runs the resolve command once and marks the
+// failures the retry loop may run again.
+func attemptWorktreeProjectResolve(
+	ctx context.Context, sb msb.Sandbox, provider agent.WorktreeProvider, command, target string,
+) (agent.WorktreeProject, error) {
 	out, err := sb.Shell(ctx, command, msb.ExecRequest{})
 	if err != nil {
 		return agent.WorktreeProject{}, fmt.Errorf("resolve project for %q: %w", target, err)
 	}
 	if !out.Success() {
-		return agent.WorktreeProject{}, fmt.Errorf(
+		failure := fmt.Errorf(
 			"resolve project for %q failed (exit %d): %s", target, out.ExitCode(), out.Stderr(),
 		)
+		if isTransientResolveExitCode(out.ExitCode()) {
+			return agent.WorktreeProject{}, transientResolveError{err: failure}
+		}
+		return agent.WorktreeProject{}, failure
 	}
 	project, ok := provider.WorktreeParseProject(out.Stdout())
 	if !ok {
@@ -136,7 +235,7 @@ func ResolveTarget(
 	}
 
 	if spec.Base != "" {
-		if err = validateWorktreeBase(ctx, sb, defaultDir, spec.Base); err != nil {
+		if err = validateWorktreeBase(spec.Base); err != nil {
 			return "", fmt.Errorf("worktree %q: %w", spec.Name, err)
 		}
 	}

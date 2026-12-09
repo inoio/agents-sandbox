@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"sort"
+	"strings"
 	"time"
 
 	"github.com/inoio/agents-sandbox/internal/agent"
@@ -21,16 +22,17 @@ const MaxHashedBytes = 256 * 1024
 // ManifestEntry is one declared path or credential probe in a baseline
 // manifest. It holds metadata and a digest, never a file or secret value.
 type ManifestEntry struct {
-	// Key is the sandbox-home-relative file path, or "<agent>:<probe>" for a
-	// database probe.
+	// Key is the sandbox-home-relative file path, "<agent>:<probe>" for a
+	// database probe, or the declared glob for an overfull glob directory.
 	Key string
-	// Size is the entry's byte size, 0 for a probe.
+	// Size is the entry's byte size, 0 for a probe or an overfull glob.
 	Size int64
-	// ModTime is the entry's modification time, zero for a probe.
+	// ModTime is the entry's modification time, zero for a probe or an
+	// overfull glob.
 	ModTime time.Time
 	// Hash is the sha256 hex digest of the entry's content. It is empty only
 	// for an opaque (over-cap) file entry; for a probe it is the digest of the
-	// probed rows.
+	// probed rows, and an overfull glob carries the unreadable digest.
 	Hash string
 }
 
@@ -57,8 +59,9 @@ func TakeManifest(home, agentName string) (Manifest, error) {
 // probe's manifest digest and the credentials Read reports come from the same
 // database read and cannot disagree.
 type readBackCollection struct {
-	manifest Manifest
-	probes   []probeOutcome
+	manifest        Manifest
+	probes          []probeOutcome
+	unreadableGlobs []string
 }
 
 // probeOutcome is one credential probe's result: the source key it is recorded
@@ -75,17 +78,20 @@ type probeOutcome struct {
 // probes once, producing the manifest together with the probe outcomes.
 func collectReadBack(home, agentName string) readBackCollection {
 	var manifest Manifest
+	var unreadableGlobs []string
 	seen := map[string]bool{}
 	// A home that cannot be opened (not created yet) has no declared file.
 	if root, err := os.OpenRoot(home); err == nil {
 		for _, declaredPath := range declaredReadBackPaths(agentName) {
-			appendDeclaredPath(&manifest, seen, root, declaredPath)
+			if !appendDeclaredPath(&manifest, seen, root, declaredPath) {
+				unreadableGlobs = append(unreadableGlobs, declaredPath)
+			}
 		}
 		_ = root.Close()
 	}
 	probes := appendCredentialProbes(&manifest, seen, home, agentName)
 	sortEntries(manifest.Entries)
-	return readBackCollection{manifest: manifest, probes: probes}
+	return readBackCollection{manifest: manifest, probes: probes, unreadableGlobs: unreadableGlobs}
 }
 
 // appendCredentialProbes appends exactly one entry per credential probe the
@@ -156,31 +162,71 @@ func probeSource(agentName, probe string) string {
 	return agentName + ":" + probe
 }
 
+// maxGlobDirectoryEntries bounds the directory entries a glob declared path
+// lists. The sandboxed agent controls the home, so an unbounded listing would let
+// it stretch every read-back and grow the recorded manifest.
+const maxGlobDirectoryEntries = 256
+
 // appendDeclaredPath appends a manifest entry for every regular file a declared
-// path selects: an exact home-relative path, or a glob whose pattern is its last
-// element and matches the files of its directory. A file selected twice by
-// overlapping declared paths is recorded once. A file over MaxHashedBytes is
-// recorded opaque (size and mtime, no hash).
-func appendDeclaredPath(manifest *Manifest, seen map[string]bool, root *os.Root, declaredPath string) {
+// path selects: an exact home-relative path, read directly, or a glob whose
+// pattern is its last element and matches the files of its directory. A glob
+// whose directory holds more than maxGlobDirectoryEntries entries is recorded as
+// one entry keyed by the glob, carrying the unreadable digest, so an overfull
+// store is neither partly listed nor taken for an empty one. A file selected
+// twice by overlapping declared paths is recorded once. A file over
+// MaxHashedBytes is recorded opaque (size and mtime, no hash). It reports false
+// for an overfull glob, whose files are undetermined.
+func appendDeclaredPath(manifest *Manifest, seen map[string]bool, root *os.Root, declaredPath string) bool {
 	directory, pattern := filepath.Dir(declaredPath), filepath.Base(declaredPath)
+	if !isGlobPattern(pattern) {
+		appendHomeFile(manifest, seen, root, declaredPath)
+		return true
+	}
 	// A missing or unreadable directory lists no entries; a matching
 	// subdirectory is refused below as not a regular file.
-	entries := readHomeDirectory(root, directory)
-	for _, entry := range entries {
-		if matched, _ := filepath.Match(pattern, entry.Name()); !matched {
-			continue
-		}
-		key := filepath.Join(directory, entry.Name())
-		if seen[key] {
-			continue
-		}
-		file, ok := readHomeFile(root, key, MaxHashedBytes)
-		if !ok {
-			continue
-		}
-		seen[key] = true
-		manifest.Entries = append(manifest.Entries, describeFile(key, file))
+	// One entry past the bound is enough to tell an overfull directory.
+	//
+	// gomutants:disable-next-line INTEGER_INCREMENT reason="any listing past the bound tells an overfull directory; reading one more entry changes only the memory spent"
+	entries := readHomeDirectory(root, directory, maxGlobDirectoryEntries+1)
+	if len(entries) > maxGlobDirectoryEntries {
+		appendUnreadableGlob(manifest, declaredPath)
+		return false
 	}
+	for _, entry := range entries {
+		if matched, _ := filepath.Match(pattern, entry.Name()); matched {
+			appendHomeFile(manifest, seen, root, filepath.Join(directory, entry.Name()))
+		}
+	}
+	return true
+}
+
+// isGlobPattern reports whether a declared path element carries a
+// filepath.Match metacharacter.
+func isGlobPattern(element string) bool {
+	return strings.ContainsAny(element, `*?[\`)
+}
+
+// appendHomeFile appends the manifest entry of the home-relative regular file
+// key, once.
+func appendHomeFile(manifest *Manifest, seen map[string]bool, root *os.Root, key string) {
+	if seen[key] {
+		return
+	}
+	file, ok := readHomeFile(root, key, MaxHashedBytes)
+	if !ok {
+		return
+	}
+	seen[key] = true
+	manifest.Entries = append(manifest.Entries, describeFile(key, file))
+}
+
+// appendUnreadableGlob appends the one entry an overfull glob directory is
+// recorded as: the glob as its key and the unreadable digest, so two overfull
+// reads compare equal and a transition into or out of it is a change.
+func appendUnreadableGlob(manifest *Manifest, declaredPath string) {
+	manifest.Entries = append(manifest.Entries, ManifestEntry{
+		Key: declaredPath, Size: 0, ModTime: time.Time{}, Hash: unreadableProbeHash,
+	})
 }
 
 // describeFile records a home file's size and mtime under its home-relative
@@ -197,25 +243,67 @@ func describeFile(key string, file homeFile) ManifestEntry {
 
 // Changed returns the keys whose size, mtime, or hash differs from prev, plus
 // keys present in one manifest and not the other, sorted. A probe entry carries
-// neither a size nor an mtime, so it is compared on its hash alone.
+// neither a size nor an mtime, so it is compared on its hash alone. A file under
+// a glob that is overfull in either manifest is not reported: only the glob
+// entry's own appearance or disappearance is.
 func (m Manifest) Changed(prev Manifest) []string {
 	previous := indexEntries(prev.Entries)
 	current := indexEntries(m.Entries)
+	overfull := append(overfullGlobs(prev.Entries), overfullGlobs(m.Entries)...)
 
 	var changed []string
 	for key, entry := range current {
 		other, seen := previous[key]
-		if !seen || differs(entry, other) {
+		if (!seen || differs(entry, other)) && !underAnyGlob(key, overfull) {
 			changed = append(changed, key)
 		}
 	}
 	for key := range previous {
-		if _, seen := current[key]; !seen {
+		if _, seen := current[key]; !seen && !underAnyGlob(key, overfull) {
 			changed = append(changed, key)
 		}
 	}
 	sort.Strings(changed)
 	return changed
+}
+
+// overfullGlobs returns the keys of the overfull glob entries: their files were
+// not listed, so a file under one has no evidence of a change either way. It
+// takes every probe-shaped key; a credential probe's "<agent>:<probe>" carries no
+// metacharacter, so as a pattern it selects no other key.
+func overfullGlobs(entries []ManifestEntry) []string {
+	var globs []string
+	for _, entry := range entries {
+		if isProbe(entry) {
+			globs = append(globs, entry.Key)
+		}
+	}
+	return globs
+}
+
+// overfullGlobPaths returns the declared glob paths recorded overfull in
+// entries: the probe-shaped entries whose key is a glob. A credential probe's
+// "<agent>:<probe>" is no glob, and a file named like one carries a size and an
+// mtime.
+func overfullGlobPaths(entries []ManifestEntry) []string {
+	var globs []string
+	for _, entry := range entries {
+		if isProbe(entry) && isGlobPattern(filepath.Base(entry.Key)) {
+			globs = append(globs, entry.Key)
+		}
+	}
+	return globs
+}
+
+// underAnyGlob reports whether key is a file a glob selects, the glob key
+// itself excluded, so the glob entry's own transition is still a change.
+func underAnyGlob(key string, globs []string) bool {
+	for _, glob := range globs {
+		if matched, _ := filepath.Match(glob, key); matched && key != glob {
+			return true
+		}
+	}
+	return false
 }
 
 // indexEntries indexes entries by key.
@@ -250,9 +338,10 @@ func entryKeyLess(a, b ManifestEntry) bool {
 	return a.Key < b.Key
 }
 
-// isProbe reports whether entry names a credential probe rather than a file. A
-// probe carries neither a size nor an mtime, while every file entry carries at
-// least one of them (a file's mtime is never zero).
+// isProbe reports whether entry names a credential probe or an overfull glob
+// rather than a file: neither carries a size nor an mtime, while every file
+// entry carries at least one of them (a file's mtime is never zero). Both are
+// compared on their digest alone and name no file to read.
 func isProbe(entry ManifestEntry) bool {
 	return entry.Size == 0 && entry.ModTime.IsZero()
 }

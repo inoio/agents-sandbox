@@ -9,6 +9,8 @@ package msb
 
 import (
 	"encoding/json"
+	"errors"
+	"net/netip"
 	"reflect"
 	"sort"
 	"strings"
@@ -55,6 +57,7 @@ func TestSDKStructFieldsAreClassified(t *testing.T) {
 		{"JobInfo", reflect.TypeFor[msbSdk.JobInfo](), jobInfoProjected, jobInfoNotModeled},
 		{"JobLogEntry", reflect.TypeFor[msbSdk.JobLogEntry](), jobLogEntryProjected, jobLogEntryNotModeled},
 		{"LogEntry", reflect.TypeFor[msbSdk.LogEntry](), logEntryProjected, logEntryNotModeled},
+		{"FsEntry", reflect.TypeFor[msbSdk.FsEntry](), fsEntryProjected, fsEntryNotModeled},
 		{
 			"SandboxConfig",
 			reflect.TypeFor[msbSdk.SandboxConfig](),
@@ -561,6 +564,22 @@ func TestLogEntriesFromPreservesNilAndFields(t *testing.T) {
 	if len(got) != 1 || got[0].Source != LogSourceSystem || got[0].SessionID != &session ||
 		!got[0].Timestamp.Equal(time.Unix(3, 0)) || string(got[0].Data) != "oom" || got[0].Cursor != "c2" {
 		t.Errorf("logEntriesFrom() = %+v, want every field projected", got)
+	}
+}
+
+func TestFsEntriesFromPreservesNilAndProjectsFields(t *testing.T) {
+	if got := fsEntriesFrom(nil); got != nil {
+		t.Errorf("fsEntriesFrom(nil) = %v, want nil", got)
+	}
+	got := fsEntriesFrom([]msbSdk.FsEntry{{
+		Path: "/run/x/docker.sock",
+		Kind: msbSdk.FsEntryKindFile,
+		Size: 42,
+		Mode: 0o600,
+	}})
+	if len(got) != 1 || got[0].Path != "/run/x/docker.sock" || got[0].Kind != FsEntryKindFile ||
+		got[0].Size != 42 || got[0].Mode != 0o600 {
+		t.Errorf("fsEntriesFrom() = %+v, want the entry projected with a string kind", got)
 	}
 }
 
@@ -1565,5 +1584,47 @@ func TestResizeProjectorsPreserveNil(t *testing.T) {
 	}
 	if got := resizeStatusesFrom(nil); got != nil {
 		t.Errorf("resizeStatusesFrom(nil) = %+v, want nil", got)
+	}
+}
+
+// TestNetworkConfigSetsGuestPoolsThatAvoidTheHost pins the wiring: the runtime
+// derives each guest's address from these pools, so the launcher must not hand it
+// a pool that holds one of the host's own interface addresses.
+func TestNetworkConfigSetsGuestPoolsThatAvoidTheHost(t *testing.T) {
+	restore := hostInterfaceAddresses
+	t.Cleanup(func() { hostInterfaceAddresses = restore })
+	hostInterfaceAddresses = func() ([]netip.Addr, error) {
+		return []netip.Addr{netip.MustParseAddr("172.16.0.6")}, nil
+	}
+
+	cfg, err := networkConfig(NetworkSpec{})
+	if err != nil {
+		t.Fatalf("networkConfig: %v", err)
+	}
+	if cfg.IPv4Pool != "10.0.0.0/12" {
+		t.Errorf("IPv4Pool = %q, want 10.0.0.0/12", cfg.IPv4Pool)
+	}
+	if cfg.IPv6Pool != defaultGuestIPv6Pool {
+		t.Errorf("IPv6Pool = %q, want the runtime default %q", cfg.IPv6Pool, defaultGuestIPv6Pool)
+	}
+}
+
+// TestNetworkConfigKeepsTheGuestPoolDefaultsWhenTheHostIsUnreadable pins the
+// degraded path: a host that cannot enumerate its interfaces still gets a VM, on
+// the runtime defaults.
+func TestNetworkConfigKeepsTheGuestPoolDefaultsWhenTheHostIsUnreadable(t *testing.T) {
+	restore := hostInterfaceAddresses
+	t.Cleanup(func() { hostInterfaceAddresses = restore })
+	hostInterfaceAddresses = func() ([]netip.Addr, error) {
+		return nil, errors.New("interface discovery failed")
+	}
+
+	cfg, err := networkConfig(NetworkSpec{})
+	if err != nil {
+		t.Fatalf("networkConfig: %v", err)
+	}
+	if cfg.IPv4Pool != defaultGuestIPv4Pool || cfg.IPv6Pool != defaultGuestIPv6Pool {
+		t.Errorf("pools = %q/%q, want the runtime defaults %q/%q",
+			cfg.IPv4Pool, cfg.IPv6Pool, defaultGuestIPv4Pool, defaultGuestIPv6Pool)
 	}
 }

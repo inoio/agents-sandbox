@@ -332,6 +332,32 @@ func TestWriteYAMLReportsAMarshalError(t *testing.T) {
 	}
 }
 
+func TestScrubRemovedLauncherEnv(t *testing.T) {
+	const (
+		openCodeCPUs       = "OPENCODE_SANDBOX_CPUS"
+		openCodeProfile    = "OPENCODE_SANDBOX_NETWORK_PROFILE"
+		removedDind        = "AGENTS_SANDBOX_DIND"
+		canonicalCPUs      = "AGENTS_SANDBOX_CPUS"
+		canonicalCPUsValue = "4"
+	)
+	t.Setenv(openCodeCPUs, "2")
+	t.Setenv(openCodeProfile, "none")
+	t.Setenv(removedDind, "true")
+	t.Setenv(canonicalCPUs, canonicalCPUsValue)
+
+	ScrubRemovedLauncherEnv()
+
+	for _, name := range []string{openCodeCPUs, openCodeProfile, removedDind} {
+		if _, ok := os.LookupEnv(name); ok { //testenv:allow asserts ScrubRemovedLauncherEnv removed the variable
+			t.Errorf("%s is still set after ScrubRemovedLauncherEnv", name)
+		}
+	}
+	value, ok := os.LookupEnv(canonicalCPUs) //testenv:allow asserts the canonical control survives
+	if !ok || value != canonicalCPUsValue {
+		t.Errorf("%s = %q (present=%v), want %q present", canonicalCPUs, value, ok, canonicalCPUsValue)
+	}
+}
+
 func TestUnsetEnvRemovesAPresentVariable(t *testing.T) {
 	const name = "TESTUTIL_UNSET_ENV_PRESENT"
 	t.Setenv(name, "before")

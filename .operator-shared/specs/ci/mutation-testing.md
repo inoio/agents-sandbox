@@ -57,13 +57,26 @@ escapes. A release-time sweep over the previous tag is optional — a cross-PR v
 but needs `/cmd/gremlins` in the `go run` path, copies the whole module per run, no overlay, no `-race`) and the rest;
 see `guides/mutation-testing.md` for the full survey and evidence.
 
-`make mutation` wraps `CGO_ENABLED=1 go run github.com/gomutants/gomutants@$(GOMUTANTS_VERSION)` with knobs:
+`make mutation` wraps `CGO_ENABLED=1 scripts/with-run-lock.sh go run github.com/gomutants/gomutants@$(GOMUTANTS_VERSION)`.
+The shared per-checkout run lock (see [run-lock](../testing/run-lock.md)) keeps a sweep from overlapping an msb suite
+or integration run on the same checkout: its workers saturate the CPUs and the memory cap multiplies across them.
+Its knobs:
 
 - `PKG` (default `./...`) — the package argument.
 - `SINCE` (default `$(git describe --tags --abbrev=0)`) — passed as `--changed-since`; see the scope contract above.
 - `FULL=1` — drops `--changed-since` for the whole-module sweep.
 - `ANNOTATIONS=github` — adds `--annotations github` (CI only; empty by default so a local run prints no workflow
   commands).
+- `MEMORY_CAP` (default `2GiB`, gomutants' own default made explicit) — passed as `--memory-cap`: a mutant's build or
+  test process group over it is killed and reads `TIMED OUT`, except that a package whose tests exceed it without any
+  mutant gets up to 4× it. `off` disables it; the coverage, baseline, and `--detect-equivalent` runs are never capped.
+- `WORKERS` — passed as `--workers`. The cap bounds one worker, not their sum, so the default is `memory / cap − 1`
+  (at least 1, at most one per CPU), where memory is the lowest of `MemTotal` and the cgroup v2 `memory.max` of the
+  process's cgroup and every ancestor it can see, rounded to whole GiB (a limit above the cgroup namespace root, or a
+  cgroup v1 limit, is invisible). That leaves one cap's worth for the uncapped runs; it is a sizing rule, not a
+  guarantee, since the 4× relaxation can exceed it. It gives three workers in the agent VM (`MemTotal` about 7.8 GiB) and one per CPU on a host
+  or CI runner with enough memory, and is empty (gomutants' one per CPU) when `MEMORY_CAP` is not whole GiB or the
+  memory is unreadable (macOS). The measured VM result is in `guides/mutation-testing.md`.
 - `--detect-equivalent` is always on.
 
 The target fails loud when `SINCE` resolves empty and `FULL` is unset, rather than silently widening to the full run.
@@ -75,8 +88,8 @@ Facts the design leans on:
   this VM's Go 1.27.1).
 - **`--changed-since <ref>`** runs `git diff --unified=0 --merge-base <ref>` and keeps only mutants on added/modified
   lines. It includes uncommitted edits to tracked files; a **new** file is invisible to the diff until `git add`ed.
-  (The flag name is `--changed-since` in the pinned v0.7.3 — an earlier draft of this spec and the survey said `-n`,
-  which v0.7.3 rejects; verified by running the pinned tool.)
+  (The flag name is `--changed-since` in the pinned v0.7.4 — an earlier draft of this spec and the survey said `-n`,
+  which v0.7.4 rejects; verified by running the pinned tool.)
 - **`-detect-equivalent`** recompiles each survivor and marks it `EQUIVALENT` when the assembly is byte-identical to the
   original (trivial compiler equivalence). Enabled by default in the target. `EQUIVALENT` mutants drop out of the efficacy
   denominator, so they need no record.

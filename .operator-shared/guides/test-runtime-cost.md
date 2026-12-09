@@ -1,23 +1,31 @@
 ---
-description: Where `go test ./...` wall time actually goes (test-binary linking, not test bodies), how the unit and integration suites drop the SDK's ~36 MB embedded native library, and the per-package timeout seams that decide failure latency.
+description: Where `go test ./...` wall time actually goes — a fixed test-binary link cost plus the script suites that now set the test phase — how the unit and integration suites drop the SDK's ~36 MB embedded native library, and the per-package timeout seams that decide failure latency.
 read_if: Trying to speed up `go test`/`make test`, investigating a slow or hanging test run, adding a polling/wait seam or a `TestMain`, adding a real-SDK test, or deciding whether a test may consume a production timeout budget.
 ---
 
 # Test runtime cost
 
-## The run is build-bound, not test-bound
+## Build cost and test-body cost
 
-`go test ./...` spends most of its wall time building and starting test binaries, not running test bodies.
+`go test ./...` always relinks its test binaries (see below), so a warm run pays a large fixed build-and-start
+cost. The script harnesses are the test-body exception: `test/scripts` (~18 s) and `test/msb/driver` (~6 s) run
+long enough to set the test phase, and unlike the `internal/` packages their cost does not hide behind another
+package's.
 
-Measured on 2026-10-24 (16-core VM, warm `GOCACHE`, `-count=1`):
+Measured on 2026-12-07 (shared 16-core dev VM, load average ~9, warm `GOCACHE`, `-count=1`, after the
+script-suite fixes below):
+
+- Full run: ~48 s wall.
+- Compile-and-start only (`go test -count=1 -run '^$' ./...`): ~25 s wall.
+
+The ~20 s gap is almost entirely `test/scripts` plus `test/msb/driver`; the shared load inflates the build wall,
+and an idle host falls back toward the earlier baseline. Measured 2026-10-24 (16-core VM, same conditions):
 
 - Full run: ~12 s wall, ~55 s user + ~31 s sys.
-- Compile-and-start only (`go test -count=1 -run '^$' ./...`): ~10 s wall, ~49 s user + ~24 s sys.
+- Compile-and-start only: ~10 s wall, ~49 s user + ~24 s sys.
 
-The gap is ~1-2 s. Optimizing test bodies alone can therefore move wall time only marginally; the lever with
-real headroom is the build/link step. (On a loaded host the absolute numbers are larger and the ratio shifts, but
-the split holds: a 2026-11-07 re-measurement on a shared 16-core VM saw compile-and-start roughly equal the full
-run, with test bodies adding only a few seconds.)
+A 2026-11-07 re-measurement on a shared VM saw the same few-seconds gap. That split held until the Go
+`test/scripts` migration: it is now a test-body cost, not a build cost, and the levers below target it.
 
 `make test-uncached` is `make test` plus `-count=1`, so it re-runs every test rather than returning Go's cached
 result — the target to use when measuring or profiling test bodies. A second `make test` on an unchanged tree is
@@ -73,19 +81,21 @@ the binary size and the ~1.3 GB/run of writes are what drop.
 
 ## Test-body hotspots
 
-Wall time is build-bound (above), and test bodies add only a few seconds; the
-packages run in parallel, so an individual package's cost rarely reaches the
-critical path. The numbers below are per-package test-binary time (min of 3,
-`-count=1`, warm `GOCACHE`) on a 16-core VM, after the timing-seam work. The host
-is shared with other agents, so absolute wall times swing with load; treat them
-as relative.
+Wall time is build-bound (above), and test bodies add only a few seconds in the
+`internal/` packages; the packages run in parallel, so an individual package's
+cost rarely reaches the critical path. The exception is the two large script
+suites, which now dominate the test phase. The numbers below are per-package
+test-binary time (`-count=1`, warm `GOCACHE`) measured 2026-12-07 on a shared
+16-core dev VM. The host is shared with other agents, so absolute wall times
+swing with load; treat them as relative.
 
 | package | test body | dominant cost |
 |---|---|---|
+| `test/scripts` | ~18 s | the parallel shell-script harnesses: `TestDeadcode`'s one-off `go build` (~5 s), the `TestCleanupMergedBranches`/`TestCIGuards` fixture waves, and the KvmGuest cases (parallel since 2026-12-07, one still waits a 5 s lease poll) |
+| `internal/testutil` | ~7 s | the production-closure gates' `go list -deps` (memoized, ~2.4 s for the first CLI closure) and the module-wide contract scans |
+| `test/msb/driver` | ~6 s | many 0.1–0.5 s PTY subprocess tests, and the two `TestQuitUntilMarkerStopsTapping…` dwells (~1 s each, now parallel); the pty stall tests cap their bound at 100 ms |
 | `cmd/agents-sandbox` | ~0.8 s | 300+ small tests; per-`Execute()` preflight, now dominated by `viperconfig.NewResolver` and `t.TempDir` cleanup |
-| `internal/testutil` | ~0.9 s | four module-wide contract scans (below) |
 | `internal/opener` | ~0.5 s | `TestForwarderKeepsReusedListenerWhenEarlierCallbackReturns` waits 150 ms for a wrong close to manifest |
-| `test/msb/driver` | ~0.5 s | deliberate pty timeout waits (`Session.WaitForTUI`/`Session.WaitForMarker`/`Session.WaitSettled`) |
 | `internal/sandbox/prepare` | ~0.4 s | many small tests, none over 0.1 s |
 | `internal/sandbox/image` | ~0.4 s | `TestHostOpenerShimTimesOutWithoutLauncher` (real shim subprocess, 0.1 s timeout) |
 | `internal/sandbox/state` | ~0.2 s | `TestCountActiveClients_AcquireVsCountRace` filesystem loop |
@@ -102,6 +112,12 @@ The four `internal/testutil` contract tests (`TestUntaggedTestsExecuteNoAmbientT
 walk, the read, and the parse each happen once (~0.9 s). A new contract gate must go through those helpers, not a
 fresh `filepath.WalkDir`.
 
+The production-closure gates (`TestProductionCodeLaunchesNoUnsanctionedHostCommand`,
+`TestProductionClosureLinksNoTesting`, `TestDriverClosureLinksNoTesting`) each shell out to `go list -deps`, which
+costs ~2.4 s warm. `productionClosure` memoizes by `(root, package)` in `productionClosureCache`, so the two CLI
+checks share one call and only the driver's closure is a second. A new closure gate must use `productionClosure`,
+not its own `exec.Command("go", "list", …)`.
+
 `cmd/agents-sandbox`'s per-test cost was the root preflight: every `Execute()` resolved the project identity
 (`git.ResolveIdentity`, ~23% of the package) and the config mock re-ran `os.MkdirAll` on every accessor call
 (`configpaths.ensureMockConfigDirectory`, ~10%). Both are gone: the mock remembers the directories it created
@@ -112,11 +128,14 @@ separately; it returns the real identity, so the config-slug assertions keep the
 `git.ResolveIdentity`. Remaining cmd cost is `NewResolver` (~17%) — real config assembly the config tests depend on —
 and `t.TempDir` cleanup, neither worth removing.
 
-There is no `t.Parallel()` in the default unit suite. It is not absent by oversight:
-`configpaths.WithMockConfigPaths` uses `t.Setenv`, and the `InstallFailFast*`/`Get` seams are
-process-global, so within-package parallelism is precluded by the same design that makes the
-fail-fast defaults work. The host-only tiers use it where their shared state allows: the integration
-image-build subtests, and the harness subtests (each with its own prepared HOME tree).
+Within-package parallelism is where a package's shared state allows it: `configpaths.WithMockConfigPaths` uses
+`t.Setenv`, and the `InstallFailFast*`/`Get` seams are process-global, so the `internal/` packages that rely on
+those stay serial. The script harnesses are the exception. `test/scripts` gives every case its own temp dir and an
+explicit child environment, so the whole package runs `t.Parallel()` (including the KvmGuest cases, which must not
+stay serial: they used to spend ~11 s before the parallel batch even started); the one case there that swaps
+`os.Args` (`TestDispatchReturnsMinusOneWhenNotAFake`) stays serial. `test/msb/driver` parallelizes only its two
+independent quit-dwell subtests. The docker/VM-dependent tiers use it where their shared state allows: the
+integration image-build subtests, and the harness subtests (each with its own prepared HOME tree).
 
 ## Timeout seams and failure latency
 
@@ -159,20 +178,40 @@ with a stack dump instead of blocking for Go's default 10 minutes per package.
 - **Give a timing test a clock seam, not a real sleep** (done for `notify.Watch` via `watchClock`, and
   `opener.CallbackForwarder` via `forwardTimer`/`newForwardTimer`). A test that proved a dwell by sleeping now drives
   the seam: notify's backoff test fell from ~1.3 s to <0.05 s. Prefer channel synchronization where the test only
-  needs the signal; reach for a seam when the dwell itself is the assertion. This also removes a
-  `specs/test-isolation.md` "wall-clock waits" residual.
+  needs the signal; reach for a seam when the dwell itself is the assertion. When the dwell is the assertion but
+  the cases are independent, overlap them with `t.Parallel` on the sibling subtests (done for the driver's two
+  quit-dwell cases) instead of shortening the dwell. This also removes a `specs/test-isolation.md` "wall-clock
+  waits" residual.
 - **Keep a timeout-path test's timeout just above its poll interval** (done: pty waits 50–100 ms, the opener shim
   0.1 s). A timeout only needs to be long enough to elapse.
+- **Give a production write bound a named default and a var a stall test can shorten** (done:
+  `ptyWriteTimeoutDefault`/`ptyWriteTimeout`, shortened per test by `shortenPTYWriteTimeout`). Four stall tests each
+  waited the production 5 s bound out; at 100 ms they cost the driver package ~0.2 s instead of ~20 s. Shorten it
+  in the test that waits it, with `t.Cleanup` restoring the original, not in `TestMain` — that leaves the
+  production value visible and scopes the change to the stall cases, matching `spinnerInterval` and
+  `waitQuiescentPollInterval`. Because the tests shorten it, nothing else fails if the default drifts, so pin the
+  literal in one test (`TestPTYWriteTimeoutDefaultsToFiveSeconds`, as pruning pins `autoPruneDefaultThreshold`):
+  compare the var production reads as well as the constant, since an initializer is not the constant's value, and
+  never let that test run in parallel with a shortening one.
+- **Parallelize a migrated shell harness's serial cases** (done: the `test/scripts` KvmGuest cases). Every other
+  case in that package already ran `t.Parallel`; the KvmGuest group ran first, serially, for ~11 s. Each case owns
+  a `t.TempDir` and an explicit child environment (no `t.Setenv`/`os.Chdir` in the package), so they belong in the
+  parallel wave.
+- **Memoize a subprocess closure lookup** (done: `productionClosure` in `internal/testutil`). Three gates ran
+  `go list -deps` (~2.4 s warm each); two ask for the same CLI closure. A `(root, package)` memo cuts the package
+  by ~2 s. The next closure gate must use `productionClosure`. Pin the memo with fixture modules as well as the real
+  ones: two roots and two packages in one root must answer separately, which a key that drops either part would not.
 - **Memoize a per-test-constant lookup behind a seam** (done for the cmd preflight identity). A value that only
   depends on the working directory was recomputed on every `Execute()`; a `resolveIdentity` seam plus a cwd-keyed memo
   in `TestMain` computes it once per directory (~23% of the package). Key the memo on the resolved path when the
   caller passes `"."`, or every chdir fixture collapses into one entry. The same shape works for the config mock's
   directory creation (`mockConfigPaths.ensureDir`), which makes each mock dir once instead of per accessor call.
 
-## Host-only tiers (test-integration, test-msb)
+## Docker/VM-dependent tiers (test-integration, test-msb)
 
 The `integration` and `msb` tiers are a different cost shape from the unit suite: they are
-dominated by real docker builds and real VM/image operations, not by Go linking.
+dominated by real docker builds and real VM/image operations, not by Go linking. The `msb` suite
+runs on a KVM host or in a nested-virt development VM.
 
 Baseline measured on 2026-11-07 (shared 16-core host, warm caches, before the 2026-11-07
 host-tier changes below):
@@ -213,9 +252,10 @@ Two structural costs dominate, neither visible from the call sites:
 
 Both tiers run their independent stages with small bounded concurrency: `t.Parallel` on the
 integration build subtests (the `INTEGRATION_PARALLEL` knob), and in `test-msb` a small internal
-image-prebuild pool plus a number of parallel harness subtests sized to the host's **free memory**
-(`driver.HarnessConcurrencyFor`: 1.5 GiB working-set VMs after a 2 GiB host reserve; `AGENTS_SANDBOX_MSB_PARALLEL`/`MSB_PARALLEL`
-overrides it). Each smoke run boots its VM at `--memory 2G` rather than the launcher's 4 GiB default; the count uses
+image-prebuild pool plus a number of parallel harness subtests admitted by a memory-gated pool
+(`driver.SlotPool`): the limit is `driver.HarnessConcurrencyFor` (1.5 GiB working-set VMs after a 2 GiB host reserve;
+`AGENTS_SANDBOX_MSB_PARALLEL`/`MSB_PARALLEL` overrides it), and each grant re-checks the host's free memory, so the
+limit is an upper bound and a host whose memory tightens runs fewer harnesses at once. Each smoke run boots its VM at `--memory 2G` rather than the launcher's 4 GiB default; the count uses
 a working-set estimate, not that ceiling, because a guest allocates only the pages it touches.
 Each harness gets its own prepared HOME tree (`driver.PrepareHome`), so overlapping harnesses never share a
 home. Both tiers stay serial across their top-level tests — a top-level case mutates the process-global

@@ -33,7 +33,7 @@ var startObservation = channel.StartObservation
 
 // recordLearnSession records a learning session in state. A seam so a test can
 // drive the record failure branches without corrupting a real state file.
-var recordLearnSession = state.RecordLearnSession
+var recordLearnSession = RecordSession
 
 // Run owns one session's observation: the channel (nil when passive), the
 // pre-overlay base policy, the captured home-volume path, the baseline manifest,

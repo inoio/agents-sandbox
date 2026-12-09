@@ -133,11 +133,15 @@ dispatch one (`gh workflow run fuzz.yml -f fuzztime=15m`) and wait for it. It ru
 fuzzed parsers, needs no VM or docker, and nothing is gated on it: a red run means a crasher to fix and commit as a
 corpus seed before tagging.
 
-`make test-integration` and `make test-msb` are host-only steps. The integration suite builds a real
-runner image and needs a normal host docker daemon (microsandbox's egress-inspection CA breaks
-in-image downloads, so it does not run inside the agents-sandbox VM); the `test-msb` harness smoke
-suite starts every agent to its TUI in a real VM and needs KVM, a docker daemon, and network. Run both
-on the host; the tag-triggered CI runs the integration suite before the release job.
+`make test-integration` and `make test-msb` exercise real docker and VMs. Inside the intercepted agents-sandbox VM the
+integration build can fail certificate verification: the test build requests (`testBuildRequest`) carry no CA bundle, so
+the tool-stage HTTPS installs trust no interception CA, and a project body's HTTPS downloads (the Fedora `dnf` fixtures)
+are not covered by the launcher's tool-stage-only trust. Run `make test-integration` outside the intercepted VM — on the
+host, or in a guest via `REPO_BRANCH=<branch> make kvm-sync && KVM_RUN='make test-integration' make kvm-run`, where the
+sync pulls committed work from `REPO_BRANCH` (default `main`) into the guest (see `.operator-shared/guides/kvm-guest.md`).
+The `test-msb` harness smoke suite starts every agent to its TUI in a real VM and needs KVM, a docker daemon, and network
+and runs in a nested-virt VM too (`make test-msb-in-vm`); the tag-triggered CI runs the integration suite before the
+release job.
 
 The advisory `mutation` workflow already sweeps each code change at merge time, so a release-time
 sweep is optional. Run `make mutation` only when you want a cross-PR view; it is never a gate. By
@@ -148,7 +152,7 @@ debt, not a release blocker. If you do strengthen tests, that is the one write i
 reaches a remote until step 5.
 
 Completion: `make check` green, `make test-hermetic` green on `main` (noted as expected-red on an older
-line), the last `main` fuzz run green, and the host-only integration and harness-smoke steps run or noted
+line), the last `main` fuzz run green, and the real-docker integration and harness-smoke steps run or noted
 for the maintainer.
 
 ### 3. Choose a version

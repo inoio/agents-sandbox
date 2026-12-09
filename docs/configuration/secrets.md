@@ -64,6 +64,14 @@ TRUSTED_KEY:
 
 An empty `value` is valid and will be passed through unchanged.
 
+> **Warning:** `allow_any_host_dangerous` still works but is deprecated and eligible for removal in 0.10.0. Declare
+> `host`/`hosts` explicitly and remove the field: the warning continues for as long as the field is set, whatever hosts
+> are declared. `agents-sandbox config harden` drops the field from a per-slug user secret in place and moves a secret in
+> the project scope to the per-slug user scope without it, keeping a custom `placeholder` either way; a secret in the
+> generic user scope (the top-level `env.secret.yaml`), and a secret that declares no hosts, are reported rather than
+> rewritten. Harden also leaves a secret with an empty `value` untouched and reports it, so remove the field from that
+> secret by hand.
+
 ## Precedence
 
 Secrets are read from three scopes — generic user, per-slug user, and project — and files are merged from lowest to
@@ -183,9 +191,11 @@ what that application needs. The helper's own messages say `sh msb-trust.sh …`
 save the script next to your code, so translate the name to `msb-trust` when you follow them. The
 [Java recipe]({% link recipes/java-ca-trust.md %}) has the full setup and the import every VM boot needs.
 
-Two things the helper does not cover. Containers built inside the VM have their own root store, so a `docker build` that
-downloads over HTTPS fails certificate verification; see the
-[docker CA recipe]({% link recipes/docker-ca-trust.md %}). Applications with a bundled trust store also have to be
+Two things the helper does not cover. Containers built inside the VM have their own root store, so a `docker build` you
+run that downloads over HTTPS fails certificate verification. The launcher's own runner-image build auto-trusts the
+sandbox CA in its tool stages only, so the trust is not installed in the final image; a `RUN` in your project
+Dockerfile's body needs the [docker CA recipe]({% link recipes/docker-ca-trust.md %}). Applications with a bundled trust
+store also have to be
 configured individually.
 
 ## OpenCode authentication

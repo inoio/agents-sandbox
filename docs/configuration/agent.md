@@ -16,7 +16,6 @@ config key or the `AGENTS_SANDBOX_AGENT` environment variable.
 
 These agents ship as built-in profiles:
 
-- **`opencode`** — daemon-based, with serve/attach, worktree sessions, and GitHub-release upgrade checks.
 - **`opencode2`** (default) — opencode 2 (beta), installed from its upstream installer (`https://opencode.ai/v2/install`); the
   opencode update API's `latest` channel is used for upgrade checks and unpinned builds. Daemon-based with serve/attach, worktree sessions. It owns its own launcher
   config namespace
@@ -79,12 +78,16 @@ These agents ship as built-in profiles:
   upgrades itself, and it uses the system trust store (`VIBE_ENABLE_SYSTEM_TRUST_STORE=true`), which carries the
   sandbox's TLS-interception CA, so secret substitution works. The install is about 585 MB.
 
-> **Experimental agents:** `opencode`, `opencode2`, and `pi` are the tested agents. Every other built-in
-> profile is **experimental** — not well tested with agents-sandbox.
+> **Deprecated profiles:** `opencode` (v1) is deprecated — use `opencode2`. It stays selectable and prints a warning
+> until its removal, which may occur in 0.9.0 or later (see [Deprecations]({% link deprecations.md %})). It is not
+> experimental.
+
+> **Experimental agents:** `opencode2` and `pi` are the tested agents. Every other built-in
+> profile except the deprecated `opencode` is **experimental** — not well tested with agents-sandbox.
 > The launcher prints a notice when an experimental agent is selected.
 
 `--worktree` and `--serve-only` are rejected for every agent other than opencode and opencode2 (they run no daemon); they run through the
-interactive TUI instead. Passing an unsupported `--agent` name reports the valid names in its error message.
+interactive TUI instead. Passing an unsupported `--agent` name reports the advertised (non-deprecated) names in its error message.
 
 > **Note:** opencode2 server auth — v2's `serve` requires HTTP basic auth on every `/api/*` route and would otherwise generate a
 > random password the launcher cannot know. The runner image therefore bakes a fixed `OPENCODE_SERVER_PASSWORD`, and the
@@ -168,6 +171,9 @@ agent config directories (generic user, per-slug user, project), and written to 
 Matching files are parsed and **deep-merged** into one config document. The generic user directory is merged first, then
 the per-slug user directory, then the project directory; within each directory files are merged in alphabetical order,
 so later files override earlier ones.
+JSON-family snippets keep their object member order, which matters for opencode's `permission` object, where the last matching rule wins. A
+key that a later file sets again moves after the earlier file's other keys, and a later file's new keys follow in that
+file's order, so a later file overrides a rule the way opencode 2.x (`opencode2`) does when it layers its own config files.
 Snippet parsing supports JSON, JSONC, JSON5, YAML, and TOML, chosen by file extension (YAML only applies to agents whose
 pattern includes YAML extensions, e.g. a pattern like `pi-*.{json,yaml}`). The merged config is written as TOML when the
 agent's VM config path ends in `.toml` (codex, kimi-code, grok-build, mistral-vibe), as YAML when it ends in `.yaml`/`.yml` (hermes, oh-my-pi, goose), and as JSON otherwise.
@@ -240,8 +246,9 @@ with `AGENTS_SANDBOX_EXPERIMENTAL_LEARN_MODE=true` or `experimental.learn-mode: 
 
 The drop-in copy is scoped to the agent's settings and, for opencode, its credential file. Runtime state is not copied:
 
-- **opencode** — `~/.config/opencode/**` (excluding `node_modules/`, `package*.json`, and `.gitignore`) plus
-  `~/.local/share/opencode/auth.json`. `node_modules/` is not copied because packages built on your machine do not
+- **opencode** — `~/.config/opencode/**` (excluding `node_modules/`, `package*.json`, `.gitignore`, and
+  `service.json`, which holds the password of an `opencode serve --service` on the host; every run removes it from
+  the VM unless a `home:` entry or the config-dir mirror provides it) plus `~/.local/share/opencode/auth.json`. `node_modules/` is not copied because packages built on your machine do not
   run reliably in the Linux VM. When `~/.config/opencode/package.json` lists `dependencies`, `agents-sandbox run`
   warns that plugins importing them will not load; install them inside the VM as described in
   [Install Opencode Plugin Dependencies]({% link recipes/opencode-plugin-dependencies.md %}).

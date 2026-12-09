@@ -43,10 +43,14 @@ When working on `/workspace/main` worktree, don't commit/revert/stash etc yourse
 by other agents/humans. Always ask the user how to finalize the session. When starting real work, move off of the main
 checkout into a dedicated worktree.
 
+Landing a PR — reviewer rounds, stacked PRs, the merge queue: use `.agents/skills/handle-pr-feedback`; the
+mechanics are in `.operator-shared/guides/github-pr-workflow.md` and the reviewer rounds in
+`.operator-shared/guides/ai-code-review.md`.
+
 ## Development environment
 
-Installed CLI tools, and the VM's standing limitations (remote git over SSH, CI trigger behavior on
-a conflicted PR, TLS interception during image builds): see
+Installed CLI tools, the in-sandbox `msb` suite path, and the VM's standing limitations (remote git
+over SSH, CI trigger behavior on a conflicted PR): see
 `.operator-shared/guides/dev-environment.md`.
 
 Don't install additional tools yourself without permission.
@@ -56,8 +60,10 @@ Don't install additional tools yourself without permission.
 (see .agents-sandbox/Dockerfile)
 
 - go, gofmt, golangci-lint, gcc (for CGO), zig (for cross-compilation), shellcheck (the `make shellcheck` gate)
-- msb (microsandbox cli) - since /dev/kvm is not functional in the VM, you can't actually start VMs yourself. Must be
-  tested manually by the user, unless you run on the host (see Development)
+- msb (microsandbox cli) — with `nested-virt` enabled (the dev VM config sets it), the launcher opens
+  `/dev/kvm` to the sandbox user at boot, so you can start real VMs and run the `msb` suites
+  in-sandbox. Nested guests are slower; without host nesting support, run them on the host (the KVM
+  guest is an alternative when you want them outside the sandbox, but it also needs nesting)
 - docker
 
 Common development commands (run from the Go module root):
@@ -71,9 +77,16 @@ Common development commands (run from the Go module root):
   at a time, `CHECK_PROGRESS=1`/`0` forces the status line). Execute `make check` when finalizing work; if
   it reports unformatted files, run `make fmt` to fix them. `make verify` adds `test-race`, `vulncheck`,
   and `deadcode` to the heavy set.
-- `make check-local-changes` / `make check-branch-changes` — a fast inner loop while iterating:
+- `make check-local-changes` / `make check-branch-changes` — a fast inner loop between edits:
   run only the targets a change can affect — the `make check` gate targets plus the selectable-only
-  `*-test` harnesses (the map lives in `scripts/changed-targets.sh`). Use `make check` before finalizing.
+  `*-test` harnesses (the map lives in `scripts/changed-targets.sh`). Lint is scoped there to the
+  packages the diff touches (`lint-changed`); `make check` and CI keep the full-module `lint`. It pays
+  only when the edit loop runs after it: skip it when `make check` follows closely (typically the
+  finalize step), because it repeats most of the gate. Its one addition over `make check` is the
+  changelog presence check
+  (`changelog-presence`, which `make check` does not run): use `make changelog-presence MODE=branch` as
+  soon as the branch holds commits, since the bare form (`MODE=local`) inspects only the uncommitted tree
+  against `HEAD` and passes with nothing uncommitted to look at.
 - `go run ./cmd/agents-sandbox --dry-run` — build and run locally without producing a binary or starting interactively
   (skips launching the agent)
 - `make test`/`go test ./...` — run all tests. `make test` passes `-tags microsandbox_ffi_path`, which keeps the
@@ -86,12 +99,21 @@ Common development commands (run from the Go module root):
 - `make compile-all` — compile every test binary including `integration`-tagged files without a docker daemon (catches
   tagged-only compile regressions; run by CI on every PR). Its `-run='^$'` output reads `[no tests to run]` for every
   package — that is compile-only, not skipped tests.
-- `make test-msb` — run the `msb`-tagged harness smoke tests, which start every registered harness to its full-screen
-  TUI in a real microsandbox VM, reusing a standing microsandbox home so images and layers are cached between runs.
-  `make test-msb-cold` runs the same suite on a fresh home and removes the runner images it built. Host-only (needs KVM,
-  a docker daemon, and network) and excluded from `make check`/`make test` via the `msb` build tag; `make compile-all`
-  still compiles it. Run one (or a single test via
-  `CGO_ENABLED=1 go test -tags msb -run <Test> ./internal/sandbox/msb/`) whenever you are on the host.
+- `make test-msb` — run the `msb`-tagged harness smoke tests and the real-client `msb` tests, which start every
+  registered harness to its full-screen TUI in a real microsandbox VM, reusing a standing microsandbox home so images
+  and layers are cached between runs. `make test-msb-startup` runs only the smoke tests, `make test-msb-sdk` only the
+  `internal/sandbox/msb` client tests, and `make test-msb-cold`/`make test-msb-startup-cold` run on a fresh home and
+  remove the runner images they built. They need KVM, a docker daemon, and network, and run on a KVM host or in this VM
+  when `nested-virt` is enabled. A target selects only the suite and the cache; the nested-guest tuning comes from
+  `AGENTS_SANDBOX_MSB_*` in the environment (this VM's `.agents-sandbox/env` carries it, a host run leaves it unset), and
+  every msb make target takes one per-checkout lock so a host run and an in-sandbox run cannot contend. A direct
+  `go test -tags msb` run bypasses the lock. The launcher bakes the values into a VM at creation from its
+  project config, which in this bare layout is the bare root's `.agents-sandbox/env` (a symlink to the `config`
+  worktree's copy, not a worktree-local file): put them there first, then recreate a dev VM created before the
+  `AGENTS_SANDBOX_MSB_*` env change, ending any other attached client first since the launcher then prompts and its
+  default keeps the current VM; recreating one while the file lacks them still boots with host defaults. Excluded from
+  `make check`/`make test` via the `msb` build tag; `make compile-all` still compiles it. Run one (or a single test via
+  `CGO_ENABLED=1 go test -tags msb -run <Test> ./internal/sandbox/msb/`).
 - `make lint`/`golangci-lint run` — run the linter over the `integration`, `msb`, and `microsandbox_ffi_path`
   build-tagged files too. ALWAYS use! DON'T use `go vet`!
 - `make shellcheck` — lint every tracked shell script (`git ls-files '*.sh'`) with shellcheck

@@ -1,6 +1,7 @@
 ---
 description: Contract for the `msb`-tagged harness smoke tests that start every registered harness to its TUI in a real microsandbox VM (readiness by alternate-screen marker, a startup-line marker, or a settled wait; optional seeded home files, via the isolated home or the launcher config's `home:` manifest), the per-harness isolated home tree with a shared microsandbox image cache, the parallel subtests sized to the host's free memory and the bounded image prebuild, the smaller per-VM memory cap, the reusable-root escape hatch, and the isolation that keeps them off the developer's existing agents-sandbox state.
-read_if: Adding or changing the harness smoke tests, the `msb` build tag, `make test-msb`/`make test-msb-cold` or
+read_if: Adding or changing the harness smoke tests, the `msb` build tag, the `test-msb*` targets,
+  `AGENTS_SANDBOX_MSB_*` or
   `AGENTS_SANDBOX_SMOKE_ROOT`, the harness quit-press table, the readiness signals, ceilings or timeout factor, the
   pty session (`Session.Write`/`TapUntilMarker`/`QuitUntilMarker`), the per-harness home split or how the harnesses' concurrency is
   bounded, or when a harness's TUI startup or quit behavior changes.
@@ -12,13 +13,13 @@ read_if: Adding or changing the harness smoke tests, the `msb` build tag, `make 
 
 Harness support can break without any test noticing. `opencode2` did: its `DaemonProvider.DaemonHealthCmd`
 sent no credentials, v2's `serve` answers every `/api/*` route with `401` when unauthenticated, and
-`ensureDaemon` (`internal/sandbox/vm/daemon.go`) polled to its `daemonReadyTimeout` (60s) before failing. The
+`detached.EnsureDaemon` (`internal/sandbox/detached/daemon.go`) polled to its `daemonReadyTimeout` (60s) before failing. The
 daemon was healthy; the launcher could not see it, and the user got "… did not become ready within 60s"
 instead of a TUI. See `specs/agents/opencode2.md` for the fix.
 
 No existing test could catch it:
 
-- Every `ensureDaemon` test stubs the health seam (`daemonHealthFunc` plus fake `DaemonProvider`s), so they only
+- Every `detached.EnsureDaemon` test stubs the health seam (`daemonHealthFunc` plus fake `DaemonProvider`s), so they only
   assert the profile matches the fake the test installed — never the shipped harness binary.
 - The `integration` tests build real images and run `docker run … --version` probes
   (`internal/sandbox/image/render_integration_test.go`); they never start a daemon or attach a client.
@@ -29,12 +30,23 @@ The same gap means a newly registered harness has no test that it starts at all.
 ## Contract
 
 **Tag and location.** The suite lives in package `test/msb/startup/` behind the build tag `msb` (a tag names the
-runtime it requires, as `integration` names a real docker daemon). `make test-msb` runs it, together with the
-`msb`-tagged real-client tests in `internal/sandbox/msb/` (`realstack_msb_test.go`); it is not part of
-`make check`, `make test`, or the default CI. The KVM guest's `make kvm-run` drives `make test-msb-in-vm`
-instead: the same suite with the two packages serialized (`go test -p 1`), each smoke VM's vCPUs capped, and the
-readiness/quit ceilings scaled (see Isolation). `make compile-all` compiles it (`-tags 'integration msb'`) so a
-tagged-only compile regression is caught on every PR.
+runtime it requires, as `integration` names a real docker daemon). The targets select the suite and the cache only:
+`make test-msb-startup` runs the startup package, `make test-msb-sdk` the `msb`-tagged real-client tests in
+`internal/sandbox/msb/` (`realstack_msb_test.go`), `make test-msb` both (serialized with `go test -p 1`), and the
+`-cold` variants on a fresh home. None is part of `make check`, `make test`, or the default CI. The suite runs on a
+KVM host, or in the development VM when `nested-virt` is enabled; the runner-image prebuild trusts the sandbox
+interception CA automatically, so no base-image patch is needed. The host-vs-sandbox tuning is owned by the
+environment, not by a target: `AGENTS_SANDBOX_MSB_PARALLEL`, `..._VM_CPUS`, `..._TIMEOUT_FACTOR`,
+`..._DOCKER_READY_TIMEOUT`, and `..._DAEMON_READY_TIMEOUT` come from the dev VM's `.agents-sandbox/env` and are
+exported by the hosted workflow, while a host run leaves them unset and keeps the memory-derived limit. The
+launcher reads the project config, which in the bare layout is the bare root's `.agents-sandbox/env` (a symlink to the
+`config` worktree's copy, not a worktree-local file), and bakes it into a VM at creation: put the values there first,
+then recreate a dev VM created before them, ending any other attached client first (the launcher then prompts and its
+default keeps the current VM). Recreating one while the file lacks the values still boots with host defaults.
+Every target runs under `scripts/with-run-lock.sh`, the shared per-checkout run lock (see
+[run-lock](run-lock.md)). The KVM guest's `make kvm-run`
+still drives `make test-msb-in-vm`, now a deprecated wrapper that sets the old nested preset and calls `make test-msb`.
+`make compile-all` compiles it (`-tags 'integration msb'`) so a tagged-only compile regression is caught on every PR.
 
 **Scope of the assertion.** For every name in `agent.Names()`, the suite starts the harness the way a user does
 (`agents-sandbox run --agent <name> --yes` under a pseudo-terminal, `github.com/creack/pty`) and asserts:
@@ -74,7 +86,7 @@ developer's config is provisioned.
 
 It proves "the harness reached its TUI", not "the client session is functional": a healthy daemon whose client
 renders a connection-error screen still passes. Daemon health itself is covered because the launcher blocks in
-`ensureDaemon` before any TUI, so a broken daemon fails the TUI-wait or assertion 3.
+`detached.EnsureDaemon` before any TUI, so a broken daemon fails the TUI-wait or assertion 3.
 
 **The docker-storage sibling.** The suite also runs the docker-storage smoke — the launcher's `shell` in a
 docker-enabled VM, asserting the in-VM dockerd uses fuse-overlayfs and can layered-build and run an image (#489) —
@@ -114,15 +126,16 @@ sleep — hermes' banner marker ends its wait as soon as the CLI is up. An alter
 marker wait (180s) instead.
 
 `AGENTS_SANDBOX_MSB_TIMEOUT_FACTOR` (a positive float, unset = 1) multiplies every readiness ceiling
-(`settledReadyTimeout`, `heavyweightReadyTimeout`, `driver.TuiReadyTimeout`) and `driver.QuitTimeout`, so the in-guest
-`make test-msb-in-vm` can give a nested guest's slower start and teardown a proportionally larger budget. It does
+(`settledReadyTimeout`, `heavyweightReadyTimeout`, `driver.TuiReadyTimeout`) and `driver.QuitTimeout`, so an
+in-sandbox run can give a nested guest's slower start and teardown a proportionally larger budget. It does
 not scale the quit press/retry cadence: those are tuned to qwen-code's sub-1.2s "press again" chaining window and
 a longer interval would stop the exit chaining. At the default 1 a host run is byte-for-byte unchanged.
 
 The ceilings are the only margin against CPU starvation, and that can come from outside the guest: a nested KVM
 guest shares the host's cores, so a busy host — or any concurrent guest `run`/`shell` that is not vCPU-capped
-(`--cpus`) — can make a harness miss its ceiling even when the suite runs alone. The in-guest
-`MSB_GUEST_TIMEOUT_FACTOR` default is 3 for this reason; `MSB_GUEST_VM_CPUS` (2) stays the per-VM cap. kimi-code
+(`--cpus`) — can make a harness miss its ceiling even when the suite runs alone. The dev VM's env sets
+`AGENTS_SANDBOX_MSB_TIMEOUT_FACTOR=3` for this margin and `AGENTS_SANDBOX_MSB_VM_CPUS=1` to stop each suite VM
+claiming every guest vCPU. kimi-code
 carries the tightest ceiling (no `ReadyTimeoutOverride`, so `settledReadyTimeout` × factor), so it is the first
 harness to miss when the box is loaded.
 
@@ -139,7 +152,8 @@ coverage.
 
 | harness | key | how it ends |
 | --- | --- | --- |
-| `opencode`, `opencode2` | `0x04` (Ctrl-D) | their documented `app_exit`; they leave once a tap lands after the TUI has finished coming up |
+| `opencode` | `0x04` (Ctrl-D) | its documented `app_exit`; it leaves once a tap lands after the TUI has finished coming up |
+| `opencode2` | `0x04` (Ctrl-D) | its documented `app.exit`; seeded (below) past the release-highlights dialog, which binds no exit key and otherwise swallows the taps |
 | `pi` | `0x04` (Ctrl-D) | documented `app.exit`; leaves on the first tap |
 | `oh-my-pi` | `0x04` (Ctrl-D) | documented `app.exit`, inherited from pi, which it forks; readied on its no-model startup warning |
 | `claude-code` | `0x03` (Ctrl-C) | seeded past its first-run onboarding (below), it lands on its prompt; repeated presses leave it — its screen announces "Press Ctrl-C again to exit", and three is what a user found; readied on its startup-splash marker |
@@ -174,7 +188,10 @@ the VM home independently of `ProvisionRules`. `claude-code` needs it: its first
 the `~/.claude/settings.json` the agent's rules copy. Current releases stop there at onboarding — a theme picker and a
 workspace-trust dialog — whose only quit key aborts the launch with exit 1, so no quit key could leave the subtest 0.
 The seed sets `hasCompletedOnboarding` and pre-trusts the guest working directory (the project dir is not a repository,
-so it binds at `/workspace`), so claude-code reaches its prompt, where repeated Ctrl-C exits 0.
+so it binds at `/workspace`), so claude-code reaches its prompt, where repeated Ctrl-C exits 0. `opencode2` seeds its CLI
+settings (`.config/opencode/cli.json`, `"highlights": false`) through the manifest too, so both the smoke test and a
+journey get them: a fresh home makes the first start after an update open the release-highlights dialog, whose modal
+keymap binds only Enter and the scrolling keys, so it swallows Ctrl-D and the prompt the journey types.
 
 **Tap until it goes, then assert the exit.** `driver.Quit` taps the harness's key in pairs until the process exits, for at most
 `driver.QuitTimeout` (15s), then asserts exit code 0. The two presses of a pair are one `driver.QuitPressInterval` (400ms) apart, so a
@@ -225,6 +242,13 @@ manual testing showed three presses leave it, so the exception is gone and every
 **Isolation (hard requirement).** The child never reads or writes the developer's existing agents-sandbox
 configuration or state. Each run creates one temp root, shared by all subtests, and:
 
+- The suite root — fresh or reused — is outside any Git repository. The per-project directories below it need distinct
+  path-derived identities; a root inside a checkout would make sibling projects share one runner-image tag and VM.
+  `driver.ResolveSuiteRoot` rejects a root inside a regular or bare repository before creating a reused root or building
+  images. The `projects/` directory must be a real non-Git directory, and each project entry a real directory that is
+  either outside any repository or the root of its own checkout with a real `.git` directory (the worktree journey's
+  project). The driver rejects symlinks, gitfiles, bare repositories, and enclosing repositories before build or
+  image-tag cleanup can follow them into host state.
 - the root is created under a **short base** — `smokeRootBaseDefault` (`/tmp`) or the `AGENTS_SANDBOX_MSB_ROOT_BASE`
   override — not the host's `TMPDIR`: microsandbox
   derives its sandbox control-socket path from the private home under `XDG_DATA_HOME` (`<root>/data/agents-sandbox/msb`)
@@ -240,14 +264,34 @@ configuration or state. Each run creates one temp root, shared by all subtests, 
   transactions lose all eight attempts fails with `database is locked` (#979). It is a workaround for the runtime's
   deferred transactions (superradcompany/microsandbox#2212, fix in #2213 there) and makes the contention rarer, since
   the work before a VM starts varies. Drop it once a runtime with that fix is pinned;
-- the per-harness subtests run **in parallel**, bounded by a semaphore sized from the host's **free memory**
-  (`driver.HarnessConcurrencyFor`: as many `driver.SmokeWorkingSetMiB` (1.5 GiB) VMs as fit after a fixed 2 GiB host reserve — the
-  host OS, docker, and the concurrently running `internal/sandbox/msb` test binary — never fewer than one). The
-  count is read via `sysinfo.AvailableMemoryMiB` (falling back to `TotalMemoryGiB`), and `AGENTS_SANDBOX_MSB_PARALLEL`
-  overrides it. It is enforced by the semaphore, not `-parallel`, so even a bare `go test -tags msb ./...` cannot
+- the per-harness subtests run **in parallel**, admitted by a memory-gated slot pool (`driver.SlotPool`) whose limit
+  is `driver.HarnessConcurrencyFor`: as many `driver.SmokeWorkingSetMiB` (1.5 GiB) VMs as fit after a fixed 2 GiB host
+  reserve — the host OS, docker, and the concurrently running `internal/sandbox/msb` test binary — never fewer than
+  one. The limit is how many harnesses would be *useful*; it is an upper bound, not a safety limit. Each subtest (and
+  each journey cell, via `runHarnessCell`) calls `(*driver.SlotPool).Acquire`, which re-reads the host's memory
+  (`sysinfo.AvailableMemoryMiB`, falling back to `TotalMemoryGiB`) and grants only while
+  `available − HarnessHostReserveMiB ≥ SmokeWorkingSetMiB × (granted+1)`, reserving a working set for every held slot as well
+  as the candidate: the sample already counts each running VM's current use, but a held VM may still grow toward its
+  working set, so the full set stays reserved for it and a host whose VMs sit well below their peak admits one fewer than
+  current use alone would allow — the safe direction. A host whose memory tightens mid-run (another process, a VM that grew
+  past its assumed working set) gets fewer concurrent harnesses instead of a VM started into an OOM, and on a quiet host
+  the limit wins and the run is unchanged. A host with no available figure (macOS reports none) falls back to total memory
+  and cannot see pressure there. A refusal is named (`driver.ErrMemoryGate`, with the
+  observed and needed MiB). With nothing held and no recent release, an `Acquire` refuses immediately — no release could free memory for
+  one VM. A release does not free memory at once, though: a smoke VM is created detached and outlives its launcher, and the runtime only
+  stops it after its idle timeout, or later still while the session reaper sees a client keep the VM busy, so the sample right after a release still counts the released VM. The pool therefore keeps sampling
+  for up to two `options.DefaultVMIdleTimeout` intervals (20 s) from the last release before refusing, so a teardown is not turned into an
+  admission failure; past that window it refuses with the same error, so a genuinely too-small host fails fast instead of waiting. When
+  harnesses are held, an `Acquire` that does not fit waits for a release, but while the reclaim window is open it also
+  resamples memory on the reclaim poll interval — the slot may have been released while the freed VM's pages are still
+  coming back, so recovering headroom grants without another release. It refuses with the same error once a 30-minute
+  budget expires, so a downward revision waits rather than oversubscribing and a wedged harness cannot
+  hang the pool. `AGENTS_SANDBOX_MSB_PARALLEL` overrides the limit (the dev VM's env pins it:
+  2 on the repo's 8 GiB config default, 6 on a 16 GiB VM), so the memory sizing applies to a host run that leaves it
+  unset. The pool bounds the VM count, not `-parallel`, so even a bare `go test -tags msb ./...` cannot
   start a VM per harness; each smoke run boots its VM at `--memory` `driver.SmokeMemorySpec()` (2 GiB) instead of the
-  launcher's 4 GiB default, and — when `AGENTS_SANDBOX_MSB_VM_CPUS` is set (the in-guest `make test-msb-in-vm`
-  sets it) — caps vCPUs with `--cpus`, because a project VM otherwise claims every host vCPU and parallel
+  launcher's 4 GiB default, and — when `AGENTS_SANDBOX_MSB_VM_CPUS` is set (the dev VM's env sets it) — caps vCPUs
+  with `--cpus`, because a project VM otherwise claims every host vCPU and parallel
   harnesses oversubscribe a nested guest. The working set, not the VM ceiling, sizes the count because a guest allocates only the
   pages it touches (virtio-mem); it tracks the heaviest harness (measured peaks under 0.5 GiB for pi, over 1 GiB for
   opencode2), so sizing on the lightest would oversubscribe the host. Each harness gets its own home base
@@ -270,7 +314,7 @@ configuration or state. Each run creates one temp root, shared by all subtests, 
   otherwise hide the active context `docker.RealClient()` resolved in the parent;
 - the launcher readiness-timeout overrides reach the child through the suite's **own namespace**, not the
   launcher's: `AGENTS_SANDBOX_MSB_DOCKER_READY_TIMEOUT` / `AGENTS_SANDBOX_MSB_DAEMON_READY_TIMEOUT` (set by the
-  in-guest `make test-msb-in-vm`) are rewritten to `AGENTS_SANDBOX_DOCKER_READY_TIMEOUT` /
+  dev VM's env) are rewritten to `AGENTS_SANDBOX_DOCKER_READY_TIMEOUT` /
   `AGENTS_SANDBOX_DAEMON_READY_TIMEOUT` in the child env. A host that happens to export the launcher's variable
   still has it dropped by the allowlist, so only the suite's opt-in crosses;
 - the **prebuild** env additionally carries the environment's GitHub API token when one is set (`driver.WithGitHubToken`,
@@ -307,6 +351,9 @@ The isolated data home forces microsandbox to install its private runtime and bu
 image on first run; that cost is paid once per run, during the image prebuild rather than inside any harness's
 TUI window. The prebuild builds each image in its own project dir, up to `prebuildConcurrency` (2) at a time,
 because the stage is dominated by the multi-GB `docker save | msb ImageLoad` transfer, which contends on disk.
+Each image build carries its own `prebuildImageTimeout` (30 minutes) under a cancel-only parent context, so an
+image that outlives its budget fails alone — naming its agent and project — instead of spending a shared deadline
+that kills every image after it.
 Once every build succeeded, the prebuild also **primes the runner-image cache**
 (`image.RefreshRunnerImages` in the suite's microsandbox home, `driver.primeSuiteImageCache`): the launcher runs
 that one-time post-crossing refresh before its first sandbox-creating command, and on a cold root it takes ~74s —
@@ -363,6 +410,13 @@ sandbox sweep stays separate because it needs
 the binary and a reachable docker daemon, and the reuse lock is released after it (cleanups run LIFO), so a
 waiting run only proceeds once the sweep sharing the root is done.
 
+**Per-checkout run lock.** Every msb make target's recipe runs through `scripts/with-run-lock.sh`, the shared lock
+that also serializes `make mutation` and `make test-integration` (see [run-lock](run-lock.md) for the path resolution,
+`RUN_LOCK*` variables, refusal/stale/release behaviour, and why the CPU-only targets stay outside it). It is a
+different level from the root lock above: the root lock serializes runs that share one `AGENTS_SANDBOX_SMOKE_ROOT`,
+while the per-checkout lock stops a host run and an in-sandbox run from starting VMs at the same time, which would
+otherwise oversubscribe the host's KVM and memory invisibly.
+
 ## Non-goals
 
 - TUI content or behaviour beyond reaching the full-screen TUI and leaving it on its quit key.
@@ -372,7 +426,7 @@ waiting run only proceeds once the sweep sharing the root is done.
 - Agent version resolution, the upgrade prompt, or the image build.
 - Running on every PR. The suite needs KVM, docker, and network, so it stays off the merge path; a nightly (and manually
   dispatched) GitHub-hosted job runs it as a best-effort acceptance tier (`.github/workflows/msb.yml`, `make
-  test-msb-in-vm`). GitHub-hosted x64 Linux runners expose `/dev/kvm` only through unsupported nested virtualization, and
+  test-msb`). GitHub-hosted x64 Linux runners expose `/dev/kvm` only through unsupported nested virtualization, and
   the arm64 and macOS fleets expose none, so the job is never a required check.
 
 ## Risks and open items
@@ -391,6 +445,9 @@ waiting run only proceeds once the sweep sharing the root is done.
   rather than reporting why.
 - Twelve harnesses mean twelve runner-image builds on a cold home. The cold home also re-transfers each
   multi-GB runner image into the microsandbox cache, which dominates the suite's wall time; the caching `make test-msb`
-  keeps the home (`AGENTS_SANDBOX_SMOKE_ROOT`) so the transfer is paid once, and the prebuilds and harness
-  subtests run with small bounded concurrency (the harness count sized to the host's free memory). The host-only
-  placement absorbs the remaining cost.
+  keeps the home (`AGENTS_SANDBOX_SMOKE_ROOT`) so the transfer is paid once, and on a KVM host the prebuilds and
+  harness subtests run with small bounded concurrency (the limit sized to the host's free memory, each grant
+  re-checked by the memory gate). In a nested-virt sandbox the same applies, but the environment's
+  `AGENTS_SANDBOX_MSB_PARALLEL` sets the pool's limit instead of the memory heuristic's count, and the gate still
+  applies; the dev VM's env pins it (2 on the repo's 8 GiB default, 6 on a 16 GiB VM). Running
+  in either place absorbs the remaining cost.

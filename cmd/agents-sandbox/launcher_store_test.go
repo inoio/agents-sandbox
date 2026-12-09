@@ -23,7 +23,7 @@ func TestLauncherStoreRoundTripsThroughRootState(t *testing.T) {
 	// Seed an unrelated migrations entry so the round-trip also proves a
 	// launcherStore.Update preserves the rest of the root document.
 	if _, err := state.WithRootState(true, func(tx *state.RootTxn) error {
-		tx.State().SetMigration("runtime_home", state.Migration{Status: state.MigrationCompleted})
+		tx.State().Migrations = map[string]state.Migration{"runtime_home": {Status: state.MigrationCompleted}}
 		return tx.Commit()
 	}); err != nil {
 		t.Fatal(err)
@@ -51,7 +51,7 @@ func TestLauncherStoreRoundTripsThroughRootState(t *testing.T) {
 	if !root.Updates.Launcher.LastChecked.Equal(checked) {
 		t.Fatalf("not persisted under updates.launcher: %+v", root.Updates)
 	}
-	if m, ok := root.Migration("runtime_home"); !ok || m.Status != state.MigrationCompleted {
+	if m, ok := root.Migrations["runtime_home"]; !ok || m.Status != state.MigrationCompleted {
 		t.Fatalf("launcherStore.Update dropped the migrations entry: %+v", root.Migrations)
 	}
 }
@@ -81,36 +81,9 @@ func TestLauncherStoreReportsContendedRootLock(t *testing.T) {
 	}
 }
 
-// FoldLegacyState must leave upgrade.json in place when the root lock is held,
-// so the next run retries the fold instead of losing the dismissals.
-func TestFoldLegacyStateDefersOnContendedRootLock(t *testing.T) {
-	configpathstest.WithMockConfigPaths(t)
-	legacyPath := filepath.Join(configpaths.Get().UserStateDir(), "upgrade.json")
-	if err := os.MkdirAll(filepath.Dir(legacyPath), 0o700); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(legacyPath, []byte(`{"dismissed_versions":["1.5.2"]}`), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	ran := false
-	_, _ = state.WithRootState(true, func(_ *state.RootTxn) error {
-		ran = true
-		if err := upgrade.FoldLegacyState(launcherStore{}, configpaths.Get()); !errors.Is(err, errRootStateLocked) {
-			t.Errorf("FoldLegacyState under held lock = %v, want errRootStateLocked", err)
-		}
-		return errors.New("closure ran")
-	})
-	if !ran {
-		t.Fatal("blocking root transaction did not run")
-	}
-	if _, err := os.Stat(legacyPath); err != nil {
-		t.Fatalf("legacy upgrade.json removed while the lock was held: %v", err)
-	}
-}
-
 // A corrupt root document must surface as an error rather than read as an empty
-// state: upgrade.Check then defers the check and the legacy-file fold keeps its
-// file, instead of overwriting the unreadable document with a zero one.
+// state: upgrade.Check then defers the check instead of overwriting the
+// unreadable document with a zero one.
 func TestLauncherStoreErrorsOnCorruptRootState(t *testing.T) {
 	configpathstest.WithMockConfigPaths(t)
 	statePath := filepath.Join(configpaths.Get().UserStateDir(), "state.yaml")

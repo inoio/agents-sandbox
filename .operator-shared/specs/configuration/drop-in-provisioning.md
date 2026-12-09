@@ -1,6 +1,6 @@
 ---
 description: Contract for the host→VM drop-in copy's file scope - which provision-rule selections are launcher-managed single config-format files and which are user content (the instruction files and the skills/commands/agents/prompts/extensions/themes/workflows trees, and a broad "**" glob's nested files) - shared by the disabled drop-in's stale-removal set and the first-run host probe and seed.
-read_if: Changing `agent.ProvisionRule`/`ProvisionRules`, `agent.IsContentTreePattern`/`IsBroadGlobPattern`/`ProvisionRulesWithoutContentTrees`/`SelectManagedProvisionFile`/`EvalManagedProvisionRules`, `reprovision.provisionDestinations`/`ConfigFiles.Remove`/`Provision`/`removeStalePaths`, or `firstrun.HostFiles`/`SeedFromHost`; or diagnosing an in-VM instruction, skill, theme, or plugin file deleted when `provision-host-config` is off, or a config-named file inside a skill tree seeding over the agent's real config.
+read_if: Changing `agent.ProvisionRule`/`ProvisionRules`, `agent.IsContentTreePattern`/`IsBroadGlobPattern`/`ProvisionRulesWithoutContentTrees`/`SelectManagedProvisionFile`/`EvalManagedProvisionRules`, `reprovision.provisionDestinations`/`ConfigFiles.Remove`/`ConfigFiles.Retired`/`agent.ProvisionRetirer`/`Provision`/`removeStalePaths`, or `firstrun.HostFiles`/`SeedFromHost`; or diagnosing an in-VM instruction, skill, theme, or plugin file deleted when `provision-host-config` is off, or a config-named file inside a skill tree seeding over the agent's real config.
 ---
 
 # Drop-in provisioning file scope
@@ -43,6 +43,18 @@ the same holds for a config-shaped file a broad glob selects inside `themes/`, `
 `plugins/`. This matches the user-facing scope in `docs/configuration/agent.md`: only previously
 drop-in-copied config and credential files are removed. `Provision` reports each removal through the
 UI, so a path that disappears has a visible cause.
+
+## Retired drop-in copies
+
+Narrowing a rule leaves an earlier copy in existing home volumes, and the stale-removal set cannot
+reach it, because it is built from the current rules. An agent names such files through
+`agent.ProvisionRetirer` (opencode's host-service `service.json`), and `LoadConfigFilesForHost` lists
+them in `ConfigFiles.Retired` on every run, with provisioning on or off. `Provision` deletes them from
+the VM; `Materialize` (`config provision --target`) does not, because its target is a machine where the
+agent runs directly and may write that file itself. A retired path must be one the agent
+never writes inside the VM, since the removal cannot tell a copy from an in-VM file. A path a `home:`
+entry or the mirror writes is not removed: the explicit target owns it, and removing it first would
+defeat a `keep-login` check or leave the file missing if the write later fails.
 
 ## Host probe and seed
 

@@ -103,6 +103,135 @@ func TestProvisionChownsHomeFiles(t *testing.T) {
 	}
 }
 
+// TestProvisionBatchesChmodByMode pins that files sharing a mode are chmodded
+// with one exec per mode instead of one exec per file.
+func TestProvisionBatchesChmodByMode(t *testing.T) {
+	mode0644Paths := []string{
+		"/home/dev/.config/opencode/one.json",
+		"/home/dev/.config/opencode/two.json",
+	}
+	mode0755Paths := []string{
+		"/home/dev/.config/opencode/bin/one",
+		"/home/dev/.config/opencode/bin/two",
+	}
+	unmodedPath := "/home/dev/.config/opencode/plain.json"
+	provisioned := map[string][]byte{}
+	modes := map[string]os.FileMode{}
+	for _, p := range mode0644Paths {
+		provisioned[p] = []byte("x")
+		modes[p] = 0o644
+	}
+	for _, p := range mode0755Paths {
+		provisioned[p] = []byte("x")
+		modes[p] = 0o755
+	}
+	provisioned[unmodedPath] = []byte("x")
+	cf := &ConfigFiles{Provisioned: provisioned, Modes: modes}
+	var execCalls []string
+	sb := &msbtest.MockSandbox{FSValue_: msbtest.NewTestFS(nil), ExecCalls: &execCalls}
+
+	if err := Provision(context.Background(), sb, cf, testLogger(t)); err != nil {
+		t.Fatalf("Provision: %v", err)
+	}
+
+	var chmodCalls [][]string
+	for _, call := range execCalls {
+		if strings.HasPrefix(call, "chmod ") {
+			chmodCalls = append(chmodCalls, strings.Fields(call))
+		}
+	}
+	if len(chmodCalls) != 2 {
+		t.Fatalf("chmod calls = %v, want one per mode (2)", chmodCalls)
+	}
+	wantByMode := map[string][]string{"0644": mode0644Paths, "0755": mode0755Paths}
+	for _, call := range chmodCalls {
+		mode := call[1]
+		want, ok := wantByMode[mode]
+		if !ok {
+			t.Errorf("unexpected chmod mode %q in %v", mode, call)
+			continue
+		}
+		got := append([]string(nil), call[2:]...)
+		wantSorted := append([]string(nil), want...)
+		slices.Sort(got)
+		slices.Sort(wantSorted)
+		if !slices.Equal(got, wantSorted) {
+			t.Errorf("chmod %s paths = %v, want %v", mode, got, want)
+		}
+		delete(wantByMode, mode)
+	}
+	if len(wantByMode) != 0 {
+		t.Errorf("missing chmod calls for modes %v", wantByMode)
+	}
+	for _, call := range chmodCalls {
+		if slices.Contains(call, unmodedPath) {
+			t.Errorf("chmod %v included the file without a configured mode", call)
+		}
+	}
+}
+
+// failAfterWritesFS fails any write after a fixed number of successful ones, so
+// a group write can fail with earlier files already written.
+type failAfterWritesFS struct {
+	*msbtest.TestFS
+
+	remaining int
+	err       error
+}
+
+func (f *failAfterWritesFS) Write(ctx context.Context, path string, data []byte) error {
+	if f.remaining == 0 {
+		return f.err
+	}
+	f.remaining--
+	return f.TestFS.Write(ctx, path, data)
+}
+
+// TestWriteFileGroupAppliesModesBeforeAWriteFailure pins that files written
+// before a later write fails still get their configured mode, so a failed group
+// cannot leave an already-written secret file with the SDK's default mode.
+func TestWriteFileGroupAppliesModesBeforeAWriteFailure(t *testing.T) {
+	first := "/home/dev/.config/opencode/one.json"
+	second := "/home/dev/.config/opencode/two.json"
+	writeErr := errors.New("disk full")
+	fs := &failAfterWritesFS{
+		TestFS:    msbtest.NewTestFS(nil),
+		remaining: 1,
+		err:       writeErr,
+	}
+	var execCalls []string
+	sb := &msbtest.MockSandbox{ExecCalls: &execCalls}
+	files := map[string][]byte{first: []byte("one"), second: []byte("two")}
+	modes := map[string]os.FileMode{first: 0o600, second: 0o600}
+
+	written, err := writeFileGroup(context.Background(), sb, fs, files, modes, "config")
+	if !errors.Is(err, writeErr) {
+		t.Fatalf("writeFileGroup error = %v, want the write failure", err)
+	}
+	var writtenFiles []string
+	for _, path := range written {
+		if _, ok := files[path]; ok {
+			writtenFiles = append(writtenFiles, path)
+		}
+	}
+	if len(writtenFiles) != 1 {
+		t.Fatalf("written files = %v, want exactly the file written before the failure", writtenFiles)
+	}
+	wantPath := writtenFiles[0]
+	var chmodCalls [][]string
+	for _, call := range execCalls {
+		if strings.HasPrefix(call, "chmod ") {
+			chmodCalls = append(chmodCalls, strings.Fields(call))
+		}
+	}
+	if len(chmodCalls) != 1 {
+		t.Fatalf("chmod calls = %v, want one for the file written before the failure", chmodCalls)
+	}
+	if got := chmodCalls[0]; got[1] != "0600" || len(got) != 3 || got[2] != wantPath {
+		t.Errorf("chmod call = %v, want 0600 %s", got, wantPath)
+	}
+}
+
 func TestProvisionReturnsHomeChmodError(t *testing.T) {
 	path := "/home/dev/.gitconfig"
 	cf := &ConfigFiles{
@@ -152,6 +281,20 @@ func TestProvisionJoinsErrors(t *testing.T) {
 	}
 	if !errors.Is(err, chownErr) {
 		t.Errorf("Provision error does not wrap chown error: %v", err)
+	}
+}
+
+func TestProvisionRemovesTheRetiredPathsFromTheVM(t *testing.T) {
+	serviceFile := "/home/dev/.config/opencode/service.json"
+	fs := msbtest.NewTestFS(map[string][]byte{serviceFile: []byte(`{"password":"host"}`)})
+	sb := &msbtest.MockSandbox{FSValue_: fs, ShellCalls: &[]string{}}
+	cf := &ConfigFiles{Retired: []string{serviceFile}}
+
+	if err := Provision(context.Background(), sb, cf, testLogger(t)); err != nil {
+		t.Fatalf("Provision: %v", err)
+	}
+	if !slices.Equal(fs.Removed, []string{serviceFile}) {
+		t.Errorf("Removed = %v, want %s", fs.Removed, serviceFile)
 	}
 }
 

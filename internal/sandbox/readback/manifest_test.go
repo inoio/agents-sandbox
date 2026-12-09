@@ -1,8 +1,10 @@
 package readback
 
 import (
+	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 	"syscall"
 	"testing"
 	"time"
@@ -445,4 +447,96 @@ func TestAppendCredentialProbesSkipsASeenSource(t *testing.T) {
 
 	require.Empty(t, outcomes)
 	require.Empty(t, manifest.Entries)
+}
+
+func TestTakeManifestRecordsAnOverfullGlobDirectoryAsOneUnreadableEntry(t *testing.T) {
+	home := t.TempDir()
+	for index := range 257 {
+		writeFile(t, home, filepath.Join(".kimi-code/credentials", fmt.Sprintf("%05d.json", index)), "{}")
+	}
+
+	m := mustManifest(t, home, "kimi-code")
+
+	var globEntries []ManifestEntry
+	for _, entry := range m.Entries {
+		if strings.HasPrefix(entry.Key, ".kimi-code/credentials/") {
+			globEntries = append(globEntries, entry)
+		}
+	}
+	require.Equal(t, []ManifestEntry{{
+		Key: ".kimi-code/credentials/*.json", Size: 0, ModTime: time.Time{}, Hash: unreadableProbeHash,
+	}}, globEntries,
+		"a glob directory over the entry bound is one unreadable entry, not a partial listing")
+}
+
+func TestTakeManifestListsAFullGlobDirectory(t *testing.T) {
+	home := t.TempDir()
+	for index := range 256 {
+		writeFile(t, home, filepath.Join(".kimi-code/credentials", fmt.Sprintf("%05d.json", index)), "{}")
+	}
+
+	m := mustManifest(t, home, "kimi-code")
+
+	require.Len(t, m.Entries, 256, "a glob directory at the 256-entry bound is listed file by file")
+}
+
+func TestTakeManifestReadsAnExactPathWithoutListingItsDirectory(t *testing.T) {
+	home := t.TempDir()
+	for index := range 257 {
+		writeFile(t, home, filepath.Join(".claude", fmt.Sprintf("junk-%05d", index)), "x")
+	}
+	writeFile(t, home, ".claude/.credentials.json", "{}")
+
+	m := mustManifest(t, home, "claude-code")
+
+	require.Equal(t, []string{".claude/.credentials.json"}, manifestKeys(m),
+		"an exact declared file is read directly, whatever its directory holds")
+	require.Equal(t, int64(2), m.Entries[0].Size, "the entry describes the file, not an unreadable listing")
+	require.NotEqual(t, unreadableProbeHash, m.Entries[0].Hash)
+}
+
+func TestManifestChangedReportsOnlyTheGlobAcrossAnOverfullBaseline(t *testing.T) {
+	overfull := ManifestEntry{
+		Key: ".config/opencode/*", Size: 0, ModTime: time.Time{}, Hash: unreadableProbeHash,
+	}
+	file := ManifestEntry{
+		Key: ".config/opencode/opencode.json", Size: 2, ModTime: time.Unix(1, 0), Hash: "a",
+	}
+	other := ManifestEntry{
+		Key: ".kimi-code/config.toml", Size: 2, ModTime: time.Unix(1, 0), Hash: "b",
+	}
+	changedOther := other
+	changedOther.Hash = "c"
+
+	require.Equal(
+		t,
+		[]string{".config/opencode/*", ".kimi-code/config.toml"},
+		Manifest{
+			Entries: []ManifestEntry{file, changedOther},
+		}.Changed(
+			Manifest{Entries: []ManifestEntry{overfull, other}},
+		),
+		"a file under a glob that was overfull at the baseline has no evidence of a change",
+	)
+	require.Equal(t, []string{".config/opencode/*"},
+		Manifest{Entries: []ManifestEntry{overfull}}.Changed(Manifest{Entries: []ManifestEntry{file}}),
+		"a file under a glob that is overfull now is not reported removed")
+}
+
+func TestManifestChangedTreatsAFileNamedLikeAGlobAsAFile(t *testing.T) {
+	starFile := ManifestEntry{Key: ".config/opencode/*", Size: 2, ModTime: time.Unix(1, 0), Hash: "a"}
+	file := ManifestEntry{Key: ".config/opencode/opencode.json", Size: 2, ModTime: time.Unix(1, 0), Hash: "b"}
+	changedFile := file
+	changedFile.Hash = "c"
+
+	require.Equal(
+		t,
+		[]string{".config/opencode/opencode.json"},
+		Manifest{
+			Entries: []ManifestEntry{starFile, changedFile},
+		}.Changed(
+			Manifest{Entries: []ManifestEntry{starFile, file}},
+		),
+		"an agent-named file whose name is a glob is a file, not an overfull glob hiding its siblings",
+	)
 }

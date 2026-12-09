@@ -35,8 +35,8 @@ func TestImagePruneNonInteractiveRequiresYes(t *testing.T) {
 }
 
 func TestImagePrune(t *testing.T) {
-	t.Run("accepts and applies age flag", func(t *testing.T) {
-		// A 2d-old stale VM makes its image prunable with --age 1d, but not the 7d default.
+	t.Run("accepts and applies older-than flag", func(t *testing.T) {
+		// A 2d-old stale VM makes its image prunable with --older-than 1d, but not the 7d default.
 		m := &msbtest.MockMsbClient{
 			Sandboxes: []sandboxmsb.SandboxHandle{
 				&msbtest.MockSandboxHandle{
@@ -52,7 +52,7 @@ func TestImagePrune(t *testing.T) {
 				},
 			},
 		}
-		cmd, ui := setupCommandFixtures(t, "image", "prune", "--age", "1d", "--yes")
+		cmd, ui := setupCommandFixtures(t, "image", "prune", "--older-than", "1d", "--yes")
 		msbtest.WithMsbMock(t, m)
 		dockertest.WithNoopDockerMock(t)
 		if err := cmd.Execute(); err != nil {
@@ -169,7 +169,7 @@ func TestImagePruneFormatJSONIncludesNativeReport(t *testing.T) {
 }
 
 func TestImagePruneInvalidAge(t *testing.T) {
-	cmd, _ := setupCommandFixtures(t, "image", "prune", "--age", "bogus", "--yes")
+	cmd, _ := setupCommandFixtures(t, "image", "prune", "--older-than", "bogus", "--yes")
 	err := cmd.Execute()
 	if err == nil || !strings.Contains(err.Error(), "invalid age") {
 		t.Fatalf("expected invalid age error, got %v", err)

@@ -269,12 +269,45 @@ func fillStalledPTY(t *testing.T, ses *Session) {
 	t.Fatal("pty input buffer never filled: one MiB of polled writes completed")
 }
 
+// TestPTYWriteTimeoutDefaultsToFiveSeconds pins the production write bound: a
+// stall test shortens ptyWriteTimeout, so a relaxed default would otherwise go
+// unnoticed — a caller's write would stall for half a minute before its own
+// budget could report the step it was driving. It checks both the constant and
+// the var Write reads, since an initializer is not the constant's value. The
+// literal is deliberate, as for pruning's autoPruneDefaultThreshold: comparing
+// against ptyWriteTimeoutDefault accepts any value the constant itself takes.
+// The test is not parallel and every shortening test restores the var, so it
+// reads the production value.
+func TestPTYWriteTimeoutDefaultsToFiveSeconds(t *testing.T) {
+	if ptyWriteTimeoutDefault != 5*time.Second {
+		t.Errorf("ptyWriteTimeoutDefault = %v, want 5s", ptyWriteTimeoutDefault)
+	}
+	if ptyWriteTimeout != 5*time.Second {
+		t.Errorf("ptyWriteTimeout = %v, want the production 5s", ptyWriteTimeout)
+	}
+}
+
+// shortenPTYWriteTimeout drops the write bound for a stall test: it waits the
+// bound out for real, so the production 5s would cost the package ~20s and the
+// elapsed duration is the only thing the assertion does not care about. It
+// writes a package var, so it must not be combined with t.Parallel: the
+// shortening completes before the parallel wave starts, while a test it ran in
+// would read the bound concurrently with another one's restore.
+func shortenPTYWriteTimeout(t *testing.T) {
+	t.Helper()
+	original := ptyWriteTimeout
+	ptyWriteTimeout = 100 * time.Millisecond
+	t.Cleanup(func() { ptyWriteTimeout = original })
+}
+
 // TestPTYWriteReportsAStalledSlave pins the write bound: a slave that has
 // stopped reading its pty fills the kernel buffer, where a bare write blocks
 // forever and outlasts every caller's own deadline. Write must fail within its
 // bound instead, so a caller like TapUntilMarker can enforce its budget and
 // report the step it was driving rather than letting the whole suite hang.
 func TestPTYWriteReportsAStalledSlave(t *testing.T) {
+	shortenPTYWriteTimeout(t)
+
 	ses := MustStartUnderPTY(t, "", nil, "/bin/sh", "-c", "sleep 30")
 	defer ses.Close()
 
@@ -305,6 +338,8 @@ func TestPTYWriteReportsAStalledSlave(t *testing.T) {
 // restarted, and the wait must resume. A stalled slave must still end in the
 // write timeout, not surface the interruption as the write's failure.
 func TestPTYWriteRetriesAWaitInterruptedByASignal(t *testing.T) {
+	shortenPTYWriteTimeout(t)
+
 	ses := MustStartUnderPTY(t, "", nil, "/bin/sh", "-c", "sleep 30")
 	defer ses.Close()
 
@@ -578,9 +613,21 @@ func TestPTYDrainOutputStopsAfterTheGrace(t *testing.T) {
 	const grace = 10 * time.Millisecond
 
 	start := time.Now()
-	ses.DrainOutput(grace)
+	if ses.DrainOutput(grace) {
+		t.Error("DrainOutput reported a finished read loop, want the grace timeout reported")
+	}
 	if elapsed := time.Since(start); elapsed < grace {
 		t.Errorf("DrainOutput returned after %s, want it to wait out the %s grace", elapsed, grace)
+	}
+}
+
+func TestPTYDrainOutputReportsAFinishedReadLoop(t *testing.T) {
+	readDone := make(chan struct{})
+	close(readDone)
+	ses := &Session{readDone: readDone}
+
+	if !ses.DrainOutput(time.Minute) {
+		t.Error("DrainOutput reported a timeout, want the finished read loop reported")
 	}
 }
 
@@ -760,5 +807,61 @@ func TestTuiLeft(t *testing.T) {
 	}
 	if TuiLeft([]byte("launcher output\n\x1b[?1049htui")) {
 		t.Error("TuiLeft = true for the enter sequence, want false")
+	}
+}
+
+// TestPTYSignalReachesTheChild pins that Signal delivers to the running child,
+// whose trap then exits, and that a reaped child is not signalled.
+func TestPTYSignalReachesTheChild(t *testing.T) {
+	ses := MustStartUnderPTY(t, "", nil, "/bin/sh", "-c", "trap 'exit 7' TERM; echo ready; while :; do sleep 0.1; done")
+	defer ses.Close()
+	if err := ses.WaitForMarker("ready", 5*time.Second); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := ses.Signal(syscall.SIGTERM); err != nil {
+		t.Fatalf("Signal: %v", err)
+	}
+
+	code, err := ses.WaitExit(5 * time.Second)
+	if err != nil || code != 7 {
+		t.Fatalf("exit code = %d (%v), want 7 from the TERM trap", code, err)
+	}
+	if err := ses.Signal(syscall.SIGTERM); !errors.Is(err, os.ErrProcessDone) {
+		t.Fatalf("Signal after exit = %v, want os.ErrProcessDone", err)
+	}
+}
+
+// TestPTYWaitForAnyMarkerReturnsTheMarkerThatAppeared pins the wait a shell
+// launch uses to tell the shell prompt from the launcher's reconfig prompt: both
+// are valid readiness signals, and the caller needs to know which one it saw.
+func TestPTYWaitForAnyMarkerReturnsTheMarkerThatAppeared(t *testing.T) {
+	ses := MustStartUnderPTY(t, "", nil, "/bin/sh", "-c", "printf 'Applying requires rebuilding the VM'; sleep 30")
+	defer ses.Close()
+
+	marker, err := ses.WaitForAnyMarker(5*time.Second, "dev@", "Applying requires")
+	if err != nil {
+		t.Fatalf("WaitForAnyMarker: %v", err)
+	}
+	if marker != "Applying requires" {
+		t.Errorf("marker = %q, want %q", marker, "Applying requires")
+	}
+}
+
+// TestPTYWaitForAnyMarkerNamesEveryMarkerOnTimeout pins the wait's failure: the
+// error has to say which signals it waited for, or a launch that hung is
+// indistinguishable from a launcher failure.
+func TestPTYWaitForAnyMarkerNamesEveryMarkerOnTimeout(t *testing.T) {
+	ses := MustStartUnderPTY(t, "", nil, "/bin/sh", "-c", "sleep 30")
+	defer ses.Close()
+
+	_, err := ses.WaitForAnyMarker(50*time.Millisecond, "dev@", "Applying requires")
+	if err == nil {
+		t.Fatal("WaitForAnyMarker = nil, want a timeout error")
+	}
+	for _, marker := range []string{"dev@", "Applying requires"} {
+		if !strings.Contains(err.Error(), marker) {
+			t.Errorf("error %q does not name marker %q", err, marker)
+		}
 	}
 }

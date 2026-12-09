@@ -148,9 +148,6 @@ func TestBuildCommandHasDockerFlags(t *testing.T) {
 	if flag := foundCmd.Flags().Lookup(flagDocker); flag == nil {
 		t.Error("build command must have --docker flag")
 	}
-	if flag := foundCmd.Flags().Lookup(flagDind); flag == nil {
-		t.Error("build command must keep the deprecated --dind alias")
-	}
 }
 
 func TestBuildCommandHasAgentVersionFlag(t *testing.T) {
@@ -418,22 +415,6 @@ func TestBuildDockerfileCommand(t *testing.T) {
 		)
 
 		t.Run(
-			fmt.Sprintf("%s --dind (deprecated) adds the docker stage", strings.Join(commands, " ")),
-			func(t *testing.T) {
-				cmd, ui := setupCommandFixtures(t, append(commands, "--dind")...)
-
-				if err := cmd.Execute(); err != nil {
-					t.Fatalf("unexpected error: %v", err)
-				}
-
-				out := ui.StdOutBuffer.String()
-				if !strings.Contains(out, "agents-sandbox-docker") {
-					t.Errorf("dockerfile output with deprecated --dind must contain the docker stage; got:\n%s", out)
-				}
-			},
-		)
-
-		t.Run(
 			fmt.Sprintf("%s does not invoke docker", strings.Join(commands, " ")),
 			func(t *testing.T) {
 				cmd, ui := setupCommandFixtures(t, commands...)
@@ -458,9 +439,6 @@ func TestBuildDockerfileCommandHasDockerFlags(t *testing.T) {
 	}
 	if flag := foundCmd.Flags().Lookup(flagDocker); flag == nil {
 		t.Error("build dockerfile command must have --docker flag")
-	}
-	if flag := foundCmd.Flags().Lookup(flagDind); flag == nil {
-		t.Error("build dockerfile command must keep the deprecated --dind alias")
 	}
 	if flag := foundCmd.Flags().Lookup(flagAgent); flag == nil {
 		t.Error("build dockerfile command must have --agent flag")
@@ -503,11 +481,10 @@ func TestBuildDockerfileCommandReportsReservedAlias(t *testing.T) {
 	}
 }
 
-// TestResolveBuildDockerSetting pins the build's docker/dind precedence, the
-// same one the run path uses: --docker beats the deprecated --dind, either flag
-// beats the config, and a config value is explicit too, so a `docker: false`
-// overrides a project-Dockerfile content signal. Without any source docker is
-// off and not explicit.
+// TestResolveBuildDockerSetting pins the build's docker precedence, the same
+// one the run path uses: the --docker flag beats the config, and a config value
+// is explicit too, so a `docker: false` overrides a project-Dockerfile content
+// signal. Without any source docker is off and not explicit.
 func TestResolveBuildDockerSetting(t *testing.T) {
 	cases := []struct {
 		name   string
@@ -522,27 +499,11 @@ func TestResolveBuildDockerSetting(t *testing.T) {
 			want:  options.DockerSetting{Enabled: true, Explicit: true},
 		},
 		{
-			name:  "deprecated --dind",
-			flags: map[string]string{flagDind: "true"},
-			want:  options.DockerSetting{Enabled: true, Explicit: true},
-		},
-		{
-			name:  "--docker beats --dind",
-			flags: map[string]string{flagDind: "true", flagDocker: "false"},
-			want:  options.DockerSetting{Explicit: true},
-		},
-		{
 			name:   "config on",
 			config: map[string]any{"docker": true},
 			want:   options.DockerSetting{Enabled: true, Explicit: true},
 		},
 		{name: "config off", config: map[string]any{"docker": false}, want: options.DockerSetting{Explicit: true}},
-		{
-			name:   "config off beats --dind",
-			flags:  map[string]string{flagDind: "true"},
-			config: map[string]any{"docker": false},
-			want:   options.DockerSetting{Explicit: true},
-		},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -751,8 +712,18 @@ func TestBuildCommandsRejectAnUnknownAgent(t *testing.T) {
 	for _, args := range [][]string{{"build", "--agent", "bogus"}, {"build", "dockerfile", "--agent", "bogus"}} {
 		t.Run(strings.Join(args[:len(args)-2], " "), func(t *testing.T) {
 			cmd, _ := setupCommandFixtures(t, args...)
-			if err := cmd.Execute(); err == nil || !strings.Contains(err.Error(), `unknown agent "bogus"`) {
+			err := cmd.Execute()
+			if err == nil || !strings.Contains(err.Error(), `unknown agent "bogus"`) {
 				t.Fatalf("error = %v, want the unknown agent refused", err)
+			}
+			if want := "must be one of " + strings.Join(
+				agent.AdvertisedNames(),
+				", ",
+			); !strings.Contains(
+				err.Error(),
+				want,
+			) {
+				t.Errorf("error = %q; want the advertised agents %q", err, want)
 			}
 		})
 	}
@@ -898,5 +869,101 @@ func TestBuildCommandLeavesBuildCacheOffByDefault(t *testing.T) {
 	}
 	if got.CacheFrom != nil || got.CacheTo != nil {
 		t.Errorf("CacheFrom/CacheTo = %v/%v, want nil/nil by default", got.CacheFrom, got.CacheTo)
+	}
+}
+
+// TestBuildCommandCarriesBuildCACertificates pins that the standalone build
+// passes the configured extra CA files to the image build, so a build behind a
+// corporate TLS proxy can trust its CA.
+func TestBuildCommandCarriesBuildCACertificates(t *testing.T) {
+	// Run from a subdirectory, so the bind root (the checkout root) differs from
+	// the working directory and the ProjectRoot assertion below can tell them
+	// apart.
+	cwd := subdirectoryOfProject(t)
+	t.Setenv("AGENTS_SANDBOX_BUILD_CA_CERTIFICATES", "/etc/ssl/certs/corp.pem,/etc/ssl/certs/extra.pem")
+	cmd, _ := setupCommandFixtures(t, cmdBuild)
+
+	key := state.Key{Slug: git.MustCheckoutSlug(), Agent: defaultAgentName}
+	if err := seedHomeState(key, state.HomeState{HomeVolume: "home-vol"}); err != nil {
+		t.Fatalf("seed state: %v", err)
+	}
+
+	var got image.BuildOptions
+	withMockBuildRunnerImage(t, func(
+		_ context.Context,
+		_ docker.Client,
+		_ msb.ImageStore,
+		_ configpaths.ConfigPaths,
+		_ agent.Agent,
+		_ string,
+		_ []byte,
+		opts image.BuildOptions,
+		_ termio.UI,
+	) (image.ImageInfo, error) {
+		got = opts
+		return image.ImageInfo{AgentVersion: "9.9.9"}, nil
+	})
+
+	if err := cmd.Execute(); err != nil {
+		t.Fatalf("build: %v", err)
+	}
+	want := []string{"/etc/ssl/certs/corp.pem", "/etc/ssl/certs/extra.pem"}
+	if !slices.Equal(got.BuildCACertificates, want) {
+		t.Errorf("BuildCACertificates = %v, want %v", got.BuildCACertificates, want)
+	}
+	identity, err := git.ResolveIdentity(".")
+	if err != nil {
+		t.Fatalf("resolve identity: %v", err)
+	}
+	if got.ProjectRoot != identity.BindRoot {
+		t.Errorf("ProjectRoot = %q, want the /workspace bind root %q", got.ProjectRoot, identity.BindRoot)
+	}
+	if got.ProjectRoot == cwd {
+		t.Errorf("ProjectRoot = %q equals the working directory; it must be the bind root", got.ProjectRoot)
+	}
+}
+
+// TestBuildCommandLeavesBuildCACertificatesOffByDefault pins that a build
+// without the key passes no extra CA files.
+func TestBuildCommandLeavesBuildCACertificatesOffByDefault(t *testing.T) {
+	initTestProjectDir(t)
+	t.Setenv("AGENTS_SANDBOX_BUILD_CA_CERTIFICATES", "")
+	cmd, _ := setupCommandFixtures(t, cmdBuild)
+
+	key := state.Key{Slug: git.MustCheckoutSlug(), Agent: defaultAgentName}
+	if err := seedHomeState(key, state.HomeState{HomeVolume: "home-vol"}); err != nil {
+		t.Fatalf("seed state: %v", err)
+	}
+
+	var got image.BuildOptions
+	withMockBuildRunnerImage(t, func(
+		_ context.Context,
+		_ docker.Client,
+		_ msb.ImageStore,
+		_ configpaths.ConfigPaths,
+		_ agent.Agent,
+		_ string,
+		_ []byte,
+		opts image.BuildOptions,
+		_ termio.UI,
+	) (image.ImageInfo, error) {
+		got = opts
+		return image.ImageInfo{AgentVersion: "9.9.9"}, nil
+	})
+
+	if err := cmd.Execute(); err != nil {
+		t.Fatalf("build: %v", err)
+	}
+	if got.BuildCACertificates != nil {
+		t.Errorf("BuildCACertificates = %v, want nil by default", got.BuildCACertificates)
+	}
+}
+
+// TestBuildCACertificatesFromContextWithoutResolver pins that a command path
+// that never stored a resolver contributes no CA files, rather than dereferencing
+// the absent config.
+func TestBuildCACertificatesFromContextWithoutResolver(t *testing.T) {
+	if got := buildCACertificatesFromContext(context.Background()); got != nil {
+		t.Errorf("buildCACertificatesFromContext = %v, want nil without a resolver", got)
 	}
 }

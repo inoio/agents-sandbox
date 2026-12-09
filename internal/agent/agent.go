@@ -28,6 +28,27 @@ type Agent interface {
 	Experimental() bool
 }
 
+// Deprecation describes a profile's retirement: the profile that replaces it
+// and the release it becomes eligible for removal in.
+type Deprecation struct {
+	Replacement string
+	Removal     string
+}
+
+// Deprecated is implemented by a profile that is being retired. The profile
+// keeps working with a warning until its removal release.
+type Deprecated interface {
+	Deprecation() Deprecation
+}
+
+// VersionAcceptor is implemented by a profile that only accepts releases from
+// part of the version space. A latest version the profile rejects — cached or
+// freshly fetched — is re-resolved or deferred instead of being offered as an
+// upgrade.
+type VersionAcceptor interface {
+	AcceptsVersion(version string) bool
+}
+
 // WorktreeSpec describes a git worktree to create in the VM. It is a minimal,
 // local type so the agent package does not depend on internal/sandbox/options.
 //
@@ -81,11 +102,27 @@ func Lookup(name string) (Agent, bool) {
 	return a, ok
 }
 
-// Names returns the canonical names of all registered agents, sorted.
+// Names returns the canonical names of all registered agents, sorted. It
+// includes deprecated profiles so they stay selectable.
 func Names() []string {
 	names := make([]string, 0, len(registry))
 	for n := range registry {
 		names = append(names, n)
+	}
+	sort.Strings(names)
+	return names
+}
+
+// AdvertisedNames returns the canonical names of the agents a user is offered,
+// sorted. It omits a deprecated profile, which stays selectable through Lookup
+// and Names until its removal release.
+func AdvertisedNames() []string {
+	names := make([]string, 0, len(registry))
+	for name, profile := range registry {
+		if _, deprecated := profile.(Deprecated); deprecated {
+			continue
+		}
+		names = append(names, name)
 	}
 	sort.Strings(names)
 	return names

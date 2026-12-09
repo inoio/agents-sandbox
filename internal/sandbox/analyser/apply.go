@@ -16,6 +16,7 @@ import (
 	"github.com/inoio/agents-sandbox/internal/sandbox/envsecret"
 	"github.com/inoio/agents-sandbox/internal/sandbox/options"
 	"github.com/inoio/agents-sandbox/internal/sandbox/resourceproposal"
+	"github.com/inoio/agents-sandbox/internal/sandbox/secretbinding"
 	"github.com/inoio/agents-sandbox/internal/sandbox/state"
 	"github.com/inoio/agents-sandbox/internal/termio"
 	"github.com/inoio/agents-sandbox/internal/viperconfig"
@@ -31,10 +32,6 @@ const skipFindingKey = "s"
 // nonInteractiveNotice is the single line a non-interactive run prints. It names
 // the commands that produce proposals, and the run writes nothing (invariant 6).
 const nonInteractiveNotice = "Learn-mode proposals need an interactive terminal; run `agents-sandbox run --learn` or `agents-sandbox config harden` to review them."
-
-// applyLockName is the per-slug lock file the applier takes over one finding's
-// per-slug writes.
-const applyLockName = "learn-apply.lock"
 
 // acquireApplyLock takes the per-slug mutation lock. It is a seam so a test can
 // drive the lock without a filesystem.
@@ -56,6 +53,12 @@ type ApplyOptions struct {
 	// SecretValue resolves a finding's static secret value in memory (from the
 	// read-back); it is never persisted and never logged. nil for config-only.
 	SecretValue func(w SecretWrite) (string, bool)
+	// SecretPlaceholder re-resolves the placeholder a rewritten declaration
+	// keeps, from the same source the value came from, when the plan is rebuilt
+	// at apply time. A non-empty result replaces the placeholder the finding
+	// carried, so a placeholder changed while the prompt was open is not written
+	// stale. nil keeps the carried placeholder (a session proposal).
+	SecretPlaceholder func(w SecretWrite) (string, bool)
 	// AcceptAll applies every finding without asking. It is set only by an
 	// explicit top-level "Save all", never by --yes.
 	AcceptAll bool
@@ -115,7 +118,7 @@ func applyFinding(finding Finding, opts ApplyOptions) ApplyResult {
 	result := newApplyResult(finding, "", "", "")
 
 	if finding.EvidenceHash != "" {
-		declined, err := state.LearnDeclined(opts.Slug, finding.EvidenceHash)
+		declined, err := learnDeclined(opts.Slug, finding.EvidenceHash)
 		if err != nil {
 			result.Outcome = OutcomeFailed
 			result.Err = err.Error()
@@ -140,7 +143,7 @@ func applyFinding(finding Finding, opts ApplyOptions) ApplyResult {
 		// C3 with nothing to keep, C4 dropping the last wildcard): it is
 		// reported, not prompted, and nothing is written or declined.
 		result.Outcome = OutcomeNotApplicable
-		result.Note = "nothing to apply; this finding is reported only"
+		result.Note = nothingToApplyNote(finding, opts)
 		return result
 	}
 
@@ -160,6 +163,65 @@ func applyFinding(finding Finding, opts ApplyOptions) ApplyResult {
 	return applyAcceptedFinding(finding, plans, opts, result)
 }
 
+// nothingToApplyNote explains a finding that plans no write. A secret write
+// plans nothing only when its declaration is reused; a step the finding leaves
+// to the user still has to reach them, rendered with the binding a reuse actually
+// confirms rather than the one the scan proposed.
+func nothingToApplyNote(finding Finding, opts ApplyOptions) string {
+	if !slices.ContainsFunc(finding.Writes, func(write Write) bool { return write.Secret != nil }) {
+		return "nothing to apply; this finding is reported only"
+	}
+	parts := []string{"nothing to apply; your secret declaration already matches"}
+	for _, write := range finding.Writes {
+		if !writeOnlyRendersText(write) || write.Text == "" {
+			continue
+		}
+		parts = append(parts, confirmedReferenceText(finding, write, opts))
+	}
+	return strings.Join(parts, ". ")
+}
+
+// confirmedReferenceText renders a reference step with the placeholder the scope's
+// file declares for its name now; a step that names no reference keeps its text,
+// and so does one whose name the file no longer declares.
+func confirmedReferenceText(finding Finding, write Write, opts ApplyOptions) string {
+	if write.Reference == nil {
+		return write.Text
+	}
+	placeholder, declared := confirmedSecretPlaceholders(finding, opts)[write.Scope][write.Reference.EnvVar]
+	if !declared {
+		return write.Text
+	}
+	return write.Reference.Text(*placeholder)
+}
+
+// confirmedSecretPlaceholders returns, per scope, the placeholder the scope's
+// secret file declares for each name a secret write names now, which may differ
+// from the one the scan proposed before an edit. A name the file no longer
+// declares is absent, so its step keeps the scan's text. The read is a probe:
+// the reuse was already decided, so its diagnostics are not repeated.
+func confirmedSecretPlaceholders(finding Finding, opts ApplyOptions) map[Scope]map[string]*string {
+	confirmed := make(map[Scope]map[string]*string)
+	for _, write := range finding.Writes {
+		if write.Secret == nil || write.Scope == ScopeProject {
+			continue
+		}
+		specs := envsecret.ParseSecretSpecYAML(
+			filepath.Join(opts.Paths.UserSlugConfigDir(opts.Slug), configpaths.EnvSecretFileName+".yaml"),
+			termio.DiscardLogger(),
+		)
+		spec, declared := specs[write.Secret.EnvVar]
+		if !declared {
+			continue
+		}
+		if confirmed[write.Scope] == nil {
+			confirmed[write.Scope] = make(map[string]*string)
+		}
+		confirmed[write.Scope][write.Secret.EnvVar] = &spec.Placeholder
+	}
+	return confirmed
+}
+
 // applyAcceptedFinding performs an accepted finding's writes. A per-slug finding
 // is planned and written under the slug's mutation lock, so two cooperating
 // launchers on the same remote (different checkouts or agents) cannot interleave
@@ -168,7 +230,7 @@ func applyFinding(finding Finding, opts ApplyOptions) ApplyResult {
 // target state the plan read while the prompt was open are the ones it writes
 // against.
 func applyAcceptedFinding(finding Finding, plans []plannedWrite, opts ApplyOptions, result ApplyResult) ApplyResult {
-	release, lockErr := lockApplyDestination(plans, opts)
+	release, lockErr := lockApplyDestination(finding, plans, opts)
 	if lockErr != nil {
 		result.Outcome = OutcomeFailed
 		result.Err = lockErr.Error()
@@ -206,7 +268,7 @@ func recordDecline(slug, evidenceHash string) error {
 	if evidenceHash == "" {
 		return nil
 	}
-	return state.RecordLearnDecline(slug, evidenceHash)
+	return recordLearnDecline(slug, evidenceHash)
 }
 
 // lockApplyDestination takes the per-slug lock that serializes cooperative
@@ -216,11 +278,16 @@ func recordDecline(slug, evidenceHash string) error {
 // same remote take the same lock. A finding whose writes are all project-scope
 // takes no per-slug lock: the project trust approvals gate those, and holding the
 // two kinds in an unbounded order would risk a deadlock.
-func lockApplyDestination(plans []plannedWrite, opts ApplyOptions) (func(), error) {
-	if opts.Slug == "" || !anyPerSlugPlan(plans, opts) {
+func lockApplyDestination(finding Finding, plans []plannedWrite, opts ApplyOptions) (func(), error) {
+	// A reused secret plans no write before the prompt, but the plan rebuilt
+	// under the lock may write it, so the finding's writes decide too.
+	perSlugSecret := slices.ContainsFunc(finding.Writes, func(write Write) bool {
+		return write.Scope == ScopePerSlugUser && write.Secret != nil
+	})
+	if opts.Slug == "" || !perSlugSecret && !anyPerSlugPlan(plans, opts) {
 		return func() {}, nil
 	}
-	return acquireApplyLock(opts.Slug, applyLockName)
+	return acquireApplyLock(opts.Slug, secretbinding.LockName)
 }
 
 // anyPerSlugPlan reports whether a plan writes inside the per-slug user scope
@@ -256,6 +323,11 @@ type refusal struct {
 // its first write runs. It returns the plans, or the first refusal.
 func planWrites(finding Finding, opts ApplyOptions) ([]plannedWrite, *refusal) {
 	plans := make([]plannedWrite, 0, len(finding.Writes))
+	if finding.Kind != KindConfig {
+		if refusal := refuseProjectDefinedSecrets(finding, opts); refusal != nil {
+			return nil, refusal
+		}
+	}
 	for _, write := range finding.Writes {
 		if writeOnlyRendersText(write) {
 			// A write that names no key, secret, or mode makes no machine
@@ -268,11 +340,11 @@ func planWrites(finding Finding, opts ApplyOptions) ([]plannedWrite, *refusal) {
 			return nil, refusal
 		}
 		if write.Secret != nil {
-			plan, refusal := planSecret(write, dir, opts)
+			secretPlans, refusal := planLearnedSecret(finding, write, dir, opts)
 			if refusal != nil {
 				return nil, refusal
 			}
-			plans = append(plans, plan)
+			plans = append(plans, secretPlans...)
 			continue
 		}
 		if write.FileMode != nil {
@@ -358,6 +430,142 @@ func declaredEnvVars(opts ApplyOptions) (map[string]bool, error) {
 		}
 	}
 	return declared, nil
+}
+
+// refuseProjectDefinedSecrets refuses a learned finding that would hand a
+// project secret to every clone of the remote: a per-slug secret addition whose
+// env-var name the project scope defines, or a managed agent config that
+// references such a name. The per-slug scope is shared by every clone; a
+// project env.secret.yaml entry would shadow the secret here, a legacy env.secret
+// entry would lose to it (a YAML entry beats a legacy one across scopes), and
+// the managed config would reach clones the project secret does not. A project
+// secret file that cannot be read refuses the finding too: it cannot rule the
+// name out. config harden's findings are exempt: they move or narrow a secret
+// the user already has, and never add a learned one.
+func refuseProjectDefinedSecrets(finding Finding, opts ApplyOptions) *refusal {
+	for _, write := range finding.Writes {
+		if write.Secret != nil && !write.Secret.Remove {
+			envVar := write.Secret.EnvVar
+			subject := "secret " + envVar
+			if refusal := refuseProjectDefinedName(envVar, subject, opts, func(projectFile, moveStep string) string {
+				return fmt.Sprintf(
+					"%s is not written: the project's %s defines it, and a per-slug entry would hand it to every "+
+						"clone of the remote. To keep it in your user config, %s",
+					subject,
+					projectFile,
+					moveStep,
+				)
+			}); refusal != nil {
+				return refusal
+			}
+		}
+		if write.ManagedConfig == nil {
+			continue
+		}
+		subject := "managed agent config " + write.ManagedConfig.Name
+		for _, envVar := range write.ManagedConfig.RequiresEnvVars {
+			if refusal := refuseProjectDefinedName(envVar, subject, opts, func(projectFile, moveStep string) string {
+				return fmt.Sprintf(
+					"%s is not written: it references %s, which the project's %s defines, and it would reach "+
+						"every clone of the remote, where the project secret does not. To use it, %s, then change "+
+						"the agent config in a new learning session",
+					subject,
+					envVar,
+					projectFile,
+					moveStep,
+				)
+			}); refusal != nil {
+				return refusal
+			}
+		}
+	}
+	return nil
+}
+
+// refuseProjectDefinedName refuses subject's write when the project scope
+// defines envVar, with describe's note for the defining file and the way out for
+// its format, or when the project secrets cannot be read.
+func refuseProjectDefinedName(
+	envVar, subject string,
+	opts ApplyOptions,
+	describe func(projectFile, moveStep string) string,
+) *refusal {
+	// projectSecretFile reads the project layer even when opts.Paths withholds it;
+	// the refusals below are reached only when a project dir exists, so an empty
+	// one here means the layer awaits approval.
+	withheld := opts.Paths.ProjectConfigDir() == ""
+	projectFile, err := projectSecretFile(envVar, opts)
+	if err != nil {
+		state := ""
+		if withheld {
+			state = " (the changed project config awaits your approval)"
+		}
+		return &refusal{
+			note: fmt.Sprintf("%s is not written: the project secrets%s cannot be read: %v", subject, state, err),
+			err:  err.Error(),
+		}
+	}
+	if projectFile == "" {
+		return nil
+	}
+	moveStep := "move " + envVar + " with `agents-sandbox config harden`"
+	if withheld {
+		// config harden sees only an approved project layer.
+		moveStep = "approve the changed project config (`agents-sandbox run` asks for it), then " + moveStep
+	}
+	if projectFile == configpaths.EnvSecretFileName {
+		moveStep = fmt.Sprintf(
+			"move %s by hand from the project's %s into %s as a YAML entry",
+			envVar,
+			configpaths.EnvSecretFileName,
+			secretFilePath(opts.Paths.UserSlugConfigDir(opts.Slug)),
+		)
+	}
+	return &refusal{note: describe(projectFile, moveStep), err: ""}
+}
+
+// refuseSpecialFile reports an error for a path that exists and is not a
+// regular file (after following symlinks). A path that cannot be statted is
+// left to the read, which fails on it and reports the error.
+func refuseSpecialFile(path string) error {
+	if info, err := os.Stat(path); err == nil && !info.Mode().IsRegular() {
+		return fmt.Errorf("%s is not a regular file", path)
+	}
+	return nil
+}
+
+// projectSecretFile names the project secret file that defines envVar
+// (env.secret.yaml or the legacy env.secret), or "" when the project scope
+// defines none or there is no project scope. A project layer withheld because it
+// awaits approval is read too: it takes effect once approved, and reading its
+// names can only refuse a write.
+func projectSecretFile(envVar string, opts ApplyOptions) (string, error) {
+	projectDir := configpaths.WithProjectLayer(opts.Paths).ProjectConfigDir()
+	if projectDir == "" {
+		return "", nil
+	}
+	// A withheld layer has no read guard, so a special file the checkout planted
+	// (a FIFO) would block the read; it is refused unopened.
+	for _, name := range []string{filepath.Base(secretFilePath(projectDir)), configpaths.EnvSecretFileName} {
+		if err := refuseSpecialFile(filepath.Join(projectDir, name)); err != nil {
+			return "", err
+		}
+	}
+	names, err := envsecret.SecretSpecNames(projectDir)
+	if err != nil {
+		return "", err
+	}
+	if names[envVar] {
+		return filepath.Base(secretFilePath(projectDir)), nil
+	}
+	legacyNames, err := envsecret.LegacySecretSpecNames(projectDir)
+	if err != nil {
+		return "", err
+	}
+	if legacyNames[envVar] {
+		return configpaths.EnvSecretFileName, nil
+	}
+	return "", nil
 }
 
 // writeOnlyRendersText reports whether a write is declarative: it names no
@@ -475,12 +683,109 @@ func validateManagedConfigName(name string) *refusal {
 	return nil
 }
 
+// decideBinding decides a learned binding against the user's existing state. It
+// is a seam so a test can drive an unreadable state.
+var decideBinding = secretbinding.Decide
+
+// planLearnedSecret plans a secret write and decides a learned per-slug
+// addition against the user scopes. It returns no plan when every existing
+// declaration of the name already is the binding, so nothing is written, and
+// refuses a different declaration or a new binding that would activate an
+// older reference. The decision uses the write's resolved placeholder, so the
+// binding judged is the one that would be written.
+func planLearnedSecret(finding Finding, write Write, dir string, opts ApplyOptions) ([]plannedWrite, *refusal) {
+	plan, planRefusal := planSecret(write, dir, opts)
+	if planRefusal != nil {
+		return nil, planRefusal
+	}
+	//exhaustruct:ignore // the guard reads only the writes' scopes and tokens
+	if refusal := refuseActivatedPlaceholder(Finding{Writes: []Write{plan.write}}, opts); refusal != nil {
+		return nil, refusal
+	}
+	if !isLearnedAddition(finding, plan) {
+		return []plannedWrite{plan}, nil
+	}
+	decision, err := decideBinding(secretbinding.Request{
+		Paths:            opts.Paths,
+		Slug:             opts.Slug,
+		EnvVar:           write.Secret.EnvVar,
+		Spec:             secretSpec(plan),
+		MovedHomeTargets: movedHomeTargets(finding),
+	})
+	if err != nil {
+		return nil, &refusal{
+			note: fmt.Sprintf(
+				"secret %s: the existing secrets and agent configs cannot be read: %v",
+				write.Secret.EnvVar,
+				err,
+			),
+			err: err.Error(),
+		}
+	}
+	if decision.Outcome == secretbinding.Conflict {
+		//exhaustruct:ignore // a binding conflict has no underlying error
+		return nil, &refusal{note: decision.Reason}
+	}
+	if decision.Outcome == secretbinding.Reuse {
+		return nil, nil
+	}
+	return []plannedWrite{plan}, nil
+}
+
+// movedHomeTargets returns the VM-home targets the finding replaces with the
+// secret's placeholder. An exposed login key's store is one: its source holds
+// the key under the env-var name, which the binding decision reads as the
+// store's own field rather than a reference.
+func movedHomeTargets(finding Finding) []string {
+	var targets []string
+	for _, write := range finding.Writes {
+		if write.HomeFile != nil {
+			targets = append(targets, write.HomeFile.Target)
+		}
+	}
+	return targets
+}
+
+// isLearnedAddition reports whether plan adds a per-slug secret that is decided
+// as a new binding. A config harden move or narrowing is exempt: it rewrites a
+// secret the user already has.
+func isLearnedAddition(finding Finding, plan plannedWrite) bool {
+	return !plan.write.Secret.Remove && plan.write.Scope == ScopePerSlugUser && !rewritesAnExistingSecret(finding, plan)
+}
+
+// rewritesAnExistingSecret reports whether a config harden finding moves the
+// secret out of the project scope (C1: it removes the project entry) or narrows
+// it in place (C2: it reads the value from the scope it writes). A C7 inline move
+// is decided like a learned one, but is exempt when the same run moves a project
+// entry of its env var: that entry's removal is part of the same acceptance, so
+// the C1 move is where the binding is decided, not the C7 copy of it.
+func rewritesAnExistingSecret(finding Finding, plan plannedWrite) bool {
+	if finding.Kind != KindConfig {
+		return false
+	}
+	if plan.write.Secret.Source == plan.dir {
+		return true
+	}
+	return movesAProjectSecret(finding, plan)
+}
+
+// movesAProjectSecret reports whether finding removes the project-scope entry of
+// plan's env var.
+func movesAProjectSecret(finding Finding, plan plannedWrite) bool {
+	return slices.ContainsFunc(finding.Writes, func(write Write) bool {
+		return write.Scope == ScopeProject && write.Secret != nil && write.Secret.Remove &&
+			write.Secret.EnvVar == plan.write.Secret.EnvVar
+	})
+}
+
 // planSecret validates that the target secret file can be edited, resolves a
 // static secret's value in memory, and refuses a secret with no derivable host
 // or no resolvable value. Validating the file first means a finding whose
 // removal or addition would fail on an unparseable file is refused whole, before
 // any of its writes run. A static secret is never migrated without a host and
-// never gains allow_any_host_dangerous; a login credential is never read.
+// never gains allow_any_host_dangerous; a login credential is never read. The
+// placeholder is re-read too: a rewrite keeps the source's current placeholder,
+// not the one the finding captured before the prompt.
 func planSecret(write Write, dir string, opts ApplyOptions) (plannedWrite, *refusal) {
 	if err := envsecret.ValidateSecretFile(dir); err != nil {
 		return plannedWrite{}, &refusal{
@@ -488,23 +793,54 @@ func planSecret(write Write, dir string, opts ApplyOptions) (plannedWrite, *refu
 			err:  err.Error(),
 		}
 	}
-	if write.Secret.Remove {
-		return plannedWrite{write: write, dir: dir, secretValue: ""}, nil
+	resolved := withCurrentPlaceholder(write, opts)
+	if resolved.Secret.Remove {
+		return plannedWrite{write: resolved, dir: dir, secretValue: ""}, nil
 	}
-	if len(write.Secret.Hosts) == 0 {
+	if len(resolved.Secret.Hosts) == 0 {
 		return plannedWrite{}, &refusal{
 			note: fmt.Sprintf("secret %s has no derivable host; it stays in the sandbox home", write.Secret.EnvVar),
 			err:  "",
 		}
 	}
-	value, ok := resolveSecretValue(write.Secret, opts)
+	value, ok := resolveSecretValue(resolved.Secret, opts)
 	if !ok || value == "" {
 		return plannedWrite{}, &refusal{
 			note: fmt.Sprintf("secret %s has no resolvable value; it is not migrated", write.Secret.EnvVar),
 			err:  "",
 		}
 	}
-	return plannedWrite{write: write, dir: dir, secretValue: value}, nil
+	return plannedWrite{write: resolved, dir: dir, secretValue: value}, nil
+}
+
+// withCurrentPlaceholder returns write holding the placeholder its source
+// declares now, when the caller can resolve it; the finding's own copy is left
+// untouched, so a rebuilt plan never carries a stale placeholder. A source the
+// caller reports as declaring no token clears the carried one, so the env-var
+// default applies rather than a token the source no longer declares. A write with
+// no carried token is left to its own default. A per-slug write's target follows
+// the resolved token, so the activation guard sees what is written.
+func withCurrentPlaceholder(write Write, opts ApplyOptions) Write {
+	if opts.SecretPlaceholder == nil {
+		return write
+	}
+	carried := write.Secret.Placeholder != ""
+	placeholder, ok := opts.SecretPlaceholder(*write.Secret)
+	if !ok && !carried {
+		return write
+	}
+	if !ok {
+		placeholder = secretWriteToken(write.Secret)
+	}
+	secret := *write.Secret
+	secret.Placeholder = placeholder
+	// A write that names a token to act on keeps its target current; one that
+	// carries only its declaration's placeholder marks the target now.
+	if write.Target != "" || write.Secret.Placeholder != "" {
+		write.Target = placeholderFor(&secret)
+	}
+	write.Secret = &secret
+	return write
 }
 
 // resolveSecretValue resolves a static secret's value through the caller's
@@ -560,13 +896,28 @@ func planConfigKey(write Write, dir string, opts ApplyOptions) *refusal {
 	return nil
 }
 
+// planHomeFile refuses a provisioned home file the finding does not own. No
+// scope may already address its target: the finding replaces it, not overwrites
+// its mapping. And no other entry of the scopes that could address the file
+// may resolve to it, by path or by file identity (a symlink or hard link to
+// it): the write would change what that mapping provisions, and that mapping
+// may stay after the finding's own one is dropped. A file provisioning reports
+// missing (not there) is nobody's, so it is replaced.
 func planHomeFile(home *HomeFileWrite, dir string, opts ApplyOptions) *refusal {
+	// The project config's base may be relative to the working directory, so a
+	// resolved source is compared in absolute form; both sides of a comparison
+	// resolve against the same configuration either way.
+	absoluteDir, err := filepath.Abs(dir)
+	if err != nil {
+		return &refusal{note: fmt.Sprintf("%s cannot be resolved: %v", dir, err), err: err.Error()}
+	}
+	file := filepath.Join(absoluteDir, configpaths.HomeFileDirName, home.Name)
 	for _, scopeDir := range []string{dir, opts.Paths.ProjectConfigDir()} {
 		manifest, _, err := homeconfig.ReadHomeFromConfigDir(scopeDir)
 		if err != nil {
 			return &refusal{note: fmt.Sprintf("%s cannot be read for editing: %v", scopeDir, err), err: err.Error()}
 		}
-		for target := range manifest {
+		for target, entry := range manifest {
 			if filepath.Clean(target) == filepath.Clean(home.Target) {
 				return &refusal{
 					note: fmt.Sprintf(
@@ -577,12 +928,85 @@ func planHomeFile(home *HomeFileWrite, dir string, opts ApplyOptions) *refusal {
 					err: "",
 				}
 			}
+			source := homeconfig.ResolveManifestSource(target, entry.Source, scopeDir)
+			if refersToFile(source, file) {
+				return &refusal{
+					note: fmt.Sprintf(
+						"home target %s in %s is already provisioned from %s, which this change would replace; "+
+							"remove that mapping, or point it elsewhere, before retrying",
+						target,
+						scopeDir,
+						filepath.ToSlash(filepath.Join(configpaths.HomeFileDirName, home.Name)),
+					),
+					err: "",
+				}
+			}
 		}
 	}
 	if err := viperconfig.ValidateSettingAt(dir, []string{"home", home.Target}, homeFileSetting(home)); err != nil {
 		return &refusal{note: fmt.Sprintf("%s cannot be edited: %v", dir, err), err: err.Error()}
 	}
 	return nil
+}
+
+// refersToFile reports whether source is file, by path or by identity: the
+// path comparison is the cheap first check, os.SameFile catches a symlinked or
+// hard-linked source, and a source that does not exist yet is compared by the
+// path its symlinks resolve to, so a dangling link aimed at file is caught
+// before a write creates it. A source whose last link does not exist matches
+// nothing.
+func refersToFile(source, file string) bool {
+	if cleanAbs(source) == file {
+		return true
+	}
+	info, err := os.Stat(source)
+	if err != nil {
+		if target, isLink := siblingLinkTarget(source); isLink {
+			return target == file
+		}
+		return cleanAbs(resolveSymlinks(source)) == file
+	}
+	target, targetErr := os.Stat(file)
+	return targetErr == nil && os.SameFile(info, target)
+}
+
+// resolveSymlinks resolves source's symlinks and leaves the part that does not
+// exist as it is, so a path not created yet still reports its existing prefix
+// resolved. A link that cannot be read stays, which matches no file.
+func resolveSymlinks(source string) string {
+	resolved, err := filepath.EvalSymlinks(source)
+	if err == nil {
+		return resolved
+	}
+	parent := filepath.Dir(source)
+	if parent == source {
+		return source
+	}
+	return filepath.Join(resolveSymlinks(parent), filepath.Base(source))
+}
+
+// siblingLinkTarget returns the path source links to when source is a symlink,
+// existing or dangling, which is what resolves a dangling link: EvalSymlinks
+// reads the link's parent and its target, not the link itself.
+func siblingLinkTarget(source string) (string, bool) {
+	target, err := os.Readlink(source)
+	if err != nil {
+		return "", false
+	}
+	if !filepath.IsAbs(target) {
+		target = filepath.Join(filepath.Dir(source), target)
+	}
+	return resolveSymlinks(target), true
+}
+
+// cleanAbs returns path in absolute, cleaned form, or as cleaned when it cannot
+// be made absolute.
+func cleanAbs(path string) string {
+	absolute, err := filepath.Abs(path)
+	if err != nil {
+		return filepath.Clean(path)
+	}
+	return absolute
 }
 
 // configDirEditable reports whether the config file a write would edit in dir
@@ -737,15 +1161,11 @@ func secretFilePath(dir string) string {
 	return filepath.Join(dir, configpaths.EnvSecretFileName+".yaml")
 }
 
-// homeFileDir is the directory under a scope that holds its provisioned home
-// files, so the home: source stays relative to the scope's config file.
-const homeFileDir = "home"
-
 // executeHomeFile writes the home file under the scope's home/ directory and
 // maps its target to it with keep-login in the scope's config.
 func executeHomeFile(plan plannedWrite) error {
 	home := plan.write.HomeFile
-	source := filepath.Join(homeFileDir, home.Name)
+	source := filepath.Join(configpaths.HomeFileDirName, home.Name)
 	if err := atomicwrite.WriteFileMode(filepath.Join(plan.dir, source), home.Content, 0o600); err != nil {
 		// gomutants:disable-next-line ERRORF_WRAP reason="the applier reports the error only as ApplyResult.Err text, where %w and %v render the same"
 		return fmt.Errorf("write home file %s: %w", source, err)
@@ -755,7 +1175,7 @@ func executeHomeFile(plan plannedWrite) error {
 
 func homeFileSetting(home *HomeFileWrite) map[string]any {
 	return map[string]any{
-		"source":     filepath.ToSlash(filepath.Join(homeFileDir, home.Name)),
+		"source":     filepath.ToSlash(filepath.Join(configpaths.HomeFileDirName, home.Name)),
 		"keep-login": true,
 	}
 }
@@ -777,14 +1197,34 @@ func executeSecret(plan plannedWrite, opts ApplyOptions) error {
 	if secret.Remove {
 		return envsecret.RemoveSecretSpec(plan.dir, secret.EnvVar)
 	}
-	return envsecret.WriteSecretSpec(plan.dir, secret.EnvVar, envsecret.SecretSpec{
+	return envsecret.WriteSecretSpec(plan.dir, secret.EnvVar, secretSpec(plan))
+}
+
+// placeholderFor is the guest-visible placeholder a declared secret resolves to:
+// the custom one it names, or the env-var default when it names none.
+func placeholderFor(secret *SecretWrite) string {
+	if secret.Placeholder != "" {
+		return secret.Placeholder
+	}
+	return envsecret.PlaceholderFor(secret.EnvVar)
+}
+
+// secretSpec is the declaration a planned secret addition writes. It keeps the
+// placeholder the rewritten declaration already carries, so an agent config
+// that sends it keeps matching the secret; a new declaration takes the env-var
+// placeholder.
+func secretSpec(plan plannedWrite) envsecret.SecretSpec {
+	secret := plan.write.Secret
+	placeholder := placeholderFor(secret)
+	//exhaustruct:ignore // the writer never sets the dangerous field, and the single host stays unset
+	return envsecret.SecretSpec{
 		Value:                 plan.secretValue,
 		Host:                  "",
 		Hosts:                 secret.Hosts,
 		HeaderFields:          secret.HeaderFields,
-		Placeholder:           envsecret.PlaceholderFor(secret.EnvVar),
+		Placeholder:           placeholder,
 		AllowAnyHostDangerous: false,
-	})
+	}
 }
 
 // executeProjectSecret removes a project-scope secret through the project trust

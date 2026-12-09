@@ -24,10 +24,14 @@ read_if: Working in internal/sandbox (VM lifecycle, image building, docker/msb c
 
 ### `channel/` — Learn-mode observation channel (terminating proxy, capture, store)
 
-- `observation.go` (`Destination`/`Attribution`/`Observation`, the value-free scrubbed capture and its recorder), `proxy.go` (the `elazarl/goproxy` terminating proxy: `Start`/`Handle.Stop`/`CAPEM`/`CAFile`, per-session CA, destination and header-name recording), `proxylog.go` (bounded, value-free warning log and session-correlated handshake failures), `websocket_relay.go` (tracks hijacked WebSocket I/O and joins its warnings during teardown), `session.go` (`StartObservation`/`Observer`, the in-memory network overlay), `store.go` (`Save`/`Load`/`Delete`/`Prune` under `<UserStateDir>/learn/`) — the destination/credential-attribution fact source of `specs/onboarding/learn-mode/observation-channel.md`; started by `learn.Begin` before the VM is prepared.
-- `observation_test.go`, `proxy_test.go`, `proxylog_test.go`, `session_test.go`, `store_test.go`, `websocket_relay_test.go` — unit tests; `channel_msb_test.go` (`//go:build msb`) — the host-only acceptance test that drives a real session through the proxy.
+- `observation.go` (`Destination`/`Attribution`/`Observation`, the value-free scrubbed capture and its recorder), `proxy.go` (the `elazarl/goproxy` terminating proxy: `Start`/`Handle.Stop`/`CAPEM`/`CAFile`, per-session CA, destination and header-name recording), `proxylog.go` (bounded, value-free warning log and session-correlated handshake failures), `upgrade_relay.go` (tracks the I/O of every upgraded `101` connection, forwards a client half-close, and joins its warnings during teardown), `session.go` (`StartObservation`/`Observer`, the in-memory network overlay), `store.go` (`Save`/`Load`/`Delete`/`Prune` under `<UserStateDir>/learn/`) — the destination/credential-attribution fact source of `specs/onboarding/learn-mode/observation-channel.md`; started by `learn.Begin` before the VM is prepared.
+- `observation_test.go`, `proxy_test.go`, `proxylog_test.go`, `proxy_upgrade_flow_test.go`, `session_test.go`, `store_test.go`, `upgrade_relay_test.go` — unit tests; `channel_msb_test.go` (`//go:build msb`) — the real-runtime acceptance test that drives a real session through the proxy.
 - `proxy_connections.go`, `proxy_connections_test.go` — accepted-connection ownership beyond HTTP hijacking and teardown joining the tunnel workers.
 - `proxy_handler.go`, `proxy_handler_test.go` — direct HTTP upgrade ownership while preserving CONNECT worker ownership and streaming responses.
+
+### `detached/` — Runtime-owned detached services
+
+- `job.go` (direct-binary identity with a legacy marker match, stale-job kill, readiness await, health probe), `service.go` (the ensure-detached-service recipe), `dockerd.go` (rootless engine adapter: args, `daemon.json`, storage driver, prepare/cleanup), `daemon.go` (agent serve adapter and the health seam) — the recipe and its two adapters of `specs/vm/detached-jobs.md`, called by `vm.SetUpSandbox`.
 
 ### `docker/` — Docker client wrapper and guards
 
@@ -43,7 +47,11 @@ read_if: Working in internal/sandbox (VM lifecycle, image building, docker/msb c
 
 ### `envsecret/` — Host env-var files and secret specs
 
-- `env.go`, `secrets.go` (`SecretSpec` with its `Placeholder` field, `PlaceholderFor`, `BuildSecretsFromSpecs`), `write.go` (`WriteSecretSpec`/`RemoveSecretSpec`) — loads host environment variable files and secret specs, and writes their `env.secret.yaml` entries
+- `env.go`, `secrets.go` (`SecretSpec` with its `Placeholder` field, `PlaceholderFor`, `BuildSecretsFromSpecs`), `write.go` (`WriteSecretSpec`/`RemoveSecretSpec`), `declared.go` (`DeclaredSecretSpecs`, `SpecsCompatible`: one name's existing declarations and the same-binding rule) — loads host environment variable files and secret specs, and writes their `env.secret.yaml` entries
+
+### `guest/` — Guest account identity
+
+- `guest.go` — `DefaultUser` (`"dev"`) and `RootUser` (`"root"`), shared by `vm` and `detached`.
 
 ### `image/` — Runner image build, Dockerfile, fetch, inspect, tags
 
@@ -52,8 +60,8 @@ read_if: Working in internal/sandbox (VM lifecycle, image building, docker/msb c
 - `preview.go` — `PreviewImage`: the `--dry-run` image plan (`specs/architecture/dry-run-preview.md`)
 - `cache_refresh.go`, `cache_refresh_test.go` — `RefreshRunnerImages`/`EnsureCacheFresh`: the post-msb-crossing runner-image cache refresh, keyed on a marker and serialized by a lock in the private runtime home (`specs/runner-image/image-cache-refresh.md`)
 - `data/` — build-context assets embedded into the image: the managed-base `Dockerfile`, `agents-sandbox-path.sh` (profile.d `PATH` merge, 0644), `msb-trust.sh` (the vendored CA-trust helper, installed 0755; `msb-trust.LICENSE` beside it records provenance and is neither embedded nor shipped; see `specs/runner-image/ca-trust-helper.md`), and `xdg-open.sh` (the in-VM opener shim, installed 0755; see `guides/agent-link-opening.md`)
-- `render_integration_test.go` — `//go:build integration` docker-build tests for `RenderDockerfile` composition (no Dockerfile / managed base / custom Fedora base, each ± dind). Run via `make test-integration`; wired into CI as a required job on code-affecting PRs, main pushes, release tags, and manual dispatch (the gating contract is `specs/ci/ci-pipeline.md`; the `run-integration` label is retired). **In the agents-sandbox VM, microsandbox's egress-inspection CA makes in-image downloads (apt/dnf/node) fail** unless each base image is replaced by a CA-trusting rebuild first (the `AGENTS.md` workaround covers `debian:trixie-slim`, so the managed-base cases run; the custom-base cases need the same for `fedora:latest`).
-- Custom-base requirements (shadow-utils, POSIX shell bash→zsh→sh, curl+tar, dind prereqs) and unsupported bases (Alpine/distroless/scratch) are documented in `docs/runner-image.md`.
+- `render_integration_test.go` — `//go:build integration` docker-build tests for `RenderDockerfile` composition (no Dockerfile / managed base / custom Fedora base, each ± docker). Run via `make test-integration`; wired into CI as a required job on code-affecting PRs, main pushes, release tags, and manual dispatch (the gating contract is `specs/ci/ci-pipeline.md`; the `run-integration` label is retired). **Inside the agents-sandbox VM, microsandbox's egress-inspection CA can fail the integration build's certificate verification**: every test build request (`testBuildRequest`) carries no CA bundle, so the runner-image tool-stage HTTPS installs trust no interception CA, and a project body's HTTPS downloads (the Fedora `dnf` fixtures) are not covered by the launcher's tool-stage-only trust. Run `make test-integration` outside the intercepted VM — on the host, or via `REPO_BRANCH=<branch> make kvm-sync && KVM_RUN='make test-integration' make kvm-run` (the sync copies only committed work; `REPO_BRANCH` defaults to `main`). A user's own Dockerfile that downloads over HTTPS has the same gap and needs a [CA-trusting base](../../docs/recipes/docker-ca-trust.md); that recipe is not wired into these tests.
+- Custom-base requirements (shadow-utils, a POSIX login shell, curl+tar, docker prereqs) and unsupported bases (Alpine/distroless/scratch) are documented in `docs/runner-image.md`.
 
 ### `learn/` — Learn-mode invocation (`run --learn`, `config learn`, the after-run)
 
@@ -63,6 +71,11 @@ read_if: Working in internal/sandbox (VM lifecycle, image building, docker/msb c
 ### `lifecycle/` — Run lifecycle vocabulary and trace
 
 - `lifecycle.go` — the `StageID` constants and `Order()` of `specs/vm/lifecycle.md` (`TestOrderMatchesSpec` parses the spec's stage table), the nil-safe `Trace` recorder, and `Run`, the loop that runs an ordered `Stage` list and records each stage. No stage logic: `cmd`, `prepare` and `session` own their stages.
+
+### `loginshell/` — Guest login-shell resolution
+
+- `loginshell.go` — `Resolve` reads the `dev` account's shell from `/etc/passwd`, rejecting a missing user, an empty or non-absolute shell, and the non-session shells `nologin`/`false`/`true`; `Ensure` returns the shell recorded in `HomeState.login_shell` for the image digest, or resolves and records it (`specs/runner-image/login-shell-path.md`, `specs/state/state-model.md`)
+- `loginshell_test.go`, `main_test.go` — unit tests.
 
 ### `mounts/` — Filesystem mount handling
 
@@ -101,10 +114,10 @@ read_if: Working in internal/sandbox (VM lifecycle, image building, docker/msb c
 
 - `prepare.go` — `PrepareSandbox`, the ordered `lifecycle.Stage` list of the prepare-owned stages with one `…Stage` step per stage (`resolveIdentityStage` is the single place that resolves the identity, adopts a legacy one and builds the state key), and the returned `Session`
 - `preview.go` — `PreviewSandbox`/`Preview`: the read-only `--dry-run` variant of the same stages
-- `upgrade.go`, `upgrade_state.go`, `upgrade_migration.go` — the resolve-version decision (`resolveBuildVersion`, the upgrade prompt, `ResolveAgentVersionForBuild` shared with `build`) and the legacy `updater.yaml` fold
+- `upgrade.go`, `upgrade_state.go` — the resolve-version decision (`resolveBuildVersion`, the upgrade prompt, `ResolveAgentVersionForBuild` shared with `build`)
 - `reconfig.go` — the plan-reconfig decision: `readLiveProjectVM`, `resolveReconfigDecision`, `applyReconfigHomeAction`
 - `run_envstate.go`, `shared_git_dir_mount.go` — fingerprint persistence and the shared-git-dir mount for an outside-worktree checkout
-- `prepare_sandbox_flow_test.go` (the prepare flow through `PrepareSandbox`), `prepare_sandbox_flow_integration_test.go` — flow and `integration`-tagged tests; `upgrade_migration_test.go` holds `FuzzParseLegacyUpdaterState`: the retired `updater.yaml` reader is panic-free and folds a flat `last_checked` into the opencode agent entry
+- `prepare_sandbox_flow_test.go` (the prepare flow through `PrepareSandbox`), `prepare_sandbox_flow_integration_test.go` — flow and `integration`-tagged tests
 
 ### `pressure/` — VM resource-limit classification
 
@@ -130,6 +143,10 @@ read_if: Working in internal/sandbox (VM lifecycle, image building, docker/msb c
 ### `resourceproposal/` — Raise-limit proposal and persistence
 
 - `proposal.go`, `detect.go`, `disk.go` — offers to raise a memory/disk/workspace/tmp limit after a detected hit and persists an accepted raise to the owning config layer (`specs/resources/resource-limit-proposal.md`).
+
+### `secretbinding/` — Learned secret binding decision
+
+- `binding.go` — `Decide` (write / reuse / conflict for one learned env-var binding against the user scopes and their agent config dirs) and `LockName`, the per-slug lock the learn applier and the UC4 seed share.
 
 ### `runtime/` — Runtime selection and private runtime home
 
@@ -163,7 +180,7 @@ read_if: Working in internal/sandbox (VM lifecycle, image building, docker/msb c
 
 ### `vm/` — Project-VM capabilities (largest)
 
-- `daemon.go`, `dockerd.go`, `detached.go`, `detached_service.go`, `exit.go`, `inspect.go`, `list.go`, `remove.go`, `provenance.go`, `setup_sandbox.go`, `vm_control.go`, `vm_env.go`, `vm_lifecycle.go`, `vm_name.go`, `vm_resources.go`, `worktree.go` (`inspect.go` is `InspectSandbox`: the sandbox-inspect detail seam; `vm_lifecycle.go` holds `EnsureProjectVM`, `vm_name.go` `FindProjectVM`/`ProjectVMName`/`ProjectVMHomeVolume`, `setup_sandbox.go` `SetUpSandbox` (config files, startup hooks, dockerd, agent daemon, attach target); `remove.go` holds `RemoveSandbox`; `daemon.go`/`dockerd.go` launch the serve daemon and dockerd as runtime-owned detached jobs, with `detached.go` the shared readiness/kill helpers and `detached_service.go` the ensure-detached-service recipe)
+- `exit.go`, `inspect.go`, `list.go`, `remove.go`, `provenance.go`, `setup_sandbox.go`, `vm_control.go`, `vm_env.go`, `vm_lifecycle.go`, `vm_name.go`, `vm_resources.go`, `worktree.go` (`inspect.go` is `InspectSandbox`: the sandbox-inspect detail seam; `vm_lifecycle.go` holds `EnsureProjectVM`, `vm_name.go` `FindProjectVM`/`ProjectVMName`/`ProjectVMHomeVolume`, `setup_sandbox.go` `SetUpSandbox` (config files, startup hooks, dockerd, agent daemon, attach target); `remove.go` holds `RemoveSandbox`)
 - `adopt.go` — `AdoptLegacyIdentity`/`IdentityAdoption`: the #144 first-run migration (destroy the legacy repo-slug VM, then merge the state onto the checkout slug) and the notice block, including the dry-run variant that stays on the legacy slug; the lost-state VM-only arm records the destroyed VM's home volume in the checkout state (`recovered_home_volume`) before the destroy, and keeps the trigger live until the legacy VM is gone.
 - `vm_lifecycle_test.go`, `setup_sandbox_test.go`, `setup_sandbox_flow_test.go`, `*_test.go` — lifecycle and setup tests plus one test file per unit
 

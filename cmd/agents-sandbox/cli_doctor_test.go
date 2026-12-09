@@ -3,12 +3,18 @@
 package main
 
 import (
+	"context"
+	"errors"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
+	"github.com/inoio/agents-sandbox/internal/sandbox/docker"
+	"github.com/inoio/agents-sandbox/internal/sandbox/doctor"
 	"github.com/inoio/agents-sandbox/internal/sandbox/doctor/doctortest"
+	"github.com/inoio/agents-sandbox/internal/termio"
 	"github.com/inoio/agents-sandbox/internal/termio/termiotest"
 )
 
@@ -70,4 +76,36 @@ func TestDoctorAllChecksPass(t *testing.T) {
 	err := cmd.Execute()
 
 	expectDoctorSuccess(t, ui, err)
+}
+
+func TestDoctorPointsTheSDKAtThePrivateRuntimeBeforeItsChecks(t *testing.T) {
+	cmd, _ := setupCommandFixtures(t, "doctor")
+	var events []string
+	orig := applyPreviewHome
+	applyPreviewHome = func() error { events = append(events, "home"); return nil }
+	t.Cleanup(func() { applyPreviewHome = orig })
+	origCheck := doctor.SetCheckAll(func(context.Context, docker.Client, termio.Logger) bool {
+		events = append(events, "checks")
+		return true
+	})
+	t.Cleanup(func() { doctor.SetCheckAll(origCheck) })
+
+	if err := cmd.Execute(); err != nil {
+		t.Fatalf("doctor: %v", err)
+	}
+	if !slices.Equal(events, []string{"home", "checks"}) {
+		t.Errorf("events = %v, want the private home applied before the checks", events)
+	}
+}
+
+func TestDoctorReportsAPrivateHomeError(t *testing.T) {
+	cmd, _ := setupCommandFixtures(t, "doctor")
+	orig := applyPreviewHome
+	applyPreviewHome = func() error { return errors.New("home boom") }
+	t.Cleanup(func() { applyPreviewHome = orig })
+	doctortest.MockedCheckAll(t, true)
+
+	if err := cmd.Execute(); err == nil || !strings.Contains(err.Error(), "home boom") {
+		t.Fatalf("doctor error = %v, want the private-home failure", err)
+	}
 }

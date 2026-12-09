@@ -80,8 +80,8 @@ Failure modes the surface implies; each is pinned by a check in the task named.
 
 **Files:**
 - `scripts/surface-sweep.sh` — the isolation helper (committed; follows `test/msb/driver`'s isolation intent —
-  the `RootFitsSandboxSocket` budget check and dropping the ambient `HOME`/`XDG_*`/`AGENTS_SANDBOX_*`/`OPENCODE_SANDBOX_*`/
-  `MSB_*` — but is sourced, not imported; that package is untagged test-support code under `test/`. Unlike
+  the `RootFitsSandboxSocket` budget check and dropping the ambient `HOME`/`XDG_*`/`AGENTS_SANDBOX_*`/
+  `OPENCODE_SANDBOX_*`/`MSB_*` — but is sourced, not imported; that package is untagged test-support code under `test/`. Unlike
   `driver.IsolatedEnv`'s strict allow-list it keeps the caller's wider shell env (`PATH`/`TERM`/`tmux`/…), because its
   `env` snippet is sourced into an interactive journey shell).
 - `test/scripts/surface_sweep_test.go` — its tests, runnable without a VM or a real `asb`.
@@ -159,8 +159,7 @@ Config shapes are owned by `docs/get-started.md`/`docs/sandboxes.md`.
 - [ ] **Step 1: Read-only surface.** `asb --help`, `asb help run`, `asb tree`, `asb version`, `asb completion
   bash|zsh|fish|powershell`, `asb config paths`, `asb config agent opencode2`, `asb config home`, `asb list`,
   `asb image list`, `asb volume list`, `asb df`. Expected: every command exits 0 and its output matches `docs/commands.md`
-  (flags, aliases, columns); a deprecated form (`--names`, `--age`, `--dind`) is honored with a
-  warning. Evidence: captured output. (Design coverage item 1.)
+  (flags, aliases, columns); a removed form (`--names`, `--age`, `--dind`) fails as an unknown flag.
 - [ ] **Step 2: Doctor.** `asb doctor`. Expected: each prerequisite reported; on a healthy host all pass. Evidence:
   capture stdout.
 - [ ] **Step 2: `--dry-run` writes nothing.** Snapshot **bytes and metadata** of every isolated root, run the command,
@@ -283,8 +282,10 @@ Proves profile composition, `profile: none` DNS, the TLS-interception controls, 
   `openssl s_client -connect example.com:443 -showcerts </dev/null` shows the microsandbox CA as issuer. Set a host
   both `tls-bypass` and `egress-allow`: it is **denied** under the default strict mode and **reachable** with
   `network.disable-strict: true`.
-- [ ] **Step 9: docker CA trust (optional).** An in-VM `docker build` that reaches HTTPS fails certificate verification
-  until the `docs/recipes/docker-ca-trust.md` steps add the CA to the container bundle; then it succeeds.
+- [ ] **Step 9: docker CA trust (optional).** A `docker build` you run yourself that reaches HTTPS fails certificate
+  verification until the `docs/recipes/docker-ca-trust.md` derived CA-trusting base image adds the CA; then it
+  succeeds. The launcher's own runner-image tool stages need no step — they auto-trust the sandbox CA and keep it out
+  of the final image.
 - [ ] **Step 10: Findings.**
 
 ## Task 6 [I]: Agent matrix (changed bits)

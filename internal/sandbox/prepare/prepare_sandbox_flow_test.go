@@ -131,7 +131,7 @@ func TestPrepareSandboxUpgradeRebuildsImage(t *testing.T) {
 	configpathstest.WithMockConfigPaths(t)
 
 	origUpgradeInfo := agentLatestVersion
-	agentLatestVersion = func(_ context.Context, _ agent.Agent) (string, error) { return "2.0.0", nil }
+	agentLatestVersion = func(_ context.Context, _ agent.Agent) (string, error) { return "1.9.6", nil }
 	t.Cleanup(func() { agentLatestVersion = origUpgradeInfo })
 
 	// The upgrade prompt accepts the rebuild, so shallUpgrade is true.
@@ -219,7 +219,7 @@ func TestPrepareSandboxRecordsTheOfferedUpgradeOnAFreshProject(t *testing.T) {
 	installPrepareSandboxDockerMock(t)
 	installPrepareSandboxMSBMock(t)
 	withExistingAgentVersionValue(t, "1.0.0")
-	withMockAgentLatestVersion(t, "2.0.0")
+	withMockAgentLatestVersion(t, "1.9.6")
 	k := state.Key{Slug: git.MustCheckoutSlug(), Agent: "opencode"}
 	ui := termiotest.NewTestMock(t)
 
@@ -238,8 +238,8 @@ func TestPrepareSandboxRecordsTheOfferedUpgradeOnAFreshProject(t *testing.T) {
 	if err != nil {
 		t.Fatalf("ReadState: %v", err)
 	}
-	if !hs.Offered("2.0.0") {
-		t.Errorf("offered versions = %v, want 2.0.0 recorded", hs.OfferedVersions)
+	if !hs.Offered("1.9.6") {
+		t.Errorf("offered versions = %v, want 1.9.6 recorded", hs.OfferedVersions)
 	}
 }
 
@@ -322,7 +322,7 @@ func TestPrepareSandboxLoadsHomeYamlOnce(t *testing.T) {
 		},
 	)
 
-	// The opencode daemon is healthy inside the VM, so ensureDaemon returns
+	// The opencode daemon is healthy inside the VM, so detached.EnsureDaemon returns
 	// immediately instead of starting and polling.
 	ui := termiotest.NewTestMock(t)
 	sess, err := PrepareSandbox(
@@ -1281,6 +1281,82 @@ func TestPrepareSandboxRecreatesVMOnLiveMountChange(t *testing.T) {
 	}
 }
 
+// TestPrepareSandboxKeepsTheConnectedVMsImageDigestUntilRecreate pins that the
+// session reports the digest of the image the connected VM actually runs. When
+// an image change is deferred because another client is attached, the VM stays
+// on the old image, so the session must keep the old digest; once the run
+// recreates the VM on the new image, the session reports the new digest. A
+// session that reported the planned digest while keeping the old VM would key
+// the login-shell cache to an image the VM does not run.
+func TestPrepareSandboxKeepsTheConnectedVMsImageDigestUntilRecreate(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	stubPrepareSandboxImageDigest(t, "sha256:new")
+
+	slug := git.MustCheckoutSlug()
+	k := state.Key{Slug: slug, Agent: "opencode"}
+	shellOut := map[string]msb.ShellResult{dockerdBinaryCheckCmd: msbtest.NewTestResult(false, 1, "", "", nil)}
+	existing := existingProjectVMHandle(k)
+	existing.Cfg = &msb.SandboxConfig{Image: "proj:opencode.old"}
+	existing.ConnectSb = &msbtest.MockSandbox{Name_: "vm", FSValue_: msbtest.NewTestFS(nil), ShellOut: shellOut}
+	createdSb := &msbtest.MockSandbox{Name_: vm.ProjectVMName(k), FSValue_: msbtest.NewTestFS(nil), ShellOut: shellOut}
+	mock := &msbtest.MockMsbClient{
+		ImageGetFn:     func(_ context.Context, _ string) error { return nil },
+		CreatedSandbox: createdSb,
+		Volumes:        []msb.VolumeHandle{&msbtest.MockVolumeHandle{Name_: "home-vol"}},
+	}
+	mock.GetSandboxFn = func(_ context.Context, _ string) (msb.SandboxHandle, error) {
+		if existing.DidDestroy() {
+			return nil, &msbSdk.Error{Kind: msbSdk.ErrSandboxNotFound, Message: vm.ProjectVMName(k)}
+		}
+		return existing, nil
+	}
+	msbtest.WithMsbMock(t, mock)
+
+	if err := seedHomeState(k, state.HomeState{
+		HomeVolume:   "home-vol",
+		ImageDigest:  "sha256:old",
+		AgentVersion: "1.5.0",
+		AgentSource:  state.AgentSourceTool,
+	}); err != nil {
+		t.Fatalf("seedHomeState: %v", err)
+	}
+
+	release, err := state.AcquireClientLease(k)
+	if err != nil {
+		t.Fatalf("AcquireClientLease: %v", err)
+	}
+
+	keepUI := termiotest.NewTestMock(t)
+	keepUI.IsInteractiveResult = true
+	keepUI.SelectFn = func(string, []termio.Choice, string) (string, error) { return "k", nil }
+	opts := sandboxRunOptions(t, options.RunOptions{Agent: "opencode", HomeVolumeOnImageChange: "keep"})
+	kept, err := PrepareSandbox(context.Background(), opts, false, &keepUI)
+	if err != nil {
+		t.Fatalf("PrepareSandbox keeping the VM: %v", err)
+	}
+	if got := kept.ImageDigest(); got != "sha256:old" {
+		t.Errorf("ImageDigest() while keeping the old VM = %q, want the connected VM's sha256:old", got)
+	}
+	kept.Cleanup()
+	if existing.DidDestroy() {
+		t.Fatal("the existing VM was destroyed despite the deferred image change")
+	}
+
+	release()
+	recreateUI := termiotest.NewTestMock(t)
+	recreated, err := PrepareSandbox(context.Background(), opts, false, &recreateUI)
+	if err != nil {
+		t.Fatalf("PrepareSandbox recreating the VM: %v", err)
+	}
+	defer recreated.Cleanup()
+	if got := recreated.ImageDigest(); got != "sha256:new" {
+		t.Errorf("ImageDigest() after recreating the VM = %q, want the planned sha256:new", got)
+	}
+	if !existing.DidDestroy() {
+		t.Error("the existing VM was not destroyed for the confirmed image change")
+	}
+}
+
 // TestPrepareSandboxRunsDefaultAgentDaemon pins that a run with the default
 // agent resolves to a daemon profile and drives that profile's own start and
 // health commands. The other flow tests pin the v1 agent explicitly (their
@@ -1338,7 +1414,7 @@ func TestPrepareSandboxRunsDefaultAgentDaemon(t *testing.T) {
 	}
 	defer sess.Cleanup()
 
-	assertDetachedHelperLaunch(t, *detached, "agent-daemon", provider.DaemonCommand(false).Binary)
+	assertDetachedHelperLaunch(t, *detached, provider.DaemonCommand(false).Binary)
 	if !slices.Contains(commands, provider.DaemonHealthCmd()) {
 		t.Errorf("default agent %q daemon health was not probed; commands = %v", agent.DefaultAgentName, commands)
 	}
@@ -1932,7 +2008,8 @@ func TestPrepareSandboxStopsAtTheFailingStage(t *testing.T) {
 				); err != nil {
 					t.Fatalf("seedHomeState: %v", err)
 				}
-				withMockAgentLatestVersion(t, "2.0.0")
+				installPrepareSandboxDockerMock(t)
+				withMockAgentLatestVersion(t, "1.9.6")
 				return arrangement{
 					opts: sandboxRunOptions(t, options.RunOptions{Agent: "opencode"}),
 					ui:   interactiveUI(t, func(string) (string, error) { return "", cause }),
@@ -2261,6 +2338,13 @@ func createdProjectVMNames(mock *msbtest.MockMsbClient) []string {
 // "sha256:abc123" without the network or a Docker daemon.
 func stubPrepareSandboxImage(t *testing.T) {
 	t.Helper()
+	stubPrepareSandboxImageDigest(t, "sha256:abc123")
+}
+
+// stubPrepareSandboxImageDigest stubs the runner image build and inspect so the
+// planned image digest is digest.
+func stubPrepareSandboxImageDigest(t *testing.T, digest string) {
+	t.Helper()
 
 	origUpgradeInfo := agentLatestVersion
 	agentLatestVersion = func(_ context.Context, _ agent.Agent) (string, error) { return "1.5.0", nil }
@@ -2272,7 +2356,7 @@ func stubPrepareSandboxImage(t *testing.T) {
 		},
 		ImageInspectFn: func(_ context.Context, _ string, _ ...client.ImageInspectOption) (client.ImageInspectResult, error) {
 			return client.ImageInspectResult{
-				ID: "sha256:abc123",
+				ID: digest,
 				Config: &dockerspec.DockerOCIImageConfig{
 					Labels: map[string]string{"org.agents-sandbox.agent": "opencode"},
 				},
@@ -2326,20 +2410,20 @@ func mustIdentity(t testing.TB, cwd string) git.Identity {
 }
 
 // assertDetachedHelperLaunch fails the test unless the recorded detached calls
-// are exactly one launch of binary under the helper marker; the marker shape is
-// what the kill path matches on, so the callers (dockerd, the daemon) are pinned
-// to it.
-func assertDetachedHelperLaunch(t *testing.T, calls []msbtest.MockDetachedCall, marker, binary string) {
+// are exactly one direct launch of binary; the helper binary is what the kill
+// path matches on, so the callers (dockerd, the daemon) are pinned to it.
+func assertDetachedHelperLaunch(t *testing.T, calls []msbtest.MockDetachedCall, binary string) {
 	t.Helper()
 	if len(calls) != 1 {
 		t.Fatalf("detached calls = %+v, want one", calls)
 	}
-	if calls[0].Cmd != "env" {
-		t.Errorf("launch binary = %q, want %q", calls[0].Cmd, "env")
+	if calls[0].Cmd != binary {
+		t.Errorf("launch binary = %q, want %q", calls[0].Cmd, binary)
 	}
-	args := calls[0].Args
-	if len(args) < 2 || args[0] != "AGENTS_SANDBOX_DETACHED_JOB="+marker || args[1] != binary {
-		t.Errorf("launch args = %v, want the %s marker then %q", args, marker, binary)
+	for _, arg := range calls[0].Args {
+		if strings.HasPrefix(arg, "AGENTS_SANDBOX_DETACHED_JOB=") {
+			t.Errorf("launch args = %v, want no marker under a direct launch", calls[0].Args)
+		}
 	}
 }
 

@@ -294,26 +294,26 @@ var checkDocsCases = []checkDocsCase{
 		1, "terminology: the OPENCODE_SANDBOX_ prefix",
 	},
 	{
-		"terminology legacy prefix allowed on deprecations",
+		"terminology legacy prefix flagged on deprecations",
 		func(t *testing.T, root string) {
 			checkDocsWrite(
 				t,
 				checkDocsFile(root, "docs/deprecations.md"),
-				"# Deprecations\n\nThe old prefix OPENCODE_SANDBOX_* still works.\n",
+				"# Deprecations\n\nThe old prefix OPENCODE_SANDBOX_* was removed.\n",
 			)
 		},
-		0, "all internal links are valid",
+		1, "terminology: the OPENCODE_SANDBOX_ prefix was removed",
 	},
 	{
-		"terminology legacy prefix allowed on upgrading",
+		"terminology legacy prefix flagged on upgrading",
 		func(t *testing.T, root string) {
 			checkDocsWrite(
 				t,
 				checkDocsFile(root, "docs/install/upgrading.md"),
-				"# Upgrading\n\nThe old prefix OPENCODE_SANDBOX_* still works.\n",
+				"# Upgrading\n\nThe old prefix OPENCODE_SANDBOX_* was removed.\n",
 			)
 		},
-		0, "all internal links are valid",
+		1, "terminology: the OPENCODE_SANDBOX_ prefix was removed",
 	},
 	{
 		"terminology banned word",

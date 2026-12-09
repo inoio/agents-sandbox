@@ -90,65 +90,20 @@ func TestOpencode2LatestVersionEmptyVersion(t *testing.T) {
 	}
 }
 
-func TestOpencode2NewerThanBetaBuilds(t *testing.T) {
-	tests := []struct {
-		name string
-		a, b string
-		want bool
+func TestIsOpenCode2PreGABeta(t *testing.T) {
+	for _, tc := range []struct {
+		version string
+		want    bool
 	}{
-		{name: "newer build", a: "0.0.0-beta-18866", b: "0.0.0-beta-17823", want: true},
-		{name: "older build", a: "0.0.0-beta-17823", b: "0.0.0-beta-18866", want: false},
-		{name: "equal build", a: "0.0.0-beta-18866", b: "0.0.0-beta-18866", want: false},
-		{name: "cross digit length newer", a: "0.0.0-beta-10000", b: "0.0.0-beta-9999", want: true},
-		{name: "cross digit length older", a: "0.0.0-beta-9999", b: "0.0.0-beta-10000", want: false},
-		{name: "v-prefixed beta", a: "v0.0.0-beta-18866", b: "0.0.0-beta-17823", want: true},
-	}
-	for _, tc := range tests {
-		t.Run(tc.name, func(t *testing.T) {
-			got, err := newerOpenCode2Than(tc.a, tc.b)
-			if err != nil {
-				t.Fatalf("unexpected error: %v", err)
-			}
-			if got != tc.want {
-				t.Errorf("newerOpenCode2Than(%q, %q) = %v, want %v", tc.a, tc.b, got, tc.want)
-			}
-		})
-	}
-}
-
-func TestOpencode2BetaBuildNumber(t *testing.T) {
-	tests := []struct {
-		in   string
-		want int
-		ok   bool
-	}{
-		{in: "0.0.0-beta-18866", want: 18866, ok: true},
-		{in: "v0.0.0-beta-5", want: 5, ok: true},
-		{in: "0.0.0-beta-x", want: 0, ok: false},
-		{in: "1.2.3", want: 0, ok: false},
-		// A bare number lacks the beta prefix and must be rejected, not parsed.
-		{in: "18866", want: 0, ok: false},
-	}
-	for _, tc := range tests {
-		got, ok := opencode2BetaBuildNumber(tc.in)
-		if got != tc.want || ok != tc.ok {
-			t.Errorf("opencode2BetaBuildNumber(%q) = (%d, %v), want (%d, %v)", tc.in, got, ok, tc.want, tc.ok)
+		{version: "0.0.0-beta-18866", want: true},
+		{version: "v0.0.0-beta-5", want: true},
+		{version: "2.2.6", want: false},
+		{version: "v2.2.6", want: false},
+		{version: "0.0.0", want: false},
+		{version: "", want: false},
+	} {
+		if got := isOpenCode2PreGABeta(tc.version); got != tc.want {
+			t.Errorf("isOpenCode2PreGABeta(%q) = %v, want %v", tc.version, got, tc.want)
 		}
-	}
-}
-
-func TestOpencode2NewerThanFallsBackToSemver(t *testing.T) {
-	got, err := newerOpenCode2Than("1.2.0", "1.1.0")
-	if err != nil || !got {
-		t.Errorf("newerOpenCode2Than(1.2.0, 1.1.0) = %v, %v, want true, nil", got, err)
-	}
-}
-
-func TestOpencode2NewerThanInvalidVersion(t *testing.T) {
-	if _, err := newerOpenCode2Than("not-a-version", "0.0.0-beta-18866"); err == nil {
-		t.Fatal("expected error for invalid first version")
-	}
-	if _, err := newerOpenCode2Than("0.0.0-beta-18866", "not-a-version"); err == nil {
-		t.Fatal("expected error for invalid second version")
 	}
 }

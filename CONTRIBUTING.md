@@ -72,8 +72,8 @@ Run these from the module root:
 | `make lint`          | Run the linter                                             |
 | `make fmt`           | Format all source files                                    |
 | `make check`         | Format, lint, test, and the brain check — prints one line per target (runtime, CPU seconds, heavy/light lane), a total, and failing logs (a live status line on a terminal); run before finalizing any change |
-| `make check-local-changes` | Fast inner loop: run only the checks the uncommitted working tree affects |
-| `make check-branch-changes` | Fast inner loop: run only the checks the branch (since `origin/main`) affects |
+| `make check-local-changes` | Fast inner loop: run only the checks the uncommitted working tree affects (lint scoped to the changed packages); skip it when `make check` follows soon and run `make changelog-presence` instead |
+| `make check-branch-changes` | Fast inner loop: run only the checks the branch (since `origin/main`) affects (lint scoped to the changed packages); skip it when `make check` follows soon and run `make changelog-presence MODE=branch` instead (`BASE=<ref>` for another base) |
 | `make verify`        | Read-only CI-parity check: format-check, lint, test, race, vulncheck, deadcode |
 | `make build`         | Build the `agents-sandbox` binary                        |
 | `make coverage`      | Run tests and print the coverage total                     |
@@ -136,7 +136,8 @@ This project defaults to **test-driven development**:
 - `make mutation` runs [gomutants](https://github.com/gomutants/gomutants) on demand: it mutates the code and reports the
   mutants the tests do not notice. A surviving ("LIVED") mutant is either a missing assertion or a mutation that cannot
   change behaviour. By default it covers the whole module but only lines changed since the last release tag
-  (`PKG=./internal/foo` narrows it to one package; `FULL=1` runs every line). It is **never** a gate — not in
+  (`PKG=./internal/foo` narrows it to one package; `FULL=1` runs every line). `WORKERS` defaults to as many parallel workers as the
+  machine's memory holds at the per-mutant memory cap `MEMORY_CAP` (gomutants' `2GiB` default; `off` disables it). It is **never** a gate — not in
   `make check`, `make verify`, or as a required CI check — and a package takes minutes. Triage each survivor you take
   on: strengthen the test so the mutant now fails, delete the redundant construct, or record the reason in the source next
   to the mutant with `// gomutants:disable <TYPE> reason="..."`. A survivor left open is tracked debt, not a merge
@@ -154,11 +155,24 @@ This project defaults to **test-driven development**:
   `run-integration-podman` label and run on the schedule: podman advertises only the classic builder, so it neither
   exercises the BuildKit path nor uses the cache, and it stays a tested engine without adding the build to every PR.
 - The `msb`-tagged suites (`make test-msb`, `make test-msb-journeys`) start real microsandbox VMs, so they need a KVM
-  host. `make compile-all` compiles them on every PR, and they are never a required check; a nightly, manually
-  dispatched GitHub-hosted job (`.github/workflows/msb.yml`, on x64 Linux only) runs them as a best-effort acceptance
-  tier. The development VM has no working `/dev/kvm`, so build a libvirt guest with `make kvm-up`, pull a checkout into it from the host with
+  host. `make compile-all` compiles them on every PR, and they are never a required check. A GitHub-hosted job
+  (`.github/workflows/msb-suite.yml`, on x64 Linux only) runs them in two tiers: a nightly, manually dispatched
+  best-effort acceptance run (`.github/workflows/msb.yml`), and an advisory run on every pull request
+  (`.github/workflows/msb-pr.yml`) so a harness regression is visible before merging without blocking enqueueing or
+  merging. The development VM is itself a nested-virt sandbox that opens `/dev/kvm`, so when the host supports nested
+  virtualization the same `make test-msb` and `make test-msb-journeys` targets run there; the nested tuning comes from
+  `AGENTS_SANDBOX_MSB_*` in its environment, not from a separate target. Every msb make target takes one per-checkout
+  lock, so a host run and an in-sandbox run of the same checkout cannot contend; a direct `go test -tags msb` run is
+  not locked. The launcher reads the values from its project config when it creates the VM — in the bare layout, the
+  bare root's `.agents-sandbox/env` (a symlink to the `config` worktree's copy, not a worktree-local file). Put them
+  there first, then recreate the dev VM, ending any other attached client first since the launcher then prompts and its
+  default keeps the current VM; recreating while that file lacks them still boots with host defaults.
+  To run the
+  suites outside the sandbox, build a libvirt guest with `make kvm-up`, pull a checkout into it from the host with
   `make kvm-sync`, and run the suite inside it with `make kvm-run` (`KVM_RUN` selects the command, default
-  `make test-msb`). The same guest is provisioned to run an **agent** on the repo — so it can build the launcher and
+  `make test-msb-in-vm`, a deprecated wrapper that sets the old nested preset and calls `make test-msb`); the guest
+  needs nested virtualization too. The same guest is provisioned to run an
+  **agent** on the repo — so it can build the launcher and
   drive real VMs — via `make kvm-agent-up` (one command: ensure the guest is up, wait for cloud-init, pull, materialize
   the config, and attach) or its steps `make kvm-agent-provision` (materialize the agent config) and `make kvm-agent`
   (attach a durable session). The guest's git remote is the host, so the agent pushes its branches straight back (with
@@ -182,8 +196,9 @@ If you change a CLI command or flag, update the relevant docs in the same PR.
 3. Make your changes, following the testing and formatting rules above.
 4. Add a `changelog.d/` fragment for any change that touches production code (see [Changelog & versioning](#changelog--versioning)).
 5. Run `make check` and make sure it passes.
-6. Open a pull request and fill out the template.
-7. Address review feedback; keep the commit history clean.
+6. Commit the fragment, then run `make changelog-presence MODE=branch` (with `BASE=<ref>` for a base other than `origin/main`) so a production-code change without a committed fragment fails here rather than in CI; an untracked `changelog.d/` file satisfies the local check but not CI. A "base ref unresolvable" message means nothing was checked — fetch and resolve the base, then rerun.
+7. Open a pull request and fill out the template.
+8. Address review feedback; keep the commit history clean.
 
 ### Merging
 
@@ -213,14 +228,22 @@ rather than in the queue; the podman suite is not in the queue either.
 - Add a changelog **fragment**, don't edit `CHANGELOG.md`. For any user-visible change, create
   `changelog.d/<slug>.<type>.md`: `<slug>` is the PR number and `<type>` one of `added`, `changed`,
   `deprecated`, `docs`, `fixed`. The file holds one bullet's text, without the leading `- `, wrapped
-  like the rest of the changelog; keep the `(#issue)` reference in that text. If you add the fragment
-  before opening the PR, guess the slug as the next number after the highest existing PR and rename
-  the file to the real PR number after opening it — the `changelog` check fails a PR whose fragment
-  slug is not its own number. A change spanning two
-  sections uses two files; several entries of the same type are numbered (`103.changed-1.md`,
-  `103.changed-2.md`). The required `changelog` check enforces a fragment for production-code changes;
-  a docs-only or test-only change needs none. `CHANGELOG.md` is assembled from the fragments at release
-  time, so no two pull requests touch it. See `changelog.d/README.md`.
+  like the rest of the changelog; end that text with a `(#<number>)` reference — the PR number when no
+  issue applies — so the release entry links to the change. The helper
+  `scripts/new-changelog-fragment.sh <type> <description> [<number>]` writes the fragment and appends
+  that reference; when the change closes an issue, put `(#<issue>)` at the end of the description
+  yourself, otherwise the helper appends the PR number. Without `<number>` the helper numbers the
+  fragment with the next issue/PR number — the two share one number space — which is a guess, so pass
+  the real PR number once the PR exists; if the guessed number changes, rename the file and update the
+  reference the script added, since the `changelog` check fails a PR whose fragment slug is not its own
+  number. A change spanning two sections uses two files; several entries of the same type are numbered
+  (`103.changed-1.md`, `103.changed-2.md`). The required `changelog` check enforces a fragment for
+  production-code changes; a docs-only or test-only change needs none. To catch a missing fragment
+  before you push, commit it and run `make changelog-presence MODE=branch` (with `BASE=<ref>` when the
+  branch is based on something other than `origin/main`, such as a stacked PR). Only committed files
+  reach CI, so an untracked fragment passes locally and fails there, and an unresolvable base makes the
+  check skip rather than fail — resolve it and rerun. `CHANGELOG.md` is assembled from the fragments at
+  release time, so no two pull requests touch it. See `changelog.d/README.md`.
 
 ## Security
 

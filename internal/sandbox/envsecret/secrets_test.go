@@ -2,9 +2,11 @@ package envsecret
 
 import (
 	"maps"
+	"os"
 	"path/filepath"
 	"reflect"
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/inoio/agents-sandbox/internal/sandbox/msb"
@@ -160,6 +162,26 @@ func TestParseSecretSpecYAMLMultilineValue(t *testing.T) {
 	}
 }
 
+// TestParseSecretSpecYAMLToleratesANilLogger pins that a caller that only probes
+// a file's contents can pass no logger: a malformed file yields no specs instead
+// of a panic, and a readable one still parses.
+func TestParseSecretSpecYAMLToleratesANilLogger(t *testing.T) {
+	dir := t.TempDir()
+	malformed := filepath.Join(dir, "malformed", "env.secret.yaml")
+	_ = os.MkdirAll(filepath.Dir(malformed), 0o750)
+	testutil.WritePath(t, malformed, "{ not valid yaml\n")
+	if specs := ParseSecretSpecYAML(malformed, nil); specs != nil {
+		t.Errorf("malformed file with a nil logger = %#v, want no specs", specs)
+	}
+
+	valid := filepath.Join(dir, "valid", "env.secret.yaml")
+	_ = os.MkdirAll(filepath.Dir(valid), 0o750)
+	testutil.WritePath(t, valid, "FOO:\n  value: v\n  host: h.example\n")
+	if specs := ParseSecretSpecYAML(valid, nil); specs["FOO"].Value != "v" {
+		t.Errorf("valid file with a nil logger = %#v, want FOO", specs)
+	}
+}
+
 func TestParseSecretSpecYAMLMissingFile(t *testing.T) {
 	testUI := termiotest.NewTestMock(t)
 	specs := ParseSecretSpecYAML(filepath.Join(t.TempDir(), "nope"), &testUI)
@@ -217,6 +239,76 @@ func TestBuildSecretsFromSpecsAllowAnyHostDangerousWithHostsPreservesHosts(t *te
 	}
 	if len(secrets[0].Allow) != 1 || secrets[0].Allow[0] != "h.example" {
 		t.Errorf("Allow = %v, want [h.example]", secrets[0].Allow)
+	}
+}
+
+func TestBuildSecretsFromSpecsWarnsOnDangerousFlag(t *testing.T) {
+	testUI := termiotest.NewTestMock(t)
+	secrets := BuildSecretsFromSpecs(map[string]SecretSpec{
+		"DANGER": {Value: "v", AllowAnyHostDangerous: true},
+	}, nil, &testUI)
+	if len(secrets) != 1 {
+		t.Fatalf("expected the dangerous secret to stay provisioned, got %d", len(secrets))
+	}
+	warnings := strings.Join(testUI.WarnCalls, "\n")
+	for _, want := range []string{
+		"DANGER", "allow_any_host_dangerous", "deprecated", "0.10.0", "remove the field", "config harden",
+	} {
+		if !strings.Contains(warnings, want) {
+			t.Errorf("warning %q missing %q", warnings, want)
+		}
+	}
+}
+
+func TestBuildSecretsFromSpecsWarnsWithHostsDeclared(t *testing.T) {
+	testUI := termiotest.NewTestMock(t)
+	BuildSecretsFromSpecs(map[string]SecretSpec{
+		"DECLARED": {Value: "v", AllowAnyHostDangerous: true, Hosts: []string{"api.example"}},
+	}, nil, &testUI)
+	if len(testUI.WarnCalls) != 1 {
+		t.Fatalf("WarnCalls = %v, want the deprecation warning", testUI.WarnCalls)
+	}
+	warning := testUI.WarnCalls[0]
+	for _, want := range []string{
+		"DECLARED", "allow_any_host_dangerous", "0.10.0", "list its host or hosts explicitly and remove the field",
+		"config harden", "reports a generic-user-scope or hostless one",
+	} {
+		if !strings.Contains(warning, want) {
+			t.Errorf("warning %q missing %q", warning, want)
+		}
+	}
+}
+
+func TestBuildSecretsFromSpecsWarnsOncePerDangerousSecret(t *testing.T) {
+	testUI := termiotest.NewTestMock(t)
+	BuildSecretsFromSpecs(map[string]SecretSpec{
+		"ONE":   {Value: "v", AllowAnyHostDangerous: true},
+		"TWO":   {Value: "v", AllowAnyHostDangerous: true},
+		"THREE": {Value: "v", Hosts: []string{"api.example"}},
+	}, nil, &testUI)
+	var deprecationWarnings []string
+	for _, warn := range testUI.WarnCalls {
+		if strings.Contains(warn, "allow_any_host_dangerous") {
+			deprecationWarnings = append(deprecationWarnings, warn)
+		}
+	}
+	if len(deprecationWarnings) != 2 {
+		t.Fatalf("deprecation warnings = %q, want one per dangerous secret (2)", deprecationWarnings)
+	}
+	for envVar, warning := range map[string]string{"ONE": deprecationWarnings[0], "TWO": deprecationWarnings[1]} {
+		if !strings.Contains(warning, "'"+envVar+"'") {
+			t.Errorf("warning %q does not name %s", warning, envVar)
+		}
+	}
+}
+
+func TestBuildSecretsFromSpecsNoWarningWithoutDangerousFlag(t *testing.T) {
+	testUI := termiotest.NewTestMock(t)
+	BuildSecretsFromSpecs(map[string]SecretSpec{
+		"SAFE": {Value: "v", Hosts: []string{"api.example"}},
+	}, nil, &testUI)
+	if len(testUI.WarnCalls) != 0 {
+		t.Errorf("WarnCalls = %v, want none", testUI.WarnCalls)
 	}
 }
 

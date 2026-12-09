@@ -13,18 +13,14 @@ import (
 
 	"github.com/inoio/agents-sandbox/internal/agent"
 	"github.com/inoio/agents-sandbox/internal/homeconfig"
+	"github.com/inoio/agents-sandbox/internal/sandbox/detached"
+	"github.com/inoio/agents-sandbox/internal/sandbox/guest"
 	"github.com/inoio/agents-sandbox/internal/sandbox/msb"
 	"github.com/inoio/agents-sandbox/internal/sandbox/options"
 	"github.com/inoio/agents-sandbox/internal/sandbox/reprovision"
 	"github.com/inoio/agents-sandbox/internal/sandbox/state"
 	"github.com/inoio/agents-sandbox/internal/termio"
 )
-
-// DefaultSandboxUser is the user hooks run as unless the hook opts into root.
-const DefaultSandboxUser = "dev"
-
-// RootUser is the VM root user, used to run privileged startup hooks.
-const RootUser = "root"
 
 // defaultHookInterpreter is the interpreter used for a startup hook that does
 // not declare a shebang.
@@ -78,10 +74,10 @@ func runStartupHooks(
 	interactive bool,
 ) bool {
 	for _, h := range hooks {
-		user := DefaultSandboxUser
+		user := guest.DefaultUser
 		home := "/home/dev"
 		if h.Root {
-			user = RootUser
+			user = guest.RootUser
 			home = "/root"
 		}
 		command := h.Target
@@ -277,6 +273,7 @@ func SetUpSandbox(
 	ui termio.UI,
 	restart bool,
 	boot VMBoot,
+	imageDigest string,
 	guestCWD string,
 ) (string, error) {
 	ui.Verbosef("expected config files: %v", cfs.Keys)
@@ -300,9 +297,15 @@ func SetUpSandbox(
 		)
 	}
 
-	// Record image provenance and the agent version baseline on a fresh boot.
+	// Record image provenance and the agent version baseline on a fresh boot,
+	// and open the guest KVM device before either the restart path or the
+	// startup hooks: the node is recreated on every boot, so a restart that
+	// booted the VM needs the fixup too.
 	if boot.Booted() {
-		recordImageProvenance(ctx, k, a, sb, ui)
+		recordImageProvenance(ctx, k, a, sb, imageDigest, ui)
+		if opts.NestedVirt {
+			ensureGuestKVM(ctx, sb, ui)
+		}
 	}
 
 	if restart {
@@ -322,11 +325,11 @@ func SetUpSandbox(
 		}
 	}
 
-	if dockerErr := startDockerdIfPresent(ctx, sb, ui, opts.DockerReadyTimeout); dockerErr != nil {
+	if dockerErr := detached.StartDockerdIfPresent(ctx, sb, ui, opts.DockerReadyTimeout); dockerErr != nil {
 		return "", fmt.Errorf("docker startup: %w", dockerErr)
 	}
 
-	if daemonErr := ensureDaemon(
+	if daemonErr := detached.EnsureDaemon(
 		ctx,
 		a,
 		opts.ServeOnly,
@@ -350,8 +353,8 @@ func restartDaemons(
 	readyTimeout time.Duration,
 ) {
 	ui.Infof("%s serve restarting…", a.Profile.Name())
-	// ensureDaemon no-ops for an agent without a DaemonProvider.
-	if err := ensureDaemon(ctx, a, serveOnly, true, sb, ui, seams, readyTimeout); err != nil {
+	// detached.EnsureDaemon no-ops for an agent without a DaemonProvider.
+	if err := detached.EnsureDaemon(ctx, a, serveOnly, true, sb, ui, seams, readyTimeout); err != nil {
 		ui.Warnf("daemon restart failed: %v (using existing)", err)
 	}
 }

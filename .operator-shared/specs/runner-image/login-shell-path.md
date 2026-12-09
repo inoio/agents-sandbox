@@ -1,6 +1,6 @@
 ---
 description: Contract for keeping the runner image's composed PATH (custom Dockerfile `ENV PATH`, `/opt/agents-sandbox/bin`, project toolchains like go/zig) effective in login-shell contexts by re-merging dropped entries from `AGENTS_SANDBOX_IMAGE_PATH` through a `/etc/profile.d` drop-in (devcontainers-style mergePaths). Supersedes the `/usr/local/bin` symlink stopgap.
-read_if: Working on runner-image PATH handling, login-shell (`-l`) sessions, `run`/`shell` attach, custom Dockerfile `ENV PATH`, or the `/etc/profile.d` merge helper.
+read_if: Working on runner-image PATH handling, login-shell (`-l`) sessions, `run`/`shell` attach, the resolved guest login shell and its per-image cache, custom Dockerfile `ENV PATH`, or the `/etc/profile.d` merge helper.
 ---
 
 # Login-shell PATH preservation (mergePaths)
@@ -8,7 +8,8 @@ read_if: Working on runner-image PATH handling, login-shell (`-l`) sessions, `ru
 ## Problem Statement
 
 A user who selects their toolchain via `ENV PATH=...` in their project Dockerfile finds the toolchain missing in
-interactive work. `agents-sandbox` attaches to the VM through a **login** shell (`/bin/bash -l`), and on Debian and most
+interactive work. `agents-sandbox` attaches to the VM through the `dev` account's **login** shell (resolved from
+`/etc/passwd`), and on Debian and most
 distributions `/etc/profile` *replaces* `PATH` with a hard-coded default before any profile script runs. Every `PATH`
 entry the image composed via `ENV` — the appended `/opt/agents-sandbox/bin`, a project Dockerfile's `/usr/local/go/bin`
 or `/usr/local/zig`, the base image's sbin dirs — is discarded. Only entries a profile file happens to re-add (e.g. the
@@ -45,6 +46,31 @@ composed `PATH` survive the reset:
 This is the ecosystem-standard `mergePaths` approach (devcontainers CLI reference behaviour): the login shell's own
 additions keep their precedence, and the image's entries are guaranteed present. No launcher or session code changes are
 needed, because every affected context is a login shell and login shells source `/etc/profile.d`.
+
+## Shell resolution
+
+The launcher runs the `dev` account's login shell for `run`, `shell`, and the volume-edit session, read from
+`/etc/passwd` through the sandbox filesystem. The resolved path is remembered in `HomeState.login_shell` keyed by the
+digest of the image the **connected VM** actually runs, so an unchanged image is not re-probed on every attach; a
+changed digest resolves again. When this run creates or recreates the VM, that digest is the planned image's. When it
+keeps an existing VM — an image change deferred because another client is attached, for example — it is the digest
+recorded when that VM was created, which can differ from the image this run prepared. The digest is unknown when
+neither the planned nor the recorded digest matches the live reference (an interrupted image switch that left the
+record stale, or a legacy name-only reference that carries no content id), and that bypasses the cache rather than
+keying a resolution to an image the VM does not run. The
+volume-edit session's throwaway sandbox is created from its own image, so its digest is the image it runs. A
+resolution failure is not remembered, so a transient read error is retried on the next attach. A base that provides
+only a POSIX `sh` works. A missing user, an empty or non-absolute shell, a non-session shell
+(`nologin`/`false`/`true`), or an unreadable file falls back to `/bin/sh`, and a definitive fallback (a missing user or
+a non-session shell) is not cached either: only a successfully resolved path is remembered. The same shell serves
+`--root`, whose own passwd entry may be `nologin`; the target must therefore be trusted for root execution: the shell
+executable, every parent directory on its path, and any symlink it resolves through must be root-owned and not writable
+by `dev` or any other non-root account, including for `/bin/sh` when it is the fallback. A writable component or
+symlink target would let that account execute code as guest root.
+
+The cache keys on the connected VM's image digest, so an in-VM `/etc/passwd` edit is invisible to it: the recorded
+shell keeps serving until that digest changes or the state record is cleared. The read is lock-free (an atomic
+document read); a concurrent writer yields the previous or next document and the digest check rejects a stale record.
 
 A custom base is expected to source `/etc/profile.d/*.sh` from its login profile; one that resets `PATH` without sourcing
 `/etc/profile.d` remains unsupported for interactive PATH merging. Acceptance is **resolution equivalence, not byte

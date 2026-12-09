@@ -17,16 +17,54 @@ const keyRetypeInterval = 2 * time.Second
 // completing any interactive exchange.
 func launchShellCommand(c *Context, command string) error {
 	launchClient(c, []string{"shell"}, nil)
-	if err := c.Session.WaitForMarker(shellPromptMarker, scaled(shellPromptTimeout)); err != nil {
+	if err := waitForShellPrompt(c.Session); err != nil {
 		return err
 	}
 	return c.Session.Write([]byte(command + "; exit\r"))
 }
 
+// shellPromptSession is the driver surface waitForShellPrompt needs. *driver.Session
+// satisfies it; the tests use a fake to reach the answer-write and prompt-wait
+// failures a real pty cannot be made to produce deterministically.
+type shellPromptSession interface {
+	WaitForAnyMarker(timeout time.Duration, markers ...string) (string, error)
+	Write([]byte) error
+	WaitForMarker(marker string, timeout time.Duration) error
+}
+
+// waitForShellPrompt waits for a new shell's prompt, answering the launcher's
+// reconfig prompt with its default first when the launch asks it. A journey
+// attaches a shell to the VM its own run created, whose policy a plain shell
+// launch does not reproduce (a learn-mode run's observation proxy is the common
+// case); taking the prompt's default keeps that VM instead of typing the command
+// into the prompt.
+func waitForShellPrompt(session shellPromptSession) error {
+	marker, err := session.WaitForAnyMarker(
+		scaled(shellPromptTimeout), reconfigPromptMarker, shellPromptMarker)
+	if err != nil {
+		return err
+	}
+	if marker != reconfigPromptMarker {
+		return nil
+	}
+	// The default (keep the current VM) is an empty answer.
+	if err := session.Write([]byte("\r")); err != nil {
+		return fmt.Errorf("answer the launcher's reconfig prompt: %w", err)
+	}
+	return session.WaitForMarker(shellPromptMarker, scaled(shellPromptTimeout))
+}
+
 // typeUntilExit types input into ses until the process exits or budget
 // elapses. The input must end the process (a shell line ending in exit), so a
 // repeat only runs once more when the first was lost.
-func typeUntilExit(ses *driver.Session, input []byte, budget time.Duration) error {
+type shellCommandSession interface {
+	HasExited() bool
+	Write([]byte) error
+	OutputTail() string
+	WaitExit(time.Duration) (int, error)
+}
+
+func typeUntilExit(ses shellCommandSession, input []byte, budget time.Duration) error {
 	return pollUntil(budget, keyRetypeInterval, func() (bool, error) {
 		if ses.HasExited() {
 			return true, nil
@@ -43,14 +81,78 @@ func typeUntilExit(ses *driver.Session, input []byte, budget time.Duration) erro
 // runInShell types command into a new `agents-sandbox shell` client, ending
 // the shell with the command's status, and returns that status.
 func runInShell(c *Context, command string) (int, *driver.Session, error) {
+	return runInShellWithCommandRunner(c, command, runShellCommand)
+}
+
+func runInShellWithCommandRunner(
+	c *Context,
+	command string,
+	runCommand func(shellCommandSession, string) (int, error),
+) (int, *driver.Session, error) {
 	launchClient(c, []string{"shell"}, nil)
-	ses := c.Session
-	budget := scaled(loginExitTimeout)
-	if err := typeUntilExit(ses, []byte(command+"; exit\r"), budget); err != nil {
-		return 0, ses, err
+	if err := waitForShellPrompt(c.Session); err != nil {
+		return 0, c.Session, err
 	}
-	code, err := ses.WaitExit(budget)
-	return code, ses, err
+	code, err := runCommand(c.Session, command)
+	return code, c.Session, err
+}
+
+// runInShellAsideForCleanup starts a shell without fatal start handling and
+// closes the temporary session when the command ends. It leaves the active
+// client and client list untouched.
+func runInShellAsideForCleanup(c *Context, command string) (int, *driver.Session, error) {
+	code, session, _, err := runCleanupShell(c, command, runShellCommand)
+	return code, session, err
+}
+
+// runCleanupShell runs command like runInShellAsideForCleanup and also reports
+// whether the session's output finished draining before the session closed, so
+// a caller that parses the output can refuse a truncated capture.
+func runCleanupShell(
+	c *Context,
+	command string,
+	runCommand func(shellCommandSession, string) (int, error),
+) (code int, session *driver.Session, outputComplete bool, err error) {
+	directory, environment, arguments := launcherInvocation(c, []string{"shell"}, nil)
+	session, err = driver.TryLaunch(directory, environment, arguments...)
+	if err != nil {
+		// gomutants:disable-next-line RETURN_TRUE reason="callers read outputComplete only when err is nil"
+		return 0, nil, false, fmt.Errorf("start cleanup shell: %w", err)
+	}
+	if promptErr := waitForShellPrompt(session); promptErr != nil {
+		// The session is closed through finishCleanupShell's own flow below only
+		// when the command runs; a prompt failure still has to release the client.
+		session.Close()
+		return 0, session, false, fmt.Errorf("wait for the cleanup shell prompt: %w", promptErr)
+	}
+	code, outputComplete, err = finishCleanupShell(session, command, runCommand)
+	// gomutants:disable-next-line RETURN_TRUE reason="passes finishCleanupShell's drain result through, which its own test pins; a stalled drain on a real session costs the whole drain grace"
+	return code, session, outputComplete, err
+}
+
+type cleanupShellSession interface {
+	shellCommandSession
+	DrainOutput(time.Duration) bool
+	Close()
+}
+
+func finishCleanupShell(
+	session cleanupShellSession,
+	command string,
+	runCommand func(shellCommandSession, string) (int, error),
+) (int, bool, error) {
+	defer session.Close()
+	code, err := runCommand(session, command)
+	outputComplete := session.DrainOutput(scaled(worktreeLineTimeout))
+	return code, outputComplete, err
+}
+
+func runShellCommand(session shellCommandSession, command string) (int, error) {
+	budget := scaled(loginExitTimeout)
+	if err := typeUntilExit(session, []byte(command+"; exit\r"), budget); err != nil {
+		return 0, err
+	}
+	return session.WaitExit(budget)
 }
 
 // logHarnessDiagnostics prints the harness's own view of its sessions

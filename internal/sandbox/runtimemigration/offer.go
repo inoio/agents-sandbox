@@ -66,23 +66,23 @@ func Offer(ctx context.Context, client msb.Client, ui termio.UI) error {
 		ui.Warnf("skipping legacy home-volume copy offer: %v", err)
 		return nil
 	}
-	migration, _ := rootState.Migration(MigrationName)
-	if migration.Status == state.MigrationCompleted || migration.Status == state.MigrationDismissed {
+	m, _ := migration(rootState, MigrationName)
+	if m.Status == state.MigrationCompleted || m.Status == state.MigrationDismissed {
 		return showNotice(ui)
 	}
 
-	names, err := necessaryVolumesFor(migration)
+	names, err := necessaryVolumesFor(m)
 	if err != nil {
-		return handleOfferListingError(migration, ui, err)
+		return handleOfferListingError(m, ui, err)
 	}
 	presentTargets, err := presentLegacyTargetsFor()
 	if err != nil {
-		return handleOfferListingError(migration, ui, err)
+		return handleOfferListingError(m, ui, err)
 	}
-	unclear := unclearVolumes(migration, presentTargets)
+	unclear := unclearVolumes(m, presentTargets)
 
 	if len(names) == 0 && len(unclear) == 0 {
-		if migration.Status == state.MigrationCopying {
+		if m.Status == state.MigrationCopying {
 			err = finalizeCompletedCampaign()
 			if err != nil {
 				return err
@@ -102,8 +102,8 @@ func Offer(ctx context.Context, client msb.Client, ui termio.UI) error {
 	}
 
 	choice, err := ui.Select(
-		offerPrompt(migration, len(names), len(unclear)),
-		offerChoices(migration, len(unclear)),
+		offerPrompt(m, len(names), len(unclear)),
+		offerChoices(m, len(unclear)),
 		choiceQuit,
 	)
 	if err != nil {
@@ -160,7 +160,7 @@ func presentLegacyTargetsFor() ([]string, error) {
 // still copying, so it never clobbers a concurrent terminal write.
 func finalizeCompletedCampaign() error {
 	_, err := state.WithRootState(true, func(tx *state.RootTxn) error {
-		m, _ := tx.State().Migration(MigrationName)
+		m, _ := migration(tx.State(), MigrationName)
 		if m.Status != state.MigrationCopying {
 			return nil
 		}
@@ -179,7 +179,7 @@ func finalizeCompletedCampaign() error {
 // cleanup failure aborts the dismissal.
 func dismissMigration(ctx context.Context, client msb.Client) error {
 	_, err := state.WithRootState(true, func(tx *state.RootTxn) error {
-		m, _ := tx.State().Migration(MigrationName)
+		m, _ := migration(tx.State(), MigrationName)
 		if m.Status == state.MigrationCompleted || m.Status == state.MigrationDismissed {
 			return nil
 		}

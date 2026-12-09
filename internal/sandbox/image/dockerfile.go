@@ -18,14 +18,15 @@ import (
 	"github.com/inoio/agents-sandbox/internal/termio"
 )
 
-// managedBaseRef, managedBaseDindRef, and managedBaseDockerRef are the base
-// image references recognized in a project Dockerfile's final stage. They are
-// replaced with the embedded base tools block; the docker variants also imply
-// docker support. The -dind spelling is the deprecated alias of -docker.
+// managedBaseRef and managedBaseDockerRef are the base image references
+// recognized in a project Dockerfile's final stage. They are replaced with the
+// embedded base tools block; the docker variant also implies docker support.
 const (
 	managedBaseRef       = "agents-sandbox/runner-base"
-	managedBaseDindRef   = "agents-sandbox/runner-base-dind"
 	managedBaseDockerRef = "agents-sandbox/runner-base-docker"
+	// removedManagedBaseDindRef is the removed dind base reference. A final FROM
+	// using it is refused rather than treated as an ordinary custom base.
+	removedManagedBaseDindRef = "agents-sandbox/runner-base-dind"
 )
 
 // distroBaseRef is the distro image the managed base builds on, rendered into
@@ -154,6 +155,21 @@ const (
 	userArg                  = "IDENTITY_USER"
 )
 
+// buildCACertificatesAsset is the build-time CA bundle's name in the synthetic
+// build context, buildCACertificatesTemp is where the tool base COPYs it, and
+// buildCACertificatesFile is where the tool base installs it before updating the
+// system bundle. The bundle travels as a context file rather than a build arg so
+// its size is not bounded by the per-variable environment limit. The installed
+// trust store and the CA-only env stay out of the final image because the tool
+// stages are not in its FROM lineage. The public bundle file itself sits in the
+// synthetic build context, so a project body that copies the context can copy it
+// without installing or trusting it.
+const (
+	buildCACertificatesAsset = "agents-sandbox-build-ca.crt"
+	buildCACertificatesTemp  = "/tmp/" + buildCACertificatesAsset
+	buildCACertificatesFile  = "/usr/local/share/ca-certificates/agents-sandbox-build-ca.crt"
+)
+
 // identityNone normalizes an absent identity input (e.g. no project Dockerfile
 // or no recorded agent version) so it round-trips through an image label.
 const identityNone = "none"
@@ -232,17 +248,13 @@ func computeDockerfileID(rendered []byte, agentVersion string) string {
 // not provide, while v24 (no libatomic on x86_64/arm64) satisfies every npm
 // agent.
 const (
-	nodeVersion   = "v24.22.3"
-	dockerVersion = "29.7.2"
+	nodeVersion   = "v24.23.0"
+	dockerVersion = "29.10.1"
 )
 
-// dockerMarker and legacyDockerMarker are the comment lines a project
-// Dockerfile can place in its final stage to control where the thin docker
-// copy/adopt block runs. The dind spelling is the deprecated alias.
-const (
-	dockerMarker       = "# agents-sandbox:docker"
-	legacyDockerMarker = "# agents-sandbox:dind"
-)
+// dockerMarker is the comment line a project Dockerfile can place in its final
+// stage to control where the thin docker copy/adopt block runs.
+const dockerMarker = "# agents-sandbox:docker"
 
 // DockerfileDiagnostics is the classified result for one project Dockerfile:
 // the effective capability, its source, and at most one message per offending
@@ -264,8 +276,10 @@ func DiagnoseDockerfile(project []byte, setting options.DockerSetting) Dockerfil
 
 // nearMissDockerMarker reports whether a trimmed line looks like an injection
 // marker but is not the exact spelling: a comment naming the sandbox namespace
-// and docker/dind. Exact match enables (case-sensitive); lenient detection
-// warns (case-insensitive), so a case variant is still surfaced.
+// and docker/dind. The "dind" token also catches the removed legacy marker, so
+// a stale "# agents-sandbox:dind" warns instead of being silently ignored.
+// Exact match enables (case-sensitive); lenient detection warns
+// (case-insensitive), so a case variant is still surfaced.
 func nearMissDockerMarker(line string) bool {
 	if !strings.HasPrefix(line, "#") {
 		return false
@@ -294,25 +308,23 @@ func EmitProjectDockerfileDiagnostics(ui termio.Logger, project []byte, setting 
 }
 
 // dockerMarkerKind reports whether line, ignoring surrounding whitespace, is
-// the current or legacy docker injection marker, returning the matched marker.
-// It is the single place the marker comparison lives, shared by the diagnostic
-// scan and firstMarkerIndex so the two cannot drift.
+// the docker injection marker, returning the matched marker. It is the single
+// place the marker comparison lives, shared by the diagnostic scan and
+// firstMarkerIndex so the two cannot drift.
 func dockerMarkerKind(line string) (string, bool) {
 	marker := strings.TrimSpace(line)
-	switch marker {
-	case dockerMarker, legacyDockerMarker:
+	if marker == dockerMarker {
 		return marker, true
-	default:
-		return "", false
 	}
+	return "", false
 }
 
 // firstMarkerIndex returns the index in the final-stage body's lines of the
 // first top-level line at or after bodyStart carrying a docker injection marker,
-// current or legacy, or -1. Heredoc bodies are skipped, so marker text copied
-// into a file is not read as a marker. It reads the one shared walk's top-level
-// indices instead of re-lexing the body, translating the marker's file index
-// into the body's line space (body line i is file line bodyStart+i).
+// or -1. Heredoc bodies are skipped, so marker text copied into a file is not
+// read as a marker. It reads the one shared walk's top-level indices instead of
+// re-lexing the body, translating the marker's file index into the body's line
+// space (body line i is file line bodyStart+i).
 func firstMarkerIndex(lines [][]byte, topLevelLines []int, bodyStart int) int {
 	for _, i := range topLevelLines {
 		if i < bodyStart {
@@ -332,7 +344,8 @@ func firstMarkerIndex(lines [][]byte, topLevelLines []int, bodyStart int) int {
 // signals the diagnostics and identity already read.
 //
 // It returns an error when the project Dockerfile declares a reserved stage
-// alias.
+// alias, builds its final stage on a reserved stage, or uses the removed dind
+// managed base.
 func RenderDockerfile(
 	a agent.Agent,
 	agentVersion string,
@@ -374,10 +387,27 @@ func customBaseStage(fromLine string) (string, string) {
 func toolbaseStage() string {
 	return fmt.Sprintf(`FROM %s AS %s
 USER root
+COPY %s %s
 RUN apt-get update && \
     apt-get install -y --no-install-recommends ca-certificates curl tar && \
+    if [ -s %s ]; then \
+      cp %s %s && \
+      update-ca-certificates; \
+    fi && \
+    rm -f %s && \
     rm -rf /var/lib/apt/lists/*
-`, distroBaseRef, toolbaseStageAlias)
+# Node and uv keep their own trust stores, so trusting the system bundle is not
+# enough for their installers. The context file is empty on a host without
+# interception, which Node tolerates; UV_NATIVE_TLS selects the system store.
+ENV SSL_CERT_FILE=/etc/ssl/certs/ca-certificates.crt \
+    CURL_CA_BUNDLE=/etc/ssl/certs/ca-certificates.crt \
+    NODE_EXTRA_CA_CERTS=%s \
+    UV_NATIVE_TLS=1
+`, distroBaseRef, toolbaseStageAlias,
+		buildCACertificatesAsset, buildCACertificatesTemp,
+		buildCACertificatesTemp, buildCACertificatesTemp, buildCACertificatesFile,
+		buildCACertificatesTemp,
+		buildCACertificatesFile)
 }
 
 // nodeStage renders the Node.js tool stage on the tool base. It installs Node
@@ -571,11 +601,12 @@ type launcherGuestTool struct {
 // launcherGuestTools are verified in every runner image, so a custom base that
 // lacks one fails the image build naming the tool instead of failing when the
 // feature runs: curl replays a browser-login callback inside the VM for the
-// host opener (on by default), and tar copies the old home volume onto the new
-// one on migrate (volume.copyVolumeScript). The managed base provides both.
+// host opener (on by default), and tar both creates a fresh home volume from
+// the image and copies the old volume onto the new one on migrate
+// (volume.copyVolumeScript). The managed base provides both.
 var launcherGuestTools = []launcherGuestTool{
 	{name: "curl", reason: "required by the host opener"},
-	{name: "tar", reason: "required to migrate a home volume"},
+	{name: "tar", reason: "required to create and migrate a home volume"},
 }
 
 // launcherToolsBlock verifies the in-VM tools the launcher's own features need,

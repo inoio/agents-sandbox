@@ -2,6 +2,7 @@ package driver
 
 import (
 	"errors"
+	"os"
 	"path/filepath"
 	"regexp"
 	"slices"
@@ -51,6 +52,8 @@ func TestExitSaveTimeoutExceedsQuitTimeout(t *testing.T) {
 // loop reports the key it was pressing, so a stalled pty fails with the step
 // named rather than the bare write timeout.
 func TestQuitNamesTheKeyWhenTheWriteStalls(t *testing.T) {
+	shortenPTYWriteTimeout(t)
+
 	ses := MustStartUnderPTY(t, "", nil, "/bin/sh", "-c", "sleep 30")
 	defer ses.Close()
 
@@ -89,6 +92,109 @@ func TestImageBuildArgsAddsDockerOnlyWhenAsked(t *testing.T) {
 	}
 }
 
+//testenv:allow the builder is exercised with a temporary fake launcher
+func TestBuildProjectImagePassesItsDockerSetting(t *testing.T) {
+	for _, test := range []struct {
+		name   string
+		docker bool
+	}{{name: "without docker"}, {name: "with docker", docker: true}} {
+		t.Run(test.name, func(t *testing.T) {
+			root := t.TempDir()
+			t.Setenv(smokeImageCacheFromEnv, "type=gha,scope=runner")
+			t.Setenv(smokeImageCacheToEnv, "type=gha,scope=runner")
+			binary := filepath.Join(root, "agents-sandbox")
+			if err := os.WriteFile(
+				binary,
+				[]byte(
+					"#!/bin/sh\nprintf '%s\\n' \"$@\" > \"$PWD/args\"\nprintf '%s\\n%s\\n' \"$AGENTS_SANDBOX_IMAGE_CACHE_FROM\" \"$AGENTS_SANDBOX_IMAGE_CACHE_TO\" > \"$PWD/cache\"\n",
+				),
+				0o700,
+			); err != nil {
+				t.Fatalf("write fake launcher: %v", err)
+			}
+			project := ProjectDir(root, "project")
+
+			tag, err := BuildProjectImage(root, binary, project, "opencode2", test.docker)
+			if err != nil {
+				t.Fatalf("BuildProjectImage: %v", err)
+			}
+			if want, err := RunnerImageTag(root, "project", "opencode2"); err != nil || tag != want {
+				t.Errorf("BuildProjectImage tag = %q, want %q (resolve error %v)", tag, want, err)
+			}
+			arguments, err := os.ReadFile(filepath.Join(project, "args"))
+			if err != nil {
+				t.Fatalf("read launcher arguments: %v", err)
+			}
+			want := "build\n--agent\nopencode2\n"
+			if test.docker {
+				want += "--docker\n"
+			}
+			if string(arguments) != want {
+				t.Errorf("launcher arguments = %q, want %q", arguments, want)
+			}
+			variant := "opencode2"
+			if test.docker {
+				variant += "-docker"
+			}
+			cache, err := os.ReadFile(filepath.Join(project, "cache"))
+			if err != nil {
+				t.Fatalf("read image cache variables: %v", err)
+			}
+			wantCache := "type=gha,scope=runner-" + variant + "\n" + "type=gha,scope=runner-" + variant + "\n"
+			if string(cache) != wantCache {
+				t.Errorf("image cache variables = %q, want %q", cache, wantCache)
+			}
+		})
+	}
+}
+
+func TestBuildProjectImageDoesNotFollowASymlinkedProject(t *testing.T) {
+	root := t.TempDir()
+	projects := filepath.Join(root, projectsDirName)
+	if err := os.Mkdir(projects, 0o750); err != nil {
+		t.Fatal(err)
+	}
+	outside := t.TempDir()
+	project := ProjectDir(root, "linked-project")
+	if err := os.Symlink(outside, project); err != nil {
+		t.Fatal(err)
+	}
+	binary := filepath.Join(root, "agents-sandbox")
+	if err := os.WriteFile(binary, []byte("#!/bin/sh\ntouch \"$PWD/build-ran\"\n"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+
+	if _, err := BuildProjectImage(root, binary, project, "opencode2", true); err == nil {
+		t.Fatal("BuildProjectImage accepted a symlinked project")
+	}
+	if _, err := os.Stat(filepath.Join(outside, "build-ran")); !os.IsNotExist(err) {
+		t.Fatalf("fake build ran before rejecting the project symlink (stat error %v)", err)
+	}
+}
+
+func TestBuildProjectImageRejectsAProjectOutsideItsSuiteRoot(t *testing.T) {
+	root, project := t.TempDir(), t.TempDir()
+	binary := filepath.Join(root, "agents-sandbox")
+	if err := os.WriteFile(binary, []byte("#!/bin/sh\ntouch \"$PWD/build-ran\"\n"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := BuildProjectImage(root, binary, project, "opencode2", true); err == nil {
+		t.Fatal("BuildProjectImage accepted a project outside its suite root")
+	}
+	attemptedProject := ProjectDir(root, filepath.Base(project))
+	if _, err := os.Stat(filepath.Join(attemptedProject, "build-ran")); !os.IsNotExist(err) {
+		t.Errorf("the build ran for an outside project (stat error %v)", err)
+	}
+}
+
+func TestBuildProjectImagePreservesMissingSuiteRootCause(t *testing.T) {
+	root := filepath.Join(t.TempDir(), "missing")
+	_, err := BuildProjectImage(root, "", ProjectDir(root, "project"), "opencode2", true)
+	if !errors.Is(err, os.ErrNotExist) || !strings.Contains(err.Error(), "prepare project dir") {
+		t.Errorf("BuildProjectImage error = %v, want the missing-root cause and context", err)
+	}
+}
+
 // promptUnlessTapped prints the launcher's prompt unless a key arrives within a
 // second, which a tap after the harness left would be.
 const promptUnlessTapped = `stty raw -echo min 0 time 10; ` +
@@ -98,6 +204,9 @@ const promptUnlessTapped = `stty raw -echo min 0 time 10; ` +
 // written after the harness left, however it shows that: there the key would end
 // the launcher before its prompt.
 func TestQuitUntilMarkerStopsTappingOnceTheHarnessLeft(t *testing.T) {
+	t.Parallel()
+	// These prove a dwell, but the two dwells are independent: overlap them so
+	// the second prompt's second does not serialize behind the first.
 	for name, script := range map[string]string{
 		"terminal restored": `printf READY; old=$(stty -g); stty raw -echo; dd bs=1 count=1 >/dev/null 2>&1; ` +
 			`stty "$old"; sleep 0.3; ` + promptUnlessTapped,
@@ -105,6 +214,7 @@ func TestQuitUntilMarkerStopsTappingOnceTheHarnessLeft(t *testing.T) {
 			`printf '\033[?1049l'; ` + promptUnlessTapped,
 	} {
 		t.Run(name, func(t *testing.T) {
+			t.Parallel()
 			ses := startRawSession(t, script)
 			if err := QuitUntilMarker(ses, []byte{CtrlC}, "SAVE_PROMPT", 10*time.Second); err != nil {
 				t.Fatalf("QuitUntilMarker: %v", err)
@@ -131,6 +241,8 @@ func TestQuitUntilMarkerTapsAgain(t *testing.T) {
 // TestQuitUntilMarkerNamesTheKeyWhenTheWriteStalls pins that a stalled terminal
 // is reported instead of waited out.
 func TestQuitUntilMarkerNamesTheKeyWhenTheWriteStalls(t *testing.T) {
+	shortenPTYWriteTimeout(t)
+
 	ses := MustStartUnderPTY(t, "", nil, "/bin/sh", "-c", "sleep 30")
 	defer ses.Close()
 	if _, err := term.MakeRaw(ses.fd); err != nil {
@@ -251,4 +363,113 @@ func startRawSession(t *testing.T, script string) *Session {
 		time.Sleep(ptyPollInterval) //testenv:allow polls a live pty
 	}
 	return ses
+}
+
+// TestPrebuildImageTimeoutIsThirtyMinutes pins the literal budget: the
+// behavioral test below overrides the variable with a millisecond deadline, so
+// nothing else observes the default, and an off-by-one-minute change is not
+// observable through a fake binary that has to be waited out either. Thirty
+// minutes is ~1.5× the worst cold image measured in-sandbox.
+func TestPrebuildImageTimeoutIsThirtyMinutes(t *testing.T) {
+	if prebuildImageTimeout != 30*time.Minute {
+		t.Errorf("prebuildImageTimeout = %v, want 30m", prebuildImageTimeout)
+	}
+}
+
+// TestBuildHarnessImagesPerImageDeadline pins that the prebuild's deadline is
+// per image: one slow image must time out alone, while its siblings still build
+// and the error names only the slow image. A shared context would fail them all.
+func TestBuildHarnessImagesPerImageDeadline(t *testing.T) {
+	logPath := filepath.Join(t.TempDir(), "invocation log")
+	script := filepath.Join(t.TempDir(), "fake-build")
+	source := "#!/bin/sh\n" +
+		"printf '%s\\n' \"$3\" >> " + shellQuote(logPath) + "\n" +
+		"if [ \"$3\" = slow ]; then sleep 1; fi\n" +
+		"exit 0\n"
+	if err := os.WriteFile(script, []byte(source), 0o755); err != nil {
+		t.Fatalf("write fake build: %v", err)
+	}
+
+	previousBinary := smokeBinary
+	smokeBinary = script
+	t.Cleanup(func() { smokeBinary = previousBinary })
+
+	t.Cleanup(swapPrimeSuiteImageCache(func(TB, string) error { return nil }))
+
+	previousTimeout := prebuildImageTimeout
+	prebuildImageTimeout = 100 * time.Millisecond
+	t.Cleanup(func() { prebuildImageTimeout = previousTimeout })
+
+	err := BuildHarnessImages(t, t.TempDir(), []ProjectAgent{
+		{Project: "fast", Agent: "fast"},
+		{Project: "slow", Agent: "slow"},
+	})
+	if err == nil {
+		t.Fatal("BuildHarnessImages = nil, want the slow image's deadline error")
+	}
+	if !strings.Contains(err.Error(), "slow") {
+		t.Errorf("error does not name the slow image: %v", err)
+	}
+	if strings.Contains(err.Error(), "fast") {
+		t.Errorf("error also names the fast image, so the deadline was shared: %v", err)
+	}
+
+	invocations, readErr := os.ReadFile(logPath)
+	if readErr != nil {
+		t.Fatalf("read invocations: %v", readErr)
+	}
+	for _, agent := range []string{"fast", "slow"} {
+		if !strings.Contains(string(invocations), agent) {
+			t.Errorf("agent %q was never invoked; log:\n%s", agent, invocations)
+		}
+	}
+}
+
+// TestBuildHarnessImagesKeepsQueuedBuildsWithinTheirOwnDeadline pins that a
+// build waiting for a concurrency slot is bounded by its own deadline, not by
+// the run's makespan. Eight builds at two at a time outlast one 350ms budget
+// together, so a deadline shared across the prebuild would expire on the last
+// wave; each image's own 350ms covers its 100ms build with room to spare.
+func TestBuildHarnessImagesKeepsQueuedBuildsWithinTheirOwnDeadline(t *testing.T) {
+	logPath := filepath.Join(t.TempDir(), "invocation log")
+	script := filepath.Join(t.TempDir(), "fake-build")
+	source := "#!/bin/sh\n" +
+		"printf '%s\\n' \"$3\" >> " + shellQuote(logPath) + "\n" +
+		"sleep 0.1\n" +
+		"exit 0\n"
+	if err := os.WriteFile(script, []byte(source), 0o755); err != nil {
+		t.Fatalf("write fake build: %v", err)
+	}
+
+	previousBinary := smokeBinary
+	smokeBinary = script
+	t.Cleanup(func() { smokeBinary = previousBinary })
+
+	t.Cleanup(swapPrimeSuiteImageCache(func(TB, string) error { return nil }))
+
+	previousTimeout := prebuildImageTimeout
+	prebuildImageTimeout = 350 * time.Millisecond
+	t.Cleanup(func() { prebuildImageTimeout = previousTimeout })
+
+	pairs := make([]ProjectAgent, 8)
+	for index := range pairs {
+		pairs[index] = ProjectAgent{Project: "project-" + string(rune('a'+index)), Agent: "agent"}
+	}
+	if err := BuildHarnessImages(t, t.TempDir(), pairs); err != nil {
+		t.Fatalf("BuildHarnessImages = %v, want every queued build to keep its own deadline", err)
+	}
+
+	invocations, readErr := os.ReadFile(logPath)
+	if readErr != nil {
+		t.Fatalf("read invocations: %v", readErr)
+	}
+	if got := strings.Count(string(invocations), "agent\n"); got != len(pairs) {
+		t.Errorf("%d builds ran, want %d; log:\n%s", got, len(pairs), invocations)
+	}
+}
+
+// shellQuote returns s as a single-quoted shell word, so a temporary path with
+// spaces or quotes still reads as one argument in a fake build script.
+func shellQuote(s string) string {
+	return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'"
 }

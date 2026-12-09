@@ -140,8 +140,6 @@ func printConfigLayers(ui termio.Output, slug, repoSlug string) {
 // env layer, or "" for the flags layer.
 func envLayerGlob(name string) string {
 	switch name {
-	case viperconfig.LayerNameLegacyEnv:
-		return "  OPENCODE_SANDBOX_*"
 	case viperconfig.LayerNameEnv:
 		return "  AGENTS_SANDBOX_*"
 	default:
@@ -249,7 +247,7 @@ func configAgentFor(c *cobra.Command, args []string) (agent.Agent, error) {
 	}
 	a, ok := agent.Lookup(name)
 	if !ok {
-		return nil, fmt.Errorf("unknown agent %q: must be one of %s", name, strings.Join(agent.Names(), ", "))
+		return nil, fmt.Errorf("unknown agent %q: must be one of %s", name, strings.Join(agent.AdvertisedNames(), ", "))
 	}
 	return a, nil
 }
@@ -361,8 +359,8 @@ func describeConfigDir(dir string) string {
 // home volume, and runs the same analysis the live after-run does. They are
 // package variables so a test drives the command without a live VM.
 var (
-	learnReadSession    = state.ReadLearnSession
-	learnClearSession   = state.ClearLearnSession
+	learnReadSession    = learn.ReadSession
+	learnClearSession   = learn.ClearSession
 	learnHomeVolume     = readback.HomeVolumePath
 	learnDeleteArtefact = channel.Delete
 	learnAnalyse        = learn.Analyse
@@ -455,6 +453,7 @@ func runConfigLearn(cmd *cobra.Command, ui termio.UI) error {
 		return err
 	}
 	learn.PrintReported(ui, summary.Results)
+	learn.PrintUndetermined(ui, summary.Undetermined)
 	// The replay is the after-run for a dead process: consume the record and its
 	// capture, so a second run does not re-prompt.
 	if clearErr := learnClearSession(key); clearErr != nil {
@@ -536,15 +535,16 @@ func runConfigHarden(cmd *cobra.Command, ui termio.UI) error {
 		return nil
 	}
 
-	//exhaustruct:ignore // SecretValue is set below; a config-only run accepts no --yes
+	//exhaustruct:ignore // SecretValue and SecretPlaceholder are set below; a config-only run accepts no --yes
 	opts := analyser.ApplyOptions{
-		Paths:        paths,
-		Slug:         slug,
-		CheckoutSlug: identity.CheckoutSlug,
-		UI:           ui,
-		Mode:         runoptions.ResolveMode(cmd),
-		SetByFlag:    func(string) bool { return false },
-		SecretValue:  hardenSecretValue(scopes, agentNameForHarden(cmd), ui),
+		Paths:             paths,
+		Slug:              slug,
+		CheckoutSlug:      identity.CheckoutSlug,
+		UI:                ui,
+		Mode:              runoptions.ResolveMode(cmd),
+		SetByFlag:         func(string) bool { return false },
+		SecretValue:       hardenSecretValue(scopes, agentNameForHarden(cmd), ui),
+		SecretPlaceholder: hardenSecretPlaceholder(scopes, ui),
 	}
 	results := analyser.Apply(findings, opts)
 	switch {
@@ -600,10 +600,65 @@ func hardenSecretValue(
 	}
 }
 
+// hardenSecretPlaceholder resolves the placeholder a rewritten secret keeps,
+// following the same rule as hardenSecretValue so token and value stay one
+// declaration's: a declaration at the finding's source is authoritative, its
+// absent placeholder included (the env-var default applies), and only when the
+// source declares nothing does the scope walk resolve one.
+func hardenSecretPlaceholder(
+	scopes []configpaths.ConfigScope,
+	ui termio.Logger,
+) func(analyser.SecretWrite) (string, bool) {
+	return func(write analyser.SecretWrite) (string, bool) {
+		if placeholder, declared := declaredPlaceholderFromSource(write.Source, write.EnvVar, ui); declared {
+			return placeholder, placeholder != ""
+		}
+		return placeholderFromScopes(scopes, write.EnvVar, ui)
+	}
+}
+
+// declaredPlaceholderFromSource returns the placeholder declared at a finding's
+// source and whether that source declares env var at all. A source that is not a
+// scope directory declares nothing: prompt text and guidance never name an inline
+// credential's env var as a reference macro, so the site-controlled file is not
+// parsed that way.
+func declaredPlaceholderFromSource(source, envVar string, ui termio.Logger) (string, bool) {
+	if source == "" {
+		return "", false
+	}
+	if info, err := os.Stat(source); err != nil || !info.IsDir() {
+		return "", false
+	}
+	declaration, declared := secretDeclarationAtSource(source, envVar, ui)
+	return declaration.Placeholder, declared
+}
+
+// placeholderFromScopes returns the placeholder of the highest-precedence per-slug
+// or project scope whose env.secret.yaml declares envVar with one, project first,
+// with the same read guard as secretValueFromScopes. The generic user scope is
+// excluded: harden rewrites only the per-slug or project scope, and a generic
+// declaration's token would name a secret the rewrite does not write.
+func placeholderFromScopes(scopes []configpaths.ConfigScope, envVar string, ui termio.Logger) (string, bool) {
+	for _, kind := range []configpaths.ScopeKind{configpaths.ScopeProject, configpaths.ScopePerSlugUser} {
+		for _, scope := range slices.Backward(scopes) {
+			if scope.Kind != kind {
+				continue
+			}
+			specs := envsecret.ParseSecretSpecYAML(scope.EnvSecretYAMLFile(), ui)
+			if spec := specs[envVar]; spec.Placeholder != "" {
+				return spec.Placeholder, true
+			}
+		}
+	}
+	return "", false
+}
+
 // secretValueFromSource resolves envVar from the exact location a finding came
 // from: a scope directory's env.secret.yaml, or an agent config file's inline
 // credential. Resolving from the source rather than by precedence keeps a move's
-// value with its own entry when the same env var is declared in another scope.
+// value with its own entry when the same env var is declared in another scope. A
+// declaration with an empty value resolves as an empty value: the empty value is
+// valid and passed through unchanged, so it is never filled in from elsewhere.
 func secretValueFromSource(source, envVar string, ui termio.Logger) (string, bool) {
 	info, err := os.Stat(source)
 	if err != nil {
@@ -612,14 +667,20 @@ func secretValueFromSource(source, envVar string, ui termio.Logger) (string, boo
 	if !info.IsDir() {
 		return inlineCredentialValueInFile(source, envVar)
 	}
-	specs := envsecret.ParseSecretSpecYAML(filepath.Join(source, configpaths.EnvSecretFileName+".yaml"), ui)
-	// An absent env var yields the zero spec, whose value is empty, so the
-	// value check alone covers it.
-	spec := specs[envVar]
-	if spec.Value == "" {
+	spec, declared := secretDeclarationAtSource(source, envVar, ui)
+	if !declared {
 		return "", false
 	}
 	return spec.Value, true
+}
+
+// secretDeclarationAtSource returns the spec a scope directory's env.secret.yaml
+// declares for envVar and whether it declares the name, so a value and a
+// placeholder resolve from one parse with the same presence rule.
+func secretDeclarationAtSource(source, envVar string, ui termio.Logger) (envsecret.SecretSpec, bool) {
+	specs := envsecret.ParseSecretSpecYAML(filepath.Join(source, configpaths.EnvSecretFileName+".yaml"), ui)
+	spec, declared := specs[envVar]
+	return spec, declared
 }
 
 // secretValueFromScopes returns the literal value of envVar from the highest-
