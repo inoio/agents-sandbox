@@ -47,8 +47,9 @@ type MemoryLimits struct {
 // copy, never the caller's struct. witnessedHeadroomTrip reports a
 // trip the caller already observed in-session so a headroom offer still fires
 // when the fresh metrics read has recovered. limits bounds the offer. It returns
-// the memory setting it persisted (e.g. "8192M"), or "", and whether the offer
-// path persisted any raise. A raise of an explicit memory-autogrow.max ceiling
+// the memory setting it persisted (e.g. "8192M"), or "", whether the offer
+// path persisted any raise, and whether the user accepted the enable-auto-grow
+// offer. A raise of an explicit memory-autogrow.max ceiling
 // writes that key, not memory, so the setting is "" while persisted is true: the
 // caller's applied memory must not change, but the session did write a raise.
 // A declined, unanswered, shadowed, or failed offer reports persisted false. It
@@ -74,7 +75,7 @@ func DetectAndOfferMemoryRaise(
 	opts options.RunOptions,
 	paths configpaths.ConfigPaths,
 	ui termio.UI,
-) (string, bool) {
+) (string, bool, bool) {
 	threshold := pressure.DefaultThreshold()
 
 	logEntries, logsErr := r.Logs(ctx, msb.LogQuery{
@@ -130,7 +131,7 @@ func DetectAndOfferMemoryRaise(
 			"no memory-raise offer: oomFound=%v metricsTripped=%v headroomTripped=%v marker=%+v",
 			oomFound, metricsTripped, headroomTripped, marker,
 		)
-		return "", false
+		return "", false, false
 	}
 
 	recordResourcePressureBestEffort(k, state.ResourcePressureState{
@@ -147,7 +148,7 @@ func DetectAndOfferMemoryRaise(
 	// is reached only when neither the live limit nor the fallback is known.
 	if limits.CurrentMiB == 0 {
 		ui.Verbosef("recorded a VM memory-limit hit with no known limit; a later run will offer a raise")
-		return "", false
+		return "", false, false
 	}
 
 	return presentMemoryRaise(hit, hitAt, limits, k, opts, paths, ui)
@@ -262,12 +263,11 @@ func presentMemoryRaise(
 	opts options.RunOptions,
 	paths configpaths.ConfigPaths,
 	ui termio.UI,
-) (string, bool) {
+) (string, bool, bool) {
 	currentMiB := limits.CurrentMiB
 	if !ui.IsInteractive() {
 		ui.Verbosef("recorded a VM memory-limit hit; a later interactive run will offer a raise")
-		offerEnableAfterHit(k, opts, paths, limits, currentMiB, ui)
-		return "", false
+		return "", false, offerEnableAfterHit(k, opts, paths, limits, currentMiB, ui)
 	}
 	// A hit at the auto-grow ceiling needs whichever key actually moves the
 	// limit: an explicit memory-autogrow.max, or the memory setting that the
@@ -286,7 +286,7 @@ func presentMemoryRaise(
 				formatMiB(limits.BootMaxMiB),
 			)
 			markResourcePressureOfferedBestEffort(k, hitAt, ui)
-			return "", false
+			return "", false, false
 		case autogrow.CeilingExplicit:
 			ceilingSetting, answered := offerCeilingRaise(
 				k, ceilingMiB, limits.BootMaxMiB, opts, paths, ui,
@@ -294,7 +294,7 @@ func presentMemoryRaise(
 			if answered {
 				markResourcePressureOfferedBestEffort(k, hitAt, ui)
 			}
-			return "", ceilingSetting != ""
+			return "", ceilingSetting != "", false
 		case autogrow.CeilingDerived:
 			// Raising memory lifts the derived ceiling, so the normal offer below
 			// applies.
@@ -331,7 +331,7 @@ func presentMemoryRaise(
 		newMiB, accepted, err := Ask(ui, hit, suggestion)
 		if err != nil {
 			ui.Verbosef("memory raise prompt failed: %v", err)
-			return "", false
+			return "", false, false
 		}
 		// The user answered (accept or decline): advance the marker so this hit is
 		// not offered again. The identity guard keeps a newer hit another session
@@ -344,14 +344,14 @@ func presentMemoryRaise(
 			}
 		}
 	}
-	offerEnableAfterHit(k, opts, paths, limits, basisMiB, ui)
-	return persisted, persisted != ""
+	enabled := offerEnableAfterHit(k, opts, paths, limits, basisMiB, ui)
+	return persisted, persisted != "", enabled
 }
 
 // offerEnableAfterHit offers to enable auto-grow after a memory hit answered its
 // raise decision, unless it is already on. basisMiB is the ceiling's derivation
 // basis: the raised value when a raise was accepted, else the memory the run
-// applied.
+// applied. It returns whether the user accepted the enable offer.
 func offerEnableAfterHit(
 	k state.Key,
 	opts options.RunOptions,
@@ -359,11 +359,11 @@ func offerEnableAfterHit(
 	limits MemoryLimits,
 	basisMiB uint32,
 	ui termio.UI,
-) {
+) bool {
 	if limits.AutogrowEnabled {
-		return
+		return false
 	}
-	OfferEnableAutogrow(k, opts, paths, basisMiB, limits.BootMaxMiB, ui)
+	return OfferEnableAutogrow(k, opts, paths, basisMiB, limits.BootMaxMiB, ui)
 }
 
 // persistRaise warns about the host budget and persists an accepted raise,

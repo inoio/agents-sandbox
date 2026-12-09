@@ -243,6 +243,15 @@ func OfferPermanentRaise(
 	if !accepted {
 		return ""
 	}
+	// Another client may have raised memory in the config while this offer was
+	// open; never write a lower value over it.
+	if configuredMiB, configured := configuredMemoryMiB(paths, slug); configured && configuredMiB >= grownMiB {
+		ui.Verbosef(
+			"The config already holds a memory limit of %s; leaving it unchanged.",
+			formatMiB(configuredMiB),
+		)
+		return ""
+	}
 	dir, persistErr := PersistSetting(
 		paths, slug, k.Slug, memoryKey, memorySetting(grownMiB), opts.SetByFlag(memoryKey),
 	)

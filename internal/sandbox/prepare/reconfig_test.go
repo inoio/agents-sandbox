@@ -2634,6 +2634,45 @@ func TestDetectAndOfferMemoryRaiseEnableOfferUsesTheConfiguredMemory(t *testing.
 	}
 }
 
+// TestDetectAndOfferMemoryRaiseReturnsEnableAcceptance pins that accepting the
+// enable offer is reported to the caller so the session that accepted it can
+// start its supervisor in the same run.
+func TestDetectAndOfferMemoryRaiseReturnsEnableAcceptance(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	withoutMemoryEnv(t)
+	testutil.UnsetEnv(t, "AGENTS_SANDBOX_MEMORY_AUTOGROW_ENABLED")
+	k := testVMKey()
+	seedEmptyHomeState(t, k)
+	kill := time.Date(2026, 2, 21, 0, 0, 0, 0, time.UTC)
+	cfg := &msb.SandboxConfig{MemoryMiB: 4096, MaxMemoryMiB: 8192}
+	handle := &msbtest.MockSandboxHandle{Cfg: cfg, LogsResult: []msb.LogEntry{memoryRaiseLogEntry(kill)}}
+	ui := &termiotest.Mock{
+		IsInteractiveResult: true,
+		SelectFn:            func(string, []termio.Choice, string) (string, error) { return "keep", nil },
+		ConfirmResult:       true,
+	}
+
+	raised, enabled := detectAndOfferMemoryRaise(
+		context.Background(), liveProjectVM{handle: handle, config: cfg}, k,
+		options.RunOptions{Memory: "4G"}, pressureHomeState(t, k), configpaths.Get(), ui,
+	)
+
+	if raised != "" {
+		t.Errorf("raised = %q, want no memory raise after declining", raised)
+	}
+	if !enabled {
+		t.Error("enabled = false, want the accepted enable offer reported")
+	}
+	if value, ok := viperconfig.SettingValue(
+		configpaths.Get(),
+		k.Slug,
+		"memory-autogrow.enabled",
+	); !ok ||
+		value != true {
+		t.Errorf("memory-autogrow.enabled = %v (found %v), want true", value, ok)
+	}
+}
+
 // TestDetectAndOfferMemoryRaiseReadsTheHostFigureSeam pins that the offer
 // derives its host-available figure from the host-figure seam: with the host
 // unable to hand out the raise, the warning is emitted.

@@ -47,13 +47,37 @@ type preparedSandbox interface {
 	AppliedLimits() prepare.AppliedLimits
 	Resizer() msb.SandboxResizer
 	BootMaxMemoryMiB() uint32
+	OfferBootMaxMemoryMiB() uint32
 }
 
 // resourceSupervision carries the live-resize driver and the VM's creation-time
-// memory ceiling the attach's auto-grow supervisor uses.
+// memory ceiling the attach's auto-grow supervisor uses, plus the ceiling a
+// repair offer may suggest. The offer ceiling can be higher than the live VM's
+// maximum on a kept VM: after a host RAM increase it may suggest a raise that
+// the next launch's recreate would honour.
 type resourceSupervision struct {
-	Resizer    msb.SandboxResizer
-	BootMaxMiB uint32
+	Resizer         msb.SandboxResizer
+	BootMaxMiB      uint32
+	OfferBootMaxMiB uint32
+}
+
+// offerBootMaxMiB is the boot maximum the post-attach repair offer caps a
+// suggested raise at, falling back to the supervisor's ceiling when unset.
+func (s resourceSupervision) offerBootMaxMiB() uint32 {
+	if s.OfferBootMaxMiB != 0 {
+		return s.OfferBootMaxMiB
+	}
+	return s.BootMaxMiB
+}
+
+// supervisionFor reads the live-resize driver and the two memory ceilings off
+// the prepared session.
+func supervisionFor(ses preparedSandbox) resourceSupervision {
+	return resourceSupervision{
+		Resizer:         ses.Resizer(),
+		BootMaxMiB:      ses.BootMaxMemoryMiB(),
+		OfferBootMaxMiB: ses.OfferBootMaxMemoryMiB(),
+	}
 }
 
 // prepareSandbox is a test seam swapped in tests to avoid real VM setup.
@@ -72,6 +96,7 @@ func applyAppliedLimits(ses preparedSandbox, opts options.RunOptions) options.Ru
 	opts.DiskSize = applied.DiskSize
 	opts.WorkspaceQuota = applied.WorkspaceQuota
 	opts.TmpSize = applied.TmpSize
+	opts.MemoryAutogrowEnabled = applied.AutogrowEnabled
 	return opts
 }
 
@@ -281,7 +306,7 @@ func runServeOnly(
 	// makes the scan offer only from a logged OOM.
 	var scanSummary pressureSummary
 	_, repairPersisted := offerMemoryRaiseAfterAttach(
-		scanCtx, k, sb, scanSummary, supervision.BootMaxMiB, opts, ui,
+		scanCtx, k, sb, scanSummary, supervision.offerBootMaxMiB(), opts, ui,
 	)
 	if outcome.GrownToMiB > 0 && !repairPersisted {
 		resourceproposal.OfferPermanentRaise(k, outcome.GrownToMiB, opts, configpaths.Get(), ui)
@@ -354,7 +379,7 @@ func Run(ctx context.Context, opts options.RunOptions, mode options.Mode, ui ter
 	defer stopHostOpener()
 
 	if opts.ServeOnly {
-		supervision := resourceSupervision{Resizer: ses.Resizer(), BootMaxMiB: ses.BootMaxMemoryMiB()}
+		supervision := supervisionFor(ses)
 		return runServeOnlySession(
 			ctx,
 			a,
@@ -382,7 +407,7 @@ func Run(ctx context.Context, opts options.RunOptions, mode options.Mode, ui ter
 	// merge.
 	guard := guardLearnTeardown(ctx, learnRun, ui)
 	defer guard.close()
-	supervision := resourceSupervision{Resizer: ses.Resizer(), BootMaxMiB: ses.BootMaxMemoryMiB()}
+	supervision := supervisionFor(ses)
 	attachErr := runGuardedAttach(
 		ctx, guard, k, sb, ses.GuestCWD(), ses.ImageDigest(), ui, supervision, opts, "-l", "-c", setup,
 	)
@@ -591,7 +616,7 @@ func Shell(ctx context.Context, opts options.RunOptions, mode options.Mode, ui t
 	stopHostOpener := startHostOpener(ctx, ses, opts.OpenLinks, ui)
 	defer stopHostOpener()
 
-	supervision := resourceSupervision{Resizer: ses.Resizer(), BootMaxMiB: ses.BootMaxMemoryMiB()}
+	supervision := supervisionFor(ses)
 	return runAttach(ctx, ses.Key(), sb, ses.GuestCWD(), ses.ImageDigest(), ui, supervision, opts, "-l")
 }
 
@@ -683,7 +708,7 @@ func runGuardedAttach(
 			var repairPersisted bool
 			if endedAbnormally && !interrupted {
 				_, repairPersisted = offerMemoryRaiseAfterAttach(
-					ctx, k, sb, summary, supervision.BootMaxMiB, opts, guard.promptingUI(ui),
+					ctx, k, sb, summary, supervision.offerBootMaxMiB(), opts, guard.promptingUI(ui),
 				)
 			} else {
 				ui.Verbosef(

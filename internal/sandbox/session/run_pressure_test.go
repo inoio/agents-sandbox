@@ -435,10 +435,12 @@ func TestShellOffersFromTheAppliedMemoryLimit(t *testing.T) {
 
 // TestApplyAppliedLimitsReplacesEveryLimit pins that the run's configured limits
 // are replaced by the applied ones, not merged, so a same-run raise reaches both
-// the memory offer and the disk offer's bases; the other options are kept.
+// the memory offer and the disk offer's bases, and an enable accepted while
+// planning turns on this run's supervisor; the other options are kept.
 func TestApplyAppliedLimitsReplacesEveryLimit(t *testing.T) {
 	ses := &fakePrepared{limits: prepare.AppliedLimits{
 		Memory: "12G", DiskSize: "4G", WorkspaceQuota: "16G", TmpSize: "2G",
+		AutogrowEnabled: true,
 	}}
 	got := applyAppliedLimits(ses, options.RunOptions{
 		Agent: "opencode", Memory: "4G", DiskSize: "2G", WorkspaceQuota: "8G", TmpSize: "1G",
@@ -446,6 +448,9 @@ func TestApplyAppliedLimitsReplacesEveryLimit(t *testing.T) {
 
 	if got.Memory != "12G" || got.DiskSize != "4G" || got.WorkspaceQuota != "16G" || got.TmpSize != "2G" {
 		t.Errorf("applyAppliedLimits = %+v, want the applied limits", got)
+	}
+	if !got.MemoryAutogrowEnabled {
+		t.Error("applyAppliedLimits did not carry the accepted enable into the run options")
 	}
 	if got.Agent != "opencode" {
 		t.Errorf("applyAppliedLimits dropped the other options: %+v", got)
@@ -758,6 +763,9 @@ type autogrowAttachSetup struct {
 	// interrupt sends SIGINT to the process once the first resize is
 	// requested, modeling a user ending the attach mid-session.
 	interrupt bool
+	// appliedAutogrowEnabled makes the prepared session carry an enable the
+	// prepare-stage offer accepted, independent of the run's starting option.
+	appliedAutogrowEnabled bool
 }
 
 // runAutogrowAttach drives Run once with a tripped 4 GiB sample and returns the
@@ -804,7 +812,7 @@ func runAutogrowAttachWith(
 	}
 	resizer := &recordingResizer{firstCall: make(chan struct{})}
 	attach := func(context.Context) (int, error) { return exitCode, nil }
-	if enabled {
+	if enabled || setup.appliedAutogrowEnabled {
 		attach = func(ctx context.Context) (int, error) {
 			select {
 			case <-resizer.firstCall:
@@ -836,10 +844,13 @@ func runAutogrowAttachWith(
 	orig := prepareSandbox
 	prepareSandbox = func(context.Context, options.RunOptions, bool, termio.UI) (preparedSandbox, error) {
 		return &fakePrepared{
-			sb:               sb,
-			target:           "/workspace",
-			key:              k,
-			limits:           prepare.AppliedLimits{Memory: "4G"},
+			sb:     sb,
+			target: "/workspace",
+			key:    k,
+			limits: prepare.AppliedLimits{
+				Memory:          "4G",
+				AutogrowEnabled: enabled || setup.appliedAutogrowEnabled,
+			},
 			resizer:          resizer,
 			bootMaxMemoryMiB: setup.bootMaxMiB,
 		}, nil
@@ -865,6 +876,25 @@ func TestAttachStartsSupervisorWhenEnabled(t *testing.T) {
 	calls := resizer.recorded()
 	if len(calls) != 1 {
 		t.Fatalf("resize calls = %d, want 1 for the tripped sample", len(calls))
+	}
+	if calls[0].MemoryMiB != 4301 {
+		t.Errorf("resize MemoryMiB = %d, want 4301", calls[0].MemoryMiB)
+	}
+}
+
+// TestAttachStartsSupervisorAfterAPrepareStageEnable pins that an enable the
+// prepare-stage offer accepted reaches this run's options: the run starts with
+// the switch off, but the prepared session reports the accepted enable, and the
+// attach starts the supervisor that same run.
+func TestAttachStartsSupervisorAfterAPrepareStageEnable(t *testing.T) {
+	resizer, _ := runAutogrowAttachWith(
+		t, &termiotest.Mock{}, "autogrowprepareenable", false, 0,
+		autogrowAttachSetup{appliedAutogrowEnabled: true},
+	)
+
+	calls := resizer.recorded()
+	if len(calls) != 1 {
+		t.Fatalf("resize calls = %d, want 1 from the enable accepted while planning", len(calls))
 	}
 	if calls[0].MemoryMiB != 4301 {
 		t.Errorf("resize MemoryMiB = %d, want 4301", calls[0].MemoryMiB)

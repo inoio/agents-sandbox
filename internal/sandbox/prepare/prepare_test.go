@@ -1240,50 +1240,77 @@ func TestSessionAccessors(t *testing.T) {
 	nilSession.Cleanup()
 }
 
-// TestNewSessionExposesResizerAndBootMax pins the two values the auto-grow
-// supervisor reads off the prepared session: the live sandbox as a
-// msb.SandboxResizer, and the VM's boot maximum from the plan, falling back to
-// the host figure when the plan stage learned nothing.
+// TestNewSessionExposesResizerAndBootMax pins the values the auto-grow
+// supervisor and the repair offer read off the prepared session: the live
+// sandbox as a msb.SandboxResizer, the VM's live boot maximum (the plan's for a
+// reused VM, the freshly created VM's for a recreated one), and the offer
+// ceiling a kept VM raises to the current host figure.
 func TestNewSessionExposesResizerAndBootMax(t *testing.T) {
+	// Pin the host figure so the fallback and offer assertions are deterministic.
+	t.Cleanup(hostfigures.OverrideTotalMemoryGiBForTest(func() int { return 32 }))
 	sb := &resizeTrackingSandbox{MockSandbox: &msbtest.MockSandbox{Name_: "vm"}}
+	identity := sessionIdentity{key: state.Key{Slug: "s", Agent: "opencode"}}
 
-	s := newSession(
+	kept := newSession(
 		sb,
-		sessionIdentity{key: state.Key{Slug: "s", Agent: "opencode"}},
+		identity,
 		"/target",
 		"",
 		options.RunOptions{},
 		reconfigPlan{bootMaxMemoryMiB: 8192},
+		vm.VMBootConnected,
 	)
-	if s.Resizer() == nil {
+	if kept.Resizer() == nil {
 		t.Error("Resizer() = nil, want the sandbox as a msb.SandboxResizer")
 	}
-	if got := s.BootMaxMemoryMiB(); got != 8192 {
+	if got := kept.BootMaxMemoryMiB(); got != 8192 {
 		t.Errorf("BootMaxMemoryMiB() = %d, want the plan's 8192", got)
 	}
+	// A kept VM offers up to the current host figure so a host RAM increase can
+	// still suggest a raise the next launch's recreate honours.
+	if got, want := kept.OfferBootMaxMemoryMiB(), uint32(32*1024); got != want {
+		t.Errorf("OfferBootMaxMemoryMiB() = %d, want the host figure %d", got, want)
+	}
 
-	// Pin the host figure so the fallback assertion bites instead of comparing
-	// two zeroes on a host whose RAM cannot be read.
-	t.Cleanup(hostfigures.OverrideTotalMemoryGiBForTest(func() int { return 64 }))
+	// A VM recreated in this run takes the new VM's maximum, not the
+	// pre-recreate plan value.
+	recreated := newSession(
+		sb,
+		identity,
+		"/target",
+		"",
+		options.RunOptions{},
+		reconfigPlan{bootMaxMemoryMiB: 8192},
+		vm.VMBootCreated,
+	)
+	if got, want := recreated.BootMaxMemoryMiB(), uint32(32*1024); got != want {
+		t.Errorf("BootMaxMemoryMiB(recreated) = %d, want the created VM's %d", got, want)
+	}
+	if got, want := recreated.OfferBootMaxMemoryMiB(), uint32(32*1024); got != want {
+		t.Errorf("OfferBootMaxMemoryMiB(recreated) = %d, want the created VM's %d", got, want)
+	}
+
 	fallback := newSession(
 		sb,
-		sessionIdentity{key: state.Key{Slug: "s", Agent: "opencode"}},
+		identity,
 		"/target",
 		"",
 		options.RunOptions{},
 		reconfigPlan{},
+		vm.VMBootConnected,
 	)
-	if got, want := fallback.BootMaxMemoryMiB(), uint32(64*1024); got != want {
+	if got, want := fallback.BootMaxMemoryMiB(), uint32(32*1024); got != want {
 		t.Errorf("BootMaxMemoryMiB() = %d, want the host fallback %d", got, want)
 	}
 
 	plain := newSession(
 		&msbtest.MockSandbox{Name_: "vm"},
-		sessionIdentity{key: state.Key{Slug: "s", Agent: "opencode"}},
+		identity,
 		"/target",
 		"",
 		options.RunOptions{},
 		reconfigPlan{},
+		vm.VMBootConnected,
 	)
 	if got := plain.Resizer(); got != nil {
 		t.Errorf("Resizer() = %v for a sandbox without live resize, want nil", got)
@@ -1326,6 +1353,7 @@ func TestNewSessionExposesThePlanLimitsNotTheConfigured(t *testing.T) {
 	}
 	plan := reconfigPlan{limits: plannedLimits{
 		memory: "12G", diskSize: "4G", workspaceQuota: "16G", tmpSize: "2G",
+		autogrowEnabled: true,
 	}}
 
 	s := newSession(
@@ -1335,9 +1363,12 @@ func TestNewSessionExposesThePlanLimitsNotTheConfigured(t *testing.T) {
 		"sha256:runner",
 		opts,
 		plan,
+		vm.VMBootConnected,
 	)
 
-	want := AppliedLimits{Memory: "12G", DiskSize: "4G", WorkspaceQuota: "16G", TmpSize: "2G"}
+	want := AppliedLimits{
+		Memory: "12G", DiskSize: "4G", WorkspaceQuota: "16G", TmpSize: "2G", AutogrowEnabled: true,
+	}
 	if got := s.AppliedLimits(); got != want {
 		t.Errorf("AppliedLimits() = %+v, want the plan's %+v, not the configured values", got, want)
 	}

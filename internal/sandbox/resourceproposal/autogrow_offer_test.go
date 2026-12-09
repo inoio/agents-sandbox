@@ -160,7 +160,7 @@ func TestPresentMemoryRaiseAtExplicitCeilingRaisesTheCeiling(t *testing.T) {
 		InputFn:             func(_ string, defaultValue string) (string, error) { return defaultValue, nil },
 	}
 
-	persisted, persistedAny := presentMemoryRaise(
+	persisted, persistedAny, _ := presentMemoryRaise(
 		memoryHit(),
 		time.Now(),
 		MemoryLimits{CurrentMiB: 5120, BootMaxMiB: 8192, AutogrowEnabled: true, AutogrowMaxMiB: 5120},
@@ -285,7 +285,7 @@ func TestPresentMemoryRaiseAtBootMaxExplains(t *testing.T) {
 		},
 	}
 
-	persisted, persistedAny := presentMemoryRaise(
+	persisted, persistedAny, _ := presentMemoryRaise(
 		memoryHit(),
 		time.Now(),
 		MemoryLimits{CurrentMiB: 8192, BootMaxMiB: 8192, AutogrowEnabled: true, AutogrowMaxMiB: 8192},
@@ -327,7 +327,7 @@ func TestPresentMemoryRaiseAtDerivedCeilingRaisesMemory(t *testing.T) {
 		},
 	}
 
-	persisted, persistedAny := presentMemoryRaise(
+	persisted, persistedAny, _ := presentMemoryRaise(
 		memoryHit(),
 		time.Now(),
 		MemoryLimits{
@@ -367,7 +367,7 @@ func TestPresentMemoryRaiseAtExplicitCeilingNonInteractive(t *testing.T) {
 		},
 	}
 
-	persisted, persistedAny := presentMemoryRaise(
+	persisted, persistedAny, _ := presentMemoryRaise(
 		memoryHit(),
 		time.Now(),
 		MemoryLimits{CurrentMiB: 5120, BootMaxMiB: 8192, AutogrowEnabled: true, AutogrowMaxMiB: 5120},
@@ -412,7 +412,7 @@ func TestPresentMemoryRaiseAtExplicitCeilingDeclineAnswersTheHit(t *testing.T) {
 		SelectFn:            func(string, []termio.Choice, string) (string, error) { return "keep", nil },
 	}
 
-	persisted, persistedAny := presentMemoryRaise(
+	persisted, persistedAny, _ := presentMemoryRaise(
 		memoryHit(), hitAt,
 		MemoryLimits{CurrentMiB: 5120, BootMaxMiB: 8192, AutogrowEnabled: true, AutogrowMaxMiB: 5120},
 		k, options.RunOptions{MemoryAutogrowMax: "5120M"}, configpaths.Get(), ui,
@@ -444,7 +444,7 @@ func TestPresentMemoryRaiseAtExplicitCeilingPromptErrorLeavesHitUnanswered(t *te
 		SelectFn:            func(string, []termio.Choice, string) (string, error) { return "", errors.New("prompt boom") },
 	}
 
-	persisted, persistedAny := presentMemoryRaise(
+	persisted, persistedAny, _ := presentMemoryRaise(
 		memoryHit(), hitAt,
 		MemoryLimits{CurrentMiB: 5120, BootMaxMiB: 8192, AutogrowEnabled: true, AutogrowMaxMiB: 5120},
 		k, options.RunOptions{MemoryAutogrowMax: "5120M"}, configpaths.Get(), ui,
@@ -541,6 +541,32 @@ func TestOfferPermanentRaiseWritesMemory(t *testing.T) {
 	memory, ok := viperconfig.SettingValue(configpaths.Get(), k.Slug, memoryKey)
 	if !ok || memory != "6144M" {
 		t.Errorf("persisted memory = %v (found %v), want 6144M", memory, ok)
+	}
+}
+
+// TestOfferPermanentRaiseSkipsWhenConfigRaisedDuringThePrompt pins the
+// post-answer anti-downgrade re-check: another client raising memory while the
+// prompt is open must not be lowered by the answer this run collected.
+func TestOfferPermanentRaiseSkipsWhenConfigRaisedDuringThePrompt(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	testutil.UnsetEnv(t, "AGENTS_SANDBOX_MEMORY")
+	k := permanentRaiseKey()
+	dir := configpaths.Get().UserSlugConfigDir(k.Slug)
+	writeMemoryConfig(t, dir, "4G")
+	ui := &confirmDuringPromptUI{
+		Mock: &termiotest.Mock{IsInteractiveResult: true},
+		onConfirm: func() {
+			writeMemoryConfig(t, dir, "8G")
+		},
+	}
+
+	if persisted := OfferPermanentRaise(
+		k, 6144, options.RunOptions{Memory: "4G"}, configpaths.Get(), ui,
+	); persisted != "" {
+		t.Errorf("OfferPermanentRaise = %q, want no write over the concurrent raise", persisted)
+	}
+	if memory, _ := viperconfig.SettingValue(configpaths.Get(), k.Slug, memoryKey); memory != "8G" {
+		t.Errorf("memory = %v, want the concurrent 8G preserved", memory)
 	}
 }
 
@@ -690,4 +716,17 @@ func TestOfferPermanentRaiseNonInteractive(t *testing.T) {
 	if _, ok := viperconfig.SettingValue(configpaths.Get(), k.Slug, memoryKey); ok {
 		t.Error("memory written non-interactively")
 	}
+}
+
+// confirmDuringPromptUI runs onConfirm while the offer's Confirm prompt is open,
+// simulating another client writing the config mid-prompt.
+type confirmDuringPromptUI struct {
+	*termiotest.Mock
+
+	onConfirm func()
+}
+
+func (u *confirmDuringPromptUI) Confirm(string, bool) (bool, error) {
+	u.onConfirm()
+	return true, nil
 }
