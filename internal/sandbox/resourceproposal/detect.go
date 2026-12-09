@@ -5,6 +5,7 @@ import (
 	"time"
 
 	"github.com/inoio/agents-sandbox/internal/configpaths"
+	"github.com/inoio/agents-sandbox/internal/sandbox/autogrow"
 	"github.com/inoio/agents-sandbox/internal/sandbox/msb"
 	"github.com/inoio/agents-sandbox/internal/sandbox/options"
 	"github.com/inoio/agents-sandbox/internal/sandbox/pressure"
@@ -259,6 +260,37 @@ func presentMemoryRaise(
 		ui.Verbosef("recorded a VM memory-limit hit; a later interactive run will offer a raise")
 		offerEnableAfterHit(k, opts, paths, limits, currentMiB, ui)
 		return ""
+	}
+	// A hit at the auto-grow ceiling needs whichever key actually moves the
+	// limit: an explicit memory-autogrow.max, or the memory setting that the
+	// derived ceiling tracks. A ceiling at the boot maximum cannot be raised by
+	// any config write.
+	appliedMiB := limits.FallbackCurrentMiB
+	if appliedMiB == 0 {
+		appliedMiB = currentMiB
+	}
+	ceilingMiB, ceilingSource := autogrow.ResolveCeiling(limits.BootMaxMiB, appliedMiB, limits.AutogrowMaxMiB)
+	if limits.AutogrowEnabled && ceilingMiB > 0 && currentMiB >= ceilingMiB {
+		switch ceilingSource {
+		case autogrow.CeilingBootMax:
+			ui.Warnf(
+				"The sandbox hit its memory limit, which is both the auto-grow ceiling and the host maximum %s; no config change can raise it, so free host memory or reduce the workload.",
+				formatMiB(limits.BootMaxMiB),
+			)
+			markResourcePressureOfferedBestEffort(k, hitAt, ui)
+			return ""
+		case autogrow.CeilingExplicit:
+			persisted, answered := offerCeilingRaise(
+				k, ceilingMiB, limits.BootMaxMiB, opts, paths, ui,
+			)
+			if answered {
+				markResourcePressureOfferedBestEffort(k, hitAt, ui)
+			}
+			return persisted
+		case autogrow.CeilingDerived:
+			// Raising memory lifts the derived ceiling, so the normal offer below
+			// applies.
+		}
 	}
 	suggestion := Suggestion{
 		CurrentMiB:  currentMiB,

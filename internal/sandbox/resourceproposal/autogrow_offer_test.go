@@ -5,11 +5,14 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/inoio/agents-sandbox/internal/configpaths"
 	"github.com/inoio/agents-sandbox/internal/configpaths/configpathstest"
 	"github.com/inoio/agents-sandbox/internal/sandbox/options"
+	"github.com/inoio/agents-sandbox/internal/sandbox/pressure"
 	"github.com/inoio/agents-sandbox/internal/sandbox/state"
+	"github.com/inoio/agents-sandbox/internal/termio"
 	"github.com/inoio/agents-sandbox/internal/termio/termiotest"
 	"github.com/inoio/agents-sandbox/internal/testutil"
 	"github.com/inoio/agents-sandbox/internal/viperconfig"
@@ -81,6 +84,210 @@ func TestOfferEnableAutogrowNonInteractive(t *testing.T) {
 		configpaths.Get(), permanentRaiseKey().Slug, autogrowEnabledKey,
 	); ok {
 		t.Error("memory-autogrow.enabled written non-interactively")
+	}
+}
+
+// memoryHit is the OOM signal the ceiling tests offer for.
+func memoryHit() pressure.Signal {
+	return pressure.Signal{
+		Kind:     pressure.KindMemory,
+		Evidence: pressure.EvidenceOOMLog,
+		Victim:   "opencode",
+	}
+}
+
+// TestPresentMemoryRaiseAtExplicitCeilingRaisesTheCeiling pins the explicit
+// ceiling case: the live limit sits at a configured memory-autogrow.max below
+// the boot maximum, so the offer must raise that key; raising memory instead
+// would only lift a derived ceiling the config does not use.
+func TestPresentMemoryRaiseAtExplicitCeilingRaisesTheCeiling(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	testutil.UnsetEnv(t, "AGENTS_SANDBOX_MEMORY")
+	testutil.UnsetEnv(t, "AGENTS_SANDBOX_MEMORY_AUTOGROW_MAX")
+	k := permanentRaiseKey()
+	ui := &termiotest.Mock{
+		IsInteractiveResult: true,
+		SelectFn:            func(string, []termio.Choice, string) (string, error) { return "raise", nil },
+		InputFn:             func(_ string, defaultValue string) (string, error) { return defaultValue, nil },
+	}
+
+	persisted := presentMemoryRaise(
+		memoryHit(),
+		time.Now(),
+		MemoryLimits{CurrentMiB: 5120, BootMaxMiB: 8192, AutogrowEnabled: true, AutogrowMaxMiB: 5120},
+		k, options.RunOptions{MemoryAutogrowMax: "5120M"}, configpaths.Get(), ui,
+	)
+
+	raw, ok := viperconfig.SettingValue(configpaths.Get(), k.Slug, "memory-autogrow.max")
+	if !ok {
+		t.Fatalf("memory-autogrow.max not written; persisted = %q", persisted)
+	}
+	writtenMiB, parsed := configSizeMiB(raw)
+	if !parsed || writtenMiB <= 5120 {
+		t.Errorf("memory-autogrow.max = %v (%d MiB, parsed %v), want a size above 5120", raw, writtenMiB, parsed)
+	}
+	if persisted != raw {
+		t.Errorf("presentMemoryRaise = %q, want the written ceiling %v", persisted, raw)
+	}
+	if memory, ok := viperconfig.SettingValue(configpaths.Get(), k.Slug, memoryKey); ok {
+		t.Errorf("memory = %v written at an explicit ceiling; want only memory-autogrow.max", memory)
+	}
+}
+
+// TestOfferCeilingRaiseSkipsWhenConfigAlreadyHigher pins the anti-downgrade
+// guard: a ceiling another client already raised in the config is not offered
+// again and never overwritten with a lower value.
+func TestOfferCeilingRaiseSkipsWhenConfigAlreadyHigher(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	testutil.UnsetEnv(t, "AGENTS_SANDBOX_MEMORY_AUTOGROW_MAX")
+	k := permanentRaiseKey()
+	if err := viperconfig.WriteSetting(
+		configpaths.Get().UserSlugConfigDir(k.Slug), autogrowMaxKey, "8192M",
+	); err != nil {
+		t.Fatalf("seed ceiling: %v", err)
+	}
+	var prompted bool
+	ui := &termiotest.Mock{
+		IsInteractiveResult: true,
+		SelectFn: func(string, []termio.Choice, string) (string, error) {
+			prompted = true
+			return "raise", nil
+		},
+	}
+
+	if persisted := OfferCeilingRaise(
+		k, 5120, 8192, options.RunOptions{}, configpaths.Get(), ui,
+	); persisted != "" {
+		t.Errorf("OfferCeilingRaise = %q, want no write over the higher ceiling", persisted)
+	}
+
+	if prompted {
+		t.Error("prompted when the config already holds a higher ceiling")
+	}
+	if ceiling, _ := viperconfig.SettingValue(
+		configpaths.Get(), k.Slug, autogrowMaxKey,
+	); ceiling != "8192M" {
+		t.Errorf("memory-autogrow.max = %v, want the untouched 8192M", ceiling)
+	}
+}
+
+// TestPresentMemoryRaiseAtBootMaxExplains pins the unmovable case: an explicit
+// ceiling already at the boot maximum cannot be raised by any config write, so
+// the offer explains that instead of prompting.
+func TestPresentMemoryRaiseAtBootMaxExplains(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	testutil.UnsetEnv(t, "AGENTS_SANDBOX_MEMORY")
+	testutil.UnsetEnv(t, "AGENTS_SANDBOX_MEMORY_AUTOGROW_MAX")
+	k := permanentRaiseKey()
+	var selected bool
+	ui := &termiotest.Mock{
+		IsInteractiveResult: true,
+		SelectFn: func(string, []termio.Choice, string) (string, error) {
+			selected = true
+			return "raise", nil
+		},
+	}
+
+	persisted := presentMemoryRaise(
+		memoryHit(),
+		time.Now(),
+		MemoryLimits{CurrentMiB: 8192, BootMaxMiB: 8192, AutogrowEnabled: true, AutogrowMaxMiB: 8192},
+		k, options.RunOptions{MemoryAutogrowMax: "8192M"}, configpaths.Get(), ui,
+	)
+
+	if persisted != "" {
+		t.Errorf("presentMemoryRaise = %q, want no write at the boot maximum", persisted)
+	}
+	if selected {
+		t.Error("prompted for a ceiling no config write could raise")
+	}
+	if !warnContains(ui, "no config change") {
+		t.Errorf("warnings %q do not explain that no config change can raise the ceiling", ui.WarnCalls)
+	}
+	if memory, ok := viperconfig.SettingValue(configpaths.Get(), k.Slug, memoryKey); ok {
+		t.Errorf("memory = %v written at the boot-maximum ceiling", memory)
+	}
+	if ceiling, ok := viperconfig.SettingValue(configpaths.Get(), k.Slug, "memory-autogrow.max"); ok {
+		t.Errorf("memory-autogrow.max = %v written at the boot-maximum ceiling", ceiling)
+	}
+}
+
+// TestPresentMemoryRaiseAtDerivedCeilingRaisesMemory pins the derived case: the
+// live limit has grown to a derived ceiling, which a memory raise lifts, so the
+// normal memory offer runs and no ceiling key is written.
+func TestPresentMemoryRaiseAtDerivedCeilingRaisesMemory(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	testutil.UnsetEnv(t, "AGENTS_SANDBOX_MEMORY")
+	testutil.UnsetEnv(t, "AGENTS_SANDBOX_MEMORY_AUTOGROW_MAX")
+	k := permanentRaiseKey()
+	var inputDefault string
+	ui := &termiotest.Mock{
+		IsInteractiveResult: true,
+		SelectFn:            func(string, []termio.Choice, string) (string, error) { return "raise", nil },
+		InputFn: func(_ string, defaultValue string) (string, error) {
+			inputDefault = defaultValue
+			return defaultValue, nil
+		},
+	}
+
+	persisted := presentMemoryRaise(
+		memoryHit(),
+		time.Now(),
+		MemoryLimits{
+			CurrentMiB: 6144, FallbackCurrentMiB: 4096, BootMaxMiB: 16384,
+			AutogrowEnabled: true,
+		},
+		k, options.RunOptions{Memory: "4G"}, configpaths.Get(), ui,
+	)
+
+	if inputDefault != "8G" {
+		t.Errorf("Input default = %q, want the normal 8G memory raise", inputDefault)
+	}
+	if persisted != "8192M" {
+		t.Errorf("presentMemoryRaise = %q, want the persisted memory raise", persisted)
+	}
+	if ceiling, ok := viperconfig.SettingValue(configpaths.Get(), k.Slug, "memory-autogrow.max"); ok {
+		t.Errorf("memory-autogrow.max = %v written for a derived ceiling", ceiling)
+	}
+}
+
+// TestPresentMemoryRaiseAtExplicitCeilingNonInteractive pins that a
+// non-interactive run at an explicit ceiling prompts nothing and writes nothing.
+func TestPresentMemoryRaiseAtExplicitCeilingNonInteractive(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	testutil.UnsetEnv(t, "AGENTS_SANDBOX_MEMORY")
+	testutil.UnsetEnv(t, "AGENTS_SANDBOX_MEMORY_AUTOGROW_MAX")
+	k := permanentRaiseKey()
+	var prompted bool
+	ui := &termiotest.Mock{
+		SelectFn: func(string, []termio.Choice, string) (string, error) {
+			prompted = true
+			return "raise", nil
+		},
+		InputFn: func(string, string) (string, error) {
+			prompted = true
+			return "8192M", nil
+		},
+	}
+
+	persisted := presentMemoryRaise(
+		memoryHit(),
+		time.Now(),
+		MemoryLimits{CurrentMiB: 5120, BootMaxMiB: 8192, AutogrowEnabled: true, AutogrowMaxMiB: 5120},
+		k, options.RunOptions{MemoryAutogrowMax: "5120M"}, configpaths.Get(), ui,
+	)
+
+	if persisted != "" {
+		t.Errorf("presentMemoryRaise = %q, want no write", persisted)
+	}
+	if prompted {
+		t.Error("prompted non-interactively")
+	}
+	if _, ok := viperconfig.SettingValue(configpaths.Get(), k.Slug, "memory-autogrow.max"); ok {
+		t.Error("memory-autogrow.max written non-interactively")
+	}
+	if _, ok := viperconfig.SettingValue(configpaths.Get(), k.Slug, memoryKey); ok {
+		t.Error("memory written non-interactively")
 	}
 }
 

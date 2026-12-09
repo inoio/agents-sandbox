@@ -15,6 +15,9 @@ import (
 // autogrowEnabledKey is the launcher config key for the memory auto-grow switch.
 const autogrowEnabledKey = "memory-autogrow.enabled"
 
+// autogrowMaxKey is the launcher config key for an explicit auto-grow ceiling.
+const autogrowMaxKey = "memory-autogrow.max"
+
 // OfferEnableAutogrow offers to turn on mid-session memory auto-grow after a
 // detected memory hit, explaining the ceiling the switch would get. appliedMiB
 // is the memory the derived ceiling grows from — the raised value when a raise
@@ -69,6 +72,99 @@ func OfferEnableAutogrow(
 func explicitAutogrowMaxMiB(opts options.RunOptions) uint32 {
 	ceilingMiB, _ := options.ParseMemoryOK(opts.MemoryAutogrowMax)
 	return ceilingMiB
+}
+
+// OfferCeilingRaise offers to raise a configured memory-autogrow.max after a hit
+// at that ceiling, validating a new value above the current ceiling and at or
+// below the boot maximum, and persists it. It returns the persisted ceiling
+// setting, or "". Raising memory instead could not help here: it lifts only the
+// derived ceiling, and an explicit one is pinned. A value the config already
+// holds, a shadowing environment variable, a non-interactive run, and a prompt
+// or persist failure all write nothing.
+func OfferCeilingRaise(
+	k state.Key,
+	currentCeilingMiB, bootMaxMiB uint32,
+	opts options.RunOptions,
+	paths configpaths.ConfigPaths,
+	ui termio.UI,
+) string {
+	persisted, _ := offerCeilingRaise(k, currentCeilingMiB, bootMaxMiB, opts, paths, ui)
+	return persisted
+}
+
+// offerCeilingRaise asks for a new auto-grow ceiling and persists an accepted
+// one. The bool reports whether the user answered the offer (accept or decline),
+// so the caller can advance the recorded hit; a prompt failure leaves it
+// unanswered for a later run.
+func offerCeilingRaise(
+	k state.Key,
+	currentCeilingMiB, bootMaxMiB uint32,
+	opts options.RunOptions,
+	paths configpaths.ConfigPaths,
+	ui termio.UI,
+) (string, bool) {
+	slug := configSlug(opts, k)
+	suggestion := Suggestion{
+		CurrentMiB:  currentCeilingMiB,
+		ProposedMiB: SuggestRaise(currentCeilingMiB, bootMaxMiB),
+		BootMaxMiB:  bootMaxMiB,
+	}
+	if configuredMiB, configured := configuredAutogrowMaxMiB(paths, slug); configured &&
+		configuredMiB >= suggestion.ProposedMiB {
+		ui.Verbosef(
+			"The config already holds an auto-grow ceiling of %s; not offering a raise.",
+			formatMiB(configuredMiB),
+		)
+		return "", true
+	}
+	if shadow, shadowed := ShadowSource(autogrowMaxKey, false); shadowed {
+		ui.Warnf(
+			"The sandbox hit its auto-grow ceiling. %s is set by %s, so raise it there (for example to %s).",
+			autogrowMaxKey, shadow, formatMiB(suggestion.ProposedMiB),
+		)
+		return "", true
+	}
+	newMiB, accepted, err := askRaise(ui, raiseOffer{
+		question:   "The sandbox hit the memory auto-grow ceiling. Raise the auto-grow ceiling?",
+		limitName:  "auto-grow ceiling",
+		maximumFor: "the host maximum",
+		suggestion: suggestion,
+	})
+	if err != nil {
+		ui.Verbosef("auto-grow ceiling raise prompt failed: %v", err)
+		return "", false
+	}
+	if !accepted {
+		return "", true
+	}
+	// Another client may have raised the ceiling in the config while this offer
+	// was open; never write a lower value over it.
+	if configuredMiB, configured := configuredAutogrowMaxMiB(paths, slug); configured && configuredMiB >= newMiB {
+		ui.Verbosef(
+			"The config already holds an auto-grow ceiling of %s; leaving it unchanged.",
+			formatMiB(configuredMiB),
+		)
+		return "", true
+	}
+	dir, persistErr := PersistSetting(
+		paths, slug, k.Slug, autogrowMaxKey, memorySetting(newMiB), false,
+	)
+	if persistErr != nil {
+		ui.Warnf("could not persist the raised auto-grow ceiling: %v", persistErr)
+		return "", true
+	}
+	ui.Infof("Set the auto-grow ceiling to %s in the config in %s.", formatMiB(newMiB), dir)
+	return memorySetting(newMiB), true
+}
+
+// configuredAutogrowMaxMiB returns the auto-grow ceiling the highest-precedence
+// config file layer holds, and whether that value parses as a size.
+func configuredAutogrowMaxMiB(paths configpaths.ConfigPaths, slug string) (uint32, bool) {
+	value, ok := viperconfig.SettingValue(paths, slug, autogrowMaxKey)
+	if !ok {
+		return 0, false
+	}
+	return configSizeMiB(value)
 }
 
 // enableAutogrowPrompt explains the switch, the ceiling it would get, and the
