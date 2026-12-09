@@ -65,7 +65,11 @@ what bounds it, not a size cap.
 - No SSH keys in the VM, and no SSH client by default (`openssh-client` is not
   installed). **HTTPS remotes work** (`git fetch`, `git push`, and `gh` are
   authenticated); SSH remotes fail both for want of a client and of keys. Prefer
-  `gh` for GitHub operations.
+  `gh` for GitHub operations. Authentication comes from the project's `GH_TOKEN`
+  secret: the startup hook stores it in gh's `hosts.yml` for processes that
+  start without the variable, and the launcher's release lookups and the `msb`
+  prebuild read `GH_TOKEN`/`GITHUB_TOKEN` from their own environment. Without
+  it those lookups fall back to GitHub's anonymous 60-requests/hour limit.
 - GitHub only runs `pull_request` workflows when the PR is mergeable. While a PR has merge
   conflicts, the `ci` workflows (`lint`, `test`, codecov) silently do **not** run — they are
   absent, not failed. Rebase to resolve the conflict and they trigger on the next push.
