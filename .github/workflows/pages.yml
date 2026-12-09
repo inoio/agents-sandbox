@@ -6,7 +6,7 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: "Release tag to build the docs from (defaults to the latest tag)"
+        description: "Release tag to build the docs from (defaults to the newest published final release tag)"
         required: false
 
 permissions:
@@ -27,7 +27,9 @@ jobs:
   #
   # A `v*` tag push does not trigger this workflow: the site advertises only a
   # published release, and a tag can exist without one when the release job or
-  # the attest gate fails. `release: published` is the success event.
+  # the attest gate fails. `release: published` is the success event. Without
+  # an explicit tag, a manual dispatch defaults to the newest final tag that has
+  # a published release, so it falls back rather than failing the guard.
   classify:
     runs-on: ubuntu-latest
     timeout-minutes: 10
@@ -51,15 +53,30 @@ jobs:
           if [ -z "$tag" ]; then tag="${DISPATCH_TAG}"; fi
           if [ -z "$tag" ] && [ "${GITHUB_REF_TYPE}" = "tag" ]; then tag="${GITHUB_REF_NAME}"; fi
           if [ -z "$tag" ]; then
-            # No explicit tag: default to the newest final release, skipping
-            # prereleases so a dispatch never resolves to a canary.
-            tag="$(git tag --list 'v*' --sort=-v:refname | while read -r candidate; do
+            # No explicit tag: default to the newest final tag that has a
+            # published release. Skipping prerelease-suffixed versions keeps a
+            # dispatch off a canary; requiring a published, non-draft release
+            # keeps it off a final tag whose release never published (for
+            # example, the attest gate failed), which the guard below would
+            # otherwise reject instead of falling back to an older release.
+            while read -r candidate; do
               version="${candidate#v}"; version="${version%%+*}"
-              case "$version" in *-*) ;; *) printf '%s\n' "$candidate"; break;; esac
-            done)"
+              case "$version" in *-*) continue;; esac
+              if release_json="$(gh release view "$candidate" --json isDraft,isPrerelease 2>/dev/null)" \
+                && [ "$(jq -r '.isDraft' <<<"$release_json")" = "false" ] \
+                && [ "$(jq -r '.isPrerelease' <<<"$release_json")" = "false" ]; then
+                tag="$candidate"
+                break
+              fi
+            done <<<"$(git tag --list 'v*' --sort=-v:refname)"
+            if [ -z "$tag" ]; then
+              echo "::error::no final tag with a published, non-prerelease GitHub release" >&2
+              exit 1
+            fi
           fi
           # A manual dispatch can name any tag; the site must not advertise one
           # whose release never published (for example, the attest gate failed).
+          # The default selection above already requires a published release.
           if [ "${GITHUB_EVENT_NAME}" != "release" ] \
             && ! gh release view "$tag" >/dev/null 2>&1; then
             echo "::error::no published GitHub release for ${tag}" >&2

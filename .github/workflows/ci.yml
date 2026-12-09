@@ -841,14 +841,6 @@ jobs:
             artifacts/*/agents-sandbox-*
             artifacts/checksums.txt
 
-      - name: Deploy the docs for this release
-        env:
-          GH_TOKEN: ${{ github.token }}
-          TAG: ${{ github.ref_name }}
-        # A release created with GITHUB_TOKEN does not trigger the
-        # `release: published` workflow event, so dispatch the docs deploy.
-        run: gh workflow run pages.yml --ref main -f tag="$TAG"
-
       - name: Bump Homebrew formula
         if: env.IS_PRERELEASE != 'true'
         run: |
@@ -889,3 +881,17 @@ jobs:
             || echo "An open bump PR already exists; it was updated by the force-push."
           gh pr merge --auto --squash "$branch" \
             || echo "Auto-merge not available for this repo; merge the bump PR manually."
+
+      # Last, and independent of the Homebrew steps: a failed dispatch must not
+      # skip them, and a failed bump must not leave the published Release
+      # without its docs. A prerelease never dispatches, because pages.yml
+      # shares one `concurrency` group with `cancel-in-progress`, so an
+      # eventually-blocked dispatch could cancel a running stable build.
+      - name: Deploy the docs for this release
+        if: ${{ !cancelled() && env.IS_PRERELEASE != 'true' }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.ref_name }}
+        # A release created with GITHUB_TOKEN does not trigger the
+        # `release: published` workflow event, so dispatch the docs deploy.
+        run: gh workflow run pages.yml --ref main -f tag="$TAG"

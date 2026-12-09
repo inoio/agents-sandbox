@@ -238,7 +238,7 @@ gh api "repos/$repo/git/refs" -f ref="refs/tags/vX.Y.Z" -f sha="$sha"
 ```
 
 CI then cross-compiles the three targets, publishes the GitHub Release with auto-generated notes,
-bumps the Homebrew formula, and publishes the docs.
+bumps the Homebrew formula, and then dispatches the docs deploy.
 
 ### 8. Set the release notes
 
