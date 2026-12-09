@@ -1292,7 +1292,7 @@ func TestBuildRequestKeepsRawAndEffectiveDockerApart(t *testing.T) {
 		t.Fatalf("identity.Docker = %q, want the effective on value", plan.identity.Docker)
 	}
 
-	args := userBuildArgs(1000, 1000, agentOpencode(t).ImageSpec(), buildRequest{plan: plan, docker: dockerOff})
+	args := userBuildArgs(1000, 1000, agentOpencode(t).ImageSpec(), buildRequest{plan: plan, docker: dockerOff}, nil)
 
 	if v := args["DOCKER_VERSION"]; v != nil {
 		t.Errorf("DOCKER_VERSION = %q, want absent for the raw off setting", *v)

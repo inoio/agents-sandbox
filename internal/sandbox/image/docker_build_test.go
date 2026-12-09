@@ -86,6 +86,7 @@ func TestBuildDockerImageForwardsBuildOutputToVerbose(t *testing.T) {
 }
 
 func TestBuildDockerImageSetsHostUserBuildArgs(t *testing.T) {
+	t.Setenv("HTTPS_PROXY", "http://proxy.example:3129")
 	dockerfile := []byte("FROM debian:trixie-slim\nRUN echo hi\n")
 	m := &dockertest.MockDockerClient{}
 	var capturedBuildArgs map[string]*string
@@ -115,6 +116,9 @@ func TestBuildDockerImageSetsHostUserBuildArgs(t *testing.T) {
 	}
 	if v := capturedBuildArgs["USER_GID"]; v == nil || *v != wantGID {
 		t.Errorf("USER_GID: want %q, got %v", wantGID, v)
+	}
+	if v := capturedBuildArgs["HTTPS_PROXY"]; v == nil || *v != "http://proxy.example:3129" {
+		t.Errorf("HTTPS_PROXY: want the host's proxy, got %v", v)
 	}
 }
 
@@ -558,7 +562,7 @@ func TestUserBuildArgsKeepsResolvedBaseOutOfIdentityBase(t *testing.T) {
 		plan:       buildPlan{identity: imageIdentity{BaseImage: "debian:trixie-slim@sha256:cached"}},
 		baseDigest: "debian:trixie-slim@sha256:resolved",
 	}
-	args := userBuildArgs(1000, 1000, agentOpencode(t).ImageSpec(), req)
+	args := userBuildArgs(1000, 1000, agentOpencode(t).ImageSpec(), req, nil)
 	if got := args["BASE_IMAGE"]; got == nil || *got != "debian:trixie-slim@sha256:resolved" {
 		t.Errorf("BASE_IMAGE = %v, want the resolved base digest", got)
 	}
@@ -568,13 +572,70 @@ func TestUserBuildArgsKeepsResolvedBaseOutOfIdentityBase(t *testing.T) {
 // DOCKER_VERSION arg is driven by the request's resolved docker setting alone.
 func TestUserBuildArgsDockerVersionFollowsRequestSetting(t *testing.T) {
 	spec := agentOpencode(t).ImageSpec()
-	off := userBuildArgs(1000, 1000, spec, buildRequest{docker: options.DockerSetting{}})
+	off := userBuildArgs(1000, 1000, spec, buildRequest{docker: options.DockerSetting{}}, nil)
 	if off["DOCKER_VERSION"] != nil {
 		t.Errorf("DOCKER_VERSION = %v, want absent when the request disables docker", off["DOCKER_VERSION"])
 	}
-	on := userBuildArgs(1000, 1000, spec, buildRequest{docker: options.DockerSetting{Enabled: true, Explicit: true}})
+	on := userBuildArgs(
+		1000,
+		1000,
+		spec,
+		buildRequest{docker: options.DockerSetting{Enabled: true, Explicit: true}},
+		nil,
+	)
 	if v := on["DOCKER_VERSION"]; v == nil || *v != dockerVersion {
 		t.Errorf("DOCKER_VERSION = %v, want %q", v, dockerVersion)
+	}
+}
+
+// TestProxyBuildArgsForwardsProxyEnvironment pins the proxy settings the
+// launcher must send itself: BuildKit and Buildah inject proxy variables into
+// RUN steps only as build args, and the launcher calls the engine API directly
+// where the docker and podman CLIs would forward their own environment. Every
+// standard spelling is forwarded unchanged, a value containing "=" survives the
+// split, and unrelated or malformed entries are ignored.
+func TestProxyBuildArgsForwardsProxyEnvironment(t *testing.T) {
+	environ := []string{
+		"HTTP_PROXY=http://proxy.example:3128",
+		"http_proxy=http://proxy.example:3128",
+		"HTTPS_PROXY=http://alice:p=ss@proxy.example:3129",
+		"https_proxy=http://alice:p=ss@proxy.example:3129",
+		"FTP_PROXY=http://proxy.example:3130",
+		"ftp_proxy=http://proxy.example:3130",
+		"NO_PROXY=localhost,127.0.0.1",
+		"no_proxy=localhost,127.0.0.1",
+		"ALL_PROXY=socks5://proxy.example:1080",
+		"all_proxy=socks5://proxy.example:1080",
+		"PATH=/usr/bin",
+		"HTTP_PROXY_SUFFIX=http://ignored.example",
+		"MALFORMED",
+	}
+	want := map[string]string{
+		"HTTP_PROXY":  "http://proxy.example:3128",
+		"http_proxy":  "http://proxy.example:3128",
+		"HTTPS_PROXY": "http://alice:p=ss@proxy.example:3129",
+		"https_proxy": "http://alice:p=ss@proxy.example:3129",
+		"FTP_PROXY":   "http://proxy.example:3130",
+		"ftp_proxy":   "http://proxy.example:3130",
+		"NO_PROXY":    "localhost,127.0.0.1",
+		"no_proxy":    "localhost,127.0.0.1",
+		"ALL_PROXY":   "socks5://proxy.example:1080",
+		"all_proxy":   "socks5://proxy.example:1080",
+	}
+	if got := proxyBuildArgs(environ); !reflect.DeepEqual(got, want) {
+		t.Errorf("proxyBuildArgs = %v, want %v", got, want)
+	}
+}
+
+// TestUserBuildArgsCarryProxyEnvironment pins that the proxy args reach the
+// build args both builder paths read.
+func TestUserBuildArgsCarryProxyEnvironment(t *testing.T) {
+	args := userBuildArgs(
+		1000, 1000, agentOpencode(t).ImageSpec(), buildRequest{},
+		[]string{"HTTPS_PROXY=http://proxy.example:3129"},
+	)
+	if got := args["HTTPS_PROXY"]; got == nil || *got != "http://proxy.example:3129" {
+		t.Errorf("HTTPS_PROXY = %v, want the host's proxy", got)
 	}
 }
 
@@ -588,6 +649,7 @@ func TestUserBuildArgsCarryIdentityComponents(t *testing.T) {
 	args := userBuildArgs(
 		1000, 1000, agentOpencode(t).ImageSpec(),
 		testBuildRequest(nil, "1.2.3", "base", "id", id),
+		nil,
 	)
 	for key, want := range map[string]string{
 		projectDockerfileHashArg: "hash",

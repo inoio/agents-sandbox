@@ -549,6 +549,12 @@ no longer present.
 runs on your host's engine, so a broken or IPv6-only resolver there causes this. agents-sandbox prints the failing
 step's last output after such an error, so the apt message appears in the failure.
 
+If your network reaches the internet only through an HTTP proxy, start `agents-sandbox` with the proxy variables set
+(`HTTP_PROXY`, `HTTPS_PROXY`, `FTP_PROXY`, `NO_PROXY`, `ALL_PROXY`, or their lowercase forms). The launcher forwards the
+ones present in its environment to the build as build args, which is how the engine passes a proxy to the commands that
+download packages. A proxy configured only inside the engine's service environment does not reach a build the launcher
+starts.
+
 Reproduce it outside agents-sandbox:
 
 ```console
