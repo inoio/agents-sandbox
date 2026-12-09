@@ -361,3 +361,10 @@ git commit -m "test(readback): add the transfer matrix and parser fuzz targets (
 - The opencode2 policy table, the user-authorized path tier, and wiring both entry points (Slice C).
 - A TOML transfer policy.
 - The instruction/Markdown seed boundary.
+
+## Handoff
+
+#897 stays a draft until the Slice B implementation PR that lands Tasks 1–6 merges. That PR links it as
+superseded and carries its bypass cases (reference prefix, URL path, shell punctuation, nested assignment,
+secret-key spellings, case-variant name/value, duplicate keys). #849 closes only when Slice C enables the
+boundary; Slice B does not close it.
