@@ -47,9 +47,9 @@ that Part B delegates here. Where the two differ in detail, this plan governs th
 
 ## Task 0 — settle the policy and parser feasibility gate
 
-In review for opencode2 in the [Task 0 record](2026-12-03-strict-transfer-task0.md), which is the single home of
-the opencode2 policy until the exit gate passes. The gate is not passed: O1–O8 are open, and P1, D4a, D6a, and
-G1–G4 are proposed (record §0).
+Settled for opencode2 in the [Task 0 record](2026-12-03-strict-transfer-task0.md), which remains the single home
+of the opencode2 policy until the implementation folds it into the target spec. The gate passed 2026-12-09: the
+maintainer confirmed P1, D4a, D6a, and G1–G4 and decided O1–O7; O8 followed #1032 (record §0).
 
 **Owners:** `internal/configdecode`, `internal/sandbox/readback`, `internal/agent`; no production enablement yet.
 
@@ -62,14 +62,14 @@ G1–G4 are proposed (record §0).
   JSON5 currently reduces objects to maps; a second decode of that map cannot recover duplicates. Prefer
   existing parser facilities. If adequate strict parsing needs a dependency change or a bounded syntax
   subset, present that concrete choice before proceeding; do not write an independent regex grammar.
-- [x] (API in record §5; its JSONC construction, P1, is proposed) Define a single strict transfer-document API in `configdecode`, with a bounded structural result,
+- [x] (API in record §5; its JSONC construction P1 is confirmed) Define a single strict transfer-document API in `configdecode`, with a bounded structural result,
   duplicate/ambiguity refusal, and safe reason codes. Ordinary launcher loading need not silently change.
 - [x] Establish whether supported permission/pattern objects depend on member insertion order, not only
   array order. Characterize overlapping rules in both orders against the pinned harness contract. Choose
   an order-preserving transfer representation/serializer where needed; an unordered Go map is not proof
   of preserved behavior.
-- [ ] (opencode2 table in the Task 0 record, without per-row negative cases; settled domains move into the
-  target spec once the exit gate passes) Complete the
+- [ ] (opencode2 table in the Task 0 record, without per-row negative cases; settled domains fold into the
+  target spec with the implementation, Task 8) Complete the
   initial policy table: harness/schema, exact path, accepted types/value domain, dynamic-key
   restrictions, credential transform, rationale/limitations, positive fixture, negative cases. Move settled
   domains into the target spec; unresolved rows remain refused, not implicitly enabled.
@@ -94,7 +94,8 @@ G1–G4 are proposed (record §0).
   complete host configs remain transferable.
 - [x] Ensure #849's refusal text does not imply a later release will import the file automatically: the
   retry path is a follow-up, and today a recorded first-run decision suppresses an unchanged host config.
-- [ ] (record published for review in the Task 0 record) **Exit gate:** publish the completed table and whole-config accept/refuse results for review. If no
+- [x] (passed 2026-12-09; the [Task 0 record](2026-12-03-strict-transfer-task0.md) §8 holds the table and
+  whole-config accept/refuse results, §0 the confirmed decisions) **Exit gate:** publish the completed table and whole-config accept/refuse results for review. If no
   useful provider setup survives or typical documented protection rules cannot be preserved, stop before
   feature enablement and surface the product consequence. Do not silently substitute partial import.
 
@@ -273,10 +274,11 @@ CLI tests only where output/behavior changes are visible.
   values may return on next provisioning. Test old snippet + changed live config + refusal + subsequent
   provisioning; do not promise that refused home changes keep working or that another config source cannot exist.
 - [ ] Surface the declarable refusal interactively (Task 4b): when the only blocker is an unauthorized path —
-  not a shape or policy refusal — offer to declare the path(s) safe per harness, in the host seed and the
-  after-run apply, writing the user pattern to the per-slug scope and re-walking the candidate; the
-  declaration and the dependent config install apply together. Offer nothing when the refusal is
-  non-declarable. Test non-interactive runs write no proposal (Task 6 preserves that for the tier too).
+  not a shape or policy refusal — offer to declare the path(s) safe per harness on the host seed only (O4),
+  writing the user pattern to the per-slug scope and re-walking the candidate; the declaration and the
+  dependent config install apply together. The write-back offers nothing: D9 holds a user-authorized path at
+  its managed value. Offer nothing when the refusal is non-declarable. Test non-interactive runs write no
+  proposal (Task 6 preserves that for the tier too).
 
 ## Task 7 — complete regression matrix and lifecycle/host acceptance
 
