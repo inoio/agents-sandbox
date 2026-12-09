@@ -223,6 +223,9 @@
 - `plans/2026-12-07-msb-prebuild-deadline.md`
   - Description: TDD plan for the msb prebuild's per-image deadline — one shared 30-minute context currently kills the whole cold prebuild when a single slow image outlives it.
   - Read If: Executing or resuming the cold-prebuild deadline fix; changing `test/msb/driver/launcher.go`'s `BuildHarnessImages`, `prepareTimeout`, or `prebuildConcurrency`; diagnosing a cold `make test-msb-cold` that fails with a context deadline while images are still building.
+- `plans/2026-12-09-strict-transfer-slice-b.md`
+  - Description: TDD plan for Slice B of #849: the strict transfer document (`configdecode.ParseTransfer`/`Encode`), duplicate/ambiguity refusal in the sanitizer, location-aware credential replacement, and the parser/matrix evidence. The opencode2 policy and enablement are Slice C.
+  - Read If: Executing or resuming the strict transfer parser/serializer work; changing `internal/configdecode/transfer.go`, `readback.Credential.Path`, or the sanitizer's document path; adding the hujson/jsontext dependencies; or deciding how far Slice B reaches into policy.
 
 ### `research/` - Findings on external tools and services
 
