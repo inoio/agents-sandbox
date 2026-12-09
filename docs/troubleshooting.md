@@ -393,6 +393,29 @@ memory: 8G
 The launcher also detects an out-of-memory kill and offers to raise `memory` for you; see
 [Launcher configuration]({% link configuration/launcher.md %}).
 
+### Out-of-memory kills during a session
+
+If the sandbox runs out of memory while the agent, a build, or a test run is active, you can let the launcher raise the
+live limit during the session instead of waiting for the after-session offer. Enable auto-grow in the project config:
+
+```yaml
+# .agents-sandbox/config.yaml
+memory-autogrow:
+  enabled: true
+```
+
+The launcher then raises the live limit by 5 % whenever the guest is at 80 % of its limit with at most 1 GiB free,
+up to a ceiling of 50 % more than `memory` (rounded up to a whole GiB) or `memory-autogrow.max` when you set it, capped at
+the VM's boot maximum. The steps are small, so a very fast allocation can still be killed; the offer to raise `memory`
+after the session stays the fallback. After a session that grew memory, the launcher asks whether to make the larger
+value permanent.
+
+Raise `memory-autogrow.max` rather than `memory` when you pinned the ceiling and the VM still runs out of memory at it:
+an explicit maximum does not move when `memory` does, so raising `memory` alone leaves the ceiling where it was. Raise
+`memory` instead when you want a larger starting limit for every session — and, when no explicit maximum pins it, a
+higher ceiling too. See
+[Launcher configuration]({% link configuration/launcher.md %}#resource-limit-detection-and-the-raise-proposal).
+
 ## Slow filesystem, compilation, or sandbox commands
 
 If `git`, a package manager, or a compiler runs much slower inside the sandbox than on your machine, the cause is usually

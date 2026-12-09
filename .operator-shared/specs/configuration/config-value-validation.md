@@ -1,6 +1,6 @@
 ---
-description: Contract for validating the launcher's VM size and duration settings - memory has a 128 MiB floor and is clamped (not rejected) to the host's RAM at boot, tmp-size defaults to min(2 GiB, memory/2) and must stay below the effective memory (clamped at creation), disk-size and workspace-quota must be positive, the `/tmp` disk-raise offer caps at the largest whole GiB strictly below memory (`tmpRaiseMaximumMiB`), and the duration/retry keys keep their existing bounds.
-read_if: Changing VM size validation, `options.ParseMemoryOK`/`ResolveTmpSizeMiB`/`ValidateSizes`/`ResolveDiskSizeMiB`/`ResolveWorkspaceQuotaMiB`, `runoptions.resolveSizes`, `resourceproposal.tmpRaiseMaximumMiB`, the `memory`/`tmp-size`/`disk-size`/`workspace-quota` bounds or the tmp-vs-memory relation, `vm.bootMemoryMiB`/`vm.effectiveTmpSizeMiB`/`reconfig.tmpSizeChange` or the tmp mount; or diagnosing a rejected size, a zero-size setting, a `/tmp` raise equal to memory, or a `/tmp` larger than the VM's memory.
+description: Contract for validating the launcher's VM size and duration settings - memory has a 128 MiB floor and is clamped (not rejected) to the host's RAM at boot, tmp-size defaults to min(2 GiB, memory/2) and must stay below the effective memory (clamped at creation), disk-size, workspace-quota, and memory-autogrow.max must be positive (the last only when set), the `/tmp` disk-raise offer caps at the largest whole GiB strictly below memory (`tmpRaiseMaximumMiB`), and the duration/retry keys keep their existing bounds.
+read_if: Changing VM size validation, `options.ParseMemoryOK`/`ResolveTmpSizeMiB`/`ValidateSizes`/`ResolveDiskSizeMiB`/`ResolveWorkspaceQuotaMiB`, `runoptions.resolveSizes`, `resourceproposal.tmpRaiseMaximumMiB`, the `memory`/`tmp-size`/`disk-size`/`workspace-quota`/`memory-autogrow.max` bounds or the tmp-vs-memory relation, `vm.bootMemoryMiB`/`vm.effectiveTmpSizeMiB`/`reconfig.tmpSizeChange` or the tmp mount; or diagnosing a rejected size, a zero-size setting, a `/tmp` raise equal to memory, a `/tmp` larger than the VM's memory, or a rejected `memory-autogrow.max`.
 ---
 
 # Config value validation
@@ -16,8 +16,8 @@ settings a checked contract instead of syntax-only.
 Two layers, because the sizes are settable by flag and env as well as the config file:
 
 - **`options.ValidateSizes`** is a pure function of the raw specs (memory, tmp-size, disk-size,
-  workspace-quota) with no host dependency, so it is directly unit-testable. It owns both the syntax
-  checks ("invalid --tmp-size …") and the range/relation checks.
+  workspace-quota, memory-autogrow.max) with no host dependency, so it is directly unit-testable. It
+  owns both the syntax checks ("invalid --tmp-size …") and the range/relation checks.
 - **`runoptions.resolveSizes`** delegates to `ValidateSizes` after the flag > env > config merge, so a
   bad `--memory` is caught the same as a bad config value. `viperconfig.validate` does **not** gain the
   size checks: it sees only the config-file layer and would miss a flag.
@@ -33,6 +33,7 @@ boot-time clamp with a warning (`vm.bootMemoryMiB`), matching `docs/configuratio
 | `tmp-size` | parses; `> 0`; resolved value `<` resolved `memory`; unset → `min(2 GiB, memory/2)` |
 | `disk-size` | parses; `> 0` |
 | `workspace-quota` | parses; `> 0` |
+| `memory-autogrow.max` | parses; `> 0`; unset is valid (the ceiling tracks `memory`) |
 
 New constant `options.MinMemoryMiB = 128`. It is a sanity bound, not a runtime requirement: the msb
 SDK only requires memory `> 0` (default `WithMemory(512)`), and no real run approaches 128 MiB, so the
@@ -41,6 +42,12 @@ floor only catches typos and unit mistakes. It also makes the tmp default always
 
 A rejected size names the key and the constraint (e.g. `--tmp-size 8G must be below memory 4G`), not just
 "invalid size". The existing syntax errors ("expected a size like 4G, 512M, or 2048") stay.
+
+`memory-autogrow.max` is config-only (no flag) and empty by default; unset is valid and means the
+auto-grow ceiling is the derived value of 50 % more than `memory`. A set value only has to be
+positive — the ceiling is clamped to the VM's boot maximum, so a value larger than it is not a
+validation error. The key and the ceiling derivation are contracted in
+`../resources/memory-autogrow.md`.
 
 ## The tmp default and the tmp < memory invariant
 
@@ -121,6 +128,5 @@ enforced contract and documents the 128 MiB memory floor and the memory-relative
 
 - No change to the memory boot clamp: an over-host-RAM `memory` is still clamped and warned, not
   rejected.
-- No new config keys or formats.
 - No cross-check of `disk-size`/`workspace-quota` against host free space (the disk-limit offer already
   does that at runtime).
