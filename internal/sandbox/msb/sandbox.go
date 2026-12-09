@@ -79,6 +79,23 @@ type SandboxResourceControl interface {
 	Logs(ctx context.Context, query LogQuery) ([]LogEntry, error)
 }
 
+// SandboxResizer applies a modification and waits for the live resizes it
+// accepted. It is the narrow dependency of a caller that only drives live
+// resource convergence, without the rest of SandboxResourceControl.
+type SandboxResizer interface {
+	// ModifyWithResizeTracking applies a modification and returns the exact
+	// live resize operations the runtime accepted, for a bounded wait. The
+	// operations are empty when nothing was staged live (a dry run, a non-live
+	// change, or an older runtime).
+	ModifyWithResizeTracking(ctx context.Context, opts ModifyOptions) (*SandboxModificationResult, error)
+	// WaitForResizeOperations waits, up to timeout, for the supplied operations
+	// to converge, returning each resource's observed state. On a timeout it
+	// returns the partial statuses with ErrResizeTimeout; on a wait failure it
+	// returns a *ResizeWaitError. An applied operation is not inferred from the
+	// plan.
+	WaitForResizeOperations(ctx context.Context, ops []ResizeOperation, timeout time.Duration) ([]ResizeStatus, error)
+}
+
 // SandboxHandle is the subset of *msb.Sandbox used by the launcher.
 type SandboxHandle interface {
 	SandboxIdentity
@@ -446,6 +463,33 @@ var (
 // realSandbox adapts *msbSdk.Sandbox to Sandbox.
 type realSandbox struct {
 	sandbox *msbSdk.Sandbox
+}
+
+// sandboxOnlyHandle returns the handle over s with no captured observations.
+// The resize methods read only the resource, so the identity and config fields
+// stay empty.
+func (s realSandbox) sandboxOnlyHandle() realSandboxHandle {
+	//nolint:exhaustruct_v5 // the resize methods read only the resource, never the captured observations
+	return realSandboxHandle{handle: s.sandbox}
+}
+
+// ModifyWithResizeTracking delegates to the handle role so the resize surface
+// keeps one translation, including its timeout and wait-error mapping.
+func (s realSandbox) ModifyWithResizeTracking(
+	ctx context.Context,
+	opts ModifyOptions,
+) (*SandboxModificationResult, error) {
+	return s.sandboxOnlyHandle().ModifyWithResizeTracking(ctx, opts)
+}
+
+// WaitForResizeOperations delegates to the handle role for the same reason as
+// ModifyWithResizeTracking.
+func (s realSandbox) WaitForResizeOperations(
+	ctx context.Context,
+	ops []ResizeOperation,
+	timeout time.Duration,
+) ([]ResizeStatus, error) {
+	return s.sandboxOnlyHandle().WaitForResizeOperations(ctx, ops, timeout)
 }
 
 // realSandboxFilesystem is the SDK filesystem lookup as a seam, so the adapter's

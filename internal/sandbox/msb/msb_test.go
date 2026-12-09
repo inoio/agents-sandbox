@@ -2433,6 +2433,57 @@ func TestRealSandboxHandleWaitForResizeOperationsPropagatesOtherError(t *testing
 	}
 }
 
+// TestRealSandboxResizeSurfaceDelegates asserts the live sandbox satisfies the
+// narrow SandboxResizer role and that both of its methods reuse the handle's
+// translation, so a caller holding only the role sees the launcher's
+// SandboxModificationResult and []ResizeStatus with the SDK errors translated.
+func TestRealSandboxResizeSurfaceDelegates(t *testing.T) {
+	var _ SandboxResizer = realSandbox{}
+
+	swapSeam(t, &realSandboxHandleModifyWithResizeTracking, func(
+		_ *msbSdk.Sandbox, _ context.Context, opts msbSdk.ModifyOptions,
+	) (*msbSdk.SandboxModificationResult, error) {
+		if opts.MemoryMiB != 6144 {
+			t.Fatalf("ModifyWithResizeTracking() memory = %v, want 6144", opts.MemoryMiB)
+		}
+		return &msbSdk.SandboxModificationResult{
+			Plan: msbSdk.SandboxModificationPlan{
+				Conflicts: []msbSdk.ModificationConflict{{Field: "memory", Message: "no"}},
+			},
+			ResizeOperations: []msbSdk.ResizeOperation{{ID: "op-1"}},
+		}, nil
+	})
+	swapSeam(t, &realSandboxHandleWaitForResizeOperations, func(
+		_ *msbSdk.Sandbox, _ context.Context, ops []msbSdk.ResizeOperation, _ time.Duration,
+	) ([]msbSdk.ResourceResizeStatus, error) {
+		if len(ops) != 1 || ops[0].ID != "op-1" {
+			t.Fatalf("WaitForResizeOperations() ops = %+v, want the accepted op-1", ops)
+		}
+		return []msbSdk.ResourceResizeStatus{{
+			Resource: msbSdk.ResourceMemory, State: msbSdk.ResourceConvergenceStateApplied,
+		}}, nil
+	})
+
+	resizer := realSandbox{}
+	result, err := resizer.ModifyWithResizeTracking(context.Background(), ModifyOptions{MemoryMiB: 6144})
+	if err != nil {
+		t.Fatalf("ModifyWithResizeTracking() error = %v", err)
+	}
+	if result == nil || result.Plan == nil || len(result.Plan.Conflicts) != 1 ||
+		result.Plan.Conflicts[0].Field != "memory" ||
+		len(result.Operations) != 1 || result.Operations[0].ID != "op-1" {
+		t.Fatalf("result = %+v, want the translated plan and operations", result)
+	}
+
+	statuses, err := resizer.WaitForResizeOperations(
+		context.Background(), result.Operations, time.Second,
+	)
+	if err != nil || len(statuses) != 1 || statuses[0].Resource != ResizeResourceMemory ||
+		statuses[0].State != ResizeConvergenceApplied {
+		t.Fatalf("WaitForResizeOperations() = (%v, %v), want the translated applied status", statuses, err)
+	}
+}
+
 func TestRealSandboxHandleResizeOperationsTranslates(t *testing.T) {
 	swapSeam(t, &realSandboxHandleResizeOperations, func(
 		_ *msbSdk.Sandbox, _ context.Context,
