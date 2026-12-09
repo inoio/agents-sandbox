@@ -14,8 +14,8 @@
 
 - One strict interpretation: policy rows match decoded member names, so `"\u0061piKey"` is `apiKey`; policy rows never see raw spellings.
 - Every refusal is value-free: a reason code from Task 0 §6, a byte offset, and a rendered location. Never a parser excerpt, a scalar value, or an untrusted key's text.
-- Refusal precedence is fixed (Task 0 §6): `invalid-syntax`, `limit-exceeded`, `ambiguous-document` > `excluded-path`, `credential-unclassified`, `unauthorized-reference`, `credential-conflict`, `dependency-missing` > `writeback-changed` > `value-outside-domain` > `unsupported-path` > `unsupported-file`. `harness-unsupported` and `unsupported-format` stop before any walk.
-- Both entry points call the same walker. Every harness without a policy gets `harness-unsupported`; no heuristic fallback survives.
+- Refusal precedence is fixed (Task 0 §6): `invalid-syntax`, `limit-exceeded`, `ambiguous-document` > `excluded-path`, `credential-unclassified`, `unauthorized-reference`, `credential-conflict`, `dependency-missing` > `writeback-changed` > `value-outside-domain` > `unsupported-path` > `unsupported-file`. `unsupported-format` stops before any walk; `harness-unsupported` reports that automatic transfer is unavailable but does not stop the tier-only walk.
+- Both entry points call the same walker. Every harness without a policy gets the `harness-unsupported` report and runs tier-only; no heuristic fallback survives.
 - opencode2's file set is `config.json`, `opencode.json`, `opencode.jsonc` under `.config/opencode/`. The three are one transfer unit (O3); `config.json` is not seeded (`unsupported-file`).
 - Scope decisions are those of Task 0 §0: O1 baseline, O2 per-slug delta, O3 unit, O4 paths-only tier with a seed-only declare offer, O5 options/plugins, O6 https-only credentials, O7 D8/G4 now, O8 v1 permission order.
 - A credential never reaches a finding, a log, or disk except through `envsecret`; raw values stay in memory.
@@ -28,12 +28,12 @@
 
 ## Review Focus
 
-- A `config.json` in the seed's unit is refused as `unsupported-file` and refuses the whole unit: neither it nor `opencode.jsonc` installs, so a deny rule it holds cannot be silently dropped. (Task 6)
-- A harness with no reviewed policy still honours a user-declared path (tier-only), while the run reports that automatic transfer is unavailable; without a declared path it writes nothing. (Task 8)
-- Both spellings of a v1/v2 pair in one unit (`permission` + `permissions`, `plugin` + `plugins`, `snapshot` + `snapshots`, `compaction.reserved` + `compaction.buffer`) refuse as `ambiguous-document`; one spelling is normalized once for the G4 comparison. (Tasks 3, 7)
+- A `config.json` in the seed's unit is unseeded; when it holds a fixed group (a deny rule, a code selector, an endpoint) it refuses the whole unit, so neither it nor `opencode.jsonc` installs. A benign `config.json` is reported and skipped. (Task 7)
+- A harness with no reviewed policy still honours a user-declared path (tier-only), while the run reports that automatic transfer is unavailable; without a declared path it writes nothing. (Tasks 3, 9)
+- Both spellings of a v1/v2 pair in one unit (`permission` + `permissions`, `plugin` + `plugins`, `snapshot` + `snapshots`, `compaction.reserved` + `compaction.buffer`) refuse as `ambiguous-document`; one spelling is normalized once for the G4 comparison. (Tasks 4, 8)
 - A credential-shaped value under a non-credential path (a display name, a permission resource, a `baseURL` host label) must not pass because the path was authorized; the shape rules run before path authorization. (Tasks 3, 4)
-- `Save all` must not approve a D8 provider/key consent, and a declined or failed secret must leave its dependent config uninstalled. (Tasks 5, 7)
-- A first write-back with no managed baseline (learn mode's core case) admits an addition only through D8 individual consent, not as `writeback-changed` and not silently. (Task 7)
+- `Save all` must not approve a D8 provider/key consent, and a declined or failed secret must leave its dependent config uninstalled. (Task 8)
+- A first write-back with no managed baseline (learn mode's core case) admits an addition only through D8 individual consent, not as `writeback-changed` and not silently. (Task 8)
 
 ---
 
@@ -113,7 +113,7 @@ Run it once, verify the file records the source URL, fetch time, and SHA-256, an
 
 - [ ] **Step 6: Run the tests to verify they fail**
 
-Run: `go test ./internal/modelsdev -run 'TestParse|TestPin|TestProvider|TestHas' -v`
+Run: `go test ./internal/modelsdev -run 'TestParse|TestPin|TestProvider' -v`
 Expected: build failure, `undefined: Parse`.
 
 - [ ] **Step 7: Implement the catalogue and embed**
@@ -236,9 +236,9 @@ git commit -m "feat(keypattern): add the user path-pattern matcher (#849)"
   }
 
   type PolicyContext struct {
-      Direction      Direction
-      Document       *configdecode.TransferDocument
-      DeclaredEnvVars map[string]Scope
+      Direction       Direction
+      Document        *configdecode.TransferDocument
+      DeclaredEnvVars map[string][]string // env-var name -> hosts a declaration scopes
   }
 
   type CompareMode int
@@ -279,12 +279,18 @@ git commit -m "feat(keypattern): add the user path-pattern matcher (#849)"
   }
 
   type TransferRefusal struct {
-      Reason   TransferReason
+      Reason TransferReason
+      // Location is already rendered for display: a statically named policy
+      // segment or "<key N>". It never holds a decoded key or a value.
       Location []string
   }
 
   type TransferResult struct {
       Content      []byte
+      // Original is the parsed document before any credential replacement. A
+      // write-back compares credential paths against it, so a literal where
+      // the managed config holds a reference is seen (D6a).
+      Original     *configdecode.TransferDocument
       Credentials  []Credential
       Dependencies []string
       Refusals     []TransferRefusal
@@ -304,14 +310,16 @@ git commit -m "feat(keypattern): add the user path-pattern matcher (#849)"
 `internal/sandbox/readback/transfer_test.go`, with a test policy fixture (a small allow/refuse predicate over paths):
 - `TestTransferRunsTierOnlyForAHarnessWithoutAPolicy`: no policy plus one matching pattern approves that leaf and sets `Automatic == false`; a sibling unreviewed leaf still refuses `unsupported-path`.
 - `TestTransferWithoutAPolicyAndNoPatternsRefusesEverything`: no policy and no patterns yields only `unsupported-path` refusals and no content.
-- `TestTransferRefusesBeforeWalkingForASyntaxError`: duplicate-key JSON returns `invalid-syntax`/`ambiguous-document` and no unknown-path refusals.
+- `TestTransferRefusesAnAmbiguousDocumentBeforeWalking`: duplicate-key JSON returns `ambiguous-document`, trailing data returns `invalid-syntax`, and neither yields unknown-path refusals.
 - `TestTransferCollectsEveryRefusal`: two unreviewed paths yield two `unsupported-path` refusals, in document order.
 - `TestTransferRendersDynamicKeysPerDocument`: unnamed keys render `<key 1>`, `<key 2>`, … in document order across the whole document, so a key under a later parent continues the numbering.
 - `TestTransferRefusesAnUnknownEmptyContainer`: an empty object/array at an unnamed path refuses; at an allowed path it is allowed.
 - `TestTransferAuthorizesAContainerWithItsChildren`: `mcp.srv` (an object) is admitted by `mcp.**` even though the policy marks the container unreviewed, and each child is still walked and must match the pattern too; `mcp.*` alone does not clear the container.
 - `TestTransferAdmitsOnlyUnsupportedPathsForTheTier`: a credential-bearing refusal and a domain refusal stay refused with the tier present; only `unsupported-path` leaves are admitted and listed in `Approved`.
 - `TestTransferRefusesASecretShapedValueUnderAUserPath`: `mcp.srv.command = ["curl", "-H", "Authorization: Bearer …"]` refuses even with `mcp.**` declared.
+- `TestTransferRefusesASecretShapedKeyUnderAUserContainer`: `{"settings":{"apiKey":{}}}` with `settings` and `settings.apiKey` declared refuses as `excluded-path`; the empty object has no leaf, so the container's member keys must be shape-checked before it clears.
 - `TestTransferRefusesAnUnsixTerminatedOrUnauthorizedReference`: `${X` and `{file:...}` render `unauthorized-reference` where no row authorizes them.
+- `TestTransferRefusesAReferenceUnderAUserPath`: a well-formed `${ENVVAR}` under a declared `mcp.**` path stays `unauthorized-reference`; the tier never admits a reference (G1).
 - `TestRefusalPrecedence`: refusals spanning every class render the highest class only, and the message never contains input text.
 
 - [ ] **Step 2: Run the tests to verify they fail**
@@ -321,11 +329,11 @@ Expected: build failure, `undefined: Transfer`.
 
 - [ ] **Step 3: Implement the walker and decisions**
 
-`Transfer` resolves `PolicyFor(req.Agent)`. With a policy, it refuses a policy-unsupported file as `unsupported-file`. Without one it runs tier-only: `Automatic` is false, the known formats are file-supported, every path is `Unreviewed`, and only a matching user pattern can authorize an entry. Either way it calls `configdecode.ParseTransfer` and walks the tree in document order. Every object member and container asks `DecidesContainer` then `Decides`; a `Refuse`/`Unreviewed` appends a refusal; `StaticCredential` records the location for Task 5; `AuthorizedReference` records the reference and its name. The tier is applied during the walk: an `Unreviewed` leaf becomes `Approved` when a pattern matches its path, and an `Unreviewed` container is cleared only when a pattern matches the container's path — its children are still walked and each must be authorized on its own. The shape rules (secret-shaped key or value, credential header or connection string, env/header table entry) run on every user-approved leaf before approval; a recognizable credential stays refused as `excluded-path`. One document-level counter numbers unnamed keys across the whole document. After the walk it collects `Dependencies` and encodes only when `len(Refusals) == 0`.
+`Transfer` resolves `PolicyFor(req.Agent)`. With a policy, it refuses a policy-unsupported file as `unsupported-file`. Without one it runs tier-only: `Automatic` is false, the known formats are file-supported, every path is `Unreviewed`, and only a matching user pattern can authorize an entry. Either way it calls `configdecode.ParseTransfer` and walks the tree in document order. Every object member and container asks `DecidesContainer` then `Decides`; a `Refuse`/`Unreviewed` appends a refusal; `StaticCredential` records the location for Task 5; `AuthorizedReference` records the reference and its name. The tier is applied during the walk: an `Unreviewed` leaf becomes `Approved` when a pattern matches its path, and an `Unreviewed` container is cleared only when a pattern matches the container's path — its member keys are checked first and its children are still walked, each authorized on its own. A leaf that carries a reference (`${…}`, `{env:…}`, `{file:…}`, or an unterminated opening) stays `unauthorized-reference` even when a pattern matches; the tier admits paths, never references (G1). The shape rules (secret-shaped key or value, credential header or connection string, env/header table entry) run on every leaf and every member key of a cleared container, whether the leaf was authorized by a reviewed policy or by the tier; a recognizable credential refuses as `excluded-path`. A refusal's `Location` is rendered at the moment it is recorded — statically named segments stay literal, every other segment is `<key N>` from one document-level counter — so raw decoded key text never reaches `Render`, a log, or a finding. After the walk it collects `Dependencies` from every reference in the encoded content, introduced or pre-existing, and encodes only when `len(Refusals) == 0`.
 
 - [ ] **Step 4: Implement the refusal rendering**
 
-`transfer_refusal.go`: reason rank table, `Highest([]TransferRefusal) (TransferRefusal, bool)`, `Render(file string, direction Direction, refusals []TransferRefusal) string` producing the Task 0 §6 texts. `Render` never receives content; its only inputs are the path, the direction, and the rendered locations.
+`transfer_refusal.go`: reason rank table, `Highest([]TransferRefusal) (TransferRefusal, bool)`, `Render(file string, direction Direction, refusals []TransferRefusal) string` producing the Task 0 §6 texts. `Render` receives only the file name, the direction, and the already-rendered locations; it never receives content, a raw key, or a value.
 
 - [ ] **Step 5: Run the tests to verify they pass**
 
@@ -366,7 +374,9 @@ git commit -m "feat(readback): add the strict transfer walker (#849)"
 - `TestOpencode2ExcludedPaths`: `provider.<id>.options.apiKey` is `StaticCredential`; `mcp.*.headers`, `mcp.*.oauth`, `mcp.*.environment`, model `headers`, and credential-named model `options` refuse as `excluded-path`; a numeric or enum-looking `apiKey` refuses.
 - `TestOpencode2UnreviewedPaths`: any other `options` member, `plugins` selectors, local `mcp`, every remote `mcp.<name>` entry until the D7 path list exists, `agent`, `command`, `instructions`, and unknown top-level keys are `Unreviewed`.
 - `TestOpencode2FileSet`: `opencode.json`/`opencode.jsonc` are supported; `config.json` is `unsupported-file`; another `opencode*.json*` name refuses.
-- `TestOpencode2V1V2PairsAreAmbiguous`: a unit carrying both spellings of one pair refuses as `ambiguous-document`.
+- `TestOpencode2V1V2PairsAreAmbiguous`: one document carrying both spellings of a pair refuses as `ambiguous-document`; `opencode2Spelling` reports the v2 spelling for the write-back comparison.
+- `TestOpencode2ShapeRulesAddRefusals`: a token-shaped display name, a credential header inside a permission resource, and a secret-shaped `baseURL` host label each refuse, so a reviewed domain does not authorize a recognizable credential.
+- `TestOpencode2G4AndConsentRows`: the `Compare` mapping covers exactly G4's groups (permissions as an ordered group; `npm`, `plugins`, `shell`, `baseURL`, `apiKey` references, every `mcp.*`, `share`, `default_agent`, `formatter`, `lsp`), and `Consent` reports a provider entry and an `apiKey` the baseline lacks.
 
 - [ ] **Step 2: Run the tests to verify they fail**
 
@@ -375,7 +385,7 @@ Expected: build failure, `undefined: opencode2TransferPolicy`.
 
 - [ ] **Step 3: Implement the policy**
 
-`opencode2_policy.go` implements `TransferPolicy` with a switch on `path[0]` and delegated predicates. It embeds the reviewed version (`"v2.2.5"`) and the catalogue from `modelsdev.Pin()`. The two spellings normalize through one helper (`opencode2Spelling(path) (v2 []string, ok bool)`) so the walker can detect a both-spellings document and the G4 comparison uses v2 names. Domain facts come from Task 0 §2; no predicate invents a host table.
+`opencode2_policy.go` implements `TransferPolicy` with a switch on `path[0]` and delegated predicates. It embeds the reviewed version (`"v2.2.5"`) and the catalogue from `modelsdev.Pin()`. The two spellings normalize through one helper (`opencode2Spelling(path) (v2 []string, ok bool)`) so the G4 comparison uses v2 names and the unit pass can detect a pair split across files: `SpellingPairs() [][2]string` names each pair, and a policy helper maps an existing key set to its v2 spelling. `Compare` and `Consent` are a second switch over the same paths: `CompareOrderedGroup` for `permission`/`permissions` and `agent.<name>.permission(s)`, `CompareExact` for the remaining G4 paths, `CompareNone` elsewhere; `Consent` reports `ConsentProvider` for a provider entry and `ConsentAPIKey` for a credential path. Being part of the policy, this table is reviewed against Task 0 G4, not inferred in the analyser. Domain facts come from Task 0 §2; no predicate invents a host table.
 
 - [ ] **Step 4: Add the whole-config fixtures**
 
@@ -427,12 +437,12 @@ git commit -m "feat(readback): add the reviewed opencode2 transfer policy (#849)
 
 - [ ] **Step 2: Run the tests to verify they fail**
 
-Run: `go test -tags microsandbox_ffi_path ./internal/sandbox/readback -run 'TestTransfer(Replaces|RefusesAnEqual|AcceptsADeclared|RefusesAFile|RefusesAReference|Shares|Collects)' -v`
+Run: `go test -tags microsandbox_ffi_path ./internal/sandbox/readback -run 'TestTransfer' -v`
 Expected: build failure, `undefined: replaceTransferNode`.
 
 - [ ] **Step 3: Implement replacement, references, and dependencies**
 
-The walker collects credential decisions and calls `replaceTransferNode` for each; identical records for one path coalesce, a conflicting record refuses. `referenceName` lexes exactly `${…}`, `{env:…}`, `{file:…}`, and an unterminated opening; every other string is a literal. `hostsForProvider` returns the provider's `baseURL` host, else the snapshot `api` host. The dependency list is every reference in the encoded content, introduced or pre-existing.
+The walker collects credential decisions and calls `replaceTransferNode` for each; identical records for one path coalesce, a conflicting record refuses. `referenceName` lexes exactly `${…}`, `{env:…}`, `{file:…}`, and an unterminated opening; every other string is a literal. `hostsForProvider` returns the provider's `baseURL` host, else the snapshot `api` host. The dependency list is every reference in the encoded content, introduced or pre-existing, and it is the authoritative requirement list for both entry points: the seed's `admit` and the write-back's `RequiresEnvVars` consume `Dependencies`, not the credential list.
 
 - [ ] **Step 4: Run the tests to verify they pass**
 
@@ -522,7 +532,7 @@ git commit -m "feat(learn): add the user-authorized path tier (#849)"
 - Test: `internal/firstrun/seed_test.go`, `cmd/agents-sandbox/cli_cli_test.go`
 
 **Interfaces:**
-- Consumes: `readback.Transfer` (Tasks 3–5); `learnpatterns.Load`/`Append` (Task 6); `agent.ConfigFileNames`.
+- Consumes: `readback.Transfer` (Tasks 3–5); `learnpatterns.Load`/`Append` (Task 6); `agent.AsConfigMerger(profile).ConfigFileNames()`.
 - Produces:
   ```go
   type DeclareOffer struct {
@@ -545,7 +555,10 @@ git commit -m "feat(learn): add the user-authorized path tier (#849)"
 `internal/firstrun/seed_test.go`:
 - `TestSeedTransfersTheOpencode2Unit`: an `opencode.jsonc` with a provider literal and a permission rule is installed with `${PROVIDER_API_KEY}` and the rule in source order; the secret is written to `env.secret.yaml`.
 - `TestSeedRefusesTheWholeUnit`: an `opencode.json` with a duplicate key and a valid `opencode.jsonc` beside it installs neither, and the error names the refused file.
-- `TestSeedRefusesTheWholeUnitForConfigJSON`: a host `config.json` with a deny rule plus a valid `opencode.jsonc` installs neither, and the error names `config.json` as `unsupported-file` (O3).
+- `TestSeedRefusesTheWholeUnitForConfigJSONWithAFixedGroup`: a host `config.json` holding a permission rule plus a valid `opencode.jsonc` installs neither, and the error names `config.json` as `unsupported-file` (O3).
+- `TestSeedSkipsABenignConfigJSON`: a `config.json` holding only `$schema` is reported as skipped while `opencode.jsonc` installs; O3 refuses the unit only for a fixed-group member.
+- `TestSeedRefusesAV1V2PairSplitAcrossTheUnit`: `permission` in `opencode.json` and `permissions` in `opencode.jsonc` refuse the unit as `ambiguous-document`.
+- `TestSeedRequiresAPreexistingReferenceDeclaration`: an `opencode.jsonc` whose only reference is a pre-existing `${EXISTING}` refuses until a compatible user-scope declaration exists; with one it installs and writes no new secret.
 - `TestSeedOffersToDeclareOnlyUnsupportedPaths`: a local `mcp` server yields a `DeclareOffer` naming `mcp.<key 1>`; an `excluded-path` refusal yields no offer.
 - `TestSeedWritesTheDeclaredPatternOnAcceptanceAndReWalks`: an accepting `Declare` gets the pattern appended to the per-slug scope, and the same run then installs the file.
 
@@ -558,7 +571,7 @@ Expected: build failure, `unknown field opts`.
 
 - [ ] **Step 3: Replace sanitization with the transfer**
 
-`prepareHostFile` calls `readback.Transfer` with `Direction: TransferSeed`, the resolved patterns, and the declared env vars (from `envsecret` across user scopes). It stores `TransferResult` in `preparedFile`; `placeholderStaticValues` and the `readback.ClassifyConfigContent` pre-check are removed here (the transfer classifies). `seedCandidates` keeps the file-set check through the policy and treats the harness's three merged names as one unit: `config.json` is a member even though the launcher merges no snippet by its name, so it is refused as `unsupported-file` and refuses the unit (O3); when any member refuses, `installHostFile` skips the whole unit with `Render`. The declare offer runs after the prepare pass: if every refusal for a file is `unsupported-path`, call `opts.Declare`; on acceptance `learnpatterns.Append` then re-prepare that file once.
+`prepareHostFile` calls `readback.Transfer` with `Direction: TransferSeed`, the resolved patterns, and the declared env vars (from `envsecret` across user scopes). It stores `TransferResult` in `preparedFile`; `placeholderStaticValues` and the `readback.ClassifyConfigContent` pre-check are removed here (the transfer classifies). `seedCandidates` treats the harness's merged names as one unit. `config.json` is a member even though the launcher merges no snippet by its name: it is unseeded, and it refuses the unit only when it holds a path the policy marks `CompareExact`/`CompareOrderedGroup` (O3's "holding G4-class content"); a benign `config.json` is reported and skipped. The unit pass parses each member and refuses the unit as `ambiguous-document` when the v1 and v2 spellings of one pair are split across files. `admit` decides every name in `TransferResult.Dependencies`, not the credential list, so a pre-existing reference needs its declaration like an introduced one. When any member refuses, `installHostFile` skips the whole unit with `Render`. The declare offer runs after the prepare pass: if every refusal for a file is `unsupported-path`, call `opts.Declare`; on acceptance `learnpatterns.Append` then re-prepare that file once.
 
 - [ ] **Step 4: Run the tests to verify they pass**
 
@@ -579,15 +592,20 @@ git commit -m "feat(firstrun): seed opencode2 through the strict transfer (#849)
 **Files:**
 - Create: `internal/sandbox/readback/transfer_writeback.go`
 - Create: `internal/sandbox/readback/transfer_writeback_test.go`
-- Modify: `internal/configmerge/merge.go` (layered build with ownership)
 - Create: `internal/configmerge/layers.go`, `internal/configmerge/layers_test.go`
-- Modify: `internal/sandbox/reprovision/config_files.go` (export the managed-config layers)
+- Modify: `internal/configmerge/merge.go` (layered build with ownership)
+- Modify: `internal/sandbox/reprovision/config_files.go` (export the resolved managed-config layer set)
+- Modify: `internal/sandbox/prepare/prepare.go` (expose the provisioned merged config)
+- Modify: `internal/sandbox/session/run.go` (pass the snapshot to `learn.FinishInput`)
+- Modify: `internal/sandbox/state/learn_session.go` (record the snapshot for replay)
+- Modify: `cmd/agents-sandbox/commands_config.go` (replay passes the recorded snapshot)
 - Modify: `internal/sandbox/analyser/managed_config.go`, `internal/sandbox/analyser/finding.go`, `internal/sandbox/analyser/apply.go`
-- Modify: `internal/sandbox/learn/analyse.go`
-- Test: `internal/configmerge/layers_test.go`, `transfer_writeback_test.go`, `analyser/managed_config_test.go`, `analyser/apply_test.go`, `learn/analyse_test.go`
+- Modify: `internal/sandbox/learn/analyse.go`, `internal/sandbox/learn/prompt.go`
+- Modify: `.operator-shared/specs/state/state-model.md` (the additive `LearnSession` fields)
+- Test: `internal/configmerge/layers_test.go`, `transfer_writeback_test.go`, `analyser/managed_config_test.go`, `analyser/apply_test.go`, `learn/analyse_test.go`, `session/run_test.go`, `cmd/agents-sandbox/cli_config_test.go`
 
 **Interfaces:**
-- Consumes: `Transfer` (Tasks 3–5); `configmerge`; `reprovision.LoadConfigFilesForHost` internals.
+- Consumes: `Transfer` (Tasks 3–5); `configmerge`; `reprovision.ResolveConfigSource` (primary vs legacy config dir); `learnpatterns.Load`.
 - Produces:
   ```go
   // package configmerge
@@ -603,28 +621,44 @@ git commit -m "feat(firstrun): seed opencode2 through the strict transfer (#849)
   type ManagedConfigLayers struct {
       ConfigPath  string
       Pattern     string
-      Layers      []configmerge.SnippetLayer // generic, per-slug, project (gated)
+      Layers      []configmerge.SnippetLayer // resolved generic, per-slug, project (gated)
       CandidateAt int                        // the per-slug layer index
   }
-  func ManagedConfigLayerSet(agentName, configSlug string, paths configpaths.ConfigPaths) (ManagedConfigLayers, error)
+  func ManagedConfigLayersFor(agentName, configSlug string) (ManagedConfigLayers, error)
+
+  // package learn
+  // AgentConfigSnapshot is the merged config the launcher provisioned at start,
+  // captured before the agent could edit the VM home (O1).
+  type AgentConfigSnapshot struct {
+      Path    string
+      Content []byte
+  }
+  // Analysis and FinishInput gain AgentConfig AgentConfigSnapshot.
+  // state.LearnSession gains AgentConfigPath string: the snapshot is stored as a
+  // file beside the learn artefact, not inlined in state.yaml.
 
   // package readback
-  // CompareManagedEffect compares the two normalized merged effects, so a
-  // change made by the merge itself is seen, not only a change in the snippet.
-  func CompareManagedEffect(baseline, proposed *configdecode.TransferDocument, policy TransferPolicy) ([]TransferRefusal, []Consent)
+  // CompareManagedEffect compares the candidate's original document (before
+  // credential replacement, for D6a), the proposed merged effect, and the
+  // recorded baseline. patterns identify D9 paths the policy does not name.
+  func CompareManagedEffect(
+      baseline, candidateOriginal, proposed *configdecode.TransferDocument,
+      policy TransferPolicy,
+      patterns []keypattern.Pattern,
+  ) ([]TransferRefusal, []Consent)
 
   // package analyser
   type ManagedEffect interface {
-      Baseline() (merged []byte, err error)
+      Baseline() (merged []byte, err error) // the recorded snapshot, not a rescan
       Proposed(name string, content []byte) (merged []byte, owned [][]string, err error)
   }
   type ManagedConfigFacts struct {
       // existing fields …
       Patterns []keypattern.Pattern
-      Effect   ManagedEffect
+      Effect   ManagedEffect // nil: no managed effect available; no comparison
   }
   ```
-  `Finding` gains `RequiresIndividualConsent bool`; `applyFinding` prompts even under `AcceptAll` when it is set.
+  `Finding` gains `RequiresIndividualConsent bool`; `applyFinding` prompts even under `AcceptAll` when it is set. A nil `Effect` keeps the pre-G4 behavior for the tests that do not exercise the comparison: the candidate is written without a baseline/delta, and only a policy-licensed agent can reach that path.
 
 - [ ] **Step 1: Write the failing layer tests**
 
@@ -641,38 +675,46 @@ git commit -m "feat(firstrun): seed opencode2 through the strict transfer (#849)
 - `TestWriteBackAcceptsAnUnchangedEffectiveGroupFromAHigherLayer`: the candidate snippet differs textually, but the merged permission group equals the baseline's, so the write-back is allowed.
 - `TestWriteBackDetectsAMergeOrderChange`: an unchanged candidate whose merge with a sibling reorders the group refuses `writeback-changed`.
 - `TestWriteBackRefusesAChangedBaseURLOrMCPEntry`.
-- `TestWriteBackHoldsAUserApprovedPathAtItsManagedValue`: a user-authorized path whose merged value differs from the baseline is `writeback-changed`.
-- `TestWriteBackReportsANewProviderAsAConsent`: a new `provider.<id>` yields `ConsentProvider`; a new literal `apiKey` yields `ConsentAPIKey` with the target host; `Save all` does not grant either.
+- `TestWriteBackHoldsAUserApprovedPathAtItsManagedValue`: an otherwise-unreviewed path the user declared, whose merged value differs from the baseline, is `writeback-changed`.
+- `TestWriteBackRefusesARemovedUserApprovedPath`: a declared path present in the baseline and dropped from the candidate is `writeback-changed`.
+- `TestWriteBackRefusesALiteralWhereTheBaselineHoldsAReference`: the candidate's `apiKey` is a literal and the baseline's is `${X_API_KEY}`; refused (D6a) even though replacement would produce the same placeholder.
+- `TestWriteBackReportsANewProviderAsAConsent`: a new `provider.<id>` yields `ConsentProvider`; a new literal `apiKey` yields `ConsentAPIKey` derived from the candidate's credentials with the target host; `Save all` does not grant either.
 - `TestWriteBackFirstBaselineAdditionNeedsConsent`: an empty baseline plus a provider addition yields consent, not `writeback-changed` (O1).
 - `TestWriteBackWritesOnlyThePerSlugDelta`: a key owned by the generic or project layer is absent from the written content; the finding text names the higher layer, not the value (O2).
 
-`analyser/managed_config_test.go`: `TestManagedConfigUsesTheStrictTransfer`, `TestManagedConfigConsentFindingIsNeverAcceptedBySaveAll`, `TestManagedConfigPrunesAHigherLayerKey`.
+`analyser/managed_config_test.go`: `TestManagedConfigUsesTheStrictTransfer`, `TestManagedConfigConsentFindingIsNeverAcceptedBySaveAll`, `TestManagedConfigPrunesAHigherLayerKey`, `TestManagedConfigPruneLeavesNoFinding`, `TestManagedConfigConsentFindingsPrecedeTheMainFinding`, `TestManagedConfigPreexistingReferenceRequiresDeclaration`.
 `analyser/apply_test.go`: `TestApplyNeverAcceptsAConsentFindingUnderSaveAll`.
-`learn/analyse_test.go`: `TestAnalysisPassesTheManagedBaselineAndPatterns`.
+`learn/analyse_test.go`: `TestAnalysisUsesTheRecordedBaselineOnReplay`, `TestAnalysisPassesThePatterns`.
+`session/run_test.go`: `TestRunLearnPassesTheProvisionedAgentConfigSnapshot`.
 
 - [ ] **Step 3: Run the tests to verify they fail**
 
-Run: `go test -tags microsandbox_ffi_path ./internal/configmerge ./internal/sandbox/readback ./internal/sandbox/analyser ./internal/sandbox/learn -run 'TestBuildLayers|TestWriteBack|TestManagedConfig|TestApplyNeverAccepts|TestAnalysisPasses' -v`
+Run: `go test -tags microsandbox_ffi_path ./internal/configmerge ./internal/sandbox/readback ./internal/sandbox/analyser ./internal/sandbox/learn ./internal/sandbox/session -run 'TestBuildLayers|TestWriteBack|TestManagedConfig|TestApplyNeverAccepts|TestAnalysis|TestRunLearnPasses' -v`
 Expected: build failure, `undefined: BuildLayers`.
 
-- [ ] **Step 4: Implement the layered merge, the baseline, and the delta**
+- [ ] **Step 4: Implement the layered merge and the recorded baseline**
 
-`BuildLayers` reuses `scanSnippets`' per-file decode and merge order, substituting the candidate in its layer and recording the owning layer per decoded key path. `reprovision.ManagedConfigLayerSet` resolves the agent's snippet pattern, `VMConfigPath`, and the generic/per-slug/project agent-config dirs from `ConfigScopes`; the project layer is absent when `WithProjectLayer` is off. `learn.analyse` builds the effect with a seam (`var managedEffect = reprovision.ManagedConfigLayerSet`) and passes it plus the tier patterns to `ManagedConfigFacts`.
+`BuildLayers` reuses `scanSnippets`' per-file decode and merge order, substituting the candidate in its layer and recording the owning layer per decoded key path. `reprovision.ManagedConfigLayersFor` resolves the agent's snippet pattern and agent-config dirs through `ResolveConfigSource` (primary or legacy dir), not raw `ConfigScopes`; the project layer is absent when `WithProjectLayer` is off. The baseline is not rescanned: `prepare.Session` exposes the merged config `prepare` already loaded (`reprovision.ConfigFiles.Merged`/`MergedPath`), `session.Run` passes it in `learn.FinishInput.AgentConfig`, `learn.PreserveForReplay` writes it as a file beside the learn artefact and records that path in `state.LearnSession.AgentConfigPath`, and `runConfigLearn` reads the file into `Analysis`. `reprovision.ManagedConfigEffect` implements `ManagedEffect`: `Baseline` returns the snapshot, `Proposed` folds the candidate into the current layers. An empty snapshot means first write-back (O1). `learn.analyse` loads the tier with `var loadPatterns = learnpatterns.Load` and passes both to `ManagedConfigFacts`.
 
 - [ ] **Step 5: Implement G4, D8, and D9 over the merged effect**
 
-`ManagedConfigFindings` runs the candidate through `Transfer` for authorization and replacement, then asks the effect for the proposed merged content (the candidate folded into its layer over generic/per-slug/project). `CompareManagedEffect` parses the baseline and the proposed merged document with `configdecode.ParseTransfer` and compares, for every policy path whose `Compare` is not `CompareNone`, the normalized value or ordered group; a difference is `writeback-changed`, unless the path's `Consent` reports a provider/key the baseline lacks, which appends a `Consent`. A user-approved path is compared the same way (D9). Comparing the merged documents means a snippet change that the merge neutralizes passes, and a reorder the merge introduces is caught. The file is skipped on any comparison refusal. Each consent becomes its own `Finding` with a per-provider managed snippet and `RequiresIndividualConsent: true`; the file's main finding lists the consent IDs it requires and is refused when any is not granted in the same batch (`requireConsent` in the apply batch, alongside `proposedSecrets`).
+`ManagedConfigFindings` runs the candidate through `Transfer` for authorization and replacement, then asks the effect for the proposed merged content (the candidate folded into its layer over generic/per-slug/project). `CompareManagedEffect` parses the recorded baseline, the candidate's `Original` document, and the proposed merged document. For every policy path whose `Compare` is not `CompareNone` it compares the normalized merged value or ordered group; a difference is `writeback-changed`. Credential paths compare the *candidate's original* value with the baseline, so a literal where the managed config holds a reference refuses (D6a). Every path matching a `patterns` entry is compared exactly, whether or not the policy names it, and in both directions, so a removed declared path also refuses (D9). A baseline-missing provider entry or credential yields `ConsentProvider` (from the comparison) or `ConsentAPIKey` (from `TransferResult.Credentials` and `hostsForProvider`), not `writeback-changed` (O1, D8).
 
-- [ ] **Step 6: Run the tests to verify they pass**
+- [ ] **Step 6: Prune the delta and order consent findings**
 
-Run: `go test -tags microsandbox_ffi_path ./internal/configmerge ./internal/sandbox/readback ./internal/sandbox/analyser ./internal/sandbox/learn -count=2`
+After a clean comparison, rebuild the managed content from the candidate restricted to paths whose `Ownership` index is `CandidateAt`; a candidate whose only changes belong to a higher layer produces no finding, and the finding text names the layer. Recompute `RequiresEnvVars` from the pruned content's dependency list. Emit each consent finding *before* the main finding in the returned slice, so `Apply` prompts and records the grant before it plans the dependent file; under `Save all` the consent finding still prompts (`RequiresIndividualConsent`), and the main finding's `requireConsent` reads the batch's grants.
+
+- [ ] **Step 7: Run the tests to verify they pass**
+
+Run: `go test -tags microsandbox_ffi_path ./internal/configmerge ./internal/sandbox/readback ./internal/sandbox/analyser ./internal/sandbox/learn ./internal/sandbox/session -count=2`
 Expected: PASS.
 
-- [ ] **Step 7: Commit**
+- [ ] **Step 8: Commit**
 
 ```bash
 git add internal/configmerge internal/sandbox/readback/transfer_writeback.go internal/sandbox/readback/transfer_writeback_test.go \
-  internal/sandbox/reprovision internal/sandbox/analyser internal/sandbox/learn
+  internal/sandbox/reprovision internal/sandbox/prepare internal/sandbox/session internal/sandbox/state \
+  internal/sandbox/analyser internal/sandbox/learn cmd/agents-sandbox .operator-shared/specs/state/state-model.md
 git commit -m "feat(analyse): apply G4, per-slug delta, and D8 consent on write-back (#849)"
 ```
 
@@ -682,10 +724,10 @@ git commit -m "feat(analyse): apply G4, per-slug delta, and D8 consent on write-
 
 **Files:**
 - Modify: `internal/sandbox/readback/sanitize.go` (delete the transfer path and its helpers)
-- Modify: `internal/sandbox/readback/sanitize_test.go`, `sanitize_matrix_test.go` (keep only what the read-back still owns)
+- Modify: `internal/sandbox/readback/sanitize_test.go`, `sanitize_matrix_test.go` (retarget the matrix; keep only what the read-back still owns)
 - Modify: `internal/firstrun/seed.go` (harness report)
 - Modify: `internal/sandbox/analyser/managed_config.go` (harness report)
-- Test: `internal/sandbox/readback/sanitize_test.go`, `internal/firstrun/seed_test.go`, `internal/sandbox/analyser/managed_config_test.go`
+- Test: `internal/sandbox/readback/sanitize_test.go`, `transfer_matrix_test.go`, `internal/firstrun/seed_test.go`, `internal/sandbox/analyser/managed_config_test.go`
 
 **Interfaces:**
 - Consumes: `readback.Transfer` and `TransferResult.Automatic` (Task 3); `Render` (Task 3).
@@ -697,6 +739,8 @@ git commit -m "feat(analyse): apply G4, per-slug delta, and D8 consent on write-
 - `TestSeedTierOnlyStillTransfersADeclaredPath`: the same harness with a declared path seeds the authorized content, and the run still reports that automatic transfer is unavailable.
 - `TestManagedConfigFindingsReportAnUnsupportedHarnessOnce`: one warning for the agent, no findings without a declared pattern; with a declared pattern, one warning and the authorized finding.
 - `TestNoHeuristicTransferRemains`: a harness with no policy, no declared pattern, and a credential-bearing host config is never copied, even when every value would have been substitutable before.
+- `TestTransferMatrix`: AC1's table-driven matrix, retargeted from the retired heuristic: format (JSON/JSONC/YAML/TOML-unsupported) × context (top-level scalar, nested table, env/headers table, `{name,value}` pair, args list, command string) × key class (secret-named, count-named, non-secret), each cell asserting refuse/accept through `Transfer` with a positive control; unsupported cells are explicit.
+- `TestTransferLineBreakMatrix`: the original CRLF/LF/no-trailing-newline cells through the new boundary, replacing the deleted sanitizer matrix cases.
 
 - [ ] **Step 2: Run the tests to verify they fail**
 
@@ -705,7 +749,7 @@ Expected: FAIL — the heuristic still copies the config.
 
 - [ ] **Step 3: Delete the heuristic and wire the report**
 
-Remove the sanitizer's transfer path and its tests. In `SeedFromHost`, call `readback.Transfer` for every candidate whether or not a policy exists: a missing policy makes the walk tier-only (`Automatic == false`). Install what the walk authorized, and set `TransferUnsupported` with one error naming the harness when `Automatic` is false. In `ManagedConfigFindings`, do the same once before the loop: one warning for the agent, and findings only for content the tier authorized. Update the CLI warning to print the harness message once, not a per-file skip.
+Remove the sanitizer's transfer path and its heuristic matrix; retarget the matrix and the line-break cases onto `Transfer` as `transfer_matrix_test.go` (AC1), keeping only the read-back-owned assertions in `sanitize_test.go`. In `SeedFromHost`, call `readback.Transfer` for every candidate whether or not a policy exists: a missing policy makes the walk tier-only (`Automatic == false`). Install what the walk authorized, and set `TransferUnsupported` with one error naming the harness when `Automatic` is false. In `ManagedConfigFindings`, do the same once before the loop: one warning for the agent, and findings only for content the tier authorized. Update the CLI warning to print the harness message once, not a per-file skip.
 
 - [ ] **Step 4: Run the tests to verify they pass**
 
@@ -752,11 +796,11 @@ Rewrite `findings-and-apply.md`'s sanitizer section as the strict boundary: tran
 
 - [ ] **Step 4: Add the breaking-change fragment**
 
-`changelog.d/<PR>.changed.md`: automatic config transfer now applies only to opencode2; every other harness reports that transfer is not available until its policy lands. Automatic transfer also refuses ambiguous JSON/YAML (duplicate key, trailing data, second YAML document, JSON5-only syntax), re-serializes JSON/YAML without comments, and no longer copies settings outside the reviewed policy. End the fragment with `(#849)`.
+`changelog.d/<PR>.changed.md`: automatic config transfer now applies only to opencode2; every other harness reports that automatic transfer is not available until its policy lands, though a path the user declares still transfers. Automatic transfer also refuses ambiguous JSON/YAML (duplicate key, trailing data, second YAML document, JSON5-only syntax), re-serializes JSON/YAML without comments, and no longer copies settings outside the reviewed policy. End the fragment with `(#849)`.
 
 - [ ] **Step 5: Update the learn-mode journeys**
 
-`config-learn-replay`: assert the first write-back on an empty baseline offers D8 consent and, when declined, writes nothing; when accepted, writes the per-slug provider snippet and its placeholder. Add a seed journey case that transfers the provider document, and one that refuses a local MCP server and accepts the declare offer. Extend `ScopeWant` to assert provider consent and the `${ENVVAR}` placeholder, and add `StepAssertManagedConfigExcludesKey` for a pruned higher-layer key.
+`config-learn-replay`: assert the first write-back on an empty baseline offers D8 consent and, when declined, writes nothing; when accepted, writes the per-slug provider snippet and its placeholder. Add a seed journey case that transfers the provider document, and one that refuses a local MCP server and accepts the declare offer. Extend `ScopeWant` to assert provider consent and the `${ENVVAR}` placeholder, and add `StepAssertManagedConfigExcludesKey` for a pruned higher-layer key. Add `TestAfterRunReplayWithAStoppedVM` beside the existing learned-config replay tests: a stopped or expired VM with an available home still analyses and applies, while a replaced or missing home keeps the existing refusal.
 
 - [ ] **Step 6: Record the compatibility measurement**
 
