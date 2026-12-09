@@ -21,12 +21,12 @@ Wait for the checks to settle with `gh pr checks <PR> --watch` (it blocks until 
 
 Per PR, task a subagent with fixing these issues. If any decision is needed or appropriate, it shall raise that decision, which you then raise to the user for decision. Mutation runs are expensive, therefore mutations shall be handled by reports without running mutation tests. Kill validation is left to CI. Per PR/subagent, review-fix-loop until done (retasking implementer, fresh reviewer subagent every review round), then push.
 
-Request a reviewer round on a settled head: retarget the base and update the branch first, and don't push while a review is running — either discards the run. A reviewer that has already commented incrementally may answer a re-request with `COMMENTED` and no new decision; the older decision stands until the reviewer approves again or the request is dismissed, so reply on each thread with the fixing commit or test, resolve it, and re-request so the reviewer can approve.
+Request a reviewer round on a settled head: retarget the base and update the branch first; pushing or retargeting while a review runs discards that run. A reviewer that has already commented incrementally may answer a re-request with `COMMENTED` and no new decision; the older decision stands until the reviewer approves again or the request is dismissed, so reply on each thread with the fixing commit or test, resolve it, and re-request so the reviewer can approve.
 
 When a fresh finding contradicts one you already implemented, stop and raise the decision instead of implementing the newer one: the two pending findings mean the reviewer and the earlier fix disagree about a contract the user owns.
 
-Land with `scripts/enqueue-pr.sh <PR>` (or `--stack <bottom> … <top>`) once the required checks pass. Its
-preflight refuses a conflict and an observed `CHANGES_REQUESTED` review decision
+Land with `scripts/enqueue-pr.sh <PR>` (or `--stack <bottom> … <top>`); it waits for the required checks,
+and its preflight refuses a conflict and an observed `CHANGES_REQUESTED` review decision
 (`.operator-shared/guides/github-pr-workflow.md`). Required checks are scoped to the head commit, so
 retargeting a stacked upper PR keeps the results observed for that head; the merge queue re-runs them on
 the rebuilt merge commit and ejects only if that run fails, as for any PR.

@@ -85,10 +85,10 @@ refuse_if_conflicted() {
 }
 
 # The merge queue refuses a PR whose review decision requests changes, and a
-# dropped entry costs a queue round-trip to learn. This is a preflight, not a
-# guarantee the queue will not eject the PR: it stops submission on an observed
-# CHANGES_REQUESTED decision, and on a decision it cannot read, but a decision
-# changed after the read is not covered.
+# refused or dropped entry costs a queue round-trip to learn. This is a
+# preflight, not a guarantee the queue will not eject the PR: it stops
+# submission on an observed CHANGES_REQUESTED decision, and on a decision it
+# cannot read, but a decision changed after the read is not covered.
 #
 # It reads GitHub's aggregate reviewDecision, not the newest review: a newer
 # COMMENTED review leaves an older CHANGES_REQUESTED standing. When that is the
@@ -265,8 +265,8 @@ enqueue_pr() {
     return 1
   fi
 
-  # The check watch cannot change the review decision, so refuse an observed one
-  # before paying for it.
+  # Refuse an observed decision before paying for the check watch. The watch does
+  # not write it, but it can change while the watch runs, so it is re-read below.
   refuse_if_changes_requested || return 1
 
   printf 'enqueue-pr: PR #%s: waiting for checks\n' "$pr"
@@ -275,6 +275,7 @@ enqueue_pr() {
   # A conflict can appear while the checks run (another PR merged first); refuse
   # it before the request rather than enqueueing an entry the queue will eject.
   refuse_if_conflicted || return 1
+  # Re-read after the watch: the decision can change while the checks run.
   refuse_if_changes_requested || return 1
 
   printf 'enqueue-pr: PR #%s: enqueueing\n' "$pr"

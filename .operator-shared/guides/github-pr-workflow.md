@@ -28,9 +28,9 @@ through the merge queue, and the two side effects that commonly stall one.
    requesting a re-review. This is a preflight, not a queue guarantee: it stops submission on the
    decision it reads, and on a decision it cannot read, but a decision changed after the read is not
    covered. The decision is GitHub's aggregate, not the newest review — a newer `COMMENTED` review does
-   not clear an older `CHANGES_REQUESTED`. It watches
-   exactly the required checks (`gh pr checks --required`), so a red advisory check (`codecov/patch`,
-   `mutation`, `hermetic`) does not hold an enqueue back — only a required check failure does.
+   not clear an older `CHANGES_REQUESTED`. It watches exactly the required checks
+   (`gh pr checks --required`), so a red advisory check (`codecov/patch`, `mutation`, `hermetic`) does
+   not hold an enqueue back — only a required check failure does.
 3. The queue rebuilds the PR on the current `main` and re-runs the required checks there, so a PR
    that only passed against a stale base is rejected. `integration` is skipped on the queue ref (a
    skipped required check reports Success), so the queue does not pay the image build.
