@@ -287,28 +287,32 @@ git commit -m "fix(readback): refuse duplicate and ambiguous transfer documents 
 ### Task 5: Replace only the classified credential location
 
 **Files:**
-- Modify: `internal/sandbox/readback/read.go` (`Credential`), the classifier call sites (`entryCredentials`, `inlineKeyCredentials`, `staticCredentials` in `read.go`; `opencode2Credential` in `probe_opencode2.go`)
+- Modify: `internal/sandbox/readback/read.go` (`Credential`, `walkProviderNode`, `entryCredentials`, `inlineKeyCredentials`)
 - Modify: `internal/sandbox/readback/sanitize.go`
 - Test: `internal/sandbox/readback/read_test.go`, `internal/sandbox/readback/sanitize_test.go`
 
 **Interfaces:**
-- Produces: `Credential.Path []string` — the decoded key path of the classified value, nil for a non-config source. `SanitizeConfig` replaces only nodes whose path equals a credential's `Path`; the existing value-remains check refuses if the value survives elsewhere.
+- Produces: `Credential.Path []string` — the decoded key path from the document root to the classified value, or empty when the credential was not classified from a config document (a dotenv, a login store, a text probe). `SanitizeConfig` replaces in place only when the format is JSON/YAML, `IndirectionKey == ""`, and every credential has a non-empty `Path`; otherwise it keeps the existing text substitution, so dotenv, command strings, and native-indirection harnesses are unchanged this slice.
 
 - [ ] **Step 1: Write the failing tests**
 
-- `TestSanitizeConfigReplacesOnlyTheClassifiedNode`: a JSON config with `provider.x.options.apiKey` and `note` holding the same value; the credential carries `Path: []string{"provider","x","options","apiKey"}`. Assert `ok == false` and the note value is not silently rewritten (the value-remains check owns the refusal).
-- `TestSanitizeConfigReplacesTheClassifiedNodeInPlace`: the same config without the note; assert the apiKey becomes `${X_API_KEY}` and every other byte's meaning is unchanged.
+- `TestReadRecordsTheCredentialPath`: `provider.openai.options.apiKey` yields `Path: []string{"provider","openai","options","apiKey"}`; a provider env key yields `Path: []string{"provider","openai","env","OPENAI_API_KEY"}`; a `.env`/login credential leaves `Path` nil.
+- `TestSanitizeConfigReplacesTheClassifiedNodeInPlace`: a JSON config with `provider.x.options.apiKey` and the credential's `Path`; assert the apiKey becomes `${X_API_KEY}`, a sibling string with the same text stays unless the value-remains check refuses, and member order is unchanged.
+- `TestSanitizeConfigReplacesOnlyTheClassifiedNode`: the same value in `note` and in the apiKey; assert `ok == false` and that the note is not silently rewritten (the value-remains check owns the refusal).
 - `TestSanitizeConfigKeepsMemberOrderAfterReplacement`: replacement does not reorder members.
-- `TestReadRecordsTheCredentialPath`: the inline classifier sets `Path` for `provider.<id>.options.apiKey` and for an env-table entry; a login store leaves it nil.
+- `TestSanitizeConfigFallsBackToTextWithoutAPath`: a credential with no `Path` still substitutes by text in a JSON config (the pre-slice behavior).
+- `TestSanitizeConfigFallsBackToNativeIndirection`: a non-empty `IndirectionKey` keeps the text path.
 
 - [ ] **Step 2: Run the tests to verify they fail**
 
-Run: `go test -tags microsandbox_ffi_path ./internal/sandbox/readback -run 'TestSanitizeConfig(Replaces|KeepsMemberOrderAfterReplacement)|TestReadRecordsTheCredentialPath' -v`
+Run: `go test -tags microsandbox_ffi_path ./internal/sandbox/readback -run 'TestSanitizeConfig(Replaces|KeepsMemberOrderAfterReplacement|FallsBack)|TestReadRecordsTheCredentialPath' -v`
 Expected: `Credential.Path` does not exist.
 
-- [ ] **Step 3: Implement location-aware replacement**
+- [ ] **Step 3: Implement the path and the replacement**
 
-Add `Path []string` to `Credential` and set it where a config document is walked. In `SanitizeConfig`, parse the document once with `ParseTransfer`, replace the scalar at each credential's `Path` (longest value first is no longer needed for location-matched replacement, but keep the value-remains check), then `Encode`. Return `ok == false` when the path is absent, the format is TOML, or encoding fails.
+- Thread a decoded path through `walkProviderNode` to `visit(entry, provider, path)`. For a provider map at `provider.<id>`, the path is `["provider", "<id>"]`; an array element appends its decimal index. `entryCredentials` then appends the credential's own key, `options.<key>`, or `env.<key>`. Leave `Path` nil for every non-config classifier.
+- In `SanitizeConfig`, after the existing raw scan and the undeclared-secret refusal, choose the replacement path: document replacement when `FormatYAML`/`FormatJSON`, `IndirectionKey == ""`, and all credentials have a `Path`; otherwise `substituteCredentialValues` as today. Document replacement parses once, sets the scalar at each path, and `Encode`s; a missing path or an encode failure returns `ok == false`.
+- Keep the value-remains check on the encoded output.
 
 - [ ] **Step 4: Run the tests to verify they pass**
 
@@ -321,8 +325,6 @@ Expected: PASS.
 git add internal/sandbox/readback
 git commit -m "fix(readback): replace a credential only at its classified location (#849)"
 ```
-
----
 
 ### Task 6: Matrix and fuzz evidence
 
