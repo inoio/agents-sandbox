@@ -226,7 +226,13 @@ func (r *transferYAMLReader) readNode(node *yaml.Node, path []string, depth int)
 		if !supported {
 			return nil, transferRefusal(TransferAmbiguousDocument, offset, path)
 		}
-		return transferScalar(kind, node.Value, offset), nil
+		scalar := node.Value
+		if kind == TransferNull && scalar == "" {
+			// An implicit YAML null (`a:`, `---`) carries no text; the tree's
+			// null keeps the canonical text so Encode writes a value that parses.
+			scalar = "null"
+		}
+		return transferScalar(kind, scalar, offset), nil
 	case yaml.DocumentNode, yaml.AliasNode, yaml.StreamNode:
 		return nil, transferRefusal(TransferInvalidSyntax, offset, path)
 	default:

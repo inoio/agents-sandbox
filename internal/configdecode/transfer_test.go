@@ -386,17 +386,6 @@ func FuzzParseTransferNeverPanics(f *testing.F) {
 	})
 }
 
-// isEmptyYAMLDocument reports an empty YAML document: a bare `---` parses to a
-// null node with no scalar text, so Encode writes a blank line that no longer
-// parses as a document. The transfer boundary never hands one to Encode — an
-// empty stream is routed around the strict parse — so the round trip is out of
-// scope here.
-func isEmptyYAMLDocument(document *configdecode.TransferDocument) bool {
-	return document.Format == configdecode.FormatYAML &&
-		document.Root.Kind == configdecode.TransferNull &&
-		document.Root.Scalar == ""
-}
-
 // FuzzEncodeRoundTrips parses a valid JSON or YAML document, encodes it, and
 // requires the reparsed tree to be equal: kinds, scalars, member and element
 // order, ignoring offsets.
@@ -414,9 +403,6 @@ func FuzzEncodeRoundTrips(f *testing.F) {
 			if err != nil {
 				continue
 			}
-			if isEmptyYAMLDocument(document) {
-				continue
-			}
 			encoded, err := configdecode.Encode(document)
 			require.NoErrorf(t, err, "format %d encoded a parsed document", format)
 			reparsed, err := configdecode.ParseTransfer(format, encoded, len(encoded))
@@ -424,4 +410,19 @@ func FuzzEncodeRoundTrips(f *testing.F) {
 			requireTransferTreeEqual(t, document.Root, reparsed.Root)
 		}
 	})
+}
+
+// TestEncodeRoundTripsAnImplicitYAMLNull: a bare document marker and an empty
+// mapping value parse to a null with no text; the tree keeps the canonical
+// "null" so the encoding parses again.
+func TestEncodeRoundTripsAnImplicitYAMLNull(t *testing.T) {
+	for _, input := range []string{"---", "---\n...\n", "a:"} {
+		document, err := configdecode.ParseTransfer(configdecode.FormatYAML, []byte(input), 1<<20)
+		require.NoError(t, err, input)
+		encoded, err := configdecode.Encode(document)
+		require.NoError(t, err, input)
+		reparsed, err := configdecode.ParseTransfer(configdecode.FormatYAML, encoded, 1<<20)
+		require.NoError(t, err, "input %q encoded %q", input, encoded)
+		requireTransferTreeEqual(t, document.Root, reparsed.Root)
+	}
 }
