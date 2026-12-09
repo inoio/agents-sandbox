@@ -81,10 +81,10 @@ out. Its sessions and transcripts are in the same
 DB, with prompt history and small state files under `~/.local/state/opencode/` and its log under
 `~/.local/share/opencode/log/`.
 
-Read-back was checked against a real session for seven harnesses (2026-12-09): `opencode2` and `opencode` keep
-session state in a SQLite database; `codex`, `claude-code`, `pi`, `hermes`, and `oh-my-pi` keep it in their own
-config dir. None keeps its config or credential facts outside the home volume. Their credential and destination
-shapes differ:
+Read-back was checked against a real session for seven harnesses (opencode2 on 2026-11-15, the other six on
+2026-12-09): `opencode2` and `opencode` keep session state in a SQLite database; `codex`, `claude-code`, `pi`,
+`hermes`, and `oh-my-pi` keep it in their own config dir. None keeps its config or credential facts outside the home
+volume. Their credential and destination shapes differ:
 
 - **codex** writes `~/.codex/auth.json` (the inline key `codex login --with-api-key` stores), `config.toml`,
   `history.jsonl`, and six SQLite stores (`state_*`, `logs_*`, `thread_history_*`, `memories_*`, `goals_*`,
@@ -192,12 +192,14 @@ codex's `~/.codex/.tmp/` (a cloned plugin marketplace, ~62 MB), claude-code's `~
 
 ## Open validation
 
-- **Per-harness read-back** — complete for the seven harnesses above (opencode2 on 2026-11-15, the other six on
-  2026-12-09). None keeps config outside the home volume. A harness outside that set is still unverified: if one
-  keeps its config outside the home volume (a socket, a keychain, a read-only image path), the copy-back source for
-  it becomes the observation channel or a startup-hook export. The inline-key and glob-login-store classification is
-  harness-agnostic; the kimi profile declares `.kimi-code/config.toml` and `.kimi-code/credentials/*.json`, so its
-  shapes are exercised against the real profile.
+- **Per-harness read-back** — checked against a real session for the seven harnesses above (opencode2 on
+  2026-11-15; the other six on 2026-12-09, on the env-secret route), with one gap: a populated pi `auth.json` (saved
+  API keys and OAuth credentials) was never observed — only `{}` on that route. None of them keeps config outside the
+  home volume. A harness outside that set is still unverified: if one keeps its config outside the home volume (a
+  socket, a keychain, a read-only image path), the copy-back source for it becomes the observation channel or a
+  startup-hook export. The inline-key and glob-login-store classification is harness-agnostic; the kimi profile
+  declares `.kimi-code/config.toml` and `.kimi-code/credentials/*.json`, so its shapes are exercised against the real
+  profile.
 - **Database WAL** — a stopped VM does not imply a checkpointed store. With the VM stopped, codex's stores were
   4 KB main files beside 200 KB–1.2 MB `-wal` files, and hermes and oh-my-pi keep their stores the same way. Read
   every store through SQLite with its WAL present; hashing or copying only the main file can lose the newest rows.
