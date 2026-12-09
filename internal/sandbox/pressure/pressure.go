@@ -185,6 +185,27 @@ func UnderPressure(usedMiB, limitMiB uint32, t Threshold) bool {
 	return false
 }
 
+// UnderPressureAll reports whether used against limit trips both of t's
+// triggers: at or above Percent used and at or below FloorMiB free. A zero
+// limit is unknown and never trips. Usage at or above the limit has no
+// headroom, so it trips once the percent operand holds.
+func UnderPressureAll(usedMiB, limitMiB uint32, t Threshold) bool {
+	if limitMiB == 0 {
+		return false
+	}
+	// Integer-safe percent comparison: used/limit >= Percent.
+	if uint64(usedMiB)*100 < uint64(limitMiB)*uint64(t.Percent*100+0.5) {
+		return false
+	}
+	// Usage at or above the limit leaves no headroom; clamping the difference
+	// keeps the wrap from being read as free space.
+	var freeMiB uint32
+	if usedMiB < limitMiB {
+		freeMiB = limitMiB - usedMiB
+	}
+	return freeMiB <= t.FloorMiB
+}
+
 // FromMetrics classifies memory pressure from a snapshot, or ok=false when the
 // limit is unknown (zero) or the usage does not trip t.
 func FromMetrics(m *msb.Metrics, t Threshold) (Signal, bool) {
