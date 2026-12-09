@@ -72,8 +72,12 @@ home:
 ```sh
 #!/bin/sh
 # .agents-sandbox/github-auth.sh
-if [ -n "${GITHUB_PAT:-}" ]; then
-  printf '%s\n' "$GITHUB_PAT" | gh auth login --with-token
+set -e
+if [ -n "${GH_TOKEN:-}" ]; then
+  # Optional, for processes that start without GH_TOKEN but share this user's
+  # home (env -i, cron, service managers); gh refuses `auth login` while the
+  # variable is set, so clear it for this one call.
+  printf '%s\n' "$GH_TOKEN" | GH_TOKEN='' GITHUB_TOKEN='' gh auth login --with-token || true
   gh auth setup-git
   git config --global url."https://github.com/".insteadOf "git@github.com:"
   git config --global --add url."https://github.com/".insteadOf "ssh://git@github.com/"
@@ -85,18 +89,25 @@ Define the token as secret. The name and the two hosts are both significant:
 
 ```yaml
 # in project-specific user-config directory
-GITHUB_PAT:
+GH_TOKEN:
   value: ghp_xxxxxxxx
   hosts: [ github.com, api.github.com ]
   header_fields: [ authorization ]
 ```
 
-> **Warning:** Do not name the secret `GITHUB_TOKEN` or `GH_TOKEN`. When either of those is set, `gh auth login
-> --with-token` refuses to store a token and the hook fails.
+`GH_TOKEN` is the first variable `gh` reads, and the one non-`gh` tools look for, so naming the secret `GH_TOKEN`
+authenticates them without any extra setup.
 
-`gh auth login` validates the token against the API, which is why `api.github.com` has to be in the hosts list
-alongside `github.com`. `gh auth setup-git` then configures git to ask `gh` for the credential, and `gh` returns the
-placeholder.
+The login step is optional and only needed for env-less access: it writes the placeholder into
+`~/.config/gh/hosts.yml`, which keeps `gh` and `git` working in processes that start without the variable but share
+the user's home, such as `env -i`, cron, or a service manager. Processes with their own home, such as a Docker build,
+need the credential passed explicitly. Everything started through the launcher already has the variable. `gh auth
+login` refuses while `GH_TOKEN` is set, so the hook clears it for that one call; a manual login needs the same prefix,
+e.g. `GH_TOKEN='' gh auth login`.
+
+The hosts list includes `api.github.com` because `gh`'s commands and the optional login call use it; `gh auth login`
+also validates the token there. `gh auth setup-git` configures git to ask `gh` for the credential, and `gh` returns
+the placeholder.
 
 A nice side-effect of this setup is that agents can use the cli to broadly interact with github, e.g. open/merge/close
 PRs.
@@ -217,8 +228,8 @@ if [ -n "${GITLAB_TOKEN:-}" ]; then
   git config --global url."https://gitlab.com/".insteadOf "git@gitlab.com:"
   git config --global --add url."https://gitlab.com/".insteadOf "ssh://git@gitlab.com/" # with port: ssh://git@gitlab<.com:23/
 fi  
-if [ -n "${GITHUB_PAT:-}" ]; then
-  printf 'https://x-access-token:%s@github.com\n' "$GITHUB_PAT" >> "$HOME/.git-credentials"
+if [ -n "${GH_TOKEN:-}" ]; then
+  printf 'https://x-access-token:%s@github.com\n' "$GH_TOKEN" >> "$HOME/.git-credentials"
   git config --global url."https://github.com/".insteadOf "git@github.com:"
   git config --global --add url."https://github.com/".insteadOf "ssh://git@github.com/" # with port: ssh://git@github.com:23/
 fi
@@ -235,11 +246,13 @@ GITLAB_TOKEN:
   value: glpat-xxxxxxxx
   hosts: [ gitlab.com ]
   header_fields: [ authorization ]
-GITHUB_PAT:
+GH_TOKEN:
   value: ghp_xxxxxxxx
   hosts: [ github.com, api.github.com ]
   header_fields: [ authorization ]
 ```
+
+The credential-store route accepts any variable name; `GH_TOKEN` keeps it the same as the `gh` route.
 
 ### Send a raw header instead
 

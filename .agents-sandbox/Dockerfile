@@ -158,8 +158,12 @@ FROM fetch AS extras
 # In order to preauthenticate the client, use a startup hook, e.g.:
 # ```
 # #!/bin/sh
-# if [ ! -z "${GITHUB_PAT:-}" ]; then
-#   printf '%s\n' "$GITHUB_PAT" | gh auth login --with-token
+# set -e
+# if [ -n "${GH_TOKEN:-}" ]; then
+#   # Optional, for processes that start without GH_TOKEN but share this user's
+#   # home (env -i, cron, service managers); gh refuses `auth login` while the
+#   # variable is set, so clear it for this one call.
+#   printf '%s\n' "$GH_TOKEN" | GH_TOKEN='' GITHUB_TOKEN='' gh auth login --with-token || true
 #   gh auth setup-git
 # fi
 # ```
