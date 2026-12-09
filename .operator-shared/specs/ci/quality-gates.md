@@ -37,7 +37,7 @@ Both follow the `ci/check-docs.sh` precedent — a shell script under `ci/` plus
 
 ## Shellcheck gate
 
-`make shellcheck` lints every tracked shell script — `git ls-files '*.sh'` over `scripts/`, `ci/`, `internal/sandbox/image/data/`, `.agents-sandbox/`, and `.agents/skills/` — with the shellcheck installed in the dev image and on the CI runner. It is **unpinned**, a deliberate choice: the two environments' builds can differ (dev image 0.11.0, CI `ubuntu-latest` 0.9.0 today; `ubuntu-latest` moves to 26.04, which ships 0.11.0), so a finding from either build must be fixed and the repo covers their **union**. The recipe prints `shellcheck --version` so the build that judged a run is visible in the CI log.
+`make shellcheck` lints every tracked shell script — `git ls-files '*.sh'` over `scripts/`, `ci/`, `internal/sandbox/image/data/`, `.agents-sandbox/`, and `.agents/skills/` — with the shellcheck installed in the dev image and on the CI runner. It is **unpinned**, a deliberate choice: the two environments are rebuilt independently, so their shellcheck versions can diverge, and a finding from either build must be fixed so the repo covers their **union**. The recipe prints `shellcheck --version` so the build that judged a run is visible in the CI log.
 
 The target is in `CHECK_TARGETS` (so `make check`/`make verify` run it) and runs unconditionally in CI's `lint` job (a shell-only change is exactly what it covers). A deliberate pattern is suppressed inline with `# shellcheck disable=SCxxxx`; there is no `.shellcheckrc`. Adding a `*.sh` joins the gate automatically (the file list is `git ls-files '*.sh'`), and `scripts/changed-targets.sh` maps a changed `*.sh` to the target in the fast loop.
 

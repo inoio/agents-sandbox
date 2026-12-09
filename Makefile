@@ -556,9 +556,10 @@ actionlint:
 	go run github.com/rhysd/actionlint/cmd/actionlint@$(ACTIONLINT_VERSION) $(wildcard .github/workflows/*.yml)
 
 # Lint every tracked shell script with the shellcheck installed in the dev image
-# and on the CI runner. Deliberately unpinned: the two environments' builds
-# differ today (0.11.0 vs 0.9.0) and a finding from either must be fixed. The
-# file list is carried NUL-separated, so a path containing whitespace survives.
+# and on the CI runner. Deliberately unpinned: the two environments are rebuilt
+# independently, so their builds can differ and a finding from either must be
+# fixed. The file list is carried NUL-separated, so a path containing whitespace
+# survives.
 shellcheck:
 	@count="$$(git ls-files '*.sh' | wc -l | tr -d '[:space:]')"; \
 	test "$$count" -gt 0 || { echo "shellcheck: no tracked *.sh files found" >&2; exit 1; }; \
