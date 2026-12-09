@@ -89,7 +89,7 @@ func TestPressureWatcherStopWaitsForInFlightSample(t *testing.T) {
 		release: make(chan struct{}),
 	}
 
-	stop := startPressureWatcher(context.Background(), sb, pressure.DefaultThreshold())
+	stop := startPressureWatcher(context.Background(), sb, pressure.DefaultThreshold(), nil)
 	<-sb.entered
 
 	stopped := make(chan pressureSummary, 1)
@@ -119,7 +119,7 @@ func TestPressureWatcherTripsAndStoresHeadroom(t *testing.T) {
 		firstSample: make(chan struct{}),
 	}
 
-	stop := startPressureWatcher(context.Background(), sb, pressure.DefaultThreshold())
+	stop := startPressureWatcher(context.Background(), sb, pressure.DefaultThreshold(), nil)
 	<-sb.firstSample
 	summary := stop()
 
@@ -138,7 +138,7 @@ func TestPressureWatcherToleratesMetricsError(t *testing.T) {
 		firstSample: make(chan struct{}),
 	}
 
-	stop := startPressureWatcher(context.Background(), sb, pressure.DefaultThreshold())
+	stop := startPressureWatcher(context.Background(), sb, pressure.DefaultThreshold(), nil)
 	<-sb.firstSample
 	summary := stop()
 
@@ -162,7 +162,7 @@ func TestPressureWatcherStopIsPromptAndStopsSampling(t *testing.T) {
 		firstSample: make(chan struct{}),
 	}
 
-	stop := startPressureWatcher(context.Background(), sb, pressure.DefaultThreshold())
+	stop := startPressureWatcher(context.Background(), sb, pressure.DefaultThreshold(), nil)
 	<-sb.firstSample
 
 	stopped := make(chan struct{})
@@ -195,7 +195,7 @@ func TestPressureWatcherIgnoresUnusableSnapshot(t *testing.T) {
 				MockSandbox: &msbtest.MockSandbox{MetricsResult: metrics},
 				firstSample: make(chan struct{}),
 			}
-			stop := startPressureWatcher(context.Background(), sb, pressure.DefaultThreshold())
+			stop := startPressureWatcher(context.Background(), sb, pressure.DefaultThreshold(), nil)
 			<-sb.firstSample
 			summary := stop()
 			if summary.Tripped || summary.MinHeadroomFraction != 1.0 {
@@ -206,7 +206,7 @@ func TestPressureWatcherIgnoresUnusableSnapshot(t *testing.T) {
 }
 
 func TestPressureWatcherNilSandboxYieldsZeroSummary(t *testing.T) {
-	stop := startPressureWatcher(context.Background(), nil, pressure.DefaultThreshold())
+	stop := startPressureWatcher(context.Background(), nil, pressure.DefaultThreshold(), nil)
 	if summary := stop(); summary != (pressureSummary{}) {
 		t.Fatalf("summary = %+v, want zero", summary)
 	}
@@ -286,7 +286,7 @@ func TestPressureWatcherStreamFoldsSamples(t *testing.T) {
 		firstSample: make(chan struct{}),
 	}
 
-	summary := startPressureWatcher(context.Background(), sb, pressure.DefaultThreshold())()
+	summary := startPressureWatcher(context.Background(), sb, pressure.DefaultThreshold(), nil)()
 
 	if !summary.Tripped {
 		t.Fatalf("summary = %+v, want Tripped from the streamed sample", summary)
@@ -302,6 +302,64 @@ func TestPressureWatcherStreamFoldsSamples(t *testing.T) {
 	}
 }
 
+// TestPressureWatcherDeliversEverySample pins the per-sample hook: every
+// streamed sample reaches the callback, including one whose memory limit is
+// unknown, because the consumer decides what an absent limit means. A nil hook
+// is accepted and the summary is unaffected by the callback.
+func TestPressureWatcherDeliversEverySample(t *testing.T) {
+	stubPressureWatchInterval(t)
+	known := &msb.Metrics{MemoryBytes: 950 << 20, MemoryLimitBytes: 1000 << 20}
+	unknown := &msb.Metrics{MemoryBytes: 1 << 20, MemoryLimitBytes: 0}
+	stream := msbtest.NewScriptedMetricsStream(
+		msbtest.MetricsStreamSample{Metrics: known},
+		msbtest.MetricsStreamSample{Metrics: unknown},
+	)
+	sb := &countingMetricsSandbox{
+		MockSandbox: &msbtest.MockSandbox{MetricsStreamResult: stream},
+		firstSample: make(chan struct{}),
+	}
+
+	var mu sync.Mutex
+	var delivered []*msb.Metrics
+	summary := startPressureWatcher(
+		context.Background(),
+		sb,
+		pressure.DefaultThreshold(),
+		func(m *msb.Metrics) {
+			mu.Lock()
+			defer mu.Unlock()
+			delivered = append(delivered, m)
+		},
+	)()
+
+	mu.Lock()
+	got := append([]*msb.Metrics(nil), delivered...)
+	mu.Unlock()
+	if len(got) != 2 {
+		t.Fatalf("callback received %d samples, want 2 (every sample, unknown limit included)", len(got))
+	}
+	if got[0] != known || got[1] != unknown {
+		t.Errorf("callback samples = %v, want the known-limit then the unknown-limit sample in order", got)
+	}
+	if math.Abs(summary.MinHeadroomFraction-0.05) > 1e-9 {
+		t.Errorf("MinHeadroomFraction = %v, want 0.05 (only the known-limit sample folds)", summary.MinHeadroomFraction)
+	}
+
+	nilHookStream := msbtest.NewScriptedMetricsStream(msbtest.MetricsStreamSample{Metrics: known})
+	nilHook := startPressureWatcher(
+		context.Background(),
+		&countingMetricsSandbox{
+			MockSandbox: &msbtest.MockSandbox{MetricsStreamResult: nilHookStream},
+			firstSample: make(chan struct{}),
+		},
+		pressure.DefaultThreshold(),
+		nil,
+	)
+	if summary := nilHook(); !summary.Tripped {
+		t.Fatalf("summary = %+v, want Tripped with a nil hook", summary)
+	}
+}
+
 // TestPressureWatcherFallsBackToPollingOnOpenError pins that a stream that
 // cannot start still observes through the polling fallback.
 func TestPressureWatcherFallsBackToPollingOnOpenError(t *testing.T) {
@@ -314,7 +372,7 @@ func TestPressureWatcherFallsBackToPollingOnOpenError(t *testing.T) {
 		firstSample: make(chan struct{}),
 	}
 
-	stop := startPressureWatcher(context.Background(), sb, pressure.DefaultThreshold())
+	stop := startPressureWatcher(context.Background(), sb, pressure.DefaultThreshold(), nil)
 	<-sb.firstSample
 	if summary := stop(); !summary.Tripped {
 		t.Fatalf("summary = %+v, want the polled tripped sample", summary)
@@ -337,7 +395,7 @@ func TestPressureWatcherFallsBackToPollingOnFirstRecvError(t *testing.T) {
 		firstSample: make(chan struct{}),
 	}
 
-	stop := startPressureWatcher(context.Background(), sb, pressure.DefaultThreshold())
+	stop := startPressureWatcher(context.Background(), sb, pressure.DefaultThreshold(), nil)
 	<-sb.firstSample
 	if summary := stop(); !summary.Tripped {
 		t.Fatalf("summary = %+v, want the polled tripped sample after the fallback", summary)
@@ -364,7 +422,7 @@ func TestPressureWatcherFallsBackToPollingOnNilStreamHandle(t *testing.T) {
 		},
 	}
 
-	stop := startPressureWatcher(context.Background(), sb, pressure.DefaultThreshold())
+	stop := startPressureWatcher(context.Background(), sb, pressure.DefaultThreshold(), nil)
 	<-firstSample
 	if summary := stop(); !summary.Tripped {
 		t.Fatalf("summary = %+v, want the polled tripped sample after a nil stream handle", summary)
@@ -387,7 +445,7 @@ func TestPressureWatcherMidStreamErrorEndsWithoutFallback(t *testing.T) {
 		firstSample: make(chan struct{}),
 	}
 
-	summary := startPressureWatcher(context.Background(), sb, pressure.DefaultThreshold())()
+	summary := startPressureWatcher(context.Background(), sb, pressure.DefaultThreshold(), nil)()
 
 	if summary.ReadErr == nil || !strings.Contains(summary.ReadErr.Error(), "vm stopped") {
 		t.Errorf("ReadErr = %v, want the mid-stream error kept", summary.ReadErr)
@@ -412,7 +470,7 @@ func TestPressureWatcherCancelDoesNotRecordReadErr(t *testing.T) {
 				firstSample: make(chan struct{}),
 			}
 
-			summary := startPressureWatcher(context.Background(), sb, pressure.DefaultThreshold())()
+			summary := startPressureWatcher(context.Background(), sb, pressure.DefaultThreshold(), nil)()
 
 			if summary.ReadErr != nil {
 				t.Errorf("ReadErr = %v, want nil on a normal stop", summary.ReadErr)
@@ -444,7 +502,7 @@ func TestPressureWatcherTeardownIsBoundedWhenRecvBlocks(t *testing.T) {
 	stream := &blockingMetricsStream{release: make(chan struct{}), closedCh: make(chan struct{})}
 	sb := &msbtest.MockSandbox{MetricsStreamResult: stream}
 
-	stop := startPressureWatcher(context.Background(), sb, pressure.DefaultThreshold())
+	stop := startPressureWatcher(context.Background(), sb, pressure.DefaultThreshold(), nil)
 	start := time.Now()
 	stop()
 	if elapsed := time.Since(start); elapsed > time.Second {
@@ -477,7 +535,7 @@ func TestPressureWatcherClosesHandleOnOpenErrorWithHandle(t *testing.T) {
 		firstSample: make(chan struct{}),
 	}
 
-	stop := startPressureWatcher(context.Background(), sb, pressure.DefaultThreshold())
+	stop := startPressureWatcher(context.Background(), sb, pressure.DefaultThreshold(), nil)
 	select {
 	case <-sb.firstSample:
 	case <-time.After(time.Second):
@@ -509,7 +567,7 @@ func TestPressureWatcherFallsBackToPollingOnCleanEndWithoutSample(t *testing.T) 
 		firstSample: make(chan struct{}),
 	}
 
-	stop := startPressureWatcher(context.Background(), sb, pressure.DefaultThreshold())
+	stop := startPressureWatcher(context.Background(), sb, pressure.DefaultThreshold(), nil)
 	select {
 	case <-sb.firstSample:
 	case <-time.After(time.Second):

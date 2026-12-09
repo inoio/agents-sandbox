@@ -599,7 +599,7 @@ func runGuardedAttach(
 		alwaysReap,
 		opts.ResolvedAgent,
 		func(agent.Resolved) error {
-			stopPressure := startPressureWatcher(ctx, sb, pressure.DefaultThreshold())
+			stopPressure := startPressureWatcher(ctx, sb, pressure.DefaultThreshold(), nil)
 			attachReq := msb.AttachRequest{Cwd: guestCWD}
 			if opts.Root {
 				attachReq.User = guest.RootUser

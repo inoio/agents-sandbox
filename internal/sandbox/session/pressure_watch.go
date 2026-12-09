@@ -32,10 +32,13 @@ type pressureSummary struct {
 
 // pressureWatcher owns the summary the watch goroutine folds into. The mutex
 // guards it because the bounded-teardown path lets the stop func read it while
-// the goroutine may still be running.
+// the goroutine may still be running. onSample, when set, receives every sampled
+// snapshot including one with an unknown limit; it runs outside the mutex and
+// its caller must not block, so it is never backpressure for the stream.
 type pressureWatcher struct {
-	mu      sync.Mutex
-	summary pressureSummary
+	mu       sync.Mutex
+	summary  pressureSummary
+	onSample func(*msb.Metrics)
 }
 
 // startPressureWatcher samples metrics until stop is called and returns the
@@ -44,11 +47,13 @@ type pressureWatcher struct {
 // never writes to the terminal, a failing read is kept in the summary, and a
 // nil sandbox (dry-run) returns a no-op that yields a zero summary. It prefers
 // the stream and falls back to polling exactly once when the stream cannot
-// deliver.
+// deliver. onSample, when non-nil, receives every snapshot that a successful
+// read yields, before the next sample is read.
 func startPressureWatcher(
 	ctx context.Context,
 	sb msb.SandboxObserver,
 	t pressure.Threshold,
+	onSample func(*msb.Metrics),
 ) func() pressureSummary {
 	if sb == nil {
 		return func() pressureSummary { return pressureSummary{} }
@@ -57,8 +62,9 @@ func startPressureWatcher(
 	watchCtx, cancel := context.WithCancel(ctx)
 	done := make(chan struct{})
 	watcher := &pressureWatcher{
-		mu:      sync.Mutex{},
-		summary: pressureSummary{MinHeadroomFraction: 1.0, Tripped: false, ReadErr: nil},
+		mu:       sync.Mutex{},
+		summary:  pressureSummary{MinHeadroomFraction: 1.0, Tripped: false, ReadErr: nil},
+		onSample: onSample,
 	}
 	go func() {
 		defer close(done)
@@ -146,6 +152,7 @@ func (w *pressureWatcher) stream(
 		}
 		samples++
 		w.fold(m, t)
+		w.notify(m)
 	}
 }
 
@@ -168,6 +175,16 @@ func (w *pressureWatcher) sample(ctx context.Context, sb msb.SandboxObserver, t 
 		return
 	}
 	w.fold(m, t)
+	w.notify(m)
+}
+
+// notify passes one snapshot to the per-sample hook, outside the summary
+// mutex so the hook cannot serialise against a concurrent summary read, and
+// skips a nil hook.
+func (w *pressureWatcher) notify(m *msb.Metrics) {
+	if w.onSample != nil {
+		w.onSample(m)
+	}
 }
 
 func (w *pressureWatcher) fold(m *msb.Metrics, t pressure.Threshold) {
