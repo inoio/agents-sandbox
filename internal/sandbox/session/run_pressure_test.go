@@ -4,9 +4,12 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"os"
+	"os/signal"
 	"slices"
 	"strings"
 	"sync"
+	"syscall"
 	"testing"
 	"time"
 
@@ -733,6 +736,20 @@ func (s *oneShotMetricsStream) Recv(ctx context.Context) (*msb.Metrics, error) {
 
 func (s *oneShotMetricsStream) Close() error { return nil }
 
+// autogrowAttachSetup varies the harness beyond the common single-step case.
+type autogrowAttachSetup struct {
+	// bootMaxMiB is the prepared session's boot maximum; zero means 8192.
+	bootMaxMiB uint32
+	// autogrowMax is the explicit memory-autogrow.max spec, empty for none.
+	autogrowMax string
+	// metricsLimitMiB is the live limit the post-attach detector reads; zero
+	// means the 4096 MiB sample limit.
+	metricsLimitMiB uint32
+	// interrupt sends SIGINT to the process once the first resize is
+	// requested, modeling a user ending the attach mid-session.
+	interrupt bool
+}
+
 // runAutogrowAttach drives Run once with a tripped 4 GiB sample and returns the
 // resizer the supervisor would use. When enabled, the attach stays open until
 // the first resize is requested so the growth is confirmed before teardown.
@@ -744,18 +761,52 @@ func runAutogrowAttach(
 	exitCode int,
 ) (*recordingResizer, state.Key) {
 	t.Helper()
+	return runAutogrowAttachWith(t, ui, slug, enabled, exitCode, autogrowAttachSetup{})
+}
+
+// runAutogrowAttachWith is runAutogrowAttach with the harness's ceiling,
+// post-attach metrics, and interruption configurable.
+func runAutogrowAttachWith(
+	t *testing.T,
+	ui *termiotest.Mock,
+	slug string,
+	enabled bool,
+	exitCode int,
+	setup autogrowAttachSetup,
+) (*recordingResizer, state.Key) {
+	t.Helper()
 	configpathstest.WithMockConfigPaths(t)
 	t.Setenv("AGENTS_SANDBOX_MEMORY", "")
 	t.Setenv("AGENTS_SANDBOX_MEMORY_AUTOGROW_ENABLED", "")
 	k := state.Key{Slug: slug, Agent: "opencode"}
 	seedSessionHomeState(t, k)
+	if setup.bootMaxMiB == 0 {
+		setup.bootMaxMiB = 8192
+	}
+	if setup.metricsLimitMiB == 0 {
+		setup.metricsLimitMiB = 4096
+	}
+	if setup.interrupt {
+		// Keep the test process alive; attachUntilSignal gets its own copy.
+		guard := make(chan os.Signal, 1)
+		signal.Notify(guard, os.Interrupt)
+		t.Cleanup(func() { signal.Stop(guard) })
+	}
 	resizer := &recordingResizer{firstCall: make(chan struct{})}
 	attach := func(context.Context) (int, error) { return exitCode, nil }
 	if enabled {
-		attach = func(context.Context) (int, error) {
+		attach = func(ctx context.Context) (int, error) {
 			select {
 			case <-resizer.firstCall:
 			case <-time.After(5 * time.Second):
+			}
+			if setup.interrupt {
+				//testenv:allow sends SIGINT to this process to exercise the signal scope
+				if err := syscall.Kill(os.Getpid(), syscall.SIGINT); err != nil {
+					return 0, err
+				}
+				<-ctx.Done()
+				return -1, nil
 			}
 			return exitCode, nil
 		}
@@ -764,6 +815,10 @@ func runAutogrowAttach(
 		Name_: "test-vm",
 		MetricsStreamResult: &oneShotMetricsStream{
 			sample: &msb.Metrics{MemoryBytes: 3300 << 20, MemoryLimitBytes: 4096 << 20},
+		},
+		MetricsResult: &msb.Metrics{
+			MemoryBytes:      uint64(3300) << 20,
+			MemoryLimitBytes: uint64(setup.metricsLimitMiB) << 20,
 		},
 		LogsResult: []msb.LogEntry{sessionOOMLogLine(time.Now())},
 		AttachFn:   attach,
@@ -776,7 +831,7 @@ func runAutogrowAttach(
 			key:              k,
 			limits:           prepare.AppliedLimits{Memory: "4G"},
 			resizer:          resizer,
-			bootMaxMemoryMiB: 8192,
+			bootMaxMemoryMiB: setup.bootMaxMiB,
 		}, nil
 	}
 	t.Cleanup(func() { prepareSandbox = orig })
@@ -785,6 +840,7 @@ func runAutogrowAttach(
 		Agent:                 "opencode",
 		Memory:                "4G",
 		MemoryAutogrowEnabled: enabled,
+		MemoryAutogrowMax:     setup.autogrowMax,
 		ReapPolicy:            options.NewReapPolicy(false, 5),
 	}), options.ModeRun, ui)
 	return resizer, k
@@ -844,6 +900,84 @@ func TestAttachSkipsPermanenceWhenTheRepairOfferPersisted(t *testing.T) {
 	}
 	if len(ui.ConfirmCalls) != 0 {
 		t.Errorf("confirm prompts = %q, want no make-permanent offer after a persisted raise", ui.ConfirmCalls)
+	}
+}
+
+// TestAttachSkipsPermanenceAfterACeilingRaise pins the explicit-ceiling repair
+// path: it persists memory-autogrow.max and returns no memory setting, so the
+// attach must still treat the repair as having persisted and not follow it with
+// a make-permanent memory prompt and write.
+func TestAttachSkipsPermanenceAfterACeilingRaise(t *testing.T) {
+	ui := &termiotest.Mock{
+		IsInteractiveResult: true,
+		SelectFn:            func(string, []termio.Choice, string) (string, error) { return "raise", nil },
+		InputFn:             func(_, defaultValue string) (string, error) { return defaultValue, nil },
+		ConfirmResult:       true,
+	}
+	resizer, k := runAutogrowAttachWith(t, ui, "autogrowceilingraise", true, -1, autogrowAttachSetup{
+		autogrowMax:     "4200M",
+		metricsLimitMiB: 4200,
+	})
+
+	calls := resizer.recorded()
+	if len(calls) != 1 || calls[0].MemoryMiB != 4200 {
+		t.Fatalf("resize calls = %+v, want one growth to the 4200 MiB explicit ceiling", calls)
+	}
+	if len(ui.ConfirmCalls) != 0 {
+		t.Errorf("confirm prompts = %q, want no make-permanent offer after a ceiling raise", ui.ConfirmCalls)
+	}
+	if _, ok := viperconfig.SettingValue(configpaths.Get(), k.Slug, "memory-autogrow.max"); !ok {
+		t.Error("memory-autogrow.max not written, want the ceiling raise persisted")
+	}
+	if memory, ok := viperconfig.SettingValue(configpaths.Get(), k.Slug, "memory"); ok {
+		t.Errorf("memory = %v written alongside the ceiling raise", memory)
+	}
+}
+
+// TestAttachPassesTheBootMaximumToTheSupervisor pins the prepared session's boot
+// maximum reaching the supervisor config: a 4200 MiB boot maximum clamps the
+// first step (which would otherwise be 4301 MiB) and stops at the ceiling.
+func TestAttachPassesTheBootMaximumToTheSupervisor(t *testing.T) {
+	ui := &termiotest.Mock{}
+	resizer, _ := runAutogrowAttachWith(t, ui, "autogrowbootmax", true, 0, autogrowAttachSetup{
+		bootMaxMiB: 4200,
+	})
+
+	calls := resizer.recorded()
+	if len(calls) != 1 || calls[0].MemoryMiB != 4200 {
+		t.Fatalf("resize calls = %+v, want one step clamped to the 4200 MiB boot maximum", calls)
+	}
+	if !slices.ContainsFunc(ui.VerboseCalls, func(message string) bool {
+		return strings.Contains(message, "stopped at the ceiling") && strings.Contains(message, "4200")
+	}) {
+		t.Errorf("verbose calls %q do not report the 4200 MiB ceiling stop", ui.VerboseCalls)
+	}
+}
+
+// TestAttachInterruptStopsSupervisorAndSkipsPermanence pins the enabled teardown
+// path: an interrupted attach still stops the supervisor (bounded, with its
+// outcome logged) and offers no permanence.
+func TestAttachInterruptStopsSupervisorAndSkipsPermanence(t *testing.T) {
+	ui := &termiotest.Mock{IsInteractiveResult: true, ConfirmResult: true}
+	started := time.Now()
+	resizer, _ := runAutogrowAttachWith(t, ui, "autogrowinterrupt", true, 0, autogrowAttachSetup{
+		interrupt: true,
+	})
+	elapsed := time.Since(started)
+
+	if elapsed > 5*time.Second {
+		t.Errorf("interrupted attach took %v, want the supervisor stop bounded", elapsed)
+	}
+	if calls := resizer.recorded(); len(calls) != 1 {
+		t.Errorf("resize calls = %d, want the one growth before the interrupt", len(calls))
+	}
+	if len(ui.ConfirmCalls) != 0 {
+		t.Errorf("confirm prompts = %q, want no permanence offer after an interrupt", ui.ConfirmCalls)
+	}
+	if !slices.ContainsFunc(ui.VerboseCalls, func(message string) bool {
+		return strings.Contains(message, "memory auto-grow")
+	}) {
+		t.Errorf("verbose calls %q do not report the supervisor outcome after Stop", ui.VerboseCalls)
 	}
 }
 

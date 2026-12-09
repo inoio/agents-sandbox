@@ -306,7 +306,8 @@ func TestSupervisorNilResizerDisabled(t *testing.T) {
 }
 
 // TestSupervisorUnknownHostAvailability grows without the host guard when the
-// host figure is unknown, and says so.
+// host figure is unknown, records the unguarded growth on the outcome, and
+// writes nothing to the terminal while the supervisor runs.
 func TestSupervisorUnknownHostAvailability(t *testing.T) {
 	previous := hostAvailableMiB
 	hostAvailableMiB = func() (uint32, bool) { return 0, false }
@@ -324,11 +325,14 @@ func TestSupervisorUnknownHostAvailability(t *testing.T) {
 	if len(calls) != 1 || calls[0].MemoryMiB != 4301 {
 		t.Fatalf("modify calls = %+v; want one 4301 MiB growth", calls)
 	}
-	if outcome.SkippedByHost || outcome.GrownToMiB != 4301 {
-		t.Errorf("outcome = %+v; want growth with the host guard unapplied", outcome)
+	if !outcome.HostUnknown || outcome.SkippedByHost || outcome.GrownToMiB != 4301 {
+		t.Errorf("outcome = %+v; want growth with the host guard unapplied and HostUnknown set", outcome)
 	}
-	if len(ui.VerboseCalls) == 0 {
-		t.Error("no verbose diagnostic for an unknown host figure")
+	if len(ui.VerboseCalls) != 0 || len(ui.InfoCalls) != 0 || len(ui.WarnCalls) != 0 {
+		t.Errorf(
+			"terminal writes during supervision: verbose %q info %q warn %q, want none",
+			ui.VerboseCalls, ui.InfoCalls, ui.WarnCalls,
+		)
 	}
 }
 

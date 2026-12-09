@@ -43,12 +43,19 @@ type Step struct {
 // target it confirmed, and Steps records each confirmed change. Exactly one of
 // the stop reasons is set when growth ended early.
 type Outcome struct {
-	GrownToMiB    uint32
-	Steps         []Step
-	AtCeiling     bool
+	GrownToMiB uint32
+	Steps      []Step
+	// CeilingMiB is the ceiling the supervisor was configured with, so a caller
+	// can tell a stop at the ceiling from growth that never reached it.
+	CeilingMiB uint32
+	AtCeiling  bool
+	// SkippedByHost reports growth stopped because the host had no room.
 	SkippedByHost bool
-	Unconfirmed   bool
-	Err           error
+	// HostUnknown reports growth proceeded without the host-availability guard
+	// because the host figure was unknown.
+	HostUnknown bool
+	Unconfirmed bool
+	Err         error
 }
 
 // GrowthThreshold is the memory pressure that triggers a growth step: 80 % used
@@ -91,6 +98,7 @@ func Start(ctx context.Context, r msb.SandboxResizer, cfg Config, ui termio.Logg
 	s.wake = make(chan struct{}, 1)
 	s.evaluated = make(chan struct{}, 1)
 	s.done = make(chan struct{})
+	s.outcome.CeilingMiB = cfg.CeilingMiB
 	if cfg.CeilingMiB == 0 || r == nil {
 		close(s.done)
 		return s
@@ -197,7 +205,11 @@ func (s *Supervisor) evaluate() (bool, bool) {
 		s.recordCeiling()
 		return false, true
 	}
-	if !s.hostAllowsGrowth(targetMiB - currentMiB) {
+	allowed, hostKnown := s.hostAllowsGrowth(targetMiB - currentMiB)
+	if !hostKnown {
+		s.recordHostUnknown()
+	}
+	if !allowed {
 		s.recordHostReserve()
 		return false, true
 	}
@@ -236,18 +248,27 @@ func (s *Supervisor) snapshot() (*msb.Metrics, uint32, bool) {
 	return s.latest, s.currentMiB, true
 }
 
-// hostAllowsGrowth reports whether the host can spare deltaMiB plus the reserve.
-// An unknown figure leaves the guard unapplied rather than reading the zero
-// value as no free memory.
-func (s *Supervisor) hostAllowsGrowth(deltaMiB uint32) bool {
+// hostAllowsGrowth reports whether the host can spare deltaMiB plus the reserve,
+// and whether the host figure was known. An unknown figure leaves the guard
+// unapplied (allowed) rather than reading the zero value as no free memory; the
+// caller records that on the outcome instead of writing to the terminal.
+func (s *Supervisor) hostAllowsGrowth(deltaMiB uint32) (bool, bool) {
 	availableMiB, known := hostAvailableMiB()
 	if !known {
-		if s.ui != nil {
-			s.ui.Verbosef("host memory availability unknown; growing without the host guard")
-		}
-		return true
+		return true, false
 	}
-	return availableMiB >= deltaMiB+hostReserveMiB
+	return availableMiB >= deltaMiB+hostReserveMiB, true
+}
+
+// recordHostUnknown notes that a growth proceeded without the host guard. It
+// never stops the supervisor: the growth is still applied.
+func (s *Supervisor) recordHostUnknown() {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.stopped {
+		return
+	}
+	s.outcome.HostUnknown = true
 }
 
 func (s *Supervisor) recordStep(step Step) (bool, bool) {

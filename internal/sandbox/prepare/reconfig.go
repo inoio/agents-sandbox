@@ -284,7 +284,9 @@ func settingDiff(changed bool, applied, desired state.FingerprintState) reconfig
 // delegates the detection, dedup, prompt, and persistence to the shared
 // resourceproposal core, so the next-launch and post-attach paths share one
 // anti-nag state machine (specs/resources/resource-limit-proposal.md). It
-// returns the memory setting the user accepted and persisted, or "".
+// returns the memory setting the user accepted and persisted, or "". The shared
+// core also reports whether the offer path persisted a ceiling raise, but this
+// caller only applies a memory raise to the run.
 func detectAndOfferMemoryRaise(
 	ctx context.Context,
 	live liveProjectVM,
@@ -302,7 +304,7 @@ func detectAndOfferMemoryRaise(
 		currentMiB = live.config.MemoryMiB
 	}
 	hostAvailableMiB, hostAvailableKnown := hostfigures.AvailableMemoryMiB()
-	return resourceproposal.DetectAndOfferMemoryRaise(
+	raised, _ := resourceproposal.DetectAndOfferMemoryRaise(
 		ctx, k, live.handle, hs.ResourcePressure,
 		resourceproposal.MemoryLimits{
 			CurrentMiB:         currentMiB,
@@ -315,6 +317,7 @@ func detectAndOfferMemoryRaise(
 		},
 		false, opts, paths, ui,
 	)
+	return raised
 }
 
 // bootMaxMemoryGrew reports whether a freshly created VM would boot with a

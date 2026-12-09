@@ -30,8 +30,10 @@ var (
 // and offers a raise. It runs inside the attach closure so the VM is still
 // alive and the client lease not yet released/reaped. bootMaxMiB is the VM's
 // creation-time memory ceiling, which no live resize can exceed. It returns the
-// memory setting a raise persisted, or "" when nothing was written. Best-effort:
-// every error is swallowed by resourceproposal.DetectAndOfferMemoryRaise.
+// memory setting a raise persisted (or "") and whether the offer path persisted
+// any raise, including a ceiling raise that writes memory-autogrow.max instead
+// of memory. Best-effort: every error is swallowed by
+// resourceproposal.DetectAndOfferMemoryRaise.
 func offerMemoryRaiseAfterAttach(
 	ctx context.Context,
 	k state.Key,
@@ -40,7 +42,7 @@ func offerMemoryRaiseAfterAttach(
 	bootMaxMiB uint32,
 	opts options.RunOptions,
 	ui termio.UI,
-) string {
+) (string, bool) {
 	var marker *state.ResourcePressureState
 	if hs, err := state.ReadState(k); err != nil {
 		ui.Verbosef("reading home state for memory detection failed: %v (continuing)", err)
@@ -48,7 +50,7 @@ func offerMemoryRaiseAfterAttach(
 		marker = hs.ResourcePressure
 	}
 	hostAvailableMiB, hostAvailableKnown := hostAvailableMemoryMiB()
-	raised := resourceproposal.DetectAndOfferMemoryRaise(
+	raised, persisted := resourceproposal.DetectAndOfferMemoryRaise(
 		ctx, k, sb, marker,
 		resourceproposal.MemoryLimits{
 			CurrentMiB: 0,
@@ -66,7 +68,7 @@ func offerMemoryRaiseAfterAttach(
 	if raised != "" {
 		ui.Infof("The raised memory limit applies on your next run.")
 	}
-	return raised
+	return raised, persisted
 }
 
 // supervisorConfig resolves the auto-grow policy for the attach. A disabled

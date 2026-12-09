@@ -650,9 +650,9 @@ func runGuardedAttach(
 				summary.MinHeadroomFraction,
 				summary.Tripped,
 			)
-			var memoryRaise string
+			var repairPersisted bool
 			if endedAbnormally && !interrupted {
-				memoryRaise = offerMemoryRaiseAfterAttach(
+				_, repairPersisted = offerMemoryRaiseAfterAttach(
 					ctx, k, sb, summary, supervision.BootMaxMiB, opts, guard.promptingUI(ui),
 				)
 			} else {
@@ -663,10 +663,12 @@ func runGuardedAttach(
 			}
 			if !interrupted {
 				offerDiskRaiseAfterAttach(ctx, k, sb, opts, guard.promptingUI(ui))
-				// The repair offer raises the run's own limit for later; when
-				// it persisted nothing, keep a growth the supervisor confirmed
-				// by writing the grown value as the memory setting.
-				if outcome.GrownToMiB > 0 && memoryRaise == "" {
+				// A repair offer that persisted a raise already keeps the
+				// session's new limit for a later run; when it persisted
+				// nothing, keep a growth the supervisor confirmed by writing the
+				// grown value as the memory setting. persisted covers a ceiling
+				// raise too: it returns no memory setting but still wrote one.
+				if outcome.GrownToMiB > 0 && !repairPersisted {
 					resourceproposal.OfferPermanentRaise(
 						k, outcome.GrownToMiB, opts, configpaths.Get(), guard.promptingUI(ui),
 					)
@@ -682,12 +684,16 @@ func runGuardedAttach(
 }
 
 // logSupervisorOutcome reports what the memory supervisor did at verbose level,
-// outside the attach's terminal ownership: each confirmed step and the stop
-// reason, so an operator can tell growth from a ceiling, host-reserve, or error
-// stop.
+// outside the attach's terminal ownership: each confirmed step, the stop reason,
+// and whether the host guard applied. The ceiling stop names both the grown-to
+// value and the ceiling, so starting at the ceiling and growing to it read
+// differently.
 func logSupervisorOutcome(outcome autogrow.Outcome, ui termio.Logger) {
 	for _, step := range outcome.Steps {
 		ui.Verbosef("memory auto-grow: %d MiB to %d MiB", step.FromMiB, step.ToMiB)
+	}
+	if outcome.HostUnknown {
+		ui.Verbosef("memory auto-grow grew without the host guard: host memory availability unknown")
 	}
 	switch {
 	case outcome.Err != nil:
@@ -697,7 +703,10 @@ func logSupervisorOutcome(outcome autogrow.Outcome, ui termio.Logger) {
 	case outcome.SkippedByHost:
 		ui.Verbosef("memory auto-grow stopped: the host has no room to grow")
 	case outcome.AtCeiling:
-		ui.Verbosef("memory auto-grow stopped at the ceiling")
+		ui.Verbosef(
+			"memory auto-grow stopped at the ceiling: grew to %d MiB of %d MiB",
+			outcome.GrownToMiB, outcome.CeilingMiB,
+		)
 	}
 }
 

@@ -93,11 +93,12 @@ func detectRun(
 	ui termio.UI,
 ) string {
 	t.Helper()
-	return DetectAndOfferMemoryRaise(
+	raised, _ := DetectAndOfferMemoryRaise(
 		context.Background(), detectKey(), r, marker,
 		MemoryLimits{CurrentMiB: currentMiB, BootMaxMiB: bootMaxMiB, HostAvailableMiB: 0, HostAvailableKnown: false},
 		witnessedHeadroomTrip, options.RunOptions{}, configpaths.Get(), ui,
 	)
+	return raised
 }
 
 // TestDetectAndOfferMemoryRaiseOffersAndPersists pins the primary path: an OOM
@@ -190,7 +191,7 @@ func TestDetectAndOfferMemoryRaiseShadowedExplainsInsteadOfPrompting(t *testing.
 				},
 			}
 
-			if raised := DetectAndOfferMemoryRaise(
+			if raised, persisted := DetectAndOfferMemoryRaise(
 				context.Background(),
 				k,
 				r,
@@ -200,8 +201,8 @@ func TestDetectAndOfferMemoryRaiseShadowedExplainsInsteadOfPrompting(t *testing.
 				options.RunOptions{ExplicitFlags: explicitFlags(tc.flag, memoryKey)},
 				configpaths.Get(),
 				ui,
-			); raised != "" {
-				t.Errorf("raised = %q, want none", raised)
+			); raised != "" || persisted {
+				t.Errorf("raised = %q (persisted %v), want none", raised, persisted)
 			}
 
 			if prompted {
@@ -463,7 +464,7 @@ func TestDetectAndOfferMemoryRaiseWarnsWhenTheHostLacksTheMemory(t *testing.T) {
 				InputFn:             func(string, string) (string, error) { return "8G", nil },
 			}
 
-			raised := DetectAndOfferMemoryRaise(
+			raised, _ := DetectAndOfferMemoryRaise(
 				context.Background(), k, r, nil,
 				MemoryLimits{
 					CurrentMiB:         4096,
@@ -1293,7 +1294,7 @@ func TestDetectAndOfferMemoryRaiseUsesTheConfiguredFallbackWhenMetricsAreUnavail
 		},
 	}
 
-	raised := DetectAndOfferMemoryRaise(
+	raised, _ := DetectAndOfferMemoryRaise(
 		context.Background(), k, r, nil,
 		MemoryLimits{CurrentMiB: 0, FallbackCurrentMiB: 4096, BootMaxMiB: 16384},
 		false, options.RunOptions{}, configpaths.Get(), ui,

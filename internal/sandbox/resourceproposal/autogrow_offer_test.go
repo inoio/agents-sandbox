@@ -112,13 +112,16 @@ func TestPresentMemoryRaiseAtExplicitCeilingRaisesTheCeiling(t *testing.T) {
 		InputFn:             func(_ string, defaultValue string) (string, error) { return defaultValue, nil },
 	}
 
-	persisted := presentMemoryRaise(
+	persisted, persistedAny := presentMemoryRaise(
 		memoryHit(),
 		time.Now(),
 		MemoryLimits{CurrentMiB: 5120, BootMaxMiB: 8192, AutogrowEnabled: true, AutogrowMaxMiB: 5120},
 		k, options.RunOptions{MemoryAutogrowMax: "5120M"}, configpaths.Get(), ui,
 	)
 
+	if !persistedAny {
+		t.Error("persistedAny = false, want true for a persisted ceiling raise")
+	}
 	raw, ok := viperconfig.SettingValue(configpaths.Get(), k.Slug, "memory-autogrow.max")
 	if !ok {
 		t.Fatalf("memory-autogrow.max not written; persisted = %q", persisted)
@@ -234,15 +237,15 @@ func TestPresentMemoryRaiseAtBootMaxExplains(t *testing.T) {
 		},
 	}
 
-	persisted := presentMemoryRaise(
+	persisted, persistedAny := presentMemoryRaise(
 		memoryHit(),
 		time.Now(),
 		MemoryLimits{CurrentMiB: 8192, BootMaxMiB: 8192, AutogrowEnabled: true, AutogrowMaxMiB: 8192},
 		k, options.RunOptions{MemoryAutogrowMax: "8192M"}, configpaths.Get(), ui,
 	)
 
-	if persisted != "" {
-		t.Errorf("presentMemoryRaise = %q, want no write at the boot maximum", persisted)
+	if persisted != "" || persistedAny {
+		t.Errorf("presentMemoryRaise = %q (persisted %v), want no write at the boot maximum", persisted, persistedAny)
 	}
 	if selected {
 		t.Error("prompted for a ceiling no config write could raise")
@@ -276,7 +279,7 @@ func TestPresentMemoryRaiseAtDerivedCeilingRaisesMemory(t *testing.T) {
 		},
 	}
 
-	persisted := presentMemoryRaise(
+	persisted, persistedAny := presentMemoryRaise(
 		memoryHit(),
 		time.Now(),
 		MemoryLimits{
@@ -289,8 +292,8 @@ func TestPresentMemoryRaiseAtDerivedCeilingRaisesMemory(t *testing.T) {
 	if inputDefault != "8G" {
 		t.Errorf("Input default = %q, want the normal 8G memory raise", inputDefault)
 	}
-	if persisted != "8192M" {
-		t.Errorf("presentMemoryRaise = %q, want the persisted memory raise", persisted)
+	if persisted != "8192M" || !persistedAny {
+		t.Errorf("presentMemoryRaise = %q (persisted %v), want the persisted memory raise", persisted, persistedAny)
 	}
 	if ceiling, ok := viperconfig.SettingValue(configpaths.Get(), k.Slug, "memory-autogrow.max"); ok {
 		t.Errorf("memory-autogrow.max = %v written for a derived ceiling", ceiling)
@@ -316,15 +319,15 @@ func TestPresentMemoryRaiseAtExplicitCeilingNonInteractive(t *testing.T) {
 		},
 	}
 
-	persisted := presentMemoryRaise(
+	persisted, persistedAny := presentMemoryRaise(
 		memoryHit(),
 		time.Now(),
 		MemoryLimits{CurrentMiB: 5120, BootMaxMiB: 8192, AutogrowEnabled: true, AutogrowMaxMiB: 5120},
 		k, options.RunOptions{MemoryAutogrowMax: "5120M"}, configpaths.Get(), ui,
 	)
 
-	if persisted != "" {
-		t.Errorf("presentMemoryRaise = %q, want no write", persisted)
+	if persisted != "" || persistedAny {
+		t.Errorf("presentMemoryRaise = %q (persisted %v), want no write", persisted, persistedAny)
 	}
 	if prompted {
 		t.Error("prompted non-interactively")
@@ -361,14 +364,14 @@ func TestPresentMemoryRaiseAtExplicitCeilingDeclineAnswersTheHit(t *testing.T) {
 		SelectFn:            func(string, []termio.Choice, string) (string, error) { return "keep", nil },
 	}
 
-	persisted := presentMemoryRaise(
+	persisted, persistedAny := presentMemoryRaise(
 		memoryHit(), hitAt,
 		MemoryLimits{CurrentMiB: 5120, BootMaxMiB: 8192, AutogrowEnabled: true, AutogrowMaxMiB: 5120},
 		k, options.RunOptions{MemoryAutogrowMax: "5120M"}, configpaths.Get(), ui,
 	)
 
-	if persisted != "" {
-		t.Errorf("presentMemoryRaise = %q, want no write after a decline", persisted)
+	if persisted != "" || persistedAny {
+		t.Errorf("presentMemoryRaise = %q (persisted %v), want no write after a decline", persisted, persistedAny)
 	}
 	if _, ok := viperconfig.SettingValue(configpaths.Get(), k.Slug, autogrowMaxKey); ok {
 		t.Error("memory-autogrow.max written after a decline")
@@ -393,14 +396,14 @@ func TestPresentMemoryRaiseAtExplicitCeilingPromptErrorLeavesHitUnanswered(t *te
 		SelectFn:            func(string, []termio.Choice, string) (string, error) { return "", errors.New("prompt boom") },
 	}
 
-	persisted := presentMemoryRaise(
+	persisted, persistedAny := presentMemoryRaise(
 		memoryHit(), hitAt,
 		MemoryLimits{CurrentMiB: 5120, BootMaxMiB: 8192, AutogrowEnabled: true, AutogrowMaxMiB: 5120},
 		k, options.RunOptions{MemoryAutogrowMax: "5120M"}, configpaths.Get(), ui,
 	)
 
-	if persisted != "" {
-		t.Errorf("presentMemoryRaise = %q, want no write after a prompt error", persisted)
+	if persisted != "" || persistedAny {
+		t.Errorf("presentMemoryRaise = %q (persisted %v), want no write after a prompt error", persisted, persistedAny)
 	}
 	if _, ok := viperconfig.SettingValue(configpaths.Get(), k.Slug, autogrowMaxKey); ok {
 		t.Error("memory-autogrow.max written after a prompt error")
