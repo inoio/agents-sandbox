@@ -11,12 +11,21 @@ This repo's dev VM runs an image built from `.agents-sandbox/Dockerfile`. The la
 
 One stage per component, ordered by dependency:
 
-- `system` — the apt package set and the `fd` symlink. The final stage is `FROM system`, so these are **inherited**, not copied.
+- `system` — the apt package set, the `fd` symlink, and the interactive driver (`tmux`, `python3-pexpect`) for nested sandboxes. The final stage is `FROM system`, so these are **inherited**, not copied.
 - `fetch` — `debian:forky-slim` plus `ca-certificates curl tar xz-utils jq unzip`: the minimal base the tool stages download onto. Kept separate from `system` so a package change does not re-run a tool download.
 - `go` — the Go toolchain (`/usr/local/go`) and the tools it installs (`/usr/local/bin`).
 - `zig` — zig at the stable `/usr/local/zig`, plus the inlined macOS linker stubs.
 - `extras` — gh, ast-grep, plantuml, operator-helper.
 - the final stage — `FROM system`, then one `COPY --from=<stage>` per tool tree.
+
+## Driving nested sandboxes
+
+Nested VM execution needs no image package of its own: `nested-virt` opens `/dev/kvm`, the rootless
+Docker engine is part of the image, and the launcher installs `msb`/`libkrunfw` into its private home.
+The `system` stage supplies the interactive driver for a child VM's full-screen TUI — `tmux` for a
+detached session fed with `send-keys` and read with `capture-pane`, and `python3-pexpect` for scripted
+pty interaction. `script(1)` (util-linux), `socat`, and the tmux terminfo entries (`ncurses-base`)
+already cover the rest, so `ncurses-term` and the Tcl `expect` are not installed.
 
 ## What crosses a `COPY` boundary
 

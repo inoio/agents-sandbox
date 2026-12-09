@@ -34,6 +34,7 @@ Prefer these installed CLI tools over other tools or custom solutions:
 | Inspect a TLS certificate or trust chain   | `openssl` (`s_client`, `x509`)                  |
 | Add an apt key / verify a signature        | `gpg`                                           |
 | Create a Python environment                | `python3 -m venv`                               |
+| Drive a child VM's TUI or script a prompt  | `tmux`, `python3-pexpect`                       |
 | Go: navigate, find references, rename      | `gopls` (`definition`, `references`, `rename`)  |
 | Go: add/remove imports after a move        | `goimports`                                     |
 | Wait for PR/CI checks to finish            | `gh pr checks <n> --watch` / `gh run watch --compact -i 30` |
@@ -131,7 +132,9 @@ unparseable file untouched, uses the default settings, adds a warning to every s
 
 The dev VM is provisioned with `nested-virt: true`, and the launcher opens `/dev/kvm` to the sandbox
 user at boot, so the suites run in-sandbox on a host with nested virtualization. The standing
-`/opt/asb-reuse` root is created by the startup hook.
+`/opt/asb-reuse` root is created by the startup hook. The image also carries `tmux` and
+`python3-pexpect`, so an agent can drive a child sandbox's TUI interactively — the release surface
+sweep's `tmux -L <journey>` pattern — rather than only through the test driver's Go pty.
 
 Run the same targets here as on a host: `make test-msb`, `make test-msb-startup`,
 `make test-msb-journeys`. The nested tuning is not in the targets; it comes from
