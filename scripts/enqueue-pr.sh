@@ -26,7 +26,8 @@
 #
 # Exit status: 0 when every PR is merged or was enqueued (with --stack: merged),
 # 1 when a PR's checks failed, a PR has merge conflicts, was closed, has a base
-# outside the stack, was dropped from the queue, or the enqueue request failed,
+# outside the stack, was dropped from the queue, still has a CHANGES_REQUESTED
+# review decision (or one that cannot be read), or the enqueue request failed,
 # 2 on a usage error.
 
 set -euo pipefail
@@ -83,17 +84,36 @@ refuse_if_conflicted() {
   esac
 }
 
-# The merge queue refuses a PR whose newest review still requests changes, and a
-# dropped entry costs a queue round-trip to learn. Refuse it here instead, naming
-# the review so the fix (resolve the addressed threads, request a re-review) is
-# the next step rather than a queue ejection.
+# The merge queue refuses a PR whose review decision requests changes, and a
+# dropped entry costs a queue round-trip to learn. This is a preflight, not a
+# guarantee the queue will not eject the PR: it stops submission on an observed
+# CHANGES_REQUESTED decision, and on a decision it cannot read, but a decision
+# changed after the read is not covered.
+#
+# It reads GitHub's aggregate reviewDecision, not the newest review: a newer
+# COMMENTED review leaves an older CHANGES_REQUESTED standing. When that is the
+# decision, name the review that still requests changes so the fix (resolve the
+# addressed threads, request a re-review) is the next step. The secondary read
+# is best effort — the decision itself is authoritative.
 refuse_if_changes_requested() {
   local decision
-  decision="$(gh pr view "$pr" --json reviewDecision -q .reviewDecision 2>/dev/null || true)"
-  if [[ "$decision" == "CHANGES_REQUESTED" ]]; then
-    printf 'enqueue-pr: PR #%s has a CHANGES_REQUESTED review; resolve the addressed threads and request a re-review before enqueueing\n' "$pr" >&2
+  if ! decision="$(gh pr view "$pr" --json reviewDecision -q .reviewDecision 2>/dev/null)"; then
+    printf 'enqueue-pr: PR #%s: could not read its review decision; not enqueueing\n' "$pr" >&2
     return 1
   fi
+  if [[ "$decision" != "CHANGES_REQUESTED" ]]; then
+    return 0
+  fi
+  local review
+  review="$(gh pr view "$pr" --json reviews \
+    -q '[.reviews[] | select(.state == "CHANGES_REQUESTED")] | sort_by(.submittedAt) | last | "\(.author.login) at \(.submittedAt)"' \
+    2>/dev/null || true)"
+  if [[ -n "$review" ]]; then
+    printf 'enqueue-pr: PR #%s has a CHANGES_REQUESTED review from %s; resolve the addressed threads and request a re-review before enqueueing\n' "$pr" "$review" >&2
+  else
+    printf 'enqueue-pr: PR #%s has a CHANGES_REQUESTED review; resolve the addressed threads and request a re-review before enqueueing\n' "$pr" >&2
+  fi
+  return 1
 }
 
 # `gh pr checks` exits non-zero both when a check failed and when no checks are

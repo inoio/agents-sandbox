@@ -175,12 +175,32 @@ func TestEnqueuePr(t *testing.T) {
 		assertNotContains(t, "argv", h.argv(), "merge-async")
 	})
 
-	t.Run("a review still requesting changes refuses the enqueue", func(t *testing.T) {
+	t.Run("an unreadable review decision refuses the enqueue", func(t *testing.T) {
 		t.Parallel()
 		h := newEnqueuePrHarness(t)
 
 		result := h.run(
-			`{"state":"OPEN","id":"PR_19","headRefOid":"same-head","reviewDecision":"CHANGES_REQUESTED"}`,
+			`{"state":"OPEN","id":"PR_19","headRefOid":"same-head"}`,
+			nil,
+			map[string]string{"GH_REVIEW_DECISION_EXIT": "1"},
+			"42",
+		)
+
+		assertStatus(t, result, 1)
+		assertContains(t, "stderr", result.Stderr, "could not read its review decision; not enqueueing")
+		assertNotContains(t, "argv", h.argv(), "merge-async")
+	})
+
+	t.Run("a review still requesting changes names it and refuses the enqueue", func(t *testing.T) {
+		t.Parallel()
+		h := newEnqueuePrHarness(t)
+
+		result := h.run(
+			`{"state":"OPEN","id":"PR_19","headRefOid":"same-head","reviewDecision":"CHANGES_REQUESTED",`+
+				`"reviews":[`+
+				`{"author":{"login":"earlier-reviewer"},"state":"CHANGES_REQUESTED","submittedAt":"2026-12-01T09:00:00Z"},`+
+				`{"author":{"login":"coderabbitai[bot]"},"state":"CHANGES_REQUESTED","submittedAt":"2026-12-02T10:00:00Z"},`+
+				`{"author":{"login":"greptile-apps[bot]"},"state":"COMMENTED","submittedAt":"2026-12-03T11:00:00Z"}]}`,
 			nil,
 			nil,
 			"42",
@@ -189,6 +209,30 @@ func TestEnqueuePr(t *testing.T) {
 		assertStatus(t, result, 1)
 		assertContains(t, "stderr", result.Stderr, "CHANGES_REQUESTED")
 		assertContains(t, "stderr", result.Stderr, "request a re-review")
+		// The newest CHANGES_REQUESTED review is named; the newer COMMENTED
+		// review does not supersede the decision.
+		assertContains(t, "stderr", result.Stderr, "coderabbitai[bot] at 2026-12-02T10:00:00Z")
+		assertNotContains(t, "stderr", result.Stderr, "earlier-reviewer")
+		assertContains(t, "argv", h.argv(), "pr view 42 --json reviews")
+		assertNotContains(t, "argv", h.argv(), "merge-async")
+	})
+
+	t.Run("an unnameable requesting review still refuses the enqueue", func(t *testing.T) {
+		t.Parallel()
+		h := newEnqueuePrHarness(t)
+
+		// No reviews array: the secondary lookup fails, but the decision is
+		// authoritative and the generic refusal still stands.
+		result := h.run(
+			`{"state":"OPEN","id":"PR_19","headRefOid":"same-head","reviewDecision":"CHANGES_REQUESTED"}`,
+			nil,
+			nil,
+			"42",
+		)
+
+		assertStatus(t, result, 1)
+		assertContains(t, "stderr", result.Stderr, "has a CHANGES_REQUESTED review;")
+		assertNotContains(t, "stderr", result.Stderr, "review from")
 		assertNotContains(t, "argv", h.argv(), "merge-async")
 	})
 
@@ -593,6 +637,9 @@ func enqueuePrFakeGh(args []string) (handled bool, stdout, stderr string, status
 // GH_PR_VIEW_INDEX counter file), so a case can change the PR's state between
 // probes. The --jq/-q query is applied through the real jq.
 func enqueuePrView(args []string) (string, string, int) {
+	if status := enqueuePrEnvInt("GH_REVIEW_DECISION_EXIT"); status != 0 && requestsJSONField(args, "reviewDecision") {
+		return "", "gh: could not read the review decision\n", status
+	}
 	if after := enqueuePrEnvInt("GH_STATE_CLOSED_AFTER"); after > 0 && requestsJSONField(args, "state") {
 		path := envOption("GH_STATE_READS_FILE")
 		reads := enqueuePrReadCount(path)

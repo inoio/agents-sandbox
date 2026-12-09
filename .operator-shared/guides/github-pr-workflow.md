@@ -23,9 +23,12 @@ through the merge queue, and the two side effects that commonly stall one.
    was stacked on another one**, which is why the script uses the REST call for every PR.
    `scripts/enqueue-pr.sh <n>` does the wait-and-enqueue in one call, and refuses (non-zero) a PR that
    has merge conflicts, since a conflicted PR runs no checks and the queue will eject it. It also refuses
-   a PR whose newest review still requests changes (`reviewDecision: CHANGES_REQUESTED`) — the queue
-   would eject that too — and names the review so the next step is resolving the addressed threads and
-   requesting a re-review. It watches
+   a PR whose aggregate review decision requests changes (`reviewDecision: CHANGES_REQUESTED`), naming
+   the review that still requests changes so the next step is resolving the addressed threads and
+   requesting a re-review. This is a preflight, not a queue guarantee: it stops submission on the
+   decision it reads, and on a decision it cannot read, but a decision changed after the read is not
+   covered. The decision is GitHub's aggregate, not the newest review — a newer `COMMENTED` review does
+   not clear an older `CHANGES_REQUESTED`. It watches
    exactly the required checks (`gh pr checks --required`), so a red advisory check (`codecov/patch`,
    `mutation`, `hermetic`) does not hold an enqueue back — only a required failure or a conflict does.
 3. The queue rebuilds the PR on the current `main` and re-runs the required checks there, so a PR
@@ -50,6 +53,10 @@ exists in the stack, and it has to be rebuilt:
 git rebase --onto <new-lower-tip> <old-lower-tip> <upper-branch>
 git push --force-with-lease=<upper-branch>:<old-upper-tip> origin <upper-branch>
 ```
+
+Required checks are scoped to the head commit: retargeting an upper PR changes its base, not its head, so
+the results observed before the retarget remain the checks GitHub requires for that head. The merge
+queue re-runs them on the rebuilt merge commit and ejects only if that run fails, as for any PR.
 
 Each rebuild spends a reviewer round on the upper PR, so request its review after the final rebase, not
 before. The stacked commits reach `main` through the lower PR's merge, so the upper PR's diff shrinks to
