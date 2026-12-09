@@ -238,12 +238,17 @@ func serveOnlyMessage(a agent.Resolved, port string, deferred bool, stdinWatched
 // runServeOnly prints the connect message and keeps the VM alive, blocking
 // until ctx is done (CTRL-D or SIGINT), without attaching an in-VM TUI. It
 // holds the VM via the activity keeper so the msb idle timeout does not stop it
-// while serving.
+// while serving. The memory supervisor and pressure watcher sample for the whole
+// serve, and the end-of-serve scan offers a raise for a logged OOM and
+// permanence for a confirmed growth.
 func runServeOnly(
 	ctx context.Context,
 	a agent.Resolved,
+	k state.Key,
 	sb msb.Sandbox,
-	ui termio.Logger,
+	opts options.RunOptions,
+	supervision resourceSupervision,
+	ui termio.UI,
 	hostPort int,
 	idleTimeout time.Duration,
 	stdinWatched bool,
@@ -257,7 +262,33 @@ func runServeOnly(
 			ui.Verbosef("vm keepalive touch failed: %v", err)
 		}
 	}()
+
+	// A serve holds the VM with no attach, so the supervisor and the pressure
+	// watcher sample for the whole serve exactly as the attach path does.
+	supervisor := autogrow.Start(ctx, supervision.Resizer, supervisorConfig(opts, supervision.BootMaxMiB), ui)
+	stopPressure := startPressureWatcher(ctx, sb, pressure.DefaultThreshold(), supervisor.Observe)
 	<-ctx.Done()
+
+	// Stop sampling and read the summary while the VM is still alive and before
+	// the lease is released and the VM reaped.
+	summary := stopPressure()
+	outcome := supervisor.Stop()
+	logSupervisorOutcome(outcome, ui)
+	if summary.ReadErr != nil {
+		ui.Verbosef("pressure watcher: metrics read failed: %v", summary.ReadErr)
+	}
+	// The serve ends by cancelling ctx, so the scan must not inherit that
+	// cancellation: it still reads the running VM's log and metrics.
+	scanCtx := context.WithoutCancel(ctx)
+	// The serve observed no headroom trip to attribute, so the zero summary
+	// makes the scan offer only from a logged OOM.
+	scanSummary := pressureSummary{MinHeadroomFraction: 0, Tripped: false, ReadErr: nil}
+	_, repairPersisted := offerMemoryRaiseAfterAttach(
+		scanCtx, k, sb, scanSummary, supervision.BootMaxMiB, opts, ui,
+	)
+	if outcome.GrownToMiB > 0 && !repairPersisted {
+		resourceproposal.OfferPermanentRaise(k, outcome.GrownToMiB, opts, configpaths.Get(), ui)
+	}
 	return ctx.Err()
 }
 
@@ -326,6 +357,7 @@ func Run(ctx context.Context, opts options.RunOptions, mode options.Mode, ui ter
 	defer stopHostOpener()
 
 	if opts.ServeOnly {
+		supervision := resourceSupervision{Resizer: ses.Resizer(), BootMaxMiB: ses.BootMaxMemoryMiB()}
 		return runServeOnlySession(
 			ctx,
 			a,
@@ -337,6 +369,8 @@ func Run(ctx context.Context, opts options.RunOptions, mode options.Mode, ui ter
 			effectiveIdleTimeout(opts.IdleTimeout),
 			ses.ServePortDeferred(),
 			opts.ServeOnlyStdinWatched,
+			opts,
+			supervision,
 		)
 	}
 
@@ -483,8 +517,8 @@ func serveOnlyShouldReap(sessionErr error) bool {
 }
 
 // runServeOnlySession supplies the serve-only payload around the shared client
-// session lifecycle: hold the VM (Touch keepalive) until ctx is done, then
-// report a clean exit.
+// session lifecycle: hold the VM (Touch keepalive) until ctx is done, supervise
+// its memory and scan its OOM log, then report a clean exit.
 //
 // A deferred keep has no reachable serve binding, so nothing is served: it
 // reports the unreachability and returns without taking a client lease or
@@ -503,6 +537,8 @@ func runServeOnlySession(
 	idleTimeout time.Duration,
 	deferred bool,
 	stdinWatched bool,
+	opts options.RunOptions,
+	supervision resourceSupervision,
 ) error {
 	if deferred {
 		ui.Warnf("%s", serveOnlyMessage(a, strconv.Itoa(hostPort), true, stdinWatched))
@@ -518,7 +554,9 @@ func runServeOnlySession(
 		serveOnlyShouldReap,
 		a,
 		func(a agent.Resolved) error {
-			return runServeOnly(ctx, a, sb, ui, hostPort, idleTimeout, stdinWatched)
+			return runServeOnly(
+				ctx, a, k, sb, opts, supervision, ui, hostPort, idleTimeout, stdinWatched,
+			)
 		},
 	)
 	if !serveOnlyShouldReap(sessionErr) {

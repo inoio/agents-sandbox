@@ -299,12 +299,16 @@ func TestServeOnlyMessageOpencode2StatesCredential(t *testing.T) {
 }
 
 func TestRunServeOnlyBlocksUntilCancel(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
 	sb := msbtest.NewMockSandbox(msbtest.SandboxOpts{})
 	ctx, cancel := context.WithCancel(context.Background())
 	got := make(chan error, 1)
 	ui := &termiotest.Mock{}
 	go func() {
-		got <- runServeOnly(ctx, opencodeResolved(t), sb, ui, 4096, options.DefaultVMIdleTimeout, true)
+		got <- runServeOnly(
+			ctx, opencodeResolved(t), state.Key{}, sb, options.RunOptions{}, resourceSupervision{},
+			ui, 4096, options.DefaultVMIdleTimeout, true,
+		)
 	}()
 	cancel()
 	select {
@@ -2169,6 +2173,8 @@ func TestRunServeOnlySessionSkipsReapOnNonCanceledError(t *testing.T) {
 		options.DefaultVMIdleTimeout,
 		false,
 		true,
+		options.RunOptions{},
+		resourceSupervision{},
 	)
 	if !errors.Is(err, context.DeadlineExceeded) {
 		t.Fatalf("runServeOnlySession = %v, want context.DeadlineExceeded", err)
@@ -3137,6 +3143,7 @@ func TestShellPostAttachOffer(t *testing.T) {
 // TestRunServeOnlyPassesIdleTimeoutToKeeper pins that serve-only derives the
 // keeper interval from the configured idle timeout.
 func TestRunServeOnlyPassesIdleTimeoutToKeeper(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
 	got := make(chan time.Duration, 1)
 	orig := keepVMAlive
 	keepVMAlive = func(_ context.Context, _ msb.SandboxActivity, idleTimeout time.Duration) func() error {
@@ -3147,7 +3154,10 @@ func TestRunServeOnlyPassesIdleTimeoutToKeeper(t *testing.T) {
 
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
-	_ = runServeOnly(ctx, opencodeResolved(t), &msbtest.MockSandbox{}, &termiotest.Mock{}, 4096, 90*time.Second, false)
+	_ = runServeOnly(
+		ctx, opencodeResolved(t), state.Key{}, &msbtest.MockSandbox{}, options.RunOptions{},
+		resourceSupervision{}, &termiotest.Mock{}, 4096, 90*time.Second, false,
+	)
 	if d := <-got; d != 90*time.Second {
 		t.Errorf("keeper idle timeout = %v, want 90s", d)
 	}
@@ -3156,6 +3166,7 @@ func TestRunServeOnlyPassesIdleTimeoutToKeeper(t *testing.T) {
 // TestRunServeOnlyLogsKeeperError pins that runServeOnly reports a keeper whose
 // stop func returned an error, so a keepalive that stopped working is visible.
 func TestRunServeOnlyLogsKeeperError(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
 	boom := errors.New("keeper stop boom")
 	orig := keepVMAlive
 	keepVMAlive = func(context.Context, msb.SandboxActivity, time.Duration) func() error {
@@ -3169,7 +3180,10 @@ func TestRunServeOnlyLogsKeeperError(t *testing.T) {
 	if err := runServeOnly(
 		ctx,
 		opencodeResolved(t),
+		state.Key{},
 		&msbtest.MockSandbox{},
+		options.RunOptions{},
+		resourceSupervision{},
 		ui,
 		4096,
 		90*time.Second,

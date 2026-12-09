@@ -981,6 +981,188 @@ func TestAttachInterruptStopsSupervisorAndSkipsPermanence(t *testing.T) {
 	}
 }
 
+// stepGatedResizer records growth requests and holds the wait for a second step
+// until the serve context ends. Waiting for the second request then proves the
+// first step was recorded, and the gated wait keeps the second one unconfirmed,
+// so the test observes the first confirmed growth deterministically.
+type stepGatedResizer struct {
+	*recordingResizer
+}
+
+func (r *stepGatedResizer) WaitForResizeOperations(
+	ctx context.Context,
+	ops []msb.ResizeOperation,
+	timeout time.Duration,
+) ([]msb.ResizeStatus, error) {
+	if len(r.recorded()) >= 2 {
+		<-ctx.Done()
+		return nil, ctx.Err()
+	}
+	return r.recordingResizer.WaitForResizeOperations(ctx, ops, timeout)
+}
+
+// runServeOnlySupervised runs the serve-only body with a tripped sample until
+// the supervisor has requested the wanted number of growth steps, then ends the
+// serve the way a user does (cancelling the context) and waits for it to return.
+func runServeOnlySupervised(
+	t *testing.T,
+	slug string,
+	ui *termiotest.Mock,
+	opts options.RunOptions,
+	sample *msb.Metrics,
+	steps int,
+) *stepGatedResizer {
+	t.Helper()
+	configpathstest.WithMockConfigPaths(t)
+	t.Setenv("AGENTS_SANDBOX_MEMORY", "")
+	t.Setenv("AGENTS_SANDBOX_MEMORY_AUTOGROW_ENABLED", "")
+	k := state.Key{Slug: slug, Agent: "opencode"}
+	seedSessionHomeState(t, k)
+	resizer := &stepGatedResizer{recordingResizer: &recordingResizer{firstCall: make(chan struct{})}}
+	sb := &msbtest.MockSandbox{
+		Name_:               "test-vm",
+		MetricsStreamResult: &oneShotMetricsStream{sample: sample},
+		MetricsResult:       sample,
+		LogsResult:          []msb.LogEntry{sessionOOMLogLine(time.Now())},
+	}
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	done := make(chan error, 1)
+	go func() {
+		done <- runServeOnlySession(
+			ctx,
+			opencodeResolved(t),
+			k,
+			sb,
+			options.NewReapPolicy(true, 5),
+			ui,
+			4096,
+			options.DefaultVMIdleTimeout,
+			false,
+			true,
+			opts,
+			resourceSupervision{Resizer: resizer, BootMaxMiB: 8192},
+		)
+	}()
+	for range 5000 {
+		if len(resizer.recorded()) >= steps {
+			break
+		}
+		time.Sleep(time.Millisecond) //testenv:allow poll until the serve-only supervisor requests its growth steps
+	}
+	reached := len(resizer.recorded()) >= steps
+	cancel()
+	select {
+	case <-done:
+	case <-time.After(5 * time.Second):
+		t.Fatal("serve-only did not return after cancel")
+	}
+	if !reached {
+		t.Fatalf("the serve-only supervisor requested %d growth steps, want %d", len(resizer.recorded()), steps)
+	}
+	return resizer
+}
+
+// TestServeOnlyRunsSupervisorAndLogScan pins the serve-only scope: the same
+// supervisor and pressure watcher the attach runs sample for the whole serve, a
+// tripped sample grows the live target, and the end-of-serve scan offers from
+// the logged OOM.
+func TestServeOnlyRunsSupervisorAndLogScan(t *testing.T) {
+	var selects int
+	ui := &termiotest.Mock{
+		IsInteractiveResult: true,
+		SelectFn:            func(string, []termio.Choice, string) (string, error) { selects++; return "keep", nil },
+	}
+
+	resizer := runServeOnlySupervised(
+		t,
+		"serveonlysupervise",
+		ui,
+		options.RunOptions{Agent: "opencode", Memory: "4G", MemoryAutogrowEnabled: true},
+		&msb.Metrics{MemoryBytes: 3300 << 20, MemoryLimitBytes: 4096 << 20},
+		1,
+	)
+
+	calls := resizer.recorded()
+	if len(calls) != 1 || calls[0].MemoryMiB != 4301 {
+		t.Fatalf("resize calls = %+v, want one 5%% step to 4301 MiB", calls)
+	}
+	if selects != 1 {
+		t.Errorf("Select called %d times, want the logged OOM offered once", selects)
+	}
+}
+
+// TestServeOnlySkipsPromptsWhenNonInteractive pins the serve-only non-interactive
+// contract: the memory hit and the grown limit are reported at verbose level, and
+// neither a raise nor a make-permanent offer prompts or writes config.
+func TestServeOnlySkipsPromptsWhenNonInteractive(t *testing.T) {
+	var selects int
+	ui := &termiotest.Mock{
+		IsInteractiveResult: false,
+		SelectFn:            func(string, []termio.Choice, string) (string, error) { selects++; return "keep", nil },
+		InputFn:             func(prompt, defaultValue string) (string, error) { selects++; return defaultValue, nil },
+	}
+
+	resizer := runServeOnlySupervised(
+		t,
+		"serveonlyquiet",
+		ui,
+		options.RunOptions{Agent: "opencode", Memory: "4G", MemoryAutogrowEnabled: true},
+		&msb.Metrics{MemoryBytes: 4000 << 20, MemoryLimitBytes: 4096 << 20},
+		2,
+	)
+
+	if calls := resizer.recorded(); len(calls) < 1 {
+		t.Fatalf("resize calls = %d, want at least the first growth the permanence path covers", len(calls))
+	}
+	if selects != 0 || len(ui.ConfirmCalls) != 0 {
+		t.Errorf("prompts = %d select/input, %q confirm, want none non-interactively", selects, ui.ConfirmCalls)
+	}
+	for _, key := range []string{"memory", "memory-autogrow.enabled", "memory-autogrow.max"} {
+		if value, ok := viperconfig.SettingValue(configpaths.Get(), "serveonlyquiet", key); ok {
+			t.Errorf("%s = %v written non-interactively, want nothing", key, value)
+		}
+	}
+	if !slices.ContainsFunc(ui.VerboseCalls, func(message string) bool {
+		return strings.Contains(message, "without being made permanent")
+	}) {
+		t.Errorf("verbose calls %q do not report the grown limit stayed unpersisted", ui.VerboseCalls)
+	}
+}
+
+// TestServeOnlyOffersPermanenceAfterGrowth pins the serve-only permanence
+// condition: a confirmed growth whose repair offer persisted nothing is offered
+// as the memory setting for the next launch.
+func TestServeOnlyOffersPermanenceAfterGrowth(t *testing.T) {
+	var selects int
+	ui := &termiotest.Mock{
+		IsInteractiveResult: true,
+		SelectFn:            func(string, []termio.Choice, string) (string, error) { selects++; return "keep", nil },
+		ConfirmResult:       true,
+	}
+
+	runServeOnlySupervised(
+		t,
+		"serveonlypermanent",
+		ui,
+		options.RunOptions{Agent: "opencode", Memory: "4G", MemoryAutogrowEnabled: true},
+		&msb.Metrics{MemoryBytes: 4000 << 20, MemoryLimitBytes: 4096 << 20},
+		2,
+	)
+
+	if selects != 1 {
+		t.Errorf("Select called %d times, want the repair offer declined once", selects)
+	}
+	if len(ui.ConfirmCalls) == 0 {
+		t.Fatal("no make-permanent offer after a confirmed growth the repair offer left unpersisted")
+	}
+	value, ok := viperconfig.SettingValue(configpaths.Get(), "serveonlypermanent", "memory")
+	if !ok || value != "4301M" {
+		t.Errorf("memory = %v (found %v), want the grown 4301M", value, ok)
+	}
+}
+
 // TestSupervisorConfigResolvesFromTheAppliedMemory pins the ceiling basis: an
 // unset memory resolves the launcher's default rather than zero (which would
 // silently disable growth), a zero config is returned when disabled, and an
