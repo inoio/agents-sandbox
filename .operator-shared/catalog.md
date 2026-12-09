@@ -215,7 +215,7 @@
   - Description: TDD plan for the strict automatic config-transfer boundary, including the policy/parser feasibility gate, structural credential identities, dependent writes, and whole-config acceptance.
   - Read If: Executing #849 after the #897 assessment; defining transfer policies or implementing the sanitizer refactor, collision refusal, Apply dependencies, or their operational acceptance tests.
 - `plans/2026-12-03-strict-transfer-task0.md`
-  - Description: Task 0 feasibility record for #849's strict transfer: the opencode2 transfer policy and its parser, with the evidence and the decisions still under review.
+  - Description: Task 0 feasibility record for #849's strict transfer: the settled opencode2 policy, its parser, and the evidence; the exit gate passed 2026-12-09.
   - Read If: Choosing or changing the strict transfer parser; defining or reviewing an opencode2 transfer policy row (`baseURL` paths, provider/model ids and the models.dev snapshot, permission resources on seed vs write-back, `npm`/`plugins` selectors, finite domains, display names); or continuing Task 0 toward its exit gate.
 - `plans/2026-12-06-agent-deprecations.md`
   - Description: TDD plan for #1042 P1-8, P1-9, P1-10: P1-10 shipped in #1050 (advertised lists hide deprecated profiles); P1-8 removed the opencode2 pre-GA beta comparator behind an `AcceptsVersion` guard; P1-9 deprecates `allow_any_host_dangerous` (removal 0.10.0); P1-6 (opencode v1 removal) is deferred to a removal-time plan.
@@ -226,8 +226,9 @@
 - `plans/2026-12-07-msb-prebuild-deadline.md`
   - Description: TDD plan for the msb prebuild's per-image deadline — one shared 30-minute context currently kills the whole cold prebuild when a single slow image outlives it.
   - Read If: Executing or resuming the cold-prebuild deadline fix; changing `test/msb/driver/launcher.go`'s `BuildHarnessImages`, `prepareTimeout`, or `prebuildConcurrency`; diagnosing a cold `make test-msb-cold` that fails with a context deadline while images are still building.
->>>>>>> main
-
+- `plans/2026-12-09-strict-transfer-slice-b.md`
+  - Description: TDD plan for Slice B of #849: the strict transfer document (`configdecode.ParseTransfer`/`Encode`), duplicate/ambiguity refusal in the sanitizer, location-aware credential replacement, and the parser/matrix evidence. The opencode2 policy and enablement are Slice C.
+  - Read If: Executing or resuming the strict transfer parser/serializer work; changing `internal/configdecode/transfer.go`, `readback.Credential.Path`, or the sanitizer's document path; adding the hujson/jsontext dependencies; or deciding how far Slice B reaches into policy.
 ### `research/` - Findings on external tools and services
 
 - `research/msb-base64-secret-substitution.md`

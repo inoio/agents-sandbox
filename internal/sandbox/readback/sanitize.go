@@ -3,6 +3,7 @@ package readback
 import (
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"unicode"
 
@@ -52,12 +53,7 @@ type SanitizeParams struct {
 // known-format document that no longer parses is refused because that escaped
 // form cannot be ruled out.
 func SanitizeConfig(content []byte, params SanitizeParams) (string, bool) {
-	sanitized, ok := substituteCredentialValues(
-		string(content),
-		params.Credentials,
-		params.IndirectionKey,
-		params.AllowedEnvVars,
-	)
+	sanitized, ok := replaceCredentialValues(content, params)
 	if !ok {
 		return "", false
 	}
@@ -68,6 +64,152 @@ func SanitizeConfig(content []byte, params SanitizeParams) (string, bool) {
 		return "", false
 	}
 	return sanitized, true
+}
+
+// replaceCredentialValues rewrites each credential at its classified document
+// location when every credential carries one; otherwise it keeps the text
+// substitution, so a dotenv, a command string, and a native-indirection harness
+// are unchanged.
+func replaceCredentialValues(content []byte, params SanitizeParams) (string, bool) {
+	if canReplaceCredentialPaths(params) {
+		return replaceCredentialPaths(content, params)
+	}
+	return substituteCredentialValues(
+		string(content),
+		params.Credentials,
+		params.IndirectionKey,
+		params.AllowedEnvVars,
+	)
+}
+
+// canReplaceCredentialPaths reports whether every credential names a path into a
+// JSON or YAML document. Native indirection edits the assignment key, which a
+// scalar replacement cannot do, so it keeps the text path.
+func canReplaceCredentialPaths(params SanitizeParams) bool {
+	if len(params.Credentials) == 0 || params.IndirectionKey != "" {
+		return false
+	}
+	format, ok := configdecode.FormatFor(params.Path)
+	if !ok || (format != configdecode.FormatJSON && format != configdecode.FormatYAML) {
+		return false
+	}
+	for _, credential := range params.Credentials {
+		if len(credential.Path) == 0 {
+			return false
+		}
+	}
+	return true
+}
+
+// replaceCredentialPaths parses content once, rewrites the scalar at each
+// credential's path, and encodes the tree. Identical records for one path — the
+// same value and binding reached through two classifications — are coalesced, so
+// only one replacement is attempted. A conflicting record for one path, a path
+// that does not hold the credential's value, a refused document, or an encode
+// failure reports false: the caller refuses the file rather than substitute
+// elsewhere.
+func replaceCredentialPaths(content []byte, params SanitizeParams) (string, bool) {
+	credentials, ok := coalesceCredentialsByPath(params.Credentials)
+	if !ok {
+		return "", false
+	}
+	format, _ := configdecode.FormatFor(params.Path)
+	document, err := configdecode.ParseTransfer(format, content, len(content))
+	if err != nil {
+		return "", false
+	}
+	for _, credential := range credentials {
+		if credential.EnvVar == "" || (params.AllowedEnvVars != nil && !params.AllowedEnvVars[credential.EnvVar]) {
+			return "", false
+		}
+		placeholder := envsecret.PlaceholderFor(credential.EnvVar)
+		if !replaceTransferScalar(document.Root, credential.Path, credential.Value, placeholder) {
+			return "", false
+		}
+	}
+	encoded, err := configdecode.Encode(document)
+	return string(encoded), err == nil
+}
+
+// coalesceCredentialsByPath groups credentials by decoded path. One record per
+// path is kept; a second record for the same path is accepted only when its
+// value and binding match, so repeated classification of one node replaces it
+// once. A path with conflicting records reports false, and the caller refuses.
+func coalesceCredentialsByPath(credentials []Credential) ([]Credential, bool) {
+	coalesced := make([]Credential, 0, len(credentials))
+	indexByPath := make(map[string]int, len(credentials))
+	for _, credential := range credentials {
+		key := credentialPathKey(credential.Path)
+		index, seen := indexByPath[key]
+		if !seen {
+			indexByPath[key] = len(coalesced)
+			coalesced = append(coalesced, credential)
+			continue
+		}
+		if !sameCredentialBinding(coalesced[index], credential) {
+			return nil, false
+		}
+	}
+	return coalesced, true
+}
+
+// credentialPathKey encodes a path unambiguously: a length prefix per segment
+// keeps a segment containing a separator from colliding with another path.
+func credentialPathKey(path []string) string {
+	var builder strings.Builder
+	for _, segment := range path {
+		builder.WriteString(strconv.Itoa(len(segment)))
+		builder.WriteByte(':')
+		builder.WriteString(segment)
+	}
+	return builder.String()
+}
+
+// sameCredentialBinding reports whether two records at one path name the same
+// replacement: the value it holds, the env-var name, and the hosts and header
+// field the credential is scoped by.
+func sameCredentialBinding(a, b Credential) bool {
+	return a.Value == b.Value &&
+		a.EnvVar == b.EnvVar &&
+		a.Field == b.Field &&
+		slices.Equal(a.Hosts, b.Hosts)
+}
+
+// replaceTransferScalar sets the string at path to replacement when it currently
+// holds value. A path segment is a member key in an object or a decimal index in
+// an array; a missing path, a wrong node kind, or a mismatched value reports
+// false.
+func replaceTransferScalar(
+	node *configdecode.TransferValue,
+	path []string,
+	value, replacement string,
+) bool {
+	if len(path) == 0 {
+		if node.Kind != configdecode.TransferString || node.Scalar != value {
+			return false
+		}
+		node.Scalar = replacement
+		return true
+	}
+	switch node.Kind {
+	case configdecode.TransferObject:
+		for index := range node.Members {
+			member := &node.Members[index]
+			if member.Key == path[0] {
+				return replaceTransferScalar(member.Value, path[1:], value, replacement)
+			}
+		}
+	case configdecode.TransferArray:
+		index, err := strconv.Atoi(path[0])
+		if err != nil || index < 0 || index >= len(node.Elements) {
+			return false
+		}
+		return replaceTransferScalar(node.Elements[index], path[1:], value, replacement)
+	case configdecode.TransferString, configdecode.TransferNumber,
+		configdecode.TransferBool, configdecode.TransferNull:
+		return false
+	}
+	return false
 }
 
 // holdsUndeclaredSecretValue reports whether content still holds a non-reference
@@ -89,6 +231,21 @@ func holdsUndeclaredSecretValue(path, content string) bool {
 	// cannot be checked and the file is refused.
 	if format == configdecode.FormatYAML && holdsLaterYAMLDocument(content) {
 		return true
+	}
+	switch format {
+	case configdecode.FormatJSON, configdecode.FormatYAML:
+		if format == configdecode.FormatYAML && yamlStreamIsEmpty(content) {
+			// An empty stream has no document to check; the map decoder below
+			// accepts it, as it did before.
+			break
+		}
+		// A strict transfer parse refuses a duplicate member, trailing data, or
+		// any other ambiguity the ordinary decoder would resolve silently.
+		if _, err := configdecode.ParseTransfer(format, []byte(content), len(content)); err != nil {
+			return true
+		}
+	case configdecode.FormatTOML:
+		// Slice C owns the TOML transfer policy; TOML keeps the map walk below.
 	}
 	decoded, err := configdecode.Decode(format, []byte(content))
 	if err != nil {
@@ -138,6 +295,21 @@ func holdsLaterYAMLDocument(content string) bool {
 		}
 	}
 	return false
+}
+
+// yamlStreamIsEmpty reports whether content holds no YAML document: only blank
+// lines, comments, and document markers. Such a stream decodes to nothing, so
+// there is no document for the strict transfer parse to check; the ordinary
+// decoder accepts it as the empty document.
+func yamlStreamIsEmpty(content string) bool {
+	for _, line := range strings.FieldsFunc(content, isYAMLLineBreak) {
+		trimmed := strings.TrimSpace(line)
+		if trimmed == "" || strings.HasPrefix(trimmed, "#") || yamlDocumentMarker.MatchString(line) {
+			continue
+		}
+		return false
+	}
+	return true
 }
 
 // substituteCredentialValues replaces each credential's value in content. The

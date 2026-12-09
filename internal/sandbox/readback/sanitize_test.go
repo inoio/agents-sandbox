@@ -5,6 +5,8 @@ import (
 	"testing"
 
 	"github.com/stretchr/testify/require"
+
+	"github.com/inoio/agents-sandbox/internal/configdecode"
 )
 
 // TestRetainsCredentialValueUnknownFormat pins the fallback for a path whose
@@ -1032,6 +1034,9 @@ func TestSanitizeConfigRefusesANativeScalarCredential(t *testing.T) {
 		"yaml access token date":   {"config.yaml", "access_token: 2021-01-01\n"},
 		"json api token number":    {"opencode.json", `{"apiToken":84736251}`},
 		"date under a token count": {"config.yaml", "maxTokens: 2021-01-01\n"},
+		// A native YAML timestamp scalar is not representable in the strict
+		// transfer tree, so the whole document is refused, not only a secret key.
+		"date under an ordinary key": {"config.yaml", "model: 2021-01-01\n"},
 	}
 	for name, tc := range refused {
 		if _, ok := SanitizeConfig(
@@ -1043,8 +1048,8 @@ func TestSanitizeConfigRefusesANativeScalarCredential(t *testing.T) {
 	}
 
 	accepted := map[string]struct{ path, content string }{
-		"numeric token count":        {"config.yaml", "max_output_tokens: 4096\n"},
-		"date under an ordinary key": {"config.yaml", "model: 2021-01-01\n"},
+		"numeric token count":               {"config.yaml", "max_output_tokens: 4096\n"},
+		"quoted date under an ordinary key": {"config.yaml", "model: \"2021-01-01\"\n"},
 	}
 	for name, tc := range accepted {
 		if _, ok := SanitizeConfig(
@@ -1256,6 +1261,92 @@ func TestSanitizeConfigRefusesACommentCredentialSpelling(t *testing.T) {
 	}
 }
 
+// TestSanitizeConfigRefusesADuplicateApiKey pins the strict transfer parse: a
+// document that names the same credential twice is ambiguous, so it is refused
+// even when the last member would substitute cleanly. The escaped spelling
+// decodes to the same member name, so it is refused too.
+func TestSanitizeConfigRefusesADuplicateApiKey(t *testing.T) {
+	credentials := []Credential{{EnvVar: "OPENAI_API_KEY", Value: "sk-live-x"}}
+
+	for name, content := range map[string]string{
+		"raw duplicate":     `{"apiKey":"sk-live-x","apiKey":"${OPENAI_API_KEY}"}`,
+		"escaped duplicate": `{"\u0061piKey":"sk-live-x","apiKey":"${OPENAI_API_KEY}"}`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			_, ok := SanitizeConfig([]byte(content), SanitizeParams{
+				Path:                       "opencode.jsonc",
+				Credentials:                credentials,
+				RefuseUndeclaredSecretKeys: true,
+			})
+
+			require.False(t, ok)
+		})
+	}
+}
+
+// TestSanitizeConfigRefusesADuplicateYAMLKey pins the same refusal for YAML: a
+// mapping that names a key twice is ambiguous, so the later member must not win
+// silently.
+func TestSanitizeConfigRefusesADuplicateYAMLKey(t *testing.T) {
+	_, ok := SanitizeConfig([]byte("apiKey: sk-live-x\napiKey: ${OPENAI_API_KEY}\n"), SanitizeParams{
+		Path:                       "config.yaml",
+		Credentials:                []Credential{{EnvVar: "OPENAI_API_KEY", Value: "sk-live-x"}},
+		RefuseUndeclaredSecretKeys: true,
+	})
+
+	require.False(t, ok)
+}
+
+// TestSanitizeConfigRefusesTrailingJSONData pins that a valid document followed
+// by a second value is refused: the ordinary decoder reads only the first and
+// would otherwise drop the rest.
+func TestSanitizeConfigRefusesTrailingJSONData(t *testing.T) {
+	_, ok := SanitizeConfig([]byte(`{"model":"x"}{}`), SanitizeParams{
+		Path:                       "opencode.jsonc",
+		RefuseUndeclaredSecretKeys: true,
+	})
+
+	require.False(t, ok)
+}
+
+// TestSanitizeConfigAcceptsUnambiguousDocuments pins the positive controls for
+// every format: a single unambiguous document with a substitutable credential
+// still transfers and yields its placeholder.
+func TestSanitizeConfigAcceptsUnambiguousDocuments(t *testing.T) {
+	tests := map[string]struct {
+		path    string
+		content string
+	}{
+		"json": {"opencode.jsonc", `{"apiKey":"sk-live-x"}`},
+		"yaml": {"config.yaml", "apiKey: sk-live-x\n"},
+		"toml": {"config.toml", "api_key = \"sk-live-x\"\n"},
+	}
+	for name, test := range tests {
+		t.Run(name, func(t *testing.T) {
+			sanitized, ok := SanitizeConfig([]byte(test.content), SanitizeParams{
+				Path:                       test.path,
+				Credentials:                []Credential{{EnvVar: "OPENAI_API_KEY", Value: "sk-live-x"}},
+				RefuseUndeclaredSecretKeys: true,
+			})
+
+			require.True(t, ok)
+			require.Contains(t, sanitized, "${OPENAI_API_KEY}")
+			require.NotContains(t, sanitized, "sk-live-x")
+		})
+	}
+}
+
+// TestSanitizeConfigStillTransfersTOML pins that TOML keeps the existing path
+// until Slice C owns its transfer policy: a document with no secret transfers.
+func TestSanitizeConfigStillTransfersTOML(t *testing.T) {
+	_, ok := SanitizeConfig([]byte("model = \"gpt-5\"\nsandbox_mode = \"workspace-write\"\n"), SanitizeParams{
+		Path:                       "config.toml",
+		RefuseUndeclaredSecretKeys: true,
+	})
+
+	require.True(t, ok)
+}
+
 // TestSanitizeConfigJudgesQueryParamsAsSecretByDefault pins the guard for a
 // query table (codex's query_params): a parameter under a name no secret rule
 // knows (Azure's sig) refuses the file, a known configuration name does not.
@@ -1274,4 +1365,280 @@ func TestSanitizeConfigJudgesQueryParamsAsSecretByDefault(t *testing.T) {
 			require.Equal(t, test.ok, ok)
 		})
 	}
+}
+
+// TestSanitizeConfigReplacesTheClassifiedNodeInPlace pins document replacement:
+// when a credential carries its decoded path, only that scalar is rewritten and
+// an equal string elsewhere is neither touched nor mistaken for the credential.
+func TestSanitizeConfigReplacesTheClassifiedNodeInPlace(t *testing.T) {
+	const content = `{"provider":{"x":{"options":{"apiKey":"sk-live-x","baseURL":"https://x.example"}}}}`
+
+	sanitized, ok := SanitizeConfig([]byte(content), SanitizeParams{
+		Path: "opencode.jsonc",
+		Credentials: []Credential{{
+			EnvVar: "X_API_KEY",
+			Value:  "sk-live-x",
+			Path:   []string{"provider", "x", "options", "apiKey"},
+		}},
+	})
+
+	require.True(t, ok)
+	require.Contains(t, sanitized, `"apiKey": "${X_API_KEY}"`)
+	require.NotContains(t, sanitized, "sk-live-x")
+	require.Contains(t, sanitized, "https://x.example")
+}
+
+// TestSanitizeConfigCoalescesAnIdenticalCredentialPath pins that the same node
+// classified twice — an options object that names its provider is also visited
+// as a provider entry — is replaced once instead of failing the original-value
+// check after the first replacement.
+func TestSanitizeConfigCoalescesAnIdenticalCredentialPath(t *testing.T) {
+	const content = `{"provider":{"openai":{"options":{"provider":"openai","apiKey":"sk-x","baseURL":"https://api.openai.com"}}}}`
+
+	credentials := InlineCredentialsIn("opencode.jsonc", []byte(content))
+	require.Len(t, credentials, 2, "the options object is classified as a second entry")
+
+	sanitized, ok := SanitizeConfig([]byte(content), SanitizeParams{
+		Path:        "opencode.jsonc",
+		Credentials: credentials,
+	})
+
+	require.True(t, ok)
+	require.Equal(t, 1, strings.Count(sanitized, "${OPENAI_API_KEY}"))
+	require.NotContains(t, sanitized, "sk-x")
+}
+
+// TestSanitizeConfigRefusesConflictingCredentialPaths pins that two records at
+// one path with different bindings cannot be coalesced: the file is refused
+// rather than one binding silently winning.
+func TestSanitizeConfigRefusesConflictingCredentialPaths(t *testing.T) {
+	const path = "opencode.jsonc"
+	sanitized, ok := SanitizeConfig([]byte(`{"provider":{"x":{"options":{"apiKey":"sk-x"}}}}`), SanitizeParams{
+		Path: path,
+		Credentials: []Credential{
+			{EnvVar: "X_API_KEY", Value: "sk-x", Path: []string{"provider", "x", "options", "apiKey"}},
+			{EnvVar: "Y_API_KEY", Value: "sk-x", Path: []string{"provider", "x", "options", "apiKey"}},
+		},
+	})
+
+	require.False(t, ok)
+	require.Empty(t, sanitized)
+}
+
+// TestSanitizeConfigPreservesYAMLNumericTags pins that re-serializing a YAML
+// document to replace an unrelated credential leaves a numeric tag's decoded
+// value unchanged: `!!float` stays a float and `0x1E` stays the integer 30.
+func TestSanitizeConfigPreservesYAMLNumericTags(t *testing.T) {
+	const content = "apiKey: sk-x\nn: !!float 9007199254740993\nh: 0x1E\n"
+
+	sanitized, ok := SanitizeConfig([]byte(content), SanitizeParams{
+		Path:        "config.yaml",
+		Credentials: []Credential{{EnvVar: "API_KEY", Value: "sk-x", Path: []string{"apiKey"}}},
+	})
+	require.True(t, ok)
+	require.NotContains(t, sanitized, "sk-x")
+
+	decoded, err := configdecode.Decode(configdecode.FormatYAML, []byte(sanitized))
+	require.NoError(t, err)
+	require.InDelta(t, 9007199254740992.0, decoded["n"], 0)
+	require.Equal(t, 30, decoded["h"])
+}
+
+// TestSanitizeConfigReplacesOnlyTheClassifiedNode pins that an equal value at an
+// unrelated location is not rewritten: the value-remains check refuses the
+// candidate instead, so the caller never copies an ambiguous file.
+func TestSanitizeConfigReplacesOnlyTheClassifiedNode(t *testing.T) {
+	const content = `{"provider":{"x":{"options":{"apiKey":"sk-live-x"}}},"note":"sk-live-x"}`
+
+	_, ok := SanitizeConfig([]byte(content), SanitizeParams{
+		Path: "opencode.jsonc",
+		Credentials: []Credential{{
+			EnvVar: "X_API_KEY",
+			Value:  "sk-live-x",
+			Path:   []string{"provider", "x", "options", "apiKey"},
+		}},
+		AllCredentials: []Credential{{EnvVar: "X_API_KEY", Value: "sk-live-x"}},
+	})
+
+	require.False(t, ok)
+}
+
+// TestSanitizeConfigKeepsMemberOrderAfterReplacement pins that the encoded
+// document preserves the order of its members.
+func TestSanitizeConfigKeepsMemberOrderAfterReplacement(t *testing.T) {
+	const content = `{"zeta":"z","provider":{"x":{"options":{"apiKey":"sk-live-x","baseURL":"u"}}},"alpha":"a"}`
+
+	sanitized, ok := SanitizeConfig([]byte(content), SanitizeParams{
+		Path: "opencode.jsonc",
+		Credentials: []Credential{{
+			EnvVar: "X_API_KEY",
+			Value:  "sk-live-x",
+			Path:   []string{"provider", "x", "options", "apiKey"},
+		}},
+	})
+
+	require.True(t, ok)
+	previous := -1
+	for _, member := range []string{`"zeta"`, `"provider"`, `"x"`, `"options"`, `"apiKey"`, `"baseURL"`, `"alpha"`} {
+		index := strings.Index(sanitized, member)
+		require.Greaterf(t, index, previous, "%s keeps its position", member)
+		previous = index
+	}
+}
+
+// TestSanitizeConfigFallsBackToTextWithoutAPath pins the pre-slice behaviour: a
+// credential that came from a non-config classifier has no path, so it is still
+// substituted by text.
+func TestSanitizeConfigFallsBackToTextWithoutAPath(t *testing.T) {
+	sanitized, ok := SanitizeConfig([]byte(`{"apiKey":"sk-live-x"}`), SanitizeParams{
+		Path:        "opencode.jsonc",
+		Credentials: []Credential{{EnvVar: "OPENAI_API_KEY", Value: "sk-live-x"}},
+	})
+
+	require.True(t, ok)
+	require.Contains(t, sanitized, "${OPENAI_API_KEY}")
+	require.NotContains(t, sanitized, "sk-live-x")
+}
+
+// TestSanitizeConfigFallsBackToNativeIndirection pins that a harness with a
+// native indirection key keeps the text rewrite even when the credential has a
+// path: native indirection edits the key, so document replacement cannot.
+func TestSanitizeConfigFallsBackToNativeIndirection(t *testing.T) {
+	sanitized, ok := SanitizeConfig([]byte(`{"apiKey":"sk-live-x"}`), SanitizeParams{
+		Path: "opencode.jsonc",
+		Credentials: []Credential{{
+			EnvVar: "X_API_KEY",
+			Value:  "sk-live-x",
+			Path:   []string{"apiKey"},
+		}},
+		IndirectionKey: "apiKeyEnv",
+	})
+
+	require.True(t, ok)
+	require.Contains(t, sanitized, "apiKeyEnv")
+	require.Contains(t, sanitized, "X_API_KEY")
+	require.NotContains(t, sanitized, "sk-live-x")
+}
+
+// TestCanReplaceCredentialPaths pins every condition that sends a credential to
+// the text fallback: no credentials, native indirection, an unknown or
+// non-JSON/YAML format, and a credential with no decoded path.
+func TestCanReplaceCredentialPaths(t *testing.T) {
+	withPath := Credential{EnvVar: "X_API_KEY", Value: "sk-x", Path: []string{"apiKey"}}
+	withoutPath := Credential{EnvVar: "X_API_KEY", Value: "sk-x"}
+
+	for _, test := range []struct {
+		name   string
+		params SanitizeParams
+		want   bool
+	}{
+		{"no credentials", SanitizeParams{Path: "opencode.jsonc"}, false},
+		{"native indirection", SanitizeParams{Path: "opencode.jsonc", Credentials: []Credential{withPath}, IndirectionKey: "apiKeyEnv"}, false},
+		{"unknown format", SanitizeParams{Path: "notes.txt", Credentials: []Credential{withPath}}, false},
+		{"toml", SanitizeParams{Path: "config.toml", Credentials: []Credential{withPath}}, false},
+		{"empty path", SanitizeParams{Path: "opencode.jsonc", Credentials: []Credential{withoutPath}}, false},
+		{"json", SanitizeParams{Path: "opencode.jsonc", Credentials: []Credential{withPath}}, true},
+		{"yaml", SanitizeParams{Path: "config.yaml", Credentials: []Credential{withPath}}, true},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			require.Equal(t, test.want, canReplaceCredentialPaths(test.params))
+		})
+	}
+}
+
+// TestSanitizeConfigPathReplacementRefusesUnusableCredentials pins the refusal
+// branches before the parse: an unparseable document, a missing path, a
+// credential with no env-var name, and a name the caller does not allow.
+func TestSanitizeConfigPathReplacementRefusesUnusableCredentials(t *testing.T) {
+	credential := Credential{EnvVar: "X_API_KEY", Value: "sk-x", Path: []string{"apiKey"}}
+	for name, test := range map[string]struct {
+		content string
+		params  SanitizeParams
+	}{
+		"unparseable document": {
+			content: `{"apiKey":`,
+			params:  SanitizeParams{Path: "opencode.jsonc", Credentials: []Credential{credential}},
+		},
+		"missing path": {
+			content: `{"apiKey":"sk-x"}`,
+			params: SanitizeParams{Path: "opencode.jsonc", Credentials: []Credential{{
+				EnvVar: "X_API_KEY", Value: "sk-x", Path: []string{"nested", "apiKey"},
+			}}},
+		},
+		"mismatched value": {
+			content: `{"apiKey":"other"}`,
+			params:  SanitizeParams{Path: "opencode.jsonc", Credentials: []Credential{credential}},
+		},
+		"no env var": {
+			content: `{"apiKey":"sk-x"}`,
+			params: SanitizeParams{Path: "opencode.jsonc", Credentials: []Credential{{
+				Value: "sk-x", Path: []string{"apiKey"},
+			}}},
+		},
+		"disallowed env var": {
+			content: `{"apiKey":"sk-x"}`,
+			params: SanitizeParams{
+				Path:           "opencode.jsonc",
+				Credentials:    []Credential{credential},
+				AllowedEnvVars: map[string]bool{"OTHER_API_KEY": true},
+			},
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			sanitized, ok := SanitizeConfig([]byte(test.content), test.params)
+			require.False(t, ok)
+			require.Empty(t, sanitized)
+		})
+	}
+}
+
+// TestYAMLStreamIsEmptyReportsContent pins that a stream holding a document is
+// not reported empty.
+func TestYAMLStreamIsEmptyReportsContent(t *testing.T) {
+	require.True(t, yamlStreamIsEmpty("# comment\n---\n"))
+	require.False(t, yamlStreamIsEmpty("a: 1\n"))
+}
+
+// TestSanitizeConfigReplacesACredentialInsideAnArray pins the array path walk:
+// a decimal index selects the element, and a non-numeric or out-of-range index
+// refuses the file.
+func TestSanitizeConfigReplacesACredentialInsideAnArray(t *testing.T) {
+	const content = `{"list":[{"apiKey":"sk-x"}]}`
+	credential := func(index string) Credential {
+		return Credential{EnvVar: "X_API_KEY", Value: "sk-x", Path: []string{"list", index, "apiKey"}}
+	}
+
+	sanitized, ok := SanitizeConfig([]byte(content), SanitizeParams{
+		Path:        "opencode.jsonc",
+		Credentials: []Credential{credential("0")},
+	})
+	require.True(t, ok)
+	require.Equal(t, 1, strings.Count(sanitized, "${X_API_KEY}"))
+
+	for _, index := range []string{"x", "5", "-1"} {
+		refused, ok := SanitizeConfig([]byte(content), SanitizeParams{
+			Path:        "opencode.jsonc",
+			Credentials: []Credential{credential(index)},
+		})
+		require.False(t, ok, "index %q", index)
+		require.Empty(t, refused)
+	}
+}
+
+// TestSanitizeConfigRefusesAPathBelowAScalar pins that a scalar reached before
+// the path ends cannot be descended into.
+func TestSanitizeConfigRefusesAPathBelowAScalar(t *testing.T) {
+	_, ok := SanitizeConfig([]byte(`{"apiKey":"sk-x"}`), SanitizeParams{
+		Path: "opencode.jsonc",
+		Credentials: []Credential{{
+			EnvVar: "X_API_KEY", Value: "sk-x", Path: []string{"apiKey", "child"},
+		}},
+	})
+	require.False(t, ok)
+}
+
+// TestHoldsUndeclaredSecretValueRefusesAnUndecodableTOML pins the decoder-error
+// branch for a format the strict transfer parse does not cover.
+func TestHoldsUndeclaredSecretValueRefusesAnUndecodableTOML(t *testing.T) {
+	require.True(t, holdsUndeclaredSecretValue("config.toml", "not = toml ["))
 }

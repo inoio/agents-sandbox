@@ -47,8 +47,11 @@ Before the menu, agents-sandbox shows one consent sentence:
 
 Either learning choice runs the session described on this page. "Learn from my host setup" copies your host config as
 placeholders, never credentials it recognises. A file that still holds something that looks like a credential it
-cannot replace (a header value, a URL with a password, a token in a command or a comment, or an unknown entry in an
-`env` or `headers` table) is left out whole.
+cannot replace (a header value, a URL with a password, a token in a command, or an unknown entry in an `env` or
+`headers` table) is left out whole. So is a file automatic transfer cannot read unambiguously: one with a duplicate
+key, trailing data, a second YAML document, or JSON5-only syntax. Ordinary config loading still accepts JSON5;
+automatic transfer does not. When the copy replaces a credential at its location, it re-serializes the JSON or YAML
+document: member and element order survive, but comments and the original formatting do not.
 
 It also copies the agent's instruction files, such as `CLAUDE.md`, `AGENTS.md`, and the `skills/`, `commands/`, and
 `prompts/` trees, up to 200 files and 2 MiB. Only Markdown is copied: a skill with scripts or other assets is skipped
@@ -115,7 +118,10 @@ so every clone of it shares the same settings. It proposes:
 - a managed copy of each agent config file the session created or changed that the launcher merges, written to the same
   per-slug user config with each static secret value replaced by a placeholder. The value itself goes to
   `env.secret.yaml`; a file that holds only a sign-in, a credential the launcher cannot attribute to a destination, a
-  value that looks like a credential it cannot replace, or more than one YAML document, stays in the sandbox.
+  value that looks like a credential it cannot replace, or a document automatic transfer cannot read unambiguously,
+  stays in the sandbox. That last case covers a duplicate key, trailing data, a second YAML document, and JSON5-only
+  syntax; ordinary config loading still accepts JSON5. A JSON or YAML copy is re-serialized when its credential is
+  replaced: member and element order survive, comments do not.
 
 It never removes a setting you wrote or adds an unobserved destination: the proposed allow set is your current set plus
 destinations with a successful response or a named CONNECT tunnel the proxy accepted, and a denied destination is

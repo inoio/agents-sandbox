@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"slices"
 	"sort"
+	"strconv"
 	"strings"
 	"unicode"
 
@@ -46,6 +47,11 @@ type Credential struct {
 	Field  string   // header-field hint, optional
 	Hosts  []string // endpoints named for the entry, optional
 	Value  string   // static only; never in a Manifest
+	// Path is the decoded key path from the document root to the classified
+	// value, so a sanitizer can replace it in place. It is empty for a
+	// credential that does not come from a config document (a dotenv, a login
+	// store, a text probe).
+	Path []string
 }
 
 // ReadBack is the result of reading one agent's home back: the declared config
@@ -206,30 +212,34 @@ func configEndpointHosts(home string, manifest Manifest) map[string][]string {
 // "model.provider"). A node that merely carries an endpoint under some other key
 // (an MCP server's "url", a tool's "endpoint") is not a provider entry, so an
 // unrecognised shape is never a guess. It factors the traversal the endpoint
-// walk uses, so both walks agree on what a provider entry is.
-func walkProviderEntries(node any, visit func(entry map[string]any, provider string)) {
-	walkProviderNode(node, "", "", false, visit)
+// walk uses, so both walks agree on what a provider entry is. path is the
+// decoded key path from the document root to the entry; visit receives it so a
+// classified credential can record its exact location.
+func walkProviderEntries(node any, visit func(entry map[string]any, provider string, path []string)) {
+	walkProviderNode(node, "", "", nil, false, visit)
 }
 
 // walkProviderNode is walkProviderEntries' recursion. key is the node's key in
 // its parent; entryKey is the provider id the node's enclosing provider
-// container gives it, or "" outside a container. inModelCatalog is set once the
-// walk enters a model catalog (see isModelCatalog): such a node is never a
-// provider entry, even when it names a provider explicitly, and its keys are
-// never a provider container. The child keys are visited in sorted order, so the
-// whole traversal — and therefore the credentials it yields — does not depend on
-// map iteration order.
+// container gives it, or "" outside a container. path is the decoded key path
+// from the document root to the node, an array element contributing its decimal
+// index. inModelCatalog is set once the walk enters a model catalog (see
+// isModelCatalog): such a node is never a provider entry, even when it names a
+// provider explicitly, and its keys are never a provider container. The child
+// keys are visited in sorted order, so the whole traversal — and therefore the
+// credentials it yields — does not depend on map iteration order.
 func walkProviderNode(
 	node any,
 	key, entryKey string,
+	path []string,
 	inModelCatalog bool,
-	visit func(entry map[string]any, provider string),
+	visit func(entry map[string]any, provider string, path []string),
 ) {
 	switch typed := node.(type) {
 	case map[string]any:
 		if !inModelCatalog {
 			if provider, ok := providerNamedByEntry(typed, entryKey); ok {
-				visit(typed, provider)
+				visit(typed, provider, path)
 			}
 		}
 		container := !inModelCatalog && isProviderContainer(key)
@@ -239,13 +249,29 @@ func walkProviderNode(
 			if container {
 				childEntryKey = childKey
 			}
-			walkProviderNode(child, childKey, childEntryKey, inModelCatalog || isModelCatalog(childKey, child), visit)
+			walkProviderNode(
+				child,
+				childKey,
+				childEntryKey,
+				appendPathSegment(path, childKey),
+				inModelCatalog || isModelCatalog(childKey, child),
+				visit,
+			)
 		}
 	case []any:
-		for _, child := range typed {
-			walkProviderNode(child, "", "", inModelCatalog, visit)
+		for index, child := range typed {
+			walkProviderNode(child, "", "", appendPathSegment(path, strconv.Itoa(index)), inModelCatalog, visit)
 		}
 	}
+}
+
+// appendPathSegment returns a new path with segment appended, never aliasing the
+// parent's backing array.
+func appendPathSegment(path []string, segment string) []string {
+	result := make([]string, len(path)+1)
+	copy(result, path)
+	result[len(path)] = segment
+	return result
 }
 
 // collectEndpointHosts records, per provider a decoded config document names,
@@ -253,7 +279,7 @@ func walkProviderNode(
 // provider but declares no endpoint adds nothing: the hosts map never carries an
 // empty provider key.
 func collectEndpointHosts(node any, hostsByProvider map[string][]string) {
-	walkProviderEntries(node, func(entry map[string]any, provider string) {
+	walkProviderEntries(node, func(entry map[string]any, provider string, _ []string) {
 		hosts := entryEndpointHosts(entry)
 		if len(hosts) == 0 {
 			return
@@ -610,8 +636,8 @@ func InlineCredentialsIn(source string, data []byte) []Credential {
 		return nil
 	}
 	var credentials []Credential
-	walkProviderEntries(document, func(providerEntry map[string]any, provider string) {
-		credentials = append(credentials, entryCredentials(providerEntry, provider, source)...)
+	walkProviderEntries(document, func(providerEntry map[string]any, provider string, path []string) {
+		credentials = append(credentials, entryCredentials(providerEntry, provider, path, source)...)
 	})
 	return credentials
 }
@@ -647,15 +673,23 @@ func configInlineCredentials(home string, manifest Manifest) []Credential {
 // The keys are visited in sorted order, so the output does not depend on map
 // iteration order. provider is the entry's raw provider token: Credential.Provider
 // takes the normalized form (the endpoint-map key), while a derived env-var name
-// keeps the token's word boundaries.
-func entryCredentials(entry map[string]any, provider, source string) []Credential {
+// keeps the token's word boundaries. path is the entry's decoded location, which
+// each credential extends by its own key, options.<key>, or env.<key>.
+func entryCredentials(entry map[string]any, provider string, path []string, source string) []Credential {
 	hosts := entryEndpointHosts(entry)
 	normalizedProvider := normalizeToken(provider)
-	credentials := inlineKeyCredentials(entry, provider, normalizedProvider, source, hosts)
+	credentials := inlineKeyCredentials(entry, provider, normalizedProvider, path, source, hosts)
 	if options, ok := entry["options"].(map[string]any); ok {
 		credentials = append(
 			credentials,
-			inlineKeyCredentials(options, provider, normalizedProvider, source, hosts)...,
+			inlineKeyCredentials(
+				options,
+				provider,
+				normalizedProvider,
+				appendPathSegment(path, "options"),
+				source,
+				hosts,
+			)...,
 		)
 	}
 	env, _ := entry["env"].(map[string]any)
@@ -673,6 +707,7 @@ func entryCredentials(entry map[string]any, provider, source string) []Credentia
 				EnvVar: key,
 				Hosts:  hosts,
 				Value:  value,
+				Path:   appendPathSegment(appendPathSegment(path, "env"), key),
 			})
 		}
 	}
@@ -681,10 +716,13 @@ func entryCredentials(entry map[string]any, provider, source string) []Credentia
 
 // inlineKeyCredentials returns the credentials an entry's (or its "options"
 // object's) own credential keys hold. The keys are visited in sorted order, so
-// the output does not depend on map iteration order.
+// the output does not depend on map iteration order. path is the node's decoded
+// location, which a credential extends by its own key.
 func inlineKeyCredentials(
 	node map[string]any,
-	provider, normalizedProvider, source string,
+	provider, normalizedProvider string,
+	path []string,
+	source string,
 	hosts []string,
 ) []Credential {
 	var credentials []Credential
@@ -700,6 +738,7 @@ func inlineKeyCredentials(
 				EnvVar:   derivedEnvVarName(provider),
 				Hosts:    hosts,
 				Value:    value,
+				Path:     appendPathSegment(path, key),
 			})
 		}
 	}
