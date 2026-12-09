@@ -332,6 +332,27 @@ func TestLayerSettingOwnerSkipsPartiallyParsedLayer(t *testing.T) {
 	}
 }
 
+// TestSettingValueReadsTheOwnerLayer pins that the re-read returns the value of
+// the highest-precedence file layer that sets the key, and reports a missing key
+// as not found rather than a zero value.
+func TestSettingValueReadsTheOwnerLayer(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	cp := configpaths.Get()
+	testutil.WriteYAML(t, cp.UserConfigDir(), "config.yaml", map[string]any{"memory": "8G"})
+	testutil.WriteYAML(t, cp.ProjectConfigDir(), "config.yaml", map[string]any{"memory": "12G"})
+
+	value, ok := SettingValue(configpaths.Get(), settingSlug, "memory")
+	if !ok {
+		t.Fatal("SettingValue reported no value, want the project layer's")
+	}
+	if value != "12G" {
+		t.Errorf("SettingValue(memory) = %v, want 12G", value)
+	}
+	if value, ok := SettingValue(configpaths.Get(), settingSlug, "cpus"); ok {
+		t.Errorf("SettingValue(cpus) = %v, true; want not found", value)
+	}
+}
+
 // TestWriteSettingCreatesConfigFile pins that an empty directory gains a
 // config.yaml the resolver reads back.
 func TestWriteSettingCreatesConfigFile(t *testing.T) {

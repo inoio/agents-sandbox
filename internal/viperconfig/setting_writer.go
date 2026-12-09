@@ -51,43 +51,65 @@ func LayerSettingOwner(paths configpaths.ConfigPaths, slug, key string) (string,
 	return "", false
 }
 
+// SettingValue returns the value the highest-precedence file layer that sets key
+// holds, or ok=false when no file layer sets it. A layer whose file cannot be
+// read or parsed is skipped, so one broken file cannot abort the resolution.
+func SettingValue(paths configpaths.ConfigPaths, slug, key string) (any, bool) {
+	layers := ConfigLayers(paths, slug)
+	// ConfigLayers is lowest to highest precedence; walk it backwards so the
+	// first match is the highest-precedence owner.
+	for _, layer := range slices.Backward(layers) {
+		if value, ok := layerValue(layer.Path, key); ok {
+			return value, true
+		}
+	}
+	return nil, false
+}
+
 // layerSetsKey reports whether the config file in dir resolves key, in whatever
-// format that file uses. An absent, unreadable, or unparseable file reports
-// false.
+// format that file uses.
 func layerSetsKey(dir, key string) bool {
+	_, ok := layerValue(dir, key)
+	return ok
+}
+
+// layerValue returns the value the config file in dir holds for key, in
+// whatever format that file uses. An absent, unreadable, or unparseable file
+// reports not found.
+func layerValue(dir, key string) (any, bool) {
 	path, _, ok, _ := configdecode.FindFile(dir)
 	// gomutants:disable-next-line BRANCH_IF reason="without a config file the empty path fails configread's open and the next guard returns false, so the body is redundant"
 	if !ok {
-		return false
+		return nil, false
 	}
 	values, err := configdecode.DecodeFile(path, "launcher config")
 	// A parse error must discard the values: the decoders fill earlier keys
 	// before a later error, so the partial map can still hold the key.
 	if err != nil {
-		return false
+		return nil, false
 	}
-	return mapSetsKey(values, key)
+	return mapValue(values, key)
 }
 
-// mapSetsKey reports whether the dotted key is present in values, descending
-// through nested mappings. Keys are matched case-insensitively because viper
-// resolves config keys that way, so a document spelling `Memory:` sets the
-// effective `memory` key.
-func mapSetsKey(values map[string]any, key string) bool {
+// mapValue returns the value stored at the dotted key, descending through
+// nested mappings. Keys are matched case-insensitively because viper resolves
+// config keys that way, so a document spelling `Memory:` sets the effective
+// `memory` key.
+func mapValue(values map[string]any, key string) (any, bool) {
 	var current any = values
 	for segment := range strings.SplitSeq(key, ".") {
 		mapping, ok := current.(map[string]any)
 		// gomutants:disable-next-line BRANCH_IF reason="a non-mapping yields a nil mapping, and lookupKeyFold on a nil map returns ok=false at the next guard"
 		if !ok {
-			return false
+			return nil, false
 		}
 		value, ok := lookupKeyFold(mapping, segment)
 		if !ok {
-			return false
+			return nil, false
 		}
 		current = value
 	}
-	return true
+	return current, true
 }
 
 // lookupKeyFold returns the value stored under key, matching the key the way

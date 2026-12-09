@@ -8,6 +8,8 @@ import (
 	"strings"
 	"testing"
 
+	"go.yaml.in/yaml/v4"
+
 	"github.com/inoio/agents-sandbox/internal/configpaths"
 	"github.com/inoio/agents-sandbox/internal/configpaths/configpathstest"
 	"github.com/inoio/agents-sandbox/internal/projecttrust"
@@ -504,6 +506,37 @@ func TestPersistSettingOverwritesDifferentlyCasedOwnerKey(t *testing.T) {
 	}
 	if got := resolveMemory(t, testSlug); got != "6144M" {
 		t.Errorf("resolved memory = %q; want 6144M (the project `Memory:` replaced)", got)
+	}
+}
+
+// TestPersistSettingWritesBool pins that the write path carries a non-string
+// value: a bool setting is stored as a YAML boolean, not a quoted string.
+func TestPersistSettingWritesBool(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	testutil.UnsetEnv(t, "AGENTS_SANDBOX_MEMORY_AUTO_GROW_ENABLED")
+	cp := configpaths.Get()
+
+	dir, err := PersistSetting(cp, testSlug, testCheckoutSlug, "memory-autogrow.enabled", true, false)
+	if err != nil {
+		t.Fatalf("PersistSetting: %v", err)
+	}
+	if dir != cp.UserSlugConfigDir(testSlug) {
+		t.Errorf("dir = %q; want the per-slug user config dir %q", dir, cp.UserSlugConfigDir(testSlug))
+	}
+	data, err := os.ReadFile(filepath.Join(dir, "config.yaml"))
+	if err != nil {
+		t.Fatalf("read config: %v", err)
+	}
+	var parsed map[string]any
+	if err := yaml.Unmarshal(data, &parsed); err != nil {
+		t.Fatalf("parse config: %v", err)
+	}
+	autogrow, ok := parsed["memory-autogrow"].(map[string]any)
+	if !ok {
+		t.Fatalf("memory-autogrow is %T, want a mapping", parsed["memory-autogrow"])
+	}
+	if enabled, ok := autogrow["enabled"].(bool); !ok || !enabled {
+		t.Errorf("memory-autogrow.enabled = %v (%T), want the boolean true", autogrow["enabled"], autogrow["enabled"])
 	}
 }
 

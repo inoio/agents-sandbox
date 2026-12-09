@@ -167,7 +167,8 @@ func formatMiB(mib uint32) string {
 // approval cannot be recorded, nothing is written.
 func PersistSetting(
 	paths configpaths.ConfigPaths,
-	slug, checkoutSlug, key, value string,
+	slug, checkoutSlug, key string,
+	value any,
 	setByFlag bool,
 ) (string, error) {
 	if source, shadowed := ShadowSource(key, setByFlag); shadowed {
@@ -192,7 +193,7 @@ func PersistSetting(
 // writeApprovedProjectSetting extends the checkout's project config approval by
 // key and then writes it to the project config in dir, restoring the previous
 // approval when the write fails.
-func writeApprovedProjectSetting(dir, checkoutSlug, key, value string) error {
+func writeApprovedProjectSetting(dir, checkoutSlug, key string, value any) error {
 	restoreApproval, err := projecttrust.ApproveSettingWrite(checkoutSlug, key, value)
 	if err != nil {
 		return err
