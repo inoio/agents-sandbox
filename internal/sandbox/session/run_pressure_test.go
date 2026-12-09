@@ -6,12 +6,14 @@ import (
 	"fmt"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
 	"github.com/inoio/agents-sandbox/internal/configpaths"
 	"github.com/inoio/agents-sandbox/internal/configpaths/configpathstest"
 	"github.com/inoio/agents-sandbox/internal/hostfigures"
+	"github.com/inoio/agents-sandbox/internal/sandbox/autogrow"
 	"github.com/inoio/agents-sandbox/internal/sandbox/msb"
 	"github.com/inoio/agents-sandbox/internal/sandbox/msb/msbtest"
 	"github.com/inoio/agents-sandbox/internal/sandbox/options"
@@ -81,7 +83,15 @@ func TestOfferMemoryRaiseAfterAttachOffersEnable(t *testing.T) {
 		MetricsResult: &msb.Metrics{MemoryBytes: 1024 << 20, MemoryLimitBytes: 4096 << 20},
 	}
 
-	offerMemoryRaiseAfterAttach(context.Background(), k, sb, pressureSummary{}, options.RunOptions{Memory: "4G"}, ui)
+	offerMemoryRaiseAfterAttach(
+		context.Background(),
+		k,
+		sb,
+		pressureSummary{},
+		bootMaxMemoryMiB(),
+		options.RunOptions{Memory: "4G"},
+		ui,
+	)
 
 	enabled, ok := viperconfig.SettingValue(configpaths.Get(), k.Slug, "memory-autogrow.enabled")
 	if !ok || enabled != true {
@@ -108,7 +118,15 @@ func TestOfferMemoryRaiseAfterAttachUsesMarker(t *testing.T) {
 		SelectFn:            func(string, []termio.Choice, string) (string, error) { selects++; return "keep", nil },
 	}
 
-	offerMemoryRaiseAfterAttach(context.Background(), k, sb, pressureSummary{}, options.RunOptions{}, ui)
+	offerMemoryRaiseAfterAttach(
+		context.Background(),
+		k,
+		sb,
+		pressureSummary{},
+		bootMaxMemoryMiB(),
+		options.RunOptions{},
+		ui,
+	)
 
 	if selects != 1 {
 		t.Fatalf("Select called %d times, want 1 for the marker-recorded unanswered OOM", selects)
@@ -135,7 +153,15 @@ func TestOfferMemoryRaiseAfterAttachUsesMetricsLimit(t *testing.T) {
 		},
 	}
 
-	offerMemoryRaiseAfterAttach(context.Background(), k, sb, pressureSummary{Tripped: true}, options.RunOptions{}, ui)
+	offerMemoryRaiseAfterAttach(
+		context.Background(),
+		k,
+		sb,
+		pressureSummary{Tripped: true},
+		bootMaxMemoryMiB(),
+		options.RunOptions{},
+		ui,
+	)
 
 	if inputDefault != "10G" {
 		t.Errorf("Input default = %q, want 10G from the metrics limit", inputDefault)
@@ -157,7 +183,15 @@ func TestOfferMemoryRaiseAfterAttachDeclinedSaysNothingAboutTheNextRun(t *testin
 		MetricsResult: &msb.Metrics{MemoryBytes: 1024 << 20, MemoryLimitBytes: 4096 << 20},
 	}
 
-	offerMemoryRaiseAfterAttach(context.Background(), k, sb, pressureSummary{}, options.RunOptions{}, ui)
+	offerMemoryRaiseAfterAttach(
+		context.Background(),
+		k,
+		sb,
+		pressureSummary{},
+		bootMaxMemoryMiB(),
+		options.RunOptions{},
+		ui,
+	)
 
 	if len(ui.InfoCalls) != 0 {
 		t.Errorf("info messages %q after a declined offer, want none", ui.InfoCalls)
@@ -182,7 +216,15 @@ func TestOfferMemoryRaiseAfterAttachSaysTheRaiseAppliesNextRun(t *testing.T) {
 		MetricsResult: &msb.Metrics{MemoryBytes: 1024 << 20, MemoryLimitBytes: 4096 << 20},
 	}
 
-	offerMemoryRaiseAfterAttach(context.Background(), k, sb, pressureSummary{}, options.RunOptions{}, ui)
+	offerMemoryRaiseAfterAttach(
+		context.Background(),
+		k,
+		sb,
+		pressureSummary{},
+		bootMaxMemoryMiB(),
+		options.RunOptions{},
+		ui,
+	)
 
 	if !slices.ContainsFunc(ui.InfoCalls, func(message string) bool { return strings.Contains(message, "next run") }) {
 		t.Errorf("info messages %q do not say the raise applies on the next run", ui.InfoCalls)
@@ -210,7 +252,7 @@ func TestOfferMemoryRaiseAfterAttachClampsToTheBootMaximum(t *testing.T) {
 	sb := &msbtest.MockSandbox{MetricsResult: &msb.Metrics{MemoryBytes: nearMax, MemoryLimitBytes: nearMax}}
 
 	offerMemoryRaiseAfterAttach(
-		context.Background(), k, sb, pressureSummary{Tripped: true}, options.RunOptions{}, ui,
+		context.Background(), k, sb, pressureSummary{Tripped: true}, bootMaxMemoryMiB(), options.RunOptions{}, ui,
 	)
 
 	if want := fmt.Sprintf("%dG", bootMaxMiB/1024); suggested != want {
@@ -236,7 +278,7 @@ func TestOfferMemoryRaiseAfterAttachWitnessedTrip(t *testing.T) {
 		sb := &msbtest.MockSandbox{MetricsResult: recovered}
 
 		offerMemoryRaiseAfterAttach(
-			context.Background(), k, sb, pressureSummary{Tripped: true}, options.RunOptions{}, ui,
+			context.Background(), k, sb, pressureSummary{Tripped: true}, bootMaxMemoryMiB(), options.RunOptions{}, ui,
 		)
 
 		if selects != 1 {
@@ -255,7 +297,7 @@ func TestOfferMemoryRaiseAfterAttachWitnessedTrip(t *testing.T) {
 		sb := &msbtest.MockSandbox{MetricsResult: recovered}
 
 		offerMemoryRaiseAfterAttach(
-			context.Background(), k, sb, pressureSummary{Tripped: false}, options.RunOptions{}, ui,
+			context.Background(), k, sb, pressureSummary{Tripped: false}, bootMaxMemoryMiB(), options.RunOptions{}, ui,
 		)
 
 		if selects != 0 {
@@ -300,7 +342,7 @@ func TestOfferMemoryRaiseAfterAttachUsesConfiguredMemoryWhenMetricsFail(t *testi
 	}
 
 	offerMemoryRaiseAfterAttach(
-		context.Background(), k, sb, pressureSummary{}, options.RunOptions{Memory: "4G"}, ui,
+		context.Background(), k, sb, pressureSummary{}, bootMaxMemoryMiB(), options.RunOptions{Memory: "4G"}, ui,
 	)
 
 	if inputDefault != "5G" {
@@ -417,7 +459,7 @@ func TestRunAttachTracesWhyNoMemoryOffer(t *testing.T) {
 	ui := &termiotest.Mock{}
 	sb := &msbtest.MockSandbox{AttachCode: 0}
 
-	_ = runAttach(context.Background(), k, sb, "/workspace", "", ui,
+	_ = runAttach(context.Background(), k, sb, "/workspace", "", ui, resourceSupervision{},
 		resolvedRunOptions(t, options.RunOptions{ReapPolicy: options.NewReapPolicy(false, 5)}), "-l")
 
 	traced := false
@@ -627,5 +669,205 @@ func TestOfferDiskRaiseAfterAttachOffersARecordedHitInTheBand(t *testing.T) {
 
 	if !prompted {
 		t.Error("a recorded unanswered /tmp hit in the band was not offered")
+	}
+}
+
+// recordingResizer records each live-resize request and signals the first, so a
+// test can hold the attach open until the supervisor confirms a growth step.
+type recordingResizer struct {
+	mu        sync.Mutex
+	calls     []msb.ModifyOptions
+	firstCall chan struct{}
+	once      sync.Once
+}
+
+func (r *recordingResizer) ModifyWithResizeTracking(
+	_ context.Context,
+	opts msb.ModifyOptions,
+) (*msb.SandboxModificationResult, error) {
+	r.mu.Lock()
+	r.calls = append(r.calls, opts)
+	r.mu.Unlock()
+	r.once.Do(func() { close(r.firstCall) })
+	return &msb.SandboxModificationResult{Operations: []msb.ResizeOperation{{
+		Status: msb.ResizeStatus{Resource: msb.ResizeResourceMemory},
+	}}}, nil
+}
+
+func (r *recordingResizer) WaitForResizeOperations(
+	_ context.Context,
+	ops []msb.ResizeOperation,
+	_ time.Duration,
+) ([]msb.ResizeStatus, error) {
+	statuses := make([]msb.ResizeStatus, 0, len(ops))
+	for _, op := range ops {
+		statuses = append(statuses, msb.ResizeStatus{
+			Resource: op.Status.Resource,
+			State:    msb.ResizeConvergenceApplied,
+		})
+	}
+	return statuses, nil
+}
+
+func (r *recordingResizer) recorded() []msb.ModifyOptions {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return append([]msb.ModifyOptions(nil), r.calls...)
+}
+
+// oneShotMetricsStream delivers one sample, then blocks until the watch context
+// is cancelled.
+type oneShotMetricsStream struct {
+	sample    *msb.Metrics
+	delivered bool
+}
+
+func (s *oneShotMetricsStream) Recv(ctx context.Context) (*msb.Metrics, error) {
+	if !s.delivered {
+		s.delivered = true
+		return s.sample, nil
+	}
+	<-ctx.Done()
+	return nil, ctx.Err()
+}
+
+func (s *oneShotMetricsStream) Close() error { return nil }
+
+// runAutogrowAttach drives Run once with a tripped 4 GiB sample and returns the
+// resizer the supervisor would use. When enabled, the attach stays open until
+// the first resize is requested so the growth is confirmed before teardown.
+func runAutogrowAttach(
+	t *testing.T,
+	ui *termiotest.Mock,
+	slug string,
+	enabled bool,
+	exitCode int,
+) (*recordingResizer, state.Key) {
+	t.Helper()
+	configpathstest.WithMockConfigPaths(t)
+	t.Setenv("AGENTS_SANDBOX_MEMORY", "")
+	t.Setenv("AGENTS_SANDBOX_MEMORY_AUTOGROW_ENABLED", "")
+	k := state.Key{Slug: slug, Agent: "opencode"}
+	seedSessionHomeState(t, k)
+	resizer := &recordingResizer{firstCall: make(chan struct{})}
+	attach := func(context.Context) (int, error) { return exitCode, nil }
+	if enabled {
+		attach = func(context.Context) (int, error) {
+			select {
+			case <-resizer.firstCall:
+			case <-time.After(5 * time.Second):
+			}
+			return exitCode, nil
+		}
+	}
+	sb := &msbtest.MockSandbox{
+		Name_: "test-vm",
+		MetricsStreamResult: &oneShotMetricsStream{
+			sample: &msb.Metrics{MemoryBytes: 3300 << 20, MemoryLimitBytes: 4096 << 20},
+		},
+		LogsResult: []msb.LogEntry{sessionOOMLogLine(time.Now())},
+		AttachFn:   attach,
+	}
+	orig := prepareSandbox
+	prepareSandbox = func(context.Context, options.RunOptions, bool, termio.UI) (preparedSandbox, error) {
+		return &fakePrepared{
+			sb:               sb,
+			target:           "/workspace",
+			key:              k,
+			limits:           prepare.AppliedLimits{Memory: "4G"},
+			resizer:          resizer,
+			bootMaxMemoryMiB: 8192,
+		}, nil
+	}
+	t.Cleanup(func() { prepareSandbox = orig })
+
+	_ = Run(context.Background(), resolvedRunOptions(t, options.RunOptions{
+		Agent:                 "opencode",
+		Memory:                "4G",
+		MemoryAutogrowEnabled: enabled,
+		ReapPolicy:            options.NewReapPolicy(false, 5),
+	}), options.ModeRun, ui)
+	return resizer, k
+}
+
+// TestAttachStartsSupervisorWhenEnabled pins that the attach path starts the
+// supervisor with the prepared session's resizer and a tripped sample grows the
+// live target by one 5 % step (4096 MiB to 4301 MiB).
+func TestAttachStartsSupervisorWhenEnabled(t *testing.T) {
+	resizer, _ := runAutogrowAttach(t, &termiotest.Mock{}, "autogrowstart", true, 0)
+
+	calls := resizer.recorded()
+	if len(calls) != 1 {
+		t.Fatalf("resize calls = %d, want 1 for the tripped sample", len(calls))
+	}
+	if calls[0].MemoryMiB != 4301 {
+		t.Errorf("resize MemoryMiB = %d, want 4301", calls[0].MemoryMiB)
+	}
+}
+
+// TestAttachSkipsSupervisorWhenDisabled pins that the switch off leaves the
+// attach path with a zero supervisor that never resizes.
+func TestAttachSkipsSupervisorWhenDisabled(t *testing.T) {
+	resizer, _ := runAutogrowAttach(t, &termiotest.Mock{}, "autogrowdisabled", false, 0)
+
+	if calls := resizer.recorded(); len(calls) != 0 {
+		t.Errorf("resize calls = %v, want none with auto-grow disabled", calls)
+	}
+}
+
+// TestAttachOffersPermanenceAfterGrowth pins the post-session permanence offer:
+// a confirmed growth with no repair offer to persist is offered as a memory
+// setting for the next launch.
+func TestAttachOffersPermanenceAfterGrowth(t *testing.T) {
+	ui := &termiotest.Mock{IsInteractiveResult: true, ConfirmResult: true}
+	_, k := runAutogrowAttach(t, ui, "autogrowpermanent", true, 0)
+
+	value, ok := viperconfig.SettingValue(configpaths.Get(), k.Slug, "memory")
+	if !ok || value != "4301M" {
+		t.Errorf("memory = %v (found %v), want the grown 4301M", value, ok)
+	}
+}
+
+// TestAttachSkipsPermanenceWhenTheRepairOfferPersisted pins the other side of
+// the permanence condition: a repair raise that already persisted the run's
+// limit keeps the value, so no second make-permanent offer follows.
+func TestAttachSkipsPermanenceWhenTheRepairOfferPersisted(t *testing.T) {
+	ui := &termiotest.Mock{
+		IsInteractiveResult: true,
+		SelectFn:            func(string, []termio.Choice, string) (string, error) { return "raise", nil },
+		InputFn:             func(_, defaultValue string) (string, error) { return defaultValue, nil },
+	}
+	resizer, _ := runAutogrowAttach(t, ui, "autogrowexistingraise", true, -1)
+
+	if calls := resizer.recorded(); len(calls) != 1 {
+		t.Fatalf("resize calls = %d, want the one growth the condition needs", len(calls))
+	}
+	if len(ui.ConfirmCalls) != 0 {
+		t.Errorf("confirm prompts = %q, want no make-permanent offer after a persisted raise", ui.ConfirmCalls)
+	}
+}
+
+// TestSupervisorConfigResolvesFromTheAppliedMemory pins the ceiling basis: an
+// unset memory resolves the launcher's default rather than zero (which would
+// silently disable growth), a zero config is returned when disabled, and an
+// explicit ceiling wins.
+func TestSupervisorConfigResolvesFromTheAppliedMemory(t *testing.T) {
+	if got := supervisorConfig(options.RunOptions{}, 8192); got != (autogrow.Config{}) {
+		t.Errorf("supervisorConfig(disabled) = %+v, want zero", got)
+	}
+
+	derived := supervisorConfig(options.RunOptions{MemoryAutogrowEnabled: true}, 8192)
+	if derived.CeilingMiB != 6144 || derived.CeilingSource != autogrow.CeilingDerived ||
+		derived.BootMaxMiB != 8192 {
+		t.Errorf("supervisorConfig(unset memory) = %+v, want a 6144 MiB derived ceiling", derived)
+	}
+
+	explicit := supervisorConfig(options.RunOptions{
+		MemoryAutogrowEnabled: true,
+		Memory:                "4G",
+		MemoryAutogrowMax:     "5G",
+	}, 8192)
+	if explicit.CeilingMiB != 5120 || explicit.CeilingSource != autogrow.CeilingExplicit {
+		t.Errorf("supervisorConfig(explicit max) = %+v, want an explicit 5120 MiB ceiling", explicit)
 	}
 }

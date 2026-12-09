@@ -14,6 +14,7 @@ import (
 	"github.com/inoio/agents-sandbox/internal/agent"
 	"github.com/inoio/agents-sandbox/internal/configpaths"
 	"github.com/inoio/agents-sandbox/internal/notify"
+	"github.com/inoio/agents-sandbox/internal/sandbox/autogrow"
 	"github.com/inoio/agents-sandbox/internal/sandbox/channel"
 	"github.com/inoio/agents-sandbox/internal/sandbox/guest"
 	"github.com/inoio/agents-sandbox/internal/sandbox/learn"
@@ -25,6 +26,7 @@ import (
 	"github.com/inoio/agents-sandbox/internal/sandbox/ports"
 	"github.com/inoio/agents-sandbox/internal/sandbox/prepare"
 	"github.com/inoio/agents-sandbox/internal/sandbox/pressure"
+	"github.com/inoio/agents-sandbox/internal/sandbox/resourceproposal"
 	"github.com/inoio/agents-sandbox/internal/sandbox/state"
 	sandbox "github.com/inoio/agents-sandbox/internal/sandbox/vm"
 	"github.com/inoio/agents-sandbox/internal/termio"
@@ -45,6 +47,13 @@ type preparedSandbox interface {
 	AppliedLimits() prepare.AppliedLimits
 	Resizer() msb.SandboxResizer
 	BootMaxMemoryMiB() uint32
+}
+
+// resourceSupervision carries the live-resize driver and the VM's creation-time
+// memory ceiling the attach's auto-grow supervisor uses.
+type resourceSupervision struct {
+	Resizer    msb.SandboxResizer
+	BootMaxMiB uint32
 }
 
 // prepareSandbox is a test seam swapped in tests to avoid real VM setup.
@@ -342,7 +351,10 @@ func Run(ctx context.Context, opts options.RunOptions, mode options.Mode, ui ter
 	// merge.
 	guard := guardLearnTeardown(ctx, learnRun, ui)
 	defer guard.close()
-	attachErr := runGuardedAttach(ctx, guard, k, sb, ses.GuestCWD(), ses.ImageDigest(), ui, opts, "-l", "-c", setup)
+	supervision := resourceSupervision{Resizer: ses.Resizer(), BootMaxMiB: ses.BootMaxMemoryMiB()}
+	attachErr := runGuardedAttach(
+		ctx, guard, k, sb, ses.GuestCWD(), ses.ImageDigest(), ui, supervision, opts, "-l", "-c", setup,
+	)
 
 	if learnRun != nil {
 		finishLearnAfterRun(ctx, learnRun, learn.FinishInput{
@@ -544,7 +556,8 @@ func Shell(ctx context.Context, opts options.RunOptions, mode options.Mode, ui t
 	stopHostOpener := startHostOpener(ctx, ses, opts.OpenLinks, ui)
 	defer stopHostOpener()
 
-	return runAttach(ctx, ses.Key(), sb, ses.GuestCWD(), ses.ImageDigest(), ui, opts, "-l")
+	supervision := resourceSupervision{Resizer: ses.Resizer(), BootMaxMiB: ses.BootMaxMemoryMiB()}
+	return runAttach(ctx, ses.Key(), sb, ses.GuestCWD(), ses.ImageDigest(), ui, supervision, opts, "-l")
 }
 
 func finalizeRun(attachErr error, exitCode int) error {
@@ -571,10 +584,11 @@ func runAttach(
 	sb msb.Sandbox,
 	guestCWD, imageDigest string,
 	ui termio.UI,
+	supervision resourceSupervision,
 	opts options.RunOptions,
 	shellArgs ...string,
 ) error {
-	return runGuardedAttach(ctx, nil, k, sb, guestCWD, imageDigest, ui, opts, shellArgs...)
+	return runGuardedAttach(ctx, nil, k, sb, guestCWD, imageDigest, ui, supervision, opts, shellArgs...)
 }
 
 // runGuardedAttach is runAttach with an interrupt guard that holds from the end
@@ -586,6 +600,7 @@ func runGuardedAttach(
 	sb msb.Sandbox,
 	guestCWD, imageDigest string,
 	ui termio.UI,
+	supervision resourceSupervision,
 	opts options.RunOptions,
 	shellArgs ...string,
 ) error {
@@ -599,7 +614,12 @@ func runGuardedAttach(
 		alwaysReap,
 		opts.ResolvedAgent,
 		func(agent.Resolved) error {
-			stopPressure := startPressureWatcher(ctx, sb, pressure.DefaultThreshold(), nil)
+			// Start the supervisor before the watcher subscribes, and stop it
+			// after the watcher is drained, so no sample reaches a stopped
+			// loop. The supervisor never prompts while the attach owns the
+			// terminal; its outcome is logged at verbose level below.
+			supervisor := autogrow.Start(ctx, supervision.Resizer, supervisorConfig(opts, supervision.BootMaxMiB), ui)
+			stopPressure := startPressureWatcher(ctx, sb, pressure.DefaultThreshold(), supervisor.Observe)
 			attachReq := msb.AttachRequest{Cwd: guestCWD}
 			if opts.Root {
 				attachReq.User = guest.RootUser
@@ -620,6 +640,8 @@ func runGuardedAttach(
 			// Stop sampling and read the summary while the VM is still alive
 			// and before the lease is released and the VM reaped.
 			summary := stopPressure()
+			outcome := supervisor.Stop()
+			logSupervisorOutcome(outcome, ui)
 			if summary.ReadErr != nil {
 				ui.Verbosef("pressure watcher: metrics read failed: %v", summary.ReadErr)
 			}
@@ -628,8 +650,11 @@ func runGuardedAttach(
 				summary.MinHeadroomFraction,
 				summary.Tripped,
 			)
+			var memoryRaise string
 			if endedAbnormally && !interrupted {
-				offerMemoryRaiseAfterAttach(ctx, k, sb, summary, opts, guard.promptingUI(ui))
+				memoryRaise = offerMemoryRaiseAfterAttach(
+					ctx, k, sb, summary, supervision.BootMaxMiB, opts, guard.promptingUI(ui),
+				)
 			} else {
 				ui.Verbosef(
 					"no in-session memory-raise offer: abnormal end %v, interrupted %v, exit code %d",
@@ -638,6 +663,14 @@ func runGuardedAttach(
 			}
 			if !interrupted {
 				offerDiskRaiseAfterAttach(ctx, k, sb, opts, guard.promptingUI(ui))
+				// The repair offer raises the run's own limit for later; when
+				// it persisted nothing, keep a growth the supervisor confirmed
+				// by writing the grown value as the memory setting.
+				if outcome.GrownToMiB > 0 && memoryRaise == "" {
+					resourceproposal.OfferPermanentRaise(
+						k, outcome.GrownToMiB, opts, configpaths.Get(), guard.promptingUI(ui),
+					)
+				}
 			}
 			if attachErr != nil && !interrupted && vmStoppedDuringAttach(ctx, k) {
 				ui.Verbosef("the attach ended with: %v", attachErr)
@@ -646,6 +679,26 @@ func runGuardedAttach(
 			return finalizeRun(attachErr, exitCode)
 		},
 	)
+}
+
+// logSupervisorOutcome reports what the memory supervisor did at verbose level,
+// outside the attach's terminal ownership: each confirmed step and the stop
+// reason, so an operator can tell growth from a ceiling, host-reserve, or error
+// stop.
+func logSupervisorOutcome(outcome autogrow.Outcome, ui termio.Logger) {
+	for _, step := range outcome.Steps {
+		ui.Verbosef("memory auto-grow: %d MiB to %d MiB", step.FromMiB, step.ToMiB)
+	}
+	switch {
+	case outcome.Err != nil:
+		ui.Verbosef("memory auto-grow stopped on error: %v", outcome.Err)
+	case outcome.Unconfirmed:
+		ui.Verbosef("memory auto-grow stopped with an unconfirmed step")
+	case outcome.SkippedByHost:
+		ui.Verbosef("memory auto-grow stopped: the host has no room to grow")
+	case outcome.AtCeiling:
+		ui.Verbosef("memory auto-grow stopped at the ceiling")
+	}
 }
 
 // attachUntilSignal runs the attach with SIGINT/SIGTERM canceling it, so a
