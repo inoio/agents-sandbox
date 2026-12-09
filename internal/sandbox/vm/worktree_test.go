@@ -1039,6 +1039,45 @@ func TestResolveWorktreeProjectDeadline(t *testing.T) {
 	}
 }
 
+// TestResolveCancellationError pins the error resolution stops with: a failure
+// from an attempt already under way is kept alongside the cause, while a launch
+// cancelled before the first attempt only names the target.
+func TestResolveCancellationError(t *testing.T) {
+	const target = mounts.WorkspaceMountPath
+	daemonFailure := errors.New(`resolve project for "/workspace" failed (exit 22): 503`)
+	cases := []struct {
+		name    string
+		lastErr error
+		want    []string
+	}{
+		{
+			name: "no attempt ran",
+			want: []string{`resolve project for "/workspace"`, "context deadline exceeded"},
+		},
+		{
+			name:    "a retry was under way",
+			lastErr: daemonFailure,
+			want:    []string{"failed (exit 22): 503", "context deadline exceeded"},
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			err := resolveCancellationError(target, tc.lastErr, context.DeadlineExceeded)
+			if !errors.Is(err, context.DeadlineExceeded) {
+				t.Errorf("error = %v, want it to wrap context.DeadlineExceeded", err)
+			}
+			if tc.lastErr != nil && !errors.Is(err, tc.lastErr) {
+				t.Errorf("error = %v, want it to keep %v", err, tc.lastErr)
+			}
+			for _, want := range tc.want {
+				if !strings.Contains(err.Error(), want) {
+					t.Errorf("error = %v, want it to contain %q", err, want)
+				}
+			}
+		})
+	}
+}
+
 // blockingResolveSandbox answers the first resolve with a transient failure and
 // then blocks on its attempt context, returning its error once the context is
 // done, the way a hung request behaves.

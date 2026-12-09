@@ -107,7 +107,7 @@ func resolveWorktreeProject(
 	var lastErr error
 	for {
 		if err := resolveCtx.Err(); err != nil {
-			return agent.WorktreeProject{}, fmt.Errorf("resolve project for %q: %w", target, err)
+			return agent.WorktreeProject{}, resolveCancellationError(target, lastErr, err)
 		}
 		project, err := attemptWorktreeProjectResolve(resolveCtx, sb, provider, command, target)
 		if err == nil {
@@ -115,17 +115,26 @@ func resolveWorktreeProject(
 		}
 		if _, ok := errors.AsType[transientResolveError](err); !ok {
 			if resolveCtx.Err() != nil && lastErr != nil {
-				return agent.WorktreeProject{}, fmt.Errorf("%w: %w", lastErr, resolveCtx.Err())
+				return agent.WorktreeProject{}, resolveCancellationError(target, lastErr, resolveCtx.Err())
 			}
 			return agent.WorktreeProject{}, err
 		}
 		lastErr = err
 		select {
 		case <-resolveCtx.Done():
-			return agent.WorktreeProject{}, fmt.Errorf("%w: %w", lastErr, resolveCtx.Err())
+			return agent.WorktreeProject{}, resolveCancellationError(target, lastErr, resolveCtx.Err())
 		case <-time.After(worktreeResolveRetryDelay):
 		}
 	}
+}
+
+// resolveCancellationError reports why resolution stopped, keeping the last
+// daemon failure when a retry was already under way.
+func resolveCancellationError(target string, lastErr, cause error) error {
+	if lastErr != nil {
+		return fmt.Errorf("%w: %w", lastErr, cause)
+	}
+	return fmt.Errorf("resolve project for %q: %w", target, cause)
 }
 
 // attemptWorktreeProjectResolve runs the resolve command once and marks the
