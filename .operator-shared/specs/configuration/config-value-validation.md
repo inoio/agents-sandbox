@@ -33,7 +33,7 @@ boot-time clamp with a warning (`vm.bootMemoryMiB`), matching `docs/configuratio
 | `tmp-size` | parses; `> 0`; resolved value `<` resolved `memory`; unset → `min(2 GiB, memory/2)` |
 | `disk-size` | parses; `> 0` |
 | `workspace-quota` | parses; `> 0` |
-| `memory-autogrow.max` | parses; `> 0`; unset is valid (the ceiling tracks `memory`) |
+| `memory-autogrow.max` | parses; `> 0`; unset is valid (the ceiling tracks the applied memory) |
 
 New constant `options.MinMemoryMiB = 128`. It is a sanity bound, not a runtime requirement: the msb
 SDK only requires memory `> 0` (default `WithMemory(512)`), and no real run approaches 128 MiB, so the
@@ -44,9 +44,9 @@ A rejected size names the key and the constraint (e.g. `--tmp-size 8G must be be
 "invalid size". The existing syntax errors ("expected a size like 4G, 512M, or 2048") stay.
 
 `memory-autogrow.max` is config-only (no flag) and empty by default; unset is valid and means the
-auto-grow ceiling is the derived value of 50 % more than `memory`. A set value only has to be
-positive — the ceiling is clamped to the VM's boot maximum, so a value larger than it is not a
-validation error. The key and the ceiling derivation are contracted in
+auto-grow ceiling is the derived value of 50 % more than the memory the run applied. A set value only
+has to be positive — the ceiling is clamped to the VM's boot maximum, so a value larger than it is not
+a validation error. The key and the ceiling derivation are contracted in
 `../resources/memory-autogrow.md`.
 
 ## The tmp default and the tmp < memory invariant
