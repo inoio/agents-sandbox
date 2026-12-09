@@ -108,11 +108,12 @@ opencode-v2 2.5.0 (recheck them when either moves):
   selects v2.0.
 
 `default-jre` pulls `systemd` into the dev image, and the `systemd` package's install writes `/etc/machine-id`
-when the image is built. Unless `settings.json` selects v2.1, every dev VM from one build therefore shares the
-id and its rollout version, and a `system` stage that re-runs (not served from the layer cache) draws a new id
-that can switch it. A package change that stops pulling in `systemd` removes the id and moves every dev VM
-without that setting to v2.0. microsandbox does not create the id at boot, so an image without one, such as the
-`debian:forky-slim` base, selects v2.0 unless the setting selects v2.1.
+when the image is built, so every dev VM from one build shares the id. Under the rules above, and unless
+`settings.json` selects v2.1, those VMs therefore share their rollout version, and a `system` stage that re-runs
+(not served from the layer cache) draws a new id that can switch it. A package change that stops pulling in
+`systemd` removes the id and moves them to v2.0. microsandbox does not create the id at boot, so an image
+without one, such as the `debian:forky-slim` base, has no id either. A harness on an older plugin, such as
+opencode-v2 2.3.0, applies its own rules to the same id.
 
 The dev VM does not seed `settings.json`. The file is user state on the home volume, the two versions differ
 in one passage, and a seeding path would have to track a schema that operator-helper owns. To pin v2.1 in a
