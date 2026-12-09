@@ -54,12 +54,21 @@ func offerMemoryRaiseAfterAttach(
 			BootMaxMiB:         bootMaxMemoryMiB(),
 			HostAvailableMiB:   hostAvailableMiB,
 			HostAvailableKnown: hostAvailableKnown,
+			AutogrowEnabled:    opts.MemoryAutogrowEnabled,
+			AutogrowMaxMiB:     autogrowMaxMiB(opts),
 		},
 		summary.Tripped, opts, configpaths.Get(), ui,
 	)
 	if raised != "" {
 		ui.Infof("The raised memory limit applies on your next run.")
 	}
+}
+
+// autogrowMaxMiB is the configured explicit auto-grow ceiling, or zero when
+// unset: unlike a memory size, an empty ceiling means "derive one".
+func autogrowMaxMiB(opts options.RunOptions) uint32 {
+	ceilingMiB, _ := options.ParseMemoryOK(opts.MemoryAutogrowMax)
+	return ceilingMiB
 }
 
 // diskProbeTimeout bounds the in-guest df, so a wedged guest cannot hang the

@@ -21,6 +21,7 @@ import (
 	"github.com/inoio/agents-sandbox/internal/termio"
 	"github.com/inoio/agents-sandbox/internal/termio/termiotest"
 	"github.com/inoio/agents-sandbox/internal/testutil"
+	"github.com/inoio/agents-sandbox/internal/viperconfig"
 )
 
 // The msb side satisfies msb.SandboxObserver, so a caller can hand its sandbox
@@ -1366,6 +1367,68 @@ func TestDetectAndOfferMemoryRaiseReportsWhyNoOffer(t *testing.T) {
 	}
 	if !verboseContains(ui, "no memory-raise offer") {
 		t.Errorf("verbose calls %v do not trace the no-offer decision", ui.VerboseCalls)
+	}
+}
+
+// TestPresentMemoryRaiseOffersEnable pins that a detected memory hit with
+// auto-grow off offers to enable it after the raise decision, and that accepting
+// persists the switch rather than a memory value.
+func TestPresentMemoryRaiseOffersEnable(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	testutil.UnsetEnv(t, "AGENTS_SANDBOX_MEMORY")
+	testutil.UnsetEnv(t, "AGENTS_SANDBOX_MEMORY_AUTOGROW_ENABLED")
+	k := detectKey()
+	seedDetectState(t, k, state.HomeState{})
+	r := &msbtest.MockSandbox{LogsResult: []msb.LogEntry{oomLogLine(time.Now())}}
+	ui := &termiotest.Mock{
+		IsInteractiveResult: true,
+		SelectFn:            func(string, []termio.Choice, string) (string, error) { return "keep", nil },
+		ConfirmResult:       true,
+	}
+
+	DetectAndOfferMemoryRaise(
+		context.Background(), k, r, nil,
+		MemoryLimits{CurrentMiB: 4096, BootMaxMiB: 8192},
+		false, options.RunOptions{Memory: "4G"}, configpaths.Get(), ui,
+	)
+
+	if len(ui.ConfirmCalls) != 1 {
+		t.Fatalf("Confirm called %d times, want 1 enable offer", len(ui.ConfirmCalls))
+	}
+	if !strings.Contains(ui.ConfirmCalls[0], "6G") {
+		t.Errorf("enable prompt %q does not explain the 6G derived ceiling", ui.ConfirmCalls[0])
+	}
+	enabled, ok := viperconfig.SettingValue(configpaths.Get(), k.Slug, "memory-autogrow.enabled")
+	if !ok || enabled != true {
+		t.Errorf("memory-autogrow.enabled = %v (found %v), want true", enabled, ok)
+	}
+}
+
+// TestPresentMemoryRaiseSkipsEnableWhenEnabled pins that an already-enabled
+// auto-grow gets no second offer.
+func TestPresentMemoryRaiseSkipsEnableWhenEnabled(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	testutil.UnsetEnv(t, "AGENTS_SANDBOX_MEMORY")
+	k := detectKey()
+	seedDetectState(t, k, state.HomeState{})
+	r := &msbtest.MockSandbox{LogsResult: []msb.LogEntry{oomLogLine(time.Now())}}
+	ui := &termiotest.Mock{
+		IsInteractiveResult: true,
+		SelectFn:            func(string, []termio.Choice, string) (string, error) { return "keep", nil },
+		ConfirmResult:       true,
+	}
+
+	DetectAndOfferMemoryRaise(
+		context.Background(), k, r, nil,
+		MemoryLimits{CurrentMiB: 4096, BootMaxMiB: 8192, AutogrowEnabled: true},
+		false, options.RunOptions{Memory: "4G"}, configpaths.Get(), ui,
+	)
+
+	if len(ui.ConfirmCalls) != 0 {
+		t.Errorf("Confirm called %d times, want none when auto-grow is enabled", len(ui.ConfirmCalls))
+	}
+	if _, ok := viperconfig.SettingValue(configpaths.Get(), k.Slug, "memory-autogrow.enabled"); ok {
+		t.Error("memory-autogrow.enabled written for an already-enabled auto-grow")
 	}
 }
 

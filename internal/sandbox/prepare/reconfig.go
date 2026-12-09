@@ -310,6 +310,8 @@ func detectAndOfferMemoryRaise(
 			BootMaxMiB:         bootMaxMemoryMiB(live),
 			HostAvailableMiB:   hostAvailableMiB,
 			HostAvailableKnown: hostAvailableKnown,
+			AutogrowEnabled:    opts.MemoryAutogrowEnabled,
+			AutogrowMaxMiB:     memoryAutogrowMaxMiB(opts),
 		},
 		false, opts, paths, ui,
 	)
@@ -329,6 +331,13 @@ func bootMaxMemoryMiB(live liveProjectVM) uint32 {
 		return 0
 	}
 	return live.config.MaxMemoryMiB
+}
+
+// memoryAutogrowMaxMiB is the configured explicit auto-grow ceiling, or zero
+// when unset: unlike a memory size, an empty ceiling means "derive one".
+func memoryAutogrowMaxMiB(opts options.RunOptions) uint32 {
+	ceilingMiB, _ := options.ParseMemoryOK(opts.MemoryAutogrowMax)
+	return ceilingMiB
 }
 
 // applyReconfigHomeAction applies the home-volume action the decision resolved

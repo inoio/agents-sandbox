@@ -9,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/inoio/agents-sandbox/internal/configpaths"
 	"github.com/inoio/agents-sandbox/internal/configpaths/configpathstest"
 	"github.com/inoio/agents-sandbox/internal/hostfigures"
 	"github.com/inoio/agents-sandbox/internal/sandbox/msb"
@@ -19,6 +20,8 @@ import (
 	"github.com/inoio/agents-sandbox/internal/sandbox/state"
 	"github.com/inoio/agents-sandbox/internal/termio"
 	"github.com/inoio/agents-sandbox/internal/termio/termiotest"
+	"github.com/inoio/agents-sandbox/internal/testutil"
+	"github.com/inoio/agents-sandbox/internal/viperconfig"
 )
 
 // The package-var seams captured at init, before main_test.go pins them, so a
@@ -56,6 +59,33 @@ func seedPressureMarker(t *testing.T, k state.Key, marker state.ResourcePressure
 		return true, nil
 	}); err != nil {
 		t.Fatalf("seed home state: %v", err)
+	}
+}
+
+// TestOfferMemoryRaiseAfterAttachOffersEnable pins the post-attach wiring of
+// the auto-grow offer: a memory hit with the switch off offers to enable it and
+// a decline of the raise leaves the enable answer independent.
+func TestOfferMemoryRaiseAfterAttachOffersEnable(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	testutil.UnsetEnv(t, "AGENTS_SANDBOX_MEMORY")
+	testutil.UnsetEnv(t, "AGENTS_SANDBOX_MEMORY_AUTOGROW_ENABLED")
+	k := state.Key{Slug: "attachofferenable", Agent: "opencode"}
+	seedSessionHomeState(t, k)
+	ui := &termiotest.Mock{
+		IsInteractiveResult: true,
+		SelectFn:            func(string, []termio.Choice, string) (string, error) { return "keep", nil },
+		ConfirmResult:       true,
+	}
+	sb := &msbtest.MockSandbox{
+		LogsResult:    []msb.LogEntry{sessionOOMLogLine(time.Now())},
+		MetricsResult: &msb.Metrics{MemoryBytes: 1024 << 20, MemoryLimitBytes: 4096 << 20},
+	}
+
+	offerMemoryRaiseAfterAttach(context.Background(), k, sb, pressureSummary{}, options.RunOptions{Memory: "4G"}, ui)
+
+	enabled, ok := viperconfig.SettingValue(configpaths.Get(), k.Slug, "memory-autogrow.enabled")
+	if !ok || enabled != true {
+		t.Errorf("memory-autogrow.enabled = %v (found %v), want true", enabled, ok)
 	}
 }
 

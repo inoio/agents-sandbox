@@ -31,6 +31,12 @@ type MemoryLimits struct {
 	// platform reported it; a known zero is an exhausted host.
 	HostAvailableMiB   uint32
 	HostAvailableKnown bool
+	// AutogrowEnabled is the resolved memory-autogrow.enabled opt-in; when off,
+	// a detected hit also offers to turn the supervisor on.
+	AutogrowEnabled bool
+	// AutogrowMaxMiB is the configured memory-autogrow.max ceiling, or zero when
+	// no explicit ceiling is set.
+	AutogrowMaxMiB uint32
 }
 
 // DetectAndOfferMemoryRaise reads r's system log and metrics for a memory-limit
@@ -248,47 +254,84 @@ func presentMemoryRaise(
 	paths configpaths.ConfigPaths,
 	ui termio.UI,
 ) string {
+	currentMiB := limits.CurrentMiB
 	if !ui.IsInteractive() {
 		ui.Verbosef("recorded a VM memory-limit hit; a later interactive run will offer a raise")
+		offerEnableAfterHit(k, opts, paths, limits, currentMiB, ui)
 		return ""
 	}
-	currentMiB := limits.CurrentMiB
 	suggestion := Suggestion{
 		CurrentMiB:  currentMiB,
 		ProposedMiB: SuggestRaise(currentMiB, limits.BootMaxMiB),
 		BootMaxMiB:  limits.BootMaxMiB,
 	}
-	if source, shadowed := ShadowSource(memoryKey, opts.SetByFlag(memoryKey)); shadowed {
+	basisMiB := currentMiB
+	var persisted string
+	shadow, shadowed := ShadowSource(memoryKey, opts.SetByFlag(memoryKey))
+	switch {
+	case shadowed:
 		// A raise saved to config could not take effect, so explain instead of
 		// asking; the explanation answers the hit.
 		ui.Warnf(
 			"The sandbox hit its memory limit. Memory is set by %s, so raise it there (for example to %s).",
-			source, formatMiB(suggestion.ProposedMiB),
+			shadow, formatMiB(suggestion.ProposedMiB),
 		)
 		markResourcePressureOfferedBestEffort(k, hitAt, ui)
-		return ""
-	}
-	if suggestion.ProposedMiB <= currentMiB {
+	case suggestion.ProposedMiB <= currentMiB:
 		// The VM already runs at its boot maximum, so no raise could apply.
 		ui.Warnf(
 			"The sandbox hit its memory limit, which is already the host maximum %s; free host memory or reduce the workload.",
 			formatMiB(limits.BootMaxMiB),
 		)
 		markResourcePressureOfferedBestEffort(k, hitAt, ui)
-		return ""
+	default:
+		newMiB, accepted, err := Ask(ui, hit, suggestion)
+		if err != nil {
+			ui.Verbosef("memory raise prompt failed: %v", err)
+			return ""
+		}
+		// The user answered (accept or decline): advance the marker so this hit is
+		// not offered again. The identity guard keeps a newer hit another session
+		// recorded while the prompt was open unanswered.
+		markResourcePressureOfferedBestEffort(k, hitAt, ui)
+		if accepted {
+			persisted = persistRaise(k, opts, paths, currentMiB, newMiB, limits, ui)
+			if persisted != "" {
+				basisMiB = newMiB
+			}
+		}
 	}
-	newMiB, accepted, err := Ask(ui, hit, suggestion)
-	if err != nil {
-		ui.Verbosef("memory raise prompt failed: %v", err)
-		return ""
+	offerEnableAfterHit(k, opts, paths, limits, basisMiB, ui)
+	return persisted
+}
+
+// offerEnableAfterHit offers to enable auto-grow after a memory hit answered its
+// raise decision, unless it is already on. basisMiB is the ceiling's derivation
+// basis: the raised value when a raise was accepted, else the current limit.
+func offerEnableAfterHit(
+	k state.Key,
+	opts options.RunOptions,
+	paths configpaths.ConfigPaths,
+	limits MemoryLimits,
+	basisMiB uint32,
+	ui termio.UI,
+) {
+	if limits.AutogrowEnabled {
+		return
 	}
-	// The user answered (accept or decline): advance the marker so this hit is
-	// not offered again. The identity guard keeps a newer hit another session
-	// recorded while the prompt was open unanswered.
-	markResourcePressureOfferedBestEffort(k, hitAt, ui)
-	if !accepted {
-		return ""
-	}
+	OfferEnableAutogrow(k, opts, paths, basisMiB, limits.BootMaxMiB, ui)
+}
+
+// persistRaise warns about the host budget and persists an accepted raise,
+// returning the persisted setting or "" on failure.
+func persistRaise(
+	k state.Key,
+	opts options.RunOptions,
+	paths configpaths.ConfigPaths,
+	currentMiB, newMiB uint32,
+	limits MemoryLimits,
+	ui termio.UI,
+) string {
 	warnIfTheHostLacksTheRaise(newMiB-currentMiB, limits, ui)
 	dir, persistErr := PersistSetting(
 		paths, configSlug(opts, k), k.Slug, memoryKey, memorySetting(newMiB), opts.SetByFlag(memoryKey),
