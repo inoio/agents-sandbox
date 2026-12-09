@@ -2028,7 +2028,7 @@ func TestPlanWritesKeepsWritesAfterASkippedOrFileModeWrite(t *testing.T) {
 	plans, refusal := planWrites(finding, ApplyOptions{
 		Paths: cp, Slug: testSlug, Mode: options.ModeRun,
 		SecretValue: func(SecretWrite) (string, bool) { return "sk-second", true },
-	})
+	}, newApplyBatch(nil))
 
 	require.Nil(t, refusal)
 	require.Len(t, plans, 2, "the file-mode and secret writes are planned past the text-only one")
@@ -2127,7 +2127,130 @@ func TestApplyDeclinedSecretDoesNotInstallTheDependentConfig(t *testing.T) {
 	require.Equal(t, OutcomeDeclined, results[0].Outcome, "%+v", results[0])
 	require.Equal(t, OutcomeSkipped, results[1].Outcome, "%+v", results[1])
 	require.Contains(t, results[1].Note, "OPENAI_API_KEY")
+	for _, result := range results {
+		require.NotContains(t, result.Note+result.Err, "sk-live",
+			"the result never carries the raw secret value")
+	}
 	assertNoFile(t, filepath.Join(cp.UserSlugConfigDir(testSlug), "opencode2", "opencode.jsonc"))
+}
+
+// TestApplyPreflightConflictWritesNothing: a candidate whose required secret
+// conflicts with an existing incompatible binding is refused before its first
+// write, so neither the secret nor the dependent managed config is written and
+// the existing declaration stays byte-identical.
+func TestApplyPreflightConflictWritesNothing(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	cp := configpaths.Get()
+	scopeDir := cp.UserSlugConfigDir(testSlug)
+	secretsPath := filepath.Join(scopeDir, "env.secret.yaml")
+	testutil.WriteFile(t, scopeDir, "env.secret.yaml",
+		"# mine\nOPENAI_API_KEY:\n  value: sk-users-own\n  hosts: [api.openai.com]\n  placeholder: ${OPENAI_API_KEY}\n")
+	before := readFile(t, secretsPath)
+	ui, _ := interactiveUI()
+
+	results := Apply(
+		[]Finding{
+			staticSecretFinding([]string{"api.openai.com"}),
+			dependentManagedConfigFinding(),
+		},
+		learnedSecretOptions(cp, ui),
+	)
+
+	require.Len(t, results, 2)
+	require.Equal(t, OutcomeSkipped, results[0].Outcome, "%+v", results[0])
+	require.Equal(t, OutcomeSkipped, results[1].Outcome, "%+v", results[1])
+	require.Contains(t, results[1].Note, "OPENAI_API_KEY")
+	require.Empty(t, results[1].WroteDirs)
+	require.Equal(t, before, readFile(t, secretsPath),
+		"the conflicting existing declaration is untouched")
+	assertNoFile(t, filepath.Join(scopeDir, "opencode2", "opencode.jsonc"))
+}
+
+// TestApplySecretSucceedsConfigFailsKeepsTheSecret: the secret is written before
+// the dependent managed config, so an install failure is reported, the written
+// secret stays (there is no rollback), and a compatible existing config at
+// another name is not replaced.
+func TestApplySecretSucceedsConfigFailsKeepsTheSecret(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	cp := configpaths.Get()
+	scopeDir := cp.UserSlugConfigDir(testSlug)
+	configDir := filepath.Join(scopeDir, "opencode2")
+	require.NoError(t, os.MkdirAll(configDir, 0o700))
+	const existing = "existing managed config\n"
+	testutil.WriteFile(t, configDir, "opencode.jsonc", existing)
+	// The target name is occupied by a directory, so the install fails when it
+	// replaces the target, not while planning: the failure does not depend on
+	// permissions or the filesystem's name limit.
+	require.NoError(t, os.Mkdir(filepath.Join(configDir, "blocked.jsonc"), 0o700))
+	failing := managedConfigFinding("blocked.jsonc", `{"apiKey":"${OPENAI_API_KEY}"}`)
+	failing.Writes[0].ManagedConfig.RequiresEnvVars = []string{"OPENAI_API_KEY"}
+	ui, _ := interactiveUI()
+
+	results := Apply(
+		[]Finding{staticSecretFinding([]string{"api.openai.example"}), failing},
+		learnedSecretOptions(cp, ui),
+	)
+
+	require.Equal(t, OutcomeApplied, results[0].Outcome, "%+v", results[0])
+	require.Equal(t, OutcomeFailed, results[1].Outcome, "%+v", results[1])
+	require.NotEmpty(t, results[1].Err, "the install failure is reported")
+	require.Contains(t, readFile(t, filepath.Join(scopeDir, "env.secret.yaml")), "sk-learned",
+		"the written secret remains; it is not rolled back or deleted")
+	require.Equal(t, existing, readFile(t, filepath.Join(configDir, "opencode.jsonc")),
+		"the compatible existing managed config is not replaced")
+}
+
+// TestApplyRememberedDeclineDoesNotInstallTheDependentConfig: a remembered
+// decline skips the secret finding without prompting, and the dependent config
+// is not installed against a declaration that was never written.
+func TestApplyRememberedDeclineDoesNotInstallTheDependentConfig(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	cp := configpaths.Get()
+	secret := staticSecretFinding([]string{"api.openai.example"})
+	secret.EvidenceHash = secret.Evidence.hash()
+	require.NoError(t, recordLearnDecline(testSlug, secret.EvidenceHash))
+	ui, answered := interactiveUI()
+
+	results := Apply(
+		[]Finding{secret, dependentManagedConfigFinding()},
+		learnedSecretOptions(cp, ui),
+	)
+
+	require.Equal(t, OutcomeSkipped, results[0].Outcome, "%+v", results[0])
+	require.Equal(t, "declined for this evidence", results[0].Note)
+	require.Equal(t, OutcomeSkipped, results[1].Outcome, "%+v", results[1])
+	require.Contains(t, results[1].Note, "OPENAI_API_KEY")
+	require.Equal(t, 0, *answered, "neither finding is prompted")
+	scopeDir := cp.UserSlugConfigDir(testSlug)
+	assertNoFile(t, filepath.Join(scopeDir, "env.secret.yaml"))
+	assertNoFile(t, filepath.Join(scopeDir, "opencode2", "opencode.jsonc"))
+}
+
+// TestApplyCandidateRefusalKeepsTheExistingManagedConfig: a refused candidate
+// leaves an already-installed managed config byte-identical.
+func TestApplyCandidateRefusalKeepsTheExistingManagedConfig(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	cp := configpaths.Get()
+	scopeDir := cp.UserSlugConfigDir(testSlug)
+	configDir := filepath.Join(scopeDir, "opencode2")
+	require.NoError(t, os.MkdirAll(configDir, 0o700))
+	const existing = "existing managed config\n"
+	testutil.WriteFile(t, configDir, "opencode.jsonc", existing)
+	testutil.WriteFile(t, scopeDir, "env.secret.yaml",
+		"# mine\nOPENAI_API_KEY:\n  value: sk-users-own\n  hosts: [api.openai.com]\n  placeholder: ${OPENAI_API_KEY}\n")
+	ui, _ := interactiveUI()
+
+	results := Apply(
+		[]Finding{
+			staticSecretFinding([]string{"api.openai.com"}),
+			dependentManagedConfigFinding(),
+		},
+		learnedSecretOptions(cp, ui),
+	)
+
+	require.Equal(t, OutcomeSkipped, results[1].Outcome, "%+v", results[1])
+	require.Equal(t, existing, readFile(t, filepath.Join(configDir, "opencode.jsonc")),
+		"the existing managed config is preserved")
 }
 
 // TestApplyFailedSecretDoesNotInstallTheDependentConfig: a secret file that

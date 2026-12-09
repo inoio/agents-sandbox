@@ -82,11 +82,38 @@ func Apply(findings []Finding, opts ApplyOptions) []ApplyResult {
 		}
 		return allSkipped(findings, "no interactive terminal")
 	}
+	batch := newApplyBatch(findings)
 	results := make([]ApplyResult, 0, len(findings))
 	for _, finding := range findings {
-		results = append(results, applyFinding(finding, opts))
+		results = append(results, applyFinding(finding, opts, batch))
 	}
 	return results
+}
+
+// applyBatch carries the transfer-wide facts every finding's plan is judged
+// against. The secrets it proposes are the candidate's own bindings, so a
+// dependent config is refused when an existing declaration is incompatible with
+// the binding the transfer proposed, not merely when the name is undeclared.
+type applyBatch struct {
+	proposedSecrets map[string]SecretWrite
+}
+
+// newApplyBatch indexes the bindings the findings propose, by env-var name. A
+// removal proposes no binding, and the first proposal of a name wins, so the
+// batch is order-independent for a well-formed candidate.
+func newApplyBatch(findings []Finding) applyBatch {
+	proposed := make(map[string]SecretWrite)
+	for _, finding := range findings {
+		for _, write := range finding.Writes {
+			if write.Secret == nil || write.Secret.Remove {
+				continue
+			}
+			if _, exists := proposed[write.Secret.EnvVar]; !exists {
+				proposed[write.Secret.EnvVar] = *write.Secret
+			}
+		}
+	}
+	return applyBatch{proposedSecrets: proposed}
 }
 
 // allSkipped reports every finding as skipped with note, without asking or
@@ -114,7 +141,7 @@ func newApplyResult(finding Finding, outcome Outcome, note, errText string) Appl
 // applyFinding decides and performs one finding's writes. It consults the
 // decline memory, validates every write before touching the filesystem, asks
 // once, and applies the writes in order.
-func applyFinding(finding Finding, opts ApplyOptions) ApplyResult {
+func applyFinding(finding Finding, opts ApplyOptions, batch applyBatch) ApplyResult {
 	result := newApplyResult(finding, "", "", "")
 
 	if finding.EvidenceHash != "" {
@@ -131,7 +158,7 @@ func applyFinding(finding Finding, opts ApplyOptions) ApplyResult {
 		}
 	}
 
-	plans, refusal := planWrites(finding, opts)
+	plans, refusal := planWrites(finding, opts, batch)
 	if refusal != nil {
 		result.Outcome = OutcomeSkipped
 		result.Note = refusal.note
@@ -160,7 +187,7 @@ func applyFinding(finding Finding, opts ApplyOptions) ApplyResult {
 		}
 		return result
 	}
-	return applyAcceptedFinding(finding, plans, opts, result)
+	return applyAcceptedFinding(finding, plans, opts, batch, result)
 }
 
 // nothingToApplyNote explains a finding that plans no write. A secret write
@@ -229,7 +256,13 @@ func confirmedSecretPlaceholders(finding Finding, opts ApplyOptions) map[Scope]m
 // a prompt never holds it, and the plan is rebuilt under it: the declarations and
 // target state the plan read while the prompt was open are the ones it writes
 // against.
-func applyAcceptedFinding(finding Finding, plans []plannedWrite, opts ApplyOptions, result ApplyResult) ApplyResult {
+func applyAcceptedFinding(
+	finding Finding,
+	plans []plannedWrite,
+	opts ApplyOptions,
+	batch applyBatch,
+	result ApplyResult,
+) ApplyResult {
 	release, lockErr := lockApplyDestination(finding, plans, opts)
 	if lockErr != nil {
 		result.Outcome = OutcomeFailed
@@ -238,7 +271,7 @@ func applyAcceptedFinding(finding Finding, plans []plannedWrite, opts ApplyOptio
 	}
 	defer release()
 
-	plans, refusal := planWrites(finding, opts)
+	plans, refusal := planWrites(finding, opts, batch)
 	if refusal != nil {
 		result.Outcome = OutcomeSkipped
 		result.Note = refusal.note
@@ -321,7 +354,7 @@ type refusal struct {
 // planWrites resolves and validates every one of a finding's writes without
 // writing anything, so a finding that cannot be written whole is refused before
 // its first write runs. It returns the plans, or the first refusal.
-func planWrites(finding Finding, opts ApplyOptions) ([]plannedWrite, *refusal) {
+func planWrites(finding Finding, opts ApplyOptions, batch applyBatch) ([]plannedWrite, *refusal) {
 	plans := make([]plannedWrite, 0, len(finding.Writes))
 	if finding.Kind != KindConfig {
 		if refusal := refuseProjectDefinedSecrets(finding, opts); refusal != nil {
@@ -354,7 +387,7 @@ func planWrites(finding Finding, opts ApplyOptions) ([]plannedWrite, *refusal) {
 			plans = append(plans, plannedWrite{write: write, dir: dir, secretValue: ""})
 			continue
 		}
-		if refusal := planConfigWrite(write, dir, opts); refusal != nil {
+		if refusal := planConfigWrite(write, dir, opts, batch); refusal != nil {
 			return nil, refusal
 		}
 		plans = append(plans, plannedWrite{write: write, dir: dir, secretValue: ""})
@@ -362,12 +395,12 @@ func planWrites(finding Finding, opts ApplyOptions) ([]plannedWrite, *refusal) {
 	return plans, nil
 }
 
-func planConfigWrite(write Write, dir string, opts ApplyOptions) *refusal {
+func planConfigWrite(write Write, dir string, opts ApplyOptions, batch applyBatch) *refusal {
 	if write.HomeFile != nil {
 		return planHomeFile(write.HomeFile, dir, opts)
 	}
 	if write.ManagedConfig != nil {
-		return planManagedConfig(write.ManagedConfig, opts)
+		return planManagedConfig(write.ManagedConfig, opts, batch)
 	}
 	return planConfigKey(write, dir, opts)
 }
@@ -377,9 +410,11 @@ func planConfigWrite(write Write, dir string, opts ApplyOptions) *refusal {
 // installed without the secret it resolves to. It re-reads the declarations at
 // apply time: a secret finding the user declined, skipped, or that failed leaves
 // the entry an earlier proposal named but never wrote, and the dependent config
-// must not be installed on that. The generic and per-slug user scopes are
+// must not be installed on that. When the transfer itself proposes the binding,
+// the declaration must be compatible with it, so an existing incompatible one
+// does not satisfy the dependency. The generic and per-slug user scopes are
 // consulted, the two a placeholder can be declared in.
-func planManagedConfig(managed *ManagedConfigWrite, opts ApplyOptions) *refusal {
+func planManagedConfig(managed *ManagedConfigWrite, opts ApplyOptions, batch applyBatch) *refusal {
 	if len(managed.RequiresEnvVars) == 0 {
 		return nil
 	}
@@ -395,6 +430,12 @@ func planManagedConfig(managed *ManagedConfigWrite, opts ApplyOptions) *refusal 
 		}
 	}
 	for _, envVar := range managed.RequiresEnvVars {
+		if proposed, ok := batch.proposedSecrets[envVar]; ok {
+			if refusal := planSecretDependency(managed, proposed, opts); refusal != nil {
+				return refusal
+			}
+			continue
+		}
 		if declared[envVar] {
 			continue
 		}
@@ -408,6 +449,71 @@ func planManagedConfig(managed *ManagedConfigWrite, opts ApplyOptions) *refusal 
 		}
 	}
 	return nil
+}
+
+// planSecretDependency refuses managed when the binding the transfer proposes for
+// envVar is not available: it conflicts with an existing declaration, cannot be
+// written, or the state cannot be read. A compatible existing declaration is
+// Reuse and independently satisfies the dependency.
+func planSecretDependency(managed *ManagedConfigWrite, proposed SecretWrite, opts ApplyOptions) *refusal {
+	spec, ok := proposedSecretSpec(&proposed, opts)
+	if !ok {
+		return &refusal{
+			note: fmt.Sprintf(
+				"managed agent config %s references %s, whose value cannot be resolved; it is not written",
+				managed.Name,
+				proposed.EnvVar,
+			),
+			err: "",
+		}
+	}
+	//exhaustruct:ignore // the dependency decision moves no home target
+	decision, err := decideBinding(secretbinding.Request{
+		Paths:  opts.Paths,
+		Slug:   opts.Slug,
+		EnvVar: proposed.EnvVar,
+		Spec:   spec,
+	})
+	if err != nil {
+		return &refusal{
+			note: fmt.Sprintf(
+				"managed agent config %s: the secret declarations cannot be read: %v",
+				managed.Name,
+				err,
+			),
+			err: err.Error(),
+		}
+	}
+	if decision.Outcome == secretbinding.Conflict {
+		//exhaustruct:ignore // a binding conflict has no underlying error
+		return &refusal{
+			note: fmt.Sprintf("managed agent config %s is not written: %s", managed.Name, decision.Reason),
+		}
+	}
+	if decision.Outcome != secretbinding.Reuse {
+		return &refusal{
+			note: fmt.Sprintf(
+				"managed agent config %s references %s, which no secret declares; it is not written",
+				managed.Name,
+				proposed.EnvVar,
+			),
+			err: "",
+		}
+	}
+	return nil
+}
+
+// proposedSecretSpec renders the declaration the transfer would write for
+// secret, resolving its value in memory and its current placeholder, so the
+// dependency is compared against the binding the applier would actually use.
+func proposedSecretSpec(secret *SecretWrite, opts ApplyOptions) (envsecret.SecretSpec, bool) {
+	//exhaustruct:ignore // the placeholder resolver reads only the secret
+	resolved := withCurrentPlaceholder(Write{Scope: ScopePerSlugUser, Secret: secret}, opts)
+	value, ok := resolveSecretValue(resolved.Secret, opts)
+	if !ok || value == "" {
+		return envsecret.SecretSpec{}, false
+	}
+	return secretSpec(plannedWrite{write: resolved, dir: "", secretValue: value}), true
 }
 
 // declaredEnvVars returns the env-var names the user-scope secret files declare,
