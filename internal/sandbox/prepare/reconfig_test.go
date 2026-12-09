@@ -2945,6 +2945,35 @@ func TestDetectAndOfferMemoryRaiseCurrentMemoryFallbacks(t *testing.T) {
 	})
 }
 
+// TestDetectAndOfferMemoryRaiseCapsAtTheHostNotTheLiveMaximum pins the
+// pre-recreate offer cap: a kept VM at an 8 GiB live maximum on a 16 GiB host
+// must suggest a raise above 8 GiB, because the run may recreate the VM with the
+// host's current RAM. The live maximum only bounds the auto-grow ceiling, so it
+// must not cap the offer.
+func TestDetectAndOfferMemoryRaiseCapsAtTheHostNotTheLiveMaximum(t *testing.T) {
+	t.Cleanup(hostfigures.OverrideTotalMemoryGiBForTest(func() int { return 16 }))
+	configpathstest.WithMockConfigPaths(t)
+	withoutMemoryEnv(t)
+	k := testVMKey()
+	seedEmptyHomeState(t, k)
+	cfg := &msb.SandboxConfig{MemoryMiB: 8192, MaxMemoryMiB: 8192}
+	handle := &msbtest.MockSandboxHandle{
+		Cfg:           cfg,
+		LogsResult:    []msb.LogEntry{memoryRaiseLogEntry(time.Now())},
+		MetricsResult: &msb.Metrics{MemoryBytes: 7800 << 20, MemoryLimitBytes: 8192 << 20},
+	}
+	ui, inputDefault := raiseUI(t)
+
+	detectAndOfferMemoryRaise(
+		context.Background(), liveProjectVM{handle: handle, config: cfg}, k,
+		options.RunOptions{Memory: "8G"}, pressureHomeState(t, k), configpaths.Get(), ui,
+	)
+
+	if *inputDefault != "10G" {
+		t.Errorf("Input default = %q, want 10G from the 16G host maximum, not the 8G live maximum", *inputDefault)
+	}
+}
+
 // raiseUI returns an interactive UI that accepts the raise, plus a pointer to
 // the value prompt's default.
 func raiseUI(t *testing.T) (*termiotest.Mock, *string) {
@@ -3047,6 +3076,30 @@ func TestBootMaxMemoryMiB(t *testing.T) {
 	if got := bootMaxMemoryMiB(liveProjectVM{}); got != 0 {
 		t.Errorf("bootMaxMemoryMiB(nil config) = %d, want 0", got)
 	}
+}
+
+// TestOfferMemoryCeilingMiB pins the raise-offer cap: the host's current
+// maximum when it exceeds the live VM's, so a recreate after a host RAM increase
+// can be offered, and the live maximum otherwise.
+func TestOfferMemoryCeilingMiB(t *testing.T) {
+	t.Run("host grew above the live maximum", func(t *testing.T) {
+		t.Cleanup(hostfigures.OverrideTotalMemoryGiBForTest(func() int { return 16 }))
+		live := liveProjectVM{config: &msb.SandboxConfig{MaxMemoryMiB: 8192}}
+		if got, want := offerMemoryCeilingMiB(live), uint32(16384); got != want {
+			t.Errorf("offerMemoryCeilingMiB = %d, want the host maximum %d", got, want)
+		}
+		if got, want := offerMemoryCeilingMiB(liveProjectVM{}), uint32(16384); got != want {
+			t.Errorf("offerMemoryCeilingMiB(no VM) = %d, want the host maximum %d", got, want)
+		}
+	})
+
+	t.Run("live maximum exceeds the host", func(t *testing.T) {
+		t.Cleanup(hostfigures.OverrideTotalMemoryGiBForTest(func() int { return 4 }))
+		live := liveProjectVM{config: &msb.SandboxConfig{MaxMemoryMiB: 8192}}
+		if got, want := offerMemoryCeilingMiB(live), uint32(8192); got != want {
+			t.Errorf("offerMemoryCeilingMiB = %d, want the live maximum %d", got, want)
+		}
+	})
 }
 
 // TestDetectAndOfferDiskRaiseAtLaunch pins the next-launch disk offer: each

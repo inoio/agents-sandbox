@@ -94,9 +94,21 @@ func detectRun(
 ) string {
 	t.Helper()
 	raised, _, _ := DetectAndOfferMemoryRaise(
-		context.Background(), detectKey(), r, marker,
-		MemoryLimits{CurrentMiB: currentMiB, BootMaxMiB: bootMaxMiB, HostAvailableMiB: 0, HostAvailableKnown: false},
-		witnessedHeadroomTrip, options.RunOptions{}, configpaths.Get(), ui,
+		context.Background(),
+		detectKey(),
+		r,
+		marker,
+		MemoryLimits{
+			CurrentMiB:         currentMiB,
+			BootMaxMiB:         bootMaxMiB,
+			AutogrowBootMaxMiB: bootMaxMiB,
+			HostAvailableMiB:   0,
+			HostAvailableKnown: false,
+		},
+		witnessedHeadroomTrip,
+		options.RunOptions{},
+		configpaths.Get(),
+		ui,
 	)
 	return raised
 }
@@ -196,7 +208,13 @@ func TestDetectAndOfferMemoryRaiseShadowedExplainsInsteadOfPrompting(t *testing.
 				k,
 				r,
 				nil,
-				MemoryLimits{CurrentMiB: 4096, BootMaxMiB: 8192, HostAvailableMiB: 0, HostAvailableKnown: false},
+				MemoryLimits{
+					CurrentMiB:         4096,
+					BootMaxMiB:         8192,
+					AutogrowBootMaxMiB: 8192,
+					HostAvailableMiB:   0,
+					HostAvailableKnown: false,
+				},
 				false,
 				options.RunOptions{ExplicitFlags: explicitFlags(tc.flag, memoryKey)},
 				configpaths.Get(),
@@ -469,6 +487,7 @@ func TestDetectAndOfferMemoryRaiseWarnsWhenTheHostLacksTheMemory(t *testing.T) {
 				MemoryLimits{
 					CurrentMiB:         4096,
 					BootMaxMiB:         16384,
+					AutogrowBootMaxMiB: 16384,
 					HostAvailableMiB:   tc.hostAvailableMiB,
 					HostAvailableKnown: tc.hostAvailableKnown,
 				},
@@ -1296,7 +1315,7 @@ func TestDetectAndOfferMemoryRaiseUsesTheConfiguredFallbackWhenMetricsAreUnavail
 
 	raised, _, _ := DetectAndOfferMemoryRaise(
 		context.Background(), k, r, nil,
-		MemoryLimits{CurrentMiB: 0, FallbackCurrentMiB: 4096, BootMaxMiB: 16384},
+		MemoryLimits{CurrentMiB: 0, FallbackCurrentMiB: 4096, BootMaxMiB: 16384, AutogrowBootMaxMiB: 16384},
 		false, options.RunOptions{}, configpaths.Get(), ui,
 	)
 
@@ -1333,7 +1352,7 @@ func TestDetectAndOfferMemoryRaisePrefersTheLiveMetricsLimitOverTheFallback(t *t
 
 	DetectAndOfferMemoryRaise(
 		context.Background(), k, r, nil,
-		MemoryLimits{CurrentMiB: 0, FallbackCurrentMiB: 4096, BootMaxMiB: 16384},
+		MemoryLimits{CurrentMiB: 0, FallbackCurrentMiB: 4096, BootMaxMiB: 16384, AutogrowBootMaxMiB: 16384},
 		false, options.RunOptions{}, configpaths.Get(), ui,
 	)
 
@@ -1389,7 +1408,7 @@ func TestPresentMemoryRaiseOffersEnable(t *testing.T) {
 
 	DetectAndOfferMemoryRaise(
 		context.Background(), k, r, nil,
-		MemoryLimits{CurrentMiB: 4096, BootMaxMiB: 8192},
+		MemoryLimits{CurrentMiB: 4096, BootMaxMiB: 8192, AutogrowBootMaxMiB: 8192},
 		false, options.RunOptions{Memory: "4G"}, configpaths.Get(), ui,
 	)
 
@@ -1424,7 +1443,7 @@ func TestPresentMemoryRaiseUsesTheAcceptedRaiseAsCeilingBasis(t *testing.T) {
 
 	DetectAndOfferMemoryRaise(
 		context.Background(), k, r, nil,
-		MemoryLimits{CurrentMiB: 4096, BootMaxMiB: 16384},
+		MemoryLimits{CurrentMiB: 4096, BootMaxMiB: 16384, AutogrowBootMaxMiB: 16384},
 		false, options.RunOptions{Memory: "4G"}, configpaths.Get(), ui,
 	)
 
@@ -1455,7 +1474,7 @@ func TestPresentMemoryRaiseSkipsEnableWhenEnabled(t *testing.T) {
 
 	DetectAndOfferMemoryRaise(
 		context.Background(), k, r, nil,
-		MemoryLimits{CurrentMiB: 4096, BootMaxMiB: 8192, AutogrowEnabled: true},
+		MemoryLimits{CurrentMiB: 4096, BootMaxMiB: 8192, AutogrowBootMaxMiB: 8192, AutogrowEnabled: true},
 		false, options.RunOptions{Memory: "4G"}, configpaths.Get(), ui,
 	)
 

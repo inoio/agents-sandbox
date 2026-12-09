@@ -306,7 +306,7 @@ func runServeOnly(
 	// makes the scan offer only from a logged OOM.
 	var scanSummary pressureSummary
 	_, repairPersisted := offerMemoryRaiseAfterAttach(
-		scanCtx, k, sb, scanSummary, supervision.offerBootMaxMiB(), opts, ui,
+		scanCtx, k, sb, scanSummary, supervision.offerBootMaxMiB(), supervision.BootMaxMiB, opts, ui,
 	)
 	if outcome.GrownToMiB > 0 && !repairPersisted {
 		resourceproposal.OfferPermanentRaise(k, outcome.GrownToMiB, opts, configpaths.Get(), ui)
@@ -708,7 +708,14 @@ func runGuardedAttach(
 			var repairPersisted bool
 			if endedAbnormally && !interrupted {
 				_, repairPersisted = offerMemoryRaiseAfterAttach(
-					ctx, k, sb, summary, supervision.offerBootMaxMiB(), opts, guard.promptingUI(ui),
+					ctx,
+					k,
+					sb,
+					summary,
+					supervision.offerBootMaxMiB(),
+					supervision.BootMaxMiB,
+					opts,
+					guard.promptingUI(ui),
 				)
 			} else {
 				ui.Verbosef(

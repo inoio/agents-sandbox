@@ -28,18 +28,20 @@ var (
 
 // offerMemoryRaiseAfterAttach detects a memory hit from the just-ended session
 // and offers a raise. It runs inside the attach closure so the VM is still
-// alive and the client lease not yet released/reaped. bootMaxMiB is the VM's
-// creation-time memory ceiling, which no live resize can exceed. It returns the
-// memory setting a raise persisted (or "") and whether the offer path persisted
-// any raise, including a ceiling raise that writes memory-autogrow.max instead
-// of memory. Best-effort: every error is swallowed by
-// resourceproposal.DetectAndOfferMemoryRaise.
+// alive and the client lease not yet released/reaped. offerBootMaxMiB is the
+// maximum the offer may suggest: the host's current RAM, which a next-launch
+// recreate honours even when it exceeds the live VM's maximum. liveBootMaxMiB
+// is the live VM's creation-time maximum, which the auto-grow ceiling is clamped
+// to because no live resize can exceed it. It returns the memory setting a raise
+// persisted (or "") and whether the offer path persisted any raise, including a
+// ceiling raise that writes memory-autogrow.max instead of memory. Best-effort:
+// every error is swallowed by resourceproposal.DetectAndOfferMemoryRaise.
 func offerMemoryRaiseAfterAttach(
 	ctx context.Context,
 	k state.Key,
 	sb msb.SandboxObserver,
 	summary pressureSummary,
-	bootMaxMiB uint32,
+	offerBootMaxMiB, liveBootMaxMiB uint32,
 	opts options.RunOptions,
 	ui termio.UI,
 ) (string, bool) {
@@ -57,7 +59,8 @@ func offerMemoryRaiseAfterAttach(
 			// opts carries the limits the run applied: Run and Shell replace
 			// the CLI-resolved values with prepare's applied limits.
 			FallbackCurrentMiB: options.ParseMemory(opts.Memory),
-			BootMaxMiB:         bootMaxMiB,
+			BootMaxMiB:         offerBootMaxMiB,
+			AutogrowBootMaxMiB: liveBootMaxMiB,
 			HostAvailableMiB:   hostAvailableMiB,
 			HostAvailableKnown: hostAvailableKnown,
 			AutogrowEnabled:    opts.MemoryAutogrowEnabled,

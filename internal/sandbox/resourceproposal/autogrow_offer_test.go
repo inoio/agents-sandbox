@@ -163,8 +163,17 @@ func TestPresentMemoryRaiseAtExplicitCeilingRaisesTheCeiling(t *testing.T) {
 	persisted, persistedAny, _ := presentMemoryRaise(
 		memoryHit(),
 		time.Now(),
-		MemoryLimits{CurrentMiB: 5120, BootMaxMiB: 8192, AutogrowEnabled: true, AutogrowMaxMiB: 5120},
-		k, options.RunOptions{MemoryAutogrowMax: "5120M"}, configpaths.Get(), ui,
+		MemoryLimits{
+			CurrentMiB:         5120,
+			BootMaxMiB:         8192,
+			AutogrowBootMaxMiB: 8192,
+			AutogrowEnabled:    true,
+			AutogrowMaxMiB:     5120,
+		},
+		k,
+		options.RunOptions{MemoryAutogrowMax: "5120M"},
+		configpaths.Get(),
+		ui,
 	)
 
 	if !persistedAny {
@@ -288,8 +297,17 @@ func TestPresentMemoryRaiseAtBootMaxExplains(t *testing.T) {
 	persisted, persistedAny, _ := presentMemoryRaise(
 		memoryHit(),
 		time.Now(),
-		MemoryLimits{CurrentMiB: 8192, BootMaxMiB: 8192, AutogrowEnabled: true, AutogrowMaxMiB: 8192},
-		k, options.RunOptions{MemoryAutogrowMax: "8192M"}, configpaths.Get(), ui,
+		MemoryLimits{
+			CurrentMiB:         8192,
+			BootMaxMiB:         8192,
+			AutogrowBootMaxMiB: 8192,
+			AutogrowEnabled:    true,
+			AutogrowMaxMiB:     8192,
+		},
+		k,
+		options.RunOptions{MemoryAutogrowMax: "8192M"},
+		configpaths.Get(),
+		ui,
 	)
 
 	if persisted != "" || persistedAny {
@@ -307,6 +325,88 @@ func TestPresentMemoryRaiseAtBootMaxExplains(t *testing.T) {
 	if ceiling, ok := viperconfig.SettingValue(configpaths.Get(), k.Slug, "memory-autogrow.max"); ok {
 		t.Errorf("memory-autogrow.max = %v written at the boot-maximum ceiling", ceiling)
 	}
+}
+
+// TestPresentMemoryRaiseSeparatesTheLiveMaximumFromTheOfferCap pins the two
+// maxima: the auto-grow ceiling and its origin clamp at the live VM's maximum,
+// because no live resize can exceed it, while a raise suggestion and its bound
+// use the higher offer cap the host's current RAM would honour on a recreate.
+func TestPresentMemoryRaiseSeparatesTheLiveMaximumFromTheOfferCap(t *testing.T) {
+	t.Run("ceiling origin uses the live maximum", func(t *testing.T) {
+		configpathstest.WithMockConfigPaths(t)
+		testutil.UnsetEnv(t, "AGENTS_SANDBOX_MEMORY")
+		testutil.UnsetEnv(t, "AGENTS_SANDBOX_MEMORY_AUTOGROW_MAX")
+		k := permanentRaiseKey()
+		var selected bool
+		ui := &termiotest.Mock{
+			IsInteractiveResult: true,
+			SelectFn: func(string, []termio.Choice, string) (string, error) {
+				selected = true
+				return "raise", nil
+			},
+			InputFn: func(string, string) (string, error) { return "", errors.New("unexpected prompt") },
+		}
+
+		persisted, persistedAny, _ := presentMemoryRaise(
+			memoryHit(),
+			time.Now(),
+			MemoryLimits{
+				CurrentMiB: 8192, FallbackCurrentMiB: 8192,
+				BootMaxMiB: 16384, AutogrowBootMaxMiB: 8192,
+				AutogrowEnabled: true, AutogrowMaxMiB: 8192,
+			},
+			k, options.RunOptions{MemoryAutogrowMax: "8192M"}, configpaths.Get(), ui,
+		)
+
+		if persisted != "" || persistedAny {
+			t.Errorf(
+				"presentMemoryRaise = %q (persisted %v), want no write for a ceiling at the live maximum",
+				persisted, persistedAny,
+			)
+		}
+		if selected {
+			t.Error("prompted for a ceiling no live resize could exceed, though the offer cap is higher")
+		}
+		if !warnContains(ui, "no config change") || !warnContains(ui, "host maximum 8G") {
+			t.Errorf(
+				"warnings %q do not explain that the live maximum 8G bounds the ceiling, not the 16G offer cap",
+				ui.WarnCalls,
+			)
+		}
+	})
+
+	t.Run("raise suggestion uses the offer cap", func(t *testing.T) {
+		configpathstest.WithMockConfigPaths(t)
+		testutil.UnsetEnv(t, "AGENTS_SANDBOX_MEMORY")
+		testutil.UnsetEnv(t, "AGENTS_SANDBOX_MEMORY_AUTOGROW_ENABLED")
+		k := permanentRaiseKey()
+		var inputDefault string
+		ui := &termiotest.Mock{
+			IsInteractiveResult: true,
+			SelectFn:            func(string, []termio.Choice, string) (string, error) { return "raise", nil },
+			InputFn: func(_ string, defaultValue string) (string, error) {
+				inputDefault = defaultValue
+				return defaultValue, nil
+			},
+		}
+
+		persisted, _, _ := presentMemoryRaise(
+			memoryHit(),
+			time.Now(),
+			MemoryLimits{
+				CurrentMiB: 8192, FallbackCurrentMiB: 8192,
+				BootMaxMiB: 16384, AutogrowBootMaxMiB: 8192,
+			},
+			k, options.RunOptions{Memory: "8G"}, configpaths.Get(), ui,
+		)
+
+		if inputDefault != "10G" {
+			t.Errorf("Input default = %q, want 10G clamped at the 16G offer cap, not the 8G live maximum", inputDefault)
+		}
+		if persisted != "10240M" {
+			t.Errorf("persisted = %q, want the accepted 10G raise", persisted)
+		}
+	})
 }
 
 // TestPresentMemoryRaiseAtDerivedCeilingRaisesMemory pins the derived case: the
@@ -332,7 +432,7 @@ func TestPresentMemoryRaiseAtDerivedCeilingRaisesMemory(t *testing.T) {
 		time.Now(),
 		MemoryLimits{
 			CurrentMiB: 6144, FallbackCurrentMiB: 4096, BootMaxMiB: 16384,
-			AutogrowEnabled: true,
+			AutogrowBootMaxMiB: 16384, AutogrowEnabled: true,
 		},
 		k, options.RunOptions{Memory: "4G"}, configpaths.Get(), ui,
 	)
@@ -370,8 +470,17 @@ func TestPresentMemoryRaiseAtExplicitCeilingNonInteractive(t *testing.T) {
 	persisted, persistedAny, _ := presentMemoryRaise(
 		memoryHit(),
 		time.Now(),
-		MemoryLimits{CurrentMiB: 5120, BootMaxMiB: 8192, AutogrowEnabled: true, AutogrowMaxMiB: 5120},
-		k, options.RunOptions{MemoryAutogrowMax: "5120M"}, configpaths.Get(), ui,
+		MemoryLimits{
+			CurrentMiB:         5120,
+			BootMaxMiB:         8192,
+			AutogrowBootMaxMiB: 8192,
+			AutogrowEnabled:    true,
+			AutogrowMaxMiB:     5120,
+		},
+		k,
+		options.RunOptions{MemoryAutogrowMax: "5120M"},
+		configpaths.Get(),
+		ui,
 	)
 
 	if persisted != "" || persistedAny {
@@ -413,9 +522,19 @@ func TestPresentMemoryRaiseAtExplicitCeilingDeclineAnswersTheHit(t *testing.T) {
 	}
 
 	persisted, persistedAny, _ := presentMemoryRaise(
-		memoryHit(), hitAt,
-		MemoryLimits{CurrentMiB: 5120, BootMaxMiB: 8192, AutogrowEnabled: true, AutogrowMaxMiB: 5120},
-		k, options.RunOptions{MemoryAutogrowMax: "5120M"}, configpaths.Get(), ui,
+		memoryHit(),
+		hitAt,
+		MemoryLimits{
+			CurrentMiB:         5120,
+			BootMaxMiB:         8192,
+			AutogrowBootMaxMiB: 8192,
+			AutogrowEnabled:    true,
+			AutogrowMaxMiB:     5120,
+		},
+		k,
+		options.RunOptions{MemoryAutogrowMax: "5120M"},
+		configpaths.Get(),
+		ui,
 	)
 
 	if persisted != "" || persistedAny {
@@ -445,9 +564,19 @@ func TestPresentMemoryRaiseAtExplicitCeilingPromptErrorLeavesHitUnanswered(t *te
 	}
 
 	persisted, persistedAny, _ := presentMemoryRaise(
-		memoryHit(), hitAt,
-		MemoryLimits{CurrentMiB: 5120, BootMaxMiB: 8192, AutogrowEnabled: true, AutogrowMaxMiB: 5120},
-		k, options.RunOptions{MemoryAutogrowMax: "5120M"}, configpaths.Get(), ui,
+		memoryHit(),
+		hitAt,
+		MemoryLimits{
+			CurrentMiB:         5120,
+			BootMaxMiB:         8192,
+			AutogrowBootMaxMiB: 8192,
+			AutogrowEnabled:    true,
+			AutogrowMaxMiB:     5120,
+		},
+		k,
+		options.RunOptions{MemoryAutogrowMax: "5120M"},
+		configpaths.Get(),
+		ui,
 	)
 
 	if persisted != "" || persistedAny {

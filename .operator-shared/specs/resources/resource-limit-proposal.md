@@ -224,8 +224,8 @@ pressure, and re-arming on the ratio alone would re-offer every launch.)
 - Flow (in-session, after terminal reset): explain what happened ("the VM ran out of memory and
   the harness was killed"), then offer to raise `--memory`. `Select` for the decision, `Input`
   for the value, pre-filled with a suggested increment (e.g. current + 25%, rounded to GiB) and
-  bounded above by the boot maximum (host RAM) and, for the host-bound warning, by available
-  host memory.
+  bounded above by the host's current maximum (which a recreate would boot with) and, for the
+  host-bound warning, by available host memory.
 - The same prompt shape is reused next launch for a persisted marker.
 - Disk: each tripped limit is offered on its own (one probe can trip several). The prompt names
   the mount and its free space and says whether the raise applies live (root disk) or by rebuilding
@@ -280,8 +280,11 @@ pressure, and re-arming on the ratio alone would re-offer every launch.)
   applies the raise only when a fresh VM would boot with a higher maximum (the host gained RAM,
   `ChangeFlags.BootMaxMemoryGrew`); otherwise the value is clamped live to the maximum, because a
   recreate would hit the same maximum and repeat on every launch. A new VM boots with its memory
-  clamped to the maximum too. The offer never suggests or accepts more than the boot maximum, and
-  a VM already at it gets an explanation instead of a prompt. A live
+  clamped to the maximum too. The offer never suggests or accepts more than the host's current
+  maximum: on a kept VM whose host has gained RAM that can exceed the live VM's `MaxMemoryMiB`,
+  because the raise triggers `BootMaxMemoryGrew` and the recreate boots with the host's RAM. A VM
+  already at that current maximum gets an explanation instead of a prompt. The live VM maximum
+  still bounds a live resize and the auto-grow ceiling, which no growth can exceed. A live
   memory resize is **asynchronous** (confirmed: `Modify` returns `accepted` before the guest
   converges), so it is confirmed through the SDK's tracked operation model:
   `ModifyWithResizeTracking` returns the accepted operations and a bounded

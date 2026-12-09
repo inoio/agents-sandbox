@@ -240,7 +240,10 @@ The headroom (witnessed-trip) offer stays attach-only. The offers:
   ceiling it would get (for example "up to 6G: 50 % above the configured 4G, capped at the host
   maximum 32G"), and that a larger `MemTotal` does not by itself use host memory but the host must
   have room if the guest does. If the raise was accepted, the ceiling is derived from the raised
-  value. If auto-grow is already enabled, no second offer is made.
+  value. If auto-grow is already enabled, no second offer is made. The enable ceiling is the live
+  VM's maximum, which a growth can never exceed, so on a kept VM it can sit below the repair
+  raise's cap: that raise may suggest the host's current RAM because a recreate would boot with it,
+  while the enable offer must not promise growth past the VM's creation-time maximum.
 - **OOM at the ceiling**: the ceiling's origin decides the write target. A derived ceiling moves
   with `memory`, so the offer raises `memory` (as the repair offer already does), which lifts the
   ceiling too. An explicit `memory-autogrow.max` is pinned, so raising `memory` would not lift it;

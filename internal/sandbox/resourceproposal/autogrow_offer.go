@@ -21,9 +21,9 @@ const autogrowMaxKey = "memory-autogrow.max"
 // OfferEnableAutogrow offers to turn on mid-session memory auto-grow after a
 // detected memory hit, explaining the ceiling the switch would get. appliedMiB
 // is the memory the run applied, which the derived ceiling grows from, and
-// bootMaxMiB clamps it. It returns
-// whether the switch was persisted. A non-interactive run never prompts or
-// writes; it reports at verbose level instead.
+// bootMaxMiB is the live VM's maximum, which clamps it: no live growth can
+// exceed it. It returns whether the switch was persisted. A non-interactive run
+// never prompts or writes; it reports at verbose level instead.
 func OfferEnableAutogrow(
 	k state.Key,
 	opts options.RunOptions,
@@ -76,7 +76,8 @@ func explicitAutogrowMaxMiB(opts options.RunOptions) uint32 {
 
 // offerCeilingRaise offers to raise a configured memory-autogrow.max after a hit
 // at that ceiling, validating a new value above the current ceiling and at or
-// below the boot maximum, and persists it. It returns the persisted ceiling
+// below the live VM's maximum (bootMaxMiB), and persists it. It returns the
+// persisted ceiling
 // setting, or "", and whether the user answered the offer (accept or decline),
 // so the caller can advance the recorded hit; a prompt failure or a
 // non-interactive run leaves it unanswered. Raising memory instead could not

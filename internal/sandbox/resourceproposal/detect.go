@@ -13,8 +13,8 @@ import (
 	"github.com/inoio/agents-sandbox/internal/termio"
 )
 
-// MemoryLimits are the figures a memory offer is bounded by; a zero CurrentMiB
-// or BootMaxMiB means unknown.
+// MemoryLimits are the figures a memory offer is bounded by; a zero CurrentMiB,
+// BootMaxMiB or AutogrowBootMaxMiB means unknown.
 type MemoryLimits struct {
 	// CurrentMiB is the VM's configured memory; zero falls back to the live
 	// metrics limit, then to FallbackCurrentMiB.
@@ -25,8 +25,15 @@ type MemoryLimits struct {
 	// reports no live metrics uses it to offer a raise in-session instead of
 	// deferring to the next launch.
 	FallbackCurrentMiB uint32
-	// BootMaxMiB is the VM's boot maximum (host RAM at creation).
+	// BootMaxMiB is the maximum a memory raise may suggest: the host's current
+	// memory maximum. On a kept VM this can exceed the live maximum, because a
+	// raise above it is honoured by a recreate that boots with the host's RAM.
 	BootMaxMiB uint32
+	// AutogrowBootMaxMiB is the live VM's creation-time maximum, the hard cap on
+	// any live resize. The auto-grow ceiling, its origin, a ceiling raise and the
+	// enable prompt use it instead of BootMaxMiB: a growth can never exceed the
+	// live maximum, even when a raise offer may suggest more.
+	AutogrowBootMaxMiB uint32
 	// HostAvailableMiB is the memory the host can still hand out without
 	// swapping (sysinfo.AvailableMemoryMiB), and HostAvailableKnown whether the
 	// platform reported it; a known zero is an exhausted host.
@@ -277,19 +284,21 @@ func presentMemoryRaise(
 	if appliedMiB == 0 {
 		appliedMiB = currentMiB
 	}
-	ceilingMiB, ceilingSource := autogrow.ResolveCeiling(limits.BootMaxMiB, appliedMiB, limits.AutogrowMaxMiB)
+	ceilingMiB, ceilingSource := autogrow.ResolveCeiling(
+		limits.AutogrowBootMaxMiB, appliedMiB, limits.AutogrowMaxMiB,
+	)
 	if limits.AutogrowEnabled && ceilingMiB > 0 && currentMiB >= ceilingMiB {
 		switch ceilingSource {
 		case autogrow.CeilingBootMax:
 			ui.Warnf(
 				"The sandbox hit its memory limit, which is both the auto-grow ceiling and the host maximum %s; no config change can raise it, so free host memory or reduce the workload.",
-				formatMiB(limits.BootMaxMiB),
+				formatMiB(limits.AutogrowBootMaxMiB),
 			)
 			markResourcePressureOfferedBestEffort(k, hitAt, ui)
 			return "", false, false
 		case autogrow.CeilingExplicit:
 			ceilingSetting, answered := offerCeilingRaise(
-				k, ceilingMiB, limits.BootMaxMiB, opts, paths, ui,
+				k, ceilingMiB, limits.AutogrowBootMaxMiB, opts, paths, ui,
 			)
 			if answered {
 				markResourcePressureOfferedBestEffort(k, hitAt, ui)
@@ -363,7 +372,7 @@ func offerEnableAfterHit(
 	if limits.AutogrowEnabled {
 		return false
 	}
-	return OfferEnableAutogrow(k, opts, paths, basisMiB, limits.BootMaxMiB, ui)
+	return OfferEnableAutogrow(k, opts, paths, basisMiB, limits.AutogrowBootMaxMiB, ui)
 }
 
 // persistRaise warns about the host budget and persists an accepted raise,

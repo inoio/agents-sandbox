@@ -92,6 +92,7 @@ func TestOfferMemoryRaiseAfterAttachOffersEnable(t *testing.T) {
 		sb,
 		pressureSummary{},
 		bootMaxMemoryMiB(),
+		bootMaxMemoryMiB(),
 		options.RunOptions{Memory: "4G"},
 		ui,
 	)
@@ -126,6 +127,7 @@ func TestOfferMemoryRaiseAfterAttachUsesMarker(t *testing.T) {
 		k,
 		sb,
 		pressureSummary{},
+		bootMaxMemoryMiB(),
 		bootMaxMemoryMiB(),
 		options.RunOptions{},
 		ui,
@@ -162,6 +164,7 @@ func TestOfferMemoryRaiseAfterAttachUsesMetricsLimit(t *testing.T) {
 		sb,
 		pressureSummary{Tripped: true},
 		bootMaxMemoryMiB(),
+		bootMaxMemoryMiB(),
 		options.RunOptions{},
 		ui,
 	)
@@ -191,6 +194,7 @@ func TestOfferMemoryRaiseAfterAttachDeclinedSaysNothingAboutTheNextRun(t *testin
 		k,
 		sb,
 		pressureSummary{},
+		bootMaxMemoryMiB(),
 		bootMaxMemoryMiB(),
 		options.RunOptions{},
 		ui,
@@ -225,6 +229,7 @@ func TestOfferMemoryRaiseAfterAttachSaysTheRaiseAppliesNextRun(t *testing.T) {
 		sb,
 		pressureSummary{},
 		bootMaxMemoryMiB(),
+		bootMaxMemoryMiB(),
 		options.RunOptions{},
 		ui,
 	)
@@ -255,11 +260,70 @@ func TestOfferMemoryRaiseAfterAttachClampsToTheBootMaximum(t *testing.T) {
 	sb := &msbtest.MockSandbox{MetricsResult: &msb.Metrics{MemoryBytes: nearMax, MemoryLimitBytes: nearMax}}
 
 	offerMemoryRaiseAfterAttach(
-		context.Background(), k, sb, pressureSummary{Tripped: true}, bootMaxMemoryMiB(), options.RunOptions{}, ui,
+		context.Background(),
+		k,
+		sb,
+		pressureSummary{Tripped: true},
+		bootMaxMemoryMiB(),
+		bootMaxMemoryMiB(),
+		options.RunOptions{},
+		ui,
 	)
 
 	if want := fmt.Sprintf("%dG", bootMaxMiB/1024); suggested != want {
 		t.Errorf("suggested %q, want the boot maximum %s", suggested, want)
+	}
+}
+
+// TestOfferMemoryRaiseAfterAttachSeparatesTheOfferCapFromTheLiveMaximum pins the
+// two-maxima split on a kept VM after a host RAM increase: the post-attach offer
+// may suggest a raise up to the host's current 16 GiB, which a recreate would
+// honour, while the auto-grow ceiling the same session's supervisor derives
+// still stops at the live 8 GiB maximum, because no live resize can exceed it.
+func TestOfferMemoryRaiseAfterAttachSeparatesTheOfferCapFromTheLiveMaximum(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	t.Setenv("AGENTS_SANDBOX_MEMORY", "")
+	k := state.Key{Slug: "twomaxima", Agent: "opencode"}
+	seedSessionHomeState(t, k)
+	var inputDefault string
+	ui := &termiotest.Mock{
+		IsInteractiveResult: true,
+		SelectFn:            func(string, []termio.Choice, string) (string, error) { return "raise", nil },
+		InputFn: func(_ string, defaultValue string) (string, error) {
+			inputDefault = defaultValue
+			return defaultValue, nil
+		},
+	}
+	sb := &msbtest.MockSandbox{
+		LogsResult:    []msb.LogEntry{sessionOOMLogLine(time.Now())},
+		MetricsResult: &msb.Metrics{MemoryBytes: 7800 << 20, MemoryLimitBytes: 8192 << 20},
+	}
+	supervision := resourceSupervision{BootMaxMiB: 8192, OfferBootMaxMiB: 16384}
+
+	offerMemoryRaiseAfterAttach(
+		context.Background(), k, sb, pressureSummary{Tripped: true},
+		supervision.offerBootMaxMiB(), supervision.BootMaxMiB,
+		options.RunOptions{Memory: "8G"}, ui,
+	)
+
+	if inputDefault != "10G" {
+		t.Errorf("Input default = %q, want 10G from the 16G offer cap", inputDefault)
+	}
+	ceiling := supervisorConfig(
+		options.RunOptions{Memory: "8G", MemoryAutogrowEnabled: true}, supervision.BootMaxMiB,
+	)
+	if ceiling.CeilingMiB != 8192 {
+		t.Errorf("supervisor ceiling = %d MiB, want the live maximum 8192", ceiling.CeilingMiB)
+	}
+	logSupervisorOutcome(autogrow.Outcome{CeilingMiB: ceiling.CeilingMiB, AtCeiling: true}, ui)
+	if report := strings.Join(ui.VerboseCalls, "\n"); !strings.Contains(report, "8192 MiB") {
+		t.Errorf("supervisor verbose calls %q do not name the 8192 MiB live maximum", ui.VerboseCalls)
+	}
+	if len(ui.ConfirmCalls) != 1 || !strings.Contains(ui.ConfirmCalls[0], "host maximum 8G") {
+		t.Errorf(
+			"enable prompt %q does not cap the ceiling at the live 8G maximum, not the 16G offer cap",
+			ui.ConfirmCalls,
+		)
 	}
 }
 
@@ -281,7 +345,14 @@ func TestOfferMemoryRaiseAfterAttachWitnessedTrip(t *testing.T) {
 		sb := &msbtest.MockSandbox{MetricsResult: recovered}
 
 		offerMemoryRaiseAfterAttach(
-			context.Background(), k, sb, pressureSummary{Tripped: true}, bootMaxMemoryMiB(), options.RunOptions{}, ui,
+			context.Background(),
+			k,
+			sb,
+			pressureSummary{Tripped: true},
+			bootMaxMemoryMiB(),
+			bootMaxMemoryMiB(),
+			options.RunOptions{},
+			ui,
 		)
 
 		if selects != 1 {
@@ -300,7 +371,14 @@ func TestOfferMemoryRaiseAfterAttachWitnessedTrip(t *testing.T) {
 		sb := &msbtest.MockSandbox{MetricsResult: recovered}
 
 		offerMemoryRaiseAfterAttach(
-			context.Background(), k, sb, pressureSummary{Tripped: false}, bootMaxMemoryMiB(), options.RunOptions{}, ui,
+			context.Background(),
+			k,
+			sb,
+			pressureSummary{Tripped: false},
+			bootMaxMemoryMiB(),
+			bootMaxMemoryMiB(),
+			options.RunOptions{},
+			ui,
 		)
 
 		if selects != 0 {
@@ -345,7 +423,14 @@ func TestOfferMemoryRaiseAfterAttachUsesConfiguredMemoryWhenMetricsFail(t *testi
 	}
 
 	offerMemoryRaiseAfterAttach(
-		context.Background(), k, sb, pressureSummary{}, bootMaxMemoryMiB(), options.RunOptions{Memory: "4G"}, ui,
+		context.Background(),
+		k,
+		sb,
+		pressureSummary{},
+		bootMaxMemoryMiB(),
+		bootMaxMemoryMiB(),
+		options.RunOptions{Memory: "4G"},
+		ui,
 	)
 
 	if inputDefault != "5G" {
