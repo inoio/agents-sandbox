@@ -229,6 +229,9 @@
 - `plans/2026-12-09-strict-transfer-slice-c.md`
   - Description: TDD plan for Slice C of #849: the opencode2 policy table, the pinned models.dev catalogue, the user-authorized path tier, the strict seed and write-back wiring (O1/O2/G4/D8/D9), and the per-run unsupported-harness report.
   - Read If: Executing or resuming the strict transfer enablement; changing the transfer walker in `internal/sandbox/readback`, `internal/modelsdev`, `internal/learnpatterns`, `learn.safe-key-patterns`, `configmerge.BuildLayers`, or the seed/write-back callers; or deciding how a path refusal is declared or a write-back provider consent is granted.
+- `plans/2026-12-09-memory-autogrow.md`
+  - Description: TDD plan for #965's opt-in mid-session memory supervisor — the conjunctive growth predicate, the shared live-resize applier, the `SandboxResizer` role, the `autogrow` policy unit (ceiling, 5% step, host guard), attach and serve-only wiring, and the enable/make-permanent/explicit-ceiling offers.
+  - Read If: Executing or resuming the memory auto-grow work; changing the growth threshold/step, the auto-grow ceiling, the supervisor's teardown or host guard, or the post-session enable and permanence offers.
 
 ### `research/` - Findings on external tools and services
 
