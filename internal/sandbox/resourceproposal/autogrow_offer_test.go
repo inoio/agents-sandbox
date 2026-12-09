@@ -1,6 +1,8 @@
 package resourceproposal
 
 import (
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -31,15 +33,19 @@ func TestOfferEnableAutogrowNamesTheCeilingSource(t *testing.T) {
 	}{
 		{
 			name: "derived", appliedMiB: 4096, bootMaxMiB: 16384,
-			wantInPrompt: "50% above the configured 4G, capped at the host maximum 16G",
+			wantInPrompt: "up to 6G (50% above the applied 4G, capped at the host maximum 16G)",
 		},
 		{
 			name: "explicit", appliedMiB: 4096, bootMaxMiB: 16384, explicitMax: "8G",
-			wantInPrompt: "your configured memory-autogrow.max",
+			wantInPrompt: "up to 8G (your configured memory-autogrow.max)",
 		},
 		{
-			name: "boot maximum", appliedMiB: 16384, bootMaxMiB: 16384,
-			wantInPrompt: "the host maximum 16G",
+			name: "explicit at the boot maximum", appliedMiB: 4096, bootMaxMiB: 16384, explicitMax: "16G",
+			wantInPrompt: "up to 16G (the host maximum 16G)",
+		},
+		{
+			name: "already at the boot maximum", appliedMiB: 16384, bootMaxMiB: 16384,
+			wantInPrompt: "already at the host maximum 16G, so auto-grow could not raise it further",
 		},
 	}
 	for _, tc := range tests {
@@ -89,6 +95,9 @@ func TestConfigSizeMiB(t *testing.T) {
 		{value: 6144, want: 6144, ok: true},
 		{value: int64(6144), want: 6144, ok: true},
 		{value: uint64(6144), want: 6144, ok: true},
+		{value: float64(8192), want: 8192, ok: true},
+		{value: float64(6144.5), ok: false},
+		{value: float64(4294967296), ok: false},
 		{value: uint64(^uint32(0)) + 1, ok: false},
 		{value: -1, ok: false},
 		{value: true, ok: false},
@@ -148,6 +157,71 @@ func TestOfferPermanentRaiseSkipsWhenAlreadyConfigured(t *testing.T) {
 	}
 	if memory, _ := viperconfig.SettingValue(configpaths.Get(), k.Slug, memoryKey); memory != "8G" {
 		t.Errorf("persisted memory = %v, want the untouched 8G", memory)
+	}
+}
+
+// TestOfferPermanentRaiseSkipsWithNothingToPersist pins the two earlier skip
+// clauses: no growth at all, and a growth the run already applied.
+func TestOfferPermanentRaiseSkipsWithNothingToPersist(t *testing.T) {
+	tests := []struct {
+		name     string
+		grownMiB uint32
+		memory   string
+	}{
+		{name: "no growth", grownMiB: 0, memory: "4G"},
+		{name: "already applied", grownMiB: 4096, memory: "4G"},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			configpathstest.WithMockConfigPaths(t)
+			testutil.UnsetEnv(t, "AGENTS_SANDBOX_MEMORY")
+			ui := &termiotest.Mock{IsInteractiveResult: true, ConfirmResult: true}
+
+			if persisted := OfferPermanentRaise(
+				permanentRaiseKey(), tc.grownMiB, options.RunOptions{Memory: tc.memory}, configpaths.Get(), ui,
+			); persisted != "" {
+				t.Errorf("OfferPermanentRaise = %q, want no write", persisted)
+			}
+
+			if len(ui.ConfirmCalls) != 0 {
+				t.Errorf("Confirm called %d times, want none", len(ui.ConfirmCalls))
+			}
+			if _, ok := viperconfig.SettingValue(
+				configpaths.Get(), permanentRaiseKey().Slug, memoryKey,
+			); ok {
+				t.Error("memory written despite nothing to persist")
+			}
+		})
+	}
+}
+
+// TestOfferPermanentRaiseSkipsAJSONFamilyHigherSize pins the anti-downgrade
+// guard across the JSON family: a numeric memory decoded by JSON5 is a
+// float64, so a non-integral-aware parser would miss it and overwrite the
+// higher value.
+func TestOfferPermanentRaiseSkipsAJSONFamilyHigherSize(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	testutil.UnsetEnv(t, "AGENTS_SANDBOX_MEMORY")
+	k := permanentRaiseKey()
+	const json5 = "{\n  memory: 8192,\n}\n"
+	testutil.WriteFile(t, configpaths.Get().UserSlugConfigDir(k.Slug), "config.json5", json5)
+	ui := &termiotest.Mock{IsInteractiveResult: true, ConfirmResult: true}
+
+	if persisted := OfferPermanentRaise(
+		k, 6144, options.RunOptions{Memory: "4G"}, configpaths.Get(), ui,
+	); persisted != "" {
+		t.Errorf("OfferPermanentRaise = %q, want no write over the higher JSON5 value", persisted)
+	}
+
+	if len(ui.ConfirmCalls) != 0 {
+		t.Errorf("Confirm called %d times, want none when the config is already higher", len(ui.ConfirmCalls))
+	}
+	data, err := os.ReadFile(filepath.Join(configpaths.Get().UserSlugConfigDir(k.Slug), "config.json5"))
+	if err != nil {
+		t.Fatalf("read config.json5: %v", err)
+	}
+	if string(data) != json5 {
+		t.Errorf("config.json5 = %q, want it unchanged %q", data, json5)
 	}
 }
 

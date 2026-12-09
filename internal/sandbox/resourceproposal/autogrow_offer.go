@@ -2,6 +2,7 @@ package resourceproposal
 
 import (
 	"fmt"
+	"math"
 
 	"github.com/inoio/agents-sandbox/internal/configpaths"
 	"github.com/inoio/agents-sandbox/internal/sandbox/autogrow"
@@ -71,11 +72,20 @@ func explicitAutogrowMaxMiB(opts options.RunOptions) uint32 {
 }
 
 // enableAutogrowPrompt explains the switch, the ceiling it would get, and the
-// host-memory implication before asking.
+// host-memory implication before asking. A limit already at the boot maximum
+// has no room to grow, so the prompt says so instead of promising a raise.
 func enableAutogrowPrompt(
 	appliedMiB, ceilingMiB, bootMaxMiB uint32,
 	source autogrow.CeilingSource,
 ) string {
+	if source == autogrow.CeilingBootMax && ceilingMiB <= appliedMiB {
+		return fmt.Sprintf(
+			"Enable automatic memory growth? The memory limit is already at the host maximum %s, "+
+				"so auto-grow could not raise it further during a session. A larger memory target "+
+				"does not by itself use host memory, but the host must have room when the VM uses it.",
+			formatMiB(bootMaxMiB),
+		)
+	}
 	return fmt.Sprintf(
 		"Enable automatic memory growth so the sandbox can raise its own limit during a session? "+
 			"It would grow up to %s (%s). A larger memory target does not by itself use host memory, "+
@@ -85,7 +95,8 @@ func enableAutogrowPrompt(
 }
 
 // ceilingExplanation says where the ceiling came from, so the user can tell a
-// derived ceiling that tracks memory from a pinned explicit one.
+// derived ceiling that tracks the memory the run applied from a pinned explicit
+// one.
 func ceilingExplanation(appliedMiB, bootMaxMiB uint32, source autogrow.CeilingSource) string {
 	switch source {
 	case autogrow.CeilingBootMax:
@@ -93,7 +104,7 @@ func ceilingExplanation(appliedMiB, bootMaxMiB uint32, source autogrow.CeilingSo
 	case autogrow.CeilingExplicit:
 		return "your configured memory-autogrow.max"
 	case autogrow.CeilingDerived:
-		explanation := "50% above the configured " + formatMiB(appliedMiB)
+		explanation := "50% above the applied " + formatMiB(appliedMiB)
 		if bootMaxMiB > 0 {
 			explanation += ", capped at the host maximum " + formatMiB(bootMaxMiB)
 		}
@@ -167,7 +178,10 @@ func configuredMemoryMiB(paths configpaths.ConfigPaths, slug string) (uint32, bo
 }
 
 // configSizeMiB parses a config value a size setting can decode to: a size spec
-// string or a plain MiB integer.
+// string, or an integer MiB count from YAML (int/int64/uint64) or the JSON
+// family (float64). A non-integral or out-of-range number reports
+// not-configured, so the anti-downgrade guard never reads it as an absent
+// value.
 func configSizeMiB(value any) (uint32, bool) {
 	switch sized := value.(type) {
 	case string:
@@ -181,6 +195,8 @@ func configSizeMiB(value any) (uint32, bool) {
 			return 0, false
 		}
 		return uint32(sized), true
+	case float64:
+		return floatMiB(sized)
 	default:
 		return 0, false
 	}
@@ -189,6 +205,15 @@ func configSizeMiB(value any) (uint32, bool) {
 // integerMiB converts a non-negative integer MiB count that fits uint32.
 func integerMiB(count int64) (uint32, bool) {
 	if count < 0 || count > int64(^uint32(0)) {
+		return 0, false
+	}
+	return uint32(count), true
+}
+
+// floatMiB converts an integral, non-negative JSON-family number that fits
+// uint32 MiB.
+func floatMiB(count float64) (uint32, bool) {
+	if count != math.Trunc(count) || count < 0 || count > float64(^uint32(0)) {
 		return 0, false
 	}
 	return uint32(count), true

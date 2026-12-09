@@ -1404,6 +1404,40 @@ func TestPresentMemoryRaiseOffersEnable(t *testing.T) {
 	}
 }
 
+// TestPresentMemoryRaiseUsesTheAcceptedRaiseAsCeilingBasis pins that an
+// accepted raise moves the enable offer's ceiling basis to the raised value,
+// not the limit the hit was detected at.
+func TestPresentMemoryRaiseUsesTheAcceptedRaiseAsCeilingBasis(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	testutil.UnsetEnv(t, "AGENTS_SANDBOX_MEMORY")
+	testutil.UnsetEnv(t, "AGENTS_SANDBOX_MEMORY_AUTOGROW_ENABLED")
+	k := detectKey()
+	seedDetectState(t, k, state.HomeState{})
+	r := &msbtest.MockSandbox{LogsResult: []msb.LogEntry{oomLogLine(time.Now())}}
+	ui := &termiotest.Mock{
+		IsInteractiveResult: true,
+		SelectFn:            func(string, []termio.Choice, string) (string, error) { return "raise", nil },
+		InputFn:             func(string, string) (string, error) { return "8G", nil },
+		ConfirmResult:       true,
+	}
+
+	DetectAndOfferMemoryRaise(
+		context.Background(), k, r, nil,
+		MemoryLimits{CurrentMiB: 4096, BootMaxMiB: 16384},
+		false, options.RunOptions{Memory: "4G"}, configpaths.Get(), ui,
+	)
+
+	if len(ui.ConfirmCalls) != 1 {
+		t.Fatalf("Confirm called %d times, want 1 enable offer", len(ui.ConfirmCalls))
+	}
+	if want := "up to 12G (50% above the applied 8G, capped at the host maximum 16G)"; !strings.Contains(
+		ui.ConfirmCalls[0],
+		want,
+	) {
+		t.Errorf("enable prompt %q does not explain the accepted raise's %q", ui.ConfirmCalls[0], want)
+	}
+}
+
 // TestPresentMemoryRaiseSkipsEnableWhenEnabled pins that an already-enabled
 // auto-grow gets no second offer.
 func TestPresentMemoryRaiseSkipsEnableWhenEnabled(t *testing.T) {
