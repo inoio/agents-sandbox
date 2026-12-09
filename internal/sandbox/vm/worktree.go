@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
-	"slices"
 	"time"
 
 	"github.com/inoio/agents-sandbox/internal/agent"
@@ -58,22 +57,28 @@ func findWorktreeDir(dirs []string, slug string) (string, bool) {
 }
 
 // worktreeResolveDeadline is the total time the resolve step waits for a daemon
-// that is still loading the project. It matches directoryLoadTimeout, the window
-// the same daemon is given to load the project just after this step, so the
-// retries do not outlast the load the launch waits for anyway. It is a test
-// seam.
+// that is still loading the project. It is this step's own bound, sized to the
+// project-load window the launch waits for next, so a slow load is not retried
+// beyond it. It is a test seam.
 var worktreeResolveDeadline = 15 * time.Second
 
 // worktreeResolveRetryDelay is the pause before another resolve attempt. It is a
 // test seam, so a test does not spend its budget sleeping.
 var worktreeResolveRetryDelay = 200 * time.Millisecond
 
-// transientResolveExitCodes are the command exit codes that mean "the daemon is
+// isTransientResolveExitCode reports whether an exit code means "the daemon is
 // not ready yet" rather than "the request is wrong": curl's 7 (cannot connect),
 // 22 (an HTTP error, which is what the daemon's 503 becomes), and 28 (the
-// request timed out). A 4xx also lands in 22 and therefore costs part of the
-// deadline, after which the daemon's own message is reported unchanged.
-var transientResolveExitCodes = []int{7, 22, 28}
+// request timed out). A 4xx also lands in 22, so it spends the whole deadline
+// before the deadline cause is appended to the daemon's message.
+func isTransientResolveExitCode(code int) bool {
+	switch code {
+	case 7, 22, 28:
+		return true
+	default:
+		return false
+	}
+}
 
 // transientResolveError marks a resolve failure another attempt can recover
 // from, so the retry loop can tell a daemon that is still loading apart from a
@@ -102,9 +107,6 @@ func resolveWorktreeProject(
 	var lastErr error
 	for {
 		if err := resolveCtx.Err(); err != nil {
-			if lastErr != nil {
-				return agent.WorktreeProject{}, fmt.Errorf("%w: %w", lastErr, err)
-			}
 			return agent.WorktreeProject{}, fmt.Errorf("resolve project for %q: %w", target, err)
 		}
 		project, err := attemptWorktreeProjectResolve(resolveCtx, sb, provider, command, target)
@@ -139,7 +141,7 @@ func attemptWorktreeProjectResolve(
 		failure := fmt.Errorf(
 			"resolve project for %q failed (exit %d): %s", target, out.ExitCode(), out.Stderr(),
 		)
-		if slices.Contains(transientResolveExitCodes, out.ExitCode()) {
+		if isTransientResolveExitCode(out.ExitCode()) {
 			return agent.WorktreeProject{}, transientResolveError{err: failure}
 		}
 		return agent.WorktreeProject{}, failure
