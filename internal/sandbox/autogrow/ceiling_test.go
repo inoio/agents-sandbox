@@ -47,6 +47,22 @@ func TestResolveCeiling(t *testing.T) {
 			wantSource:     CeilingBootMax,
 		},
 		{
+			name:           "derived ceiling landing exactly on the boot maximum reports the clamp",
+			bootMaxMiB:     3072,
+			appliedMiB:     2048,
+			explicitMaxMiB: 0,
+			wantMiB:        3072,
+			wantSource:     CeilingBootMax,
+		},
+		{
+			name:           "explicit maximum landing exactly on the boot maximum reports the clamp",
+			bootMaxMiB:     32768,
+			appliedMiB:     4096,
+			explicitMaxMiB: 32768,
+			wantMiB:        32768,
+			wantSource:     CeilingBootMax,
+		},
+		{
 			name:           "unknown boot maximum never clamps",
 			bootMaxMiB:     0,
 			appliedMiB:     4096,
