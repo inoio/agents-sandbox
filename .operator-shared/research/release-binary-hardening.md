@@ -311,7 +311,8 @@ lockfiles, which it calls the strongest option), and auditing action source
   actions are lower risk, but the guidance is uniform. **Cost:** low. **Common practice:**
   increasingly the norm; Dependabot maintains the pins.
 - **Least privilege:** the `publish` job has `contents: write` + `pull-requests: write` because it
-  creates the release and opens the formula-bump PR. That is justified. The `attest` job keeps
+  creates the release and opens the formula-bump PR, plus `actions: write` to dispatch the docs
+  deploy. That is justified. The `attest` job keeps
   `contents: read` and adds `id-token: write`, `attestations: write`, and `artifact-metadata: write`;
   the `release` job inherits only the workflow default.
 - **`persist-credentials: false`:** checkout persists the token in local git config by default so

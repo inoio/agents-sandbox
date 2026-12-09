@@ -63,21 +63,27 @@ jobs:
           # reports through its status rather than exiting, because errexit is
           # ignored for a command whose status a caller tests.
           read_release() {
-            local candidate="$1" output status=0
-            # 2>&1 and `|| status=$?`: `set -e` would otherwise exit on the
-            # assignment, and the real error would never reach the report. gh
-            # exits non-zero on every HTTP error and names the code in its
-            # error line, which is what tells a 404 from the rest.
+            local candidate="$1" output status=0 err_file error
+            # stderr goes to a file, not the success value: a warning gh prints
+            # on a successful request would otherwise make the state
+            # "<warning>\nfalse false" and silently skip a valid tag.
+            err_file="$(mktemp "${RUNNER_TEMP:-${TMPDIR:-/tmp}}/release-lookup.XXXXXX")"
+            # `|| status=$?`: `set -e` would otherwise exit on the assignment,
+            # and the real error would never reach the report. gh exits
+            # non-zero on every HTTP error and names the code in its error
+            # line, which is what tells a 404 from the rest.
             output="$(gh api "repos/${GITHUB_REPOSITORY}/releases/tags/${candidate}" \
-              --jq '[.draft, .prerelease] | map(tostring) | join(" ")' 2>&1)" || status=$?
+              --jq '[.draft, .prerelease] | map(tostring) | join(" ")' 2>"$err_file")" || status=$?
+            error="$(cat "$err_file")"
+            rm -f "$err_file"
             if [ "$status" -eq 0 ]; then
               printf '%s\n' "$output"
               return 0
             fi
-            if [[ "$output" == *"(HTTP 404)"* ]]; then
+            if [[ "$error" == *"(HTTP 404)"* ]]; then
               return 1
             fi
-            printf '::error::cannot read the GitHub release for %s: %s\n' "$candidate" "${output:-gh exited ${status}}" >&2
+            printf '::error::cannot read the GitHub release for %s in %s: %s\n' "$candidate" "$GITHUB_REPOSITORY" "${error:-gh exited ${status}}" >&2
             return 2
           }
 
@@ -90,6 +96,7 @@ jobs:
             # release rather than failing the guard.
             checked=0
             while read -r candidate; do
+              [ -n "$candidate" ] || continue
               version="${candidate#v}"; version="${version%%+*}"
               case "$version" in *-*) continue;; esac
               checked=$((checked + 1))
@@ -102,7 +109,7 @@ jobs:
               esac
             done <<<"$(git tag --list 'v*' --sort=-v:refname)"
             if [ -z "$tag" ]; then
-              echo "::error::no final tag with a published GitHub release (checked ${checked} final tag(s))" >&2
+              echo "::error::no final tag with a published GitHub release in ${GITHUB_REPOSITORY} (checked ${checked} final tag(s))" >&2
               exit 1
             fi
           elif [ "${GITHUB_EVENT_NAME}" != "release" ]; then
@@ -114,7 +121,7 @@ jobs:
             read_status=0
             state="$(read_release "$tag")" || read_status=$?
             case "$read_status" in
-              1) echo "::error::no published GitHub release for ${tag}" >&2; exit 1 ;;
+              1) echo "::error::no published GitHub release for ${tag} in ${GITHUB_REPOSITORY}" >&2; exit 1 ;;
               2) exit 1 ;;
             esac
             if [ "$state" != "false false" ]; then
