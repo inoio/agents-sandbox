@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"strconv"
+	"strings"
 	"unicode/utf8"
 
 	"github.com/go-json-experiment/json/jsontext"
@@ -78,6 +79,18 @@ type TransferDocument struct {
 	Format Format
 	Root   *TransferValue
 }
+
+// The YAML tags a transfer document may carry. A custom tag refuses, so the
+// encoder only ever emits these.
+const (
+	yamlTagMap    = "!!map"
+	yamlTagSeq    = "!!seq"
+	yamlTagString = "!!str"
+	yamlTagInt    = "!!int"
+	yamlTagFloat  = "!!float"
+	yamlTagBool   = "!!bool"
+	yamlTagNull   = "!!null"
+)
 
 var utf8BOM = []byte{0xef, 0xbb, 0xbf}
 
@@ -193,7 +206,7 @@ func (r *transferYAMLReader) readNode(node *yaml.Node, path []string, depth int)
 
 	switch node.Kind {
 	case yaml.MappingNode:
-		if node.ShortTag() != "!!map" {
+		if node.ShortTag() != yamlTagMap {
 			return nil, transferRefusal(TransferAmbiguousDocument, offset, path)
 		}
 		if depth > MaxTransferDepth {
@@ -201,7 +214,7 @@ func (r *transferYAMLReader) readNode(node *yaml.Node, path []string, depth int)
 		}
 		return r.readMapping(node, path, depth)
 	case yaml.SequenceNode:
-		if node.ShortTag() != "!!seq" {
+		if node.ShortTag() != yamlTagSeq {
 			return nil, transferRefusal(TransferAmbiguousDocument, offset, path)
 		}
 		if depth > MaxTransferDepth {
@@ -236,7 +249,7 @@ func (r *transferYAMLReader) readMapping(node *yaml.Node, path []string, depth i
 	for index := 0; index < len(node.Content); index += 2 {
 		key := node.Content[index]
 		keyOffset := transferYAMLOffset(r.data, key)
-		if key.Kind != yaml.ScalarNode || key.ShortTag() != "!!str" || key.Anchor != "" {
+		if key.Kind != yaml.ScalarNode || key.ShortTag() != yamlTagString || key.Anchor != "" {
 			return nil, transferRefusal(TransferAmbiguousDocument, keyOffset, path)
 		}
 		memberPath := appendPath(path, key.Value)
@@ -274,13 +287,13 @@ func (r *transferYAMLReader) readSequence(node *yaml.Node, path []string, depth 
 
 func transferYAMLScalarKind(tag string) (TransferKind, bool) {
 	switch tag {
-	case "!!str":
+	case yamlTagString:
 		return TransferString, true
-	case "!!int", "!!float":
+	case yamlTagInt, yamlTagFloat:
 		return TransferNumber, true
-	case "!!bool":
+	case yamlTagBool:
 		return TransferBool, true
-	case "!!null":
+	case yamlTagNull:
 		return TransferNull, true
 	}
 	return TransferNull, false
@@ -403,6 +416,124 @@ func appendPath(path []string, segment string) []string {
 	copy(result, path)
 	result[len(path)] = segment
 	return result
+}
+
+// Encode serializes document's tree without comments. Member and element order
+// survive, and the original bytes are never reused. A nil document or root
+// refuses, as does a format without an encoder.
+func Encode(document *TransferDocument) ([]byte, error) {
+	if document == nil || document.Root == nil {
+		return nil, transferRefusal(TransferInvalidSyntax, 0, nil)
+	}
+	switch document.Format {
+	case FormatJSON:
+		return encodeTransferJSON(document.Root)
+	case FormatYAML:
+		return encodeTransferYAML(document.Root)
+	case FormatTOML:
+		return nil, transferRefusal(TransferUnsupportedFormat, 0, nil)
+	default:
+		return nil, transferRefusal(TransferUnsupportedFormat, 0, nil)
+	}
+}
+
+func encodeTransferJSON(root *TransferValue) ([]byte, error) {
+	var buffer bytes.Buffer
+	encoder := jsontext.NewEncoder(&buffer, jsontext.WithIndent("  "))
+	if err := writeTransferJSON(encoder, root); err != nil {
+		return nil, err
+	}
+	buffer.WriteByte('\n')
+	return buffer.Bytes(), nil
+}
+
+func writeTransferJSON(encoder *jsontext.Encoder, value *TransferValue) error {
+	switch value.Kind {
+	case TransferObject:
+		if err := encoder.WriteToken(jsontext.BeginObject); err != nil {
+			return err
+		}
+		for _, member := range value.Members {
+			if err := encoder.WriteToken(jsontext.String(member.Key)); err != nil {
+				return err
+			}
+			if err := writeTransferJSON(encoder, member.Value); err != nil {
+				return err
+			}
+		}
+		return encoder.WriteToken(jsontext.EndObject)
+	case TransferArray:
+		if err := encoder.WriteToken(jsontext.BeginArray); err != nil {
+			return err
+		}
+		for _, element := range value.Elements {
+			if err := writeTransferJSON(encoder, element); err != nil {
+				return err
+			}
+		}
+		return encoder.WriteToken(jsontext.EndArray)
+	case TransferString:
+		return encoder.WriteToken(jsontext.String(value.Scalar))
+	case TransferNumber, TransferBool, TransferNull:
+		return encoder.WriteValue(jsontext.Value(value.Scalar))
+	default:
+		return transferRefusal(TransferInvalidSyntax, value.Offset, nil)
+	}
+}
+
+func encodeTransferYAML(root *TransferValue) ([]byte, error) {
+	node, err := transferYAMLNode(root)
+	if err != nil {
+		return nil, err
+	}
+	return yaml.Marshal(node)
+}
+
+func transferYAMLNode(value *TransferValue) (*yaml.Node, error) {
+	switch value.Kind {
+	case TransferObject:
+		node := &yaml.Node{Kind: yaml.MappingNode, Tag: yamlTagMap}
+		for _, member := range value.Members {
+			memberValue, err := transferYAMLNode(member.Value)
+			if err != nil {
+				return nil, err
+			}
+			node.Content = append(node.Content,
+				&yaml.Node{Kind: yaml.ScalarNode, Tag: yamlTagString, Value: member.Key},
+				memberValue)
+		}
+		return node, nil
+	case TransferArray:
+		node := &yaml.Node{Kind: yaml.SequenceNode, Tag: yamlTagSeq}
+		for _, element := range value.Elements {
+			elementValue, err := transferYAMLNode(element)
+			if err != nil {
+				return nil, err
+			}
+			node.Content = append(node.Content, elementValue)
+		}
+		return node, nil
+	case TransferString:
+		return &yaml.Node{Kind: yaml.ScalarNode, Tag: yamlTagString, Value: value.Scalar}, nil
+	case TransferNumber:
+		return &yaml.Node{Kind: yaml.ScalarNode, Tag: transferYAMLNumberTag(value.Scalar), Value: value.Scalar}, nil
+	case TransferBool:
+		return &yaml.Node{Kind: yaml.ScalarNode, Tag: yamlTagBool, Value: value.Scalar}, nil
+	case TransferNull:
+		return &yaml.Node{Kind: yaml.ScalarNode, Tag: yamlTagNull, Value: value.Scalar}, nil
+	default:
+		return nil, transferRefusal(TransferInvalidSyntax, value.Offset, nil)
+	}
+}
+
+// transferYAMLNumberTag keeps an integer's text an integer while rendering a
+// decimal or exponent form as a float. The tag decides the emitted form; the
+// parse maps both back to TransferNumber.
+func transferYAMLNumberTag(scalar string) string {
+	if strings.ContainsAny(scalar, ".eE") {
+		return yamlTagFloat
+	}
+	return yamlTagInt
 }
 
 // transferDepthExceededAt returns the offset at which the bracket depth first

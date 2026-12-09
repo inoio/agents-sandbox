@@ -201,6 +201,136 @@ func TestParseTransferMapsYAMLScalars(t *testing.T) {
 	}
 }
 
+func requireTransferTreeEqual(t *testing.T, want, got *configdecode.TransferValue) {
+	t.Helper()
+	require.Equal(t, want.Kind, got.Kind)
+	require.Equal(t, want.Scalar, got.Scalar)
+	require.Len(t, got.Members, len(want.Members))
+	for index, member := range want.Members {
+		require.Equal(t, member.Key, got.Members[index].Key)
+		requireTransferTreeEqual(t, member.Value, got.Members[index].Value)
+	}
+	require.Len(t, got.Elements, len(want.Elements))
+	for index, element := range want.Elements {
+		requireTransferTreeEqual(t, element, got.Elements[index])
+	}
+}
+
+func encodeTransferJSON(t *testing.T, body string) []byte {
+	t.Helper()
+	document, err := configdecode.ParseTransfer(configdecode.FormatJSON, []byte(body), len(body))
+	require.NoError(t, err)
+	encoded, err := configdecode.Encode(document)
+	require.NoError(t, err)
+	return encoded
+}
+
+func TestEncodePreservesObjectMemberOrder(t *testing.T) {
+	encoded := encodeTransferJSON(t, `{"b":1,"a":2}`)
+	require.Less(t, strings.Index(string(encoded), `"b"`), strings.Index(string(encoded), `"a"`))
+
+	document, err := configdecode.ParseTransfer(configdecode.FormatJSON, encoded, len(encoded))
+	require.NoError(t, err)
+	require.Len(t, document.Root.Members, 2)
+	require.Equal(t, "b", document.Root.Members[0].Key)
+	require.Equal(t, "a", document.Root.Members[1].Key)
+}
+
+func TestEncodeDropsComments(t *testing.T) {
+	encoded := encodeTransferJSON(t, "{\n  // line\n  \"a\": 1, /* block */\n  \"b\": 2\n}")
+	require.NotContains(t, string(encoded), "//")
+	require.NotContains(t, string(encoded), "/*")
+	_, err := configdecode.ParseTransfer(configdecode.FormatJSON, encoded, len(encoded))
+	require.NoError(t, err)
+}
+
+func TestEncodeRoundTripsTheTree(t *testing.T) {
+	for _, body := range []string{
+		`{"b":1,"a":[1,{"c":2},[3,4]],"z":null,"s":"text","t":true}`,
+		`{}`,
+		`[]`,
+		`"scalar"`,
+		`123`,
+		`null`,
+	} {
+		encoded := encodeTransferJSON(t, body)
+		want, err := configdecode.ParseTransfer(configdecode.FormatJSON, []byte(body), len(body))
+		require.NoError(t, err)
+		got, err := configdecode.ParseTransfer(configdecode.FormatJSON, encoded, len(encoded))
+		require.NoError(t, err, "body %s", body)
+		requireTransferTreeEqual(t, want.Root, got.Root)
+	}
+}
+
+func TestEncodeKeepsScalarSemantics(t *testing.T) {
+	body := `{"i":1,"f":1.5,"e":1e3,"t":true,"n":false,"z":null,"s":"1"}`
+	encoded := encodeTransferJSON(t, body)
+	document, err := configdecode.ParseTransfer(configdecode.FormatJSON, encoded, len(encoded))
+	require.NoError(t, err)
+
+	want := map[string]struct {
+		kind   configdecode.TransferKind
+		scalar string
+	}{
+		"i": {configdecode.TransferNumber, "1"},
+		"f": {configdecode.TransferNumber, "1.5"},
+		"e": {configdecode.TransferNumber, "1e3"},
+		"t": {configdecode.TransferBool, "true"},
+		"n": {configdecode.TransferBool, "false"},
+		"z": {configdecode.TransferNull, "null"},
+		"s": {configdecode.TransferString, "1"},
+	}
+	require.Len(t, document.Root.Members, len(want))
+	for _, member := range document.Root.Members {
+		required, ok := want[member.Key]
+		require.True(t, ok, "unexpected member %q", member.Key)
+		require.Equal(t, required.kind, member.Value.Kind, "member %q", member.Key)
+		require.Equal(t, required.scalar, member.Value.Scalar, "member %q", member.Key)
+	}
+}
+
+func TestEncodeEscapesAString(t *testing.T) {
+	body := `{"k":"quote \" backslash \\ newline \n end"}`
+	encoded := encodeTransferJSON(t, body)
+	document, err := configdecode.ParseTransfer(configdecode.FormatJSON, encoded, len(encoded))
+	require.NoError(t, err)
+	require.Len(t, document.Root.Members, 1)
+	require.Equal(t, "quote \" backslash \\ newline \n end", document.Root.Members[0].Value.Scalar)
+}
+
+func TestEncodeWritesYAML(t *testing.T) {
+	document, err := parseTransferYAML(t, "b: 1\na:\n  - x\n  - \"1\"\ns: \"001\"\n")
+	require.NoError(t, err)
+
+	encoded, err := configdecode.Encode(document)
+	require.NoError(t, err)
+
+	reparsed, err := configdecode.ParseTransfer(configdecode.FormatYAML, encoded, len(encoded))
+	require.NoError(t, err, "encoded YAML: %s", encoded)
+	requireTransferTreeEqual(t, document.Root, reparsed.Root)
+
+	require.Len(t, reparsed.Root.Members, 3)
+	require.Equal(t, "b", reparsed.Root.Members[0].Key)
+	require.Equal(t, "a", reparsed.Root.Members[1].Key)
+	require.Equal(t, "s", reparsed.Root.Members[2].Key)
+	require.Equal(t, configdecode.TransferString, reparsed.Root.Members[2].Value.Kind)
+	require.Equal(t, "001", reparsed.Root.Members[2].Value.Scalar)
+}
+
+func TestEncodeRefusesANilDocument(t *testing.T) {
+	_, err := configdecode.Encode(nil)
+	require.Error(t, err)
+}
+
+func TestEncodeRefusesAnUnknownFormat(t *testing.T) {
+	document := &configdecode.TransferDocument{
+		Format: configdecode.Format(99),
+		Root:   &configdecode.TransferValue{Kind: configdecode.TransferNull, Scalar: "null"},
+	}
+	_, err := configdecode.Encode(document)
+	requireTransferRefusal(t, err, configdecode.TransferUnsupportedFormat)
+}
+
 // TestTransferErrorRendersNoPath: the error text is safe to log or show; the
 // decoded path stays a field for a policy-aware caller to redact and render.
 func TestTransferErrorRendersNoPath(t *testing.T) {
