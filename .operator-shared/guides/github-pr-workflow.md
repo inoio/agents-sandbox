@@ -22,9 +22,15 @@ through the merge queue, and the two side effects that commonly stall one.
    The GraphQL `enqueuePullRequest` mutation also works for a plain PR but is **refused for a PR that
    was stacked on another one**, which is why the script uses the REST call for every PR.
    `scripts/enqueue-pr.sh <n>` does the wait-and-enqueue in one call, and refuses (non-zero) a PR that
-   has merge conflicts, since a conflicted PR runs no checks and the queue will eject it. It watches
-   exactly the required checks (`gh pr checks --required`), so a red advisory check (`codecov/patch`,
-   `mutation`, `hermetic`) does not hold an enqueue back — only a required failure or a conflict does.
+   has merge conflicts, since a conflicted PR runs no checks and the queue will eject it. It also refuses
+   a PR whose aggregate review decision requests changes (`reviewDecision: CHANGES_REQUESTED`), naming
+   the blocking authors (their latest effective review) when it can identify them so the next step is
+   resolving the addressed threads and requesting a re-review. This is a preflight, not a queue guarantee: it stops submission on the
+   decision it reads, and on a decision it cannot read, but a decision changed after the read is not
+   covered. The decision is GitHub's aggregate, not the newest review — a newer `COMMENTED` review does
+   not clear an older `CHANGES_REQUESTED`. It watches exactly the required checks
+   (`gh pr checks --required`), so a red advisory check (`codecov/patch`, `mutation`, `hermetic`) does
+   not hold an enqueue back — only a required check failure does.
 3. The queue rebuilds the PR on the current `main` and re-runs the required checks there, so a PR
    that only passed against a stale base is rejected. `integration` is skipped on the queue ref (a
    skipped required check reports Success), so the queue does not pay the image build.
@@ -36,8 +42,38 @@ the stack's bottom PR. It refuses a PR based on an unmerged branch outside the l
 when the queue drops a PR (three polls outside the queue). The repo does not delete merged branches,
 so GitHub does not retarget a manually stacked PR by itself.
 
+Keep an open upper PR based on the lower PR until that one merges. Retargeting it to `main` early widens
+its diff by the lower PR's commits, so the required `changelog` check sees the lower PR's fragment and
+rejects its slug on the upper PR; `scripts/enqueue-pr.sh` retargets but does not re-run that check. After
+the lower merges, retarget the upper PR and `gh pr update-branch` it so its checks run against the
+narrower diff.
+
 `gh pr checks <n> --watch` (and `gh run watch`) wait for results in one call — prefer them over a
 `sleep`/`gh pr checks` poll loop.
+
+**Iterating on a stack.** Finish the bottom PR's reviewer rounds before pushing the PR above it. Rewriting
+the lower branch (amend, force-push) makes the upper branch's commits sit on a parent that no longer
+exists in the stack, and it has to be rebuilt:
+
+```
+git rebase --onto <new-lower-tip> <old-lower-tip> <upper-branch>
+git push --force-with-lease=<upper-branch>:<old-upper-tip> origin <upper-branch>
+```
+
+`git rebase --onto` drops merge commits, and `--rebase-merges` does not preserve edits made only in one.
+Before rebasing, list them (`git log --merges --oneline <old-lower-tip>..<upper-branch>`), inspect each
+with `git show -m <merge>` against each parent, and reapply on the rebuilt branch every intentional edit,
+including one that matches a single parent, before pushing. Branches whose only merges came from
+`gh pr update-branch` are unaffected. If an edit is missed, the old tip is in the reflog and is the
+`--force-with-lease` value.
+
+Required checks are scoped to the head commit: retargeting an upper PR changes its base, not its head, so
+the results observed before the retarget remain the checks GitHub requires for that head. The merge
+queue re-runs them on the rebuilt merge commit and ejects only if that run fails, as for any PR.
+
+Each rebuild spends a reviewer round on the upper PR, so request its review after the final rebase, not
+before. The stacked commits reach `main` through the lower PR's merge, so the upper PR's diff shrinks to
+its own commits once the lower one lands.
 
 ## Native GitHub stacks
 

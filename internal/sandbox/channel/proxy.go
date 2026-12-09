@@ -494,6 +494,7 @@ func (s *proxyState) finish() {
 	s.mu.Lock()
 	//exhaustruct:ignore // the recorder fills destinations and attribution; Stop sets diagnostic fields below
 	observation := s.recorder.result(Observation{})
+	s.recorder.releaseTunnels()
 	s.mu.Unlock()
 
 	_ = os.Remove(s.caFile)

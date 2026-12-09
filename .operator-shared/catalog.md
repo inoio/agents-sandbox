@@ -36,8 +36,8 @@
   - Description: How each agent opens a host link from inside the VM, the OSC 8 wrinkle, and the network-free VM→host opener transport.
   - Read If: Working on opening links/URLs on the host from inside the VM (#273), an in-VM `xdg-open` shim, agent opener behavior, or any VM→host action channel.
 - `guides/ai-code-review.md`
-  - Description: How this repo's AI PR reviewers are set up - the hosted Greptile reviewer on PRs and CodeRabbit (repo config), the maintainer-run correctness-review skill, and the plan constraints on CodeRabbit's risk settings.
-  - Read If: Working on this repo's AI code-review setup or CodeRabbit configuration (merge/security risk instructions, path instructions, auto-approvals, tools); adding or replacing a reviewer bot; or diagnosing CodeRabbit behaviour such as a withheld approval.
+  - Description: How this repo's AI PR reviewers are set up - the hosted Greptile reviewer on PRs and CodeRabbit (repo config), the maintainer-run correctness-review skill, the plan constraints on CodeRabbit's risk settings, and the reviewer-round and enqueue-preflight mechanics that follow from them.
+  - Read If: Working on this repo's AI code-review setup or CodeRabbit configuration (merge/security risk instructions, path instructions, auto-approvals, tools); adding or replacing a reviewer bot; running a reviewer round and landing the result; or diagnosing CodeRabbit behaviour such as a withheld approval or `scripts/enqueue-pr.sh` refusing a PR on its review decision.
 - `guides/branch-worktree-cleanup.md`
   - Description: How `scripts/cleanup-merged-branches.sh` (via `make cleanup-branches`) removes merged worktrees/branches and reports the rest, with its merge-detection tiers and safety guards.
   - Read If: Running or changing local repository maintenance, cleaning up worktrees or merged branches, or debugging a branch the sweep kept or removed.

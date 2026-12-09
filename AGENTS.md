@@ -43,6 +43,10 @@ When working on `/workspace/main` worktree, don't commit/revert/stash etc yourse
 by other agents/humans. Always ask the user how to finalize the session. When starting real work, move off of the main
 checkout into a dedicated worktree.
 
+Landing a PR — reviewer rounds, stacked PRs, the merge queue: use `.agents/skills/handle-pr-feedback`; the
+mechanics are in `.operator-shared/guides/github-pr-workflow.md` and the reviewer rounds in
+`.operator-shared/guides/ai-code-review.md`.
+
 ## Development environment
 
 Installed CLI tools, the in-sandbox `msb` suite path, and the VM's standing limitations (remote git
@@ -75,9 +79,11 @@ Common development commands (run from the Go module root):
   and `deadcode` to the heavy set.
 - `make check-local-changes` / `make check-branch-changes` — a fast inner loop between edits:
   run only the targets a change can affect — the `make check` gate targets plus the selectable-only
-  `*-test` harnesses (the map lives in `scripts/changed-targets.sh`). It pays only when the edit loop
-  runs after it: skip it when `make check` follows closely (typically the finalize step), because it
-  repeats most of the gate. Its one addition over `make check` is the changelog presence check
+  `*-test` harnesses (the map lives in `scripts/changed-targets.sh`). Lint is scoped there to the
+  packages the diff touches (`lint-changed`); `make check` and CI keep the full-module `lint`. It pays
+  only when the edit loop runs after it: skip it when `make check` follows closely (typically the
+  finalize step), because it repeats most of the gate. Its one addition over `make check` is the
+  changelog presence check
   (`changelog-presence`, which `make check` does not run): use `make changelog-presence MODE=branch` as
   soon as the branch holds commits, since the bare form (`MODE=local`) inspects only the uncommitted tree
   against `HEAD` and passes with nothing uncommitted to look at.
