@@ -6,8 +6,10 @@ import (
 	"maps"
 	"os"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/inoio/agents-sandbox/internal/agent"
 	"github.com/inoio/agents-sandbox/internal/git"
@@ -1005,8 +1007,117 @@ func TestResolveWorktreeProjectStopsAfterTheLastAttempt(t *testing.T) {
 	if err == nil || !strings.Contains(err.Error(), "503") {
 		t.Fatalf("resolveWorktreeProject = %v, want the daemon's 503", err)
 	}
-	if sb.calls != worktreeResolveAttempts {
-		t.Errorf("shell calls = %d, want %d (every attempt, then stop)", sb.calls, worktreeResolveAttempts)
+	if sb.calls != 5 {
+		t.Errorf("shell calls = %d, want 5 (every attempt, then stop)", sb.calls)
+	}
+}
+
+// TestResolveWorktreeProjectRetryBudget pins the documented retry budget: at
+// most five resolve attempts ride out a transient daemon failure.
+func TestResolveWorktreeProjectRetryBudget(t *testing.T) {
+	if worktreeResolveAttempts != 5 {
+		t.Errorf("worktreeResolveAttempts = %d, want 5", worktreeResolveAttempts)
+	}
+}
+
+// TestResolveWorktreeProjectRetryDelay pins the production pause between
+// attempts.
+func TestResolveWorktreeProjectRetryDelay(t *testing.T) {
+	if worktreeResolveRetryDelay != 200*time.Millisecond {
+		t.Errorf("worktreeResolveRetryDelay = %v, want 200ms", worktreeResolveRetryDelay)
+	}
+}
+
+// TestResolveWorktreeProjectRetriesEveryTransientExitCode pins that each exit
+// code the daemon uses for "not ready yet" is retried: curl's 7 (cannot
+// connect), 22 (an HTTP error, which is what the daemon's 503 becomes), and 28
+// (the request timed out).
+func TestResolveWorktreeProjectRetriesEveryTransientExitCode(t *testing.T) {
+	noResolveRetryDelay(t)
+	for _, code := range []int{7, 22, 28} {
+		t.Run(strconv.Itoa(code), func(t *testing.T) {
+			sb := &sequencedResolveSandbox{results: []msb.ShellResult{
+				msbtest.NewTestResult(false, code, "", "daemon not ready", nil),
+				msbtest.NewTestResult(true, 0, `{"project":{"id":"abc","canonical":"/repo"}}`, "", nil),
+			}}
+
+			project, err := resolveWorktreeProject(
+				context.Background(), sb, opencode2Provider(t), mounts.WorkspaceMountPath,
+			)
+			if err != nil {
+				t.Fatalf("resolveWorktreeProject: %v", err)
+			}
+			if want := (agent.WorktreeProject{ID: "abc", Canonical: "/repo"}); project != want {
+				t.Errorf("project = %+v, want %+v", project, want)
+			}
+			if sb.calls != 2 {
+				t.Errorf("shell calls = %d, want 2 (one transient failure, one success)", sb.calls)
+			}
+		})
+	}
+}
+
+// TestResolveWorktreeProjectReportsAnAlreadyCancelledContext pins that a launch
+// cancelled before the first attempt shells out for nothing and reports the
+// cancellation against the target.
+func TestResolveWorktreeProjectReportsAnAlreadyCancelledContext(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	sb := &sequencedResolveSandbox{}
+
+	_, err := resolveWorktreeProject(ctx, sb, opencode2Provider(t), mounts.WorkspaceMountPath)
+	if !errors.Is(err, context.Canceled) {
+		t.Errorf("error = %v, want context.Canceled", err)
+	}
+	if !strings.Contains(err.Error(), `resolve project for "/workspace"`) {
+		t.Errorf("error = %v, want it to name the target", err)
+	}
+	if sb.calls != 0 {
+		t.Errorf("shell calls = %d, want 0 (no attempt once the context is done)", sb.calls)
+	}
+}
+
+// cancelOnResolveSandbox answers the resolve command with a transient failure and
+// cancels its context from inside the shell call, so the retry loop reaches its
+// wait only after the cancellation.
+type cancelOnResolveSandbox struct {
+	msb.Sandbox
+
+	result msb.ShellResult
+	cancel context.CancelFunc
+	calls  int
+}
+
+func (s *cancelOnResolveSandbox) Shell(context.Context, string, msb.ExecRequest) (msb.ShellResult, error) {
+	s.calls++
+	s.cancel()
+	return s.result, nil
+}
+
+// TestResolveWorktreeProjectReportsCancellationWhileWaiting pins that a launch
+// cancelled between attempts is reported as a cancellation while keeping the
+// daemon failure that made it retry.
+func TestResolveWorktreeProjectReportsCancellationWhileWaiting(t *testing.T) {
+	original := worktreeResolveRetryDelay
+	worktreeResolveRetryDelay = time.Hour
+	t.Cleanup(func() { worktreeResolveRetryDelay = original })
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	sb := &cancelOnResolveSandbox{
+		result: msbtest.NewTestResult(false, 22, "", "curl: (22) The requested URL returned error: 503", nil),
+		cancel: cancel,
+	}
+
+	_, err := resolveWorktreeProject(ctx, sb, opencode2Provider(t), mounts.WorkspaceMountPath)
+	if !errors.Is(err, context.Canceled) {
+		t.Errorf("error = %v, want context.Canceled", err)
+	}
+	if !strings.Contains(err.Error(), "503") {
+		t.Errorf("error = %v, want it to keep the daemon failure", err)
+	}
+	if sb.calls != 1 {
+		t.Errorf("shell calls = %d, want 1 (no attempt after cancellation)", sb.calls)
 	}
 }
 

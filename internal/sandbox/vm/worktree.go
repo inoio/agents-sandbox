@@ -97,6 +97,9 @@ func resolveWorktreeProject(
 		return agent.WorktreeProject{}, nil
 	}
 	for attempt := 1; ; attempt++ {
+		if err := ctx.Err(); err != nil {
+			return agent.WorktreeProject{}, fmt.Errorf("resolve project for %q: %w", target, err)
+		}
 		project, err := attemptWorktreeProjectResolve(ctx, sb, provider, command, target)
 		if err == nil {
 			return project, nil
@@ -107,7 +110,9 @@ func resolveWorktreeProject(
 		}
 		select {
 		case <-ctx.Done():
-			return agent.WorktreeProject{}, err
+			return agent.WorktreeProject{}, fmt.Errorf(
+				"resolve project for %q: %w", target, errors.Join(ctx.Err(), err),
+			)
 		case <-time.After(worktreeResolveRetryDelay):
 		}
 	}
