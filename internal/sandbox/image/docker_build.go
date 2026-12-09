@@ -133,7 +133,7 @@ func buildImageClassic(
 			Tags:      []string{tag},
 			Remove:    true,
 			NoCache:   noCache,
-			BuildArgs: userBuildArgs(os.Getuid(), os.Getgid(), a.ImageSpec(), req),
+			BuildArgs: userBuildArgs(os.Getuid(), os.Getgid(), a.ImageSpec(), req, os.Environ()),
 		},
 	)
 	if err != nil {
@@ -740,15 +740,48 @@ func appendCACertificateBlocks(blocks []*pem.Block, data []byte, seen map[string
 	}
 }
 
+// proxyEnvironmentVariableNames are the proxy settings engines inject into RUN
+// steps when they arrive as build args. The docker and podman CLIs forward their
+// own environment under these names; the launcher reaches the engine API
+// directly, so it forwards them itself.
+var proxyEnvironmentVariableNames = map[string]struct{}{
+	"HTTP_PROXY":  {},
+	"http_proxy":  {},
+	"HTTPS_PROXY": {},
+	"https_proxy": {},
+	"FTP_PROXY":   {},
+	"ftp_proxy":   {},
+	"NO_PROXY":    {},
+	"no_proxy":    {},
+	"ALL_PROXY":   {},
+	"all_proxy":   {},
+}
+
+// proxyBuildArgs returns the proxy settings present in environ, keyed by their
+// environment name. Engines read proxies for RUN steps only from build args, so
+// without these a build behind a proxy has no route to its package mirrors. The
+// value is kept verbatim, including a proxy URL's credentials and any "=" in it.
+func proxyBuildArgs(environ []string) map[string]string {
+	args := map[string]string{}
+	for _, entry := range environ {
+		name, value, found := strings.Cut(entry, "=")
+		if _, isProxy := proxyEnvironmentVariableNames[name]; found && isProxy {
+			args[name] = value
+		}
+	}
+	return args
+}
+
 // userBuildArgs returns Docker build arguments that align the in-image dev
 // user with the host user that owns the bind-mounted /workspace, pin the agent
-// version, record the base image provenance label, and carry the identity
-// components recorded as image labels. Every value comes from the request. The
-// DOCKER_VERSION arg deliberately follows the request's raw docker.Enabled, not
-// the identity's effective docker value (see buildRequest): the two differ for a
-// non-explicit setting that the project Dockerfile nonetheless enables, and
-// switching this to the effective value would change the build args.
-func userBuildArgs(uid, gid int, spec agent.ImageSpec, req buildRequest) map[string]*string {
+// version, record the base image provenance label, carry the identity
+// components recorded as image labels, and forward the proxy settings in
+// environ. Every value comes from the request or environ. The DOCKER_VERSION arg
+// deliberately follows the request's raw docker.Enabled, not the identity's
+// effective docker value (see buildRequest): the two differ for a non-explicit
+// setting that the project Dockerfile nonetheless enables, and switching this to
+// the effective value would change the build args.
+func userBuildArgs(uid, gid int, spec agent.ImageSpec, req buildRequest, environ []string) map[string]*string {
 	u := strconv.Itoa(uid)
 	g := strconv.Itoa(gid)
 	identity := req.plan.identity
@@ -767,6 +800,9 @@ func userBuildArgs(uid, gid int, spec agent.ImageSpec, req buildRequest) map[str
 	if req.docker.Enabled {
 		v := dockerVersion
 		args["DOCKER_VERSION"] = &v
+	}
+	for name, value := range proxyBuildArgs(environ) {
+		args[name] = &value
 	}
 	return args
 }

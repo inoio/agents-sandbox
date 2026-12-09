@@ -474,6 +474,7 @@ func TestStreamSolveStatusReportsCacheHits(t *testing.T) {
 // render omits (here DOCKER_VERSION with docker disabled) must not become an
 // attribute.
 func TestBuildImageBuildKitCarriesBuildArgs(t *testing.T) {
+	t.Setenv("HTTPS_PROXY", "http://proxy.example:3129")
 	var captured map[string]string
 	stubBuildKitClient(t, &fakeBuildKitSolver{solve: func(
 		_ context.Context, _ *llb.Definition, opt buildkitclient.SolveOpt, _ chan *buildkitclient.SolveStatus,
@@ -498,6 +499,7 @@ func TestBuildImageBuildKitCarriesBuildArgs(t *testing.T) {
 		"OPENCODE_VERSION": "1.2.3",
 		"BASE_IMAGE":       "debian:trixie-slim@sha256:abc",
 		"DOCKERFILE_ID":    "dockerfile-id",
+		"HTTPS_PROXY":      "http://proxy.example:3129",
 	} {
 		if got := captured["build-arg:"+name]; got != want {
 			t.Errorf("FrontendAttrs[build-arg:%s] = %q, want %q", name, got, want)

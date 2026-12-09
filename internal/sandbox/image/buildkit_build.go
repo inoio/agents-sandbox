@@ -120,7 +120,7 @@ func buildImageBuildKit(
 	}
 	defer cleanup()
 
-	for name, value := range userBuildArgs(os.Getuid(), os.Getgid(), a.ImageSpec(), req) {
+	for name, value := range userBuildArgs(os.Getuid(), os.Getgid(), a.ImageSpec(), req, os.Environ()) {
 		opt.FrontendAttrs["build-arg:"+name] = *value
 	}
 	opt.Session = newBuildKitSession()
