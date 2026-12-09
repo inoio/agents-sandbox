@@ -143,7 +143,8 @@ adopted (`adr/0003-warm-start-snapshots.md`).
 (`recordImageProvenance`), opens the guest KVM device to the sandbox user when nested virtualization is enabled
 before any restart or hooks (a missing device or a failed `chmod` warns; the command runs in the Linux guest, so it
 applies on Linux and Apple Silicon hosts alike), runs startup hooks, starts dockerd and the agent daemon (or restarts the daemon when the
-plan asked for it), and resolves the attach target, including `--worktree` (`ResolveTarget`). The dockerd and agent
+plan asked for it), and resolves the attach target, including `--worktree` (`ResolveTarget`); a worktree resolve gives
+a transient daemon answer up to 15 s of its own before reporting it. The dockerd and agent
 daemon readiness waits (`resolvedReadyTimeout`) take `RunOptions.DockerReadyTimeout`/`DaemonReadyTimeout` (the
 `docker-ready-timeout`/`daemon-ready-timeout` config keys) when positive, else the package default
 (`dockerdReadyTimeout` 30s / `daemonReadyTimeout` 60s). Skipped under
