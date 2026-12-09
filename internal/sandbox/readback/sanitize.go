@@ -90,6 +90,21 @@ func holdsUndeclaredSecretValue(path, content string) bool {
 	if format == configdecode.FormatYAML && holdsLaterYAMLDocument(content) {
 		return true
 	}
+	switch format {
+	case configdecode.FormatJSON, configdecode.FormatYAML:
+		if format == configdecode.FormatYAML && yamlStreamIsEmpty(content) {
+			// An empty stream has no document to check; the map decoder below
+			// accepts it, as it did before.
+			break
+		}
+		// A strict transfer parse refuses a duplicate member, trailing data, or
+		// any other ambiguity the ordinary decoder would resolve silently.
+		if _, err := configdecode.ParseTransfer(format, []byte(content), len(content)); err != nil {
+			return true
+		}
+	case configdecode.FormatTOML:
+		// Slice C owns the TOML transfer policy; TOML keeps the map walk below.
+	}
 	decoded, err := configdecode.Decode(format, []byte(content))
 	if err != nil {
 		return true
@@ -138,6 +153,21 @@ func holdsLaterYAMLDocument(content string) bool {
 		}
 	}
 	return false
+}
+
+// yamlStreamIsEmpty reports whether content holds no YAML document: only blank
+// lines, comments, and document markers. Such a stream decodes to nothing, so
+// there is no document for the strict transfer parse to check; the ordinary
+// decoder accepts it as the empty document.
+func yamlStreamIsEmpty(content string) bool {
+	for _, line := range strings.FieldsFunc(content, isYAMLLineBreak) {
+		trimmed := strings.TrimSpace(line)
+		if trimmed == "" || strings.HasPrefix(trimmed, "#") || yamlDocumentMarker.MatchString(line) {
+			continue
+		}
+		return false
+	}
+	return true
 }
 
 // substituteCredentialValues replaces each credential's value in content. The

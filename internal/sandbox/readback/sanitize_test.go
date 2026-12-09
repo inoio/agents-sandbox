@@ -1032,6 +1032,9 @@ func TestSanitizeConfigRefusesANativeScalarCredential(t *testing.T) {
 		"yaml access token date":   {"config.yaml", "access_token: 2021-01-01\n"},
 		"json api token number":    {"opencode.json", `{"apiToken":84736251}`},
 		"date under a token count": {"config.yaml", "maxTokens: 2021-01-01\n"},
+		// A native YAML timestamp scalar is not representable in the strict
+		// transfer tree, so the whole document is refused, not only a secret key.
+		"date under an ordinary key": {"config.yaml", "model: 2021-01-01\n"},
 	}
 	for name, tc := range refused {
 		if _, ok := SanitizeConfig(
@@ -1043,8 +1046,8 @@ func TestSanitizeConfigRefusesANativeScalarCredential(t *testing.T) {
 	}
 
 	accepted := map[string]struct{ path, content string }{
-		"numeric token count":        {"config.yaml", "max_output_tokens: 4096\n"},
-		"date under an ordinary key": {"config.yaml", "model: 2021-01-01\n"},
+		"numeric token count":               {"config.yaml", "max_output_tokens: 4096\n"},
+		"quoted date under an ordinary key": {"config.yaml", "model: \"2021-01-01\"\n"},
 	}
 	for name, tc := range accepted {
 		if _, ok := SanitizeConfig(
@@ -1254,6 +1257,92 @@ func TestSanitizeConfigRefusesACommentCredentialSpelling(t *testing.T) {
 			t.Errorf("%s: SanitizeConfig refused %s", name, tc.content)
 		}
 	}
+}
+
+// TestSanitizeConfigRefusesADuplicateApiKey pins the strict transfer parse: a
+// document that names the same credential twice is ambiguous, so it is refused
+// even when the last member would substitute cleanly. The escaped spelling
+// decodes to the same member name, so it is refused too.
+func TestSanitizeConfigRefusesADuplicateApiKey(t *testing.T) {
+	credentials := []Credential{{EnvVar: "OPENAI_API_KEY", Value: "sk-live-x"}}
+
+	for name, content := range map[string]string{
+		"raw duplicate":     `{"apiKey":"sk-live-x","apiKey":"${OPENAI_API_KEY}"}`,
+		"escaped duplicate": `{"\u0061piKey":"sk-live-x","apiKey":"${OPENAI_API_KEY}"}`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			_, ok := SanitizeConfig([]byte(content), SanitizeParams{
+				Path:                       "opencode.jsonc",
+				Credentials:                credentials,
+				RefuseUndeclaredSecretKeys: true,
+			})
+
+			require.False(t, ok)
+		})
+	}
+}
+
+// TestSanitizeConfigRefusesADuplicateYAMLKey pins the same refusal for YAML: a
+// mapping that names a key twice is ambiguous, so the later member must not win
+// silently.
+func TestSanitizeConfigRefusesADuplicateYAMLKey(t *testing.T) {
+	_, ok := SanitizeConfig([]byte("apiKey: sk-live-x\napiKey: ${OPENAI_API_KEY}\n"), SanitizeParams{
+		Path:                       "config.yaml",
+		Credentials:                []Credential{{EnvVar: "OPENAI_API_KEY", Value: "sk-live-x"}},
+		RefuseUndeclaredSecretKeys: true,
+	})
+
+	require.False(t, ok)
+}
+
+// TestSanitizeConfigRefusesTrailingJSONData pins that a valid document followed
+// by a second value is refused: the ordinary decoder reads only the first and
+// would otherwise drop the rest.
+func TestSanitizeConfigRefusesTrailingJSONData(t *testing.T) {
+	_, ok := SanitizeConfig([]byte(`{"model":"x"}{}`), SanitizeParams{
+		Path:                       "opencode.jsonc",
+		RefuseUndeclaredSecretKeys: true,
+	})
+
+	require.False(t, ok)
+}
+
+// TestSanitizeConfigAcceptsUnambiguousDocuments pins the positive controls for
+// every format: a single unambiguous document with a substitutable credential
+// still transfers and yields its placeholder.
+func TestSanitizeConfigAcceptsUnambiguousDocuments(t *testing.T) {
+	tests := map[string]struct {
+		path    string
+		content string
+	}{
+		"json": {"opencode.jsonc", `{"apiKey":"sk-live-x"}`},
+		"yaml": {"config.yaml", "apiKey: sk-live-x\n"},
+		"toml": {"config.toml", "api_key = \"sk-live-x\"\n"},
+	}
+	for name, test := range tests {
+		t.Run(name, func(t *testing.T) {
+			sanitized, ok := SanitizeConfig([]byte(test.content), SanitizeParams{
+				Path:                       test.path,
+				Credentials:                []Credential{{EnvVar: "OPENAI_API_KEY", Value: "sk-live-x"}},
+				RefuseUndeclaredSecretKeys: true,
+			})
+
+			require.True(t, ok)
+			require.Contains(t, sanitized, "${OPENAI_API_KEY}")
+			require.NotContains(t, sanitized, "sk-live-x")
+		})
+	}
+}
+
+// TestSanitizeConfigStillTransfersTOML pins that TOML keeps the existing path
+// until Slice C owns its transfer policy: a document with no secret transfers.
+func TestSanitizeConfigStillTransfersTOML(t *testing.T) {
+	_, ok := SanitizeConfig([]byte("model = \"gpt-5\"\nsandbox_mode = \"workspace-write\"\n"), SanitizeParams{
+		Path:                       "config.toml",
+		RefuseUndeclaredSecretKeys: true,
+	})
+
+	require.True(t, ok)
 }
 
 // TestSanitizeConfigJudgesQueryParamsAsSecretByDefault pins the guard for a
