@@ -92,7 +92,8 @@ refuse_if_conflicted() {
 #
 # It reads GitHub's aggregate reviewDecision, not the newest review: a newer
 # COMMENTED review leaves an older CHANGES_REQUESTED standing. When that is the
-# decision, name the review that still requests changes so the fix (resolve the
+# decision, name the authors whose latest effective (APPROVED or
+# CHANGES_REQUESTED) review still requests changes, so the fix (resolve the
 # addressed threads, request a re-review) is the next step. The secondary read
 # is best effort — the decision itself is authoritative.
 refuse_if_changes_requested() {
@@ -106,7 +107,12 @@ refuse_if_changes_requested() {
   fi
   local review
   review="$(gh pr view "$pr" --json reviews \
-    -q '[.reviews[] | select(.state == "CHANGES_REQUESTED")] | sort_by(.submittedAt) | if length > 0 then (last | "\(.author.login) at \(.submittedAt)") else empty end' \
+    -q '[.reviews[] | select(.state == "APPROVED" or .state == "CHANGES_REQUESTED")]
+      | sort_by(.author.login)
+      | group_by(.author.login)
+      | map(sort_by(.submittedAt) | last | select(.state == "CHANGES_REQUESTED")
+            | "\(.author.login) at \(.submittedAt)")
+      | join(", ")' \
     2>/dev/null || true)"
   if [[ -n "$review" ]]; then
     printf 'enqueue-pr: PR #%s has a CHANGES_REQUESTED review from %s; resolve the addressed threads and request a re-review before enqueueing\n' "$pr" "$review" >&2

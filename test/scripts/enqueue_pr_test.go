@@ -220,8 +220,12 @@ func TestEnqueuePr(t *testing.T) {
 			`{"state":"OPEN","id":"PR_19","headRefOid":"same-head","reviewDecision":"CHANGES_REQUESTED",`+
 				`"reviews":[`+
 				`{"author":{"login":"earlier-reviewer"},"state":"CHANGES_REQUESTED","submittedAt":"2026-12-01T09:00:00Z"},`+
+				`{"author":{"login":"earlier-reviewer"},"state":"APPROVED","submittedAt":"2026-12-04T12:00:00Z"},`+
+				`{"author":{"login":"coderabbitai[bot]"},"state":"CHANGES_REQUESTED","submittedAt":"2026-12-02T09:00:00Z"},`+
 				`{"author":{"login":"coderabbitai[bot]"},"state":"CHANGES_REQUESTED","submittedAt":"2026-12-02T10:00:00Z"},`+
-				`{"author":{"login":"greptile-apps[bot]"},"state":"COMMENTED","submittedAt":"2026-12-03T11:00:00Z"}]}`,
+				`{"author":{"login":"greptile-apps[bot]"},"state":"CHANGES_REQUESTED","submittedAt":"2026-12-01T07:00:00Z"},`+
+				`{"author":{"login":"greptile-apps[bot]"},"state":"COMMENTED","submittedAt":"2026-12-03T11:00:00Z"},`+
+				`{"author":{"login":"commenter"},"state":"COMMENTED","submittedAt":"2026-12-05T11:00:00Z"}]}`,
 			nil,
 			nil,
 			"42",
@@ -230,11 +234,13 @@ func TestEnqueuePr(t *testing.T) {
 		assertStatus(t, result, 1)
 		assertContains(t, "stderr", result.Stderr, "CHANGES_REQUESTED")
 		assertContains(t, "stderr", result.Stderr, "request a re-review")
-		// The newest CHANGES_REQUESTED review is named; the newer COMMENTED
-		// review does not supersede the decision.
-		assertContains(t, "stderr", result.Stderr, "coderabbitai[bot] at 2026-12-02T10:00:00Z")
+		// Each author's latest effective review decides: the author who approved
+		// again is not named, an older CHANGES_REQUESTED is not named, and a
+		// newer COMMENTED review does not clear a standing request.
+		assertContains(t, "stderr", result.Stderr,
+			"coderabbitai[bot] at 2026-12-02T10:00:00Z, greptile-apps[bot] at 2026-12-01T07:00:00Z")
 		assertNotContains(t, "stderr", result.Stderr, "earlier-reviewer")
-		assertNotContains(t, "stderr", result.Stderr, "greptile-apps[bot]")
+		assertNotContains(t, "stderr", result.Stderr, "commenter")
 		assertContains(t, "argv", h.argv(), "pr view 42 --json reviews")
 		assertNotContains(t, "argv", h.argv(), "pr checks")
 		assertNotContains(t, "argv", h.argv(), "merge-async")
