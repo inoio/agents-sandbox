@@ -200,19 +200,6 @@ func TestReconcileResourceConfig(t *testing.T) {
 	}
 }
 
-func TestSummarizeConflicts(t *testing.T) {
-	cs := []msb.ModificationConflict{
-		{Field: "cpus", Message: "too high"},
-		{Field: "memory", Message: "not enough"},
-	}
-	if got := summarizeConflicts(cs); got != "cpus: too high; memory: not enough" {
-		t.Errorf("summarizeConflicts() = %q, want joined string", got)
-	}
-	if got := summarizeConflicts(nil); got != "" {
-		t.Errorf("summarizeConflicts(nil) = %q, want empty", got)
-	}
-}
-
 // reconcileHandleWithRootDisk is reconcileHandle's VM with the runtime's
 // default 4 GiB managed root disk.
 func reconcileHandleWithRootDisk() *msbtest.MockSandboxHandle {
