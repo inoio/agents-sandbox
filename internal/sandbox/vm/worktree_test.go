@@ -663,10 +663,7 @@ func TestResolveTargetReuseReportsWorktree(t *testing.T) {
 func TestResolveTargetOpencode2ReportsDetachedHead(t *testing.T) {
 	ui := &termiotest.Mock{}
 	a := opencode2Agent(t)
-	provider, ok := agent.AsWorktreeProvider(a)
-	if !ok {
-		t.Fatal("opencode2 does not implement WorktreeProvider")
-	}
+	provider := opencode2Provider(t)
 	project := agent.WorktreeProject{ID: "abc", Canonical: "/repo"}
 	sb := &msbtest.MockSandbox{
 		ShellOut: map[string]msb.ShellResult{
@@ -699,10 +696,7 @@ func TestResolveTargetOpencode2ReportsDetachedHead(t *testing.T) {
 func TestResolveTargetOpencode2ReuseDoesNotClaimDetachedHead(t *testing.T) {
 	ui := &termiotest.Mock{}
 	a := opencode2Agent(t)
-	provider, ok := agent.AsWorktreeProvider(a)
-	if !ok {
-		t.Fatal("opencode2 does not implement WorktreeProvider")
-	}
+	provider := opencode2Provider(t)
 	dir := "/home/dev/.local/share/opencode/worktree/abc/feat-x"
 	project := agent.WorktreeProject{ID: "abc", Canonical: "/repo"}
 	sb := &msbtest.MockSandbox{
@@ -940,6 +934,9 @@ type sequencedResolveSandbox struct {
 
 func (s *sequencedResolveSandbox) Shell(context.Context, string, msb.ExecRequest) (msb.ShellResult, error) {
 	s.calls++
+	if len(s.results) == 0 {
+		return msbtest.NewTestResult(false, 1, "", "unexpected shell call", nil), nil
+	}
 	if s.calls > len(s.results) {
 		return s.results[len(s.results)-1], nil
 	}
@@ -964,6 +961,15 @@ func noResolveRetryDelay(t *testing.T) {
 	original := worktreeResolveRetryDelay
 	worktreeResolveRetryDelay = 0
 	t.Cleanup(func() { worktreeResolveRetryDelay = original })
+}
+
+// setResolveDeadline shortens the total resolve window, so a test does not wait
+// out the production deadline.
+func setResolveDeadline(t *testing.T, deadline time.Duration) {
+	t.Helper()
+	original := worktreeResolveDeadline
+	worktreeResolveDeadline = deadline
+	t.Cleanup(func() { worktreeResolveDeadline = original })
 }
 
 // TestResolveWorktreeProjectRetriesATransientDaemonAnswer pins that the resolve
@@ -991,11 +997,12 @@ func TestResolveWorktreeProjectRetriesATransientDaemonAnswer(t *testing.T) {
 	}
 }
 
-// TestResolveWorktreeProjectStopsAfterTheLastAttempt pins that an unready daemon
-// cannot hang the launch: the retries are bounded, and the last failure is the
-// error the user sees.
-func TestResolveWorktreeProjectStopsAfterTheLastAttempt(t *testing.T) {
+// TestResolveWorktreeProjectStopsAtTheDeadline pins that an unready daemon
+// cannot hang the launch: the retries are bounded by wall-clock time, and the
+// last failure is the error the user sees.
+func TestResolveWorktreeProjectStopsAtTheDeadline(t *testing.T) {
 	noResolveRetryDelay(t)
+	setResolveDeadline(t, 40*time.Millisecond)
 	const unavailable = "curl: (22) The requested URL returned error: 503"
 	sb := &sequencedResolveSandbox{results: []msb.ShellResult{
 		msbtest.NewTestResult(false, 22, "", unavailable, nil),
@@ -1004,19 +1011,14 @@ func TestResolveWorktreeProjectStopsAfterTheLastAttempt(t *testing.T) {
 	_, err := resolveWorktreeProject(
 		context.Background(), sb, opencode2Provider(t), mounts.WorkspaceMountPath,
 	)
-	if err == nil || !strings.Contains(err.Error(), "503") {
-		t.Fatalf("resolveWorktreeProject = %v, want the daemon's 503", err)
+	if !errors.Is(err, context.DeadlineExceeded) {
+		t.Errorf("error = %v, want context.DeadlineExceeded", err)
 	}
-	if sb.calls != 5 {
-		t.Errorf("shell calls = %d, want 5 (every attempt, then stop)", sb.calls)
+	if !strings.Contains(err.Error(), "503") {
+		t.Errorf("error = %v, want the daemon's 503", err)
 	}
-}
-
-// TestResolveWorktreeProjectRetryBudget pins the documented retry budget: at
-// most five resolve attempts ride out a transient daemon failure.
-func TestResolveWorktreeProjectRetryBudget(t *testing.T) {
-	if worktreeResolveAttempts != 5 {
-		t.Errorf("worktreeResolveAttempts = %d, want 5", worktreeResolveAttempts)
+	if sb.calls < 2 {
+		t.Errorf("shell calls = %d, want multiple attempts before the deadline", sb.calls)
 	}
 }
 
@@ -1025,6 +1027,33 @@ func TestResolveWorktreeProjectRetryBudget(t *testing.T) {
 func TestResolveWorktreeProjectRetryDelay(t *testing.T) {
 	if worktreeResolveRetryDelay != 200*time.Millisecond {
 		t.Errorf("worktreeResolveRetryDelay = %v, want 200ms", worktreeResolveRetryDelay)
+	}
+}
+
+// TestResolveWorktreeProjectWaitsBetweenAttempts pins that a transient failure
+// is followed by the pause, not an immediate retry.
+func TestResolveWorktreeProjectWaitsBetweenAttempts(t *testing.T) {
+	original := worktreeResolveRetryDelay
+	worktreeResolveRetryDelay = 10 * time.Millisecond
+	t.Cleanup(func() { worktreeResolveRetryDelay = original })
+	sb := &sequencedResolveSandbox{results: []msb.ShellResult{
+		msbtest.NewTestResult(false, 22, "", "curl: (22) The requested URL returned error: 503", nil),
+		msbtest.NewTestResult(true, 0, `{"project":{"id":"abc","canonical":"/repo"}}`, "", nil),
+	}}
+
+	start := time.Now()
+	_, err := resolveWorktreeProject(
+		context.Background(), sb, opencode2Provider(t), mounts.WorkspaceMountPath,
+	)
+	elapsed := time.Since(start)
+	if err != nil {
+		t.Fatalf("resolveWorktreeProject: %v", err)
+	}
+	if sb.calls != 2 {
+		t.Errorf("shell calls = %d, want 2 (one transient failure, one success)", sb.calls)
+	}
+	if elapsed < 5*time.Millisecond {
+		t.Errorf("resolve took %v, want at least 5ms (the pause between attempts)", elapsed)
 	}
 }
 
@@ -1099,7 +1128,7 @@ func (s *cancelOnResolveSandbox) Shell(context.Context, string, msb.ExecRequest)
 // daemon failure that made it retry.
 func TestResolveWorktreeProjectReportsCancellationWhileWaiting(t *testing.T) {
 	original := worktreeResolveRetryDelay
-	worktreeResolveRetryDelay = time.Hour
+	worktreeResolveRetryDelay = 50 * time.Millisecond
 	t.Cleanup(func() { worktreeResolveRetryDelay = original })
 
 	ctx, cancel := context.WithCancel(context.Background())
