@@ -51,8 +51,8 @@
   - Description: How to run x/tools `deadcode` to find production code only tests keep alive, and why staticcheck U1000 cannot.
   - Read If: Looking for dead or unreferenced production code, auditing whether a seam is still wired, or evaluating a dead-code linter; for the gate, the pin, or the `//deadcode:ignore` marker, read `specs/ci/quality-gates.md`.
 - `guides/dev-environment.md`
-  - Description: The development VM's installed CLI tools, its `GOCACHE` placement, the in-sandbox `msb` suite path (nested-virt), the build-time CA trust, and its standing environment limitations.
-  - Read If: Choosing a CLI tool for a task; running `make test-msb` in the VM; or hitting an environment limitation such as an unusable SSH remote, an absent CI run on a conflicted PR, a project Dockerfile body that cannot verify HTTPS, a "catalog ancestor ... permits path substitution" error from the launcher's runtime home, or a mutation sweep that OOMs the VM (a bare `go run gomutants`); a host journey's prefill failing with Docker Hub `Not authorized` for a local project image despite a successful prebuild; or questioning why `GOCACHE` is not on the home volume.
+  - Description: The development VM's installed CLI tools, its `GOCACHE` placement, how its Operator preamble version is chosen, the in-sandbox `msb` suite path (nested-virt), the build-time CA trust, and its standing environment limitations.
+  - Read If: Choosing a CLI tool for a task; running `make test-msb` in the VM; or hitting an environment limitation such as an unusable SSH remote, an absent CI run on a conflicted PR, a project Dockerfile body that cannot verify HTTPS, a "catalog ancestor ... permits path substitution" error from the launcher's runtime home, or a mutation sweep that OOMs the VM (a bare `go run gomutants`); a host journey's prefill failing with Docker Hub `Not authorized` for a local project image despite a successful prebuild; questioning why `GOCACHE` is not on the home volume; or asking which Operator preamble (v2.0 or v2.1) a dev VM gets, or pinning it with `settings.json` in `~/.operator`.
 - `guides/github-issue-workflow.md`
   - Description: How this repo tracks work on GitHub with the `gh` CLI, including the triage label vocabulary.
   - Read If: Creating, reading, labeling, or closing a GitHub issue; resolving the label vocabulary the `maintain` skill uses; or working through a skill that publishes to or reads from the issue tracker.
@@ -214,6 +214,9 @@
 - `plans/2026-11-28-strict-config-transfer.md`
   - Description: TDD plan for the strict automatic config-transfer boundary, including the policy/parser feasibility gate, structural credential identities, dependent writes, and whole-config acceptance.
   - Read If: Executing #849 after the #897 assessment; defining transfer policies or implementing the sanitizer refactor, collision refusal, Apply dependencies, or their operational acceptance tests.
+- `plans/2026-12-03-strict-transfer-task0.md`
+  - Description: Task 0 feasibility record for #849's strict transfer: the settled opencode2 policy, its parser, and the evidence; the exit gate passed 2026-12-09.
+  - Read If: Choosing or changing the strict transfer parser; defining or reviewing an opencode2 transfer policy row (`baseURL` paths, provider/model ids and the models.dev snapshot, permission resources on seed vs write-back, `npm`/`plugins` selectors, finite domains, display names); or continuing Task 0 toward its exit gate.
 - `plans/2026-12-06-agent-deprecations.md`
   - Description: TDD plan for #1042 P1-8, P1-9, P1-10: P1-10 shipped in #1050 (advertised lists hide deprecated profiles); P1-8 removed the opencode2 pre-GA beta comparator behind an `AcceptsVersion` guard; P1-9 deprecates `allow_any_host_dangerous` (removal 0.10.0); P1-6 (opencode v1 removal) is deferred to a removal-time plan.
   - Read If: Executing or resuming the remaining #1042 agent-deprecation work, or planning the later opencode v1 removal; changing an `agent.VersionAcceptor` (`opencode2Profile.AcceptsVersion`, `prepare.acceptsVersion`, the retired pre-GA beta comparator) or the version space a profile accepts; or touching the `allow_any_host_dangerous` warning or config key.
@@ -226,7 +229,6 @@
 - `plans/2026-12-09-strict-transfer-slice-b.md`
   - Description: TDD plan for Slice B of #849: the strict transfer document (`configdecode.ParseTransfer`/`Encode`), duplicate/ambiguity refusal in the sanitizer, location-aware credential replacement, and the parser/matrix evidence. The opencode2 policy and enablement are Slice C.
   - Read If: Executing or resuming the strict transfer parser/serializer work; changing `internal/configdecode/transfer.go`, `readback.Credential.Path`, or the sanitizer's document path; adding the hujson/jsontext dependencies; or deciding how far Slice B reaches into policy.
-
 ### `research/` - Findings on external tools and services
 
 - `research/msb-base64-secret-substitution.md`

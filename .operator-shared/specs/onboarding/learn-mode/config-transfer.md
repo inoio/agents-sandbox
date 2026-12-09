@@ -15,7 +15,8 @@ adds transfer-wide identity and dependency requirements.
 
 The contract covers the first-run host seed and the after-run managed-config write-back, including
 `config learn`. Both use the same authorization and transformation boundary. A candidate is one complete
-agent config file; rejection of it does not prevent independent, valid candidates from being considered.
+agent config file; files the harness itself merges are one transfer unit, and a refused member refuses the
+unit. Rejection of a candidate does not prevent independent, valid candidates from being considered.
 The target remains full transfer of supported semantic configuration, with authorized credential
 transformations and non-semantic comment removal. There is no silent provider-only projection.
 
@@ -40,14 +41,18 @@ The two entry points read differently trusted input, so they protect different p
 
 Treat any changed supported security-relevant group as sensitive, including removals and reordered rules,
 not only apparent additions or widening. There is no general solver that proves one permission policy is
-stricter than another. Compare against host-owned managed configuration, not an agent-editable VM baseline;
+stricter than another. Compare against the merged effect the launcher provisioned, not the live agent-editable VM files;
 an absent or ambiguous trusted comparison is sensitive. Use existing scope/merge order when identifying
-the proposed managed effect. Never remove omitted fields from that proposal merely to obtain approval.
+the proposed managed effect, and write only the per-slug delta so a project- or generic-layer value is
+never moved into user scope. Never remove omitted fields from that proposal merely to obtain approval.
 
-**Deferred to a follow-up issue (not part of #849's closure).** The confirmation below is the agreed
-target, tracked separately. Until it lands, `Save all` keeps its current accept-all semantics, and the
-integrity/persistence threat of an agent-widened write-back is a **known residual**, not something #849
-claims to close. #849's core still applies: structural authorization refuses unsupported content (an
+**Deferred to a follow-up issue (not part of #849's closure).** The per-candidate confirmation below is the
+agreed target, tracked separately. Until it lands, `Save all` keeps accept-all semantics for changes inside the
+authorized policy. Two limits apply now: a new provider entry or key (a literal or a reference) needs the
+individual consent in the opencode2 policy, keyless entries included, because a model or provider change can
+redirect data to a provider the user never configured; and the policy's write-back integrity group stays fixed
+against the launcher-provisioned merged effect. The integrity/persistence threat of an agent-widened setting
+inside the authorized policy remains a **known residual**, not something #849 claims to close. #849's core still applies: structural authorization refuses unsupported content (an
 arbitrary new MCP command or prompt is refused, not confirmed), and no credential crosses.
 
 One write-back confirmation per candidate summarizes these changes using fixed paths, policy-authorized
@@ -143,6 +148,10 @@ in this contract still applies to what it authorizes.
 - **Structural proofs are not global.** A reference/placeholder, a filesystem path, a typed scalar, an empty
   string, a boolean, or null clears nothing on its own; a leaf is accepted only where a reviewed policy or a
   user pattern authorizes its path.
+- **Paths, not values.** Authorization admits a path; it never admits an off-list value at a reviewed path,
+  and a value-outside-domain refusal is not declarable. The interactive declare offer runs on the host seed
+  only. On the write-back the authorized path is held at its managed value, so the agent cannot use the tier
+  to change what the user provisioned.
 - **Provenance is marked.** An entry accepted by user authorization rather than a reviewed policy is marked
   as such in diagnostics, beside the reason for the refusal it overrides (for example "token pattern,
   user-approved"). The marker is launcher-generated, never from candidate content.
@@ -177,6 +186,9 @@ A duplicate-aware decoder that then loses meaningful member order is insufficien
 through the transfer document and serializer, or refuse a shape whose semantics cannot be preserved.
 
 ## Credential transformation and identity
+
+A credential is never sent to a plaintext `http://` endpoint. The exception is a loopback host or the
+sandbox's host gateway, for a local model server.
 
 A classified credential carries its exact source location and endpoint association in memory.
 Transformation changes only authorized credential locations. Equal text in another setting is not a
