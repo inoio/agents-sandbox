@@ -319,7 +319,7 @@ func TestOfferMemoryRaiseAfterAttachSeparatesTheOfferCapFromTheLiveMaximum(t *te
 	if report := strings.Join(ui.VerboseCalls, "\n"); !strings.Contains(report, "8192 MiB") {
 		t.Errorf("supervisor verbose calls %q do not name the 8192 MiB live maximum", ui.VerboseCalls)
 	}
-	if len(ui.ConfirmCalls) != 1 || !strings.Contains(ui.ConfirmCalls[0], "host maximum 8G") {
+	if len(ui.ConfirmCalls) != 1 || !strings.Contains(ui.ConfirmCalls[0], "boot maximum 8G") {
 		t.Errorf(
 			"enable prompt %q does not cap the ceiling at the live 8G maximum, not the 16G offer cap",
 			ui.ConfirmCalls,
@@ -525,7 +525,7 @@ func TestShellOffersFromTheAppliedMemoryLimit(t *testing.T) {
 func TestApplyAppliedLimitsReplacesEveryLimit(t *testing.T) {
 	ses := &fakePrepared{limits: prepare.AppliedLimits{
 		Memory: "12G", DiskSize: "4G", WorkspaceQuota: "16G", TmpSize: "2G",
-		AutogrowEnabled: true,
+		AutogrowEnabled: true, AutogrowMax: "18G",
 	}}
 	got := applyAppliedLimits(ses, options.RunOptions{
 		Agent: "opencode", Memory: "4G", DiskSize: "2G", WorkspaceQuota: "8G", TmpSize: "1G",
@@ -536,6 +536,9 @@ func TestApplyAppliedLimitsReplacesEveryLimit(t *testing.T) {
 	}
 	if !got.MemoryAutogrowEnabled {
 		t.Error("applyAppliedLimits did not carry the accepted enable into the run options")
+	}
+	if got.MemoryAutogrowMax != "18G" {
+		t.Errorf("applyAppliedLimits auto-grow max = %q, want the applied 18G ceiling", got.MemoryAutogrowMax)
 	}
 	if got.Agent != "opencode" {
 		t.Errorf("applyAppliedLimits dropped the other options: %+v", got)
@@ -935,6 +938,7 @@ func runAutogrowAttachWith(
 			limits: prepare.AppliedLimits{
 				Memory:          "4G",
 				AutogrowEnabled: enabled || setup.appliedAutogrowEnabled,
+				AutogrowMax:     setup.autogrowMax,
 			},
 			resizer:          resizer,
 			bootMaxMemoryMiB: setup.bootMaxMiB,

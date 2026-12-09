@@ -97,6 +97,7 @@ func applyAppliedLimits(ses preparedSandbox, opts options.RunOptions) options.Ru
 	opts.WorkspaceQuota = applied.WorkspaceQuota
 	opts.TmpSize = applied.TmpSize
 	opts.MemoryAutogrowEnabled = applied.AutogrowEnabled
+	opts.MemoryAutogrowMax = applied.AutogrowMax
 	return opts
 }
 

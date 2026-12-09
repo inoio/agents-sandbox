@@ -93,7 +93,7 @@ func detectRun(
 	ui termio.UI,
 ) string {
 	t.Helper()
-	raised, _, _ := DetectAndOfferMemoryRaise(
+	raised, _, _, _ := DetectAndOfferMemoryRaise(
 		context.Background(),
 		detectKey(),
 		r,
@@ -203,7 +203,7 @@ func TestDetectAndOfferMemoryRaiseShadowedExplainsInsteadOfPrompting(t *testing.
 				},
 			}
 
-			if raised, persisted, _ := DetectAndOfferMemoryRaise(
+			if raised, persisted, _, _ := DetectAndOfferMemoryRaise(
 				context.Background(),
 				k,
 				r,
@@ -482,7 +482,7 @@ func TestDetectAndOfferMemoryRaiseWarnsWhenTheHostLacksTheMemory(t *testing.T) {
 				InputFn:             func(string, string) (string, error) { return "8G", nil },
 			}
 
-			raised, _, _ := DetectAndOfferMemoryRaise(
+			raised, _, _, _ := DetectAndOfferMemoryRaise(
 				context.Background(), k, r, nil,
 				MemoryLimits{
 					CurrentMiB:         4096,
@@ -1313,7 +1313,7 @@ func TestDetectAndOfferMemoryRaiseUsesTheConfiguredFallbackWhenMetricsAreUnavail
 		},
 	}
 
-	raised, _, _ := DetectAndOfferMemoryRaise(
+	raised, _, _, _ := DetectAndOfferMemoryRaise(
 		context.Background(), k, r, nil,
 		MemoryLimits{CurrentMiB: 0, FallbackCurrentMiB: 4096, BootMaxMiB: 16384, AutogrowBootMaxMiB: 16384},
 		false, options.RunOptions{}, configpaths.Get(), ui,

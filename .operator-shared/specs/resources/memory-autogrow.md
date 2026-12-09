@@ -143,8 +143,10 @@ ceiling.
 
 The applied memory is the value the run applied (`prepare.AppliedLimits`, including a raise
 accepted while planning), never the live limit. Deriving from the live limit would ratchet the
-ceiling up after every unpinned grow and defeat the budget. The ceiling is recomputed each run
-and can change without recreating the VM. A ceiling at or below the live limit means "no growth";
+ceiling up after every unpinned grow and defeat the budget. A `memory-autogrow.max` raise
+accepted while planning also reaches that run's supervisor through the applied limits, so the
+session that accepted it supervises against the new ceiling, not the value it superseded. The
+ceiling is recomputed each run and can change without recreating the VM. A ceiling at or below the live limit means "no growth";
 a VM already at its boot maximum is reported as such, not retried.
 
 ### 3. Sampling and trigger

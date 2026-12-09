@@ -140,6 +140,9 @@ type AppliedLimits struct {
 	// AutogrowEnabled is the memory auto-grow switch the run applies, including
 	// an enable accepted while planning.
 	AutogrowEnabled bool
+	// AutogrowMax is the explicit memory-autogrow.max ceiling the run applies,
+	// including a ceiling raise accepted while planning.
+	AutogrowMax string
 }
 
 // AppliedLimits returns the resource limits the run applied.
@@ -159,6 +162,7 @@ func appliedLimitsOf(limits plannedLimits) AppliedLimits {
 		WorkspaceQuota:  limits.workspaceQuota,
 		TmpSize:         limits.tmpSize,
 		AutogrowEnabled: limits.autogrowEnabled,
+		AutogrowMax:     limits.autogrowMax,
 	}
 }
 
@@ -582,6 +586,7 @@ type plannedLimits struct {
 	workspaceQuota  string
 	tmpSize         string
 	autogrowEnabled bool
+	autogrowMax     string
 }
 
 func plannedLimitsOf(opts options.RunOptions) plannedLimits {
@@ -591,6 +596,7 @@ func plannedLimitsOf(opts options.RunOptions) plannedLimits {
 		workspaceQuota:  opts.WorkspaceQuota,
 		tmpSize:         opts.TmpSize,
 		autogrowEnabled: opts.MemoryAutogrowEnabled,
+		autogrowMax:     opts.MemoryAutogrowMax,
 	}
 }
 
@@ -600,6 +606,7 @@ func (l plannedLimits) applyTo(opts options.RunOptions) options.RunOptions {
 	opts.WorkspaceQuota = l.workspaceQuota
 	opts.TmpSize = l.tmpSize
 	opts.MemoryAutogrowEnabled = l.autogrowEnabled
+	opts.MemoryAutogrowMax = l.autogrowMax
 	return opts
 }
 
@@ -640,7 +647,7 @@ func planReconfigStage(
 	// prepare skips it: like the deferred home action, a dry run must not
 	// prompt or persist a change.
 	if !skipVM {
-		raised, enabled := detectAndOfferMemoryRaise(
+		raised, enabled, ceiling := detectAndOfferMemoryRaise(
 			ctx,
 			live,
 			session.key,
@@ -654,6 +661,9 @@ func planReconfigStage(
 		}
 		if enabled {
 			opts.MemoryAutogrowEnabled = true
+		}
+		if ceiling != "" {
+			opts.MemoryAutogrowMax = ceiling
 		}
 		opts = detectAndOfferDiskRaise(session.key, opts, home.homeState, paths, ui)
 	}

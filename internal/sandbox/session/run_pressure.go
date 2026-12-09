@@ -52,7 +52,7 @@ func offerMemoryRaiseAfterAttach(
 		marker = hs.ResourcePressure
 	}
 	hostAvailableMiB, hostAvailableKnown := hostAvailableMemoryMiB()
-	raised, persisted, _ := resourceproposal.DetectAndOfferMemoryRaise(
+	raised, persisted, _, _ := resourceproposal.DetectAndOfferMemoryRaise(
 		ctx, k, sb, marker,
 		resourceproposal.MemoryLimits{
 			CurrentMiB: 0,

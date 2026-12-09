@@ -1532,6 +1532,63 @@ func TestPlanReconfigStageAppliesAnAcceptedRaiseToThisRun(t *testing.T) {
 	}
 }
 
+// TestPlanReconfigStageAppliesAnAcceptedCeilingRaiseToThisRun pins that a
+// memory-autogrow.max raise accepted at launch reaches the run's supervisor: the
+// plan carries the persisted ceiling, not the CLI-resolved one it superseded.
+func TestPlanReconfigStageAppliesAnAcceptedCeilingRaiseToThisRun(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	withoutMemoryEnv(t)
+	t.Setenv("AGENTS_SANDBOX_MEMORY_AUTOGROW_MAX", "")
+	t.Setenv("AGENTS_SANDBOX_MEMORY_AUTOGROW_ENABLED", "")
+	handle := &msbtest.MockSandboxHandle{
+		Name_:      "vm",
+		Status_:    msb.SandboxStatusRunning,
+		ConnectSb:  &msbtest.MockSandbox{},
+		Cfg:        &msb.SandboxConfig{MemoryMiB: 6144, MaxMemoryMiB: 16384},
+		LogsResult: []msb.LogEntry{memoryRaiseLogEntry(time.Now().Add(-time.Hour))},
+	}
+	client := &msbtest.MockMsbClient{GetSandboxFn: func(context.Context, string) (msb.SandboxHandle, error) {
+		return handle, nil
+	}}
+	msbtest.WithMsbMock(t, client)
+	provisionHostConfig := false
+	opts := options.RunOptions{
+		Agent:                 "opencode",
+		Memory:                "4G",
+		MemoryAutogrowEnabled: true,
+		MemoryAutogrowMax:     "6G",
+		ProvisionHostConfig:   &provisionHostConfig,
+	}
+	session := sessionIdentity{key: testVMKey(), agent: opencodeResolved(t)}
+	ui := &termiotest.Mock{
+		IsInteractiveResult: true,
+		SelectFn:            func(string, []termio.Choice, string) (string, error) { return "raise", nil },
+		InputFn:             func(_, defaultValue string) (string, error) { return defaultValue, nil },
+	}
+	home := preparedHome{
+		client:     client,
+		volumes:    volume.NewManager(docker.Get()),
+		homeVolume: "vol",
+		homeState:  state.HomeState{HomeVolume: "vol"},
+	}
+
+	plan, err := planReconfigStage(
+		context.Background(), configpaths.Get(), session, image.ImageInfo{}, home, false, opts, ui,
+	)
+	if err != nil {
+		t.Fatalf("planReconfigStage: %v", err)
+	}
+	if plan.limits.autogrowMax != "8192M" {
+		t.Errorf("plan auto-grow max = %q, want the accepted 8192M ceiling", plan.limits.autogrowMax)
+	}
+	if plan.limits.memory != "4G" {
+		t.Errorf("plan memory = %q, want the unchanged 4G (a ceiling raise does not raise memory)", plan.limits.memory)
+	}
+	if !plan.limits.autogrowEnabled {
+		t.Error("plan auto-grow enabled = false, want the already-enabled switch preserved")
+	}
+}
+
 // TestPlanReconfigStageSkipVMSuppressesMemoryRaise pins the --dry-run-vm guard:
 // a skipVM prepare must not prompt or persist a memory or disk raise, matching the
 // deferred home action (specs/resources/resource-limit-proposal.md §1, §8).

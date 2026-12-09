@@ -2652,7 +2652,7 @@ func TestDetectAndOfferMemoryRaiseReturnsEnableAcceptance(t *testing.T) {
 		ConfirmResult:       true,
 	}
 
-	raised, enabled := detectAndOfferMemoryRaise(
+	raised, enabled, _ := detectAndOfferMemoryRaise(
 		context.Background(), liveProjectVM{handle: handle, config: cfg}, k,
 		options.RunOptions{Memory: "4G"}, pressureHomeState(t, k), configpaths.Get(), ui,
 	)
@@ -2971,6 +2971,18 @@ func TestDetectAndOfferMemoryRaiseCapsAtTheHostNotTheLiveMaximum(t *testing.T) {
 
 	if *inputDefault != "10G" {
 		t.Errorf("Input default = %q, want 10G from the 16G host maximum, not the 8G live maximum", *inputDefault)
+	}
+	// The enable offer derives its ceiling from the raised 10G but must clamp it
+	// at the live VM's 8G maximum, not the 16G host figure: a live growth can
+	// never exceed the creation-time maximum.
+	if len(ui.ConfirmCalls) != 1 {
+		t.Fatalf("Confirm called %d times, want the one enable offer", len(ui.ConfirmCalls))
+	}
+	if !strings.Contains(ui.ConfirmCalls[0], "boot maximum 8G") {
+		t.Errorf("enable prompt %q does not clamp its ceiling at the live 8G maximum", ui.ConfirmCalls[0])
+	}
+	if strings.Contains(ui.ConfirmCalls[0], "16G") {
+		t.Errorf("enable prompt %q uses the 16G host figure instead of the live maximum", ui.ConfirmCalls[0])
 	}
 }
 

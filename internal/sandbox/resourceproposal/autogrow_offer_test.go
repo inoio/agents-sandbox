@@ -49,7 +49,7 @@ func TestOfferEnableAutogrowNamesTheCeilingSource(t *testing.T) {
 		},
 		{
 			name: "already at the boot maximum", appliedMiB: 16384, bootMaxMiB: 16384,
-			wantInPrompt: "already at the host maximum 16G, so auto-grow could not raise it further",
+			wantInPrompt: "already at the VM's boot maximum 16G, so auto-grow could not raise it further",
 		},
 	}
 	for _, tc := range tests {
@@ -160,7 +160,7 @@ func TestPresentMemoryRaiseAtExplicitCeilingRaisesTheCeiling(t *testing.T) {
 		InputFn:             func(_ string, defaultValue string) (string, error) { return defaultValue, nil },
 	}
 
-	persisted, persistedAny, _ := presentMemoryRaise(
+	persisted, persistedAny, _, _ := presentMemoryRaise(
 		memoryHit(),
 		time.Now(),
 		MemoryLimits{
@@ -294,7 +294,7 @@ func TestPresentMemoryRaiseAtBootMaxExplains(t *testing.T) {
 		},
 	}
 
-	persisted, persistedAny, _ := presentMemoryRaise(
+	persisted, persistedAny, _, _ := presentMemoryRaise(
 		memoryHit(),
 		time.Now(),
 		MemoryLimits{
@@ -332,22 +332,22 @@ func TestPresentMemoryRaiseAtBootMaxExplains(t *testing.T) {
 // because no live resize can exceed it, while a raise suggestion and its bound
 // use the higher offer cap the host's current RAM would honour on a recreate.
 func TestPresentMemoryRaiseSeparatesTheLiveMaximumFromTheOfferCap(t *testing.T) {
-	t.Run("ceiling origin uses the live maximum", func(t *testing.T) {
+	t.Run("live ceiling with a recreate raise available", func(t *testing.T) {
 		configpathstest.WithMockConfigPaths(t)
 		testutil.UnsetEnv(t, "AGENTS_SANDBOX_MEMORY")
 		testutil.UnsetEnv(t, "AGENTS_SANDBOX_MEMORY_AUTOGROW_MAX")
 		k := permanentRaiseKey()
-		var selected bool
+		var inputDefault string
 		ui := &termiotest.Mock{
 			IsInteractiveResult: true,
-			SelectFn: func(string, []termio.Choice, string) (string, error) {
-				selected = true
-				return "raise", nil
+			SelectFn:            func(string, []termio.Choice, string) (string, error) { return "raise", nil },
+			InputFn: func(_ string, defaultValue string) (string, error) {
+				inputDefault = defaultValue
+				return defaultValue, nil
 			},
-			InputFn: func(string, string) (string, error) { return "", errors.New("unexpected prompt") },
 		}
 
-		persisted, persistedAny, _ := presentMemoryRaise(
+		persisted, persistedAny, _, _ := presentMemoryRaise(
 			memoryHit(),
 			time.Now(),
 			MemoryLimits{
@@ -358,20 +358,20 @@ func TestPresentMemoryRaiseSeparatesTheLiveMaximumFromTheOfferCap(t *testing.T) 
 			k, options.RunOptions{MemoryAutogrowMax: "8192M"}, configpaths.Get(), ui,
 		)
 
-		if persisted != "" || persistedAny {
+		if inputDefault != "10G" {
 			t.Errorf(
-				"presentMemoryRaise = %q (persisted %v), want no write for a ceiling at the live maximum",
+				"Input default = %q, want the 10G recreate raise above the 8G live maximum",
+				inputDefault,
+			)
+		}
+		if persisted != "10240M" || !persistedAny {
+			t.Errorf(
+				"presentMemoryRaise = %q (persisted %v), want the accepted 10G memory raise",
 				persisted, persistedAny,
 			)
 		}
-		if selected {
-			t.Error("prompted for a ceiling no live resize could exceed, though the offer cap is higher")
-		}
-		if !warnContains(ui, "no config change") || !warnContains(ui, "host maximum 8G") {
-			t.Errorf(
-				"warnings %q do not explain that the live maximum 8G bounds the ceiling, not the 16G offer cap",
-				ui.WarnCalls,
-			)
+		if warnContains(ui, "no config change") {
+			t.Errorf("warnings %q claim no config change can raise the limit", ui.WarnCalls)
 		}
 	})
 
@@ -390,7 +390,7 @@ func TestPresentMemoryRaiseSeparatesTheLiveMaximumFromTheOfferCap(t *testing.T) 
 			},
 		}
 
-		persisted, _, _ := presentMemoryRaise(
+		persisted, _, _, _ := presentMemoryRaise(
 			memoryHit(),
 			time.Now(),
 			MemoryLimits{
@@ -407,6 +407,49 @@ func TestPresentMemoryRaiseSeparatesTheLiveMaximumFromTheOfferCap(t *testing.T) 
 			t.Errorf("persisted = %q, want the accepted 10G raise", persisted)
 		}
 	})
+}
+
+// TestPresentMemoryRaiseBelowTheOfferCapStillSuggestsARaise pins the boot-max
+// ceiling branch: an auto-grow ceiling clamped to the live maximum (8G) on a
+// larger host (16G) must still suggest the recreate raise, because raising the
+// config and recreating boots the VM with the host's current maximum. It must not
+// claim that no config change can raise the limit.
+func TestPresentMemoryRaiseBelowTheOfferCapStillSuggestsARaise(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	testutil.UnsetEnv(t, "AGENTS_SANDBOX_MEMORY")
+	testutil.UnsetEnv(t, "AGENTS_SANDBOX_MEMORY_AUTOGROW_MAX")
+	k := permanentRaiseKey()
+	var inputDefault string
+	ui := &termiotest.Mock{
+		IsInteractiveResult: true,
+		SelectFn:            func(string, []termio.Choice, string) (string, error) { return "raise", nil },
+		InputFn: func(_ string, defaultValue string) (string, error) {
+			inputDefault = defaultValue
+			return defaultValue, nil
+		},
+	}
+
+	persisted, persistedAny, _, _ := presentMemoryRaise(
+		memoryHit(),
+		time.Now(),
+		MemoryLimits{
+			CurrentMiB:         8192,
+			BootMaxMiB:         16384,
+			AutogrowBootMaxMiB: 8192,
+			AutogrowEnabled:    true,
+		},
+		k, options.RunOptions{Memory: "8G"}, configpaths.Get(), ui,
+	)
+
+	if inputDefault != "10G" {
+		t.Errorf("Input default = %q, want the 10G recreate raise above the 8G live maximum", inputDefault)
+	}
+	if persisted != "10240M" || !persistedAny {
+		t.Errorf("presentMemoryRaise = %q (persisted %v), want the accepted 10G raise", persisted, persistedAny)
+	}
+	if warnContains(ui, "no config change") {
+		t.Errorf("warnings %q claim no config change can raise the limit", ui.WarnCalls)
+	}
 }
 
 // TestPresentMemoryRaiseAtDerivedCeilingRaisesMemory pins the derived case: the
@@ -427,7 +470,7 @@ func TestPresentMemoryRaiseAtDerivedCeilingRaisesMemory(t *testing.T) {
 		},
 	}
 
-	persisted, persistedAny, _ := presentMemoryRaise(
+	persisted, persistedAny, _, _ := presentMemoryRaise(
 		memoryHit(),
 		time.Now(),
 		MemoryLimits{
@@ -467,7 +510,7 @@ func TestPresentMemoryRaiseAtExplicitCeilingNonInteractive(t *testing.T) {
 		},
 	}
 
-	persisted, persistedAny, _ := presentMemoryRaise(
+	persisted, persistedAny, _, _ := presentMemoryRaise(
 		memoryHit(),
 		time.Now(),
 		MemoryLimits{
@@ -521,7 +564,7 @@ func TestPresentMemoryRaiseAtExplicitCeilingDeclineAnswersTheHit(t *testing.T) {
 		SelectFn:            func(string, []termio.Choice, string) (string, error) { return "keep", nil },
 	}
 
-	persisted, persistedAny, _ := presentMemoryRaise(
+	persisted, persistedAny, _, _ := presentMemoryRaise(
 		memoryHit(),
 		hitAt,
 		MemoryLimits{
@@ -563,7 +606,7 @@ func TestPresentMemoryRaiseAtExplicitCeilingPromptErrorLeavesHitUnanswered(t *te
 		SelectFn:            func(string, []termio.Choice, string) (string, error) { return "", errors.New("prompt boom") },
 	}
 
-	persisted, persistedAny, _ := presentMemoryRaise(
+	persisted, persistedAny, _, _ := presentMemoryRaise(
 		memoryHit(),
 		hitAt,
 		MemoryLimits{

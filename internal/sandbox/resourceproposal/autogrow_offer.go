@@ -168,7 +168,7 @@ func enableAutogrowPrompt(
 ) string {
 	if source == autogrow.CeilingBootMax && ceilingMiB <= appliedMiB {
 		return fmt.Sprintf(
-			"Enable automatic memory growth? The memory limit is already at the host maximum %s, "+
+			"Enable automatic memory growth? The memory limit is already at the VM's boot maximum %s, "+
 				"so auto-grow could not raise it further during a session. A larger memory target "+
 				"does not by itself use host memory, but the host must have room when the VM uses it.",
 			formatMiB(bootMaxMiB),
