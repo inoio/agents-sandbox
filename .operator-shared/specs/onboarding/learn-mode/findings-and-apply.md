@@ -115,6 +115,14 @@ config-family name such as opencode's `config.json`, or any name outside the pat
 takes no effect. The shared predicate `agent.MergesSnippetName` carries the pattern match; the host seed applies the
 same check, so it never copies a host config file the merge would not read.
 
+**The same sanitizer replaces the credential where the document holds it.** When every credential to replace carries a
+path into a JSON or YAML candidate and no native-indirection assignment key changes, it parses the candidate once,
+rewrites each classified value at its decoded path, and re-serializes the checked document: object member and array
+element order survive, comments and the original formatting do not. It keeps the earlier text substitution for a
+dotenv, a login store, a command string, a native-indirection harness, and TOML. A credential whose value is not at
+its recorded path, two conflicting records for one path, a refused document, or a failed encode refuses the candidate
+rather than substituting elsewhere.
+
 **The no-raw-sibling rule holds on both paths.** The shared sanitizer (`readback.SanitizeConfig`) takes a
 `RefuseUndeclaredSecretKeys` flag, and both the UC4 host seed and the after-run write-back
 (`analyser.ManagedConfigFindings`) set it. With it, a file is refused whole when, after substitution, it still holds:
@@ -154,15 +162,18 @@ same check, so it never copies a host config file the merge would not read.
   `*_EXPORTER`, `DISABLE_*`, `ENABLE_*`, `NO_*`, `USE_*`, `SKIP_*`, the proxy variables; headers: `Content-Type`,
   `Accept*`, `User-Agent`, `anthropic-beta`, …), and its value is not secret-shaped.
 
-A YAML file with more than one document is refused, because the decoder reads only the first (a single leading `---`
-that opens the first document, after nothing but blank lines and comments, is no second document). The rule is
-deliberately conservative: an unknown entry refuses the file rather than risk a missed credential, so a refused file
-stays in the sandbox. A placeholder as a URL password (`postgres://app:${DB_PW}@db`) is not a credential, so the
-sanitizer's own substituted output passes. It remains a heuristic, and these are not caught: an unshaped raw value
-under an unmarked key outside these tables; a duplicated JSON key whose first occurrence holds the raw value; a value
-that only starts like a reference (`"${X}raw"`, `"!raw"`) or is a bare upper-case word outside env tables; a webhook
-URL under a `*_URL` env key. It also fails closed on some harmless content (a prompt quoting `Authorization: Bearer
-YOUR_TOKEN_HERE`, `?key=value` in a link, `{"auth":"oauth"}`). The refusal does not yet name the key (#790).
+A JSON or YAML file whose transfer document is ambiguous is refused whole: a duplicate key (an escaped spelling of a
+name already present counts), trailing data after the first value, a second YAML document, JSON5-only syntax, a YAML
+anchor/alias/tag or a mapping key that does not resolve to `!!str`, and a document past the decoder's depth or node
+bound. A single leading `---` that opens the first document, after nothing but blank lines and comments, is no second
+document, and an empty YAML stream stays accepted. TOML keeps the permissive map walk until its transfer policy exists.
+The rule is deliberately conservative: an unknown entry refuses the file rather than risk a missed credential, so a
+refused file stays in the sandbox. A placeholder as a URL password (`postgres://app:${DB_PW}@db`) is not a credential,
+so the sanitizer's own substituted output passes. It remains a heuristic, and these are not caught: an unshaped raw
+value under an unmarked key outside these tables; a value that only starts like a reference (`"${X}raw"`, `"!raw"`) or
+is a bare upper-case word outside env tables; a webhook URL under a `*_URL` env key. It also fails closed on some
+harmless content (a prompt quoting `Authorization: Bearer YOUR_TOKEN_HERE`, `?key=value` in a link,
+`{"auth":"oauth"}`). The refusal does not yet name the key (#790).
 
 A candidate whose path matches a **declared credential-store pattern** is excluded by the pattern alone, independently
 of whether that store is a login for the current agent: `readback.IsCredentialStorePath` tests the pattern

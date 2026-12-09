@@ -29,9 +29,11 @@ that Part B delegates here. Where the two differ in detail, this plan governs th
     in Slice A to claim earlier completion. Ambiguous inputs are refused rather than silently normalized.
   - **Slice C — reviewed policies and feature enablement:** complete Task 0's compatibility gate,
     remaining Tasks 4, 4b, and 6–8. Dependency fixes and positive whole-config tests must already pass.
+  Slice A and Slice B have landed; Slice B's TDD plan was retired after its work merged. What remains is
+  the Slice A tail (the still-open Task 1/3/5 safety tests) and Slice C.
   Each slice has an explicit supported-behavior statement and focused acceptance tests. If an independent
   fix cannot preserve a coherent safe intermediate state, include it in the document-based slice instead.
-  Keep #897 as evidence until the final implementation successor is linked.
+  #897 is closed as superseded; its ported bypass cases are Slice B regressions.
 - Do not install tools, add a parser dependency speculatively, run mutation sweeps in this environment,
   or touch private agent configs to recover the 40/3 measurements.
 - Every task uses tests first: establish that the regression fails for the intended behavior, implement
