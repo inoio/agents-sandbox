@@ -3,9 +3,6 @@ name: docs
 on:
   release:
     types: [published]
-  push:
-    tags:
-      - "v*"
   workflow_dispatch:
     inputs:
       tag:
@@ -25,8 +22,12 @@ jobs:
   # Resolve which tag the docs describe and refuse to publish from a
   # prerelease. The Pages site is the stable-facing surface; a canary
   # (`v1.9.0-canary.1`) must not overwrite it. The guard is unconditional, so
-  # it covers every trigger — a published release, a pushed tag, and a manual
-  # dispatch (even one that names a prerelease tag).
+  # it covers every trigger — a published release and a manual dispatch (even
+  # one that names a prerelease tag).
+  #
+  # A `v*` tag push does not trigger this workflow: the site advertises only a
+  # published release, and a tag can exist without one when the release job or
+  # the attest gate fails. `release: published` is the success event.
   classify:
     runs-on: ubuntu-latest
     timeout-minutes: 10
@@ -34,7 +35,7 @@ jobs:
       tag: ${{ steps.resolve.outputs.tag }}
       prerelease: ${{ steps.resolve.outputs.prerelease }}
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           fetch-depth: 0
       - name: Resolve docs tag
@@ -43,6 +44,7 @@ jobs:
           RELEASE_TAG: ${{ github.event.release.tag_name }}
           RELEASE_PRERELEASE: ${{ github.event.release.prerelease }}
           DISPATCH_TAG: ${{ github.event.inputs.tag }}
+          GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
           tag="${RELEASE_TAG}"
@@ -55,6 +57,13 @@ jobs:
               version="${candidate#v}"; version="${version%%+*}"
               case "$version" in *-*) ;; *) printf '%s\n' "$candidate"; break;; esac
             done)"
+          fi
+          # A manual dispatch can name any tag; the site must not advertise one
+          # whose release never published (for example, the attest gate failed).
+          if [ "${GITHUB_EVENT_NAME}" != "release" ] \
+            && ! gh release view "$tag" >/dev/null 2>&1; then
+            echo "::error::no published GitHub release for ${tag}" >&2
+            exit 1
           fi
           echo "tag=${tag}" >> "$GITHUB_OUTPUT"
           # Classify by the semver prerelease part, not a hyphen test: build
@@ -76,13 +85,13 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           fetch-depth: 0
           ref: ${{ needs.classify.outputs.tag }}
       - name: Configure Pages
         id: pages
-        uses: actions/configure-pages@v6
+        uses: actions/configure-pages@45bfe0192ca1faeb007ade9deae92b16b8254a0d # v6
       - name: Inject release version
         working-directory: docs
         env:
@@ -120,9 +129,9 @@ jobs:
         env:
           JEKYLL_ENV: production
       - name: Upload artifact
-        uses: actions/upload-pages-artifact@v5
+        uses: actions/upload-pages-artifact@fc324d3547104276b827a68afc52ff2a11cc49c9 # v5
         with:
           path: docs/_site
       - name: Deploy to GitHub Pages
         id: deployment
-        uses: actions/deploy-pages@v5
+        uses: actions/deploy-pages@368f82528645a54fb793d4d04e342629a3f51346 # v5

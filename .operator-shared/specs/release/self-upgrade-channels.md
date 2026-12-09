@@ -191,11 +191,16 @@ Required change:
 The `release` job already resolves `BARE_VERSION=${GITHUB_REF_NAME#v}` and bakes it into the binary, so a canary reports
 its own version and is comparable; no change is needed there.
 
-Docs publishing falls out of the same classification. `.github/workflows/pages.yml` triggers on `release: published`, on
-`v*` tag pushes, and on manual dispatch, so a canary tag would otherwise stamp the canary version into the footer. Its
-`classify` job resolves the tag (release tag, dispatch input, tag ref, else the newest final release tag) and sets a
-`prerelease` output by the same semver-prerelease-part rule; `build`/`deploy` runs only when that output is not `true`,
-and the guard is unconditional — a manually dispatched prerelease tag is blocked too.
+Docs publishing falls out of the same classification. `.github/workflows/pages.yml` triggers on `release: published` and
+on manual dispatch; a `v*` tag push is deliberately not a trigger, because the site advertises only a published release
+and a tag can exist when the release job or the attest gate failed. Because `publish` creates the Release with
+`GITHUB_TOKEN` (and that token does not trigger `release` workflows), it also runs
+`gh workflow run pages.yml --ref main -f tag=<tag>` right after creating the Release; the `release: published` trigger
+still covers a release a maintainer publishes by hand. A manual dispatch must name (or default to) a tag with a
+published release. A canary tag would otherwise stamp the canary version into the footer. Its `classify` job
+resolves the tag (release tag, dispatch input, else the newest final release tag) and sets a `prerelease` output by the
+same semver-prerelease-part rule; `build`/`deploy` runs only when that output is not `true`, and the guard is
+unconditional — a manually dispatched prerelease tag is blocked too.
 
 Two constraints fall out on the publishing side: canary numbers must increase monotonically per version and a published
 canary tag must never be re-pushed (the check is version-string based, so a moved tag is neither newer nor re-offered),

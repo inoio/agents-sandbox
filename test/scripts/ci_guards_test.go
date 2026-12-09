@@ -407,8 +407,8 @@ func TestCIGuards(t *testing.T) {
 		f := newCIGuardsFixture(t)
 		f.replaceAll(
 			".github/workflows/ci.yml",
-			"needs: [tag-guard, lint, test, integration, integration-podman, hermetic]",
-			"needs: [tag-guard, lint, test, integration-podman, hermetic]",
+			"needs: [tag-guard, lint, test, race, deadcode, integration, integration-podman, hermetic]",
+			"needs: [tag-guard, lint, test, race, deadcode, integration-podman, hermetic]",
 		)
 		ciGuardsExpect(t, f.root, 1, "'release' needs: does not include 'integration'")
 	})
@@ -418,10 +418,51 @@ func TestCIGuards(t *testing.T) {
 		f := newCIGuardsFixture(t)
 		f.replaceAll(
 			".github/workflows/ci.yml",
-			"needs: [tag-guard, lint, test, integration, integration-podman, hermetic]",
-			"needs: [tag-guard, lint, test, integration, integration-podman]",
+			"needs: [tag-guard, lint, test, race, deadcode, integration, integration-podman, hermetic]",
+			"needs: [tag-guard, lint, test, race, deadcode, integration, integration-podman]",
 		)
 		ciGuardsExpect(t, f.root, 1, "'release' needs: does not include 'hermetic'")
+	})
+
+	t.Run("release.needs dropping race", func(t *testing.T) {
+		t.Parallel()
+		f := newCIGuardsFixture(t)
+		f.replaceAll(
+			".github/workflows/ci.yml",
+			"needs: [tag-guard, lint, test, race, deadcode, integration, integration-podman, hermetic]",
+			"needs: [tag-guard, lint, test, deadcode, integration, integration-podman, hermetic]",
+		)
+		ciGuardsExpect(t, f.root, 1, "'release' needs: does not include 'race'")
+	})
+
+	t.Run("release.needs dropping deadcode", func(t *testing.T) {
+		t.Parallel()
+		f := newCIGuardsFixture(t)
+		f.replaceAll(
+			".github/workflows/ci.yml",
+			"needs: [tag-guard, lint, test, race, deadcode, integration, integration-podman, hermetic]",
+			"needs: [tag-guard, lint, test, race, integration, integration-podman, hermetic]",
+		)
+		ciGuardsExpect(t, f.root, 1, "'release' needs: does not include 'deadcode'")
+	})
+
+	t.Run("attest matrix dropping a release target", func(t *testing.T) {
+		t.Parallel()
+		f := newCIGuardsFixture(t)
+		f.replaceInJob("attest", "target: [linux-amd64, linux-arm64]", "target: [linux-amd64]", false)
+		ciGuardsExpect(t, f.root, 1, "'attest' matrix targets do not match 'release' matrix targets")
+	})
+
+	t.Run("release matrix adding an unattested target", func(t *testing.T) {
+		t.Parallel()
+		f := newCIGuardsFixture(t)
+		f.replaceInJob(
+			"release",
+			"          - target: linux-arm64",
+			"          - target: linux-arm64\n          - target: darwin-arm64",
+			false,
+		)
+		ciGuardsExpect(t, f.root, 1, "'attest' matrix targets do not match 'release' matrix targets")
 	})
 
 	t.Run("cache writer losing the main-only guard", func(t *testing.T) {
@@ -1123,12 +1164,29 @@ jobs:
   release:
     name: release
     if: startsWith(github.ref, 'refs/tags/')
-    needs: [tag-guard, lint, test, integration, integration-podman, hermetic]
+    needs: [tag-guard, lint, test, race, deadcode, integration, integration-podman, hermetic]
     runs-on: ubuntu-latest
     timeout-minutes: 30
+    strategy:
+      matrix:
+        include:
+          - target: linux-amd64
+          - target: linux-arm64
     steps:
       - uses: actions/checkout@v7
       - run: make build-release
+
+  attest:
+    name: attest
+    if: startsWith(github.ref, 'refs/tags/')
+    needs: [release]
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    strategy:
+      matrix:
+        target: [linux-amd64, linux-arm64]
+    steps:
+      - run: echo attest
 `
 
 // ciGuardsClassifyContent is the fixture ci/classify-changes.sh the changes

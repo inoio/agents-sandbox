@@ -50,7 +50,7 @@ jobs:
       # and the job's writes.
       GH_TOKEN: ${{ github.token }}
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           # The audit resolves the newest release branch and walks the merge
           # commits of the labeled pull requests, so it needs the full history,

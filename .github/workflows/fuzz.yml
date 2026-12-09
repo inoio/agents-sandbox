@@ -48,7 +48,7 @@ jobs:
     outputs:
       targets: ${{ steps.list.outputs.targets }}
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
       - id: list
         # One matrix entry per *target*, because `go test -fuzz` accepts exactly
         # one target per run and each target spends the full FUZZTIME budget on
@@ -88,8 +88,8 @@ jobs:
       group: fuzz-${{ matrix.target.name }}
       cancel-in-progress: false
     steps:
-      - uses: actions/checkout@v7
-      - uses: actions/setup-go@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7
         with:
           go-version-file: .go-version
           # Compile cache only, so the fuzz budget is not spent waiting on the
@@ -102,7 +102,7 @@ jobs:
         # never re-saved and each run's discoveries would be discarded (another
         # job sharing the key may also save it first). A key unique per run
         # always saves, and the prefix restores the newest for this target.
-        uses: actions/cache@v6
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
         with:
           path: ~/.cache/go-build/fuzz
           key: fuzz-corpus-${{ matrix.target.name }}-${{ github.run_id }}-${{ github.run_attempt }}
@@ -120,7 +120,7 @@ jobs:
         # prints it in the log. CI cannot commit it — committing a corpus seed
         # needs a push token — so it leaves the runner as an artifact.
         if: failure()
-        uses: actions/upload-artifact@v7
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: fuzz-crasher-${{ matrix.target.name }}
           path: ${{ matrix.target.path }}/testdata/fuzz/${{ matrix.target.target }}/

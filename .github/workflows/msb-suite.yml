@@ -87,10 +87,10 @@ jobs:
       # The job can hold `packages: write`, and runs repo code via make, so keep
       # the job token out of .git/config: no step here pushes with git (gh and
       # docker login use the token via env), so the credential is not needed.
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           persist-credentials: false
-      - uses: actions/setup-go@v7
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7
         with:
           go-version-file: .go-version
           cache: true
@@ -274,7 +274,7 @@ jobs:
 
       - name: Upload the suite logs
         if: failure()
-        uses: actions/upload-artifact@v7
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: msb-logs
           path: "*-attempt-*.log"

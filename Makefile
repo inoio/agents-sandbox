@@ -114,8 +114,8 @@ GOFLAGS_TRIMPATH = GOFLAGS="-trimpath$(if $(GOFLAGS), $(GOFLAGS))"
 ARTIFACT = agents-sandbox-$(GOOS)-$(GOARCH)
 
 RELEASE_TARGETS = \
-	linux/amd64/x86_64-linux-gnu \
-	linux/arm64/aarch64-linux-gnu \
+	linux/amd64/x86_64-linux-gnu.2.28 \
+	linux/arm64/aarch64-linux-gnu.2.28 \
 	darwin/arm64/aarch64-macos.11.0-none
 
 build:
@@ -127,6 +127,9 @@ build-release: export CXX=zig c++ -target $(ZIG_TARGET)
 build-release:
 	@test -n "$(ZIG_TARGET)" || { echo "ZIG_TARGET is required (e.g. x86_64-linux-gnu)"; exit 1; }
 	@echo "building $(ARTIFACT) (zig target: $(ZIG_TARGET))"
+# On linux, the Go linker's -s only strips its own output; zig's external linker
+# keeps .symtab and DWARF unless -s reaches it too. The darwin arm already gets
+# -Wl,-S -Wl,-x from the Go linker, and ld64 keeps the dynamic symtab it needs.
 ifeq ($(GOOS),darwin)
 	@command -v zig >/dev/null 2>&1 || { echo "zig not found on PATH; run 'make bootstrap', then put \$$HOME/.local/bin on PATH"; exit 1; }
 	CGO_ENABLED=1 GOOS=$(GOOS) GOARCH=$(GOARCH) \
@@ -135,7 +138,7 @@ ifeq ($(GOOS),darwin)
 	    go build -trimpath -buildvcs=false -ldflags "-s -w -X main.version=$(VERSION)" -o $(ARTIFACT) ./cmd/agents-sandbox
 else
 	CGO_ENABLED=1 GOOS=$(GOOS) GOARCH=$(GOARCH) \
-	    go build -trimpath -buildvcs=false -ldflags "-s -w -X main.version=$(VERSION)" -o $(ARTIFACT) ./cmd/agents-sandbox
+	    go build -trimpath -buildvcs=false -ldflags "-s -w -extldflags=-s -X main.version=$(VERSION)" -o $(ARTIFACT) ./cmd/agents-sandbox
 endif
 
 build-release-all:
