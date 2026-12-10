@@ -62,12 +62,10 @@ type resourceSupervision struct {
 }
 
 // offerBootMaxMiB is the boot maximum the post-attach repair offer caps a
-// suggested raise at, falling back to the supervisor's ceiling when unset.
+// suggested raise at. Both ceilings come from the prepared session, and its
+// offer maximum is never below its boot maximum.
 func (s resourceSupervision) offerBootMaxMiB() uint32 {
-	if s.OfferBootMaxMiB != 0 {
-		return s.OfferBootMaxMiB
-	}
-	return s.BootMaxMiB
+	return s.OfferBootMaxMiB
 }
 
 // supervisionFor reads the live-resize driver and the two memory ceilings off
@@ -314,6 +312,7 @@ func runServeOnly(
 		scanCtx, k, sb, scanSummary, supervision.offerBootMaxMiB(), supervision.BootMaxMiB, true, opts, ui,
 	)
 	if outcome.GrownToMiB > 0 && !repairPersisted {
+		// gomutants:disable-next-line CONDITIONALS_BOUNDARY reason="at GrownToMiB == 0 OfferPermanentRaise(0) returns without writing or confirming, the same as skipping it, so > and >= agree"
 		resourceproposal.OfferPermanentRaise(k, outcome.GrownToMiB, opts, configpaths.Get(), ui)
 	}
 	return ctx.Err()

@@ -1242,7 +1242,7 @@ func runServeOnlySupervisedWithHandoff(
 			false,
 			true,
 			opts,
-			resourceSupervision{Resizer: resizer, BootMaxMiB: 8192},
+			resourceSupervision{Resizer: resizer, BootMaxMiB: 8192, OfferBootMaxMiB: 8192},
 		)
 	}()
 	select {

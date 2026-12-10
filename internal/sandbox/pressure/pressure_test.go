@@ -454,6 +454,19 @@ func TestUnderPressureAll(t *testing.T) {
 	}
 }
 
+// TestUnderPressureAllPercentBoundary pins the conjunctive percent comparison at
+// exactly the threshold: the free floor is set to the headroom so only the
+// integer percent operand can decide.
+func TestUnderPressureAllPercentBoundary(t *testing.T) {
+	threshold := Threshold{Percent: 0.80, FloorMiB: 4000}
+	if !UnderPressureAll(16000, 20000, threshold) {
+		t.Error("exactly 80 percent used must trip")
+	}
+	if UnderPressureAll(15999, 20000, threshold) {
+		t.Error("just below 80 percent used must not trip")
+	}
+}
+
 // TestUnderPressureAllAgreesWithUnderPressure pins that the conjunctive
 // predicate never reports growth where the disjunctive detector sees no
 // pressure, across a spread of usages and limits.

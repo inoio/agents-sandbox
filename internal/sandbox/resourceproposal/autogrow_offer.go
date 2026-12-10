@@ -121,13 +121,14 @@ func offerCeilingRaise(
 		ProposedMiB: SuggestRaise(raiseFromMiB, bootMaxMiB),
 		BootMaxMiB:  bootMaxMiB,
 	}
-	if configuredMiB, configured := configuredAutogrowMaxMiB(paths, slug); configured &&
-		configuredMiB >= suggestion.ProposedMiB {
-		ui.Verbosef(
-			"The config already holds an auto-grow ceiling of %s; not offering a raise.",
-			formatMiB(configuredMiB),
-		)
-		return memorySetting(configuredMiB), false, true
+	if configuredMiB, configured := configuredAutogrowMaxMiB(paths, slug); configured {
+		if configuredMiB >= suggestion.ProposedMiB {
+			ui.Verbosef(
+				"The config already holds an auto-grow ceiling of %s; not offering a raise.",
+				formatMiB(configuredMiB),
+			)
+			return memorySetting(configuredMiB), false, true
+		}
 	}
 	if shadow, shadowed := ShadowSource(autogrowMaxKey, false); shadowed {
 		ui.Warnf(
@@ -185,21 +186,23 @@ func enableAutogrowPrompt(
 	appliedMiB, ceilingMiB, bootMaxMiB uint32,
 	source autogrow.CeilingSource,
 ) string {
-	if ceilingMiB <= appliedMiB && source == autogrow.CeilingBootMax {
-		return fmt.Sprintf(
-			"Enable automatic memory growth? The memory limit is already at the VM's boot maximum %s, "+
-				"so auto-grow could not raise it further during a session. A larger memory target "+
-				"does not by itself use host memory, but the host must have room when the VM uses it.",
-			formatMiB(bootMaxMiB),
-		)
-	}
-	if ceilingMiB <= appliedMiB && source == autogrow.CeilingExplicit {
-		return fmt.Sprintf(
-			"Enable automatic memory growth? The configured %s is %s, at or below the %s memory limit, "+
-				"so auto-grow could not raise it further during a session; raise %s to lift the ceiling. "+
-				"A larger memory target does not by itself use host memory, but the host must have room when the VM uses it.",
-			autogrowMaxKey, formatMiB(ceilingMiB), formatMiB(appliedMiB), autogrowMaxKey,
-		)
+	if ceilingMiB <= appliedMiB {
+		if source == autogrow.CeilingBootMax {
+			return fmt.Sprintf(
+				"Enable automatic memory growth? The memory limit is already at the VM's boot maximum %s, "+
+					"so auto-grow could not raise it further during a session. A larger memory target "+
+					"does not by itself use host memory, but the host must have room when the VM uses it.",
+				formatMiB(bootMaxMiB),
+			)
+		}
+		if source == autogrow.CeilingExplicit {
+			return fmt.Sprintf(
+				"Enable automatic memory growth? The configured %s is %s, at or below the %s memory limit, "+
+					"so auto-grow could not raise it further during a session; raise %s to lift the ceiling. "+
+					"A larger memory target does not by itself use host memory, but the host must have room when the VM uses it.",
+				autogrowMaxKey, formatMiB(ceilingMiB), formatMiB(appliedMiB), autogrowMaxKey,
+			)
+		}
 	}
 	return fmt.Sprintf(
 		"Enable automatic memory growth so the sandbox can raise its own limit during a session? "+
@@ -245,12 +248,14 @@ func OfferPermanentRaise(
 	paths configpaths.ConfigPaths,
 	ui termio.UI,
 ) string {
-	if grownMiB == 0 || grownMiB <= options.ParseMemory(opts.Memory) {
+	if grownMiB <= options.ParseMemory(opts.Memory) {
 		return ""
 	}
 	slug := configSlug(opts, k)
-	if configuredMiB, configured := configuredMemoryMiB(paths, slug); configured && configuredMiB >= grownMiB {
-		return ""
+	if configuredMiB, configured := configuredMemoryMiB(paths, slug); configured {
+		if configuredMiB >= grownMiB {
+			return ""
+		}
 	}
 	if !ui.IsInteractive() {
 		ui.Verbosef("memory grew to %s without being made permanent; the config is unchanged", formatMiB(grownMiB))
@@ -317,12 +322,14 @@ func persistRaiseUnlessHigher(
 		return "", 0, false, err
 	}
 	defer release()
-	if configuredMiB, ok := configured(paths, slug); ok && configuredMiB >= valueMiB {
-		ui.Verbosef(
-			"The config already holds %s; leaving it unchanged.",
-			formatMiB(configuredMiB),
-		)
-		return "", configuredMiB, false, nil
+	if configuredMiB, ok := configured(paths, slug); ok {
+		if configuredMiB >= valueMiB {
+			ui.Verbosef(
+				"The config already holds %s; leaving it unchanged.",
+				formatMiB(configuredMiB),
+			)
+			return "", configuredMiB, false, nil
+		}
 	}
 	writtenDir, err := persistSettingInDir(dir, paths, checkoutSlug, key, setting, setByFlag)
 	if err != nil {

@@ -781,9 +781,9 @@ func TestRequireWritableConfigDir(t *testing.T) {
 // rather than written into the process working directory (the mutation-sweep
 // residue).
 func TestPersistSettingRejectsAnUnresolvedConfigDir(t *testing.T) {
-	for _, tc := range []struct{ name, slugDir string }{
-		{"empty", ""},
-		{"relative", "widget-bbb"},
+	for _, tc := range []struct{ name, slugDir, wantErr string }{
+		{"empty", "", "config dir is empty"},
+		{"relative", "widget-bbb", "neither absolute nor the project config dir"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			// Pin the CWD so a write made with the guard removed lands in a temp
@@ -791,10 +791,14 @@ func TestPersistSettingRejectsAnUnresolvedConfigDir(t *testing.T) {
 			t.Chdir(t.TempDir())
 			testutil.UnsetEnv(t, "AGENTS_SANDBOX_MEMORY")
 
-			if _, err := PersistSetting(
+			_, err := PersistSetting(
 				unresolvableConfigPaths{slugDir: tc.slugDir}, testSlug, testCheckoutSlug, memoryKey, "8192M", false,
-			); err == nil {
+			)
+			if err == nil {
 				t.Fatal("PersistSetting with an unresolved config dir = nil error, want a rejection")
+			}
+			if !strings.Contains(err.Error(), tc.wantErr) {
+				t.Errorf("PersistSetting error = %v, want the unresolved-dir rejection %q", err, tc.wantErr)
 			}
 		})
 	}

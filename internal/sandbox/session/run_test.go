@@ -319,18 +319,9 @@ func TestRunServeOnlyBlocksUntilCancel(t *testing.T) {
 	case <-time.After(2 * time.Second):
 		t.Error("runServeOnly did not return after ctx cancel")
 	}
-	if len(ui.InfoCalls) == 0 {
-		t.Fatal("expected Infof call to print connect URL, got no info calls")
-	}
-	found := false
-	for _, call := range ui.InfoCalls {
-		if strings.Contains(call, "http://127.0.0.1:4096") {
-			found = true
-			break
-		}
-	}
-	if !found {
-		t.Errorf("expected connect URL 'http://127.0.0.1:4096' in info output, got %v", ui.InfoCalls)
+	if want := serveOnlyMessage(opencodeResolved(t), "4096", false, true); len(ui.InfoCalls) != 1 ||
+		ui.InfoCalls[0] != want {
+		t.Errorf("info calls = %q, want the single connect message %q", ui.InfoCalls, want)
 	}
 }
 

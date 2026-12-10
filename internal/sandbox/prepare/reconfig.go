@@ -350,6 +350,7 @@ func bootMaxMemoryMiB(live liveProjectVM) uint32 {
 // pre-recreate figure.
 func offerMemoryCeilingMiB(live liveProjectVM) uint32 {
 	liveMaxMiB := bootMaxMemoryMiB(live)
+	// gomutants:disable-next-line CONDITIONALS_BOUNDARY reason="at equality the branch returns hostMaxMiB and the fall-through returns the same liveMaxMiB, so > and >= agree"
 	if hostMaxMiB := vm.BootMaxMemoryMiB(); hostMaxMiB > liveMaxMiB {
 		return hostMaxMiB
 	}

@@ -561,6 +561,9 @@ func TestDetectAndOfferMemoryRaiseNonInteractiveRecordsWithoutAnswer(t *testing.
 	if marker == nil || !marker.OOMSeenAt.Equal(kill) || !marker.OfferedAt.IsZero() {
 		t.Fatalf("marker = %+v, want the kill recorded but unanswered", marker)
 	}
+	if !verboseContains(ui, "memory auto-grow is off; a later interactive run can offer to enable it") {
+		t.Errorf("verbose calls %v do not report the deferred enable offer", ui.VerboseCalls)
+	}
 	if !verboseContains(ui, "later interactive run") {
 		t.Errorf("verbose calls %v do not report the deferred offer", ui.VerboseCalls)
 	}
@@ -624,8 +627,17 @@ func TestDetectAndOfferMemoryRaiseNoKnownLimitRecordsWithoutOffering(t *testing.
 		SelectFn:            func(string, []termio.Choice, string) (string, error) { selects++; return "raise", nil },
 	}
 
-	if raised := detectRun(t, r, nil, 0, 0, false, ui); raised != "" {
-		t.Errorf("raised = %q, want none", raised)
+	persisted, persistedAny, enabled, ceiling := DetectAndOfferMemoryRaise(
+		context.Background(), k, r, nil,
+		MemoryLimits{CurrentMiB: 0, FallbackCurrentMiB: 0},
+		false, false, options.RunOptions{}, configpaths.Get(), ui,
+	)
+
+	if persisted != "" || persistedAny || enabled || ceiling != "" {
+		t.Errorf(
+			"DetectAndOfferMemoryRaise = (%q, %v, %v, %q), want no offer values without a known limit",
+			persisted, persistedAny, enabled, ceiling,
+		)
 	}
 
 	if selects != 0 {
@@ -1223,10 +1235,17 @@ func TestDetectAndOfferMemoryRaisePromptErrorIsBestEffort(t *testing.T) {
 		SelectFn:            func(string, []termio.Choice, string) (string, error) { return "", errors.New("prompt boom") },
 	}
 
-	if raised := detectRun(t, r, nil, 4096, 8192, false, ui); raised != "" {
-		t.Errorf("raised = %q, want none", raised)
+	persisted, persistedAny, enabled, ceiling := DetectAndOfferMemoryRaise(
+		context.Background(), k, r, nil,
+		MemoryLimits{CurrentMiB: 4096, BootMaxMiB: 8192, AutogrowBootMaxMiB: 8192},
+		false, false, options.RunOptions{}, configpaths.Get(), ui,
+	)
+	if persisted != "" || persistedAny || enabled || ceiling != "" {
+		t.Errorf(
+			"DetectAndOfferMemoryRaise = (%q, %v, %v, %q), want no offer values after a prompt error",
+			persisted, persistedAny, enabled, ceiling,
+		)
 	}
-
 	if marker := readDetectMarker(t, k); marker == nil || !marker.OfferedAt.IsZero() {
 		t.Fatalf("marker = %+v, want the hit recorded but unanswered after a prompt error", marker)
 	}
@@ -1257,8 +1276,13 @@ func TestDetectAndOfferMemoryRaisePersistErrorWarns(t *testing.T) {
 		t.Fatalf("WriteFile: %v", err)
 	}
 
-	if raised := detectRun(t, r, nil, 4096, 8192, false, ui); raised != "" {
-		t.Errorf("raised = %q, want none", raised)
+	persisted, persistedAny, _, _ := DetectAndOfferMemoryRaise(
+		context.Background(), k, r, nil,
+		MemoryLimits{CurrentMiB: 4096, BootMaxMiB: 8192, AutogrowBootMaxMiB: 8192},
+		false, false, options.RunOptions{}, configpaths.Get(), ui,
+	)
+	if persisted != "" || persistedAny {
+		t.Errorf("DetectAndOfferMemoryRaise = (%q, %v), want no raise after a persist refusal", persisted, persistedAny)
 	}
 
 	if marker := readDetectMarker(t, k); marker == nil || marker.OfferedAt.IsZero() {
@@ -1382,7 +1406,18 @@ func TestDetectAndOfferMemoryRaiseReportsWhyNoOffer(t *testing.T) {
 		SelectFn:            func(string, []termio.Choice, string) (string, error) { selects++; return "keep", nil },
 	}
 
-	detectRun(t, r, readDetectMarker(t, k), 4096, 8192, false, ui)
+	persisted, persistedAny, enabled, ceiling := DetectAndOfferMemoryRaise(
+		context.Background(), k, r, readDetectMarker(t, k),
+		MemoryLimits{CurrentMiB: 4096, BootMaxMiB: 8192, AutogrowBootMaxMiB: 8192},
+		false, false, options.RunOptions{}, configpaths.Get(), ui,
+	)
+
+	if persisted != "" || persistedAny || enabled || ceiling != "" {
+		t.Errorf(
+			"DetectAndOfferMemoryRaise = (%q, %v, %v, %q), want no offer values",
+			persisted, persistedAny, enabled, ceiling,
+		)
+	}
 
 	if selects != 0 {
 		t.Fatalf("Select called %d times, want 0 for an answered kill", selects)
@@ -1408,11 +1443,18 @@ func TestPresentMemoryRaiseOffersEnable(t *testing.T) {
 		ConfirmResult:       true,
 	}
 
-	DetectAndOfferMemoryRaise(
+	persisted, persistedAny, enableOffered, ceiling := DetectAndOfferMemoryRaise(
 		context.Background(), k, r, nil,
 		MemoryLimits{CurrentMiB: 4096, BootMaxMiB: 8192, AutogrowBootMaxMiB: 8192},
 		false, false, options.RunOptions{Memory: "4G"}, configpaths.Get(), ui,
 	)
+
+	if persisted != "" || persistedAny || !enableOffered || ceiling != "" {
+		t.Errorf(
+			"DetectAndOfferMemoryRaise = (%q, %v, %v, %q), want the accepted enable only",
+			persisted, persistedAny, enableOffered, ceiling,
+		)
+	}
 
 	if len(ui.ConfirmCalls) != 1 {
 		t.Fatalf("Confirm called %d times, want 1 enable offer", len(ui.ConfirmCalls))
@@ -1474,11 +1516,18 @@ func TestPresentMemoryRaiseSkipsEnableWhenEnabled(t *testing.T) {
 		ConfirmResult:       true,
 	}
 
-	DetectAndOfferMemoryRaise(
+	persisted, persistedAny, enabled, ceiling := DetectAndOfferMemoryRaise(
 		context.Background(), k, r, nil,
 		MemoryLimits{CurrentMiB: 4096, BootMaxMiB: 8192, AutogrowBootMaxMiB: 8192, AutogrowEnabled: true},
 		false, false, options.RunOptions{Memory: "4G"}, configpaths.Get(), ui,
 	)
+
+	if persisted != "" || persistedAny || enabled || ceiling != "" {
+		t.Errorf(
+			"DetectAndOfferMemoryRaise = (%q, %v, %v, %q), want no offer for an enabled auto-grow",
+			persisted, persistedAny, enabled, ceiling,
+		)
+	}
 
 	if len(ui.ConfirmCalls) != 0 {
 		t.Errorf("Confirm called %d times, want none when auto-grow is enabled", len(ui.ConfirmCalls))
@@ -1491,6 +1540,16 @@ func TestPresentMemoryRaiseSkipsEnableWhenEnabled(t *testing.T) {
 // verboseContains reports whether any verbose call contains want.
 func verboseContains(ui *termiotest.Mock, want string) bool {
 	for _, call := range ui.VerboseCalls {
+		if strings.Contains(call, want) {
+			return true
+		}
+	}
+	return false
+}
+
+// infoContains reports whether any info call contains want.
+func infoContains(ui *termiotest.Mock, want string) bool {
+	for _, call := range ui.InfoCalls {
 		if strings.Contains(call, want) {
 			return true
 		}

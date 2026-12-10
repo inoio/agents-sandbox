@@ -356,8 +356,10 @@ func setDocumentValue(document *oneyaml.Document, keyPath []string, value any, c
 		return document.Bytes(), nil
 	}
 	// The existing prefix resolves but the next segment does not: adding that
-	// segment with the rest of the path nested creates the whole chain.
-	target := append(append([]string{}, tokens...), keyPath[len(tokens)])
+	// segment with the rest of the path nested creates the whole chain. A dotted
+	// child the prefix does not resolve is created as a mapping of its own
+	// segments, so a later write reaches it.
+	target := slices.Concat(tokens, keyPath[len(tokens):len(tokens)+1])
 	if err := document.Set(oneyaml.Pointer(target...), nestedValue(keyPath[len(tokens)+1:], value)); err != nil {
 		return nil, err
 	}

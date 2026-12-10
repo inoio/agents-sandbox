@@ -351,7 +351,7 @@ func presentMemoryRaise(
 	ceilingMiB, ceilingSource := autogrow.ResolveCeiling(
 		limits.AutogrowBootMaxMiB, appliedMiB, limits.AutogrowMaxMiB,
 	)
-	if limits.AutogrowEnabled && ceilingMiB > 0 && currentMiB >= ceilingMiB {
+	if limits.AutogrowEnabled && currentMiB >= ceilingMiB {
 		if handled, setting, wrote := presentCeilingHit(
 			k, hitAt, limits, currentMiB, ceilingMiB, ceilingSource, opts, paths, ui,
 		); handled {

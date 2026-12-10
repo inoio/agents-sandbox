@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/inoio/agents-sandbox/internal/sandbox/msb"
+	"github.com/inoio/agents-sandbox/internal/sandbox/pressure"
 )
 
 // recordingResizer records every modification and reports the memory operation
@@ -133,6 +134,12 @@ func TestSupervisorStopsAtCeiling(t *testing.T) {
 
 	supervisor.Observe(tripMetrics())
 	awaitEvaluation(t, supervisor)
+	// A ceiling stop ends the loop without waiting for Stop.
+	select {
+	case <-supervisor.done:
+	case <-time.After(2 * time.Second):
+		t.Fatal("the supervisor kept running after reaching the ceiling")
+	}
 	outcome := supervisor.Stop()
 
 	calls := resizer.recorded()
@@ -177,6 +184,12 @@ func TestSupervisorStopsOnNonApplied(t *testing.T) {
 
 	supervisor.Observe(tripMetrics())
 	awaitEvaluation(t, supervisor)
+	// An apply error is a stop, not a recoverable skip: the loop ends without Stop.
+	select {
+	case <-supervisor.done:
+	case <-time.After(2 * time.Second):
+		t.Fatal("the supervisor kept running after an apply error")
+	}
 	outcome := supervisor.Stop()
 
 	if calls := resizer.recorded(); len(calls) != 1 {
@@ -194,8 +207,9 @@ func TestSupervisorStopsOnNonApplied(t *testing.T) {
 // per-step precondition: a skipped step is recorded but does not disable the
 // supervisor, so growth resumes once the host frees memory.
 func TestSupervisorHostReserveSkipsOneStepAndKeepsRunning(t *testing.T) {
-	deltaMiB := StepMiB(4096)
-	availableMiB := deltaMiB + hostReserveMiB - 1
+	// The 4096 MiB step is 205 MiB, and the reserve is exactly 1024 MiB: 1228
+	// leaves one MiB too little, 1229 admits it.
+	availableMiB := uint32(1228)
 	resizer := newRecordingResizer()
 	supervisor := Start(context.Background(), resizer, Config{
 		CeilingMiB:       8192,
@@ -208,7 +222,7 @@ func TestSupervisorHostReserveSkipsOneStepAndKeepsRunning(t *testing.T) {
 		t.Fatalf("modify calls = %d; want 0 when the host reserve is not met", len(calls))
 	}
 
-	availableMiB = deltaMiB + hostReserveMiB
+	availableMiB = 1229
 	supervisor.Observe(tripMetrics())
 	awaitEvaluation(t, supervisor)
 	outcome := supervisor.Stop()
@@ -219,6 +233,9 @@ func TestSupervisorHostReserveSkipsOneStepAndKeepsRunning(t *testing.T) {
 	}
 	if !outcome.SkippedByHost {
 		t.Errorf("SkippedByHost = false; want the earlier skip recorded (%+v)", outcome)
+	}
+	if outcome.HostUnknown {
+		t.Errorf("HostUnknown = true; want the known host figure to apply the guard (%+v)", outcome)
 	}
 	if outcome.GrownToMiB != 4301 || len(outcome.Steps) != 1 {
 		t.Errorf("outcome = %+v; want the growth after the skip", outcome)
@@ -307,6 +324,9 @@ func TestSupervisorNilResizerDisabled(t *testing.T) {
 	if outcome.GrownToMiB != 0 || len(outcome.Steps) != 0 || outcome.AtCeiling ||
 		outcome.SkippedByHost || outcome.Unconfirmed || outcome.Err != nil {
 		t.Errorf("outcome = %+v; want the zero value", outcome)
+	}
+	if outcome.CeilingMiB != 8192 {
+		t.Errorf("CeilingMiB = %d; want the configured 8192 even when disabled", outcome.CeilingMiB)
 	}
 }
 
@@ -546,6 +566,33 @@ func TestSupervisorTargetAtOrBelowLiveLimitDoesNotApply(t *testing.T) {
 	}
 }
 
+// TestSupervisorTargetEqualToLiveLimitDoesNotApply pins the <= boundary: a
+// ceiling exactly at the live limit is already reached, so it must stop without
+// submitting a no-op modify.
+func TestSupervisorTargetEqualToLiveLimitDoesNotApply(t *testing.T) {
+	resizer := newRecordingResizer()
+	supervisor := Start(context.Background(), resizer, Config{CeilingMiB: 4516, HostAvailableMiB: hostPlenty()})
+
+	supervisor.Observe(&msb.Metrics{
+		MemoryBytes:      uint64(3700) << 20,
+		MemoryLimitBytes: uint64(4516) << 20,
+	})
+	awaitEvaluation(t, supervisor)
+	select {
+	case <-supervisor.done:
+	case <-time.After(2 * time.Second):
+		t.Fatal("the supervisor kept running at a ceiling equal to the live limit")
+	}
+	outcome := supervisor.Stop()
+
+	if calls := resizer.recorded(); len(calls) != 0 {
+		t.Errorf("modify calls = %+v; want none when the ceiling equals the live limit", calls)
+	}
+	if outcome.GrownToMiB != 0 || len(outcome.Steps) != 0 || !outcome.AtCeiling {
+		t.Errorf("outcome = %+v; want an at-ceiling stop with no growth", outcome)
+	}
+}
+
 // TestSupervisorNothingStagedKeepsRunning pins that a runtime that staged no
 // operation (another client already staged the target) is not an error stop and
 // grows nothing; the supervisor keeps supervising the next sample.
@@ -643,7 +690,12 @@ func TestSignalEvaluatedDoesNotBlockWhenAnEvaluationIsPending(t *testing.T) {
 func TestEvaluateStopsOnACanceledContext(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
-	supervisor := &Supervisor{ctx: ctx, latest: tripMetrics()}
+	// A sample that would not otherwise stop (no pressure) isolates the
+	// canceled-context guard from the later ceiling stop.
+	supervisor := &Supervisor{ctx: ctx, latest: &msb.Metrics{
+		MemoryBytes:      1 << 20,
+		MemoryLimitBytes: 4096 << 20,
+	}}
 
 	if !supervisor.evaluate() {
 		t.Error("evaluate = false on a canceled context; want a stop")
@@ -690,9 +742,10 @@ func TestRecordCallsAreNoOpsAfterStop(t *testing.T) {
 // TestGrowthTargetSaturatesNearTheUint32Maximum pins the overflow guard: a basis
 // that cannot hold one more step returns the ceiling instead of wrapping below it.
 func TestGrowthTargetSaturatesNearTheUint32Maximum(t *testing.T) {
-	// 4.1e9 MiB still yields a real 5 % step, and adding it would wrap uint32.
-	if got := growthTargetMiB(4_100_000_000, 4096); got != 4096 {
-		t.Errorf("growthTargetMiB(4100000000, 4096) = %d; want the 4096 ceiling", got)
+	// 4090445043 MiB plus its 204522253 MiB step is 2^32, which wraps to 0; the
+	// guard must return the ceiling instead.
+	if got := growthTargetMiB(4_090_445_043, 4096); got != 4096 {
+		t.Errorf("growthTargetMiB(4090445043, 4096) = %d; want the 4096 ceiling", got)
 	}
 }
 
@@ -799,5 +852,139 @@ func TestAdoptLiveLimitIgnoresAnOlderLimitAndAStoppedSupervisor(t *testing.T) {
 	stopped.adoptLiveLimit(6000)
 	if stopped.currentMiB != 4096 {
 		t.Errorf("currentMiB = %d; want no update after stop", stopped.currentMiB)
+	}
+}
+
+// TestGrowthThresholdIsTheContractualEightyPercentAndOneGiB pins the growth
+// trigger literal so the CLI's threshold cannot drift.
+func TestGrowthThresholdIsTheContractualEightyPercentAndOneGiB(t *testing.T) {
+	if got, want := GrowthThreshold(), (pressure.Threshold{Percent: 0.80, FloorMiB: 1024, ReArmPercent: 0}); got != want {
+		t.Fatalf("GrowthThreshold() = %+v; want %+v", got, want)
+	}
+	if !pressure.UnderPressureAll(4096, 5120, GrowthThreshold()) {
+		t.Error("exactly one GiB free at the 80% trigger must grow")
+	}
+	if pressure.UnderPressureAll(4096, 5121, GrowthThreshold()) {
+		t.Error("1025 MiB free must not grow")
+	}
+}
+
+// TestObserveIgnoresADisabledSupervisorAndANilSample pins the Observe guards: a
+// disabled supervisor records nothing, and a nil sample never replaces the last
+// real one.
+func TestObserveIgnoresADisabledSupervisorAndANilSample(t *testing.T) {
+	disabled := &Supervisor{wake: make(chan struct{}, 1)}
+	disabled.Observe(tripMetrics())
+	if disabled.latest != nil {
+		t.Error("a disabled supervisor recorded a sample")
+	}
+	if pending := len(disabled.wake); pending != 0 {
+		t.Errorf("pending wakes = %d; want none for a disabled supervisor", pending)
+	}
+
+	enabled := &Supervisor{enabled: true, wake: make(chan struct{}, 1), latest: tripMetrics()}
+	enabled.Observe(nil)
+	if enabled.latest == nil {
+		t.Error("a nil sample replaced the last real sample")
+	}
+}
+
+// TestSnapshotTreatsATinyLimitAsKnown pins the unknown-limit marker: only a zero
+// limit is unknown, so a one-MiB limit is a real basis.
+func TestSnapshotTreatsATinyLimitAsKnown(t *testing.T) {
+	tiny := &Supervisor{latest: &msb.Metrics{MemoryLimitBytes: 1 << 20}}
+	if _, limitMiB, ok := tiny.snapshot(); !ok || limitMiB != 1 {
+		t.Errorf("snapshot of a 1 MiB limit = (%d, %v); want (1, true)", limitMiB, ok)
+	}
+
+	zero := &Supervisor{latest: &msb.Metrics{}}
+	if _, _, ok := zero.snapshot(); ok {
+		t.Error("a zero limit must be reported as unknown")
+	}
+}
+
+// TestSnapshotResetsStaleSamplesAfterAdoptingABasis pins the stale-basis reset:
+// once the basis is adopted, the next lower sample is tolerated again, and the
+// adopted limit becomes the basis.
+func TestSnapshotResetsStaleSamplesAfterAdoptingABasis(t *testing.T) {
+	supervisor := &Supervisor{currentMiB: 4096, latest: &msb.Metrics{MemoryLimitBytes: 2048 << 20}}
+
+	if _, _, ok := supervisor.snapshot(); ok {
+		t.Fatal("the first lower sample must be tolerated")
+	}
+	if _, limitMiB, ok := supervisor.snapshot(); !ok || limitMiB != 2048 {
+		t.Fatalf("the second lower sample = (%d, %v); want the adopted (2048, true)", limitMiB, ok)
+	}
+	if supervisor.currentMiB != 2048 {
+		t.Errorf("currentMiB = %d; want the adopted 2048 basis", supervisor.currentMiB)
+	}
+
+	supervisor.latest = &msb.Metrics{MemoryLimitBytes: 1024 << 20}
+	if _, _, ok := supervisor.snapshot(); ok {
+		t.Error("a single lower sample after adoption must be tolerated")
+	}
+	if _, limitMiB, ok := supervisor.snapshot(); !ok || limitMiB != 1024 {
+		t.Errorf("the second lower sample after adoption = (%d, %v); want (1024, true)", limitMiB, ok)
+	}
+}
+
+// TestRecordStepAfterStopReportsStop pins the stopped guard's return value.
+func TestRecordStepAfterStopReportsStop(t *testing.T) {
+	supervisor := &Supervisor{stopped: true}
+	if !supervisor.recordStep(Step{FromMiB: 4096, ToMiB: 4301}) {
+		t.Error("recordStep after stop = false; want a stop")
+	}
+	if len(supervisor.outcome.Steps) != 0 || supervisor.outcome.GrownToMiB != 0 {
+		t.Errorf("outcome = %+v; want no step recorded after stop", supervisor.outcome)
+	}
+}
+
+// TestRecordStepAtCeilingStops pins the ceiling side effects: the step is
+// recorded, the basis advances, and the supervisor stops at the ceiling.
+func TestRecordStepAtCeilingStops(t *testing.T) {
+	supervisor := &Supervisor{cfg: Config{CeilingMiB: 4200}, currentMiB: 4096}
+	if !supervisor.recordStep(Step{FromMiB: 4096, ToMiB: 4200}) {
+		t.Error("recordStep at the ceiling = false; want a stop")
+	}
+	if !supervisor.stopped || !supervisor.outcome.AtCeiling {
+		t.Errorf("stopped = %v, AtCeiling = %v; want both true", supervisor.stopped, supervisor.outcome.AtCeiling)
+	}
+	if supervisor.currentMiB != 4200 {
+		t.Errorf("currentMiB = %d; want the 4200 basis", supervisor.currentMiB)
+	}
+
+	below := &Supervisor{cfg: Config{CeilingMiB: 8192}}
+	if below.recordStep(Step{FromMiB: 4096, ToMiB: 4301}) {
+		t.Error("recordStep below the ceiling = true; want supervision to continue")
+	}
+}
+
+// TestRecordCeilingStops pins that recording a ceiling stop sets the stopped
+// state, which makes later snapshots report no sample.
+func TestRecordCeilingStops(t *testing.T) {
+	supervisor := &Supervisor{latest: tripMetrics()}
+	supervisor.recordCeiling()
+	if !supervisor.stopped || !supervisor.outcome.AtCeiling {
+		t.Errorf("stopped = %v, AtCeiling = %v; want both true", supervisor.stopped, supervisor.outcome.AtCeiling)
+	}
+	if _, _, ok := supervisor.snapshot(); ok {
+		t.Error("snapshot after a ceiling stop reported a sample")
+	}
+}
+
+// TestRecordApplyErrorStops pins that recording an apply error sets the stopped
+// state, which makes later snapshots report no sample.
+func TestRecordApplyErrorStops(t *testing.T) {
+	supervisor := &Supervisor{ctx: context.Background(), latest: tripMetrics()}
+	applyErr := errors.New("apply boom")
+	supervisor.recordApplyError(applyErr)
+	if !supervisor.stopped {
+		t.Error("stopped = false; want the apply error to stop the supervisor")
+	}
+	if !errors.Is(supervisor.outcome.Err, applyErr) {
+		t.Errorf("Err = %v; want the apply error", supervisor.outcome.Err)
+	}
+	if _, _, ok := supervisor.snapshot(); ok {
+		t.Error("snapshot after an apply error reported a sample")
 	}
 }

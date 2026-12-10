@@ -346,6 +346,7 @@ func newSession(
 	resizer, _ := sb.(msb.SandboxResizer)
 	bootMaxMemoryMiB := plan.bootMaxMemoryMiB
 	if boot == vm.VMBootCreated {
+		// gomutants:disable-next-line INTEGER_INCREMENT reason="the created VM maximum is a whole number of GiB (a multiple of 1024 MiB), so >0 and >1 agree on every value"
 		if createdMax := vm.BootMaxMemoryMiB(); createdMax > 0 {
 			bootMaxMemoryMiB = createdMax
 		}
@@ -358,6 +359,7 @@ func newSession(
 	// it. A VM created or recreated in this run is capped at its real maximum.
 	offerBootMaxMemoryMiB := bootMaxMemoryMiB
 	if boot != vm.VMBootCreated {
+		// gomutants:disable-next-line CONDITIONALS_BOUNDARY reason="at equality the branch returns hostMax and the fall-through returns the same offerBootMaxMemoryMiB, so > and >= agree"
 		if hostMax := vm.BootMaxMemoryMiB(); hostMax > offerBootMaxMemoryMiB {
 			offerBootMaxMemoryMiB = hostMax
 		}

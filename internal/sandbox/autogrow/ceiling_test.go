@@ -79,6 +79,14 @@ func TestResolveCeiling(t *testing.T) {
 			wantSource:     CeilingDerived,
 		},
 		{
+			name:           "a one-MiB boot maximum is still a clamp",
+			bootMaxMiB:     1,
+			appliedMiB:     4096,
+			explicitMaxMiB: 8192,
+			wantMiB:        1,
+			wantSource:     CeilingBootMax,
+		},
+		{
 			name:           "explicit maximum below applied is kept",
 			bootMaxMiB:     32768,
 			appliedMiB:     4096,

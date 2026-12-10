@@ -200,6 +200,7 @@ func UnderPressureAll(usedMiB, limitMiB uint32, t Threshold) bool {
 	// Usage at or above the limit leaves no headroom; clamping the difference
 	// keeps the wrap from being read as free space.
 	var freeMiB uint32
+	// gomutants:disable-next-line CONDITIONALS_BOUNDARY reason="at usedMiB == limitMiB both branches leave freeMiB at 0, so < and <= agree"
 	if usedMiB < limitMiB {
 		freeMiB = limitMiB - usedMiB
 	}

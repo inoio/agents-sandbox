@@ -1127,6 +1127,29 @@ func TestWriteSettingOverwritesKeyWhoseNameAppearsAsAValue(t *testing.T) {
 	}
 }
 
+// TestWriteSettingAddsAMissingChildBelowAResolvedPrefix pins the creation order
+// of a missing key: only the resolved prefix becomes path tokens and the missing
+// suffix nests below the child, so the file reads back with the key set below
+// the prefix the user already wrote.
+func TestWriteSettingAddsAMissingChildBelowAResolvedPrefix(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	dir := configpaths.Get().UserConfigDir()
+	testutil.WriteFile(t, dir, "config.yaml", "cpus: 2\nmemory-autogrow:\n  enabled: true\n")
+
+	if err := WriteSetting(dir, "memory-autogrow.autogrow.max", "6G"); err != nil {
+		t.Fatalf("WriteSetting: %v", err)
+	}
+
+	got := readTestFile(t, filepath.Join(dir, "config.yaml"))
+	want := "cpus: 2\nmemory-autogrow:\n  enabled: true\n  autogrow:\n    max: 6G\n"
+	if got != want {
+		t.Errorf("config =\n%s\nwant the missing child nested below the resolved prefix:\n%s", got, want)
+	}
+	if value, ok := SettingValue(configpaths.Get(), "", "memory-autogrow.autogrow.max"); !ok || value != "6G" {
+		t.Errorf("SettingValue(memory-autogrow.autogrow.max) = %v, %v; want 6G", value, ok)
+	}
+}
+
 // TestWriteSettingSingleCharacterRootRefused pins that a one-character
 // non-mapping root is detected rather than treated as an empty document.
 func TestWriteSettingSingleCharacterRootRefused(t *testing.T) {

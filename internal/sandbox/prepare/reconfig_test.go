@@ -2585,13 +2585,16 @@ func TestDetectAndOfferMemoryRaiseNewerOOMOffersAndPersists(t *testing.T) {
 		InputFn: func(string, string) (string, error) { return "8G", nil },
 	}
 
-	detectAndOfferMemoryRaise(
+	_, enabled, _ := detectAndOfferMemoryRaise(
 		context.Background(), liveProjectVM{handle: handle, config: cfg}, k,
 		options.RunOptions{}, pressureHomeState(t, k), configpaths.Get(), ui,
 	)
 
 	if selects != 1 {
 		t.Fatalf("Select called %d times, want 1", selects)
+	}
+	if enabled {
+		t.Error("enabled = true; want false when no enable offer was accepted")
 	}
 	marker := readPressureMarker(t, k)
 	if marker == nil || !marker.OOMSeenAt.Equal(newKill) || marker.OfferedAt.IsZero() {
@@ -3078,10 +3081,18 @@ func TestDetectAndOfferMemoryRaisePersistErrorWarns(t *testing.T) {
 func TestDetectAndOfferMemoryRaiseSkipsWithoutVM(t *testing.T) {
 	configpathstest.WithMockConfigPaths(t)
 	ui := termiotest.NewTestMock(t)
-	detectAndOfferMemoryRaise(
+	raised, enabled, ceiling := detectAndOfferMemoryRaise(
 		context.Background(), liveProjectVM{}, testVMKey(), options.RunOptions{},
 		state.HomeState{}, configpaths.Get(), &ui,
 	)
+	if raised != "" || enabled || ceiling != "" {
+		t.Errorf(
+			"detectAndOfferMemoryRaise without a VM = (%q, %v, %q); want (\"\", false, \"\")",
+			raised,
+			enabled,
+			ceiling,
+		)
+	}
 }
 
 // TestBootMaxMemoryMiB pins the live-VM boot-maximum read: the configured value

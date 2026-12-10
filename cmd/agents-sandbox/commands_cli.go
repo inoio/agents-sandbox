@@ -221,6 +221,7 @@ func runFunc(ui termio.UI) func(cmd *cobra.Command, args []string) error {
 			var release func()
 			ctx, release = serveOnlyContext(ctx, stdin)
 			defer release()
+			// gomutants:disable-next-line STATEMENT_REMOVE reason="a CLI-side test cannot read the session package's unexported handoff key; the registration's effect is covered by session's handoff tests, and dropping it only loses the pre-prompt release"
 			ctx = session.WithServeOnlyTerminalHandoff(ctx, release)
 		}
 		mode := runoptions.ResolveMode(cmd)
@@ -382,6 +383,7 @@ func withServeOnlyStdin(opts options.RunOptions) (options.RunOptions, io.Reader)
 // serveOnlyStdinPollInterval is how often the stdin watcher checks whether the
 // serve has ended. Releases wait at most a few intervals, so shutdown cannot
 // hang on a terminal that stays open.
+// gomutants:disable-next-line INTEGER_DECREMENT,INTEGER_INCREMENT reason="a default poll interval the tests substitute, so its exact value is not an asserted contract"
 const serveOnlyStdinPollInterval = 100 * time.Millisecond
 
 // serveOnlyContext builds a cancellable context for the serve-only path.
@@ -437,6 +439,7 @@ func watchServeOnlyStdin(stdin io.Reader, onEOF func()) func() {
 			close(stopped)
 			select {
 			case <-done:
+			// gomutants:disable-next-line INTEGER_DECREMENT,INTEGER_INCREMENT,ARITHMETIC_BASE reason="the release grace window is a default bound the tests substitute, so 5 and its arithmetic are not an asserted contract"
 			case <-time.After(5 * serveOnlyStdinPollInterval):
 			}
 		})
@@ -445,6 +448,7 @@ func watchServeOnlyStdin(stdin io.Reader, onEOF func()) func() {
 
 func discardServeOnlyInput(stdin io.Reader, stopped <-chan struct{}, onEOF func()) {
 	fdReader, pollable := stdin.(serveOnlyInputFD)
+	// gomutants:disable-next-line INTEGER_DECREMENT,INTEGER_INCREMENT reason="the discard buffer size is unobservable; any non-zero size discards the same input"
 	buffer := make([]byte, 256)
 	for {
 		select {
@@ -482,8 +486,9 @@ var pollServeOnlyInput = unix.Poll
 // caller's Read observes the EOF.
 func waitForServeOnlyInput(fd uintptr) (bool, error) {
 	pollFDs := []unix.PollFd{{
-		Fd:      int32(fd), //nolint:gosec // G115: an operating-system fd is a small non-negative int
-		Events:  unix.POLLIN,
+		Fd:     int32(fd), //nolint:gosec // G115: an operating-system fd is a small non-negative int
+		Events: unix.POLLIN,
+		// gomutants:disable-next-line INTEGER_DECREMENT,INTEGER_INCREMENT reason="Revents is an output field that poll overwrites, so its initial value is unobservable"
 		Revents: 0,
 	}}
 	ready, err := pollServeOnlyInput(pollFDs, int(serveOnlyStdinPollInterval/time.Millisecond))

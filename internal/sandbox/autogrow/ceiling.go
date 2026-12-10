@@ -61,6 +61,7 @@ func StepMiB(currentMiB uint32) uint32 {
 func derivedCeilingMiB(appliedMiB uint32) uint32 {
 	scaledMiB := (uint64(appliedMiB)*3 + 1) / 2
 	roundedMiB := roundUpGiB(scaledMiB)
+	// gomutants:disable-next-line CONDITIONALS_BOUNDARY reason="roundUpGiB always yields a multiple of 1024 while MaxUint32 is not, so equality is unreachable and > and >= agree"
 	if roundedMiB > math.MaxUint32 {
 		return math.MaxUint32 - math.MaxUint32%mibPerGiB
 	}

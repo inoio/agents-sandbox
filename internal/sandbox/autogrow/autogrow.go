@@ -16,7 +16,9 @@ const hostReserveMiB uint32 = 1024
 
 // Test seams. Production uses the stated timeouts.
 var (
-	stopTimeout      = 2 * time.Second
+	// gomutants:disable-next-line INTEGER_DECREMENT,INTEGER_INCREMENT reason="stopTimeout is a default test seam the tests override, so its exact value is not an asserted contract"
+	stopTimeout = 2 * time.Second
+	// gomutants:disable-next-line INTEGER_DECREMENT,INTEGER_INCREMENT,ARITHMETIC_BASE reason="convergeTimeout is a default test seam the tests override, so its exact value is not an asserted contract"
 	convergeTimeout  = 10 * time.Second
 	liveLimitTimeout = 5 * time.Second
 )
@@ -103,7 +105,9 @@ func Start(ctx context.Context, r msb.SandboxResizer, cfg Config) *Supervisor {
 	s := new(Supervisor)
 	s.resizer = r
 	s.cfg = cfg
+	// gomutants:disable-next-line INTEGER_INCREMENT reason="the wake channel only needs one pending token; a larger buffer changes nothing observable because extra wakes re-evaluate an already-consumed sample"
 	s.wake = make(chan struct{}, 1)
+	// gomutants:disable-next-line INTEGER_DECREMENT,INTEGER_INCREMENT reason="evaluated is a test signal channel; its capacity is never observable to production callers"
 	s.evaluated = make(chan struct{}, 1)
 	s.done = make(chan struct{})
 	s.outcome.CeilingMiB = cfg.CeilingMiB
@@ -271,15 +275,18 @@ func (s *Supervisor) snapshot() (*msb.Metrics, uint32, bool) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.stopped || s.latest == nil {
+		// gomutants:disable-next-line INTEGER_INCREMENT reason="the limit is ignored when ok is false"
 		return nil, 0, false
 	}
 	limitMiB := bytesToMiB(s.latest.MemoryLimitBytes)
 	if limitMiB == 0 {
+		// gomutants:disable-next-line INTEGER_INCREMENT reason="the limit is ignored when ok is false"
 		return nil, 0, false
 	}
 	if limitMiB < s.currentMiB {
 		s.staleSamples++
 		if s.staleSamples < staleBasisSamplesBeforeReset {
+			// gomutants:disable-next-line INTEGER_INCREMENT reason="the limit is ignored when ok is false"
 			return nil, 0, false
 		}
 	}
@@ -295,10 +302,12 @@ func (s *Supervisor) concurrentGrowthApplied(targetMiB uint32) (uint32, bool) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.latest == nil {
+		// gomutants:disable-next-line INTEGER_INCREMENT reason="the limit is ignored when observed is false"
 		return 0, false
 	}
 	limitMiB := bytesToMiB(s.latest.MemoryLimitBytes)
 	if limitMiB < targetMiB {
+		// gomutants:disable-next-line INTEGER_INCREMENT reason="the limit is ignored when observed is false"
 		return 0, false
 	}
 	return limitMiB, true
@@ -367,9 +376,7 @@ func (s *Supervisor) recordStep(step Step) bool {
 	if s.stopped {
 		return true
 	}
-	if step.ToMiB > s.currentMiB {
-		s.currentMiB = step.ToMiB
-	}
+	s.currentMiB = step.ToMiB
 	s.outcome.GrownToMiB = step.ToMiB
 	s.outcome.Steps = append(s.outcome.Steps, step)
 	if step.ToMiB >= s.cfg.CeilingMiB {
@@ -420,6 +427,7 @@ func (s *Supervisor) recordApplyError(err error) {
 // growthTargetMiB is currentMiB plus one step, clamped to the ceiling.
 func growthTargetMiB(currentMiB, ceilingMiB uint32) uint32 {
 	stepMiB := StepMiB(currentMiB)
+	// gomutants:disable-next-line CONDITIONALS_BOUNDARY reason="at the one equality point currentMiB+stepMiB is exactly MaxUint32, so the normal clamp already returns the ceiling; > and >= agree"
 	if currentMiB > math.MaxUint32-stepMiB {
 		return ceilingMiB
 	}
@@ -429,6 +437,7 @@ func growthTargetMiB(currentMiB, ceilingMiB uint32) uint32 {
 // bytesToMiB converts a byte count to MiB, saturating rather than overflowing.
 func bytesToMiB(bytes uint64) uint32 {
 	mib := bytes >> 20
+	// gomutants:disable-next-line CONDITIONALS_BOUNDARY reason="at mib == MaxUint32 both branches return MaxUint32, so > and >= agree"
 	if mib > math.MaxUint32 {
 		return math.MaxUint32
 	}

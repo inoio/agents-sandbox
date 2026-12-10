@@ -308,6 +308,64 @@ func TestDiscardServeOnlyInputDrainsThenReportsEOF(t *testing.T) {
 	}
 }
 
+// byteThenEOFReader returns one byte together with io.EOF, then a bare EOF.
+type byteThenEOFReader struct{ reads int }
+
+func (r *byteThenEOFReader) Read(p []byte) (int, error) {
+	r.reads++
+	if r.reads == 1 {
+		p[0] = 'x'
+		return 1, io.EOF
+	}
+	return 0, io.EOF
+}
+
+// TestDiscardServeOnlyInputTreatsABytePlusErrorAsData pins the n>0 guard: a read
+// that returns a byte and an error is discarded data, not EOF, so the watcher
+// reads once more before reporting the terminal EOF.
+func TestDiscardServeOnlyInputTreatsABytePlusErrorAsData(t *testing.T) {
+	reader := &byteThenEOFReader{}
+	reported := 0
+	discardServeOnlyInput(reader, make(chan struct{}), func() { reported++ })
+
+	if reader.reads != 2 {
+		t.Errorf("reads = %d; want a second read after a byte-plus-error read", reader.reads)
+	}
+	if reported != 1 {
+		t.Errorf("EOF reported %d times; want exactly once", reported)
+	}
+}
+
+// TestServeOnlyContextReleaseStopsTheStdinWatcher pins the release wiring: after
+// release, the stdin watcher no longer consumes input, so the byte written below
+// stays readable instead of being discarded by a lingering watcher.
+func TestServeOnlyContextReleaseStopsTheStdinWatcher(t *testing.T) {
+	reader, writer, err := os.Pipe()
+	if err != nil {
+		t.Fatalf("os.Pipe: %v", err)
+	}
+	t.Cleanup(func() { _ = reader.Close() })
+	t.Cleanup(func() { _ = writer.Close() })
+
+	_, release := serveOnlyContext(context.Background(), reader)
+	release()
+	if _, err := writer.WriteString("x"); err != nil {
+		t.Fatalf("write after release: %v", err)
+	}
+	// Negative window: release returns only after the watcher stopped (or its
+	// bounded grace expired), so give a mutant watcher time to consume the byte.
+	//testenv:allow negative assertion that a released watcher leaves input unread
+	time.Sleep(2 * serveOnlyStdinPollInterval)
+	if err := reader.SetReadDeadline(time.Now().Add(time.Second)); err != nil {
+		t.Fatalf("set read deadline: %v", err)
+	}
+	buffer := make([]byte, 1)
+	n, err := reader.Read(buffer)
+	if n != 1 || err != nil {
+		t.Errorf("read after release = (%d, %v); want the unconsumed byte", n, err)
+	}
+}
+
 // TestWaitForServeOnlyInputIdlePipeReportsNotReady pins one poll on an idle
 // pipe: it reports not readable without blocking past its poll interval, so the
 // watcher loops instead of reading.

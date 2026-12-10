@@ -310,10 +310,14 @@ func TestEnsureVMStageAppliesThePlannedMemory(t *testing.T) {
 // TestPlannedLimitsApplyToTheRun pins that ensure-vm uses the limits the plan
 // carries, which include raises accepted while planning.
 func TestPlannedLimitsApplyToTheRun(t *testing.T) {
-	limits := plannedLimits{memory: "8192M", diskSize: "6144M", workspaceQuota: "24576M", tmpSize: "3072M"}
+	limits := plannedLimits{
+		memory: "8192M", diskSize: "6144M", workspaceQuota: "24576M", tmpSize: "3072M",
+		autogrowEnabled: true, autogrowMax: "12288M",
+	}
 	opts := limits.applyTo(options.RunOptions{Agent: "opencode", Memory: "4G", TmpSize: "2G"})
 	if opts.Memory != "8192M" || opts.DiskSize != "6144M" || opts.WorkspaceQuota != "24576M" ||
-		opts.TmpSize != "3072M" || opts.Agent != "opencode" {
+		opts.TmpSize != "3072M" || opts.Agent != "opencode" ||
+		!opts.MemoryAutogrowEnabled || opts.MemoryAutogrowMax != "12288M" {
 		t.Errorf("applyTo = %+v, want the planned limits and the rest kept", opts)
 	}
 	if got := plannedLimitsOf(opts); got != limits {
@@ -1315,6 +1319,27 @@ func TestNewSessionExposesResizerAndBootMax(t *testing.T) {
 	)
 	if got := plain.Resizer(); got != nil {
 		t.Errorf("Resizer() = %v for a sandbox without live resize, want nil", got)
+	}
+}
+
+// TestNewSessionKeepsThePlanBootMaxWhenTheCreatedVMFigureIsUnknown pins the
+// created-VM override: an unreadable created maximum must not overwrite the
+// plan's recorded value.
+func TestNewSessionKeepsThePlanBootMaxWhenTheCreatedVMFigureIsUnknown(t *testing.T) {
+	t.Cleanup(hostfigures.OverrideTotalMemoryGiBForTest(func() int { return 0 }))
+	sb := &resizeTrackingSandbox{MockSandbox: &msbtest.MockSandbox{Name_: "vm"}}
+
+	session := newSession(
+		sb,
+		sessionIdentity{key: state.Key{Slug: "s", Agent: "opencode"}},
+		"/target",
+		"",
+		options.RunOptions{},
+		reconfigPlan{bootMaxMemoryMiB: 8192},
+		vm.VMBootCreated,
+	)
+	if got := session.BootMaxMemoryMiB(); got != 8192 {
+		t.Errorf("BootMaxMemoryMiB() = %d; want the plan's 8192 when the created figure is unknown", got)
 	}
 }
 
