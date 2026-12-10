@@ -300,6 +300,11 @@ func TestExhaustructWorkaroundIgnoresReachOneType(t *testing.T) {
 			[]string{"example.com/mod/pkg.Alpha"},
 		},
 		{
+			"ignore inside a struct above its closing brace",
+			"type Alpha struct {\n\t//exhaustruct:ignore\n\tField string\n}\n",
+			nil,
+		},
+		{
 			"directive above a grouped declaration reaches no member",
 			"//exhaustruct:ignore\ntype (\n\tAlpha struct{ Field string }\n\tBeta struct{ Field string }\n)\n",
 			nil,
@@ -417,17 +422,21 @@ func TestStaleExhaustructPatterns(t *testing.T) {
 
 // TestCollectExhaustructDeclarationDirectives covers the shapes exhaustruct
 // accepts and rejects. A directive reaches a type declaration (single or
-// grouped) when it is written on the type's line, inline on the declaration
-// line, or in a comment group directly above it — in either `//` or `/*` form.
+// parenthesized) when it is written on the type's line, inline on the
+// declaration line, or in a comment group directly above it — in either `//` or
+// `/*` form.
 // `Gamma` carries a directive on the same line as its closing brace, which v5
-// retargets to the line the declaration opens on. A directive above a grouped
-// declaration's `type (` binds to that line, where no type starts, so it
-// reaches no member; a directive above a member binds to that member.
-// A directive attached to a composite literal inside a function body and one
-// above a non-type declaration are not collected, because exhaustruct reads
-// those from the analysed file itself and they need no pattern. A space after
-// the `//` is tolerated here even though exhaustruct reads that form as prose:
-// ignoring it is the safe direction for the gate.
+// retargets to the line the declaration opens on; an ignore inside the struct
+// above that brace belongs to a field, not to `Gamma`. A directive above a
+// grouped declaration's `type (` binds to that line, where no type starts, so
+// it reaches no member; a directive above a member binds to that member, and a
+// group holding one type still opens on its own line. The directive name ends
+// at a space, tab, or newline, so `//exhaustruct:ignore<TAB>partial` is a
+// directive. A directive attached to a composite literal inside a function
+// body and one above a non-type declaration are not collected, because
+// exhaustruct reads those from the analysed file itself and they need no
+// pattern. A space after the delimiter makes the comment prose (`Theta`), as
+// v5 reads it.
 func TestCollectExhaustructDeclarationDirectives(t *testing.T) {
 	t.Parallel()
 	root := t.TempDir()
@@ -440,6 +449,7 @@ func TestCollectExhaustructDeclarationDirectives(t *testing.T) {
 type Alpha struct{ Field string }
 
 type Gamma struct {
+	//exhaustruct:ignore
 	Field string
 } //exhaustruct:ignore
 
@@ -455,6 +465,9 @@ type Zeta struct{ Field string } //exhaustruct:ignore
 
 //exhaustruct:enforce,ignore
 type Eta struct{ Field string }
+
+//exhaustruct:ignore	only the fields it reads
+type Iota struct{ Field string }
 
 // exhaustruct:ignore
 type Theta struct{ Field string }
@@ -477,6 +490,13 @@ type (
 	Second struct{ Field string }
 
 	Third struct{ Field string } //exhaustruct:ignore
+)
+`)
+	writeFixtureFile(t, filepath.Join(root, "single", "single.go"), `package single
+
+type (
+	//exhaustruct:ignore
+	Only struct{ Field string }
 )
 `)
 	writeFixtureFile(t, filepath.Join(root, "skipped", "testdata", "fixture.go"), `package testdata
@@ -508,8 +528,9 @@ type Vendored struct{ Field string }
 		"example.com/mod/pkg.Epsilon",
 		"example.com/mod/pkg.Eta",
 		"example.com/mod/pkg.Gamma",
-		"example.com/mod/pkg.Theta",
+		"example.com/mod/pkg.Iota",
 		"example.com/mod/pkg.Zeta",
+		"example.com/mod/single.Only",
 	}
 	if strings.Join(got, "\n") != strings.Join(want, "\n") {
 		t.Fatalf("directives = %q, want %q", got, want)
@@ -656,66 +677,77 @@ func exhaustructDirectivesInFile(module, root, path string, content []byte) ([]e
 }
 
 // exhaustructIgnoresTypeAtLine reports whether an //exhaustruct:ignore applies to
-// typeSpec, mirroring the line-based lookup of exhaustruct v5. The type is
-// looked up by the line its declaration opens on — the `type` keyword for a
-// single declaration, the name for a grouped spec — and a directive reaches it
-// when it shares that line, or (standing on its own) when it ends on the line
-// directly above. A multiline declaration also answers to the line its closing
-// token sits on, which v5 retargets to the opening line. Neither `//` nor `/*`
-// form differs, and nothing above a grouped declaration's `type (` reaches its
-// members.
+// typeSpec, mirroring the line-based lookup of exhaustruct v5. A type is looked
+// up by the line its declaration opens on: the `type` keyword for a declaration
+// without parentheses, the spec's own name line inside a `type (…)` group. A
+// directive reaches it when it shares that line, or (standing on its own) when
+// it ends on the line directly above. A multiline declaration also answers to
+// the line its closing token sits on, which v5 retargets to the opening line;
+// there only a directive sharing that line counts, since the lookup asks for
+// the opening line and nothing re-binds a comment standing inside the struct.
+// Nothing above a grouped declaration's `type (` reaches its members.
 func exhaustructIgnoresTypeAtLine(file *ast.File, fileSet *token.FileSet, typeSpec *ast.TypeSpec) bool {
 	openLine := exhaustructDeclarationOpenLine(file, fileSet, typeSpec)
-	typeLines := map[int]struct{}{openLine: {}}
-	if closeLine := fileSet.Position(exhaustructClosingToken(file, typeSpec).End()).Line; closeLine != openLine {
-		typeLines[closeLine] = struct{}{}
-	}
+	closingLine := fileSet.Position(exhaustructClosingToken(file, typeSpec).End()).Line
 	for _, group := range file.Comments {
 		if !hasExhaustructIgnore(group) {
 			continue
 		}
 		first := fileSet.Position(group.Pos()).Line
 		last := fileSet.Position(group.End()).Line
-		for line := range typeLines {
-			spansLine := first <= line && line <= last
-			sharesLine := first == line && last == line
-			standsAbove := last+1 == line && exhaustructCommentStandsAlone(fileSet, file, last)
-			if spansLine || sharesLine || standsAbove {
-				return true
-			}
+		spansOpenLine := first <= openLine && openLine <= last
+		standsAboveOpenLine := last+1 == openLine && exhaustructCommentStandsAlone(fileSet, file, last)
+		sharesClosingLine := closingLine != openLine && first <= closingLine && closingLine <= last
+		if spansOpenLine || standsAboveOpenLine || sharesClosingLine {
+			return true
 		}
 	}
 	return false
 }
 
 // exhaustructDeclarationOpenLine returns the line a type's declaration opens on:
-// the `type` keyword when it is the declaration's only spec, the spec's own
-// name line otherwise.
+// the `type` keyword for a declaration without parentheses, the spec's name line
+// inside a `type (…)` group — even when the group holds a single spec.
 func exhaustructDeclarationOpenLine(file *ast.File, fileSet *token.FileSet, typeSpec *ast.TypeSpec) int {
-	specLine := fileSet.Position(typeSpec.Pos()).Line
-	for _, declaration := range file.Decls {
-		grouped, ok := declaration.(*ast.GenDecl)
-		if !ok || len(grouped.Specs) != 1 || grouped.Specs[0] != typeSpec {
-			continue
-		}
-		return fileSet.Position(grouped.Pos()).Line
+	if _, grouped := exhaustructDeclaresInParentheses(file, typeSpec); grouped {
+		return fileSet.Position(typeSpec.Pos()).Line
 	}
-	return specLine
+	return fileSet.Position(exhaustructDeclarationOf(file, typeSpec).Pos()).Line
 }
 
 // exhaustructClosingToken returns the node whose last line a directive beside a
-// closing token stands next to. For a single-spec declaration that is the
-// declaration, whose `type` line is where v5 resolves the name; for a grouped
-// spec it is the spec itself.
+// closing token stands next to: the declaration for a type written without
+// parentheses, the spec for one written inside a `type (…)` group.
 func exhaustructClosingToken(file *ast.File, typeSpec *ast.TypeSpec) ast.Node {
-	for _, declaration := range file.Decls {
-		grouped, ok := declaration.(*ast.GenDecl)
-		if !ok || len(grouped.Specs) != 1 || grouped.Specs[0] != typeSpec {
-			continue
-		}
-		return grouped
+	if group, ok := exhaustructDeclaresInParentheses(file, typeSpec); ok {
+		return group
 	}
 	return typeSpec
+}
+
+// exhaustructDeclarationOf returns the declaration that writes typeSpec.
+func exhaustructDeclarationOf(file *ast.File, typeSpec *ast.TypeSpec) *ast.GenDecl {
+	for _, declaration := range file.Decls {
+		grouped, ok := declaration.(*ast.GenDecl)
+		if !ok {
+			continue
+		}
+		if slices.ContainsFunc(grouped.Specs, func(spec ast.Spec) bool { return spec == ast.Spec(typeSpec) }) {
+			return grouped
+		}
+	}
+	return nil
+}
+
+// exhaustructDeclaresInParentheses reports whether typeSpec is written inside a
+// `type (…)` group. The declaration's `Lparen`, not its spec count, decides it:
+// a group may hold a single type.
+func exhaustructDeclaresInParentheses(file *ast.File, typeSpec *ast.TypeSpec) (*ast.GenDecl, bool) {
+	declaration := exhaustructDeclarationOf(file, typeSpec)
+	if declaration == nil || !declaration.Lparen.IsValid() {
+		return nil, false
+	}
+	return declaration, true
 }
 
 // exhaustructCommentStandsAlone reports whether line holds no code, so the
@@ -746,6 +778,8 @@ func hasExhaustructIgnore(group *ast.CommentGroup) bool {
 			continue
 		}
 		nameAndProse, _, _ := strings.Cut(directive, " ")
+		nameAndProse, _, _ = strings.Cut(nameAndProse, "\t")
+		nameAndProse, _, _ = strings.Cut(nameAndProse, "\n")
 		if slices.Contains(strings.Split(nameAndProse, ","), "ignore") {
 			return true
 		}
@@ -753,15 +787,16 @@ func hasExhaustructIgnore(group *ast.CommentGroup) bool {
 	return false
 }
 
-// exhaustructCommentBody strips a comment's delimiters, tolerating the space a
-// writer of `// exhaustruct:ignore` adds, which exhaustruct reads as prose.
+// exhaustructCommentBody strips a comment's delimiters without trimming
+// whitespace: v5 requires the directive to open the comment, so
+// `// exhaustruct:ignore` and `/* exhaustruct:ignore */` are prose.
 func exhaustructCommentBody(text string) string {
 	if body, ok := strings.CutPrefix(text, "//"); ok {
-		return strings.TrimSpace(body)
+		return body
 	}
 	body, _ := strings.CutPrefix(text, "/*")
 	body, _ = strings.CutSuffix(body, "*/")
-	return strings.TrimSpace(body)
+	return body
 }
 
 func skipExhaustructScanDir(name string) bool {

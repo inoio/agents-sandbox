@@ -321,7 +321,8 @@ linters:
         # so its pattern must go too. test/scripts/exhaustruct_patterns_test.go
         # keeps this block and the directives in both-directions agreement,
         # reading every form the linter binds (shared line, closing token,
-        # standalone line above) and never spreading one to a neighbour.
+        # standalone line above), never spreading one to a neighbour, and
+        # leaving `// exhaustruct:ignore` as prose, which v5 never reads.
         # This is a workaround until exhaustruct resolves trimmed positions
         # (GaijinEntertainment/go-exhaustruct#174).
         - ^github\.com/inoio/agents-sandbox/cmd/agents-sandbox\.(jsonStorageCategory)$
