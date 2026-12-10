@@ -5,6 +5,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -50,6 +51,10 @@ func TestOfferEnableAutogrowNamesTheCeilingSource(t *testing.T) {
 		{
 			name: "already at the boot maximum", appliedMiB: 16384, bootMaxMiB: 16384,
 			wantInPrompt: "already at the VM's boot maximum 16G, so auto-grow could not raise it further",
+		},
+		{
+			name: "explicit maximum below the memory limit", appliedMiB: 8192, bootMaxMiB: 16384, explicitMax: "4G",
+			wantInPrompt: "The configured memory-autogrow.max is 4G, at or below the 8G memory limit",
 		},
 	}
 	for _, tc := range tests {
@@ -198,6 +203,124 @@ func TestPresentMemoryRaiseAtExplicitCeilingRaisesTheCeiling(t *testing.T) {
 	}
 }
 
+// TestPresentMemoryRaiseAtExplicitCeilingBelowLiveMemory pins the OOM repair at
+// an explicit ceiling below the live memory: the offer must raise the ceiling
+// above the live limit, not merely above the useless old ceiling, and reject an
+// answer the live limit would still exceed.
+func TestPresentMemoryRaiseAtExplicitCeilingBelowLiveMemory(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	testutil.UnsetEnv(t, "AGENTS_SANDBOX_MEMORY")
+	testutil.UnsetEnv(t, "AGENTS_SANDBOX_MEMORY_AUTOGROW_MAX")
+	k := permanentRaiseKey()
+	var prompts []string
+	ui := &termiotest.Mock{
+		IsInteractiveResult: true,
+		SelectFn:            func(string, []termio.Choice, string) (string, error) { return "raise", nil },
+		InputFn: func(prompt, defaultValue string) (string, error) {
+			prompts = append(prompts, prompt)
+			if len(prompts) == 1 {
+				return "5120M", nil
+			}
+			return defaultValue, nil
+		},
+	}
+
+	persisted, persistedAny, _, ceilingSetting := presentMemoryRaise(
+		memoryHit(),
+		time.Now(),
+		MemoryLimits{
+			CurrentMiB:         8192,
+			BootMaxMiB:         16384,
+			AutogrowBootMaxMiB: 16384,
+			AutogrowEnabled:    true,
+			AutogrowMaxMiB:     4096,
+		},
+		k,
+		options.RunOptions{MemoryAutogrowMax: "4G"},
+		configpaths.Get(),
+		ui,
+	)
+
+	if len(prompts) < 2 {
+		t.Fatalf("input prompts = %q, want the below-live answer rejected and the offer re-prompted", prompts)
+	}
+	if !strings.Contains(prompts[1], "above the current 8G") {
+		t.Errorf("re-prompt %q does not reject an answer at or below the live 8G limit", prompts[1])
+	}
+	if persisted != "" || !persistedAny {
+		t.Errorf("presentMemoryRaise = %q (persisted %v), want only a ceiling raise", persisted, persistedAny)
+	}
+	if ceilingSetting != "10240M" {
+		t.Errorf("ceiling setting = %q, want 10240M above the live 8G limit", ceilingSetting)
+	}
+	if raw, ok := viperconfig.SettingValue(configpaths.Get(), k.Slug, autogrowMaxKey); !ok || raw != "10240M" {
+		t.Errorf("memory-autogrow.max = %v (found %v), want 10240M", raw, ok)
+	}
+	if memory, ok := viperconfig.SettingValue(configpaths.Get(), k.Slug, memoryKey); ok {
+		t.Errorf("memory = %v written for an explicit-ceiling repair; want only memory-autogrow.max", memory)
+	}
+}
+
+// TestPresentMemoryRaiseAtExplicitCeilingBoundToBootMax pins the unmovable
+// explicit ceiling: when the live limit already reaches the boot maximum, no
+// ceiling raise above it exists, so the offer explains which key cannot help
+// instead of prompting or writing a value that leaves auto-grow blocked.
+func TestPresentMemoryRaiseAtExplicitCeilingBoundToBootMax(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	testutil.UnsetEnv(t, "AGENTS_SANDBOX_MEMORY")
+	testutil.UnsetEnv(t, "AGENTS_SANDBOX_MEMORY_AUTOGROW_MAX")
+	k := permanentRaiseKey()
+	hitAt := time.Now()
+	seedCeilingHit(t, k, hitAt)
+	var prompted bool
+	ui := &termiotest.Mock{
+		IsInteractiveResult: true,
+		SelectFn: func(string, []termio.Choice, string) (string, error) {
+			prompted = true
+			return "raise", nil
+		},
+		InputFn: func(string, string) (string, error) {
+			prompted = true
+			return "10G", nil
+		},
+	}
+
+	persisted, persistedAny, _, ceilingSetting := presentMemoryRaise(
+		memoryHit(),
+		hitAt,
+		MemoryLimits{
+			CurrentMiB:         8192,
+			BootMaxMiB:         8192,
+			AutogrowBootMaxMiB: 8192,
+			AutogrowEnabled:    true,
+			AutogrowMaxMiB:     4096,
+		},
+		k,
+		options.RunOptions{MemoryAutogrowMax: "4G"},
+		configpaths.Get(),
+		ui,
+	)
+
+	if prompted {
+		t.Error("prompted for a ceiling raise the boot maximum cannot make useful")
+	}
+	if persisted != "" || persistedAny || ceilingSetting != "" {
+		t.Errorf(
+			"presentMemoryRaise = %q (persisted %v, ceiling %q), want no write",
+			persisted, persistedAny, ceilingSetting,
+		)
+	}
+	if !warnContains(ui, "memory-autogrow.max") || !warnContains(ui, "boot maximum 8G") {
+		t.Errorf("warnings %q do not name the key and the boot maximum that block the raise", ui.WarnCalls)
+	}
+	if marker := readDetectMarker(t, k); marker == nil || marker.OfferedAt.IsZero() {
+		t.Errorf("marker = %+v, want the explained hit answered", marker)
+	}
+	if _, ok := viperconfig.SettingValue(configpaths.Get(), k.Slug, autogrowMaxKey); ok {
+		t.Error("memory-autogrow.max written although no raise can exceed the live limit")
+	}
+}
+
 // TestOfferCeilingRaiseSkipsWhenConfigAlreadyHigher pins the pre-prompt
 // anti-downgrade guard: a ceiling another client already raised in the config is
 // not offered again and never overwritten with a lower value.
@@ -220,7 +343,7 @@ func TestOfferCeilingRaiseSkipsWhenConfigAlreadyHigher(t *testing.T) {
 	}
 
 	persisted, answered := offerCeilingRaise(
-		k, 5120, 8192, options.RunOptions{}, configpaths.Get(), ui,
+		k, 5120, 8192, 5120, options.RunOptions{}, configpaths.Get(), ui,
 	)
 	if persisted != "" {
 		t.Errorf("offerCeilingRaise = %q, want no write over the higher ceiling", persisted)
@@ -262,7 +385,7 @@ func TestOfferCeilingRaiseSkipsWhenConfigRaisedDuringThePrompt(t *testing.T) {
 	}
 
 	persisted, answered := offerCeilingRaise(
-		k, 5120, 8192, options.RunOptions{}, configpaths.Get(), ui,
+		k, 5120, 8192, 5120, options.RunOptions{}, configpaths.Get(), ui,
 	)
 	if persisted != "" {
 		t.Errorf("offerCeilingRaise = %q, want no write over the concurrent raise", persisted)
@@ -636,6 +759,34 @@ func TestPresentMemoryRaiseAtExplicitCeilingPromptErrorLeavesHitUnanswered(t *te
 	}
 }
 
+// TestOfferCeilingRaiseReportsAWriteFailure pins the ceiling path's write
+// failure: the answered hit is still answered, nothing is written, and the
+// failure is warned about.
+func TestOfferCeilingRaiseReportsAWriteFailure(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	testutil.UnsetEnv(t, "AGENTS_SANDBOX_MEMORY_AUTOGROW_MAX")
+	k := permanentRaiseKey()
+	dir := configpaths.Get().UserSlugConfigDir(k.Slug)
+	if err := os.Mkdir(filepath.Join(dir, "config.yaml"), 0o700); err != nil {
+		t.Fatalf("create unreadable config.yaml directory: %v", err)
+	}
+	ui := &termiotest.Mock{
+		IsInteractiveResult: true,
+		SelectFn:            func(string, []termio.Choice, string) (string, error) { return "raise", nil },
+		InputFn:             func(_ string, defaultValue string) (string, error) { return defaultValue, nil },
+	}
+
+	persisted, answered := offerCeilingRaise(
+		k, 5120, 8192, 5120, options.RunOptions{}, configpaths.Get(), ui,
+	)
+	if persisted != "" || !answered {
+		t.Errorf("offerCeilingRaise = %q (answered %v), want no write with the hit answered", persisted, answered)
+	}
+	if !warnContains(ui, "could not persist the raised auto-grow ceiling") {
+		t.Errorf("warnings %q do not report the ceiling write failure", ui.WarnCalls)
+	}
+}
+
 // TestOfferCeilingRaiseNonInteractive pins the helper's own non-interactive
 // contract: it prompts nothing, writes nothing, and reports the hit unanswered.
 func TestOfferCeilingRaiseNonInteractive(t *testing.T) {
@@ -651,7 +802,7 @@ func TestOfferCeilingRaiseNonInteractive(t *testing.T) {
 	}
 
 	persisted, answered := offerCeilingRaise(
-		k, 5120, 8192, options.RunOptions{}, configpaths.Get(), ui,
+		k, 5120, 8192, 5120, options.RunOptions{}, configpaths.Get(), ui,
 	)
 
 	if persisted != "" {
@@ -716,6 +867,57 @@ func TestOfferPermanentRaiseWritesMemory(t *testing.T) {
 	}
 }
 
+// TestOfferPermanentRaiseConcurrentWritersCannotDowngrade pins the compare-and-
+// write lock: two launcher processes that both pass the pre-prompt check must
+// not let the lower raise land last. Goroutines in one process exercise the
+// deliberate re-read; the flock on the config directory is what serializes
+// separate processes.
+func TestOfferPermanentRaiseConcurrentWritersCannotDowngrade(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	testutil.UnsetEnv(t, "AGENTS_SANDBOX_MEMORY")
+	k := permanentRaiseKey()
+	var bothPrompting sync.WaitGroup
+	bothPrompting.Add(2)
+	release := make(chan struct{})
+	ui := &barrierConfirmUI{
+		Mock:    &termiotest.Mock{IsInteractiveResult: true},
+		ready:   &bothPrompting,
+		release: release,
+	}
+
+	done := make(chan string, 2)
+	for _, grownMiB := range []uint32{6144, 8192} {
+		go func(grownMiB uint32) {
+			done <- OfferPermanentRaise(
+				k, grownMiB, options.RunOptions{Memory: "4G"}, configpaths.Get(), ui,
+			)
+		}(grownMiB)
+	}
+	bothPrompting.Wait()
+	close(release)
+	<-done
+	<-done
+
+	if memory, _ := viperconfig.SettingValue(configpaths.Get(), k.Slug, memoryKey); memory != "8192M" {
+		t.Errorf("memory = %v, want the higher 8192M raise to survive", memory)
+	}
+}
+
+// barrierConfirmUI holds every offer at its confirmation until both competing
+// writers have passed the pre-prompt check.
+type barrierConfirmUI struct {
+	*termiotest.Mock
+
+	ready   *sync.WaitGroup
+	release <-chan struct{}
+}
+
+func (u *barrierConfirmUI) Confirm(string, bool) (bool, error) {
+	u.ready.Done()
+	<-u.release
+	return true, nil
+}
+
 // TestOfferPermanentRaiseSkipsWhenConfigRaisedDuringThePrompt pins the
 // post-answer anti-downgrade re-check: another client raising memory while the
 // prompt is open must not be lowered by the answer this run collected.
@@ -739,6 +941,97 @@ func TestOfferPermanentRaiseSkipsWhenConfigRaisedDuringThePrompt(t *testing.T) {
 	}
 	if memory, _ := viperconfig.SettingValue(configpaths.Get(), k.Slug, memoryKey); memory != "8G" {
 		t.Errorf("memory = %v, want the concurrent 8G preserved", memory)
+	}
+}
+
+// TestOfferPermanentRaiseFailsWhenTheConfigDirIsUnusable pins that an unusable
+// config directory fails before anything is written and is reported through the
+// existing persist-warning path.
+func TestOfferPermanentRaiseFailsWhenTheConfigDirIsUnusable(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	testutil.UnsetEnv(t, "AGENTS_SANDBOX_MEMORY")
+	k := permanentRaiseKey()
+	dir := configpaths.Get().UserSlugConfigDir(k.Slug)
+	if err := os.RemoveAll(dir); err != nil {
+		t.Fatalf("remove config dir: %v", err)
+	}
+	if err := os.WriteFile(dir, nil, 0o600); err != nil {
+		t.Fatalf("replace config dir with a file: %v", err)
+	}
+	ui := &termiotest.Mock{IsInteractiveResult: true, ConfirmResult: true}
+
+	if persisted := OfferPermanentRaise(
+		k, 6144, options.RunOptions{Memory: "4G"}, configpaths.Get(), ui,
+	); persisted != "" {
+		t.Errorf("OfferPermanentRaise = %q, want no write when the config dir cannot be locked", persisted)
+	}
+	if !warnContains(ui, "could not persist the grown memory limit") {
+		t.Errorf("warnings %q do not report the persist failure", ui.WarnCalls)
+	}
+}
+
+// TestOfferPermanentRaiseReportsAWriteFailure pins the write-error path inside
+// the locked compare-and-write: a config file that cannot be edited writes
+// nothing and is warned about.
+func TestOfferPermanentRaiseReportsAWriteFailure(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	testutil.UnsetEnv(t, "AGENTS_SANDBOX_MEMORY")
+	k := permanentRaiseKey()
+	dir := configpaths.Get().UserSlugConfigDir(k.Slug)
+	if err := os.Mkdir(filepath.Join(dir, "config.yaml"), 0o700); err != nil {
+		t.Fatalf("create unreadable config.yaml directory: %v", err)
+	}
+	ui := &termiotest.Mock{IsInteractiveResult: true, ConfirmResult: true}
+
+	if persisted := OfferPermanentRaise(
+		k, 6144, options.RunOptions{Memory: "4G"}, configpaths.Get(), ui,
+	); persisted != "" {
+		t.Errorf("OfferPermanentRaise = %q, want no write when the config file cannot be edited", persisted)
+	}
+	if !warnContains(ui, "could not persist the grown memory limit") {
+		t.Errorf("warnings %q do not report the write failure", ui.WarnCalls)
+	}
+}
+
+// TestOfferPermanentRaiseFailsWhenTheLockDirectoryIsUnusable pins that a lock
+// that cannot be taken fails the persist before anything is written and is
+// reported through the existing persist-warning path.
+func TestOfferPermanentRaiseFailsWhenTheLockDirectoryIsUnusable(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	testutil.UnsetEnv(t, "AGENTS_SANDBOX_MEMORY")
+	k := permanentRaiseKey()
+	blocker := filepath.Join(configpaths.Get().UserStateDir(), settingLockDirName)
+	if err := os.WriteFile(blocker, nil, 0o600); err != nil {
+		t.Fatalf("replace the lock directory with a file: %v", err)
+	}
+	ui := &termiotest.Mock{IsInteractiveResult: true, ConfirmResult: true}
+
+	if persisted := OfferPermanentRaise(
+		k, 6144, options.RunOptions{Memory: "4G"}, configpaths.Get(), ui,
+	); persisted != "" {
+		t.Errorf("OfferPermanentRaise = %q, want no write when the lock cannot be taken", persisted)
+	}
+	if !warnContains(ui, "could not persist the grown memory limit") {
+		t.Errorf("warnings %q do not report the lock failure", ui.WarnCalls)
+	}
+	if _, ok := viperconfig.SettingValue(configpaths.Get(), k.Slug, memoryKey); ok {
+		t.Error("memory written although the lock could not be taken")
+	}
+}
+
+// TestOfferPermanentRaiseFailsOnAnUnresolvedConfigDir pins the shared
+// writable-dir guard before the lock is taken.
+func TestOfferPermanentRaiseFailsOnAnUnresolvedConfigDir(t *testing.T) {
+	t.Chdir(t.TempDir())
+	ui := &termiotest.Mock{IsInteractiveResult: true, ConfirmResult: true}
+	if persisted := OfferPermanentRaise(
+		permanentRaiseKey(), 6144, options.RunOptions{Memory: "4G"},
+		unresolvableConfigPaths{slugDir: ""}, ui,
+	); persisted != "" {
+		t.Errorf("OfferPermanentRaise = %q, want no write for an unresolved config dir", persisted)
+	}
+	if !warnContains(ui, "could not persist the grown memory limit") {
+		t.Errorf("warnings %q do not report the unresolved config dir", ui.WarnCalls)
 	}
 }
 

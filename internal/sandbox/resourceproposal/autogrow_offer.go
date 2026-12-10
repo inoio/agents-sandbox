@@ -1,10 +1,13 @@
 package resourceproposal
 
 import (
+	"crypto/sha256"
 	"fmt"
 	"math"
+	"path/filepath"
 
 	"github.com/inoio/agents-sandbox/internal/configpaths"
+	"github.com/inoio/agents-sandbox/internal/hostlock"
 	"github.com/inoio/agents-sandbox/internal/sandbox/autogrow"
 	"github.com/inoio/agents-sandbox/internal/sandbox/options"
 	"github.com/inoio/agents-sandbox/internal/sandbox/state"
@@ -75,18 +78,21 @@ func explicitAutogrowMaxMiB(opts options.RunOptions) uint32 {
 }
 
 // offerCeilingRaise offers to raise a configured memory-autogrow.max after a hit
-// at that ceiling, validating a new value above the current ceiling and at or
-// below the VM's boot maximum (bootMaxMiB), which is what caps the ceiling, and
-// persists it. It returns the persisted ceiling
+// at that ceiling, validating a new value above both the current ceiling and the
+// live memory limit (liveCurrentMiB: a ceiling below the live limit cannot help),
+// and at or below the VM's boot maximum (bootMaxMiB), which is what caps the
+// ceiling, and persists it. It returns the persisted ceiling
 // setting, or "", and whether the user answered the offer (accept or decline),
 // so the caller can advance the recorded hit; a prompt failure or a
-// non-interactive run leaves it unanswered. Raising memory instead could not
-// help here: it lifts only the derived ceiling, and an explicit one is pinned. A
+// non-interactive run leaves it unanswered. When even the boot maximum cannot
+// exceed the live limit, it explains that raising the ceiling cannot help
+// instead of writing a useless value. Raising memory instead could not help
+// here: it lifts only the derived ceiling, and an explicit one is pinned. A
 // value the config already holds, a shadowing environment variable, a
 // non-interactive run, and a prompt or persist failure all write nothing.
 func offerCeilingRaise(
 	k state.Key,
-	currentCeilingMiB, bootMaxMiB uint32,
+	currentCeilingMiB, bootMaxMiB, liveCurrentMiB uint32,
 	opts options.RunOptions,
 	paths configpaths.ConfigPaths,
 	ui termio.UI,
@@ -96,9 +102,20 @@ func offerCeilingRaise(
 		return "", false
 	}
 	slug := configSlug(opts, k)
+	raiseFromMiB := max(currentCeilingMiB, liveCurrentMiB)
+	if bootMaxMiB > 0 && raiseFromMiB >= bootMaxMiB {
+		ui.Warnf(
+			"The sandbox hit its memory limit at %s, but %s is %s and the auto-grow ceiling "+
+				"cannot exceed the VM's boot maximum %s; raising %s alone will not help, "+
+				"so raise memory or free host memory.",
+			formatMiB(liveCurrentMiB), autogrowMaxKey, formatMiB(currentCeilingMiB),
+			formatMiB(bootMaxMiB), autogrowMaxKey,
+		)
+		return "", true
+	}
 	suggestion := Suggestion{
-		CurrentMiB:  currentCeilingMiB,
-		ProposedMiB: SuggestRaise(currentCeilingMiB, bootMaxMiB),
+		CurrentMiB:  raiseFromMiB,
+		ProposedMiB: SuggestRaise(raiseFromMiB, bootMaxMiB),
 		BootMaxMiB:  bootMaxMiB,
 	}
 	if configuredMiB, configured := configuredAutogrowMaxMiB(paths, slug); configured &&
@@ -129,20 +146,15 @@ func offerCeilingRaise(
 	if !accepted {
 		return "", true
 	}
-	// Another client may have raised the ceiling in the config while this offer
-	// was open; never write a lower value over it.
-	if configuredMiB, configured := configuredAutogrowMaxMiB(paths, slug); configured && configuredMiB >= newMiB {
-		ui.Verbosef(
-			"The config already holds an auto-grow ceiling of %s; leaving it unchanged.",
-			formatMiB(configuredMiB),
-		)
-		return "", true
-	}
-	dir, persistErr := PersistSetting(
-		paths, slug, k.Slug, autogrowMaxKey, memorySetting(newMiB), false,
+	dir, wrote, persistErr := persistRaiseUnlessHigher(
+		paths, slug, k.Slug, autogrowMaxKey, memorySetting(newMiB), newMiB, false,
+		configuredAutogrowMaxMiB, ui,
 	)
 	if persistErr != nil {
 		ui.Warnf("could not persist the raised auto-grow ceiling: %v", persistErr)
+		return "", true
+	}
+	if !wrote {
 		return "", true
 	}
 	ui.Infof("Set the auto-grow ceiling to %s in the config in %s.", formatMiB(newMiB), dir)
@@ -160,18 +172,27 @@ func configuredAutogrowMaxMiB(paths configpaths.ConfigPaths, slug string) (uint3
 }
 
 // enableAutogrowPrompt explains the switch, the ceiling it would get, and the
-// host-memory implication before asking. A limit already at the boot maximum
-// has no room to grow, so the prompt says so instead of promising a raise.
+// host-memory implication before asking. A resolved ceiling at or below the
+// memory basis leaves no room to grow, so the prompt says so and names the
+// setting to change instead of promising a raise.
 func enableAutogrowPrompt(
 	appliedMiB, ceilingMiB, bootMaxMiB uint32,
 	source autogrow.CeilingSource,
 ) string {
-	if source == autogrow.CeilingBootMax && ceilingMiB <= appliedMiB {
+	if ceilingMiB <= appliedMiB && source == autogrow.CeilingBootMax {
 		return fmt.Sprintf(
 			"Enable automatic memory growth? The memory limit is already at the VM's boot maximum %s, "+
 				"so auto-grow could not raise it further during a session. A larger memory target "+
 				"does not by itself use host memory, but the host must have room when the VM uses it.",
 			formatMiB(bootMaxMiB),
+		)
+	}
+	if ceilingMiB <= appliedMiB && source == autogrow.CeilingExplicit {
+		return fmt.Sprintf(
+			"Enable automatic memory growth? The configured %s is %s, at or below the %s memory limit, "+
+				"so auto-grow could not raise it further during a session; raise %s to lift the ceiling. "+
+				"A larger memory target does not by itself use host memory, but the host must have room when the VM uses it.",
+			autogrowMaxKey, formatMiB(ceilingMiB), formatMiB(appliedMiB), autogrowMaxKey,
 		)
 	}
 	return fmt.Sprintf(
@@ -244,24 +265,77 @@ func OfferPermanentRaise(
 	if !accepted {
 		return ""
 	}
-	// Another client may have raised memory in the config while this offer was
-	// open; never write a lower value over it.
-	if configuredMiB, configured := configuredMemoryMiB(paths, slug); configured && configuredMiB >= grownMiB {
-		ui.Verbosef(
-			"The config already holds a memory limit of %s; leaving it unchanged.",
-			formatMiB(configuredMiB),
-		)
-		return ""
-	}
-	dir, persistErr := PersistSetting(
-		paths, slug, k.Slug, memoryKey, memorySetting(grownMiB), opts.SetByFlag(memoryKey),
+	dir, wrote, persistErr := persistRaiseUnlessHigher(
+		paths, slug, k.Slug, memoryKey, memorySetting(grownMiB), grownMiB, opts.SetByFlag(memoryKey),
+		configuredMemoryMiB, ui,
 	)
 	if persistErr != nil {
 		ui.Warnf("could not persist the grown memory limit: %v", persistErr)
 		return ""
 	}
+	if !wrote {
+		return ""
+	}
 	ui.Infof("Set memory to %s in the config in %s.", formatMiB(grownMiB), dir)
 	return memorySetting(grownMiB)
+}
+
+// settingLockDirName names the user-state subdirectory that holds the config
+// write locks. The lock lives outside the config directory because that can be
+// the project layer, which must not collect launcher lock files.
+const settingLockDirName = "config-locks"
+
+// persistRaiseUnlessHigher writes a size setting when the config holds no equal
+// or higher value. It resolves the owner layer once, then holds that directory's
+// exclusive host lock across the anti-downgrade read and the write, so two
+// launcher processes cannot both pass the comparison and let the lower value land
+// last. It returns the written directory and whether it wrote.
+func persistRaiseUnlessHigher(
+	paths configpaths.ConfigPaths,
+	slug, checkoutSlug, key, setting string,
+	valueMiB uint32,
+	setByFlag bool,
+	configured func(configpaths.ConfigPaths, string) (uint32, bool),
+	ui termio.Logger,
+) (string, bool, error) {
+	dir, err := resolveSettingOwnerDir(paths, slug, key)
+	if err != nil {
+		return "", false, err
+	}
+	release, err := acquireSettingLock(paths, dir)
+	if err != nil {
+		return "", false, err
+	}
+	defer release()
+	if configuredMiB, ok := configured(paths, slug); ok && configuredMiB >= valueMiB {
+		ui.Verbosef(
+			"The config already holds %s; leaving it unchanged.",
+			formatMiB(configuredMiB),
+		)
+		return "", false, nil
+	}
+	writtenDir, err := persistSettingInDir(dir, paths, checkoutSlug, key, setting, setByFlag)
+	if err != nil {
+		return "", false, err
+	}
+	return writtenDir, true, nil
+}
+
+// acquireSettingLock takes the exclusive host lock for writes to configDir. The
+// lock file lives under the user state directory, named after the config
+// directory's absolute path, so the project layer never collects launcher files
+// and two processes agree on the lock however each spelled the path.
+func acquireSettingLock(paths configpaths.ConfigPaths, configDir string) (func(), error) {
+	lockDir := paths.UserStateDir()
+	if lockDir == "" {
+		return nil, fmt.Errorf("user state dir is empty; cannot lock the config write")
+	}
+	absoluteDir, err := filepath.Abs(configDir)
+	if err != nil {
+		return nil, fmt.Errorf("resolve config dir %q: %w", configDir, err)
+	}
+	name := fmt.Sprintf("%x.lock", sha256.Sum256([]byte(filepath.Clean(absoluteDir))))
+	return hostlock.AcquireExclusive(filepath.Join(lockDir, settingLockDirName), name)
 }
 
 // configuredMemoryMiB returns the memory size the highest-precedence config file

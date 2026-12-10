@@ -171,15 +171,42 @@ func PersistSetting(
 	value any,
 	setByFlag bool,
 ) (string, error) {
-	if source, shadowed := ShadowSource(key, setByFlag); shadowed {
-		return "", fmt.Errorf("%s is set by %s; not writing a config value it would override", key, source)
+	dir, err := resolveSettingOwnerDir(paths, slug, key)
+	if err != nil {
+		return "", err
 	}
+	return persistSettingInDir(dir, paths, checkoutSlug, key, value, setByFlag)
+}
+
+// resolveSettingOwnerDir returns the config directory that owns key, or the
+// per-slug user config directory when no file layer sets it, and rejects a
+// directory that is not a usable write target. A caller that must compare and
+// write under one lock resolves once, locks the result, and passes it to
+// persistSettingInDir so the write cannot land in a layer that another process
+// selected after the lock was taken.
+func resolveSettingOwnerDir(paths configpaths.ConfigPaths, slug, key string) (string, error) {
 	dir, ok := viperconfig.LayerSettingOwner(paths, slug, key)
 	if !ok {
 		dir = paths.UserSlugConfigDir(slug)
 	}
 	if err := requireWritableConfigDir(paths, dir); err != nil {
 		return "", err
+	}
+	return dir, nil
+}
+
+// persistSettingInDir writes value for key to the already-resolved config
+// directory dir, honouring PersistSetting's shadow and project-approval
+// contract.
+func persistSettingInDir(
+	dir string,
+	paths configpaths.ConfigPaths,
+	checkoutSlug, key string,
+	value any,
+	setByFlag bool,
+) (string, error) {
+	if source, shadowed := ShadowSource(key, setByFlag); shadowed {
+		return "", fmt.Errorf("%s is set by %s; not writing a config value it would override", key, source)
 	}
 	if dir == paths.ProjectConfigDir() {
 		return dir, writeApprovedProjectSetting(dir, checkoutSlug, key, value)

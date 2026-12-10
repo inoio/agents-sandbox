@@ -311,7 +311,7 @@ func presentMemoryRaise(
 			}
 		case autogrow.CeilingExplicit:
 			ceilingSetting, answered := offerCeilingRaise(
-				k, ceilingMiB, limits.AutogrowBootMaxMiB, opts, paths, ui,
+				k, ceilingMiB, limits.AutogrowBootMaxMiB, currentMiB, opts, paths, ui,
 			)
 			if answered {
 				markResourcePressureOfferedBestEffort(k, hitAt, ui)
@@ -389,7 +389,9 @@ func offerEnableAfterHit(
 }
 
 // persistRaise warns about the host budget and persists an accepted raise,
-// returning the persisted setting or "" on failure.
+// returning the persisted setting or "" on failure or when the config already
+// holds an equal or higher value. Like the make-permanent offer it writes under
+// the config directory's lock, so a concurrent repair cannot lower a saved raise.
 func persistRaise(
 	k state.Key,
 	opts options.RunOptions,
@@ -399,11 +401,15 @@ func persistRaise(
 	ui termio.UI,
 ) string {
 	warnIfTheHostLacksTheRaise(newMiB-currentMiB, limits, ui)
-	dir, persistErr := PersistSetting(
-		paths, configSlug(opts, k), k.Slug, memoryKey, memorySetting(newMiB), opts.SetByFlag(memoryKey),
+	dir, wrote, persistErr := persistRaiseUnlessHigher(
+		paths, configSlug(opts, k), k.Slug, memoryKey, memorySetting(newMiB), newMiB,
+		opts.SetByFlag(memoryKey), configuredMemoryMiB, ui,
 	)
 	if persistErr != nil {
 		ui.Warnf("could not persist the raised memory limit: %v", persistErr)
+		return ""
+	}
+	if !wrote {
 		return ""
 	}
 	ui.Infof("Set memory to %s in the config in %s.", formatMiB(newMiB), dir)
