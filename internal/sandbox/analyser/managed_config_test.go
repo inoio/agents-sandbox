@@ -154,6 +154,37 @@ func TestManagedConfigRefusesAQwenNestedEnvCredential(t *testing.T) {
 	require.Empty(t, findings)
 }
 
+// TestManagedConfigSubstitutesAnUnboundTopLevelEnvKey: a top-level env key no
+// entry binds (an envKey without a baseUrl) is still a static secret, so the
+// guard replaces its literal with the placeholder just as for a bound key; the
+// binding only decides the secret's host scope, not whether the file is copied.
+func TestManagedConfigSubstitutesAnUnboundTopLevelEnvKey(t *testing.T) {
+	home := t.TempDir()
+	const configPath = ".qwen/settings.json"
+	const secret = "sk-dashscope-inline"
+	content := `{
+		"env": {"DASHSCOPE_API_KEY": "` + secret + `"},
+		"modelProviders": {"openai": [{"id": "qwen3-coder-plus", "envKey": "DASHSCOPE_API_KEY"}]}
+	}`
+	writeManagedConfig(t, home, configPath, content)
+
+	findings := ManagedConfigFindings(ManagedConfigFacts{
+		Home:          home,
+		Agent:         "qwen-code",
+		SecretEnvVars: []string{"DASHSCOPE_API_KEY"},
+		ReadBack: changedConfigBack(
+			configPath,
+			readback.InlineCredentialsIn(configPath, []byte(content))...,
+		),
+	})
+
+	require.Len(t, findings, 1)
+	write := findings[0].Writes[0]
+	require.NotNil(t, write.ManagedConfig)
+	require.Contains(t, string(write.ManagedConfig.Content), "${DASHSCOPE_API_KEY}")
+	require.NotContains(t, string(write.ManagedConfig.Content), secret)
+}
+
 // TestManagedConfigSkipsLoginStores pins that a changed login store is never
 // copied back: the store is a credential the agent refreshes, not a config file
 // it authored, so no finding is emitted for it.

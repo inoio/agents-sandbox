@@ -481,13 +481,14 @@ func inlineConfigFindingsInScope(
 		ambiguous := ambiguousInlineEnvVars(credentials)
 		for _, credential := range credentials {
 			if ambiguous[credential.EnvVar] {
-				// The same file holds two values for one name, and the applier's
+				// The same file holds two claims on one name, and the applier's
 				// value lookup resolves by name, not by the entry the finding
-				// names. Moving either could persist the other, so neither is
-				// moved.
+				// names while its writes keep only the last scope. Moving
+				// either could persist the other's value or endpoints, so
+				// neither is moved.
 				if logger != nil {
 					logger.Warnf(
-						"%s holds more than one value for %s; the inline secret is not moved",
+						"%s holds more than one value or endpoint set for %s; the inline secret is not moved",
 						path,
 						credential.EnvVar,
 					)
@@ -503,23 +504,32 @@ func inlineConfigFindingsInScope(
 }
 
 // ambiguousInlineEnvVars names the env vars one file's credentials claim with
-// more than one literal value. A provider entry's key and a top-level env entry
-// can name the same variable; the apply-time lookup resolves by name, so the
-// value it finds need not be the one the proposal was built from.
+// more than one literal value or more than one endpoint set. A provider entry's
+// key and a top-level env entry can name the same variable; the apply-time
+// lookup resolves by name, so the value it finds need not be the one the
+// proposal was built from, and two same-value claims at different endpoints each
+// propose a write whose scope the per-slug secret file keeps only for the last
+// one written. Either way no single write represents both claims.
 func ambiguousInlineEnvVars(credentials []readback.Credential) map[string]bool {
-	valueByName := map[string]string{}
-	ambiguous := map[string]bool{}
+	claimsByName := map[string][]readback.Credential{}
 	for _, credential := range credentials {
 		// An empty value is not a secret, so it must neither suppress a
 		// non-empty value's finding nor make that value ambiguous.
 		if credential.EnvVar == "" || credential.Value == "" {
 			continue
 		}
-		if value, seen := valueByName[credential.EnvVar]; seen && value != credential.Value {
-			ambiguous[credential.EnvVar] = true
-			continue
+		claimsByName[credential.EnvVar] = append(claimsByName[credential.EnvVar], credential)
+	}
+	ambiguous := map[string]bool{}
+	for envVar, claims := range claimsByName {
+		for i, first := range claims {
+			if slices.ContainsFunc(claims[i+1:], func(other readback.Credential) bool {
+				return first.Value != other.Value || !slices.Equal(first.Hosts, other.Hosts)
+			}) {
+				ambiguous[envVar] = true
+				break
+			}
 		}
-		valueByName[credential.EnvVar] = credential.Value
 	}
 	return ambiguous
 }

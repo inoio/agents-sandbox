@@ -460,6 +460,51 @@ func TestAmbiguousInlineEnvVarsIgnoresEmptyValues(t *testing.T) {
 	require.Equal(t, map[string]bool{"OTHER_TOKEN": true, "SECOND_TOKEN": true}, ambiguous)
 }
 
+// TestAmbiguousInlineEnvVarsComparesHosts: two claims of one name with the same
+// value at different endpoints are ambiguous too. Each would propose a write,
+// and the per-slug secret file keeps the endpoint set only of the last one
+// written, so the proposal would silently scope the secret to one of them.
+func TestAmbiguousInlineEnvVarsComparesHosts(t *testing.T) {
+	ambiguous := ambiguousInlineEnvVars([]readback.Credential{
+		{EnvVar: "OPENAI_API_KEY", Value: "sk-same", Hosts: []string{"api.openai.com"}},
+		{EnvVar: "OPENAI_API_KEY", Value: "sk-same", Hosts: []string{"api.openai.com"}},
+		{EnvVar: "OPENAI_API_KEY", Value: "sk-same", Hosts: []string{"gateway.example"}},
+		{EnvVar: "AGREED_TOKEN", Value: "sk-agreed", Hosts: []string{"api.example", "gw.example"}},
+		{EnvVar: "AGREED_TOKEN", Value: "sk-agreed", Hosts: []string{"api.example", "gw.example"}},
+	})
+
+	require.Equal(t, map[string]bool{"OPENAI_API_KEY": true}, ambiguous)
+}
+
+// TestConfigFindingsReportsASameValueInlineNameAtAnotherEndpoint: the top-level
+// env entry and the provider entry hold the same value but name different
+// endpoints, so neither is moved; the warning names the name, not a value
+// difference.
+func TestConfigFindingsReportsASameValueInlineNameAtAnotherEndpoint(t *testing.T) {
+	f := configFacts(t, &viperconfig.Config{Agent: "opencode"})
+	logger := &termiotest.Mock{}
+	f.Logger = logger
+	dir := filepath.Join(f.Paths.UserSlugConfigDir(testSlug), "opencode")
+	require.NoError(t, os.MkdirAll(dir, 0o750))
+	testutil.WriteFile(t, dir, "opencode.jsonc",
+		`{"env":{"SAME_API_KEY":"sk-same"},`+
+			`"provider":{"same":{"options":{"apiKey":"sk-same","baseURL":"https://api.openai.com/v1"}}}}`)
+
+	findings := ConfigFindings(f)
+
+	require.NotEmpty(t, logger.WarnCalls)
+	for _, warning := range logger.WarnCalls {
+		require.Contains(
+			t,
+			warning,
+			"holds more than one value or endpoint set for SAME_API_KEY; the inline secret is not moved",
+		)
+	}
+	for _, finding := range findings {
+		require.NotContains(t, finding.Evidence.Summary, "SAME_API_KEY")
+	}
+}
+
 // TestConfigFindingsMovesAnInlineSecretPastAnEmptyEnvValue: an empty top-level
 // env entry for the same name does not suppress the provider entry's finding.
 func TestConfigFindingsMovesAnInlineSecretPastAnEmptyEnvValue(t *testing.T) {
@@ -496,7 +541,11 @@ func TestConfigFindingsReportsAnAmbiguousInlineName(t *testing.T) {
 
 	require.NotEmpty(t, logger.WarnCalls)
 	for _, warning := range logger.WarnCalls {
-		require.Contains(t, warning, "holds more than one value for ALPHA_API_KEY; the inline secret is not moved")
+		require.Contains(
+			t,
+			warning,
+			"holds more than one value or endpoint set for ALPHA_API_KEY; the inline secret is not moved",
+		)
 	}
 	for _, finding := range findings {
 		require.NotContains(t, finding.Evidence.Summary, "ALPHA_API_KEY")
