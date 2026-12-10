@@ -438,6 +438,38 @@ func TestConfigFindingsRefusesAnInlineNameTwoEntriesClaimWithDifferentValues(t *
 	}
 }
 
+// TestAmbiguousInlineEnvVarsIgnoresEmptyValues: an empty value is not a secret,
+// so it neither suppresses a non-empty value's finding nor makes the name
+// ambiguous.
+func TestAmbiguousInlineEnvVarsIgnoresEmptyValues(t *testing.T) {
+	ambiguous := ambiguousInlineEnvVars([]readback.Credential{
+		{EnvVar: "OPENAI_API_KEY", Value: "sk-provider"},
+		{EnvVar: "OPENAI_API_KEY", Value: ""},
+		{EnvVar: "", Value: "sk-unnamed"},
+		{EnvVar: "OTHER_TOKEN", Value: "first"},
+		{EnvVar: "OTHER_TOKEN", Value: "second"},
+	})
+
+	require.Equal(t, map[string]bool{"OTHER_TOKEN": true}, ambiguous)
+}
+
+// TestConfigFindingsMovesAnInlineSecretPastAnEmptyEnvValue: an empty top-level
+// env entry for the same name does not suppress the provider entry's finding.
+func TestConfigFindingsMovesAnInlineSecretPastAnEmptyEnvValue(t *testing.T) {
+	f := configFacts(t, &viperconfig.Config{Agent: "opencode"})
+	dir := filepath.Join(f.Paths.UserSlugConfigDir(testSlug), "opencode")
+	require.NoError(t, os.MkdirAll(dir, 0o750))
+	testutil.WriteFile(t, dir, "opencode.jsonc",
+		`{"env":{"OPENAI_API_KEY":""},`+
+			`"provider":{"openai":{"options":{"apiKey":"sk-provider","baseURL":"https://api.openai.com/v1"}}}}`)
+
+	findings := ConfigFindings(f)
+
+	finding := findingWithSecretFor(t, findings, "OPENAI_API_KEY")
+	secret := secretWriteFor(t, finding, false)
+	require.Equal(t, []string{"api.openai.com"}, secret.Secret.Hosts)
+}
+
 // TestConfigFindingsInlineSecretKeepsAProjectPlaceholder pins C7's placeholder
 // rule: an inline credential whose env var a project entry declares keeps that
 // entry's custom placeholder in the proposed write and in the reference text, so

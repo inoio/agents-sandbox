@@ -507,11 +507,14 @@ func inlineConfigFindingsInScope(
 // can name the same variable; the apply-time lookup resolves by name, so the
 // value it finds need not be the one the proposal was built from.
 func ambiguousInlineEnvVars(credentials []readback.Credential) map[string]bool {
-	// Every credential InlineCredentialsIn returns names a variable and carries
-	// a value, so neither needs a guard here.
 	valueByName := map[string]string{}
 	ambiguous := map[string]bool{}
 	for _, credential := range credentials {
+		// An empty value is not a secret, so it must neither suppress a
+		// non-empty value's finding nor make that value ambiguous.
+		if credential.EnvVar == "" || credential.Value == "" {
+			continue
+		}
 		if value, seen := valueByName[credential.EnvVar]; seen && value != credential.Value {
 			ambiguous[credential.EnvVar] = true
 			continue
