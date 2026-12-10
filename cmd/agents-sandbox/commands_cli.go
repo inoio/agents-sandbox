@@ -473,6 +473,10 @@ func discardServeOnlyInput(stdin io.Reader, stopped <-chan struct{}, onEOF func(
 	}
 }
 
+// pollServeOnlyInput is the poll seam. Production uses unix.Poll; a test
+// substitutes it to drive the interrupted and failed poll paths.
+var pollServeOnlyInput = unix.Poll
+
 // waitForServeOnlyInput reports whether fd has input to read or has reached its
 // end, waiting at most one poll interval. A hang-up counts as readable so the
 // caller's Read observes the EOF.
@@ -482,7 +486,7 @@ func waitForServeOnlyInput(fd uintptr) (bool, error) {
 		Events:  unix.POLLIN,
 		Revents: 0,
 	}}
-	ready, err := unix.Poll(pollFDs, int(serveOnlyStdinPollInterval/time.Millisecond))
+	ready, err := pollServeOnlyInput(pollFDs, int(serveOnlyStdinPollInterval/time.Millisecond))
 	if err != nil {
 		if errors.Is(err, syscall.EINTR) {
 			return false, nil

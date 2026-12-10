@@ -34,6 +34,7 @@ import (
 	"github.com/inoio/agents-sandbox/internal/termio"
 	"github.com/inoio/agents-sandbox/internal/termio/termiotest"
 	"github.com/inoio/agents-sandbox/internal/testutil"
+	"github.com/inoio/agents-sandbox/internal/viperconfig"
 )
 
 // TestRuntimeHomeMigrationOfferSeamResolution pins the seam contract: a nil
@@ -1589,6 +1590,61 @@ func TestPlanReconfigStageAppliesAnAcceptedCeilingRaiseToThisRun(t *testing.T) {
 	}
 	if !plan.limits.autogrowEnabled {
 		t.Error("plan auto-grow enabled = false, want the already-enabled switch preserved")
+	}
+}
+
+// TestPlanReconfigStageAppliesAnAcceptedAutogrowEnableToThisRun pins that
+// enabling auto-grow at launch reaches the run's supervisor: the plan carries the
+// switch for the session that accepted it, without waiting for the next launch.
+func TestPlanReconfigStageAppliesAnAcceptedAutogrowEnableToThisRun(t *testing.T) {
+	// Pin the host RAM the enable offer derives the ceiling from.
+	t.Cleanup(hostfigures.OverrideTotalMemoryGiBForTest(func() int { return 16 }))
+	configpathstest.WithMockConfigPaths(t)
+	withoutMemoryEnv(t)
+	t.Setenv("AGENTS_SANDBOX_MEMORY_AUTOGROW_MAX", "")
+	t.Setenv("AGENTS_SANDBOX_MEMORY_AUTOGROW_ENABLED", "")
+	handle := &msbtest.MockSandboxHandle{
+		Name_:      "vm",
+		Status_:    msb.SandboxStatusRunning,
+		ConnectSb:  &msbtest.MockSandbox{},
+		Cfg:        &msb.SandboxConfig{MemoryMiB: 4096, MaxMemoryMiB: 16384},
+		LogsResult: []msb.LogEntry{memoryRaiseLogEntry(time.Now().Add(-time.Hour))},
+	}
+	client := &msbtest.MockMsbClient{GetSandboxFn: func(context.Context, string) (msb.SandboxHandle, error) {
+		return handle, nil
+	}}
+	msbtest.WithMsbMock(t, client)
+	provisionHostConfig := false
+	opts := options.RunOptions{
+		Agent: "opencode", Memory: "4G", ProvisionHostConfig: &provisionHostConfig,
+	}
+	session := sessionIdentity{key: testVMKey(), agent: opencodeResolved(t)}
+	ui := &termiotest.Mock{
+		IsInteractiveResult: true,
+		// Decline the memory raise so the enable offer is the one answered.
+		SelectFn:      func(string, []termio.Choice, string) (string, error) { return "keep", nil },
+		ConfirmResult: true,
+	}
+	home := preparedHome{
+		client:     client,
+		volumes:    volume.NewManager(docker.Get()),
+		homeVolume: "vol",
+		homeState:  state.HomeState{HomeVolume: "vol"},
+	}
+
+	plan, err := planReconfigStage(
+		context.Background(), configpaths.Get(), session, image.ImageInfo{}, home, false, opts, ui,
+	)
+	if err != nil {
+		t.Fatalf("planReconfigStage: %v", err)
+	}
+	if !plan.limits.autogrowEnabled {
+		t.Error("plan auto-grow enabled = false, want the accepted enable offer applied to this run")
+	}
+	if value, ok := viperconfig.SettingValue(
+		configpaths.Get(), session.key.Slug, "memory-autogrow.enabled",
+	); !ok || value != true {
+		t.Errorf("memory-autogrow.enabled = %v (found %v), want true", value, ok)
 	}
 }
 

@@ -220,8 +220,11 @@ func ceilingExplanation(appliedMiB, bootMaxMiB uint32, source autogrow.CeilingSo
 			explanation += ", capped at the VM's boot maximum " + formatMiB(bootMaxMiB)
 		}
 		return explanation
+	default:
+		// An unknown origin has no better explanation than the boot maximum it
+		// could not exceed.
+		return "the VM's boot maximum " + formatMiB(bootMaxMiB)
 	}
-	return "the VM's boot maximum " + formatMiB(bootMaxMiB)
 }
 
 // OfferPermanentRaise offers to keep a memory growth the supervisor confirmed by
@@ -333,12 +336,18 @@ func acquireSettingLock(paths configpaths.ConfigPaths, configDir string) (func()
 	if lockDir == "" {
 		return nil, fmt.Errorf("user state dir is empty; cannot lock the config write")
 	}
-	absoluteDir, err := filepath.Abs(configDir)
-	if err != nil {
-		return nil, fmt.Errorf("resolve config dir %q: %w", configDir, err)
+	return hostlock.AcquireExclusive(filepath.Join(lockDir, settingLockDirName), lockNameFor(configDir))
+}
+
+// lockNameFor names the lock file after the config directory's absolute path, so
+// two processes agree on it however each spelled the path. A path that cannot be
+// made absolute falls back to its cleaned form rather than failing the write.
+func lockNameFor(configDir string) string {
+	namePath := filepath.Clean(configDir)
+	if absoluteDir, err := filepath.Abs(configDir); err == nil {
+		namePath = absoluteDir
 	}
-	name := fmt.Sprintf("%x.lock", sha256.Sum256([]byte(filepath.Clean(absoluteDir))))
-	return hostlock.AcquireExclusive(filepath.Join(lockDir, settingLockDirName), name)
+	return fmt.Sprintf("%x.lock", sha256.Sum256([]byte(namePath)))
 }
 
 // configuredMemoryMiB returns the memory size the highest-precedence config file

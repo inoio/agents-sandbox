@@ -2,12 +2,16 @@ package main
 
 import (
 	"context"
+	"errors"
 	"io"
 	"os"
 	"strings"
 	"sync/atomic"
+	"syscall"
 	"testing"
 	"time"
+
+	"golang.org/x/sys/unix"
 
 	"github.com/inoio/agents-sandbox/internal/configpaths/configpathstest"
 	"github.com/inoio/agents-sandbox/internal/sandbox/doctor/doctortest"
@@ -264,5 +268,225 @@ func TestRunFuncServeOnlyReportsAFailedPreflight(t *testing.T) {
 	fn := runFunc(ui)
 	if err := fn(cmd, nil); err == nil || err.Error() != "preflight failed" {
 		t.Fatalf("expected preflight failure, got %v", err)
+	}
+}
+
+// TestDiscardServeOnlyInputDrainsThenReportsEOF pins the read loop over a pipe:
+// buffered input is discarded (a non-zero read continues), and the zero-byte
+// read that follows a closed writer reports EOF once.
+func TestDiscardServeOnlyInputDrainsThenReportsEOF(t *testing.T) {
+	reader, writer, err := os.Pipe()
+	if err != nil {
+		t.Fatalf("os.Pipe: %v", err)
+	}
+	t.Cleanup(func() { _ = reader.Close() })
+	if _, err := writer.WriteString("typed"); err != nil {
+		t.Fatalf("write buffered input: %v", err)
+	}
+	if err := writer.Close(); err != nil {
+		t.Fatalf("close writer: %v", err)
+	}
+
+	stopped := make(chan struct{})
+	t.Cleanup(func() { close(stopped) })
+	reported := make(chan struct{}, 4)
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		discardServeOnlyInput(reader, stopped, func() { reported <- struct{}{} })
+	}()
+
+	select {
+	case <-reported:
+	case <-time.After(2 * time.Second):
+		t.Fatal("the watcher never reported EOF after draining the buffered input")
+	}
+	select {
+	case <-done:
+	case <-time.After(2 * time.Second):
+		t.Fatal("the watcher kept reading after EOF")
+	}
+}
+
+// TestWaitForServeOnlyInputIdlePipeReportsNotReady pins one poll on an idle
+// pipe: it reports not readable without blocking past its poll interval, so the
+// watcher loops instead of reading.
+func TestWaitForServeOnlyInputIdlePipeReportsNotReady(t *testing.T) {
+	reader, writer, err := os.Pipe()
+	if err != nil {
+		t.Fatalf("os.Pipe: %v", err)
+	}
+	t.Cleanup(func() { _ = reader.Close() })
+	t.Cleanup(func() { _ = writer.Close() })
+
+	start := time.Now()
+	readable, err := waitForServeOnlyInput(reader.Fd())
+	if err != nil {
+		t.Fatalf("waitForServeOnlyInput: %v", err)
+	}
+	if readable {
+		t.Error("an idle stdin reported readable")
+	}
+	if elapsed := time.Since(start); elapsed > 2*serveOnlyStdinPollInterval {
+		t.Errorf("idle poll took %v, want at most one poll interval", elapsed)
+	}
+}
+
+// TestDiscardServeOnlyInputStopsWhenReleased pins the stop check before a read:
+// a released watcher returns without touching stdin.
+func TestDiscardServeOnlyInputStopsWhenReleased(t *testing.T) {
+	reader, writer, err := os.Pipe()
+	if err != nil {
+		t.Fatalf("os.Pipe: %v", err)
+	}
+	t.Cleanup(func() { _ = reader.Close() })
+	t.Cleanup(func() { _ = writer.Close() })
+
+	stopped := make(chan struct{})
+	close(stopped)
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		discardServeOnlyInput(reader, stopped, func() {
+			t.Error("a released stdin reported EOF")
+		})
+	}()
+	select {
+	case <-done:
+	case <-time.After(2 * time.Second):
+		t.Fatal("the watcher did not stop on release")
+	}
+}
+
+// fdOnlyServeOnlyReader exposes a descriptor the poll seam can drive, without a
+// real terminal behind it.
+type fdOnlyServeOnlyReader struct{ fd uintptr }
+
+func (r fdOnlyServeOnlyReader) Fd() uintptr { return r.fd }
+
+func (r fdOnlyServeOnlyReader) Read([]byte) (int, error) {
+	return 0, io.EOF
+}
+
+// TestDiscardServeOnlyInputLoopsOnAnIdlePoll pins the not-ready branch: one poll
+// that finds nothing readable loops instead of reading, and the next poll's EOF
+// ends the watcher.
+func TestDiscardServeOnlyInputLoopsOnAnIdlePoll(t *testing.T) {
+	original := pollServeOnlyInput
+	t.Cleanup(func() { pollServeOnlyInput = original })
+	polls := 0
+	pollServeOnlyInput = func([]unix.PollFd, int) (int, error) {
+		polls++
+		if polls == 1 {
+			return 0, nil
+		}
+		return 1, nil
+	}
+
+	reported := make(chan struct{}, 1)
+	discardServeOnlyInput(fdOnlyServeOnlyReader{fd: 0}, make(chan struct{}), func() { reported <- struct{}{} })
+	select {
+	case <-reported:
+	default:
+		t.Fatal("the watcher did not report EOF after an idle poll")
+	}
+	if polls < 2 {
+		t.Errorf("polls = %d, want the loop to poll again after a not-ready result", polls)
+	}
+}
+
+// TestDiscardServeOnlyInputReportsAConclusivePollError pins that a poll failure
+// other than an interruption reports EOF instead of spinning.
+func TestDiscardServeOnlyInputReportsAConclusivePollError(t *testing.T) {
+	original := pollServeOnlyInput
+	t.Cleanup(func() { pollServeOnlyInput = original })
+	pollServeOnlyInput = func([]unix.PollFd, int) (int, error) { return -1, errors.New("poll boom") }
+
+	reported := make(chan struct{}, 1)
+	discardServeOnlyInput(fdOnlyServeOnlyReader{fd: 0}, make(chan struct{}), func() { reported <- struct{}{} })
+	select {
+	case <-reported:
+	default:
+		t.Fatal("a failed poll did not report EOF")
+	}
+}
+
+// TestWaitForServeOnlyInputTreatsInterruptAsNotReady pins the EINTR branch: an
+// interrupted poll is retried rather than read as EOF.
+func TestWaitForServeOnlyInputTreatsInterruptAsNotReady(t *testing.T) {
+	original := pollServeOnlyInput
+	t.Cleanup(func() { pollServeOnlyInput = original })
+	pollServeOnlyInput = func([]unix.PollFd, int) (int, error) { return -1, syscall.EINTR }
+
+	readable, err := waitForServeOnlyInput(0)
+	if err != nil {
+		t.Errorf("waitForServeOnlyInput error = %v, want nil after an interrupt", err)
+	}
+	if readable {
+		t.Error("waitForServeOnlyInput reported readable after an interrupt")
+	}
+}
+
+// TestWaitForServeOnlyInputReportsAnUninterruptedPollError pins the error
+// branch: a real poll failure is returned to the caller.
+func TestWaitForServeOnlyInputReportsAnUninterruptedPollError(t *testing.T) {
+	original := pollServeOnlyInput
+	t.Cleanup(func() { pollServeOnlyInput = original })
+	pollServeOnlyInput = func([]unix.PollFd, int) (int, error) { return -1, errors.New("poll boom") }
+
+	readable, err := waitForServeOnlyInput(0)
+	if err == nil || err.Error() != "poll boom" {
+		t.Errorf("waitForServeOnlyInput error = %v, want poll boom", err)
+	}
+	if readable {
+		t.Error("waitForServeOnlyInput reported readable after a poll error")
+	}
+}
+
+// blockingServeOnlyReader blocks in Read until released, and exposes no file
+// descriptor, like a reader a non-terminal test supplies directly. entered
+// reports that Read is in flight, so a test can release a genuinely blocked
+// watcher.
+type blockingServeOnlyReader struct {
+	entered chan<- struct{}
+	release <-chan struct{}
+}
+
+func (r blockingServeOnlyReader) Read([]byte) (int, error) {
+	r.entered <- struct{}{}
+	<-r.release
+	return 0, io.EOF
+}
+
+// TestServeOnlyStdinWatcherReleaseIsBoundedForABlockingReader pins the bounded
+// release: a reader without a descriptor can block forever, so release gives up
+// after the grace window instead of waiting for the goroutine.
+func TestServeOnlyStdinWatcherReleaseIsBoundedForABlockingReader(t *testing.T) {
+	releaseReader := make(chan struct{})
+	t.Cleanup(func() { close(releaseReader) })
+	entered := make(chan struct{}, 1)
+	var eof atomic.Bool
+
+	release := watchServeOnlyStdin(
+		blockingServeOnlyReader{entered: entered, release: releaseReader},
+		func() { eof.Store(true) },
+	)
+	select {
+	case <-entered:
+	case <-time.After(2 * time.Second):
+		t.Fatal("the watcher never blocked in Read")
+	}
+	released := make(chan struct{})
+	go func() {
+		release()
+		close(released)
+	}()
+	select {
+	case <-released:
+	case <-time.After(2 * 5 * serveOnlyStdinPollInterval):
+		t.Fatal("release waited indefinitely for a blocking reader")
+	}
+	if eof.Load() {
+		t.Error("a released watcher reported EOF from a still-blocked reader")
 	}
 }

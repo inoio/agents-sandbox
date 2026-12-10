@@ -3,6 +3,7 @@ package autogrow
 import (
 	"context"
 	"errors"
+	"math"
 	"sync"
 	"testing"
 	"time"
@@ -604,5 +605,103 @@ func TestSupervisorCanceledApplyIsUnconfirmed(t *testing.T) {
 	}
 	if outcome.GrownToMiB != 0 || len(outcome.Steps) != 0 {
 		t.Errorf("canceled apply reported as grown: %+v", outcome)
+	}
+}
+
+// TestObserveDoesNotBlockWhenAWakeIsPending pins the non-blocking wake: a sample
+// observed while a wake is already queued replaces the pending sample without
+// blocking the metrics path.
+func TestObserveDoesNotBlockWhenAWakeIsPending(t *testing.T) {
+	supervisor := &Supervisor{enabled: true, wake: make(chan struct{}, 1)}
+	supervisor.wake <- struct{}{}
+
+	supervisor.Observe(tripMetrics())
+	supervisor.Observe(tripMetrics())
+
+	if pending := len(supervisor.wake); pending != 1 {
+		t.Errorf("pending wakes = %d; want the one already queued", pending)
+	}
+	if supervisor.latest == nil {
+		t.Error("Observe did not record the newest sample")
+	}
+}
+
+// TestSignalEvaluatedDoesNotBlockWhenAnEvaluationIsPending pins the non-blocking
+// signal: a completed evaluation is dropped when one is already pending.
+func TestSignalEvaluatedDoesNotBlockWhenAnEvaluationIsPending(t *testing.T) {
+	supervisor := &Supervisor{evaluated: make(chan struct{}, 1)}
+	supervisor.evaluated <- struct{}{}
+
+	supervisor.signalEvaluated()
+
+	if pending := len(supervisor.evaluated); pending != 1 {
+		t.Errorf("pending evaluations = %d; want the one already queued", pending)
+	}
+}
+
+// TestEvaluateStopsOnACanceledContext pins the teardown check: an evaluation
+// with a canceled context stops the loop without reading the sample.
+func TestEvaluateStopsOnACanceledContext(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	supervisor := &Supervisor{ctx: ctx, latest: tripMetrics()}
+
+	if !supervisor.evaluate() {
+		t.Error("evaluate = false on a canceled context; want a stop")
+	}
+}
+
+// TestSnapshotIgnoresAStoppedSupervisorAndANilSample pins the snapshot guards: a
+// supervisor already stopped, and one that never received a sample, report no
+// sample to evaluate.
+func TestSnapshotIgnoresAStoppedSupervisorAndANilSample(t *testing.T) {
+	tests := []struct {
+		name       string
+		supervisor *Supervisor
+	}{
+		{name: "stopped", supervisor: &Supervisor{stopped: true, latest: tripMetrics()}},
+		{name: "no sample", supervisor: &Supervisor{}},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			if _, _, ok := tc.supervisor.snapshot(); ok {
+				t.Error("snapshot reported a sample; want none")
+			}
+		})
+	}
+}
+
+// TestRecordCallsAreNoOpsAfterStop pins the stopped guards: recording a host
+// unknown, a ceiling, a host skip, or an apply error after the supervisor
+// stopped must not change the reported outcome.
+func TestRecordCallsAreNoOpsAfterStop(t *testing.T) {
+	supervisor := &Supervisor{ctx: context.Background(), stopped: true}
+
+	supervisor.recordHostUnknown()
+	supervisor.recordCeiling()
+	supervisor.recordHostSkip()
+	supervisor.recordApplyError(errors.New("late failure"))
+
+	outcome := supervisor.outcome
+	if outcome.HostUnknown || outcome.AtCeiling || outcome.SkippedByHost || outcome.Err != nil {
+		t.Errorf("outcome = %+v; want no change after the supervisor stopped", outcome)
+	}
+}
+
+// TestGrowthTargetSaturatesNearTheUint32Maximum pins the overflow guard: a basis
+// that cannot hold one more step returns the ceiling instead of wrapping below it.
+func TestGrowthTargetSaturatesNearTheUint32Maximum(t *testing.T) {
+	// 4.1e9 MiB still yields a real 5 % step, and adding it would wrap uint32.
+	if got := growthTargetMiB(4_100_000_000, 4096); got != 4096 {
+		t.Errorf("growthTargetMiB(4100000000, 4096) = %d; want the 4096 ceiling", got)
+	}
+}
+
+// TestBytesToMiBSaturates pins the conversion guard: a byte count above the
+// largest MiB count reports the maximum rather than wrapping.
+func TestBytesToMiBSaturates(t *testing.T) {
+	aboveMaxMiB := (uint64(math.MaxUint32) + 1) << 20
+	if got := bytesToMiB(aboveMaxMiB); got != math.MaxUint32 {
+		t.Errorf("bytesToMiB(%d) = %d; want the saturated %d", aboveMaxMiB, got, uint32(math.MaxUint32))
 	}
 }

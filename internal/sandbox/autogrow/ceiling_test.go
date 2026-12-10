@@ -117,6 +117,7 @@ func TestResolveCeiling(t *testing.T) {
 // TestStepMiB pins the 5 % step: rounded up to a whole MiB and never zero.
 func TestStepMiB(t *testing.T) {
 	cases := map[uint32]uint32{
+		0:    1,
 		4096: 205,
 		1:    1,
 		20:   1,

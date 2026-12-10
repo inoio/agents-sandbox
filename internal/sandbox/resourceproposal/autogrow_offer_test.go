@@ -11,6 +11,7 @@ import (
 
 	"github.com/inoio/agents-sandbox/internal/configpaths"
 	"github.com/inoio/agents-sandbox/internal/configpaths/configpathstest"
+	"github.com/inoio/agents-sandbox/internal/sandbox/autogrow"
 	"github.com/inoio/agents-sandbox/internal/sandbox/options"
 	"github.com/inoio/agents-sandbox/internal/sandbox/pressure"
 	"github.com/inoio/agents-sandbox/internal/sandbox/state"
@@ -68,6 +69,53 @@ func TestOfferEnableAutogrowNamesTheCeilingSource(t *testing.T) {
 
 			if len(ui.ConfirmCalls) != 1 || !strings.Contains(ui.ConfirmCalls[0], tc.wantInPrompt) {
 				t.Errorf("confirm calls %q, want one containing %q", ui.ConfirmCalls, tc.wantInPrompt)
+			}
+		})
+	}
+}
+
+// TestCeilingExplanation pins the origin text the enable prompt appends: a
+// derived ceiling names the applied memory and the boot cap, an explicit one
+// names the key, and any ceiling that cannot exceed the boot maximum names it.
+func TestCeilingExplanation(t *testing.T) {
+	tests := []struct {
+		name       string
+		appliedMiB uint32
+		bootMaxMiB uint32
+		source     autogrow.CeilingSource
+		want       string
+	}{
+		{
+			name: "derived under the boot maximum", appliedMiB: 4096, bootMaxMiB: 16384,
+			source: autogrow.CeilingDerived,
+			want:   "50% above the applied 4G, capped at the VM's boot maximum 16G",
+		},
+		{
+			name: "derived with no known boot maximum", appliedMiB: 4096,
+			source: autogrow.CeilingDerived,
+			want:   "50% above the applied 4G",
+		},
+		{
+			name: "explicit", appliedMiB: 4096, bootMaxMiB: 16384,
+			source: autogrow.CeilingExplicit,
+			want:   "your configured memory-autogrow.max",
+		},
+		{
+			name: "at the boot maximum", appliedMiB: 4096, bootMaxMiB: 16384,
+			source: autogrow.CeilingBootMax,
+			want:   "the VM's boot maximum 16G",
+		},
+		{
+			name: "unknown origin", appliedMiB: 4096, bootMaxMiB: 16384,
+			source: autogrow.CeilingSource("unknown"),
+			want:   "the VM's boot maximum 16G",
+		},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := ceilingExplanation(tc.appliedMiB, tc.bootMaxMiB, tc.source); got != tc.want {
+				t.Errorf("ceilingExplanation(%d, %d, %q) = %q; want %q",
+					tc.appliedMiB, tc.bootMaxMiB, tc.source, got, tc.want)
 			}
 		})
 	}
@@ -1272,4 +1320,149 @@ type confirmDuringPromptUI struct {
 func (u *confirmDuringPromptUI) Confirm(string, bool) (bool, error) {
 	u.onConfirm()
 	return true, nil
+}
+
+// TestOfferEnableAutogrowPromptErrorWritesNothing pins a failed enable prompt: it
+// reports the failure at verbose level and writes no switch.
+func TestOfferEnableAutogrowPromptErrorWritesNothing(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	testutil.UnsetEnv(t, "AGENTS_SANDBOX_MEMORY_AUTOGROW_ENABLED")
+	ui := &termiotest.Mock{IsInteractiveResult: true, ConfirmErr: errors.New("prompt boom")}
+
+	if OfferEnableAutogrow(
+		permanentRaiseKey(), options.RunOptions{}, configpaths.Get(), 4096, 16384, ui,
+	) {
+		t.Error("OfferEnableAutogrow = true after a prompt error, want false")
+	}
+	if !verboseContains(ui, "memory auto-grow offer failed") {
+		t.Errorf("verbose calls %v do not report the prompt failure", ui.VerboseCalls)
+	}
+	if _, ok := viperconfig.SettingValue(
+		configpaths.Get(), permanentRaiseKey().Slug, autogrowEnabledKey,
+	); ok {
+		t.Error("memory-autogrow.enabled written after a prompt error")
+	}
+}
+
+// TestOfferEnableAutogrowPersistErrorWritesNothing pins a failed enable write: an
+// uneditable config file reports the persist failure and writes nothing.
+func TestOfferEnableAutogrowPersistErrorWritesNothing(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	testutil.UnsetEnv(t, "AGENTS_SANDBOX_MEMORY_AUTOGROW_ENABLED")
+	k := permanentRaiseKey()
+	dir := configpaths.Get().UserSlugConfigDir(k.Slug)
+	if err := os.Mkdir(filepath.Join(dir, "config.yaml"), 0o700); err != nil {
+		t.Fatalf("create unreadable config.yaml directory: %v", err)
+	}
+	ui := &termiotest.Mock{IsInteractiveResult: true, ConfirmResult: true}
+
+	if OfferEnableAutogrow(k, options.RunOptions{}, configpaths.Get(), 4096, 16384, ui) {
+		t.Error("OfferEnableAutogrow = true after a persist error, want false")
+	}
+	if !warnContains(ui, "could not enable automatic memory growth") {
+		t.Errorf("warnings %q do not report the enable write failure", ui.WarnCalls)
+	}
+}
+
+// TestOfferCeilingRaiseExplainsAnEnvShadow pins the shadowing rule for the
+// ceiling: an environment-supplied memory-autogrow.max is explained instead of
+// prompting and writing config that could not take effect.
+func TestOfferCeilingRaiseExplainsAnEnvShadow(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	t.Setenv("AGENTS_SANDBOX_MEMORY_AUTOGROW_MAX", "8G")
+	k := permanentRaiseKey()
+	var prompted bool
+	ui := &termiotest.Mock{
+		IsInteractiveResult: true,
+		SelectFn: func(string, []termio.Choice, string) (string, error) {
+			prompted = true
+			return "raise", nil
+		},
+	}
+
+	persisted, answered := offerCeilingRaise(
+		k, 4096, 16384, 4096, options.RunOptions{}, configpaths.Get(), ui,
+	)
+	if persisted != "" {
+		t.Errorf("offerCeilingRaise = %q, want no write under the env shadow", persisted)
+	}
+	if !answered {
+		t.Error("offerCeilingRaise answered = false, want the explained hit answered")
+	}
+	if prompted {
+		t.Error("prompted under the env shadow")
+	}
+	if !warnContains(ui, "AGENTS_SANDBOX_MEMORY_AUTOGROW_MAX") {
+		t.Errorf("warnings %q do not name the shadowing environment variable", ui.WarnCalls)
+	}
+	if _, ok := viperconfig.SettingValue(configpaths.Get(), k.Slug, autogrowMaxKey); ok {
+		t.Error("memory-autogrow.max written despite the env shadow")
+	}
+}
+
+// TestOfferPermanentRaisePromptErrorWritesNothing pins a failed make-permanent
+// prompt: it reports the failure at verbose level and writes nothing.
+func TestOfferPermanentRaisePromptErrorWritesNothing(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	testutil.UnsetEnv(t, "AGENTS_SANDBOX_MEMORY")
+	k := permanentRaiseKey()
+	ui := &termiotest.Mock{IsInteractiveResult: true, ConfirmErr: errors.New("prompt boom")}
+
+	if persisted := OfferPermanentRaise(
+		k, 6144, options.RunOptions{Memory: "4G"}, configpaths.Get(), ui,
+	); persisted != "" {
+		t.Errorf("OfferPermanentRaise = %q, want no write after a prompt error", persisted)
+	}
+	if !verboseContains(ui, "make-permanent memory offer failed") {
+		t.Errorf("verbose calls %v do not report the prompt failure", ui.VerboseCalls)
+	}
+	if _, ok := viperconfig.SettingValue(configpaths.Get(), k.Slug, memoryKey); ok {
+		t.Error("memory written after a prompt error")
+	}
+}
+
+// TestOfferPermanentRaiseDeclineWritesNothing pins that declining the
+// make-permanent offer leaves the config unchanged.
+func TestOfferPermanentRaiseDeclineWritesNothing(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	testutil.UnsetEnv(t, "AGENTS_SANDBOX_MEMORY")
+	k := permanentRaiseKey()
+	ui := &termiotest.Mock{IsInteractiveResult: true, ConfirmResult: false}
+
+	if persisted := OfferPermanentRaise(
+		k, 6144, options.RunOptions{Memory: "4G"}, configpaths.Get(), ui,
+	); persisted != "" {
+		t.Errorf("OfferPermanentRaise = %q, want no write after a decline", persisted)
+	}
+	if len(ui.ConfirmCalls) != 1 {
+		t.Errorf("Confirm called %d times, want the one declined offer", len(ui.ConfirmCalls))
+	}
+	if _, ok := viperconfig.SettingValue(configpaths.Get(), k.Slug, memoryKey); ok {
+		t.Error("memory written after a decline")
+	}
+}
+
+// emptyStateConfigPaths points the user state directory at nothing, modelling a
+// resolver that could not resolve it.
+type emptyStateConfigPaths struct{ unresolvableConfigPaths }
+
+func (emptyStateConfigPaths) UserStateDir() string { return "" }
+
+// TestAcquireSettingLockRejectsAnEmptyUserStateDir pins the lock's prerequisite:
+// without a state directory there is nowhere to keep the lock, so it refuses
+// rather than writing into a bare relative path.
+func TestAcquireSettingLockRejectsAnEmptyUserStateDir(t *testing.T) {
+	release, err := acquireSettingLock(emptyStateConfigPaths{}, "/config/dir")
+	if err == nil {
+		if release != nil {
+			release()
+		}
+		t.Fatal("acquireSettingLock succeeded with an empty user state dir")
+	}
+	if release != nil {
+		t.Error("acquireSettingLock returned a release function with the error")
+	}
+	if !strings.Contains(err.Error(), "user state dir is empty") {
+		t.Errorf("error = %v, want it to name the empty user state dir", err)
+	}
 }
