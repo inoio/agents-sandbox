@@ -189,7 +189,8 @@ destroys the VM; home resolution (`volume.Manager.ResolveHomeVolume`) recovers t
 with the current digest and fingerprints. The durable reference is what makes adoption safe from any entry
 point: `stop`, `kill`, `build` and the volume commands discard the adoption result, and a `run` can still
 fail after adoption but before home resolution, yet the next run recovers the volume from the state instead
-of minting a fresh one. While that field is set the trigger stays live, so a legacy VM left behind by a
+of minting a fresh one. While that field is set the trigger stays live (it is the non-empty marker in the
+retirement trigger below), so a legacy VM left behind by a
 failed destroy is torn down on the retry (the state move is then a no-op, since no legacy state file
 exists), and a `volume migrate`/`reset`/`edit` accepts the pending volume as its source and clears the
 marker when it commits, so the first volume op is not wedged behind an unset `home_volume` and cannot undo
@@ -312,7 +313,7 @@ Adoption is a one-shot migration. Everything it accepts is pre-split state: an o
 It is needed only while a supported direct upgrade can still start from that state.
 
 The trigger is the upgrade window (`../state/upgrade-window.md`): a migration is guaranteed only
-while the minor that wrote its source is inside N−2. At 0.8 the supported minors are 0.6, 0.7 and
+while the minor that wrote its source is inside N-2. At 0.8 the supported minors are 0.6, 0.7 and
 0.8, so every source adoption accepts is three or more minors behind, and the migration is eligible
 for retirement from 0.8.0. Eligibility is a floor: the window is a maintenance contract, not a
 startup version check, and the criterion stays met as the line moves on.
@@ -324,24 +325,29 @@ replacement, in two steps:
 1. **Guard-only detection.** Keep the trigger (a legacy-keyed state file, or a live legacy VM, while
    the checkout-keyed state file is absent or carries a non-empty `recovered_home_volume`) and
    evaluate it on the same entry points, but replace the destroy/move/claim actions with a
-   fail-closed error. The non-empty marker keeps the trigger live exactly as it does today: a state
-   that an earlier VM-only adoption left pending (`internal/sandbox/vm/adopt.go`,
-   `legacyAdoptionPending`) still counts as unmigrated, so a legacy VM whose destroy never finished
-   is not mistaken for a settled checkout. The error names the stepping-stone release (the last
-   release that still adopts) and tells the user to run that version once for this checkout.
-   Nothing is destroyed or moved, and neither `recovered_home_volume` nor the volume claim is
-   written.
-2. **Delete the guard.** Only when the N−2 window no longer reaches the stepping-stone release, or by
+   fail-closed error. The non-empty marker is the live trigger: a state that an earlier VM-only
+   adoption left pending (`internal/sandbox/vm/adopt.go`, `legacyAdoptionPending`) counts as
+   unmigrated, so a legacy VM whose destroy never finished is not mistaken for a settled checkout.
+   The error names the stepping-stone release (the last release that still adopts) and tells the
+   user to run that version once for this checkout. Nothing is destroyed or moved, and neither
+   `recovered_home_volume` nor the volume claim is written. The field itself stays parsed and
+   readable: only its setter (`volume.RecordRecoveredHomeVolume`, called from the VM-only arm) goes
+   with step 1. Its read-side handling stays until step 2 — `volume.Manager.ResolveHomeVolume`
+   recovering the volume, and the reference guard that protects a volume a ≤0.7 adoption left
+   pending (`state.HomeVolumeReferences`, `stateHasNoHomeVolume` in `pruning/volumes.go`,
+   `stateRemovableAfterVolumes` in `pruning/purge.go`).
+2. **Delete the guard.** Only when the N-2 window no longer reaches the stepping-stone release, or by
    an explicit decision recorded here.
 
-Step 1 removes the migration but keeps detection; step 2 removes the rest. Together they delete:
+Step 1 removes the migration but keeps detection; step 2 drops the marker's read side and the rest.
+Together they delete:
 
 - `internal/sandbox/vm/adopt.go`: the destroy-before-move pipeline, the state-directory merge, the
   legacy config-directory rename, the lost-state VM-only arm, the dry-run "would" notice, and the
   notice. Its entry-point calls (`run`, `shell`, `stop`, `kill`, the `volume …` ops, `build`) go with
   it.
 - The `IdentityAdoption` surface (`Slug`, `Pending`, `Applied`) and its resolve-identity plumbing.
-  `Pending` and `Applied` are written but read only by tests today (P0-2 in the removal tracker);
+  `Pending` and `Applied` are written but read only by tests (#1042 P0-2 in the removal tracker);
   they retire with the type rather than as a separate cleanup.
 - The shared-legacy volume claim: `volume/adoption_claims.go`, `RootState.AdoptedHomeVolumes`, and
   `state.AdoptedHomeVolume`.
