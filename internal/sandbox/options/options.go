@@ -71,6 +71,12 @@ type RunOptions struct {
 	Docker DockerSetting
 	// WorkspaceQuota is the guest-write quota for the /workspace bind mount.
 	WorkspaceQuota string
+	// MemoryAutogrowEnabled is the resolved memory-autogrow.enabled opt-in: the
+	// session supervises the VM's live memory while it is attached.
+	MemoryAutogrowEnabled bool
+	// MemoryAutogrowMax is the resolved memory-autogrow.max ceiling spec. Empty
+	// derives memory + 50 %, rounded up to a whole GiB.
+	MemoryAutogrowMax string
 	// Recreate forces a project-VM rebuild on this invocation. It is set by
 	// prepareSandbox from the reconfig decision and is never user-facing.
 	Recreate bool

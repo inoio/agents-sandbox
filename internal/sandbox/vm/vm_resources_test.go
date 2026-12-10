@@ -14,6 +14,38 @@ import (
 	"github.com/inoio/agents-sandbox/internal/termio/termiotest"
 )
 
+// TestReconcileResourceConfigNextLaunchShrinksAnUnpinnedGrowth pins the spec's
+// persistence clause: Modify records a grown value in the VM's config, so the
+// next launch's reconcile stages a decrease back to the configured memory
+// unless the growth was made permanent. A configured value equal to the
+// recorded one stages nothing.
+func TestReconcileResourceConfigNextLaunchShrinksAnUnpinnedGrowth(t *testing.T) {
+	ui := termiotest.NewTestMock(t)
+
+	grown := reconcileHandle(8, 8192)
+	grown.Cfg.MemoryMiB = 4301
+	if err := reconcileResourceConfig(context.Background(), grown, options.RunOptions{Memory: "4G"}, &ui); err != nil {
+		t.Fatalf("reconcileResourceConfig(grown) error = %v", err)
+	}
+	if len(grown.ModifiedOptions) != 1 || grown.ModifiedOptions[0].MemoryMiB != 4096 {
+		t.Errorf("modified %+v; want a 4096 MiB decrease to the configured memory", grown.ModifiedOptions)
+	}
+
+	persisted := reconcileHandle(8, 8192)
+	persisted.Cfg.MemoryMiB = 4096
+	if err := reconcileResourceConfig(
+		context.Background(),
+		persisted,
+		options.RunOptions{Memory: "4G"},
+		&ui,
+	); err != nil {
+		t.Fatalf("reconcileResourceConfig(persisted) error = %v", err)
+	}
+	if len(persisted.ModifiedOptions) != 0 {
+		t.Errorf("modified %+v; want no change when the config keeps the growth", persisted.ModifiedOptions)
+	}
+}
+
 // TestReconcileResourceConfig pins how a reused VM's resources follow the run's
 // request: a changed CPU count or memory size is applied live (no restart), a
 // request above the boot maximum is clamped to it with a warning (exactly at the
@@ -197,19 +229,6 @@ func TestReconcileResourceConfig(t *testing.T) {
 				}
 			}
 		})
-	}
-}
-
-func TestSummarizeConflicts(t *testing.T) {
-	cs := []msb.ModificationConflict{
-		{Field: "cpus", Message: "too high"},
-		{Field: "memory", Message: "not enough"},
-	}
-	if got := summarizeConflicts(cs); got != "cpus: too high; memory: not enough" {
-		t.Errorf("summarizeConflicts() = %q, want joined string", got)
-	}
-	if got := summarizeConflicts(nil); got != "" {
-		t.Errorf("summarizeConflicts(nil) = %q, want empty", got)
 	}
 }
 

@@ -120,6 +120,9 @@ type fakePrepared struct {
 	homeVolume        string
 	imageDigest       string
 	limits            prepare.AppliedLimits
+	resizer           msb.SandboxResizer
+	bootMaxMemoryMiB  uint32
+	offerBootMaxMiB   uint32
 }
 
 func (f *fakePrepared) Cleanup() {}
@@ -141,6 +144,17 @@ func (f *fakePrepared) HomeVolume() string { return f.homeVolume }
 func (f *fakePrepared) ImageDigest() string { return f.imageDigest }
 
 func (f *fakePrepared) AppliedLimits() prepare.AppliedLimits { return f.limits }
+
+func (f *fakePrepared) Resizer() msb.SandboxResizer { return f.resizer }
+
+func (f *fakePrepared) BootMaxMemoryMiB() uint32 { return f.bootMaxMemoryMiB }
+
+func (f *fakePrepared) OfferBootMaxMemoryMiB() uint32 {
+	if f.offerBootMaxMiB != 0 {
+		return f.offerBootMaxMiB
+	}
+	return f.bootMaxMemoryMiB
+}
 
 // fakeLearnRun is a learnSession double that records each lifecycle call's name,
 // so a test can assert the order session.Run drives it in without a real

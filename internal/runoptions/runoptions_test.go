@@ -283,10 +283,69 @@ func TestBuildAllowPlaceholderForFromConfig(t *testing.T) {
 	}
 }
 
-// The image cache keys reach RunOptions, where prepare reads them into the
-// image build's cache-from/cache-to entries. Each config key is one cache spec
-// (a single string), so it must arrive as exactly one entry. Empty stays empty:
-// a local build without the keys carries no cache entry.
+// TestBuildCarriesMemoryAutogrow pins that the resolved memory-autogrow block
+// reaches RunOptions, where the session reads it to start the supervisor.
+func TestBuildCarriesMemoryAutogrow(t *testing.T) {
+	isolateLauncherEnv(t)
+	r := viperconfig.NewResolverWithConfig(viperconfig.Config{
+		MemoryAutogrow: viperconfig.MemoryAutogrowConfig{Enabled: true, Max: "6G"},
+	})
+	opts, err := Build(r.Config(), newRunCommand(), &termiotest.Mock{})
+	if err != nil {
+		t.Fatalf("Build: %v", err)
+	}
+	if !opts.MemoryAutogrowEnabled {
+		t.Error("opts.MemoryAutogrowEnabled = false, want true from the config")
+	}
+	if opts.MemoryAutogrowMax != "6G" {
+		t.Errorf("opts.MemoryAutogrowMax = %q, want 6G", opts.MemoryAutogrowMax)
+	}
+
+	empty, err := Build(
+		viperconfig.NewResolverWithConfig(viperconfig.Config{}).Config(),
+		newRunCommand(),
+		&termiotest.Mock{},
+	)
+	if err != nil {
+		t.Fatalf("Build (empty config): %v", err)
+	}
+	if empty.MemoryAutogrowEnabled || empty.MemoryAutogrowMax != "" {
+		t.Errorf(
+			"empty config: MemoryAutogrowEnabled = %v, MemoryAutogrowMax = %q, want off and empty",
+			empty.MemoryAutogrowEnabled,
+			empty.MemoryAutogrowMax,
+		)
+	}
+}
+
+// TestBuildRejectsInvalidMemoryAutogrowMax pins that a typo in the ceiling is
+// rejected instead of silently falling back to the derived ceiling.
+func TestBuildRejectsInvalidMemoryAutogrowMax(t *testing.T) {
+	isolateLauncherEnv(t)
+	for _, spec := range []string{"bogus", "0"} {
+		t.Run(spec, func(t *testing.T) {
+			r := viperconfig.NewResolverWithConfig(viperconfig.Config{
+				MemoryAutogrow: viperconfig.MemoryAutogrowConfig{Max: spec},
+			})
+			_, err := Build(r.Config(), newRunCommand(), &termiotest.Mock{})
+			if err == nil {
+				t.Fatalf("expected an error for memory-autogrow.max %q", spec)
+			}
+			if want := "memory-autogrow.max"; !strings.Contains(err.Error(), want) {
+				t.Errorf("error = %q; want to contain %q", err, want)
+			}
+			if strings.Contains(err.Error(), "--memory-autogrow.max") {
+				t.Errorf("error = %q; must not name a flag the key does not have", err)
+			}
+		})
+	}
+}
+
+// TestBuildCarriesImageCacheKeys pins that the image cache keys reach RunOptions,
+// where prepare reads them into the image build's cache-from/cache-to entries.
+// Each config key is one cache spec (a single string), so it must arrive as
+// exactly one entry. Empty stays empty: a local build without the keys carries no
+// cache entry.
 func TestBuildCarriesImageCacheKeys(t *testing.T) {
 	r := viperconfig.NewResolverWithConfig(viperconfig.Config{
 		ImageCacheFrom: "type=gha,scope=runner-image,mode=max",

@@ -18,6 +18,7 @@ import (
 	"github.com/inoio/agents-sandbox/internal/configpaths"
 	"github.com/inoio/agents-sandbox/internal/configpaths/configpathstest"
 	"github.com/inoio/agents-sandbox/internal/git"
+	"github.com/inoio/agents-sandbox/internal/hostfigures"
 	"github.com/inoio/agents-sandbox/internal/sandbox/docker"
 	"github.com/inoio/agents-sandbox/internal/sandbox/envsecret"
 	"github.com/inoio/agents-sandbox/internal/sandbox/image"
@@ -33,6 +34,7 @@ import (
 	"github.com/inoio/agents-sandbox/internal/termio"
 	"github.com/inoio/agents-sandbox/internal/termio/termiotest"
 	"github.com/inoio/agents-sandbox/internal/testutil"
+	"github.com/inoio/agents-sandbox/internal/viperconfig"
 )
 
 // TestRuntimeHomeMigrationOfferSeamResolution pins the seam contract: a nil
@@ -308,10 +310,14 @@ func TestEnsureVMStageAppliesThePlannedMemory(t *testing.T) {
 // TestPlannedLimitsApplyToTheRun pins that ensure-vm uses the limits the plan
 // carries, which include raises accepted while planning.
 func TestPlannedLimitsApplyToTheRun(t *testing.T) {
-	limits := plannedLimits{memory: "8192M", diskSize: "6144M", workspaceQuota: "24576M", tmpSize: "3072M"}
+	limits := plannedLimits{
+		memory: "8192M", diskSize: "6144M", workspaceQuota: "24576M", tmpSize: "3072M",
+		autogrowEnabled: true, autogrowMax: "12288M",
+	}
 	opts := limits.applyTo(options.RunOptions{Agent: "opencode", Memory: "4G", TmpSize: "2G"})
 	if opts.Memory != "8192M" || opts.DiskSize != "6144M" || opts.WorkspaceQuota != "24576M" ||
-		opts.TmpSize != "3072M" || opts.Agent != "opencode" {
+		opts.TmpSize != "3072M" || opts.Agent != "opencode" ||
+		!opts.MemoryAutogrowEnabled || opts.MemoryAutogrowMax != "12288M" {
 		t.Errorf("applyTo = %+v, want the planned limits and the rest kept", opts)
 	}
 	if got := plannedLimitsOf(opts); got != limits {
@@ -1239,6 +1245,122 @@ func TestSessionAccessors(t *testing.T) {
 	nilSession.Cleanup()
 }
 
+// TestNewSessionExposesResizerAndBootMax pins the values the auto-grow
+// supervisor and the repair offer read off the prepared session: the live
+// sandbox as a msb.SandboxResizer, the VM's live boot maximum (the plan's for a
+// reused VM, the freshly created VM's for a recreated one), and the offer
+// ceiling a kept VM raises to the current host figure.
+func TestNewSessionExposesResizerAndBootMax(t *testing.T) {
+	// Pin the host figure so the fallback and offer assertions are deterministic.
+	t.Cleanup(hostfigures.OverrideTotalMemoryGiBForTest(func() int { return 32 }))
+	sb := &resizeTrackingSandbox{MockSandbox: &msbtest.MockSandbox{Name_: "vm"}}
+	identity := sessionIdentity{key: state.Key{Slug: "s", Agent: "opencode"}}
+
+	kept := newSession(
+		sb,
+		identity,
+		"/target",
+		"",
+		options.RunOptions{},
+		reconfigPlan{bootMaxMemoryMiB: 8192},
+		vm.VMBootConnected,
+	)
+	if kept.Resizer() == nil {
+		t.Error("Resizer() = nil, want the sandbox as a msb.SandboxResizer")
+	}
+	if got := kept.BootMaxMemoryMiB(); got != 8192 {
+		t.Errorf("BootMaxMemoryMiB() = %d, want the plan's 8192", got)
+	}
+	// A kept VM offers up to the current host figure so a host RAM increase can
+	// still suggest a raise the next launch's recreate honours.
+	if got, want := kept.OfferBootMaxMemoryMiB(), uint32(32*1024); got != want {
+		t.Errorf("OfferBootMaxMemoryMiB() = %d, want the host figure %d", got, want)
+	}
+
+	// A VM recreated in this run takes the new VM's maximum, not the
+	// pre-recreate plan value.
+	recreated := newSession(
+		sb,
+		identity,
+		"/target",
+		"",
+		options.RunOptions{},
+		reconfigPlan{bootMaxMemoryMiB: 8192},
+		vm.VMBootCreated,
+	)
+	if got, want := recreated.BootMaxMemoryMiB(), uint32(32*1024); got != want {
+		t.Errorf("BootMaxMemoryMiB(recreated) = %d, want the created VM's %d", got, want)
+	}
+	if got, want := recreated.OfferBootMaxMemoryMiB(), uint32(32*1024); got != want {
+		t.Errorf("OfferBootMaxMemoryMiB(recreated) = %d, want the created VM's %d", got, want)
+	}
+
+	fallback := newSession(
+		sb,
+		identity,
+		"/target",
+		"",
+		options.RunOptions{},
+		reconfigPlan{},
+		vm.VMBootConnected,
+	)
+	if got, want := fallback.BootMaxMemoryMiB(), uint32(32*1024); got != want {
+		t.Errorf("BootMaxMemoryMiB() = %d, want the host fallback %d", got, want)
+	}
+
+	plain := newSession(
+		&msbtest.MockSandbox{Name_: "vm"},
+		identity,
+		"/target",
+		"",
+		options.RunOptions{},
+		reconfigPlan{},
+		vm.VMBootConnected,
+	)
+	if got := plain.Resizer(); got != nil {
+		t.Errorf("Resizer() = %v for a sandbox without live resize, want nil", got)
+	}
+}
+
+// TestNewSessionKeepsThePlanBootMaxWhenTheCreatedVMFigureIsUnknown pins the
+// created-VM override: an unreadable created maximum must not overwrite the
+// plan's recorded value.
+func TestNewSessionKeepsThePlanBootMaxWhenTheCreatedVMFigureIsUnknown(t *testing.T) {
+	t.Cleanup(hostfigures.OverrideTotalMemoryGiBForTest(func() int { return 0 }))
+	sb := &resizeTrackingSandbox{MockSandbox: &msbtest.MockSandbox{Name_: "vm"}}
+
+	session := newSession(
+		sb,
+		sessionIdentity{key: state.Key{Slug: "s", Agent: "opencode"}},
+		"/target",
+		"",
+		options.RunOptions{},
+		reconfigPlan{bootMaxMemoryMiB: 8192},
+		vm.VMBootCreated,
+	)
+	if got := session.BootMaxMemoryMiB(); got != 8192 {
+		t.Errorf("BootMaxMemoryMiB() = %d; want the plan's 8192 when the created figure is unknown", got)
+	}
+}
+
+// resizeTrackingSandbox is a msb.Sandbox that also implements
+// msb.SandboxResizer, as the live project sandbox does.
+type resizeTrackingSandbox struct {
+	*msbtest.MockSandbox
+}
+
+func (s *resizeTrackingSandbox) ModifyWithResizeTracking(
+	context.Context, msb.ModifyOptions,
+) (*msb.SandboxModificationResult, error) {
+	return &msb.SandboxModificationResult{}, nil
+}
+
+func (s *resizeTrackingSandbox) WaitForResizeOperations(
+	context.Context, []msb.ResizeOperation, time.Duration,
+) ([]msb.ResizeStatus, error) {
+	return nil, nil
+}
+
 func TestSessionGuestCWD(t *testing.T) {
 	s := &Session{guestCWD: "/workspace/sub"}
 	if got := s.GuestCWD(); got != "/workspace/sub" {
@@ -1251,12 +1373,14 @@ func TestSessionGuestCWD(t *testing.T) {
 // planning, not the run's CLI-resolved values: the post-attach offers build on
 // AppliedLimits, and the two differ after a same-run raise.
 func TestNewSessionExposesThePlanLimitsNotTheConfigured(t *testing.T) {
+	t.Cleanup(hostfigures.OverrideTotalMemoryGiBForTest(func() int { return 16 }))
 	opts := options.RunOptions{
 		Agent: "opencode", Memory: "4G", DiskSize: "2G", WorkspaceQuota: "8G", TmpSize: "1G",
 		ServeHostPort: 4096,
 	}
 	plan := reconfigPlan{limits: plannedLimits{
 		memory: "12G", diskSize: "4G", workspaceQuota: "16G", tmpSize: "2G",
+		autogrowEnabled: true,
 	}}
 
 	s := newSession(
@@ -1266,9 +1390,12 @@ func TestNewSessionExposesThePlanLimitsNotTheConfigured(t *testing.T) {
 		"sha256:runner",
 		opts,
 		plan,
+		vm.VMBootConnected,
 	)
 
-	want := AppliedLimits{Memory: "12G", DiskSize: "4G", WorkspaceQuota: "16G", TmpSize: "2G"}
+	want := AppliedLimits{
+		Memory: "12G", DiskSize: "4G", WorkspaceQuota: "16G", TmpSize: "2G", AutogrowEnabled: true,
+	}
 	if got := s.AppliedLimits(); got != want {
 		t.Errorf("AppliedLimits() = %+v, want the plan's %+v, not the configured values", got, want)
 	}
@@ -1429,6 +1556,120 @@ func TestPlanReconfigStageAppliesAnAcceptedRaiseToThisRun(t *testing.T) {
 					plan.limits.memory, plan.limits.tmpSize, tc.wantMemory, tc.wantTmp)
 			}
 		})
+	}
+}
+
+// TestPlanReconfigStageAppliesAnAcceptedCeilingRaiseToThisRun pins that a
+// memory-autogrow.max raise accepted at launch reaches the run's supervisor: the
+// plan carries the persisted ceiling, not the CLI-resolved one it superseded.
+func TestPlanReconfigStageAppliesAnAcceptedCeilingRaiseToThisRun(t *testing.T) {
+	// Pin the host RAM the ceiling and boot-maximum offer derive from.
+	t.Cleanup(hostfigures.OverrideTotalMemoryGiBForTest(func() int { return 16 }))
+	configpathstest.WithMockConfigPaths(t)
+	withoutMemoryEnv(t)
+	t.Setenv("AGENTS_SANDBOX_MEMORY_AUTOGROW_MAX", "")
+	t.Setenv("AGENTS_SANDBOX_MEMORY_AUTOGROW_ENABLED", "")
+	handle := &msbtest.MockSandboxHandle{
+		Name_:      "vm",
+		Status_:    msb.SandboxStatusRunning,
+		ConnectSb:  &msbtest.MockSandbox{},
+		Cfg:        &msb.SandboxConfig{MemoryMiB: 6144, MaxMemoryMiB: 16384},
+		LogsResult: []msb.LogEntry{memoryRaiseLogEntry(time.Now().Add(-time.Hour))},
+	}
+	client := &msbtest.MockMsbClient{GetSandboxFn: func(context.Context, string) (msb.SandboxHandle, error) {
+		return handle, nil
+	}}
+	msbtest.WithMsbMock(t, client)
+	provisionHostConfig := false
+	opts := options.RunOptions{
+		Agent:                 "opencode",
+		Memory:                "4G",
+		MemoryAutogrowEnabled: true,
+		MemoryAutogrowMax:     "6G",
+		ProvisionHostConfig:   &provisionHostConfig,
+	}
+	session := sessionIdentity{key: testVMKey(), agent: opencodeResolved(t)}
+	ui := &termiotest.Mock{
+		IsInteractiveResult: true,
+		SelectFn:            func(string, []termio.Choice, string) (string, error) { return "raise", nil },
+		InputFn:             func(_, defaultValue string) (string, error) { return defaultValue, nil },
+	}
+	home := preparedHome{
+		client:     client,
+		volumes:    volume.NewManager(docker.Get()),
+		homeVolume: "vol",
+		homeState:  state.HomeState{HomeVolume: "vol"},
+	}
+
+	plan, err := planReconfigStage(
+		context.Background(), configpaths.Get(), session, image.ImageInfo{}, home, false, opts, ui,
+	)
+	if err != nil {
+		t.Fatalf("planReconfigStage: %v", err)
+	}
+	if plan.limits.autogrowMax != "8192M" {
+		t.Errorf("plan auto-grow max = %q, want the accepted 8192M ceiling", plan.limits.autogrowMax)
+	}
+	if plan.limits.memory != "4G" {
+		t.Errorf("plan memory = %q, want the unchanged 4G (a ceiling raise does not raise memory)", plan.limits.memory)
+	}
+	if !plan.limits.autogrowEnabled {
+		t.Error("plan auto-grow enabled = false, want the already-enabled switch preserved")
+	}
+}
+
+// TestPlanReconfigStageAppliesAnAcceptedAutogrowEnableToThisRun pins that
+// enabling auto-grow at launch reaches the run's supervisor: the plan carries the
+// switch for the session that accepted it, without waiting for the next launch.
+func TestPlanReconfigStageAppliesAnAcceptedAutogrowEnableToThisRun(t *testing.T) {
+	// Pin the host RAM the enable offer derives the ceiling from.
+	t.Cleanup(hostfigures.OverrideTotalMemoryGiBForTest(func() int { return 16 }))
+	configpathstest.WithMockConfigPaths(t)
+	withoutMemoryEnv(t)
+	t.Setenv("AGENTS_SANDBOX_MEMORY_AUTOGROW_MAX", "")
+	t.Setenv("AGENTS_SANDBOX_MEMORY_AUTOGROW_ENABLED", "")
+	handle := &msbtest.MockSandboxHandle{
+		Name_:      "vm",
+		Status_:    msb.SandboxStatusRunning,
+		ConnectSb:  &msbtest.MockSandbox{},
+		Cfg:        &msb.SandboxConfig{MemoryMiB: 4096, MaxMemoryMiB: 16384},
+		LogsResult: []msb.LogEntry{memoryRaiseLogEntry(time.Now().Add(-time.Hour))},
+	}
+	client := &msbtest.MockMsbClient{GetSandboxFn: func(context.Context, string) (msb.SandboxHandle, error) {
+		return handle, nil
+	}}
+	msbtest.WithMsbMock(t, client)
+	provisionHostConfig := false
+	opts := options.RunOptions{
+		Agent: "opencode", Memory: "4G", ProvisionHostConfig: &provisionHostConfig,
+	}
+	session := sessionIdentity{key: testVMKey(), agent: opencodeResolved(t)}
+	ui := &termiotest.Mock{
+		IsInteractiveResult: true,
+		// Decline the memory raise so the enable offer is the one answered.
+		SelectFn:      func(string, []termio.Choice, string) (string, error) { return "keep", nil },
+		ConfirmResult: true,
+	}
+	home := preparedHome{
+		client:     client,
+		volumes:    volume.NewManager(docker.Get()),
+		homeVolume: "vol",
+		homeState:  state.HomeState{HomeVolume: "vol"},
+	}
+
+	plan, err := planReconfigStage(
+		context.Background(), configpaths.Get(), session, image.ImageInfo{}, home, false, opts, ui,
+	)
+	if err != nil {
+		t.Fatalf("planReconfigStage: %v", err)
+	}
+	if !plan.limits.autogrowEnabled {
+		t.Error("plan auto-grow enabled = false, want the accepted enable offer applied to this run")
+	}
+	if value, ok := viperconfig.SettingValue(
+		configpaths.Get(), session.key.Slug, "memory-autogrow.enabled",
+	); !ok || value != true {
+		t.Errorf("memory-autogrow.enabled = %v (found %v), want true", value, ok)
 	}
 }
 

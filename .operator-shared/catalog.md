@@ -161,8 +161,8 @@
 #### `specs/resources/` - Resource-limit detection and proposal
 
 - `specs/resources/`
-  - Description: `resource-limit-proposal.md` — detecting a project-VM memory-OOM or full-disk limit hit and proposing a raise.
-  - Read If: Working on the OOM/disk limit-hit detector or raise proposal, the `pressure`/`resourceproposal` packages, the `msb.Sandbox.Metrics`/`Logs` seam, persistence of `memory`/`disk-size`/`workspace-quota`/`tmp-size`, the live root-disk grow, or the automatic terminal reset after an attach.
+  - Description: Resource contracts: `resource-limit-proposal.md` — detecting a project-VM memory-OOM or full-disk limit hit and proposing a raise; `memory-autogrow.md` — the opt-in mid-session memory supervisor, its ceiling and host budget, and the enable/make-permanent offers.
+  - Read If: Working on the OOM/disk limit-hit detector or raise proposal, the `pressure`/`resourceproposal` packages, the `msb.Sandbox.Metrics`/`Logs` seam, persistence of `memory`/`disk-size`/`workspace-quota`/`tmp-size`, the live root-disk grow, or the automatic terminal reset after an attach; or mid-session memory auto-grow, the `memory-autogrow.enabled`/`memory-autogrow.max` keys, the derived auto-grow ceiling, the growth step and host-reserve guard, or a VM whose memory grew without the config changing.
 
 #### `specs/runner-image/` - Runner image build, composition, PATH, CA trust
 
@@ -229,6 +229,9 @@
 - `plans/2026-12-09-strict-transfer-slice-c.md`
   - Description: TDD plan for Slice C of #849: the opencode2 policy table, the pinned models.dev catalogue, the user-authorized path tier, the strict seed and write-back wiring (O1/O2/G4/D8/D9), and the per-run unsupported-harness report.
   - Read If: Executing or resuming the strict transfer enablement; changing the transfer walker in `internal/sandbox/readback`, `internal/modelsdev`, `internal/learnpatterns`, `learn.safe-key-patterns`, `configmerge.BuildLayers`, or the seed/write-back callers; or deciding how a path refusal is declared or a write-back provider consent is granted.
+- `plans/2026-12-09-memory-autogrow.md`
+  - Description: TDD plan for #965's opt-in mid-session memory supervisor — the conjunctive growth predicate, the shared live-resize applier, the `SandboxResizer` role, the `autogrow` policy unit (ceiling, 5% step, host guard), attach and serve-only wiring, and the enable/make-permanent/explicit-ceiling offers.
+  - Read If: Executing or resuming the memory auto-grow work; changing the growth threshold/step, the auto-grow ceiling, the supervisor's teardown or host guard, or the post-session enable and permanence offers.
 
 ### `research/` - Findings on external tools and services
 

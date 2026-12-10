@@ -8,6 +8,8 @@ import (
 	"strings"
 	"testing"
 
+	"go.yaml.in/yaml/v4"
+
 	"github.com/inoio/agents-sandbox/internal/configpaths"
 	"github.com/inoio/agents-sandbox/internal/configpaths/configpathstest"
 	"github.com/inoio/agents-sandbox/internal/projecttrust"
@@ -507,6 +509,37 @@ func TestPersistSettingOverwritesDifferentlyCasedOwnerKey(t *testing.T) {
 	}
 }
 
+// TestPersistSettingWritesBool pins that the write path carries a non-string
+// value: a bool setting is stored as a YAML boolean, not a quoted string.
+func TestPersistSettingWritesBool(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	testutil.UnsetEnv(t, "AGENTS_SANDBOX_MEMORY_AUTOGROW_ENABLED")
+	cp := configpaths.Get()
+
+	dir, err := PersistSetting(cp, testSlug, testCheckoutSlug, "memory-autogrow.enabled", true, false)
+	if err != nil {
+		t.Fatalf("PersistSetting: %v", err)
+	}
+	if dir != cp.UserSlugConfigDir(testSlug) {
+		t.Errorf("dir = %q; want the per-slug user config dir %q", dir, cp.UserSlugConfigDir(testSlug))
+	}
+	data, err := os.ReadFile(filepath.Join(dir, "config.yaml"))
+	if err != nil {
+		t.Fatalf("read config: %v", err)
+	}
+	var parsed map[string]any
+	if err := yaml.Unmarshal(data, &parsed); err != nil {
+		t.Fatalf("parse config: %v", err)
+	}
+	autogrow, ok := parsed["memory-autogrow"].(map[string]any)
+	if !ok {
+		t.Fatalf("memory-autogrow is %T, want a mapping", parsed["memory-autogrow"])
+	}
+	if enabled, ok := autogrow["enabled"].(bool); !ok || !enabled {
+		t.Errorf("memory-autogrow.enabled = %v (%T), want the boolean true", autogrow["enabled"], autogrow["enabled"])
+	}
+}
+
 // TestPersistSettingDefaultsToUserSlugLayer pins that with no file layer owning
 // memory the raise is written to the per-project user config.
 func TestPersistSettingDefaultsToUserSlugLayer(t *testing.T) {
@@ -748,9 +781,9 @@ func TestRequireWritableConfigDir(t *testing.T) {
 // rather than written into the process working directory (the mutation-sweep
 // residue).
 func TestPersistSettingRejectsAnUnresolvedConfigDir(t *testing.T) {
-	for _, tc := range []struct{ name, slugDir string }{
-		{"empty", ""},
-		{"relative", "widget-bbb"},
+	for _, tc := range []struct{ name, slugDir, wantErr string }{
+		{"empty", "", "config dir is empty"},
+		{"relative", "widget-bbb", "neither absolute nor the project config dir"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			// Pin the CWD so a write made with the guard removed lands in a temp
@@ -758,10 +791,14 @@ func TestPersistSettingRejectsAnUnresolvedConfigDir(t *testing.T) {
 			t.Chdir(t.TempDir())
 			testutil.UnsetEnv(t, "AGENTS_SANDBOX_MEMORY")
 
-			if _, err := PersistSetting(
+			_, err := PersistSetting(
 				unresolvableConfigPaths{slugDir: tc.slugDir}, testSlug, testCheckoutSlug, memoryKey, "8192M", false,
-			); err == nil {
+			)
+			if err == nil {
 				t.Fatal("PersistSetting with an unresolved config dir = nil error, want a rejection")
+			}
+			if !strings.Contains(err.Error(), tc.wantErr) {
+				t.Errorf("PersistSetting error = %v, want the unresolved-dir rejection %q", err, tc.wantErr)
 			}
 		})
 	}

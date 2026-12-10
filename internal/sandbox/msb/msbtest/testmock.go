@@ -683,9 +683,12 @@ type MockSandbox struct {
 
 	// Metrics and Logs back the seam's resource-pressure reads.
 	MetricsResult *msb.Metrics
-	MetricsErr    error
-	LogsResult    []msb.LogEntry
-	LogsErr       error
+	// MetricsFn, when set, supplies the metrics read instead of MetricsResult,
+	// so a test can model a limit that changes between reads.
+	MetricsFn  func(ctx context.Context) (*msb.Metrics, error)
+	MetricsErr error
+	LogsResult []msb.LogEntry
+	LogsErr    error
 	// LogsOptions records every LogQuery passed to Logs.
 	LogsOptions []msb.LogQuery
 
@@ -821,7 +824,10 @@ func (m *MockSandbox) Destroy(_ context.Context, _ msb.LifecycleOptions) error {
 func (m *MockSandbox) DidDestroy() bool { return m.Destroyed }
 func (m *MockSandbox) Close() error     { return m.CloseErr }
 
-func (m *MockSandbox) Metrics(_ context.Context) (*msb.Metrics, error) {
+func (m *MockSandbox) Metrics(ctx context.Context) (*msb.Metrics, error) {
+	if m.MetricsFn != nil {
+		return m.MetricsFn(ctx)
+	}
 	return m.MetricsResult, m.MetricsErr
 }
 

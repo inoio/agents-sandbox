@@ -14,6 +14,7 @@ import (
 	"github.com/inoio/agents-sandbox/internal/agent"
 	"github.com/inoio/agents-sandbox/internal/configpaths"
 	"github.com/inoio/agents-sandbox/internal/notify"
+	"github.com/inoio/agents-sandbox/internal/sandbox/autogrow"
 	"github.com/inoio/agents-sandbox/internal/sandbox/channel"
 	"github.com/inoio/agents-sandbox/internal/sandbox/guest"
 	"github.com/inoio/agents-sandbox/internal/sandbox/learn"
@@ -25,6 +26,7 @@ import (
 	"github.com/inoio/agents-sandbox/internal/sandbox/ports"
 	"github.com/inoio/agents-sandbox/internal/sandbox/prepare"
 	"github.com/inoio/agents-sandbox/internal/sandbox/pressure"
+	"github.com/inoio/agents-sandbox/internal/sandbox/resourceproposal"
 	"github.com/inoio/agents-sandbox/internal/sandbox/state"
 	sandbox "github.com/inoio/agents-sandbox/internal/sandbox/vm"
 	"github.com/inoio/agents-sandbox/internal/termio"
@@ -43,6 +45,37 @@ type preparedSandbox interface {
 	HomeVolume() string
 	ImageDigest() string
 	AppliedLimits() prepare.AppliedLimits
+	Resizer() msb.SandboxResizer
+	BootMaxMemoryMiB() uint32
+	OfferBootMaxMemoryMiB() uint32
+}
+
+// resourceSupervision carries the live-resize driver and the VM's creation-time
+// memory ceiling the attach's auto-grow supervisor uses, plus the ceiling a
+// repair offer may suggest. The offer ceiling can be higher than the live VM's
+// maximum on a kept VM: after a host RAM increase it may suggest a raise that
+// the next launch's recreate would honour.
+type resourceSupervision struct {
+	Resizer         msb.SandboxResizer
+	BootMaxMiB      uint32
+	OfferBootMaxMiB uint32
+}
+
+// offerBootMaxMiB is the boot maximum the post-attach repair offer caps a
+// suggested raise at. Both ceilings come from the prepared session, and its
+// offer maximum is never below its boot maximum.
+func (s resourceSupervision) offerBootMaxMiB() uint32 {
+	return s.OfferBootMaxMiB
+}
+
+// supervisionFor reads the live-resize driver and the two memory ceilings off
+// the prepared session.
+func supervisionFor(ses preparedSandbox) resourceSupervision {
+	return resourceSupervision{
+		Resizer:         ses.Resizer(),
+		BootMaxMiB:      ses.BootMaxMemoryMiB(),
+		OfferBootMaxMiB: ses.OfferBootMaxMemoryMiB(),
+	}
 }
 
 // prepareSandbox is a test seam swapped in tests to avoid real VM setup.
@@ -61,6 +94,8 @@ func applyAppliedLimits(ses preparedSandbox, opts options.RunOptions) options.Ru
 	opts.DiskSize = applied.DiskSize
 	opts.WorkspaceQuota = applied.WorkspaceQuota
 	opts.TmpSize = applied.TmpSize
+	opts.MemoryAutogrowEnabled = applied.AutogrowEnabled
+	opts.MemoryAutogrowMax = applied.AutogrowMax
 	return opts
 }
 
@@ -227,12 +262,17 @@ func serveOnlyMessage(a agent.Resolved, port string, deferred bool, stdinWatched
 // runServeOnly prints the connect message and keeps the VM alive, blocking
 // until ctx is done (CTRL-D or SIGINT), without attaching an in-VM TUI. It
 // holds the VM via the activity keeper so the msb idle timeout does not stop it
-// while serving.
+// while serving. The memory supervisor and pressure watcher sample for the whole
+// serve, and the end-of-serve scan offers a raise for a logged OOM and
+// permanence for a confirmed growth.
 func runServeOnly(
 	ctx context.Context,
 	a agent.Resolved,
+	k state.Key,
 	sb msb.Sandbox,
-	ui termio.Logger,
+	opts options.RunOptions,
+	supervision resourceSupervision,
+	ui termio.UI,
 	hostPort int,
 	idleTimeout time.Duration,
 	stdinWatched bool,
@@ -246,7 +286,35 @@ func runServeOnly(
 			ui.Verbosef("vm keepalive touch failed: %v", err)
 		}
 	}()
+
+	// A serve holds the VM with no attach, so the supervisor and the pressure
+	// watcher sample for the whole serve exactly as the attach path does.
+	supervisor := autogrow.Start(ctx, supervision.Resizer, supervisorConfig(opts, supervision.BootMaxMiB, sb))
+	stopPressure := startPressureWatcher(ctx, sb, pressure.DefaultThreshold(), supervisor.Observe)
 	<-ctx.Done()
+
+	// Stop sampling and read the summary while the VM is still alive and before
+	// the lease is released and the VM reaped.
+	_, outcome := stopSupervision(stopPressure, supervisor, ui)
+	// Hand the terminal back after supervision (which reads no stdin) and before
+	// the end-of-serve scan offers a raise: the CLI's stdin watcher and signal
+	// handler must not compete with a prompt.
+	releaseServeOnlyTerminal(ctx)
+	// The serve ends by cancelling ctx, so the scan must not inherit that
+	// cancellation: it still reads the running VM's log and metrics. Its own
+	// timeout keeps a wedged read escapable without a second interrupt.
+	scanCtx, cancelScan := context.WithTimeout(context.WithoutCancel(ctx), postSessionScanTimeout)
+	defer cancelScan()
+	// The serve observed no headroom trip to attribute, so the zero summary and
+	// the OOM-only mode make the scan offer only from a logged OOM.
+	var scanSummary pressureSummary
+	_, repairPersisted, ceilingAnswered := offerMemoryRaiseAfterAttach(
+		scanCtx, k, sb, scanSummary, supervision.offerBootMaxMiB(), supervision.BootMaxMiB, true, opts, ui,
+	)
+	if outcome.GrownToMiB > 0 && !repairPersisted && !ceilingAnswered {
+		// gomutants:disable-next-line CONDITIONALS_BOUNDARY reason="at GrownToMiB == 0 OfferPermanentRaise(0) returns without writing or confirming, the same as skipping it, so > and >= agree"
+		resourceproposal.OfferPermanentRaise(k, outcome.GrownToMiB, opts, configpaths.Get(), ui)
+	}
 	return ctx.Err()
 }
 
@@ -315,6 +383,7 @@ func Run(ctx context.Context, opts options.RunOptions, mode options.Mode, ui ter
 	defer stopHostOpener()
 
 	if opts.ServeOnly {
+		supervision := supervisionFor(ses)
 		return runServeOnlySession(
 			ctx,
 			a,
@@ -326,6 +395,8 @@ func Run(ctx context.Context, opts options.RunOptions, mode options.Mode, ui ter
 			effectiveIdleTimeout(opts.IdleTimeout),
 			ses.ServePortDeferred(),
 			opts.ServeOnlyStdinWatched,
+			opts,
+			supervision,
 		)
 	}
 
@@ -340,7 +411,10 @@ func Run(ctx context.Context, opts options.RunOptions, mode options.Mode, ui ter
 	// merge.
 	guard := guardLearnTeardown(ctx, learnRun, ui)
 	defer guard.close()
-	attachErr := runGuardedAttach(ctx, guard, k, sb, ses.GuestCWD(), ses.ImageDigest(), ui, opts, "-l", "-c", setup)
+	supervision := supervisionFor(ses)
+	attachErr := runGuardedAttach(
+		ctx, guard, k, sb, ses.GuestCWD(), ses.ImageDigest(), ui, supervision, opts, "-l", "-c", setup,
+	)
 
 	if learnRun != nil {
 		finishLearnAfterRun(ctx, learnRun, learn.FinishInput{
@@ -469,8 +543,8 @@ func serveOnlyShouldReap(sessionErr error) bool {
 }
 
 // runServeOnlySession supplies the serve-only payload around the shared client
-// session lifecycle: hold the VM (Touch keepalive) until ctx is done, then
-// report a clean exit.
+// session lifecycle: hold the VM (Touch keepalive) until ctx is done, supervise
+// its memory and scan its OOM log, then report a clean exit.
 //
 // A deferred keep has no reachable serve binding, so nothing is served: it
 // reports the unreachability and returns without taking a client lease or
@@ -489,6 +563,8 @@ func runServeOnlySession(
 	idleTimeout time.Duration,
 	deferred bool,
 	stdinWatched bool,
+	opts options.RunOptions,
+	supervision resourceSupervision,
 ) error {
 	if deferred {
 		ui.Warnf("%s", serveOnlyMessage(a, strconv.Itoa(hostPort), true, stdinWatched))
@@ -504,7 +580,9 @@ func runServeOnlySession(
 		serveOnlyShouldReap,
 		a,
 		func(a agent.Resolved) error {
-			return runServeOnly(ctx, a, sb, ui, hostPort, idleTimeout, stdinWatched)
+			return runServeOnly(
+				ctx, a, k, sb, opts, supervision, ui, hostPort, idleTimeout, stdinWatched,
+			)
 		},
 	)
 	if !serveOnlyShouldReap(sessionErr) {
@@ -542,7 +620,8 @@ func Shell(ctx context.Context, opts options.RunOptions, mode options.Mode, ui t
 	stopHostOpener := startHostOpener(ctx, ses, opts.OpenLinks, ui)
 	defer stopHostOpener()
 
-	return runAttach(ctx, ses.Key(), sb, ses.GuestCWD(), ses.ImageDigest(), ui, opts, "-l")
+	supervision := supervisionFor(ses)
+	return runAttach(ctx, ses.Key(), sb, ses.GuestCWD(), ses.ImageDigest(), ui, supervision, opts, "-l")
 }
 
 func finalizeRun(attachErr error, exitCode int) error {
@@ -569,10 +648,11 @@ func runAttach(
 	sb msb.Sandbox,
 	guestCWD, imageDigest string,
 	ui termio.UI,
+	supervision resourceSupervision,
 	opts options.RunOptions,
 	shellArgs ...string,
 ) error {
-	return runGuardedAttach(ctx, nil, k, sb, guestCWD, imageDigest, ui, opts, shellArgs...)
+	return runGuardedAttach(ctx, nil, k, sb, guestCWD, imageDigest, ui, supervision, opts, shellArgs...)
 }
 
 // runGuardedAttach is runAttach with an interrupt guard that holds from the end
@@ -584,6 +664,7 @@ func runGuardedAttach(
 	sb msb.Sandbox,
 	guestCWD, imageDigest string,
 	ui termio.UI,
+	supervision resourceSupervision,
 	opts options.RunOptions,
 	shellArgs ...string,
 ) error {
@@ -597,7 +678,12 @@ func runGuardedAttach(
 		alwaysReap,
 		opts.ResolvedAgent,
 		func(agent.Resolved) error {
-			stopPressure := startPressureWatcher(ctx, sb, pressure.DefaultThreshold())
+			// Start the supervisor before the watcher subscribes, and stop it
+			// after the watcher is drained, so no sample reaches a stopped
+			// loop. The supervisor never prompts while the attach owns the
+			// terminal; its outcome is logged at verbose level below.
+			supervisor := autogrow.Start(ctx, supervision.Resizer, supervisorConfig(opts, supervision.BootMaxMiB, sb))
+			stopPressure := startPressureWatcher(ctx, sb, pressure.DefaultThreshold(), supervisor.Observe)
 			attachReq := msb.AttachRequest{Cwd: guestCWD}
 			if opts.Root {
 				attachReq.User = guest.RootUser
@@ -617,17 +703,25 @@ func runGuardedAttach(
 			}
 			// Stop sampling and read the summary while the VM is still alive
 			// and before the lease is released and the VM reaped.
-			summary := stopPressure()
-			if summary.ReadErr != nil {
-				ui.Verbosef("pressure watcher: metrics read failed: %v", summary.ReadErr)
-			}
+			summary, outcome := stopSupervision(stopPressure, supervisor, ui)
 			ui.Verbosef(
 				"memory pressure during attach: min headroom fraction %.2f, tripped %v",
 				summary.MinHeadroomFraction,
 				summary.Tripped,
 			)
+			var repairPersisted, ceilingAnswered bool
 			if endedAbnormally && !interrupted {
-				offerMemoryRaiseAfterAttach(ctx, k, sb, summary, opts, guard.promptingUI(ui))
+				_, repairPersisted, ceilingAnswered = offerMemoryRaiseAfterAttach(
+					ctx,
+					k,
+					sb,
+					summary,
+					supervision.offerBootMaxMiB(),
+					supervision.BootMaxMiB,
+					false,
+					opts,
+					guard.promptingUI(ui),
+				)
 			} else {
 				ui.Verbosef(
 					"no in-session memory-raise offer: abnormal end %v, interrupted %v, exit code %d",
@@ -636,6 +730,19 @@ func runGuardedAttach(
 			}
 			if !interrupted {
 				offerDiskRaiseAfterAttach(ctx, k, sb, opts, guard.promptingUI(ui))
+				// A repair offer that persisted a raise already keeps the
+				// session's new limit for a later run; when it persisted
+				// nothing, keep a growth the supervisor confirmed by writing the
+				// grown value as the memory setting. persisted covers a ceiling
+				// raise too: it returns no memory setting but still wrote one.
+				// An answered explicit-ceiling offer already decided this
+				// session's memory question, so it suppresses the permanence
+				// prompt even when it persisted nothing (a decline).
+				if outcome.GrownToMiB > 0 && !repairPersisted && !ceilingAnswered {
+					resourceproposal.OfferPermanentRaise(
+						k, outcome.GrownToMiB, opts, configpaths.Get(), guard.promptingUI(ui),
+					)
+				}
 			}
 			if attachErr != nil && !interrupted && vmStoppedDuringAttach(ctx, k) {
 				ui.Verbosef("the attach ended with: %v", attachErr)
@@ -644,6 +751,63 @@ func runGuardedAttach(
 			return finalizeRun(attachErr, exitCode)
 		},
 	)
+}
+
+// stopSupervision stops the pressure watcher and the supervisor, logs what the
+// supervisor did and any watcher read error, and returns the summary. It is
+// shared by the attach and serve-only lifetimes so they stop and summarise the
+// same way; the caller runs it while the VM is still alive and before the lease
+// is released and the VM reaped.
+func stopSupervision(
+	stopPressure func() pressureSummary,
+	supervisor *autogrow.Supervisor,
+	ui termio.Logger,
+) (pressureSummary, autogrow.Outcome) {
+	summary := stopPressure()
+	outcome := supervisor.Stop()
+	logSupervisorOutcome(outcome, ui)
+	if summary.ReadErr != nil {
+		ui.Verbosef("pressure watcher: metrics read failed: %v", summary.ReadErr)
+	}
+	return summary, outcome
+}
+
+// logSupervisorOutcome reports what the memory supervisor did at verbose level,
+// outside the attach's terminal ownership: each confirmed step, whether the host
+// guard applied or skipped a step, whether a step was skipped for an unconfirmed
+// live limit, and the stop reason. A skip does not end supervision, so it is
+// reported independently of the stop reason. The ceiling
+// stop without growth states the ceiling only, since the live limit can sit
+// above it; a ceiling reached by growing names the grown-to value too.
+func logSupervisorOutcome(outcome autogrow.Outcome, ui termio.Logger) {
+	for _, step := range outcome.Steps {
+		ui.Verbosef("memory auto-grow: %d MiB to %d MiB", step.FromMiB, step.ToMiB)
+	}
+	if outcome.HostUnknown {
+		ui.Verbosef("memory auto-grow: host memory availability was unknown, so the host guard was not applied")
+	}
+	if outcome.SkippedByHost {
+		ui.Verbosef("memory auto-grow skipped a step: the host had no room to grow")
+	}
+	if outcome.SkippedUnknownLimit {
+		ui.Verbosef("memory auto-grow skipped a step: the live memory limit could not be confirmed")
+	}
+	switch {
+	case outcome.Err != nil:
+		ui.Verbosef("memory auto-grow stopped on error: %v", outcome.Err)
+	case outcome.Unconfirmed:
+		ui.Verbosef("memory auto-grow stopped with an unconfirmed step")
+	case outcome.AtCeiling && outcome.GrownToMiB == 0:
+		ui.Verbosef(
+			"memory auto-grow stopped at the ceiling: the memory limit is already at or above the %d MiB ceiling",
+			outcome.CeilingMiB,
+		)
+	case outcome.AtCeiling:
+		ui.Verbosef(
+			"memory auto-grow stopped at the ceiling: grew to %d MiB of %d MiB",
+			outcome.GrownToMiB, outcome.CeilingMiB,
+		)
+	}
 }
 
 // attachUntilSignal runs the attach with SIGINT/SIGTERM canceling it, so a

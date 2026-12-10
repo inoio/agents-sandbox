@@ -2,13 +2,12 @@ package vm
 
 import (
 	"context"
-	"errors"
 	"fmt"
-	"strings"
 	"time"
 
 	"github.com/inoio/agents-sandbox/internal/sandbox/msb"
 	"github.com/inoio/agents-sandbox/internal/sandbox/options"
+	"github.com/inoio/agents-sandbox/internal/sandbox/resize"
 	"github.com/inoio/agents-sandbox/internal/termio"
 )
 
@@ -46,7 +45,7 @@ func reconcileResourceConfig(
 	mo := buildModifyOptions(cfg, opts, ui)
 	memoryRequested := opts.Memory != ""
 	if stagedModification(mo) {
-		if err := applyLiveResourceChange(ctx, handle, mo); err != nil {
+		if _, err := resize.ApplyLiveChange(ctx, handle, mo, resizeConvergeTimeout); err != nil {
 			return err
 		}
 	}
@@ -63,40 +62,6 @@ func stagedModification(mo msb.ModifyOptions) bool {
 	return mo.CPUs != 0 || mo.MemoryMiB != 0 || mo.RootDiskSizeMiB != 0
 }
 
-// applyLiveResourceChange stages mo with NoRestart and waits on the accepted
-// resize operations, reporting any resource that did not apply.
-func applyLiveResourceChange(
-	ctx context.Context,
-	handle msb.SandboxHandle,
-	mo msb.ModifyOptions,
-) error {
-	mo.Policy = msb.ModificationPolicyNoRestart
-	result, err := handle.ModifyWithResizeTracking(ctx, mo)
-	if err != nil {
-		return fmt.Errorf("modify VM resources: %w", err)
-	}
-	if result != nil && result.Plan != nil && len(result.Plan.Conflicts) > 0 {
-		return fmt.Errorf("resource change not applied: %s", summarizeConflicts(result.Plan.Conflicts))
-	}
-	if result == nil || len(result.Operations) == 0 {
-		return nil
-	}
-	statuses, waitErr := handle.WaitForResizeOperations(ctx, result.Operations, resizeConvergeTimeout)
-	if waitErr != nil {
-		var waitFailure *msb.ResizeWaitError
-		switch {
-		case errors.As(waitErr, &waitFailure):
-			return fmt.Errorf("could not confirm the live resource change: %s", waitFailure.Reason)
-		case !errors.Is(waitErr, msb.ErrResizeTimeout):
-			return fmt.Errorf("wait for the live resource change: %w", waitErr)
-		}
-	}
-	if unconfirmed := unconfirmedResizes(result.Operations, statuses); len(unconfirmed) > 0 {
-		return fmt.Errorf("live resource change did not converge: %s", strings.Join(unconfirmed, "; "))
-	}
-	return nil
-}
-
 // confirmRecordedMemory confirms a memory request that staged no change by
 // reading the runtime's latest recorded resize operation for memory. A memory
 // operation is identified by either its status resource or its requested target,
@@ -109,8 +74,9 @@ func applyLiveResourceChange(
 // ("empty means no recorded request"); if the runtime pruned an
 // accepted-but-unconverged operation's history without a restart, the read would
 // be empty and the request treated as confirmed — a narrow, accepted residual.
-// Observation is deliberately not read here, consistent with unconfirmedResizes:
-// the wait path already surfaces unsupported observation as a ResizeWaitError.
+// Observation is deliberately not read here, consistent with the shared
+// applier's unconfirmed-resize check: the wait path already surfaces
+// unsupported observation as a ResizeWaitError.
 // The read runs under the same convergence deadline as the wait, so a stalled
 // read cannot block the launch past resizeConvergeTimeout.
 func confirmRecordedMemory(ctx context.Context, handle msb.SandboxHandle) error {
@@ -138,32 +104,6 @@ func confirmRecordedMemory(ctx context.Context, handle msb.SandboxHandle) error 
 		return fmt.Errorf("live resource change did not converge: memory is %s", nonAppliedState)
 	}
 	return nil
-}
-
-// unconfirmedResizes names each accepted operation whose observed state is not
-// applied. It iterates the operations, not the statuses, so a resource the wait
-// never read (a timeout before its first read) is reported rather than silently
-// dropped.
-func unconfirmedResizes(operations []msb.ResizeOperation, statuses []msb.ResizeStatus) []string {
-	observed := make(map[msb.ResizeResource]msb.ResizeConvergence, len(statuses))
-	for _, status := range statuses {
-		observed[status.Resource] = status.State
-	}
-	var out []string
-	for _, operation := range operations {
-		resource := operation.Status.Resource
-		state, read := observed[resource]
-		// An unread resource's state is the zero value, which is never applied,
-		// so only the applied state short-circuits.
-		if state == msb.ResizeConvergenceApplied {
-			continue
-		}
-		if !read {
-			state = "not reported"
-		}
-		out = append(out, fmt.Sprintf("%s is %s", resource, state))
-	}
-	return out
 }
 
 // buildModifyOptions derives the live resource change for opts against the boot
@@ -198,12 +138,4 @@ func buildModifyOptions(cfg *msb.SandboxConfig, opts options.RunOptions, ui term
 		mo.RootDiskSizeMiB = want
 	}
 	return mo
-}
-
-func summarizeConflicts(cs []msb.ModificationConflict) string {
-	b := make([]string, len(cs))
-	for i, c := range cs {
-		b[i] = c.Field + ": " + c.Message
-	}
-	return strings.Join(b, "; ")
 }

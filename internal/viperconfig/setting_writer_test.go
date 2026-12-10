@@ -9,6 +9,7 @@ import (
 
 	"go.yaml.in/yaml/v4"
 
+	"github.com/inoio/agents-sandbox/internal/configdecode"
 	"github.com/inoio/agents-sandbox/internal/configpaths"
 	"github.com/inoio/agents-sandbox/internal/configpaths/configpathstest"
 	"github.com/inoio/agents-sandbox/internal/homeconfig"
@@ -206,6 +207,187 @@ func TestLayerSettingOwnerNestedKey(t *testing.T) {
 	}
 }
 
+// TestLayerSettingOwnerLiteralDottedKey pins that a literal dotted key resolves
+// like the nested mapping viper reads it as, so an accepted raise is written to
+// the layer that actually owns the effective value.
+func TestLayerSettingOwnerLiteralDottedKey(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	cp := configpaths.Get()
+	testutil.WriteFile(t, cp.UserConfigDir(), "config.yaml", "memory-autogrow.max: 12G\n")
+
+	dir, ok := LayerSettingOwner(configpaths.Get(), "", "memory-autogrow.max")
+	if !ok {
+		t.Fatal("LayerSettingOwner reported no owner for a literal dotted key")
+	}
+	if dir != cp.UserConfigDir() {
+		t.Errorf("dir = %q, want %q", dir, cp.UserConfigDir())
+	}
+	value, ok := SettingValue(configpaths.Get(), "", "memory-autogrow.max")
+	if !ok || value != "12G" {
+		t.Errorf("SettingValue(memory-autogrow.max) = %v, %v; want 12G", value, ok)
+	}
+}
+
+// TestLayerSettingOwnerKeepsANilPlaceholder pins that a bare `memory:` (an
+// explicit null placeholder) still counts as the layer setting the key: viper's
+// normalization drops nil values, so the raw decoding is the fallback that keeps
+// an accepted raise from being written into a shadowed lower layer.
+func TestLayerSettingOwnerKeepsANilPlaceholder(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	cp := configpaths.Get()
+	testutil.WriteFile(t, cp.UserConfigDir(), "config.yaml", "memory:\n")
+
+	dir, ok := LayerSettingOwner(configpaths.Get(), "", "memory")
+	if !ok || dir != cp.UserConfigDir() {
+		t.Errorf("LayerSettingOwner = %q, %v; want the layer holding the null placeholder", dir, ok)
+	}
+	value, ok := SettingValue(configpaths.Get(), "", "memory")
+	if !ok || value != nil {
+		t.Errorf("SettingValue(memory) = %v, %v; want the null placeholder", value, ok)
+	}
+}
+
+// TestLayerSettingOwnerFollowsLiteralDottedMergePrecedence pins the mixed-layer
+// rule: a lower layer's literal dotted key shadows a higher layer's nested path
+// in the launcher's viper merge, so the lower layer is the write target. Writing
+// there changes what the next resolution reads back.
+func TestLayerSettingOwnerFollowsLiteralDottedMergePrecedence(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	t.Setenv("AGENTS_SANDBOX_MEMORY_AUTOGROW_MAX", "")
+	t.Setenv("AGENTS_SANDBOX_MEMORY_AUTOGROW_ENABLED", "")
+	cp := configpaths.Get()
+	testutil.WriteFile(t, cp.UserConfigDir(), "config.yaml", "memory-autogrow.max: 4G\n")
+	testutil.WriteFile(t, cp.UserSlugConfigDir(settingSlug), "config.yaml", "memory-autogrow:\n  max: 6G\n")
+
+	dir, ok := LayerSettingOwner(configpaths.Get(), settingSlug, "memory-autogrow.max")
+	if !ok || dir != cp.UserConfigDir() {
+		t.Errorf(
+			"LayerSettingOwner = %q, %v; want the generic user layer whose literal key wins",
+			dir, ok,
+		)
+	}
+	if value, ok := SettingValue(configpaths.Get(), settingSlug, "memory-autogrow.max"); !ok || value != "4G" {
+		t.Errorf("SettingValue = %v, %v; want the effective literal 4G", value, ok)
+	}
+
+	if err := WriteSetting(dir, "memory-autogrow.max", "8G"); err != nil {
+		t.Fatalf("WriteSetting: %v", err)
+	}
+	if value, ok := SettingValue(configpaths.Get(), settingSlug, "memory-autogrow.max"); !ok || value != "8G" {
+		t.Errorf("SettingValue after write = %v, %v; want 8G", value, ok)
+	}
+	resolver, err := NewResolver(nil, configpaths.Get(), settingSlug)
+	if err != nil {
+		t.Fatalf("NewResolver: %v", err)
+	}
+	if resolver.cfg.MemoryAutogrow.Max != "8G" {
+		t.Errorf("resolved memory-autogrow.max = %q, want 8G", resolver.cfg.MemoryAutogrow.Max)
+	}
+}
+
+// TestLayerSettingOwnerKeepsAMappingAgainstAHigherNullLayer pins viper's merge
+// of a null over a mapping: the null does not replace the accumulated mapping,
+// so the mapping keeps its value and provenance and the resolver reads the
+// higher ceiling rather than a lower one.
+func TestLayerSettingOwnerKeepsAMappingAgainstAHigherNullLayer(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	t.Setenv("AGENTS_SANDBOX_MEMORY_AUTOGROW_MAX", "")
+	t.Setenv("AGENTS_SANDBOX_MEMORY_AUTOGROW_ENABLED", "")
+	cp := configpaths.Get()
+	testutil.WriteYAML(t, cp.UserConfigDir(), "config.yaml", map[string]any{
+		"memory-autogrow": map[string]any{"max": "12G"},
+	})
+	testutil.WriteFile(t, cp.ProjectConfigDir(), "config.yaml", "memory-autogrow:\n")
+
+	dir, ok := LayerSettingOwner(configpaths.Get(), settingSlug, "memory-autogrow.max")
+	if !ok || dir != cp.UserConfigDir() {
+		t.Errorf(
+			"LayerSettingOwner = %q, %v; want the generic user layer that holds the mapping",
+			dir, ok,
+		)
+	}
+	if value, ok := SettingValue(configpaths.Get(), settingSlug, "memory-autogrow.max"); !ok || value != "12G" {
+		t.Errorf("SettingValue = %v, %v; want the mapping's 12G kept under the higher null", value, ok)
+	}
+	resolver, err := NewResolver(nil, configpaths.Get(), settingSlug)
+	if err != nil {
+		t.Fatalf("NewResolver: %v", err)
+	}
+	if resolver.cfg.MemoryAutogrow.Max != "12G" {
+		t.Errorf("resolved memory-autogrow.max = %q, want the mapped 12G", resolver.cfg.MemoryAutogrow.Max)
+	}
+}
+
+// TestLayerSettingOwnerPrefersAResolvingNestedValueOverALowerNilLiteral pins
+// that a null placeholder does not shadow a higher nested value viper resolves:
+// the higher layer owns the key, so a write lands where the next launch reads
+// it.
+func TestLayerSettingOwnerPrefersAResolvingNestedValueOverALowerNilLiteral(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	t.Setenv("AGENTS_SANDBOX_MEMORY_AUTOGROW_MAX", "")
+	t.Setenv("AGENTS_SANDBOX_MEMORY_AUTOGROW_ENABLED", "")
+	cp := configpaths.Get()
+	testutil.WriteFile(t, cp.UserConfigDir(), "config.yaml", "memory-autogrow.enabled:\n")
+	testutil.WriteFile(t, cp.UserSlugConfigDir(settingSlug), "config.yaml", "memory-autogrow:\n  enabled: false\n")
+
+	dir, ok := LayerSettingOwner(configpaths.Get(), settingSlug, "memory-autogrow.enabled")
+	if !ok || dir != cp.UserSlugConfigDir(settingSlug) {
+		t.Errorf(
+			"LayerSettingOwner = %q, %v; want the resolving per-slug layer",
+			dir, ok,
+		)
+	}
+	if value, ok := SettingValue(configpaths.Get(), settingSlug, "memory-autogrow.enabled"); !ok || value != false {
+		t.Errorf("SettingValue = %v, %v; want the resolved false", value, ok)
+	}
+
+	if err := WriteSetting(dir, "memory-autogrow.enabled", true); err != nil {
+		t.Fatalf("WriteSetting: %v", err)
+	}
+	resolver, err := NewResolver(nil, configpaths.Get(), settingSlug)
+	if err != nil {
+		t.Fatalf("NewResolver: %v", err)
+	}
+	if !resolver.cfg.MemoryAutogrow.Enabled {
+		t.Error("resolved memory-autogrow.enabled = false; want the accepted enable")
+	}
+}
+
+// TestLayerSettingOwnerFindsALiteralDottedNilPlaceholder pins the raw fallback
+// for an explicit null literal key: the higher per-slug layer owns the switch,
+// so accepting the enable writes over its placeholder rather than into a
+// generic value the null would keep shadowing.
+func TestLayerSettingOwnerFindsALiteralDottedNilPlaceholder(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	t.Setenv("AGENTS_SANDBOX_MEMORY_AUTOGROW_MAX", "")
+	t.Setenv("AGENTS_SANDBOX_MEMORY_AUTOGROW_ENABLED", "")
+	cp := configpaths.Get()
+	testutil.WriteFile(t, cp.UserConfigDir(), "config.yaml", "memory-autogrow.enabled: false\n")
+	testutil.WriteFile(t, cp.UserSlugConfigDir(settingSlug), "config.yaml", "memory-autogrow.enabled:\n")
+
+	dir, ok := LayerSettingOwner(configpaths.Get(), settingSlug, "memory-autogrow.enabled")
+	if !ok || dir != cp.UserSlugConfigDir(settingSlug) {
+		t.Errorf(
+			"LayerSettingOwner = %q, %v; want the per-slug layer holding the null placeholder",
+			dir, ok,
+		)
+	}
+	if value, ok := SettingValue(configpaths.Get(), settingSlug, "memory-autogrow.enabled"); !ok || value != nil {
+		t.Errorf("SettingValue = %v, %v; want the null placeholder", value, ok)
+	}
+
+	if err := WriteSetting(dir, "memory-autogrow.enabled", true); err != nil {
+		t.Fatalf("WriteSetting: %v", err)
+	}
+	resolver, err := NewResolver(nil, configpaths.Get(), settingSlug)
+	if err != nil {
+		t.Fatalf("NewResolver: %v", err)
+	}
+	if !resolver.cfg.MemoryAutogrow.Enabled {
+		t.Error("resolved memory-autogrow.enabled = false; want the accepted enable")
+	}
+}
+
 // TestLayerSettingOwnerMatchesKeyCaseInsensitively pins that the owner scan
 // finds a key however it is spelled, at every level of a dotted key: viper
 // resolves `memory` from a `Memory:` entry and `network.profile` from a
@@ -332,6 +514,27 @@ func TestLayerSettingOwnerSkipsPartiallyParsedLayer(t *testing.T) {
 	}
 }
 
+// TestSettingValueReadsTheOwnerLayer pins that the re-read returns the value of
+// the highest-precedence file layer that sets the key, and reports a missing key
+// as not found rather than a zero value.
+func TestSettingValueReadsTheOwnerLayer(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	cp := configpaths.Get()
+	testutil.WriteYAML(t, cp.UserConfigDir(), "config.yaml", map[string]any{"memory": "8G"})
+	testutil.WriteYAML(t, cp.ProjectConfigDir(), "config.yaml", map[string]any{"memory": "12G"})
+
+	value, ok := SettingValue(configpaths.Get(), settingSlug, "memory")
+	if !ok {
+		t.Fatal("SettingValue reported no value, want the project layer's")
+	}
+	if value != "12G" {
+		t.Errorf("SettingValue(memory) = %v, want 12G", value)
+	}
+	if value, ok := SettingValue(configpaths.Get(), settingSlug, "cpus"); ok {
+		t.Errorf("SettingValue(cpus) = %v, true; want not found", value)
+	}
+}
+
 // TestWriteSettingCreatesConfigFile pins that an empty directory gains a
 // config.yaml the resolver reads back.
 func TestWriteSettingCreatesConfigFile(t *testing.T) {
@@ -411,6 +614,52 @@ func TestWriteSettingReplacesValueUnderExistingKeySpelling(t *testing.T) {
 	}
 	if r.cfg.Memory != "8G" {
 		t.Errorf("resolved Memory = %q, want 8G", r.cfg.Memory)
+	}
+}
+
+// TestWriteSettingReplacesLiteralDottedKey pins that a key stored with a literal
+// dotted name is the entry the edit replaces, as viper resolves it, instead of
+// adding a nested mapping beside it that the literal key would shadow.
+func TestWriteSettingReplacesLiteralDottedKey(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	dir := configpaths.Get().UserConfigDir()
+	testutil.WriteFile(t, dir, "config.yaml", "memory-autogrow.max: 4G # keep me\n")
+
+	if err := WriteSetting(dir, "memory-autogrow.max", "6G"); err != nil {
+		t.Fatalf("WriteSetting: %v", err)
+	}
+
+	got := readTestFile(t, filepath.Join(dir, "config.yaml"))
+	if !strings.Contains(got, "memory-autogrow.max: 6G") {
+		t.Errorf("literal dotted key not replaced:\n%s", got)
+	}
+	if strings.Contains(got, "memory-autogrow:") {
+		t.Errorf("added a nested mapping beside the literal key:\n%s", got)
+	}
+	if !strings.Contains(got, "# keep me") {
+		t.Errorf("comment on the overwritten key lost:\n%s", got)
+	}
+	value, ok := SettingValue(configpaths.Get(), "", "memory-autogrow.max")
+	if !ok || value != "6G" {
+		t.Errorf("SettingValue(memory-autogrow.max) = %v, %v; want 6G", value, ok)
+	}
+}
+
+// TestWriteSettingReplacesPartiallyDottedKey pins that a literal key covering
+// the rest of the path under a real mapping is found too, e.g. `autogrow.max`
+// under `memory-autogrow:`.
+func TestWriteSettingReplacesPartiallyDottedKey(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	dir := configpaths.Get().UserConfigDir()
+	testutil.WriteFile(t, dir, "config.yaml", "memory-autogrow:\n  autogrow.max: 4G\n")
+
+	if err := WriteSetting(dir, "memory-autogrow.autogrow.max", "6G"); err != nil {
+		t.Fatalf("WriteSetting: %v", err)
+	}
+
+	got := readTestFile(t, filepath.Join(dir, "config.yaml"))
+	if want := "memory-autogrow:\n  autogrow.max: 6G\n"; got != want {
+		t.Errorf("config =\n%s\nwant the literal child replaced in place:\n%s", got, want)
 	}
 }
 
@@ -1017,6 +1266,29 @@ func TestWriteSettingOverwritesKeyWhoseNameAppearsAsAValue(t *testing.T) {
 	}
 	if parsed["note"] != "memory" {
 		t.Errorf("note = %v, want memory (unchanged)", parsed["note"])
+	}
+}
+
+// TestWriteSettingAddsAMissingChildBelowAResolvedPrefix pins the creation order
+// of a missing key: only the resolved prefix becomes path tokens and the missing
+// suffix nests below the child, so the file reads back with the key set below
+// the prefix the user already wrote.
+func TestWriteSettingAddsAMissingChildBelowAResolvedPrefix(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	dir := configpaths.Get().UserConfigDir()
+	testutil.WriteFile(t, dir, "config.yaml", "cpus: 2\nmemory-autogrow:\n  enabled: true\n")
+
+	if err := WriteSetting(dir, "memory-autogrow.autogrow.max", "6G"); err != nil {
+		t.Fatalf("WriteSetting: %v", err)
+	}
+
+	got := readTestFile(t, filepath.Join(dir, "config.yaml"))
+	want := "cpus: 2\nmemory-autogrow:\n  enabled: true\n  autogrow:\n    max: 6G\n"
+	if got != want {
+		t.Errorf("config =\n%s\nwant the missing child nested below the resolved prefix:\n%s", got, want)
+	}
+	if value, ok := SettingValue(configpaths.Get(), "", "memory-autogrow.autogrow.max"); !ok || value != "6G" {
+		t.Errorf("SettingValue(memory-autogrow.autogrow.max) = %v, %v; want 6G", value, ok)
 	}
 }
 
@@ -1634,6 +1906,94 @@ func TestLayerSettingOwnerNestedKeyThroughScalar(t *testing.T) {
 
 	if _, ok := LayerSettingOwner(configpaths.Get(), "", "network.profile"); ok {
 		t.Fatal("LayerSettingOwner resolved a key through a scalar")
+	}
+}
+
+// TestWriteSettingAddsANewlineWhenTheEditLeavesTheLastLineOpen pins the
+// terminator the edit appends: a document whose last byte ends a line without a
+// newline parses back into a stream that the edit renders with one.
+func TestWriteSettingAddsANewlineWhenTheEditLeavesTheLastLineOpen(t *testing.T) {
+	tests := []struct {
+		name     string
+		original string
+		key      string
+		want     string
+	}{
+		{
+			name:     "block scalar closing the document",
+			original: "cpus: |\n  2",
+			key:      "memory",
+			want:     "cpus: |-\n  2\nmemory: 6144M\n",
+		},
+		{
+			name:     "multi-line single-quoted value closing the document",
+			original: "cpus: '4\n  2'",
+			key:      "memory",
+			want:     "cpus: '4\n  2'\nmemory: '6144M'\n",
+		},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			configpathstest.WithMockConfigPaths(t)
+			dir := configpaths.Get().UserConfigDir()
+			testutil.WriteFile(t, dir, "config.yaml", tc.original)
+
+			if err := WriteSetting(dir, tc.key, "6144M"); err != nil {
+				t.Fatalf("WriteSetting: %v", err)
+			}
+
+			if got := readTestFile(t, filepath.Join(dir, "config.yaml")); got != tc.want {
+				t.Errorf("config = %q, want %q", got, tc.want)
+			}
+		})
+	}
+}
+
+// TestSettingValueMergesNestedMappingsAcrossLayers pins viper's merge shape: a
+// nested mapping set in two layers merges leaf by leaf, so a key only the lower
+// layer sets resolves to the lower layer while a key both set resolves to the
+// higher one.
+func TestSettingValueMergesNestedMappingsAcrossLayers(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	cp := configpaths.Get()
+	testutil.WriteYAML(t, cp.UserConfigDir(), "config.yaml", map[string]any{
+		"memory-autogrow": map[string]any{"max": "4G", "step": "512M"},
+	})
+	testutil.WriteYAML(t, cp.ProjectConfigDir(), "config.yaml", map[string]any{
+		"memory-autogrow": map[string]any{"max": "8G"},
+	})
+
+	for key, want := range map[string]any{
+		"memory-autogrow.max":  "8G",
+		"memory-autogrow.step": "512M",
+	} {
+		got, ok := SettingValue(configpaths.Get(), settingSlug, key)
+		if !ok || got != want {
+			t.Errorf("SettingValue(%q) = %v, %t; want %v, true", key, got, ok, want)
+		}
+	}
+	if dir, ok := LayerSettingOwner(configpaths.Get(), settingSlug, "memory-autogrow.step"); !ok ||
+		dir != cp.UserConfigDir() {
+		t.Errorf("LayerSettingOwner(memory-autogrow.step) = %q, %t; want the user layer", dir, ok)
+	}
+}
+
+// TestAsSettingMappingConvertsNonStringKeys pins that a YAML mapping with a
+// non-string key, which decodes to map[any]any, reads as a string-keyed
+// mapping so its leaves keep their provenance.
+func TestAsSettingMappingConvertsNonStringKeys(t *testing.T) {
+	values, err := configdecode.Decode(configdecode.FormatYAML, []byte(
+		"memory-autogrow:\n  1: one\n  max: 8G\n"))
+	if err != nil {
+		t.Fatalf("decode: %v", err)
+	}
+	if _, ok := values["memory-autogrow"].(map[any]any); !ok {
+		t.Fatalf("memory-autogrow is %T, want the map[any]any shape", values["memory-autogrow"])
+	}
+
+	mapping, ok := asSettingMapping(values["memory-autogrow"])
+	if !ok || len(mapping) != 2 || mapping["1"] != "one" || mapping["max"] != "8G" {
+		t.Errorf("asSettingMapping = %v, %t; want the keys stringified", mapping, ok)
 	}
 }
 

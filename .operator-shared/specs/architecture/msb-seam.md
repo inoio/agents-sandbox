@@ -44,6 +44,13 @@ Role membership overlaps on purpose (`Shell` in `SandboxExecutor`/`SandboxStream
 in `SandboxResourceControl`/`SandboxObserver`; `Destroy` in `SandboxLifecycleHandle`/`SandboxLifecycle`)
 — Go collapses identical methods in the composite.
 
+**Standalone role.** `SandboxResizer` (`ModifyWithResizeTracking`, `WaitForResizeOperations`) is
+deliberately **not** embedded in `Sandbox`. The mid-session memory supervisor needs only the live
+modify-wait-confirm pair, and narrowing to this role keeps that method set off the wide live
+`Sandbox` composite. `realSandbox` implements it directly against the same delegation seams as the
+persisted handle, so a caller that can resize may name `SandboxResizer` without taking
+`SandboxResourceControl`.
+
 **Consumer narrowing rule.** A signature narrows to a role only where the function's real need *is*
 the role; a function that genuinely spans roles keeps `msb.Sandbox`. The win is per-caller honesty,
 not an all-at-once rewrite, so `vm`/`pruning`/`prepare` may keep the composite.
@@ -68,8 +75,9 @@ provider-owned split avoids an adapter per consumer.
   `DiskCompactionResult`, and the `ModificationPolicy` string enum. The live-resize surface is
   launcher-owned the same way: `SandboxModificationResult`,
   `ResizeOperation`/`ResizeStatus`/`ResizeTarget`, and the `ResizeResource`/`ResizeConvergence` string
-  enums, returned by `SandboxResourceControl.ModifyWithResizeTracking`/`WaitForResizeOperations` and
-  read back by `SandboxResourceControl.ResizeOperations` (the launcher branches on
+  enums, returned by `SandboxResourceControl.ModifyWithResizeTracking`/`WaitForResizeOperations`
+  (and the standalone `SandboxResizer`), and read back by
+  `SandboxResourceControl.ResizeOperations` (the launcher branches on
   `ResizeStatus.Resource`/`.State`, hands the operations back for the bounded wait, and reads the
   recorded operation to confirm a matching-config memory request). `ConfigMounts`/`ConfigPorts` return
   the launcher `MountConfig`/`PortBinding`. Aliases that must stay distinct from an SDK enum keep their

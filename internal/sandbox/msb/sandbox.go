@@ -79,6 +79,18 @@ type SandboxResourceControl interface {
 	Logs(ctx context.Context, query LogQuery) ([]LogEntry, error)
 }
 
+// SandboxResizer applies a modification and waits for the live resizes it
+// accepted. It is the narrow dependency of a caller that only drives live
+// resource convergence, without the rest of SandboxResourceControl.
+type SandboxResizer interface {
+	// ModifyWithResizeTracking has the contract documented on
+	// SandboxResourceControl.
+	ModifyWithResizeTracking(ctx context.Context, opts ModifyOptions) (*SandboxModificationResult, error)
+	// WaitForResizeOperations has the contract documented on
+	// SandboxResourceControl.
+	WaitForResizeOperations(ctx context.Context, ops []ResizeOperation, timeout time.Duration) ([]ResizeStatus, error)
+}
+
 // SandboxHandle is the subset of *msb.Sandbox used by the launcher.
 type SandboxHandle interface {
 	SandboxIdentity
@@ -446,6 +458,33 @@ var (
 // realSandbox adapts *msbSdk.Sandbox to Sandbox.
 type realSandbox struct {
 	sandbox *msbSdk.Sandbox
+}
+
+// sandboxOnlyHandle returns the handle over s with no captured observations.
+// The resize methods read only the resource, so the identity and config fields
+// stay empty.
+func (s realSandbox) sandboxOnlyHandle() realSandboxHandle {
+	//nolint:exhaustruct_v5 // the resize methods read only the resource, never the captured observations
+	return realSandboxHandle{handle: s.sandbox}
+}
+
+// ModifyWithResizeTracking delegates to the handle role so the resize surface
+// keeps one translation, including its timeout and wait-error mapping.
+func (s realSandbox) ModifyWithResizeTracking(
+	ctx context.Context,
+	opts ModifyOptions,
+) (*SandboxModificationResult, error) {
+	return s.sandboxOnlyHandle().ModifyWithResizeTracking(ctx, opts)
+}
+
+// WaitForResizeOperations delegates to the handle role for the same reason as
+// ModifyWithResizeTracking.
+func (s realSandbox) WaitForResizeOperations(
+	ctx context.Context,
+	ops []ResizeOperation,
+	timeout time.Duration,
+) ([]ResizeStatus, error) {
+	return s.sandboxOnlyHandle().WaitForResizeOperations(ctx, ops, timeout)
 }
 
 // realSandboxFilesystem is the SDK filesystem lookup as a seam, so the adapter's

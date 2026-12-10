@@ -37,17 +37,20 @@ import (
 // Session is a prepared, ready-to-attach sandbox: the VM, its name, and
 // the agent attach target.
 type Session struct {
-	sb                msb.Sandbox
-	name              string
-	target            string
-	cwd               string
-	guestCWD          string
-	serveHostPort     int
-	servePortDeferred bool
-	key               state.Key
-	homeVolume        string
-	imageDigest       string
-	appliedLimits     AppliedLimits
+	sb                    msb.Sandbox
+	name                  string
+	target                string
+	cwd                   string
+	guestCWD              string
+	serveHostPort         int
+	servePortDeferred     bool
+	key                   state.Key
+	homeVolume            string
+	imageDigest           string
+	appliedLimits         AppliedLimits
+	resizer               msb.SandboxResizer
+	bootMaxMemoryMiB      uint32
+	offerBootMaxMemoryMiB uint32
 }
 
 // Cleanup releases the sandbox handle. It is safe to call on a nil session.
@@ -61,6 +64,31 @@ func (s *Session) Cleanup() {
 // not created (e.g. --dry-run-vm).
 func (s *Session) Sandbox() msb.Sandbox {
 	return s.sb
+}
+
+// Resizer returns the connected sandbox as a live-resize driver. It is nil when
+// the sandbox cannot drive live resizes, which leaves auto-grow disabled rather
+// than failing the session.
+func (s *Session) Resizer() msb.SandboxResizer {
+	return s.resizer
+}
+
+// BootMaxMemoryMiB returns the live VM's creation-time memory ceiling, which no
+// live resize can exceed: the freshly created VM's maximum when this run created
+// or recreated it, the plan's value for a reused VM, otherwise the host figure a
+// freshly created VM would boot with. A zero plan value means the plan stage
+// learned nothing, not that the maximum is zero.
+func (s *Session) BootMaxMemoryMiB() uint32 {
+	return s.bootMaxMemoryMiB
+}
+
+// OfferBootMaxMemoryMiB returns the ceiling a post-session repair offer may
+// suggest a raise to. It is the VM's live maximum for a VM created or recreated
+// in this run. A kept VM caps at the current host figure instead when that is
+// higher, so after a host RAM increase the offer can suggest a raise the next
+// launch's recreate honours.
+func (s *Session) OfferBootMaxMemoryMiB() uint32 {
+	return s.offerBootMaxMemoryMiB
 }
 
 // Target returns the agent attach target directory.
@@ -109,6 +137,12 @@ type AppliedLimits struct {
 	DiskSize       string
 	WorkspaceQuota string
 	TmpSize        string
+	// AutogrowEnabled is the memory auto-grow switch the run applies, including
+	// an enable accepted while planning.
+	AutogrowEnabled bool
+	// AutogrowMax is the explicit memory-autogrow.max ceiling the run applies,
+	// including a ceiling raise accepted while planning.
+	AutogrowMax string
 }
 
 // AppliedLimits returns the resource limits the run applied.
@@ -123,10 +157,12 @@ func (s *Session) AppliedLimits() AppliedLimits {
 // gate.
 func appliedLimitsOf(limits plannedLimits) AppliedLimits {
 	return AppliedLimits{
-		Memory:         limits.memory,
-		DiskSize:       limits.diskSize,
-		WorkspaceQuota: limits.workspaceQuota,
-		TmpSize:        limits.tmpSize,
+		Memory:          limits.memory,
+		DiskSize:        limits.diskSize,
+		WorkspaceQuota:  limits.workspaceQuota,
+		TmpSize:         limits.tmpSize,
+		AutogrowEnabled: limits.autogrowEnabled,
+		AutogrowMax:     limits.autogrowMax,
 	}
 }
 
@@ -268,7 +304,7 @@ func PrepareSandbox(
 	imageDigest := connectedImageDigest(
 		imageInfo.Digest, home.homeState.ImageDigest, plan.connectedImageRef, boot,
 	)
-	return newSession(sb, session, sandboxTarget, imageDigest, opts, plan), nil
+	return newSession(sb, session, sandboxTarget, imageDigest, opts, plan, boot), nil
 }
 
 // connectedImageDigest returns the runner-image digest the VM this session
@@ -305,19 +341,44 @@ func newSession(
 	sandboxTarget, imageDigest string,
 	opts options.RunOptions,
 	plan reconfigPlan,
+	boot vm.VMBoot,
 ) *Session {
+	resizer, _ := sb.(msb.SandboxResizer)
+	bootMaxMemoryMiB := plan.bootMaxMemoryMiB
+	if boot == vm.VMBootCreated {
+		// gomutants:disable-next-line INTEGER_INCREMENT reason="the created VM maximum is a whole number of GiB (a multiple of 1024 MiB), so >0 and >1 agree on every value"
+		if createdMax := vm.BootMaxMemoryMiB(); createdMax > 0 {
+			bootMaxMemoryMiB = createdMax
+		}
+	}
+	if bootMaxMemoryMiB == 0 {
+		bootMaxMemoryMiB = vm.BootMaxMemoryMiB()
+	}
+	// A kept VM's repair offer may suggest a raise above its creation maximum
+	// when the host has since gained RAM: the next launch's recreate would honour
+	// it. A VM created or recreated in this run is capped at its real maximum.
+	offerBootMaxMemoryMiB := bootMaxMemoryMiB
+	if boot != vm.VMBootCreated {
+		// gomutants:disable-next-line CONDITIONALS_BOUNDARY reason="at equality the branch returns hostMax and the fall-through returns the same offerBootMaxMemoryMiB, so > and >= agree"
+		if hostMax := vm.BootMaxMemoryMiB(); hostMax > offerBootMaxMemoryMiB {
+			offerBootMaxMemoryMiB = hostMax
+		}
+	}
 	return &Session{
-		sb:                sb,
-		name:              vm.ProjectVMName(session.key),
-		target:            sandboxTarget,
-		cwd:               session.cwd,
-		guestCWD:          session.guestCWD,
-		serveHostPort:     opts.ServeHostPort,
-		servePortDeferred: plan.decision.ServePortDeferred,
-		key:               session.key,
-		homeVolume:        plan.homeVolume,
-		imageDigest:       imageDigest,
-		appliedLimits:     appliedLimitsOf(plan.limits),
+		sb:                    sb,
+		name:                  vm.ProjectVMName(session.key),
+		target:                sandboxTarget,
+		cwd:                   session.cwd,
+		guestCWD:              session.guestCWD,
+		serveHostPort:         opts.ServeHostPort,
+		servePortDeferred:     plan.decision.ServePortDeferred,
+		key:                   session.key,
+		homeVolume:            plan.homeVolume,
+		imageDigest:           imageDigest,
+		appliedLimits:         appliedLimitsOf(plan.limits),
+		resizer:               resizer,
+		bootMaxMemoryMiB:      bootMaxMemoryMiB,
+		offerBootMaxMemoryMiB: offerBootMaxMemoryMiB,
 	}
 }
 
@@ -515,22 +576,29 @@ type reconfigPlan struct {
 	// limits are the run's resource limits, including raises accepted while
 	// planning.
 	limits plannedLimits
+	// bootMaxMemoryMiB is the live VM's creation-time memory ceiling (0 when the
+	// plan stage could not read it).
+	bootMaxMemoryMiB uint32
 }
 
 // plannedLimits are the resource-limit settings a run applies.
 type plannedLimits struct {
-	memory         string
-	diskSize       string
-	workspaceQuota string
-	tmpSize        string
+	memory          string
+	diskSize        string
+	workspaceQuota  string
+	tmpSize         string
+	autogrowEnabled bool
+	autogrowMax     string
 }
 
 func plannedLimitsOf(opts options.RunOptions) plannedLimits {
 	return plannedLimits{
-		memory:         opts.Memory,
-		diskSize:       opts.DiskSize,
-		workspaceQuota: opts.WorkspaceQuota,
-		tmpSize:        opts.TmpSize,
+		memory:          opts.Memory,
+		diskSize:        opts.DiskSize,
+		workspaceQuota:  opts.WorkspaceQuota,
+		tmpSize:         opts.TmpSize,
+		autogrowEnabled: opts.MemoryAutogrowEnabled,
+		autogrowMax:     opts.MemoryAutogrowMax,
 	}
 }
 
@@ -539,6 +607,8 @@ func (l plannedLimits) applyTo(opts options.RunOptions) options.RunOptions {
 	opts.DiskSize = l.diskSize
 	opts.WorkspaceQuota = l.workspaceQuota
 	opts.TmpSize = l.tmpSize
+	opts.MemoryAutogrowEnabled = l.autogrowEnabled
+	opts.MemoryAutogrowMax = l.autogrowMax
 	return opts
 }
 
@@ -579,7 +649,7 @@ func planReconfigStage(
 	// prepare skips it: like the deferred home action, a dry run must not
 	// prompt or persist a change.
 	if !skipVM {
-		if raised := detectAndOfferMemoryRaise(
+		raised, enabled, ceiling := detectAndOfferMemoryRaise(
 			ctx,
 			live,
 			session.key,
@@ -587,8 +657,15 @@ func planReconfigStage(
 			home.homeState,
 			paths,
 			ui,
-		); raised != "" {
+		)
+		if raised != "" {
 			opts.Memory = raised
+		}
+		if enabled {
+			opts.MemoryAutogrowEnabled = true
+		}
+		if ceiling != "" {
+			opts.MemoryAutogrowMax = ceiling
 		}
 		opts = detectAndOfferDiskRaise(session.key, opts, home.homeState, paths, ui)
 	}
@@ -618,6 +695,7 @@ func planReconfigStage(
 		decision:          decision,
 		homeVolume:        homeVolume,
 		limits:            plannedLimitsOf(opts),
+		bootMaxMemoryMiB:  bootMaxMemoryMiB(live),
 	}, nil
 }
 

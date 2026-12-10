@@ -158,27 +158,65 @@ func formatMiB(mib uint32) string {
 	return fmt.Sprintf("%dM", mib)
 }
 
-// PersistSetting writes value for the limit setting key to the config layer that
-// owns the key, defaulting to the per-project user config, and returns that
-// directory. It returns an error rather than writing a shadowed value when a
-// flag (setByFlag) or an environment variable supplies the key. A write to the
-// project config also extends the checkout's project config approval by the
-// key, so the next run does not ask about the launcher's own change; when the
-// approval cannot be recorded, nothing is written.
+// PersistSetting writes key=value to the config directory that owns key,
+// resolving the owner and taking the config write lock before reading anything
+// it compares, so two launcher processes cannot both act on the same stale
+// copy. The lock names the document the write replaces or creates: the resolved
+// config file target when one exists, else the canonical config.yaml the write
+// will create, so two processes that select the same target take one lock
+// before the file exists. It returns the config directory it wrote, and an
+// error rather than writing a shadowed value when a flag (setByFlag) or an
+// environment variable supplies the key. A write to the project config also
+// extends the checkout's project config approval by the key, so the next run
+// does not ask about the launcher's own change; when the approval cannot be
+// recorded, nothing is written.
 func PersistSetting(
 	paths configpaths.ConfigPaths,
-	slug, checkoutSlug, key, value string,
+	slug, checkoutSlug, key string,
+	value any,
 	setByFlag bool,
 ) (string, error) {
-	if source, shadowed := ShadowSource(key, setByFlag); shadowed {
-		return "", fmt.Errorf("%s is set by %s; not writing a config value it would override", key, source)
+	dir, err := resolveSettingOwnerDir(paths, slug, key)
+	if err != nil {
+		return "", err
 	}
+	release, err := acquireSettingLock(paths, dir)
+	if err != nil {
+		return "", err
+	}
+	defer release()
+	return persistSettingInDir(dir, paths, checkoutSlug, key, value, setByFlag)
+}
+
+// resolveSettingOwnerDir returns the config directory that owns key, or the
+// per-slug user config directory when no file layer sets it, and rejects a
+// directory that is not a usable write target. A caller that must compare and
+// write under one lock resolves once, locks the result, and passes it to
+// persistSettingInDir so the write cannot land in a layer that another process
+// selected after the lock was taken.
+func resolveSettingOwnerDir(paths configpaths.ConfigPaths, slug, key string) (string, error) {
 	dir, ok := viperconfig.LayerSettingOwner(paths, slug, key)
 	if !ok {
 		dir = paths.UserSlugConfigDir(slug)
 	}
 	if err := requireWritableConfigDir(paths, dir); err != nil {
 		return "", err
+	}
+	return dir, nil
+}
+
+// persistSettingInDir writes value for key to the already-resolved config
+// directory dir, honouring PersistSetting's shadow and project-approval
+// contract.
+func persistSettingInDir(
+	dir string,
+	paths configpaths.ConfigPaths,
+	checkoutSlug, key string,
+	value any,
+	setByFlag bool,
+) (string, error) {
+	if source, shadowed := ShadowSource(key, setByFlag); shadowed {
+		return "", fmt.Errorf("%s is set by %s; not writing a config value it would override", key, source)
 	}
 	if dir == paths.ProjectConfigDir() {
 		return dir, writeApprovedProjectSetting(dir, checkoutSlug, key, value)
@@ -192,7 +230,7 @@ func PersistSetting(
 // writeApprovedProjectSetting extends the checkout's project config approval by
 // key and then writes it to the project config in dir, restoring the previous
 // approval when the write fails.
-func writeApprovedProjectSetting(dir, checkoutSlug, key, value string) error {
+func writeApprovedProjectSetting(dir, checkoutSlug, key string, value any) error {
 	restoreApproval, err := projecttrust.ApproveSettingWrite(checkoutSlug, key, value)
 	if err != nil {
 		return err

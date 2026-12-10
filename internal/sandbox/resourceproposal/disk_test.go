@@ -370,7 +370,7 @@ func TestDetectAndOfferDiskRaiseCapsTmpBelowMemory(t *testing.T) {
 	if len(prompts) != 2 || !strings.Contains(prompts[1], "VM memory limit") {
 		t.Errorf("prompts %q, want the memory-equal 8192M rejected with the memory limit as reason", prompts)
 	}
-	if err := options.ValidateSizes("8G", raised["tmp-size"], "", ""); err != nil {
+	if err := options.ValidateSizes("8G", raised["tmp-size"], "", "", ""); err != nil {
 		t.Errorf("the accepted raise does not survive ValidateSizes: %v", err)
 	}
 }

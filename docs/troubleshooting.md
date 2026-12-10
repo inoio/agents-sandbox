@@ -393,6 +393,35 @@ memory: 8G
 The launcher also detects an out-of-memory kill and offers to raise `memory` for you; see
 [Launcher configuration]({% link configuration/launcher.md %}).
 
+### Out-of-memory kills during a session
+
+If sessions keep being killed for running out of memory — because the agent, a build, or a test run needs more than the
+VM has — you can let the launcher raise the live limit while a later session runs, instead of waiting for the
+after-session offer each time. Enable auto-grow in the project config:
+
+```yaml
+# .agents-sandbox/config.yaml
+memory-autogrow:
+  enabled: true
+```
+
+The launcher then raises the live limit by 5 % whenever the guest is at 80 % of its limit with at most 1 GiB free,
+up to a ceiling of 50 % more than the memory the run applied (rounded up to a whole GiB) or `memory-autogrow.max` when
+you set it, capped at the VM's boot maximum. The steps are small, so a very fast allocation can still be killed; the
+offer to raise `memory` after the session stays the fallback. After a session that grew memory, the launcher asks
+whether to make the larger value permanent; the question is interactive, so a non-interactive run writes nothing, and
+the growth stays unpersisted. An unpersisted growth is lowered back on the next launch, which resolves a memory value
+even when you never set one; if you explicitly set `memory` to empty, it lasts until the VM is recreated or you set one.
+
+Raise `memory-autogrow.max` rather than `memory` when you pinned the ceiling under the VM's boot maximum and the VM
+still runs out of memory at it: an explicit maximum does not move when `memory` does, so raising `memory` alone leaves
+the ceiling where it was. That raise does nothing once the boot maximum is the effective ceiling — either the explicit
+maximum is already at it, or the live VM already runs at it — the effective ceiling stays at the boot maximum, and
+raising the key alone does not recreate the VM with a larger one.
+Raise `memory` instead when you want a larger starting limit for every session — and, when no explicit maximum pins
+it, a higher ceiling too. See
+[Launcher configuration]({% link configuration/launcher.md %}#resource-limit-detection-and-the-raise-proposal).
+
 ## Slow filesystem, compilation, or sandbox commands
 
 If `git`, a package manager, or a compiler runs much slower inside the sandbox than on your machine, the cause is usually

@@ -284,7 +284,11 @@ func settingDiff(changed bool, applied, desired state.FingerprintState) reconfig
 // delegates the detection, dedup, prompt, and persistence to the shared
 // resourceproposal core, so the next-launch and post-attach paths share one
 // anti-nag state machine (specs/resources/resource-limit-proposal.md). It
-// returns the memory setting the user accepted and persisted, or "".
+// returns the memory setting the user accepted and persisted, or "", whether the
+// user accepted the enable-auto-grow offer, and the memory-autogrow.max setting
+// a ceiling raise persisted, or "". The ceiling is returned so the run that
+// accepted the raise supervises against the new ceiling, not the CLI-resolved
+// value it superseded.
 func detectAndOfferMemoryRaise(
 	ctx context.Context,
 	live liveProjectVM,
@@ -293,26 +297,34 @@ func detectAndOfferMemoryRaise(
 	hs state.HomeState,
 	paths configpaths.ConfigPaths,
 	ui termio.UI,
-) string {
+) (string, bool, string) {
 	if live.handle == nil {
-		return ""
+		return "", false, ""
 	}
 	currentMiB := uint32(0)
 	if live.config != nil {
 		currentMiB = live.config.MemoryMiB
 	}
 	hostAvailableMiB, hostAvailableKnown := hostfigures.AvailableMemoryMiB()
-	return resourceproposal.DetectAndOfferMemoryRaise(
+	raised, _, enabled, ceiling, _ := resourceproposal.DetectAndOfferMemoryRaise(
 		ctx, k, live.handle, hs.ResourcePressure,
 		resourceproposal.MemoryLimits{
-			CurrentMiB:         currentMiB,
-			FallbackCurrentMiB: currentMiB,
-			BootMaxMiB:         bootMaxMemoryMiB(live),
+			CurrentMiB: currentMiB,
+			// The enable offer derives its ceiling from the memory this run
+			// will apply, never from the VM's recorded limit: an unpinned growth
+			// leaves the record above the configured value, and the next
+			// launch's reconcile shrinks it back.
+			FallbackCurrentMiB: options.ParseMemory(opts.Memory),
+			BootMaxMiB:         offerMemoryCeilingMiB(live),
+			AutogrowBootMaxMiB: bootMaxMemoryMiB(live),
 			HostAvailableMiB:   hostAvailableMiB,
 			HostAvailableKnown: hostAvailableKnown,
+			AutogrowEnabled:    opts.MemoryAutogrowEnabled,
+			AutogrowMaxMiB:     memoryAutogrowMaxMiB(opts),
 		},
-		false, opts, paths, ui,
+		false, false, opts, paths, ui,
 	)
+	return raised, enabled, ceiling
 }
 
 // bootMaxMemoryGrew reports whether a freshly created VM would boot with a
@@ -322,13 +334,34 @@ func bootMaxMemoryGrew(live liveProjectVM) bool {
 }
 
 // bootMaxMemoryMiB is the live VM's boot maximum (host RAM at creation), the
-// ceiling for a suggested raise. It is 0 when unknown, which SuggestRaise reads
-// as "no clamp".
+// hard cap on a live resize and so the ceiling for the auto-grow path. It is 0
+// when unknown, which the ceiling resolver reads as "no clamp".
 func bootMaxMemoryMiB(live liveProjectVM) uint32 {
 	if live.config == nil {
 		return 0
 	}
 	return live.config.MaxMemoryMiB
+}
+
+// offerMemoryCeilingMiB is the maximum a memory raise may suggest: the live VM's
+// maximum, or the host's current maximum when that is higher. A raise above the
+// live maximum is honoured by a recreate that boots with the host's RAM (the
+// boot-maximum-grew change), so the offer must not be capped at the stale
+// pre-recreate figure.
+func offerMemoryCeilingMiB(live liveProjectVM) uint32 {
+	liveMaxMiB := bootMaxMemoryMiB(live)
+	// gomutants:disable-next-line CONDITIONALS_BOUNDARY reason="at equality the branch returns hostMaxMiB and the fall-through returns the same liveMaxMiB, so > and >= agree"
+	if hostMaxMiB := vm.BootMaxMemoryMiB(); hostMaxMiB > liveMaxMiB {
+		return hostMaxMiB
+	}
+	return liveMaxMiB
+}
+
+// memoryAutogrowMaxMiB is the configured explicit auto-grow ceiling, or zero
+// when unset: unlike a memory size, an empty ceiling means "derive one".
+func memoryAutogrowMaxMiB(opts options.RunOptions) uint32 {
+	ceilingMiB, _ := options.ParseMemoryOK(opts.MemoryAutogrowMax)
+	return ceilingMiB
 }
 
 // applyReconfigHomeAction applies the home-volume action the decision resolved

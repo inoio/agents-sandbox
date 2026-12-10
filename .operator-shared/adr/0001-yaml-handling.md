@@ -110,7 +110,7 @@ A second decision was taken alongside the library choice: bound the untrusted re
 
 ### Non-goals
 
-- **The owner scan (`LayerSettingOwner` → `layerSetsKey`) and the editor stay separate parsers; migrating the
+- **The owner scan (`LayerSettingOwner` → `mergeSettingLayer`) and the editor stay separate parsers; migrating the
   scan to oneyaml is not planned.** The scan is a read path with no byte contract, it parses three formats (oneyaml is
   a YAML document API, so it would not even unify them), and it resolves keys case-insensitively through a
   `map[string]any` walk that oneyaml's case-sensitive pointers would have to rebuild. Migrating it would add code and

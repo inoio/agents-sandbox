@@ -61,7 +61,8 @@ terminal, the un-explained session death) rather than leaving the user to diagno
   deferred `AGENTS_SANDBOX_PROMPT` backend (`specs/architecture/termio-ui.md`) is not. The prompt
   must be implementable with the existing line backend (`Select`/`Input`).
 - **Auto-raising during a session.** The watcher observes; it never modifies resources
-  mid-session. A user-opt-in auto-raise is a possible later addition.
+  mid-session. The opt-in memory supervisor is a separate contract
+  (`specs/resources/memory-autogrow.md`); this proposal is the repair path it falls back to.
 - **Preventing OOM by protecting processes** (`oom_score_adj`, cgroup weights, in-guest systemd/
   earlyoom). Noted as a future direction; the detached-job marker identity blocks the obvious
   shell wrapper (see the guide).
@@ -73,7 +74,9 @@ terminal, the un-explained session death) rather than leaving the user to diagno
 - A false proposal on a normal exit. The detector must not nag on every session end.
 - Surfacing a raise we cannot actually apply (e.g. persisting to a layer an env var or flag
   overrides) without saying so.
-- Silent resource changes. The user decides; we never raise unprompted.
+- Silent resource changes on the repair path. The user decides; this path never raises
+  unprompted. (The opt-in supervisor of `specs/resources/memory-autogrow.md` acts on the user's
+  earlier enablement instead.)
 
 ## Design decisions (approaches considered)
 
@@ -94,9 +97,9 @@ terminal, the un-explained session death) rather than leaving the user to diagno
 
 Three mechanisms compose; the first two run in-session, the third covers everything else.
 
-**(a) Metrics watcher during the session.** In the shared `session.runAttach` path, start a watcher
-goroutine that subscribes to `sb.MetricsStream(ctx, interval)` (default ~2 s, the existing
-`pressureWatchInterval` seam) for the lifetime of the attach. When the stream cannot start, or yields
+**(a) Metrics watcher during the session.** In the shared `session.runAttach` path and in the
+`--serve-only` session, start a watcher goroutine that subscribes to `sb.MetricsStream(ctx, interval)` (default ~2 s, the existing
+`pressureWatchInterval` seam) for the lifetime of the attach (or the serve). When the stream cannot start, or yields
 no sample at all — an open error, a `Recv` error before the first sample (where the runtime's no-slot
 error surfaces), or a clean end before the first sample — it closes the handle and falls back to
 polling `sb.Metrics()` at the same interval, exactly once, so a sandbox with no live metrics slot
@@ -221,8 +224,8 @@ pressure, and re-arming on the ratio alone would re-offer every launch.)
 - Flow (in-session, after terminal reset): explain what happened ("the VM ran out of memory and
   the harness was killed"), then offer to raise `--memory`. `Select` for the decision, `Input`
   for the value, pre-filled with a suggested increment (e.g. current + 25%, rounded to GiB) and
-  bounded above by the boot maximum (host RAM) and, for the host-bound warning, by available
-  host memory.
+  bounded above by the host's current maximum (which a recreate would boot with) and, for the
+  host-bound warning, by available host memory.
 - The same prompt shape is reused next launch for a persisted marker.
 - Disk: each tripped limit is offered on its own (one probe can trip several). The prompt names
   the mount and its free space and says whether the raise applies live (root disk) or by rebuilding
@@ -244,8 +247,11 @@ pressure, and re-arming on the ratio alone would re-offer every launch.)
 - **Project config must not silently shadow it.** Precedence is per-slug user config < project
   config. So before writing, determine which file layer owns the key: if a project config sets
   `memory` (or the disk key), write the raise **there** instead — otherwise the user-config
-  write would be overridden. This needs a small "which file layer sets key K" helper (parsing
-  each candidate layer file for the key), since only `docker` currently carries source tracking
+  write would be overridden. This needs a small "which file layer sets key K" helper that merges
+  the readable layers with viper's resolution — a literal dotted `memory-autogrow.max` with a
+  non-null value shadows a nested `memory-autogrow.max` at any layer; a null literal shadows only
+  when nothing else resolves, so a resolving nested value and its layer win — and reports the
+  layer whose value wins, since only `docker` currently carries source tracking
   (`Config.dockerSource`). Keys are matched **case-insensitively**, mirroring viper's resolution:
   a file spelling `Memory:` sets the effective `memory` and is the owner, and the in-place edit
   replaces that key's value while preserving the user's spelling.
@@ -277,8 +283,11 @@ pressure, and re-arming on the ratio alone would re-offer every launch.)
   applies the raise only when a fresh VM would boot with a higher maximum (the host gained RAM,
   `ChangeFlags.BootMaxMemoryGrew`); otherwise the value is clamped live to the maximum, because a
   recreate would hit the same maximum and repeat on every launch. A new VM boots with its memory
-  clamped to the maximum too. The offer never suggests or accepts more than the boot maximum, and
-  a VM already at it gets an explanation instead of a prompt. A live
+  clamped to the maximum too. The offer never suggests or accepts more than the host's current
+  maximum: on a kept VM whose host has gained RAM that can exceed the live VM's `MaxMemoryMiB`,
+  because the raise triggers `BootMaxMemoryGrew` and the recreate boots with the host's RAM. A VM
+  already at that current maximum gets an explanation instead of a prompt. The live VM maximum
+  still bounds a live resize and the auto-grow ceiling, which no growth can exceed. A live
   memory resize is **asynchronous** (confirmed: `Modify` returns `accepted` before the guest
   converges), so it is confirmed through the SDK's tracked operation model:
   `ModifyWithResizeTracking` returns the accepted operations and a bounded
@@ -365,10 +374,13 @@ These are the author's calls, not user decisions; a builder may follow them as w
 - **Detection scope.** The watcher + post-attach handling live in the shared attach path so both
   `Run` and `Shell` get them. The detached serve-daemon death is handled at the `SetUpSandbox` /
   `detached.EnsureDaemon` re-ensure (next launch, via marker + log), not by a second watcher.
-  `--serve-only` (no attach) is next-launch only.
+  `--serve-only` runs the watcher and the memory OOM log scan at exit (the opt-in supervisor's
+  contract), but the headroom witnessed-trip offer and the disk probe remain attach-only. A
+  detached serve (not held by the launcher) is next-launch only.
 - **Timing.** Post-attach detection, the prompt, and the marker write run inside `runAttach`'s
   closure, before `withClientSession` releases the lease and reaps, so the VM is still alive and
-  the terminal is ours. An accepted post-attach raise states that it applies on the **next** run.
+  the terminal is ours (the serve-only memory log scan runs in the serve-only closure for the
+  same reason). An accepted post-attach raise states that it applies on the **next** run.
 - **huh** stays out of scope (see Non-goals); the prompt is built on `termio.Prompter` only.
 
 ## Seams changed (summary)
@@ -411,7 +423,8 @@ These are the author's calls, not user decisions; a builder may follow them as w
    owner-layer persistence, terminal reset, next-launch fallback, host-memory warning. Landed.
 2. **Disk**: the `df` probe, per-limit markers, root live grow + quota/tmp recreate proposals,
    host free-space warning. Landed.
-3. **(Later, separate)** huh backend; mid-session auto-raise; process protection.
+3. **(Later, separate)** huh backend; process protection. (Mid-session auto-raise is the opt-in
+   supervisor of `specs/resources/memory-autogrow.md`, not this path.)
 
 ## Open questions
 

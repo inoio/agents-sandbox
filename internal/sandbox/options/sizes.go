@@ -89,12 +89,12 @@ func ResolveTmpSizeMiB(spec string, memoryMiB uint32) uint32 {
 
 // ValidateSizes checks the VM size settings against their contract: memory at
 // or above MinMemoryMiB, an explicit tmp-size positive and strictly below
-// memory, and an explicit disk-size and workspace-quota positive. An unset spec
-// is the caller's valid default and is not range-checked here; a host-RAM clamp
-// of memory is deliberately absent (vm.bootMemoryMiB clamps at boot, it does not
-// reject). It is a pure function of the raw specs, so a bad flag and a bad
-// config value are caught the same way.
-func ValidateSizes(memorySpec, tmpSpec, diskSizeSpec, workspaceQuotaSpec string) error {
+// memory, and an explicit disk-size, workspace-quota, and memory-autogrow.max
+// positive. An unset spec is the caller's valid default and is not range-checked
+// here; a host-RAM clamp of memory is deliberately absent (vm.bootMemoryMiB
+// clamps at boot, it does not reject). It is a pure function of the raw specs, so
+// a bad flag and a bad config value are caught the same way.
+func ValidateSizes(memorySpec, tmpSpec, diskSizeSpec, workspaceQuotaSpec, memoryAutogrowMaxSpec string) error {
 	memoryMiB, err := validateMemorySize(memorySpec)
 	if err != nil {
 		return err
@@ -102,10 +102,14 @@ func ValidateSizes(memorySpec, tmpSpec, diskSizeSpec, workspaceQuotaSpec string)
 	if err := validateTmpSize(tmpSpec, memoryMiB, memorySpec); err != nil {
 		return err
 	}
-	if err := validatePositiveSize("disk-size", diskSizeSpec, "16G, 512M, or 4096"); err != nil {
+	if err := validatePositiveSize("--disk-size", diskSizeSpec, "16G, 512M, or 4096"); err != nil {
 		return err
 	}
-	return validatePositiveSize("workspace-quota", workspaceQuotaSpec, "16G, 512M, or 4096")
+	if err := validatePositiveSize("--workspace-quota", workspaceQuotaSpec, "16G, 512M, or 4096"); err != nil {
+		return err
+	}
+	// memory-autogrow.max is config-only, so its message names the key, not a flag.
+	return validatePositiveSize("memory-autogrow.max", memoryAutogrowMaxSpec, "6G, 512M, or 6144")
 }
 
 // validateMemorySize resolves the memory spec, defaulting an empty one and
@@ -146,17 +150,18 @@ func validateTmpSize(spec string, memoryMiB uint32, memorySpec string) error {
 }
 
 // validatePositiveSize rejects an explicit non-positive value for a size key
-// whose only contract is "> 0 when set".
-func validatePositiveSize(key, spec, example string) error {
+// whose only contract is "> 0 when set". display names the setting in the error:
+// the flag spelling for a key with a flag, the bare key for a config-only key.
+func validatePositiveSize(display, spec, example string) error {
 	if spec == "" {
 		return nil
 	}
 	mib, ok := ParseMemoryOK(spec)
 	if !ok {
-		return fmt.Errorf("invalid --%s %q: expected a size like %s", key, spec, example)
+		return fmt.Errorf("invalid %s %q: expected a size like %s", display, spec, example)
 	}
 	if mib == 0 {
-		return fmt.Errorf("--%s %s must be greater than 0", key, spec)
+		return fmt.Errorf("%s %s must be greater than 0", display, spec)
 	}
 	return nil
 }

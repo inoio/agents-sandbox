@@ -299,12 +299,16 @@ func TestServeOnlyMessageOpencode2StatesCredential(t *testing.T) {
 }
 
 func TestRunServeOnlyBlocksUntilCancel(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
 	sb := msbtest.NewMockSandbox(msbtest.SandboxOpts{})
 	ctx, cancel := context.WithCancel(context.Background())
 	got := make(chan error, 1)
 	ui := &termiotest.Mock{}
 	go func() {
-		got <- runServeOnly(ctx, opencodeResolved(t), sb, ui, 4096, options.DefaultVMIdleTimeout, true)
+		got <- runServeOnly(
+			ctx, opencodeResolved(t), state.Key{}, sb, options.RunOptions{}, resourceSupervision{},
+			ui, 4096, options.DefaultVMIdleTimeout, true,
+		)
 	}()
 	cancel()
 	select {
@@ -315,18 +319,9 @@ func TestRunServeOnlyBlocksUntilCancel(t *testing.T) {
 	case <-time.After(2 * time.Second):
 		t.Error("runServeOnly did not return after ctx cancel")
 	}
-	if len(ui.InfoCalls) == 0 {
-		t.Fatal("expected Infof call to print connect URL, got no info calls")
-	}
-	found := false
-	for _, call := range ui.InfoCalls {
-		if strings.Contains(call, "http://127.0.0.1:4096") {
-			found = true
-			break
-		}
-	}
-	if !found {
-		t.Errorf("expected connect URL 'http://127.0.0.1:4096' in info output, got %v", ui.InfoCalls)
+	if want := serveOnlyMessage(opencodeResolved(t), "4096", false, true); len(ui.InfoCalls) != 1 ||
+		ui.InfoCalls[0] != want {
+		t.Errorf("info calls = %q, want the single connect message %q", ui.InfoCalls, want)
 	}
 }
 
@@ -416,8 +411,17 @@ func TestRunAttachEmitsTerminalResetAfterAbnormalEnd(t *testing.T) {
 	}
 	release()
 
-	_ = runAttach(context.Background(), state.Key{Slug: "resetattach", Agent: "opencode"}, sb, "/workspace/sub", "", ui,
-		resolvedRunOptions(t, options.RunOptions{ReapPolicy: options.NewReapPolicy(false, 5)}), "-l")
+	_ = runAttach(
+		context.Background(),
+		state.Key{Slug: "resetattach", Agent: "opencode"},
+		sb,
+		"/workspace/sub",
+		"",
+		ui,
+		resourceSupervision{},
+		resolvedRunOptions(t, options.RunOptions{ReapPolicy: options.NewReapPolicy(false, 5)}),
+		"-l",
+	)
 	if got := written(); !strings.Contains(got, termio.TerminalResetSequence) {
 		t.Fatalf("terminal received %q, want the terminal reset sequence", got)
 	}
@@ -438,7 +442,7 @@ func TestRunAttachSkipsTerminalResetAfterCleanExit(t *testing.T) {
 		sb,
 		"/workspace",
 		"",
-		ui,
+		ui, resourceSupervision{},
 		resolvedRunOptions(t, options.RunOptions{ReapPolicy: options.NewReapPolicy(false, 5)}),
 		"-l",
 	); err != nil {
@@ -458,8 +462,17 @@ func TestRunAttachSkipsTerminalResetForNonTerminal(t *testing.T) {
 	ui := &termiotest.Mock{}
 	sb := &msbtest.MockSandbox{AttachCode: -1}
 
-	_ = runAttach(context.Background(), state.Key{Slug: "resetpipe", Agent: "opencode"}, sb, "/workspace/sub", "", ui,
-		resolvedRunOptions(t, options.RunOptions{ReapPolicy: options.NewReapPolicy(false, 5)}), "-l")
+	_ = runAttach(
+		context.Background(),
+		state.Key{Slug: "resetpipe", Agent: "opencode"},
+		sb,
+		"/workspace/sub",
+		"",
+		ui,
+		resourceSupervision{},
+		resolvedRunOptions(t, options.RunOptions{ReapPolicy: options.NewReapPolicy(false, 5)}),
+		"-l",
+	)
 	if got := ui.StdOutBuffer.String(); got != "" {
 		t.Fatalf("StdOut = %q, want no reset for a non-terminal", got)
 	}
@@ -2151,6 +2164,8 @@ func TestRunServeOnlySessionSkipsReapOnNonCanceledError(t *testing.T) {
 		options.DefaultVMIdleTimeout,
 		false,
 		true,
+		options.RunOptions{},
+		resourceSupervision{},
 	)
 	if !errors.Is(err, context.DeadlineExceeded) {
 		t.Fatalf("runServeOnlySession = %v, want context.DeadlineExceeded", err)
@@ -2382,8 +2397,17 @@ func TestRunAttachClientLeaseFailureWarns(t *testing.T) {
 	ui := &termiotest.Mock{}
 	sb := &msbtest.MockSandbox{AttachCode: 0}
 
-	err := runAttach(context.Background(), state.Key{Slug: slug, Agent: "opencode"}, sb, "/workspace", "", ui,
-		resolvedRunOptions(t, options.RunOptions{ReapPolicy: options.NewReapPolicy(true, 5)}), "-l")
+	err := runAttach(
+		context.Background(),
+		state.Key{Slug: slug, Agent: "opencode"},
+		sb,
+		"/workspace",
+		"",
+		ui,
+		resourceSupervision{},
+		resolvedRunOptions(t, options.RunOptions{ReapPolicy: options.NewReapPolicy(true, 5)}),
+		"-l",
+	)
 	if err != nil {
 		t.Fatalf("runAttach: expected success despite lease failure, got %v", err)
 	}
@@ -2412,8 +2436,17 @@ func TestRunAttachUsesAttachWithForRoot(t *testing.T) {
 	}
 	release()
 
-	err = runAttach(context.Background(), state.Key{Slug: "roottest", Agent: "opencode"}, sb, "/workspace/sub", "", ui,
-		resolvedRunOptions(t, options.RunOptions{Root: true, ReapPolicy: options.NewReapPolicy(false, 5)}), "-l")
+	err = runAttach(
+		context.Background(),
+		state.Key{Slug: "roottest", Agent: "opencode"},
+		sb,
+		"/workspace/sub",
+		"",
+		ui,
+		resourceSupervision{},
+		resolvedRunOptions(t, options.RunOptions{Root: true, ReapPolicy: options.NewReapPolicy(false, 5)}),
+		"-l",
+	)
 	if err != nil {
 		t.Fatalf("runAttach failed: %v", err)
 	}
@@ -2443,7 +2476,7 @@ func TestRunAttachDefaultDoesNotUseRoot(t *testing.T) {
 		sb,
 		"/workspace/sub",
 		"",
-		ui,
+		ui, resourceSupervision{},
 		resolvedRunOptions(t, options.RunOptions{ReapPolicy: options.NewReapPolicy(false, 5)}),
 		"-l",
 	)
@@ -2463,8 +2496,17 @@ func TestRunAttachPropagatesAttachError(t *testing.T) {
 	ui := &termiotest.Mock{}
 	sb := &msbtest.MockSandbox{AttachErr: errors.New("attach boom")}
 
-	err := runAttach(context.Background(), state.Key{Slug: "errproj", Agent: "opencode"}, sb, "/workspace", "", ui,
-		resolvedRunOptions(t, options.RunOptions{ReapPolicy: options.NewReapPolicy(true, 5)}), "-l")
+	err := runAttach(
+		context.Background(),
+		state.Key{Slug: "errproj", Agent: "opencode"},
+		sb,
+		"/workspace",
+		"",
+		ui,
+		resourceSupervision{},
+		resolvedRunOptions(t, options.RunOptions{ReapPolicy: options.NewReapPolicy(true, 5)}),
+		"-l",
+	)
 	if err == nil {
 		t.Fatal("expected error when attach fails")
 	}
@@ -2478,8 +2520,17 @@ func TestRunAttachReturnsExitErrorForNonZeroCode(t *testing.T) {
 	ui := &termiotest.Mock{}
 	sb := &msbtest.MockSandbox{AttachCode: 3}
 
-	err := runAttach(context.Background(), state.Key{Slug: "exitproj", Agent: "opencode"}, sb, "/workspace", "", ui,
-		resolvedRunOptions(t, options.RunOptions{ReapPolicy: options.NewReapPolicy(true, 5)}), "-l")
+	err := runAttach(
+		context.Background(),
+		state.Key{Slug: "exitproj", Agent: "opencode"},
+		sb,
+		"/workspace",
+		"",
+		ui,
+		resourceSupervision{},
+		resolvedRunOptions(t, options.RunOptions{ReapPolicy: options.NewReapPolicy(true, 5)}),
+		"-l",
+	)
 	var exitErr *sandbox.ExitError
 	if !errors.As(err, &exitErr) || exitErr.Code != 3 {
 		t.Errorf("err = %v, want ExitError code 3", err)
@@ -2497,8 +2548,17 @@ func TestRunAttachWarnsOnReapFailure(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
 
-	err := runAttach(ctx, state.Key{Slug: "reaperrproj", Agent: "opencode"}, sb, "/workspace", "", ui,
-		resolvedRunOptions(t, options.RunOptions{Agent: "opencode", ReapPolicy: options.NewReapPolicy(false, 5)}), "-l")
+	err := runAttach(
+		ctx,
+		state.Key{Slug: "reaperrproj", Agent: "opencode"},
+		sb,
+		"/workspace",
+		"",
+		ui,
+		resourceSupervision{},
+		resolvedRunOptions(t, options.RunOptions{Agent: "opencode", ReapPolicy: options.NewReapPolicy(false, 5)}),
+		"-l",
+	)
 	if err != nil {
 		t.Fatalf("runAttach should not fail on reap error: %v", err)
 	}
@@ -2651,7 +2711,7 @@ func TestRunPostAttachOOMOffersAndDeclineRecords(t *testing.T) {
 		MetricsResult: &msb.Metrics{MemoryBytes: 1024 << 20, MemoryLimitBytes: 4096 << 20},
 	}
 
-	err := runAttach(context.Background(), k, sb, "/workspace", "", ui,
+	err := runAttach(context.Background(), k, sb, "/workspace", "", ui, resourceSupervision{},
 		resolvedRunOptions(t, options.RunOptions{ReapPolicy: options.NewReapPolicy(true, 5)}), "-l")
 
 	var exitErr *sandbox.ExitError
@@ -2699,7 +2759,7 @@ func TestRunAttachSignalSkipsTheOfferAndStillReaps(t *testing.T) {
 		},
 	}
 
-	_ = runAttach(context.Background(), k, sb, "/workspace", "", ui,
+	_ = runAttach(context.Background(), k, sb, "/workspace", "", ui, resourceSupervision{},
 		resolvedRunOptions(t, options.RunOptions{ReapPolicy: options.NewReapPolicy(true, 5)}), "-l")
 
 	if selects != 0 {
@@ -2764,7 +2824,7 @@ func TestRunAttachReportsWatcherReadErrorsAfterTheAttach(t *testing.T) {
 		return 0, nil
 	}
 
-	_ = runAttach(context.Background(), k, sb, "/workspace", "", ui,
+	_ = runAttach(context.Background(), k, sb, "/workspace", "", ui, resourceSupervision{},
 		resolvedRunOptions(t, options.RunOptions{ReapPolicy: options.NewReapPolicy(true, 5)}), "-l")
 
 	if linesDuringAttach != 0 {
@@ -2805,7 +2865,7 @@ func TestRunAttachPromptsOutsideTheSignalScope(t *testing.T) {
 		},
 	}
 
-	_ = runAttach(context.Background(), k, sb, "/workspace", "", ui,
+	_ = runAttach(context.Background(), k, sb, "/workspace", "", ui, resourceSupervision{},
 		resolvedRunOptions(t, options.RunOptions{ReapPolicy: options.NewReapPolicy(true, 5)}), "-l")
 
 	if attachDone == nil {
@@ -2833,7 +2893,7 @@ func TestRunPostAttachCleanExitNoOffer(t *testing.T) {
 		MetricsResult: &msb.Metrics{MemoryBytes: 1024 << 20, MemoryLimitBytes: 4096 << 20},
 	}
 
-	err := runAttach(context.Background(), k, sb, "/workspace", "", ui,
+	err := runAttach(context.Background(), k, sb, "/workspace", "", ui, resourceSupervision{},
 		resolvedRunOptions(t, options.RunOptions{ReapPolicy: options.NewReapPolicy(true, 5)}), "-l")
 	if err != nil {
 		t.Fatalf("runAttach = %v, want nil", err)
@@ -2860,8 +2920,17 @@ func TestRunAttachResetsTheTerminalAfterASignal(t *testing.T) {
 		return 0, nil
 	}}
 
-	_ = runAttach(context.Background(), state.Key{Slug: "signalreset", Agent: "opencode"}, sb, "/workspace", "", ui,
-		resolvedRunOptions(t, options.RunOptions{ReapPolicy: options.NewReapPolicy(false, 5)}), "-l")
+	_ = runAttach(
+		context.Background(),
+		state.Key{Slug: "signalreset", Agent: "opencode"},
+		sb,
+		"/workspace",
+		"",
+		ui,
+		resourceSupervision{},
+		resolvedRunOptions(t, options.RunOptions{ReapPolicy: options.NewReapPolicy(false, 5)}),
+		"-l",
+	)
 
 	if got := written(); !strings.Contains(got, termio.TerminalResetSequence) {
 		t.Fatalf("terminal received %q, want the reset after a signal", got)
@@ -2882,7 +2951,7 @@ func TestRunAttachProbesDiskAfterEveryEndButASignal(t *testing.T) {
 			sb,
 			"/workspace",
 			"",
-			&termiotest.Mock{},
+			&termiotest.Mock{}, resourceSupervision{},
 			resolvedRunOptions(t, options.RunOptions{ReapPolicy: options.NewReapPolicy(false, 5)}),
 			"-l",
 		)
@@ -2910,7 +2979,7 @@ func TestRunAttachProbesDiskAfterEveryEndButASignal(t *testing.T) {
 			sb,
 			"/workspace",
 			"",
-			&termiotest.Mock{},
+			&termiotest.Mock{}, resourceSupervision{},
 			resolvedRunOptions(t, options.RunOptions{ReapPolicy: options.NewReapPolicy(false, 5)}),
 			"-l",
 		)
@@ -2942,7 +3011,7 @@ func TestRunAttachCanceledParentIsNotASignal(t *testing.T) {
 		},
 	}
 
-	_ = runAttach(ctx, k, sb, "/workspace", "", ui,
+	_ = runAttach(ctx, k, sb, "/workspace", "", ui, resourceSupervision{},
 		resolvedRunOptions(t, options.RunOptions{ReapPolicy: options.NewReapPolicy(true, 5)}), "-l")
 
 	if selects != 1 {
@@ -2963,7 +3032,7 @@ func TestRunPostAttachLogReadErrorDoesNotFail(t *testing.T) {
 	}
 	sb := &msbtest.MockSandbox{AttachCode: -1, LogsErr: errors.New("logs boom")}
 
-	err := runAttach(context.Background(), k, sb, "/workspace", "", ui,
+	err := runAttach(context.Background(), k, sb, "/workspace", "", ui, resourceSupervision{},
 		resolvedRunOptions(t, options.RunOptions{ReapPolicy: options.NewReapPolicy(true, 5)}), "-l")
 
 	var exitErr *sandbox.ExitError
@@ -2991,7 +3060,7 @@ func TestRunPostAttachReadStateErrorLogsAndContinues(t *testing.T) {
 	}
 	sb := &msbtest.MockSandbox{AttachCode: -1}
 
-	err := runAttach(context.Background(), k, sb, "/workspace", "", ui,
+	err := runAttach(context.Background(), k, sb, "/workspace", "", ui, resourceSupervision{},
 		resolvedRunOptions(t, options.RunOptions{ReapPolicy: options.NewReapPolicy(true, 5)}), "-l")
 
 	var exitErr *sandbox.ExitError
@@ -3065,6 +3134,7 @@ func TestShellPostAttachOffer(t *testing.T) {
 // TestRunServeOnlyPassesIdleTimeoutToKeeper pins that serve-only derives the
 // keeper interval from the configured idle timeout.
 func TestRunServeOnlyPassesIdleTimeoutToKeeper(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
 	got := make(chan time.Duration, 1)
 	orig := keepVMAlive
 	keepVMAlive = func(_ context.Context, _ msb.SandboxActivity, idleTimeout time.Duration) func() error {
@@ -3075,7 +3145,10 @@ func TestRunServeOnlyPassesIdleTimeoutToKeeper(t *testing.T) {
 
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
-	_ = runServeOnly(ctx, opencodeResolved(t), &msbtest.MockSandbox{}, &termiotest.Mock{}, 4096, 90*time.Second, false)
+	_ = runServeOnly(
+		ctx, opencodeResolved(t), state.Key{}, &msbtest.MockSandbox{}, options.RunOptions{},
+		resourceSupervision{}, &termiotest.Mock{}, 4096, 90*time.Second, false,
+	)
 	if d := <-got; d != 90*time.Second {
 		t.Errorf("keeper idle timeout = %v, want 90s", d)
 	}
@@ -3084,6 +3157,7 @@ func TestRunServeOnlyPassesIdleTimeoutToKeeper(t *testing.T) {
 // TestRunServeOnlyLogsKeeperError pins that runServeOnly reports a keeper whose
 // stop func returned an error, so a keepalive that stopped working is visible.
 func TestRunServeOnlyLogsKeeperError(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
 	boom := errors.New("keeper stop boom")
 	orig := keepVMAlive
 	keepVMAlive = func(context.Context, msb.SandboxActivity, time.Duration) func() error {
@@ -3097,7 +3171,10 @@ func TestRunServeOnlyLogsKeeperError(t *testing.T) {
 	if err := runServeOnly(
 		ctx,
 		opencodeResolved(t),
+		state.Key{},
 		&msbtest.MockSandbox{},
+		options.RunOptions{},
+		resourceSupervision{},
 		ui,
 		4096,
 		90*time.Second,
@@ -3116,6 +3193,57 @@ func TestRunServeOnlyLogsKeeperError(t *testing.T) {
 	}
 	if !found {
 		t.Errorf("keeper error not logged; verbose = %v", ui.VerboseCalls)
+	}
+}
+
+// deadlineRecordingObserver records the deadline the post-session scan runs
+// under. The reads fail immediately; only the bound is under test.
+type deadlineRecordingObserver struct {
+	*msbtest.MockSandbox
+
+	logsDeadline    time.Time
+	metricsDeadline time.Time
+}
+
+func (s *deadlineRecordingObserver) Logs(ctx context.Context, _ msb.LogQuery) ([]msb.LogEntry, error) {
+	s.logsDeadline, _ = ctx.Deadline()
+	return nil, errors.New("logs refused")
+}
+
+func (s *deadlineRecordingObserver) Metrics(ctx context.Context) (*msb.Metrics, error) {
+	s.metricsDeadline, _ = ctx.Deadline()
+	return nil, errors.New("metrics refused")
+}
+
+// TestRunServeOnlyBoundsThePostSessionScan pins that the end-of-serve OOM and
+// metrics scan carries its own timeout: the serve context is already cancelled,
+// so without a bound a wedged read could not be escaped by another interrupt.
+func TestRunServeOnlyBoundsThePostSessionScan(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	orig := keepVMAlive
+	keepVMAlive = func(context.Context, msb.SandboxActivity, time.Duration) func() error {
+		return func() error { return nil }
+	}
+	defer func() { keepVMAlive = orig }()
+
+	sb := &deadlineRecordingObserver{MockSandbox: &msbtest.MockSandbox{}}
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	started := time.Now()
+	_ = runServeOnly(
+		ctx, opencodeResolved(t), state.Key{}, sb, options.RunOptions{},
+		resourceSupervision{}, &termiotest.Mock{}, 4096, 90*time.Second, false,
+	)
+
+	const wantTimeout = 10 * time.Second
+	for name, deadline := range map[string]time.Time{
+		"logs":    sb.logsDeadline,
+		"metrics": sb.metricsDeadline,
+	} {
+		if deadline.IsZero() || deadline.Before(started.Add(wantTimeout)) ||
+			deadline.After(started.Add(wantTimeout+time.Second)) {
+			t.Errorf("%s deadline = %v, want %v after the call", name, deadline, wantTimeout)
+		}
 	}
 }
 
@@ -3227,8 +3355,17 @@ func TestRunAttachUsesTheResolvedLoginShell(t *testing.T) {
 		)}),
 	}
 
-	err := runAttach(context.Background(), state.Key{Slug: "shelltest", Agent: "opencode"}, sb, "/workspace", "", ui,
-		resolvedRunOptions(t, options.RunOptions{ReapPolicy: options.NewReapPolicy(false, 5)}), "-l")
+	err := runAttach(
+		context.Background(),
+		state.Key{Slug: "shelltest", Agent: "opencode"},
+		sb,
+		"/workspace",
+		"",
+		ui,
+		resourceSupervision{},
+		resolvedRunOptions(t, options.RunOptions{ReapPolicy: options.NewReapPolicy(false, 5)}),
+		"-l",
+	)
 	if err != nil {
 		t.Fatalf("runAttach: %v", err)
 	}
@@ -3251,8 +3388,17 @@ func TestRunAttachUsesTheResolvedShellForRoot(t *testing.T) {
 		)}),
 	}
 
-	err := runAttach(context.Background(), state.Key{Slug: "rootshell", Agent: "opencode"}, sb, "/workspace", "", ui,
-		resolvedRunOptions(t, options.RunOptions{Root: true, ReapPolicy: options.NewReapPolicy(false, 5)}), "-l")
+	err := runAttach(
+		context.Background(),
+		state.Key{Slug: "rootshell", Agent: "opencode"},
+		sb,
+		"/workspace",
+		"",
+		ui,
+		resourceSupervision{},
+		resolvedRunOptions(t, options.RunOptions{Root: true, ReapPolicy: options.NewReapPolicy(false, 5)}),
+		"-l",
+	)
 	if err != nil {
 		t.Fatalf("runAttach: %v", err)
 	}
@@ -3274,7 +3420,7 @@ func TestRunAttachFallsBackToShWhenTheShellCannotBeResolved(t *testing.T) {
 		sb,
 		"/workspace",
 		"",
-		ui,
+		ui, resourceSupervision{},
 		resolvedRunOptions(t, options.RunOptions{ReapPolicy: options.NewReapPolicy(false, 5)}),
 		"-l",
 	)

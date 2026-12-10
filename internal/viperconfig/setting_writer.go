@@ -33,76 +33,169 @@ const (
 // resolution error path deterministically.
 var evalSymlinks = filepath.EvalSymlinks
 
-// LayerSettingOwner returns the directory of the highest-precedence file layer
-// that sets key (project config > per-slug user config > generic user config),
-// or ok=false when no file layer sets it. A layer whose file cannot be read or
-// parsed is skipped, so one broken file cannot abort the whole resolution.
+// LayerSettingOwner returns the directory of the file layer whose value the
+// launcher resolves for key (project config > per-slug user config > generic
+// user config), or ok=false when no file layer sets it. It follows the same
+// merge precedence as NewResolver: the file layers merge lowest to highest, and
+// a literal dotted key such as memory-autogrow.max keeps shadowing a nested
+// memory-autogrow.max at a higher layer because viper resolves the longest
+// literal prefix first. A layer whose file cannot be read or parsed is skipped,
+// so one broken file cannot abort the whole resolution.
 func LayerSettingOwner(paths configpaths.ConfigPaths, slug, key string) (string, bool) {
-	layers := ConfigLayers(paths, slug)
-	// ConfigLayers is lowest to highest precedence; walk it backwards so the
-	// first match is the highest-precedence owner.
-	for _, layer := range slices.Backward(layers) {
-		// A non-file layer has an empty Path, which FindConfigFile reports as
-		// no file, so layerSetsKey returns false without a separate guard.
-		if layerSetsKey(layer.Path, key) {
-			return layer.Path, true
-		}
-	}
-	return "", false
+	dir, _, ok := mergedLayerSetting(paths, slug, key)
+	return dir, ok
 }
 
-// layerSetsKey reports whether the config file in dir resolves key, in whatever
-// format that file uses. An absent, unreadable, or unparseable file reports
-// false.
-func layerSetsKey(dir, key string) bool {
-	path, _, ok, _ := configdecode.FindFile(dir)
-	// gomutants:disable-next-line BRANCH_IF reason="without a config file the empty path fails configread's open and the next guard returns false, so the body is redundant"
+// SettingValue returns the value the launcher resolves for key from the file
+// layers, or ok=false when no file layer sets it. Its owner is the layer
+// LayerSettingOwner reports. A key whose winning value is an explicit null
+// placeholder reports (nil, true), so a write replaces the placeholder rather
+// than landing in a shadowed layer. A layer whose file cannot be read or parsed
+// is skipped.
+func SettingValue(paths configpaths.ConfigPaths, slug, key string) (any, bool) {
+	_, value, ok := mergedLayerSetting(paths, slug, key)
+	return value, ok
+}
+
+// layerSetting is one readable config file layer and its decoded document.
+type layerSetting struct {
+	dir    string
+	values map[string]any
+}
+
+// sourcedSetting is a merged value and the index of the layer that supplied it.
+// mapping is set for a nested mapping, so its leaves keep their own provenance.
+type sourcedSetting struct {
+	value   any
+	mapping map[string]sourcedSetting
+	layer   int
+}
+
+// mergedLayerSetting merges the readable file layers in precedence order and
+// resolves key against the merged document the way viper does: a literal dotted
+// key shadows a nested path at any layer because the longest literal prefix
+// wins. The winning layer is the one the write must target for the next launch
+// to resolve it.
+func mergedLayerSetting(paths configpaths.ConfigPaths, slug, key string) (string, any, bool) {
+	layers := readableSettingLayers(paths, slug)
+	merged := make(map[string]sourcedSetting)
+	for index, layer := range layers {
+		mergeSettingLayer(merged, layer.values, index)
+	}
+	path := strings.Split(key, ".")
+	// Resolve a non-null value first, matching viper's read. A null placeholder
+	// owns the key only when nothing else resolves, so a higher nested value is
+	// not mistaken for a shadowed placeholder.
+	setting, ok := resolveSourcedSetting(merged, path, false)
 	if !ok {
-		return false
+		setting, ok = resolveSourcedSetting(merged, path, true)
 	}
-	values, err := configdecode.DecodeFile(path, "launcher config")
-	// A parse error must discard the values: the decoders fill earlier keys
-	// before a later error, so the partial map can still hold the key.
-	if err != nil {
-		return false
+	if !ok {
+		return "", nil, false
 	}
-	return mapSetsKey(values, key)
+	return layers[setting.layer].dir, setting.value, true
 }
 
-// mapSetsKey reports whether the dotted key is present in values, descending
-// through nested mappings. Keys are matched case-insensitively because viper
-// resolves config keys that way, so a document spelling `Memory:` sets the
-// effective `memory` key.
-func mapSetsKey(values map[string]any, key string) bool {
-	var current any = values
-	for segment := range strings.SplitSeq(key, ".") {
-		mapping, ok := current.(map[string]any)
-		// gomutants:disable-next-line BRANCH_IF reason="a non-mapping yields a nil mapping, and lookupKeyFold on a nil map returns ok=false at the next guard"
-		if !ok {
-			return false
+// readableSettingLayers returns the file layers that could be decoded, lowest
+// precedence first. A missing, unreadable, or unparseable file is skipped; a
+// partially decoded map is discarded because the decoders fill earlier keys
+// before a later error.
+func readableSettingLayers(paths configpaths.ConfigPaths, slug string) []layerSetting {
+	var layers []layerSetting
+	for _, layer := range ConfigLayers(paths, slug) {
+		// A non-file layer has an empty Path.
+		if layer.Path == "" {
+			continue
 		}
-		value, ok := lookupKeyFold(mapping, segment)
-		if !ok {
-			return false
+		path, _, found, _ := configdecode.FindFile(layer.Path)
+		if !found {
+			continue
 		}
-		current = value
+		values, err := configdecode.DecodeFile(path, "launcher config")
+		if err != nil {
+			continue
+		}
+		layers = append(layers, layerSetting{dir: layer.Path, values: values})
 	}
-	return true
+	return layers
 }
 
-// lookupKeyFold returns the value stored under key, matching the key the way
-// viper resolves config keys: case-insensitively at every level. An exact match
-// is preferred so a document holding both spellings resolves deterministically.
-func lookupKeyFold(mapping map[string]any, key string) (any, bool) {
-	if value, ok := mapping[key]; ok {
-		return value, true
+// mergeSettingLayer merges one decoded document into the sourced document,
+// mirroring viper's MergeConfigMap: keys are lowercased, a mapping replaces a
+// scalar, and nested mappings merge. An incoming non-mapping does not replace
+// an accumulated mapping: viper's mergeMaps switches on the accumulated value's
+// type, so a scalar or null in a higher layer is skipped and the mapping keeps
+// its leaves and their provenance.
+func mergeSettingLayer(target map[string]sourcedSetting, source map[string]any, layer int) {
+	for key, value := range source {
+		key = strings.ToLower(key)
+		sourceMapping, sourceIsMapping := asSettingMapping(value)
+		existing, exists := target[key]
+		if exists && existing.mapping != nil {
+			if sourceIsMapping {
+				mergeSettingLayer(existing.mapping, sourceMapping, layer)
+				existing.layer = layer
+				target[key] = existing
+			}
+			continue
+		}
+		merged := sourcedSetting{value: value, mapping: nil, layer: layer}
+		if sourceIsMapping {
+			merged.mapping = make(map[string]sourcedSetting)
+			mergeSettingLayer(merged.mapping, sourceMapping, layer)
+			merged.value = nil
+		}
+		target[key] = merged
 	}
-	for existing, value := range mapping {
-		if strings.EqualFold(existing, key) {
-			return value, true
+}
+
+// asSettingMapping returns value as a string-keyed mapping, converting the
+// map[any]any shape a YAML parser may produce.
+func asSettingMapping(value any) (map[string]any, bool) {
+	switch mapping := value.(type) {
+	case map[string]any:
+		return mapping, true
+	case map[any]any:
+		converted := make(map[string]any, len(mapping))
+		for key, nested := range mapping {
+			converted[fmt.Sprint(key)] = nested
+		}
+		return converted, true
+	default:
+		return nil, false
+	}
+}
+
+// resolveSourcedSetting resolves a dotted key against the sourced document the
+// way viper resolves it: longer literal prefixes win over shorter nested paths.
+// An explicit null at the full key is present only when includeNil is set, so
+// the caller counts a placeholder as the owner when no real value resolves, as
+// a write must replace the placeholder rather than being shadowed.
+func resolveSourcedSetting(
+	root map[string]sourcedSetting,
+	path []string,
+	includeNil bool,
+) (sourcedSetting, bool) {
+	for prefixLength := len(path); prefixLength > 0; prefixLength-- {
+		prefix := strings.ToLower(strings.Join(path[:prefixLength], "."))
+		setting, ok := root[prefix]
+		if !ok {
+			continue
+		}
+		if prefixLength == len(path) {
+			if !includeNil && setting.mapping == nil && setting.value == nil {
+				continue
+			}
+			return setting, true
+		}
+		if setting.mapping == nil {
+			continue
+		}
+		if resolved, ok := resolveSourcedSetting(setting.mapping, path[prefixLength:], includeNil); ok {
+			return resolved, true
 		}
 	}
-	return nil, false
+	return sourcedSetting{}, false
 }
 
 // WriteSetting sets key to value in the config file in dir, creating config.yaml
@@ -317,8 +410,10 @@ func setDocumentValue(document *oneyaml.Document, keyPath []string, value any, c
 		return document.Bytes(), nil
 	}
 	// The existing prefix resolves but the next segment does not: adding that
-	// segment with the rest of the path nested creates the whole chain.
-	target := append(append([]string{}, tokens...), keyPath[len(tokens)])
+	// segment with the rest of the path nested creates the whole chain. A dotted
+	// child the prefix does not resolve is created as a mapping of its own
+	// segments, so a later write reaches it.
+	target := slices.Concat(tokens, keyPath[len(tokens):len(tokens)+1])
 	if err := document.Set(oneyaml.Pointer(target...), nestedValue(keyPath[len(tokens)+1:], value)); err != nil {
 		return nil, err
 	}
@@ -330,18 +425,28 @@ func setDocumentValue(document *oneyaml.Document, keyPath []string, value any, c
 }
 
 // resolveExistingPath walks keyPath through root and reports the key spellings of the longest
-// existing prefix, the node the full path resolves to, and whether it resolved.
+// existing prefix, the node the full path resolves to, and whether it resolved. At each
+// level it first tries the rest of the dotted path as one literal key, because viper
+// resolves a literal `memory-autogrow.max:` exactly like the nested mapping, so the edit
+// must target the entry that is actually there. The literal join applies only to
+// case-insensitive config keys, never to WriteSettingAt's literal path segments.
 func resolveExistingPath(root oneyaml.Node, keyPath []string, caseSensitive bool) ([]string, oneyaml.Node, bool) {
 	var tokens []string
 	current := root
-	for _, segment := range keyPath {
-		key, next, ok := findEntry(current, segment, caseSensitive)
+	for index := 0; index < len(keyPath); {
+		if !caseSensitive {
+			if key, next, ok := findEntry(current, strings.Join(keyPath[index:], "."), caseSensitive); ok {
+				return append(tokens, key.Value()), next, true
+			}
+		}
+		key, next, ok := findEntry(current, keyPath[index], caseSensitive)
 		if !ok {
 			// gomutants:disable-next-line RETURN_ZERO reason="the caller reads the node only when found is true, so the not-found node is discarded"
 			return tokens, current, false
 		}
 		tokens = append(tokens, key.Value())
 		current = next
+		index++
 	}
 	// gomutants:disable-next-line RETURN_ZERO reason="the caller reads tokens only on the not-found path, so the found-path tokens are discarded"
 	return tokens, current, true

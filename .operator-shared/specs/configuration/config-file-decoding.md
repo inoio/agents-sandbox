@@ -1,6 +1,6 @@
 ---
 description: Contract for reading and decoding launcher, home-manifest, and agent snippet config files - one `configdecode` core (`FindFile`/`FormatFor`/`Decode`/`DecodeFile`/`DecodeData`) over `configread`'s bounded read, `configpaths`' extension vocabulary, and `projectguard`'s approved-bytes check, plus the transfer-only `ParseTransfer`/`Encode` document, with each loader's accepted-format set, error label, and parse-failure policy kept explicit rather than copied.
-read_if: Changing JSON-family member order in `configmerge` (`decodeSnippet`, `DocumentsEqual`); changing how a config file is read, classified, or JSON5/JSONC-normalized in `homeconfig`, `viperconfig` (`mergeDir`, `ParseLayerSettings`, the owner scan `layerSetsKey`), or `configmerge`; adding a config format; changing the strict transfer document (`configdecode.ParseTransfer`/`Encode`, `internal/configdecode/transfer.go`, its hujson/jsontext/yaml/v4 parsers, or the depth/node bounds); touching the launcher read path's YAML parser (viper's `yaml/v3` vs our `yaml/v4`), the `MergeConfig` -> `MergeConfigMap` seam, `configdecode.FindFile`'s approved-file refusal, or the project-config trust projection's `AllSettings`; or diagnosing a file one loader accepts and another rejects.
+read_if: Changing JSON-family member order in `configmerge` (`decodeSnippet`, `DocumentsEqual`); changing how a config file is read, classified, or JSON5/JSONC-normalized in `homeconfig`, `viperconfig` (`mergeDir`, `ParseLayerSettings`, the owner/value scan `mergeSettingLayer`/`LayerSettingOwner`/`SettingValue`), or `configmerge`; adding a config format; changing the strict transfer document (`configdecode.ParseTransfer`/`Encode`, `internal/configdecode/transfer.go`, its hujson/jsontext/yaml/v4 parsers, or the depth/node bounds); touching the launcher read path's YAML parser (viper's `yaml/v3` vs our `yaml/v4`), the `MergeConfig` -> `MergeConfigMap` seam, `configdecode.FindFile`'s approved-file refusal, or the project-config trust projection's `AllSettings`; or diagnosing a file one loader accepts and another rejects.
 ---
 
 # Config-file reading and decoding
@@ -82,7 +82,7 @@ and `Infinity`; see *Behavior changes*.
 |---|---|---|
 | `homeconfig.ReadHomeFromConfigDir` | host `config.<ext>` from `configdecode.FindFile` | `DecodeFile(path, "config")`, then a shared `home` extractor |
 | `viperconfig.mergeDir` | host `config.<ext>` from `configdecode.FindFile` | `DecodeFile(path, "launcher config")`, then `v.MergeConfigMap` |
-| `viperconfig.layerSetsKey` (owner scan) | host `config.<ext>` from `configdecode.FindFile` | `DecodeFile` |
+| `viperconfig.mergeSettingLayer` (owner/value scan) | host `config.<ext>` from `configdecode.FindFile` | `DecodeFile` |
 | `configmerge.scanSnippets` | host snippet matched by an agent glob | `projectguard.ReadFile` (`configread.ReadFile`) + `decodeSnippet`, recording a `SkippedSnippet` on read or parse failure |
 | `configmerge.DocumentsEqual` | `cf.Merged` (built in memory) + guest bytes from `sb.FS().Read` | `decodeSnippet` |
 

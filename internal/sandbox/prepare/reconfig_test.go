@@ -2585,7 +2585,7 @@ func TestDetectAndOfferMemoryRaiseNewerOOMOffersAndPersists(t *testing.T) {
 		InputFn: func(string, string) (string, error) { return "8G", nil },
 	}
 
-	detectAndOfferMemoryRaise(
+	_, enabled, _ := detectAndOfferMemoryRaise(
 		context.Background(), liveProjectVM{handle: handle, config: cfg}, k,
 		options.RunOptions{}, pressureHomeState(t, k), configpaths.Get(), ui,
 	)
@@ -2593,12 +2593,86 @@ func TestDetectAndOfferMemoryRaiseNewerOOMOffersAndPersists(t *testing.T) {
 	if selects != 1 {
 		t.Fatalf("Select called %d times, want 1", selects)
 	}
+	if enabled {
+		t.Error("enabled = true; want false when no enable offer was accepted")
+	}
 	marker := readPressureMarker(t, k)
 	if marker == nil || !marker.OOMSeenAt.Equal(newKill) || marker.OfferedAt.IsZero() {
 		t.Fatalf("marker = %+v, want the new kill recorded and answered", marker)
 	}
 	if got := resolvePreparedMemory(t, k.Slug); got != "8192M" {
 		t.Errorf("persisted memory = %q, want 8192M", got)
+	}
+}
+
+// TestDetectAndOfferMemoryRaiseEnableOfferUsesTheConfiguredMemory pins the enable
+// offer's ceiling basis: a VM whose recorded memory is an unpinned growth (6144)
+// is shrunk back to the configured 4G by this launch's reconcile, so the offer
+// must derive from 4G, not the recorded 6144.
+func TestDetectAndOfferMemoryRaiseEnableOfferUsesTheConfiguredMemory(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	withoutMemoryEnv(t)
+	testutil.UnsetEnv(t, "AGENTS_SANDBOX_MEMORY_AUTOGROW_ENABLED")
+	k := testVMKey()
+	seedEmptyHomeState(t, k)
+	kill := time.Date(2026, 2, 20, 0, 0, 0, 0, time.UTC)
+	cfg := &msb.SandboxConfig{MemoryMiB: 6144, MaxMemoryMiB: 8192}
+	handle := &msbtest.MockSandboxHandle{Cfg: cfg, LogsResult: []msb.LogEntry{memoryRaiseLogEntry(kill)}}
+	ui := &termiotest.Mock{
+		IsInteractiveResult: true,
+		SelectFn:            func(string, []termio.Choice, string) (string, error) { return "keep", nil },
+	}
+
+	detectAndOfferMemoryRaise(
+		context.Background(), liveProjectVM{handle: handle, config: cfg}, k,
+		options.RunOptions{Memory: "4G"}, pressureHomeState(t, k), configpaths.Get(), ui,
+	)
+
+	if len(ui.ConfirmCalls) != 1 {
+		t.Fatalf("Confirm called %d times, want the one enable offer", len(ui.ConfirmCalls))
+	}
+	if want := "up to 6G (50% above the applied 4G"; !strings.Contains(ui.ConfirmCalls[0], want) {
+		t.Errorf("enable prompt %q does not derive its ceiling from the configured 4G (%q)",
+			ui.ConfirmCalls[0], want)
+	}
+}
+
+// TestDetectAndOfferMemoryRaiseReturnsEnableAcceptance pins that accepting the
+// enable offer is reported to the caller so the session that accepted it can
+// start its supervisor in the same run.
+func TestDetectAndOfferMemoryRaiseReturnsEnableAcceptance(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	withoutMemoryEnv(t)
+	testutil.UnsetEnv(t, "AGENTS_SANDBOX_MEMORY_AUTOGROW_ENABLED")
+	k := testVMKey()
+	seedEmptyHomeState(t, k)
+	kill := time.Date(2026, 2, 21, 0, 0, 0, 0, time.UTC)
+	cfg := &msb.SandboxConfig{MemoryMiB: 4096, MaxMemoryMiB: 8192}
+	handle := &msbtest.MockSandboxHandle{Cfg: cfg, LogsResult: []msb.LogEntry{memoryRaiseLogEntry(kill)}}
+	ui := &termiotest.Mock{
+		IsInteractiveResult: true,
+		SelectFn:            func(string, []termio.Choice, string) (string, error) { return "keep", nil },
+		ConfirmResult:       true,
+	}
+
+	raised, enabled, _ := detectAndOfferMemoryRaise(
+		context.Background(), liveProjectVM{handle: handle, config: cfg}, k,
+		options.RunOptions{Memory: "4G"}, pressureHomeState(t, k), configpaths.Get(), ui,
+	)
+
+	if raised != "" {
+		t.Errorf("raised = %q, want no memory raise after declining", raised)
+	}
+	if !enabled {
+		t.Error("enabled = false, want the accepted enable offer reported")
+	}
+	if value, ok := viperconfig.SettingValue(
+		configpaths.Get(),
+		k.Slug,
+		"memory-autogrow.enabled",
+	); !ok ||
+		value != true {
+		t.Errorf("memory-autogrow.enabled = %v (found %v), want true", value, ok)
 	}
 }
 
@@ -2641,6 +2715,7 @@ func TestDetectAndOfferMemoryRaiseReadsTheHostFigureSeam(t *testing.T) {
 // TestDetectAndOfferMemoryRaiseDeclineDoesNotReOfferSameOOM pins the decline
 // answer: it advances the marker, so the same log entry is not offered again.
 func TestDetectAndOfferMemoryRaiseDeclineDoesNotReOfferSameOOM(t *testing.T) {
+	t.Cleanup(hostfigures.OverrideTotalMemoryGiBForTest(func() int { return 16 }))
 	configpathstest.WithMockConfigPaths(t)
 	k := testVMKey()
 	seedEmptyHomeState(t, k)
@@ -2727,6 +2802,7 @@ func TestDetectAndOfferMemoryRaiseLogOrMetricsErrorIsBestEffort(t *testing.T) {
 // deferral: a non-interactive launch records the hit but does not answer it, so
 // the next interactive launch offers it.
 func TestDetectAndOfferMemoryRaiseNonInteractiveRecordsAndLaterOffers(t *testing.T) {
+	t.Cleanup(hostfigures.OverrideTotalMemoryGiBForTest(func() int { return 16 }))
 	configpathstest.WithMockConfigPaths(t)
 	k := testVMKey()
 	seedEmptyHomeState(t, k)
@@ -2832,9 +2908,11 @@ func TestDetectAndOfferMemoryRaisePreservesHeadroomSeenTime(t *testing.T) {
 }
 
 // TestDetectAndOfferMemoryRaiseCurrentMemoryFallbacks pins the suggestion
-// basis: the metrics limit when the live config is unreadable, and no offer
-// when neither is known (a zero basis would pre-fill a decrease).
+// basis: the metrics limit when the live config is unreadable, and the memory
+// the run applies (the launcher default) when the config is unreadable and no
+// memory is configured.
 func TestDetectAndOfferMemoryRaiseCurrentMemoryFallbacks(t *testing.T) {
+	t.Cleanup(hostfigures.OverrideTotalMemoryGiBForTest(func() int { return 16 }))
 	t.Run("metrics limit when the config is unreadable", func(t *testing.T) {
 		configpathstest.WithMockConfigPaths(t)
 		withoutMemoryEnv(t)
@@ -2854,35 +2932,65 @@ func TestDetectAndOfferMemoryRaiseCurrentMemoryFallbacks(t *testing.T) {
 		}
 	})
 
-	t.Run("no offer when neither is known", func(t *testing.T) {
+	t.Run("applied default when no memory is configured", func(t *testing.T) {
 		configpathstest.WithMockConfigPaths(t)
 		withoutMemoryEnv(t)
 		k := testVMKey()
 		seedEmptyHomeState(t, k)
-		kill := time.Now()
 		handle := &msbtest.MockSandboxHandle{
-			LogsResult: []msb.LogEntry{memoryRaiseLogEntry(kill)},
+			LogsResult: []msb.LogEntry{memoryRaiseLogEntry(time.Now())},
 		}
-		var selects int
-		ui := &termiotest.Mock{
-			IsInteractiveResult: true,
-			SelectFn: func(string, []termio.Choice, string) (string, error) {
-				selects++
-				return "raise", nil
-			},
-		}
+		ui, inputDefault := raiseUI(t)
 		detectAndOfferMemoryRaise(
 			context.Background(), liveProjectVM{handle: handle}, k,
 			options.RunOptions{}, pressureHomeState(t, k), configpaths.Get(), ui,
 		)
-		if selects != 0 {
-			t.Fatalf("Select called %d times, want 0 without a known limit", selects)
-		}
-		marker := readPressureMarker(t, k)
-		if marker == nil || !marker.OOMSeenAt.Equal(kill) || !marker.OfferedAt.IsZero() {
-			t.Fatalf("marker = %+v, want the kill recorded but unanswered", marker)
+		if *inputDefault != "5G" {
+			t.Errorf("Input default = %q, want 5G from the applied default 4G", *inputDefault)
 		}
 	})
+}
+
+// TestDetectAndOfferMemoryRaiseCapsAtTheHostNotTheLiveMaximum pins the
+// pre-recreate offer cap: a kept VM at an 8 GiB live maximum on a 16 GiB host
+// must suggest a raise above 8 GiB, because the run may recreate the VM with the
+// host's current RAM. The live maximum only bounds the auto-grow ceiling, so it
+// must not cap the offer.
+func TestDetectAndOfferMemoryRaiseCapsAtTheHostNotTheLiveMaximum(t *testing.T) {
+	t.Cleanup(hostfigures.OverrideTotalMemoryGiBForTest(func() int { return 16 }))
+	configpathstest.WithMockConfigPaths(t)
+	withoutMemoryEnv(t)
+	testutil.UnsetEnv(t, "AGENTS_SANDBOX_MEMORY_AUTOGROW_ENABLED")
+	k := testVMKey()
+	seedEmptyHomeState(t, k)
+	cfg := &msb.SandboxConfig{MemoryMiB: 8192, MaxMemoryMiB: 8192}
+	handle := &msbtest.MockSandboxHandle{
+		Cfg:           cfg,
+		LogsResult:    []msb.LogEntry{memoryRaiseLogEntry(time.Now())},
+		MetricsResult: &msb.Metrics{MemoryBytes: 7800 << 20, MemoryLimitBytes: 8192 << 20},
+	}
+	ui, inputDefault := raiseUI(t)
+
+	detectAndOfferMemoryRaise(
+		context.Background(), liveProjectVM{handle: handle, config: cfg}, k,
+		options.RunOptions{Memory: "8G"}, pressureHomeState(t, k), configpaths.Get(), ui,
+	)
+
+	if *inputDefault != "10G" {
+		t.Errorf("Input default = %q, want 10G from the 16G host maximum, not the 8G live maximum", *inputDefault)
+	}
+	// The enable offer derives its ceiling from the raised 10G but must clamp it
+	// at the live VM's 8G maximum, not the 16G host figure: a live growth can
+	// never exceed the creation-time maximum.
+	if len(ui.ConfirmCalls) != 1 {
+		t.Fatalf("Confirm called %d times, want the one enable offer", len(ui.ConfirmCalls))
+	}
+	if !strings.Contains(ui.ConfirmCalls[0], "boot maximum 8G") {
+		t.Errorf("enable prompt %q does not clamp its ceiling at the live 8G maximum", ui.ConfirmCalls[0])
+	}
+	if strings.Contains(ui.ConfirmCalls[0], "16G") {
+		t.Errorf("enable prompt %q uses the 16G host figure instead of the live maximum", ui.ConfirmCalls[0])
+	}
 }
 
 // raiseUI returns an interactive UI that accepts the raise, plus a pointer to
@@ -2904,6 +3012,7 @@ func raiseUI(t *testing.T) (*termiotest.Mock, *string) {
 // TestDetectAndOfferMemoryRaisePromptErrorIsBestEffort pins that a prompt
 // failure records the hit unanswered and does not fail the run.
 func TestDetectAndOfferMemoryRaisePromptErrorIsBestEffort(t *testing.T) {
+	t.Cleanup(hostfigures.OverrideTotalMemoryGiBForTest(func() int { return 16 }))
 	configpathstest.WithMockConfigPaths(t)
 	k := testVMKey()
 	seedEmptyHomeState(t, k)
@@ -2932,6 +3041,7 @@ func TestDetectAndOfferMemoryRaisePromptErrorIsBestEffort(t *testing.T) {
 // (here a JSON config the launcher does not edit) warns rather than failing, and
 // still advances the marker.
 func TestDetectAndOfferMemoryRaisePersistErrorWarns(t *testing.T) {
+	t.Cleanup(hostfigures.OverrideTotalMemoryGiBForTest(func() int { return 16 }))
 	configpathstest.WithMockConfigPaths(t)
 	k := testVMKey()
 	seedEmptyHomeState(t, k)
@@ -2971,10 +3081,18 @@ func TestDetectAndOfferMemoryRaisePersistErrorWarns(t *testing.T) {
 func TestDetectAndOfferMemoryRaiseSkipsWithoutVM(t *testing.T) {
 	configpathstest.WithMockConfigPaths(t)
 	ui := termiotest.NewTestMock(t)
-	detectAndOfferMemoryRaise(
+	raised, enabled, ceiling := detectAndOfferMemoryRaise(
 		context.Background(), liveProjectVM{}, testVMKey(), options.RunOptions{},
 		state.HomeState{}, configpaths.Get(), &ui,
 	)
+	if raised != "" || enabled || ceiling != "" {
+		t.Errorf(
+			"detectAndOfferMemoryRaise without a VM = (%q, %v, %q); want (\"\", false, \"\")",
+			raised,
+			enabled,
+			ceiling,
+		)
+	}
 }
 
 // TestBootMaxMemoryMiB pins the live-VM boot-maximum read: the configured value
@@ -2987,6 +3105,30 @@ func TestBootMaxMemoryMiB(t *testing.T) {
 	if got := bootMaxMemoryMiB(liveProjectVM{}); got != 0 {
 		t.Errorf("bootMaxMemoryMiB(nil config) = %d, want 0", got)
 	}
+}
+
+// TestOfferMemoryCeilingMiB pins the raise-offer cap: the host's current
+// maximum when it exceeds the live VM's, so a recreate after a host RAM increase
+// can be offered, and the live maximum otherwise.
+func TestOfferMemoryCeilingMiB(t *testing.T) {
+	t.Run("host grew above the live maximum", func(t *testing.T) {
+		t.Cleanup(hostfigures.OverrideTotalMemoryGiBForTest(func() int { return 16 }))
+		live := liveProjectVM{config: &msb.SandboxConfig{MaxMemoryMiB: 8192}}
+		if got, want := offerMemoryCeilingMiB(live), uint32(16384); got != want {
+			t.Errorf("offerMemoryCeilingMiB = %d, want the host maximum %d", got, want)
+		}
+		if got, want := offerMemoryCeilingMiB(liveProjectVM{}), uint32(16384); got != want {
+			t.Errorf("offerMemoryCeilingMiB(no VM) = %d, want the host maximum %d", got, want)
+		}
+	})
+
+	t.Run("live maximum exceeds the host", func(t *testing.T) {
+		t.Cleanup(hostfigures.OverrideTotalMemoryGiBForTest(func() int { return 4 }))
+		live := liveProjectVM{config: &msb.SandboxConfig{MaxMemoryMiB: 8192}}
+		if got, want := offerMemoryCeilingMiB(live), uint32(8192); got != want {
+			t.Errorf("offerMemoryCeilingMiB = %d, want the live maximum %d", got, want)
+		}
+	})
 }
 
 // TestDetectAndOfferDiskRaiseAtLaunch pins the next-launch disk offer: each

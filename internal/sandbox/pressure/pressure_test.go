@@ -424,6 +424,63 @@ func TestUnderPressureUsedAboveLimitDoesNotUnderflow(t *testing.T) {
 	}
 }
 
+// TestUnderPressureAll pins the conjunctive growth predicate: both the used
+// fraction and the free floor must hold, so a large VM at the threshold with
+// plenty of headroom does not grow.
+func TestUnderPressureAll(t *testing.T) {
+	threshold := Threshold{Percent: 0.80, FloorMiB: 1024}
+	cases := []struct {
+		name        string
+		used, limit uint32
+		want        bool
+	}{
+		{name: "unknown limit", used: 0, limit: 0, want: false},
+		{name: "small limit trips at 80 percent", used: 1639, limit: 2048, want: true},
+		{name: "small limit just below 80 percent", used: 1638, limit: 2048, want: false},
+		{name: "small limit below 80 percent despite low free", used: 1024, limit: 2048, want: false},
+		{name: "large limit trips at one GiB free", used: 31744, limit: 32768, want: true},
+		{name: "one MiB above the free floor", used: 31743, limit: 32768, want: false},
+		{name: "large limit above one GiB free", used: 30720, limit: 32768, want: false},
+		{name: "at the limit", used: 2048, limit: 2048, want: true},
+		// An exhausted limit is zero headroom, not a wrapped free-space count.
+		{name: "usage above the limit", used: 4096, limit: 2048, want: true},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := UnderPressureAll(tc.used, tc.limit, threshold); got != tc.want {
+				t.Errorf("UnderPressureAll(%d,%d) = %v, want %v", tc.used, tc.limit, got, tc.want)
+			}
+		})
+	}
+}
+
+// TestUnderPressureAllPercentBoundary pins the conjunctive percent comparison at
+// exactly the threshold: the free floor is set to the headroom so only the
+// integer percent operand can decide.
+func TestUnderPressureAllPercentBoundary(t *testing.T) {
+	threshold := Threshold{Percent: 0.80, FloorMiB: 4000}
+	if !UnderPressureAll(16000, 20000, threshold) {
+		t.Error("exactly 80 percent used must trip")
+	}
+	if UnderPressureAll(15999, 20000, threshold) {
+		t.Error("just below 80 percent used must not trip")
+	}
+}
+
+// TestUnderPressureAllAgreesWithUnderPressure pins that the conjunctive
+// predicate never reports growth where the disjunctive detector sees no
+// pressure, across a spread of usages and limits.
+func TestUnderPressureAllAgreesWithUnderPressure(t *testing.T) {
+	threshold := Threshold{Percent: 0.80, FloorMiB: 1024}
+	for _, limit := range []uint32{0, 1024, 2048, 4096, 32768} {
+		for used := uint32(0); used <= limit+1024; used += limit/8 + 1 {
+			if UnderPressureAll(used, limit, threshold) && !UnderPressure(used, limit, threshold) {
+				t.Errorf("UnderPressureAll(%d,%d) tripped where UnderPressure did not", used, limit)
+			}
+		}
+	}
+}
+
 // TestFromMetricsNilSnapshot pins the nil guard: a nil snapshot is not pressure
 // (and must not be dereferenced).
 func TestFromMetricsNilSnapshot(t *testing.T) {

@@ -21,6 +21,7 @@ import (
 	"github.com/inoio/agents-sandbox/internal/termio"
 	"github.com/inoio/agents-sandbox/internal/termio/termiotest"
 	"github.com/inoio/agents-sandbox/internal/testutil"
+	"github.com/inoio/agents-sandbox/internal/viperconfig"
 )
 
 // The msb side satisfies msb.SandboxObserver, so a caller can hand its sandbox
@@ -92,11 +93,25 @@ func detectRun(
 	ui termio.UI,
 ) string {
 	t.Helper()
-	return DetectAndOfferMemoryRaise(
-		context.Background(), detectKey(), r, marker,
-		MemoryLimits{CurrentMiB: currentMiB, BootMaxMiB: bootMaxMiB, HostAvailableMiB: 0, HostAvailableKnown: false},
-		witnessedHeadroomTrip, options.RunOptions{}, configpaths.Get(), ui,
+	raised, _, _, _, _ := DetectAndOfferMemoryRaise(
+		context.Background(),
+		detectKey(),
+		r,
+		marker,
+		MemoryLimits{
+			CurrentMiB:         currentMiB,
+			BootMaxMiB:         bootMaxMiB,
+			AutogrowBootMaxMiB: bootMaxMiB,
+			HostAvailableMiB:   0,
+			HostAvailableKnown: false,
+		},
+		witnessedHeadroomTrip,
+		false,
+		options.RunOptions{},
+		configpaths.Get(),
+		ui,
 	)
+	return raised
 }
 
 // TestDetectAndOfferMemoryRaiseOffersAndPersists pins the primary path: an OOM
@@ -189,18 +204,25 @@ func TestDetectAndOfferMemoryRaiseShadowedExplainsInsteadOfPrompting(t *testing.
 				},
 			}
 
-			if raised := DetectAndOfferMemoryRaise(
+			if raised, persisted, _, _, _ := DetectAndOfferMemoryRaise(
 				context.Background(),
 				k,
 				r,
 				nil,
-				MemoryLimits{CurrentMiB: 4096, BootMaxMiB: 8192, HostAvailableMiB: 0, HostAvailableKnown: false},
+				MemoryLimits{
+					CurrentMiB:         4096,
+					BootMaxMiB:         8192,
+					AutogrowBootMaxMiB: 8192,
+					HostAvailableMiB:   0,
+					HostAvailableKnown: false,
+				},
+				false,
 				false,
 				options.RunOptions{ExplicitFlags: explicitFlags(tc.flag, memoryKey)},
 				configpaths.Get(),
 				ui,
-			); raised != "" {
-				t.Errorf("raised = %q, want none", raised)
+			); raised != "" || persisted {
+				t.Errorf("raised = %q (persisted %v), want none", raised, persisted)
 			}
 
 			if prompted {
@@ -462,15 +484,16 @@ func TestDetectAndOfferMemoryRaiseWarnsWhenTheHostLacksTheMemory(t *testing.T) {
 				InputFn:             func(string, string) (string, error) { return "8G", nil },
 			}
 
-			raised := DetectAndOfferMemoryRaise(
+			raised, _, _, _, _ := DetectAndOfferMemoryRaise(
 				context.Background(), k, r, nil,
 				MemoryLimits{
 					CurrentMiB:         4096,
 					BootMaxMiB:         16384,
+					AutogrowBootMaxMiB: 16384,
 					HostAvailableMiB:   tc.hostAvailableMiB,
 					HostAvailableKnown: tc.hostAvailableKnown,
 				},
-				false, options.RunOptions{}, configpaths.Get(), ui,
+				false, false, options.RunOptions{}, configpaths.Get(), ui,
 			)
 
 			if raised != "8192M" {
@@ -538,6 +561,9 @@ func TestDetectAndOfferMemoryRaiseNonInteractiveRecordsWithoutAnswer(t *testing.
 	if marker == nil || !marker.OOMSeenAt.Equal(kill) || !marker.OfferedAt.IsZero() {
 		t.Fatalf("marker = %+v, want the kill recorded but unanswered", marker)
 	}
+	if !verboseContains(ui, "memory auto-grow is off; a later interactive run can offer to enable it") {
+		t.Errorf("verbose calls %v do not report the deferred enable offer", ui.VerboseCalls)
+	}
 	if !verboseContains(ui, "later interactive run") {
 		t.Errorf("verbose calls %v do not report the deferred offer", ui.VerboseCalls)
 	}
@@ -601,8 +627,17 @@ func TestDetectAndOfferMemoryRaiseNoKnownLimitRecordsWithoutOffering(t *testing.
 		SelectFn:            func(string, []termio.Choice, string) (string, error) { selects++; return "raise", nil },
 	}
 
-	if raised := detectRun(t, r, nil, 0, 0, false, ui); raised != "" {
-		t.Errorf("raised = %q, want none", raised)
+	persisted, persistedAny, enabled, ceiling, _ := DetectAndOfferMemoryRaise(
+		context.Background(), k, r, nil,
+		MemoryLimits{CurrentMiB: 0, FallbackCurrentMiB: 0},
+		false, false, options.RunOptions{}, configpaths.Get(), ui,
+	)
+
+	if persisted != "" || persistedAny || enabled || ceiling != "" {
+		t.Errorf(
+			"DetectAndOfferMemoryRaise = (%q, %v, %v, %q), want no offer values without a known limit",
+			persisted, persistedAny, enabled, ceiling,
+		)
 	}
 
 	if selects != 0 {
@@ -1192,6 +1227,7 @@ func TestDetectAndOfferMemoryRaiseCurrentMemoryFallsBackToMetricsLimit(t *testin
 // failure records the hit unanswered and never returns an error.
 func TestDetectAndOfferMemoryRaisePromptErrorIsBestEffort(t *testing.T) {
 	configpathstest.WithMockConfigPaths(t)
+	testutil.UnsetEnv(t, "AGENTS_SANDBOX_MEMORY")
 	k := detectKey()
 	seedDetectState(t, k, state.HomeState{})
 	r := &msbtest.MockSandbox{LogsResult: []msb.LogEntry{oomLogLine(time.Now())}}
@@ -1200,10 +1236,17 @@ func TestDetectAndOfferMemoryRaisePromptErrorIsBestEffort(t *testing.T) {
 		SelectFn:            func(string, []termio.Choice, string) (string, error) { return "", errors.New("prompt boom") },
 	}
 
-	if raised := detectRun(t, r, nil, 4096, 8192, false, ui); raised != "" {
-		t.Errorf("raised = %q, want none", raised)
+	persisted, persistedAny, enabled, ceiling, _ := DetectAndOfferMemoryRaise(
+		context.Background(), k, r, nil,
+		MemoryLimits{CurrentMiB: 4096, BootMaxMiB: 8192, AutogrowBootMaxMiB: 8192},
+		false, false, options.RunOptions{}, configpaths.Get(), ui,
+	)
+	if persisted != "" || persistedAny || enabled || ceiling != "" {
+		t.Errorf(
+			"DetectAndOfferMemoryRaise = (%q, %v, %v, %q), want no offer values after a prompt error",
+			persisted, persistedAny, enabled, ceiling,
+		)
 	}
-
 	if marker := readDetectMarker(t, k); marker == nil || !marker.OfferedAt.IsZero() {
 		t.Fatalf("marker = %+v, want the hit recorded but unanswered after a prompt error", marker)
 	}
@@ -1234,8 +1277,13 @@ func TestDetectAndOfferMemoryRaisePersistErrorWarns(t *testing.T) {
 		t.Fatalf("WriteFile: %v", err)
 	}
 
-	if raised := detectRun(t, r, nil, 4096, 8192, false, ui); raised != "" {
-		t.Errorf("raised = %q, want none", raised)
+	persisted, persistedAny, _, _, _ := DetectAndOfferMemoryRaise(
+		context.Background(), k, r, nil,
+		MemoryLimits{CurrentMiB: 4096, BootMaxMiB: 8192, AutogrowBootMaxMiB: 8192},
+		false, false, options.RunOptions{}, configpaths.Get(), ui,
+	)
+	if persisted != "" || persistedAny {
+		t.Errorf("DetectAndOfferMemoryRaise = (%q, %v), want no raise after a persist refusal", persisted, persistedAny)
 	}
 
 	if marker := readDetectMarker(t, k); marker == nil || marker.OfferedAt.IsZero() {
@@ -1292,10 +1340,10 @@ func TestDetectAndOfferMemoryRaiseUsesTheConfiguredFallbackWhenMetricsAreUnavail
 		},
 	}
 
-	raised := DetectAndOfferMemoryRaise(
+	raised, _, _, _, _ := DetectAndOfferMemoryRaise(
 		context.Background(), k, r, nil,
-		MemoryLimits{CurrentMiB: 0, FallbackCurrentMiB: 4096, BootMaxMiB: 16384},
-		false, options.RunOptions{}, configpaths.Get(), ui,
+		MemoryLimits{CurrentMiB: 0, FallbackCurrentMiB: 4096, BootMaxMiB: 16384, AutogrowBootMaxMiB: 16384},
+		false, false, options.RunOptions{}, configpaths.Get(), ui,
 	)
 
 	if inputDefault != "5G" {
@@ -1331,8 +1379,8 @@ func TestDetectAndOfferMemoryRaisePrefersTheLiveMetricsLimitOverTheFallback(t *t
 
 	DetectAndOfferMemoryRaise(
 		context.Background(), k, r, nil,
-		MemoryLimits{CurrentMiB: 0, FallbackCurrentMiB: 4096, BootMaxMiB: 16384},
-		false, options.RunOptions{}, configpaths.Get(), ui,
+		MemoryLimits{CurrentMiB: 0, FallbackCurrentMiB: 4096, BootMaxMiB: 16384, AutogrowBootMaxMiB: 16384},
+		false, false, options.RunOptions{}, configpaths.Get(), ui,
 	)
 
 	if inputDefault != "10G" {
@@ -1359,7 +1407,18 @@ func TestDetectAndOfferMemoryRaiseReportsWhyNoOffer(t *testing.T) {
 		SelectFn:            func(string, []termio.Choice, string) (string, error) { selects++; return "keep", nil },
 	}
 
-	detectRun(t, r, readDetectMarker(t, k), 4096, 8192, false, ui)
+	persisted, persistedAny, enabled, ceiling, _ := DetectAndOfferMemoryRaise(
+		context.Background(), k, r, readDetectMarker(t, k),
+		MemoryLimits{CurrentMiB: 4096, BootMaxMiB: 8192, AutogrowBootMaxMiB: 8192},
+		false, false, options.RunOptions{}, configpaths.Get(), ui,
+	)
+
+	if persisted != "" || persistedAny || enabled || ceiling != "" {
+		t.Errorf(
+			"DetectAndOfferMemoryRaise = (%q, %v, %v, %q), want no offer values",
+			persisted, persistedAny, enabled, ceiling,
+		)
+	}
 
 	if selects != 0 {
 		t.Fatalf("Select called %d times, want 0 for an answered kill", selects)
@@ -1369,9 +1428,129 @@ func TestDetectAndOfferMemoryRaiseReportsWhyNoOffer(t *testing.T) {
 	}
 }
 
+// TestPresentMemoryRaiseOffersEnable pins that a detected memory hit with
+// auto-grow off offers to enable it after the raise decision, and that accepting
+// persists the switch rather than a memory value.
+func TestPresentMemoryRaiseOffersEnable(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	testutil.UnsetEnv(t, "AGENTS_SANDBOX_MEMORY")
+	testutil.UnsetEnv(t, "AGENTS_SANDBOX_MEMORY_AUTOGROW_ENABLED")
+	k := detectKey()
+	seedDetectState(t, k, state.HomeState{})
+	r := &msbtest.MockSandbox{LogsResult: []msb.LogEntry{oomLogLine(time.Now())}}
+	ui := &termiotest.Mock{
+		IsInteractiveResult: true,
+		SelectFn:            func(string, []termio.Choice, string) (string, error) { return "keep", nil },
+		ConfirmResult:       true,
+	}
+
+	persisted, persistedAny, enableOffered, ceiling, _ := DetectAndOfferMemoryRaise(
+		context.Background(), k, r, nil,
+		MemoryLimits{CurrentMiB: 4096, BootMaxMiB: 8192, AutogrowBootMaxMiB: 8192},
+		false, false, options.RunOptions{Memory: "4G"}, configpaths.Get(), ui,
+	)
+
+	if persisted != "" || persistedAny || !enableOffered || ceiling != "" {
+		t.Errorf(
+			"DetectAndOfferMemoryRaise = (%q, %v, %v, %q), want the accepted enable only",
+			persisted, persistedAny, enableOffered, ceiling,
+		)
+	}
+
+	if len(ui.ConfirmCalls) != 1 {
+		t.Fatalf("Confirm called %d times, want 1 enable offer", len(ui.ConfirmCalls))
+	}
+	if !strings.Contains(ui.ConfirmCalls[0], "6G") {
+		t.Errorf("enable prompt %q does not explain the 6G derived ceiling", ui.ConfirmCalls[0])
+	}
+	enabled, ok := viperconfig.SettingValue(configpaths.Get(), k.Slug, "memory-autogrow.enabled")
+	if !ok || enabled != true {
+		t.Errorf("memory-autogrow.enabled = %v (found %v), want true", enabled, ok)
+	}
+}
+
+// TestPresentMemoryRaiseUsesTheAcceptedRaiseAsCeilingBasis pins that an
+// accepted raise moves the enable offer's ceiling basis to the raised value,
+// not the limit the hit was detected at.
+func TestPresentMemoryRaiseUsesTheAcceptedRaiseAsCeilingBasis(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	testutil.UnsetEnv(t, "AGENTS_SANDBOX_MEMORY")
+	testutil.UnsetEnv(t, "AGENTS_SANDBOX_MEMORY_AUTOGROW_ENABLED")
+	k := detectKey()
+	seedDetectState(t, k, state.HomeState{})
+	r := &msbtest.MockSandbox{LogsResult: []msb.LogEntry{oomLogLine(time.Now())}}
+	ui := &termiotest.Mock{
+		IsInteractiveResult: true,
+		SelectFn:            func(string, []termio.Choice, string) (string, error) { return "raise", nil },
+		InputFn:             func(string, string) (string, error) { return "8G", nil },
+		ConfirmResult:       true,
+	}
+
+	DetectAndOfferMemoryRaise(
+		context.Background(), k, r, nil,
+		MemoryLimits{CurrentMiB: 4096, BootMaxMiB: 16384, AutogrowBootMaxMiB: 16384},
+		false, false, options.RunOptions{Memory: "4G"}, configpaths.Get(), ui,
+	)
+
+	if len(ui.ConfirmCalls) != 1 {
+		t.Fatalf("Confirm called %d times, want 1 enable offer", len(ui.ConfirmCalls))
+	}
+	if want := "up to 12G (50% above the applied 8G, capped at the VM's boot maximum 16G)"; !strings.Contains(
+		ui.ConfirmCalls[0],
+		want,
+	) {
+		t.Errorf("enable prompt %q does not explain the accepted raise's %q", ui.ConfirmCalls[0], want)
+	}
+}
+
+// TestPresentMemoryRaiseSkipsEnableWhenEnabled pins that an already-enabled
+// auto-grow gets no second offer.
+func TestPresentMemoryRaiseSkipsEnableWhenEnabled(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	testutil.UnsetEnv(t, "AGENTS_SANDBOX_MEMORY")
+	k := detectKey()
+	seedDetectState(t, k, state.HomeState{})
+	r := &msbtest.MockSandbox{LogsResult: []msb.LogEntry{oomLogLine(time.Now())}}
+	ui := &termiotest.Mock{
+		IsInteractiveResult: true,
+		SelectFn:            func(string, []termio.Choice, string) (string, error) { return "keep", nil },
+		ConfirmResult:       true,
+	}
+
+	persisted, persistedAny, enabled, ceiling, _ := DetectAndOfferMemoryRaise(
+		context.Background(), k, r, nil,
+		MemoryLimits{CurrentMiB: 4096, BootMaxMiB: 8192, AutogrowBootMaxMiB: 8192, AutogrowEnabled: true},
+		false, false, options.RunOptions{Memory: "4G"}, configpaths.Get(), ui,
+	)
+
+	if persisted != "" || persistedAny || enabled || ceiling != "" {
+		t.Errorf(
+			"DetectAndOfferMemoryRaise = (%q, %v, %v, %q), want no offer for an enabled auto-grow",
+			persisted, persistedAny, enabled, ceiling,
+		)
+	}
+
+	if len(ui.ConfirmCalls) != 0 {
+		t.Errorf("Confirm called %d times, want none when auto-grow is enabled", len(ui.ConfirmCalls))
+	}
+	if _, ok := viperconfig.SettingValue(configpaths.Get(), k.Slug, "memory-autogrow.enabled"); ok {
+		t.Error("memory-autogrow.enabled written for an already-enabled auto-grow")
+	}
+}
+
 // verboseContains reports whether any verbose call contains want.
 func verboseContains(ui *termiotest.Mock, want string) bool {
 	for _, call := range ui.VerboseCalls {
+		if strings.Contains(call, want) {
+			return true
+		}
+	}
+	return false
+}
+
+// infoContains reports whether any info call contains want.
+func infoContains(ui *termiotest.Mock, want string) bool {
+	for _, call := range ui.InfoCalls {
 		if strings.Contains(call, want) {
 			return true
 		}
@@ -1421,4 +1600,43 @@ func explicitFlags(set bool, key string) []string {
 		return []string{key}
 	}
 	return nil
+}
+
+// TestDetectAndOfferMemoryRaiseOOMOnlyIgnoresHeadroomMarkers pins the
+// end-of-serve scan: a saved unanswered headroom hit from another client does
+// not prompt a repair when the serve observed no headroom trip, while a logged
+// OOM still does.
+func TestDetectAndOfferMemoryRaiseOOMOnlyIgnoresHeadroomMarkers(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	testutil.UnsetEnv(t, "AGENTS_SANDBOX_MEMORY")
+	k := detectKey()
+	seen := time.Now().Add(-time.Hour)
+	seedDetectState(t, k, state.HomeState{ResourcePressure: &state.ResourcePressureState{
+		Kind: "memory", Evidence: string(pressure.EvidenceHeadroom), OOMSeenAt: seen,
+	}})
+	var selects int
+	ui := &termiotest.Mock{
+		IsInteractiveResult: true,
+		SelectFn:            func(string, []termio.Choice, string) (string, error) { selects++; return "keep", nil },
+	}
+	oomOnly := func(r *msbtest.MockSandbox) {
+		DetectAndOfferMemoryRaise(
+			context.Background(), k, r, readDetectMarker(t, k),
+			MemoryLimits{CurrentMiB: 4096, BootMaxMiB: 8192, AutogrowBootMaxMiB: 8192},
+			false, true, options.RunOptions{}, configpaths.Get(), ui,
+		)
+	}
+
+	oomOnly(&msbtest.MockSandbox{MetricsResult: detectRecoveredMetrics()})
+	if selects != 0 {
+		t.Fatalf("Select called %d times, want 0 for a saved headroom hit in an OOM-only scan", selects)
+	}
+
+	oomOnly(&msbtest.MockSandbox{
+		MetricsResult: detectRecoveredMetrics(),
+		LogsResult:    []msb.LogEntry{oomLogLine(time.Now())},
+	})
+	if selects != 1 {
+		t.Fatalf("Select called %d times, want 1 for a logged OOM in an OOM-only scan", selects)
+	}
 }
