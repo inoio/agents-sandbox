@@ -621,7 +621,8 @@ func withoutCredentialValues(credentials []Credential) []Credential {
 
 // InlineCredentialsIn returns each inline static credential the config document
 // in data holds: a credential-bearing key inside a provider entry, with the
-// provider, host, and env-var name taken from that entry. source names the
+// provider, host, and env-var name taken from that entry, and a marker-shaped
+// entry of the document's top-level env table, named by that table key. source names the
 // document so its format is chosen and the credential's Source records it. A
 // format the decoder does not know, or a document it cannot decode, yields
 // nothing, never a guess. The value stays in memory on Credential.Value; it is
@@ -635,10 +636,40 @@ func InlineCredentialsIn(source string, data []byte) []Credential {
 	if err != nil {
 		return nil
 	}
-	var credentials []Credential
+	credentials := documentEnvCredentials(document, source)
 	walkProviderEntries(document, func(providerEntry map[string]any, provider string, path []string) {
 		credentials = append(credentials, entryCredentials(providerEntry, provider, path, source)...)
 	})
+	return credentials
+}
+
+// documentEnvCredentials returns the static credentials a config document's
+// top-level env table holds, each named by its own table key. Qwen Code's /auth
+// saves an API key there; an entry whose key carries no secret marker (a base
+// URL, a model) and a reference value stay configuration. The keys are visited
+// in sorted order, so the output does not depend on map iteration order.
+func documentEnvCredentials(document map[string]any, source string) []Credential {
+	env := stringKeyedEntries(document[envTableKey])
+	var credentials []Credential
+	for _, key := range slices.Sorted(maps.Keys(env)) {
+		if !looksLikeSecretKey(key) {
+			continue
+		}
+		value, ok := inlineCredentialValue(env[key])
+		if !ok {
+			continue
+		}
+		provider, field := staticCredentialProviderField(key)
+		credentials = append(credentials, Credential{
+			Kind:     CredentialStatic,
+			Source:   source,
+			Provider: provider,
+			EnvVar:   key,
+			Field:    field,
+			Value:    value,
+			Path:     []string{envTableKey, key},
+		})
+	}
 	return credentials
 }
 

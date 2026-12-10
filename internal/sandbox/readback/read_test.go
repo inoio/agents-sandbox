@@ -154,6 +154,31 @@ func TestReadClassifiesQwenLoginStores(t *testing.T) {
 	require.ElementsMatch(t, []string{".qwen/oauth_creds.json", ".qwen/mcp-oauth-tokens.json"}, sources)
 }
 
+// TestReadClassifiesQwenTopLevelEnv: qwen's /auth saves an API key as a
+// top-level env entry of settings.json, so the read-back must classify it as a
+// static credential named by the table key. A non-marker entry (a base URL)
+// stays configuration.
+func TestReadClassifiesQwenTopLevelEnv(t *testing.T) {
+	home := t.TempDir()
+	writeFile(t, home, ".qwen/settings.json", `{
+		"env": {"DASHSCOPE_API_KEY": "sk-dashscope-inline", "OPENAI_BASE_URL": "https://dashscope.example/v1"},
+		"modelProviders": {"openai": [{"id": "qwen3-coder-plus", "envKey": "DASHSCOPE_API_KEY"}]}
+	}`)
+
+	rb, err := Read(home, "qwen-code", Manifest{})
+
+	require.NoError(t, err)
+	require.Len(t, rb.Static, 1)
+	require.Equal(t, Credential{
+		Kind:   CredentialStatic,
+		Source: ".qwen/settings.json",
+		EnvVar: "DASHSCOPE_API_KEY",
+		Value:  "sk-dashscope-inline",
+		Path:   []string{"env", "DASHSCOPE_API_KEY"},
+	}, rb.Static[0])
+	require.Contains(t, rb.ConfigPaths, ".qwen/settings.json")
+}
+
 // TestReadClassifiesGrokBuildLoginStore pins grok-build's login store to
 // auth.json. config.toml is not a declared read-back path (it can hold an
 // inline, as-yet-unclassified key), so it contributes no config fact.
@@ -1555,6 +1580,30 @@ env_key = "OTHER_API_KEY"
 		Hosts:    []string{"llm.corp.example"},
 		Value:    "sk-corp-inline",
 		Path:     []string{"model_providers", "corp", "experimental_bearer_token"},
+	}, credentials[0])
+}
+
+// TestInlineCredentialsInReadsATopLevelEnvTable: a declared config's top-level
+// env table holds a static credential under every marker-shaped key, named by
+// that key. A non-marker key and a reference value are not credentials.
+func TestInlineCredentialsInReadsATopLevelEnvTable(t *testing.T) {
+	document := `{
+		"env": {
+			"DASHSCOPE_API_KEY": "sk-dashscope-inline",
+			"OPENAI_BASE_URL": "https://dashscope.example/v1",
+			"OTHER_TOKEN": "${OTHER_TOKEN}"
+		}
+	}`
+
+	credentials := InlineCredentialsIn(".qwen/settings.json", []byte(document))
+
+	require.Len(t, credentials, 1)
+	require.Equal(t, Credential{
+		Kind:   CredentialStatic,
+		Source: ".qwen/settings.json",
+		EnvVar: "DASHSCOPE_API_KEY",
+		Value:  "sk-dashscope-inline",
+		Path:   []string{"env", "DASHSCOPE_API_KEY"},
 	}, credentials[0])
 }
 
