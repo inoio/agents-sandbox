@@ -315,6 +315,21 @@ func TestExhaustructWorkaroundIgnoresReachOneType(t *testing.T) {
 			[]string{"example.com/mod/pkg.Alpha"},
 		},
 		{
+			"directive grouped with prose on a member's closing line binds the next type",
+			"type (\n\tAlpha struct {\n\t\t//exhaustruct:ignore\n\t\t/* prose */ }\n\tBeta struct{}\n)\n",
+			[]string{"example.com/mod/pkg.Beta"},
+		},
+		{
+			"directive beside a line closing nested structs binds the innermost",
+			"type Alpha struct {\n\tField struct {\n\t\tValue string\n\t}} //exhaustruct:ignore\n",
+			nil,
+		},
+		{
+			"directive beside an outer closing brace on its own line binds the outer struct",
+			"type Alpha struct {\n\tField struct {\n\t\tValue string\n\t}\n} //exhaustruct:ignore\n",
+			[]string{"example.com/mod/pkg.Alpha"},
+		},
+		{
 			"directive beside a grouped declaration's closing parenthesis",
 			"type (\n\tAlpha struct{ Field string }\n) //exhaustruct:ignore\n",
 			nil,
@@ -713,125 +728,97 @@ func exhaustructDirectivesInFile(module, root, path string, content []byte) ([]e
 
 // exhaustructIgnoresTypeAtLine reports whether an //exhaustruct:ignore applies to
 // typeSpec, mirroring the line-based lookup of exhaustruct v5. A type is looked
-// up by the line its declaration opens on: the `type` keyword for a declaration
-// without parentheses, the spec's own name line inside a `type (…)` group. A
-// directive reaches it when it shares that line, or (standing on its own) when
-// it ends on the line directly above. A directive written beside the type's own
-// closing token reaches it through v5's retargeting instead, so one standing
-// inside the struct binds nothing. Nothing above a grouped declaration's
-// `type (` reaches its members, and a `)` on a line of its own retargets to the
-// group's opening line, reaching no member; written on a member's line it binds
-// that member. A type declared inside a function has no package-level
-// declaration, and its own line stands in.
+// up by the line its name is written on. A directive reaches it when the line
+// its own comment targets is that line: code can share either end of the
+// comment, and code on a line retargets to itself when something opens there or
+// else to the line the innermost multiline construct closing there opened on. A
+// directive sharing no code line targets the line after its comment group ends.
+// A directive standing inside the struct therefore binds nothing, and one beside
+// a line closing several constructs binds only the construct that opened last.
+// Nothing above a grouped declaration's `type (` reaches its members, and a `)`
+// on a line of its own retargets to the group's opening line, reaching no
+// member; written on a member's line it binds that member.
 func exhaustructIgnoresTypeAtLine(file *ast.File, fileSet *token.FileSet, typeSpec *ast.TypeSpec) bool {
-	openLine := exhaustructDeclarationOpenLine(file, fileSet, typeSpec)
+	openLine := fileSet.Position(typeSpec.Name.Pos()).Line
 	for _, group := range file.Comments {
-		if !hasExhaustructIgnore(group) {
+		comment := exhaustructDirectiveComment(group)
+		if comment == nil {
 			continue
 		}
-		first := fileSet.Position(group.Pos()).Line
-		last := fileSet.Position(group.End()).Line
-		spansOpenLine := first <= openLine && openLine <= last
-		standsAboveOpenLine := last+1 == openLine && exhaustructCommentStandsAlone(fileSet, file, last)
-		closingLine := exhaustructClosingTokenLine(fileSet, typeSpec)
-		sharesClosingLine := first <= closingLine && closingLine <= last
-		if spansOpenLine || standsAboveOpenLine || sharesClosingLine {
+		if exhaustructDirectiveTargetLine(file, fileSet, group, comment) == openLine {
 			return true
 		}
 	}
 	return false
 }
 
-// exhaustructClosingTokenLine returns the line of the closing token a directive
-// beside typeSpec targets, the second way v5 reaches the type. The token is the
-// last one of the type's own shape, a struct's `}`. A parenthesized
-// declaration's `)` is not a member's closing token: it closes the declaration,
-// which v5 retargets at the group's opening line, a line no member carries.
-func exhaustructClosingTokenLine(fileSet *token.FileSet, typeSpec *ast.TypeSpec) int {
-	if structType, ok := typeSpec.Type.(*ast.StructType); ok {
-		return fileSet.Position(structType.End()).Line
-	}
-	return fileSet.Position(typeSpec.End()).Line
-}
-
-// exhaustructDeclarationOpenLine returns the line a type's declaration opens on:
-// the `type` keyword for a declaration without parentheses, the spec's name line
-// inside a `type (…)` group — even when the group holds a single spec. A type
-// declared inside a function has no package-level declaration to open, so its
-// own line stands in.
-func exhaustructDeclarationOpenLine(file *ast.File, fileSet *token.FileSet, typeSpec *ast.TypeSpec) int {
-	specLine := fileSet.Position(typeSpec.Pos()).Line
-	if _, grouped := exhaustructDeclaresInParentheses(file, typeSpec); grouped {
-		return specLine
-	}
-	if owner := exhaustructDeclarationOf(file, typeSpec); owner != nil {
-		return fileSet.Position(owner.Pos()).Line
-	}
-	return specLine
-}
-
-// exhaustructDeclarationOf returns the package-level declaration that writes
-// typeSpec. A type declared inside a function has none, so callers treat nil as
-// "the spec stands on its own".
-func exhaustructDeclarationOf(file *ast.File, typeSpec *ast.TypeSpec) *ast.GenDecl {
-	for _, declaration := range file.Decls {
-		grouped, ok := declaration.(*ast.GenDecl)
-		if !ok {
-			continue
-		}
-		if slices.ContainsFunc(grouped.Specs, func(spec ast.Spec) bool { return spec == ast.Spec(typeSpec) }) {
-			return grouped
+// exhaustructDirectiveTargetLine returns the line v5 looks a type up by for the
+// directive written in comment. Code can sit against either end of the comment,
+// so each of those lines is asked first; a comment that shares no code line
+// targets the line after its comment group ends.
+func exhaustructDirectiveTargetLine(
+	file *ast.File,
+	fileSet *token.FileSet,
+	group *ast.CommentGroup,
+	comment *ast.Comment,
+) int {
+	first := fileSet.Position(comment.Pos()).Line
+	last := fileSet.Position(comment.End()).Line
+	for _, line := range [2]int{first, last} {
+		if target, ok := exhaustructCodeLineTarget(file, fileSet, line); ok {
+			return target
 		}
 	}
-	return nil
+	return fileSet.Position(group.End()).Line + 1
 }
 
-// exhaustructDeclaresInParentheses reports whether typeSpec is written inside a
-// `type (…)` group. The declaration's `Lparen`, not its spec count, decides it:
-// a group may hold a single type.
-func exhaustructDeclaresInParentheses(file *ast.File, typeSpec *ast.TypeSpec) (*ast.GenDecl, bool) {
-	declaration := exhaustructDeclarationOf(file, typeSpec)
-	if declaration == nil || !declaration.Lparen.IsValid() {
-		return nil, false
-	}
-	return declaration, true
-}
-
-// exhaustructCommentStandsAlone reports whether line holds no code, so the
-// comment on it is written on a line of its own rather than beside a token. A
-// directive beside code targets what that line opens, never the line below.
-func exhaustructCommentStandsAlone(fileSet *token.FileSet, file *ast.File, line int) bool {
-	holdsCode := false
+// exhaustructCodeLineTarget returns what v5 retargets a line to: itself when
+// something opens on it, else the line the innermost construct closing there
+// opened on. A line carrying no code reports ok == false.
+func exhaustructCodeLineTarget(file *ast.File, fileSet *token.FileSet, line int) (int, bool) {
+	target, carriesCode := 0, false
 	ast.Inspect(file, func(node ast.Node) bool {
 		switch node.(type) {
 		case nil, *ast.Comment, *ast.CommentGroup:
 			return false
 		}
-		if fileSet.Position(node.Pos()).Line == line || fileSet.Position(node.End()).Line == line {
-			holdsCode = true
+		start := fileSet.Position(node.Pos()).Line
+		if end := fileSet.Position(node.End()).Line; end != start && end == line {
+			if !carriesCode || start > target {
+				target, carriesCode = start, true
+			}
+		}
+		if start == line {
+			target, carriesCode = line, true
 		}
 		return true
 	})
-	return !holdsCode
+	return target, carriesCode
 }
 
-// hasExhaustructIgnore reports whether a comment in group is the ignore
-// directive, in either comment form and alone or ahead of a comma-separated
-// directive list.
-func hasExhaustructIgnore(group *ast.CommentGroup) bool {
+// exhaustructDirectiveComment returns the first comment in group carrying the
+// ignore directive, the one v5 reads; a later directive in the same group is
+// dropped as a conflict upstream.
+func exhaustructDirectiveComment(group *ast.CommentGroup) *ast.Comment {
 	for _, comment := range group.List {
-		directive, found := strings.CutPrefix(exhaustructCommentBody(comment.Text), exhaustructDirectiveStem)
-		if !found {
-			continue
-		}
-		nameAndProse, _, _ := strings.Cut(directive, " ")
-		nameAndProse, _, _ = strings.Cut(nameAndProse, "\t")
-		nameAndProse, _, _ = strings.Cut(nameAndProse, "\n")
-		if slices.Contains(strings.Split(nameAndProse, ","), "ignore") {
-			return true
+		if exhaustructIsIgnoreDirective(comment.Text) {
+			return comment
 		}
 	}
-	return false
+	return nil
+}
+
+// exhaustructIsIgnoreDirective reports whether text is the ignore directive, in
+// either comment form and alone or ahead of a comma-separated directive list.
+func exhaustructIsIgnoreDirective(text string) bool {
+	directive, found := strings.CutPrefix(exhaustructCommentBody(text), exhaustructDirectiveStem)
+	if !found {
+		return false
+	}
+	nameAndProse, _, _ := strings.Cut(directive, " ")
+	nameAndProse, _, _ = strings.Cut(nameAndProse, "\t")
+	nameAndProse, _, _ = strings.Cut(nameAndProse, "\n")
+	return slices.Contains(strings.Split(nameAndProse, ","), "ignore")
 }
 
 // exhaustructCommentBody strips a comment's delimiters without trimming
