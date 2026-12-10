@@ -8,6 +8,7 @@ import (
 // prompterOnly implements Prompter alone: ConfirmAction must accept it.
 type prompterOnly struct{ confirmed bool }
 
+func (p *prompterOnly) HasTerminal() bool   { return true }
 func (p *prompterOnly) IsInteractive() bool { return true }
 func (p *prompterOnly) Select(string, []Choice, string) (string, error) {
 	return "", nil

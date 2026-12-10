@@ -143,6 +143,9 @@ func CmdEdit(
 	rmOld, dryRun bool,
 	ui termio.UI,
 ) error {
+	if !dryRun && !ui.HasTerminal() {
+		return errors.New("volume edit needs an interactive terminal to run the transfer session")
+	}
 	return volumeOp(ctx, dclient, k, volumeName, info, rmOld, dryRun, volCallbacks{
 		dryRun: func(oldVolume string) string {
 			return fmt.Sprintf(
@@ -270,10 +273,11 @@ func volumeOp(
 // from the volumes means a login profile cannot write them before the operator
 // has a terminal, and a failed check cannot have touched the transfer.
 //
-// The shell's exit status is only logged. A dropped attach is reported as an
-// editSessionPreservedError, so the caller keeps the replacement rather than
-// deleting a possible only copy. A session that started and ended without an
-// attach error still commits, whatever its exit status.
+// The shell's exit status decides whether the transfer counts as verified: only
+// a clean exit (status 0) commits. A non-zero status may be a shell that died
+// during startup, before the operator reached it, so it is reported as an
+// editSessionPreservedError; so is a dropped attach. Both keep the replacement
+// rather than delete a possible only copy.
 func editVolumesInteractively(
 	ctx context.Context,
 	dclient docker.Client,
@@ -304,7 +308,11 @@ func editVolumesInteractively(
 			return &editSessionPreservedError{shell: loginShell, volume: newVolumeName, cause: err}
 		}
 		if exitCode != 0 {
-			ui.Verbosef("shell %s exited with status %d", loginShell, exitCode)
+			return &editSessionPreservedError{
+				shell:  loginShell,
+				volume: newVolumeName,
+				cause:  fmt.Errorf("shell exited with status %d", exitCode),
+			}
 		}
 		return nil
 	})
@@ -435,10 +443,11 @@ func (e *editSessionStartError) Unwrap() error {
 	return e.cause
 }
 
-// editSessionPreservedError reports an edit session that started and then ended
-// abnormally: the interactive attach dropped. The replacement may already hold
-// files moved from the source, so volumeOp keeps it instead of removing it and
-// surfaces its name here.
+// editSessionPreservedError reports an edit session that did not verify a
+// transfer: the interactive attach dropped, or the shell exited non-zero (it may
+// never have become interactive). The replacement may already hold files moved
+// from the source, so volumeOp keeps it instead of removing it and surfaces its
+// name here.
 type editSessionPreservedError struct {
 	shell  string
 	volume string
@@ -447,7 +456,7 @@ type editSessionPreservedError struct {
 
 func (e *editSessionPreservedError) Error() string {
 	return fmt.Sprintf(
-		"edit session via %s ended abnormally: %v; replacement home volume %q was kept with the files transferred so far",
+		"edit session via %s ended abnormally: %v; replacement home volume %q was kept with the files transferred so far; it is not recorded, so recover its files before volume prune reclaims it",
 		e.shell,
 		e.cause,
 		e.volume,

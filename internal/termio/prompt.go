@@ -15,11 +15,15 @@ func (p *printer) getStdinReader() *bufio.Reader {
 	return p.stdinReader
 }
 
-func (p *printer) IsInteractive() bool {
+func (p *printer) HasTerminal() bool {
 	if p.stdin == nil {
-		return p.isTerminal(int(os.Stdin.Fd())) && !p.assumeYes
+		return p.isTerminal(int(os.Stdin.Fd()))
 	}
-	return p.isTerminal(0) && !p.assumeYes
+	return p.isTerminal(0)
+}
+
+func (p *printer) IsInteractive() bool {
+	return p.HasTerminal() && !p.assumeYes
 }
 
 const maxRetries = 5

@@ -117,6 +117,10 @@ type Output interface {
 
 // Prompter drives interactive questions.
 type Prompter interface {
+	// HasTerminal reports whether stdin is a terminal, ignoring --yes. A step
+	// that needs a real operator terminal but does not prompt asks this;
+	// prompting decisions ask IsInteractive.
+	HasTerminal() bool
 	IsInteractive() bool
 	Select(prompt string, choices []Choice, defaultKey string) (string, error)
 	Input(prompt, defaultValue string) (string, error)

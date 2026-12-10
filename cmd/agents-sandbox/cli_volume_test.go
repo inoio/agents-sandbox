@@ -52,7 +52,7 @@ func runVolumeOpScenario(t *testing.T, tc volumeOpScenario) {
 	t.Helper()
 	initTestProjectDir(t)
 	configpathstest.WithMockConfigPaths(t)
-	ui := &termiotest.Mock{}
+	ui := &termiotest.Mock{HasTerminalResult: true}
 	mock := &msbtest.MockMsbClient{}
 
 	doctortest.MockedCheckAll(t, !tc.preflightFail)
@@ -246,6 +246,36 @@ func TestVolumeEdit(t *testing.T) {
 
 // TestVolumeOpsUseCheckoutSlug pins that a volume op resolves the checkout slug
 // of the clone it runs in, not the repo slug shared with every clone.
+// TestVolumeEditRequiresATerminal pins that the edit subcommand refuses without
+// an operator terminal and creates nothing, so a non-interactive invocation
+// cannot record a replacement the operator never verified.
+func TestVolumeEditRequiresATerminal(t *testing.T) {
+	initTestProjectDir(t)
+	configpathstest.WithMockConfigPaths(t)
+	ui := &termiotest.Mock{}
+	mock := &msbtest.MockMsbClient{
+		CreateVolumeFn: func(context.Context, string, msb.VolumeSpec) (msb.VolumeHandle, error) {
+			t.Error("CreateVolume must not run without an interactive terminal")
+			return nil, errBoom
+		},
+	}
+	doctortest.MockedCheckAll(t, true)
+	withMockAgentVersion(t, "0.0.0-test")
+	dockertest.WithNoopDockerMock(t)
+	msbtest.WithMsbMock(t, mock)
+	slug := git.MustCheckoutSlug()
+	seedHomeState(state.Key{Slug: slug, Agent: defaultAgentName}, state.HomeState{
+		HomeVolume: fmt.Sprintf("agents-sandbox-home-%s-20260101T000000", slug),
+	})
+
+	root := buildRootCmd(ui)
+	root.SetArgs([]string{cmdVolume, cmdEdit})
+	err := root.Execute()
+	if err == nil || !strings.Contains(err.Error(), "interactive terminal") {
+		t.Fatalf("volume edit error = %v, want a refusal naming the missing interactive terminal", err)
+	}
+}
+
 func TestVolumeOpsUseCheckoutSlug(t *testing.T) {
 	firstClone := newOriginClone(t)
 	secondClone := newOriginClone(t)

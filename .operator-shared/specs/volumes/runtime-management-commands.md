@@ -80,9 +80,12 @@ portability features.
   is removed. A shell path beneath `/src` or `/dst`, or one containing a `..` element, is never used for the session,
   because those mount points are replaced by volumes and a `..` can traverse a volume-provided symlink; the edit falls
   back to `/bin/sh` instead of running a volume-provided executable. Beyond that, the check is lexical: an image symlink
-  that resolves into a mount is not detected, so a custom base must not configure one. A session that started and ended
-  without an attach error commits, whatever its exit status; `--rm` then removes the selected source (the volume mounted
-  at `/src`). A commit refusal after an edit session keeps the
+  that resolves into a mount is not detected, so a custom base must not configure one. `volume edit` refuses without an
+  operator terminal, before creating the replacement: no interactive session could run. A session commits only when it
+  exited with status 0; `--rm` then removes the selected source (the volume mounted at `/src`). A non-zero shell exit
+  is an unverified transfer — the shell may have died during startup, before the operator reached a prompt — so the
+  replacement is kept and unrecorded and `--rm` is skipped, reported like a dropped attach. A commit refusal after an
+  edit session keeps the
   replacement and reports it, because the session may have moved its only copy of the files; the currently recorded
   volume — which may be a third volume another writer recorded meanwhile — stays recorded. This applies to `edit` only,
   whose session can write the replacement, not to `migrate`/`reset`. A final state write that installed the replacement

@@ -49,6 +49,32 @@ func TestIsInteractive(t *testing.T) {
 	})
 }
 
+// TestHasTerminalIgnoresAssumeYes pins the difference between the two
+// capability checks: a step that needs a real operator terminal asks
+// HasTerminal, which stays true under --yes, while prompt gating asks
+// IsInteractive.
+func TestHasTerminalIgnoresAssumeYes(t *testing.T) {
+	for _, tc := range []struct {
+		name       string
+		isTerminal bool
+		assumeYes  bool
+		want       bool
+	}{
+		{name: "terminal", isTerminal: true, want: true},
+		{name: "terminal with --yes", isTerminal: true, assumeYes: true, want: true},
+		{name: "no terminal", isTerminal: false, want: false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ui := New(nil, &bytes.Buffer{}, &bytes.Buffer{}, false, LevelInfo, false, tc.assumeYes)
+			p := ui.(*printer)
+			p.isTerminal = func(int) bool { return tc.isTerminal }
+			if got := p.HasTerminal(); got != tc.want {
+				t.Errorf("HasTerminal() = %v, want %v", got, tc.want)
+			}
+		})
+	}
+}
+
 func TestSelect(t *testing.T) {
 	choices := []Choice{
 		{Label: "Keep", Key: "k", Description: "Keep the worktree"},

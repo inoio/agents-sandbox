@@ -971,12 +971,13 @@ Create a new volume alongside the previously recorded one, for manual data trans
 source volume at `/src` (the `[volume-name]` argument, or the recorded volume when it is omitted) and the new volume at
 `/dst`, so the operator moves files between them.
 
-The new volume **commits** — it becomes the project's recorded home volume — when the attach ends without an attach
-error, whatever the shell's exit status: a command that failed, a mistyped path, or a deliberate `exit` from a broken
-session still records the new volume. With `--rm`, the selected source volume (the one mounted at `/src`) is removed
-after such an exit, so check the transfer before exiting. When `[volume-name]` differs from the recorded volume, `--rm`
-removes that argument's volume, not the recorded one: `volume edit A` while `B` is recorded mounts `A` at `/src` and
-`--rm` removes `A`, leaving `B` in place.
+The new volume **commits** — it becomes the project's recorded home volume — when the interactive session exits with
+status 0. With `--rm`, the selected source volume (the one mounted at `/src`) is then removed, so check the transfer
+before exiting. When `[volume-name]` differs from the recorded volume, `--rm` removes that argument's volume, not the
+recorded one: `volume edit A` while `B` is recorded mounts `A` at `/src` and `--rm` removes `A`, leaving `B` in place.
+
+The subcommand needs an operator terminal. Without one it refuses before creating anything, because no interactive
+session could run.
 
 The new volume is **aborted** — left unrecorded and removed — when the edit fails before the session can start: the new
 volume's prefill fails, or the pre-session login-shell check fails (a timeout, a dropped guest request, a transport
@@ -987,12 +988,13 @@ those mount points are replaced by volumes and a `..` can traverse a volume-prov
 `/bin/sh` rather than run a volume-provided executable. Beyond that, the comparison is lexical; an image symlink that
 resolves into a mount is not detected, so a custom base must not configure one.
 
-The new volume is **kept but not recorded** when the edit ends abnormally after the shell may have run: the attach
-drops after the session started, or the final state write is refused because another process changed the recorded home
-volume while the session was open. The login profile or the operator may already have moved files from `/src` into it,
-so the edit reports the kept volume's name; the currently recorded volume (which may be a third volume another process
-recorded in the meantime, not necessarily the one named on the command line) stays recorded. `--rm` is not applied in
-this case. The kept replacement is not referenced by any state, so `volume prune` can reclaim it once it passes the age
+The new volume is **kept but not recorded** when the session ends without verifying a transfer: the attach drops after
+the session started, the login shell exits non-zero (it may have died during startup, before the operator ever saw a
+prompt), or the final state write is refused because another process changed the recorded home volume while the
+session was open. The login profile or the operator may already have moved files from `/src` into it, so the edit
+reports the kept volume's name; the currently recorded volume (which may be a third volume another process recorded in
+the meantime, not necessarily the one named on the command line) stays recorded. `--rm` is not applied in this case.
+The kept replacement is not referenced by any state, so `volume prune` can reclaim it once it passes the age
 threshold; recover its files before then.
 
 The new volume is **recorded and kept, with the raw state-write error**, when the final state write installed the
@@ -1007,7 +1009,7 @@ how the new volume is handled.
 - **Args:**
   - `[volume-name]` — optional; defaults to volume in state file
 - **Flags:**
-  - `--rm` — remove old volume after you exit (you are responsible for confirming)
+  - `--rm` — remove the selected source volume after a clean exit
   - `--dry-run` — show what would be done
   - `--agent` — coding-agent profile to provision; without it, the configured `agent` (or `AGENTS_SANDBOX_AGENT`), else `opencode2`
 

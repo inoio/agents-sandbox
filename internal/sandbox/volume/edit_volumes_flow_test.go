@@ -856,13 +856,15 @@ func TestCmdEditQuietAfterACleanSessionExit(t *testing.T) {
 	}
 }
 
-// TestCmdEditCommitsAfterANonzeroSessionExit pins that a shell that started and
-// exited nonzero still commits the replacement, since the user may have
-// finished the transfer before the shell failed.
-func TestCmdEditCommitsAfterANonzeroSessionExit(t *testing.T) {
+// runNonzeroEdit runs `volume edit A` (with B recorded) when the interactive
+// shell exits nonzero, the shape a shell that dies during startup reports. It
+// pins that a non-zero exit commits nothing and removes nothing: the shell may
+// have ended before the operator reached it, so the transfer is unverified.
+func runNonzeroEdit(t *testing.T, rmOld bool) {
+	t.Helper()
 	mock, ui := setupVolumeOpsFixtures(t)
 	k := state.Key{Slug: "testproj-editExit", Agent: "opencode"}
-	seedHomeState(k, state.HomeState{HomeVolume: "old-vol", ImageDigest: "sha256:abc"})
+	seedHomeState(k, state.HomeState{HomeVolume: "recorded-vol", ImageDigest: "sha256:abc"})
 	sb := &msbtest.MockSandbox{
 		AttachCode: 1,
 		FSValue_: msbtest.NewTestFS(map[string][]byte{"/etc/passwd": []byte(
@@ -872,9 +874,9 @@ func TestCmdEditCommitsAfterANonzeroSessionExit(t *testing.T) {
 	mock.CreateSandboxFn = func(_ context.Context, _ string, _ msb.SandboxSpec) (msb.Sandbox, error) {
 		return sb, nil
 	}
-	var createdVol string
+	var replacement string
 	mock.CreateVolumeFn = func(_ context.Context, name string, _ msb.VolumeSpec) (msb.VolumeHandle, error) {
-		createdVol = name
+		replacement = name
 		return &msbtest.MockVolumeHandle{Name_: name}, nil
 	}
 	var removed []string
@@ -883,28 +885,156 @@ func TestCmdEditCommitsAfterANonzeroSessionExit(t *testing.T) {
 		return nil
 	}
 
-	err := CmdEdit(context.Background(), docker.Get(), k, "",
+	err := CmdEdit(context.Background(), docker.Get(), k, "selected-vol",
 		image.ImageInfo{DockerTag: "img-tag", Ref: "img-tag", Digest: "sha256:abc"},
-		false, false, ui,
+		rmOld, false, ui,
 	)
-	if err != nil {
-		t.Fatalf("CmdEdit: %v", err)
+	if err == nil || !strings.Contains(err.Error(), "was kept") {
+		t.Fatalf("CmdEdit error = %v, want the preserved-session error naming the kept replacement", err)
+	}
+	if as, ok := errors.AsType[*editSessionPreservedError](err); !ok || as.volume != replacement {
+		t.Errorf("CmdEdit error = %v, want it to preserve the replacement %q", err, replacement)
+	}
+	if cause := errors.Unwrap(err); cause == nil || !strings.Contains(cause.Error(), "exited with status 1") {
+		t.Errorf("errors.Unwrap(error) = %v, want the shell's exit status", cause)
+	}
+	if replacement == "" {
+		t.Fatal("no replacement volume was created")
+	}
+	if !strings.Contains(err.Error(), replacement) {
+		t.Errorf("CmdEdit error = %v, want it to name the kept replacement %q", err, replacement)
+	}
+	if slices.Contains(removed, replacement) {
+		t.Errorf("removed volumes = %v, want the kept replacement %q preserved", removed, replacement)
 	}
 	if sb.AttachCmd != "/bin/sh" {
 		t.Errorf("AttachCmd = %q, want the shell that exited nonzero", sb.AttachCmd)
-	}
-	if slices.Contains(removed, createdVol) {
-		t.Errorf("removed volumes = %v, want the replacement committed, not removed", removed)
 	}
 	st, readErr := state.ReadState(k)
 	if readErr != nil {
 		t.Fatalf("ReadState: %v", readErr)
 	}
-	if st.HomeVolume != createdVol {
-		t.Errorf("HomeVolume = %q, want the committed replacement %q", st.HomeVolume, createdVol)
+	if st.HomeVolume != "recorded-vol" {
+		t.Fatalf("HomeVolume = %q, want the previously recorded recorded-vol still recorded", st.HomeVolume)
 	}
-	if !containsSubstring(ui.VerboseCalls, "shell /bin/sh exited with status 1") {
-		t.Errorf("verbose calls = %v, want the nonzero exit status reported", ui.VerboseCalls)
+	for _, volume := range []string{"selected-vol", "recorded-vol"} {
+		if slices.Contains(removed, volume) {
+			t.Errorf("removed volumes = %v, want %q kept", removed, volume)
+		}
+	}
+}
+
+// TestCmdEditPreservesTheReplacementAfterANonzeroSessionExit pins that a
+// non-zero shell exit is treated as no verified transfer (runNonzeroEdit
+// asserts the replacement, the recorded volume, and the source are all kept).
+func TestCmdEditPreservesTheReplacementAfterANonzeroSessionExit(t *testing.T) {
+	runNonzeroEdit(t, false)
+}
+
+// TestCmdEditSkipsRmWhenTheSessionExitsNonzero pins that --rm does not remove
+// the selected source after a non-zero exit: the edit never committed, so
+// removing the source would complete a transfer the operator did not verify.
+func TestCmdEditSkipsRmWhenTheSessionExitsNonzero(t *testing.T) {
+	runNonzeroEdit(t, true)
+}
+
+// TestCmdEditCommitsAndRemovesTheSourceAfterACleanSessionExit pins the normal
+// path: an interactive session that exits 0 records the replacement and, with
+// --rm, removes the selected source.
+func TestCmdEditCommitsAndRemovesTheSourceAfterACleanSessionExit(t *testing.T) {
+	mock, ui := setupVolumeOpsFixtures(t)
+	k := state.Key{Slug: "testproj-editRm", Agent: "opencode"}
+	seedHomeState(k, state.HomeState{HomeVolume: "recorded-vol", ImageDigest: "sha256:abc"})
+	sb := &msbtest.MockSandbox{
+		FSValue_: msbtest.NewTestFS(map[string][]byte{"/etc/passwd": []byte(
+			"dev:x:1000:1000::/home/dev:/bin/sh\n",
+		)}),
+	}
+	mock.CreateSandboxFn = func(_ context.Context, _ string, _ msb.SandboxSpec) (msb.Sandbox, error) {
+		return sb, nil
+	}
+	var replacement string
+	mock.CreateVolumeFn = func(_ context.Context, name string, _ msb.VolumeSpec) (msb.VolumeHandle, error) {
+		replacement = name
+		return &msbtest.MockVolumeHandle{Name_: name}, nil
+	}
+	var removed []string
+	mock.RemoveVolumeFn = func(_ context.Context, name string) error {
+		removed = append(removed, name)
+		return nil
+	}
+
+	err := CmdEdit(context.Background(), docker.Get(), k, "selected-vol",
+		image.ImageInfo{DockerTag: "img-tag", Ref: "img-tag", Digest: "sha256:abc"},
+		true, false, ui,
+	)
+	if err != nil {
+		t.Fatalf("CmdEdit: %v", err)
+	}
+	st, readErr := state.ReadState(k)
+	if readErr != nil {
+		t.Fatalf("ReadState: %v", readErr)
+	}
+	if st.HomeVolume != replacement {
+		t.Errorf("HomeVolume = %q, want the committed replacement %q", st.HomeVolume, replacement)
+	}
+	if !slices.Contains(removed, "selected-vol") {
+		t.Errorf("removed volumes = %v, want the selected source removed by --rm", removed)
+	}
+	if slices.Contains(removed, replacement) || slices.Contains(removed, "recorded-vol") {
+		t.Errorf("removed volumes = %v, want the replacement and the recorded volume kept", removed)
+	}
+}
+
+// TestCmdEditRefusesWithoutATerminal pins that an edit with no operator
+// terminal changes nothing: it never creates a replacement, runs a sandbox, or
+// touches the recorded volume, because no interactive session could run.
+func TestCmdEditRefusesWithoutATerminal(t *testing.T) {
+	mock, ui := setupVolumeOpsFixtures(t)
+	ui.HasTerminalResult = false
+	k := state.Key{Slug: "testproj-editNoTTY", Agent: "opencode"}
+	seedHomeState(k, state.HomeState{HomeVolume: "recorded-vol", ImageDigest: "sha256:abc"})
+	var created bool
+	mock.CreateVolumeFn = func(_ context.Context, name string, _ msb.VolumeSpec) (msb.VolumeHandle, error) {
+		created = true
+		return &msbtest.MockVolumeHandle{Name_: name}, nil
+	}
+
+	err := CmdEdit(context.Background(), docker.Get(), k, "selected-vol",
+		image.ImageInfo{DockerTag: "img-tag", Ref: "img-tag", Digest: "sha256:abc"},
+		false, false, ui,
+	)
+	if err == nil || !strings.Contains(err.Error(), "interactive terminal") {
+		t.Fatalf("CmdEdit error = %v, want a refusal naming the missing interactive terminal", err)
+	}
+	if created {
+		t.Error("a replacement volume was created without a terminal")
+	}
+	if len(mock.CreatedSandboxes) != 0 {
+		t.Errorf("created sandboxes = %v, want none", mock.CreatedSandboxes)
+	}
+	st, readErr := state.ReadState(k)
+	if readErr != nil {
+		t.Fatalf("ReadState: %v", readErr)
+	}
+	if st.HomeVolume != "recorded-vol" {
+		t.Errorf("HomeVolume = %q, want the recorded volume untouched", st.HomeVolume)
+	}
+}
+
+// TestCmdEditDryRunNeedsNoTerminal pins that a dry run still reports its plan
+// without an operator terminal, since it never starts a session.
+func TestCmdEditDryRunNeedsNoTerminal(t *testing.T) {
+	_, ui := setupVolumeOpsFixtures(t)
+	ui.HasTerminalResult = false
+	k := state.Key{Slug: "testproj-editDryNoTTY", Agent: "opencode"}
+	seedHomeState(k, state.HomeState{HomeVolume: "recorded-vol", ImageDigest: "sha256:abc"})
+
+	if err := CmdEdit(context.Background(), docker.Get(), k, "",
+		image.ImageInfo{DockerTag: "img-tag", Ref: "img-tag", Digest: "sha256:abc"},
+		false, true, ui,
+	); err != nil {
+		t.Fatalf("CmdEdit dry run: %v", err)
 	}
 }
 
