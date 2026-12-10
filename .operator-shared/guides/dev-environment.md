@@ -135,10 +135,15 @@ tree out as `/agents-sandbox/` and serve it from the parent directory:
 
 ```sh
 mkdir -p /tmp/agents-sandbox-docs/serve
+rm -rf /tmp/agents-sandbox-docs/serve/agents-sandbox
 cp -a /tmp/agents-sandbox-docs/_site /tmp/agents-sandbox-docs/serve/agents-sandbox
 cd /tmp/agents-sandbox-docs/serve
 python3 -m http.server 8000 --bind 127.0.0.1
 ```
+
+Removing the destination first keeps a repeat inspection on the current build: `cp -a` into an
+existing directory copies the source *inside* it, so a second run would leave the new pages at
+`agents-sandbox/_site/` and keep serving the previous build from `agents-sandbox/`.
 
 Start that server in a second shell (or background it) and fetch
 `http://localhost:8000/agents-sandbox/`. To inspect a page as text, run `w3m` from a container in
@@ -156,7 +161,8 @@ docker run --rm --network host \
 
 For a whole-site check, `curl` alone catches what a browser would: a page missing from the
 `/agents-sandbox/` tree, a link that escapes the baseurl, or an asset that 404s. The crawl below
-failed on none of the 45 targets the built site links to:
+walks every page it reaches, following links from page to page until the queue is empty, and failed
+on none of the 48 targets the built site links to:
 
 ```sh
 python3 - <<'EOF'
@@ -164,39 +170,62 @@ import re, urllib.request, urllib.parse
 base = "http://localhost:8000"
 root = base + "/agents-sandbox/"
 seen, bad = set(), []
-def walk(url):
-    html = urllib.request.urlopen(url, timeout=5).read().decode("utf-8", "replace")
+queue = [root]
+while queue:
+    url = queue.pop()
+    try:
+        html = urllib.request.urlopen(url, timeout=5).read().decode("utf-8", "replace")
+    except Exception as error:
+        bad.append((url, str(error)))
+        continue
     for href in re.findall(r'(?:href|src)="([^"]+)"', html):
         if href.startswith(("http", "mailto:", "#", "data:", "javascript:")):
             continue
         full = urllib.parse.urljoin(url, href.split("#")[0])
         if not full.startswith(base + "/agents-sandbox"):
             bad.append((url, "outside baseurl: " + href))
-        elif full not in seen:
-            seen.add(full)
-            try:
-                urllib.request.urlopen(full, timeout=5)
-            except Exception as error:
-                bad.append((full, str(error)))
-walk(root)
-for page in [u for u in seen if u.endswith("/")]:
-    try:
-        walk(page)
-    except Exception as error:
-        bad.append((page, str(error)))
+        elif full in seen:
+            continue
+        seen.add(full)
+        try:
+            urllib.request.urlopen(full, timeout=5)
+        except Exception as error:
+            bad.append((full, str(error)))
+            continue
+        if full.endswith("/") or full.endswith(".html"):
+            queue.append(full)
 print(f"{len(seen)} targets, {len(bad)} bad")
 for entry in bad:
     print("BAD", entry)
 EOF
 ```
 
+The page test matters as much as the walk: `just-the-docs` writes pages as both `/section/` and
+`/section/page.html`, so a crawl that only re-walks directory URLs never sees the assets of a page
+reached through its `.html` path, and a broken image there reports 0 bad.
+
 To look at it in a real browser instead, copy the tree to the host through the `/workspace` bind
-mount and open it from there; the host then serves it at `/agents-sandbox/` too, so check it
-through a host-side server rather than `file://`:
+mount. The host needs the same `/agents-sandbox/` layout the in-VM server uses, so copy the site
+into a `docs-site-preview/agents-sandbox` child. Git does not ignore that directory; delete it when
+you are done:
 
 ```sh
-cp -a /tmp/agents-sandbox-docs/serve/agents-sandbox /workspace/docs-site-preview
+rm -rf /workspace/docs-site-preview
+mkdir -p /workspace/docs-site-preview/agents-sandbox
+cp -a /tmp/agents-sandbox-docs/serve/agents-sandbox/. /workspace/docs-site-preview/agents-sandbox/
 ```
+
+On the host, run the equivalent of the in-VM server from the checkout root, so the server's working
+directory is `docs-site-preview`:
+
+```sh
+cd docs-site-preview
+python3 -m http.server 8000 --bind 127.0.0.1
+```
+
+That working directory is what places the site at `http://localhost:8000/agents-sandbox/`. A server
+rooted at the checkout or at `docs-site-preview` itself answers 404 on `/agents-sandbox/`, and
+`file://` cannot resolve the baseurl at all.
 
 Stop any server you started with `pkill -f 'http.server 8000'`.
 
