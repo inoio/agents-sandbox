@@ -189,8 +189,9 @@ destroys the VM; home resolution (`volume.Manager.ResolveHomeVolume`) recovers t
 with the current digest and fingerprints. The durable reference is what makes adoption safe from any entry
 point: `stop`, `kill`, `build` and the volume commands discard the adoption result, and a `run` can still
 fail after adoption but before home resolution, yet the next run recovers the volume from the state instead
-of minting a fresh one. While that field is set the trigger stays live (it is the non-empty marker in the
-retirement trigger below), so a legacy VM left behind by a
+of minting a fresh one. While that field is set and a legacy source (state file or VM) remains, the
+trigger stays live (the non-empty marker widens the checkout state to one that reaches the source check
+in the retirement trigger below), so a legacy VM left behind by a
 failed destroy is torn down on the retry (the state move is then a no-op, since no legacy state file
 exists), and a `volume migrate`/`reset`/`edit` accepts the pending volume as its source and clears the
 marker when it commits, so the first volume op is not wedged behind an unset `home_volume` and cannot undo
@@ -326,12 +327,14 @@ replacement, in two steps:
 1. **Guard-only detection.** Keep the trigger (a legacy-keyed state file, or a live legacy VM, while
    the checkout-keyed state file is absent or carries a non-empty `recovered_home_volume`) and
    evaluate it on the same entry points, but replace the destroy/move/claim actions with a
-   fail-closed error. The non-empty marker is the live trigger: a state that an earlier VM-only
-   adoption left pending (`internal/sandbox/vm/adopt.go`, `legacyAdoptionPending`) counts as
-   unmigrated, so a legacy VM whose destroy never finished is not mistaken for a settled checkout.
-   The error names the stepping-stone release (the last release that still adopts) and tells the
-   user to run that version once for this checkout. Nothing is destroyed or moved, and neither
-   `recovered_home_volume` nor the volume claim is written. The field itself stays parsed and
+   fail-closed error. The checkout-state arm only lets the check reach the source loop
+   (`legacyAdoptionPending` in `internal/sandbox/vm/adopt.go`): a non-empty `recovered_home_volume`
+   does not fire on its own, it keeps a legacy source visible, so a legacy VM whose destroy never
+   finished is not mistaken for a settled checkout. A marker with no legacy source does not fire
+   (see Marker-only checkout states). The error names the stepping-stone release (the last release
+   that still adopts) and tells the user to run that version once for this checkout. Nothing is
+   destroyed or moved, and neither `recovered_home_volume` nor the volume claim is written. The field
+   itself stays parsed and
    readable: the only writer that records a marker
    (`volume.RecordRecoveredHomeVolume`, called from the VM-only arm) goes
    with step 1. Its read-side handling stays until step 2 — `volume.Manager.ResolveHomeVolume`
@@ -363,16 +366,20 @@ legacy VM, and the state file can carry no `home_volume` yet. Only home resoluti
 (`volume.Manager.ResolveHomeVolume`) or a volume op (`volume.volumeOp`) commits the volume and clears
 the marker; neither runs for `stop`/`kill`/`build`, picking up the marker is best-effort
 (`commitHomeVolumePlan` warns when its state write fails), and whoever made the legacy VM disappear
-(`stop --remove`, a kill, prune) leaves the marker as the volume's only reference. The guard trigger
-keeps such a state live on the entry points that run it, but prune does not trigger adoption (it cannot
-recover: it lacks the checkout context), and a command that is not one of those entry points (the
-`config …` commands, `list`) does not either. So until the marker is resolved, the reference guard —
-not adoption — is what keeps the volume. The marker recovery and the reference guard
+(`stop --remove`, a kill, prune) leaves the marker as the volume's only reference. Once the legacy VM
+is gone and no legacy state file remains, the guard trigger does not fire either: the checkout-state
+arm is only a pass-through to the legacy source loop, and the loop finds nothing, so `run`/`shell`
+do not fail closed on such a state either. Nor does prune trigger adoption (it cannot recover: it
+lacks the checkout context), and a command that is not one of the entry points (the `config …`
+commands, `list`) does not either. So until the marker is resolved, the reference guard — not
+adoption, and not the guard's error — is what keeps the volume; the `run`/`shell` that recovers it do
+so through `ResolveHomeVolume`. The marker recovery and the reference guard
 (`HomeVolumeReferences`; the pending-volume cases in `pruning/volumes.go` and `pruning/purge.go`;
 `volumeOp`'s source) stay until every pending marker is resolved, and the guard-only release must
-resolve the marker rather than only refuse it — either by folding `recovered_home_volume` into
-`home_volume` (clearing it, as `ResolveHomeVolume` does) when it fails closed, or by migrating pending
-markers in the same independent pass that migrates config directories. Removing the reads first lets
+resolve the marker rather than delete its reads — either by folding `recovered_home_volume` into
+`home_volume` (clearing it, as `ResolveHomeVolume` does) in the guard-only release's own pass, or by
+migrating pending markers in the same independent pass that migrates config directories. Removing
+the reads without resolving the marker lets
 the next run mint `HomeVolumeName(k)` and leave the saved home unreferenced: prune then reclaims it,
 and the volume command API reports the checkout as having no home volume.
 
