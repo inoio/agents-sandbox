@@ -123,9 +123,10 @@ func (qwenCodeProfile) ProvisionRules() []ProvisionRule {
 // saves provider keys into settings.json's top-level env table, which the
 // read-back classifies as static credentials and binds to the provider entry
 // whose envKey names the key. An MCP or hook entry's own env table is not
-// classified, so the write-back's guard judges its entries by shape and refuses
-// a file holding a credential-shaped value or an unknown name rather than
-// copying it (the env-table rule stays a heuristic, see
+// classified, so the write-back's guard refuses a file holding a
+// credential-shaped or unrecognised entry in one rather than copying it. The
+// env-table rule stays a heuristic: an opaque credential under a
+// configuration-shaped name is not refused (see
 // readback.SanitizeParams.RefuseUndeclaredSecretKeys).
 func (qwenCodeProfile) ReadBackPaths() []string {
 	return []string{

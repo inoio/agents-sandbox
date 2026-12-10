@@ -37,7 +37,8 @@ only channel that works when the launcher-owned proxy
      `~/.qwen/settings.json`); the table key is its own env-var name, so no derivation applies. A provider entry that
      names the key through its explicit `envKey` field and declares an endpoint binds the credential to that provider
      and host (Qwen's `modelProviders.<type>[i]`), so it is proposed as a secret; a key no entry binds, or one two
-     entries bind to different endpoint sets, stays unbound (no provider, no hosts) and is not proposed. A non-marker
+     entries bind to different endpoint sets, stays unbound (no provider, no hosts) and is not proposed from its own
+     entry, though attribution can still supply the hosts it received. A non-marker
      entry (`OPENAI_BASE_URL`, `OPENAI_MODEL`) stays configuration, and a reference value is not a secret.
    Every static credential is scoped by an **env-var name**. Where the entry declares the name, it wins (kimi's
    `[providers.<id>.env]` table key, e.g. `KIMI_API_KEY`); otherwise the read-back derives `<PROVIDER>_API_KEY` from
