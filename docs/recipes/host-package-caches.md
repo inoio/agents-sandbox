@@ -75,8 +75,8 @@ a build that resolves dependencies needs the writable default.
 ## Verify from inside the sandbox
 
 Check that the mount is live by writing a marker through it, then remove the marker. This needs no build tool. The
-commands use `~/.m2/repository`; substitute the path you mounted, either another tool's cache such as
-`~/.gradle/caches` or `~/.npm/_cacache`, or a repository you configured, such as the one
+commands use `~/.m2/repository` as the guest target; substitute the target you mounted, either another tool's cache such
+as `~/.gradle/caches` or `~/.npm/_cacache`, or a repository you configured, such as the one
 `MAVEN_OPTS=-Dmaven.repo.local=...` sets:
 
 ```console
@@ -100,38 +100,40 @@ $ rm ~/.m2/repository/mount-check
 Verifying a write rules out a false pass: when the cache also exists in the home volume, a listing succeeds even if the
 mount is missing. The marker can only reach the host through the mount.
 
-To check that the build itself reuses the cache, run the download in the sandbox and look for the new file on the
-host. This step needs Maven and a JDK in the image, which the runner image does not include; install them as described in
-[Add the build tool to the image]({% link recipes/package-registries.md %}#add-the-build-tool-to-the-image). The next
-`agents-sandbox shell` rebuilds the image for the new Dockerfile first.
+The marker proves the mount. To prove a build writes into it, fetch something the cache does not hold yet and look for it
+on the host. Never delete from a mounted cache to create a miss: the deletion reaches the host copy, and an unreachable
+registry then leaves the host build without that artifact. This step needs Maven and a JDK in the image, which the runner
+image does not include; install them as described in [Add the build tool to the
+image]({% link recipes/package-registries.md %}#add-the-build-tool-to-the-image). The next `agents-sandbox shell` rebuilds
+the image for the new Dockerfile first.
 
-`dependency:get` succeeds from the cache as readily as from a download, and it does not refetch a checksum whose jar is
-still there, so a leftover file proves nothing. Delete the artifact directory for one version and ask for it again: only
-a resolving build can put it back, and a re-created file on the host shows the sandbox wrote through the mount. The
-commands use the default `~/.m2/repository`; substitute your configured repository path, such as the one
-`MAVEN_OPTS=-Dmaven.repo.local=...` sets, wherever `~/.m2/repository` appears:
+Pick a version the host cache does not have, such as `2.0.17` of `org.slf4j:slf4j-api`, whose group and artifact name
+form the `org/slf4j/slf4j-api/2.0.17` path in the commands. In the sandbox, run the fetch against the guest target:
 
 ```console
 $ agents-sandbox shell
-$ rm -rf ~/.m2/repository/org/slf4j/slf4j-api/2.0.16
-$ mvn -q dependency:get -Dartifact=org.slf4j:slf4j-api:2.0.16
+$ test -d ~/.m2/repository/org/slf4j/slf4j-api/2.0.17 || echo absent
+absent
+$ mvn -q dependency:get -Dartifact=org.slf4j:slf4j-api:2.0.17
 ```
 
-Back on the host, the jar and its checksum reappear only if the mounted repository received the download:
+On the host, look under the host source of the mount, not the guest target, and expect the new directory:
 
 ```console
-$ ls ~/.m2/repository/org/slf4j/slf4j-api/2.0.16/
-slf4j-api-2.0.16.jar
-slf4j-api-2.0.16.jar.sha1
-slf4j-api-2.0.16.pom
-slf4j-api-2.0.16.pom.sha1
+$ ls ~/.m2/repository/org/slf4j/slf4j-api/2.0.17/
+slf4j-api-2.0.17.jar
+slf4j-api-2.0.17.jar.sha1
+slf4j-api-2.0.17.pom
+slf4j-api-2.0.17.pom.sha1
 ```
 
-Deleting only the `.sha1` beside the jar does not work as a test on Maven 3.9.9: with the jar already in the repository,
-`dependency:get` succeeds without refetching the checksum.
+A version already on the host proves nothing: Maven serves it from the cache or the guest home volume, so the listing
+succeeds while the mount is missing. For a mount that maps a guest target such as `/home/dev/cache` onto a host source
+such as `~/maven-cache`, run the fetch against `/home/dev/cache`, which is where Maven writes, and list `~/maven-cache` on
+the host. The two paths are different, and only the host source shows whether a write reached the host.
 
-Do the same for Gradle, with a build that resolves dependencies: `~/.gradle/caches/modules-2` on both sides holds the
-downloaded modules. For npm, `ls ~/.npm/_cacache` inside the sandbox and on the host lists the same cache content.
+For Gradle, the same check with a build that resolves a new dependency: expect it under the host source of the mounted
+`caches`, at `modules-2/files-2.1`. For npm, a new package fetch adds entries under the host source of `_cacache`.
 
 If the sandbox intercepts TLS and Maven fails with a certificate error, import the CA first as described in
 [Reach Package Registries]({% link recipes/package-registries.md %}#trust-the-interception-ca-in-the-jdk).
