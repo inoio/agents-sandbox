@@ -74,27 +74,31 @@ a build that resolves dependencies needs the writable default.
 
 ## Verify from inside the sandbox
 
-Check that the mount is live by writing a marker through it, then remove the marker. This needs no build tool. The
-commands use `~/.m2/repository` as the guest target; substitute the target you mounted, either another tool's cache such
-as `~/.gradle/caches` or `~/.npm/_cacache`, or a repository you configured, such as the one
-`MAVEN_OPTS=-Dmaven.repo.local=...` sets:
+Check that the mount is live by writing a marker through it from inside the sandbox, then remove the marker. This needs
+no build tool. The example maps a guest target onto a host source, so these two paths differ; substitute the guest
+target you mounted for `/home/dev/cache` and its host source for `~/maven-cache`. The guest target can also be another
+tool's cache such as `~/.gradle/caches` or `~/.npm/_cacache`, or a repository you configured, such as the one
+`MAVEN_OPTS=-Dmaven.repo.local=...` sets.
+
+In the sandbox, write the marker through the mounted guest target:
 
 ```console
 $ agents-sandbox shell
-$ mkdir -p ~/.m2/repository && touch ~/.m2/repository/mount-check
+$ mkdir -p /home/dev/cache && touch /home/dev/cache/mount-check
 ```
 
-On the host, the marker appears in your cache:
+On the host, the marker appears under the host source of the mount, not the guest target:
 
 ```console
-$ ls ~/.m2/repository/mount-check
+$ ls ~/maven-cache/mount-check
+mount-check
 ```
 
-Remove it, and the file disappears on the host as well:
+Remove it from inside the sandbox, and the file disappears on the host as well:
 
 ```console
 $ agents-sandbox shell
-$ rm ~/.m2/repository/mount-check
+$ rm /home/dev/cache/mount-check
 ```
 
 Verifying a write rules out a false pass: when the cache also exists in the home volume, a listing succeeds even if the
