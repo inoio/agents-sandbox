@@ -406,9 +406,10 @@ if [ "$1" = "--foreground" ]; then
 	register
 	exit $?
 fi
-# The daemon starts after the hooks, so wait for it in a new session. -w keeps
-# the hook's status tied to the foreground copy's exec, so a failed detach warns.
-setsid -fw "$0" --foreground </dev/null >/tmp/opencode2-copilot-credential.log 2>&1
+# The daemon starts after the hooks, so wait for it in a new session. Don't
+# add `setsid -w`: it waits for the detached copy to exit, and that copy waits
+# for the daemon this hook's return starts.
+setsid -f "$0" --foreground </dev/null >/tmp/opencode2-copilot-credential.log 2>&1
 ```
 
 ```yaml

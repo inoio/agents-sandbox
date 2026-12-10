@@ -127,9 +127,7 @@ from ever starting.
 #!/bin/sh
 # ~/.config/agents-sandbox/docker-preload.sh
 if [ "$1" != "--foreground" ]; then
-	# -w makes setsid wait for the child to exec or fail, so the hook exits
-	# non-zero (and the launcher warns) if the detach cannot start.
-	setsid -fw "$0" --foreground </dev/null >/tmp/docker-preload.log 2>&1
+	setsid -f "$0" --foreground </dev/null >/tmp/docker-preload.log 2>&1
 	exit $?
 fi
 until docker info >/dev/null 2>&1; do
@@ -138,10 +136,13 @@ done
 docker pull registry.example.com/team/image:latest
 ```
 
-`setsid -f` detaches the work into its own session, which survives the hook finishing. Polling `docker info` is the
-readiness signal. The output lands in `/tmp/docker-preload.log` inside the sandbox. `-w` makes the hook return the
-foreground copy's exec status: `-f` alone returns 0 as soon as the fork succeeds, so a failed detach would be reported
-as success and the launcher would not warn.
+`setsid -f` detaches the work into its own session, which survives the hook finishing; the hook returns at once and the
+detached copy keeps polling until the daemon appears. Polling `docker info` is the readiness signal. The output lands in
+`/tmp/docker-preload.log` inside the sandbox, so a failed detach (a hook without its execute bit, a missing `setsid`) is
+reported only there. Do not hard-code `exit 0` after the `setsid`: `-f` returns 0 once the fork succeeds, so the hook
+would report a detach that never started as success. `exit $?` passes on the one status `-f` does report, the failure to
+fork; do not add `setsid -w` to catch the rest, because it waits for the detached copy to exit, and that copy waits for a
+daemon that this hook's own return starts — the boot would hang.
 
 A hook that must run again after the sandbox's daemons restart has to be re-run by hand: stop the sandbox
 (`agents-sandbox stop`) and start it again, which runs the hooks on boot.
