@@ -35,6 +35,9 @@ RUN apt-get update \
       man-db less \
       # process inspection and signalling
       procps psmisc \
+      # driving nested sandboxes and child VM TUIs: detached sessions plus
+      # scripted pty interaction (tmux send-keys/capture-pane, pexpect)
+      tmux python3-pexpect \
       # debugging: port/file holders, syscall+namespace tracing, TLS inspection
       lsof strace openssl \
       # network inspection, DNS, ad-hoc sockets, packet capture
