@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
 
 	dockerspec "github.com/moby/docker-image-spec/specs-go/v1"
@@ -52,7 +53,11 @@ func runVolumeOpScenario(t *testing.T, tc volumeOpScenario) {
 	t.Helper()
 	initTestProjectDir(t)
 	configpathstest.WithMockConfigPaths(t)
-	ui := &termiotest.Mock{}
+	ui := &termiotest.Mock{
+		HasTerminalResult:   true,
+		IsInteractiveResult: true,
+		ConfirmResult:       true,
+	}
 	mock := &msbtest.MockMsbClient{}
 
 	doctortest.MockedCheckAll(t, !tc.preflightFail)
@@ -246,6 +251,101 @@ func TestVolumeEdit(t *testing.T) {
 
 // TestVolumeOpsUseCheckoutSlug pins that a volume op resolves the checkout slug
 // of the clone it runs in, not the repo slug shared with every clone.
+// TestVolumeEditRequiresATerminal pins that the edit subcommand refuses without
+// an operator terminal and creates nothing, so a non-interactive invocation
+// cannot record a replacement the operator never verified.
+func TestVolumeEditRequiresATerminal(t *testing.T) {
+	initTestProjectDir(t)
+	configpathstest.WithMockConfigPaths(t)
+	ui := &termiotest.Mock{}
+	mock := &msbtest.MockMsbClient{
+		CreateVolumeFn: func(context.Context, string, msb.VolumeSpec) (msb.VolumeHandle, error) {
+			t.Error("CreateVolume must not run without an interactive terminal")
+			return nil, errBoom
+		},
+	}
+	doctortest.MockedCheckAll(t, true)
+	withMockAgentVersion(t, "0.0.0-test")
+	var builtImages atomic.Int32
+	dockertest.WithDockerMock(t, &dockertest.MockDockerClient{
+		ImageBuildFn: func(context.Context, io.Reader, client.ImageBuildOptions) (client.ImageBuildResult, error) {
+			builtImages.Add(1)
+			return client.ImageBuildResult{Body: io.NopCloser(strings.NewReader(""))}, nil
+		},
+	})
+	msbtest.WithMsbMock(t, mock)
+	slug := git.MustCheckoutSlug()
+	seedHomeState(state.Key{Slug: slug, Agent: defaultAgentName}, state.HomeState{
+		HomeVolume: fmt.Sprintf("agents-sandbox-home-%s-20260101T000000", slug),
+	})
+
+	root := buildRootCmd(ui)
+	root.SetArgs([]string{cmdVolume, cmdEdit})
+	err := root.Execute()
+	if err == nil || !strings.Contains(err.Error(), "interactive terminal") {
+		t.Fatalf("volume edit error = %v, want a refusal naming the missing interactive terminal", err)
+	}
+	if builtImages.Load() != 0 {
+		t.Errorf("volume edit built %d runner images before refusing, want 0", builtImages.Load())
+	}
+}
+
+// TestVolumeEditTerminalRefusalPrecedesStateChanges pins that the edit-specific
+// terminal prerequisite is checked before preparation: a refusal must not apply
+// a pending legacy identity adoption or record image version state, so a run that
+// could never reach the session leaves project identity and VM ownership
+// unchanged. Preparation is observed through the msb lookups and runner-image
+// ensures it would make, not through the mock's VM list, which records nothing.
+func TestVolumeEditTerminalRefusalPrecedesStateChanges(t *testing.T) {
+	clone := newOriginClone(t)
+	identity := mustIdentity(t, clone)
+	t.Chdir(clone)
+
+	cmd, ui := setupCommandFixtures(t, cmdVolume, cmdEdit)
+	ui.HasTerminalResult = false
+	mock := &msbtest.MockMsbClient{
+		ListSandboxesFn: func(context.Context, map[string]string) ([]msb.SandboxHandle, error) {
+			t.Error("refusal must not reach preparation's legacy-VM lookup")
+			return nil, errBoom
+		},
+	}
+	msbtest.WithMsbMock(t, mock)
+	var inspectedImages atomic.Int32
+	dockertest.WithDockerMock(t, &dockertest.MockDockerClient{
+		ImageInspectFn: func(context.Context, string, ...client.ImageInspectOption) (client.ImageInspectResult, error) {
+			inspectedImages.Add(1)
+			return client.ImageInspectResult{Config: &dockerspec.DockerOCIImageConfig{}}, nil
+		},
+	})
+
+	repoKey := state.Key{Slug: identity.RepoSlug, Agent: defaultAgentName}
+	checkoutKey := state.Key{Slug: identity.CheckoutSlug, Agent: defaultAgentName}
+	if err := seedHomeState(repoKey, state.HomeState{
+		HomeVolume: fmt.Sprintf("agents-sandbox-home-%s-20260101T000000", identity.RepoSlug),
+	}); err != nil {
+		t.Fatalf("seed legacy state: %v", err)
+	}
+
+	err := cmd.Execute()
+	if err == nil || !strings.Contains(err.Error(), "interactive terminal") {
+		t.Fatalf("volume edit without a terminal: error = %v, want the terminal refusal", err)
+	}
+
+	if inspectedImages.Load() != 0 {
+		t.Errorf("refusal ensured the runner image %d times, want 0", inspectedImages.Load())
+	}
+	if _, err := state.ReadState(repoKey); err != nil {
+		t.Errorf("refusal must leave the legacy state in place: %v", err)
+	}
+	if _, err := state.ReadState(checkoutKey); !errors.Is(err, state.ErrStateNotFound) {
+		t.Errorf("refusal must not adopt the legacy identity; checkout state read: %v", err)
+	}
+	joined := strings.Join(ui.WarnCalls, "\n")
+	if strings.Contains(joined, "Would migrate this checkout") {
+		t.Errorf("refusal must not reach identity preparation, got the adoption notice:\n%s", joined)
+	}
+}
+
 func TestVolumeOpsUseCheckoutSlug(t *testing.T) {
 	firstClone := newOriginClone(t)
 	secondClone := newOriginClone(t)

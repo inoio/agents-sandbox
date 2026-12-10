@@ -45,9 +45,12 @@ type Mock struct {
 	StdOutBuffer          bytes.Buffer
 	StdErrBuffer          bytes.Buffer
 
-	level               termio.Level
-	assumeYes           bool
-	quiet               bool
+	level     termio.Level
+	assumeYes bool
+	quiet     bool
+	// HasTerminalResult reports whether stdin is a terminal. IsInteractiveResult
+	// is separate because --yes clears interactivity but not the terminal.
+	HasTerminalResult   bool
 	IsInteractiveResult bool
 	ConfirmResult       bool
 	ConfirmErr          error
@@ -216,6 +219,12 @@ func (m *Mock) Quiet() bool {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	return m.quiet
+}
+
+func (m *Mock) HasTerminal() bool {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.HasTerminalResult
 }
 
 func (m *Mock) IsInteractive() bool {

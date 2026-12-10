@@ -58,26 +58,41 @@ type volumeOp struct {
 	run        volumeOpFunc
 	short      string
 	removeHelp string
+	// rejectsHeadless refuses a non-dry-run invocation without an operator
+	// terminal here, before preparation, so the refusal cannot follow a legacy
+	// identity adoption or a recorded agent version. Only an op whose whole run
+	// is interactive sets it; its run-level check is the same shared refusal.
+	rejectsHeadless bool
+}
+
+// headlessRefusal is the shared refusal for an op that needs an operator
+// terminal, so the command-level pre-check and the op's own run-level check
+// cannot drift. It names the subcommand and preserves the op's sentinel.
+func headlessRefusal(opName string) error {
+	return fmt.Errorf("%s %w", opName, volume.ErrEditNeedsTerminal)
 }
 
 var volumeOps = []volumeOp{
 	{
-		name:       cmdMigrate,
-		run:        volume.CmdMigrate,
-		short:      "Migrate: create new volume, copy files from existing volume on top",
-		removeHelp: "Remove the old home volume after migration",
+		name:            cmdMigrate,
+		run:             volume.CmdMigrate,
+		short:           "Migrate: create new volume, copy files from existing volume on top",
+		removeHelp:      "Remove the old home volume after migration",
+		rejectsHeadless: false,
 	},
 	{
-		name:       cmdReset,
-		run:        volume.CmdReset,
-		short:      "Reset: create new volume from image, ",
-		removeHelp: "Remove the old home volume after reset",
+		name:            cmdReset,
+		run:             volume.CmdReset,
+		short:           "Reset: create new volume from image, ",
+		removeHelp:      "Remove the old home volume after reset",
+		rejectsHeadless: false,
 	},
 	{
-		name:       cmdEdit,
-		run:        volume.CmdEdit,
-		short:      "Edit: create new volume alongside old one for manual transfer",
-		removeHelp: "Remove the old home volume after editing",
+		name:            cmdEdit,
+		run:             volume.CmdEdit,
+		short:           "Edit: create new volume alongside old one for manual transfer",
+		removeHelp:      "Remove the old home volume after editing",
+		rejectsHeadless: true,
 	},
 }
 
@@ -92,6 +107,9 @@ func buildVolumeOpsCmd(ui termio.UI, op volumeOp) *cobra.Command {
 				return errors.New("preflight failed")
 			}
 			dryRun, _ := c.Flags().GetBool(flagDryRun)
+			if op.rejectsHeadless && !dryRun && !ui.HasTerminal() {
+				return headlessRefusal(op.name)
+			}
 			key, info, err := prepareVolumeOp(c, ui, dryRun)
 			if err != nil {
 				return err

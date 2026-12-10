@@ -15,11 +15,18 @@ func (p *printer) getStdinReader() *bufio.Reader {
 	return p.stdinReader
 }
 
-func (p *printer) IsInteractive() bool {
+func (p *printer) HasTerminal() bool {
 	if p.stdin == nil {
-		return p.isTerminal(int(os.Stdin.Fd())) && !p.assumeYes
+		return p.isTerminal(int(os.Stdin.Fd()))
 	}
-	return p.isTerminal(0) && !p.assumeYes
+	return p.isTerminal(0)
+}
+
+// IsInteractive gates prompts: the stdin TTY check, cleared by --yes, which
+// answers a prompt without one. Code that needs the operator's terminal itself
+// asks HasTerminal, because --yes clears this but not the terminal.
+func (p *printer) IsInteractive() bool {
+	return p.HasTerminal() && !p.assumeYes
 }
 
 const maxRetries = 5

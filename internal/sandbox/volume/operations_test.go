@@ -967,7 +967,11 @@ func setupVolumeOpsFixtures(t *testing.T) (*msbtest.MockMsbClient, *termiotest.M
 	mock := &msbtest.MockMsbClient{}
 	msbtest.WithMsbMock(t, mock)
 	dockertest.WithNoopDockerMock(t)
-	return mock, &termiotest.Mock{}
+	return mock, &termiotest.Mock{
+		HasTerminalResult:   true,
+		IsInteractiveResult: true,
+		ConfirmResult:       true,
+	}
 }
 
 // TestVolumeOpReportsAFailedVolumeCreate pins that a new home volume that
