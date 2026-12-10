@@ -148,3 +148,10 @@ func stopAndAwait(sessions []*Session, grace time.Duration) {
 		awaitCompletion(session, graceDeadline)
 	}
 }
+
+// awaitCompletion reports whether a session's child is reaped by graceDeadline;
+// the teardown waits through it. The default is the bounded reaped check; a test
+// may replace it with a version that marks the moment the wait ran.
+var awaitCompletion = func(session *Session, graceDeadline time.Time) bool {
+	return session.ExitedWithin(time.Until(graceDeadline))
+}

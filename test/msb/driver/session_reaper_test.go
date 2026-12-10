@@ -71,13 +71,6 @@ func TestSessionReaperClosesLiveSessions(t *testing.T) {
 	}
 }
 
-// awaitCompletion reports whether a session's child is reaped by graceDeadline;
-// the teardown waits through it. The default is the bounded reaped check; a test
-// may replace it with a version that marks the moment the wait ran.
-var awaitCompletion = func(session *Session, graceDeadline time.Time) bool {
-	return session.ExitedWithin(time.Until(graceDeadline))
-}
-
 // TestSessionReaperDoesNotAcceptACloseWithoutACompletionWait drives the teardown
 // over a synthetic session whose close returns at once while its child completes
 // only when the test allows. A teardown that merely closes would return with the
