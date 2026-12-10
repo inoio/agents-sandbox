@@ -55,7 +55,7 @@ stepping-stone minor.
 | `upgrade.json` → `updates.launcher` fold (`internal/upgrade`) | ≤0.5 | 0.8.0 | removed in 0.8.0 |
 | `updater.yaml` → `updates.agents` fold (`internal/sandbox/prepare`) | ≤0.5 | 0.8.0 | removed in 0.8.0 |
 | legacy top-level `agents:` → `updates.agents` normalization (`state` parse) | ≤0.5 | 0.8.0 | retained (read-side, harmless) |
-| #144 identity adoption (`internal/sandbox/vm/adopt.go`) | ≤0.5 | 0.8.0 | retained; guard-only replacement tracked in #827 |
+| #144 identity adoption (`internal/sandbox/vm/adopt.go`) | ≤0.5 | 0.8.0 | retained; guard-only endpoint defined in [checkout-identity.md](../identity/checkout-identity.md) (#827) |
 
 ## Non-goals
 

@@ -1,6 +1,6 @@
 ---
 description: Contract for splitting project identity in two (issue #144): a repo-scoped slug (origin-derived) driving the per-slug user config dir and the sandbox grouping label, and a checkout-scoped slug (resolved git common dir) driving state, VM name, home volume, locks/claims, and the runner image tag. Two clones of one remote get separate VMs/volumes; a checkout and the worktrees inside it share one. Includes the automatic, noticed migration that adopts the legacy origin-keyed identity (destroy the legacy VM, then move the state dir), the prune home-volume reference guard, the side-effect-free dry-run, and the rule that a worktree outside its checkout gets its own identity.
-read_if: Two checkouts sharing one VM (issue #144), the repo-vs-checkout slug derivation, the runner-image tag identity, the `config paths` command, the checkout-identity migration and its notice, the prune reference guard, or the identity of a worktree outside its checkout.
+read_if: Two checkouts sharing one VM (issue #144), the repo-vs-checkout slug derivation, the runner-image tag identity, the `config paths` command, the checkout-identity migration and its notice, the retirement criterion for that migration, the prune reference guard, or the identity of a worktree outside its checkout.
 ---
 
 # Per-checkout project identity (issue #144)
@@ -304,6 +304,57 @@ No action needed: files, credentials and the home volume are kept; only the proj
                 <new VM name>   (recreated)
   runner image  <legacy image tag>  ->  <new image tag>   (rebuilt)
 ```
+
+## Retirement criterion
+
+Adoption is a one-shot migration. Everything it accepts is pre-split state: an origin-keyed
+`state.yaml` written by ≤0.5, or a live legacy VM left by such a release (adoption landed in 0.6.0).
+It is needed only while a supported direct upgrade can still start from that state.
+
+The trigger is the upgrade window (`../state/upgrade-window.md`): a migration is guaranteed only
+while the minor that wrote its source is inside N−2. At 0.8 the supported minors are 0.6, 0.7 and
+0.8, so every source adoption accepts is three or more minors behind, and the migration is eligible
+for retirement from 0.8.0. Eligibility is a floor: the window is a maintenance contract, not a
+startup version check, and the criterion stays met as the line moves on.
+
+Retirement as a plain delete is destructive — a user who skipped the migration would start on a
+fresh home volume and orphan their credentials and files — so the endpoint is a **guard-only**
+replacement, in two steps:
+
+1. **Guard-only detection.** Keep the trigger (a legacy-keyed state file, or a live legacy VM, while
+   no checkout-keyed state file exists) and evaluate it on the same entry points, but replace the
+   destroy/move/claim actions with a fail-closed error. The error names the stepping-stone release
+   (the last release that still adopts) and tells the user to run that version once for this
+   checkout. Nothing is destroyed or moved, and neither `recovered_home_volume` nor the volume claim
+   is written.
+2. **Delete the guard.** Only when the N−2 window no longer reaches the stepping-stone release, or by
+   an explicit decision recorded here.
+
+Step 1 removes the migration but keeps detection; step 2 removes the rest. Together they delete:
+
+- `internal/sandbox/vm/adopt.go`: the destroy-before-move pipeline, the state-directory merge, the
+  legacy config-directory rename, the lost-state VM-only arm, the dry-run "would" notice, and the
+  notice. Its entry-point calls (`run`, `shell`, `stop`, `kill`, the `volume …` ops, `build`) go with
+  it.
+- The `IdentityAdoption` surface (`Slug`, `Pending`, `Applied`) and its resolve-identity plumbing.
+  `Pending` and `Applied` are written but read only by tests today (P0-2 in the removal tracker);
+  they retire with the type rather than as a separate cleanup.
+- The shared-legacy volume claim: `volume/adoption_claims.go`, `RootState.AdoptedHomeVolumes`, and
+  `state.AdoptedHomeVolume`.
+- The lost-state recovery marker: `volume/recovered_home_volume.go`,
+  `HomeState.RecoveredHomeVolume`, and the `RecoveredHomeVolume` handling in `state/references.go`,
+  `pruning/volumes.go`, `pruning/purge.go`, `volume/commit.go`, and `volume/operations.go`. That
+  includes the prune reference guard that keeps a pending volume alive.
+- The read-only legacy config fallback (`effectiveConfigSlug` in `cmd/agents-sandbox`), which exists
+  because the resolver is built before a bare root's per-slug config directory is renamed.
+- Adoption assertions in roughly 20 test files.
+
+Removing the two persisted fields needs a schema bump, against whichever versions are current then:
+dropping `HomeState.RecoveredHomeVolume` bumps `HomeStateSchema` (6 at writing), and dropping
+`RootState.AdoptedHomeVolumes` bumps `RootStateSchema` (4 at writing), each with its pinned field set
+in `internal/sandbox/state/schema_test.go` and the feature-owned section registry in
+`../state/state-model.md` updated. The release that retires the migration moves the adoption row of
+the `../state/upgrade-window.md` register to the guard-only endpoint, then removes it with the guard.
 
 ## Prune safety
 
