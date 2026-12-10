@@ -440,17 +440,24 @@ func TestConfigFindingsRefusesAnInlineNameTwoEntriesClaimWithDifferentValues(t *
 
 // TestAmbiguousInlineEnvVarsIgnoresEmptyValues: an empty value is not a secret,
 // so it neither suppresses a non-empty value's finding nor makes the name
-// ambiguous.
+// ambiguous. An empty env-var name is never a name two values can conflict on,
+// and a name two entries claim with the same value is unambiguous. Every name
+// after a conflicted one is still judged.
 func TestAmbiguousInlineEnvVarsIgnoresEmptyValues(t *testing.T) {
 	ambiguous := ambiguousInlineEnvVars([]readback.Credential{
 		{EnvVar: "OPENAI_API_KEY", Value: "sk-provider"},
 		{EnvVar: "OPENAI_API_KEY", Value: ""},
 		{EnvVar: "", Value: "sk-unnamed"},
+		{EnvVar: "", Value: "sk-unnamed-other"},
+		{EnvVar: "SAME_TOKEN", Value: "same"},
+		{EnvVar: "SAME_TOKEN", Value: "same"},
 		{EnvVar: "OTHER_TOKEN", Value: "first"},
 		{EnvVar: "OTHER_TOKEN", Value: "second"},
+		{EnvVar: "SECOND_TOKEN", Value: "first"},
+		{EnvVar: "SECOND_TOKEN", Value: "second"},
 	})
 
-	require.Equal(t, map[string]bool{"OTHER_TOKEN": true}, ambiguous)
+	require.Equal(t, map[string]bool{"OTHER_TOKEN": true, "SECOND_TOKEN": true}, ambiguous)
 }
 
 // TestConfigFindingsMovesAnInlineSecretPastAnEmptyEnvValue: an empty top-level
@@ -468,6 +475,34 @@ func TestConfigFindingsMovesAnInlineSecretPastAnEmptyEnvValue(t *testing.T) {
 	finding := findingWithSecretFor(t, findings, "OPENAI_API_KEY")
 	secret := secretWriteFor(t, finding, false)
 	require.Equal(t, []string{"api.openai.com"}, secret.Secret.Hosts)
+}
+
+// TestConfigFindingsReportsAnAmbiguousInlineName: a name two entries claim with
+// different values is skipped with a warning, and the skip does not end the
+// file's walk: a later unambiguous credential still yields its finding.
+func TestConfigFindingsReportsAnAmbiguousInlineName(t *testing.T) {
+	f := configFacts(t, &viperconfig.Config{Agent: "opencode"})
+	logger := &termiotest.Mock{}
+	f.Logger = logger
+	dir := filepath.Join(f.Paths.UserSlugConfigDir(testSlug), "opencode")
+	require.NoError(t, os.MkdirAll(dir, 0o750))
+	testutil.WriteFile(t, dir, "opencode.jsonc",
+		`{"env":{"ALPHA_API_KEY":"sk-alpha-env"},`+
+			`"provider":{`+
+			`"alpha":{"options":{"apiKey":"sk-alpha-provider","baseURL":"https://alpha.example/v1"}},`+
+			`"zeta":{"options":{"apiKey":"sk-zeta-provider","baseURL":"https://zeta.example/v1"}}}}`)
+
+	findings := ConfigFindings(f)
+
+	require.NotEmpty(t, logger.WarnCalls)
+	for _, warning := range logger.WarnCalls {
+		require.Contains(t, warning, "holds more than one value for ALPHA_API_KEY; the inline secret is not moved")
+	}
+	for _, finding := range findings {
+		require.NotContains(t, finding.Evidence.Summary, "ALPHA_API_KEY")
+	}
+	finding := findingWithSecretFor(t, findings, "ZETA_API_KEY")
+	require.Equal(t, []string{"zeta.example"}, secretWriteFor(t, finding, false).Secret.Hosts)
 }
 
 // TestConfigFindingsInlineSecretKeepsAProjectPlaceholder pins C7's placeholder

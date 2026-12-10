@@ -34,10 +34,11 @@ only channel that works when the launcher-owned proxy
      an explicit `provider` field; only the documented `models.providers.<id>` wrapper is a provider container.
    - A **top-level `env` table** of a declared config file holds a static secret under each entry whose key carries a
      dotenv marker. Qwen Code's `/auth` saves a provider key this way (`env.DASHSCOPE_API_KEY` in
-     `~/.qwen/settings.json`); the table key is its own env-var name, so no derivation applies. The table names no
-     destination and no provider entry establishes that it uses the key, so the credential stays unbound (no provider,
-     no hosts) and is not proposed as a secret until a destination can be established. A non-marker entry
-     (`OPENAI_BASE_URL`, `OPENAI_MODEL`) stays configuration, and a reference value is not a secret.
+     `~/.qwen/settings.json`); the table key is its own env-var name, so no derivation applies. A provider entry that
+     names the key through its explicit `envKey` field and declares an endpoint binds the credential to that provider
+     and host (Qwen's `modelProviders.<type>[i]`), so it is proposed as a secret; a key no entry binds, or one two
+     entries bind to different endpoint sets, stays unbound (no provider, no hosts) and is not proposed. A non-marker
+     entry (`OPENAI_BASE_URL`, `OPENAI_MODEL`) stays configuration, and a reference value is not a secret.
    Every static credential is scoped by an **env-var name**. Where the entry declares the name, it wins (kimi's
    `[providers.<id>.env]` table key, e.g. `KIMI_API_KEY`); otherwise the read-back derives `<PROVIDER>_API_KEY` from
    the entry's provider id — `moonshot` → `MOONSHOT_API_KEY`, `kimi` → `KIMI_API_KEY`, uppercased with
@@ -63,8 +64,9 @@ refuse such a file rather than copy it. The guard also refuses two harmless code
 marker (`env_key_instructions`, `credential_file`): a refusal, never a leak. Its `auth.json` stays a login store; only an
 API-key login's plain-text key in it is moved out (see [exposed login keys](#exposed-login-keys)); #873 tracks
 `env_key` references. `qwen-code` declares `~/.qwen/settings.json`: its top-level `env` table is classified, while a
-credential in an MCP or hook entry's own `env` table is not, so the guard refuses such a file rather than copy it.
-`claude-code`
+credential in an MCP or hook entry's own `env` table is not, so the guard judges those entries by shape and refuses a
+file holding a credential-shaped value or an unknown name rather than copy it (the env-table rule is a heuristic; see
+[the no-raw-sibling rule](findings-and-apply.md#the-no-raw-sibling-rule-holds-on-both-paths)). `claude-code`
 withholds `~/.claude/settings.json` for the same reason, and more strictly: it is also excluded from the inline walk
 and the first-run host seed (`readback.SkipsInlineCredentials`), because it carries credentials in values whose key
 names no secret (custom auth headers, a proxy URL with userinfo, hook commands, `apiKeyHelper`).

@@ -259,8 +259,11 @@ func walkProviderNode(
 			)
 		}
 	case []any:
+		// entryKey is carried into the elements, so a provider container whose
+		// value is a list of provider definitions (Qwen Code's
+		// modelProviders.<type>[i]) names its provider like a keyed entry.
 		for index, child := range typed {
-			walkProviderNode(child, "", "", appendPathSegment(path, strconv.Itoa(index)), inModelCatalog, visit)
+			walkProviderNode(child, "", entryKey, appendPathSegment(path, strconv.Itoa(index)), inModelCatalog, visit)
 		}
 	}
 }
@@ -640,18 +643,75 @@ func InlineCredentialsIn(source string, data []byte) []Credential {
 	walkProviderEntries(document, func(providerEntry map[string]any, provider string, path []string) {
 		credentials = append(credentials, entryCredentials(providerEntry, provider, path, source)...)
 	})
-	return append(credentials, documentEnvCredentials(document, source)...)
+	return append(credentials, documentEnvCredentials(document, source, envKeyDestinations(document))...)
+}
+
+// envKeyBinding is the provider and endpoints one config entry's explicit envKey
+// field binds an environment-variable name to.
+type envKeyBinding struct {
+	provider string
+	hosts    []string
+}
+
+// envKeyDestinations maps an environment-variable name to the provider and
+// endpoints of the provider entries whose explicit envKey field names it. Qwen
+// Code's settings.json keeps a provider definition under
+// modelProviders.<type>[i] and names the variable it reads through envKey, so the
+// entry states which endpoint a key of that name is sent to. An entry that names
+// no endpoint contributes no destination; a name two entries bind to different
+// endpoint sets stays unbound rather than being scoped to one of them.
+func envKeyDestinations(document map[string]any) map[string]envKeyBinding {
+	bindingsByName := map[string][]envKeyBinding{}
+	walkProviderEntries(document, func(entry map[string]any, provider string, _ []string) {
+		envVar, _ := entry["envKey"].(string)
+		envVar = strings.TrimSpace(envVar)
+		if envVar == "" {
+			return
+		}
+		hosts := slices.Compact(slices.Sorted(slices.Values(entryEndpointHosts(entry))))
+		if len(hosts) == 0 {
+			return
+		}
+		bindingsByName[envVar] = append(bindingsByName[envVar], envKeyBinding{
+			provider: normalizeToken(provider),
+			hosts:    hosts,
+		})
+	})
+	destinations := make(map[string]envKeyBinding, len(bindingsByName))
+	for envVar, bindings := range bindingsByName {
+		if binding, ok := agreedEnvKeyBinding(bindings); ok {
+			destinations[envVar] = binding
+		}
+	}
+	return destinations
+}
+
+// agreedEnvKeyBinding returns the single binding a name's entries agree on, or
+// false when they name different endpoint sets: scoping the credential to either
+// would widen or narrow it beyond what the document states.
+func agreedEnvKeyBinding(bindings []envKeyBinding) (envKeyBinding, bool) {
+	first := bindings[0]
+	for _, other := range bindings[1:] {
+		if !slices.Equal(other.hosts, first.hosts) {
+			return envKeyBinding{}, false
+		}
+	}
+	return first, true
 }
 
 // documentEnvCredentials returns the static credentials a config document's
 // top-level env table holds, each named by its own table key. Qwen Code's /auth
 // saves an API key there; an entry whose key carries no secret marker (a base
-// URL, a model) and a reference value stay configuration. The table names no
-// provider or destination, and no provider entry establishes that it uses the
-// key, so the credential carries neither: Provider and Hosts stay empty rather
-// than being derived from the key name. The keys are visited in sorted order, so
-// the output does not depend on map iteration order.
-func documentEnvCredentials(document map[string]any, source string) []Credential {
+// URL, a model) and a reference value stay configuration. A provider entry that
+// names the key through its explicit envKey field and declares an endpoint binds
+// the credential to that provider and host; a key no entry binds stays hostless
+// rather than being derived from the key name. The keys are visited in sorted
+// order, so the output does not depend on map iteration order.
+func documentEnvCredentials(
+	document map[string]any,
+	source string,
+	destinations map[string]envKeyBinding,
+) []Credential {
 	env := stringKeyedEntries(document[envTableKey])
 	var credentials []Credential
 	for _, key := range slices.Sorted(maps.Keys(env)) {
@@ -662,12 +722,15 @@ func documentEnvCredentials(document map[string]any, source string) []Credential
 		if !ok {
 			continue
 		}
+		destination := destinations[key]
 		credentials = append(credentials, Credential{
-			Kind:   CredentialStatic,
-			Source: source,
-			EnvVar: key,
-			Value:  value,
-			Path:   []string{envTableKey, key},
+			Kind:     CredentialStatic,
+			Source:   source,
+			Provider: destination.provider,
+			EnvVar:   key,
+			Hosts:    destination.hosts,
+			Value:    value,
+			Path:     []string{envTableKey, key},
 		})
 	}
 	return credentials

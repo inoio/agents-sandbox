@@ -128,6 +128,32 @@ func TestManagedConfigRefusesAnUnclassifiedSecret(t *testing.T) {
 	require.Empty(t, findings)
 }
 
+// TestManagedConfigRefusesAQwenNestedEnvCredential: an MCP or hook entry's own
+// env table is not classified, so an opaque literal there must refuse the whole
+// settings file rather than copy it into managed config. The nested-table rule
+// is judged at any depth, top-level `env` classification included.
+func TestManagedConfigRefusesAQwenNestedEnvCredential(t *testing.T) {
+	home := t.TempDir()
+	const configPath = ".qwen/settings.json"
+	content := `{
+		"env": {"DASHSCOPE_API_KEY": "sk-dashscope-inline"},
+		"mcpServers": {"files": {"command": "npx", "env": {"SERVICE_SETTING": "opaque-literal"}}}
+	}`
+	writeManagedConfig(t, home, configPath, content)
+
+	findings := ManagedConfigFindings(ManagedConfigFacts{
+		Home:          home,
+		Agent:         "qwen-code",
+		SecretEnvVars: []string{"DASHSCOPE_API_KEY"},
+		ReadBack: changedConfigBack(
+			configPath,
+			readback.InlineCredentialsIn(configPath, []byte(content))...,
+		),
+	})
+
+	require.Empty(t, findings)
+}
+
 // TestManagedConfigSkipsLoginStores pins that a changed login store is never
 // copied back: the store is a credential the agent refreshes, not a config file
 // it authored, so no finding is emitted for it.

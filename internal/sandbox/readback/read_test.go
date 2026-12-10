@@ -157,7 +157,8 @@ func TestReadClassifiesQwenLoginStores(t *testing.T) {
 // TestReadClassifiesQwenTopLevelEnv: qwen's /auth saves an API key as a
 // top-level env entry of settings.json, so the read-back must classify it as a
 // static credential named by the table key. A non-marker entry (a base URL)
-// stays configuration.
+// stays configuration. The provider entry names the key but no endpoint, so the
+// credential stays unbound.
 func TestReadClassifiesQwenTopLevelEnv(t *testing.T) {
 	home := t.TempDir()
 	writeFile(t, home, ".qwen/settings.json", `{
@@ -179,10 +180,34 @@ func TestReadClassifiesQwenTopLevelEnv(t *testing.T) {
 	require.Contains(t, rb.ConfigPaths, ".qwen/settings.json")
 }
 
+// TestReadBindsATopLevelEnvKeyToItsProviderEntry: the provider entry whose
+// explicit envKey names the top-level env table's key, and which declares an
+// endpoint, establishes the provider and destination that key is sent to. The
+// credential inherits them so the /auth key can be migrated.
+func TestReadBindsATopLevelEnvKeyToItsProviderEntry(t *testing.T) {
+	home := t.TempDir()
+	writeFile(t, home, ".qwen/settings.json", `{
+		"env": {"DASHSCOPE_API_KEY": "sk-dashscope-inline"},
+		"modelProviders": {"openai": [{
+			"id": "qwen3-coder-plus",
+			"baseUrl": "https://dashscope.aliyuncs.com/compatible-mode/v1",
+			"envKey": "DASHSCOPE_API_KEY"
+		}]}
+	}`)
+
+	rb, err := Read(home, "qwen-code", Manifest{})
+
+	require.NoError(t, err)
+	require.Len(t, rb.Static, 1)
+	require.Equal(t, "DASHSCOPE_API_KEY", rb.Static[0].EnvVar)
+	require.Equal(t, "openai", rb.Static[0].Provider)
+	require.Equal(t, []string{"dashscope.aliyuncs.com"}, rb.Static[0].Hosts)
+}
+
 // TestReadLeavesATopLevelEnvKeyUnbound: a top-level env key names no
-// destination itself, and a provider entry elsewhere in the same document only
-// declares that provider's endpoint, not that it uses this key. The credential
-// must stay hostless rather than inherit that endpoint.
+// destination itself, and a provider entry that does not name the key only
+// declares that provider's endpoint. The credential must stay hostless rather
+// than inherit an endpoint it was never bound to.
 func TestReadLeavesATopLevelEnvKeyUnbound(t *testing.T) {
 	home := t.TempDir()
 	writeFile(t, home, ".config/opencode/opencode.jsonc", `{
@@ -196,6 +221,35 @@ func TestReadLeavesATopLevelEnvKeyUnbound(t *testing.T) {
 	require.Len(t, rb.Static, 1)
 	require.Equal(t, "OPENAI_API_KEY", rb.Static[0].EnvVar)
 	require.Empty(t, rb.Static[0].Hosts, "a top-level env key names no destination of its own")
+}
+
+// TestReadLeavesAConflictingEnvKeyBindingUnbound: two provider entries may name
+// the same env var while declaring different endpoints. Scoping the credential
+// to either would widen or narrow it beyond what the document states, so it
+// stays unbound.
+func TestReadLeavesAConflictingEnvKeyBindingUnbound(t *testing.T) {
+	home := t.TempDir()
+	writeFile(t, home, ".qwen/settings.json", `{
+		"env": {"DASHSCOPE_API_KEY": "sk-dashscope-inline"},
+		"modelProviders": {
+			"openai": [{
+				"id": "qwen3-coder-plus",
+				"baseUrl": "https://dashscope.aliyuncs.com/compatible-mode/v1",
+				"envKey": "DASHSCOPE_API_KEY"
+			}],
+			"other": [{
+				"id": "mirror",
+				"baseUrl": "https://mirror.example/v1",
+				"envKey": "DASHSCOPE_API_KEY"
+			}]
+		}
+	}`)
+
+	rb, err := Read(home, "qwen-code", Manifest{})
+
+	require.NoError(t, err)
+	require.Len(t, rb.Static, 1)
+	require.Empty(t, rb.Static[0].Hosts, "conflicting bindings must not pick one endpoint")
 }
 
 // TestReadClassifiesGrokBuildLoginStore pins grok-build's login store to
@@ -1604,10 +1658,14 @@ env_key = "OTHER_API_KEY"
 
 // TestInlineCredentialsInReadsATopLevelEnvTable: a declared config's top-level
 // env table holds a static credential under every marker-shaped key, named by
-// that key. A non-marker key and a reference value are not credentials.
+// that key. A non-marker key and a reference value are not credentials, and
+// neither stops the walk, so a marker-shaped key sorting after them is still
+// read.
 func TestInlineCredentialsInReadsATopLevelEnvTable(t *testing.T) {
 	document := `{
 		"env": {
+			"AAA_BASE_URL": "https://dashscope.example/v1",
+			"AAA_TOKEN": "${AAA_TOKEN}",
 			"DASHSCOPE_API_KEY": "sk-dashscope-inline",
 			"OPENAI_BASE_URL": "https://dashscope.example/v1",
 			"OTHER_TOKEN": "${OTHER_TOKEN}"

@@ -187,6 +187,50 @@ func TestAnalysisFindingsIncludeManagedConfig(t *testing.T) {
 	}
 }
 
+// TestFindingsMovesAQwenAuthKey drives the real qwen settings shape end to end:
+// the read-back binds the top-level env key to the provider entry whose envKey
+// names it, the secret finding scopes it to that endpoint, and the managed-config
+// write-back substitutes the placeholder for the literal.
+func TestFindingsMovesAQwenAuthKey(t *testing.T) {
+	const configPath = ".qwen/settings.json"
+	const secret = "sk-dashscope-inline"
+	home := t.TempDir()
+	require.NoError(t, os.MkdirAll(filepath.Dir(filepath.Join(home, configPath)), 0o750))
+	testutil.WriteFile(t, home, configPath, `{
+		"env": {"DASHSCOPE_API_KEY": "`+secret+`"},
+		"modelProviders": {"openai": [{
+			"id": "qwen3-coder-plus",
+			"baseUrl": "https://dashscope.aliyuncs.com/compatible-mode/v1",
+			"envKey": "DASHSCOPE_API_KEY"
+		}]}
+	}`)
+
+	readBack, err := readback.Read(home, "qwen-code", readback.Manifest{})
+	require.NoError(t, err)
+
+	findings := Analysis{Agent: "qwen-code", Home: home, ReadBack: readBack}.Findings(nil)
+
+	var secretFinding, managed *analyser.Finding
+	for i := range findings {
+		for _, write := range findings[i].Writes {
+			if write.Secret != nil && write.Secret.EnvVar == "DASHSCOPE_API_KEY" {
+				secretFinding = &findings[i]
+			}
+			if write.ManagedConfig != nil {
+				managed = &findings[i]
+			}
+		}
+	}
+	require.NotNil(t, secretFinding, "the bound key must be proposed as a secret")
+	hosts := secretFinding.Writes[0].Secret.Hosts
+	require.Equal(t, []string{"dashscope.aliyuncs.com"}, hosts)
+
+	require.NotNil(t, managed, "the changed settings file must be written back")
+	content := string(managed.Writes[0].ManagedConfig.Content)
+	require.Contains(t, content, envsecret.PlaceholderFor("DASHSCOPE_API_KEY"))
+	require.NotContains(t, content, secret)
+}
+
 // TestAnalyseReadsBackAndApplies pins the after-run flow: Analyse reads the home
 // back, derives the findings, and hands them to the applier exactly once.
 func TestAnalyseReadsBackAndApplies(t *testing.T) {

@@ -181,6 +181,17 @@ func TestArgumentsLeakValue(t *testing.T) {
 	}
 }
 
+func TestIsEnvironmentFlag(t *testing.T) {
+	cases := map[string]bool{
+		"e": true, "env": true, "environment": false, "verbose": false, "api_key": false, "": false,
+	}
+	for name, want := range cases {
+		if got := isEnvironmentFlag(name); got != want {
+			t.Errorf("isEnvironmentFlag(%q) = %v, want %v", name, got, want)
+		}
+	}
+}
+
 func TestLiteralCredential(t *testing.T) {
 	for value, want := range map[string]bool{
 		"": false, "  ": false, "-x": false, "${X}": false, "{env:X}": false, "{file:/x}": false, "abc": true,

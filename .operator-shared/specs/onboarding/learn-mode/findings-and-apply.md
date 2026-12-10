@@ -170,7 +170,8 @@ document, and an empty YAML stream stays accepted. TOML keeps the permissive map
 The rule is deliberately conservative: an unknown entry refuses the file rather than risk a missed credential, so a
 refused file stays in the sandbox. A placeholder as a URL password (`postgres://app:${DB_PW}@db`) is not a credential,
 so the sanitizer's own substituted output passes. It remains a heuristic, and these are not caught: an unshaped raw
-value under an unmarked key outside these tables; a value that only starts like a reference (`"${X}raw"`, `"!raw"`) or
+value under an unmarked key outside these tables; an opaque credential under a configuration-shaped env name
+(`*_URL`, `*_PROFILE`, a `DISABLE_*` switch); a value that only starts like a reference (`"${X}raw"`, `"!raw"`) or
 is a bare upper-case word outside env tables; a webhook URL under a `*_URL` env key. It also fails closed on some
 harmless content (a prompt quoting `Authorization: Bearer YOUR_TOKEN_HERE`, `?key=value` in a link,
 `{"auth":"oauth"}`). The refusal does not yet name the key (#790).
