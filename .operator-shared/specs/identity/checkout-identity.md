@@ -1,6 +1,6 @@
 ---
 description: Contract for splitting project identity in two (issue #144): a repo-scoped slug (origin-derived) driving the per-slug user config dir and the sandbox grouping label, and a checkout-scoped slug (resolved git common dir) driving state, VM name, home volume, locks/claims, and the runner image tag. Two clones of one remote get separate VMs/volumes; a checkout and the worktrees inside it share one. Includes the automatic, noticed migration that adopts the legacy origin-keyed identity (destroy the legacy VM, then move the state dir), the prune home-volume reference guard, the side-effect-free dry-run, and the rule that a worktree outside its checkout gets its own identity.
-read_if: Two checkouts sharing one VM (issue #144), the repo-vs-checkout slug derivation, the runner-image tag identity, the `config paths` command, the checkout-identity migration and its notice, the prune reference guard, or the identity of a worktree outside its checkout.
+read_if: Two checkouts sharing one VM (issue #144), the repo-vs-checkout slug derivation, the runner-image tag identity, the `config paths` command, the checkout-identity migration and its notice, the retirement criterion for that migration, the prune reference guard, or the identity of a worktree outside its checkout.
 ---
 
 # Per-checkout project identity (issue #144)
@@ -189,7 +189,9 @@ destroys the VM; home resolution (`volume.Manager.ResolveHomeVolume`) recovers t
 with the current digest and fingerprints. The durable reference is what makes adoption safe from any entry
 point: `stop`, `kill`, `build` and the volume commands discard the adoption result, and a `run` can still
 fail after adoption but before home resolution, yet the next run recovers the volume from the state instead
-of minting a fresh one. While that field is set the trigger stays live, so a legacy VM left behind by a
+of minting a fresh one. While that field is set and a legacy source (state file or VM) remains, the
+trigger stays live (the non-empty marker widens the checkout state to one that reaches the source check
+in the retirement trigger below), so a legacy VM left behind by a
 failed destroy is torn down on the retry (the state move is then a no-op, since no legacy state file
 exists), and a `volume migrate`/`reset`/`edit` accepts the pending volume as its source and clears the
 marker when it commits, so the first volume op is not wedged behind an unset `home_volume` and cannot undo
@@ -304,6 +306,140 @@ No action needed: files, credentials and the home volume are kept; only the proj
                 <new VM name>   (recreated)
   runner image  <legacy image tag>  ->  <new image tag>   (rebuilt)
 ```
+
+## Retirement criterion
+
+Adoption is a one-shot migration. Everything it accepts is pre-split state: origin- or path-keyed
+`state.yaml` written by ≤0.5 (a bare root's path-derived slug is a `Identity.LegacyRepoSlugs`
+legacy), or a live legacy VM left by such a release (adoption landed in 0.6.0).
+It is needed only while a supported direct upgrade can still start from that state.
+
+The trigger is the upgrade window (`../state/upgrade-window.md`): a migration is guaranteed only
+while the minor that wrote its source is inside N-2. At 0.8 the supported minors are 0.6, 0.7 and
+0.8, so every source adoption accepts is three or more minors behind, and the migration is eligible
+for retirement from 0.8.0. Eligibility is a floor: the window is a maintenance contract, not a
+startup version check, and the criterion stays met as the line moves on.
+
+Retirement as a plain delete is destructive — a user who skipped the migration would start on a
+fresh home volume and orphan their credentials and files — so the endpoint is a **guard-only**
+replacement, in two steps:
+
+1. **Guard-only detection.** Keep the trigger (a legacy-keyed state file, or a live legacy VM, while
+   the checkout-keyed state file is absent or carries a non-empty `recovered_home_volume`) and
+   evaluate it on the same entry points, but replace the destroy/move/claim actions with a
+   fail-closed error. The checkout-state arm only lets the check reach the source loop
+   (`legacyAdoptionPending` in `internal/sandbox/vm/adopt.go`): a non-empty `recovered_home_volume`
+   does not fire on its own, it keeps a legacy source visible, so a legacy VM whose destroy never
+   finished is not mistaken for a settled checkout. A marker with no legacy source does not fire
+   (see Marker-only checkout states). The error names the stepping-stone release (the last release
+   that still adopts) and tells the user to run that version once for this checkout. Nothing is
+   destroyed or moved, and neither `recovered_home_volume` nor the volume claim is written. The field
+   itself stays parsed and
+   readable: the only writer that records a marker
+   (`volume.RecordRecoveredHomeVolume`, called from the VM-only arm) goes
+   with step 1. Its read-side handling stays until step 2 — `volume.Manager.ResolveHomeVolume`
+   recovering the volume, the pending volume in `volume.volumeOp` (`volume/operations.go`) as the
+   first volume op's source, the marker clear in `commitNewHomeVolume` (`volume/commit.go`), and the
+   reference guard that protects a volume a ≤0.7 adoption left pending
+   (`state.HomeVolumeReferences`, `stateHasNoHomeVolume` in `pruning/volumes.go`, the reference arm
+   of `planVolumes` and `stateRemovableAfterVolumes` in `pruning/purge.go`).
+2. **Delete the guard.** Only when the N-2 window no longer reaches the stepping-stone release, or by
+   an explicit decision recorded here, and only once the two conditions below are settled. They are
+   the residual sources the guard's detection keeps live after adoption is gone.
+
+**Config-only bare roots.** A bare root's path-derived per-slug config directory is migrated only
+inside an adoption; adoption never moves it on its own, and adoption does not run when there is no
+legacy state file and no live legacy VM (`migrateLegacyConfigDirs` is called after the destroy, from
+the trigger-gated `AdoptLegacyIdentity`). A bare root holding only path-keyed config therefore has no
+trigger at all, and `effectiveConfigSlug` (`reprovision.EffectiveConfigSlug`) is the sole reader of
+that directory — both at the CLI boundary and again in `prepare`'s resolve-identity stage. Step 1
+fails closed on such a root only if its guard trigger is widened to the legacy config directory
+(`SlugHasUserInputs`, as the fallback already tests); otherwise the root waits for the human step. So
+the guard-only release must either keep that fallback or migrate the directory independently
+(`configpaths.UserSlugConfigDir(legacySlug)` → `UserSlugConfigDir(RepoSlug)`, only when the target
+holds no per-slug input, reported like the adoption's `config dir` row), so no path-keyed config is
+dropped silently. Deleting `effectiveConfigSlug` in step 2 is allowed only after one of them holds.
+
+**Marker-only checkout states.** A VM-only adoption invoked from any entry point (`stop` included)
+distinguishes the checkout with `recovered_home_volume` alone: it writes the marker, then destroys the
+legacy VM, and the state file can carry no `home_volume` yet. Only home resolution
+(`volume.Manager.ResolveHomeVolume`) or a volume op (`volume.volumeOp`) commits the volume and clears
+the marker; neither runs for `stop`/`kill`/`build`, picking up the marker is best-effort
+(`commitHomeVolumePlan` warns when its state write fails), and whoever made the legacy VM disappear
+(`stop --remove`, a kill, prune) leaves the marker as the volume's only reference. Once the legacy VM
+is gone and no legacy state file remains, the guard trigger does not fire either: the checkout-state
+arm is only a pass-through to the legacy source loop, and the loop finds nothing. While a legacy
+source does remain, the marker keeps that arm open (`legacyAdoptionPending` treats a non-empty marker
+as unmigrated), and `run`/`shell` fail closed on the stepping-stone error. Nor does prune trigger
+adoption (it cannot recover: it lacks the checkout context), and a command that is not one of the
+entry points (the `config …` commands, `list`) does not trigger it either. So until the marker is
+resolved, the reference guard — not adoption, and not the guard's error — is what keeps the volume;
+the `run`/`shell` that recovers it do so through `ResolveHomeVolume`. The marker recovery and the
+reference guard (`HomeVolumeReferences`; the pending-volume cases in `pruning/volumes.go` and
+`pruning/purge.go`; `volumeOp`'s source) stay until every pending marker is resolved, and the
+guard-only release must resolve the marker rather than delete its reads — either by folding
+`recovered_home_volume` into `home_volume` (clearing it, as `ResolveHomeVolume` does) in the
+guard-only release's own pass, or by migrating pending markers in the same independent pass that
+migrates config directories. Removing the reads without resolving the marker lets
+the next run mint `HomeVolumeName(k)` and leave the saved home unreferenced: prune then reclaims it,
+and the volume command API reports the checkout as having no home volume.
+
+**Both marker-resolution options are conditional on a finished teardown.** Clearing the marker is what
+the guard trigger reads as "this checkout is settled", so a clear or a fold that runs while a legacy
+source survives settles a checkout that was never migrated: a legacy VM destroy that failed leaves the
+marker set and the VM running, and once the marker is empty the trigger stops probing the VM, so the
+stepping-stone error never fires and the legacy VM and state stay in place silently. `ResolveHomeVolume`
+is only safe because `run`/`shell` reach it through the trigger, which fails closed first. A pass that
+runs outside that trigger (the guard-only release's own, or the independent pass) must therefore, for
+each checkout it would clear or fold, first confirm two things:
+
+- no legacy state file remains under any of the checkout's legacy slugs (each `state.ReadState` of
+  `state.Key{Slug: legacySlug, Agent: agentName}` reports `state.ErrStateNotFound`; any other read error
+  withholds the resolution);
+- no live legacy project VM remains for any of them (`ProjectVMHomeVolume` reports not-exists for each
+  `state.Key{Slug: legacySlug, Agent: agentName}`; a lookup error withholds it).
+
+Until both hold, the pass keeps the marker and the guard trigger active — it leaves
+`recovered_home_volume` in place, which is what keeps the checkout-state arm letting the source loop
+reach the surviving legacy VM or state file — and keeps reporting the legacy identity as pending
+rather than settling the checkout. Only then does it fold the marker into `home_volume` and clear it.
+The same condition binds the fold: folding is the same settlement, written as
+`home_volume: <marked volume>` with the marker dropped, so it too may run only once neither source
+remains. (The code's current clear path is `ResolveHomeVolume`'s recovery commit and
+malformed or unreadable entries (such as `commitHomeVolumePlan`'s best-effort state write), neither of
+which checks for a surviving legacy source; their safety rests on the `run`/`shell` trigger failing
+closed before them, not on a check of their own.)
+
+Step 1 removes the migration but keeps detection; step 2 drops the marker's read side and the rest,
+subject to the two conditions above. Together they delete:
+
+- `internal/sandbox/vm/adopt.go`: the destroy-before-move pipeline, the state-directory merge, the
+  legacy config-directory rename, the lost-state VM-only arm, the dry-run "would" notice, and the
+  notice.
+- Its entry-point calls (`run`, `shell`, `stop`, `kill`, the `volume …` ops, `build`) stay through
+  step 1, which keeps evaluating the trigger there; they go with the guard in step 2.
+- The `IdentityAdoption` surface (`Slug`, `Pending`, `Applied`) and its resolve-identity plumbing.
+  `Pending` and `Applied` are written but read only by tests (#1042 P0-2 in the removal tracker);
+  they retire with the type rather than as a separate cleanup.
+- The shared-legacy volume claim: `volume/adoption_claims.go`, `RootState.AdoptedHomeVolumes`, and
+  `state.AdoptedHomeVolume`.
+- The lost-state recovery marker — its writer with step 1, and
+  `volume/recovered_home_volume.go`, `HomeState.RecoveredHomeVolume`, and the `RecoveredHomeVolume`
+  handling in `state/references.go`, `pruning/volumes.go`, `pruning/purge.go`, `volume/commit.go`,
+  and `volume/operations.go` only once no pending marker is left (step 2). That includes the prune
+  reference guard that keeps a pending volume alive.
+- The read-only legacy config fallback (`effectiveConfigSlug` in `cmd/agents-sandbox`, and
+  `prepare`'s recomputation through `reprovision.EffectiveConfigSlug`), which exists because the
+  resolver is built before a bare root's per-slug config directory is renamed — only once the
+  fallback is no longer the sole reader of an unmigrated config directory (step 2).
+- Adoption assertions in roughly 20 test files.
+
+Removing the two persisted fields needs a schema bump, against whichever versions are current then:
+dropping `HomeState.RecoveredHomeVolume` bumps `HomeStateSchema` (6 at writing), and dropping
+`RootState.AdoptedHomeVolumes` bumps `RootStateSchema` (4 at writing), each with its pinned field set
+in `internal/sandbox/state/schema_test.go` and the feature-owned section registry in
+`../state/state-model.md` updated. The release that retires the migration moves the adoption row of
+the `../state/upgrade-window.md` register to the guard-only endpoint, then removes it with the guard.
 
 ## Prune safety
 
