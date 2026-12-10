@@ -308,8 +308,9 @@ No action needed: files, credentials and the home volume are kept; only the proj
 
 ## Retirement criterion
 
-Adoption is a one-shot migration. Everything it accepts is pre-split state: an origin-keyed
-`state.yaml` written by ≤0.5, or a live legacy VM left by such a release (adoption landed in 0.6.0).
+Adoption is a one-shot migration. Everything it accepts is pre-split state: origin- or path-keyed
+`state.yaml` written by ≤0.5 (a bare root's path-derived slug is a `Identity.LegacyRepoSlugs`
+legacy), or a live legacy VM left by such a release (adoption landed in 0.6.0).
 It is needed only while a supported direct upgrade can still start from that state.
 
 The trigger is the upgrade window (`../state/upgrade-window.md`): a migration is guaranteed only
@@ -331,9 +332,11 @@ replacement, in two steps:
    The error names the stepping-stone release (the last release that still adopts) and tells the
    user to run that version once for this checkout. Nothing is destroyed or moved, and neither
    `recovered_home_volume` nor the volume claim is written. The field itself stays parsed and
-   readable: only its setter (`volume.RecordRecoveredHomeVolume`, called from the VM-only arm) goes
+   readable: the only writer that records a marker
+   (`volume.RecordRecoveredHomeVolume`, called from the VM-only arm) goes
    with step 1. Its read-side handling stays until step 2 — `volume.Manager.ResolveHomeVolume`
-   recovering the volume, and the reference guard that protects a volume a ≤0.7 adoption left
+   recovering the volume, the marker clear in `commitNewHomeVolume` (`volume/commit.go`), and the
+   reference guard that protects a volume a ≤0.7 adoption left
    pending (`state.HomeVolumeReferences`, `stateHasNoHomeVolume` in `pruning/volumes.go`,
    `stateRemovableAfterVolumes` in `pruning/purge.go`).
 2. **Delete the guard.** Only when the N-2 window no longer reaches the stepping-stone release, or by
@@ -344,8 +347,9 @@ Together they delete:
 
 - `internal/sandbox/vm/adopt.go`: the destroy-before-move pipeline, the state-directory merge, the
   legacy config-directory rename, the lost-state VM-only arm, the dry-run "would" notice, and the
-  notice. Its entry-point calls (`run`, `shell`, `stop`, `kill`, the `volume …` ops, `build`) go with
-  it.
+  notice.
+- Its entry-point calls (`run`, `shell`, `stop`, `kill`, the `volume …` ops, `build`) stay through
+  step 1, which keeps evaluating the trigger there; they go with the guard in step 2.
 - The `IdentityAdoption` surface (`Slug`, `Pending`, `Applied`) and its resolve-identity plumbing.
   `Pending` and `Applied` are written but read only by tests (#1042 P0-2 in the removal tracker);
   they retire with the type rather than as a separate cleanup.
