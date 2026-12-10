@@ -1347,6 +1347,7 @@ func TestSessionGuestCWD(t *testing.T) {
 // planning, not the run's CLI-resolved values: the post-attach offers build on
 // AppliedLimits, and the two differ after a same-run raise.
 func TestNewSessionExposesThePlanLimitsNotTheConfigured(t *testing.T) {
+	t.Cleanup(hostfigures.OverrideTotalMemoryGiBForTest(func() int { return 16 }))
 	opts := options.RunOptions{
 		Agent: "opencode", Memory: "4G", DiskSize: "2G", WorkspaceQuota: "8G", TmpSize: "1G",
 		ServeHostPort: 4096,
@@ -1536,6 +1537,8 @@ func TestPlanReconfigStageAppliesAnAcceptedRaiseToThisRun(t *testing.T) {
 // memory-autogrow.max raise accepted at launch reaches the run's supervisor: the
 // plan carries the persisted ceiling, not the CLI-resolved one it superseded.
 func TestPlanReconfigStageAppliesAnAcceptedCeilingRaiseToThisRun(t *testing.T) {
+	// Pin the host RAM the ceiling and boot-maximum offer derive from.
+	t.Cleanup(hostfigures.OverrideTotalMemoryGiBForTest(func() int { return 16 }))
 	configpathstest.WithMockConfigPaths(t)
 	withoutMemoryEnv(t)
 	t.Setenv("AGENTS_SANDBOX_MEMORY_AUTOGROW_MAX", "")

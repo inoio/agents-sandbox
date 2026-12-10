@@ -286,6 +286,7 @@ func TestBuildAllowPlaceholderForFromConfig(t *testing.T) {
 // TestBuildCarriesMemoryAutogrow pins that the resolved memory-autogrow block
 // reaches RunOptions, where the session reads it to start the supervisor.
 func TestBuildCarriesMemoryAutogrow(t *testing.T) {
+	isolateLauncherEnv(t)
 	r := viperconfig.NewResolverWithConfig(viperconfig.Config{
 		MemoryAutogrow: viperconfig.MemoryAutogrowConfig{Enabled: true, Max: "6G"},
 	})
@@ -320,6 +321,7 @@ func TestBuildCarriesMemoryAutogrow(t *testing.T) {
 // TestBuildRejectsInvalidMemoryAutogrowMax pins that a typo in the ceiling is
 // rejected instead of silently falling back to the derived ceiling.
 func TestBuildRejectsInvalidMemoryAutogrowMax(t *testing.T) {
+	isolateLauncherEnv(t)
 	for _, spec := range []string{"bogus", "0"} {
 		t.Run(spec, func(t *testing.T) {
 			r := viperconfig.NewResolverWithConfig(viperconfig.Config{

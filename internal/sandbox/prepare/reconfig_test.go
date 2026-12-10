@@ -2712,6 +2712,7 @@ func TestDetectAndOfferMemoryRaiseReadsTheHostFigureSeam(t *testing.T) {
 // TestDetectAndOfferMemoryRaiseDeclineDoesNotReOfferSameOOM pins the decline
 // answer: it advances the marker, so the same log entry is not offered again.
 func TestDetectAndOfferMemoryRaiseDeclineDoesNotReOfferSameOOM(t *testing.T) {
+	t.Cleanup(hostfigures.OverrideTotalMemoryGiBForTest(func() int { return 16 }))
 	configpathstest.WithMockConfigPaths(t)
 	k := testVMKey()
 	seedEmptyHomeState(t, k)
@@ -2798,6 +2799,7 @@ func TestDetectAndOfferMemoryRaiseLogOrMetricsErrorIsBestEffort(t *testing.T) {
 // deferral: a non-interactive launch records the hit but does not answer it, so
 // the next interactive launch offers it.
 func TestDetectAndOfferMemoryRaiseNonInteractiveRecordsAndLaterOffers(t *testing.T) {
+	t.Cleanup(hostfigures.OverrideTotalMemoryGiBForTest(func() int { return 16 }))
 	configpathstest.WithMockConfigPaths(t)
 	k := testVMKey()
 	seedEmptyHomeState(t, k)
@@ -2907,6 +2909,7 @@ func TestDetectAndOfferMemoryRaisePreservesHeadroomSeenTime(t *testing.T) {
 // the run applies (the launcher default) when the config is unreadable and no
 // memory is configured.
 func TestDetectAndOfferMemoryRaiseCurrentMemoryFallbacks(t *testing.T) {
+	t.Cleanup(hostfigures.OverrideTotalMemoryGiBForTest(func() int { return 16 }))
 	t.Run("metrics limit when the config is unreadable", func(t *testing.T) {
 		configpathstest.WithMockConfigPaths(t)
 		withoutMemoryEnv(t)
@@ -2954,6 +2957,7 @@ func TestDetectAndOfferMemoryRaiseCapsAtTheHostNotTheLiveMaximum(t *testing.T) {
 	t.Cleanup(hostfigures.OverrideTotalMemoryGiBForTest(func() int { return 16 }))
 	configpathstest.WithMockConfigPaths(t)
 	withoutMemoryEnv(t)
+	testutil.UnsetEnv(t, "AGENTS_SANDBOX_MEMORY_AUTOGROW_ENABLED")
 	k := testVMKey()
 	seedEmptyHomeState(t, k)
 	cfg := &msb.SandboxConfig{MemoryMiB: 8192, MaxMemoryMiB: 8192}
@@ -3005,6 +3009,7 @@ func raiseUI(t *testing.T) (*termiotest.Mock, *string) {
 // TestDetectAndOfferMemoryRaisePromptErrorIsBestEffort pins that a prompt
 // failure records the hit unanswered and does not fail the run.
 func TestDetectAndOfferMemoryRaisePromptErrorIsBestEffort(t *testing.T) {
+	t.Cleanup(hostfigures.OverrideTotalMemoryGiBForTest(func() int { return 16 }))
 	configpathstest.WithMockConfigPaths(t)
 	k := testVMKey()
 	seedEmptyHomeState(t, k)
@@ -3033,6 +3038,7 @@ func TestDetectAndOfferMemoryRaisePromptErrorIsBestEffort(t *testing.T) {
 // (here a JSON config the launcher does not edit) warns rather than failing, and
 // still advances the marker.
 func TestDetectAndOfferMemoryRaisePersistErrorWarns(t *testing.T) {
+	t.Cleanup(hostfigures.OverrideTotalMemoryGiBForTest(func() int { return 16 }))
 	configpathstest.WithMockConfigPaths(t)
 	k := testVMKey()
 	seedEmptyHomeState(t, k)
