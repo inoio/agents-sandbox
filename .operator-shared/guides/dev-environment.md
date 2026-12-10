@@ -124,8 +124,20 @@ docker run --rm \
 
 Two details carry the command: the mounted CA bundle lets the container verify rubygems.org
 through microsandbox's TLS interception, and copying the source to `/build` keeps Bundler's
-`chmod` off the bind mount, where it fails with `Permission denied`. The build needs the
-network to fetch the remote theme.
+`chmod` off the read-only bind mount, where it fails with `Read-only file system`. The build
+needs the network to fetch the remote theme.
+
+The output is not directly browsable: `docs/_config.yml` sets `baseurl: /agents-sandbox`, so
+the page assets and links resolve only under that prefix (the site root's own pages carry other
+prefixes and 404 under it). Serve `_site` under `/agents-sandbox/`, then fetch
+`http://localhost:8000/agents-sandbox/` from a browser running in this VM (microsandbox does not
+forward the port to the host):
+
+```sh
+docker run --rm -p 127.0.0.1:8000:8000 \
+  -v /tmp/agents-sandbox-docs/_site:/srv/agents-sandbox:ro \
+  -w /srv python:3.12 python -m http.server 8000
+```
 
 ## Operator preamble version
 

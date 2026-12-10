@@ -1,6 +1,7 @@
 ---
 title: agents-sandbox
-description: "Run Claude Code, Codex, opencode, opencode2, pi, or hermes in an isolated microVM, with your project mounted and secrets kept on the host."
+title_category: Run Claude Code, Codex, opencode, opencode2, pi, or hermes in an isolated microVM
+description: "Run Claude Code, Codex, opencode, opencode2, pi, or hermes in an isolated microVM, with your project mounted and secret files kept on the host."
 layout: home
 nav_order: 0
 ---
