@@ -208,9 +208,11 @@ To look at it in a real browser instead, copy the tree to the host through the `
 mount. The host needs the same `/agents-sandbox/` layout the in-VM server uses, so copy the site
 into a `docs-site-preview/agents-sandbox` child. Git does not ignore that directory; delete the
 child when you are done. Replace only the child: removing the whole `docs-site-preview` deletes the
-running server's working directory, and it cannot serve the rebuilt preview until restarted.
+running server's working directory, and it cannot serve the rebuilt preview until restarted. On a
+fresh checkout the parent does not exist yet, so create it before the copy.
 
 ```sh
+mkdir -p /workspace/docs-site-preview
 rm -rf /workspace/docs-site-preview/agents-sandbox
 cp -a /tmp/agents-sandbox-docs/serve/agents-sandbox/. /workspace/docs-site-preview/agents-sandbox/
 ```
