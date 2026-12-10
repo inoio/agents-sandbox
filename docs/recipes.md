@@ -43,7 +43,8 @@ You are running inside a sandbox VM, not on the host. Filesystem layout:
 
 ## Toolchain
 
-Common CLI tools are preinstalled: git, node, npm, jq, yq etc. Don't install additional tools yourself without permission.
+Common CLI tools are preinstalled: git, curl, jq, yq, python3 etc. Node and npm are not; the pi agent's image adds them
+under /opt/agents-sandbox/bin. Don't install additional tools yourself without permission.
 
 No SSH keys in the VM. Git remotes use HTTPS with a configured token.
 ```

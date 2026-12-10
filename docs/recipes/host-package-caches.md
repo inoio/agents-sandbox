@@ -60,8 +60,10 @@ mounts:
     readonly: true
 ```
 
-A read-only cache still serves downloads the build already made, but a build that resolves a new artifact fails. Use it
-for a reference cache, not for day-to-day work.
+A read-only mount is a reference snapshot, not a working cache. Gradle opens `~/.gradle/caches` read-write for its journal,
+file-hashes, and lock files, and npm writes `_cacache` index and temp entries on every install, so both fail on a read-only
+mount even when the modules are already downloaded. Use `readonly: true` only to inspect a cache the sandbox must not touch;
+a build that resolves dependencies needs the writable default.
 
 ## Verify from inside the sandbox
 
@@ -115,8 +117,9 @@ write. The sandbox user `dev` is created with the uid and gid of the host user w
 is normally writable. An image built under a different uid presents foreign-owned files, and writes fail with
 `Permission denied` until the host ownership or permissions are fixed.
 
-File ownership inside the VM is the host's. On a mount, the guest sees the host inode's owner; the sandbox does not
-rewrite it to `dev`.
+File ownership on a mount is the host's to decide: the host inode's owner decides whether the sandbox can write, and the
+sandbox does not `chown` host files. Configured mounts keep microsandbox's default `stat_virtualization=strict`, so
+ownership and mode as the guest sees them are virtualized, and a guest-side change does not repair the host inode.
 
 ## Do not share a cache with a concurrently running build
 

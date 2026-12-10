@@ -66,12 +66,15 @@ An npm build needs npm and Node on `PATH`. The pi agent's image already has both
 the Node 24 tarball — `node`, `npm`, and `npx` — into `/opt/agents-sandbox/bin`, so an npm build needs no extra package
 there. Any other agent's image carries no Node, because only pi requires it.
 
-Do not install Debian's `npm` to get Node. Its `nodejs` dependency is `20.x` on trixie, older than pi's `22.19.0`
-minimum, and the runner only **appends** `/opt/agents-sandbox/bin` to `PATH`. A login shell resets `PATH` through
-`/etc/profile` before `/etc/profile.d/agents-sandbox-path.sh` re-appends the image entries, so `/usr/bin/node` would win
-over the managed one. A project `ENV PATH=/opt/agents-sandbox/bin:${PATH}` does not change that: the reset discards it and
-the merge only appends. With pi, omit the package and the managed npm and Node 24 are used. Any other agent's image has no
-managed Node, so a Debian `nodejs` there is the build's only Node, and no shim can point at one that is not installed.
+Do not install Debian's `npm` to get Node in the pi agent's image. Its `nodejs` dependency is `20.x` on trixie, older
+than pi's `22.19.0` minimum, and the runner only **appends** `/opt/agents-sandbox/bin` to `PATH`. A login shell resets
+`PATH` through `/etc/profile` before `/etc/profile.d/agents-sandbox-path.sh` re-appends the image entries, so `/usr/bin/node`
+would win over the managed one. A project `ENV PATH=/opt/agents-sandbox/bin:${PATH}` does not change that: the reset
+discards it and the merge only appends. With pi, omit the package and the managed npm and Node 24 are used.
+
+Any other agent's image has no managed Node, so Debian's `nodejs npm` is the smallest way to get an npm build running
+there. It caps the build at Node `20.x`; a build that needs a newer Node has to install one, or run under pi. See
+[Add node to the image]({% link recipes/opencode-plugin-dependencies.md %}#add-node-to-the-image) for the opencode case.
 
 ### Trust the interception CA in the JDK
 
@@ -170,7 +173,7 @@ credential and only the egress entry.
 
 ### npm
 
-npm reads the token from its user config, where `${NPM_TOKEN}` is expanded at request time:
+npm reads the token from its user config, where `${NPM_TOKEN}` is expanded when npm reads that file at startup:
 
 ```text
 # .agents-sandbox/npmrc
