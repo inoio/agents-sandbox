@@ -60,7 +60,8 @@ type MemoryLimits struct {
 // path persisted any raise, whether the user accepted the enable-auto-grow
 // offer, the memory-autogrow.max setting a ceiling raise persisted, or "", and
 // whether an explicit-ceiling offer answered the hit, so the caller can skip a
-// make-permanent offer the same session already answered. A raise of an explicit memory-autogrow.max ceiling
+// make-permanent offer the same session already answered.
+// A raise of an explicit memory-autogrow.max ceiling
 // writes that key, not memory, so the setting is "" while persisted is true: the
 // caller's applied memory must not change, but the session did write a raise.
 // The ceiling setting is returned so the run that accepted it supervises against
