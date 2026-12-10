@@ -173,6 +173,7 @@ func nextFlagWord(rest string, escape byte) (string, string) {
 		case quote != 0:
 			if ch == quote {
 				quote = 0
+				// gomutants:disable-next-line INVERT_LOOP_CTRL reason="break leaves only the switch, so the loop continues as with continue"
 				continue
 			}
 			if ch == escape && i+1 < len(rest) {
