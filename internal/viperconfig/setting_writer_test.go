@@ -475,6 +475,52 @@ func TestWriteSettingReplacesValueUnderExistingKeySpelling(t *testing.T) {
 	}
 }
 
+// TestWriteSettingReplacesLiteralDottedKey pins that a key stored with a literal
+// dotted name is the entry the edit replaces, as viper resolves it, instead of
+// adding a nested mapping beside it that the literal key would shadow.
+func TestWriteSettingReplacesLiteralDottedKey(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	dir := configpaths.Get().UserConfigDir()
+	testutil.WriteFile(t, dir, "config.yaml", "memory-autogrow.max: 4G # keep me\n")
+
+	if err := WriteSetting(dir, "memory-autogrow.max", "6G"); err != nil {
+		t.Fatalf("WriteSetting: %v", err)
+	}
+
+	got := readTestFile(t, filepath.Join(dir, "config.yaml"))
+	if !strings.Contains(got, "memory-autogrow.max: 6G") {
+		t.Errorf("literal dotted key not replaced:\n%s", got)
+	}
+	if strings.Contains(got, "memory-autogrow:") {
+		t.Errorf("added a nested mapping beside the literal key:\n%s", got)
+	}
+	if !strings.Contains(got, "# keep me") {
+		t.Errorf("comment on the overwritten key lost:\n%s", got)
+	}
+	value, ok := SettingValue(configpaths.Get(), "", "memory-autogrow.max")
+	if !ok || value != "6G" {
+		t.Errorf("SettingValue(memory-autogrow.max) = %v, %v; want 6G", value, ok)
+	}
+}
+
+// TestWriteSettingReplacesPartiallyDottedKey pins that a literal key covering
+// the rest of the path under a real mapping is found too, e.g. `autogrow.max`
+// under `memory-autogrow:`.
+func TestWriteSettingReplacesPartiallyDottedKey(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	dir := configpaths.Get().UserConfigDir()
+	testutil.WriteFile(t, dir, "config.yaml", "memory-autogrow:\n  autogrow.max: 4G\n")
+
+	if err := WriteSetting(dir, "memory-autogrow.autogrow.max", "6G"); err != nil {
+		t.Fatalf("WriteSetting: %v", err)
+	}
+
+	got := readTestFile(t, filepath.Join(dir, "config.yaml"))
+	if want := "memory-autogrow:\n  autogrow.max: 6G\n"; got != want {
+		t.Errorf("config =\n%s\nwant the literal child replaced in place:\n%s", got, want)
+	}
+}
+
 // TestWriteSettingPreservesFileBytes pins the format-preserving contract byte
 // for byte: only the edited value changes (or one line is appended), so
 // comment-only content, blank lines, indentation, quoting elsewhere, and

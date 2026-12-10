@@ -146,7 +146,7 @@ func offerCeilingRaise(
 	if !accepted {
 		return "", true
 	}
-	dir, wrote, persistErr := persistRaiseUnlessHigher(
+	dir, effectiveMiB, wrote, persistErr := persistRaiseUnlessHigher(
 		paths, slug, k.Slug, autogrowMaxKey, memorySetting(newMiB), newMiB, false,
 		configuredAutogrowMaxMiB, ui,
 	)
@@ -155,10 +155,12 @@ func offerCeilingRaise(
 		return "", true
 	}
 	if !wrote {
-		return "", true
+		// Another client already saved an equal or higher ceiling while the
+		// prompt was open; this run supervises against the effective value.
+		return memorySetting(effectiveMiB), true
 	}
-	ui.Infof("Set the auto-grow ceiling to %s in the config in %s.", formatMiB(newMiB), dir)
-	return memorySetting(newMiB), true
+	ui.Infof("Set the auto-grow ceiling to %s in the config in %s.", formatMiB(effectiveMiB), dir)
+	return memorySetting(effectiveMiB), true
 }
 
 // configuredAutogrowMaxMiB returns the auto-grow ceiling the highest-precedence
@@ -265,7 +267,7 @@ func OfferPermanentRaise(
 	if !accepted {
 		return ""
 	}
-	dir, wrote, persistErr := persistRaiseUnlessHigher(
+	dir, _, wrote, persistErr := persistRaiseUnlessHigher(
 		paths, slug, k.Slug, memoryKey, memorySetting(grownMiB), grownMiB, opts.SetByFlag(memoryKey),
 		configuredMemoryMiB, ui,
 	)
@@ -289,7 +291,8 @@ const settingLockDirName = "config-locks"
 // or higher value. It resolves the owner layer once, then holds that directory's
 // exclusive host lock across the anti-downgrade read and the write, so two
 // launcher processes cannot both pass the comparison and let the lower value land
-// last. It returns the written directory and whether it wrote.
+// last. It returns the written directory, the effective value under the lock
+// (the configured higher value when it skipped), and whether this call wrote.
 func persistRaiseUnlessHigher(
 	paths configpaths.ConfigPaths,
 	slug, checkoutSlug, key, setting string,
@@ -297,14 +300,14 @@ func persistRaiseUnlessHigher(
 	setByFlag bool,
 	configured func(configpaths.ConfigPaths, string) (uint32, bool),
 	ui termio.Logger,
-) (string, bool, error) {
+) (string, uint32, bool, error) {
 	dir, err := resolveSettingOwnerDir(paths, slug, key)
 	if err != nil {
-		return "", false, err
+		return "", 0, false, err
 	}
 	release, err := acquireSettingLock(paths, dir)
 	if err != nil {
-		return "", false, err
+		return "", 0, false, err
 	}
 	defer release()
 	if configuredMiB, ok := configured(paths, slug); ok && configuredMiB >= valueMiB {
@@ -312,13 +315,13 @@ func persistRaiseUnlessHigher(
 			"The config already holds %s; leaving it unchanged.",
 			formatMiB(configuredMiB),
 		)
-		return "", false, nil
+		return "", configuredMiB, false, nil
 	}
 	writtenDir, err := persistSettingInDir(dir, paths, checkoutSlug, key, setting, setByFlag)
 	if err != nil {
-		return "", false, err
+		return "", 0, false, err
 	}
-	return writtenDir, true, nil
+	return writtenDir, valueMiB, true, nil
 }
 
 // acquireSettingLock takes the exclusive host lock for writes to configDir. The

@@ -332,6 +332,7 @@ func presentMemoryRaise(
 	// ratchet the ceiling up after every unpinned growth.
 	basisMiB := appliedMiB
 	var persisted string
+	raisePersisted := false
 	shadow, shadowed := ShadowSource(memoryKey, opts.SetByFlag(memoryKey))
 	switch {
 	case shadowed:
@@ -360,14 +361,16 @@ func presentMemoryRaise(
 		// recorded while the prompt was open unanswered.
 		markResourcePressureOfferedBestEffort(k, hitAt, ui)
 		if accepted {
-			persisted = persistRaise(k, opts, paths, currentMiB, newMiB, limits, ui)
-			if persisted != "" {
-				basisMiB = newMiB
+			persisted, raisePersisted = persistRaise(k, opts, paths, currentMiB, newMiB, limits, ui)
+			if raisedMiB, parsed := options.ParseMemoryOK(persisted); parsed {
+				// Another client may have saved a higher value while the prompt
+				// was open; the launch applies that effective value this run.
+				basisMiB = raisedMiB
 			}
 		}
 	}
 	enabled := offerEnableAfterHit(k, opts, paths, limits, basisMiB, ui)
-	return persisted, persisted != "", enabled, ""
+	return persisted, raisePersisted, enabled, ""
 }
 
 // offerEnableAfterHit offers to enable auto-grow after a memory hit answered its
@@ -388,10 +391,11 @@ func offerEnableAfterHit(
 	return OfferEnableAutogrow(k, opts, paths, basisMiB, limits.AutogrowBootMaxMiB, ui)
 }
 
-// persistRaise warns about the host budget and persists an accepted raise,
-// returning the persisted setting or "" on failure or when the config already
-// holds an equal or higher value. Like the make-permanent offer it writes under
-// the config directory's lock, so a concurrent repair cannot lower a saved raise.
+// persistRaise warns about the host budget and persists an accepted raise. It
+// returns the effective memory setting under the lock and whether this call
+// wrote it: another client may have saved an equal or higher value while the
+// prompt was open, and that value (not the one this run collected) is what the
+// current launch must apply, without being reported as a new write.
 func persistRaise(
 	k state.Key,
 	opts options.RunOptions,
@@ -399,21 +403,21 @@ func persistRaise(
 	currentMiB, newMiB uint32,
 	limits MemoryLimits,
 	ui termio.UI,
-) string {
+) (string, bool) {
 	warnIfTheHostLacksTheRaise(newMiB-currentMiB, limits, ui)
-	dir, wrote, persistErr := persistRaiseUnlessHigher(
+	dir, effectiveMiB, wrote, persistErr := persistRaiseUnlessHigher(
 		paths, configSlug(opts, k), k.Slug, memoryKey, memorySetting(newMiB), newMiB,
 		opts.SetByFlag(memoryKey), configuredMemoryMiB, ui,
 	)
 	if persistErr != nil {
 		ui.Warnf("could not persist the raised memory limit: %v", persistErr)
-		return ""
+		return "", false
 	}
 	if !wrote {
-		return ""
+		return memorySetting(effectiveMiB), false
 	}
-	ui.Infof("Set memory to %s in the config in %s.", formatMiB(newMiB), dir)
-	return memorySetting(newMiB)
+	ui.Infof("Set memory to %s in the config in %s.", formatMiB(effectiveMiB), dir)
+	return memorySetting(effectiveMiB), true
 }
 
 // warnIfTheHostLacksTheRaise warns when the memory a raise lets the VM take

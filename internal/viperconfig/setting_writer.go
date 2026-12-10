@@ -369,18 +369,28 @@ func setDocumentValue(document *oneyaml.Document, keyPath []string, value any, c
 }
 
 // resolveExistingPath walks keyPath through root and reports the key spellings of the longest
-// existing prefix, the node the full path resolves to, and whether it resolved.
+// existing prefix, the node the full path resolves to, and whether it resolved. At each
+// level it first tries the rest of the dotted path as one literal key, because viper
+// resolves a literal `memory-autogrow.max:` exactly like the nested mapping, so the edit
+// must target the entry that is actually there. The literal join applies only to
+// case-insensitive config keys, never to WriteSettingAt's literal path segments.
 func resolveExistingPath(root oneyaml.Node, keyPath []string, caseSensitive bool) ([]string, oneyaml.Node, bool) {
 	var tokens []string
 	current := root
-	for _, segment := range keyPath {
-		key, next, ok := findEntry(current, segment, caseSensitive)
+	for index := 0; index < len(keyPath); {
+		if !caseSensitive {
+			if key, next, ok := findEntry(current, strings.Join(keyPath[index:], "."), caseSensitive); ok {
+				return append(tokens, key.Value()), next, true
+			}
+		}
+		key, next, ok := findEntry(current, keyPath[index], caseSensitive)
 		if !ok {
 			// gomutants:disable-next-line RETURN_ZERO reason="the caller reads the node only when found is true, so the not-found node is discarded"
 			return tokens, current, false
 		}
 		tokens = append(tokens, key.Value())
 		current = next
+		index++
 	}
 	// gomutants:disable-next-line RETURN_ZERO reason="the caller reads tokens only on the not-found path, so the found-path tokens are discarded"
 	return tokens, current, true

@@ -902,9 +902,11 @@ func runAutogrowAttachWith(
 		t.Cleanup(func() { signal.Stop(guard) })
 	}
 	resizer := &recordingResizer{firstCall: make(chan struct{})}
-	attach := func(context.Context) (int, error) { return exitCode, nil }
+	attachRan := false
+	attach := func(context.Context) (int, error) { attachRan = true; return exitCode, nil }
 	if enabled || setup.appliedAutogrowEnabled {
 		attach = func(ctx context.Context) (int, error) {
+			attachRan = true
 			select {
 			case <-resizer.firstCall:
 			case <-time.After(5 * time.Second):
@@ -949,13 +951,24 @@ func runAutogrowAttachWith(
 	}
 	t.Cleanup(func() { prepareSandbox = orig })
 
-	_ = Run(context.Background(), resolvedRunOptions(t, options.RunOptions{
+	runErr := Run(context.Background(), resolvedRunOptions(t, options.RunOptions{
 		Agent:                 "opencode",
 		Memory:                "4G",
 		MemoryAutogrowEnabled: enabled,
 		MemoryAutogrowMax:     setup.autogrowMax,
 		ReapPolicy:            options.NewReapPolicy(false, 5),
 	}), options.ModeRun, ui)
+	if !attachRan {
+		t.Fatal("Run returned before invoking the attach callback; a resize assertion would pass vacuously")
+	}
+	if !setup.interrupt {
+		if exitCode == 0 && runErr != nil {
+			t.Fatalf("Run = %v, want nil for a clean exit", runErr)
+		}
+		if exitCode != 0 && runErr == nil {
+			t.Fatalf("Run = nil, want the exit error for code %d", exitCode)
+		}
+	}
 	return resizer, k
 }
 

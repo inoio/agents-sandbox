@@ -203,6 +203,37 @@ func TestPresentMemoryRaiseAtExplicitCeilingRaisesTheCeiling(t *testing.T) {
 	}
 }
 
+// TestOfferEnableAutogrowReplacesALiteralDottedKey pins the accepted enable
+// against a config that spells the key with a literal dot: the owner lookup sees
+// it, and the writer replaces that entry rather than adding a nested mapping the
+// literal key would shadow.
+func TestOfferEnableAutogrowReplacesALiteralDottedKey(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	testutil.UnsetEnv(t, "AGENTS_SANDBOX_MEMORY_AUTOGROW_ENABLED")
+	k := permanentRaiseKey()
+	dir := configpaths.Get().UserConfigDir()
+	testutil.WriteFile(t, dir, "config.yaml", "memory-autogrow.enabled: false\n")
+	ui := &termiotest.Mock{IsInteractiveResult: true, ConfirmResult: true}
+
+	if enabled := OfferEnableAutogrow(k, options.RunOptions{}, configpaths.Get(), 4096, 8192, ui); !enabled {
+		t.Fatal("OfferEnableAutogrow = false, want the accepted enable")
+	}
+
+	raw, err := os.ReadFile(filepath.Join(dir, "config.yaml"))
+	if err != nil {
+		t.Fatalf("read config: %v", err)
+	}
+	if !strings.Contains(string(raw), "memory-autogrow.enabled: true") {
+		t.Errorf("literal dotted key not replaced:\n%s", raw)
+	}
+	if strings.Contains(string(raw), "memory-autogrow:") {
+		t.Errorf("added a nested mapping beside the literal key:\n%s", raw)
+	}
+	if value, ok := viperconfig.SettingValue(configpaths.Get(), k.Slug, autogrowEnabledKey); !ok || value != true {
+		t.Errorf("%s = %v, %v; want true", autogrowEnabledKey, value, ok)
+	}
+}
+
 // TestPresentMemoryRaiseAtExplicitCeilingBelowLiveMemory pins the OOM repair at
 // an explicit ceiling below the live memory: the offer must raise the ceiling
 // above the live limit, not merely above the useless old ceiling, and reject an
@@ -387,8 +418,8 @@ func TestOfferCeilingRaiseSkipsWhenConfigRaisedDuringThePrompt(t *testing.T) {
 	persisted, answered := offerCeilingRaise(
 		k, 5120, 8192, 5120, options.RunOptions{}, configpaths.Get(), ui,
 	)
-	if persisted != "" {
-		t.Errorf("offerCeilingRaise = %q, want no write over the concurrent raise", persisted)
+	if persisted != "8192M" {
+		t.Errorf("offerCeilingRaise = %q, want the concurrent effective ceiling 8192M for this run", persisted)
 	}
 	if !answered {
 		t.Error("offerCeilingRaise answered = false, want the answered prompt to advance the hit")
@@ -916,6 +947,53 @@ func (u *barrierConfirmUI) Confirm(string, bool) (bool, error) {
 	u.ready.Done()
 	<-u.release
 	return true, nil
+}
+
+// TestPresentMemoryRaiseUsesAConcurrentHigherSavedLimit pins the effective-value
+// contract: another client's higher saved memory is what this launch plans with,
+// even though this offer wrote nothing, and it is not reported as a new write.
+func TestPresentMemoryRaiseUsesAConcurrentHigherSavedLimit(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	testutil.UnsetEnv(t, "AGENTS_SANDBOX_MEMORY")
+	k := permanentRaiseKey()
+	dir := configpaths.Get().UserSlugConfigDir(k.Slug)
+	writeMemoryConfig(t, dir, "4G")
+	ui := &termiotest.Mock{
+		IsInteractiveResult: true,
+		SelectFn:            func(string, []termio.Choice, string) (string, error) { return "raise", nil },
+		InputFn: func(_ string, defaultValue string) (string, error) {
+			writeMemoryConfig(t, dir, "8G")
+			return defaultValue, nil
+		},
+	}
+
+	persisted, persistedAny, _, ceiling := presentMemoryRaise(
+		memoryHit(),
+		time.Now(),
+		MemoryLimits{
+			CurrentMiB:         4096,
+			BootMaxMiB:         16384,
+			AutogrowBootMaxMiB: 16384,
+			AutogrowEnabled:    true,
+		},
+		k,
+		options.RunOptions{Memory: "4G"},
+		configpaths.Get(),
+		ui,
+	)
+
+	if persisted != "8192M" {
+		t.Errorf("presentMemoryRaise = %q, want the concurrent effective 8192M for this run", persisted)
+	}
+	if persistedAny {
+		t.Error("presentMemoryRaise reported a new write although it skipped the concurrent higher value")
+	}
+	if ceiling != "" {
+		t.Errorf("ceiling = %q, want none for a derived-ceiling repair", ceiling)
+	}
+	if memory, _ := viperconfig.SettingValue(configpaths.Get(), k.Slug, memoryKey); memory != "8G" {
+		t.Errorf("memory = %v, want the concurrent 8G preserved", memory)
+	}
 }
 
 // TestOfferPermanentRaiseSkipsWhenConfigRaisedDuringThePrompt pins the
