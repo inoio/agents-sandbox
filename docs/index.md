@@ -1,6 +1,6 @@
 ---
 title: agents-sandbox
-title_category: Sandbox for Claude Code, Codex, opencode, opencode2, pi & hermes in a microVM
+description: "Run Claude Code, Codex, opencode, opencode2, pi, or hermes in an isolated microVM, with your project mounted and secrets kept on the host."
 layout: home
 nav_order: 0
 ---

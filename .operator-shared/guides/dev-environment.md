@@ -1,6 +1,6 @@
 ---
-description: The development VM's installed CLI tools, its `GOCACHE` placement, how its Operator preamble version is chosen, the in-sandbox `msb` suite path (nested-virt), the build-time CA trust, and the standing environment limitations (remote git over SSH, CI trigger behavior on conflicted PRs, a project Dockerfile body that cannot verify HTTPS during image builds, and the group-writable-ancestor storage-root refusal).
-read_if: Choosing a CLI tool for a task; running `make test-msb` in the VM; or hitting an environment limitation such as an unusable SSH remote, an absent CI run on a conflicted PR, a project Dockerfile body that cannot verify HTTPS, or a "catalog ancestor ... permits path substitution" storage-root refusal on the launcher's private runtime home; questioning why `GOCACHE` is not on the home volume; or asking which Operator preamble (v2.0 or v2.1) a dev VM gets, or pinning it with `settings.json` in `~/.operator`.
+description: The development VM's installed CLI tools, its `GOCACHE` placement, how its Operator preamble version is chosen, the in-sandbox `msb` suite path (nested-virt), the build-time CA trust, how to build the docs site in a container, and the standing environment limitations (remote git over SSH, CI trigger behavior on conflicted PRs, a project Dockerfile body that cannot verify HTTPS during image builds, and the group-writable-ancestor storage-root refusal).
+read_if: Choosing a CLI tool for a task; running `make test-msb` in the VM; building or inspecting the docs site locally; or hitting an environment limitation such as an unusable SSH remote, an absent CI run on a conflicted PR, a project Dockerfile body that cannot verify HTTPS, or a "catalog ancestor ... permits path substitution" storage-root refusal on the launcher's private runtime home; questioning why `GOCACHE` is not on the home volume; or asking which Operator preamble (v2.0 or v2.1) a dev VM gets, or pinning it with `settings.json` in `~/.operator`.
 ---
 
 # Development environment
@@ -88,11 +88,44 @@ what bounds it, not a size cap.
   `chmod g-w ~/.local/share` or run under `umask 022`. The default `~/.microsandbox`
   home used by a bare `msb` is unaffected (its ancestors are not group-writable).
   See `docs/troubleshooting.md` → Microsandbox runtime.
+- **`make docs-serve` cannot install Jekyll in this VM.** The image's Ruby lacks the
+  development headers, so `bundle install` fails on the native gems (`eventmachine`,
+  `http_parser.rb`). Build the site in a container instead — see
+  [Building the docs site](#building-the-docs-site).
 - **Sweep mutants in this VM only through `make mutation`, and only a small scope.** Its
   `MEMORY_CAP`/`WORKERS` defaults keep the sweep inside the VM's memory (three workers here), but
   a whole package takes hours; a bare `go run gomutants` uses one worker per vCPU and OOMs the VM,
   which has no swap. For a package-sized sweep use the host or the advisory `mutation` CI job's
   sticky PR comment. See `guides/mutation-testing.md`.
+
+## Building the docs site
+
+`make docs-serve` fails in this VM (see the limitation above). Build into a throwaway
+directory with the official Ruby image. Generate the diagram SVGs first: the build resolves
+`{% link diagrams/*.svg %}` against them.
+
+```sh
+make docs-diagrams
+mkdir -p /tmp/agents-sandbox-docs
+docker run --rm \
+  -v "$PWD/docs":/src:ro \
+  -v /tmp/agents-sandbox-docs:/out \
+  -v /etc/ssl/certs/ca-certificates.crt:/etc/ssl/certs/ca-certificates.crt:ro \
+  -e SSL_CERT_FILE=/etc/ssl/certs/ca-certificates.crt \
+  -w /build ruby:3.3 bash -c '
+    apt-get update -qq && apt-get install -y -qq libssl-dev zlib1g-dev libyaml-dev >/dev/null
+    cp -a /src/. /build/
+    cd /build
+    bundle config set --local path vendor/bundle
+    gem install bundler --no-document
+    bundle install
+    bundle exec jekyll build -d /out/_site'
+```
+
+Two details carry the command: the mounted CA bundle lets the container verify rubygems.org
+through microsandbox's TLS interception, and copying the source to `/build` keeps Bundler's
+`chmod` off the bind mount, where it fails with `Permission denied`. The build needs the
+network to fetch the remote theme.
 
 ## Operator preamble version
 
