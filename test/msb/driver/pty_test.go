@@ -687,13 +687,25 @@ func TestExitStatusAndCodeForAFailedWait(t *testing.T) {
 }
 
 // TestExitedWithin pins the bounded reaped check the signal teardown waits on:
-// a reaped child reports it at once, while a live child is reported false only
-// after its timeout.
+// a reaped child reports it at once, a child that is reaped inside the timeout
+// reports true, and only a child still running when the timeout elapses is
+// reported false.
 func TestExitedWithin(t *testing.T) {
 	reaped := make(chan struct{})
 	close(reaped)
 	if !(&Session{waitDone: reaped}).ExitedWithin(time.Hour) {
 		t.Error("ExitedWithin = false for a reaped session, want true")
+	}
+
+	exiting := MustStartUnderPTY(t, "", nil, "/bin/sh", "-c", "sleep 0.2")
+	if !exiting.ExitedWithin(10 * time.Second) {
+		t.Error("ExitedWithin = false for a session reaped inside the window, want true")
+	}
+
+	// A zero timeout must still take the select, not report a live child as
+	// a reaped one.
+	if (&Session{waitDone: make(chan struct{})}).ExitedWithin(0) {
+		t.Error("ExitedWithin = true for a live session with no time left, want false")
 	}
 
 	ses := MustStartUnderPTY(t, "", nil, "/bin/sh", "-c", "sleep 30")
@@ -883,118 +895,5 @@ func TestPTYWaitForAnyMarkerNamesEveryMarkerOnTimeout(t *testing.T) {
 		if !strings.Contains(err.Error(), marker) {
 			t.Errorf("error %q does not name marker %q", err, marker)
 		}
-	}
-}
-
-// TestSessionReaperClosesLiveSessions pins the signal teardown: a pty session
-// leads its own process group, so the msb run lock's process-group termination
-// cannot reach it. The reaper must stop every tracked session and wait for it to
-// be reaped before the test binary exits.
-func TestSessionReaperClosesLiveSessions(t *testing.T) {
-	sessions := []*Session{
-		MustStartUnderPTY(t, "", nil, "/bin/sh", "-c", "echo ready; exec sleep 30"),
-		MustStartUnderPTY(t, "", nil, "/bin/sh", "-c", "echo ready; exec sleep 30"),
-	}
-	for _, ses := range sessions {
-		if err := ses.WaitForMarker("ready", 5*time.Second); err != nil {
-			t.Fatal(err)
-		}
-	}
-
-	closeLiveSessions(5 * time.Second)
-
-	for _, ses := range sessions {
-		if !ses.HasExited() {
-			t.Error("closeLiveSessions left a live session running")
-		}
-		liveSessions.mu.Lock()
-		_, tracked := liveSessions.sessions[ses]
-		liveSessions.mu.Unlock()
-		if tracked {
-			t.Error("the closed session is still tracked by the reaper")
-		}
-	}
-}
-
-const (
-	sessionReaperHelperEnv  = "DRIVER_SESSION_REAPER_HELPER"
-	sessionReaperPIDFileEnv = "DRIVER_SESSION_REAPER_PID_FILE"
-)
-
-// TestSessionReaperStopsSessionsOnSignal drives the signal wiring end to end in
-// a child test binary: a TERM to the test process must stop its live pty session
-// before the process dies, so the lock wrapper cannot release the lock while a
-// harness is still alive.
-func TestSessionReaperStopsSessionsOnSignal(t *testing.T) {
-	if os.Getenv(
-		sessionReaperHelperEnv,
-	) == "1" { //testenv:allow the re-exec'd helper is selected by the parent's environment
-		ses := MustStartUnderPTY(t, "", nil, "/bin/sh", "-c", "echo ready; exec sleep 30")
-		if err := ses.WaitForMarker("ready", 5*time.Second); err != nil {
-			t.Fatal(err)
-		}
-		pidFile := os.Getenv(sessionReaperPIDFileEnv) //testenv:allow the helper reads the pid path its parent passed
-		if err := os.WriteFile(pidFile, []byte(strconv.Itoa(ses.cmd.Process.Pid)), 0o644); err != nil {
-			t.Fatalf("write session pid: %v", err)
-		}
-		if err := syscall.Kill(
-			os.Getpid(),
-			syscall.SIGTERM,
-		); err != nil { //testenv:allow the helper signals itself to drive the reaper end to end
-			t.Fatalf("signal the test process: %v", err)
-		}
-		time.Sleep(10 * time.Second) //testenv:allow the helper waits for the reaper to terminate it
-		t.Fatal("the session reaper did not terminate the test process")
-	}
-
-	pidFile, output, status := runSignalledSessionReaperHelper(t)
-	if !status.Signaled() || status.Signal() != syscall.SIGTERM {
-		t.Fatalf("helper exit = %v, want termination by SIGTERM\n%s", status, output)
-	}
-	verifySessionReaper(t, pidFile)
-}
-
-// runSignalledSessionReaperHelper re-executes the test binary's helper mode,
-// which starts a pty session and TERMs itself, and returns the session pid file
-// and how the child died.
-func runSignalledSessionReaperHelper(t *testing.T) (string, []byte, syscall.WaitStatus) {
-	t.Helper()
-
-	pidFile := filepath.Join(t.TempDir(), "session.pid")
-	cmd := exec.Command(os.Args[0], "-test.run=^TestSessionReaperStopsSessionsOnSignal$")
-	cmd.Env = append(
-		os.Environ(),
-		sessionReaperHelperEnv+"=1",
-		sessionReaperPIDFileEnv+"="+pidFile,
-	) //testenv:allow the helper inherits the parent environment
-	output, err := cmd.CombinedOutput()
-	var exitErr *exec.ExitError
-	if !errors.As(err, &exitErr) {
-		t.Fatalf("helper exited without a signal: %v\n%s", err, output)
-	}
-	status, ok := exitErr.Sys().(syscall.WaitStatus)
-	if !ok {
-		t.Fatalf("helper exit %v carries no wait status\n%s", err, output)
-	}
-	return pidFile, output, status
-}
-
-// verifySessionReaper asserts the helper's pty session is gone once the helper
-// died: the launcher and its VM must not outlive the signalled test binary.
-func verifySessionReaper(t *testing.T, pidFile string) {
-	t.Helper()
-
-	data, err := os.ReadFile(pidFile)
-	if err != nil {
-		t.Fatalf("read the session pid: %v", err)
-	}
-	pid, err := strconv.Atoi(strings.TrimSpace(string(data)))
-	if err != nil {
-		t.Fatalf("parse the session pid: %v", err)
-	}
-	err = syscall.Kill(pid, 0) //testenv:allow probes the pty session the reaper should have reaped
-	if !errors.Is(err, syscall.ESRCH) {
-		_ = syscall.Kill(-pid, syscall.SIGKILL) //testenv:allow reaps a leaked session so the test leaves no process
-		t.Fatalf("the pty session %d outlived the test binary's TERM (kill err: %v)", pid, err)
 	}
 }

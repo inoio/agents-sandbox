@@ -1,6 +1,7 @@
 package driver
 
 import (
+	"errors"
 	"os"
 	"os/signal"
 	"sync"
@@ -10,30 +11,56 @@ import (
 
 // sessionReapGrace bounds how long a signal teardown waits for the sessions it
 // killed to be reaped before the test binary exits; the run lock escalates to
-// SIGKILL after 10s, so every re-expressed value stays inside that window.
+// SIGKILL after 10s, so a shifted grace still ends the wait inside that window. A
+// longer grace fails no test, and a shorter or zero one only abandons a session
+// sooner (it is still closed and does not outlive the binary). The test that
+// pins the value reads it through closeGraceDeadline's first argument.
 //
-// gomutants:disable-next-line INTEGER_DECREMENT,INTEGER_INCREMENT,ARITHMETIC_BASE reason="a teardown ceiling inside the run lock's SIGKILL grace, not a contract; every value is equivalent"
+// gomutants:disable-next-line INTEGER_DECREMENT,INTEGER_INCREMENT,ARITHMETIC_BASE reason="a teardown ceiling inside the run lock's SIGKILL grace, not a contract; any shifted grace still ends the wait inside the 10s window, and the division mutant yields 5*1s, which an untyped 5 does not make integral"
 const sessionReapGrace = 5 * time.Second
 
-// liveSessions tracks the sessions a suite started but has not closed. A pty
-// session leads its own process group (pty.StartWithSize calls Setsid), so the
-// msb run lock's process-group termination cannot reach it. Reaping here keeps a
-// terminated suite from leaving a launcher and its VM alive behind a released
-// lock.
-var liveSessions struct {
-	mu       sync.Mutex
-	sessions map[*Session]struct{}
-	once     sync.Once
+// closeGraceDeadline is the deadline closeLiveSessions works to, separate from
+// computing it so every mutant on the duration above re-expresses it.
+func closeGraceDeadline(grace time.Duration) time.Time {
+	return time.Now().Add(grace)
 }
 
-func trackSession(session *Session) {
+// liveSessions tracks the launcher sessions a suite started but whose child has
+// not been reaped. A pty session leads its own process group (pty.StartWithSize
+// calls Setsid), so the msb run lock's process-group termination cannot reach it.
+// Reaping here keeps a terminated suite from leaving a launcher alive behind a
+// released lock. It says nothing about the launcher's VM, which runs as a
+// detached job and outlives the launcher until its idle timeout.
+//
+// rehearseDone is closed (never used for its value) by the signal teardown while
+// it holds mu; a non-nil value means a teardown has begun.
+var liveSessions struct {
+	mu           sync.Mutex
+	sessions     map[*Session]struct{}
+	rehearseOnce sync.Once
+	rehearseDone chan struct{}
+}
+
+// startRefused reports that a session was started after the signal teardown
+// began, so it was not registered and its caller must not use it. The caller kills
+// the child, and the registry lock makes its reap finish before the re-raise:
+// closeLiveSessions holds mu until it is done, so a waiter either reaped behind
+// it or is refused.
+var startRefused = errors.New("start refused: the session reaper is tearing the suite down for a received signal")
+
+func trackSession(session *Session) error {
 	liveSessions.mu.Lock()
+	if liveSessions.rehearseDone != nil {
+		liveSessions.mu.Unlock()
+		return startRefused
+	}
 	if liveSessions.sessions == nil {
 		liveSessions.sessions = make(map[*Session]struct{})
 	}
 	liveSessions.sessions[session] = struct{}{}
 	liveSessions.mu.Unlock()
-	liveSessions.once.Do(installSessionReaper)
+	liveSessions.rehearseOnce.Do(installSessionReaper)
+	return nil
 }
 
 func untrackSession(session *Session) {
@@ -55,6 +82,11 @@ func installSessionReaper() {
 	go func() {
 		received := <-signals
 		closeLiveSessions(sessionReapGrace)
+		// signal.Notify only delivers the signals registered above, so the
+		// channel can carry nothing but a syscall.Signal; the type check only
+		// satisfies the assertion's compiler.
+		//
+		// gomutants:disable-next-line BRANCH_IF reason="signal.Notify delivers only the three registered syscall signals, so ok is always true"
 		receivedSignal, ok := received.(syscall.Signal)
 		if !ok {
 			os.Exit(1)
@@ -74,20 +106,28 @@ func installSessionReaper() {
 }
 
 // closeLiveSessions stops every tracked session and waits, up to grace, for each
-// child to be reaped. A session whose wait runs past the grace is abandoned so
-// the re-raise is not delayed; its own reader still reaps the child when it exits.
+// child to be reaped. It holds the registry lock from marking the teardown until
+// it is done, so a start that registered before is in the snapshot, and one that
+// registers after finds the teardown set and is refused by trackSession — the
+// refused caller kills its child and reaps it, and that reap finishes before mu
+// is released and the signal is re-raised. Untracking only deletes under mu, so
+// the reaps racing the snapshot are safe.
 func closeLiveSessions(grace time.Duration) {
 	liveSessions.mu.Lock()
+	defer liveSessions.mu.Unlock()
+	if liveSessions.rehearseDone == nil {
+		liveSessions.rehearseDone = make(chan struct{})
+	}
+
 	sessions := make([]*Session, 0, len(liveSessions.sessions))
 	for session := range liveSessions.sessions {
 		sessions = append(sessions, session)
 	}
-	liveSessions.mu.Unlock()
 
 	for _, session := range sessions {
 		session.Close()
 	}
-	graceDeadline := time.Now().Add(grace)
+	graceDeadline := closeGraceDeadline(grace)
 	for _, session := range sessions {
 		session.ExitedWithin(time.Until(graceDeadline))
 	}

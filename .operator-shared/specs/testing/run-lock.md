@@ -47,9 +47,11 @@ msb` (or any direct test command) bypasses the lock; only the make targets take 
   heartbeat alive until then. On a normal exit it likewise waits for the command's process group, escalating after the
   same grace, so a drain can take up to about twice the grace plus five seconds. PTY-launched harness sessions run in
   their own session, so the wrapper's process-group termination does not reach them; the smoke driver closes them in
-  test cleanup and, on the test binary's INT/TERM/HUP, stops every live session and waits for it to be reaped before
-  the binary exits, so a signal-terminated run does not leave a harness (and its VM) alive behind the released lock;
-  a SIGKILLed test binary can still leave one running.
+  test cleanup and, on the test binary's INT/TERM/HUP, stops every live session's launcher and waits up to five seconds
+  for it to be reaped before the binary exits, so a signal-terminated run does not leave a launcher alive behind the
+  released lock; a SIGKILLed test binary can still leave one running. Killing a launcher does not stop its project VM:
+  the VM runs as a detached job with an idle timeout, so it outlives the launcher until that timeout elapses, and the
+  lock only ever covers the launcher and the sessions in it, never a VM's lifetime.
 - A stale threshold at or below the heartbeat interval is warned about at startup, because a healthy run's lock would
   then be reported as stale.
 - The `--print-lock` flag prints the resolved path and exits without acquiring it.

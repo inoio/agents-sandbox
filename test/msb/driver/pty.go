@@ -129,7 +129,10 @@ func StartUnderPTY(dir string, env []string, argv []string) (*Session, error) {
 	}
 	go ses.readOutput()
 	go ses.waitProcess()
-	trackSession(ses)
+	if err := trackSession(ses); err != nil {
+		ses.Close()
+		return nil, err
+	}
 	return ses, nil
 }
 
@@ -204,6 +207,11 @@ func (s *Session) waitProcess() {
 	s.waitErr = waitErr
 	s.reaped = true
 	s.mu.Unlock()
+	// Untrack only once the child is recorded reaped: doing it in Close, before
+	// the group signal, would let a signal teardown's snapshot miss a session
+	// whose child does not answer the hangup and so can outlive the binary.
+	// waitDone still closes last, so anything waiting on it sees a reaped child.
+	untrackSession(s)
 	close(s.waitDone)
 }
 
@@ -505,21 +513,13 @@ func (s *Session) HasExited() bool {
 	return s.reaped
 }
 
-// ExitedWithin reports whether the child has been reaped within timeout. It
-// shares the wait with every other exited check through waitDone, so two
-// run-loop polls do not spend their timeouts twice.
+// ExitedWithin reports whether the child has been reaped within timeout. An
+// already-reaped child reports true at once, without waiting out the timeout; a
+// live child costs the full timeout before it reports false.
 func (s *Session) ExitedWithin(timeout time.Duration) bool {
 	select {
 	case <-s.waitDone:
-		return true
-	default:
-	}
-	if timeout < 0 {
-		// gomutants:disable-next-line BRANCH_IF reason="time.After accepts a non-positive duration, so the fall-through reports the same false"
-		return false
-	}
-	select {
-	case <-s.waitDone:
+		// gomutants:disable-next-line CONDITIONALS_BOUNDARY reason="time.After treats a non-positive duration as already elapsed, so the boundary and the next select's own expiry both report false for a live child"
 		return true
 	case <-time.After(timeout):
 		return false
@@ -527,10 +527,10 @@ func (s *Session) ExitedWithin(timeout time.Duration) bool {
 }
 
 // Close kills the child's process group if it is still running and closes the
-// pty master. It is idempotent and safe to call from a cleanup.
+// pty master. It is idempotent and safe to call from a cleanup; it does not wait
+// for the child, which waitProcess untracks once it has reaped it.
 func (s *Session) Close() {
 	s.closeOnce.Do(func() {
-		untrackSession(s)
 		// Once the child is reaped its pid could belong to an unrelated
 		// process, so signalling the group would hit the wrong process.
 		if !s.HasExited() {
