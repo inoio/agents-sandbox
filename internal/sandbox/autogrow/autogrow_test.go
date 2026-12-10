@@ -788,6 +788,35 @@ func TestEvaluateSkipsAStepBelowAnotherClientsLiveLimit(t *testing.T) {
 	}
 }
 
+// TestEvaluateAdoptsAHigherFreshLimitBelowTheTarget pins the intermediate case:
+// another client raised the limit above the sample but still below this step's
+// target. The basis advances to that limit and the step waits for the next
+// coherent sample, which recomputes a target above it.
+func TestEvaluateAdoptsAHigherFreshLimitBelowTheTarget(t *testing.T) {
+	resizer := newRecordingResizer()
+	supervisor := &Supervisor{
+		resizer:    resizer,
+		cfg:        Config{CeilingMiB: 8192},
+		ctx:        context.Background(),
+		latest:     tripMetrics(),
+		currentMiB: 4096,
+	}
+	supervisor.cfg.LiveLimitMiB = func(context.Context) (uint32, bool) { return 4200, true }
+
+	if stop := supervisor.evaluate(); stop {
+		t.Error("evaluate stopped on a limit that only moved away from the sampled basis")
+	}
+	if calls := resizer.recorded(); len(calls) != 0 {
+		t.Fatalf("modify calls = %+v; want none when the fresh limit changed the basis", calls)
+	}
+	if supervisor.currentMiB != 4200 {
+		t.Errorf("currentMiB = %d; want the basis advanced to the fresh 4200 MiB limit", supervisor.currentMiB)
+	}
+	if len(supervisor.outcome.Steps) != 0 || supervisor.outcome.GrownToMiB != 0 {
+		t.Errorf("outcome = %+v; want no growth counted for the skipped step", supervisor.outcome)
+	}
+}
+
 // TestEvaluateGrowsAboveTheFreshLiveLimit pins the other side of the guard: a
 // target above the freshly read limit still applies, so the check only blocks a
 // shrink.
@@ -839,7 +868,82 @@ func TestEvaluateSkipsWhenTheFreshLimitIsUnknown(t *testing.T) {
 			if supervisor.outcome.GrownToMiB != 0 || len(supervisor.outcome.Steps) != 0 {
 				t.Errorf("outcome = %+v; want no growth without a confirmed live limit", supervisor.outcome)
 			}
+			if !supervisor.outcome.SkippedUnknownLimit {
+				t.Errorf("outcome = %+v; want the unknown-limit skip recorded", supervisor.outcome)
+			}
 		})
+	}
+}
+
+// TestEvaluateFreshLimitReadGetsAUsableContext pins that the live-limit reread
+// runs under a live timeout: a read that honours its context must see a
+// cancellable, non-expired context, so a zero bound cannot silently disable
+// growth.
+func TestEvaluateFreshLimitReadGetsAUsableContext(t *testing.T) {
+	resizer := newRecordingResizer()
+	supervisor := &Supervisor{
+		resizer:    resizer,
+		cfg:        Config{CeilingMiB: 8192},
+		ctx:        context.Background(),
+		latest:     tripMetrics(),
+		currentMiB: 4096,
+	}
+	supervisor.cfg.LiveLimitMiB = func(ctx context.Context) (uint32, bool) {
+		if err := ctx.Err(); err != nil {
+			return 0, false
+		}
+		if deadline, ok := ctx.Deadline(); !ok || time.Until(deadline) <= 0 {
+			return 0, false
+		}
+		return 4096, true
+	}
+
+	if stop := supervisor.evaluate(); stop {
+		t.Error("evaluate stopped although the reread confirmed the sampled limit")
+	}
+	calls := resizer.recorded()
+	if len(calls) != 1 || calls[0].MemoryMiB != 4301 {
+		t.Fatalf("modify calls = %+v; want one 4301 MiB growth", calls)
+	}
+	if supervisor.outcome.SkippedUnknownLimit {
+		t.Errorf("outcome = %+v; want no unconfirmed-limit skip", supervisor.outcome)
+	}
+}
+
+// TestEvaluateKeepsSupervisingWhenTheRefusalPrecedesANewerSample pins the
+// refusal-first ordering: another client's growth can make the modify fail
+// before a sample shows the new limit, so the fresh reread after the failure
+// adopts it instead of ending supervision.
+func TestEvaluateKeepsSupervisingWhenTheRefusalPrecedesANewerSample(t *testing.T) {
+	resizer := newRecordingResizer()
+	resizer.apply = func(context.Context) error { return errors.New("shrink refused") }
+	reads := 0
+	supervisor := &Supervisor{
+		resizer:    resizer,
+		cfg:        Config{CeilingMiB: 8192},
+		ctx:        context.Background(),
+		latest:     tripMetrics(),
+		currentMiB: 4096,
+	}
+	supervisor.cfg.LiveLimitMiB = func(context.Context) (uint32, bool) {
+		reads++
+		if reads == 1 {
+			return 4096, true
+		}
+		return 4301, true
+	}
+
+	if stop := supervisor.evaluate(); stop {
+		t.Error("evaluate stopped although the fresh reread shows the concurrent growth")
+	}
+	if supervisor.outcome.Err != nil || supervisor.outcome.Unconfirmed {
+		t.Errorf("outcome = %+v; want supervision to continue without a stop reason", supervisor.outcome)
+	}
+	if supervisor.currentMiB != 4301 {
+		t.Errorf("currentMiB = %d; want the basis advanced to the fresh 4301 MiB limit", supervisor.currentMiB)
+	}
+	if supervisor.outcome.GrownToMiB != 0 || len(supervisor.outcome.Steps) != 0 {
+		t.Errorf("outcome = %+v; want no growth counted for the refused step", supervisor.outcome)
 	}
 }
 

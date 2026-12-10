@@ -306,7 +306,7 @@ func detectAndOfferMemoryRaise(
 		currentMiB = live.config.MemoryMiB
 	}
 	hostAvailableMiB, hostAvailableKnown := hostfigures.AvailableMemoryMiB()
-	raised, _, enabled, ceiling := resourceproposal.DetectAndOfferMemoryRaise(
+	raised, _, enabled, ceiling, _ := resourceproposal.DetectAndOfferMemoryRaise(
 		ctx, k, live.handle, hs.ResourcePressure,
 		resourceproposal.MemoryLimits{
 			CurrentMiB: currentMiB,

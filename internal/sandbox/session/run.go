@@ -308,10 +308,10 @@ func runServeOnly(
 	// The serve observed no headroom trip to attribute, so the zero summary and
 	// the OOM-only mode make the scan offer only from a logged OOM.
 	var scanSummary pressureSummary
-	_, repairPersisted := offerMemoryRaiseAfterAttach(
+	_, repairPersisted, ceilingAnswered := offerMemoryRaiseAfterAttach(
 		scanCtx, k, sb, scanSummary, supervision.offerBootMaxMiB(), supervision.BootMaxMiB, true, opts, ui,
 	)
-	if outcome.GrownToMiB > 0 && !repairPersisted {
+	if outcome.GrownToMiB > 0 && !repairPersisted && !ceilingAnswered {
 		// gomutants:disable-next-line CONDITIONALS_BOUNDARY reason="at GrownToMiB == 0 OfferPermanentRaise(0) returns without writing or confirming, the same as skipping it, so > and >= agree"
 		resourceproposal.OfferPermanentRaise(k, outcome.GrownToMiB, opts, configpaths.Get(), ui)
 	}
@@ -709,9 +709,9 @@ func runGuardedAttach(
 				summary.MinHeadroomFraction,
 				summary.Tripped,
 			)
-			var repairPersisted bool
+			var repairPersisted, ceilingAnswered bool
 			if endedAbnormally && !interrupted {
-				_, repairPersisted = offerMemoryRaiseAfterAttach(
+				_, repairPersisted, ceilingAnswered = offerMemoryRaiseAfterAttach(
 					ctx,
 					k,
 					sb,
@@ -735,7 +735,10 @@ func runGuardedAttach(
 				// nothing, keep a growth the supervisor confirmed by writing the
 				// grown value as the memory setting. persisted covers a ceiling
 				// raise too: it returns no memory setting but still wrote one.
-				if outcome.GrownToMiB > 0 && !repairPersisted {
+				// An answered explicit-ceiling offer already decided this
+				// session's memory question, so it suppresses the permanence
+				// prompt even when it persisted nothing (a decline).
+				if outcome.GrownToMiB > 0 && !repairPersisted && !ceilingAnswered {
 					resourceproposal.OfferPermanentRaise(
 						k, outcome.GrownToMiB, opts, configpaths.Get(), guard.promptingUI(ui),
 					)
@@ -771,8 +774,9 @@ func stopSupervision(
 
 // logSupervisorOutcome reports what the memory supervisor did at verbose level,
 // outside the attach's terminal ownership: each confirmed step, whether the host
-// guard applied or skipped a step, and the stop reason. A host skip does not end
-// supervision, so it is reported independently of the stop reason. The ceiling
+// guard applied or skipped a step, whether a step was skipped for an unconfirmed
+// live limit, and the stop reason. A skip does not end supervision, so it is
+// reported independently of the stop reason. The ceiling
 // stop without growth states the ceiling only, since the live limit can sit
 // above it; a ceiling reached by growing names the grown-to value too.
 func logSupervisorOutcome(outcome autogrow.Outcome, ui termio.Logger) {
@@ -784,6 +788,9 @@ func logSupervisorOutcome(outcome autogrow.Outcome, ui termio.Logger) {
 	}
 	if outcome.SkippedByHost {
 		ui.Verbosef("memory auto-grow skipped a step: the host had no room to grow")
+	}
+	if outcome.SkippedUnknownLimit {
+		ui.Verbosef("memory auto-grow skipped a step: the live memory limit could not be confirmed")
 	}
 	switch {
 	case outcome.Err != nil:

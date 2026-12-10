@@ -58,8 +58,9 @@ type MemoryLimits struct {
 // limits bounds the offer. It returns
 // the memory setting it persisted (e.g. "8192M"), or "", whether the offer
 // path persisted any raise, whether the user accepted the enable-auto-grow
-// offer, and the memory-autogrow.max setting a ceiling raise persisted, or "".
-// A raise of an explicit memory-autogrow.max ceiling
+// offer, the memory-autogrow.max setting a ceiling raise persisted, or "", and
+// whether an explicit-ceiling offer answered the hit, so the caller can skip a
+// make-permanent offer the same session already answered. A raise of an explicit memory-autogrow.max ceiling
 // writes that key, not memory, so the setting is "" while persisted is true: the
 // caller's applied memory must not change, but the session did write a raise.
 // The ceiling setting is returned so the run that accepted it supervises against
@@ -87,7 +88,7 @@ func DetectAndOfferMemoryRaise(
 	opts options.RunOptions,
 	paths configpaths.ConfigPaths,
 	ui termio.UI,
-) (string, bool, bool, string) {
+) (string, bool, bool, string, bool) {
 	threshold := pressure.DefaultThreshold()
 
 	logEntries, logsErr := r.Logs(ctx, msb.LogQuery{
@@ -143,7 +144,7 @@ func DetectAndOfferMemoryRaise(
 			"no memory-raise offer: oomFound=%v metricsTripped=%v headroomTripped=%v marker=%+v",
 			oomFound, metricsTripped, headroomTripped, marker,
 		)
-		return "", false, false, ""
+		return "", false, false, "", false
 	}
 
 	recordResourcePressureBestEffort(k, state.ResourcePressureState{
@@ -160,7 +161,7 @@ func DetectAndOfferMemoryRaise(
 	// is reached only when neither the live limit nor the fallback is known.
 	if limits.CurrentMiB == 0 {
 		ui.Verbosef("recorded a VM memory-limit hit with no known limit; a later run will offer a raise")
-		return "", false, false, ""
+		return "", false, false, "", false
 	}
 
 	return presentMemoryRaise(hit, hitAt, limits, k, opts, paths, ui)
@@ -267,24 +268,14 @@ func reArmAnsweredHeadroom(
 	return &reArmed
 }
 
-// presentMemoryRaise offers hit for an answer and persists an accepted raise. A
-// non-interactive UI records the hit unanswered: it neither offers nor advances
-// the marker, so the next interactive run offers it. It returns the persisted
-// memory setting (or ""), whether the offer path persisted any raise, whether
-// the user accepted the enable offer, and the persisted memory-autogrow.max
-// setting (or ""). A ceiling raise at an explicit auto-grow maximum persists
-// memory-autogrow.max, so its memory setting is "" while persisted is true: it
-// must not become the caller's applied memory, but the session did write a
-// raise, and the returned ceiling lets it supervise against the new value. A
-// declined, unanswered, shadowed, or failed offer reports persisted false. A
-// prompt or persist failure is logged, never returned, so detection stays
-// best-effort.
 // presentCeilingHit decides the offer when the live limit is at the auto-grow
 // ceiling. It reports handled=true when no normal memory offer should follow:
 // either the hit was explained (an unmovable boot-maximum ceiling) or a ceiling
 // value was written or found. A derived ceiling falls through because raising
 // memory lifts it, and an explicit ceiling that cannot move the live limit also
-// falls through to the recreate-based memory offer.
+// falls through to the recreate-based memory offer. answered reports an
+// explicit-ceiling offer that ended the flow after the user's answer, so the
+// caller does not follow it with another memory question.
 func presentCeilingHit(
 	k state.Key,
 	hitAt time.Time,
@@ -294,40 +285,53 @@ func presentCeilingHit(
 	opts options.RunOptions,
 	paths configpaths.ConfigPaths,
 	ui termio.UI,
-) (bool, string, bool) {
+) (bool, string, bool, bool) {
 	if source == autogrow.CeilingBootMax {
 		if limits.BootMaxMiB > currentMiB {
-			return false, "", false
+			return false, "", false, false
 		}
 		ui.Warnf(
 			"The sandbox hit its memory limit, which is both the auto-grow ceiling and the VM's boot maximum %s; no config change can raise it, so free host memory or reduce the workload.",
 			formatMiB(limits.AutogrowBootMaxMiB),
 		)
 		markResourcePressureOfferedBestEffort(k, hitAt, ui)
-		return true, "", false
+		return true, "", false, false
 	}
 	if source == autogrow.CeilingExplicit {
 		blocked := ceilingRaiseBlocked(ceilingMiB, limits.AutogrowBootMaxMiB, currentMiB)
-		setting, wrote, answered := offerCeilingRaise(
+		setting, wrote, offerAnswered := offerCeilingRaise(
 			k, ceilingMiB, limits.AutogrowBootMaxMiB, currentMiB, opts, paths, ui,
 		)
-		if answered {
+		if offerAnswered {
 			markResourcePressureOfferedBestEffort(k, hitAt, ui)
 		}
 		if setting != "" {
-			return true, setting, wrote
+			return true, setting, wrote, true
 		}
 		// Only a boot-max-bound ceiling leaves the recreate-based memory raise
 		// as a way forward. Any other answer (decline, shadow, persist failure)
 		// ends the ceiling offer: raising memory alone cannot lift a pinned
 		// ceiling, so a second prompt would ask for something that cannot help.
-		return answered && !blocked, "", false
+		handled := offerAnswered && !blocked
+		return handled, "", false, handled
 	}
 	// A derived ceiling moves with memory, so the normal memory offer below
 	// lifts it.
-	return false, "", false
+	return false, "", false, false
 }
 
+// presentMemoryRaise offers hit for an answer and persists an accepted raise. A
+// non-interactive UI records the hit unanswered: it neither offers nor advances
+// the marker, so the next interactive run offers it. It returns the persisted
+// memory setting (or ""), whether the offer path persisted any raise, whether
+// the user accepted the enable offer, the persisted memory-autogrow.max setting
+// (or ""), and whether an explicit-ceiling offer answered the hit. A ceiling
+// raise at an explicit auto-grow maximum persists memory-autogrow.max, so its
+// memory setting is "" while persisted is true: it must not become the caller's
+// applied memory, but the session did write a raise, and the returned ceiling
+// lets it supervise against the new value. A declined, unanswered, shadowed, or
+// failed offer reports persisted false. A prompt or persist failure is logged,
+// never returned, so detection stays best-effort.
 func presentMemoryRaise(
 	hit pressure.Signal,
 	hitAt time.Time,
@@ -336,11 +340,11 @@ func presentMemoryRaise(
 	opts options.RunOptions,
 	paths configpaths.ConfigPaths,
 	ui termio.UI,
-) (string, bool, bool, string) {
+) (string, bool, bool, string, bool) {
 	currentMiB := limits.CurrentMiB
 	if !ui.IsInteractive() {
 		ui.Verbosef("recorded a VM memory-limit hit; a later interactive run will offer a raise")
-		return "", false, offerEnableAfterHit(k, opts, paths, limits, currentMiB, ui), ""
+		return "", false, offerEnableAfterHit(k, opts, paths, limits, currentMiB, ui), "", false
 	}
 	// A hit at the auto-grow ceiling needs whichever key actually moves the
 	// limit: an explicit memory-autogrow.max, or the memory setting that the
@@ -357,10 +361,10 @@ func presentMemoryRaise(
 		limits.AutogrowBootMaxMiB, appliedMiB, limits.AutogrowMaxMiB,
 	)
 	if limits.AutogrowEnabled && currentMiB >= ceilingMiB {
-		if handled, setting, wrote := presentCeilingHit(
+		if handled, setting, wrote, answered := presentCeilingHit(
 			k, hitAt, limits, currentMiB, ceilingMiB, ceilingSource, opts, paths, ui,
 		); handled {
-			return "", wrote, false, setting
+			return "", wrote, false, setting, answered
 		}
 	}
 	suggestion := Suggestion{
@@ -395,7 +399,7 @@ func presentMemoryRaise(
 		newMiB, accepted, err := Ask(ui, hit, suggestion)
 		if err != nil {
 			ui.Verbosef("memory raise prompt failed: %v", err)
-			return "", false, false, ""
+			return "", false, false, "", false
 		}
 		// The user answered (accept or decline): advance the marker so this hit is
 		// not offered again. The identity guard keeps a newer hit another session
@@ -411,7 +415,7 @@ func presentMemoryRaise(
 		}
 	}
 	enabled := offerEnableAfterHit(k, opts, paths, limits, basisMiB, ui)
-	return persisted, raisePersisted, enabled, ""
+	return persisted, raisePersisted, enabled, "", false
 }
 
 // offerEnableAfterHit offers to enable auto-grow after a memory hit answered its

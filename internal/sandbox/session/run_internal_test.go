@@ -42,6 +42,11 @@ func TestLogSupervisorOutcomeReportsTheExactStopReason(t *testing.T) {
 			want:    []string{"memory auto-grow skipped a step: the host had no room to grow"},
 		},
 		{
+			name:    "unconfirmed live limit",
+			outcome: autogrow.Outcome{SkippedUnknownLimit: true},
+			want:    []string{"memory auto-grow skipped a step: the live memory limit could not be confirmed"},
+		},
+		{
 			name:    "apply error",
 			outcome: autogrow.Outcome{Err: errors.New("guest refused")},
 			want:    []string{"memory auto-grow stopped on error: guest refused"},

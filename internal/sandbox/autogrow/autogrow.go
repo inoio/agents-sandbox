@@ -20,7 +20,7 @@ var (
 	stopTimeout = 2 * time.Second
 	// gomutants:disable-next-line INTEGER_DECREMENT,INTEGER_INCREMENT,ARITHMETIC_BASE reason="convergeTimeout is a default test seam the tests override, so its exact value is not an asserted contract"
 	convergeTimeout = 10 * time.Second
-	// gomutants:disable-next-line INTEGER_DECREMENT,INTEGER_INCREMENT,ARITHMETIC_BASE reason="liveLimitTimeout bounds a wedged metrics read; no test asserts the bound and any positive value bounds the same call"
+	// gomutants:disable-next-line INTEGER_DECREMENT,INTEGER_INCREMENT reason="liveLimitTimeout bounds a wedged metrics read; no test asserts the bound and any positive value bounds the same call"
 	liveLimitTimeout = 5 * time.Second
 )
 
@@ -64,8 +64,12 @@ type Outcome struct {
 	// HostUnknown reports growth proceeded without the host-availability guard
 	// because the host figure was unknown.
 	HostUnknown bool
-	Unconfirmed bool
-	Err         error
+	// SkippedUnknownLimit reports a step was skipped because the live-limit
+	// reread was unknown, so the supervisor could not prove the step was a
+	// growth. The supervisor keeps running.
+	SkippedUnknownLimit bool
+	Unconfirmed         bool
+	Err                 error
 }
 
 // GrowthThreshold is the memory pressure that triggers a growth step: 80 % used
@@ -148,6 +152,9 @@ func (s *Supervisor) Stop() Outcome {
 	return s.outcome
 }
 
+// stop cancels the loop and waits up to stopTimeout for it to finish. A loop
+// still running at the bound is marked stopped and unconfirmed, so a caller
+// that blocks a step in flight does not wait for the convergence timeout.
 func (s *Supervisor) stop() {
 	if !s.enabled {
 		return
@@ -230,12 +237,14 @@ func (s *Supervisor) evaluate() bool {
 	// have raised it since this sample, and an absolute lower target would be a
 	// shrink, which the runtime admits when the guest can release the memory.
 	// The target and the host check were computed against the sampled limit, so
-	// the step also waits when the reread shows a different limit: a lower one
-	// was shrunk by another client (the stale-sample path adopts it once the
-	// samples agree), and a higher one already clears the target.
+	// the step waits whenever the reread shows a different limit. A higher one
+	// becomes the new basis, and the next coherent sample recomputes the target
+	// and the host check; a lower one was shrunk by another client, which the
+	// stale-sample path adopts once the samples agree.
 	if s.cfg.LiveLimitMiB != nil {
 		freshMiB, known := s.freshLiveLimitMiB()
 		if !known {
+			s.recordUnknownLimitSkip()
 			return false
 		}
 		if freshMiB != liveMiB {
@@ -252,14 +261,11 @@ func (s *Supervisor) evaluate() bool {
 	if err != nil {
 		// A cancel during the apply is a teardown, not a concurrent growth: it
 		// must still be recorded as unconfirmed.
-		if s.ctx.Err() == nil {
-			if limitMiB, observed := s.concurrentGrowthApplied(targetMiB); observed {
-				// Another client already reached the target. Adopt its limit as
-				// the basis and keep supervising, but count nothing as growth:
-				// this client's change was never confirmed applied.
-				s.adoptLiveLimit(limitMiB)
-				return false
-			}
+		if s.ctx.Err() == nil && s.growthAlreadyReached(targetMiB) {
+			// Another client reached the target. Its limit becomes the basis
+			// and supervision continues, but nothing is counted as growth:
+			// this client's change was never confirmed applied.
+			return false
 		}
 		s.recordApplyError(err)
 		return true
@@ -308,6 +314,18 @@ func (s *Supervisor) snapshot() (*msb.Metrics, uint32, bool) {
 	return s.latest, limitMiB, true
 }
 
+// growthAlreadyReached reports whether another client already reached
+// targetMiB, in the newest sample or in a fresh reread after the failed modify.
+// It adopts such a limit as the basis, so a refusal explained by concurrent
+// growth keeps supervision alive even when its sample arrives later.
+func (s *Supervisor) growthAlreadyReached(targetMiB uint32) bool {
+	if limitMiB, observed := s.concurrentGrowthApplied(targetMiB); observed {
+		s.adoptLiveLimit(limitMiB)
+		return true
+	}
+	return s.freshLimitReached(targetMiB)
+}
+
 // concurrentGrowthApplied reports whether the newest sample already shows the
 // live limit at or above targetMiB, and that limit, so a failed apply was
 // matched by another client's growth rather than by a real failure.
@@ -327,13 +345,9 @@ func (s *Supervisor) concurrentGrowthApplied(targetMiB uint32) (uint32, bool) {
 }
 
 // freshLiveLimitMiB rereads the VM's current limit through the configured read.
-// An absent read reports unknown too, but the caller only consults this when a
-// read is configured. An unknown figure or a failed read reports unknown so the
-// caller skips the step rather than submit a target it cannot prove is a growth.
+// An unknown figure or a failed read reports unknown so the caller skips the
+// step rather than submit a target it cannot prove is a growth.
 func (s *Supervisor) freshLiveLimitMiB() (uint32, bool) {
-	if s.cfg.LiveLimitMiB == nil {
-		return 0, false
-	}
 	ctx, cancel := context.WithTimeout(s.ctx, liveLimitTimeout)
 	defer cancel()
 	limitMiB, known := s.cfg.LiveLimitMiB(ctx)
@@ -341,6 +355,22 @@ func (s *Supervisor) freshLiveLimitMiB() (uint32, bool) {
 		return 0, false
 	}
 	return limitMiB, true
+}
+
+// freshLimitReached rereads the live limit after a failed modify and adopts a
+// limit that already reaches targetMiB, so a refusal caused by another client's
+// concurrent growth does not end supervision before a newer sample arrives. It
+// reports whether it adopted such a limit.
+func (s *Supervisor) freshLimitReached(targetMiB uint32) bool {
+	if s.cfg.LiveLimitMiB == nil {
+		return false
+	}
+	freshMiB, known := s.freshLiveLimitMiB()
+	if !known || freshMiB < targetMiB {
+		return false
+	}
+	s.adoptLiveLimit(freshMiB)
+	return true
 }
 
 // adoptLiveLimit advances the growth basis to a limit another client reached,
@@ -383,6 +413,9 @@ func (s *Supervisor) recordHostUnknown() {
 	s.outcome.HostUnknown = true
 }
 
+// recordStep records a confirmed growth step and reports whether the supervisor
+// should stop because the step reached the ceiling. A step recorded after stop
+// is dropped and reports stop.
 func (s *Supervisor) recordStep(step Step) bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -400,6 +433,9 @@ func (s *Supervisor) recordStep(step Step) bool {
 	return false
 }
 
+// recordCeiling notes that the live limit already sits at or above the ceiling,
+// so no further step could grow it, and stops the supervisor. A record after
+// stop is ignored.
 func (s *Supervisor) recordCeiling() {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -408,6 +444,18 @@ func (s *Supervisor) recordCeiling() {
 	}
 	s.stopped = true
 	s.outcome.AtCeiling = true
+}
+
+// recordUnknownLimitSkip notes a step skipped because the live-limit reread was
+// unknown. It keeps the supervisor running and is reported after the session so
+// a run that never grows does not look healthy.
+func (s *Supervisor) recordUnknownLimitSkip() {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.stopped {
+		return
+	}
+	s.outcome.SkippedUnknownLimit = true
 }
 
 // recordHostSkip notes a step skipped because the host had no room. It never

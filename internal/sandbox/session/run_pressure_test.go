@@ -1105,6 +1105,40 @@ func TestAttachSkipsPermanenceAfterACeilingRaise(t *testing.T) {
 	}
 }
 
+// TestAttachSkipsPermanenceAfterADeclinedCeilingOffer pins the answered-offer
+// case: declining the explicit-ceiling raise persists nothing, but it already
+// answered this session's memory question, so no make-permanent prompt follows.
+func TestAttachSkipsPermanenceAfterADeclinedCeilingOffer(t *testing.T) {
+	var selects int
+	ui := &termiotest.Mock{
+		IsInteractiveResult: true,
+		SelectFn: func(string, []termio.Choice, string) (string, error) {
+			selects++
+			return "keep", nil
+		},
+		ConfirmResult: true,
+	}
+	resizer, k := runAutogrowAttachWith(t, ui, "autogrowceilingdecline", true, -1, autogrowAttachSetup{
+		autogrowMax:           "4200M",
+		metricsLimitMiB:       4096,
+		metricsAfterGrowthMiB: 4200,
+	})
+
+	calls := resizer.recorded()
+	if len(calls) != 1 || calls[0].MemoryMiB != 4200 {
+		t.Fatalf("resize calls = %+v, want one growth to the 4200 MiB explicit ceiling", calls)
+	}
+	if selects != 1 {
+		t.Errorf("Select called %d times, want only the declined ceiling offer", selects)
+	}
+	if len(ui.ConfirmCalls) != 0 {
+		t.Errorf("confirm prompts = %q, want no make-permanent offer after a declined ceiling offer", ui.ConfirmCalls)
+	}
+	if memory, ok := viperconfig.SettingValue(configpaths.Get(), k.Slug, "memory"); ok {
+		t.Errorf("memory = %v written after a declined ceiling offer", memory)
+	}
+}
+
 // TestAttachPassesTheBootMaximumToTheSupervisor pins the prepared session's boot
 // maximum reaching the supervisor config: a 4200 MiB boot maximum clamps the
 // first step (which would otherwise be 4301 MiB) and stops at the ceiling.

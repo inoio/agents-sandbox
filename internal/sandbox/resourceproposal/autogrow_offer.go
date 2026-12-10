@@ -121,6 +121,15 @@ func offerCeilingRaise(
 		ProposedMiB: SuggestRaise(raiseFromMiB, bootMaxMiB),
 		BootMaxMiB:  bootMaxMiB,
 	}
+	// A shadowing environment variable decides the ceiling for this run, so a
+	// higher value in the config file is not this run's effective ceiling.
+	if shadow, shadowed := ShadowSource(autogrowMaxKey, false); shadowed {
+		ui.Warnf(
+			"The sandbox hit its auto-grow ceiling. %s is set by %s, so raise it there (for example to %s).",
+			autogrowMaxKey, shadow, formatMiB(suggestion.ProposedMiB),
+		)
+		return "", false, true
+	}
 	if configuredMiB, configured := configuredAutogrowMaxMiB(paths, slug); configured {
 		if configuredMiB >= suggestion.ProposedMiB {
 			ui.Verbosef(
@@ -129,13 +138,6 @@ func offerCeilingRaise(
 			)
 			return memorySetting(configuredMiB), false, true
 		}
-	}
-	if shadow, shadowed := ShadowSource(autogrowMaxKey, false); shadowed {
-		ui.Warnf(
-			"The sandbox hit its auto-grow ceiling. %s is set by %s, so raise it there (for example to %s).",
-			autogrowMaxKey, shadow, formatMiB(suggestion.ProposedMiB),
-		)
-		return "", false, true
 	}
 	newMiB, accepted, err := askRaise(ui, raiseOffer{
 		question:   "The sandbox hit the memory auto-grow ceiling. Raise the auto-grow ceiling?",

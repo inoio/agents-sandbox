@@ -93,7 +93,7 @@ func detectRun(
 	ui termio.UI,
 ) string {
 	t.Helper()
-	raised, _, _, _ := DetectAndOfferMemoryRaise(
+	raised, _, _, _, _ := DetectAndOfferMemoryRaise(
 		context.Background(),
 		detectKey(),
 		r,
@@ -204,7 +204,7 @@ func TestDetectAndOfferMemoryRaiseShadowedExplainsInsteadOfPrompting(t *testing.
 				},
 			}
 
-			if raised, persisted, _, _ := DetectAndOfferMemoryRaise(
+			if raised, persisted, _, _, _ := DetectAndOfferMemoryRaise(
 				context.Background(),
 				k,
 				r,
@@ -484,7 +484,7 @@ func TestDetectAndOfferMemoryRaiseWarnsWhenTheHostLacksTheMemory(t *testing.T) {
 				InputFn:             func(string, string) (string, error) { return "8G", nil },
 			}
 
-			raised, _, _, _ := DetectAndOfferMemoryRaise(
+			raised, _, _, _, _ := DetectAndOfferMemoryRaise(
 				context.Background(), k, r, nil,
 				MemoryLimits{
 					CurrentMiB:         4096,
@@ -627,7 +627,7 @@ func TestDetectAndOfferMemoryRaiseNoKnownLimitRecordsWithoutOffering(t *testing.
 		SelectFn:            func(string, []termio.Choice, string) (string, error) { selects++; return "raise", nil },
 	}
 
-	persisted, persistedAny, enabled, ceiling := DetectAndOfferMemoryRaise(
+	persisted, persistedAny, enabled, ceiling, _ := DetectAndOfferMemoryRaise(
 		context.Background(), k, r, nil,
 		MemoryLimits{CurrentMiB: 0, FallbackCurrentMiB: 0},
 		false, false, options.RunOptions{}, configpaths.Get(), ui,
@@ -1235,7 +1235,7 @@ func TestDetectAndOfferMemoryRaisePromptErrorIsBestEffort(t *testing.T) {
 		SelectFn:            func(string, []termio.Choice, string) (string, error) { return "", errors.New("prompt boom") },
 	}
 
-	persisted, persistedAny, enabled, ceiling := DetectAndOfferMemoryRaise(
+	persisted, persistedAny, enabled, ceiling, _ := DetectAndOfferMemoryRaise(
 		context.Background(), k, r, nil,
 		MemoryLimits{CurrentMiB: 4096, BootMaxMiB: 8192, AutogrowBootMaxMiB: 8192},
 		false, false, options.RunOptions{}, configpaths.Get(), ui,
@@ -1276,7 +1276,7 @@ func TestDetectAndOfferMemoryRaisePersistErrorWarns(t *testing.T) {
 		t.Fatalf("WriteFile: %v", err)
 	}
 
-	persisted, persistedAny, _, _ := DetectAndOfferMemoryRaise(
+	persisted, persistedAny, _, _, _ := DetectAndOfferMemoryRaise(
 		context.Background(), k, r, nil,
 		MemoryLimits{CurrentMiB: 4096, BootMaxMiB: 8192, AutogrowBootMaxMiB: 8192},
 		false, false, options.RunOptions{}, configpaths.Get(), ui,
@@ -1339,7 +1339,7 @@ func TestDetectAndOfferMemoryRaiseUsesTheConfiguredFallbackWhenMetricsAreUnavail
 		},
 	}
 
-	raised, _, _, _ := DetectAndOfferMemoryRaise(
+	raised, _, _, _, _ := DetectAndOfferMemoryRaise(
 		context.Background(), k, r, nil,
 		MemoryLimits{CurrentMiB: 0, FallbackCurrentMiB: 4096, BootMaxMiB: 16384, AutogrowBootMaxMiB: 16384},
 		false, false, options.RunOptions{}, configpaths.Get(), ui,
@@ -1406,7 +1406,7 @@ func TestDetectAndOfferMemoryRaiseReportsWhyNoOffer(t *testing.T) {
 		SelectFn:            func(string, []termio.Choice, string) (string, error) { selects++; return "keep", nil },
 	}
 
-	persisted, persistedAny, enabled, ceiling := DetectAndOfferMemoryRaise(
+	persisted, persistedAny, enabled, ceiling, _ := DetectAndOfferMemoryRaise(
 		context.Background(), k, r, readDetectMarker(t, k),
 		MemoryLimits{CurrentMiB: 4096, BootMaxMiB: 8192, AutogrowBootMaxMiB: 8192},
 		false, false, options.RunOptions{}, configpaths.Get(), ui,
@@ -1443,7 +1443,7 @@ func TestPresentMemoryRaiseOffersEnable(t *testing.T) {
 		ConfirmResult:       true,
 	}
 
-	persisted, persistedAny, enableOffered, ceiling := DetectAndOfferMemoryRaise(
+	persisted, persistedAny, enableOffered, ceiling, _ := DetectAndOfferMemoryRaise(
 		context.Background(), k, r, nil,
 		MemoryLimits{CurrentMiB: 4096, BootMaxMiB: 8192, AutogrowBootMaxMiB: 8192},
 		false, false, options.RunOptions{Memory: "4G"}, configpaths.Get(), ui,
@@ -1516,7 +1516,7 @@ func TestPresentMemoryRaiseSkipsEnableWhenEnabled(t *testing.T) {
 		ConfirmResult:       true,
 	}
 
-	persisted, persistedAny, enabled, ceiling := DetectAndOfferMemoryRaise(
+	persisted, persistedAny, enabled, ceiling, _ := DetectAndOfferMemoryRaise(
 		context.Background(), k, r, nil,
 		MemoryLimits{CurrentMiB: 4096, BootMaxMiB: 8192, AutogrowBootMaxMiB: 8192, AutogrowEnabled: true},
 		false, false, options.RunOptions{Memory: "4G"}, configpaths.Get(), ui,

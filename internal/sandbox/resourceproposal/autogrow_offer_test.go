@@ -250,7 +250,7 @@ func TestPresentMemoryRaiseAtExplicitCeilingRaisesTheCeiling(t *testing.T) {
 		InputFn:             func(_ string, defaultValue string) (string, error) { return defaultValue, nil },
 	}
 
-	persisted, persistedAny, enabled, _ := presentMemoryRaise(
+	persisted, persistedAny, enabled, _, ceilingAnswered := presentMemoryRaise(
 		memoryHit(),
 		time.Now(),
 		MemoryLimits{
@@ -288,6 +288,9 @@ func TestPresentMemoryRaiseAtExplicitCeilingRaisesTheCeiling(t *testing.T) {
 	}
 	if persisted != "" {
 		t.Errorf("presentMemoryRaise = %q, want no memory setting for a ceiling raise", persisted)
+	}
+	if !ceilingAnswered {
+		t.Error("ceilingAnswered = false, want the accepted ceiling raise to answer the hit")
 	}
 	if memory, ok := viperconfig.SettingValue(configpaths.Get(), k.Slug, memoryKey); ok {
 		t.Errorf("memory = %v written at an explicit ceiling; want only memory-autogrow.max", memory)
@@ -353,7 +356,7 @@ func TestPresentMemoryRaiseAtExplicitCeilingBelowLiveMemory(t *testing.T) {
 		},
 	}
 
-	persisted, persistedAny, _, ceilingSetting := presentMemoryRaise(
+	persisted, persistedAny, _, ceilingSetting, _ := presentMemoryRaise(
 		memoryHit(),
 		time.Now(),
 		MemoryLimits{
@@ -413,7 +416,7 @@ func TestPresentMemoryRaiseAtExplicitCeilingBoundToBootMax(t *testing.T) {
 		},
 	}
 
-	persisted, persistedAny, _, ceilingSetting := presentMemoryRaise(
+	persisted, persistedAny, _, ceilingSetting, _ := presentMemoryRaise(
 		memoryHit(),
 		hitAt,
 		MemoryLimits{
@@ -496,6 +499,50 @@ func TestOfferCeilingRaiseSkipsWhenConfigAlreadyHigher(t *testing.T) {
 	}
 }
 
+// TestOfferCeilingRaisePrefersTheEnvShadowOverAHigherConfigFile pins the
+// resolution order: an environment ceiling overrides the config file, so a
+// higher file value must not become this run's effective ceiling.
+func TestOfferCeilingRaisePrefersTheEnvShadowOverAHigherConfigFile(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	t.Setenv("AGENTS_SANDBOX_MEMORY_AUTOGROW_MAX", "4096M")
+	k := permanentRaiseKey()
+	if err := viperconfig.WriteSetting(
+		configpaths.Get().UserSlugConfigDir(k.Slug), autogrowMaxKey, "8192M",
+	); err != nil {
+		t.Fatalf("seed ceiling: %v", err)
+	}
+	var prompted bool
+	ui := &termiotest.Mock{
+		IsInteractiveResult: true,
+		SelectFn: func(string, []termio.Choice, string) (string, error) {
+			prompted = true
+			return "raise", nil
+		},
+	}
+
+	persisted, wrote, answered := offerCeilingRaise(
+		k, 4096, 8192, 4096,
+		options.RunOptions{MemoryAutogrowMax: "4096M"}, configpaths.Get(), ui,
+	)
+	if persisted != "" || wrote {
+		t.Errorf("offerCeilingRaise = %q (wrote %v), want no write under the env shadow", persisted, wrote)
+	}
+	if !answered {
+		t.Error("offerCeilingRaise answered = false, want the explained shadow to answer the hit")
+	}
+	if prompted {
+		t.Error("prompted although the environment supplies the ceiling")
+	}
+	if !warnContains(ui, "AGENTS_SANDBOX_MEMORY_AUTOGROW_MAX") {
+		t.Errorf("warnings %q do not name the shadowing environment variable", ui.WarnCalls)
+	}
+	if ceiling, _ := viperconfig.SettingValue(
+		configpaths.Get(), k.Slug, autogrowMaxKey,
+	); ceiling != "8192M" {
+		t.Errorf("memory-autogrow.max = %v, want the untouched 8192M", ceiling)
+	}
+}
+
 // TestOfferCeilingRaiseSkipsWhenConfigRaisedDuringThePrompt pins the post-answer
 // anti-downgrade re-check: another client raising the ceiling while the prompt is
 // open must not be lowered by the answer this run collected.
@@ -556,7 +603,7 @@ func TestPresentMemoryRaiseAtBootMaxExplains(t *testing.T) {
 		},
 	}
 
-	persisted, persistedAny, enabled, ceiling := presentMemoryRaise(
+	persisted, persistedAny, enabled, ceiling, _ := presentMemoryRaise(
 		memoryHit(),
 		hitAt,
 		MemoryLimits{
@@ -615,7 +662,7 @@ func TestPresentMemoryRaiseSeparatesTheLiveMaximumFromTheOfferCap(t *testing.T) 
 			},
 		}
 
-		persisted, persistedAny, _, _ := presentMemoryRaise(
+		persisted, persistedAny, _, _, _ := presentMemoryRaise(
 			memoryHit(),
 			time.Now(),
 			MemoryLimits{
@@ -658,7 +705,7 @@ func TestPresentMemoryRaiseSeparatesTheLiveMaximumFromTheOfferCap(t *testing.T) 
 			},
 		}
 
-		persisted, _, _, _ := presentMemoryRaise(
+		persisted, _, _, _, _ := presentMemoryRaise(
 			memoryHit(),
 			time.Now(),
 			MemoryLimits{
@@ -697,7 +744,7 @@ func TestPresentMemoryRaiseBelowTheOfferCapStillSuggestsARaise(t *testing.T) {
 		},
 	}
 
-	persisted, persistedAny, _, _ := presentMemoryRaise(
+	persisted, persistedAny, _, _, _ := presentMemoryRaise(
 		memoryHit(),
 		time.Now(),
 		MemoryLimits{
@@ -738,7 +785,7 @@ func TestPresentMemoryRaiseAtDerivedCeilingRaisesMemory(t *testing.T) {
 		},
 	}
 
-	persisted, persistedAny, _, _ := presentMemoryRaise(
+	persisted, persistedAny, _, _, _ := presentMemoryRaise(
 		memoryHit(),
 		time.Now(),
 		MemoryLimits{
@@ -773,7 +820,7 @@ func TestPresentMemoryRaiseAtAnExplicitCeilingAboveTheLiveLimitRaisesMemory(t *t
 		InputFn:             func(_ string, defaultValue string) (string, error) { return defaultValue, nil },
 	}
 
-	persisted, persistedAny, enabled, ceiling := presentMemoryRaise(
+	persisted, persistedAny, enabled, ceiling, _ := presentMemoryRaise(
 		memoryHit(),
 		time.Now(),
 		MemoryLimits{
@@ -817,7 +864,7 @@ func TestPresentMemoryRaiseAtAOneMiBBootMaximumExplains(t *testing.T) {
 		},
 	}
 
-	persisted, persistedAny, enabled, ceiling := presentMemoryRaise(
+	persisted, persistedAny, enabled, ceiling, _ := presentMemoryRaise(
 		memoryHit(),
 		time.Now(),
 		MemoryLimits{
@@ -865,7 +912,7 @@ func TestPresentMemoryRaiseAtExplicitCeilingNonInteractive(t *testing.T) {
 		},
 	}
 
-	persisted, persistedAny, _, _ := presentMemoryRaise(
+	persisted, persistedAny, _, _, _ := presentMemoryRaise(
 		memoryHit(),
 		time.Now(),
 		MemoryLimits{
@@ -920,7 +967,7 @@ func TestPresentMemoryRaiseAtExplicitCeilingDeclineAnswersTheHit(t *testing.T) {
 		SelectFn:            func(string, []termio.Choice, string) (string, error) { selects++; return "keep", nil },
 	}
 
-	persisted, persistedAny, _, _ := presentMemoryRaise(
+	persisted, persistedAny, _, _, ceilingAnswered := presentMemoryRaise(
 		memoryHit(),
 		hitAt,
 		MemoryLimits{
@@ -938,6 +985,9 @@ func TestPresentMemoryRaiseAtExplicitCeilingDeclineAnswersTheHit(t *testing.T) {
 
 	if persisted != "" || persistedAny {
 		t.Errorf("presentMemoryRaise = %q (persisted %v), want no write after a decline", persisted, persistedAny)
+	}
+	if !ceilingAnswered {
+		t.Error("ceilingAnswered = false, want the declined ceiling offer to answer the hit")
 	}
 	if _, ok := viperconfig.SettingValue(configpaths.Get(), k.Slug, autogrowMaxKey); ok {
 		t.Error("memory-autogrow.max written after a decline")
@@ -965,7 +1015,7 @@ func TestPresentMemoryRaiseAtExplicitCeilingPromptErrorLeavesHitUnanswered(t *te
 		SelectFn:            func(string, []termio.Choice, string) (string, error) { return "", errors.New("prompt boom") },
 	}
 
-	persisted, persistedAny, _, _ := presentMemoryRaise(
+	persisted, persistedAny, _, _, ceilingAnswered := presentMemoryRaise(
 		memoryHit(),
 		hitAt,
 		MemoryLimits{
@@ -983,6 +1033,9 @@ func TestPresentMemoryRaiseAtExplicitCeilingPromptErrorLeavesHitUnanswered(t *te
 
 	if persisted != "" || persistedAny {
 		t.Errorf("presentMemoryRaise = %q (persisted %v), want no write after a prompt error", persisted, persistedAny)
+	}
+	if ceilingAnswered {
+		t.Error("ceilingAnswered = true, want an unanswered ceiling prompt to fall through")
 	}
 	if _, ok := viperconfig.SettingValue(configpaths.Get(), k.Slug, autogrowMaxKey); ok {
 		t.Error("memory-autogrow.max written after a prompt error")
@@ -1300,7 +1353,7 @@ func TestPresentMemoryRaiseUsesAConcurrentHigherSavedLimit(t *testing.T) {
 		},
 	}
 
-	persisted, persistedAny, _, ceiling := presentMemoryRaise(
+	persisted, persistedAny, _, ceiling, _ := presentMemoryRaise(
 		memoryHit(),
 		time.Now(),
 		MemoryLimits{
@@ -1957,7 +2010,7 @@ func TestPresentMemoryRaiseAtAnUnmovableExplicitCeilingFallsThroughToMemory(t *t
 		},
 	}
 
-	persisted, persistedAny, _, ceiling := presentMemoryRaise(
+	persisted, persistedAny, _, ceiling, _ := presentMemoryRaise(
 		memoryHit(),
 		time.Now(),
 		MemoryLimits{
