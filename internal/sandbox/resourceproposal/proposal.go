@@ -158,16 +158,14 @@ func formatMiB(mib uint32) string {
 	return fmt.Sprintf("%dM", mib)
 }
 
-// PersistSetting writes value for a setting key to the config layer that owns
-// the key, defaulting to the per-project user config, and returns that
-// directory. It returns an error rather than writing a shadowed value when a
-// flag (setByFlag) or an environment variable supplies the key. A write to the
-// project config also extends the checkout's project config approval by the
-// key, so the next run does not ask about the launcher's own change; when the
-// approval cannot be recorded, nothing is written.
 // PersistSetting writes key=value to the config directory that owns key,
 // resolving the owner and taking the config write lock first so two launcher
-// processes cannot replace the same document from stale copies.
+// processes cannot replace the same document from stale copies. It returns an
+// error rather than writing a shadowed value when a flag (setByFlag) or an
+// environment variable supplies the key. A write to the project config also
+// extends the checkout's project config approval by the key, so the next run
+// does not ask about the launcher's own change; when the approval cannot be
+// recorded, nothing is written.
 func PersistSetting(
 	paths configpaths.ConfigPaths,
 	slug, checkoutSlug, key string,
