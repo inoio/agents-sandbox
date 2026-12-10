@@ -12,13 +12,31 @@ import (
 	"github.com/inoio/agents-sandbox/internal/sandbox/msb"
 )
 
+// stagingError marks a live-change failure that happened before the runtime
+// accepted any resize operation. A caller may recover when it observes the
+// intended limit already live, because this call never staged an operation.
+type stagingError struct{ err error }
+
+func (e *stagingError) Error() string { return e.err.Error() }
+
+func (e *stagingError) Unwrap() error { return e.err }
+
+// IsStagingFailure reports whether err happened before any resize operation was
+// staged. A failure after staging is never a staging failure, even when a
+// subsequent read shows the target live: a matching limit does not confirm the
+// tracked operation.
+func IsStagingFailure(err error) bool {
+	var staging *stagingError
+	return errors.As(err, &staging)
+}
+
 // ApplyLiveChange stages mo with NoRestart and waits up to timeout on the resize
 // operations the runtime accepted, reporting any resource that did not apply. A
 // returned plan is not completion: only the wait decides whether CPU and memory
 // applied. It reports applied=true only when the runtime accepted at least one
 // operation and every accepted operation converged. A nil result, or a plan with
 // no operations, means nothing was staged live. A refused shrink fails the modify
-// call before any operation, and is reported as such.
+// call before any operation, and is reported as a staging failure.
 func ApplyLiveChange(
 	ctx context.Context,
 	resizer msb.SandboxResizer,
@@ -28,10 +46,12 @@ func ApplyLiveChange(
 	mo.Policy = msb.ModificationPolicyNoRestart
 	result, err := resizer.ModifyWithResizeTracking(ctx, mo)
 	if err != nil {
-		return false, fmt.Errorf("modify VM resources: %w", err)
+		return false, &stagingError{err: fmt.Errorf("modify VM resources: %w", err)}
 	}
 	if result != nil && result.Plan != nil && len(result.Plan.Conflicts) > 0 {
-		return false, fmt.Errorf("resource change not applied: %s", summarizeConflicts(result.Plan.Conflicts))
+		return false, &stagingError{
+			err: fmt.Errorf("resource change not applied: %s", summarizeConflicts(result.Plan.Conflicts)),
+		}
 	}
 	if result == nil || len(result.Operations) == 0 {
 		return false, nil

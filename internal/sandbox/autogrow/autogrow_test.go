@@ -20,6 +20,8 @@ type recordingResizer struct {
 	calls        []msb.ModifyOptions
 	apply        func(context.Context) error
 	noOperations bool
+	waitErr      error
+	waitStatuses []msb.ResizeStatus
 	entered      chan struct{}
 }
 
@@ -58,10 +60,17 @@ func (r *recordingResizer) WaitForResizeOperations(
 	[]msb.ResizeOperation,
 	time.Duration,
 ) ([]msb.ResizeStatus, error) {
-	return []msb.ResizeStatus{{
-		Resource: msb.ResizeResourceMemory,
-		State:    msb.ResizeConvergenceApplied,
-	}}, nil
+	r.mu.Lock()
+	statuses := r.waitStatuses
+	waitErr := r.waitErr
+	r.mu.Unlock()
+	if statuses == nil {
+		statuses = []msb.ResizeStatus{{
+			Resource: msb.ResizeResourceMemory,
+			State:    msb.ResizeConvergenceApplied,
+		}}
+	}
+	return statuses, waitErr
 }
 
 func (r *recordingResizer) recorded() []msb.ModifyOptions {
@@ -503,6 +512,45 @@ func TestEvaluateKeepsSupervisingWhenAnotherClientReachedTheTarget(t *testing.T)
 	if len(supervisor.outcome.Steps) != 1 ||
 		supervisor.outcome.Steps[0] != (Step{FromMiB: 4301, ToMiB: 4517}) {
 		t.Errorf("steps = %+v; want the one 4301 -> 4517 step this supervisor applied", supervisor.outcome.Steps)
+	}
+}
+
+// TestEvaluateStopsOnAConvergenceWaitFailureEvenWhenTheTargetIsLive pins that a
+// failure after staging is not concurrent-growth recovery: a newer sample that
+// already shows the target does not confirm the operation this call tracked, so
+// the supervisor stops and reports the wait error.
+func TestEvaluateStopsOnAConvergenceWaitFailureEvenWhenTheTargetIsLive(t *testing.T) {
+	resizer := newRecordingResizer()
+	waitErr := errors.New("wait transport boom")
+	resizer.waitErr = waitErr
+	supervisor := &Supervisor{
+		resizer:    resizer,
+		cfg:        Config{CeilingMiB: 8192, HostAvailableMiB: hostPlenty()},
+		ctx:        context.Background(),
+		latest:     tripMetrics(),
+		currentMiB: 4096,
+	}
+	resizer.apply = func(context.Context) error {
+		// The target is live by the time the wait fails, but the tracked
+		// operation's convergence was never confirmed.
+		supervisor.latest = &msb.Metrics{
+			MemoryBytes:      uint64(3800) << 20,
+			MemoryLimitBytes: uint64(4301) << 20,
+		}
+		return nil
+	}
+
+	if stop := supervisor.evaluate(); !stop {
+		t.Error("evaluate did not stop on a convergence-wait failure")
+	}
+	if !errors.Is(supervisor.outcome.Err, waitErr) {
+		t.Errorf("Err = %v; want the wait transport error", supervisor.outcome.Err)
+	}
+	if supervisor.outcome.Unconfirmed {
+		t.Errorf("outcome = %+v; want a reported error rather than a teardown-unconfirmed step", supervisor.outcome)
+	}
+	if len(supervisor.outcome.Steps) != 0 || supervisor.outcome.GrownToMiB != 0 {
+		t.Errorf("outcome = %+v; want no step counted for the unconfirmed wait", supervisor.outcome)
 	}
 }
 

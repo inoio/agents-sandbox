@@ -261,11 +261,14 @@ func (s *Supervisor) evaluate() bool {
 	)
 	if err != nil {
 		// A cancel during the apply is a teardown, not a concurrent growth: it
-		// must still be recorded as unconfirmed.
-		if s.ctx.Err() == nil && s.growthAlreadyReached(targetMiB) {
-			// Another client reached the target. Its limit becomes the basis
-			// and supervision continues, but nothing is counted as growth:
-			// this client's change was never confirmed applied.
+		// must still be recorded as unconfirmed. A failure after the runtime
+		// accepted an operation is not a staging failure either: a limit that
+		// matches the target does not confirm the operation this call tracked.
+		if s.ctx.Err() == nil && resize.IsStagingFailure(err) && s.growthAlreadyReached(targetMiB) {
+			// Another client reached the target before this call staged
+			// anything. Its limit becomes the basis and supervision continues,
+			// but nothing is counted as growth: this client's change was never
+			// applied.
 			return false
 		}
 		s.recordApplyError(err)

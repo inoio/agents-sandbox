@@ -270,13 +270,15 @@ func reArmAnsweredHeadroom(
 }
 
 // presentCeilingHit decides the offer when the live limit is at the auto-grow
-// ceiling. It reports handled=true when no normal memory offer should follow:
-// either the hit was explained (an unmovable boot-maximum ceiling) or a ceiling
-// value was written or found. A derived ceiling falls through because raising
-// memory lifts it, and an explicit ceiling that cannot move the live limit also
-// falls through to the recreate-based memory offer. answered reports an
-// explicit-ceiling offer that ended the flow after the user's answer, so the
-// caller does not follow it with another memory question.
+// ceiling. It reports handled=true when no normal memory offer should follow.
+// A derived ceiling falls through because raising memory lifts it. An explicit
+// ceiling that cannot move the live limit (a boot-max-bound ceiling) also falls
+// through to the recreate-based memory offer, and that offer path marks the hit
+// so a failed memory prompt does not leave it answered. An unblocked explicit
+// ceiling is terminal: a decline, explanation, or write answers it, and a
+// prompt failure still reports handled=true, because raising memory alone cannot
+// lift a pinned ceiling. answered reports an explicit-ceiling answer that ended
+// the flow, so the caller does not follow it with another memory question.
 func presentCeilingHit(
 	k state.Key,
 	hitAt time.Time,
@@ -303,18 +305,19 @@ func presentCeilingHit(
 		setting, wrote, offerAnswered := offerCeilingRaise(
 			k, ceilingMiB, limits.AutogrowBootMaxMiB, currentMiB, opts, paths, ui,
 		)
+		if blocked {
+			// Raising memory recreates the VM with a larger boot maximum, which
+			// is the way forward. The memory offer below owns the answer and
+			// marks the hit, so a failed memory prompt leaves it unanswered.
+			return false, "", false, false
+		}
 		if offerAnswered {
 			markResourcePressureOfferedBestEffort(k, hitAt, ui)
 		}
 		if setting != "" {
 			return true, setting, wrote, true
 		}
-		// Only a boot-max-bound ceiling leaves the recreate-based memory raise
-		// as a way forward. Any other answer (decline, shadow, persist failure)
-		// ends the ceiling offer: raising memory alone cannot lift a pinned
-		// ceiling, so a second prompt would ask for something that cannot help.
-		handled := offerAnswered && !blocked
-		return handled, "", false, handled
+		return true, "", false, offerAnswered
 	}
 	// A derived ceiling moves with memory, so the normal memory offer below
 	// lifts it.

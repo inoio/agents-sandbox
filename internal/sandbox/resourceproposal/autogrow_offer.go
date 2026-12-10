@@ -362,19 +362,32 @@ func acquireSettingLock(paths configpaths.ConfigPaths, configDir string) (func()
 	return hostlock.AcquireExclusive(filepath.Join(lockDir, settingLockDirName), lockNameFor(configDir))
 }
 
-// lockNameFor names the lock file after the document the write replaces: the
-// resolved config file target when one exists, so two directories whose
-// config.yaml links point at the same file share a lock. Without a file it
-// names the directory's absolute path, falling back to its cleaned form when the
-// path cannot be made absolute.
+// lockNameFor names the lock file after the document the write replaces or
+// creates: the resolved config file target when one exists, else the absolute
+// path of the config.yaml WriteSetting will create there. Naming the file in
+// both cases keeps the lock stable across the first write and makes two
+// directories whose config.yaml paths resolve alike agree on the lock.
 func lockNameFor(configDir string) string {
-	namePath := filepath.Clean(configDir)
+	namePath := missingSettingTarget(configDir)
 	if target, resolved := resolvedSettingTarget(configDir); resolved {
 		namePath = target
-	} else if absoluteDir, err := filepath.Abs(configDir); err == nil {
-		namePath = absoluteDir
 	}
 	return fmt.Sprintf("%x.lock", sha256.Sum256([]byte(namePath)))
+}
+
+// missingSettingTarget returns the absolute path WriteSetting creates in
+// configDir, with the directory's links resolved so two spellings agree. It
+// falls back to the cleaned path when the directory cannot be resolved or made
+// absolute.
+func missingSettingTarget(configDir string) string {
+	dir := configDir
+	if resolved, err := filepath.EvalSymlinks(configDir); err == nil {
+		dir = resolved
+	}
+	if absolute, err := filepath.Abs(dir); err == nil {
+		dir = absolute
+	}
+	return filepath.Join(filepath.Clean(dir), "config.yaml")
 }
 
 // resolvedSettingTarget returns the file the writer would replace in configDir,

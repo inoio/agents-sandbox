@@ -160,16 +160,16 @@ func TestOfferEnableAutogrowNonInteractive(t *testing.T) {
 func TestOfferEnableAutogrowDeclineWritesNothing(t *testing.T) {
 	configpathstest.WithMockConfigPaths(t)
 	testutil.UnsetEnv(t, "AGENTS_SANDBOX_MEMORY_AUTOGROW_ENABLED")
-	ui := &termiotest.Mock{IsInteractiveResult: true, ConfirmResult: false}
+	ui := &discardBeforeConfirmUI{
+		t:    t,
+		Mock: &termiotest.Mock{IsInteractiveResult: true, ConfirmResult: false},
+	}
 
 	if OfferEnableAutogrow(permanentRaiseKey(), options.RunOptions{}, configpaths.Get(), 4096, 16384, ui) {
 		t.Error("OfferEnableAutogrow = true after a decline, want false")
 	}
 	if len(ui.ConfirmCalls) != 1 {
 		t.Errorf("Confirm called %d times, want the one declined offer", len(ui.ConfirmCalls))
-	}
-	if ui.DiscardTypeAheadCalls != 1 {
-		t.Errorf("DiscardTypeAhead called %d times, want 1 before the offer", ui.DiscardTypeAheadCalls)
 	}
 	if _, ok := viperconfig.SettingValue(
 		configpaths.Get(), permanentRaiseKey().Slug, autogrowEnabledKey,
@@ -307,15 +307,15 @@ func TestOfferEnableAutogrowReplacesALiteralDottedKey(t *testing.T) {
 	k := permanentRaiseKey()
 	dir := configpaths.Get().UserConfigDir()
 	testutil.WriteFile(t, dir, "config.yaml", "memory-autogrow.enabled: false\n")
-	ui := &termiotest.Mock{IsInteractiveResult: true, ConfirmResult: true}
+	ui := &discardBeforeConfirmUI{
+		t:    t,
+		Mock: &termiotest.Mock{IsInteractiveResult: true, ConfirmResult: true},
+	}
 
 	if enabled := OfferEnableAutogrow(k, options.RunOptions{}, configpaths.Get(), 4096, 8192, ui); !enabled {
 		t.Fatal("OfferEnableAutogrow = false, want the accepted enable")
 	}
-	if ui.DiscardTypeAheadCalls != 1 {
-		t.Errorf("DiscardTypeAhead called %d times, want 1 before the offer", ui.DiscardTypeAheadCalls)
-	}
-	if !infoContains(ui, "Enabled automatic memory growth, up to 6G, in the config in ") {
+	if !infoContains(ui.Mock, "Enabled automatic memory growth, up to 6G, in the config in ") {
 		t.Errorf("info calls %q do not confirm the enabled 6G ceiling and its config dir", ui.InfoCalls)
 	}
 
@@ -1048,6 +1048,113 @@ func TestPresentMemoryRaiseAtExplicitCeilingPromptErrorLeavesHitUnanswered(t *te
 	}
 }
 
+// TestPresentMemoryRaiseBlockedCeilingLeavesHitUnansweredWhenTheMemoryPromptFails
+// pins the fallback ownership: a boot-max-bound explicit ceiling falls through
+// to the recreate-based memory raise, and the memory path, not the ceiling
+// explanation, marks the hit. A failed memory prompt therefore leaves the hit
+// unanswered for the next launch.
+func TestPresentMemoryRaiseBlockedCeilingLeavesHitUnansweredWhenTheMemoryPromptFails(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	testutil.UnsetEnv(t, "AGENTS_SANDBOX_MEMORY")
+	testutil.UnsetEnv(t, "AGENTS_SANDBOX_MEMORY_AUTOGROW_MAX")
+	k := permanentRaiseKey()
+	hitAt := time.Now()
+	seedCeilingHit(t, k, hitAt)
+	ui := &termiotest.Mock{
+		IsInteractiveResult: true,
+		SelectFn:            func(string, []termio.Choice, string) (string, error) { return "", errors.New("memory prompt boom") },
+	}
+
+	persisted, persistedAny, _, ceilingSetting, ceilingAnswered := presentMemoryRaise(
+		memoryHit(),
+		hitAt,
+		MemoryLimits{
+			CurrentMiB:         8192,
+			BootMaxMiB:         16384,
+			AutogrowBootMaxMiB: 8192,
+			AutogrowEnabled:    true,
+			AutogrowMaxMiB:     4096,
+		},
+		k,
+		options.RunOptions{MemoryAutogrowMax: "4G"},
+		configpaths.Get(),
+		ui,
+	)
+
+	if persisted != "" || persistedAny || ceilingSetting != "" {
+		t.Errorf(
+			"presentMemoryRaise = %q (persisted %v, ceiling %q), want no write after a memory prompt error",
+			persisted, persistedAny, ceilingSetting,
+		)
+	}
+	if ceilingAnswered {
+		t.Error("ceilingAnswered = true, want the fallback memory path to own the unanswered hit")
+	}
+	if marker := readDetectMarker(t, k); marker == nil || !marker.OfferedAt.IsZero() {
+		t.Errorf("marker = %+v, want the hit left unanswered after a failed memory prompt", marker)
+	}
+}
+
+// TestPresentMemoryRaiseUnblockedCeilingPromptErrorDoesNotOfferMemory pins the
+// terminal ceiling branch: when an explicit ceiling can be raised, a failed
+// ceiling prompt must not fall through to a memory raise that cannot lift the
+// pinned ceiling. The hit stays unanswered and memory is untouched.
+func TestPresentMemoryRaiseUnblockedCeilingPromptErrorDoesNotOfferMemory(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	testutil.UnsetEnv(t, "AGENTS_SANDBOX_MEMORY")
+	testutil.UnsetEnv(t, "AGENTS_SANDBOX_MEMORY_AUTOGROW_MAX")
+	k := permanentRaiseKey()
+	hitAt := time.Now()
+	seedCeilingHit(t, k, hitAt)
+	var selects int
+	ui := &termiotest.Mock{
+		IsInteractiveResult: true,
+		SelectFn: func(string, []termio.Choice, string) (string, error) {
+			selects++
+			if selects == 1 {
+				return "", errors.New("ceiling prompt boom")
+			}
+			return "raise", nil
+		},
+		InputFn: func(_ string, defaultValue string) (string, error) { return defaultValue, nil },
+	}
+
+	persisted, persistedAny, _, ceilingSetting, ceilingAnswered := presentMemoryRaise(
+		memoryHit(),
+		hitAt,
+		MemoryLimits{
+			CurrentMiB:         5120,
+			BootMaxMiB:         16384,
+			AutogrowBootMaxMiB: 16384,
+			AutogrowEnabled:    true,
+			AutogrowMaxMiB:     5120,
+		},
+		k,
+		options.RunOptions{MemoryAutogrowMax: "5120M"},
+		configpaths.Get(),
+		ui,
+	)
+
+	if selects != 1 {
+		t.Errorf("Select called %d times, want only the failed ceiling prompt", selects)
+	}
+	if persisted != "" || persistedAny || ceilingSetting != "" {
+		t.Errorf(
+			"presentMemoryRaise = %q (persisted %v, ceiling %q), want no write after a ceiling prompt error",
+			persisted, persistedAny, ceilingSetting,
+		)
+	}
+	if ceilingAnswered {
+		t.Error("ceilingAnswered = true, want the failed ceiling prompt left unanswered")
+	}
+	if _, ok := viperconfig.SettingValue(configpaths.Get(), k.Slug, memoryKey); ok {
+		t.Error("memory written although raising it cannot lift the pinned ceiling")
+	}
+	if marker := readDetectMarker(t, k); marker == nil || !marker.OfferedAt.IsZero() {
+		t.Errorf("marker = %+v, want the hit left unanswered after a ceiling prompt error", marker)
+	}
+}
+
 // TestOfferCeilingRaiseReportsAWriteFailure pins the ceiling path's write
 // failure: the answered hit is still answered, nothing is written, and the
 // failure is warned about.
@@ -1262,7 +1369,10 @@ func TestOfferPermanentRaiseWritesMemory(t *testing.T) {
 	configpathstest.WithMockConfigPaths(t)
 	testutil.UnsetEnv(t, "AGENTS_SANDBOX_MEMORY")
 	k := permanentRaiseKey()
-	ui := &termiotest.Mock{IsInteractiveResult: true, ConfirmResult: true}
+	ui := &discardBeforeConfirmUI{
+		t:    t,
+		Mock: &termiotest.Mock{IsInteractiveResult: true, ConfirmResult: true},
+	}
 
 	persisted := OfferPermanentRaise(k, 6144, options.RunOptions{Memory: "4G"}, configpaths.Get(), ui)
 
@@ -1272,10 +1382,7 @@ func TestOfferPermanentRaiseWritesMemory(t *testing.T) {
 	if len(ui.ConfirmCalls) != 1 || !strings.Contains(ui.ConfirmCalls[0], "6G") {
 		t.Errorf("confirm calls %q, want one naming the 6G raise", ui.ConfirmCalls)
 	}
-	if ui.DiscardTypeAheadCalls != 1 {
-		t.Errorf("DiscardTypeAhead called %d times, want 1 before the offer", ui.DiscardTypeAheadCalls)
-	}
-	if !infoContains(ui, "Set memory to 6G in the config in ") {
+	if !infoContains(ui.Mock, "Set memory to 6G in the config in ") {
 		t.Errorf("info calls %q do not confirm the written 6G memory", ui.InfoCalls)
 	}
 	memory, ok := viperconfig.SettingValue(configpaths.Get(), k.Slug, memoryKey)
@@ -1735,6 +1842,22 @@ func (u *confirmDuringPromptUI) Confirm(string, bool) (bool, error) {
 	return true, nil
 }
 
+// discardBeforeConfirmUI asserts inside Confirm that the offer dropped stale
+// type-ahead first, so moving DiscardTypeAhead after Confirm fails the test.
+type discardBeforeConfirmUI struct {
+	*termiotest.Mock
+
+	t *testing.T
+}
+
+func (u *discardBeforeConfirmUI) Confirm(prompt string, defaultYes bool) (bool, error) {
+	u.t.Helper()
+	if got := u.DiscardTypeAheadCalls; got != 1 {
+		u.t.Errorf("DiscardTypeAhead called %d times before Confirm, want 1", got)
+	}
+	return u.Mock.Confirm(prompt, defaultYes)
+}
+
 // TestOfferEnableAutogrowPromptErrorWritesNothing pins a failed enable prompt: it
 // reports the failure at verbose level and writes no switch.
 func TestOfferEnableAutogrowPromptErrorWritesNothing(t *testing.T) {
@@ -2084,8 +2207,8 @@ func TestLockNameForAgreesOnAbsoluteAndRelativeSpellings(t *testing.T) {
 }
 
 // TestLockNameForAgreesOnRelativeAndAbsoluteSpellingsWithoutAConfigFile pins
-// the absolute-path fallback for a directory that has no config file: the lock
-// name is the hashed absolute path, so both spellings agree.
+// the missing-file key: without a config file the lock names the config.yaml
+// the write will create, so both spellings agree.
 func TestLockNameForAgreesOnRelativeAndAbsoluteSpellingsWithoutAConfigFile(t *testing.T) {
 	root := t.TempDir()
 	dir := filepath.Join(root, "empty")
@@ -2094,12 +2217,44 @@ func TestLockNameForAgreesOnRelativeAndAbsoluteSpellingsWithoutAConfigFile(t *te
 	}
 	t.Chdir(root)
 
-	want := fmt.Sprintf("%x.lock", sha256.Sum256([]byte(dir)))
+	want := fmt.Sprintf("%x.lock", sha256.Sum256([]byte(filepath.Join(dir, "config.yaml"))))
 	if got := lockNameFor("empty"); got != want {
-		t.Errorf("lockNameFor(empty) = %q, want the absolute-path lock %q", got, want)
+		t.Errorf("lockNameFor(empty) = %q, want the missing config file's lock %q", got, want)
 	}
 	if relativeLock, absoluteLock := lockNameFor("empty"), lockNameFor(dir); relativeLock != absoluteLock {
 		t.Errorf("lock names differ for relative and absolute spellings: %q vs %q", relativeLock, absoluteLock)
+	}
+}
+
+// TestLockNameForIsStableAcrossFirstCreation pins that the lock names the same
+// document before and after the first write creates config.yaml, so a writer
+// holding the directory lock cannot race one that holds the file lock.
+func TestLockNameForIsStableAcrossFirstCreation(t *testing.T) {
+	dir := t.TempDir()
+	before := lockNameFor(dir)
+	if err := viperconfig.WriteSetting(dir, memoryKey, "8G"); err != nil {
+		t.Fatalf("WriteSetting: %v", err)
+	}
+	if after := lockNameFor(dir); after != before {
+		t.Errorf("lock name changed across first creation: %q -> %q", before, after)
+	}
+}
+
+// TestLockNameForResolvesAMissingTargetsDirectory links pins that a symlinked
+// config directory shares the missing config.yaml's lock with its real target.
+func TestLockNameForResolvesAMissingTargetsDirectory(t *testing.T) {
+	root := t.TempDir()
+	realDir := filepath.Join(root, "real")
+	if err := os.Mkdir(realDir, 0o700); err != nil {
+		t.Fatalf("create real config dir: %v", err)
+	}
+	linkDir := filepath.Join(root, "link")
+	if err := os.Symlink(realDir, linkDir); err != nil {
+		t.Fatalf("link config dir: %v", err)
+	}
+
+	if linkLock, realLock := lockNameFor(linkDir), lockNameFor(realDir); linkLock != realLock {
+		t.Errorf("lock names differ for a linked config dir: %q vs %q", linkLock, realLock)
 	}
 }
 
@@ -2113,7 +2268,10 @@ func TestLockNameForFallsBackWhenTheWorkingDirectoryIsGone(t *testing.T) {
 		t.Fatalf("remove working directory: %v", err)
 	}
 
-	want := fmt.Sprintf("%x.lock", sha256.Sum256([]byte(filepath.Clean("relative"))))
+	want := fmt.Sprintf(
+		"%x.lock",
+		sha256.Sum256([]byte(filepath.Join(filepath.Clean("relative"), "config.yaml"))),
+	)
 	if got := lockNameFor("relative"); got != want {
 		t.Errorf("lockNameFor(relative) = %q, want the cleaned-path fallback %q", got, want)
 	}

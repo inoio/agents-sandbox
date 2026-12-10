@@ -246,6 +246,108 @@ func TestLayerSettingOwnerKeepsANilPlaceholder(t *testing.T) {
 	}
 }
 
+// TestLayerSettingOwnerFollowsLiteralDottedMergePrecedence pins the mixed-layer
+// rule: a lower layer's literal dotted key shadows a higher layer's nested path
+// in the launcher's viper merge, so the lower layer is the write target. Writing
+// there changes what the next resolution reads back.
+func TestLayerSettingOwnerFollowsLiteralDottedMergePrecedence(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	cp := configpaths.Get()
+	testutil.WriteFile(t, cp.UserConfigDir(), "config.yaml", "memory-autogrow.max: 4G\n")
+	testutil.WriteFile(t, cp.UserSlugConfigDir(settingSlug), "config.yaml", "memory-autogrow:\n  max: 6G\n")
+
+	dir, ok := LayerSettingOwner(configpaths.Get(), settingSlug, "memory-autogrow.max")
+	if !ok || dir != cp.UserConfigDir() {
+		t.Errorf(
+			"LayerSettingOwner = %q, %v; want the generic user layer whose literal key wins",
+			dir, ok,
+		)
+	}
+	if value, ok := SettingValue(configpaths.Get(), settingSlug, "memory-autogrow.max"); !ok || value != "4G" {
+		t.Errorf("SettingValue = %v, %v; want the effective literal 4G", value, ok)
+	}
+
+	if err := WriteSetting(dir, "memory-autogrow.max", "8G"); err != nil {
+		t.Fatalf("WriteSetting: %v", err)
+	}
+	if value, ok := SettingValue(configpaths.Get(), settingSlug, "memory-autogrow.max"); !ok || value != "8G" {
+		t.Errorf("SettingValue after write = %v, %v; want 8G", value, ok)
+	}
+	resolver, err := NewResolver(nil, configpaths.Get(), settingSlug)
+	if err != nil {
+		t.Fatalf("NewResolver: %v", err)
+	}
+	if resolver.cfg.MemoryAutogrow.Max != "8G" {
+		t.Errorf("resolved memory-autogrow.max = %q, want 8G", resolver.cfg.MemoryAutogrow.Max)
+	}
+}
+
+// TestLayerSettingOwnerPrefersAResolvingNestedValueOverALowerNilLiteral pins
+// that a null placeholder does not shadow a higher nested value viper resolves:
+// the higher layer owns the key, so a write lands where the next launch reads
+// it.
+func TestLayerSettingOwnerPrefersAResolvingNestedValueOverALowerNilLiteral(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	cp := configpaths.Get()
+	testutil.WriteFile(t, cp.UserConfigDir(), "config.yaml", "memory-autogrow.enabled:\n")
+	testutil.WriteFile(t, cp.UserSlugConfigDir(settingSlug), "config.yaml", "memory-autogrow:\n  enabled: false\n")
+
+	dir, ok := LayerSettingOwner(configpaths.Get(), settingSlug, "memory-autogrow.enabled")
+	if !ok || dir != cp.UserSlugConfigDir(settingSlug) {
+		t.Errorf(
+			"LayerSettingOwner = %q, %v; want the resolving per-slug layer",
+			dir, ok,
+		)
+	}
+	if value, ok := SettingValue(configpaths.Get(), settingSlug, "memory-autogrow.enabled"); !ok || value != false {
+		t.Errorf("SettingValue = %v, %v; want the resolved false", value, ok)
+	}
+
+	if err := WriteSetting(dir, "memory-autogrow.enabled", true); err != nil {
+		t.Fatalf("WriteSetting: %v", err)
+	}
+	resolver, err := NewResolver(nil, configpaths.Get(), settingSlug)
+	if err != nil {
+		t.Fatalf("NewResolver: %v", err)
+	}
+	if !resolver.cfg.MemoryAutogrow.Enabled {
+		t.Error("resolved memory-autogrow.enabled = false; want the accepted enable")
+	}
+}
+
+// TestLayerSettingOwnerFindsALiteralDottedNilPlaceholder pins the raw fallback
+// for an explicit null literal key: the higher per-slug layer owns the switch,
+// so accepting the enable writes over its placeholder rather than into a
+// generic value the null would keep shadowing.
+func TestLayerSettingOwnerFindsALiteralDottedNilPlaceholder(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	cp := configpaths.Get()
+	testutil.WriteFile(t, cp.UserConfigDir(), "config.yaml", "memory-autogrow.enabled: false\n")
+	testutil.WriteFile(t, cp.UserSlugConfigDir(settingSlug), "config.yaml", "memory-autogrow.enabled:\n")
+
+	dir, ok := LayerSettingOwner(configpaths.Get(), settingSlug, "memory-autogrow.enabled")
+	if !ok || dir != cp.UserSlugConfigDir(settingSlug) {
+		t.Errorf(
+			"LayerSettingOwner = %q, %v; want the per-slug layer holding the null placeholder",
+			dir, ok,
+		)
+	}
+	if value, ok := SettingValue(configpaths.Get(), settingSlug, "memory-autogrow.enabled"); !ok || value != nil {
+		t.Errorf("SettingValue = %v, %v; want the null placeholder", value, ok)
+	}
+
+	if err := WriteSetting(dir, "memory-autogrow.enabled", true); err != nil {
+		t.Fatalf("WriteSetting: %v", err)
+	}
+	resolver, err := NewResolver(nil, configpaths.Get(), settingSlug)
+	if err != nil {
+		t.Fatalf("NewResolver: %v", err)
+	}
+	if !resolver.cfg.MemoryAutogrow.Enabled {
+		t.Error("resolved memory-autogrow.enabled = false; want the accepted enable")
+	}
+}
+
 // TestLayerSettingOwnerMatchesKeyCaseInsensitively pins that the owner scan
 // finds a key however it is spelled, at every level of a dotted key: viper
 // resolves `memory` from a `Memory:` entry and `network.profile` from a

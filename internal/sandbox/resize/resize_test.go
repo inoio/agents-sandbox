@@ -60,6 +60,9 @@ func TestApplyLiveChangeModifyError(t *testing.T) {
 	if !errors.Is(err, modifyFailed) {
 		t.Fatalf("error = %v, want the modify error", err)
 	}
+	if !IsStagingFailure(err) {
+		t.Errorf("IsStagingFailure(%v) = false, want a pre-staging failure", err)
+	}
 	if want := "modify VM resources: " + modifyFailed.Error(); err.Error() != want {
 		t.Errorf("error = %q, want %q", err, want)
 	}
@@ -135,6 +138,9 @@ func TestApplyLiveChangePlanConflict(t *testing.T) {
 	if applied {
 		t.Error("applied = true, want false for a plan conflict")
 	}
+	if !IsStagingFailure(err) {
+		t.Errorf("IsStagingFailure(%v) = false, want a pre-staging failure", err)
+	}
 	if len(resizer.ResizeWaitTimeouts) != 0 {
 		t.Errorf("waited despite a plan conflict")
 	}
@@ -192,6 +198,9 @@ func TestApplyLiveChangeWaitFailure(t *testing.T) {
 	if applied {
 		t.Error("applied = true, want false for a wait failure")
 	}
+	if IsStagingFailure(err) {
+		t.Errorf("IsStagingFailure(%v) = true, want a post-staging failure", err)
+	}
 }
 
 func TestApplyLiveChangeWaitTransportError(t *testing.T) {
@@ -218,6 +227,9 @@ func TestApplyLiveChangeWaitTransportError(t *testing.T) {
 	}
 	if !errors.Is(err, transportErr) {
 		t.Fatalf("error = %v, want the wait transport error", err)
+	}
+	if IsStagingFailure(err) {
+		t.Errorf("IsStagingFailure(%v) = true, want a post-staging failure", err)
 	}
 	if want := "wait for the live resource change: " + transportErr.Error(); err == nil ||
 		err.Error() != want {

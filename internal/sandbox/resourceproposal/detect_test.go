@@ -1227,6 +1227,7 @@ func TestDetectAndOfferMemoryRaiseCurrentMemoryFallsBackToMetricsLimit(t *testin
 // failure records the hit unanswered and never returns an error.
 func TestDetectAndOfferMemoryRaisePromptErrorIsBestEffort(t *testing.T) {
 	configpathstest.WithMockConfigPaths(t)
+	testutil.UnsetEnv(t, "AGENTS_SANDBOX_MEMORY")
 	k := detectKey()
 	seedDetectState(t, k, state.HomeState{})
 	r := &msbtest.MockSandbox{LogsResult: []msb.LogEntry{oomLogLine(time.Now())}}
