@@ -114,25 +114,20 @@ $ grep -c '^0172931663a09a1fa515567af5fbef00897d3c04$' \
 A `200` from `curl` proves the network policy admits the host. `npm view` fetches only the metadata document and
 `npm pack` the tarball named in it, so both have to pass to prove npm can reach and download.
 
-`dependency:get` succeeds from a cache that already holds the artifact, so point `maven.repo.local` at an empty directory
-and compare the checksum Maven recorded. A configured mirror still decides where the artifact comes from, as
-[Maven and Gradle](#maven-and-gradle) sets up: with a mirror configured, Maven fetches from that repository rather than
-Central, and a mirror that cannot serve the artifact fails here even though Central is reachable.
+`dependency:get` resolves from a cache as readily as from the network, and a cached artifact still resolves when the
+repository it came from is unreachable, so `maven.repo.local` points at `/tmp/m2-check`, which must not exist yet. A
+clean directory forces a real download, and grepping the checksum Maven recorded proves the artifact arrived. Delete
+`/tmp/m2-check` before rerunning the command, because Maven now resolves from that directory.
 
-An empty directory is also the honest check for a Maven mirror. A configured `<mirrorOf>*</mirrorOf>` is what resolves
-the artifact, and resolving from the cache is what proves the mirror works. Pick a version your private repository does
-not serve, point `maven.repo.local` at an empty directory, and the failure names the repository Maven consulted:
+With a mirror configured, Maven downloads from the mirror rather than from Central, so the same command is the check
+for a mirror too. A mirror that cannot serve the artifact fails here even though Central is reachable. To learn which
+repository served the download, drop `-q` and read the `Downloading from <id>: <url>` lines, where `<id>` is the
+mirror's `<id>` from [Maven and Gradle](#maven-and-gradle). The mirror also governs the dependency plugin, so a mirror
+must serve that plugin's artifacts for the command to run at all.
 
-```console
-$ mvn -q dependency:get -Dartifact=org.slf4j:slf4j-api:9.9.9 -Dmaven.repo.local=/tmp/mirror-check
-[ERROR] Failed to resolve artifact org.slf4j:slf4j-api:9.9.9 from private (https://repo.example.com/repository/maven-public/)
-```
-
-The `private` in that line is the `<id>` of the mirror from [Maven and Gradle](#maven-and-gradle).
-
-Both need their tool in the image: [Add the build tool to the image](#add-the-build-tool-to-the-image) installs Maven and a
-JDK, and the [npm and Node](#npm-and-node) section covers npm. Run only the commands whose tool you installed; without it
-the shell reports `command not found` rather than a registry failure.
+Each group needs its tool in the image: [Add the build tool to the image](#add-the-build-tool-to-the-image) installs
+Maven and a JDK, and the [npm and Node](#npm-and-node) section covers npm. Run only the commands whose tool you
+installed; without it the shell reports `command not found` rather than a registry failure.
 
 ## Authenticate to a private registry
 

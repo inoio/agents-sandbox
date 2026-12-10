@@ -75,7 +75,9 @@ a build that resolves dependencies needs the writable default.
 ## Verify from inside the sandbox
 
 Check that the mount is live by writing a marker through it, then remove the marker. This needs no build tool. The
-example uses the Maven repository; substitute the path you mounted, such as `~/.gradle/caches` or `~/.npm/_cacache`:
+commands use `~/.m2/repository`; substitute the path you mounted, either another tool's cache such as
+`~/.gradle/caches` or `~/.npm/_cacache`, or a repository you configured, such as the one
+`MAVEN_OPTS=-Dmaven.repo.local=...` sets:
 
 ```console
 $ agents-sandbox shell
@@ -103,23 +105,30 @@ host. This step needs Maven and a JDK in the image, which the runner image does 
 [Add the build tool to the image]({% link recipes/package-registries.md %}#add-the-build-tool-to-the-image). The next
 `agents-sandbox shell` rebuilds the image for the new Dockerfile first.
 
-`dependency:get` reports success from the cache as readily as from a download, so pick a file that is not there yet.
-Delete the one it creates on the host before you rely on it:
+`dependency:get` succeeds from the cache as readily as from a download, and it does not refetch a checksum whose jar is
+still there, so a leftover file proves nothing. Delete the artifact directory for one version and ask for it again: only
+a resolving build can put it back, and a re-created file on the host shows the sandbox wrote through the mount. The
+commands use the default `~/.m2/repository`; substitute your configured repository path, such as the one
+`MAVEN_OPTS=-Dmaven.repo.local=...` sets, wherever `~/.m2/repository` appears:
 
 ```console
 $ agents-sandbox shell
-$ rm -f ~/.m2/repository/org/slf4j/slf4j-api/2.0.16/slf4j-api-2.0.16.jar.sha1
+$ rm -rf ~/.m2/repository/org/slf4j/slf4j-api/2.0.16
 $ mvn -q dependency:get -Dartifact=org.slf4j:slf4j-api:2.0.16
 ```
 
-Dependency resolution checks the jar's `.sha1` beside the jar, so Maven fetches it even when the jar is already cached.
-Back on the host, the checksum appears only when the sandbox wrote through the mount, and it identifies the file it
-belongs to:
+Back on the host, the jar and its checksum reappear only if the mounted repository received the download:
 
 ```console
-$ cat ~/.m2/repository/org/slf4j/slf4j-api/2.0.16/slf4j-api-2.0.16.jar.sha1
-0172931663a09a1fa515567af5fbef00897d3c04
+$ ls ~/.m2/repository/org/slf4j/slf4j-api/2.0.16/
+slf4j-api-2.0.16.jar
+slf4j-api-2.0.16.jar.sha1
+slf4j-api-2.0.16.pom
+slf4j-api-2.0.16.pom.sha1
 ```
+
+Deleting only the `.sha1` beside the jar does not work as a test on Maven 3.9.9: with the jar already in the repository,
+`dependency:get` succeeds without refetching the checksum.
 
 Do the same for Gradle, with a build that resolves dependencies: `~/.gradle/caches/modules-2` on both sides holds the
 downloaded modules. For npm, `ls ~/.npm/_cacache` inside the sandbox and on the host lists the same cache content.
