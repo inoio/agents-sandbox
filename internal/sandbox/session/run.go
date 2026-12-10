@@ -291,7 +291,7 @@ func runServeOnly(
 
 	// A serve holds the VM with no attach, so the supervisor and the pressure
 	// watcher sample for the whole serve exactly as the attach path does.
-	supervisor := autogrow.Start(ctx, supervision.Resizer, supervisorConfig(opts, supervision.BootMaxMiB))
+	supervisor := autogrow.Start(ctx, supervision.Resizer, supervisorConfig(opts, supervision.BootMaxMiB, sb))
 	stopPressure := startPressureWatcher(ctx, sb, pressure.DefaultThreshold(), supervisor.Observe)
 	<-ctx.Done()
 
@@ -307,11 +307,11 @@ func runServeOnly(
 	// timeout keeps a wedged read escapable without a second interrupt.
 	scanCtx, cancelScan := context.WithTimeout(context.WithoutCancel(ctx), postSessionScanTimeout)
 	defer cancelScan()
-	// The serve observed no headroom trip to attribute, so the zero summary
-	// makes the scan offer only from a logged OOM.
+	// The serve observed no headroom trip to attribute, so the zero summary and
+	// the OOM-only mode make the scan offer only from a logged OOM.
 	var scanSummary pressureSummary
 	_, repairPersisted := offerMemoryRaiseAfterAttach(
-		scanCtx, k, sb, scanSummary, supervision.offerBootMaxMiB(), supervision.BootMaxMiB, opts, ui,
+		scanCtx, k, sb, scanSummary, supervision.offerBootMaxMiB(), supervision.BootMaxMiB, true, opts, ui,
 	)
 	if outcome.GrownToMiB > 0 && !repairPersisted {
 		resourceproposal.OfferPermanentRaise(k, outcome.GrownToMiB, opts, configpaths.Get(), ui)
@@ -683,7 +683,7 @@ func runGuardedAttach(
 			// after the watcher is drained, so no sample reaches a stopped
 			// loop. The supervisor never prompts while the attach owns the
 			// terminal; its outcome is logged at verbose level below.
-			supervisor := autogrow.Start(ctx, supervision.Resizer, supervisorConfig(opts, supervision.BootMaxMiB))
+			supervisor := autogrow.Start(ctx, supervision.Resizer, supervisorConfig(opts, supervision.BootMaxMiB, sb))
 			stopPressure := startPressureWatcher(ctx, sb, pressure.DefaultThreshold(), supervisor.Observe)
 			attachReq := msb.AttachRequest{Cwd: guestCWD}
 			if opts.Root {
@@ -719,6 +719,7 @@ func runGuardedAttach(
 					summary,
 					supervision.offerBootMaxMiB(),
 					supervision.BootMaxMiB,
+					false,
 					opts,
 					guard.promptingUI(ui),
 				)

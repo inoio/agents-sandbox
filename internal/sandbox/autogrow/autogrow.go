@@ -16,18 +16,24 @@ const hostReserveMiB uint32 = 1024
 
 // Test seams. Production uses the stated timeouts.
 var (
-	stopTimeout     = 2 * time.Second
-	convergeTimeout = 10 * time.Second
+	stopTimeout      = 2 * time.Second
+	convergeTimeout  = 10 * time.Second
+	liveLimitTimeout = 5 * time.Second
 )
 
-// Config carries the auto-grow ceiling and the host-availability read. A zero
-// CeilingMiB disables supervision.
+// Config carries the auto-grow ceiling, the host-availability read, and the
+// live-limit read. A zero CeilingMiB disables supervision.
 type Config struct {
 	CeilingMiB uint32
 	// HostAvailableMiB reports the memory the host can still hand out and whether
 	// that figure is known. A nil read leaves the guard unapplied (growth proceeds
 	// and the outcome records HostUnknown).
 	HostAvailableMiB func() (uint32, bool)
+	// LiveLimitMiB reads the VM's current memory limit and whether it is known.
+	// It is reread immediately before a live change so another client's growth
+	// cannot turn this step into a shrink. A nil read leaves the check unapplied
+	// and the supervisor relies on the sample it was given.
+	LiveLimitMiB func(context.Context) (uint32, bool)
 }
 
 // Step is one applied growth from the memory target that was live to the one
@@ -213,6 +219,13 @@ func (s *Supervisor) evaluate() bool {
 		s.recordHostSkip()
 		return false
 	}
+	// Reread the live limit immediately before the change: another client may
+	// have raised it since this sample, and an absolute lower target would be a
+	// shrink, which the runtime admits when the guest can release the memory.
+	if freshMiB, known := s.freshLiveLimitMiB(); known && targetMiB <= freshMiB {
+		s.adoptLiveLimit(freshMiB)
+		return false
+	}
 	applied, err := resize.ApplyLiveChange(
 		s.ctx,
 		s.resizer,
@@ -224,10 +237,11 @@ func (s *Supervisor) evaluate() bool {
 		// must still be recorded as unconfirmed.
 		if s.ctx.Err() == nil {
 			if limitMiB, observed := s.concurrentGrowthApplied(targetMiB); observed {
-				// Another client grew the VM to the target while this apply ran.
-				// The VM did grow, so record the observed step from the basis this
-				// client used and keep supervising.
-				return s.recordStep(Step{FromMiB: liveMiB, ToMiB: limitMiB})
+				// Another client already reached the target. Adopt its limit as
+				// the basis and keep supervising, but count nothing as growth:
+				// this client's change was never confirmed applied.
+				s.adoptLiveLimit(limitMiB)
+				return false
 			}
 		}
 		s.recordApplyError(err)
@@ -276,8 +290,7 @@ func (s *Supervisor) snapshot() (*msb.Metrics, uint32, bool) {
 
 // concurrentGrowthApplied reports whether the newest sample already shows the
 // live limit at or above targetMiB, and that limit, so a failed apply was
-// matched by another client's growth rather than by a real failure. The basis
-// advances to that limit, keeping the next evaluation consistent with it.
+// matched by another client's growth rather than by a real failure.
 func (s *Supervisor) concurrentGrowthApplied(targetMiB uint32) (uint32, bool) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -288,10 +301,37 @@ func (s *Supervisor) concurrentGrowthApplied(targetMiB uint32) (uint32, bool) {
 	if limitMiB < targetMiB {
 		return 0, false
 	}
-	if limitMiB > s.currentMiB {
-		s.currentMiB = limitMiB
+	return limitMiB, true
+}
+
+// freshLiveLimitMiB rereads the VM's current limit through the configured read.
+// An absent read, an unknown figure, or a failed read leaves the guard
+// unapplied, so a best-effort read never blocks a growth that the sample
+// already justified.
+func (s *Supervisor) freshLiveLimitMiB() (uint32, bool) {
+	if s.cfg.LiveLimitMiB == nil {
+		return 0, false
+	}
+	ctx, cancel := context.WithTimeout(s.ctx, liveLimitTimeout)
+	defer cancel()
+	limitMiB, known := s.cfg.LiveLimitMiB(ctx)
+	if !known || limitMiB == 0 {
+		return 0, false
 	}
 	return limitMiB, true
+}
+
+// adoptLiveLimit advances the growth basis to a limit another client reached,
+// without recording a step: only a change this supervisor confirmed applied
+// counts as its own growth.
+func (s *Supervisor) adoptLiveLimit(limitMiB uint32) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.stopped || limitMiB <= s.currentMiB {
+		return
+	}
+	s.currentMiB = limitMiB
+	s.staleSamples = 0
 }
 
 // hostAllowsGrowth reports whether the host can spare deltaMiB plus the reserve,

@@ -106,6 +106,7 @@ func detectRun(
 			HostAvailableKnown: false,
 		},
 		witnessedHeadroomTrip,
+		false,
 		options.RunOptions{},
 		configpaths.Get(),
 		ui,
@@ -215,6 +216,7 @@ func TestDetectAndOfferMemoryRaiseShadowedExplainsInsteadOfPrompting(t *testing.
 					HostAvailableMiB:   0,
 					HostAvailableKnown: false,
 				},
+				false,
 				false,
 				options.RunOptions{ExplicitFlags: explicitFlags(tc.flag, memoryKey)},
 				configpaths.Get(),
@@ -491,7 +493,7 @@ func TestDetectAndOfferMemoryRaiseWarnsWhenTheHostLacksTheMemory(t *testing.T) {
 					HostAvailableMiB:   tc.hostAvailableMiB,
 					HostAvailableKnown: tc.hostAvailableKnown,
 				},
-				false, options.RunOptions{}, configpaths.Get(), ui,
+				false, false, options.RunOptions{}, configpaths.Get(), ui,
 			)
 
 			if raised != "8192M" {
@@ -1316,7 +1318,7 @@ func TestDetectAndOfferMemoryRaiseUsesTheConfiguredFallbackWhenMetricsAreUnavail
 	raised, _, _, _ := DetectAndOfferMemoryRaise(
 		context.Background(), k, r, nil,
 		MemoryLimits{CurrentMiB: 0, FallbackCurrentMiB: 4096, BootMaxMiB: 16384, AutogrowBootMaxMiB: 16384},
-		false, options.RunOptions{}, configpaths.Get(), ui,
+		false, false, options.RunOptions{}, configpaths.Get(), ui,
 	)
 
 	if inputDefault != "5G" {
@@ -1353,7 +1355,7 @@ func TestDetectAndOfferMemoryRaisePrefersTheLiveMetricsLimitOverTheFallback(t *t
 	DetectAndOfferMemoryRaise(
 		context.Background(), k, r, nil,
 		MemoryLimits{CurrentMiB: 0, FallbackCurrentMiB: 4096, BootMaxMiB: 16384, AutogrowBootMaxMiB: 16384},
-		false, options.RunOptions{}, configpaths.Get(), ui,
+		false, false, options.RunOptions{}, configpaths.Get(), ui,
 	)
 
 	if inputDefault != "10G" {
@@ -1409,7 +1411,7 @@ func TestPresentMemoryRaiseOffersEnable(t *testing.T) {
 	DetectAndOfferMemoryRaise(
 		context.Background(), k, r, nil,
 		MemoryLimits{CurrentMiB: 4096, BootMaxMiB: 8192, AutogrowBootMaxMiB: 8192},
-		false, options.RunOptions{Memory: "4G"}, configpaths.Get(), ui,
+		false, false, options.RunOptions{Memory: "4G"}, configpaths.Get(), ui,
 	)
 
 	if len(ui.ConfirmCalls) != 1 {
@@ -1444,7 +1446,7 @@ func TestPresentMemoryRaiseUsesTheAcceptedRaiseAsCeilingBasis(t *testing.T) {
 	DetectAndOfferMemoryRaise(
 		context.Background(), k, r, nil,
 		MemoryLimits{CurrentMiB: 4096, BootMaxMiB: 16384, AutogrowBootMaxMiB: 16384},
-		false, options.RunOptions{Memory: "4G"}, configpaths.Get(), ui,
+		false, false, options.RunOptions{Memory: "4G"}, configpaths.Get(), ui,
 	)
 
 	if len(ui.ConfirmCalls) != 1 {
@@ -1475,7 +1477,7 @@ func TestPresentMemoryRaiseSkipsEnableWhenEnabled(t *testing.T) {
 	DetectAndOfferMemoryRaise(
 		context.Background(), k, r, nil,
 		MemoryLimits{CurrentMiB: 4096, BootMaxMiB: 8192, AutogrowBootMaxMiB: 8192, AutogrowEnabled: true},
-		false, options.RunOptions{Memory: "4G"}, configpaths.Get(), ui,
+		false, false, options.RunOptions{Memory: "4G"}, configpaths.Get(), ui,
 	)
 
 	if len(ui.ConfirmCalls) != 0 {
@@ -1538,4 +1540,42 @@ func explicitFlags(set bool, key string) []string {
 		return []string{key}
 	}
 	return nil
+}
+
+// TestDetectAndOfferMemoryRaiseOOMOnlyIgnoresHeadroomMarkers pins the
+// end-of-serve scan: a saved unanswered headroom hit from another client does
+// not prompt a repair when the serve observed no headroom trip, while a logged
+// OOM still does.
+func TestDetectAndOfferMemoryRaiseOOMOnlyIgnoresHeadroomMarkers(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	k := detectKey()
+	seen := time.Now().Add(-time.Hour)
+	seedDetectState(t, k, state.HomeState{ResourcePressure: &state.ResourcePressureState{
+		Kind: "memory", Evidence: string(pressure.EvidenceHeadroom), OOMSeenAt: seen,
+	}})
+	var selects int
+	ui := &termiotest.Mock{
+		IsInteractiveResult: true,
+		SelectFn:            func(string, []termio.Choice, string) (string, error) { selects++; return "keep", nil },
+	}
+	oomOnly := func(r *msbtest.MockSandbox) {
+		DetectAndOfferMemoryRaise(
+			context.Background(), k, r, readDetectMarker(t, k),
+			MemoryLimits{CurrentMiB: 4096, BootMaxMiB: 8192, AutogrowBootMaxMiB: 8192},
+			false, true, options.RunOptions{}, configpaths.Get(), ui,
+		)
+	}
+
+	oomOnly(&msbtest.MockSandbox{MetricsResult: detectRecoveredMetrics()})
+	if selects != 0 {
+		t.Fatalf("Select called %d times, want 0 for a saved headroom hit in an OOM-only scan", selects)
+	}
+
+	oomOnly(&msbtest.MockSandbox{
+		MetricsResult: detectRecoveredMetrics(),
+		LogsResult:    []msb.LogEntry{oomLogLine(time.Now())},
+	})
+	if selects != 1 {
+		t.Fatalf("Select called %d times, want 1 for a logged OOM in an OOM-only scan", selects)
+	}
 }

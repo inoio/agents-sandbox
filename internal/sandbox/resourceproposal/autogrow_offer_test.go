@@ -1,7 +1,9 @@
 package resourceproposal
 
 import (
+	"crypto/sha256"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -421,11 +423,14 @@ func TestOfferCeilingRaiseSkipsWhenConfigAlreadyHigher(t *testing.T) {
 		},
 	}
 
-	persisted, answered := offerCeilingRaise(
+	persisted, wrote, answered := offerCeilingRaise(
 		k, 5120, 8192, 5120, options.RunOptions{}, configpaths.Get(), ui,
 	)
-	if persisted != "" {
-		t.Errorf("offerCeilingRaise = %q, want no write over the higher ceiling", persisted)
+	if persisted != "8192M" {
+		t.Errorf("offerCeilingRaise = %q, want the configured higher ceiling for this run", persisted)
+	}
+	if wrote {
+		t.Error("offerCeilingRaise reported a write although the config already held the higher ceiling")
 	}
 	if !answered {
 		t.Error("offerCeilingRaise answered = false, want the already-raised ceiling to answer the hit")
@@ -463,11 +468,14 @@ func TestOfferCeilingRaiseSkipsWhenConfigRaisedDuringThePrompt(t *testing.T) {
 		},
 	}
 
-	persisted, answered := offerCeilingRaise(
+	persisted, wrote, answered := offerCeilingRaise(
 		k, 5120, 8192, 5120, options.RunOptions{}, configpaths.Get(), ui,
 	)
 	if persisted != "8192M" {
 		t.Errorf("offerCeilingRaise = %q, want the concurrent effective ceiling 8192M for this run", persisted)
+	}
+	if wrote {
+		t.Error("offerCeilingRaise reported a write although the concurrent higher ceiling won")
 	}
 	if !answered {
 		t.Error("offerCeilingRaise answered = false, want the answered prompt to advance the hit")
@@ -855,11 +863,14 @@ func TestOfferCeilingRaiseReportsAWriteFailure(t *testing.T) {
 		InputFn:             func(_ string, defaultValue string) (string, error) { return defaultValue, nil },
 	}
 
-	persisted, answered := offerCeilingRaise(
+	persisted, wrote, answered := offerCeilingRaise(
 		k, 5120, 8192, 5120, options.RunOptions{}, configpaths.Get(), ui,
 	)
-	if persisted != "" || !answered {
-		t.Errorf("offerCeilingRaise = %q (answered %v), want no write with the hit answered", persisted, answered)
+	if persisted != "" || wrote || !answered {
+		t.Errorf(
+			"offerCeilingRaise = %q (wrote %v, answered %v), want no write with the hit answered",
+			persisted, wrote, answered,
+		)
 	}
 	if !warnContains(ui, "could not persist the raised auto-grow ceiling") {
 		t.Errorf("warnings %q do not report the ceiling write failure", ui.WarnCalls)
@@ -880,12 +891,12 @@ func TestOfferCeilingRaiseNonInteractive(t *testing.T) {
 		},
 	}
 
-	persisted, answered := offerCeilingRaise(
+	persisted, wrote, answered := offerCeilingRaise(
 		k, 5120, 8192, 5120, options.RunOptions{}, configpaths.Get(), ui,
 	)
 
-	if persisted != "" {
-		t.Errorf("offerCeilingRaise = %q, want no write", persisted)
+	if persisted != "" || wrote {
+		t.Errorf("offerCeilingRaise = %q (wrote %v), want no write", persisted, wrote)
 	}
 	if answered {
 		t.Error("offerCeilingRaise answered = true, want the hit left unanswered")
@@ -1149,6 +1160,7 @@ func TestOfferPermanentRaiseFailsWhenTheLockDirectoryIsUnusable(t *testing.T) {
 // writable-dir guard before the lock is taken.
 func TestOfferPermanentRaiseFailsOnAnUnresolvedConfigDir(t *testing.T) {
 	t.Chdir(t.TempDir())
+	testutil.UnsetEnv(t, "AGENTS_SANDBOX_MEMORY")
 	ui := &termiotest.Mock{IsInteractiveResult: true, ConfirmResult: true}
 	if persisted := OfferPermanentRaise(
 		permanentRaiseKey(), 6144, options.RunOptions{Memory: "4G"},
@@ -1380,11 +1392,11 @@ func TestOfferCeilingRaiseExplainsAnEnvShadow(t *testing.T) {
 		},
 	}
 
-	persisted, answered := offerCeilingRaise(
+	persisted, wrote, answered := offerCeilingRaise(
 		k, 4096, 16384, 4096, options.RunOptions{}, configpaths.Get(), ui,
 	)
-	if persisted != "" {
-		t.Errorf("offerCeilingRaise = %q, want no write under the env shadow", persisted)
+	if persisted != "" || wrote {
+		t.Errorf("offerCeilingRaise = %q (wrote %v), want no write under the env shadow", persisted, wrote)
 	}
 	if !answered {
 		t.Error("offerCeilingRaise answered = false, want the explained hit answered")
@@ -1464,5 +1476,135 @@ func TestAcquireSettingLockRejectsAnEmptyUserStateDir(t *testing.T) {
 	}
 	if !strings.Contains(err.Error(), "user state dir is empty") {
 		t.Errorf("error = %v, want it to name the empty user state dir", err)
+	}
+}
+
+// TestPresentMemoryRaiseAtAnUnmovableExplicitCeilingFallsThroughToMemory pins
+// the recreate-based fallback: when the live VM is already at its boot maximum,
+// raising memory-autogrow.max cannot lift the ceiling, so the offer continues to
+// the memory raise that recreates the VM with the host's larger maximum.
+func TestPresentMemoryRaiseAtAnUnmovableExplicitCeilingFallsThroughToMemory(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	testutil.UnsetEnv(t, "AGENTS_SANDBOX_MEMORY")
+	testutil.UnsetEnv(t, "AGENTS_SANDBOX_MEMORY_AUTOGROW_MAX")
+	k := permanentRaiseKey()
+	var inputDefault string
+	ui := &termiotest.Mock{
+		IsInteractiveResult: true,
+		SelectFn:            func(string, []termio.Choice, string) (string, error) { return "raise", nil },
+		InputFn: func(_ string, defaultValue string) (string, error) {
+			inputDefault = defaultValue
+			return defaultValue, nil
+		},
+	}
+
+	persisted, persistedAny, _, ceiling := presentMemoryRaise(
+		memoryHit(),
+		time.Now(),
+		MemoryLimits{
+			CurrentMiB:         8192,
+			BootMaxMiB:         16384,
+			AutogrowBootMaxMiB: 8192,
+			AutogrowEnabled:    true,
+			AutogrowMaxMiB:     8192,
+		},
+		k,
+		options.RunOptions{MemoryAutogrowMax: "8192M"},
+		configpaths.Get(),
+		ui,
+	)
+
+	if inputDefault != "10G" {
+		t.Errorf("memory raise default = %q, want 10G from the 16G host maximum", inputDefault)
+	}
+	if persisted != "10240M" || !persistedAny {
+		t.Errorf("persisted = %q (any %v), want the 10240M memory raise", persisted, persistedAny)
+	}
+	if ceiling != "" {
+		t.Errorf("ceiling = %q, want none when the explicit ceiling cannot move", ceiling)
+	}
+	if _, ok := viperconfig.SettingValue(configpaths.Get(), k.Slug, autogrowMaxKey); ok {
+		t.Error("memory-autogrow.max written although the live maximum blocks a useful raise")
+	}
+}
+
+// TestLockNameForUsesTheResolvedWriteTarget pins the lock identity: two config
+// directories whose config.yaml links point at the same file share one lock, so
+// a write through either cannot race the other.
+func TestLockNameForUsesTheResolvedWriteTarget(t *testing.T) {
+	root := t.TempDir()
+	target := filepath.Join(root, "shared.yaml")
+	if err := os.WriteFile(target, []byte("memory: 4G\n"), 0o600); err != nil {
+		t.Fatalf("seed shared config: %v", err)
+	}
+	first := filepath.Join(root, "first")
+	second := filepath.Join(root, "second")
+	for _, dir := range []string{first, second} {
+		if err := os.Mkdir(dir, 0o700); err != nil {
+			t.Fatalf("create config dir: %v", err)
+		}
+		if err := os.Symlink(target, filepath.Join(dir, "config.yaml")); err != nil {
+			t.Fatalf("link config: %v", err)
+		}
+	}
+
+	if firstLock, secondLock := lockNameFor(first), lockNameFor(second); firstLock != secondLock {
+		t.Errorf("lock names differ for the same write target: %q vs %q", firstLock, secondLock)
+	}
+}
+
+// TestLockNameForAgreesOnAbsoluteAndRelativeSpellings pins that the same
+// existing config directory yields one lock name however the path is spelled.
+func TestLockNameForAgreesOnAbsoluteAndRelativeSpellings(t *testing.T) {
+	root := t.TempDir()
+	dir := filepath.Join(root, "config")
+	if err := os.Mkdir(dir, 0o700); err != nil {
+		t.Fatalf("create config dir: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "config.yaml"), []byte("memory: 4G\n"), 0o600); err != nil {
+		t.Fatalf("seed config: %v", err)
+	}
+	t.Chdir(root)
+
+	if relativeLock, absoluteLock := lockNameFor("config"), lockNameFor(dir); relativeLock != absoluteLock {
+		t.Errorf("lock names differ for relative and absolute spellings: %q vs %q", relativeLock, absoluteLock)
+	}
+}
+
+// TestLockNameForFallsBackWhenTheWorkingDirectoryIsGone pins the relative-path
+// fallback: with no working directory filepath.Abs fails, so the lock name is
+// derived from the cleaned relative path rather than failing the write.
+func TestLockNameForFallsBackWhenTheWorkingDirectoryIsGone(t *testing.T) {
+	dir := t.TempDir()
+	t.Chdir(dir)
+	if err := os.RemoveAll(dir); err != nil {
+		t.Fatalf("remove working directory: %v", err)
+	}
+
+	want := fmt.Sprintf("%x.lock", sha256.Sum256([]byte(filepath.Clean("relative"))))
+	if got := lockNameFor("relative"); got != want {
+		t.Errorf("lockNameFor(relative) = %q, want the cleaned-path fallback %q", got, want)
+	}
+}
+
+// TestPersistSettingTakesTheConfigWriteLock pins that the unlocked-looking
+// PersistSetting entry point still serializes with the raise writers: an
+// unusable lock directory fails the write before the config changes, so an
+// accepted enable cannot race a memory raise on the same document.
+func TestPersistSettingTakesTheConfigWriteLock(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	k := permanentRaiseKey()
+	blocker := filepath.Join(configpaths.Get().UserStateDir(), settingLockDirName)
+	if err := os.WriteFile(blocker, nil, 0o600); err != nil {
+		t.Fatalf("replace the lock directory with a file: %v", err)
+	}
+
+	if _, err := PersistSetting(
+		configpaths.Get(), k.Slug, k.Slug, autogrowEnabledKey, true, false,
+	); err == nil {
+		t.Fatal("PersistSetting succeeded without the config write lock")
+	}
+	if _, ok := viperconfig.SettingValue(configpaths.Get(), k.Slug, autogrowEnabledKey); ok {
+		t.Error("memory-autogrow.enabled written although the lock could not be taken")
 	}
 }

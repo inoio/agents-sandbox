@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"math"
 	"os"
 	"os/signal"
 	"slices"
@@ -94,6 +95,7 @@ func TestOfferMemoryRaiseAfterAttachOffersEnable(t *testing.T) {
 		pressureSummary{},
 		bootMaxMemoryMiB(),
 		bootMaxMemoryMiB(),
+		false,
 		options.RunOptions{Memory: "4G"},
 		ui,
 	)
@@ -130,6 +132,7 @@ func TestOfferMemoryRaiseAfterAttachUsesMarker(t *testing.T) {
 		pressureSummary{},
 		bootMaxMemoryMiB(),
 		bootMaxMemoryMiB(),
+		false,
 		options.RunOptions{},
 		ui,
 	)
@@ -166,6 +169,7 @@ func TestOfferMemoryRaiseAfterAttachUsesMetricsLimit(t *testing.T) {
 		pressureSummary{Tripped: true},
 		bootMaxMemoryMiB(),
 		bootMaxMemoryMiB(),
+		false,
 		options.RunOptions{},
 		ui,
 	)
@@ -197,6 +201,7 @@ func TestOfferMemoryRaiseAfterAttachDeclinedSaysNothingAboutTheNextRun(t *testin
 		pressureSummary{},
 		bootMaxMemoryMiB(),
 		bootMaxMemoryMiB(),
+		false,
 		options.RunOptions{},
 		ui,
 	)
@@ -231,6 +236,7 @@ func TestOfferMemoryRaiseAfterAttachSaysTheRaiseAppliesNextRun(t *testing.T) {
 		pressureSummary{},
 		bootMaxMemoryMiB(),
 		bootMaxMemoryMiB(),
+		false,
 		options.RunOptions{},
 		ui,
 	)
@@ -267,6 +273,7 @@ func TestOfferMemoryRaiseAfterAttachClampsToTheBootMaximum(t *testing.T) {
 		pressureSummary{Tripped: true},
 		bootMaxMemoryMiB(),
 		bootMaxMemoryMiB(),
+		false,
 		options.RunOptions{},
 		ui,
 	)
@@ -305,14 +312,14 @@ func TestOfferMemoryRaiseAfterAttachSeparatesTheOfferCapFromTheLiveMaximum(t *te
 	offerMemoryRaiseAfterAttach(
 		context.Background(), k, sb, pressureSummary{Tripped: true},
 		supervision.offerBootMaxMiB(), supervision.BootMaxMiB,
-		options.RunOptions{Memory: "8G"}, ui,
+		false, options.RunOptions{Memory: "8G"}, ui,
 	)
 
 	if inputDefault != "10G" {
 		t.Errorf("Input default = %q, want 10G from the 16G offer cap", inputDefault)
 	}
 	ceiling := supervisorConfig(
-		options.RunOptions{Memory: "8G", MemoryAutogrowEnabled: true}, supervision.BootMaxMiB,
+		options.RunOptions{Memory: "8G", MemoryAutogrowEnabled: true}, supervision.BootMaxMiB, sb,
 	)
 	if ceiling.CeilingMiB != 8192 {
 		t.Errorf("supervisor ceiling = %d MiB, want the live maximum 8192", ceiling.CeilingMiB)
@@ -353,6 +360,7 @@ func TestOfferMemoryRaiseAfterAttachWitnessedTrip(t *testing.T) {
 			pressureSummary{Tripped: true},
 			bootMaxMemoryMiB(),
 			bootMaxMemoryMiB(),
+			false,
 			options.RunOptions{},
 			ui,
 		)
@@ -379,6 +387,7 @@ func TestOfferMemoryRaiseAfterAttachWitnessedTrip(t *testing.T) {
 			pressureSummary{Tripped: false},
 			bootMaxMemoryMiB(),
 			bootMaxMemoryMiB(),
+			false,
 			options.RunOptions{},
 			ui,
 		)
@@ -431,6 +440,7 @@ func TestOfferMemoryRaiseAfterAttachUsesConfiguredMemoryWhenMetricsFail(t *testi
 		pressureSummary{},
 		bootMaxMemoryMiB(),
 		bootMaxMemoryMiB(),
+		false,
 		options.RunOptions{Memory: "4G"},
 		ui,
 	)
@@ -850,6 +860,9 @@ type autogrowAttachSetup struct {
 	// metricsLimitMiB is the live limit the post-attach detector reads; zero
 	// means the 4096 MiB sample limit.
 	metricsLimitMiB uint32
+	// metricsAfterGrowthMiB, when set, is the live limit the detector reads once
+	// the supervisor has requested a resize; it models a growth that landed.
+	metricsAfterGrowthMiB uint32
 	// interrupt sends SIGINT to the process once the first resize is
 	// requested, modeling a user ending the attach mid-session.
 	interrupt bool
@@ -933,6 +946,18 @@ func runAutogrowAttachWith(
 		},
 		LogsResult: []msb.LogEntry{sessionOOMLogLine(time.Now())},
 		AttachFn:   attach,
+	}
+	if setup.metricsAfterGrowthMiB != 0 {
+		sb.MetricsFn = func(context.Context) (*msb.Metrics, error) {
+			limitMiB := setup.metricsLimitMiB
+			if len(resizer.recorded()) > 0 {
+				limitMiB = setup.metricsAfterGrowthMiB
+			}
+			return &msb.Metrics{
+				MemoryBytes:      uint64(3300) << 20,
+				MemoryLimitBytes: uint64(limitMiB) << 20,
+			}, nil
+		}
 	}
 	orig := prepareSandbox
 	prepareSandbox = func(context.Context, options.RunOptions, bool, termio.UI) (preparedSandbox, error) {
@@ -1060,8 +1085,9 @@ func TestAttachSkipsPermanenceAfterACeilingRaise(t *testing.T) {
 		ConfirmResult:       true,
 	}
 	resizer, k := runAutogrowAttachWith(t, ui, "autogrowceilingraise", true, -1, autogrowAttachSetup{
-		autogrowMax:     "4200M",
-		metricsLimitMiB: 4200,
+		autogrowMax:           "4200M",
+		metricsLimitMiB:       4096,
+		metricsAfterGrowthMiB: 4200,
 	})
 
 	calls := resizer.recorded()
@@ -1457,11 +1483,16 @@ func TestLogSupervisorOutcomeReportsAlreadyAtTheCeiling(t *testing.T) {
 // silently disable growth), a zero config is returned when disabled, and an
 // explicit ceiling wins.
 func TestSupervisorConfigResolvesFromTheAppliedMemory(t *testing.T) {
-	if got := supervisorConfig(options.RunOptions{}, 8192); got.CeilingMiB != 0 || got.HostAvailableMiB != nil {
+	if got := supervisorConfig(
+		options.RunOptions{},
+		8192,
+		&msbtest.MockSandbox{},
+	); got.CeilingMiB != 0 ||
+		got.HostAvailableMiB != nil {
 		t.Errorf("supervisorConfig(disabled) = %+v, want zero", got)
 	}
 
-	derived := supervisorConfig(options.RunOptions{MemoryAutogrowEnabled: true}, 8192)
+	derived := supervisorConfig(options.RunOptions{MemoryAutogrowEnabled: true}, 8192, &msbtest.MockSandbox{})
 	if derived.CeilingMiB != 6144 {
 		t.Errorf("supervisorConfig(unset memory) = %+v, want a 6144 MiB derived ceiling", derived)
 	}
@@ -1478,8 +1509,36 @@ func TestSupervisorConfigResolvesFromTheAppliedMemory(t *testing.T) {
 		MemoryAutogrowEnabled: true,
 		Memory:                "4G",
 		MemoryAutogrowMax:     "5G",
-	}, 8192)
+	}, 8192, &msbtest.MockSandbox{})
 	if explicit.CeilingMiB != 5120 {
 		t.Errorf("supervisorConfig(explicit max) = %+v, want an explicit 5120 MiB ceiling", explicit)
+	}
+}
+
+// TestLiveLimitMiBReader pins the grow-only guard's read: a failed or nil read
+// reports no limit, a normal read converts bytes to MiB, and an oversized limit
+// saturates instead of wrapping.
+func TestLiveLimitMiBReader(t *testing.T) {
+	if _, known := liveLimitMiBReader(&msbtest.MockSandbox{MetricsErr: errors.New("metrics down")})(
+		context.Background(),
+	); known {
+		t.Error("failed metrics read reported a known limit")
+	}
+	if _, known := liveLimitMiBReader(&msbtest.MockSandbox{})(
+		context.Background(),
+	); known {
+		t.Error("nil metrics reported a known limit")
+	}
+	limitMiB, known := liveLimitMiBReader(&msbtest.MockSandbox{MetricsResult: &msb.Metrics{
+		MemoryLimitBytes: uint64(6000) << 20,
+	}})(context.Background())
+	if !known || limitMiB != 6000 {
+		t.Errorf("live limit = (%d, %v), want the 6000 MiB read", limitMiB, known)
+	}
+	limitMiB, known = liveLimitMiBReader(&msbtest.MockSandbox{MetricsResult: &msb.Metrics{
+		MemoryLimitBytes: (uint64(math.MaxUint32) + 1) << 20,
+	}})(context.Background())
+	if !known || limitMiB != math.MaxUint32 {
+		t.Errorf("saturated live limit = (%d, %v), want (MaxUint32, true)", limitMiB, known)
 	}
 }

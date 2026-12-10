@@ -322,7 +322,7 @@ func detectAndOfferMemoryRaise(
 			AutogrowEnabled:    opts.MemoryAutogrowEnabled,
 			AutogrowMaxMiB:     memoryAutogrowMaxMiB(opts),
 		},
-		false, opts, paths, ui,
+		false, false, opts, paths, ui,
 	)
 	return raised, enabled, ceiling
 }

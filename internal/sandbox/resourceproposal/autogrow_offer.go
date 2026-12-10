@@ -1,11 +1,13 @@
 package resourceproposal
 
 import (
+	"cmp"
 	"crypto/sha256"
 	"fmt"
 	"math"
 	"path/filepath"
 
+	"github.com/inoio/agents-sandbox/internal/configdecode"
 	"github.com/inoio/agents-sandbox/internal/configpaths"
 	"github.com/inoio/agents-sandbox/internal/hostlock"
 	"github.com/inoio/agents-sandbox/internal/sandbox/autogrow"
@@ -81,9 +83,10 @@ func explicitAutogrowMaxMiB(opts options.RunOptions) uint32 {
 // at that ceiling, validating a new value above both the current ceiling and the
 // live memory limit (liveCurrentMiB: a ceiling below the live limit cannot help),
 // and at or below the VM's boot maximum (bootMaxMiB), which is what caps the
-// ceiling, and persists it. It returns the persisted ceiling
-// setting, or "", and whether the user answered the offer (accept or decline),
-// so the caller can advance the recorded hit; a prompt failure or a
+// ceiling, and persists it. It returns the effective ceiling setting, whether
+// this call wrote it, and whether the user answered the offer (accept or
+// decline), so the caller can advance the recorded hit and distinguish a value
+// another client saved from one this prompt persisted. A prompt failure or a
 // non-interactive run leaves it unanswered. When even the boot maximum cannot
 // exceed the live limit, it explains that raising the ceiling cannot help
 // instead of writing a useless value. Raising memory instead could not help
@@ -96,10 +99,10 @@ func offerCeilingRaise(
 	opts options.RunOptions,
 	paths configpaths.ConfigPaths,
 	ui termio.UI,
-) (string, bool) {
+) (string, bool, bool) {
 	if !ui.IsInteractive() {
 		ui.Verbosef("not offering an auto-grow ceiling raise non-interactively")
-		return "", false
+		return "", false, false
 	}
 	slug := configSlug(opts, k)
 	raiseFromMiB := max(currentCeilingMiB, liveCurrentMiB)
@@ -111,7 +114,7 @@ func offerCeilingRaise(
 			formatMiB(liveCurrentMiB), autogrowMaxKey, formatMiB(currentCeilingMiB),
 			formatMiB(bootMaxMiB), autogrowMaxKey,
 		)
-		return "", true
+		return "", false, true
 	}
 	suggestion := Suggestion{
 		CurrentMiB:  raiseFromMiB,
@@ -124,14 +127,14 @@ func offerCeilingRaise(
 			"The config already holds an auto-grow ceiling of %s; not offering a raise.",
 			formatMiB(configuredMiB),
 		)
-		return "", true
+		return memorySetting(configuredMiB), false, true
 	}
 	if shadow, shadowed := ShadowSource(autogrowMaxKey, false); shadowed {
 		ui.Warnf(
 			"The sandbox hit its auto-grow ceiling. %s is set by %s, so raise it there (for example to %s).",
 			autogrowMaxKey, shadow, formatMiB(suggestion.ProposedMiB),
 		)
-		return "", true
+		return "", false, true
 	}
 	newMiB, accepted, err := askRaise(ui, raiseOffer{
 		question:   "The sandbox hit the memory auto-grow ceiling. Raise the auto-grow ceiling?",
@@ -141,10 +144,10 @@ func offerCeilingRaise(
 	})
 	if err != nil {
 		ui.Verbosef("auto-grow ceiling raise prompt failed: %v", err)
-		return "", false
+		return "", false, false
 	}
 	if !accepted {
-		return "", true
+		return "", false, true
 	}
 	dir, effectiveMiB, wrote, persistErr := persistRaiseUnlessHigher(
 		paths, slug, k.Slug, autogrowMaxKey, memorySetting(newMiB), newMiB, false,
@@ -152,15 +155,16 @@ func offerCeilingRaise(
 	)
 	if persistErr != nil {
 		ui.Warnf("could not persist the raised auto-grow ceiling: %v", persistErr)
-		return "", true
+		return "", false, true
 	}
 	if !wrote {
 		// Another client already saved an equal or higher ceiling while the
-		// prompt was open; this run supervises against the effective value.
-		return memorySetting(effectiveMiB), true
+		// prompt was open; this run supervises against the effective value but
+		// must not report a write it did not make.
+		return memorySetting(effectiveMiB), false, true
 	}
 	ui.Infof("Set the auto-grow ceiling to %s in the config in %s.", formatMiB(effectiveMiB), dir)
-	return memorySetting(effectiveMiB), true
+	return memorySetting(effectiveMiB), true, true
 }
 
 // configuredAutogrowMaxMiB returns the auto-grow ceiling the highest-precedence
@@ -339,15 +343,31 @@ func acquireSettingLock(paths configpaths.ConfigPaths, configDir string) (func()
 	return hostlock.AcquireExclusive(filepath.Join(lockDir, settingLockDirName), lockNameFor(configDir))
 }
 
-// lockNameFor names the lock file after the config directory's absolute path, so
-// two processes agree on it however each spelled the path. A path that cannot be
-// made absolute falls back to its cleaned form rather than failing the write.
+// lockNameFor names the lock file after the document the write replaces: the
+// resolved config file target when one exists, so two directories whose
+// config.yaml links point at the same file share a lock. Without a file it
+// names the directory's absolute path, falling back to its cleaned form when the
+// path cannot be made absolute.
 func lockNameFor(configDir string) string {
 	namePath := filepath.Clean(configDir)
-	if absoluteDir, err := filepath.Abs(configDir); err == nil {
+	if target, resolved := resolvedSettingTarget(configDir); resolved {
+		namePath = target
+	} else if absoluteDir, err := filepath.Abs(configDir); err == nil {
 		namePath = absoluteDir
 	}
 	return fmt.Sprintf("%x.lock", sha256.Sum256([]byte(namePath)))
+}
+
+// resolvedSettingTarget returns the file the writer would replace in configDir,
+// with links resolved, and whether it exists.
+func resolvedSettingTarget(configDir string) (string, bool) {
+	path, _, found, err := configdecode.FindFile(configDir)
+	if err != nil || !found {
+		return "", false
+	}
+	resolved, _ := filepath.EvalSymlinks(path)
+	absolute, _ := filepath.Abs(cmp.Or(resolved, path))
+	return cmp.Or(absolute, filepath.Clean(path)), true
 }
 
 // configuredMemoryMiB returns the memory size the highest-precedence config file

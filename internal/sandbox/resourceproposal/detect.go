@@ -53,7 +53,9 @@ type MemoryLimits struct {
 // marker (nil for none); the re-arm path rewrites only this function's local
 // copy, never the caller's struct. witnessedHeadroomTrip reports a
 // trip the caller already observed in-session so a headroom offer still fires
-// when the fresh metrics read has recovered. limits bounds the offer. It returns
+// when the fresh metrics read has recovered. oomOnly restricts the offer to an
+// OOM kill for a caller with no witnessed headroom (the end-of-serve scan).
+// limits bounds the offer. It returns
 // the memory setting it persisted (e.g. "8192M"), or "", whether the offer
 // path persisted any raise, whether the user accepted the enable-auto-grow
 // offer, and the memory-autogrow.max setting a ceiling raise persisted, or "".
@@ -81,6 +83,7 @@ func DetectAndOfferMemoryRaise(
 	marker *state.ResourcePressureState,
 	limits MemoryLimits,
 	witnessedHeadroomTrip bool,
+	oomOnly bool,
 	opts options.RunOptions,
 	paths configpaths.ConfigPaths,
 	ui termio.UI,
@@ -134,7 +137,7 @@ func DetectAndOfferMemoryRaise(
 
 	marker = reArmAnsweredHeadroom(k, marker, metrics, threshold, ui)
 
-	hit, hitAt, offer := selectOfferHit(marker, oomFound, oomAt, oomSignal, headroomTripped, headroomSignal)
+	hit, hitAt, offer := selectOfferHit(marker, oomFound, oomAt, oomSignal, headroomTripped, headroomSignal, oomOnly)
 	if !offer {
 		ui.Verbosef(
 			"no memory-raise offer: oomFound=%v metricsTripped=%v headroomTripped=%v marker=%+v",
@@ -164,8 +167,11 @@ func DetectAndOfferMemoryRaise(
 }
 
 // selectOfferHit applies the anti-nag rules to the signals and the recorded
-// marker, returning the hit to offer and whether one is due. It modifies
-// nothing.
+// marker, returning the hit to offer and whether one is due. oomOnly restricts
+// the offer to a logged or recorded OOM kill: the end-of-serve scan has no
+// witnessed headroom trip, so a saved headroom marker another client left must
+// not make the serve prompt a repair for pressure it never observed. It
+// modifies nothing.
 func selectOfferHit(
 	marker *state.ResourcePressureState,
 	oomFound bool,
@@ -173,18 +179,24 @@ func selectOfferHit(
 	oomSignal pressure.Signal,
 	headroomTripped bool,
 	headroomSignal pressure.Signal,
+	oomOnly bool,
 ) (pressure.Signal, time.Time, bool) {
-	switch {
-	case oomFound && oomNeedsOffer(marker, oomAt):
+	if oomFound && oomNeedsOffer(marker, oomAt) {
 		return oomSignal, oomAt, true
-	case !oomFound && unansweredOOM(marker):
+	}
+	if !oomFound && unansweredOOM(marker) {
 		// The recorded kill was never answered, but its log line has left the
 		// tail (or the VM was recreated). Offer it from the marker so a
 		// non-interactive run's promise is kept (specs/resources/resource-limit-proposal.md).
 		return markerSignal(pressure.EvidenceOOMLog, marker), marker.OOMSeenAt, true
-	case headroomTripped && headroomNeedsOffer(marker):
+	}
+	if oomOnly {
+		return pressure.Signal{}, time.Time{}, false
+	}
+	if headroomTripped && headroomNeedsOffer(marker) {
 		return headroomSignal, headroomSeenAt(marker, time.Now()), true
-	case unansweredHeadroom(marker):
+	}
+	if unansweredHeadroom(marker) {
 		// The recorded headroom condition was never answered, but the fresh
 		// metrics read has recovered. Offer it from the marker so a
 		// non-interactive run's promise is kept.
@@ -267,6 +279,50 @@ func reArmAnsweredHeadroom(
 // declined, unanswered, shadowed, or failed offer reports persisted false. A
 // prompt or persist failure is logged, never returned, so detection stays
 // best-effort.
+// presentCeilingHit decides the offer when the live limit is at the auto-grow
+// ceiling. It reports handled=true when no normal memory offer should follow:
+// either the hit was explained (an unmovable boot-maximum ceiling) or a ceiling
+// value was written or found. A derived ceiling falls through because raising
+// memory lifts it, and an explicit ceiling that cannot move the live limit also
+// falls through to the recreate-based memory offer.
+func presentCeilingHit(
+	k state.Key,
+	hitAt time.Time,
+	limits MemoryLimits,
+	currentMiB, ceilingMiB uint32,
+	source autogrow.CeilingSource,
+	opts options.RunOptions,
+	paths configpaths.ConfigPaths,
+	ui termio.UI,
+) (bool, string, bool) {
+	if source == autogrow.CeilingBootMax {
+		if limits.BootMaxMiB > currentMiB {
+			return false, "", false
+		}
+		ui.Warnf(
+			"The sandbox hit its memory limit, which is both the auto-grow ceiling and the VM's boot maximum %s; no config change can raise it, so free host memory or reduce the workload.",
+			formatMiB(limits.AutogrowBootMaxMiB),
+		)
+		markResourcePressureOfferedBestEffort(k, hitAt, ui)
+		return true, "", false
+	}
+	if source == autogrow.CeilingExplicit {
+		setting, wrote, answered := offerCeilingRaise(
+			k, ceilingMiB, limits.AutogrowBootMaxMiB, currentMiB, opts, paths, ui,
+		)
+		if answered {
+			markResourcePressureOfferedBestEffort(k, hitAt, ui)
+		}
+		if setting != "" {
+			return true, setting, wrote
+		}
+		return !answered, "", false
+	}
+	// A derived ceiling moves with memory, so the normal memory offer below
+	// lifts it.
+	return false, "", false
+}
+
 func presentMemoryRaise(
 	hit pressure.Signal,
 	hitAt time.Time,
@@ -296,30 +352,10 @@ func presentMemoryRaise(
 		limits.AutogrowBootMaxMiB, appliedMiB, limits.AutogrowMaxMiB,
 	)
 	if limits.AutogrowEnabled && ceilingMiB > 0 && currentMiB >= ceilingMiB {
-		switch ceilingSource {
-		case autogrow.CeilingBootMax:
-			// The live ceiling cannot move, but a raise above the offer cap
-			// recreates the VM with the host's current maximum. Explain only
-			// when even that cannot lift the limit.
-			if limits.BootMaxMiB <= currentMiB {
-				ui.Warnf(
-					"The sandbox hit its memory limit, which is both the auto-grow ceiling and the VM's boot maximum %s; no config change can raise it, so free host memory or reduce the workload.",
-					formatMiB(limits.AutogrowBootMaxMiB),
-				)
-				markResourcePressureOfferedBestEffort(k, hitAt, ui)
-				return "", false, false, ""
-			}
-		case autogrow.CeilingExplicit:
-			ceilingSetting, answered := offerCeilingRaise(
-				k, ceilingMiB, limits.AutogrowBootMaxMiB, currentMiB, opts, paths, ui,
-			)
-			if answered {
-				markResourcePressureOfferedBestEffort(k, hitAt, ui)
-			}
-			return "", ceilingSetting != "", false, ceilingSetting
-		case autogrow.CeilingDerived:
-			// Raising memory lifts the derived ceiling, so the normal offer below
-			// applies.
+		if handled, setting, wrote := presentCeilingHit(
+			k, hitAt, limits, currentMiB, ceilingMiB, ceilingSource, opts, paths, ui,
+		); handled {
+			return "", wrote, false, setting
 		}
 	}
 	suggestion := Suggestion{

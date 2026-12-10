@@ -165,6 +165,9 @@ func formatMiB(mib uint32) string {
 // project config also extends the checkout's project config approval by the
 // key, so the next run does not ask about the launcher's own change; when the
 // approval cannot be recorded, nothing is written.
+// PersistSetting writes key=value to the config directory that owns key,
+// resolving the owner and taking the config write lock first so two launcher
+// processes cannot replace the same document from stale copies.
 func PersistSetting(
 	paths configpaths.ConfigPaths,
 	slug, checkoutSlug, key string,
@@ -175,6 +178,11 @@ func PersistSetting(
 	if err != nil {
 		return "", err
 	}
+	release, err := acquireSettingLock(paths, dir)
+	if err != nil {
+		return "", err
+	}
+	defer release()
 	return persistSettingInDir(dir, paths, checkoutSlug, key, value, setByFlag)
 }
 

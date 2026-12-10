@@ -440,7 +440,8 @@ func TestEvaluateRejectsSampleOlderThanConfirmedGrowth(t *testing.T) {
 // TestEvaluateKeepsSupervisingWhenAnotherClientReachedTheTarget pins the
 // non-terminal concurrent raise: when the apply fails but the newest sample
 // already shows the attempted target live, another client grew the VM, so the
-// observed step is recorded and supervision continues from that limit.
+// basis advances and supervision continues without counting that change as this
+// supervisor's growth.
 func TestEvaluateKeepsSupervisingWhenAnotherClientReachedTheTarget(t *testing.T) {
 	resizer := newRecordingResizer()
 	supervisor := &Supervisor{
@@ -465,10 +466,8 @@ func TestEvaluateKeepsSupervisingWhenAnotherClientReachedTheTarget(t *testing.T)
 	if supervisor.outcome.Err != nil {
 		t.Errorf("Err = %v; want nil when another client reached the target", supervisor.outcome.Err)
 	}
-	if len(supervisor.outcome.Steps) != 1 ||
-		supervisor.outcome.Steps[0] != (Step{FromMiB: 4096, ToMiB: 4301}) ||
-		supervisor.outcome.GrownToMiB != 4301 {
-		t.Errorf("outcome = %+v; want the observed 4096 -> 4301 step recorded", supervisor.outcome)
+	if len(supervisor.outcome.Steps) != 0 || supervisor.outcome.GrownToMiB != 0 {
+		t.Errorf("outcome = %+v; want no step counted for another client's growth", supervisor.outcome)
 	}
 	if supervisor.currentMiB != 4301 {
 		t.Errorf("currentMiB = %d; want the basis advanced to the live 4301 MiB", supervisor.currentMiB)
@@ -481,9 +480,9 @@ func TestEvaluateKeepsSupervisingWhenAnotherClientReachedTheTarget(t *testing.T)
 	if calls := resizer.recorded(); len(calls) != 2 || calls[1].MemoryMiB != 4517 {
 		t.Fatalf("modify calls = %+v; want a later 4517 MiB growth after the concurrent raise", calls)
 	}
-	if len(supervisor.outcome.Steps) != 2 ||
-		supervisor.outcome.Steps[1] != (Step{FromMiB: 4301, ToMiB: 4517}) {
-		t.Errorf("steps = %+v; want a second 4301 -> 4517 step", supervisor.outcome.Steps)
+	if len(supervisor.outcome.Steps) != 1 ||
+		supervisor.outcome.Steps[0] != (Step{FromMiB: 4301, ToMiB: 4517}) {
+		t.Errorf("steps = %+v; want the one 4301 -> 4517 step this supervisor applied", supervisor.outcome.Steps)
 	}
 }
 
@@ -703,5 +702,102 @@ func TestBytesToMiBSaturates(t *testing.T) {
 	aboveMaxMiB := (uint64(math.MaxUint32) + 1) << 20
 	if got := bytesToMiB(aboveMaxMiB); got != math.MaxUint32 {
 		t.Errorf("bytesToMiB(%d) = %d; want the saturated %d", aboveMaxMiB, got, uint32(math.MaxUint32))
+	}
+}
+
+// TestEvaluateSkipsAStepBelowAnotherClientsLiveLimit pins the grow-only guard:
+// the supervisor rereads the live limit immediately before the change, so a
+// target derived from a sample another client has already overtaken is skipped
+// instead of submitted as an absolute shrink. The basis advances to the live
+// limit and nothing is counted as this supervisor's growth.
+func TestEvaluateSkipsAStepBelowAnotherClientsLiveLimit(t *testing.T) {
+	resizer := newRecordingResizer()
+	supervisor := &Supervisor{
+		resizer:    resizer,
+		cfg:        Config{CeilingMiB: 8192},
+		ctx:        context.Background(),
+		latest:     tripMetrics(),
+		currentMiB: 4096,
+	}
+	supervisor.cfg.LiveLimitMiB = func(context.Context) (uint32, bool) { return 6000, true }
+
+	if stop := supervisor.evaluate(); stop {
+		t.Error("evaluate stopped although another client already raised the live limit")
+	}
+	if calls := resizer.recorded(); len(calls) != 0 {
+		t.Fatalf("modify calls = %+v; want none when the target is below the live limit", calls)
+	}
+	if len(supervisor.outcome.Steps) != 0 || supervisor.outcome.GrownToMiB != 0 {
+		t.Errorf("outcome = %+v; want no growth counted for the skipped step", supervisor.outcome)
+	}
+	if supervisor.currentMiB != 6000 {
+		t.Errorf("currentMiB = %d; want the basis advanced to the fresh 6000 MiB limit", supervisor.currentMiB)
+	}
+}
+
+// TestEvaluateGrowsAboveTheFreshLiveLimit pins the other side of the guard: a
+// target above the freshly read limit still applies, so the check only blocks a
+// shrink.
+func TestEvaluateGrowsAboveTheFreshLiveLimit(t *testing.T) {
+	resizer := newRecordingResizer()
+	supervisor := &Supervisor{
+		resizer:    resizer,
+		cfg:        Config{CeilingMiB: 8192},
+		ctx:        context.Background(),
+		latest:     tripMetrics(),
+		currentMiB: 4096,
+	}
+	supervisor.cfg.LiveLimitMiB = func(context.Context) (uint32, bool) { return 4096, true }
+
+	if stop := supervisor.evaluate(); stop {
+		t.Error("evaluate stopped on a fresh pressured sample")
+	}
+	calls := resizer.recorded()
+	if len(calls) != 1 || calls[0].MemoryMiB != 4301 {
+		t.Fatalf("modify calls = %+v; want one 4301 MiB growth above the live limit", calls)
+	}
+}
+
+// TestEvaluateGrowsWhenTheFreshLimitIsUnknown pins the best-effort guard: a
+// failed or unknown live-limit read does not block a step the sample justified.
+func TestEvaluateGrowsWhenTheFreshLimitIsUnknown(t *testing.T) {
+	for name, read := range map[string]func(context.Context) (uint32, bool){
+		"unknown": func(context.Context) (uint32, bool) { return 0, false },
+		"zero":    func(context.Context) (uint32, bool) { return 0, true },
+	} {
+		t.Run(name, func(t *testing.T) {
+			resizer := newRecordingResizer()
+			supervisor := &Supervisor{
+				resizer:    resizer,
+				cfg:        Config{CeilingMiB: 8192, LiveLimitMiB: read},
+				ctx:        context.Background(),
+				latest:     tripMetrics(),
+				currentMiB: 4096,
+			}
+
+			if stop := supervisor.evaluate(); stop {
+				t.Error("evaluate stopped on a fresh pressured sample")
+			}
+			if calls := resizer.recorded(); len(calls) != 1 || calls[0].MemoryMiB != 4301 {
+				t.Fatalf("modify calls = %+v; want the growth the sample justified", calls)
+			}
+		})
+	}
+}
+
+// TestAdoptLiveLimitIgnoresAnOlderLimitAndAStoppedSupervisor pins the no-op
+// paths of the observed-basis update: a limit at or below the basis changes
+// nothing, and a stopped supervisor never moves its recorded basis.
+func TestAdoptLiveLimitIgnoresAnOlderLimitAndAStoppedSupervisor(t *testing.T) {
+	supervisor := &Supervisor{currentMiB: 4301}
+	supervisor.adoptLiveLimit(4096)
+	if supervisor.currentMiB != 4301 {
+		t.Errorf("currentMiB = %d; want the lower limit ignored", supervisor.currentMiB)
+	}
+
+	stopped := &Supervisor{currentMiB: 4096, stopped: true}
+	stopped.adoptLiveLimit(6000)
+	if stopped.currentMiB != 4096 {
+		t.Errorf("currentMiB = %d; want no update after stop", stopped.currentMiB)
 	}
 }

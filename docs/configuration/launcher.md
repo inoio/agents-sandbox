@@ -344,7 +344,8 @@ is not applied. Growth also skips a step when it knows the host lacks room for i
 metrics are unavailable.
 
 That host-room check is best-effort. The launcher reads the host's available memory on Linux; where it is unknown, as
-on macOS, it skips the check and may still grow, so the VM's boot maximum is the only ceiling then.
+on macOS, it skips the check and may still grow. The configured or derived ceiling still applies then, capped at the
+VM's boot maximum.
 
 After a session that grew memory, the launcher offers to make the raise permanent, which writes `memory`; declining
 leaves the launcher config unchanged. It skips the offer after an interrupted attach, and when an out-of-memory repair

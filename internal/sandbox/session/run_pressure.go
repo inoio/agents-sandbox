@@ -2,6 +2,7 @@ package session
 
 import (
 	"context"
+	"math"
 	"time"
 
 	"github.com/inoio/agents-sandbox/internal/configpaths"
@@ -42,6 +43,7 @@ func offerMemoryRaiseAfterAttach(
 	sb msb.SandboxObserver,
 	summary pressureSummary,
 	offerBootMaxMiB, liveBootMaxMiB uint32,
+	oomOnly bool,
 	opts options.RunOptions,
 	ui termio.UI,
 ) (string, bool) {
@@ -66,7 +68,7 @@ func offerMemoryRaiseAfterAttach(
 			AutogrowEnabled:    opts.MemoryAutogrowEnabled,
 			AutogrowMaxMiB:     autogrowMaxMiB(opts),
 		},
-		summary.Tripped, opts, configpaths.Get(), ui,
+		summary.Tripped, oomOnly, opts, configpaths.Get(), ui,
 	)
 	if raised != "" {
 		ui.Infof("The raised memory limit applies on your next run.")
@@ -79,7 +81,7 @@ func offerMemoryRaiseAfterAttach(
 // memory is the plan's limit, so an unset memory resolves the launcher's
 // default rather than zero (a zero basis would resolve a zero ceiling and
 // silently disable growth).
-func supervisorConfig(opts options.RunOptions, bootMaxMiB uint32) autogrow.Config {
+func supervisorConfig(opts options.RunOptions, bootMaxMiB uint32, observer msb.SandboxObserver) autogrow.Config {
 	if !opts.MemoryAutogrowEnabled {
 		return autogrow.Config{}
 	}
@@ -88,6 +90,24 @@ func supervisorConfig(opts options.RunOptions, bootMaxMiB uint32) autogrow.Confi
 	return autogrow.Config{
 		CeilingMiB:       ceilingMiB,
 		HostAvailableMiB: hostAvailableMemoryMiB,
+		LiveLimitMiB:     liveLimitMiBReader(observer),
+	}
+}
+
+// liveLimitMiBReader reads the VM's current memory limit for the grow-only
+// guard. The supervisor calls it immediately before a live change, so a limit
+// another client raised cannot be overwritten with a lower absolute target.
+func liveLimitMiBReader(observer msb.SandboxObserver) func(context.Context) (uint32, bool) {
+	return func(ctx context.Context) (uint32, bool) {
+		metrics, err := observer.Metrics(ctx)
+		if err != nil || metrics == nil {
+			return 0, false
+		}
+		limitMiB := metrics.MemoryLimitBytes >> 20
+		if limitMiB > math.MaxUint32 {
+			return math.MaxUint32, true
+		}
+		return uint32(limitMiB), true
 	}
 }
 

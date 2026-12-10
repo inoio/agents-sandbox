@@ -205,9 +205,15 @@ offered for permanence; the next launch's config read sees the recorded value.
 
 **Several clients.** One VM can have several attached clients, and each session runs its own
 supervisor; there is no cross-client lease. Two supervisors issuing the same step target is
-idempotent, and a conflicting or rejected modify stops that supervisor like any other
-non-applied state. The make-permanent write re-reads the configured memory first and skips when
-it is already at or above the target, so a slower client cannot overwrite a higher value.
+idempotent. Because the runtime admits a live decrease when the guest can release the memory, the
+supervisor rereads the live limit immediately before the modify and skips the step when the target
+no longer exceeds it, so another client's growth is never overwritten with a lower absolute
+target. A failed modify does not end supervision when the newest sample already shows the live
+limit at or above the attempted target: that other client's limit becomes the new basis and
+supervision continues, but it is not recorded in `Steps` or `GrownToMiB`, since only a resize this
+supervisor confirmed applied counts as its own growth. The make-permanent write re-reads the
+configured memory first and skips when it is already at or above the target, so a slower client
+cannot overwrite a higher value.
 
 ### 5. Host budget
 
@@ -226,7 +232,8 @@ which is a resident launcher process (`runServeOnly` blocks on its context and h
 keeper). The serve-only path starts the watcher and the supervisor and, when it exits, stops them
 and runs the same memory OOM log scan and enable offer as the attach's post-session stage, plus
 the make-permanent offer. It does not run the headroom (witnessed-trip) offer, because it has no
-abnormal-end classification, and it does not run the disk probe. Not covered: a serve the
+abnormal-end classification, and its scan is OOM-only: a saved unanswered headroom hit another
+client recorded is not offered. It does not run the disk probe. Not covered: a serve the
 launcher does not hold.
 
 The supervisor starts with the pressure watcher and stops with it, inside the attach or
@@ -260,7 +267,10 @@ The headroom (witnessed-trip) offer stays attach-only. The offers:
   the offer names the limit and writes the raised `memory-autogrow.max` instead, validated above
   the greater of the current ceiling and the live limit and at or below the boot maximum. When the
   boot maximum cannot exceed that bound — the explicit ceiling is at it, or the live VM already
-  runs at it — the offer explains that raising the key cannot help.
+  runs at it — the offer explains the ceiling cannot move and falls through to the recreate-based
+  memory raise when the host cap allows one. A higher ceiling another client already saved is
+  returned as this run's effective ceiling but not reported as this prompt's write, so an
+  unpersisted memory growth still gets the make-permanent offer.
 - **No hit, but the supervisor grew**: after any non-interrupted attach end (clean or abnormal,
   like the disk probe) or a serve-only exit, offer "make this raise permanent?" with the highest
   confirmed target. This is the same decision the repair offer makes after an OOM, applied to a
