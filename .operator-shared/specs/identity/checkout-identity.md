@@ -368,20 +368,47 @@ the marker; neither runs for `stop`/`kill`/`build`, picking up the marker is bes
 (`commitHomeVolumePlan` warns when its state write fails), and whoever made the legacy VM disappear
 (`stop --remove`, a kill, prune) leaves the marker as the volume's only reference. Once the legacy VM
 is gone and no legacy state file remains, the guard trigger does not fire either: the checkout-state
-arm is only a pass-through to the legacy source loop, and the loop finds nothing, so `run`/`shell`
-do not fail closed on such a state either. Nor does prune trigger adoption (it cannot recover: it
-lacks the checkout context), and a command that is not one of the entry points (the `config …`
-commands, `list`) does not either. So until the marker is resolved, the reference guard — not
-adoption, and not the guard's error — is what keeps the volume; the `run`/`shell` that recovers it do
-so through `ResolveHomeVolume`. The marker recovery and the reference guard
-(`HomeVolumeReferences`; the pending-volume cases in `pruning/volumes.go` and `pruning/purge.go`;
-`volumeOp`'s source) stay until every pending marker is resolved, and the guard-only release must
-resolve the marker rather than delete its reads — either by folding `recovered_home_volume` into
-`home_volume` (clearing it, as `ResolveHomeVolume` does) in the guard-only release's own pass, or by
-migrating pending markers in the same independent pass that migrates config directories. Removing
-the reads without resolving the marker lets
+arm is only a pass-through to the legacy source loop, and the loop finds nothing. While a legacy
+source does remain, the marker keeps that arm open (`legacyAdoptionPending` treats a non-empty marker
+as unmigrated), and `run`/`shell` fail closed on the stepping-stone error. Nor does prune trigger
+adoption (it cannot recover: it lacks the checkout context), and a command that is not one of the
+entry points (the `config …` commands, `list`) does not trigger it either. So until the marker is
+resolved, the reference guard — not adoption, and not the guard's error — is what keeps the volume;
+the `run`/`shell` that recovers it do so through `ResolveHomeVolume`. The marker recovery and the
+reference guard (`HomeVolumeReferences`; the pending-volume cases in `pruning/volumes.go` and
+`pruning/purge.go`; `volumeOp`'s source) stay until every pending marker is resolved, and the
+guard-only release must resolve the marker rather than delete its reads — either by folding
+`recovered_home_volume` into `home_volume` (clearing it, as `ResolveHomeVolume` does) in the
+guard-only release's own pass, or by migrating pending markers in the same independent pass that
+migrates config directories. Removing the reads without resolving the marker lets
 the next run mint `HomeVolumeName(k)` and leave the saved home unreferenced: prune then reclaims it,
 and the volume command API reports the checkout as having no home volume.
+
+**Both marker-resolution options are conditional on a finished teardown.** Clearing the marker is what
+the guard trigger reads as "this checkout is settled", so a clear or a fold that runs while a legacy
+source survives settles a checkout that was never migrated: a legacy VM destroy that failed leaves the
+marker set and the VM running, and once the marker is empty the trigger stops probing the VM, so the
+stepping-stone error never fires and the legacy VM and state stay in place silently. `ResolveHomeVolume`
+is only safe because `run`/`shell` reach it through the trigger, which fails closed first. A pass that
+runs outside that trigger (the guard-only release's own, or the independent pass) must therefore, for
+each checkout it would clear or fold, first confirm two things:
+
+- no legacy state file remains under any of the checkout's legacy slugs (each `state.ReadState` of
+  `state.Key{Slug: legacySlug, Agent: agentName}` reports `state.ErrStateNotFound`; any other read error
+  withholds the resolution);
+- no live legacy project VM remains for any of them (`ProjectVMHomeVolume` reports not-exists for each
+  `state.Key{Slug: legacySlug, Agent: agentName}`; a lookup error withholds it).
+
+Until both hold, the pass keeps the marker and the guard trigger active — it leaves
+`recovered_home_volume` in place, which is what keeps the checkout-state arm letting the source loop
+reach the surviving legacy VM or state file — and keeps reporting the legacy identity as pending
+rather than settling the checkout. Only then does it fold the marker into `home_volume` and clear it.
+The same condition binds the fold: folding is the same settlement, written as
+`home_volume: <marked volume>` with the marker dropped, so it too may run only once neither source
+remains. (The code's current clear path is `ResolveHomeVolume`'s recovery commit and
+malformed or unreadable entries (such as `commitHomeVolumePlan`'s best-effort state write), neither of
+which checks for a surviving legacy source; their safety rests on the `run`/`shell` trigger failing
+closed before them, not on a check of their own.)
 
 Step 1 removes the migration but keeps detection; step 2 drops the marker's read side and the rest,
 subject to the two conditions above. Together they delete:
