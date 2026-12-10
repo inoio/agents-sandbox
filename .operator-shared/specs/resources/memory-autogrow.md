@@ -18,8 +18,10 @@ live memory target during the session, with lead time and hysteresis, so the gue
 before it kills the work. It is the policy counterpart to the tracked convergence evidence
 (#917); the repair proposal remains the fallback when the supervisor cannot act.
 
-The supervisor is **grow-only** and **live**: it changes the guest's `MemTotal`, never a saved
-launcher config value. Persisting a grown value is a separate, explicit answer after the session.
+Each supervisor is **grow-only in the changes it submits** and **live**: it changes the guest's
+`MemTotal`, never a saved launcher config value, and never submits a lower target. Another client,
+or the next launch's reconcile, can still lower the live limit (§4, §8). Persisting a grown value
+is a separate, explicit answer after the session.
 
 ## Goals
 
@@ -198,8 +200,8 @@ does not promise to prevent every kill, and the repair path covers the remainder
 
 **Teardown.** The supervisor stops with the watcher. A stop cancels the supervisor's context; a
 step still in flight is recorded as `unconfirmed`, never as grown, and teardown blocks for at most
-`metricsStreamStopTimeout` (the existing stream stop bound), not the convergence timeout. A step
-that confirms within that bound is included. One that does not may still have applied — a modify
+the supervisor's `stopTimeout`, not the convergence timeout. A step that confirms within that bound
+is included. One that does not may still have applied — a modify
 is not withdrawn by canceling the wait — but it is not claimed, not reported as grown, and not
 offered for permanence; the next launch's config read sees the recorded value.
 
@@ -207,16 +209,17 @@ offered for permanence; the next launch's config read sees the recorded value.
 supervisor; there is no cross-client lease. Two supervisors issuing the same step target is
 idempotent. Because the runtime admits a live decrease when the guest can release the memory, the
 supervisor confirms the basis before the modify: it rereads the live limit immediately before the
-change and skips the step when the reread is unknown, does not equal the sampled limit, or shows
-the target no longer exceeds it. A limit that moved is adopted as the new basis (a higher one
-immediately, a lower one once the samples agree), and the next coherent sample recomputes the
-target and the host check. The reread and the modify are not atomic and the runtime has no
-conditional modify, so a growth another client applies between the reread and the modify can still
-be replaced by a lower absolute target; the remaining window is the time between the two calls, not
-the sample interval. A failed modify does not end supervision when the newest sample already shows
-the live limit at or above the attempted target: that other client's limit becomes the new basis
-and supervision continues, but it is not recorded in `Steps` or `GrownToMiB`, since only a resize
-this supervisor confirmed applied counts as its own growth. The make-permanent write re-reads the
+change and skips the step when the reread is unknown or does not equal the sampled limit. A higher
+reread is adopted as the new basis immediately, and a lower one once the samples agree; either way
+the next coherent sample recomputes the target and the host check. An unknown reread is reported
+after the session as a skipped step, so a run that never grows does not look healthy. The reread
+and the modify are not atomic and the runtime has no conditional modify, so a growth another client
+applies between the reread and the modify can still be replaced by a lower absolute target; the
+remaining window is the time between the two calls, not the sample interval. A failed modify does
+not end supervision when the newest sample, or a fresh reread after the failure, already shows the
+live limit at or above the attempted target: that other client's limit becomes the new basis and
+supervision continues, but it is not recorded in `Steps` or `GrownToMiB`, since only a resize this
+supervisor confirmed applied counts as its own growth. The make-permanent write re-reads the
 configured memory first and skips when it is already at or above the target, so a slower client
 cannot overwrite a higher value.
 
@@ -264,8 +267,8 @@ The headroom (witnessed-trip) offer stays attach-only. The offers:
   raise's cap: that raise may suggest the host's current RAM because a recreate would boot with it,
   while the enable offer must not promise growth past the VM's creation-time maximum.
 - **Interrupted or already answered**: an interrupted attach skips the make-permanent offer, and an
-  abnormal-end repair that wrote `memory-autogrow.max` (the explicit-ceiling repair) counts as
-  answered, so neither asks. Such a growth stays unpersisted in both cases.
+  answered explicit-ceiling offer counts as answered whether it wrote `memory-autogrow.max` or was
+  declined, so neither asks. Such a growth stays unpersisted.
 - **OOM at the ceiling**: the ceiling's origin decides the write target. A derived ceiling moves
   with `memory`, so the offer raises `memory` (as the repair offer already does), which lifts the
   ceiling too. An explicit `memory-autogrow.max` is pinned, so raising `memory` would not lift it;
@@ -275,9 +278,10 @@ The headroom (witnessed-trip) offer stays attach-only. The offers:
   runs at it — the offer explains the ceiling cannot move and falls through to the recreate-based
   memory raise when the host cap allows one. Any other answer (decline, shadow explanation, or a
   write that could not be persisted) ends the ceiling offer: raising `memory` alone cannot lift a
-  pinned ceiling, so no second memory prompt follows. A higher ceiling another client already
-  saved is returned as this run's effective ceiling but not reported as this prompt's write, so an
-  unpersisted memory growth still gets the make-permanent offer.
+  pinned ceiling, so neither a second memory prompt nor a make-permanent prompt follows. A higher
+  ceiling another client already saved is returned as this run's effective ceiling but not reported
+  as this prompt's write; it still answers the ceiling question, so the make-permanent prompt stays
+  closed too.
 - **No hit, but the supervisor grew**: after any non-interrupted attach end (clean or abnormal,
   like the disk probe) or a serve-only exit, offer "make this raise permanent?" with the highest
   confirmed target. This is the same decision the repair offer makes after an OOM, applied to a
@@ -332,7 +336,8 @@ final target. The user-facing offers in §7 carry the numbers; there is no separ
 - Unit: the conjunctive predicate (small and large limits, both operands from one basis, unknown
   limit); step math (5 %, minimum, rounding, ceiling clamp); ceiling derivation (derived, explicit,
   boot-max clamp, ceiling at/below live); one-grow-in-flight; stop on each non-applied convergence
-  state; an in-flight step recorded `unconfirmed` at teardown, which waits only the stream bound;
+  state; an in-flight step recorded `unconfirmed` at teardown, which waits only the supervisor's
+  stop bound;
   host-reserve skip and unknown host; no-op when metrics are unavailable or the sandbox is nil.
 - CLI (`cmd/agents-sandbox/cli_*_test.go` style, mocked seams): OOM offer also offers enable and
   computes the ceiling from an accepted raise; an explicit ceiling at its max offers the
