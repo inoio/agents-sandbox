@@ -27,7 +27,7 @@ import (
 const (
 	exhaustructWorkaroundBegin = "# BEGIN trimpath exhaustruct workaround"
 	exhaustructWorkaroundEnd   = "# END trimpath exhaustruct workaround"
-	exhaustructDirectivePrefix = "//exhaustruct:ignore"
+	exhaustructDirectiveStem   = "exhaustruct:"
 )
 
 // exhaustructPattern is one ignore-pattern in the workaround block. The gate
@@ -84,9 +84,9 @@ func TestExhaustructWorkaroundCoversDirectives(t *testing.T) {
 	}
 }
 
-// staleExhaustructStalePattern records why a workaround pattern is stale: a
-// grouped alternative without a directive still names the type, or a pattern
-// matches no directive at all.
+// staleExhaustructPattern records why a workaround pattern is stale: a grouped
+// alternative without a directive still names the type, or a pattern matches no
+// directive at all.
 type staleExhaustructPattern struct {
 	pattern exhaustructPattern
 	reason  string
@@ -225,19 +225,22 @@ func TestExhaustructWorkaroundChecksEachGroupedAlternative(t *testing.T) {
 	const groupedPattern = `^example\.com/mod/pkg\.(Alpha|Beta)$`
 
 	tests := []struct {
-		name      string
-		decls     string
-		wantStale string
+		name       string
+		decls      string
+		wantDirect []string
+		wantStale  []string
 	}{
 		{
 			"both directives present",
 			"//exhaustruct:ignore\ntype Alpha struct{ Field string }\n\n//exhaustruct:ignore\ntype Beta struct{ Field string }\n",
-			"",
+			[]string{"example.com/mod/pkg.Alpha", "example.com/mod/pkg.Beta"},
+			nil,
 		},
 		{
 			"one grouped alternative lost its directive",
 			"//exhaustruct:ignore\ntype Alpha struct{ Field string }\n\ntype Beta struct{ Field string }\n",
-			"example.com/mod/pkg.Beta",
+			[]string{"example.com/mod/pkg.Alpha"},
+			[]string{"still matches example.com/mod/pkg.Beta"},
 		},
 	}
 	for _, test := range tests {
@@ -250,18 +253,74 @@ func TestExhaustructWorkaroundChecksEachGroupedAlternative(t *testing.T) {
 			if err != nil {
 				t.Fatalf("collect directives: %v", err)
 			}
+			var gotDirect []string
+			for _, directive := range directives {
+				gotDirect = append(gotDirect, directive.fqn)
+			}
+			if strings.Join(gotDirect, "\n") != strings.Join(test.wantDirect, "\n") {
+				t.Fatalf("directives = %q, want %q", gotDirect, test.wantDirect)
+			}
 			patterns := []exhaustructPattern{{source: groupedPattern, expr: regexp.MustCompile(groupedPattern)}}
 			var reasons []string
 			for _, stale := range staleExhaustructPatterns(patterns, directives) {
 				reasons = append(reasons, stale.reason)
 			}
-			if !strings.Contains(strings.Join(reasons, "\n"), test.wantStale) {
-				t.Fatalf("stale reasons = %q, want one mentioning %q", reasons, test.wantStale)
+			joined := strings.Join(reasons, "\n")
+			if test.wantStale == nil && len(reasons) != 0 {
+				t.Fatalf("stale reasons = %q, want none", reasons)
+			}
+			if test.wantStale != nil && !strings.Contains(joined, strings.Join(test.wantStale, "\n")) {
+				t.Fatalf("stale reasons = %q, want %q", reasons, test.wantStale)
 			}
 			for _, directive := range directives {
 				if matchingPattern(patterns, directive.fqn) == nil {
 					t.Errorf("directive %s has no matching pattern", directive.fqn)
 				}
+			}
+		})
+	}
+}
+
+// TestExhaustructWorkaroundDoNotChain checks that a directive on its own line
+// below a type reaches only the next declaration: exhaustruct fires a stale
+// suppress warning for a neighbouring declaration it never ignored, so the
+// gate would otherwise report agreement while that warning returns.
+func TestExhaustructWorkaroundDoNotChain(t *testing.T) {
+	t.Parallel()
+	tests := []struct {
+		name  string
+		decls string
+		want  []string
+	}{
+		{
+			"directive above a type and below another",
+			"type Alpha struct{ Field string }\n\n//exhaustruct:ignore\ntype Beta struct{ Field string }\n",
+			[]string{"example.com/mod/pkg.Beta"},
+		},
+		{
+			"directive inline on a grouped spec",
+			"type (\n\tAlpha struct{ Field string }\n\tBeta  struct{ Field string } //exhaustruct:ignore\n)\n",
+			[]string{"example.com/mod/pkg.Beta"},
+		},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			t.Parallel()
+			root := t.TempDir()
+			writeFixtureFile(t, filepath.Join(root, "go.mod"), "module example.com/mod\n\ngo 1.27\n")
+			writeFixtureFile(t, filepath.Join(root, "pkg", "decls.go"), "package pkg\n\n"+test.decls)
+
+			directives, err := collectExhaustructDeclarationDirectives(root)
+			if err != nil {
+				t.Fatalf("collect directives: %v", err)
+			}
+			var got []string
+			for _, directive := range directives {
+				got = append(got, directive.fqn)
+			}
+			sort.Strings(got)
+			if strings.Join(got, "\n") != strings.Join(test.want, "\n") {
+				t.Fatalf("directives = %q, want %q", got, test.want)
 			}
 		})
 	}
@@ -284,6 +343,8 @@ func TestExhaustructPatternTargets(t *testing.T) {
 		{`^example\.com/mod/other\.(Opt$|Gone)$`, nil, false},
 		{`^example\.com/mod/other\.Opt\$`, nil, false},
 		{`^example\.com/mod/other\.(Opt|\d+)$`, nil, false},
+		{`^example\.com/mod/pkg\.Table{1}$`, nil, false},
+		{`^example\.com/mod/pkg\.(Alpha|Table{1})$`, nil, false},
 	}
 	for _, test := range tests {
 		regexp.MustCompile(test.source)
@@ -335,11 +396,14 @@ func TestStaleExhaustructPatterns(t *testing.T) {
 }
 
 // TestCollectExhaustructDeclarationDirectives covers the shapes exhaustruct
-// accepts and rejects. A directive attached to a type declaration (single or
-// grouped, on the decl or the spec) is collected; a directive attached to a
-// composite literal inside a function body and one above a non-type declaration
-// are not, because exhaustruct reads those from the analysed file itself and
-// they need no pattern.
+// accepts and rejects. A directive reaches a type declaration (single or
+// grouped) when it is written on the type's line, inline on the declaration
+// line, or in a comment group directly above it — in either `//` or `/*` form.
+// A directive attached to a composite literal inside a function body and one
+// above a non-type declaration are not collected, because exhaustruct reads
+// those from the analysed file itself and they need no pattern. A space after
+// the `//` is tolerated here even though exhaustruct reads that form as prose:
+// ignoring it is the safe direction for the gate.
 func TestCollectExhaustructDeclarationDirectives(t *testing.T) {
 	t.Parallel()
 	root := t.TempDir()
@@ -351,8 +415,24 @@ func TestCollectExhaustructDeclarationDirectives(t *testing.T) {
 //exhaustruct:ignore
 type Alpha struct{ Field string }
 
+//exhaustruct:ignore
+type Gamma struct{ Field string } // was flagged before the directive
+
 //exhaustruct:ignore // Beta is built field-wise elsewhere
 type Beta struct{ Field string }
+
+type Delta struct{ Field string } /*exhaustruct:ignore*/
+
+/*exhaustruct:ignore*/
+type Epsilon struct{ Field string }
+
+type Zeta struct{ Field string } //exhaustruct:ignore
+
+//exhaustruct:enforce,ignore
+type Eta struct{ Field string }
+
+// exhaustruct:ignore
+type Theta struct{ Field string }
 
 //exhaustruct:ignore
 var notAType = 1
@@ -395,6 +475,12 @@ type Vendored struct{ Field string }
 		"example.com/mod/grouped.First",
 		"example.com/mod/pkg.Alpha",
 		"example.com/mod/pkg.Beta",
+		"example.com/mod/pkg.Delta",
+		"example.com/mod/pkg.Epsilon",
+		"example.com/mod/pkg.Eta",
+		"example.com/mod/pkg.Gamma",
+		"example.com/mod/pkg.Theta",
+		"example.com/mod/pkg.Zeta",
 	}
 	if strings.Join(got, "\n") != strings.Join(want, "\n") {
 		t.Fatalf("directives = %q, want %q", got, want)
@@ -473,7 +559,7 @@ func collectExhaustructDeclarationDirectives(root string) ([]exhaustructDirectiv
 		if err != nil {
 			return err
 		}
-		if !bytes.Contains(content, []byte(exhaustructDirectivePrefix)) {
+		if !bytes.Contains(content, []byte(exhaustructDirectiveStem)) {
 			return nil
 		}
 		found, err := exhaustructDirectivesInFile(module, root, path, content)
@@ -496,7 +582,8 @@ func collectExhaustructDeclarationDirectives(root string) ([]exhaustructDirectiv
 }
 
 func exhaustructDirectivesInFile(module, root, path string, content []byte) ([]exhaustructDirective, error) {
-	file, err := parser.ParseFile(token.NewFileSet(), path, content, parser.ParseComments)
+	fileSet := token.NewFileSet()
+	file, err := parser.ParseFile(fileSet, path, content, parser.ParseComments)
 	if err != nil {
 		return nil, fmt.Errorf("parse %s: %w", path, err)
 	}
@@ -527,7 +614,7 @@ func exhaustructDirectivesInFile(module, root, path string, content []byte) ([]e
 			if !ok {
 				continue
 			}
-			if hasExhaustructDirective(declaration.Doc) || hasExhaustructDirective(typeSpec.Doc) {
+			if exhaustructIgnoresTypeAtLine(file.Comments, fileSet, declaration, typeSpec) {
 				directives = append(directives, exhaustructDirective{
 					fqn:  importPath + "." + typeSpec.Name.Name,
 					file: filepath.ToSlash(relativeFile),
@@ -539,16 +626,60 @@ func exhaustructDirectivesInFile(module, root, path string, content []byte) ([]e
 	return directives, nil
 }
 
-func hasExhaustructDirective(group *ast.CommentGroup) bool {
-	if group == nil {
-		return false
-	}
-	for _, comment := range group.List {
-		if strings.HasPrefix(strings.TrimSpace(comment.Text), exhaustructDirectivePrefix) {
+// exhaustructIgnoresTypeAtLine reports whether an //exhaustruct:ignore applies to
+// typeSpec, mirroring the line-based lookup of exhaustruct v5: a directive
+// reaches the type when it is written on the type's own line, or in a comment
+// group that ends on the line directly above it, and either `//` or `/*` comment
+// form counts. A grouped declaration's doc reaches every type in it.
+func exhaustructIgnoresTypeAtLine(
+	comments []*ast.CommentGroup,
+	fileSet *token.FileSet,
+	declaration *ast.GenDecl,
+	typeSpec *ast.TypeSpec,
+) bool {
+	typeLine := fileSet.Position(typeSpec.Pos()).Line
+	declarationLine := fileSet.Position(declaration.Pos()).Line
+	for _, group := range comments {
+		if !hasExhaustructIgnore(group) {
+			continue
+		}
+		first := fileSet.Position(group.Pos()).Line
+		last := fileSet.Position(group.End()).Line
+		writtenOnTypeLine := first <= typeLine && typeLine <= last
+		writtenDirectlyAbove := last+1 == typeLine || (declaration.Doc == group && last+1 == declarationLine)
+		if writtenOnTypeLine || writtenDirectlyAbove {
 			return true
 		}
 	}
 	return false
+}
+
+// hasExhaustructIgnore reports whether a comment in group is the ignore
+// directive, in either comment form and alone or ahead of a comma-separated
+// directive list.
+func hasExhaustructIgnore(group *ast.CommentGroup) bool {
+	for _, comment := range group.List {
+		directive, found := strings.CutPrefix(exhaustructCommentBody(comment.Text), exhaustructDirectiveStem)
+		if !found {
+			continue
+		}
+		nameAndProse, _, _ := strings.Cut(directive, " ")
+		if slices.Contains(strings.Split(nameAndProse, ","), "ignore") {
+			return true
+		}
+	}
+	return false
+}
+
+// exhaustructCommentBody strips a comment's delimiters, tolerating the space a
+// writer of `// exhaustruct:ignore` adds, which exhaustruct reads as prose.
+func exhaustructCommentBody(text string) string {
+	if body, ok := strings.CutPrefix(text, "//"); ok {
+		return strings.TrimSpace(body)
+	}
+	body, _ := strings.CutPrefix(text, "/*")
+	body, _ = strings.CutSuffix(body, "*/")
+	return strings.TrimSpace(body)
 }
 
 func skipExhaustructScanDir(name string) bool {
@@ -608,15 +739,15 @@ func unescapeExhaustructPatternLiteral(literal string) string {
 // splitExhaustructAlternation splits a pattern of exactly the shape
 // `^prefix\.(Alpha|Beta|…)$` or `^prefix\.Alpha$` into its escaped literal prefix
 // and its member names. Anything else — an escaped final `$`, a `$` inside the
-// body, a quantifier, a character class, or a backslash escape other than `\.` —
-// reports ok == false so the caller takes the fallback instead of minting bogus
-// targets.
+// body, a quantifier (`*`, `+`, `?`, `{n}`), a character class, or a backslash
+// escape other than `\.` — reports ok == false so the caller takes the fallback
+// instead of minting bogus targets.
 func splitExhaustructAlternation(source string) (prefix string, alternatives []string, ok bool) {
 	if !strings.HasPrefix(source, "^") || !strings.HasSuffix(source, "$") || strings.HasSuffix(source, `\$`) {
 		return "", nil, false
 	}
 	body := source[1 : len(source)-1]
-	if strings.Contains(body, "$") || strings.ContainsAny(body, "[]*+?") {
+	if strings.Contains(body, "$") || strings.ContainsAny(body, "[]*+?{}") {
 		return "", nil, false
 	}
 	groupStart := strings.LastIndex(body, "(")
@@ -646,8 +777,9 @@ func splitExhaustructAlternation(source string) (prefix string, alternatives []s
 }
 
 // isExhaustructLiteral reports whether part is a plain regexp literal: no
-// metacharacters and no backslash escape other than `\.`.
+// metacharacters (quantifier braces included) and no backslash escape other
+// than `\.`.
 func isExhaustructLiteral(part string) bool {
 	rest := strings.ReplaceAll(part, `\.`, ".")
-	return !strings.ContainsAny(rest, `\[]()|*+?$^`)
+	return !strings.ContainsAny(rest, `\[]()|*+?{}$^`)
 }

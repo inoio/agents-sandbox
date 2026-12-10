@@ -319,7 +319,8 @@ linters:
         # fail nondeterministically. Every directive-ignored type is therefore
         # ignored by pattern here. A removed directive leaves a silent ignore,
         # so its pattern must go too. test/scripts/exhaustruct_patterns_test.go
-        # keeps this block and the directives in both-directions agreement.
+        # keeps this block and the directives in both-directions agreement,
+        # reading every form the linter honours (inline, above, `//` or `/*`).
         # This is a workaround until exhaustruct resolves trimmed positions
         # (GaijinEntertainment/go-exhaustruct#174).
         - ^github\.com/inoio/agents-sandbox/cmd/agents-sandbox\.(jsonStorageCategory)$
