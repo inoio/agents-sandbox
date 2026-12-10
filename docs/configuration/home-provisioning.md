@@ -79,7 +79,8 @@ Rules:
   plain-text API key into a secret. `config provision --target` applies the same rule to the file in the target
   directory.
 - The hook runs only when the VM is **started** — freshly created, recreated, or booted from a stopped/crashed state. It
-  is **not** re-run when you attach to an already-running VM.
+  is **not** re-run when you attach to an already-running VM. It runs before the sandbox's Docker daemon starts; see
+  [Services start after the hooks](#services-start-after-the-hooks) if the hook needs Docker.
 - The hook's interactivity follows the launcher's terminal: when both the launcher's stdin and stdout are terminals the
   hook runs through an interactive attach and may prompt for a password or MFA; otherwise it runs without input (stdin
   is closed) and cannot prompt — startup blocks until the script finishes, and its stdout and stderr stream to the
@@ -109,6 +110,61 @@ modules — tracked in [issue #30](https://github.com/inoio/agents-sandbox/issue
 the client. To let the VM reach what the VPN routes, add the `private` profile to `network.profile` (see
 [Networking]({% link configuration/networking.md %})); when the traffic instead goes through an egress
 [proxy]({% link configuration/networking.md %}#outbound-proxy), configure that proxy and let the client route it.
+
+## Services start after the hooks
+
+A startup hook runs before the launcher starts the sandbox's Docker engine (when the image has one) and the agent's own
+daemon, so a hook cannot assume either is running. On a fresh boot there is no Docker socket yet, so a hook cannot call
+`docker pull`, `docker push`, or `docker build` directly. Docker is off unless the image declares it or `docker` config,
+`--docker`, or `AGENTS_SANDBOX_DOCKER` turns it on (see [Runner Image]({% link runner-image.md %}#docker-in-docker)); with
+it off there is no engine to wait for. The hook also does not run when the launcher restarts the agent daemon to pick up an
+agent-config change on an already-running sandbox: it restarts that daemon only, never Docker, and without re-running the
+hooks.
+
+A hook that needs Docker must start its work in a new session and wait for the engine there. Do not poll inside the hook
+itself: the launcher starts Docker only after every hook has returned, so waiting in the hook blocks it from ever
+starting.
+
+```sh
+#!/bin/sh
+# ~/.config/agents-sandbox/docker-preload.sh
+interpreter=${1:-/bin/sh}
+if [ "$1" != "--foreground" ]; then
+	setsid -f "$0" --foreground "$interpreter" </dev/null >/tmp/docker-preload.log 2>&1
+	exit $?
+fi
+touch /tmp/docker-preload.started
+attempts=0
+until docker info >/dev/null 2>&1; do
+	attempts=$((attempts + 1))
+	if [ "$attempts" -ge 120 ]; then
+		echo "docker did not become ready" >&2
+		exit 1
+	fi
+	sleep 1
+done
+docker pull registry.example.com/team/image:latest
+```
+
+`setsid -f` detaches the work into its own session, which survives the hook finishing: the wrapper returns at once and the
+detached copy touches `/tmp/docker-preload.started` before it polls `docker info` once a second, for two minutes at most,
+so an engine that is off or never starts fails in `/tmp/docker-preload.log` instead of polling for the VM's lifetime.
+Both files are inside the sandbox. What goes where:
+
+- A `setsid` that cannot run at all (a custom base without util-linux) exits 127 in the wrapper; `exit $?` passes it on,
+  and the launcher reports the hook as failed with that status.
+- A failed exec *after* the fork is not reported on the hook's exit status: the foreground copy runs the script through
+  its shebang interpreter, and a shebang interpreter the image lacks fails there, with `setsid: failed to execute ...`
+  in `/tmp/docker-preload.log` only. The same goes for the detached copy's later errors, such as a failed `docker pull`.
+  Read `docker-preload.started`: if it is missing, the detached copy never ran.
+
+Do not hard-code `exit 0` after the `setsid`, and do not add `setsid -w`: it waits for the detached copy to exit, and
+that copy waits for an engine this hook's own return starts, so the boot would hang.
+
+A hook that must run again after a boot has to be re-run by hand: stop the sandbox (`agents-sandbox stop`) and start it
+again, which runs the hooks on boot.
+
+## Prompting from a hook
 
 A hook can prompt only when the launcher's stdin and stdout are both terminals; piping or redirecting the launcher's
 output (`agents-sandbox | tee run.log`, `agents-sandbox > run.log`) makes stdout a pipe or a file, so hooks run without

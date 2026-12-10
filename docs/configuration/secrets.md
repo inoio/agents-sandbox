@@ -132,8 +132,10 @@ secrets:
 ```
 
 The key is config-file-only: it has no environment variable and no CLI flag, so trusting a host with placeholders is
-a deliberate edit. A forwarded placeholder is inert — the real value stays on the host, and the proxy rewrites a
-placeholder to the real value only for a host in the secret's `host`/`hosts`.
+a deliberate edit. A forwarded placeholder does not contain the credential — the real value stays on the host, and the
+proxy rewrites a placeholder to the real value only for a host in the secret's `host`/`hosts`. It is still a
+capability, though: an allowed host that echoes the placeholder back hands the guest a value the proxy will substitute
+if the guest later sends it on to that host.
 
 A host cannot be both substituted for and placeholder-passthrough. Two rules keep the lists disjoint:
 
@@ -163,6 +165,35 @@ list, keeps the default: the placeholder is replaced in every header. Only the Y
 legacy `KEY=value@host` format has no place for it.
 
 Changing the list changes the sandbox's secret fingerprint, so the next run recreates the project VM once.
+
+## Registry and Basic authentication
+
+You can authenticate to a Docker registry, or any service that uses HTTP Basic authentication, with the placeholder
+instead of the real credential. Basic authentication sends `user:password` base64-encoded in the `Authorization`
+header. microsandbox decodes that header, replaces a placeholder inside the decoded credentials, and re-encodes it, so
+`$MSB_REGISTRY_PASSWORD` is substituted even though the literal placeholder never appears on the wire.
+
+```console
+$ docker login registry.example.com -u your-user -p '$MSB_REGISTRY_PASSWORD'
+```
+
+The registry host must be in the secret's `host`/`hosts`. Many registries complete a login through a token service
+whose host is named in the `WWW-Authenticate` challenge and can differ from the registry host. The same Basic credential
+is sent to that token-service host, so add it to the secret's `hosts` as well, or the token request is blocked.
+
+The request must also be TLS-terminated, like any other substitution: a plain-HTTP registry is blocked, and so is a
+host under `network.tls-bypass` while strict mode is on. Basic authentication follows the header substitution scope
+described in [Header substitution scope](#header-substitution-scope); with `header_fields` set, include `authorization`.
+
+> **Warning:** `docker login` writes the credentials to `~/.docker/config.json` in the sandbox home, and that file
+> persists on the home volume. The value is base64-encoded, which is reversible: anything that can read the sandbox home
+> can recover the password. Log in with the placeholder, and the file holds
+> `base64("your-user:$MSB_REGISTRY_PASSWORD")`, which does not contain the credential because the real value never
+> leaves the host — but it is still a working credential to the registry, since the proxy substitutes it on the way
+> out. Running `docker login` with the real credential stores the real credential in the sandbox.
+
+Startup hooks run before the sandbox's Docker daemon, so a hook that pulls, pushes, or builds images must wait for the
+daemon; see [Services start after the hooks]({% link configuration/home-provisioning.md %}#services-start-after-the-hooks).
 
 ## Trusting the CA in applications
 
@@ -378,7 +409,9 @@ if [ "$1" = "--foreground" ]; then
 	register
 	exit $?
 fi
-# The daemon starts after the hooks, so wait for it in a new session.
+# The daemon starts after the hooks, so wait for it in a new session. Don't
+# add `setsid -w`: it waits for the detached copy to exit, and that copy waits
+# for the daemon this hook's return starts.
 setsid -f "$0" --foreground </dev/null >/tmp/opencode2-copilot-credential.log 2>&1
 ```
 

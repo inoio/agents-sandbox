@@ -1,10 +1,12 @@
 ---
-description: The startup-hook contract: a hook may prompt but must never require a terminal, the
-  two-fd interactivity predicate, the streaming-exec requirement for the non-interactive arm, and
-  the no-fallback rule.
-read_if: Changing runStartupHooks / SetUpSandbox hook handling, the HookInteractive seam, or the
-  home-provisioning docs; or diagnosing a startup hook that did not run, or a prompting hook that
-  failed without a terminal.
+description: The startup-hook contract: hooks run before the Docker engine (when present) and the agent
+  daemon and never on the agent-daemon restart path, a hook may prompt but must never require a terminal, the
+  two-fd interactivity predicate, the streaming-exec requirement for the non-interactive arm, and the
+  no-fallback rule.
+read_if: Changing runStartupHooks / SetUpSandbox hook handling, the HookInteractive seam, hook
+  ordering relative to StartDockerdIfPresent / restartDaemons, or the home-provisioning docs; or
+  diagnosing a startup hook that did not run, a Docker command that failed from a hook, or a
+  prompting hook that failed without a terminal.
 ---
 
 # Startup hooks
@@ -40,6 +42,14 @@ this spec covers only their execution contract.
   non-interactive run installs no handler and dies on the signal (a wrapping shell reports 130 too).
 - Hooks run only when the VM boots (created, recreated, or booted from stopped/crashed), never on
   attach to an already-running VM.
+- Hooks run before `detached.StartDockerdIfPresent` and the agent daemon start, so a hook can assume
+  neither is running and cannot reach the Docker socket; `StartDockerdIfPresent` no-ops when the
+  image has no dockerd, so Docker is conditional. A Docker-dependent hook must daemonize into a new
+  session and poll the engine there; polling inline would deadlock the boot, because the engine
+  starts only after every hook returns.
+- Hooks do not run on the config-restart path: `restartDaemons` restarts only the agent daemon
+  (`detached.EnsureDaemon(force=true)`) on an already-booted VM and never re-runs hooks; it
+  never touches dockerd.
 
 ## Seam
 
