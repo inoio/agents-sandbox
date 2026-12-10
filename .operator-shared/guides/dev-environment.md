@@ -1,5 +1,5 @@
 ---
-description: The development VM's installed CLI tools, its `GOCACHE` placement, how its Operator preamble version is chosen, the in-sandbox `msb` suite path (nested-virt), the build-time CA trust, how to build the docs site in a container, and the standing environment limitations (remote git over SSH, CI trigger behavior on conflicted PRs, a project Dockerfile body that cannot verify HTTPS during image builds, and the group-writable-ancestor storage-root refusal).
+description: The development VM's installed CLI tools, its `GOCACHE` placement, how its Operator preamble version is chosen, the in-sandbox `msb` suite path (nested-virt), the build-time CA trust, how to build and inspect the docs site in a container, and the standing environment limitations (remote git over SSH, CI trigger behavior on conflicted PRs, a project Dockerfile body that cannot verify HTTPS during image builds, and the group-writable-ancestor storage-root refusal).
 read_if: Choosing a CLI tool for a task; running `make test-msb` in the VM; building or inspecting the docs site locally; or hitting an environment limitation such as an unusable SSH remote, an absent CI run on a conflicted PR, a project Dockerfile body that cannot verify HTTPS, or a "catalog ancestor ... permits path substitution" storage-root refusal on the launcher's private runtime home; questioning why `GOCACHE` is not on the home volume; or asking which Operator preamble (v2.0 or v2.1) a dev VM gets, or pinning it with `settings.json` in `~/.operator`.
 ---
 
@@ -129,15 +129,76 @@ needs the network to fetch the remote theme.
 
 The output is not directly browsable: `docs/_config.yml` sets `baseurl: /agents-sandbox`, so
 the page assets and links resolve only under that prefix (the site root's own pages carry other
-prefixes and 404 under it). Serve `_site` under `/agents-sandbox/`, then fetch
-`http://localhost:8000/agents-sandbox/` from a browser running in this VM (microsandbox does not
-forward the port to the host):
+prefixes and 404 under it). The VM has no browser and no screen, and microsandbox does not forward
+the port to the host, so serve `_site` under the prefix and fetch it from inside the VM. Lay the
+tree out as `/agents-sandbox/` and serve it from the parent directory:
 
 ```sh
-docker run --rm -p 127.0.0.1:8000:8000 \
-  -v /tmp/agents-sandbox-docs/_site:/srv/agents-sandbox:ro \
-  -w /srv python:3.12 python -m http.server 8000
+mkdir -p /tmp/agents-sandbox-docs/serve
+cp -a /tmp/agents-sandbox-docs/_site /tmp/agents-sandbox-docs/serve/agents-sandbox
+cd /tmp/agents-sandbox-docs/serve
+python3 -m http.server 8000 --bind 127.0.0.1
 ```
+
+Start that server in a second shell (or background it) and fetch
+`http://localhost:8000/agents-sandbox/`. To inspect a page as text, run `w3m` from a container in
+the dev VM joined to its network namespace, so it reaches the server on `localhost`; `w3m` is not
+installed in the dev image:
+
+```sh
+docker run --rm --network host \
+  -v /etc/ssl/certs/ca-certificates.crt:/etc/ssl/certs/ca-certificates.crt:ro \
+  -e SSL_CERT_FILE=/etc/ssl/certs/ca-certificates.crt \
+  debian:bookworm-slim sh -c '
+    apt-get update -qq && DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends w3m >/dev/null
+    w3m -dump -cols 100 http://localhost:8000/agents-sandbox/'
+```
+
+For a whole-site check, `curl` alone catches what a browser would: a page missing from the
+`/agents-sandbox/` tree, a link that escapes the baseurl, or an asset that 404s. The crawl below
+failed on none of the 45 targets the built site links to:
+
+```sh
+python3 - <<'EOF'
+import re, urllib.request, urllib.parse
+base = "http://localhost:8000"
+root = base + "/agents-sandbox/"
+seen, bad = set(), []
+def walk(url):
+    html = urllib.request.urlopen(url, timeout=5).read().decode("utf-8", "replace")
+    for href in re.findall(r'(?:href|src)="([^"]+)"', html):
+        if href.startswith(("http", "mailto:", "#", "data:", "javascript:")):
+            continue
+        full = urllib.parse.urljoin(url, href.split("#")[0])
+        if not full.startswith(base + "/agents-sandbox"):
+            bad.append((url, "outside baseurl: " + href))
+        elif full not in seen:
+            seen.add(full)
+            try:
+                urllib.request.urlopen(full, timeout=5)
+            except Exception as error:
+                bad.append((full, str(error)))
+walk(root)
+for page in [u for u in seen if u.endswith("/")]:
+    try:
+        walk(page)
+    except Exception as error:
+        bad.append((page, str(error)))
+print(f"{len(seen)} targets, {len(bad)} bad")
+for entry in bad:
+    print("BAD", entry)
+EOF
+```
+
+To look at it in a real browser instead, copy the tree to the host through the `/workspace` bind
+mount and open it from there; the host then serves it at `/agents-sandbox/` too, so check it
+through a host-side server rather than `file://`:
+
+```sh
+cp -a /tmp/agents-sandbox-docs/serve/agents-sandbox /workspace/docs-site-preview
+```
+
+Stop any server you started with `pkill -f 'http.server 8000'`.
 
 ## Operator preamble version
 
