@@ -216,7 +216,7 @@ for the measured difference and the per-tool variables.
   with, or the mount is read-only. Check with `ls -ln` on the host and drop `readonly: true` when the build must write.
 - A build ignores the cache and downloads again: the tool uses a different directory. Check its configured path, such as
   a `localRepository` in `~/.m2/settings.xml` or `MAVEN_OPTS=-Dmaven.repo.local=...`, `GRADLE_USER_HOME`, or
-  `npm_config_cache`, and mount that directory instead, or point it at the mount.
+  `npm_config_cache`, and mount the corresponding directory instead, or point it at the mount.
 - `npm: command not found`: only the pi agent's image installs npm. See [npm and
   Node]({% link recipes/package-registries.md %}#npm-and-node).
 - `mvn: command not found`: Maven and a JDK are not in the image yet. See [Add the build tool to the
