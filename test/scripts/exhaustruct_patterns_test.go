@@ -75,22 +75,64 @@ func TestExhaustructWorkaroundCoversDirectives(t *testing.T) {
 			)
 		}
 	}
+	for _, stale := range staleExhaustructPatterns(patterns, directives) {
+		t.Errorf(
+			".golangci.yml: stale pattern %s in the trimpath workaround block %s; drop the type from the pattern when its directive goes",
+			stale.pattern.source,
+			stale.reason,
+		)
+	}
+}
+
+// staleExhaustructStalePattern records why a workaround pattern is stale: a
+// grouped alternative without a directive still names the type, or a pattern
+// matches no directive at all.
+type staleExhaustructPattern struct {
+	pattern exhaustructPattern
+	reason  string
+}
+
+// staleExhaustructPatterns reports every pattern in the workaround block that no
+// longer agrees with the directives. For an enumerable pattern it checks each
+// alternative name individually, so a stale ignore for one type cannot hide
+// behind a sibling that keeps the pattern matching. A pattern whose coverage
+// cannot be enumerated is stale when it matches no directive at all.
+func staleExhaustructPatterns(
+	patterns []exhaustructPattern,
+	directives []exhaustructDirective,
+) []staleExhaustructPattern {
 	directiveSet := make(map[string]struct{}, len(directives))
 	for _, directive := range directives {
 		directiveSet[directive.fqn] = struct{}{}
 	}
+	var stale []staleExhaustructPattern
 	for _, pattern := range patterns {
-		for _, target := range exhaustructPatternTargets(pattern.source, pattern.expr, directives) {
+		targets, enumerable := exhaustructPatternTargets(pattern.source)
+		if !enumerable {
+			if !matchesAnyDirective(pattern.expr, directives) {
+				stale = append(stale, staleExhaustructPattern{pattern, "matches no //exhaustruct:ignore declaration"})
+			}
+			continue
+		}
+		for _, target := range targets {
 			if _, ok := directiveSet[target]; !ok {
-				t.Errorf(
-					".golangci.yml: stale pattern %s in the trimpath workaround block still matches %s, which carries no "+
-						"//exhaustruct:ignore directive; drop the type from the pattern when its directive goes",
-					pattern.source,
-					target,
-				)
+				stale = append(stale, staleExhaustructPattern{
+					pattern,
+					fmt.Sprintf("still matches %s, which carries no //exhaustruct:ignore directive", target),
+				})
 			}
 		}
 	}
+	return stale
+}
+
+func matchesAnyDirective(expr *regexp.Regexp, directives []exhaustructDirective) bool {
+	for _, directive := range directives {
+		if expr.MatchString(directive.fqn) {
+			return true
+		}
+	}
+	return false
 }
 
 // TestReadExhaustructWorkaroundPatterns covers the marked-block scan: comments
@@ -177,7 +219,8 @@ linters:
 // case: a pattern like `pkg\.(Alpha|Beta)$` must fail once either alternative's
 // directive is gone, even while the sibling alternative still has one. Otherwise
 // a removed directive for one type hides behind the group and leaves a silent
-// ignore. It drives the gate's own checks over a fixture repo.
+// ignore. It drives staleExhaustructPatterns — the helper the gate uses — over a
+// fixture repo, so a regression to any-match in the gate fails here too.
 func TestExhaustructWorkaroundChecksEachGroupedAlternative(t *testing.T) {
 	const groupedPattern = `^example\.com/mod/pkg\.(Alpha|Beta)$`
 
@@ -203,27 +246,20 @@ func TestExhaustructWorkaroundChecksEachGroupedAlternative(t *testing.T) {
 			writeFixtureFile(t, filepath.Join(root, "go.mod"), "module example.com/mod\n\ngo 1.27\n")
 			writeFixtureFile(t, filepath.Join(root, "pkg", "decls.go"), "package pkg\n\n"+test.decls)
 
-			expr := regexp.MustCompile(groupedPattern)
-			pattern := exhaustructPattern{source: groupedPattern, expr: expr}
 			directives, err := collectExhaustructDeclarationDirectives(root)
 			if err != nil {
 				t.Fatalf("collect directives: %v", err)
 			}
-			directiveSet := make(map[string]struct{}, len(directives))
-			for _, directive := range directives {
-				directiveSet[directive.fqn] = struct{}{}
+			patterns := []exhaustructPattern{{source: groupedPattern, expr: regexp.MustCompile(groupedPattern)}}
+			var reasons []string
+			for _, stale := range staleExhaustructPatterns(patterns, directives) {
+				reasons = append(reasons, stale.reason)
 			}
-			var stale []string
-			for _, target := range exhaustructPatternTargets(pattern.source, pattern.expr, directives) {
-				if _, ok := directiveSet[target]; !ok {
-					stale = append(stale, target)
-				}
-			}
-			if strings.Join(stale, ",") != test.wantStale {
-				t.Fatalf("stale targets = %q, want %q", stale, test.wantStale)
+			if !strings.Contains(strings.Join(reasons, "\n"), test.wantStale) {
+				t.Fatalf("stale reasons = %q, want one mentioning %q", reasons, test.wantStale)
 			}
 			for _, directive := range directives {
-				if matchingPattern([]exhaustructPattern{pattern}, directive.fqn) == nil {
+				if matchingPattern(patterns, directive.fqn) == nil {
 					t.Errorf("directive %s has no matching pattern", directive.fqn)
 				}
 			}
@@ -233,35 +269,68 @@ func TestExhaustructWorkaroundChecksEachGroupedAlternative(t *testing.T) {
 
 // TestExhaustructPatternTargets covers the pattern-to-type expansion: grouped
 // alternatives expand to each member, a single anchored name is its own target,
-// and a pattern that cannot be enumerated falls back to the directives it
-// matches.
+// and any other shape reports enumerable == false so it falls back rather than
+// minting a bogus target.
 func TestExhaustructPatternTargets(t *testing.T) {
 	const module = "example.com/mod"
-	directives := []exhaustructDirective{
-		{fqn: module + "/pkg.Alpha"},
-		{fqn: module + "/pkg.Beta"},
-		{fqn: module + "/pkg.Gamma"},
-		{fqn: module + "/other.Opt"},
-		{fqn: module + "/other.Tini"},
-	}
 	tests := []struct {
-		source string
-		want   []string
+		source     string
+		want       []string
+		enumerable bool
 	}{
-		{`^example\.com/mod/pkg\.(Alpha|Beta)$`, []string{module + "/pkg.Alpha", module + "/pkg.Beta"}},
-		{`^example\.com/mod/pkg\.Gamma$`, []string{module + "/pkg.Gamma"}},
-		{`^example\.com/mod/other\..+$`, []string{module + "/other.Opt", module + "/other.Tini"}},
+		{`^example\.com/mod/pkg\.(Alpha|Beta)$`, []string{module + "/pkg.Alpha", module + "/pkg.Beta"}, true},
+		{`^example\.com/mod/pkg\.Gamma$`, []string{module + "/pkg.Gamma"}, true},
+		{`^example\.com/mod/other\..+$`, nil, false},
+		{`^example\.com/mod/other\.(Opt$|Gone)$`, nil, false},
+		{`^example\.com/mod/other\.Opt\$`, nil, false},
+		{`^example\.com/mod/other\.(Opt|\d+)$`, nil, false},
 	}
 	for _, test := range tests {
-		expr, err := regexp.Compile(test.source)
-		if err != nil {
-			t.Fatalf("compile %q: %v", test.source, err)
+		regexp.MustCompile(test.source)
+		got, enumerable := exhaustructPatternTargets(test.source)
+		if enumerable != test.enumerable {
+			t.Errorf("enumerable(%q) = %v, want %v", test.source, enumerable, test.enumerable)
 		}
-		got := exhaustructPatternTargets(test.source, expr, directives)
 		sort.Strings(got)
 		if strings.Join(got, "\n") != strings.Join(test.want, "\n") {
 			t.Errorf("targets(%q) = %q, want %q", test.source, got, test.want)
 		}
+	}
+}
+
+// TestStaleExhaustructPatterns covers the gate's stale detection: an enumerable
+// pattern is stale per alternative once one loses its directive, and a pattern
+// whose coverage cannot be enumerated is stale when it matches no directive.
+func TestStaleExhaustructPatterns(t *testing.T) {
+	const module = "example.com/mod"
+	directives := []exhaustructDirective{
+		{fqn: module + "/pkg.Alpha"},
+		{fqn: module + "/pkg.Beta"},
+		{fqn: module + "/other.Opt"},
+	}
+	patternsFor := func(sources ...string) []exhaustructPattern {
+		patterns := make([]exhaustructPattern, 0, len(sources))
+		for _, source := range sources {
+			patterns = append(patterns, exhaustructPattern{source: source, expr: regexp.MustCompile(source)})
+		}
+		return patterns
+	}
+	tests := []struct {
+		name     string
+		patterns []exhaustructPattern
+		want     int
+	}{
+		{"all enumerable alternatives carry directives", patternsFor(`^example\.com/mod/pkg\.(Alpha|Beta)$`), 0},
+		{"one grouped alternative lost its directive", patternsFor(`^example\.com/mod/pkg\.(Alpha|Gamma)$`), 1},
+		{"non-enumerable pattern matches a directive", patternsFor(`^example\.com/mod/other\..+$`), 0},
+		{"non-enumerable pattern matches no directive", patternsFor(`^example\.com/mod/gone\..+$`), 1},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			if got := len(staleExhaustructPatterns(test.patterns, directives)); got != test.want {
+				t.Fatalf("stale patterns = %d, want %d", got, test.want)
+			}
+		})
 	}
 }
 
@@ -512,27 +581,21 @@ func matchingPattern(patterns []exhaustructPattern, fqn string) *exhaustructPatt
 	return nil
 }
 
-// exhaustructPatternTargets returns the type names a pattern is written to
-// cover. A grouped alternative like `pkg\.(Alpha|Beta)$` expands to each member
-// name; a single anchored name like `pkg\.Alpha$` is its own target; a pattern
-// that is not a plain anchored alternative set falls back to every directive it
-// matches, because its concrete coverage cannot be enumerated.
-func exhaustructPatternTargets(source string, expr *regexp.Regexp, directives []exhaustructDirective) []string {
+// exhaustructPatternTargets returns the type names an enumerable pattern is
+// written to cover: `^prefix\.(Alpha|Beta)$` expands to `prefix.Alpha` and
+// `prefix.Beta`, and a plain `^prefix\.Alpha$` is its own target. A pattern that
+// is not exactly that shape reports enumerable == false, so its coverage is
+// judged by which directives it matches rather than by a guessed expansion.
+func exhaustructPatternTargets(source string) (targets []string, enumerable bool) {
 	prefix, alternatives, ok := splitExhaustructAlternation(source)
-	if ok {
-		targets := make([]string, 0, len(alternatives))
-		for _, alternative := range alternatives {
-			targets = append(targets, unescapeExhaustructPatternLiteral(prefix+alternative))
-		}
-		return targets
+	if !ok {
+		return nil, false
 	}
-	var matched []string
-	for _, directive := range directives {
-		if expr.MatchString(directive.fqn) {
-			matched = append(matched, directive.fqn)
-		}
+	targets = make([]string, 0, len(alternatives))
+	for _, alternative := range alternatives {
+		targets = append(targets, unescapeExhaustructPatternLiteral(prefix+alternative))
 	}
-	return matched
+	return targets, true
 }
 
 // unescapeExhaustructPatternLiteral turns the escaped regexp literal that a
@@ -542,21 +605,23 @@ func unescapeExhaustructPatternLiteral(literal string) string {
 	return strings.ReplaceAll(literal, `\.`, ".")
 }
 
-// splitExhaustructAlternation splits an anchored pattern such as
-// `^pkg\.(Alpha|Beta|gamma)$` or `^pkg\.Alpha$` into its literal prefix and
-// member names. A pattern it cannot unambiguously decompose (one with a
-// top-level quantifier, `.*`, `.+`, or a character class) reports ok == false.
+// splitExhaustructAlternation splits a pattern of exactly the shape
+// `^prefix\.(Alpha|Beta|…)$` or `^prefix\.Alpha$` into its escaped literal prefix
+// and its member names. Anything else — an escaped final `$`, a `$` inside the
+// body, a quantifier, a character class, or a backslash escape other than `\.` —
+// reports ok == false so the caller takes the fallback instead of minting bogus
+// targets.
 func splitExhaustructAlternation(source string) (prefix string, alternatives []string, ok bool) {
-	if len(source) < 2 || source[0] != '^' || source[len(source)-1] != '$' {
+	if !strings.HasPrefix(source, "^") || !strings.HasSuffix(source, "$") || strings.HasSuffix(source, `\$`) {
 		return "", nil, false
 	}
 	body := source[1 : len(source)-1]
-	if strings.ContainsAny(body, "[") {
+	if strings.Contains(body, "$") || strings.ContainsAny(body, "[]*+?") {
 		return "", nil, false
 	}
 	groupStart := strings.LastIndex(body, "(")
 	if groupStart == -1 {
-		if strings.ContainsAny(body, "()|*+?") {
+		if strings.ContainsAny(body, "()|") || !isExhaustructLiteral(body) {
 			return "", nil, false
 		}
 		return body, []string{""}, true
@@ -565,12 +630,24 @@ func splitExhaustructAlternation(source string) (prefix string, alternatives []s
 		return "", nil, false
 	}
 	prefix, group := body[:groupStart], body[groupStart+1:len(body)-1]
-	if strings.ContainsAny(prefix, "()|*+?") || strings.ContainsAny(group, "()*+?") {
+	if strings.ContainsAny(prefix, "()|") || strings.ContainsAny(group, "()") || !isExhaustructLiteral(prefix) {
 		return "", nil, false
 	}
 	members := strings.Split(group, "|")
 	if slices.Contains(members, "") {
 		return "", nil, false
 	}
+	for _, member := range members {
+		if !isExhaustructLiteral(member) {
+			return "", nil, false
+		}
+	}
 	return prefix, members, true
+}
+
+// isExhaustructLiteral reports whether part is a plain regexp literal: no
+// metacharacters and no backslash escape other than `\.`.
+func isExhaustructLiteral(part string) bool {
+	rest := strings.ReplaceAll(part, `\.`, ".")
+	return !strings.ContainsAny(rest, `\[]()|*+?$^`)
 }
