@@ -351,6 +351,8 @@ VM's boot maximum.
 After a session that grew memory, the launcher offers to make the raise permanent, which writes `memory`; declining
 leaves the launcher config unchanged. It skips the offer after an interrupted attach, and when an out-of-memory repair
 already answered the session — including the explicit-ceiling repair, which writes `memory-autogrow.max`, not `memory`.
+A declined explicit-ceiling offer counts as answered too: raising `memory` alone cannot lift a pinned ceiling, so
+neither the memory prompt nor the make-permanent prompt follows.
 A growth that stays unpersisted is reconciled down on the next launch, which resolves a memory value
 even when you never set one (the `--memory` default); only an explicitly empty `memory` reconciles
 nothing, so then the larger live value lasts until the VM is recreated or you set `memory`.

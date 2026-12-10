@@ -19,9 +19,10 @@ before it kills the work. It is the policy counterpart to the tracked convergenc
 (#917); the repair proposal remains the fallback when the supervisor cannot act.
 
 Each supervisor is **grow-only in the changes it submits** and **live**: it changes the guest's
-`MemTotal`, never a saved launcher config value, and never submits a lower target. Another client,
-or the next launch's reconcile, can still lower the live limit (§4, §8). Persisting a grown value
-is a separate, explicit answer after the session.
+`MemTotal`, never a saved launcher config value, and never submits a target below the basis it
+verified with the live-limit reread. Another client, or the next launch's reconcile, can still
+lower the live limit (§4, §8). Persisting a grown value is a separate, explicit answer after the
+session.
 
 ## Goals
 
@@ -313,8 +314,9 @@ an ephemeral raise is not a config change.
 ### 9. Reporting
 
 During the session the supervisor is silent. After the attach, at verbose level, report each
-applied step (from → to), any stop (ceiling, host reserve, non-applied state, error), and the
-final target. The user-facing offers in §7 carry the numbers; there is no separate banner.
+applied step (from → to), an unapplied host guard, any skip that did not stop supervision (host
+reserve, unknown live limit), any stop (ceiling, non-applied state, error), and the final target.
+The user-facing offers in §7 carry the numbers; there is no separate banner.
 
 ## Seams changed (summary)
 

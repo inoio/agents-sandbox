@@ -159,9 +159,12 @@ func formatMiB(mib uint32) string {
 }
 
 // PersistSetting writes key=value to the config directory that owns key,
-// resolving the owner and taking the config write lock first so two launcher
-// processes cannot replace the same document from stale copies. It returns the
-// config directory it wrote. It returns an
+// resolving the owner and taking the config write lock before reading anything
+// it compares, so two launcher processes cannot both act on the same stale
+// copy. The lock names the document the write replaces, which holds once that
+// config file exists; while none does, it names the directory path instead, so
+// two processes that select different directories for the same not-yet-existing
+// file take different locks. It returns the config directory it wrote, and an
 // error rather than writing a shadowed value when a flag (setByFlag) or an
 // environment variable supplies the key. A write to the project config also
 // extends the checkout's project config approval by the key, so the next run

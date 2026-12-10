@@ -84,15 +84,18 @@ func explicitAutogrowMaxMiB(opts options.RunOptions) uint32 {
 // live memory limit (liveCurrentMiB: a ceiling below the live limit cannot help),
 // and at or below the VM's boot maximum (bootMaxMiB), which is what caps the
 // ceiling, and persists it. It returns the effective ceiling setting, whether
-// this call wrote it, and whether the user answered the offer (accept or
-// decline), so the caller can advance the recorded hit and distinguish a value
-// another client saved from one this prompt persisted. A prompt failure or a
-// non-interactive run leaves it unanswered. When even the boot maximum cannot
-// exceed the live limit, it explains that raising the ceiling cannot help
-// instead of writing a useless value. Raising memory instead could not help
-// here: it lifts only the derived ceiling, and an explicit one is pinned. A
-// value the config already holds, a shadowing environment variable, a
-// non-interactive run, and a prompt or persist failure all write nothing.
+// this call wrote it, and whether the offer reached a decision, so the caller
+// can advance the recorded hit, distinguish a value another client saved from
+// one this prompt persisted, and skip the make-permanent offer this session's
+// ceiling question already closed. That third result is true for an accept, a
+// decline, a boot-maximum or shadowing explanation, and a value another client
+// already saved; a prompt or persist failure and a non-interactive run leave it
+// false. When even the boot maximum cannot exceed the live limit, it explains
+// that raising the ceiling cannot help instead of writing a useless value.
+// Raising memory instead could not help here: it lifts only the derived
+// ceiling, and an explicit one is pinned. A value the config already holds, a
+// shadowing environment variable, a non-interactive run, and a prompt or
+// persist failure all write nothing.
 func offerCeilingRaise(
 	k state.Key,
 	currentCeilingMiB, bootMaxMiB, liveCurrentMiB uint32,

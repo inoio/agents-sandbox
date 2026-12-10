@@ -29,8 +29,8 @@ var (
 type Config struct {
 	CeilingMiB uint32
 	// HostAvailableMiB reports the memory the host can still hand out and whether
-	// that figure is known. A nil read leaves the guard unapplied (growth proceeds
-	// and the outcome records HostUnknown).
+	// that figure is known. A nil read leaves the guard unapplied and the outcome
+	// records HostUnknown.
 	HostAvailableMiB func() (uint32, bool)
 	// LiveLimitMiB reads the VM's current memory limit and whether it is known.
 	// It is reread immediately before a live change so another client's growth
@@ -61,8 +61,9 @@ type Outcome struct {
 	// room. The supervisor keeps running: a later sample can grow once the host
 	// frees memory.
 	SkippedByHost bool
-	// HostUnknown reports growth proceeded without the host-availability guard
-	// because the host figure was unknown.
+	// HostUnknown reports the host-availability guard was not applied because
+	// the host figure was unknown. A step that was then skipped or failed still
+	// sets it.
 	HostUnknown bool
 	// SkippedUnknownLimit reports a step was skipped because the live-limit
 	// reread was unknown, so the supervisor could not prove the step was a
@@ -402,8 +403,9 @@ func (s *Supervisor) hostAllowsGrowth(deltaMiB uint32) (bool, bool) {
 	return availableMiB >= deltaMiB+hostReserveMiB, true
 }
 
-// recordHostUnknown notes that a growth proceeded without the host guard. It
-// never stops the supervisor: the growth is still applied.
+// recordHostUnknown notes that the host guard was not applied because the host
+// figure was unknown. It never stops the supervisor, whatever the step does
+// next.
 func (s *Supervisor) recordHostUnknown() {
 	s.mu.Lock()
 	defer s.mu.Unlock()
