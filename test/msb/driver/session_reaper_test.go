@@ -341,12 +341,16 @@ const (
 func runIgnoredDispositionSessionReaperHelper(t *testing.T, pidFile string) ([]byte, syscall.WaitStatus) {
 	t.Helper()
 
+	// exec.Command("sh", "-c", …) runs sh with its argv[0] taken from argv[0]
+	// ("sh"), so "$0" is the shell name, not the path after "-c": the shell text
+	// stays fixed and the test binary path travels as "$1".
 	shell := exec.Command(
 		"/bin/sh",
 		"-c",
-		"trap '' HUP; exec sh -c 'exec \"$0\" -test.run=^TestSessionReaperExitsWhenTheReRaiseIsIgnored$' "+
-			strconv.Quote(os.Args[0]),
-	)
+		"trap '' HUP; exec sh -c 'exec \"$1\" -test.run=^TestSessionReaperExitsWhenTheReRaiseIsIgnored$' sh \"$1\"",
+		"sh",
+		os.Args[0],
+	) //testenv:allow the test helper must re-exec the test binary with an inherited ignored SIGHUP
 	shell.Env = append(
 		os.Environ(),
 		sessionReaperIgnoredHelperEnv+"=1",

@@ -112,7 +112,9 @@ func installSessionReaper() {
 		// asynchronous: wait out a delivery that does not arrive (an inherited
 		// ignored disposition survives the reset), then exit with the conventional
 		// status instead of letting the suite continue past its teardown.
-		time.Sleep(reRaiseFallbackGrace)
+		time.Sleep(
+			reRaiseFallbackGrace,
+		) //testenv:allow the bounded fallback window after a re-raise an inherited ignored disposition may discard
 		os.Exit(128 + int(receivedSignal))
 	}()
 }
