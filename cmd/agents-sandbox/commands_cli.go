@@ -8,10 +8,12 @@ import (
 	"os"
 	"os/signal"
 	"strings"
+	"sync"
 	"syscall"
 	"time"
 
 	"github.com/spf13/cobra"
+	"golang.org/x/sys/unix"
 	"golang.org/x/term"
 
 	"github.com/inoio/agents-sandbox/internal/configpaths"
@@ -216,7 +218,10 @@ func runFunc(ui termio.UI) func(cmd *cobra.Command, args []string) error {
 		if opts.ServeOnly {
 			var stdin io.Reader
 			opts, stdin = withServeOnlyStdin(opts)
-			ctx, _ = serveOnlyContext(ctx, stdin)
+			var release func()
+			ctx, release = serveOnlyContext(ctx, stdin)
+			defer release()
+			ctx = session.WithServeOnlyTerminalHandoff(ctx, release)
 		}
 		mode := runoptions.ResolveMode(cmd)
 		exit, err := runStartupStages(ctx, cmd, mode, opts, ui)
@@ -374,22 +379,120 @@ func withServeOnlyStdin(opts options.RunOptions) (options.RunOptions, io.Reader)
 	return opts, stdin
 }
 
+// serveOnlyStdinPollInterval is how often the stdin watcher checks whether the
+// serve has ended. Releases wait at most a few intervals, so shutdown cannot
+// hang on a terminal that stays open.
+const serveOnlyStdinPollInterval = 100 * time.Millisecond
+
 // serveOnlyContext builds a cancellable context for the serve-only path.
 // It wires SIGINT/SIGTERM — and, when stdin is non-nil, EOF (Ctrl-D) — to
 // cancel the context, so runServeOnly can exit cleanly and trigger proper
 // teardown (lease release, keeper cancel, reaping, exit code 0). A nil stdin
 // (a non-terminal, per serveOnlyStdinReader) is not watched: it relies on
 // SIGINT/SIGTERM for shutdown.
+//
+// The returned release cancels the context, restores the default signal
+// behavior, and stops the stdin watcher, waiting (bounded) for its exit. The
+// serve path calls it before its post-serve prompts so they read the terminal
+// without a second reader competing for keystrokes. It is idempotent.
 func serveOnlyContext(base context.Context, stdin io.Reader) (context.Context, func()) {
 	ctx, stop := signal.NotifyContext(base, os.Interrupt, syscall.SIGTERM)
+	stopWatcher := func() {}
 	if stdin != nil {
-		go func() {
-			_, _ = io.Copy(io.Discard, stdin)
-			// Ctrl-D reaches the same teardown as a signal.
-			stop()
-		}()
+		// Ctrl-D reaches the same teardown as a signal.
+		stopWatcher = watchServeOnlyStdin(stdin, stop)
 	}
-	return ctx, stop
+	var once sync.Once
+	release := func() {
+		once.Do(func() {
+			stopWatcher()
+			stop()
+		})
+	}
+	return ctx, release
+}
+
+// serveOnlyInputFD is what a reader that owns an operating-system file
+// descriptor exposes; *os.File is the one production stdin uses.
+type serveOnlyInputFD interface {
+	Fd() uintptr
+}
+
+// watchServeOnlyStdin discards terminal input for the whole serve and calls
+// onEOF on Ctrl-D. Polling a file-descriptor reader keeps the read from blocking
+// indefinitely, so release stops the watcher within a poll interval instead of
+// leaking a goroutine that would compete with a prompt for terminal input.
+// A reader without an fd is read directly; it is close- or EOF-driven, as the
+// CLI only passes an interactive terminal.
+func watchServeOnlyStdin(stdin io.Reader, onEOF func()) func() {
+	stopped := make(chan struct{})
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		discardServeOnlyInput(stdin, stopped, onEOF)
+	}()
+	var once sync.Once
+	return func() {
+		once.Do(func() {
+			close(stopped)
+			select {
+			case <-done:
+			case <-time.After(5 * serveOnlyStdinPollInterval):
+			}
+		})
+	}
+}
+
+func discardServeOnlyInput(stdin io.Reader, stopped <-chan struct{}, onEOF func()) {
+	fdReader, pollable := stdin.(serveOnlyInputFD)
+	buffer := make([]byte, 256)
+	for {
+		select {
+		case <-stopped:
+			return
+		default:
+		}
+		if pollable {
+			readable, err := waitForServeOnlyInput(fdReader.Fd())
+			if err != nil {
+				onEOF()
+				return
+			}
+			if !readable {
+				continue
+			}
+		}
+		n, err := stdin.Read(buffer)
+		if n > 0 {
+			continue
+		}
+		if err != nil {
+			onEOF()
+			return
+		}
+	}
+}
+
+// waitForServeOnlyInput reports whether fd has input to read or has reached its
+// end, waiting at most one poll interval. A hang-up counts as readable so the
+// caller's Read observes the EOF.
+func waitForServeOnlyInput(fd uintptr) (bool, error) {
+	pollFDs := []unix.PollFd{{
+		Fd:      int32(fd), //nolint:gosec // G115: an operating-system fd is a small non-negative int
+		Events:  unix.POLLIN,
+		Revents: 0,
+	}}
+	ready, err := unix.Poll(pollFDs, int(serveOnlyStdinPollInterval/time.Millisecond))
+	if err != nil {
+		if errors.Is(err, syscall.EINTR) {
+			return false, nil
+		}
+		return false, err
+	}
+	if ready == 0 {
+		return false, nil
+	}
+	return true, nil
 }
 
 func buildShellCmd(ui termio.UI) *cobra.Command {

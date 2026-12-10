@@ -9,6 +9,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"syscall"
 	"testing"
 	"time"
@@ -283,6 +284,7 @@ func TestOfferMemoryRaiseAfterAttachClampsToTheBootMaximum(t *testing.T) {
 func TestOfferMemoryRaiseAfterAttachSeparatesTheOfferCapFromTheLiveMaximum(t *testing.T) {
 	configpathstest.WithMockConfigPaths(t)
 	t.Setenv("AGENTS_SANDBOX_MEMORY", "")
+	testutil.UnsetEnv(t, "AGENTS_SANDBOX_MEMORY_AUTOGROW_ENABLED")
 	k := state.Key{Slug: "twomaxima", Agent: "opencode"}
 	seedSessionHomeState(t, k)
 	var inputDefault string
@@ -884,6 +886,7 @@ func runAutogrowAttachWith(
 	configpathstest.WithMockConfigPaths(t)
 	t.Setenv("AGENTS_SANDBOX_MEMORY", "")
 	t.Setenv("AGENTS_SANDBOX_MEMORY_AUTOGROW_ENABLED", "")
+	t.Setenv("AGENTS_SANDBOX_MEMORY_AUTOGROW_MAX", "")
 	k := state.Key{Slug: slug, Agent: "opencode"}
 	seedSessionHomeState(t, k)
 	if setup.bootMaxMiB == 0 {
@@ -1150,9 +1153,27 @@ func runServeOnlySupervised(
 	steps int,
 ) serveOnlySupervisedRun {
 	t.Helper()
+	return runServeOnlySupervisedWithHandoff(t, slug, ui, opts, sample, logs, steps, nil)
+}
+
+// runServeOnlySupervisedWithHandoff is runServeOnlySupervised with a serve-only
+// terminal handoff registered on the serve context, so a test can observe when
+// the CLI releases the terminal relative to the post-serve prompts.
+func runServeOnlySupervisedWithHandoff(
+	t *testing.T,
+	slug string,
+	ui *termiotest.Mock,
+	opts options.RunOptions,
+	sample *msb.Metrics,
+	logs []msb.LogEntry,
+	steps int,
+	handoff func(),
+) serveOnlySupervisedRun {
+	t.Helper()
 	configpathstest.WithMockConfigPaths(t)
 	t.Setenv("AGENTS_SANDBOX_MEMORY", "")
 	t.Setenv("AGENTS_SANDBOX_MEMORY_AUTOGROW_ENABLED", "")
+	t.Setenv("AGENTS_SANDBOX_MEMORY_AUTOGROW_MAX", "")
 	k := state.Key{Slug: slug, Agent: "opencode"}
 	seedSessionHomeState(t, k)
 	resizer := &stepGatedResizer{recordingResizer: &recordingResizer{firstCall: make(chan struct{})}}
@@ -1166,7 +1187,7 @@ func runServeOnlySupervised(
 		ExecCalls:           &execCalls,
 	}
 
-	ctx, cancel := context.WithCancel(context.Background())
+	ctx, cancel := context.WithCancel(WithServeOnlyTerminalHandoff(context.Background(), handoff))
 	defer cancel()
 	done := make(chan error, 1)
 	go func() {
@@ -1298,7 +1319,8 @@ func TestServeOnlySkipsPromptsWhenNonInteractive(t *testing.T) {
 		InputFn:             func(prompt, defaultValue string) (string, error) { selects++; return defaultValue, nil },
 	}
 
-	run := runServeOnlySupervised(
+	var released atomic.Bool
+	run := runServeOnlySupervisedWithHandoff(
 		t,
 		"serveonlyquiet",
 		ui,
@@ -1306,8 +1328,12 @@ func TestServeOnlySkipsPromptsWhenNonInteractive(t *testing.T) {
 		&msb.Metrics{MemoryBytes: 4000 << 20, MemoryLimitBytes: 4096 << 20},
 		[]msb.LogEntry{sessionOOMLogLine(time.Now())},
 		1,
+		func() { released.Store(true) },
 	)
 
+	if !released.Load() {
+		t.Error("serve-only did not release the terminal on a non-interactive serve")
+	}
 	if calls := run.resizer.recorded(); len(calls) < 1 {
 		t.Fatalf("resize calls = %d, want at least the first growth the permanence path covers", len(calls))
 	}
@@ -1359,6 +1385,43 @@ func TestServeOnlyOffersPermanenceAfterGrowth(t *testing.T) {
 	}
 }
 
+// TestServeOnlyReleasesTheTerminalBeforePrompts pins the serve-only handoff: the
+// CLI's release runs once the serve context ends and before the end-of-serve
+// prompt asks for terminal input.
+func TestServeOnlyReleasesTheTerminalBeforePrompts(t *testing.T) {
+	var released, prompted, promptSawRelease atomic.Bool
+	ui := &termiotest.Mock{
+		IsInteractiveResult: true,
+		SelectFn: func(string, []termio.Choice, string) (string, error) {
+			prompted.Store(true)
+			promptSawRelease.Store(released.Load())
+			return "keep", nil
+		},
+		ConfirmResult: true,
+	}
+
+	runServeOnlySupervisedWithHandoff(
+		t,
+		"serveonlyhandoff",
+		ui,
+		options.RunOptions{Agent: "opencode", Memory: "4G", MemoryAutogrowEnabled: true},
+		&msb.Metrics{MemoryBytes: 4000 << 20, MemoryLimitBytes: 4096 << 20},
+		[]msb.LogEntry{sessionOOMLogLine(time.Now())},
+		1,
+		func() { released.Store(true) },
+	)
+
+	if !released.Load() {
+		t.Fatal("serve-only did not release the terminal after the serve ended")
+	}
+	if !prompted.Load() {
+		t.Fatal("serve-only offered no prompt after the terminal handoff")
+	}
+	if !promptSawRelease.Load() {
+		t.Error("a post-serve prompt took terminal input before the terminal was released")
+	}
+}
+
 // TestLogSupervisorOutcomeReportsAlreadyAtTheCeiling pins the zero-growth
 // ceiling wording: a VM that started at its ceiling must not read as "grew to 0
 // MiB".
@@ -1381,13 +1444,21 @@ func TestLogSupervisorOutcomeReportsAlreadyAtTheCeiling(t *testing.T) {
 // silently disable growth), a zero config is returned when disabled, and an
 // explicit ceiling wins.
 func TestSupervisorConfigResolvesFromTheAppliedMemory(t *testing.T) {
-	if got := supervisorConfig(options.RunOptions{}, 8192); got != (autogrow.Config{}) {
+	if got := supervisorConfig(options.RunOptions{}, 8192); got.CeilingMiB != 0 || got.HostAvailableMiB != nil {
 		t.Errorf("supervisorConfig(disabled) = %+v, want zero", got)
 	}
 
 	derived := supervisorConfig(options.RunOptions{MemoryAutogrowEnabled: true}, 8192)
 	if derived.CeilingMiB != 6144 {
 		t.Errorf("supervisorConfig(unset memory) = %+v, want a 6144 MiB derived ceiling", derived)
+	}
+	// The supervisor reads the host through the session's seam, so the suite's
+	// pinned figure applies instead of the machine running it.
+	if derived.HostAvailableMiB == nil {
+		t.Fatal("supervisorConfig did not pass the host-availability seam")
+	}
+	if got, known := derived.HostAvailableMiB(); got != 32<<10 || !known {
+		t.Errorf("supervisor host availability = (%d, %v), want the pinned (32768, true)", got, known)
 	}
 
 	explicit := supervisorConfig(options.RunOptions{

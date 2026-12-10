@@ -5,6 +5,7 @@ import (
 	"io"
 	"os"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -62,6 +63,65 @@ func TestServeOnlyContextCancelsOnStdinEOF(t *testing.T) {
 		// Success: stdin EOF cancelled the context.
 	case <-time.After(500 * time.Millisecond):
 		t.Fatal("stdin EOF did not cancel the context")
+	}
+}
+
+// TestServeOnlyStdinWatcherStopsOnRelease verifies that releasing the watcher
+// ends its read loop: an idle, open stdin does not keep a goroutine behind that
+// could consume a post-serve prompt's answer.
+func TestServeOnlyStdinWatcherStopsOnRelease(t *testing.T) {
+	reader, writer, err := os.Pipe()
+	if err != nil {
+		t.Fatalf("os.Pipe: %v", err)
+	}
+	t.Cleanup(func() { _ = reader.Close() })
+	t.Cleanup(func() { _ = writer.Close() })
+
+	var eof atomic.Bool
+	release := watchServeOnlyStdin(reader, func() { eof.Store(true) })
+	release()
+	// Closing the writer now would reach a still-reading watcher as EOF. It must
+	// not, because release has already stopped it.
+	if err := writer.Close(); err != nil {
+		t.Fatalf("close writer: %v", err)
+	}
+	// Negative assertion: a released watcher must stay stopped across a poll
+	// window, so the sleep is the window rather than an event wait.
+	//testenv:allow negative assertion of a watcher staying stopped
+	time.Sleep(2 * serveOnlyStdinPollInterval)
+	if eof.Load() {
+		t.Error("the stdin watcher read after release; a prompt would compete with it")
+	}
+	// A second release is a no-op.
+	release()
+}
+
+// TestServeOnlyContextReleaseIsBounded pins that releasing the serve-only
+// context returns promptly even when stdin stays open and idle: shutdown cannot
+// block on a read that never returns.
+func TestServeOnlyContextReleaseIsBounded(t *testing.T) {
+	reader, writer, err := os.Pipe()
+	if err != nil {
+		t.Fatalf("os.Pipe: %v", err)
+	}
+	t.Cleanup(func() { _ = reader.Close() })
+	t.Cleanup(func() { _ = writer.Close() })
+
+	ctx, release := serveOnlyContext(context.Background(), reader)
+	released := make(chan struct{})
+	go func() {
+		release()
+		close(released)
+	}()
+	select {
+	case <-released:
+	case <-time.After(time.Second):
+		t.Fatal("release did not return while stdin stayed open")
+	}
+	select {
+	case <-ctx.Done():
+	case <-time.After(time.Second):
+		t.Fatal("release did not cancel the serve-only context")
 	}
 }
 

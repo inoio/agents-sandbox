@@ -298,6 +298,10 @@ func runServeOnly(
 	// Stop sampling and read the summary while the VM is still alive and before
 	// the lease is released and the VM reaped.
 	_, outcome := stopSupervision(stopPressure, supervisor, ui)
+	// Hand the terminal back after supervision (which reads no stdin) and before
+	// the end-of-serve scan offers a raise: the CLI's stdin watcher and signal
+	// handler must not compete with a prompt.
+	releaseServeOnlyTerminal(ctx)
 	// The serve ends by cancelling ctx, so the scan must not inherit that
 	// cancellation: it still reads the running VM's log and metrics. Its own
 	// timeout keeps a wedged read escapable without a second interrupt.
