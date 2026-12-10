@@ -179,6 +179,25 @@ func TestReadClassifiesQwenTopLevelEnv(t *testing.T) {
 	require.Contains(t, rb.ConfigPaths, ".qwen/settings.json")
 }
 
+// TestReadLeavesATopLevelEnvKeyUnbound: a top-level env key names no
+// destination itself, and a provider entry elsewhere in the same document only
+// declares that provider's endpoint, not that it uses this key. The credential
+// must stay hostless rather than inherit that endpoint.
+func TestReadLeavesATopLevelEnvKeyUnbound(t *testing.T) {
+	home := t.TempDir()
+	writeFile(t, home, ".config/opencode/opencode.jsonc", `{
+		"env": {"OPENAI_API_KEY": "sk-top-level"},
+		"provider": {"openai": {"options": {"baseURL": "https://api.openai.com/v1"}}}
+	}`)
+
+	rb, err := Read(home, "opencode", Manifest{})
+
+	require.NoError(t, err)
+	require.Len(t, rb.Static, 1)
+	require.Equal(t, "OPENAI_API_KEY", rb.Static[0].EnvVar)
+	require.Empty(t, rb.Static[0].Hosts, "a top-level env key names no destination of its own")
+}
+
 // TestReadClassifiesGrokBuildLoginStore pins grok-build's login store to
 // auth.json. config.toml is not a declared read-back path (it can hold an
 // inline, as-yet-unclassified key), so it contributes no config fact.

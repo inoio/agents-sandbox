@@ -34,7 +34,9 @@ only channel that works when the launcher-owned proxy
      an explicit `provider` field; only the documented `models.providers.<id>` wrapper is a provider container.
    - A **top-level `env` table** of a declared config file holds a static secret under each entry whose key carries a
      dotenv marker. Qwen Code's `/auth` saves a provider key this way (`env.DASHSCOPE_API_KEY` in
-     `~/.qwen/settings.json`); the table key is its own env-var name, so no derivation applies. A non-marker entry
+     `~/.qwen/settings.json`); the table key is its own env-var name, so no derivation applies. The table names no
+     destination and no provider entry establishes that it uses the key, so the credential stays unbound (no provider,
+     no hosts) and is not proposed as a secret until a destination can be established. A non-marker entry
      (`OPENAI_BASE_URL`, `OPENAI_MODEL`) stays configuration, and a reference value is not a secret.
    Every static credential is scoped by an **env-var name**. Where the entry declares the name, it wins (kimi's
    `[providers.<id>.env]` table key, e.g. `KIMI_API_KEY`); otherwise the read-back derives `<PROVIDER>_API_KEY` from

@@ -477,13 +477,49 @@ func inlineConfigFindingsInScope(
 		if err != nil {
 			continue
 		}
-		for _, credential := range readback.InlineCredentialsIn(path, data) {
+		credentials := readback.InlineCredentialsIn(path, data)
+		ambiguous := ambiguousInlineEnvVars(credentials)
+		for _, credential := range credentials {
+			if ambiguous[credential.EnvVar] {
+				// The same file holds two values for one name, and the applier's
+				// value lookup resolves by name, not by the entry the finding
+				// names. Moving either could persist the other, so neither is
+				// moved.
+				if logger != nil {
+					logger.Warnf(
+						"%s holds more than one value for %s; the inline secret is not moved",
+						path,
+						credential.EnvVar,
+					)
+				}
+				continue
+			}
 			if finding, ok := inlineConfigFinding(scope, scopes, logger, credential, declared); ok {
 				findings = append(findings, finding)
 			}
 		}
 	}
 	return findings
+}
+
+// ambiguousInlineEnvVars names the env vars one file's credentials claim with
+// more than one literal value. A provider entry's key and a top-level env entry
+// can name the same variable; the apply-time lookup resolves by name, so the
+// value it finds need not be the one the proposal was built from.
+func ambiguousInlineEnvVars(credentials []readback.Credential) map[string]bool {
+	valueByName := map[string]string{}
+	ambiguous := map[string]bool{}
+	for _, credential := range credentials {
+		if credential.EnvVar == "" || credential.Value == "" {
+			continue
+		}
+		if value, seen := valueByName[credential.EnvVar]; seen && value != credential.Value {
+			ambiguous[credential.EnvVar] = true
+			continue
+		}
+		valueByName[credential.EnvVar] = credential.Value
+	}
+	return ambiguous
 }
 
 // inlineConfigFinding builds one C7 finding from a classified inline credential:

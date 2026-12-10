@@ -419,6 +419,25 @@ func TestConfigFindingsMovesAnInlineConfigSecret(t *testing.T) {
 	require.Nil(t, reference.FileMode)
 }
 
+// TestConfigFindingsRefusesAnInlineNameTwoEntriesClaimWithDifferentValues: one
+// file can hold a provider entry's key and a top-level env entry for the same
+// env-var name. The apply-time value lookup cannot tell which value the proposal
+// meant, so neither is moved.
+func TestConfigFindingsRefusesAnInlineNameTwoEntriesClaimWithDifferentValues(t *testing.T) {
+	f := configFacts(t, &viperconfig.Config{Agent: "opencode"})
+	dir := filepath.Join(f.Paths.UserSlugConfigDir(testSlug), "opencode")
+	require.NoError(t, os.MkdirAll(dir, 0o750))
+	testutil.WriteFile(t, dir, "opencode.jsonc",
+		`{"env":{"OPENAI_API_KEY":"sk-top-level"},`+
+			`"provider":{"openai":{"options":{"apiKey":"sk-provider","baseURL":"https://api.openai.com/v1"}}}}`)
+
+	findings := ConfigFindings(f)
+
+	for _, finding := range findings {
+		require.NotContains(t, finding.Evidence.Summary, "is inline in the managed agent config")
+	}
+}
+
 // TestConfigFindingsInlineSecretKeepsAProjectPlaceholder pins C7's placeholder
 // rule: an inline credential whose env var a project entry declares keeps that
 // entry's custom placeholder in the proposed write and in the reference text, so

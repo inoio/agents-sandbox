@@ -636,18 +636,21 @@ func InlineCredentialsIn(source string, data []byte) []Credential {
 	if err != nil {
 		return nil
 	}
-	credentials := documentEnvCredentials(document, source)
+	var credentials []Credential
 	walkProviderEntries(document, func(providerEntry map[string]any, provider string, path []string) {
 		credentials = append(credentials, entryCredentials(providerEntry, provider, path, source)...)
 	})
-	return credentials
+	return append(credentials, documentEnvCredentials(document, source)...)
 }
 
 // documentEnvCredentials returns the static credentials a config document's
 // top-level env table holds, each named by its own table key. Qwen Code's /auth
 // saves an API key there; an entry whose key carries no secret marker (a base
-// URL, a model) and a reference value stay configuration. The keys are visited
-// in sorted order, so the output does not depend on map iteration order.
+// URL, a model) and a reference value stay configuration. The table names no
+// provider or destination, and no provider entry establishes that it uses the
+// key, so the credential carries neither: Provider and Hosts stay empty rather
+// than being derived from the key name. The keys are visited in sorted order, so
+// the output does not depend on map iteration order.
 func documentEnvCredentials(document map[string]any, source string) []Credential {
 	env := stringKeyedEntries(document[envTableKey])
 	var credentials []Credential
@@ -659,15 +662,12 @@ func documentEnvCredentials(document map[string]any, source string) []Credential
 		if !ok {
 			continue
 		}
-		provider, field := staticCredentialProviderField(key)
 		credentials = append(credentials, Credential{
-			Kind:     CredentialStatic,
-			Source:   source,
-			Provider: provider,
-			EnvVar:   key,
-			Field:    field,
-			Value:    value,
-			Path:     []string{envTableKey, key},
+			Kind:   CredentialStatic,
+			Source: source,
+			EnvVar: key,
+			Value:  value,
+			Path:   []string{envTableKey, key},
 		})
 	}
 	return credentials
