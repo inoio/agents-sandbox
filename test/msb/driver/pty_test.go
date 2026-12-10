@@ -686,6 +686,46 @@ func TestExitStatusAndCodeForAFailedWait(t *testing.T) {
 	}
 }
 
+// TestExitedWithin pins the bounded reaped check the signal teardown waits on:
+// a reaped child reports it at once, a child that is reaped inside the timeout
+// reports true, and only a child still running when the timeout elapses is
+// reported false.
+func TestExitedWithin(t *testing.T) {
+	reaped := make(chan struct{})
+	close(reaped)
+	if !(&Session{waitDone: reaped}).ExitedWithin(time.Hour) {
+		t.Error("ExitedWithin = false for a reaped session, want true")
+	}
+
+	exiting := MustStartUnderPTY(t, "", nil, "/bin/sh", "-c", "sleep 0.2")
+	if !exiting.ExitedWithin(10 * time.Second) {
+		t.Error("ExitedWithin = false for a session reaped inside the window, want true")
+	}
+
+	// With no time left, a reaped session must report true: both select cases
+	// are ready there, so a single select picks at random. Repeated so a
+	// random pick cannot pass.
+	for range 100 {
+		if !(&Session{waitDone: reaped}).ExitedWithin(0) {
+			t.Fatal("ExitedWithin = false for a reaped session with no time left, want true")
+		}
+	}
+
+	// A zero timeout must still report a live child as not reaped.
+	if (&Session{waitDone: make(chan struct{})}).ExitedWithin(0) {
+		t.Error("ExitedWithin = true for a live session with no time left, want false")
+	}
+
+	ses := MustStartUnderPTY(t, "", nil, "/bin/sh", "-c", "sleep 30")
+	start := time.Now()
+	if ses.ExitedWithin(50 * time.Millisecond) {
+		t.Fatal("ExitedWithin = true for a live session, want false")
+	}
+	if waited := time.Since(start); waited < 50*time.Millisecond {
+		t.Errorf("ExitedWithin returned after %s, want at least its 50ms timeout", waited)
+	}
+}
+
 // TestStartUnderPTYReportsAStartFailure pins that a child that cannot be
 // started yields an error instead of a half-built session.
 func TestStartUnderPTYReportsAStartFailure(t *testing.T) {
