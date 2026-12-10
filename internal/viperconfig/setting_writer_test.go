@@ -253,6 +253,8 @@ func TestLayerSettingOwnerKeepsANilPlaceholder(t *testing.T) {
 // there changes what the next resolution reads back.
 func TestLayerSettingOwnerFollowsLiteralDottedMergePrecedence(t *testing.T) {
 	configpathstest.WithMockConfigPaths(t)
+	t.Setenv("AGENTS_SANDBOX_MEMORY_AUTOGROW_MAX", "")
+	t.Setenv("AGENTS_SANDBOX_MEMORY_AUTOGROW_ENABLED", "")
 	cp := configpaths.Get()
 	testutil.WriteFile(t, cp.UserConfigDir(), "config.yaml", "memory-autogrow.max: 4G\n")
 	testutil.WriteFile(t, cp.UserSlugConfigDir(settingSlug), "config.yaml", "memory-autogrow:\n  max: 6G\n")
@@ -283,12 +285,47 @@ func TestLayerSettingOwnerFollowsLiteralDottedMergePrecedence(t *testing.T) {
 	}
 }
 
+// TestLayerSettingOwnerKeepsAMappingAgainstAHigherNullLayer pins viper's merge
+// of a null over a mapping: the null does not replace the accumulated mapping,
+// so the mapping keeps its value and provenance and the resolver reads the
+// higher ceiling rather than a lower one.
+func TestLayerSettingOwnerKeepsAMappingAgainstAHigherNullLayer(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	t.Setenv("AGENTS_SANDBOX_MEMORY_AUTOGROW_MAX", "")
+	t.Setenv("AGENTS_SANDBOX_MEMORY_AUTOGROW_ENABLED", "")
+	cp := configpaths.Get()
+	testutil.WriteYAML(t, cp.UserConfigDir(), "config.yaml", map[string]any{
+		"memory-autogrow": map[string]any{"max": "12G"},
+	})
+	testutil.WriteFile(t, cp.ProjectConfigDir(), "config.yaml", "memory-autogrow:\n")
+
+	dir, ok := LayerSettingOwner(configpaths.Get(), settingSlug, "memory-autogrow.max")
+	if !ok || dir != cp.UserConfigDir() {
+		t.Errorf(
+			"LayerSettingOwner = %q, %v; want the generic user layer that holds the mapping",
+			dir, ok,
+		)
+	}
+	if value, ok := SettingValue(configpaths.Get(), settingSlug, "memory-autogrow.max"); !ok || value != "12G" {
+		t.Errorf("SettingValue = %v, %v; want the mapping's 12G kept under the higher null", value, ok)
+	}
+	resolver, err := NewResolver(nil, configpaths.Get(), settingSlug)
+	if err != nil {
+		t.Fatalf("NewResolver: %v", err)
+	}
+	if resolver.cfg.MemoryAutogrow.Max != "12G" {
+		t.Errorf("resolved memory-autogrow.max = %q, want the mapped 12G", resolver.cfg.MemoryAutogrow.Max)
+	}
+}
+
 // TestLayerSettingOwnerPrefersAResolvingNestedValueOverALowerNilLiteral pins
 // that a null placeholder does not shadow a higher nested value viper resolves:
 // the higher layer owns the key, so a write lands where the next launch reads
 // it.
 func TestLayerSettingOwnerPrefersAResolvingNestedValueOverALowerNilLiteral(t *testing.T) {
 	configpathstest.WithMockConfigPaths(t)
+	t.Setenv("AGENTS_SANDBOX_MEMORY_AUTOGROW_MAX", "")
+	t.Setenv("AGENTS_SANDBOX_MEMORY_AUTOGROW_ENABLED", "")
 	cp := configpaths.Get()
 	testutil.WriteFile(t, cp.UserConfigDir(), "config.yaml", "memory-autogrow.enabled:\n")
 	testutil.WriteFile(t, cp.UserSlugConfigDir(settingSlug), "config.yaml", "memory-autogrow:\n  enabled: false\n")
@@ -322,6 +359,8 @@ func TestLayerSettingOwnerPrefersAResolvingNestedValueOverALowerNilLiteral(t *te
 // generic value the null would keep shadowing.
 func TestLayerSettingOwnerFindsALiteralDottedNilPlaceholder(t *testing.T) {
 	configpathstest.WithMockConfigPaths(t)
+	t.Setenv("AGENTS_SANDBOX_MEMORY_AUTOGROW_MAX", "")
+	t.Setenv("AGENTS_SANDBOX_MEMORY_AUTOGROW_ENABLED", "")
 	cp := configpaths.Get()
 	testutil.WriteFile(t, cp.UserConfigDir(), "config.yaml", "memory-autogrow.enabled: false\n")
 	testutil.WriteFile(t, cp.UserSlugConfigDir(settingSlug), "config.yaml", "memory-autogrow.enabled:\n")

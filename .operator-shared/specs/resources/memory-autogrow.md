@@ -216,11 +216,14 @@ the next coherent sample recomputes the target and the host check. An unknown re
 after the session as a skipped step, so a run that never grows does not look healthy. The reread
 and the modify are not atomic and the runtime has no conditional modify, so a growth another client
 applies between the reread and the modify can still be replaced by a lower absolute target; the
-remaining window is the time between the two calls, not the sample interval. A failed modify does
-not end supervision when the newest sample, or a fresh reread after the failure, already shows the
-live limit at or above the attempted target: that other client's limit becomes the new basis and
-supervision continues, but it is not recorded in `Steps` or `GrownToMiB`, since only a resize this
-supervisor confirmed applied counts as its own growth. The make-permanent write re-reads the
+remaining window is the time between the two calls, not the sample interval. A failure before the
+runtime accepted any resize operation (`resize.IsStagingFailure`) does not end supervision when the
+newest sample, or a fresh reread after the failure, already shows the live limit at or above the
+attempted target: that other client's limit becomes the new basis and supervision continues, but it
+is not recorded in `Steps` or `GrownToMiB`, since only a resize this supervisor confirmed applied
+counts as its own growth. A wait/convergence failure, or any failure after an operation was
+staged, ends supervision even when a newer figure shows the target: a matching limit does not
+confirm the operation this call tracked. The make-permanent write re-reads the
 configured memory first and skips when it is already at or above the target, so a slower client
 cannot overwrite a higher value.
 
@@ -285,7 +288,8 @@ The headroom (witnessed-trip) offer stays attach-only. The offers:
   closed too.
 - **No hit, but the supervisor grew**: after any non-interrupted attach end (clean or abnormal,
   like the disk probe) or a serve-only exit, offer "make this raise permanent?" with the highest
-  confirmed target. This is the same decision the repair offer makes after an OOM, applied to a
+  confirmed target, even when another client shrank the VM mid-session and a later step confirmed
+  a lower target from that basis. This is the same decision the repair offer makes after an OOM, applied to a
   raise that succeeded. Persisting uses the existing `memory` owner-layer and shadowing rules; a
   shadowing source is explained instead of written. Accepting writes `memory`, so the next
   launch's reconcile keeps the larger value; declining leaves the launcher config unchanged and

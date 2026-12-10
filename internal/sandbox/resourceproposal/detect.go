@@ -272,10 +272,12 @@ func reArmAnsweredHeadroom(
 // presentCeilingHit decides the offer when the live limit is at the auto-grow
 // ceiling. It reports handled=true when no normal memory offer should follow.
 // A derived ceiling falls through because raising memory lifts it. An explicit
-// ceiling that cannot move the live limit (a boot-max-bound ceiling) also falls
-// through to the recreate-based memory offer, and that offer path marks the hit
-// so a failed memory prompt does not leave it answered. An unblocked explicit
-// ceiling is terminal: a decline, explanation, or write answers it, and a
+// ceiling that cannot move the live limit (a boot-max-bound ceiling) falls
+// through to the recreate-based memory offer when the known host cap can exceed
+// the current limit, and that offer path marks the hit so a failed memory prompt
+// does not leave it answered. When the host cap cannot exceed the limit either,
+// the ceiling explanation is terminal and answers the hit. An unblocked explicit
+// ceiling is also terminal: a decline, explanation, or write answers it, and a
 // prompt failure still reports handled=true, because raising memory alone cannot
 // lift a pinned ceiling. answered reports an explicit-ceiling answer that ended
 // the flow, so the caller does not follow it with another memory question.
@@ -301,16 +303,12 @@ func presentCeilingHit(
 		return true, "", false, false
 	}
 	if source == autogrow.CeilingExplicit {
-		blocked := ceilingRaiseBlocked(ceilingMiB, limits.AutogrowBootMaxMiB, currentMiB)
+		if ceilingRaiseBlocked(ceilingMiB, limits.AutogrowBootMaxMiB, currentMiB) {
+			return resolveBlockedCeilingHit(k, hitAt, limits, currentMiB, ceilingMiB, ui)
+		}
 		setting, wrote, offerAnswered := offerCeilingRaise(
 			k, ceilingMiB, limits.AutogrowBootMaxMiB, currentMiB, opts, paths, ui,
 		)
-		if blocked {
-			// Raising memory recreates the VM with a larger boot maximum, which
-			// is the way forward. The memory offer below owns the answer and
-			// marks the hit, so a failed memory prompt leaves it unanswered.
-			return false, "", false, false
-		}
 		if offerAnswered {
 			markResourcePressureOfferedBestEffort(k, hitAt, ui)
 		}
@@ -321,6 +319,36 @@ func presentCeilingHit(
 	}
 	// A derived ceiling moves with memory, so the normal memory offer below
 	// lifts it.
+	return false, "", false, false
+}
+
+// resolveBlockedCeilingHit handles an explicit ceiling the VM's boot maximum
+// holds in place. Raising memory recreates the VM with a larger boot maximum
+// only when the known host cap allows it; otherwise no config change can lift
+// the limit, so the ceiling explanation is terminal and answers the hit instead
+// of falling through to a memory offer that would name the value already in
+// effect.
+func resolveBlockedCeilingHit(
+	k state.Key,
+	hitAt time.Time,
+	limits MemoryLimits,
+	currentMiB, ceilingMiB uint32,
+	ui termio.UI,
+) (bool, string, bool, bool) {
+	if limits.BootMaxMiB > 0 && limits.BootMaxMiB <= currentMiB {
+		ui.Warnf(
+			"The sandbox hit its memory limit at %s, but %s is %s and the auto-grow ceiling "+
+				"cannot exceed the VM's boot maximum %s; raising memory cannot exceed the host "+
+				"maximum %s either, so free host memory or reduce the workload.",
+			formatMiB(currentMiB), autogrowMaxKey, formatMiB(ceilingMiB),
+			formatMiB(limits.AutogrowBootMaxMiB), formatMiB(limits.BootMaxMiB),
+		)
+		markResourcePressureOfferedBestEffort(k, hitAt, ui)
+		return true, "", false, true
+	}
+	warnBlockedCeiling(ceilingMiB, limits.AutogrowBootMaxMiB, currentMiB, ui)
+	// The memory offer owns the answer and marks the hit, so a failed memory
+	// prompt leaves it unanswered.
 	return false, "", false, false
 }
 

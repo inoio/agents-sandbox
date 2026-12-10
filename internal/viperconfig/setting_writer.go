@@ -121,17 +121,22 @@ func readableSettingLayers(paths configpaths.ConfigPaths, slug string) []layerSe
 }
 
 // mergeSettingLayer merges one decoded document into the sourced document,
-// mirroring viper's MergeConfigMap: keys are lowercased, nested mappings merge,
-// and a scalar replacing a mapping (or the reverse) takes the whole value.
+// mirroring viper's MergeConfigMap: keys are lowercased, a mapping replaces a
+// scalar, and nested mappings merge. An incoming non-mapping does not replace
+// an accumulated mapping: viper's mergeMaps switches on the accumulated value's
+// type, so a scalar or null in a higher layer is skipped and the mapping keeps
+// its leaves and their provenance.
 func mergeSettingLayer(target map[string]sourcedSetting, source map[string]any, layer int) {
 	for key, value := range source {
 		key = strings.ToLower(key)
 		sourceMapping, sourceIsMapping := asSettingMapping(value)
 		existing, exists := target[key]
-		if exists && existing.mapping != nil && sourceIsMapping {
-			mergeSettingLayer(existing.mapping, sourceMapping, layer)
-			existing.layer = layer
-			target[key] = existing
+		if exists && existing.mapping != nil {
+			if sourceIsMapping {
+				mergeSettingLayer(existing.mapping, sourceMapping, layer)
+				existing.layer = layer
+				target[key] = existing
+			}
 			continue
 		}
 		merged := sourcedSetting{value: value, mapping: nil, layer: layer}

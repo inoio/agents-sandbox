@@ -336,7 +336,9 @@ The launcher can also grow memory during a session instead of only repairing it 
 has no CLI flag, and the post-out-of-memory offer can also turn it on. While a session runs, the launcher watches the
 guest and, when it is at 80 % of its memory limit with at most 1 GiB free, raises the live limit by 5 % of its current
 size. Each supervisor grows only in the targets it submits: it rereads the live limit immediately before a change and
-skips a step whose target would not exceed that verified basis, and it keeps at most one resize in flight. The reread
+waits for the next coherent sample whenever that reread is unknown or differs from the sampled basis (adopting a higher
+one as the new basis), so it never submits a target computed against a stale basis, and it keeps at most one resize in
+flight. The reread
 and the change are not atomic, so a growth another client applies between them can still be replaced by a lower
 absolute target; another client or the next launch's reconcile can still shrink the VM. A fast allocation burst can
 still be killed before a step lands; the out-of-memory raise offer described in this section remains the fallback. The auto-grow ceiling

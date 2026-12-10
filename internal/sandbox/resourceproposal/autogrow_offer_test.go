@@ -1060,9 +1060,13 @@ func TestPresentMemoryRaiseBlockedCeilingLeavesHitUnansweredWhenTheMemoryPromptF
 	k := permanentRaiseKey()
 	hitAt := time.Now()
 	seedCeilingHit(t, k, hitAt)
+	var selects int
 	ui := &termiotest.Mock{
 		IsInteractiveResult: true,
-		SelectFn:            func(string, []termio.Choice, string) (string, error) { return "", errors.New("memory prompt boom") },
+		SelectFn: func(string, []termio.Choice, string) (string, error) {
+			selects++
+			return "", errors.New("memory prompt boom")
+		},
 	}
 
 	persisted, persistedAny, _, ceilingSetting, ceilingAnswered := presentMemoryRaise(
@@ -1089,6 +1093,9 @@ func TestPresentMemoryRaiseBlockedCeilingLeavesHitUnansweredWhenTheMemoryPromptF
 	}
 	if ceilingAnswered {
 		t.Error("ceilingAnswered = true, want the fallback memory path to own the unanswered hit")
+	}
+	if selects != 1 {
+		t.Errorf("Select called %d times, want exactly one fallback memory prompt", selects)
 	}
 	if marker := readDetectMarker(t, k); marker == nil || !marker.OfferedAt.IsZero() {
 		t.Errorf("marker = %+v, want the hit left unanswered after a failed memory prompt", marker)
@@ -2163,6 +2170,68 @@ func TestPresentMemoryRaiseAtAnUnmovableExplicitCeilingFallsThroughToMemory(t *t
 	}
 }
 
+// TestPresentMemoryRaiseAtAnUnmovableExplicitCeilingAtTheHostMaximumIsTerminal
+// pins the terminal ceiling explanation: when the explicit ceiling is held by
+// the boot maximum and the known host cap cannot exceed the live limit either,
+// neither a ceiling raise nor a memory raise can help, so the warning answers
+// the hit instead of prompting for a value already in effect.
+func TestPresentMemoryRaiseAtAnUnmovableExplicitCeilingAtTheHostMaximumIsTerminal(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	testutil.UnsetEnv(t, "AGENTS_SANDBOX_MEMORY")
+	testutil.UnsetEnv(t, "AGENTS_SANDBOX_MEMORY_AUTOGROW_MAX")
+	k := permanentRaiseKey()
+	hitAt := time.Now()
+	seedCeilingHit(t, k, hitAt)
+	var selects int
+	ui := &termiotest.Mock{
+		IsInteractiveResult: true,
+		SelectFn: func(string, []termio.Choice, string) (string, error) {
+			selects++
+			return "keep", nil
+		},
+	}
+
+	persisted, persistedAny, _, ceiling, ceilingAnswered := presentMemoryRaise(
+		memoryHit(),
+		hitAt,
+		MemoryLimits{
+			CurrentMiB:         8192,
+			BootMaxMiB:         8192,
+			AutogrowBootMaxMiB: 8192,
+			AutogrowEnabled:    true,
+			AutogrowMaxMiB:     2048,
+		},
+		k,
+		options.RunOptions{MemoryAutogrowMax: "2G"},
+		configpaths.Get(),
+		ui,
+	)
+
+	if persisted != "" || persistedAny || ceiling != "" {
+		t.Errorf(
+			"presentMemoryRaise = %q (persisted %v, ceiling %q), want no write when no raise can help",
+			persisted, persistedAny, ceiling,
+		)
+	}
+	if !ceilingAnswered {
+		t.Error("ceilingAnswered = false, want the terminal explanation to answer the hit")
+	}
+	if selects != 0 {
+		t.Errorf("Select called %d times, want no prompt when no raise can help", selects)
+	}
+	if marker := readDetectMarker(t, k); marker == nil || marker.OfferedAt.IsZero() {
+		t.Errorf("marker = %+v, want the hit answered", marker)
+	}
+	if !warnContains(ui, "host maximum") {
+		t.Errorf("warnings %q do not explain that the host maximum also blocks a raise", ui.WarnCalls)
+	}
+	for _, key := range []string{memoryKey, autogrowMaxKey} {
+		if _, ok := viperconfig.SettingValue(configpaths.Get(), k.Slug, key); ok {
+			t.Errorf("%s written although no raise can help", key)
+		}
+	}
+}
+
 // TestLockNameForUsesTheResolvedWriteTarget pins the lock identity: two config
 // directories whose config.yaml links point at the same file share one lock, so
 // a write through either cannot race the other.
@@ -2255,6 +2324,45 @@ func TestLockNameForResolvesAMissingTargetsDirectory(t *testing.T) {
 
 	if linkLock, realLock := lockNameFor(linkDir), lockNameFor(realDir); linkLock != realLock {
 		t.Errorf("lock names differ for a linked config dir: %q vs %q", linkLock, realLock)
+	}
+}
+
+// TestLockNameForResolvesASymlinkedAncestorBeforeTheConfigDirectoryExists pins
+// the first-write case: the per-slug directory is missing below a symlinked
+// XDG_CONFIG_HOME, so resolving the whole path fails. The deepest existing
+// ancestor is resolved instead, which gives the alias and the real path one
+// lock before the write and keeps it stable once the write creates the file.
+func TestLockNameForResolvesASymlinkedAncestorBeforeTheConfigDirectoryExists(t *testing.T) {
+	root := t.TempDir()
+	realBase := filepath.Join(root, "real-config")
+	if err := os.Mkdir(realBase, 0o700); err != nil {
+		t.Fatalf("create real config base: %v", err)
+	}
+	linkBase := filepath.Join(root, "xdg")
+	if err := os.Symlink(realBase, linkBase); err != nil {
+		t.Fatalf("link config base: %v", err)
+	}
+	realDir := filepath.Join(realBase, "agents-sandbox", "lock-slug")
+	linkDir := filepath.Join(linkBase, "agents-sandbox", "lock-slug")
+
+	before := lockNameFor(linkDir)
+	if linkLock, realLock := before, lockNameFor(realDir); linkLock != realLock {
+		t.Errorf("lock names differ before creation: %q vs %q", linkLock, realLock)
+	}
+
+	if err := os.MkdirAll(linkDir, 0o700); err != nil {
+		t.Fatalf("create the linked config dir: %v", err)
+	}
+	if err := viperconfig.WriteSetting(linkDir, memoryKey, "8G"); err != nil {
+		t.Fatalf("WriteSetting: %v", err)
+	}
+
+	after := lockNameFor(linkDir)
+	if linkLock, realLock := after, lockNameFor(realDir); linkLock != realLock {
+		t.Errorf("lock names differ after creation: %q vs %q", linkLock, realLock)
+	}
+	if after != before {
+		t.Errorf("lock name changed across first creation: %q -> %q", before, after)
 	}
 }
 

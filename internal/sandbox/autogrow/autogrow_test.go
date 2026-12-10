@@ -1177,6 +1177,68 @@ func TestRecordStepAtCeilingStops(t *testing.T) {
 	}
 }
 
+// TestEvaluateKeepsThePeakAfterAnotherClientShrinks pins the permanence basis:
+// a growth this supervisor confirmed stays the reported peak even after another
+// client shrinks the VM and this supervisor confirms a lower target from the
+// adopted basis.
+func TestEvaluateKeepsThePeakAfterAnotherClientShrinks(t *testing.T) {
+	resizer := newRecordingResizer()
+	supervisor := &Supervisor{
+		resizer: resizer,
+		cfg:     Config{CeilingMiB: 8192, HostAvailableMiB: hostPlenty()},
+		ctx:     context.Background(),
+		latest:  tripMetrics(),
+	}
+
+	if stop := supervisor.evaluate(); stop {
+		t.Fatalf("evaluate stopped on the first growth")
+	}
+	if supervisor.outcome.GrownToMiB != 4301 {
+		t.Fatalf("GrownToMiB = %d; want the first confirmed 4301 target", supervisor.outcome.GrownToMiB)
+	}
+
+	supervisor.latest = &msb.Metrics{
+		MemoryBytes:      uint64(1700) << 20,
+		MemoryLimitBytes: uint64(2048) << 20,
+	}
+	if stop := supervisor.evaluate(); stop {
+		t.Fatalf("evaluate stopped on the first stale sample of the shrink")
+	}
+	if stop := supervisor.evaluate(); stop {
+		t.Fatalf("evaluate stopped on the adopted shrink")
+	}
+
+	calls := resizer.recorded()
+	if len(calls) != 2 || calls[1].MemoryMiB != 2151 {
+		t.Fatalf("modify calls = %+v; want a second 2151 MiB growth from the 2048 MiB basis", calls)
+	}
+	if supervisor.currentMiB != 2151 {
+		t.Errorf("currentMiB = %d; want the next decision to start from 2151", supervisor.currentMiB)
+	}
+	if got := supervisor.outcome.GrownToMiB; got != 4301 {
+		t.Errorf("GrownToMiB = %d; want the 4301 session peak, not the post-shrink target", got)
+	}
+	if len(supervisor.outcome.Steps) != 2 ||
+		supervisor.outcome.Steps[1] != (Step{FromMiB: 2048, ToMiB: 2151}) {
+		t.Errorf("steps = %+v; want both confirmed steps", supervisor.outcome.Steps)
+	}
+}
+
+// TestRecordStepReportsTheLatestHigherTarget pins consecutive growth: the
+// reported peak advances with each higher confirmed target.
+func TestRecordStepReportsTheLatestHigherTarget(t *testing.T) {
+	supervisor := &Supervisor{cfg: Config{CeilingMiB: 8192}}
+	supervisor.recordStep(Step{FromMiB: 4096, ToMiB: 4301})
+	supervisor.recordStep(Step{FromMiB: 4301, ToMiB: 4517})
+
+	if got := supervisor.outcome.GrownToMiB; got != 4517 {
+		t.Errorf("GrownToMiB = %d; want the latest higher 4517 target", got)
+	}
+	if supervisor.currentMiB != 4517 {
+		t.Errorf("currentMiB = %d; want the 4517 basis", supervisor.currentMiB)
+	}
+}
+
 // TestRecordCeilingStops pins that recording a ceiling stop sets the stopped
 // state, which makes later snapshots report no sample.
 func TestRecordCeilingStops(t *testing.T) {

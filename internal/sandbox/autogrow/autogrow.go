@@ -47,9 +47,11 @@ type Step struct {
 	ToMiB   uint32
 }
 
-// Outcome is what a supervisor did before it stopped. GrownToMiB is the last
-// target it confirmed, and Steps records each confirmed change. Exactly one of
-// the stop reasons is set when growth ended early.
+// Outcome is what a supervisor did before it stopped. GrownToMiB is the highest
+// target it confirmed, so a shrink another client applied mid-session cannot
+// move the permanence offer below this session's peak; Steps records each
+// confirmed change. Exactly one of the stop reasons is set when growth ended
+// early.
 type Outcome struct {
 	GrownToMiB uint32
 	Steps      []Step
@@ -419,8 +421,10 @@ func (s *Supervisor) recordHostUnknown() {
 }
 
 // recordStep records a confirmed growth step and reports whether the supervisor
-// should stop because the step reached the ceiling. A step recorded after stop
-// is dropped and reports stop.
+// should stop because the step reached the ceiling. GrownToMiB keeps the highest
+// confirmed target so a later step from a basis another client shrank cannot
+// lower the reported peak. A step recorded after stop is dropped and reports
+// stop.
 func (s *Supervisor) recordStep(step Step) bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -428,7 +432,7 @@ func (s *Supervisor) recordStep(step Step) bool {
 		return true
 	}
 	s.currentMiB = step.ToMiB
-	s.outcome.GrownToMiB = step.ToMiB
+	s.outcome.GrownToMiB = max(s.outcome.GrownToMiB, step.ToMiB)
 	s.outcome.Steps = append(s.outcome.Steps, step)
 	if step.ToMiB >= s.cfg.CeilingMiB {
 		s.stopped = true

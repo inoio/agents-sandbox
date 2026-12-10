@@ -110,13 +110,7 @@ func offerCeilingRaise(
 	slug := configSlug(opts, k)
 	raiseFromMiB := max(currentCeilingMiB, liveCurrentMiB)
 	if ceilingRaiseBlocked(currentCeilingMiB, bootMaxMiB, liveCurrentMiB) {
-		ui.Warnf(
-			"The sandbox hit its memory limit at %s, but %s is %s and the auto-grow ceiling "+
-				"cannot exceed the VM's boot maximum %s; raising %s alone will not help, "+
-				"so raise memory or free host memory.",
-			formatMiB(liveCurrentMiB), autogrowMaxKey, formatMiB(currentCeilingMiB),
-			formatMiB(bootMaxMiB), autogrowMaxKey,
-		)
+		warnBlockedCeiling(currentCeilingMiB, bootMaxMiB, liveCurrentMiB, ui)
 		return "", false, true
 	}
 	suggestion := Suggestion{
@@ -178,6 +172,19 @@ func offerCeilingRaise(
 // unknown boot maximum (zero) never blocks: the host caps the write instead.
 func ceilingRaiseBlocked(currentCeilingMiB, bootMaxMiB, liveCurrentMiB uint32) bool {
 	return bootMaxMiB > 0 && max(currentCeilingMiB, liveCurrentMiB) >= bootMaxMiB
+}
+
+// warnBlockedCeiling explains that the ceiling cannot move above the live limit
+// because the VM's boot maximum holds it there, so the way forward is a memory
+// raise that recreates the VM or more free host memory.
+func warnBlockedCeiling(currentCeilingMiB, bootMaxMiB, liveCurrentMiB uint32, ui termio.Logger) {
+	ui.Warnf(
+		"The sandbox hit its memory limit at %s, but %s is %s and the auto-grow ceiling "+
+			"cannot exceed the VM's boot maximum %s; raising %s alone will not help, "+
+			"so raise memory or free host memory.",
+		formatMiB(liveCurrentMiB), autogrowMaxKey, formatMiB(currentCeilingMiB),
+		formatMiB(bootMaxMiB), autogrowMaxKey,
+	)
 }
 
 // configuredAutogrowMaxMiB returns the auto-grow ceiling the highest-precedence
@@ -377,17 +384,36 @@ func lockNameFor(configDir string) string {
 
 // missingSettingTarget returns the absolute path WriteSetting creates in
 // configDir, with the directory's links resolved so two spellings agree. It
-// falls back to the cleaned path when the directory cannot be resolved or made
-// absolute.
+// falls back to the cleaned path when the directory cannot be made absolute.
 func missingSettingTarget(configDir string) string {
-	dir := configDir
-	if resolved, err := filepath.EvalSymlinks(configDir); err == nil {
-		dir = resolved
+	return filepath.Join(canonicalSettingPath(configDir), "config.yaml")
+}
+
+// canonicalSettingPath returns path with links resolved for its deepest
+// existing ancestor and the missing trailing components appended verbatim. A
+// per-slug config directory usually does not exist before its first write, so
+// resolving the whole path would fail and hash the alias spelling; another
+// client spelling the real path would then take a different lock for the same
+// config.yaml. It falls back to the cleaned path when no ancestor can be made
+// absolute.
+func canonicalSettingPath(path string) string {
+	absolute, err := filepath.Abs(path)
+	if err != nil {
+		return filepath.Clean(path)
 	}
-	if absolute, err := filepath.Abs(dir); err == nil {
-		dir = absolute
+	missing := []string{}
+	for {
+		if resolved, err := filepath.EvalSymlinks(absolute); err == nil {
+			return filepath.Join(append([]string{resolved}, missing...)...)
+		}
+		parent := filepath.Dir(absolute)
+		if parent == absolute {
+			// The filesystem root itself could not be resolved.
+			return filepath.Join(append([]string{absolute}, missing...)...)
+		}
+		missing = append([]string{filepath.Base(absolute)}, missing...)
+		absolute = parent
 	}
-	return filepath.Join(filepath.Clean(dir), "config.yaml")
 }
 
 // resolvedSettingTarget returns the file the writer would replace in configDir,
