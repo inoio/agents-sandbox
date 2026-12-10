@@ -74,13 +74,13 @@ a build that resolves dependencies needs the writable default.
 
 ## Verify from inside the sandbox
 
-Check that the mount is live by writing a marker through it from inside the sandbox, then remove the marker. This needs
-no build tool. The example maps a guest target onto a host source, so these two paths differ; substitute the guest
-target you mounted for `/home/dev/cache` and its host source for `~/maven-cache`. The guest target can also be another
-tool's cache such as `~/.gradle/caches` or `~/.npm/_cacache`, or a repository you configured, such as the one
+Check that the mount is live by passing a unique marker through it, then remove the marker. This needs no build tool.
+The example maps a guest target onto a host source, so these two paths differ; substitute the guest target you mounted
+for `/home/dev/cache` and its host source for `~/maven-cache`. The guest target can also be another tool's cache such as
+`~/.gradle/caches` or `~/.npm/_cacache`, or a repository you configured, such as the one
 `MAVEN_OPTS=-Dmaven.repo.local=...` sets.
 
-In the sandbox, write the marker through the mounted guest target:
+For a writable mount, write the marker through the mounted guest target:
 
 ```console
 $ agents-sandbox shell
@@ -101,8 +101,30 @@ $ agents-sandbox shell
 $ rm /home/dev/cache/mount-check
 ```
 
-Verifying a write rules out a false pass: when the cache also exists in the home volume, a listing succeeds even if the
-mount is missing. The marker can only reach the host through the mount.
+A `readonly: true` mount refuses the write, so create the marker on the host instead, exclusively, and look for it through
+the guest target. The second command must see the name the first one printed:
+
+```console
+$ marker="mount-check-$(date +%s)-$$"
+$ (set -o noclobber && : > ~/maven-cache/"$marker") && echo "$marker"
+mount-check-1765324800-4121
+$ agents-sandbox shell
+$ ls /home/dev/cache/mount-check-1765324800-4121
+mount-check-1765324800-4121
+```
+
+The `noclobber` redirect fails instead of overwriting a file of that name, which is why the marker carries a timestamp and
+the shell's PID. The empty file belongs to this check, so remove it on the host once it is visible, using the name it
+printed:
+
+```console
+$ rm ~/maven-cache/mount-check-1765324800-4121
+```
+
+Create the marker exclusively, and do not use `touch` for it: `touch` succeeds on a file already there, so a
+pre-existing `mount-check` would let the check pass with no mount and then be deleted. Verify by presence, not by a
+write, and the marker proves the mount because the guest target shows a file only the host source holds. A listing alone
+does not: when the cache also exists in the home volume, listing it succeeds even if the mount is missing.
 
 The marker proves the mount. To prove a build writes into it, fetch something the cache does not hold yet and look for it
 on the host. Never delete from a mounted cache to create a miss: the deletion reaches the host copy, and an unreachable
