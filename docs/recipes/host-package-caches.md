@@ -22,11 +22,17 @@ auth token. A read-only mount does not help, because the guest can still read it
 through the [secret mechanism]({% link configuration/secrets.md %}) instead, as
 [Reach Package Registries]({% link recipes/package-registries.md %}#authenticate-to-a-private-registry) shows.
 
+An npm cache can hold a credential marker even when no config file is mounted. For every response whose `Vary` header
+names a request header, npm writes that request header into the cache index under `~/.npm/_cacache`, so a private registry
+that answers `Vary: Authorization` leaves the `Authorization` value each request sent on disk. From inside the VM that
+value is only the secret placeholder the proxy substitutes for it, but a host-side install against the same private
+registry writes your real token there. Do not mount `~/.npm/_cacache` while you use an authenticated private registry.
+
 | Tool | Mount this | Leave on the host |
 | --- | --- | --- |
 | Maven | `~/.m2/repository` | `~/.m2/settings.xml`, `~/.m2/settings-security.xml`, `~/.m2/toolchains.xml` |
 | Gradle | `~/.gradle/caches`, `~/.gradle/wrapper` | `~/.gradle/gradle.properties`, `~/.gradle/init.d/`, `~/.gradle/init.gradle` |
-| npm | `~/.npm/_cacache` | `~/.npmrc`, or the file `npm config get userconfig` names |
+| npm | `~/.npm/_cacache`, unless an authenticated private registry is in use | `~/.npmrc`, or the file `npm config get userconfig` names |
 
 The `mounts` map takes a guest target and a host source. Mount each directory at the path the tool expects inside the VM:
 
@@ -36,7 +42,7 @@ mounts:
   /home/dev/.m2/repository: ~/.m2/repository
   /home/dev/.gradle/caches: ~/.gradle/caches
   /home/dev/.gradle/wrapper: ~/.gradle/wrapper
-  /home/dev/.npm/_cacache: ~/.npm/_cacache
+  /home/dev/.npm/_cacache: ~/.npm/_cacache  # drop this line when using an authenticated private registry
 ```
 
 A subdirectory nested inside the guest home is a valid target; `/home/dev` itself and its managed content stay intact.
@@ -49,7 +55,8 @@ recreates the project VM, because mounts are part of its creation configuration.
 
 The npm token lives in npm's user config file, which is `~/.npmrc` unless `npm config get userconfig` names another path.
 Keep any such file outside `~/.npm/_cacache`, because a custom user config placed inside the mounted cache would reach the
-VM through it.
+VM through it. With a private registry authenticated by a secret placeholder, leave the npm cache unmounted as the table
+describes, so npm keeps its own cache in the home volume.
 
 To share a cache without letting the sandbox write to it, use the long form:
 
@@ -67,7 +74,8 @@ a build that resolves dependencies needs the writable default.
 
 ## Verify from inside the sandbox
 
-Check that the mount is live by writing a marker through it, then remove the marker. This needs no build tool:
+Check that the mount is live by writing a marker through it, then remove the marker. This needs no build tool. The
+example uses the Maven repository; substitute the path you mounted, such as `~/.gradle/caches` or `~/.npm/_cacache`:
 
 ```console
 $ agents-sandbox shell
@@ -90,14 +98,27 @@ $ rm ~/.m2/repository/mount-check
 Verifying a write rules out a false pass: when the cache also exists in the home volume, a listing succeeds even if the
 mount is missing. The marker can only reach the host through the mount.
 
-To check that the build itself reuses the cache, run the download in the sandbox and look for the new file on the host.
-This step needs Maven and a JDK in the image, which the runner image does not include; install them as described in [Add
-the build tool to the image]({% link recipes/package-registries.md %}#add-the-build-tool-to-the-image). The next
-`agents-sandbox shell` rebuilds the image for the new Dockerfile first:
+To check that the build itself reuses the cache, run the download in the sandbox and look for the new file on the
+host. This step needs Maven and a JDK in the image, which the runner image does not include; install them as described in
+[Add the build tool to the image]({% link recipes/package-registries.md %}#add-the-build-tool-to-the-image). The next
+`agents-sandbox shell` rebuilds the image for the new Dockerfile first.
+
+`dependency:get` reports success from the cache as readily as from a download, so pick a file that is not there yet.
+Delete the one it creates on the host before you rely on it:
 
 ```console
 $ agents-sandbox shell
+$ rm -f ~/.m2/repository/org/slf4j/slf4j-api/2.0.16/slf4j-api-2.0.16.jar.sha1
 $ mvn -q dependency:get -Dartifact=org.slf4j:slf4j-api:2.0.16
+```
+
+Dependency resolution checks the jar's `.sha1` beside the jar, so Maven fetches it even when the jar is already cached.
+Back on the host, the checksum appears only when the sandbox wrote through the mount, and it identifies the file it
+belongs to:
+
+```console
+$ cat ~/.m2/repository/org/slf4j/slf4j-api/2.0.16/slf4j-api-2.0.16.jar.sha1
+0172931663a09a1fa515567af5fbef00897d3c04
 ```
 
 Do the same for Gradle, with a build that resolves dependencies: `~/.gradle/caches/modules-2` on both sides holds the

@@ -101,11 +101,34 @@ $ curl -fsS -o /dev/null -w '%{http_code}\n' https://registry.npmjs.org/left-pad
 200
 $ npm view left-pad version
 1.3.0
-$ mvn -q dependency:get -Dartifact=org.slf4j:slf4j-api:2.0.16
+$ npm pack left-pad@1.3.0 --pack-destination /tmp
+left-pad-1.3.0.tgz
+$ sha1sum /tmp/left-pad-1.3.0.tgz
+5b8a3a7765dfe001261dde915589e782f8c94d1e  /tmp/left-pad-1.3.0.tgz
+$ mvn -q dependency:get -Dartifact=org.slf4j:slf4j-api:2.0.16 -Dmaven.repo.local=/tmp/m2-check
+$ grep -c '^0172931663a09a1fa515567af5fbef00897d3c04$' \
+    /tmp/m2-check/org/slf4j/slf4j-api/2.0.16/slf4j-api-2.0.16.jar.sha1
+1
 ```
 
-A `200` from `curl` proves the network policy admits the host. `npm view` and `mvn` prove the tool can resolve and
-download through it.
+A `200` from `curl` proves the network policy admits the host. `npm view` fetches only the metadata document and
+`npm pack` the tarball named in it, so both have to pass to prove npm can reach and download.
+
+`dependency:get` succeeds from a cache that already holds the artifact, so point `maven.repo.local` at an empty directory
+and compare the checksum Maven recorded. A configured mirror still decides where the artifact comes from, as
+[Maven and Gradle](#maven-and-gradle) sets up: with a mirror configured, Maven fetches from that repository rather than
+Central, and a mirror that cannot serve the artifact fails here even though Central is reachable.
+
+An empty directory is also the honest check for a Maven mirror. A configured `<mirrorOf>*</mirrorOf>` is what resolves
+the artifact, and resolving from the cache is what proves the mirror works. Pick a version your private repository does
+not serve, point `maven.repo.local` at an empty directory, and the failure names the repository Maven consulted:
+
+```console
+$ mvn -q dependency:get -Dartifact=org.slf4j:slf4j-api:9.9.9 -Dmaven.repo.local=/tmp/mirror-check
+[ERROR] Failed to resolve artifact org.slf4j:slf4j-api:9.9.9 from private (https://repo.example.com/repository/maven-public/)
+```
+
+The `private` in that line is the `<id>` of the mirror from [Maven and Gradle](#maven-and-gradle).
 
 Both need their tool in the image: [Add the build tool to the image](#add-the-build-tool-to-the-image) installs Maven and a
 JDK, and the [npm and Node](#npm-and-node) section covers npm. Run only the commands whose tool you installed; without it
