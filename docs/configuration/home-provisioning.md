@@ -79,7 +79,8 @@ Rules:
   plain-text API key into a secret. `config provision --target` applies the same rule to the file in the target
   directory.
 - The hook runs only when the VM is **started** — freshly created, recreated, or booted from a stopped/crashed state. It
-  is **not** re-run when you attach to an already-running VM.
+  is **not** re-run when you attach to an already-running VM. It runs before the sandbox's Docker daemon starts; see
+  [Services start after the hooks](#services-start-after-the-hooks) if the hook needs Docker.
 - The hook's interactivity follows the launcher's terminal: when both the launcher's stdin and stdout are terminals the
   hook runs through an interactive attach and may prompt for a password or MFA; otherwise it runs without input (stdin
   is closed) and cannot prompt — startup blocks until the script finishes, and its stdout and stderr stream to the
@@ -109,6 +110,37 @@ modules — tracked in [issue #30](https://github.com/inoio/agents-sandbox/issue
 the client. To let the VM reach what the VPN routes, add the `private` profile to `network.profile` (see
 [Networking]({% link configuration/networking.md %})); when the traffic instead goes through an egress
 [proxy]({% link configuration/networking.md %}#outbound-proxy), configure that proxy and let the client route it.
+
+## Services start after the hooks
+
+A startup hook runs before the launcher starts the sandbox's Docker daemon and the agent's own daemon, so a hook cannot
+assume either is running. On a fresh boot there is no Docker socket yet, so a hook cannot call `docker pull`,
+`docker push`, or `docker build` directly. The hook also does not run on the daemon-restart path: when the launcher
+restarts a daemon to pick up a config change on an already-running sandbox, it restarts the daemon without re-running the
+hooks.
+
+A hook that needs Docker must start its work in a new session and wait for the daemon there. Do not poll inside the hook
+itself: the launcher runs the Docker daemon only after every hook has returned, so waiting in the hook blocks the daemon
+from ever starting.
+
+```sh
+#!/bin/sh
+# ~/.config/agents-sandbox/docker-preload.sh
+if [ "$1" != "--foreground" ]; then
+	setsid -f "$0" --foreground </dev/null >/tmp/docker-preload.log 2>&1
+	exit 0
+fi
+until docker info >/dev/null 2>&1; do
+	sleep 1
+done
+docker pull registry.example.com/team/image:latest
+```
+
+`setsid -f` detaches the work into its own session, which survives the hook finishing. Polling `docker info` is the
+readiness signal. The output lands in `/tmp/docker-preload.log` inside the sandbox.
+
+A hook that must run again after the sandbox's daemons restart has to be re-run by hand: stop the sandbox
+(`agents-sandbox stop`) and start it again, which runs the hooks on boot.
 
 A hook can prompt only when the launcher's stdin and stdout are both terminals; piping or redirecting the launcher's
 output (`agents-sandbox | tee run.log`, `agents-sandbox > run.log`) makes stdout a pipe or a file, so hooks run without

@@ -164,6 +164,34 @@ legacy `KEY=value@host` format has no place for it.
 
 Changing the list changes the sandbox's secret fingerprint, so the next run recreates the project VM once.
 
+## Registry and Basic authentication
+
+You can authenticate to a Docker registry, or any service that uses HTTP Basic authentication, with the placeholder
+instead of the real credential. Basic authentication sends `user:password` base64-encoded in the `Authorization`
+header. microsandbox decodes that header, replaces a placeholder inside the decoded credentials, and re-encodes it, so
+`$MSB_REGISTRY_PASSWORD` is substituted even though the literal placeholder never appears on the wire.
+
+```console
+$ docker login registry.example.com -u your-user -p '$MSB_REGISTRY_PASSWORD'
+```
+
+The registry host must be in the secret's `host`/`hosts`. Many registries complete a login through a token service
+whose host is named in the `WWW-Authenticate` challenge and can differ from the registry host. The same Basic credential
+is sent to that token-service host, so add it to the secret's `hosts` as well, or the token request is blocked.
+
+The request must also be TLS-terminated, like any other substitution: a plain-HTTP registry is blocked, and so is a
+host under `network.tls-bypass` while strict mode is on. Basic authentication follows the header substitution scope
+described in [Header substitution scope](#header-substitution-scope); with `header_fields` set, include `authorization`.
+
+> **Warning:** `docker login` writes the credentials to `~/.docker/config.json` in the sandbox home, and that file
+> persists on the home volume. The value is base64-encoded, which is reversible: anything that can read the sandbox home
+> can recover the password. Log in with the placeholder, and the file holds
+> `base64("your-user:$MSB_REGISTRY_PASSWORD")`, which is inert because the real value never leaves the host. Running
+> `docker login` with the real credential stores the real credential in the sandbox.
+
+Startup hooks run before the sandbox's Docker daemon, so a hook that pulls, pushes, or builds images must wait for the
+daemon; see [Services start after the hooks]({% link configuration/home-provisioning.md %}#services-start-after-the-hooks).
+
 ## Trusting the CA in applications
 
 Replacing a placeholder requires the proxy to terminate TLS towards the allowed host. The VM trusts a microsandbox CA
