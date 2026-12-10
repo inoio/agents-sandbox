@@ -1156,6 +1156,36 @@ func TestSanitizeConfigRefusesABareWordInANestedEnvTable(t *testing.T) {
 	}
 }
 
+// TestSanitizeConfigCopiesAConfigShapedNameInANestedEnvTable pins the accepted
+// limit of the env-table rule: an entry whose name names configuration
+// (SERVICE_PROFILE, EXTRA_URL) is treated as configuration wherever it sits, so
+// an opaque literal under such a name is copied. The rule is a shape heuristic,
+// not a nested-env policy; this test keeps that limitation deliberate.
+func TestSanitizeConfigCopiesAConfigShapedNameInANestedEnvTable(t *testing.T) {
+	accepted := map[string]struct{ path, content string }{
+		"nested profile": {
+			".qwen/settings.json",
+			`{"env":{"DASHSCOPE_API_KEY":"${DASHSCOPE_API_KEY}"},` +
+				`"mcpServers":{"files":{"command":"npx","env":{"SERVICE_PROFILE":"prod-west-2"}}}}`,
+		},
+		"nested url": {
+			".qwen/settings.json",
+			`{"env":{"DASHSCOPE_API_KEY":"${DASHSCOPE_API_KEY}"},` +
+				`"mcpServers":{"files":{"command":"npx","env":{"EXTRA_URL":"https://gw.example/v1"}}}}`,
+		},
+	}
+	for name, tc := range accepted {
+		t.Run("copies "+name, func(t *testing.T) {
+			if _, ok := SanitizeConfig(
+				[]byte(tc.content),
+				SanitizeParams{Path: tc.path, RefuseUndeclaredSecretKeys: true},
+			); !ok {
+				t.Errorf("SanitizeConfig refused %s", tc.content)
+			}
+		})
+	}
+}
+
 // TestSanitizeConfigRefusesAJoinedEnvironmentAssignment pins that the joined
 // spelling of an environment flag leaks like the separate one: the assignment
 // after "--env=" or "-e=" is judged by the env-table rule, so a joined password

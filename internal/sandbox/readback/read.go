@@ -259,8 +259,11 @@ func walkProviderNode(
 			)
 		}
 	case []any:
+		// entryKey is carried into the elements, so a provider container whose
+		// value is a list of provider definitions (Qwen Code's
+		// modelProviders.<type>[i]) names its provider like a keyed entry.
 		for index, child := range typed {
-			walkProviderNode(child, "", "", appendPathSegment(path, strconv.Itoa(index)), inModelCatalog, visit)
+			walkProviderNode(child, "", entryKey, appendPathSegment(path, strconv.Itoa(index)), inModelCatalog, visit)
 		}
 	}
 }
@@ -621,7 +624,8 @@ func withoutCredentialValues(credentials []Credential) []Credential {
 
 // InlineCredentialsIn returns each inline static credential the config document
 // in data holds: a credential-bearing key inside a provider entry, with the
-// provider, host, and env-var name taken from that entry. source names the
+// provider, host, and env-var name taken from that entry, and a marker-shaped
+// entry of the document's top-level env table, named by that table key. source names the
 // document so its format is chosen and the credential's Source records it. A
 // format the decoder does not know, or a document it cannot decode, yields
 // nothing, never a guess. The value stays in memory on Credential.Value; it is
@@ -639,6 +643,99 @@ func InlineCredentialsIn(source string, data []byte) []Credential {
 	walkProviderEntries(document, func(providerEntry map[string]any, provider string, path []string) {
 		credentials = append(credentials, entryCredentials(providerEntry, provider, path, source)...)
 	})
+	return append(credentials, documentEnvCredentials(document, source, envKeyDestinations(document))...)
+}
+
+// envKeyBinding is the provider and endpoints one config entry's explicit envKey
+// field binds an environment-variable name to.
+type envKeyBinding struct {
+	provider string
+	hosts    []string
+}
+
+// envKeyDestinations maps an environment-variable name to the provider and
+// endpoints of the provider entries whose explicit envKey field names it. Qwen
+// Code's settings.json keeps a provider definition under
+// modelProviders.<type>[i] and names the variable it reads through envKey, so the
+// entry states which endpoint a key of that name is sent to. The name is matched
+// exactly as the entry spells it, because the harness looks the variable up by
+// that exact string. An entry that names no endpoint contributes no destination;
+// a name two entries bind to different endpoint sets stays unbound rather than
+// being scoped to one of them.
+func envKeyDestinations(document map[string]any) map[string]envKeyBinding {
+	bindingsByName := map[string][]envKeyBinding{}
+	walkProviderEntries(document, func(entry map[string]any, provider string, _ []string) {
+		envVar, _ := entry["envKey"].(string)
+		if envVar == "" { // gomutants:disable BRANCH_IF reason="an empty envKey binds nothing either way: the callers only look up a non-empty table key, so recording the empty binding changes no result"
+			return
+		}
+		hosts := slices.Compact(slices.Sorted(slices.Values(entryEndpointHosts(entry))))
+		if len(hosts) == 0 {
+			return
+		}
+		bindingsByName[envVar] = append(bindingsByName[envVar], envKeyBinding{
+			provider: normalizeToken(provider),
+			hosts:    hosts,
+		})
+	})
+	destinations := make(map[string]envKeyBinding, len(bindingsByName))
+	for envVar, bindings := range bindingsByName {
+		if binding, ok := agreedEnvKeyBinding(bindings); ok {
+			destinations[envVar] = binding
+		}
+	}
+	return destinations
+}
+
+// agreedEnvKeyBinding returns the first binding when a name's entries name the
+// same endpoint sets, or false when they disagree: scoping the credential to
+// either would widen or narrow it beyond what the document states.
+func agreedEnvKeyBinding(bindings []envKeyBinding) (envKeyBinding, bool) {
+	first := bindings[0]
+	// gomutants:disable-next-line INTEGER_DECREMENT reason="starting the scan at the first binding compares it with itself, which always agrees, so the result is the same and the decrement is equivalent"
+	for _, other := range bindings[1:] {
+		if !slices.Equal(other.hosts, first.hosts) {
+			// gomutants:disable-next-line RETURN_TRUE reason="returning the zero binding with ok=true is equivalent: envKeyDestinations then maps the name to an empty provider and no hosts, which documentEnvCredentials leaves hostless just as an absent entry does"
+			return envKeyBinding{}, false
+		}
+	}
+	return first, true
+}
+
+// documentEnvCredentials returns the static credentials a config document's
+// top-level env table holds, each named by its own table key. Qwen Code's /auth
+// saves an API key there; an entry whose key carries no secret marker (a base
+// URL, a model) and a reference value stay configuration. A provider entry that
+// names the key through its explicit envKey field and declares an endpoint binds
+// the credential to that provider and host; a key no entry binds stays hostless
+// rather than being derived from the key name. The keys are visited in sorted
+// order, so the output does not depend on map iteration order.
+func documentEnvCredentials(
+	document map[string]any,
+	source string,
+	destinations map[string]envKeyBinding,
+) []Credential {
+	env := stringKeyedEntries(document[envTableKey])
+	var credentials []Credential
+	for _, key := range slices.Sorted(maps.Keys(env)) {
+		if !looksLikeSecretKey(key) {
+			continue
+		}
+		value, ok := inlineCredentialValue(env[key])
+		if !ok {
+			continue
+		}
+		destination := destinations[key]
+		credentials = append(credentials, Credential{
+			Kind:     CredentialStatic,
+			Source:   source,
+			Provider: destination.provider,
+			EnvVar:   key,
+			Hosts:    destination.hosts,
+			Value:    value,
+			Path:     []string{envTableKey, key},
+		})
+	}
 	return credentials
 }
 

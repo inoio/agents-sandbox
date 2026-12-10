@@ -419,6 +419,141 @@ func TestConfigFindingsMovesAnInlineConfigSecret(t *testing.T) {
 	require.Nil(t, reference.FileMode)
 }
 
+// TestConfigFindingsRefusesAnInlineNameTwoEntriesClaimWithDifferentValues: one
+// file can hold a provider entry's key and a top-level env entry for the same
+// env-var name. The apply-time value lookup cannot tell which value the proposal
+// meant, so neither is moved.
+func TestConfigFindingsRefusesAnInlineNameTwoEntriesClaimWithDifferentValues(t *testing.T) {
+	f := configFacts(t, &viperconfig.Config{Agent: "opencode"})
+	dir := filepath.Join(f.Paths.UserSlugConfigDir(testSlug), "opencode")
+	require.NoError(t, os.MkdirAll(dir, 0o750))
+	testutil.WriteFile(t, dir, "opencode.jsonc",
+		`{"env":{"OPENAI_API_KEY":"sk-top-level"},`+
+			`"provider":{"openai":{"options":{"apiKey":"sk-provider","baseURL":"https://api.openai.com/v1"}}}}`)
+
+	findings := ConfigFindings(f)
+
+	for _, finding := range findings {
+		require.NotContains(t, finding.Evidence.Summary, "is inline in the managed agent config")
+	}
+}
+
+// TestAmbiguousInlineEnvVarsIgnoresEmptyValues: an empty value is not a secret,
+// so it neither suppresses a non-empty value's finding nor makes the name
+// ambiguous. An empty env-var name is never a name two values can conflict on,
+// and a name two entries claim with the same value is unambiguous. Every name
+// after a conflicted one is still judged.
+func TestAmbiguousInlineEnvVarsIgnoresEmptyValues(t *testing.T) {
+	ambiguous := ambiguousInlineEnvVars([]readback.Credential{
+		{EnvVar: "OPENAI_API_KEY", Value: "sk-provider"},
+		{EnvVar: "OPENAI_API_KEY", Value: ""},
+		{EnvVar: "", Value: "sk-unnamed"},
+		{EnvVar: "", Value: "sk-unnamed-other"},
+		{EnvVar: "SAME_TOKEN", Value: "same"},
+		{EnvVar: "SAME_TOKEN", Value: "same"},
+		{EnvVar: "OTHER_TOKEN", Value: "first"},
+		{EnvVar: "OTHER_TOKEN", Value: "second"},
+		{EnvVar: "SECOND_TOKEN", Value: "first"},
+		{EnvVar: "SECOND_TOKEN", Value: "second"},
+	})
+
+	require.Equal(t, map[string]bool{"OTHER_TOKEN": true, "SECOND_TOKEN": true}, ambiguous)
+}
+
+// TestAmbiguousInlineEnvVarsComparesHosts: two claims of one name with the same
+// value at different endpoints are ambiguous too. Each would propose a write,
+// and the per-slug secret file keeps the endpoint set only of the last one
+// written, so the proposal would silently scope the secret to one of them.
+func TestAmbiguousInlineEnvVarsComparesHosts(t *testing.T) {
+	ambiguous := ambiguousInlineEnvVars([]readback.Credential{
+		{EnvVar: "OPENAI_API_KEY", Value: "sk-same", Hosts: []string{"api.openai.com"}},
+		{EnvVar: "OPENAI_API_KEY", Value: "sk-same", Hosts: []string{"api.openai.com"}},
+		{EnvVar: "OPENAI_API_KEY", Value: "sk-same", Hosts: []string{"gateway.example"}},
+		{EnvVar: "AGREED_TOKEN", Value: "sk-agreed", Hosts: []string{"api.example", "gw.example"}},
+		{EnvVar: "AGREED_TOKEN", Value: "sk-agreed", Hosts: []string{"api.example", "gw.example"}},
+	})
+
+	require.Equal(t, map[string]bool{"OPENAI_API_KEY": true}, ambiguous)
+}
+
+// TestConfigFindingsReportsASameValueInlineNameAtAnotherEndpoint: the top-level
+// env entry and the provider entry hold the same value but name different
+// endpoints, so neither is moved; the warning names the name, not a value
+// difference.
+func TestConfigFindingsReportsASameValueInlineNameAtAnotherEndpoint(t *testing.T) {
+	f := configFacts(t, &viperconfig.Config{Agent: "opencode"})
+	logger := &termiotest.Mock{}
+	f.Logger = logger
+	dir := filepath.Join(f.Paths.UserSlugConfigDir(testSlug), "opencode")
+	require.NoError(t, os.MkdirAll(dir, 0o750))
+	testutil.WriteFile(t, dir, "opencode.jsonc",
+		`{"env":{"SAME_API_KEY":"sk-same"},`+
+			`"provider":{"same":{"options":{"apiKey":"sk-same","baseURL":"https://api.openai.com/v1"}}}}`)
+
+	findings := ConfigFindings(f)
+
+	require.NotEmpty(t, logger.WarnCalls)
+	for _, warning := range logger.WarnCalls {
+		require.Contains(
+			t,
+			warning,
+			"holds more than one value or endpoint set for SAME_API_KEY; the inline secret is not moved",
+		)
+	}
+	for _, finding := range findings {
+		require.NotContains(t, finding.Evidence.Summary, "SAME_API_KEY")
+	}
+}
+
+// TestConfigFindingsMovesAnInlineSecretPastAnEmptyEnvValue: an empty top-level
+// env entry for the same name does not suppress the provider entry's finding.
+func TestConfigFindingsMovesAnInlineSecretPastAnEmptyEnvValue(t *testing.T) {
+	f := configFacts(t, &viperconfig.Config{Agent: "opencode"})
+	dir := filepath.Join(f.Paths.UserSlugConfigDir(testSlug), "opencode")
+	require.NoError(t, os.MkdirAll(dir, 0o750))
+	testutil.WriteFile(t, dir, "opencode.jsonc",
+		`{"env":{"OPENAI_API_KEY":""},`+
+			`"provider":{"openai":{"options":{"apiKey":"sk-provider","baseURL":"https://api.openai.com/v1"}}}}`)
+
+	findings := ConfigFindings(f)
+
+	finding := findingWithSecretFor(t, findings, "OPENAI_API_KEY")
+	secret := secretWriteFor(t, finding, false)
+	require.Equal(t, []string{"api.openai.com"}, secret.Secret.Hosts)
+}
+
+// TestConfigFindingsReportsAnAmbiguousInlineName: a name two entries claim with
+// different values is skipped with a warning, and the skip does not end the
+// file's walk: a later unambiguous credential still yields its finding.
+func TestConfigFindingsReportsAnAmbiguousInlineName(t *testing.T) {
+	f := configFacts(t, &viperconfig.Config{Agent: "opencode"})
+	logger := &termiotest.Mock{}
+	f.Logger = logger
+	dir := filepath.Join(f.Paths.UserSlugConfigDir(testSlug), "opencode")
+	require.NoError(t, os.MkdirAll(dir, 0o750))
+	testutil.WriteFile(t, dir, "opencode.jsonc",
+		`{"env":{"ALPHA_API_KEY":"sk-alpha-env"},`+
+			`"provider":{`+
+			`"alpha":{"options":{"apiKey":"sk-alpha-provider","baseURL":"https://alpha.example/v1"}},`+
+			`"zeta":{"options":{"apiKey":"sk-zeta-provider","baseURL":"https://zeta.example/v1"}}}}`)
+
+	findings := ConfigFindings(f)
+
+	require.NotEmpty(t, logger.WarnCalls)
+	for _, warning := range logger.WarnCalls {
+		require.Contains(
+			t,
+			warning,
+			"holds more than one value or endpoint set for ALPHA_API_KEY; the inline secret is not moved",
+		)
+	}
+	for _, finding := range findings {
+		require.NotContains(t, finding.Evidence.Summary, "ALPHA_API_KEY")
+	}
+	finding := findingWithSecretFor(t, findings, "ZETA_API_KEY")
+	require.Equal(t, []string{"zeta.example"}, secretWriteFor(t, finding, false).Secret.Hosts)
+}
+
 // TestConfigFindingsInlineSecretKeepsAProjectPlaceholder pins C7's placeholder
 // rule: an inline credential whose env var a project entry declares keeps that
 // entry's custom placeholder in the proposed write and in the reference text, so

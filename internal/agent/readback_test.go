@@ -18,7 +18,7 @@ func TestReadBackPaths(t *testing.T) {
 		"claude-code":  {".claude/.credentials.json", ".config/anthropic/credentials/*.json"},
 		"hermes":       {".hermes/config.yaml", ".hermes/.env"},
 		"kimi-code":    {".kimi-code/config.toml", ".kimi-code/mcp.json", ".kimi-code/credentials/*.json"},
-		"qwen-code":    {".qwen/oauth_creds.json", ".qwen/mcp-oauth-tokens.json"},
+		"qwen-code":    {".qwen/oauth_creds.json", ".qwen/mcp-oauth-tokens.json", ".qwen/settings.json"},
 		"goose":        nil,
 		"grok-build":   {".grok/auth.json"},
 		"mistral-vibe": {".vibe/.env"},

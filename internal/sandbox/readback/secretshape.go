@@ -187,7 +187,7 @@ func assignmentLeaksValue(node any) bool {
 // is "e" or "env". The assignment may be a following token ("-e API_KEY=abc")
 // or joined ("--env=API_KEY=abc").
 func isEnvironmentFlag(name string) bool {
-	return name == "e" || name == "env"
+	return name == "e" || name == envTableKey
 }
 
 // commandStringLeaksValue reports whether a single command string passes a
@@ -256,11 +256,15 @@ func isPlaceholderReference(value string) bool {
 		strings.HasPrefix(trimmed, "{file:")
 }
 
+// envTableKey is the config key whose table sets environment variables for the
+// agent or a server it starts (Claude Code's and Qwen Code's top-level table, an
+// MCP server's nested one).
+const envTableKey = "env"
+
 // envTableKeys are the keys whose table sets environment variables for the
-// agent or a server it starts (Claude Code's and Qwen Code's "env", an MCP
-// server's "env" or "environment"). Such a table is the usual place for a key,
+// agent or a server it starts. Such a table is the usual place for a key,
 // under names no rule can enumerate, so its entries are secret by default.
-var envTableKeys = []string{"env", "environment"}
+var envTableKeys = []string{envTableKey, "environment"}
 
 // headerTableKeys are the keys whose table sets HTTP headers (an MCP server's
 // "headers", codex's "http_headers"). A header can carry a credential under

@@ -79,6 +79,35 @@ func TestManagedConfigReplacesStaticSecretValues(t *testing.T) {
 	require.NotContains(t, string(write.ManagedConfig.Content), secret)
 }
 
+// TestManagedConfigReplacesATopLevelEnvSecret: a qwen-code settings.json whose
+// top-level env holds the key /auth saved is written back with the key's
+// ${ENVVAR} placeholder, never the literal.
+func TestManagedConfigReplacesATopLevelEnvSecret(t *testing.T) {
+	home := t.TempDir()
+	const configPath = ".qwen/settings.json"
+	const secret = "sk-dashscope-inline"
+	content := `{"env":{"DASHSCOPE_API_KEY":"` + secret + `","OPENAI_BASE_URL":"https://dashscope.example/v1"}}`
+	writeManagedConfig(t, home, configPath, content)
+
+	findings := ManagedConfigFindings(ManagedConfigFacts{
+		Home:          home,
+		Agent:         "qwen-code",
+		SecretEnvVars: []string{"DASHSCOPE_API_KEY"},
+		ReadBack: changedConfigBack(
+			configPath,
+			readback.InlineCredentialsIn(configPath, []byte(content))...,
+		),
+	})
+
+	require.Len(t, findings, 1)
+	write := findings[0].Writes[0]
+	require.NotNil(t, write.ManagedConfig)
+	require.Equal(t, "settings.json", write.ManagedConfig.Name)
+	require.Contains(t, string(write.ManagedConfig.Content), "${DASHSCOPE_API_KEY}")
+	require.NotContains(t, string(write.ManagedConfig.Content), secret)
+	require.Equal(t, []string{"DASHSCOPE_API_KEY"}, write.ManagedConfig.RequiresEnvVars)
+}
+
 // TestManagedConfigRefusesAnUnclassifiedSecret pins that the write-back applies
 // the same guard as the host seed: a credential the walk does not classify (a
 // header value in an env table) leaves the file uncopied instead of copying it
@@ -97,6 +126,66 @@ func TestManagedConfigRefusesAnUnclassifiedSecret(t *testing.T) {
 	})
 
 	require.Empty(t, findings)
+}
+
+// TestManagedConfigRefusesAQwenNestedEnvCredential: an MCP or hook entry's own
+// env table is not classified, so an opaque literal there must refuse the whole
+// settings file rather than copy it into managed config. The nested-table rule
+// is judged at any depth, top-level `env` classification included.
+func TestManagedConfigRefusesAQwenNestedEnvCredential(t *testing.T) {
+	home := t.TempDir()
+	const configPath = ".qwen/settings.json"
+	content := `{
+		"env": {"DASHSCOPE_API_KEY": "sk-dashscope-inline"},
+		"mcpServers": {"files": {"command": "npx", "env": {"SERVICE_SETTING": "opaque-literal"}}}
+	}`
+	writeManagedConfig(t, home, configPath, content)
+
+	findings := ManagedConfigFindings(ManagedConfigFacts{
+		Home:          home,
+		Agent:         "qwen-code",
+		SecretEnvVars: []string{"DASHSCOPE_API_KEY"},
+		ReadBack: changedConfigBack(
+			configPath,
+			readback.InlineCredentialsIn(configPath, []byte(content))...,
+		),
+	})
+
+	require.Empty(t, findings)
+}
+
+// TestManagedConfigSubstitutesAnUnboundTopLevelEnvKey: a top-level env key no
+// entry binds (an envKey without an endpoint) is substituted like a bound one
+// whenever its name is among the proposed secrets. This pins the finder's rule
+// alone, with SecretEnvVars supplied by hand; it does not describe the session
+// flow, where the name reaches SecretEnvVars only once an observation or the
+// read-back scopes it (see learn.Findings and
+// learn.TestFindingsRefusesAnUnboundQwenAuthKey).
+func TestManagedConfigSubstitutesAnUnboundTopLevelEnvKey(t *testing.T) {
+	home := t.TempDir()
+	const configPath = ".qwen/settings.json"
+	const secret = "sk-dashscope-inline"
+	content := `{
+		"env": {"DASHSCOPE_API_KEY": "` + secret + `"},
+		"modelProviders": {"openai": [{"id": "qwen3-coder-plus", "envKey": "DASHSCOPE_API_KEY"}]}
+	}`
+	writeManagedConfig(t, home, configPath, content)
+
+	findings := ManagedConfigFindings(ManagedConfigFacts{
+		Home:          home,
+		Agent:         "qwen-code",
+		SecretEnvVars: []string{"DASHSCOPE_API_KEY"},
+		ReadBack: changedConfigBack(
+			configPath,
+			readback.InlineCredentialsIn(configPath, []byte(content))...,
+		),
+	})
+
+	require.Len(t, findings, 1)
+	write := findings[0].Writes[0]
+	require.NotNil(t, write.ManagedConfig)
+	require.Contains(t, string(write.ManagedConfig.Content), "${DASHSCOPE_API_KEY}")
+	require.NotContains(t, string(write.ManagedConfig.Content), secret)
 }
 
 // TestManagedConfigSkipsLoginStores pins that a changed login store is never

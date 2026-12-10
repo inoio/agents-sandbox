@@ -60,7 +60,7 @@ filters in `internal/firstrun/host.go`/`seed.go`, and user-facing drop-in rules 
 | `codex` | `.codex/config.toml` is a candidate. | Config and auth store. `experimental_bearer_token` is recognized and rewritten to `env_key`; unclassified header/query values refuse. |
 | `hermes` | `.hermes/config.yaml`; `.env` is excluded as a value store. | Config and `.env`. Inline `api_key` is recognized only inside a provider entry. |
 | `kimi-code` | None for `config.toml`; `tui.toml` and instructions are separate. | `config.toml`, `mcp.json`, credential glob. Provider key forms are recognized; MCP tables are not complete credential identities. |
-| `qwen-code` | No `settings.json` seed. | Only OAuth/MCP OAuth stores as login presence; settings are not read back. |
+| `qwen-code` | No `settings.json` seed. | `settings.json` and the OAuth/MCP OAuth stores (login presence). The top-level `env` table is classified as static secrets; a key is scoped only to a provider entry whose `envKey` names it and declares an endpoint, and an MCP or hook entry's own `env` table is guarded by the shape heuristic. |
 | `goose` | No `config.yaml` host seed; instruction files are separate. | No read-back paths. |
 | `grok-build` | No `config.toml` host seed; `sandbox.toml` is a separate drop-in. | `.grok/auth.json` login path only. |
 | `mistral-vibe` | No `config.toml` host seed; it is excluded from drop-in. | `.vibe/.env` only. |

@@ -119,16 +119,20 @@ func (qwenCodeProfile) ProvisionRules() []ProvisionRule {
 	}
 }
 
-// ReadBackPaths declares qwen's two login stores. Its settings file is left out
-// for now: /auth saves provider keys into its top-level env table, and MCP and
-// hook entries keep tokens in their own env tables, shapes the read-back does
-// not yet classify. Declaring it would let a learning session's agent-config
-// write-back copy a raw value into the host's per-slug config; it is added once
-// that classification lands (#760).
+// ReadBackPaths declares qwen's two login stores and its settings file. /auth
+// saves provider keys into settings.json's top-level env table, which the
+// read-back classifies as static credentials and binds to the provider entry
+// whose envKey names the key. An MCP or hook entry's own env table is not
+// classified, so the write-back's guard refuses a file holding a
+// credential-shaped or unrecognised entry in one rather than copying it. The
+// env-table rule stays a heuristic: an opaque credential under a
+// configuration-shaped name is not refused (see
+// readback.SanitizeParams.RefuseUndeclaredSecretKeys).
 func (qwenCodeProfile) ReadBackPaths() []string {
 	return []string{
 		qwenCodeDataDir + "/oauth_creds.json",
 		qwenCodeDataDir + "/mcp-oauth-tokens.json",
+		qwenCodeDataDir + "/settings.json",
 	}
 }
 
