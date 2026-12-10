@@ -657,15 +657,16 @@ type envKeyBinding struct {
 // endpoints of the provider entries whose explicit envKey field names it. Qwen
 // Code's settings.json keeps a provider definition under
 // modelProviders.<type>[i] and names the variable it reads through envKey, so the
-// entry states which endpoint a key of that name is sent to. An entry that names
-// no endpoint contributes no destination; a name two entries bind to different
-// endpoint sets stays unbound rather than being scoped to one of them.
+// entry states which endpoint a key of that name is sent to. The name is matched
+// exactly as the entry spells it, because the harness looks the variable up by
+// that exact string. An entry that names no endpoint contributes no destination;
+// a name two entries bind to different endpoint sets stays unbound rather than
+// being scoped to one of them.
 func envKeyDestinations(document map[string]any) map[string]envKeyBinding {
 	bindingsByName := map[string][]envKeyBinding{}
 	walkProviderEntries(document, func(entry map[string]any, provider string, _ []string) {
 		envVar, _ := entry["envKey"].(string)
-		envVar = strings.TrimSpace(envVar)
-		if envVar == "" {
+		if envVar == "" { // gomutants:disable BRANCH_IF reason="an empty envKey binds nothing either way: the callers only look up a non-empty table key, so recording the empty binding changes no result"
 			return
 		}
 		hosts := slices.Compact(slices.Sorted(slices.Values(entryEndpointHosts(entry))))
@@ -686,13 +687,15 @@ func envKeyDestinations(document map[string]any) map[string]envKeyBinding {
 	return destinations
 }
 
-// agreedEnvKeyBinding returns the single binding a name's entries agree on, or
-// false when they name different endpoint sets: scoping the credential to either
-// would widen or narrow it beyond what the document states.
+// agreedEnvKeyBinding returns the first binding when a name's entries name the
+// same endpoint sets, or false when they disagree: scoping the credential to
+// either would widen or narrow it beyond what the document states.
 func agreedEnvKeyBinding(bindings []envKeyBinding) (envKeyBinding, bool) {
 	first := bindings[0]
+	// gomutants:disable-next-line INTEGER_DECREMENT reason="starting the scan at the first binding compares it with itself, which always agrees, so the result is the same and the decrement is equivalent"
 	for _, other := range bindings[1:] {
 		if !slices.Equal(other.hosts, first.hosts) {
+			// gomutants:disable-next-line RETURN_TRUE reason="returning the first binding on disagreement is equivalent: envKeyDestinations drops the binding when ok is false and takes the first directly when it would be true"
 			return envKeyBinding{}, false
 		}
 	}

@@ -252,6 +252,59 @@ func TestReadLeavesAConflictingEnvKeyBindingUnbound(t *testing.T) {
 	require.Empty(t, rb.Static[0].Hosts, "conflicting bindings must not pick one endpoint")
 }
 
+// TestReadBindsATopLevelEnvKeyWhenTwoEntriesNameTheSameEndpoints: entries that
+// name one endpoint set agree on the binding, so the key is scoped to it; an
+// array element that declares an endpoint but no envKey names no variable and
+// adds no binding of its own.
+func TestReadBindsATopLevelEnvKeyWhenTwoEntriesNameTheSameEndpoints(t *testing.T) {
+	home := t.TempDir()
+	writeFile(t, home, ".qwen/settings.json", `{
+		"env": {"DASHSCOPE_API_KEY": "sk-dashscope-inline"},
+		"modelProviders": {"openai": [
+			{
+				"id": "qwen3-coder-plus",
+				"baseUrl": "https://dashscope.aliyuncs.com/compatible-mode/v1",
+				"envKey": "DASHSCOPE_API_KEY"
+			},
+			{"id": "qwen3-max", "baseUrl": "https://dashscope.aliyuncs.com/compatible-mode/v1"},
+			{
+				"id": "qwen3-coder-flash",
+				"baseUrl": "https://dashscope.aliyuncs.com/compatible-mode/v1",
+				"envKey": "DASHSCOPE_API_KEY"
+			}
+		]}
+	}`)
+
+	rb, err := Read(home, "qwen-code", Manifest{})
+
+	require.NoError(t, err)
+	require.Len(t, rb.Static, 1)
+	require.Equal(t, "openai", rb.Static[0].Provider)
+	require.Equal(t, []string{"dashscope.aliyuncs.com"}, rb.Static[0].Hosts)
+}
+
+// TestReadBindsAnEnvKeyOnlyToTheExactName pins that the envKey is matched as
+// the entry spells it: the harness reads process.env[envKey] by that exact
+// string, so a padded spelling names no key of the table and binds nothing.
+func TestReadBindsAnEnvKeyOnlyToTheExactName(t *testing.T) {
+	home := t.TempDir()
+	writeFile(t, home, ".qwen/settings.json", `{
+		"env": {"DASHSCOPE_API_KEY": "sk-dashscope-inline"},
+		"modelProviders": {"openai": [{
+			"id": "qwen3-coder-plus",
+			"baseUrl": "https://dashscope.aliyuncs.com/compatible-mode/v1",
+			"envKey": " DASHSCOPE_API_KEY "
+		}]}
+	}`)
+
+	rb, err := Read(home, "qwen-code", Manifest{})
+
+	require.NoError(t, err)
+	require.Len(t, rb.Static, 1)
+	require.Equal(t, "DASHSCOPE_API_KEY", rb.Static[0].EnvVar)
+	require.Empty(t, rb.Static[0].Hosts, "a padded envKey names no variable the table holds")
+}
+
 // TestReadClassifiesGrokBuildLoginStore pins grok-build's login store to
 // auth.json. config.toml is not a declared read-back path (it can hold an
 // inline, as-yet-unclassified key), so it contributes no config fact.
