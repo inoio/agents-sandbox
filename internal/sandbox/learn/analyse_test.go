@@ -231,6 +231,88 @@ func TestFindingsMovesAQwenAuthKey(t *testing.T) {
 	require.NotContains(t, content, secret)
 }
 
+// qwenUnboundEnvSettings is a qwen settings.json whose envKey-only provider
+// entry names the top-level env key but declares no endpoint, so the read-back
+// leaves the key unbound.
+const qwenUnboundEnvSettings = `{
+	"env": {"DASHSCOPE_API_KEY": "sk-dashscope-inline"},
+	"modelProviders": {"openai": [{"id": "qwen3-coder-plus", "envKey": "DASHSCOPE_API_KEY"}]}
+}`
+
+// writeQwenUnboundEnvSettings writes qwenUnboundEnvSettings into home.
+func writeQwenUnboundEnvSettings(t *testing.T, home string) {
+	t.Helper()
+	const configPath = ".qwen/settings.json"
+	require.NoError(t, os.MkdirAll(filepath.Dir(filepath.Join(home, configPath)), 0o750))
+	testutil.WriteFile(t, home, configPath, qwenUnboundEnvSettings)
+}
+
+// TestFindingsRefusesAnUnboundQwenAuthKey: an envKey-only binding leaves the
+// top-level env key unbound, so with no observation it yields no secret
+// finding, the name is not among the proposed secrets, and the managed-config
+// write-back refuses the settings file rather than copy the raw key.
+func TestFindingsRefusesAnUnboundQwenAuthKey(t *testing.T) {
+	home := t.TempDir()
+	writeQwenUnboundEnvSettings(t, home)
+	readBack, err := readback.Read(home, "qwen-code", readback.Manifest{})
+	require.NoError(t, err)
+	logger := &termiotest.Mock{}
+
+	findings := Analysis{Agent: "qwen-code", Home: home, ReadBack: readBack}.Findings(logger)
+
+	require.Empty(t, findings, "an unbound key is not proposed and its file is not copied")
+	require.Contains(t, strings.Join(logger.WarnCalls, "\n"), "credential that cannot be replaced")
+}
+
+// TestFindingsMovesAnUnboundQwenAuthKeySeenOnTheWire: the same unbound key whose
+// value the session was observed sending is scoped by that attribution, so the
+// name is proposed, the settings file is written back, and the literal becomes
+// the key's placeholder.
+func TestFindingsMovesAnUnboundQwenAuthKeySeenOnTheWire(t *testing.T) {
+	const secret = "sk-dashscope-inline"
+	home := t.TempDir()
+	writeQwenUnboundEnvSettings(t, home)
+	readBack, err := readback.Read(home, "qwen-code", readback.Manifest{})
+	require.NoError(t, err)
+	analysis := Analysis{
+		Agent:    "qwen-code",
+		Home:     home,
+		ReadBack: readBack,
+		ConfiguredSecrets: map[string]analyser.ConfiguredSecret{
+			"DASHSCOPE_API_KEY": {Value: secret, Hosts: []string{"*"}},
+		},
+		Observation: channel.Observation{
+			Destinations: []channel.Destination{
+				{Host: "dashscope.aliyuncs.com", Protocol: "https", Success: true, Count: 1},
+			},
+			Attribution: []channel.Attribution{
+				{Host: "dashscope.aliyuncs.com", Credential: "DASHSCOPE_API_KEY", SawReal: true},
+			},
+		},
+	}
+
+	findings := analysis.Findings(nil)
+
+	var secretFinding, managed *analyser.Finding
+	for i := range findings {
+		for _, write := range findings[i].Writes {
+			if write.Secret != nil && write.Secret.EnvVar == "DASHSCOPE_API_KEY" {
+				secretFinding = &findings[i]
+			}
+			if write.ManagedConfig != nil {
+				managed = &findings[i]
+			}
+		}
+	}
+	require.NotNil(t, secretFinding, "an observed key must be proposed as a secret")
+	require.Equal(t, []string{"dashscope.aliyuncs.com"}, secretFinding.Writes[0].Secret.Hosts)
+
+	require.NotNil(t, managed, "the changed settings file must be written back")
+	content := string(managed.Writes[0].ManagedConfig.Content)
+	require.Contains(t, content, envsecret.PlaceholderFor("DASHSCOPE_API_KEY"))
+	require.NotContains(t, content, secret)
+}
+
 // TestAnalyseReadsBackAndApplies pins the after-run flow: Analyse reads the home
 // back, derives the findings, and hands them to the applier exactly once.
 func TestAnalyseReadsBackAndApplies(t *testing.T) {

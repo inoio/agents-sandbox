@@ -695,7 +695,7 @@ func agreedEnvKeyBinding(bindings []envKeyBinding) (envKeyBinding, bool) {
 	// gomutants:disable-next-line INTEGER_DECREMENT reason="starting the scan at the first binding compares it with itself, which always agrees, so the result is the same and the decrement is equivalent"
 	for _, other := range bindings[1:] {
 		if !slices.Equal(other.hosts, first.hosts) {
-			// gomutants:disable-next-line RETURN_TRUE reason="returning the first binding on disagreement is equivalent: envKeyDestinations drops the binding when ok is false and takes the first directly when it would be true"
+			// gomutants:disable-next-line RETURN_TRUE reason="returning the zero binding with ok=true is equivalent: envKeyDestinations then maps the name to an empty provider and no hosts, which documentEnvCredentials leaves hostless just as an absent entry does"
 			return envKeyBinding{}, false
 		}
 	}

@@ -523,11 +523,12 @@ func ambiguousInlineEnvVars(credentials []readback.Credential) map[string]bool {
 	ambiguous := map[string]bool{}
 	for envVar, claims := range claimsByName {
 		for i, first := range claims {
+			// gomutants:disable-next-line INTEGER_DECREMENT reason="starting the scan at the first claim compares it with itself, which always agrees, so the name is still ambiguous exactly when a later claim disagrees"
 			if slices.ContainsFunc(claims[i+1:], func(other readback.Credential) bool {
 				return first.Value != other.Value || !slices.Equal(first.Hosts, other.Hosts)
 			}) {
 				ambiguous[envVar] = true
-				break
+				break // gomutants:disable INVERT_LOOP_CTRL reason="continuing re-judges the same name against the same claims, and re-setting the already-set true entry is idempotent"
 			}
 		}
 	}

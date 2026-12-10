@@ -155,9 +155,12 @@ func TestManagedConfigRefusesAQwenNestedEnvCredential(t *testing.T) {
 }
 
 // TestManagedConfigSubstitutesAnUnboundTopLevelEnvKey: a top-level env key no
-// entry binds (an envKey without a baseUrl) is still a static secret, so the
-// guard replaces its literal with the placeholder just as for a bound key; the
-// binding only decides the secret's host scope, not whether the file is copied.
+// entry binds (an envKey without an endpoint) is substituted like a bound one
+// whenever its name is among the proposed secrets. This pins the finder's rule
+// alone, with SecretEnvVars supplied by hand; it does not describe the session
+// flow, where the name reaches SecretEnvVars only once an observation or the
+// read-back scopes it (see learn.Findings and
+// learn.TestFindingsRefusesAnUnboundQwenAuthKey).
 func TestManagedConfigSubstitutesAnUnboundTopLevelEnvKey(t *testing.T) {
 	home := t.TempDir()
 	const configPath = ".qwen/settings.json"
