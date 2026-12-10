@@ -19,7 +19,8 @@ var (
 	// gomutants:disable-next-line INTEGER_DECREMENT,INTEGER_INCREMENT reason="stopTimeout is a default test seam the tests override, so its exact value is not an asserted contract"
 	stopTimeout = 2 * time.Second
 	// gomutants:disable-next-line INTEGER_DECREMENT,INTEGER_INCREMENT,ARITHMETIC_BASE reason="convergeTimeout is a default test seam the tests override, so its exact value is not an asserted contract"
-	convergeTimeout  = 10 * time.Second
+	convergeTimeout = 10 * time.Second
+	// gomutants:disable-next-line INTEGER_DECREMENT,INTEGER_INCREMENT,ARITHMETIC_BASE reason="liveLimitTimeout bounds a wedged metrics read; no test asserts the bound and any positive value bounds the same call"
 	liveLimitTimeout = 5 * time.Second
 )
 
@@ -33,8 +34,9 @@ type Config struct {
 	HostAvailableMiB func() (uint32, bool)
 	// LiveLimitMiB reads the VM's current memory limit and whether it is known.
 	// It is reread immediately before a live change so another client's growth
-	// cannot turn this step into a shrink. A nil read leaves the check unapplied
-	// and the supervisor relies on the sample it was given.
+	// cannot turn this step into a shrink. The step is skipped when the reread is
+	// unknown or no longer matches the sampled basis. A nil read leaves the check
+	// unapplied and the supervisor relies on the sample it was given.
 	LiveLimitMiB func(context.Context) (uint32, bool)
 }
 
@@ -173,6 +175,7 @@ func (s *Supervisor) run() {
 	for {
 		select {
 		case <-s.ctx.Done():
+			// gomutants:disable-next-line BRANCH_IF reason="evaluate reports a stop on a cancelled context, so falling through still ends the loop"
 			return
 		case <-s.wake:
 		}
@@ -226,9 +229,19 @@ func (s *Supervisor) evaluate() bool {
 	// Reread the live limit immediately before the change: another client may
 	// have raised it since this sample, and an absolute lower target would be a
 	// shrink, which the runtime admits when the guest can release the memory.
-	if freshMiB, known := s.freshLiveLimitMiB(); known && targetMiB <= freshMiB {
-		s.adoptLiveLimit(freshMiB)
-		return false
+	// The target and the host check were computed against the sampled limit, so
+	// the step also waits when the reread shows a different limit: a lower one
+	// was shrunk by another client (the stale-sample path adopts it once the
+	// samples agree), and a higher one already clears the target.
+	if s.cfg.LiveLimitMiB != nil {
+		freshMiB, known := s.freshLiveLimitMiB()
+		if !known {
+			return false
+		}
+		if freshMiB != liveMiB {
+			s.adoptLiveLimit(freshMiB)
+			return false
+		}
 	}
 	applied, err := resize.ApplyLiveChange(
 		s.ctx,
@@ -314,9 +327,9 @@ func (s *Supervisor) concurrentGrowthApplied(targetMiB uint32) (uint32, bool) {
 }
 
 // freshLiveLimitMiB rereads the VM's current limit through the configured read.
-// An absent read, an unknown figure, or a failed read leaves the guard
-// unapplied, so a best-effort read never blocks a growth that the sample
-// already justified.
+// An absent read reports unknown too, but the caller only consults this when a
+// read is configured. An unknown figure or a failed read reports unknown so the
+// caller skips the step rather than submit a target it cannot prove is a growth.
 func (s *Supervisor) freshLiveLimitMiB() (uint32, bool) {
 	if s.cfg.LiveLimitMiB == nil {
 		return 0, false

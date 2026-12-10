@@ -811,9 +811,11 @@ func TestEvaluateGrowsAboveTheFreshLiveLimit(t *testing.T) {
 	}
 }
 
-// TestEvaluateGrowsWhenTheFreshLimitIsUnknown pins the best-effort guard: a
-// failed or unknown live-limit read does not block a step the sample justified.
-func TestEvaluateGrowsWhenTheFreshLimitIsUnknown(t *testing.T) {
+// TestEvaluateSkipsWhenTheFreshLimitIsUnknown pins the grow-only guard: a
+// configured live-limit read must confirm the sampled basis, so a failed or
+// unknown read skips the step instead of submitting a target that could be a
+// shrink.
+func TestEvaluateSkipsWhenTheFreshLimitIsUnknown(t *testing.T) {
 	for name, read := range map[string]func(context.Context) (uint32, bool){
 		"unknown": func(context.Context) (uint32, bool) { return 0, false },
 		"zero":    func(context.Context) (uint32, bool) { return 0, true },
@@ -829,12 +831,40 @@ func TestEvaluateGrowsWhenTheFreshLimitIsUnknown(t *testing.T) {
 			}
 
 			if stop := supervisor.evaluate(); stop {
-				t.Error("evaluate stopped on a fresh pressured sample")
+				t.Error("evaluate stopped although an unconfirmed limit only needs a new sample")
 			}
-			if calls := resizer.recorded(); len(calls) != 1 || calls[0].MemoryMiB != 4301 {
-				t.Fatalf("modify calls = %+v; want the growth the sample justified", calls)
+			if calls := resizer.recorded(); len(calls) != 0 {
+				t.Fatalf("modify calls = %+v; want none without a confirmed live limit", calls)
+			}
+			if supervisor.outcome.GrownToMiB != 0 || len(supervisor.outcome.Steps) != 0 {
+				t.Errorf("outcome = %+v; want no growth without a confirmed live limit", supervisor.outcome)
 			}
 		})
+	}
+}
+
+// TestEvaluateWaitsWhenTheFreshLimitDropped pins the stale-basis guard: a
+// sample whose limit another client has since shrunk no longer supports the
+// target or the host check computed from it, so the step waits for a coherent
+// sample instead of submitting it.
+func TestEvaluateWaitsWhenTheFreshLimitDropped(t *testing.T) {
+	resizer := newRecordingResizer()
+	supervisor := &Supervisor{
+		resizer:    resizer,
+		cfg:        Config{CeilingMiB: 8192, LiveLimitMiB: func(context.Context) (uint32, bool) { return 1024, true }},
+		ctx:        context.Background(),
+		latest:     tripMetrics(),
+		currentMiB: 4096,
+	}
+
+	if stop := supervisor.evaluate(); stop {
+		t.Error("evaluate stopped on a limit that only moved away from the sampled basis")
+	}
+	if calls := resizer.recorded(); len(calls) != 0 {
+		t.Fatalf("modify calls = %+v; want none for a stale basis", calls)
+	}
+	if supervisor.currentMiB != 4096 {
+		t.Errorf("currentMiB = %d; want the higher confirmed basis kept", supervisor.currentMiB)
 	}
 }
 

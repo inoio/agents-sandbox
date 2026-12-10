@@ -206,12 +206,17 @@ offered for permanence; the next launch's config read sees the recorded value.
 **Several clients.** One VM can have several attached clients, and each session runs its own
 supervisor; there is no cross-client lease. Two supervisors issuing the same step target is
 idempotent. Because the runtime admits a live decrease when the guest can release the memory, the
-supervisor rereads the live limit immediately before the modify and skips the step when the target
-no longer exceeds it, so another client's growth is never overwritten with a lower absolute
-target. A failed modify does not end supervision when the newest sample already shows the live
-limit at or above the attempted target: that other client's limit becomes the new basis and
-supervision continues, but it is not recorded in `Steps` or `GrownToMiB`, since only a resize this
-supervisor confirmed applied counts as its own growth. The make-permanent write re-reads the
+supervisor confirms the basis before the modify: it rereads the live limit immediately before the
+change and skips the step when the reread is unknown, does not equal the sampled limit, or shows
+the target no longer exceeds it. A limit that moved is adopted as the new basis (a higher one
+immediately, a lower one once the samples agree), and the next coherent sample recomputes the
+target and the host check. The reread and the modify are not atomic and the runtime has no
+conditional modify, so a growth another client applies between the reread and the modify can still
+be replaced by a lower absolute target; the remaining window is the time between the two calls, not
+the sample interval. A failed modify does not end supervision when the newest sample already shows
+the live limit at or above the attempted target: that other client's limit becomes the new basis
+and supervision continues, but it is not recorded in `Steps` or `GrownToMiB`, since only a resize
+this supervisor confirmed applied counts as its own growth. The make-permanent write re-reads the
 configured memory first and skips when it is already at or above the target, so a slower client
 cannot overwrite a higher value.
 
@@ -268,8 +273,10 @@ The headroom (witnessed-trip) offer stays attach-only. The offers:
   the greater of the current ceiling and the live limit and at or below the boot maximum. When the
   boot maximum cannot exceed that bound — the explicit ceiling is at it, or the live VM already
   runs at it — the offer explains the ceiling cannot move and falls through to the recreate-based
-  memory raise when the host cap allows one. A higher ceiling another client already saved is
-  returned as this run's effective ceiling but not reported as this prompt's write, so an
+  memory raise when the host cap allows one. Any other answer (decline, shadow explanation, or a
+  write that could not be persisted) ends the ceiling offer: raising `memory` alone cannot lift a
+  pinned ceiling, so no second memory prompt follows. A higher ceiling another client already
+  saved is returned as this run's effective ceiling but not reported as this prompt's write, so an
   unpersisted memory growth still gets the make-permanent offer.
 - **No hit, but the supervisor grew**: after any non-interrupted attach end (clean or abnormal,
   like the disk probe) or a serve-only exit, offer "make this raise permanent?" with the highest
