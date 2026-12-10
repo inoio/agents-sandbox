@@ -71,6 +71,14 @@ func untrackSession(session *Session) {
 	liveSessions.mu.Unlock()
 }
 
+// reRaiseFallbackGrace bounds how long a re-raise is given to end the process
+// before the teardown exits with the conventional status in its place.
+// signal.Reset restores the disposing thread's disposition, and for SIGHUP and
+// SIGINT a thread can carry an inherited ignore — a non-Go library such as a
+// service manager can leave it — so the re-raise is then discarded and the teardown
+// would continue into a suite whose later starts are all refused.
+var reRaiseFallbackGrace = 250 * time.Millisecond //testenv:allow the fallback is a wall-clock wait for a delivered signal
+
 // installSessionReaper stops every live session when the test binary is told to
 // terminate, then re-raises the signal so the binary dies from it, keeping the
 // exit status the caller's run lock expects.
@@ -101,9 +109,11 @@ func installSessionReaper() {
 			os.Exit(128 + int(receivedSignal))
 		}
 		// The reset disposition terminates the process, but delivery is
-		// asynchronous: block here so an explicit exit cannot win the race and
-		// change the status the caller sees.
-		select {}
+		// asynchronous: wait out a delivery that does not arrive (an inherited
+		// ignored disposition survives the reset), then exit with the conventional
+		// status instead of letting the suite continue past its teardown.
+		time.Sleep(reRaiseFallbackGrace)
+		os.Exit(128 + int(receivedSignal))
 	}()
 }
 
