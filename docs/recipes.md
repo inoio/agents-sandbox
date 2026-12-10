@@ -19,6 +19,15 @@ self-contained, so you can jump straight to the one you need.
 - [Install Opencode Plugin Dependencies]({% link recipes/opencode-plugin-dependencies.md %})
 - [Connect OpenChamber]({% link recipes/openchamber.md %})
 - [Access Git Servers Without an SSH Key]({% link recipes/git-access.md %})
+- [Reach Package Registries]({% link recipes/package-registries.md %})
+- [Reuse Host Package Caches]({% link recipes/host-package-caches.md %})
+
+## Request a recipe
+
+If a setup you need is missing, ask for it. Open an issue at
+[github.com/inoio/agents-sandbox/issues](https://github.com/inoio/agents-sandbox/issues) with what you are trying to
+reach, what you have configured, and where the build or tool fails. A recipe for a common setup is also a welcome pull
+request; keep it self-contained, verify it in a sandbox, and follow the [documentation styleguide](https://github.com/inoio/agents-sandbox/blob/main/STYLEGUIDE.md).
 
 ## Agent context (AGENTS.md)
 
@@ -34,7 +43,8 @@ You are running inside a sandbox VM, not on the host. Filesystem layout:
 
 ## Toolchain
 
-Common CLI tools are preinstalled: git, node, npm, jq, yq etc. Don't install additional tools yourself without permission.
+Common CLI tools are preinstalled: git, curl, jq, yq, python3 etc. Node and npm are not; the pi agent's image adds them
+under /opt/agents-sandbox/bin. Don't install additional tools yourself without permission.
 
 No SSH keys in the VM. Git remotes use HTTPS with a configured token.
 ```
