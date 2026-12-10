@@ -140,7 +140,7 @@ Configuration is resolved in this order (later entries override earlier ones):
 | `cpus`                          | `--cpus` / `-c`          | `AGENTS_SANDBOX_CPUS`                                           | Number of vCPUs for the VM                                                                                                                                                                                                |
 | `memory`                        | `--memory` / `-m`        | `AGENTS_SANDBOX_MEMORY`                                         | Memory limit (e.g. `8G`), minimum `128M`. A value larger than the host's RAM is capped at boot with a warning. An invalid or too-small value is rejected with an error.                                                     |
 | `memory-autogrow.enabled`       | —                        | `AGENTS_SANDBOX_MEMORY_AUTOGROW_ENABLED`                        | Opt in to growing the VM's live memory limit during a session (default false; config file, environment, or the post-out-of-memory offer). When the guest is at 80 % of its limit with at most 1 GiB free, the launcher raises the live limit in 5 % steps; it never shrinks. See [Resource-limit detection and the raise proposal](#resource-limit-detection-and-the-raise-proposal) |
-| `memory-autogrow.max`           | —                        | `AGENTS_SANDBOX_MEMORY_AUTOGROW_MAX`                            | Explicit auto-grow ceiling (e.g. `6G`). Unset by default: the ceiling is 50 % more than the memory the run applied, rounded up to a whole GiB, then capped at the VM's boot maximum. A set value must be a positive size and is capped the same way |
+| `memory-autogrow.max`           | —                        | `AGENTS_SANDBOX_MEMORY_AUTOGROW_MAX`                            | Explicit auto-grow ceiling (e.g. `6G`). Unset by default: the ceiling is 50 % more than the memory the run applied, rounded up to a whole GiB, then capped at the VM's boot maximum. A set value must be a positive size; one at or over the boot maximum leaves the effective ceiling at the boot maximum, so growth cannot exceed a VM created at that maximum |
 | `disk-size`                     | `--disk-size`            | `AGENTS_SANDBOX_DISK_SIZE`                                      | Project VM root disk size (e.g. `16G`). Empty = microsandbox runtime default (~4 GiB). A larger value grows the root disk live; a smaller one rebuilds the VM. A non-positive or invalid value is rejected with an error.                                  |
 | `tmp-size`                      | `--tmp-size`             | `AGENTS_SANDBOX_TMP_SIZE`                                       | Size of `/tmp` tmpfs in the sandbox. Defaults to `min(2 GiB, memory/2)` and must be less than `memory`. A non-positive value, or one at least the memory limit, is rejected with an error.                                                 |
 | `workspace-quota`               | `--workspace-quota`      | `AGENTS_SANDBOX_WORKSPACE_QUOTA`                                | Guest-write quota for the `/workspace` bind mount (e.g. `32G`), bounding writes on top of the host repo. Default `16G`. Applied at VM creation; a change triggers recreation. A non-positive or invalid value is rejected with an error. |
@@ -338,13 +338,24 @@ guest and, when it is at 80 % of its memory limit with at most 1 GiB free, raise
 size. It grows only, never shrinks, and keeps at most one resize in flight. A fast allocation burst can still be killed
 before a step lands; the out-of-memory raise offer described in this section remains the fallback. The auto-grow ceiling
 is `memory-autogrow.max` when you set it, otherwise 50 % more than the memory the run applied, rounded up to a whole
-GiB; either way it is capped at the VM's boot maximum (the host RAM at creation). Growth also skips a step when the host
-lacks room for it, and never starts when live memory metrics are unavailable.
+GiB; either way it is capped at the VM's boot maximum (the host RAM at creation). Each step is computed from the live
+limit the sample reports, never a value tracked from an earlier sample, and a step that would not raise the live limit
+is not applied. Growth also skips a step when it knows the host lacks room for it, and never starts when live memory
+metrics are unavailable.
+
+That host-room check is best-effort. The launcher reads the host's available memory on Linux; where it is unknown, as
+on macOS, it skips the check and may still grow, so the VM's boot maximum is the only ceiling then.
 
 After a session that grew memory, the launcher offers to make the raise permanent, which writes `memory`; declining
-leaves the launcher config unchanged, and the next launch may shrink the VM back when the guest is idle.
+leaves the launcher config unchanged. It skips the offer after an interrupted attach, and when an out-of-memory repair
+already answered the session — including the explicit-ceiling repair, which writes `memory-autogrow.max`, not `memory`.
+A growth that stays unpersisted is reconciled down on the next launch, which resolves a memory value
+even when you never set one (the `--memory` default); only an explicitly empty `memory` reconciles
+nothing, so then the larger live value lasts until the VM is recreated or you set `memory`.
 
-`--serve-only` supervises too and runs the same memory check when the serve exits.
+`--serve-only` supervises too and runs the same memory check when the serve exits. That check scans the guest log for
+an out-of-memory kill, but does not make the witnessed-headroom repair offer an abnormal attach makes, so without a
+logged kill or a pending hit it offers no repair for memory pressure.
 
 The launcher also checks the VM's disks after every session: the root disk (`disk-size`), the `/workspace` write quota
 (`workspace-quota`) and `/tmp` (`tmp-size`). When one is short of space (less than 15 % of its size, at most 2 GiB, left

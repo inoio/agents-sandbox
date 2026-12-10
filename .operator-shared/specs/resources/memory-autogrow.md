@@ -37,8 +37,9 @@ launcher config value. Persisting a grown value is a separate, explicit answer a
 
 - **Shrinking mid-session.** The runtime admission-checks a shrink against guest pressure, and an
   idle VM that could shrink is already stopped by the idle timeout. A grow is never undone by the
-  supervisor; the next launch's reconcile may shrink the VM back when the raise was not made
-  permanent.
+  supervisor; the next launch's reconcile lowers the VM back when a raise was not made permanent
+  (see §8). The launcher resolves a memory value even when none is configured, so the next launch
+  reconciles the growth down; only an explicitly empty `memory` stages nothing.
 - **A resident sampler for a detached serve.** A serve the launcher does not hold has no process
   to sample; only the next-launch repair path covers it.
 - **CPU and disk auto-grow.** CPU has no kill and no convergence evidence; disk growth is
@@ -100,10 +101,11 @@ and consumers are untouched. The modify → wait → confirm body is extracted f
 - **Fixed-size steps.** Predictable, but arbitrary across VM sizes and the most convergence
   cycles.
 
-Chosen: **proportional steps of 5 % of the current live limit**, with one grow in flight. A 5 %
-step lifts free memory from the 20 % trip to about 23.8 %, so the step itself clears the trip and
-the next step waits for the next crossing. The crossing is the hysteresis; no separate re-arm
-level is needed for growth.
+Chosen: **proportional steps of 5 % of the current live limit**, with one grow in flight. The trip
+conjunction is the only hysteresis: growth waits for the next sample, and a sample can trip again.
+A step need not clear the trip. At an 8192 MiB limit with 7800 MiB used, the step leaves about
+802 MiB free, so the next sample still satisfies `used ≥ 80 %` and `free ≤ 1 GiB` and another step
+can follow. Each step grows the limit, so free memory rises by that step on every cycle.
 
 ### Auto-grow ceiling
 
@@ -160,14 +162,14 @@ Growth trips when `used ≥ 80 % of the limit` **and** `free ≤ 1 GiB` — equi
 `free ≤ min(20 % of the limit, 1 GiB)`. Both clauses are derived from **one** operand pair:
 `used = MemoryBytes` and `free = MemoryLimitBytes - MemoryBytes`. `MemoryAvailableBytes` is not
 mixed into the conjunction: with a different basis (cache and buffers) the two forms of the rule
-would disagree, and a 5 % step would not necessarily clear the trip. This is the conjunction
+would disagree. This is the conjunction
 `UnderPressure` does not express: the repair threshold is an OR, so for a 2 GiB VM it trips at
 1 GiB free, while the growth rule waits for 400 MiB. `pressure` gains a conjunctive predicate
 beside `UnderPressure`; the repair path keeps the OR form and its `90 % / 1 GiB` numbers
 unchanged.
 
-The supervisor ignores `ReArmPercent`: a step lifts free above the trip, so the next action waits
-for the next crossing.
+The supervisor does not act on `ReArmPercent`: a step that still leaves the sample under pressure
+lets the next sample trip again, and one that clears the trip waits for the next crossing.
 
 ### 4. Step and apply
 
@@ -184,7 +186,10 @@ At most one modify is in flight:
   `guest-refused`, `failed`, a plan conflict, or a transport error stops the supervisor for the
   session and is reported after the session. It is never retried immediately.
 - Samples arriving during the wait update the latest observation but do not queue a second
-  growth; after the wait, the supervisor re-evaluates once against the newest sample.
+  growth; after the wait, the supervisor re-evaluates once against the newest sample. A sample
+  whose limit is below the basis a confirmed step recorded was queued during the resize and is
+  ignored; consecutive such samples mean another client shrank the VM, so the renewed basis is
+  adopted and growth resumes from it.
 - The supervisor records the highest target it confirmed applied, the last non-applied state if
   any, and whether it stopped at the ceiling.
 
@@ -246,18 +251,23 @@ The headroom (witnessed-trip) offer stays attach-only. The offers:
   VM's maximum, which a growth can never exceed, so on a kept VM it can sit below the repair
   raise's cap: that raise may suggest the host's current RAM because a recreate would boot with it,
   while the enable offer must not promise growth past the VM's creation-time maximum.
+- **Interrupted or already answered**: an interrupted attach skips the make-permanent offer, and an
+  abnormal-end repair that wrote `memory-autogrow.max` (the explicit-ceiling repair) counts as
+  answered, so neither asks. Such a growth stays unpersisted in both cases.
 - **OOM at the ceiling**: the ceiling's origin decides the write target. A derived ceiling moves
   with `memory`, so the offer raises `memory` (as the repair offer already does), which lifts the
   ceiling too. An explicit `memory-autogrow.max` is pinned, so raising `memory` would not lift it;
-  the offer names the limit and writes the raised `memory-autogrow.max` instead (validated above
-  the current ceiling and at or below the boot maximum). A ceiling already at the boot maximum
-  explains that no raise can apply.
+  the offer names the limit and writes the raised `memory-autogrow.max` instead, validated above
+  the greater of the current ceiling and the live limit and at or below the boot maximum. When the
+  boot maximum cannot exceed that bound — the explicit ceiling is at it, or the live VM already
+  runs at it — the offer explains that raising the key cannot help.
 - **No hit, but the supervisor grew**: after any non-interrupted attach end (clean or abnormal,
   like the disk probe) or a serve-only exit, offer "make this raise permanent?" with the highest
   confirmed target. This is the same decision the repair offer makes after an OOM, applied to a
   raise that succeeded. Persisting uses the existing `memory` owner-layer and shadowing rules; a
   shadowing source is explained instead of written. Accepting writes `memory`, so the next
-  launch's reconcile keeps the larger value; declining leaves the launcher config unchanged.
+  launch's reconcile keeps the larger value; declining leaves the launcher config unchanged and
+  the next launch reconciles the growth down (see §8).
 - **Both**: if the abnormal-end repair offer already persisted a raise, the make-permanent
   question is answered and is not asked again.
 - **Non-interactive**: no prompt, no enable, no persistence. The hit marker behaves as it does
@@ -269,11 +279,15 @@ The headroom (witnessed-trip) offer stays attach-only. The offers:
 `Modify` updates the sandbox's persisted config as well as the guest, so a supervisor growth
 survives in the VM record even if the launcher is killed. It does **not** change the launcher's
 config. At the next launch, `buildModifyOptions` compares the configured memory against the VM's
-recorded memory and stages a decrease. When the make-permanent offer was accepted, the configured
-value matches and no decrease is staged. When it was declined, the reconcile attempts the shrink;
-the runtime admission-checks it against guest pressure (and refuses with `memory_pressure` while
-work is active), and a refusal is reported, leaving the VM at the larger size. This is the
-intended behaviour: an ephemeral raise is not a config change.
+recorded memory and stages a change whenever a memory value resolves. The launcher resolves one
+even when the user never set it (`--memory` defaults to a concrete size), so declining or never
+answering the make-permanent offer is reconciled down on the next launch. When the offer was
+accepted, its `memory` matches the VM record, so nothing is staged and the growth persists. The
+reconcile's decrease is admission-checked by the runtime against guest pressure (and refuses with
+`memory_pressure` while work is active); a refusal is reported, leaving the VM at the larger size.
+Only an explicitly empty `memory` (`--memory ""` or `memory: ""`) stages nothing, and then the
+growth lasts until the VM is recreated or a memory value is set. This is the intended behaviour:
+an ephemeral raise is not a config change.
 
 ### 9. Reporting
 
@@ -313,8 +327,8 @@ final target. The user-facing offers in §7 carry the numbers; there is no separ
 - Real VM (`msb` tag / KVM host), **deferred follow-up, not in this change**: a 5 % step is
   accepted and converges live without pausing the VM; the trigger fires before the guest reaches
   the limit; growth stops at the ceiling; a non-persisted growth is shrunk back at the next
-  launch, and a persisted one is not. The live-modify path it would exercise is already covered by
-  the launch reconcile on real VMs, and the supervisor only reuses that applier.
+  launch, while a persisted one is kept. The live-modify path it would exercise is already covered
+  by the launch reconcile on real VMs, and the supervisor only reuses that applier.
 
 ## Staging
 
