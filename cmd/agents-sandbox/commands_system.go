@@ -59,11 +59,17 @@ type volumeOp struct {
 	short      string
 	removeHelp string
 	// rejectsHeadless refuses a non-dry-run invocation without an operator
-	// terminal here, before preparation, so the refusal cannot follow an
-	// applied identity adoption, a retired legacy VM, or a recorded agent
-	// version. A subcommand whose whole run is interactive sets it; its
-	// run-level check then only backstops a caller that bypassed the command.
+	// terminal here, before preparation, so the refusal cannot follow a legacy
+	// identity adoption or a recorded agent version. Only an op whose whole run
+	// is interactive sets it; its run-level check is the same shared refusal.
 	rejectsHeadless bool
+}
+
+// headlessRefusal is the shared refusal for an op that needs an operator
+// terminal, so the command-level pre-check and the op's own run-level check
+// cannot drift. It names the subcommand and preserves the op's sentinel.
+func headlessRefusal(opName string) error {
+	return fmt.Errorf("%s %w", opName, volume.ErrEditNeedsTerminal)
 }
 
 var volumeOps = []volumeOp{
@@ -102,7 +108,7 @@ func buildVolumeOpsCmd(ui termio.UI, op volumeOp) *cobra.Command {
 			}
 			dryRun, _ := c.Flags().GetBool(flagDryRun)
 			if op.rejectsHeadless && !dryRun && !ui.HasTerminal() {
-				return errors.New("volume edit needs an interactive terminal to run the transfer session")
+				return headlessRefusal(op.name)
 			}
 			key, info, err := prepareVolumeOp(c, ui, dryRun)
 			if err != nil {

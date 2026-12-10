@@ -3,6 +3,9 @@ package termio
 import (
 	"bytes"
 	"errors"
+	"io"
+	"os"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -68,6 +71,42 @@ func TestHasTerminal(t *testing.T) {
 			p.isTerminal = func(int) bool { return tc.isTerminal }
 			if got := p.HasTerminal(); got != tc.want {
 				t.Errorf("HasTerminal() = %v, want %v", got, tc.want)
+			}
+		})
+	}
+}
+
+// TestHasTerminalProbeTargetsStdin pins the descriptors HasTerminal probes: the
+// reader's stdin (fd 0) once a stdin reader is set, and the process's os.Stdin
+// without one — not a negative or arbitrary descriptor. A fake isTerminal makes
+// both probes return the same answer, and under a test runner the os.Stdin
+// descriptor happens to be 0 too, so a mutation run cannot see the difference;
+// this asserts the probed descriptor itself.
+func TestHasTerminalProbeTargetsStdin(t *testing.T) {
+	for _, tc := range []struct {
+		name      string
+		stdin     io.Reader
+		wantFD    int
+		assumeYes bool
+	}{
+		{name: "stdin reader", stdin: bytes.NewReader(nil), wantFD: 0},
+		{name: "stdin reader with --yes", stdin: bytes.NewReader(nil), wantFD: 0, assumeYes: true},
+		{name: "no stdin reader", stdin: nil, wantFD: int(os.Stdin.Fd())},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var probed []int
+			ui := New(tc.stdin, &bytes.Buffer{}, &bytes.Buffer{}, false, LevelInfo, false, tc.assumeYes)
+			p := ui.(*printer)
+			p.isTerminal = func(fd int) bool {
+				probed = append(probed, fd)
+				return true
+			}
+
+			if !p.HasTerminal() {
+				t.Fatal("HasTerminal() = false, want the isTerminal result")
+			}
+			if want := []int{tc.wantFD}; !slices.Equal(probed, want) {
+				t.Errorf("HasTerminal probed fds %v, want %v", probed, want)
 			}
 		})
 	}

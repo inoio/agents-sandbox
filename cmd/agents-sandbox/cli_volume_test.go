@@ -7,7 +7,6 @@ import (
 	"io"
 	"os"
 	"path/filepath"
-	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -289,9 +288,10 @@ func TestVolumeEditRequiresATerminal(t *testing.T) {
 
 // TestVolumeEditTerminalRefusalPrecedesStateChanges pins that the edit-specific
 // terminal prerequisite is checked before preparation: a refusal must not apply
-// a pending legacy identity adoption, retire the legacy VM, or record image
-// version state, so a run that could never reach the session leaves project
-// identity and VM ownership unchanged.
+// a pending legacy identity adoption or record image version state, so a run that
+// could never reach the session leaves project identity and VM ownership
+// unchanged. Preparation is observed through the msb lookups and runner-image
+// ensures it would make, not through the mock's VM list, which records nothing.
 func TestVolumeEditTerminalRefusalPrecedesStateChanges(t *testing.T) {
 	clone := newOriginClone(t)
 	identity := mustIdentity(t, clone)
@@ -299,13 +299,20 @@ func TestVolumeEditTerminalRefusalPrecedesStateChanges(t *testing.T) {
 
 	cmd, ui := setupCommandFixtures(t, cmdVolume, cmdEdit)
 	ui.HasTerminalResult = false
-	mock := &msbtest.MockMsbClient{}
-	msbtest.WithMsbMock(t, mock)
-	legacyVMs := []msb.SandboxHandle{
-		&msbtest.MockSandboxHandle{Name_: "agents-sandbox-vm-" + identity.RepoSlug, Status_: msb.SandboxStatusStopped},
+	mock := &msbtest.MockMsbClient{
+		ListSandboxesFn: func(context.Context, map[string]string) ([]msb.SandboxHandle, error) {
+			t.Error("refusal must not reach preparation's legacy-VM lookup")
+			return nil, errBoom
+		},
 	}
-	mock.Sandboxes = legacyVMs
-	dockertest.WithNoopDockerMock(t)
+	msbtest.WithMsbMock(t, mock)
+	var inspectedImages atomic.Int32
+	dockertest.WithDockerMock(t, &dockertest.MockDockerClient{
+		ImageInspectFn: func(context.Context, string, ...client.ImageInspectOption) (client.ImageInspectResult, error) {
+			inspectedImages.Add(1)
+			return client.ImageInspectResult{Config: &dockerspec.DockerOCIImageConfig{}}, nil
+		},
+	})
 
 	repoKey := state.Key{Slug: identity.RepoSlug, Agent: defaultAgentName}
 	checkoutKey := state.Key{Slug: identity.CheckoutSlug, Agent: defaultAgentName}
@@ -320,14 +327,14 @@ func TestVolumeEditTerminalRefusalPrecedesStateChanges(t *testing.T) {
 		t.Fatalf("volume edit without a terminal: error = %v, want the terminal refusal", err)
 	}
 
+	if inspectedImages.Load() != 0 {
+		t.Errorf("refusal ensured the runner image %d times, want 0", inspectedImages.Load())
+	}
 	if _, err := state.ReadState(repoKey); err != nil {
 		t.Errorf("refusal must leave the legacy state in place: %v", err)
 	}
 	if _, err := state.ReadState(checkoutKey); !errors.Is(err, state.ErrStateNotFound) {
 		t.Errorf("refusal must not adopt the legacy identity; checkout state read: %v", err)
-	}
-	if !slices.Equal(mock.Sandboxes, legacyVMs) {
-		t.Errorf("refusal must not retire the legacy VM; sandboxes = %v", mock.Sandboxes)
 	}
 	joined := strings.Join(ui.WarnCalls, "\n")
 	if strings.Contains(joined, "Would migrate this checkout") {

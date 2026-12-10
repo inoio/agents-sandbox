@@ -134,6 +134,12 @@ func CmdReset(
 	}, ui)
 }
 
+// ErrEditNeedsTerminal refuses a non-dry-run volume edit without an operator
+// terminal, before any replacement is created: no interactive session could run.
+var ErrEditNeedsTerminal = errors.New(
+	"volume edit needs an interactive terminal to run the transfer session",
+)
+
 // CmdEdit creates a new volume alongside the old for manual transfer.
 func CmdEdit(
 	ctx context.Context,
@@ -144,7 +150,7 @@ func CmdEdit(
 	ui termio.UI,
 ) error {
 	if !dryRun && !ui.HasTerminal() {
-		return errors.New("volume edit needs an interactive terminal to run the transfer session")
+		return ErrEditNeedsTerminal
 	}
 	return volumeOp(ctx, dclient, k, volumeName, info, rmOld, dryRun, volCallbacks{
 		dryRun: func(oldVolume string) string {
