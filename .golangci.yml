@@ -310,15 +310,18 @@ linters:
         - ^github.com/superradcompany/microsandbox/sdk/go\.(SecretEnvOptions|SecretSubstitution)$
         # microsandbox SDK errors — Cause is nil for SDK-originated errors
         - ^github.com/superradcompany/microsandbox/sdk/go.Error$
+        # BEGIN trimpath exhaustruct workaround
         # -trimpath (GOFLAGS_TRIMPATH in the Makefile) rewrites a dependency's
         # export-data file positions to module-relative paths, so exhaustruct
         # cannot re-parse the declaration file to read //exhaustruct:ignore.
         # Whether a type is resolved from source or export data depends on how
         # the package was loaded, which would make a subset of these directives
         # fail nondeterministically. Every directive-ignored type is therefore
-        # ignored by pattern here; keep this list in sync with the directives.
-        # A removed directive leaves a silent ignore, so remove its pattern too.
-        # This is a workaround until exhaustruct resolves trimmed positions.
+        # ignored by pattern here. A removed directive leaves a silent ignore,
+        # so its pattern must go too. test/scripts/exhaustruct_patterns_test.go
+        # keeps this block and the directives in both-directions agreement.
+        # This is a workaround until exhaustruct resolves trimmed positions
+        # (GaijinEntertainment/go-exhaustruct#174).
         - ^github\.com/inoio/agents-sandbox/cmd/agents-sandbox\.(jsonStorageCategory)$
         - ^github\.com/inoio/agents-sandbox/internal/agent\.(WorktreeSpec)$
         - ^github\.com/inoio/agents-sandbox/internal/notify\.(Config|dropSummary)$
@@ -340,6 +343,7 @@ linters:
         - ^github\.com/inoio/agents-sandbox/internal/termio\.(Table|printer|spinner)$
         - ^github\.com/inoio/agents-sandbox/internal/upgrade\.(Options|Result|UpgradeOptions)$
         - ^github\.com/inoio/agents-sandbox/internal/viperconfig\.(NotifyConfig|SecretCommon)$
+        # END trimpath exhaustruct workaround
         # project types — intentionally partial init (zero-value fields set later)
         - ^github.com/inoio/agents-sandbox/internal/output.Spinner$
         - ^github.com/inoio/agents-sandbox/internal/sandbox.RunOptions$
