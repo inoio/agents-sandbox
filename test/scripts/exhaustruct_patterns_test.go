@@ -301,8 +301,23 @@ func TestExhaustructWorkaroundIgnoresReachOneType(t *testing.T) {
 		},
 		{
 			"ignore inside a struct above its closing brace",
-			"type Alpha struct {\n\t//exhaustruct:ignore\n\tField string\n}\n",
+			"type Alpha struct {\n\tField string\n\t//exhaustruct:ignore\n}\n",
 			nil,
+		},
+		{
+			"directive beside a grouped type's closing brace",
+			"type (\n\tAlpha struct {\n\t\tField string\n\t} //exhaustruct:ignore\n)\n",
+			[]string{"example.com/mod/pkg.Alpha"},
+		},
+		{
+			"directive beside a grouped declaration's closing parenthesis",
+			"type (\n\tAlpha struct{ Field string }\n) //exhaustruct:ignore\n",
+			nil,
+		},
+		{
+			"local type beside a package-level directive",
+			"//exhaustruct:ignore\ntype Alpha struct{ Field string }\n\nfunc build() any {\n\ttype Local struct{ Field string }\n\treturn Local{}\n}\n",
+			[]string{"example.com/mod/pkg.Alpha"},
 		},
 		{
 			"directive above a grouped declaration reaches no member",
@@ -681,14 +696,14 @@ func exhaustructDirectivesInFile(module, root, path string, content []byte) ([]e
 // up by the line its declaration opens on: the `type` keyword for a declaration
 // without parentheses, the spec's own name line inside a `type (…)` group. A
 // directive reaches it when it shares that line, or (standing on its own) when
-// it ends on the line directly above. A multiline declaration also answers to
-// the line its closing token sits on, which v5 retargets to the opening line;
-// there only a directive sharing that line counts, since the lookup asks for
-// the opening line and nothing re-binds a comment standing inside the struct.
-// Nothing above a grouped declaration's `type (` reaches its members.
+// it ends on the line directly above. A directive sharing a closing-token line
+// reaches the type through v5's retargeting instead, so one standing inside the
+// struct binds nothing. Nothing above a grouped declaration's `type (` reaches
+// its members. A type declared inside a function has no package-level
+// declaration, and its own line stands in.
 func exhaustructIgnoresTypeAtLine(file *ast.File, fileSet *token.FileSet, typeSpec *ast.TypeSpec) bool {
 	openLine := exhaustructDeclarationOpenLine(file, fileSet, typeSpec)
-	closingLine := fileSet.Position(exhaustructClosingToken(file, typeSpec).End()).Line
+	closingLine, hasClosingLine := exhaustructClosingLine(file, fileSet, typeSpec)
 	for _, group := range file.Comments {
 		if !hasExhaustructIgnore(group) {
 			continue
@@ -697,7 +712,7 @@ func exhaustructIgnoresTypeAtLine(file *ast.File, fileSet *token.FileSet, typeSp
 		last := fileSet.Position(group.End()).Line
 		spansOpenLine := first <= openLine && openLine <= last
 		standsAboveOpenLine := last+1 == openLine && exhaustructCommentStandsAlone(fileSet, file, last)
-		sharesClosingLine := closingLine != openLine && first <= closingLine && closingLine <= last
+		sharesClosingLine := hasClosingLine && first <= closingLine && closingLine <= last
 		if spansOpenLine || standsAboveOpenLine || sharesClosingLine {
 			return true
 		}
@@ -707,25 +722,40 @@ func exhaustructIgnoresTypeAtLine(file *ast.File, fileSet *token.FileSet, typeSp
 
 // exhaustructDeclarationOpenLine returns the line a type's declaration opens on:
 // the `type` keyword for a declaration without parentheses, the spec's name line
-// inside a `type (…)` group — even when the group holds a single spec.
+// inside a `type (…)` group — even when the group holds a single spec. A type
+// declared inside a function has no package-level declaration to open, so its
+// own line stands in.
 func exhaustructDeclarationOpenLine(file *ast.File, fileSet *token.FileSet, typeSpec *ast.TypeSpec) int {
+	specLine := fileSet.Position(typeSpec.Pos()).Line
 	if _, grouped := exhaustructDeclaresInParentheses(file, typeSpec); grouped {
-		return fileSet.Position(typeSpec.Pos()).Line
+		return specLine
 	}
-	return fileSet.Position(exhaustructDeclarationOf(file, typeSpec).Pos()).Line
+	if owner := exhaustructDeclarationOf(file, typeSpec); owner != nil {
+		return fileSet.Position(owner.Pos()).Line
+	}
+	return specLine
 }
 
-// exhaustructClosingToken returns the node whose last line a directive beside a
-// closing token stands next to: the declaration for a type written without
-// parentheses, the spec for one written inside a `type (…)` group.
-func exhaustructClosingToken(file *ast.File, typeSpec *ast.TypeSpec) ast.Node {
-	if group, ok := exhaustructDeclaresInParentheses(file, typeSpec); ok {
-		return group
+// exhaustructClosingLine returns the line a directive beside a closing token
+// targets, which v5 adds as a second way to reach the type. The type's own spec
+// answers, so a directive beside its `}` or inline on its line binds it; for a
+// declaration written without parentheses that spec starts on the `type` line,
+// so the closing line is that same line. A directive beside a parenthesized
+// declaration's `)` closes the group, which v5 retargets to the line the group
+// opened on — a line no member starts on, so only a group holding exactly one
+// type has that directive reach it, and a multi-type group reports no closing
+// line at all.
+func exhaustructClosingLine(file *ast.File, fileSet *token.FileSet, typeSpec *ast.TypeSpec) (int, bool) {
+	group, writtenInParentheses := exhaustructDeclaresInParentheses(file, typeSpec)
+	if writtenInParentheses && len(group.Specs) > 1 {
+		return 0, false
 	}
-	return typeSpec
+	return fileSet.Position(typeSpec.End()).Line, true
 }
 
-// exhaustructDeclarationOf returns the declaration that writes typeSpec.
+// exhaustructDeclarationOf returns the package-level declaration that writes
+// typeSpec. A type declared inside a function has none, so callers treat nil as
+// "the spec stands on its own".
 func exhaustructDeclarationOf(file *ast.File, typeSpec *ast.TypeSpec) *ast.GenDecl {
 	for _, declaration := range file.Decls {
 		grouped, ok := declaration.(*ast.GenDecl)
