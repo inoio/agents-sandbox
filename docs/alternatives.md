@@ -1,5 +1,6 @@
 ---
 title: Alternatives
+description: "Compare agents-sandbox with other local sandboxes and runtimes for coding agents, from process sandboxes to container and microVM-based tools."
 layout: default
 nav_order: 15
 ---

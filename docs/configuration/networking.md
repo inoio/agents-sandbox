@@ -1,6 +1,6 @@
 ---
 title: Networking
-description: "Control the sandbox VM's network egress and TLS interception: composable public, private, and host profiles, the allowlist-only none profile, explicit allow lists, the intercept-tls, tls-bypass, and disable-strict keys, the outbound proxy, and the learn-mode observation channel's upstream verification."
+description: "Control the sandbox VM's network egress and TLS interception with composable network profiles, per-host rules, an outbound proxy, and learn-mode observation."
 layout: default
 parent: Configuration
 nav_order: 30

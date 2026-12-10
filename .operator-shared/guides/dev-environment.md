@@ -1,6 +1,6 @@
 ---
-description: The development VM's installed CLI tools, its `GOCACHE` placement, how its Operator preamble version is chosen, the in-sandbox `msb` suite path (nested-virt), the build-time CA trust, and the standing environment limitations (remote git over SSH, CI trigger behavior on conflicted PRs, a project Dockerfile body that cannot verify HTTPS during image builds, and the group-writable-ancestor storage-root refusal).
-read_if: Choosing a CLI tool for a task; running `make test-msb` in the VM; or hitting an environment limitation such as an unusable SSH remote, an absent CI run on a conflicted PR, a project Dockerfile body that cannot verify HTTPS, or a "catalog ancestor ... permits path substitution" storage-root refusal on the launcher's private runtime home; questioning why `GOCACHE` is not on the home volume; or asking which Operator preamble (v2.0 or v2.1) a dev VM gets, or pinning it with `settings.json` in `~/.operator`.
+description: The development VM's installed CLI tools, its `GOCACHE` placement, how its Operator preamble version is chosen, the in-sandbox `msb` suite path (nested-virt), the build-time CA trust, how to build and inspect the docs site in a container, and the standing environment limitations (remote git over SSH, CI trigger behavior on conflicted PRs, a project Dockerfile body that cannot verify HTTPS during image builds, and the group-writable-ancestor storage-root refusal).
+read_if: Choosing a CLI tool for a task; running `make test-msb` in the VM; building or inspecting the docs site locally; or hitting an environment limitation such as an unusable SSH remote, an absent CI run on a conflicted PR, a project Dockerfile body that cannot verify HTTPS, or a "catalog ancestor ... permits path substitution" storage-root refusal on the launcher's private runtime home; questioning why `GOCACHE` is not on the home volume; or asking which Operator preamble (v2.0 or v2.1) a dev VM gets, or pinning it with `settings.json` in `~/.operator`.
 ---
 
 # Development environment
@@ -88,11 +88,149 @@ what bounds it, not a size cap.
   `chmod g-w ~/.local/share` or run under `umask 022`. The default `~/.microsandbox`
   home used by a bare `msb` is unaffected (its ancestors are not group-writable).
   See `docs/troubleshooting.md` → Microsandbox runtime.
+- **`make docs-serve` cannot install Jekyll in this VM.** The image's Ruby lacks the
+  development headers, so `bundle install` fails on the native gems (`eventmachine`,
+  `http_parser.rb`). Build the site in a container instead — see
+  [Building the docs site](#building-the-docs-site).
 - **Sweep mutants in this VM only through `make mutation`, and only a small scope.** Its
   `MEMORY_CAP`/`WORKERS` defaults keep the sweep inside the VM's memory (three workers here), but
   a whole package takes hours; a bare `go run gomutants` uses one worker per vCPU and OOMs the VM,
   which has no swap. For a package-sized sweep use the host or the advisory `mutation` CI job's
   sticky PR comment. See `guides/mutation-testing.md`.
+
+## Building the docs site
+
+`make docs-serve` fails in this VM (see the limitation above). Build into a throwaway
+directory with the official Ruby image. Generate the diagram SVGs first: the build resolves
+`{% link diagrams/*.svg %}` against them. Chain the two with `&&`: a failed render after an
+earlier successful one leaves the old SVGs in place, and an unchained build would copy them.
+
+```sh
+mkdir -p /tmp/agents-sandbox-docs
+make docs-diagrams && docker run --rm \
+  -v "$PWD/docs":/src:ro \
+  -v /tmp/agents-sandbox-docs:/out \
+  -v /etc/ssl/certs/ca-certificates.crt:/etc/ssl/certs/ca-certificates.crt:ro \
+  -e SSL_CERT_FILE=/etc/ssl/certs/ca-certificates.crt \
+  -w /build ruby:3.3 bash -c '
+    apt-get update -qq && apt-get install -y -qq libssl-dev zlib1g-dev libyaml-dev >/dev/null
+    cp -a /src/. /build/
+    cd /build
+    bundle config set --local path vendor/bundle
+    gem install bundler --no-document
+    bundle install
+    bundle exec jekyll build -d /out/_site'
+```
+
+Two details carry the command: the mounted CA bundle lets the container verify rubygems.org
+through microsandbox's TLS interception, and copying the source to `/build` keeps Bundler's
+`chmod` off the read-only bind mount, where it fails with `Read-only file system`. The build
+needs the network to fetch the remote theme.
+
+The output is not directly browsable: `docs/_config.yml` sets `baseurl: /agents-sandbox`, so
+the page assets and links resolve only under that prefix (the site root's own pages carry other
+prefixes and 404 under it). The VM has no browser and no screen, and microsandbox does not forward
+the port to the host, so serve `_site` under the prefix and fetch it from inside the VM. Lay the
+tree out as `/agents-sandbox/` and serve it from the parent directory:
+
+```sh
+mkdir -p /tmp/agents-sandbox-docs/serve
+rm -rf /tmp/agents-sandbox-docs/serve/agents-sandbox
+cp -a /tmp/agents-sandbox-docs/_site /tmp/agents-sandbox-docs/serve/agents-sandbox
+cd /tmp/agents-sandbox-docs/serve
+python3 -m http.server 8000 --bind 127.0.0.1
+```
+
+Removing the destination first keeps a repeat inspection on the current build: `cp -a` into an
+existing directory copies the source *inside* it, so a second run would leave the new pages at
+`agents-sandbox/_site/` and keep serving the previous build from `agents-sandbox/`.
+
+Start that server in a second shell (or background it) and fetch
+`http://localhost:8000/agents-sandbox/`. To inspect a page as text, run `w3m` from a container in
+the dev VM joined to its network namespace, so it reaches the server on `localhost`; `w3m` is not
+installed in the dev image:
+
+```sh
+docker run --rm --network host \
+  -v /etc/ssl/certs/ca-certificates.crt:/etc/ssl/certs/ca-certificates.crt:ro \
+  -e SSL_CERT_FILE=/etc/ssl/certs/ca-certificates.crt \
+  debian:bookworm-slim sh -c '
+    apt-get update -qq && DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends w3m >/dev/null
+    w3m -dump -cols 100 http://localhost:8000/agents-sandbox/'
+```
+
+For a whole-site check, `curl` alone catches what a browser would: a page missing from the
+`/agents-sandbox/` tree, a link that escapes the baseurl, or an asset that 404s. The crawl below
+walks every page it reaches, following links from page to page until the queue is empty, and failed
+on none of the 48 targets the built site links to:
+
+```sh
+python3 - <<'EOF'
+import re, urllib.request, urllib.parse
+base = "http://localhost:8000"
+root = base + "/agents-sandbox/"
+seen, bad = set(), []
+queue = [root]
+while queue:
+    url = queue.pop()
+    try:
+        html = urllib.request.urlopen(url, timeout=5).read().decode("utf-8", "replace")
+    except Exception as error:
+        bad.append((url, str(error)))
+        continue
+    for href in re.findall(r'(?:href|src)="([^"]+)"', html):
+        if href.startswith(("http", "mailto:", "#", "data:", "javascript:")):
+            continue
+        full = urllib.parse.urljoin(url, href.split("#")[0])
+        if not full.startswith(base + "/agents-sandbox"):
+            bad.append((url, "outside baseurl: " + href))
+        elif full in seen:
+            continue
+        seen.add(full)
+        try:
+            urllib.request.urlopen(full, timeout=5)
+        except Exception as error:
+            bad.append((full, str(error)))
+            continue
+        if full.endswith("/") or full.endswith(".html"):
+            queue.append(full)
+print(f"{len(seen)} targets, {len(bad)} bad")
+for entry in bad:
+    print("BAD", entry)
+EOF
+```
+
+The page test matters as much as the walk: `just-the-docs` writes pages as both `/section/` and
+`/section/page.html`, so a crawl that only re-walks directory URLs never sees the assets of a page
+reached through its `.html` path, and a broken image there reports 0 bad.
+
+To look at it in a real browser instead, copy the tree to the host through the `/workspace` bind
+mount. The host needs the same `/agents-sandbox/` layout the in-VM server uses, so copy the site
+into a `docs-site-preview/agents-sandbox` child. Git does not ignore that directory; delete the
+child when you are done. Replace only the child: removing the whole `docs-site-preview` deletes the
+running server's working directory, and it cannot serve the rebuilt preview until restarted. On a
+fresh checkout the parent does not exist yet, so create it before the copy.
+
+```sh
+mkdir -p /workspace/docs-site-preview
+rm -rf /workspace/docs-site-preview/agents-sandbox
+cp -a /tmp/agents-sandbox-docs/serve/agents-sandbox/. /workspace/docs-site-preview/agents-sandbox/
+```
+
+On the host, run the equivalent of the in-VM server from the checkout root, so the server's working
+directory is `docs-site-preview`:
+
+```sh
+cd docs-site-preview
+python3 -m http.server 8000 --bind 127.0.0.1
+```
+
+That working directory is what places the site at `http://localhost:8000/agents-sandbox/`. A server
+rooted at the checkout or at the `docs-site-preview/agents-sandbox` child answers 404 on
+`/agents-sandbox/` (the child serves the site at `/`), and `file://` cannot resolve the baseurl at
+all.
+
+Stop any server you started with `pkill -f 'http.server 8000'`.
 
 ## Operator preamble version
 
