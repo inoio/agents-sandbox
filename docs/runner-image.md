@@ -321,8 +321,10 @@ RUN apt-get update && apt-get install -y python3 && rm -rf /var/lib/apt/lists/*
 
 ENV definitions in Dockerfiles are applied to running sandboxes. If you need to configure e.g. `PATH`, just set
 `ENV PATH=...:` in your Dockerfile. The image's composed `PATH` is restored into login shells by the
-`/etc/profile.d/agents-sandbox-path.sh` merge, so a project `ENV PATH` entry stays effective in `shell` and in `!`
-commands, not only in non-login agent-executed commands.
+`/etc/profile.d/agents-sandbox-path.sh` merge, so a project `ENV PATH` entry stays reachable in `shell` and in `!`
+commands, not only in non-login agent-executed commands. The merge only appends an entry missing from the reset `PATH`, so
+it restores reachability, not position: an entry that must win over a base binary needs a shim or an `/etc/profile.d`
+script of your own, not `ENV PATH`.
 
 ## Docker-in-Docker
 

@@ -1,6 +1,6 @@
 ---
 title: Reuse Host Package Caches
-description: "Mount your host Maven, Gradle, and npm cache directories into the sandbox VM, so builds reuse downloaded dependencies instead of fetching them again."
+description: "Mount your host Maven, Gradle, and npm download directories into the sandbox VM, so builds reuse dependencies instead of fetching them again."
 layout: default
 parent: Recipes
 nav_order: 70
@@ -26,16 +26,16 @@ through the [secret mechanism]({% link configuration/secrets.md %}) instead, as
 | --- | --- | --- |
 | Maven | `~/.m2/repository` | `~/.m2/settings.xml`, `~/.m2/settings-security.xml`, `~/.m2/toolchains.xml` |
 | Gradle | `~/.gradle/caches`, `~/.gradle/wrapper` | `~/.gradle/gradle.properties`, `~/.gradle/init.d/`, `~/.gradle/init.gradle` |
-| npm | `~/.npm/_cacache` | `~/.npmrc`, `~/.npm/_authToken` |
+| npm | `~/.npm/_cacache` | `~/.npmrc`, or the file `npm config get userconfig` names |
 
-The `mounts` map takes a guest target and a host source. Mount each cache directory at the path the tool expects inside
-the VM:
+The `mounts` map takes a guest target and a host source. Mount each directory at the path the tool expects inside the VM:
 
 ```yaml
 # ~/.config/agents-sandbox/config.yaml
 mounts:
   /home/dev/.m2/repository: ~/.m2/repository
   /home/dev/.gradle/caches: ~/.gradle/caches
+  /home/dev/.gradle/wrapper: ~/.gradle/wrapper
   /home/dev/.npm/_cacache: ~/.npm/_cacache
 ```
 
@@ -44,8 +44,12 @@ Leave out a target and the tool creates its cache in the home volume on first us
 nothing.
 
 Mount only the caches you use. A source must already exist on the host: run the tool once to create
-`~/.m2/repository`, `~/.gradle/caches`, or `~/.npm/_cacache` if it is missing. A mount change recreates the project VM,
-because mounts are part of its creation configuration.
+`~/.m2/repository`, `~/.gradle/caches`, `~/.gradle/wrapper`, or `~/.npm/_cacache` if it is missing. A mount change
+recreates the project VM, because mounts are part of its creation configuration.
+
+The npm token lives in npm's user config file, which is `~/.npmrc` unless `npm config get userconfig` names another path.
+Keep any such file outside `~/.npm/_cacache`, because a custom user config placed inside the mounted cache would reach the
+VM through it.
 
 To share a cache without letting the sandbox write to it, use the long form:
 
@@ -61,11 +65,7 @@ for a reference cache, not for day-to-day work.
 
 ## Verify from inside the sandbox
 
-The image does not include Maven or a JDK. Install them first as described in [Add the build tool to the
-image]({% link recipes/package-registries.md %}#add-the-build-tool-to-the-image). Recreate the VM after changing the
-Dockerfile, so the shell runs in an image that has them.
-
-Check that the mount is live by writing a marker through it, then remove the marker:
+Check that the mount is live by writing a marker through it, then remove the marker. This needs no build tool:
 
 ```console
 $ agents-sandbox shell
@@ -88,7 +88,10 @@ $ rm ~/.m2/repository/mount-check
 Verifying a write rules out a false pass: when the cache also exists in the home volume, a listing succeeds even if the
 mount is missing. The marker can only reach the host through the mount.
 
-To check that the build itself reuses the cache, run the download in the sandbox and look for the new file on the host:
+To check that the build itself reuses the cache, run the download in the sandbox and look for the new file on the host.
+This step needs Maven and a JDK in the image, which the runner image does not include; install them as described in [Add
+the build tool to the image]({% link recipes/package-registries.md %}#add-the-build-tool-to-the-image). The next
+`agents-sandbox shell` rebuilds the image for the new Dockerfile first:
 
 ```console
 $ agents-sandbox shell
@@ -136,6 +139,8 @@ for the measured difference and the per-tool variables.
   with, or the mount is read-only. Check with `ls -ln` on the host and drop `readonly: true` when the build must write.
 - A build ignores the cache and downloads again: the tool uses a different directory. Check its configured path, such as
   `MAVEN_OPTS=-Dmaven.repo.local=...`, `GRADLE_USER_HOME`, or `npm_config_cache`, and mount that directory instead.
+- `npm: command not found`: only the pi agent's image installs npm. See [npm and
+  Node]({% link recipes/package-registries.md %}#npm-and-node).
 - `mvn: command not found`: Maven and a JDK are not in the image yet. See [Add the build tool to the
   image]({% link recipes/package-registries.md %}#add-the-build-tool-to-the-image).
 - `home:` provisioning writes through the mount. A mapping such as `.m2/settings.xml` targets `/home/dev/.m2/settings.xml`
