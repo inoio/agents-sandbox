@@ -75,18 +75,19 @@ a build that resolves dependencies needs the writable default.
 ## Verify from inside the sandbox
 
 Check that the mount is live by passing a unique marker through it, then remove the marker. This needs no build tool.
-The example maps a guest target onto a host source, so these two paths differ; substitute the guest target you mounted
-for `/home/dev/cache` and its host source for `~/maven-cache`. The guest target can also be another tool's cache such as
-`~/.gradle/caches` or `~/.npm/_cacache`, or a repository you configured, such as the one
-`MAVEN_OPTS=-Dmaven.repo.local=...` sets.
+The commands use the Maven mapping from [Mount cache directories, never
+credentials](#mount-cache-directories-never-credentials), guest `/home/dev/.m2/repository` onto host `~/.m2/repository`.
+The example maps a guest target onto a host source, so these two paths differ; the guest target can also be another
+tool's cache such as `/home/dev/.gradle/caches` or `/home/dev/.npm/_cacache`, or a repository you configured, such as
+the one `MAVEN_OPTS=-Dmaven.repo.local=...` sets.
 
 For a writable mount, write an exclusive marker with a timestamp and the shell's PID through the mounted guest target,
 then exit back to the host:
 
 ```console
 $ agents-sandbox shell
-$ mkdir -p /home/dev/cache && marker="mount-check-$(date +%s)-$$"
-$ (set -o noclobber && : > /home/dev/cache/"$marker") && echo "$marker"
+$ marker="mount-check-$(date +%s)-$$"
+$ (set -o noclobber && : > /home/dev/.m2/repository/"$marker") && echo "$marker"
 mount-check-1765324800-4121
 $ exit
 ```
@@ -95,7 +96,7 @@ On the host, the marker appears under the host source of the mount, not the gues
 printed, because `$marker` exists only in the guest shell that created it:
 
 ```console
-$ ls ~/maven-cache/mount-check-1765324800-4121
+$ ls ~/.m2/repository/mount-check-1765324800-4121
 mount-check-1765324800-4121
 ```
 
@@ -103,7 +104,7 @@ Remove that marker from the host source, and it disappears inside the sandbox as
 shell as the `ls`, which is why it can use the name:
 
 ```console
-$ rm ~/maven-cache/mount-check-1765324800-4121
+$ rm ~/.m2/repository/mount-check-1765324800-4121
 ```
 
 A `readonly: true` mount refuses the write, so create the marker on the host instead, exclusively, and look for it through
@@ -111,10 +112,10 @@ the guest target. The second command must see the name the first one printed:
 
 ```console
 $ marker="mount-check-$(date +%s)-$$"
-$ (set -o noclobber && : > ~/maven-cache/"$marker") && echo "$marker"
+$ (set -o noclobber && : > ~/.m2/repository/"$marker") && echo "$marker"
 mount-check-1765324800-4121
 $ agents-sandbox shell
-$ ls /home/dev/cache/mount-check-1765324800-4121
+$ ls /home/dev/.m2/repository/mount-check-1765324800-4121
 mount-check-1765324800-4121
 $ exit
 ```
@@ -124,7 +125,7 @@ the shell's PID. The empty file belongs to this check, so remove it on the host 
 printed:
 
 ```console
-$ rm ~/maven-cache/mount-check-1765324800-4121
+$ rm ~/.m2/repository/mount-check-1765324800-4121
 ```
 
 Create the marker exclusively, and do not use `touch` for it: `touch` succeeds on a file already there, so a
@@ -140,30 +141,32 @@ image]({% link recipes/package-registries.md %}#add-the-build-tool-to-the-image)
 the image for the new Dockerfile first.
 
 Pick a version the host cache does not have, such as `2.0.17` of `org.slf4j:slf4j-api`, whose group and artifact name
-form the `org/slf4j/slf4j-api/2.0.17` path in the commands. In the sandbox, run the fetch against the guest target, and
-pass `-Dmaven.repo.local` so Maven writes there instead of the default `~/.m2/repository`:
+form the `org/slf4j/slf4j-api/2.0.17` path in the commands. In the sandbox, run the fetch against the guest target, then
+exit back to the host. The default repository of the image is already the mounted guest target, so the fetch needs no
+`-Dmaven.repo.local`:
 
 ```console
 $ agents-sandbox shell
-$ test -d /home/dev/cache/org/slf4j/slf4j-api/2.0.17 || echo absent
+$ test -d /home/dev/.m2/repository/org/slf4j/slf4j-api/2.0.17 || echo absent
 absent
-$ mvn -q dependency:get -Dartifact=org.slf4j:slf4j-api:2.0.17 -Dmaven.repo.local=/home/dev/cache
+$ mvn -q dependency:get -Dartifact=org.slf4j:slf4j-api:2.0.17
+$ exit
 ```
 
 On the host, look under the host source of the mount, not the guest target, and expect the new directory:
 
 ```console
-$ ls ~/maven-cache/org/slf4j/slf4j-api/2.0.17/
+$ ls ~/.m2/repository/org/slf4j/slf4j-api/2.0.17/
 slf4j-api-2.0.17.jar
 slf4j-api-2.0.17.jar.sha1
 slf4j-api-2.0.17.pom
 slf4j-api-2.0.17.pom.sha1
 ```
 
-Substitute your own guest target and host source for `/home/dev/cache` and `~/maven-cache`, as the mount mapping in your
-config names them. A version already on the host proves nothing: Maven serves it from the cache or the guest home
-volume, so the listing succeeds while the mount is missing. The two paths are different, and only the host source shows
-whether a write reached the host.
+A version already on the host proves nothing: Maven serves it from the cache or the guest home volume, so the listing
+succeeds while the mount is missing. The two paths are different, and only the host source shows whether a write reached
+the host. A guest target outside the default `~/.m2/repository`, such as a repository `MAVEN_OPTS=-Dmaven.repo.local=...`
+sets, needs `-Dmaven.repo.local=<guest target>` on the fetch instead.
 
 For Gradle, the same check with a build that resolves a new dependency: expect it under the host source of the mounted
 `caches`, at `modules-2/files-2.1`. For npm, a new package fetch adds entries under the host source of `_cacache`.
