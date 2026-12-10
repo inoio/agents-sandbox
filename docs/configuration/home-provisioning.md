@@ -127,8 +127,10 @@ from ever starting.
 #!/bin/sh
 # ~/.config/agents-sandbox/docker-preload.sh
 if [ "$1" != "--foreground" ]; then
-	setsid -f "$0" --foreground </dev/null >/tmp/docker-preload.log 2>&1
-	exit 0
+	# -w makes setsid wait for the child to exec or fail, so the hook exits
+	# non-zero (and the launcher warns) if the detach cannot start.
+	setsid -fw "$0" --foreground </dev/null >/tmp/docker-preload.log 2>&1
+	exit $?
 fi
 until docker info >/dev/null 2>&1; do
 	sleep 1
@@ -137,7 +139,9 @@ docker pull registry.example.com/team/image:latest
 ```
 
 `setsid -f` detaches the work into its own session, which survives the hook finishing. Polling `docker info` is the
-readiness signal. The output lands in `/tmp/docker-preload.log` inside the sandbox.
+readiness signal. The output lands in `/tmp/docker-preload.log` inside the sandbox. `-w` makes the hook return the
+foreground copy's exec status: `-f` alone returns 0 as soon as the fork succeeds, so a failed detach would be reported
+as success and the launcher would not warn.
 
 A hook that must run again after the sandbox's daemons restart has to be re-run by hand: stop the sandbox
 (`agents-sandbox stop`) and start it again, which runs the hooks on boot.
