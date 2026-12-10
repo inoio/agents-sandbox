@@ -132,8 +132,10 @@ secrets:
 ```
 
 The key is config-file-only: it has no environment variable and no CLI flag, so trusting a host with placeholders is
-a deliberate edit. A forwarded placeholder is inert — the real value stays on the host, and the proxy rewrites a
-placeholder to the real value only for a host in the secret's `host`/`hosts`.
+a deliberate edit. A forwarded placeholder does not contain the credential — the real value stays on the host, and the
+proxy rewrites a placeholder to the real value only for a host in the secret's `host`/`hosts`. It is still a
+capability, though: an allowed host that echoes the placeholder back hands the guest a value the proxy will substitute
+if the guest later sends it on to that host.
 
 A host cannot be both substituted for and placeholder-passthrough. Two rules keep the lists disjoint:
 
@@ -186,8 +188,9 @@ described in [Header substitution scope](#header-substitution-scope); with `head
 > **Warning:** `docker login` writes the credentials to `~/.docker/config.json` in the sandbox home, and that file
 > persists on the home volume. The value is base64-encoded, which is reversible: anything that can read the sandbox home
 > can recover the password. Log in with the placeholder, and the file holds
-> `base64("your-user:$MSB_REGISTRY_PASSWORD")`, which is inert because the real value never leaves the host. Running
-> `docker login` with the real credential stores the real credential in the sandbox.
+> `base64("your-user:$MSB_REGISTRY_PASSWORD")`, which does not contain the credential because the real value never
+> leaves the host — but it is still a working credential to the registry, since the proxy substitutes it on the way
+> out. Running `docker login` with the real credential stores the real credential in the sandbox.
 
 Startup hooks run before the sandbox's Docker daemon, so a hook that pulls, pushes, or builds images must wait for the
 daemon; see [Services start after the hooks]({% link configuration/home-provisioning.md %}#services-start-after-the-hooks).

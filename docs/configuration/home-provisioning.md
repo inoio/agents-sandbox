@@ -113,39 +113,58 @@ the client. To let the VM reach what the VPN routes, add the `private` profile t
 
 ## Services start after the hooks
 
-A startup hook runs before the launcher starts the sandbox's Docker daemon and the agent's own daemon, so a hook cannot
-assume either is running. On a fresh boot there is no Docker socket yet, so a hook cannot call `docker pull`,
-`docker push`, or `docker build` directly. The hook also does not run on the daemon-restart path: when the launcher
-restarts a daemon to pick up a config change on an already-running sandbox, it restarts the daemon without re-running the
+A startup hook runs before the launcher starts the sandbox's Docker engine (when the image has one) and the agent's own
+daemon, so a hook cannot assume either is running. On a fresh boot there is no Docker socket yet, so a hook cannot call
+`docker pull`, `docker push`, or `docker build` directly. Docker is off unless the image declares it or `docker` config,
+`--docker`, or `AGENTS_SANDBOX_DOCKER` turns it on (see [Runner Image]({% link runner-image.md %}#docker-in-docker)); with
+it off there is no engine to wait for. The hook also does not run when the launcher restarts the agent daemon to pick up an
+agent-config change on an already-running sandbox: it restarts that daemon only, never Docker, and without re-running the
 hooks.
 
-A hook that needs Docker must start its work in a new session and wait for the daemon there. Do not poll inside the hook
-itself: the launcher runs the Docker daemon only after every hook has returned, so waiting in the hook blocks the daemon
-from ever starting.
+A hook that needs Docker must start its work in a new session and wait for the engine there. Do not poll inside the hook
+itself: the launcher starts Docker only after every hook has returned, so waiting in the hook blocks it from ever
+starting.
 
 ```sh
 #!/bin/sh
 # ~/.config/agents-sandbox/docker-preload.sh
+interpreter=${1:-/bin/sh}
 if [ "$1" != "--foreground" ]; then
-	setsid -f "$0" --foreground </dev/null >/tmp/docker-preload.log 2>&1
+	setsid -f "$0" --foreground "$interpreter" </dev/null >/tmp/docker-preload.log 2>&1
 	exit $?
 fi
+touch /tmp/docker-preload.started
+attempts=0
 until docker info >/dev/null 2>&1; do
+	attempts=$((attempts + 1))
+	if [ "$attempts" -ge 120 ]; then
+		echo "docker did not become ready" >&2
+		exit 1
+	fi
 	sleep 1
 done
 docker pull registry.example.com/team/image:latest
 ```
 
-`setsid -f` detaches the work into its own session, which survives the hook finishing; the hook returns at once and the
-detached copy keeps polling until the daemon appears. Polling `docker info` is the readiness signal. The output lands in
-`/tmp/docker-preload.log` inside the sandbox, so a failed detach (a hook without its execute bit, a missing `setsid`) is
-reported only there. Do not hard-code `exit 0` after the `setsid`: `-f` returns 0 once the fork succeeds, so the hook
-would report a detach that never started as success. `exit $?` passes on the one status `-f` does report, the failure to
-fork; do not add `setsid -w` to catch the rest, because it waits for the detached copy to exit, and that copy waits for a
-daemon that this hook's own return starts — the boot would hang.
+`setsid -f` detaches the work into its own session, which survives the hook finishing: the wrapper returns at once and the
+detached copy touches `/tmp/docker-preload.started` before it polls `docker info` once a second, for two minutes at most,
+so an engine that is off or never starts fails in `/tmp/docker-preload.log` instead of polling for the VM's lifetime.
+Both files are inside the sandbox. What goes where:
 
-A hook that must run again after the sandbox's daemons restart has to be re-run by hand: stop the sandbox
-(`agents-sandbox stop`) and start it again, which runs the hooks on boot.
+- A `setsid` that cannot run at all (a custom base without util-linux) exits 127 in the wrapper; `exit $?` passes it on,
+  and the launcher reports the hook as failed with that status.
+- A failed exec *after* the fork is not reported on the hook's exit status: the foreground copy runs the script through
+  its shebang interpreter, and a shebang interpreter the image lacks fails there, with `setsid: failed to execute ...`
+  in `/tmp/docker-preload.log` only. The same goes for the detached copy's later errors, such as a failed `docker pull`.
+  Read `docker-preload.started`: if it is missing, the detached copy never ran.
+
+Do not hard-code `exit 0` after the `setsid`, and do not add `setsid -w`: it waits for the detached copy to exit, and
+that copy waits for an engine this hook's own return starts, so the boot would hang.
+
+A hook that must run again after a boot has to be re-run by hand: stop the sandbox (`agents-sandbox stop`) and start it
+again, which runs the hooks on boot.
+
+## Prompting from a hook
 
 A hook can prompt only when the launcher's stdin and stdout are both terminals; piping or redirecting the launcher's
 output (`agents-sandbox | tee run.log`, `agents-sandbox > run.log`) makes stdout a pipe or a file, so hooks run without

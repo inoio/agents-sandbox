@@ -62,8 +62,9 @@ The block-and-log line names the mechanism: `action=block-and-log`, `location=bo
 ## The escape hatch
 
 Set the model host as passthrough for every secret, so the proxy forwards the placeholder unchanged
-instead of blocking it. The placeholder is inert, so this does not leak anything; it does mean the
-placeholder reaches the model server and any upstream provider logs.
+instead of blocking it. The placeholder does not contain the credential, but it is not inert: it is a
+capability the guest can spend against any host its secret allows, so the model server and any upstream
+provider logs still receive a value that authenticates to those hosts if it is replayed to them.
 
 The launcher exposes it as the **config-file-only** `secrets.common.allow-placeholder-for` list
 (`viperconfig.Config.Secrets.Common.AllowPlaceholderFor`, `env:"-"`, no flag, mirroring
