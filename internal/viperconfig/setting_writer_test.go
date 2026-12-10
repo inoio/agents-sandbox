@@ -206,6 +206,46 @@ func TestLayerSettingOwnerNestedKey(t *testing.T) {
 	}
 }
 
+// TestLayerSettingOwnerLiteralDottedKey pins that a literal dotted key resolves
+// like the nested mapping viper reads it as, so an accepted raise is written to
+// the layer that actually owns the effective value.
+func TestLayerSettingOwnerLiteralDottedKey(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	cp := configpaths.Get()
+	testutil.WriteFile(t, cp.UserConfigDir(), "config.yaml", "memory-autogrow.max: 12G\n")
+
+	dir, ok := LayerSettingOwner(configpaths.Get(), "", "memory-autogrow.max")
+	if !ok {
+		t.Fatal("LayerSettingOwner reported no owner for a literal dotted key")
+	}
+	if dir != cp.UserConfigDir() {
+		t.Errorf("dir = %q, want %q", dir, cp.UserConfigDir())
+	}
+	value, ok := SettingValue(configpaths.Get(), "", "memory-autogrow.max")
+	if !ok || value != "12G" {
+		t.Errorf("SettingValue(memory-autogrow.max) = %v, %v; want 12G", value, ok)
+	}
+}
+
+// TestLayerSettingOwnerKeepsANilPlaceholder pins that a bare `memory:` (an
+// explicit null placeholder) still counts as the layer setting the key: viper's
+// normalization drops nil values, so the raw decoding is the fallback that keeps
+// an accepted raise from being written into a shadowed lower layer.
+func TestLayerSettingOwnerKeepsANilPlaceholder(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	cp := configpaths.Get()
+	testutil.WriteFile(t, cp.UserConfigDir(), "config.yaml", "memory:\n")
+
+	dir, ok := LayerSettingOwner(configpaths.Get(), "", "memory")
+	if !ok || dir != cp.UserConfigDir() {
+		t.Errorf("LayerSettingOwner = %q, %v; want the layer holding the null placeholder", dir, ok)
+	}
+	value, ok := SettingValue(configpaths.Get(), "", "memory")
+	if !ok || value != nil {
+		t.Errorf("SettingValue(memory) = %v, %v; want the null placeholder", value, ok)
+	}
+}
+
 // TestLayerSettingOwnerMatchesKeyCaseInsensitively pins that the owner scan
 // finds a key however it is spelled, at every level of a dotted key: viper
 // resolves `memory` from a `Memory:` entry and `network.profile` from a

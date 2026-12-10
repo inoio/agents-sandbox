@@ -9,6 +9,7 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/spf13/viper"
 	oneyaml "oneyaml.dev/go"
 
 	"github.com/inoio/agents-sandbox/internal/atomicwrite"
@@ -88,7 +89,23 @@ func layerValue(dir, key string) (any, bool) {
 	if err != nil {
 		return nil, false
 	}
+	// The normalized map resolves a literal dotted key like viper does. It drops
+	// a key whose value is nil (a bare `memory:` placeholder), so the raw values
+	// are the fallback that still reports the layer as setting the key.
+	if value, ok := mapValue(normalizeLayerKeys(values), key); ok {
+		return value, true
+	}
 	return mapValue(values, key)
+}
+
+// normalizeLayerKeys folds a decoded document into the shape viper resolves: a
+// literal dotted key such as `memory-autogrow.max` becomes a nested path, and
+// keys are lowercased, matching ParseLayerSettings' layer merge.
+func normalizeLayerKeys(values map[string]any) map[string]any {
+	v := viper.New()
+	// MergeConfigMap never fails; merging normalizes the keys as a layer would.
+	_ = v.MergeConfigMap(values)
+	return v.AllSettings()
 }
 
 // mapValue returns the value stored at the dotted key, descending through
