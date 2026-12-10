@@ -129,6 +129,7 @@ func StartUnderPTY(dir string, env []string, argv []string) (*Session, error) {
 	}
 	go ses.readOutput()
 	go ses.waitProcess()
+	trackSession(ses)
 	return ses, nil
 }
 
@@ -508,6 +509,7 @@ func (s *Session) HasExited() bool {
 // pty master. It is idempotent and safe to call from a cleanup.
 func (s *Session) Close() {
 	s.closeOnce.Do(func() {
+		untrackSession(s)
 		// Once the child is reaped its pid could belong to an unrelated
 		// process, so signalling the group would hit the wrong process.
 		if !s.HasExited() {
