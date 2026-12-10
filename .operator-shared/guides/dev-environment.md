@@ -102,12 +102,12 @@ what bounds it, not a size cap.
 
 `make docs-serve` fails in this VM (see the limitation above). Build into a throwaway
 directory with the official Ruby image. Generate the diagram SVGs first: the build resolves
-`{% link diagrams/*.svg %}` against them.
+`{% link diagrams/*.svg %}` against them. Chain the two with `&&`: a failed render after an
+earlier successful one leaves the old SVGs in place, and an unchained build would copy them.
 
 ```sh
-make docs-diagrams
 mkdir -p /tmp/agents-sandbox-docs
-docker run --rm \
+make docs-diagrams && docker run --rm \
   -v "$PWD/docs":/src:ro \
   -v /tmp/agents-sandbox-docs:/out \
   -v /etc/ssl/certs/ca-certificates.crt:/etc/ssl/certs/ca-certificates.crt:ro \
@@ -206,12 +206,12 @@ reached through its `.html` path, and a broken image there reports 0 bad.
 
 To look at it in a real browser instead, copy the tree to the host through the `/workspace` bind
 mount. The host needs the same `/agents-sandbox/` layout the in-VM server uses, so copy the site
-into a `docs-site-preview/agents-sandbox` child. Git does not ignore that directory; delete it when
-you are done:
+into a `docs-site-preview/agents-sandbox` child. Git does not ignore that directory; delete the
+child when you are done. Replace only the child: removing the whole `docs-site-preview` deletes the
+running server's working directory, and it cannot serve the rebuilt preview until restarted.
 
 ```sh
-rm -rf /workspace/docs-site-preview
-mkdir -p /workspace/docs-site-preview/agents-sandbox
+rm -rf /workspace/docs-site-preview/agents-sandbox
 cp -a /tmp/agents-sandbox-docs/serve/agents-sandbox/. /workspace/docs-site-preview/agents-sandbox/
 ```
 
