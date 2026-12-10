@@ -226,8 +226,9 @@ python3 -m http.server 8000 --bind 127.0.0.1
 ```
 
 That working directory is what places the site at `http://localhost:8000/agents-sandbox/`. A server
-rooted at the checkout or at `docs-site-preview` itself answers 404 on `/agents-sandbox/`, and
-`file://` cannot resolve the baseurl at all.
+rooted at the checkout or at the `docs-site-preview/agents-sandbox` child answers 404 on
+`/agents-sandbox/` (the child serves the site at `/`), and `file://` cannot resolve the baseurl at
+all.
 
 Stop any server you started with `pkill -f 'http.server 8000'`.
 
