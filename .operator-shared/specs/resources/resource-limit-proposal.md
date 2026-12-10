@@ -248,9 +248,10 @@ pressure, and re-arming on the ratio alone would re-offer every launch.)
   config. So before writing, determine which file layer owns the key: if a project config sets
   `memory` (or the disk key), write the raise **there** instead — otherwise the user-config
   write would be overridden. This needs a small "which file layer sets key K" helper that merges
-  the readable layers with viper's resolution — a literal dotted `memory-autogrow.max` shadows a
-  nested `memory-autogrow.max` at any layer — and reports the layer whose value wins, since only
-  `docker` currently carries source tracking
+  the readable layers with viper's resolution — a literal dotted `memory-autogrow.max` with a
+  non-null value shadows a nested `memory-autogrow.max` at any layer; a null literal shadows only
+  when nothing else resolves, so a resolving nested value and its layer win — and reports the
+  layer whose value wins, since only `docker` currently carries source tracking
   (`Config.dockerSource`). Keys are matched **case-insensitively**, mirroring viper's resolution:
   a file spelling `Memory:` sets the effective `memory` and is the owner, and the in-place edit
   replaces that key's value while preserving the user's spelling.
