@@ -28,6 +28,21 @@ func reapsLater(t *testing.T, ses *Session) {
 	<-ses.waitDone
 }
 
+// simulateSessionTeardown runs the signal teardown's stop-and-await for grace and
+// then restores the registry's previous teardown state, so a unit test can drive
+// the teardown without the process-wide refusal the real one — the process is
+// about to die — leaves for every later start.
+func simulateSessionTeardown(t *testing.T, grace time.Duration) {
+	t.Helper()
+
+	liveSessions.mu.Lock()
+	previousTeardown := liveSessions.rehearseDone
+	liveSessions.rehearseDone = make(chan struct{})
+	stopAndAwaitTrackedSessions(grace)
+	liveSessions.rehearseDone = previousTeardown
+	liveSessions.mu.Unlock()
+}
+
 // TestSessionReaperClosesLiveSessions pins the signal teardown: a pty session
 // leads its own process group, so the msb run lock's process-group termination
 // cannot reach it. The reaper must stop every tracked session and wait for it to
@@ -44,12 +59,12 @@ func TestSessionReaperClosesLiveSessions(t *testing.T) {
 		}
 	}
 
-	closeLiveSessions(5 * time.Second)
+	simulateSessionTeardown(t, 5*time.Second)
 
 	for _, ses := range sessions {
 		reapsLater(t, ses)
 		if !ses.HasExited() {
-			t.Error("closeLiveSessions left a live session running")
+			t.Error("the teardown left a live session running")
 		}
 		if trackedSession(ses) {
 			t.Error("the closed session is still tracked by the reaper")
@@ -60,17 +75,37 @@ func TestSessionReaperClosesLiveSessions(t *testing.T) {
 // TestSessionReaperRefusesAStartAfterItBegins pins the other half of the
 // coordination: a session started once the teardown is under way is not
 // registered — registering it would leave it unstopped past the re-raise — so the
-// start is refused and its caller can kill it. It is last alphabetically in its
-// file, so it arms the teardown only after every test that starts a session ran.
+// start is refused and its caller can kill it. It arms the teardown and restores
+// it, then starts a session normally, pinning that a simulated teardown does not
+// outlive the test that drove it.
 func TestSessionReaperRefusesAStartAfterItBegins(t *testing.T) {
-	closeLiveSessions(5 * time.Second)
+	refusedDuringTeardown := make(chan error, 1)
+	finishedWhileTeardownHeld := make(chan struct{})
+	liveSessions.mu.Lock()
+	liveSessions.rehearseDone = make(chan struct{})
+	liveSessions.mu.Unlock()
+	go func() {
+		defer close(finishedWhileTeardownHeld)
+		ses, err := StartUnderPTY("", nil, []string{"/bin/sh", "-c", "sleep 30"})
+		if ses != nil {
+			ses.Close()
+		}
+		refusedDuringTeardown <- err
+	}()
+	// Wait for the start to finish before restoring, so the restore cannot race
+	// it into a successful registration the teardown then never covers.
+	<-finishedWhileTeardownHeld
+	liveSessions.mu.Lock()
+	liveSessions.rehearseDone = nil
+	liveSessions.mu.Unlock()
 
-	ses, err := StartUnderPTY("", nil, []string{"/bin/sh", "-c", "sleep 30"})
-	if !errors.Is(err, startRefused) {
-		t.Fatalf("StartUnderPTY after the teardown began = %v, want the refused start", err)
+	if err := <-refusedDuringTeardown; !errors.Is(err, errSessionStartRefused) {
+		t.Fatalf("StartUnderPTY during the teardown = %v, want the refused start", err)
 	}
-	if ses != nil {
-		t.Fatal("StartUnderPTY returned a session it did not register")
+
+	ses := MustStartUnderPTY(t, "", nil, "/bin/sh", "-c", "exit 0")
+	if code, err := ses.WaitExit(5 * time.Second); err != nil || code != 0 {
+		t.Fatalf("start after the teardown was restored = (%d, %v), want a normal start", code, err)
 	}
 }
 

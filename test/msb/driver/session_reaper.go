@@ -41,18 +41,20 @@ var liveSessions struct {
 	rehearseDone chan struct{}
 }
 
-// startRefused reports that a session was started after the signal teardown
+// errSessionStartRefused reports that a session was started after the signal teardown
 // began, so it was not registered and its caller must not use it. The caller kills
 // the child, and the registry lock makes its reap finish before the re-raise:
 // closeLiveSessions holds mu until it is done, so a waiter either reaped behind
 // it or is refused.
-var startRefused = errors.New("start refused: the session reaper is tearing the suite down for a received signal")
+var errSessionStartRefused = errors.New(
+	"start refused: the session reaper is tearing the suite down for a received signal",
+)
 
 func trackSession(session *Session) error {
 	liveSessions.mu.Lock()
 	if liveSessions.rehearseDone != nil {
 		liveSessions.mu.Unlock()
-		return startRefused
+		return errSessionStartRefused
 	}
 	if liveSessions.sessions == nil {
 		liveSessions.sessions = make(map[*Session]struct{})
@@ -106,19 +108,26 @@ func installSessionReaper() {
 }
 
 // closeLiveSessions stops every tracked session and waits, up to grace, for each
-// child to be reaped. It holds the registry lock from marking the teardown until
-// it is done, so a start that registered before is in the snapshot, and one that
-// registers after finds the teardown set and is refused by trackSession — the
-// refused caller kills its child and reaps it, and that reap finishes before mu
-// is released and the signal is re-raised. Untracking only deletes under mu, so
-// the reaps racing the snapshot are safe.
+// child to be reaped, refusing any start that arrives meanwhile. It holds the
+// registry lock from marking the teardown until it is done, so a start that
+// registered before is in the snapshot, and one that registers after finds the
+// teardown set and is refused by trackSession — the refused caller kills its
+// child and reaps it, and that reap finishes before mu is released and the signal
+// is re-raised. Untracking only deletes under mu, so the reaps racing the
+// snapshot are safe. The process is about to die, so the teardown is never undone.
 func closeLiveSessions(grace time.Duration) {
 	liveSessions.mu.Lock()
 	defer liveSessions.mu.Unlock()
 	if liveSessions.rehearseDone == nil {
 		liveSessions.rehearseDone = make(chan struct{})
 	}
+	stopAndAwaitTrackedSessions(grace)
+}
 
+// stopAndAwaitTrackedSessions closes the snapshot and waits for each child, up to
+// the shared deadline; the caller holds mu so a reap it waits for can record
+// itself and untrack.
+func stopAndAwaitTrackedSessions(grace time.Duration) {
 	sessions := make([]*Session, 0, len(liveSessions.sessions))
 	for session := range liveSessions.sessions {
 		sessions = append(sessions, session)
