@@ -42,16 +42,39 @@ the two `gradle.org` hosts serve plugins from the Gradle Plugin Portal.
 
 ## Add the build tool to the image
 
-The runner image does not include Maven or npm. Install what your build needs in the project Dockerfile:
+The runner image does not include Maven, a JDK, or npm. Install what your build needs in the project Dockerfile:
 
 ```dockerfile
 # .agents-sandbox/Dockerfile
+FROM agents-sandbox/runner-base:latest
 RUN apt-get update \
- && apt-get install -y --no-install-recommends maven openjdk-21-jdk-headless nodejs npm \
+ && apt-get install -y --no-install-recommends maven openjdk-21-jdk-headless \
  && rm -rf /var/lib/apt/lists/*
 ```
 
 Swap or drop packages for a different JVM build tool or package manager, and pin versions where your build needs to.
+
+The `FROM` is not optional: the renderer builds the project's final stage on the managed base only when the Dockerfile
+declares it, and your `RUN` lines end up welded into that instruction in a body without one. `FROM
+agents-sandbox/runner-base-docker:latest` adds the Docker engine; see [The runner image]({% link runner-image.md
+%}#the-base-image-contract).
+
+For an npm build, the Debian `npm` package installs Debian's `nodejs` (`20.x` on trixie) as a dependency. The runner
+appends `/opt/agents-sandbox/bin` to `PATH`, so a base-provided binary keeps precedence. With the pi agent that is a
+problem: the image installs Node 24 there, and pi needs Node `22.19.0` or newer, so Debian's `20.x` takes over and pi
+fails. Put the managed directory first in the same Dockerfile instead:
+
+```dockerfile
+# .agents-sandbox/Dockerfile
+FROM agents-sandbox/runner-base:latest
+ENV PATH=/opt/agents-sandbox/bin:${PATH}
+RUN apt-get update \
+ && apt-get install -y --no-install-recommends npm \
+ && rm -rf /var/lib/apt/lists/*
+```
+
+The `ENV` only matters for pi; an agent profile without a managed Node falls back to Debian's. A build that runs inside
+the pi agent needs no further Node setup.
 
 ### Trust the interception CA in the JDK
 
@@ -76,13 +99,14 @@ $ curl -fsS -o /dev/null -w '%{http_code}\n' https://repo.maven.apache.org/maven
 200
 $ curl -fsS -o /dev/null -w '%{http_code}\n' https://registry.npmjs.org/left-pad
 200
-$ mvn -q dependency:get -Dartifact=org.slf4j:slf4j-api:2.0.16
 $ npm view left-pad version
 1.3.0
+$ mvn -q dependency:get -Dartifact=org.slf4j:slf4j-api:2.0.16
 ```
 
-A `200` from `curl` proves the network policy admits the host. The `mvn` and `npm` commands prove the tool can resolve
-and download an artifact through it.
+A `200` from `curl` proves the network policy admits the host. `npm view` and `mvn` prove the tool can resolve and
+download through it. Both need the tool in the image; [Add the build tool to the
+image](#add-the-build-tool-to-the-image) installs Maven, a JDK, and npm.
 
 ## Authenticate to a private registry
 

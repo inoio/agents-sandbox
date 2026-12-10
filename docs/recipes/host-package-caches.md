@@ -1,6 +1,6 @@
 ---
 title: Reuse Host Package Caches
-description: "Mount your host Maven, Gradle, and npm caches into the sandbox VM, so builds reuse downloaded dependencies instead of fetching them again."
+description: "Mount your host Maven, Gradle, and npm cache directories into the sandbox VM, so builds reuse downloaded dependencies instead of fetching them again."
 layout: default
 parent: Recipes
 nav_order: 70
@@ -9,34 +9,50 @@ nav_order: 70
 # Reuse Host Package Caches
 
 Mount a package cache from your machine into the sandbox, so a build reuses the dependencies it already downloaded on the
-host. The same mechanism serves Maven's `~/.m2`, Gradle's `~/.gradle`, npm's `~/.npm`, and any other cache directory with
-a stable host path.
+host.
 
 > **Note:** Mounts are host configuration. Put them in your user config, because the source path is on your machine and
 > the agent should not be able to change what gets mounted by editing the repository.
 
-## Add the mounts
+## Mount cache directories, never credentials
 
-The `mounts` map takes a guest target and a host source. Mount each cache at the path the tool expects inside the VM:
+Mount the directories that hold downloaded packages only. The tool home directories also hold credentials:
+`~/.m2/settings.xml` and `~/.gradle/gradle.properties` can carry registry passwords and tokens, and `~/.npmrc` holds an
+auth token. A read-only mount does not help, because the guest can still read it. Registry credentials reach the VM
+through the [secret mechanism]({% link configuration/secrets.md %}) instead, as
+[Reach Package Registries]({% link recipes/package-registries.md %}#authenticate-to-a-private-registry) shows.
+
+| Tool | Mount this | Leave on the host |
+| --- | --- | --- |
+| Maven | `~/.m2/repository` | `~/.m2/settings.xml`, `~/.m2/settings-security.xml`, `~/.m2/toolchains.xml` |
+| Gradle | `~/.gradle/caches`, `~/.gradle/wrapper` | `~/.gradle/gradle.properties`, `~/.gradle/init.d/`, `~/.gradle/init.gradle` |
+| npm | `~/.npm/_cacache` | `~/.npmrc`, `~/.npm/_authToken` |
+
+The `mounts` map takes a guest target and a host source. Mount each cache directory at the path the tool expects inside
+the VM:
 
 ```yaml
 # ~/.config/agents-sandbox/config.yaml
 mounts:
-  /home/dev/.m2: ~/.m2
-  /home/dev/.gradle: ~/.gradle
-  /home/dev/.npm: ~/.npm
+  /home/dev/.m2/repository: ~/.m2/repository
+  /home/dev/.gradle/caches: ~/.gradle/caches
+  /home/dev/.npm/_cacache: ~/.npm/_cacache
 ```
 
-Mount only the caches you use. A source must already exist on the host: create `~/.m2`, `~/.gradle`, or `~/.npm` by
-running the tool once if the directory is missing. A mount change recreates the project VM, because mounts are part of
-its creation configuration.
+A subdirectory nested inside the guest home is a valid target; `/home/dev` itself and its managed content stay intact.
+Leave out a target and the tool creates its cache in the home volume on first use, which is the default when you mount
+nothing.
+
+Mount only the caches you use. A source must already exist on the host: run the tool once to create
+`~/.m2/repository`, `~/.gradle/caches`, or `~/.npm/_cacache` if it is missing. A mount change recreates the project VM,
+because mounts are part of its creation configuration.
 
 To share a cache without letting the sandbox write to it, use the long form:
 
 ```yaml
 mounts:
-  /home/dev/.m2:
-    source: ~/.m2
+  /home/dev/.m2/repository:
+    source: ~/.m2/repository
     readonly: true
 ```
 
@@ -45,22 +61,42 @@ for a reference cache, not for day-to-day work.
 
 ## Verify from inside the sandbox
 
-Build once in the sandbox, then check that the artifact appears on the host:
+The image does not include Maven or a JDK. Install them first as described in [Add the build tool to the
+image]({% link recipes/package-registries.md %}#add-the-build-tool-to-the-image). Recreate the VM after changing the
+Dockerfile, so the shell runs in an image that has them.
+
+Check that the mount is live by writing a marker through it, then remove the marker:
+
+```console
+$ agents-sandbox shell
+$ mkdir -p ~/.m2/repository && touch ~/.m2/repository/mount-check
+```
+
+On the host, the marker appears in your cache:
+
+```console
+$ ls ~/.m2/repository/mount-check
+```
+
+Remove it, and the file disappears on the host as well:
+
+```console
+$ agents-sandbox shell
+$ rm ~/.m2/repository/mount-check
+```
+
+Verifying a write rules out a false pass: when the cache also exists in the home volume, a listing succeeds even if the
+mount is missing. The marker can only reach the host through the mount.
+
+To check that the build itself reuses the cache, run the download in the sandbox and look for the new file on the host:
 
 ```console
 $ agents-sandbox shell
 $ mvn -q dependency:get -Dartifact=org.slf4j:slf4j-api:2.0.16
-$ ls ~/.m2/repository/org/slf4j/slf4j-api
 ```
 
-On the host, the same path under your home directory now holds the downloaded artifact:
-
-```console
-$ ls ~/.m2/repository/org/slf4j/slf4j-api
-```
-
-For Gradle, run a build that resolves dependencies and look for the modules cache under `~/.gradle/caches/modules-2` on
-both sides. For npm, `ls ~/.npm/_cacache` inside the sandbox and on the host lists the same cache content.
+Do the same for Gradle, with a build that resolves dependencies: `~/.gradle/caches/modules-2` on both sides holds the
+downloaded modules. For npm, `ls ~/.npm/_cacache` inside the sandbox and on the host lists the same cache content.
 
 If the sandbox intercepts TLS and Maven fails with a certificate error, import the CA first as described in
 [Reach Package Registries]({% link recipes/package-registries.md %}#trust-the-interception-ca-in-the-jdk).
@@ -99,10 +135,12 @@ for the measured difference and the per-tool variables.
 - `Permission denied` creating files under the cache: the host directory is not writable by the uid the image was built
   with, or the mount is read-only. Check with `ls -ln` on the host and drop `readonly: true` when the build must write.
 - A build ignores the cache and downloads again: the tool uses a different directory. Check its configured path, such as
-  `GRADLE_USER_HOME` or `npm_config_cache`, and mount that directory instead.
-- `home:` provisioning writes through the mount. A mapping such as `.m2/settings.xml` targets `/home/dev/.m2/settings.xml`,
-  which is your host `~/.m2/settings.xml` when the cache is mounted. Provision the file somewhere outside the mount, or
-  put the settings in the host file deliberately.
+  `MAVEN_OPTS=-Dmaven.repo.local=...`, `GRADLE_USER_HOME`, or `npm_config_cache`, and mount that directory instead.
+- `mvn: command not found`: Maven and a JDK are not in the image yet. See [Add the build tool to the
+  image]({% link recipes/package-registries.md %}#add-the-build-tool-to-the-image).
+- `home:` provisioning writes through the mount. A mapping such as `.m2/settings.xml` targets `/home/dev/.m2/settings.xml`
+  and is fine because only `~/.m2/repository` is mounted, but a mapping into a mounted directory targets your host file.
+  Keep `home:` files out of the mounted subdirectories.
 
 See [Host mounts]({% link configuration/mounts.md %}) for the full `mounts` reference, including the managed targets that
 cannot be replaced.
