@@ -1,0 +1,199 @@
+---
+title: Reach Package Registries
+description: "Allow builds in the sandbox to download Maven and npm dependencies, and authenticate to private registries, under the deny-by-default network profile."
+layout: default
+parent: Recipes
+nav_order: 65
+---
+
+# Reach Package Registries
+
+Give the agent and your builds access to Maven-family and npm registries from inside the sandbox. Under the default
+`public` network profile the public registries are already reachable. This recipe matters when you run a narrower
+profile such as `none` (allowlist-only), and when a build authenticates to a private registry.
+
+> **Note:** The network settings and the Dockerfile are project config: they live in `.agents-sandbox/` and take effect
+> only after you approve that directory once. Credentials belong in the per-slug user config, outside the repository.
+
+## Allow the registry hosts
+
+Under `profile: none`, a host must be in `network.egress-allow` to be both reachable and resolvable, so list every
+host your build contacts. Under that profile a plain host entry only admits an intercepted TLS connection, so also turn
+interception on; with a secret configured it is already on. Public registries use these hosts:
+
+| Tool | Hosts to allow |
+| --- | --- |
+| Maven Central | `repo.maven.apache.org` (older setups also use `repo1.maven.org`) |
+| npm | `registry.npmjs.org` |
+| Gradle (in addition to a Maven repository) | `plugins.gradle.org`, `plugins-artifacts.gradle.org`, `services.gradle.org` |
+
+```yaml
+# .agents-sandbox/config.yaml
+network:
+  profile: none
+  intercept-tls: on
+  egress-allow:
+    - repo.maven.apache.org
+    - registry.npmjs.org
+```
+
+Add the Gradle hosts only for a Gradle build: `services.gradle.org` serves the wrapper's distribution download, and
+the two `gradle.org` hosts serve plugins from the Gradle Plugin Portal.
+
+## Add the build tool to the image
+
+The runner image does not include Maven or npm. Install what your build needs in the project Dockerfile:
+
+```dockerfile
+# .agents-sandbox/Dockerfile
+RUN apt-get update \
+ && apt-get install -y --no-install-recommends maven openjdk-21-jdk-headless nodejs npm \
+ && rm -rf /var/lib/apt/lists/*
+```
+
+Swap or drop packages for a different JVM build tool or package manager, and pin versions where your build needs to.
+
+### Trust the interception CA in the JDK
+
+With interception on, a JDK does not read the VM's system trust store, so Maven fails with
+`SunCertPathBuilderException` or `PKIX path building failed` until you import the CA. Do it once from a root shell:
+
+```console
+$ agents-sandbox shell --root
+$ msb-trust java
+```
+
+The import lives in the image, not the home volume, so repeat it after a VM recreate. The
+[Java CA recipe]({% link recipes/java-ca-trust.md %}) shows a startup hook that does it on every boot.
+
+## Verify from inside the sandbox
+
+Start a shell in the sandbox and fetch from each registry:
+
+```console
+$ agents-sandbox shell
+$ curl -fsS -o /dev/null -w '%{http_code}\n' https://repo.maven.apache.org/maven2/
+200
+$ curl -fsS -o /dev/null -w '%{http_code}\n' https://registry.npmjs.org/left-pad
+200
+$ mvn -q dependency:get -Dartifact=org.slf4j:slf4j-api:2.0.16
+$ npm view left-pad version
+1.3.0
+```
+
+A `200` from `curl` proves the network policy admits the host. The `mvn` and `npm` commands prove the tool can resolve
+and download an artifact through it.
+
+## Authenticate to a private registry
+
+A private registry such as Artifactory, Nexus, or GitHub Packages needs the same egress entry plus a credential. Keep
+the token in a secret file and expose it to the tool as an environment variable; the tool sends the placeholder, and the
+proxy replaces it only for the registry host. The [Secrets]({% link configuration/secrets.md %}) page explains the full
+model.
+
+Define the secret in the per-slug user config, not in the repository:
+
+```yaml
+# ~/.config/agents-sandbox/<slug>/env.secret.yaml
+MAVEN_TOKEN:
+  value: <token>
+  hosts: [ repo.example.com ]
+  header_fields: [ authorization ]
+NPM_TOKEN:
+  value: <token>
+  hosts: [ registry.example.com ]
+  header_fields: [ authorization ]
+```
+
+`<slug>` is the repository's slug; `agents-sandbox config paths` prints the exact directory. The secret is scoped to
+the registry host, so the placeholder is inert anywhere else.
+
+### Maven and Gradle
+
+Point Maven at the private repository with a mirror and read the token from the environment. Provision the file so
+every VM boot has it:
+
+```xml
+<!-- .agents-sandbox/maven-settings.xml -->
+<settings>
+  <mirrors>
+    <mirror>
+      <id>private</id>
+      <mirrorOf>*</mirrorOf>
+      <url>https://repo.example.com/repository/maven-public/</url>
+    </mirror>
+  </mirrors>
+  <servers>
+    <server>
+      <id>private</id>
+      <username>dev</username>
+      <password>${env.MAVEN_TOKEN}</password>
+    </server>
+  </servers>
+</settings>
+```
+
+```yaml
+# .agents-sandbox/config.yaml
+home:
+  .m2/settings.xml:
+    source: maven-settings.xml
+```
+
+Gradle reads the same credentials from a `credentials` block that names the environment variable, for example
+`password = System.getenv("MAVEN_TOKEN")` in the repository declaration. A Gradle plugin portal download needs no
+credential and only the egress entry.
+
+### npm
+
+npm reads the token from its user config, where `${NPM_TOKEN}` is expanded at request time:
+
+```text
+# .agents-sandbox/npmrc
+registry=https://registry.example.com/
+//registry.example.com/:_authToken=${NPM_TOKEN}
+```
+
+```yaml
+# .agents-sandbox/config.yaml
+home:
+  .npmrc:
+    source: npmrc
+```
+
+For packages on the public npm registry, use `registry.npmjs.org` in both lines and list that host in the secret
+instead. An `always-auth=true` line is not needed on current npm, which sends the token whenever the registry challenges
+it; a very old client may need it.
+
+The environment variable must reach the build. `env.secret.yaml` entries are exported into every process the launcher
+starts, so the tool sees `NPM_TOKEN` (holding the placeholder) without extra setup.
+
+## When it fails
+
+- `npm` or `mvn` reports `403` with `Request blocked by network policy`, or `curl` exits with code 7: the host is not
+  allowed. Add it to `network.egress-allow`; see
+  [Forbidden: Request blocked by network policy]({% link troubleshooting.md %}#forbidden-request-blocked-by-network-policy).
+- A name fails to resolve under `profile: none`: an allow entry is also the DNS allow list, so add the host rather
+  than a DNS server.
+- The registry returns `401` or `403`, and the error names `Request blocked by secret policy`: the placeholder reached a
+  host the secret does not list, or the tool used plain HTTP. Add the host the tool actually calls to `hosts`, and use
+  HTTPS; see
+  [Forbidden: Request blocked by secret policy]({% link troubleshooting.md %}#forbidden-request-blocked-by-secret-policy).
+- Java fails with `PKIX path building failed` or
+  `SunCertPathBuilderException: unable to find valid certification path to requested target`: interception is on
+  (`intercept-tls: on` or a configured secret), and the JDK does not read the system trust store. Import the CA with
+  the [Java CA recipe]({% link recipes/java-ca-trust.md %}).
+- A `docker build` inside the sandbox fails certificate verification: the build container has its own trust store. See
+  [Trust the Sandbox CA in Docker]({% link recipes/docker-ca-trust.md %}).
+
+## Which settings live where
+
+| Setting | Scope | Why |
+| --- | --- | --- |
+| `network.egress-allow` | Project `.agents-sandbox/config.yaml` | Applies to this repository and is approved with it. |
+| `Dockerfile` | Project `.agents-sandbox/Dockerfile` | Build tools are part of this project's image. |
+| `home:` mappings and the files they copy | Project `.agents-sandbox/` | Only the environment-variable names, never values. |
+| Registry tokens | Per-slug user `env.secret.yaml` | Kept out of git and shared by every clone of the repository. |
+
+For a host you want every project to reach, put the same `network` block in `~/.config/agents-sandbox/config.yaml`
+instead; a project entry overrides it.
