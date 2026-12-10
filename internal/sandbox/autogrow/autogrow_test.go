@@ -779,11 +779,47 @@ func TestRecordCallsAreNoOpsAfterStop(t *testing.T) {
 	supervisor.recordHostUnknown()
 	supervisor.recordCeiling()
 	supervisor.recordHostSkip()
+	supervisor.recordUnknownLimitSkip()
 	supervisor.recordApplyError(errors.New("late failure"))
 
 	outcome := supervisor.outcome
-	if outcome.HostUnknown || outcome.AtCeiling || outcome.SkippedByHost || outcome.Err != nil {
+	if outcome.HostUnknown || outcome.AtCeiling || outcome.SkippedByHost ||
+		outcome.SkippedUnknownLimit || outcome.Err != nil {
 		t.Errorf("outcome = %+v; want no change after the supervisor stopped", outcome)
+	}
+}
+
+// TestFreshLimitReachedRequiresAConfirmedReachingLimit pins the adopt guard
+// after a refused modify: an unknown or still-lower reread does not adopt, so
+// supervision continues instead of advancing the basis to an unproven limit.
+func TestFreshLimitReachedRequiresAConfirmedReachingLimit(t *testing.T) {
+	for name, tc := range map[string]struct {
+		read func(context.Context) (uint32, bool)
+		want bool
+	}{
+		"unknown": {read: func(context.Context) (uint32, bool) { return 0, false }},
+		"zero":    {read: func(context.Context) (uint32, bool) { return 0, true }},
+		"lower":   {read: func(context.Context) (uint32, bool) { return 4500, true }},
+		"reached": {read: func(context.Context) (uint32, bool) { return 4608, true }, want: true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			supervisor := &Supervisor{
+				ctx:        context.Background(),
+				cfg:        Config{CeilingMiB: 8192, LiveLimitMiB: tc.read},
+				currentMiB: 4096,
+			}
+
+			if adopted := supervisor.freshLimitReached(4608); adopted != tc.want {
+				t.Fatalf("freshLimitReached(4608) = %t; want %t", adopted, tc.want)
+			}
+			wantCurrentMiB := uint32(4096)
+			if tc.want {
+				wantCurrentMiB = 4608
+			}
+			if supervisor.currentMiB != wantCurrentMiB {
+				t.Errorf("currentMiB = %d; want %d", supervisor.currentMiB, wantCurrentMiB)
+			}
+		})
 	}
 }
 

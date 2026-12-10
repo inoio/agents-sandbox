@@ -9,6 +9,7 @@ import (
 
 	"go.yaml.in/yaml/v4"
 
+	"github.com/inoio/agents-sandbox/internal/configdecode"
 	"github.com/inoio/agents-sandbox/internal/configpaths"
 	"github.com/inoio/agents-sandbox/internal/configpaths/configpathstest"
 	"github.com/inoio/agents-sandbox/internal/homeconfig"
@@ -1866,6 +1867,94 @@ func TestLayerSettingOwnerNestedKeyThroughScalar(t *testing.T) {
 
 	if _, ok := LayerSettingOwner(configpaths.Get(), "", "network.profile"); ok {
 		t.Fatal("LayerSettingOwner resolved a key through a scalar")
+	}
+}
+
+// TestWriteSettingAddsANewlineWhenTheEditLeavesTheLastLineOpen pins the
+// terminator the edit appends: a document whose last byte ends a line without a
+// newline parses back into a stream that the edit renders with one.
+func TestWriteSettingAddsANewlineWhenTheEditLeavesTheLastLineOpen(t *testing.T) {
+	tests := []struct {
+		name     string
+		original string
+		key      string
+		want     string
+	}{
+		{
+			name:     "block scalar closing the document",
+			original: "cpus: |\n  2",
+			key:      "memory",
+			want:     "cpus: |-\n  2\nmemory: 6144M\n",
+		},
+		{
+			name:     "multi-line single-quoted value closing the document",
+			original: "cpus: '4\n  2'",
+			key:      "memory",
+			want:     "cpus: '4\n  2'\nmemory: '6144M'\n",
+		},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			configpathstest.WithMockConfigPaths(t)
+			dir := configpaths.Get().UserConfigDir()
+			testutil.WriteFile(t, dir, "config.yaml", tc.original)
+
+			if err := WriteSetting(dir, tc.key, "6144M"); err != nil {
+				t.Fatalf("WriteSetting: %v", err)
+			}
+
+			if got := readTestFile(t, filepath.Join(dir, "config.yaml")); got != tc.want {
+				t.Errorf("config = %q, want %q", got, tc.want)
+			}
+		})
+	}
+}
+
+// TestSettingValueMergesNestedMappingsAcrossLayers pins viper's merge shape: a
+// nested mapping set in two layers merges leaf by leaf, so a key only the lower
+// layer sets resolves to the lower layer while a key both set resolves to the
+// higher one.
+func TestSettingValueMergesNestedMappingsAcrossLayers(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	cp := configpaths.Get()
+	testutil.WriteYAML(t, cp.UserConfigDir(), "config.yaml", map[string]any{
+		"memory-autogrow": map[string]any{"max": "4G", "step": "512M"},
+	})
+	testutil.WriteYAML(t, cp.ProjectConfigDir(), "config.yaml", map[string]any{
+		"memory-autogrow": map[string]any{"max": "8G"},
+	})
+
+	for key, want := range map[string]any{
+		"memory-autogrow.max":  "8G",
+		"memory-autogrow.step": "512M",
+	} {
+		got, ok := SettingValue(configpaths.Get(), settingSlug, key)
+		if !ok || got != want {
+			t.Errorf("SettingValue(%q) = %v, %t; want %v, true", key, got, ok, want)
+		}
+	}
+	if dir, ok := LayerSettingOwner(configpaths.Get(), settingSlug, "memory-autogrow.step"); !ok ||
+		dir != cp.UserConfigDir() {
+		t.Errorf("LayerSettingOwner(memory-autogrow.step) = %q, %t; want the user layer", dir, ok)
+	}
+}
+
+// TestAsSettingMappingConvertsNonStringKeys pins that a YAML mapping with a
+// non-string key, which decodes to map[any]any, reads as a string-keyed
+// mapping so its leaves keep their provenance.
+func TestAsSettingMappingConvertsNonStringKeys(t *testing.T) {
+	values, err := configdecode.Decode(configdecode.FormatYAML, []byte(
+		"memory-autogrow:\n  1: one\n  max: 8G\n"))
+	if err != nil {
+		t.Fatalf("decode: %v", err)
+	}
+	if _, ok := values["memory-autogrow"].(map[any]any); !ok {
+		t.Fatalf("memory-autogrow is %T, want the map[any]any shape", values["memory-autogrow"])
+	}
+
+	mapping, ok := asSettingMapping(values["memory-autogrow"])
+	if !ok || len(mapping) != 2 || mapping["1"] != "one" || mapping["max"] != "8G" {
+		t.Errorf("asSettingMapping = %v, %t; want the keys stringified", mapping, ok)
 	}
 }
 
