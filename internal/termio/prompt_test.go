@@ -49,11 +49,9 @@ func TestIsInteractive(t *testing.T) {
 	})
 }
 
-// TestHasTerminalIgnoresAssumeYes pins the difference between the two
-// capability checks: a step that needs a real operator terminal asks
-// HasTerminal, which stays true under --yes, while prompt gating asks
-// IsInteractive.
-func TestHasTerminalIgnoresAssumeYes(t *testing.T) {
+// TestHasTerminal reports the stdin-TTY capability itself, ignoring --yes: a
+// step that needs the operator's terminal must not be refused under --yes.
+func TestHasTerminal(t *testing.T) {
 	for _, tc := range []struct {
 		name       string
 		isTerminal bool

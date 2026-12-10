@@ -58,26 +58,35 @@ type volumeOp struct {
 	run        volumeOpFunc
 	short      string
 	removeHelp string
+	// rejectsHeadless refuses a non-dry-run invocation without an operator
+	// terminal here, before preparation, so the refusal cannot follow an
+	// applied identity adoption, a retired legacy VM, or a recorded agent
+	// version. A subcommand whose whole run is interactive sets it; its
+	// run-level check then only backstops a caller that bypassed the command.
+	rejectsHeadless bool
 }
 
 var volumeOps = []volumeOp{
 	{
-		name:       cmdMigrate,
-		run:        volume.CmdMigrate,
-		short:      "Migrate: create new volume, copy files from existing volume on top",
-		removeHelp: "Remove the old home volume after migration",
+		name:            cmdMigrate,
+		run:             volume.CmdMigrate,
+		short:           "Migrate: create new volume, copy files from existing volume on top",
+		removeHelp:      "Remove the old home volume after migration",
+		rejectsHeadless: false,
 	},
 	{
-		name:       cmdReset,
-		run:        volume.CmdReset,
-		short:      "Reset: create new volume from image, ",
-		removeHelp: "Remove the old home volume after reset",
+		name:            cmdReset,
+		run:             volume.CmdReset,
+		short:           "Reset: create new volume from image, ",
+		removeHelp:      "Remove the old home volume after reset",
+		rejectsHeadless: false,
 	},
 	{
-		name:       cmdEdit,
-		run:        volume.CmdEdit,
-		short:      "Edit: create new volume alongside old one for manual transfer",
-		removeHelp: "Remove the old home volume after editing",
+		name:            cmdEdit,
+		run:             volume.CmdEdit,
+		short:           "Edit: create new volume alongside old one for manual transfer",
+		removeHelp:      "Remove the old home volume after editing",
+		rejectsHeadless: true,
 	},
 }
 
@@ -92,6 +101,9 @@ func buildVolumeOpsCmd(ui termio.UI, op volumeOp) *cobra.Command {
 				return errors.New("preflight failed")
 			}
 			dryRun, _ := c.Flags().GetBool(flagDryRun)
+			if op.rejectsHeadless && !dryRun && !ui.HasTerminal() {
+				return errors.New("volume edit needs an interactive terminal to run the transfer session")
+			}
 			key, info, err := prepareVolumeOp(c, ui, dryRun)
 			if err != nil {
 				return err

@@ -976,8 +976,9 @@ status 0. With `--rm`, the selected source volume (the one mounted at `/src`) is
 before exiting. When `[volume-name]` differs from the recorded volume, `--rm` removes that argument's volume, not the
 recorded one: `volume edit A` while `B` is recorded mounts `A` at `/src` and `--rm` removes `A`, leaving `B` in place.
 
-The subcommand needs an operator terminal. Without one it refuses before creating anything, because no interactive
-session could run.
+The subcommand needs an operator terminal to run the session. Without one a non-dry-run edit refuses before creating
+anything, because no interactive session could run. `--dry-run` needs no terminal: it prints the preview of the
+replacement volume it would create and exits.
 
 The new volume is **aborted** — left unrecorded and removed — when the edit fails before the session can start: the new
 volume's prefill fails, or the pre-session login-shell check fails (a timeout, a dropped guest request, a transport

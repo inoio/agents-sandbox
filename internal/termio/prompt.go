@@ -22,6 +22,9 @@ func (p *printer) HasTerminal() bool {
 	return p.isTerminal(0)
 }
 
+// IsInteractive gates prompts: the stdin TTY check, cleared by --yes, which
+// answers a prompt without one. Code that needs the operator's terminal itself
+// asks HasTerminal, because --yes clears this but not the terminal.
 func (p *printer) IsInteractive() bool {
 	return p.HasTerminal() && !p.assumeYes
 }

@@ -7,7 +7,9 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
 
 	dockerspec "github.com/moby/docker-image-spec/specs-go/v1"
@@ -261,7 +263,13 @@ func TestVolumeEditRequiresATerminal(t *testing.T) {
 	}
 	doctortest.MockedCheckAll(t, true)
 	withMockAgentVersion(t, "0.0.0-test")
-	dockertest.WithNoopDockerMock(t)
+	var builtImages atomic.Int32
+	dockertest.WithDockerMock(t, &dockertest.MockDockerClient{
+		ImageBuildFn: func(context.Context, io.Reader, client.ImageBuildOptions) (client.ImageBuildResult, error) {
+			builtImages.Add(1)
+			return client.ImageBuildResult{Body: io.NopCloser(strings.NewReader(""))}, nil
+		},
+	})
 	msbtest.WithMsbMock(t, mock)
 	slug := git.MustCheckoutSlug()
 	seedHomeState(state.Key{Slug: slug, Agent: defaultAgentName}, state.HomeState{
@@ -273,6 +281,57 @@ func TestVolumeEditRequiresATerminal(t *testing.T) {
 	err := root.Execute()
 	if err == nil || !strings.Contains(err.Error(), "interactive terminal") {
 		t.Fatalf("volume edit error = %v, want a refusal naming the missing interactive terminal", err)
+	}
+	if builtImages.Load() != 0 {
+		t.Errorf("volume edit built %d runner images before refusing, want 0", builtImages.Load())
+	}
+}
+
+// TestVolumeEditTerminalRefusalPrecedesStateChanges pins that the edit-specific
+// terminal prerequisite is checked before preparation: a refusal must not apply
+// a pending legacy identity adoption, retire the legacy VM, or record image
+// version state, so a run that could never reach the session leaves project
+// identity and VM ownership unchanged.
+func TestVolumeEditTerminalRefusalPrecedesStateChanges(t *testing.T) {
+	clone := newOriginClone(t)
+	identity := mustIdentity(t, clone)
+	t.Chdir(clone)
+
+	cmd, ui := setupCommandFixtures(t, cmdVolume, cmdEdit)
+	ui.HasTerminalResult = false
+	mock := &msbtest.MockMsbClient{}
+	msbtest.WithMsbMock(t, mock)
+	legacyVMs := []msb.SandboxHandle{
+		&msbtest.MockSandboxHandle{Name_: "agents-sandbox-vm-" + identity.RepoSlug, Status_: msb.SandboxStatusStopped},
+	}
+	mock.Sandboxes = legacyVMs
+	dockertest.WithNoopDockerMock(t)
+
+	repoKey := state.Key{Slug: identity.RepoSlug, Agent: defaultAgentName}
+	checkoutKey := state.Key{Slug: identity.CheckoutSlug, Agent: defaultAgentName}
+	if err := seedHomeState(repoKey, state.HomeState{
+		HomeVolume: fmt.Sprintf("agents-sandbox-home-%s-20260101T000000", identity.RepoSlug),
+	}); err != nil {
+		t.Fatalf("seed legacy state: %v", err)
+	}
+
+	err := cmd.Execute()
+	if err == nil || !strings.Contains(err.Error(), "interactive terminal") {
+		t.Fatalf("volume edit without a terminal: error = %v, want the terminal refusal", err)
+	}
+
+	if _, err := state.ReadState(repoKey); err != nil {
+		t.Errorf("refusal must leave the legacy state in place: %v", err)
+	}
+	if _, err := state.ReadState(checkoutKey); !errors.Is(err, state.ErrStateNotFound) {
+		t.Errorf("refusal must not adopt the legacy identity; checkout state read: %v", err)
+	}
+	if !slices.Equal(mock.Sandboxes, legacyVMs) {
+		t.Errorf("refusal must not retire the legacy VM; sandboxes = %v", mock.Sandboxes)
+	}
+	joined := strings.Join(ui.WarnCalls, "\n")
+	if strings.Contains(joined, "Would migrate this checkout") {
+		t.Errorf("refusal must not reach identity preparation, got the adoption notice:\n%s", joined)
 	}
 }
 
