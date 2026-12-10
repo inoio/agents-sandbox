@@ -84,12 +84,14 @@ portability features.
   refuses without an operator terminal, before creating the replacement: no interactive session could run. The refusal
   comes before any preparation that changes state — a pending legacy identity adoption, the retirement of a legacy VM,
   or the agent-version record — so it leaves project identity and VM ownership untouched. `volume edit --dry-run` points
-  the same command at the dry-run path, which creates nothing and needs no terminal. A session commits only when it
-  exited with status 0; `--rm` then removes the selected source (the volume mounted at `/src`). A non-zero shell exit
-  is an unverified transfer — the shell may have died during startup, before the operator reached a prompt — so the
-  replacement is kept and unrecorded and `--rm` is skipped, reported like a dropped attach. A commit refusal after an
-  edit session keeps the
-  replacement and reports it, because the session may have moved its only copy of the files; the currently recorded
+  the same command at the dry-run path, which creates nothing and needs no terminal. A session that exits with status 0
+  is not yet verified: the attach result carries no interactivity signal, so a login profile can exit 0 during startup,
+  before the operator reaches a prompt. The edit therefore asks the operator to confirm recording the replacement (and,
+  with `--rm`, removing the selected source mounted at `/src`) after a clean exit; the prompt defaults to no and
+  `--yes` answers it. Only a confirmed clean exit commits and applies `--rm`. A declined or failed confirmation, a
+  non-zero shell exit, or a dropped attach is an unverified transfer: the replacement is kept and unrecorded and `--rm`
+  is skipped, reported like a dropped attach. A commit refusal after an edit session keeps the replacement and reports
+  it, because the session may have moved its only copy of the files; the currently recorded
   volume — which may be a third volume another writer recorded meanwhile — stays recorded. This applies to `edit` only,
   whose session can write the replacement, not to `migrate`/`reset`. A final state write that installed the replacement
   but failed to make the rename durable (`state.WriteInstalled`) leaves the replacement recorded and kept and returns

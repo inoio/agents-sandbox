@@ -971,10 +971,13 @@ Create a new volume alongside the previously recorded one, for manual data trans
 source volume at `/src` (the `[volume-name]` argument, or the recorded volume when it is omitted) and the new volume at
 `/dst`, so the operator moves files between them.
 
-The new volume **commits** — it becomes the project's recorded home volume — when the interactive session exits with
-status 0. With `--rm`, the selected source volume (the one mounted at `/src`) is then removed, so check the transfer
-before exiting. When `[volume-name]` differs from the recorded volume, `--rm` removes that argument's volume, not the
-recorded one: `volume edit A` while `B` is recorded mounts `A` at `/src` and `--rm` removes `A`, leaving `B` in place.
+The new volume **commits** — it becomes the project's recorded home volume — after the interactive session exits with
+status 0 and the operator confirms the transfer at a prompt. The exit status alone cannot prove the shell reached a
+prompt: a login profile can exit 0 during startup. The confirmation defaults to no, and `--yes` answers it. With
+`--rm`, the confirmation also covers removing the selected source volume (the one mounted at `/src`), so check the
+transfer before confirming. When `[volume-name]` differs from the recorded volume, `--rm` removes that argument's
+volume, not the recorded one: `volume edit A` while `B` is recorded mounts `A` at `/src` and `--rm` removes `A`,
+leaving `B` in place.
 
 The subcommand needs an operator terminal to run the session. Without one a non-dry-run edit refuses before creating
 anything, because no interactive session could run. `--dry-run` needs no terminal: it prints the preview of the
@@ -991,10 +994,11 @@ resolves into a mount is not detected, so a custom base must not configure one.
 
 The new volume is **kept but not recorded** when the session ends without verifying a transfer: the attach drops after
 the session started, the login shell exits non-zero (it may have died during startup, before the operator ever saw a
-prompt), or the final state write is refused because another process changed the recorded home volume while the
-session was open. The login profile or the operator may already have moved files from `/src` into it, so the edit
-reports the kept volume's name; the currently recorded volume (which may be a third volume another process recorded in
-the meantime, not necessarily the one named on the command line) stays recorded. `--rm` is not applied in this case.
+prompt), the operator declines the confirmation after a clean exit, or the final state write is refused because
+another process changed the recorded home volume while the session was open. The login profile or the operator may
+already have moved files from `/src` into it, so the edit reports the kept volume's name; the currently recorded
+volume (which may be a third volume another process recorded in the meantime, not necessarily the one named on the
+command line) stays recorded. `--rm` is not applied in this case.
 The kept replacement is not referenced by any state, so `volume prune` can reclaim it once it passes the age
 threshold; recover its files before then.
 
@@ -1010,7 +1014,7 @@ how the new volume is handled.
 - **Args:**
   - `[volume-name]` — optional; defaults to volume in state file
 - **Flags:**
-  - `--rm` — remove the selected source volume after a clean exit
+  - `--rm` — remove the selected source volume after a confirmed clean exit
   - `--dry-run` — show what would be done
   - `--agent` — coding-agent profile to provision; without it, the configured `agent` (or `AGENTS_SANDBOX_AGENT`), else `opencode2`
 

@@ -53,7 +53,11 @@ func runVolumeOpScenario(t *testing.T, tc volumeOpScenario) {
 	t.Helper()
 	initTestProjectDir(t)
 	configpathstest.WithMockConfigPaths(t)
-	ui := &termiotest.Mock{HasTerminalResult: true}
+	ui := &termiotest.Mock{
+		HasTerminalResult:   true,
+		IsInteractiveResult: true,
+		ConfirmResult:       true,
+	}
 	mock := &msbtest.MockMsbClient{}
 
 	doctortest.MockedCheckAll(t, !tc.preflightFail)

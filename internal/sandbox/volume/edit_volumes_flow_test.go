@@ -938,9 +938,144 @@ func TestCmdEditSkipsRmWhenTheSessionExitsNonzero(t *testing.T) {
 	runNonzeroEdit(t, true)
 }
 
+// runUnconfirmedCleanExitEdit runs `volume edit` when the attach returns status
+// 0, the shape a login profile that exits during startup reports, and the
+// operator declines the confirmation that follows. It pins that a zero exit is
+// not enough on its own: the replacement stays unrecorded, the recorded volume
+// is untouched, and --rm does not remove the selected source.
+func runUnconfirmedCleanExitEdit(t *testing.T, rmOld bool) {
+	t.Helper()
+	mock, ui := setupVolumeOpsFixtures(t)
+	ui.ConfirmResult = false
+	k := state.Key{Slug: "testproj-editStartupExit0", Agent: "opencode"}
+	seedHomeState(k, state.HomeState{HomeVolume: "recorded-vol", ImageDigest: "sha256:abc"})
+	sb := &msbtest.MockSandbox{
+		AttachCode: 0,
+		FSValue_: msbtest.NewTestFS(map[string][]byte{"/etc/passwd": []byte(
+			"dev:x:1000:1000::/home/dev:/bin/sh\n",
+		)}),
+	}
+	mock.CreateSandboxFn = func(_ context.Context, _ string, _ msb.SandboxSpec) (msb.Sandbox, error) {
+		return sb, nil
+	}
+	var replacement string
+	mock.CreateVolumeFn = func(_ context.Context, name string, _ msb.VolumeSpec) (msb.VolumeHandle, error) {
+		replacement = name
+		return &msbtest.MockVolumeHandle{Name_: name}, nil
+	}
+	var removed []string
+	mock.RemoveVolumeFn = func(_ context.Context, name string) error {
+		removed = append(removed, name)
+		return nil
+	}
+
+	err := CmdEdit(context.Background(), docker.Get(), k, "selected-vol",
+		image.ImageInfo{DockerTag: "img-tag", Ref: "img-tag", Digest: "sha256:abc"},
+		rmOld, false, ui,
+	)
+	if err == nil || !strings.Contains(err.Error(), "was kept") {
+		t.Fatalf("CmdEdit error = %v, want the preserved-session error naming the kept replacement", err)
+	}
+	if as, ok := errors.AsType[*editSessionPreservedError](err); !ok || as.volume != replacement {
+		t.Errorf("CmdEdit error = %v, want it to preserve the replacement %q", err, replacement)
+	}
+	if cause := errors.Unwrap(err); !errors.Is(cause, errEditTransferNotConfirmed) {
+		t.Errorf("errors.Unwrap(error) = %v, want the unconfirmed-transfer cause", cause)
+	}
+	if len(ui.ConfirmCalls) != 1 {
+		t.Fatalf("confirm calls = %v, want one confirmation after the clean exit", ui.ConfirmCalls)
+	}
+	if !strings.Contains(ui.ConfirmCalls[0], replacement) {
+		t.Errorf("confirm prompt = %q, want it to name the replacement %q", ui.ConfirmCalls[0], replacement)
+	}
+	if rmOld && !strings.Contains(ui.ConfirmCalls[0], "selected-vol") {
+		t.Errorf("confirm prompt = %q, want it to name the source it would remove", ui.ConfirmCalls[0])
+	}
+	if ui.DiscardTypeAheadCalls != 1 {
+		t.Errorf(
+			"DiscardTypeAhead calls = %d, want stale guest input dropped before the prompt",
+			ui.DiscardTypeAheadCalls,
+		)
+	}
+	if replacement == "" {
+		t.Fatal("no replacement volume was created")
+	}
+	for _, volume := range []string{replacement, "selected-vol", "recorded-vol"} {
+		if slices.Contains(removed, volume) {
+			t.Errorf("removed volumes = %v, want %q kept", removed, volume)
+		}
+	}
+	st, readErr := state.ReadState(k)
+	if readErr != nil {
+		t.Fatalf("ReadState: %v", readErr)
+	}
+	if st.HomeVolume != "recorded-vol" {
+		t.Fatalf("HomeVolume = %q, want the previously recorded recorded-vol still recorded", st.HomeVolume)
+	}
+}
+
+// TestCmdEditPreservesTheReplacementWhenACleanExitIsUnconfirmed pins that a
+// zero attach status without operator confirmation never activates the
+// replacement: a login profile that exits 0 during startup reports a clean
+// process exit.
+func TestCmdEditPreservesTheReplacementWhenACleanExitIsUnconfirmed(t *testing.T) {
+	runUnconfirmedCleanExitEdit(t, false)
+}
+
+// TestCmdEditSkipsRmWhenACleanExitIsUnconfirmed pins that --rm never removes
+// the selected source when the operator did not confirm the transfer.
+func TestCmdEditSkipsRmWhenACleanExitIsUnconfirmed(t *testing.T) {
+	runUnconfirmedCleanExitEdit(t, true)
+}
+
+// TestCmdEditPreservesTheReplacementWhenTheConfirmationFails pins that a
+// failed confirmation prompt keeps the replacement instead of letting the
+// ordinary error path remove a possible only copy of the transferred files.
+func TestCmdEditPreservesTheReplacementWhenTheConfirmationFails(t *testing.T) {
+	mock, ui := setupVolumeOpsFixtures(t)
+	ui.ConfirmErr = errors.New("stdin closed")
+	k := state.Key{Slug: "testproj-editConfirmErr", Agent: "opencode"}
+	seedHomeState(k, state.HomeState{HomeVolume: "recorded-vol", ImageDigest: "sha256:abc"})
+	sb := &msbtest.MockSandbox{
+		FSValue_: msbtest.NewTestFS(map[string][]byte{"/etc/passwd": []byte(
+			"dev:x:1000:1000::/home/dev:/bin/sh\n",
+		)}),
+	}
+	mock.CreateSandboxFn = func(_ context.Context, _ string, _ msb.SandboxSpec) (msb.Sandbox, error) {
+		return sb, nil
+	}
+	var replacement string
+	mock.CreateVolumeFn = func(_ context.Context, name string, _ msb.VolumeSpec) (msb.VolumeHandle, error) {
+		replacement = name
+		return &msbtest.MockVolumeHandle{Name_: name}, nil
+	}
+	var removed []string
+	mock.RemoveVolumeFn = func(_ context.Context, name string) error {
+		removed = append(removed, name)
+		return nil
+	}
+
+	err := CmdEdit(context.Background(), docker.Get(), k, "selected-vol",
+		image.ImageInfo{DockerTag: "img-tag", Ref: "img-tag", Digest: "sha256:abc"},
+		true, false, ui,
+	)
+	if as, ok := errors.AsType[*editSessionPreservedError](err); !ok || as.volume != replacement {
+		t.Fatalf("CmdEdit error = %v, want it to preserve the replacement %q", err, replacement)
+	}
+	if !strings.Contains(err.Error(), "stdin closed") {
+		t.Errorf("CmdEdit error = %v, want it to report the failed prompt", err)
+	}
+	if slices.Contains(removed, replacement) {
+		t.Errorf("removed volumes = %v, want the replacement preserved", removed)
+	}
+	if slices.Contains(removed, "selected-vol") {
+		t.Errorf("removed volumes = %v, want the selected source kept", removed)
+	}
+}
+
 // TestCmdEditCommitsAndRemovesTheSourceAfterACleanSessionExit pins the normal
 // path: an interactive session that exits 0 records the replacement and, with
-// --rm, removes the selected source.
+// --rm, removes the selected source once the operator confirms.
 func TestCmdEditCommitsAndRemovesTheSourceAfterACleanSessionExit(t *testing.T) {
 	mock, ui := setupVolumeOpsFixtures(t)
 	k := state.Key{Slug: "testproj-editRm", Agent: "opencode"}
@@ -983,6 +1118,54 @@ func TestCmdEditCommitsAndRemovesTheSourceAfterACleanSessionExit(t *testing.T) {
 	}
 	if slices.Contains(removed, replacement) || slices.Contains(removed, "recorded-vol") {
 		t.Errorf("removed volumes = %v, want the replacement and the recorded volume kept", removed)
+	}
+	if len(ui.ConfirmCalls) != 1 {
+		t.Fatalf("confirm calls = %v, want the clean exit confirmed", ui.ConfirmCalls)
+	}
+	if !strings.Contains(ui.ConfirmCalls[0], replacement) ||
+		!strings.Contains(ui.ConfirmCalls[0], "selected-vol") {
+		t.Errorf("confirm prompt = %q, want it to name the replacement and the source --rm removes", ui.ConfirmCalls[0])
+	}
+}
+
+// TestCmdEditAssumeYesConfirmsACleanExit pins that the global --yes flag
+// answers the post-session confirmation, so an operator who opted into
+// non-interactive consent still commits a clean exit.
+func TestCmdEditAssumeYesConfirmsACleanExit(t *testing.T) {
+	mock, ui := setupVolumeOpsFixtures(t)
+	ui.ConfirmResult = false
+	ui.SetAssumeYes(true)
+	k := state.Key{Slug: "testproj-editAssumeYes", Agent: "opencode"}
+	seedHomeState(k, state.HomeState{HomeVolume: "recorded-vol", ImageDigest: "sha256:abc"})
+	sb := &msbtest.MockSandbox{
+		FSValue_: msbtest.NewTestFS(map[string][]byte{"/etc/passwd": []byte(
+			"dev:x:1000:1000::/home/dev:/bin/sh\n",
+		)}),
+	}
+	mock.CreateSandboxFn = func(_ context.Context, _ string, _ msb.SandboxSpec) (msb.Sandbox, error) {
+		return sb, nil
+	}
+	var replacement string
+	mock.CreateVolumeFn = func(_ context.Context, name string, _ msb.VolumeSpec) (msb.VolumeHandle, error) {
+		replacement = name
+		return &msbtest.MockVolumeHandle{Name_: name}, nil
+	}
+
+	if err := CmdEdit(context.Background(), docker.Get(), k, "selected-vol",
+		image.ImageInfo{DockerTag: "img-tag", Ref: "img-tag", Digest: "sha256:abc"},
+		false, false, ui,
+	); err != nil {
+		t.Fatalf("CmdEdit: %v", err)
+	}
+	st, readErr := state.ReadState(k)
+	if readErr != nil {
+		t.Fatalf("ReadState: %v", readErr)
+	}
+	if st.HomeVolume != replacement {
+		t.Errorf("HomeVolume = %q, want the committed replacement %q", st.HomeVolume, replacement)
+	}
+	if len(ui.ConfirmCalls) != 0 {
+		t.Errorf("confirm calls = %v, want --yes to answer without a prompt", ui.ConfirmCalls)
 	}
 }
 

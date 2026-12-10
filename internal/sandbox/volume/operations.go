@@ -169,6 +169,7 @@ func CmdEdit(
 				oldVolume,
 				newVolumeName,
 				info,
+				rmOld,
 				ui,
 			); err != nil {
 				return err
@@ -279,17 +280,21 @@ func volumeOp(
 // from the volumes means a login profile cannot write them before the operator
 // has a terminal, and a failed check cannot have touched the transfer.
 //
-// The shell's exit status decides whether the transfer counts as verified: only
-// a clean exit (status 0) commits. A non-zero status may be a shell that died
-// during startup, before the operator reached it, so it is reported as an
-// editSessionPreservedError; so is a dropped attach. Both keep the replacement
-// rather than delete a possible only copy.
+// A clean exit (status 0) is not by itself proof that the shell reached a
+// prompt: a login profile can exit 0 during startup, before the operator sees
+// the session. The attach result carries no interactivity signal, so a clean
+// exit is committed only after the operator confirms the transfer. A non-zero
+// status may likewise be a shell that died during startup; it is reported as an
+// editSessionPreservedError without asking, as is a dropped attach. Every
+// unverified outcome keeps the replacement rather than delete a possible only
+// copy.
 func editVolumesInteractively(
 	ctx context.Context,
 	dclient docker.Client,
 	client msb.Client,
 	k state.Key, oldVolume, newVolumeName string,
 	info image.ImageInfo,
+	removeSource bool,
 	ui termio.UI,
 ) error {
 	loginShell, err := checkLoginShell(ctx, dclient, client, k, info, ui)
@@ -320,8 +325,51 @@ func editVolumesInteractively(
 				cause:  fmt.Errorf("shell exited with status %d", exitCode),
 			}
 		}
+		if err := confirmEditTransfer(ui, oldVolume, newVolumeName, removeSource); err != nil {
+			return &editSessionPreservedError{shell: loginShell, volume: newVolumeName, cause: err}
+		}
 		return nil
 	})
+}
+
+// errEditTransferNotConfirmed is the cause of a preserved replacement when the
+// operator declines the confirmation that follows a clean session exit.
+var errEditTransferNotConfirmed = errors.New("operator did not confirm the transfer")
+
+// confirmEditTransfer asks the operator to confirm recording the replacement
+// after a clean session exit. The attach result cannot show whether the shell
+// ever reached a prompt, so the operator, who saw the session, is the only
+// evidence that the transfer happened. A decline or a failed prompt is treated
+// as no verified transfer: the caller preserves the replacement and skips --rm
+// rather than activate a replacement the operator did not acknowledge. --yes
+// answers the confirmation through the prompter's assume-yes path.
+func confirmEditTransfer(
+	ui termio.Prompter,
+	sourceVolume, replacementVolume string,
+	removeSource bool,
+) error {
+	prompt := fmt.Sprintf(
+		"Record replacement volume %q as the project home volume?",
+		replacementVolume,
+	)
+	if removeSource {
+		prompt = fmt.Sprintf(
+			"Record replacement volume %q and remove source volume %q?",
+			replacementVolume,
+			sourceVolume,
+		)
+	}
+	// Input typed for the guest shell can remain unread on stdin; never let it
+	// answer this prompt.
+	ui.DiscardTypeAhead()
+	confirmed, err := ui.Confirm(prompt, false)
+	if err != nil {
+		return fmt.Errorf("confirm the edit transfer: %w", err)
+	}
+	if !confirmed {
+		return errEditTransferNotConfirmed
+	}
+	return nil
 }
 
 // checkLoginShell resolves the guest login shell and proves it starts. It runs
@@ -450,10 +498,10 @@ func (e *editSessionStartError) Unwrap() error {
 }
 
 // editSessionPreservedError reports an edit session that did not verify a
-// transfer: the interactive attach dropped, or the shell exited non-zero (it may
-// never have become interactive). The replacement may already hold files moved
-// from the source, so volumeOp keeps it instead of removing it and surfaces its
-// name here.
+// transfer: the interactive attach dropped, the shell exited non-zero (it may
+// never have become interactive), or the operator did not confirm a clean exit.
+// The replacement may already hold files moved from the source, so volumeOp
+// keeps it instead of removing it and surfaces its name here.
 type editSessionPreservedError struct {
 	shell  string
 	volume string
@@ -462,7 +510,7 @@ type editSessionPreservedError struct {
 
 func (e *editSessionPreservedError) Error() string {
 	return fmt.Sprintf(
-		"edit session via %s ended abnormally: %v; replacement home volume %q was kept with the files transferred so far; it is not recorded, so recover its files before volume prune reclaims it",
+		"edit session via %s did not verify a transfer: %v; replacement home volume %q was kept with the files transferred so far; it is not recorded, so recover its files before volume prune reclaims it",
 		e.shell,
 		e.cause,
 		e.volume,
