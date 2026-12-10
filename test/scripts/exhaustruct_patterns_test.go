@@ -374,6 +374,11 @@ func TestExhaustructWorkaroundIgnoresReachOneType(t *testing.T) {
 			"type (\n\tAlpha struct{ Field string }\n\tBeta  struct{ Field string } //exhaustruct:ignore\n)\n",
 			[]string{"example.com/mod/pkg.Beta"},
 		},
+		{
+			"directive keeps its own type when a //line directive rewrites both onto one line",
+			"//line a.go:100\ntype Alpha struct{} //exhaustruct:ignore\n//line b.go:100\ntype Beta struct{}\n",
+			[]string{"example.com/mod/pkg.Alpha"},
+		},
 	}
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
@@ -728,7 +733,10 @@ func exhaustructDirectivesInFile(module, root, path string, content []byte) ([]e
 
 // exhaustructIgnoresTypeAtLine reports whether an //exhaustruct:ignore applies to
 // typeSpec, mirroring the line-based lookup of exhaustruct v5. A type is looked
-// up by the line its name is written on. A directive reaches it when the line
+// up by the line its name is written on. Every line here is the file's physical
+// line (token.FileSet.PositionFor without adjustment), as v5 reads positions
+// through astutil.PhysicalPosition, so a //line directive cannot move two
+// declarations onto one line. A directive reaches it when the line
 // its own comment targets is that line: code can share either end of the
 // comment, and code on a line retargets to itself when something opens there or
 // else to the line the innermost multiline construct closing there opened on. A
@@ -739,7 +747,7 @@ func exhaustructDirectivesInFile(module, root, path string, content []byte) ([]e
 // on a line of its own retargets to the group's opening line, reaching no
 // member; written on a member's line it binds that member.
 func exhaustructIgnoresTypeAtLine(file *ast.File, fileSet *token.FileSet, typeSpec *ast.TypeSpec) bool {
-	openLine := fileSet.Position(typeSpec.Name.Pos()).Line
+	openLine := fileSet.PositionFor(typeSpec.Name.Pos(), false).Line
 	for _, group := range file.Comments {
 		comment := exhaustructDirectiveComment(group)
 		if comment == nil {
@@ -762,14 +770,14 @@ func exhaustructDirectiveTargetLine(
 	group *ast.CommentGroup,
 	comment *ast.Comment,
 ) int {
-	first := fileSet.Position(comment.Pos()).Line
-	last := fileSet.Position(comment.End()).Line
+	first := fileSet.PositionFor(comment.Pos(), false).Line
+	last := fileSet.PositionFor(comment.End(), false).Line
 	for _, line := range [2]int{first, last} {
 		if target, ok := exhaustructCodeLineTarget(file, fileSet, line); ok {
 			return target
 		}
 	}
-	return fileSet.Position(group.End()).Line + 1
+	return fileSet.PositionFor(group.End(), false).Line + 1
 }
 
 // exhaustructCodeLineTarget returns what v5 retargets a line to: itself when
@@ -782,8 +790,8 @@ func exhaustructCodeLineTarget(file *ast.File, fileSet *token.FileSet, line int)
 		case nil, *ast.Comment, *ast.CommentGroup:
 			return false
 		}
-		start := fileSet.Position(node.Pos()).Line
-		if end := fileSet.Position(node.End()).Line; end != start && end == line {
+		start := fileSet.PositionFor(node.Pos(), false).Line
+		if end := fileSet.PositionFor(node.End(), false).Line; end != start && end == line {
 			if !carriesCode || start > target {
 				target, carriesCode = start, true
 			}
