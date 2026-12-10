@@ -80,25 +80,30 @@ for `/home/dev/cache` and its host source for `~/maven-cache`. The guest target 
 `~/.gradle/caches` or `~/.npm/_cacache`, or a repository you configured, such as the one
 `MAVEN_OPTS=-Dmaven.repo.local=...` sets.
 
-For a writable mount, write the marker through the mounted guest target:
+For a writable mount, write an exclusive marker with a timestamp and the shell's PID through the mounted guest target,
+then exit back to the host:
 
 ```console
 $ agents-sandbox shell
-$ mkdir -p /home/dev/cache && touch /home/dev/cache/mount-check
+$ mkdir -p /home/dev/cache && marker="mount-check-$(date +%s)-$$"
+$ (set -o noclobber && : > /home/dev/cache/"$marker") && echo "$marker"
+mount-check-1765324800-4121
+$ exit
 ```
 
-On the host, the marker appears under the host source of the mount, not the guest target:
+On the host, the marker appears under the host source of the mount, not the guest target. `ls` takes the name the guest
+printed, because `$marker` exists only in the guest shell that created it:
 
 ```console
-$ ls ~/maven-cache/mount-check
-mount-check
+$ ls ~/maven-cache/mount-check-1765324800-4121
+mount-check-1765324800-4121
 ```
 
-Remove it from inside the sandbox, and the file disappears on the host as well:
+Remove that marker from the host source, and it disappears inside the sandbox as well. This `rm` runs in the same host
+shell as the `ls`, which is why it can use the name:
 
 ```console
-$ agents-sandbox shell
-$ rm /home/dev/cache/mount-check
+$ rm ~/maven-cache/mount-check-1765324800-4121
 ```
 
 A `readonly: true` mount refuses the write, so create the marker on the host instead, exclusively, and look for it through
@@ -111,6 +116,7 @@ mount-check-1765324800-4121
 $ agents-sandbox shell
 $ ls /home/dev/cache/mount-check-1765324800-4121
 mount-check-1765324800-4121
+$ exit
 ```
 
 The `noclobber` redirect fails instead of overwriting a file of that name, which is why the marker carries a timestamp and
@@ -134,29 +140,30 @@ image]({% link recipes/package-registries.md %}#add-the-build-tool-to-the-image)
 the image for the new Dockerfile first.
 
 Pick a version the host cache does not have, such as `2.0.17` of `org.slf4j:slf4j-api`, whose group and artifact name
-form the `org/slf4j/slf4j-api/2.0.17` path in the commands. In the sandbox, run the fetch against the guest target:
+form the `org/slf4j/slf4j-api/2.0.17` path in the commands. In the sandbox, run the fetch against the guest target, and
+pass `-Dmaven.repo.local` so Maven writes there instead of the default `~/.m2/repository`:
 
 ```console
 $ agents-sandbox shell
-$ test -d ~/.m2/repository/org/slf4j/slf4j-api/2.0.17 || echo absent
+$ test -d /home/dev/cache/org/slf4j/slf4j-api/2.0.17 || echo absent
 absent
-$ mvn -q dependency:get -Dartifact=org.slf4j:slf4j-api:2.0.17
+$ mvn -q dependency:get -Dartifact=org.slf4j:slf4j-api:2.0.17 -Dmaven.repo.local=/home/dev/cache
 ```
 
 On the host, look under the host source of the mount, not the guest target, and expect the new directory:
 
 ```console
-$ ls ~/.m2/repository/org/slf4j/slf4j-api/2.0.17/
+$ ls ~/maven-cache/org/slf4j/slf4j-api/2.0.17/
 slf4j-api-2.0.17.jar
 slf4j-api-2.0.17.jar.sha1
 slf4j-api-2.0.17.pom
 slf4j-api-2.0.17.pom.sha1
 ```
 
-A version already on the host proves nothing: Maven serves it from the cache or the guest home volume, so the listing
-succeeds while the mount is missing. For a mount that maps a guest target such as `/home/dev/cache` onto a host source
-such as `~/maven-cache`, run the fetch against `/home/dev/cache`, which is where Maven writes, and list `~/maven-cache` on
-the host. The two paths are different, and only the host source shows whether a write reached the host.
+Substitute your own guest target and host source for `/home/dev/cache` and `~/maven-cache`, as the mount mapping in your
+config names them. A version already on the host proves nothing: Maven serves it from the cache or the guest home
+volume, so the listing succeeds while the mount is missing. The two paths are different, and only the host source shows
+whether a write reached the host.
 
 For Gradle, the same check with a build that resolves a new dependency: expect it under the host source of the mounted
 `caches`, at `modules-2/files-2.1`. For npm, a new package fetch adds entries under the host source of `_cacache`.
