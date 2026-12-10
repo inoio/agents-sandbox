@@ -140,16 +140,20 @@ image does not include; install them as described in [Add the build tool to the
 image]({% link recipes/package-registries.md %}#add-the-build-tool-to-the-image). The next `agents-sandbox shell` rebuilds
 the image for the new Dockerfile first.
 
+Under `profile: none` the fetch cannot reach Maven Central until its hosts are allowed. See [Allow the registry
+hosts]({% link recipes/package-registries.md %}#allow-the-registry-hosts) for the allow list and the TLS interception
+setting it needs; under the default `public` profile the registry is already reachable.
+
 Pick a version the host cache does not have, such as `2.0.17` of `org.slf4j:slf4j-api`, whose group and artifact name
-form the `org/slf4j/slf4j-api/2.0.17` path in the commands. In the sandbox, run the fetch against the guest target, then
-exit back to the host. The default repository of the image is already the mounted guest target, so the fetch needs no
-`-Dmaven.repo.local`:
+form the `org/slf4j/slf4j-api/2.0.17` path in the commands. In the sandbox, run the fetch against the guest target
+explicitly, then exit back to the host. The `-Dmaven.repo.local` property overrides a `localRepository` in
+`~/.m2/settings.xml`, so the fetch lands in the mapped directory even when that file points Maven elsewhere:
 
 ```console
 $ agents-sandbox shell
 $ test -d /home/dev/.m2/repository/org/slf4j/slf4j-api/2.0.17 || echo absent
 absent
-$ mvn -q dependency:get -Dartifact=org.slf4j:slf4j-api:2.0.17
+$ mvn -q dependency:get -Dartifact=org.slf4j:slf4j-api:2.0.17 -Dmaven.repo.local=/home/dev/.m2/repository
 $ exit
 ```
 
@@ -165,8 +169,10 @@ slf4j-api-2.0.17.pom.sha1
 
 A version already on the host proves nothing: Maven serves it from the cache or the guest home volume, so the listing
 succeeds while the mount is missing. The two paths are different, and only the host source shows whether a write reached
-the host. A guest target outside the default `~/.m2/repository`, such as a repository `MAVEN_OPTS=-Dmaven.repo.local=...`
-sets, needs `-Dmaven.repo.local=<guest target>` on the fetch instead.
+the host. A guest target other than the mapping's `/home/dev/.m2/repository`, such as one `MAVEN_OPTS=-Dmaven.repo.local=...`
+sets, needs that target in the property instead. Pass `-Dmaven.repo.local=/home/dev/.m2/repository` to your own builds
+as well, because a `localRepository` in the guest's `~/.m2/settings.xml` diverts their downloads away from the mount and
+the host never sees them; alternatively, set `localRepository` in that settings file to the mounted path.
 
 For Gradle, the same check with a build that resolves a new dependency: expect it under the host source of the mounted
 `caches`, at `modules-2/files-2.1`. For npm, a new package fetch adds entries under the host source of `_cacache`.
@@ -209,7 +215,8 @@ for the measured difference and the per-tool variables.
 - `Permission denied` creating files under the cache: the host directory is not writable by the uid the image was built
   with, or the mount is read-only. Check with `ls -ln` on the host and drop `readonly: true` when the build must write.
 - A build ignores the cache and downloads again: the tool uses a different directory. Check its configured path, such as
-  `MAVEN_OPTS=-Dmaven.repo.local=...`, `GRADLE_USER_HOME`, or `npm_config_cache`, and mount that directory instead.
+  a `localRepository` in `~/.m2/settings.xml` or `MAVEN_OPTS=-Dmaven.repo.local=...`, `GRADLE_USER_HOME`, or
+  `npm_config_cache`, and mount that directory instead, or point it at the mount.
 - `npm: command not found`: only the pi agent's image installs npm. See [npm and
   Node]({% link recipes/package-registries.md %}#npm-and-node).
 - `mvn: command not found`: Maven and a JDK are not in the image yet. See [Add the build tool to the
