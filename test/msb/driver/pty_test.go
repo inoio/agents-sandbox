@@ -702,8 +702,16 @@ func TestExitedWithin(t *testing.T) {
 		t.Error("ExitedWithin = false for a session reaped inside the window, want true")
 	}
 
-	// A zero timeout must still take the select, not report a live child as
-	// a reaped one.
+	// With no time left, a reaped session must report true: both select cases
+	// are ready there, so a single select picks at random. Repeated so a
+	// random pick cannot pass.
+	for range 100 {
+		if !(&Session{waitDone: reaped}).ExitedWithin(0) {
+			t.Fatal("ExitedWithin = false for a reaped session with no time left, want true")
+		}
+	}
+
+	// A zero timeout must still report a live child as not reaped.
 	if (&Session{waitDone: make(chan struct{})}).ExitedWithin(0) {
 		t.Error("ExitedWithin = true for a live session with no time left, want false")
 	}

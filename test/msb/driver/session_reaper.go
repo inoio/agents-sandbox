@@ -108,36 +108,43 @@ func installSessionReaper() {
 }
 
 // closeLiveSessions stops every tracked session and waits, up to grace, for each
-// child to be reaped, refusing any start that arrives meanwhile. It holds the
-// registry lock from marking the teardown until it is done, so a start that
-// registered before is in the snapshot, and one that registers after finds the
-// teardown set and is refused by trackSession — the refused caller kills its
-// child and reaps it, and that reap finishes before mu is released and the signal
-// is re-raised. Untracking only deletes under mu, so the reaps racing the
-// snapshot are safe. The process is about to die, so the teardown is never undone.
+// child to be reaped, refusing any start that arrives meanwhile. It marks the
+// teardown and copies the registry under mu, then releases it before closing and
+// waiting: a child reaped meanwhile must be able to untrack and publish its
+// completion, or the wait could never end early and every teardown would burn the
+// whole grace. A start that registered before the copy is in the snapshot; one
+// that registers after finds the marker set and is refused by trackSession, and
+// its caller kills and reaps it. The process is about to die, so the marker is
+// never cleared.
 func closeLiveSessions(grace time.Duration) {
 	liveSessions.mu.Lock()
-	defer liveSessions.mu.Unlock()
 	if liveSessions.rehearseDone == nil {
 		liveSessions.rehearseDone = make(chan struct{})
 	}
-	stopAndAwaitTrackedSessions(grace)
+	sessions := trackedSessions()
+	liveSessions.mu.Unlock()
+
+	stopAndAwait(sessions, grace)
 }
 
-// stopAndAwaitTrackedSessions closes the snapshot and waits for each child, up to
-// the shared deadline; the caller holds mu so a reap it waits for can record
-// itself and untrack.
-func stopAndAwaitTrackedSessions(grace time.Duration) {
+// trackedSessions snapshots the registry; the caller holds mu.
+func trackedSessions() []*Session {
 	sessions := make([]*Session, 0, len(liveSessions.sessions))
 	for session := range liveSessions.sessions {
 		sessions = append(sessions, session)
 	}
+	return sessions
+}
 
+// stopAndAwait closes each session and waits, up to the shared grace deadline, for
+// each child to be reaped. A session whose wait runs past the deadline is
+// abandoned so the re-raise is not delayed; its own reader still reaps the child.
+func stopAndAwait(sessions []*Session, grace time.Duration) {
 	for _, session := range sessions {
 		session.Close()
 	}
 	graceDeadline := closeGraceDeadline(grace)
 	for _, session := range sessions {
-		session.ExitedWithin(time.Until(graceDeadline))
+		awaitCompletion(session, graceDeadline)
 	}
 }

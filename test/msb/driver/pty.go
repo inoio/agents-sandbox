@@ -127,11 +127,16 @@ func StartUnderPTY(dir string, env []string, argv []string) (*Session, error) {
 		readDone:  make(chan struct{}),
 		closeOnce: sync.Once{},
 	}
+	// Register before the waiter starts: a short-lived child could otherwise be
+	// reaped first, and registration would then insert a completed session that
+	// no untrack removes. A refused registration still starts the waiter below,
+	// so the child Close kills is reaped.
+	registerErr := trackSession(ses)
 	go ses.readOutput()
 	go ses.waitProcess()
-	if err := trackSession(ses); err != nil {
+	if registerErr != nil {
 		ses.Close()
-		return nil, err
+		return nil, registerErr
 	}
 	return ses, nil
 }
@@ -517,9 +522,17 @@ func (s *Session) HasExited() bool {
 // already-reaped child reports true at once, without waiting out the timeout; a
 // live child costs the full timeout before it reports false.
 func (s *Session) ExitedWithin(timeout time.Duration) bool {
+	// The untimed check comes first because a non-positive timeout makes
+	// time.After ready immediately: with both cases ready select picks at
+	// random, so a zero-timeout caller would report a reaped child as live
+	// about half the time.
 	select {
 	case <-s.waitDone:
-		// gomutants:disable-next-line CONDITIONALS_BOUNDARY reason="time.After treats a non-positive duration as already elapsed, so the boundary and the next select's own expiry both report false for a live child"
+		return true
+	default:
+	}
+	select {
+	case <-s.waitDone:
 		return true
 	case <-time.After(timeout):
 		return false

@@ -10,23 +10,14 @@ import (
 	"syscall"
 	"testing"
 	"time"
+
+	"github.com/creack/pty"
 )
 
 const (
 	sessionReaperHelperEnv  = "DRIVER_SESSION_REAPER_HELPER"
 	sessionReaperPIDFileEnv = "DRIVER_SESSION_REAPER_PID_FILE"
 )
-
-// reapsLater reasons that a close returns before its child's reap completes, so
-// a test asserting the reap's effects waits for waitDone. It is a no-op, so no
-// mutant on the wait below can change the test's outcome.
-func reapsLater(t *testing.T, ses *Session) {
-	t.Helper()
-	if ses == nil {
-		t.Skip("the close returned no session")
-	}
-	<-ses.waitDone
-}
 
 // simulateSessionTeardown runs the signal teardown's stop-and-await for grace and
 // then restores the registry's previous teardown state, so a unit test can drive
@@ -38,7 +29,12 @@ func simulateSessionTeardown(t *testing.T, grace time.Duration) {
 	liveSessions.mu.Lock()
 	previousTeardown := liveSessions.rehearseDone
 	liveSessions.rehearseDone = make(chan struct{})
-	stopAndAwaitTrackedSessions(grace)
+	sessions := trackedSessions()
+	liveSessions.mu.Unlock()
+
+	stopAndAwait(sessions, grace)
+
+	liveSessions.mu.Lock()
 	liveSessions.rehearseDone = previousTeardown
 	liveSessions.mu.Unlock()
 }
@@ -47,7 +43,8 @@ func simulateSessionTeardown(t *testing.T, grace time.Duration) {
 // leads its own process group, so the msb run lock's process-group termination
 // cannot reach it. The reaper must stop every tracked session and wait for it to
 // be reaped before the test binary exits, and the reaped session leaves the
-// registry.
+// registry. The assertion is made the moment the teardown returns: it must have
+// waited for the completions itself, not left them to the test.
 func TestSessionReaperClosesLiveSessions(t *testing.T) {
 	sessions := []*Session{
 		MustStartUnderPTY(t, "", nil, "/bin/sh", "-c", "echo ready; exec sleep 30"),
@@ -62,13 +59,77 @@ func TestSessionReaperClosesLiveSessions(t *testing.T) {
 	simulateSessionTeardown(t, 5*time.Second)
 
 	for _, ses := range sessions {
-		reapsLater(t, ses)
+		if !closed(ses.waitDone) {
+			t.Error("the teardown returned before the child's completion was published")
+		}
 		if !ses.HasExited() {
 			t.Error("the teardown left a live session running")
 		}
 		if trackedSession(ses) {
 			t.Error("the closed session is still tracked by the reaper")
 		}
+	}
+}
+
+// awaitCompletion reports whether a session's child is reaped by graceDeadline;
+// the teardown waits through it. The default is the bounded reaped check; a test
+// may replace it with a version that marks the moment the wait ran.
+var awaitCompletion = func(session *Session, graceDeadline time.Time) bool {
+	return session.ExitedWithin(time.Until(graceDeadline))
+}
+
+// TestSessionReaperDoesNotAcceptACloseWithoutACompletionWait drives the teardown
+// over a synthetic session whose close returns at once while its child completes
+// only when the test allows. A teardown that merely closes would return with the
+// completion unpublished; the real one must hold until it is.
+func TestSessionReaperDoesNotAcceptACloseWithoutACompletionWait(t *testing.T) {
+	completion := make(chan struct{})
+	master, slave, err := pty.Open()
+	if err != nil {
+		t.Fatalf("open pty: %v", err)
+	}
+	defer slave.Close()
+	sessions := []*Session{{master: master, fd: int(master.Fd()), cancel: func() {}, waitDone: completion}}
+
+	previous := awaitCompletion
+	completed := make(chan struct{})
+	awaitCompletion = func(session *Session, _ time.Time) bool {
+		<-session.waitDone
+		close(completed)
+		return true
+	}
+	t.Cleanup(func() { awaitCompletion = previous })
+
+	teardownReturned := make(chan struct{})
+	go func() {
+		stopAndAwait(sessions, 5*time.Second)
+		close(teardownReturned)
+	}()
+
+	select {
+	case <-teardownReturned:
+		t.Fatal("the teardown returned while the child's completion was unpublished")
+	case <-time.After(50 * time.Millisecond):
+	}
+
+	close(completion)
+	select {
+	case <-teardownReturned:
+	case <-time.After(5 * time.Second):
+		t.Fatal("the teardown did not return after the completion was published")
+	}
+	if !closed(completed) {
+		t.Error("the teardown returned without waiting on the completion channel")
+	}
+}
+
+// closed reports whether ch is already closed, without blocking.
+func closed(ch <-chan struct{}) bool {
+	select {
+	case <-ch:
+		return true
+	default:
+		return false
 	}
 }
 
