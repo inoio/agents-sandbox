@@ -505,6 +505,27 @@ func (s *Session) HasExited() bool {
 	return s.reaped
 }
 
+// ExitedWithin reports whether the child has been reaped within timeout. It
+// shares the wait with every other exited check through waitDone, so two
+// run-loop polls do not spend their timeouts twice.
+func (s *Session) ExitedWithin(timeout time.Duration) bool {
+	select {
+	case <-s.waitDone:
+		return true
+	default:
+	}
+	if timeout < 0 {
+		// gomutants:disable-next-line BRANCH_IF reason="time.After accepts a non-positive duration, so the fall-through reports the same false"
+		return false
+	}
+	select {
+	case <-s.waitDone:
+		return true
+	case <-time.After(timeout):
+		return false
+	}
+}
+
 // Close kills the child's process group if it is still running and closes the
 // pty master. It is idempotent and safe to call from a cleanup.
 func (s *Session) Close() {

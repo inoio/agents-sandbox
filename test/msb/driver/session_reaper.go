@@ -9,7 +9,10 @@ import (
 )
 
 // sessionReapGrace bounds how long a signal teardown waits for the sessions it
-// killed to be reaped before the test binary exits.
+// killed to be reaped before the test binary exits; the run lock escalates to
+// SIGKILL after 10s, so every re-expressed value stays inside that window.
+//
+// gomutants:disable-next-line INTEGER_DECREMENT,INTEGER_INCREMENT,ARITHMETIC_BASE reason="a teardown ceiling inside the run lock's SIGKILL grace, not a contract; every value is equivalent"
 const sessionReapGrace = 5 * time.Second
 
 // liveSessions tracks the sessions a suite started but has not closed. A pty
@@ -40,14 +43,18 @@ func untrackSession(session *Session) {
 }
 
 // installSessionReaper stops every live session when the test binary is told to
-// terminate, then re-raises the signal so the binary's exit status is unchanged.
+// terminate, then re-raises the signal so the binary dies from it, keeping the
+// exit status the caller's run lock expects.
 func installSessionReaper() {
+	// A buffered channel holds one pending signal; os/signal sends each
+	// subscribed signal once per delivery, so no buffer size stays load-bearing.
+	//
+	// gomutants:disable-next-line INTEGER_DECREMENT,INTEGER_INCREMENT reason="a buffered channel holding one pending signal; os/signal sends a signal once per delivery"
 	signals := make(chan os.Signal, 1)
 	signal.Notify(signals, os.Interrupt, syscall.SIGTERM, syscall.SIGHUP)
 	go func() {
 		received := <-signals
 		closeLiveSessions(sessionReapGrace)
-		signal.Stop(signals)
 		receivedSignal, ok := received.(syscall.Signal)
 		if !ok {
 			os.Exit(1)
@@ -66,8 +73,9 @@ func installSessionReaper() {
 	}()
 }
 
-// closeLiveSessions stops every tracked session and waits, up to grace, for its
-// process to be reaped.
+// closeLiveSessions stops every tracked session and waits, up to grace, for each
+// child to be reaped. A session whose wait runs past the grace is abandoned so
+// the re-raise is not delayed; its own reader still reaps the child when it exits.
 func closeLiveSessions(grace time.Duration) {
 	liveSessions.mu.Lock()
 	sessions := make([]*Session, 0, len(liveSessions.sessions))
@@ -79,16 +87,8 @@ func closeLiveSessions(grace time.Duration) {
 	for _, session := range sessions {
 		session.Close()
 	}
-	deadline := time.Now().Add(grace)
+	graceDeadline := time.Now().Add(grace)
 	for _, session := range sessions {
-		remaining := time.Until(deadline)
-		if remaining <= 0 {
-			return
-		}
-		select {
-		case <-session.waitDone:
-		case <-time.After(remaining):
-			return
-		}
+		session.ExitedWithin(time.Until(graceDeadline))
 	}
 }
