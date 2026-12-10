@@ -63,8 +63,13 @@ The block-and-log line names the mechanism: `action=block-and-log`, `location=bo
 
 Set the model host as passthrough for every secret, so the proxy forwards the placeholder unchanged
 instead of blocking it. The placeholder does not contain the credential, but it is not inert: it is a
-capability the guest can spend against any host its secret allows, so the model server and any upstream
-provider logs still receive a value that authenticates to those hosts if it is replayed to them.
+capability the guest can spend against any host its secret allows. Replay works only through the
+sandbox proxy, which substitutes the real value on a TLS-terminated request to such a host — a server
+receiving the placeholder, and any upstream provider log that keeps it, cannot authenticate with it
+directly, since neither can turn it into the credential. The capability is that a host echoing the
+placeholder back hands the guest a value the proxy will still substitute if the guest sends it on to an
+allowed host, subject to the secret's policy (`Allow` hosts and `header_fields`; a `Passthrough` host
+forwards the placeholder unchanged).
 
 The launcher exposes it as the **config-file-only** `secrets.common.allow-placeholder-for` list
 (`viperconfig.Config.Secrets.Common.AllowPlaceholderFor`, `env:"-"`, no flag, mirroring
