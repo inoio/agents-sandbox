@@ -106,7 +106,7 @@ func offerCeilingRaise(
 	}
 	slug := configSlug(opts, k)
 	raiseFromMiB := max(currentCeilingMiB, liveCurrentMiB)
-	if bootMaxMiB > 0 && raiseFromMiB >= bootMaxMiB {
+	if ceilingRaiseBlocked(currentCeilingMiB, bootMaxMiB, liveCurrentMiB) {
 		ui.Warnf(
 			"The sandbox hit its memory limit at %s, but %s is %s and the auto-grow ceiling "+
 				"cannot exceed the VM's boot maximum %s; raising %s alone will not help, "+
@@ -166,6 +166,13 @@ func offerCeilingRaise(
 	}
 	ui.Infof("Set the auto-grow ceiling to %s in the config in %s.", formatMiB(effectiveMiB), dir)
 	return memorySetting(effectiveMiB), true, true
+}
+
+// ceilingRaiseBlocked reports whether the boot maximum leaves no room to raise
+// the ceiling above both the current ceiling and the live memory limit. An
+// unknown boot maximum (zero) never blocks: the host caps the write instead.
+func ceilingRaiseBlocked(currentCeilingMiB, bootMaxMiB, liveCurrentMiB uint32) bool {
+	return bootMaxMiB > 0 && max(currentCeilingMiB, liveCurrentMiB) >= bootMaxMiB
 }
 
 // configuredAutogrowMaxMiB returns the auto-grow ceiling the highest-precedence

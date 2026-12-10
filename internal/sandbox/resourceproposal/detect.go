@@ -307,6 +307,7 @@ func presentCeilingHit(
 		return true, "", false
 	}
 	if source == autogrow.CeilingExplicit {
+		blocked := ceilingRaiseBlocked(ceilingMiB, limits.AutogrowBootMaxMiB, currentMiB)
 		setting, wrote, answered := offerCeilingRaise(
 			k, ceilingMiB, limits.AutogrowBootMaxMiB, currentMiB, opts, paths, ui,
 		)
@@ -316,7 +317,11 @@ func presentCeilingHit(
 		if setting != "" {
 			return true, setting, wrote
 		}
-		return !answered, "", false
+		// Only a boot-max-bound ceiling leaves the recreate-based memory raise
+		// as a way forward. Any other answer (decline, shadow, persist failure)
+		// ends the ceiling offer: raising memory alone cannot lift a pinned
+		// ceiling, so a second prompt would ask for something that cannot help.
+		return answered && !blocked, "", false
 	}
 	// A derived ceiling moves with memory, so the normal memory offer below
 	// lifts it.

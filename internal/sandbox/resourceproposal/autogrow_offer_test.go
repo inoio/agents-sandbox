@@ -914,9 +914,10 @@ func TestPresentMemoryRaiseAtExplicitCeilingDeclineAnswersTheHit(t *testing.T) {
 	k := permanentRaiseKey()
 	hitAt := time.Now()
 	seedCeilingHit(t, k, hitAt)
+	var selects int
 	ui := &termiotest.Mock{
 		IsInteractiveResult: true,
-		SelectFn:            func(string, []termio.Choice, string) (string, error) { return "keep", nil },
+		SelectFn:            func(string, []termio.Choice, string) (string, error) { selects++; return "keep", nil },
 	}
 
 	persisted, persistedAny, _, _ := presentMemoryRaise(
@@ -943,6 +944,9 @@ func TestPresentMemoryRaiseAtExplicitCeilingDeclineAnswersTheHit(t *testing.T) {
 	}
 	if marker := readDetectMarker(t, k); marker == nil || marker.OfferedAt.IsZero() {
 		t.Errorf("marker = %+v, want the declined hit answered", marker)
+	}
+	if selects != 1 {
+		t.Errorf("Select called %d times, want only the ceiling offer after its decline", selects)
 	}
 }
 
@@ -1961,10 +1965,10 @@ func TestPresentMemoryRaiseAtAnUnmovableExplicitCeilingFallsThroughToMemory(t *t
 			BootMaxMiB:         16384,
 			AutogrowBootMaxMiB: 8192,
 			AutogrowEnabled:    true,
-			AutogrowMaxMiB:     8192,
+			AutogrowMaxMiB:     4096,
 		},
 		k,
-		options.RunOptions{MemoryAutogrowMax: "8192M"},
+		options.RunOptions{MemoryAutogrowMax: "4096M"},
 		configpaths.Get(),
 		ui,
 	)

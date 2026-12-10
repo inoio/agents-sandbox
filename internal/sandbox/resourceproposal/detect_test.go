@@ -1607,6 +1607,7 @@ func explicitFlags(set bool, key string) []string {
 // OOM still does.
 func TestDetectAndOfferMemoryRaiseOOMOnlyIgnoresHeadroomMarkers(t *testing.T) {
 	configpathstest.WithMockConfigPaths(t)
+	testutil.UnsetEnv(t, "AGENTS_SANDBOX_MEMORY")
 	k := detectKey()
 	seen := time.Now().Add(-time.Hour)
 	seedDetectState(t, k, state.HomeState{ResourcePressure: &state.ResourcePressureState{
