@@ -322,11 +322,15 @@ fresh home volume and orphan their credentials and files — so the endpoint is 
 replacement, in two steps:
 
 1. **Guard-only detection.** Keep the trigger (a legacy-keyed state file, or a live legacy VM, while
-   no checkout-keyed state file exists) and evaluate it on the same entry points, but replace the
-   destroy/move/claim actions with a fail-closed error. The error names the stepping-stone release
-   (the last release that still adopts) and tells the user to run that version once for this
-   checkout. Nothing is destroyed or moved, and neither `recovered_home_volume` nor the volume claim
-   is written.
+   the checkout-keyed state file is absent or carries a non-empty `recovered_home_volume`) and
+   evaluate it on the same entry points, but replace the destroy/move/claim actions with a
+   fail-closed error. The non-empty marker keeps the trigger live exactly as it does today: a state
+   that an earlier VM-only adoption left pending (`internal/sandbox/vm/adopt.go`,
+   `legacyAdoptionPending`) still counts as unmigrated, so a legacy VM whose destroy never finished
+   is not mistaken for a settled checkout. The error names the stepping-stone release (the last
+   release that still adopts) and tells the user to run that version once for this checkout.
+   Nothing is destroyed or moved, and neither `recovered_home_volume` nor the volume claim is
+   written.
 2. **Delete the guard.** Only when the N−2 window no longer reaches the stepping-stone release, or by
    an explicit decision recorded here.
 
