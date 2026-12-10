@@ -6,7 +6,6 @@ import (
 	"sync"
 	"time"
 
-	"github.com/inoio/agents-sandbox/internal/hostfigures"
 	"github.com/inoio/agents-sandbox/internal/sandbox/msb"
 	"github.com/inoio/agents-sandbox/internal/sandbox/pressure"
 	"github.com/inoio/agents-sandbox/internal/sandbox/resize"
@@ -15,16 +14,20 @@ import (
 // hostReserveMiB is the host memory a growth step must leave untouched.
 const hostReserveMiB uint32 = 1024
 
-// Test seams. Production reads the host figure and uses the stated timeouts.
+// Test seams. Production uses the stated timeouts.
 var (
-	hostAvailableMiB = hostfigures.AvailableMemoryMiB
-	stopTimeout      = 2 * time.Second
-	convergeTimeout  = 10 * time.Second
+	stopTimeout     = 2 * time.Second
+	convergeTimeout = 10 * time.Second
 )
 
-// Config carries the auto-grow ceiling. A zero CeilingMiB disables supervision.
+// Config carries the auto-grow ceiling and the host-availability read. A zero
+// CeilingMiB disables supervision.
 type Config struct {
 	CeilingMiB uint32
+	// HostAvailableMiB reports the memory the host can still hand out and whether
+	// that figure is known. A nil read leaves the guard unapplied (growth proceeds
+	// and the outcome records HostUnknown).
+	HostAvailableMiB func() (uint32, bool)
 }
 
 // Step is one applied growth from the memory target that was live to the one
@@ -77,8 +80,12 @@ type Supervisor struct {
 	mu         sync.Mutex
 	latest     *msb.Metrics
 	currentMiB uint32
-	outcome    Outcome
-	stopped    bool
+	// staleSamples counts consecutive samples below the confirmed basis. One is
+	// queued during a resize; several mean the VM was really shrunk, so the
+	// basis is adopted again instead of stalling the supervisor for the session.
+	staleSamples int
+	outcome      Outcome
+	stopped      bool
 
 	enabled  bool
 	stopOnce sync.Once
@@ -183,16 +190,15 @@ func (s *Supervisor) evaluate() bool {
 	if s.ctx.Err() != nil {
 		return true
 	}
-	m, currentMiB, ok := s.snapshot()
+	m, liveMiB, ok := s.snapshot()
 	if !ok {
 		return false
 	}
-	liveMiB := bytesToMiB(m.MemoryLimitBytes)
 	usedMiB := bytesToMiB(m.MemoryBytes)
 	if !pressure.UnderPressureAll(usedMiB, liveMiB, GrowthThreshold()) {
 		return false
 	}
-	targetMiB := growthTargetMiB(currentMiB, s.cfg.CeilingMiB)
+	targetMiB := growthTargetMiB(liveMiB, s.cfg.CeilingMiB)
 	if targetMiB <= liveMiB {
 		// The basis advanced to the live limit, so only the ceiling can hold the
 		// target at or below it: the VM is already at the ceiling.
@@ -214,6 +220,16 @@ func (s *Supervisor) evaluate() bool {
 		convergeTimeout,
 	)
 	if err != nil {
+		// A cancel during the apply is a teardown, not a concurrent growth: it
+		// must still be recorded as unconfirmed.
+		if s.ctx.Err() == nil {
+			if limitMiB, observed := s.concurrentGrowthApplied(targetMiB); observed {
+				// Another client grew the VM to the target while this apply ran.
+				// The VM did grow, so record the observed step from the basis this
+				// client used and keep supervising.
+				return s.recordStep(Step{FromMiB: liveMiB, ToMiB: limitMiB})
+			}
+		}
 		s.recordApplyError(err)
 		return true
 	}
@@ -225,9 +241,18 @@ func (s *Supervisor) evaluate() bool {
 	return s.recordStep(Step{FromMiB: liveMiB, ToMiB: targetMiB})
 }
 
-// snapshot returns the newest sample and the growth basis, advancing the basis
-// to the sample's live limit so a stale tracked value never drives a step. A
-// sample with no known limit is ignored.
+// staleBasisSamplesBeforeReset is how many consecutive samples below the
+// confirmed basis mean the VM was really shrunk rather than a sample queued
+// during a resize. One sample can never drive a step; two are adopted.
+const staleBasisSamplesBeforeReset = 2
+
+// snapshot returns the newest sample and its live limit, which is also the
+// growth basis. A single sample whose limit predates the confirmed basis was
+// queued during a resize and describes pressure against a limit that no longer
+// exists, so it is ignored until a sample reflects the grown limit. Consecutive
+// lower samples mean another client reconciled the VM down, so the basis is
+// adopted instead of stalling supervision for the rest of the session. A sample
+// with no known limit is ignored too.
 func (s *Supervisor) snapshot() (*msb.Metrics, uint32, bool) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -238,18 +263,47 @@ func (s *Supervisor) snapshot() (*msb.Metrics, uint32, bool) {
 	if limitMiB == 0 {
 		return nil, 0, false
 	}
+	if limitMiB < s.currentMiB {
+		s.staleSamples++
+		if s.staleSamples < staleBasisSamplesBeforeReset {
+			return nil, 0, false
+		}
+	}
+	s.staleSamples = 0
+	s.currentMiB = limitMiB
+	return s.latest, limitMiB, true
+}
+
+// concurrentGrowthApplied reports whether the newest sample already shows the
+// live limit at or above targetMiB, and that limit, so a failed apply was
+// matched by another client's growth rather than by a real failure. The basis
+// advances to that limit, keeping the next evaluation consistent with it.
+func (s *Supervisor) concurrentGrowthApplied(targetMiB uint32) (uint32, bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.latest == nil {
+		return 0, false
+	}
+	limitMiB := bytesToMiB(s.latest.MemoryLimitBytes)
+	if limitMiB < targetMiB {
+		return 0, false
+	}
 	if limitMiB > s.currentMiB {
 		s.currentMiB = limitMiB
 	}
-	return s.latest, s.currentMiB, true
+	return limitMiB, true
 }
 
 // hostAllowsGrowth reports whether the host can spare deltaMiB plus the reserve,
-// and whether the host figure was known. An unknown figure leaves the guard
-// unapplied (allowed) rather than reading the zero value as no free memory; the
-// caller records that on the outcome instead of writing to the terminal.
+// and whether the host figure was known. An absent or unknown read leaves the
+// guard unapplied (allowed) rather than reading the zero value as no free
+// memory; the caller records that on the outcome instead of writing to the
+// terminal.
 func (s *Supervisor) hostAllowsGrowth(deltaMiB uint32) (bool, bool) {
-	availableMiB, known := hostAvailableMiB()
+	if s.cfg.HostAvailableMiB == nil {
+		return true, false
+	}
+	availableMiB, known := s.cfg.HostAvailableMiB()
 	if !known {
 		return true, false
 	}

@@ -68,19 +68,9 @@ func (r *recordingResizer) recorded() []msb.ModifyOptions {
 	return append([]msb.ModifyOptions(nil), r.calls...)
 }
 
-// stubHostPlenty pins the host guard to a host with ample memory.
-func stubHostPlenty(t *testing.T) {
-	t.Helper()
-	stubHostAvailableFunc(t, func() (uint32, bool) { return 1 << 16, true })
-}
-
-// stubHostAvailableFunc pins the host guard's read to a function, so a test can
-// free host memory between samples.
-func stubHostAvailableFunc(t *testing.T, available func() (uint32, bool)) {
-	t.Helper()
-	previous := hostAvailableMiB
-	hostAvailableMiB = available
-	t.Cleanup(func() { hostAvailableMiB = previous })
+// hostPlenty reports a host with ample memory.
+func hostPlenty() func() (uint32, bool) {
+	return func() (uint32, bool) { return 1 << 16, true }
 }
 
 // tripMetrics is a sample whose usage trips the growth threshold against a 4 GiB
@@ -106,9 +96,8 @@ func awaitEvaluation(t *testing.T, s *Supervisor) {
 // TestSupervisorGrowsOnTrip grows once by one 5 % step and reports the applied
 // target.
 func TestSupervisorGrowsOnTrip(t *testing.T) {
-	stubHostPlenty(t)
 	resizer := newRecordingResizer()
-	supervisor := Start(context.Background(), resizer, Config{CeilingMiB: 8192})
+	supervisor := Start(context.Background(), resizer, Config{CeilingMiB: 8192, HostAvailableMiB: hostPlenty()})
 
 	supervisor.Observe(tripMetrics())
 	awaitEvaluation(t, supervisor)
@@ -138,9 +127,8 @@ func TestSupervisorGrowsOnTrip(t *testing.T) {
 // TestSupervisorStopsAtCeiling clamps the step to the ceiling and reports the
 // ceiling as reached.
 func TestSupervisorStopsAtCeiling(t *testing.T) {
-	stubHostPlenty(t)
 	resizer := newRecordingResizer()
-	supervisor := Start(context.Background(), resizer, Config{CeilingMiB: 4200})
+	supervisor := Start(context.Background(), resizer, Config{CeilingMiB: 4200, HostAvailableMiB: hostPlenty()})
 
 	supervisor.Observe(tripMetrics())
 	awaitEvaluation(t, supervisor)
@@ -164,9 +152,8 @@ func TestSupervisorStopsAtCeiling(t *testing.T) {
 // TestSupervisorSkipsUnknownLimit never grows from a sample whose limit is
 // unknown.
 func TestSupervisorSkipsUnknownLimit(t *testing.T) {
-	stubHostPlenty(t)
 	resizer := newRecordingResizer()
-	supervisor := Start(context.Background(), resizer, Config{CeilingMiB: 8192})
+	supervisor := Start(context.Background(), resizer, Config{CeilingMiB: 8192, HostAvailableMiB: hostPlenty()})
 
 	supervisor.Observe(&msb.Metrics{MemoryBytes: uint64(4000) << 20})
 	awaitEvaluation(t, supervisor)
@@ -183,10 +170,9 @@ func TestSupervisorSkipsUnknownLimit(t *testing.T) {
 // TestSupervisorStopsOnNonApplied stops after one failed modification and keeps
 // the error.
 func TestSupervisorStopsOnNonApplied(t *testing.T) {
-	stubHostPlenty(t)
 	resizer := newRecordingResizer()
 	resizer.apply = func(context.Context) error { return errors.New("guest refused") }
-	supervisor := Start(context.Background(), resizer, Config{CeilingMiB: 8192})
+	supervisor := Start(context.Background(), resizer, Config{CeilingMiB: 8192, HostAvailableMiB: hostPlenty()})
 
 	supervisor.Observe(tripMetrics())
 	awaitEvaluation(t, supervisor)
@@ -209,9 +195,11 @@ func TestSupervisorStopsOnNonApplied(t *testing.T) {
 func TestSupervisorHostReserveSkipsOneStepAndKeepsRunning(t *testing.T) {
 	deltaMiB := StepMiB(4096)
 	availableMiB := deltaMiB + hostReserveMiB - 1
-	stubHostAvailableFunc(t, func() (uint32, bool) { return availableMiB, true })
 	resizer := newRecordingResizer()
-	supervisor := Start(context.Background(), resizer, Config{CeilingMiB: 8192})
+	supervisor := Start(context.Background(), resizer, Config{
+		CeilingMiB:       8192,
+		HostAvailableMiB: func() (uint32, bool) { return availableMiB, true },
+	})
 
 	supervisor.Observe(tripMetrics())
 	awaitEvaluation(t, supervisor)
@@ -241,7 +229,6 @@ func TestSupervisorHostReserveSkipsOneStepAndKeepsRunning(t *testing.T) {
 
 // TestSupervisorDisabled starts no work with a zero ceiling and reports nothing.
 func TestSupervisorDisabled(t *testing.T) {
-	stubHostPlenty(t)
 	resizer := newRecordingResizer()
 	supervisor := Start(context.Background(), resizer, Config{})
 
@@ -265,7 +252,6 @@ func TestSupervisorDisabled(t *testing.T) {
 // TestSupervisorUnconfirmedAtStop marks a step that outlives the teardown grace
 // period unconfirmed and never reports it as grown.
 func TestSupervisorUnconfirmedAtStop(t *testing.T) {
-	stubHostPlenty(t)
 	previousStopTimeout := stopTimeout
 	stopTimeout = 10 * time.Millisecond
 	t.Cleanup(func() { stopTimeout = previousStopTimeout })
@@ -278,7 +264,7 @@ func TestSupervisorUnconfirmedAtStop(t *testing.T) {
 		<-release
 		return nil
 	}
-	supervisor := Start(context.Background(), resizer, Config{CeilingMiB: 8192})
+	supervisor := Start(context.Background(), resizer, Config{CeilingMiB: 8192, HostAvailableMiB: hostPlenty()})
 	supervisor.Observe(tripMetrics())
 
 	select {
@@ -326,10 +312,6 @@ func TestSupervisorNilResizerDisabled(t *testing.T) {
 // TestSupervisorUnknownHostAvailability grows without the host guard when the
 // host figure is unknown and records the unguarded growth on the outcome.
 func TestSupervisorUnknownHostAvailability(t *testing.T) {
-	previous := hostAvailableMiB
-	hostAvailableMiB = func() (uint32, bool) { return 0, false }
-	t.Cleanup(func() { hostAvailableMiB = previous })
-
 	resizer := newRecordingResizer()
 	supervisor := Start(context.Background(), resizer, Config{CeilingMiB: 8192})
 
@@ -346,13 +328,43 @@ func TestSupervisorUnknownHostAvailability(t *testing.T) {
 	}
 }
 
+// TestConcurrentGrowthAppliedWithoutASample reports no concurrent growth when
+// there is no newest sample to compare against.
+func TestConcurrentGrowthAppliedWithoutASample(t *testing.T) {
+	supervisor := new(Supervisor)
+	if limitMiB, observed := supervisor.concurrentGrowthApplied(4301); observed {
+		t.Errorf("concurrentGrowthApplied = (%d, true) without a sample, want (0, false)", limitMiB)
+	}
+}
+
+// TestSupervisorUnknownHostFigure grows without the host guard when the host
+// reports its figure as unknown and records the unguarded growth.
+func TestSupervisorUnknownHostFigure(t *testing.T) {
+	resizer := newRecordingResizer()
+	supervisor := Start(context.Background(), resizer, Config{
+		CeilingMiB:       8192,
+		HostAvailableMiB: func() (uint32, bool) { return 0, false },
+	})
+
+	supervisor.Observe(tripMetrics())
+	awaitEvaluation(t, supervisor)
+	outcome := supervisor.Stop()
+
+	calls := resizer.recorded()
+	if len(calls) != 1 || calls[0].MemoryMiB != 4301 {
+		t.Fatalf("modify calls = %+v; want one 4301 MiB growth", calls)
+	}
+	if !outcome.HostUnknown || outcome.SkippedByHost || outcome.GrownToMiB != 4301 {
+		t.Errorf("outcome = %+v; want growth with HostUnknown set", outcome)
+	}
+}
+
 // TestSupervisorStaleTrackedLimitDoesNotTrip pins the trigger's free-space
 // operand to the sample's live limit: a stale tracked 4096 must not read a 4516
 // MiB VM's 1216 MiB free as 796 MiB and issue a step.
 func TestSupervisorStaleTrackedLimitDoesNotTrip(t *testing.T) {
-	stubHostPlenty(t)
 	resizer := newRecordingResizer()
-	supervisor := Start(context.Background(), resizer, Config{CeilingMiB: 8192})
+	supervisor := Start(context.Background(), resizer, Config{CeilingMiB: 8192, HostAvailableMiB: hostPlenty()})
 
 	supervisor.Observe(&msb.Metrics{
 		MemoryBytes:      uint64(1000) << 20,
@@ -374,12 +386,147 @@ func TestSupervisorStaleTrackedLimitDoesNotTrip(t *testing.T) {
 	}
 }
 
+// TestEvaluateRejectsSampleOlderThanConfirmedGrowth pins the stale-sample guard:
+// a 3300/4096 sample queued while 4096 -> 4301 confirms describes pressure
+// against a limit that no longer exists, so it must not grow again. A fresh
+// 3300/4301 sample is under the threshold, and a fresh pressured 3800/4301
+// sample grows from the same limit the trigger used.
+func TestEvaluateRejectsSampleOlderThanConfirmedGrowth(t *testing.T) {
+	resizer := newRecordingResizer()
+	supervisor := &Supervisor{
+		resizer:    resizer,
+		cfg:        Config{CeilingMiB: 8192, HostAvailableMiB: hostPlenty()},
+		ctx:        context.Background(),
+		latest:     tripMetrics(),
+		currentMiB: 4301,
+	}
+
+	if stop := supervisor.evaluate(); stop {
+		t.Errorf("evaluate stopped on a sample older than the confirmed basis")
+	}
+	if calls := resizer.recorded(); len(calls) != 0 {
+		t.Fatalf("modify calls = %+v; want none for a sample older than the confirmed 4301 MiB", calls)
+	}
+
+	supervisor.latest = &msb.Metrics{
+		MemoryBytes:      uint64(3300) << 20,
+		MemoryLimitBytes: uint64(4301) << 20,
+	}
+	if stop := supervisor.evaluate(); stop {
+		t.Errorf("evaluate stopped on a fresh sample below the threshold")
+	}
+	if calls := resizer.recorded(); len(calls) != 0 {
+		t.Fatalf("modify calls = %+v; want none for a fresh 3300/4301 sample", calls)
+	}
+
+	supervisor.latest = &msb.Metrics{
+		MemoryBytes:      uint64(3800) << 20,
+		MemoryLimitBytes: uint64(4301) << 20,
+	}
+	if stop := supervisor.evaluate(); stop {
+		t.Errorf("evaluate stopped on a fresh pressured sample")
+	}
+	calls := resizer.recorded()
+	if len(calls) != 1 || calls[0].MemoryMiB != 4517 {
+		t.Fatalf("modify calls = %+v; want one 4517 MiB growth from the fresh limit", calls)
+	}
+	if len(supervisor.outcome.Steps) != 1 ||
+		supervisor.outcome.Steps[0] != (Step{FromMiB: 4301, ToMiB: 4517}) {
+		t.Errorf("steps = %+v; want one 4301 -> 4517 step", supervisor.outcome.Steps)
+	}
+}
+
+// TestEvaluateKeepsSupervisingWhenAnotherClientReachedTheTarget pins the
+// non-terminal concurrent raise: when the apply fails but the newest sample
+// already shows the attempted target live, another client grew the VM, so the
+// observed step is recorded and supervision continues from that limit.
+func TestEvaluateKeepsSupervisingWhenAnotherClientReachedTheTarget(t *testing.T) {
+	resizer := newRecordingResizer()
+	supervisor := &Supervisor{
+		resizer:    resizer,
+		cfg:        Config{CeilingMiB: 8192, HostAvailableMiB: hostPlenty()},
+		ctx:        context.Background(),
+		latest:     tripMetrics(),
+		currentMiB: 4096,
+	}
+	resizer.apply = func(context.Context) error {
+		// Another client grows the VM to this step's target while it applies.
+		supervisor.latest = &msb.Metrics{
+			MemoryBytes:      uint64(3800) << 20,
+			MemoryLimitBytes: uint64(4301) << 20,
+		}
+		return errors.New("guest refused the already-applied step")
+	}
+
+	if stop := supervisor.evaluate(); stop {
+		t.Errorf("evaluate stopped although the newest sample shows the target already live")
+	}
+	if supervisor.outcome.Err != nil {
+		t.Errorf("Err = %v; want nil when another client reached the target", supervisor.outcome.Err)
+	}
+	if len(supervisor.outcome.Steps) != 1 ||
+		supervisor.outcome.Steps[0] != (Step{FromMiB: 4096, ToMiB: 4301}) ||
+		supervisor.outcome.GrownToMiB != 4301 {
+		t.Errorf("outcome = %+v; want the observed 4096 -> 4301 step recorded", supervisor.outcome)
+	}
+	if supervisor.currentMiB != 4301 {
+		t.Errorf("currentMiB = %d; want the basis advanced to the live 4301 MiB", supervisor.currentMiB)
+	}
+
+	resizer.apply = nil
+	if stop := supervisor.evaluate(); stop {
+		t.Errorf("evaluate stopped on a fresh pressured sample")
+	}
+	if calls := resizer.recorded(); len(calls) != 2 || calls[1].MemoryMiB != 4517 {
+		t.Fatalf("modify calls = %+v; want a later 4517 MiB growth after the concurrent raise", calls)
+	}
+	if len(supervisor.outcome.Steps) != 2 ||
+		supervisor.outcome.Steps[1] != (Step{FromMiB: 4301, ToMiB: 4517}) {
+		t.Errorf("steps = %+v; want a second 4301 -> 4517 step", supervisor.outcome.Steps)
+	}
+}
+
+// TestEvaluateRecoversTheBasisAfterARealShrink pins the stale-basis reset: one
+// lower sample is stale (queued during a resize) and drives nothing, while
+// consecutive lower samples mean another client reconciled the VM down, so the
+// supervisor adopts the new basis and can grow again.
+func TestEvaluateRecoversTheBasisAfterARealShrink(t *testing.T) {
+	resizer := newRecordingResizer()
+	supervisor := &Supervisor{
+		resizer: resizer,
+		cfg:     Config{CeilingMiB: 8192, HostAvailableMiB: hostPlenty()},
+		ctx:     context.Background(),
+		latest: &msb.Metrics{
+			MemoryBytes:      uint64(3300) << 20,
+			MemoryLimitBytes: uint64(4096) << 20,
+		},
+		currentMiB: 4301,
+	}
+
+	if stop := supervisor.evaluate(); stop {
+		t.Errorf("evaluate stopped on the first stale sample")
+	}
+	if calls := resizer.recorded(); len(calls) != 0 {
+		t.Fatalf("modify calls = %+v; want none while one stale sample is tolerated", calls)
+	}
+	if stop := supervisor.evaluate(); stop {
+		t.Errorf("evaluate stopped on a confirmed shrink")
+	}
+	calls := resizer.recorded()
+	if len(calls) != 1 || calls[0].MemoryMiB != 4301 {
+		t.Fatalf("modify calls = %+v; want one 4301 MiB growth from the shrunk basis", calls)
+	}
+	if len(supervisor.outcome.Steps) != 1 ||
+		supervisor.outcome.Steps[0] != (Step{FromMiB: 4096, ToMiB: 4301}) {
+		t.Errorf("steps = %+v; want one 4096 -> 4301 step from the adopted basis", supervisor.outcome.Steps)
+	}
+}
+
 // TestSupervisorTargetAtOrBelowLiveLimitDoesNotApply pins the pre-apply guard: a
 // stale ceiling at or below the live limit is a ceiling stop, never a shrink.
 func TestSupervisorTargetAtOrBelowLiveLimitDoesNotApply(t *testing.T) {
-	stubHostPlenty(t)
 	resizer := newRecordingResizer()
-	supervisor := Start(context.Background(), resizer, Config{CeilingMiB: 4200})
+	supervisor := Start(context.Background(), resizer, Config{CeilingMiB: 4200, HostAvailableMiB: hostPlenty()})
 
 	supervisor.Observe(&msb.Metrics{
 		MemoryBytes:      uint64(3700) << 20,
@@ -403,10 +550,9 @@ func TestSupervisorTargetAtOrBelowLiveLimitDoesNotApply(t *testing.T) {
 // operation (another client already staged the target) is not an error stop and
 // grows nothing; the supervisor keeps supervising the next sample.
 func TestSupervisorNothingStagedKeepsRunning(t *testing.T) {
-	stubHostPlenty(t)
 	resizer := newRecordingResizer()
 	resizer.noOperations = true
-	supervisor := Start(context.Background(), resizer, Config{CeilingMiB: 8192})
+	supervisor := Start(context.Background(), resizer, Config{CeilingMiB: 8192, HostAvailableMiB: hostPlenty()})
 
 	supervisor.Observe(tripMetrics())
 	awaitEvaluation(t, supervisor)
@@ -433,7 +579,6 @@ func TestSupervisorNothingStagedKeepsRunning(t *testing.T) {
 // TestSupervisorCanceledApplyIsUnconfirmed records an apply that fails because
 // teardown canceled it as unconfirmed rather than as an apply error.
 func TestSupervisorCanceledApplyIsUnconfirmed(t *testing.T) {
-	stubHostPlenty(t)
 	entered := make(chan struct{})
 	resizer := newRecordingResizer()
 	resizer.apply = func(ctx context.Context) error {
@@ -441,7 +586,7 @@ func TestSupervisorCanceledApplyIsUnconfirmed(t *testing.T) {
 		<-ctx.Done()
 		return ctx.Err()
 	}
-	supervisor := Start(context.Background(), resizer, Config{CeilingMiB: 8192})
+	supervisor := Start(context.Background(), resizer, Config{CeilingMiB: 8192, HostAvailableMiB: hostPlenty()})
 	supervisor.Observe(tripMetrics())
 
 	select {

@@ -4,6 +4,8 @@
 // origin, and the size of one growth step.
 package autogrow
 
+import "math"
+
 const mibPerGiB = 1024
 
 // CeilingSource names where the auto-grow ceiling came from. The origin decides
@@ -52,18 +54,21 @@ func StepMiB(currentMiB uint32) uint32 {
 	return stepMiB
 }
 
-// derivedCeilingMiB computes 1.5 × appliedMiB rounded up to a whole GiB, comparing
-// against the GiB boundary before adding so the sum cannot overflow.
+// derivedCeilingMiB computes 1.5 × appliedMiB rounded up to a whole GiB. It
+// scales in wider arithmetic so an odd MiB keeps its half (683M × 1.5 = 1024.5M
+// rounds up into the next GiB), and saturates at the largest whole-GiB ceiling
+// when the scaled value cannot fit uint32.
 func derivedCeilingMiB(appliedMiB uint32) uint32 {
-	halfMiB := appliedMiB / 2
-	if appliedMiB > ^uint32(0)-halfMiB {
-		return roundUpGiB(^uint32(0))
+	scaledMiB := (uint64(appliedMiB)*3 + 1) / 2
+	roundedMiB := roundUpGiB(scaledMiB)
+	if roundedMiB > math.MaxUint32 {
+		return math.MaxUint32 - math.MaxUint32%mibPerGiB
 	}
-	return roundUpGiB(appliedMiB + halfMiB)
+	return uint32(roundedMiB)
 }
 
 // roundUpGiB rounds a MiB count up to the next whole GiB.
-func roundUpGiB(mib uint32) uint32 {
+func roundUpGiB(mib uint64) uint64 {
 	remainderMiB := mib % mibPerGiB
 	if remainderMiB == 0 {
 		return mib

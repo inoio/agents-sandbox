@@ -86,6 +86,22 @@ func TestResolveCeiling(t *testing.T) {
 			wantMiB:        3072,
 			wantSource:     CeilingExplicit,
 		},
+		{
+			name:           "an odd MiB keeps its half before rounding to a whole GiB",
+			bootMaxMiB:     16384,
+			appliedMiB:     683,
+			explicitMaxMiB: 0,
+			wantMiB:        2048,
+			wantSource:     CeilingDerived,
+		},
+		{
+			name:           "a scaled value above uint32 saturates at a whole-GiB ceiling",
+			bootMaxMiB:     0,
+			appliedMiB:     ^uint32(0),
+			explicitMaxMiB: 0,
+			wantMiB:        (^uint32(0) / mibPerGiB) * mibPerGiB,
+			wantSource:     CeilingDerived,
+		},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
