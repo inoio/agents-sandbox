@@ -268,7 +268,11 @@ operation through its `Sandboxes()`/`Volumes()` collections (the `localContext` 
 instead of the ambient package-level `GetSandbox`/`CreateSandbox`/`ListSandboxesWith`/`GetVolume`/…
 functions. The destination is named explicitly rather than read from the process-global `MSB_HOME`,
 which is the same reason the launcher pins its private home. Resolution is per call, as the SDK
-resolves its configured context per operation. The package-level functions remain only for the
+resolves its configured context per operation. That per-call resolution re-runs the catalog open each
+time; upstream #2319 documents that a call cancelled inside that window leaves `install_exclusive`
+held by the live process for 30 minutes, so every later call in that process fails. Retaining one
+`LocalContext` for the process (or one `ConfiguredContext` opened with `context.WithoutCancel`) is
+upstream's documented workaround; it is not adopted yet. The package-level functions remain only for the
 context-less image and storage surfaces (`msbSdk.Image.*`, `StorageUsage`/`PruneStorage`), for which
 the SDK exposes no context collection; `GetRunningSandbox`/`Sandboxes.GetRunning` stays unused, since
 `Connect` keeps its own status gate and deliberate `ErrSandboxNotRunning` construction.
