@@ -24,7 +24,7 @@ func PruneStorage(
 		OlderThanSeconds: pruneAgeSeconds(pruneState.Age),
 	})
 	if err != nil {
-		ui.Warnf("failed to prune runtime memory: %v", err)
+		warnPhaseFailuref(ctx, ui, "failed to prune runtime memory: %v", err)
 		return StorageReport{}, err
 	}
 	return StorageReport{

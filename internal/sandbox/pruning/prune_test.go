@@ -375,6 +375,33 @@ func TestPruneJoinsStorageError(t *testing.T) {
 	}
 }
 
+// TestPruneCancelledDuringStorageOmitsPhaseWarning pins the drain contract: a
+// sweep cancelled during the storage phase still returns the error for the
+// aggregate join, but does not replay a phase-level "failed to prune" warning
+// that the maintenance group then reports as a failure.
+func TestPruneCancelledDuringStorageOmitsPhaseWarning(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	client := &msbtest.MockMsbClient{
+		StoragePruneFn: func(context.Context, msb.PruneRequest) (*msb.PruneReport, error) {
+			cancel()
+			return nil, context.Canceled
+		},
+	}
+	msbtest.WithMsbMock(t, client)
+	dockertest.WithNoopDockerMock(t)
+	configpathstest.WithMockConfigPaths(t)
+
+	ui := &termiotest.Mock{}
+	_, err := Prune(ctx, docker.Get(), PruneOptions{Age: 7 * 24 * time.Hour}, ui)
+	if !errors.Is(err, context.Canceled) {
+		t.Fatalf("Prune error = %v, want context.Canceled joined", err)
+	}
+	if slices.ContainsFunc(ui.WarnCalls, func(s string) bool { return strings.Contains(s, "failed to prune") }) {
+		t.Errorf("WarnCalls = %v, must not report a cancelled storage phase as a failure", ui.WarnCalls)
+	}
+}
+
 func TestPrune_BuildStateError(t *testing.T) {
 	client := &msbtest.MockMsbClient{
 		ListSandboxesFn: func(context.Context, map[string]string) ([]msb.SandboxHandle, error) {

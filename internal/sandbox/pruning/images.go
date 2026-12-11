@@ -74,7 +74,7 @@ func PruneImages(
 		}
 		if !dryRun {
 			if err := client.ImageRemove(ctx, ref, true); err != nil {
-				ui.Warnf("failed to remove msb image %s: %v", ref, err)
+				warnPhaseFailuref(ctx, ui, "failed to remove msb image %s: %v", ref, err)
 				continue
 			}
 		}
@@ -95,7 +95,7 @@ func PruneImages(
 	if !dryRun && pruneState.allowsNativeImagePrune() {
 		nativeReport, err := client.ImagePrune(ctx)
 		if err != nil {
-			ui.Warnf("failed to prune unused msb image data: %v", err)
+			warnPhaseFailuref(ctx, ui, "failed to prune unused msb image data: %v", err)
 		} else {
 			report.SkippedInUse = nativeReport.SkippedInUse
 			report.BytesReclaimed = nativeReport.BytesReclaimed
@@ -126,7 +126,7 @@ func pruneDockerImages(
 		Filters: client.Filters{}.Add("dangling", "true"),
 	})
 	if err != nil {
-		ui.Warnf("failed to list docker images: %v", err)
+		warnPhaseFailuref(ctx, ui, "failed to list docker images: %v", err)
 		return 0, nil, err
 	}
 	var details []StaleEntry
@@ -151,7 +151,7 @@ func pruneDockerImages(
 			Add("until", age.String()),
 	})
 	if err != nil {
-		ui.Warnf("failed to prune docker images: %v", err)
+		warnPhaseFailuref(ctx, ui, "failed to prune docker images: %v", err)
 		// No details on a failed prune: the candidates were not deleted, so
 		// reporting them would name docker images the daemon never removed.
 		return 0, nil, err

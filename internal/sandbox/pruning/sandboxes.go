@@ -41,7 +41,7 @@ func PruneSandboxes(
 					ui.Verbosef("sandbox %s was already replaced or removed; skipping", name)
 					continue
 				}
-				ui.Warnf("failed to remove sandbox %s: %v", name, err)
+				warnPhaseFailuref(ctx, ui, "failed to remove sandbox %s: %v", name, err)
 				continue
 			}
 		}
