@@ -44,7 +44,7 @@ launcher reads the project config, which in the bare layout is the bare root's `
 then recreate a dev VM created before them, ending any other attached client first (the launcher then prompts and its
 default keeps the current VM). Recreating one while the file lacks the values still boots with host defaults.
 Every target runs under `scripts/with-run-lock.sh`, the shared per-checkout run lock (see
-[run-lock](run-lock.md)). `make compile-all` compiles it (`-tags 'integration msb'`) so a tagged-only compile regression is caught on every PR.
+[run-lock](run-lock.md)). `make compile-all` compiles it (`-tags 'integration msb microsandbox_ffi_path'`, the same tag set as `lint`) so a tagged-only compile regression is caught on every PR.
 
 **Scope of the assertion.** For every name in `agent.Names()`, the suite starts the harness the way a user does
 (`agents-sandbox run --agent <name> --yes` under a pseudo-terminal, `github.com/creack/pty`) and asserts:
