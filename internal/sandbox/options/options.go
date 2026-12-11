@@ -1,6 +1,7 @@
 package options
 
 import (
+	"context"
 	"slices"
 	"time"
 
@@ -80,6 +81,9 @@ type RunOptions struct {
 	// Recreate forces a project-VM rebuild on this invocation. It is set by
 	// prepareSandbox from the reconfig decision and is never user-facing.
 	Recreate bool
+	// StartMaintenance starts the run's background maintenance once the
+	// session's VM is ready. cmd sets it; nil means no maintenance.
+	StartMaintenance func(context.Context)
 	// ServeHostPort is the resolved published host port for serve-only mode
 	// (0 when not serving). It is set by prepareSandbox and is never
 	// user-facing, mirroring Recreate.

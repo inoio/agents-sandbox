@@ -109,3 +109,28 @@ func TestAutoPruneRendersSummary(t *testing.T) {
 		t.Errorf("OutCalls = %v, want a prune summary", testUI.OutCalls)
 	}
 }
+
+// TestAutoPruneDoesNotReportACancelledSweepAsFailure pins the drain contract:
+// when the maintenance drain cancels the sweep, the task's context is already
+// cancelled, so the generic failure warning must not be captured and replayed
+// after the session. The group reports the folded "did not finish" line instead.
+func TestAutoPruneDoesNotReportACancelledSweepAsFailure(t *testing.T) {
+	autoPruneOnce = sync.Once{}
+	msbtest.WithMsbMock(t, &msbtest.MockMsbClient{
+		ListSandboxesFn: func(ctx context.Context, _ map[string]string) ([]msb.SandboxHandle, error) {
+			return nil, ctx.Err()
+		},
+	})
+	dockertest.WithNoopDockerMock(t)
+	testUI := termiotest.NewTestMock(t)
+
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	AutoPrune(ctx, docker.Get(), time.Hour, false, &testUI)
+
+	for _, warning := range testUI.WarnCalls {
+		if strings.Contains(warning, "auto-prune failed") {
+			t.Errorf("WarnCalls = %v, must not report a cancelled sweep as a failure", testUI.WarnCalls)
+		}
+	}
+}

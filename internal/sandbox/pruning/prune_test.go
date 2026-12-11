@@ -375,6 +375,33 @@ func TestPruneJoinsStorageError(t *testing.T) {
 	}
 }
 
+// TestPruneCancelledDuringStorageOmitsPhaseWarning pins the drain contract: a
+// sweep cancelled during the storage phase still returns the error for the
+// aggregate join, but does not replay a phase-level "failed to prune" warning
+// that the maintenance group then reports as a failure.
+func TestPruneCancelledDuringStorageOmitsPhaseWarning(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	client := &msbtest.MockMsbClient{
+		StoragePruneFn: func(context.Context, msb.PruneRequest) (*msb.PruneReport, error) {
+			cancel()
+			return nil, context.Canceled
+		},
+	}
+	msbtest.WithMsbMock(t, client)
+	dockertest.WithNoopDockerMock(t)
+	configpathstest.WithMockConfigPaths(t)
+
+	ui := &termiotest.Mock{}
+	_, err := Prune(ctx, docker.Get(), PruneOptions{Age: 7 * 24 * time.Hour}, ui)
+	if !errors.Is(err, context.Canceled) {
+		t.Fatalf("Prune error = %v, want context.Canceled joined", err)
+	}
+	if slices.ContainsFunc(ui.WarnCalls, func(s string) bool { return strings.Contains(s, "failed to prune") }) {
+		t.Errorf("WarnCalls = %v, must not report a cancelled storage phase as a failure", ui.WarnCalls)
+	}
+}
+
 func TestPrune_BuildStateError(t *testing.T) {
 	client := &msbtest.MockMsbClient{
 		ListSandboxesFn: func(context.Context, map[string]string) ([]msb.SandboxHandle, error) {
@@ -625,7 +652,7 @@ func TestInvokePruneFunc(t *testing.T) {
 		ui := &termiotest.Mock{}
 		var gotState PruneState
 		got, err := InvokePruneFunc(context.Background(),
-			func(_ context.Context, state PruneState, _ bool, _ termio.UI) (int, error) {
+			func(_ context.Context, state PruneState, _ bool, _ termio.Reporter) (int, error) {
 				gotState = state
 				return 42, nil
 			},
@@ -651,7 +678,7 @@ func TestInvokePruneFunc(t *testing.T) {
 		ui := &termiotest.Mock{}
 		invoked := false
 		_, err := InvokePruneFunc(context.Background(),
-			func(context.Context, PruneState, bool, termio.UI) (int, error) {
+			func(context.Context, PruneState, bool, termio.Reporter) (int, error) {
 				invoked = true
 				return 0, nil
 			},
@@ -668,7 +695,7 @@ func TestInvokePruneFunc(t *testing.T) {
 		msbtest.WithMsbMock(t, &msbtest.MockMsbClient{})
 		ui := &termiotest.Mock{}
 		_, err := InvokePruneFunc(context.Background(),
-			func(context.Context, PruneState, bool, termio.UI) (int, error) {
+			func(context.Context, PruneState, bool, termio.Reporter) (int, error) {
 				return 0, errors.New("prune boom")
 			},
 			time.Hour, false, ui)

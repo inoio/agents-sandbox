@@ -154,7 +154,8 @@ them; because that native prune reclaims any image no sandbox references, a `run
 to keep the image it is about to load, and only an explicit `image prune` runs it. See
 [Commands]({% link commands.md %}) for details on the prune command.
 
-agents-sandbox also auto-prunes, at the start of `run` and `shell`, the resources that are ephemeral, unused or
+agents-sandbox also auto-prunes, behind `run` and `shell` and reporting after the session closes, the resources that
+are ephemeral, unused or
 haven't been in use for more than 30 days by default (`auto-prune-age`). Cached runner images and dangling Docker
 images are reclaimed only once they are older than the threshold, so a recently used project keeps its image across
 restarts. Auto-prune is the safe tier: it never removes a home volume — a project's home state survives pruning and is

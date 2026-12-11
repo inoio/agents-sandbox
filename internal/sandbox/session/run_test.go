@@ -3431,3 +3431,76 @@ func TestRunAttachFallsBackToShWhenTheShellCannotBeResolved(t *testing.T) {
 		t.Errorf("AttachCmd = %q, want /bin/sh", sb.AttachCmd)
 	}
 }
+
+func TestRunStartsMaintenanceAfterPrepare(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	ui := &termiotest.Mock{}
+	orig := prepareSandbox
+	prepared := false
+	prepareSandbox = func(context.Context, options.RunOptions, bool, termio.UI) (preparedSandbox, error) {
+		prepared = true
+		return &fakePrepared{}, nil
+	}
+	defer func() { prepareSandbox = orig }()
+
+	started := false
+	opts := resolvedRunOptions(t, options.RunOptions{
+		StartMaintenance: func(context.Context) {
+			if !prepared {
+				t.Error("StartMaintenance ran before prepare completed")
+			}
+			started = true
+		},
+	})
+
+	if err := Run(context.Background(), opts, options.ModeSkipVM, ui); err != nil {
+		t.Fatalf("Run: %v", err)
+	}
+	if !started {
+		t.Error("StartMaintenance was not called")
+	}
+}
+
+func TestRunDoesNotStartMaintenanceWhenPrepareFails(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	ui := &termiotest.Mock{}
+	orig := prepareSandbox
+	prepareSandbox = func(context.Context, options.RunOptions, bool, termio.UI) (preparedSandbox, error) {
+		return nil, errors.New("prepare failed")
+	}
+	defer func() { prepareSandbox = orig }()
+
+	started := false
+	opts := resolvedRunOptions(t, options.RunOptions{
+		StartMaintenance: func(context.Context) { started = true },
+	})
+
+	if err := Run(context.Background(), opts, options.ModeSkipVM, ui); err == nil {
+		t.Fatal("Run error = nil, want the prepare failure")
+	}
+	if started {
+		t.Error("StartMaintenance ran after a failed prepare")
+	}
+}
+
+func TestShellStartsMaintenanceAfterPrepare(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	ui := &termiotest.Mock{}
+	orig := prepareSandbox
+	prepareSandbox = func(context.Context, options.RunOptions, bool, termio.UI) (preparedSandbox, error) {
+		return &fakePrepared{}, nil
+	}
+	defer func() { prepareSandbox = orig }()
+
+	started := false
+	opts := resolvedRunOptions(t, options.RunOptions{
+		StartMaintenance: func(context.Context) { started = true },
+	})
+
+	if err := Shell(context.Background(), opts, options.ModeSkipVM, ui); err != nil {
+		t.Fatalf("Shell: %v", err)
+	}
+	if !started {
+		t.Error("Shell did not call StartMaintenance")
+	}
+}

@@ -1,9 +1,22 @@
 package termio
 
 import (
+	"bytes"
+	"io"
 	"strings"
 	"testing"
 )
+
+func TestReporterWritesThroughToTheUI(t *testing.T) {
+	var stdout bytes.Buffer
+	var reporter Reporter = New(nil, &stdout, io.Discard, false, LevelInfo, false, false)
+
+	reporter.Outf("prune %d", 2)
+
+	if !strings.Contains(stdout.String(), "prune 2") {
+		t.Fatalf("stdout = %q, want the reporter's formatted line", stdout.String())
+	}
+}
 
 // prompterOnly implements Prompter alone: ConfirmAction must accept it.
 type prompterOnly struct{ confirmed bool }

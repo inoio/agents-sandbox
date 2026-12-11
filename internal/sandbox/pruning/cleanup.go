@@ -26,7 +26,7 @@ func AutoPrune(
 	dclient docker.Client,
 	threshold time.Duration,
 	dryRun bool,
-	ui termio.UI,
+	ui termio.Reporter,
 	retain ...state.Key,
 ) {
 	if threshold == 0 {
@@ -41,7 +41,7 @@ func AutoPrune(
 		if report != nil {
 			RenderPruneSummary(ui, report, dryRun)
 		}
-		if err != nil {
+		if err != nil && ctx.Err() == nil {
 			ui.Warnf("auto-prune failed: %s", err)
 		}
 	})

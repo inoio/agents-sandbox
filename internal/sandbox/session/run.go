@@ -343,6 +343,7 @@ func Run(ctx context.Context, opts options.RunOptions, mode options.Mode, ui ter
 		return err
 	}
 	defer ses.Cleanup()
+	startDeferredMaintenance(ctx, opts)
 	sb := ses.Sandbox()
 
 	// A skip-VM prepare leaves sb nil (PrepareSandbox's skipVM contract), so
@@ -603,6 +604,7 @@ func Shell(ctx context.Context, opts options.RunOptions, mode options.Mode, ui t
 		return err
 	}
 	defer ses.Cleanup()
+	startDeferredMaintenance(ctx, opts)
 	sb := ses.Sandbox()
 
 	// See Run: the skip-VM mode alone decides this path because a skip-VM
@@ -829,4 +831,12 @@ func attachUntilSignal(
 	exitCode, attachErr := sb.AttachWith(attachCtx, shell, shellArgs, attachReq)
 	guard.hold()
 	return exitCode, attachCtx.Err() != nil && ctx.Err() == nil, attachErr
+}
+
+// startDeferredMaintenance starts a run's background maintenance after prepare,
+// when the session's VM exists and the sweep can no longer race its creation.
+func startDeferredMaintenance(ctx context.Context, opts options.RunOptions) {
+	if opts.StartMaintenance != nil {
+		opts.StartMaintenance(ctx)
+	}
 }
