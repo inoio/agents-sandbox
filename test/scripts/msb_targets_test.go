@@ -1,7 +1,6 @@
 package scripts
 
 import (
-	"path/filepath"
 	"strings"
 	"testing"
 )
@@ -94,49 +93,6 @@ func TestMsbTargets(t *testing.T) {
 		t.Setenv("MSB_PARALLEL", "4")
 		if output := dryRunMake(t, "test-msb-startup"); !strings.Contains(output, "AGENTS_SANDBOX_MSB_PARALLEL=4") {
 			t.Errorf("test-msb-startup does not forward MSB_PARALLEL=4:\n%s", output)
-		}
-	})
-
-	t.Run("the in-vm wrapper is deprecated and calls the shared target", func(t *testing.T) {
-		t.Setenv("MSB_PARALLEL", "")
-		output := dryRunMake(t, "test-msb-in-vm")
-		warning := strings.Index(output, "deprecated")
-		if warning < 0 {
-			t.Fatalf("test-msb-in-vm prints no deprecation warning:\n%s", output)
-		}
-		after := output[warning:]
-		// A complete recursive command line, not the warning's own mention of
-		// test-msb: the recipe must actually invoke `make test-msb`.
-		recursion := -1
-		for offset, line := range strings.Split(after, "\n") {
-			fields := strings.Fields(line)
-			if len(fields) < 2 || filepath.Base(fields[0]) != "make" || fields[len(fields)-1] != "test-msb" {
-				continue
-			}
-			// Reject any flag (a dry-run flag would print the recipe, not run it).
-			hasFlag := false
-			for _, arg := range fields[1 : len(fields)-1] {
-				if strings.HasPrefix(arg, "-") {
-					hasFlag = true
-					break
-				}
-			}
-			if hasFlag {
-				continue
-			}
-			recursion = offset
-			break
-		}
-		if recursion < 0 {
-			t.Fatalf("test-msb-in-vm does not run `make test-msb` after the warning:\n%s", output)
-		}
-		// The recursive make prints its own expanded recipe, which must carry the
-		// lock and both suites.
-		recipes := strings.Join(strings.Split(after, "\n")[recursion:], "\n")
-		for _, want := range []string{startupPackages, sdkPackages, lock} {
-			if !strings.Contains(recipes, want) {
-				t.Errorf("test-msb-in-vm's recursive recipe does not contain %q:\n%s", want, recipes)
-			}
 		}
 	})
 }

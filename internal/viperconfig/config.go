@@ -65,7 +65,7 @@ type Config struct {
 	// DockerReadyTimeout and DaemonReadyTimeout bound the in-VM Docker engine's
 	// and the agent serve daemon's readiness waits. Zero uses the built-in
 	// default (30s / 60s); a positive value overrides it for a slow host, such
-	// as a nested KVM guest.
+	// as a nested guest.
 	DockerReadyTimeout time.Duration `mapstructure:"docker-ready-timeout"`
 	DaemonReadyTimeout time.Duration `mapstructure:"daemon-ready-timeout"`
 

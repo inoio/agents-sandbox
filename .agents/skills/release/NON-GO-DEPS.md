@@ -18,7 +18,7 @@ during [step 9](SKILL.md#9-post-release).
 | gomutants | `v0.7.4` | `Makefile` (`GOMUTANTS_VERSION`), `.agents-sandbox/Dockerfile` (`ARG GOMUTANTS_VERSION`) |
 | actionlint | `v1.7.12` | `Makefile` (`ACTIONLINT_VERSION`) |
 | zig | `0.17.1` | `Makefile` (`ZIG_VERSION`), `.agents-sandbox/Dockerfile`, `.github/workflows/ci.yml` |
-| gh | `2.106.1` | `.agents-sandbox/Dockerfile` (`ARG GH_VERSION`), `scripts/kvm-guest.sh` (fallback; reads the Dockerfile first) |
+| gh | `2.106.1` | `.agents-sandbox/Dockerfile` (`ARG GH_VERSION`) |
 | plantuml | `1.2026.10` | `.agents-sandbox/Dockerfile`, `.github/workflows/pages.yml` |
 | ast-grep-cli | `0.51.3` | `.agents-sandbox/Dockerfile` (`ARG AST_GREP_VERSION`) |
 | operator-helper | `1.14.1` | `.agents-sandbox/Dockerfile` (`ARG OPERATOR_HELPER_VERSION`) |

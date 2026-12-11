@@ -1,4 +1,4 @@
-.PHONY: build build-release build-release-all bootstrap test test-uncached fuzz test-race test-integration test-msb test-msb-startup test-msb-sdk test-msb-cold test-msb-startup-cold test-msb-journeys test-msb-in-vm test-msb-journeys-in-vm msb-reuse-root compile-all vulncheck deadcode deadcode-test mutation coverage coverage-junit lint lint-changed actionlint fmt validate-fmt run cleanup-branches cleanup-branches-test surface-sweep-test test-scrubbed test-hermetic test-hermetic-sentinel envelope-test check check-test verify print-check-targets check-local-changes check-branch-changes check-selected changed-files-test changed-packages-test changed-targets-test changelog-presence all clean install-bash-completion install-head install-head-and-bash-completion upgrade-deps docs-diagrams docs-linkcheck docs-linkcheck-test ci-guards-check ci-guards-check-test changelog-check changelog-check-test enqueue-pr-test backport-audit-test open-backport-pr-test new-changelog-fragment-test kvm-guest-test kvm-up kvm-sync kvm-prime kvm-ssh kvm-run kvm-agent kvm-agent-up kvm-agent-provision kvm-sync-back kvm-pause kvm-down event-base-test classify-changes-test brain-check brain-check-test shellcheck docs-serve
+.PHONY: build build-release build-release-all bootstrap test test-uncached fuzz test-race test-integration test-msb test-msb-startup test-msb-sdk test-msb-cold test-msb-startup-cold test-msb-journeys msb-reuse-root compile-all vulncheck deadcode deadcode-test mutation coverage coverage-junit lint lint-changed actionlint fmt validate-fmt run cleanup-branches cleanup-branches-test surface-sweep-test test-scrubbed test-hermetic test-hermetic-sentinel envelope-test check check-test verify print-check-targets check-local-changes check-branch-changes check-selected changed-files-test changed-packages-test changed-targets-test changelog-presence all clean install-bash-completion install-head install-head-and-bash-completion upgrade-deps docs-diagrams docs-linkcheck docs-linkcheck-test ci-guards-check ci-guards-check-test changelog-check changelog-check-test enqueue-pr-test backport-audit-test open-backport-pr-test new-changelog-fragment-test event-base-test classify-changes-test brain-check brain-check-test shellcheck docs-serve
 
 VERSION ?= dev
 
@@ -54,25 +54,6 @@ MSB_SDK_PACKAGES := ./internal/sandbox/msb/...
 # docker images at the same time. It is a make variable rather than RUN_LOCK so
 # it cannot shadow the wrapper's RUN_LOCK path override.
 RUN_LOCK_SCRIPT := scripts/with-run-lock.sh
-# Per-smoke-VM vCPU cap for the in-guest KVM run (`test-msb-in-vm`). Each smoke
-# VM otherwise claims every host vCPU, so parallel harnesses oversubscribe a
-# nested guest's few vCPUs. Passed as AGENTS_SANDBOX_MSB_VM_CPUS.
-MSB_GUEST_VM_CPUS ?= 2
-# Parallel-harness count the in-guest KVM run uses when MSB_PARALLEL is unset.
-# The host's memory-derived default sizes for a full host; a nested guest with
-# MSB_GUEST_VM_CPUS-capped VMs wants a small fixed count instead.
-MSB_GUEST_PARALLEL ?= 2
-# Multiplier the in-guest KVM run applies to every smoke readiness and quit
-# ceiling. A nested guest starts a VM far slower, and shares the host's CPU with
-# whatever else runs there, so budgets sized for an idle host time out. Passed as
-# AGENTS_SANDBOX_MSB_TIMEOUT_FACTOR.
-MSB_GUEST_TIMEOUT_FACTOR ?= 3
-# Launcher-side VM-setup readiness ceilings for the in-guest KVM run: the
-# in-VM Docker engine and the agent serve daemon. Raised from the built-in 30s /
-# 60s, which a slow nested guest can exceed. Passed as
-# AGENTS_SANDBOX_DOCKER_READY_TIMEOUT / AGENTS_SANDBOX_DAEMON_READY_TIMEOUT.
-MSB_GUEST_DOCKER_READY_TIMEOUT ?= 90s
-MSB_GUEST_DAEMON_READY_TIMEOUT ?= 180s
 # Standing root for the caching `test-msb`. Two constraints: it must stay short
 # enough for microsandbox's derived sandbox control socket (see
 # test/msb/driver/root_test.go — the smoke root must be under 30 bytes),
@@ -83,20 +64,10 @@ MSB_GUEST_DAEMON_READY_TIMEOUT ?= 180s
 # disk-backed on Linux and macOS. `msb-reuse-root` creates it as your user where
 # the parent is writable; otherwise run the one-time command it prints:
 #   sudo install -d -o "$USER" -g "$USER" -m 0755 /opt/asb-reuse
-# The KVM guest pre-creates it in cloud-init (scripts/kvm-guest.sh). Remove it to
-# start fresh.
+# Remove it to start fresh.
 MSB_REUSE_ROOT ?= /opt/asb-reuse
 # The msb suites need KVM and a docker daemon; they run on a KVM host or in a
-# nested-virt development VM. `make kvm-up` builds a libvirt guest and these run
-# the suite inside it when you want it outside the sandbox; the guest needs
-# nested virtualization too. See .operator-shared/guides/kvm-guest.md. Never run
-# by CI.
-KVM_RUN ?= make test-msb-in-vm
-# The agent command `make kvm-agent` runs in the guest, and the agent profile
-# `make kvm-agent-provision` materializes. Override KVM_AGENT to pass a command
-# and credentials, e.g. KVM_AGENT='LITELLM_API_KEY=… opencode'.
-KVM_AGENT ?= opencode2
-KVM_AGENT_NAME ?= opencode2
+# nested-virt development VM. Never run by CI.
 # The SDK's microsandbox_ffi_path tag swaps its //go:embed for reading the FFI
 # library from $MICROSANDBOX_FFI_PATH at runtime. The unit and integration
 # suites reach the SDK only through seams, so they never read that path and need
@@ -350,93 +321,6 @@ test-msb-journeys: msb-reuse-root
 	$(MSB_PARALLEL_ENV) \
 	CGO_ENABLED=1 $(RUN_LOCK_SCRIPT) go test -tags msb -timeout 60m -count=1 $(JOURNEYS_RUN) ./test/msb/journeys/...
 
-# Deprecated: the shared targets plus the environment's AGENTS_SANDBOX_MSB_*
-# tuning replace the nested-guest variants. They keep the old nested preset until
-# the KVM guest is removed, and are deleted with it.
-test-msb-in-vm: msb-reuse-root
-	@echo "deprecated: test-msb-in-vm is replaced by test-msb, with the nested tuning in the environment (AGENTS_SANDBOX_MSB_*); running test-msb"
-	AGENTS_SANDBOX_MSB_VM_CPUS=$(MSB_GUEST_VM_CPUS) \
-	AGENTS_SANDBOX_MSB_TIMEOUT_FACTOR=$(MSB_GUEST_TIMEOUT_FACTOR) \
-	AGENTS_SANDBOX_MSB_DOCKER_READY_TIMEOUT=$(MSB_GUEST_DOCKER_READY_TIMEOUT) \
-	AGENTS_SANDBOX_MSB_DAEMON_READY_TIMEOUT=$(MSB_GUEST_DAEMON_READY_TIMEOUT) \
-	AGENTS_SANDBOX_MSB_PARALLEL=$(or $(MSB_PARALLEL),$(MSB_GUEST_PARALLEL)) \
-	$(MAKE) test-msb
-
-# Deprecated journeys counterpart of test-msb-in-vm, kept until the KVM guest is
-# removed. One package, so the shared target already handles serialization.
-test-msb-journeys-in-vm: msb-reuse-root
-	@echo "deprecated: test-msb-journeys-in-vm is replaced by test-msb-journeys, with the nested tuning in the environment (AGENTS_SANDBOX_MSB_*); running test-msb-journeys"
-	AGENTS_SANDBOX_MSB_VM_CPUS=$(MSB_GUEST_VM_CPUS) \
-	AGENTS_SANDBOX_MSB_TIMEOUT_FACTOR=$(MSB_GUEST_TIMEOUT_FACTOR) \
-	AGENTS_SANDBOX_MSB_DOCKER_READY_TIMEOUT=$(MSB_GUEST_DOCKER_READY_TIMEOUT) \
-	AGENTS_SANDBOX_MSB_DAEMON_READY_TIMEOUT=$(MSB_GUEST_DAEMON_READY_TIMEOUT) \
-	AGENTS_SANDBOX_MSB_PARALLEL=$(or $(MSB_PARALLEL),$(MSB_GUEST_PARALLEL)) \
-	$(MAKE) test-msb-journeys JOURNEY=$(JOURNEY) HARNESS=$(HARNESS)
-
-# Host-only KVM-guest workflow. These build a libvirt guest (cloud-init seeds
-# docker, Go, msb, and the repo), pull a checkout into it from the host, and run
-# a command there — the msb suites need a KVM host, which a non-nested dev VM is
-# not. They are never run by CI. See .operator-shared/guides/kvm-guest.md.
-kvm-up:
-	scripts/kvm-guest.sh up
-
-kvm-sync:
-	scripts/kvm-guest.sh sync
-
-# Copy the host's runner images and microsandbox home into the guest so its
-# image prebuild is a no-op. Both sides must use the same $(MSB_REUSE_ROOT): the
-# runner-image slug hashes the project directory's absolute path, so a different
-# root names different images. See the guide.
-kvm-prime:
-	scripts/kvm-guest.sh prime
-
-kvm-ssh:
-	scripts/kvm-guest.sh ssh
-
-kvm-run:
-	scripts/kvm-guest.sh run '$(KVM_RUN)'
-
-# Open an interactive agent session in the guest, in a tmux session so a dropped
-# SSH connection leaves it running. Pass credentials as an inline assignment:
-#   make kvm-agent KVM_AGENT='LITELLM_API_KEY=… opencode'
-kvm-agent:
-	scripts/kvm-guest.sh agent $(KVM_AGENT)
-
-# Materialize the agent's provisioned config into the guest home, reusing the
-# launcher's own config pipeline (`config provision`). Run `make kvm-sync` first
-# so the checkout carries the command.
-kvm-agent-provision:
-	scripts/kvm-guest.sh agent-provision $(KVM_AGENT_NAME)
-
-# One command from nothing to an interactive guest agent session: ensure the
-# guest is running (idempotent — a created, stopped, or running guest all work),
-# wait for cloud-init, pull the host branch into the guest, materialize the agent
-# config, and attach. LITELLM_API_KEY is read from the host environment and handed
-# to the agent; extend the credential set with KVM_AGENT='GITHUB_PAT=… opencode2'.
-# A host-environment GITHUB_PAT is forwarded to the guest so gh signs in there
-# (the agent can then work with issues and PRs); it is optional. If KVM_AGENT runs
-# a different binary, set KVM_AGENT_NAME to the profile to materialize (default
-# opencode2), so the config matches the agent attached. The step-by-step targets
-# above stay for manual control.
-kvm-agent-up:
-	@test -n "$$LITELLM_API_KEY" || { printf 'error: set LITELLM_API_KEY\n' >&2; exit 1; }
-	GITHUB_PAT="$$GITHUB_PAT" KVM_AGENT_NAME="$(KVM_AGENT_NAME)" scripts/kvm-guest.sh agent-up "LITELLM_API_KEY=$$LITELLM_API_KEY $(KVM_AGENT)"
-
-# Fetch the guest agent's branches back to the host. Default: every branch into
-# refs/remotes/kvm-guest/*. BRANCH=<name> fetches just that branch into the local
-# branch of the same name (fast-forward only). A branch checked out here refuses
-# the fetch — merge kvm-guest/<name> instead.
-kvm-sync-back:
-	scripts/kvm-guest.sh sync-back $(BRANCH)
-
-kvm-down:
-	scripts/kvm-guest.sh down
-
-# Pause the shared guest and release it for another branch without destroying the
-# disk; the next `make kvm-up` (or any guarded target) resumes it.
-kvm-pause:
-	scripts/kvm-guest.sh pause
-
 # Compile every test binary including build-tagged files (`//go:build
 # integration`, `//go:build msb`) so a regression that only breaks tagged code
 # is caught without a docker daemon or VM. `-run=^$` matches no test.
@@ -643,11 +527,6 @@ open-backport-pr-test:
 # Test the changelog-fragment helper itself (fixtures only: fakes gh, never touches this repo).
 new-changelog-fragment-test:
 	CGO_ENABLED=1 go test -tags $(NO_EMBEDDED_FFI_TAG) -count=1 ./test/scripts/ -run NewChangelogFragment
-
-# Test the libvirt guest provisioner's arg handling, cloud-init seed, and
-# domain XML (fixtures only: fakes virsh/ssh/rsync, never touches a hypervisor).
-kvm-guest-test:
-	CGO_ENABLED=1 go test -tags $(NO_EMBEDDED_FFI_TAG) -count=1 ./test/scripts/ -run KvmGuest
 
 # Test the check runner itself (fixtures only: never runs the real targets).
 check-test:
