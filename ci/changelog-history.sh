@@ -3,10 +3,13 @@
 #
 # Each output block is one commit:
 #
-#   AUTHOR <name>
+#   <RS><name>
 #
 #   <changed path>
 #   ...
+#
+# <RS> is the ASCII record separator (0x1e), a byte Git quotes inside a path, so
+# a path can never be read as an author record.
 #
 # `ci/check-changelog.sh --history FILE` reads this format to decide that a
 # changed path is a dependency-bot path: every commit that touches the path must
@@ -30,7 +33,7 @@ set -euo pipefail
 base="${1:?usage: ci/changelog-history.sh BASE HEAD}"
 head="${2:?usage: ci/changelog-history.sh BASE HEAD}"
 
-git log --no-merges --format='AUTHOR %an' --name-only --no-renames "${base}..${head}"
+git log --no-merges --format='%x1e%an' --name-only --no-renames "${base}..${head}"
 
 # report_merge_edits SHA: print SHA's author and the paths its merge result
 # changed beyond Git's automatic merge of its parents.
@@ -55,7 +58,7 @@ report_merge_edits() {
   fi
 
   [[ -n "$paths" ]] || return 0
-  printf 'AUTHOR %s\n\n%s\n' "$author" "$paths"
+  printf '\x1e%s\n\n%s\n' "$author" "$paths"
 }
 
 while IFS= read -r merge; do

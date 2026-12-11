@@ -425,8 +425,8 @@ has_token "$history_content" '--no-renames' \
   "ci/changelog-history.sh: history renames paths, which do not match the --no-renames changed list"
 has_token "$history_content" 'merge-tree --write-tree' \
   "ci/changelog-history.sh: a merge's own edit is not separated from Git's automatic merge result"
-has_token "$history_content" 'AUTHOR %an' \
-  "ci/changelog-history.sh: history does not label its blocks with the commit author"
+has_token "$history_content" '%x1e%an' \
+  "ci/changelog-history.sh: history does not separate the commit author from path records"
 # The tokens above can all be present behind an event gate that restores the
 # rejected shape (skip presence outside pull_request). The Check fragments step
 # has no reason to read the event name, return early, or invoke the checker more

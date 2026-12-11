@@ -97,7 +97,7 @@ func TestChangelog(t *testing.T) {
 			dir,
 			append(
 				changelogChangedPath(t, "go.mod", "go.sum"),
-				changelogHistory(t, "AUTHOR dependabot[bot]", "", "go.mod", "go.sum")...)...)
+				changelogHistory(t, "\x1edependabot[bot]", "", "go.mod", "go.sum")...)...)
 		assertStatus(t, result, 0)
 	})
 
@@ -109,7 +109,7 @@ func TestChangelog(t *testing.T) {
 			dir,
 			append(
 				changelogChangedPath(t, ".github/workflows/ci.yml"),
-				changelogHistory(t, "AUTHOR app/dependabot", "", ".github/workflows/ci.yml")...)...)
+				changelogHistory(t, "\x1eapp/dependabot", "", ".github/workflows/ci.yml")...)...)
 		assertStatus(t, result, 0)
 	})
 
@@ -122,8 +122,8 @@ func TestChangelog(t *testing.T) {
 			append(
 				changelogChangedPath(t, "go.mod", "internal/foo/foo.go"),
 				changelogHistory(t,
-					"AUTHOR dependabot[bot]", "", "go.mod",
-					"AUTHOR octocat", "", "internal/foo/foo.go")...)...)
+					"\x1edependabot[bot]", "", "go.mod",
+					"\x1eoctocat", "", "internal/foo/foo.go")...)...)
 		assertStatus(t, result, 1)
 		assertContains(t, "output", changelogOutput(result), "no changelog.d")
 	})
@@ -137,8 +137,8 @@ func TestChangelog(t *testing.T) {
 			append(
 				changelogChangedPath(t, "go.mod"),
 				changelogHistory(t,
-					"AUTHOR dependabot[bot]", "", "go.mod",
-					"AUTHOR octocat", "", "go.mod")...)...)
+					"\x1edependabot[bot]", "", "go.mod",
+					"\x1eoctocat", "", "go.mod")...)...)
 		assertStatus(t, result, 1)
 		assertContains(t, "output", changelogOutput(result), "no changelog.d")
 	})
@@ -151,7 +151,7 @@ func TestChangelog(t *testing.T) {
 			dir,
 			append(
 				changelogChangedPath(t, "go.mod"),
-				changelogHistory(t, "AUTHOR dependabot[bot]", "", "go.mod")...)...)
+				changelogHistory(t, "\x1edependabot[bot]", "", "go.mod")...)...)
 		assertStatus(t, result, 1)
 		assertContains(t, "output", changelogOutput(result), "unknown type")
 	})
@@ -164,7 +164,7 @@ func TestChangelog(t *testing.T) {
 			dir,
 			append(
 				changelogChangedPath(t, "internal/foo/foo.go"),
-				changelogHistory(t, "AUTHOR octocat", "", "internal/foo/foo.go")...)...)
+				changelogHistory(t, "\x1eoctocat", "", "internal/foo/foo.go")...)...)
 		assertStatus(t, result, 1)
 		assertContains(t, "output", changelogOutput(result), "no changelog.d")
 	})
@@ -177,7 +177,34 @@ func TestChangelog(t *testing.T) {
 			dir,
 			append(
 				changelogChangedPath(t, "go.mod"),
-				changelogHistory(t, "AUTHOR dependabot[bot]", "", "go.sum")...)...)
+				changelogHistory(t, "\x1edependabot[bot]", "", "go.sum")...)...)
+		assertStatus(t, result, 1)
+		assertContains(t, "output", changelogOutput(result), "no changelog.d")
+	})
+
+	t.Run("path looking like an author record cannot exempt another path", func(t *testing.T) {
+		t.Parallel()
+		dir := newChangelogFixture(t)
+		// In a human commit, a path literally named "AUTHOR dependabot[bot]"
+		// sorts before go.mod. It must not flip go.mod's author to the bot.
+		result := runChangelog(
+			t,
+			dir,
+			append(
+				changelogChangedPath(t, "go.mod"),
+				changelogHistory(t,
+					"\x1eoctocat", "", "AUTHOR dependabot[bot]", "", "go.mod")...)...)
+		assertStatus(t, result, 1)
+		assertContains(t, "output", changelogOutput(result), "no changelog.d")
+	})
+
+	t.Run("path before any author record is human", func(t *testing.T) {
+		t.Parallel()
+		dir := newChangelogFixture(t)
+		result := runChangelog(
+			t,
+			dir,
+			append(changelogChangedPath(t, "go.mod"), changelogHistory(t, "go.mod")...)...)
 		assertStatus(t, result, 1)
 		assertContains(t, "output", changelogOutput(result), "no changelog.d")
 	})
@@ -193,7 +220,7 @@ func TestChangelog(t *testing.T) {
 	t.Run("history without changed is a usage error", func(t *testing.T) {
 		t.Parallel()
 		dir := newChangelogFixture(t)
-		result := runChangelog(t, dir, changelogHistory(t, "AUTHOR octocat", "", "go.mod")...)
+		result := runChangelog(t, dir, changelogHistory(t, "\x1eoctocat", "", "go.mod")...)
 		assertStatus(t, result, 2)
 		assertContains(t, "output", changelogOutput(result), "requires --changed")
 	})

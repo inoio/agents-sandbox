@@ -24,10 +24,9 @@
 #   ROOT defaults to the repository root; the test harness passes a fixture root.
 #   --pr NUMBER, with --changed, also requires each added fragment's slug to be
 #   the pull-request number (CI passes it for pull_request events).
-#   --history FILE, with --changed, names the `git log --no-merges
-#   --format='AUTHOR %an' --name-only BASE..HEAD` output that attributes each
-#   changed path to the commits that touched it (CI passes it for every event
-#   whose base is resolvable).
+#   --history FILE, with --changed, names the `ci/changelog-history.sh BASE HEAD`
+#   output that attributes each changed path to the commits that touched it (CI
+#   passes it for every event whose base is resolvable).
 #
 # Exit status is non-zero when any violation is found.
 
@@ -111,9 +110,12 @@ is_dependency_bot() {
 
 # A changed path is a dependency-bot path only when every commit in the
 # changeset that touches it is bot-authored. Any human touch, whatever its
-# order, records the path as human. The author name is advisory — this is a lint
-# gate, not an authorization boundary — but it is the only signal available on
-# the merge-group and push events, which carry no pull-request author.
+# order, records the path as human. An author record starts with the ASCII record
+# separator (0x1e), a byte Git quotes inside a path, so a path cannot be read as
+# an author record. A path before any author record is unknown, so it stays
+# subject to the rule. The author name is advisory — this is a lint gate, not an
+# authorization boundary — but it is the only signal available on the merge-group
+# and push events, which carry no pull-request author.
 seen_paths_file=""
 human_paths_file=""
 load_history() {
@@ -122,8 +124,8 @@ load_history() {
   trap 'rm -f "$seen_paths_file" "$human_paths_file"' EXIT
   local line author=""
   while IFS= read -r line; do
-    if [[ "$line" == "AUTHOR "* ]]; then
-      author="${line#AUTHOR }"
+    if [[ "$line" == $'\x1e'* ]]; then
+      author="${line#$'\x1e'}"
     elif [[ -n "$line" ]]; then
       printf '%s\n' "$line" >>"$seen_paths_file"
       if ! is_dependency_bot "$author"; then

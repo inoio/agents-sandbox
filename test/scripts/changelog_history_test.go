@@ -36,7 +36,7 @@ func TestChangelogHistory(t *testing.T) {
 		history := runChangelogHistory(t, repo, base, merge)
 		assertStatus(t, history, 0)
 		assertContains(t, "stdout", history.Stdout, "go.mod")
-		assertContains(t, "stdout", history.Stdout, "AUTHOR dependabot[bot]")
+		assertContains(t, "stdout", history.Stdout, "\x1edependabot[bot]")
 
 		result := changelogWithHistory(t, repo.Dir(), history.Stdout, "go.mod")
 		assertStatus(t, result, 0)
@@ -72,7 +72,7 @@ func TestChangelogHistory(t *testing.T) {
 
 		history := runChangelogHistory(t, repo, base, merge)
 		assertStatus(t, history, 0)
-		if strings.Contains(history.Stdout, "AUTHOR Test User") {
+		if strings.Contains(history.Stdout, "\x1eTest User") {
 			t.Errorf("history attributes the clean merge to the merger:\n%s", history.Stdout)
 		}
 
@@ -106,7 +106,7 @@ func TestChangelogHistory(t *testing.T) {
 
 		history := runChangelogHistory(t, repo, base, merge)
 		assertStatus(t, history, 0)
-		assertContains(t, "stdout", history.Stdout, "AUTHOR Test User")
+		assertContains(t, "stdout", history.Stdout, "\x1eTest User")
 
 		result := changelogWithHistory(t, repo.Dir(), history.Stdout, "go.mod")
 		assertStatus(t, result, 1)

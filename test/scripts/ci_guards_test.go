@@ -486,8 +486,8 @@ func TestCIGuards(t *testing.T) {
 	t.Run("changelog history dropping the author label", func(t *testing.T) {
 		t.Parallel()
 		f := newCIGuardsFixture(t)
-		f.replaceAll("ci/changelog-history.sh", "'AUTHOR %an'", "'%an'")
-		ciGuardsExpect(t, f.root, 1, "does not label its blocks")
+		f.replaceAll("ci/changelog-history.sh", "'%x1e%an'", "'%an'")
+		ciGuardsExpect(t, f.root, 1, "does not separate the commit author")
 	})
 
 	t.Run("on.push.branches dropping release/*", func(t *testing.T) {
@@ -1420,6 +1420,6 @@ const ciGuardsHistoryContent = `#!/usr/bin/env bash
 set -euo pipefail
 base="$1"
 head="$2"
-git log --no-merges --format='AUTHOR %an' --name-only --no-renames "${base}..${head}"
+git log --no-merges --format='%x1e%an' --name-only --no-renames "${base}..${head}"
 git merge-tree --write-tree parent1 parent2
 `
