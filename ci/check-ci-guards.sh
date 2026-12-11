@@ -415,6 +415,33 @@ has_token "$changelog_block" "--format='AUTHOR %an'" \
   "ci.yml: 'changelog' does not attribute changed paths to their commits for the dependency-bot exemption"
 has_token "$changelog_block" '--history /tmp/changelog-history.txt' \
   "ci.yml: 'changelog' does not pass the commit history the dependency-bot exemption reads"
+has_token "$changelog_block" '--no-merges' \
+  "ci.yml: 'changelog' history counts merge commits, whose synthetic authors are not the changeset's"
+if ! block_matches_fixed "$changelog_block" "\${base}..\${GITHUB_SHA}"; then
+  report "ci.yml: 'changelog' history does not cover \${base}..\${GITHUB_SHA}"
+fi
+# The tokens above can all be present behind an event gate that restores the
+# rejected shape (skip presence outside pull_request). The Check fragments step
+# has no reason to read the event name, return early, or invoke the checker more
+# than once, so forbid all three in that step.
+check_fragments="$(printf '%s\n' "$changelog_block" | awk '
+  /^[[:space:]]*- name: Check fragments/ { in_step = 1; next }
+  in_step && /^[[:space:]]*- name:/ { exit }
+  in_step { print }
+')"
+if block_matches "$check_fragments" 'GITHUB_EVENT_NAME'; then
+  report "ci.yml: 'changelog' Check fragments gates on the event; presence must run on every event"
+fi
+if block_matches "$check_fragments" '^[[:space:]]*exit 0'; then
+  report "ci.yml: 'changelog' Check fragments exits early; presence must run on every event"
+fi
+invocations=0
+if block_matches "$check_fragments" 'ci/check-changelog\.sh'; then
+  invocations="$(printf '%s\n' "$check_fragments" | grep -c 'ci/check-changelog\.sh')"
+fi
+if [[ "$invocations" -ne 1 ]]; then
+  report "ci.yml: 'changelog' Check fragments must invoke ci/check-changelog.sh exactly once (found $invocations)"
+fi
 
 # Classification lives in the tested ci/classify-changes.sh, never inline: a
 # producer piped into grep's quiet mode fails open once the list outgrows the

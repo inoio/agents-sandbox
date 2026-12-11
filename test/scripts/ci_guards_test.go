@@ -398,6 +398,70 @@ func TestCIGuards(t *testing.T) {
 		ciGuardsExpect(t, f.root, 1, "does not pass the commit history")
 	})
 
+	t.Run("changelog gating the check on the event", func(t *testing.T) {
+		t.Parallel()
+		f := newCIGuardsFixture(t)
+		f.replaceInJob(
+			"changelog",
+			"          args=(--changed /tmp/changed.txt)",
+			`          if [ "${GITHUB_EVENT_NAME:-}" != "pull_request" ]; then
+            ci/check-changelog.sh .
+            exit 0
+          fi
+          args=(--changed /tmp/changed.txt)`,
+			false,
+		)
+		ciGuardsExpect(t, f.root, 1, "gates on the event")
+	})
+
+	t.Run("changelog exiting before the presence check", func(t *testing.T) {
+		t.Parallel()
+		f := newCIGuardsFixture(t)
+		f.replaceInJob(
+			"changelog",
+			"          args=(--changed /tmp/changed.txt)",
+			"          exit 0\n          args=(--changed /tmp/changed.txt)",
+			false,
+		)
+		ciGuardsExpect(t, f.root, 1, "exits early")
+	})
+
+	t.Run("changelog invoking the checker twice", func(t *testing.T) {
+		t.Parallel()
+		f := newCIGuardsFixture(t)
+		f.replaceInJob(
+			"changelog",
+			"          ci/check-changelog.sh . \"${args[@]}\"",
+			"          ci/check-changelog.sh .\n          ci/check-changelog.sh . \"${args[@]}\"",
+			false,
+		)
+		ciGuardsExpect(t, f.root, 1, "exactly once")
+	})
+
+	t.Run("changelog narrowing the history range", func(t *testing.T) {
+		t.Parallel()
+		f := newCIGuardsFixture(t)
+		f.replaceInJob(
+			"changelog",
+			`"${base}..${GITHUB_SHA}"`,
+			`"${base}..HEAD"`,
+			false,
+		)
+		ciGuardsExpect(t, f.root, 1, "history does not cover")
+	})
+
+	t.Run("changelog history counting merge commits", func(t *testing.T) {
+		t.Parallel()
+		f := newCIGuardsFixture(t)
+		f.replaceInJob(
+			"changelog",
+			"git log --no-merges",
+			"git log",
+			false,
+		)
+		ciGuardsExpect(t, f.root, 1, "history counts merge commits")
+	})
+
 	t.Run("on.push.branches dropping release/*", func(t *testing.T) {
 		t.Parallel()
 		f := newCIGuardsFixture(t)

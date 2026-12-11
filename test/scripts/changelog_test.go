@@ -190,6 +190,14 @@ func TestChangelog(t *testing.T) {
 		assertContains(t, "output", changelogOutput(result), "no changelog.d")
 	})
 
+	t.Run("history without changed is a usage error", func(t *testing.T) {
+		t.Parallel()
+		dir := newChangelogFixture(t)
+		result := runChangelog(t, dir, changelogHistory(t, "AUTHOR octocat", "", "go.mod")...)
+		assertStatus(t, result, 2)
+		assertContains(t, "output", changelogOutput(result), "requires --changed")
+	})
+
 	t.Run("code, with fragment", func(t *testing.T) {
 		t.Parallel()
 		dir := newChangelogFixture(t, "432.added.md")

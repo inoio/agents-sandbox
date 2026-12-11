@@ -59,6 +59,11 @@ while [[ $# -gt 0 ]]; do
 done
 ROOT="${ROOT:-$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)}"
 
+if [[ -n "$HISTORY_FILE" && -z "$CHANGED_FILE" ]]; then
+  printf 'changelog: --history requires --changed\n' >&2
+  exit 2
+fi
+
 CHANGELOG_DIR="$ROOT/changelog.d"
 TYPES='added|changed|deprecated|docs|fixed'
 IGNORE='README.md README.rst README .gitignore .gitkeep .keep'
@@ -105,23 +110,38 @@ is_dependency_bot() {
 }
 
 # A changed path is a dependency-bot path only when every commit in the
-# changeset that touches it is bot-authored. The history is read newest-first,
-# so any human touch records the path as human.
-declare -A path_seen=() path_human=()
+# changeset that touches it is bot-authored. Any human touch, whatever its
+# order, records the path as human. The author name is advisory — this is a lint
+# gate, not an authorization boundary — but it is the only signal available on
+# the merge-group and push events, which carry no pull-request author.
+seen_paths_file=""
+human_paths_file=""
 load_history() {
+  seen_paths_file="$(mktemp "${TMPDIR:-/tmp}/changelog-seen.XXXXXX")"
+  human_paths_file="$(mktemp "${TMPDIR:-/tmp}/changelog-human.XXXXXX")"
+  trap 'rm -f "$seen_paths_file" "$human_paths_file"' EXIT
   local line author=""
   while IFS= read -r line; do
     if [[ "$line" == "AUTHOR "* ]]; then
       author="${line#AUTHOR }"
     elif [[ -n "$line" ]]; then
-      path_seen["$line"]=1
+      printf '%s\n' "$line" >>"$seen_paths_file"
       if ! is_dependency_bot "$author"; then
-        path_human["$line"]=1
+        printf '%s\n' "$line" >>"$human_paths_file"
       fi
     fi
   done <"$HISTORY_FILE"
 }
 [[ -n "$HISTORY_FILE" ]] && load_history
+
+# path_is_dependency_bot PATH: succeed when the history saw PATH only in
+# bot-authored commits. A path absent from the history is unknown, so it stays
+# subject to the presence rule.
+path_is_dependency_bot() {
+  [[ -n "$seen_paths_file" ]] || return 1
+  grep -Fxq -- "$1" "$seen_paths_file" || return 1
+  ! grep -Fxq -- "$1" "$human_paths_file"
+}
 
 check_presence() {
   local line base code=0 fragment=0
@@ -131,9 +151,8 @@ check_presence() {
       && [[ ! "$line" =~ \.md$ ]] \
       && [[ ! "$line" =~ _test\.go$ ]] \
       && [[ "$line" != ".gitignore" ]]; then
-      # A path that exists only in bot-authored commits needs no fragment. A
-      # path absent from the history is unknown, so it stays subject to the rule.
-      if [[ -n "${path_seen[$line]:-}" && -z "${path_human[$line]:-}" ]]; then
+      # A path that exists only in bot-authored commits needs no fragment.
+      if path_is_dependency_bot "$line"; then
         continue
       fi
       code=1
