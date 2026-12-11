@@ -32,6 +32,9 @@ type RunOptions struct {
 	DiskSize string
 	Root     bool
 	Args     []string
+	// RelaunchFlags spells the launcher flags set on the command line, so the
+	// host command printed to continue the session starts the same VM.
+	RelaunchFlags []string
 	// Agent selects the coding-agent profile for this session. Empty resolves
 	// to the default agent via agent.Lookup.
 	Agent string

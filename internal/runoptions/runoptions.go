@@ -87,6 +87,7 @@ func Build(cfg *viperconfig.Config, cmd *cobra.Command, ui termio.Logger) (optio
 		return options.RunOptions{}, err
 	}
 	opts.ResolvedAgent = a
+	opts.RelaunchFlags = relaunchFlags(cmd)
 
 	if err = resolveNotify(cfg, cmd, ui, &opts, a); err != nil {
 		return options.RunOptions{}, err

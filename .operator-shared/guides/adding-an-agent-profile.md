@@ -65,6 +65,9 @@ that the provider key reaches only the hosts the docs name for its `env.secret`.
 - **Config family:** the launcher reconciles the agent's main config file in the VM on every run and keeps the
   settings the agent wrote there itself (`specs/configuration/main-config-ownership.md`). A login store kept outside
   the family persists on the home volume.
+- **Resume:** implement `agent.SessionResumer` only when the agent's CLI continues its latest session in the current
+  directory without an id; check the flag on the built binary. The launcher prints the host command after the session
+  ends, because the agent's own resume line names an in-VM command.
 
 ## Places a profile touches
 

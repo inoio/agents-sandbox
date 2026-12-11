@@ -48,6 +48,14 @@ agents-sandbox -- -c "fix bug"                    # arguments to the agent
 
 Arguments after `--` are forwarded to the agent. Arguments before `--` that don't match flags are also forwarded.
 
+To continue a session, pass the agent's own resume arguments from the same directory, for example
+`agents-sandbox --agent claude-code -- --continue` or `agents-sandbox --agent codex -- resume --last`. The resume
+command an agent prints when it exits, such as `codex resume <id>`, runs only inside the VM; on the host, put
+`agents-sandbox --agent <name> --` in front of its arguments. For `claude-code` and `codex`, agents-sandbox prints the
+command that continues the latest session after the agent exits. It repeats the flags the run was started with,
+except `--rebuild` and `--learn`, so it starts the same VM. Credentials in a URL value, such as a `--proxy` user and
+password, are printed as `<credentials>`; fill them in again.
+
 **Flags:**
 
 | Flag           | Short | Default  | Purpose                                                                                                                                    |

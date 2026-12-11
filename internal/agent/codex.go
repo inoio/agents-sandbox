@@ -118,6 +118,10 @@ func (codexProfile) AttachCommand(_ string, args []string) string {
 	return strings.Join(parts, " ")
 }
 
+// ResumeArgs continues the most recent session recorded in the current
+// directory.
+func (codexProfile) ResumeArgs() []string { return []string{"resume", "--last"} }
+
 func (codexProfile) VersionCmd() string { return "codex --version" }
 func (codexProfile) ParseVersion(stdout string) (string, error) {
 	return extractSemverFromOutput(stdout)
