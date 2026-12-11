@@ -500,3 +500,41 @@ Nothing was deleted for you.`
 		t.Errorf("notice =\n%s\nwant\n%s", out, want)
 	}
 }
+
+func TestShowNoticeShowsOnTerminalMigration(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	legacy := installLegacyHome(t)
+	addVolumeDir(t, legacy, naming.LegacyHomePrefix+"a")
+	if err := seedRootState(state.RootState{Migrations: map[string]state.Migration{
+		MigrationName: {Status: state.MigrationCompleted},
+	}}); err != nil {
+		t.Fatalf("seed: %v", err)
+	}
+	ui := &termiotest.Mock{IsInteractiveResult: true}
+	ShowNotice(ui)
+	if len(ui.AcknowledgeCalls) != 1 {
+		t.Errorf("AcknowledgeCalls = %v, want exactly one", ui.AcknowledgeCalls)
+	}
+}
+
+func TestShowNoticeShowsPendingWhenNothingToCopy(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	legacy := installLegacyHome(t)
+	addSandboxDir(t, legacy, naming.LegacyVMPrefix+"proj") // artifacts present, no volumes to copy
+	ui := &termiotest.Mock{IsInteractiveResult: true}
+	ShowNotice(ui)
+	if len(ui.AcknowledgeCalls) != 1 {
+		t.Errorf("AcknowledgeCalls = %v, want the notice", ui.AcknowledgeCalls)
+	}
+}
+
+func TestShowNoticeSilentWhileDecisionUnmade(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	legacy := installLegacyHome(t)
+	addVolumeDir(t, legacy, naming.LegacyHomePrefix+"a")
+	ui := &termiotest.Mock{IsInteractiveResult: true}
+	ShowNotice(ui)
+	if len(ui.AcknowledgeCalls) != 0 {
+		t.Errorf("AcknowledgeCalls = %v, want none while the migration decision is unmade", ui.AcknowledgeCalls)
+	}
+}

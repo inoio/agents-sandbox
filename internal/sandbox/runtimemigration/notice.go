@@ -13,6 +13,27 @@ import (
 // one-time "system microsandbox is now optional" notice.
 const LegacyRuntimeNoticeName = "legacy_runtime_notice"
 
+// ShowNotice prints the one-time legacy runtime notice for a run that did not
+// pass through Offer's terminal branches. It shows once the migration decision
+// is completed or dismissed, or when it is still unmade but there is nothing
+// left to decide; it never shows while a decision is pending.
+func ShowNotice(ui termio.UI) {
+	rootState, err := state.ReadRootState()
+	if err != nil {
+		_ = showNotice(ui)
+		return
+	}
+	m, _ := migration(rootState, MigrationName)
+	if m.Status != state.MigrationCompleted && m.Status != state.MigrationDismissed {
+		names, namesErr := necessaryVolumesFor(m)
+		present, presentErr := presentLegacyTargetsFor()
+		if namesErr != nil || presentErr != nil || len(names) > 0 || len(unclearVolumes(m, present)) > 0 {
+			return
+		}
+	}
+	_ = showNotice(ui)
+}
+
 // showNotice presents the post-migration notice once. It is best-effort: any
 // failure warns and returns nil so the session proceeds. It never fires for a
 // fresh install or a user's own unrelated microsandbox (detection is

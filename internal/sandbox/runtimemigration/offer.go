@@ -58,6 +58,9 @@ var ErrMigrationPending = errors.New("legacy home-volume migration pending")
 // (ErrMigrationPending): continuing would orphan the old data, while the campaign
 // already removed each partial so necessity stays true and the offer returns next
 // session.
+//
+// Offer never prints the legacy runtime notice; the launcher shows it after the
+// session through ShowNotice, outside the attach TUI.
 func Offer(ctx context.Context, client msb.Client, ui termio.UI) error {
 	rootState, err := state.ReadRootState()
 	if err != nil {
@@ -68,7 +71,7 @@ func Offer(ctx context.Context, client msb.Client, ui termio.UI) error {
 	}
 	m, _ := migration(rootState, MigrationName)
 	if m.Status == state.MigrationCompleted || m.Status == state.MigrationDismissed {
-		return showNotice(ui)
+		return nil
 	}
 
 	names, err := necessaryVolumesFor(m)
@@ -88,7 +91,7 @@ func Offer(ctx context.Context, client msb.Client, ui termio.UI) error {
 				return err
 			}
 		}
-		return showNotice(ui)
+		return nil
 	}
 
 	if !ui.IsInteractive() {
@@ -122,7 +125,7 @@ func Offer(ctx context.Context, client msb.Client, ui termio.UI) error {
 	default:
 		return ErrMigrationPending
 	}
-	return showNotice(ui)
+	return nil
 }
 
 // handleOfferListingError resolves a failure to list the homes while deriving the

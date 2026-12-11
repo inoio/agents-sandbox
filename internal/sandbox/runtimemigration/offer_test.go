@@ -906,7 +906,7 @@ func TestOfferAmbiguousStateDismissRemovesUnclear(t *testing.T) {
 	}
 }
 
-func TestOfferShowsNoticeAfterCopy(t *testing.T) {
+func TestOfferDoesNotShowNoticeAfterCopy(t *testing.T) {
 	configpathstest.WithMockConfigPaths(t)
 	legacy := installLegacyHome(t)
 	addVolumeDir(t, legacy, naming.LegacyHomePrefix+"a")
@@ -920,8 +920,8 @@ func TestOfferShowsNoticeAfterCopy(t *testing.T) {
 	if err := Offer(context.Background(), client, ui); err != nil {
 		t.Fatalf("Offer() error = %v", err)
 	}
-	if len(ui.AcknowledgeCalls) != 1 {
-		t.Fatalf("AcknowledgeCalls = %v, want the notice once", ui.AcknowledgeCalls)
+	if len(ui.AcknowledgeCalls) != 0 {
+		t.Fatalf("AcknowledgeCalls = %v, want none; the notice is deferred", ui.AcknowledgeCalls)
 	}
 	root, _ := state.ReadRootState()
 	if m, _ := migration(root, MigrationName); m.Status != state.MigrationCompleted {
@@ -929,7 +929,7 @@ func TestOfferShowsNoticeAfterCopy(t *testing.T) {
 	}
 }
 
-func TestOfferShowsNoticeAfterDismiss(t *testing.T) {
+func TestOfferDoesNotShowNoticeAfterDismiss(t *testing.T) {
 	configpathstest.WithMockConfigPaths(t)
 	legacy := installLegacyHome(t)
 	addVolumeDir(t, legacy, naming.LegacyHomePrefix+"a")
@@ -938,12 +938,12 @@ func TestOfferShowsNoticeAfterDismiss(t *testing.T) {
 	if err := Offer(context.Background(), client, ui); err != nil {
 		t.Fatalf("Offer() error = %v", err)
 	}
-	if len(ui.AcknowledgeCalls) != 1 {
-		t.Fatalf("AcknowledgeCalls = %v, want the notice once", ui.AcknowledgeCalls)
+	if len(ui.AcknowledgeCalls) != 0 {
+		t.Fatalf("AcknowledgeCalls = %v, want none; the notice is deferred", ui.AcknowledgeCalls)
 	}
 }
 
-func TestOfferShowsNoticeOnLaterTerminalSession(t *testing.T) {
+func TestOfferDoesNotShowNoticeOnLaterTerminalSession(t *testing.T) {
 	configpathstest.WithMockConfigPaths(t)
 	legacy := installLegacyHome(t)
 	addVolumeDir(t, legacy, naming.LegacyHomePrefix+"a")
@@ -961,12 +961,12 @@ func TestOfferShowsNoticeOnLaterTerminalSession(t *testing.T) {
 	if err := Offer(context.Background(), &msbtest.MockMsbClient{}, ui); err != nil {
 		t.Fatalf("Offer() error = %v", err)
 	}
-	if len(ui.AcknowledgeCalls) != 1 {
-		t.Fatalf("AcknowledgeCalls = %v, want the notice on a terminal session", ui.AcknowledgeCalls)
+	if len(ui.AcknowledgeCalls) != 0 {
+		t.Fatalf("AcknowledgeCalls = %v, want none; the notice is deferred", ui.AcknowledgeCalls)
 	}
 }
 
-func TestOfferShowsNoticePendingNothingToCopy(t *testing.T) {
+func TestOfferDoesNotShowNoticePendingNothingToCopy(t *testing.T) {
 	configpathstest.WithMockConfigPaths(t)
 	legacy := installLegacyHome(t)
 	addSandboxDir(t, legacy, naming.LegacyVMPrefix+"proj") // artifacts present, no volumes to copy
@@ -974,8 +974,8 @@ func TestOfferShowsNoticePendingNothingToCopy(t *testing.T) {
 	if err := Offer(context.Background(), &msbtest.MockMsbClient{}, ui); err != nil {
 		t.Fatalf("Offer() error = %v", err)
 	}
-	if len(ui.AcknowledgeCalls) != 1 {
-		t.Fatalf("AcknowledgeCalls = %v, want the notice", ui.AcknowledgeCalls)
+	if len(ui.AcknowledgeCalls) != 0 {
+		t.Fatalf("AcknowledgeCalls = %v, want none; the notice is deferred", ui.AcknowledgeCalls)
 	}
 }
 
@@ -1049,6 +1049,7 @@ func TestOfferNoticeNamesUncopiedVolumes(t *testing.T) {
 	if err := Offer(context.Background(), client, ui); err != nil {
 		t.Fatalf("Offer() error = %v", err)
 	}
+	ShowNotice(ui)
 	if len(ui.AcknowledgeCalls) != 1 {
 		t.Fatalf("AcknowledgeCalls = %v, want the notice once", ui.AcknowledgeCalls)
 	}
@@ -1088,6 +1089,7 @@ func TestOfferAmbiguousCopyNoticeKeepsUnverifiedVolume(t *testing.T) {
 	if err := Offer(context.Background(), client, ui); err != nil {
 		t.Fatalf("Offer: %v", err)
 	}
+	ShowNotice(ui)
 	if len(ui.AcknowledgeCalls) != 1 {
 		t.Fatalf("AcknowledgeCalls = %v, want the notice once", ui.AcknowledgeCalls)
 	}
@@ -1121,6 +1123,7 @@ func TestOfferDismissSuppressesCommandsForUncopiedVolumes(t *testing.T) {
 	if err := Offer(context.Background(), &msbtest.MockMsbClient{}, ui); err != nil {
 		t.Fatalf("Offer: %v", err)
 	}
+	ShowNotice(ui)
 	if len(ui.AcknowledgeCalls) != 1 {
 		t.Fatalf("AcknowledgeCalls = %v, want the notice once", ui.AcknowledgeCalls)
 	}
@@ -1149,6 +1152,7 @@ func TestOfferTerminalSessionSuppressesCommandsForUncopiedVolumes(t *testing.T) 
 	if err := Offer(context.Background(), &msbtest.MockMsbClient{}, ui); err != nil {
 		t.Fatalf("Offer: %v", err)
 	}
+	ShowNotice(ui)
 	if len(ui.AcknowledgeCalls) != 1 {
 		t.Fatalf("AcknowledgeCalls = %v, want the notice once", ui.AcknowledgeCalls)
 	}

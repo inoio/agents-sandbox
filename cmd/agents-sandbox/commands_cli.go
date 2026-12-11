@@ -28,6 +28,7 @@ import (
 	"github.com/inoio/agents-sandbox/internal/sandbox/msb"
 	"github.com/inoio/agents-sandbox/internal/sandbox/options"
 	"github.com/inoio/agents-sandbox/internal/sandbox/pruning"
+	"github.com/inoio/agents-sandbox/internal/sandbox/runtimemigration"
 	"github.com/inoio/agents-sandbox/internal/sandbox/session"
 	"github.com/inoio/agents-sandbox/internal/sandbox/state"
 	sandbox "github.com/inoio/agents-sandbox/internal/sandbox/vm"
@@ -42,6 +43,10 @@ const minUsagePadding = 25
 // path invokes the prune without consuming the pruning package's process-wide
 // once (which other run tests in this binary may already have used).
 var autoPrune = pruning.AutoPrune
+
+// showRuntimeNotice is the deferred legacy-runtime notice seam: a variable so a
+// cmd test can assert the post-session call without reading root state.
+var showRuntimeNotice = runtimemigration.ShowNotice
 
 // pruneLearnArtefacts is the learn-artefact sweep seam: a variable so a test can
 // assert the startup stage sweeps abandoned observation artefacts without
@@ -241,6 +246,9 @@ func runFunc(ui termio.UI) func(cmd *cobra.Command, args []string) error {
 		runErr := sessionRun(ctx, opts, mode, ui)
 		if !mode.Previews() {
 			group.Drain()
+			if group.Started() {
+				showRuntimeNotice(ui)
+			}
 		}
 		return runErr
 	}
@@ -564,6 +572,9 @@ func buildShellCmd(ui termio.UI) *cobra.Command {
 			runErr := session.Shell(ctx, opts, mode, ui)
 			if !mode.Previews() {
 				group.Drain()
+				if group.Started() {
+					showRuntimeNotice(ui)
+				}
 			}
 			return runErr
 		},
