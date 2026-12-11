@@ -135,13 +135,19 @@ jobs:
       - name: Check fragments
         env:
           PR_NUMBER: ${{ github.event.pull_request.number }}
+          # Dependabot cannot author a changelog fragment; the checker exempts
+          # its pull requests from the presence rule but keeps the shape rule.
+          PR_AUTHOR: ${{ github.event.pull_request.user.login }}
         run: |
           set -euo pipefail
+          args=(--changed /tmp/changed.txt)
           if [ -n "${PR_NUMBER:-}" ]; then
-            ci/check-changelog.sh . --changed /tmp/changed.txt --pr "$PR_NUMBER"
-          else
-            ci/check-changelog.sh . --changed /tmp/changed.txt
+            args+=(--pr "$PR_NUMBER")
           fi
+          if [ -n "${PR_AUTHOR:-}" ]; then
+            args+=(--author "$PR_AUTHOR")
+          fi
+          ci/check-changelog.sh . "${args[@]}"
       - name: Test the fragment checker
         run: make changelog-check-test
 

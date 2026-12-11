@@ -14,12 +14,16 @@
 #   changeset only deleted does not count). The code rule mirrors
 #   .github/workflows/ci.yml's `changes` job, except that a test-only changeset
 #   (`*_test.go`) needs none; keep the exempt prefix set in sync with the
-#   `changes` job.
+#   `changes` job. A dependency-bot changeset (Dependabot) is exempt: it cannot
+#   author the fragment the rule asks for, and its manifest/workflow bumps still
+#   pass the shape rule.
 #
-# Usage: ci/check-changelog.sh [ROOT] [--changed FILE] [--pr NUMBER]
+# Usage: ci/check-changelog.sh [ROOT] [--changed FILE] [--pr NUMBER] [--author LOGIN]
 #   ROOT defaults to the repository root; the test harness passes a fixture root.
 #   --pr NUMBER, with --changed, also requires each added fragment's slug to be
 #   the pull-request number (CI passes it for pull_request events).
+#   --author LOGIN, with --changed, exempts a dependency-bot pull request from
+#   the presence rule (CI passes the pull request's author).
 #
 # Exit status is non-zero when any violation is found.
 
@@ -28,6 +32,7 @@ set -euo pipefail
 ROOT=""
 CHANGED_FILE=""
 PR_NUMBER=""
+PR_AUTHOR=""
 while [[ $# -gt 0 ]]; do
   case "$1" in
     --changed)
@@ -36,6 +41,10 @@ while [[ $# -gt 0 ]]; do
       ;;
     --pr)
       PR_NUMBER="$2"
+      shift 2
+      ;;
+    --author)
+      PR_AUTHOR="$2"
       shift 2
       ;;
     *)
@@ -81,8 +90,21 @@ check_shape
 # (.agents-sandbox), IDE project config (.idea), any *.md, and .gitignore); on
 # top of that a test-only changeset needs no fragment, so `*_test.go` is exempt
 # too.
+# A dependency bot's pull request bumps manifests and workflow pins; it cannot
+# author the fragment the presence rule asks for. The shape rule still applies to
+# any fragment such a pull request does add.
+is_dependency_bot() {
+  case "$1" in
+    "dependabot[bot]" | app/dependabot) return 0 ;;
+  esac
+  return 1
+}
+
 check_presence() {
   local line base code=0 fragment=0
+  if [[ -n "$PR_AUTHOR" ]] && is_dependency_bot "$PR_AUTHOR"; then
+    return 0
+  fi
   while IFS= read -r line; do
     [[ -n "$line" ]] || continue
     if [[ ! "$line" =~ ^(docs/|\.operator-shared/|Formula/|\.github/ISSUE_TEMPLATE/|\.agents-sandbox/|\.idea/) ]] \
