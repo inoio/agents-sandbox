@@ -130,7 +130,7 @@ fi
 if [ -z "${GO_VERSION:-}" ]; then
   GO_VERSION="$(tr -d '[:space:]' < "$repo_root/.go-version" 2>/dev/null || true)"
   [ -n "$GO_VERSION" ] || GO_VERSION="$(sed -n 's/^go \([0-9][0-9.]*\).*/\1/p' "$repo_root/go.mod" 2>/dev/null | head -1 || true)"
-  [ -n "$GO_VERSION" ] || GO_VERSION="1.27.4"
+  [ -n "$GO_VERSION" ] || GO_VERSION="1.27.5"
 fi
 
 if [ -z "${GOLANGCI_LINT_VERSION:-}" ]; then
@@ -139,7 +139,7 @@ fi
 
 if [ -z "${GH_VERSION:-}" ]; then
   GH_VERSION="$(sed -n 's/^ARG GH_VERSION=//p' "$repo_root/.agents-sandbox/Dockerfile" 2>/dev/null | head -1 | tr -d '[:space:]' || true)"
-  [ -n "$GH_VERSION" ] || GH_VERSION="2.106.1"
+  [ -n "$GH_VERSION" ] || GH_VERSION="2.107.0"
 fi
 
 case "$(uname -m)" in

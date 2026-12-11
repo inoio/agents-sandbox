@@ -78,7 +78,7 @@ RUN apt-get update \
 
 # ---- go: the Go toolchain and the tools it installs ----
 FROM fetch AS go
-ARG GO_VERSION=1.27.4
+ARG GO_VERSION=1.27.5
 # Go & linter
 ENV PATH="/usr/local/go/bin:$PATH"
 # GOBIN (where `go install` drops tools) lives under the home volume, so put it on
@@ -88,13 +88,13 @@ ENV PATH="/usr/local/go/bin:$PATH"
 ENV PATH="/home/dev/go/bin:${PATH}"
 RUN if [ "$(uname -m)" = aarch64 ]; then GOARCH=arm64; else GOARCH=amd64; fi && \
     curl -fsSL "https://go.dev/dl/go${GO_VERSION}.linux-${GOARCH}.tar.gz" | tar -C /usr/local -xzf -
-ARG GOLANGCI_LINT_VERSION=2.15.0
+ARG GOLANGCI_LINT_VERSION=2.16.0
 RUN curl -sSfL https://golangci-lint.run/install.sh | sh -s -- -b /usr/local/bin v${GOLANGCI_LINT_VERSION}
 ARG GOTESTSUM_VERSION=1.13.0
 # gotestsum: emits JUnit XML (junit.xml) for Codecov Test Analytics alongside coverage.
 RUN GOBIN=/usr/local/bin go install gotest.tools/gotestsum@v${GOTESTSUM_VERSION}
-ARG GOPLS_VERSION=0.24.0
-ARG XTOOLS_VERSION=0.53.0
+ARG GOPLS_VERSION=0.25.0
+ARG XTOOLS_VERSION=0.54.0
 # gopls: type-checked navigation/refactor (definition, references, rename, symbols,
 # call hierarchy). goimports: add/remove imports across a package move. deadcode: the
 # same x/tools pinned by the `make deadcode` gate (DEADCODE_VERSION), prebuilt so the
@@ -103,8 +103,8 @@ RUN GOBIN=/usr/local/bin go install golang.org/x/tools/gopls@v${GOPLS_VERSION}
 RUN GOBIN=/usr/local/bin go install \
     golang.org/x/tools/cmd/goimports@v${XTOOLS_VERSION} \
     golang.org/x/tools/cmd/deadcode@v${XTOOLS_VERSION}
-ARG GOVULNCHECK_VERSION=1.10.0
-ARG GOMUTANTS_VERSION=0.7.4
+ARG GOVULNCHECK_VERSION=1.11.0
+ARG GOMUTANTS_VERSION=0.7.5
 # govulncheck: the `make vulncheck` scanner (part of `make verify`), and
 # gomutants: the on-demand `make mutation` tool. Both follow the deadcode
 # rationale - prebuilt so the target reuses the module cache instead of
@@ -170,7 +170,7 @@ FROM fetch AS extras
 #   gh auth setup-git
 # fi
 # ```
-ARG GH_VERSION=2.106.1
+ARG GH_VERSION=2.107.0
 RUN curl -fsSL "https://github.com/cli/cli/releases/download/v${GH_VERSION}/gh_${GH_VERSION}_linux_$(dpkg --print-architecture).deb" -o /tmp/gh.deb \
  && dpkg-deb -x /tmp/gh.deb /opt/gh \
  && rm -f /tmp/gh.deb

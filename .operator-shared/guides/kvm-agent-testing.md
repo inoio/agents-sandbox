@@ -59,7 +59,7 @@ opencode2 --version      # the agent (also reachable as `opencode`)
 tmux -V
 gh --version             # the GitHub CLI, signed in by `kvm-agent-up` from GITHUB_PAT
 shellcheck --version
-golangci-lint version    # matches the Makefile pin (2.15.0)
+golangci-lint version    # matches the Makefile pin (2.16.0)
 exit
 ```
 

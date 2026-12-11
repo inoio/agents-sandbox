@@ -8,7 +8,7 @@ ZIG_TARGET ?=
 PLANTUML ?= plantuml
 # keep in sync with versions in .agents-sandbox/Dockerfile
 GO_VERSION = $(shell cat .go-version)
-GOLANGCI_LINT_VERSION = 2.15.0
+GOLANGCI_LINT_VERSION = 2.16.0
 ZIG_VERSION ?= 0.17.1
 # zig's install root (the dir holding lib/libc/...), following a symlink to the binary so
 # it resolves whether zig is reached via ~/.local/bin or the ~/.local/zig install-root
@@ -20,10 +20,10 @@ ZIG_ROOT = $(shell f="$$(command -v zig)"; [ -n "$$f" ] || exit 0; cd "$$(dirnam
 # the recipe tell the managed zig apart from one PATH resolves to elsewhere.
 ZIG_MANAGED_ROOT = $(shell cd "$$HOME/.local/zig" 2>/dev/null && pwd -P)
 GOTESTSUM_VERSION = 1.13.0
-GOVULNCHECK_VERSION = v1.10.0
+GOVULNCHECK_VERSION = v1.11.0
 ACTIONLINT_VERSION = v1.7.12
-GOMUTANTS_VERSION = v0.7.4
-DEADCODE_VERSION = v0.53.0
+GOMUTANTS_VERSION = v0.7.5
+DEADCODE_VERSION = v0.54.0
 # Per-binary cap for the unit suite: a wedged test panics with a stack dump
 # instead of blocking for go test's default 10m. Override for a slow machine.
 TEST_TIMEOUT ?= 5m
