@@ -351,7 +351,8 @@ Twelve core-session harnesses joined with an adapter each and no harness branch 
   to embedded mode), a dummy `auth.json` past its sign-in screen; `exec_command` with a quoted shell line;
   `resume --last`; its title is a tool-less main-model request. Its logins are the login journey's (below).
 - **pi:** a `models.json` provider through `home:`, `--model stub/stub`, `write` with `path`, `--continue`.
-  Its screen is up before its startup ends, and a prompt submitted then gets "Startup is still in progress"
+  A `settings.json` seed sets `radiusIntroShown`, so pi 1.9.1's one-time full-screen Pi → Radius intro does not
+  take the keyboard on a fresh home and hide the stub's reply. Its screen is up before its startup ends, and a prompt submitted then gets "Startup is still in progress"
   with the text kept; `Drive.StartupBusyMarker` makes the prompt step press Enter again while the notice
   shows and no turn arrived, ending on a turn at the stub or a screen quiet for a few scaled rechecks. Its MCP
   OAuth server is in the user-level `mcp.json` and signs in through `pi mcp login`.

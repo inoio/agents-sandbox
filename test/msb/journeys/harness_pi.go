@@ -14,9 +14,28 @@ const (
 const (
 	piModelsPath        = ".pi/agent/models.json"
 	ohMyPiModelsPath    = ".omp/agent/models.yml"
+	piSettingsPath      = ".pi/agent/settings.json"
 	piMCPConfigPath     = ".pi/agent/mcp.json"
 	ohMyPiMCPConfigPath = ".omp/agent/mcp.json"
 )
+
+// piSettingsDocument marks pi's one-time Pi → Radius intro as already shown.
+// pi 1.9.1 plays the intro full-screen on a fresh home and keeps the keyboard
+// until it ends, so an unmarked journey home never reaches the stub's reply.
+const piSettingsDocument = `{"radiusIntroShown": true}`
+
+// piHarness is the pi adapter plus the startup setting a journey needs. The
+// intro is pi's own; oh-my-pi does not receive this file.
+func piHarness() Harness {
+	harness := piFamilyHarness(piModelsPath)
+	models := harness.Stub.HomeFiles
+	harness.Stub.HomeFiles = func(addr string) map[string]string {
+		files := models(addr)
+		files[piSettingsPath] = piSettingsDocument
+		return files
+	}
+	return harness
+}
 
 // ohMyPiSetupSnippet is the launcher snippet oh-my-pi's journey settings go in;
 // the launcher merges config*.yml snippets into its config.yml.
