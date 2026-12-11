@@ -235,6 +235,7 @@ func runFunc(ui termio.UI) func(cmd *cobra.Command, args []string) error {
 		if err != nil || exit {
 			return err
 		}
+		continueUnfinishedLearning(ctx, ui, &opts, mode)
 		offerFirstRunMenu(ui, &opts, mode)
 		group := maintenance.New(ui)
 		registerStartupMaintenance(group, cmd, mode, opts)
@@ -251,6 +252,34 @@ func runFunc(ui termio.UI) func(cmd *cobra.Command, args []string) error {
 			}
 		}
 		return runErr
+	}
+}
+
+// offerUnfinishedLearn is the unfinished-learning-session seam: a variable so
+// a cmd test can assert the run path asks and applies the answer without a
+// recorded session.
+var offerUnfinishedLearn = learn.OfferUnfinished
+
+// continueUnfinishedLearning handles this checkout's and agent's unfinished
+// learning session before the first-run menu, and turns the run into a learning
+// run when the user continues it, so the first-run menu then stays quiet. It
+// runs under the first-run menu's conditions (see offerFirstRunMenu) and only
+// with learn mode enabled. An unresolvable identity skips it: the run then fails
+// later with the real error.
+func continueUnfinishedLearning(ctx context.Context, ui termio.UI, opts *options.RunOptions, mode options.Mode) {
+	if !opts.LearnModeEnabled || mode.SkipsVM() || opts.ServeOnly {
+		return
+	}
+	identity, err := git.ResolveIdentity(".")
+	if err != nil {
+		return
+	}
+	// Only the checkout slug: whether a legacy slug's state is this checkout's
+	// to adopt is decided in prepare, against the runtime. A pre-migration
+	// session is offered on the run after its adoption moved it here.
+	key := state.Key{Slug: identity.CheckoutSlug, Agent: opts.Agent}
+	if offerUnfinishedLearn(ctx, ui, key, opts.Learn) {
+		opts.Learn = true
 	}
 }
 

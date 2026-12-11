@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"os"
 	"path/filepath"
 	"reflect"
 	"slices"
@@ -11,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/inoio/agents-sandbox/internal/atomicwrite"
 	"github.com/inoio/agents-sandbox/internal/configpaths/configpathstest"
 	"github.com/inoio/agents-sandbox/internal/sandbox/analyser"
 	"github.com/inoio/agents-sandbox/internal/sandbox/channel"
@@ -281,5 +283,222 @@ func TestCaptureBaselineRecordFailure(t *testing.T) {
 	if _, err := run.CaptureBaseline(context.Background(), k, "opencode"); err == nil ||
 		!strings.Contains(err.Error(), "record boom") {
 		t.Fatalf("CaptureBaseline error = %v, want the record failure", err)
+	}
+	release, err := ClaimSession(k)
+	if err != nil {
+		t.Fatalf("ClaimSession after the failed baseline = %v, want the session given up", err)
+	}
+	release()
+}
+
+// TestCaptureBaselineKeepsTheReplacedCaptureWhenRecordingFails pins that a
+// saved capture is deleted only once the new record no longer names it.
+func TestCaptureBaselineKeepsTheReplacedCaptureWhenRecordingFails(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	k := state.Key{Slug: "proj", Agent: "opencode"}
+	seedHomeVolume(t, k, "vol-1")
+	stubLearnReadback(t, "/home/vol", readback.Manifest{})
+	capture := filepath.Join(t.TempDir(), "capture.json")
+	if err := os.WriteFile(capture, []byte("{}"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	//exhaustruct:ignore // a saved session against the current home
+	recordOrphanedSession(t, k, state.LearnSession{HomeVolume: "vol-1", ArtefactPath: capture})
+	orig := recordLearnSession
+	recordLearnSession = func(state.Key, state.LearnSession) error { return errors.New("record boom") }
+	t.Cleanup(func() { recordLearnSession = orig })
+
+	run := Passive(network.Policy{})
+	if _, err := run.CaptureBaseline(context.Background(), k, "opencode"); err == nil {
+		t.Fatal("CaptureBaseline succeeded, want the record failure")
+	}
+
+	if _, err := os.Stat(capture); err != nil {
+		t.Errorf("the capture the old record names was deleted: %v", err)
+	}
+}
+
+// TestCaptureBaselineContinuesAnUnfinishedSession pins that a learning run
+// over an orphaned session whose observation was lost keeps that session's
+// start and baseline, so its after-run covers the home changes of both.
+func TestCaptureBaselineContinuesAnUnfinishedSession(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	k := state.Key{Slug: "proj", Agent: "claude-code"}
+	seedHomeVolume(t, k, "vol-1")
+	stubLearnReadback(t, "/home/vol", readback.Manifest{Entries: []readback.ManifestEntry{{Key: "now", Hash: "n"}}})
+	startedAt := time.Date(2026, 12, 11, 16, 30, 0, 0, time.UTC)
+	baseline := []state.LearnManifestEntry{{Key: "then", Hash: "t"}}
+	recordOrphanedSession(t, k, state.LearnSession{StartedAt: startedAt, HomeVolume: "vol-1", Baseline: baseline})
+
+	run := Passive(network.Policy{})
+	t.Cleanup(run.Close)
+	if _, err := run.CaptureBaseline(context.Background(), k, "claude-code"); err != nil {
+		t.Fatalf("CaptureBaseline: %v", err)
+	}
+
+	recorded, _, _ := ReadSession(k)
+	if !recorded.StartedAt.Equal(startedAt) || len(recorded.Baseline) != 1 || recorded.Baseline[0].Key != "then" {
+		t.Errorf("record = %+v, want the unfinished session's start and baseline", recorded)
+	}
+	if len(run.baseline.Entries) != 1 || run.baseline.Entries[0].Key != "then" {
+		t.Errorf("run baseline = %+v, want the unfinished session's", run.baseline)
+	}
+	if from, continued := run.ContinuedFrom(); !continued || !from.Equal(startedAt) {
+		t.Errorf("ContinuedFrom = %v, %v; want %v, true", from, continued, startedAt)
+	}
+}
+
+// TestCaptureBaselineStartsAfreshOverAnUnusableSession pins that a learning
+// run does not continue a session it cannot extend: one taken against a home
+// volume since recreated, or one whose observation was saved for review, which
+// it replaces and whose capture it deletes.
+func TestCaptureBaselineStartsAfreshOverAnUnusableSession(t *testing.T) {
+	for _, tc := range []struct {
+		name          string
+		recordVolume  string
+		savedCapture  bool
+		captureRemove bool
+	}{
+		{"home volume recreated", "vol-0", false, false},
+		{"observation saved", "vol-1", true, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			configpathstest.WithMockConfigPaths(t)
+			k := state.Key{Slug: "proj", Agent: "claude-code"}
+			seedHomeVolume(t, k, "vol-1")
+			stubLearnReadback(
+				t,
+				"/home/vol",
+				readback.Manifest{Entries: []readback.ManifestEntry{{Key: "now", Hash: "n"}}},
+			)
+			//exhaustruct:ignore // only the fields the decision reads
+			record := state.LearnSession{
+				StartedAt:  time.Date(2026, 12, 11, 16, 30, 0, 0, time.UTC),
+				HomeVolume: tc.recordVolume,
+				Baseline:   []state.LearnManifestEntry{{Key: "then", Hash: "t"}},
+			}
+			if tc.savedCapture {
+				record.ArtefactPath = filepath.Join(t.TempDir(), "capture.json")
+				if err := os.WriteFile(record.ArtefactPath, []byte("{}"), 0o600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			recordOrphanedSession(t, k, record)
+
+			run := Passive(network.Policy{})
+			t.Cleanup(run.Close)
+			if _, err := run.CaptureBaseline(context.Background(), k, "claude-code"); err != nil {
+				t.Fatalf("CaptureBaseline: %v", err)
+			}
+
+			if _, continued := run.ContinuedFrom(); continued {
+				t.Error("ContinuedFrom reports a continuation for a fresh session")
+			}
+			recorded, _, _ := ReadSession(k)
+			if len(recorded.Baseline) != 1 || recorded.Baseline[0].Key != "now" {
+				t.Errorf("record baseline = %+v, want a fresh one", recorded.Baseline)
+			}
+			var wantReplacedAt time.Time
+			if tc.captureRemove {
+				wantReplacedAt = record.StartedAt
+			}
+			replacedAt, replaced := run.ReplacedSavedSession()
+			if replaced != tc.captureRemove || !replacedAt.Equal(wantReplacedAt) {
+				t.Errorf(
+					"ReplacedSavedSession = %v, %v; want %v, %v",
+					replacedAt,
+					replaced,
+					wantReplacedAt,
+					tc.captureRemove,
+				)
+			}
+			if tc.captureRemove {
+				if _, err := os.Stat(record.ArtefactPath); !os.IsNotExist(err) {
+					t.Errorf("the replaced capture still exists: %v", err)
+				}
+			}
+		})
+	}
+}
+
+// stopCountingObserver counts Stop calls.
+type stopCountingObserver struct {
+	fixedObserver
+
+	stops *int
+}
+
+func (o stopCountingObserver) Stop() channel.Observation {
+	*o.stops++
+	return channel.Observation{}
+}
+
+// TestCloseStopsTheChannel pins that Close stops the observation channel, so
+// a run that ends before its after-run does not leave the proxy running.
+func TestCloseStopsTheChannel(t *testing.T) {
+	stops := 0
+	run := &Run{observer: stopCountingObserver{stops: &stops}}
+
+	run.Close()
+
+	if stops != 1 {
+		t.Errorf("Stop calls = %d, want 1", stops)
+	}
+}
+
+// TestCaptureBaselineForgetsTheContinuationWhenRecordingFails pins that a run
+// whose record could not be written does not report a continuation.
+func TestCaptureBaselineForgetsTheContinuationWhenRecordingFails(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	k := state.Key{Slug: "proj", Agent: "opencode"}
+	seedHomeVolume(t, k, "vol-1")
+	stubLearnReadback(t, "/home/vol", readback.Manifest{})
+	recordOrphanedSession(t, k, state.LearnSession{
+		StartedAt: time.Date(2026, 12, 11, 16, 30, 0, 0, time.UTC), HomeVolume: "vol-1",
+		Baseline: []state.LearnManifestEntry{{Key: "f", Hash: "old"}},
+	})
+	orig := recordLearnSession
+	recordLearnSession = func(state.Key, state.LearnSession) error { return errors.New("record boom") }
+	t.Cleanup(func() { recordLearnSession = orig })
+
+	run := Passive(network.Policy{})
+	if _, err := run.CaptureBaseline(context.Background(), k, "opencode"); err == nil {
+		t.Fatal("CaptureBaseline succeeded, want the record failure")
+	}
+
+	if _, continued := run.ContinuedFrom(); continued {
+		t.Error("ContinuedFrom reports a continuation the run never recorded")
+	}
+}
+
+// TestCaptureBaselineKeepsAnInstalledRecord pins that a record write that
+// installed the record and failed only to make it durable counts as recorded:
+// the run keeps owning the session and its after-run updates the record.
+func TestCaptureBaselineKeepsAnInstalledRecord(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	withoutClaimPatience(t)
+	k := state.Key{Slug: "proj", Agent: "opencode"}
+	seedHomeVolume(t, k, "vol-1")
+	stubLearnReadback(t, "/home/vol", readback.Manifest{})
+	orig := recordLearnSession
+	recordLearnSession = func(key state.Key, record state.LearnSession) error {
+		if err := orig(key, record); err != nil {
+			return err
+		}
+		return fmt.Errorf("sync state dir: %w", atomicwrite.ErrInstalled)
+	}
+	t.Cleanup(func() { recordLearnSession = orig })
+
+	run := Passive(network.Policy{})
+	t.Cleanup(run.Close)
+	if _, err := run.CaptureBaseline(context.Background(), k, "opencode"); err != nil {
+		t.Fatalf("CaptureBaseline = %v, want the installed record accepted", err)
+	}
+
+	if !run.sessionRecorded {
+		t.Error("the run does not count the installed record as its own")
+	}
+	if _, err := ClaimSession(k); !errors.Is(err, ErrSessionOwned) {
+		t.Errorf("ClaimSession = %v, want the run to keep owning the session", err)
 	}
 }

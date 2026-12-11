@@ -107,6 +107,9 @@ type learnSession interface {
 	Passive() bool
 	SetCredentials([]msb.SecretEntry)
 	Stop() channel.Observation
+	Close()
+	ContinuedFrom() (time.Time, bool)
+	ReplacedSavedSession() (time.Time, bool)
 	CaptureBaseline(ctx context.Context, k state.Key, agentName string) (string, error)
 	Finish(ctx context.Context, in learn.FinishInput) error
 	PreserveForReplay(ui termio.Logger) error
@@ -333,7 +336,7 @@ func Run(ctx context.Context, opts options.RunOptions, mode options.Mode, ui ter
 	var learnRun learnSession
 	if opts.Learn {
 		learnRun = beginLearn(base, ui)
-		defer learnRun.Stop()
+		defer learnRun.Close()
 		opts.Network = learnRun.Overlay()
 		opts.SecretsLoaded = learnRun.SetCredentials
 	}
@@ -369,6 +372,7 @@ func Run(ctx context.Context, opts options.RunOptions, mode options.Mode, ui ter
 			ui.Warnf("learn mode: capturing the session baseline failed: %v", err)
 		} else {
 			learnHome = home
+			reportTakenOverSession(learnRun, k.Agent, ui)
 		}
 	}
 
@@ -839,4 +843,22 @@ func startDeferredMaintenance(ctx context.Context, opts options.RunOptions) {
 	if opts.StartMaintenance != nil {
 		opts.StartMaintenance(ctx)
 	}
+}
+
+// reportTakenOverSession says what the learning run's baseline did to the
+// session it found, at the point it did it: whether it continued an unfinished
+// session or replaced one saved for review. Deciding at the question instead
+// would miss a session another launcher consumed or saved in between.
+func reportTakenOverSession(learnRun learnSession, agentName string, ui termio.UI) {
+	if replaced, ok := learnRun.ReplacedSavedSession(); ok {
+		ui.Warnf("learn mode: this learning session replaced the %s session from %s that was saved for review.",
+			agentName, learn.StartedLabel(replaced))
+	}
+	startedAt, continued := learnRun.ContinuedFrom()
+	if !continued {
+		return
+	}
+	ui.Infof("learn mode: continuing the unfinished %s learning session from %s; its network observation was lost, "+
+		"so this run observes the network afresh and its after-run also covers the earlier home changes.",
+		agentName, learn.StartedLabel(startedAt))
 }

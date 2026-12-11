@@ -395,6 +395,21 @@ func runConfigLearn(cmd *cobra.Command, ui termio.UI) error {
 	}
 	key := state.Key{Slug: identity.CheckoutSlug, Agent: agentName}
 
+	// Owning the session before reading it, and for the whole review, keeps a
+	// learning run from changing the record under the review or recording a
+	// session this review would then clear.
+	release, err := learn.ClaimSession(key)
+	if errors.Is(err, learn.ErrSessionOwned) {
+		ui.Infof(
+			"The %s learning session is still running in another launcher; its after-run reviews it when it ends.",
+			agentName,
+		)
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	defer release()
 	record, ok, err := learnReadSession(key)
 	if err != nil {
 		return err
@@ -420,13 +435,9 @@ func runConfigLearn(cmd *cobra.Command, ui termio.UI) error {
 		return err
 	}
 
-	//exhaustruct:ignore // a session with no saved artefact has an empty observation
-	observation := channel.Observation{}
-	if record.ArtefactPath != "" {
-		observation, err = channel.Load(record.ArtefactPath)
-		if err != nil {
-			return err
-		}
+	observation, err := loadRecordedObservation(ui, record, agentName)
+	if err != nil {
+		return err
 	}
 	learn.PrintProxyDiagnostics(ui, observation)
 
@@ -444,7 +455,7 @@ func runConfigLearn(cmd *cobra.Command, ui termio.UI) error {
 		Agent:        agentName,
 		Paths:        configpaths.Get(),
 		Home:         home,
-		Baseline:     manifestFromState(record.Baseline),
+		Baseline:     learn.ManifestFromState(record.Baseline),
 		Observation:  observation,
 		Current:      current,
 	}
@@ -452,8 +463,7 @@ func runConfigLearn(cmd *cobra.Command, ui termio.UI) error {
 	if err != nil {
 		return err
 	}
-	learn.PrintReported(ui, summary.Results)
-	learn.PrintUndetermined(ui, summary.Undetermined)
+	printReview(ui, summary)
 	// The replay is the after-run for a dead process: consume the record and its
 	// capture, so a second run does not re-prompt.
 	if clearErr := learnClearSession(key); clearErr != nil {
@@ -467,23 +477,28 @@ func runConfigLearn(cmd *cobra.Command, ui termio.UI) error {
 	return nil
 }
 
-// manifestFromState rebuilds the read-back manifest from a recorded baseline, so
-// the replay reads the home back against the same entries the session started
-// with.
-func manifestFromState(entries []state.LearnManifestEntry) readback.Manifest {
-	if len(entries) == 0 {
-		return readback.Manifest{}
+// loadRecordedObservation loads the session's saved network observation. A
+// session whose launcher ended before saving it has none: that is said, with
+// the run that learns the network again, and the review covers the home only.
+func loadRecordedObservation(ui termio.UI, record state.LearnSession, agentName string) (channel.Observation, error) {
+	if record.ArtefactPath != "" {
+		return channel.Load(record.ArtefactPath)
 	}
-	manifest := readback.Manifest{Entries: make([]readback.ManifestEntry, 0, len(entries))}
-	for _, entry := range entries {
-		manifest.Entries = append(manifest.Entries, readback.ManifestEntry{
-			Key:     entry.Key,
-			Size:    entry.Size,
-			ModTime: entry.ModTime,
-			Hash:    entry.Hash,
-		})
+	ui.Infof("The session's network observation was not saved: its launcher ended before the after-run. "+
+		"Reviewing only the changes in the agent's home. To learn the network again, run:\n  %s",
+		learn.RelearnCommand(agentName))
+	//exhaustruct:ignore // a session with no saved artefact has an empty observation
+	return channel.Observation{}, nil
+}
+
+// printReview prints what the review left for the user, or that it found
+// nothing, so an empty review is not silent.
+func printReview(ui termio.UI, summary learn.Summary) {
+	learn.PrintReported(ui, summary.Results)
+	learn.PrintUndetermined(ui, summary.Undetermined)
+	if len(summary.Results) == 0 && len(summary.Undetermined) == 0 {
+		ui.Infof("The learning session found nothing to review.")
 	}
-	return manifest
 }
 
 // buildConfigHardenCmd returns the config harden subcommand: it audits the

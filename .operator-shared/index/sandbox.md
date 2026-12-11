@@ -65,8 +65,8 @@ read_if: Working in internal/sandbox (VM lifecycle, image building, docker/msb c
 
 ### `learn/` — Learn-mode invocation (`run --learn`, `config learn`, the after-run)
 
-- `run.go` (`Begin`/`Passive`/`Overlay`/`Stop`/`CaptureBaseline`: start the channel before prepare, apply its overlay, take the baseline manifest and record the session in `state.HomeState`), `analyse.go` (`Analysis`/`Findings`/`SecretValue`/`Analyse`/`Summary`: read the home back, derive the findings, apply), `prompt.go` (`Finish`/`FinishInput`, the Review and save / Save all / Not now exit prompt, the summary renderer), `prune.go` (`PruneArtefacts`, the 30-day artefact sweep at startup) — the invocation wiring `analyser`/`channel`/`readback` into the run lifecycle (`specs/onboarding/learn-mode/findings-and-apply.md` §After-run ownership).
-- `run_test.go`, `analyse_test.go`, `prompt_test.go`, `prune_test.go`, `main_test.go` — unit tests.
+- `run.go` (`Begin`/`Passive`/`Overlay`/`Stop`/`CaptureBaseline`: start the channel before prepare, apply its overlay, take the baseline manifest and record the session in `state.HomeState`), `analyse.go` (`Analysis`/`Findings`/`SecretValue`/`Analyse`/`Summary`: read the home back, derive the findings, apply), `prompt.go` (`Finish`/`FinishInput`, the Review and save / Save all / Not now exit prompt, the summary renderer), `prune.go` (`PruneArtefacts`, the 30-day artefact sweep at startup), `owner.go` (the `learn-owner.lock` flock every actor on a session holds: `ClaimSession`, `ErrSessionOwned`), `unfinished.go` (`OfferUnfinished`: the next-run offer to continue a session a crashed launcher left, `DiscardSession`, the `ReviewCommand`/`RelearnCommand` hints) — the invocation wiring `analyser`/`channel`/`readback` into the run lifecycle (`specs/onboarding/learn-mode/findings-and-apply.md` §After-run ownership).
+- `run_test.go`, `analyse_test.go`, `prompt_test.go`, `prune_test.go`, `owner_test.go`, `unfinished_test.go`, `main_test.go` — unit tests.
 
 ### `lifecycle/` — Run lifecycle vocabulary and trace
 

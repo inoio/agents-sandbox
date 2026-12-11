@@ -150,7 +150,7 @@
 
 - `specs/onboarding/`
   - Description: `onboarding.md` (the first-run contract) and the learn-mode hub `learn-mode.md` with subspecs `learn-mode/observation-channel.md`, `learn-mode/home-read-back.md`, `learn-mode/findings-and-apply.md`, and `learn-mode/config-transfer.md`.
-  - Read If: Working on `internal/firstrun` (the `Offer`/`Prompt` menu, `BuildFacts`, the UC4 `SeedFromHost`) or its `RootState` decision record, `provision-host-config`, `config harden`, first-run guidance, credential/auth handling, the doctor output/troubleshooting anchors, or the Get started docs; or on learn mode — the after-run analyser, a `run --learn`/`config learn` surface, a learned network policy or secret proposal, the observation channel, the home read-back, the strict config-transfer policy/credential identity, or the finding and applier contract.
+  - Read If: Working on `internal/firstrun` (the `Offer`/`Prompt` menu, `BuildFacts`, the UC4 `SeedFromHost`) or its `RootState` decision record, `provision-host-config`, `config harden`, first-run guidance, credential/auth handling, the doctor output/troubleshooting anchors, or the Get started docs; or on learn mode — the after-run analyser, a `run --learn`/`config learn` surface, a learned network policy or secret proposal, the observation channel, the home read-back, the strict config-transfer policy/credential identity, the finding and applier contract, or a learning session left behind by a crashed launcher (the owner lock, the offer to continue it).
 
 #### `specs/release/` - Release branching, assets, self-upgrade, darwin cross-build
 
