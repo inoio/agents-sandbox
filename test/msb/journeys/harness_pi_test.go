@@ -52,18 +52,18 @@ func TestPiModelsDocumentDeclaresTheStubProvider(t *testing.T) {
 // the intro owns the keyboard until it ends, so the prompt never reaches the
 // stub and quit keys never leave the TUI.
 func TestPiJourneyDisablesTheRadiusIntro(t *testing.T) {
-	config := Harnesses[piAgentName].Stub.HomeFiles("http://stub.test:1")
+	snippets := Harnesses[piAgentName].Stub.Snippets("http://stub.test:1")
 	var settings struct {
 		RadiusIntroShown bool `json:"radiusIntroShown"`
 	}
-	if err := json.Unmarshal([]byte(config[piSettingsPath]), &settings); err != nil {
-		t.Fatalf("pi settings = %q: %v", config[piSettingsPath], err)
+	if err := json.Unmarshal([]byte(snippets[piSettingsSnippet]), &settings); err != nil {
+		t.Fatalf("pi settings snippet = %q: %v", snippets[piSettingsSnippet], err)
 	}
 	if !settings.RadiusIntroShown {
 		t.Error("pi settings must mark the Radius intro shown; the intro otherwise blocks the TUI")
 	}
-	if _, ok := Harnesses[ohMyPiAgentName].Stub.HomeFiles("http://stub.test:1")[piSettingsPath]; ok {
-		t.Error("oh-my-pi must not receive pi's settings file")
+	if _, ok := Harnesses[ohMyPiAgentName].Stub.Snippets("http://stub.test:1")[piSettingsSnippet]; ok {
+		t.Error("oh-my-pi must not receive pi's settings snippet")
 	}
 }
 
