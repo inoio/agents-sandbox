@@ -148,7 +148,7 @@ func TestRunGroupPrunePropagatesError(t *testing.T) {
 	errBoom := errors.New("boom")
 
 	err := runGroupPrune(cmd, ui,
-		func(context.Context, pruning.PruneState, bool, termio.UI) (struct{}, error) {
+		func(context.Context, pruning.PruneState, bool, termio.Reporter) (struct{}, error) {
 			return struct{}{}, errBoom
 		},
 		func(struct{}, bool) {},

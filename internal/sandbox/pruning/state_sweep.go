@@ -39,7 +39,7 @@ var (
 // Every removal is guarded by the same locks the writers use. An error fails
 // the sweep closed (a corrupt state is never discarded); Prune joins the error
 // into its aggregate so the other phases still complete.
-func PruneStateArtifacts(ctx context.Context, ui termio.UI) (StateSweepReport, error) {
+func PruneStateArtifacts(ctx context.Context, ui termio.Reporter) (StateSweepReport, error) {
 	var report StateSweepReport
 	slugs, err := state.ProjectSlugs()
 	if err != nil {

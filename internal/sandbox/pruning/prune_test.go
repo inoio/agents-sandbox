@@ -625,7 +625,7 @@ func TestInvokePruneFunc(t *testing.T) {
 		ui := &termiotest.Mock{}
 		var gotState PruneState
 		got, err := InvokePruneFunc(context.Background(),
-			func(_ context.Context, state PruneState, _ bool, _ termio.UI) (int, error) {
+			func(_ context.Context, state PruneState, _ bool, _ termio.Reporter) (int, error) {
 				gotState = state
 				return 42, nil
 			},
@@ -651,7 +651,7 @@ func TestInvokePruneFunc(t *testing.T) {
 		ui := &termiotest.Mock{}
 		invoked := false
 		_, err := InvokePruneFunc(context.Background(),
-			func(context.Context, PruneState, bool, termio.UI) (int, error) {
+			func(context.Context, PruneState, bool, termio.Reporter) (int, error) {
 				invoked = true
 				return 0, nil
 			},
@@ -668,7 +668,7 @@ func TestInvokePruneFunc(t *testing.T) {
 		msbtest.WithMsbMock(t, &msbtest.MockMsbClient{})
 		ui := &termiotest.Mock{}
 		_, err := InvokePruneFunc(context.Background(),
-			func(context.Context, PruneState, bool, termio.UI) (int, error) {
+			func(context.Context, PruneState, bool, termio.Reporter) (int, error) {
 				return 0, errors.New("prune boom")
 			},
 			time.Hour, false, ui)

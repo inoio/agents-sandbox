@@ -31,7 +31,7 @@ func Prune(
 	ctx context.Context,
 	dclient docker.Client,
 	opts PruneOptions,
-	ui termio.UI,
+	ui termio.Reporter,
 ) (*StaleReport, error) {
 	pruneState, err := buildPruneState(ctx, opts.Age, opts.Retain...)
 	if err != nil {
@@ -79,7 +79,7 @@ func storageEntryErrors(report StorageReport) []error {
 	return errs
 }
 
-func RenderPruneSummary(ui termio.UI, report *StaleReport, dryRun bool) {
+func RenderPruneSummary(ui termio.Reporter, report *StaleReport, dryRun bool) {
 	if report == nil {
 		return
 	}
@@ -132,11 +132,11 @@ func InvokePruneFunc[R any](
 	pruneLambda func(context.Context,
 		PruneState,
 		bool,
-		termio.UI,
+		termio.Reporter,
 	) (R, error),
 	age time.Duration,
 	dryRun bool,
-	ui termio.UI,
+	ui termio.Reporter,
 ) (R, error) {
 	pruneState, err := buildPruneState(context, age)
 	if err != nil {

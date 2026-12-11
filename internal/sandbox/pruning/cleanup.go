@@ -26,7 +26,7 @@ func AutoPrune(
 	dclient docker.Client,
 	threshold time.Duration,
 	dryRun bool,
-	ui termio.UI,
+	ui termio.Reporter,
 	retain ...state.Key,
 ) {
 	if threshold == 0 {

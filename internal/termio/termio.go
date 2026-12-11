@@ -156,6 +156,18 @@ type Streams interface {
 	StdErr() io.Writer
 }
 
+// Reporter is the write-only surface a background maintenance task may use. A
+// task never receives the full UI, so it cannot prompt, spin, or write to the
+// terminal it cannot see.
+type Reporter interface {
+	Out(msg string)
+	Outf(format string, args ...any)
+	Warn(msg string)
+	Warnf(format string, args ...any)
+	Verbose(msg string)
+	Verbosef(format string, args ...any)
+}
+
 // UI is the composition of every role interface. It is the type the
 // composition root holds; consumers should depend on the narrowest role they
 // use.
@@ -169,6 +181,7 @@ type UI interface {
 }
 
 var (
+	_ Reporter       = (*printer)(nil)
 	_ Logger         = (*printer)(nil)
 	_ Output         = (*printer)(nil)
 	_ Prompter       = (*printer)(nil)

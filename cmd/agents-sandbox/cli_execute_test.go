@@ -170,7 +170,7 @@ func TestRunShellInvokeStartupAutoPrune(t *testing.T) {
 			var called, gotDryRun bool
 			var gotRetainKeys []state.Key
 			original := autoPrune
-			autoPrune = func(_ context.Context, _ docker.Client, _ time.Duration, dryRun bool, _ termio.UI, retainKeys ...state.Key) {
+			autoPrune = func(_ context.Context, _ docker.Client, _ time.Duration, dryRun bool, _ termio.Reporter, retainKeys ...state.Key) {
 				called = true
 				gotDryRun = dryRun
 				gotRetainKeys = retainKeys

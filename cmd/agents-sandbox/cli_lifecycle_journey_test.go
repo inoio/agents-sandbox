@@ -178,7 +178,7 @@ func startJourney(
 func runRealStartupPrune(t *testing.T) {
 	t.Helper()
 	original := autoPrune
-	autoPrune = func(ctx context.Context, dclient docker.Client, age time.Duration, dryRun bool, ui termio.UI, retain ...state.Key) {
+	autoPrune = func(ctx context.Context, dclient docker.Client, age time.Duration, dryRun bool, ui termio.Reporter, retain ...state.Key) {
 		if _, err := pruning.Prune(ctx, dclient, pruning.PruneOptions{
 			Age:    age,
 			DryRun: dryRun,

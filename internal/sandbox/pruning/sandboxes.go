@@ -21,7 +21,7 @@ func PruneSandboxes(
 	ctx context.Context,
 	pruneState PruneState,
 	dryRun bool,
-	ui termio.UI,
+	ui termio.Reporter,
 ) (SandboxReport, error) {
 	report := SandboxReport{VMsPruned: 0, Details: nil}
 	handles := make([]msb.SandboxHandle, 0, len(pruneState.ToPrune)+len(pruneState.Tasks))

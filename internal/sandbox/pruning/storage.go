@@ -17,7 +17,7 @@ func PruneStorage(
 	ctx context.Context,
 	pruneState PruneState,
 	dryRun bool,
-	ui termio.Logger,
+	ui termio.Reporter,
 ) (StorageReport, error) {
 	report, err := msb.Get().PruneStorage(ctx, msb.PruneRequest{
 		DryRun:           dryRun,

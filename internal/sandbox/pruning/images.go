@@ -53,7 +53,7 @@ func PruneImages(
 	dclient docker.Client,
 	pruneState PruneState,
 	dryRun bool,
-	ui termio.UI,
+	ui termio.Reporter,
 ) (ImageReport, error) {
 	var report ImageReport
 	client := msb.Get()
@@ -120,7 +120,7 @@ func pruneDockerImages(
 	dclient docker.Client,
 	age time.Duration,
 	dryRun bool,
-	ui termio.Logger,
+	ui termio.Reporter,
 ) (int, []StaleEntry, error) {
 	listResult, err := dclient.ImageList(ctx, client.ImageListOptions{
 		Filters: client.Filters{}.Add("dangling", "true"),
