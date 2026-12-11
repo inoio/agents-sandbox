@@ -80,6 +80,25 @@ func TestApplyHomeKeepsAnExplicitSecretStore(t *testing.T) {
 	}
 }
 
+func TestApplyHomeWrapsSecretStoreSetenvError(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	testutil.UnsetEnv(t, "MSB_HOME")
+	testutil.UnsetEnv(t, "MSB_SECRET_STORE")
+	wantErr := errors.New("setenv boom")
+	orig := setenv
+	setenv = func(name, value string) error {
+		if name == secretStoreEnv {
+			return wantErr
+		}
+		return orig(name, value)
+	}
+	t.Cleanup(func() { setenv = orig })
+
+	if _, err := ApplyHome(); !errors.Is(err, wantErr) {
+		t.Fatalf("ApplyHome() error = %v, want %v", err, wantErr)
+	}
+}
+
 func TestApplyHomeWrapsUnsetenvError(t *testing.T) {
 	configpathstest.WithMockConfigPaths(t)
 	testutil.UnsetEnv(t, "MSB_HOME")
