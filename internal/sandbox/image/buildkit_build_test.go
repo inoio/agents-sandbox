@@ -862,6 +862,38 @@ func TestBuildKitWriteContextReportsDockerfileWriteFailure(t *testing.T) {
 	}
 }
 
+// TestBuildKitWriteContextCreatesDockerfilePrivateBeforeChmod pins that the
+// Dockerfile is created owner-only and only widened to dockerfileMode by the
+// explicit chmod, so the rendered Dockerfile never grants group or other access
+// between its write and its chmod. The umask is cleared so the create mode
+// reaches the filesystem unmasked. The test is not parallel because umask is
+// process-global.
+func TestBuildKitWriteContextCreatesDockerfilePrivateBeforeChmod(t *testing.T) {
+	previousUmask := syscall.Umask(0)
+	defer syscall.Umask(previousUmask)
+
+	// Only the Dockerfile's mode is captured; the later context-file chmods
+	// would otherwise overwrite it.
+	var preChmodMode os.FileMode
+	stubContextChmod(t, func(name string, mode os.FileMode) error {
+		if filepath.Base(name) == "Dockerfile" {
+			info, err := os.Stat(name)
+			if err != nil {
+				t.Fatalf("stat %s before chmod: %v", name, err)
+			}
+			preChmodMode = info.Mode().Perm()
+		}
+		return os.Chmod(name, mode)
+	})
+
+	if err := writeBuildKitContext(t.TempDir(), []byte("FROM scratch\n"), ""); err != nil {
+		t.Fatalf("writeBuildKitContext: %v", err)
+	}
+	if preChmodMode != 0o600 {
+		t.Errorf("Dockerfile mode before chmod = %o, want 600", preChmodMode)
+	}
+}
+
 // TestBuildKitWriteContextReportsDockerfileChmodFailure pins that a Dockerfile
 // chmod failure is reported and wraps the chmod error.
 func TestBuildKitWriteContextReportsDockerfileChmodFailure(t *testing.T) {
