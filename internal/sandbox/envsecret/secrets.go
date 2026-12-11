@@ -237,7 +237,7 @@ func decodeSecretSpecYAML(data []byte) (map[string]SecretSpec, error) {
 // alone.
 func safeYAMLDiagnostic(err error) string {
 	if loadErrors, ok := errors.AsType[*yaml.LoadErrors](err); ok {
-		diagnostics := make([]string, 0, len(loadErrors.Errors))
+		var diagnostics []string
 		for _, loadError := range loadErrors.Errors {
 			diagnostics = append(diagnostics, describeLoadError(loadError))
 		}

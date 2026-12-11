@@ -229,16 +229,30 @@ func TestLoadEnvAndSecretsKeepsSecretValuesOutOfTheParseError(t *testing.T) {
 	for _, tc := range []struct {
 		name, content, secret, want string
 	}{
-		{"wrong type", "API_KEY: sk-live-abcdef123\n", "sk-", "line 1, column 10: a value of the wrong type"},
+		{"wrong type", "API_KEY: sk-live-abcdef123\n", "sk-", "line 1, column 10: a value of the wrong type or a key defined twice"},
 		{"unknown alias", "API_KEY: {value: *secret123, host: api.example}\n", "secret123", "line 1, column 18: a broken anchor or alias"},
 		{"embedded backticks", "API_KEY:\n  value: [sk`live`x\n", "live", "line 3, column 1: a YAML syntax error"},
 		{"tab indentation", "API_KEY:\n\tvalue: sk-tabbed\n", "tabbed", "line 2, column 1: a YAML syntax error"},
 		{"repeated key", "API_KEY: {value: a}\nAPI_KEY: {value: b}\n", "API_KEY", "line 2, column 1: a value of the wrong type or a key defined twice"},
+		{
+			"control character without position",
+			"API_KEY:\n  value: \"\x1b[5;1Rsk-escaped\"\n",
+			"escaped",
+			"a character YAML does not allow, such as a pasted terminal escape sequence",
+		},
+		{
+			"several wrong types",
+			"API_KEY: sk-first\nOTHER_KEY: sk-second\n",
+			"sk-",
+			"line 1, column 10: a value of the wrong type or a key defined twice; " +
+				"line 2, column 12: a value of the wrong type or a key defined twice",
+		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			configpathstest.WithMockConfigPaths(t)
 			scopes := configpaths.ConfigScopes(configpaths.Get(), "")
-			testutil.WritePath(t, scopes[0].EnvSecretYAMLFile(), tc.content)
+			secretFile := scopes[0].EnvSecretYAMLFile()
+			testutil.WritePath(t, secretFile, tc.content)
 
 			ui := termiotest.NewTestMock(t)
 			_, err := LoadEnvAndSecrets(&ui, scopes, nil)
@@ -249,8 +263,8 @@ func TestLoadEnvAndSecretsKeepsSecretValuesOutOfTheParseError(t *testing.T) {
 			if strings.Contains(err.Error(), tc.secret) {
 				t.Errorf("error = %q, want no part of the file's content", err)
 			}
-			if !strings.Contains(err.Error(), tc.want) {
-				t.Errorf("error = %q, want %q", err, tc.want)
+			if want := secretFile + " contains invalid YAML: " + tc.want; err.Error() != want {
+				t.Errorf("error = %q, want %q", err, want)
 			}
 		})
 	}
