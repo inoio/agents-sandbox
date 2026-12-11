@@ -141,7 +141,7 @@ func TestExecutePreviewHomeErrorPropagates(t *testing.T) {
 
 func TestAutoPruneOutToVerboseRedirect(t *testing.T) {
 	ui := &termiotest.Mock{}
-	redirect := &autoPruneOutToVerboseRedirect{UI: ui}
+	redirect := &autoPruneOutToVerboseRedirect{Reporter: ui}
 
 	redirect.Out("plain message")
 	redirect.Outf("formatted %d", 42)

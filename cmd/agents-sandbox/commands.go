@@ -114,7 +114,7 @@ func buildMinimalRootFlagsCmd() *cobra.Command {
 }
 
 type autoPruneOutToVerboseRedirect struct {
-	termio.UI
+	termio.Reporter
 }
 
 func (v *autoPruneOutToVerboseRedirect) Out(msg string) {
