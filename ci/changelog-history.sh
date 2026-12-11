@@ -33,6 +33,14 @@ set -euo pipefail
 base="${1:?usage: ci/changelog-history.sh BASE HEAD}"
 head="${2:?usage: ci/changelog-history.sh BASE HEAD}"
 
+# Attribution walks commits reachable from HEAD but not BASE. That is the whole
+# changeset only when BASE is an ancestor of HEAD; a force-update's endpoint diff
+# also reflects the history it dropped, so print nothing and let the presence
+# rule run without the exemption.
+if ! git merge-base --is-ancestor "$base" "$head"; then
+  exit 0
+fi
+
 git log --no-merges --format='%x1e%an' --name-only --no-renames "${base}..${head}"
 
 # report_merge_edits SHA: print SHA's author and the paths its merge result

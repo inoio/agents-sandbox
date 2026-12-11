@@ -113,6 +113,28 @@ func TestChangelogHistory(t *testing.T) {
 		assertContains(t, "output", changelogOutput(result), "no changelog.d")
 	})
 
+	t.Run("force update gives no attribution", func(t *testing.T) {
+		t.Parallel()
+		repo := New(t)
+		repo.Write("go.mod", "base\n")
+		first := repo.Commit("base")
+		repo.Write("go.mod", "bumped\n")
+		bot := repo.CommitAs("dependabot[bot]", "49699333+dependabot[bot]@users.noreply.github.com", "Bump go.mod")
+
+		// Moving from the bot tip back to its parent is not a descendant
+		// update: the endpoint diff also drops the bot commit, so one-sided
+		// attribution must not exempt the path.
+		history := runChangelogHistory(t, repo, bot, first)
+		assertStatus(t, history, 0)
+		if strings.TrimSpace(history.Stdout) != "" {
+			t.Errorf("history attributed a non-descendant update:\n%s", history.Stdout)
+		}
+
+		result := changelogWithHistory(t, repo.Dir(), history.Stdout, "go.mod")
+		assertStatus(t, result, 1)
+		assertContains(t, "output", changelogOutput(result), "no changelog.d")
+	})
+
 	t.Run("rename lists both paths", func(t *testing.T) {
 		t.Parallel()
 		repo := New(t)

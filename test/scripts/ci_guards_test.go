@@ -483,6 +483,13 @@ func TestCIGuards(t *testing.T) {
 		ciGuardsExpect(t, f.root, 1, "keeps a partial history")
 	})
 
+	t.Run("changelog history without an ancestry check", func(t *testing.T) {
+		t.Parallel()
+		f := newCIGuardsFixture(t)
+		f.replace("ci/changelog-history.sh", "git merge-base --is-ancestor parent head\n", "")
+		ciGuardsExpect(t, f.root, 1, "must not attribute a force-update")
+	})
+
 	t.Run("changelog history dropping the author label", func(t *testing.T) {
 		t.Parallel()
 		f := newCIGuardsFixture(t)
@@ -1421,5 +1428,6 @@ set -euo pipefail
 base="$1"
 head="$2"
 git log --no-merges --format='%x1e%an' --name-only --no-renames "${base}..${head}"
+git merge-base --is-ancestor parent head
 git merge-tree --write-tree parent1 parent2
 `
