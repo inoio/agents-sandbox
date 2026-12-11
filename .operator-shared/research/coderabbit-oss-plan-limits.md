@@ -70,8 +70,8 @@ The observed caps line up with the plan named in each comment: the 8/hour values
 standard rate and Advanced's adaptive refill band, and every OSS-plan ("Pro Plus") comment found with the
 line reported 10/hour, at 37k and 61k stars. The samples compare different plans and repositories, so they
 do not establish an OSS star-to-cap mapping. The documented statement that the OSS PR rate varies with
-repository star count still stands. No OSS-plan repository below 37k stars was found with the line, so the
-lower half of the documented 1-10 band is unobservable from public comments.
+repository star count still stands. No OSS-plan sample reported anything below 10/hour, so the rest of the
+documented 1-10 band is unobservable from public comments.
 
 ## Practical answer
 
