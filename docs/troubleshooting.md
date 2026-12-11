@@ -308,6 +308,12 @@ For `env.secret.yaml`, values may contain `@` without issues. Ensure the entry d
 `allow_any_host_dangerous: true` — entries with no hosts definition are dropped with a warning. An empty `value` is
 valid and passed through unchanged.
 
+`<path>/env.secret.yaml contains invalid YAML` means that file cannot be parsed, and the run stops before it starts
+the VM. The error gives the kind of failure and, where the parser knows it, the line, but no content of the file, since
+that may be a secret.
+`a character YAML does not allow` usually means a terminal escape sequence reached a value when the key was pasted.
+Remove it, or write the file again, for example with an editor.
+
 ## Forbidden: Request blocked by network policy
 
 The VM's network policy does not allow the destination. An HTTP client to a resolved-but-denied destination receives a

@@ -7,6 +7,7 @@ import (
 	"github.com/inoio/agents-sandbox/internal/configpaths"
 	"github.com/inoio/agents-sandbox/internal/git"
 	"github.com/inoio/agents-sandbox/internal/sandbox/docker"
+	"github.com/inoio/agents-sandbox/internal/sandbox/envsecret"
 	"github.com/inoio/agents-sandbox/internal/sandbox/image"
 	"github.com/inoio/agents-sandbox/internal/sandbox/msb"
 	"github.com/inoio/agents-sandbox/internal/sandbox/options"
@@ -58,6 +59,10 @@ func PreviewSandbox(ctx context.Context, opts options.RunOptions, ui termio.Logg
 	}
 	// Resolve the process-wide factories once, at the entry point.
 	paths := configpaths.Get()
+	// The preview refuses a secret file a real run would refuse.
+	if err = envsecret.ValidateSecretFiles(configpaths.ConfigScopes(paths, opts.ConfigSlug)); err != nil {
+		return Preview{}, err
+	}
 	dclient := docker.Get()
 	client := msb.Get()
 	// Read-only adoption: apply=false so the preview never moves state, but it

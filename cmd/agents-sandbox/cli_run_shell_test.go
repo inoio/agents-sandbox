@@ -864,6 +864,33 @@ func TestRunWarnsAboutUnprovisionedConfigDirDependencies(t *testing.T) {
 	}
 }
 
+// TestRunAndShellRefuseAnUnparseableSecretFile pins that run and shell fail
+// before any VM exists when an env.secret.yaml cannot be parsed, naming the
+// file, instead of starting without that file's secrets.
+func TestRunAndShellRefuseAnUnparseableSecretFile(t *testing.T) {
+	for _, args := range [][]string{{"run"}, {"shell"}, {"run", "--dry-run"}, {"run", "--dry-run-vm"}} {
+		t.Run(strings.Join(args, " "), func(t *testing.T) {
+			initTestProjectDir(t)
+			mock := &msbtest.MockMsbClient{}
+			root, _ := setupRunMocks(t, mock, &msbtest.MockSandbox{}, args...)
+			if slices.Contains(args, "--dry-run") {
+				setupAbsentImagePreviewMocks(t, mock)
+			}
+			secretFile := filepath.Join(configpaths.Get().UserConfigDir(), "env.secret.yaml")
+			testutil.WritePath(t, secretFile, "API_KEY:\n  value: \"\x1b[5;1Rsk-x\"\n  host: api.example\n")
+
+			err := root.Execute()
+
+			if err == nil || !strings.Contains(err.Error(), secretFile) {
+				t.Fatalf("error = %v, want one naming %s", err, secretFile)
+			}
+			if len(mock.CreatedSandboxCalls) != 0 {
+				t.Errorf("created %d sandbox(es), want 0", len(mock.CreatedSandboxCalls))
+			}
+		})
+	}
+}
+
 // enableHostConfigProvisioning turns on the opt-in host-config drop-in copy in
 // the generic user config layer.
 func enableHostConfigProvisioning(t *testing.T) {

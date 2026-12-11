@@ -97,8 +97,13 @@ type EnvSecrets struct {
 // so a YAML entry beats a legacy entry for the same key even across scopes.
 // allowPlaceholderFor lists hosts that may receive any secret's placeholder
 // unchanged (the secrets.common.allow-placeholder-for config key); each secret
-// still substitutes for the hosts it allows.
-func LoadEnvAndSecrets(ui termio.Logger, scopes []cp.ConfigScope, allowPlaceholderFor []string) EnvSecrets {
+// still substitutes for the hosts it allows. A YAML secret file that exists but
+// cannot be parsed is an error naming the file.
+func LoadEnvAndSecrets(
+	ui termio.Logger,
+	scopes []cp.ConfigScope,
+	allowPlaceholderFor []string,
+) (EnvSecrets, error) {
 	var envMaps []map[string]string
 	for _, scope := range scopes {
 		envMaps = append(envMaps, BuildEnvMap(scope.EnvFile(), ui))
@@ -109,11 +114,28 @@ func LoadEnvAndSecrets(ui termio.Logger, scopes []cp.ConfigScope, allowPlacehold
 		specs = append(specs, ParseSecretSpecLegacy(scope.EnvSecretFile(), ui))
 	}
 	for _, scope := range scopes {
-		specs = append(specs, ParseSecretSpecYAML(scope.EnvSecretYAMLFile(), ui))
+		yamlSpecs, err := loadSecretSpecYAML(scope.EnvSecretYAMLFile(), ui)
+		if err != nil {
+			return EnvSecrets{}, err
+		}
+		specs = append(specs, yamlSpecs)
 	}
 
 	return EnvSecrets{
 		Vars:    MergeEnvMaps(envMaps...),
 		Secrets: BuildSecretsFromSpecs(MergeSecretSpecs(specs...), allowPlaceholderFor, ui),
+	}, nil
+}
+
+// ValidateSecretFiles reports the first YAML secret file in scopes that exists
+// but cannot be parsed, the error LoadEnvAndSecrets would return. It reads
+// without warnings and changes nothing, so a session can check its secret files
+// before it moves any state.
+func ValidateSecretFiles(scopes []cp.ConfigScope) error {
+	for _, scope := range scopes {
+		if _, err := loadSecretSpecYAML(scope.EnvSecretYAMLFile(), termio.DiscardLogger()); err != nil {
+			return err
+		}
 	}
+	return nil
 }
