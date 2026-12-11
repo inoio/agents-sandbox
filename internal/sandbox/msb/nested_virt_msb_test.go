@@ -37,7 +37,9 @@ func TestRealClientNestedVirtOpensGuestKVM(t *testing.T) {
 		t.Fatalf("Shell(test -e /dev/kvm) error = %v", err)
 	}
 	if !present.Success() {
-		t.Skip("the host did not expose nested virtualization to the guest")
+		t.Fatalf(
+			"CreateSandbox with nested-virt succeeded but the guest has no /dev/kvm; an unsupported host must fail the create",
+		)
 	}
 
 	mode, err := created.Shell(ctx, "stat -c '%a %u %g' /dev/kvm", ExecRequest{})
