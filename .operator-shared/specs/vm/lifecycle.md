@@ -95,8 +95,9 @@ releases the terminal. Under `--dry-run` it only reports.
 named task before the session, the session starts the group once `prepareSandbox` returns (`RunOptions.StartMaintenance`),
 and `cmd` drains it after `session.Run`/`session.Shell`. A task receives only `termio.Reporter` and writes into a
 per-task recorder, so no task can reach the terminal while the attach owns it. `Drain` waits up to 5 s for natural
-completion, then cancels and waits another 2 s; a task that outlives that is reported as `did not finish` rather than
-kept alive, and its drain-induced cancellation is not reported as a failure. Replay is in registration order after the
+completion, then cancels and waits another 2 s; a task that outlives that bound is reported as `did not finish` — the
+drain stops waiting but cannot terminate it, so a task must honor cancellation to actually stop — and its
+drain-induced cancellation is not reported as a failure. Replay is in registration order after the
 session, through the real UI, so `--quiet` and the log level still apply; a task error or panic is a warned
 `maintenance:` line and never changes the session's exit status. The group's context is detached from the caller's, so
 a serve-only teardown does not abort a pending sweep. The one-time legacy runtime notice (`runtimemigration.ShowNotice`)
