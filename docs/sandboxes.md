@@ -140,8 +140,8 @@ to it survives. A purge removes a home volume only when the target owns it — b
 covers, or by an adoption claim the target's checkout holds — so purging a legacy slug never deletes a saved home a
 different checkout adopted, and purging that checkout reclaims the legacy-named volume its state points at.
 
-Auto-pruning runs before `run` and `shell` (`agents-sandbox`, `agents-sandbox run`, `agents-sandbox sandbox run`) via
-`sync.Once`. It is the safe tier too — it never removes a home volume — and uses a fixed default threshold of 30 days
+Auto-pruning runs behind `run` and `shell` (`agents-sandbox`, `agents-sandbox run`, `agents-sandbox sandbox run`) via
+`sync.Once`: it starts once the session's VM exists and reports after the session closes. It is the safe tier too — it never removes a home volume — and uses a fixed default threshold of 30 days
 unless `auto-prune-age` is set in config.
 
 ## Stopping and removing a sandbox

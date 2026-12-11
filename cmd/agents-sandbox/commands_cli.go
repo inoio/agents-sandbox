@@ -332,7 +332,7 @@ func registerStartupMaintenance(
 			&autoPruneOutToVerboseRedirect{Reporter: reporter},
 			currentRunImageKeys(opts.Agent)...,
 		)
-		return nil
+		return ctx.Err()
 	})
 }
 

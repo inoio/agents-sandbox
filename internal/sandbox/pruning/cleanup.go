@@ -41,7 +41,7 @@ func AutoPrune(
 		if report != nil {
 			RenderPruneSummary(ui, report, dryRun)
 		}
-		if err != nil {
+		if err != nil && ctx.Err() == nil {
 			ui.Warnf("auto-prune failed: %s", err)
 		}
 	})
