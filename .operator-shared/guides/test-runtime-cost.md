@@ -192,9 +192,11 @@ with a stack dump instead of blocking for Go's default 10 minutes per package.
   literal in one test (`TestPTYWriteTimeoutDefaultsToFiveSeconds`, as pruning pins `autoPruneDefaultThreshold`):
   compare the var production reads as well as the constant, since an initializer is not the constant's value, and
   never let that test run in parallel with a shortening one.
-- **Parallelize a migrated shell harness's serial cases** (done across `test/scripts`). Each case owns a
-  `t.TempDir` and an explicit child environment (no `t.Setenv`/`os.Chdir` in the package), so they belong in the
-  parallel wave.
+- **Parallelize a migrated shell harness's serial cases** (done across `test/scripts`, except the cases that mutate
+  process state). A case belongs in the parallel wave only when it is independent: its own `t.TempDir` and an explicit
+  child environment, with no `t.Setenv`, `os.Chdir`, or other process-global state. Go rejects `t.Setenv` in a parallel
+  test or one under a parallel ancestor, so `TestMsbTargets` (`test/scripts/msb_targets_test.go`), which sets
+  `MSB_PARALLEL` in its subtests, stays serial and is the package's one non-parallel test.
 - **Memoize a subprocess closure lookup** (done: `productionClosure` in `internal/testutil`). Three gates ran
   `go list -deps` (~2.4 s warm each); two ask for the same CLI closure. A `(root, package)` memo cuts the package
   by ~2 s. The next closure gate must use `productionClosure`. Pin the memo with fixture modules as well as the real
