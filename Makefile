@@ -439,9 +439,13 @@ kvm-pause:
 
 # Compile every test binary including build-tagged files (`//go:build
 # integration`, `//go:build msb`) so a regression that only breaks tagged code
-# is caught without a docker daemon or VM. `-run=^$` matches no test.
+# is caught without a docker daemon or VM. `-run=^$` matches no test. Keep the
+# tag set identical to the lint target's `--build-tags`: the cache is keyed by
+# the resolved file set, so this then reuses the packages test and lint already
+# compiled instead of compiling a third variant of the module. The embedded-FFI
+# variant is the msb suite's (see NO_EMBEDDED_FFI_TAG).
 compile-all:
-	$(GOFLAGS_TRIMPATH) CGO_ENABLED=1 go test -tags 'integration msb' -run='^$$' ./...
+	$(GOFLAGS_TRIMPATH) CGO_ENABLED=1 go test -tags 'integration msb microsandbox_ffi_path' -run='^$$' ./...
 
 # Scan the module for reachable vulnerabilities against the Go vulnerability
 # database. Needs network access on first run (and to refresh the DB); exits
@@ -458,7 +462,7 @@ vulncheck:
 #   make deadcode PKG=./cmd/...         # inspection only; stale markers not checked
 #   make deadcode TAGS=integration      # one configuration instead of the matrix
 deadcode:
-	DEADCODE_VERSION='$(DEADCODE_VERSION)' PKG='$(PKG)' $(if $(TAGS),TAGS='$(TAGS)',) ci/check-deadcode.sh
+	$(GOFLAGS_TRIMPATH) DEADCODE_VERSION='$(DEADCODE_VERSION)' PKG='$(PKG)' $(if $(TAGS),TAGS='$(TAGS)',) ci/check-deadcode.sh
 
 # Test the dead-code gate script itself (fixtures only: never runs deadcode).
 deadcode-test:
@@ -548,7 +552,7 @@ fmt:
 	golangci-lint fmt ./...
 
 validate-fmt:
-	golangci-lint fmt -d ./...
+	$(GOFLAGS_TRIMPATH) golangci-lint fmt -d ./...
 
 # Lint the GitHub Actions workflows. Pinned and run through `go run` like
 # vulncheck, so CI and the dev VM share one version and no binary is installed.

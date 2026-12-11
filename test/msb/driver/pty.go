@@ -127,8 +127,17 @@ func StartUnderPTY(dir string, env []string, argv []string) (*Session, error) {
 		readDone:  make(chan struct{}),
 		closeOnce: sync.Once{},
 	}
+	// Register before the waiter starts: a short-lived child could otherwise be
+	// reaped first, and registration would then insert a completed session that
+	// no untrack removes. A refused registration still starts the waiter below,
+	// so the child Close kills is reaped.
+	registerErr := trackSession(ses)
 	go ses.readOutput()
 	go ses.waitProcess()
+	if registerErr != nil {
+		ses.Close()
+		return nil, registerErr
+	}
 	return ses, nil
 }
 
@@ -203,6 +212,11 @@ func (s *Session) waitProcess() {
 	s.waitErr = waitErr
 	s.reaped = true
 	s.mu.Unlock()
+	// Untrack only once the child is recorded reaped: doing it in Close, before
+	// the group signal, would let a signal teardown's snapshot miss a session
+	// whose child does not answer the hangup and so can outlive the binary.
+	// waitDone still closes last, so anything waiting on it sees a reaped child.
+	untrackSession(s)
 	close(s.waitDone)
 }
 
@@ -504,8 +518,30 @@ func (s *Session) HasExited() bool {
 	return s.reaped
 }
 
+// ExitedWithin reports whether the child has been reaped within timeout. An
+// already-reaped child reports true at once, without waiting out the timeout; a
+// live child costs the full timeout before it reports false.
+func (s *Session) ExitedWithin(timeout time.Duration) bool {
+	// The untimed check comes first because a non-positive timeout makes
+	// time.After ready immediately: with both cases ready select picks at
+	// random, so a zero-timeout caller would report a reaped child as live
+	// about half the time.
+	select {
+	case <-s.waitDone:
+		return true
+	default:
+	}
+	select {
+	case <-s.waitDone:
+		return true
+	case <-time.After(timeout):
+		return false
+	}
+}
+
 // Close kills the child's process group if it is still running and closes the
-// pty master. It is idempotent and safe to call from a cleanup.
+// pty master. It is idempotent and safe to call from a cleanup; it does not wait
+// for the child, which waitProcess untracks once it has reaped it.
 func (s *Session) Close() {
 	s.closeOnce.Do(func() {
 		// Once the child is reaped its pid could belong to an unrelated

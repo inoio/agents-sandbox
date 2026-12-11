@@ -10,6 +10,16 @@ import (
 	"testing"
 )
 
+// Configuration names the gate's matrix derives from its tag sets (a space
+// becomes '+'). ci/check-deadcode.sh owns the sets; these mirror its full-matrix
+// payloads.
+const (
+	configBaseline       = "microsandbox_ffi_path"
+	configIntegration    = "integration+microsandbox_ffi_path"
+	configMSB            = "msb+microsandbox_ffi_path"
+	configIntegrationMSB = "integration+msb+microsandbox_ffi_path"
+)
+
 // TestDeadcode ports every case of the bash harness ci/test-check-deadcode.sh,
 // asserting the same exit codes and output substrings for the dead-code gate
 // (ci/check-deadcode.sh) driven by throwaway fixture reports.
@@ -35,13 +45,13 @@ func TestDeadcode(t *testing.T) {
 	t.Run("unmarked finding reported by one configuration", func(t *testing.T) {
 		t.Parallel()
 		h := newDeadcodeHarness(t, checker, "")
-		h.writeEmptyReport("no-tags")
-		h.writeEmptyReport("msb")
-		h.writeEmptyReport("integration+msb")
-		h.writeReport("integration", h.deadLine, "Dead")
+		h.writeEmptyReport(configBaseline)
+		h.writeEmptyReport(configMSB)
+		h.writeEmptyReport(configIntegrationMSB)
+		h.writeReport(configIntegration, h.deadLine, "Dead")
 
 		h.expect("unmarked finding reported by one configuration", 1, "unreachable func: Dead", nil)
-		h.expect("the report names the configuration", 1, "integration", nil)
+		h.expect("the report names the configuration", 1, configIntegration, nil)
 	})
 
 	t.Run("stale marker", func(t *testing.T) {
@@ -57,7 +67,7 @@ func TestDeadcode(t *testing.T) {
 		t.Parallel()
 		h := newDeadcodeHarness(t, checker, "")
 		h.writeAllConfigurations(h.deadLine, "Dead")
-		writeDoc(t, filepath.Join(h.reports, "no-tags.json"), "not a report\n")
+		writeDoc(t, filepath.Join(h.reports, configBaseline+".json"), "not a report\n")
 
 		h.expect("malformed report payload", 2, "", nil)
 	})
@@ -74,6 +84,8 @@ func TestDeadcode(t *testing.T) {
 	t.Run("single configuration run", func(t *testing.T) {
 		t.Parallel()
 		h := newDeadcodeHarness(t, checker, `//deadcode:ignore reason="test seam"`)
+		// TAGS="" overrides the matrix with one untagged configuration, named
+		// no-tags by the script's configuration_name.
 		h.writeReport("no-tags", h.deadLine, "Dead")
 
 		h.expect("single configuration run", 0, "", map[string]string{"TAGS": ""})
@@ -82,7 +94,7 @@ func TestDeadcode(t *testing.T) {
 	t.Run("missing configuration payload", func(t *testing.T) {
 		t.Parallel()
 		h := newDeadcodeHarness(t, checker, `//deadcode:ignore reason="test seam"`)
-		h.writeReport("no-tags", h.deadLine, "Dead")
+		h.writeReport(configBaseline, h.deadLine, "Dead")
 
 		h.expect("missing configuration payload", 2, "missing fixture", nil)
 	})
@@ -90,10 +102,10 @@ func TestDeadcode(t *testing.T) {
 	t.Run("package-scoped run skips staleness", func(t *testing.T) {
 		t.Parallel()
 		h := newDeadcodeHarness(t, checker, `//deadcode:ignore reason="test seam"`)
-		h.writeEmptyReport("no-tags")
-		h.writeEmptyReport("integration")
-		h.writeEmptyReport("msb")
-		h.writeEmptyReport("integration+msb")
+		h.writeEmptyReport(configBaseline)
+		h.writeEmptyReport(configIntegration)
+		h.writeEmptyReport(configMSB)
+		h.writeEmptyReport(configIntegrationMSB)
 
 		h.expect(
 			"package-scoped run skips staleness",
@@ -236,20 +248,20 @@ func (h *deadcodeHarness) writeEmptyReport(configuration string) {
 // writeAllConfigurations writes a finding for every build-tag configuration.
 func (h *deadcodeHarness) writeAllConfigurations(line int, function string) {
 	h.t.Helper()
-	h.writeReport("no-tags", line, function)
-	h.writeReport("integration", line, function)
-	h.writeReport("msb", line, function)
-	h.writeReport("integration+msb", line, function)
+	h.writeReport(configBaseline, line, function)
+	h.writeReport(configIntegration, line, function)
+	h.writeReport(configMSB, line, function)
+	h.writeReport(configIntegrationMSB, line, function)
 }
 
 // writeAllConfigurationsUnder writes a finding for every build-tag
 // configuration, naming file as the finding's module-relative source path.
 func (h *deadcodeHarness) writeAllConfigurationsUnder(file string, line int, function string) {
 	h.t.Helper()
-	h.writeReportFor("no-tags", file, line, function)
-	h.writeReportFor("integration", file, line, function)
-	h.writeReportFor("msb", file, line, function)
-	h.writeReportFor("integration+msb", file, line, function)
+	h.writeReportFor(configBaseline, file, line, function)
+	h.writeReportFor(configIntegration, file, line, function)
+	h.writeReportFor(configMSB, file, line, function)
+	h.writeReportFor(configIntegrationMSB, file, line, function)
 }
 
 // run drives ci/check-deadcode.sh with the fixture environment plus overrides.
