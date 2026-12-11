@@ -362,6 +362,17 @@ func TestCIGuards(t *testing.T) {
 		ciGuardsExpect(t, f.root, 1, "does not pass the pull request's own base")
 	})
 
+	t.Run("changelog keeping the presence rule in a merge group", func(t *testing.T) {
+		t.Parallel()
+		f := newCIGuardsFixture(t)
+		f.replace(
+			".github/workflows/ci.yml",
+			`if [ "${GITHUB_EVENT_NAME:-}" = "merge_group" ]; then`,
+			"if false; then",
+		)
+		ciGuardsExpect(t, f.root, 1, "does not skip the presence rule in a merge group")
+	})
+
 	t.Run("on.push.branches dropping release/*", func(t *testing.T) {
 		t.Parallel()
 		f := newCIGuardsFixture(t)
@@ -1019,6 +1030,16 @@ jobs:
           set -euo pipefail
           base=$(ci/event-base.sh || true)
           git diff --no-renames --name-only "${base:-}" "$GITHUB_SHA" > /tmp/changed.txt 2>/dev/null || true
+      - name: Check fragments
+        env:
+          GITHUB_EVENT_NAME: ${{ github.event_name }}
+          PR_AUTHOR: ${{ github.event.pull_request.user.login }}
+        run: |
+          if [ "${GITHUB_EVENT_NAME:-}" = "merge_group" ]; then
+            ci/check-changelog.sh .
+            exit 0
+          fi
+          ci/check-changelog.sh . --changed /tmp/changed.txt --author "$PR_AUTHOR"
 
   lint:
     name: lint

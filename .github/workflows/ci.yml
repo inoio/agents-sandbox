@@ -134,12 +134,22 @@ jobs:
           git diff --no-renames --name-only "${base:-}" "$GITHUB_SHA" > /tmp/changed.txt 2>/dev/null || true
       - name: Check fragments
         env:
+          GITHUB_EVENT_NAME: ${{ github.event_name }}
           PR_NUMBER: ${{ github.event.pull_request.number }}
           # Dependabot cannot author a changelog fragment; the checker exempts
           # its pull requests from the presence rule but keeps the shape rule.
           PR_AUTHOR: ${{ github.event.pull_request.user.login }}
         run: |
           set -euo pipefail
+          # A merge group re-runs this required check on the merged tree but has
+          # no pull request author, so the dependency-bot exemption cannot be
+          # resolved for its constituent PRs. The pull_request run enforced the
+          # presence and slug rules before the PR could enter the queue; the
+          # queue keeps the shape rule and the checker harness running.
+          if [ "${GITHUB_EVENT_NAME:-}" = "merge_group" ]; then
+            ci/check-changelog.sh .
+            exit 0
+          fi
           args=(--changed /tmp/changed.txt)
           if [ -n "${PR_NUMBER:-}" ]; then
             args+=(--pr "$PR_NUMBER")

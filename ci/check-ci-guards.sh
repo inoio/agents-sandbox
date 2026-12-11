@@ -404,6 +404,14 @@ has_token "$(job_block changelog)" 'ci/event-base.sh' \
 has_token "$(job_block changelog)" 'GH_PR_BASE_REF' \
   "ci.yml: 'changelog' does not pass the pull request's own base (GH_PR_BASE_REF); a stacked PR would diff against the stack trunk"
 
+# A merge group re-runs this required check on the merged tree but carries no
+# pull request author, so the dependency-bot exemption cannot be resolved for
+# its constituent PRs. The pull_request run enforces presence and slug before a
+# PR can enter the queue; the merge group keeps the shape rule.
+if ! block_matches "$(job_block changelog)" 'GITHUB_EVENT_NAME[^|]*merge_group'; then
+  report "ci.yml: 'changelog' does not skip the presence rule in a merge group (no pull request author to resolve the dependency-bot exemption)"
+fi
+
 # Classification lives in the tested ci/classify-changes.sh, never inline: a
 # producer piped into grep's quiet mode fails open once the list outgrows the
 # pipe buffer (the producer dies of SIGPIPE, pipefail reads 141 as a non-match,
