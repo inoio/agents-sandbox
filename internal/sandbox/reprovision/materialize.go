@@ -19,7 +19,7 @@ var chmodPath = os.Chmod
 // the sandbox SDK; Materialize writes them under targetDir instead, mapping each
 // VM-absolute path relative to vmHome. It is for host-side tooling that needs the
 // exact config the launcher would provision into a sandbox, such as seeding a
-// KVM guest's home.
+// host directory for a tool that runs the agent without a VM.
 func Materialize(cf *ConfigFiles, vmHome, targetDir string) error {
 	store := hostConfigStore{vmHome: vmHome, targetDir: targetDir}
 	// Remove stale targets first so a previous materialization cannot shadow the

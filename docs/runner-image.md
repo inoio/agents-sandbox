@@ -169,7 +169,9 @@ directory is copied to a volume and mounted to the running VM, so it survives a 
 
 When an image change actually leads to a rebuild, agents-sandbox keeps that volume by default, or migrates or resets it
 as `home-volume.on-image-change` says; see [Home volumes]({% link sandboxes.md %}#volume-lifecycle). `volume
-migrate`, `volume reset`, and `volume edit` remain available for manual management.
+migrate`, `volume reset`, and `volume edit` remain available for manual management. Files a Dockerfile writes into the
+home directory are hidden by the volume at runtime; see
+[Changes to the image's home directory]({% link sandboxes.md %}#changes-to-the-images-home-directory).
 
 When a rebuilt image changes content, its new content reference does not collide with the previous one, so
 agents-sandbox refreshes the microsandbox cache by loading the new Docker image under the new reference. It does not

@@ -56,7 +56,7 @@ var isolatedEnvKeep = []string{
 
 // smokeLauncherReadyTimeouts forwards a smoke-suite-namespaced override into
 // the launcher's own config variable name for the child. The suite reads the
-// harness var (set by the in-guest `make test-msb-in-vm` target) and writes the
+// harness var (set by the nested-guest profile) and writes the
 // launcher var into the child, so a host run that happens to export the
 // launcher's variable keeps the isolation the allowlist provides: only the
 // suite's own namespace crosses into the child.
