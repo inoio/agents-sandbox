@@ -127,12 +127,18 @@ func InstallIsolatedRuntimeHome() func() {
 	return func() { _ = os.RemoveAll(base) }
 }
 
-// setMSBHome points the SDK at home. The SDK resolves its FFI cache and all
-// non-setup operations through MSB_HOME; RuntimeConfig{Home: ...} alone only
-// governs runtime setup.
+// setMSBHome points the SDK at home and selects the file-backed host secret
+// store. The SDK resolves its FFI cache and all non-setup operations through
+// MSB_HOME; RuntimeConfig{Home: ...} alone only governs runtime setup. These
+// tests create secret-configured sandboxes through the SDK directly, so they
+// never run runtime.ApplyHome, and the keyring default fails to stage a literal
+// secret on a headless host.
 func setMSBHome(home string) {
 	if err := os.Setenv("MSB_HOME", home); err != nil {
 		panic(fmt.Sprintf("set MSB_HOME: %v", err))
+	}
+	if err := os.Setenv("MSB_SECRET_STORE", "file"); err != nil {
+		panic(fmt.Sprintf("set MSB_SECRET_STORE: %v", err))
 	}
 }
 

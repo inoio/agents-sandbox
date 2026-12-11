@@ -130,6 +130,10 @@ func TestInstallIsolatedRuntimeHomeSetsMSBHomeOnReuse(t *testing.T) {
 	if got := os.Getenv("MSB_HOME"); got != reuseDir {
 		t.Errorf("MSB_HOME = %q, want the reused home %q", got, reuseDir)
 	}
+	//testenv:allow asserts the store the isolated runtime home selects
+	if got := os.Getenv("MSB_SECRET_STORE"); got != "file" {
+		t.Errorf("MSB_SECRET_STORE = %q, want %q", got, "file")
+	}
 	if isolatedRuntimeHome != reuseDir {
 		t.Errorf("isolatedRuntimeHome = %q, want %q", isolatedRuntimeHome, reuseDir)
 	}

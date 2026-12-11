@@ -90,6 +90,10 @@ environment variable (comma-separated, e.g. `1.1.1.1,8.8.8.8`) and the `--dns` f
 or repeated). Precedence: **flag > env > config**. A policy that sets only `dns-servers` (no `profile`) still gets the
 default `public` profile.
 
+Leaving `dns-servers` empty lets the runtime follow the host's resolvers: since microsandbox 0.8.5 a running VM
+re-reads them when the host's network or VPN changes. A configured list is pinned for the VM's lifetime and does not
+follow the host, so restart the VM after the host's resolvers change.
+
 ```yaml
 network:
   profile: none
@@ -159,6 +163,11 @@ allow rule authorizes only an **intercepted** connection, so a host that is both
 reachable on its own. Set `disable-strict: true` to let a bypassed-and-allowlisted host through. Turning it off lets an
 allowlisted host be reached without the runtime's interception and identity verification, so set it only for hosts you
 already intend to allow.
+
+A hostname entry admits only intercepted HTTPS. Under strict mode, microsandbox also denies UDP (including QUIC and
+HTTP/3) to a destination that only a hostname rule allows, and rejects non-HTTP payloads on intercepted TLS or plain
+TCP connections admitted by such a rule; WebSocket frames pass after the server confirms the upgrade. To reach a
+non-HTTP service, allow it with an IP or CIDR entry instead of a hostname, or set `disable-strict: true`.
 
 ```yaml
 network:
