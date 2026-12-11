@@ -290,9 +290,9 @@ Proves profile composition, `profile: none` DNS, the TLS-interception controls, 
 
 ## Task 6 [I]: Agent matrix (changed bits)
 
-- [ ] **Step 1: Experimental notice.** `asb --agent codex --dry-run` and the new profiles below print a notice that
-  non-`opencode`/`opencode2` agents are experimental (#473); `asb --agent pi --dry-run` does **not** (pi was promoted,
-  #806).
+- [ ] **Step 1: Experimental notice.** `asb --agent hermes --dry-run` and the new profiles below print a notice that
+  they are experimental (#473); `asb --agent pi`, `--agent claude-code`, and `--agent codex` with `--dry-run` do
+  **not** (promoted after the #783 e2e pass).
 - [ ] **Step 2: New profiles render.** For each of `kimi-code`, `qwen-code`, `goose`, `grok-build`, `mistral-vibe`,
   and `oh-my-pi`: start the session and reach its TUI (the `test-msb` seeds skip each one's first-run/trust flow).
   Expected: TUI up (#752, #758, #761, #763, #769, #478). Evidence: pane text.

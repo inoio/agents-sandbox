@@ -87,11 +87,13 @@ func TestOpencodeImplementsDaemon(t *testing.T) {
 	}
 }
 
-// TestExperimentalAgentSet pins the tested default agents: only opencode,
-// opencode2 and pi are stable, and every other registered profile, including
-// one added later, is experimental.
+// TestExperimentalAgentSet pins the tested agents: only opencode, opencode2,
+// pi, claude-code and codex are stable, and every other registered profile,
+// including one added later, is experimental.
 func TestExperimentalAgentSet(t *testing.T) {
-	stable := map[string]bool{"opencode": true, "opencode2": true, "pi": true}
+	stable := map[string]bool{
+		"opencode": true, "opencode2": true, "pi": true, "claude-code": true, "codex": true,
+	}
 	for name := range stable {
 		if _, ok := agent.Lookup(name); !ok {
 			t.Errorf("stable agent %q is not registered", name)
