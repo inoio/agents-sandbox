@@ -227,6 +227,7 @@ func writeBuildKitContext(dir string, dockerfile []byte, buildCACertificates str
 	dockerfilePath := filepath.Join(dir, "Dockerfile")
 	// Create private; buildKitContextChmod then applies dockerfileMode. gosec's
 	// G306 rejects a create mode that grants group or other access.
+	// gomutants:disable-next-line INTEGER_INCREMENT,INTEGER_DECREMENT reason="the create mode is immediately replaced by buildKitContextChmod with dockerfileMode before any read, so no input can observe it"
 	if err := os.WriteFile(dockerfilePath, dockerfile, 0o600); err != nil {
 		return fmt.Errorf("write build context Dockerfile: %w", err)
 	}
