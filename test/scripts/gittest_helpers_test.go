@@ -91,11 +91,18 @@ func (r *Repo) Rename(from, to string) {
 // new commit's hash. An empty commit is allowed, so a fixture can build one.
 func (r *Repo) Commit(message string) plumbing.Hash {
 	r.tb.Helper()
+	return r.CommitAs(testAuthorName, testAuthorEmail, message)
+}
+
+// CommitAs stages every change and commits it with the given author, so a
+// fixture can build a bot-authored commit.
+func (r *Repo) CommitAs(name, email, message string) plumbing.Hash {
+	r.tb.Helper()
 	worktree := r.worktree()
 	if err := worktree.AddWithOptions(&git.AddOptions{All: true, Path: "", Glob: "", SkipStatus: false}); err != nil {
 		r.tb.Fatalf("stage changes: %v", err)
 	}
-	signature := r.signature()
+	signature := &object.Signature{Name: name, Email: email, When: time.Now()}
 	hash, err := worktree.Commit(message, &git.CommitOptions{
 		Author:            signature,
 		AllowEmptyCommits: true,
@@ -148,11 +155,20 @@ func (r *Repo) Checkout(name string) {
 // when `from` is ahead of `into`. It returns the merge commit's hash.
 func (r *Repo) MergeCommit(message string, into, from plumbing.Hash) plumbing.Hash {
 	r.tb.Helper()
-	fromCommit, err := r.repo.CommitObject(from)
+	return r.MergeCommitWithTreeAs(testAuthorName, testAuthorEmail, message, into, from, from)
+}
+
+// MergeCommitWithTreeAs creates a merge commit with the given parents but the
+// tree of treeSource, so a fixture can model a merge whose own resolution edits
+// a file (an "evil merge"). The commit author is separate from the parent
+// commits' authors.
+func (r *Repo) MergeCommitWithTreeAs(name, email, message string, into, from, treeSource plumbing.Hash) plumbing.Hash {
+	r.tb.Helper()
+	treeCommit, err := r.repo.CommitObject(treeSource)
 	if err != nil {
-		r.tb.Fatalf("read merge source %s: %v", from, err)
+		r.tb.Fatalf("read merge tree source %s: %v", treeSource, err)
 	}
-	author := r.signature()
+	author := &object.Signature{Name: name, Email: email, When: time.Now()}
 	merged := &object.Commit{
 		Hash:         plumbing.ZeroHash,
 		Author:       *author,
@@ -160,7 +176,7 @@ func (r *Repo) MergeCommit(message string, into, from plumbing.Hash) plumbing.Ha
 		MergeTag:     "",
 		PGPSignature: "",
 		Message:      message,
-		TreeHash:     fromCommit.TreeHash,
+		TreeHash:     treeCommit.TreeHash,
 		ParentHashes: []plumbing.Hash{into, from},
 		Encoding:     object.MessageEncoding(""),
 		ExtraHeaders: nil,
@@ -229,10 +245,6 @@ func (r *Repo) FileAt(branch, path string) (string, bool) {
 }
 
 // signature returns a fixed fixture author signature.
-func (r *Repo) signature() *object.Signature {
-	return &object.Signature{Name: testAuthorName, Email: testAuthorEmail, When: time.Now()}
-}
-
 // worktree opens the repository's worktree.
 func (r *Repo) worktree() *git.Worktree {
 	r.tb.Helper()

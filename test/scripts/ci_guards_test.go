@@ -374,16 +374,16 @@ func TestCIGuards(t *testing.T) {
 		ciGuardsExpect(t, f.root, 1, "does not pass the changed list")
 	})
 
-	t.Run("changelog dropping the commit attribution", func(t *testing.T) {
+	t.Run("changelog not running the history script", func(t *testing.T) {
 		t.Parallel()
 		f := newCIGuardsFixture(t)
 		f.replaceInJob(
 			"changelog",
-			"--format='AUTHOR %an'",
-			"--format='%an'",
+			`ci/changelog-history.sh "$base" "$GITHUB_SHA"`,
+			`git log "$base" "$GITHUB_SHA"`,
 			false,
 		)
-		ciGuardsExpect(t, f.root, 1, "does not attribute changed paths to their commits")
+		ciGuardsExpect(t, f.root, 1, "does not derive the history")
 	})
 
 	t.Run("changelog dropping the commit history", func(t *testing.T) {
@@ -438,28 +438,44 @@ func TestCIGuards(t *testing.T) {
 		ciGuardsExpect(t, f.root, 1, "exactly once")
 	})
 
-	t.Run("changelog narrowing the history range", func(t *testing.T) {
+	t.Run("changelog invoking the history script without the range", func(t *testing.T) {
 		t.Parallel()
 		f := newCIGuardsFixture(t)
 		f.replaceInJob(
 			"changelog",
-			`"${base}..${GITHUB_SHA}"`,
-			`"${base}..HEAD"`,
+			`ci/changelog-history.sh "$base" "$GITHUB_SHA"`,
+			`ci/changelog-history.sh HEAD`,
 			false,
 		)
-		ciGuardsExpect(t, f.root, 1, "history does not cover")
+		ciGuardsExpect(t, f.root, 1, "does not derive the history")
 	})
 
 	t.Run("changelog history counting merge commits", func(t *testing.T) {
 		t.Parallel()
 		f := newCIGuardsFixture(t)
-		f.replaceInJob(
-			"changelog",
-			"git log --no-merges",
-			"git log",
-			false,
-		)
-		ciGuardsExpect(t, f.root, 1, "history counts merge commits")
+		f.replace("ci/changelog-history.sh", "git log --no-merges", "git log")
+		ciGuardsExpect(t, f.root, 1, "history includes merge commits")
+	})
+
+	t.Run("changelog history renames paths", func(t *testing.T) {
+		t.Parallel()
+		f := newCIGuardsFixture(t)
+		f.replaceAll("ci/changelog-history.sh", " --no-renames", "")
+		ciGuardsExpect(t, f.root, 1, "history renames paths")
+	})
+
+	t.Run("changelog history dropping the merge pass", func(t *testing.T) {
+		t.Parallel()
+		f := newCIGuardsFixture(t)
+		f.replace("ci/changelog-history.sh", " --cc", "")
+		ciGuardsExpect(t, f.root, 1, "drops a merge's own conflict-resolution edit")
+	})
+
+	t.Run("changelog history dropping the author label", func(t *testing.T) {
+		t.Parallel()
+		f := newCIGuardsFixture(t)
+		f.replaceAll("ci/changelog-history.sh", "'AUTHOR %an'", "'%an'")
+		ciGuardsExpect(t, f.root, 1, "does not label its blocks")
 	})
 
 	t.Run("on.push.branches dropping release/*", func(t *testing.T) {
@@ -811,6 +827,7 @@ func newCIGuardsFixture(t *testing.T) *ciGuardsFixture {
 	f.write(".github/workflows/msb-pr.yml", ciGuardsMSBPRContent)
 	f.write(".github/workflows/msb-suite.yml", ciGuardsMSBSuiteContent)
 	f.write("ci/check-changelog.sh", ciGuardsChangelogContent)
+	f.write("ci/changelog-history.sh", ciGuardsHistoryContent)
 	return f
 }
 
@@ -1120,7 +1137,7 @@ jobs:
           base=$(ci/event-base.sh || true)
           git diff --no-renames --name-only "${base:-}" "$GITHUB_SHA" > /tmp/changed.txt 2>/dev/null || true
           if [ -n "${base:-}" ]; then
-            git log --no-merges --format='AUTHOR %an' --name-only "${base}..${GITHUB_SHA}" \
+            ci/changelog-history.sh "$base" "$GITHUB_SHA" \
               > /tmp/changelog-history.txt 2>/dev/null || true
           fi
       - name: Check fragments
@@ -1381,4 +1398,14 @@ check_presence() {
     fi
   done
 }
+`
+
+// ciGuardsHistoryContent is the fixture ci/changelog-history.sh: the tokens the
+// guard requires, in the same order the real script emits them.
+const ciGuardsHistoryContent = `#!/usr/bin/env bash
+set -euo pipefail
+base="$1"
+head="$2"
+git log --no-merges --format='AUTHOR %an' --name-only --no-renames "${base}..${head}"
+git log --merges --format='AUTHOR %an' --name-only --no-renames --cc "${base}..${head}"
 `

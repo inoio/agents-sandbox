@@ -138,7 +138,7 @@ jobs:
           # merge_group and push events all resolve a base; an undecidable base
           # leaves the history empty and the presence rule shape-only.
           if [ -n "${base:-}" ]; then
-            git log --no-merges --format='AUTHOR %an' --name-only "${base}..${GITHUB_SHA}" \
+            ci/changelog-history.sh "$base" "$GITHUB_SHA" \
               > /tmp/changelog-history.txt 2>/dev/null || true
           fi
       - name: Check fragments

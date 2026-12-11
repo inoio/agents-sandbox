@@ -411,15 +411,20 @@ has_token "$(job_block changelog)" 'GH_PR_BASE_REF' \
 changelog_block="$(job_block changelog)"
 has_token "$changelog_block" '--changed /tmp/changed.txt' \
   "ci.yml: 'changelog' does not pass the changed list; the presence rule must run on every event"
-has_token "$changelog_block" "--format='AUTHOR %an'" \
-  "ci.yml: 'changelog' does not attribute changed paths to their commits for the dependency-bot exemption"
 has_token "$changelog_block" '--history /tmp/changelog-history.txt' \
   "ci.yml: 'changelog' does not pass the commit history the dependency-bot exemption reads"
-has_token "$changelog_block" '--no-merges' \
-  "ci.yml: 'changelog' history counts merge commits, whose synthetic authors are not the changeset's"
-if ! block_matches_fixed "$changelog_block" "\${base}..\${GITHUB_SHA}"; then
-  report "ci.yml: 'changelog' history does not cover \${base}..\${GITHUB_SHA}"
+if ! block_matches_fixed "$changelog_block" "ci/changelog-history.sh \"\$base\" \"\$GITHUB_SHA\""; then
+  report "ci.yml: 'changelog' does not derive the history across \${base}..\${GITHUB_SHA} with ci/changelog-history.sh"
 fi
+history_content="$(cat "$ROOT/ci/changelog-history.sh" 2>/dev/null || true)"
+has_token "$history_content" '--no-merges' \
+  "ci/changelog-history.sh: history includes merge commits, whose synthetic tree is not a changeset edit"
+has_token "$history_content" '--no-renames' \
+  "ci/changelog-history.sh: history renames paths, which do not match the --no-renames changed list"
+has_token "$history_content" '--cc' \
+  "ci/changelog-history.sh: history drops a merge's own conflict-resolution edit (no --cc)"
+has_token "$history_content" 'AUTHOR %an' \
+  "ci/changelog-history.sh: history does not label its blocks with the commit author"
 # The tokens above can all be present behind an event gate that restores the
 # rejected shape (skip presence outside pull_request). The Check fragments step
 # has no reason to read the event name, return early, or invoke the checker more
