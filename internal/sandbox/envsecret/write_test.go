@@ -285,6 +285,37 @@ func TestWriteSecretSpecSurfacesAWriteFailure(t *testing.T) {
 	require.ErrorContains(t, err, "disk full")
 }
 
+// TestValidateSecretFileKeepsSecretValuesOutOfTheParseError pins that the
+// writer's parse error, which carries the YAML library's own message, names the
+// file and position but no character of a value, so a library update that
+// starts quoting input fails here.
+func TestValidateSecretFileKeepsSecretValuesOutOfTheParseError(t *testing.T) {
+	for _, tc := range []struct {
+		name, content, secret string
+	}{
+		{"control character", "API_KEY:\n  value: \"\x1b[5;1Rsk-escaped\"\n", "sk-"},
+		{"unclosed flow sequence", "API_KEY:\n  value: [sk`live`x\n", "live"},
+		{"tab indentation", "API_KEY:\n\tvalue: sk-tabbed\n", "tabbed"},
+		{"unclosed double quote", "API_KEY: \"sk-unterminated\n", "unterminated"},
+		{"unclosed single quote", "API_KEY: 'sk-single\n", "single"},
+		{"unclosed flow mapping", "API_KEY: {value: sk-live-x, host: a\n", "sk-"},
+		{"colon in a plain value", "API_KEY: sk-live: x\n", "sk-"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := t.TempDir()
+			require.NoError(t, os.WriteFile(secretPath(dir), []byte(tc.content), 0o600))
+
+			err := ValidateSecretFile(dir)
+
+			require.Error(t, err)
+			assert.Contains(t, err.Error(), secretPath(dir))
+			message := strings.ReplaceAll(err.Error(), secretPath(dir), "")
+			assert.Contains(t, message, "line ")
+			assert.NotContains(t, message, tc.secret)
+		})
+	}
+}
+
 // TestValidateSecretFileReportsWhatCanBeEdited pins the validator's contract:
 // an absent or parseable file can be edited, an unparseable one cannot.
 func TestValidateSecretFileReportsWhatCanBeEdited(t *testing.T) {
