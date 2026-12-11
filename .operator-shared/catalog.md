@@ -247,6 +247,9 @@
 - `research/release-binary-hardening.md`
   - Description: Sourced survey of pre-release hardening for the Go release binaries — what `-trimpath`/`-buildvcs`/`-s -w`/build-id actually do (and do not do), why Go ignores `SOURCE_DATE_EPOCH`, why CGO caps reproducibility, why the SDK's FFI `.so` sets the glibc 2.28 floor, and verdicts on attestation, SBOM, signing, `go mod verify`, and reproducible-build checks.
   - Read If: Changing the `build-release` flags or `release`/`publish` workflow jobs; adding provenance attestation, an SBOM, tag signing, or a reproducible-build check; deciding the Zig glibc target; or answering whether a release-binary property (reproducibility, `netgo`, static linking) is achievable.
+- `research/coderabbit-oss-plan-limits.md`
+  - Description: What CodeRabbit publishes about the OSS plan's star-based thresholds — the 1-10/hour and 100-300-file ranges, the under-10-stars manual trigger, and the evidence that no star-to-limit mapping exists.
+  - Read If: Asking what a public repository's CodeRabbit review allowance is, whether OSS limits scale with stars, or changing the CodeRabbit settings or plan assumptions.
 - `research/greptile-oss-program-alternatives.md`
   - Description: Verifies Greptile's open-source program terms (the reported 300→100 credits/month change), surveys AI code-review alternatives for open source projects, and gives a CodeRabbit-vs-Greptile head-to-head (approach, OSS terms, pricing, accuracy, fit).
   - Read If: Evaluating Greptile's open-source terms or credit change, comparing CodeRabbit vs Greptile, choosing an AI code reviewer for this repo, or replacing/adding a reviewer bot; for the adopted setup, see `guides/ai-code-review.md`.

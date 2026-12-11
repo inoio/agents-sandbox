@@ -1,0 +1,92 @@
+---
+description: What CodeRabbit publishes about its open-source plan's star-based review thresholds, and the evidence that it publishes no star-to-limit mapping beyond the 1-10 band and the under-10-stars manual-trigger rule.
+read_if: Asking what a public repository's CodeRabbit review allowance is, whether OSS limits scale with stars, or working on the CodeRabbit settings for this repo; for the configuration constraints that follow, see guides/ai-code-review.md.
+---
+
+# CodeRabbit's OSS plan: star thresholds
+
+Research note, compiled 11 Dec 2026. Question: what are the exact star thresholds behind the OSS plan's
+"1-10 reviews per hour" and "100-300 files per review" ranges?
+
+## Verdict
+
+**CodeRabbit publishes no star-to-limit mapping.** The only star-derived rules in the documentation are:
+
+1. Repositories with fewer than 10 stars *can* require a manual review trigger (the status comment's
+   **Trigger review** button, `@coderabbitai review`, or `@coderabbitai full review`).
+2. PR reviews are "1-10 per developer per hour", and that rate "varies by repository star count".
+3. Files per review are "100-300", and that range "varies by project community and popularity".
+
+No page states which star count yields 1, 5, 8, or 10 reviews, or 100 versus 300 files.
+
+## What the primary sources say (fetched 11 Dec 2026)
+
+- `docs.coderabbit.ai/management/plans#rate-limits` - the rate-limit table's OSS row:
+  PR `1-10` with tooltip "OSS PR review rate limits vary by repository star count"; IDE `1`; CLI `3`;
+  Files/review `100-300` with tooltip "OSS PR review file limits vary by project community and popularity";
+  Chat `25`. The surrounding text says OSS PR limits are additionally scoped per repository and enforced per
+  developer over rolling windows.
+- Same page, below the table: "On hosted CodeRabbit, open-source reviews for repositories with fewer than
+  10 stars can require a manual trigger." A May 2026 snapshot said "For public repositories with less than
+  10 stars, CodeRabbit requires reviews to be triggered manually" - the current wording softens "requires"
+  to "can require".
+- `docs.coderabbit.ai/management/plans#plans` - the OSS card: "Open-source projects get the former Team
+  plan's features on unlimited public repositories without a paid subscription or credit card. Review rate
+  limits vary with the project's community and popularity."
+- `coderabbit.ai/oss` FAQ - no thresholds; "No. You can enable free CodeRabbit Review on supported public
+  repositories without an application." The OSS offer is described as "slop detection, triage, Change Stack,
+  and Security reviews on pull requests by default", with "Discord support ... for large open source
+  projects" (no definition of "large").
+- `docs.coderabbit.ai/management/rate-limits` - the adaptive Fair Usage bands are tabulated for Essentials,
+  Team, Advanced, and Enterprise only. OSS is not among them; its limits are "separate limits".
+- `coderabbit.ai/pricing` - the OSS plan is not in the Essentials/Advanced/Enterprise comparison tables, so
+  the paid plan's file/linked-repo/check columns do not describe it.
+
+### Archived history
+
+The Wayback Machine's earliest capture of the current plans page is 2026-05-02; snapshots through
+2026-12-11 all carry the same two tooltips and the same 1-10 / 100-300 ranges. Earlier pricing captures
+(2024-2025) have no open-source section at all. The OSS page captures (2026-03 through 2026-12) never state
+a threshold.
+
+## Empirical check: what CodeRabbit's own comments report
+
+CodeRabbit's PR summary comment can include a line such as
+`**Included review availability:** Your plan provides up to 10 included reviews per hour; 7 remain after this review.`
+That line states the applied cap, but it is rendered only for some runs/plans, so it is a sample rather than
+a published rule.
+
+Samples where the line appeared (11 Dec 2026):
+
+| Repository | Stars | Plan in the comment | Reported cap |
+|---|---|---|---|
+| `nuxt/nuxt` | 61.0k | Pro Plus (OSS) | 10/hour |
+| `pnpm/pnpm` | 37.2k | Pro Plus (OSS) | 10/hour |
+| `mswjs/msw` | 18.4k | Advanced (trial) | 10/hour |
+| `eslint/eslint` | 27.7k | Team (seat plan) | 8/hour |
+| `armbian/build` | 5.6k | Advanced (trial) | 8/hour (adaptive refill) |
+
+The comparison shows the number tracks the *plan*, not a star lookup: the 8/hour values are the Team plan's
+standard rate and Advanced's adaptive refill band, not an OSS tier. Every OSS-plan ("Pro Plus") comment found
+with the line reported 10/hour, at 37k and 61k stars. No OSS-plan repository below that was found with the
+line, so the lower half of the documented 1-10 band is unobservable from public comments.
+
+## Practical answer
+
+There is no table to look up. The documented envelope for a public repository is:
+
+- **PR reviews:** between 1 and 10 per developer per hour, per repository, rolling.
+- **Files per review:** between 100 and 300, after path filters; more than 500 selected files is skipped.
+- **IDE:** 1/hour; **CLI:** 3/hour; **PR chat:** 25/hour.
+- **Under 10 stars:** reviews may need a manual trigger.
+
+To learn a specific repository's applied cap, read the "Included review availability" line in its CodeRabbit
+summary comment, or the plan/usage view in the CodeRabbit app. Anything claiming a concrete star table (for
+example "100 stars = 5/hour") is unsourced.
+
+## Related
+
+- `guides/ai-code-review.md` - this repo's CodeRabbit configuration and the reasons `max_security_risk` is
+  unset. Note that the OSS page advertises "Security reviews on pull requests by default", while
+  `max_security_risk` still requires a Security Architecture Review, documented as Advanced-and-above only;
+  the two are different capabilities.
