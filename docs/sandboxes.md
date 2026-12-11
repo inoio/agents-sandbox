@@ -261,6 +261,22 @@ non-interactive run keeps the existing home volume and tells you the image chang
 A rebuild that is deferred — the VM keeps running on the current image — skips the question. The old volume is always kept, and the state file is
 only updated once the chosen action has actually executed.
 
+### Changes to the image's home directory
+
+A project Dockerfile can write into the home directory, for example installing a tool into `/home/dev/.local/bin` so it
+is on the default `PATH`. The home volume is mounted over `/home/dev`, so the image's copy of that directory stays
+hidden while the volume exists. An image change that writes those files never reaches the volume under `keep`.
+
+`reset` and `migrate` differ between a file your volume does not have and one it already has:
+
+- A file the image adds at a path your volume does not have arrives under both `reset` and `migrate`.
+- A file the image changes at a path your volume already has arrives only under `reset`. `migrate` copies your home
+  over the fresh one, so the volume's version wins.
+
+To pick up a changed file, reset the volume with `agents-sandbox volume reset`, which discards the current home, or
+transfer the file by hand with `agents-sandbox volume edit`. A tool that must follow the image belongs outside the home
+directory, in `/usr/local/bin` or `/opt`, where the volume does not cover it.
+
 ### Managing volumes
 
 List all volumes:
