@@ -62,6 +62,11 @@ pair on the next run. No `go` directive or dependency change beyond the core ver
 
 ## What the launcher must change
 
+**CI installer pin.** `.github/workflows/msb-suite.yml` verifies the release's `install.sh` against a
+repository-pinned SHA-256 and installs the version named by `go.mod`. A go.mod bump must update that pin to
+`9816da4b7c3d7ac04bccbeb23f12ae908621d2a4e9d15b8c6ab665b9f9f81b71` (v0.8.4's was `15ca4cdb...`), or the
+`msb` job fails with a checksum mismatch before any test runs.
+
 **One required code change.** `translate.go` classifies every field of `msbSdk.ModifyOptions` as projected or
 deliberately not modelled; `TestSDKStructFieldsAreClassified` fails on any unclassified field. A scratch copy of this
 repo with the module bumped fails exactly with:

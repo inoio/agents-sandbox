@@ -170,7 +170,7 @@ jobs:
           # SHA-256 of the install.sh release asset for the version pinned by
           # go.mod's github.com/superradcompany/microsandbox/sdk/go requirement.
           # A go.mod bump must update this pin (the step fails loudly on drift).
-          MSB_INSTALL_SHA256: 15ca4cdbe18636700ecc23790e21660273c4b891751f9a9a97564cd38d4deeb2
+          MSB_INSTALL_SHA256: 9816da4b7c3d7ac04bccbeb23f12ae908621d2a4e9d15b8c6ab665b9f9f81b71
         run: |
           set -euo pipefail
           version=$(go list -m -f '{{.Version}}' github.com/superradcompany/microsandbox/sdk/go)
