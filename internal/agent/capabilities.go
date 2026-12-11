@@ -149,6 +149,14 @@ type SessionStatusProvider interface {
 	QuestionListCmd() string
 }
 
+// SessionResumer names the agent arguments that continue its most recent
+// session in the current directory, so the launcher can print the host command
+// that resumes it in the sandbox after the agent exits. An agent's own resume
+// line names its in-VM command, which does not work on the host.
+type SessionResumer interface {
+	ResumeArgs() []string
+}
+
 // ConfigMerger exposes data consumed by the shared merge logic in
 // internal/configmerge.BuildMerged.
 type ConfigMerger interface {
@@ -243,6 +251,9 @@ func AsSessionStatusProvider(a Agent) (SessionStatusProvider, bool) {
 	p, ok := a.(SessionStatusProvider)
 	return p, ok
 }
+
+// AsSessionResumer returns the agent's SessionResumer, if it implements one.
+func AsSessionResumer(a Agent) (SessionResumer, bool) { p, ok := a.(SessionResumer); return p, ok }
 
 // AsConfigMerger returns the agent's ConfigMerger, if it implements one.
 func AsConfigMerger(a Agent) (ConfigMerger, bool) { p, ok := a.(ConfigMerger); return p, ok }

@@ -266,6 +266,27 @@ func captureSessionRun(t *testing.T) func() options.RunOptions {
 	return func() options.RunOptions { return captured }
 }
 
+// TestRunRecordsTheLauncherFlagsForTheResumeCommand pins that run hands the
+// session the launcher flags set on its command line, global ones included and
+// --agent and --rebuild left out, so the host resume command printed after the
+// session repeats them.
+func TestRunRecordsTheLauncherFlagsForTheResumeCommand(t *testing.T) {
+	initTestProjectDir(t)
+	stubFirstRunMenu(t)
+	captured := captureSessionRun(t)
+	root, _ := setupRunMocks(t, &msbtest.MockMsbClient{}, &msbtest.MockSandbox{},
+		cmdRun, "--agent", "codex", "--nested-virt", "-p", "3000", "--rebuild", "-y", "--", "resume", "abc")
+
+	if err := root.Execute(); err != nil {
+		t.Fatalf("run: %v", err)
+	}
+
+	want := []string{"--nested-virt", "--port=3000", "--yes"}
+	if got := captured().RelaunchFlags; !slices.Equal(got, want) {
+		t.Errorf("RelaunchFlags = %q, want %q", got, want)
+	}
+}
+
 // TestRunFirstRunMenuSetsLearn pins Review Focus 6: the outcome the first-run
 // menu applies reaches the very options session.Run consumes, not a copy. The
 // menu is stubbed so the test needs no host config or state dir.

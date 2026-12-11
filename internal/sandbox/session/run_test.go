@@ -1765,6 +1765,69 @@ func TestRunNormalCallsRunAttach(t *testing.T) {
 	}
 }
 
+// TestRunPrintsTheHostResumeCommand pins that a session that ends, however it
+// ends, prints the host command continuing it in the sandbox for an agent with
+// a resume command, since the agent's own resume line only works inside the VM,
+// and that an agent without one prints none.
+func TestRunPrintsTheHostResumeCommand(t *testing.T) {
+	for _, tc := range []struct {
+		name       string
+		agent      string
+		attachCode int
+		attachErr  error
+		relaunch   []string
+		want       string
+	}{
+		{"claude-code", "claude-code", 0, nil, nil, "agents-sandbox --agent claude-code -- --continue"},
+		{"codex", "codex", 0, nil, nil, "agents-sandbox --agent codex -- resume --last"},
+		{
+			"launcher flags repeated", "codex", 0, nil,
+			[]string{"--nested-virt", "--port=3000"},
+			"agents-sandbox --agent codex --nested-virt --port=3000 -- resume --last",
+		},
+		{"agent exited non-zero", "codex", 3, nil, nil, "agents-sandbox --agent codex -- resume --last"},
+		{"agent without resume command", "pi", 0, nil, nil, ""},
+		{
+			"session cut short", "codex", 1, errors.New("vm stopped"), nil,
+			"agents-sandbox --agent codex -- resume --last",
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			configpathstest.WithMockConfigPaths(t)
+			ui := &termiotest.Mock{}
+			sb := &msbtest.MockSandbox{AttachCode: tc.attachCode, AttachErr: tc.attachErr, Name_: "test-vm"}
+			key := state.Key{Slug: "resumehint", Agent: tc.agent}
+			orig := prepareSandbox
+			prepareSandbox = func(context.Context, options.RunOptions, bool, termio.UI) (preparedSandbox, error) {
+				return &fakePrepared{sb: sb, target: "/workspace", key: key}, nil
+			}
+			t.Cleanup(func() { prepareSandbox = orig })
+
+			_ = Run(context.Background(), resolvedRunOptions(t, options.RunOptions{
+				Agent:         tc.agent,
+				RelaunchFlags: tc.relaunch,
+				ReapPolicy:    options.NewReapPolicy(false, 5),
+			}), options.ModeRun, ui)
+
+			var hints []string
+			for _, info := range ui.InfoCalls {
+				if strings.Contains(info, "in the sandbox") {
+					hints = append(hints, info)
+				}
+			}
+			if tc.want == "" {
+				if len(hints) != 0 {
+					t.Errorf("resume hints = %q, want none", hints)
+				}
+				return
+			}
+			if len(hints) != 1 || !strings.HasSuffix(hints[0], tc.want) {
+				t.Errorf("resume hints = %q, want one ending in %q", hints, tc.want)
+			}
+		})
+	}
+}
+
 func TestRunStartsNotifyWatcher(t *testing.T) {
 	configpathstest.WithMockConfigPaths(t)
 	ui := &termiotest.Mock{}
