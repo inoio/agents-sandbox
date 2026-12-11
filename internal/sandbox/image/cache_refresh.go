@@ -58,7 +58,9 @@ func markerPath() string {
 // records runtimeVersion as the version that did. A marker naming runtimeVersion
 // is the cheap no-op path. Otherwise the refresh runs under image-cache.lock so
 // concurrent sessions serialize, and the marker is re-checked once the lock is
-// held so a session that waited finds the work done and returns. The marker is
+// held so a session that waited finds the work done and returns. A cache holding
+// no runner image, as on a fresh install, has nothing to refresh: the marker is
+// recorded without announcing a refresh. The marker is
 // written only when every image succeeded: a per-image failure, a failed
 // listing, or a cancelled context leaves it stale so the next run retries. The
 // returned error names the failed references for the caller to warn with; it is
@@ -82,14 +84,17 @@ func RefreshRunnerImages(
 		return CacheRefreshReport{}, nil
 	}
 
+	images, err := cachedRunnerImages(ctx, mclient)
+	if err != nil {
+		return CacheRefreshReport{}, err
+	}
+	if len(images) == 0 {
+		return CacheRefreshReport{}, writeCacheMarker(runtimeVersion)
+	}
+
 	ui.Infof("refreshing the runner image cache for the microsandbox update")
 	spin := ui.Spinner("Refreshing runner image cache")
-	report, err := refreshRunnerImages(ctx, dclient, mclient, ui)
-	if err != nil {
-		spin.StopError(err)
-		// gomutants:disable-next-line RETURN_ZERO reason="refreshRunnerImages returns an error only from its ImageList failure, and returns CacheRefreshReport{} there, so report is always empty whenever err is non-nil; the zero return is identical"
-		return report, err
-	}
+	report := refreshRunnerImages(ctx, dclient, mclient, ui, images)
 	if len(report.Failed) > 0 {
 		err := fmt.Errorf("failed to refresh runner images: %s", failuresSummary(report.Failed))
 		spin.StopError(err)
@@ -195,28 +200,22 @@ func confirmedLauncherOwned(ctx context.Context, mclient msb.ImageStore, ref str
 	return inspect.Labels[managedLabelKey] == managedLabelValue
 }
 
-// refreshRunnerImages re-loads every launcher-owned runner image in the
-// microsandbox cache from the Docker image its reference derives, so a cache the
-// runtime recorded under an older manifest scheme is refreshed under the current
-// one. It touches only references naming a launcher-built project, and skips any
-// it cannot map to a Docker tag. A content-addressed reference re-loads the
-// Docker tag only when the tag still holds the content id the reference encodes,
-// so a rebuild never writes a mismatched image under an older ref; a mismatch
-// retains the entry. A reference whose Docker image is gone is removed only when
-// the cached entry carries the launcher ownership label; any other inspection
-// failure keeps the entry and records it as failed. Per-image outcomes are
-// reported, never returned as an error, so one bad image cannot abort the walk.
-func refreshRunnerImages(
-	ctx context.Context,
-	dclient docker.Client,
-	mclient msb.ImageStore,
-	ui termio.Logger,
-) (CacheRefreshReport, error) {
+// cachedRunnerImage is a launcher-owned runner image reference in the
+// microsandbox cache, with the Docker tag holding its bytes and the content id
+// the reference encodes (empty for a name reference).
+type cachedRunnerImage struct {
+	ref, tag, contentID string
+}
+
+// cachedRunnerImages lists the runner images the refresh walks: the cached
+// references naming a launcher-built project that map to a Docker tag. A
+// foreign reference, or one it cannot map, is skipped.
+func cachedRunnerImages(ctx context.Context, mclient msb.ImageStore) ([]cachedRunnerImage, error) {
 	handles, err := mclient.ImageList(ctx)
 	if err != nil {
-		return CacheRefreshReport{}, err
+		return nil, err
 	}
-	var report CacheRefreshReport
+	var images []cachedRunnerImage
 	for _, handle := range handles {
 		ref := handle.Reference()
 		if !naming.IsRunnerImageRef(ref) {
@@ -226,9 +225,32 @@ func refreshRunnerImages(
 		if !ok {
 			continue
 		}
-		refreshRunnerImage(ctx, dclient, mclient, ui, &report, ref, tag, contentID)
+		images = append(images, cachedRunnerImage{ref: ref, tag: tag, contentID: contentID})
 	}
-	return report, nil
+	return images, nil
+}
+
+// refreshRunnerImages re-loads each listed runner image into the microsandbox
+// cache from its Docker image, so a cache the runtime recorded under an older
+// manifest scheme is refreshed under the current one. A content-addressed
+// reference re-loads the Docker tag only when the tag still holds the content id
+// the reference encodes, so a rebuild never writes a mismatched image under an
+// older ref; a mismatch retains the entry. A reference whose Docker image is
+// gone is removed only when the cached entry carries the launcher ownership
+// label; any other inspection failure keeps the entry and records it as failed.
+// Per-image outcomes are reported, so one bad image cannot abort the walk.
+func refreshRunnerImages(
+	ctx context.Context,
+	dclient docker.Client,
+	mclient msb.ImageStore,
+	ui termio.Logger,
+	images []cachedRunnerImage,
+) CacheRefreshReport {
+	var report CacheRefreshReport
+	for _, cached := range images {
+		refreshRunnerImage(ctx, dclient, mclient, ui, &report, cached.ref, cached.tag, cached.contentID)
+	}
+	return report
 }
 
 // refreshRunnerImage handles one reference: it re-loads the Docker tag under ref

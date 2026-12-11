@@ -17,8 +17,24 @@ import (
 	"github.com/inoio/agents-sandbox/internal/sandbox/msb"
 	"github.com/inoio/agents-sandbox/internal/sandbox/msb/msbtest"
 	"github.com/inoio/agents-sandbox/internal/sandbox/naming"
+	"github.com/inoio/agents-sandbox/internal/termio"
 	"github.com/inoio/agents-sandbox/internal/termio/termiotest"
 )
+
+// listAndRefresh lists the cached runner images and walks them, the two steps
+// RefreshRunnerImages takes once it decides to refresh.
+func listAndRefresh(
+	ctx context.Context,
+	dclient *dockertest.MockDockerClient,
+	mclient *msbtest.MockImageStore,
+	ui termio.Logger,
+) (CacheRefreshReport, error) {
+	images, err := cachedRunnerImages(ctx, mclient)
+	if err != nil {
+		return CacheRefreshReport{}, err
+	}
+	return refreshRunnerImages(ctx, dclient, mclient, ui, images), nil
+}
 
 // failedRefs returns the references a report recorded as failed, in order.
 func failedRefs(report CacheRefreshReport) []string {
@@ -131,7 +147,7 @@ func TestRefreshSkipsNonRunnerRefs(t *testing.T) {
 		},
 	}
 
-	report, err := refreshRunnerImages(context.Background(), dclient, mclient, &termiotest.Mock{})
+	report, err := listAndRefresh(context.Background(), dclient, mclient, &termiotest.Mock{})
 	if err != nil {
 		t.Fatalf("refreshRunnerImages: %v", err)
 	}
@@ -173,7 +189,7 @@ func TestRefreshContinuesPastUnmappableRef(t *testing.T) {
 		},
 	}
 
-	report, err := refreshRunnerImages(
+	report, err := listAndRefresh(
 		context.Background(),
 		&dockertest.MockDockerClient{},
 		mclient,
@@ -262,7 +278,7 @@ func TestRefreshReloadsEachRef(t *testing.T) {
 		},
 	}
 
-	report, err := refreshRunnerImages(context.Background(), dclient, mclient, &termiotest.Mock{})
+	report, err := listAndRefresh(context.Background(), dclient, mclient, &termiotest.Mock{})
 	if err != nil {
 		t.Fatalf("refreshRunnerImages: %v", err)
 	}
@@ -312,7 +328,7 @@ func TestRefreshRemovesWhenDockerImageGone(t *testing.T) {
 		},
 	}
 
-	report, err := refreshRunnerImages(context.Background(), dclient, mclient, &termiotest.Mock{})
+	report, err := listAndRefresh(context.Background(), dclient, mclient, &termiotest.Mock{})
 	if err != nil {
 		t.Fatalf("refreshRunnerImages: %v", err)
 	}
@@ -354,7 +370,7 @@ func TestRefreshKeepOnTransientInspectError(t *testing.T) {
 		},
 	}
 
-	report, err := refreshRunnerImages(context.Background(), dclient, mclient, &termiotest.Mock{})
+	report, err := listAndRefresh(context.Background(), dclient, mclient, &termiotest.Mock{})
 	if err != nil {
 		t.Fatalf("a transient per-image failure is data, not a function error: %v", err)
 	}
@@ -392,7 +408,7 @@ func TestRefreshRecordsFailedOnSaveError(t *testing.T) {
 		},
 	}
 
-	report, err := refreshRunnerImages(context.Background(), dclient, mclient, &termiotest.Mock{})
+	report, err := listAndRefresh(context.Background(), dclient, mclient, &termiotest.Mock{})
 	if err != nil {
 		t.Fatalf("refreshRunnerImages: %v", err)
 	}
@@ -420,7 +436,7 @@ func TestRefreshRecordsFailedOnLoadError(t *testing.T) {
 		},
 	}
 
-	report, err := refreshRunnerImages(
+	report, err := listAndRefresh(
 		context.Background(),
 		&dockertest.MockDockerClient{},
 		mclient,
@@ -437,23 +453,18 @@ func TestRefreshRecordsFailedOnLoadError(t *testing.T) {
 	}
 }
 
-func TestRefreshImageListErrorReturnsError(t *testing.T) {
+func TestCachedRunnerImagesListErrorReturnsError(t *testing.T) {
 	mclient := &msbtest.MockImageStore{
 		ImageListFn: func(context.Context) ([]msb.ImageHandle, error) {
 			return nil, errors.New("runtime unavailable")
 		},
 	}
-	report, err := refreshRunnerImages(
-		context.Background(),
-		&dockertest.MockDockerClient{},
-		mclient,
-		&termiotest.Mock{},
-	)
+	images, err := cachedRunnerImages(context.Background(), mclient)
 	if err == nil {
 		t.Fatal("a failed listing must be a function error")
 	}
-	if len(report.Reloaded) != 0 || len(report.Removed) != 0 || len(report.Failed) != 0 {
-		t.Errorf("a failed listing must report nothing: %+v", report)
+	if len(images) != 0 {
+		t.Errorf("a failed listing must list nothing: %+v", images)
 	}
 }
 
@@ -899,7 +910,7 @@ func TestRefreshRetainsNotFoundEntryWhenOwnershipUnreadable(t *testing.T) {
 		},
 	}
 
-	report, err := refreshRunnerImages(context.Background(), dclient, mclient, &termiotest.Mock{})
+	report, err := listAndRefresh(context.Background(), dclient, mclient, &termiotest.Mock{})
 	if err != nil {
 		t.Fatalf("refreshRunnerImages: %v", err)
 	}
@@ -934,7 +945,7 @@ func TestRefreshRecordsFailedWhenOwnedRemoveFails(t *testing.T) {
 		},
 	}
 
-	report, err := refreshRunnerImages(context.Background(), dclient, mclient, &termiotest.Mock{})
+	report, err := listAndRefresh(context.Background(), dclient, mclient, &termiotest.Mock{})
 	if err != nil {
 		t.Fatalf("refreshRunnerImages: %v", err)
 	}
@@ -999,9 +1010,10 @@ func TestRefreshLockErrorReturnsError(t *testing.T) {
 	}
 }
 
-// TestRefreshWalkErrorStopsSpinner pins that a walk failure (a failed listing)
-// surfaces as a function error and stops the spinner with it.
-func TestRefreshWalkErrorStopsSpinner(t *testing.T) {
+// TestRefreshListingErrorReturnsErrorQuietly pins that a failed listing is a
+// function error for the caller to warn with, before any refresh is announced,
+// and leaves the marker stale so the next run retries.
+func TestRefreshListingErrorReturnsErrorQuietly(t *testing.T) {
 	configpathstest.WithMockConfigPaths(t)
 	mclient := &msbtest.MockImageStore{
 		ImageListFn: func(context.Context) ([]msb.ImageHandle, error) {
@@ -1019,11 +1031,69 @@ func TestRefreshWalkErrorStopsSpinner(t *testing.T) {
 	); err == nil {
 		t.Fatal("a failed listing must surface as a function error")
 	}
-	if len(ui.SpinnerStopErrors) != 1 {
-		t.Errorf("walk-failure spinner stops = %v, want one StopError", ui.SpinnerStopErrors)
+	if len(ui.InfoCalls) != 0 || len(ui.SpinnerCalls) != 0 {
+		t.Errorf("a failed listing must not announce a refresh: info=%v spinner=%v", ui.InfoCalls, ui.SpinnerCalls)
 	}
-	if ui.SpinnerStops != 0 {
-		t.Errorf("a failed walk must not Stop the spinner cleanly (stops=%d)", ui.SpinnerStops)
+	if cacheFresh("0.8.3") {
+		t.Error("a failed listing must leave the cache unstamped")
+	}
+}
+
+// TestRefreshStampsQuietlyWithoutRunnerImages pins the fresh install: with no
+// launcher-owned runner image cached there is nothing to refresh, so the marker
+// is recorded without announcing a refresh.
+func TestRefreshStampsQuietlyWithoutRunnerImages(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		cached []msb.ImageHandle
+	}{
+		{"empty cache", nil},
+		{"only foreign images", []msb.ImageHandle{msbtest.MockImageHandle{Reference_: "manual:opencode-latest"}}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			configpathstest.WithMockConfigPaths(t)
+			mclient := &msbtest.MockImageStore{
+				ImageListFn: func(context.Context) ([]msb.ImageHandle, error) { return tc.cached, nil },
+			}
+			ui := &termiotest.Mock{}
+
+			report, err := RefreshRunnerImages(
+				context.Background(),
+				&dockertest.MockDockerClient{},
+				mclient,
+				ui,
+				"0.8.3",
+			)
+			if err != nil {
+				t.Fatalf("RefreshRunnerImages: %v", err)
+			}
+			if len(report.Reloaded) != 0 || len(report.Removed) != 0 || len(report.Failed) != 0 {
+				t.Errorf("report = %+v, want empty", report)
+			}
+			if !cacheFresh("0.8.3") {
+				t.Error("a cache without runner images must be stamped")
+			}
+			if len(ui.InfoCalls) != 0 || len(ui.SpinnerCalls) != 0 {
+				t.Errorf("nothing to refresh must stay quiet: info=%v spinner=%v", ui.InfoCalls, ui.SpinnerCalls)
+			}
+		})
+	}
+}
+
+// TestRefreshQuietStampWriteErrorReturnsError pins that a failed marker write
+// on the quiet path is a function error, so the caller warns.
+func TestRefreshQuietStampWriteErrorReturnsError(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	if err := os.MkdirAll(markerPath(), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	mclient := &msbtest.MockImageStore{
+		ImageListFn: func(context.Context) ([]msb.ImageHandle, error) { return nil, nil },
+	}
+
+	if _, err := RefreshRunnerImages(context.Background(), &dockertest.MockDockerClient{}, mclient,
+		&termiotest.Mock{}, "0.8.3"); err == nil {
+		t.Fatal("a failed marker write must surface as an error")
 	}
 }
 
