@@ -23,6 +23,9 @@
 - `0003-warm-start-snapshots.md`
   - Description: Decision to keep cold-booting project VMs instead of warm-starting from microsandbox snapshots/fork/restore (#915): a disk baseline's spawn is no faster than a cached-image boot, a prepared VM cannot be full-captured (dockerd and the daemon are managed jobs) and is geometry-locked, and re-applying secrets needs a restart. Records the measured cold path and the conditions that would reopen it.
   - Read If: Considering warm-starting project VMs from snapshots, a pause/resume or kept-VM hot path, or why agents-sandbox does not snapshot project VMs.
+- `adr/0004-local-secret-store.md`
+  - Description: Decision record: the launcher defaults the microsandbox host secret store to the owner-private file backend instead of the OS keyring, so literal secrets work on headless hosts and in CI; keyring-when-available is #1108.
+  - Read If: Changing the host secret store backend, `runtime.ApplyHome`, the private runtime home's `secrets/` tree, or the `MSB_SECRET_STORE` surface; diagnosing a sandbox create that fails with a D-Bus or Keychain error after the 0.8.5 upgrade.
 - `adr/TEMPLATE.md`
   - Description: Template for an ADR in this directory (Context / Options / Decision / Consequences).
   - Read If: Writing a new ADR.
@@ -229,9 +232,18 @@
 - `plans/2026-12-09-memory-autogrow.md`
   - Description: TDD plan for #965's opt-in mid-session memory supervisor — the conjunctive growth predicate, the shared live-resize applier, the `SandboxResizer` role, the `autogrow` policy unit (ceiling, 5% step, host guard), attach and serve-only wiring, and the enable/make-permanent/explicit-ceiling offers.
   - Read If: Executing or resuming the memory auto-grow work; changing the growth threshold/step, the auto-grow ceiling, the supervisor's teardown or host guard, or the post-session enable and permanence offers.
+- `plans/2026-12-11-msb-0.8.5-upgrade.md`
+  - Description: Short design for the microsandbox 0.8.5 upgrade — the SDK bump, the drift-register entry for the new `ModifyOptions` fields, and the launcher's default to the file-backed host secret store.
+  - Read If: Executing or reviewing the msb 0.8.5 upgrade, the secret-store default, or the follow-up keyring issue #1108.
 
 ### `research/` - Findings on external tools and services
 
+- `research/microsandbox-dns-host-change.md`
+  - Description: Root cause of #1102 (a running sandbox loses DNS when the host changes network) in the microsandbox runtime, the upstream release that fixes it (0.8.5, PR #2316), and why the launcher cannot fix it itself.
+  - Read If: Triaging #1102 or another "sandbox loses DNS after a network/VPN change" report; deciding whether a launcher change can fix host-DNS pinning; or revisiting the runtime pin after an upstream microsandbox release.
+- `research/msb-0.8.5-release-review.md`
+  - Description: Review of microsandbox v0.8.5 against the repo's v0.8.4 pin — the full delta, the Go SDK surface changes, the required drift-register and secret-store changes, known open issues, and the upgrade verdict.
+  - Read If: Deciding whether to bump `github.com/superradcompany/microsandbox/sdk/go` past v0.8.4; planning the 0.8.5 adapter bump and its drift-register/secret-store/test changes; or revisiting the host-DNS (#1102) and local-archive (`Not authorized`) upstream fixes.
 - `research/msb-base64-secret-substitution.md`
   - Description: Verifies against the microsandbox runtime source, model types, SDK, changelog and docs that the secret proxy substitutes a placeholder inside an `Authorization: Basic <base64>` header (decodes, replaces, re-encodes); verdict yes since v0.4.4-v0.4.6, so issue #999's base64 premise is wrong and the real blocker is hook-vs-dockerd ordering.
   - Read If: Answering whether base64/Basic-auth placeholders substitute, working issue #999 (docker login / registry auth from a startup hook), reviewing the "base64 wrapping defeats substitution" claim, or considering a substitution-aware Basic-auth path.

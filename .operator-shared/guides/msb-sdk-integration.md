@@ -16,6 +16,12 @@ Sources are the SDK's own primary docs and sources (`microsandbox@v0.8.3`, `go@v
 `go/core@v0.8.3`), the merged adapter, and the updated specs
 (`specs/architecture/msb-seam.md`, `specs/vm/live-mount-readback.md`).
 
+The pin has since moved to 0.8.4 and 0.8.5. The Go surface changes are additive —
+`SecretSourceStore`, `RestoreNetworkOptions`/`WithRestoreNetwork`, `ModifyOptions.Mounts`/`MountsRemove`,
+and `ComputePerformance` with `ComputeStandard` deprecated — and the launcher classifies the two mount
+fields as recreate-only in the drift register. The runtime and secret-store changes since 0.8.3 are in
+[`research/msb-0.8.5-release-review.md`](../research/msb-0.8.5-release-review.md).
+
 ## What the v0.8 migration did
 
 The migration keeps the seam's shape exactly: the launcher-owned role interfaces, request/value
@@ -112,12 +118,12 @@ operation's own status.
 
 `Sandbox.MetricsStream` is adopted: the in-session pressure watcher subscribes to it (closing the
 handle and falling back to polling `Metrics` when the stream cannot start or yields no first sample)
-instead of polling on a ticker (`specs/resources/resource-limit-proposal.md` §1a). The Go handle's
-doc comment says `Recv` returns `(nil, nil)` when the sandbox exits, but the local runtime does not do
-that: `local_metrics_stream` (`sdk/rust/lib/sandbox/metrics.rs`) is an infinite `stream::unfold` whose
-`metrics_for_sandbox` starts returning `Err("sandbox N is not running; metrics are unavailable")` once
-the run ends, and the FFI layer only reports `done` when the channel closes on `Close`. The watcher
-therefore treats a post-sample `Recv` error as the exit signal, not a clean end. `AllSandboxMetrics`
+instead of polling on a ticker (`specs/resources/resource-limit-proposal.md` §1a). 0.8.5 makes `Recv`
+return `(nil, nil)` when the observed run stops: `local_metrics_stream` pins the run it first observes
+and ends on stop, supersession, or removal (#2226). Before 0.8.5 it was an infinite `stream::unfold`
+whose `metrics_for_sandbox` returned `Err("sandbox N is not running; metrics are unavailable")` per
+tick once the run ended. The watcher accepts both terminal signals: a clean end before any sample
+falls back to polling once, and after samples either a clean end or a `Recv` error ends the loop. `AllSandboxMetrics`
 and the `msb-metrics` OTLP sidecar remain deferred: no fleet/status surface wants the former
 (`specs/volumes/runtime-management-commands.md` excludes `sandbox metrics`; `df` and `sandbox inspect`
 are the observation surface), and agents-sandbox owns no telemetry pipeline for the latter.
@@ -151,9 +157,9 @@ the project VM can run its own VMs (an inner microsandbox), applied at creation 
 `SandboxSpec`/`sandboxOptions` seam (the field moved from `sandboxConfigNotModeled` to the projected set). It requires
 host nesting support (Linux x86-64 or Apple Silicon macOS); an unsupported host fails the create. The guest is Linux
 on every host and the nested device is its own kernel's `/dev/kvm` — microsandbox does not emulate it: a Linux host
-exposes VMX/SVM, and Apple Silicon uses libkrun on Hypervisor.framework to expose EL2. microsandbox creates the node
-as `0600 root:root` on every boot, so the launcher opens it to the sandbox user on both platforms
-(`vm.ensureGuestKVM`). The read-back
+exposes VMX/SVM, and Apple Silicon uses libkrun on Hypervisor.framework to expose EL2. The guest kernel creates the
+node as `0600 root:root` on every boot; agentd 0.8.5 opens `/dev/kvm`, `/dev/fuse`, and `/dev/net/tun` to non-root
+users, so the launcher's own `chmod 0666` (removed with the 0.8.5 bump) is no longer needed. The read-back
 `SandboxConfig` carries the live `nested_virt` flag, and any known live value that differs from the desired one is a
 recreate trigger (`reconfig.nestedVirtChange`) — enabling and disabling both recreate — while a `nil` (unknown) value
 never does. The rest of the
@@ -262,7 +268,11 @@ operation through its `Sandboxes()`/`Volumes()` collections (the `localContext` 
 instead of the ambient package-level `GetSandbox`/`CreateSandbox`/`ListSandboxesWith`/`GetVolume`/…
 functions. The destination is named explicitly rather than read from the process-global `MSB_HOME`,
 which is the same reason the launcher pins its private home. Resolution is per call, as the SDK
-resolves its configured context per operation. The package-level functions remain only for the
+resolves its configured context per operation. That per-call resolution re-runs the catalog open each
+time; upstream #2319 documents that a call cancelled inside that window leaves `install_exclusive`
+held by the live process for 30 minutes, so every later call in that process fails. Retaining one
+`LocalContext` for the process (or one `ConfiguredContext` opened with `context.WithoutCancel`) is
+upstream's documented workaround; it is not adopted yet. The package-level functions remain only for the
 context-less image and storage surfaces (`msbSdk.Image.*`, `StorageUsage`/`PruneStorage`), for which
 the SDK exposes no context collection; `GetRunningSandbox`/`Sandboxes.GetRunning` stays unused, since
 `Connect` keeps its own status gate and deliberate `ErrSandboxNotRunning` construction.

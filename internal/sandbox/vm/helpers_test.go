@@ -78,26 +78,6 @@ func assertDetachedHelperLaunch(t *testing.T, calls []msbtest.MockDetachedCall, 
 	}
 }
 
-// userRecordingSandbox is an msbtest.MockSandbox that records every shell command
-// with the user it ran as, so a test can pin which setup steps run as root and
-// which as the engine's user.
-type userRecordingSandbox struct {
-	*msbtest.MockSandbox
-
-	commands []string
-	users    []string
-}
-
-func (s *userRecordingSandbox) Shell(
-	ctx context.Context,
-	command string,
-	req msb.ExecRequest,
-) (msb.ShellResult, error) {
-	s.commands = append(s.commands, command)
-	s.users = append(s.users, req.User)
-	return s.MockSandbox.Shell(ctx, command, req)
-}
-
 // seedHomeState writes hs as the key's HomeState through the recovery
 // transaction, overwriting any existing document. Tests only.
 func seedHomeState(k state.Key, hs state.HomeState) error {

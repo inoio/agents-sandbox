@@ -52,6 +52,53 @@ func TestApplyHomeDropsTheUsersRuntimePathOverrides(t *testing.T) {
 	}
 }
 
+func TestApplyHomeDefaultsSecretStoreToFile(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	testutil.UnsetEnv(t, "MSB_SECRET_STORE")
+
+	if _, err := ApplyHome(); err != nil {
+		t.Fatal(err)
+	}
+
+	//testenv:allow asserts the secret store backend the ApplyHome step exported
+	if got := os.Getenv("MSB_SECRET_STORE"); got != defaultSecretStore {
+		t.Errorf("MSB_SECRET_STORE = %q, want %q", got, defaultSecretStore)
+	}
+}
+
+func TestApplyHomeKeepsAnExplicitSecretStore(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	t.Setenv("MSB_SECRET_STORE", "keyring")
+
+	if _, err := ApplyHome(); err != nil {
+		t.Fatal(err)
+	}
+
+	//testenv:allow asserts the ApplyHome step left the caller's backend in place
+	if got := os.Getenv("MSB_SECRET_STORE"); got != "keyring" {
+		t.Errorf("MSB_SECRET_STORE = %q, want the explicit %q", got, "keyring")
+	}
+}
+
+func TestApplyHomeWrapsSecretStoreSetenvError(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	testutil.UnsetEnv(t, "MSB_HOME")
+	testutil.UnsetEnv(t, "MSB_SECRET_STORE")
+	wantErr := errors.New("setenv boom")
+	orig := setenv
+	setenv = func(name, value string) error {
+		if name == secretStoreEnv {
+			return wantErr
+		}
+		return orig(name, value)
+	}
+	t.Cleanup(func() { setenv = orig })
+
+	if _, err := ApplyHome(); !errors.Is(err, wantErr) {
+		t.Fatalf("ApplyHome() error = %v, want %v", err, wantErr)
+	}
+}
+
 func TestApplyHomeWrapsUnsetenvError(t *testing.T) {
 	configpathstest.WithMockConfigPaths(t)
 	testutil.UnsetEnv(t, "MSB_HOME")

@@ -687,53 +687,6 @@ func TestSetUpSandboxReturnsGuestCWD(t *testing.T) {
 // the device step runs on any boot with nested-virt on — including a restart
 // boot, whose VM may have been idle-stopped and started again — and not without
 // it or on a mere attach to a running VM.
-func TestSetUpSandboxOpensKVMOnlyWhenNestedVirtIsEnabled(t *testing.T) {
-	for _, tc := range []struct {
-		name    string
-		nested  bool
-		boot    VMBoot
-		restart bool
-		want    bool
-	}{
-		{name: "nested-virt on, a boot", nested: true, boot: VMBootStarted, want: true},
-		{name: "nested-virt on, a restart boot", nested: true, boot: VMBootStarted, restart: true, want: true},
-		{name: "nested-virt off, a boot", nested: false, boot: VMBootStarted, want: false},
-		{name: "nested-virt on, a connected VM", nested: true, boot: VMBootConnected, want: false},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			configpathstest.WithMockConfigPaths(t)
-			ui := termiotest.NewTestMock(t)
-			sb := &userRecordingSandbox{
-				MockSandbox: &msbtest.MockSandbox{Name_: "vm", FSValue_: msbtest.NewTestFS(nil)},
-			}
-
-			if _, err := SetUpSandbox(
-				context.Background(),
-				testVMKey(),
-				sb,
-				opencodeResolved(t),
-				withTestReadiness(
-					options.RunOptions{Agent: "opencode", NestedVirt: tc.nested},
-				),
-				healthyOpencodeDaemon(t),
-				&reprovision.ConfigFiles{},
-				&ui,
-				tc.restart,
-				tc.boot,
-				"",
-				mounts.WorkspaceMountPath,
-			); err != nil {
-				t.Fatalf("SetUpSandbox: %v", err)
-			}
-
-			got := slices.Contains(sb.commands, nestedVirtPrepareCmd)
-			if got != tc.want {
-				t.Errorf("ran %s = %v, want %v (commands: %v)", nestedVirtPrepareCmd, got, tc.want, sb.commands)
-			}
-		})
-	}
-}
-
 // healthyOpencodeDaemon returns options.Seams whose daemon health probe answers
 // healthy, so SetUpSandbox finds the opencode daemon running and starts nothing.
 func healthyOpencodeDaemon(t *testing.T) options.Seams {

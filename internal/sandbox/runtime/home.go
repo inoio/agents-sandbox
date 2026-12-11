@@ -39,6 +39,17 @@ var (
 // with a runtime the launcher never inspected.
 var runtimePathOverrides = []string{"MSB_PATH", "MSB_LIBKRUNFW_PATH"}
 
+// secretStoreEnv selects the host secret store the SDK stages literal secrets
+// into before writing its catalog. The file backend keeps those values in
+// owner-only files under the private home. The OS keyring default (D-Bus
+// Secret Service on Linux, Keychain on macOS) is unavailable on headless hosts
+// and in containers, where a keyring write fails sandbox creation; the file
+// store preserves the trust boundary the runtime had before it had a store.
+const (
+	secretStoreEnv     = "MSB_SECRET_STORE"
+	defaultSecretStore = "file"
+)
+
 // ApplyHome points the microsandbox SDK at the private home for this process by
 // setting MSB_HOME, and removes the runtime path overrides so the SDK resolves
 // the runtime installed there. Runtime setup calls additionally name the home
@@ -56,5 +67,17 @@ func ApplyHome() (string, error) {
 			return "", err
 		}
 	}
+	if err := selectDefaultSecretStore(); err != nil {
+		return "", err
+	}
 	return home, nil
+}
+
+// selectDefaultSecretStore picks the file-backed host secret store unless the
+// caller chose one. An explicit MSB_SECRET_STORE (including keyring) wins.
+func selectDefaultSecretStore() error {
+	if os.Getenv(secretStoreEnv) != "" {
+		return nil
+	}
+	return setenv(secretStoreEnv, defaultSecretStore)
 }
