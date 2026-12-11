@@ -309,7 +309,8 @@ For `env.secret.yaml`, values may contain `@` without issues. Ensure the entry d
 valid and passed through unchanged.
 
 `<path>/env.secret.yaml contains invalid YAML` means that file cannot be parsed, and the run stops before it starts
-the VM. The error gives the line and the kind of failure but no content of the file, since that may be a secret.
+the VM. The error gives the kind of failure and, where the parser knows it, the line, but no content of the file, since
+that may be a secret.
 `a character YAML does not allow` usually means a terminal escape sequence reached a value when the key was pasted.
 Remove it, or write the file again, for example with an editor.
 
