@@ -534,7 +534,7 @@ func TestRenderDockerfileDockerStage(t *testing.T) {
 	s := mustRender(t, a, nil, dockerOn)
 	for _, want := range []string{
 		"FROM agents-sandbox-toolbase AS agents-sandbox-docker",
-		"ARG DOCKER_VERSION=29.10.1",
+		"ARG DOCKER_VERSION=29.10.2",
 		"for archive in docker docker-rootless-extras; do",
 		"download.docker.com/linux/static/stable/$(uname -m)/${archive}-${DOCKER_VERSION}.tgz",
 		"COPY --from=agents-sandbox-docker /opt/agents-sandbox /opt/agents-sandbox",

@@ -1,6 +1,6 @@
 ---
-description: Checklist for adding a built-in agent profile in `internal/agent`, covering the pitfalls earlier profiles hit. A file written outside the tool tree never reaches the runner image. Update-check and TLS behaviour must be verified on the built binary. The drop-in copies only credential-free files, and the read-back declares only classifiable files. The guide also lists every place a profile touches.
-read_if: Adding or reviewing a new agent profile (`ImageSpec`, `ProvisionRules`, `ReadBackPaths`, the `driver.Specs` entry); writing an agent's install command, update switch, or credential docs; or diagnosing an agent setting that is missing from the shipped image, a secret placeholder sent upstream unsubstituted, or a claim about an agent that turned out wrong.
+description: Checklist for adding a built-in agent profile in `internal/agent`, covering the pitfalls earlier profiles hit. A file written outside the tool tree never reaches the runner image. Update-check and TLS behaviour must be verified on the built binary. The drop-in copies only credential-free files, and the read-back declares only classifiable files. The guide also lists every place a profile touches and the manual e2e bar for dropping the experimental flag.
+read_if: Adding or reviewing a new agent profile (`ImageSpec`, `ProvisionRules`, `ReadBackPaths`, the `driver.Specs` entry); deciding whether a profile may drop `Experimental()`; writing an agent's install command, update switch, or credential docs; or diagnosing an agent setting that is missing from the shipped image, a secret placeholder sent upstream unsubstituted, or a claim about an agent that turned out wrong.
 ---
 
 # Adding an agent profile
@@ -62,9 +62,9 @@ that the provider key reaches only the hosts the docs name for its `env.secret`.
   The opencode `auth.json` copy is the only exception.
 - **Read-back:** declare only files the reader fully classifies (see `specs/onboarding/learn-mode/home-read-back.md`).
   Declare nothing rather than an unclassified file.
-- **Config family:** the launcher replaces or removes the agent's main config file in the VM on every run. Settings
-  the agent writes there itself do not persist, so the docs send users to snippets. A login store kept outside the
-  family persists on the home volume.
+- **Config family:** the launcher reconciles the agent's main config file in the VM on every run and keeps the
+  settings the agent wrote there itself (`specs/configuration/main-config-ownership.md`). A login store kept outside
+  the family persists on the home volume.
 
 ## Places a profile touches
 
@@ -91,3 +91,26 @@ that the provider key reaches only the hosts the docs name for its `env.secret`.
   page, and the command reference name only the most-used agents and link to *Built-in agents*. A new agent adds
   nothing there.
 - `changelog.d/<PR>.added.md`.
+
+## Dropping the experimental flag
+
+A new profile starts with `Experimental()` returning `true`. It drops the flag after a manual end-to-end pass on the
+host, with real logins, an isolated `HOME`/`XDG_*` per journey (`scripts/surface-sweep.sh env <journey>`), and the
+binary from `make build`, never the maintainer's installed one. The pass covers:
+
+- **A, first run:** the image builds, the VM starts, the TUI comes up with the experimental notice, and quitting
+  restores the terminal.
+- **B, auth:** the agent's own login (OAuth/device, through the host opener and callback forwarding) and the
+  `env.secret` route, where the agent sees only the placeholder and a turn still succeeds.
+- **C, real turn:** a file written in `/workspace` appears on the host, owned by the host user.
+- **D, persistence:** the login survives a restart, and the agent's resume restores the session.
+- **E, second client:** a second attach joins the same VM, and both clients keep working.
+- **F, drop-in:** only credential-free files arrive.
+- **G, snippet:** a config snippet takes effect.
+- **H, upgrade:** a pinned older version is followed by an upgrade offer; the agent's own updater stays silent.
+- **I, abnormal end:** Ctrl-C, a closed pane, or a VM kill leaves the host terminal clean, and the next run recovers.
+
+File an issue per defect. A defect that is specific to the agent blocks the promotion unless the maintainer accepts it
+with a documented workaround. The promotion PR flips `Experimental()`, moves the agent in `TestExperimentalAgentSet`
+and `TestRunDryRunTestedAgents`, and updates the tested-agent sentences in the README, `docs/configuration/agent.md`,
+and `docs/alternatives.md`.

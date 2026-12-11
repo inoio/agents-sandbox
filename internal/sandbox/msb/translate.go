@@ -259,6 +259,8 @@ var (
 		"SecretsRemove": "secrets are baked in at creation, not patched live",
 		"Ports":         "published ports are recreated, not patched live",
 		"PortsRemove":   "published ports are recreated, not patched live",
+		"Mounts":        "mount changes are applied by a recreate, not live",
+		"MountsRemove":  "mount changes are applied by a recreate, not live",
 		"DryRun":        "the launcher always applies the modification it planned",
 	}
 

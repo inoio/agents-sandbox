@@ -175,7 +175,7 @@ jobs:
         env:
           GOFLAGS: -trimpath
         with:
-          version: v2.15
+          version: v2.16
           # Include the integration, msb, and microsandbox_ffi_path build-tagged
           # files, which the default build constraints otherwise omit. Keep in
           # sync with the Makefile `lint` target.

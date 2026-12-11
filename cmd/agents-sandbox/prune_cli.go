@@ -58,7 +58,7 @@ func resolvePruneAge(cmd *cobra.Command) (time.Duration, error) {
 func runGroupPrune[R any](
 	cmd *cobra.Command,
 	ui termio.UI,
-	pruneLambda func(context.Context, pruning.PruneState, bool, termio.UI) (R, error),
+	pruneLambda func(context.Context, pruning.PruneState, bool, termio.Reporter) (R, error),
 	render func(report R, dryRun bool),
 	jsonValue func(report R, dryRun bool) any,
 ) error {

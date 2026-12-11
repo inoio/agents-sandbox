@@ -18,6 +18,26 @@ const (
 	ohMyPiMCPConfigPath = ".omp/agent/mcp.json"
 )
 
+// piSettingsSnippet names the launcher snippet that disables pi's one-time
+// Pi → Radius intro; the name matches pi's settings*.json* pattern, so the
+// launcher merges it into the reserved settings file. pi 1.9.1 plays the intro
+// full-screen on a fresh home and keeps the keyboard until it ends, so an
+// unmarked journey home never reaches the stub's reply.
+const piSettingsSnippet = "settings-journeys.json"
+
+// piSettingsDocument marks the intro as already shown.
+const piSettingsDocument = `{"radiusIntroShown": true}`
+
+// piHarness is the pi adapter plus the startup setting a journey needs. The
+// intro is pi's own; oh-my-pi does not receive this snippet.
+func piHarness() Harness {
+	harness := piFamilyHarness(piModelsPath)
+	harness.Stub.Snippets = func(string) map[string]string {
+		return map[string]string{piSettingsSnippet: piSettingsDocument}
+	}
+	return harness
+}
+
 // ohMyPiSetupSnippet is the launcher snippet oh-my-pi's journey settings go in;
 // the launcher merges config*.yml snippets into its config.yml.
 const ohMyPiSetupSnippet = "config-journeys.yml"

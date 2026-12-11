@@ -21,7 +21,7 @@ func PruneSandboxes(
 	ctx context.Context,
 	pruneState PruneState,
 	dryRun bool,
-	ui termio.UI,
+	ui termio.Reporter,
 ) (SandboxReport, error) {
 	report := SandboxReport{VMsPruned: 0, Details: nil}
 	handles := make([]msb.SandboxHandle, 0, len(pruneState.ToPrune)+len(pruneState.Tasks))
@@ -41,7 +41,7 @@ func PruneSandboxes(
 					ui.Verbosef("sandbox %s was already replaced or removed; skipping", name)
 					continue
 				}
-				ui.Warnf("failed to remove sandbox %s: %v", name, err)
+				warnPhaseFailuref(ctx, ui, "failed to remove sandbox %s: %v", name, err)
 				continue
 			}
 		}

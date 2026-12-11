@@ -117,6 +117,44 @@ func TestPruneStateArtifactsRemovesStateWithNoVolume(t *testing.T) {
 	}
 }
 
+// TestPruneStateArtifactsKeepsRetainedKeysState pins the startup-maintenance
+// boundary: the run's own key is retained, so the state sweep must not remove
+// the state file (and with it the client-lease directory) the invocation is
+// about to use.
+func TestPruneStateArtifactsKeepsRetainedKeysState(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	testUI := termiotest.NewTestMock(t)
+
+	const slug = "sweep-retained-key"
+	key := state.Key{Slug: slug, Agent: "opencode"}
+	if err := seedHomeState(key, state.HomeState{ImageDigest: "agent-digest"}); err != nil {
+		t.Fatalf("seed agent state: %v", err)
+	}
+	releaseLease, err := state.AcquireClientLease(key)
+	if err != nil {
+		t.Fatalf("AcquireClientLease: %v", err)
+	}
+	defer releaseLease()
+	clientsDir := filepath.Join(state.KeyDir(key), "clients")
+	if _, err := os.Stat(clientsDir); err != nil {
+		t.Fatalf("client-lease directory should exist before the sweep: %v", err)
+	}
+
+	report, err := PruneStateArtifacts(context.Background(), &testUI, key)
+	if err != nil {
+		t.Fatalf("PruneStateArtifacts: %v", err)
+	}
+	if report.StatesRemoved != 0 {
+		t.Errorf("StatesRemoved = %d, want 0 for a retained key", report.StatesRemoved)
+	}
+	if _, err := state.ReadState(key); err != nil {
+		t.Errorf("retained key's state should remain, err = %v", err)
+	}
+	if _, err := os.Stat(clientsDir); err != nil {
+		t.Errorf("retained key's client-lease directory should remain, stat err = %v", err)
+	}
+}
+
 func TestPruneStateArtifactsKeepsStateRecordingALiveVolume(t *testing.T) {
 	configpathstest.WithMockConfigPaths(t)
 	testUI := termiotest.NewTestMock(t)
@@ -316,7 +354,7 @@ func TestSweepSlugPropagatesChildErrors(t *testing.T) {
 		}
 		testutil.WritePath(t, filepath.Join(dir, "claims"), "")
 		var report StateSweepReport
-		if err := report.sweepSlug(slug); err == nil {
+		if err := report.sweepSlug(slug, nil); err == nil {
 			t.Fatal("expected the claims read error")
 		}
 	})
@@ -339,7 +377,7 @@ func TestSweepSlugPropagatesChildErrors(t *testing.T) {
 		}
 		t.Cleanup(func() { readStateEntries = restore })
 		var report StateSweepReport
-		if err := report.sweepSlug(slug); err == nil {
+		if err := report.sweepSlug(slug, nil); err == nil {
 			t.Fatal("expected the state-dir read error")
 		}
 	})
@@ -357,7 +395,7 @@ func TestSweepSlugPropagatesChildErrors(t *testing.T) {
 		removeSweepEntry = func(string) error { return fs.ErrPermission }
 		t.Cleanup(func() { removeSweepEntry = restore })
 		var report StateSweepReport
-		if err := report.sweepSlug(slug); err == nil {
+		if err := report.sweepSlug(slug, nil); err == nil {
 			t.Fatal("expected the claims-dir removal error")
 		}
 	})
@@ -375,7 +413,7 @@ func TestSweepSlugPropagatesChildErrors(t *testing.T) {
 		removeSlugDirIfEmpty = func(string) error { return fs.ErrPermission }
 		t.Cleanup(func() { removeSlugDirIfEmpty = restore })
 		var report StateSweepReport
-		if err := report.sweepSlug(slug); err == nil {
+		if err := report.sweepSlug(slug, nil); err == nil {
 			t.Fatal("expected the slug-dir removal error")
 		}
 	})
@@ -430,7 +468,7 @@ func TestSweepStatesAndLeasesPropagatesKeyStateError(t *testing.T) {
 	testutil.WritePath(t, filepath.Join(state.KeyDir(key), "state.yaml"), "schema: [not-valid")
 
 	var report StateSweepReport
-	if err := report.sweepStatesAndLeases(slug); err == nil {
+	if err := report.sweepStatesAndLeases(slug, nil); err == nil {
 		t.Fatal("expected the corrupt per-agent state error")
 	}
 }
@@ -440,7 +478,7 @@ func TestSweepStatesAndLeasesPropagatesKeyStateError(t *testing.T) {
 func TestSweepStatesAndLeasesMissingDirIsNoOp(t *testing.T) {
 	configpathstest.WithMockConfigPaths(t)
 	var report StateSweepReport
-	if err := report.sweepStatesAndLeases("sweep-states-missing"); err != nil {
+	if err := report.sweepStatesAndLeases("sweep-states-missing", nil); err != nil {
 		t.Fatalf("sweepStatesAndLeases on a missing dir = %v, want nil", err)
 	}
 }
@@ -456,7 +494,7 @@ func TestSweepKeyStatePropagatesErrors(t *testing.T) {
 		}
 		testutil.WritePath(t, filepath.Join(state.KeyDir(key), "state.yaml"), "schema: [not-valid")
 		var report StateSweepReport
-		if err := report.sweepKeyState(key); err == nil {
+		if err := report.sweepKeyState(key, nil); err == nil {
 			t.Fatal("expected the state read error")
 		}
 	})
@@ -474,7 +512,7 @@ func TestSweepKeyStatePropagatesErrors(t *testing.T) {
 		removeHomeStateIf = func(state.Key, func(*state.HomeState) bool) error { return fs.ErrPermission }
 		t.Cleanup(func() { removeHomeStateIf = restore })
 		var report StateSweepReport
-		if err := report.sweepKeyState(key); err == nil {
+		if err := report.sweepKeyState(key, nil); err == nil {
 			t.Fatal("expected the state removal error")
 		}
 	})

@@ -21,6 +21,17 @@ variables. Put credentials in `env.secret` or `env.secret.yaml`, never in `env`.
 > and an explicit `home:` mapping. The `provision-host-config: false` setting shown there belongs in the top-level
 > launcher configuration in `~/.config/agents-sandbox/config.yaml`, and is the default.
 
+## Host-side storage
+
+The launcher owns a private microsandbox home at `~/.local/share/agents-sandbox/msb` (or
+`$XDG_DATA_HOME/agents-sandbox/msb`). microsandbox stages each literal secret into a host secret store before it
+writes its catalog; the launcher selects the file backend, which keeps the values as owner-only files under
+`msb/secrets/managed/`. Nothing is written into the VM, and the real value still reaches only the proxy.
+
+To use the OS keyring instead, export `MSB_SECRET_STORE=keyring` before launching. The keyring must be reachable
+from that session: a D-Bus Secret Service on Linux, or an unlocked login Keychain on macOS. A headless host with
+neither cannot use the keyring, so the file backend is the default.
+
 ## Format
 
 Two file formats are supported: legacy text and structured YAML. YAML files take precedence over legacy files for

@@ -84,6 +84,12 @@ any `msb` version they like without affecting agents-sandbox, and vice versa.
   the home, so `runtime.ApplyHome` unsets both for the launcher process: a value a
   user exported for a standalone `msb` would otherwise boot VMs with a runtime the
   launcher never inspected.
+- `runtime.ApplyHome` also defaults `MSB_SECRET_STORE` to `file` when it is unset
+  (an explicit value wins), so the SDK's automatic literal-secret staging writes
+  owner-only files under `$MSB_HOME/secrets/` instead of the OS keyring, which is
+  unavailable on headless hosts and in containers. See
+  [`adr/0004-local-secret-store.md`](../../adr/0004-local-secret-store.md); preferring
+  the keyring where it is available is #1108.
 - `RuntimeIncomplete` is retained: it names a partial runtime pair, which the
   repair path handles by removing the stray files (`removeRuntimeFiles`) before
   the force-install.

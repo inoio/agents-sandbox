@@ -31,7 +31,7 @@ func Prune(
 	ctx context.Context,
 	dclient docker.Client,
 	opts PruneOptions,
-	ui termio.UI,
+	ui termio.Reporter,
 ) (*StaleReport, error) {
 	pruneState, err := buildPruneState(ctx, opts.Age, opts.Retain...)
 	if err != nil {
@@ -47,7 +47,7 @@ func Prune(
 	var stateReport StateSweepReport
 	var stateErr error
 	if !opts.DryRun {
-		stateReport, stateErr = PruneStateArtifacts(ctx, ui)
+		stateReport, stateErr = PruneStateArtifacts(ctx, ui, opts.Retain...)
 	}
 
 	report := &StaleReport{
@@ -66,6 +66,16 @@ func Prune(
 	return report, errors.Join(allErrors...)
 }
 
+// warnPhaseFailuref reports a pruning phase's error unless the sweep itself was
+// cancelled. A drain-induced cancellation is folded into the maintenance group's
+// "did not finish" line rather than replayed as a phase failure; the caller
+// still returns the error so the aggregate join is unchanged.
+func warnPhaseFailuref(ctx context.Context, ui termio.Reporter, format string, args ...any) {
+	if ctx.Err() == nil {
+		ui.Warnf(format, args...)
+	}
+}
+
 // storageEntryErrors collects the per-backing prune failures the runtime
 // reported. They are data on the report, so the aggregate join folds them in
 // explicitly.
@@ -79,7 +89,7 @@ func storageEntryErrors(report StorageReport) []error {
 	return errs
 }
 
-func RenderPruneSummary(ui termio.UI, report *StaleReport, dryRun bool) {
+func RenderPruneSummary(ui termio.Reporter, report *StaleReport, dryRun bool) {
 	if report == nil {
 		return
 	}
@@ -132,11 +142,11 @@ func InvokePruneFunc[R any](
 	pruneLambda func(context.Context,
 		PruneState,
 		bool,
-		termio.UI,
+		termio.Reporter,
 	) (R, error),
 	age time.Duration,
 	dryRun bool,
-	ui termio.UI,
+	ui termio.Reporter,
 ) (R, error) {
 	pruneState, err := buildPruneState(context, age)
 	if err != nil {

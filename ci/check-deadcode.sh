@@ -11,7 +11,8 @@
 # The gate analyses the host's own GOOS: no pin and no cross toolchain, because
 # the microsandbox SDK needs cgo. Every build-tag configuration is analysed
 # separately and the findings are unioned, so a function the default build cannot
-# reach fails even when a tagged build can.
+# reach fails even when a tagged build can. Each configuration also carries the
+# SDK's `microsandbox_ffi_path` tag (see the matrix below).
 #
 # Usage: DEADCODE_VERSION=v0.53.0 ci/check-deadcode.sh
 #   DEADCODE_VERSION  required; the pinned golang.org/x/tools release (Makefile).
@@ -54,10 +55,20 @@ configuration_name() {
   esac
 }
 
+# Every configuration carries the SDK's runtime-FFI variant so the analysis
+# shares the unit and lint build cache; the matrix varies only the repo's own
+# tags, the dimension that can change reachability. No repo file is conditioned
+# on the FFI tag, so it does not change the findings.
+ffi_tag=microsandbox_ffi_path
 if [[ -n "${TAGS+set}" ]]; then
   configurations=("${TAGS}")
 else
-  configurations=("" "integration" "msb" "integration msb")
+  configurations=(
+    "$ffi_tag"
+    "integration $ffi_tag"
+    "msb $ffi_tag"
+    "integration msb $ffi_tag"
+  )
 fi
 
 scope=all

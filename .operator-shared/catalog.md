@@ -23,6 +23,9 @@
 - `0003-warm-start-snapshots.md`
   - Description: Decision to keep cold-booting project VMs instead of warm-starting from microsandbox snapshots/fork/restore (#915): a disk baseline's spawn is no faster than a cached-image boot, a prepared VM cannot be full-captured (dockerd and the daemon are managed jobs) and is geometry-locked, and re-applying secrets needs a restart. Records the measured cold path and the conditions that would reopen it.
   - Read If: Considering warm-starting project VMs from snapshots, a pause/resume or kept-VM hot path, or why agents-sandbox does not snapshot project VMs.
+- `adr/0004-local-secret-store.md`
+  - Description: Decision record: the launcher defaults the microsandbox host secret store to the owner-private file backend instead of the OS keyring, so literal secrets work on headless hosts and in CI; keyring-when-available is #1108.
+  - Read If: Changing the host secret store backend, `runtime.ApplyHome`, the private runtime home's `secrets/` tree, or the `MSB_SECRET_STORE` surface; diagnosing a sandbox create that fails with a D-Bus or Keychain error after the 0.8.5 upgrade.
 - `adr/TEMPLATE.md`
   - Description: Template for an ADR in this directory (Context / Options / Decision / Consequences).
   - Read If: Writing a new ADR.
@@ -30,8 +33,8 @@
 ### `guides/` - How-to and reference notes for this partition
 
 - `guides/adding-an-agent-profile.md`
-  - Description: Checklist for a new built-in agent profile: verify upstream claims on the built binary, only the tool tree reaches the runner image, update and TLS-trust switches, credential-free drop-in and classifiable read-back, and every place a profile touches.
-  - Read If: Adding or reviewing an agent profile (`ImageSpec`, `ProvisionRules`, `ReadBackPaths`, the `driver.Specs` entry); an agent setting missing from the shipped image; a secret placeholder sent unsubstituted; or an upstream-behaviour claim that turned out wrong.
+  - Description: Checklist for a new built-in agent profile: verify upstream claims on the built binary, only the tool tree reaches the runner image, update and TLS-trust switches, credential-free drop-in and classifiable read-back, every place a profile touches, and the manual e2e bar for dropping the experimental flag.
+  - Read If: Adding or reviewing an agent profile (`ImageSpec`, `ProvisionRules`, `ReadBackPaths`, the `driver.Specs` entry); deciding whether a profile may drop `Experimental()`; an agent setting missing from the shipped image; a secret placeholder sent unsubstituted; or an upstream-behaviour claim that turned out wrong.
 - `guides/agent-link-opening.md`
   - Description: How each agent opens a host link from inside the VM, the OSC 8 wrinkle, and the network-free VM→host opener transport.
   - Read If: Working on opening links/URLs on the host from inside the VM (#273), an in-VM `xdg-open` shim, agent opener behavior, or any VM→host action channel.
@@ -68,12 +71,9 @@
 - `guides/go-version-support.md`
   - Description: The module's minimum Go version and why it cannot be lower, with the evidence and primary sources.
   - Read If: Changing the `go` directive, `.go-version`, or a Go pin; asking whether a lower Go version can be advertised; or diagnosing a dependency/promoted-field/GOTOOLCHAIN "requires a newer Go" error.
-- `guides/kvm-agent-testing.md`
-  - Description: Manual host-accept procedure for the KVM-guest agent environment - the ordered checks that `make kvm-agent`, `make kvm-agent-provision`, and `agents-sandbox config provision` behave on a real KVM host.
-  - Read If: Accepting the KVM-guest agent work on a host; verifying an agent runs on the guest, gets the launcher's provisioned config, and can build the launcher and run the `msb` suites; or debugging a guest missing opencode2, tmux, or the toolchain.
-- `guides/kvm-guest.md`
-  - Description: The libvirt KVM guest for running the msb test suites and an agent that works on this repo outside the sandbox - it also requires nested virtualization, so it is not an option for a host without it (the nested-virt development VM can run them in-sandbox), the `scripts/kvm-guest.sh` provisioner and its `make kvm-up`/`kvm-sync`/`kvm-prime`/`kvm-run`/`kvm-agent`/`kvm-agent-provision`/`kvm-sync-back`/`kvm-pause`/`kvm-down` targets, the shared-across-worktrees guest and its state-derived branch lock, the host git remote the guest pulls from and pushes to over a `git-shell`-restricted key, the disk-backed reuse root the guest pre-creates, the nested-KVM prerequisites, and the volatile host-firewall fix guest egress needs.
-  - Read If: Running the msb suites (`make test-msb`, `make test-msb-journeys`) outside the sandbox on a host with nested virtualization; running an agent (opencode2) on the guest so it can build the launcher and drive real VMs (`make kvm-agent`, `make kvm-agent-provision`) or pushing its branches to the host; provisioning, pausing, or destroying the libvirt guest; handing the shared guest between branches or diagnosing an `in use by branch` refusal, an `owner label` message, or an unexpected `domstate`; priming the guest's runner-image/msb cache from the host (`make kvm-prime`) or diagnosing a `prime` that copies nothing; diagnosing a guest with no DNS/egress behind Docker's `ip filter` table; the guest's host git remote (`make kvm-sync`, guest `git push`, the `git-shell`-restricted key) or a sync that refuses; or changing `scripts/kvm-guest.sh`.
+- `guides/make-check-performance.md`
+  - Description: How the Go build cache keys a compiled variant for `make check`/`make verify`, which build-tag set each target uses, the rules that keep targets from compiling the same variant twice, and how to read a slow check's per-target timing.
+  - Read If: Changing the Makefile's check/verify targets or their build flags (`GOFLAGS_TRIMPATH`, `NO_EMBEDDED_FFI_TAG`, the `compile-all`/`lint`/`deadcode` tags); a `lint`/`test`/`compile-all` timing much higher than a warm rerun; deciding whether to add a tag set, reorder the heavy targets, or split `GOCACHE`; or a first run after a VM restart or Go bump that looks like a regression.
 - `guides/msb-sdk-integration.md`
   - Description: Assessment of the agents-sandbox ⇄ microsandbox Go SDK integration after the v0.8 migration: what the migration did, unused SDK capabilities (snapshots/fork/restore, pause/resume, drain, ping/touch, metrics streaming, storage diagnosis, progress), where the adapter could adapt better (explicit contexts/collections, the captured-observation trade-off, the mounts/ports non-goal, unfolded typed errors), simplification opportunities (the value-projection layer and its drift register, duplicate factories, the role split), and the surfaces it declined (SSH/SFTP, the raw agent client, cloud-only services).
   - Read If: Evaluating the SDK v0.7→v0.8 work or reviewing `internal/sandbox/msb` (the seam, `roles`, `translate.go`, the drift register, the SDK boundary); planning a VM feature such as warm start, pause/resume, live resize, drain, metrics streaming, snapshots, or config inspection; looking for seam simplification; or weighing the SDK's SSH/SFTP or raw agent client (declined — the filesystem surface owns transfer).
@@ -202,9 +202,6 @@
 
 ### `plans/` - TDD implementation plans
 
-- `plans/2026-11-20-harness-promotion-e2e.md`
-  - Description: Manual e2e runbook and promotion bar for dropping the experimental flag from claude-code, codex, and pi for 0.8 (#783): isolated journeys A–I, known blockers (#767, #768), and the results table.
-  - Read If: Running or resuming the 0.8 harness e2e pass, or deciding whether an agent profile may drop `Experimental()`.
 - `plans/2026-11-28-0.8-release-and-learn-gate-design.md`
   - Description: Design for shipping 0.8.0 stable with learn mode gated off behind `experimental.learn-mode` / `AGENTS_SANDBOX_EXPERIMENTAL_LEARN_MODE`, then 0.9.0-beta.1 with learn enabled and the #849 fail-closed read-back rewrite; records the release shapes, the two one-way doors (launcher state schemas and the forward-only microsandbox runtime database), and the 0.9 downgrade constraints.
   - Read If: Planning the 0.8.0/0.9.0-beta release sequence, the `experimental.learn-mode` gate, or the #849 fail-closed learn secret-guard rewrite and its coverage.
@@ -232,9 +229,18 @@
 - `plans/2026-12-09-memory-autogrow.md`
   - Description: TDD plan for #965's opt-in mid-session memory supervisor — the conjunctive growth predicate, the shared live-resize applier, the `SandboxResizer` role, the `autogrow` policy unit (ceiling, 5% step, host guard), attach and serve-only wiring, and the enable/make-permanent/explicit-ceiling offers.
   - Read If: Executing or resuming the memory auto-grow work; changing the growth threshold/step, the auto-grow ceiling, the supervisor's teardown or host guard, or the post-session enable and permanence offers.
+- `plans/2026-12-11-msb-0.8.5-upgrade.md`
+  - Description: Short design for the microsandbox 0.8.5 upgrade — the SDK bump, the drift-register entry for the new `ModifyOptions` fields, and the launcher's default to the file-backed host secret store.
+  - Read If: Executing or reviewing the msb 0.8.5 upgrade, the secret-store default, or the follow-up keyring issue #1108.
 
 ### `research/` - Findings on external tools and services
 
+- `research/microsandbox-dns-host-change.md`
+  - Description: Root cause of #1102 (a running sandbox loses DNS when the host changes network) in the microsandbox runtime, the upstream release that fixes it (0.8.5, PR #2316), and why the launcher cannot fix it itself.
+  - Read If: Triaging #1102 or another "sandbox loses DNS after a network/VPN change" report; deciding whether a launcher change can fix host-DNS pinning; or revisiting the runtime pin after an upstream microsandbox release.
+- `research/msb-0.8.5-release-review.md`
+  - Description: Review of microsandbox v0.8.5 against the repo's v0.8.4 pin — the full delta, the Go SDK surface changes, the required drift-register and secret-store changes, known open issues, and the upgrade verdict.
+  - Read If: Deciding whether to bump `github.com/superradcompany/microsandbox/sdk/go` past v0.8.4; planning the 0.8.5 adapter bump and its drift-register/secret-store/test changes; or revisiting the host-DNS (#1102) and local-archive (`Not authorized`) upstream fixes.
 - `research/msb-base64-secret-substitution.md`
   - Description: Verifies against the microsandbox runtime source, model types, SDK, changelog and docs that the secret proxy substitutes a placeholder inside an `Authorization: Basic <base64>` header (decodes, replaces, re-encodes); verdict yes since v0.4.4-v0.4.6, so issue #999's base64 premise is wrong and the real blocker is hook-vs-dockerd ordering.
   - Read If: Answering whether base64/Basic-auth placeholders substitute, working issue #999 (docker login / registry auth from a startup hook), reviewing the "base64 wrapping defeats substitution" claim, or considering a substitution-aware Basic-auth path.

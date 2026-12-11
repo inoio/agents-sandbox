@@ -32,7 +32,7 @@ const (
 	smokeRootBaseDefault = "/tmp"
 	// smokeRootBaseEnv overrides the base a fresh suite root is created under.
 	// /tmp is short and disk-backed on a stock host, but it is a RAM-backed tmpfs
-	// where systemd mounts it as one (and in the KVM guest), where the suite's
+	// where systemd mounts it as one (and in a nested guest), where the suite's
 	// 10+ GiB image cache would exhaust it or spend the RAM; the Makefile points
 	// this at the disk-backed $(MSB_REUSE_ROOT). The override must still keep the
 	// root within the socket budget, so a created root is validated like a reuse
@@ -207,7 +207,7 @@ func DockerStorageShellArgs(network string) []string {
 }
 
 // smokeVMCPUsEnv caps each smoke VM's vCPU count. Unset (the default) leaves the
-// launcher's own default, every host CPU. The KVM guest sets it: a nested guest
+// launcher's own default, every host CPU. The nested-guest profile sets it: a guest
 // has few vCPUs next to the host, so parallel harnesses each claiming every vCPU
 // oversubscribe it and slow every VM start.
 const smokeVMCPUsEnv = "AGENTS_SANDBOX_MSB_VM_CPUS"
@@ -217,7 +217,7 @@ const smokeVMCPUsEnv = "AGENTS_SANDBOX_MSB_VM_CPUS"
 const cpusFlag = "cpus"
 
 // SmokeVMCPUs is the per-VM vCPU cap each smoke run carries, read from the
-// environment: the KVM guest sets smokeVMCPUsEnv so parallel harnesses do not
+// environment: the nested-guest profile sets smokeVMCPUsEnv so parallel harnesses do not
 // each claim every guest vCPU. Zero (unset or invalid) leaves the launcher's own
 // default; smokeVMCPUsFromValue holds the parsing policy.
 func SmokeVMCPUs() uint8 {
@@ -248,13 +248,13 @@ func WithVMCPUs(args []string, cpus uint8) []string {
 }
 
 // smokeTimeoutFactorEnv scales the smoke suite's readiness and quit ceilings.
-// Unset (the default) leaves them at 1, every host value. The KVM guest sets
+// Unset (the default) leaves them at 1, every host value. The nested-guest profile sets
 // it: a nested guest starts a VM and its services far slower, so the fixed
 // ceilings that fit a host time out there.
 const smokeTimeoutFactorEnv = "AGENTS_SANDBOX_MSB_TIMEOUT_FACTOR"
 
 // SmokeTimeoutFactor is the multiplier every smoke readiness and quit ceiling
-// carries, read from the environment: the KVM guest sets smokeTimeoutFactorEnv,
+// carries, read from the environment: the nested-guest profile sets smokeTimeoutFactorEnv,
 // so a nested guest's slower VM start does not blow a budget sized for a host.
 // One (unset or invalid) leaves every ceiling unchanged.
 func SmokeTimeoutFactor() float64 {

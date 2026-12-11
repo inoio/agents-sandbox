@@ -19,6 +19,7 @@ import (
 	"github.com/inoio/agents-sandbox/internal/configpaths"
 	"github.com/inoio/agents-sandbox/internal/firstrun"
 	"github.com/inoio/agents-sandbox/internal/git"
+	"github.com/inoio/agents-sandbox/internal/maintenance"
 	"github.com/inoio/agents-sandbox/internal/runoptions"
 	"github.com/inoio/agents-sandbox/internal/sandbox/docker"
 	"github.com/inoio/agents-sandbox/internal/sandbox/doctor"
@@ -27,6 +28,7 @@ import (
 	"github.com/inoio/agents-sandbox/internal/sandbox/msb"
 	"github.com/inoio/agents-sandbox/internal/sandbox/options"
 	"github.com/inoio/agents-sandbox/internal/sandbox/pruning"
+	"github.com/inoio/agents-sandbox/internal/sandbox/runtimemigration"
 	"github.com/inoio/agents-sandbox/internal/sandbox/session"
 	"github.com/inoio/agents-sandbox/internal/sandbox/state"
 	sandbox "github.com/inoio/agents-sandbox/internal/sandbox/vm"
@@ -41,6 +43,10 @@ const minUsagePadding = 25
 // path invokes the prune without consuming the pruning package's process-wide
 // once (which other run tests in this binary may already have used).
 var autoPrune = pruning.AutoPrune
+
+// showRuntimeNotice is the deferred legacy-runtime notice seam: a variable so a
+// cmd test can assert the post-session call without reading root state.
+var showRuntimeNotice = runtimemigration.ShowNotice
 
 // pruneLearnArtefacts is the learn-artefact sweep seam: a variable so a test can
 // assert the startup stage sweeps abandoned observation artefacts without
@@ -230,7 +236,21 @@ func runFunc(ui termio.UI) func(cmd *cobra.Command, args []string) error {
 			return err
 		}
 		offerFirstRunMenu(ui, &opts, mode)
-		return sessionRun(ctx, opts, mode, ui)
+		group := maintenance.New(ui)
+		registerStartupMaintenance(group, cmd, mode, opts)
+		opts.StartMaintenance = group.Start
+		if mode.Previews() {
+			group.Start(ctx)
+			group.Drain()
+		}
+		runErr := sessionRun(ctx, opts, mode, ui)
+		if !mode.Previews() {
+			group.Drain()
+			if group.Started() {
+				showRuntimeNotice(ui)
+			}
+		}
+		return runErr
 	}
 }
 
@@ -278,16 +298,6 @@ func runStartupStages(
 		}
 	}
 	opts.Trace.Record(lifecycle.Prune)
-	if r != nil {
-		autoPrune(
-			cmd.Context(),
-			docker.Get(),
-			r.AutoPruneAge(),
-			isDryRun,
-			&autoPruneOutToVerboseRedirect{UI: ui},
-			currentRunImageKeys(opts.Agent)...,
-		)
-	}
 	// Sweep abandoned learn artefacts (a session whose process died) so they do
 	// not accumulate. A failure is a verbose warning, never a run failure.
 	if !isDryRun {
@@ -298,6 +308,32 @@ func runStartupStages(
 		}
 	}
 	return false, nil
+}
+
+// registerStartupMaintenance registers the startup sweeps that run behind the
+// session. Registration is what records the lifecycle stage; the work starts
+// once the session's VM exists.
+func registerStartupMaintenance(
+	group *maintenance.Group,
+	cmd *cobra.Command,
+	mode options.Mode,
+	opts options.RunOptions,
+) {
+	r := resolverFromContext(cmd.Context())
+	if r == nil {
+		return
+	}
+	group.Register("prune", func(ctx context.Context, reporter termio.Reporter) error {
+		autoPrune(
+			ctx,
+			docker.Get(),
+			r.AutoPruneAge(),
+			mode.Previews(),
+			&autoPruneOutToVerboseRedirect{Reporter: reporter},
+			currentRunImageKeys(opts.Agent)...,
+		)
+		return ctx.Err()
+	})
 }
 
 // currentRunImageKeys returns the runner-image keys the current run may reuse, so
@@ -525,7 +561,22 @@ func buildShellCmd(ui termio.UI) *cobra.Command {
 			if err != nil || exit {
 				return err
 			}
-			return session.Shell(cmd.Context(), opts, mode, ui)
+			ctx := cmd.Context()
+			group := maintenance.New(ui)
+			registerStartupMaintenance(group, cmd, mode, opts)
+			opts.StartMaintenance = group.Start
+			if mode.Previews() {
+				group.Start(ctx)
+				group.Drain()
+			}
+			runErr := session.Shell(ctx, opts, mode, ui)
+			if !mode.Previews() {
+				group.Drain()
+				if group.Started() {
+					showRuntimeNotice(ui)
+				}
+			}
+			return runErr
 		},
 	}
 	registerSharedRunShellFlags(cmd)

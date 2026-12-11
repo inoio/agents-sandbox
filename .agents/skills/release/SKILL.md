@@ -137,10 +137,9 @@ corpus seed before tagging.
 integration build can fail certificate verification: the test build requests (`testBuildRequest`) carry no CA bundle, so
 the tool-stage HTTPS installs trust no interception CA, and a project body's HTTPS downloads (the Fedora `dnf` fixtures)
 are not covered by the launcher's tool-stage-only trust. Run `make test-integration` outside the intercepted VM — on the
-host, or in a guest via `REPO_BRANCH=<branch> make kvm-sync && KVM_RUN='make test-integration' make kvm-run`, where the
-sync pulls committed work from `REPO_BRANCH` (default `main`) into the guest (see `.operator-shared/guides/kvm-guest.md`).
+host.
 The `test-msb` harness smoke suite starts every agent to its TUI in a real VM and needs KVM, a docker daemon, and network
-and runs in a nested-virt VM too (`make test-msb-in-vm`); the tag-triggered CI runs the integration suite before the
+and runs in a nested-virt VM too (`make test-msb`); the tag-triggered CI runs the integration suite before the
 release job.
 
 The advisory `mutation` workflow already sweeps each code change at merge time, so a release-time

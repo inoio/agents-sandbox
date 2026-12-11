@@ -47,6 +47,26 @@ func TestPiModelsDocumentDeclaresTheStubProvider(t *testing.T) {
 	}
 }
 
+// TestPiJourneyDisablesTheRadiusIntro pins the setting that keeps pi's
+// one-time full-screen Pi → Radius intro out of every journey: on a fresh home
+// the intro owns the keyboard until it ends, so the prompt never reaches the
+// stub and quit keys never leave the TUI.
+func TestPiJourneyDisablesTheRadiusIntro(t *testing.T) {
+	snippets := Harnesses[piAgentName].Stub.Snippets("http://stub.test:1")
+	var settings struct {
+		RadiusIntroShown bool `json:"radiusIntroShown"`
+	}
+	if err := json.Unmarshal([]byte(snippets[piSettingsSnippet]), &settings); err != nil {
+		t.Fatalf("pi settings snippet = %q: %v", snippets[piSettingsSnippet], err)
+	}
+	if !settings.RadiusIntroShown {
+		t.Error("pi settings must mark the Radius intro shown; the intro otherwise blocks the TUI")
+	}
+	if _, ok := Harnesses[ohMyPiAgentName].Stub.Snippets("http://stub.test:1")[piSettingsSnippet]; ok {
+		t.Error("oh-my-pi must not receive pi's settings snippet")
+	}
+}
+
 // pi and oh-my-pi share the adapter but read different models files;
 // oh-my-pi also loads a setup overlay so a fresh home reaches the stub.
 func TestPiFamilyAdaptersProvisionTheirOwnModelsFile(t *testing.T) {

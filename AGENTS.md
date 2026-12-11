@@ -62,8 +62,7 @@ Don't install additional tools yourself without permission.
 - go, gofmt, golangci-lint, gcc (for CGO), zig (for cross-compilation), shellcheck (the `make shellcheck` gate)
 - msb (microsandbox cli) — with `nested-virt` enabled (the dev VM config sets it), the launcher opens
   `/dev/kvm` to the sandbox user at boot, so you can start real VMs and run the `msb` suites
-  in-sandbox. Nested guests are slower; without host nesting support, run them on the host (the KVM
-  guest is an alternative when you want them outside the sandbox, but it also needs nesting)
+  in-sandbox. Nested guests are slower; without host nesting support, run them on the host.
 - docker
 
 Common development commands (run from the Go module root):

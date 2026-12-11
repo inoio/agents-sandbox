@@ -630,7 +630,7 @@ func buildImagePruneCmd(ui termio.UI) *cobra.Command {
 			return runGroupPrune(
 				cmd,
 				ui,
-				func(ctx context.Context, pruneState pruning.PruneState, dryRun bool, ui termio.UI) (pruning.ImageReport, error) {
+				func(ctx context.Context, pruneState pruning.PruneState, dryRun bool, ui termio.Reporter) (pruning.ImageReport, error) {
 					return pruning.PruneImages(ctx, docker.Get(), pruneState, dryRun, ui)
 				},
 				func(report pruning.ImageReport, dryRun bool) { pruning.RenderImageReport(ui, report, dryRun) },

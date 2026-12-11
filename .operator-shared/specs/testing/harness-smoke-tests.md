@@ -44,9 +44,7 @@ launcher reads the project config, which in the bare layout is the bare root's `
 then recreate a dev VM created before them, ending any other attached client first (the launcher then prompts and its
 default keeps the current VM). Recreating one while the file lacks the values still boots with host defaults.
 Every target runs under `scripts/with-run-lock.sh`, the shared per-checkout run lock (see
-[run-lock](run-lock.md)). The KVM guest's `make kvm-run`
-still drives `make test-msb-in-vm`, now a deprecated wrapper that sets the old nested preset and calls `make test-msb`.
-`make compile-all` compiles it (`-tags 'integration msb'`) so a tagged-only compile regression is caught on every PR.
+[run-lock](run-lock.md)). `make compile-all` compiles it (`-tags 'integration msb microsandbox_ffi_path'`, the same tag set as `lint`) so a tagged-only compile regression is caught on every PR.
 
 **Scope of the assertion.** For every name in `agent.Names()`, the suite starts the harness the way a user does
 (`agents-sandbox run --agent <name> --yes` under a pseudo-terminal, `github.com/creack/pty`) and asserts:
@@ -376,7 +374,7 @@ it unset and so takes a fresh root. `MSB_REUSE_ROOT` defaults to `/opt/asb-reuse
 and `/tmp` is a RAM-backed tmpfs on hosts where systemd mounts it as one (`/var/tmp` is too on many), which either
 exhausts at the largest runner image or spends the RAM — while `/opt` is disk-backed and still short enough for the
 socket budget. The `msb-reuse-root` target creates it as the current user where the parent allows it and otherwise
-prints the `sudo install -d` command, and the KVM guest's cloud-init pre-creates it. The root may not sit under a
+prints the `sudo install -d` command. The root may not sit under a
 group- or other-writable ancestor: microsandbox refuses such a storage root as vulnerable to path substitution, so the
 hosted `msb` workflow overrides the default with `$HOME/asb-reuse` (the runner image's `/opt` is group-writable) and
 runs under `umask 022`. The default (unset) is a fresh

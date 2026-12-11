@@ -13,8 +13,29 @@ import (
 // one-time "system microsandbox is now optional" notice.
 const LegacyRuntimeNoticeName = "legacy_runtime_notice"
 
+// ShowNotice prints the one-time legacy runtime notice for a run that did not
+// pass through Offer's terminal branches. It shows once the migration decision
+// is completed or dismissed, or when it is still unmade but there is nothing
+// left to decide; it never shows while a decision is pending.
+func ShowNotice(ui termio.UI) {
+	rootState, err := state.ReadRootState()
+	if err != nil {
+		showNotice(ui)
+		return
+	}
+	m, _ := migration(rootState, MigrationName)
+	if m.Status != state.MigrationCompleted && m.Status != state.MigrationDismissed {
+		names, namesErr := necessaryVolumesFor(m)
+		present, presentErr := presentLegacyTargetsFor()
+		if namesErr != nil || presentErr != nil || len(names) > 0 || len(unclearVolumes(m, present)) > 0 {
+			return
+		}
+	}
+	showNotice(ui)
+}
+
 // showNotice presents the post-migration notice once. It is best-effort: any
-// failure warns and returns nil so the session proceeds. It never fires for a
+// failure warns and lets the session proceed. It never fires for a
 // fresh install or a user's own unrelated microsandbox (detection is
 // prefix-based), and never deletes anything. An interactive session renders the
 // full notice, waits for the user, and records the acknowledgment; a
@@ -26,28 +47,28 @@ const LegacyRuntimeNoticeName = "legacy_runtime_notice"
 // stale snapshot would miss the freshly recorded Copied volumes (over-warning).
 // The uncopied volumes it warns about are derived from the two home listings and
 // that record, so the warning survives the dismiss path and later sessions.
-func showNotice(ui termio.UI) error {
+func showNotice(ui termio.UI) {
 	rootState, err := state.ReadRootState()
 	if err != nil {
 		ui.Warnf("skipping legacy runtime notice: %v", err)
-		return nil
+		return
 	}
 	if _, acknowledged := migration(rootState, LegacyRuntimeNoticeName); acknowledged {
-		return nil
+		return
 	}
 	m, _ := migration(rootState, MigrationName)
 
 	artifacts, err := detectLegacyArtifactsFor()
 	if err != nil {
 		ui.Warnf("skipping legacy runtime notice: %v", err)
-		return nil
+		return
 	}
 	if !artifacts.present() {
-		return nil
+		return
 	}
 	if !ui.IsInteractive() {
 		_ = ui.Acknowledge(noticeSummaryLine())
-		return nil
+		return
 	}
 	uncopied, err := uncopiedLegacyVolumes(m, artifacts.HomeVolumes)
 	if err != nil {
@@ -58,12 +79,11 @@ func showNotice(ui termio.UI) error {
 	}
 	if err := ui.Acknowledge(renderNotice(artifacts, uncopied)); err != nil {
 		ui.Warnf("could not show legacy runtime notice: %v", err)
-		return nil
+		return
 	}
 	if err := acknowledgeNotice(); err != nil {
 		ui.Warnf("could not record legacy runtime notice: %v", err)
 	}
-	return nil
 }
 
 // noticeSummaryLine is the bounded one-line form for a non-interactive session:

@@ -154,7 +154,8 @@ them; because that native prune reclaims any image no sandbox references, a `run
 to keep the image it is about to load, and only an explicit `image prune` runs it. See
 [Commands]({% link commands.md %}) for details on the prune command.
 
-agents-sandbox also auto-prunes, at the start of `run` and `shell`, the resources that are ephemeral, unused or
+agents-sandbox also auto-prunes, behind `run` and `shell` and reporting after the session closes, the resources that
+are ephemeral, unused or
 haven't been in use for more than 30 days by default (`auto-prune-age`). Cached runner images and dangling Docker
 images are reclaimed only once they are older than the threshold, so a recently used project keeps its image across
 restarts. Auto-prune is the safe tier: it never removes a home volume — a project's home state survives pruning and is
@@ -169,7 +170,9 @@ directory is copied to a volume and mounted to the running VM, so it survives a 
 
 When an image change actually leads to a rebuild, agents-sandbox keeps that volume by default, or migrates or resets it
 as `home-volume.on-image-change` says; see [Home volumes]({% link sandboxes.md %}#volume-lifecycle). `volume
-migrate`, `volume reset`, and `volume edit` remain available for manual management.
+migrate`, `volume reset`, and `volume edit` remain available for manual management. Files a Dockerfile writes into the
+home directory are hidden by the volume at runtime; see
+[Changes to the image's home directory]({% link sandboxes.md %}#changes-to-the-images-home-directory).
 
 When a rebuilt image changes content, its new content reference does not collide with the previous one, so
 agents-sandbox refreshes the microsandbox cache by loading the new Docker image under the new reference. It does not
@@ -410,7 +413,7 @@ RUN install -Dm755 /usr/local/bin/docker-buildx /usr/libexec/docker/cli-plugins/
 
 ## Node and the agent
 
-The `agents-sandbox-node` stage installs Node.js (`v24.23.0`, official tarball) into `/opt/agents-sandbox`, and it is
+The `agents-sandbox-node` stage installs Node.js (`v24.24.0`, official tarball) into `/opt/agents-sandbox`, and it is
 emitted only when the selected agent requires node — today only `pi`. The `agents-sandbox-agent` stage installs the
 selected agent into `/opt/agents-sandbox`. Both build on the tool base, so they do not depend on your base; whether the
 base already provides node, the agent, or `dockerd` is resolved after the user body by the `/etc/agents-sandbox/agent-source`

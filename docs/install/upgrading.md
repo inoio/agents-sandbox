@@ -79,8 +79,8 @@ for the full cleanup path.
 
 Once the migration is resolved — or when there is nothing to migrate — a
 one-time notice tells you that your system-wide microsandbox is now optional. An
-interactive session shows the full notice and waits for a keypress before
-continuing; a non-interactive session (including `--yes`) prints only a one-line
+interactive session shows the full notice after the session closes and waits for
+a keypress; a non-interactive session (including `--yes`) prints only a one-line
 pointer, without the removal commands and without recording the acknowledgment,
 so the full notice still appears the next time you are interactive. Nothing is
 deleted for you.
