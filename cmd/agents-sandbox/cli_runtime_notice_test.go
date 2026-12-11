@@ -11,14 +11,20 @@ import (
 
 func TestRunShowsRuntimeNoticeAfterPreparedSession(t *testing.T) {
 	initTestProjectDir(t)
-	var called bool
+	var called, sessionReturned bool
 	original := showRuntimeNotice
-	showRuntimeNotice = func(termio.UI) { called = true }
+	showRuntimeNotice = func(termio.UI) {
+		called = true
+		if !sessionReturned {
+			t.Error("the runtime notice was shown before the attach session returned")
+		}
+	}
 	t.Cleanup(func() { showRuntimeNotice = original })
 
 	originalSession := sessionRun
 	sessionRun = func(ctx context.Context, opts options.RunOptions, _ options.Mode, _ termio.UI) error {
 		opts.StartMaintenance(ctx)
+		sessionReturned = true
 		return nil
 	}
 	t.Cleanup(func() { sessionRun = originalSession })
