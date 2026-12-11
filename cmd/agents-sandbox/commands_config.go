@@ -198,7 +198,7 @@ func buildConfigAgentCmd(ui termio.UI) *cobra.Command {
 // buildConfigProvisionCmd returns the config provision subcommand: it
 // materializes the exact config the launcher would provision into a sandbox for
 // the selected agent into a host directory. It is for host-side tooling that
-// needs the provisioned config without a VM, such as seeding a KVM guest's home.
+// needs the provisioned config without a VM, such as seeding a host directory.
 func buildConfigProvisionCmd(ui termio.UI) *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   cmdProvision,

@@ -167,16 +167,6 @@ This project defaults to **test-driven development**:
   bare root's `.agents-sandbox/env` (a symlink to the `config` worktree's copy, not a worktree-local file). Put them
   there first, then recreate the dev VM, ending any other attached client first since the launcher then prompts and its
   default keeps the current VM; recreating while that file lacks them still boots with host defaults.
-  To run the
-  suites outside the sandbox, build a libvirt guest with `make kvm-up`, pull a checkout into it from the host with
-  `make kvm-sync`, and run the suite inside it with `make kvm-run` (`KVM_RUN` selects the command, default
-  `make test-msb-in-vm`, a deprecated wrapper that sets the old nested preset and calls `make test-msb`); the guest
-  needs nested virtualization too. The same guest is provisioned to run an
-  **agent** on the repo — so it can build the launcher and
-  drive real VMs — via `make kvm-agent-up` (one command: ensure the guest is up, wait for cloud-init, pull, materialize
-  the config, and attach) or its steps `make kvm-agent-provision` (materialize the agent config) and `make kvm-agent`
-  (attach a durable session). The guest's git remote is the host, so the agent pushes its branches straight back (with
-  `make kvm-sync-back` as the host-initiated fallback). See `.operator-shared/guides/kvm-guest.md`.
 
 ## Documentation
 

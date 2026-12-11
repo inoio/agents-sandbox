@@ -518,7 +518,7 @@ Each host file is listed as `merged` (its VM path is the main config path, recon
 Materialize the agent's provisioned config into a host directory instead of a VM. It writes exactly the files the
 launcher would provision into a sandbox — the merged snippet config, the verbatim config-dir mirror, the host drop-in
 copy, and the `home:` files — under the target directory, mapping each VM path to the same relative path. Used to seed
-a machine that runs the agent directly; the host-side KVM-guest tooling drives it with `make kvm-agent-provision`.
+a machine that runs the agent directly, or another host-side tool that needs the provisioned config without a VM.
 
 ```console
 agents-sandbox config provision --target /home/dev
