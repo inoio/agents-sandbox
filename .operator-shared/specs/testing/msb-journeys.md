@@ -266,9 +266,10 @@ source of truth and its steps are type-checked. It reads as Gherkin anyway:
   harness's managed config can hold one, and the completeness test requires `Learn` for every harness a learn
   journey lists. A step or journey carries no harness's path or format literal: the scope checks read every config
   dir of the agent, recursively (skipping `node_modules`), and the login-store check fails on the store's file name
-  or its content under any name (so a store fixture holds no static value the host seed would rewrite). A flagless
-  command such as `config learn` gets the journey's agent through `AGENTS_SANDBOX_AGENT`. The adapter grows a field
-  only when a journey needs it.
+  or its content under any name (so a store fixture holds no static value the host seed would rewrite). A command such
+  as `config learn` selects its agent from the pending sessions in the isolated state, so the step names the journey's
+  agent explicitly with `--agent` rather than relying on that discovery; it also sets `AGENTS_SANDBOX_AGENT` for the
+  launcher-config fallback. The adapter grows a field only when a journey needs it.
 
 The learn-mode journeys cover **opencode2 and oh-my-pi** (the exposed-login-key journeys cover codex and
 claude-code); core-session covers opencode, opencode2, claude-code, codex,

@@ -136,7 +136,7 @@ func TestDiscardSession(t *testing.T) {
 // TestReviewCommandsNameTheAgent pins the commands the learn hints print: they
 // select the agent explicitly, so they work for an agent other than the default.
 func TestReviewCommandsNameTheAgent(t *testing.T) {
-	if got, want := ReviewCommand("codex"), "AGENTS_SANDBOX_AGENT=codex agents-sandbox config learn"; got != want {
+	if got, want := ReviewCommand("codex"), "agents-sandbox config learn --agent codex"; got != want {
 		t.Errorf("ReviewCommand = %q, want %q", got, want)
 	}
 	if got, want := RelearnCommand("codex"), "agents-sandbox --agent codex --learn"; got != want {

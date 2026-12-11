@@ -177,10 +177,10 @@ agents-sandbox records the session so you can review it later:
 agents-sandbox config learn
 ```
 
-`config learn` reviews the session of the configured agent. For another agent, name it in the environment:
+If several agents have sessions waiting in this checkout, agents-sandbox lists them. Choose one by passing its name:
 
 ```console
-AGENTS_SANDBOX_AGENT=codex agents-sandbox config learn
+agents-sandbox config learn --agent codex
 ```
 
 While the launcher that started the session still runs, for example in another terminal, `config learn` leaves the
@@ -203,7 +203,7 @@ two commands instead:
 
 ```console
 agents-sandbox --agent claude-code --learn
-AGENTS_SANDBOX_AGENT=claude-code agents-sandbox config learn
+agents-sandbox config learn --agent claude-code
 ```
 
 The first continues learning; the second reviews only the home changes, since the network observation is gone.
