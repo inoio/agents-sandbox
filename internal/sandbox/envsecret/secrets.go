@@ -3,6 +3,7 @@ package envsecret
 import (
 	"errors"
 	"maps"
+	"regexp"
 	"slices"
 	"sort"
 	"strings"
@@ -224,10 +225,17 @@ func loadSecretSpecYAML(filename string, ui termio.Logger) (map[string]SecretSpe
 	return specs, nil
 }
 
+// quotedScalar matches the start of a value the YAML library quotes in a type
+// error, such as `sk-live...` in "cannot construct !!str `sk-live...`".
+var quotedScalar = regexp.MustCompile("`[^`]*`")
+
+// decodeSecretSpecYAML parses a YAML secret file. Its error keeps the line and
+// the kind of failure but not the characters of a value it quotes, because
+// those may be part of a secret.
 func decodeSecretSpecYAML(data []byte) (map[string]SecretSpec, error) {
 	specs := make(map[string]SecretSpec)
 	if err := yaml.Unmarshal(data, &specs); err != nil {
-		return nil, err
+		return nil, errors.New(quotedScalar.ReplaceAllString(err.Error(), "<value>"))
 	}
 	return specs, nil
 }

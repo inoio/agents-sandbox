@@ -222,6 +222,28 @@ func TestLoadEnvAndSecretsRefusesUnparseableYAMLSecretFile(t *testing.T) {
 	}
 }
 
+// TestLoadEnvAndSecretsKeepsSecretValuesOutOfTheParseError pins that a type
+// error, which the YAML library reports with the start of the offending scalar,
+// names the file and line but not the secret's characters.
+func TestLoadEnvAndSecretsKeepsSecretValuesOutOfTheParseError(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	scopes := configpaths.ConfigScopes(configpaths.Get(), "")
+	testutil.WritePath(t, scopes[0].EnvSecretYAMLFile(), "API_KEY: sk-live-abcdef123\n")
+
+	ui := termiotest.NewTestMock(t)
+	_, err := LoadEnvAndSecrets(&ui, scopes, nil)
+
+	if err == nil {
+		t.Fatal("LoadEnvAndSecrets error = nil, want the parse error")
+	}
+	if strings.Contains(err.Error(), "sk-") {
+		t.Errorf("error = %q, want no part of the secret value", err)
+	}
+	if !strings.Contains(err.Error(), "line 1") {
+		t.Errorf("error = %q, want the line", err)
+	}
+}
+
 // TestLoadEnvAndSecretsAppliesAllowPlaceholderFor pins that the global
 // allow-placeholder-for list reaches the built entries: a listed host becomes a
 // placeholder-passthrough host, while a host the secret already allows keeps
