@@ -45,8 +45,9 @@ tracked in #1108 rather than guessed at in this change.
 ## Consequences
 
 - Secret-configured sandbox creation works identically on desktops, headless hosts, containers, and CI.
-- A user who wants OS-managed credentials exports `MSB_SECRET_STORE=keyring` (or configures `secrets.store` in the
-  private home's `config.json`); the launcher never overrides an explicit choice.
+- A user who wants OS-managed credentials exports `MSB_SECRET_STORE=keyring`; the launcher never overrides an explicit
+  choice. A `secrets.store` value in `config.json` cannot override the launcher's environment default, so it is not a
+  supported opt-in here.
 - Any process that calls the SDK without `runtime.ApplyHome` (the `msb`-tagged tests that name `MSB_HOME` directly)
   must set the backend itself when it creates a secret-configured sandbox.
 - Existing catalogs written by 0.8.4 keep their inline plaintext values and stay readable. The first secret write
