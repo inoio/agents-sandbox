@@ -66,10 +66,12 @@ Samples where the line appeared (11 Dec 2026):
 | `eslint/eslint` | 27.7k | Team (seat plan) | 8/hour |
 | `armbian/build` | 5.6k | Advanced (trial) | 8/hour (adaptive refill) |
 
-The comparison shows the number tracks the *plan*, not a star lookup: the 8/hour values are the Team plan's
-standard rate and Advanced's adaptive refill band, not an OSS tier. Every OSS-plan ("Pro Plus") comment found
-with the line reported 10/hour, at 37k and 61k stars. No OSS-plan repository below that was found with the
-line, so the lower half of the documented 1-10 band is unobservable from public comments.
+The observed caps line up with the plan named in each comment: the 8/hour values are the Team plan's
+standard rate and Advanced's adaptive refill band, and every OSS-plan ("Pro Plus") comment found with the
+line reported 10/hour, at 37k and 61k stars. The samples compare different plans and repositories, so they
+do not establish an OSS star-to-cap mapping. The documented statement that the OSS PR rate varies with
+repository star count still stands. No OSS-plan repository below 37k stars was found with the line, so the
+lower half of the documented 1-10 band is unobservable from public comments.
 
 ## Practical answer
 
