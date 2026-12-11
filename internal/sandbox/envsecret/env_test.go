@@ -2,6 +2,7 @@ package envsecret
 
 import (
 	"errors"
+	"fmt"
 	"path/filepath"
 	"reflect"
 	"slices"
@@ -161,7 +162,10 @@ func TestLoadEnvAndSecretsMergesUserAndProject(t *testing.T) {
 	testutil.WritePath(t, scopes[1].EnvSecretYAMLFile(), "SECRET_D:\n  value: value-d\n  hosts: [project.example]\n")
 
 	ui := termiotest.NewTestMock(t)
-	loaded := LoadEnvAndSecrets(&ui, scopes, nil)
+	loaded, err := LoadEnvAndSecrets(&ui, scopes, nil)
+	if err != nil {
+		t.Fatalf("LoadEnvAndSecrets: %v", err)
+	}
 
 	wantEnv := map[string]string{"A": "user", "B": "project", "SHARED": "project"}
 	if !reflect.DeepEqual(loaded.Vars, wantEnv) {
@@ -189,6 +193,35 @@ func TestLoadEnvAndSecretsMergesUserAndProject(t *testing.T) {
 	}
 }
 
+// TestLoadEnvAndSecretsRefusesUnparseableYAMLSecretFile pins that a secret
+// file which exists but cannot be parsed fails the load in every scope, naming
+// the file and the parser error, instead of silently dropping its secrets.
+func TestLoadEnvAndSecretsRefusesUnparseableYAMLSecretFile(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	scopeCount := len(configpaths.ConfigScopes(configpaths.Get(), "slug"))
+	for scopeIndex := range scopeCount {
+		t.Run(fmt.Sprintf("scope %d", scopeIndex), func(t *testing.T) {
+			configpathstest.WithMockConfigPaths(t)
+			scopes := configpaths.ConfigScopes(configpaths.Get(), "slug")
+			brokenFile := scopes[scopeIndex].EnvSecretYAMLFile()
+			testutil.WritePath(t, brokenFile, "API_KEY:\n  value: \"\x1b[5;1Rsk-x\"\n  host: api.example\n")
+
+			ui := termiotest.NewTestMock(t)
+			_, err := LoadEnvAndSecrets(&ui, scopes, nil)
+
+			if err == nil {
+				t.Fatal("LoadEnvAndSecrets error = nil, want the parse error")
+			}
+			if !strings.Contains(err.Error(), brokenFile) {
+				t.Errorf("error = %q, want it to name %s", err, brokenFile)
+			}
+			if !strings.Contains(err.Error(), "control characters are not allowed") {
+				t.Errorf("error = %q, want the parser's cause", err)
+			}
+		})
+	}
+}
+
 // TestLoadEnvAndSecretsAppliesAllowPlaceholderFor pins that the global
 // allow-placeholder-for list reaches the built entries: a listed host becomes a
 // placeholder-passthrough host, while a host the secret already allows keeps
@@ -200,7 +233,10 @@ func TestLoadEnvAndSecretsAppliesAllowPlaceholderFor(t *testing.T) {
 	testutil.WritePath(t, scopes[1].EnvSecretFile(), "SECRET_A=value-a@a.example\n")
 
 	ui := termiotest.NewTestMock(t)
-	loaded := LoadEnvAndSecrets(&ui, scopes, []string{"model.example", "a.example"})
+	loaded, err := LoadEnvAndSecrets(&ui, scopes, []string{"model.example", "a.example"})
+	if err != nil {
+		t.Fatalf("LoadEnvAndSecrets: %v", err)
+	}
 
 	if len(loaded.Secrets) != 1 {
 		t.Fatalf("expected 1 secret, got %d: %#v", len(loaded.Secrets), loaded.Secrets)
@@ -215,7 +251,10 @@ func TestLoadEnvAndSecretsEmptyWhenNoFiles(t *testing.T) {
 	scopes := configpaths.ConfigScopes(configpaths.Get(), "")
 
 	ui := termiotest.NewTestMock(t)
-	loaded := LoadEnvAndSecrets(&ui, scopes, nil)
+	loaded, err := LoadEnvAndSecrets(&ui, scopes, nil)
+	if err != nil {
+		t.Fatalf("LoadEnvAndSecrets: %v", err)
+	}
 
 	if len(loaded.Vars) != 0 {
 		t.Errorf("expected empty env, got %#v", loaded.Vars)
@@ -236,7 +275,10 @@ func TestLoadEnvAndSecretsPerSlugPrecedence(t *testing.T) {
 	testutil.WritePath(t, scopes[2].EnvFile(), "SHARED=project\nC=project\n")
 
 	ui := termiotest.NewTestMock(t)
-	loaded := LoadEnvAndSecrets(&ui, scopes, nil)
+	loaded, err := LoadEnvAndSecrets(&ui, scopes, nil)
+	if err != nil {
+		t.Fatalf("LoadEnvAndSecrets: %v", err)
+	}
 
 	wantEnv := map[string]string{
 		"SHARED": "project",
@@ -272,7 +314,10 @@ func TestLoadEnvAndSecretsPerSlugSecretFormats(t *testing.T) {
 	)
 
 	ui := termiotest.NewTestMock(t)
-	loaded := LoadEnvAndSecrets(&ui, scopes, nil)
+	loaded, err := LoadEnvAndSecrets(&ui, scopes, nil)
+	if err != nil {
+		t.Fatalf("LoadEnvAndSecrets: %v", err)
+	}
 
 	byVar := make(map[string]msb.SecretEntry, len(loaded.Secrets))
 	for _, secret := range loaded.Secrets {

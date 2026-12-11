@@ -557,7 +557,8 @@ func TestLoadEnvFingerprintsAppliesHostDefaultsUnderEnvFileValues(t *testing.T) 
 	t.Cleanup(func() { hostEnvDefaults = orig })
 
 	ui := termiotest.NewTestMock(t)
-	env, fingerprints := loadEnvFingerprints(options.RunOptions{}, &ui)
+	env, fingerprints, err := loadEnvFingerprints(options.RunOptions{}, &ui)
+	require.NoError(t, err)
 
 	if env.Vars["TZ"] != "From/File" {
 		t.Errorf("TZ = %q, want the configured From/File", env.Vars["TZ"])
@@ -588,7 +589,8 @@ func TestLoadEnvFingerprintsPassesConfigScopesToHostDefaults(t *testing.T) {
 	}
 
 	ui := termiotest.NewTestMock(t)
-	loadEnvFingerprints(opts, &ui)
+	_, _, err := loadEnvFingerprints(opts, &ui)
+	require.NoError(t, err)
 
 	want := configpaths.ConfigScopes(configpaths.Get(), opts.ConfigSlug)
 	if !slices.Equal(got, want) {
@@ -1246,7 +1248,8 @@ func TestPrepareSandboxRecreatesVMOnLiveMountChange(t *testing.T) {
 
 	opts := options.RunOptions{Agent: "opencode", TmpSize: "2G"}
 	seedUI := termiotest.NewTestMock(t)
-	_, fingerprints := loadEnvFingerprints(opts, &seedUI)
+	_, fingerprints, err := loadEnvFingerprints(opts, &seedUI)
+	require.NoError(t, err)
 	if err := seedHomeState(k, state.HomeState{
 		HomeVolume:   "home-vol",
 		ImageDigest:  "sha256:abc123",
@@ -2519,8 +2522,10 @@ func TestDesiredFingerprintsUnchangedWithoutPerSlugFiles(t *testing.T) {
 	testutil.WriteFile(t, scopes[1].Dir, configpaths.EnvSecretFileName, "OTHER=value@project.example\n")
 
 	ui := termiotest.NewTestMock(t)
-	_, generic := loadEnvFingerprints(options.RunOptions{}, &ui)
-	_, withSlug := loadEnvFingerprints(options.RunOptions{ConfigSlug: "widget-bbb"}, &ui)
+	_, generic, err := loadEnvFingerprints(options.RunOptions{}, &ui)
+	require.NoError(t, err)
+	_, withSlug, err := loadEnvFingerprints(options.RunOptions{ConfigSlug: "widget-bbb"}, &ui)
+	require.NoError(t, err)
 
 	if !reflect.DeepEqual(generic.Env, withSlug.Env) {
 		t.Errorf("env fingerprint changed with an absent per-slug env file: %#v vs %#v", generic.Env, withSlug.Env)

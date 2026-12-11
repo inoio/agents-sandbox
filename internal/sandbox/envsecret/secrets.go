@@ -13,6 +13,7 @@ import (
 	"github.com/inoio/agents-sandbox/internal/projectguard"
 	"github.com/inoio/agents-sandbox/internal/sandbox/msb"
 	"github.com/inoio/agents-sandbox/internal/termio"
+	"github.com/inoio/agents-sandbox/internal/yamlfmt"
 )
 
 // SecretSpec describes a secret to provision into the VM.
@@ -199,12 +200,36 @@ func ParseSecretSpecYAMLData(filename string, data []byte, ui termio.Logger) map
 	if ui == nil {
 		ui = termio.DiscardLogger()
 	}
-	specs := make(map[string]SecretSpec)
-	if err := yaml.Unmarshal(data, &specs); err != nil {
+	specs, err := decodeSecretSpecYAML(data)
+	if err != nil {
 		ui.Warnf("Parsing secret file '%s' as YAML: %v", filename, err)
 		return nil
 	}
 	return specs
+}
+
+// loadSecretSpecYAML reads and parses the YAML secret file filename for a
+// session. A file that is missing, too large, or not approved yields no specs,
+// as in ParseSecretSpecYAML; a file that exists but cannot be parsed is an
+// error, because starting without its secrets fails later and silently.
+func loadSecretSpecYAML(filename string, ui termio.Logger) (map[string]SecretSpec, error) {
+	data, ok := readSecretFile(filename, ui)
+	if !ok {
+		return map[string]SecretSpec{}, nil
+	}
+	specs, err := decodeSecretSpecYAML(data)
+	if err != nil {
+		return nil, yamlfmt.WrapErr(filename, err)
+	}
+	return specs, nil
+}
+
+func decodeSecretSpecYAML(data []byte) (map[string]SecretSpec, error) {
+	specs := make(map[string]SecretSpec)
+	if err := yaml.Unmarshal(data, &specs); err != nil {
+		return nil, err
+	}
+	return specs, nil
 }
 
 // MergeSecretSpecs merges multiple secret-spec maps into a fresh map. Later

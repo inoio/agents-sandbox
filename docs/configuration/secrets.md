@@ -75,6 +75,9 @@ TRUSTED_KEY:
 
 An empty `value` is valid and will be passed through unchanged.
 
+An `env.secret.yaml` that cannot be parsed stops `run`, `shell`, and their `--dry-run` previews with an error naming the
+file, before a VM is created or reused. This catches, for example, a terminal escape sequence pasted into a value.
+
 > **Warning:** `allow_any_host_dangerous` still works but is deprecated and eligible for removal in 0.10.0. Declare
 > `host`/`hosts` explicitly and remove the field: the warning continues for as long as the field is set, whatever hosts
 > are declared. `agents-sandbox config harden` drops the field from a per-slug user secret in place and moves a secret in

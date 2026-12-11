@@ -529,7 +529,10 @@ func ensureHomeStage(
 	opts options.RunOptions,
 	ui termio.UI,
 ) (preparedHome, error) {
-	env, fingerprints := loadEnvFingerprints(opts, ui)
+	env, fingerprints, err := loadEnvFingerprints(opts, ui)
+	if err != nil {
+		return preparedHome{}, err
+	}
 	if opts.SecretsLoaded != nil {
 		opts.SecretsLoaded(env.Secrets)
 	}
@@ -1018,11 +1021,17 @@ func hostEnvDefaultsFor(seams options.Seams) func(scopes []configpaths.ConfigSco
 // fingerprints and the env/secrets baked into a newly created VM cannot
 // disagree. The host-derived environment defaults are merged under the
 // configured values, so a configured value wins.
-func loadEnvFingerprints(opts options.RunOptions, ui termio.Logger) (envsecret.EnvSecrets, state.Fingerprints) {
+func loadEnvFingerprints(
+	opts options.RunOptions,
+	ui termio.Logger,
+) (envsecret.EnvSecrets, state.Fingerprints, error) {
 	scopes := configpaths.ConfigScopes(configpaths.Get(), opts.ConfigSlug)
-	env := envsecret.LoadEnvAndSecrets(ui, scopes, opts.AllowPlaceholderFor)
+	env, err := envsecret.LoadEnvAndSecrets(ui, scopes, opts.AllowPlaceholderFor)
+	if err != nil {
+		return envsecret.EnvSecrets{}, state.Fingerprints{}, err
+	}
 	env.Vars = hostenv.Under(env.Vars, hostEnvDefaultsFor(opts.Seams)(scopes))
-	return env, desiredFingerprints(opts, env)
+	return env, desiredFingerprints(opts, env), nil
 }
 
 // desiredFingerprints builds the VM-config fingerprints for the current run:
