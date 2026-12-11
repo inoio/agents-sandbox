@@ -30,8 +30,8 @@
 ### `guides/` - How-to and reference notes for this partition
 
 - `guides/adding-an-agent-profile.md`
-  - Description: Checklist for a new built-in agent profile: verify upstream claims on the built binary, only the tool tree reaches the runner image, update and TLS-trust switches, credential-free drop-in and classifiable read-back, and every place a profile touches.
-  - Read If: Adding or reviewing an agent profile (`ImageSpec`, `ProvisionRules`, `ReadBackPaths`, the `driver.Specs` entry); an agent setting missing from the shipped image; a secret placeholder sent unsubstituted; or an upstream-behaviour claim that turned out wrong.
+  - Description: Checklist for a new built-in agent profile: verify upstream claims on the built binary, only the tool tree reaches the runner image, update and TLS-trust switches, credential-free drop-in and classifiable read-back, every place a profile touches, and the manual e2e bar for dropping the experimental flag.
+  - Read If: Adding or reviewing an agent profile (`ImageSpec`, `ProvisionRules`, `ReadBackPaths`, the `driver.Specs` entry); deciding whether a profile may drop `Experimental()`; an agent setting missing from the shipped image; a secret placeholder sent unsubstituted; or an upstream-behaviour claim that turned out wrong.
 - `guides/agent-link-opening.md`
   - Description: How each agent opens a host link from inside the VM, the OSC 8 wrinkle, and the network-free VM→host opener transport.
   - Read If: Working on opening links/URLs on the host from inside the VM (#273), an in-VM `xdg-open` shim, agent opener behavior, or any VM→host action channel.
@@ -202,9 +202,6 @@
 
 ### `plans/` - TDD implementation plans
 
-- `plans/2026-11-20-harness-promotion-e2e.md`
-  - Description: Manual e2e runbook and promotion bar for dropping the experimental flag from claude-code, codex, and pi for 0.8 (#783): isolated journeys A–I, known blockers (#767, #768), and the results table.
-  - Read If: Running or resuming the 0.8 harness e2e pass, or deciding whether an agent profile may drop `Experimental()`.
 - `plans/2026-11-28-0.8-release-and-learn-gate-design.md`
   - Description: Design for shipping 0.8.0 stable with learn mode gated off behind `experimental.learn-mode` / `AGENTS_SANDBOX_EXPERIMENTAL_LEARN_MODE`, then 0.9.0-beta.1 with learn enabled and the #849 fail-closed read-back rewrite; records the release shapes, the two one-way doors (launcher state schemas and the forward-only microsandbox runtime database), and the 0.9 downgrade constraints.
   - Read If: Planning the 0.8.0/0.9.0-beta release sequence, the `experimental.learn-mode` gate, or the #849 fail-closed learn secret-guard rewrite and its coverage.

@@ -757,35 +757,47 @@ func TestRunDryRunServeOnlyIsPurePreview(t *testing.T) {
 	assertPreviewInfoLines(t, ui, false)
 }
 
-// TestRunDryRunAgentPi verifies `run --agent pi` resolves the pi profile,
-// prints no experimental notice (pi is a tested agent), and previews without
+// TestRunDryRunTestedAgents verifies `run --agent <a>` resolves each tested
+// non-opencode profile, prints no experimental notice, and previews without
 // starting a VM.
-func TestRunDryRunAgentPi(t *testing.T) {
-	initTestProjectDir(t)
+func TestRunDryRunTestedAgents(t *testing.T) {
+	cases := []struct {
+		agentName string
+		version   string
+	}{
+		{agentName: "pi", version: "1.6.0"},
+		{agentName: "claude-code", version: "2.1.341"},
+		{agentName: "codex", version: "0.177.1"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.agentName, func(t *testing.T) {
+			initTestProjectDir(t)
 
-	mock := &msbtest.MockMsbClient{}
-	root, ui := setupRunMocks(t, mock, &msbtest.MockSandbox{},
-		"run", "--dry-run", "--agent", "pi", "--agent-version", "1.6.0")
-	setupAbsentImagePreviewMocks(t, mock)
+			mock := &msbtest.MockMsbClient{}
+			root, ui := setupRunMocks(t, mock, &msbtest.MockSandbox{},
+				"run", "--dry-run", "--agent", tc.agentName, "--agent-version", tc.version)
+			setupAbsentImagePreviewMocks(t, mock)
 
-	if err := root.Execute(); err != nil {
-		t.Fatalf("unexpected error: %v", err)
-	}
-	var pinnedVersion bool
-	for _, line := range ui.InfoCalls {
-		trimmed := strings.TrimSpace(line)
-		if trimmed == "dry-run: agent version 1.6.0" {
-			pinnedVersion = true
-		}
-		if strings.Contains(trimmed, "experimental") {
-			t.Errorf("unexpected experimental notice for pi: %q", trimmed)
-		}
-	}
-	if !pinnedVersion {
-		t.Errorf("expected pinned pi version line; got: %v", ui.InfoCalls)
-	}
-	if len(mock.CreatedSandboxCalls) != 0 {
-		t.Errorf("--dry-run created %d sandbox(es), want 0", len(mock.CreatedSandboxCalls))
+			if err := root.Execute(); err != nil {
+				t.Fatalf("unexpected error: %v", err)
+			}
+			var pinnedVersion bool
+			for _, line := range ui.InfoCalls {
+				trimmed := strings.TrimSpace(line)
+				if trimmed == "dry-run: agent version "+tc.version {
+					pinnedVersion = true
+				}
+				if strings.Contains(trimmed, "experimental") {
+					t.Errorf("unexpected experimental notice for %s: %q", tc.agentName, trimmed)
+				}
+			}
+			if !pinnedVersion {
+				t.Errorf("expected pinned %s version line; got: %v", tc.agentName, ui.InfoCalls)
+			}
+			if len(mock.CreatedSandboxCalls) != 0 {
+				t.Errorf("--dry-run created %d sandbox(es), want 0", len(mock.CreatedSandboxCalls))
+			}
+		})
 	}
 }
 

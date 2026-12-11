@@ -100,8 +100,9 @@ provided by a custom base or project Dockerfile.
 Built-in profiles cover the most widely used agents — `opencode2` (default, opencode 2 beta), `claude-code`
 (Claude Code), `codex` (OpenAI Codex), and `pi` — and further profiles; the
 [agent docs](https://inoio.github.io/agents-sandbox/configuration/agent.html#built-in-agents) list every profile with its install method and capabilities.
-`opencode2` and `pi` are the tested agents; `opencode` (v1) is deprecated in favour of `opencode2` and is eligible for
-removal in 0.9.0; every other profile is experimental — not well tested with agents-sandbox.
+`opencode2`, `pi`, `claude-code`, and `codex` are the tested agents; `opencode` (v1) is deprecated in favour of
+`opencode2` and is eligible for removal in 0.9.0; every other profile is experimental — not well tested with
+agents-sandbox.
 
 ## Documentation
 

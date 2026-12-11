@@ -28,7 +28,7 @@ Sorted roughly by GitHub stars. The order is not a ranking.
 | [nono](#nono) | ~4.3k | Process (Landlock, Seatbelt) | Linux, macOS, WSL 2 | Deny; proxy allowlist | Phantom token; proxy injects                         | Host directory, policy-scoped | Claude Code, Codex, Pi, Copilot, OpenCode, more | Apache-2.0 |
 | [container-use](#dagger-container-use) | ~4k | Container per agent (not a security boundary) | Where Dagger runs | Not documented | Not documented                                       | Container + Git branch per agent | Any MCP-capable agent | Apache-2.0 |
 | [Docker Sandboxes](#docker-sandboxes) | n/a | MicroVM | macOS (Apple Silicon), Windows 11, Linux with KVM | TCP per rule; UDP off | Proxy injects AI-service keys                        | Host directory read-write; `--clone` optional | Claude Code, Codex, Copilot, Gemini, OpenCode, more | Proprietary; account required |
-| **[agents-sandbox](#agents-sandbox)** | ~93 | libkrun microVM (microsandbox) | Linux (KVM), macOS (Apple Silicon) | Public internet by default; profiles tune it | Placeholder for `env.secret`; host config not copied | Host directory read-write; `--worktree` for opencode2 | opencode2, pi; opencode v1 deprecated; nine more experimental | GPL-3.0 |
+| **[agents-sandbox](#agents-sandbox)** | ~93 | libkrun microVM (microsandbox) | Linux (KVM), macOS (Apple Silicon) | Public internet by default; profiles tune it | Placeholder for `env.secret`; host config not copied | Host directory read-write; `--worktree` for opencode2 | opencode2, pi, Claude Code, Codex; opencode v1 deprecated; seven more experimental | GPL-3.0 |
 
 Docker Sandboxes has no public repository, so there's no star count. It is
 still one of the closest alternatives to agents-sandbox.
@@ -68,8 +68,8 @@ compromise. A microVM puts a guest kernel in between.
 
 **3. Which agent?**
 Check the agents column in the overview. agents-sandbox ships tested profiles
-for opencode2 and pi; opencode v1 is deprecated; Claude Code, Codex, Hermes and six more are
-experimental. For a better-tested Codex or Copilot setup, look at
+for opencode2, pi, Claude Code and Codex; opencode v1 is deprecated; Hermes and six more are
+experimental. For a better-tested Copilot setup, look at
 Sandcastle, Docker Sandboxes, nono or OpenShell. Without a profile you can
 still run any CLI in most of these tools, but you set up config and credentials
 yourself.
@@ -122,7 +122,7 @@ need audit logs.
 | --- | --- | --- | --- |
 | Laptop, Claude Code, want protection with little overhead | sandbox-runtime | No VM, protects hooks and config files | Shared kernel; turn on fail-closed, or Claude Code runs commands unsandboxed when the sandbox can't start |
 | Several agents, fine-grained credential rules, no VM | nono | Per-tool policies, method/path rules, keychain and password-manager integration | Shared kernel; pre-1.0 with several advisories in 2026 |
-| Guest kernel, open source, no account; opencode, opencode2 or pi | agents-sandbox | MicroVM per project, composable egress profiles, host-bound secrets, works on your checkout | Checkout writable by default; network rules are host-level only; Linux and Apple Silicon only |
+| Guest kernel, open source, no account; opencode2, pi, Claude Code or Codex | agents-sandbox | MicroVM per project, composable egress profiles, host-bound secrets, works on your checkout | Checkout writable by default; network rules are host-level only; Linux and Apple Silicon only |
 | Guest kernel, many agents, Windows, closed source is fine | Docker Sandboxes | Broadest agent list, `--clone`, Docker-in-VM | Account, telemetry, Docker's terms; credential injection only for AI services |
 | Team or platform, central policy and audit | OpenShell | Per-binary L7 rules, policy prover, audit events | Operational overhead; default is a container, microVM driver is experimental |
 | Scriptable agent workflows, parallel branches and broad agent support | Sandcastle | TypeScript orchestration with Docker/Podman and worktree strategies | Local providers use shared-kernel containers; env secrets are visible to the agent |

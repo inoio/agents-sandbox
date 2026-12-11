@@ -60,15 +60,15 @@ func TestStepAssertProjectFileReadsTheJourneysProject(t *testing.T) {
 }
 
 func TestExperimentalNoticeProblem(t *testing.T) {
-	const notice = "claude-code is experimental — not well tested with agents-sandbox"
+	const notice = "hermes is experimental — not well tested with agents-sandbox"
 	cases := []struct {
 		name    string
 		agent   string
 		output  string
 		problem bool
 	}{
-		{name: "experimental with notice", agent: "claude-code", output: notice},
-		{name: "experimental without notice", agent: "claude-code", output: "ready", problem: true},
+		{name: "experimental with notice", agent: "hermes", output: notice},
+		{name: "experimental without notice", agent: "hermes", output: "ready", problem: true},
 		{name: "stable without notice", agent: "opencode2", output: "ready"},
 		{name: "stable with notice", agent: "opencode2", output: "opencode2 is experimental — x", problem: true},
 		{name: "unknown agent", agent: "nope", output: "", problem: true},

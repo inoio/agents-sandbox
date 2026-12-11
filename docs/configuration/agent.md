@@ -82,7 +82,7 @@ These agents ship as built-in profiles:
 > until its removal, which may occur in 0.9.0 or later (see [Deprecations]({% link deprecations.md %})). It is not
 > experimental.
 
-> **Experimental agents:** `opencode2` and `pi` are the tested agents. Every other built-in
+> **Experimental agents:** `opencode2`, `pi`, `claude-code`, and `codex` are the tested agents. Every other built-in
 > profile except the deprecated `opencode` is **experimental** — not well tested with agents-sandbox.
 > The launcher prints a notice when an experimental agent is selected.
 
