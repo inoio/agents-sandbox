@@ -27,7 +27,7 @@ reverse.
 |---|--------------------|--------------------------------------------------------|-------------------------------------------------------------------|
 | 1 | `preflight`        | root `PersistentPreRunE`, `cmd.runStartupStages`       | host prerequisites → private msb runtime installed                |
 | 2 | `upgrade-check`    | `cmd.runStartupStages` → `checkForUpgrade`             | launcher release, root state → self-upgrade, `updates.launcher`   |
-| 3 | `prune`            | `cmd.runStartupStages` → `pruning.AutoPrune`           | msb VMs/volumes/images, home states → reclaimed artifacts         |
+| 3 | `prune`            | `cmd.registerStartupMaintenance` → `maintenance.Group` → `pruning.AutoPrune` | msb VMs/volumes/images, home states → reclaimed artifacts         |
 | 4 | `resolve-identity` | `prepare.resolveIdentityStage`                         | cwd, agent, legacy artifacts → project key, adopted legacy state  |
 | 5 | `resolve-version`  | `prepare.resolveVersionStage` → `resolveBuildVersion`  | pin, image label, `agent_version`, upgrade prompt → build version |
 | 6 | `ensure-image`     | `prepare.ensureImageStage` → `image.EnsureImage`       | build plan, Docker → runner image, `ImageInfo` with content ref   |
@@ -37,7 +37,8 @@ reverse.
 | 10 | `setup-sandbox`   | `prepare.setupSandboxStage` → `vm.SetUpSandbox`        | config files, boot kind → provisioned config, daemons, target     |
 | 11 | `attach`          | `session.runAttach` / `session.runServeOnlySession`    | VM, target → interactive session or serve-only keeper that holds the VM with `Touch` |
 
-Stages 1–3 run in `cmd.runStartupStages`, shared by `run` and `shell`, before `session.Run`/`session.Shell`. Stages
+Stages 1–3 run in `cmd` before `session.Run`/`session.Shell`: `preflight` and `upgrade-check` complete there, while
+`prune` is only registered there and starts once the session's `ensure-vm` has created or found its VM. Stages
 4–10 are the ordered `lifecycle.Stage` list in `prepare.PrepareSandbox`, run by one loop (`lifecycle.Run`); each
 element calls one named `…Stage` step with the values it reads and hands its typed result (`sessionIdentity`,
 `versionDecision`, `preparedHome`, `reconfigPlan`) to the stages after it. There is no shared `State` bag: a step sees
@@ -62,7 +63,9 @@ recorded, and a stage the invocation never reaches is absent (`attach` needs a V
 `prune`: its read-only variants of `resolve-identity` through `ensure-home` (`prepare.PreviewSandbox`) are not stages of the
 trace. The trace starts in `cmd.runStartupStages`: the root `PersistentPreRunE`'s runtime preparation, the first half of
 `preflight`, runs before the trace exists, so a failure there leaves the trace empty. A nil trace records nothing. The
-trace is test instrumentation: nothing reads it at run time. `cmd`'s `TestRunShellRecordTheLifecycleTrace` asserts the
+trace is test instrumentation: nothing reads it at run time. `prune` is recorded when the command registers its
+maintenance task (before `resolve-identity`), while its work starts after `ensure-vm` and runs concurrently with
+`attach`; the trace records the stage, not its completion. `cmd`'s `TestRunShellRecordTheLifecycleTrace` asserts the
 trace of `run` and `shell` in every mode against `lifecycle.Order()` (the mutating path through `attach`,
 `--dry-run-vm` without it, a preview up to `prune`); `prepare`'s `TestPrepareSandboxSkipVMRecordsStagesInOrder` asserts
 the prepare-owned part.
@@ -82,10 +85,11 @@ process under the liveness rules below, passing the current invocation's keys as
 it never removes a home volume or the state that points at a surviving one, and it only lists retired projects rather
 than deleting them. The volume phase lives in `PruneVolumes`, reachable only from `volume prune`, so auto-prune and
 batch `prune` can never destroy a home volume; the explicit purge removes a planned volume by name (`RemoveVolume`). It
-runs before `resolve-identity`, so it pre-resolves
+is registered before `resolve-identity`, so it pre-resolves
 those keys itself (`currentRunImageKeys`: the checkout slug plus the legacy repo slugs, best effort, nothing retained on
-failure); `resolve-identity` stays the authority for the key the rest of the run uses. Under `--dry-run` it only
-reports.
+failure); `resolve-identity` stays the authority for the key the rest of the run uses. The task starts after the
+session's `ensure-vm`, runs concurrently with `attach`, and has its output captured and replayed once the session
+releases the terminal. Under `--dry-run` it only reports.
 
 **`resolve-identity`.** Looks up the agent, resolves the workspace identity (`git.ResolveIdentity`: bind root, repo
 slug, checkout slug) and adopts a legacy origin-keyed identity (`AdoptLegacyIdentity`) before any artifact is touched,
@@ -254,7 +258,8 @@ stale, keeps the built image and does not reimport it, and fails when the run pa
 
 - **`--dry-run`** is a read-only preview (`specs/architecture/dry-run-preview.md`): `session.previewAndRender` runs read-only variants of
   `resolve-identity` through `ensure-home` (`prepare.PreviewSandbox`), reports would-build/would-reuse, and returns before
-  `prepare.PrepareSandbox` is ever entered. No build, pull, network version lookup, volume, state write or VM.
+  `prepare.PrepareSandbox` is ever entered. No build, pull, network version lookup, volume, state write or VM. Its
+  report-only prune is bounded by the maintenance drain and still makes no changes.
 - **`--dry-run-vm`** prepares for real through `plan-reconfig` (the KVM-less mode) and stops before `ensure-vm`. It
   builds the Docker image but loads nothing into msb and never creates a home volume; a fresh project's state stays
   in memory. It reports a configured `max-lifetime`.
