@@ -27,9 +27,13 @@ No page states which star count yields 1, 5, 8, or 10 reviews, or 100 versus 300
   Chat `25`. The surrounding text says OSS PR limits are additionally scoped per repository and enforced per
   developer over rolling windows.
 - Same page, below the table: "On hosted CodeRabbit, open-source reviews for repositories with fewer than
-  10 stars can require a manual trigger." A May 2026 snapshot said "For public repositories with less than
-  10 stars, CodeRabbit requires reviews to be triggered manually" - the current wording softens "requires"
-  to "can require".
+  10 stars can require a manual trigger." The earliest Wayback capture, 2026-05-02, has no star rule, and a
+  later snapshot "requires" reviews to be triggered manually below 10 stars - the current wording softens
+  "requires" to "can require".
+- Same page's footnote and naming: "Existing customers who are grandfathered from `Pro+` into `Team` retain
+  their 10-review-per-hour allowance." The table also lists "Team (Previously called `Pro+`.)" at 8/hour, as
+  does the 2026-06-13 snapshot, whose OSS card reads "Open-source projects receive `Pro+` features with no
+  paid subscription required" and whose table lists the OSS PR rate as a flat `1-10`.
 - `docs.coderabbit.ai/management/plans#plans` - the OSS card: "Open-source projects get the former Team
   plan's features on unlimited public repositories without a paid subscription or credit card. Review rate
   limits vary with the project's community and popularity."
@@ -44,10 +48,10 @@ No page states which star count yields 1, 5, 8, or 10 reviews, or 100 versus 300
 
 ### Archived history
 
-The Wayback Machine's earliest capture of the current plans page is 2026-05-02; snapshots through
-2026-12-11 all carry the same two tooltips and the same 1-10 / 100-300 ranges. Earlier pricing captures
-(2024-2025) have no open-source section at all. The OSS page captures (2026-03 through 2026-12) never state
-a threshold.
+The Wayback Machine's earliest capture of the current plans page is 2026-05-02; its later captures include
+2026-06-13, which carries the two tooltips and the 1-10 / 100-300 ranges, and the 2026-06-13 capture's OSS
+row differs (Files/review `150`, IDE `2`) with no star wording. Earlier pricing captures (2024-2025) have no
+open-source section at all. The OSS page captures (2026-03 through 2026-12) never state a threshold.
 
 ## Empirical check: what CodeRabbit's own comments report
 
@@ -60,18 +64,21 @@ Samples where the line appeared (11 Dec 2026):
 
 | Repository | Stars | Plan in the comment | Reported cap |
 |---|---|---|---|
-| `nuxt/nuxt` | 61.0k | Pro Plus (OSS) | 10/hour |
-| `pnpm/pnpm` | 37.2k | Pro Plus (OSS) | 10/hour |
+| `nuxt/nuxt` | 61.0k | Pro Plus | 10/hour |
+| `pnpm/pnpm` | 37.2k | Pro Plus | 10/hour |
 | `mswjs/msw` | 18.4k | Advanced (trial) | 10/hour |
 | `eslint/eslint` | 27.7k | Team (seat plan) | 8/hour |
 | `armbian/build` | 5.6k | Advanced (trial) | 8/hour (adaptive refill) |
 
 The observed caps line up with the plan named in each comment: the 8/hour values are the Team plan's
-standard rate and Advanced's adaptive refill band, and every OSS-plan ("Pro Plus") comment found with the
-line reported 10/hour, at 37k and 61k stars. The samples compare different plans and repositories, so they
-do not establish an OSS star-to-cap mapping. The documented statement that the OSS PR rate varies with
-repository star count still stands. No OSS-plan sample reported anything below 10/hour, so the rest of the
-documented 1-10 band is unobservable from public comments.
+standard rate and Advanced's adaptive refill band, and the two "Pro Plus" comments reported 10/hour, at 37k
+and 61k stars. "Pro Plus" is not by itself an OSS identification - a paid `Pro+` account grandfathered into
+Team keeps the same 10/hour - and the comments name the account's plan, not the repository's public/private
+status. These are public repositories' pull requests, and CodeRabbit's own comment on the same run says its
+product "is free for OSS", but the samples do not prove which subscription each account holds. They therefore
+do not establish an OSS star-to-cap mapping, and they do not contradict the documented statement that the OSS
+PR rate varies with repository star count. Every reported configuration sat at 10/hour (the OSS band's
+documented maximum) or 8/hour, so no sample shows the lower part of the 1-10 OSS band.
 
 ## Practical answer
 
