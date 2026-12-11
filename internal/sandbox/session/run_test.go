@@ -2579,6 +2579,7 @@ func TestRunAttachWarnsOnReapFailure(t *testing.T) {
 // makes the real path fail deterministically before it can touch host state,
 // the mocked config paths, or the fail-fast msb client.
 func TestPrepareSandboxSeamDelegatesToVM(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
 	t.Chdir(t.TempDir())
 
 	_, err := prepareSandbox(

@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 	"testing"
 
 	dockerspec "github.com/moby/docker-image-spec/specs-go/v1"
@@ -58,6 +59,23 @@ func TestPreviewSandboxReportsBuildAndCreate(t *testing.T) {
 	}
 	if p.UpgradeCheckSkipped {
 		t.Error("UpgradeCheckSkipped = true, want false when resolution is deferred")
+	}
+}
+
+// TestPreviewSandboxRefusesAnUnparseableSecretFile pins that the preview fails
+// on a secret file a real run would refuse, naming it.
+func TestPreviewSandboxRefusesAnUnparseableSecretFile(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	absentImageDockerMock(t)
+	noVolumeCreateMock(t)
+	secretFile := configpaths.ConfigScopes(configpaths.Get(), "")[0].EnvSecretYAMLFile()
+	testutil.WritePath(t, secretFile, "API_KEY: [\n")
+
+	ui := termiotest.NewTestMock(t)
+	_, err := PreviewSandbox(context.Background(), resolvedRunOptions(t, options.RunOptions{Agent: "opencode"}), &ui)
+
+	if err == nil || !strings.Contains(err.Error(), secretFile) {
+		t.Fatalf("PreviewSandbox error = %v, want one naming %s", err, secretFile)
 	}
 }
 

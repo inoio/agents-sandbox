@@ -211,6 +211,11 @@ func PrepareSandbox(
 	client := msb.Get()
 	dclient := docker.Get()
 	paths := configpaths.Get()
+	// The identity stage may adopt a legacy identity, destroying its VM, so a
+	// secret file the home stage would refuse must stop the run first.
+	if err := envsecret.ValidateSecretFiles(configpaths.ConfigScopes(paths, opts.ConfigSlug)); err != nil {
+		return nil, err
+	}
 	var (
 		session       sessionIdentity
 		version       versionDecision

@@ -59,13 +59,8 @@ func PreviewSandbox(ctx context.Context, opts options.RunOptions, ui termio.Logg
 	}
 	// Resolve the process-wide factories once, at the entry point.
 	paths := configpaths.Get()
-	// Reading the env and secret files is read-only, so the preview reports a
-	// file a real run would refuse.
-	if _, err = envsecret.LoadEnvAndSecrets(
-		ui,
-		configpaths.ConfigScopes(paths, opts.ConfigSlug),
-		opts.AllowPlaceholderFor,
-	); err != nil {
+	// The preview refuses a secret file a real run would refuse.
+	if err = envsecret.ValidateSecretFiles(configpaths.ConfigScopes(paths, opts.ConfigSlug)); err != nil {
 		return Preview{}, err
 	}
 	dclient := docker.Get()

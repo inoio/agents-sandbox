@@ -1,6 +1,7 @@
 package envsecret
 
 import (
+	"errors"
 	"maps"
 	"os"
 	"path/filepath"
@@ -8,6 +9,8 @@ import (
 	"slices"
 	"strings"
 	"testing"
+
+	"go.yaml.in/yaml/v4"
 
 	"github.com/inoio/agents-sandbox/internal/sandbox/msb"
 	"github.com/inoio/agents-sandbox/internal/termio/termiotest"
@@ -52,14 +55,18 @@ func TestParseSecretSpecLegacyMissingFile(t *testing.T) {
 
 func TestParseSecretSpecLegacyBadLineWarns(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "env.secret")
-	testutil.WritePath(t, path, "KEY=nohost\n")
+	testutil.WritePath(t, path, "KEY=secretwithoutat\n")
 	mock := termiotest.NewTestMock(t)
 	specs := ParseSecretSpecLegacy(path, &mock)
 	if len(specs) != 0 {
 		t.Errorf("expected 0 entries for a line without @ separator, got %#v", specs)
 	}
-	if len(mock.WarnCalls) == 0 {
-		t.Error("expected a warning for missing @ separator")
+	warnings := strings.Join(mock.WarnCalls, "\n")
+	if !strings.Contains(warnings, "'KEY'") {
+		t.Errorf("warnings = %q, want one naming the secret KEY", warnings)
+	}
+	if strings.Contains(warnings, "secretwithoutat") {
+		t.Errorf("warnings = %q, want no part of the secret value", warnings)
 	}
 }
 
@@ -851,5 +858,30 @@ func TestParseSecretSpecLegacyEmptyKey(t *testing.T) {
 	}
 	if len(specs) != 1 {
 		t.Errorf("expected only 1 spec (empty key skipped), got %d", len(specs))
+	}
+}
+
+// TestSafeYAMLDiagnosticFallsBackWithoutContent pins the description of a
+// failure the stage table does not know: an error that is no load error, and a
+// load error from a stage without a description, keep the position but never
+// the parser's message.
+func TestSafeYAMLDiagnosticFallsBackWithoutContent(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		err  error
+		want string
+	}{
+		{"not a load error", errors.New("secret-text"), unknownYAMLFailure},
+		{
+			"unknown stage",
+			yaml.NewLoadError(yaml.EmitterStage, "secret-text", yaml.Mark{Line: 2, Column: 3}, nil),
+			"line 2, column 3: " + unknownYAMLFailure,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := safeYAMLDiagnostic(tc.err); got != tc.want {
+				t.Errorf("safeYAMLDiagnostic = %q, want %q", got, tc.want)
+			}
+		})
 	}
 }

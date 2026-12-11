@@ -126,3 +126,16 @@ func LoadEnvAndSecrets(
 		Secrets: BuildSecretsFromSpecs(MergeSecretSpecs(specs...), allowPlaceholderFor, ui),
 	}, nil
 }
+
+// ValidateSecretFiles reports the first YAML secret file in scopes that exists
+// but cannot be parsed, the error LoadEnvAndSecrets would return. It reads
+// without warnings and changes nothing, so a session can check its secret files
+// before it moves any state.
+func ValidateSecretFiles(scopes []cp.ConfigScope) error {
+	for _, scope := range scopes {
+		if _, err := loadSecretSpecYAML(scope.EnvSecretYAMLFile(), termio.DiscardLogger()); err != nil {
+			return err
+		}
+	}
+	return nil
+}

@@ -571,6 +571,25 @@ func TestLoadEnvFingerprintsAppliesHostDefaultsUnderEnvFileValues(t *testing.T) 
 	}
 }
 
+// TestEnsureHomeStageRefusesAnUnparseableSecretFile pins that the home stage,
+// which loads the secrets a new VM receives, fails on a secret file that
+// cannot be parsed instead of preparing a home without its secrets.
+func TestEnsureHomeStageRefusesAnUnparseableSecretFile(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	secretFile := configpaths.ConfigScopes(configpaths.Get(), "")[0].EnvSecretYAMLFile()
+	testutil.WritePath(t, secretFile, "API_KEY: [\n")
+
+	ui := termiotest.NewTestMock(t)
+	_, err := ensureHomeStage(
+		context.Background(), nil, nil, state.Key{Slug: "slug", Agent: "opencode"},
+		image.ImageInfo{}, "", true, options.RunOptions{}, &ui,
+	)
+
+	if err == nil || !strings.Contains(err.Error(), secretFile) {
+		t.Fatalf("ensureHomeStage error = %v, want one naming %s", err, secretFile)
+	}
+}
+
 // TestLoadEnvFingerprintsPassesConfigScopesToHostDefaults pins that the host
 // defaults are resolved from the same config scopes the env load reads, so a
 // scope that provisions a git config can suppress the identity default.
@@ -1618,6 +1637,52 @@ func TestPrepareSandboxMigratesOnFirstRun(t *testing.T) {
 	}
 	if session.Key() != checkoutKey {
 		t.Errorf("session key = %+v, want %+v", session.Key(), checkoutKey)
+	}
+}
+
+// TestPrepareSandboxRefusesAnUnparseableSecretFileBeforeAdoption pins that a
+// secret file that cannot be parsed stops the run before the legacy-identity
+// adoption destroys the legacy VM or moves its state.
+func TestPrepareSandboxRefusesAnUnparseableSecretFileBeforeAdoption(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	clone := newOriginClone(t)
+	identity := mustIdentity(t, clone)
+
+	legacyKey := state.Key{Slug: identity.RepoSlug, Agent: "opencode"}
+	seedMatchingHomeState(t, legacyKey)
+	legacyHandle := &msbtest.MockSandboxHandle{
+		Name_:     vm.ProjectVMName(legacyKey),
+		Status_:   msb.SandboxStatusRunning,
+		ConnectSb: msbtest.NewMockSandbox(msbtest.SandboxOpts{}),
+	}
+	installPrepareSandboxDockerMock(t)
+	mock := installPrepareSandboxMSBMock(t)
+	mock.GetSandboxFn = func(_ context.Context, name string) (msb.SandboxHandle, error) {
+		if name == vm.ProjectVMName(legacyKey) {
+			return legacyHandle, nil
+		}
+		return nil, &msbSdk.Error{Kind: msbSdk.ErrSandboxNotFound, Message: name}
+	}
+	secretFile := configpaths.ConfigScopes(configpaths.Get(), "")[0].EnvSecretYAMLFile()
+	testutil.WritePath(t, secretFile, "API_KEY: [\n")
+
+	t.Chdir(clone)
+	ui := termiotest.NewTestMock(t)
+	_, err := PrepareSandbox(
+		context.Background(),
+		sandboxRunOptions(t, options.RunOptions{Agent: "opencode"}),
+		false,
+		&ui,
+	)
+
+	if err == nil || !strings.Contains(err.Error(), secretFile) {
+		t.Fatalf("PrepareSandbox error = %v, want one naming %s", err, secretFile)
+	}
+	if legacyHandle.Destroyed {
+		t.Error("legacy VM destroyed before the secret file was checked")
+	}
+	if !statePresent(t, legacyKey) {
+		t.Error("legacy state moved before the secret file was checked")
 	}
 }
 

@@ -195,7 +195,7 @@ func TestLoadEnvAndSecretsMergesUserAndProject(t *testing.T) {
 
 // TestLoadEnvAndSecretsRefusesUnparseableYAMLSecretFile pins that a secret
 // file which exists but cannot be parsed fails the load in every scope, naming
-// the file and the parser error, instead of silently dropping its secrets.
+// the file and the kind of failure, instead of silently dropping its secrets.
 func TestLoadEnvAndSecretsRefusesUnparseableYAMLSecretFile(t *testing.T) {
 	configpathstest.WithMockConfigPaths(t)
 	scopeCount := len(configpaths.ConfigScopes(configpaths.Get(), "slug"))
@@ -215,32 +215,68 @@ func TestLoadEnvAndSecretsRefusesUnparseableYAMLSecretFile(t *testing.T) {
 			if !strings.Contains(err.Error(), brokenFile) {
 				t.Errorf("error = %q, want it to name %s", err, brokenFile)
 			}
-			if !strings.Contains(err.Error(), "control characters are not allowed") {
-				t.Errorf("error = %q, want the parser's cause", err)
+			if !strings.Contains(err.Error(), "terminal escape sequence") {
+				t.Errorf("error = %q, want the kind of failure", err)
 			}
 		})
 	}
 }
 
-// TestLoadEnvAndSecretsKeepsSecretValuesOutOfTheParseError pins that a type
-// error, which the YAML library reports with the start of the offending scalar,
-// names the file and line but not the secret's characters.
+// TestLoadEnvAndSecretsKeepsSecretValuesOutOfTheParseError pins that the
+// parse error names the file, the position, and the kind of failure, but no
+// character of the file's content, whatever form the parser would quote it in.
 func TestLoadEnvAndSecretsKeepsSecretValuesOutOfTheParseError(t *testing.T) {
+	for _, tc := range []struct {
+		name, content, secret, want string
+	}{
+		{"wrong type", "API_KEY: sk-live-abcdef123\n", "sk-", "line 1, column 10: a value of the wrong type"},
+		{"unknown alias", "API_KEY: {value: *secret123, host: api.example}\n", "secret123", "line 1, column 18: a broken anchor or alias"},
+		{"embedded backticks", "API_KEY:\n  value: [sk`live`x\n", "live", "line 3, column 1: a YAML syntax error"},
+		{"tab indentation", "API_KEY:\n\tvalue: sk-tabbed\n", "tabbed", "line 2, column 1: a YAML syntax error"},
+		{"repeated key", "API_KEY: {value: a}\nAPI_KEY: {value: b}\n", "API_KEY", "line 2, column 1: a value of the wrong type or a key defined twice"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			configpathstest.WithMockConfigPaths(t)
+			scopes := configpaths.ConfigScopes(configpaths.Get(), "")
+			testutil.WritePath(t, scopes[0].EnvSecretYAMLFile(), tc.content)
+
+			ui := termiotest.NewTestMock(t)
+			_, err := LoadEnvAndSecrets(&ui, scopes, nil)
+
+			if err == nil {
+				t.Fatal("LoadEnvAndSecrets error = nil, want the parse error")
+			}
+			if strings.Contains(err.Error(), tc.secret) {
+				t.Errorf("error = %q, want no part of the file's content", err)
+			}
+			if !strings.Contains(err.Error(), tc.want) {
+				t.Errorf("error = %q, want %q", err, tc.want)
+			}
+		})
+	}
+}
+
+// TestValidateSecretFilesRefusesOnlyAnUnparseableYAMLFile pins the read-only
+// check run before any state moves: it fails on a YAML secret file that cannot
+// be parsed, naming it, and accepts missing files and a malformed legacy file.
+func TestValidateSecretFilesRefusesOnlyAnUnparseableYAMLFile(t *testing.T) {
 	configpathstest.WithMockConfigPaths(t)
-	scopes := configpaths.ConfigScopes(configpaths.Get(), "")
-	testutil.WritePath(t, scopes[0].EnvSecretYAMLFile(), "API_KEY: sk-live-abcdef123\n")
-
-	ui := termiotest.NewTestMock(t)
-	_, err := LoadEnvAndSecrets(&ui, scopes, nil)
-
-	if err == nil {
-		t.Fatal("LoadEnvAndSecrets error = nil, want the parse error")
+	scopes := configpaths.ConfigScopes(configpaths.Get(), "slug")
+	if err := ValidateSecretFiles(scopes); err != nil {
+		t.Fatalf("ValidateSecretFiles without files: %v", err)
 	}
-	if strings.Contains(err.Error(), "sk-") {
-		t.Errorf("error = %q, want no part of the secret value", err)
+
+	testutil.WritePath(t, scopes[0].EnvSecretFile(), "KEY=nohost\n")
+	testutil.WritePath(t, scopes[1].EnvSecretYAMLFile(), "API_KEY: {value: v, hosts: [h.example]}\n")
+	if err := ValidateSecretFiles(scopes); err != nil {
+		t.Fatalf("ValidateSecretFiles with parseable files: %v", err)
 	}
-	if !strings.Contains(err.Error(), "line 1") {
-		t.Errorf("error = %q, want the line", err)
+
+	brokenFile := scopes[2].EnvSecretYAMLFile()
+	testutil.WritePath(t, brokenFile, "API_KEY: [\n")
+	err := ValidateSecretFiles(scopes)
+	if err == nil || !strings.Contains(err.Error(), brokenFile) {
+		t.Fatalf("ValidateSecretFiles error = %v, want one naming %s", err, brokenFile)
 	}
 }
 
