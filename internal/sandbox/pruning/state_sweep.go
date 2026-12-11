@@ -33,14 +33,21 @@ var (
 // claims dir, and removes the slug dir once it holds nothing. A state that
 // records a home volume — settled or pending recovery — is always kept: the
 // safe tier cannot prove the volume is gone, and removing the pointer would
-// orphan a surviving volume. It never touches the locks tree, which lives
-// outside the removable slug dirs by design.
+// orphan a surviving volume. The keys the current invocation retains are kept
+// whole, so the sweep cannot delete the state directory that holds its own
+// client lease. It never touches the locks tree, which lives outside the
+// removable slug dirs by design.
 //
 // Every removal is guarded by the same locks the writers use. An error fails
 // the sweep closed (a corrupt state is never discarded); Prune joins the error
 // into its aggregate so the other phases still complete.
-func PruneStateArtifacts(ctx context.Context, ui termio.Reporter) (StateSweepReport, error) {
+func PruneStateArtifacts(
+	ctx context.Context,
+	ui termio.Reporter,
+	retain ...state.Key,
+) (StateSweepReport, error) {
 	var report StateSweepReport
+	retained := keySet(retain)
 	slugs, err := state.ProjectSlugs()
 	if err != nil {
 		return report, err
@@ -50,7 +57,7 @@ func PruneStateArtifacts(ctx context.Context, ui termio.Reporter) (StateSweepRep
 			return report, err
 		}
 		start := report
-		if err := report.sweepSlug(slug); err != nil {
+		if err := report.sweepSlug(slug, retained); err != nil {
 			return report, err
 		}
 		ui.Verbosef(
@@ -69,11 +76,11 @@ func PruneStateArtifacts(ctx context.Context, ui termio.Reporter) (StateSweepRep
 // sweepSlug reclaims everything the safe tier may remove for one slug: unheld
 // claims, stale client leases, states recording no home volume, and finally the
 // slug dir once it holds nothing.
-func (r *StateSweepReport) sweepSlug(slug string) error {
+func (r *StateSweepReport) sweepSlug(slug string, retained map[state.Key]struct{}) error {
 	if err := r.sweepClaims(slug); err != nil {
 		return err
 	}
-	if err := r.sweepStatesAndLeases(slug); err != nil {
+	if err := r.sweepStatesAndLeases(slug, retained); err != nil {
 		return err
 	}
 	if err := removeEmptyClaimsDir(slug); err != nil {
@@ -111,7 +118,10 @@ func (r *StateSweepReport) sweepClaims(slug string) error {
 // and removing a state file that records no home volume. The claims directory
 // is not an agent. Both the per-agent keys and the legacy agent-less
 // <slug>/state.yaml are swept; a key with no state file is a no-op.
-func (r *StateSweepReport) sweepStatesAndLeases(slug string) error {
+func (r *StateSweepReport) sweepStatesAndLeases(
+	slug string,
+	retained map[state.Key]struct{},
+) error {
 	entries, err := readStateEntries(state.SlugDir(slug))
 	if err != nil {
 		if os.IsNotExist(err) {
@@ -125,20 +135,25 @@ func (r *StateSweepReport) sweepStatesAndLeases(slug string) error {
 		}
 		key := state.Key{Slug: slug, Agent: entry.Name()}
 		r.LeasesRemoved += state.SweepClientLeases(key)
-		if err := r.sweepKeyState(key); err != nil {
+		if err := r.sweepKeyState(key, retained); err != nil {
 			return err
 		}
 	}
-	return r.sweepKeyState(state.Key{Slug: slug, Agent: ""})
+	return r.sweepKeyState(state.Key{Slug: slug, Agent: ""}, retained)
 }
 
 // sweepKeyState removes a key's state file when the current document records no
-// home volume and counts the outcome. The removal decision runs under the home
-// lock inside RemoveHomeStateIf, so a concurrent writer that re-creates a
-// volume-recording state between our pre-read and the lock keeps it; the
-// post-removal read confirms the removal before it is counted. A missing state
-// counts nothing; an unreadable one fails the sweep closed.
-func (r *StateSweepReport) sweepKeyState(key state.Key) error {
+// home volume and counts the outcome. A key the current invocation retains is
+// skipped before the removal, so the sweep cannot delete the state directory
+// (and its client lease) the invocation is about to use. The removal decision
+// runs under the home lock inside RemoveHomeStateIf, so a concurrent writer
+// that re-creates a volume-recording state between our pre-read and the lock
+// keeps it; the post-removal read confirms the removal before it is counted. A
+// missing state counts nothing; an unreadable one fails the sweep closed.
+func (r *StateSweepReport) sweepKeyState(key state.Key, retained map[state.Key]struct{}) error {
+	if _, keep := retained[key]; keep {
+		return nil
+	}
 	cur, err := state.ReadState(key)
 	if err != nil {
 		if errors.Is(err, state.ErrStateNotFound) {
