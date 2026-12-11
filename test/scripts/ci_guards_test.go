@@ -362,15 +362,39 @@ func TestCIGuards(t *testing.T) {
 		ciGuardsExpect(t, f.root, 1, "does not pass the pull request's own base")
 	})
 
-	t.Run("changelog keeping the presence rule in a merge group", func(t *testing.T) {
+	t.Run("changelog keeping the presence rule outside a pull request", func(t *testing.T) {
 		t.Parallel()
 		f := newCIGuardsFixture(t)
 		f.replace(
 			".github/workflows/ci.yml",
-			`if [ "${GITHUB_EVENT_NAME:-}" = "merge_group" ]; then`,
+			`if [ "${GITHUB_EVENT_NAME:-}" != "pull_request" ]; then`,
 			"if false; then",
 		)
-		ciGuardsExpect(t, f.root, 1, "does not skip the presence rule in a merge group")
+		ciGuardsExpect(t, f.root, 1, "does not skip the presence rule outside pull_request")
+	})
+
+	t.Run("changelog non-pull_request branch passing the changed list", func(t *testing.T) {
+		t.Parallel()
+		f := newCIGuardsFixture(t)
+		f.replaceInJob(
+			"changelog",
+			"ci/check-changelog.sh .\n            exit 0",
+			"ci/check-changelog.sh . --changed /tmp/changed.txt\n            exit 0",
+			false,
+		)
+		ciGuardsExpect(t, f.root, 1, "non-pull_request branch still passes --changed")
+	})
+
+	t.Run("changelog non-pull_request branch dropping the shape-only command", func(t *testing.T) {
+		t.Parallel()
+		f := newCIGuardsFixture(t)
+		f.replaceInJob(
+			"changelog",
+			"            ci/check-changelog.sh .\n            exit 0",
+			"            exit 0",
+			false,
+		)
+		ciGuardsExpect(t, f.root, 1, "non-pull_request branch does not run shape-only")
 	})
 
 	t.Run("on.push.branches dropping release/*", func(t *testing.T) {
@@ -1035,7 +1059,7 @@ jobs:
           GITHUB_EVENT_NAME: ${{ github.event_name }}
           PR_AUTHOR: ${{ github.event.pull_request.user.login }}
         run: |
-          if [ "${GITHUB_EVENT_NAME:-}" = "merge_group" ]; then
+          if [ "${GITHUB_EVENT_NAME:-}" != "pull_request" ]; then
             ci/check-changelog.sh .
             exit 0
           fi

@@ -404,12 +404,27 @@ has_token "$(job_block changelog)" 'ci/event-base.sh' \
 has_token "$(job_block changelog)" 'GH_PR_BASE_REF' \
   "ci.yml: 'changelog' does not pass the pull request's own base (GH_PR_BASE_REF); a stacked PR would diff against the stack trunk"
 
-# A merge group re-runs this required check on the merged tree but carries no
-# pull request author, so the dependency-bot exemption cannot be resolved for
-# its constituent PRs. The pull_request run enforces presence and slug before a
-# PR can enter the queue; the merge group keeps the shape rule.
-if ! block_matches "$(job_block changelog)" 'GITHUB_EVENT_NAME[^|]*merge_group'; then
-  report "ci.yml: 'changelog' does not skip the presence rule in a merge group (no pull request author to resolve the dependency-bot exemption)"
+# Only a pull_request event names the author the dependency-bot exemption
+# needs. A merge group (a batch with no single author) and a push to main or a
+# release branch (the merged result) have no author, so they must run the shape
+# rule only; the pull_request run enforces presence and slug before a PR can
+# enter the queue or merge.
+changelog_block="$(job_block changelog)"
+if ! block_matches "$changelog_block" 'GITHUB_EVENT_NAME[^|]*!= *"pull_request"'; then
+  report "ci.yml: 'changelog' does not skip the presence rule outside pull_request (no author to resolve the dependency-bot exemption)"
+fi
+# The condition alone is not the guarantee: the branch must run the shape-only
+# checker, without the `--changed` list that drives the presence rule.
+non_pr_branch="$(printf '%s\n' "$changelog_block" | awk '
+  /GITHUB_EVENT_NAME[^|]*!= *"pull_request"/ { in_branch = 1; next }
+  in_branch && /^[[:space:]]*fi[[:space:]]*$/ { exit }
+  in_branch { print }
+')"
+if ! block_matches_fixed "$non_pr_branch" 'ci/check-changelog.sh .'; then
+  report "ci.yml: 'changelog' non-pull_request branch does not run shape-only ci/check-changelog.sh ."
+fi
+if block_matches "$non_pr_branch" '[[:space:]]--changed'; then
+  report "ci.yml: 'changelog' non-pull_request branch still passes --changed (no pull request author to resolve the dependency-bot exemption)"
 fi
 
 # Classification lives in the tested ci/classify-changes.sh, never inline: a

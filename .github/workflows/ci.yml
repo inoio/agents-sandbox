@@ -141,12 +141,13 @@ jobs:
           PR_AUTHOR: ${{ github.event.pull_request.user.login }}
         run: |
           set -euo pipefail
-          # A merge group re-runs this required check on the merged tree but has
-          # no pull request author, so the dependency-bot exemption cannot be
-          # resolved for its constituent PRs. The pull_request run enforced the
-          # presence and slug rules before the PR could enter the queue; the
-          # queue keeps the shape rule and the checker harness running.
-          if [ "${GITHUB_EVENT_NAME:-}" = "merge_group" ]; then
+          # Only a pull_request event names the author the dependency-bot
+          # exemption needs. A merge group (a batch with no single author) and a
+          # push to main or a release branch (the merged result) re-run this
+          # required check without that author; the pull_request run already
+          # enforced presence and slug before the PR could enter the queue or
+          # merge. Those events keep the shape rule and the checker harness.
+          if [ "${GITHUB_EVENT_NAME:-}" != "pull_request" ]; then
             ci/check-changelog.sh .
             exit 0
           fi
