@@ -35,13 +35,19 @@ type Group struct {
 	cancelled bool
 }
 
-func New(ui termio.Reporter) *Group { return &Group{ui: ui} }
+func New(
+	ui termio.Reporter,
+) *Group {
+	//exhaustruct:ignore // only the UI is set; every other field starts zero
+	return &Group{ui: ui}
+}
 
 // Register adds a task. Register must run before Start.
 func (g *Group) Register(name string, run func(context.Context, termio.Reporter) error) {
 	if g.started {
 		panic("maintenance: Register after Start")
 	}
+	//exhaustruct:ignore // err is set by the task's own goroutine
 	g.tasks = append(g.tasks, &task{name: name, run: run, recorder: &recorder{}, done: make(chan struct{})})
 }
 

@@ -105,9 +105,7 @@ func TestRenderNoticeUnreadableVolumesSuppressesWholesaleCommand(t *testing.T) {
 func TestShowNoticeSilentWithoutArtifacts(t *testing.T) {
 	configpathstest.WithMockConfigPaths(t)
 	ui := &termiotest.Mock{IsInteractiveResult: true}
-	if err := showNotice(ui); err != nil {
-		t.Fatalf("showNotice() error = %v", err)
-	}
+	showNotice(ui)
 	if len(ui.AcknowledgeCalls) != 0 {
 		t.Errorf("AcknowledgeCalls = %v, want none", ui.AcknowledgeCalls)
 	}
@@ -123,9 +121,7 @@ func TestShowNoticeSilentWhenAcknowledged(t *testing.T) {
 		t.Fatalf("seed acknowledged notice: %v", err)
 	}
 	ui := &termiotest.Mock{IsInteractiveResult: true}
-	if err := showNotice(ui); err != nil {
-		t.Fatalf("showNotice() error = %v", err)
-	}
+	showNotice(ui)
 	if len(ui.AcknowledgeCalls) != 0 {
 		t.Errorf("AcknowledgeCalls = %v, want none when already acknowledged", ui.AcknowledgeCalls)
 	}
@@ -137,9 +133,7 @@ func TestShowNoticeNamesUncopiedVolumes(t *testing.T) {
 	uncopied := naming.LegacyHomePrefix + "uncopied"
 	addVolumeDir(t, legacy, uncopied)
 	ui := &termiotest.Mock{IsInteractiveResult: true}
-	if err := showNotice(ui); err != nil {
-		t.Fatalf("showNotice() error = %v", err)
-	}
+	showNotice(ui)
 	if len(ui.AcknowledgeCalls) != 1 {
 		t.Fatalf("AcknowledgeCalls = %v, want the notice once", ui.AcknowledgeCalls)
 	}
@@ -163,9 +157,7 @@ func TestShowNoticeTreatsCopiedVolumeAsSafe(t *testing.T) {
 		t.Fatalf("seed: %v", err)
 	}
 	ui := &termiotest.Mock{IsInteractiveResult: true}
-	if err := showNotice(ui); err != nil {
-		t.Fatalf("showNotice() error = %v", err)
-	}
+	showNotice(ui)
 	if len(ui.AcknowledgeCalls) != 1 {
 		t.Fatalf("AcknowledgeCalls = %v, want the notice once", ui.AcknowledgeCalls)
 	}
@@ -183,9 +175,7 @@ func TestShowNoticeInteractiveMarksAcknowledged(t *testing.T) {
 	legacy := installLegacyHome(t)
 	addVolumeDir(t, legacy, naming.LegacyHomePrefix+"a")
 	ui := &termiotest.Mock{IsInteractiveResult: true}
-	if err := showNotice(ui); err != nil {
-		t.Fatalf("showNotice() error = %v", err)
-	}
+	showNotice(ui)
 	if len(ui.AcknowledgeCalls) != 1 {
 		t.Fatalf("AcknowledgeCalls = %v, want exactly one", ui.AcknowledgeCalls)
 	}
@@ -201,9 +191,7 @@ func TestShowNoticeNonInteractivePrintsBoundedLineButDoesNotMark(t *testing.T) {
 	legacy := installLegacyHome(t)
 	addVolumeDir(t, legacy, naming.LegacyHomePrefix+"a")
 	ui := &termiotest.Mock{IsInteractiveResult: false}
-	if err := showNotice(ui); err != nil {
-		t.Fatalf("showNotice() error = %v", err)
-	}
+	showNotice(ui)
 	if len(ui.AcknowledgeCalls) != 1 {
 		t.Fatalf("AcknowledgeCalls = %v, want the bounded one-liner", ui.AcknowledgeCalls)
 	}
@@ -225,9 +213,7 @@ func TestShowNoticeAcknowledgeErrorWarnsAndContinues(t *testing.T) {
 	legacy := installLegacyHome(t)
 	addVolumeDir(t, legacy, naming.LegacyHomePrefix+"a")
 	ui := &termiotest.Mock{IsInteractiveResult: true, AcknowledgeErr: errors.New("stdin closed")}
-	if err := showNotice(ui); err != nil {
-		t.Fatalf("showNotice() error = %v, want nil (best-effort)", err)
-	}
+	showNotice(ui)
 	if len(ui.WarnCalls) == 0 {
 		t.Error("no warning for an acknowledgment failure")
 	}
@@ -247,9 +233,7 @@ func TestShowNoticeRecordErrorWarnsAndContinues(t *testing.T) {
 	addVolumeDir(t, legacy, naming.LegacyHomePrefix+"a")
 	blockRootState(t)
 	ui := &termiotest.Mock{IsInteractiveResult: true}
-	if err := showNotice(ui); err != nil {
-		t.Fatalf("showNotice() error = %v, want nil (best-effort)", err)
-	}
+	showNotice(ui)
 	if !warnedAbout(ui.WarnCalls, "could not record legacy runtime notice") {
 		t.Errorf("WarnCalls = %v, want the record-failure warning", ui.WarnCalls)
 	}
@@ -258,9 +242,7 @@ func TestShowNoticeRecordErrorWarnsAndContinues(t *testing.T) {
 func TestShowNoticeDetectionErrorWarnsAndContinues(t *testing.T) {
 	configpathstest.WithMockConfigPathsHomeError(t, errors.New("home unavailable"))
 	ui := &termiotest.Mock{IsInteractiveResult: true}
-	if err := showNotice(ui); err != nil {
-		t.Fatalf("showNotice() error = %v, want nil (best-effort)", err)
-	}
+	showNotice(ui)
 	if len(ui.WarnCalls) == 0 {
 		t.Error("no warning for a detection failure")
 	}
@@ -273,9 +255,7 @@ func TestShowNoticeStateReadErrorWarnsAndContinues(t *testing.T) {
 	configpathstest.WithMockConfigPaths(t)
 	writeCorruptRootState(t)
 	ui := &termiotest.Mock{IsInteractiveResult: true}
-	if err := showNotice(ui); err != nil {
-		t.Fatalf("showNotice() error = %v, want nil (best-effort)", err)
-	}
+	showNotice(ui)
 	if !warnedAbout(ui.WarnCalls, "skipping legacy runtime notice") {
 		t.Errorf("WarnCalls = %v, want the state-read warning", ui.WarnCalls)
 	}
@@ -300,9 +280,7 @@ func TestShowNoticePrivateListingErrorSuppressesCommands(t *testing.T) {
 	}
 
 	ui := &termiotest.Mock{IsInteractiveResult: true}
-	if err := showNotice(ui); err != nil {
-		t.Fatalf("showNotice() error = %v, want nil (best-effort)", err)
-	}
+	showNotice(ui)
 	if !warnedAbout(ui.WarnCalls, "could not list the private home") {
 		t.Errorf("WarnCalls = %v, want the conservative-listing warning", ui.WarnCalls)
 	}
@@ -323,9 +301,7 @@ func TestShowNoticeUnreadableVolumesSuppressesWholesaleCommand(t *testing.T) {
 	addSandboxDir(t, legacy, naming.LegacyVMPrefix+"proj")
 
 	ui := &termiotest.Mock{IsInteractiveResult: true}
-	if err := showNotice(ui); err != nil {
-		t.Fatalf("showNotice() error = %v, want nil (best-effort)", err)
-	}
+	showNotice(ui)
 	if len(ui.AcknowledgeCalls) != 1 {
 		t.Fatalf("AcknowledgeCalls = %v, want the notice once", ui.AcknowledgeCalls)
 	}

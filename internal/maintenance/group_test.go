@@ -61,6 +61,7 @@ func TestGroupReplaysAfterDrainInRegistrationOrder(t *testing.T) {
 
 	group.Start(context.Background())
 	// Let the second task finish before releasing the first.
+	//testenv:allow the ordering test needs the second task to complete first
 	time.Sleep(20 * time.Millisecond)
 	if got := ui.snapshot(); len(got) != 0 {
 		t.Fatalf("output before Drain = %v, want none", got)
@@ -125,6 +126,7 @@ func TestGroupWaitsForNaturalCompletion(t *testing.T) {
 	ui := &recordingReporter{}
 	group := New(ui)
 	group.Register("slow", func(_ context.Context, out termio.Reporter) error {
+		//testenv:allow a genuinely slow task pins that Drain waits for natural completion
 		time.Sleep(20 * time.Millisecond)
 		out.Out("done")
 		return nil
@@ -201,6 +203,7 @@ func TestGroupIgnoresCallerContextCancellation(t *testing.T) {
 	group.Start(ctx)
 	<-started
 	cancel()
+	//testenv:allow the pause gives the cancelled caller a chance to leak into the task
 	time.Sleep(10 * time.Millisecond)
 	if got := ui.snapshot(); len(got) != 0 {
 		t.Fatalf("output after caller cancel = %v, want none; the task must still run", got)
