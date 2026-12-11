@@ -8,7 +8,7 @@ read_if: Changing the `go 1.27.0` directive, `.go-version`, the Dockerfile `GO_V
 ## What we advertise
 
 `go.mod`'s `go 1.27.0` is the only stated *minimum*. Everything else is a toolchain *pin*: `.go-version`, the
-dev image's `GO_VERSION` (`ARG GO_VERSION=1.27.4`), and every `actions/setup-go` step that reads `.go-version`;
+dev image's `GO_VERSION` (`ARG GO_VERSION=1.27.5`), and every `actions/setup-go` step that reads `.go-version`;
 `go.mod` has no `toolchain` directive. The README badge
 (`img.shields.io/github/go-mod/go-version/...`) reads the `go` directive, so the advertised minimum tracks `go.mod`.
 

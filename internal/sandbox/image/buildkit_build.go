@@ -225,7 +225,9 @@ func buildKitSolveOpt(req buildRequest, tag string, noCache bool) (buildkitclien
 // creates the file masked by the process umask.
 func writeBuildKitContext(dir string, dockerfile []byte, buildCACertificates string) error {
 	dockerfilePath := filepath.Join(dir, "Dockerfile")
-	if err := os.WriteFile(dockerfilePath, dockerfile, dockerfileMode); err != nil {
+	// Create private; buildKitContextChmod then applies dockerfileMode. gosec's
+	// G306 rejects a create mode that grants group or other access.
+	if err := os.WriteFile(dockerfilePath, dockerfile, 0o600); err != nil {
 		return fmt.Errorf("write build context Dockerfile: %w", err)
 	}
 	if err := buildKitContextChmod(dockerfilePath, dockerfileMode); err != nil {
