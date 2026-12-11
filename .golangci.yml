@@ -321,7 +321,6 @@ linters:
         # This is a workaround until exhaustruct resolves trimmed positions.
         - ^github\.com/inoio/agents-sandbox/cmd/agents-sandbox\.(jsonStorageCategory)$
         - ^github\.com/inoio/agents-sandbox/internal/agent\.(WorktreeSpec)$
-        - ^github\.com/inoio/agents-sandbox/internal/maintenance\.(Group|task)$
         - ^github\.com/inoio/agents-sandbox/internal/notify\.(Config|dropSummary)$
         - ^github\.com/inoio/agents-sandbox/internal/opener\.(CallbackForwarder|Classification|Watcher|activeForward)$
         - ^github\.com/inoio/agents-sandbox/internal/projecttrust\.(Input)$
