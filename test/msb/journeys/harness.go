@@ -197,7 +197,7 @@ var Harnesses = map[string]Harness{
 	opencode2AgentName:   opencode2Harness,
 	claudeCodeAgentName:  claudeCodeHarness,
 	codexAgentName:       codexHarness,
-	piAgentName:          piFamilyHarness(piModelsPath),
+	piAgentName:          piHarness(),
 	ohMyPiAgentName:      ohMyPiHarness(),
 	hermesAgentName:      hermesHarness,
 	grokAgentName:        grokHarness,
