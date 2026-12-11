@@ -232,12 +232,6 @@
 - `plans/2026-12-09-memory-autogrow.md`
   - Description: TDD plan for #965's opt-in mid-session memory supervisor — the conjunctive growth predicate, the shared live-resize applier, the `SandboxResizer` role, the `autogrow` policy unit (ceiling, 5% step, host guard), attach and serve-only wiring, and the enable/make-permanent/explicit-ceiling offers.
   - Read If: Executing or resuming the memory auto-grow work; changing the growth threshold/step, the auto-grow ceiling, the supervisor's teardown or host guard, or the post-session enable and permanence offers.
-- `plans/2026-12-11-background-startup-maintenance-design.md`
-  - Description: Design for #215's reusable background-maintenance seam — a narrow `termio.Reporter`, per-task capture and ordered replay after the session, the post-prepare start hook, the drain bound, and the deferred legacy runtime notice.
-  - Read If: `RunOptions.StartMaintenance`, `maintenance.Group`/`Drain`, or `termio.Reporter`; auto-prune output arriving mid-session or not at all; `lifecycle.Prune` trace ordering; the runtime notice appearing before or after a session; a serve-only run whose prune is cancelled; a maintenance task's writer reaching the real terminal during attach.
-- `plans/2026-12-11-background-startup-maintenance-plan.md`
-  - Description: TDD plan for #215 — the `termio.Reporter` role, `internal/maintenance` group and tests, the post-prepare start hook, `cmd` registration and drain, the deferred runtime notice, and the lifecycle-spec update.
-  - Read If: Executing or resuming the background maintenance work; `maintenance.Group`/`Drain` behavior; `RunOptions.StartMaintenance`; `registerStartupMaintenance`; a failing or timed-out maintenance task; `runtimemigration.ShowNotice`.
 
 ### `research/` - Findings on external tools and services
 

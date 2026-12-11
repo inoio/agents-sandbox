@@ -91,6 +91,18 @@ failure); `resolve-identity` stays the authority for the key the rest of the run
 session's `ensure-vm`, runs concurrently with `attach`, and has its output captured and replayed once the session
 releases the terminal. Under `--dry-run` it only reports.
 
+**Background maintenance.** Stage 3 and any later startup sweep run under `maintenance.Group`: `cmd` registers each
+named task before the session, the session starts the group once `prepareSandbox` returns (`RunOptions.StartMaintenance`),
+and `cmd` drains it after `session.Run`/`session.Shell`. A task receives only `termio.Reporter` and writes into a
+per-task recorder, so no task can reach the terminal while the attach owns it. `Drain` waits up to 5 s for natural
+completion, then cancels and waits another 2 s; a task that outlives that is reported as `did not finish` rather than
+kept alive, and its drain-induced cancellation is not reported as a failure. Replay is in registration order after the
+session, through the real UI, so `--quiet` and the log level still apply; a task error or panic is a warned
+`maintenance:` line and never changes the session's exit status. The group's context is detached from the caller's, so
+a serve-only teardown does not abort a pending sweep. The one-time legacy runtime notice (`runtimemigration.ShowNotice`)
+is shown at the same post-drain point: after a prepared, non-preview session, and only when the migration decision is
+made or there is nothing left to decide.
+
 **`resolve-identity`.** Looks up the agent, resolves the workspace identity (`git.ResolveIdentity`: bind root, repo
 slug, checkout slug) and adopts a legacy origin-keyed identity (`AdoptLegacyIdentity`) before any artifact is touched,
 so every later stage keys on the effective checkout slug. Under `--dry-run-vm` the adoption is read-only and the run
