@@ -362,39 +362,40 @@ func TestCIGuards(t *testing.T) {
 		ciGuardsExpect(t, f.root, 1, "does not pass the pull request's own base")
 	})
 
-	t.Run("changelog keeping the presence rule outside a pull request", func(t *testing.T) {
-		t.Parallel()
-		f := newCIGuardsFixture(t)
-		f.replace(
-			".github/workflows/ci.yml",
-			`if [ "${GITHUB_EVENT_NAME:-}" != "pull_request" ]; then`,
-			"if false; then",
-		)
-		ciGuardsExpect(t, f.root, 1, "does not skip the presence rule outside pull_request")
-	})
-
-	t.Run("changelog non-pull_request branch passing the changed list", func(t *testing.T) {
+	t.Run("changelog dropping the changed list", func(t *testing.T) {
 		t.Parallel()
 		f := newCIGuardsFixture(t)
 		f.replaceInJob(
 			"changelog",
-			"ci/check-changelog.sh .\n            exit 0",
-			"ci/check-changelog.sh . --changed /tmp/changed.txt\n            exit 0",
+			"args=(--changed /tmp/changed.txt)",
+			"args=()",
 			false,
 		)
-		ciGuardsExpect(t, f.root, 1, "non-pull_request branch still passes --changed")
+		ciGuardsExpect(t, f.root, 1, "does not pass the changed list")
 	})
 
-	t.Run("changelog non-pull_request branch dropping the shape-only command", func(t *testing.T) {
+	t.Run("changelog dropping the commit attribution", func(t *testing.T) {
 		t.Parallel()
 		f := newCIGuardsFixture(t)
 		f.replaceInJob(
 			"changelog",
-			"            ci/check-changelog.sh .\n            exit 0",
-			"            exit 0",
+			"--format='AUTHOR %an'",
+			"--format='%an'",
 			false,
 		)
-		ciGuardsExpect(t, f.root, 1, "non-pull_request branch does not run shape-only")
+		ciGuardsExpect(t, f.root, 1, "does not attribute changed paths to their commits")
+	})
+
+	t.Run("changelog dropping the commit history", func(t *testing.T) {
+		t.Parallel()
+		f := newCIGuardsFixture(t)
+		f.replaceInJob(
+			"changelog",
+			"args+=(--history /tmp/changelog-history.txt)",
+			"args+=(--history /tmp/other.txt)",
+			false,
+		)
+		ciGuardsExpect(t, f.root, 1, "does not pass the commit history")
 	})
 
 	t.Run("on.push.branches dropping release/*", func(t *testing.T) {
@@ -1054,16 +1055,23 @@ jobs:
           set -euo pipefail
           base=$(ci/event-base.sh || true)
           git diff --no-renames --name-only "${base:-}" "$GITHUB_SHA" > /tmp/changed.txt 2>/dev/null || true
+          if [ -n "${base:-}" ]; then
+            git log --no-merges --format='AUTHOR %an' --name-only "${base}..${GITHUB_SHA}" \
+              > /tmp/changelog-history.txt 2>/dev/null || true
+          fi
       - name: Check fragments
         env:
-          GITHUB_EVENT_NAME: ${{ github.event_name }}
-          PR_AUTHOR: ${{ github.event.pull_request.user.login }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
         run: |
-          if [ "${GITHUB_EVENT_NAME:-}" != "pull_request" ]; then
-            ci/check-changelog.sh .
-            exit 0
+          set -euo pipefail
+          args=(--changed /tmp/changed.txt)
+          if [ -n "${PR_NUMBER:-}" ]; then
+            args+=(--pr "${PR_NUMBER}")
           fi
-          ci/check-changelog.sh . --changed /tmp/changed.txt --author "$PR_AUTHOR"
+          if [ -s /tmp/changelog-history.txt ]; then
+            args+=(--history /tmp/changelog-history.txt)
+          fi
+          ci/check-changelog.sh . "${args[@]}"
 
   lint:
     name: lint

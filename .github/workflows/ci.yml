@@ -132,31 +132,26 @@ jobs:
           # `--no-renames` for the same reason as the `changes` step: a detected
           # rename would otherwise hide the source path from the presence rule.
           git diff --no-renames --name-only "${base:-}" "$GITHUB_SHA" > /tmp/changed.txt 2>/dev/null || true
+          # Attribute each changed path to its commits so the checker can exempt
+          # a dependency bot's change (it cannot author a fragment) without
+          # exempting a human commit in the same changeset. The pull_request,
+          # merge_group and push events all resolve a base; an undecidable base
+          # leaves the history empty and the presence rule shape-only.
+          if [ -n "${base:-}" ]; then
+            git log --no-merges --format='AUTHOR %an' --name-only "${base}..${GITHUB_SHA}" \
+              > /tmp/changelog-history.txt 2>/dev/null || true
+          fi
       - name: Check fragments
         env:
-          GITHUB_EVENT_NAME: ${{ github.event_name }}
           PR_NUMBER: ${{ github.event.pull_request.number }}
-          # Dependabot cannot author a changelog fragment; the checker exempts
-          # its pull requests from the presence rule but keeps the shape rule.
-          PR_AUTHOR: ${{ github.event.pull_request.user.login }}
         run: |
           set -euo pipefail
-          # Only a pull_request event names the author the dependency-bot
-          # exemption needs. A merge group (a batch with no single author) and a
-          # push to main or a release branch (the merged result) re-run this
-          # required check without that author; the pull_request run already
-          # enforced presence and slug before the PR could enter the queue or
-          # merge. Those events keep the shape rule and the checker harness.
-          if [ "${GITHUB_EVENT_NAME:-}" != "pull_request" ]; then
-            ci/check-changelog.sh .
-            exit 0
-          fi
           args=(--changed /tmp/changed.txt)
           if [ -n "${PR_NUMBER:-}" ]; then
             args+=(--pr "$PR_NUMBER")
           fi
-          if [ -n "${PR_AUTHOR:-}" ]; then
-            args+=(--author "$PR_AUTHOR")
+          if [ -s /tmp/changelog-history.txt ]; then
+            args+=(--history /tmp/changelog-history.txt)
           fi
           ci/check-changelog.sh . "${args[@]}"
       - name: Test the fragment checker

@@ -89,13 +89,15 @@ func TestChangelog(t *testing.T) {
 		assertContains(t, "output", changelogOutput(result), "no changelog.d")
 	})
 
-	t.Run("dependency bot code, no fragment", func(t *testing.T) {
+	t.Run("dependency bot change, no fragment", func(t *testing.T) {
 		t.Parallel()
 		dir := newChangelogFixture(t)
 		result := runChangelog(
 			t,
 			dir,
-			append(changelogChangedPath(t, "go.mod", "go.sum"), "--author", "dependabot[bot]")...)
+			append(
+				changelogChangedPath(t, "go.mod", "go.sum"),
+				changelogHistory(t, "AUTHOR dependabot[bot]", "", "go.mod", "go.sum")...)...)
 		assertStatus(t, result, 0)
 	})
 
@@ -105,8 +107,40 @@ func TestChangelog(t *testing.T) {
 		result := runChangelog(
 			t,
 			dir,
-			append(changelogChangedPath(t, ".github/workflows/ci.yml"), "--author", "app/dependabot")...)
+			append(
+				changelogChangedPath(t, ".github/workflows/ci.yml"),
+				changelogHistory(t, "AUTHOR app/dependabot", "", ".github/workflows/ci.yml")...)...)
 		assertStatus(t, result, 0)
+	})
+
+	t.Run("human commit beside the bot still needs a fragment", func(t *testing.T) {
+		t.Parallel()
+		dir := newChangelogFixture(t)
+		result := runChangelog(
+			t,
+			dir,
+			append(
+				changelogChangedPath(t, "go.mod", "internal/foo/foo.go"),
+				changelogHistory(t,
+					"AUTHOR dependabot[bot]", "", "go.mod",
+					"AUTHOR octocat", "", "internal/foo/foo.go")...)...)
+		assertStatus(t, result, 1)
+		assertContains(t, "output", changelogOutput(result), "no changelog.d")
+	})
+
+	t.Run("human touch makes a bot path human", func(t *testing.T) {
+		t.Parallel()
+		dir := newChangelogFixture(t)
+		result := runChangelog(
+			t,
+			dir,
+			append(
+				changelogChangedPath(t, "go.mod"),
+				changelogHistory(t,
+					"AUTHOR dependabot[bot]", "", "go.mod",
+					"AUTHOR octocat", "", "go.mod")...)...)
+		assertStatus(t, result, 1)
+		assertContains(t, "output", changelogOutput(result), "no changelog.d")
 	})
 
 	t.Run("dependency bot still checks fragment shape", func(t *testing.T) {
@@ -115,7 +149,9 @@ func TestChangelog(t *testing.T) {
 		result := runChangelog(
 			t,
 			dir,
-			append(changelogChangedPath(t, "go.mod"), "--author", "dependabot[bot]")...)
+			append(
+				changelogChangedPath(t, "go.mod"),
+				changelogHistory(t, "AUTHOR dependabot[bot]", "", "go.mod")...)...)
 		assertStatus(t, result, 1)
 		assertContains(t, "output", changelogOutput(result), "unknown type")
 	})
@@ -126,7 +162,30 @@ func TestChangelog(t *testing.T) {
 		result := runChangelog(
 			t,
 			dir,
-			append(changelogChangedPath(t, "internal/foo/foo.go"), "--author", "octocat")...)
+			append(
+				changelogChangedPath(t, "internal/foo/foo.go"),
+				changelogHistory(t, "AUTHOR octocat", "", "internal/foo/foo.go")...)...)
+		assertStatus(t, result, 1)
+		assertContains(t, "output", changelogOutput(result), "no changelog.d")
+	})
+
+	t.Run("path absent from the history still needs a fragment", func(t *testing.T) {
+		t.Parallel()
+		dir := newChangelogFixture(t)
+		result := runChangelog(
+			t,
+			dir,
+			append(
+				changelogChangedPath(t, "go.mod"),
+				changelogHistory(t, "AUTHOR dependabot[bot]", "", "go.sum")...)...)
+		assertStatus(t, result, 1)
+		assertContains(t, "output", changelogOutput(result), "no changelog.d")
+	})
+
+	t.Run("no history keeps the presence rule", func(t *testing.T) {
+		t.Parallel()
+		dir := newChangelogFixture(t)
+		result := runChangelog(t, dir, changelogChangedPath(t, "go.mod")...)
 		assertStatus(t, result, 1)
 		assertContains(t, "output", changelogOutput(result), "no changelog.d")
 	})
@@ -323,4 +382,14 @@ func changelogChangedPath(tb testing.TB, paths ...string) []string {
 	file := filepath.Join(tb.TempDir(), "changed.txt")
 	writeDoc(tb, file, strings.Join(paths, "\n")+"\n")
 	return []string{"--changed", file}
+}
+
+// changelogHistory writes the `git log --no-merges --format='AUTHOR %an'
+// --name-only` output the checker reads to attribute changed paths to commits,
+// and returns the `--history <file>` argument pair.
+func changelogHistory(tb testing.TB, lines ...string) []string {
+	tb.Helper()
+	file := filepath.Join(tb.TempDir(), "history.txt")
+	writeDoc(tb, file, strings.Join(lines, "\n")+"\n")
+	return []string{"--history", file}
 }
