@@ -413,6 +413,8 @@ has_token "$changelog_block" '--changed /tmp/changed.txt' \
   "ci.yml: 'changelog' does not pass the changed list; the presence rule must run on every event"
 has_token "$changelog_block" '--history /tmp/changelog-history.txt' \
   "ci.yml: 'changelog' does not pass the commit history the dependency-bot exemption reads"
+has_token "$changelog_block" 'rm -f /tmp/changelog-history.txt' \
+  "ci.yml: 'changelog' keeps a partial history when the producer fails, which can exempt an unseen human touch"
 if ! block_matches_fixed "$changelog_block" "ci/changelog-history.sh \"\$base\" \"\$GITHUB_SHA\""; then
   report "ci.yml: 'changelog' does not derive the history across \${base}..\${GITHUB_SHA} with ci/changelog-history.sh"
 fi
@@ -421,8 +423,8 @@ has_token "$history_content" '--no-merges' \
   "ci/changelog-history.sh: history includes merge commits, whose synthetic tree is not a changeset edit"
 has_token "$history_content" '--no-renames' \
   "ci/changelog-history.sh: history renames paths, which do not match the --no-renames changed list"
-has_token "$history_content" '--cc' \
-  "ci/changelog-history.sh: history drops a merge's own conflict-resolution edit (no --cc)"
+has_token "$history_content" 'merge-tree --write-tree' \
+  "ci/changelog-history.sh: a merge's own edit is not separated from Git's automatic merge result"
 has_token "$history_content" 'AUTHOR %an' \
   "ci/changelog-history.sh: history does not label its blocks with the commit author"
 # The tokens above can all be present behind an event gate that restores the

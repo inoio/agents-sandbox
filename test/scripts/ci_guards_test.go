@@ -464,11 +464,23 @@ func TestCIGuards(t *testing.T) {
 		ciGuardsExpect(t, f.root, 1, "history renames paths")
 	})
 
-	t.Run("changelog history dropping the merge pass", func(t *testing.T) {
+	t.Run("changelog history dropping the merge-edit baseline", func(t *testing.T) {
 		t.Parallel()
 		f := newCIGuardsFixture(t)
-		f.replace("ci/changelog-history.sh", " --cc", "")
-		ciGuardsExpect(t, f.root, 1, "drops a merge's own conflict-resolution edit")
+		f.replace("ci/changelog-history.sh", "merge-tree --write-tree", "merge-base")
+		ciGuardsExpect(t, f.root, 1, "not separated from Git's automatic merge result")
+	})
+
+	t.Run("changelog keeping a partial history", func(t *testing.T) {
+		t.Parallel()
+		f := newCIGuardsFixture(t)
+		f.replaceInJob(
+			"changelog",
+			"              rm -f /tmp/changelog-history.txt\n",
+			"",
+			false,
+		)
+		ciGuardsExpect(t, f.root, 1, "keeps a partial history")
 	})
 
 	t.Run("changelog history dropping the author label", func(t *testing.T) {
@@ -1137,8 +1149,10 @@ jobs:
           base=$(ci/event-base.sh || true)
           git diff --no-renames --name-only "${base:-}" "$GITHUB_SHA" > /tmp/changed.txt 2>/dev/null || true
           if [ -n "${base:-}" ]; then
-            ci/changelog-history.sh "$base" "$GITHUB_SHA" \
-              > /tmp/changelog-history.txt 2>/dev/null || true
+            if ! ci/changelog-history.sh "$base" "$GITHUB_SHA" \
+              > /tmp/changelog-history.txt 2>/dev/null; then
+              rm -f /tmp/changelog-history.txt
+            fi
           fi
       - name: Check fragments
         env:
@@ -1407,5 +1421,5 @@ set -euo pipefail
 base="$1"
 head="$2"
 git log --no-merges --format='AUTHOR %an' --name-only --no-renames "${base}..${head}"
-git log --merges --format='AUTHOR %an' --name-only --no-renames --cc "${base}..${head}"
+git merge-tree --write-tree parent1 parent2
 `

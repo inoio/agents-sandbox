@@ -138,8 +138,12 @@ jobs:
           # merge_group and push events all resolve a base; an undecidable base
           # leaves the history empty and the presence rule shape-only.
           if [ -n "${base:-}" ]; then
-            ci/changelog-history.sh "$base" "$GITHUB_SHA" \
-              > /tmp/changelog-history.txt 2>/dev/null || true
+            # A partial history could omit a human touch and wrongly exempt a
+            # path, so a failure discards it and the presence rule stays strict.
+            if ! ci/changelog-history.sh "$base" "$GITHUB_SHA" \
+              > /tmp/changelog-history.txt 2>/dev/null; then
+              rm -f /tmp/changelog-history.txt
+            fi
           fi
       - name: Check fragments
         env:

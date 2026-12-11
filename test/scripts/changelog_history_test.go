@@ -2,6 +2,7 @@ package scripts
 
 import (
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/go-git/go-git/v5/plumbing"
@@ -36,6 +37,44 @@ func TestChangelogHistory(t *testing.T) {
 		assertStatus(t, history, 0)
 		assertContains(t, "stdout", history.Stdout, "go.mod")
 		assertContains(t, "stdout", history.Stdout, "AUTHOR dependabot[bot]")
+
+		result := changelogWithHistory(t, repo.Dir(), history.Stdout, "go.mod")
+		assertStatus(t, result, 0)
+	})
+
+	t.Run("clean merge of separate bot hunks keeps the exemption", func(t *testing.T) {
+		t.Parallel()
+		repo := New(t)
+		repo.Write("go.mod", "a=base\nb=base\nc=base\nd=base\ne=base\n")
+		base := repo.Commit("base")
+
+		repo.SetBranch("bot-one", base)
+		repo.Checkout("bot-one")
+		repo.Write("go.mod", "a=bot\nb=base\nc=base\nd=base\ne=base\n")
+		botOne := repo.CommitAs("dependabot[bot]", "49699333+dependabot[bot]@users.noreply.github.com", "Bump a")
+
+		repo.SetBranch("bot-two", base)
+		repo.Checkout("bot-two")
+		repo.Write("go.mod", "a=base\nb=base\nc=base\nd=base\ne=bot\n")
+		botTwo := repo.CommitAs("dependabot[bot]", "49699333+dependabot[bot]@users.noreply.github.com", "Bump e")
+
+		// The union is what Git merges automatically; the merge commit's tree
+		// matches it, so the merge contributes no authorship of its own.
+		repo.SetBranch("union", botOne)
+		repo.Checkout("union")
+		repo.Write("go.mod", "a=bot\nb=base\nc=base\nd=base\ne=bot\n")
+		union := repo.Commit("union")
+
+		repo.Checkout("bot-one")
+		merge := repo.MergeCommitWithTreeAs(
+			"Test User", "test@example.com", "Merge bot branches", botOne, botTwo, union,
+		)
+
+		history := runChangelogHistory(t, repo, base, merge)
+		assertStatus(t, history, 0)
+		if strings.Contains(history.Stdout, "AUTHOR Test User") {
+			t.Errorf("history attributes the clean merge to the merger:\n%s", history.Stdout)
+		}
 
 		result := changelogWithHistory(t, repo.Dir(), history.Stdout, "go.mod")
 		assertStatus(t, result, 0)
