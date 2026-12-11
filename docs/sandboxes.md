@@ -261,6 +261,30 @@ non-interactive run keeps the existing home volume and tells you the image chang
 A rebuild that is deferred — the VM keeps running on the current image — skips the question. The old volume is always kept, and the state file is
 only updated once the chosen action has actually executed.
 
+### Changes to the image's home directory
+
+A project Dockerfile can write into the home directory, for example installing a tool into `/home/dev/.local/bin` so it
+is on the default `PATH`. The home volume is mounted over `/home/dev`, so the image's copy of that directory stays
+hidden while the volume exists. An image change that writes those files never reaches the volume under `keep`.
+
+`reset` and `migrate` differ between a file your volume does not have and one it already has:
+
+- A file the image adds at a path your volume does not have arrives under both `reset` and `migrate`.
+- A file the image changes at a path your volume already has arrives only under `reset`. `migrate` copies your home
+  over the fresh one, so the volume's version wins.
+
+To pick up a changed file, reset the volume with `agents-sandbox volume reset`, which discards the current home, or
+transfer it from `/src` to `/dst` by hand with `agents-sandbox volume edit`. A tool that must follow the image belongs
+outside the home directory, in `/usr/local/bin` or `/opt`, where the volume does not cover it.
+
+`volume edit` opens a shell with your current home at `/src` and the new volume at `/dst`. The new volume is built
+from the image first, so the changed file is already at its path in `/dst`; your current home is not copied
+automatically. In the shell, copy only the other files you need (for example credentials) from `/src` to `/dst`, and
+leave the changed file alone: copying your old version over it brings back the file you are trying to replace. Check
+`/dst` before you leave: after a clean exit, the edit asks you to confirm the transfer, and only a confirmed transfer
+records the new volume. Your current home stays on disk until you remove it, so `volume list` still shows it after
+the switch.
+
 ### Managing volumes
 
 List all volumes:

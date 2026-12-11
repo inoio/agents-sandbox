@@ -170,7 +170,9 @@ directory is copied to a volume and mounted to the running VM, so it survives a 
 
 When an image change actually leads to a rebuild, agents-sandbox keeps that volume by default, or migrates or resets it
 as `home-volume.on-image-change` says; see [Home volumes]({% link sandboxes.md %}#volume-lifecycle). `volume
-migrate`, `volume reset`, and `volume edit` remain available for manual management.
+migrate`, `volume reset`, and `volume edit` remain available for manual management. Files a Dockerfile writes into the
+home directory are hidden by the volume at runtime; see
+[Changes to the image's home directory]({% link sandboxes.md %}#changes-to-the-images-home-directory).
 
 When a rebuilt image changes content, its new content reference does not collide with the previous one, so
 agents-sandbox refreshes the microsandbox cache by loading the new Docker image under the new reference. It does not
@@ -322,8 +324,10 @@ RUN apt-get update && apt-get install -y python3 && rm -rf /var/lib/apt/lists/*
 
 ENV definitions in Dockerfiles are applied to running sandboxes. If you need to configure e.g. `PATH`, just set
 `ENV PATH=...:` in your Dockerfile. The image's composed `PATH` is restored into login shells by the
-`/etc/profile.d/agents-sandbox-path.sh` merge, so a project `ENV PATH` entry stays effective in `shell` and in `!`
-commands, not only in non-login agent-executed commands.
+`/etc/profile.d/agents-sandbox-path.sh` merge, so a project `ENV PATH` entry stays reachable in `shell` and in `!`
+commands, not only in non-login agent-executed commands. The merge only appends an entry missing from the reset `PATH`, so
+it restores reachability, not position: an entry that must win over a base binary needs a shim or an `/etc/profile.d`
+script of your own, not `ENV PATH`.
 
 ## Docker-in-Docker
 
