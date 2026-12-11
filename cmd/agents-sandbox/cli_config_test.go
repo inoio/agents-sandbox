@@ -2603,3 +2603,134 @@ func TestConfigAgentMistralVibeMergesTOMLSnippets(t *testing.T) {
 		}
 	}
 }
+
+// TestConfigLearnLeavesASessionAnotherLauncherOwns pins that config learn does
+// not review, and so does not consume, a session whose launcher still runs: that
+// launcher's own after-run owns it.
+func TestConfigLearnLeavesASessionAnotherLauncherOwns(t *testing.T) {
+	initTestProjectDir(t)
+	cmd, ui := setupConfigLearnFixtures(t)
+	stubPrepareMSBRuntime(t)
+	key := learnTestKey(t)
+	seedLearnState(t, key, state.LearnSession{HomeVolume: "vol-1"})
+	release, err := learn.ClaimSession(key)
+	if err != nil {
+		t.Fatalf("ClaimSession: %v", err)
+	}
+	t.Cleanup(release)
+	captured := stubLearnAnalyse(t)
+
+	if err := cmd.Execute(); err != nil {
+		t.Fatalf("config learn: %v", err)
+	}
+	if !strings.Contains(strings.Join(ui.InfoCalls, "\n"), "still running") {
+		t.Errorf("InfoCalls = %v, want the still-running line", ui.InfoCalls)
+	}
+	if captured.called {
+		t.Error("config learn analysed a session another launcher owns")
+	}
+	if _, ok, _ := learn.ReadSession(key); !ok {
+		t.Error("config learn cleared a session another launcher owns")
+	}
+}
+
+// TestConfigLearnNamesTheLostObservation pins that reviewing a session whose
+// launcher ended before saving the observation says so, reviews the home
+// changes, and names the run that learns the network again.
+func TestConfigLearnNamesTheLostObservation(t *testing.T) {
+	initTestProjectDir(t)
+	cmd, ui := setupConfigLearnFixtures(t)
+	stubPrepareMSBRuntime(t)
+	key := learnTestKey(t)
+	seedLearnState(t, key, state.LearnSession{HomeVolume: "vol-1"})
+	stubLearnHomeVolume(t, "/home/vol")
+	captured := stubLearnAnalyse(t)
+	heldWhileReading := false
+	origRead := learnReadSession
+	learnReadSession = func(k state.Key) (state.LearnSession, bool, error) {
+		_, claimErr := learn.ClaimSession(k)
+		heldWhileReading = errors.Is(claimErr, learn.ErrSessionOwned)
+		return origRead(k)
+	}
+	t.Cleanup(func() { learnReadSession = origRead })
+	heldDuringReview := false
+	stubbed := learnAnalyse
+	learnAnalyse = func(
+		ctx context.Context, a learn.Analysis, ui termio.UI, mode options.Mode, setByFlag func(string) bool,
+	) (learn.Summary, error) {
+		_, claimErr := learn.ClaimSession(key)
+		heldDuringReview = errors.Is(claimErr, learn.ErrSessionOwned)
+		return stubbed(ctx, a, ui, mode, setByFlag)
+	}
+
+	if err := cmd.Execute(); err != nil {
+		t.Fatalf("config learn: %v", err)
+	}
+	if !heldWhileReading || !heldDuringReview {
+		t.Errorf("config learn owned the session while reading %v, during the review %v; want both",
+			heldWhileReading, heldDuringReview)
+	}
+	info := strings.Join(ui.InfoCalls, "\n")
+	for _, want := range []string{"network observation was not saved", learn.RelearnCommand(key.Agent)} {
+		if !strings.Contains(info, want) {
+			t.Errorf("InfoCalls = %q, want it to contain %q", info, want)
+		}
+	}
+	if !captured.called {
+		t.Error("config learn did not review the home changes")
+	}
+}
+
+// TestConfigLearnSaysWhenThereIsNothingToReview pins that a review with no
+// finding and no undetermined source says so instead of printing nothing.
+func TestConfigLearnSaysWhenThereIsNothingToReview(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		summary learn.Summary
+		want    bool
+	}{
+		{"empty", learn.Summary{}, true},
+		{"undetermined", learn.Summary{Undetermined: []string{"opencode2-sqlite"}}, false},
+		{"finding", learn.Summary{Results: []analyser.ApplyResult{{}}}, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			initTestProjectDir(t)
+			cmd, ui := setupConfigLearnFixtures(t)
+			stubPrepareMSBRuntime(t)
+			seedLearnState(t, learnTestKey(t), state.LearnSession{HomeVolume: "vol-1"})
+			stubLearnHomeVolume(t, "/home/vol")
+			stubLearnAnalyse(t).summary = tc.summary
+
+			if err := cmd.Execute(); err != nil {
+				t.Fatalf("config learn: %v", err)
+			}
+			if got := slices.Contains(ui.InfoCalls, "The learning session found nothing to review."); got != tc.want {
+				t.Errorf("nothing-to-review line = %v, want %v (InfoCalls %v)", got, tc.want, ui.InfoCalls)
+			}
+		})
+	}
+}
+
+// TestConfigLearnFailsWhenTheSessionCannotBeClaimed pins that a lock failure
+// other than contention is an error, not a "still running" report.
+func TestConfigLearnFailsWhenTheSessionCannotBeClaimed(t *testing.T) {
+	initTestProjectDir(t)
+	cmd, ui := setupConfigLearnFixtures(t)
+	stubPrepareMSBRuntime(t)
+	lockDir := state.ProjectVMLockDir(learnTestKey(t))
+	if err := os.MkdirAll(filepath.Dir(lockDir), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(lockDir, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	err := cmd.Execute()
+
+	if err == nil || !strings.Contains(err.Error(), "create learn owner lock dir") {
+		t.Errorf("config learn error = %v, want the claim failure", err)
+	}
+	if strings.Contains(strings.Join(ui.InfoCalls, "\n"), "still running") {
+		t.Errorf("InfoCalls = %v, want no still-running report", ui.InfoCalls)
+	}
+}

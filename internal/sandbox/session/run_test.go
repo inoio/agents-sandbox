@@ -709,6 +709,9 @@ func TestRunLearnBaselineFailureWarns(t *testing.T) {
 	if !warnContains(ui, "capturing the session baseline failed") {
 		t.Errorf("WarnCalls = %v, want the baseline-failure warning", ui.WarnCalls)
 	}
+	if !fake.closed {
+		t.Error("the learn run was not closed, so its session ownership would outlive the run")
+	}
 }
 
 // TestRunLearnFinishFailureWarns pins that a failed after-run is a warning; the
@@ -3566,5 +3569,66 @@ func TestShellStartsMaintenanceAfterPrepare(t *testing.T) {
 	}
 	if !started {
 		t.Error("Shell did not call StartMaintenance")
+	}
+}
+
+// TestRunReportsAContinuedLearnSession pins that a learning run says it took
+// over an unfinished session once its baseline did.
+func TestRunReportsAContinuedLearnSession(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	key := state.Key{Slug: "learncontinued", Agent: "opencode"}
+	ui := &termiotest.Mock{}
+	fake := &fakeLearnRun{continuedFrom: time.Date(2026, 12, 11, 16, 30, 0, 0, time.UTC)}
+
+	origBegin := learnBegin
+	learnBegin = func(network.Policy) (learnSession, error) { return fake, nil }
+	t.Cleanup(func() { learnBegin = origBegin })
+	origPrepare := prepareSandbox
+	prepareSandbox = func(context.Context, options.RunOptions, bool, termio.UI) (preparedSandbox, error) {
+		return &fakePrepared{sb: learnRunSandbox(), target: "/workspace", key: key}, nil
+	}
+	t.Cleanup(func() { prepareSandbox = origPrepare })
+
+	if err := Run(
+		context.Background(),
+		resolvedRunOptions(
+			t,
+			options.RunOptions{Learn: true, Agent: "opencode", ReapPolicy: options.NewReapPolicy(true, 5)},
+		),
+		options.ModeRun,
+		ui,
+	); err != nil {
+		t.Fatalf("Run: %v", err)
+	}
+	if !slices.ContainsFunc(ui.InfoCalls, func(line string) bool {
+		return strings.Contains(line, "continuing the unfinished opencode learning session")
+	}) {
+		t.Errorf("InfoCalls = %v, want the continuation line", ui.InfoCalls)
+	}
+}
+
+// TestReportContinuedSessionStaysQuietForAFreshSession pins that a learning
+// run that started its own session reports no continuation.
+func TestReportContinuedSessionStaysQuietForAFreshSession(t *testing.T) {
+	ui := &termiotest.Mock{}
+
+	reportTakenOverSession(&fakeLearnRun{}, "opencode", ui)
+
+	if len(ui.InfoCalls) != 0 {
+		t.Errorf("InfoCalls = %v, want none", ui.InfoCalls)
+	}
+}
+
+// TestReportTakenOverSessionWarnsOnAReplacedSavedSession pins that a learning
+// run whose record replaced a session saved for review says so.
+func TestReportTakenOverSessionWarnsOnAReplacedSavedSession(t *testing.T) {
+	ui := &termiotest.Mock{}
+
+	reportTakenOverSession(
+		&fakeLearnRun{replacedSaved: time.Date(2026, 12, 11, 16, 30, 0, 0, time.UTC)}, "codex", ui,
+	)
+
+	if len(ui.WarnCalls) != 1 || !strings.Contains(ui.WarnCalls[0], "replaced the codex session") {
+		t.Errorf("WarnCalls = %v, want the replacement warning", ui.WarnCalls)
 	}
 }

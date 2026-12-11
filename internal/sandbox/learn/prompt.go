@@ -119,9 +119,15 @@ func (r *Run) PreserveForReplay(ui termio.Logger) error {
 
 // Finish tears the channel down, saves the artefact, runs the analysis in this
 // process, prints the summary, and clears the session record. A passive Run
-// saves no artefact.
+// saves no artefact. A run another launcher's ownership refused the session
+// reviews nothing and leaves the owner's record alone.
 func (r *Run) Finish(ctx context.Context, in FinishInput) error {
 	observation := r.Stop()
+	if r.ownedElsewhere {
+		in.UI.Warnf("learn mode: another launcher owns this checkout's learning session for %s, so this run "+
+			"recorded no baseline and reviews nothing; that launcher's after-run reviews the agent's home.", in.Agent)
+		return nil
+	}
 	PrintProxyDiagnostics(in.UI, observation)
 
 	artefactPath := ""
@@ -134,7 +140,7 @@ func (r *Run) Finish(ctx context.Context, in FinishInput) error {
 		// Record the path so config learn can load the capture if this analysis
 		// does not finish (a crash or a review that never resolves).
 		r.record.ArtefactPath = path
-		if err := recordLearnSession(in.Key, r.record); err != nil {
+		if err := r.recordOwnSession(in.Key); err != nil {
 			return fmt.Errorf("record the learn capture path: %w", err)
 		}
 	}
@@ -162,7 +168,7 @@ func (r *Run) Finish(ctx context.Context, in FinishInput) error {
 		return err
 	}
 
-	if err := ClearSession(in.Key); err != nil {
+	if err := r.clearOwnSession(in.Key); err != nil {
 		in.UI.Warnf("learn mode: clearing the session record failed: %v", err)
 	}
 	if artefactPath != "" {
@@ -275,4 +281,23 @@ func reportedFindingText(finding analyser.Finding) string {
 		}
 	}
 	return strings.Join(lines, " ")
+}
+
+// recordOwnSession records this run's session. A run that recorded none (its
+// baseline failed) leaves the key's record alone: it may hold an unfinished
+// session this run meant to continue.
+func (r *Run) recordOwnSession(k state.Key) error {
+	if !r.sessionRecorded {
+		return nil
+	}
+	return recordLearnSession(k, r.record)
+}
+
+// clearOwnSession clears this run's session record, and leaves a record this
+// run did not write alone.
+func (r *Run) clearOwnSession(k state.Key) error {
+	if !r.sessionRecorded {
+		return nil
+	}
+	return ClearSession(k)
 }

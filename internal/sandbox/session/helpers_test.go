@@ -3,6 +3,7 @@ package session
 import (
 	"context"
 	"testing"
+	"time"
 
 	"github.com/inoio/agents-sandbox/internal/agent"
 	"github.com/inoio/agents-sandbox/internal/opener"
@@ -161,18 +162,23 @@ func (f *fakePrepared) OfferBootMaxMemoryMiB() uint32 {
 // observation channel or home volume. baselineErr and finishErr drive the
 // failure branches; finishInput captures what the after-run was handed.
 type fakeLearnRun struct {
-	overlay     network.Policy
-	passive     bool
-	stopped     bool
-	finished    bool
-	preserved   bool
-	baselineErr error
-	finishErr   error
-	preserveErr error
-	finishInput learn.FinishInput
-	onFinish    func(learn.FinishInput)
-	events      *[]string
-	secrets     []msb.SecretEntry
+	overlay network.Policy
+	passive bool
+	stopped bool
+	closed  bool
+	// continuedFrom is what ContinuedFrom reports.
+	continuedFrom time.Time
+	// replacedSaved is what ReplacedSavedSession reports.
+	replacedSaved time.Time
+	finished      bool
+	preserved     bool
+	baselineErr   error
+	finishErr     error
+	preserveErr   error
+	finishInput   learn.FinishInput
+	onFinish      func(learn.FinishInput)
+	events        *[]string
+	secrets       []msb.SecretEntry
 }
 
 func (f *fakeLearnRun) Overlay() network.Policy { return f.overlay }
@@ -188,6 +194,19 @@ func (f *fakeLearnRun) Stop() channel.Observation {
 	f.record("stop")
 	f.stopped = true
 	return channel.Observation{}
+}
+
+func (f *fakeLearnRun) ContinuedFrom() (time.Time, bool) {
+	return f.continuedFrom, !f.continuedFrom.IsZero()
+}
+
+func (f *fakeLearnRun) ReplacedSavedSession() (time.Time, bool) {
+	return f.replacedSaved, !f.replacedSaved.IsZero()
+}
+
+func (f *fakeLearnRun) Close() {
+	f.Stop()
+	f.closed = true
 }
 
 func (f *fakeLearnRun) CaptureBaseline(context.Context, state.Key, string) (string, error) {

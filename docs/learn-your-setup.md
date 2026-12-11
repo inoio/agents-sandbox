@@ -177,6 +177,39 @@ agents-sandbox records the session so you can review it later:
 agents-sandbox config learn
 ```
 
+`config learn` reviews the session of the configured agent. For another agent, name it in the environment:
+
+```console
+AGENTS_SANDBOX_AGENT=codex agents-sandbox config learn
+```
+
+While the launcher that started the session still runs, for example in another terminal, `config learn` leaves the
+session to it.
+
+### Continue an unfinished session
+
+A launcher that ended before its after-run loses the network observation: it lives only in that process. What the agent
+changed in its home since the session started can still be reviewed. The next time you start the same agent in the same
+checkout, agents-sandbox tells you when the session started, that its network observation was lost, and how many files
+in the agent's home changed since, and asks what to do:
+
+- **Continue learning** (the default): this run becomes a learning run. Its after-run covers the agent's home changes
+  since the earlier session started, and it observes the network afresh.
+- **Not now**: the run starts normally, and you are asked again next time.
+- **Discard it**: the unfinished session is forgotten.
+
+Starting the run with `--learn` continues the session without asking. Without a terminal, agents-sandbox prints the
+two commands instead:
+
+```console
+agents-sandbox --agent claude-code --learn
+AGENTS_SANDBOX_AGENT=claude-code agents-sandbox config learn
+```
+
+The first continues learning; the second reviews only the home changes, since the network observation is gone.
+
+A session belongs to the agent that ran it: starting another agent in the same checkout does not offer it.
+
 One `Ctrl-C` too many when you quit the agent does not end the launcher: it holds the first one back and still asks what
 to save. Pressing `Ctrl-C` again quits without saving. While the launcher waits for your answer to a question, for
 example whether to raise the memory limit, the first `Ctrl-C` quits.
