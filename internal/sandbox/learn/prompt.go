@@ -81,15 +81,18 @@ func runExitPrompt(
 
 // FinishInput is what the live after-run needs beyond the Run itself.
 type FinishInput struct {
-	Key       state.Key
-	Slug      string // repo slug
-	Agent     string
-	Paths     configpaths.ConfigPaths
-	Home      string
-	Base      network.Policy // pre-overlay policy
-	UI        termio.UI
-	Mode      options.Mode
-	SetByFlag func(string) bool
+	Key   state.Key
+	Slug  string // repo slug
+	Agent string
+	Paths configpaths.ConfigPaths
+	Home  string
+	Base  network.Policy // pre-overlay policy
+	// ConfiguredNetwork is the configured policy when the session started
+	// (ConfiguredNetworkBaseline); nil skips the changed-policy check.
+	ConfiguredNetwork *network.Policy
+	UI                termio.UI
+	Mode              options.Mode
+	SetByFlag         func(string) bool
 	// BeforePrompt runs once the capture is saved, right before the exit prompt;
 	// nil runs nothing.
 	BeforePrompt func()
@@ -157,6 +160,7 @@ func (r *Run) Finish(ctx context.Context, in FinishInput) error {
 		Observation:  observation,
 		Current:      in.Base,
 
+		ConfiguredNetwork: in.ConfiguredNetwork,
 		ConfiguredSecrets: r.secrets,
 	}
 

@@ -136,6 +136,11 @@ allowed. An accepted tunnel with failed TLS handshakes stays allowed but is not 
 service use. The network policy applies when the sandbox is created, so a proposed change to it takes effect at the next
 start, which may recreate the sandbox.
 
+If your network policy changed after the session started, for example because another checkout or agent of the
+repository saved a lock in the meantime, the proposal could undo that change. Before it writes, agents-sandbox asks
+whether to merge: a merge keeps your current `network.egress-allow` entries and adds only the hosts this session used
+and its sign-in's renewal hosts, and the question lists them. Skip writes nothing. It asks this also after Save all.
+
 If agents-sandbox cannot attribute a secret to a destination, it leaves the secret in the sandbox home rather than
 guessing where it is safe to send.
 

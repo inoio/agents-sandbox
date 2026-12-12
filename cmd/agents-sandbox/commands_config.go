@@ -488,6 +488,8 @@ func reviewLearnedSession(
 		Baseline:     learn.ManifestFromState(record.Baseline),
 		Observation:  observation,
 		Current:      current,
+
+		ConfiguredNetwork: learn.ConfiguredNetworkBaseline(configpaths.Get(), identity.RepoSlug, ui),
 	}
 	summary, err := learnAnalyse(cmd.Context(), analysis, ui, options.ModeRun, nil)
 	if err != nil {

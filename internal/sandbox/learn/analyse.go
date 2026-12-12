@@ -33,6 +33,10 @@ type Analysis struct {
 	Baseline     readback.Manifest
 	Observation  channel.Observation
 	Current      network.Policy // the pre-overlay policy (never-widen diff)
+	// ConfiguredNetwork is the policy the config files and environment set when
+	// the session was analysed (analyser.ConfiguredNetwork); the applier writes
+	// a network finding only while it is unchanged. nil skips that check.
+	ConfiguredNetwork *network.Policy
 	// ConfiguredSecrets holds the session's secrets by env-var name. Its values
 	// must not be persisted, so config learn, which runs in another process,
 	// leaves it empty and scopes every secret by its config entry.
@@ -154,6 +158,8 @@ func analyse(
 		SetByFlag:    setByFlag,
 		SecretValue:  a.SecretValue(),
 		AcceptAll:    acceptAll,
+
+		AnalysedNetwork: a.ConfiguredNetwork,
 	})
 	return summarize(a, results), nil
 }
@@ -215,4 +221,17 @@ func sortedKeys(set map[string]bool) []string {
 		return nil
 	}
 	return keys
+}
+
+// ConfiguredNetworkBaseline reads the configured network policy a session's
+// proposal is checked against before it is written. A read failure is warned
+// about and returns nil, which leaves the proposal unchecked: the run itself
+// already resolved this config, so the failure is not the run's to stop.
+func ConfiguredNetworkBaseline(paths configpaths.ConfigPaths, slug string, ui termio.Logger) *network.Policy {
+	policy, err := analyser.ConfiguredNetwork(paths, slug)
+	if err != nil {
+		ui.Warnf("learn mode: %v; a proposal is saved without checking that the policy is unchanged", err)
+		return nil
+	}
+	return &policy
 }

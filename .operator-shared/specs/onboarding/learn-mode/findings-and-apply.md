@@ -315,6 +315,17 @@ the finding is refused. It still scopes a secret no user scope declares yet to t
   placeholder too, so the binding judged and the note shown are the ones that would be written, and a placeholder changed
   while the prompt was open is never written stale. A project-scope write takes no per-slug lock: the trust approvals
   gate it, and holding the two lock kinds in an unbounded order would risk a deadlock.
+- **A network finding is written only over the policy it was derived against.** The live after-run records the
+  configured policy when the session starts and `config learn` when it reviews (`analyser.ConfiguredNetwork`: config
+  files and environment, flags left out so a flag on either run is no change). Under the slug lock the applier reads
+  it again; if it differs (as `Describe` renders it), another checkout or agent saved a policy in the meantime and the
+  proposal, computed as the older allow list ∪ the session's hosts, could re-add what the newer one dropped. The
+  applier then releases the lock and asks, also under Save all, whether to **merge** (default Skip): a merge takes the
+  lock again and rewrites the allow list as the policy read then ∪ the used hosts ∪ the kept login hosts, so no entry
+  only the older policy had returns; Skip writes nothing and records no decline. Merging rather than refusing outright
+  is the user's choice because two agents of one repository legitimately need each other's hosts (#1135). A baseline
+  that cannot be read at session start is warned about and leaves the proposal unchecked; one that cannot be read at
+  apply time fails the finding. `config harden` records no baseline: it derives its findings at apply time.
 - A **report-only** finding (a write that carries only text) makes no machine change: the applier asks nothing and
   records no decline, and every caller that applies findings (the after-run summary and the `config learn` replay)
   prints its evidence and guidance as a warning.

@@ -14,6 +14,7 @@ import (
 	"github.com/inoio/agents-sandbox/internal/homeconfig"
 	"github.com/inoio/agents-sandbox/internal/projecttrust"
 	"github.com/inoio/agents-sandbox/internal/sandbox/envsecret"
+	"github.com/inoio/agents-sandbox/internal/sandbox/network"
 	"github.com/inoio/agents-sandbox/internal/sandbox/options"
 	"github.com/inoio/agents-sandbox/internal/sandbox/resourceproposal"
 	"github.com/inoio/agents-sandbox/internal/sandbox/secretbinding"
@@ -62,6 +63,11 @@ type ApplyOptions struct {
 	// AcceptAll applies every finding without asking. It is set only by an
 	// explicit top-level "Save all", never by --yes.
 	AcceptAll bool
+	// AnalysedNetwork is the configured network policy (ConfiguredNetwork) the
+	// findings were derived against. A network finding is written only while
+	// the policy is unchanged; otherwise the user chooses to merge or skip. nil
+	// skips the check (config harden derives its findings at apply time).
+	AnalysedNetwork *network.Policy
 }
 
 // Apply walks findings, applying each finding's writes together after one
@@ -269,7 +275,12 @@ func applyAcceptedFinding(
 		result.Err = lockErr.Error()
 		return result
 	}
-	defer release()
+	defer func() { release() }()
+
+	finding, release, stop := settleChangedNetworkPolicy(finding, plans, opts, release, &result)
+	if stop {
+		return result
+	}
 
 	plans, refusal := planWrites(finding, opts, batch)
 	if refusal != nil {
@@ -293,6 +304,57 @@ func applyAcceptedFinding(
 	}
 	result.Outcome = OutcomeApplied
 	return result
+}
+
+// settleChangedNetworkPolicy handles a network finding whose policy changed
+// after the analysis, while the slug lock is held. Unchanged, it returns the
+// finding as is. Changed, it releases the lock to ask (a prompt never holds
+// it), and on a merge takes the lock again and rebases the finding onto the
+// policy read under it, so a change made while the question was open is kept
+// too. It reports stop when the result is final: skipped, or failed.
+func settleChangedNetworkPolicy(
+	finding Finding,
+	plans []plannedWrite,
+	opts ApplyOptions,
+	release func(),
+	result *ApplyResult,
+) (Finding, func(), bool) {
+	current, changed, err := changedNetworkPolicy(finding, opts)
+	if err != nil {
+		result.Outcome = OutcomeFailed
+		result.Err = err.Error()
+		return finding, release, true
+	}
+	if !changed {
+		return finding, release, false
+	}
+	release()
+	release = func() {}
+	merge, err := askMergeIntoChangedPolicy(opts.UI, finding, current)
+	if err != nil {
+		result.Outcome = OutcomeFailed
+		result.Err = err.Error()
+		return finding, release, true
+	}
+	if !merge {
+		result.Outcome = OutcomeSkipped
+		result.Note = staleNetworkNote
+		return finding, release, true
+	}
+	release, err = lockApplyDestination(finding, plans, opts)
+	if err != nil {
+		result.Outcome = OutcomeFailed
+		result.Err = err.Error()
+		return finding, func() {}, true
+	}
+	current, err = ConfiguredNetwork(opts.Paths, opts.Slug)
+	if err != nil {
+		result.Outcome = OutcomeFailed
+		result.Err = err.Error()
+		return finding, release, true
+	}
+	result.Note = mergedNetworkNote
+	return mergedIntoPolicy(finding, current), release, false
 }
 
 // recordDecline remembers a declined finding. An empty evidence hash has no

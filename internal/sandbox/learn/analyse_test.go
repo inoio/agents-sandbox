@@ -10,6 +10,7 @@ import (
 
 	"github.com/stretchr/testify/require"
 
+	"github.com/inoio/agents-sandbox/internal/configpaths"
 	"github.com/inoio/agents-sandbox/internal/configpaths/configpathstest"
 	"github.com/inoio/agents-sandbox/internal/sandbox/analyser"
 	"github.com/inoio/agents-sandbox/internal/sandbox/channel"
@@ -334,6 +335,57 @@ func TestFindingsMovesAnUnboundQwenAuthKeySeenOnTheWire(t *testing.T) {
 	content := string(managed.Writes[0].ManagedConfig.Content)
 	require.Contains(t, content, envsecret.PlaceholderFor("DASHSCOPE_API_KEY"))
 	require.NotContains(t, content, secret)
+}
+
+// TestAnalyseHandsTheConfiguredNetworkToTheApplier pins that the applier
+// compares the policy the session was analysed against before it writes.
+func TestAnalyseHandsTheConfiguredNetworkToTheApplier(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+
+	origRead, origApply := readBack, applyFindings
+	readBack = func(string, string, readback.Manifest) (readback.ReadBack, error) {
+		return readback.ReadBack{}, nil
+	}
+	var received *network.Policy
+	applyFindings = func(_ []analyser.Finding, opts analyser.ApplyOptions) []analyser.ApplyResult {
+		received = opts.AnalysedNetwork
+		return nil
+	}
+	t.Cleanup(func() { readBack, applyFindings = origRead, origApply })
+	configured := network.Policy{EgressAllow: []string{"start.example"}}
+
+	_, err := Analyse(context.Background(), Analysis{
+		Slug: "proj", Agent: "opencode", Home: "/home/vol", ConfiguredNetwork: &configured,
+	}, &termiotest.Mock{}, options.ModeRun, nil)
+	if err != nil {
+		t.Fatalf("Analyse: %v", err)
+	}
+	if received != &configured {
+		t.Errorf("AnalysedNetwork = %v; want the analysis's configured policy", received)
+	}
+}
+
+// TestConfiguredNetworkBaselineWarnsOnAnUnreadableConfig: the run already
+// resolved its config, so a failed re-read warns and leaves the proposal
+// unchecked instead of stopping the session.
+func TestConfiguredNetworkBaselineWarnsOnAnUnreadableConfig(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	paths := configpaths.Get()
+	slugDir := paths.UserSlugConfigDir("proj")
+	if err := os.MkdirAll(slugDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(slugDir, "config.yaml"), []byte("network: [unclosed\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	ui := &termiotest.Mock{}
+
+	if baseline := ConfiguredNetworkBaseline(paths, "proj", ui); baseline != nil {
+		t.Errorf("baseline = %v; want nil for an unreadable config", baseline)
+	}
+	if len(ui.WarnCalls) != 1 || !strings.Contains(ui.WarnCalls[0], "without checking") {
+		t.Errorf("WarnCalls = %v; want one warning that the proposal is unchecked", ui.WarnCalls)
+	}
 }
 
 // TestAnalyseReadsBackAndApplies pins the after-run flow: Analyse reads the home
