@@ -20,7 +20,7 @@ func TestPrReviewState(t *testing.T) {
 		t.Parallel()
 		h := newPrReviewStateHarness(t)
 		h.writeMeta(42)
-		h.writeChecks(42, prReviewStateRequiredChecks("pass")...)
+		h.writeChecks(42, prReviewStateRequiredChecks()...)
 		h.writeThreads(42, prReviewStateThreads(40, 2)...)
 
 		result := h.run("42")
@@ -56,7 +56,7 @@ func TestPrReviewState(t *testing.T) {
 		h := newPrReviewStateHarness(t)
 		h.writeMeta(7)
 		h.writeChecks(7,
-			append(prReviewStateRequiredChecks("pass"),
+			append(prReviewStateRequiredChecks(),
 				prReviewStateCheck{"hermetic", "fail"},
 				prReviewStateCheck{"codecov/patch", "pass"},
 			)...,
@@ -99,11 +99,33 @@ func TestPrReviewState(t *testing.T) {
 		assertContains(t, "argv", h.argv(), "Fixed in abc123.")
 	})
 
+	t.Run("the metadata query leaves stack position to the REST PR", func(t *testing.T) {
+		t.Parallel()
+		h := newPrReviewStateHarness(t)
+		h.writeMeta(42)
+		h.writeRest(42, map[string]any{"number": 1161, "size": 2, "position": 2})
+		h.writeChecks(42, prReviewStateRequiredChecks()...)
+		h.writeThreads(42)
+
+		result := h.run("42")
+
+		assertStatus(t, result, 0)
+		assertNotContains(t, "argv", h.argv(), "stack{")
+		assertContains(t, "argv", h.argv(), "repos/{owner}/{repo}/pulls/42")
+		stack := h.readSnapshot(result.Stdout).Pulls[0].Stack
+		if stack == nil {
+			t.Fatal("stack is null, want the REST stack")
+		}
+		if stack.Number != 1161 || stack.Size != 2 || stack.Position != 2 {
+			t.Errorf("stack = %+v, want number 1161 size 2 position 2", stack)
+		}
+	})
+
 	t.Run("a truncated review-thread page fails loudly", func(t *testing.T) {
 		t.Parallel()
 		h := newPrReviewStateHarness(t)
 		h.writeMeta(9)
-		h.writeChecks(9, prReviewStateRequiredChecks("pass")...)
+		h.writeChecks(9, prReviewStateRequiredChecks()...)
 		h.writeThreadPage(9, true, prReviewStateThreads(1, 0)...)
 
 		result := h.run("9")
@@ -159,6 +181,11 @@ type prReviewStateSnapshot struct {
 		AdvisoryChecks        map[string]string             `json:"advisory_checks"`
 		UnresolvedThreadCount int                           `json:"unresolved_thread_count"`
 		UnresolvedThreads     []prReviewStateThreadSnapshot `json:"unresolved_threads"`
+		Stack                 *struct {
+			Number   int `json:"number"`
+			Size     int `json:"size"`
+			Position int `json:"position"`
+		} `json:"stack"`
 	} `json:"pulls"`
 }
 
@@ -226,6 +253,13 @@ func (h *prReviewStateHarness) writeMeta(number int) {
 			"repository": map[string]any{"pullRequest": pull},
 		},
 	})
+	h.writeRest(number, nil)
+}
+
+// writeRest writes the REST PR's stack object for number.
+func (h *prReviewStateHarness) writeRest(number int, stack any) {
+	h.t.Helper()
+	writeJSON(h.t, h.dataFile(fmt.Sprintf("rest-%d.json", number)), map[string]any{"stack": stack})
 }
 
 func (h *prReviewStateHarness) writeChecks(number int, checks ...prReviewStateCheck) {
@@ -284,14 +318,14 @@ func (h *prReviewStateHarness) readSnapshot(stdout string) prReviewStateSnapshot
 
 // prReviewStateRequiredChecks returns passing rows for the ruleset's required
 // checks.
-func prReviewStateRequiredChecks(bucket string) []prReviewStateCheck {
+func prReviewStateRequiredChecks() []prReviewStateCheck {
 	return []prReviewStateCheck{
-		{"lint", bucket},
-		{"test", bucket},
-		{"race", bucket},
-		{"deadcode", bucket},
-		{"changelog", bucket},
-		{"integration (docker build)", bucket},
+		{"lint", "pass"},
+		{"test", "pass"},
+		{"race", "pass"},
+		{"deadcode", "pass"},
+		{"changelog", "pass"},
+		{"integration (docker build)", "pass"},
 	}
 }
 
@@ -363,6 +397,8 @@ func prReviewStateFakeGh(args []string) (handled bool, stdout, stderr string, st
 			name = "threads-"
 		}
 		return prReviewStateServe(name + prReviewStateGraphQLNumber(args) + ".json")
+	case args[0] == "api" && strings.Contains(joined, "/pulls/"):
+		return prReviewStateServe("rest-" + prReviewStatePathNumber(joined) + ".json")
 	case args[0] == "pr" && args[1] == "checks":
 		return prReviewStateServe("checks-" + prReviewStateFirstNumber(args) + ".json")
 	}
@@ -397,4 +433,18 @@ func prReviewStateFirstNumber(args []string) string {
 		}
 	}
 	return ""
+}
+
+// prReviewStatePathNumber returns the PR number in a .../pulls/<n> path.
+func prReviewStatePathNumber(joined string) string {
+	_, rest, ok := strings.Cut(joined, "/pulls/")
+	if !ok {
+		return ""
+	}
+	number, _, _ := strings.Cut(rest, " ")
+	number, _, _ = strings.Cut(number, "?")
+	if _, err := strconv.Atoi(number); err != nil {
+		return ""
+	}
+	return number
 }
