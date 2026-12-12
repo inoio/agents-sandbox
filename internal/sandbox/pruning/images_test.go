@@ -1338,6 +1338,52 @@ func TestPruneDockerImagesSkipsCandidateThatVanished(t *testing.T) {
 	}
 }
 
+// TestPruneDockerImagesKeepsSweepingPastACandidateItKeeps pins that a candidate
+// the deletion-time guard keeps (here: retagged after the list, or vanished) does
+// not end the sweep: the eligible candidates listed after it are still removed
+// and reported.
+func TestPruneDockerImagesKeepsSweepingPastACandidateItKeeps(t *testing.T) {
+	old := time.Now().Add(-48 * time.Hour)
+	var removedIDs []string
+	mock := &dockertest.MockDockerClient{
+		ImageListFn: func(context.Context, mobyclient.ImageListOptions) (mobyclient.ImageListResult, error) {
+			return mobyclient.ImageListResult{Items: []imagetypes.Summary{
+				managedDanglingImage("sha256:retagged", old),
+				managedDanglingImage("sha256:vanished", old),
+				managedDanglingImage("sha256:eligible", old),
+			}}, nil
+		},
+		ImageInspectFn: func(_ context.Context, id string, _ ...mobyclient.ImageInspectOption) (mobyclient.ImageInspectResult, error) {
+			switch id {
+			case "sha256:retagged":
+				var inspect mobyclient.ImageInspectResult
+				inspect.RepoTags = []string{"example/project:latest"}
+				return inspect, nil
+			case "sha256:vanished":
+				return mobyclient.ImageInspectResult{}, errors.New("no such image")
+			}
+			return mobyclient.ImageInspectResult{}, nil
+		},
+		ImageRemoveFn: func(_ context.Context, id string, _ mobyclient.ImageRemoveOptions) (mobyclient.ImageRemoveResult, error) {
+			removedIDs = append(removedIDs, id)
+			return mobyclient.ImageRemoveResult{}, nil
+		},
+	}
+	count, details, err := pruneDockerImages(context.Background(), mock, 24*time.Hour, false, &termiotest.Mock{})
+	if err != nil {
+		t.Fatalf("pruneDockerImages: %v", err)
+	}
+	if count != 1 {
+		t.Errorf("count = %d, want 1 (only the eligible candidate)", count)
+	}
+	if len(details) != 1 || details[0].Name != "sha256:eligible" {
+		t.Errorf("details = %v, want only the eligible candidate", details)
+	}
+	if !slices.Equal(removedIDs, []string{"sha256:eligible"}) {
+		t.Errorf("ImageRemove ids = %v, want only the candidate after the kept ones", removedIDs)
+	}
+}
+
 // TestPruneDockerImagesWarnsAndContinuesWhenARemovalFails pins the partial
 // sweep: a failing removal is warned about and skipped, while the other
 // candidates are still removed and reported.
