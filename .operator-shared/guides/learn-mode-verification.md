@@ -118,9 +118,12 @@ kill its process) so the after-run never clears the record; the capture and the 
 - Before the replay, search this run's saved capture (under `~/.local/state/agents-sandbox/learn/<slug>/`), the learn
   proxy log, the user state directory, and the per-slug scope for its credential values, reading them from the home
   volume as in the Save all run. A match is a failure.
-- Run `config learn --agent <agent>`, then repeat the literal search over the per-slug scope and the user state
-  directory, since the replay may write findings, and confirm the report and the replay's own output contain none of
-  the values; it need not name the store.
+- `config learn` resolves the checkout from the current directory and spans no other checkout, so `cd` back into the
+  scratch project first, in whatever terminal was opened after the launcher's closed. Run
+  `config learn --agent <agent>` there and confirm it replayed the session rather than reporting that there is none to
+  review; only then repeat the literal search over the per-slug scope and the user state directory, since the replay
+  may write findings, and confirm the report and the replay's own output contain none of the values. It need not name
+  the store.
 
 A Save all run does not cover this: its finished exit clears the record.
 
