@@ -121,7 +121,10 @@ to keep CI green. Either needs a deliberate decision and a changelog note.
   VM runs the 0.8.5 runtime; an already-running VM keeps its 0.8.4 runtime until restarted. That note's "upstream status"
   section is now stale.
 - **Bind-mount `execve` works again.** #2125 fixes the 0.7.16 regression where an ELF executed from a bind mount returned
-  `EACCES`. This is direct value for the `/workspace` bind.
+  `EACCES`. This is direct value for the `/workspace` bind, and the fix covers named volumes too: verified on 0.8.5, an
+  ELF on a volume mounted at `/home/dev` executes, and Claude Code's installer runs end to end there (the pre-fix 0.8.4
+  runtime returns `EACCES`). Tools can therefore install into the home volume's `~/.local/bin` instead of a root-owned
+  image path; the `claude-agent` recipe relies on this.
 - **Metrics stream ends cleanly.** #2226 makes `Recv` return `(nil, nil)` when the observed run stops. The pressure
   watcher in `session/pressure_watch.go` already handles that signal (it closes and returns; after samples it does not
   record a `ReadErr`), so the change removes a spurious "not running; metrics are unavailable" read error at teardown.
