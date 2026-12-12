@@ -67,10 +67,15 @@ fi
 
 # `harness` names the paths that can break a real harness start or the suite's
 # own wiring. `internal/sandbox` is deliberately narrowed to the packages `run`
-# touches on the way to a TUI; state/volume/pruning changes are covered by the
-# default suite and do not justify a KVM run.
+# touches on the way to a TUI — prepare/ creates and configures the VM,
+# session/ drives it — while state/volume/pruning changes are covered by the
+# default suite and do not justify a KVM run. The `image/` alternative keeps its
+# trailing separator so it covers the package's `*.go` files and the embedded
+# `image/data/` scripts the launcher copies into the VM alike. The Makefile and
+# the run lock are inputs too: the make targets drive both suites and every one
+# of them runs through scripts/with-run-lock.sh.
 harness=false
-if grep -qE '^(cmd/agents-sandbox/|internal/agent/|internal/runoptions/|internal/termio/|internal/sandbox/(detached|image|msb|reprovision|session|vm)/|test/msb/|\.github/workflows/msb)|^go\.(mod|sum)$' "$changed_files"; then
+if grep -qE '^(cmd/agents-sandbox/|internal/agent/|internal/runoptions/|internal/termio/|internal/sandbox/(detached|image/|msb/|prepare/|reprovision/|session/|vm/)|test/msb/|scripts/with-run-lock\.sh$|Makefile$|\.github/workflows/msb)|^go\.(mod|sum)$' "$changed_files"; then
   harness=true
 fi
 
