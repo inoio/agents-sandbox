@@ -19,6 +19,7 @@ import (
 
 	"github.com/inoio/agents-sandbox/internal/configpaths/configpathstest"
 	"github.com/inoio/agents-sandbox/internal/hostlock"
+	sandboxmsb "github.com/inoio/agents-sandbox/internal/sandbox/msb"
 )
 
 // msbHomeDirName is the final path segment of the private microsandbox home.
@@ -301,4 +302,106 @@ func versionsEqual(installed, required string) (bool, error) {
 		return false, fmt.Errorf("invalid required msb version %q: %w", required, err)
 	}
 	return installedVersion.Equal(requiredVersion), nil
+}
+
+// runtimeInstallTimeout bounds a repair download, so a stalled network ends in
+// a named error instead of the suite timeout.
+const runtimeInstallTimeout = 15 * time.Minute
+
+// The SDK setup calls are seams so convergence is testable without a runtime.
+var (
+	resolveRuntime = msbSdk.ResolveRuntime
+	installRuntime = msbSdk.InstallRuntime
+)
+
+// convergeIsolatedRuntime makes the runtime pair in home the SDK-pinned one,
+// repairing a complete pair from another version, an incomplete pair, or an
+// absent pair. It returns the installed version.
+//
+// A pair resolved outside the home (a paths.msb or MSB_CONFIG_PATH override) is
+// refused rather than repaired: re-installing the home cannot change what
+// resolution prefers, and deleting the resolved path could destroy a
+// developer-provided runtime.
+func convergeIsolatedRuntime(ctx context.Context, home string) (string, error) {
+	requiredVersion := sandboxmsb.PinnedRuntimeVersion()
+	config := msbSdk.RuntimeConfig{Home: home}
+
+	resolved, resolveErr := resolveRuntime(config)
+	switch {
+	case resolveErr == nil:
+		if !runtimePairIsHomeOwned(resolved) {
+			return "", fmt.Errorf(
+				"microsandbox runtime in %s resolves to %s (%s), not the isolated home; unset MSB_CONFIG_PATH or remove paths.msb from %s",
+				home, resolved.MSBPath, resolved.Origin, filepath.Join(home, "config.json"),
+			)
+		}
+		installedVersion, probeErr := probeRuntimeVersion(ctx, resolved.MSBPath)
+		if probeErr == nil {
+			equal, compareErr := versionsEqual(installedVersion, requiredVersion)
+			if compareErr == nil && equal {
+				return installedVersion, nil
+			}
+		}
+	case msbSdk.IsKind(resolveErr, msbSdk.ErrRuntimeIncomplete):
+		if err := removeHomeRuntimePair(home); err != nil {
+			return "", fmt.Errorf("remove incomplete msb runtime pair in %s: %w", home, err)
+		}
+	case msbSdk.IsKind(resolveErr, msbSdk.ErrRuntimeNotInstalled):
+	default:
+		return "", fmt.Errorf("resolve msb runtime in %s: %w", home, resolveErr)
+	}
+
+	installContext, cancel := context.WithTimeout(ctx, runtimeInstallTimeout)
+	defer cancel()
+	installed, err := installRuntime(installContext, config, msbSdk.InstallOptions{Force: true})
+	if err != nil {
+		return "", fmt.Errorf("install msb runtime %s in %s: %w", requiredVersion, home, err)
+	}
+	installedVersion, err := probeRuntimeVersion(installContext, installed.MSBPath)
+	if err != nil {
+		return "", fmt.Errorf("read version of msb runtime installed in %s: %w", home, err)
+	}
+	equal, err := versionsEqual(installedVersion, requiredVersion)
+	if err != nil {
+		return "", fmt.Errorf("compare msb runtime in %s with %s: %w", home, requiredVersion, err)
+	}
+	if !equal {
+		return "", fmt.Errorf("msb runtime in %s is %s after installing %s", home, installedVersion, requiredVersion)
+	}
+	return installedVersion, nil
+}
+
+// runtimePairIsHomeOwned reports whether resolution selected the home's own
+// pair rather than an override outside it.
+func runtimePairIsHomeOwned(resolved msbSdk.ResolvedRuntime) bool {
+	return resolved.Origin == msbSdk.RuntimeOriginHome || resolved.Origin == msbSdk.RuntimeOriginInstalled
+}
+
+// removeHomeRuntimePair deletes the home's runtime pair - every entry in bin/
+// and every libkrunfw file in lib/ - while leaving the per-version FFI cache
+// and the runtime database alone. It is used only when resolution reports a
+// partial pair, which the SDK installer refuses to replace.
+func removeHomeRuntimePair(home string) error {
+	binEntries, err := os.ReadDir(filepath.Join(home, "bin"))
+	if err != nil && !os.IsNotExist(err) {
+		return fmt.Errorf("read %s: %w", filepath.Join(home, "bin"), err)
+	}
+	for _, entry := range binEntries {
+		if err := os.Remove(filepath.Join(home, "bin", entry.Name())); err != nil && !os.IsNotExist(err) {
+			return fmt.Errorf("remove %s: %w", filepath.Join(home, "bin", entry.Name()), err)
+		}
+	}
+	libEntries, err := os.ReadDir(filepath.Join(home, "lib"))
+	if err != nil && !os.IsNotExist(err) {
+		return fmt.Errorf("read %s: %w", filepath.Join(home, "lib"), err)
+	}
+	for _, entry := range libEntries {
+		if !strings.HasPrefix(entry.Name(), "libkrunfw") {
+			continue
+		}
+		if err := os.Remove(filepath.Join(home, "lib", entry.Name())); err != nil && !os.IsNotExist(err) {
+			return fmt.Errorf("remove %s: %w", filepath.Join(home, "lib", entry.Name()), err)
+		}
+	}
+	return nil
 }

@@ -10,8 +10,11 @@ import (
 	"strings"
 	"testing"
 
+	msbSdk "github.com/superradcompany/microsandbox/sdk/go"
+
 	"github.com/inoio/agents-sandbox/internal/configpaths"
 	"github.com/inoio/agents-sandbox/internal/hostlock"
+	sandboxmsb "github.com/inoio/agents-sandbox/internal/sandbox/msb"
 )
 
 // TestSweepWithNoSandboxes pins that a sweep in an isolated home with nothing
@@ -270,5 +273,358 @@ func TestVersionsEqual(t *testing.T) {
 				t.Errorf("versionsEqual(%q, %q) = %v, want %v", tt.installed, tt.required, got, tt.want)
 			}
 		})
+	}
+}
+
+// writeRuntimePair creates a complete runtime pair fixture under home.
+func writeRuntimePair(t *testing.T, home string) {
+	t.Helper()
+	for _, path := range []string{
+		filepath.Join(home, "bin", "msb"),
+		filepath.Join(home, "lib", "libkrunfw.so.5.6.1"),
+	} {
+		if err := os.MkdirAll(filepath.Dir(path), 0o750); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, []byte("fixture"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+// homeRuntime is the pair a home-owned resolution reports.
+func homeRuntime(home string) msbSdk.ResolvedRuntime {
+	return msbSdk.ResolvedRuntime{
+		MSBPath:       filepath.Join(home, "bin", "msb"),
+		LibkrunfwPath: filepath.Join(home, "lib", "libkrunfw.so.5.6.1"),
+		Origin:        msbSdk.RuntimeOriginHome,
+	}
+}
+
+// stubRuntimeSeams replaces the SDK calls convergence makes and restores them
+// after the test, so the package stays idempotent under -count>1.
+func stubRuntimeSeams(t *testing.T,
+	resolve func(msbSdk.RuntimeConfig) (msbSdk.ResolvedRuntime, error),
+	probe func(context.Context, string) (string, error),
+	install func(context.Context, msbSdk.RuntimeConfig, msbSdk.InstallOptions) (msbSdk.ResolvedRuntime, error),
+) {
+	t.Helper()
+	previousResolve, previousProbe, previousInstall := resolveRuntime, probeRuntimeVersion, installRuntime
+	t.Cleanup(func() {
+		resolveRuntime, probeRuntimeVersion, installRuntime = previousResolve, previousProbe, previousInstall
+	})
+	resolveRuntime, probeRuntimeVersion, installRuntime = resolve, probe, install
+}
+
+// TestConvergeIsolatedRuntimeKeepsMatchingPair pins the reused-home fast path:
+// a pair already at the pin is used as-is, with no download.
+func TestConvergeIsolatedRuntimeKeepsMatchingPair(t *testing.T) {
+	home := t.TempDir()
+	writeRuntimePair(t, home)
+	pin := sandboxmsb.PinnedRuntimeVersion()
+	installCalls := 0
+	stubRuntimeSeams(t,
+		func(msbSdk.RuntimeConfig) (msbSdk.ResolvedRuntime, error) { return homeRuntime(home), nil },
+		func(context.Context, string) (string, error) { return pin, nil },
+		func(context.Context, msbSdk.RuntimeConfig, msbSdk.InstallOptions) (msbSdk.ResolvedRuntime, error) {
+			installCalls++
+			return homeRuntime(home), nil
+		},
+	)
+
+	got, err := convergeIsolatedRuntime(context.Background(), home)
+	if err != nil {
+		t.Fatalf("convergeIsolatedRuntime() error = %v", err)
+	}
+	if got != pin {
+		t.Errorf("convergeIsolatedRuntime() = %q, want %q", got, pin)
+	}
+	if installCalls != 0 {
+		t.Errorf("install called %d times for a matching pair, want 0", installCalls)
+	}
+}
+
+// TestConvergeIsolatedRuntimeReplacesMismatchedPair pins that a complete pair
+// from another version is replaced by the SDK installer without deleting it
+// first, and that the pin is returned.
+func TestConvergeIsolatedRuntimeReplacesMismatchedPair(t *testing.T) {
+	pin := sandboxmsb.PinnedRuntimeVersion()
+	for _, installed := range []string{"0.8.4", "0.8.6"} {
+		t.Run(installed, func(t *testing.T) {
+			home := t.TempDir()
+			writeRuntimePair(t, home)
+			version := installed
+			var forced bool
+			var pairPresentAtInstall bool
+			stubRuntimeSeams(t,
+				func(msbSdk.RuntimeConfig) (msbSdk.ResolvedRuntime, error) { return homeRuntime(home), nil },
+				func(context.Context, string) (string, error) { return version, nil },
+				func(_ context.Context, _ msbSdk.RuntimeConfig, options msbSdk.InstallOptions) (msbSdk.ResolvedRuntime, error) {
+					forced = options.Force
+					msbInfo, msbErr := os.Stat(filepath.Join(home, "bin", "msb"))
+					libInfo, libErr := os.Stat(filepath.Join(home, "lib", "libkrunfw.so.5.6.1"))
+					pairPresentAtInstall = msbErr == nil && libErr == nil && msbInfo.Mode().IsRegular() && libInfo.Mode().IsRegular()
+					version = pin
+					return homeRuntime(home), nil
+				},
+			)
+
+			got, err := convergeIsolatedRuntime(context.Background(), home)
+			if err != nil {
+				t.Fatalf("convergeIsolatedRuntime() error = %v", err)
+			}
+			if got != pin {
+				t.Errorf("convergeIsolatedRuntime() = %q, want %q", got, pin)
+			}
+			if !forced {
+				t.Error("Force is false, want the installer to replace the pair")
+			}
+			if !pairPresentAtInstall {
+				t.Error("the complete pair was deleted before install; Force replaces it in place")
+			}
+		})
+	}
+}
+
+// TestConvergeIsolatedRuntimeRepairsUnreadableVersion pins that a binary whose
+// version cannot be read is replaced rather than accepted.
+func TestConvergeIsolatedRuntimeRepairsUnreadableVersion(t *testing.T) {
+	home := t.TempDir()
+	pin := sandboxmsb.PinnedRuntimeVersion()
+	probeCalls := 0
+	installCalls := 0
+	stubRuntimeSeams(t,
+		func(msbSdk.RuntimeConfig) (msbSdk.ResolvedRuntime, error) { return homeRuntime(home), nil },
+		func(context.Context, string) (string, error) {
+			probeCalls++
+			if probeCalls == 1 {
+				return "", errors.New("version probe failed")
+			}
+			return pin, nil
+		},
+		func(context.Context, msbSdk.RuntimeConfig, msbSdk.InstallOptions) (msbSdk.ResolvedRuntime, error) {
+			installCalls++
+			return homeRuntime(home), nil
+		},
+	)
+
+	if _, err := convergeIsolatedRuntime(context.Background(), home); err != nil {
+		t.Fatalf("convergeIsolatedRuntime() error = %v", err)
+	}
+	if installCalls != 1 {
+		t.Errorf("install called %d times, want 1", installCalls)
+	}
+}
+
+// TestConvergeIsolatedRuntimeInstallsWhenAbsent pins the fresh-home path.
+func TestConvergeIsolatedRuntimeInstallsWhenAbsent(t *testing.T) {
+	home := t.TempDir()
+	pin := sandboxmsb.PinnedRuntimeVersion()
+	installCalls := 0
+	stubRuntimeSeams(t,
+		func(msbSdk.RuntimeConfig) (msbSdk.ResolvedRuntime, error) {
+			return msbSdk.ResolvedRuntime{}, &msbSdk.Error{Kind: msbSdk.ErrRuntimeNotInstalled}
+		},
+		func(context.Context, string) (string, error) { return pin, nil },
+		func(context.Context, msbSdk.RuntimeConfig, msbSdk.InstallOptions) (msbSdk.ResolvedRuntime, error) {
+			installCalls++
+			return homeRuntime(home), nil
+		},
+	)
+
+	if _, err := convergeIsolatedRuntime(context.Background(), home); err != nil {
+		t.Fatalf("convergeIsolatedRuntime() error = %v", err)
+	}
+	if installCalls != 1 {
+		t.Errorf("install called %d times, want 1", installCalls)
+	}
+}
+
+// TestConvergeIsolatedRuntimeClearsIncompletePair pins that stray files from an
+// interrupted install are removed, because the SDK installer refuses to force a
+// partial pair.
+func TestConvergeIsolatedRuntimeClearsIncompletePair(t *testing.T) {
+	home := t.TempDir()
+	writeRuntimePair(t, home)
+	pin := sandboxmsb.PinnedRuntimeVersion()
+	var pairCleared bool
+	stubRuntimeSeams(t,
+		func(msbSdk.RuntimeConfig) (msbSdk.ResolvedRuntime, error) {
+			return msbSdk.ResolvedRuntime{}, &msbSdk.Error{Kind: msbSdk.ErrRuntimeIncomplete}
+		},
+		func(context.Context, string) (string, error) { return pin, nil },
+		func(context.Context, msbSdk.RuntimeConfig, msbSdk.InstallOptions) (msbSdk.ResolvedRuntime, error) {
+			_, msbErr := os.Stat(filepath.Join(home, "bin", "msb"))
+			_, libErr := os.Stat(filepath.Join(home, "lib", "libkrunfw.so.5.6.1"))
+			pairCleared = os.IsNotExist(msbErr) && os.IsNotExist(libErr)
+			return homeRuntime(home), nil
+		},
+	)
+
+	if _, err := convergeIsolatedRuntime(context.Background(), home); err != nil {
+		t.Fatalf("convergeIsolatedRuntime() error = %v", err)
+	}
+	if !pairCleared {
+		t.Error("the incomplete pair still exists when install runs, want it removed first")
+	}
+}
+
+// TestConvergeIsolatedRuntimeRefusesForeignOrigin pins that a runtime resolved
+// outside the home is reported, never deleted, because re-installing the home
+// cannot change what resolution prefers.
+func TestConvergeIsolatedRuntimeRefusesForeignOrigin(t *testing.T) {
+	home := t.TempDir()
+	outside := filepath.Join(t.TempDir(), "msb")
+	if err := os.WriteFile(outside, []byte("developer runtime"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	installCalls := 0
+	stubRuntimeSeams(t,
+		func(msbSdk.RuntimeConfig) (msbSdk.ResolvedRuntime, error) {
+			return msbSdk.ResolvedRuntime{
+				MSBPath:       outside,
+				LibkrunfwPath: filepath.Join(filepath.Dir(outside), "libkrunfw.so"),
+				Origin:        msbSdk.RuntimeOriginConfiguration,
+			}, nil
+		},
+		func(context.Context, string) (string, error) { return sandboxmsb.PinnedRuntimeVersion(), nil },
+		func(context.Context, msbSdk.RuntimeConfig, msbSdk.InstallOptions) (msbSdk.ResolvedRuntime, error) {
+			installCalls++
+			return homeRuntime(home), nil
+		},
+	)
+
+	_, err := convergeIsolatedRuntime(context.Background(), home)
+	if err == nil {
+		t.Fatal("convergeIsolatedRuntime() error = nil, want a foreign-origin error")
+	}
+	if !strings.Contains(err.Error(), outside) {
+		t.Errorf("error %q does not name the foreign runtime %q", err, outside)
+	}
+	if installCalls != 0 {
+		t.Errorf("install called %d times for a foreign origin, want 0", installCalls)
+	}
+	if _, statErr := os.Stat(outside); statErr != nil {
+		t.Errorf("the foreign runtime was removed: %v", statErr)
+	}
+}
+
+// TestConvergeIsolatedRuntimePropagatesResolveError pins that an unrelated
+// resolution failure is not treated as a repairable mismatch.
+func TestConvergeIsolatedRuntimePropagatesResolveError(t *testing.T) {
+	home := t.TempDir()
+	resolveErr := errors.New("resolve boom")
+	installCalls := 0
+	stubRuntimeSeams(t,
+		func(msbSdk.RuntimeConfig) (msbSdk.ResolvedRuntime, error) { return msbSdk.ResolvedRuntime{}, resolveErr },
+		func(context.Context, string) (string, error) { return "", nil },
+		func(context.Context, msbSdk.RuntimeConfig, msbSdk.InstallOptions) (msbSdk.ResolvedRuntime, error) {
+			installCalls++
+			return homeRuntime(home), nil
+		},
+	)
+
+	_, err := convergeIsolatedRuntime(context.Background(), home)
+	if !errors.Is(err, resolveErr) {
+		t.Fatalf("convergeIsolatedRuntime() error = %v, want %v", err, resolveErr)
+	}
+	if installCalls != 0 {
+		t.Errorf("install called %d times after a resolve error, want 0", installCalls)
+	}
+}
+
+// TestConvergeIsolatedRuntimeReportsInstallError pins that an install failure
+// is returned with the home named.
+func TestConvergeIsolatedRuntimeReportsInstallError(t *testing.T) {
+	home := t.TempDir()
+	installErr := errors.New("download failed")
+	stubRuntimeSeams(t,
+		func(msbSdk.RuntimeConfig) (msbSdk.ResolvedRuntime, error) {
+			return msbSdk.ResolvedRuntime{}, &msbSdk.Error{Kind: msbSdk.ErrRuntimeNotInstalled}
+		},
+		func(context.Context, string) (string, error) { return "", nil },
+		func(context.Context, msbSdk.RuntimeConfig, msbSdk.InstallOptions) (msbSdk.ResolvedRuntime, error) {
+			return msbSdk.ResolvedRuntime{}, installErr
+		},
+	)
+
+	_, err := convergeIsolatedRuntime(context.Background(), home)
+	if !errors.Is(err, installErr) {
+		t.Fatalf("convergeIsolatedRuntime() error = %v, want %v", err, installErr)
+	}
+	if !strings.Contains(err.Error(), home) {
+		t.Errorf("error %q does not name the home %q", err, home)
+	}
+}
+
+// TestConvergeIsolatedRuntimeReportsPostInstallMismatch pins the postcondition:
+// a runtime that still does not report the pin is a failure naming both
+// versions.
+func TestConvergeIsolatedRuntimeReportsPostInstallMismatch(t *testing.T) {
+	home := t.TempDir()
+	pin := sandboxmsb.PinnedRuntimeVersion()
+	stubRuntimeSeams(t,
+		func(msbSdk.RuntimeConfig) (msbSdk.ResolvedRuntime, error) {
+			return msbSdk.ResolvedRuntime{}, &msbSdk.Error{Kind: msbSdk.ErrRuntimeNotInstalled}
+		},
+		func(context.Context, string) (string, error) { return "0.8.4", nil },
+		func(context.Context, msbSdk.RuntimeConfig, msbSdk.InstallOptions) (msbSdk.ResolvedRuntime, error) {
+			return homeRuntime(home), nil
+		},
+	)
+
+	_, err := convergeIsolatedRuntime(context.Background(), home)
+	if err == nil {
+		t.Fatal("convergeIsolatedRuntime() error = nil, want a post-install mismatch error")
+	}
+	for _, want := range []string{home, "0.8.4", pin} {
+		if !strings.Contains(err.Error(), want) {
+			t.Errorf("error %q does not name %q", err, want)
+		}
+	}
+}
+
+// TestRemoveHomeRuntimePair pins the removal scope: everything under bin/ and
+// only the libkrunfw files under lib/, so the per-version FFI cache survives.
+func TestRemoveHomeRuntimePair(t *testing.T) {
+	home := t.TempDir()
+	files := []string{
+		filepath.Join(home, "bin", "msb"),
+		filepath.Join(home, "bin", "msb.stage-1"),
+		filepath.Join(home, "lib", "libkrunfw.so"),
+		filepath.Join(home, "lib", "libkrunfw.so.5.6.1"),
+		filepath.Join(home, "lib", "v0.8.5", "libmsb.so"),
+	}
+	for _, path := range files {
+		if err := os.MkdirAll(filepath.Dir(path), 0o750); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, []byte("fixture"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	if err := removeHomeRuntimePair(home); err != nil {
+		t.Fatalf("removeHomeRuntimePair() error = %v", err)
+	}
+
+	entries, err := os.ReadDir(filepath.Join(home, "bin"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(entries) != 0 {
+		t.Errorf("bin/ still holds %d entries, want none", len(entries))
+	}
+	libEntries, err := os.ReadDir(filepath.Join(home, "lib"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, entry := range libEntries {
+		if strings.HasPrefix(entry.Name(), "libkrunfw") {
+			t.Errorf("lib/%s survives, want every libkrunfw file removed", entry.Name())
+		}
+	}
+	if _, err := os.Stat(filepath.Join(home, "lib", "v0.8.5", "libmsb.so")); err != nil {
+		t.Errorf("the per-version FFI cache was removed: %v", err)
 	}
 }
