@@ -1,6 +1,6 @@
 ---
-description: Contract for decoupling agents-sandbox's microsandbox runtime home from any user-installed microsandbox: a private XDG data home, no user-facing msb, retired version-matching recovery (a stale runtime our own previous release left in the private home is silently force-reinstalled, partial pairs removed first), the clean break with stale-state safety, and `volume remove [--force]` as the sanctioned cleanup path.
-read_if: Runtime-home decoupling, the private `MSB_HOME`, removal of the runtime mismatch recovery menu or the silent stale-runtime repair, the clean break when a recorded home volume is missing from the private home, or the `volume remove` cleanup command; for the legacy home-volume copy campaign and its notice, see legacy-runtime-migration.md.
+description: 'Contract for decoupling agents-sandbox''s microsandbox runtime home from any user-installed microsandbox: a private XDG data home, no user-facing msb, retired version-matching recovery (a stale runtime our own previous release left in the private home is silently force-reinstalled, partial pairs removed first), the clean break with stale-state safety, and `volume remove [--force]` as the sanctioned cleanup path.'
+read_if: 'Runtime-home decoupling, the private `MSB_HOME`, removal of the runtime mismatch recovery menu or the silent stale-runtime repair, the clean break when a recorded home volume is missing from the private home, or the `volume remove` cleanup command; for the legacy home-volume copy campaign and its notice, see legacy-runtime-migration.md.'
 ---
 
 # Runtime home decoupling

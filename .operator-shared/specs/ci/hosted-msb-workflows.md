@@ -1,6 +1,6 @@
 ---
-description: Contract for the hosted KVM `msb` workflows: `msb-suite.yml`'s shared suite body and its nightly/dispatch and path-scoped pull-request callers, their permission split, and the suite's own cache ref.
-read_if: Changing `.github/workflows/msb.yml`/`msb-pr.yml`/`msb-suite.yml`, the nightly/PR permission split or `cache-write`, the `:msb-buildcache` ref, or the journeys run report the suite's job summary is rendered from.
+description: 'Contract for the hosted KVM `msb` workflows: `msb-suite.yml`''s shared suite body and its nightly/dispatch and path-scoped pull-request callers, their permission split, and the suite''s own cache ref.'
+read_if: 'Changing `.github/workflows/msb.yml`/`msb-pr.yml`/`msb-suite.yml`, the nightly/PR permission split or `cache-write`, the `:msb-buildcache` ref, or the journeys run report the suite''s job summary is rendered from.'
 ---
 
 # Hosted msb workflows

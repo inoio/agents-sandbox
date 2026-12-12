@@ -1,6 +1,6 @@
 ---
-description: Contract for the msb-tagged harness journeys (`test/msb/journeys`): the suite's intent and model, the shared driver and its rules, the run report, the promotion flow, and the failure modes.
-read_if: Working on `test/msb/journeys`, `make test-msb-journeys`, the shared `test/msb/driver`, the `test/` gate scope, or the journeys run report; per-harness adapters are in [msb-journeys-harnesses](msb-journeys-harnesses.md), learn journeys in [msb-journeys-learn](msb-journeys-learn.md).
+description: 'Contract for the msb-tagged harness journeys (`test/msb/journeys`): the suite''s intent and model, the shared driver and its rules, the run report, the promotion flow, and the failure modes.'
+read_if: 'Working on `test/msb/journeys`, `make test-msb-journeys`, the shared `test/msb/driver`, the `test/` gate scope, or the journeys run report; per-harness adapters are in [msb-journeys-harnesses](msb-journeys-harnesses.md), learn journeys in [msb-journeys-learn](msb-journeys-learn.md).'
 ---
 
 # Harness journeys (msb) — design

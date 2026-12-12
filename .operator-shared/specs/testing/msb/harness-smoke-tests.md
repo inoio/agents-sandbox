@@ -1,10 +1,6 @@
 ---
-description: Contract for the `msb`-tagged harness smoke tests that start every registered harness to its TUI in a real microsandbox VM (readiness by alternate-screen marker, a startup-line marker, or a settled wait; optional seeded home files, via the isolated home or the launcher config's `home:` manifest), the per-harness isolated home tree with a shared microsandbox image cache, the parallel subtests sized to the host's free memory and the bounded image prebuild, the smaller per-VM memory cap, the reusable-root escape hatch, and the isolation that keeps them off the developer's existing agents-sandbox state.
-read_if: Adding or changing the harness smoke tests, the `msb` build tag, the `test-msb*` targets,
-  `AGENTS_SANDBOX_MSB_*` or
-  `AGENTS_SANDBOX_SMOKE_ROOT`, the harness quit-press table, the readiness signals, ceilings or timeout factor, the
-  pty session (`Session.Write`/`TapUntilMarker`/`QuitUntilMarker`), the per-harness home split or how the harnesses' concurrency is
-  bounded, or when a harness's TUI startup or quit behavior changes.
+description: 'Contract for the `msb`-tagged harness smoke tests that start every registered harness to its TUI in a real microsandbox VM (readiness by alternate-screen marker, a startup-line marker, or a settled wait; optional seeded home files, via the isolated home or the launcher config''s `home:` manifest), the per-harness isolated home tree with a shared microsandbox image cache, the parallel subtests sized to the host''s free memory and the bounded image prebuild, the smaller per-VM memory cap, the reusable-root escape hatch, and the isolation that keeps them off the developer''s existing agents-sandbox state.'
+read_if: 'Adding or changing the harness smoke tests, the `msb` build tag, the `test-msb*` targets, `AGENTS_SANDBOX_MSB_*` or `AGENTS_SANDBOX_SMOKE_ROOT`, the harness quit-press table, the readiness signals, ceilings or timeout factor, the pty session (`Session.Write`/`TapUntilMarker`/`QuitUntilMarker`), the per-harness home split or how the harnesses'' concurrency is bounded, or when a harness''s TUI startup or quit behavior changes.'
 ---
 
 # Harness smoke tests

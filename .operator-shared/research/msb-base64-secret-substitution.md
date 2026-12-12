@@ -1,6 +1,6 @@
 ---
-description: Verification against the microsandbox runtime source, model types, SDK, changelog and docs of whether the secret-substitution proxy can substitute a placeholder that appears base64-encoded in an Authorization Basic header. Verdict is yes, since the v0.4.4-v0.4.6 release window; issue #999's base64 premise is incorrect.
-read_if: Answering whether base64/Basic-auth placeholders substitute, working issue #999 (docker login / registry auth from a startup hook), reviewing the "base64 wrapping defeats substitution" claim, or considering a substitution-aware Basic-auth path.
+description: 'Verification against the microsandbox runtime source, model types, SDK, changelog and docs of whether the secret-substitution proxy can substitute a placeholder that appears base64-encoded in an Authorization Basic header. Verdict is yes, since the v0.4.4-v0.4.6 release window; issue #999''s base64 premise is incorrect.'
+read_if: 'Answering whether base64/Basic-auth placeholders substitute, working issue #999 (docker login / registry auth from a startup hook), reviewing the "base64 wrapping defeats substitution" claim, or considering a substitution-aware Basic-auth path.'
 ---
 
 # Base64-encoded secret placeholder substitution in microsandbox

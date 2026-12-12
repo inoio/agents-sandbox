@@ -73,6 +73,25 @@ check_frontmatter() {
   done < <(find "$BRAIN/index" "$BRAIN/specs" -name '*.md' -type f | sort)
 }
 
+check_frontmatter_yaml() { # an unquoted plain scalar must not contain ": " or " #"
+  local file rel key line
+  while IFS= read -r file; do
+    rel="$(relative "$file")"
+    while IFS= read -r line; do
+      key="${line%%:*}"
+      line="${line#*: }"
+      case "$line" in
+        '' | \"* | \'*) continue ;; # empty, quoted, or a folded/multi-line value
+      esac
+      case "$line" in
+        *': '*) report "$rel: unquoted ':' in $key" ;;
+        *' #'*) report "$rel: unquoted '#' in $key" ;;
+      esac
+    done < <(awk 'NR == 1 && $0 != "---" { exit } NR > 1 && $0 == "---" { exit }
+      /^(description|read_if): / { print }' "$file")
+  done < <(find "$BRAIN" -name '*.md' -type f | sort)
+}
+
 check_links() {
   local file rel target resolved
   while IFS= read -r file; do
@@ -164,34 +183,25 @@ check_catalog_entry_budget() {
   }
   # A field is its own label line plus every line indented deeper than it, so a
   # wrapped value is measured in full; a line at the field's own depth ends it.
-  # Only the label line's indentation is dropped, never the value's own text.
+  # The label is followed by any run of spaces and tabs (or by the line end, the
+  # value starting on the next line); only that label is stripped from the value.
   for index in "${!lines[@]}"; do
     line="${lines[index]}"
     field_indentation="${line%%[![:space:]]*}"
     value="$(strip_indent "$line")"
     case "$value" in
-      '- Description: '*)
+      '- Description:'*)
         key=Description
-        value="${value#'- Description: '}"
         max="$MAX_DESCRIPTION_BYTES"
         ;;
-      '- Description:')
-        key=Description
-        value=''
-        max="$MAX_DESCRIPTION_BYTES"
-        ;;
-      '- Read If: '*)
+      '- Read If:'*)
         key='Read If'
-        value="${value#'- Read If: '}"
-        max="$MAX_READ_IF_BYTES"
-        ;;
-      '- Read If:')
-        key='Read If'
-        value=''
         max="$MAX_READ_IF_BYTES"
         ;;
       *) continue ;;
     esac
+    value="${value#"- $key:"}"
+    value="${value#"${value%%[![:space:]]*}"}"
     next=$((index + 1))
     while [[ "$next" -lt "${#lines[@]}" ]]; do
       line="${lines[next]}"
@@ -213,6 +223,7 @@ if [[ ! -d "$BRAIN" ]]; then
   report "$BRAIN: no such directory"
 else
   check_frontmatter
+  check_frontmatter_yaml
   check_links
   check_catalog
   check_plan_citations

@@ -1,6 +1,6 @@
 ---
-description: Contract for the auxiliary GitHub workflows that never gate a release: `codeql.yml` scanning, `fuzz.yml` target discovery and budgets, and `backport-audit.yml`'s missing-backport detection.
-read_if: Changing `.github/workflows/codeql.yml`/`fuzz.yml`/`backport-audit.yml`, the CodeQL languages/path filter/default-setup state, the `make fuzz` target or its knobs, or `scripts/backport-audit.sh`/`scripts/open-backport-pr.sh` and the `[Tracker] Missing backports` issue.
+description: 'Contract for the auxiliary GitHub workflows that never gate a release: `codeql.yml` scanning, `fuzz.yml` target discovery and budgets, and `backport-audit.yml`''s missing-backport detection.'
+read_if: 'Changing `.github/workflows/codeql.yml`/`fuzz.yml`/`backport-audit.yml`, the CodeQL languages/path filter/default-setup state, the `make fuzz` target or its knobs, or `scripts/backport-audit.sh`/`scripts/open-backport-pr.sh` and the `[Tracker] Missing backports` issue.'
 ---
 
 # Auxiliary workflows

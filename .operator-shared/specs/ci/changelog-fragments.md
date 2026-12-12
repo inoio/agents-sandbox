@@ -1,6 +1,6 @@
 ---
-description: Contract for per-PR changelog fragments in `changelog.d/`: the `<slug>.<type>.md` name, one-bullet content, `held/`, deterministic assembly at release, and the required shape/presence/slug check.
-read_if: Authoring a changelog fragment, changing `ci/check-changelog.sh` or the `changelog` job, deciding a fragment's type/slug/ordinal, assembling a release's changelog, or diagnosing a missing, duplicated, or misnamed fragment.
+description: 'Contract for per-PR changelog fragments in `changelog.d/`: the `<slug>.<type>.md` name, one-bullet content, `held/`, deterministic assembly at release, and the required shape/presence/slug check.'
+read_if: 'Authoring a changelog fragment, changing `ci/check-changelog.sh` or the `changelog` job, deciding a fragment''s type/slug/ordinal, assembling a release''s changelog, or diagnosing a missing, duplicated, or misnamed fragment.'
 ---
 
 # Changelog fragment contract

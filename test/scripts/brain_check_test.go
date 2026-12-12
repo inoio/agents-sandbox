@@ -3,6 +3,7 @@ package scripts
 import (
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 )
@@ -48,6 +49,66 @@ description: Demo contract.
 
 		assertStatus(t, result, 1)
 		assertContains(t, "output", brainCheckOutput(result), "index/index.md: missing description")
+	})
+
+	t.Run("multiline description under the key is accepted", func(t *testing.T) {
+		t.Parallel()
+		root := newBrainCheckBrain(t, "frontmatter-folded")
+		writeDoc(
+			t,
+			filepath.Join(root, ".operator-shared", "specs", "demo", "contract.md"),
+			"---\ndescription: Demo contract that wraps\n  onto a second line.\nread_if: Working on the demo.\n---\n\n# Demo\n",
+		)
+
+		result := runBrainCheck(t, root)
+
+		assertStatus(t, result, 0)
+		assertContains(t, "output", brainCheckOutput(result), "brain-check: ok")
+	})
+
+	t.Run("unquoted colon in frontmatter fails", func(t *testing.T) {
+		t.Parallel()
+		root := newBrainCheckBrain(t, "frontmatter-colon")
+		writeDoc(
+			t,
+			filepath.Join(root, ".operator-shared", "specs", "demo", "contract.md"),
+			"---\ndescription: Contract for a private home: no user-facing cli.\nread_if: Working on the demo.\n---\n\n# Demo\n",
+		)
+
+		result := runBrainCheck(t, root)
+
+		assertStatus(t, result, 1)
+		assertContains(t, "output", brainCheckOutput(result), "specs/demo/contract.md: unquoted ':' in description")
+	})
+
+	t.Run("unquoted hash in frontmatter fails", func(t *testing.T) {
+		t.Parallel()
+		root := newBrainCheckBrain(t, "frontmatter-hash")
+		writeDoc(
+			t,
+			filepath.Join(root, ".operator-shared", "specs", "demo", "contract.md"),
+			"---\ndescription: Splitting project identity (issue #144).\nread_if: Working on the demo.\n---\n\n# Demo\n",
+		)
+
+		result := runBrainCheck(t, root)
+
+		assertStatus(t, result, 1)
+		assertContains(t, "output", brainCheckOutput(result), "specs/demo/contract.md: unquoted '#' in description")
+	})
+
+	t.Run("quoted frontmatter with colon and hash passes", func(t *testing.T) {
+		t.Parallel()
+		root := newBrainCheckBrain(t, "frontmatter-quoted")
+		writeDoc(
+			t,
+			filepath.Join(root, ".operator-shared", "specs", "demo", "contract.md"),
+			"---\ndescription: 'Contract for a private home: splitting identity (issue #144).'\nread_if: Working on the demo.\n---\n\n# Demo\n",
+		)
+
+		result := runBrainCheck(t, root)
+
+		assertStatus(t, result, 0)
+		assertContains(t, "output", brainCheckOutput(result), "brain-check: ok")
 	})
 
 	t.Run("broken link fails", func(t *testing.T) {
@@ -199,6 +260,40 @@ description: Demo contract.
 		assertContains(t, "output", brainCheckOutput(result), "injected-surface budget")
 	})
 
+	for _, injected := range []struct {
+		name  string
+		path  string
+		limit int
+	}{
+		{name: "index", path: filepath.Join("index", "index.md"), limit: 3000},
+		{name: "operator", path: "operator.md", limit: 2400},
+	} {
+		t.Run(injected.name+" at its injected-surface budget passes", func(t *testing.T) {
+			t.Parallel()
+			root := newBrainCheckBrain(t, injected.name+"-budget-at-limit")
+			writeDoc(t, filepath.Join(root, ".operator-shared", injected.path),
+				brainCheckPaddedDoc(t, brainCheckDoc(t, root, injected.path), injected.limit))
+
+			result := runBrainCheck(t, root)
+
+			assertStatus(t, result, 0)
+			assertContains(t, "output", brainCheckOutput(result), "brain-check: ok")
+		})
+
+		t.Run(injected.name+" over its injected-surface budget fails", func(t *testing.T) {
+			t.Parallel()
+			root := newBrainCheckBrain(t, injected.name+"-budget-over")
+			writeDoc(t, filepath.Join(root, ".operator-shared", injected.path),
+				brainCheckPaddedDoc(t, brainCheckDoc(t, root, injected.path), injected.limit+1))
+
+			result := runBrainCheck(t, root)
+
+			assertStatus(t, result, 1)
+			assertContains(t, "output", brainCheckOutput(result), injected.path+": "+itoa(injected.limit+1)+" bytes")
+			assertContains(t, "output", brainCheckOutput(result), "injected-surface budget")
+		})
+	}
+
 	t.Run("catalog description over the per-entry limit fails", func(t *testing.T) {
 		t.Parallel()
 		root := newBrainCheckBrain(t, "description-budget")
@@ -227,6 +322,36 @@ description: Demo contract.
 
 		assertStatus(t, result, 1)
 		assertContains(t, "output", brainCheckOutput(result), "Read If is 321 bytes")
+	})
+
+	t.Run("catalog field with a tab after the label is measured like a space", func(t *testing.T) {
+		t.Parallel()
+		root := newBrainCheckBrain(t, "description-tab")
+		brainCheckAppendFile(
+			t,
+			filepath.Join(root, ".operator-shared", "catalog.md"),
+			"- `guides/demo.md`\n  - Description:\t"+strings.Repeat("x", 201)+"\n  - Read If:\tFollowing the demo.\n",
+		)
+
+		result := runBrainCheck(t, root)
+
+		assertStatus(t, result, 1)
+		assertContains(t, "output", brainCheckOutput(result), "Description is 201 bytes")
+	})
+
+	t.Run("catalog field with a tab under the limit passes", func(t *testing.T) {
+		t.Parallel()
+		root := newBrainCheckBrain(t, "description-tab-short")
+		brainCheckAppendFile(
+			t,
+			filepath.Join(root, ".operator-shared", "catalog.md"),
+			"- `guides/demo.md`\n  - Description:\t"+strings.Repeat("x", 200)+"\n  - Read If:\tFollowing the demo.\n",
+		)
+
+		result := runBrainCheck(t, root)
+
+		assertStatus(t, result, 0)
+		assertContains(t, "output", brainCheckOutput(result), "brain-check: ok")
 	})
 
 	t.Run("embedded catalog label is measured once in full", func(t *testing.T) {
@@ -438,6 +563,32 @@ func brainCheckCatalog() string {
 		"- `plans/demo-plan.md`\n" +
 		"  - Description: Demo plan.\n" +
 		"  - Read If: Executing the demo plan.\n"
+}
+
+// brainCheckDoc reads one file of a brain fixture.
+func brainCheckDoc(tb testing.TB, root, name string) string {
+	tb.Helper()
+	data, err := os.ReadFile(filepath.Join(root, ".operator-shared", name))
+	if err != nil {
+		tb.Fatalf("read %s: %v", name, err)
+	}
+	return string(data)
+}
+
+// brainCheckPaddedDoc grows doc to exactly size bytes by appending a padding
+// line to its body, so its frontmatter stays the fixture's valid one.
+func brainCheckPaddedDoc(tb testing.TB, doc string, size int) string {
+	tb.Helper()
+	padding := size - len(doc)
+	if padding < 0 {
+		tb.Fatalf("fixture is %d bytes, already over the %d-byte target", len(doc), size)
+	}
+	return doc + strings.Repeat("x", padding)
+}
+
+// itoa formats a byte count the way the checker reports it.
+func itoa(n int) string {
+	return strconv.Itoa(n)
 }
 
 // brainCheckAppendFile appends content to path, creating it when needed.

@@ -1,6 +1,6 @@
 ---
-description: Contract for where a bare checkout's project config (`.agents-sandbox`) is read from: the bare root next to `.git`, selected by `core.bare`, with every project accessor routed through one base-dir resolver. Non-bare and non-repo behavior is unchanged; a bare checkout's worktree-level `.agents-sandbox` is ignored with a warning; the bare-worktrees recipe is marked beta.
-read_if: The bare-layout project-config root, the `core.bare` discriminator, the project config base-dir resolver, or the bare-worktrees recipe/Beta marking.
+description: 'Contract for where a bare checkout''s project config (`.agents-sandbox`) is read from: the bare root next to `.git`, selected by `core.bare`, with every project accessor routed through one base-dir resolver. Non-bare and non-repo behavior is unchanged; a bare checkout''s worktree-level `.agents-sandbox` is ignored with a warning; the bare-worktrees recipe is marked beta.'
+read_if: 'The bare-layout project-config root, the `core.bare` discriminator, the project config base-dir resolver, or the bare-worktrees recipe/Beta marking.'
 ---
 
 # Bare checkout project config root

@@ -1,6 +1,6 @@
 ---
-description: Learn-mode journey suite v1: UC1, UC4 and the `config learn` replay, the exposed-login-key and env-route journeys, assertion granularity, and the attribution journey.
-read_if: Working on a learn-mode journey (UC1, UC4, the `config learn` replay, `learn-exposed-login-key`, `learn-login-key-env-route`, the attribution journey), or a secret/write-back assertion in the automated tier.
+description: 'Learn-mode journey suite v1: UC1, UC4 and the `config learn` replay, the exposed-login-key and env-route journeys, assertion granularity, and the attribution journey.'
+read_if: 'Working on a learn-mode journey (UC1, UC4, the `config learn` replay, `learn-exposed-login-key`, `learn-login-key-env-route`, the attribution journey), or a secret/write-back assertion in the automated tier.'
 ---
 
 # Harness journeys (msb) — learn mode

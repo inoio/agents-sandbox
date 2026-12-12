@@ -1,6 +1,6 @@
 ---
-description: Contract for the prefix-free artifact naming strategy: sandboxes, home volumes and microsandbox image references drop the `agents-sandbox-`/`agents-sandbox/runner-` prefix while Docker images keep it, new artifacts follow the new scheme and existing ones stay discoverable (write-new, read-both), and artifact discovery relies on the private runtime home plus labels rather than a name prefix.
-read_if: Changing `internal/sandbox/naming`, the VM/home-volume/runner-image name or reference constructors or parsers, artifact discovery (list/remove/prune/reference scans), the sandbox or volume labels, the Docker-vs-msb image reference split (`ImageInfo`), or diagnosing a legacy artifact that stopped being found, reimported, or rebuilt after the naming change.
+description: 'Contract for the prefix-free artifact naming strategy: sandboxes, home volumes and microsandbox image references drop the `agents-sandbox-`/`agents-sandbox/runner-` prefix while Docker images keep it, new artifacts follow the new scheme and existing ones stay discoverable (write-new, read-both), and artifact discovery relies on the private runtime home plus labels rather than a name prefix.'
+read_if: 'Changing `internal/sandbox/naming`, the VM/home-volume/runner-image name or reference constructors or parsers, artifact discovery (list/remove/prune/reference scans), the sandbox or volume labels, the Docker-vs-msb image reference split (`ImageInfo`), or diagnosing a legacy artifact that stopped being found, reimported, or rebuilt after the naming change.'
 ---
 
 # Prefix-free artifact naming

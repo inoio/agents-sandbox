@@ -1,6 +1,6 @@
 ---
-description: Per-harness adapter facts and per-journey contracts for the msb-tagged harness journeys: each harness's stub route, readiness, write tool and resume, and every journey area.
-read_if: Adding or changing a harness adapter, a per-journey section (`core-session`, `harness-login`, `mcp-oauth-login`, `home-hook`, `agent-config-merge`, `serve-only`, `worktree-session`, `docker-in-sandbox`, `notify`), or the production-closure test.
+description: 'Per-harness adapter facts and per-journey contracts for the msb-tagged harness journeys: each harness''s stub route, readiness, write tool and resume, and every journey area.'
+read_if: 'Adding or changing a harness adapter, a per-journey section (`core-session`, `harness-login`, `mcp-oauth-login`, `home-hook`, `agent-config-merge`, `serve-only`, `worktree-session`, `docker-in-sandbox`, `notify`), or the production-closure test.'
 ---
 
 # Harness journeys (msb) — harnesses and journey areas

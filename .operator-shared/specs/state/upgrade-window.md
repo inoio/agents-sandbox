@@ -1,6 +1,6 @@
 ---
-description: Contract for how long a released minor's persisted state stays directly upgradable (the current minor plus the two preceding minors, N-2) and the rule for retiring a state migration: eligibility arithmetic, convenience-only versus destructive loss, the register of retired and retained migrations.
-read_if: Deciding whether a state migration can be deleted; changing the `upgrade.json`/`updater.yaml` folds; planning the #144 adoption retirement (#827) or P0-2; or diagnosing an unsupported direct upgrade.
+description: 'Contract for how long a released minor''s persisted state stays directly upgradable (the current minor plus the two preceding minors, N-2) and the rule for retiring a state migration: eligibility arithmetic, convenience-only versus destructive loss, the register of retired and retained migrations.'
+read_if: 'Deciding whether a state migration can be deleted; changing the `upgrade.json`/`updater.yaml` folds; planning the #144 adoption retirement (#827) or P0-2; or diagnosing an unsupported direct upgrade.'
 ---
 
 # Upgrade window

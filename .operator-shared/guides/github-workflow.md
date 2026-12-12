@@ -1,6 +1,6 @@
 ---
-description: The GitHub workflow for this repo - the `gh` issue conventions and triage label vocabulary, and the PR mechanics: landing through the merge queue (also a stack of PRs, bottom-up), native stacks, and the `GITHUB_TOKEN` bot-PR approval.
-read_if: Creating, reading, labeling, or closing a GitHub issue; resolving the label vocabulary the `maintain` skill uses; opening, merging, or troubleshooting a PR; enqueueing one into the merge queue or landing stacked PRs; a bot PR that reports no checks; or naming a `changelog.d/` fragment before the PR number is known.
+description: 'The GitHub workflow for this repo - the `gh` issue conventions and triage label vocabulary, and the PR mechanics: landing through the merge queue (also a stack of PRs, bottom-up), native stacks, and the `GITHUB_TOKEN` bot-PR approval.'
+read_if: 'Creating, reading, labeling, or closing a GitHub issue; resolving the label vocabulary the `maintain` skill uses; opening, merging, or troubleshooting a PR; enqueueing one into the merge queue or landing stacked PRs; a bot PR that reports no checks; or naming a `changelog.d/` fragment before the PR number is known.'
 ---
 
 # GitHub workflow

@@ -1,6 +1,6 @@
 ---
-description: Contract making the user-facing `--dry-run` a true make-no-changes preview of a run/shell: it inspects the existing runner image and home volume and reports would-build/would-reuse, but on the preview path performs no image build, volume creation, prefill, state write, VM start, attach, or network request. Complies with issue #228; `--dry-run-vm` remains the KVM-less "prepare everything, skip the VM" flag.
-read_if: Changing `--dry-run`/`--dry-run-vm` behavior, the `options.Mode`/`runoptions.ResolveMode` boundary, the run/shell preview, `image.EnsureImageWithClient`'s build decision, or the `agentLatestVersion` test seam.
+description: 'Contract making the user-facing `--dry-run` a true make-no-changes preview of a run/shell: it inspects the existing runner image and home volume and reports would-build/would-reuse, but on the preview path performs no image build, volume creation, prefill, state write, VM start, attach, or network request. Complies with issue #228; `--dry-run-vm` remains the KVM-less "prepare everything, skip the VM" flag.'
+read_if: 'Changing `--dry-run`/`--dry-run-vm` behavior, the `options.Mode`/`runoptions.ResolveMode` boundary, the run/shell preview, `image.EnsureImageWithClient`''s build decision, or the `agentLatestVersion` test seam.'
 ---
 
 # `--dry-run` preview

@@ -1,6 +1,6 @@
 ---
-description: Mutation testing for Go in this repo - how to close gomutants survivors (the recurring mutant types and their kills, the equivalent-mutant traps, the record-with-a-reason fallback), and the multi-turn sweep runbook for the #268 survivor tracker.
-read_if: Evaluating or changing a Go mutation-testing tool or the `make mutation` target; triaging LIVED mutants from a sweep (strengthen a test, delete redundant production code, or record a `// gomutants:disable` reason); picking a `SINCE` scope for a branch/PR sweep; or coordinating a #268 survivor-reduction pass.
+description: 'Mutation testing for Go in this repo - how to close gomutants survivors (the recurring mutant types and their kills, the equivalent-mutant traps, the record-with-a-reason fallback), and the multi-turn sweep runbook for the #268 survivor tracker.'
+read_if: 'Evaluating or changing a Go mutation-testing tool or the `make mutation` target; triaging LIVED mutants from a sweep (strengthen a test, delete redundant production code, or record a `// gomutants:disable` reason); picking a `SINCE` scope for a branch/PR sweep; or coordinating a #268 survivor-reduction pass.'
 ---
 
 # Mutation testing for Go

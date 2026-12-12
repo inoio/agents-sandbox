@@ -1,6 +1,6 @@
 ---
-description: Contract for `.github/workflows/ci.yml`: the required check set, the `changes` gate and its fail-closed base resolution, the `integration` build, release parity, the merge queue, and job invariants.
-read_if: Changing `ci.yml`'s triggers, job conditions, required checks, the `changes` gate or `ci/event-base.sh`/`ci/classify-changes.sh`, the integration build or its cache, the merge queue, or `ci/check-ci-guards.sh` and the invariants it pins.
+description: 'Contract for `.github/workflows/ci.yml`: the required check set, the `changes` gate and its fail-closed base resolution, the `integration` build, release parity, the merge queue, and job invariants.'
+read_if: 'Changing `ci.yml`''s triggers, job conditions, required checks, the `changes` gate or `ci/event-base.sh`/`ci/classify-changes.sh`, the integration build or its cache, the merge queue, or `ci/check-ci-guards.sh` and the invariants it pins.'
 ---
 
 # CI pipeline

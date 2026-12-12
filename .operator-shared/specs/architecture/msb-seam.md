@@ -1,6 +1,6 @@
 ---
-description: Contract for the `internal/sandbox/msb` seam - it is the launcher's port over the microsandbox SDK, not an SDK mirror; provider-owned role interfaces composed into preserved composites, launcher-owned option/value types on the way in and out, the consumer narrowing rule, the mock strategy, and the upstream-sync guards.
-read_if: Changing `internal/sandbox/msb` interfaces, its roles/composites, the mock, or how a consumer package depends on it; working on issue #196 (narrowing the adapter) or its follow-ups (#22); or deciding whether a new consumer should accept a role or the composite.
+description: 'Contract for the `internal/sandbox/msb` seam - it is the launcher''s port over the microsandbox SDK, not an SDK mirror; provider-owned role interfaces composed into preserved composites, launcher-owned option/value types on the way in and out, the consumer narrowing rule, the mock strategy, and the upstream-sync guards.'
+read_if: 'Changing `internal/sandbox/msb` interfaces, its roles/composites, the mock, or how a consumer package depends on it; working on issue #196 (narrowing the adapter) or its follow-ups (#22); or deciding whether a new consumer should accept a role or the composite.'
 ---
 
 # The msb seam

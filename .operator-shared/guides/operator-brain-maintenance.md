@@ -71,10 +71,14 @@ The catalog is a map, not a second copy of the docs.
 `make brain-check` (`scripts/brain-check.sh`) enforces the structural rules above: a non-empty `description`/`read_if`
 on every index and spec, resolving relative links, catalog coverage of spec subsystems/guides/plans and existence of
 every catalogued path, no plan citation from a spec, no "Implementing…" Read If prefix, and no shared reference into
-the private partition. It also enforces the **injected-surface budget**: `catalog.md` ≤ 22000 bytes,
+the private partition. Frontmatter is YAML, so an unquoted `description`/`read_if` that carries a `: ` or a ` #` is
+rejected: a YAML reader takes the colon as a new key or the `#` as a comment, silently cutting the value (a folded
+multi-line value that starts on an indented continuation line is fine, a single-quoted one always is). It also
+enforces the **injected-surface budget**: `catalog.md` ≤ 22000 bytes,
 `index/index.md` ≤ 3000, `operator.md` ≤ 2400, and ≤ 200 / ≤ 320 bytes for each catalog Description / Read If. A
-field's size is measured from its own label (at any indentation) through every line indented deeper than it, so a
-wrapped value is charged in full: the joining space counts and the continuation's indentation does not. A
+field's size is measured from its own label (at any indentation, followed by any run of spaces or tabs) through
+every line indented deeper than it, so a wrapped value is charged in full: the joining space counts and the
+continuation's indentation does not. A
 structural check proves consistency, not accuracy, but the budget is a hard per-session cost, so it is paid on every
 session and subagent and belongs in the gate. `make brain-check-test` exercises each rule against fixtures.
 
