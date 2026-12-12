@@ -119,8 +119,9 @@ the launcher; no harness currently needs it, but it stays for one that does. Two
 
 Once the image prebuild has run, the harness's UI comes up about 14s after launch, so the settled fallback is 25s. A
 harness whose startup is much slower raises the ceiling with `Spec.ReadyTimeout()`: `hermes` carries a whole Python/Node tool
-store, so its spec sets `heavyweightReadyTimeout` (120s). The override bounds either wait (marker or settle), not a
-sleep — hermes' banner marker ends its wait as soon as the CLI is up. An alternate-screen harness is bounded by the TUI
+store and `oh-my-pi` a Bun runtime that extracts its native modules on first start, so both specs set
+`heavyweightReadyTimeout` (120s). The override bounds either wait (marker or settle), not a sleep — a banner or
+status-line marker ends the wait as soon as the CLI is up. An alternate-screen harness is bounded by the TUI
 marker wait (180s) instead.
 
 `AGENTS_SANDBOX_MSB_TIMEOUT_FACTOR` (a positive float, unset = 1) multiplies every readiness ceiling
