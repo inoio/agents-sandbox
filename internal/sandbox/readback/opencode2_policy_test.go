@@ -441,6 +441,15 @@ func TestOpencode2V1V2PairsAreAmbiguous(t *testing.T) {
 	})
 	require.Empty(t, single.Refusals)
 
+	agentPair := Transfer(TransferRequest{
+		Path:    "opencode.jsonc",
+		Content: []byte(`{"agent":{"build":{"permission":{"bash":"allow"},"permissions":[]}}}`),
+		Agent:   "opencode2",
+	})
+	require.Equal(t, []TransferRefusalReason{ReasonAmbiguousDocument},
+		transferTestReasons(agentPair.Refusals))
+	require.Nil(t, agentPair.Content)
+
 	// A provider or model id that spells a pair member is not a pair: the scan
 	// only inspects the structural parents where both spellings are legal.
 	ids := Transfer(TransferRequest{
@@ -547,6 +556,11 @@ func TestOpencode2G4AndConsentRows(t *testing.T) {
 		require.Equal(t, "openai", consent.Provider, path)
 		require.Empty(t, consent.Host, path)
 		require.Empty(t, consent.EnvVar, path)
+
+		for _, value := range []string{"gpt-4o", "/model", ""} {
+			_, ok := policy.Consent(path, opencode2TestString(value))
+			require.False(t, ok, "%s %q", path, value)
+		}
 	}
 
 	websearchConsent, ok := policy.Consent([]string{"websearch", "provider"}, opencode2TestString("openrouter"))
@@ -557,6 +571,7 @@ func TestOpencode2G4AndConsentRows(t *testing.T) {
 
 	for _, node := range []*configdecode.TransferValue{
 		opencode2TestString("random"),
+		opencode2TestString(""),
 		opencode2TestBool(false),
 	} {
 		_, ok = policy.Consent([]string{"websearch", "provider"}, node)

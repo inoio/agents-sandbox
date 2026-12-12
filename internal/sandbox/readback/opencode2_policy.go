@@ -851,9 +851,10 @@ func (p *opencode2Policy) Consent(path []string, node *configdecode.TransferValu
 }
 
 // opencode2WebsearchConsent names the provider a websearch.provider value
-// selects. false and "random" name none.
+// selects. false, "random", and an empty string name none.
 func opencode2WebsearchConsent(node *configdecode.TransferValue) (Consent, bool) {
-	if node == nil || node.Kind != configdecode.TransferString || node.Scalar == "random" {
+	if node == nil || node.Kind != configdecode.TransferString ||
+		node.Scalar == "random" || node.Scalar == "" {
 		return Consent{}, false
 	}
 	return Consent{Kind: ConsentProvider, Provider: node.Scalar, Host: "", EnvVar: ""}, true
