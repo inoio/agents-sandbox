@@ -11,6 +11,237 @@ not here.
 
 ## [Unreleased]
 
+## [0.8.0] - 2026-12-12
+
+### Added
+
+- Opt-in mid-session memory auto-grow: with `memory-autogrow.enabled`, the launcher raises a running sandbox's live
+  memory limit in 5% steps when the guest nears its limit, up to 50% above the memory the run applied (rounded up to a
+  whole GiB) or an explicit `memory-autogrow.max`, capped at the VM's boot maximum, and offers to make a successful raise
+  permanent after the session. Off by default (#965).
+- The host's time zone, a UTF-8 locale, and the host git commit identity now default into every sandbox, so the guest's
+  `date`, text handling, and commits match the host. A value in a config `env` file still wins; a provisioned git config
+  disables the identity default.
+- The `network:` block configures an outbound egress proxy: `network.proxy.protocol` and `network.proxy.address` select
+  `http-connect`, `socks5`, or `socks4`, and `network.proxy.username` with `network.proxy.password-env` carry the
+  credentials (SOCKS4 takes none). `--proxy protocol://host:port` overrides the block for one run. The runtime dials the
+  proxy on the host, so the proxy address needs no `egress-allow` entry, and a change recreates the VM.
+- The `network:` block exposes microsandbox's TLS-interception controls: `network.intercept-tls` (`auto`, `on`, `off`)
+  selects interception, `network.tls-bypass` lists hosts that are not intercepted, and `network.disable-strict` turns off
+  the runtime's strict-hostname mode so a bypassed-and-allowlisted host is reachable. All three are creation-only and part
+  of the network fingerprint. A new recipe shows how to make an in-VM `docker build` or `docker run` container trust the
+  interception CA.
+- Learn mode is experimental and off by default. Enable it with `AGENTS_SANDBOX_EXPERIMENTAL_LEARN_MODE=true` or
+  `experimental.learn-mode: true`. While it is off, `run --learn` (including `--dry-run --learn`) and `config learn`
+  refuse, naming the toggle, and no first-run learning menu is shown — a fresh run proceeds with defaults. `config harden`
+  is available without the toggle.
+- `config harden` audits your effective configuration and applies the risky parts without starting a sandbox: it moves a
+  static secret committed in the project scope to the per-slug user scope, narrows an over-broad network posture or secret
+  scope, drops a wildcard egress entry, fixes an overly broad `env.secret.yaml` mode, turns off host-config provisioning,
+  and moves a secret left inline in a managed agent config into `env.secret.yaml`. It is re-runnable, and writes nothing
+  non-interactively or under `--dry-run`.
+- `nested-virt` (`--nested-virt`, `AGENTS_SANDBOX_NESTED_VIRT`) enables guest KVM, so the project VM can run its own VMs.
+  It is applied at creation; enabling it on an existing VM takes effect at the next recreate, and turning it off on a VM
+  created with it triggers a recreation.
+- `max-lifetime` bounds a project VM's uptime since its last start (a positive whole number of seconds, for example
+  `"7d"`; unset is unlimited). It is applied at creation like `auto-stop-timeout`, so a change takes effect on the next
+  creation, and it caps a sandbox that is still busy, unlike the idle timeout.
+- `sandbox copy` (`cp`) transfers one file between the host and the current checkout's running project VM, in either
+  direction (`vm:` marks the guest operand).
+- `docker-ready-timeout` and `daemon-ready-timeout` (with `--docker-ready-timeout` / `--daemon-ready-timeout` and
+  `AGENTS_SANDBOX_DOCKER_READY_TIMEOUT` / `AGENTS_SANDBOX_DAEMON_READY_TIMEOUT`) override the readiness timeouts for the
+  in-VM Docker engine and the agent serve daemon, so a slow host such as a nested KVM guest can give a VM start a larger
+  budget. Defaults stay 30s and 60s; `0` uses the default and a negative value is rejected.
+- `notify.on-done-subagents-running` and `notify.on-done-commands-running` (both default false) let a done notification
+  fire while a subagent or a background command is still running, with the reason appended to the notification title
+  (#711).
+- Added experimental agent profiles: [Kimi Code CLI](https://github.com/MoonshotAI/kimi-code) (`kimi-code`),
+  [Qwen Code](https://github.com/QwenLM/qwen-code) (`qwen-code`), [Goose](https://github.com/aaif-goose/goose) (`goose`),
+  xAI's [Grok Build](https://x.ai/cli) (`grok-build`), and Mistral's
+  [Vibe](https://github.com/mistralai/mistral-vibe) (`mistral-vibe`). Each installs from its vendor's verified release or
+  registry, merges a `config*` snippet, copies a credential-free host-config drop-in, and checks upgrades through the
+  agent's release channel.
+- After a `claude-code` or `codex` session, agents-sandbox prints the host command that continues it inside the sandbox,
+  with the run's launcher flags, since the agents' own resume commands only work inside the VM (#1131).
+
+### Changed
+
+- `claude-code`, `codex`, and `pi` are now tested agents and no longer print the experimental notice (#783).
+- Upgraded the microsandbox runtime and Go SDK to 0.8.5, which refreshes host DNS after a network change, fixes
+  executing a binary from the `/workspace` bind mount, prevents exec stalls during continuous output, opens the guest
+  `/dev/kvm` to non-root users, and ends a stopped sandbox's metrics stream cleanly. A downgrade to 0.8.4 or earlier is
+  refused once a secret has been written after the upgrade (#1111).
+- The microsandbox SDK is now v0.8 and the sandbox/volume adapter uses its unified resource API. The launcher-owned seam
+  and live-VM read-back are unchanged (#906).
+- Literal secrets are staged into a host secret store. The launcher uses the owner-private file backend under its
+  microsandbox home, so headless hosts and containers work, and `MSB_SECRET_STORE=keyring` opts into the OS keyring
+  (#1111).
+- Settings an agent saves in its own main config — a model chosen with `/model`, folder trust, a telemetry answer — now
+  survive the next run and a second attach. The launcher resets only the keys it writes from your snippets or the drop-in
+  copy and leaves the agent's other keys alone.
+- Codex no longer warns about embedded mode or asks whether to trust `/workspace`. The launcher defaults (update check
+  off, full-access sandbox, trusted `/workspace`) live in `/etc/codex/config.toml`, codex's lowest config layer, so your
+  codex config, a repository's `.codex/` config, and a `default_permissions` profile can override them. Codex must be
+  0.156.0 or later.
+- The `claude-code` and `codex` drop-in now also copies the agent's instructions and skills (`CLAUDE.md`, `commands/`,
+  `agents/`, `skills/`; `AGENTS.md`, `AGENTS.override.md`, `skills/`).
+- An image change no longer asks what to do with the home volume: `home-volume.on-image-change` answers it (`keep` by
+  default; also `migrate` or `reset`), and `ask` brings the dialog back.
+- A custom base that provides only a POSIX shell now works: `run`, `shell`, and the volume-edit session start the `dev`
+  user's login shell from `/etc/passwd` instead of a hardcoded `/bin/bash`, and the resolved shell is remembered per
+  runner-image digest. The login-shell check runs in a separate sandbox with no volume mounted, so a login profile
+  cannot modify the volume before the session (#263).
+- A custom base no longer needs `cp`, `mv`, `find`, `pkill`, `env`, or `git`: fresh home volumes are prefilled with
+  `tar`, agent state is renamed through the sandbox filesystem, and `--worktree --base` is validated on the host,
+  including upstream, reflog, and detached selectors. A custom base still needs `tar` (#1009).
+- Live CPU and memory changes to a reused project VM are now confirmed against the guest, reporting whether the change
+  applied, was refused, or did not converge instead of assuming it took effect (#917).
+- Startup auto-prune and the one-time runtime notice now run behind the session and report after it closes (#215).
+- `build` now honors `image-cache-from`/`image-cache-to` (and `AGENTS_SANDBOX_IMAGE_CACHE_FROM`/`_TO`) the way `run`
+  does, so a runner-image prebuild can restore and export a BuildKit cache (#988).
+- The unknown-agent error lists only the advertised profiles, so the deprecated `opencode` (v1) profile is hidden from it
+  while staying selectable (#1042).
+- Removed the opencode2 pre-GA beta version comparison: a cached `0.0.0-beta-<build>` latest is re-resolved, and a
+  freshly fetched one is ignored until the next run, so upgrades from state recorded before opencode 2's GA still work
+  (#1042).
+- Supported upgrade paths are the current minor and the two preceding minors: at 0.8 that is 0.6, 0.7, and 0.8, so an
+  install on 0.5 or earlier must run 0.6 once before upgrading. The retired `upgrade.json` and `updater.yaml` state folds
+  are removed; with `upgrade.mode: auto` or `auto-exit`, run 0.6 first or switch to `notify` before a direct jump from
+  0.5 (#1047).
+- Removed the deprecated `--dind` flag, `dind` config key, and `AGENTS_SANDBOX_DIND` variable (use `--docker`, `docker`,
+  and `AGENTS_SANDBOX_DOCKER`), the `OPENCODE_SANDBOX_*` environment-variable prefix (use `AGENTS_SANDBOX_*`), `sandbox
+  list --names` (use `--quiet`/`-q`), the `prune --age`/`-a` alias (use `--older-than`), the `--rebuild` no-op on
+  `volume migrate`, `reset`, and `edit`, and the `runner-base-dind`/`# agents-sandbox:dind` spellings (use
+  `runner-base-docker` and `# agents-sandbox:docker`). A removed environment variable or config key now fails with a
+  migration error naming its replacement, and a removed flag fails as an unknown flag; `stop` and `kill` are exempt so a
+  running VM can still be stopped or killed (#1042).
+- The module advertises `go 1.27.0`, its true minimum, so a user on Go 1.27.0 with `GOTOOLCHAIN=local` can build without
+  fetching a patch toolchain.
+- Internal: release binaries now carry a Sigstore provenance attestation, verified with `gh attestation verify <binary>
+  -R inoio/agents-sandbox --signer-workflow inoio/agents-sandbox/.github/workflows/ci.yml`; the release build verifies
+  the module and pins Zig's glibc target to 2.28, the floor the bundled FFI library sets, and the `race` and `deadcode`
+  jobs now gate a release tag (#1079).
+- The first run in a checkout now presents the project config as new configuration to approve, instead of saying it
+  changed since a previous approval that never happened (#229).
+- `df` now explains that LOGICAL SIZE is apparent file length, not on-disk use, so sparse disks are not misread as disk
+  usage (#1141).
+- Internal: the launcher state schema advanced to 6 (the guest login-shell cache), so an older launcher refuses a 0.8
+  home and a downgrade to 0.7 is not supported (#263).
+
+### Deprecated
+
+- The `opencode` (v1) agent profile is deprecated in favour of `opencode2`. It stays selectable and prints a warning
+  naming `opencode2`; it is hidden from the advertised lists and is eligible for removal in 0.9.0. See
+  [Deprecations](https://inoio.github.io/agents-sandbox/deprecations.html).
+- The `allow_any_host_dangerous` secret field is deprecated and eligible for removal in 0.10.0. While it is set, a secret
+  with no `host`/`hosts` substitutes for every host; without it, a hostless secret is dropped with a warning. Declare the
+  hosts explicitly and remove the field. `agents-sandbox config harden` performs that rewrite where it can and reports a
+  secret it cannot rewrite (#1042).
+
+### Docs
+
+- The README, docs home page, and command reference now link to a new
+  [alternatives](https://inoio.github.io/agents-sandbox/alternatives.html) page that compares agents-sandbox with other
+  local agent sandboxes and runtimes (#96), and name the most-used agents with a link to the full list instead of
+  enumerating every profile.
+- The troubleshooting docs explain the `catalog ancestor ... permits path substitution` error — a group- or
+  other-writable ancestor of the launcher's private runtime home (`~/.local/share/agents-sandbox/msb`) — and how to fix
+  it (#716).
+- The troubleshooting docs explain intermittent `Request blocked by network policy.` errors for an allowed host whose DNS
+  answers rotate (such as GitHub Copilot on GitHub Enterprise), and the `BUN_CONFIG_DNS_TIME_TO_LIVE_SECONDS` workaround
+  for Bun-based agents such as opencode2.
+- Added two recipes: [Reuse Host Package Caches](https://inoio.github.io/agents-sandbox/recipes/host-package-caches.html)
+  mounts the host Maven, Gradle, and npm download directories into the sandbox so builds reuse what the host already
+  fetched, and [Reach Package
+  Registries](https://inoio.github.io/agents-sandbox/recipes/package-registries.html) allows the registry hosts under a
+  narrow network profile and authenticates to a private registry through the secret mechanism (#1094).
+
+### Fixed
+
+- Runner-image builds now trust the CA a TLS-intercepting environment publishes — the sandbox interception CA, or the
+  host CA bundle a sandbox ships — in the tool stages, and the new `build-ca-certificates` config key adds your own CA
+  files. `build` and `make test-msb` no longer fail with self-signed certificate errors. The installed trust store and
+  CA-only env never reach the final image, and a project Dockerfile cannot pull a reserved tool stage into a project stage
+  or build its final stage on one. A configured CA path must resolve outside the host directory bound at `/workspace`
+  (#1005).
+- Enabling nested virtualization on an existing VM now recreates it through the usual recreate prompt instead of taking
+  effect only on a later manual recreate, and the launcher opens the guest KVM device to the sandbox user on every
+  nested-virt boot (#921).
+- Runner-image builds for the `opencode` (v1) profile resolve the newest opencode **1.x** release again. Upstream now
+  publishes opencode 2.x from the same repository, so following the latest release handed the v1 installer a 2.x version
+  it refuses.
+- Cold starts provision faster: config files sharing a permission mode are chmodded with one exec per mode instead of one
+  per file, and an unchanged runner image reuses the recorded agent version instead of re-running the agent's version
+  command on every boot (#984).
+- With `provision-host-config: true`, the drop-in copy no longer copies opencode's `service.json` — the password of an
+  `opencode serve --service` on the host — into the VM. Every run removes `~/.config/opencode/service.json` from the VM
+  home unless a `home:` entry or the config-dir mirror provides it (#992).
+- Agent config snippets now keep the order of JSON object members in the VM. opencode reads a `permission` object's
+  members as rules where the last match wins, so the previous key-sorted output could turn a deny rule into an allow
+  (#1032).
+- `--network` no longer clears the config-file-only network lists: the flag overrides only `network.profile`, so
+  `network.egress-allow`, `network.egress-deny`, and `network.tls-bypass` survive it instead of being silently dropped.
+- An exported `MSB_PATH` or `MSB_LIBKRUNFW_PATH`, set for a standalone `msb`, no longer makes the launcher boot VMs with
+  that runtime instead of its own pinned one (#1035).
+- The launcher picks the sandbox guest address pool from a range that avoids the host's own interface addresses, so a
+  guest can no longer take a host address and refuse a connection to a host service locally (#1061).
+- `--notify` and `AGENTS_SANDBOX_NOTIFY` now deliver notifications when no `notify:` key is configured: `on-input`,
+  `on-done`, and `on-error` default to on in that case too instead of leaving every notification dropped.
+- A done notification for an `opencode2` session no longer fires while a subagent or a background command it spawned is
+  still running, and notification titles now share the `agents-sandbox:` prefix and name the session as
+  `in session '<title>'` for both opencode versions (#711).
+- git works inside the sandbox on a checkout whose worktrees record relative paths, as the bare-worktrees recipe sets up:
+  the default runner image installs git from trixie-backports, because trixie's git 2.47 refused such a repository with
+  `unknown repository extension found: relativeworktrees` (#1066).
+- A transient agent-daemon 503 while it is still loading no longer fails `agents-sandbox run --worktree` (#1071).
+- Image builds forward the launcher's `HTTP_PROXY`/`HTTPS_PROXY`/`FTP_PROXY`/`NO_PROXY`/`ALL_PROXY` settings to the
+  engine as build args, so a build behind an HTTP proxy reaches its package mirrors (#1088).
+- `volume edit` asks you to confirm recording the replacement after a clean exit, so a login shell that exits 0 during
+  startup cannot silently replace the home volume or remove the source with `--rm`. `--yes` answers that confirmation,
+  and a non-dry-run edit refuses to start without an interactive terminal (#1046).
+- An `env.secret.yaml` that cannot be parsed now stops `run`, `shell`, and their `--dry-run` previews with an error
+  naming the file, before a legacy VM is replaced, instead of a warning that scrolled away (#1129).
+- The first run on a fresh install no longer announces a runner image cache refresh for a microsandbox update when
+  there is no runner image to refresh (#1130).
+- A `home:` `hook: startup` script runs through the interactive attach when the launcher's stdin and stdout are both
+  terminals, so it can prompt for a password or MFA again; without a terminal it still runs without input (#629).
+- The project config trust gate no longer re-asks about the whole `.agents-sandbox` layer when the checkout is reached
+  through a symlinked path: the projection and the read guard resolve symlinks the same way the checkout slug does, so an
+  approval survives a different path spelling (#715).
+- The trust warning for an unapproved project config names each file once; `config.yaml` was listed twice when it held
+  both launcher settings and a `home:` entry (#844).
+- A changed agent config for an agent that runs no server (such as codex, claude-code, or pi) no longer asks to "restart
+  the server" when another client is attached; the change is named in one line and is written for the agent's next start
+  (#850).
+- Physical host memory detection on macOS no longer limits sandbox VMs to 512 MiB regardless of the configured memory
+  allocation, and a host whose installed memory cannot be read no longer limits the VM to 0 MiB (#896, #904).
+- The memory-limit raise after an OOM is now offered in the session that hits it on runtimes that report no live
+  metrics: the offer falls back to the memory the run applied, and the post-attach offers build on the limits the run
+  applied, so a raise accepted while planning is not overwritten by the stale configured value (#830).
+- When the project VM is stopped, killed, or crashes during a session, agents-sandbox now says so and how to recover,
+  instead of reporting a closed agent connection (#901).
+- `stop`, `kill`, `build`, and the `volume` commands now act on the configured agent (the `agent` key or
+  `AGENTS_SANDBOX_AGENT`) when `--agent` is not passed, as `run` does, instead of always using opencode2 (#902).
+- A `prune` in which some backings could not be reclaimed is no longer presented as a clean, complete prune: the command
+  names each failed backing, notes a truncated listing, and carries the entries in `--format json` (#933).
+- A launcher upgraded across a microsandbox runtime line now refreshes the runner-image cache once on the next
+  sandbox-creating command, so locally built runner images resolve instead of failing a sandbox create with a Docker Hub
+  `registry error: Not authorized` (#966).
+- opencode2: the launcher now gives the server up to 15 seconds to load the working directory's config before the TUI
+  starts, so a prompt sent right after startup no longer runs on opencode's built-in default model
+  (`opencode/big-pickle`) instead of the configured one (#975).
+- The `pi` drop-in copy no longer copies credentials into the VM: it copies only the credential-free files in
+  `~/.pi/agent`, and `auth.json`, `models.json`, `mcp.json`, `mcp-auth.json`, and sessions stay on the host. Copies made
+  by earlier versions stay in an existing home volume until you delete them (#750).
+- An unpinned `goose` build no longer fails while GitHub's latest release lacks its Linux CLI archives: the version
+  resolves to the newest stable release that lists the Linux assets (#773), and the profile's update note no longer
+  claims a `goose update` command the installed release lacks.
+- Claude Code no longer asks whether you trust `/workspace` on its first start: agents-sandbox sets the trust in
+  `~/.claude.json` when it is missing and keeps an explicit value and the rest of that file.
+- The microsandbox SDK is updated to v0.7.16, which revalidates an allow rule's SNI DNS binding on reconnect. This fixes
+  intermittent `Request blocked by network policy.` errors when a client reuses a cached IP past the DNS answer's TTL,
+  notably Bun-based harnesses such as opencode2 (upstream superradcompany/microsandbox#2078, #717).
+
 ## [0.7.0] - 2026-11-14
 
 ### Added

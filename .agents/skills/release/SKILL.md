@@ -90,8 +90,9 @@ every `+` line is accounted for as one of the four classes above.
 ### 1. Curate the changelog
 
 Assemble `changelog.d/` into the changelog, then curate. Read every fragment in `changelog.d/` (the
-ignored `README.md` aside) together with the legacy `[Unreleased]` section of `CHANGELOG.md`, and turn
-them into the entries a reader wants. Read from the branch that will be tagged (step 7): `main` for a
+ignored `README.md` aside; a feature held from this release lives in `changelog.d/held/` and is not
+assembled), together with the legacy `[Unreleased]` section of `CHANGELOG.md`, and turn them into the
+entries a reader wants. Read from the branch that will be tagged (step 7): `main` for a
 minor or major release, `release/<major>.<minor>` for a micro release, where the line's fixes and
 their fragments live. Order the fragments by section (`Added`, `Changed`, `Deprecated`, `Docs`,
 `Fixed`) and, within a section, by filename ascending, per
@@ -196,10 +197,12 @@ and a dropped line's users move forward.
 ### 6. Land the changelog
 
 On approval, open a PR that assembles `changelog.d/` and the legacy `[Unreleased]` content into
-`## [X.Y.Z] - <today>`, deletes the fragment files, and adds a fresh empty `[Unreleased]` above the
-new section; merge it to the branch being tagged (step 1) — `main` for a minor or major release, the
-existing `release/<major>.<minor>` branch for a micro release. The tag must point at the merged
-content.
+`## [X.Y.Z] - <today>`, deletes the top-level fragment files, and adds a fresh empty `[Unreleased]`
+above the new section; merge it to the branch being tagged (step 1) — `main` for a minor or major
+release, the existing `release/<major>.<minor>` branch for a micro release. The tag must point at the
+merged content. A feature whose changelog entry must wait for a later release stays in
+`changelog.d/held/`: it is a subdirectory, so the shape check and the assembly ignore it, and the
+release that ships the feature restores it to `changelog.d/` first (see `changelog.d/README.md`).
 
 `main` merges through a queue and repo auto-merge is disabled, so `gh pr merge` is refused. Enqueue
 the PR with the `enqueuePullRequest` GraphQL mutation once its required checks have passed (the
@@ -264,12 +267,14 @@ through the queue like any other PR.
 On any release:
 
 - On the origin branch (`main` for minor/major release, `release/<major>.<minor>` for micro release:
-  Confirm `[Unreleased]` is empty and `changelog.d/` holds only `README.md`.
+  Confirm `[Unreleased]` is empty and `changelog.d/` holds only `README.md` (plus a `held/`
+  subdirectory for a feature the next release ships).
 
 On major/minor releases (from `main` branch):
 
-- `make upgrade-deps`, push any `go.mod`/`go.sum` changes to PR — but hold the microsandbox SDK on its
-  current v0.7 line (crossing into v0.8 is source-breaking and needs the `msb-seam` migration first)
+- `make upgrade-deps`, push any `go.mod`/`go.sum` changes to PR — but hold the microsandbox SDK on the
+  line the release shipped (a runtime-line crossing is a deliberate migration that needs the
+  `msb-seam` work first, and a release that must remain downgradable pins the same line)
 - Bump the non-Go tool versions per [NON-GO-DEPS.md](NON-GO-DEPS.md), push to PR
 
 Completion: the bumps are on `main` (or found unnecessary), and the tagged branch's `[Unreleased]`/`changelog.d/`
