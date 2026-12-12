@@ -61,9 +61,16 @@ image's copy, so this adds an install the volume lacks without replacing one it 
 
 ### Install in a running sandbox
 
-This method keeps the install self-updating, but you repeat it on each volume reset or removal:
+This method keeps the install self-updating, but you repeat it on each volume reset or removal.
+
+> **Note:** Switching from the Dockerfile method? Remove its `USER`, `ARG`, `ENV`, and `RUN` lines from
+> `.agents-sandbox/Dockerfile` and run `agents-sandbox build --agent opencode2` first. The image's
+> `ENV DISABLE_AUTOUPDATER=1` keeps background updates off until you do.
+
+Stop the sandbox first: a VM started before an agents-sandbox upgrade keeps the runtime it started with.
 
 ```console
+agents-sandbox stop --agent opencode2
 agents-sandbox shell --agent opencode2
 curl -fsSL https://claude.ai/install.sh | bash
 exit
@@ -72,17 +79,9 @@ exit
 Append a version to pin the first install, for example `bash -s -- 2.1.332`. The installer puts `claude` in
 `~/.local/bin`, which is first on the sandbox's `PATH`, and the install stays on the home volume.
 
-Claude Code owns its version here: background updates are on, and `claude update` moves the install to the latest
-release, which also fixes OpenCode's "Claude Code … is too old" error.
-
-If you switched from installing with your project Dockerfile, remove the corresponding changes from it and rebuild the
-sandbox **before** executing the steps above.
-
-```console
-# remove lines from .agents-sandbox/Dockerfile
-agents-sandbox stop --agent opencode2
-agents-sandbox build --agent opencode2
-```
+Claude Code owns its version here: background updates are on unless the image still sets `DISABLE_AUTOUPDATER=1`,
+and `claude update` moves the install to the latest release, which also fixes OpenCode's "Claude Code … is too old"
+error.
 
 ## Sign in and connect
 
