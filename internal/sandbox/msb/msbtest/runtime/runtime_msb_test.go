@@ -471,7 +471,12 @@ func TestConvergeIsolatedRuntimeInstallsWhenAbsent(t *testing.T) {
 // partial pair.
 func TestConvergeIsolatedRuntimeClearsIncompletePair(t *testing.T) {
 	home := t.TempDir()
-	writeRuntimePair(t, home)
+	if err := os.MkdirAll(filepath.Join(home, "bin"), 0o750); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(home, "bin", "msb"), []byte("fixture"), 0o755); err != nil {
+		t.Fatal(err)
+	}
 	pin := msbSdk.SDKVersion()
 	var pairCleared bool
 	stubRuntimeSeams(t,
@@ -720,5 +725,117 @@ func TestConvergeIsolatedRuntimeAnnouncesRepair(t *testing.T) {
 		if !strings.Contains(notice.String(), want) {
 			t.Errorf("repair notice %q does not name %q", notice.String(), want)
 		}
+	}
+}
+
+// TestConvergeIsolatedRuntimeColdInstallIsSilent pins that a normal first
+// install is not announced as a repair: only a mismatch or a partial pair is.
+func TestConvergeIsolatedRuntimeColdInstallIsSilent(t *testing.T) {
+	home := t.TempDir()
+	pin := msbSdk.SDKVersion()
+	var notice bytes.Buffer
+	previousWriter := runtimeRepairWriter
+	t.Cleanup(func() { runtimeRepairWriter = previousWriter })
+	runtimeRepairWriter = &notice
+	stubRuntimeSeams(t,
+		func(msbSdk.RuntimeConfig) (msbSdk.ResolvedRuntime, error) {
+			return msbSdk.ResolvedRuntime{}, &msbSdk.Error{Kind: msbSdk.ErrRuntimeNotInstalled}
+		},
+		func(context.Context, string) (string, error) { return pin, nil },
+		func(context.Context, msbSdk.RuntimeConfig, msbSdk.InstallOptions) (msbSdk.ResolvedRuntime, error) {
+			return homeRuntime(home), nil
+		},
+	)
+
+	if _, err := convergeIsolatedRuntime(context.Background(), home); err != nil {
+		t.Fatalf("convergeIsolatedRuntime() error = %v", err)
+	}
+	if notice.Len() != 0 {
+		t.Errorf("cold install wrote %q, want no repair notice", notice.String())
+	}
+}
+
+// TestConvergeIsolatedRuntimeKeepsMatchingPairSilent pins that a matching
+// reused home says nothing and probes exactly once.
+func TestConvergeIsolatedRuntimeKeepsMatchingPairSilent(t *testing.T) {
+	home := t.TempDir()
+	pin := msbSdk.SDKVersion()
+	var notice bytes.Buffer
+	previousWriter := runtimeRepairWriter
+	t.Cleanup(func() { runtimeRepairWriter = previousWriter })
+	runtimeRepairWriter = &notice
+	probeCalls := 0
+	stubRuntimeSeams(t,
+		func(msbSdk.RuntimeConfig) (msbSdk.ResolvedRuntime, error) { return homeRuntime(home), nil },
+		func(context.Context, string) (string, error) {
+			probeCalls++
+			return pin, nil
+		},
+		func(context.Context, msbSdk.RuntimeConfig, msbSdk.InstallOptions) (msbSdk.ResolvedRuntime, error) {
+			return homeRuntime(home), nil
+		},
+	)
+
+	if _, err := convergeIsolatedRuntime(context.Background(), home); err != nil {
+		t.Fatalf("convergeIsolatedRuntime() error = %v", err)
+	}
+	if probeCalls != 1 {
+		t.Errorf("probe called %d times for a matching pair, want 1", probeCalls)
+	}
+	if notice.Len() != 0 {
+		t.Errorf("matching pair wrote %q, want no repair notice", notice.String())
+	}
+}
+
+// TestConvergeIsolatedRuntimePropagatesIncompleteOverride pins that a partial
+// pair selected by a configuration override is reported, not repaired by
+// deleting the home's pair: re-installing cannot change what resolution prefers.
+func TestConvergeIsolatedRuntimePropagatesIncompleteOverride(t *testing.T) {
+	home := t.TempDir()
+	installCalls := 0
+	stubRuntimeSeams(t,
+		func(msbSdk.RuntimeConfig) (msbSdk.ResolvedRuntime, error) {
+			return msbSdk.ResolvedRuntime{}, &msbSdk.Error{
+				Kind:    msbSdk.ErrRuntimeIncomplete,
+				Message: "configured paths.msb has no matching libkrunfw",
+			}
+		},
+		func(context.Context, string) (string, error) { return "", nil },
+		func(context.Context, msbSdk.RuntimeConfig, msbSdk.InstallOptions) (msbSdk.ResolvedRuntime, error) {
+			installCalls++
+			return homeRuntime(home), nil
+		},
+	)
+
+	_, err := convergeIsolatedRuntime(context.Background(), home)
+	if err == nil {
+		t.Fatal("convergeIsolatedRuntime() error = nil, want the incomplete-override error")
+	}
+	if !msbSdk.IsKind(err, msbSdk.ErrRuntimeIncomplete) {
+		t.Errorf("error %v does not wrap ErrRuntimeIncomplete", err)
+	}
+	if installCalls != 0 {
+		t.Errorf("install called %d times for a foreign incomplete pair, want 0", installCalls)
+	}
+}
+
+// TestConvergeIsolatedRuntimeRejectsEmptyHome pins that the destructive repair
+// path cannot run without a home, where its relative paths would target the CWD.
+func TestConvergeIsolatedRuntimeRejectsEmptyHome(t *testing.T) {
+	installCalls := 0
+	stubRuntimeSeams(t,
+		func(msbSdk.RuntimeConfig) (msbSdk.ResolvedRuntime, error) { return homeRuntime(""), nil },
+		func(context.Context, string) (string, error) { return "", nil },
+		func(context.Context, msbSdk.RuntimeConfig, msbSdk.InstallOptions) (msbSdk.ResolvedRuntime, error) {
+			installCalls++
+			return msbSdk.ResolvedRuntime{}, nil
+		},
+	)
+
+	if _, err := convergeIsolatedRuntime(context.Background(), ""); err == nil {
+		t.Fatal("convergeIsolatedRuntime with an empty home returned nil, want an error")
+	}
+	if installCalls != 0 {
+		t.Errorf("install called %d times for an unset home, want 0", installCalls)
 	}
 }

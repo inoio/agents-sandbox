@@ -355,67 +355,127 @@ var (
 // convergeIsolatedRuntime makes the runtime pair in home the SDK-pinned one,
 // repairing a complete pair from another version, an incomplete pair, or an
 // absent pair. It returns the installed version.
-//
-// A pair resolved outside the home (a paths.msb or MSB_CONFIG_PATH override) is
-// refused rather than repaired: re-installing the home cannot change what
-// resolution prefers, and deleting the resolved path could destroy a
-// developer-provided runtime.
 func convergeIsolatedRuntime(ctx context.Context, home string) (string, error) {
-	// The SDK version is the runtime the SDK installs; it is the same value the
-	// launcher's PinnedRuntimeVersion reports. Importing the msb adapter here
-	// would cycle through its internal test files.
+	if home == "" {
+		return "", errors.New("isolated microsandbox home is unset")
+	}
 	requiredVersion := msbSdk.SDKVersion()
-	config := msbSdk.RuntimeConfig{Home: home}
+	observation, err := observeIsolatedRuntime(ctx, home, requiredVersion)
+	if err != nil {
+		return "", err
+	}
+	if observation.matched {
+		return observation.version, nil
+	}
+	if observation.announce {
+		fmt.Fprintf(
+			runtimeRepairWriter,
+			"msb test home %s: runtime %s does not match pinned %s; reinstalling\n",
+			home,
+			observation.observed,
+			requiredVersion,
+		)
+	}
+	return installPinnedRuntime(ctx, home, requiredVersion)
+}
 
-	resolved, resolveErr := resolveRuntime(config)
-	var observed string
+// runtimeObservation is what resolution found in or selected over the home.
+//
+//exhaustruct:ignore
+type runtimeObservation struct {
+	version  string
+	observed string
+	matched  bool
+	announce bool
+}
+
+// observeIsolatedRuntime resolves the home's runtime and classifies it against
+// requiredVersion. A pair resolved outside the home (a paths.msb or
+// MSB_CONFIG_PATH override) is refused rather than repaired: re-installing the
+// home cannot change what resolution prefers, and deleting the resolved path
+// could destroy a developer-provided runtime.
+func observeIsolatedRuntime(ctx context.Context, home, requiredVersion string) (runtimeObservation, error) {
+	resolved, resolveErr := resolveRuntime(msbSdk.RuntimeConfig{Home: home})
 	switch {
 	case resolveErr == nil:
-		if !runtimePairIsHomeOwned(resolved) {
-			return "", fmt.Errorf(
-				"microsandbox runtime in %s resolves to %s (%s), not the isolated home; unset MSB_CONFIG_PATH or remove paths.msb from %s",
-				home,
-				resolved.MSBPath,
-				resolved.Origin,
-				filepath.Join(home, "config.json"),
-			)
-		}
-		installedVersion, probeErr := probeRuntimeVersion(ctx, resolved.MSBPath)
-		if probeErr == nil {
-			equal, compareErr := versionsEqual(installedVersion, requiredVersion)
-			if compareErr == nil && equal {
-				return installedVersion, nil
-			}
-			observed = installedVersion
-			if compareErr != nil {
-				observed = fmt.Sprintf("%s (%v)", installedVersion, compareErr)
-			}
-		} else {
-			observed = fmt.Sprintf("unreadable version: %v", probeErr)
-		}
+		return observeResolvedPair(ctx, home, resolved, requiredVersion)
 	case msbSdk.IsKind(resolveErr, msbSdk.ErrRuntimeIncomplete):
-		if err := removeHomeRuntimePair(home); err != nil {
-			return "", fmt.Errorf("remove incomplete msb runtime pair in %s: %w", home, err)
-		}
-		observed = "incomplete pair"
+		return observeIncompletePair(home, resolveErr)
 	case msbSdk.IsKind(resolveErr, msbSdk.ErrRuntimeNotInstalled):
-		observed = "absent"
+		// A first install is the normal path, not a repair worth announcing.
+		return runtimeObservation{observed: "absent"}, nil
 	default:
-		return "", fmt.Errorf("resolve msb runtime in %s: %w", home, resolveErr)
+		return runtimeObservation{}, fmt.Errorf("resolve msb runtime in %s: %w", home, resolveErr)
 	}
-	fmt.Fprintf(
-		runtimeRepairWriter,
-		"msb test home %s: runtime %s does not match pinned %s; reinstalling\n",
-		home,
-		observed,
-		requiredVersion,
-	)
+}
 
+// observeResolvedPair classifies a resolved pair: it must belong to the home,
+// and its reported version decides between reuse and repair.
+func observeResolvedPair(
+	ctx context.Context,
+	home string,
+	resolved msbSdk.ResolvedRuntime,
+	requiredVersion string,
+) (runtimeObservation, error) {
+	if !runtimePairIsHomeOwned(resolved) {
+		return runtimeObservation{}, fmt.Errorf(
+			"microsandbox runtime in %s resolves to %s (%s), not the isolated home; unset MSB_CONFIG_PATH or remove paths.msb from %s",
+			home,
+			resolved.MSBPath,
+			resolved.Origin,
+			filepath.Join(home, "config.json"),
+		)
+	}
+	version, probeErr := probeRuntimeVersion(ctx, resolved.MSBPath)
+	if probeErr != nil {
+		return runtimeObservation{observed: fmt.Sprintf("unreadable version: %v", probeErr), announce: true}, nil
+	}
+	equal, compareErr := versionsEqual(version, requiredVersion)
+	if compareErr == nil && equal {
+		return runtimeObservation{version: version, observed: version, matched: true}, nil
+	}
+	observed := version
+	if compareErr != nil {
+		observed = fmt.Sprintf("%s (%v)", version, compareErr)
+	}
+	return runtimeObservation{observed: observed, announce: true}, nil
+}
+
+// observeIncompletePair clears a partial pair only when the home itself holds
+// it. Resolution reports the same error for a configured override with no home
+// pair, which a home repair cannot fix.
+func observeIncompletePair(home string, resolveErr error) (runtimeObservation, error) {
+	partial, err := homeRuntimePairIsPartial(home)
+	if err != nil {
+		return runtimeObservation{}, err
+	}
+	if !partial {
+		return runtimeObservation{}, fmt.Errorf("resolve msb runtime in %s: %w", home, resolveErr)
+	}
+	if err := removeHomeRuntimePair(home); err != nil {
+		return runtimeObservation{}, fmt.Errorf("remove incomplete msb runtime pair in %s: %w", home, err)
+	}
+	return runtimeObservation{observed: "incomplete pair", announce: true}, nil
+}
+
+// installPinnedRuntime installs requiredVersion into home and verifies the
+// installed pair reports it.
+func installPinnedRuntime(ctx context.Context, home, requiredVersion string) (string, error) {
 	installContext, cancel := context.WithTimeout(ctx, runtimeInstallTimeout)
 	defer cancel()
-	installed, err := installRuntime(installContext, config, msbSdk.InstallOptions{Force: true})
+	installed, err := installRuntime(
+		installContext,
+		msbSdk.RuntimeConfig{Home: home},
+		msbSdk.InstallOptions{Force: true},
+	)
 	if err != nil {
-		return "", fmt.Errorf("install msb runtime %s in %s: %w", requiredVersion, home, err)
+		return "", fmt.Errorf(
+			"install msb runtime %s in %s within %s: %w",
+			requiredVersion,
+			home,
+			runtimeInstallTimeout,
+			err,
+		)
 	}
 	installedVersion, err := probeRuntimeVersion(installContext, installed.MSBPath)
 	if err != nil {
@@ -435,6 +495,42 @@ func convergeIsolatedRuntime(ctx context.Context, home string) (string, error) {
 // pair rather than an override outside it.
 func runtimePairIsHomeOwned(resolved msbSdk.ResolvedRuntime) bool {
 	return resolved.Origin == msbSdk.RuntimeOriginHome || resolved.Origin == msbSdk.RuntimeOriginInstalled
+}
+
+// homeRuntimePairIsPartial reports whether the home itself holds half a runtime
+// pair. Resolution can report ErrRuntimeIncomplete for a configured override
+// with no home pair at all, which must not trigger a home repair.
+func homeRuntimePairIsPartial(home string) (bool, error) {
+	binaryPresent, err := directoryContains(filepath.Join(home, "bin"), func(string) bool { return true })
+	if err != nil {
+		return false, err
+	}
+	libraryPresent, err := directoryContains(
+		filepath.Join(home, "lib"),
+		func(name string) bool { return strings.HasPrefix(name, "libkrunfw") },
+	)
+	if err != nil {
+		return false, err
+	}
+	return binaryPresent != libraryPresent, nil
+}
+
+// directoryContains reports whether dir holds an entry matching keep. A missing
+// dir holds nothing.
+func directoryContains(dir string, keep func(name string) bool) (bool, error) {
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		if os.IsNotExist(err) {
+			return false, nil
+		}
+		return false, fmt.Errorf("read %s: %w", dir, err)
+	}
+	for _, entry := range entries {
+		if keep(entry.Name()) {
+			return true, nil
+		}
+	}
+	return false, nil
 }
 
 // removeHomeRuntimePair deletes the home's runtime pair - every entry in bin/
