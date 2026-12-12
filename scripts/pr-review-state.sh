@@ -11,15 +11,16 @@
 # required and advisory checks, unresolved-thread count, queue position/state,
 # and stack) and writes the full JSON snapshot to a temporary file, then prints
 # that path. The JSON carries every unresolved review thread (id, path, line,
-# title, author) and every check state by name. It reads at most one page of
-# reviewThreads; when GitHub reports hasNextPage, it fails instead of silently
-# truncating.
+# title, author) and every check state by name. It pages through reviewThreads
+# on endCursor until hasNextPage is false, so a PR with more than 100 threads
+# still gets a complete snapshot.
 #
 # Resolve mode posts the reply to the thread and resolves it through the
 # GraphQL API, then prints the result.
 #
-# Exit status: 0 on success, 1 when a read fails or a page would be truncated or
-# the resolve mutation fails, 2 on a usage error.
+# Exit status: 0 on success, 1 when a read fails, a review-thread page is
+# malformed (hasNextPage without an endCursor), or the resolve mutation fails,
+# 2 on a usage error.
 
 set -euo pipefail
 
@@ -38,13 +39,12 @@ resolve_usage_error() {
 }
 
 print_snapshot() {
-  local meta_file="$1" checks_file="$2" threads_file="$3" stack_file="$4" out="$5"
+  local meta_file="$1" checks_file="$2" threads_file="$3" out="$4"
   # shellcheck disable=SC2016 # jq variables, not shell expansions.
   jq -n \
     --slurpfile meta "$meta_file" \
     --slurpfile checks "$checks_file" \
     --slurpfile threads "$threads_file" \
-    --slurpfile stack "$stack_file" \
     --argjson required "$required_json" '
     ($meta[0].data.repository.pullRequest) as $pr
     | ($checks[0] // []) as $checks
@@ -86,19 +86,20 @@ print_snapshot() {
           position: ($pr.mergeQueueEntry.position // null),
           state: ($pr.mergeQueueEntry.state // null)
         },
-        stack: (if ($stack[0] // null) == null then null
-                else {number: $stack[0].number, size: $stack[0].size, position: $stack[0].position}
+        stack: (if $pr.stack == null then null
+                else {number: $pr.stack.number, size: $pr.stack.size, position: ($pr.stackEntry.position // null)}
                 end)
       }
   ' >"$out"
 }
 
 snapshot_pr() {
-  local pr="$1" meta_file="$2" checks_file="$3" threads_file="$4" stack_file="$5"
-  local meta_query thread_query checks checks_status=0 stack_raw
+  local pr="$1" meta_file="$2" checks_file="$3" threads_file="$4"
+  local meta_query thread_query checks checks_status=0
+  local cursor="" has_next page=0 page_file thread_args page_files=()
 
-  meta_query="query(\$owner:String!,\$name:String!,\$n:Int!){repository(owner:\$owner,name:\$name){pullRequest(number:\$n){number title state headRefOid reviewDecision mergeable mergeStateStatus baseRefName headRefName isInMergeQueue mergeQueueEntry{position state}}}}"
-  thread_query="query(\$owner:String!,\$name:String!,\$n:Int!){repository(owner:\$owner,name:\$name){pullRequest(number:\$n){reviewThreads(first:100){pageInfo{hasNextPage endCursor} nodes{id isResolved path line comments(first:1){nodes{author{login} body}}}}}}}"
+  meta_query="query(\$owner:String!,\$name:String!,\$n:Int!){repository(owner:\$owner,name:\$name){pullRequest(number:\$n){number title state headRefOid reviewDecision mergeable mergeStateStatus baseRefName headRefName isInMergeQueue mergeQueueEntry{position state} stack{number size} stackEntry{position}}}}"
+  thread_query="query(\$owner:String!,\$name:String!,\$n:Int!,\$cursor:String){repository(owner:\$owner,name:\$name){pullRequest(number:\$n){reviewThreads(first:100,after:\$cursor){pageInfo{hasNextPage endCursor} nodes{id isResolved path line comments(first:1){nodes{author{login} body}}}}}}}"
 
   if ! gh api graphql -F owner='{owner}' -F name='{repo}' -F n="$pr" \
     -f query="$meta_query" >"$meta_file"; then
@@ -106,27 +107,32 @@ snapshot_pr() {
     return 1
   fi
 
-  if ! gh api graphql -F owner='{owner}' -F name='{repo}' -F n="$pr" \
-    -f query="$thread_query" >"$threads_file"; then
-    printf 'pr-review-state: PR #%s: could not read its review threads\n' "$pr" >&2
-    return 1
-  fi
+  while :; do
+    page_file="$threads_file.page.$page"
+    thread_args=(-F owner='{owner}' -F name='{repo}' -F n="$pr" -f query="$thread_query")
+    [[ -n "$cursor" ]] && thread_args+=(-f cursor="$cursor")
+    if ! gh api graphql "${thread_args[@]}" >"$page_file"; then
+      printf 'pr-review-state: PR #%s: could not read its review threads\n' "$pr" >&2
+      return 1
+    fi
+    page_files+=("$page_file")
+    has_next="$(jq -r '.data.repository.pullRequest.reviewThreads.pageInfo.hasNextPage // false' "$page_file")"
+    [[ "$has_next" == "true" ]] || break
+    cursor="$(jq -r '.data.repository.pullRequest.reviewThreads.pageInfo.endCursor // ""' "$page_file")"
+    if [[ -z "$cursor" ]]; then
+      printf 'pr-review-state: PR #%s: reviewThreads reports another page but no endCursor; refusing an incomplete snapshot\n' "$pr" >&2
+      return 1
+    fi
+    page=$((page + 1))
+    if [[ "$page" -ge 1000 ]]; then
+      printf 'pr-review-state: PR #%s: reviewThreads did not finish after 1000 pages; refusing an incomplete snapshot\n' "$pr" >&2
+      return 1
+    fi
+  done
 
-  if [[ "$(jq -r '.data.repository.pullRequest.reviewThreads.pageInfo.hasNextPage // false' "$threads_file")" == "true" ]]; then
-    printf 'pr-review-state: PR #%s has more review threads than the single page (100); refusing a truncated snapshot\n' "$pr" >&2
-    return 1
-  fi
+  jq -s '{data:{repository:{pullRequest:{reviewThreads:{pageInfo:{hasNextPage:false,endCursor:null}, nodes: [.[].data.repository.pullRequest.reviewThreads.nodes[]]}}}}}' \
+    "${page_files[@]}" >"$threads_file"
 
-  # PullRequestStack exposes number and size but not position; the REST PR's
-  # stack object carries the position, so read it there.
-  if ! stack_raw="$(gh api "repos/{owner}/{repo}/pulls/$pr")"; then
-    printf 'pr-review-state: PR #%s: could not read its stack metadata\n' "$pr" >&2
-    return 1
-  fi
-  printf '%s\n' "$stack_raw" | jq '.stack // null' >"$stack_file"
-
-  # `gh pr checks` exits 8 while checks are still pending; that is a state to
-  # report, not a read failure.
   checks="$(gh pr checks "$pr" --json name,state,bucket 2>/dev/null)" || checks_status=$?
   if [[ "$checks_status" -ne 0 && "$checks_status" -ne 8 ]]; then
     printf 'pr-review-state: PR #%s: could not read its checks\n' "$pr" >&2
@@ -158,15 +164,14 @@ snapshot() {
   mkdir -p "$object_dir"
   snapshot="$snapshot_dir/snapshot.json"
 
-  local meta_file checks_file threads_file stack_file object_file
+  local meta_file checks_file threads_file object_file
   for pr in "$@"; do
     meta_file="$snapshot_dir/meta-$pr.json"
     checks_file="$snapshot_dir/checks-$pr.json"
     threads_file="$snapshot_dir/threads-$pr.json"
-    stack_file="$snapshot_dir/stack-$pr.json"
     object_file="$object_dir/$pr.json"
-    snapshot_pr "$pr" "$meta_file" "$checks_file" "$threads_file" "$stack_file" || exit 1
-    print_snapshot "$meta_file" "$checks_file" "$threads_file" "$stack_file" "$object_file"
+    snapshot_pr "$pr" "$meta_file" "$checks_file" "$threads_file" || exit 1
+    print_snapshot "$meta_file" "$checks_file" "$threads_file" "$object_file"
     object_files+=("$object_file")
   done
 

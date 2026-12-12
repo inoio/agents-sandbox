@@ -99,25 +99,49 @@ func TestPrReviewState(t *testing.T) {
 		assertContains(t, "argv", h.argv(), "Fixed in abc123.")
 	})
 
-	t.Run("the metadata query leaves stack position to the REST PR", func(t *testing.T) {
+	t.Run("the metadata query reads the stack position from stackEntry", func(t *testing.T) {
 		t.Parallel()
 		h := newPrReviewStateHarness(t)
-		h.writeMeta(42)
-		h.writeRest(42, map[string]any{"number": 1161, "size": 2, "position": 2})
+		h.writeMetaWithStack(42, map[string]any{"number": 1161, "size": 2}, 2)
 		h.writeChecks(42, prReviewStateRequiredChecks()...)
 		h.writeThreads(42)
 
 		result := h.run("42")
 
 		assertStatus(t, result, 0)
-		assertNotContains(t, "argv", h.argv(), "stack{")
-		assertContains(t, "argv", h.argv(), "repos/{owner}/{repo}/pulls/42")
+		assertContains(t, "argv", h.argv(), "stack{number size}")
+		assertContains(t, "argv", h.argv(), "stackEntry{position}")
+		assertNotContains(t, "argv", h.argv(), "repos/{owner}/{repo}/pulls/42")
 		stack := h.readSnapshot(result.Stdout).Pulls[0].Stack
 		if stack == nil {
-			t.Fatal("stack is null, want the REST stack")
+			t.Fatal("stack is null, want the metadata stack")
 		}
 		if stack.Number != 1161 || stack.Size != 2 || stack.Position != 2 {
 			t.Errorf("stack = %+v, want number 1161 size 2 position 2", stack)
+		}
+	})
+
+	t.Run("a PR with more than one review-thread page is complete", func(t *testing.T) {
+		t.Parallel()
+		h := newPrReviewStateHarness(t)
+		h.writeMeta(55)
+		h.writeChecks(55, prReviewStateRequiredChecks()...)
+		h.writeThreadPageAt(55, "", true, "CURSOR_1", prReviewStateThreadsNamed("PRRT_page1_", 60, 0)...)
+		h.writeThreadPageAt(55, "-page-CURSOR_1", false, "", prReviewStateThreadsNamed("PRRT_page2_", 45, 0)...)
+
+		result := h.run("55")
+
+		assertStatus(t, result, 0)
+		snapshot := h.readSnapshot(result.Stdout)
+		pull := snapshot.Pulls[0]
+		if pull.UnresolvedThreadCount != 105 || len(pull.UnresolvedThreads) != 105 {
+			t.Fatalf("resolved %d threads, want 105", len(pull.UnresolvedThreads))
+		}
+		if !snapshotHasThread(pull.UnresolvedThreads, "PRRT_page1_60") {
+			t.Error("snapshot is missing the last thread of page 1")
+		}
+		if !snapshotHasThread(pull.UnresolvedThreads, "PRRT_page2_45") {
+			t.Error("snapshot is missing the last thread of page 2")
 		}
 	})
 
@@ -126,12 +150,12 @@ func TestPrReviewState(t *testing.T) {
 		h := newPrReviewStateHarness(t)
 		h.writeMeta(9)
 		h.writeChecks(9, prReviewStateRequiredChecks()...)
-		h.writeThreadPage(9, true, prReviewStateThreads(1, 0)...)
+		h.writeThreadPageAt(9, "", true, "", prReviewStateThreads(1, 0)...)
 
 		result := h.run("9")
 
 		assertStatus(t, result, 1)
-		assertContains(t, "stderr", result.Stderr, "refusing a truncated snapshot")
+		assertContains(t, "stderr", result.Stderr, "refusing an incomplete snapshot")
 		assertNotContains(t, "stdout", result.Stdout, "snapshot:")
 	})
 }
@@ -234,6 +258,13 @@ func (h *prReviewStateHarness) argv() string {
 // writeMeta writes the GraphQL metadata envelope for PR number.
 func (h *prReviewStateHarness) writeMeta(number int) {
 	h.t.Helper()
+	h.writeMetaWithStack(number, nil, 0)
+}
+
+// writeMetaWithStack writes the metadata envelope with a non-null stack and its
+// stackEntry position.
+func (h *prReviewStateHarness) writeMetaWithStack(number int, stack map[string]any, position int) {
+	h.t.Helper()
 	pull := map[string]any{
 		"number":           number,
 		"title":            fmt.Sprintf("PR %d", number),
@@ -246,20 +277,16 @@ func (h *prReviewStateHarness) writeMeta(number int) {
 		"headRefName":      "chore/work",
 		"isInMergeQueue":   false,
 		"mergeQueueEntry":  nil,
-		"stack":            nil,
+	}
+	if stack != nil {
+		pull["stack"] = stack
+		pull["stackEntry"] = map[string]any{"position": position}
 	}
 	writeJSON(h.t, h.dataFile(fmt.Sprintf("meta-%d.json", number)), map[string]any{
 		"data": map[string]any{
 			"repository": map[string]any{"pullRequest": pull},
 		},
 	})
-	h.writeRest(number, nil)
-}
-
-// writeRest writes the REST PR's stack object for number.
-func (h *prReviewStateHarness) writeRest(number int, stack any) {
-	h.t.Helper()
-	writeJSON(h.t, h.dataFile(fmt.Sprintf("rest-%d.json", number)), map[string]any{"stack": stack})
 }
 
 func (h *prReviewStateHarness) writeChecks(number int, checks ...prReviewStateCheck) {
@@ -274,12 +301,25 @@ func (h *prReviewStateHarness) writeThreads(number int, threads ...prReviewState
 
 func (h *prReviewStateHarness) writeThreadPage(number int, hasNextPage bool, threads ...prReviewStateThread) {
 	h.t.Helper()
-	writeJSON(h.t, h.dataFile(fmt.Sprintf("threads-%d.json", number)), map[string]any{
+	h.writeThreadPageAt(number, "", hasNextPage, "", threads...)
+}
+
+// writeThreadPageAt writes one reviewThreads page; suffix selects the page file
+// the fake serves for the endCursor.
+func (h *prReviewStateHarness) writeThreadPageAt(
+	number int,
+	suffix string,
+	hasNextPage bool,
+	endCursor string,
+	threads ...prReviewStateThread,
+) {
+	h.t.Helper()
+	writeJSON(h.t, h.dataFile(fmt.Sprintf("threads-%d%s.json", number, suffix)), map[string]any{
 		"data": map[string]any{
 			"repository": map[string]any{
 				"pullRequest": map[string]any{
 					"reviewThreads": map[string]any{
-						"pageInfo": map[string]any{"hasNextPage": hasNextPage, "endCursor": ""},
+						"pageInfo": map[string]any{"hasNextPage": hasNextPage, "endCursor": endCursor},
 						"nodes":    threads,
 					},
 				},
@@ -331,10 +371,15 @@ func prReviewStateRequiredChecks() []prReviewStateCheck {
 
 // prReviewStateThreads builds unresolved threads followed by resolved ones.
 func prReviewStateThreads(unresolved, resolved int) []prReviewStateThread {
+	return prReviewStateThreadsNamed("PRRT_", unresolved, resolved)
+}
+
+// prReviewStateThreadsNamed builds threads with id prefix, then resolved ones.
+func prReviewStateThreadsNamed(prefix string, unresolved, resolved int) []prReviewStateThread {
 	threads := make([]prReviewStateThread, 0, unresolved+resolved)
 	for i := 1; i <= unresolved; i++ {
 		thread := prReviewStateThread{
-			ID:   fmt.Sprintf("PRRT_%d", i),
+			ID:   fmt.Sprintf("%s%d", prefix, i),
 			Path: "internal/example.go",
 			Line: i,
 		}
@@ -345,7 +390,7 @@ func prReviewStateThreads(unresolved, resolved int) []prReviewStateThread {
 	}
 	for i := 1; i <= resolved; i++ {
 		threads = append(threads, prReviewStateThread{
-			ID:         fmt.Sprintf("PRRT_resolved_%d", i),
+			ID:         fmt.Sprintf("%sresolved_%d", prefix, i),
 			IsResolved: true,
 			Path:       "internal/example.go",
 			Line:       i,
@@ -392,13 +437,15 @@ func prReviewStateFakeGh(args []string) (handled bool, stdout, stderr string, st
 	case strings.Contains(joined, "resolveReviewThread"):
 		return true, `{"data":{"resolveReviewThread":{"thread":{"id":"PRRT_abc","isResolved":true}}}}`, "", 0
 	case args[0] == "api" && args[1] == "graphql":
-		name := "meta-"
+		number := prReviewStateGraphQLVariable(args, "n")
 		if strings.Contains(joined, "reviewThreads") {
-			name = "threads-"
+			name := "threads-" + number
+			if cursor := prReviewStateGraphQLVariable(args, "cursor"); cursor != "" {
+				name += "-page-" + cursor
+			}
+			return prReviewStateServe(name + ".json")
 		}
-		return prReviewStateServe(name + prReviewStateGraphQLNumber(args) + ".json")
-	case args[0] == "api" && strings.Contains(joined, "/pulls/"):
-		return prReviewStateServe("rest-" + prReviewStatePathNumber(joined) + ".json")
+		return prReviewStateServe("meta-" + number + ".json")
 	case args[0] == "pr" && args[1] == "checks":
 		return prReviewStateServe("checks-" + prReviewStateFirstNumber(args) + ".json")
 	}
@@ -413,13 +460,15 @@ func prReviewStateServe(name string) (bool, string, string, int) {
 	return true, string(data), "", 0
 }
 
-// prReviewStateGraphQLNumber returns the `n` variable a GraphQL call passes.
-func prReviewStateGraphQLNumber(args []string) string {
+// prReviewStateGraphQLVariable returns the value of a GraphQL variable passed
+// as `-F name=value` or `-f name=value`.
+func prReviewStateGraphQLVariable(args []string, name string) string {
 	for i := 0; i+1 < len(args); i++ {
-		if args[i] == "-F" || args[i] == "-f" {
-			if value, ok := strings.CutPrefix(args[i+1], "n="); ok {
-				return value
-			}
+		if args[i] != "-F" && args[i] != "-f" {
+			continue
+		}
+		if value, ok := strings.CutPrefix(args[i+1], name+"="); ok {
+			return value
 		}
 	}
 	return ""
@@ -433,18 +482,4 @@ func prReviewStateFirstNumber(args []string) string {
 		}
 	}
 	return ""
-}
-
-// prReviewStatePathNumber returns the PR number in a .../pulls/<n> path.
-func prReviewStatePathNumber(joined string) string {
-	_, rest, ok := strings.Cut(joined, "/pulls/")
-	if !ok {
-		return ""
-	}
-	number, _, _ := strings.Cut(rest, " ")
-	number, _, _ = strings.Cut(number, "?")
-	if _, err := strconv.Atoi(number); err != nil {
-		return ""
-	}
-	return number
 }
