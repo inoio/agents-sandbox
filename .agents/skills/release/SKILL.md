@@ -185,7 +185,9 @@ Completion: one proposed version with its rationale.
 
 Draft the GitHub release body from the same curated content, re-pitched for the public, following
 [RELEASE-NOTES.md](RELEASE-NOTES.md). Include the Contributors section, highlighting first-time
-contributors. Keep the draft in a temp file.
+contributors. Keep the draft in the worktree you are cutting the release from, as an untracked file:
+a temp path can vanish before publication, and this body is approved in step 5 and first reaches the
+Release only in step 8.
 
 Completion: a complete notes body in a temp file, ready to present.
 
@@ -260,10 +262,6 @@ then replace the auto-generated body with the authored notes:
 ```
 gh release edit vX.Y.Z --notes-file <file>
 ```
-
-Draft the notes inside the release worktree, as an untracked file, rather than under `/tmp`: the body
-is approved in step 5 and reaches the Release only here, so it must survive a context reset or a
-crashed session in between.
 
 Add `--prerelease` for a pre-release. The notes live only in the release body; `CHANGELOG.md` stays
 the in-repo record.
