@@ -115,8 +115,8 @@ type applyBatch struct {
 }
 
 // batchConsent records each consent path's answer. A grant admits only the path
-// it names; a decline (or a remembered decline) blocks every finding that
-// depends on it.
+// it names; a decline (or a remembered decline) blocks only a finding whose
+// ConsentKeys name it.
 type batchConsent struct {
 	grants   map[string]bool
 	declines map[string]bool
@@ -143,10 +143,16 @@ func (c *batchConsent) decline(key string) {
 	c.declines[key] = true
 }
 
-// blocked reports whether any consent in the batch was declined, so a dependent
-// write must not run.
-func (c *batchConsent) blocked() bool {
-	return c != nil && len(c.declines) > 0
+// satisfied reports whether every consent key was granted. A key that was
+// declined, or that has no recorded answer (its consent finding may have been
+// skipped), fails closed.
+func (c *batchConsent) satisfied(keys []string) bool {
+	for _, key := range keys {
+		if c == nil || !c.grants[key] || c.declines[key] {
+			return false
+		}
+	}
+	return true
 }
 
 // newApplyBatch indexes the bindings the findings propose, by env-var name. A
@@ -238,9 +244,9 @@ func applyFinding(finding Finding, opts ApplyOptions, batch applyBatch) ApplyRes
 		// proposal must not grant a provider or credential redirect.
 		return applyConsentFinding(finding, opts, batch, result)
 	}
-	if finding.requireConsent && batch.consent.blocked() {
+	if !batch.consent.satisfied(finding.ConsentKeys) {
 		result.Outcome = OutcomeSkipped
-		result.Note = "a required consent was declined; the dependent config is not written"
+		result.Note = "a required consent was declined or unanswered; the dependent config is not written"
 		return result
 	}
 	if len(plans) == 0 {

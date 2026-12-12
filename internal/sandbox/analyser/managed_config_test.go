@@ -9,6 +9,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/inoio/agents-sandbox/internal/agent"
+	"github.com/inoio/agents-sandbox/internal/configdecode"
 	"github.com/inoio/agents-sandbox/internal/configpaths"
 	"github.com/inoio/agents-sandbox/internal/configpaths/configpathstest"
 	"github.com/inoio/agents-sandbox/internal/keypattern"
@@ -1202,6 +1203,67 @@ func TestManagedConfigPruneLeavesNoFinding(t *testing.T) {
 	require.Contains(t, strings.Join(logger.WarnCalls, "\n"), "higher layer")
 }
 
+// TestCandidateConsentsKeepOnlyCandidateOwnedPaths pins the consent prune: a
+// provider the candidate only targets through a path a higher layer owns, and
+// an apiKey binding outside the candidate's delta, must not prompt or gate.
+func TestCandidateConsentsKeepOnlyCandidateOwnedPaths(t *testing.T) {
+	original, err := configdecode.ParseTransfer(
+		configdecode.FormatJSON,
+		[]byte(`{"model":"acme/fast","provider":{"acme":{"options":{"apiKey":"${ACME_KEY}"}}}}`),
+		readback.MaxHashedBytes,
+	)
+	require.NoError(t, err)
+	consents := []readback.Consent{
+		{Kind: readback.ConsentProvider, Provider: "acme", Host: "api.acme.example", EnvVar: ""},
+		{Kind: readback.ConsentAPIKey, Provider: "acme", Host: "api.acme.example", EnvVar: "ACME_KEY"},
+	}
+	result := readback.TransferResult{
+		Original: original,
+		References: []readback.CredentialReference{{
+			Path:     []string{"provider", "acme", "options", "apiKey"},
+			Provider: "acme",
+			EnvVar:   "ACME_KEY",
+			Hosts:    []string{"api.acme.example"},
+		}},
+	}
+
+	require.Empty(t, candidateConsents(consents, [][]string{{"snapshot"}}, result))
+}
+
+// TestPruneToCandidateDropsAnOwnedContainerWithoutAnOwnedLeaf pins that a
+// candidate which introduces a container but owns no leaf inside it writes
+// nothing, rather than an empty object.
+func TestPruneToCandidateDropsAnOwnedContainerWithoutAnOwnedLeaf(t *testing.T) {
+	document, err := configdecode.ParseTransfer(
+		configdecode.FormatJSON, []byte(`{"mcp":{}}`), readback.MaxHashedBytes)
+	require.NoError(t, err)
+
+	pruned, kept := pruneToCandidate(document, [][]string{{"mcp"}})
+
+	require.False(t, kept)
+	require.Nil(t, pruned)
+}
+
+// TestOmitsCandidateLeavesComparesActualLeaves pins the higher-layer note: an
+// owned container must not mask a candidate leaf the delta dropped.
+func TestOmitsCandidateLeavesComparesActualLeaves(t *testing.T) {
+	candidate, err := configdecode.ParseTransfer(
+		configdecode.FormatJSON, []byte(`{"a":1,"b":{"c":2}}`), readback.MaxHashedBytes)
+	require.NoError(t, err)
+	pruned, kept := pruneToCandidate(candidate, [][]string{{"b"}, {"b", "c"}})
+	require.True(t, kept)
+
+	require.True(t, omitsCandidateLeaves(candidate, pruned, configdecode.FormatJSON, nil))
+}
+
+// TestDependencyNamesFailsClosedOnUnparsableContent pins that a delta which
+// cannot be re-parsed yields an error rather than an empty dependency set, so a
+// placeholder cannot install without its declaration.
+func TestDependencyNamesFailsClosedOnUnparsableContent(t *testing.T) {
+	_, err := dependencyNames([]byte(`{"a":`), configdecode.FormatJSON)
+	require.Error(t, err)
+}
+
 // TestManagedConfigConsentFindingsPrecedeTheMainFinding pins the slice order:
 // every consent is returned before the dependent config so Apply records the
 // grant first.
@@ -1244,7 +1306,26 @@ func TestManagedConfigPreexistingReferenceRequiresDeclaration(t *testing.T) {
 	))
 
 	require.Empty(t, findings)
-	require.Contains(t, strings.Join(logger.WarnCalls, "\n"), "unauthorized-reference")
+	require.Contains(t, strings.Join(logger.WarnCalls, "\n"), "does not authorize")
+}
+
+// TestManagedConfigOmitsInspectNoticeWithoutASeedableSibling pins that a benign
+// inspect-only member is not reported as "not written" when there is no sibling
+// snippet that would have been written anyway.
+func TestManagedConfigOmitsInspectNoticeWithoutASeedableSibling(t *testing.T) {
+	home := t.TempDir()
+	const configJSON = ".config/opencode/config.json"
+	writeManagedConfig(t, home, configJSON, `{"$schema":"https://opencode.ai/config.json"}`)
+	logger := &termiotest.Mock{}
+
+	findings := ManagedConfigFindings(strictFacts(
+		t, home, `{}`, state.LearnBaselineEmpty,
+		managedLayerDirs(t, map[string]string{}, map[string]string{}),
+		[]string{configJSON}, nil, nil, logger,
+	))
+
+	require.Empty(t, findings)
+	require.NotContains(t, strings.Join(logger.WarnCalls, "\n"), "inspected only")
 }
 
 // TestManagedConfigRefusesTheUnitForConfigJSONWithAFixedGroup pins the unit
@@ -1266,7 +1347,7 @@ func TestManagedConfigRefusesTheUnitForConfigJSONWithAFixedGroup(t *testing.T) {
 	require.Empty(t, findings)
 	warnings := strings.Join(logger.WarnCalls, "\n")
 	require.Contains(t, warnings, "config.json")
-	require.Contains(t, warnings, "unit-member-fixed")
+	require.Contains(t, warnings, "part of the merged unit")
 }
 
 // TestManagedConfigInspectsABenignConfigJSON pins that a benign inspect-only

@@ -660,12 +660,12 @@ func planReconfigStage(
 	if err := opts.Network.ValidateWithSecrets(len(home.env.Secrets) > 0); err != nil {
 		return reconfigPlan{}, fmt.Errorf("network config: %w", err)
 	}
-	configFiles, err := reprovision.LoadConfigFiles(session.agent, opts.ConfigSlug, ui, provisionHostConfig(opts))
+	configFiles, err := reprovision.LoadConfigFiles(session.agent, opts.ConfigSlug, ui, ProvisionHostConfig(opts))
 	if err != nil {
 		return reconfigPlan{}, err
 	}
 	reprovision.WarnUnprovisionedDependencies(
-		session.agent, configFiles, mounts.MountTargets(opts.Mounts), provisionHostConfig(opts), ui,
+		session.agent, configFiles, mounts.MountTargets(opts.Mounts), ProvisionHostConfig(opts), ui,
 	)
 	live, err := readLiveProjectVM(ctx, home.client, session.key, configFiles.ComparedPaths(), ui)
 	if err != nil {
@@ -1084,11 +1084,12 @@ func persistConfigHashes(k state.Key, fingerprints state.Fingerprints, ui termio
 	}
 }
 
-// provisionHostConfig reports whether the agent's host config files should be
+// ProvisionHostConfig reports whether the agent's host config files should be
 // copied into the VM. A nil option enables it, kept as the internal contract;
 // the CLI always sets the option from the resolved config, whose default is
-// off (provisioning is opt-in).
-func provisionHostConfig(opts options.RunOptions) bool {
+// off (provisioning is opt-in). Every caller that derives the after-run layer
+// must use this helper, so prepare and the after-run cannot disagree.
+func ProvisionHostConfig(opts options.RunOptions) bool {
 	if opts.ProvisionHostConfig == nil {
 		return true
 	}

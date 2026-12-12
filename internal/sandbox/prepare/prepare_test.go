@@ -1196,7 +1196,7 @@ func TestProvisionHostConfig(t *testing.T) {
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			if got := provisionHostConfig(tc.opts); got != tc.want {
+			if got := ProvisionHostConfig(tc.opts); got != tc.want {
 				t.Errorf("provisionHostConfig(%+v) = %v, want %v", tc.opts, got, tc.want)
 			}
 		})

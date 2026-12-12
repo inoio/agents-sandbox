@@ -1169,6 +1169,22 @@ func transferDependencies(root *configdecode.TransferValue) []string {
 	return dependencies
 }
 
+// ReferenceNames returns the env-var names value references through a
+// terminated ${...} or {env:...} occurrence, in first-seen order. It is the
+// lexer the transfer walk uses for its D6 dependencies, exported so a caller
+// that re-encodes a document does not reimplement (and drift from) it.
+func ReferenceNames(value string) []string {
+	references := referencesIn(value)
+	names := make([]string, 0, len(references))
+	for _, reference := range references {
+		if !reference.Terminated || reference.Name == "" || reference.Form == ReferenceFile {
+			continue
+		}
+		names = append(names, reference.Name)
+	}
+	return names
+}
+
 func appendTransferDependencies(
 	dependencies *[]string,
 	seen map[string]struct{},

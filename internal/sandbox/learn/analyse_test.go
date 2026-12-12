@@ -176,7 +176,7 @@ func TestAnalysisFindingsIncludeManagedConfig(t *testing.T) {
 `)
 
 	analysis := Analysis{
-		Agent: "opencode2",
+		Agent: "opencode",
 		Home:  home,
 		ReadBack: readback.ReadBack{
 			ConfigPaths: []string{configPath},
@@ -652,7 +652,29 @@ func TestAnalysisUsesTheRecordedBaselineOnReplay(t *testing.T) {
 
 	findings := analysis.Findings(logger)
 	require.Empty(t, managedFindingsOf(findings))
-	require.Contains(t, strings.Join(logger.WarnCalls, "\n"), "writeback-changed")
+	require.Contains(t, strings.Join(logger.WarnCalls, "\n"), "changes a setting the write-back holds fixed")
+}
+
+// TestZeroAnalysisForPolicyHarnessRefusesTheBaseline pins that a policy harness
+// with no resolved paths still gets a refusing effect, so its config never falls
+// through to the legacy sanitizer. Only a harness without a policy may build no
+// effect.
+func TestZeroAnalysisForPolicyHarnessRefusesTheBaseline(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	const configPath = ".config/opencode/opencode.jsonc"
+	home := t.TempDir()
+	require.NoError(t, os.MkdirAll(filepath.Dir(filepath.Join(home, configPath)), 0o750))
+	testutil.WriteFile(t, home, configPath, `{"snapshot":true}`)
+	logger := &termiotest.Mock{}
+
+	analysis := Analysis{
+		Agent:    "opencode2",
+		Home:     home,
+		ReadBack: readback.ReadBack{ConfigPaths: []string{configPath}, Changed: []string{configPath}},
+	}
+
+	require.Empty(t, managedFindingsOf(analysis.Findings(logger)))
+	require.Contains(t, strings.Join(logger.WarnCalls, "\n"), "launch baseline was not recorded")
 }
 
 // TestAnalysisPassesThePatterns pins that the user-authorized path tier reaches

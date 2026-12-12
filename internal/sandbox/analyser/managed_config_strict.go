@@ -34,7 +34,7 @@ type managedCandidate struct {
 // sanitizer, which is a unit-test double only; production always supplies one.
 func (f ManagedConfigFacts) managedConfigFindingsStrict(policy readback.TransferPolicy) []Finding {
 	inspect, candidates := f.classifyManagedCandidates()
-	if f.refuseUnitInspection(policy, inspect) {
+	if f.refuseUnitInspection(policy, inspect, len(candidates) > 0) {
 		return nil
 	}
 	baseline, baselineState, err := f.Effect.Baseline()
@@ -105,9 +105,14 @@ func (f ManagedConfigFacts) classifyManagedCandidates() ([]managedCandidate, []m
 
 // refuseUnitInspection walks every inspect-only member through the policy. A
 // fixed-group path (or another blocking refusal) refuses the whole unit; a
-// benign member is reported as inspected but not installed. It returns true
-// when the unit is refused.
-func (f ManagedConfigFacts) refuseUnitInspection(policy readback.TransferPolicy, inspect []managedCandidate) bool {
+// benign member is reported as inspected but not installed. seedable reports
+// whether a sibling member will actually be written. It returns true when the
+// unit is refused.
+func (f ManagedConfigFacts) refuseUnitInspection(
+	policy readback.TransferPolicy,
+	inspect []managedCandidate,
+	seedable bool,
+) bool {
 	for _, member := range inspect {
 		content, ok := readback.ReadHomeFile(f.Home, member.path, readback.MaxHashedBytes)
 		if !ok {
@@ -131,16 +136,17 @@ func (f ManagedConfigFacts) refuseUnitInspection(policy readback.TransferPolicy,
 		blocking := blockingRefusals(result.Refusals)
 		if len(blocking) > 0 {
 			f.warnf(
-				"skipping the managed agent config unit: %s (%s)",
+				"skipping the managed agent config unit: %s",
 				readback.Render(member.path, readback.TransferWriteBack, blocking, policy.Revision()),
-				highestReason(blocking),
 			)
 			return true
 		}
-		f.warnf(
-			"managed agent config %s is part of the merged unit but is not written; it was inspected only",
-			member.path,
-		)
+		if seedable {
+			f.warnf(
+				"managed agent config %s is part of the merged unit but is not written; it was inspected only",
+				member.path,
+			)
+		}
 	}
 	return false
 }
@@ -204,6 +210,7 @@ func (f ManagedConfigFacts) strictCandidateFindings(
 		f.warnRefusal(candidate.path, refusals, policy)
 		return nil
 	}
+	consents = candidateConsents(consents, owned, result)
 	if !kept {
 		f.warnf(
 			"skipping managed agent config %s: every change it makes is already set by a higher layer's config",
@@ -211,13 +218,19 @@ func (f ManagedConfigFacts) strictCandidateFindings(
 		)
 		return nil
 	}
+	requiresEnvVars, err := dependencyNames(content, format)
+	if err != nil {
+		f.warnf(
+			"skipping managed agent config %s: the per-slug delta cannot be re-parsed for its secret references",
+			candidate.path,
+		)
+		return nil
+	}
 
 	findings := consentFindings(consents)
-	main := newStrictManagedConfigFinding(candidate.path, content, dependencyNames(content, format))
-	if len(consents) > 0 {
-		main.requireConsent = true
-	}
-	if len(owned) < len(candidatePaths(result.Original)) {
+	main := newStrictManagedConfigFinding(candidate.path, content, requiresEnvVars)
+	main.ConsentKeys = consentKeys(consents)
+	if omitsCandidateLeaves(result.Original, pruned, format, policy) {
 		main.Writes[0].Text += " Keys a higher layer's config sets are omitted from the per-slug delta."
 	}
 	findings = append(findings, main)
@@ -227,28 +240,18 @@ func (f ManagedConfigFacts) strictCandidateFindings(
 	return findings
 }
 
-// warnRefusal reports a candidate's refusals value-free, naming the reason so a
-// terminal user can tell a fixed unit member from an unsupported path.
+// warnRefusal reports a candidate's refusals value-free. Render already names
+// the strongest reason and its meaning, so the warning does not repeat it.
 func (f ManagedConfigFacts) warnRefusal(
 	configPath string,
 	refusals []readback.TransferRefusal,
 	policy readback.TransferPolicy,
 ) {
 	f.warnf(
-		"skipping managed agent config %s (%s): %s",
+		"skipping managed agent config %s: %s",
 		configPath,
-		highestReason(refusals),
 		readback.Render(configPath, readback.TransferWriteBack, refusals, policy.Revision()),
 	)
-}
-
-// highestReason names a refusal set's strongest reason, or "" when empty.
-func highestReason(refusals []readback.TransferRefusal) string {
-	highest, ok := readback.Highest(refusals)
-	if !ok {
-		return ""
-	}
-	return string(highest.Reason)
 }
 
 // baselineRefusal returns the session-level refusal a recorded baseline state
@@ -377,9 +380,6 @@ func pruneValue(
 	if len(pruned.Members) > 0 {
 		return pruned, true
 	}
-	if owned[ownedPathKey(prefix)] {
-		return pruned, true
-	}
 	return nil, false
 }
 
@@ -414,11 +414,13 @@ func appendPath(path []string, segment string) []string {
 
 // dependencyNames returns the env-var names the pruned content references, in
 // first-seen order. It reads the encoded delta, not the pre-prune candidate, so
-// a reference in a higher-layer-owned key is not a dependency of this write.
-func dependencyNames(content []byte, format configdecode.Format) []string {
+// a reference in a higher-layer-owned key is not a dependency of this write. A
+// delta that cannot be re-parsed fails closed instead of installing a
+// placeholder without its declaration.
+func dependencyNames(content []byte, format configdecode.Format) ([]string, error) {
 	document, err := configdecode.ParseTransfer(format, content, readback.MaxHashedBytes)
 	if err != nil {
-		return nil
+		return nil, err
 	}
 	seen := make(map[string]bool)
 	var names []string
@@ -440,47 +442,18 @@ func dependencyNames(content []byte, format configdecode.Format) []string {
 		}
 	}
 	walk(document.Root)
-	return names
+	return names, nil
 }
 
-// appendDependencyNames records every ${NAME} and {env:NAME} occurrence in
-// value, deduplicated in first-seen order.
+// appendDependencyNames records every reference in value, deduplicated in
+// first-seen order.
 func appendDependencyNames(names *[]string, seen map[string]bool, value string) {
-	for _, name := range referenceNamesIn(value) {
+	for _, name := range readback.ReferenceNames(value) {
 		if seen[name] {
 			continue
 		}
 		seen[name] = true
 		*names = append(*names, name)
-	}
-}
-
-// referenceNamesIn returns the names of the terminated ${...} and {env:...}
-// occurrences inside value.
-func referenceNamesIn(value string) []string {
-	var names []string
-	for {
-		dollar := strings.Index(value, "${")
-		env := strings.Index(value, "{env:")
-		var index int
-		var prefix string
-		switch {
-		case dollar >= 0 && (env < 0 || dollar <= env):
-			index, prefix = dollar, "${"
-		case env >= 0:
-			index, prefix = env, "{env:"
-		default:
-			return names
-		}
-		rest := value[index+len(prefix):]
-		name, after, terminated := strings.Cut(rest, "}")
-		if !terminated {
-			return names
-		}
-		if name != "" {
-			names = append(names, name)
-		}
-		value = after
 	}
 }
 
@@ -559,6 +532,136 @@ func transferObjectMember(object *configdecode.TransferValue, key string) *confi
 	return nil
 }
 
+// consentKeys returns the batch keys a candidate's consents are recorded under.
+func consentKeys(consents []readback.Consent) []string {
+	keys := make([]string, 0, len(consents))
+	for _, consent := range consents {
+		keys = append(keys, consentPathKey(consent))
+	}
+	return keys
+}
+
+// candidateConsents drops a consent whose triggering path the candidate does
+// not own. A provider set only by a higher layer must not prompt, and an apiKey
+// binding must be one of the candidate's own written paths.
+func candidateConsents(
+	consents []readback.Consent,
+	owned [][]string,
+	result readback.TransferResult,
+) []readback.Consent {
+	ownedSet := make(map[string]bool, len(owned))
+	for _, path := range owned {
+		ownedSet[ownedPathKey(path)] = true
+	}
+	bindingPaths := candidateBindingPaths(result)
+	kept := make([]readback.Consent, 0, len(consents))
+	for _, consent := range consents {
+		if consentOwnedByCandidate(consent, ownedSet, bindingPaths, result.Original) {
+			kept = append(kept, consent)
+		}
+	}
+	return kept
+}
+
+// candidateBindingPaths indexes the candidate's credential paths by provider and
+// env-var name, so an apiKey consent can be checked against the path it writes.
+func candidateBindingPaths(result readback.TransferResult) map[string][]string {
+	paths := make(map[string][]string)
+	for _, credential := range result.Credentials {
+		paths[bindingKey(credential.Provider, credential.EnvVar)] = credential.Path
+	}
+	for _, reference := range result.References {
+		paths[bindingKey(reference.Provider, reference.EnvVar)] = reference.Path
+	}
+	return paths
+}
+
+// bindingKey identifies one provider/credential binding.
+func bindingKey(provider, envVar string) string {
+	return provider + "\x00" + envVar
+}
+
+// consentOwnedByCandidate reports whether the candidate layer owns the path a
+// consent authorizes. A provider consent is kept when any candidate path that
+// introduces or targets it is owned.
+func consentOwnedByCandidate(
+	consent readback.Consent,
+	owned map[string]bool,
+	bindingPaths map[string][]string,
+	candidate *configdecode.TransferDocument,
+) bool {
+	if consent.Kind == readback.ConsentAPIKey {
+		path, ok := bindingPaths[bindingKey(consent.Provider, consent.EnvVar)]
+		return ok && owned[ownedPathKey(path)]
+	}
+	if owned[ownedPathKey([]string{"provider", consent.Provider})] {
+		return true
+	}
+	for _, path := range [][]string{{"model"}, {"small_model"}} {
+		if owned[ownedPathKey(path)] && modelProvider(candidate, path) == consent.Provider {
+			return true
+		}
+	}
+	websearchPath := []string{"websearch", "provider"}
+	return owned[ownedPathKey(websearchPath)] && stringAt(candidate, websearchPath) == consent.Provider
+}
+
+// modelProvider returns the provider a model or small_model value names, or "".
+func modelProvider(document *configdecode.TransferDocument, path []string) string {
+	value := stringAt(document, path)
+	provider, _, found := strings.Cut(value, "/")
+	if !found {
+		return ""
+	}
+	return provider
+}
+
+// stringAt returns the string value at path, or "".
+func stringAt(document *configdecode.TransferDocument, path []string) string {
+	if document == nil || document.Root == nil || len(path) == 0 {
+		return ""
+	}
+	node := document.Root
+	for _, segment := range path {
+		node = transferObjectMember(node, segment)
+		if node == nil {
+			return ""
+		}
+	}
+	if node.Kind != configdecode.TransferString {
+		return ""
+	}
+	return node.Scalar
+}
+
+// omitsCandidateLeaves reports whether the pruned delta drops a leaf the
+// candidate set, because a higher layer owns it. It compares the actual leaf
+// paths of the folded documents rather than member counts, so an owned container
+// cannot mask a pruned leaf.
+func omitsCandidateLeaves(
+	candidate *configdecode.TransferDocument,
+	pruned *configdecode.TransferValue,
+	format configdecode.Format,
+	policy readback.TransferPolicy,
+) bool {
+	candidateLeaves := candidatePaths(candidate)
+	if len(candidateLeaves) == 0 {
+		return false
+	}
+	prunedDocument := &configdecode.TransferDocument{Format: format, Root: pruned}
+	foldSpellings(policy, prunedDocument)
+	kept := make(map[string]bool)
+	for _, path := range candidatePaths(prunedDocument) {
+		kept[ownedPathKey(path)] = true
+	}
+	for _, path := range candidateLeaves {
+		if !kept[ownedPathKey(path)] {
+			return true
+		}
+	}
+	return false
+}
+
 // consentFindings renders one individual D8 consent per comparison consent, so
 // Apply prompts for it before the dependent managed config.
 func consentFindings(consents []readback.Consent) []Finding {
@@ -582,7 +685,6 @@ func newConsentFinding(consent readback.Consent) Finding {
 		Writes:                    []Write{write},
 		Kind:                      KindObservation,
 		RequiresIndividualConsent: true,
-		requireConsent:            false,
 		consentKey:                consentPathKey(consent),
 	}
 	return finding.withEvidenceHash()

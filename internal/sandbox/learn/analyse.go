@@ -94,33 +94,44 @@ func (a Analysis) transferPatterns() []keypattern.Pattern {
 
 // managedEffect builds the write-back comparison from the recorded baseline and
 // the resolved layers, so a missing or refused baseline refuses instead of
-// falling back to the heuristic. A zero Analysis without resolved paths has no
-// comparison to build; production always supplies one.
+// falling back to the heuristic. A policy harness always gets an effect, even
+// from a zero or partial Analysis: a nil Effect would let the legacy sanitizer
+// write a managed config the strict transfer never authorized. Only a harness
+// with no reviewed policy returns nil (the tier-only path).
 func (a Analysis) managedEffect(logger termio.Logger) analyser.ManagedEffect {
+	_, hasPolicy := readback.PolicyFor(a.Agent)
 	if a.Paths == nil || a.Agent == "" {
+		if hasPolicy {
+			return refusingManagedEffect(a)
+		}
 		return nil
 	}
 	layers, err := reprovision.ManagedConfigLayersFor(
 		a.Paths, a.Agent, a.Slug, a.ProvisionHostConfig,
 	)
 	if err != nil {
-		logger.Warnf("learn mode: the managed agent config layers cannot be resolved: %v", err)
-		// Refuse rather than fall back to the heuristic: an effect with no
-		// candidate layer fails Proposed, so the strict write-back installs
-		// nothing.
-		return analyser.NewManagedConfigEffect(
-			a.AgentConfig.Content,
-			a.AgentConfig.State,
-			reprovision.ManagedConfigLayers{
-				ConfigPath:  "",
-				Pattern:     "",
-				Layers:      nil,
-				CandidateAt: 0,
-				DropInAt:    -1,
-			},
-		)
+		if logger != nil {
+			logger.Warnf("learn mode: the managed agent config layers cannot be resolved: %v", err)
+		}
+		return refusingManagedEffect(a)
 	}
 	return analyser.NewManagedConfigEffect(a.AgentConfig.Content, a.AgentConfig.State, layers)
+}
+
+// refusingManagedEffect builds an effect whose empty, out-of-range layer set
+// fails Proposed, so the strict write-back installs nothing.
+func refusingManagedEffect(a Analysis) analyser.ManagedEffect {
+	return analyser.NewManagedConfigEffect(
+		a.AgentConfig.Content,
+		a.AgentConfig.State,
+		reprovision.ManagedConfigLayers{
+			ConfigPath:  "",
+			Pattern:     "",
+			Layers:      nil,
+			CandidateAt: 0,
+			DropInAt:    -1,
+		},
+	)
 }
 
 // proposedSecretEnvVars returns the env-var names the observation findings

@@ -219,10 +219,10 @@ type Finding struct {
 	// even under Save all, because accepting every proposal must not grant a
 	// provider or credential redirect the user never reviewed.
 	RequiresIndividualConsent bool
-	// requireConsent blocks the dependent write unless the batch granted its
-	// consents. A consent finding records its answer in the batch's consent map
-	// before the dependent finding is judged.
-	requireConsent bool
+	// ConsentKeys names the consent paths this finding's write depends on. The
+	// write runs only when every named key was granted in this batch; a declined
+	// or unanswered key skips it. Empty for a finding that needs no consent.
+	ConsentKeys []string
 	// consentKey is the path a consent finding's grant or decline is recorded
 	// under. It is empty for a finding that is not a consent.
 	consentKey string

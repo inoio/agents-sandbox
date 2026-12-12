@@ -4264,10 +4264,10 @@ func TestApplyPromptsADeclinedProviderConsentUnderSaveAll(t *testing.T) {
 		t.Run(fmt.Sprintf("accept-all=%v", acceptAll), func(t *testing.T) {
 			configpathstest.WithMockConfigPaths(t)
 			main := managedConfigFinding("opencode.jsonc", `{"provider":{"acme":{}}}`)
-			main.requireConsent = true
 			consent := newConsentFinding(readback.Consent{
 				Kind: readback.ConsentProvider, Provider: "acme", Host: "api.acme.example", EnvVar: "",
 			})
+			main.ConsentKeys = []string{consent.consentKey}
 
 			results := Apply([]Finding{consent, main}, ApplyOptions{
 				Paths: configpaths.Get(), Slug: testSlug, Agent: testManagedConfigAgent,
@@ -4283,10 +4283,10 @@ func TestApplyPromptsADeclinedProviderConsentUnderSaveAll(t *testing.T) {
 	}
 }
 
-// TestApplyReadsTheBatchConsentGrant pins that an accepted consent grants only
-// its own path: a sibling consent stays declined, and the dependent write is
-// blocked by the sibling.
-func TestApplyReadsTheBatchConsentGrant(t *testing.T) {
+// TestApplyScopesConsentToItsOwnWrite pins that a declined consent skips only
+// the config that depends on it: a sibling candidate whose consent was granted
+// still writes.
+func TestApplyScopesConsentToItsOwnWrite(t *testing.T) {
 	configpathstest.WithMockConfigPaths(t)
 	answers := []string{applyFindingKey, skipFindingKey}
 	ui := &termiotest.Mock{IsInteractiveResult: true}
@@ -4298,24 +4298,53 @@ func TestApplyReadsTheBatchConsentGrant(t *testing.T) {
 		answers = answers[1:]
 		return answer, nil
 	}
-	accepted := newConsentFinding(readback.Consent{
+	acceptedConsent := newConsentFinding(readback.Consent{
 		Kind: readback.ConsentProvider, Provider: "acme", Host: "api.acme.example", EnvVar: "",
 	})
-	declined := newConsentFinding(readback.Consent{
+	declinedConsent := newConsentFinding(readback.Consent{
 		Kind: readback.ConsentProvider, Provider: "other", Host: "api.other.example", EnvVar: "",
 	})
-	main := managedConfigFinding("opencode.jsonc", `{}`)
-	main.requireConsent = true
+	acceptedMain := managedConfigFinding("opencode.jsonc", `{"provider":{"acme":{}}}`)
+	acceptedMain.ConsentKeys = []string{acceptedConsent.consentKey}
+	declinedMain := managedConfigFinding("other.jsonc", `{"provider":{"other":{}}}`)
+	declinedMain.ConsentKeys = []string{declinedConsent.consentKey}
 
-	results := Apply([]Finding{accepted, declined, main}, ApplyOptions{
-		Paths: configpaths.Get(), Slug: testSlug, Agent: testManagedConfigAgent,
-		UI: ui, Mode: options.ModeRun, AcceptAll: true,
-	})
+	results := Apply(
+		[]Finding{acceptedConsent, declinedConsent, acceptedMain, declinedMain},
+		ApplyOptions{
+			Paths: configpaths.Get(), Slug: testSlug, Agent: testManagedConfigAgent,
+			UI: ui, Mode: options.ModeRun, AcceptAll: true,
+		},
+	)
 
 	require.Equal(t, OutcomeApplied, results[0].Outcome)
 	require.Equal(t, "consent granted", results[0].Note)
 	require.Equal(t, OutcomeDeclined, results[1].Outcome)
-	require.Equal(t, OutcomeSkipped, results[2].Outcome)
+	require.Equal(t, OutcomeApplied, results[2].Outcome)
+	require.Equal(t, OutcomeSkipped, results[3].Outcome)
+	dir := filepath.Join(configpaths.Get().UserSlugConfigDir(testSlug), "opencode2")
+	require.FileExists(t, filepath.Join(dir, "opencode.jsonc"))
+	assertNoFile(t, filepath.Join(dir, "other.jsonc"))
+}
+
+// TestApplySkipsADependentWriteWithoutARecordedConsent pins fail-closed: a main
+// finding that declares a consent key with no answer in the batch (its consent
+// finding was skipped or never emitted) writes nothing.
+func TestApplySkipsADependentWriteWithoutARecordedConsent(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	main := managedConfigFinding("opencode.jsonc", `{"provider":{"acme":{}}}`)
+	main.ConsentKeys = []string{consentPathKey(readback.Consent{
+		Kind: readback.ConsentProvider, Provider: "acme", Host: "api.acme.example", EnvVar: "",
+	})}
+
+	results := Apply([]Finding{main}, ApplyOptions{
+		Paths: configpaths.Get(), Slug: testSlug, Agent: testManagedConfigAgent,
+		UI: &termiotest.Mock{IsInteractiveResult: true}, Mode: options.ModeRun,
+	})
+
+	require.Len(t, results, 1)
+	require.Equal(t, OutcomeSkipped, results[0].Outcome)
+	require.Contains(t, results[0].Note, "declined or unanswered")
 	assertNoFile(t, filepath.Join(
 		configpaths.Get().UserSlugConfigDir(testSlug), "opencode2", "opencode.jsonc",
 	))

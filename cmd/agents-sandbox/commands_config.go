@@ -24,6 +24,7 @@ import (
 	"github.com/inoio/agents-sandbox/internal/sandbox/learn"
 	"github.com/inoio/agents-sandbox/internal/sandbox/network"
 	"github.com/inoio/agents-sandbox/internal/sandbox/options"
+	"github.com/inoio/agents-sandbox/internal/sandbox/prepare"
 	"github.com/inoio/agents-sandbox/internal/sandbox/readback"
 	"github.com/inoio/agents-sandbox/internal/sandbox/reprovision"
 	"github.com/inoio/agents-sandbox/internal/sandbox/state"
@@ -254,12 +255,14 @@ func configAgentFor(c *cobra.Command, args []string) (agent.Agent, error) {
 
 // provisionHostConfigEnabled reports whether host config provisioning is on.
 // Without a resolver it reports false, matching the documented
-// `provision-host-config: false` default.
+// `provision-host-config: false` default; a resolved value goes through the same
+// helper prepare and the after-run use.
 func provisionHostConfigEnabled(c *cobra.Command) bool {
+	configured := false
 	if r := resolverFromContext(c.Context()); r != nil {
-		return r.ProvisionHostConfig()
+		configured = r.ProvisionHostConfig()
 	}
-	return false
+	return prepare.ProvisionHostConfig(options.RunOptions{ProvisionHostConfig: &configured})
 }
 
 // printConfigAgent renders the merged config, mirror files, and drop-in host
@@ -477,6 +480,10 @@ func reviewLearnedSession(
 		current = r.Config().NetworkFor(agentName).Effective()
 	}
 
+	// The recorded session does not carry the run's effective
+	// provision-host-config setting, so replay resolves the current config. A
+	// setting changed between the run and `config learn` can resolve a different
+	// drop-in layer than the run used.
 	//exhaustruct:ignore // ReadBack is filled by the analysis from the home volume
 	analysis := learn.Analysis{
 		Key:                 key,
