@@ -74,6 +74,81 @@ block_matches_fixed() {
   grep -F "$2" >/dev/null <<<"$1"
 }
 
+# executable_shell: print executable shell text from stdin, joining backslash
+# continuations and dropping comments and quoted literals. A pipeline mention
+# inside a comment or a quoted string is not executable code, and a producer
+# split across a continuation is one logical line; both scans need that view.
+# shellcheck disable=SC2016 # awk fields and regex anchors, not shell expansions.
+executable_shell() {
+  awk '
+    BEGIN { SQ = "\047"; DQ = "\042" }
+    function flush(   i, c, out, len) {
+      mode = 0
+      sp = 0
+      prev = ""
+      out = ""
+      len = length(buf)
+      for (i = 1; i <= len; i++) {
+        c = substr(buf, i, 1)
+        if (mode == 1) {
+          if (c == SQ) { mode = stack_mode[sp]; sp--; prev = SQ; out = out " " }
+          continue
+        }
+        if (mode == 2) {
+          if (c == "\\") { i++; continue }
+          if (c == DQ) { mode = stack_mode[sp]; sp--; prev = DQ; out = out " "; continue }
+          if (c == "$" && substr(buf, i + 1, 1) == "(") {
+            sp++
+            stack_mode[sp] = 2
+            stack_paren[sp] = 1
+            mode = 3
+            out = out " "
+            i++
+            continue
+          }
+          continue
+        }
+        if (mode == 3) {
+          if (c == SQ) { sp++; stack_mode[sp] = 3; mode = 1; out = out " "; continue }
+          if (c == DQ) { sp++; stack_mode[sp] = 3; mode = 2; out = out " "; continue }
+          if (c == "\\") {
+            out = out c
+            if (i < len) { i++; out = out substr(buf, i, 1) }
+            prev = ""
+            continue
+          }
+          if (c == "(") { stack_paren[sp]++; out = out c; prev = c; continue }
+          if (c == ")") {
+            stack_paren[sp]--
+            if (stack_paren[sp] == 0) { mode = stack_mode[sp]; sp--; out = out " "; prev = ")"; continue }
+            out = out c
+            prev = c
+            continue
+          }
+          if (c == "#" && (prev == "" || prev ~ /[ \t;&|()]/)) break
+          out = out c
+          prev = c
+          continue
+        }
+        if (c == SQ) { sp++; stack_mode[sp] = 0; mode = 1; out = out " "; continue }
+        if (c == DQ) { sp++; stack_mode[sp] = 0; mode = 2; out = out " "; continue }
+        if (c == "#" && (prev == "" || prev ~ /[ \t;&|()]/)) break
+        out = out c
+        prev = c
+      }
+      if (out !~ /^[ \t]*$/) print out
+      buf = ""
+    }
+    {
+      if (length(buf) > 0) buf = buf " " $0
+      else buf = $0
+      if (buf ~ /\\$/) { sub(/\\$/, "", buf); next }
+      flush()
+    }
+    END { if (length(buf) > 0) flush() }
+  '
+}
+
 # The canonical non-code path set, in the `paths-ignore` glob form. Every site
 # below must classify exactly these paths; the changelog rule adds one more (a
 # *_test.go change needs no fragment), asserted separately.
@@ -506,29 +581,29 @@ fi
 
 # The same hazard in the `changes` step's own inline shell: a future
 # `git diff … | grep -q` classification would fail open exactly as the old
-# inline form did.
-if block_matches "$changes_block" "$quiet_grep_pipe"; then
+# inline form did. Prepare the executable view first, so quoted literals and
+# comments cannot spoof or hide the pipeline.
+changes_code="$(printf '%s\n' "$changes_block" | executable_shell)"
+if block_matches "$changes_code" "$quiet_grep_pipe"; then
   report "ci.yml: 'changes' pipes a producer into grep -q (a list past the pipe buffer fails open)"
 fi
 
 # `head` is the same SIGPIPE hazard without grep's quiet mode: it exits after
 # its line, the producer loses the write race and dies of SIGPIPE, and pipefail
 # turns a successful command into exit 141. A `| head` in the changes step (or
-# anywhere in this checker) reddens CI under load. Comments are stripped first,
-# so a note that names the pattern cannot trip the scan.
-changes_code="$(printf '%s\n' "$changes_block" | sed -E 's/[[:space:]]+#.*$//')"
+# anywhere in this checker) reddens CI under load.
 producer_into_head='([^|]|^)\|[[:space:]]*head([^[:alnum:]_]|$)'
 if block_matches "$changes_code" "$producer_into_head"; then
   report "ci.yml: 'changes' pipes a producer into head (early exit can kill the producer with SIGPIPE and fail the step under pipefail)"
 fi
 
 # The checker is not exempt from the hazard it enforces elsewhere: scan its own
-# code, comments stripped, for a producer piped straight into grep's quiet mode
-# or into `head`. The pattern requires the command immediately after the pipe so
-# a literal inside a quoted expression is not read as a pipeline. `grep` here
-# reads the whole here-string (no `-q`), so it cannot itself trip the pattern it
-# detects.
-self_code="$(grep -vE '^[[:space:]]*#' "${BASH_SOURCE[0]}")"
+# executable text for a producer piped straight into grep's quiet mode or into
+# `head`. Quoted literals and inline comments are dropped by the same
+# preprocessor, so the pattern's own definition and its diagnostic cannot trip
+# the scan. `grep` here reads the whole here-string (no `-q`), so it cannot
+# itself trip the pattern it detects.
+self_code="$(executable_shell <"${BASH_SOURCE[0]}")"
 self_quiet_grep_pipe='([^|]|^)\|[[:space:]]*grep[[:space:]]+-[[:alpha:]]*q'
 if grep -E "$self_quiet_grep_pipe" >/dev/null <<<"$self_code"; then
   report "ci/check-ci-guards.sh itself pipes a producer into grep -q (a real match can fail open under load)"

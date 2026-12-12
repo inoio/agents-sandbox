@@ -948,6 +948,37 @@ func TestCIGuards(t *testing.T) {
 		}
 	})
 
+	t.Run("an inline comment mentioning a head pipe does not trip the checker", func(t *testing.T) {
+		t.Parallel()
+		f := newCIGuardsFixture(t)
+		script := copyCIGuardsScript(t, "\ntrue # Never use git diff --name-only | head -1\n")
+		result := runCIGuardsScript(t, script, f.root)
+		if result.Status != 0 {
+			t.Errorf("exit status = %d, want 0\nstdout:\n%s\nstderr:\n%s", result.Status, result.Stdout, result.Stderr)
+		}
+	})
+
+	t.Run("a quoted literal mentioning a head pipe does not trip the checker", func(t *testing.T) {
+		t.Parallel()
+		f := newCIGuardsFixture(t)
+		script := copyCIGuardsScript(t, "\ntrue 'git diff --name-only | head -1'\n")
+		result := runCIGuardsScript(t, script, f.root)
+		if result.Status != 0 {
+			t.Errorf("exit status = %d, want 0\nstdout:\n%s\nstderr:\n%s", result.Status, result.Stdout, result.Stderr)
+		}
+	})
+
+	t.Run("a quoted hash does not hide a real head pipe", func(t *testing.T) {
+		t.Parallel()
+		f := newCIGuardsFixture(t)
+		script := copyCIGuardsScript(t, "\nprintf '%s\\n' '# files'; git diff --name-only | head -1\n")
+		result := runCIGuardsScript(t, script, f.root)
+		if result.Status != 1 {
+			t.Errorf("exit status = %d, want 1\nstdout:\n%s\nstderr:\n%s", result.Status, result.Stdout, result.Stderr)
+		}
+		assertContains(t, "stderr", result.Stderr, "SIGPIPE")
+	})
+
 	t.Run("changes step piping a producer into head", func(t *testing.T) {
 		t.Parallel()
 		f := newCIGuardsFixture(t)
@@ -955,6 +986,17 @@ func TestCIGuards(t *testing.T) {
 			".github/workflows/ci.yml",
 			`git diff --no-renames --name-only "$base" "$GITHUB_SHA" > /tmp/changed.txt`,
 			`git diff --no-renames --name-only "$base" "$GITHUB_SHA" | head -1 > /tmp/changed.txt`,
+		)
+		ciGuardsExpect(t, f.root, 1, "pipes a producer into head")
+	})
+
+	t.Run("changes step piping a producer into head across a continuation", func(t *testing.T) {
+		t.Parallel()
+		f := newCIGuardsFixture(t)
+		f.replace(
+			".github/workflows/ci.yml",
+			`git diff --no-renames --name-only "$base" "$GITHUB_SHA" > /tmp/changed.txt`,
+			"git diff --no-renames --name-only \"$base\" \"$GITHUB_SHA\" |\\\n          head -1 > /tmp/changed.txt",
 		)
 		ciGuardsExpect(t, f.root, 1, "pipes a producer into head")
 	})
