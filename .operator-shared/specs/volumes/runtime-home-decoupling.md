@@ -123,6 +123,11 @@ any `msb` version they like without affecting agents-sandbox, and vice versa.
   not either), so a stray file from a partial install is removed before the
   force-install. Removing the partial first is safe: it is unusable, and the
   installer publishes the replacement pair atomically.
+- The installed pair is `<home>/bin/msb` plus `<home>/lib/libkrunfw.so.5.6.1` (`libkrunfw.5.dylib` on macOS); the
+  SDK's per-version FFI cache is `<home>/lib/v<sdkVersion>/`, and the runtime database, images, and volumes also live
+  under the home. Resolution order is the `MSB_PATH`/`MSB_LIBKRUNFW_PATH` environment pair, an SDK-package path,
+  configured `paths.msb`/`paths.libkrunfw` (from `<home>/config.json` or `MSB_CONFIG_PATH`), then the home pair; the
+  launcher clears the two environment overrides so the home pair wins.
 - Repair is serialized across processes by a host-only advisory lock
   (`runtime.acquireRuntimeLock` → `hostlock.AcquireExclusive(runtimeLockDir(), "runtime.lock")`, where
   `runtimeLockDir()` is `PrivateHome()/.agents-sandbox`), and the runtime is

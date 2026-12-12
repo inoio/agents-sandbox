@@ -20,3 +20,5 @@ Treat a fingerprint or content-hash change (`NetworkState`, `SecretsContentHash`
 The msb adapter keeps a currency rule: launcher-owned behaviour types stay distinct from pure-data aliases to SDK observations (see `specs/architecture/msb-seam.md`).
 
 Production code reachable only from tests fails `make deadcode` unless it carries a reasoned `//deadcode:ignore`.
+
+Treat a helper that deletes host files or takes host locks (for example under `msbtest/`) as security-sensitive. Require that it resolves containment through symlinks before any delete, deletes only under the directory it owns, attributes a resolver or installer error to that directory before acting on it, and takes locks by canonical identity so one process cannot acquire the same lock twice through an alias.

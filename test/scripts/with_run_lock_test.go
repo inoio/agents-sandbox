@@ -106,6 +106,54 @@ func TestRunLock(t *testing.T) {
 		}
 	})
 
+	t.Run("waits for a held lock to free and then runs", func(t *testing.T) {
+		t.Parallel()
+		dir := t.TempDir()
+		writeRunLock(t, dir, "host=other pid=123", "other", time.Now())
+		go func() {
+			//testenv:allow the simulated holder must free the lock while the wrapper polls
+			time.Sleep(2 * time.Second)
+			_ = os.RemoveAll(lockPath(dir))
+		}()
+		result := runUnderLock(
+			t,
+			dir,
+			map[string]string{"RUN_LOCK_WAIT_SECONDS": "20"},
+			"sh", "-c", "echo ran",
+		)
+		if result.Status != 0 {
+			t.Fatalf("exit status = %d, want 0 (stderr: %s)", result.Status, result.Stderr)
+		}
+		if !strings.Contains(result.Stdout, "ran") {
+			t.Errorf("stdout = %q, want the command to run once the lock freed", result.Stdout)
+		}
+		assertLockGone(t, dir)
+	})
+
+	t.Run("times out waiting for a held lock", func(t *testing.T) {
+		t.Parallel()
+		dir := t.TempDir()
+		writeRunLock(t, dir, "host=other pid=123", "other", time.Now())
+		result := runUnderLock(
+			t,
+			dir,
+			map[string]string{"RUN_LOCK_WAIT_SECONDS": "1"},
+			"sh", "-c", "echo should-not-run",
+		)
+		if result.Status != 75 {
+			t.Fatalf("exit status = %d, want 75 (stderr: %s)", result.Status, result.Stderr)
+		}
+		if strings.Contains(result.Stdout, "should-not-run") {
+			t.Errorf("the command ran while the lock was held: %q", result.Stdout)
+		}
+		if !strings.Contains(result.Stderr, "timed out") {
+			t.Errorf("stderr = %q, want a timeout notice", result.Stderr)
+		}
+		if !strings.Contains(result.Stderr, "host=other pid=123") {
+			t.Errorf("stderr = %q, want it to name the holder", result.Stderr)
+		}
+	})
+
 	t.Run("refuses a stale lock with the manual recovery", func(t *testing.T) {
 		t.Parallel()
 		dir := t.TempDir()
@@ -389,41 +437,10 @@ func TestRunLockResolution(t *testing.T) {
 	})
 }
 
-// TestRunLockErrors pins the failures that must not be mistaken for a held
-// lock.
-func TestRunLockErrors(t *testing.T) {
+// TestRunLockPathErrors pins how a bad lock path is rejected without running the
+// command.
+func TestRunLockPathErrors(t *testing.T) {
 	t.Parallel()
-	t.Run("each timing value is validated separately", func(t *testing.T) {
-		t.Parallel()
-		dir := t.TempDir()
-		result := runUnderLock(t, dir, map[string]string{"RUN_LOCK_STALE_SECONDS": "1:2"},
-			"sh", "-c", "echo should-not-run")
-		if result.Status != 2 {
-			t.Fatalf("exit status = %d, want 2 (stderr: %s)", result.Status, result.Stderr)
-		}
-		if !strings.Contains(result.Stderr, "RUN_LOCK_STALE_SECONDS") {
-			t.Errorf("stderr = %q, want it to name the invalid setting", result.Stderr)
-		}
-		if strings.Contains(result.Stdout, "should-not-run") {
-			t.Errorf("the command ran with an invalid timing value: %q", result.Stdout)
-		}
-
-		// Zero grace is refused: it would SIGKILL the command before worker
-		// process groups such as gomutants' can drain, releasing the lock while
-		// they still run.
-		zeroDir := t.TempDir()
-		zero := runUnderLock(t, zeroDir, map[string]string{"RUN_LOCK_TERM_GRACE_SECONDS": "0"},
-			"sh", "-c", "echo should-not-run")
-		if zero.Status != 2 {
-			t.Fatalf("zero grace: exit status = %d, want 2 (stderr: %s)", zero.Status, zero.Stderr)
-		}
-		if !strings.Contains(zero.Stderr, "RUN_LOCK_TERM_GRACE_SECONDS") {
-			t.Errorf("stderr = %q, want it to name the invalid setting", zero.Stderr)
-		}
-		if strings.Contains(zero.Stdout, "should-not-run") {
-			t.Errorf("the command ran with a zero grace: %q", zero.Stdout)
-		}
-	})
 
 	t.Run("refuses to run when the common dir cannot be resolved", func(t *testing.T) {
 		t.Parallel()
@@ -483,6 +500,59 @@ func TestRunLockErrors(t *testing.T) {
 		}
 		if strings.Contains(result.Stdout, "should-not-run") {
 			t.Errorf("the command ran with a relative lock path: %q", result.Stdout)
+		}
+	})
+}
+
+// TestRunLockErrors pins the failures that must not be mistaken for a held
+// lock.
+func TestRunLockErrors(t *testing.T) {
+	t.Parallel()
+	t.Run("each timing value is validated separately", func(t *testing.T) {
+		t.Parallel()
+		dir := t.TempDir()
+		result := runUnderLock(t, dir, map[string]string{"RUN_LOCK_STALE_SECONDS": "1:2"},
+			"sh", "-c", "echo should-not-run")
+		if result.Status != 2 {
+			t.Fatalf("exit status = %d, want 2 (stderr: %s)", result.Status, result.Stderr)
+		}
+		if !strings.Contains(result.Stderr, "RUN_LOCK_STALE_SECONDS") {
+			t.Errorf("stderr = %q, want it to name the invalid setting", result.Stderr)
+		}
+		if strings.Contains(result.Stdout, "should-not-run") {
+			t.Errorf("the command ran with an invalid timing value: %q", result.Stdout)
+		}
+
+		// Zero grace is refused: it would SIGKILL the command before worker
+		// process groups such as gomutants' can drain, releasing the lock while
+		// they still run.
+		zeroDir := t.TempDir()
+		zero := runUnderLock(t, zeroDir, map[string]string{"RUN_LOCK_TERM_GRACE_SECONDS": "0"},
+			"sh", "-c", "echo should-not-run")
+		if zero.Status != 2 {
+			t.Fatalf("zero grace: exit status = %d, want 2 (stderr: %s)", zero.Status, zero.Stderr)
+		}
+		if !strings.Contains(zero.Stderr, "RUN_LOCK_TERM_GRACE_SECONDS") {
+			t.Errorf("stderr = %q, want it to name the invalid setting", zero.Stderr)
+		}
+		if strings.Contains(zero.Stdout, "should-not-run") {
+			t.Errorf("the command ran with a zero grace: %q", zero.Stdout)
+		}
+	})
+
+	t.Run("the wait value is validated", func(t *testing.T) {
+		t.Parallel()
+		dir := t.TempDir()
+		result := runUnderLock(t, dir, map[string]string{"RUN_LOCK_WAIT_SECONDS": "soon"},
+			"sh", "-c", "echo should-not-run")
+		if result.Status != 2 {
+			t.Fatalf("exit status = %d, want 2 (stderr: %s)", result.Status, result.Stderr)
+		}
+		if !strings.Contains(result.Stderr, "RUN_LOCK_WAIT_SECONDS") {
+			t.Errorf("stderr = %q, want it to name the invalid wait", result.Stderr)
+		}
+		if strings.Contains(result.Stdout, "should-not-run") {
+			t.Errorf("the command ran with an invalid wait: %q", result.Stdout)
 		}
 	})
 

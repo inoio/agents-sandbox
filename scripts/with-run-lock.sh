@@ -40,6 +40,9 @@
 #                                  <git-common-dir>/.run.lock). A relative
 #                                  path is rejected: it would silently give
 #                                  each working directory its own lock.
+#   RUN_LOCK_WAIT_SECONDS          wait this many seconds for a held lock to
+#                                  free before failing (default 0: fail at
+#                                  once); a stale lock is still refused
 #   RUN_LOCK_STALE_SECONDS         heartbeat age after which a lock is stale
 #                                  (default 600); at or below the heartbeat
 #                                  interval the script warns, because a
@@ -113,6 +116,7 @@ if [ "$#" -eq 0 ]; then
   exit 2
 fi
 
+wait_seconds=${RUN_LOCK_WAIT_SECONDS:-0}
 stale_seconds=${RUN_LOCK_STALE_SECONDS:-600}
 heartbeat_seconds=${RUN_LOCK_HEARTBEAT_SECONDS:-30}
 term_grace_seconds=${RUN_LOCK_TERM_GRACE_SECONDS:-10}
@@ -124,6 +128,7 @@ require_seconds() {
       ;;
   esac
 }
+require_seconds RUN_LOCK_WAIT_SECONDS "$wait_seconds"
 require_seconds RUN_LOCK_STALE_SECONDS "$stale_seconds"
 require_seconds RUN_LOCK_HEARTBEAT_SECONDS "$heartbeat_seconds"
 require_seconds RUN_LOCK_TERM_GRACE_SECONDS "$term_grace_seconds"
@@ -235,7 +240,7 @@ report_held() {
   if [ -n "$owner" ]; then
     echo "  owner: $owner" >&2
   fi
-  echo "  wait for it to finish; if that run is gone, clear the lock with: rm -rf '$lock'" >&2
+  echo "  wait for it to finish (or set RUN_LOCK_WAIT_SECONDS to wait); if that run is gone, clear the lock with: rm -rf '$lock'" >&2
 }
 
 # report_stale refuses a stale lock and names the manual recovery. It is not
@@ -299,10 +304,31 @@ acquire() {
 if ! acquire; then
   if [ "$lock_stale" = true ]; then
     report_stale
-  else
-    report_held
+    exit 75
   fi
-  exit 75
+  if [ "$wait_seconds" -eq 0 ]; then
+    report_held
+    exit 75
+  fi
+  report_held
+  acquired=false
+  waited=0
+  while [ "$waited" -lt "$wait_seconds" ]; do
+    sleep 1
+    waited=$((waited + 1))
+    if acquire; then
+      acquired=true
+      break
+    fi
+    if [ "$lock_stale" = true ]; then
+      report_stale
+      exit 75
+    fi
+  done
+  if [ "$acquired" = false ]; then
+    echo "error: timed out after ${wait_seconds}s waiting for $lock" >&2
+    exit 75
+  fi
 fi
 
 owner_pid=$$
