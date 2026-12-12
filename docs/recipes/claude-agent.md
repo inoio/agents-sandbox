@@ -75,6 +75,15 @@ Append a version to pin the first install, for example `bash -s -- 2.1.332`. The
 Claude Code owns its version here: background updates are on, and `claude update` moves the install to the latest
 release, which also fixes OpenCode's "Claude Code … is too old" error.
 
+If you switched from installing with your project Dockerfile, remove the corresponding changes from it and rebuild the
+sandbox **before** executing the steps above.
+
+```console
+# remove lines from .agents-sandbox/Dockerfile
+agents-sandbox stop --agent opencode2
+agents-sandbox build --agent opencode2
+```
+
 ## Sign in and connect
 
 Sign in as your sandbox user so the login is stored on the home volume:
