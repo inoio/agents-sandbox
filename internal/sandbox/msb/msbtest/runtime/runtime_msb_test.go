@@ -124,7 +124,7 @@ func TestInstallIsolatedRuntimeHomeSetsMSBHomeOnReuse(t *testing.T) {
 	t.Setenv(reuseRuntimeHomeEnv, reuseDir)
 	// Register MSB_HOME for restoration: it starts at the home TestMain
 	// installed, and InstallIsolatedRuntimeHome overwrites it through setMSBHome.
-	t.Setenv("MSB_HOME", os.Getenv("MSB_HOME"))
+	preserveMSBEnvironment(t)
 
 	previousHome := isolatedRuntimeHome
 	t.Cleanup(func() { isolatedRuntimeHome = previousHome })
@@ -174,7 +174,7 @@ func installIsolatedRuntimeHomeAligningConfigPaths(t *testing.T) {
 	t.Helper()
 	// Register MSB_HOME for restoration: it starts at the home TestMain
 	// installed, and InstallIsolatedRuntimeHome overwrites it through setMSBHome.
-	t.Setenv("MSB_HOME", os.Getenv("MSB_HOME"))
+	preserveMSBEnvironment(t)
 	previousHome := isolatedRuntimeHome
 	t.Cleanup(func() { isolatedRuntimeHome = previousHome })
 	t.Cleanup(InstallIsolatedRuntimeHome())
@@ -190,7 +190,7 @@ func installIsolatedRuntimeHomeAligningConfigPaths(t *testing.T) {
 func TestInstallIsolatedRuntimeHomeLocksReuseHome(t *testing.T) {
 	reuseDir := filepath.Join(t.TempDir(), msbHomeDirName)
 	t.Setenv(reuseRuntimeHomeEnv, reuseDir)
-	t.Setenv("MSB_HOME", os.Getenv("MSB_HOME"))
+	preserveMSBEnvironment(t)
 	previousHome := isolatedRuntimeHome
 	t.Cleanup(func() { isolatedRuntimeHome = previousHome })
 
@@ -272,6 +272,29 @@ func TestVersionsEqual(t *testing.T) {
 			if got != tt.want {
 				t.Errorf("versionsEqual(%q, %q) = %v, want %v", tt.installed, tt.required, got, tt.want)
 			}
+		})
+	}
+}
+
+// preserveMSBEnvironment restores the SDK-affecting environment after a test,
+// so a test that installs one home cannot leak overrides into the next.
+func preserveMSBEnvironment(t *testing.T) {
+	t.Helper()
+	for _, name := range []string{
+		"MSB_HOME",
+		"MSB_SECRET_STORE",
+		"MSB_PATH",
+		"MSB_LIBKRUNFW_PATH",
+		"MSB_AGENTD_PATH",
+		"MSB_CONFIG_PATH",
+	} {
+		previous, wasSet := os.LookupEnv(name)
+		t.Cleanup(func() {
+			if wasSet {
+				_ = os.Setenv(name, previous)
+				return
+			}
+			_ = os.Unsetenv(name)
 		})
 	}
 }
@@ -516,7 +539,9 @@ func TestConvergeIsolatedRuntimePropagatesResolveError(t *testing.T) {
 	resolveErr := errors.New("resolve boom")
 	installCalls := 0
 	stubRuntimeSeams(t,
-		func(msbSdk.RuntimeConfig) (msbSdk.ResolvedRuntime, error) { return msbSdk.ResolvedRuntime{}, resolveErr },
+		func(msbSdk.RuntimeConfig) (msbSdk.ResolvedRuntime, error) {
+			return msbSdk.ResolvedRuntime{}, resolveErr
+		},
 		func(context.Context, string) (string, error) { return "", nil },
 		func(context.Context, msbSdk.RuntimeConfig, msbSdk.InstallOptions) (msbSdk.ResolvedRuntime, error) {
 			installCalls++
@@ -626,5 +651,40 @@ func TestRemoveHomeRuntimePair(t *testing.T) {
 	}
 	if _, err := os.Stat(filepath.Join(home, "lib", "v0.8.5", "libmsb.so")); err != nil {
 		t.Errorf("the per-version FFI cache was removed: %v", err)
+	}
+}
+
+func TestSetMSBHomeClearsRuntimeOverrides(t *testing.T) {
+	for _, name := range []string{"MSB_PATH", "MSB_LIBKRUNFW_PATH", "MSB_AGENTD_PATH", "MSB_CONFIG_PATH"} {
+		t.Setenv(name, "/somewhere/"+name)
+	}
+	previousHome := os.Getenv("MSB_HOME")
+	previousStore := os.Getenv("MSB_SECRET_STORE")
+	t.Cleanup(func() {
+		_ = os.Setenv("MSB_HOME", previousHome)
+		_ = os.Setenv("MSB_SECRET_STORE", previousStore)
+	})
+
+	setMSBHome(t.TempDir())
+
+	for _, name := range []string{"MSB_PATH", "MSB_LIBKRUNFW_PATH", "MSB_AGENTD_PATH", "MSB_CONFIG_PATH"} {
+		if value, ok := os.LookupEnv(name); ok {
+			t.Errorf("%s = %q after setMSBHome, want it unset", name, value)
+		}
+	}
+	if got := os.Getenv("MSB_HOME"); got == "" {
+		t.Error("MSB_HOME is empty after setMSBHome")
+	}
+	if got := os.Getenv("MSB_SECRET_STORE"); got != "file" {
+		t.Errorf("MSB_SECRET_STORE = %q, want file", got)
+	}
+}
+
+func TestVersionBeforeConvergenceIsEmpty(t *testing.T) {
+	previous := isolatedRuntimeVersion
+	t.Cleanup(func() { isolatedRuntimeVersion = previous })
+	isolatedRuntimeVersion = ""
+	if got := Version(); got != "" {
+		t.Errorf("Version() = %q before convergence, want empty", got)
 	}
 }

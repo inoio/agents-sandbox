@@ -11,6 +11,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -144,26 +145,56 @@ func setMSBHome(home string) {
 	if err := os.Setenv("MSB_SECRET_STORE", "file"); err != nil {
 		panic(fmt.Sprintf("set MSB_SECRET_STORE: %v", err))
 	}
+	// The SDK resolver prefers these over the home. Clearing them keeps the
+	// version probe inspecting the pair sandbox operations actually launch;
+	// MSB_AGENTD_PATH in particular can run an old agentd under a pinned msb.
+	for _, name := range isolatedRuntimeOverrides {
+		if err := os.Unsetenv(name); err != nil {
+			panic(fmt.Sprintf("unset %s: %v", name, err))
+		}
+	}
+}
+
+// isolatedRuntimeOverrides redirect SDK runtime resolution away from MSB_HOME.
+var isolatedRuntimeOverrides = []string{
+	"MSB_PATH",
+	"MSB_LIBKRUNFW_PATH",
+	"MSB_AGENTD_PATH",
+	"MSB_CONFIG_PATH",
 }
 
 // IsolatedRuntimeHome is the home InstallIsolatedRuntimeHome installed, so a
 // caller can hand it to a child process.
 func IsolatedRuntimeHome() string { return isolatedRuntimeHome }
 
-// EnsureIsolatedRuntime resolves the SDK-pinned runtime in the isolated home,
-// installing it on first use, and fails the test if it cannot. It must run
-// before the test's first real SDK call.
+// EnsureIsolatedRuntime makes the runtime pair in the isolated home the
+// SDK-pinned one, replacing a pair installed by another version or a partial
+// install, and fails the test if it cannot. It converges once per process and
+// must run before the test's first real SDK call.
 func EnsureIsolatedRuntime(t *testing.T) {
 	t.Helper()
-	if _, err := msbSdk.EnsureRuntime(
-		context.Background(),
-		msbSdk.RuntimeConfig{Home: isolatedRuntimeHome},
-		msbSdk.InstallOptions{},
-	); err != nil {
-		t.Fatalf("ensure isolated msb runtime in %s: %v", isolatedRuntimeHome, err)
+	isolatedRuntimeConvergence.Do(func() {
+		isolatedRuntimeVersion, isolatedRuntimeConvergenceErr =
+			convergeIsolatedRuntime(context.Background(), isolatedRuntimeHome)
+	})
+	if isolatedRuntimeConvergenceErr != nil {
+		t.Fatalf("converge isolated msb runtime in %s: %v", isolatedRuntimeHome, isolatedRuntimeConvergenceErr)
 	}
 	isolatedRuntimeReady = true
 }
+
+// isolatedRuntimeVersion is the version convergence verified, empty until
+// EnsureIsolatedRuntime has run.
+var isolatedRuntimeVersion string
+
+var (
+	isolatedRuntimeConvergence    sync.Once
+	isolatedRuntimeConvergenceErr error
+)
+
+// Version reports the microsandbox runtime version the isolated home converged
+// on, so a failure can name it. It is empty before EnsureIsolatedRuntime runs.
+func Version() string { return isolatedRuntimeVersion }
 
 // SweepIsolatedSandboxes best-effort destroys every sandbox left in the
 // isolated runtime home after m.Run() returns. A test that reached its own
