@@ -151,8 +151,13 @@ Run the pair for every store state that carries a value: the OAuth store, the AP
 it is produced. Each run in the pair starts against that store's own volume, since a run against one store never
 exercises the other's value.
 
-**Save all run (capture, then scope).** Start a learning run (a second run is fine) and, at the exit prompt and
-before answering, search from another terminal:
+In both runs, complete at least one pi request that uses the stored credential (a short turn on the provider's
+model) before the exit prompt, and record that it completed before reading any leak-search result. A run that exits
+at the prompt without such a request has exercised no credential handling, so a zero-match result proves nothing and
+the run does not cover that store.
+
+**Save all run (capture, then scope).** Start a learning run (a second run is fine), complete the request, and, at
+the exit prompt and before answering, search from another terminal:
 
 - The per-slug scope (`~/.config/agents-sandbox/<slug>/`), the user state directory
   (`~/.local/state/agents-sandbox/`, whose `learn/proxy-logs/` holds the proxy log), the capture artefact under
@@ -164,17 +169,19 @@ before answering, search from another terminal:
   nothing and a miss proves nothing about the real token.
 - Answer **Save all**, then repeat the literal value search over the per-slug scope and the user state directory:
   the findings were written after the search above, so only this repeat covers them. Then inspect the on-screen
-  report; it must name providers and stores, not values.
+  report; it must contain neither value. Do not require it to name a provider or the store: classification is proven
+  by the step 3 probe, an API-key-only store has no credential entry to name, and a session with no observed
+  destination produces no network finding, so a report that never mentions `openrouter` or `auth.json` is expected.
 - Confirm no copy of `auth.json` (sanitized or otherwise) appeared in the per-slug scope, and that a saved key is
   either moved to the secret store (if a rule is added) or stays only in the volume (the recorded gap).
 - Confirm the store path is inside the home volume and no socket, keychain, or read-only image path is involved, and
   that no extra exclusion is needed beyond the existing login-store declaration.
 
-**Interrupted run (`config learn`).** Against the same store, start another learning run, let it reach the exit
-prompt, and end the launcher without answering (close its terminal or kill its process) so the after-run never clears
-the record; the saved capture and the session record then survive. Run `config learn --agent pi` and inspect its
-report for this store's values; it must name providers and stores, not values. The Save all run above does not cover
-this: its finished exit clears the session record.
+**Interrupted run (`config learn`).** Against the same store, start another learning run, complete its credential
+request, then let it reach the exit prompt and end the launcher without answering (close its terminal or kill its
+process) so the after-run never clears the record; the saved capture and the session record then survive. Run
+`config learn --agent pi` and confirm its report contains neither value; it need not name the store. The Save all run
+above does not cover this: its finished exit clears the session record.
 
 ### 5. Record the result
 
