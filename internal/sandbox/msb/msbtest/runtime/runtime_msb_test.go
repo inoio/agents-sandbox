@@ -1065,6 +1065,164 @@ func TestInstallIsolatedRuntimeHomeLocksCanonicalReuseHome(t *testing.T) {
 	release()
 }
 
+// writeOutsideFile creates a file outside any home and returns its path.
+func writeOutsideFile(t *testing.T) string {
+	t.Helper()
+	outside := filepath.Join(t.TempDir(), "outside")
+	if err := os.WriteFile(outside, []byte("outside"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	return outside
+}
+
+// replacePairFileWithLink writes a complete pair, then replaces the pair file
+// path selects with a link to target, keeping bin/ and lib/ real directories.
+func replacePairFileWithLink(
+	t *testing.T,
+	home string,
+	selectPairFile func(msbPath, libraryPath string) string,
+	target func(home string) string,
+) {
+	t.Helper()
+	writeRuntimePair(t, home)
+	msbPath, libraryPath := homeRuntimePairPaths(home)
+	linked := selectPairFile(msbPath, libraryPath)
+	if err := os.Remove(linked); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(target(home), linked); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func msbPathOf(msbPath, _ string) string { return msbPath }
+
+func libraryPathOf(_, libraryPath string) string { return libraryPath }
+
+// symlinkedPairFileCase is one pair file linked out of the home: a name and the
+// preparation that replaces that file with a link.
+type symlinkedPairFileCase struct {
+	name    string
+	prepare func(t *testing.T, home string)
+}
+
+// symlinkedPairFileCases are the home's pair files linked to an external file,
+// which must be refused. bin/ and lib/ stay real directories, so only the
+// resolved file target betrays the escape.
+func symlinkedPairFileCases() []symlinkedPairFileCase {
+	linkMSBOutside := func(t *testing.T, home string) {
+		replacePairFileWithLink(t, home, msbPathOf, func(string) string { return writeOutsideFile(t) })
+	}
+	linkLibraryOutside := func(t *testing.T, home string) {
+		replacePairFileWithLink(t, home, libraryPathOf, func(string) string { return writeOutsideFile(t) })
+	}
+	return []symlinkedPairFileCase{
+		{name: "msb binary to an external file", prepare: linkMSBOutside},
+		{name: "firmware library to an external file", prepare: linkLibraryOutside},
+	}
+}
+
+// TestConvergeIsolatedRuntimeRefusesSymlinkedPairFileOnReuse pins that a
+// resolved pair whose files are links out of the home is refused before it is
+// probed: the pair directories are real, so only the resolved target betrays it.
+func TestConvergeIsolatedRuntimeRefusesSymlinkedPairFileOnReuse(t *testing.T) {
+	for _, tc := range symlinkedPairFileCases() {
+		t.Run(tc.name, func(t *testing.T) {
+			home := t.TempDir()
+			tc.prepare(t, home)
+			probes, installCalls := 0, 0
+			stubRuntimeSeams(t,
+				func(msbSdk.RuntimeConfig) (msbSdk.ResolvedRuntime, error) { return homeRuntime(home), nil },
+				func(context.Context, string) (string, error) {
+					probes++
+					return msbSdk.SDKVersion(), nil
+				},
+				func(context.Context, msbSdk.RuntimeConfig, msbSdk.InstallOptions) (msbSdk.ResolvedRuntime, error) {
+					installCalls++
+					return homeRuntime(home), nil
+				},
+			)
+
+			_, err := convergeIsolatedRuntime(context.Background(), home)
+			if err == nil {
+				t.Fatal("convergeIsolatedRuntime() error = nil, want a refusal of the linked pair file")
+			}
+			if probes != 0 {
+				t.Errorf("the linked pair file was probed %d times, want 0", probes)
+			}
+			if installCalls != 0 {
+				t.Errorf("install called %d times for a linked pair file, want 0", installCalls)
+			}
+		})
+	}
+}
+
+// TestConvergeIsolatedRuntimeAcceptsPairFileLinkedInsideHome pins the other side
+// of containment: a pair file that resolves inside the home is still a reuse.
+func TestConvergeIsolatedRuntimeAcceptsPairFileLinkedInsideHome(t *testing.T) {
+	home := t.TempDir()
+	replacePairFileWithLink(t, home, msbPathOf, func(home string) string {
+		internal := filepath.Join(home, "msb-target")
+		if err := os.WriteFile(internal, []byte("fixture"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		return internal
+	})
+	probes, installCalls := 0, 0
+	stubRuntimeSeams(t,
+		func(msbSdk.RuntimeConfig) (msbSdk.ResolvedRuntime, error) { return homeRuntime(home), nil },
+		func(context.Context, string) (string, error) {
+			probes++
+			return msbSdk.SDKVersion(), nil
+		},
+		func(context.Context, msbSdk.RuntimeConfig, msbSdk.InstallOptions) (msbSdk.ResolvedRuntime, error) {
+			installCalls++
+			return homeRuntime(home), nil
+		},
+	)
+
+	if _, err := convergeIsolatedRuntime(context.Background(), home); err != nil {
+		t.Fatalf("convergeIsolatedRuntime() error = %v, want the home-internal link reused", err)
+	}
+	if probes != 1 {
+		t.Errorf("probe called %d times, want 1", probes)
+	}
+	if installCalls != 0 {
+		t.Errorf("install called %d times for a matching pair, want 0", installCalls)
+	}
+}
+
+// TestConvergeIsolatedRuntimeRefusesDanglingPairFile pins that a pair file linked
+// to a missing target resolves nowhere, so it is refused rather than probed.
+func TestConvergeIsolatedRuntimeRefusesDanglingPairFile(t *testing.T) {
+	home := t.TempDir()
+	replacePairFileWithLink(t, home, msbPathOf, func(string) string {
+		return filepath.Join(t.TempDir(), "missing")
+	})
+	probes, installCalls := 0, 0
+	stubRuntimeSeams(t,
+		func(msbSdk.RuntimeConfig) (msbSdk.ResolvedRuntime, error) { return homeRuntime(home), nil },
+		func(context.Context, string) (string, error) {
+			probes++
+			return msbSdk.SDKVersion(), nil
+		},
+		func(context.Context, msbSdk.RuntimeConfig, msbSdk.InstallOptions) (msbSdk.ResolvedRuntime, error) {
+			installCalls++
+			return homeRuntime(home), nil
+		},
+	)
+
+	if _, err := convergeIsolatedRuntime(context.Background(), home); err == nil {
+		t.Fatal("convergeIsolatedRuntime() error = nil, want a refusal of the dangling pair file")
+	}
+	if probes != 0 {
+		t.Errorf("the dangling pair file was probed %d times, want 0", probes)
+	}
+	if installCalls != 0 {
+		t.Errorf("install called %d times for a dangling pair file, want 0", installCalls)
+	}
+}
+
 // TestConvergeIsolatedRuntimeRefusesSymlinkedPairOnReuse pins that a resolved
 // pair is not trusted through a symlinked pair directory either.
 func TestConvergeIsolatedRuntimeRefusesSymlinkedPairOnReuse(t *testing.T) {
