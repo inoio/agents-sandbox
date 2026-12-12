@@ -40,7 +40,7 @@ func StepAssertNetworkNotWidened(baseline func(*Context) network.Policy) Step {
 		if err != nil {
 			return err
 		}
-		learned, err := scopeNetworkPosture(dir)
+		shared, own, err := scopeNetworkBlocks(dir, c.Agent)
 		if err != nil {
 			return err
 		}
@@ -53,14 +53,16 @@ func StepAssertNetworkNotWidened(baseline func(*Context) network.Policy) Step {
 			}
 			allowedEgress = []string{host}
 		}
-		if widenedBeyond(learned, after, allowedEgress) {
-			return fmt.Errorf(
-				"the learned scope named a network posture beyond profiles %v / egress-allow %v: profiles %v, egress-allow %v",
-				after.Profiles,
-				after.EgressAllow,
-				learned.profiles,
-				learned.egressAllow,
-			)
+		for _, learned := range []networkPosture{shared, own} {
+			if widenedBeyond(learned, after, allowedEgress) {
+				return fmt.Errorf(
+					"the learned scope named a network posture beyond profiles %v / egress-allow %v: profiles %v, egress-allow %v",
+					after.Profiles,
+					after.EgressAllow,
+					learned.profiles,
+					learned.egressAllow,
+				)
+			}
 		}
 		return nil
 	}})
@@ -79,7 +81,7 @@ func StepAssertNetworkLockedToStub() Step {
 			if err != nil {
 				return err
 			}
-			learned, err := scopeNetworkPosture(dir)
+			learned, err := scopeNetworkPosture(dir, c.Agent)
 			if err != nil {
 				return err
 			}
@@ -103,27 +105,57 @@ type networkPosture struct {
 }
 
 // scopeNetworkPosture reads the network posture the scope's launcher config
-// names, or the zero posture when the scope wrote no config or no network block.
-func scopeNetworkPosture(dir string) (networkPosture, error) {
-	path, _, found, err := configdecode.FindFile(dir)
+// names for agentName's sandbox: the shared network block with the agent's own
+// agents.<agent>.network section over it, where learn mode writes its lock.
+// The agent's profile replaces the shared one and its egress-allow entries add
+// to the shared list. It is the zero posture when the scope wrote no config.
+func scopeNetworkPosture(dir, agentName string) (networkPosture, error) {
+	shared, own, err := scopeNetworkBlocks(dir, agentName)
 	if err != nil {
 		return networkPosture{}, err
 	}
-	if !found {
-		return networkPosture{}, nil
+	if own.profiles != nil {
+		shared.profiles = own.profiles
+	}
+	shared.egressAllow = append(shared.egressAllow, own.egressAllow...)
+	return shared, nil
+}
+
+// scopeNetworkBlocks reads the scope's shared network block and agentName's own
+// agents.<agent>.network section apart, each the zero posture when the scope
+// wrote no config or no such block.
+func scopeNetworkBlocks(dir, agentName string) (networkPosture, networkPosture, error) {
+	path, _, found, err := configdecode.FindFile(dir)
+	if err != nil || !found {
+		return networkPosture{}, networkPosture{}, err
 	}
 	data, err := os.ReadFile(path)
 	if err != nil {
-		return networkPosture{}, fmt.Errorf("read %s: %w", path, err)
+		return networkPosture{}, networkPosture{}, fmt.Errorf("read %s: %w", path, err)
 	}
 	settings, err := viperconfig.ParseLayerSettings(path, data)
 	if err != nil {
-		return networkPosture{}, fmt.Errorf("parse %s: %w", path, err)
+		return networkPosture{}, networkPosture{}, fmt.Errorf("parse %s: %w", path, err)
 	}
-	raw, _ := settings["network"].(map[string]any)
-	if raw == nil {
-		return networkPosture{}, nil
+	shared, err := postureOf(mapSetting(settings, "network"))
+	if err != nil {
+		return networkPosture{}, networkPosture{}, err
 	}
+	own, err := postureOf(mapSetting(mapSetting(mapSetting(settings, viperconfig.KeyAgents), agentName), "network"))
+	if err != nil {
+		return networkPosture{}, networkPosture{}, err
+	}
+	return shared, own, nil
+}
+
+// mapSetting returns the mapping settings holds under key, nil when it holds none.
+func mapSetting(settings map[string]any, key string) map[string]any {
+	nested, _ := settings[key].(map[string]any)
+	return nested
+}
+
+// postureOf decodes the profile and egress-allow keys of one network block.
+func postureOf(raw map[string]any) (networkPosture, error) {
 	profiles, err := profilesFromSetting(raw["profile"])
 	if err != nil {
 		return networkPosture{}, err

@@ -313,3 +313,51 @@ func TestStringsFromSetting(t *testing.T) {
 		})
 	}
 }
+
+// TestScopeNetworkPostureReadsTheAgentsOwnSection: learn mode writes its lock
+// to the session agent's own section, so the posture is that section over the
+// shared block, and another agent's section does not count.
+func TestScopeNetworkPostureReadsTheAgentsOwnSection(t *testing.T) {
+	dir := t.TempDir()
+	content := "network:\n  profile: public\n  egress-allow: [shared.example]\n" +
+		"agents:\n  opencode2:\n    network:\n      profile: none\n      egress-allow: [stub.example]\n" +
+		"  codex:\n    network:\n      egress-allow: [codex.example]\n"
+	if err := os.WriteFile(filepath.Join(dir, "config.yaml"), []byte(content), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	posture, err := scopeNetworkPosture(dir, "opencode2")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if !slices.Equal(posture.profiles, []network.Profile{network.ProfileNone}) ||
+		!slices.Equal(posture.egressAllow, []string{"shared.example", "stub.example"}) {
+		t.Errorf("posture = %+v, want none with shared.example and stub.example", posture)
+	}
+}
+
+// TestScopeNetworkBlocksKeepsTheSharedBlockApart: the not-widened check judges
+// each block on its own, so a wider shared block stays visible under an
+// agent's none.
+func TestScopeNetworkBlocksKeepsTheSharedBlockApart(t *testing.T) {
+	dir := t.TempDir()
+	content := "network:\n  profile: public\n" +
+		"agents:\n  opencode2:\n    network:\n      profile: none\n      egress-allow: [stub.example]\n"
+	if err := os.WriteFile(filepath.Join(dir, "config.yaml"), []byte(content), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	shared, own, err := scopeNetworkBlocks(dir, "opencode2")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	baseline := network.Policy{Profiles: []network.Profile{network.ProfilePrivate}}
+	if !widenedBeyond(shared, baseline, nil) {
+		t.Errorf("shared block %+v under baseline private: want it flagged as widened", shared)
+	}
+	if widenedBeyond(own, baseline, []string{"stub.example"}) {
+		t.Errorf("agent section %+v: want none with the stub accepted", own)
+	}
+}
