@@ -99,12 +99,15 @@ var Specs = map[string]Spec{
 	// its "No default model selected" warning above the editor's prompt bar. The
 	// subtest seeds a home config that turns off the first-run setup wizard, a
 	// fullscreen overlay that would otherwise come up before the editor. It needs
-	// no egress, so it runs under the default `--network none`.
+	// no egress, so it runs under the default `--network none`. Its Bun runtime
+	// and first-start native extraction outlive the shared normal-buffer budget,
+	// so it gets the heavyweight ceiling like hermes.
 	"oh-my-pi": {
-		QuitKey:           []byte{CtrlD},
-		KeepsNormalBuffer: true,
-		ReadyMarker:       ohMyPiReadyMarker,
-		Seeds:             Seeds{HomeFiles: map[string]string{ohMyPiConfigPath: ohMyPiSmokeConfig}},
+		QuitKey:              []byte{CtrlD},
+		KeepsNormalBuffer:    true,
+		ReadyMarker:          ohMyPiReadyMarker,
+		ReadyTimeoutOverride: heavyweightReadyTimeout,
+		Seeds:                Seeds{HomeFiles: map[string]string{ohMyPiConfigPath: ohMyPiSmokeConfig}},
 	},
 	// kimi-code's regular TUI mode renders into the terminal's normal buffer, so
 	// its welcome banner is the readiness marker. With no provider it starts
@@ -170,9 +173,11 @@ const settledReadyTimeout = 25 * time.Second
 
 // heavyweightReadyTimeout bounds the readiness wait for a KeepsNormalBuffer
 // harness whose startup is much slower than the lightweight agents the shared
-// budget was measured on: hermes carries a whole Python/Node tool store. It is a
-// ceiling, not a sleep — hermes' banner marker ends the wait as soon as the CLI
-// is up — so a slow cold start fails the subtest only when it genuinely hangs.
+// budget was measured on: hermes carries a whole Python/Node tool store, and
+// oh-my-pi starts a Bun runtime that extracts its native modules on first use.
+// It is a ceiling, not a sleep — a banner or status-line marker ends the wait as
+// soon as the UI is up — so a slow cold start fails the subtest only when it
+// genuinely hangs.
 const heavyweightReadyTimeout = 120 * time.Second
 
 // hermesReadyMarker is the startup line hermes' classic CLI prints before it
