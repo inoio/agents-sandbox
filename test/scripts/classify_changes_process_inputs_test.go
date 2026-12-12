@@ -2,7 +2,10 @@ package scripts
 
 import (
 	"os"
+	"os/exec"
+	"path"
 	"path/filepath"
+	"strings"
 	"testing"
 )
 
@@ -30,9 +33,10 @@ func ciProcessInputs(tb testing.TB) []string {
 }
 
 // TestClassifyChangesHarnessProcessInputs pins that the `harness` output covers
-// everything the msb suite executes outside the Go build: the make targets that
-// drive both suites, the run lock those targets take, and the image scripts the
-// launcher embeds and copies into the VM.
+// everything the msb suite executes or links outside the launcher's own run
+// path and the SDK adapter: the make targets that drive both suites, the run
+// lock those targets take, and the image scripts the launcher embeds and copies
+// into the VM.
 func TestClassifyChangesHarnessProcessInputs(t *testing.T) {
 	t.Parallel()
 	for _, name := range ciProcessInputs(t) {
@@ -42,6 +46,113 @@ func TestClassifyChangesHarnessProcessInputs(t *testing.T) {
 
 			assertClassifyChanges(t, runClassifyChanges(t, list), true, true, true)
 		})
+	}
+}
+
+// ciSuitePackages maps each package the msb suites need beyond the launcher's
+// run path and the SDK adapter to the file whose `msb`-tagged test calls into
+// it (empty when the package is reached through an intermediate package rather
+// than called directly). The field is the package's justification, so a
+// package that leaves the suite is caught instead of silently widening the KVM
+// gate.
+//
+// The set is the module's own packages in the test binary's dependency closure,
+// not of `internal/sandbox/`: state/, volume/, and pruning are reachable there
+// but covered by the default suite.
+func ciSuitePackages() map[string]string {
+	return map[string]string{
+		"internal/configpaths":      "internal/sandbox/msb/msb.go",
+		"internal/git":              "test/msb/driver/images.go",
+		"internal/hostlock":         "test/msb/driver/root.go",
+		"internal/sandbox/docker":   "test/msb/driver/launcher.go",
+		"internal/sandbox/naming":   "test/msb/driver/images.go",
+		"internal/sandbox/options":  "test/msb/driver/slotpool.go",
+		"internal/sandbox/pressure": "",
+		"internal/sandbox/runtime":  "",
+		"internal/sysinfo":          "test/msb/driver/root.go",
+	}
+}
+
+// ciSuitePackageFiles returns a representative source path in each package of
+// the suite's dependency set.
+func ciSuitePackageFiles(tb testing.TB) []string {
+	tb.Helper()
+	root := repositoryRoot(tb)
+	var files []string
+	for pkg := range ciSuitePackages() {
+		matches, err := filepath.Glob(filepath.Join(root, filepath.FromSlash(pkg), "*.go"))
+		if err != nil {
+			tb.Fatalf("list %s: %v", pkg, err)
+		}
+		if len(matches) == 0 {
+			tb.Fatalf("package %s has no Go files", pkg)
+		}
+		files = append(files, pkg+"/"+filepath.Base(matches[0]))
+	}
+	return files
+}
+
+// TestClassifyChangesHarnessSuitePackages pins that a change to a package the
+// msb suites link and execute starts those suites.
+func TestClassifyChangesHarnessSuitePackages(t *testing.T) {
+	t.Parallel()
+	for _, name := range ciSuitePackageFiles(t) {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			list := classifyChangesFixture(t, "harness-suite-package.txt", name+"\n")
+
+			assertClassifyChanges(t, runClassifyChanges(t, list), true, true, true)
+		})
+	}
+}
+
+// TestClassifyChangesHarnessSuitePackagesAreLinked keeps the suite package set
+// derived from what the msb targets actually build: every listed package must
+// stay in the dependency closure of the `msb`-tagged test binaries, and the
+// field that justifies an entry must still call into it. A package that leaves
+// the closure is over-triggering the KVM gate; a field that no longer calls the
+// package means the reason is stale.
+func TestClassifyChangesHarnessSuitePackagesAreLinked(t *testing.T) {
+	t.Parallel()
+	root := repositoryRoot(t)
+	const module = "github.com/inoio/agents-sandbox/"
+
+	command := exec.CommandContext(t.Context(), "go", "list", "-deps", "-test", "-tags", "msb",
+		"./test/msb/startup/...", "./internal/sandbox/msb/...")
+	command.Dir = root
+	command.Env = append(os.Environ(), "CGO_ENABLED=1") //testenv:allow the msb tests link the embedded FFI through cgo
+	output, err := command.CombinedOutput()
+	if err != nil {
+		t.Fatalf("go list: %v\n%s", err, output)
+	}
+	linked := make(map[string]bool)
+	for line := range strings.SplitSeq(string(output), "\n") {
+		// A test-only dependency is annotated `pkg [pkg.test]`.
+		name, _, _ := strings.Cut(strings.TrimSpace(line), " ")
+		linked[strings.TrimPrefix(name, module)] = true
+	}
+
+	packages := ciSuitePackages()
+	for pkg, field := range packages {
+		if !linked[pkg] {
+			t.Errorf(
+				"%s is in the harness set but not linked by the msb test binaries; drop it or move its reason",
+				pkg,
+			)
+		}
+		if field == "" {
+			continue
+		}
+		source, err := os.ReadFile(filepath.Join(root, filepath.FromSlash(field)))
+		if err != nil {
+			t.Errorf("read %s: %v", field, err)
+			continue
+		}
+		name := path.Base(pkg)
+		if !strings.Contains(string(source), `"`+module+pkg+`"`) ||
+			!strings.Contains(string(source), name+".") {
+			t.Errorf("%s no longer imports and calls %s; the harness-set reason is stale", field, pkg)
+		}
 	}
 }
 
