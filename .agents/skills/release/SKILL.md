@@ -94,10 +94,11 @@ ignored `README.md` aside; a feature held from this release lives in `changelog.
 assembled), together with the legacy `[Unreleased]` section of `CHANGELOG.md`, and turn them into the
 entries a reader wants. Read from the branch that will be tagged (step 7): `main` for a
 minor or major release, `release/<major>.<minor>` for a micro release, where the line's fixes and
-their fragments live. Fetch first and read that branch, not the checkout you are in
-(`git fetch origin`, then `git show origin/main:<path>` and `git ls-tree origin/main changelog.d/`):
-a shared `main` worktree is routinely behind, and a stale skill, spec, or fragment list makes you
-reason from text that has already changed. Order the fragments by section (`Added`, `Changed`,
+their fragments live. Fetch first and read that branch, not the checkout you are in (`git fetch origin`,
+then `git show origin/<target>:<path>` and `git ls-tree origin/<target> changelog.d/`, where `<target>` is
+`main` for a minor or major release and `release/<major>.<minor>` for a micro release): a shared `main`
+worktree is routinely behind, and a stale skill, spec, or fragment list makes you reason from text that
+has already changed. Order the fragments by section (`Added`, `Changed`,
 `Deprecated`, `Docs`, `Fixed`) and, within a section, by filename ascending, per
 [`specs/ci/ci-pipeline.md`](../../../.operator-shared/specs/ci/ci-pipeline.md).
 
@@ -157,9 +158,9 @@ reaches a remote until step 5.
 Completion: `make check` green, `make test-hermetic` green on `main` (noted as expected-red on an older
 line), the last `main` fuzz run green, and the real-docker integration and harness-smoke steps run or noted
 for the maintainer. A local failure is not noted as expected until you have named the failing test, quoted
-its error, and shown a positive control: in an intercepted VM, a successful `agents-sandbox build` proves
-build-CA adoption works, so a failed image build belongs to the test's request (it passes no CA bundle, while
-`buildFromPlan` assembles one) and not to the product.
+its error, and shown a positive control: in an intercepted VM, a forced `agents-sandbox build --rebuild`
+succeeds through `buildFromPlan` (a cached build returns before it), which proves build-CA adoption works,
+so the failed image build belongs to the test's request (it passes no CA bundle) and not to the product.
 
 ### 3. Choose a version
 

@@ -112,6 +112,14 @@ func TestChangelog(t *testing.T) {
 		assertContains(t, "output", changelogOutput(result), "changelog.d/sub/: only held/ may be a subdirectory")
 	})
 
+	t.Run("subdirectory below held", func(t *testing.T) {
+		t.Parallel()
+		dir := newChangelogFixture(t, "held/sub/432.added.md")
+		result := runChangelog(t, dir)
+		assertStatus(t, result, 1)
+		assertContains(t, "output", changelogOutput(result), "changelog.d/held/sub/: no subdirectory below held/")
+	})
+
 	t.Run("code, no fragment", func(t *testing.T) {
 		t.Parallel()
 		dir := newChangelogFixture(t)

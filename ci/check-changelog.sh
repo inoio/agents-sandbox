@@ -99,6 +99,10 @@ check_shape() {
     [[ "$name" == "$holdDirName" ]] && continue
     report "changelog.d/$name/: only $holdDirName/ may be a subdirectory"
   done < <(find "$CHANGELOG_DIR" -mindepth 1 -maxdepth 1 -type d | sort)
+  while IFS= read -r dir; do
+    name="$(basename "$dir")"
+    report "changelog.d/$holdDirName/$name/: no subdirectory below $holdDirName/"
+  done < <(find "$CHANGELOG_DIR/$holdDirName" -mindepth 1 -maxdepth 1 -type d 2>/dev/null | sort)
   check_fragment_names "$CHANGELOG_DIR"
   check_fragment_names "$CHANGELOG_DIR/$holdDirName"
 }

@@ -151,7 +151,10 @@ globs_from_paths_ignore() {
 # exemption it does not model is caught.
 globs_from_changes_regex() {
   local line regex alt body
-  line="$(grep -F 'grep -vqE' "$CLASSIFY_SH" | head -1)"
+  # `grep -m1`, not `grep … | head -1`: `head` exits early, the producer can lose
+  # the write race and die of SIGPIPE, and `pipefail` then turns a real match into
+  # exit 141 with no output at all.
+  line="$(grep -m1 -F 'grep -vqE' "$CLASSIFY_SH")"
   regex="$(printf '%s\n' "$line" | sed -E "s/.*grep -vqE '([^']*)'.*/\1/")"
   while IFS= read -r alt; do
     if [[ "$alt" =~ ^\^\((.+)\)$ ]]; then
