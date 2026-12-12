@@ -93,9 +93,8 @@ func transferTestPathKey(path []string) string { return strings.Join(path, ".") 
 // transferWithPolicy runs Transfer against a fixture policy by replacing the
 // policy lookup seam for the duration of the call.
 func transferWithPolicy(policy TransferPolicy, request TransferRequest) TransferResult {
-	previous := policyLookup
-	policyLookup = func(string) (TransferPolicy, bool) { return policy, true }
-	defer func() { policyLookup = previous }()
+	restore := swapPolicyLookup(func(string) (TransferPolicy, bool) { return policy, true })
+	defer restore()
 	return Transfer(request)
 }
 
@@ -287,7 +286,65 @@ func TestTransferRefusesASecretShapedKeyUnderAUserContainer(t *testing.T) {
 	})
 
 	require.Equal(t, []TransferRefusalReason{ReasonExcludedPath}, transferTestReasons(result.Refusals))
-	require.Empty(t, result.Approved)
+	require.Equal(t, [][]string{{"<key 1>"}}, result.Approved)
+}
+
+func TestTransferRunsShapeRulesBeforeTheTier(t *testing.T) {
+	const token = "sk-1234567890abcdef"
+
+	t.Run("unmatched unreviewed path", func(t *testing.T) {
+		result := transferWithPolicy(newTransferFixturePolicy(), TransferRequest{
+			Path:    "config.json",
+			Content: []byte(`{"blob":"` + token + `"}`),
+		})
+		require.Equal(t, []TransferRefusalReason{ReasonExcludedPath}, transferTestReasons(result.Refusals))
+		require.NotContains(t, Render("config.json", TransferSeed, result.Refusals, ""),
+			"learn.safe-key-patterns")
+	})
+
+	t.Run("inside a refused container", func(t *testing.T) {
+		policy := newTransferFixturePolicy()
+		policy.refused["safe"] = ReasonValueOutsideDomain
+		result := transferWithPolicy(policy, TransferRequest{
+			Path:    "config.json",
+			Content: []byte(`{"safe":{"blob":"` + token + `"}}`),
+		})
+		require.ElementsMatch(t,
+			[]TransferRefusalReason{ReasonValueOutsideDomain, ReasonExcludedPath},
+			transferTestReasons(result.Refusals))
+		require.NotContains(t, Render("config.json", TransferSeed, result.Refusals, ""),
+			"learn.safe-key-patterns")
+	})
+}
+
+func TestTransferMapsParseRefusalReasons(t *testing.T) {
+	t.Run("limit exceeded", func(t *testing.T) {
+		result := Transfer(TransferRequest{
+			Path:    "config.json",
+			Content: []byte(strings.Repeat("[", 65)),
+			Agent:   "no-policy",
+		})
+		require.Equal(t, []TransferRefusalReason{ReasonLimitExceeded}, transferTestReasons(result.Refusals))
+	})
+
+	t.Run("unsupported format", func(t *testing.T) {
+		result := Transfer(TransferRequest{
+			Path:    "config.toml",
+			Content: []byte("alpha = 1\n"),
+			Agent:   "no-policy",
+		})
+		require.Equal(t, []TransferRefusalReason{ReasonUnsupportedFormat}, transferTestReasons(result.Refusals))
+	})
+
+	t.Run("yaml document", func(t *testing.T) {
+		result := Transfer(TransferRequest{
+			Path:    "config.yaml",
+			Content: []byte("alpha: 1\n"),
+			Agent:   "no-policy",
+		})
+		require.NotNil(t, result.Original)
+		require.Equal(t, []TransferRefusalReason{ReasonUnsupportedPath}, transferTestReasons(result.Refusals))
+	})
 }
 
 func TestTransferRefusesAnUnterminatedOrUnauthorizedReference(t *testing.T) {
@@ -373,22 +430,6 @@ func TestTransferInspectsAUnitMemberWithoutSeedingIt(t *testing.T) {
 	})
 }
 
-func TestRenderApprovedMarksOnlyUnsupportedPathOverrides(t *testing.T) {
-	line := RenderApproved("opencode.jsonc", [][]string{{"mcp", "<key 1>"}})
-	require.Contains(t, line, "user-approved path mcp.<key 1>")
-	require.NotContains(t, line, "excluded-path")
-	require.Empty(t, RenderApproved("opencode.jsonc", nil))
-
-	result := transferWithPolicy(newTransferFixturePolicy(), TransferRequest{
-		Path:         "config.json",
-		Content:      []byte(`{"settings":{"apiKey":{}}}`),
-		UserPatterns: []keypattern.Pattern{transferTestPattern(t, "settings.**")},
-	})
-	require.Empty(t, result.Approved)
-	require.Contains(t, Render("config.json", TransferSeed, result.Refusals, ""), "<key 1>")
-	require.NotContains(t, Render("config.json", TransferSeed, result.Refusals, ""), "user-approved")
-}
-
 func TestTransferRefusesAReferenceUnderAUserPath(t *testing.T) {
 	result := transferWithPolicy(newTransferFixturePolicy().allow("mcp"), TransferRequest{
 		Path:         "config.json",
@@ -418,6 +459,46 @@ func TestTransferExemptsThePolicyNamedKeyOfAnAuthorizedReference(t *testing.T) {
 			EnvVar:   "X_API_KEY",
 			Hosts:    []string{"api.x.test"},
 		}}, result.References)
+	})
+
+	t.Run("multiple declared references", func(t *testing.T) {
+		result := transferWithPolicy(policy, TransferRequest{
+			Path:    "config.json",
+			Content: []byte(`{"provider":{"x":{"options":{"apiKey":"${X_API_KEY}{env:WIDE_KEY}"}}}}`),
+			DeclaredEnvVars: map[string][]string{
+				"X_API_KEY": {"api.x.test"},
+				"WIDE_KEY":  {"api.x.test"},
+			},
+		})
+		require.Empty(t, result.Refusals)
+		require.Equal(t, []string{"X_API_KEY", "WIDE_KEY"}, result.Dependencies)
+		require.Len(t, result.References, 2)
+	})
+
+	t.Run("one undeclared reference among two", func(t *testing.T) {
+		result := transferWithPolicy(policy, TransferRequest{
+			Path:            "config.json",
+			Content:         []byte(`{"provider":{"x":{"options":{"apiKey":"${X_API_KEY}{env:WIDE_KEY}"}}}}`),
+			DeclaredEnvVars: map[string][]string{"X_API_KEY": {"api.x.test"}},
+		})
+		require.Equal(t, []TransferRefusalReason{ReasonUnauthorizedReference}, transferTestReasons(result.Refusals))
+	})
+
+	t.Run("unterminated reference", func(t *testing.T) {
+		result := transferWithPolicy(policy, TransferRequest{
+			Path:            "config.json",
+			Content:         []byte(`{"provider":{"x":{"options":{"apiKey":"${X_API_KEY"}}}}`),
+			DeclaredEnvVars: map[string][]string{"X_API_KEY": {"api.x.test"}},
+		})
+		require.Equal(t, []TransferRefusalReason{ReasonUnauthorizedReference}, transferTestReasons(result.Refusals))
+	})
+
+	t.Run("non-string leaf at the reference path is shape-checked", func(t *testing.T) {
+		result := transferWithPolicy(policy, TransferRequest{
+			Path:    "config.json",
+			Content: []byte(`{"provider":{"x":{"options":{"apiKey":1234567890123456}}}}`),
+		})
+		require.Equal(t, []TransferRefusalReason{ReasonExcludedPath}, transferTestReasons(result.Refusals))
 	})
 
 	t.Run("undeclared reference", func(t *testing.T) {
@@ -470,6 +551,14 @@ func TestTransferRefusesAKnownCredentialUsedAsAKey(t *testing.T) {
 	})
 	require.Equal(t, []TransferRefusalReason{ReasonUnsupportedPath},
 		transferTestReasons(withoutCredential.Refusals))
+
+	policyNamed := transferWithPolicy(newTransferFixturePolicy().allow("opaquevalue123"), TransferRequest{
+		Path:           "config.json",
+		Content:        []byte(`{"opaquevalue123":"value"}`),
+		AllCredentials: []Credential{{Value: "opaquevalue123"}},
+	})
+	require.Equal(t, []TransferRefusalReason{ReasonCredentialUnclassified},
+		transferTestReasons(policyNamed.Refusals))
 }
 
 func TestTransferExemptsAStaticCredentialValueFromTheShapeRules(t *testing.T) {

@@ -5,6 +5,8 @@ import (
 	"testing"
 
 	"github.com/stretchr/testify/require"
+
+	"github.com/inoio/agents-sandbox/internal/keypattern"
 )
 
 // allTransferRefusalReasons keeps the precedence test exhaustive over the
@@ -92,7 +94,6 @@ func filterTransferRefusals(
 }
 
 func TestRenderIsValueFreeAndNamesThePolicyRevision(t *testing.T) {
-	const secret = "SUPER_SECRET_INPUT_VALUE"
 	rendered := Render("opencode.jsonc", TransferSeed, []TransferRefusal{
 		{Reason: ReasonUnsupportedFile},
 		{Reason: ReasonExcludedPath, Location: []string{"provider", "<key 1>", "apiKey"}},
@@ -101,17 +102,21 @@ func TestRenderIsValueFreeAndNamesThePolicyRevision(t *testing.T) {
 	require.Contains(t, rendered, "opencode.jsonc")
 	require.Contains(t, rendered, "provider.<key 1>.apiKey")
 	require.Contains(t, rendered, "opencode2/2026-12-03")
-	require.NotContains(t, rendered, secret)
 	require.NotContains(t, rendered, "user-approved")
 }
 
 func TestRenderApprovedNeverMarksAnExcludedLocation(t *testing.T) {
 	require.Empty(t, RenderApproved("opencode.jsonc", nil))
 
-	refused := Render("opencode.jsonc", TransferSeed, []TransferRefusal{
-		{Reason: ReasonExcludedPath, Location: []string{"apiKey"}},
-	}, "")
-	require.NotContains(t, refused, "user-approved")
+	result := transferWithPolicy(newTransferFixturePolicy(), TransferRequest{
+		Path:         "config.json",
+		Content:      []byte(`{"settings":{"apiKey":{}}}`),
+		UserPatterns: []keypattern.Pattern{transferTestPattern(t, "settings.**")},
+	})
+	require.Equal(t, [][]string{{"<key 1>"}}, result.Approved)
+	rendered := Render("config.json", TransferSeed, result.Refusals, "")
+	require.Contains(t, rendered, "<key 1>")
+	require.NotContains(t, rendered, "user-approved")
 
 	lines := RenderApproved("opencode.jsonc", [][]string{{"mcp", "<key 1>"}, {"settings"}})
 	require.Equal(t, []string{
