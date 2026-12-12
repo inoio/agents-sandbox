@@ -35,8 +35,9 @@ import (
 //
 //	CGO_ENABLED=1 go test ./internal/sandbox/readback/ -tags msb -run TestReadBackOpenCode2
 //
-// runtime.EnsureIsolatedRuntime installs the SDK-pinned runtime into an isolated
-// microsandbox home, so the developer's real msb state is untouched. Setting
+// runtime.EnsureIsolatedRuntime converges an isolated microsandbox home on the
+// SDK-pinned runtime, replacing a pair from another version, so the developer's
+// real msb state is untouched. Setting
 // AGENTS_SANDBOX_MSB_TEST_HOME reuses and keeps that home (and its image cache)
 // between runs; the runner image is then reused from the cache, and only built
 // and loaded when it is absent (the docker layer cache absorbs the build and

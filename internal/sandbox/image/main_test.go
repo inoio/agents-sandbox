@@ -19,7 +19,8 @@ func TestMain(m *testing.M) {
 	// Point the process at an isolated microsandbox home before any SDK call, so
 	// the msb-tagged image-cache crossing test never touches the developer's real
 	// msb state. A set AGENTS_SANDBOX_MSB_TEST_HOME reuses and keeps that home (its
-	// image cache survives between runs); otherwise a fresh temp home is created
+	// image cache survives, and its runtime is converged on the SDK pin);
+	// otherwise a fresh temp home is created
 	// and removed. Both paths are no-ops outside the msb build.
 	removeIsolatedRuntimeHome := runtime.InstallIsolatedRuntimeHome()
 	mocks.InitFailFastMocks(m)

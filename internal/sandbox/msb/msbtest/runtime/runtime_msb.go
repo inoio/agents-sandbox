@@ -20,7 +20,6 @@ import (
 
 	"github.com/inoio/agents-sandbox/internal/configpaths/configpathstest"
 	"github.com/inoio/agents-sandbox/internal/hostlock"
-	sandboxmsb "github.com/inoio/agents-sandbox/internal/sandbox/msb"
 )
 
 // msbHomeDirName is the final path segment of the private microsandbox home.
@@ -78,8 +77,9 @@ func acquireReuseLock(dir string) (func(), error) {
 //
 // A set reuseRuntimeHomeEnv reuses that directory and keeps it (the cleanup only
 // releases the home's exclusive lock, held for the run so two runs sharing the
-// home serialize their sandbox sweeps), so the runtime and image cache survive
-// between runs. Otherwise a fresh temp home is created and removed. Both paths
+// home serialize their sandbox sweeps), so the image cache survives between
+// runs and the runtime is reused when it matches the SDK pin. Otherwise a fresh
+// temp home is created and removed. Both paths
 // set MSB_HOME: the SDK resolves its FFI cache and all non-setup operations
 // through MSB_HOME, so a reuse that only named the home in RuntimeConfig would
 // leave sandbox creation pointed at the real ~/.microsandbox. Both paths also
@@ -354,7 +354,10 @@ var (
 // resolution prefers, and deleting the resolved path could destroy a
 // developer-provided runtime.
 func convergeIsolatedRuntime(ctx context.Context, home string) (string, error) {
-	requiredVersion := sandboxmsb.PinnedRuntimeVersion()
+	// The SDK version is the runtime the SDK installs; it is the same value the
+	// launcher's PinnedRuntimeVersion reports. Importing the msb adapter here
+	// would cycle through its internal test files.
+	requiredVersion := msbSdk.SDKVersion()
 	config := msbSdk.RuntimeConfig{Home: home}
 
 	resolved, resolveErr := resolveRuntime(config)
