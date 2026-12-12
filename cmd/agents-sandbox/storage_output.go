@@ -17,7 +17,8 @@ const (
 	colReclaimable = "RECLAIMABLE"
 )
 
-const storageLogicalFooter = "logical sizes; '-' means unknown. use --verbose for details."
+const storageLogicalFooter = "logical sizes are apparent file lengths; sparse files occupy less actual disk. " +
+	"'-' means unknown. use --verbose for details."
 
 // storageDisplayName turns a canonical category name (e.g. "branch_memory")
 // into its human label (e.g. "branch memory").
@@ -61,6 +62,7 @@ func printStorageTable(ui termio.Output, report *storage.Report) {
 func printStorageVerbose(ui termio.Output, report *storage.Report) {
 	ui.Out("")
 	ui.Out("Reclaimable shows logical bytes; '-' means unknown.")
+	ui.Out("Logical bytes are apparent file lengths; sparse files occupy less actual disk.")
 	ui.Out("Physical space freed may differ because files can share disk blocks.")
 	for _, note := range report.Notes {
 		ui.Out(note)

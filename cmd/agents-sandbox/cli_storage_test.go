@@ -65,7 +65,7 @@ func TestDF(t *testing.T) {
 		"branch memory - - - -",
 		"snapshot memory - - - -",
 		"runtime 0 - 0 B -",
-		"logical sizes; '-' means unknown. use --verbose for details.",
+		"logical sizes are apparent file lengths; sparse files occupy less actual disk. '-' means unknown. use --verbose for details.",
 	} {
 		if !containsNormalized(ui.OutCalls, want) {
 			t.Errorf("OutCalls missing %q; got: %v", want, ui.OutCalls)
@@ -210,6 +210,7 @@ func TestDFVerbose(t *testing.T) {
 	}
 	for _, want := range []string{
 		"Reclaimable shows logical bytes; '-' means unknown.",
+		"Logical bytes are apparent file lengths; sparse files occupy less actual disk.",
 		"Physical space freed may differ because files can share disk blocks.",
 		"Images (2)",
 		"Runtime (1)",
