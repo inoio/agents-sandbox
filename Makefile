@@ -753,3 +753,9 @@ install-head-and-bash-completion: install-head install-bash-completion
 upgrade-deps:
 	go get -u ./...
 	go mod tidy
+
+# Regenerate the pinned models.dev catalogue the transfer policies read
+# (internal/modelsdev/data/catalogue.json): an ordinary PR whose diff is
+# reviewed. The launcher embeds the file and never fetches the feed.
+modelsdev-catalogue:
+	go run ./internal/modelsdev/gen -out internal/modelsdev/data/catalogue.json
