@@ -96,8 +96,8 @@ snapshot_pr() {
   local pr="$1" meta_file="$2" checks_file="$3" threads_file="$4"
   local meta_query thread_query checks checks_status=0
 
-  meta_query='query($owner:String!,$name:String!,$n:Int!){repository(owner:$owner,name:$name){pullRequest(number:$n){number title state headRefOid reviewDecision mergeable mergeStateStatus baseRefName headRefName isInMergeQueue mergeQueueEntry{position state} stack{number size position}}}}'
-  thread_query='query($owner:String!,$name:String!,$n:Int!){repository(owner:$owner,name:$name){pullRequest(number:$n){reviewThreads(first:100){pageInfo{hasNextPage endCursor} nodes{id isResolved path line comments(first:1){nodes{author{login} body}}}}}}}'
+  meta_query="query(\$owner:String!,\$name:String!,\$n:Int!){repository(owner:\$owner,name:\$name){pullRequest(number:\$n){number title state headRefOid reviewDecision mergeable mergeStateStatus baseRefName headRefName isInMergeQueue mergeQueueEntry{position state} stack{number size position}}}}"
+  thread_query="query(\$owner:String!,\$name:String!,\$n:Int!){repository(owner:\$owner,name:\$name){pullRequest(number:\$n){reviewThreads(first:100){pageInfo{hasNextPage endCursor} nodes{id isResolved path line comments(first:1){nodes{author{login} body}}}}}}}"
 
   if ! gh api graphql -F owner='{owner}' -F name='{repo}' -F n="$pr" \
     -f query="$meta_query" >"$meta_file"; then
@@ -191,14 +191,14 @@ resolve_thread() {
   local pr="$1" thread="$2" reply="$3" reply_result resolve_result
 
   if ! reply_result="$(gh api graphql \
-    -f query='mutation($threadId:ID!,$body:String!){addPullRequestReviewThreadReply(input:{pullRequestReviewThreadId:$threadId,body:$body}){comment{id url}}}' \
+    -f query="mutation(\$threadId:ID!,\$body:String!){addPullRequestReviewThreadReply(input:{pullRequestReviewThreadId:\$threadId,body:\$body}){comment{id url}}}" \
     -F threadId="$thread" -f body="$reply")"; then
     printf 'pr-review-state: PR #%s: could not post the reply to thread %s\n' "$pr" "$thread" >&2
     return 1
   fi
 
   if ! resolve_result="$(gh api graphql \
-    -f query='mutation($threadId:ID!){resolveReviewThread(input:{threadId:$threadId}){thread{id isResolved}}}' \
+    -f query="mutation(\$threadId:ID!){resolveReviewThread(input:{threadId:\$threadId}){thread{id isResolved}}}" \
     -F threadId="$thread")"; then
     printf 'pr-review-state: PR #%s: posted the reply but could not resolve thread %s\n' "$pr" "$thread" >&2
     return 1
