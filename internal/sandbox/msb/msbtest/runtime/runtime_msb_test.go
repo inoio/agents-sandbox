@@ -219,3 +219,56 @@ func lockContended(t *testing.T, path string) bool {
 	}
 	return true
 }
+
+func TestParseMSBVersion(t *testing.T) {
+	tests := []struct {
+		name    string
+		output  string
+		want    string
+		wantErr bool
+	}{
+		{name: "plain", output: "msb 0.8.5\n", want: "0.8.5"},
+		{name: "v prefix", output: "msb v0.8.5", want: "v0.8.5"},
+		{name: "wrong tool", output: "agents-sandbox 1.0.0", wantErr: true},
+		{name: "garbage version", output: "msb not-a-version", wantErr: true},
+		{name: "empty", output: "", wantErr: true},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			got, err := parseMSBVersion(tt.output)
+			if (err != nil) != tt.wantErr {
+				t.Fatalf("parseMSBVersion(%q) error = %v, wantErr %v", tt.output, err, tt.wantErr)
+			}
+			if got != tt.want {
+				t.Errorf("parseMSBVersion(%q) = %q, want %q", tt.output, got, tt.want)
+			}
+		})
+	}
+}
+
+func TestVersionsEqual(t *testing.T) {
+	tests := []struct {
+		name      string
+		installed string
+		required  string
+		want      bool
+		wantErr   bool
+	}{
+		{name: "equal", installed: "0.8.5", required: "0.8.5", want: true},
+		{name: "v prefix equal", installed: "v0.8.5", required: "0.8.5", want: true},
+		{name: "older", installed: "0.8.4", required: "0.8.5", want: false},
+		{name: "newer", installed: "0.8.6", required: "0.8.5", want: false},
+		{name: "invalid", installed: "nope", required: "0.8.5", wantErr: true},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			got, err := versionsEqual(tt.installed, tt.required)
+			if (err != nil) != tt.wantErr {
+				t.Fatalf("versionsEqual(%q, %q) error = %v, wantErr %v", tt.installed, tt.required, err, tt.wantErr)
+			}
+			if got != tt.want {
+				t.Errorf("versionsEqual(%q, %q) = %v, want %v", tt.installed, tt.required, got, tt.want)
+			}
+		})
+	}
+}

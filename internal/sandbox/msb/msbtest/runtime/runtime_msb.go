@@ -8,10 +8,13 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
+	"github.com/Masterminds/semver/v3"
 	msbSdk "github.com/superradcompany/microsandbox/sdk/go"
 
 	"github.com/inoio/agents-sandbox/internal/configpaths/configpathstest"
@@ -248,4 +251,54 @@ func sweepSandboxes(list sweepPageLister) error {
 		}
 	}
 	return errors.Join(destroyErrors...)
+}
+
+// runtimeProbeTimeout bounds the version probe, so a wedged wrapper cannot hang
+// the suite before the first test.
+const runtimeProbeTimeout = 10 * time.Second
+
+// probeRuntimeVersion is the seam the convergence logic reads the installed
+// runtime through; production execs the msb binary.
+var probeRuntimeVersion = probeMSBVersion
+
+// probeMSBVersion asks the installed msb binary for its own version. The
+// installed binary, not a marker file, is the authority: it reports what the
+// SDK will launch.
+func probeMSBVersion(ctx context.Context, path string) (string, error) {
+	probeContext, cancel := context.WithTimeout(ctx, runtimeProbeTimeout)
+	defer cancel()
+	output, err := exec.CommandContext(probeContext, path, "--version").Output()
+	if err != nil {
+		return "", fmt.Errorf("run %s --version: %w", path, err)
+	}
+	return parseMSBVersion(string(output))
+}
+
+// parseMSBVersion extracts the version from the `msb <version>` line, requiring
+// the same prefix and version shape the launcher's inspection accepts.
+func parseMSBVersion(output string) (string, error) {
+	trimmed := strings.TrimSpace(output)
+	version, ok := strings.CutPrefix(trimmed, "msb ")
+	if !ok {
+		return "", fmt.Errorf("unexpected msb version output %q", trimmed)
+	}
+	version = strings.TrimSpace(version)
+	if _, err := semver.NewVersion(version); err != nil {
+		return "", fmt.Errorf("invalid msb version %q: %w", version, err)
+	}
+	return version, nil
+}
+
+// versionsEqual reports semantic-version equality, so a `v` prefix or build
+// metadata cannot turn a matching runtime into a permanent repair.
+func versionsEqual(installed, required string) (bool, error) {
+	installedVersion, err := semver.NewVersion(installed)
+	if err != nil {
+		return false, fmt.Errorf("invalid installed msb version %q: %w", installed, err)
+	}
+	requiredVersion, err := semver.NewVersion(required)
+	if err != nil {
+		return false, fmt.Errorf("invalid required msb version %q: %w", required, err)
+	}
+	return installedVersion.Equal(requiredVersion), nil
 }
