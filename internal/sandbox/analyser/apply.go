@@ -72,7 +72,7 @@ type ApplyOptions struct {
 // none: if the project removal fails, the per-slug addition does not run.
 func Apply(findings []Finding, opts ApplyOptions) []ApplyResult {
 	if opts.Mode.Previews() {
-		return allSkipped(findings, "preview: the run makes no changes")
+		return allSkipped(findings, previewNote)
 	}
 	if opts.UI == nil || !opts.UI.IsInteractive() {
 		if opts.UI != nil {
@@ -80,7 +80,7 @@ func Apply(findings []Finding, opts ApplyOptions) []ApplyResult {
 			// non-interactive terminal, returns without waiting.
 			_ = opts.UI.Acknowledge(nonInteractiveNotice)
 		}
-		return allSkipped(findings, "no interactive terminal")
+		return allSkipped(findings, nonInteractiveNote)
 	}
 	batch := newApplyBatch(findings)
 	results := make([]ApplyResult, 0, len(findings))
@@ -138,6 +138,21 @@ func newApplyResult(finding Finding, outcome Outcome, note, errText string) Appl
 	}
 }
 
+// The notes of a finding skipped for the run as a whole rather than for a
+// reason of its own.
+const (
+	declinedNote       = "declined for this evidence"
+	previewNote        = "preview: the run makes no changes"
+	nonInteractiveNote = "no interactive terminal"
+)
+
+// SkipStatedElsewhere reports whether a skip note states a reason the user
+// already knows from elsewhere: one the caller reports once for the whole run
+// (a preview, no terminal), or the user's own earlier decline.
+func SkipStatedElsewhere(note string) bool {
+	return note == declinedNote || note == previewNote || note == nonInteractiveNote
+}
+
 // applyFinding decides and performs one finding's writes. It consults the
 // decline memory, validates every write before touching the filesystem, asks
 // once, and applies the writes in order.
@@ -153,17 +168,14 @@ func applyFinding(finding Finding, opts ApplyOptions, batch applyBatch) ApplyRes
 		}
 		if declined {
 			result.Outcome = OutcomeSkipped
-			result.Note = "declined for this evidence"
+			result.Note = declinedNote
 			return result
 		}
 	}
 
-	plans, refusal := planWrites(finding, opts, batch)
-	if refusal != nil {
-		result.Outcome = OutcomeSkipped
-		result.Note = refusal.note
-		result.Err = refusal.err
-		return result
+	plans, refusal, err := planWrites(finding, opts, batch)
+	if stopped, ok := stopPlanning(result, refusal, err); ok {
+		return stopped
 	}
 	if len(plans) == 0 {
 		// A report-only finding proposes no machine change (C2 with no host,
@@ -174,7 +186,7 @@ func applyFinding(finding Finding, opts ApplyOptions, batch applyBatch) ApplyRes
 		return result
 	}
 
-	accepted, err := askApplyOrAcceptAll(opts, finding)
+	accepted, err := askApplyOrAcceptAll(opts, findingAsPlanned(finding, plans))
 	if err != nil {
 		result.Outcome = OutcomeFailed
 		result.Err = err.Error()
@@ -271,12 +283,9 @@ func applyAcceptedFinding(
 	}
 	defer release()
 
-	plans, refusal := planWrites(finding, opts, batch)
-	if refusal != nil {
-		result.Outcome = OutcomeSkipped
-		result.Note = refusal.note
-		result.Err = refusal.err
-		return result
+	plans, refusal, err := planWrites(finding, opts, batch)
+	if stopped, ok := stopPlanning(result, refusal, err); ok {
+		return stopped
 	}
 
 	for _, plan := range plans {
@@ -290,6 +299,9 @@ func applyAcceptedFinding(
 			return result
 		}
 		result.WroteDirs = append(result.WroteDirs, dir)
+		if plan.note != "" {
+			result.Note = plan.note
+		}
 	}
 	result.Outcome = OutcomeApplied
 	return result
@@ -341,6 +353,8 @@ type plannedWrite struct {
 	write       Write
 	dir         string
 	secretValue string
+	// note reports what the plan left out of the proposal, for the result.
+	note string
 }
 
 // refusal is a write the applier will not make: a shadowed key, a secret with no
@@ -351,14 +365,33 @@ type refusal struct {
 	err  string
 }
 
+// stopPlanning turns a planning refusal into a skipped result and a planning
+// error (a config could not be read) into a failed one, which a retry of
+// a replayed session can complete; ok is false when planning went through.
+func stopPlanning(result ApplyResult, refusal *refusal, err error) (ApplyResult, bool) {
+	switch {
+	case err != nil:
+		result.Outcome = OutcomeFailed
+		result.Note = err.Error()
+		result.Err = err.Error()
+	case refusal != nil:
+		result.Outcome = OutcomeSkipped
+		result.Note = refusal.note
+		result.Err = refusal.err
+	default:
+		return ApplyResult{}, false
+	}
+	return result, true
+}
+
 // planWrites resolves and validates every one of a finding's writes without
 // writing anything, so a finding that cannot be written whole is refused before
 // its first write runs. It returns the plans, or the first refusal.
-func planWrites(finding Finding, opts ApplyOptions, batch applyBatch) ([]plannedWrite, *refusal) {
+func planWrites(finding Finding, opts ApplyOptions, batch applyBatch) ([]plannedWrite, *refusal, error) {
 	plans := make([]plannedWrite, 0, len(finding.Writes))
 	if finding.Kind != KindConfig {
 		if refusal := refuseProjectDefinedSecrets(finding, opts); refusal != nil {
-			return nil, refusal
+			return nil, refusal, nil
 		}
 	}
 	for _, write := range finding.Writes {
@@ -370,29 +403,49 @@ func planWrites(finding Finding, opts ApplyOptions, batch applyBatch) ([]planned
 		}
 		dir, refusal := planTarget(write, opts)
 		if refusal != nil {
-			return nil, refusal
+			return nil, refusal, nil
 		}
-		if write.Secret != nil {
-			secretPlans, refusal := planLearnedSecret(finding, write, dir, opts)
-			if refusal != nil {
-				return nil, refusal
-			}
-			plans = append(plans, secretPlans...)
-			continue
+		planned, writeRefusal, err := planWrite(finding, write, dir, opts, batch)
+		if writeRefusal != nil || err != nil {
+			return nil, writeRefusal, err
 		}
-		if write.FileMode != nil {
-			if refusal := planFileMode(dir); refusal != nil {
-				return nil, refusal
-			}
-			plans = append(plans, plannedWrite{write: write, dir: dir, secretValue: ""})
-			continue
-		}
-		if refusal := planConfigWrite(write, dir, opts, batch); refusal != nil {
-			return nil, refusal
-		}
-		plans = append(plans, plannedWrite{write: write, dir: dir, secretValue: ""})
+		plans = append(plans, planned...)
 	}
-	return plans, nil
+	return plans, nil, nil
+}
+
+// planWrite plans one write into its target dir: a secret (which may plan
+// several writes), a file mode, or a setting.
+func planWrite(
+	finding Finding,
+	write Write,
+	dir string,
+	opts ApplyOptions,
+	batch applyBatch,
+) ([]plannedWrite, *refusal, error) {
+	if write.Secret != nil {
+		secretPlans, refusal := planLearnedSecret(finding, write, dir, opts)
+		return secretPlans, refusal, nil
+	}
+	if write.FileMode != nil {
+		if refusal := planFileMode(dir); refusal != nil {
+			return nil, refusal, nil
+		}
+		return []plannedWrite{{write: write, dir: dir, secretValue: "", note: ""}}, nil, nil
+	}
+	plan, refusal, err := planSettingWrite(write, dir, opts, batch)
+	return []plannedWrite{plan}, refusal, err
+}
+
+// planSettingWrite plans a config-key, home-file, or managed-config write,
+// resolving an additive allow list against the policy configured now.
+func planSettingWrite(write Write, dir string, opts ApplyOptions, batch applyBatch) (plannedWrite, *refusal, error) {
+	plan := plannedWrite{write: write, dir: dir, secretValue: "", note: ""}
+	if refusal := planConfigWrite(write, dir, opts, batch); refusal != nil {
+		return plannedWrite{}, refusal, nil
+	}
+	plan, err := planAddedEntries(plan, opts)
+	return plan, nil, err
 }
 
 func planConfigWrite(write Write, dir string, opts ApplyOptions, batch applyBatch) *refusal {
@@ -513,7 +566,7 @@ func proposedSecretSpec(secret *SecretWrite, opts ApplyOptions) (envsecret.Secre
 	if !ok || value == "" {
 		return envsecret.SecretSpec{}, false
 	}
-	return secretSpec(plannedWrite{write: resolved, dir: "", secretValue: value}), true
+	return secretSpec(plannedWrite{write: resolved, dir: "", secretValue: value, note: ""}), true
 }
 
 // declaredEnvVars returns the env-var names the user-scope secret files declare,
@@ -901,7 +954,7 @@ func planSecret(write Write, dir string, opts ApplyOptions) (plannedWrite, *refu
 	}
 	resolved := withCurrentPlaceholder(write, opts)
 	if resolved.Secret.Remove {
-		return plannedWrite{write: resolved, dir: dir, secretValue: ""}, nil
+		return plannedWrite{write: resolved, dir: dir, secretValue: "", note: ""}, nil
 	}
 	if len(resolved.Secret.Hosts) == 0 {
 		return plannedWrite{}, &refusal{
@@ -916,7 +969,7 @@ func planSecret(write Write, dir string, opts ApplyOptions) (plannedWrite, *refu
 			err:  "",
 		}
 	}
-	return plannedWrite{write: resolved, dir: dir, secretValue: value}, nil
+	return plannedWrite{write: resolved, dir: dir, secretValue: value, note: ""}, nil
 }
 
 // withCurrentPlaceholder returns write holding the placeholder its source

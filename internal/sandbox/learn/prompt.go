@@ -1,6 +1,7 @@
 package learn
 
 import (
+	"cmp"
 	"context"
 	"fmt"
 	"strings"
@@ -259,15 +260,37 @@ func PrintProxyDiagnostics(ui termio.Logger, observation channel.Observation) {
 	ui.Warnf("The learn proxy logged %d warning(s): %s%s", observation.ProxyWarnings, observation.ProxyLog, status)
 }
 
-// PrintReported warns with each report-only finding's evidence and guidance.
-// The applier asks nothing for such a finding, so every caller that applies
-// findings prints them: the live after-run and the config learn replay.
+// failureReason states why a finding failed: the error, then the note of a
+// write that completed before it, such as a login host left out of the list.
+func failureReason(result analyser.ApplyResult) string {
+	if result.Note == "" || result.Note == result.Err {
+		return cmp.Or(result.Err, result.Note)
+	}
+	if result.Err == "" {
+		return result.Note
+	}
+	return result.Err + ". " + result.Note
+}
+
+// PrintReported warns with each report-only finding's evidence and guidance,
+// with the note of a finding applied in part or skipped for a reason of its own
+// (not a preview, a missing terminal, or an earlier decline, which are stated
+// once), and with why a finding failed. The applier asks nothing for a report-only finding
+// and returns the rest only as results, so every caller that applies findings
+// prints them: the live after-run and the config learn replay.
 func PrintReported(ui termio.Logger, results []analyser.ApplyResult) {
 	for _, result := range results {
-		if result.Outcome != analyser.OutcomeNotApplicable {
-			continue
+		switch {
+		case result.Outcome == analyser.OutcomeNotApplicable:
+			ui.Warnf("%s", reportedFindingText(result.Finding))
+		case result.Outcome == analyser.OutcomeFailed:
+			ui.Warnf("%s: failed, %s", result.Finding.Evidence.Summary, failureReason(result))
+		case result.Note == "" || analyser.SkipStatedElsewhere(result.Note):
+		case result.Outcome == analyser.OutcomeApplied:
+			ui.Warnf("%s: %s", result.Finding.Evidence.Summary, result.Note)
+		case result.Outcome == analyser.OutcomeSkipped:
+			ui.Warnf("%s: not applied, %s", result.Finding.Evidence.Summary, result.Note)
 		}
-		ui.Warnf("%s", reportedFindingText(result.Finding))
 	}
 }
 

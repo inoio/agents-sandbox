@@ -229,6 +229,17 @@ finding.
   and never auto-allowed. The diff's *current* allow set is the user's policy **before** the
   channel overlay is applied: the overlay injects the observation proxy's address and its upstream CA only so the
   session can be observed, so neither is ever fed back as a proposed egress entry nor written to the user's config.
+- **The lock is written additively.** The allow-list write carries the hosts it adds (`Write.AddEntries`: the used
+  hosts and the kept login hosts); the applier resolves the list when it plans the write, as the
+  allow list configured then (config files and environment, read by a fresh resolver) ∪ those hosts; that resolved list replaces the analysed `ConfigValue` in the
+  prompt, and the plan rebuilt under the slug lock after acceptance is the one written. The allow-list write runs before the profile write, so a lock that fails between them leaves a wider list
+  under the old profile and a retry still admits the login hosts. A proposal applied after another checkout or agent saved a policy
+  (the session ran for hours, or `config learn` replays it later) therefore keeps that policy's entries and never
+  re-adds one only the analysed policy had. A login host is re-checked against the policy read then by the same rule
+  as at analysis and left out when that policy does not admit it, named in the prompt (which renders the resolved
+  list) and in the result's note that learn prints; a used host is added, since the user accepts it by name. A policy that cannot be read refuses the write. The profile and
+  interception writes are idempotent sets: a lock applied over a policy another session unlocked locks it again,
+  which the accepted finding states.
 - **Entries are hostnames where the channel saw one.** The channel names each tunnel by its TLS SNI (the runtime
   opens tunnels by IP); a request from a client that sends no SNI to an IP literal is still proposed under that IP. A tunnel
   still recorded under an IP is not use: the requests inside any tunnel are recorded on their own entries, so an

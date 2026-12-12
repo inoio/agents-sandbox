@@ -113,6 +113,14 @@ type Write struct {
 	// login rather than from the observation: the hosts its token renewal
 	// reaches, which a session that did not renew never used.
 	LoginHosts []string
+	// AddEntries makes an allow-list write additive: the applier resolves the
+	// list configured then plus these entries (a login host among them only
+	// while that policy still admits it) once for the prompt, where it
+	// replaces ConfigValue, the list as proposed against the analysed policy,
+	// and again under the slug lock, which is the list written. So a proposal applied
+	// after another session saved a policy keeps that policy's entries and
+	// re-adds none that only the analysed policy had.
+	AddEntries []string
 	// Reference marks a declarative step rendered for the binding's placeholder
 	// (Text is its default), nil otherwise.
 	Reference *Reference

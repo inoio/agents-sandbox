@@ -120,21 +120,25 @@ func networkFinding(current network.Policy, destinations []channel.Destination, 
 		Succeeded:    len(used) > 0,
 		Channel:      evidenceChannelProxy,
 	}
+	// The allow list is written before the profile narrows to none: a lock
+	// that fails between the two leaves a wider allow list under the old
+	// profile, which a retry still reads as admitting the login hosts.
 	writes := []Write{
-		//exhaustruct:ignore // a config write names no secret and never removes
-		{
-			Scope:       ScopePerSlugUser,
-			ConfigKey:   "network.profile",
-			ConfigValue: network.ProfileNone.String(),
-			Text:        "This scopes the policy to the per-slug user config, keyed by the repo slug, so it applies to every clone of the remote.",
-		},
 		//exhaustruct:ignore // a config write names no secret and never removes
 		{
 			Scope:       ScopePerSlugUser,
 			ConfigKey:   egressAllowKey,
 			ConfigValue: allow,
 			LoginHosts:  loginKept,
+			AddEntries:  sortedUnique(slices.Concat(used, loginKept)),
 			Text:        egressAllowText(current, slices.Concat(used, loginKept)),
+		},
+		//exhaustruct:ignore // a config write names no secret and never removes
+		{
+			Scope:       ScopePerSlugUser,
+			ConfigKey:   "network.profile",
+			ConfigValue: network.ProfileNone.String(),
+			Text:        "The lock is scoped to the per-slug user config, keyed by the repo slug, so it applies to every clone of the remote.",
 		},
 	}
 	if hostnameRulesNeedInterception(current) {
