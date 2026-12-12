@@ -2,6 +2,7 @@ package envsecret
 
 import (
 	"errors"
+	"fmt"
 	"maps"
 	"slices"
 	"sort"
@@ -159,7 +160,7 @@ func readSecretFile(filename string, ui termio.Logger) ([]byte, bool) {
 // ParseSecretSpecLegacyData parses legacy "NAME=value@host" secret lines.
 func ParseSecretSpecLegacyData(data []byte, ui termio.Logger) map[string]SecretSpec {
 	return parseLegacySpecs(data, func(key, valueAndHost string) {
-		ui.Warnf("Value of secret '%s' not defined in format 'value@host': '%s'", key, valueAndHost)
+		ui.Warnf("Value of secret '%s' not defined in format 'value@host'; skipping it", key)
 	})
 }
 
@@ -199,12 +200,80 @@ func ParseSecretSpecYAMLData(filename string, data []byte, ui termio.Logger) map
 	if ui == nil {
 		ui = termio.DiscardLogger()
 	}
-	specs := make(map[string]SecretSpec)
-	if err := yaml.Unmarshal(data, &specs); err != nil {
+	specs, err := decodeSecretSpecYAML(data)
+	if err != nil {
 		ui.Warnf("Parsing secret file '%s' as YAML: %v", filename, err)
 		return nil
 	}
 	return specs
+}
+
+// loadSecretSpecYAML reads and parses the YAML secret file filename for a
+// session. A file that is missing, too large, or not approved reads as no data
+// and yields no specs, as in ParseSecretSpecYAML; a file that exists but cannot
+// be parsed is an error, because starting without its secrets fails later and
+// silently.
+func loadSecretSpecYAML(filename string, ui termio.Logger) (map[string]SecretSpec, error) {
+	data, _ := readSecretFile(filename, ui)
+	specs, err := decodeSecretSpecYAML(data)
+	if err != nil {
+		return nil, fmt.Errorf("%s contains invalid YAML: %w", filename, err)
+	}
+	return specs, nil
+}
+
+// decodeSecretSpecYAML parses a YAML secret file. Its error names only the
+// position and the kind of failure: the parser's own message may quote the
+// file's content, which may be part of a secret.
+func decodeSecretSpecYAML(data []byte) (map[string]SecretSpec, error) {
+	specs := make(map[string]SecretSpec)
+	if err := yaml.Unmarshal(data, &specs); err != nil {
+		return nil, errors.New(safeYAMLDiagnostic(err))
+	}
+	return specs, nil
+}
+
+// safeYAMLDiagnostic describes a YAML load error from its stage and position
+// alone.
+func safeYAMLDiagnostic(err error) string {
+	if loadErrors, ok := errors.AsType[*yaml.LoadErrors](err); ok {
+		var diagnostics []string
+		for _, loadError := range loadErrors.Errors {
+			diagnostics = append(diagnostics, describeLoadError(loadError))
+		}
+		return strings.Join(diagnostics, "; ")
+	}
+	if loadError, ok := errors.AsType[*yaml.LoadError](err); ok {
+		return describeLoadError(loadError)
+	}
+	return unknownYAMLFailure
+}
+
+// unknownYAMLFailure describes a YAML failure the parser gives no stage for.
+const unknownYAMLFailure = "the file cannot be parsed"
+
+func describeLoadError(loadError *yaml.LoadError) string {
+	kind := yamlFailureKinds[loadError.Stage]
+	if kind == "" {
+		kind = unknownYAMLFailure
+	}
+	if loadError.Mark.Line == 0 {
+		return kind
+	}
+	return fmt.Sprintf("line %d, column %d: %s", loadError.Mark.Line, loadError.Mark.Column, kind)
+}
+
+// yamlFailureKinds names the failure of each YAML load stage in words that
+// carry no file content. The dump stages never fail a load.
+//
+//exhaustive:ignore
+var yamlFailureKinds = map[yaml.Stage]string{
+	yaml.ReaderStage:      "a character YAML does not allow, such as a pasted terminal escape sequence",
+	yaml.ScannerStage:     "a YAML syntax error",
+	yaml.ParserStage:      "a YAML syntax error",
+	yaml.ComposerStage:    "a broken anchor or alias",
+	yaml.ResolverStage:    "a value of the wrong type",
+	yaml.ConstructorStage: "a value of the wrong type or a key defined twice",
 }
 
 // MergeSecretSpecs merges multiple secret-spec maps into a fresh map. Later

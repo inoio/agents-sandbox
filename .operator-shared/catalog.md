@@ -34,7 +34,7 @@
 
 - `guides/adding-an-agent-profile.md`
   - Description: Checklist for a new built-in agent profile: verify upstream claims on the built binary, only the tool tree reaches the runner image, update and TLS-trust switches, credential-free drop-in and classifiable read-back, every place a profile touches, and the manual e2e bar for dropping the experimental flag.
-  - Read If: Adding or reviewing an agent profile (`ImageSpec`, `ProvisionRules`, `ReadBackPaths`, the `driver.Specs` entry); deciding whether a profile may drop `Experimental()`; an agent setting missing from the shipped image; a secret placeholder sent unsubstituted; or an upstream-behaviour claim that turned out wrong.
+  - Read If: Adding or reviewing an agent profile (`ImageSpec`, `ProvisionRules`, `ReadBackPaths`, `SessionResumer`, the `driver.Specs` entry); deciding whether a profile may drop `Experimental()`; an agent setting missing from the shipped image; a secret placeholder sent unsubstituted; or an upstream-behaviour claim that turned out wrong.
 - `guides/agent-link-opening.md`
   - Description: How each agent opens a host link from inside the VM, the OSC 8 wrinkle, and the network-free VM→host opener transport.
   - Read If: Working on opening links/URLs on the host from inside the VM (#273), an in-VM `xdg-open` shim, agent opener behavior, or any VM→host action channel.
@@ -55,7 +55,7 @@
   - Read If: Looking for dead or unreferenced production code, auditing whether a seam is still wired, or evaluating a dead-code linter; for the gate, the pin, or the `//deadcode:ignore` marker, read `specs/ci/quality-gates.md`.
 - `guides/dev-environment.md`
   - Description: The development VM's installed CLI tools, its `GOCACHE` placement, how its Operator preamble version is chosen, the in-sandbox `msb` suite path (nested-virt), the build-time CA trust, the container recipe for building the docs site and inspecting it without a VM browser (a containerised `w3m` and a `curl` crawl), and its standing environment limitations.
-  - Read If: Choosing a CLI tool for a task; running `make test-msb` in the VM; building or inspecting the docs site locally (there is no browser in the VM); or hitting an environment limitation such as an unusable SSH remote, an absent CI run on a conflicted PR, a project Dockerfile body that cannot verify HTTPS, a "catalog ancestor ... permits path substitution" error from the launcher's runtime home, or a mutation sweep that OOMs the VM (a bare `go run gomutants`); a host journey's prefill failing with Docker Hub `Not authorized` for a local project image despite a successful prebuild; questioning why `GOCACHE` is not on the home volume; or asking which Operator preamble (v2.0 or v2.1) a dev VM gets, or pinning it with `settings.json` in `~/.operator`.
+  - Read If: Choosing a CLI tool for a task; running `make test-msb` in the VM; building or inspecting the docs site locally (there is no browser in the VM); or hitting an environment limitation such as an unusable SSH remote, an absent CI run on a conflicted PR, a project Dockerfile body that cannot verify HTTPS, a "catalog ancestor ... permits path substitution" error from the launcher's runtime home, a `database schema is newer than this msb binary` refusal from the VM's older standalone `msb` CLI, or a mutation sweep that OOMs the VM (a bare `go run gomutants`); a host journey's prefill failing with Docker Hub `Not authorized` for a local project image despite a successful prebuild; questioning why `GOCACHE` is not on the home volume; or asking which Operator preamble (v2.0 or v2.1) a dev VM gets, or pinning it with `settings.json` in `~/.operator`.
 - `guides/github-issue-workflow.md`
   - Description: How this repo tracks work on GitHub with the `gh` CLI, including the triage label vocabulary.
   - Read If: Creating, reading, labeling, or closing a GitHub issue; resolving the label vocabulary the `maintain` skill uses; or working through a skill that publishes to or reads from the issue tracker.
@@ -150,7 +150,7 @@
 
 - `specs/onboarding/`
   - Description: `onboarding.md` (the first-run contract) and the learn-mode hub `learn-mode.md` with subspecs `learn-mode/observation-channel.md`, `learn-mode/home-read-back.md`, `learn-mode/findings-and-apply.md`, and `learn-mode/config-transfer.md`.
-  - Read If: Working on `internal/firstrun` (the `Offer`/`Prompt` menu, `BuildFacts`, the UC4 `SeedFromHost`) or its `RootState` decision record, `provision-host-config`, `config harden`, first-run guidance, credential/auth handling, the doctor output/troubleshooting anchors, or the Get started docs; or on learn mode — the after-run analyser, a `run --learn`/`config learn` surface, a learned network policy or secret proposal, the observation channel, the home read-back, the strict config-transfer policy/credential identity, or the finding and applier contract.
+  - Read If: Working on `internal/firstrun` (the `Offer`/`Prompt` menu, `BuildFacts`, the UC4 `SeedFromHost`) or its `RootState` decision record, `provision-host-config`, `config harden`, first-run guidance, credential/auth handling, the doctor output/troubleshooting anchors, or the Get started docs; or on learn mode — the after-run analyser, a `run --learn`/`config learn` surface, a learned network policy or secret proposal, the observation channel, the home read-back, the strict config-transfer policy/credential identity, the finding and applier contract, or a learning session left behind by a crashed launcher (the owner lock, the offer to continue it).
 
 #### `specs/release/` - Release branching, assets, self-upgrade, darwin cross-build
 
@@ -180,7 +180,7 @@
 
 - `specs/testing/`
   - Description: Test contracts: `test-coverage.md`, `test-isolation.md` (including parent-owned temp roots for helper subprocesses that call `os.Exit`), `harness-smoke-tests.md`, `msb-journeys.md`, `run-lock.md` (the per-checkout run lock serializing the msb suites, `mutation`, and `test-integration`), `release-surface-testing.md`, `shell-script-harnesses.md`.
-  - Read If: Deciding what to test or triaging a failing `codecov/patch`/`codecov/project`; adding a test package/`TestMain`/double, debugging a test that reads real host state, fails under `-count>1`, or leaves `TestMainHelperProcess*` temp directories behind, the `//testenv:allow` ambient gate, or a state/config write to an unresolved root; the harness smoke tests (`make test-msb`/`test-msb-cold`) or the journeys suite (`test/msb/journeys`, `make test-msb-journeys`, provider browser-login or MCP OAuth coverage); the per-checkout run lock or which resource-bound targets serialize; a Go `test/scripts` harness or the `RunScript`/`gittest`/`fakecmd` helpers; or verifying a release before tagging or running the surface sweep.
+  - Read If: Deciding what to test or triaging a failing `codecov/patch`/`codecov/project`; adding a test package/`TestMain`/double, debugging a test that reads real host state, fails under `-count>1`, or leaves `TestMainHelperProcess*` temp directories behind, the `//testenv:allow` ambient gate, or a state/config write to an unresolved root; the harness smoke tests (`make test-msb`/`test-msb-cold`) or the journeys suite (`test/msb/journeys`, `make test-msb-journeys`, the journeys run report the job summary is rendered from, provider browser-login or MCP OAuth coverage); the per-checkout run lock or which resource-bound targets serialize; a Go `test/scripts` harness or the `RunScript`/`gittest`/`fakecmd` helpers; or verifying a release before tagging or running the surface sweep.
 
 #### `specs/vm/` - VM lifecycle and per-VM behaviours
 
@@ -233,6 +233,10 @@
   - Description: Short design for the microsandbox 0.8.5 upgrade — the SDK bump, the drift-register entry for the new `ModifyOptions` fields, and the launcher's default to the file-backed host secret store.
   - Read If: Executing or reviewing the msb 0.8.5 upgrade, the secret-store default, or the follow-up keyring issue #1108.
 
+- `plans/2026-12-12-learn-lock-login-hosts.md`
+  - Description: Plan for #1123: the learned egress lock keeps the agent's login/token-refresh hosts; the per-harness hosts verified in the built artefacts with their evidence, and the remaining manual forced-refresh test.
+  - Read If: Executing or resuming #1123; re-verifying or extending an agent's `LoginHosts`; running the manual forced-refresh test under a learned lock.
+
 ### `research/` - Findings on external tools and services
 
 - `research/microsandbox-dns-host-change.md`
@@ -247,6 +251,9 @@
 - `research/release-binary-hardening.md`
   - Description: Sourced survey of pre-release hardening for the Go release binaries — what `-trimpath`/`-buildvcs`/`-s -w`/build-id actually do (and do not do), why Go ignores `SOURCE_DATE_EPOCH`, why CGO caps reproducibility, why the SDK's FFI `.so` sets the glibc 2.28 floor, and verdicts on attestation, SBOM, signing, `go mod verify`, and reproducible-build checks.
   - Read If: Changing the `build-release` flags or `release`/`publish` workflow jobs; adding provenance attestation, an SBOM, tag signing, or a reproducible-build check; deciding the Zig glibc target; or answering whether a release-binary property (reproducibility, `netgo`, static linking) is achievable.
+- `research/coderabbit-oss-plan-limits.md`
+  - Description: What CodeRabbit publishes about the OSS plan's star-based thresholds — the 1-10/hour and 100-300-file ranges, the under-10-stars manual trigger, and the evidence that no star-to-limit mapping exists.
+  - Read If: Asking what a public repository's CodeRabbit review allowance is, whether OSS limits scale with stars, or changing the CodeRabbit settings or plan assumptions.
 - `research/greptile-oss-program-alternatives.md`
   - Description: Verifies Greptile's open-source program terms (the reported 300→100 credits/month change), surveys AI code-review alternatives for open source projects, and gives a CodeRabbit-vs-Greptile head-to-head (approach, OSS terms, pricing, accuracy, fit).
   - Read If: Evaluating Greptile's open-source terms or credit change, comparing CodeRabbit vs Greptile, choosing an AI code reviewer for this repo, or replacing/adding a reviewer bot; for the adopted setup, see `guides/ai-code-review.md`.

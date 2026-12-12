@@ -49,10 +49,6 @@ func TestStepSeedHostConfigDerivesFilesFromContext(t *testing.T) {
 	}
 }
 
-// TestCommandArgvAppendsNoJourneyFlags pins StepLaunchCommand's arg handling:
-// the built binary and the command's own arguments, with none of the run flags
-// StepLaunch adds (config learn accepts none, so an appended --agent would fail
-// on an unknown flag).
 func TestResumeHolderDefaultsToTheFirstClient(t *testing.T) {
 	for _, tc := range []struct{ configured, want int }{{0, 1}, {1, 1}, {2, 2}, {-3, 1}} {
 		if got := (Driving{ResumeHolder: tc.configured}).resumeHolder(); got != tc.want {
@@ -96,17 +92,20 @@ func TestResumeHolderStepsRefuseMoreClientsThanTheJourneyStarted(t *testing.T) {
 	}
 }
 
-func TestCommandArgvAppendsNoJourneyFlags(t *testing.T) {
-	got := commandArgv("/tmp/agents-sandbox", []string{"config", "learn"})
-	want := []string{"/tmp/agents-sandbox", "config", "learn"}
+// TestCommandArgvNamesTheJourneyAgent pins StepLaunchCommand's arg handling: the
+// built binary, the command's own arguments, and the journey's agent named with
+// --agent, with none of the other run flags StepLaunch adds.
+func TestCommandArgvNamesTheJourneyAgent(t *testing.T) {
+	got := commandArgv("/tmp/agents-sandbox", []string{"config", "learn"}, "pi")
+	want := []string{"/tmp/agents-sandbox", "config", "learn", "--agent", "pi"}
 	if !slices.Equal(got, want) {
 		t.Errorf("commandArgv = %v, want %v", got, want)
 	}
 }
 
-// TestCommandEnvNamesTheJourneysAgent pins how a flagless command such as
-// `config learn` targets the journey's agent: through the launcher's agent
-// variable, last, so it wins over any inherited value.
+// TestCommandEnvNamesTheJourneysAgent pins that the step names the journey's
+// agent through the launcher's agent variable, last, so it wins over any
+// inherited value and covers `config learn`'s zero-pending fallback.
 func TestCommandEnvNamesTheJourneysAgent(t *testing.T) {
 	ctx := &Context{Agent: "pi", Root: t.TempDir(), Home: t.TempDir()}
 

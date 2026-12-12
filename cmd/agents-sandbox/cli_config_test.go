@@ -839,7 +839,9 @@ func enableLearnMode(t *testing.T) {
 func setupConfigLearnFixtures(t *testing.T) (*cobra.Command, *termiotest.Mock) {
 	t.Helper()
 	enableLearnMode(t)
-	return setupCommandFixtures(t, cmdConfig, cmdLearn)
+	cmd, ui := setupCommandFixtures(t, cmdConfig, cmdLearn)
+	ui.IsInteractiveResult = true
+	return cmd, ui
 }
 
 // TestConfigLearnRefusedWhenGatedOff pins that `config learn` refuses when the
@@ -920,43 +922,151 @@ func stubLearnAnalyse(t *testing.T) *analyseCapture {
 
 func TestConfigLearnNoRecordedSession(t *testing.T) {
 	initTestProjectDir(t)
+	// Pin the selector so the message is independent of the developer's
+	// exported AGENTS_SANDBOX_AGENT.
+	t.Setenv("AGENTS_SANDBOX_AGENT", defaultAgentName)
 	cmd, ui := setupConfigLearnFixtures(t)
 	stubPrepareMSBRuntime(t)
 
 	if err := cmd.Execute(); err != nil {
 		t.Fatalf("config learn: %v", err)
 	}
-	if !slices.Contains(ui.InfoCalls, "No learning session to review.") {
+	if !slices.Contains(ui.InfoCalls, "No learning session to review for opencode2.") {
 		t.Errorf("InfoCalls = %v, want the no-session line", ui.InfoCalls)
 	}
 }
 
-func TestConfigLearnRecreatedVolumeIsDiscarded(t *testing.T) {
-	initTestProjectDir(t)
-	cmd, ui := setupConfigLearnFixtures(t)
-	stubPrepareMSBRuntime(t)
-	key := learnTestKey(t)
-	seedLearnState(t, key, state.LearnSession{HomeVolume: "vol-old", ArtefactPath: "/nonexistent"})
-	// The current state records a different volume than the session did.
-	if err := state.WithHomeState(key, func(cur *state.HomeState, _ bool) (bool, error) {
-		cur.HomeVolume = "vol-live"
-		return true, nil
-	}); err != nil {
-		t.Fatalf("seed current volume: %v", err)
-	}
-	captured := stubLearnAnalyse(t)
+func TestConfigLearnSelectsPendingAgent(t *testing.T) {
+	for _, test := range []struct {
+		name     string
+		args     []string
+		pending  []string
+		owned    string
+		selected string
+		wantErr  string
+		wantInfo string
+	}{
+		{
+			name: "infer only pending agent", pending: []string{"claude-code"}, selected: "claude-code",
+		},
+		{
+			name: "require a flag for multiple agents", pending: []string{"pi", "claude-code"},
+			wantErr: "learning sessions are pending for claude-code, pi; use --agent to choose one",
+		},
+		{
+			name: "a claimed record still counts for disambiguation", pending: []string{"pi", "claude-code"},
+			owned: "pi", wantErr: "learning sessions are pending for claude-code, pi; use --agent to choose one",
+		},
+		{
+			name: "explicit flag overrides configuration", args: []string{"--agent", "claude-code"},
+			pending: []string{"pi", "claude-code"}, selected: "claude-code",
+		},
+		{
+			name: "explicit flag does not fall back", args: []string{"--agent", "claude-code"},
+			pending: []string{"pi"}, wantInfo: "No learning session to review for claude-code.",
+		},
+		{
+			name: "unknown flag value", args: []string{"--agent", "typo"}, wantErr: `unknown agent "typo"`,
+		},
+		{
+			name: "no pending session names the configured agent", wantInfo: "No learning session to review for pi.",
+		},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			initTestProjectDir(t)
+			enableLearnMode(t)
+			t.Setenv("AGENTS_SANDBOX_AGENT", "pi")
+			cmd, ui := setupCommandFixtures(t, append([]string{cmdConfig, cmdLearn}, test.args...)...)
+			ui.IsInteractiveResult = true
+			stubPrepareMSBRuntime(t)
+			stubLearnHomeVolume(t, "/home/vol")
+			captured := stubLearnAnalyse(t)
+			checkoutSlug := learnCheckoutSlug(t)
+			seedLearnState(t, state.Key{Slug: checkoutSlug + "-other", Agent: "codex"},
+				state.LearnSession{HomeVolume: "other-home"})
+			for _, name := range test.pending {
+				seedLearnState(t, state.Key{Slug: checkoutSlug, Agent: name}, state.LearnSession{HomeVolume: "vol-1"})
+			}
+			if test.owned != "" {
+				release, err := learn.ClaimSession(state.Key{Slug: checkoutSlug, Agent: test.owned})
+				if err != nil {
+					t.Fatalf("claim active session: %v", err)
+				}
+				t.Cleanup(release)
+			}
 
-	if err := cmd.Execute(); err != nil {
-		t.Fatalf("config learn: %v", err)
+			err := cmd.Execute()
+			if test.wantErr != "" {
+				if err == nil || !strings.Contains(err.Error(), test.wantErr) {
+					t.Errorf("config learn error = %v, want %q", err, test.wantErr)
+				}
+			} else if err != nil {
+				t.Errorf("config learn: %v", err)
+			}
+			if test.wantInfo != "" && !slices.Contains(ui.InfoCalls, test.wantInfo) {
+				t.Errorf("InfoCalls = %v, want %q", ui.InfoCalls, test.wantInfo)
+			}
+			if captured.called != (test.selected != "") || captured.analysis.Agent != test.selected {
+				t.Errorf("analysis called = %v, agent = %q, want selection %q",
+					captured.called, captured.analysis.Agent, test.selected)
+			}
+			for _, name := range test.pending {
+				_, pending, err := learn.ReadSession(state.Key{Slug: checkoutSlug, Agent: name})
+				if err != nil || pending != (name != test.selected) {
+					t.Errorf(
+						"read %s session: pending = %v, err = %v, selected agent = %q",
+						name,
+						pending,
+						err,
+						test.selected,
+					)
+				}
+			}
+		})
 	}
-	if !strings.Contains(strings.Join(ui.InfoCalls, "\n"), "recreated") {
-		t.Errorf("InfoCalls = %v, want a recreated-volume report", ui.InfoCalls)
-	}
-	if _, ok, err := learn.ReadSession(key); err != nil || ok {
-		t.Errorf("ReadLearnSession = ok=%v err=%v, want the record cleared", ok, err)
-	}
-	if captured.called {
-		t.Error("config learn analysed a session whose volume was recreated")
+}
+
+// TestConfigLearnRecreatedVolumeIsDiscarded pins that a session whose home
+// volume was recreated is reported and discarded instead of analysed, on an
+// interactive and a non-interactive terminal alike.
+func TestConfigLearnRecreatedVolumeIsDiscarded(t *testing.T) {
+	for _, interactive := range []bool{true, false} {
+		t.Run(fmt.Sprintf("interactive=%v", interactive), func(t *testing.T) {
+			initTestProjectDir(t)
+			cmd, ui := setupConfigLearnFixtures(t)
+			ui.IsInteractiveResult = interactive
+			stubPrepareMSBRuntime(t)
+			key := learnTestKey(t)
+			seedLearnState(t, key, state.LearnSession{HomeVolume: "vol-old", ArtefactPath: "/nonexistent"})
+			// The current state records a different volume than the session did.
+			if err := state.WithHomeState(key, func(cur *state.HomeState, _ bool) (bool, error) {
+				cur.HomeVolume = "vol-live"
+				return true, nil
+			}); err != nil {
+				t.Fatalf("seed current volume: %v", err)
+			}
+			captured := stubLearnAnalyse(t)
+
+			if err := cmd.Execute(); err != nil {
+				t.Fatalf("config learn: %v", err)
+			}
+			if !strings.Contains(strings.Join(ui.InfoCalls, "\n"), "recreated") {
+				t.Errorf("InfoCalls = %v, want a recreated-volume report", ui.InfoCalls)
+			}
+			if slices.Contains(
+				ui.InfoCalls,
+				"The terminal is not interactive, so this review saves nothing; the session is kept. "+
+					"Review it in an interactive terminal with:\n  "+learn.ReviewCommand(key.Agent),
+			) {
+				t.Error("config learn kept a session whose volume was recreated")
+			}
+			if _, ok, err := learn.ReadSession(key); err != nil || ok {
+				t.Errorf("ReadLearnSession = ok=%v err=%v, want the record cleared", ok, err)
+			}
+			if captured.called {
+				t.Error("config learn analysed a session whose volume was recreated")
+			}
+		})
 	}
 }
 
@@ -1078,22 +1188,91 @@ func TestConfigLearnConsumesTheRecord(t *testing.T) {
 	}
 }
 
-func TestConfigLearnNonInteractiveWritesNothing(t *testing.T) {
+// TestConfigLearnNonInteractiveKeepsTheSession pins that a review without a
+// terminal saves nothing, keeps the record and its capture, and names the
+// interactive command that reviews the session.
+func TestConfigLearnNonInteractiveKeepsTheSession(t *testing.T) {
 	initTestProjectDir(t)
 	cmd, ui := setupConfigLearnFixtures(t)
+	ui.IsInteractiveResult = false
+	t.Setenv("AGENTS_SANDBOX_AGENT", "pi")
 	stubPrepareMSBRuntime(t)
-	key := learnTestKey(t)
-	seedLearnState(t, key, state.LearnSession{HomeVolume: "vol-1"})
+	key := state.Key{Slug: learnCheckoutSlug(t), Agent: "claude-code"}
+	artefactPath, err := channel.Save(key.Slug, 1763458200, channel.Observation{})
+	if err != nil {
+		t.Fatalf("save artefact: %v", err)
+	}
+	seedLearnState(t, key, state.LearnSession{HomeVolume: "vol-1", ArtefactPath: artefactPath})
 	stubLearnHomeVolume(t, "/home/vol")
+	captured := stubLearnAnalyse(t)
 
 	if err := cmd.Execute(); err != nil {
 		t.Fatalf("config learn: %v", err)
 	}
-	if len(ui.AcknowledgeCalls) != 1 {
-		t.Fatalf("AcknowledgeCalls = %v, want the one-line notice", ui.AcknowledgeCalls)
+	if !slices.Contains(
+		ui.InfoCalls,
+		"The terminal is not interactive, so this review saves nothing; the session is kept. "+
+			"Review it in an interactive terminal with:\n  "+learn.ReviewCommand("claude-code"),
+	) {
+		t.Errorf("InfoCalls = %v, want the interactive-replay guidance", ui.InfoCalls)
 	}
-	if !strings.Contains(ui.AcknowledgeCalls[0], "run --learn") {
-		t.Errorf("notice %q, want it to name `run --learn`", ui.AcknowledgeCalls[0])
+	if captured.called {
+		t.Error("config learn analysed a session on a non-interactive terminal")
+	}
+	if _, exists, err := learn.ReadSession(key); err != nil || !exists {
+		t.Errorf("non-interactive review lost the session: exists = %v, err = %v", exists, err)
+	}
+	if _, err := os.Stat(artefactPath); err != nil {
+		t.Errorf("non-interactive review lost the capture: %v", err)
+	}
+}
+
+// TestConfigLearnKeepsTheSessionWhenAFindingFails pins that a review whose
+// finding write failed keeps the record and its capture, so the retry the spec
+// promises can complete against the same observation.
+func TestConfigLearnKeepsTheSessionWhenAFindingFails(t *testing.T) {
+	initTestProjectDir(t)
+	cmd, ui := setupConfigLearnFixtures(t)
+	stubPrepareMSBRuntime(t)
+	key := learnTestKey(t)
+	artefactPath, err := channel.Save(key.Slug, 1763458200, channel.Observation{})
+	if err != nil {
+		t.Fatalf("save artefact: %v", err)
+	}
+	seedLearnState(t, key, state.LearnSession{HomeVolume: "vol-1", ArtefactPath: artefactPath})
+	stubLearnHomeVolume(t, "/home/vol")
+	captured := stubLearnAnalyse(t)
+	captured.summary = learn.Summary{Results: []analyser.ApplyResult{{Outcome: analyser.OutcomeFailed}}}
+
+	if err := cmd.Execute(); err != nil {
+		t.Fatalf("config learn: %v", err)
+	}
+	if !warnsAbout(ui, "could not be applied") {
+		t.Errorf("WarnCalls = %v, want the failed-finding notice", ui.WarnCalls)
+	}
+	if _, exists, err := learn.ReadSession(key); err != nil || !exists {
+		t.Errorf("a failed finding consumed the session: exists = %v, err = %v", exists, err)
+	}
+	if _, err := os.Stat(artefactPath); err != nil {
+		t.Errorf("a failed finding consumed the capture: %v", err)
+	}
+}
+
+// TestConfigLearnDiscoveryReadFailure pins that a session read during agent
+// discovery is returned wrapped, naming the agent.
+func TestConfigLearnDiscoveryReadFailure(t *testing.T) {
+	initTestProjectDir(t)
+	configpathstest.WithMockConfigPaths(t)
+	sentinel := errors.New("discovery read boom")
+	orig := learnReadSession
+	learnReadSession = func(state.Key) (state.LearnSession, bool, error) {
+		return state.LearnSession{}, false, sentinel
+	}
+	t.Cleanup(func() { learnReadSession = orig })
+
+	err := runConfigLearn(learnGateCmd(), &termiotest.Mock{IsInteractiveResult: true})
+	if !errors.Is(err, sentinel) || err == nil || !strings.Contains(err.Error(), "read learning session for") {
+		t.Fatalf("runConfigLearn error = %v, want the wrapped discovery read failure naming the agent", err)
 	}
 }
 
@@ -1150,9 +1329,8 @@ func TestConfigLearnResolveIdentityFailure(t *testing.T) {
 	}
 }
 
-// TestConfigLearnUsesResolverAgentAndPolicy pins that the resolver supplies the
-// agent key and the pre-overlay current policy.
-func TestConfigLearnUsesResolverAgentAndPolicy(t *testing.T) {
+// TestConfigLearnUsesResolverPolicy pins that replay uses the pre-overlay policy.
+func TestConfigLearnUsesResolverPolicy(t *testing.T) {
 	initTestProjectDir(t)
 	configpathstest.WithMockConfigPaths(t)
 	stubLearnHomeVolume(t, "/home/vol")
@@ -1162,20 +1340,19 @@ func TestConfigLearnUsesResolverAgentAndPolicy(t *testing.T) {
 	captured := stubLearnAnalyse(t)
 
 	cfg := launcherconfig.Config{
-		Agent:   "pi",
 		Network: network.Policy{Profiles: []network.Profile{network.ProfileNone}},
 	}
-	if err := runConfigLearn(learnCmdWithResolver(cfg), &termiotest.Mock{}); err != nil {
+	if err := runConfigLearn(learnCmdWithResolver(cfg), &termiotest.Mock{IsInteractiveResult: true}); err != nil {
 		t.Fatalf("config learn: %v", err)
 	}
 	if !captured.called {
 		t.Fatal("config learn did not run the analysis")
 	}
 	if captured.analysis.Agent != "pi" {
-		t.Errorf("analysis.Agent = %q, want pi from the resolver", captured.analysis.Agent)
+		t.Errorf("analysis.Agent = %q, want pi from the pending session", captured.analysis.Agent)
 	}
 	if captured.analysis.Key.Agent != "pi" {
-		t.Errorf("analysis.Key.Agent = %q, want pi from the resolver", captured.analysis.Key.Agent)
+		t.Errorf("analysis.Key.Agent = %q, want pi from the pending session", captured.analysis.Key.Agent)
 	}
 	if captured.analysis.Current.Fingerprint() != cfg.Network.Effective().Fingerprint() {
 		t.Errorf("analysis.Current = %q, want the resolver's effective policy",
@@ -1183,7 +1360,8 @@ func TestConfigLearnUsesResolverAgentAndPolicy(t *testing.T) {
 	}
 }
 
-// TestConfigLearnReadSessionFailure pins that a session-read failure is returned.
+// TestConfigLearnReadSessionFailure pins that a session-read failure of an
+// explicitly selected agent is returned, not read as an empty session.
 func TestConfigLearnReadSessionFailure(t *testing.T) {
 	initTestProjectDir(t)
 	configpathstest.WithMockConfigPaths(t)
@@ -1193,9 +1371,29 @@ func TestConfigLearnReadSessionFailure(t *testing.T) {
 	}
 	t.Cleanup(func() { learnReadSession = orig })
 
-	err := runConfigLearn(learnGateCmd(), &termiotest.Mock{})
+	cmd := buildConfigLearnCmd(&termiotest.Mock{IsInteractiveResult: true})
+	cmd.SetContext(learnGateCmd().Context())
+	if err := cmd.Flags().Set(flagAgent, defaultAgentName); err != nil {
+		t.Fatal(err)
+	}
+	err := runConfigLearn(cmd, &termiotest.Mock{IsInteractiveResult: true})
 	if err == nil || !strings.Contains(err.Error(), "read session boom") {
 		t.Fatalf("runConfigLearn error = %v, want the session-read failure", err)
+	}
+}
+
+// TestConfigLearnNamesTheDefaultAgentWithoutASession pins that no pending
+// session and no configured agent is reported as the default agent.
+func TestConfigLearnNamesTheDefaultAgentWithoutASession(t *testing.T) {
+	initTestProjectDir(t)
+	configpathstest.WithMockConfigPaths(t)
+
+	ui := &termiotest.Mock{IsInteractiveResult: true}
+	if err := runConfigLearn(learnGateCmd(), ui); err != nil {
+		t.Fatalf("config learn: %v", err)
+	}
+	if !slices.Contains(ui.InfoCalls, "No learning session to review for "+defaultAgentName+".") {
+		t.Errorf("InfoCalls = %v, want the no-session line naming the default agent", ui.InfoCalls)
 	}
 }
 
@@ -1210,7 +1408,12 @@ func TestConfigLearnStateReadFailure(t *testing.T) {
 	}
 	t.Cleanup(func() { learnReadSession = orig })
 
-	err := runConfigLearn(learnGateCmd(), &termiotest.Mock{})
+	cmd := buildConfigLearnCmd(&termiotest.Mock{IsInteractiveResult: true})
+	cmd.SetContext(learnGateCmd().Context())
+	if err := cmd.Flags().Set(flagAgent, defaultAgentName); err != nil {
+		t.Fatal(err)
+	}
+	err := runConfigLearn(cmd, &termiotest.Mock{IsInteractiveResult: true})
 	if err == nil || !strings.Contains(err.Error(), "read state for") {
 		t.Fatalf("runConfigLearn error = %v, want the wrapped state read failure", err)
 	}
@@ -1230,27 +1433,57 @@ func TestConfigLearnHomeVolumeFailure(t *testing.T) {
 	}
 	t.Cleanup(func() { learnHomeVolume = orig })
 
-	err := runConfigLearn(learnGateCmd(), &termiotest.Mock{})
+	err := runConfigLearn(learnGateCmd(), &termiotest.Mock{IsInteractiveResult: true})
 	if err == nil || !strings.Contains(err.Error(), "home boom") {
 		t.Fatalf("runConfigLearn error = %v, want the home-volume failure", err)
 	}
 }
 
-// TestConfigLearnLoadCaptureFailure pins that a recorded capture that cannot be
-// loaded is reported rather than analysed as an empty session.
+// TestConfigLearnLoadCaptureFailure pins that a recorded capture that exists but
+// cannot be decoded is reported rather than analysed as an empty session.
 func TestConfigLearnLoadCaptureFailure(t *testing.T) {
 	initTestProjectDir(t)
 	configpathstest.WithMockConfigPaths(t)
 	key := learnTestKey(t)
-	seedLearnState(t, key, state.LearnSession{
-		HomeVolume:   "vol-1",
-		ArtefactPath: filepath.Join(t.TempDir(), "absent.json"),
-	})
+	corrupt := filepath.Join(t.TempDir(), "corrupt.json")
+	if err := os.WriteFile(corrupt, []byte("{not json"), 0o600); err != nil {
+		t.Fatalf("write corrupt capture: %v", err)
+	}
+	seedLearnState(t, key, state.LearnSession{HomeVolume: "vol-1", ArtefactPath: corrupt})
 	stubLearnHomeVolume(t, "/home/vol-learn")
 
-	err := runConfigLearn(learnGateCmd(), &termiotest.Mock{})
-	if err == nil || !strings.Contains(err.Error(), "read observation") {
-		t.Fatalf("runConfigLearn error = %v, want the capture load failure", err)
+	err := runConfigLearn(learnGateCmd(), &termiotest.Mock{IsInteractiveResult: true})
+	if err == nil || !strings.Contains(err.Error(), "decode observation") {
+		t.Fatalf("runConfigLearn error = %v, want the capture decode failure", err)
+	}
+}
+
+// TestConfigLearnReviewsTheHomeWhenTheCaptureIsGone pins the recovery path of a
+// retained session whose capture has since been swept: the review covers the
+// home and names the run that learns the network again, rather than failing.
+func TestConfigLearnReviewsTheHomeWhenTheCaptureIsGone(t *testing.T) {
+	initTestProjectDir(t)
+	cmd, ui := setupConfigLearnFixtures(t)
+	stubPrepareMSBRuntime(t)
+	key := learnTestKey(t)
+	seedLearnState(t, key, state.LearnSession{
+		HomeVolume:   "vol-1",
+		ArtefactPath: filepath.Join(t.TempDir(), "swept.json"),
+	})
+	stubLearnHomeVolume(t, "/home/vol")
+	captured := stubLearnAnalyse(t)
+
+	if err := cmd.Execute(); err != nil {
+		t.Fatalf("config learn: %v", err)
+	}
+	if !captured.called {
+		t.Fatal("config learn did not review the home changes")
+	}
+	info := strings.Join(ui.InfoCalls, "\n")
+	for _, want := range []string{"saved capture is gone", learn.RelearnCommand(key.Agent)} {
+		if !strings.Contains(info, want) {
+			t.Errorf("InfoCalls = %q, want it to contain %q", info, want)
+		}
 	}
 }
 
@@ -1268,7 +1501,7 @@ func TestConfigLearnAnalyseFailure(t *testing.T) {
 	}
 	t.Cleanup(func() { learnAnalyse = orig })
 
-	err := runConfigLearn(learnGateCmd(), &termiotest.Mock{})
+	err := runConfigLearn(learnGateCmd(), &termiotest.Mock{IsInteractiveResult: true})
 	if err == nil || !strings.Contains(err.Error(), "analyse boom") {
 		t.Fatalf("runConfigLearn error = %v, want the analysis failure", err)
 	}
@@ -1297,7 +1530,7 @@ func TestConfigLearnPrintsProxyDiagnosticsBeforeAnalyseFailure(t *testing.T) {
 	}
 	t.Cleanup(func() { learnAnalyse = orig })
 
-	ui := &termiotest.Mock{}
+	ui := &termiotest.Mock{IsInteractiveResult: true}
 	if err := runConfigLearn(learnGateCmd(), ui); err == nil || !strings.Contains(err.Error(), "analyse boom") {
 		t.Fatalf("runConfigLearn error = %v, want the analysis failure", err)
 	}
@@ -1323,7 +1556,7 @@ func TestConfigLearnWarnsWhenClearingTheRecordFails(t *testing.T) {
 	learnClearSession = func(state.Key) error { return errors.New("clear boom") }
 	t.Cleanup(func() { learnClearSession = orig })
 
-	ui := &termiotest.Mock{}
+	ui := &termiotest.Mock{IsInteractiveResult: true}
 	if err := runConfigLearn(learnGateCmd(), ui); err != nil {
 		t.Fatalf("config learn: %v", err)
 	}
@@ -1350,7 +1583,7 @@ func TestConfigLearnWarnsWhenDeletingTheCaptureFails(t *testing.T) {
 	learnDeleteArtefact = func(string) error { return errors.New("delete boom") }
 	t.Cleanup(func() { learnDeleteArtefact = orig })
 
-	ui := &termiotest.Mock{}
+	ui := &termiotest.Mock{IsInteractiveResult: true}
 	if err := runConfigLearn(learnGateCmd(), ui); err != nil {
 		t.Fatalf("config learn: %v", err)
 	}
@@ -2601,5 +2834,144 @@ func TestConfigAgentMistralVibeMergesTOMLSnippets(t *testing.T) {
 		if !strings.Contains(joined, want) {
 			t.Errorf("output missing %q, got:\n%s", want, joined)
 		}
+	}
+}
+
+// TestConfigLearnLeavesASessionAnotherLauncherOwns pins that config learn does
+// not review, and so does not consume, a session whose launcher still runs: that
+// launcher's own after-run owns it.
+func TestConfigLearnLeavesASessionAnotherLauncherOwns(t *testing.T) {
+	initTestProjectDir(t)
+	cmd, ui := setupConfigLearnFixtures(t)
+	stubPrepareMSBRuntime(t)
+	key := learnTestKey(t)
+	seedLearnState(t, key, state.LearnSession{HomeVolume: "vol-1"})
+	release, err := learn.ClaimSession(key)
+	if err != nil {
+		t.Fatalf("ClaimSession: %v", err)
+	}
+	t.Cleanup(release)
+	captured := stubLearnAnalyse(t)
+
+	if err := cmd.Execute(); err != nil {
+		t.Fatalf("config learn: %v", err)
+	}
+	if !strings.Contains(strings.Join(ui.InfoCalls, "\n"), "still running") {
+		t.Errorf("InfoCalls = %v, want the still-running line", ui.InfoCalls)
+	}
+	if captured.called {
+		t.Error("config learn analysed a session another launcher owns")
+	}
+	if _, ok, _ := learn.ReadSession(key); !ok {
+		t.Error("config learn cleared a session another launcher owns")
+	}
+}
+
+// TestConfigLearnNamesTheLostObservation pins that reviewing a session whose
+// launcher ended before saving the observation says so, reviews the home
+// changes, and names the run that learns the network again.
+func TestConfigLearnNamesTheLostObservation(t *testing.T) {
+	initTestProjectDir(t)
+	enableLearnMode(t)
+	cmd, ui := setupCommandFixtures(t, cmdConfig, cmdLearn, "--agent", defaultAgentName)
+	ui.IsInteractiveResult = true
+	stubPrepareMSBRuntime(t)
+	key := learnTestKey(t)
+	seedLearnState(t, key, state.LearnSession{HomeVolume: "vol-1"})
+	stubLearnHomeVolume(t, "/home/vol")
+	captured := stubLearnAnalyse(t)
+	heldWhileReading := false
+	origRead := learnReadSession
+	learnReadSession = func(k state.Key) (state.LearnSession, bool, error) {
+		release, claimErr := learn.ClaimSession(k)
+		if claimErr == nil {
+			release()
+		}
+		heldWhileReading = errors.Is(claimErr, learn.ErrSessionOwned)
+		return origRead(k)
+	}
+	t.Cleanup(func() { learnReadSession = origRead })
+	heldDuringReview := false
+	stubbed := learnAnalyse
+	learnAnalyse = func(
+		ctx context.Context, a learn.Analysis, ui termio.UI, mode options.Mode, setByFlag func(string) bool,
+	) (learn.Summary, error) {
+		release, claimErr := learn.ClaimSession(key)
+		if claimErr == nil {
+			release()
+		}
+		heldDuringReview = errors.Is(claimErr, learn.ErrSessionOwned)
+		return stubbed(ctx, a, ui, mode, setByFlag)
+	}
+
+	if err := cmd.Execute(); err != nil {
+		t.Fatalf("config learn: %v", err)
+	}
+	if !heldWhileReading || !heldDuringReview {
+		t.Errorf("config learn owned the session while reading %v, during the review %v; want both",
+			heldWhileReading, heldDuringReview)
+	}
+	info := strings.Join(ui.InfoCalls, "\n")
+	for _, want := range []string{"network observation was not saved", learn.RelearnCommand(key.Agent)} {
+		if !strings.Contains(info, want) {
+			t.Errorf("InfoCalls = %q, want it to contain %q", info, want)
+		}
+	}
+	if !captured.called {
+		t.Error("config learn did not review the home changes")
+	}
+}
+
+// TestConfigLearnSaysWhenThereIsNothingToReview pins that a review with no
+// finding and no undetermined source says so instead of printing nothing.
+func TestConfigLearnSaysWhenThereIsNothingToReview(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		summary learn.Summary
+		want    bool
+	}{
+		{"empty", learn.Summary{}, true},
+		{"undetermined", learn.Summary{Undetermined: []string{"opencode2-sqlite"}}, false},
+		{"finding", learn.Summary{Results: []analyser.ApplyResult{{}}}, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			initTestProjectDir(t)
+			cmd, ui := setupConfigLearnFixtures(t)
+			stubPrepareMSBRuntime(t)
+			seedLearnState(t, learnTestKey(t), state.LearnSession{HomeVolume: "vol-1"})
+			stubLearnHomeVolume(t, "/home/vol")
+			stubLearnAnalyse(t).summary = tc.summary
+
+			if err := cmd.Execute(); err != nil {
+				t.Fatalf("config learn: %v", err)
+			}
+			if got := slices.Contains(ui.InfoCalls, "The learning session found nothing to review."); got != tc.want {
+				t.Errorf("nothing-to-review line = %v, want %v (InfoCalls %v)", got, tc.want, ui.InfoCalls)
+			}
+		})
+	}
+}
+
+// TestConfigLearnFailsWhenTheSessionCannotBeClaimed pins that a lock failure
+// other than contention is an error, not a "still running" report.
+func TestConfigLearnFailsWhenTheSessionCannotBeClaimed(t *testing.T) {
+	initTestProjectDir(t)
+	cmd, ui := setupConfigLearnFixtures(t)
+	stubPrepareMSBRuntime(t)
+	lockDir := state.ProjectVMLockDir(learnTestKey(t))
+	if err := os.MkdirAll(filepath.Dir(lockDir), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(lockDir, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	err := cmd.Execute()
+
+	if err == nil || !strings.Contains(err.Error(), "create learn owner lock dir") {
+		t.Errorf("config learn error = %v, want the claim failure", err)
+	}
+	if strings.Contains(strings.Join(ui.InfoCalls, "\n"), "still running") {
+		t.Errorf("InfoCalls = %v, want no still-running report", ui.InfoCalls)
 	}
 }

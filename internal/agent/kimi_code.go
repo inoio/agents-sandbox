@@ -110,6 +110,11 @@ func (kimiCodeProfile) ReadBackPaths() []string {
 
 func (kimiCodeProfile) CredentialProbes() []string { return nil }
 
+// LoginHosts names the host Kimi Code's /login renews its OAuth token at.
+func (kimiCodeProfile) LoginHosts() map[string][]string {
+	return map[string][]string{kimiCodeName: {kimiLoginHost}}
+}
+
 // EnvIndirectionKey is kimi's native env indirection: it reads no key from the
 // process environment and only accepts an environment-variable name in
 // "api_key_env", so "api_key = \"${VAR}\"" would send the literal. The

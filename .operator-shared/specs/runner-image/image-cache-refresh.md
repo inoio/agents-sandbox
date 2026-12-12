@@ -90,13 +90,16 @@ a crossing.
 2. Acquire `image-cache.lock` (blocking). Re-read the marker under the lock; if it
    is now current, release and return, so a session that waited finds the work
    done.
-3. Notify (`ui.Infof`) and open a spinner.
-4. `refreshRunnerImages` walks `mclient.ImageList`. It keeps only references where
+3. `cachedRunnerImages` lists `mclient.ImageList`. It keeps only references where
    `naming.IsRunnerImageRef(ref)` — the launcher's positional slug-hash ownership
    test — and skips a reference it cannot map to a Docker tag (`runnerImageDockerTag`
    via `naming.ParseImageTag`/`naming.DockerImageRef`; a legacy prefixed or
-   foreign ref yields no `(slug, agent)` pair).
-5. Per reference:
+   foreign ref yields no `(slug, agent)` pair). A failed listing returns its error
+   before anything is announced. An empty list — a fresh install, or a cache
+   holding only foreign images — has nothing to refresh: the marker is stamped
+   silently and the walk ends.
+4. Notify (`ui.Infof`) and open a spinner.
+5. `refreshRunnerImages` walks the listed references. Per reference:
    - `dclient.ImageInspect(ctx, tag)` succeeds — for a **content-addressed** ref
      (its parsed `ContentID` is non-empty), the tag must still hold the content id
      the ref encodes: `imageContentID(inspect.ID)` equals the parsed `ContentID`.
@@ -149,7 +152,8 @@ through `CacheRefreshUI` (a `termio.Logger` and `termio.SpinnerFactory`).
 
 ## Informing the user
 
-The refresh **informs, it does not prompt**. There is no valid decline: the
+The refresh **informs, it does not prompt**, and only when it has a runner image
+to refresh: with none cached, as on a fresh install, it prints nothing. There is no valid decline: the
 crossing already happened before the refresh could ask, and declining only leaves
 the cache that produces the `Not authorized` at create; the refresh is
 launcher-owned, local, and touches no user data, matching the silent
@@ -201,5 +205,5 @@ tolerated).
 - The refresh force-removes a confirmed-missing Docker image only when the cached entry carries the launcher ownership label; an unowned or unreadable entry is retained for `prune`, not failed.
 - The refresh is the **only** destructive action on a confirmed-missing Docker image; every other failure keeps the entry.
 - The marker is stamped only on full success; a partial pass leaves it stale for a retry. A retained mismatch or unowned entry is not a partial pass and does not block the stamp.
-- The refresh is launcher-owned, local, and silent: inform, never prompt, and never abort the command.
+- The refresh is launcher-owned, local, and silent: inform, never prompt, and never abort the command. A cache without runner images is stamped without any output.
 - The private home is unconditional (`configpaths.MSBHome()`); the refresh never reads or writes the user's own `~/.microsandbox`.

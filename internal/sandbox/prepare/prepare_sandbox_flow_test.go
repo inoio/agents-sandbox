@@ -557,7 +557,8 @@ func TestLoadEnvFingerprintsAppliesHostDefaultsUnderEnvFileValues(t *testing.T) 
 	t.Cleanup(func() { hostEnvDefaults = orig })
 
 	ui := termiotest.NewTestMock(t)
-	env, fingerprints := loadEnvFingerprints(options.RunOptions{}, &ui)
+	env, fingerprints, err := loadEnvFingerprints(options.RunOptions{}, &ui)
+	require.NoError(t, err)
 
 	if env.Vars["TZ"] != "From/File" {
 		t.Errorf("TZ = %q, want the configured From/File", env.Vars["TZ"])
@@ -567,6 +568,25 @@ func TestLoadEnvFingerprintsAppliesHostDefaultsUnderEnvFileValues(t *testing.T) 
 	}
 	if want := state.BuildEnvState(env.Vars); fingerprints.Env.Hash != want.Hash {
 		t.Errorf("fingerprint hash = %q, want the merged env %q", fingerprints.Env.Hash, want.Hash)
+	}
+}
+
+// TestEnsureHomeStageRefusesAnUnparseableSecretFile pins that the home stage,
+// which loads the secrets a new VM receives, fails on a secret file that
+// cannot be parsed instead of preparing a home without its secrets.
+func TestEnsureHomeStageRefusesAnUnparseableSecretFile(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	secretFile := configpaths.ConfigScopes(configpaths.Get(), "")[0].EnvSecretYAMLFile()
+	testutil.WritePath(t, secretFile, "API_KEY: [\n")
+
+	ui := termiotest.NewTestMock(t)
+	_, err := ensureHomeStage(
+		context.Background(), nil, nil, state.Key{Slug: "slug", Agent: "opencode"},
+		image.ImageInfo{}, "", true, options.RunOptions{}, &ui,
+	)
+
+	if err == nil || !strings.Contains(err.Error(), secretFile) {
+		t.Fatalf("ensureHomeStage error = %v, want one naming %s", err, secretFile)
 	}
 }
 
@@ -588,7 +608,8 @@ func TestLoadEnvFingerprintsPassesConfigScopesToHostDefaults(t *testing.T) {
 	}
 
 	ui := termiotest.NewTestMock(t)
-	loadEnvFingerprints(opts, &ui)
+	_, _, err := loadEnvFingerprints(opts, &ui)
+	require.NoError(t, err)
 
 	want := configpaths.ConfigScopes(configpaths.Get(), opts.ConfigSlug)
 	if !slices.Equal(got, want) {
@@ -1246,7 +1267,8 @@ func TestPrepareSandboxRecreatesVMOnLiveMountChange(t *testing.T) {
 
 	opts := options.RunOptions{Agent: "opencode", TmpSize: "2G"}
 	seedUI := termiotest.NewTestMock(t)
-	_, fingerprints := loadEnvFingerprints(opts, &seedUI)
+	_, fingerprints, err := loadEnvFingerprints(opts, &seedUI)
+	require.NoError(t, err)
 	if err := seedHomeState(k, state.HomeState{
 		HomeVolume:   "home-vol",
 		ImageDigest:  "sha256:abc123",
@@ -1615,6 +1637,52 @@ func TestPrepareSandboxMigratesOnFirstRun(t *testing.T) {
 	}
 	if session.Key() != checkoutKey {
 		t.Errorf("session key = %+v, want %+v", session.Key(), checkoutKey)
+	}
+}
+
+// TestPrepareSandboxRefusesAnUnparseableSecretFileBeforeAdoption pins that a
+// secret file that cannot be parsed stops the run before the legacy-identity
+// adoption destroys the legacy VM or moves its state.
+func TestPrepareSandboxRefusesAnUnparseableSecretFileBeforeAdoption(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	clone := newOriginClone(t)
+	identity := mustIdentity(t, clone)
+
+	legacyKey := state.Key{Slug: identity.RepoSlug, Agent: "opencode"}
+	seedMatchingHomeState(t, legacyKey)
+	legacyHandle := &msbtest.MockSandboxHandle{
+		Name_:     vm.ProjectVMName(legacyKey),
+		Status_:   msb.SandboxStatusRunning,
+		ConnectSb: msbtest.NewMockSandbox(msbtest.SandboxOpts{}),
+	}
+	installPrepareSandboxDockerMock(t)
+	mock := installPrepareSandboxMSBMock(t)
+	mock.GetSandboxFn = func(_ context.Context, name string) (msb.SandboxHandle, error) {
+		if name == vm.ProjectVMName(legacyKey) {
+			return legacyHandle, nil
+		}
+		return nil, &msbSdk.Error{Kind: msbSdk.ErrSandboxNotFound, Message: name}
+	}
+	secretFile := configpaths.ConfigScopes(configpaths.Get(), "")[0].EnvSecretYAMLFile()
+	testutil.WritePath(t, secretFile, "API_KEY: [\n")
+
+	t.Chdir(clone)
+	ui := termiotest.NewTestMock(t)
+	_, err := PrepareSandbox(
+		context.Background(),
+		sandboxRunOptions(t, options.RunOptions{Agent: "opencode"}),
+		false,
+		&ui,
+	)
+
+	if err == nil || !strings.Contains(err.Error(), secretFile) {
+		t.Fatalf("PrepareSandbox error = %v, want one naming %s", err, secretFile)
+	}
+	if legacyHandle.Destroyed {
+		t.Error("legacy VM destroyed before the secret file was checked")
+	}
+	if !statePresent(t, legacyKey) {
+		t.Error("legacy state moved before the secret file was checked")
 	}
 }
 
@@ -2519,8 +2587,10 @@ func TestDesiredFingerprintsUnchangedWithoutPerSlugFiles(t *testing.T) {
 	testutil.WriteFile(t, scopes[1].Dir, configpaths.EnvSecretFileName, "OTHER=value@project.example\n")
 
 	ui := termiotest.NewTestMock(t)
-	_, generic := loadEnvFingerprints(options.RunOptions{}, &ui)
-	_, withSlug := loadEnvFingerprints(options.RunOptions{ConfigSlug: "widget-bbb"}, &ui)
+	_, generic, err := loadEnvFingerprints(options.RunOptions{}, &ui)
+	require.NoError(t, err)
+	_, withSlug, err := loadEnvFingerprints(options.RunOptions{ConfigSlug: "widget-bbb"}, &ui)
+	require.NoError(t, err)
 
 	if !reflect.DeepEqual(generic.Env, withSlug.Env) {
 		t.Errorf("env fingerprint changed with an absent per-slug env file: %#v vs %#v", generic.Env, withSlug.Env)

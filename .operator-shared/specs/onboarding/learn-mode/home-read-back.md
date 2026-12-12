@@ -52,7 +52,13 @@ only channel that works when the launcher-owned proxy
    `~/.config/anthropic/credentials/*.json`, one per profile, where its Console `/login` keeps them (both verified with
    real logins on 2.1.334); the store's `configs/` and `active_config` hold no secret. A Console login leaves
    `.credentials.json` as `{}`, which is still recorded as a login. The store moves with
-   `ANTHROPIC_CONFIG_DIR` or `XDG_CONFIG_HOME`, which the runner image does not set.
+   `ANTHROPIC_CONFIG_DIR` or `XDG_CONFIG_HOME`, which the runner image does not set. A login names its **provider**,
+   which keys the agent's declared login hosts (`agent.LoginHostsDescriber`): a store's own provider, an opencode2
+   credential row's integration id, or, for pi's `auth.json`, which keeps every provider's login as a top-level entry,
+   each entry whose `type` is `oauth` under its key; only the keys and types are read. A pi store that does not decode
+   is still recorded under `pi`; one holding API keys only holds no login. qwen's stores name distinct providers because they renew at
+   distinct hosts: `qwen-code` (`oauth_creds.json`), `qwen-code-mcp` (MCP servers' tokens), and
+   `qwen-code-subscription` (`subscription_credentials.json`, the subscription login 0.29.5 added).
 
 A profile declares a config file as a read-back path only when the reader classifies every credential shape that file
 can hold. An inline key the walk does not recognise would otherwise reach the managed-config write-back verbatim

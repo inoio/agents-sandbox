@@ -7,6 +7,7 @@ package learn
 import (
 	"cmp"
 	"context"
+	"errors"
 	"fmt"
 	"time"
 
@@ -48,6 +49,18 @@ type Run struct {
 	record          state.LearnSession
 	sessionRecorded bool
 	startedAt       time.Time
+	// releaseOwnership releases the key's learn owner lock; nil until
+	// CaptureBaseline claims it.
+	releaseOwnership func()
+	// ownedElsewhere reports that another running launcher owns the key's
+	// session, so this run has no baseline and must not touch its record.
+	ownedElsewhere bool
+	// continuedFrom is the start of the unfinished session this run took
+	// over; zero when it started its own.
+	continuedFrom time.Time
+	// replacedSaved is the start of a session saved for review that this run's
+	// record replaced; zero when it replaced none.
+	replacedSaved time.Time
 	// secrets are the secrets the running channel recognises, by env-var name.
 	secrets map[string]analyser.ConfiguredSecret
 }
@@ -113,10 +126,58 @@ func (r *Run) Stop() channel.Observation {
 	return r.observer.Stop()
 }
 
-// CaptureBaseline resolves the home volume's host path, takes the baseline
-// manifest, and records the session in state. It returns the host path so the
-// after-run reuses it. It is called after the VM is prepared and before attach.
+// Close stops the channel and releases the session's ownership. It is called
+// once the run is over, after the after-run cleared the record.
+func (r *Run) Close() {
+	r.Stop()
+	if r.releaseOwnership != nil {
+		r.releaseOwnership()
+		r.releaseOwnership = nil
+	}
+}
+
+// CaptureBaseline claims the key's learning session, resolves the home
+// volume's host path, takes the baseline manifest, and records the session in
+// state. It returns the host path so the after-run reuses it. It is called after
+// the VM is prepared and before attach. A recorded session it finds belongs to a
+// launcher that ended before its after-run: one whose observation was lost,
+// against the same home volume, is continued with its start and baseline, so
+// this after-run covers the home changes of both; any other is replaced, its
+// saved capture deleted.
+// A run that fails to record its session gives the session up at once, so it
+// does not hold off a review or another learning run for the whole attach.
 func (r *Run) CaptureBaseline(ctx context.Context, k state.Key, agentName string) (string, error) {
+	release, err := claimSessionPatiently(k)
+	if err != nil {
+		r.ownedElsewhere = errors.Is(err, ErrSessionOwned)
+		return "", err
+	}
+	home, err := r.captureOwnedBaseline(ctx, k, agentName)
+	if err != nil {
+		release()
+		return "", err
+	}
+	r.releaseOwnership = release
+	return home, nil
+}
+
+// ContinuedFrom reports the start of the unfinished session this run took
+// over, if it continued one.
+func (r *Run) ContinuedFrom() (time.Time, bool) {
+	return r.continuedFrom, !r.continuedFrom.IsZero()
+}
+
+// ReplacedSavedSession reports the start of a session saved for review that
+// this run's record replaced, if it replaced one. It is decided under the owner
+// lock, so it holds even when another launcher saved that session after the
+// run decided to learn.
+func (r *Run) ReplacedSavedSession() (time.Time, bool) {
+	return r.replacedSaved, !r.replacedSaved.IsZero()
+}
+
+// captureOwnedBaseline takes the baseline and records the session; the caller
+// owns the key's session.
+func (r *Run) captureOwnedBaseline(ctx context.Context, k state.Key, agentName string) (string, error) {
 	home, err := homeVolumePath(ctx, k)
 	if err != nil {
 		return "", err
@@ -138,10 +199,20 @@ func (r *Run) CaptureBaseline(ctx context.Context, k state.Key, agentName string
 		HomeVolume: homeState.HomeVolume,
 		Baseline:   manifestToState(manifest),
 	}
-	if err := recordLearnSession(k, r.record); err != nil {
+	replacedCapture := r.continueUnfinished(homeState.Learn, homeState.HomeVolume)
+	// An installed-but-not-durable write is committed: the record on disk is
+	// this run's, so the run keeps owning it and its after-run updates it.
+	if err := recordLearnSession(k, r.record); err != nil && !state.WriteInstalled(err) {
+		r.continuedFrom = time.Time{}
 		return "", err
 	}
 	r.sessionRecorded = true
+	if replacedCapture != "" {
+		r.replacedSaved = homeState.Learn.StartedAt
+		// Best effort: the record no longer names it, and the startup sweep
+		// removes an unreferenced capture.
+		_ = channel.Delete(replacedCapture)
+	}
 	return home, nil
 }
 
@@ -161,4 +232,23 @@ func manifestToState(manifest readback.Manifest) []state.LearnManifestEntry {
 		})
 	}
 	return entries
+}
+
+// continueUnfinished takes over previous, the key's recorded session (nil
+// when none), which the caller's ownership proves unfinished: one whose
+// observation was lost, against homeVolume, lends its start and baseline; any
+// other is replaced, and the path of its saved capture returned, to delete once
+// the new record names none.
+func (r *Run) continueUnfinished(previous *state.LearnSession, homeVolume string) string {
+	if previous == nil {
+		return ""
+	}
+	if previous.HomeVolume == homeVolume && previous.ArtefactPath == "" {
+		r.record.StartedAt = previous.StartedAt
+		r.record.Baseline = previous.Baseline
+		r.baseline = ManifestFromState(previous.Baseline)
+		r.continuedFrom = previous.StartedAt
+		return ""
+	}
+	return previous.ArtefactPath
 }

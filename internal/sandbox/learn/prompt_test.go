@@ -540,6 +540,7 @@ func TestFinishPropagatesRecordFailure(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Begin: %v", err)
 	}
+	run.sessionRecorded = true // as CaptureBaseline leaves it
 
 	finishErr := run.Finish(context.Background(), FinishInput{
 		Key: k, Slug: "proj", Agent: "opencode", Paths: configpaths.Get(), UI: &termiotest.Mock{},
@@ -648,6 +649,7 @@ func TestFinishReportsTheSavedCaptureBeforeThePrompt(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Begin: %v", err)
 	}
+	run.sessionRecorded = true // as CaptureBaseline leaves it
 	var events []string
 	ui := &termiotest.Mock{IsInteractiveResult: true}
 	ui.SelectFn = func(string, []termio.Choice, string) (string, error) {
@@ -718,6 +720,7 @@ func TestFinishWarnsWhenClearingTheSessionFails(t *testing.T) {
 	testutil.WritePath(t, filepath.Join(state.KeyDir(k), "state.yaml"), "{ corrupt: [\n")
 
 	run := Passive(network.Policy{Profiles: []network.Profile{network.ProfileNone}})
+	run.sessionRecorded = true // as CaptureBaseline leaves it
 	ui := &termiotest.Mock{}
 
 	if err := run.Finish(context.Background(), FinishInput{

@@ -14,6 +14,7 @@ import (
 	"github.com/inoio/agents-sandbox/internal/runoptions"
 	"github.com/inoio/agents-sandbox/internal/sandbox/msb/msbtest"
 	"github.com/inoio/agents-sandbox/internal/sandbox/options"
+	"github.com/inoio/agents-sandbox/internal/sandbox/state"
 	"github.com/inoio/agents-sandbox/internal/termio"
 	"github.com/inoio/agents-sandbox/internal/termio/termiotest"
 	"github.com/inoio/agents-sandbox/internal/testutil"
@@ -266,6 +267,27 @@ func captureSessionRun(t *testing.T) func() options.RunOptions {
 	return func() options.RunOptions { return captured }
 }
 
+// TestRunRecordsTheLauncherFlagsForTheResumeCommand pins that run hands the
+// session the launcher flags set on its command line, global ones included and
+// --agent and --rebuild left out, so the host resume command printed after the
+// session repeats them.
+func TestRunRecordsTheLauncherFlagsForTheResumeCommand(t *testing.T) {
+	initTestProjectDir(t)
+	stubFirstRunMenu(t)
+	captured := captureSessionRun(t)
+	root, _ := setupRunMocks(t, &msbtest.MockMsbClient{}, &msbtest.MockSandbox{},
+		cmdRun, "--agent", "codex", "--nested-virt", "-p", "3000", "--rebuild", "-y", "--", "resume", "abc")
+
+	if err := root.Execute(); err != nil {
+		t.Fatalf("run: %v", err)
+	}
+
+	want := []string{"--nested-virt", "--port=3000", "--yes"}
+	if got := captured().RelaunchFlags; !slices.Equal(got, want) {
+		t.Errorf("RelaunchFlags = %q, want %q", got, want)
+	}
+}
+
 // TestRunFirstRunMenuSetsLearn pins Review Focus 6: the outcome the first-run
 // menu applies reaches the very options session.Run consumes, not a copy. The
 // menu is stubbed so the test needs no host config or state dir.
@@ -406,5 +428,99 @@ func TestRunNotifySpaceFormPlainWordForwarded(t *testing.T) {
 		if !strings.Contains(forwarded, word) {
 			t.Errorf("AttachArgs = %q, want the plain words forwarded to the agent", sb.AttachArgs)
 		}
+	}
+}
+
+// stubOfferUnfinishedLearn replaces the unfinished-session seam with one that
+// records its key and whether the run already learned, and answers continue.
+func stubOfferUnfinishedLearn(t *testing.T, continueLearning bool) *[]state.Key {
+	t.Helper()
+	var asked []state.Key
+	original := offerUnfinishedLearn
+	offerUnfinishedLearn = func(_ context.Context, _ termio.UI, k state.Key, _ bool) bool {
+		asked = append(asked, k)
+		return continueLearning
+	}
+	t.Cleanup(func() { offerUnfinishedLearn = original })
+	return &asked
+}
+
+// TestRunContinuesAnUnfinishedLearnSession pins that a run asks about this
+// checkout's and agent's unfinished learning session before the session starts,
+// and that continuing it reaches session.Run as a learning run.
+func TestRunContinuesAnUnfinishedLearnSession(t *testing.T) {
+	initTestProjectDir(t)
+	enableLearnMode(t)
+	stubFirstRunMenu(t)
+	asked := stubOfferUnfinishedLearn(t, true)
+	captured := captureSessionRun(t)
+	root, _ := setupRunMocks(t, &msbtest.MockMsbClient{}, &msbtest.MockSandbox{}, cmdRun, "--agent", "codex")
+
+	if err := root.Execute(); err != nil {
+		t.Fatalf("run: %v", err)
+	}
+
+	want := state.Key{Slug: mustIdentity(t, ".").CheckoutSlug, Agent: "codex"}
+	if len(*asked) != 1 || (*asked)[0] != want {
+		t.Errorf("asked = %v, want once for %v", *asked, want)
+	}
+	if !captured().Learn {
+		t.Error("session.Run did not see the continued learning run")
+	}
+}
+
+// TestRunSkipsTheUnfinishedLearnSessionOffer pins that the offer is not made
+// with learn mode gated off, on a preview, or on a serve-only run, the paths
+// that never reach a learning after-run.
+func TestRunSkipsTheUnfinishedLearnSessionOffer(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		enable bool
+		args   []string
+	}{
+		{"gated off", false, nil},
+		{"preview", true, []string{"--dry-run"}},
+		{"serve-only", true, []string{"--serve-only"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			initTestProjectDir(t)
+			if tc.enable {
+				enableLearnMode(t)
+			}
+			stubFirstRunMenu(t)
+			asked := stubOfferUnfinishedLearn(t, true)
+			captureSessionRun(t)
+			root, _ := setupRunMocks(
+				t,
+				&msbtest.MockMsbClient{},
+				&msbtest.MockSandbox{},
+				append([]string{cmdRun}, tc.args...)...)
+
+			_ = root.Execute()
+
+			if len(*asked) != 0 {
+				t.Errorf("the offer was made: %v", *asked)
+			}
+		})
+	}
+}
+
+// TestContinueUnfinishedLearningWithoutAnIdentity pins that a run whose
+// identity cannot be resolved skips the offer: the run reports the real error
+// later.
+func TestContinueUnfinishedLearningWithoutAnIdentity(t *testing.T) {
+	dir := t.TempDir()
+	t.Chdir(dir)
+	if err := os.RemoveAll(dir); err != nil {
+		t.Fatalf("remove cwd: %v", err)
+	}
+	asked := stubOfferUnfinishedLearn(t, true)
+	//exhaustruct:ignore // only the gate and the agent matter to the offer
+	opts := options.RunOptions{LearnModeEnabled: true, Agent: "codex"}
+
+	continueUnfinishedLearning(context.Background(), &termiotest.Mock{}, &opts, options.ModeRun)
+
+	if len(*asked) != 0 || opts.Learn {
+		t.Errorf("asked = %v, Learn = %v; want no offer without an identity", *asked, opts.Learn)
 	}
 }

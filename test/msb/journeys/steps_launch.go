@@ -9,6 +9,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/inoio/agents-sandbox/internal/runoptions"
 	"github.com/inoio/agents-sandbox/test/msb/driver"
 )
 
@@ -625,17 +626,17 @@ func StepQuitOtherClients() Step {
 
 // StepLaunchCommand starts the built launcher under the journey's isolated
 // environment with the project directory as its CWD and stores the session, like
-// StepLaunch but appending no journey flags. It drives a subcommand that takes
-// none of the run flags StepLaunch adds (--agent, --network, --memory,
-// --no-rebuild, the CPU cap): `config learn` declares no flags, so a StepLaunch
-// call would fail on an unknown flag. Such a command resolves its agent from the
-// launcher config, so the step names the journey's agent there through
-// AGENTS_SANDBOX_AGENT (commandEnv).
+// StepLaunch but appending only the journey's agent instead of the run flags
+// StepLaunch adds (--network, --memory, --no-rebuild, the CPU cap). It drives
+// `config learn`, which takes --agent: naming the journey's agent explicitly
+// targets that session regardless of the pending sessions discovery would
+// otherwise select. The environment names the agent too (commandEnv), covering
+// the zero-pending fallback.
 func StepLaunchCommand(args ...string) Step {
 	return Step{Name: "the user runs `agents-sandbox " + strings.Join(args, " ") + "`", Run: func(c *Context) error {
 		//testenv:allow the journey launcher runs under the host environment it isolates from
 		env := commandEnv(c, os.Environ())
-		c.Session = driver.MustLaunch(c.TB, c.ProjectDir(), env, commandArgv(c.Binary, args)...)
+		c.Session = driver.MustLaunch(c.TB, c.ProjectDir(), env, commandArgv(c.Binary, args, c.Agent)...)
 		return nil
 	}}
 }
@@ -643,19 +644,19 @@ func StepLaunchCommand(args ...string) Step {
 // agentEnv is the launcher's environment variable for the `agent` config key.
 const agentEnv = "AGENTS_SANDBOX_AGENT"
 
-// commandEnv is the isolated environment for a flagless command, naming the
-// journey's agent through the launcher's agent variable.
+// commandEnv is the isolated environment for a launcher command, naming the
+// journey's agent through the launcher's agent variable, which covers the
+// zero-pending fallback `config learn` uses.
 func commandEnv(c *Context, inherited []string) []string {
 	return append(driver.IsolatedEnv(c.Root, c.Home, inherited), agentEnv+"="+c.Agent)
 }
 
-// commandArgv is the argv StepLaunchCommand builds: the built binary followed by
-// the command and its arguments, with no journey flags appended. It is pure so
-// the step's arg handling is testable without starting a process.
-func commandArgv(binary string, args []string) []string {
-	var argv []string
-	argv = append(argv, binary)
-	return append(argv, args...)
+// commandArgv is the argv StepLaunchCommand builds: the built binary, the command
+// and its arguments, and the journey's agent named explicitly with --agent. It is
+// pure so the step's arg handling is testable without starting a process.
+func commandArgv(binary string, args []string, agent string) []string {
+	argv := append([]string{binary}, args...)
+	return append(argv, "--"+runoptions.FlagAgent, agent)
 }
 
 // session returns the context's launched session, or an error when no

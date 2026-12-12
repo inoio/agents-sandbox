@@ -20,8 +20,9 @@
 #
 # Undecidable events print a diagnostic to stderr and exit 1. This script does
 # NOT decide the fallback policy - callers do, and each picks its own: the
-# `changes` job fails closed (treats the failure as "everything changed"), the
-# `changelog` job degrades to a shape-only check. See specs/ci/ci-pipeline.md.
+# `changes` job fails closed (treats the failure as "everything changed"), and
+# the `changelog` pull-request step fails too, because presence is its only gate
+# (a queue run checks shape only). See specs/ci/ci-pipeline.md.
 #
 # Reads GITHUB_EVENT_NAME, GITHUB_SHA, GITHUB_BASE_REF, GH_PR_BASE_REF,
 # GITHUB_BEFORE, and GITHUB_MERGE_GROUP_BASE_SHA from the environment and

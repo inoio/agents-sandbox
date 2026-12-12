@@ -370,7 +370,7 @@ var (
 // recorded learning session for this checkout and agent, when the owning process
 // is gone.
 func buildConfigLearnCmd(ui termio.UI) *cobra.Command {
-	return &cobra.Command{
+	cmd := &cobra.Command{
 		Use:   cmdLearn,
 		Args:  cobra.NoArgs,
 		Short: "Review what the last learning session needed",
@@ -378,6 +378,8 @@ func buildConfigLearnCmd(ui termio.UI) *cobra.Command {
 			return runConfigLearn(cmd, ui)
 		},
 	}
+	cmd.Flags().String(flagAgent, defaultAgentName, "Coding agent profile to review")
+	return cmd
 }
 
 func runConfigLearn(cmd *cobra.Command, ui termio.UI) error {
@@ -389,18 +391,33 @@ func runConfigLearn(cmd *cobra.Command, ui termio.UI) error {
 	if err != nil {
 		return err
 	}
-	agentName := defaultAgentName
-	if r != nil && r.Agent() != "" {
-		agentName = r.Agent()
+	agentName, err := configLearnAgent(cmd, identity.CheckoutSlug)
+	if err != nil {
+		return err
 	}
 	key := state.Key{Slug: identity.CheckoutSlug, Agent: agentName}
 
+	// Owning the session before reading it, and for the whole review, keeps a
+	// learning run from changing the record under the review or recording a
+	// session this review would then clear.
+	release, err := learn.ClaimSession(key)
+	if errors.Is(err, learn.ErrSessionOwned) {
+		ui.Infof(
+			"The %s learning session is still running in another launcher; its after-run reviews it when it ends.",
+			agentName,
+		)
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	defer release()
 	record, ok, err := learnReadSession(key)
 	if err != nil {
 		return err
 	}
 	if !ok {
-		ui.Infof("No learning session to review.")
+		ui.Infof("No learning session to review for %s.", agentName)
 		return nil
 	}
 
@@ -410,23 +427,47 @@ func runConfigLearn(cmd *cobra.Command, ui termio.UI) error {
 	}
 	// A recreated volume makes the recorded baseline meaningless, so the session
 	// is reported and discarded rather than analysed against a different home.
+	// This runs on every terminal, before the non-interactive return: the
+	// discarded session could not be reviewed from a later run either.
 	if record.HomeVolume != homeState.HomeVolume {
 		ui.Infof("The last learning session's home volume was recreated since it ran; discarding the recorded session.")
 		return learnClearSession(key)
 	}
+	// A review applies nothing without a terminal, so it keeps the record and
+	// its capture for a later interactive run instead of analysing an
+	// interactive proposal into a no-op and consuming it unsaved.
+	if !ui.IsInteractive() {
+		ui.Infof(
+			"The terminal is not interactive, so this review saves nothing; the session is kept. "+
+				"Review it in an interactive terminal with:\n  %s",
+			learn.ReviewCommand(agentName),
+		)
+		return nil
+	}
 
+	return reviewLearnedSession(cmd, ui, r, identity, key, record, agentName)
+}
+
+// reviewLearnedSession replays the recorded session against its home volume,
+// prints the review, and consumes the record and its capture so a second run
+// does not re-prompt.
+func reviewLearnedSession(
+	cmd *cobra.Command,
+	ui termio.UI,
+	r *viperconfig.Resolver,
+	identity git.Identity,
+	key state.Key,
+	record state.LearnSession,
+	agentName string,
+) error {
 	home, err := learnHomeVolume(cmd.Context(), key)
 	if err != nil {
 		return err
 	}
 
-	//exhaustruct:ignore // a session with no saved artefact has an empty observation
-	observation := channel.Observation{}
-	if record.ArtefactPath != "" {
-		observation, err = channel.Load(record.ArtefactPath)
-		if err != nil {
-			return err
-		}
+	observation, err := loadRecordedObservation(ui, record, agentName)
+	if err != nil {
+		return err
 	}
 	learn.PrintProxyDiagnostics(ui, observation)
 
@@ -444,7 +485,7 @@ func runConfigLearn(cmd *cobra.Command, ui termio.UI) error {
 		Agent:        agentName,
 		Paths:        configpaths.Get(),
 		Home:         home,
-		Baseline:     manifestFromState(record.Baseline),
+		Baseline:     learn.ManifestFromState(record.Baseline),
 		Observation:  observation,
 		Current:      current,
 	}
@@ -452,8 +493,16 @@ func runConfigLearn(cmd *cobra.Command, ui termio.UI) error {
 	if err != nil {
 		return err
 	}
-	learn.PrintReported(ui, summary.Results)
-	learn.PrintUndetermined(ui, summary.Undetermined)
+	printReview(ui, summary)
+	// A finding whose write failed is retryable against the recorded session, so
+	// keep the record and its capture for the next review instead of consuming
+	// the only copy of the observation.
+	if applyFailed(summary.Results) {
+		ui.Warnf(
+			"A finding could not be applied; keeping the learning session and its capture so the review can be retried.",
+		)
+		return nil
+	}
 	// The replay is the after-run for a dead process: consume the record and its
 	// capture, so a second run does not re-prompt.
 	if clearErr := learnClearSession(key); clearErr != nil {
@@ -467,23 +516,92 @@ func runConfigLearn(cmd *cobra.Command, ui termio.UI) error {
 	return nil
 }
 
-// manifestFromState rebuilds the read-back manifest from a recorded baseline, so
-// the replay reads the home back against the same entries the session started
-// with.
-func manifestFromState(entries []state.LearnManifestEntry) readback.Manifest {
-	if len(entries) == 0 {
-		return readback.Manifest{}
+func configLearnAgent(cmd *cobra.Command, checkoutSlug string) (string, error) {
+	if cmd.Flags().Changed(flagAgent) {
+		profile, err := resolveAgentFlag(cmd)
+		if err != nil {
+			return "", err
+		}
+		return profile.Name(), nil
 	}
-	manifest := readback.Manifest{Entries: make([]readback.ManifestEntry, 0, len(entries))}
-	for _, entry := range entries {
-		manifest.Entries = append(manifest.Entries, readback.ManifestEntry{
-			Key:     entry.Key,
-			Size:    entry.Size,
-			ModTime: entry.ModTime,
-			Hash:    entry.Hash,
-		})
+
+	var pending []string
+	for _, name := range agent.Names() {
+		_, exists, err := learnReadSession(state.Key{Slug: checkoutSlug, Agent: name})
+		if err != nil {
+			return "", fmt.Errorf("read learning session for %s: %w", name, err)
+		}
+		if exists {
+			pending = append(pending, name)
+		}
 	}
-	return manifest
+	switch len(pending) {
+	case 0:
+		if name := resolverFromContext(cmd.Context()).Agent(); name != "" {
+			return name, nil
+		}
+		return defaultAgentName, nil
+	case 1:
+		return pending[0], nil
+	default:
+		return "", fmt.Errorf(
+			"learning sessions are pending for %s; use --agent to choose one", strings.Join(pending, ", "))
+	}
+}
+
+// loadRecordedObservation loads the session's saved network observation. A
+// session whose launcher ended before saving it has none, and one whose saved
+// capture has since been swept has none left: both are said, with the run that
+// learns the network again, and the review covers the home only. A capture that
+// exists but cannot be read is reported.
+func loadRecordedObservation(ui termio.UI, record state.LearnSession, agentName string) (channel.Observation, error) {
+	if record.ArtefactPath != "" {
+		observation, err := channel.Load(record.ArtefactPath)
+		if err == nil {
+			return observation, nil
+		}
+		if !errors.Is(err, os.ErrNotExist) {
+			return channel.Observation{}, err
+		}
+		reportLostObservation(ui, "The session's saved capture is gone", agentName)
+		//exhaustruct:ignore // a session with no saved capture has an empty observation
+		return channel.Observation{}, nil
+	}
+	reportLostObservation(
+		ui,
+		"The session's network observation was not saved: its launcher ended before the after-run",
+		agentName,
+	)
+	//exhaustruct:ignore // a session with no saved artefact has an empty observation
+	return channel.Observation{}, nil
+}
+
+// reportLostObservation says the session's network observation is unavailable
+// and that the review covers the agent's home only.
+func reportLostObservation(ui termio.UI, reason, agentName string) {
+	ui.Infof("%s. Reviewing only the changes in the agent's home. To learn the network again, run:\n  %s",
+		reason, learn.RelearnCommand(agentName))
+}
+
+// printReview prints what the review left for the user, or that it found
+// nothing, so an empty review is not silent.
+func printReview(ui termio.UI, summary learn.Summary) {
+	learn.PrintReported(ui, summary.Results)
+	learn.PrintUndetermined(ui, summary.Undetermined)
+	if len(summary.Results) == 0 && len(summary.Undetermined) == 0 {
+		ui.Infof("The learning session found nothing to review.")
+	}
+}
+
+// applyFailed reports whether any finding failed to write, the unexpected
+// execution-time failure a retry of the retained session can complete.
+func applyFailed(results []analyser.ApplyResult) bool {
+	for _, result := range results {
+		if result.Outcome == analyser.OutcomeFailed {
+			return true
+		}
+	}
+	return false
 }
 
 // buildConfigHardenCmd returns the config harden subcommand: it audits the

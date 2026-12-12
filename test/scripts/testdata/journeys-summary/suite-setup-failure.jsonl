@@ -1,0 +1,10 @@
+{"Time":"2026-12-12T02:30:03.170031176+01:00","Action":"start","Package":"github.com/inoio/agents-sandbox/test/msb/journeys"}
+{"Time":"2026-12-12T02:30:03.1735","Action":"run","Package":"github.com/inoio/agents-sandbox/test/msb/journeys","Test":"TestHarnessJourneys"}
+{"Time":"2026-12-12T02:30:03.1735","Action":"output","Package":"github.com/inoio/agents-sandbox/test/msb/journeys","Test":"TestHarnessJourneys","Output":"=== RUN   TestHarnessJourneys\n","OutputType":"frame"}
+{"Time":"2026-12-12T02:30:03.1735","Action":"output","Package":"github.com/inoio/agents-sandbox/test/msb/journeys","Test":"TestHarnessJourneys","Output":"    journeys_msb_test.go:70: after suite-start sweep: sandboxes remain:\n","OutputType":"error"}
+{"Time":"2026-12-12T02:30:03.1735","Action":"output","Package":"github.com/inoio/agents-sandbox/test/msb/journeys","Test":"TestHarnessJourneys","Output":"        opencode2-1a2b3c\n","OutputType":"error-continue"}
+{"Time":"2026-12-12T02:30:03.1735","Action":"output","Package":"github.com/inoio/agents-sandbox/test/msb/journeys","Test":"TestHarnessJourneys","Output":"--- FAIL: TestHarnessJourneys (12.40s)\n","OutputType":"frame"}
+{"Time":"2026-12-12T02:30:03.1735","Action":"fail","Package":"github.com/inoio/agents-sandbox/test/msb/journeys","Test":"TestHarnessJourneys","Elapsed":12.4}
+{"Time":"2026-12-12T02:30:03.1735","Action":"output","Package":"github.com/inoio/agents-sandbox/test/msb/journeys","Output":"FAIL\n","OutputType":"frame"}
+{"Time":"2026-12-12T02:30:03.1735","Action":"output","Package":"github.com/inoio/agents-sandbox/test/msb/journeys","Output":"FAIL\tgithub.com/inoio/agents-sandbox/test/msb/journeys\t12.5s\n","OutputType":"frame"}
+{"Time":"2026-12-12T02:30:03.1735","Action":"fail","Package":"github.com/inoio/agents-sandbox/test/msb/journeys","Elapsed":12.5}

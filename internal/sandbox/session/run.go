@@ -21,6 +21,7 @@ import (
 	"github.com/inoio/agents-sandbox/internal/sandbox/lifecycle"
 	"github.com/inoio/agents-sandbox/internal/sandbox/loginshell"
 	"github.com/inoio/agents-sandbox/internal/sandbox/msb"
+	"github.com/inoio/agents-sandbox/internal/sandbox/naming"
 	"github.com/inoio/agents-sandbox/internal/sandbox/network"
 	"github.com/inoio/agents-sandbox/internal/sandbox/options"
 	"github.com/inoio/agents-sandbox/internal/sandbox/ports"
@@ -107,6 +108,9 @@ type learnSession interface {
 	Passive() bool
 	SetCredentials([]msb.SecretEntry)
 	Stop() channel.Observation
+	Close()
+	ContinuedFrom() (time.Time, bool)
+	ReplacedSavedSession() (time.Time, bool)
 	CaptureBaseline(ctx context.Context, k state.Key, agentName string) (string, error)
 	Finish(ctx context.Context, in learn.FinishInput) error
 	PreserveForReplay(ui termio.Logger) error
@@ -333,7 +337,7 @@ func Run(ctx context.Context, opts options.RunOptions, mode options.Mode, ui ter
 	var learnRun learnSession
 	if opts.Learn {
 		learnRun = beginLearn(base, ui)
-		defer learnRun.Stop()
+		defer learnRun.Close()
 		opts.Network = learnRun.Overlay()
 		opts.SecretsLoaded = learnRun.SetCredentials
 	}
@@ -369,16 +373,12 @@ func Run(ctx context.Context, opts options.RunOptions, mode options.Mode, ui ter
 			ui.Warnf("learn mode: capturing the session baseline failed: %v", err)
 		} else {
 			learnHome = home
+			reportTakenOverSession(learnRun, k.Agent, ui)
 		}
 	}
 
 	a := opts.ResolvedAgent
-	var streamSpec *agent.EventStreamSpec
-	if a.EventStream != nil {
-		eventStream := a.EventStream.EventStream()
-		streamSpec = &eventStream
-	}
-	stopNotify := startNotifyWatcher(ctx, sb, opts.Notify, ui, streamSpec, k.Slug)
+	stopNotify := startNotifyWatcher(ctx, sb, opts.Notify, ui, eventStreamSpec(a), k.Slug)
 	defer logNotifyWatcherError(stopNotify, ui)
 	stopHostOpener := startHostOpener(ctx, ses, opts.OpenLinks, ui)
 	defer stopHostOpener()
@@ -432,7 +432,34 @@ func Run(ctx context.Context, opts options.RunOptions, mode options.Mode, ui ter
 			BeforePrompt: guard.release,
 		})
 	}
+	printHostResumeCommand(a, opts.RelaunchFlags, ui)
 	return attachErr
+}
+
+// eventStreamSpec returns the agent's session event stream for the notify
+// watcher, or nil when the agent has none.
+func eventStreamSpec(a agent.Resolved) *agent.EventStreamSpec {
+	if a.EventStream == nil {
+		return nil
+	}
+	eventStream := a.EventStream.EventStream()
+	return &eventStream
+}
+
+// printHostResumeCommand tells the user how to continue the agent's latest
+// session from the host after an attach, however it ended: the agent's own
+// resume line names the in-VM command, and a session cut short by a stopped VM
+// is the one most worth resuming. The command repeats the run's launcher flags,
+// so it starts the same VM. An agent without a resume command prints nothing.
+func printHostResumeCommand(a agent.Resolved, relaunchFlags []string, ui termio.Logger) {
+	if a.Resume == nil {
+		return
+	}
+	command := []string{naming.Prefix, "--agent", a.Profile.Name()}
+	command = append(command, relaunchFlags...)
+	command = append(command, "--")
+	command = append(command, a.Resume.ResumeArgs()...)
+	ui.Infof("To continue the latest session in the sandbox, run: %s", strings.Join(command, " "))
 }
 
 // beginLearn opens the observation channel, or a passive learn session when it
@@ -839,4 +866,22 @@ func startDeferredMaintenance(ctx context.Context, opts options.RunOptions) {
 	if opts.StartMaintenance != nil {
 		opts.StartMaintenance(ctx)
 	}
+}
+
+// reportTakenOverSession says what the learning run's baseline did to the
+// session it found, at the point it did it: whether it continued an unfinished
+// session or replaced one saved for review. Deciding at the question instead
+// would miss a session another launcher consumed or saved in between.
+func reportTakenOverSession(learnRun learnSession, agentName string, ui termio.UI) {
+	if replaced, ok := learnRun.ReplacedSavedSession(); ok {
+		ui.Warnf("learn mode: this learning session replaced the %s session from %s that was saved for review.",
+			agentName, learn.StartedLabel(replaced))
+	}
+	startedAt, continued := learnRun.ContinuedFrom()
+	if !continued {
+		return
+	}
+	ui.Infof("learn mode: continuing the unfinished %s learning session from %s; its network observation was lost, "+
+		"so this run observes the network afresh and its after-run also covers the earlier home changes.",
+		agentName, learn.StartedLabel(startedAt))
 }

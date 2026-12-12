@@ -83,6 +83,23 @@ func (piProfile) ReadBackPaths() []string {
 
 func (piProfile) CredentialProbes() []string { return nil }
 
+// LoginHosts maps each provider pi signs in to with OAuth, keyed as in its
+// auth.json, to the host its token renewal reaches. GitHub Copilot renews its
+// Copilot token at the GitHub API, Meta mints its key at the Meta AI API, and an
+// OpenRouter login stores a plain API key that does not renew.
+func (piProfile) LoginHosts() map[string][]string {
+	return map[string][]string{
+		"anthropic":      {anthropicLoginHost},
+		"github-copilot": {"api.github.com"},
+		"kimi-coding":    {kimiLoginHost},
+		"meta":           {"api.meta.ai"},
+		"openai":         {openAILoginHost},
+		"openai-codex":   {openAILoginHost},
+		"openrouter":     nil,
+		"xai":            {xAILoginHost},
+	}
+}
+
 func (piProfile) AttachCommand(_ string, args []string) string {
 	parts := []string{"pi"}
 	parts = append(parts, shellQuoteArgs(args)...)

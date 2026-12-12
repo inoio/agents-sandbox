@@ -1,6 +1,6 @@
 ---
-description: Contract for the msb-tagged harness journeys (`test/msb/journeys`): learn mode, core sessions, provider browser login, MCP OAuth, the shared untagged driver, startup smoke, the test-code gate scope, and the surface-sweep promotion flow.
-read_if: Working on `test/msb/journeys`, `make test-msb-journeys`, the provider-login or MCP-OAuth journeys, the shared `test/msb/driver` package, the startup smoke, the dead-code/ambient `test/` gate scope, the production-closure contract test, or wiring the release surface sweep to the journeys suite.
+description: Contract for the msb-tagged harness journeys (`test/msb/journeys`): learn mode, core sessions, provider browser login, MCP OAuth, the run report the job summary is rendered from, the shared untagged driver, startup smoke, the test-code gate scope, and the surface-sweep promotion flow.
+read_if: Working on `test/msb/journeys`, `make test-msb-journeys`, the provider-login or MCP-OAuth journeys, the journeys run report (`scripts/journeys-summary.sh`, the run's job summary, the HTML report artifact), the shared `test/msb/driver` package, the startup smoke, the dead-code/ambient `test/` gate scope, the production-closure contract test, or wiring the release surface sweep to the journeys suite.
 ---
 
 # Harness journeys (msb) — design
@@ -266,9 +266,10 @@ source of truth and its steps are type-checked. It reads as Gherkin anyway:
   harness's managed config can hold one, and the completeness test requires `Learn` for every harness a learn
   journey lists. A step or journey carries no harness's path or format literal: the scope checks read every config
   dir of the agent, recursively (skipping `node_modules`), and the login-store check fails on the store's file name
-  or its content under any name (so a store fixture holds no static value the host seed would rewrite). A flagless
-  command such as `config learn` gets the journey's agent through `AGENTS_SANDBOX_AGENT`. The adapter grows a field
-  only when a journey needs it.
+  or its content under any name (so a store fixture holds no static value the host seed would rewrite). A command such
+  as `config learn` selects its agent from the pending sessions in the isolated state, so the step names the journey's
+  agent explicitly with `--agent` rather than relying on that discovery; it also sets `AGENTS_SANDBOX_AGENT` for the
+  launcher-config fallback. The adapter grows a field only when a journey needs it.
 
 The learn-mode journeys cover **opencode2 and oh-my-pi** (the exposed-login-key journeys cover codex and
 claude-code); core-session covers opencode, opencode2, claude-code, codex,
@@ -680,6 +681,76 @@ appears. A sibling check, `TestDriverClosureLinksNoTesting`, runs the same scan 
 — the shared untagged driver the suites import — so a production package leaked into the driver fails
 there, where the cmd closure cannot see it. Together they convert the "nothing test-only ships"
 convention into an enforced gate. Reuses `internal/testutil`'s existing `TestMain`.
+
+## The run report
+
+A run's result surface is the **job summary on the GitHub Actions run page**
+(`.github/workflows/msb-suite.yml`, one body shared by the nightly and the PR tiers). The
+`test-msb-journeys` step runs through `gotestsum` and writes each attempt's test2json stream when
+`JOURNEYS_JSON` names a file; `scripts/journeys-summary.sh` renders that stream as markdown (appended
+to `$GITHUB_STEP_SUMMARY`) and as one self-contained HTML file, uploaded unarchived so the artifact URL
+serves the report itself and the summary can link it. Unset `JOURNEYS_JSON` keeps a local run's output
+alone.
+
+The renderer reads the suite's own subtests rather than a second result channel: a **cell** is
+`TestHarnessJourneys/<journey>/<harness>`, its verdict the cell's last test2json event (a cell with
+only its `run` event is a journey that stopped mid-way), its duration that event's `Elapsed`, and its
+detail the last `journey "<name>": <step>: <err>` line the runner logged (`runner.go`). Only a failed
+cell is cut at the first `": "` to name its step; a skip reason is kept whole, since a real one carries
+a colon of its own (the opt-in `secret-substitution-spike`).
+
+Three forms keep a run from reading better than it was, each driven by the package's or the root's own
+events rather than by a cell:
+
+- **Interrupted or timed out** — the run is incomplete when the package has no verdict, any cell has
+  none, or `go test` failed at the package while the suite never reported its own verdict (a kill
+  during the root test's cleanup, after its cells passed). The banner says the suite did not report a
+  complete result, so a `-timeout` kill cannot leave the cells looking merely skipped and a
+  cleanup kill cannot leave them looking green. A build failure is not this case: it explains itself
+  and the block below it is the report.
+- **Did not build** — a `build-output`/`build-fail` stream renders the compiler output in place of
+  cells.
+- **Failed outside its cells** — when the suite (or the package alone) failed while no cell failed and
+  no compiler error explains it, the output the run logged **outside** the cells renders as its own
+  block: everything that is not a cell, which is the suite root, a journey one segment below it, the
+  package, and a sibling test of the same package (the target runs the package's other tests too when
+  no `JOURNEY`/`HARNESS` narrows it). A setup failure such as a leftover-sandbox sweep, a test binary
+  killed during the in-root prebuild, and a stale generated catalogue beside the suite must all keep
+  their diagnostic rather than reporting only "No journey cell ran". A cell failure wins: it is
+  rendered in the failures block instead, and this block stays closed.
+
+Every reporting step is **advisory** (`continue-on-error`): a rendering bug cannot redden an
+acceptance run that passed, or hide why one failed — the verdict stays the suite's. A missing report
+must not be silent, though: the render step warns when it has no stream, and the summarize step warns
+when the render or the upload step's own outcome failed (it reads `steps.<id>.outcome`, since
+`continue-on-error` reports the step as successful).
+
+The report must also describe the right attempt. The journeys step records the attempt it is about to
+run, so an attempt that failed before writing a stream (a lock wrapper killed, make never reaching the
+target) is visible rather than silently making an earlier attempt's report look like the verdict: that
+case is warned about and the renderer's `--note` carries the same sentence into the markdown summary
+and the HTML artifact. An earlier attempt's report rides along collapsed whenever the run had more than
+one, and the raw streams are uploaded beside the attempt logs on failure. Nothing here changes a
+caller's permissions; the summary is the run's own.
+
+The uploaded artifact is **one unarchived file**, so it is not a zip: `gh run download` refuses it
+(`not a valid zip file`), while the REST endpoint
+`repos/{owner}/{repo}/actions/artifacts/{id}/zip` returns the HTML itself (verified on a real run:
+7547 bytes, `file` reports `HTML document`). Fetch the report through the browser URL the summary
+links, or that endpoint.
+
+The renderer runs on the **runner's jq**, which is older than a dev host's: ubuntu-24.04 ships jq 1.7,
+where `A // B as $x | …` binds as `A // (B as $x | …)` and a bare comparison is not a valid object value
+(`{a: x > 0}` is a syntax error). Both leave the run with no report, so a fallback binding is written
+`((A) // B) as $x` and every comparison inside an object is parenthesized; `make
+journeys-summary-jq-compat` renders the fixtures under the runner's jq to catch a construct the dev
+host's jq accepts.
+
+`test/scripts/journeys_summary_test.go` pins the markdown and the HTML against recorded streams
+(`test/scripts/testdata/journeys-summary`: a full run, an interrupted one, a `-timeout` kill, a cleanup
+kill whose cells all passed, a package kill with no suite verdict, a build failure, a setup failure, and
+a recorded single-cell run) — the count line, the full skip reason, the failure, banner and suite
+blocks, and the HTML escaping — and `make journeys-summary-test` runs it alone.
 
 ## Journey suite v1 (learn mode)
 

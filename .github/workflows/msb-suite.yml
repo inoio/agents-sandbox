@@ -261,7 +261,14 @@ jobs:
             fi
           done
           for attempt in 1 2; do
-            if make test-msb-journeys JOURNEY="$JOURNEY" HARNESS="$HARNESS" 2>&1 | tee "journeys-attempt-${attempt}.log"; then
+            # Record which attempt this is before it starts: the render step has
+            # to tell "this attempt failed before it wrote a stream" (a lock
+            # wrapper killed, or make never reached the target) from "the last
+            # attempt of the run", or it would present an earlier attempt as the
+            # verdict.
+            printf '%s\n' "$attempt" > journeys-attempts.txt
+            if JOURNEYS_JSON="journeys-attempt-${attempt}.json" \
+               make test-msb-journeys JOURNEY="$JOURNEY" HARNESS="$HARNESS" 2>&1 | tee "journeys-attempt-${attempt}.log"; then
               if [ "$attempt" -gt 1 ]; then
                 echo "::warning::test-msb-journeys passed only on attempt ${attempt}; the first attempt was a host-starvation flake"
               fi
@@ -272,10 +279,90 @@ jobs:
           echo "::error::test-msb-journeys failed on both attempts"
           exit 1
 
+      # The run's report, rendered from the test2json stream the suite target
+      # wrote. The verdict is the last attempt's stream; an earlier attempt's
+      # report rides along, collapsed, so a flake stays visible instead of only
+      # its `::warning::`. Every step here is advisory: `continue-on-error` and
+      # a rendering fallback keep a report bug from reddening a run that passed
+      # or from hiding why one failed.
+      - name: Render the journeys report
+        id: journeys-report
+        if: ${{ !cancelled() && steps.host.outcome == 'success' && inputs.suite != 'smoke' }}
+        continue-on-error: true
+        run: |
+          streams=(journeys-attempt-*.json)
+          if [[ ! -e "${streams[0]}" ]]; then
+            echo "::warning::no journeys stream was produced, so the run has no report"
+            echo "No journeys stream was produced." > journeys-summary.md
+            exit 0
+          fi
+          verdict="${streams[${#streams[@]} - 1]}"
+          last_attempt="$(cat journeys-attempts.txt 2>/dev/null || true)"
+          note=""
+          if [[ -n "$last_attempt" && ! -f "journeys-attempt-${last_attempt}.json" ]]; then
+            note="attempt ${last_attempt} wrote no stream (the suite did not start): this report is attempt ${verdict#journeys-attempt-}, not the last attempt of the run."
+            echo "::warning::${note}"
+          fi
+          # The note goes into both outputs through the renderer, so the HTML
+          # artifact cannot be read as the last attempt's result either.
+          scripts/journeys-summary.sh --note "$note" --html journeys-report.html "$verdict" > journeys-summary.md
+          for earlier in "${streams[@]:0:${#streams[@]} - 1}"; do
+            {
+              printf '<details>\n<summary>Earlier attempt: %s</summary>\n\n' "$earlier"
+              scripts/journeys-summary.sh "$earlier"
+              printf '</details>\n'
+            } >> journeys-summary.md
+          done
+
+      # A single unarchived file, so the artifact URL serves the report itself
+      # (the file name is the artifact name with `archive: false`) and the
+      # summary can link straight to it.
+      - name: Upload the journeys report
+        id: journeys-report-artifact
+        if: ${{ !cancelled() && steps.host.outcome == 'success' && inputs.suite != 'smoke' }}
+        continue-on-error: true
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          path: journeys-report.html
+          archive: false
+          if-no-files-found: ignore
+          retention-days: 14
+
+      # The rendered report on the run's summary page, which is where a reader
+      # looks first and what the pull-request check links to.
+      - name: Summarize the journeys
+        if: ${{ !cancelled() && steps.host.outcome == 'success' && inputs.suite != 'smoke' }}
+        continue-on-error: true
+        env:
+          REPORT_URL: ${{ steps.journeys-report-artifact.outputs.artifact-url }}
+          # The render and upload steps' own outcomes: `continue-on-error` reports
+          # them as successful steps, so a failure there would otherwise be silent
+          # and leave the summary saying only that no report exists.
+          RENDER_OUTCOME: ${{ steps.journeys-report.outcome }}
+          UPLOAD_OUTCOME: ${{ steps.journeys-report-artifact.outcome }}
+        run: |
+          {
+            if [[ ! -s journeys-summary.md ]]; then
+              printf '## Harness journeys\n\nNo journeys report was produced.\n'
+            else
+              cat journeys-summary.md
+              if [[ -n "$REPORT_URL" ]]; then
+                printf '\n[Full report as HTML (sign-in required)](%s)\n' "$REPORT_URL"
+              fi
+            fi
+          } >> "$GITHUB_STEP_SUMMARY"
+          if [[ "$RENDER_OUTCOME" != "success" ]]; then
+            printf '::warning::the journeys report did not render; see the render step log\n'
+          elif [[ "$UPLOAD_OUTCOME" != "success" ]]; then
+            printf '::warning::the journeys HTML report was not uploaded; see the upload step log\n'
+          fi
+
       - name: Upload the suite logs
         if: failure()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: msb-logs
-          path: "*-attempt-*.log"
+          path: |
+            *-attempt-*.log
+            *-attempt-*.json
           if-no-files-found: ignore

@@ -1,6 +1,7 @@
 package agent_test
 
 import (
+	"slices"
 	"testing"
 
 	"github.com/inoio/agents-sandbox/internal/agent"
@@ -44,6 +45,7 @@ func TestResolveMaterializesEveryConsumedCapability(t *testing.T) {
 				{"AttachRunner", r.Attach != nil, capabilityPresent(agent.AsAttachRunner(a))},
 				{"EventStreamProvider", r.EventStream != nil, capabilityPresent(agent.AsEventStreamProvider(a))},
 				{"SessionStatusProvider", r.SessionStatus != nil, capabilityPresent(agent.AsSessionStatusProvider(a))},
+				{"SessionResumer", r.Resume != nil, capabilityPresent(agent.AsSessionResumer(a))},
 			}
 			for _, c := range cases {
 				if c.resolved != c.asserted {
@@ -76,10 +78,45 @@ func TestResolveOfPlainProfileHasNoCapabilities(t *testing.T) {
 		{"AttachRunner", r.Attach != nil},
 		{"EventStreamProvider", r.EventStream != nil},
 		{"SessionStatusProvider", r.SessionStatus != nil},
+		{"SessionResumer", r.Resume != nil},
 	}
 	for _, c := range absent {
 		if c.present {
 			t.Errorf("Resolved.%s present for a plain profile, want nil", c.capability)
 		}
+	}
+}
+
+// TestSessionResumerArgs pins the agent arguments that continue the latest
+// session, as the agents' own CLIs spell them (claude --continue, codex resume
+// --last), and that a profile without such a command offers none.
+func TestSessionResumerArgs(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		want []string
+	}{
+		{"claude-code", []string{"--continue"}},
+		{"codex", []string{"resume", "--last"}},
+		{"opencode", nil},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			a, ok := agent.Lookup(tc.name)
+			if !ok {
+				t.Fatalf("Lookup(%q) failed", tc.name)
+			}
+			resumer, ok := agent.AsSessionResumer(a)
+			if tc.want == nil {
+				if ok {
+					t.Fatalf("%s offers resume args %v, want none", tc.name, resumer.ResumeArgs())
+				}
+				return
+			}
+			if !ok {
+				t.Fatalf("%s should implement SessionResumer", tc.name)
+			}
+			if got := resumer.ResumeArgs(); !slices.Equal(got, tc.want) {
+				t.Errorf("ResumeArgs() = %v, want %v", got, tc.want)
+			}
+		})
 	}
 }

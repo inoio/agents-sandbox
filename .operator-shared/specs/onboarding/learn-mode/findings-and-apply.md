@@ -1,6 +1,6 @@
 ---
-description: The learn-mode proposal and applier - the finding shape (evidence, proposed write, scope), the per-slug user scope and the project scope behind the trust gate, why the managed layer never owns the credential store, the agent-config write-back and its `${ENVVAR}` (or per-harness native) placeholder convention, how a learned static secret is attributed before it is scoped, the network diff that never widens, the interactive per-finding apply and its decline memory, non-interactive behavior, `config harden` as the config-only subset with its settled finding set C1–C7, and how the after-run is owned.
-read_if: Working on the learn-mode proposal, findings, or applier - the finding shape or evidence, the per-slug user scope or the project scope and its trust gate, the credential-store copy-back rule, the agent-config write-back or its placeholder convention, static-secret attribution or the network diff, per-finding apply and decline memory, non-interactive or dry-run behavior, `config harden` or its finding set C1–C7 (the owner-scope rule, the file-mode write, the generic-scope skip, the deferred session-evidenced reduction), or which process owns the after-run.
+description: The learn-mode proposal and applier - the finding shape (evidence, proposed write, scope), the per-slug user scope and the project scope behind the trust gate, why the managed layer never owns the credential store, the agent-config write-back and its `${ENVVAR}` (or per-harness native) placeholder convention, how a learned static secret is attributed before it is scoped, the network diff that never widens, the interactive per-finding apply and its decline memory, non-interactive behavior, `config harden` as the config-only subset with its settled finding set C1–C7, and how the after-run is owned (the learn owner lock and the next-run offer to continue an unfinished session).
+read_if: Working on the learn-mode proposal, findings, or applier - the finding shape or evidence, the per-slug user scope or the project scope and its trust gate, the credential-store copy-back rule, the agent-config write-back or its placeholder convention, static-secret attribution or the network diff, per-finding apply and decline memory, non-interactive or dry-run behavior, `config harden` or its finding set C1–C7 (the owner-scope rule, the file-mode write, the generic-scope skip, the deferred session-evidenced reduction), or which process owns the after-run (`learn-owner.lock`, `learn.OfferUnfinished`, a session left behind by a crashed launcher).
 ---
 
 # Learn mode — findings and apply
@@ -225,7 +225,7 @@ finding.
   retained as a conservative candidate, even when every terminating handshake failed. Pinning and missing session-CA
   trust look the same to the proxy, so a failed tunnel may still work outside learn mode. The after-run does not count
   an all-failed tunnel as verified service use, but the egress proposal keeps it. The diff never adds an unobserved
-  destination, removes a current allow entry, or adds a denied destination. Denied destinations are reported separately
+  destination other than a login host (below), removes a current allow entry, or adds a denied destination. Denied destinations are reported separately
   and never auto-allowed. The diff's *current* allow set is the user's policy **before** the
   channel overlay is applied: the overlay injects the observation proxy's address and its upstream CA only so the
   session can be observed, so neither is ever fed back as a proposed egress entry nor written to the user's config.
@@ -245,9 +245,28 @@ finding.
   session's overlay forced interception on and hid that the policy blocks its own hosts outside learn mode. That
   finding's evidence carries no per-session count, so a decline (a user whose secret already intercepts) sticks. A used host that `tls-bypass` covers stays denied under the strict mode, so the write names those hosts instead
   of promising they work; the lock never proposes `disable-strict`.
+- **The lock keeps the agent's login hosts.** A session that did not renew its login never reaches the token host,
+  so a lock of the observed hosts alone would lock the agent out at its next renewal. For each login the read-back
+  found, the lock adds the hosts the agent's profile declares for that login's provider (`LoginHosts`, verified
+  against the built harness), carried on the egress-allow write (`Write.LoginHosts`), not in the evidence, so a
+  decline's hash is unchanged. It still never widens: a login host is added only when the current policy admits it
+  (no `egress-deny` entry covers it and the session did not see it denied, since the runtime applies deny rules
+  first; and an allow entry covers it, in the egress lists' `.suffix` syntax, or the `public` profile is selected).
+  Otherwise a report-only login notice names it, a finding of its own beside any lock or interception finding, so a
+  reviewed or saved-all session reports it, also when no lock is proposed (a session whose every request was denied).
+  A host an `egress-deny` entry covers is named with the advice to narrow that entry, since allowing it would change
+  nothing. An allowed host `tls-bypass` covers is named as kept denied by the strict-hostname mode, without advice,
+  only where interception is on or proposed and the policy lists its hosts (`auto` with a bypass entry intercepts; `off`
+  ignores the bypass), since the right remedy depends on the interception setting; a lock keeps such a host like any
+  other, and its write text names it. Beside a proposed change the notice also names each login whose provider the profile does not declare; it
+  does not repeat that on every run once the lock is in place, because nothing can be done about it there;
+  provider names come from the sandbox home, so one that is not a plain identifier is shown quoted and escaped. A
+  provider declared with no hosts (a long-lived token, renewal at the model API) adds nothing. Only the learning
+  agent's logins count: another agent of the checkout (#1135)
+  still finds the lock without its hosts.
 - **The review shows the entries.** The apply prompt lists every proposed destination with the request count and the
   channel, the entries already allowed that the write keeps, and the denied destinations apart, before the user accepts
-  the lock. Only the observed lock renders this list: a secret's or a config finding's destinations (config harden's wildcard
+  the lock, with the login hosts marked as kept for the agent's login. Only the observed lock renders this list: a secret's or a config finding's destinations (config harden's wildcard
   drop) are not observed egress.
 - The applied network policy is creation-only, so it takes effect at the next VM creation through the existing
   recreate path; the proposal states that.
@@ -341,9 +360,41 @@ The **invocation that started the learning session owns the after-run**: `run --
 that process, with that terminal. It is not hooked to VM detach, the reaper, or the idle timeout, because a VM is
 one-per-checkout with several attachable clients and the last-detach path runs with an often-cancelled context.
 
+**Ownership is a flock, not the record.** `CaptureBaseline` takes `learn-owner.lock` in the key's lock dir (under the
+never-deleted `locks/` tree, so removing the key's state cannot unlink a held lock) before it records the session, and
+holds it until the run closes, after the after-run. The kernel drops it however the launcher ends, so a record beside a
+free lock is proof its owner is gone. Every actor on the record holds the lock while it acts on it: after selecting an agent,
+`config learn` claims it before reading the record for review and holds it for the whole review; the start-of-run question reads the session
+under it but asks without it, and its discard re-claims it and discards only the session it inspected. A learning run
+waits briefly for the lock, so a brief holder does not refuse it, and is otherwise refused the session
+(`ErrSessionOwned`): it takes no baseline, reviews nothing at its after-run, and neither records over nor clears the
+owner's record. A run whose baseline failed for another reason gives the lock up at once and also leaves the record
+alone, so an unfinished session it meant to continue stays reviewable. A run reports a continuation when its baseline
+takes the session over, not at the question, since another launcher may consume the session in between; a replaced
+session's saved capture is deleted only once the new record no longer names it. `config learn` reports a session
+whose owner still runs instead of consuming it.
+
 If the owning process is gone (killed harness, closed terminal), the session record stays in state and
 `config learn` performs the same analysis later. A recorded session whose home volume has since been recreated is
 reported and discarded, not analysed.
+
+**An unfinished session is offered at the next run.** A launcher that ended before its after-run lost the network
+observation (it lives only in that process) unless the run was cancelled cleanly, while the baseline in the record still
+covers the agent's home. Before the next full `run` of the same checkout and agent (learn mode enabled, not a preview or
+serve-only run), the launcher asks whether to continue learning (default), not now, or discard it; without a terminal it
+prints the two pick-up commands instead (`agents-sandbox --agent <agent> --learn`, and
+`agents-sandbox config learn --agent <agent>`). Continuing turns the run into a learning run
+that keeps the session's start and baseline, so its after-run covers the home changes of both runs; an explicit
+`--learn` continues without asking. Only a session whose observation was lost is continued: one saved for review is left
+to `config learn`, and a learning run whose baseline replaces it warns then, under the owner lock, so a session another
+launcher saved after the question is covered too. Everything is per `(checkout, agent)`: a session learned with one
+agent is never offered to another, whose home and baseline differ. The offer looks under the checkout slug only: whether a
+legacy slug's state is the checkout's to adopt is decided in prepare, so a pre-migration session is offered on the run
+after its adoption.
+`config learn` on a session whose observation was never saved, or whose capture has since been swept, says so and names
+the `--learn` run that learns the network again; the review then covers the home only.
+This is not a configurable dialog under `dialog-answers.md`: it appears only after a launcher ended mid-session, and
+"discard" ends it.
 
 If the run context is cancelled after the baseline is recorded, an active channel is stopped and its final observation
 and proxy-log reference are persisted for `config learn`, without opening the interactive after-run prompt.
@@ -357,8 +408,16 @@ SIGTERM is not held back.
 The record lives in the per-`(checkout, agent)` home state, holding the session's start time, the home volume it was
 taken against, the capture's path, and the baseline manifest — paths and a digest, never a value (invariant 3). The
 capture path identifies one session even when multiple sessions start in the same Unix second. The after-run is owned by
-the process that started the session, so it runs before the record is cleared and the capture deleted; `config learn`,
-which resolves the same record for the current checkout and agent, is the replay for a process that is gone.
+the process that started the session, so it runs before the record is cleared and the capture deleted.
+`config learn --agent` selects that agent's record for the current checkout. Without the flag, discovery counts every
+agent with a recorded session and replays the sole one, or requires an explicit choice if several agents have one; the
+configured agent is the fallback only when no session is pending, so a sole pending session for another agent is
+reviewed without `--agent`. The review then claims the owner lock and reports a session whose owner still runs instead
+of consuming it. A finding whose write failed is not consumed: the record and its capture stay so the review can be
+retried, and a retry reanalyses the session — it may prompt again, be declined, or fail again, and the earlier partial
+writes are not rolled back. A review on a non-interactive terminal analyses nothing: a session whose home volume was
+recreated is still reported and discarded, and a still-reviewable session is kept with its capture, the command naming
+the `config learn --agent` command that replays it interactively.
 
 ## `config harden`
 

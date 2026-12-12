@@ -404,6 +404,70 @@ has_token "$(job_block changelog)" 'ci/event-base.sh' \
 has_token "$(job_block changelog)" 'GH_PR_BASE_REF' \
   "ci.yml: 'changelog' does not pass the pull request's own base (GH_PR_BASE_REF); a stacked PR would diff against the stack trunk"
 
+# Presence is a pull-request gate. `main` and `release/*` accept no change
+# without a pull request (the protect rulesets have no bypass actors), so the
+# push and tag runs add nothing. The merge queue needs the required check to
+# report, but every constituent PR already passed presence and slug, so the
+# queue runs the shape rule only.
+changelog_block="$(job_block changelog)"
+has_token "$changelog_block" '--changed /tmp/changed.txt' \
+  "ci.yml: 'changelog' does not pass the pull request's changed list"
+has_token "$changelog_block" "--author \"\$PR_AUTHOR\"" \
+  "ci.yml: 'changelog' does not pass the pull request's author for the dependency-bot exemption"
+changelog_if="$(printf '%s\n' "$changelog_block" | grep -E '^    if:' || true)"
+if ! block_matches "$changelog_if" "github.event_name == 'pull_request'"; then
+  report "ci.yml: 'changelog' does not run for a pull_request"
+fi
+if ! block_matches "$changelog_if" "github.event_name == 'merge_group'"; then
+  report "ci.yml: 'changelog' does not run for a merge_group"
+fi
+
+# The merge-queue step must be shape-only: presence there would re-derive a
+# batch diff the PR gate already covered, and has no single pull-request author.
+shape_step="$(printf '%s\n' "$changelog_block" | awk '
+  /^[[:space:]]*- name: Check fragment shape/ { in_step = 1; next }
+  in_step && /^[[:space:]]*- name:/ { exit }
+  in_step { print }
+')"
+if ! block_matches_fixed "$shape_step" 'ci/check-changelog.sh .'; then
+  report "ci.yml: 'changelog' merge-group step does not run shape-only ci/check-changelog.sh ."
+fi
+if block_matches "$shape_step" '[[:space:]]--changed'; then
+  report "ci.yml: 'changelog' merge-group step runs the presence rule; the queue must check shape only"
+fi
+
+# Presence is the only gate on a pull request's changeset (the queue re-checks
+# shape only), so the pull_request step must carry no `||` fallback after its
+# base or diff and must not disable errexit. These checks cannot prove the step
+# fails on every conceivable masking (e.g. `&& true`); they pin the shapes a
+# plausible edit reintroduces. The step is located by its pull_request `if:` so
+# renaming it cannot hide the regression; comments are removed (they must not
+# trip the scan) and backslash continuations are joined (a wrapped `||` must not
+# slip past the line match).
+changelog_code="$(printf '%s\n' "$changelog_block" | sed -E 's/[[:space:]]+#.*$//')"
+changelog_code="$(printf '%s\n' "$changelog_code" | sed -e ':a' -e '/\\$/{N;s/\\\n/ /;ta}')"
+presence_code="$(printf '%s\n' "$changelog_code" | awk '
+  function flush() {
+    if (buf ~ /github\.event_name == .pull_request./) printf "%s", buf
+    buf = ""
+  }
+  /^[[:space:]]*- name:/ { if (started) flush(); started = 1 }
+  started { buf = buf $0 "\n" }
+  END { if (started) flush() }
+')"
+if ! block_matches_fixed "$presence_code" 'set -euo pipefail'; then
+  report "ci.yml: 'changelog' pull-request step does not enable errexit (set -euo pipefail)"
+fi
+if block_matches "$presence_code" 'ci/event-base\.sh.*\|\|'; then
+  report "ci.yml: 'changelog' hides a failed base behind '||'"
+fi
+if block_matches "$presence_code" 'git diff.*\|\|'; then
+  report "ci.yml: 'changelog' hides a failed diff behind '||'"
+fi
+if block_matches "$presence_code" 'set[[:space:]]+\+([A-Za-z]*e|o[[:space:]]+errexit)'; then
+  report "ci.yml: 'changelog' disables errexit (set +e / set +o errexit)"
+fi
+
 # Classification lives in the tested ci/classify-changes.sh, never inline: a
 # producer piped into grep's quiet mode fails open once the list outgrows the
 # pipe buffer (the producer dies of SIGPIPE, pipefail reads 141 as a non-match,

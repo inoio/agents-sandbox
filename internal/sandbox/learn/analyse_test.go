@@ -70,6 +70,29 @@ func TestFindingsNetworkDiffUsesCurrentNotOverlay(t *testing.T) {
 	}
 }
 
+// TestFindingsLockKeepsTheSessionAgentsLoginHosts pins that the analysis passes
+// its agent on, so the lock keeps the hosts that agent's login renews at.
+func TestFindingsLockKeepsTheSessionAgentsLoginHosts(t *testing.T) {
+	analysis := Analysis{
+		Agent: "codex",
+		ReadBack: readback.ReadBack{Login: []readback.Credential{
+			{Kind: readback.CredentialLogin, Source: ".codex/auth.json", Provider: "codex"},
+		}},
+		Observation: channel.Observation{Destinations: []channel.Destination{
+			{Host: "chatgpt.com", Protocol: "https", Success: true, Count: 2},
+		}},
+	}
+
+	finding := networkFinding(analysis.Findings(nil))
+	if finding == nil {
+		t.Fatal("no network finding, want one")
+	}
+	want := []string{"auth.openai.com", "chatgpt.com"}
+	if got := egressAllowOf(t, *finding); !slices.Equal(got, want) {
+		t.Errorf("egress-allow = %v, want %v", got, want)
+	}
+}
+
 // TestFindingsSecretFromConfigEntryFallback pins the config-entry attribution
 // fallback: a static credential with no channel attribution is scoped to the
 // endpoint its config entry names (readback.Credential.Hosts).

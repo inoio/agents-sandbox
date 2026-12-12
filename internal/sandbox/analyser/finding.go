@@ -109,6 +109,10 @@ type Write struct {
 	// Text is the user-facing sentence the applier renders in the accept
 	// prompt, beside the finding's evidence. It never carries a secret value.
 	Text string
+	// LoginHosts are the egress-allow entries the lock keeps for the agent's
+	// login rather than from the observation: the hosts its token renewal
+	// reaches, which a session that did not renew never used.
+	LoginHosts []string
 	// Reference marks a declarative step rendered for the binding's placeholder
 	// (Text is its default), nil otherwise.
 	Reference *Reference

@@ -10,6 +10,15 @@ Two hosted AI reviewers run on this repo, treated as peers - neither is the othe
 - **Greptile** - the hosted reviewer that comments on pull requests as `greptile-apps[bot]`. Conditional on the repo clearing Greptile's OSS bar (50+ stars, OSI license); see `research/greptile-oss-program-alternatives.md`.
 - **CodeRabbit** - configured in-repo by `.coderabbit.yaml` plus Markdown instruction documents in `.coderabbit/instructions/`. Free on public repos (Team-tier features, no application).
 
+### CodeRabbit OSS plan limits
+
+- **PR reviews:** 1-10 per developer per hour, scoped per repository; the tier varies with the repository's star count. Rolling window, not a reset quota. Repositories under 10 stars can require a manual trigger (`@coderabbitai review`).
+- **Files per PR review:** 100-300, varying with project community and popularity; reviews over 500 selected files are skipped.
+- **IDE reviews:** 1 per developer per hour. **CLI reviews:** 3 per developer per hour.
+- **PR chat:** 25 messages per developer per hour, in a fixed one-hour window per repository-owning account.
+- **Security:** the OSS page advertises "Security reviews on pull requests by default", but a Security Architecture Review (which `max_security_risk` needs) is documented as Advanced-and-above only, so the limit still withholds every approval. Custom recipes and Pre-Merge Checks are available only under the public-repository exception (up to 10 each).
+- The published adaptive Fair Usage bands cover seat-based plans (Essentials/Team/Advanced/Enterprise), not OSS. No star-to-limit mapping is published; the evidence and the observed caps are in `research/coderabbit-oss-plan-limits.md`.
+
 Separately, `.agents/skills/correctness-review/` is a maintainer-run local correctness review. It dispatches a
 `reviewer-large` subagent and writes a report for the maintainer; it does not post to GitHub and does not run Greptile.
 

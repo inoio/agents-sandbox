@@ -69,6 +69,12 @@ func (claudeCodeProfile) ReadBackPaths() []string {
 
 func (claudeCodeProfile) CredentialProbes() []string { return nil }
 
+// LoginHosts names the host claude-code's subscription and Console logins
+// renew their OAuth token at.
+func (claudeCodeProfile) LoginHosts() map[string][]string {
+	return map[string][]string{claudeCodeName: {anthropicLoginHost}}
+}
+
 // StateDefaults pre-accepts Claude Code's folder-trust question for the
 // workspace in ~/.claude.json, its state file: the user chose the directory on
 // the host, and the VM is the isolation boundary.
@@ -86,6 +92,9 @@ func (claudeCodeProfile) AttachCommand(_ string, args []string) string {
 	parts = append(parts, shellQuoteArgs(args)...)
 	return strings.Join(parts, " ")
 }
+
+// ResumeArgs continues the most recent conversation in the current directory.
+func (claudeCodeProfile) ResumeArgs() []string { return []string{"--continue"} }
 
 func (claudeCodeProfile) VersionCmd() string { return "claude --version" }
 func (claudeCodeProfile) ParseVersion(stdout string) (string, error) {

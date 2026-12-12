@@ -12,13 +12,18 @@ import (
 // is asserted explicitly.
 func TestReadBackPaths(t *testing.T) {
 	want := map[string][]string{
-		"opencode":     {".config/opencode/*", ".local/share/opencode/auth.json"},
-		"opencode2":    {".config/opencode/*", ".local/share/opencode/auth.json"},
-		"codex":        {".codex/auth.json", ".codex/config.toml"},
-		"claude-code":  {".claude/.credentials.json", ".config/anthropic/credentials/*.json"},
-		"hermes":       {".hermes/config.yaml", ".hermes/.env"},
-		"kimi-code":    {".kimi-code/config.toml", ".kimi-code/mcp.json", ".kimi-code/credentials/*.json"},
-		"qwen-code":    {".qwen/oauth_creds.json", ".qwen/mcp-oauth-tokens.json", ".qwen/settings.json"},
+		"opencode":    {".config/opencode/*", ".local/share/opencode/auth.json"},
+		"opencode2":   {".config/opencode/*", ".local/share/opencode/auth.json"},
+		"codex":       {".codex/auth.json", ".codex/config.toml"},
+		"claude-code": {".claude/.credentials.json", ".config/anthropic/credentials/*.json"},
+		"hermes":      {".hermes/config.yaml", ".hermes/.env"},
+		"kimi-code":   {".kimi-code/config.toml", ".kimi-code/mcp.json", ".kimi-code/credentials/*.json"},
+		"qwen-code": {
+			".qwen/oauth_creds.json",
+			".qwen/mcp-oauth-tokens.json",
+			".qwen/settings.json",
+			".qwen/subscription_credentials.json",
+		},
 		"goose":        nil,
 		"grok-build":   {".grok/auth.json"},
 		"mistral-vibe": {".vibe/.env"},

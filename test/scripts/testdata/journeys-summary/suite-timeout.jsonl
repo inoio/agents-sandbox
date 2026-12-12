@@ -1,0 +1,10 @@
+{"Time":"2026-12-12T02:30:03.170031176+01:00","Action":"start","Package":"github.com/inoio/agents-sandbox/test/msb/journeys"}
+{"Time":"2026-12-12T02:30:03.1735","Action":"run","Package":"github.com/inoio/agents-sandbox/test/msb/journeys","Test":"TestHarnessJourneys"}
+{"Time":"2026-12-12T02:30:03.1735","Action":"output","Package":"github.com/inoio/agents-sandbox/test/msb/journeys","Test":"TestHarnessJourneys","Output":"=== RUN   TestHarnessJourneys\n","OutputType":"frame"}
+{"Time":"2026-12-12T02:30:03.1735","Action":"run","Package":"github.com/inoio/agents-sandbox/test/msb/journeys","Test":"TestHarnessJourneys/core-session/opencode2"}
+{"Time":"2026-12-12T02:30:03.1735","Action":"output","Package":"github.com/inoio/agents-sandbox/test/msb/journeys","Test":"TestHarnessJourneys/core-session/opencode2","Output":"=== RUN   TestHarnessJourneys/core-session/opencode2\n","OutputType":"frame"}
+{"Time":"2026-12-12T02:30:03.1735","Action":"output","Package":"github.com/inoio/agents-sandbox/test/msb/journeys","Test":"TestHarnessJourneys/core-session/opencode2","Output":"    runner.go:64: Scenario: core-session (opencode2)\n  Given the launcher env file is seeded\n"}
+{"Time":"2026-12-12T02:30:03.1735","Action":"output","Package":"github.com/inoio/agents-sandbox/test/msb/journeys","Test":"TestHarnessJourneys/core-session/opencode2","Output":"    runner.go:69: Given the launcher env file is seeded (1.2s)\n"}
+{"Time":"2026-12-12T02:30:03.1735","Action":"output","Package":"github.com/inoio/agents-sandbox/test/msb/journeys","Test":"TestHarnessJourneys/core-session/opencode2","Output":"panic: test timed out after 60m0s\nrunning tests:\n\tTestHarnessJourneys (60m0s)\n\tTestHarnessJourneys/core-session (59m58s)\n"}
+{"Time":"2026-12-12T02:30:03.1735","Action":"output","Package":"github.com/inoio/agents-sandbox/test/msb/journeys","Output":"FAIL\tgithub.com/inoio/agents-sandbox/test/msb/journeys\t3600.123s\n","OutputType":"frame"}
+{"Time":"2026-12-12T02:30:03.1735","Action":"fail","Package":"github.com/inoio/agents-sandbox/test/msb/journeys","Elapsed":3600.2}

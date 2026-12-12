@@ -89,6 +89,38 @@ func TestMsbTargets(t *testing.T) {
 		}
 	})
 
+	// The journeys report (the job summary and its HTML artifact) renders the
+	// test2json stream gotestsum writes on request, so the target has to carry
+	// the runner and the flag JOURNEYS_JSON selects; without them the CI report
+	// silently degrades to "No journeys stream was produced".
+	t.Run("test-msb-journeys writes the test2json stream on request", func(t *testing.T) {
+		t.Setenv("MSB_PARALLEL", "")
+		t.Setenv("JOURNEYS_JSON", "journeys-attempt-1.json")
+		output := dryRunMake(t, "test-msb-journeys")
+		for _, want := range []string{
+			"gotest.tools/gotestsum@",
+			// Quoted, so a filename with a space stays one argument.
+			`--jsonfile "journeys-attempt-1.json"`,
+			"--format testdox",
+			"-tags msb",
+		} {
+			if !strings.Contains(output, want) {
+				t.Errorf("test-msb-journeys output does not contain %q:\n%s", want, output)
+			}
+		}
+		if strings.Contains(output, startupPackages) {
+			t.Errorf("test-msb-journeys drives the startup smoke's packages:\n%s", output)
+		}
+	})
+
+	t.Run("test-msb-journeys stays readable without a stream", func(t *testing.T) {
+		t.Setenv("MSB_PARALLEL", "")
+		t.Setenv("JOURNEYS_JSON", "")
+		if output := dryRunMake(t, "test-msb-journeys"); strings.Contains(output, "--jsonfile") {
+			t.Errorf("test-msb-journeys writes a stream with JOURNEYS_JSON unset:\n%s", output)
+		}
+	})
+
 	t.Run("an explicit parallel is forwarded", func(t *testing.T) {
 		t.Setenv("MSB_PARALLEL", "4")
 		if output := dryRunMake(t, "test-msb-startup"); !strings.Contains(output, "AGENTS_SANDBOX_MSB_PARALLEL=4") {
