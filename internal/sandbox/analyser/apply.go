@@ -735,6 +735,36 @@ func writeOnlyRendersText(write Write) bool {
 		write.HomeFile == nil
 }
 
+// refuseProjectOwnedKey refuses a per-slug write of key the project config
+// sets, directly or through the shared key it stands in for (shadowingKeys).
+func refuseProjectOwnedKey(key string, opts ApplyOptions) *refusal {
+	for _, shadowing := range shadowingKeys(key) {
+		if projectSets(key, shadowing, opts) {
+			return &refusal{
+				note: fmt.Sprintf(
+					"%s is set by the project config; a per-slug write would not take effect",
+					shadowing,
+				),
+				err: "",
+			}
+		}
+	}
+	return nil
+}
+
+// projectSets reports whether the project config sets shadowing over a
+// per-slug write of key. An agent's network setting is resolved layer by
+// layer, so the project layer wins whenever it sets the key or the shared key
+// that clears it; any other key follows viper's merge, where a literal dotted
+// key in a lower layer can shadow the project's nested one.
+func projectSets(key, shadowing string, opts ApplyOptions) bool {
+	if sharedNetworkKey(key) != key {
+		return viperconfig.LayerSets(opts.Paths.ProjectConfigDir(), shadowing)
+	}
+	owner, owned := viperconfig.LayerSettingOwner(opts.Paths, opts.Slug, shadowing)
+	return owned && owner == opts.Paths.ProjectConfigDir()
+}
+
 // planTarget resolves a write's directory and refuses a per-slug config write
 // whose key the project layer owns, since the higher-precedence project value
 // would shadow it. A project-scope managed-config write is refused: the applier
@@ -779,15 +809,8 @@ func planTarget(write Write, opts ApplyOptions) (string, *refusal) {
 	if write.Secret != nil || write.FileMode != nil {
 		return opts.Paths.UserSlugConfigDir(opts.Slug), nil
 	}
-	owner, owned := viperconfig.LayerSettingOwner(opts.Paths, opts.Slug, write.ConfigKey)
-	if owned && owner == opts.Paths.ProjectConfigDir() {
-		return "", &refusal{
-			note: fmt.Sprintf(
-				"%s is set by the project config; a per-slug write would not take effect",
-				write.ConfigKey,
-			),
-			err: "",
-		}
+	if refusal := refuseProjectOwnedKey(write.ConfigKey, opts); refusal != nil {
+		return "", refusal
 	}
 	return opts.Paths.UserSlugConfigDir(opts.Slug), nil
 }
@@ -1036,10 +1059,12 @@ func planFileMode(dir string) *refusal {
 // planConfigKey refuses a config-key write that a flag or environment variable
 // would shadow, and one whose target file is not an editable YAML document.
 func planConfigKey(write Write, dir string, opts ApplyOptions) *refusal {
-	if source, shadowed := resourceproposal.ShadowSource(write.ConfigKey, setByFlag(opts, write.ConfigKey)); shadowed {
-		return &refusal{
-			note: fmt.Sprintf("%s is set by %s; a written config value would not take effect", write.ConfigKey, source),
-			err:  "",
+	for _, key := range shadowingKeys(write.ConfigKey) {
+		if source, shadowed := resourceproposal.ShadowSource(key, setByFlag(opts, key)); shadowed {
+			return &refusal{
+				note: fmt.Sprintf("%s is set by %s; a written config value would not take effect", key, source),
+				err:  "",
+			}
 		}
 	}
 	editable, err := configDirEditable(dir)
@@ -1243,7 +1268,7 @@ func egressAllowWriteOf(finding Finding) (Write, bool) {
 		return Write{}, false
 	}
 	for _, write := range finding.Writes {
-		if write.ConfigKey == egressAllowKey && !write.Remove {
+		if sharedNetworkKey(write.ConfigKey) == egressAllowKey && !write.Remove {
 			return write, true
 		}
 	}
@@ -1271,7 +1296,7 @@ func destinationLines(evidence Evidence, allowWrite Write) []string {
 		lines = append(lines, "  + "+host+" (kept for the agent's login)")
 	}
 	allow, _ := allowWrite.ConfigValue.([]string)
-	for _, entry := range allow {
+	for _, entry := range slices.Concat(allow, allowWrite.InheritedEntries) {
 		if !slices.Contains(evidence.Destinations, entry) && !slices.Contains(allowWrite.LoginHosts, entry) {
 			lines = append(lines, "  = "+entry+" (already allowed)")
 		}

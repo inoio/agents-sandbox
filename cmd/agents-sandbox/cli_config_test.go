@@ -1109,6 +1109,44 @@ func TestConfigLearnReplaysTheRecordedSession(t *testing.T) {
 	}
 }
 
+// TestConfigLearnReplaysAgainstTheAgentsOwnPolicy pins that the replay diffs
+// the observation against the policy the session's agent runs under, its own
+// network section included.
+func TestConfigLearnReplaysAgainstTheAgentsOwnPolicy(t *testing.T) {
+	initTestProjectDir(t)
+	cmd, _ := setupConfigLearnFixtures(t)
+	stubPrepareMSBRuntime(t)
+	key := learnTestKey(t)
+	slugConfig := hardenPerSlugConfigFile(t, hardenSlug(t, cmd))
+	if err := os.MkdirAll(filepath.Dir(slugConfig), 0o700); err != nil {
+		t.Fatalf("create the per-slug config dir: %v", err)
+	}
+	if err := os.WriteFile(slugConfig, []byte("agents:\n  "+defaultAgentName+
+		":\n    network:\n      profile: none\n      egress-allow: [agent.example]\n"), 0o600); err != nil {
+		t.Fatalf("write the per-slug config: %v", err)
+	}
+
+	artefactPath, err := channel.Save(key.Slug, 1763458200, channel.Observation{
+		Destinations: []channel.Destination{{Host: "api.example.com", Protocol: "https", Success: true, Count: 2}},
+	})
+	if err != nil {
+		t.Fatalf("save artefact: %v", err)
+	}
+	seedLearnState(t, key, state.LearnSession{HomeVolume: "vol-1", ArtefactPath: artefactPath})
+	stubLearnHomeVolume(t, "/home/vol")
+	captured := stubLearnAnalyse(t)
+
+	if err := cmd.Execute(); err != nil {
+		t.Fatalf("config learn: %v", err)
+	}
+
+	current := captured.analysis.Current
+	if !slices.Equal(current.Profiles, []network.Profile{network.ProfileNone}) ||
+		!slices.Equal(current.EgressAllow, []string{"agent.example"}) {
+		t.Errorf("analysis.Current = %+v, want the agent's own none profile and allow list", current)
+	}
+}
+
 // TestConfigLearnWarnsWithAReportedFinding pins that the replay prints a
 // report-only finding (a plain-text login key), which the applier asks nothing
 // about: config learn is where a non-interactive or "Not now" session is sent.

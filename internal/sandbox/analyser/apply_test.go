@@ -1087,7 +1087,7 @@ func TestApplyPromptOmitsTheDestinationBlockForAConfigFinding(t *testing.T) {
 // TestApplyPromptOfTheInterceptionFindingHasNoAllowList: the interception-only
 // finding writes no allow list, so its prompt lists no destinations.
 func TestApplyPromptOfTheInterceptionFindingHasNoAllowList(t *testing.T) {
-	finding := interceptionFinding(network.Policy{}, []string{"api.example"})
+	finding := interceptionFinding(network.Policy{}, []string{"api.example"}, "")
 
 	prompt := applyPrompt(finding)
 
@@ -3836,4 +3836,80 @@ func TestSkipStatedElsewhere(t *testing.T) {
 	}
 	require.False(t, SkipStatedElsewhere("network.profile is set by the project config"))
 	require.False(t, SkipStatedElsewhere(""))
+}
+
+// TestApplyPromptRendersTheAddedAllowListNotARemoval: the destination lines
+// come from the write that adds to the allow list, not from one removing it.
+func TestApplyPromptRendersTheAddedAllowListNotARemoval(t *testing.T) {
+	finding := Finding{
+		Kind: KindObservation,
+		Evidence: Evidence{
+			Summary:      "lock egress",
+			Destinations: []string{"api.example"},
+			Channel:      evidenceChannelProxy,
+		},
+		Writes: []Write{
+			{Scope: ScopeProject, ConfigKey: egressAllowKey, Remove: true},
+			{
+				Scope:       ScopePerSlugUser,
+				ConfigKey:   egressAllowKey,
+				ConfigValue: []string{"api.example", "login.example"},
+				LoginHosts:  []string{"login.example"},
+			},
+		},
+	}
+
+	require.Contains(t, applyPrompt(finding), "+ login.example (kept for the agent's login)")
+}
+
+// TestApplyRefusesAnAgentLockTheProjectProfileOverrides: the project's shared
+// network.profile beats a per-slug agent setting, so the lock would not take
+// effect.
+func TestApplyRefusesAnAgentLockTheProjectProfileOverrides(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	withNetworkEnvUnset(t)
+	cp := configpaths.Get()
+	require.NoError(t, os.MkdirAll(cp.ProjectConfigDir(), 0o700))
+	require.NoError(t, os.WriteFile(filepath.Join(cp.ProjectConfigDir(), "config.yaml"),
+		[]byte("network:\n  profile: public\n"), 0o600))
+
+	result := applyCodexLock(t, cp)
+
+	require.Equal(t, OutcomeSkipped, result.Outcome)
+	require.Contains(t, result.Note, "network.profile is set by the project config")
+}
+
+// TestApplyRefusesAnAgentLockTheProjectSetsNested: agent settings resolve
+// layer by layer, so the project's nested agents.codex.network.profile wins
+// even when a lower layer spells the key dotted, which viper's merge would
+// let shadow it.
+func TestApplyRefusesAnAgentLockTheProjectSetsNested(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	withNetworkEnvUnset(t)
+	cp := configpaths.Get()
+	require.NoError(t, os.MkdirAll(cp.UserConfigDir(), 0o700))
+	require.NoError(t, os.WriteFile(filepath.Join(cp.UserConfigDir(), "config.yaml"),
+		[]byte("agents.codex.network.profile: public\n"), 0o600))
+	require.NoError(t, os.MkdirAll(cp.ProjectConfigDir(), 0o700))
+	require.NoError(t, os.WriteFile(filepath.Join(cp.ProjectConfigDir(), "config.yaml"),
+		[]byte("agents:\n  codex:\n    network:\n      profile: public\n"), 0o600))
+
+	result := applyCodexLock(t, cp)
+
+	require.Equal(t, OutcomeSkipped, result.Outcome)
+	require.Contains(t, result.Note, "agents.codex.network.profile is set by the project config")
+}
+
+// TestApplyRefusesAnAgentLockTheEnvironmentOverrides: an environment variable
+// that sets the shared profile beats the agent's setting.
+func TestApplyRefusesAnAgentLockTheEnvironmentOverrides(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	withNetworkEnvUnset(t)
+	t.Setenv(viperconfig.EnvVarNames("network.profile")[0], "public")
+	cp := configpaths.Get()
+
+	result := applyCodexLock(t, cp)
+
+	require.Equal(t, OutcomeSkipped, result.Outcome)
+	require.Contains(t, result.Note, "network.profile is set by the")
 }

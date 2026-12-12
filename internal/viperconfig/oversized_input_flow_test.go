@@ -18,7 +18,7 @@ func TestMergeDirRejectsOversizedConfig(t *testing.T) {
 	dir := t.TempDir()
 	testutil.WriteFile(t, dir, "config.yaml", "memory: 4G\n# "+strings.Repeat("x", configread.MaxBytes)+"\n")
 
-	err := mergeDir(viper.New(), dir)
+	_, err := mergeDir(viper.New(), dir)
 	if !errors.Is(err, configread.ErrTooLarge) {
 		t.Fatalf("mergeDir err = %v, want ErrTooLarge", err)
 	}

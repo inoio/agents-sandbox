@@ -222,6 +222,12 @@ func (f ConfigFacts) policyFindings() []Finding {
 	if finding, ok := f.provisionHostConfigFinding(); ok {
 		findings = append(findings, finding)
 	}
+	for _, agentName := range f.Config.NetworkAgents() {
+		profiles, egressAllow := f.Config.AgentNetworkOverride(agentName)
+		if finding, ok := agentPostureFinding(agentName, profiles, egressAllow); ok {
+			findings = append(findings, finding)
+		}
+	}
 	return findings
 }
 
@@ -272,6 +278,38 @@ func (f ConfigFacts) broadProfileFinding(policy network.Policy) (Finding, bool) 
 	}
 	//exhaustruct:ignore // EvidenceHash is stamped by ConfigFindings
 	return Finding{Evidence: evidence, Writes: []Write{write}, Kind: KindConfig}, true
+}
+
+// agentPostureFinding reports an agents.<agent>.network section that sets a
+// broad profile or a wildcard allow entry of its own. C3 and C4 write the
+// shared keys, which do not reach the agent's settings, so the section is
+// reported for the user to narrow; it is judged on its own values, since the
+// shared policy it is compared to may be the one C3 and C4 are narrowing.
+func agentPostureFinding(agentName string, profiles []network.Profile, egressAllow []string) (Finding, bool) {
+	var widenings []string
+	if profiles != nil && !slices.Equal(profiles, []network.Profile{network.ProfileNone}) {
+		widenings = append(widenings, "the profile "+profileList(profiles))
+	}
+	var wildcards []string
+	for _, entry := range egressAllow {
+		if slices.Contains(wildcardEgressEntries, entry) {
+			wildcards = append(wildcards, entry)
+		}
+	}
+	if len(wildcards) > 0 {
+		widenings = append(widenings, "the wildcard egress-allow entry "+strings.Join(sortedUnique(wildcards), ", "))
+	}
+	if len(widenings) == 0 {
+		return Finding{}, false
+	}
+	//exhaustruct:ignore // a config finding reports no denial and no count
+	evidence := Evidence{
+		Summary: "agents." + agentName + ".network gives " + agentName + " broad egress of its own: " +
+			strings.Join(widenings, "; ") + "; narrow that section to harden it",
+		Channel: evidenceChannelConfig,
+	}
+	//exhaustruct:ignore // a reported-only finding proposes no write
+	return Finding{Evidence: evidence, Kind: KindConfig}, true
 }
 
 // wildcardEgressFinding is C4: an egress-allow entry that admits every host is

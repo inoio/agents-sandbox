@@ -1,6 +1,7 @@
 package analyser
 
 import (
+	"errors"
 	"fmt"
 	"slices"
 	"strings"
@@ -22,17 +23,31 @@ func configuredConfig(paths configpaths.ConfigPaths, slug string) (*viperconfig.
 }
 
 // resolveAddedEntries turns an additive allow-list write into the list to
-// write: the allow list configured now plus the write's entries. A login host
-// is added only while the configured policy admits it (the lock's rule: no
-// deny entry covers it, and an allow entry covers it or the public profile is
-// selected), since another session may have saved a narrower policy after the
-// analysis; the returned note names a host left out for that reason.
+// write: the list its key holds now plus the write's entries. An agent's own
+// list (agents.<agent>.network.egress-allow) adds up across the layers, so the
+// write carries forward only the per-slug file's own entries and adds a host
+// only when no layer's shared or agent list already names it. A login
+// host is added only while the policy the agent's sandbox runs under admits it
+// (the lock's rule: no deny entry covers it, and an allow entry covers it or
+// the public profile is selected), since another session may have saved a
+// narrower policy after the analysis; the returned note names a host left out
+// for that reason.
 func resolveAddedEntries(write Write, opts ApplyOptions) (Write, string, error) {
-	config, err := configuredConfig(opts.Paths, opts.Slug)
-	if err != nil {
+	agentName, _, ownList := viperconfig.ParseAgentNetworkKey(write.ConfigKey)
+	config, configErr := configuredConfig(opts.Paths, opts.Slug)
+	var ownEntries []string
+	var ownErr error
+	if ownList {
+		ownEntries, ownErr = viperconfig.LayerAgentEgressAllow(opts.Paths.UserSlugConfigDir(opts.Slug), agentName)
+	}
+	if err := errors.Join(configErr, ownErr); err != nil {
 		return Write{}, "", err
 	}
-	current := config.Network.Effective()
+	current := config.NetworkFor(agentName).Effective()
+	listed := current.EgressAllow
+	if ownList {
+		listed = ownEntries
+	}
 	var added, keptLogins, notAdmitted []string
 	for _, host := range write.AddEntries {
 		isLogin := containsHost(write.LoginHosts, host)
@@ -43,9 +58,12 @@ func resolveAddedEntries(write Write, opts ApplyOptions) (Write, string, error) 
 		if isLogin {
 			keptLogins = append(keptLogins, host)
 		}
-		added = append(added, host)
+		if !slices.Contains(current.EgressAllow, host) {
+			added = append(added, host)
+		}
 	}
-	write.ConfigValue = sortedUnique(slices.Concat(current.EgressAllow, added))
+	write.ConfigValue = sortedUnique(slices.Concat(listed, added))
+	write.InheritedEntries = sortedUnique(withoutEntries(current.EgressAllow, listed))
 	write.LoginHosts = keptLogins
 	if len(notAdmitted) == 0 {
 		return write, "", nil
@@ -99,6 +117,17 @@ func notAdmittedNote(hosts []string) string {
 	}
 	return "The configured network policy does not admit the agent's login hosts " + listed +
 		", so they are not added; a sign-in renewal through them stays blocked."
+}
+
+// withoutEntries returns the entries of all that listed does not hold.
+func withoutEntries(all, listed []string) []string {
+	var rest []string
+	for _, entry := range all {
+		if !slices.Contains(listed, entry) {
+			rest = append(rest, entry)
+		}
+	}
+	return rest
 }
 
 // admitsLoginHost reports whether policy lets a login host through.

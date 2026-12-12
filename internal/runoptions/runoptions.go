@@ -366,12 +366,13 @@ func resolveNotifyConfig(cfg *viperconfig.Config, cmd *cobra.Command) (notify.Co
 
 // resolveNetwork resolves the egress policy: the --network flag wins over the
 // resolved config for the profile, --dns replaces the DNS servers, and --proxy
-// replaces the whole network.proxy block. The config-file-only lists
-// (egress-allow, egress-deny, tls-bypass) survive a --network override, since
-// the flag names only the profile.
+// replaces the whole network.proxy block. The run's agent gets its own
+// agents.<agent>.network settings (viperconfig.Config.NetworkFor). The
+// config-file-only lists (egress-allow, egress-deny, tls-bypass) survive a
+// --network override, since the flag names only the profile.
 func resolveNetwork(cfg *viperconfig.Config, cmd *cobra.Command, opts *options.RunOptions) error {
 	if cfg != nil {
-		opts.Network = cfg.Network.Effective()
+		opts.Network = cfg.NetworkFor(opts.Agent).Effective()
 	}
 	if raw, _ := cmd.Flags().GetStringSlice(FlagNetwork); len(raw) > 0 {
 		profiles, err := network.ParseProfiles(raw)

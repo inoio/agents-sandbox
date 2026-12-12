@@ -121,6 +121,10 @@ type Write struct {
 	// after another session saved a policy keeps that policy's entries and
 	// re-adds none that only the analysed policy had.
 	AddEntries []string
+	// InheritedEntries are the entries the sandbox already allows through
+	// other layers, which an agent's own allow-list write does not carry; the
+	// prompt shows them so it states everything that stays allowed.
+	InheritedEntries []string
 	// Reference marks a declarative step rendered for the binding's placeholder
 	// (Text is its default), nil otherwise.
 	Reference *Reference

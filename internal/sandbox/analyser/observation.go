@@ -12,6 +12,7 @@ import (
 	"github.com/inoio/agents-sandbox/internal/sandbox/channel"
 	"github.com/inoio/agents-sandbox/internal/sandbox/network"
 	"github.com/inoio/agents-sandbox/internal/sandbox/readback"
+	"github.com/inoio/agents-sandbox/internal/viperconfig"
 )
 
 // egressAllowKey is the config key of the network allow list the lock writes.
@@ -78,7 +79,7 @@ func (s SessionFacts) networkFindings() []Finding {
 	denied := deniedHosts(s.Observation.Destinations)
 	login := s.loginHosts(current, used, denied)
 	var findings []Finding
-	lock, proposesLock := networkFinding(current, s.Observation.Destinations, login.kept)
+	lock, proposesLock := networkFinding(current, s.Observation.Destinations, login.kept, s.Agent)
 	if proposesLock {
 		findings = append(findings, lock)
 	}
@@ -98,7 +99,13 @@ func (s SessionFacts) networkFindings() []Finding {
 // `none` policy already admits everything the session used — a finding whose
 // summary promised to lock egress would be a misleading no-op, and the spec's
 // denial reporting is S7's, not a finding's.
-func networkFinding(current network.Policy, destinations []channel.Destination, loginKept []string) (Finding, bool) {
+//
+// The lock is the session agent's own (agents.<agent>.network), so the
+// repository's other agents keep the shared policy; with no agent named it is
+// written to the shared network keys.
+func networkFinding(
+	current network.Policy, destinations []channel.Destination, loginKept []string, agentName string,
+) (Finding, bool) {
 	used := observedUsedHosts(destinations)
 	if len(used) == 0 {
 		return Finding{}, false
@@ -106,14 +113,14 @@ func networkFinding(current network.Policy, destinations []channel.Destination, 
 	allow := sortedUnique(slices.Concat(current.EgressAllow, used, loginKept))
 	if policyIsNarrowNone(current, allow) {
 		if hostnameRulesNeedInterception(current) {
-			return interceptionFinding(current, used), true
+			return interceptionFinding(current, used, agentName), true
 		}
 		return Finding{}, false
 	}
 
 	//exhaustruct:ignore // a network finding carries no credential header names
 	evidence := Evidence{
-		Summary:      "lock egress to the destinations this session used",
+		Summary:      "lock " + egressOf(agentName) + " to the destinations this session used",
 		Destinations: used,
 		Denied:       deniedHosts(destinations),
 		Count:        usedRequestCount(destinations),
@@ -127,7 +134,7 @@ func networkFinding(current network.Policy, destinations []channel.Destination, 
 		//exhaustruct:ignore // a config write names no secret and never removes
 		{
 			Scope:       ScopePerSlugUser,
-			ConfigKey:   egressAllowKey,
+			ConfigKey:   lockKey(agentName, "egress-allow"),
 			ConfigValue: allow,
 			LoginHosts:  loginKept,
 			AddEntries:  sortedUnique(slices.Concat(used, loginKept)),
@@ -136,13 +143,13 @@ func networkFinding(current network.Policy, destinations []channel.Destination, 
 		//exhaustruct:ignore // a config write names no secret and never removes
 		{
 			Scope:       ScopePerSlugUser,
-			ConfigKey:   "network.profile",
+			ConfigKey:   lockKey(agentName, "profile"),
 			ConfigValue: network.ProfileNone.String(),
-			Text:        "The lock is scoped to the per-slug user config, keyed by the repo slug, so it applies to every clone of the remote.",
+			Text:        lockScopeText(agentName),
 		},
 	}
 	if hostnameRulesNeedInterception(current) {
-		writes = append(writes, interceptionWrite())
+		writes = append(writes, interceptionWrite(agentName))
 	}
 	//exhaustruct:ignore // EvidenceHash is stamped by ObservationFindings
 	return Finding{Evidence: evidence, Writes: writes, Kind: KindObservation}, true
@@ -296,11 +303,11 @@ func egressEntriesCover(entries []string, host string) bool {
 }
 
 // interceptionWrite turns TLS interception on in the per-slug scope.
-func interceptionWrite() Write {
+func interceptionWrite(agentName string) Write {
 	//exhaustruct:ignore // a config write names no secret and never removes
 	return Write{
 		Scope:       ScopePerSlugUser,
-		ConfigKey:   "network.intercept-tls",
+		ConfigKey:   lockKey(agentName, "intercept-tls"),
 		ConfigValue: string(network.InterceptOn),
 		Text: "Under the strict-hostname mode a hostname rule admits only an intercepted connection, " +
 			"so this turns TLS interception on.",
@@ -312,20 +319,84 @@ func interceptionWrite() Write {
 // no longer forces interception, it blocks every host it allows. Its evidence
 // names the hosts but no per-session count, so a decline sticks (a user whose
 // secret already turns interception on declines it once).
-func interceptionFinding(current network.Policy, used []string) Finding {
-	write := interceptionWrite()
+func interceptionFinding(current network.Policy, used []string, agentName string) Finding {
+	write := interceptionWrite(agentName)
 	if bypassed := bypassedHosts(used, current.TLSBypass); len(bypassed) > 0 {
 		write.Text += " These hosts are in tls-bypass, so the strict-hostname mode keeps them denied: " +
 			strings.Join(bypassed, ", ") + "."
 	}
 	//exhaustruct:ignore // an interception finding carries no count, denials, or header names
 	evidence := Evidence{
-		Summary:      "turn on TLS interception so the none profile's hostname rules admit connections",
+		Summary: "turn on TLS interception" + forAgent(agentName) +
+			" so the none profile's hostname rules admit connections",
 		Destinations: used,
 		Channel:      evidenceChannelProxy,
 	}
 	//exhaustruct:ignore // EvidenceHash is stamped by ObservationFindings
 	return Finding{Evidence: evidence, Writes: []Write{write}, Kind: KindObservation}
+}
+
+// lockKey names the key a lock setting is written to: the agent's own
+// agents.<agent>.network setting, or the shared network key with no agent.
+func lockKey(agentName, setting string) string {
+	if agentName == "" {
+		return "network." + setting
+	}
+	return viperconfig.AgentNetworkKey(agentName, setting)
+}
+
+// egressOf names whose egress a lock narrows. The agent is part of the
+// summary, and so of the evidence hash, so declining one agent's lock does not
+// hide the same proposal for another agent.
+func egressOf(agentName string) string {
+	if agentName == "" {
+		return "egress"
+	}
+	return agentName + "'s egress"
+}
+
+// forAgent names the agent a network finding is for, if any.
+func forAgent(agentName string) string {
+	if agentName == "" {
+		return ""
+	}
+	return " for " + agentName
+}
+
+// sharedNetworkKey returns the shared network key an agent's
+// agents.<agent>.network setting stands in for, or key itself.
+func sharedNetworkKey(key string) string {
+	if _, shared, ok := viperconfig.ParseAgentNetworkKey(key); ok {
+		return shared
+	}
+	return key
+}
+
+// shadowingKeys returns the keys whose higher-layer value would keep a
+// per-slug write of key from taking effect: key itself, and for an agent's
+// setting the shared network key a higher layer or the environment sets over
+// it. An agent's egress-allow entries add up across the layers, so only the
+// shared list shadows them.
+func shadowingKeys(key string) []string {
+	switch shared := sharedNetworkKey(key); shared {
+	case key:
+		return []string{key}
+	case egressAllowKey:
+		return []string{shared}
+	default:
+		return []string{key, shared}
+	}
+}
+
+// lockScopeText states where the lock is written and whom it applies to.
+func lockScopeText(agentName string) string {
+	if agentName == "" {
+		return "The lock is scoped to the per-slug user config, keyed by the repo slug, " +
+			"so it applies to every clone of the remote."
+	}
+	return "The lock is scoped to " + agentName + " in the per-slug user config, keyed by the repo slug: " +
+		"it applies to " + agentName + " in every clone of the remote, and the repository's other agents " +
+		"keep their own policy."
 }
 
 // egressAllowText states when the lock takes effect and names the used hosts it

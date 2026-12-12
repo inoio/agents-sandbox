@@ -27,7 +27,7 @@ func narrowNone() network.Policy {
 func egressAllowWrite(t *testing.T, finding Finding) Write {
 	t.Helper()
 	for _, write := range finding.Writes {
-		if write.ConfigKey == "network.egress-allow" {
+		if sharedNetworkKey(write.ConfigKey) == "network.egress-allow" {
 			return write
 		}
 	}
@@ -197,7 +197,7 @@ func TestObservationNarrowPolicyWithoutInterceptionGetsAnInterceptionFinding(t *
 
 func TestInterceptionFindingNamesBypassedHosts(t *testing.T) {
 	finding := interceptionFinding(network.Policy{TLSBypass: []string{"*.pinned.example"}},
-		[]string{"api.pinned.example", "api.example"})
+		[]string{"api.pinned.example", "api.example"}, "")
 
 	require.Contains(t, finding.Writes[0].Text, "api.pinned.example")
 	require.Contains(t, finding.Writes[0].Text, "tls-bypass")
@@ -1528,7 +1528,7 @@ func TestObservationProjectOwnedKeyIsStillEmitted(t *testing.T) {
 func configWrite(t *testing.T, finding Finding, key string) Write {
 	t.Helper()
 	for _, write := range finding.Writes {
-		if write.ConfigKey == key {
+		if sharedNetworkKey(write.ConfigKey) == key {
 			return write
 		}
 	}
@@ -1673,9 +1673,62 @@ func TestSortedUniqueSortsDedupesAndReportsEmptyAsNil(t *testing.T) {
 func TestObservationNetworkLockWritesTheAllowListFirst(t *testing.T) {
 	destinations := []channel.Destination{{Host: "api.example", Protocol: "https", Success: true, Count: 1}}
 
-	finding, ok := networkFinding(network.Policy{}, destinations, nil)
+	finding, ok := networkFinding(network.Policy{}, destinations, nil, "")
 
 	require.True(t, ok)
 	require.Equal(t, egressAllowKey, finding.Writes[0].ConfigKey)
 	require.Equal(t, "network.profile", finding.Writes[1].ConfigKey)
+}
+
+// TestObservationNetworkLockIsDeclinedPerAgent: the lock is one agent's, so
+// its evidence (and the decline that records it) names the agent.
+func TestObservationNetworkLockIsDeclinedPerAgent(t *testing.T) {
+	destinations := []channel.Destination{{Host: "api.example", Protocol: "https", Success: true, Count: 1}}
+	codex, ok := networkFinding(network.Policy{}, destinations, nil, "codex")
+	require.True(t, ok)
+	pi, ok := networkFinding(network.Policy{}, destinations, nil, "pi")
+	require.True(t, ok)
+
+	require.Contains(t, codex.Evidence.Summary, "codex")
+	require.NotEqual(t, codex.Evidence.hash(), pi.Evidence.hash())
+
+	codexInterception := interceptionFinding(network.Policy{}, []string{"api.example"}, "codex")
+	piInterception := interceptionFinding(network.Policy{}, []string{"api.example"}, "pi")
+	require.NotEqual(t, codexInterception.Evidence.hash(), piInterception.Evidence.hash())
+}
+
+// TestObservationNetworkLockWithoutAnAgentUsesTheSharedKeys: a session with no
+// agent named locks the shared policy and says so.
+func TestObservationNetworkLockWithoutAnAgentUsesTheSharedKeys(t *testing.T) {
+	destinations := []channel.Destination{{Host: "api.example", Protocol: "https", Success: true, Count: 1}}
+
+	finding, ok := networkFinding(network.Policy{}, destinations, nil, "")
+
+	require.True(t, ok)
+	require.Equal(t, "lock egress to the destinations this session used", finding.Evidence.Summary)
+	profile := configWrite(t, finding, "network.profile")
+	require.Equal(t, "network.profile", profile.ConfigKey)
+	require.Equal(t, "The lock is scoped to the per-slug user config, keyed by the repo slug, "+
+		"so it applies to every clone of the remote.", profile.Text)
+	require.Equal(t, "turn on TLS interception so the none profile's hostname rules admit connections",
+		interceptionFinding(network.Policy{}, []string{"api.example"}, "").Evidence.Summary)
+
+	codex, ok := networkFinding(network.Policy{}, destinations, nil, "codex")
+	require.True(t, ok)
+	require.Equal(t, "lock codex's egress to the destinations this session used", codex.Evidence.Summary)
+	require.Contains(
+		t,
+		configWrite(t, codex, "network.profile").Text,
+		"the repository's other agents keep their own policy",
+	)
+	require.Equal(t, "turn on TLS interception for codex so the none profile's hostname rules admit connections",
+		interceptionFinding(network.Policy{}, []string{"api.example"}, "codex").Evidence.Summary)
+}
+
+func TestShadowingKeys(t *testing.T) {
+	require.Equal(t, []string{"agents.codex.network.profile", "network.profile"},
+		shadowingKeys("agents.codex.network.profile"))
+	require.Equal(t, []string{"network.egress-allow"},
+		shadowingKeys("agents.codex.network.egress-allow"))
+	require.Equal(t, []string{"network.profile"}, shadowingKeys("network.profile"))
 }

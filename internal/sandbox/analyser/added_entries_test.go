@@ -4,6 +4,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/require"
@@ -13,6 +14,7 @@ import (
 	"github.com/inoio/agents-sandbox/internal/sandbox/network"
 	"github.com/inoio/agents-sandbox/internal/sandbox/options"
 	"github.com/inoio/agents-sandbox/internal/termio"
+	"github.com/inoio/agents-sandbox/internal/viperconfig"
 )
 
 // analysedLockFinding is the egress lock a session analysed under a public
@@ -80,9 +82,15 @@ func applyAnalysedLock(t *testing.T, cp configpaths.ConfigPaths) ApplyResult {
 
 func slugPolicy(t *testing.T, cp configpaths.ConfigPaths) network.Policy {
 	t.Helper()
+	return agentPolicy(t, cp, "")
+}
+
+// agentPolicy is the policy agentName's sandbox runs under.
+func agentPolicy(t *testing.T, cp configpaths.ConfigPaths, agentName string) network.Policy {
+	t.Helper()
 	config, err := configuredConfig(cp, testSlug)
 	require.NoError(t, err)
-	return config.Network.Effective()
+	return config.NetworkFor(agentName).Effective()
 }
 
 // TestConfiguredConfigReadsTheConfigFiles pins the reader the additive write
@@ -284,4 +292,128 @@ func TestNotAdmittedNoteAgreesInNumber(t *testing.T) {
 	require.Equal(t, "The configured network policy does not admit the agent's login hosts a.example, b.example, "+
 		"so they are not added; a sign-in renewal through them stays blocked.",
 		notAdmittedNote([]string{"a.example", "b.example"}))
+}
+
+// codexLockFinding is analysedLockFinding as the lock codex's session proposes:
+// written to codex's own agents.codex.network settings.
+func codexLockFinding() Finding {
+	finding := analysedLockFinding()
+	finding.Writes = slices.Clone(finding.Writes)
+	finding.Writes[0].ConfigKey = "agents.codex.network.profile"
+	finding.Writes[1].ConfigKey = "agents.codex.network.egress-allow"
+	return finding
+}
+
+func applyCodexLock(t *testing.T, cp configpaths.ConfigPaths) ApplyResult {
+	t.Helper()
+	ui, _ := interactiveUI()
+	results := Apply([]Finding{codexLockFinding()}, ApplyOptions{
+		Paths: cp, Slug: testSlug, UI: ui, Mode: options.ModeRun,
+	})
+	require.Len(t, results, 1)
+	return results[0]
+}
+
+// TestApplyLocksOnlyTheSessionsAgent is #1135: codex's lock applies to codex's
+// sandbox, and the repository's other agents keep the shared policy.
+func TestApplyLocksOnlyTheSessionsAgent(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	withNetworkEnvUnset(t)
+	cp := configpaths.Get()
+	writeSlugConfig(t, cp, "network:\n  egress-allow: [old.example]\n")
+
+	result := applyCodexLock(t, cp)
+
+	require.Equal(t, OutcomeApplied, result.Outcome, result.Err)
+	codex := agentPolicy(t, cp, "codex")
+	require.Equal(t, []network.Profile{network.ProfileNone}, codex.Profiles)
+	require.ElementsMatch(t, []string{"old.example", "login.example", "used.example"}, codex.EgressAllow)
+	pi := agentPolicy(t, cp, "pi")
+	require.NotContains(t, pi.Profiles, network.ProfileNone, "another agent keeps the shared policy")
+	require.Equal(t, []string{"old.example"}, pi.EgressAllow)
+}
+
+// TestApplyAddsToTheAgentsOwnList: a newer codex lock is kept, and an entry
+// the shared list already names is not repeated in codex's own list.
+func TestApplyAddsToTheAgentsOwnList(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	withNetworkEnvUnset(t)
+	cp := configpaths.Get()
+	path := writeSlugConfig(t, cp, "network:\n  egress-allow: [used.example]\n"+
+		"agents:\n  codex:\n    network:\n      profile: none\n      egress-allow: [b.example]\n")
+
+	result := applyCodexLock(t, cp)
+
+	require.Equal(t, OutcomeApplied, result.Outcome, result.Err)
+	codexList, err := viperconfig.LayerAgentEgressAllow(cp.UserSlugConfigDir(testSlug), "codex")
+	require.NoError(t, err)
+	require.Equal(t, []string{"b.example"}, codexList, readFile(t, path))
+	require.Contains(t, result.Note, "login.example", "codex's newer lock does not admit the login host")
+}
+
+// TestApplyCarriesForwardOnlyThePerSlugAgentList: an agent's list adds up
+// across layers, so the generic user config's entries stay there, where
+// removing one still takes effect.
+func TestApplyCarriesForwardOnlyThePerSlugAgentList(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	withNetworkEnvUnset(t)
+	cp := configpaths.Get()
+	require.NoError(t, os.MkdirAll(cp.UserConfigDir(), 0o700))
+	require.NoError(t, os.WriteFile(filepath.Join(cp.UserConfigDir(), "config.yaml"),
+		[]byte("agents:\n  codex:\n    network:\n      egress-allow: [generic.example, used.example]\n"), 0o600))
+
+	result := applyCodexLock(t, cp)
+
+	require.Equal(t, OutcomeApplied, result.Outcome, result.Err)
+	codexList, err := viperconfig.LayerAgentEgressAllow(cp.UserSlugConfigDir(testSlug), "codex")
+	require.NoError(t, err)
+	require.Equal(t, []string{"login.example"}, codexList,
+		"neither the generic entry nor a host it already allows is copied")
+}
+
+// TestApplyAddsTheHostsAfterOneTheAgentAlreadyAllows: a host the shared list
+// already names is skipped, and the hosts after it are still added.
+func TestApplyAddsTheHostsAfterOneTheAgentAlreadyAllows(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	withNetworkEnvUnset(t)
+	cp := configpaths.Get()
+	writeSlugConfig(t, cp, "network:\n  egress-allow: [login.example]\n")
+
+	result := applyCodexLock(t, cp)
+
+	require.Equal(t, OutcomeApplied, result.Outcome, result.Err)
+	codexList, err := viperconfig.LayerAgentEgressAllow(cp.UserSlugConfigDir(testSlug), "codex")
+	require.NoError(t, err)
+	require.Equal(t, []string{"used.example"}, codexList)
+}
+
+// TestApplyPromptShowsTheEntriesAnAgentInherits: codex's own list does not
+// carry the shared entries, but the prompt names them as still allowed, and
+// the written list holds only codex's own. The generic config's codex list
+// repeats the shared entry, which the prompt still names once.
+func TestApplyPromptShowsTheEntriesAnAgentInherits(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	withNetworkEnvUnset(t)
+	cp := configpaths.Get()
+	writeSlugConfig(t, cp, "network:\n  egress-allow: ['*']\n")
+	require.NoError(t, os.MkdirAll(cp.UserConfigDir(), 0o700))
+	require.NoError(t, os.WriteFile(filepath.Join(cp.UserConfigDir(), "config.yaml"),
+		[]byte("agents:\n  codex:\n    network:\n      egress-allow: ['*']\n"), 0o600))
+	ui, _ := interactiveUI()
+	var prompt string
+	ui.SelectFn = func(question string, _ []termio.Choice, _ string) (string, error) {
+		prompt = question
+		return applyFindingKey, nil
+	}
+
+	results := Apply(
+		[]Finding{codexLockFinding()},
+		ApplyOptions{Paths: cp, Slug: testSlug, UI: ui, Mode: options.ModeRun},
+	)
+
+	require.Equal(t, 1, strings.Count(prompt, "= * (already allowed)"), "an entry two layers allow is named once")
+	require.Equal(t, OutcomeApplied, results[0].Outcome, results[0].Err)
+	codexList, err := viperconfig.LayerAgentEgressAllow(cp.UserSlugConfigDir(testSlug), "codex")
+	require.NoError(t, err)
+	require.Equal(t, []string{"login.example", "used.example"}, codexList)
 }
