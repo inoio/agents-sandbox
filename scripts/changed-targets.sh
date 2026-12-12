@@ -137,6 +137,7 @@ if [[ -z "$selected" ]]; then
       scripts/check.sh|test/scripts/check_test.go) add_targets check-test; known=1 ;;
       scripts/cleanup-merged-branches.sh|test/scripts/cleanup_merged_branches_test.go) add_targets cleanup-branches-test; known=1 ;;
       scripts/surface-sweep.sh|test/scripts/surface_sweep_test.go) add_targets surface-sweep-test; known=1 ;;
+      scripts/journeys-summary.sh|test/scripts/journeys_summary_test.go) add_targets journeys-summary-test; known=1 ;;
       scripts/hermetic-envelope.sh|test/scripts/envelope_test.go) add_targets envelope-test; known=1 ;;
       scripts/upstream-drift.sh|test/scripts/upstream_drift_test.go) add_targets upstream-drift-test; known=1 ;;
       scripts/rebase-status.sh|test/scripts/rebase_status_test.go) add_targets rebase-status-test; known=1 ;;
