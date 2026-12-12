@@ -231,9 +231,12 @@ func referenceName(value string) (ReferenceForm, string, bool) {
 
 // spellingConflictDetector is a policy's own v1/v2 ambiguity scan. The pairs are
 // only ambiguous where the policy allows both spellings, so the policy decides
-// which structural parents to inspect.
+// which structural parents to inspect. SpellingHolders names the decoded paths
+// of the conflicting pair a document actually holds, v2 first, so a unit pass
+// can attribute the conflict to the member that holds one of them.
 type spellingConflictDetector interface {
 	SpellingConflict(document *configdecode.TransferDocument) bool
+	SpellingHolders(document *configdecode.TransferDocument) [][]string
 }
 
 // SpellingUnitDocument is one merged-unit member's parsed document and its
@@ -245,34 +248,62 @@ type SpellingUnitDocument struct {
 
 // SpellingConflictAcross merges a unit's documents the way the harness reads
 // them and reports whether the merged unit holds both spellings of one policy
-// pair at a structural parent. It returns the path of the last member merged,
-// the natural owner of the conflicting member, and whether a conflict was
-// found. A policy without a structural scan has no cross-file conflicts.
+// pair at a structural parent. It returns the path of the member that holds one
+// of the conflicting spellings — the last merged member holding the v2 spelling
+// when one does — and whether a conflict was found; a member that holds neither
+// spelling is never named. A policy without a structural scan has no cross-file
+// conflicts.
 func SpellingConflictAcross(policy TransferPolicy, documents []SpellingUnitDocument) (string, bool) {
 	detector, ok := policy.(spellingConflictDetector)
 	if !ok {
 		return "", false
 	}
-	merged, lastPath := mergeUnitDocuments(documents)
+	merged := mergeUnitDocuments(documents)
 	if merged == nil || !detector.SpellingConflict(merged) {
 		return "", false
 	}
-	return lastPath, true
+	for _, held := range detector.SpellingHolders(merged) {
+		if path, found := lastDocumentHolding(documents, held); found {
+			return path, true
+		}
+	}
+	return "", false
+}
+
+// lastDocumentHolding returns the path of the last document that holds the
+// decoded path held.
+func lastDocumentHolding(documents []SpellingUnitDocument, held []string) (string, bool) {
+	path, found := "", false
+	for _, document := range documents {
+		if document.Document == nil || !transferPathExists(document.Document.Root, held) {
+			continue
+		}
+		path, found = document.Path, true
+	}
+	return path, found
+}
+
+// transferPathExists reports whether node holds the dotted decoded path.
+func transferPathExists(node *configdecode.TransferValue, held []string) bool {
+	current := node
+	for _, segment := range held {
+		current = transferMemberValue(current, segment)
+		if current == nil {
+			return false
+		}
+	}
+	return current != nil
 }
 
 // mergeUnitDocuments folds the members into one document, unioning objects and
 // letting a later member replace a non-object value. Member order is not
 // significant to the structural scan.
-func mergeUnitDocuments(
-	documents []SpellingUnitDocument,
-) (*configdecode.TransferDocument, string) {
+func mergeUnitDocuments(documents []SpellingUnitDocument) *configdecode.TransferDocument {
 	var merged *configdecode.TransferDocument
-	lastPath := ""
 	for _, document := range documents {
 		if document.Document == nil || document.Document.Root == nil {
 			continue
 		}
-		lastPath = document.Path
 		if merged == nil {
 			merged = &configdecode.TransferDocument{
 				Format: document.Document.Format,
@@ -282,7 +313,7 @@ func mergeUnitDocuments(
 		}
 		mergeTransferObject(merged.Root, document.Document.Root)
 	}
-	return merged, lastPath
+	return merged
 }
 
 // mergeTransferObject adds source's members to target, recursing into an object
@@ -301,6 +332,9 @@ func mergeTransferObject(target, source *configdecode.TransferValue) {
 			continue
 		}
 		if existing != nil {
+			if sourceMember.Value == nil {
+				continue
+			}
 			*existing = *copyTransferValue(sourceMember.Value)
 			continue
 		}

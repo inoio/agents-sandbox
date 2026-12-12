@@ -313,21 +313,19 @@ func TestSeedOffersNothingWhenAFixedSiblingRefusesTheUnit(t *testing.T) {
 }
 
 // TestSeedOffersNothingWhenAMemberCouldNotBeRead pins the read-failure gate: an
-// unreadable unit member suppresses the offer even when a sibling is declarable.
+// unreadable unit member suppresses the offer even when a sibling is declarable
+// and no other member blocks it.
 func TestSeedOffersNothingWhenAMemberCouldNotBeRead(t *testing.T) {
 	configpathstest.WithMockConfigPaths(t)
 	paths := configpaths.Get()
 	hostHome := t.TempDir()
-	writeHostFile(t, hostHome, ".config/opencode/config.json",
-		`{"permissions":[{"action":"bash","resource":"*","effect":"allow"}]}`)
 	writeHostFile(t, hostHome, opencode2HostConfigPath, `{"mcp":{"srv":{}}}`)
+	writeHostFile(t, hostHome, secondOpencode2ConfigPath, `{"mcp":{"other":{}}}`)
+	require.NoError(t, os.Chmod(filepath.Join(hostHome, secondOpencode2ConfigPath), 0o000))
 	offered := false
 
 	_, err := SeedFromHost(
-		opencode2SeedFacts(
-			hostHome, ".config/opencode/config.json", opencode2HostConfigPath,
-			".config/opencode/opencode.json",
-		),
+		opencode2SeedFacts(hostHome, opencode2HostConfigPath, secondOpencode2ConfigPath),
 		paths,
 		hostHome,
 		SeedOptions{Declare: func(DeclareOffer) ([]string, bool) {
@@ -338,35 +336,64 @@ func TestSeedOffersNothingWhenAMemberCouldNotBeRead(t *testing.T) {
 
 	require.Error(t, err)
 	require.False(t, offered, "a member that could not be read suppresses the offer")
+	require.Empty(t, learnpatterns.Load(paths, "widget-abc", "opencode2").Patterns)
 }
 
-// TestSeedOffersEachDeclarableMember pins per-file offering: two seed members
-// whose refusals are all unsupported paths are each offered and declared.
-func TestSeedOffersEachDeclarableMember(t *testing.T) {
+// TestSeedOffersASharedPathOnce pins the per-round recompute: two declarable
+// members sharing one decoded path offer it once, because the first acceptance
+// appends the pattern that covers the second member's copy. The second member's
+// deeper child is its own entry and still offered.
+func TestSeedOffersASharedPathOnce(t *testing.T) {
 	configpathstest.WithMockConfigPaths(t)
 	paths := configpaths.Get()
 	hostHome := t.TempDir()
-	writeHostFile(t, hostHome, secondOpencode2ConfigPath, `{"mcp":{"first":{}}}`)
-	writeHostFile(t, hostHome, opencode2HostConfigPath, `{"mcp":{"second":{}}}`)
-	var hostPaths []string
+	writeHostFile(t, hostHome, secondOpencode2ConfigPath, `{"mcp":{"srv":{}}}`)
+	writeHostFile(t, hostHome, opencode2HostConfigPath, `{"mcp":{"srv":{"enabled":true}}}`)
+	var offered [][2]string
 
 	result, err := SeedFromHost(
 		opencode2SeedFacts(hostHome, secondOpencode2ConfigPath, opencode2HostConfigPath),
 		paths,
 		hostHome,
 		SeedOptions{Declare: func(offer DeclareOffer) ([]string, bool) {
-			hostPaths = append(hostPaths, offer.HostPath)
+			offered = append(offered, [2]string{filepath.Base(offer.HostPath), strings.Join(offer.Paths[0], ".")})
 			return []string{"0"}, true
 		}},
 	)
 
 	require.NoError(t, err)
-	require.Len(t, hostPaths, 2, "one offer per declarable member")
+	require.Equal(t, [][2]string{
+		{"opencode.json", "mcp.<key 1>"},
+		{"opencode.jsonc", "mcp.<key 1>.<key 2>"},
+	}, offered, "the shared mcp entry is offered once; the deeper child is its own entry")
 	require.Len(t, learnpatterns.Load(paths, "widget-abc", "opencode2").Patterns, 2)
-	slugDir := paths.UserSlugConfigDir("widget-abc")
-	require.FileExists(t, filepath.Join(slugDir, "opencode2", "opencode.json"))
-	require.FileExists(t, filepath.Join(slugDir, "opencode2", "opencode.jsonc"))
 	require.Contains(t, strings.Join(result.Diagnostics, "\n"), "user-approved path")
+}
+
+// TestSeedDoesNotOfferAMemberAdmissionRefuses pins the admission gate: a
+// member whose credential another unit member claims differently is never
+// installable, so the offer never runs and no pattern is appended for it.
+func TestSeedDoesNotOfferAMemberAdmissionRefuses(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	paths := configpaths.Get()
+	hostHome := t.TempDir()
+	writeHostFile(t, hostHome, secondOpencode2ConfigPath, `{"mcp":{"srv":{}},`+opencode2ProviderConfig[1:])
+	writeHostFile(t, hostHome, opencode2HostConfigPath, `{"mcp":{"srv":{}},`+opencode2ProviderWithKey("sk-other")[1:])
+	offered := false
+
+	_, err := SeedFromHost(
+		opencode2SeedFacts(hostHome, secondOpencode2ConfigPath, opencode2HostConfigPath),
+		paths,
+		hostHome,
+		SeedOptions{Declare: func(DeclareOffer) ([]string, bool) {
+			offered = true
+			return []string{"0"}, true
+		}},
+	)
+
+	require.Error(t, err)
+	require.False(t, offered, "a member admission would refuse is never offered")
+	require.Empty(t, learnpatterns.Load(paths, "widget-abc", "opencode2").Patterns)
 }
 
 // TestRefusedUnitLeavesAnOlderManagedCopyByteUnchanged pins that a refused unit
@@ -500,7 +527,9 @@ func TestSeedRefusesANormalizationAmbiguousOffer(t *testing.T) {
 
 	result, err := SeedFromHost(opencode2SeedFacts(hostHome, opencode2HostConfigPath), paths, hostHome,
 		SeedOptions{Declare: func(got DeclareOffer) ([]string, bool) {
-			offer = got
+			if len(offer.Paths) == 0 {
+				offer = got
+			}
 			return []string{"0", "1", "2"}, true
 		}})
 

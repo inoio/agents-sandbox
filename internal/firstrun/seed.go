@@ -166,6 +166,7 @@ func SeedFromHost(
 		declare:         opts.Declare,
 		declaredEnvVars: declaredEnvVars,
 		allCredentials:  hostCredentialSet(candidates.unit()),
+		declined:        nil,
 		conflicted:      nil,
 	}
 
@@ -218,19 +219,37 @@ func (run *seedRun) applyUnit(
 	// The unit's refusal state is known before the offer runs: a read failure,
 	// a cross-file spelling conflict, an inspect-only member's blocking refusal,
 	// or a seed member with a non-declarable refusal all suppress it. Only the
-	// members whose every refusal is an unsupported path are offered, one at a
-	// time, and each acceptance re-walks that member.
+	// members whose every refusal is an unsupported path and whose admission
+	// would hold are offered, one at a time, and each acceptance re-walks that
+	// member. The declarable set is recomputed after every acceptance, so a
+	// member an appended pattern already covers is not offered again and each
+	// re-walk sees the patterns appended so far.
 	if declare != nil {
-		for _, offerIndex := range run.declarableIndexes(candidates, prepared, readFailed) {
-			offer := buildDeclareOffer(run.agentName, prepared[offerIndex])
-			var offerDiagnostics []string
-			prepared[offerIndex], offerDiagnostics = run.applyDeclareOffer(offer, prepared[offerIndex])
-			diagnostics = append(diagnostics, offerDiagnostics...)
-		}
+		diagnostics = append(diagnostics, run.runDeclareOffers(candidates, prepared, readFailed)...)
 	}
 
 	refusals := run.unitRefusals(candidates, prepared)
 	return prepared, inspectedOnly, refusals, diagnostics, readFailed || len(refusals) > 0
+}
+
+// runDeclareOffers runs the point-of-refusal offer until no member is
+// declarable, recomputing the set after every acceptance so a member an earlier
+// pattern already covers is not offered again and each re-walk sees the
+// patterns appended so far. It returns the offer diagnostics.
+func (run *seedRun) runDeclareOffers(
+	candidates seedCandidateSet, prepared []preparedFile, readFailed bool,
+) []string {
+	var diagnostics []string
+	for {
+		offerIndex, found := run.nextDeclarable(candidates, prepared, readFailed)
+		if !found {
+			return diagnostics
+		}
+		offer := run.buildDeclareOffer(prepared[offerIndex])
+		rewalked, offerDiagnostics := run.applyDeclareOffer(offer, prepared[offerIndex])
+		prepared[offerIndex] = rewalked
+		diagnostics = append(diagnostics, offerDiagnostics...)
+	}
 }
 
 // installAdmitted writes every admitted member and returns the migrated secret
@@ -476,33 +495,56 @@ func hasAmbiguousRefusal(refusals []readback.TransferRefusal) bool {
 	})
 }
 
-// declarableIndexes returns every seed-set member the offer may run for. It is
-// empty when a member could not be read, the unit's documents already conflict
+// nextDeclarable returns the position of the member the offer may run for now.
+// It takes the first seed-set member that still holds an unsupported-path
+// refusal the patterns accepted so far do not cover and whose admission would
+// hold, so the caller recomputes it after every acceptance. It reports no
+// member when one could not be read, the unit's documents already conflict
 // across files, an inspect-only member holds a blocking refusal, or any seed
 // member holds a refusal other than an unsupported path.
-func (run seedRun) declarableIndexes(
+func (run seedRun) nextDeclarable(
 	candidates seedCandidateSet, prepared []preparedFile, readFailed bool,
-) []int {
-	if readFailed || run.splitSpellingRefusal(candidates, prepared) != nil {
-		return nil
+) (int, bool) {
+	if readFailed || run.splitSpellingRefusal(candidates, prepared) != nil || run.inspectMemberBlocks(prepared) {
+		return 0, false
 	}
-	var indexes []int
 	for position, file := range prepared {
 		if file.isInspectMember() {
-			if len(blockingRefusals(file.result.Refusals)) > 0 {
-				return nil
-			}
 			continue
 		}
 		if len(file.result.Refusals) == 0 {
 			continue
 		}
 		if !allUnsupportedPath(file.result.Refusals) {
-			return nil
+			return 0, false
 		}
-		indexes = append(indexes, position)
+		// The member is re-walked with every pattern accepted so far and an
+		// admission dry run decides it, so a unit admission would refuse leaves
+		// its pattern unwritten: the config it authorizes would never install.
+		rewalked, err := run.prepareHostFile(file.seedCandidate, false, run.patterns)
+		if err == nil {
+			prepared[position] = rewalked
+		}
+		offer := run.buildDeclareOffer(prepared[position])
+		if len(offer.Paths) == 0 {
+			continue
+		}
+		declared := prepared[position]
+		declared.result.Refusals = nil
+		if _, err := run.admissionOf(declared); err != nil {
+			continue
+		}
+		return position, true
 	}
-	return indexes
+	return 0, false
+}
+
+// inspectMemberBlocks reports an inspect-only member whose fixed group or other
+// blocking refusal refuses the whole unit: no member may be offered then.
+func (run seedRun) inspectMemberBlocks(prepared []preparedFile) bool {
+	return slices.ContainsFunc(prepared, func(file preparedFile) bool {
+		return file.isInspectMember() && len(blockingRefusals(file.result.Refusals)) > 0
+	})
 }
 
 func allUnsupportedPath(refusals []readback.TransferRefusal) bool {
@@ -514,31 +556,56 @@ func allUnsupportedPath(refusals []readback.TransferRefusal) bool {
 }
 
 // buildDeclareOffer turns a declarable member's refusals into the display paths
-// and decoded key paths the offer needs.
-func buildDeclareOffer(agentName string, file preparedFile) DeclareOffer {
+// and decoded key paths the offer needs. An entry already authorized — by a
+// pattern accepted earlier, or by an answer this run already recorded — is left
+// out, so the member converges and a path is offered once.
+func (run seedRun) buildDeclareOffer(file preparedFile) DeclareOffer {
 	offer := DeclareOffer{
-		Agent:    agentName,
+		Agent:    run.agentName,
 		HostPath: file.hostPath,
 		Paths:    make([][]string, 0, len(file.result.Refusals)),
 		decoded:  make([][]string, 0, len(file.result.Refusals)),
 	}
 	for _, refusal := range file.result.Refusals {
+		if refusal.Path != nil {
+			if pathCoveredByPatterns(run.patterns, refusal.Path) ||
+				slices.Contains(run.declined, answerKey(file.hostPath, refusal.Path)) {
+				continue
+			}
+		}
 		offer.Paths = append(offer.Paths, append([]string(nil), refusal.Location...))
 		offer.decoded = append(offer.decoded, append([]string(nil), refusal.Path...))
 	}
 	return offer
 }
 
+// answerKey names one offered entry: the member it belongs to and its decoded
+// path.
+func answerKey(hostPath string, path []string) string {
+	return hostPath + "\x00" + strings.Join(path, "\x00")
+}
+
+// pathCoveredByPatterns reports whether any pattern admits path, matching the
+// path the way the user tier does: each element contributes its own normalized
+// segments.
+func pathCoveredByPatterns(patterns []keypattern.Pattern, path []string) bool {
+	return slices.ContainsFunc(patterns, func(pattern keypattern.Pattern) bool {
+		return pattern.Match(path)
+	})
+}
+
 // applyDeclareOffer runs the offer, appends every accepted and representable
 // pattern to the per-slug user scope, and re-prepares the member once with the
 // appended patterns. It returns the member unchanged, not re-prepared, when
 // nothing is accepted or the append is refused, so the path stays refused
-// rather than the run installing unreviewed content.
-func (run seedRun) applyDeclareOffer(
+// rather than the run installing unreviewed content. Every answered entry is
+// recorded, so the offer loop does not raise it again this run.
+func (run *seedRun) applyDeclareOffer(
 	offer DeclareOffer, file preparedFile,
 ) (preparedFile, []string) {
 	raw, accepted := run.declare(offer)
 	if !accepted {
+		run.recordAnswers(offer)
 		return file, nil
 	}
 	var appended []string
@@ -550,6 +617,7 @@ func (run seedRun) applyDeclareOffer(
 				"%s: ignored a path selection that is not in the offer", offer.HostPath))
 			continue
 		}
+		run.declined = append(run.declined, answerKey(offer.HostPath, offer.decoded[index]))
 		pattern, ok := offer.Pattern(index)
 		if !ok {
 			diagnostics = append(diagnostics, fmt.Sprintf(
@@ -576,11 +644,20 @@ func (run seedRun) applyDeclareOffer(
 			patterns = append(patterns, compiled)
 		}
 	}
+	run.patterns = patterns
 	reprepared, err := run.prepareHostFile(file.seedCandidate, false, patterns)
 	if err != nil {
 		return file, diagnostics
 	}
 	return reprepared, diagnostics
+}
+
+// recordAnswers marks every entry of a declined offer as answered, so the offer
+// loop does not raise the same entry again this run.
+func (run *seedRun) recordAnswers(offer DeclareOffer) {
+	for _, path := range offer.decoded {
+		run.declined = append(run.declined, answerKey(offer.HostPath, path))
+	}
 }
 
 // revision returns the reviewed policy revision, or "" without a policy.
@@ -638,13 +715,16 @@ func conflictedSeedEnvVars(prepared []preparedFile) map[string]bool {
 // writes, the tier it walks with, and the bindings the other candidates and the
 // user's state impose.
 type seedRun struct {
-	agentName       string
-	policy          readback.TransferPolicy
-	paths           configpaths.ConfigPaths
-	slug            string
-	scopeDir        string
-	targetDir       string
-	patterns        []keypattern.Pattern
+	agentName string
+	policy    readback.TransferPolicy
+	paths     configpaths.ConfigPaths
+	slug      string
+	scopeDir  string
+	targetDir string
+	patterns  []keypattern.Pattern
+	// declined holds the answer keys of the entries the user answered this run,
+	// so the offer loop does not raise the same entry twice.
+	declined        []string
 	declare         func(DeclareOffer) ([]string, bool)
 	declaredEnvVars map[string][]string
 	allCredentials  []readback.Credential
@@ -758,20 +838,30 @@ type admittedFile struct {
 // credentials, so a pre-existing reference needs its declaration like an
 // introduced one.
 func (run seedRun) admit(prepared []preparedFile) ([]admittedFile, []string) {
-	var admitted []admittedFile
+	var admittable []admittedFile
 	var refused []string
 	for _, file := range prepared {
 		if file.isInspectMember() {
 			continue
 		}
-		newBindings, err := run.bindings(file.result)
+		admitted, err := run.admissionOf(file)
 		if err != nil {
 			refused = append(refused, file.hostPath+" ("+err.Error()+")")
 			continue
 		}
-		admitted = append(admitted, admittedFile{preparedFile: file, newBindings: newBindings})
+		admittable = append(admittable, admitted)
 	}
-	return admitted, refused
+	return admittable, refused
+}
+
+// admissionOf decides one seed-set member's bindings without writing anything,
+// so the offer can suppress itself when admission would refuse the member.
+func (run seedRun) admissionOf(file preparedFile) (admittedFile, error) {
+	newBindings, err := run.bindings(file.result)
+	if err != nil {
+		return admittedFile{}, err
+	}
+	return admittedFile{preparedFile: file, newBindings: newBindings}, nil
 }
 
 // managedCopy is the path of candidate's managed copy.

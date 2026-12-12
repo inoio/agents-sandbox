@@ -595,3 +595,64 @@ func TestTransferExemptsAStaticCredentialValueFromTheShapeRules(t *testing.T) {
 		require.Equal(t, []TransferRefusalReason{ReasonExcludedPath}, transferTestReasons(result.Refusals))
 	})
 }
+
+// spellingUnitDocument parses content as one merged-unit member for the
+// cross-file spelling scan.
+func spellingUnitDocument(t *testing.T, path, content string) SpellingUnitDocument {
+	t.Helper()
+	format, ok := configdecode.FormatFor(path)
+	require.True(t, ok)
+	document, err := configdecode.ParseTransfer(format, []byte(content), MaxHashedBytes)
+	require.NoError(t, err)
+	return SpellingUnitDocument{Path: path, Document: document}
+}
+
+// TestSpellingConflictAcrossNamesTheHolder pins the attribution: the conflict
+// is reported against the member holding one of the conflicting spellings, not
+// against a later merged member that holds neither.
+func TestSpellingConflictAcrossNamesTheHolder(t *testing.T) {
+	policy := opencode2TransferPolicy()
+	documents := []SpellingUnitDocument{
+		spellingUnitDocument(t, "opencode.json", `{"permission":{"bash":"allow"}}`),
+		spellingUnitDocument(t, "opencode.jsonc", `{"permissions":[]}`),
+		spellingUnitDocument(t, "config.json", `{"$schema":"https://opencode.ai/config.json"}`),
+	}
+
+	path, conflicting := SpellingConflictAcross(policy, documents)
+
+	require.True(t, conflicting)
+	require.Equal(t, "opencode.jsonc", path, "the v2 holder, not the benign last member")
+}
+
+// TestSpellingConflictAcrossPrefersTheV2Holder pins the preference: when a
+// benign member merges last, the v2 spelling's member names the conflict even
+// when the v1 spelling's member merges after it.
+func TestSpellingConflictAcrossPrefersTheV2Holder(t *testing.T) {
+	policy := opencode2TransferPolicy()
+	documents := []SpellingUnitDocument{
+		spellingUnitDocument(t, "opencode.jsonc", `{"agent":{"build":{"permissions":[]}}}`),
+		spellingUnitDocument(t, "opencode.json", `{"agent":{"build":{"permission":{"bash":"allow"}}}}`),
+		spellingUnitDocument(t, "config.json", `{"$schema":"https://opencode.ai/config.json"}`),
+	}
+
+	path, conflicting := SpellingConflictAcross(policy, documents)
+
+	require.True(t, conflicting)
+	require.Equal(t, "opencode.jsonc", path)
+}
+
+// TestSpellingConflictAcrossReportsNoConflictOfOneSpelling pins that one
+// spelling across members is one setting, never a cross-file conflict.
+func TestSpellingConflictAcrossReportsNoConflictOfOneSpelling(t *testing.T) {
+	policy := opencode2TransferPolicy()
+	documents := []SpellingUnitDocument{
+		spellingUnitDocument(t, "opencode.json", `{"permission":{"bash":"allow"}}`),
+		spellingUnitDocument(t, "opencode.jsonc", `{"permission":{"edit":"ask"}}`),
+		spellingUnitDocument(t, "config.json", `{"$schema":"https://opencode.ai/config.json"}`),
+	}
+
+	path, conflicting := SpellingConflictAcross(policy, documents)
+
+	require.False(t, conflicting)
+	require.Empty(t, path)
+}

@@ -41,6 +41,7 @@ const (
 	opencode2KeyHeaders     = "headers"
 	opencode2KeyShell       = "shell"
 	opencode2KeyWebsearch   = "websearch"
+	opencode2KeyAgent       = "agent"
 	opencode2KeyPermission  = "permission"
 	opencode2KeyPermissions = "permissions"
 	opencode2KeyPlugin      = "plugin"
@@ -121,15 +122,19 @@ func baseName(path string) string {
 	return path
 }
 
+// opencode2SpellingPairs is the one v1/v2 pair table: the structural scan
+// derives its spellings from it, so a pair is added in one place.
+var opencode2SpellingPairs = [][2]string{
+	{opencode2KeyPermission, opencode2KeyPermissions},
+	{opencode2KeyPlugin, opencode2KeyPlugins},
+	{opencode2KeySnapshot, opencode2KeySnapshots},
+	{"compaction.reserved", "compaction.buffer"},
+}
+
 // SpellingPairs names the v1/v2 spellings so the unit pass can detect one
 // spelling in one merged file and the other in a sibling.
 func (*opencode2Policy) SpellingPairs() [][2]string {
-	return [][2]string{
-		{opencode2KeyPermission, opencode2KeyPermissions},
-		{opencode2KeyPlugin, opencode2KeyPlugins},
-		{opencode2KeySnapshot, opencode2KeySnapshots},
-		{"compaction.reserved", "compaction.buffer"},
-	}
+	return opencode2SpellingPairs
 }
 
 // opencode2Spelling returns the v2 spelling of a policy path and reports
@@ -156,7 +161,7 @@ func opencode2Spelling(path []string) ([]string, bool) {
 			normalized[1] = "buffer"
 			changed = true
 		}
-	case "agent":
+	case opencode2KeyAgent:
 		if len(path) >= 3 && path[len(path)-1] == opencode2KeyPermission {
 			normalized[len(path)-1] = opencode2KeyPermissions
 			changed = true
@@ -801,7 +806,7 @@ func (p *opencode2Policy) Compare(path []string) CompareMode {
 			(normalized[3] == "baseURL" || normalized[3] == opencode2KeyAPIKey) {
 			return CompareExact
 		}
-	case "agent":
+	case opencode2KeyAgent:
 		if len(normalized) >= 3 && normalized[len(normalized)-1] == opencode2KeyPermissions {
 			return CompareOrderedGroup
 		}
@@ -861,25 +866,21 @@ func opencode2WebsearchConsent(node *configdecode.TransferValue) (Consent, bool)
 }
 
 // SpellingConflict scans the structural parents where a v1/v2 pair is legal:
-// the root holds plugin/plugins, snapshot/snapshots, and compaction.reserved/
-// compaction.buffer, while permission/permissions is legal at the root and on
-// any agent.<name> object. A provider or model id named like a pair is untouched.
+// the root, and any agent.<name> object. The root holds every pair in the
+// table; the agent-scoped permission pair is checked separately because its
+// parent is the agent entry. A provider or model id named like a pair is
+// untouched.
 func (p *opencode2Policy) SpellingConflict(document *configdecode.TransferDocument) bool {
 	if document == nil || document.Root == nil || document.Root.Kind != configdecode.TransferObject {
 		return false
 	}
 	root := document.Root
-	for _, pair := range [][2]string{
-		{opencode2KeyPermission, opencode2KeyPermissions},
-		{opencode2KeyPlugin, opencode2KeyPlugins},
-		{opencode2KeySnapshot, opencode2KeySnapshots},
-		{"compaction.reserved", "compaction.buffer"},
-	} {
+	for _, pair := range p.SpellingPairs() {
 		if opencode2MemberPathExists(root, pair[0]) && opencode2MemberPathExists(root, pair[1]) {
 			return true
 		}
 	}
-	agents := opencode2ObjectMember(root, "agent")
+	agents := opencode2ObjectMember(root, opencode2KeyAgent)
 	if agents == nil || agents.Kind != configdecode.TransferObject {
 		return false
 	}
@@ -893,6 +894,40 @@ func (p *opencode2Policy) SpellingConflict(document *configdecode.TransferDocume
 		}
 	}
 	return false
+}
+
+// SpellingHolders reports the decoded paths of the conflicting pair a document
+// holds, the v2 spelling's path first when it holds both, so a member can be
+// attributed through a path it actually holds.
+func (p *opencode2Policy) SpellingHolders(document *configdecode.TransferDocument) [][]string {
+	if document == nil || document.Root == nil || document.Root.Kind != configdecode.TransferObject {
+		return nil
+	}
+	root := document.Root
+	for _, pair := range p.SpellingPairs() {
+		v1, v2 := opencode2MemberPathExists(root, pair[0]), opencode2MemberPathExists(root, pair[1])
+		if v1 && v2 {
+			return [][]string{{pair[1]}, {pair[0]}}
+		}
+	}
+	agents := opencode2ObjectMember(root, opencode2KeyAgent)
+	if agents == nil || agents.Kind != configdecode.TransferObject {
+		return nil
+	}
+	for _, agent := range agents.Members {
+		if agent.Value.Kind != configdecode.TransferObject {
+			continue
+		}
+		v1 := opencode2ObjectMember(agent.Value, opencode2KeyPermission) != nil
+		v2 := opencode2ObjectMember(agent.Value, opencode2KeyPermissions) != nil
+		if v1 && v2 {
+			return [][]string{
+				{opencode2KeyAgent, agent.Key, opencode2KeyPermissions},
+				{opencode2KeyAgent, agent.Key, opencode2KeyPermission},
+			}
+		}
+	}
+	return nil
 }
 
 func opencode2MemberPathExists(node *configdecode.TransferValue, spelling string) bool {
