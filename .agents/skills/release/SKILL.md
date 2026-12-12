@@ -135,8 +135,8 @@ fuzzed parsers, needs no VM or docker, and nothing is gated on it: a red run mea
 corpus seed before tagging.
 
 `make test-integration` and `make test-msb` exercise real docker and VMs. The integration image builds adopt the same
-build CA as production and the Fedora project bodies install it, so the suite runs inside an intercepted VM as well as
-on a plain host. A `docker build` you run yourself in the VM still needs `docs/recipes/docker-ca-trust.md`.
+build CA as production and the Fedora project-body fixtures install it, so the suite runs inside an intercepted VM as
+well as on a plain host. A `docker build` you run yourself in the VM still needs `docs/recipes/docker-ca-trust.md`.
 The `test-msb` harness smoke suite starts every agent to its TUI in a real VM and needs KVM, a docker daemon, and network
 and runs in a nested-virt VM too (`make test-msb`); the tag-triggered CI runs the integration suite before the
 release job.

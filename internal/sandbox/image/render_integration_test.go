@@ -605,10 +605,10 @@ func stageStepCached(lines []string, stage string) bool {
 // launcher trusts the bundle only in its tool stages, so a project body must
 // install it itself; these fixtures are the one place that runs under
 // interception. This is fixture scaffolding, not the documented user recipe.
-const trustBuildCAInFedoraBody = "COPY " + buildCACertificatesAsset + " /tmp/" + buildCACertificatesAsset + "\n" +
-	"RUN if [ -s /tmp/" + buildCACertificatesAsset + " ]; then \\\n" +
-	"      cp /tmp/" + buildCACertificatesAsset + " /etc/pki/ca-trust/source/anchors/ && \\\n" +
-	"      update-ca-trust && rm -f /tmp/" + buildCACertificatesAsset + "; fi\n"
+const trustBuildCAInFedoraBody = "COPY " + buildCACertificatesAsset + " " + buildCACertificatesTemp + "\n" +
+	"RUN if [ -s " + buildCACertificatesTemp + " ]; then \\\n" +
+	"      cp " + buildCACertificatesTemp + " /etc/pki/ca-trust/source/anchors/ && \\\n" +
+	"      update-ca-trust && rm -f " + buildCACertificatesTemp + "; fi\n"
 
 // integrationBuildCACertificates resolves the bundle exactly as production
 // does. TestMain blanks buildCASourcePaths so unit tests never read a dev VM's

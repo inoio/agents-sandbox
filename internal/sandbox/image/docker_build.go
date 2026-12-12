@@ -476,8 +476,8 @@ func productionBuildCASourcePaths() []string {
 }
 
 // buildCASourcePathsOverride replaces discovery in tests. A nil override means
-// the production set; a test substitutes non-host paths so no test reads a dev
-// VM's /.msb/tls/*.
+// the production set; a test substitutes non-host paths so no unit test reads a
+// dev VM's /.msb/tls/*.
 var buildCASourcePathsOverride func() []string
 
 // buildCASourcePaths resolves the paths discovery reads.
