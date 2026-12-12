@@ -112,8 +112,14 @@ so every clone of it shares the same settings. It proposes:
   service use. A tunnel still known only by IP is not added. The review lists every destination, and the entries you
   already allow, before you apply it. Under the strict-hostname mode a hostname rule admits only an intercepted
   connection, so the lock also sets `network.intercept-tls: on` unless interception is already on or `disable-strict`
-  is set. Destinations the session did not observe, such as a sign-in refresh endpoint, are not on the list; add them
-  yourself if the agent needs them later;
+  is set. When the agent is signed in (claude-code, codex, opencode2, pi, kimi-code, qwen-code, or grok-build), the
+  lock also keeps the host its sign-in renews its token at, even if this session did not renew it, so the agent does
+  not lose access once its token expires. The review marks these as kept for the agent's login. A host your current
+  policy does not let through is not added: a warning after the review names it, so you can allow it yourself or sign
+  in again later; for a host your `network.egress-deny` blocks, it tells you to narrow that entry, and it names a
+  host your `network.tls-bypass` keeps denied while interception is on. Beside a proposed
+  lock, the same warning names a sign-in whose renewal host learn mode does not know, which your policy then lets
+  through only if it lists the host;
 - a static secret for each credential it can attribute to a destination;
 - a managed copy of each agent config file the session created or changed that the launcher merges, written to the same
   per-slug user config with each static secret value replaced by a placeholder. The value itself goes to
@@ -123,9 +129,10 @@ so every clone of it shares the same settings. It proposes:
   syntax; ordinary config loading still accepts JSON5. A JSON or YAML copy is re-serialized when its credential is
   replaced: member and element order survive, comments do not.
 
-It never removes a setting you wrote or adds an unobserved destination: the proposed allow set is your current set plus
-destinations with a successful response or a named CONNECT tunnel the proxy accepted, and a denied destination is
-reported but never allowed. An accepted tunnel with failed TLS handshakes stays allowed but is not reported as verified
+It never removes a setting you wrote or adds an unobserved destination other than a sign-in's renewal host your policy
+already lets through: the proposed allow set is your current set plus destinations with a successful response or a
+named CONNECT tunnel the proxy accepted, plus those renewal hosts, and a denied destination is reported but never
+allowed. An accepted tunnel with failed TLS handshakes stays allowed but is not reported as verified
 service use. The network policy applies when the sandbox is created, so a proposed change to it takes effect at the next
 start, which may recreate the sandbox.
 

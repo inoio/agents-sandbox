@@ -104,11 +104,7 @@ func Read(home, agentName string, baseline Manifest) (ReadBack, error) {
 		}
 		loginStore, isLogin := loginStoreFor(entry.Key)
 		if isLogin && loginStore.appliesTo(agentName) {
-			readBack.Login = append(readBack.Login, Credential{
-				Kind:     CredentialLogin,
-				Source:   entry.Key,
-				Provider: loginStore.provider,
-			})
+			readBack.Login = append(readBack.Login, loginStore.logins(home, entry.Key)...)
 		}
 		if filepath.Base(entry.Key) == dotenvFileName {
 			if content, ok := ReadHomeFile(home, entry.Key, MaxHashedBytes); ok {
@@ -401,7 +397,8 @@ func normalizeToken(token string) string {
 // loginCredentialStore classifies a declared login store: the provider its
 // credential authenticates, and the agents the store applies to (nil = every
 // agent that declares the path). A login store's value is never read: the
-// read-back records only that the store exists.
+// read-back records that the store exists, and of a per-provider store only
+// each entry's key and type.
 //
 //exhaustruct:ignore
 type loginCredentialStore struct {
@@ -410,6 +407,37 @@ type loginCredentialStore struct {
 	pattern  string
 	provider string
 	agents   []string
+	// perProviderEntries marks a store that keeps every provider's login as a
+	// top-level entry keyed by the provider (pi's auth.json): the read-back names
+	// each OAuth entry's provider, reading only its key and type.
+	perProviderEntries bool
+}
+
+// oauthEntryType is the type a per-provider store gives an OAuth entry.
+const oauthEntryType = "oauth"
+
+// logins returns the logins the store at source holds: one per OAuth entry of a
+// per-provider store, or the store itself under its provider when it is not
+// one, or when its entries cannot be named (an undecodable store), so a login's
+// presence is never lost. A per-provider store that decodes without an OAuth
+// entry (API keys only) holds no login.
+func (s loginCredentialStore) logins(home, source string) []Credential {
+	storeLogin := []Credential{{Kind: CredentialLogin, Source: source, Provider: s.provider}}
+	if !s.perProviderEntries {
+		return storeLogin
+	}
+	document, ok := decodeStore(home, source)
+	if !ok {
+		return storeLogin
+	}
+	var logins []Credential
+	for _, provider := range slices.Sorted(maps.Keys(document)) {
+		entry, _ := document[provider].(map[string]any)
+		if entryType, _ := entry["type"].(string); entryType == oauthEntryType {
+			logins = append(logins, Credential{Kind: CredentialLogin, Source: source, Provider: provider})
+		}
+	}
+	return logins
 }
 
 // appliesTo reports whether the store classifies as a login for agentName.
@@ -431,10 +459,11 @@ var loginCredentialStores = []loginCredentialStore{
 	{pattern: ".config/anthropic/credentials/*.json", provider: claudeCodeAgent},
 	{pattern: codexAuthPath, provider: "codex"},
 	{pattern: ".local/share/opencode/auth.json", provider: "opencode", agents: []string{"opencode"}},
-	{pattern: ".pi/agent/auth.json", provider: "pi"},
+	{pattern: ".pi/agent/auth.json", provider: "pi", perProviderEntries: true},
 	{pattern: ".kimi-code/credentials/*.json", provider: "kimi-code"},
 	{pattern: ".qwen/oauth_creds.json", provider: "qwen-code"},
-	{pattern: ".qwen/mcp-oauth-tokens.json", provider: "qwen-code"},
+	{pattern: ".qwen/mcp-oauth-tokens.json", provider: "qwen-code-mcp"},
+	{pattern: ".qwen/subscription_credentials.json", provider: "qwen-code-subscription"},
 	{pattern: ".grok/auth.json", provider: "grok-build"},
 }
 

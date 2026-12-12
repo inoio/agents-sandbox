@@ -1169,7 +1169,7 @@ func applyPrompt(finding Finding) string {
 	if finding.Evidence.Summary != "" {
 		lines = append(lines, finding.Evidence.Summary)
 	}
-	if allow, ok := egressAllowValue(finding); ok {
+	if allow, ok := egressAllowWriteOf(finding); ok {
 		lines = append(lines, destinationLines(finding.Evidence, allow)...)
 	}
 	for _, write := range finding.Writes {
@@ -1181,29 +1181,28 @@ func applyPrompt(finding Finding) string {
 	return strings.Join(lines, "\n")
 }
 
-// egressAllowValue returns the allow list a finding writes, and whether it
-// writes one at all: only the observed egress lock renders its destinations,
+// egressAllowWriteOf returns the allow-list write a finding makes, and whether
+// it makes one at all: only the observed egress lock renders its destinations,
 // because a secret's or a config finding's (config harden's wildcard drop)
 // destinations are not observed egress.
-func egressAllowValue(finding Finding) ([]string, bool) {
+func egressAllowWriteOf(finding Finding) (Write, bool) {
 	if finding.Kind != KindObservation {
-		return nil, false
+		return Write{}, false
 	}
 	for _, write := range finding.Writes {
 		if write.ConfigKey == egressAllowKey && !write.Remove {
-			allow, _ := write.ConfigValue.([]string)
-			return allow, true
+			return write, true
 		}
 	}
-	return nil, false
+	return Write{}, false
 }
 
 // destinationLines renders the destinations a finding rests on, so a proposed
 // egress lock shows what it would allow before the user accepts it: each used
-// destination, the request count and the channel that saw them, the entries
-// already allowed that the write keeps, and the denied destinations apart,
-// because they are never allowed.
-func destinationLines(evidence Evidence, allow []string) []string {
+// destination, the request count and the channel that saw them, the hosts kept
+// for the agent's login, the entries already allowed that the write keeps, and
+// the denied destinations apart, because they are never allowed.
+func destinationLines(evidence Evidence, allowWrite Write) []string {
 	var lines []string
 	if len(evidence.Destinations) > 0 {
 		observed := "observed by the " + evidence.Channel
@@ -1215,8 +1214,12 @@ func destinationLines(evidence Evidence, allow []string) []string {
 			lines = append(lines, "  + "+destination)
 		}
 	}
+	for _, host := range allowWrite.LoginHosts {
+		lines = append(lines, "  + "+host+" (kept for the agent's login)")
+	}
+	allow, _ := allowWrite.ConfigValue.([]string)
 	for _, entry := range allow {
-		if !slices.Contains(evidence.Destinations, entry) {
+		if !slices.Contains(evidence.Destinations, entry) && !slices.Contains(allowWrite.LoginHosts, entry) {
 			lines = append(lines, "  = "+entry+" (already allowed)")
 		}
 	}

@@ -2,9 +2,12 @@ package analyser
 
 import (
 	"maps"
+	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 
+	"github.com/inoio/agents-sandbox/internal/agent"
 	"github.com/inoio/agents-sandbox/internal/configpaths"
 	"github.com/inoio/agents-sandbox/internal/sandbox/channel"
 	"github.com/inoio/agents-sandbox/internal/sandbox/network"
@@ -29,8 +32,11 @@ type SessionFacts struct {
 	// Paths is the config-path resolver. It is carried for callers that need to
 	// resolve a scope's directory; the observation finder writes per-slug only
 	// and consults no layer ownership.
-	Paths       configpaths.ConfigPaths
-	Slug        string
+	Paths configpaths.ConfigPaths
+	Slug  string
+	// Agent names the harness the session ran, whose declared login hosts the
+	// lock keeps for each login the read-back found.
+	Agent       string
 	ReadBack    readback.ReadBack
 	Observation channel.Observation
 	Current     network.Policy // the effective policy, for the never-widen diff
@@ -57,43 +63,59 @@ func ObservationFindings(s SessionFacts) []Finding {
 		s.secretFindings(conflicted),
 		exposedKeyFindings(s.ReadBack.Exposed, conflicted, staticEnvVars(s.ReadBack.Static))...,
 	)
-	if networkFinding, ok := s.networkFinding(); ok {
-		findings = append([]Finding{networkFinding}, findings...)
-	}
+	findings = append(s.networkFindings(), findings...)
 	for i := range findings {
 		findings[i] = findings[i].withEvidenceHash()
 	}
 	return findings
 }
 
+// networkFindings proposes the network policy change the session supports and
+// reports what it leaves out for the agent's login.
+func (s SessionFacts) networkFindings() []Finding {
+	current := s.Current.Effective()
+	used := observedUsedHosts(s.Observation.Destinations)
+	denied := deniedHosts(s.Observation.Destinations)
+	login := s.loginHosts(current, used, denied)
+	var findings []Finding
+	lock, proposesLock := networkFinding(current, s.Observation.Destinations, login.kept)
+	if proposesLock {
+		findings = append(findings, lock)
+	}
+	if !bypassDeniesHostnameRules(current, proposesLock) {
+		login.bypassBlocked = nil
+	}
+	if notice, ok := login.noticeFinding(proposesLock); ok {
+		findings = append(findings, notice)
+	}
+	return findings
+}
+
 // networkFinding proposes the narrowest policy that still admits what the
 // session used: the terminal `none` profile plus the current allow set unioned
-// with the observed-used hosts. It emits nothing when there is no observation
-// to act on, or when the current `none` policy already admits everything the
-// session used — a finding whose summary promised to lock egress would be a
-// misleading no-op, and the spec's denial reporting is S7's, not a finding's.
-func (s SessionFacts) networkFinding() (Finding, bool) {
-	destinations := s.Observation.Destinations
+// with the observed-used hosts and the login hosts kept for the agent. It
+// emits nothing when there is no observation to act on, or when the current
+// `none` policy already admits everything the session used — a finding whose
+// summary promised to lock egress would be a misleading no-op, and the spec's
+// denial reporting is S7's, not a finding's.
+func networkFinding(current network.Policy, destinations []channel.Destination, loginKept []string) (Finding, bool) {
 	used := observedUsedHosts(destinations)
-	denied := deniedHosts(destinations)
 	if len(used) == 0 {
 		return Finding{}, false
 	}
-
-	current := s.Current.Effective()
-	allow := sortedUnique(append(slices.Clone(current.EgressAllow), used...))
+	allow := sortedUnique(slices.Concat(current.EgressAllow, used, loginKept))
 	if policyIsNarrowNone(current, allow) {
-		if !hostnameRulesNeedInterception(current) {
-			return Finding{}, false
+		if hostnameRulesNeedInterception(current) {
+			return interceptionFinding(current, used), true
 		}
-		return interceptionFinding(current, used), true
+		return Finding{}, false
 	}
 
 	//exhaustruct:ignore // a network finding carries no credential header names
 	evidence := Evidence{
 		Summary:      "lock egress to the destinations this session used",
 		Destinations: used,
-		Denied:       denied,
+		Denied:       deniedHosts(destinations),
 		Count:        usedRequestCount(destinations),
 		Succeeded:    len(used) > 0,
 		Channel:      evidenceChannelProxy,
@@ -111,7 +133,8 @@ func (s SessionFacts) networkFinding() (Finding, bool) {
 			Scope:       ScopePerSlugUser,
 			ConfigKey:   egressAllowKey,
 			ConfigValue: allow,
-			Text:        egressAllowText(current, used),
+			LoginHosts:  loginKept,
+			Text:        egressAllowText(current, slices.Concat(used, loginKept)),
 		},
 	}
 	if hostnameRulesNeedInterception(current) {
@@ -119,6 +142,153 @@ func (s SessionFacts) networkFinding() (Finding, bool) {
 	}
 	//exhaustruct:ignore // EvidenceHash is stamped by ObservationFindings
 	return Finding{Evidence: evidence, Writes: writes, Kind: KindObservation}, true
+}
+
+// sessionLoginHosts sorts the hosts the agent's logins renew at for the lock:
+// kept hosts the lock adds, unadmitted hosts the current policy does not admit
+// (adding them would widen it), the hosts of those an egress-deny entry
+// blocks, the allowed hosts tls-bypass covers, and the logins whose hosts the
+// agent does not declare.
+type sessionLoginHosts struct {
+	kept          []string
+	unadmitted    []string
+	denyBlocked   []string
+	bypassBlocked []string
+	unknownLogins []string
+}
+
+// loginHosts resolves the hosts each login the read-back found renews at, from
+// the session agent's declaration. A host the session saw denied, or a deny
+// entry covers, is unadmitted whatever the allow list says, because the
+// runtime applies deny rules first. A host the session used, or the current
+// allow list already covers, is neither kept nor reported.
+func (s SessionFacts) loginHosts(current network.Policy, used, denied []string) sessionLoginHosts {
+	var result sessionLoginHosts
+	describer, declares := agent.AsLoginHostsDescriber(lookupAgent(s.Agent))
+	for _, login := range s.ReadBack.Login {
+		var hosts []string
+		known := false
+		if declares {
+			hosts, known = describer.LoginHosts()[login.Provider]
+		}
+		if !known {
+			result.unknownLogins = append(result.unknownLogins, login.Provider)
+			continue
+		}
+		for _, host := range hosts {
+			switch {
+			case egressEntriesCover(current.EgressDeny, host):
+				result.denyBlocked = append(result.denyBlocked, host)
+			case containsHost(denied, host):
+				result.unadmitted = append(result.unadmitted, host)
+			case containsHost(used, host):
+			case egressEntriesCover(current.EgressAllow, host):
+				result.bypassBlocked = append(result.bypassBlocked, bypassedHosts([]string{host}, current.TLSBypass)...)
+			case slices.Contains(current.Profiles, network.ProfilePublic):
+				result.kept = append(result.kept, host)
+			default:
+				result.unadmitted = append(result.unadmitted, host)
+			}
+		}
+	}
+	result.kept = sortedUnique(result.kept)
+	result.unadmitted = sortedUnique(result.unadmitted)
+	result.denyBlocked = sortedUnique(result.denyBlocked)
+	result.bypassBlocked = sortedUnique(result.bypassBlocked)
+	result.unknownLogins = sortedUnique(result.unknownLogins)
+	return result
+}
+
+// lookupAgent returns the registered agent named name, or nil for an empty or
+// unknown name, which declares nothing.
+func lookupAgent(name string) agent.Agent {
+	if name == "" {
+		return nil
+	}
+	found, _ := agent.Lookup(name)
+	return found
+}
+
+// noticeFinding is the report-only finding naming the login hosts the policy
+// leaves out and, beside a proposed lock, the logins whose hosts are unknown;
+// it does not repeat those on every run once a lock is in place, because the
+// user cannot act on them. It is a finding of its own rather than a lock
+// write's text, so a reviewed or saved-all session reports it whether or not
+// a lock is proposed.
+func (l sessionLoginHosts) noticeFinding(proposesLock bool) (Finding, bool) {
+	var guidance []string
+	if len(l.unadmitted) > 0 {
+		guidance = append(guidance, "The network policy leaves out the hosts the agent's login renews its token at: "+
+			strings.Join(l.unadmitted, ", ")+". Allow them in network.egress-allow, or the agent has to log in "+
+			"again once its token expires.")
+	}
+	if len(l.denyBlocked) > 0 {
+		guidance = append(guidance, "network.egress-deny blocks the hosts the agent's login renews its token at: "+
+			strings.Join(l.denyBlocked, ", ")+". Narrow that entry, or the agent has to log in again once its "+
+			"token expires.")
+	}
+	if len(l.bypassBlocked) > 0 {
+		guidance = append(guidance, "These hosts the agent's login renews its token at are in tls-bypass, so the "+
+			"strict-hostname mode keeps them denied: "+strings.Join(l.bypassBlocked, ", ")+".")
+	}
+	if proposesLock && len(l.unknownLogins) > 0 {
+		guidance = append(guidance, "The hosts these logins renew their token at are not known, so the network "+
+			"policy admits them only if it lists them: "+strings.Join(displayedProviders(l.unknownLogins), ", ")+".")
+	}
+	if len(guidance) == 0 {
+		return Finding{}, false
+	}
+	//exhaustruct:ignore // a report-only write names no key, secret, or file
+	write := Write{Scope: ScopePerSlugUser, Text: strings.Join(guidance, " ")}
+	//exhaustruct:ignore // a report-only finding carries no count, denials, or header names
+	evidence := Evidence{
+		Summary:      "the agent's login may not renew its token under the network policy.",
+		Destinations: slices.Concat(l.unadmitted, l.denyBlocked, l.bypassBlocked),
+		Channel:      evidenceChannelReadback,
+	}
+	//exhaustruct:ignore // EvidenceHash is stamped by ObservationFindings
+	return Finding{Evidence: evidence, Writes: []Write{write}, Kind: KindObservation}, true
+}
+
+// displayedProviders renders login provider names, which the sandbox home
+// supplies, as inert text: a name that is not a plain identifier is quoted with
+// its control and non-ASCII characters escaped.
+func displayedProviders(providers []string) []string {
+	displayed := make([]string, 0, len(providers))
+	for _, provider := range providers {
+		if !plainProviderName.MatchString(provider) {
+			provider = strconv.QuoteToASCII(provider)
+		}
+		displayed = append(displayed, provider)
+	}
+	return displayed
+}
+
+// plainProviderName matches a provider name that renders as itself.
+var plainProviderName = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$`)
+
+// containsHost reports whether hosts names host, compared without regard to
+// case, since the proxy records a host as the request spelled it.
+func containsHost(hosts []string, host string) bool {
+	return slices.ContainsFunc(hosts, func(candidate string) bool { return strings.EqualFold(candidate, host) })
+}
+
+// egressEntriesCover reports whether an egress-allow or egress-deny entry
+// covers host, compared without regard to case: a wildcard entry covering
+// every host, an exact host, or a `.suffix` covering the domain itself and
+// every name under it. Any other IP or CIDR entry covers no hostname.
+func egressEntriesCover(entries []string, host string) bool {
+	host = strings.ToLower(host)
+	return slices.ContainsFunc(entries, func(entry string) bool {
+		if slices.Contains(wildcardEgressEntries, entry) {
+			return true
+		}
+		entry = strings.ToLower(entry)
+		if domain, isSuffix := strings.CutPrefix(entry, "."); isSuffix {
+			return host == domain || strings.HasSuffix(host, entry)
+		}
+		return host == entry
+	})
 }
 
 // interceptionWrite turns TLS interception on in the per-slug scope.
@@ -193,6 +363,22 @@ func hostEntryCovers(entry, host string) bool {
 		return strings.HasSuffix(host, "."+suffix)
 	}
 	return host == entry
+}
+
+// bypassDeniesHostnameRules reports whether an allowed host tls-bypass covers
+// is denied: the strict-hostname mode admits a hostname rule only for an
+// intercepted connection, and a bypassed host is not intercepted while
+// interception is on, which a proposed lock or interception change turns on and
+// a current policy has unless it is off. A public policy admits the host by its
+// profile, so only a policy that lists its hosts is affected.
+func bypassDeniesHostnameRules(current network.Policy, proposesLock bool) bool {
+	if current.DisableStrict {
+		return false
+	}
+	if proposesLock {
+		return true
+	}
+	return current.InterceptTLS != network.InterceptOff && !slices.Contains(current.Profiles, network.ProfilePublic)
 }
 
 // hostnameRulesNeedInterception reports whether the lock must turn TLS
