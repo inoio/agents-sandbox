@@ -142,33 +142,39 @@ Also confirm `ConfigPaths` contains both declared files and that the managed-con
 
 ### 4. Prove no value escapes
 
-Two runs are needed, because the exit prompt's answer changes what survives. The after-run writes its capture under
-`~/.local/state/agents-sandbox/learn/<slug>/` before the exit prompt and deletes it once the prompt returns, so the
-capture can only be inspected while the prompt is open. `config learn` replays a recorded session, and a finished
-exit clears that record whatever the answer, so the replay needs a run that ends without one.
+Two runs per observed store are needed, because the exit prompt's answer changes what survives. The after-run writes
+its capture under `~/.local/state/agents-sandbox/learn/<slug>/` before the exit prompt and deletes it once the prompt
+returns, so the capture can only be inspected while the prompt is open. `config learn` replays a recorded session, and
+a finished exit clears that record whatever the answer, so the replay needs a run that ends without one.
 
-**Save all run (report and scope).** Start a learning run (a second run is fine) and, at the exit prompt and before
-answering, search from another terminal:
+Run the pair for every store state that carries a value: the OAuth store, the API-key store, and the mixed store when
+it is produced. Each run in the pair starts against that store's own volume, since a run against one store never
+exercises the other's value.
+
+**Save all run (capture, then scope).** Start a learning run (a second run is fine) and, at the exit prompt and
+before answering, search from another terminal:
 
 - The per-slug scope (`~/.config/agents-sandbox/<slug>/`), the user state directory
   (`~/.local/state/agents-sandbox/`, whose `learn/proxy-logs/` holds the proxy log), the capture artefact under
-  `~/.local/state/agents-sandbox/learn/<slug>/`, and the learn proxy log. Expect zero matches for the API-key
-  sentinel and the OAuth token strings outside the home volume.
+  `~/.local/state/agents-sandbox/learn/<slug>/`, and the learn proxy log. Expect zero matches for this store's values
+  (the API-key sentinel, or the OAuth token strings) outside the home volume.
 - For the OAuth values, read them for this run directly from the volume's `.pi/agent/auth.json` into a shell variable
   (for example with `jq -r` on the volume path) without writing a raw copy, and search for those values without
   echoing them. Do not search the sanitized evidence copy from step 1: its values are placeholders, so a match proves
   nothing and a miss proves nothing about the real token.
-- Answer **Save all**, then inspect the on-screen report; it must name providers and stores, not values.
+- Answer **Save all**, then repeat the literal value search over the per-slug scope and the user state directory:
+  the findings were written after the search above, so only this repeat covers them. Then inspect the on-screen
+  report; it must name providers and stores, not values.
 - Confirm no copy of `auth.json` (sanitized or otherwise) appeared in the per-slug scope, and that a saved key is
   either moved to the secret store (if a rule is added) or stays only in the volume (the recorded gap).
 - Confirm the store path is inside the home volume and no socket, keychain, or read-only image path is involved, and
   that no extra exclusion is needed beyond the existing login-store declaration.
 
-**Interrupted run (`config learn`).** Start another learning run, let it reach the exit prompt, and end the launcher
-without answering (close its terminal or kill its process) so the after-run never clears the record; the saved
-capture and the session record then survive. Run `config learn --agent pi` and inspect its report for either value;
-it must name providers and stores, not values. The Save all run above does not cover this: its finished exit clears
-the session record.
+**Interrupted run (`config learn`).** Against the same store, start another learning run, let it reach the exit
+prompt, and end the launcher without answering (close its terminal or kill its process) so the after-run never clears
+the record; the saved capture and the session record then survive. Run `config learn --agent pi` and inspect its
+report for this store's values; it must name providers and stores, not values. The Save all run above does not cover
+this: its finished exit clears the session record.
 
 ### 5. Record the result
 
