@@ -236,12 +236,6 @@
 - `plans/2026-12-12-learn-lock-login-hosts.md`
   - Description: Plan for #1123: the learned egress lock keeps the agent's login/token-refresh hosts; the per-harness hosts verified in the built artefacts with their evidence, and the remaining manual forced-refresh test.
   - Read If: Executing or resuming #1123; re-verifying or extending an agent's `LoginHosts`; running the manual forced-refresh test under a learned lock.
-- `plans/2026-12-12-msb-reuse-home-runtime-version.md`
-  - Description: Design for #1146: the msb-tagged tests' reused microsandbox home converges on the SDK-pinned runtime pair, force-reinstalling a mismatched or incomplete pair before the first test and naming the version in failures.
-  - Read If: Executing #1146; changing `msbtest/runtime.EnsureIsolatedRuntime` or `setMSBHome`; an msb-tagged test behaves as if an older microsandbox runtime ran, or fails only on a reused `AGENTS_SANDBOX_MSB_TEST_HOME` home after an SDK bump.
-- `plans/2026-12-12-msb-reuse-home-runtime-version-plan.md`
-  - Description: TDD task breakdown for the #1146 design: probe/compare, converge/repair, once-per-process convergence plus `setMSBHome` overrides, version reporting, and the doc/changelog gates.
-  - Read If: Executing the #1146 plan task-by-task or resuming it from the ledger.
 
 ### `research/` - Findings on external tools and services
 
