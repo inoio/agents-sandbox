@@ -88,6 +88,28 @@ branch a mid-stack PR directly targets. A stack rooted on another branch merges 
 a stack whose bottom PR still targets an already-merged feature branch would land there rather than
 `main`; retarget the bottom PR first.
 
+Create a native stack by posting its pull requests bottom-first:
+
+```console
+gh api --method POST repos/{owner}/{repo}/stacks --input - <<'JSON'
+{"pull_requests":[41,42,43]}
+JSON
+```
+
+The list must be contiguous — every PR after the first targets the branch of the one before it — or the
+API rejects it with a 422. It also refuses a stack while any member is in the merge queue, so dequeue each
+one first with the GraphQL `dequeuePullRequest` mutation:
+
+```console
+gh api graphql -f query='mutation($id:ID!){dequeuePullRequest(input:{id:$id}){pullRequest{number}}}' \
+  -F id='<pull-request-node-id>'
+```
+
+Land the whole stack by async-merging its **top** PR with `merge_action=merge_queue`
+(`PUT /repos/{owner}/{repo}/pulls/<top>/merge-async`); GitHub merges the members bottom-up. Wait for the
+top PR's required checks to settle before the request: until they do it returns 422 `Required status check
+… is in progress`.
+
 A PR's base is **fixed while it is in a stack**: `gh pr edit <n> --base main` is refused ("Cannot
 change the base branch because the pull request is part of a stack"), and the Stacks API has no
 base-changing endpoint. To move the trunk, dissolve the stack and retarget the bottom PR:

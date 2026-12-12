@@ -49,6 +49,14 @@ with the commit or test that closes it, resolve the threads, and request the rev
 `mergeStateStatus: CLEAN` with no `CHANGES_REQUESTED` is enqueueable. `scripts/enqueue-pr.sh` refuses an
 observed `CHANGES_REQUESTED`; its preflight and limits are in `.operator-shared/guides/github-pr-workflow.md`.
 
+CodeRabbit pauses itself in two ways. A commit-limit pause posts "Reviews paused"; comment
+`@coderabbitai resume` to continue. A re-request on an already-reviewed head answers "Already reviewed the
+last commit. Use `@coderabbitai full review`", so comment `@coderabbitai full review` to force a full pass
+(the incremental re-request will not run). The OSS plan also includes a small number of reviews per hour
+(see the plan limits above), and a burst of pushes spends it; a review that never arrives because the
+allowance is spent is not a head mismatch. A standing `CHANGES_REQUESTED` still clears only by an approving
+review or a dismissal, whichever of these recovers the review.
+
 ## Not covered here
 
 Whether a pull request needs a human reviewer, the merge queue, and the required-check set are `specs/ci/ci-pipeline.md`; this guide covers the reviewers and how to run their rounds.
