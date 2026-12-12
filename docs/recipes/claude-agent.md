@@ -19,37 +19,14 @@ only if you know it has the provider.
 
 You also need an agents-sandbox release that pins microsandbox 0.8.5 or newer. Older runtimes refuse to execute a
 binary from the home volume with `Permission denied` (see
-[Why the install can live in your home directory](#why-the-install-can-live-in-your-home-directory)).
+[this fixed microsandbox issue](https://github.com/superradcompany/microsandbox/issues/2121)).
 
 Choose one of the two install methods. Both live on the home volume, so both survive stopping the sandbox and
 recreating it; they differ in who owns the version.
 
-## Install in a running sandbox
-
-This is the quickest method and keeps the install self-updating. Run the installer as your sandbox user:
-
-```console
-agents-sandbox shell --agent opencode2
-curl -fsSL https://claude.ai/install.sh | bash
-exit
-```
-
-Append a version to pin the first install, for example `bash -s -- 2.1.332`. The installer puts `claude` in
-`~/.local/bin`, which is first on the sandbox's `PATH`, and the install stays on the home volume. It disappears only
-when the home volume goes away.
-
-Claude Code owns its version here: background updates are on, and `claude update` moves the install to the latest
-release, which also fixes OpenCode's "Claude Code … is too old" error.
-
-If you used an earlier version of this recipe's Dockerfile method, install Claude Code with the running-sandbox method
-first, then remove that method's `USER`, `ARG`, `ENV`, and `RUN` lines from `.agents-sandbox/Dockerfile`, rebuild the
-image, and restart the sandbox on it. Its `ENV DISABLE_AUTOUPDATER=1` applies to this install too, so background updates
-stay off until the sandbox runs the rebuilt image; until then, the `/usr/local/bin/claude` copy that version baked into
-the image is shadowed by `~/.local/bin`, which comes first on the managed base's `PATH`.
-
 ## Install with your project Dockerfile
 
-Use this method to pin the version every new home volume starts with, for example so a team gets the same one. Add
+Use this method to persist the installation across home volume resets. Add
 the install to `.agents-sandbox/Dockerfile` in the project root. If the file already exists, add the `USER`, `ARG`,
 `ENV`, and `RUN` lines to the end of its final stage. `USER root` makes the install run as root even when the existing
 body ends with `USER dev`, and `HOME=/home/dev` on the `RUN` places the install in the sandbox user's home directory
@@ -79,6 +56,29 @@ The image owns the version here: `DISABLE_AUTOUPDATER=1` turns off background up
 volume gets. Run `claude update` to move an existing install deliberately, or bump the `ARG` and rebuild the image,
 then start a new volume. The body runs for every agent image the project builds, so other agents you use in this
 project also get Claude Code in their new home volumes.
+
+## Install in a running sandbox
+
+This is the quickest method and keeps the install self-updating. Run the installer as your sandbox user:
+
+```console
+agents-sandbox shell --agent opencode2
+curl -fsSL https://claude.ai/install.sh | bash
+exit
+```
+
+Append a version to pin the first install, for example `bash -s -- 2.1.332`. The installer puts `claude` in
+`~/.local/bin`, which is first on the sandbox's `PATH`, and the install stays on the home volume. It disappears only
+when the home volume goes away.
+
+Claude Code owns its version here: background updates are on, and `claude update` moves the install to the latest
+release, which also fixes OpenCode's "Claude Code … is too old" error.
+
+If you used an earlier version of this recipe's Dockerfile method, remove that method's `USER`, `ARG`, `ENV`, and `RUN`
+lines from `.agents-sandbox/Dockerfile`, rebuild the image, and restart the sandbox on it. Then install Claude Code with
+the running-sandbox method. Until the sandbox runs the rebuilt image, that image's `ENV DISABLE_AUTOUPDATER=1` keeps
+background updates off; once it does, the `/usr/local/bin/claude` copy the earlier version baked in is gone. With
+`home-volume.on-image-change: reset`, the restart replaces the home volume, so install and sign in again afterward.
 
 ## Sign in and connect
 
