@@ -62,6 +62,16 @@ func decliningUI() *termiotest.Mock {
 	return &termiotest.Mock{IsInteractiveResult: true}
 }
 
+// interactiveUIOnly returns an interactive UI that accepts every finding, so a
+// test that never expects a prompt declares no answer list.
+func interactiveUIOnly() *termiotest.Mock {
+	return &termiotest.Mock{IsInteractiveResult: true, SelectFn: func(
+		string, []termio.Choice, string,
+	) (string, error) {
+		return applyFindingKey, nil
+	}}
+}
+
 // perSlugWrite builds one per-slug config-key finding.
 func perSlugWrite(key string, value any) Finding {
 	return Finding{
@@ -4242,7 +4252,7 @@ func TestApplyNeverAcceptsAConsentFindingUnderSaveAll(t *testing.T) {
 		asked++
 		return skipFindingKey, nil
 	}
-	consent := newConsentFinding(readback.Consent{
+	consent := newConsentFinding("opencode.jsonc", readback.Consent{
 		Kind: readback.ConsentProvider, Provider: "acme", Host: "api.acme.example", EnvVar: "",
 	})
 
@@ -4264,7 +4274,7 @@ func TestApplyPromptsADeclinedProviderConsentUnderSaveAll(t *testing.T) {
 		t.Run(fmt.Sprintf("accept-all=%v", acceptAll), func(t *testing.T) {
 			configpathstest.WithMockConfigPaths(t)
 			main := managedConfigFinding("opencode.jsonc", `{"provider":{"acme":{}}}`)
-			consent := newConsentFinding(readback.Consent{
+			consent := newConsentFinding("opencode.jsonc", readback.Consent{
 				Kind: readback.ConsentProvider, Provider: "acme", Host: "api.acme.example", EnvVar: "",
 			})
 			main.ConsentKeys = []string{consent.consentKey}
@@ -4298,10 +4308,10 @@ func TestApplyScopesConsentToItsOwnWrite(t *testing.T) {
 		answers = answers[1:]
 		return answer, nil
 	}
-	acceptedConsent := newConsentFinding(readback.Consent{
+	acceptedConsent := newConsentFinding("opencode.jsonc", readback.Consent{
 		Kind: readback.ConsentProvider, Provider: "acme", Host: "api.acme.example", EnvVar: "",
 	})
-	declinedConsent := newConsentFinding(readback.Consent{
+	declinedConsent := newConsentFinding("other.jsonc", readback.Consent{
 		Kind: readback.ConsentProvider, Provider: "other", Host: "api.other.example", EnvVar: "",
 	})
 	acceptedMain := managedConfigFinding("opencode.jsonc", `{"provider":{"acme":{}}}`)
@@ -4327,13 +4337,132 @@ func TestApplyScopesConsentToItsOwnWrite(t *testing.T) {
 	assertNoFile(t, filepath.Join(dir, "other.jsonc"))
 }
 
+// TestApplyScopesASharedProviderConsentToItsCandidate pins that a consent key
+// names its candidate file: two files routing the same provider get distinct
+// keys, so declining one skips only that file's write, and the other file's
+// grant satisfies only its own main finding.
+func TestApplyScopesASharedProviderConsentToItsCandidate(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	answers := []string{skipFindingKey, applyFindingKey}
+	ui := &termiotest.Mock{IsInteractiveResult: true}
+	ui.SelectFn = func(prompt string, _ []termio.Choice, _ string) (string, error) {
+		require.NotEmpty(t, answers, "unexpected prompt: %s", prompt)
+		answer := answers[0]
+		answers = answers[1:]
+		return answer, nil
+	}
+	declinedConsent := newConsentFinding("opencode.jsonc", readback.Consent{
+		Kind: readback.ConsentProvider, Provider: "acme", Host: "api.acme.example", EnvVar: "",
+	})
+	acceptedConsent := newConsentFinding("opencode-sub.jsonc", readback.Consent{
+		Kind: readback.ConsentProvider, Provider: "acme", Host: "api.acme-mirror.example", EnvVar: "",
+	})
+	require.NotEqual(t, declinedConsent.consentKey, acceptedConsent.consentKey)
+	declinedMain := newStrictManagedConfigFinding("opencode.jsonc", []byte(`{"provider":{"acme":{}}}`), nil)
+	declinedMain.ConsentKeys = []string{declinedConsent.consentKey}
+	acceptedMain := newStrictManagedConfigFinding("opencode-sub.jsonc", []byte(`{"provider":{"acme":{}}}`), nil)
+	acceptedMain.ConsentKeys = []string{acceptedConsent.consentKey}
+
+	results := Apply(
+		[]Finding{declinedConsent, declinedMain, acceptedConsent, acceptedMain},
+		ApplyOptions{
+			Paths: configpaths.Get(), Slug: testSlug, Agent: testManagedConfigAgent,
+			UI: ui, Mode: options.ModeRun, AcceptAll: true,
+		},
+	)
+
+	require.Equal(t, OutcomeDeclined, results[0].Outcome)
+	require.Equal(t, OutcomeSkipped, results[1].Outcome)
+	require.Equal(t, OutcomeApplied, results[2].Outcome)
+	require.Equal(t, OutcomeApplied, results[3].Outcome)
+	dir := filepath.Join(configpaths.Get().UserSlugConfigDir(testSlug), "opencode2")
+	assertNoFile(t, filepath.Join(dir, "opencode.jsonc"))
+	require.FileExists(t, filepath.Join(dir, "opencode-sub.jsonc"))
+}
+
+// TestApplyScopesAConsentKeyToItsCandidate pins fail-closed isolation: a main
+// finding naming the consent key of a sibling candidate's file writes nothing,
+// even when that sibling's consent was granted in the same batch.
+func TestApplyScopesAConsentKeyToItsCandidate(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	consent := newConsentFinding("opencode-sub.jsonc", readback.Consent{
+		Kind: readback.ConsentProvider, Provider: "acme", Host: "api.acme.example", EnvVar: "",
+	})
+	foreignMain := newStrictManagedConfigFinding("opencode.jsonc", []byte(`{"provider":{"acme":{}}}`), nil)
+	require.NotContains(t, consent.consentKey, "opencode.jsonc")
+	require.NotEqual(t, consentPathKey("opencode.jsonc", readback.Consent{
+		Kind: readback.ConsentProvider, Provider: "acme", Host: "api.acme.example", EnvVar: "",
+	}), consent.consentKey)
+	foreignMain.ConsentKeys = []string{consentPathKey("opencode.jsonc", readback.Consent{
+		Kind: readback.ConsentProvider, Provider: "acme", Host: "api.acme.example", EnvVar: "",
+	})}
+
+	results := Apply([]Finding{consent, foreignMain}, ApplyOptions{
+		Paths: configpaths.Get(), Slug: testSlug, Agent: testManagedConfigAgent,
+		UI: interactiveUIOnly(), Mode: options.ModeRun, AcceptAll: true,
+	})
+
+	require.Equal(t, OutcomeApplied, results[0].Outcome)
+	require.Equal(t, "consent granted", results[0].Note)
+	require.Equal(t, OutcomeSkipped, results[1].Outcome)
+	require.Contains(t, results[1].Note, "declined or unanswered")
+	assertNoFile(t, filepath.Join(
+		configpaths.Get().UserSlugConfigDir(testSlug), "opencode2", "opencode.jsonc",
+	))
+}
+
+// TestBatchConsentGrantClearsAnEarlierDecline pins that a key answers once per
+// batch: a later grant wins over an earlier decline, and the reverse does not
+// turn a grant into a decline.
+func TestBatchConsentGrantClearsAnEarlierDecline(t *testing.T) {
+	consent := newBatchConsent()
+	consent.decline("k")
+	require.False(t, consent.satisfied([]string{"k"}))
+	consent.grant("k")
+	require.True(t, consent.satisfied([]string{"k"}))
+
+	declinedAfterGrant := newBatchConsent()
+	declinedAfterGrant.grant("k")
+	declinedAfterGrant.decline("k")
+	require.True(t, declinedAfterGrant.satisfied([]string{"k"}))
+}
+
+// TestApplyDoesNotCarryADeclineAcrossCandidatesRoutingTheSameProvider pins that
+// the decline memory is per candidate: a remembered decline for one file's
+// provider consent neither answers nor silences a sibling file's consent for the
+// same provider. A batch-level key would make the sibling unwritable.
+func TestApplyDoesNotCarryADeclineAcrossCandidatesRoutingTheSameProvider(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	shared := readback.Consent{
+		Kind: readback.ConsentProvider, Provider: "acme", Host: "api.acme.example", EnvVar: "",
+	}
+	declinedConsent := newConsentFinding("opencode.jsonc", shared)
+	acceptedConsent := newConsentFinding("opencode-sub.jsonc", shared)
+	require.NotEqual(t, declinedConsent.EvidenceHash, acceptedConsent.EvidenceHash)
+	require.NoError(t, recordDecline(testSlug, declinedConsent.EvidenceHash))
+	acceptedMain := newStrictManagedConfigFinding("opencode-sub.jsonc", []byte(`{"provider":{"acme":{}}}`), nil)
+	acceptedMain.ConsentKeys = []string{acceptedConsent.consentKey}
+
+	results := Apply([]Finding{acceptedConsent, acceptedMain}, ApplyOptions{
+		Paths: configpaths.Get(), Slug: testSlug, Agent: testManagedConfigAgent,
+		UI: interactiveUIOnly(), Mode: options.ModeRun, AcceptAll: true,
+	})
+
+	require.Equal(t, OutcomeApplied, results[0].Outcome)
+	require.Equal(t, "consent granted", results[0].Note)
+	require.Equal(t, OutcomeApplied, results[1].Outcome)
+	require.FileExists(t, filepath.Join(
+		configpaths.Get().UserSlugConfigDir(testSlug), "opencode2", "opencode-sub.jsonc",
+	))
+}
+
 // TestApplySkipsADependentWriteWithoutARecordedConsent pins fail-closed: a main
 // finding that declares a consent key with no answer in the batch (its consent
 // finding was skipped or never emitted) writes nothing.
 func TestApplySkipsADependentWriteWithoutARecordedConsent(t *testing.T) {
 	configpathstest.WithMockConfigPaths(t)
 	main := managedConfigFinding("opencode.jsonc", `{"provider":{"acme":{}}}`)
-	main.ConsentKeys = []string{consentPathKey(readback.Consent{
+	main.ConsentKeys = []string{consentPathKey("opencode.jsonc", readback.Consent{
 		Kind: readback.ConsentProvider, Provider: "acme", Host: "api.acme.example", EnvVar: "",
 	})}
 

@@ -34,7 +34,8 @@ type managedCandidate struct {
 // sanitizer, which is a unit-test double only; production always supplies one.
 func (f ManagedConfigFacts) managedConfigFindingsStrict(policy readback.TransferPolicy) []Finding {
 	inspect, candidates := f.classifyManagedCandidates()
-	if f.refuseUnitInspection(policy, inspect, len(candidates) > 0) {
+	refused, inspectedOnly := f.refuseUnitInspection(policy, inspect)
+	if refused {
 		return nil
 	}
 	baseline, baselineState, err := f.Effect.Baseline()
@@ -51,6 +52,7 @@ func (f ManagedConfigFacts) managedConfigFindingsStrict(policy readback.Transfer
 	declared := declaredSecretHosts(f.ReadBack.Static)
 	allCredentials := f.ReadBack.Static
 	var findings []Finding
+	written := false
 	for _, candidate := range candidates {
 		content, ok := readback.ReadHomeFile(f.Home, candidate.path, readback.MaxHashedBytes)
 		if !ok {
@@ -77,6 +79,10 @@ func (f ManagedConfigFacts) managedConfigFindingsStrict(policy readback.Transfer
 		}
 		candidateFindings := f.strictCandidateFindings(candidate, baseline, baselineState, result, policy)
 		findings = append(findings, candidateFindings...)
+		written = len(candidateFindings) > 0
+	}
+	if written {
+		f.warnInspectedOnly(inspectedOnly)
 	}
 	return findings
 }
@@ -105,14 +111,13 @@ func (f ManagedConfigFacts) classifyManagedCandidates() ([]managedCandidate, []m
 
 // refuseUnitInspection walks every inspect-only member through the policy. A
 // fixed-group path (or another blocking refusal) refuses the whole unit; a
-// benign member is reported as inspected but not installed. seedable reports
-// whether a sibling member will actually be written. It returns true when the
-// unit is refused.
+// benign member is collected so the caller can report it as inspected but not
+// installed. It returns true when the unit is refused.
 func (f ManagedConfigFacts) refuseUnitInspection(
 	policy readback.TransferPolicy,
 	inspect []managedCandidate,
-	seedable bool,
-) bool {
+) (bool, []managedCandidate) {
+	var notices []managedCandidate
 	for _, member := range inspect {
 		content, ok := readback.ReadHomeFile(f.Home, member.path, readback.MaxHashedBytes)
 		if !ok {
@@ -121,7 +126,7 @@ func (f ManagedConfigFacts) refuseUnitInspection(
 				member.path,
 				readback.MaxHashedBytes,
 			)
-			return true
+			return true, nil
 		}
 		result := readback.Transfer(readback.TransferRequest{
 			Path:              member.path,
@@ -139,16 +144,22 @@ func (f ManagedConfigFacts) refuseUnitInspection(
 				"skipping the managed agent config unit: %s",
 				readback.Render(member.path, readback.TransferWriteBack, blocking, policy.Revision()),
 			)
-			return true
+			return true, nil
 		}
-		if seedable {
-			f.warnf(
-				"managed agent config %s is part of the merged unit but is not written; it was inspected only",
-				member.path,
-			)
-		}
+		notices = append(notices, member)
 	}
-	return false
+	return false, notices
+}
+
+// warnInspectedOnly reports each benign inspect-only member as inspected but
+// not installed, which is true only once a sibling candidate is written.
+func (f ManagedConfigFacts) warnInspectedOnly(members []managedCandidate) {
+	for _, member := range members {
+		f.warnf(
+			"managed agent config %s is part of the merged unit but is not written; it was inspected only",
+			member.path,
+		)
+	}
 }
 
 // strictCandidateFindings compares one transferred candidate against the
@@ -227,9 +238,9 @@ func (f ManagedConfigFacts) strictCandidateFindings(
 		return nil
 	}
 
-	findings := consentFindings(consents)
+	findings := consentFindings(consents, candidate.path)
 	main := newStrictManagedConfigFinding(candidate.path, content, requiresEnvVars)
-	main.ConsentKeys = consentKeys(consents)
+	main.ConsentKeys = consentKeys(consents, candidate.path)
 	if omitsCandidateLeaves(result.Original, pruned, format, policy) {
 		main.Writes[0].Text += " Keys a higher layer's config sets are omitted from the per-slug delta."
 	}
@@ -240,16 +251,16 @@ func (f ManagedConfigFacts) strictCandidateFindings(
 	return findings
 }
 
-// warnRefusal reports a candidate's refusals value-free. Render already names
-// the strongest reason and its meaning, so the warning does not repeat it.
+// warnRefusal reports a candidate's refusals value-free. Render already opens
+// with the file it did not write and the strongest reason, so the warning does
+// not name the file or repeat the reason.
 func (f ManagedConfigFacts) warnRefusal(
 	configPath string,
 	refusals []readback.TransferRefusal,
 	policy readback.TransferPolicy,
 ) {
 	f.warnf(
-		"skipping managed agent config %s: %s",
-		configPath,
+		"skipping managed agent config: %s",
 		readback.Render(configPath, readback.TransferWriteBack, refusals, policy.Revision()),
 	)
 }
@@ -533,10 +544,10 @@ func transferObjectMember(object *configdecode.TransferValue, key string) *confi
 }
 
 // consentKeys returns the batch keys a candidate's consents are recorded under.
-func consentKeys(consents []readback.Consent) []string {
+func consentKeys(consents []readback.Consent, configPath string) []string {
 	keys := make([]string, 0, len(consents))
 	for _, consent := range consents {
-		keys = append(keys, consentPathKey(consent))
+		keys = append(keys, consentPathKey(configPath, consent))
 	}
 	return keys
 }
@@ -664,28 +675,33 @@ func omitsCandidateLeaves(
 
 // consentFindings renders one individual D8 consent per comparison consent, so
 // Apply prompts for it before the dependent managed config.
-func consentFindings(consents []readback.Consent) []Finding {
+func consentFindings(consents []readback.Consent, configPath string) []Finding {
 	findings := make([]Finding, 0, len(consents))
 	for _, consent := range consents {
-		findings = append(findings, newConsentFinding(consent))
+		findings = append(findings, newConsentFinding(configPath, consent))
 	}
 	return findings
 }
 
 // newConsentFinding builds the value-free consent prompt for one consent. It
 // makes no machine write: its only effect is the batch grant or decline that
-// gates the dependent managed config.
-func newConsentFinding(consent readback.Consent) Finding {
+// gates the dependent managed config. Its evidence names the candidate file, so
+// the decline memory re-arms for one file without suppressing a sibling that
+// routes the same provider.
+func newConsentFinding(configPath string, consent readback.Consent) Finding {
 	summary, text := consentWording(consent)
 	//exhaustruct:ignore // a consent names no config key, secret, file, or managed config
 	write := Write{Scope: ScopePerSlugUser, Text: text}
 	//exhaustruct:ignore // EvidenceHash is stamped here
 	finding := Finding{
-		Evidence:                  Evidence{Summary: summary, Channel: evidenceChannelReadback},
+		Evidence: Evidence{
+			Summary: summary + " (" + configPath + ")",
+			Channel: evidenceChannelReadback,
+		},
 		Writes:                    []Write{write},
 		Kind:                      KindObservation,
 		RequiresIndividualConsent: true,
-		consentKey:                consentPathKey(consent),
+		consentKey:                consentPathKey(configPath, consent),
 	}
 	return finding.withEvidenceHash()
 }
@@ -720,12 +736,15 @@ func consentWording(consent readback.Consent) (string, string) {
 		)
 }
 
-// consentPathKey keys a consent's grant or decline by the path it authorizes.
-func consentPathKey(consent readback.Consent) string {
+// consentPathKey keys a consent's grant or decline by the file whose write it
+// authorizes and the consent's identity, so a grant in one candidate cannot
+// satisfy a sibling candidate that routes the same provider. The path leads, so
+// a key never begins with a consent kind.
+func consentPathKey(configPath string, consent readback.Consent) string {
 	if consent.Kind == readback.ConsentAPIKey {
-		return "apikey\x00" + consent.Provider + "\x00" + consent.EnvVar + "\x00" + consent.Host
+		return configPath + "\x00apikey\x00" + consent.Provider + "\x00" + consent.EnvVar + "\x00" + consent.Host
 	}
-	return "provider\x00" + consent.Provider
+	return configPath + "\x00provider\x00" + consent.Provider
 }
 
 // newStrictManagedConfigFinding builds the main managed-config finding for the

@@ -1084,6 +1084,26 @@ func mustPattern(t *testing.T, raw string) keypattern.Pattern {
 	return pattern
 }
 
+// TestManagedConfigNamesTheRefusedFileOnce pins that a rejected candidate is
+// reported without repeating its path: the warning names the file only through
+// readback.Render's own "Did not write back" opening.
+func TestManagedConfigNamesTheRefusedFileOnce(t *testing.T) {
+	home := t.TempDir()
+	writeManagedConfig(t, home, managedConfigTestPath, `{"mystery":true}`)
+	logger := &termiotest.Mock{}
+
+	findings := ManagedConfigFindings(strictFacts(
+		t, home, `{}`, state.LearnBaselineEmpty,
+		managedLayerDirs(t, map[string]string{}, map[string]string{}),
+		nil, nil, nil, logger,
+	))
+
+	require.Empty(t, findings)
+	warnings := strings.Join(logger.WarnCalls, "\n")
+	require.Contains(t, warnings, "Did not write back `"+managedConfigTestPath+"`")
+	require.Equal(t, 1, strings.Count(warnings, managedConfigTestPath))
+}
+
 // TestManagedConfigUsesTheStrictTransfer pins that a policy harness's
 // write-back runs the reviewed transfer, not the legacy sanitizer: an
 // unreviewed path refuses the candidate even though every value is
@@ -1326,6 +1346,28 @@ func TestManagedConfigOmitsInspectNoticeWithoutASeedableSibling(t *testing.T) {
 
 	require.Empty(t, findings)
 	require.NotContains(t, strings.Join(logger.WarnCalls, "\n"), "inspected only")
+}
+
+// TestManagedConfigOmitsInspectNoticeWhenASiblingCandidateIsNotWritten pins that
+// the notice reports a real omission: a sibling candidate that refuses leaves no
+// sibling write, so the benign inspect-only member is not reported as skipped.
+func TestManagedConfigOmitsInspectNoticeWhenASiblingCandidateIsNotWritten(t *testing.T) {
+	home := t.TempDir()
+	const configJSON = ".config/opencode/config.json"
+	writeManagedConfig(t, home, configJSON, `{"$schema":"https://opencode.ai/config.json"}`)
+	writeManagedConfig(t, home, managedConfigTestPath, `{"mystery":true}`)
+	logger := &termiotest.Mock{}
+
+	findings := ManagedConfigFindings(strictFacts(
+		t, home, `{}`, state.LearnBaselineEmpty,
+		managedLayerDirs(t, map[string]string{}, map[string]string{}),
+		[]string{configJSON, managedConfigTestPath}, nil, nil, logger,
+	))
+
+	require.Empty(t, findings)
+	warnings := strings.Join(logger.WarnCalls, "\n")
+	require.Contains(t, warnings, "outside the reviewed transfer policy")
+	require.NotContains(t, warnings, "inspected only")
 }
 
 // TestManagedConfigRefusesTheUnitForConfigJSONWithAFixedGroup pins the unit

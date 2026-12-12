@@ -116,7 +116,8 @@ type applyBatch struct {
 
 // batchConsent records each consent path's answer. A grant admits only the path
 // it names; a decline (or a remembered decline) blocks only a finding whose
-// ConsentKeys name it.
+// ConsentKeys name it. A key is answered once per batch, and a later grant
+// clears an earlier decline, so a key never records both.
 type batchConsent struct {
 	grants   map[string]bool
 	declines map[string]bool
@@ -133,19 +134,20 @@ func (c *batchConsent) grant(key string) {
 		return
 	}
 	c.grants[key] = true
+	delete(c.declines, key)
 }
 
 // decline records a declined or failed consent path.
 func (c *batchConsent) decline(key string) {
-	if c == nil || key == "" {
+	if c == nil || key == "" || c.grants[key] {
 		return
 	}
 	c.declines[key] = true
 }
 
-// satisfied reports whether every consent key was granted. A key that was
-// declined, or that has no recorded answer (its consent finding may have been
-// skipped), fails closed.
+// satisfied reports whether every consent key was granted within its own
+// candidate's key. A key that was declined, or that has no recorded answer (its
+// consent finding may have been skipped), fails closed.
 func (c *batchConsent) satisfied(keys []string) bool {
 	for _, key := range keys {
 		if c == nil || !c.grants[key] || c.declines[key] {
