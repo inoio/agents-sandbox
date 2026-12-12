@@ -64,16 +64,3 @@ func TestRealDockerClientImagePullError(t *testing.T) {
 		t.Error("ImagePull() = nil error, want error for missing image")
 	}
 }
-
-func TestRealDockerClientImagePrune(t *testing.T) {
-	c := RealClient()
-	// Prune with a filter that matches no image, so the call exercises the
-	// delegation path without deleting dangling images. A plain prune removes
-	// the classic builder's untagged layer-cache images, which the concurrent
-	// image integration tests rely on (and which developers may rely on for
-	// unrelated local builds).
-	filters := make(client.Filters).Add("label", "agents-sandbox-tests.no-such-image=true")
-	if _, err := c.ImagePrune(context.Background(), client.ImagePruneOptions{Filters: filters}); err != nil {
-		t.Errorf("ImagePrune() error = %v, want nil", err)
-	}
-}

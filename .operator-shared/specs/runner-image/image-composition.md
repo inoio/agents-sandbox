@@ -405,11 +405,11 @@ e.g. the agent version the built image reports via its `VersionProvider` — whi
 a render that fails to fold the version into the agent stage (it would reuse the previous release's layer and report the
 old version).
 
-`TestRealDockerClientImagePrune` must prune with a **no-match filter**, not empty options. `go test ./...` runs the
-`docker` and `image` integration binaries **in parallel** against one daemon, and an empty-option `ImagePrune` deletes
-the dangling cache images the image tests are actively reusing, causing `No such image`/missing-layer failures. An
-empty-option prune is also destructive to a developer's unrelated dangling images and build cache, so it is wrong
-independently of the tests.
+The docker client exposes no daemon-wide image prune. `go test ./...` runs the `docker` and `image` integration
+binaries **in parallel** against one daemon, and a prune would delete the dangling cache images the image tests are
+actively reusing (plus a developer's unrelated dangling images and build cache), so a reuse test removes only the
+image it created. The launcher's own docker-image reclamation removes enumerated candidates one by one, never by
+prune; see [lifecycle](../vm/lifecycle.md).
 
 ## Non-goals
 
