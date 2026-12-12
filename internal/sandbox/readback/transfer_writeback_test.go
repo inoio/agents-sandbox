@@ -642,18 +642,63 @@ func TestWriteBackConsentsAModelRetargetingANewProvider(t *testing.T) {
 }
 
 func TestWriteBackConsentsAWebsearchProviderMissingFromTheBaseline(t *testing.T) {
-	candidate := writeBackDocument(t,
-		`{"websearch":{"provider":"openai"},`+
-			`"provider":{"openai":{"options":{"baseURL":"https://api.openai.com/v1"}}}}`)
+	t.Run("websearch target alone", func(t *testing.T) {
+		// No provider entry, so the websearch target alone names the provider.
+		// The pinned catalogue publishes no API host for openai, so the consent
+		// carries none rather than a host no policy row supplied.
+		candidate := writeBackDocument(t, `{"websearch":{"provider":"openai"}}`)
+
+		refusals, consents := CompareManagedEffect(
+			writeBackDocument(t, `{}`), candidate, candidate, state.LearnBaselineEmpty,
+			nil, nil, opencode2TransferPolicy(), nil)
+
+		require.Empty(t, refusals)
+		require.Equal(t, []Consent{
+			{Kind: ConsentProvider, Provider: "openai", Host: "", EnvVar: ""},
+		}, consents)
+	})
+
+	t.Run("catalogue api host", func(t *testing.T) {
+		candidate := writeBackDocument(t, `{"websearch":{"provider":"abacus"}}`)
+
+		refusals, consents := CompareManagedEffect(
+			writeBackDocument(t, `{}`), candidate, candidate, state.LearnBaselineEmpty,
+			nil, nil, opencode2TransferPolicy(), nil)
+
+		require.Empty(t, refusals)
+		require.Equal(t, []Consent{
+			{Kind: ConsentProvider, Provider: "abacus", Host: "routellm.abacus.ai", EnvVar: ""},
+		}, consents)
+	})
+
+	t.Run("with a provider entry", func(t *testing.T) {
+		candidate := writeBackDocument(t,
+			`{"websearch":{"provider":"openai"},`+
+				`"provider":{"openai":{"options":{"baseURL":"https://api.openai.com/v1"}}}}`)
+
+		refusals, consents := CompareManagedEffect(
+			writeBackDocument(t, `{}`), candidate, candidate, state.LearnBaselineEmpty,
+			nil, nil, newTransferFixturePolicy(), nil)
+
+		require.Empty(t, refusals)
+		require.Equal(t, []Consent{
+			{Kind: ConsentProvider, Provider: "openai", Host: "api.openai.com", EnvVar: ""},
+		}, consents)
+	})
+}
+
+func TestWriteBackRefusesAProviderTheBaselineHoldsAndNeitherDocumentKeeps(t *testing.T) {
+	// The union walk reaches a baseline-only path, so dropping the provider
+	// entry refuses instead of reading as nothing to compare.
+	baseline := writeBackDocument(t, `{"provider":{"openai":{"options":{"baseURL":"https://api.openai.com/v1"}}}}`)
 
 	refusals, consents := CompareManagedEffect(
-		writeBackDocument(t, `{}`), candidate, candidate, state.LearnBaselineEmpty,
-		nil, nil, newTransferFixturePolicy(), nil)
+		baseline, writeBackDocument(t, `{}`), writeBackDocument(t, `{}`),
+		state.LearnBaselinePresent, nil, nil, opencode2TransferPolicy(), nil)
 
-	require.Empty(t, refusals)
-	require.Equal(t, []Consent{
-		{Kind: ConsentProvider, Provider: "openai", Host: "api.openai.com", EnvVar: ""},
-	}, consents)
+	require.Equal(t, []TransferRefusalReason{ReasonWriteBackChanged}, transferTestReasons(refusals))
+	require.Equal(t, [][]string{{"provider", "openai", "options", "baseURL"}}, writeBackRefusalPaths(refusals))
+	require.Empty(t, consents)
 }
 
 func TestWriteBackDerivesAnEnvVarForABindingWithoutOne(t *testing.T) {

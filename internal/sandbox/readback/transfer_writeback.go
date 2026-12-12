@@ -30,10 +30,11 @@ const (
 // references are the candidate bindings (TransferResult.Credentials/.References):
 // each carries the env-var name and host scope D8 consent names.
 //
-// The documents must already be spelling-folded by the caller: the merged-unit
-// pass folds v1/v2 pairs through Policy.SpellingPairs(), so a v1 alias in the
-// baseline and its v2 spelling in the proposed effect compare at one path
-// instead of false-refusing.
+// The comparison keys paths literally, so a v1 alias in one document and its v2
+// spelling in another are two paths that each compare absent. No caller
+// normalizes the documents today; a write-back caller must fold the policy's
+// v1/v2 pairs through Policy.SpellingPairs() before comparing, or an alias edit
+// reads as a removal plus an addition rather than one held path.
 func CompareManagedEffect(
 	baseline, candidateOriginal, proposed *configdecode.TransferDocument,
 	baselineState state.LearnBaselineState,
