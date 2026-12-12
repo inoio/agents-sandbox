@@ -9,6 +9,8 @@ import (
 
 	"github.com/inoio/agents-sandbox/internal/configdecode"
 	"github.com/inoio/agents-sandbox/internal/keypattern"
+	"github.com/inoio/agents-sandbox/internal/modelsdev"
+	"github.com/inoio/agents-sandbox/internal/sandbox/envsecret"
 )
 
 // Direction selects the seed or the write-back wording and, for a policy, the
@@ -305,7 +307,7 @@ func Transfer(request TransferRequest) TransferResult {
 		}
 	}
 
-	walker := transferWalker{ //nolint:exhaustruct_v5 // the slices and counter start empty
+	walker := transferWalker{ //nolint:exhaustruct_v5 // the derived record maps start empty
 		request:   request,
 		policy:    policy,
 		hasPolicy: hasPolicy,
@@ -314,12 +316,17 @@ func Transfer(request TransferRequest) TransferResult {
 			Document:        document,
 			DeclaredEnvVars: request.DeclaredEnvVars,
 		},
-		inspect: request.InspectUnitMember,
+		inspect:           request.InspectUnitMember,
+		credentialsByPath: map[string]Credential{},
+		credentialValues:  map[string]struct{}{},
+		referenceKeys:     map[string]struct{}{},
 	}
+	walker.collectStaticCredentialValues(document.Root)
 	walker.walkRoot(document.Root)
 
 	result.Refusals = walker.refusals
 	result.Approved = walker.approved
+	result.Credentials = walker.credentials
 	result.References = walker.references
 	result.Dependencies = transferDependencies(document.Root)
 	if request.InspectUnitMember || len(result.Refusals) > 0 {
@@ -370,10 +377,18 @@ type transferWalker struct {
 	ctx       *PolicyContext
 	inspect   bool
 
-	refusals   []TransferRefusal
-	approved   [][]string
-	references []CredentialReference
-	keyCounter int
+	refusals    []TransferRefusal
+	approved    [][]string
+	credentials []Credential
+	references  []CredentialReference
+	keyCounter  int
+
+	// credentialsByPath coalesces the decisions for one path; credentialValues
+	// is every literal they replace, so a member key equal to one is refused;
+	// referenceKeys dedupes the bindings by name, provider, and host scope.
+	credentialsByPath map[string]Credential
+	credentialValues  map[string]struct{}
+	referenceKeys     map[string]struct{}
 }
 
 func (w *transferWalker) walkRoot(root *configdecode.TransferValue) {
@@ -381,10 +396,32 @@ func (w *transferWalker) walkRoot(root *configdecode.TransferValue) {
 		w.walkContainer(root, nil, nil, "")
 		return
 	}
+	if w.refuseScalarRoot(root) {
+		return
+	}
 	decision := w.decide(nil, root)
+	if decision.Disposition == StaticCredential {
+		w.refuse(ReasonCredentialUnclassified, nil)
+		return
+	}
 	if decision.Disposition == Refuse || decision.Disposition == Unreviewed {
 		w.refuse(ReasonUnsupportedPath, nil)
 	}
+}
+
+// refuseScalarRoot applies the reference and shape rules to a non-container
+// root, which has no member key to carry them. A reference-shaped or
+// credential-shaped scalar root is refused value-free rather than walked past.
+func (w *transferWalker) refuseScalarRoot(root *configdecode.TransferValue) bool {
+	if root.Kind == configdecode.TransferString && len(referencesIn(root.Scalar)) > 0 {
+		w.refuse(ReasonUnauthorizedReference, nil)
+		return true
+	}
+	if transferMemberLeaksSecret("", root, "") {
+		w.refuse(ReasonExcludedPath, nil)
+		return true
+	}
+	return false
 }
 
 func (w *transferWalker) walkContainer(
@@ -439,6 +476,10 @@ func (w *transferWalker) visitMember(
 	// The shape rules run on every value leaf before the tier sees it, so an
 	// unmatched or policy-refused path cannot hide a recognizable credential.
 	if !w.shapeAllows(key, node, decision, table, renderedPath) {
+		return
+	}
+	if decision.Disposition == StaticCredential {
+		w.replaceStaticCredential(node, path, renderedPath)
 		return
 	}
 
@@ -525,9 +566,16 @@ func (w *transferWalker) memberKeyAllowed(key string, decision Decision, rendere
 
 // knownCredentialValue reports whether a member key's decoded text equals a
 // known credential value. A key is identity, not a replaceable location, so it
-// is refused instead of being rewritten. Task 5 extends the candidate set with
-// the literals it replaces; Task 3 checks the caller-supplied set.
+// is refused instead of being rewritten. The set is the caller-supplied one
+// plus every literal this walk replaces, collected before the walk so a key
+// visited before its credential still refuses.
 func (w *transferWalker) knownCredentialValue(key string) bool {
+	if key == "" {
+		return false
+	}
+	if _, known := w.credentialValues[key]; known {
+		return true
+	}
 	for _, credential := range w.request.AllCredentials {
 		if credential.Value != "" && credential.Value == key {
 			return true
@@ -591,15 +639,110 @@ func transferDecisionReason(decision Decision) TransferRefusalReason {
 	return ReasonUnsupportedPath
 }
 
+// collectStaticCredentialValues records every literal a StaticCredential
+// decision would replace, before the walk visits any member key. A key that
+// spells one of these values is then refused as a key even when it appears
+// before its credential in document order.
+func (w *transferWalker) collectStaticCredentialValues(root *configdecode.TransferValue) {
+	var walk func(node *configdecode.TransferValue, path []string)
+	walk = func(node *configdecode.TransferValue, path []string) {
+		switch node.Kind {
+		case configdecode.TransferObject:
+			for _, member := range node.Members {
+				childPath := appendTransferPath(path, member.Key)
+				w.collectStaticCredentialValue(childPath, member.Value)
+				walk(member.Value, childPath)
+			}
+		case configdecode.TransferArray:
+			for index, element := range node.Elements {
+				childPath := appendTransferPath(path, strconv.Itoa(index))
+				w.collectStaticCredentialValue(childPath, element)
+				walk(element, childPath)
+			}
+		case configdecode.TransferString, configdecode.TransferNumber,
+			configdecode.TransferBool, configdecode.TransferNull:
+		}
+	}
+	walk(root, nil)
+}
+
+func (w *transferWalker) collectStaticCredentialValue(path []string, node *configdecode.TransferValue) {
+	if node.Kind != configdecode.TransferString || w.decide(path, node).Disposition != StaticCredential {
+		return
+	}
+	w.credentialValues[node.Scalar] = struct{}{}
+}
+
+// replaceStaticCredential turns a StaticCredential leaf into its env-var
+// placeholder, records the credential, and refuses a leaf it cannot scope: a
+// non-string value, a path outside a provider, or a provider whose endpoint no
+// baseURL or catalogue entry resolves. The literal is replaced in place, so
+// member order survives.
+func (w *transferWalker) replaceStaticCredential(
+	node *configdecode.TransferValue,
+	path, renderedPath []string,
+) {
+	if node.Kind != configdecode.TransferString {
+		w.refuse(ReasonCredentialUnclassified, renderedPath)
+		return
+	}
+	provider := transferProviderID(path)
+	if provider == "" {
+		w.refuse(ReasonCredentialUnclassified, renderedPath)
+		return
+	}
+	hosts := hostsForProvider(w.documentProviderEntry(provider), provider, modelsdev.Pin())
+	if len(hosts) == 0 {
+		w.refuse(ReasonCredentialUnclassified, renderedPath)
+		return
+	}
+
+	credential := credentialForNode(path, node, provider, hosts)
+	credential.Source = w.request.Path
+	placeholder := envsecret.PlaceholderFor(credential.EnvVar)
+	if !replaceTransferNode(w.ctx.Document.Root, path, placeholder) {
+		w.refuse(ReasonCredentialUnclassified, renderedPath)
+		return
+	}
+	w.recordCredential(credential, renderedPath)
+}
+
+// recordCredential coalesces a repeated decision for one path and refuses a
+// second, different record for it: two identities cannot share a location.
+func (w *transferWalker) recordCredential(credential Credential, renderedPath []string) {
+	key := transferPathKey(credential.Path)
+	if existing, recorded := w.credentialsByPath[key]; recorded {
+		if !equalCredentials(existing, credential) {
+			w.refuse(ReasonCredentialConflict, renderedPath)
+		}
+		return
+	}
+	w.credentialsByPath[key] = credential
+	w.credentials = append(w.credentials, credential)
+}
+
+// documentProviderEntry returns the provider entry the document declares, which
+// carries the baseURL its credential is scoped by.
+func (w *transferWalker) documentProviderEntry(provider string) *configdecode.TransferValue {
+	if provider == "" || w.ctx == nil || w.ctx.Document == nil {
+		return nil
+	}
+	providers := transferObjectMember(w.ctx.Document.Root, "provider")
+	return transferObjectMember(providers, provider)
+}
+
 // acceptReferences validates every reference occurrence at an
 // AuthorizedReference path. A file reference or an unterminated opener is never
-// authorized; an env reference needs its declaration. The tier never admits a
-// reference, and each accepted one is recorded as the binding the write-back
-// consent names.
+// authorized; an env reference needs its declaration, and that declaration's
+// hosts must cover the provider endpoint the reference travels to. Each
+// accepted occurrence is recorded once per provider and host scope as the
+// binding the write-back consent names.
 func (w *transferWalker) acceptReferences(
 	references []transferReference,
 	path, renderedPath []string,
 ) {
+	provider := transferProviderID(path)
+	providerHosts := hostsForProvider(w.documentProviderEntry(provider), provider, modelsdev.Pin())
 	for _, reference := range references {
 		if !reference.Terminated || reference.Form == ReferenceFile ||
 			reference.Form == ReferenceNone || reference.Name == "" {
@@ -611,13 +754,32 @@ func (w *transferWalker) acceptReferences(
 			w.refuse(ReasonUnauthorizedReference, renderedPath)
 			continue
 		}
-		w.references = append(w.references, CredentialReference{
+		if len(providerHosts) == 0 {
+			w.refuse(ReasonCredentialUnclassified, renderedPath)
+			continue
+		}
+		if !hostScopeCovers(hosts, providerHosts) {
+			w.refuse(ReasonCredentialConflict, renderedPath)
+			continue
+		}
+		w.addReference(CredentialReference{
 			Path:     append([]string(nil), path...),
-			Provider: transferProviderID(path),
+			Provider: provider,
 			EnvVar:   reference.Name,
 			Hosts:    append([]string(nil), hosts...),
 		})
 	}
+}
+
+// addReference records one candidate binding, deduplicated by name, provider,
+// and host scope so two occurrences of one binding do not duplicate it.
+func (w *transferWalker) addReference(reference CredentialReference) {
+	key := referenceKey(reference)
+	if _, duplicate := w.referenceKeys[key]; duplicate {
+		return
+	}
+	w.referenceKeys[key] = struct{}{}
+	w.references = append(w.references, reference)
 }
 
 func transferProviderID(path []string) string {

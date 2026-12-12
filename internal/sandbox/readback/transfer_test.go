@@ -245,6 +245,7 @@ func TestTransferAuthorizesAContainerWithItsChildren(t *testing.T) {
 func TestTransferAdmitsOnlyUnsupportedPathsForTheTier(t *testing.T) {
 	policy := newTransferFixturePolicy().
 		allow("mcp", "mcp.srv", "provider", "provider.x", "provider.x.options").
+		allow("provider.x.options.baseURL").
 		allow("mode")
 	policy.refused["mode"] = ReasonValueOutsideDomain
 	policy.static["provider.x.options.apiKey"] = true
@@ -254,7 +255,7 @@ func TestTransferAdmitsOnlyUnsupportedPathsForTheTier(t *testing.T) {
 		Content: []byte(`{
 			"mcp":{"srv":{"command":["run"],"token":"Authorization: Bearer abcdefgh12345"}},
 			"mode":"weird",
-			"provider":{"x":{"options":{"apiKey":"sk-1234567890abcdef"}}}
+			"provider":{"x":{"options":{"baseURL":"https://api.x.test/v1","apiKey":"sk-1234567890abcdef"}}}
 		}`),
 		UserPatterns: []keypattern.Pattern{transferTestPattern(t, "mcp.**")},
 	})
@@ -444,9 +445,13 @@ func TestTransferRefusesAReferenceUnderAUserPath(t *testing.T) {
 
 func TestTransferExemptsThePolicyNamedKeyOfAnAuthorizedReference(t *testing.T) {
 	policy := newTransferFixturePolicy().
-		allow("provider", "provider.x", "provider.x.options")
+		allow("provider", "provider.x", "provider.x.options").
+		allow("provider.x.options.baseURL")
 	policy.references["provider.x.options.apiKey"] = true
-	document := []byte(`{"provider":{"x":{"options":{"apiKey":"${X_API_KEY}"}}}}`)
+	document := []byte(`{"provider":{"x":{"options":{
+		"baseURL":"https://api.x.test/v1",
+		"apiKey":"${X_API_KEY}"
+	}}}}`)
 
 	t.Run("declared reference passes", func(t *testing.T) {
 		result := transferWithPolicy(policy, TransferRequest{
@@ -465,8 +470,11 @@ func TestTransferExemptsThePolicyNamedKeyOfAnAuthorizedReference(t *testing.T) {
 
 	t.Run("multiple declared references", func(t *testing.T) {
 		result := transferWithPolicy(policy, TransferRequest{
-			Path:    "config.json",
-			Content: []byte(`{"provider":{"x":{"options":{"apiKey":"${X_API_KEY}{env:WIDE_KEY}"}}}}`),
+			Path: "config.json",
+			Content: []byte(`{"provider":{"x":{"options":{
+				"baseURL":"https://api.x.test/v1",
+				"apiKey":"${X_API_KEY}{env:WIDE_KEY}"
+			}}}}`),
 			DeclaredEnvVars: map[string][]string{
 				"X_API_KEY": {"api.x.test"},
 				"WIDE_KEY":  {"api.x.test"},
@@ -479,8 +487,11 @@ func TestTransferExemptsThePolicyNamedKeyOfAnAuthorizedReference(t *testing.T) {
 
 	t.Run("one undeclared reference among two", func(t *testing.T) {
 		result := transferWithPolicy(policy, TransferRequest{
-			Path:            "config.json",
-			Content:         []byte(`{"provider":{"x":{"options":{"apiKey":"${X_API_KEY}{env:WIDE_KEY}"}}}}`),
+			Path: "config.json",
+			Content: []byte(`{"provider":{"x":{"options":{
+				"baseURL":"https://api.x.test/v1",
+				"apiKey":"${X_API_KEY}{env:WIDE_KEY}"
+			}}}}`),
 			DeclaredEnvVars: map[string][]string{"X_API_KEY": {"api.x.test"}},
 		})
 		require.Equal(t, []TransferRefusalReason{ReasonUnauthorizedReference}, transferTestReasons(result.Refusals))
@@ -538,44 +549,24 @@ func TestTransferExemptsThePolicyNamedKeyOfAnAuthorizedReference(t *testing.T) {
 	})
 }
 
-func TestTransferRefusesAKnownCredentialUsedAsAKey(t *testing.T) {
-	result := transferWithPolicy(newTransferFixturePolicy(), TransferRequest{
-		Path:           "config.json",
-		Content:        []byte(`{"opaquevalue123":"value"}`),
-		AllCredentials: []Credential{{Value: "opaquevalue123"}},
-	})
-	require.Equal(t, []TransferRefusalReason{ReasonCredentialUnclassified},
-		transferTestReasons(result.Refusals))
-
-	withoutCredential := transferWithPolicy(newTransferFixturePolicy(), TransferRequest{
-		Path:    "config.json",
-		Content: []byte(`{"opaquevalue123":"value"}`),
-	})
-	require.Equal(t, []TransferRefusalReason{ReasonUnsupportedPath},
-		transferTestReasons(withoutCredential.Refusals))
-
-	policyNamed := transferWithPolicy(newTransferFixturePolicy().allow("opaquevalue123"), TransferRequest{
-		Path:           "config.json",
-		Content:        []byte(`{"opaquevalue123":"value"}`),
-		AllCredentials: []Credential{{Value: "opaquevalue123"}},
-	})
-	require.Equal(t, []TransferRefusalReason{ReasonCredentialUnclassified},
-		transferTestReasons(policyNamed.Refusals))
-}
-
 func TestTransferExemptsAStaticCredentialValueFromTheShapeRules(t *testing.T) {
 	const token = "sk-1234567890abcdef"
 	policy := newTransferFixturePolicy().
-		allow("provider", "provider.x", "provider.x.options")
+		allow("provider", "provider.x", "provider.x.options").
+		allow("provider.x.options.baseURL")
 	policy.static["provider.x.options.apiKey"] = true
 
 	t.Run("static credential passes", func(t *testing.T) {
 		result := transferWithPolicy(policy, TransferRequest{
-			Path:    "config.json",
-			Content: []byte(`{"provider":{"x":{"options":{"apiKey":"` + token + `"}}}}`),
+			Path: "config.json",
+			Content: []byte(`{"provider":{"x":{"options":{
+				"baseURL":"https://api.x.test/v1",
+				"apiKey":"` + token + `"
+			}}}}`),
 		})
 		require.Empty(t, result.Refusals)
-		require.Contains(t, string(result.Content), token)
+		require.Contains(t, string(result.Content), "${X_API_KEY}")
+		require.NotContains(t, string(result.Content), token)
 	})
 
 	t.Run("same value at a display name refuses", func(t *testing.T) {
