@@ -168,7 +168,7 @@ func normalizeHostScope(raw string) string {
 	if host == "" || host == "*" {
 		return host
 	}
-	parsed, err := url.Parse("//" + host)
+	parsed, err := url.Parse("//" + bracketedHost(host))
 	if err != nil {
 		return strings.ToLower(host)
 	}
@@ -180,6 +180,20 @@ func normalizeHostScope(raw string) string {
 		return "[" + strings.ToLower(name) + "]"
 	}
 	return strings.ToLower(name)
+}
+
+// bracketedHost folds a host into the one spelling url.Parse reads without
+// losing a colons-only address: a bare "::1" parses as host ":" and port "1",
+// so its colons cannot be told apart from a port separator. A host that starts
+// with "[" is already bracketed and is left for the parser to split its port.
+// So is a host with no more than one colon: that colon separates a port, as in
+// "localhost:1234", and bracketing it would parse neither the host nor the
+// port.
+func bracketedHost(host string) string {
+	if strings.HasPrefix(host, "[") || strings.Count(host, ":") < 2 {
+		return host
+	}
+	return "[" + host + "]"
 }
 
 // equalCredentials reports whether two records for one path agree on every field

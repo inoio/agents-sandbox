@@ -522,6 +522,18 @@ func (w *transferWalker) visitMember(
 	if node.Kind == configdecode.TransferString && w.stringValueHandled(node, decision, path, renderedPath) {
 		return
 	}
+	// A known credential value may survive only at the leaf it replaced: every
+	// other value leaf holding it refuses, because replacing it document-wide
+	// would rewrite settings the policy did not classify as credentials. The
+	// check precedes the shape rules, so an equal value refuses as an
+	// unclassified credential whatever shape it has. The replaced leaf is the
+	// one survivor, and it is exempt here rather than skipped because its own
+	// replacement runs below.
+	if node.Kind == configdecode.TransferString && w.credentialValueLeaks(node.Scalar) &&
+		decision.Disposition != StaticCredential {
+		w.refuse(ReasonCredentialUnclassified, renderedPath)
+		return
+	}
 	// The shape rules run on every value leaf before the tier sees it, so an
 	// unmatched or policy-refused path cannot hide a recognizable credential.
 	if !w.shapeAllows(key, node, decision, table, renderedPath) {
@@ -531,14 +543,6 @@ func (w *transferWalker) visitMember(
 		w.replaceStaticCredential(node, path, renderedPath)
 		return
 	}
-	// A known credential value may survive only at the leaf it replaced. Any
-	// other value leaf holding it refuses, because replacing it document-wide
-	// would rewrite settings the policy did not classify as credentials.
-	if node.Kind == configdecode.TransferString && w.credentialValueLeaks(node.Scalar) {
-		w.refuse(ReasonCredentialUnclassified, renderedPath)
-		return
-	}
-
 	isContainer := node.Kind == configdecode.TransferObject || node.Kind == configdecode.TransferArray
 	admittedByTier, ok := w.tierAdmits(decision, path, renderedPath, isContainer)
 	if !ok {
@@ -706,9 +710,11 @@ func transferDecisionReason(decision Decision) TransferRefusalReason {
 }
 
 // collectStaticCredentialValues records every literal a StaticCredential
-// decision would replace, before the walk visits any member key. A key that
+// decision will replace, before the walk visits any member key. A key that
 // spells one of these values is then refused as a key even when it appears
-// before its credential in document order.
+// before its credential in document order. A literal the replacement will not
+// happen for is not a known credential: the walk refuses its leaf instead, and
+// the same text elsewhere is not a second, spurious leak.
 func (w *transferWalker) collectStaticCredentialValues(root *configdecode.TransferValue) {
 	var walk func(node *configdecode.TransferValue, path []string)
 	walk = func(node *configdecode.TransferValue, path []string) {
@@ -736,7 +742,33 @@ func (w *transferWalker) collectStaticCredentialValue(path []string, node *confi
 	if node.Kind != configdecode.TransferString || w.decide(path, node).Disposition != StaticCredential {
 		return
 	}
+	if _, _, replaceable := w.staticCredentialScope(path, node); !replaceable {
+		return
+	}
 	w.credentialValues[node.Scalar] = struct{}{}
+}
+
+// staticCredentialScope resolves what must hold for a StaticCredential leaf at
+// path to be replaced: the provider whose env var names the secret and the
+// endpoint hosts that scope it. It reports false when the leaf is not a string,
+// names no provider, or its provider's endpoint resolves to no host; the walk
+// then refuses the leaf as unclassified.
+func (w *transferWalker) staticCredentialScope(
+	path []string,
+	node *configdecode.TransferValue,
+) (string, []string, bool) {
+	if node.Kind != configdecode.TransferString {
+		return "", nil, false
+	}
+	provider := transferProviderID(path)
+	if provider == "" {
+		return "", nil, false
+	}
+	hosts := hostsForProvider(w.documentProviderEntry(provider), provider, modelsdev.Pin())
+	if len(hosts) == 0 {
+		return "", nil, false
+	}
+	return provider, hosts, true
 }
 
 // replaceStaticCredential turns a StaticCredential leaf into its env-var
@@ -748,17 +780,8 @@ func (w *transferWalker) replaceStaticCredential(
 	node *configdecode.TransferValue,
 	path, renderedPath []string,
 ) {
-	if node.Kind != configdecode.TransferString {
-		w.refuse(ReasonCredentialUnclassified, renderedPath)
-		return
-	}
-	provider := transferProviderID(path)
-	if provider == "" {
-		w.refuse(ReasonCredentialUnclassified, renderedPath)
-		return
-	}
-	hosts := hostsForProvider(w.documentProviderEntry(provider), provider, modelsdev.Pin())
-	if len(hosts) == 0 {
+	provider, hosts, replaceable := w.staticCredentialScope(path, node)
+	if !replaceable {
 		w.refuse(ReasonCredentialUnclassified, renderedPath)
 		return
 	}

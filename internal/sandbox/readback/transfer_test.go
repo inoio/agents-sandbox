@@ -551,21 +551,14 @@ func TestTransferExemptsThePolicyNamedKeyOfAnAuthorizedReference(t *testing.T) {
 
 func TestTransferExemptsAStaticCredentialValueFromTheShapeRules(t *testing.T) {
 	const token = "sk-1234567890abcdef"
-	policy := newTransferFixturePolicy().
-		allow("provider", "provider.x", "provider.x.options").
-		allow("provider.x.options.baseURL")
-	policy.static["provider.x.options.apiKey"] = true
 
 	t.Run("static credential passes", func(t *testing.T) {
-		result := transferWithPolicy(policy, TransferRequest{
-			Path: "config.json",
-			Content: []byte(`{"provider":{"x":{"options":{
-				"baseURL":"https://api.x.test/v1",
-				"apiKey":"` + token + `"
-			}}}}`),
+		result := transferWithPolicy(transferCredentialProviderPolicy(), TransferRequest{
+			Path:    "config.json",
+			Content: []byte(transferCredentialProviderDocument(token)),
 		})
 		require.Empty(t, result.Refusals)
-		require.Contains(t, string(result.Content), "${X_API_KEY}")
+		require.Contains(t, string(result.Content), "${ZAI_API_KEY}")
 		require.NotContains(t, string(result.Content), token)
 	})
 
@@ -575,6 +568,21 @@ func TestTransferExemptsAStaticCredentialValueFromTheShapeRules(t *testing.T) {
 			Content: []byte(`{"name":"` + token + `"}`),
 		})
 		require.Equal(t, []TransferRefusalReason{ReasonExcludedPath}, transferTestReasons(result.Refusals))
+	})
+
+	t.Run("a replaced value at a display name refuses as unclassified", func(t *testing.T) {
+		result := transferWithPolicy(transferCredentialProviderPolicy().allow("name"), TransferRequest{
+			Path: "config.json",
+			Content: []byte(`{
+				"name":"` + transferCredentialToken + `",
+				"provider":{"zai":{"options":{"cache":true,"apiKey":"` + transferCredentialToken + `"}}}
+			}`),
+		})
+		require.Equal(t, []TransferRefusalReason{ReasonCredentialUnclassified},
+			transferTestReasons(result.Refusals))
+		require.Equal(t, [][]string{{"name"}}, transferTestRefusalLocations(result.Refusals))
+		require.Nil(t, result.Content)
+		require.NotContains(t, Render("config.json", TransferSeed, result.Refusals, ""), transferCredentialToken)
 	})
 
 	t.Run("same value under a user path refuses", func(t *testing.T) {

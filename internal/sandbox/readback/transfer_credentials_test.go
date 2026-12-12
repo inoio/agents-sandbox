@@ -35,6 +35,35 @@ func transferCredentialPolicy(reference bool) *transferFixturePolicy {
 	return policy
 }
 
+// transferCredentialProviderID names a pinned-catalogue provider whose derived
+// env-var name is a valid identifier (derivedEnvVarName rejects a digit-led id
+// such as "302ai"), so a credential scoped by the catalogue rather than by a
+// document baseURL still reaches its replacement.
+const transferCredentialProviderID = "zai"
+
+// transferCredentialProviderDocument is transferCredentialDocument for
+// transferCredentialProviderID: the catalogue publishes its endpoint, so the
+// entry declares no baseURL.
+func transferCredentialProviderDocument(apiKey string) string {
+	return `{"provider":{"` + transferCredentialProviderID + `":{"options":{
+		"cache":true,
+		"apiKey":"` + apiKey + `"
+	}}}}`
+}
+
+// transferCredentialProviderPolicy is transferCredentialPolicy for
+// transferCredentialProviderID.
+func transferCredentialProviderPolicy() *transferFixturePolicy {
+	policy := newTransferFixturePolicy().allow(
+		"provider",
+		"provider."+transferCredentialProviderID,
+		"provider."+transferCredentialProviderID+".options",
+		"provider."+transferCredentialProviderID+".options.cache",
+	)
+	policy.static["provider."+transferCredentialProviderID+".options.apiKey"] = true
+	return policy
+}
+
 // transferCredentialDocument is the ordered provider entry the credential tests
 // walk: a baseURL, a boolean beside the credential, then the apiKey.
 func transferCredentialDocument(apiKey string) string {
@@ -207,9 +236,13 @@ func mustParseTransfer(t *testing.T, content []byte) *configdecode.TransferDocum
 
 func TestTransferRefusesAnUnresolvableProviderHost(t *testing.T) {
 	policy := transferCredentialPolicy(false)
+	policy.allowed["name"] = true
 	result := transferWithPolicy(policy, TransferRequest{
-		Path:    "config.json",
-		Content: []byte(`{"provider":{"x":{"options":{"apiKey":"opaquevalue123"}}}}`),
+		Path: "config.json",
+		Content: []byte(`{
+			"name":"opaquevalue123",
+			"provider":{"x":{"options":{"apiKey":"opaquevalue123"}}}
+		}`),
 	})
 
 	require.Equal(t, []TransferRefusalReason{ReasonCredentialUnclassified},
@@ -218,6 +251,34 @@ func TestTransferRefusesAnUnresolvableProviderHost(t *testing.T) {
 		transferTestRefusalLocations(result.Refusals))
 	require.Empty(t, result.Credentials)
 	require.Nil(t, result.Content)
+}
+
+func TestNormalizeHostScope(t *testing.T) {
+	for _, testCase := range []struct {
+		name   string
+		raw    string
+		expect string
+	}{
+		{name: "bare IPv6", raw: "::1", expect: "[::1]"},
+		{name: "bracketed IPv6", raw: "[::1]", expect: "[::1]"},
+		{name: "bracketed IPv6 with port", raw: "[::1]:1234", expect: "[::1]"},
+		{name: "bare IPv6 with port", raw: "::1:1234", expect: "[::1:1234]"},
+		{name: "other IPv6", raw: "::2", expect: "[::2]"},
+		{name: "host with port", raw: "localhost:1234", expect: "localhost"},
+		{name: "upper case host", raw: "API.X.Test", expect: "api.x.test"},
+		{name: "wildcard", raw: "*", expect: "*"},
+		{name: "empty", raw: "", expect: ""},
+	} {
+		t.Run(testCase.name, func(t *testing.T) {
+			require.Equal(t, testCase.expect, normalizeHostScope(testCase.raw))
+		})
+	}
+
+	t.Run("two IPv6 hosts stay distinct", func(t *testing.T) {
+		require.NotEqual(t, normalizeHostScope("::1"), normalizeHostScope("::2"))
+		require.False(t, hostScopeCovers([]string{"::1"}, []string{"::2"}))
+		require.True(t, hostScopeCovers([]string{"[::1]"}, []string{"::1"}))
+	})
 }
 
 func TestTransferAcceptsADeclaredReferenceOnlyAtAPIKey(t *testing.T) {
