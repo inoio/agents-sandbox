@@ -1,29 +1,73 @@
 name: msb (pull request)
 
-# The advisory pull-request signal for the KVM-only `msb` suites: the same
-# `msb-suite.yml` body the nightly runs, on every pull request (and only a pull
-# request — it is not a `merge_group` workflow, so the merge queue neither runs
-# it nor waits for it).
+# The pull-request signal for the KVM-only `msb` suites: the same
+# `msb-suite.yml` body the nightly runs, on a pull request whose change can
+# affect a real harness start. `ci/classify-changes.sh`'s `harness` output is the
+# gate (agent profiles, the launcher run path, the runner image, the SDK adapter,
+# reprovisioning, the suite itself, the module pin), so a docs-, CI-, or state-only pull request
+# does not pay for twelve VMs.
 #
-# It is not a required check, so a red run never blocks enqueuing or merging; it
-# exists so a reviewer can see whether a change breaks a real harness before
-# landing it. The workflow holds no write scope: it may only read the suite's
-# BuildKit cache, and that only for a same-repo PR (a fork's read-only token has
-# no `packages` scope, so such a run is uncached instead of failing the login).
-# `ci/check-ci-guards.sh` pins the read-only split.
+# It becomes a required check on `protect main` for those paths once this
+# workflow's `merge_group` declaration is on `main`: the queue needs the check to
+# report, and the `harness` gate job is skipped there while the suite job stays
+# skipped, which GitHub reports as success (the constituent pull request already
+# ran the suite on its own head). The ruleset entry is added after that merge —
+# adding it earlier would block the queue, because the old workflow has no
+# `merge_group` trigger and would never report there. The workflow holds no write scope: it may only read the
+# suite's BuildKit cache, and that only for a same-repo PR (a fork's read-only
+# token has no `packages` scope, so such a run is uncached instead of failing the
+# login). `ci/check-ci-guards.sh` pins the read-only split and the gate.
 on:
   pull_request:
+  merge_group:
 
 permissions:
   contents: read
 
 # A re-pushed PR cancels its superseded suite run rather than paying for both.
+# A merge group has no pull request number; its run is skipped anyway.
 concurrency:
-  group: msb-pr-${{ github.event.pull_request.number }}
+  group: msb-pr-${{ github.event.pull_request.number || github.run_id }}
   cancel-in-progress: true
 
 jobs:
+  harness:
+    name: harness
+    # The queue skips the diff and the suite: the pull request's own run is the
+    # verdict, and a skipped required check reports success.
+    if: github.event_name != 'merge_group'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      required: ${{ steps.classify.outputs.required }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - name: Classify the changeset for the harness gate
+        id: classify
+        env:
+          GITHUB_EVENT_NAME: ${{ github.event_name }}
+          GITHUB_SHA: ${{ github.sha }}
+          GITHUB_BASE_REF: ${{ github.base_ref }}
+          GITHUB_BEFORE: ${{ github.event.before }}
+          GITHUB_REF: ${{ github.ref }}
+        run: |
+          set -euo pipefail
+          required=false
+          if base=$(ci/event-base.sh) && git diff --no-renames --name-only "$base" "$GITHUB_SHA" > /tmp/changed.txt; then
+            required="$(ci/classify-changes.sh /tmp/changed.txt | sed -n 's/^harness=//p')"
+          else
+            # Fail closed: an undecidable base or a failed diff runs the suite.
+            required=true
+          fi
+          echo "required=$required" >> "$GITHUB_OUTPUT"
+
   msb:
+    name: msb
+    needs: [harness]
+    if: ${{ github.event_name != 'merge_group' && needs.harness.outputs.required == 'true' }}
     permissions:
       contents: read
       packages: read

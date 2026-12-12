@@ -243,6 +243,20 @@ func TestCIGuards(t *testing.T) {
 		ciGuardsExpect(t, f.root, 1, "refs/tags/")
 	})
 
+	t.Run("changes dropping the harness output", func(t *testing.T) {
+		t.Parallel()
+		f := newCIGuardsFixture(t)
+		f.removeLines(".github/workflows/ci.yml", "harness: ${{ steps.filter.outputs.harness }}", false)
+		ciGuardsExpect(t, f.root, 1, "does not expose the harness output")
+	})
+
+	t.Run("changes dropping the harness parse", func(t *testing.T) {
+		t.Parallel()
+		f := newCIGuardsFixture(t)
+		f.removeLines(".github/workflows/ci.yml", "s/^harness=//p", false)
+		ciGuardsExpect(t, f.root, 1, "does not parse the classifier's harness output")
+	})
+
 	t.Run("changes hiding a failed diff behind || true", func(t *testing.T) {
 		t.Parallel()
 		f := newCIGuardsFixture(t)
@@ -797,11 +811,47 @@ func TestCIGuards(t *testing.T) {
 		ciGuardsExpect(t, f.root, 1, "msb-pr.yml: has no pull_request trigger")
 	})
 
-	t.Run("msb PR workflow joining the merge queue", func(t *testing.T) {
+	t.Run("msb PR workflow dropping the merge queue trigger", func(t *testing.T) {
 		t.Parallel()
 		f := newCIGuardsFixture(t)
-		f.replace(".github/workflows/msb-pr.yml", "  pull_request:\n", "  pull_request:\n  merge_group:\n")
-		ciGuardsExpect(t, f.root, 1, "msb-pr.yml: declares merge_group")
+		f.replace(".github/workflows/msb-pr.yml", "  merge_group:\n", "")
+		ciGuardsExpect(t, f.root, 1, "msb-pr.yml: does not declare merge_group")
+	})
+
+	t.Run("msb PR workflow dropping the harness gate", func(t *testing.T) {
+		t.Parallel()
+		f := newCIGuardsFixture(t)
+		f.removeLines(".github/workflows/msb-pr.yml", "ci/classify-changes.sh", false)
+		ciGuardsExpect(t, f.root, 1, "msb-pr.yml: no harness gate")
+	})
+
+	t.Run("msb PR workflow dropping the gate's base resolver", func(t *testing.T) {
+		t.Parallel()
+		f := newCIGuardsFixture(t)
+		f.removeLines(".github/workflows/msb-pr.yml", "ci/event-base.sh", false)
+		ciGuardsExpect(t, f.root, 1, "msb-pr.yml: the harness gate does not call ci/event-base.sh")
+	})
+
+	t.Run("msb PR workflow ungating the suite", func(t *testing.T) {
+		t.Parallel()
+		f := newCIGuardsFixture(t)
+		f.replace(
+			".github/workflows/msb-pr.yml",
+			"needs.harness.outputs.required == 'true'",
+			"true",
+		)
+		ciGuardsExpect(t, f.root, 1, "msb-pr.yml: the msb job is not gated on needs.harness.outputs.required")
+	})
+
+	t.Run("msb PR workflow running the suite on a merge group", func(t *testing.T) {
+		t.Parallel()
+		f := newCIGuardsFixture(t)
+		f.replace(
+			".github/workflows/msb-pr.yml",
+			"if: ${{ github.event_name != 'merge_group' && needs.harness.outputs.required == 'true' }}",
+			"if: ${{ needs.harness.outputs.required == 'true' }}",
+		)
+		ciGuardsExpect(t, f.root, 1, "msb-pr.yml: the msb job does not skip a merge_group")
 	})
 
 	t.Run("msb PR workflow granting packages: write", func(t *testing.T) {
@@ -1136,13 +1186,36 @@ jobs:
       cache-write: true
 `
 
-// ciGuardsMSBPRContent is the advisory pull-request caller: read-only, calling
-// the shared suite without cache export.
+// ciGuardsMSBPRContent is the path-scoped pull-request caller: read-only,
+// calling the shared suite without cache export only when the classifier's
+// `harness` output says the change can affect a harness start. It declares
+// merge_group so the required check reports (and stays skipped) on the queue.
 const ciGuardsMSBPRContent = `on:
   pull_request:
+  merge_group:
+
+permissions:
+  contents: read
 
 jobs:
+  harness:
+    name: harness
+    if: github.event_name != 'merge_group'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      required: ${{ steps.classify.outputs.required }}
+    steps:
+      - name: Classify
+        run: |
+          if base=$(ci/event-base.sh); then
+            ci/classify-changes.sh /tmp/changed.txt
+          fi
+
   msb:
+    name: msb
+    needs: [harness]
+    if: ${{ github.event_name != 'merge_group' && needs.harness.outputs.required == 'true' }}
     permissions:
       contents: read
       packages: read
@@ -1185,6 +1258,7 @@ jobs:
     outputs:
       code: ${{ steps.filter.outputs.code }}
       exec: ${{ steps.filter.outputs.exec }}
+      harness: ${{ steps.filter.outputs.harness }}
     steps:
       - uses: actions/checkout@v7
         with:
@@ -1198,20 +1272,25 @@ jobs:
           set -euo pipefail
           code=false
           exec=false
+          harness=false
           if base=$(ci/event-base.sh) && git diff --no-renames --name-only "$base" "$GITHUB_SHA" > /tmp/changed.txt; then
             output="$(ci/classify-changes.sh /tmp/changed.txt)"
             code="$(printf '%s\n' "$output" | sed -n 's/^code=//p')"
             exec="$(printf '%s\n' "$output" | sed -n 's/^exec=//p')"
+            harness="$(printf '%s\n' "$output" | sed -n 's/^harness=//p')"
           else
             code=true
             exec=true
+            harness=true
           fi
           if [[ "${GITHUB_REF:-}" == refs/tags/* ]]; then
             code=true
             exec=true
+            harness=true
           fi
           echo "code=$code" >> "$GITHUB_OUTPUT"
           echo "exec=$exec" >> "$GITHUB_OUTPUT"
+          echo "harness=$harness" >> "$GITHUB_OUTPUT"
 
   changelog:
     name: changelog

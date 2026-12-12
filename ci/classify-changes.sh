@@ -5,11 +5,12 @@
 #
 # Usage: ci/classify-changes.sh <changed-files-list>
 #
-# Reads newline-separated paths from the file named by $1 and prints exactly two
-# lines to stdout:
+# Reads newline-separated paths from the file named by $1 and prints exactly
+# three lines to stdout:
 #
 #   code=<true|false>
 #   exec=<true|false>
+#   harness=<true|false>
 #
 # `code` is false iff every path matches the inert set - the complement of
 # mutation.yml/codeql.yml's `paths-ignore` and check-changelog.sh's presence rule
@@ -18,6 +19,13 @@
 # but not for the Go jobs (a default-suite test reads
 # docs/configuration/networking.md), so a docs-only list is `code=false`,
 # `exec=true`.
+#
+# `harness` is true when a path can affect a real harness start (the agent
+# profile, the launcher's run path, the runner image, the SDK adapter, or the
+# suite itself). It gates the KVM-only `msb` smoke suite: the required check runs
+# only on those changes, so a docs/CI/state-only PR does not pay for twelve VMs.
+# The caller defaults it to true when the base is undecidable, so an unknown
+# diff runs the suite rather than skipping it.
 #
 # The list is read with grep directly, never via a producer into grep's quiet
 # mode: grep exits at its first match, the producer then dies of SIGPIPE once the
@@ -57,5 +65,15 @@ if [ "$code" = true ] || grep -qE '^docs/' "$changed_files"; then
   exec=true
 fi
 
+# `harness` names the paths that can break a real harness start or the suite's
+# own wiring. `internal/sandbox` is deliberately narrowed to the packages `run`
+# touches on the way to a TUI; state/volume/pruning changes are covered by the
+# default suite and do not justify a KVM run.
+harness=false
+if grep -qE '^(cmd/agents-sandbox/|internal/agent/|internal/runoptions/|internal/termio/|internal/sandbox/(detached|image|msb|reprovision|session|vm)/|test/msb/|\.github/workflows/msb)|^go\.(mod|sum)$' "$changed_files"; then
+  harness=true
+fi
+
 printf 'code=%s\n' "$code"
 printf 'exec=%s\n' "$exec"
+printf 'harness=%s\n' "$harness"

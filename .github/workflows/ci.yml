@@ -54,6 +54,7 @@ jobs:
     outputs:
       code: ${{ steps.filter.outputs.code }}
       exec: ${{ steps.filter.outputs.exec }}
+      harness: ${{ steps.filter.outputs.harness }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
@@ -72,6 +73,7 @@ jobs:
           set -euo pipefail
           code=false
           exec=false
+          harness=false
           # `--no-renames` is load-bearing: git's rename detection is on by
           # default, so without it `--name-only` prints only the destination of
           # a detected rename — `git mv internal/foo/bar.go .agents-sandbox/bar.go`
@@ -87,19 +89,25 @@ jobs:
             output="$(ci/classify-changes.sh /tmp/changed.txt)"
             code="$(printf '%s\n' "$output" | sed -n 's/^code=//p')"
             exec="$(printf '%s\n' "$output" | sed -n 's/^exec=//p')"
+            harness="$(printf '%s\n' "$output" | sed -n 's/^harness=//p')"
           else
             # Fail closed: an undecidable base or a failed diff runs everything.
             code=true
             exec=true
+            harness=true
           fi
           # A release tag always runs the full set: a force-updated tag can carry
           # a resolvable `before`, and no release may skip a required check's work.
           if [[ "${GITHUB_REF:-}" == refs/tags/* ]]; then
             code=true
             exec=true
+            harness=true
           fi
-          echo "code=$code" >> "$GITHUB_OUTPUT"
-          echo "exec=$exec" >> "$GITHUB_OUTPUT"
+          {
+            echo "code=$code"
+            echo "exec=$exec"
+            echo "harness=$harness"
+          } >> "$GITHUB_OUTPUT"
 
   # Required check. Presence is a pull-request gate: `main` and `release/*`
   # accept no change without a pull request (the protect rulesets have no bypass
@@ -189,6 +197,34 @@ jobs:
       # Compile every package including build-tagged files (`integration`) so a
       # tagged-only compile regression fails on PRs, not just on main/releases.
       - run: make compile-all
+        if: ${{ !cancelled() && (github.event_name == 'merge_group' || needs.changes.outputs.exec != 'false') }}
+      # The release job is the only other place the darwin target is linked, and
+      # it runs only on a tag; build it here so a darwin-only compile or link
+      # break fails the pull request. Keep the zig pin, the stubs, and the
+      # cache-variant tags in sync with the `release` job's steps.
+      - name: Install zig for the darwin cross-build
+        if: ${{ !cancelled() && (github.event_name == 'merge_group' || needs.changes.outputs.exec != 'false') }}
+        run: |
+          ZIG_VERSION=0.17.1
+          ZIG_SHA256=3581863e3cbcfd0fce0efc682ce7e9e93da96668a977791d356a26d2a7e9b17a
+          TARBALL=zig-x86_64-linux-${ZIG_VERSION}.tar.xz
+          curl -fsSL "https://ziglang.org/download/${ZIG_VERSION}/${TARBALL}" -o "/tmp/${TARBALL}"
+          echo "${ZIG_SHA256}  /tmp/${TARBALL}" | sha256sum -c -
+          tar -xf "/tmp/${TARBALL}" -C /opt
+          rm "/tmp/${TARBALL}"
+          echo "/opt/zig-x86_64-linux-${ZIG_VERSION}" >> "$GITHUB_PATH"
+      - name: Bake macOS linker stubs into zig libc
+        if: ${{ !cancelled() && (github.event_name == 'merge_group' || needs.changes.outputs.exec != 'false') }}
+        run: |
+          ZIG_ROOT="$(dirname "$(command -v zig)")"
+          DARWIN="$ZIG_ROOT/lib/libc/darwin"
+          mkdir -p "$DARWIN/System/Library/Frameworks/CoreFoundation.framework"
+          mkdir -p "$DARWIN/System/Library/Frameworks/Security.framework"
+          mkdir -p "$DARWIN/usr/lib"
+          cp .github/stubs/CoreFoundation.tbd "$DARWIN/System/Library/Frameworks/CoreFoundation.framework/"
+          cp .github/stubs/Security.tbd      "$DARWIN/System/Library/Frameworks/Security.framework/"
+          cp .github/stubs/libresolv.tbd     "$DARWIN/usr/lib/"
+      - run: make build-darwin-check
         if: ${{ !cancelled() && (github.event_name == 'merge_group' || needs.changes.outputs.exec != 'false') }}
       - run: make validate-fmt
         if: ${{ !cancelled() && (github.event_name == 'merge_group' || needs.changes.outputs.exec != 'false') }}
@@ -327,9 +363,9 @@ jobs:
 
   # The hermetic envelope (specs/testing/test-isolation.md): the default suite in
   # a module copy with a scrubbed environment and the host-figure sentinel pass,
-  # run inside a loopback-only network namespace. Advisory on a PR at
-  # introduction (not yet in the `protect main` ruleset); required on a release
-  # tag via `release.needs`, so a red envelope refuses to publish.
+  # run inside a loopback-only network namespace. Required on a PR (it is in the
+  # `protect main` ruleset) and on a release tag via `release.needs`, so a red
+  # envelope refuses to publish.
   #
   # The hosted runner restricts unprivileged user namespaces (Ubuntu's
   # kernel.apparmor_restrict_unprivileged_userns=1), which the envelope's

@@ -9,8 +9,10 @@ through the merge queue, and the two side effects that commonly stall one.
 `main` carries a `merge_queue` rule and repo auto-merge is disabled, so `gh pr merge` is refused
 ("merge strategy is set by the merge queue"). To land a PR:
 
-1. Wait for the six required checks: `lint`, `test`, `race`, `deadcode`, `changelog`, and
-   `integration (docker build)`.
+1. Wait for the seven required checks: `lint`, `test`, `race`, `deadcode`, `changelog`, `hermetic`, and
+   `integration (docker build)`. On a harness-sensitive change (an agent profile, the launcher run path, the runner
+   image, the SDK adapter, the harness suites, or the module pin) the `msb / msb (nested)` check is required too; on
+   any other change that workflow's gate skips it and the skipped check counts as satisfied.
 2. Enqueue it once they pass, through the REST async merge pinned to the head SHA (it fails until
    the required checks pass), or the maintainer's "Merge when ready" button:
 
@@ -29,11 +31,12 @@ through the merge queue, and the two side effects that commonly stall one.
    decision it reads, and on a decision it cannot read, but a decision changed after the read is not
    covered. The decision is GitHub's aggregate, not the newest review — a newer `COMMENTED` review does
    not clear an older `CHANGES_REQUESTED`. It watches exactly the required checks
-   (`gh pr checks --required`), so a red advisory check (`codecov/patch`, `mutation`, `hermetic`) does
+   (`gh pr checks --required`), so a red advisory check (`codecov/patch`, `mutation`) does
    not hold an enqueue back — only a required check failure does.
 3. The queue rebuilds the PR on the current `main` and re-runs the required checks there, so a PR
-   that only passed against a stale base is rejected. `integration` is skipped on the queue ref (a
-   skipped required check reports Success), so the queue does not pay the image build.
+   that only passed against a stale base is rejected. `integration` and `hermetic` are skipped on the queue ref (a skipped required
+   check reports Success), so the queue does not pay the image build or the envelope; the `msb` suite is skipped there
+   for the same reason.
 
 **Stacked PRs** land bottom-up, one at a time: `scripts/enqueue-pr.sh --stack <bottom> … <top>` retargets
 each PR whose base is the previous PR's branch onto `main` once that one merged, enqueues it, and waits

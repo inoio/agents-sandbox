@@ -117,8 +117,8 @@ This project defaults to **test-driven development**:
   copy outside any git checkout, a scrubbed environment, and the host-figure sentinel pass. `test-scrubbed` is the floor
   (it also runs on macOS); the strict `test-hermetic` (Linux) adds a loopback-only network namespace and so runs as uid 0
   — a permission-denial fixture must induce the failure through a package seam, never `chmod`. The suite must stay green
-  under both. The `hermetic` CI job is advisory on a pull request and required on a release tag (`release.needs`), so a
-  red envelope refuses to publish; promotion to the default `make test` follows a measured runtime budget, not a date.
+  under both. The `hermetic` CI job is required on a pull request and on a release tag (`release.needs`), so a red
+  envelope refuses to publish; promotion to the default `make test` follows a measured runtime budget, not a date.
   See `specs/testing/test-isolation.md`.
 - `make deadcode` fails when production code cannot be reached from any `main` package — code only tests call. It
   analyses the default, `integration`, `msb`, and `integration msb` configurations and unions the findings, so a function
@@ -155,11 +155,12 @@ This project defaults to **test-driven development**:
   `run-integration-podman` label and run on the schedule: podman advertises only the classic builder, so it neither
   exercises the BuildKit path nor uses the cache, and it stays a tested engine without adding the build to every PR.
 - The `msb`-tagged suites (`make test-msb`, `make test-msb-journeys`) start real microsandbox VMs, so they need a KVM
-  host. `make compile-all` compiles them on every PR, and they are never a required check. A GitHub-hosted job
+  host. `make compile-all` compiles them on every PR. A GitHub-hosted job
   (`.github/workflows/msb-suite.yml`, on x64 Linux only) runs them in two tiers: a nightly, manually dispatched
-  best-effort acceptance run (`.github/workflows/msb.yml`), and an advisory run on every pull request
-  (`.github/workflows/msb-pr.yml`) so a harness regression is visible before merging without blocking enqueueing or
-  merging. The development VM is itself a nested-virt sandbox that opens `/dev/kvm`, so when the host supports nested
+  best-effort acceptance run (`.github/workflows/msb.yml`), and a pull-request run (`.github/workflows/msb-pr.yml`)
+  gated on the `harness` classification: it runs the suite only when a change can affect a harness start (an agent
+  profile, the launcher run path, the runner image, the SDK adapter, the suite, or the module pin), and it is a required
+  check on those changes. The development VM is itself a nested-virt sandbox that opens `/dev/kvm`, so when the host supports nested
   virtualization the same `make test-msb` and `make test-msb-journeys` targets run there; the nested tuning comes from
   `AGENTS_SANDBOX_MSB_*` in its environment, not from a separate target. Every msb make target takes one per-checkout
   lock, so a host run and an in-sandbox run of the same checkout cannot contend; a direct `go test -tags msb` run is
@@ -193,7 +194,7 @@ If you change a CLI command or flag, update the relevant docs in the same PR.
 ### Merging
 
 `main` merges through a **merge queue**. Once a PR is approved and its required checks (`lint`, `test`, `race`,
-`deadcode`, `changelog`, `integration`) pass, add it to the queue (a maintainer can, and anyone with write access can in the PR's merge box). The
+`deadcode`, `changelog`, `integration`, `hermetic`) pass, add it to the queue (a maintainer can, and anyone with write access can in the PR's merge box). The
 queue builds your branch on top of the current `main` **plus the PRs ahead of you**, re-runs the required checks on that
 combined tree, and merges it only if they pass. This is what stops two independently-green PRs from breaking `main`
 together, without anyone hand-rebasing before merging.
@@ -202,7 +203,8 @@ If a required check fails on that combined build, the queue drops your PR and le
 and re-add the PR. `race`, `deadcode`, and `changelog` are required and always run their job — a job-level skip would
 report success without running, so a docs-only change runs them too. `changelog` runs its whole body; the four Go jobs
 (`lint`, `test`, `race`, `deadcode`) skip only their heavy toolchain steps inside the job for an execution-inert
-changeset, but the check itself still runs. The `integration` check is required but skipped on the queue
+changeset, but the check itself still runs. `hermetic` is required and, like `integration`, skipped on the queue (a
+skipped required check reports success). The `integration` check is required but skipped on the queue
 (a skipped required check reports success), so the cached docker build runs on `main` after the merge (and on releases)
 rather than in the queue; the podman suite is not in the queue either.
 

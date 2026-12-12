@@ -338,7 +338,7 @@ fi
 
 # --- Fast-path and fail-closed workflow invariants. ---------------------------
 #
-# The `changes` gate emits two outputs, `code` and `exec`, both derived from the
+# The `changes` gate emits three outputs, `code`, `exec`, and `harness`, all derived from the
 # shared `ci/event-base.sh` base and classified by the tested
 # `ci/classify-changes.sh`: the Go jobs gate on `merge_group || exec` (a docs-only
 # change is inert for them too), the integration jobs on `code`. These invariants
@@ -538,7 +538,16 @@ fi
 # `before`, so a diff that looks execution-inert could otherwise skip a required
 # check's work on a release.
 has_token "$changes_block" 'refs/tags/' \
-  "ci.yml: 'changes' is missing the forced-full-set rule refs/tags/ (a release tag must force code=true and exec=true)"
+  "ci.yml: 'changes' is missing the forced-full-set rule refs/tags/ (a release tag must force code=true, exec=true, and harness=true)"
+
+# The `harness` output gates the KVM-only msb suite. The gate job must expose it
+# and the classify step must parse it; the msb PR workflow re-runs the same
+# classifier, so a dropped output would silently skip the suite everywhere.
+# shellcheck disable=SC2016 # the workflow expression is literal text, not a shell expansion.
+has_token "$changes_block" 'harness: ${{ steps.filter.outputs.harness }}' \
+  "ci.yml: 'changes' does not expose the harness output"
+has_token "$changes_block" 's/^harness=//p' \
+  "ci.yml: 'changes' does not parse the classifier's harness output"
 
 # The four Go jobs depend on the changes gate.
 for job in lint test race deadcode; do
@@ -693,9 +702,11 @@ top_level_on_block() {
 # only writer of the suite's BuildKit cache ref (`:msb-buildcache`), so it raises
 # `packages: write` and must stay off the pull_request event, or a PR would run
 # behind the write token; it must also keep a schedule or a manual trigger.
-# `msb-pr.yml` is the advisory PR signal: it must keep its pull_request trigger,
-# must not join the merge queue, and must hold no write scope — it calls the
-# suite with `cache-write: false`. `msb-suite.yml` must declare no permissions
+# `msb-pr.yml` is the path-scoped PR signal: it must keep its pull_request
+# trigger, gate the suite on the classifier's `harness` output, and skip the
+# suite on a merge_group while still declaring the trigger so the required check
+# reports. It must hold no write scope — it calls the suite with
+# `cache-write: false`. `msb-suite.yml` must declare no permissions
 # block, because a called workflow can only reduce the caller's grants, so one
 # there would either strip the nightly's export or grant it to the PR caller.
 # Checkouts without a file are not checked.
@@ -725,8 +736,21 @@ if [[ -f "$MSB_PR_YML" ]]; then
   if ! block_matches "$msb_pr_on" "^[[:space:]]*[\"']?pull_request[\"']?[[:space:]]*:"; then
     report "msb-pr.yml: has no pull_request trigger (the advisory PR signal is gone)"
   fi
-  if block_matches "$msb_pr_on" "^[[:space:]]*[\"']?merge_group[\"']?[[:space:]]*:"; then
-    report "msb-pr.yml: declares merge_group (an advisory suite must not join the merge queue)"
+  if ! block_matches "$msb_pr_on" "^[[:space:]]*[\"']?merge_group[\"']?[[:space:]]*:"; then
+    report "msb-pr.yml: does not declare merge_group (a required check must report on the merge queue; the suite stays skipped there)"
+  fi
+  if ! block_matches_fixed "$msb_pr_yml" "ci/classify-changes.sh"; then
+    report "msb-pr.yml: no harness gate (the suite must be gated by ci/classify-changes.sh, not run on every pull request)"
+  fi
+  if ! block_matches_fixed "$msb_pr_yml" "ci/event-base.sh"; then
+    report "msb-pr.yml: the harness gate does not call ci/event-base.sh (the merge-base must not be re-inlined)"
+  fi
+  msb_pr_job_if="$(printf '%s\n' "$(workflow_job_block "$MSB_PR_YML" msb)" | grep -E '^    if:' || true)"
+  if [[ "$msb_pr_job_if" != *"needs.harness.outputs.required == 'true'"* ]]; then
+    report "msb-pr.yml: the msb job is not gated on needs.harness.outputs.required == 'true'"
+  fi
+  if [[ "$msb_pr_job_if" != *"github.event_name != 'merge_group'"* ]]; then
+    report "msb-pr.yml: the msb job does not skip a merge_group (the queue must not run the suite)"
   fi
   if block_matches "$msb_pr_yml" '^[[:space:]]*[A-Za-z-]+:[[:space:]]*write[[:space:]]*$' \
     || block_matches "$msb_pr_yml" '^[[:space:]]*permissions:[[:space:]]*write-all[[:space:]]*$'; then

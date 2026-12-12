@@ -50,10 +50,10 @@ func runClassifyChanges(tb testing.TB, listPath string) ScriptResult {
 }
 
 // assertClassifyChanges asserts the classifier exited 0 and printed exactly the
-// wanted `code=`/`exec=` pair.
-func assertClassifyChanges(t *testing.T, result ScriptResult, wantCode, wantExec bool) {
+// wanted `code=`/`exec=`/`harness=` triple.
+func assertClassifyChanges(t *testing.T, result ScriptResult, wantCode, wantExec, wantHarness bool) {
 	t.Helper()
-	want := fmt.Sprintf("code=%t\nexec=%t\n", wantCode, wantExec)
+	want := fmt.Sprintf("code=%t\nexec=%t\nharness=%t\n", wantCode, wantExec, wantHarness)
 	assertStatus(t, result, 0)
 	if result.Stdout != want {
 		t.Errorf("stdout = %q, want %q\nstderr:\n%s", result.Stdout, want, result.Stderr)
@@ -80,7 +80,7 @@ func TestClassifyChanges(t *testing.T) {
 		}
 		list := classifyChangesFixture(t, "code-large.txt", content)
 
-		assertClassifyChanges(t, runClassifyChanges(t, list), true, true)
+		assertClassifyChanges(t, runClassifyChanges(t, list), true, true, false)
 	})
 
 	t.Run("large docs-only list", func(t *testing.T) {
@@ -88,7 +88,7 @@ func TestClassifyChanges(t *testing.T) {
 		content := classifyChangesNumbered("docs/page_", ".md")
 		list := classifyChangesFixture(t, "docs-large.txt", content)
 
-		assertClassifyChanges(t, runClassifyChanges(t, list), false, true)
+		assertClassifyChanges(t, runClassifyChanges(t, list), false, true, false)
 	})
 
 	t.Run("large inert-only list", func(t *testing.T) {
@@ -96,14 +96,49 @@ func TestClassifyChanges(t *testing.T) {
 		content := classifyChangesNumbered("notes_", ".md")
 		list := classifyChangesFixture(t, "inert-large.txt", content)
 
-		assertClassifyChanges(t, runClassifyChanges(t, list), false, false)
+		assertClassifyChanges(t, runClassifyChanges(t, list), false, false, false)
 	})
 
 	t.Run("mixed code+docs list", func(t *testing.T) {
 		t.Parallel()
 		list := classifyChangesFixture(t, "mixed.txt", "src/main.go\ndocs/guide.md\n")
 
-		assertClassifyChanges(t, runClassifyChanges(t, list), true, true)
+		assertClassifyChanges(t, runClassifyChanges(t, list), true, true, false)
+	})
+
+	t.Run("harness-sensitive agent path", func(t *testing.T) {
+		t.Parallel()
+		list := classifyChangesFixture(t, "harness-agent.txt", "internal/agent/opencode2.go\n")
+
+		assertClassifyChanges(t, runClassifyChanges(t, list), true, true, true)
+	})
+
+	t.Run("harness-sensitive sdk pin", func(t *testing.T) {
+		t.Parallel()
+		list := classifyChangesFixture(t, "harness-gomod.txt", "go.mod\ngo.sum\n")
+
+		assertClassifyChanges(t, runClassifyChanges(t, list), true, true, true)
+	})
+
+	t.Run("harness-sensitive suite workflow", func(t *testing.T) {
+		t.Parallel()
+		list := classifyChangesFixture(t, "harness-workflow.txt", ".github/workflows/msb-suite.yml\n")
+
+		assertClassifyChanges(t, runClassifyChanges(t, list), true, true, true)
+	})
+
+	t.Run("harness-sensitive provisioning path", func(t *testing.T) {
+		t.Parallel()
+		list := classifyChangesFixture(t, "harness-reprovision.txt", "internal/sandbox/reprovision/config_files.go\n")
+
+		assertClassifyChanges(t, runClassifyChanges(t, list), true, true, true)
+	})
+
+	t.Run("harness-inert sandbox package", func(t *testing.T) {
+		t.Parallel()
+		list := classifyChangesFixture(t, "harness-inert.txt", "internal/sandbox/state/state.go\n")
+
+		assertClassifyChanges(t, runClassifyChanges(t, list), true, true, false)
 	})
 
 	t.Run("all-.operator-shared list", func(t *testing.T) {
@@ -111,14 +146,14 @@ func TestClassifyChanges(t *testing.T) {
 		content := classifyChangesNumbered(".operator-shared/note_", "")
 		list := classifyChangesFixture(t, "shared.txt", content)
 
-		assertClassifyChanges(t, runClassifyChanges(t, list), false, false)
+		assertClassifyChanges(t, runClassifyChanges(t, list), false, false, false)
 	})
 
 	t.Run("empty list", func(t *testing.T) {
 		t.Parallel()
 		list := classifyChangesFixture(t, "empty.txt", "")
 
-		assertClassifyChanges(t, runClassifyChanges(t, list), false, false)
+		assertClassifyChanges(t, runClassifyChanges(t, list), false, false, false)
 	})
 
 	t.Run("missing file", func(t *testing.T) {
