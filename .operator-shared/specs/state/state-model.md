@@ -48,7 +48,7 @@ The document schema stays in `state`; each feature section's accessors and polic
 | `home.recovered_home_volume` | `HomeState.RecoveredHomeVolume` (`string`) | `internal/sandbox/volume` | `volume.RecordRecoveredHomeVolume` (`txn`, repair semantics) |
 | `home.resource_pressure` | `ResourcePressureState` | `internal/sandbox/resourceproposal` | unexported `recordResourcePressure`, `markResourcePressureOffered` (`txn`), reached through the `...BestEffort` wrappers |
 | `home.disk_pressure` | `DiskPressureState` | `internal/sandbox/resourceproposal` | unexported `recordDiskPressure`, `markDiskPressureOffered`, `clearDiskPressure` (`txn`), reached through the `...BestEffort` wrappers |
-| `home.learn` | `LearnSession`, `LearnManifestEntry` | `internal/sandbox/learn` | `learn.RecordSession` (`txn`), `learn.ReadSession` (snapshot read), `learn.ClearSession` (`txn`) |
+| `home.learn` | `LearnSession`, `LearnManifestEntry`, `LearnBaselineState` | `internal/sandbox/learn` | `learn.RecordSession` (`txn`), `learn.ReadSession` (snapshot read), `learn.ClearSession` (`txn`) |
 | `home.login_shell` | `LoginShellState` | `internal/sandbox/loginshell` | `loginshell.Ensure` (lock-free `state.ReadState` snapshot; best-effort record inside its own `WithHomeState`) |
 | `root.migrations` | `Migration`, `MigrationStatus` | `internal/sandbox/runtimemigration` | unexported `migration`/`setMigration` (`pure`) |
 | `root.adopted_home_volumes` | `AdoptedHomeVolume` | `internal/sandbox/volume` | `volume.AdoptedHomeVolume`, `volume.AdoptionClaims`, `volume.ClaimAdoptedHomeVolume`, `volume.RemoveAdoptionClaim` (`pure`); unexported `forgetAdoptedHomeVolume` (`pure`), `clearAdoptedHomeVolume` (`txn`) |
@@ -57,6 +57,8 @@ The document schema stays in `state`; each feature section's accessors and polic
 | `root.first_runs` | `FirstRunRecord`, `FirstRunChoice` | `internal/firstrun` | `firstrun.ReadFirstRun` (`txn`); unexported `recordFirstRun` (`txn`) |
 
 **Admission rule.** A feature adds a section to a shared document only when its marker is genuinely launcher-global or per-project (never a new file — see [Documents and scope](#documents-and-scope)), and its owner is added to this table in the same change. The section's read/record/mark/clear functions live with that owner, written against the exported document fields through the transaction primitives; `state` gains no accessor.
+
+Home schema 7 adds `LearnSession.AgentConfigPath` and `AgentConfigState`. The state file names the owner-only snapshot of the launcher content provisioned as the agent's main config before attach; it never inlines the content. A non-empty `agent_config_path` accompanies only `present`. `empty` means the launcher provisioned no content, so the first write-back has no baseline to compare; `unrecordable` means the capture refused to persist a credential it could not replace; the zero value means no record, including a document written before the field existed. `learn.LoadAgentConfigSnapshot` gates replay on the recorded state, not on whether a path is present.
 
 **Retained core.** These are deliberately not feature-owned: they are lifecycle/core facts whose policy already lives outside `state` or is cross-cutting.
 

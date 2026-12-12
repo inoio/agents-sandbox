@@ -31,8 +31,12 @@ type Analysis struct {
 	Paths        configpaths.ConfigPaths
 	Home         string // home-volume host path
 	Baseline     readback.Manifest
-	Observation  channel.Observation
-	Current      network.Policy // the pre-overlay policy (never-widen diff)
+	// AgentConfig is the recorded (or, live, in-memory) baseline for the managed
+	// config write-back: the launcher content provisioned before attach and the
+	// state the capture recorded for it.
+	AgentConfig AgentConfigSnapshot
+	Observation channel.Observation
+	Current     network.Policy // the pre-overlay policy (never-widen diff)
 	// ConfiguredSecrets holds the session's secrets by env-var name. Its values
 	// must not be persisted, so config learn, which runs in another process,
 	// leaves it empty and scopes every secret by its config entry.

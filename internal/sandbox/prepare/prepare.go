@@ -51,6 +51,11 @@ type Session struct {
 	resizer               msb.SandboxResizer
 	bootMaxMemoryMiB      uint32
 	offerBootMaxMemoryMiB uint32
+	// agentConfigPath and agentConfigContent are the launcher content prepare
+	// provisioned as the agent's main config, exposed for the learning run's
+	// pre-attach baseline.
+	agentConfigPath    string
+	agentConfigContent []byte
 }
 
 // Cleanup releases the sandbox handle. It is safe to call on a nil session.
@@ -89,6 +94,15 @@ func (s *Session) BootMaxMemoryMiB() uint32 {
 // launch's recreate honours.
 func (s *Session) OfferBootMaxMemoryMiB() uint32 {
 	return s.offerBootMaxMemoryMiB
+}
+
+// AgentConfig returns the VM path and launcher content this run provisioned as
+// the agent's main config: the merged snippets, or the host drop-in fallback
+// when no snippet exists. It is empty when the agent has no config merger. The
+// learning run captures it as the session's write-back baseline before attach,
+// instead of rescanning the VM the agent may already have changed.
+func (s *Session) AgentConfig() (string, []byte) {
+	return s.agentConfigPath, s.agentConfigContent
 }
 
 // Target returns the agent attach target directory.
@@ -369,6 +383,10 @@ func newSession(
 			offerBootMaxMemoryMiB = hostMax
 		}
 	}
+	agentConfigPath, agentConfigContent := "", []byte(nil)
+	if plan.configFiles != nil {
+		agentConfigPath, agentConfigContent = plan.configFiles.ProvisionedMainConfig()
+	}
 	return &Session{
 		sb:                    sb,
 		name:                  vm.ProjectVMName(session.key),
@@ -384,6 +402,8 @@ func newSession(
 		resizer:               resizer,
 		bootMaxMemoryMiB:      bootMaxMemoryMiB,
 		offerBootMaxMemoryMiB: offerBootMaxMemoryMiB,
+		agentConfigPath:       agentConfigPath,
+		agentConfigContent:    agentConfigContent,
 	}
 }
 

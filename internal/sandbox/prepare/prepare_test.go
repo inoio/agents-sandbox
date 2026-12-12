@@ -28,6 +28,7 @@ import (
 	"github.com/inoio/agents-sandbox/internal/sandbox/network"
 	"github.com/inoio/agents-sandbox/internal/sandbox/options"
 	"github.com/inoio/agents-sandbox/internal/sandbox/ports"
+	"github.com/inoio/agents-sandbox/internal/sandbox/reprovision"
 	"github.com/inoio/agents-sandbox/internal/sandbox/state"
 	"github.com/inoio/agents-sandbox/internal/sandbox/vm"
 	"github.com/inoio/agents-sandbox/internal/sandbox/volume"
@@ -1743,5 +1744,45 @@ func TestPlanReconfigStageSkipVMSuppressesMemoryRaise(t *testing.T) {
 	}
 	if selects != 2 {
 		t.Fatalf("selects=%d on a real prepare, want 2 (the memory and the /tmp hit)", selects)
+	}
+}
+
+// TestNewSessionExposesTheProvisionedAgentConfig pins that the prepared session
+// hands the learning run the launcher content it provisioned as the agent's main
+// config: the merged snippets, or the host drop-in fallback when no snippet
+// exists.
+func TestNewSessionExposesTheProvisionedAgentConfig(t *testing.T) {
+	sb := &msbtest.MockSandbox{Name_: "vm"}
+	identity := sessionIdentity{key: state.Key{Slug: "s", Agent: "opencode"}}
+
+	merged := newSession(
+		sb, identity, "/target", "", options.RunOptions{},
+		reconfigPlan{configFiles: &reprovision.ConfigFiles{
+			HasSnippets: true,
+			MergedPath:  "/home/dev/.config/opencode/opencode.json",
+			Merged:      []byte(`{"model":"demo/model"}`),
+		}},
+		vm.VMBootConnected,
+	)
+	if path, content := merged.AgentConfig(); path != "/home/dev/.config/opencode/opencode.json" ||
+		string(content) != `{"model":"demo/model"}` {
+		t.Errorf("AgentConfig() = (%q, %q), want the merged content", path, content)
+	}
+
+	dropIn := newSession(
+		sb, identity, "/target", "", options.RunOptions{},
+		reconfigPlan{configFiles: &reprovision.ConfigFiles{
+			MergedPath:  "/home/dev/.config/opencode/opencode.jsonc",
+			Provisioned: map[string][]byte{"/home/dev/.config/opencode/opencode.jsonc": []byte(`{}`)},
+		}},
+		vm.VMBootConnected,
+	)
+	if path, content := dropIn.AgentConfig(); path != "/home/dev/.config/opencode/opencode.jsonc" ||
+		string(content) != `{}` {
+		t.Errorf("AgentConfig() = (%q, %q), want the drop-in fallback", path, content)
+	}
+
+	if path, content := (&Session{}).AgentConfig(); path != "" || content != nil {
+		t.Errorf("AgentConfig() on an empty session = (%q, %q), want empty", path, content)
 	}
 }

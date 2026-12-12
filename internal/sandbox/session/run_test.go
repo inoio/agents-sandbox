@@ -3632,3 +3632,80 @@ func TestReportTakenOverSessionWarnsOnAReplacedSavedSession(t *testing.T) {
 		t.Errorf("WarnCalls = %v, want the replacement warning", ui.WarnCalls)
 	}
 }
+
+// runLearnWithProvisioned runs one learning session with the given prepared
+// session and returns the learn double, so a test asserts what prepare handed
+// the baseline capture.
+func runLearnWithProvisioned(t *testing.T, prepared preparedSandbox) *fakeLearnRun {
+	t.Helper()
+	configpathstest.WithMockConfigPaths(t)
+	ui := &termiotest.Mock{}
+	fake := &fakeLearnRun{}
+
+	origPrepare := prepareSandbox
+	prepareSandbox = func(context.Context, options.RunOptions, bool, termio.UI) (preparedSandbox, error) {
+		return prepared, nil
+	}
+	t.Cleanup(func() { prepareSandbox = origPrepare })
+
+	origBegin := learnBegin
+	learnBegin = func(network.Policy) (learnSession, error) { return fake, nil }
+	t.Cleanup(func() { learnBegin = origBegin })
+
+	if err := Run(
+		context.Background(),
+		resolvedRunOptions(
+			t,
+			options.RunOptions{Learn: true, Agent: "opencode", ReapPolicy: options.NewReapPolicy(true, 5)},
+		),
+		options.ModeRun,
+		ui,
+	); err != nil {
+		t.Fatalf("Run: %v", err)
+	}
+	return fake
+}
+
+// TestRunLearnPassesTheProvisionedAgentConfigSnapshot pins that the session
+// hands the launcher content prepare computed to the baseline capture, before
+// attach, instead of rescanning the VM.
+func TestRunLearnPassesTheProvisionedAgentConfigSnapshot(t *testing.T) {
+	key := state.Key{Slug: "learnslug", Agent: "opencode"}
+	content := []byte(`{"provider":{"demo":{"options":{"apiKey":"${DEMO_API_KEY}"}}}}`)
+	fake := runLearnWithProvisioned(t, &fakePrepared{
+		sb:                 learnRunSandbox(),
+		target:             "/workspace",
+		key:                key,
+		agentConfigPath:    "/home/dev/.config/opencode/opencode.json",
+		agentConfigContent: content,
+	})
+
+	if fake.provisioned.Path != "/home/dev/.config/opencode/opencode.json" {
+		t.Errorf("baseline path = %q, want the provisioned main config", fake.provisioned.Path)
+	}
+	if string(fake.provisioned.Content) != string(content) {
+		t.Errorf("baseline content = %q, want %q", fake.provisioned.Content, content)
+	}
+}
+
+// TestRunLearnSnapshotUsesTheHostDropInFallback pins that the session passes the
+// drop-in fallback prepare selected when no snippet exists, rather than an empty
+// snapshot it might read from the VM.
+func TestRunLearnSnapshotUsesTheHostDropInFallback(t *testing.T) {
+	key := state.Key{Slug: "learnslug", Agent: "opencode"}
+	dropIn := []byte(`{"model":"demo/model"}`)
+	fake := runLearnWithProvisioned(t, &fakePrepared{
+		sb:                 learnRunSandbox(),
+		target:             "/workspace",
+		key:                key,
+		agentConfigPath:    "/home/dev/.config/opencode/opencode.jsonc",
+		agentConfigContent: dropIn,
+	})
+
+	if fake.provisioned.Path != "/home/dev/.config/opencode/opencode.jsonc" {
+		t.Errorf("baseline path = %q, want the drop-in's main config", fake.provisioned.Path)
+	}
+	if string(fake.provisioned.Content) != string(dropIn) {
+		t.Errorf("baseline content = %q, want the host drop-in %q", fake.provisioned.Content, dropIn)
+	}
+}

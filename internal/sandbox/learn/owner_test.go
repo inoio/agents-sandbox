@@ -38,7 +38,7 @@ func TestCaptureBaselineOwnsTheSessionUntilClose(t *testing.T) {
 	stubLearnReadback(t, "/home/vol", readback.Manifest{})
 
 	owner := Passive(network.Policy{})
-	if _, err := owner.CaptureBaseline(context.Background(), k, "opencode"); err != nil {
+	if _, err := owner.CaptureBaseline(context.Background(), k, "opencode", AgentConfigSnapshot{}); err != nil {
 		t.Fatalf("CaptureBaseline: %v", err)
 	}
 	recorded, _, _ := ReadSession(k)
@@ -47,7 +47,15 @@ func TestCaptureBaselineOwnsTheSessionUntilClose(t *testing.T) {
 		t.Fatalf("ClaimSession while the owner runs = %v, want ErrSessionOwned", err)
 	}
 	second := Passive(network.Policy{})
-	if _, err := second.CaptureBaseline(context.Background(), k, "opencode"); !errors.Is(err, ErrSessionOwned) {
+	if _, err := second.CaptureBaseline(
+		context.Background(),
+		k,
+		"opencode",
+		AgentConfigSnapshot{},
+	); !errors.Is(
+		err,
+		ErrSessionOwned,
+	) {
 		t.Fatalf("second CaptureBaseline error = %v, want ErrSessionOwned", err)
 	}
 	if again, _, _ := ReadSession(k); !again.StartedAt.Equal(recorded.StartedAt) {
@@ -79,7 +87,7 @@ func TestCaptureBaselineWaitsOutABriefClaim(t *testing.T) {
 
 	run := Passive(network.Policy{})
 	t.Cleanup(run.Close)
-	if _, err := run.CaptureBaseline(context.Background(), k, "opencode"); err != nil {
+	if _, err := run.CaptureBaseline(context.Background(), k, "opencode", AgentConfigSnapshot{}); err != nil {
 		t.Fatalf("CaptureBaseline = %v, want it to wait out the brief claim", err)
 	}
 }
@@ -121,7 +129,7 @@ func TestFinishLeavesASessionAnotherRunOwns(t *testing.T) {
 	}
 	owner := Passive(network.Policy{})
 	t.Cleanup(owner.Close)
-	if _, err := owner.CaptureBaseline(context.Background(), k, "opencode"); err != nil {
+	if _, err := owner.CaptureBaseline(context.Background(), k, "opencode", AgentConfigSnapshot{}); err != nil {
 		t.Fatalf("CaptureBaseline: %v", err)
 	}
 	recorded, _, _ := ReadSession(k)
@@ -130,7 +138,15 @@ func TestFinishLeavesASessionAnotherRunOwns(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Begin: %v", err)
 	}
-	if _, err := second.CaptureBaseline(context.Background(), k, "opencode"); !errors.Is(err, ErrSessionOwned) {
+	if _, err := second.CaptureBaseline(
+		context.Background(),
+		k,
+		"opencode",
+		AgentConfigSnapshot{},
+	); !errors.Is(
+		err,
+		ErrSessionOwned,
+	) {
 		t.Fatalf("second CaptureBaseline error = %v, want ErrSessionOwned", err)
 	}
 	ui := &termiotest.Mock{}
@@ -173,7 +189,7 @@ func TestFinishKeepsTheRecordAfterAFailedBaseline(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Begin: %v", err)
 	}
-	if _, err := run.CaptureBaseline(context.Background(), k, "opencode"); err == nil {
+	if _, err := run.CaptureBaseline(context.Background(), k, "opencode", AgentConfigSnapshot{}); err == nil {
 		t.Fatal("CaptureBaseline succeeded, want the home failure")
 	}
 	if err := run.Finish(context.Background(), FinishInput{

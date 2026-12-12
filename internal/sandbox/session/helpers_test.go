@@ -112,18 +112,20 @@ func (nonAttachAgent) ConfigDirName() string { return "nonattach" }
 func (nonAttachAgent) ImageSpec() agent.ImageSpec { return agent.ImageSpec{} }
 
 type fakePrepared struct {
-	sb                msb.Sandbox
-	target            string
-	serveHostPort     int
-	servePortDeferred bool
-	guestCWD          string
-	key               state.Key
-	homeVolume        string
-	imageDigest       string
-	limits            prepare.AppliedLimits
-	resizer           msb.SandboxResizer
-	bootMaxMemoryMiB  uint32
-	offerBootMaxMiB   uint32
+	sb                 msb.Sandbox
+	target             string
+	serveHostPort      int
+	servePortDeferred  bool
+	guestCWD           string
+	key                state.Key
+	homeVolume         string
+	imageDigest        string
+	limits             prepare.AppliedLimits
+	resizer            msb.SandboxResizer
+	bootMaxMemoryMiB   uint32
+	offerBootMaxMiB    uint32
+	agentConfigPath    string
+	agentConfigContent []byte
 }
 
 func (f *fakePrepared) Cleanup() {}
@@ -157,6 +159,10 @@ func (f *fakePrepared) OfferBootMaxMemoryMiB() uint32 {
 	return f.bootMaxMemoryMiB
 }
 
+func (f *fakePrepared) AgentConfig() (string, []byte) {
+	return f.agentConfigPath, f.agentConfigContent
+}
+
 // fakeLearnRun is a learnSession double that records each lifecycle call's name,
 // so a test can assert the order session.Run drives it in without a real
 // observation channel or home volume. baselineErr and finishErr drive the
@@ -179,6 +185,7 @@ type fakeLearnRun struct {
 	onFinish      func(learn.FinishInput)
 	events        *[]string
 	secrets       []msb.SecretEntry
+	provisioned   learn.AgentConfigSnapshot
 }
 
 func (f *fakeLearnRun) Overlay() network.Policy { return f.overlay }
@@ -209,8 +216,14 @@ func (f *fakeLearnRun) Close() {
 	f.closed = true
 }
 
-func (f *fakeLearnRun) CaptureBaseline(context.Context, state.Key, string) (string, error) {
+func (f *fakeLearnRun) CaptureBaseline(
+	_ context.Context,
+	_ state.Key,
+	_ string,
+	provisioned learn.AgentConfigSnapshot,
+) (string, error) {
 	f.record("baseline")
+	f.provisioned = provisioned
 	if f.baselineErr != nil {
 		return "", f.baselineErr
 	}

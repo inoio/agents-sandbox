@@ -49,6 +49,7 @@ type preparedSandbox interface {
 	Resizer() msb.SandboxResizer
 	BootMaxMemoryMiB() uint32
 	OfferBootMaxMemoryMiB() uint32
+	AgentConfig() (string, []byte)
 }
 
 // resourceSupervision carries the live-resize driver and the VM's creation-time
@@ -111,7 +112,12 @@ type learnSession interface {
 	Close()
 	ContinuedFrom() (time.Time, bool)
 	ReplacedSavedSession() (time.Time, bool)
-	CaptureBaseline(ctx context.Context, k state.Key, agentName string) (string, error)
+	CaptureBaseline(
+		ctx context.Context,
+		k state.Key,
+		agentName string,
+		provisioned learn.AgentConfigSnapshot,
+	) (string, error)
 	Finish(ctx context.Context, in learn.FinishInput) error
 	PreserveForReplay(ui termio.Logger) error
 }
@@ -368,15 +374,8 @@ func Run(ctx context.Context, opts options.RunOptions, mode options.Mode, ui ter
 
 	learnHome := ""
 	if learnRun != nil {
-		home, err := learnRun.CaptureBaseline(ctx, k, k.Agent)
-		if err != nil {
-			ui.Warnf("learn mode: capturing the session baseline failed: %v", err)
-		} else {
-			learnHome = home
-			reportTakenOverSession(learnRun, k.Agent, ui)
-		}
+		learnHome = captureLearnBaseline(ctx, learnRun, ses, k, ui)
 	}
-
 	a := opts.ResolvedAgent
 	stopNotify := startNotifyWatcher(ctx, sb, opts.Notify, ui, eventStreamSpec(a), k.Slug)
 	defer logNotifyWatcherError(stopNotify, ui)
@@ -434,6 +433,31 @@ func Run(ctx context.Context, opts options.RunOptions, mode options.Mode, ui ter
 	}
 	printHostResumeCommand(a, opts.RelaunchFlags, ui)
 	return attachErr
+}
+
+// captureLearnBaseline records the session's baseline before attach with the
+// launcher content prepare provisioned as the agent's main config, and returns
+// the home-volume host path the after-run reuses. A capture failure is a
+// warning: the session runs without a learn record.
+func captureLearnBaseline(
+	ctx context.Context,
+	learnRun learnSession,
+	ses preparedSandbox,
+	k state.Key,
+	ui termio.UI,
+) string {
+	agentConfigPath, agentConfigContent := ses.AgentConfig()
+	home, err := learnRun.CaptureBaseline(ctx, k, k.Agent, learn.AgentConfigSnapshot{
+		Path:    agentConfigPath,
+		Content: agentConfigContent,
+		State:   state.LearnBaselineMissing,
+	})
+	if err != nil {
+		ui.Warnf("learn mode: capturing the session baseline failed: %v", err)
+		return ""
+	}
+	reportTakenOverSession(learnRun, k.Agent, ui)
+	return home
 }
 
 // eventStreamSpec returns the agent's session event stream for the notify

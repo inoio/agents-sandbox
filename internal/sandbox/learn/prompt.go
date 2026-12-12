@@ -155,6 +155,7 @@ func (r *Run) Finish(ctx context.Context, in FinishInput) error {
 		Paths:        in.Paths,
 		Home:         in.Home,
 		Baseline:     r.baseline,
+		AgentConfig:  r.agentConfig,
 		Observation:  observation,
 		Current:      in.Base,
 

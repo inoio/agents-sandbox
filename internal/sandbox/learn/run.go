@@ -61,6 +61,10 @@ type Run struct {
 	// replacedSaved is the start of a session saved for review that this run's
 	// record replaced; zero when it replaced none.
 	replacedSaved time.Time
+	// agentConfig is the sanitized launcher content the run provisioned as the
+	// agent's main config, with the state the capture recorded for it. The live
+	// after-run compares against it in memory; a replay loads the recorded file.
+	agentConfig AgentConfigSnapshot
 	// secrets are the secrets the running channel recognises, by env-var name.
 	secrets map[string]analyser.ConfiguredSecret
 }
@@ -137,22 +141,28 @@ func (r *Run) Close() {
 }
 
 // CaptureBaseline claims the key's learning session, resolves the home
-// volume's host path, takes the baseline manifest, and records the session in
-// state. It returns the host path so the after-run reuses it. It is called after
-// the VM is prepared and before attach. A recorded session it finds belongs to a
-// launcher that ended before its after-run: one whose observation was lost,
-// against the same home volume, is continued with its start and baseline, so
-// this after-run covers the home changes of both; any other is replaced, its
-// saved capture deleted.
+// volume's host path, takes the baseline manifest, records the sanitized
+// launcher agent config, and records the session in state. It returns the host
+// path so the after-run reuses it. It is called after the VM is prepared and
+// before attach, so a crash before attach leaves a usable record.
+// A recorded session it finds belongs to a launcher that ended before its
+// after-run: one whose observation was lost, against the same home volume, is
+// continued with its start and baseline, so this after-run covers the home
+// changes of both; any other is replaced, its saved capture deleted.
 // A run that fails to record its session gives the session up at once, so it
 // does not hold off a review or another learning run for the whole attach.
-func (r *Run) CaptureBaseline(ctx context.Context, k state.Key, agentName string) (string, error) {
+func (r *Run) CaptureBaseline(
+	ctx context.Context,
+	k state.Key,
+	agentName string,
+	provisioned AgentConfigSnapshot,
+) (string, error) {
 	release, err := claimSessionPatiently(k)
 	if err != nil {
 		r.ownedElsewhere = errors.Is(err, ErrSessionOwned)
 		return "", err
 	}
-	home, err := r.captureOwnedBaseline(ctx, k, agentName)
+	home, err := r.captureOwnedBaseline(ctx, k, agentName, provisioned)
 	if err != nil {
 		release()
 		return "", err
@@ -177,7 +187,12 @@ func (r *Run) ReplacedSavedSession() (time.Time, bool) {
 
 // captureOwnedBaseline takes the baseline and records the session; the caller
 // owns the key's session.
-func (r *Run) captureOwnedBaseline(ctx context.Context, k state.Key, agentName string) (string, error) {
+func (r *Run) captureOwnedBaseline(
+	ctx context.Context,
+	k state.Key,
+	agentName string,
+	provisioned AgentConfigSnapshot,
+) (string, error) {
 	home, err := homeVolumePath(ctx, k)
 	if err != nil {
 		return "", err
@@ -190,20 +205,28 @@ func (r *Run) captureOwnedBaseline(ctx context.Context, k state.Key, agentName s
 	if err != nil {
 		return "", err
 	}
+	agentConfigPath, agentConfig, err := recordAgentConfigSnapshot(k.Slug, r.startedAt, agentName, provisioned)
+	if err != nil {
+		return "", err
+	}
 	r.home = home
 	r.baseline = manifest
 	r.key = k
+	r.agentConfig = agentConfig
 	//exhaustruct:ignore // ArtefactPath is set at teardown, when the artefact is saved
 	r.record = state.LearnSession{
-		StartedAt:  r.startedAt,
-		HomeVolume: homeState.HomeVolume,
-		Baseline:   manifestToState(manifest),
+		StartedAt:        r.startedAt,
+		HomeVolume:       homeState.HomeVolume,
+		Baseline:         manifestToState(manifest),
+		AgentConfigPath:  agentConfigPath,
+		AgentConfigState: agentConfig.State,
 	}
-	replacedCapture := r.continueUnfinished(homeState.Learn, homeState.HomeVolume)
+	replacedCapture, replacedAgentConfig := r.continueUnfinished(homeState.Learn, homeState.HomeVolume)
 	// An installed-but-not-durable write is committed: the record on disk is
 	// this run's, so the run keeps owning it and its after-run updates it.
 	if err := recordLearnSession(k, r.record); err != nil && !state.WriteInstalled(err) {
 		r.continuedFrom = time.Time{}
+		_ = deleteAgentConfigSnapshot(agentConfigPath)
 		return "", err
 	}
 	r.sessionRecorded = true
@@ -213,7 +236,40 @@ func (r *Run) captureOwnedBaseline(ctx context.Context, k state.Key, agentName s
 		// removes an unreferenced capture.
 		_ = channel.Delete(replacedCapture)
 	}
+	// The record no longer names these now; a continued session's snapshot was
+	// replaced by this run's.
+	_ = deleteAgentConfigSnapshot(replacedAgentConfig)
 	return home, nil
+}
+
+// recordAgentConfigSnapshot turns the provisioned launcher content into the
+// session's write-back baseline. Empty content records a verified empty baseline
+// with no file. Non-empty content is sanitized; a snapshot that would carry a
+// credential it cannot replace records unrecordable with no file. A recorded
+// snapshot is written 0o600 beside the learn artefact.
+func recordAgentConfigSnapshot(
+	checkoutSlug string,
+	startedAt time.Time,
+	agentName string,
+	provisioned AgentConfigSnapshot,
+) (string, AgentConfigSnapshot, error) {
+	if len(provisioned.Content) == 0 {
+		return "", AgentConfigSnapshot{Path: "", Content: nil, State: state.LearnBaselineEmpty}, nil
+	}
+	sanitized, recordable := readback.SanitizeBaseline(provisioned.Path, agentName, provisioned.Content)
+	if !recordable {
+		return "", AgentConfigSnapshot{Path: "", Content: nil, State: state.LearnBaselineUnrecordable}, nil
+	}
+	snapshot := AgentConfigSnapshot{
+		Path:    provisioned.Path,
+		Content: sanitized,
+		State:   state.LearnBaselinePresent,
+	}
+	path, err := saveAgentConfigSnapshot(checkoutSlug, startedAt.Unix(), snapshot)
+	if err != nil {
+		return "", AgentConfigSnapshot{}, err
+	}
+	return path, snapshot, nil
 }
 
 // manifestToState mirrors a read-back manifest into the state package's entry
@@ -237,18 +293,18 @@ func manifestToState(manifest readback.Manifest) []state.LearnManifestEntry {
 // continueUnfinished takes over previous, the key's recorded session (nil
 // when none), which the caller's ownership proves unfinished: one whose
 // observation was lost, against homeVolume, lends its start and baseline; any
-// other is replaced, and the path of its saved capture returned, to delete once
-// the new record names none.
-func (r *Run) continueUnfinished(previous *state.LearnSession, homeVolume string) string {
+// other is replaced, and the paths of its saved capture and snapshot returned,
+// to delete once the new record names none.
+func (r *Run) continueUnfinished(previous *state.LearnSession, homeVolume string) (string, string) {
 	if previous == nil {
-		return ""
+		return "", ""
 	}
 	if previous.HomeVolume == homeVolume && previous.ArtefactPath == "" {
 		r.record.StartedAt = previous.StartedAt
 		r.record.Baseline = previous.Baseline
 		r.baseline = ManifestFromState(previous.Baseline)
 		r.continuedFrom = previous.StartedAt
-		return ""
+		return "", previous.AgentConfigPath
 	}
-	return previous.ArtefactPath
+	return previous.ArtefactPath, previous.AgentConfigPath
 }

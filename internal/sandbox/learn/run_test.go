@@ -157,7 +157,7 @@ func TestCaptureBaselineRecordsTheSession(t *testing.T) {
 	stubLearnReadback(t, "/home/vol", manifest)
 
 	run := Passive(network.Policy{})
-	home, err := run.CaptureBaseline(context.Background(), k, "opencode")
+	home, err := run.CaptureBaseline(context.Background(), k, "opencode", AgentConfigSnapshot{})
 	if err != nil {
 		t.Fatalf("CaptureBaseline: %v", err)
 	}
@@ -198,7 +198,15 @@ func TestCaptureBaselineNoHomeVolume(t *testing.T) {
 	t.Cleanup(func() { homeVolumePath = origHome })
 
 	run := Passive(network.Policy{})
-	if _, err := run.CaptureBaseline(context.Background(), k, "opencode"); !errors.Is(err, readback.ErrNoHomeVolume) {
+	if _, err := run.CaptureBaseline(
+		context.Background(),
+		k,
+		"opencode",
+		AgentConfigSnapshot{},
+	); !errors.Is(
+		err,
+		readback.ErrNoHomeVolume,
+	) {
 		t.Fatalf("CaptureBaseline error = %v, want readback.ErrNoHomeVolume", err)
 	}
 	if _, ok, err := ReadSession(k); err != nil || ok {
@@ -236,7 +244,7 @@ func TestCaptureBaselineStateReadFailure(t *testing.T) {
 	testutil.WritePath(t, filepath.Join(state.KeyDir(k), "state.yaml"), "{ corrupt: [\n")
 
 	run := Passive(network.Policy{})
-	_, err := run.CaptureBaseline(context.Background(), k, "opencode")
+	_, err := run.CaptureBaseline(context.Background(), k, "opencode", AgentConfigSnapshot{})
 	if err == nil || !strings.Contains(err.Error(), "read state for proj/opencode") {
 		t.Fatalf("CaptureBaseline error = %v, want the wrapped state read failure", err)
 	}
@@ -257,7 +265,7 @@ func TestCaptureBaselineManifestFailure(t *testing.T) {
 	t.Cleanup(func() { homeVolumePath, takeManifest = origHome, origManifest })
 
 	run := Passive(network.Policy{})
-	if _, err := run.CaptureBaseline(context.Background(), k, "opencode"); err == nil ||
+	if _, err := run.CaptureBaseline(context.Background(), k, "opencode", AgentConfigSnapshot{}); err == nil ||
 		!strings.Contains(err.Error(), "manifest boom") {
 		t.Fatalf("CaptureBaseline error = %v, want the manifest failure", err)
 	}
@@ -280,7 +288,7 @@ func TestCaptureBaselineRecordFailure(t *testing.T) {
 	t.Cleanup(func() { recordLearnSession = orig })
 
 	run := Passive(network.Policy{})
-	if _, err := run.CaptureBaseline(context.Background(), k, "opencode"); err == nil ||
+	if _, err := run.CaptureBaseline(context.Background(), k, "opencode", AgentConfigSnapshot{}); err == nil ||
 		!strings.Contains(err.Error(), "record boom") {
 		t.Fatalf("CaptureBaseline error = %v, want the record failure", err)
 	}
@@ -309,7 +317,7 @@ func TestCaptureBaselineKeepsTheReplacedCaptureWhenRecordingFails(t *testing.T) 
 	t.Cleanup(func() { recordLearnSession = orig })
 
 	run := Passive(network.Policy{})
-	if _, err := run.CaptureBaseline(context.Background(), k, "opencode"); err == nil {
+	if _, err := run.CaptureBaseline(context.Background(), k, "opencode", AgentConfigSnapshot{}); err == nil {
 		t.Fatal("CaptureBaseline succeeded, want the record failure")
 	}
 
@@ -332,7 +340,7 @@ func TestCaptureBaselineContinuesAnUnfinishedSession(t *testing.T) {
 
 	run := Passive(network.Policy{})
 	t.Cleanup(run.Close)
-	if _, err := run.CaptureBaseline(context.Background(), k, "claude-code"); err != nil {
+	if _, err := run.CaptureBaseline(context.Background(), k, "claude-code", AgentConfigSnapshot{}); err != nil {
 		t.Fatalf("CaptureBaseline: %v", err)
 	}
 
@@ -387,7 +395,12 @@ func TestCaptureBaselineStartsAfreshOverAnUnusableSession(t *testing.T) {
 
 			run := Passive(network.Policy{})
 			t.Cleanup(run.Close)
-			if _, err := run.CaptureBaseline(context.Background(), k, "claude-code"); err != nil {
+			if _, err := run.CaptureBaseline(
+				context.Background(),
+				k,
+				"claude-code",
+				AgentConfigSnapshot{},
+			); err != nil {
 				t.Fatalf("CaptureBaseline: %v", err)
 			}
 
@@ -462,7 +475,7 @@ func TestCaptureBaselineForgetsTheContinuationWhenRecordingFails(t *testing.T) {
 	t.Cleanup(func() { recordLearnSession = orig })
 
 	run := Passive(network.Policy{})
-	if _, err := run.CaptureBaseline(context.Background(), k, "opencode"); err == nil {
+	if _, err := run.CaptureBaseline(context.Background(), k, "opencode", AgentConfigSnapshot{}); err == nil {
 		t.Fatal("CaptureBaseline succeeded, want the record failure")
 	}
 
@@ -491,7 +504,7 @@ func TestCaptureBaselineKeepsAnInstalledRecord(t *testing.T) {
 
 	run := Passive(network.Policy{})
 	t.Cleanup(run.Close)
-	if _, err := run.CaptureBaseline(context.Background(), k, "opencode"); err != nil {
+	if _, err := run.CaptureBaseline(context.Background(), k, "opencode", AgentConfigSnapshot{}); err != nil {
 		t.Fatalf("CaptureBaseline = %v, want the installed record accepted", err)
 	}
 
@@ -500,5 +513,143 @@ func TestCaptureBaselineKeepsAnInstalledRecord(t *testing.T) {
 	}
 	if _, err := ClaimSession(k); !errors.Is(err, ErrSessionOwned) {
 		t.Errorf("ClaimSession = %v, want the run to keep owning the session", err)
+	}
+}
+
+// TestCaptureBaselineWritesNoCredentialLiteral pins that the recorded snapshot
+// holds the credential's placeholder rather than the launcher literal, and that
+// the file is owner-only.
+func TestCaptureBaselineWritesNoCredentialLiteral(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	k := state.Key{Slug: "proj", Agent: "opencode2"}
+	seedHomeVolume(t, k, "vol-1")
+	stubLearnReadback(t, "/home/vol", readback.Manifest{})
+
+	run := Passive(network.Policy{})
+	t.Cleanup(run.Close)
+	_, err := run.CaptureBaseline(context.Background(), k, "opencode2", AgentConfigSnapshot{
+		Path: "/home/dev/.config/opencode2/opencode.json",
+		Content: []byte(`{"provider":{"demo":{"options":{
+			"baseURL":"https://api.example","apiKey":"sk_live_abcdefghijklmnop"}}}}`),
+	})
+	if err != nil {
+		t.Fatalf("CaptureBaseline: %v", err)
+	}
+	recorded, ok, err := ReadSession(k)
+	if err != nil || !ok {
+		t.Fatalf("ReadSession: ok=%v err=%v", ok, err)
+	}
+	if recorded.AgentConfigState != state.LearnBaselinePresent {
+		t.Fatalf("AgentConfigState = %q, want present", recorded.AgentConfigState)
+	}
+	if recorded.AgentConfigPath == "" {
+		t.Fatal("AgentConfigPath is empty, want a recorded snapshot")
+	}
+	content, err := os.ReadFile(recorded.AgentConfigPath)
+	if err != nil {
+		t.Fatalf("read snapshot: %v", err)
+	}
+	if strings.Contains(string(content), "sk_live_abcdefghijklmnop") {
+		t.Errorf("snapshot holds the raw credential: %s", content)
+	}
+	if !strings.Contains(string(content), "${DEMO_API_KEY}") {
+		t.Errorf("snapshot = %s, want the credential placeholder", content)
+	}
+	info, err := os.Stat(recorded.AgentConfigPath)
+	if err != nil {
+		t.Fatalf("stat snapshot: %v", err)
+	}
+	if perm := info.Mode().Perm(); perm != 0o600 {
+		t.Errorf("snapshot mode = %o, want 600", perm)
+	}
+}
+
+// TestCaptureBaselineRecordsTheSnapshotBeforeAttach pins that the initial
+// session record already carries the present state and an owner-only snapshot
+// file when CaptureBaseline returns, so a crash before attach leaves a usable
+// baseline.
+func TestCaptureBaselineRecordsTheSnapshotBeforeAttach(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	k := state.Key{Slug: "proj", Agent: "opencode2"}
+	seedHomeVolume(t, k, "vol-1")
+	stubLearnReadback(t, "/home/vol", readback.Manifest{})
+
+	run := Passive(network.Policy{})
+	t.Cleanup(run.Close)
+	if _, err := run.CaptureBaseline(context.Background(), k, "opencode2", AgentConfigSnapshot{
+		Path:    "/home/dev/.config/opencode2/opencode.json",
+		Content: []byte(`{"model":"demo/model"}`),
+	}); err != nil {
+		t.Fatalf("CaptureBaseline: %v", err)
+	}
+
+	recorded, ok, err := ReadSession(k)
+	if err != nil || !ok {
+		t.Fatalf("ReadSession: ok=%v err=%v", ok, err)
+	}
+	if recorded.AgentConfigState != state.LearnBaselinePresent || recorded.AgentConfigPath == "" {
+		t.Fatalf("recorded baseline = %q at %q, want present with a snapshot path",
+			recorded.AgentConfigState, recorded.AgentConfigPath)
+	}
+	if _, err := os.Stat(recorded.AgentConfigPath); err != nil {
+		t.Errorf("snapshot not written before attach: %v", err)
+	}
+}
+
+// TestCaptureBaselineRecordsAVerifiedEmptyBaseline pins that empty launcher
+// content records the empty state with no snapshot file.
+func TestCaptureBaselineRecordsAVerifiedEmptyBaseline(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	k := state.Key{Slug: "proj", Agent: "opencode2"}
+	seedHomeVolume(t, k, "vol-1")
+	stubLearnReadback(t, "/home/vol", readback.Manifest{})
+
+	run := Passive(network.Policy{})
+	t.Cleanup(run.Close)
+	if _, err := run.CaptureBaseline(context.Background(), k, "opencode2", AgentConfigSnapshot{
+		Path: "/home/dev/.config/opencode2/opencode.json",
+	}); err != nil {
+		t.Fatalf("CaptureBaseline: %v", err)
+	}
+
+	recorded, ok, err := ReadSession(k)
+	if err != nil || !ok {
+		t.Fatalf("ReadSession: ok=%v err=%v", ok, err)
+	}
+	if recorded.AgentConfigState != state.LearnBaselineEmpty {
+		t.Errorf("AgentConfigState = %q, want empty", recorded.AgentConfigState)
+	}
+	if recorded.AgentConfigPath != "" {
+		t.Errorf("AgentConfigPath = %q, want none for an empty baseline", recorded.AgentConfigPath)
+	}
+}
+
+// TestCaptureBaselineRecordsAnUnrecordableBaseline pins that launcher content
+// holding a credential the transform cannot replace records the unrecordable
+// state and writes no snapshot file.
+func TestCaptureBaselineRecordsAnUnrecordableBaseline(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	k := state.Key{Slug: "proj", Agent: "opencode2"}
+	seedHomeVolume(t, k, "vol-1")
+	stubLearnReadback(t, "/home/vol", readback.Manifest{})
+
+	run := Passive(network.Policy{})
+	t.Cleanup(run.Close)
+	if _, err := run.CaptureBaseline(context.Background(), k, "opencode2", AgentConfigSnapshot{
+		Path:    "/home/dev/.config/opencode2/opencode.json",
+		Content: []byte(`{"provider":{"demo":{"options":{"apiKey":"sk_live_abcdefghijklmnop"}}}}`),
+	}); err != nil {
+		t.Fatalf("CaptureBaseline: %v", err)
+	}
+
+	recorded, ok, err := ReadSession(k)
+	if err != nil || !ok {
+		t.Fatalf("ReadSession: ok=%v err=%v", ok, err)
+	}
+	if recorded.AgentConfigState != state.LearnBaselineUnrecordable {
+		t.Errorf("AgentConfigState = %q, want unrecordable", recorded.AgentConfigState)
+	}
+	if recorded.AgentConfigPath != "" {
+		t.Errorf("AgentConfigPath = %q, want none for an unrecordable baseline", recorded.AgentConfigPath)
 	}
 }

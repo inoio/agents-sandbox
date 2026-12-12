@@ -142,3 +142,36 @@ func TestReadLearnSessionReportsAnUnreadableState(t *testing.T) {
 		t.Errorf("ReadSession error = %v, want a read failure, not ErrStateNotFound", err)
 	}
 }
+
+// TestClearingTheRecordDeletesTheSnapshot pins that clearing a session deletes
+// its recorded agent config snapshot with the record, so a consumed or declined
+// session leaves no baseline behind.
+func TestClearingTheRecordDeletesTheSnapshot(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	k := state.Key{Slug: "proj", Agent: "opencode2"}
+	snapshotPath := filepath.Join(t.TempDir(), "1-snapshot.config.json")
+	if err := os.WriteFile(
+		snapshotPath,
+		[]byte(`{"path":"/home/dev/.config/opencode2/opencode.json","content":"{}"}`),
+		0o600,
+	); err != nil {
+		t.Fatalf("write snapshot: %v", err)
+	}
+	if err := RecordSession(k, state.LearnSession{
+		HomeVolume:       "vol-1",
+		AgentConfigPath:  snapshotPath,
+		AgentConfigState: state.LearnBaselinePresent,
+	}); err != nil {
+		t.Fatalf("RecordSession: %v", err)
+	}
+
+	if err := ClearSession(k); err != nil {
+		t.Fatalf("ClearSession: %v", err)
+	}
+	if _, err := os.Stat(snapshotPath); !os.IsNotExist(err) {
+		t.Errorf("snapshot still present after clearing the record (err = %v)", err)
+	}
+	if _, ok, err := ReadSession(k); err != nil || ok {
+		t.Errorf("ReadSession = ok=%v err=%v, want the record cleared", ok, err)
+	}
+}

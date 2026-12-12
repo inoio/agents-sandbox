@@ -486,6 +486,7 @@ func reviewLearnedSession(
 		Paths:        configpaths.Get(),
 		Home:         home,
 		Baseline:     learn.ManifestFromState(record.Baseline),
+		AgentConfig:  learn.LoadAgentConfigSnapshot(record),
 		Observation:  observation,
 		Current:      current,
 	}

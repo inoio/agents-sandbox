@@ -32,14 +32,21 @@ func ReadSession(k state.Key) (state.LearnSession, bool, error) {
 	return *homeState.Learn, true, nil
 }
 
-// ClearSession removes the key's recorded learning session. It is a no-op
-// when none is recorded, and it creates no state file when none exists.
+// ClearSession removes the key's recorded learning session and its recorded
+// agent config snapshot. It is a no-op when none is recorded, and it creates no
+// state file when none exists.
 func ClearSession(k state.Key) error {
-	return state.WithHomeState(k, func(cur *state.HomeState, exists bool) (bool, error) {
+	snapshotPath := ""
+	err := state.WithHomeState(k, func(cur *state.HomeState, exists bool) (bool, error) {
 		if !exists || cur.Learn == nil {
 			return false, nil
 		}
+		snapshotPath = cur.Learn.AgentConfigPath
 		cur.Learn = nil
 		return true, nil
 	})
+	if err != nil {
+		return err
+	}
+	return deleteAgentConfigSnapshot(snapshotPath)
 }

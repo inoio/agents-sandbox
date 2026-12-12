@@ -3013,3 +3013,32 @@ func TestConfigLearnFailsWhenTheSessionCannotBeClaimed(t *testing.T) {
 		t.Errorf("InfoCalls = %v, want no still-running report", ui.InfoCalls)
 	}
 }
+
+// TestConfigLearnReplaysALegacySessionRefusingTheWriteBack pins that a session
+// record written before the baseline fields existed (the zero AgentConfigState)
+// still replays the home and network, and hands the analysis a refusing
+// baseline rather than an empty one a write-back could mistake for a first
+// write. The managed comparison's baseline-missing warning is rendered by the
+// analyser (Task 8d).
+func TestConfigLearnReplaysALegacySessionRefusingTheWriteBack(t *testing.T) {
+	initTestProjectDir(t)
+	cmd, _ := setupConfigLearnFixtures(t)
+	stubPrepareMSBRuntime(t)
+	key := learnTestKey(t)
+	seedLearnState(t, key, state.LearnSession{HomeVolume: "vol-1"})
+	stubLearnHomeVolume(t, "/home/vol")
+	captured := stubLearnAnalyse(t)
+
+	if err := cmd.Execute(); err != nil {
+		t.Fatalf("config learn: %v", err)
+	}
+	if !captured.called {
+		t.Fatal("config learn did not replay a legacy session")
+	}
+	if got := captured.analysis.AgentConfig.State; got != state.LearnBaselineMissing {
+		t.Errorf("analysis.AgentConfig.State = %q, want %q", got, state.LearnBaselineMissing)
+	}
+	if captured.analysis.AgentConfig.Path != "" || len(captured.analysis.AgentConfig.Content) != 0 {
+		t.Errorf("analysis.AgentConfig = %+v, want no snapshot for a legacy record", captured.analysis.AgentConfig)
+	}
+}

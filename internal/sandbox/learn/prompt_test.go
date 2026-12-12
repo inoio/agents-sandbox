@@ -154,7 +154,7 @@ func TestFinishRecordsTheArtefactPath(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Begin: %v", err)
 	}
-	if _, err := run.CaptureBaseline(context.Background(), k, "opencode"); err != nil {
+	if _, err := run.CaptureBaseline(context.Background(), k, "opencode", AgentConfigSnapshot{}); err != nil {
 		t.Fatalf("CaptureBaseline: %v", err)
 	}
 
@@ -196,7 +196,7 @@ func runWithRecordedBaseline(t *testing.T, key state.Key, observation channel.Ob
 	if err != nil {
 		t.Fatalf("Begin: %v", err)
 	}
-	if _, err := run.CaptureBaseline(context.Background(), key, key.Agent); err != nil {
+	if _, err := run.CaptureBaseline(context.Background(), key, key.Agent, AgentConfigSnapshot{}); err != nil {
 		t.Fatalf("CaptureBaseline: %v", err)
 	}
 	return run
