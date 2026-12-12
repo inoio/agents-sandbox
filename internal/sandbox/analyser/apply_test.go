@@ -2,10 +2,13 @@ package analyser
 
 import (
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"syscall"
 	"testing"
 	"time"
@@ -15,6 +18,7 @@ import (
 	"golang.org/x/sys/unix"
 
 	"github.com/inoio/agents-sandbox/internal/agent"
+	"github.com/inoio/agents-sandbox/internal/atomicwrite"
 	"github.com/inoio/agents-sandbox/internal/configpaths"
 	"github.com/inoio/agents-sandbox/internal/configpaths/configpathstest"
 	"github.com/inoio/agents-sandbox/internal/projectguard"
@@ -2445,6 +2449,195 @@ func TestProposedSecretSpecReportsOnlyAResolvableValue(t *testing.T) {
 				require.Equal(t, testCase.value, spec.Value)
 			}
 		})
+	}
+}
+
+// TestApplyReportsInstalledButNotDurable pins the applier's honest handling of
+// atomicwrite.ErrInstalled: the rename already replaced the destination, so the
+// file is reported as installed but not durable, is never rolled back or
+// rewritten, and a dependent managed config is not installed against it. The
+// second case makes the managed-config write the one that reports the error and
+// keeps the secret an earlier finding wrote.
+func TestApplyReportsInstalledButNotDurable(t *testing.T) {
+	t.Run("a secret write", func(t *testing.T) {
+		configpathstest.WithMockConfigPaths(t)
+		cp := configpaths.Get()
+		scopeDir := cp.UserSlugConfigDir(testSlug)
+		restore := writeSecretSpec
+		writeSecretSpec = func(dir, envVar string, spec envsecret.SecretSpec) error {
+			if err := envsecret.WriteSecretSpec(dir, envVar, spec); err != nil {
+				return err
+			}
+			return fmt.Errorf("%w: flush directory: disk full", atomicwrite.ErrInstalled)
+		}
+		t.Cleanup(func() { writeSecretSpec = restore })
+		ui, _ := interactiveUI()
+
+		results := Apply(
+			[]Finding{staticSecretFinding([]string{"api.openai.example"}), dependentManagedConfigFinding()},
+			learnedSecretOptions(cp, ui),
+		)
+
+		require.Equal(t, OutcomeFailed, results[0].Outcome, "%+v", results[0])
+		require.Contains(t, results[0].Err, "installed but not durable")
+		require.NotContains(t, results[0].Err, "untouched", "the file was replaced")
+		require.Equal(t, []string{scopeDir}, results[0].WroteDirs, "the installed file is reported as written")
+		require.Contains(t, readFile(t, filepath.Join(scopeDir, "env.secret.yaml")), "sk-learned",
+			"the installed file is not rolled back or rewritten")
+		require.Equal(t, OutcomeSkipped, results[1].Outcome, "%+v", results[1])
+		require.Contains(t, results[1].Note, "OPENAI_API_KEY")
+		assertNoFile(t, filepath.Join(scopeDir, "opencode2", "opencode.jsonc"))
+		for _, result := range results {
+			require.NotContains(t, result.Note+result.Err, "sk-learned", "no raw value reaches a diagnostic")
+		}
+	})
+
+	t.Run("a managed-config write", func(t *testing.T) {
+		configpathstest.WithMockConfigPaths(t)
+		cp := configpaths.Get()
+		scopeDir := cp.UserSlugConfigDir(testSlug)
+		configDir := filepath.Join(scopeDir, "opencode2")
+		restore := writeManagedConfigFile
+		writeManagedConfigFile = func(path string, data []byte, perm os.FileMode) error {
+			if err := atomicwrite.WriteFileMode(path, data, perm); err != nil {
+				return err
+			}
+			return fmt.Errorf("%w: flush directory: disk full", atomicwrite.ErrInstalled)
+		}
+		t.Cleanup(func() { writeManagedConfigFile = restore })
+		ui, _ := interactiveUI()
+
+		results := Apply(
+			[]Finding{staticSecretFinding([]string{"api.openai.example"}), dependentManagedConfigFinding()},
+			learnedSecretOptions(cp, ui),
+		)
+
+		require.Equal(t, OutcomeApplied, results[0].Outcome, "%+v", results[0])
+		require.Equal(t, OutcomeFailed, results[1].Outcome, "%+v", results[1])
+		require.Contains(t, results[1].Err, "installed but not durable")
+		require.NotContains(t, results[1].Err, "untouched")
+		require.Equal(t, []string{configDir}, results[1].WroteDirs, "the installed file is reported as written")
+		require.Contains(t, readFile(t, filepath.Join(scopeDir, "env.secret.yaml")), "sk-learned",
+			"the earlier secret remains")
+		require.JSONEq(t, `{"apiKey":"${OPENAI_API_KEY}"}`, readFile(t, filepath.Join(configDir, "opencode.jsonc")),
+			"the installed managed config is not rolled back")
+	})
+}
+
+// TestApplyCoordinatesCooperatingWritersAcrossCheckouts pins that two launchers
+// of one repo slug — different checkouts and agents, contending on one per-slug
+// secret destination — serialize under the per-slug lock: neither write is lost,
+// the protected section never overlaps, and neither diagnostic carries a value.
+func TestApplyCoordinatesCooperatingWritersAcrossCheckouts(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	shared := configpaths.Get()
+	type checkoutPaths struct {
+		configpaths.ConfigPaths
+
+		projectDir string
+	}
+
+	var (
+		lockMutex   sync.Mutex
+		active      int
+		maxActive   int
+		attempted   atomic.Int32
+		secondTries = make(chan struct{})
+	)
+	restoreLock := acquireApplyLock
+	acquireApplyLock = func(string, string) (func(), error) {
+		if attempted.Add(1) == 2 {
+			close(secondTries)
+		}
+		lockMutex.Lock()
+		active++
+		if active > maxActive {
+			maxActive = active
+		}
+		return func() {
+			active--
+			lockMutex.Unlock()
+		}, nil
+	}
+	t.Cleanup(func() { acquireApplyLock = restoreLock })
+
+	var writes atomic.Int32
+	restoreWrite := writeSecretSpec
+	writeSecretSpec = func(dir, envVar string, spec envsecret.SecretSpec) error {
+		if writes.Add(1) == 1 {
+			select {
+			case <-secondTries:
+			case <-time.After(5 * time.Second):
+				t.Error("the second writer never attempted the per-slug lock")
+			}
+		}
+		return envsecret.WriteSecretSpec(dir, envVar, spec)
+	}
+	t.Cleanup(func() { writeSecretSpec = restoreWrite })
+
+	secretFinding := func(envVar string) Finding {
+		return Finding{
+			Evidence: Evidence{Summary: "static credential " + envVar},
+			Writes: []Write{{
+				Scope:  ScopePerSlugUser,
+				Secret: &SecretWrite{EnvVar: envVar, Provider: "corp", Hosts: []string{"api.example"}},
+			}},
+		}
+	}
+	optionsFor := func(checkout checkoutPaths, agent, value string) ApplyOptions {
+		ui, _ := interactiveUI()
+		return ApplyOptions{
+			Paths: checkout, Slug: testSlug, Agent: agent, UI: ui, Mode: options.ModeRun,
+			SecretValue: func(SecretWrite) (string, bool) { return value, true },
+		}
+	}
+
+	type run struct {
+		opts    ApplyOptions
+		finding Finding
+	}
+	runs := []run{
+		{
+			opts: optionsFor(
+				checkoutPaths{ConfigPaths: shared, projectDir: t.TempDir()},
+				"opencode",
+				"sk-first-checkout",
+			),
+			finding: secretFinding("FIRST_API_KEY"),
+		},
+		{
+			opts: optionsFor(
+				checkoutPaths{ConfigPaths: shared, projectDir: t.TempDir()},
+				"codex",
+				"sk-second-checkout",
+			),
+			finding: secretFinding("SECOND_API_KEY"),
+		},
+	}
+
+	start := make(chan struct{})
+	results := make([][]ApplyResult, len(runs))
+	var wait sync.WaitGroup
+	for index, run := range runs {
+		wait.Go(func() {
+			<-start
+			results[index] = Apply([]Finding{run.finding}, run.opts)
+		})
+	}
+	close(start)
+	wait.Wait()
+
+	require.Equal(t, 1, maxActive, "the per-slug protected section never overlaps")
+	secretFile := readFile(t, filepath.Join(shared.UserSlugConfigDir(testSlug), "env.secret.yaml"))
+	require.Contains(t, secretFile, "FIRST_API_KEY")
+	require.Contains(t, secretFile, "sk-first-checkout")
+	require.Contains(t, secretFile, "SECOND_API_KEY")
+	require.Contains(t, secretFile, "sk-second-checkout")
+	for _, runResults := range results {
+		require.Len(t, runResults, 1)
+		require.Equal(t, OutcomeApplied, runResults[0].Outcome, "%+v", runResults[0])
+		require.NotContains(t, runResults[0].Note+runResults[0].Err, "sk-",
+			"neither diagnostic carries a raw value")
 	}
 }
 

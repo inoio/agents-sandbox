@@ -132,6 +132,36 @@ func parseTransferYAML(t *testing.T, body string) (*configdecode.TransferDocumen
 	return configdecode.ParseTransfer(configdecode.FormatYAML, []byte(body), len(body))
 }
 
+// TestParseTransferRefusesNonFiniteYAMLFloats pins that a non-finite YAML float
+// is refused before it becomes a transfer node: the transfer tree has no
+// representation for infinity or NaN, so `.inf`, `-.inf`, and `.nan` are
+// invalid syntax, and the error names no scalar value. Finite floats and JSON's
+// numbers are unaffected.
+func TestParseTransferRefusesNonFiniteYAMLFloats(t *testing.T) {
+	for _, body := range []string{
+		"a: .inf\n",
+		"a: -.inf\n",
+		"a: .nan\n",
+		"a: .Inf\n",
+		"a: .NaN\n",
+		"a: !!float 1e999\n",
+	} {
+		_, err := parseTransferYAML(t, body)
+		requireTransferRefusal(t, err, configdecode.TransferInvalidSyntax)
+		require.NotContains(t, err.Error(), ".inf")
+		require.NotContains(t, err.Error(), ".nan")
+	}
+
+	document, err := parseTransferYAML(t, "a: 1.5\n")
+	require.NoError(t, err)
+	require.Equal(t, configdecode.TransferNumber, document.Root.Members[0].Value.Kind)
+	require.Equal(t, "1.5", document.Root.Members[0].Value.Scalar)
+
+	body := `{"a":1.5,"b":-2}`
+	_, err = configdecode.ParseTransfer(configdecode.FormatJSON, []byte(body), len(body))
+	require.NoError(t, err)
+}
+
 func TestParseTransferRefusesADuplicateYAMLKey(t *testing.T) {
 	for _, body := range []string{
 		"a: 1\na: 2\n",

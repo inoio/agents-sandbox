@@ -1,6 +1,7 @@
 package analyser
 
 import (
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -36,6 +37,13 @@ const nonInteractiveNotice = "Learn-mode proposals need an interactive terminal;
 // acquireApplyLock takes the per-slug mutation lock. It is a seam so a test can
 // drive the lock without a filesystem.
 var acquireApplyLock = state.AcquireSlugLock
+
+// The file writers are seams so a test can exercise a post-rename durability
+// failure (atomicwrite.ErrInstalled), which a full disk otherwise produces.
+var (
+	writeSecretSpec        = envsecret.WriteSecretSpec
+	writeManagedConfigFile = atomicwrite.WriteFileMode
+)
 
 // ApplyOptions carries the dependencies the applier writes through. Paths, Slug,
 // UI and Mode are required; SecretValue is required only when a finding proposes
@@ -96,6 +104,10 @@ func Apply(findings []Finding, opts ApplyOptions) []ApplyResult {
 // the binding the transfer proposed, not merely when the name is undeclared.
 type applyBatch struct {
 	proposedSecrets map[string]SecretWrite
+	// notDurableSecrets names the secrets whose write replaced its file but
+	// failed the durability flush. A dependent managed config is refused
+	// rather than installed on a guarantee the write did not give.
+	notDurableSecrets map[string]bool
 }
 
 // newApplyBatch indexes the bindings the findings propose, by env-var name. A
@@ -103,6 +115,7 @@ type applyBatch struct {
 // batch is order-independent for a well-formed candidate.
 func newApplyBatch(findings []Finding) applyBatch {
 	proposed := make(map[string]SecretWrite)
+	notDurable := make(map[string]bool)
 	for _, finding := range findings {
 		for _, write := range finding.Writes {
 			if write.Secret == nil || write.Secret.Remove {
@@ -113,7 +126,7 @@ func newApplyBatch(findings []Finding) applyBatch {
 			}
 		}
 	}
-	return applyBatch{proposedSecrets: proposed}
+	return applyBatch{proposedSecrets: proposed, notDurableSecrets: notDurable}
 }
 
 // allSkipped reports every finding as skipped with note, without asking or
@@ -294,6 +307,16 @@ func applyAcceptedFinding(
 			// planWrites refuses a target it cannot edit before any write runs,
 			// so an execution-time failure is an unexpected one: it fails the
 			// finding rather than reading as a skip.
+			if errors.Is(err, atomicwrite.ErrInstalled) {
+				// The rename already replaced the destination. Keep the installed
+				// file, report it as written, and block a dependent config from
+				// relying on a durability the write did not achieve.
+				batch.recordInstalledButNotDurable(plan)
+				result.Outcome = OutcomeFailed
+				result.WroteDirs = append(result.WroteDirs, dir)
+				result.Err = installedButNotDurableMessage(plan, err)
+				return result
+			}
 			result.Outcome = OutcomeFailed
 			result.Err = err.Error()
 			return result
@@ -305,6 +328,31 @@ func applyAcceptedFinding(
 	}
 	result.Outcome = OutcomeApplied
 	return result
+}
+
+// recordInstalledButNotDurable marks a secret whose file was installed but not
+// durably flushed, so a later dependent config is not installed against it.
+func (b applyBatch) recordInstalledButNotDurable(plan plannedWrite) {
+	if plan.write.Secret == nil || plan.write.Secret.Remove || b.notDurableSecrets == nil {
+		return
+	}
+	b.notDurableSecrets[plan.write.Secret.EnvVar] = true
+}
+
+// installedButNotDurableMessage reports a write whose destination was replaced
+// but whose durability flush failed. It names the target and the error, never a
+// value, and describes the file as installed rather than untouched.
+func installedButNotDurableMessage(plan plannedWrite, err error) string {
+	target := fmt.Sprintf("the change in %s", plan.dir)
+	switch {
+	case plan.write.Secret != nil:
+		target = fmt.Sprintf("secret %s in %s", plan.write.Secret.EnvVar, plan.dir)
+	case plan.write.ManagedConfig != nil:
+		target = fmt.Sprintf("managed agent config %s in %s", plan.write.ManagedConfig.Name, plan.dir)
+	case plan.write.HomeFile != nil:
+		target = fmt.Sprintf("home file %s in %s", plan.write.HomeFile.Name, plan.dir)
+	}
+	return fmt.Sprintf("%s is installed but not durable: %v", target, err)
 }
 
 // recordDecline remembers a declined finding. An empty evidence hash has no
@@ -483,6 +531,16 @@ func planManagedConfig(managed *ManagedConfigWrite, opts ApplyOptions, batch app
 		}
 	}
 	for _, envVar := range managed.RequiresEnvVars {
+		if batch.notDurableSecrets[envVar] {
+			return &refusal{
+				note: fmt.Sprintf(
+					"managed agent config %s references %s, whose secret was installed but not durable; it is not written",
+					managed.Name,
+					envVar,
+				),
+				err: "",
+			}
+		}
 		if proposed, ok := batch.proposedSecrets[envVar]; ok {
 			if refusal := planSecretDependency(managed, proposed, opts); refusal != nil {
 				return refusal
@@ -1372,7 +1430,7 @@ func homeFileSetting(home *HomeFileWrite) map[string]any {
 // configuration, not a credential: the secret values in it are placeholders.
 func executeManagedConfig(plan plannedWrite) error {
 	managed := plan.write.ManagedConfig
-	return atomicwrite.WriteFileMode(filepath.Join(plan.dir, managed.Name), managed.Content, 0o644)
+	return writeManagedConfigFile(filepath.Join(plan.dir, managed.Name), managed.Content, 0o644)
 }
 
 // executeSecret writes or removes one static secret of a planned write.
@@ -1384,7 +1442,7 @@ func executeSecret(plan plannedWrite, opts ApplyOptions) error {
 	if secret.Remove {
 		return envsecret.RemoveSecretSpec(plan.dir, secret.EnvVar)
 	}
-	return envsecret.WriteSecretSpec(plan.dir, secret.EnvVar, secretSpec(plan))
+	return writeSecretSpec(plan.dir, secret.EnvVar, secretSpec(plan))
 }
 
 // placeholderFor is the guest-visible placeholder a declared secret resolves to:

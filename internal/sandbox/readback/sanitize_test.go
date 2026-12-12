@@ -868,6 +868,7 @@ func TestSanitizeConfigSecondReviewCases(t *testing.T) {
 		"numeric password json":   {"opencode.json", `{"mcp":{"x":{"password":84736251}}}`},
 		"numeric password yaml":   {"config.yaml", "db:\n  password: 84736251\n"},
 		"numeric api key":         {"opencode.json", `{"x":{"apiKey":12345678901234}}`},
+		"api key deny enum":       {"opencode.json", `{"x":{"apiKey":"deny"}}`},
 		"pass key":                {"opencode.json", `{"x":{"pass":"hunter2pass"}}`},
 		"db_pass key":             {"opencode.json", `{"x":{"db_pass":"hunter2pass"}}`},
 		"pin key":                 {"opencode.json", `{"x":{"pin":"1234"}}`},
@@ -1059,6 +1060,87 @@ func TestSanitizeConfigRefusesANativeScalarCredential(t *testing.T) {
 			t.Errorf("%s: SanitizeConfig refused %s", name, tc.content)
 		}
 	}
+}
+
+// TestSanitizeConfigKeepsADenyEffectBesideADenyKey pins that a permission
+// effect is never rewritten as if it were a secret: the mapping's key "deny"
+// and the "git *" rule's effect "deny" are the same word, and a credential value
+// equal to it must not replace either. Whole-candidate refusal is the safe
+// outcome (the caller then leaves an existing snippet unchanged); an accepted
+// candidate must keep both effects. The positive control shows the same document
+// is accepted when no credential value collides with an effect.
+func TestSanitizeConfigKeepsADenyEffectBesideADenyKey(t *testing.T) {
+	const content = `{"permission":{"deny":"allow","git *":"deny"}}`
+
+	assertEffectsKept := func(t *testing.T, sanitized string) {
+		t.Helper()
+		decoded, err := configdecode.Decode(configdecode.FormatJSON, []byte(sanitized))
+		require.NoError(t, err)
+		permission, ok := decoded["permission"].(map[string]any)
+		require.True(t, ok, "the permission mapping survives")
+		require.Equal(t, "allow", permission["deny"], "the deny key's effect is not rewritten")
+		require.Equal(t, "deny", permission["git *"], "the git rule's effect is not rewritten")
+	}
+
+	t.Run("a colliding effect word refuses or keeps both", func(t *testing.T) {
+		sanitized, ok := SanitizeConfig([]byte(content), SanitizeParams{
+			Path:        "opencode.jsonc",
+			Credentials: []Credential{{EnvVar: "PERMISSION_EFFECT", Value: "deny"}},
+		})
+		if !ok {
+			require.Empty(t, sanitized, "a refusal yields no candidate, so an existing snippet stays unchanged")
+			return
+		}
+		assertEffectsKept(t, sanitized)
+	})
+
+	t.Run("a non-conflicting credential is accepted", func(t *testing.T) {
+		sanitized, ok := SanitizeConfig([]byte(content), SanitizeParams{
+			Path:        "opencode.jsonc",
+			Credentials: []Credential{{EnvVar: "X_API_KEY", Value: "sk-not-here"}},
+		})
+		require.True(t, ok)
+		assertEffectsKept(t, sanitized)
+	})
+}
+
+// TestSanitizeConfigRefusesUnprovenSecretSpellings pins the #897 spellings a
+// secret can be written under without the shape rules naming it: a run-together
+// compound key, an unquoted access_token= assignment, a quoted -e environment
+// token, and a case-variant {name, value} pair. Each refuses the document, and
+// no candidate value reaches the result; the PORT control shows an ordinary
+// name/value entry is still configuration.
+func TestSanitizeConfigRefusesUnprovenSecretSpellings(t *testing.T) {
+	refused := map[string]struct{ path, content string }{
+		"run-together access token":  {"opencode.json", `{"x":{"accesstoken":"hunter2pass"}}`},
+		"run-together client secret": {"opencode.json", `{"x":{"clientsecret":"hunter2pass"}}`},
+		"run-together secret key":    {"opencode.json", `{"x":{"secretkey":"hunter2pass"}}`},
+		"access token assignment":    {"config.yaml", "note: access_token=hunter2pass\n"},
+		"quoted -e assignment": {
+			"opencode.json",
+			`{"hooks":{"type":"command","command":"docker run -e \"TOKEN=hunter2pass\" img"}}`,
+		},
+		"case-variant name and value": {"opencode.json", `{"env":[{"Name":"TOKEN","Value":"hunter2pass"}]}`},
+	}
+	for name, tc := range refused {
+		t.Run("refuses "+name, func(t *testing.T) {
+			sanitized, ok := SanitizeConfig(
+				[]byte(tc.content),
+				SanitizeParams{Path: tc.path, RefuseUndeclaredSecretKeys: true},
+			)
+
+			require.False(t, ok, "SanitizeConfig accepted %s", tc.content)
+			require.Empty(t, sanitized)
+			require.NotContains(t, sanitized, "hunter2pass", "the diagnostic carries no value")
+		})
+	}
+
+	sanitized, ok := SanitizeConfig(
+		[]byte(`{"env":[{"name":"PORT","value":"8080"}]}`),
+		SanitizeParams{Path: "opencode.json", RefuseUndeclaredSecretKeys: true},
+	)
+	require.True(t, ok, "a non-secret name/value entry stays configuration")
+	require.NotEmpty(t, sanitized)
 }
 
 // TestSanitizeConfigRefusesAnUnderscoreFlagInACommandString pins that a

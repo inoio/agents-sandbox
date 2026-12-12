@@ -1732,3 +1732,80 @@ func TestShadowingKeys(t *testing.T) {
 		shadowingKeys("agents.codex.network.egress-allow"))
 	require.Equal(t, []string{"network.profile"}, shadowingKeys("network.profile"))
 }
+
+// TestConflictedEnvVarsIsSourceOrderIndependent pins that the identity rule
+// compares every pair of claims, so the same two conflicting credentials report
+// the same conflict whichever source the read-back lists first: no first- or
+// last-source resolution is permitted.
+func TestConflictedEnvVarsIsSourceOrderIndependent(t *testing.T) {
+	west := readback.Credential{
+		Kind: readback.CredentialStatic, Source: ".config/west/.env", EnvVar: "CORP_WEST_API_KEY",
+		Provider: "corp-west", Hosts: []string{"west.example"}, Value: "sk-west",
+	}
+	corp := readback.Credential{
+		Kind: readback.CredentialStatic, Source: ".config/corp/.env", EnvVar: "CORP_WEST_API_KEY",
+		Provider: "corp_west", Hosts: []string{"corp.example"}, Value: "sk-corp",
+	}
+
+	forwards := conflictedEnvVars(readback.ReadBack{Static: []readback.Credential{west, corp}})
+	backwards := conflictedEnvVars(readback.ReadBack{Static: []readback.Credential{corp, west}})
+
+	require.True(t, forwards["CORP_WEST_API_KEY"], "the conflicting name is refused")
+	require.Equal(t, forwards, backwards, "the source order changes nothing")
+}
+
+// TestConflictedEnvVarsRefusesOneNameAcrossFiles pins that two provider ids that
+// normalize to one env-var name in different source files are one identity: a
+// differing value or host scope refuses the name, while a duplicate that agrees
+// on both stays accepted.
+func TestConflictedEnvVarsRefusesOneNameAcrossFiles(t *testing.T) {
+	credentialIn := func(source, provider, value, host string) readback.Credential {
+		t.Helper()
+		credentials := readback.InlineCredentialsIn(source, []byte(
+			`{"provider":{"`+provider+`":{"options":{"apiKey":"`+value+`","baseURL":"https://`+host+`"}}}}`,
+		))
+		require.Len(t, credentials, 1)
+		return credentials[0]
+	}
+
+	west := credentialIn(".config/west/opencode.json", "corp-west", "sk-west", "west.example")
+	corp := credentialIn(".config/corp/opencode.json", "corp_west", "sk-corp", "corp.example")
+	require.Equal(t, west.EnvVar, corp.EnvVar, "the provider ids derive one env-var name")
+	require.NotEqual(t, west.Source, corp.Source, "the sources are different files")
+
+	conflicted := conflictedEnvVars(readback.ReadBack{Static: []readback.Credential{west, corp}})
+	require.True(t, conflicted[west.EnvVar], "one name in two files with different identities conflicts")
+
+	same := credentialIn(".config/other/opencode.json", "corp-west", west.Value, "west.example")
+	accepted := conflictedEnvVars(readback.ReadBack{Static: []readback.Credential{west, same}})
+	require.False(t, accepted[west.EnvVar], "an agreeing duplicate in another file is one identity")
+}
+
+// TestConflictedEnvVarsSpansStaticAndExposedAcrossFiles pins that a static
+// credential and an exposed login key are two claims on one env-var name even
+// when they come from different stores: a different value conflicts, and so does
+// the same value with an incompatible host scope.
+func TestConflictedEnvVarsSpansStaticAndExposedAcrossFiles(t *testing.T) {
+	static := readback.Credential{
+		Kind: readback.CredentialStatic, Source: ".config/openai/.env", EnvVar: "OPENAI_API_KEY",
+		Provider: "openai", Hosts: []string{"api.openai.com"}, Value: "sk-static",
+	}
+	exposed := readback.ExposedKey{
+		Source: ".codex/auth.json", Provider: "openai", EnvVar: "OPENAI_API_KEY",
+		Hosts: []string{"api.openai.com"}, Value: "sk-exposed",
+	}
+
+	conflicted := conflictedEnvVars(readback.ReadBack{
+		Static:  []readback.Credential{static},
+		Exposed: []readback.ExposedKey{exposed},
+	})
+	require.True(t, conflicted["OPENAI_API_KEY"], "different values across stores conflict")
+
+	exposed.Value = static.Value
+	exposed.Hosts = []string{"gateway.example"}
+	conflicted = conflictedEnvVars(readback.ReadBack{
+		Static:  []readback.Credential{static},
+		Exposed: []readback.ExposedKey{exposed},
+	})
+	require.True(t, conflicted["OPENAI_API_KEY"], "an equal value with an incompatible host scope still conflicts")
+}

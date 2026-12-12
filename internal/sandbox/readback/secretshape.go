@@ -32,6 +32,12 @@ var secretValuePatterns = []*regexp.Regexp{
 			`password|passwd|pwd|auth|sig|signature)=[^&\s'"$\{]`,
 	),
 	regexp.MustCompile(`(?i)(^|[\s;])(password|passwd|pwd)\s*=\s*[^\s;'"$\{]`),
+	// A named credential assignment in text: a dotenv body, a comment, a
+	// connection string, or a command string, with the key's separator spelled
+	// or omitted (access_token=, accesstoken=).
+	regexp.MustCompile(
+		`(?i)(^|[\s;&])(access[_-]?token|client[_-]?secret|secret[_-]?key|auth[_-]?token)=` + tokenChars + `{4,}`,
+	),
 	// A credential passed as a command-line flag value in the same string. The
 	// flag name may spell a separator as '-' or '_' (--api_key), so the prefix
 	// and the api-key alternative both span underscores and digits.
@@ -178,6 +184,8 @@ var assignmentPattern = regexp.MustCompile(`^([A-Za-z_][A-Za-z0-9_]*)=(.*)$`)
 // clear.
 func assignmentLeaksValue(node any) bool {
 	text, _ := node.(string)
+	// A shell-quoted assignment carries the same NAME=value inside its quotes.
+	text = strings.Trim(strings.TrimSpace(text), "\"'")
 	match := assignmentPattern.FindStringSubmatch(text)
 	return match != nil && !envEntryIsSafe(match[1], match[2])
 }
@@ -236,14 +244,32 @@ func flagTokenLeaksValue(token string, following []string) bool {
 // float64 is a stored secret under a secret-named key, so the string rule alone
 // would clear it.
 func nameValuePairLeaksValue(entry map[string]any) bool {
-	name, hasName := entry["name"].(string)
-	if !hasName {
+	nameValue, hasNameField := entryField(entry, "name")
+	name, hasName := nameValue.(string)
+	if !hasNameField || !hasName {
 		return false
 	}
-	if value, isString := entry["value"].(string); isString {
-		return !envEntryIsSafe(name, value)
+	value, hasValue := entryField(entry, "value")
+	if !hasValue {
+		return false
 	}
-	return holdsRawSecretString(entry["value"], !namesAStoredSecret(name))
+	if stringValue, isString := value.(string); isString {
+		return !envEntryIsSafe(name, stringValue)
+	}
+	return holdsRawSecretString(value, !namesAStoredSecret(name))
+}
+
+// entryField returns the value under name, matched case-insensitively: the
+// {name, value} list form a harness documents is also written {"Name": ...,
+// "Value": ...}. A mapping cannot hold two spellings of one field, so the first
+// match is the only match.
+func entryField(entry map[string]any, name string) (any, bool) {
+	for key, value := range entry {
+		if strings.EqualFold(key, name) {
+			return value, true
+		}
+	}
+	return nil, false
 }
 
 // isPlaceholderReference reports whether value is an explicit reference to a

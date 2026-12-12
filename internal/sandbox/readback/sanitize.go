@@ -312,6 +312,16 @@ func yamlStreamIsEmpty(content string) bool {
 	return true
 }
 
+// permissionEffectValues are the one-word effects a permission rule may hold.
+var permissionEffectValues = []string{"allow", "ask", "deny"}
+
+// isPermissionEffectValue reports whether value is a permission effect rather
+// than a credential value. A text substitution must not rewrite one, because the
+// same word can be a permission mapping's key or another rule's effect.
+func isPermissionEffectValue(value string) bool {
+	return slices.Contains(permissionEffectValues, strings.ToLower(strings.TrimSpace(value)))
+}
+
 // substituteCredentialValues replaces each credential's value in content. The
 // default form replaces every occurrence of the value with its ${ENVVAR}
 // placeholder; a harness with a native indirection key rewrites the whole
@@ -330,6 +340,13 @@ func substituteCredentialValues(
 	sanitized := content
 	for _, credential := range longestValueFirst(credentials) {
 		if credential.EnvVar == "" || (allowedEnvVars != nil && !allowedEnvVars[credential.EnvVar]) {
+			return "", false
+		}
+		if isPermissionEffectValue(credential.Value) {
+			// A permission effect is a one-word domain value. Replacing it
+			// wherever its spelling occurs would rewrite a rule and silently
+			// change an effective permission, so the whole file is refused
+			// instead of substituting the word.
 			return "", false
 		}
 		if indirectionKey != "" {
@@ -621,16 +638,27 @@ func leafSecretKeyLeaksValue(key string, value any) bool {
 	return isUndeclaredSecretValue(text, false)
 }
 
+// runTogetherSecretKeyNames are compound secret spellings written without a
+// separator, so the segment walk sees one word and its markers never split:
+// accesstoken, clientsecret, and secretkey. A finite list keeps the match from
+// treating an ordinary word that merely contains a marker substring as a
+// secret. The plural is included where a secret list is routinely plural.
+var runTogetherSecretKeyNames = []string{
+	"apikey", "apikeys",
+	"accesstoken", "accesstokens",
+	"clientsecret", "clientsecrets",
+	"secretkey", "secretkeys",
+	"authtoken", "authtokens",
+}
+
 // looksLikeSecretShapedKey reports whether key names a secret, matching the
 // markers against the key's camelCase- and separator-aware segments: accessToken
 // matches TOKEN, apiKey matches KEY, and apiKeys matches the plural KEYS. A key
 // with no marker segment, such as maxSize, is not secret-shaped. A run-together
-// apikey has no segment boundary, so it is matched as a whole.
+// compound spelling has no segment boundary, so the finite name list matches it
+// whole.
 func looksLikeSecretShapedKey(key string) bool {
-	switch normalizeToken(key) {
-	case "apikey", "apikeys":
-		// A run-together api-key name has no segment boundary for the marker
-		// walk, so both the singular and the plural are matched whole.
+	if slices.Contains(runTogetherSecretKeyNames, normalizeToken(key)) {
 		return true
 	}
 	return slices.ContainsFunc(keySegments(key), isSecretShapedSegment)

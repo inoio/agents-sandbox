@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math"
 	"strconv"
 	"strings"
 	"unicode/utf8"
@@ -228,6 +229,9 @@ func (r *transferYAMLReader) readNode(node *yaml.Node, path []string, depth int)
 		if !supported {
 			return nil, transferRefusal(TransferAmbiguousDocument, offset, path)
 		}
+		if kind == TransferNumber && nonFiniteYAMLFloat(node.Value) {
+			return nil, transferRefusal(TransferInvalidSyntax, offset, path)
+		}
 		scalar := node.Value
 		if kind == TransferNull && scalar == "" {
 			// An implicit YAML null (`a:`, `---`) carries no text; the tree's
@@ -295,6 +299,21 @@ func (r *transferYAMLReader) readSequence(node *yaml.Node, path []string, depth 
 		value.Elements = append(value.Elements, elementValue)
 	}
 	return value, nil
+}
+
+// nonFiniteYAMLFloat reports whether value is a YAML float spelling of
+// infinity or NaN. The transfer tree holds only finite numbers — Encode has no
+// representation for a non-finite one — so the document is refused before a node
+// carries it.
+func nonFiniteYAMLFloat(value string) bool {
+	switch strings.ToLower(strings.TrimSpace(value)) {
+	case ".inf", "+.inf", "-.inf", ".nan":
+		return true
+	}
+	// A finite YAML float parses; an overflowing literal returns ±Inf even
+	// though ParseFloat also reports a range error.
+	parsed, _ := strconv.ParseFloat(value, 64)
+	return math.IsInf(parsed, 0) || math.IsNaN(parsed)
 }
 
 func transferYAMLScalarKind(tag string) (TransferKind, bool) {
