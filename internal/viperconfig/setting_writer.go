@@ -216,6 +216,14 @@ func WriteSettingAt(dir string, keyPath []string, value any) error {
 	return writeSetting(dir, keyPath, value, true)
 }
 
+// WriteSettingPath is WriteSetting for a key path given as segments whose
+// segments match case-insensitively, as the reader resolving that key does. An
+// existing `Learn:`-style spelling is updated in place, so the write never adds
+// a second, differently-cased key beside it.
+func WriteSettingPath(dir string, keyPath []string, value any) error {
+	return writeSetting(dir, keyPath, value, false)
+}
+
 // ValidateSettingAt checks the same document edit as WriteSettingAt without
 // writing anything. Filesystem failures during the later write remain possible.
 func ValidateSettingAt(dir string, keyPath []string, value any) error {

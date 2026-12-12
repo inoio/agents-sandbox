@@ -3,9 +3,11 @@ package learnpatterns_test
 import (
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/require"
+	"go.yaml.in/yaml/v4"
 
 	"github.com/inoio/agents-sandbox/internal/configdecode"
 	"github.com/inoio/agents-sandbox/internal/configpaths"
@@ -89,6 +91,118 @@ func TestAppendWritesThePerSlugUserScope(t *testing.T) {
 	require.Equal(t, []string{"mcp.*.command", "agent.**.permission"}, readPerSlugPatterns(t, paths))
 }
 
+// TestLoadDiagnosesAUserScopeReadError pins that an unreadable user scope is
+// reported rather than silently contributing no patterns. The reason stays
+// value-free, so no document text reaches a diagnostic.
+func TestLoadDiagnosesAUserScopeReadError(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	paths := configpaths.Get()
+	writePatterns(t, paths.UserSlugConfigDir(testSlug), "mcp.*.command")
+	if err := os.Mkdir(filepath.Join(paths.UserConfigDir(), "config.yaml"), 0o700); err != nil {
+		t.Fatalf("mkdir: %v", err)
+	}
+
+	set := learnpatterns.Load(paths, testSlug, testAgent)
+
+	require.Len(t, set.Patterns, 1)
+	require.Len(t, set.Diagnostics, 1)
+	require.Equal(t, "generic user", set.Diagnostics[0].Scope)
+	require.Empty(t, set.Diagnostics[0].Entry)
+	require.Equal(t, "config could not be read", set.Diagnostics[0].Reason)
+}
+
+// TestLoadDiagnosesAMalformedShape pins that a declaration present with the
+// wrong shape is diagnosed by its key path instead of being read as absent, so
+// a mistyped declaration cannot vanish silently.
+func TestLoadDiagnosesAMalformedShape(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		content string
+		want    string
+	}{
+		{name: "learn is not a mapping", content: "learn: enabled\n", want: "learn"},
+		{
+			name:    "safe-key-patterns is not a mapping",
+			content: "learn:\n  safe-key-patterns: mcp.*.command\n",
+			want:    "learn.safe-key-patterns",
+		},
+		{
+			name:    "agent entry is not a list",
+			content: "learn:\n  safe-key-patterns:\n    opencode2: mcp.*.command\n",
+			want:    "",
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			configpathstest.WithMockConfigPaths(t)
+			paths := configpaths.Get()
+			testutil.WriteFile(t, paths.UserConfigDir(), "config.yaml", tc.content)
+
+			set := learnpatterns.Load(paths, testSlug, testAgent)
+
+			require.Empty(t, set.Patterns)
+			require.Len(t, set.Diagnostics, 1)
+			diagnostic := set.Diagnostics[0]
+			require.Equal(t, "generic user", diagnostic.Scope)
+			require.NotContains(t, diagnostic.Reason, "mcp.*.command")
+			if tc.want == "" {
+				require.Empty(t, diagnostic.Entry)
+				require.Contains(t, diagnostic.Reason, "not a list of strings")
+				return
+			}
+			require.Equal(t, tc.want, diagnostic.Entry)
+			require.Contains(t, diagnostic.Reason, "not a mapping")
+		})
+	}
+}
+
+// TestAppendUpdatesADifferentlyCasedDeclaration pins that Append writes through
+// the same case folding Load reads with: a hand-spelled `Learn:` /
+// `Safe-Key-Patterns:` / `OpenCode2:` declaration is updated in place, so no
+// second case-differing key is added at any level.
+func TestAppendUpdatesADifferentlyCasedDeclaration(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	paths := configpaths.Get()
+	dir := paths.UserSlugConfigDir(testSlug)
+	const original = "Learn:\n  Safe-Key-Patterns:\n    OpenCode2:\n      - mcp.*.command\n"
+	testutil.WriteFile(t, dir, "config.yaml", original)
+
+	require.NoError(t, learnpatterns.Append(paths, testSlug, testAgent, []string{"agent.**.permission"}))
+
+	data, err := os.ReadFile(filepath.Join(dir, "config.yaml"))
+	require.NoError(t, err)
+	learnings := strings.Count(strings.ToLower(string(data)), "learn:")
+	require.Equal(t, 1, learnings)
+	require.Equal(t, 1, strings.Count(strings.ToLower(string(data)), "opencode2:"))
+	require.Contains(t, string(data), "Learn:")
+	require.Contains(t, string(data), "Safe-Key-Patterns:")
+	require.Contains(t, string(data), "OpenCode2:")
+	parsed := parseMapping(t, data)
+	learn := nestedMapping(t, parsed, "Learn")
+	safe := nestedMapping(t, learn, "Safe-Key-Patterns")
+	require.Equal(t, []any{"mcp.*.command", "agent.**.permission"}, safe["OpenCode2"])
+}
+
+// TestAppendRefusesAMalformedShape pins that Append refuses to write beneath a
+// declaration whose shape is wrong, naming the key path rather than replacing a
+// value the user meant as a declaration.
+func TestAppendRefusesAMalformedShape(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	paths := configpaths.Get()
+	dir := paths.UserSlugConfigDir(testSlug)
+	const original = "learn: enabled\n"
+	testutil.WriteFile(t, dir, "config.yaml", original)
+
+	err := learnpatterns.Append(paths, testSlug, testAgent, []string{"mcp.*.command"})
+
+	require.Error(t, err)
+	require.Contains(t, err.Error(), "learn in ")
+	require.Contains(t, err.Error(), "is not a mapping")
+	require.NotContains(t, err.Error(), "enabled")
+	data, readErr := os.ReadFile(filepath.Join(dir, "config.yaml"))
+	require.NoError(t, readErr)
+	require.Equal(t, original, string(data))
+}
+
 func TestAppendRefusesANonYAMLUserConfig(t *testing.T) {
 	configpathstest.WithMockConfigPaths(t)
 	paths := configpaths.Get()
@@ -151,6 +265,22 @@ func writeApprovedProjectPatterns(t *testing.T, paths configpaths.ConfigPaths, p
 		path: projectguard.ApprovalOf(data),
 	})
 	t.Cleanup(restore)
+}
+
+// parseMapping decodes a YAML document into its top-level mapping.
+func parseMapping(t *testing.T, data []byte) map[string]any {
+	t.Helper()
+	var parsed map[string]any
+	require.NoError(t, yaml.Unmarshal(data, &parsed))
+	return parsed
+}
+
+// nestedMapping returns the mapping stored under key.
+func nestedMapping(t *testing.T, parsed map[string]any, key string) map[string]any {
+	t.Helper()
+	nested, ok := parsed[key].(map[string]any)
+	require.True(t, ok, "%s is %T, want a mapping", key, parsed[key])
+	return nested
 }
 
 // readPerSlugPatterns decodes the per-slug config's list for the test agent.

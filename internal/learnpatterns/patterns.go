@@ -30,11 +30,22 @@ const (
 	reasonProjectIgnored = "project config layer is ignored"
 	reasonUnreadable     = "config could not be read"
 	reasonMalformedEntry = "safe-key-patterns entry is not a list of strings"
+	reasonMalformedShape = "declaration is not a mapping"
+
+	keyLearn           = "learn"
+	keySafeKeyPatterns = "safe-key-patterns"
+
+	// keyPathLearn and keyPathSafeKeyPatterns name a declaration in a
+	// diagnostic: config key names only, never a config value.
+	keyPathLearn           = keyLearn
+	keyPathSafeKeyPatterns = keyPathLearn + "." + keySafeKeyPatterns
 )
 
-// Diagnostic reports one entry Load dropped. Scope names the config layer
-// ("generic user", "per-slug user", or "project"); Entry is the raw pattern (or
-// patterns, for the single project-layer report) and never a config value.
+// Diagnostic reports one entry Load dropped, or one declaration it could not
+// read. Scope names the config layer ("generic user", "per-slug user", or
+// "project"); Entry is either the raw pattern (or patterns, for the single
+// project-layer report), or the config key path whose shape is malformed. It is
+// never a config value.
 type Diagnostic struct {
 	Scope  string
 	Entry  string
@@ -67,6 +78,13 @@ func Load(paths configpaths.ConfigPaths, slug, agentName string) Set {
 		}
 		entries := agentEntry(values, agentName)
 		if !entries.present {
+			if entries.malformedPath != "" {
+				set.Diagnostics = append(set.Diagnostics, Diagnostic{
+					Scope:  scopeName(scope.Kind),
+					Entry:  entries.malformedPath,
+					Reason: reasonMalformedShape,
+				})
+			}
 			continue
 		}
 		if scope.Kind == configpaths.ScopeProject {
@@ -107,10 +125,14 @@ func Load(paths configpaths.ConfigPaths, slug, agentName string) Set {
 // written, so an uncompilable entry writes nothing and its error names only the
 // harness key, never the raw pattern.
 //
-// The write is YAML-only. When the per-slug scope holds config.json,
-// config.jsonc, config.json5, or config.toml, Append refuses before writing with
-// an error naming the file and format and pointing at that scope's config.yaml,
-// which Load also reads.
+// Append matches key spellings as Load does, so a `Learn:` /
+// `Safe-Key-Patterns:` / `<Agent>:` declared by hand is updated in place rather
+// than shadowed by a second, differently-cased key.
+//
+// The write is YAML-only. When the per-slug scope holds a config file that is
+// not YAML (config.json, config.jsonc, or config.json5), Append refuses before
+// writing with an error naming the file and format and pointing at that scope's
+// config.yaml, which Load also reads.
 func Append(paths configpaths.ConfigPaths, slug, agentName string, raw []string) error {
 	compiled := make([]string, 0, len(raw))
 	for _, candidate := range raw {
@@ -147,6 +169,11 @@ func Append(paths configpaths.ConfigPaths, slug, agentName string, raw []string)
 			return fmt.Errorf("learn.safe-key-patterns.%s: %w", agentName, readErr)
 		}
 		entries := agentEntry(values, agentName)
+		if entries.malformedPath != "" {
+			return fmt.Errorf(
+				"learn.safe-key-patterns.%s: %s in %s is not a mapping", agentName, entries.malformedPath, path,
+			)
+		}
 		if entries.present && !entries.wellFormed {
 			return fmt.Errorf("learn.safe-key-patterns.%s in %s is not a list of strings", agentName, path)
 		}
@@ -161,8 +188,8 @@ func Append(paths configpaths.ConfigPaths, slug, agentName string, raw []string)
 	for index, pattern := range merged {
 		values[index] = pattern
 	}
-	if err := viperconfig.WriteSettingAt(
-		scope.Dir, []string{"learn", "safe-key-patterns", agentName}, values,
+	if err := viperconfig.WriteSettingPath(
+		scope.Dir, []string{keyLearn, keySafeKeyPatterns, agentName}, values,
 	); err != nil {
 		return fmt.Errorf("learn.safe-key-patterns.%s: %w", agentName, err)
 	}
@@ -190,39 +217,53 @@ func scopeDiagnostic(scope configpaths.ConfigScope) Diagnostic {
 }
 
 // patternEntry is one agent's entry under safe-key-patterns. present is false
-// when the nested key is absent; wellFormed is false when it is present but not
-// a list of strings.
+// when the nested key is absent, or when a declaration on the way to it has the
+// wrong shape: malformedPath then names that declaration's key path, so a
+// mistyped declaration is diagnosed instead of read as absent. wellFormed is
+// false when the agent key is present but not a list of strings.
 type patternEntry struct {
-	patterns   []string
-	present    bool
-	wellFormed bool
+	patterns      []string
+	present       bool
+	wellFormed    bool
+	malformedPath string
 }
 
 // agentEntry returns agentName's pattern list from values. Lookups are
 // case-insensitive, mirroring launcher config key resolution.
 func agentEntry(values map[string]any, agentName string) patternEntry {
-	missing := patternEntry{patterns: nil, present: false, wellFormed: false}
-	learn, ok := lookupKey(values, "learn")
+	learn, ok := lookupKey(values, keyPathLearn)
 	if !ok {
-		return missing
+		return absentEntry()
 	}
 	learnMapping, ok := asMapping(learn)
 	if !ok {
-		return missing
+		return malformedEntry(keyPathLearn)
 	}
-	safe, ok := lookupKey(learnMapping, "safe-key-patterns")
+	safe, ok := lookupKey(learnMapping, keySafeKeyPatterns)
 	if !ok {
-		return missing
+		return absentEntry()
 	}
 	safeMapping, ok := asMapping(safe)
 	if !ok {
-		return missing
+		return malformedEntry(keyPathSafeKeyPatterns)
 	}
 	value, ok := lookupKey(safeMapping, agentName)
 	if !ok {
-		return missing
+		return absentEntry()
 	}
 	return stringList(value)
+}
+
+// absentEntry reports no declaration at all. It is no patternEntry{} literal
+// because a set field list keeps every construction explicit.
+func absentEntry() patternEntry {
+	return patternEntry{patterns: nil, present: false, wellFormed: false, malformedPath: ""}
+}
+
+// malformedEntry reports a declaration present with the wrong shape, naming the
+// key path that holds it.
+func malformedEntry(keyPath string) patternEntry {
+	return patternEntry{patterns: nil, present: false, wellFormed: false, malformedPath: keyPath}
 }
 
 // lookupKey finds key case-insensitively, as viper resolves config keys.
@@ -260,19 +301,19 @@ func asMapping(value any) (map[string]any, bool) {
 func stringList(value any) patternEntry {
 	switch list := value.(type) {
 	case []string:
-		return patternEntry{patterns: list, present: true, wellFormed: true}
+		return patternEntry{patterns: list, present: true, wellFormed: true, malformedPath: ""}
 	case []any:
 		entries := make([]string, 0, len(list))
 		for _, item := range list {
 			text, ok := item.(string)
 			if !ok {
-				return patternEntry{patterns: nil, present: true, wellFormed: false}
+				return patternEntry{patterns: nil, present: true, wellFormed: false, malformedPath: ""}
 			}
 			entries = append(entries, text)
 		}
-		return patternEntry{patterns: entries, present: true, wellFormed: true}
+		return patternEntry{patterns: entries, present: true, wellFormed: true, malformedPath: ""}
 	default:
-		return patternEntry{patterns: nil, present: true, wellFormed: false}
+		return patternEntry{patterns: nil, present: true, wellFormed: false, malformedPath: ""}
 	}
 }
 
@@ -326,7 +367,8 @@ func scopeName(kind configpaths.ScopeKind) string {
 }
 
 // formatLabel names the format rejected by Append. An unknown extension is
-// named by its extension alone.
+// named by its extension alone. configpaths discovers no config.toml, so the
+// TOML family is unreachable here and keeps no arm.
 func formatLabel(format configdecode.Format, ext string, known bool) string {
 	if !known {
 		return strings.TrimPrefix(ext, ".")

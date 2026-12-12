@@ -36,6 +36,41 @@ func TestWriteSettingAtPreservesCaseDistinctPaths(t *testing.T) {
 	}
 }
 
+// TestWriteSettingPathUpdatesADifferentlyCasedPath pins the case-insensitive
+// segment contract: a path spelled `Learn:` / `Safe-Key-Patterns:` is the entry
+// the write updates in place, keeping its spelling, so no second
+// case-differing top-level key shadows it.
+func TestWriteSettingPathUpdatesADifferentlyCasedPath(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "config.yaml")
+	testutil.WriteFile(t, dir, "config.yaml", "Learn:\n  Safe-Key-Patterns:\n    opencode2:\n      - mcp.*\n")
+	keyPath := []string{"learn", "safe-key-patterns", "opencode2"}
+
+	if err := WriteSettingPath(dir, keyPath, []any{"mcp.*", "agent.**.permission"}); err != nil {
+		t.Fatalf("WriteSettingPath: %v", err)
+	}
+
+	got := readTestFile(t, path)
+	if count := strings.Count(strings.ToLower(got), "learn:"); count != 1 {
+		t.Errorf("config has %d `learn:` keys, want one:\n%s", count, got)
+	}
+	if !strings.Contains(got, "Learn:") || !strings.Contains(got, "Safe-Key-Patterns:") {
+		t.Errorf("key spellings changed; want them preserved:\n%s", got)
+	}
+	parsed := parseYAMLMap(t, got)
+	learn, ok := parsed["Learn"].(map[string]any)
+	if !ok {
+		t.Fatalf("Learn is %T, want a mapping", parsed["Learn"])
+	}
+	safe, ok := learn["Safe-Key-Patterns"].(map[string]any)
+	if !ok {
+		t.Fatalf("Safe-Key-Patterns is %T, want a mapping", learn["Safe-Key-Patterns"])
+	}
+	if patterns, ok := safe["opencode2"].([]any); !ok || len(patterns) != 2 {
+		t.Errorf("opencode2 = %v, want the two patterns under the existing spelling", safe["opencode2"])
+	}
+}
+
 func TestValidateSettingAtDoesNotWrite(t *testing.T) {
 	for _, initial := range []string{"", "# keep this comment\nhome: {}\n"} {
 		t.Run(initial, func(t *testing.T) {
