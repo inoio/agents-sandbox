@@ -115,7 +115,8 @@ Capture the sanitized document the same way. If pi validates the key during the 
 record only the provider, never the value.
 
 If the mixed case is cheap, do one more fresh volume: an OAuth login for `anthropic` plus an API key for
-`openrouter`, and confirm the two entries classify independently.
+`openrouter`, and confirm the two entries classify independently. Step 4 then needs a request on each provider's
+credential (four requests across its two runs) before its leak check counts.
 
 ### 3. Classify the captured documents
 
@@ -154,7 +155,9 @@ exercises the other's value.
 In both runs, complete at least one pi request that uses the stored credential (a short turn on the provider's
 model) before the exit prompt, and record that it completed before reading any leak-search result. A run that exits
 at the prompt without such a request has exercised no credential handling, so a zero-match result proves nothing and
-the run does not cover that store.
+the run does not cover that store. For the mixed store, each run must carry a request on each provider's credential;
+the leak check does not count until all four requests (OAuth and API key, in the Save all run and in the interrupted
+run) have completed.
 
 **Save all run (capture, then scope).** Start a learning run (a second run is fine), complete the request, and, at
 the exit prompt and before answering, search from another terminal:
@@ -179,9 +182,15 @@ the exit prompt and before answering, search from another terminal:
 
 **Interrupted run (`config learn`).** Against the same store, start another learning run, complete its credential
 request, then let it reach the exit prompt and end the launcher without answering (close its terminal or kill its
-process) so the after-run never clears the record; the saved capture and the session record then survive. Run
-`config learn --agent pi` and confirm its report contains neither value; it need not name the store. The Save all run
-above does not cover this: its finished exit clears the session record.
+process) so the after-run never clears the record; the saved capture and the session record then survive.
+
+- Before the replay, search this run's saved capture, the learn proxy log, the user state directory, and the per-slug
+  scope for its credential values, reading them from the volume as in the Save all run. A match is a failure.
+- Run `config learn --agent pi`, then repeat the literal search over the per-slug scope and the user state directory,
+  since the replay may write findings, and confirm the report and the replay's own output contain neither value;
+  it need not name the store.
+
+The Save all run above does not cover this: its finished exit clears the session record.
 
 ### 5. Record the result
 
