@@ -154,6 +154,12 @@ func pruneDockerImages(
 		if !dockerImageStillDangling(ctx, dclient, detail.Name) {
 			continue
 		}
+		// The pinned API has no delete-time dangling condition, so a tag another
+		// client adds between the inspect above and this removal is removed with
+		// the image. Accepted: only an image carrying the launcher's managed
+		// label is ever a candidate, and the alternative — a daemon-wide or
+		// label-filtered image prune — sweeps the containerd leases of
+		// moby/moby#53321.
 		if _, err := dclient.ImageRemove(ctx, detail.Name, client.ImageRemoveOptions{
 			PruneChildren: true,
 		}); err != nil {
