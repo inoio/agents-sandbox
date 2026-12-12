@@ -24,10 +24,16 @@ const (
 // CompareManagedEffect compares the candidate's original document (before
 // credential replacement, for D6a), the proposed merged effect, and the
 // recorded baseline. patterns identify D9 paths the policy does not name.
-// baselineState tells a missing or unrecordable baseline (refuse) from a
-// verified empty one (O1 consent). credentials and references are the
-// candidate bindings (TransferResult.Credentials/.References): each carries
-// the env-var name and host scope D8 consent names.
+// baselineState tells a missing, unrecordable, or unrecognized baseline (refuse)
+// from a verified empty one (O1 consent); an unrecognized value refuses as
+// missing rather than falling through to a comparison. credentials and
+// references are the candidate bindings (TransferResult.Credentials/.References):
+// each carries the env-var name and host scope D8 consent names.
+//
+// The documents must already be spelling-folded by the caller: the merged-unit
+// pass folds v1/v2 pairs through Policy.SpellingPairs(), so a v1 alias in the
+// baseline and its v2 spelling in the proposed effect compare at one path
+// instead of false-refusing.
 func CompareManagedEffect(
 	baseline, candidateOriginal, proposed *configdecode.TransferDocument,
 	baselineState state.LearnBaselineState,
@@ -37,11 +43,15 @@ func CompareManagedEffect(
 	patterns []keypattern.Pattern,
 ) ([]TransferRefusal, []Consent) {
 	switch baselineState {
-	case state.LearnBaselineMissing:
-		return []TransferRefusal{{Reason: ReasonBaselineMissing, Location: nil, Path: nil}}, nil
+	case state.LearnBaselineEmpty, state.LearnBaselinePresent:
 	case state.LearnBaselineUnrecordable:
 		return []TransferRefusal{{Reason: ReasonBaselineUnrecordable, Location: nil, Path: nil}}, nil
-	case state.LearnBaselineEmpty, state.LearnBaselinePresent:
+	case state.LearnBaselineMissing:
+		fallthrough
+	default:
+		// A missing baseline and an unrecognized state cannot be compared, so
+		// both refuse rather than fall through to a comparison.
+		return []TransferRefusal{{Reason: ReasonBaselineMissing, Location: nil, Path: nil}}, nil
 	}
 
 	comparison := managedEffectComparison{
@@ -67,6 +77,12 @@ func CompareManagedEffect(
 	)
 	comparison.collectProviderConsents()
 	comparison.collectAPIKeyConsents(credentials, references)
+	if len(comparison.refusals) > 0 {
+		// A refusal blocks the install, so a consent must not survive it: a
+		// caller that prompted and wrote a secret for this config would leave
+		// the secret behind a config that never installs (D8).
+		return comparison.refusals, nil
+	}
 	return comparison.refusals, comparison.consents
 }
 
@@ -106,6 +122,12 @@ func (c *managedEffectComparison) compareAt(
 	mode := CompareNone
 	if c.policy != nil {
 		mode = c.policy.Compare(path)
+		if mode != CompareNone && c.isNewProviderSubtree(path) {
+			// G4 holds a managed value fixed against the baseline. A provider
+			// the baseline never held has no value to hold: its entry and keys
+			// follow D8 consent (Task 0 G4), not this rule.
+			return
+		}
 	}
 	if mode == CompareNone && c.matchesPattern(path) {
 		mode = CompareExact
@@ -118,6 +140,14 @@ func (c *managedEffectComparison) compareAt(
 	}
 
 	c.recurse(path, baseline, candidate, proposed)
+}
+
+// isNewProviderSubtree reports whether path lies under provider.<id> and the
+// baseline neither holds that provider entry nor targets it through a model or
+// websearch row. A baseline that already reaches the provider is a redirect the
+// G4 rule keeps refusing; one that does not is an addition D8 consent covers.
+func (c *managedEffectComparison) isNewProviderSubtree(path []string) bool {
+	return len(path) >= 2 && path[0] == opencode2KeyProvider && !c.baselineHoldsProvider(path[1])
 }
 
 // isCredentialPath reports whether the policy classifies the path as a

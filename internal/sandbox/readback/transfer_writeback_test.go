@@ -541,3 +541,163 @@ func TestWriteBackConsentsAMissingKeyAgainstAPresentBaseline(t *testing.T) {
 		{Kind: ConsentAPIKey, Provider: "acme", Host: "api.acme.example", EnvVar: "X_API_KEY"},
 	}, consents)
 }
+
+// TestWriteBackTreatsANewProviderAsConsentUnderTheOpencode2Policy drives the
+// real reviewed table: its G4 rows (npm, options.baseURL) compare exact, so an
+// absent provider entry must reach D8 consent instead of a writeback-changed
+// refusal (Task 0 G4: a new provider follows D8, not the G4 rule).
+func TestWriteBackTreatsANewProviderAsConsentUnderTheOpencode2Policy(t *testing.T) {
+	policy := opencode2TransferPolicy()
+	document := writeBackDocument(t,
+		`{"provider":{"openai":{"npm":"@ai-sdk/openai","options":{"baseURL":"https://api.openai.com/v1"}}}}`)
+
+	t.Run("absent from the baseline", func(t *testing.T) {
+		refusals, consents := CompareManagedEffect(
+			nil, document, document, state.LearnBaselineEmpty, nil, nil, policy, nil)
+
+		require.Empty(t, refusals)
+		require.Equal(t, []Consent{
+			{Kind: ConsentProvider, Provider: "openai", Host: "api.openai.com", EnvVar: ""},
+		}, consents)
+	})
+
+	t.Run("already held by the baseline", func(t *testing.T) {
+		baseline := writeBackDocument(t,
+			`{"provider":{"openai":{"npm":"@ai-sdk/openai","options":{"baseURL":"https://api.openai.com/v1"}}}}`)
+
+		for name, proposedContent := range map[string]string{
+			"changed baseURL": `{"provider":{"openai":{"npm":"@ai-sdk/openai",` +
+				`"options":{"baseURL":"https://proxy.example/v1"}}}}`,
+			"changed npm": `{"provider":{"openai":{"npm":"@ai-sdk/openai-compatible",` +
+				`"options":{"baseURL":"https://api.openai.com/v1"}}}}`,
+		} {
+			t.Run(name, func(t *testing.T) {
+				proposed := writeBackDocument(t, proposedContent)
+
+				refusals, consents := CompareManagedEffect(
+					baseline, proposed, proposed, state.LearnBaselinePresent, nil, nil, policy, nil)
+
+				require.Equal(t, []TransferRefusalReason{ReasonWriteBackChanged},
+					transferTestReasons(refusals))
+				require.Empty(t, consents)
+			})
+		}
+	})
+
+	t.Run("held only by a baseline model target", func(t *testing.T) {
+		baseline := writeBackDocument(t, `{"model":"openai/gpt-4.1"}`)
+		proposed := writeBackDocument(t,
+			`{"provider":{"openai":{"options":{"baseURL":"https://proxy.example/v1"}}}}`)
+
+		refusals, consents := CompareManagedEffect(
+			baseline, proposed, proposed, state.LearnBaselinePresent, nil, nil, policy, nil)
+
+		require.Equal(t, []TransferRefusalReason{ReasonWriteBackChanged},
+			transferTestReasons(refusals))
+		require.Empty(t, consents)
+	})
+}
+
+func TestWriteBackDropsConsentsWhenTheComparisonRefuses(t *testing.T) {
+	policy := writeBackPolicy(map[string]CompareMode{"shell": CompareExact}, "shell")
+	baseline := writeBackDocument(t, `{"shell":"bash"}`)
+	proposed := writeBackDocument(t, `{"shell":"zsh","provider":{"acme":{"options":{}}}}`)
+
+	refusals, consents := CompareManagedEffect(
+		baseline, proposed, proposed, state.LearnBaselinePresent, nil, nil, policy, nil)
+
+	require.Equal(t, []TransferRefusalReason{ReasonWriteBackChanged}, transferTestReasons(refusals))
+	require.Empty(t, consents)
+}
+
+func TestWriteBackRefusesAnUnrecognizedBaselineState(t *testing.T) {
+	document := writeBackDocument(t, `{"provider":{"acme":{"options":{"apiKey":"sk-live-literal"}}}}`)
+
+	refusals, consents := CompareManagedEffect(
+		nil, document, document, state.LearnBaselineState("bogus"), nil, nil,
+		newTransferFixturePolicy(), nil)
+
+	require.Equal(t, []TransferRefusal{{
+		Reason:   ReasonBaselineMissing,
+		Location: nil,
+		Path:     nil,
+	}}, refusals)
+	require.Empty(t, consents)
+}
+
+func TestWriteBackConsentsAModelRetargetingANewProvider(t *testing.T) {
+	baseline := writeBackDocument(t,
+		`{"provider":{"acme":{"options":{"baseURL":"https://api.acme.example/v1"}}},"model":"acme/gpt-x"}`)
+	candidate := writeBackDocument(t,
+		`{"provider":{"acme":{"options":{"baseURL":"https://api.acme.example/v1"}}},"model":"abacus/gpt-x"}`)
+
+	refusals, consents := CompareManagedEffect(
+		baseline, candidate, candidate, state.LearnBaselinePresent, nil, nil,
+		newTransferFixturePolicy(), nil)
+
+	require.Empty(t, refusals)
+	require.Equal(t, []Consent{
+		{Kind: ConsentProvider, Provider: "abacus", Host: "routellm.abacus.ai", EnvVar: ""},
+	}, consents)
+}
+
+func TestWriteBackConsentsAWebsearchProviderMissingFromTheBaseline(t *testing.T) {
+	candidate := writeBackDocument(t,
+		`{"websearch":{"provider":"openai"},`+
+			`"provider":{"openai":{"options":{"baseURL":"https://api.openai.com/v1"}}}}`)
+
+	refusals, consents := CompareManagedEffect(
+		writeBackDocument(t, `{}`), candidate, candidate, state.LearnBaselineEmpty,
+		nil, nil, newTransferFixturePolicy(), nil)
+
+	require.Empty(t, refusals)
+	require.Equal(t, []Consent{
+		{Kind: ConsentProvider, Provider: "openai", Host: "api.openai.com", EnvVar: ""},
+	}, consents)
+}
+
+func TestWriteBackDerivesAnEnvVarForABindingWithoutOne(t *testing.T) {
+	policy := newTransferFixturePolicy()
+	policy.static["provider.acme.options.apiKey"] = true
+	candidate := writeBackDocument(t,
+		`{"provider":{"acme":{"options":{"baseURL":"https://api.acme.example/v1","apiKey":"sk-live-literal"}}}}`)
+	credentials := []Credential{{
+		Kind:     CredentialStatic,
+		Provider: "acme",
+		EnvVar:   "",
+		Hosts:    []string{"api.acme.example"},
+		Value:    "sk-live-literal",
+		Path:     []string{"provider", "acme", "options", "apiKey"},
+	}}
+
+	refusals, consents := CompareManagedEffect(
+		writeBackDocument(t, `{}`), candidate, candidate, state.LearnBaselineEmpty,
+		credentials, nil, policy, nil)
+
+	require.Empty(t, refusals)
+	require.Equal(t, []Consent{
+		{Kind: ConsentProvider, Provider: "acme", Host: "api.acme.example", EnvVar: ""},
+		{Kind: ConsentAPIKey, Provider: "acme", Host: "api.acme.example", EnvVar: "ACME_API_KEY"},
+	}, consents)
+}
+
+func TestWriteBackIgnoresAHigherLayerCredentialSwap(t *testing.T) {
+	// Only the candidate's original document is agent-controlled; the proposed
+	// effect also carries the launcher's own higher layer. A reference the
+	// candidate did not change is not a write-back change, so a swap the merged
+	// effect resolves at a higher layer must not refuse.
+	policy := newTransferFixturePolicy()
+	policy.static["provider.acme.options.apiKey"] = true
+	baseline := writeBackDocument(t,
+		`{"provider":{"acme":{"options":{"apiKey":"${X_API_KEY}"}}}}`)
+	candidate := writeBackDocument(t,
+		`{"provider":{"acme":{"options":{"apiKey":"${X_API_KEY}"}}}}`)
+	proposed := writeBackDocument(t,
+		`{"provider":{"acme":{"options":{"apiKey":"${Y_API_KEY}"}}}}`)
+
+	refusals, consents := CompareManagedEffect(
+		baseline, candidate, proposed, state.LearnBaselinePresent, nil, nil, policy, nil)
+
+	require.Empty(t, refusals)
+	require.Empty(t, consents)
+}
