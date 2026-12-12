@@ -1130,8 +1130,10 @@ func TestSanitizeConfigRefusesUnprovenSecretSpellings(t *testing.T) {
 			)
 
 			require.False(t, ok, "SanitizeConfig accepted %s", tc.content)
+			// SanitizeConfig has no diagnostic channel, so a refusal returns no
+			// candidate and there is no surface a value could reach. Task 9's
+			// Transfer refusal keeps the value out of its reason text.
 			require.Empty(t, sanitized)
-			require.NotContains(t, sanitized, "hunter2pass", "the diagnostic carries no value")
 		})
 	}
 

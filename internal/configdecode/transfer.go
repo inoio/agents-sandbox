@@ -229,7 +229,7 @@ func (r *transferYAMLReader) readNode(node *yaml.Node, path []string, depth int)
 		if !supported {
 			return nil, transferRefusal(TransferAmbiguousDocument, offset, path)
 		}
-		if kind == TransferNumber && nonFiniteYAMLFloat(node.Value) {
+		if node.ShortTag() == yamlTagFloat && nonFiniteYAMLFloat(node.Value) {
 			return nil, transferRefusal(TransferInvalidSyntax, offset, path)
 		}
 		scalar := node.Value

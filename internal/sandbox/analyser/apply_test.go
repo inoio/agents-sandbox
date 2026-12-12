@@ -1,14 +1,17 @@
 package analyser
 
 import (
+	"bufio"
+	"bytes"
+	"context"
 	"errors"
 	"fmt"
+	"io"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strconv"
 	"strings"
-	"sync"
-	"sync/atomic"
 	"syscall"
 	"testing"
 	"time"
@@ -2524,120 +2527,241 @@ func TestApplyReportsInstalledButNotDurable(t *testing.T) {
 	})
 }
 
-// TestApplyCoordinatesCooperatingWritersAcrossCheckouts pins that two launchers
-// of one repo slug — different checkouts and agents, contending on one per-slug
-// secret destination — serialize under the per-slug lock: neither write is lost,
-// the protected section never overlaps, and neither diagnostic carries a value.
+// TestApplyCoordinatesCooperatingWritersAcrossCheckouts pins the per-slug
+// serialization across real processes and checkout roots: a holder process takes
+// the production state.AcquireSlugLock, an Apply for the same slug from another
+// checkout must wait inside that same lock, and two further writers from two
+// more checkouts and different agents must leave both of their secrets without a
+// lost update. The helper process is this test binary; the parent only observes
+// entry to the production lock, it never replaces the lock's behaviour.
 func TestApplyCoordinatesCooperatingWritersAcrossCheckouts(t *testing.T) {
-	configpathstest.WithMockConfigPaths(t)
-	shared := configpaths.Get()
-	type checkoutPaths struct {
-		configpaths.ConfigPaths
-
-		projectDir string
+	root := t.TempDir()
+	installIsolatedRealConfigPaths(t, root)
+	checkouts := map[string]string{
+		"first":  filepath.Join(root, "checkout-first"),
+		"second": filepath.Join(root, "checkout-second"),
+		"third":  filepath.Join(root, "checkout-third"),
 	}
-
-	var (
-		lockMutex   sync.Mutex
-		active      int
-		maxActive   int
-		attempted   atomic.Int32
-		secondTries = make(chan struct{})
-	)
-	restoreLock := acquireApplyLock
-	acquireApplyLock = func(string, string) (func(), error) {
-		if attempted.Add(1) == 2 {
-			close(secondTries)
-		}
-		lockMutex.Lock()
-		active++
-		if active > maxActive {
-			maxActive = active
-		}
-		return func() {
-			active--
-			lockMutex.Unlock()
-		}, nil
+	for _, dir := range checkouts {
+		require.NoError(t, os.MkdirAll(dir, 0o700))
 	}
-	t.Cleanup(func() { acquireApplyLock = restoreLock })
+	t.Chdir(checkouts["first"])
+	cp := configpaths.Get()
 
-	var writes atomic.Int32
-	restoreWrite := writeSecretSpec
-	writeSecretSpec = func(dir, envVar string, spec envsecret.SecretSpec) error {
-		if writes.Add(1) == 1 {
-			select {
-			case <-secondTries:
-			case <-time.After(5 * time.Second):
-				t.Error("the second writer never attempted the per-slug lock")
-			}
-		}
-		return envsecret.WriteSecretSpec(dir, envVar, spec)
-	}
-	t.Cleanup(func() { writeSecretSpec = restoreWrite })
+	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
+	t.Cleanup(cancel)
 
-	secretFinding := func(envVar string) Finding {
-		return Finding{
-			Evidence: Evidence{Summary: "static credential " + envVar},
-			Writes: []Write{{
-				Scope:  ScopePerSlugUser,
-				Secret: &SecretWrite{EnvVar: envVar, Provider: "corp", Hosts: []string{"api.example"}},
-			}},
+	t.Run("Apply waits inside the real slug lock", func(t *testing.T) {
+		holder, holderStdin, holderStdout, holderStderr := startApplyLockChild(
+			t, ctx, root, "holder", checkouts["second"], "", "", "",
+		)
+		waitForApplyChildLine(t, holderStdout, "holder locked", holderStderr)
+		entered := make(chan struct{})
+		restore := acquireApplyLock
+		acquireApplyLock = func(slug, name string) (func(), error) {
+			close(entered)
+			return state.AcquireSlugLock(slug, name)
 		}
-	}
-	optionsFor := func(checkout checkoutPaths, agent, value string) ApplyOptions {
+		t.Cleanup(func() { acquireApplyLock = restore })
+
+		done := make(chan ApplyResult, 1)
 		ui, _ := interactiveUI()
-		return ApplyOptions{
-			Paths: checkout, Slug: testSlug, Agent: agent, UI: ui, Mode: options.ModeRun,
-			SecretValue: func(SecretWrite) (string, bool) { return value, true },
+		go func() {
+			done <- Apply(
+				[]Finding{perSlugSecretFinding("FIRST_API_KEY")},
+				ApplyOptions{
+					Paths: cp, Slug: testSlug, Agent: "opencode", UI: ui, Mode: options.ModeRun,
+					SecretValue: func(SecretWrite) (string, bool) { return "sk-first-checkout", true },
+				},
+			)[0]
+		}()
+
+		select {
+		case <-entered:
+		case <-ctx.Done():
+			t.Fatal("Apply never reached the per-slug lock")
+		}
+		select {
+		case result := <-done:
+			t.Fatalf("Apply returned while the real slug lock was held: %+v", result)
+		default:
+		}
+
+		_, err := io.WriteString(holderStdin, "release\n")
+		require.NoError(t, err)
+		require.NoError(t, holder.Wait(), "holder stderr: %s", holderStderr.String())
+
+		result := <-done
+		require.Equal(t, OutcomeApplied, result.Outcome, "%+v", result)
+		require.NotContains(t, result.Note+result.Err, "sk-", "the diagnostic carries no raw value")
+		secretFile := readFile(t, filepath.Join(cp.UserSlugConfigDir(testSlug), "env.secret.yaml"))
+		require.Contains(t, secretFile, "sk-first-checkout")
+	})
+
+	t.Run("two writers from different checkouts lose no update", func(t *testing.T) {
+		type writer struct {
+			checkout, agent, envVar, value string
+		}
+		writers := []writer{
+			{checkouts["second"], "opencode", "SECOND_API_KEY", "sk-second-checkout"},
+			{checkouts["third"], "codex", "THIRD_API_KEY", "sk-third-checkout"},
+		}
+		type outcome struct {
+			output []byte
+			err    error
+		}
+		outcomes := make(chan outcome, len(writers))
+		for _, run := range writers {
+			go func() {
+				command := applyLockChildCommand(ctx, root, "writer", run.checkout, run.agent, run.envVar, run.value)
+				output, err := command.CombinedOutput()
+				outcomes <- outcome{output: output, err: err}
+			}()
+		}
+		for range writers {
+			got := <-outcomes
+			require.NoError(t, got.err, "writer output:\n%s", got.output)
+		}
+
+		secretFile := readFile(t, filepath.Join(cp.UserSlugConfigDir(testSlug), "env.secret.yaml"))
+		for _, want := range []string{"sk-first-checkout", "sk-second-checkout", "sk-third-checkout"} {
+			require.Contains(t, secretFile, want, "every checkout's write survived")
+		}
+	})
+}
+
+// perSlugSecretFinding builds one per-slug static secret finding for the
+// concurrency helper processes.
+func perSlugSecretFinding(envVar string) Finding {
+	return Finding{
+		Evidence: Evidence{Summary: "static credential " + envVar},
+		Writes: []Write{{
+			Scope:  ScopePerSlugUser,
+			Secret: &SecretWrite{EnvVar: envVar, Provider: "corp", Hosts: []string{"api.example"}},
+		}},
+	}
+}
+
+// installIsolatedRealConfigPaths points the real path resolver at a temp XDG
+// tree, so the parent and its helper processes share one per-slug destination
+// and state directory.
+func installIsolatedRealConfigPaths(t *testing.T, root string) {
+	t.Helper()
+	t.Setenv("XDG_CONFIG_HOME", filepath.Join(root, "xdg-config"))
+	t.Setenv("XDG_STATE_HOME", filepath.Join(root, "xdg-state"))
+	t.Setenv("XDG_CACHE_HOME", filepath.Join(root, "xdg-cache"))
+	t.Setenv("XDG_DATA_HOME", filepath.Join(root, "xdg-data"))
+	t.Setenv("HOME", filepath.Join(root, "home"))
+	previous := configpaths.Get
+	configpaths.Get = configpaths.NewRealConfigPaths
+	t.Cleanup(func() { configpaths.Get = previous })
+}
+
+// The helper-process environment: the parent dispatches this test binary with a
+// mode and the fixture paths, so the two writers run in real separate processes
+// and contend on the production cross-process flock.
+const (
+	applyLockChildMode     = "AGENTS_SANDBOX_APPLY_LOCK_CHILD_MODE"
+	applyLockChildRoot     = "AGENTS_SANDBOX_APPLY_LOCK_CHILD_ROOT"
+	applyLockChildCheckout = "AGENTS_SANDBOX_APPLY_LOCK_CHILD_CHECKOUT"
+	applyLockChildAgent    = "AGENTS_SANDBOX_APPLY_LOCK_CHILD_AGENT"
+	applyLockChildEnvVar   = "AGENTS_SANDBOX_APPLY_LOCK_CHILD_ENVVAR"
+	applyLockChildValue    = "AGENTS_SANDBOX_APPLY_LOCK_CHILD_VALUE"
+)
+
+// applyLockChildCommand builds one helper-process command for
+// TestApplyCooperatingWriterChild.
+func applyLockChildCommand(
+	ctx context.Context,
+	root, mode, checkout, agentName, envVar, value string,
+) *exec.Cmd {
+	command := exec.CommandContext(ctx, os.Args[0], "-test.run=^TestApplyCooperatingWriterChild$", "-test.v")
+	command.Env = append(
+		os.Environ(), //testenv:allow the helper process inherits the parent's isolated XDG tree
+		applyLockChildMode+"="+mode,
+		applyLockChildRoot+"="+root,
+		applyLockChildCheckout+"="+checkout,
+		applyLockChildAgent+"="+agentName,
+		applyLockChildEnvVar+"="+envVar,
+		applyLockChildValue+"="+value,
+	)
+	return command
+}
+
+// startApplyLockChild starts a helper process whose stdout the parent scans for
+// a rendezvous line, returning its stdin and stderr too.
+func startApplyLockChild(
+	t *testing.T,
+	ctx context.Context,
+	root, mode, checkout, agentName, envVar, value string,
+) (*exec.Cmd, io.WriteCloser, *bufio.Reader, *bytes.Buffer) {
+	t.Helper()
+	command := applyLockChildCommand(ctx, root, mode, checkout, agentName, envVar, value)
+	var stderr bytes.Buffer
+	command.Stderr = &stderr
+	stdin, err := command.StdinPipe()
+	require.NoError(t, err)
+	stdout, err := command.StdoutPipe()
+	require.NoError(t, err)
+	require.NoError(t, command.Start())
+	return command, stdin, bufio.NewReader(stdout), &stderr
+}
+
+// waitForApplyChildLine blocks until the helper prints want, so a test never
+// waits on the clock for a child's readiness.
+func waitForApplyChildLine(t *testing.T, reader *bufio.Reader, want string, stderr *bytes.Buffer) {
+	t.Helper()
+	for {
+		line, err := reader.ReadString('\n')
+		if strings.Contains(line, want) {
+			return
+		}
+		if err != nil {
+			t.Fatalf("helper exited before %q: %v\nstderr:\n%s", want, err, stderr.String())
 		}
 	}
+}
 
-	type run struct {
-		opts    ApplyOptions
-		finding Finding
+// TestApplyCooperatingWriterChild is the helper process for
+// TestApplyCoordinatesCooperatingWritersAcrossCheckouts. It runs only when the
+// parent dispatched it; a normal suite run skips it.
+func TestApplyCooperatingWriterChild(t *testing.T) {
+	mode := os.Getenv(applyLockChildMode) //testenv:allow the parent dispatches this helper by mode
+	if mode == "" {
+		t.Skip("helper process for TestApplyCoordinatesCooperatingWritersAcrossCheckouts")
 	}
-	runs := []run{
-		{
-			opts: optionsFor(
-				checkoutPaths{ConfigPaths: shared, projectDir: t.TempDir()},
-				"opencode",
-				"sk-first-checkout",
-			),
-			finding: secretFinding("FIRST_API_KEY"),
-		},
-		{
-			opts: optionsFor(
-				checkoutPaths{ConfigPaths: shared, projectDir: t.TempDir()},
-				"codex",
-				"sk-second-checkout",
-			),
-			finding: secretFinding("SECOND_API_KEY"),
-		},
-	}
+	root := os.Getenv(applyLockChildRoot)         //testenv:allow the parent supplies the shared fixture root
+	checkout := os.Getenv(applyLockChildCheckout) //testenv:allow the parent supplies this writer's checkout
+	agentName := os.Getenv(applyLockChildAgent)   //testenv:allow the parent supplies this writer's agent
+	envVar := os.Getenv(applyLockChildEnvVar)     //testenv:allow the parent supplies this writer's secret name
+	value := os.Getenv(applyLockChildValue)       //testenv:allow the parent supplies this writer's secret value
 
-	start := make(chan struct{})
-	results := make([][]ApplyResult, len(runs))
-	var wait sync.WaitGroup
-	for index, run := range runs {
-		wait.Go(func() {
-			<-start
-			results[index] = Apply([]Finding{run.finding}, run.opts)
-		})
-	}
-	close(start)
-	wait.Wait()
+	installIsolatedRealConfigPaths(t, root)
+	require.NoError(t, os.MkdirAll(checkout, 0o700))
+	t.Chdir(checkout)
 
-	require.Equal(t, 1, maxActive, "the per-slug protected section never overlaps")
-	secretFile := readFile(t, filepath.Join(shared.UserSlugConfigDir(testSlug), "env.secret.yaml"))
-	require.Contains(t, secretFile, "FIRST_API_KEY")
-	require.Contains(t, secretFile, "sk-first-checkout")
-	require.Contains(t, secretFile, "SECOND_API_KEY")
-	require.Contains(t, secretFile, "sk-second-checkout")
-	for _, runResults := range results {
-		require.Len(t, runResults, 1)
-		require.Equal(t, OutcomeApplied, runResults[0].Outcome, "%+v", runResults[0])
-		require.NotContains(t, runResults[0].Note+runResults[0].Err, "sk-",
-			"neither diagnostic carries a raw value")
+	switch mode {
+	case "holder":
+		release, err := state.AcquireSlugLock(testSlug, secretbinding.LockName)
+		require.NoError(t, err)
+		t.Log("holder locked")
+		_, _ = bufio.NewReader(os.Stdin).ReadString('\n')
+		release()
+		t.Log("holder released")
+	case "writer":
+		ui, _ := interactiveUI()
+		results := Apply(
+			[]Finding{perSlugSecretFinding(envVar)},
+			ApplyOptions{
+				Paths: configpaths.Get(), Slug: testSlug, Agent: agentName, UI: ui, Mode: options.ModeRun,
+				SecretValue: func(SecretWrite) (string, bool) { return value, true },
+			},
+		)
+		require.Len(t, results, 1)
+		require.Equal(t, OutcomeApplied, results[0].Outcome, "%+v", results[0])
+		require.NotContains(t, results[0].Note+results[0].Err, "sk-", "the diagnostic carries no raw value")
+	default:
+		t.Fatalf("unknown helper mode %q", mode)
 	}
 }
 

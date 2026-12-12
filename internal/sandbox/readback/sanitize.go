@@ -648,7 +648,6 @@ var runTogetherSecretKeyNames = []string{
 	"accesstoken", "accesstokens",
 	"clientsecret", "clientsecrets",
 	"secretkey", "secretkeys",
-	"authtoken", "authtokens",
 }
 
 // looksLikeSecretShapedKey reports whether key names a secret, matching the
