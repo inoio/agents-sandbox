@@ -3,9 +3,9 @@
 Working record for Task 0 of the [strict-transfer plan](2026-11-28-strict-config-transfer.md) (#849): the design
 decisions for the strict transfer of opencode2 configs, the evidence behind them, a real config's measurement,
 and the groundwork the implementation needs. §0 lists every decision and its status; the exit gate passed
-2026-12-09. This record remains the only home of the opencode2 policy until the implementation folds the settled
-clauses into the [target contract](../specs/onboarding/learn-mode/config-transfer.md) (plan Task 8); the record
-then keeps only the evidence.
+2026-12-09. The settled policy is being folded into the [target contract](../specs/onboarding/learn-mode/config-transfer.md)
+by Slice C Task 10; until that lands this record remains the only home of the opencode2 policy, after which it
+keeps only the evidence.
 
 ## 0. Decision register
 
@@ -50,8 +50,15 @@ author's proposal; each row carries the date. Details and evidence sit in the re
   or generic layer is never written per-slug, so project-layer permissions and MCP entries cannot be moved
   into user scope past the project trust gate, and stale generic-user values are not pinned.
 - **O3 — seed unit (decided 2026-12-09).** The files opencode2 merges — `config.json`, `opencode.json`,
-  and `opencode.jsonc` — are one transfer unit. A refused or unseeded member holding G4-class content
-  refuses the unit, so a transferred file cannot silently drop a deny rule held by a sibling.
+  and `opencode.jsonc` — are one transfer unit. Three sets are named once: the **probe set** is
+  `ConfigFileNames()` (six names, so `opencode.json5`/`opencode.yaml`/`opencode.yml` are probed and each gets
+  a per-file `unsupported-file` report), the **unit** is that set intersected with `config.json`/
+  `opencode.json`/`opencode.jsonc`, and the **seed set** is the unit minus `config.json`. The seed set is
+  `opencode.json` and `opencode.jsonc`; `config.json` is a unit member that is parsed and inspected but never
+  seeded, and neither the user tier nor the declare offer runs for it. A member holding fixed-group content
+  refuses the unit (`unit-member-fixed`), so a transferred file cannot silently drop a deny rule held by a
+  sibling; a benign `config.json` is reported as not seeded and skipped. A json5/yaml/yml sibling is reported
+  `unsupported-file` and does not refuse the unit.
 - **O4 — user tier scope (decided 2026-12-09).** The tier authorizes paths only. The value clauses in D1
   and D2 are dropped, and `value-outside-domain` is not declarable. The declare offer runs on the seed
   only; on the write-back D9 holds the path at its managed value, so offering it there would be misleading.
@@ -105,8 +112,7 @@ locations only where the node carries one.
 
 ### Evidence (probed 2026-12-03)
 
-opencode2 is opencode **v2.2.5** (the host build; `internal/agent` resolves the latest release by default, so
-re-probe on a version bump). Probes ran the binary in a network-less container with an isolated `HOME`
+opencode2 is opencode **v2.2.5** (the host build probed for this evidence; `internal/agent` resolves the latest release by default, and the tree's current post-GA fixture is 2.2.6, so re-probe the current release before reusing these results). Probes ran the binary in a network-less container with an isolated `HOME`
 (`opencode debug config`, `opencode debug agents`); running it on the host collides with a user's managed
 `opencode serve --service` port.
 
@@ -129,19 +135,14 @@ re-probe on a version bump). Probes ran the binary in a network-less container w
   `git status` moves from `deny` (last match `git *`) to `ask` (last match `*`). A transfer through an
   unordered Go map can change an effective permission; the AST serializer preserves member order. The launcher's
   own snippet merge sorted object keys until #1032; it now keeps member order (O8).
-- hujson has no tagged releases; pin its pseudo-version in `go.mod` (probed: `v0.0.0-20261128205455-cb690bbf4833`,
-  BSD-3-Clause).
+- hujson has no tagged releases; pin its pseudo-version in `go.mod` (current pin: `v0.0.0-20261208193648-91791f591629`, BSD-3-Clause; the original 2026-12-03 probe used `v0.0.0-20261128205455-cb690bbf4833`). The §1 grammar cases were probed on the old pin and must be re-run after the bump before this evidence is reused.
 - **Parser error text is not safe diagnostics.** hujson reports the offending literal (`invalid literal: <text>`)
   and jsontext the duplicate member name. Map parser failures to the contract's value-free reason codes and
   never pass the error string through.
 
 ## 2. opencode2 policy table
 
-**Context.** Harness `opencode2`, reviewed against v2.2.5. opencode v2 reads `config.json`, `opencode.json`, and
-`opencode.jsonc` under `.config/opencode/`. The seed's snippet pattern `opencode*.json*` excludes `config.json`
-(reported as not mergeable, not seeded; a known gap) and admits other `opencode*.json*` names, which are not
-config files opencode2 reads: under the strict boundary such a file is reported as not transferred, never copied
-silently. The write-back reads `.config/opencode/*` and applies the same rule.
+**Context.** Harness `opencode2`, reviewed against v2.2.5; this evidence applies to the supported schema context, not to a version boundary, and must be re-probed for the current release (the tree's fixture is 2.2.6). opencode v2 reads `config.json`, `opencode.json`, and `opencode.jsonc` under `.config/opencode/`. The probe set is `ConfigFileNames()` (six names), the unit is its intersection with `config.json`/`opencode.json`/`opencode.jsonc`, and the seed set is the unit minus `config.json`. So `config.json` is a unit member that is parsed and inspected but never seeded (a fixed group refuses the unit), while `opencode.json5`/`opencode.yaml`/`opencode.yml` are outside the unit and reported `unsupported-file` per file; the pattern also admits other `opencode*.json*` names, which are not config files opencode2 reads and are reported as not transferred, never copied silently. The write-back reads `.config/opencode/*` and applies the same unit rule.
 
 **Forms.** A host config mixes the v1-compatible form and v2 spellings that opencode2 normalizes. Each row names
 the spellings it covers. Probed equivalences: `permission` (v1) and `permissions` (v2) both become ordered rules;
@@ -230,7 +231,7 @@ verbatim (the only unknown key probed). v1-only names with no observed v2 action
 | `…models.<m>.cost.{input, output, cache_read, cache_write, input_audio, output_audio, reasoning}` | number, 0 to 1000 (a fixed bound; the snapshot's maximum was 540 on 2026-12-03, and the snapshot keeps no prices) | copy | copy |
 | `…models.<m>.limit.{context, output, input}` | integer, 0 to 100 000 000 | copy | copy |
 | `…models.<m>.modalities.input[]` / `.output[]` | `text`, `image`, `audio`, `video`, `pdf` | copy | copy |
-| `…models.<m>.family` | a family in the snapshot (395 on 2026-12-03) | copy | copy |
+| `…models.<m>.family` | a family in the snapshot (as of 2026-12-03; regenerate with `make modelsdev-catalogue`) | copy | copy |
 | `…models.<m>.interleaved` | `true`, or `{field}` with `field` ∈ `reasoning_content`, `reasoning_details` | copy | copy |
 | `model`, `small_model` | `<provider>/<model>`, split at the first `/`; in-document or in the snapshot (D2) | copy | a provider in the managed baseline, else D8 (O7) |
 | `enabled_providers`, `disabled_providers` | array of provider ids, in-document or in the snapshot | copy | copy |
@@ -264,9 +265,9 @@ display name or permission pattern can hold a token inside its allowed alphabet,
 ### Decision details
 
 - **D1 — `baseURL` path (2026-12-03): a fixed list.** The path is empty, `/`, or exactly the path of a provider
-  `api` URL in the pinned models.dev snapshot (D2), on any host; templated URLs (`${…}`) contribute nothing. On
-  2026-12-03 the snapshot held 326 providers with 32 distinct paths, 226 of them `/v1` (then `/api/v1` 14,
-  `/openai/v1` 8, `/anthropic/v1`, `/inference/v1`, `/compatible-mode/v1` 4 each), counted after removing a
+  `api` URL in the pinned models.dev snapshot (D2), on any host; templated URLs (`${…}`) contribute nothing. The
+  snapshot counts are as of 2026-12-03; regenerate them with `make modelsdev-catalogue` (the 2026-12-12
+  regeneration produced 330 providers / 397 families / 10 074 models). The path list is counted after removing a
   trailing slash, which the comparison also removes. Any other path refuses; the user tier authorizes paths,
   not values (O4). Stated limitation: a provider's own path can name a key-like segment
   (one entry is `/proxy/kloker-key/v1`); the list admits it because a catalogued provider publishes it.
@@ -277,11 +278,12 @@ display name or permission pattern can hold a token inside its allowed alphabet,
   alphabet plus the shape refusals passes; stated limitation: a token inside that alphabet is indistinguishable
   from a pattern. On the write-back the whole rule group must be unchanged (G4): under last-match-wins a removal
   or a reordering widens access as surely as a new rule.
-- **D4 — code selectors (2026-12-03): unchanged on write-back.** `npm` must be a snapshot `npm` value (27
-  distinct values on 2026-12-03, 285 of 326 providers on `@ai-sdk/openai-compatible`); `plugins` elements are
-  npm registry names; `shell` names a standard shell. On the write-back all three must be unchanged (G4).
+- **D4 — code selectors (2026-12-03): unchanged on write-back.** `npm` must be a snapshot `npm` value (as of
+  2026-12-03; regenerate with `make modelsdev-catalogue`) or `@ai-sdk/openai-compatible` for a provider outside
+  the snapshot; `plugins` elements are npm registry names; `shell` names a standard shell. On the
+  write-back all three must be unchanged (G4).
 - **D4a — `npm` tied to its provider (confirmed 2026-12-09).** `npm` must equal that provider's own snapshot `npm` value,
-  or `@ai-sdk/openai-compatible` for a provider id outside the snapshot, since any of the 27 packages would
+  or `@ai-sdk/openai-compatible` for a provider id outside the snapshot, since any snapshot `npm` package would
   otherwise be accepted for any provider.
 - **D5 — finite domains and display names (2026-12-03).** Rows for booleans, closed sets, and bounded numbers on
   non-credential paths; display names are accepted within a length bound, G1, and the shape refusals, with the
@@ -360,7 +362,7 @@ outside #849's transfer boundary; the specific `service.json` leak was tracked i
   prices, limits, or names. It records the fetch time and the source's SHA-256. A `make` target regenerates it; a refresh is an
   ordinary PR whose diff is reviewed. Nothing fetches the catalogue at run time.
 - **Policy provenance.** Each harness policy names the harness version it was reviewed against (opencode2
-  v2.2.5 here) and the snapshot it reads. The probe cases of §1–§2 become fixtures of the policy tests, so a
+  v2.2.5 evidence here; re-probe the current release, 2.2.6 in the tree at the time of writing) and the snapshot it reads. The probe cases of §1–§2 become fixtures of the policy tests, so a
   re-probe is a test run against the new binary, not a fresh investigation.
 - **Maintenance checklist** (a harness version bump or a snapshot refresh):
   1. Read the upstream changelog for new, changed, or removed config fields and changed validation.
@@ -369,7 +371,8 @@ outside #849's transfer boundary; the specific `service.json` leak was tracked i
   3. Update the reviewed version only after 1–2; a new field or action is refused until a row is reviewed.
   4. A schema or catalogue update alone authorizes no new path: it can only widen an existing row's id domain.
   5. hujson is untagged, so `go get -u ./...` can move it to a newer pseudo-version: any hujson bump re-runs
-     the §1 grammar cases before it merges.
+     the §1 grammar cases before it merges. The pin is already ahead of the probed version (see §1), so those
+     cases need their re-run before this evidence is reused.
 - No update bot is required to close #849.
 
 ## 5. The strict transfer-document API
@@ -406,12 +409,12 @@ order, numbered per document; an unreviewed entry renders at its first unnamed s
 
 | Code | Meaning |
 |---|---|
-| `harness-unsupported` | the harness has no reviewed transfer policy |
 | `unsupported-format` | the file's format has no strict parser yet (TOML) |
 | `invalid-syntax` | parse failure, including JSON5-only syntax, trailing data, a second document |
 | `ambiguous-document` | duplicate keys (also escaped spellings), both spellings of a v1/v2 pair, YAML anchors/aliases/tags, a YAML key that does not resolve to `!!str` |
-| `unsupported-file` | a file outside the transfer file set (instruction files such as `AGENTS.md` are a separate boundary), or `config.json` (not seeded; see O3) |
+| `unsupported-file` | a file outside the transfer file set (instruction files such as `AGENTS.md` are a separate boundary) |
 | `unsupported-path` | an unreviewed path (user-authorizable) |
+| `unit-member-fixed` | a merged-unit member that is not seeded but holds a fixed-group (`Compare`-not-`CompareNone`) path, so the unit refuses |
 | `excluded-path` | a credential-bearing path no tier can admit |
 | `value-outside-domain` | a covered path whose value is outside the row's domain |
 | `credential-unclassified` | a value under a credential-bearing path the classifier cannot turn into a reference |
@@ -419,6 +422,8 @@ order, numbered per document; an unreviewed entry renders at its first unnamed s
 | `dependency-missing` | a reference whose secret is not declared or applied (#959) |
 | `unauthorized-reference` | a `{env:…}`, `{file:…}`, or `${…}` form, or an unterminated opening of one, where no row authorizes it (G1); `{file:…}` at `apiKey` included |
 | `writeback-changed` | the write-back adds, changes, removes, or reorders a value G4 holds fixed |
+| `baseline-missing` | the write-back has no recorded launch baseline (write-back only; session-level, no location) |
+| `baseline-unrecordable` | the launch content could not be recorded as a baseline because a credential could not be replaced (write-back only; session-level, no location) |
 | `limit-exceeded` | the size, depth, or node bound |
 
 Refusal text, first run (no promise of a later automatic import):
@@ -441,10 +446,10 @@ generic form: "Did not copy `<file>`: `<one-line meaning from the table>` (at `<
 unchanged." The after-run write-back uses the same shapes, naming the managed file and stating that it stays as
 it was, and never suggests `learn.safe-key-patterns` (O4).
 
-**Precedence.** `harness-unsupported` and `unsupported-format` stop before any walk. Otherwise the walk
+**Precedence.** Only `unsupported-format` stops before any walk. `harness-unsupported` is not a reason code: it is a per-run report carried beside the run and never ranked, while the tier-only walk still runs, so a user-declared path can transfer. Otherwise the walk
 collects every refusal, not the first, and the rendered reason is the highest in this order: `invalid-syntax`, `limit-exceeded`, `ambiguous-document` > `excluded-path`, `credential-unclassified`,
-`unauthorized-reference`, `credential-conflict`, `dependency-missing` > `writeback-changed` >
-`value-outside-domain` > `unsupported-path` > `unsupported-file`. An offer to authorize a path (Task 6) needs
+`unauthorized-reference`, `credential-conflict`, `dependency-missing` > `writeback-changed`, `baseline-missing`, `baseline-unrecordable` >
+`value-outside-domain` > `unsupported-path` > `unit-member-fixed` > `unsupported-file`. An offer to authorize a path (Task 6) needs
 the complete set: it appears only when every refusal is `unsupported-path`.
 
 ## 7. Harnesses losing automatic transfer

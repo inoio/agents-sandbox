@@ -65,7 +65,7 @@ One mode, four entry points, one after-run analyser.
 | UC1 | New install, no host agent config: **Learn by using it** | The user signs in to providers and exercises the agent | Full: config back-copy, observation analysis, proposal |
 | UC2 | `run --learn` in an existing project, or a proposed re-entry at start | The new provider or integration is set up and used | Same as UC1, scoped to what changed |
 | UC3 | `config harden`, no session | None | Config-only findings from the same engine |
-| UC4 | New install with host agent config: **Learn from my host setup** | Seeded from the host config (static secrets already placeholdered), then used | Same as UC1 |
+| UC4 | New install with host agent config: **Learn from my host setup** | Seeded from the host config through the strict transfer (opencode2 only; other harnesses report unsupported), then used | Same as UC1 |
 
 UC1 and UC4 differ only in what seeds the sandbox. They are not separate flows.
 

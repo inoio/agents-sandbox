@@ -7,23 +7,38 @@ read_if: Changing SanitizeConfig, SeedFromHost, ManagedConfigFindings, credentia
 
 ## Status and scope
 
-This is the **target contract for #849**, not a description of a completed implementation. The current
-heuristic sanitizer, text substitution, and independently applied findings do not satisfy it. The
-[decision](https://github.com/inoio/agents-sandbox/issues/849#issuecomment-7224012185) selects the original
+This is the **target contract for #849**; Slice C is being implemented and the boundary is not complete.
+The current heuristic sanitizer, text substitution, and independently applied findings do not satisfy it.
+The [decision](https://github.com/inoio/agents-sandbox/issues/849#issuecomment-7224012185) selects the original
 structural proposal A; the [adversarial review](https://github.com/inoio/agents-sandbox/issues/849#issuecomment-7230222580)
 adds transfer-wide identity and dependency requirements.
 
 The contract covers the first-run host seed and the after-run managed-config write-back, including
 `config learn`. Both use the same authorization and transformation boundary. A candidate is one complete
 agent config file; files the harness itself merges are one transfer unit, and a refused member refuses the
-unit. Rejection of a candidate does not prevent independent, valid candidates from being considered.
-The target remains full transfer of supported semantic configuration, with authorized credential
-transformations and non-semantic comment removal. There is no silent provider-only projection.
+unit. Three sets bound the seed: the **probe set** is the harness merger's `ConfigFileNames()` (six names); the
+**unit** is the intersection with the files the harness merges (`config.json`, `opencode.json`,
+`opencode.jsonc`); the **seed set** is the unit minus `config.json`. Probe-set names outside the unit
+(`opencode.json5`, `opencode.yaml`, `opencode.yml`) each get a per-file `unsupported-file` report without
+refusing the unit. A merged member the launcher cannot install (opencode2's `config.json`) is parsed and
+inspected, never seeded; the user tier and the declare offer do not apply to it, and it produces no installed
+content. A member holding a fixed-group path (one the write-back comparison holds) refuses the whole unit
+(`unit-member-fixed`, not `unsupported-file`); a benign member with no such content is reported as not seeded
+while the seedable members install. That is an explicit exception to unit completeness, not a claim of it.
+Rejection of a candidate does not prevent independent, valid candidates from being considered.
+The target remains full transfer of supported semantic configuration (subject to the inspect-only member
+exception above), with authorized credential transformations and non-semantic comment removal. There is no
+silent provider-only projection.
 
 Learn mode is default-off (`experimental.learn-mode` / `AGENTS_SANDBOX_EXPERIMENTAL_LEARN_MODE`, the #947
-gate), and this boundary gates the 0.9.0-beta, not the gated 0.8.0 release. Nothing here is user-reachable
+gate), and this boundary gates the 0.9.0-beta.1, not the gated 0.8.0 release. Nothing here is user-reachable
 until the gate is flipped. Release sequencing and implementation order live with the #849 work; this
 contract states what must stay true of the boundary.
+
+The remaining Slice A safety tests — the deny-literal case, the #897 spelling port, the credential-identity
+family, the cooperating-writer concurrency case, `atomicwrite.ErrInstalled`, and the enum-looking `apiKey` G2
+fixture — land with this work (the plan's new Task 0); the numeric `apiKey` G2 fixture already exists. The
+dependent-write and credential claims below are backed by these tests.
 
 ## Threat model per source
 
@@ -46,27 +61,31 @@ an absent or ambiguous trusted comparison is sensitive. Use existing scope/merge
 the proposed managed effect, and write only the per-slug delta so a project- or generic-layer value is
 never moved into user scope. Never remove omitted fields from that proposal merely to obtain approval.
 
-**Deferred to a follow-up issue (not part of #849's closure).** The per-candidate confirmation below is the
-agreed target, tracked separately. Until it lands, `Save all` keeps accept-all semantics for changes inside the
-authorized policy. Two limits apply now: a new provider entry or key (a literal or a reference) needs the
-individual consent in the opencode2 policy, keyless entries included, because a model or provider change can
-redirect data to a provider the user never configured; and the policy's write-back integrity group stays fixed
-against the launcher-provisioned merged effect. The integrity/persistence threat of an agent-widened setting
-inside the authorized policy remains a **known residual**, not something #849 claims to close. #849's core still applies: structural authorization refuses unsupported content (an
-arbitrary new MCP command or prompt is refused, not confirmed), and no credential crosses.
+**Live now.** Two write-back duties apply in #849, independent of the deferred confirmation below. A new
+provider entry, a new `apiKey`, or a new model target (a literal or a reference, keyed or keyless) needs the
+individual D8 consent in the opencode2 policy, because a provider or model change can redirect data to a
+provider the user never configured. The policy's write-back integrity group (G4) stays fixed against the
+launcher-provisioned merged effect, keyed and keyless alike; a changed, added, removed, or reordered held
+group refuses. `Save all` grants neither.
 
-One write-back confirmation per candidate summarizes these changes using fixed paths, policy-authorized
-non-secret literals, and indexed/redacted dynamic segments; it covers the per-slug effect on other clones.
-An existing per-finding review satisfies that confirmation. Under `Save all`, a sensitive candidate still
-asks once, with skip as the default. Unchanged ordinary settings do not cause per-leaf prompts. If a safe
-comparison cannot be shown, state that rather than rendering raw contents. This is a target exception to
-the current accept-all behavior; diagnostics and choice descriptions must advertise it, and the change is
-a breaking default-behavior change to be called out in the changelog and release notes.
+**Deferred to a follow-up issue (not part of #849's closure).** The one per-candidate confirmation is the
+agreed target, tracked separately, and carries no diagnostic, changelog, or release-note obligation now.
+Once it lands, `Save all` will stop keeping accept-all semantics for changes inside the authorized policy. A
+write-back confirmation will summarize the candidate's changes using fixed paths, policy-authorized
+non-secret literals, and indexed/redacted dynamic segments, and cover the per-slug effect on other clones; an
+existing per-finding review will satisfy it. Under `Save all`, a sensitive candidate will still ask once, with
+skip as the default, and unchanged ordinary settings will not cause per-leaf prompts. If a safe comparison
+cannot be shown, the confirmation will say so rather than render raw contents.
 
-Confirmation occurs only after structural authorization and never overrides a refusal or a missing secret
-dependency. A new arbitrary MCP command or prompt is not authorized by accepting a confirmation. Host seed
-has no additional write-back-integrity confirmation beyond the first-run choice, but obeys the same
-structural and secrecy checks.
+The integrity/persistence threat of an agent-widened setting inside the authorized policy remains a **known
+residual**, not something #849 claims to close. #849's core still applies: structural authorization refuses
+unsupported content (an arbitrary new MCP command or prompt is refused, not confirmed), and no credential
+crosses.
+
+A confirmation, when it lands, occurs only after structural authorization and never overrides a refusal or
+a missing secret dependency. A new arbitrary MCP command or prompt is not authorized by accepting a
+confirmation. Host seed has no additional write-back-integrity confirmation beyond the first-run choice, but
+obeys the same structural and secrecy checks.
 
 ## Authorization
 
@@ -78,15 +97,21 @@ Unknown paths, unsupported value types/forms, ambiguous syntax, and unestablishe
 A boolean, null, number, path, URL, short lowercase word, familiar key suffix, or reference-like prefix
 does not bypass that decision.
 
-**References are an explicit lexer, not a value shape.** The transfer recognises exactly `${…}`, `{env:…}`,
-and `{file:…}` as references. A leading-`!` command reference and a bare environment-variable identifier
-(a provider's `env_key` value, kimi's `api_key_env`) are **not** references: such a value is an ordinary
-string leaf, transferable only where a policy authorizes its key path. The one place a bare name is
-meaningful is the harness's declared native indirection, where it is an authorized transform *output*
-matched against the declaration the transfer writes — not a general exemption. The launcher-generated
-placeholder (`${ENVVAR}` in managed config, microsandbox's default `$MSB_<NAME>` guest value) is a
-declaration binding, never a user reference. Recognising a reference form authorizes nothing on its own:
-the declaration it names must exist and be compatible.
+**References are an explicit lexer, not a value shape.** The transfer scans every decoded string value and
+every member name for an occurrence of `${…}`, `{env:…}`, or `{file:…}`, and for an unterminated opener of
+any of them — not only a value that is wholly a reference. Any such occurrence refuses
+(`unauthorized-reference`) unless the reviewed row for that path and form authorizes it, because the harness
+can expand a reference inside an ordinary string. A leading-`!` command reference and a bare
+environment-variable identifier (a provider's `env_key` value, kimi's `api_key_env`) are **not** references:
+such a value is an ordinary string leaf, transferable only where a policy authorizes its key path. The one
+place a bare name could be meaningful is a harness whose reviewed policy declares a native indirection,
+where it would be an authorized transform *output* matched against the declaration the transfer writes — not
+a general exemption; no #849 harness declares one, so that clause is a contract for a future policy, not a
+capability of this boundary. The launcher-generated placeholder (`${ENVVAR}` in managed config,
+microsandbox's default `$MSB_<NAME>` guest value) is a declaration binding, never a user reference.
+Recognising a reference form authorizes nothing on its own:
+the declaration it names must exist and be compatible. The user-authorized tier never admits a reference: a
+pattern authorizes a path, not a reference form.
 
 A permitting rule states:
 
@@ -98,6 +123,9 @@ A permitting rule states:
 A filename shared by harness versions cannot select the policy. Unsupported harnesses and schema forms
 have no weaker heuristic fallback. A `$schema` supplied by the candidate is not a trusted policy selector
 and causes no network fetch. Existing shape detection may add refusals, never authorize content.
+`unsupported-format` stops a candidate before the walk. `harness-unsupported` does not: it is a per-run
+report that automatic transfer is unavailable, and the tier-only walk still runs so a user-authorized path
+can transfer.
 
 **Schema-assisted policies.** A pinned schema describes validity, not credential-freedom. A six-digit PIN
 fits a bounded integer, and a credential can equal an enum member. Neither a type, bounds, nor finite
@@ -131,7 +159,7 @@ in this contract still applies to what it authorizes.
 - **What it authorizes.** Unknown paths only. It is available for any harness, including one with no
   reviewed policies, and is orthogonal to the automatic opencode2-only transfer: it is the user's own
   authorization, not automatic support. It never overrides a path a reviewed policy marks as
-  credential-bearing or excluded, and never overrides the shape rules below. User authorization decides
+  credential-bearing or excluded, and never overrides the shape rules. User authorization decides
   whether a path may transfer, never how: the one strict decoder, duplicate/ambiguity refusal, ordering
   preservation, structural credential identity, and collision preflight all still apply to content the user
   has authorized.
@@ -150,18 +178,22 @@ in this contract still applies to what it authorizes.
   user pattern authorizes its path.
 - **Paths, not values.** Authorization admits a path; it never admits an off-list value at a reviewed path,
   and a value-outside-domain refusal is not declarable. The interactive declare offer runs on the host seed
-  only. On the write-back the authorized path is held at its managed value, so the agent cannot use the tier
-  to change what the user provisioned.
+  only, and never on an inspect-only unit member. On the write-back the authorized path is held at its managed
+  value, so the agent cannot use the tier to change what the user provisioned.
 - **Provenance is marked.** An entry accepted by user authorization rather than a reviewed policy is marked
-  as such in diagnostics, beside the reason for the refusal it overrides (for example "token pattern,
-  user-approved"). The marker is launcher-generated, never from candidate content.
+  by a successful-transfer diagnostic line, `user-approved path <location>`, one per admitted location. Only
+  an overridden `unsupported-path` refusal can be admitted that way; the marker never accompanies
+  `excluded-path` or any `credential-*` reason, because no user pattern overrides those. The marker appears in
+  both seed and write-back diagnostics, is launcher-generated, and never comes from candidate content.
 - **Residual risk.** A user may authorize a path whose value is an opaque credential; that is a deliberate,
   user-owned weakening, gated by the shape rules above and recorded as user-approved.
 
 ## One candidate snapshot and one structural interpretation
 
-Candidate bytes are read once under the read-back cap. Classification, endpoint attribution, policy
-authorization, transformation, and the final output all refer to that immutable snapshot. The baseline
+Candidate bytes are read once under the read-back cap and then subjected to exactly two bounded
+normalizations — one leading UTF-8 BOM is stripped and one trailing newline is appended — with offsets
+adjusted back to the original bytes. Classification, endpoint attribution, policy authorization,
+transformation, and the final output all refer to that immutable snapshot. The baseline
 manifest detects changes; it is not evidence that the later candidate has already been authorized.
 Sandbox-home reads retain the containment, regular-file, non-blocking, and bounded-read requirements in
 [home read-back](home-read-back.md#reading-an-agent-controlled-home).
@@ -193,9 +225,13 @@ sandbox's host gateway, for a local model server.
 A classified credential carries its exact source location and endpoint association in memory.
 Transformation changes only authorized credential locations. Equal text in another setting is not a
 reason to replace it. A native-indirection rewrite that conflicts with a sibling setting is refused.
-Known raw credential values remaining anywhere in output, including keys, cause refusal rather than
-document-wide replacement. If such a value also equals an unrelated required setting literal, refusal
-is preferable to changing that setting. Renewing login stores remain excluded.
+Every emitted member key is compared with every classified credential value available to the caller — the
+candidate's own and the read-back's static set across files — so a credential classified from another source
+file also refuses as a key; a match refuses value-free (`credential-unclassified`) rather than replacing
+anything. The transfer request carries that all-credentials set for the comparison. Known raw credential
+values remaining anywhere else in output cause refusal rather than document-wide replacement. If such a value
+also equals an unrelated required setting literal, refusal is preferable to changing that setting. Renewing
+login stores remain excluded.
 
 An env-var name or generated placeholder is an output binding, not a credential identity. Different
 credential values cannot share that binding. Source ids collapsed by normalization cannot silently
@@ -253,12 +289,30 @@ keys have removal semantics. A stricter implementation does not retroactively ce
 configs; auditing/remediation of those is explicit and must not silently delete user settings.
 
 Diagnostics distinguish unsupported content, identified credentials, invalid syntax, and binding
-conflicts. They use stable reasons and fixed policy paths with indexed/redacted dynamic segments, not
-raw values, untrusted key/file segments, or parser excerpts. Name the offending entry by its config-relative
-path with control characters escaped; do not drop the location or dump its contents, since an unidentifiable
-refusal is unusable. Unsupported content is not falsely described as a confirmed credential. Non-interactive and preview
+conflicts. They use stable reasons and fixed policy paths, not raw values, untrusted key/file segments, or
+parser excerpts. A location renders as the file, the static policy prefix, then `<key N>` for every segment
+no policy names statically, numbered per document in document order; control characters never reach the
+output. The interactive declare offer carries the decoded path and is how the user identifies a dynamic
+entry. Rendering every unnamed segment as `<key N>` is a known limitation: with two sibling entries the user
+must infer which one to fix, and the refusal text's manual-configuration next step is the remedy.
+Unsupported content is not falsely described as a confirmed credential. Non-interactive and preview
 runs perform no proposal writes. Runtime expiry or a stopped VM does not require a live harness for
 home read-back; missing/replaced home state retains the existing replay refusal behavior.
+
+Reason precedence is fixed, and an offer to authorize a path appears only when every refusal is
+`unsupported-path`. Syntax, limit, and ambiguity reasons outrank credential and dependency reasons, which
+outrank `writeback-changed` and the two baseline conditions, then `value-outside-domain`, `unsupported-path`,
+`unit-member-fixed`, and `unsupported-file`. `unsupported-format` stops a candidate before the walk;
+`harness-unsupported` is a per-run report, so the tier-only walk still runs.
+
+The write-back adds two session-level reasons. `baseline-missing` means the run-start managed config was
+not recorded; `baseline-unrecordable` means it held a credential that could not be replaced by a secret
+placeholder. Both are write-back-only, sit in the same precedence tier as `writeback-changed`, carry no
+location or byte offset, and are rendered once per agent rather than per config file. `baseline-missing`
+says the launch baseline was not recorded, no new managed version is installed, and the agent must be
+started again with learn mode to record one. `baseline-unrecordable` says the launch content held a
+credential that could not be replaced by a secret placeholder, no new managed version is installed, and the
+value must move into `env.secret.yaml` before a re-run can record a baseline.
 
 A refusal states its consequence and next step, per source. For the host seed: the file was not imported;
 report which reviewed portions were withheld, without claiming to understand unknown contents or that
@@ -280,8 +334,8 @@ opencode2, codex, hermes, kimi-code, oh-my-pi, pi, among others). The strict bou
 without policies, so enabling it without coverage silently ends automatic transfer for those harnesses.
 Each harness whose config the heuristic transfers today either gets policies for at least its provider
 entry and credential form before the strict path replaces the heuristic, or its loss of automatic transfer
-is an explicit, documented release decision reported per run ("automatic transfer is not supported for
-<harness> yet"). Once the strict path ships, the heuristic remains the path for no harness.
+is an explicit, documented release decision reported per run ("automatic config transfer is not available
+for <harness>"). Once the strict path ships, the heuristic remains the path for no harness.
 
 **Scope split.** #849 ships the strict boundary with policies for the initial evidence harness, the
 no-weaker-fallback rule, and the per-run report for every other harness. That loss of automatic transfer
@@ -296,18 +350,24 @@ not an automatic grant for arbitrary values at similar paths. Finite enum suppor
 arbitrary resource patterns or dynamic keys. Endpoint-path and identifier domains need concrete reviewed
 rules before they can be enabled; until then those candidates are refused.
 
-The old accepted set is retained only where explicit policies justify it. Compatibility evidence
-separates unit fixtures, documentation examples, and host-validated complete setups. The private 40/3
-measurements from #897 are not reproducible from the published summary alone. Necessary refusals are
-documented. A meaningful supported whole config must work through seed, apply, provisioning, a provider
-request, and subsequent starts; passing leaf tests alone is not feature acceptance.
+The old accepted set is retained only where explicit policies justify it, and the compatibility
+measurement states the retained and lost set per harness, not only the journey and real-config cases.
+Compatibility evidence separates unit fixtures, documentation examples, and host-validated complete
+setups. The private 40/3 measurements from #897 are not reproducible from the published summary alone.
+Necessary refusals are documented. A meaningful supported whole config must work through seed, apply,
+provisioning, a provider request, and subsequent starts; passing leaf tests alone is not feature acceptance.
+That end-to-end acceptance is owned by Slice C Task 10: a journey covering seed, apply, the provider
+request, and a subsequent start, or an explicit host-only gap where the VM cannot run it.
 
 ## Keeping support current and retrying an import
 
 Support ships with agents-sandbox as reviewed policy revisions, identified separately from the input-file
-digest. Each revision records its harness/schema context, evidence version/source, and positive and
-negative fixtures. Optional schema snapshots are pinned to immutable upstream revisions with provenance;
-configuration cannot select or download another schema at run time.
+digest. A revision id is a stable `harness/date` identifier — `opencode2/2026-12-03` is the initial one — so a
+policy change is a new revision even when the harness version is unchanged. Each policy records the reviewed
+harness version and evidence date behind that id; they are not used as an acceptance check. Each revision
+records its harness/schema context, evidence version/source, and positive and negative fixtures. Optional
+schema snapshots are pinned to immutable upstream revisions with provenance; configuration cannot select or
+download another schema at run time.
 
 On a harness/schema update, compare it with the recorded support: distinguish new fields, changed value
 domains, removals, and changed semantics at existing paths. Only reviewed policy changes widen support;
@@ -339,17 +399,26 @@ recorded refusal later remains follow-up.
 #849 states five acceptance criteria. This target meets or amends them as follows, so closure is auditable
 rather than asserted:
 
-- **AC1 (table-driven matrix test in `internal/sandbox/readback`).** Met by Task 7; the matrix asserts the
-  fail-closed outcome per cell and marks unsupported cells explicitly. Where the strict walker replaces the
-  old deciders, the matrix targets the new boundary rather than the removed heuristics.
+- **AC1 (table-driven matrix test in `internal/sandbox/readback`).** The test generates its cell set from the
+  five dimensions rather than hand-enumerating cells: value classes (native number, timestamp, boolean, null,
+  list, map, reference, filesystem path, vendor-prefixed token, bare upper-case) × line breaks (LF, CR, CRLF,
+  NEL, LS, PS) × format × context × key class. It asserts the fail-closed outcome per generated cell and marks
+  unsupported cells explicitly. No dimension is excluded. Where the strict walker replaces the old deciders,
+  the matrix targets the new boundary rather than the removed heuristics.
 - **AC2 (no unprovable string leaf in output).** Met as a bounded supported-schema claim, not proof about
   arbitrary strings; the honest limitation for a literal that equals an allowed value is stated above.
-- **AC3 (the listed bypass spellings red before, green after).** Met by Task 1 and Task 7 regressions.
+- **AC3 (the listed bypass spellings red before, green after).** The implementation plan adds the missing
+  #897 spellings (`accesstoken`, `clientsecret`, `secretkey`, `access_token=`, quoted `-e` assignments, and
+  `{name,value}` case variants) in its new Task 0, alongside the remaining Slice A safety tests, so every
+  listed spelling has a red-before/green-after regression.
 - **AC4 (keep the whole previously accepted set green).** **Amended.** The decision supersedes it: the old
   accepted set is retained only where explicit policies justify it, and necessary refusals are documented.
-  This criterion is not silently dropped; the compatibility assessment records what is retained and lost.
-- **AC5 (over-refusals fixed or removed; spec and `changelog.d/832.fixed.md` describe the code).** Met in
-  Task 8 by reconciling `findings-and-apply.md` and the spec with the implemented behavior.
+  This criterion is not silently dropped; the compatibility assessment records the per-harness retained and
+  lost set.
+- **AC5 (over-refusals fixed or removed; spec and changelog describe the code).** The 0.8.0 release already
+  moved `832.fixed.md` into `changelog.d/held/`, so it is historical and this PR does not edit it. Met in
+  Task 10 by reconciling `findings-and-apply.md` and this spec with the implemented behavior, alongside this
+  PR's top-level `changelog.d/1151.changed.md` fragment.
 
 The write-back integrity confirmation, the rejected-import retry, and policies for harnesses beyond the
 initial evidence harness are **deferred to linked follow-up issues by decision**; #849 closes on its core
