@@ -1,6 +1,6 @@
 ---
 description: Contract for how the per-project runner Dockerfile is composed into per-tool multistage stages so tool-owned layers (apt tools, node, agent, docker) cache independently of the user body, the base, and each other; includes when the node stage is emitted (agent node dependency), the native vs npm agent install methods, and the `docker` capability token.
-read_if: Changing RenderDockerfile/stage composition, image layer caching, build-time CA trust in the tool stages (`build-ca-certificates`/`agents-sandbox-build-ca.crt`/`NODE_EXTRA_CA_CERTS`/`UV_NATIVE_TLS`), which agents need node, agent install methods (native installer vs npm), the `ImageSpec.OwnsToolTree` tool-tree ownership (`COPY --chown=dev:dev`, the `devUserBlock` `dev`-group guarantee), the `ImageSpec.RunnerCommand` runner-stage setup (`/etc/grok/requirements.toml`), custom-base handling, the node pin/libatomic dependency (node-removal direction), tool install paths (/opt/agents-sandbox), or login-shell PATH handling (AGENTS_SANDBOX_IMAGE_PATH, the /etc/profile.d merge script); the in-VM Docker engine itself is [docker-engine.md](docker-engine.md).
+read_if: Changing RenderDockerfile/stage composition, image layer caching, build-time CA trust in the tool stages (`build-ca-certificates`/`agents-sandbox-build-ca.crt`/`NODE_EXTRA_CA_CERTS`/`UV_NATIVE_TLS`), which agents need node, agent install methods (native installer vs npm), the `ImageSpec.OwnsToolTree` tool-tree ownership (`COPY --chown=dev:dev`, the `devUserBlock` `dev`-group guarantee), the `ImageSpec.RunnerCommand` runner-stage setup (`/etc/grok/requirements.toml`), custom-base handling, the node pin/libatomic dependency (node-removal direction), tool install paths (/opt/agents-sandbox), or login-shell PATH handling (AGENTS_SANDBOX_IMAGE_PATH, the /etc/profile.d merge script); [docker-engine.md](docker-engine.md) owns the in-VM Docker engine and the final-stage guest tool, runtime library, and `RunnerCommand` checks.
 ---
 
 # Runner image composition and tool-layer caching
@@ -36,8 +36,13 @@ FROM agents-sandbox-base AS runner
   [dev user] [ENV PATH+=/opt/agents-sandbox/bin] [user body]
   COPY --from=agents-sandbox-agent /opt/agents-sandbox ...
   COPY --from=agents-sandbox-docker /opt/agents-sandbox/bin ...  # at the marker when present, else after the body
-  [adoption] [finalize]
+  [adoption] [guest tool, runtime library, and runner-command checks] [finalize]
 ```
+
+The final-stage checks after the copy are the runner's contract with the base: the guest tools the launcher invokes
+in the VM (`agent.GuestToolRequirer`, `launcherGuestTools`), the agent's runtime shared libraries
+(`ImageSpec.RuntimeLibs`), and the per-agent runner-stage setup (`ImageSpec.RunnerCommand`). `docker-engine.md` owns
+what each one verifies.
 
 The tool stages build on the tool-owned `agents-sandbox-toolbase` (a pinned `debian:trixie-slim` plus `curl`,
 `ca-certificates`, and `tar`), not on the user's base, so a custom base needs neither `curl` nor `tar` inside the image
@@ -187,7 +192,7 @@ tool's copy is left unused. `user-provided` provenance semantics are unchanged. 
 base-provided tool must live **outside** `/opt/agents-sandbox` (the tool-owned prefix): the runner's tool `COPY` merges
 into that tree and overwrites any same-named file a base placed inside it, which `PATH` precedence cannot protect.
 
-## In-VM Docker engine
+## In-VM Docker engine and final-stage checks
 
 The container engine contract — the Dockerfile marker that enables and positions the docker install, the `docker`
 naming, the storage-driver selection (fuse-overlayfs with a vfs fallback), and the rootless prerequisites — is

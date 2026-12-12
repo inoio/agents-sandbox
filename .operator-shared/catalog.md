@@ -162,7 +162,7 @@
 
 - `specs/runner-image/`
   - Description: Runner image: `buildkit-build.md`, `image-build.md`, `image-cache-refresh.md`, `image-composition.md`, `docker-engine.md`, `ca-trust-helper.md`, `login-shell-path.md`.
-  - Read If: Builder choice/fallback, image caching/`--rebuild`, the post-msb cache refresh, Dockerfile stage composition, the in-VM engine, CA trust/interception, or PATH/login-shell handling.
+  - Read If: Builder choice/fallback, image caching/`--rebuild`, the post-msb cache refresh, Dockerfile stage composition, the in-VM engine, final-stage guest-tool/library checks, CA trust/interception, or PATH/login-shell.
 
 #### `specs/state/` - Persisted state model and upgrade/provenance state
 

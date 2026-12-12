@@ -1,6 +1,6 @@
 ---
-description: Contract for the in-VM Docker engine - the project-Dockerfile marker that enables and positions the docker install, explicit-config precedence and diagnostics, the `docker` naming, fuse-overlayfs storage-driver selection with a vfs fallback, and the rootless prerequisites.
-read_if: Changing the `# agents-sandbox:docker` marker, docker enablement or precedence, the `docker` naming, dockerd storage-driver selection (`fuse-overlayfs`/`vfs`), or the rootless prerequisites; diagnosing docker that stays off, a marker in a heredoc or earlier stage, a storage-driver/`daemon.json` conflict, or a runner image missing fuse-overlayfs or rootless-extras.
+description: Contract for the in-VM Docker engine - the project-Dockerfile marker that enables and positions the docker install, explicit-config precedence and diagnostics, the `docker` naming, fuse-overlayfs storage-driver selection with a vfs fallback, and the rootless prerequisites - and for which guest tools and runtime libraries a runner image's final stage verifies (`ImageSpec.RuntimeLibs`, `agent.GuestToolRequirer`, `launcherGuestTools`) plus the per-agent `ImageSpec.RunnerCommand` setup.
+read_if: Changing the `# agents-sandbox:docker` marker, docker enablement or precedence, the `docker` naming, dockerd storage-driver selection (`fuse-overlayfs`/`vfs`), or the rootless prerequisites; which guest tools or runtime shared libraries the final stage verifies (`ImageSpec.RuntimeLibs`, `agent.GuestToolRequirer`, `launcherGuestTools`), or the `ImageSpec.RunnerCommand` runner-stage setup (`/etc/grok/requirements.toml`); diagnosing docker that stays off, a marker in a heredoc or earlier stage, a storage-driver/`daemon.json` conflict, or a runner image missing fuse-overlayfs, rootless-extras, a guest tool, or a library.
 ---
 
 # In-VM Docker engine
@@ -58,9 +58,15 @@ one ignored-marker message per earlier-stage marker, which replaces that line's 
 message per offending line. `build dockerfile` writes every message to stderr, keeping stdout a pasteable Dockerfile.
 `RenderDockerfile` stays pure.
 
+## Final-stage verification: guest tools and runtime libraries
+
 The docker **runtime** prerequisite check (`iptables git ps xz`) lives in the adoption block in the final stage, not in
 the install stage. The install stage runs on the tool base, which carries `curl` and `tar`, so the download imposes no
 requirement on the user's base; the runtime prerequisites may be installed in the body or an earlier project stage.
+
+The docker marker's copy is not the only thing the final stage verifies. The runner copies only the agent's tool tree
+out of the agent stage, so every other thing the agent's runtime needs from the base is checked here, each failing the
+build by name:
 
 The agent's **guest runtime tools** are declared per agent (`agent.GuestToolRequirer`, implemented by the daemon profiles)
 and rendered into the same final stage after the user body. For `opencode`/`opencode2` they are `curl` only (health probe,

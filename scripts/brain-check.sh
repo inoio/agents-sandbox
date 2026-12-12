@@ -153,26 +153,43 @@ check_injected_budget() {
 }
 
 check_catalog_entry_budget() {
-  local line key value max size
+  local -a lines=()
+  local index key value max size next line
   while IFS= read -r line; do
+    lines+=("$line")
+  done < "$BRAIN/catalog.md"
+  strip_indent() { # line -> line without its leading whitespace
+    printf '%s' "${1#"${1%%[![:space:]]*}"}"
+  }
+  # A field is its own label line plus every indented line after it that is not
+  # itself a field label, so a wrapped value is measured in full. Continuation
+  # lines join with one space, and only their indentation is dropped: a value
+  # that itself contains a label is measured as the value it is.
+  for index in "${!lines[@]}"; do
+    line="${lines[index]}"
     case "$line" in
-      *'- Description:'*)
-        key=Description
-        value="${line##*- Description: }"
-        max="$MAX_DESCRIPTION_BYTES"
-        ;;
-      *'- Read If:'*)
-        key='Read If'
-        value="${line##*- Read If: }"
-        max="$MAX_READ_IF_BYTES"
-        ;;
+      '  - Description: '*) key=Description ; value="${line#'  - Description: '}" ; max="$MAX_DESCRIPTION_BYTES" ;;
+      '  - Read If: '*) key='Read If' ; value="${line#'  - Read If: '}" ; max="$MAX_READ_IF_BYTES" ;;
       *) continue ;;
     esac
+    next=$((index + 1))
+    while [[ "$next" -lt "${#lines[@]}" ]]; do
+      line="${lines[next]}"
+      if [[ "$line" != [[:space:]]* ]]; then
+        break
+      fi
+      case "$line" in
+        '  - Description: '*) break ;;
+        '  - Read If: '*) break ;;
+      esac
+      value+=" $(strip_indent "$line")"
+      next=$((next + 1))
+    done
     size="$(printf '%s' "$value" | wc -c)"
-    if (( size > max )); then
+    if [[ "$size" -gt "$max" ]]; then
       report "catalog.md: $key is $size bytes, over the $max-byte limit (${value:0:48}…)"
     fi
-  done < <(grep -E '^[[:space:]]*- (Description|Read If):' "$BRAIN/catalog.md" || true)
+  done
 }
 
 if [[ ! -d "$BRAIN" ]]; then

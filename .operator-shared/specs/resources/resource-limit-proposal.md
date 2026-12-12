@@ -10,9 +10,11 @@ read_if: Working on the OOM/limit-hit detector, the disk probe or disk raise, th
 When the VM hits a resource limit — most visibly an OOM kill of the agent harness or the
 serve daemon — the user is left with a broken terminal and no explanation, and the only fix
 is to relaunch. The project VM's limits (memory, disk, CPU) are set at creation from
-`--memory`/`--disk-size`/`--cpus` or the config default. Memory defaults to 4 GiB with a host-RAM
-boot maximum; CPU boots with the host CPU count. The launcher passes a root disk only when
-`--disk-size` is set, and the runtime otherwise provides a managed 4 GiB root that can grow live.
+an explicit `--memory`/`--disk-size`/`--cpus` or its config-file equivalent when given, else the
+default. Memory defaults to 4 GiB with a host-RAM boot maximum; CPU defaults to the host CPU count,
+and an explicit `cpus` boots with that count instead. A configured `disk-size` (config file or a
+persisted raise) sets the root disk without `--disk-size`; only a VM with no size configured keeps
+the runtime's managed 4 GiB root. Any root disk can grow live.
 
 The launcher **detects a limit being hit and proposes raising it**, letting the user decide and
 adjust the value, and **catches the adverse effects** of the hit (the broken terminal, the
@@ -358,11 +360,17 @@ These are the author's calls, not user decisions; a builder may follow them as w
   and `ShadowSource` apply this to every limit key.
 - **Detection scope.** The watcher + post-attach handling live in the shared attach path so both
   `Run` and `Shell` get them. The detached serve-daemon death is handled at the `SetUpSandbox` /
-  `detached.EnsureDaemon` re-ensure (next launch, via marker + log), not by a second watcher;
-  `detached.StartDockerdIfPresent` re-ensures dockerd the same way.
+  `detached.EnsureDaemon` re-ensure (next launch, via the OOM marker + log), not by a second
+  watcher.
   `--serve-only` runs the watcher and the memory OOM log scan at exit (the opt-in supervisor's
   contract), but the headroom witnessed-trip offer and the disk probe remain attach-only. A
   detached serve (not held by the launcher) is next-launch only.
+- **Docker re-ensure is health-based, not limit detection.**
+  `detached.StartDockerdIfPresent` runs on every VM bootstrap, independent of this detector: it
+  probes `docker info` and restarts the rootless engine through the shared `ensureDetachedService`
+  recipe when the probe fails or the job is gone. It reads neither the OOM marker nor the kernel
+  log, and it proposes nothing; a dockerd killed for memory comes back through this health probe
+  on the next bootstrap even when the memory raise was declined.
 - **Timing.** Post-attach detection, the prompt, and the marker write run inside `runAttach`'s
   closure, before `withClientSession` releases the lease and reaps, so the VM is still alive and
   the terminal is ours (the serve-only memory log scan runs in the serve-only closure for the

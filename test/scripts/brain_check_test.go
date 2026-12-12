@@ -228,6 +228,79 @@ description: Demo contract.
 		assertStatus(t, result, 1)
 		assertContains(t, "output", brainCheckOutput(result), "Read If is 321 bytes")
 	})
+
+	t.Run("embedded catalog label is measured once in full", func(t *testing.T) {
+		t.Parallel()
+		root := newBrainCheckBrain(t, "description-embedded-label")
+		brainCheckAppendFile(
+			t,
+			filepath.Join(root, ".operator-shared", "catalog.md"),
+			"- `guides/demo.md`\n  - Description: "+brainCheckDescriptionEmbeddingReadIf(205)+
+				"\n  - Read If: Following the demo.\n",
+		)
+
+		result := runBrainCheck(t, root)
+
+		assertStatus(t, result, 1)
+		assertContains(t, "output", brainCheckOutput(result), "Description is 205 bytes")
+	})
+
+	t.Run("embedded catalog label under the limit passes", func(t *testing.T) {
+		t.Parallel()
+		root := newBrainCheckBrain(t, "description-embedded-label-short")
+		brainCheckAppendFile(
+			t,
+			filepath.Join(root, ".operator-shared", "catalog.md"),
+			"- `guides/demo.md`\n  - Description: "+brainCheckDescriptionEmbeddingReadIf(100)+
+				"\n  - Read If: Following the demo.\n",
+		)
+
+		result := runBrainCheck(t, root)
+
+		assertStatus(t, result, 0)
+		assertContains(t, "output", brainCheckOutput(result), "brain-check: ok")
+	})
+
+	t.Run("wrapped catalog Read If is measured over its continuation lines", func(t *testing.T) {
+		t.Parallel()
+		root := newBrainCheckBrain(t, "read-if-wrapped")
+		brainCheckAppendFile(
+			t,
+			filepath.Join(root, ".operator-shared", "catalog.md"),
+			"- `guides/demo.md`\n  - Description: Demo guide.\n  - Read If: "+strings.Repeat("y", 156)+
+				"\n    "+strings.Repeat("y", 164)+"\n",
+		)
+
+		result := runBrainCheck(t, root)
+
+		assertStatus(t, result, 1)
+		assertContains(t, "output", brainCheckOutput(result), "Read If is 321 bytes")
+	})
+
+	t.Run("wrapped catalog Description under the limit passes", func(t *testing.T) {
+		t.Parallel()
+		root := newBrainCheckBrain(t, "description-wrapped")
+		brainCheckAppendFile(
+			t,
+			filepath.Join(root, ".operator-shared", "catalog.md"),
+			"- `guides/demo.md`\n  - Description: "+strings.Repeat("x", 100)+"\n    "+strings.Repeat("x", 99)+
+				"\n  - Read If: Following the demo.\n",
+		)
+
+		result := runBrainCheck(t, root)
+
+		assertStatus(t, result, 0)
+		assertContains(t, "output", brainCheckOutput(result), "brain-check: ok")
+	})
+}
+
+// brainCheckDescriptionEmbeddingReadIf is a catalog Description value of
+// length bytes whose text itself carries a `- Read If: ` label: short enough
+// to pass when the checker measures only the text after that label, long enough
+// to fail when it measures the value from the field's own leading label.
+func brainCheckDescriptionEmbeddingReadIf(length int) string {
+	prefix := "Demo guide - Read If: "
+	return prefix + strings.Repeat("x", length-len(prefix))
 }
 
 // brainCheckOutput merges the script's streams, matching the bash harness's
