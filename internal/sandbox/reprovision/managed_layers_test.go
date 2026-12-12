@@ -5,6 +5,7 @@ import (
 	"slices"
 	"testing"
 
+	config "github.com/inoio/agents-sandbox/internal/configmerge"
 	"github.com/inoio/agents-sandbox/internal/configpaths"
 	"github.com/inoio/agents-sandbox/internal/configpaths/configpathstest"
 	"github.com/inoio/agents-sandbox/internal/testutil"
@@ -23,7 +24,7 @@ func TestManagedConfigLayersForResolvesTheUserAndProjectLayers(t *testing.T) {
 	testutil.WriteFile(t, perSlugDir, "opencode-b.json", `{"b": 2}`)
 	testutil.WriteFile(t, projectDir, "opencode-c.json", `{"c": 3}`)
 
-	layers, err := ManagedConfigLayersFor(paths, "opencode", "widget-bbb")
+	layers, err := ManagedConfigLayersFor(paths, "opencode", "widget-bbb", true)
 	if err != nil {
 		t.Fatalf("ManagedConfigLayersFor: %v", err)
 	}
@@ -63,6 +64,7 @@ func TestManagedConfigLayersForOmitsTheProjectLayer(t *testing.T) {
 		configpaths.WithoutProjectLayer(paths),
 		"opencode",
 		"widget-bbb",
+		true,
 	)
 	if err != nil {
 		t.Fatalf("ManagedConfigLayersFor: %v", err)
@@ -91,7 +93,7 @@ func TestManagedConfigLayersForUsesTheDropInFallback(t *testing.T) {
 	dropIn := []byte(`{"model": "drop-in"}`)
 	testutil.WriteFile(t, hostConfigDir, "opencode.jsonc", string(dropIn))
 
-	layers, err := ManagedConfigLayersFor(paths, "opencode", "")
+	layers, err := ManagedConfigLayersFor(paths, "opencode", "", true)
 	if err != nil {
 		t.Fatalf("ManagedConfigLayersFor: %v", err)
 	}
@@ -105,6 +107,19 @@ func TestManagedConfigLayersForUsesTheDropInFallback(t *testing.T) {
 	if string(dropInLayer.Candidate) != string(dropIn) {
 		t.Errorf("drop-in Candidate = %q, want %q", dropInLayer.Candidate, dropIn)
 	}
+	if dropInLayer.SourcePath != "" {
+		t.Errorf("drop-in SourcePath = %q, want it omitted (only the VM path is known)", dropInLayer.SourcePath)
+	}
+	merged, _, err := config.BuildLayers(layers.ConfigPath, layers.Pattern, layers.Layers)
+	if err != nil {
+		t.Fatalf("BuildLayers: %v", err)
+	}
+	if !merged.HasSnippets || len(merged.Content) == 0 {
+		t.Errorf("BuildLayers = %+v, want the drop-in merged as the baseline", merged)
+	}
+	if slices.Contains(merged.Sources, "opencode.jsonc") {
+		t.Errorf("sources = %v, want no bare basename for the drop-in", merged.Sources)
+	}
 	if layers.CandidateAt != len(layers.Layers)-1 {
 		t.Errorf("CandidateAt = %d, want the appended layer above the base", layers.CandidateAt)
 	}
@@ -114,6 +129,36 @@ func TestManagedConfigLayersForUsesTheDropInFallback(t *testing.T) {
 	candidateLayer := layers.Layers[layers.CandidateAt]
 	if candidateLayer.CandidateName != "" || candidateLayer.Candidate != nil {
 		t.Errorf("candidate layer = %+v, want an empty slot for the proposal", candidateLayer)
+	}
+}
+
+// TestManagedConfigLayersForSkipsTheDropInWhenProvisioningIsOff pins that a run
+// whose prepare path did not provision host config gets no synthesized drop-in,
+// even when the host copy exists on disk.
+func TestManagedConfigLayersForSkipsTheDropInWhenProvisioningIsOff(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	paths := configpaths.Get()
+	home, err := paths.UserHomeDir()
+	if err != nil {
+		t.Fatalf("UserHomeDir: %v", err)
+	}
+	hostConfigDir := configpathstest.CreateDir(filepath.Join(home, ".config", "opencode"))
+	testutil.WriteFile(t, hostConfigDir, "opencode.jsonc", `{"model": "drop-in"}`)
+
+	layers, err := ManagedConfigLayersFor(paths, "opencode", "", false)
+	if err != nil {
+		t.Fatalf("ManagedConfigLayersFor: %v", err)
+	}
+	if layers.DropInAt != -1 {
+		t.Errorf("DropInAt = %d, want -1 when provisioning is off", layers.DropInAt)
+	}
+	for index, layer := range layers.Layers {
+		if layer.CandidateName != "" {
+			t.Errorf("layer %d = %+v, want no synthesized drop-in layer", index, layer)
+		}
+	}
+	if layers.CandidateAt != len(layers.Layers)-1 {
+		t.Errorf("CandidateAt = %d, want the appended candidate above every layer", layers.CandidateAt)
 	}
 }
 

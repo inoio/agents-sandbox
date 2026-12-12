@@ -80,7 +80,7 @@ func checkSnippetListing(dir, pattern string, entries []os.DirEntry) {
 func scanSnippets(dirs []string, pattern string) (*object, []string, []SkippedSnippet) {
 	layers := make([]SnippetLayer, len(dirs))
 	for index, dir := range dirs {
-		layers[index] = SnippetLayer{Dir: dir, CandidateName: "", Candidate: nil}
+		layers[index] = SnippetLayer{Dir: dir, CandidateName: "", Candidate: nil, SourcePath: ""}
 	}
 	merged, sources, skipped, _ := scanSnippetLayers(layers, pattern, nil)
 	return merged, sources, skipped
@@ -163,17 +163,20 @@ func mergeLayerEntries(
 ) (*object, []string, []SkippedSnippet) {
 	candidateMerged := false
 	for _, entry := range entries {
+		// Merge the candidate at its exact name position before comparing names
+		// above it, so a directory named like the candidate cannot push the
+		// candidate past the files that should follow it.
+		if candidate && !candidateMerged && entry.Name() == layer.CandidateName {
+			merged, sources, skipped = mergeCandidate(merged, sources, skipped, layer, layerIndex, ownership)
+			candidateMerged = true
+			continue
+		}
 		if candidate && !candidateMerged && entry.Name() > layer.CandidateName {
 			merged, sources, skipped = mergeCandidate(merged, sources, skipped, layer, layerIndex, ownership)
 			candidateMerged = true
 		}
 		// gomutants:disable-next-line EXPRESSION_REMOVE reason="a directory that slips past reaches os.ReadFile, which errors and the guard below continues, so IsDir is redundant"
 		if entry.IsDir() || !SnippetNameMatches(pattern, entry.Name()) {
-			continue
-		}
-		if candidate && entry.Name() == layer.CandidateName {
-			merged, sources, skipped = mergeCandidate(merged, sources, skipped, layer, layerIndex, ownership)
-			candidateMerged = true
 			continue
 		}
 		snippetPath := filepath.Join(layer.Dir, entry.Name())
@@ -202,7 +205,10 @@ func mergeCandidate(
 	layerIndex int,
 	ownership Ownership,
 ) (*object, []string, []SkippedSnippet) {
-	snippetPath := filepath.Join(layer.Dir, layer.CandidateName)
+	snippetPath := layer.SourcePath
+	if snippetPath == "" && layer.Dir != "" {
+		snippetPath = filepath.Join(layer.Dir, layer.CandidateName)
+	}
 	return mergeSnippetContent(
 		merged, sources, skipped, snippetPath, layer.CandidateName, layer.Candidate, layerIndex, ownership,
 	)

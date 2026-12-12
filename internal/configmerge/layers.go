@@ -1,6 +1,7 @@
 package configmerge
 
 import (
+	"sort"
 	"strconv"
 	"strings"
 )
@@ -14,6 +15,13 @@ type SnippetLayer struct {
 	Dir           string
 	CandidateName string
 	Candidate     []byte
+	// SourcePath is the path reported in MergedConfig.Sources for the
+	// candidate when Dir is empty. A synthesized candidate, such as the host
+	// drop-in baseline, has no directory to join, and reporting a bare basename
+	// would be misleading. When SourcePath is empty and Dir is empty, the
+	// candidate is still merged and counted toward HasSnippets but omitted from
+	// Sources. Otherwise SourcePath empty means filepath.Join(Dir, CandidateName).
+	SourcePath string
 }
 
 // Ownership maps a decoded key path, encoded by ownedPathKey, to the index of
@@ -40,6 +48,41 @@ func ownedPathKey(path []string) string {
 	return builder.String()
 }
 
+// OwnedPaths decodes an Ownership map back into the decoded key paths it maps,
+// sorted by their encoding, so a caller can compare or report them without
+// reimplementing the length-prefixed codec.
+func OwnedPaths(ownership Ownership) [][]string {
+	keys := make([]string, 0, len(ownership))
+	for key := range ownership {
+		keys = append(keys, key)
+	}
+	sort.Strings(keys)
+	paths := make([][]string, 0, len(keys))
+	for _, key := range keys {
+		paths = append(paths, decodeOwnedPathKey(key))
+	}
+	return paths
+}
+
+// decodeOwnedPathKey is ownedPathKey's inverse. It assumes a key produced by
+// ownedPathKey and consumes the stated segment length rather than a separator.
+func decodeOwnedPathKey(key string) []string {
+	var path []string
+	for len(key) > 0 {
+		separator := strings.IndexByte(key, ':')
+		if separator < 0 {
+			return path
+		}
+		length, err := strconv.Atoi(key[:separator])
+		if err != nil || length < 0 || separator+1+length > len(key) {
+			return path
+		}
+		path = append(path, key[separator+1:separator+1+length])
+		key = key[separator+1+length:]
+	}
+	return path
+}
+
 // BuildLayers merges the snippet files across layers in the same per-file decode
 // and merge order BuildMerged uses: layer order, then filename order within a
 // layer. A layer's candidate replaces the on-disk file of the same name, or is
@@ -56,7 +99,28 @@ func BuildLayers(configPath, pattern string, layers []SnippetLayer) (MergedConfi
 	if err != nil {
 		return MergedConfig{}, ownership, err
 	}
-	return MergedConfig{Content: data, Sources: sources, Skipped: skipped, HasSnippets: true}, ownership, nil
+	return MergedConfig{
+		Content:     data,
+		Sources:     reportedSources(sources),
+		Skipped:     skipped,
+		HasSnippets: true,
+	}, ownership, nil
+}
+
+// reportedSources drops the empty entries a synthesized candidate records when
+// it has no host path to report. The candidate still counted toward the merge
+// and HasSnippets.
+func reportedSources(sources []string) []string {
+	reported := make([]string, 0, len(sources))
+	for _, source := range sources {
+		if source != "" {
+			reported = append(reported, source)
+		}
+	}
+	if len(reported) == 0 {
+		return nil
+	}
+	return reported
 }
 
 // recordOwnership records the key paths override contributes to the merge at
@@ -72,14 +136,16 @@ func recordOwnership(base, override *object, layer int, ownership Ownership, pre
 		keyPath := ownedPathKey(path)
 		value := override.values[key]
 		child, isObject := value.(*object)
-		baseValue, baseHasValue := base.get(key)
+		baseValue, _ := base.get(key)
 		_, baseIsObject := baseValue.(*object)
 		if !isObject {
 			clearDescendantOwnership(ownership, keyPath)
 			ownership[keyPath] = layer
 			continue
 		}
-		if _, owned := ownership[keyPath]; !owned || !baseHasValue || !baseIsObject {
+		// A path with no owner was never set by an earlier layer, so it also
+		// has no base value to merge into; the base-value check is subsumed.
+		if _, owned := ownership[keyPath]; !owned || !baseIsObject {
 			clearDescendantOwnership(ownership, keyPath)
 			ownership[keyPath] = layer
 		}

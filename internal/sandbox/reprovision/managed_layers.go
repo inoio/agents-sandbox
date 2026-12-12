@@ -33,8 +33,14 @@ type ManagedConfigLayers struct {
 // through ResolveConfigSource, honouring the passed paths so a project layer
 // wrapped with configpaths.WithoutProjectLayer stays out. When no snippet
 // exists, a provisioned host drop-in becomes the index-0 base and an empty
-// candidate layer is appended above it.
-func ManagedConfigLayersFor(paths configpaths.ConfigPaths, agentName, configSlug string) (ManagedConfigLayers, error) {
+// candidate layer is appended above it. provisionHostConfig must be the same
+// effective setting the prepare path used: false means the VM never received a
+// drop-in, so none is synthesized and DropInAt stays -1.
+func ManagedConfigLayersFor(
+	paths configpaths.ConfigPaths,
+	agentName, configSlug string,
+	provisionHostConfig bool,
+) (ManagedConfigLayers, error) {
 	profile, ok := agent.Lookup(agentName)
 	if !ok {
 		return ManagedConfigLayers{}, fmt.Errorf("agent %q is not registered", agentName)
@@ -51,10 +57,13 @@ func ManagedConfigLayersFor(paths configpaths.ConfigPaths, agentName, configSlug
 	}
 	layers := make([]config.SnippetLayer, 0, len(source.UserDirs)+2)
 	for _, dir := range source.UserDirs {
-		layers = append(layers, config.SnippetLayer{Dir: dir, CandidateName: "", Candidate: nil})
+		layers = append(layers, config.SnippetLayer{Dir: dir, CandidateName: "", Candidate: nil, SourcePath: ""})
 	}
 	if source.ProjectDir != "" {
-		layers = append(layers, config.SnippetLayer{Dir: source.ProjectDir, CandidateName: "", Candidate: nil})
+		layers = append(
+			layers,
+			config.SnippetLayer{Dir: source.ProjectDir, CandidateName: "", Candidate: nil, SourcePath: ""},
+		)
 	}
 	merged, err := config.BuildMerged(configPath, pattern, orderedSourceDirs(source))
 	if err != nil {
@@ -74,7 +83,7 @@ func ManagedConfigLayersFor(paths configpaths.ConfigPaths, agentName, configSlug
 		return ManagedConfigLayers{}, fmt.Errorf("resolve host home: %w", err)
 	}
 	subject := resolveConfigSubject(resolved, VMHomeDir)
-	provisioned, _, err := subject.loadProvisioned(hostHome, termio.DiscardLogger(), true)
+	provisioned, _, err := subject.loadProvisioned(hostHome, termio.DiscardLogger(), provisionHostConfig)
 	if err != nil {
 		return ManagedConfigLayers{}, err
 	}
@@ -83,15 +92,20 @@ func ManagedConfigLayersFor(paths configpaths.ConfigPaths, agentName, configSlug
 	dropInFiles.Provisioned = provisioned
 	dropInAt := -1
 	if dropInPath, dropIn := dropInFiles.ProvisionedMainConfig(); dropInPath != "" && len(dropIn) > 0 {
+		// Both Dir and SourcePath stay empty: the drop-in is synthesized, not
+		// read from a snippet directory, and only its VM path is known here.
+		// BuildLayers therefore omits it from Sources rather than reporting a
+		// bare basename; its content still merges as the baseline.
 		layers = append([]config.SnippetLayer{{
 			Dir:           "",
 			CandidateName: filepath.Base(dropInPath),
 			Candidate:     dropIn,
+			SourcePath:    "",
 		}}, layers...)
 		dropInAt = 0
 	}
 	candidateAt := len(layers)
-	layers = append(layers, config.SnippetLayer{Dir: "", CandidateName: "", Candidate: nil})
+	layers = append(layers, config.SnippetLayer{Dir: "", CandidateName: "", Candidate: nil, SourcePath: ""})
 	return ManagedConfigLayers{
 		ConfigPath:  configPath,
 		Pattern:     pattern,
