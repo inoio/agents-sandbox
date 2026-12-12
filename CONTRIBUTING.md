@@ -228,7 +228,8 @@ rather than in the queue; the podman suite is not in the queue either.
   reference the script added, since the `changelog` check fails a PR whose fragment slug is not its own
   number. A change spanning two sections uses two files; several entries of the same type are numbered
   (`103.changed-1.md`, `103.changed-2.md`). The required `changelog` check enforces a fragment for
-  production-code changes; a docs-only or test-only change needs none. To catch a missing fragment
+  production-code changes; a docs-only or test-only change needs none, and a Dependabot pull request is
+  exempt because the bot cannot author one (the check still validates the naming of any fragment it adds). To catch a missing fragment
   before you push, commit it and run `make changelog-presence MODE=branch` (with `BASE=<ref>` when the
   branch is based on something other than `origin/main`, such as a stacked PR). Only committed files
   reach CI, so an untracked fragment passes locally and fails there, and an unresolvable base makes the

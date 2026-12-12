@@ -89,6 +89,56 @@ func TestChangelog(t *testing.T) {
 		assertContains(t, "output", changelogOutput(result), "no changelog.d")
 	})
 
+	t.Run("dependency bot author, no fragment", func(t *testing.T) {
+		t.Parallel()
+		dir := newChangelogFixture(t)
+		result := runChangelog(
+			t,
+			dir,
+			append(changelogChangedPath(t, "go.mod", "go.sum"), "--author", "dependabot[bot]")...)
+		assertStatus(t, result, 0)
+	})
+
+	t.Run("dependency bot app author", func(t *testing.T) {
+		t.Parallel()
+		dir := newChangelogFixture(t)
+		result := runChangelog(
+			t,
+			dir,
+			append(changelogChangedPath(t, ".github/workflows/ci.yml"), "--author", "app/dependabot")...)
+		assertStatus(t, result, 0)
+	})
+
+	t.Run("dependency bot still checks fragment shape", func(t *testing.T) {
+		t.Parallel()
+		dir := newChangelogFixture(t, "432.feature.md")
+		result := runChangelog(
+			t,
+			dir,
+			append(changelogChangedPath(t, "go.mod"), "--author", "dependabot[bot]")...)
+		assertStatus(t, result, 1)
+		assertContains(t, "output", changelogOutput(result), "unknown type")
+	})
+
+	t.Run("human author still needs a fragment", func(t *testing.T) {
+		t.Parallel()
+		dir := newChangelogFixture(t)
+		result := runChangelog(
+			t,
+			dir,
+			append(changelogChangedPath(t, "internal/foo/foo.go"), "--author", "octocat")...)
+		assertStatus(t, result, 1)
+		assertContains(t, "output", changelogOutput(result), "no changelog.d")
+	})
+
+	t.Run("unknown author still needs a fragment", func(t *testing.T) {
+		t.Parallel()
+		dir := newChangelogFixture(t)
+		result := runChangelog(t, dir, changelogChangedPath(t, "go.mod")...)
+		assertStatus(t, result, 1)
+		assertContains(t, "output", changelogOutput(result), "no changelog.d")
+	})
+
 	t.Run("code, with fragment", func(t *testing.T) {
 		t.Parallel()
 		dir := newChangelogFixture(t, "432.added.md")
