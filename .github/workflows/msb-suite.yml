@@ -215,27 +215,17 @@ jobs:
 
       # The nested profile above caps each VM's vCPUs, scales the readiness and
       # quit ceilings, and holds parallelism at 2: a hosted runner is itself a
-      # guest on a shared host, so the fixed host budgets time out there. The
-      # whole target is retried once on the same warm root, because a
-      # starved host is the common failure and a retry costs only the test
-      # phase; a pass on retry is annotated so the flake stays visible. A
-      # caller can run the journeys suite alone (`suite: journeys`).
-      - name: Harness smoke (retried once)
+      # guest on a shared host, so the fixed host budgets time out there. A
+      # failed target is the run's verdict; it is not retried. Retries once hid
+      # a launcher bug (a daemon-wide image prune deleting a concurrent image
+      # export's lease), so a flake must surface and be fixed instead. A caller
+      # can run the journeys suite alone (`suite: journeys`).
+      - name: Harness smoke
         if: ${{ steps.host.outcome == 'success' && inputs.suite != 'journeys' }}
         run: |
           umask 022
           set -o pipefail
-          for attempt in 1 2; do
-            if make test-msb 2>&1 | tee "smoke-attempt-${attempt}.log"; then
-              if [ "$attempt" -gt 1 ]; then
-                echo "::warning::test-msb passed only on attempt ${attempt}; the first attempt was a host-starvation flake"
-              fi
-              exit 0
-            fi
-            echo "::warning::test-msb failed on attempt ${attempt}"
-          done
-          echo "::error::test-msb failed on both attempts"
-          exit 1
+          make test-msb 2>&1 | tee smoke.log
 
       # Run even when the smoke step failed, so one run surfaces every broken
       # journey rather than hiding them behind the smoke result — but only once
@@ -243,7 +233,7 @@ jobs:
       # instead of launching journeys against a broken host. A caller can skip
       # it (`suite: smoke`) or narrow it to one cell with the journey/harness
       # inputs.
-      - name: Harness journeys (retried once)
+      - name: Harness journeys
         if: ${{ !cancelled() && steps.host.outcome == 'success' && inputs.suite != 'smoke' }}
         env:
           JOURNEY: ${{ inputs.journey }}
@@ -260,59 +250,24 @@ jobs:
               exit 1
             fi
           done
-          for attempt in 1 2; do
-            # Record which attempt this is before it starts: the render step has
-            # to tell "this attempt failed before it wrote a stream" (a lock
-            # wrapper killed, or make never reached the target) from "the last
-            # attempt of the run", or it would present an earlier attempt as the
-            # verdict.
-            printf '%s\n' "$attempt" > journeys-attempts.txt
-            if JOURNEYS_JSON="journeys-attempt-${attempt}.json" \
-               make test-msb-journeys JOURNEY="$JOURNEY" HARNESS="$HARNESS" 2>&1 | tee "journeys-attempt-${attempt}.log"; then
-              if [ "$attempt" -gt 1 ]; then
-                echo "::warning::test-msb-journeys passed only on attempt ${attempt}; the first attempt was a host-starvation flake"
-              fi
-              exit 0
-            fi
-            echo "::warning::test-msb-journeys failed on attempt ${attempt}"
-          done
-          echo "::error::test-msb-journeys failed on both attempts"
-          exit 1
+          JOURNEYS_JSON="journeys.json" \
+            make test-msb-journeys JOURNEY="$JOURNEY" HARNESS="$HARNESS" 2>&1 | tee journeys.log
 
       # The run's report, rendered from the test2json stream the suite target
-      # wrote. The verdict is the last attempt's stream; an earlier attempt's
-      # report rides along, collapsed, so a flake stays visible instead of only
-      # its `::warning::`. Every step here is advisory: `continue-on-error` and
-      # a rendering fallback keep a report bug from reddening a run that passed
-      # or from hiding why one failed.
+      # wrote. Every step here is advisory: `continue-on-error` and a rendering
+      # fallback keep a report bug from reddening a run that passed or from
+      # hiding why one failed.
       - name: Render the journeys report
         id: journeys-report
         if: ${{ !cancelled() && steps.host.outcome == 'success' && inputs.suite != 'smoke' }}
         continue-on-error: true
         run: |
-          streams=(journeys-attempt-*.json)
-          if [[ ! -e "${streams[0]}" ]]; then
+          if [[ ! -e journeys.json ]]; then
             echo "::warning::no journeys stream was produced, so the run has no report"
             echo "No journeys stream was produced." > journeys-summary.md
             exit 0
           fi
-          verdict="${streams[${#streams[@]} - 1]}"
-          last_attempt="$(cat journeys-attempts.txt 2>/dev/null || true)"
-          note=""
-          if [[ -n "$last_attempt" && ! -f "journeys-attempt-${last_attempt}.json" ]]; then
-            note="attempt ${last_attempt} wrote no stream (the suite did not start): this report is attempt ${verdict#journeys-attempt-}, not the last attempt of the run."
-            echo "::warning::${note}"
-          fi
-          # The note goes into both outputs through the renderer, so the HTML
-          # artifact cannot be read as the last attempt's result either.
-          scripts/journeys-summary.sh --note "$note" --html journeys-report.html "$verdict" > journeys-summary.md
-          for earlier in "${streams[@]:0:${#streams[@]} - 1}"; do
-            {
-              printf '<details>\n<summary>Earlier attempt: %s</summary>\n\n' "$earlier"
-              scripts/journeys-summary.sh "$earlier"
-              printf '</details>\n'
-            } >> journeys-summary.md
-          done
+          scripts/journeys-summary.sh --html journeys-report.html journeys.json > journeys-summary.md
 
       # A single unarchived file, so the artifact URL serves the report itself
       # (the file name is the artifact name with `archive: false`) and the
@@ -363,6 +318,7 @@ jobs:
         with:
           name: msb-logs
           path: |
-            *-attempt-*.log
-            *-attempt-*.json
+            smoke.log
+            journeys.log
+            journeys.json
           if-no-files-found: ignore

@@ -245,6 +245,8 @@ parameter, so outside `--dry-run` it runs only when `RetainKeys` is empty: an ex
 identity `currentRunImageKeys` could not resolve (that run fails later with the real error). A `run` with retained keys
 defers it.
 
+Docker images are reclaimed one by one: each enumerated dangling candidate is re-inspected, kept when it vanished or gained a tag since the list, and otherwise removed by its image id. The launcher never calls a daemon-wide image prune. That prune deletes the containerd leases that protect another process's in-flight image export, so a concurrent `run` fails with `cannot export Docker image: … lease "…": not found` (moby/moby#53321). A failed removal is warned and skipped; the report names only the images actually removed.
+
 The current invocation's own stale VM is reclaimed on purpose: project VMs are ephemeral and recreated by `ensure-vm`,
 while what the run actually reuses — its runner image (retained by key) and its home volume (retained by its state
 reference) — survives. `TestBuildThenRunKeepsTheBuiltImage` (`cmd`) pins it end to end: a `run` after a `build`, with the project's only VM

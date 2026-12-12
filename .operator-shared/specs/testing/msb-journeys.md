@@ -725,13 +725,11 @@ must not be silent, though: the render step warns when it has no stream, and the
 when the render or the upload step's own outcome failed (it reads `steps.<id>.outcome`, since
 `continue-on-error` reports the step as successful).
 
-The report must also describe the right attempt. The journeys step records the attempt it is about to
-run, so an attempt that failed before writing a stream (a lock wrapper killed, make never reaching the
-target) is visible rather than silently making an earlier attempt's report look like the verdict: that
-case is warned about and the renderer's `--note` carries the same sentence into the markdown summary
-and the HTML artifact. An earlier attempt's report rides along collapsed whenever the run had more than
-one, and the raw streams are uploaded beside the attempt logs on failure. Nothing here changes a
-caller's permissions; the summary is the run's own.
+The report describes the run's only attempt: the journeys step writes a single stream
+(`journeys.json`) and log, and a run whose target failed before writing that stream (a lock wrapper
+killed, make never reaching the target) is warned about rather than presented as a green report. The
+raw stream is uploaded beside the log on failure. Nothing here changes a caller's permissions; the
+summary is the run's own.
 
 The uploaded artifact is **one unarchived file**, so it is not a zip: `gh run download` refuses it
 (`not a valid zip file`), while the REST endpoint
