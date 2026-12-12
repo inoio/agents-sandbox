@@ -23,15 +23,13 @@ Root-level files:
 - `GLOSSARY.md` — Project terminology.
 - `CHANGELOG.md`, `CHANGELOG` fragments in `changelog.d/`, `ROADMAP.md`, `CONTRIBUTING.md`, `CODE_OF_CONDUCT.md`, `LICENSE.md`, `SECURITY.md` — Project metadata and policy.
 - `Makefile` — fmt/lint/test/build targets.
-- `go.mod`, `go.sum`, `.go-version` — Module deps (cobra, viper, go-git, msb SDK, docker/moby, testify) and the pinned Go toolchain.
-- `opencode.jsonc` — opencode config for this repo.
-- `.coderabbit.yaml`, `.coderabbit/instructions/` — CodeRabbit review config and its path-scoped instruction documents; see [AI code review](../guides/ai-code-review.md).
-- `.golangci.yml`, `.gitignore` — Lint config and ignore rules.
-- Tooling/ignored (`.idea/`, `.run/`, `docs/vendor/`) — IDE/tooling config and the gitignored gem bundle; omitted.
+- `go.mod`, `go.sum`, `.go-version` — Module deps and the pinned Go toolchain.
+- `opencode.jsonc`, `.golangci.yml`, `.gitignore`, `.coderabbit.yaml` + `.coderabbit/instructions/` — Repo tooling config; CodeRabbit's path-scoped review instructions are described in [AI code review](../guides/ai-code-review.md).
+- Ignored tooling (`.idea/`, `.run/`, `docs/vendor/`) — IDE/tooling config and the gitignored gem bundle; omitted.
 
 Subindexes:
 
-- `cmd/` — the Cobra CLI entry point, command wiring, and output renderers; see the [cmd subindex](cmd.md).
-- `internal/` — the core packages outside `internal/sandbox`; see the [internal subindex](internal.md).
-- `internal/sandbox/` — VM lifecycle, docker, image, msb, volumes, pruning, sessions, state; see the [sandbox subindex](sandbox.md).
-- `scripts/`, `test/`, `ci/`, `docs/`, `Formula/`, `.github/`, `.agents-sandbox/`, `.agents/skills/` — maintenance scripts, CI gates and their Go harnesses, the docs site, Homebrew, the dev-VM image, and the repo skills; see the [tooling subindex](tooling.md).
+- `cmd/` — [subindex](cmd.md)
+- `internal/` — [subindex](internal.md)
+- `internal/sandbox/` — [subindex](sandbox.md)
+- `scripts/`, `test/`, `ci/`, `docs/`, `Formula/`, `.github/`, `.agents-sandbox/`, `.agents/skills/` — [tooling subindex](tooling.md)

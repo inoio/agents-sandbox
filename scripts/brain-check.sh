@@ -14,6 +14,9 @@
 # - Read If style: a catalog Read If does not open with the empty prefix
 #   "Implementing"/"Reviewing"/"Resuming".
 # - Partition isolation: no shared document references the private partition.
+# - Injected-surface budget: the catalog, the main index, and operator.md are
+#   injected into every session in full, so they carry byte ceilings; every
+#   catalog Description and Read If carries its own ceiling.
 #
 # These are the rules of guides/operator-brain-maintenance.md, not a proof of
 # accuracy: a stale-but-consistent document still passes.
@@ -29,6 +32,15 @@ set -euo pipefail
 
 ROOT="${1:-$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)}"
 BRAIN="$ROOT/.operator-shared"
+
+# The auto-injected surface. The plugin injects operator.md, catalog.md and
+# index/index.md in full on every session, and each catalog entry's two fields
+# in the map, so these are per-session costs (see guides/operator-brain-maintenance.md).
+MAX_CATALOG_BYTES=22000
+MAX_INDEX_BYTES=3000
+MAX_OPERATOR_BYTES=2400
+MAX_DESCRIPTION_BYTES=200
+MAX_READ_IF_BYTES=320
 
 violations=0
 
@@ -125,6 +137,44 @@ check_partition_isolation() {
   done < <(grep -rnF '.operator/' "$BRAIN" --include='*.md' --exclude='operator.md' || true)
 }
 
+check_injected_budget() {
+  local rel max size
+  for rel in catalog.md index/index.md operator.md; do
+    case "$rel" in
+      catalog.md) max="$MAX_CATALOG_BYTES" ;;
+      index/index.md) max="$MAX_INDEX_BYTES" ;;
+      operator.md) max="$MAX_OPERATOR_BYTES" ;;
+    esac
+    size="$(wc -c < "$BRAIN/$rel")"
+    if (( size > max )); then
+      report "$rel: $size bytes exceeds the $max-byte injected-surface budget"
+    fi
+  done
+}
+
+check_catalog_entry_budget() {
+  local line key value max size
+  while IFS= read -r line; do
+    case "$line" in
+      *'- Description:'*)
+        key=Description
+        value="${line##*- Description: }"
+        max="$MAX_DESCRIPTION_BYTES"
+        ;;
+      *'- Read If:'*)
+        key='Read If'
+        value="${line##*- Read If: }"
+        max="$MAX_READ_IF_BYTES"
+        ;;
+      *) continue ;;
+    esac
+    size="$(printf '%s' "$value" | wc -c)"
+    if (( size > max )); then
+      report "catalog.md: $key is $size bytes, over the $max-byte limit (${value:0:48}…)"
+    fi
+  done < <(grep -E '^[[:space:]]*- (Description|Read If):' "$BRAIN/catalog.md" || true)
+}
+
 if [[ ! -d "$BRAIN" ]]; then
   report "$BRAIN: no such directory"
 else
@@ -134,6 +184,8 @@ else
   check_plan_citations
   check_read_if_style
   check_partition_isolation
+  check_injected_budget
+  check_catalog_entry_budget
 fi
 
 if [[ "$violations" -gt 0 ]]; then

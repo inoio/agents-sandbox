@@ -101,7 +101,7 @@ prebuild that drives `build` (the `msb` suite's image prebuild) restores and exp
 suite-namespaced `AGENTS_SANDBOX_MSB_IMAGE_CACHE_FROM`/`_TO` overrides, which the driver rewrites to the launcher keys
 in the prebuild child; the workflow's cache ref is its own, so it cannot collide with the integration writer's. The
 volume ops set the keys to nil: they seed from an image and never publish or consume a cache. See
-`../ci/ci-pipeline.md` ("The hosted msb workflow").
+`../ci/hosted-msb-workflows.md` ("The hosted msb workflows").
 
 ## Engine contract
 

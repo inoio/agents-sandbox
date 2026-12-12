@@ -1,3 +1,8 @@
+---
+description: Sourced verdict that GitHub ignores `.gitattributes` merge drivers server-side, so `CHANGELOG.md merge=union` does not resolve a conflict on either an ordinary PR merge or a merge-queue build.
+read_if: Considering `merge=union`, a custom merge driver, or any `.gitattributes` merge attribute to auto-resolve conflicts on GitHub; or explaining why a server-side conflict persists when the CLI git merges cleanly.
+---
+
 # Does GitHub honor `CHANGELOG.md merge=union`?
 
 ## Verdict
@@ -11,7 +16,7 @@ On the merge queue the conflict instead ejects the PR: GitHub's own docs say a P
 open in Oct 2026). **High-to-medium** for (b) (same merge engine, and the queue's documented
 conflict→ejection behavior; no source singles out the queue).
 
-Practical consequence: keep using fragment files (`specs/ci/ci-pipeline.md`) — `merge=union`
+Practical consequence: keep using fragment files (`specs/ci/changelog-fragments.md`) — `merge=union`
 buys nothing server-side, however cleanly it merges with the CLI git and in local clones.
 
 ## What is documented, vs. inferred
@@ -139,7 +144,7 @@ This does not speak to GitHub directly, but it shows that "some server-side impl
 ## Recommendation
 
 Do not rely on `merge=union` for `CHANGELOG.md` on GitHub. Prefer **per-PR fragment files** (one file per
-change, assembled at release, per `specs/ci/ci-pipeline.md`), which cannot collide by construction.
+change, assembled at release, per `specs/ci/changelog-fragments.md`), which cannot collide by construction.
 
 ## Sources
 

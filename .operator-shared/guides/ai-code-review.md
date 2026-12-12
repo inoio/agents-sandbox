@@ -47,7 +47,7 @@ approval: a standing `CHANGES_REQUESTED` is cleared only by an explicit approvin
 from someone authorized to dismiss it, not by a newer `COMMENTED` review. Reply on each addressed thread
 with the commit or test that closes it, resolve the threads, and request the review again;
 `mergeStateStatus: CLEAN` with no `CHANGES_REQUESTED` is enqueueable. `scripts/enqueue-pr.sh` refuses an
-observed `CHANGES_REQUESTED`; its preflight and limits are in `.operator-shared/guides/github-pr-workflow.md`.
+observed `CHANGES_REQUESTED`; its preflight and limits are in `.operator-shared/guides/github-workflow.md`.
 
 ## Not covered here
 

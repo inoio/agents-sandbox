@@ -21,7 +21,9 @@ This page is the hub. The contracts it points at:
 - [Home read-back](learn-mode/home-read-back.md) — the config and secret facts, the per-harness layout truth, and
   the baseline manifest.
 - [Findings and apply](learn-mode/findings-and-apply.md) — the finding shape, scopes, the credential-store rule,
-  attribution, the network diff, applying, and the after-run ownership.
+  attribution, the network diff, and applying.
+- [Config harden](learn-mode/config-harden.md) — the session-free analyser and its finding set C1–C7.
+- [After-run ownership](learn-mode/after-run.md) — the owner lock and the next-run offer to continue a session.
 
 ## Intent
 

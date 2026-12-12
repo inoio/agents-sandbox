@@ -29,6 +29,8 @@ The same gap means a newly registered harness has no test that it starts at all.
 
 ## Contract
 
+### Suite and targets
+
 **Tag and location.** The suite lives in package `test/msb/startup/` behind the build tag `msb` (a tag names the
 runtime it requires, as `integration` names a real docker daemon). The targets select the suite and the cache only:
 `make test-msb-startup` runs the startup package, `make test-msb-sdk` the `msb`-tagged real-client tests in
@@ -44,7 +46,7 @@ launcher reads the project config, which in the bare layout is the bare root's `
 then recreate a dev VM created before them, ending any other attached client first (the launcher then prompts and its
 default keeps the current VM). Recreating one while the file lacks the values still boots with host defaults.
 Every target runs under `scripts/with-run-lock.sh`, the shared per-checkout run lock (see
-[run-lock](run-lock.md)). `make compile-all` compiles it (`-tags 'integration msb microsandbox_ffi_path'`, the same tag set as `lint`) so a tagged-only compile regression is caught on every PR.
+[run-lock](../run-lock.md)). `make compile-all` compiles it (`-tags 'integration msb microsandbox_ffi_path'`, the same tag set as `lint`) so a tagged-only compile regression is caught on every PR.
 
 **Scope of the assertion.** For every name in `agent.Names()`, the suite starts the harness the way a user does
 (`agents-sandbox run --agent <name> --yes` under a pseudo-terminal, `github.com/creack/pty`) and asserts:
@@ -75,6 +77,8 @@ GitHub-backed agents (`opencode`, `codex`, `goose`, `hermes`, `oh-my-pi`) those 
 unpinned version, so the suite pays that budget once per GitHub-backed agent there — authenticated when the environment
 carries a GitHub token (see Isolation).
 
+### What is asserted
+
 **The isolated launcher config turns host-config provisioning on.** `provision-host-config` is opt-in since the
 first-run change (default off), so a `Seeds.HomeFiles` seed — written under the isolated HOME for the agent's
 `ProvisionRules` to copy — would never reach the VM, and the harness would stop at its own first-run setup. So every
@@ -93,6 +97,8 @@ not a harness, so it cannot be a table entry (the table's key set must equal `ag
 the suite's root, microsandbox home, prebuild, and cleanup, and overlaps the harnesses through the same slot pool.
 Its docker-enabled image is built in the serial prebuild phase, so its subtest pays only its VM start. The shell
 prints no startup marker, so its readiness is the first command echoed back, retried until it lands.
+
+### Readiness and interaction
 
 **Readiness.** The alternate screen is the strong signal: it means the harness's own UI has taken over the terminal.
 Every other harness declares a startup-line marker.
@@ -143,6 +149,8 @@ no write deadline, so a stalled pty slave blocks the write forever; `TapUntilMar
 checks cannot run while a write is in flight, and `TestHarnessSmoke` hangs until `go test -timeout` instead of
 failing with the step named (observed at `MSB_GUEST_PARALLEL=4`; see #837).
 
+### Harness table and seeds
+
 **Harness table completeness.** A single table maps harness name to the key the smoke test taps, an optional network
 override, a `KeepsNormalBuffer` flag, an optional readiness marker, an optional readiness-timeout ceiling, and optional
 seeded home files. Fast untagged unit tests assert the table's key set equals `agent.Names()` and that every entry names
@@ -192,6 +200,8 @@ settings (`.config/opencode/cli.json`, `"highlights": false`) through the manife
 journey get them: a fresh home makes the first start after an update open the release-highlights dialog, whose modal
 keymap binds only Enter and the scrolling keys, so it swallows Ctrl-D and the prompt the journey types.
 
+### Quit behaviour and teardown signals
+
 **Tap until it goes, then assert the exit.** `driver.Quit` taps the harness's key in pairs until the process exits, for at most
 `driver.QuitTimeout` (15s), then asserts exit code 0. The two presses of a pair are one `driver.QuitPressInterval` (400ms) apart, so a
 repeated-key exit chains; every pair is followed by a 2s retry interval before the next pair, so a harness that has
@@ -237,6 +247,8 @@ pinned down; what is measured is that tapping on is what carries the timing, and
 A harness can also need the key more than once — `claude-code` leaves on a repeated Ctrl-C. An early probe concluded from
 two presses that no key the suite could send left it and made it an exception that asserted only that its screen painted;
 manual testing showed three presses leave it, so the exception is gone and every harness asserts an exit.
+
+### Isolation and environment
 
 **Isolation (hard requirement).** The child never reads or writes the developer's existing agents-sandbox
 configuration or state. Each run creates one temp root, shared by all subtests, and:
@@ -390,6 +402,8 @@ default `none` — their seeded provider endpoints are loopback, so they need no
 seven (`opencode`, `opencode2`, `pi`, `oh-my-pi`, `kimi-code`, `qwen-code`, `grok-build`) render identically with and
 without egress; `mistral-vibe` is verified under `none` only.
 
+### Preflight and teardown
+
 **Preflight.** Skip, never fail, when the environment cannot run the suite: `/dev/kvm` missing on Linux, a
 non-Linux/non-darwin platform, or an unreachable docker daemon. The platform/KVM check runs before anything
 is built (no binary, no image), and the docker check runs before the first image build, so an environment
@@ -410,7 +424,7 @@ the binary and a reachable docker daemon, and the reuse lock is released after i
 waiting run only proceeds once the sweep sharing the root is done.
 
 **Per-checkout run lock.** Every msb make target's recipe runs through `scripts/with-run-lock.sh`, the shared lock
-that also serializes `make mutation` and `make test-integration` (see [run-lock](run-lock.md) for the path resolution,
+that also serializes `make mutation` and `make test-integration` (see [run-lock](../run-lock.md) for the path resolution,
 `RUN_LOCK*` variables, refusal/stale/release behaviour, and why the CPU-only targets stay outside it). It is a
 different level from the root lock above: the root lock serializes runs that share one `AGENTS_SANDBOX_SMOKE_ROOT`,
 while the per-checkout lock stops a host run and an in-sandbox run from starting VMs at the same time, which would

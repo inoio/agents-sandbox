@@ -3,6 +3,7 @@ package scripts
 import (
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 )
 
@@ -180,6 +181,52 @@ description: Demo contract.
 
 		assertStatus(t, result, 0)
 		assertContains(t, "output", brainCheckOutput(result), "brain-check: ok")
+	})
+
+	t.Run("catalog over the injected-surface budget fails", func(t *testing.T) {
+		t.Parallel()
+		root := newBrainCheckBrain(t, "catalog-budget")
+		brainCheckAppendFile(
+			t,
+			filepath.Join(root, ".operator-shared", "catalog.md"),
+			strings.Repeat("padding to exceed the budget\n", 900),
+		)
+
+		result := runBrainCheck(t, root)
+
+		assertStatus(t, result, 1)
+		assertContains(t, "output", brainCheckOutput(result), "catalog.md")
+		assertContains(t, "output", brainCheckOutput(result), "injected-surface budget")
+	})
+
+	t.Run("catalog description over the per-entry limit fails", func(t *testing.T) {
+		t.Parallel()
+		root := newBrainCheckBrain(t, "description-budget")
+		brainCheckAppendFile(
+			t,
+			filepath.Join(root, ".operator-shared", "catalog.md"),
+			"- `guides/demo.md`\n  - Description: "+strings.Repeat("x", 201)+"\n  - Read If: Following the demo.\n",
+		)
+
+		result := runBrainCheck(t, root)
+
+		assertStatus(t, result, 1)
+		assertContains(t, "output", brainCheckOutput(result), "Description is 201 bytes")
+	})
+
+	t.Run("catalog Read If over the per-entry limit fails", func(t *testing.T) {
+		t.Parallel()
+		root := newBrainCheckBrain(t, "read-if-budget")
+		brainCheckAppendFile(
+			t,
+			filepath.Join(root, ".operator-shared", "catalog.md"),
+			"- `guides/demo.md`\n  - Description: Demo guide.\n  - Read If: "+strings.Repeat("y", 321)+"\n",
+		)
+
+		result := runBrainCheck(t, root)
+
+		assertStatus(t, result, 1)
+		assertContains(t, "output", brainCheckOutput(result), "Read If is 321 bytes")
 	})
 }
 

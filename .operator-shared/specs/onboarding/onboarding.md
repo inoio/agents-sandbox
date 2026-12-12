@@ -123,7 +123,7 @@ A standalone, re-runnable audit over the *effective* configuration; separate fro
 comment-preserving config writer, the validation, and the applier. It writes nothing non-interactively or under
 `--dry-run`. Each finding carries an optional remediation, applied step-by-step and interactively; declines are
 remembered, keyed on a hash of the evidence. The shipped finding set is C1–C7 in
-[learn mode findings and apply](learn-mode/findings-and-apply.md#config-harden). Representative findings:
+[learn mode config harden](learn-mode/config-harden.md). Representative findings:
 
 - a network profile that is not the terminal `none`, or an over-broad `egress-allow` list → narrow the posture,
   keeping the current allow list (a broad profile with an empty allow list is reported, not written).

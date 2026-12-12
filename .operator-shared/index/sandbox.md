@@ -22,6 +22,10 @@ read_if: Working in internal/sandbox (VM lifecycle, image building, docker/msb c
 
 - `finding.go` (the finding model: `Scope`/`Kind`/`Evidence`/`Write`/`SecretWrite`/`Finding`/`Outcome`/`ApplyResult`, the evidence hash), `observation.go` (`SessionFacts` and `ObservationFindings`: the observation finder, the network diff that never widens, and the env-var-keyed secret attribution), `managed_config.go` (`ManagedConfigFacts`/`ManagedConfigFindings`: the agent-config write-back finder — one finding per changed, non-credential agent config file, sanitized of static secret values), `apply.go` (`Apply`, the interactive per-finding applier: the decline memory, the shadowing skip, YAML-only config writes, the project trust-gate approval, the `AcceptAll` top-level accept-all) — the findings engine of `specs/onboarding/learn-mode/findings-and-apply.md`, wired by `learn`'s `run --learn` and `config learn`.
 
+### `autogrow/` — Mid-session memory auto-grow policy and supervisor
+
+- `ceiling.go` (`ResolveCeiling`/`CeilingSource`: the explicit `memory-autogrow.max` or the derived 50 %-above-applied ceiling, clamped by the boot maximum, and the 5 % growth step), `autogrow.go` (`Config`/`Start`/the one-in-flight resize loop, the host-reserve guard, the live-limit reread, and the post-session outcome) — the policy half of `specs/resources/memory-autogrow.md`, run beside the pressure watcher on the attach and serve-only paths.
+
 ### `channel/` — Learn-mode observation channel (terminating proxy, capture, store)
 
 - `observation.go` (`Destination`/`Attribution`/`Observation`, the value-free scrubbed capture and its recorder), `proxy.go` (the `elazarl/goproxy` terminating proxy: `Start`/`Handle.Stop`/`CAPEM`/`CAFile`, per-session CA, destination and header-name recording), `proxylog.go` (bounded, value-free warning log and session-correlated handshake failures), `upgrade_relay.go` (tracks the I/O of every upgraded `101` connection, forwards a client half-close, and joins its warnings during teardown), `session.go` (`StartObservation`/`Observer`, the in-memory network overlay), `store.go` (`Save`/`Load`/`Delete`/`Prune` under `<UserStateDir>/learn/`) — the destination/credential-attribution fact source of `specs/onboarding/learn-mode/observation-channel.md`; started by `learn.Begin` before the VM is prepared.
@@ -52,6 +56,10 @@ read_if: Working in internal/sandbox (VM lifecycle, image building, docker/msb c
 ### `guest/` — Guest account identity
 
 - `guest.go` — `DefaultUser` (`"dev"`) and `RootUser` (`"root"`), shared by `vm` and `detached`.
+
+### `hostenv/` — Host facts defaulted into the VM environment
+
+- `hostenv.go` — `Defaults`/`Resolve`/`HostSources`: the host time zone, a UTF-8 locale, and the git commit identity (omitted when the user provisions a git config), the values the launcher injects into a project VM (`specs/vm/host-environment-defaults.md`).
 
 ### `image/` — Runner image build, Dockerfile, fetch, inspect, tags
 
@@ -112,7 +120,7 @@ read_if: Working in internal/sandbox (VM lifecycle, image building, docker/msb c
 
 ### `prepare/` — Run preparation: stages resolve-identity through setup-sandbox
 
-- `prepare.go` — `PrepareSandbox`, the ordered `lifecycle.Stage` list of the prepare-owned stages with one `…Stage` step per stage (`resolveIdentityStage` is the single place that resolves the identity, adopts a legacy one and builds the state key), and the returned `Session`
+- `prepare.go` — `PrepareSandbox`, the ordered `lifecycle.Stage` list of the prepare-owned stages with one `…Stage` step per stage (`resolveIdentityStage` is the single place that resolves the identity, adopts a legacy one and builds the state key), and the returned `Session` (which exposes the sandbox resource surface: `Resizer`, `BootMaxMemoryMiB`, `OfferBootMaxMemoryMiB`)
 - `preview.go` — `PreviewSandbox`/`Preview`: the read-only `--dry-run` variant of the same stages
 - `upgrade.go`, `upgrade_state.go` — the resolve-version decision (`resolveBuildVersion`, the upgrade prompt, `ResolveAgentVersionForBuild` shared with `build`)
 - `reconfig.go` — the plan-reconfig decision: `readLiveProjectVM`, `resolveReconfigDecision`, `applyReconfigHomeAction`
@@ -140,6 +148,10 @@ read_if: Working in internal/sandbox (VM lifecycle, image building, docker/msb c
 
 - `config_files.go`, `config_slug.go`, `dependency_warning.go`, `reprovision.go` — materializes the agent config-merge subject and provisions the worktree's config files; `materialize.go` — host-target provisioning; `keep_login.go` — shared preservation of renewing logins for conditional home files.
 
+### `resize/` — Live resource change and convergence
+
+- `resize.go` — `ApplyLiveChange`: stages a `ModifyOptions` change with `NoRestart` and bounds the wait on the runtime's resize operations, counting a change applied only when every accepted operation converged; `IsStagingFailure` separates a pre-staging failure a caller may recover from. Shared by `vm.reconcileResourceConfig` and `autogrow`.
+
 ### `resourceproposal/` — Raise-limit proposal and persistence
 
 - `proposal.go`, `detect.go`, `disk.go` — offers to raise a memory/disk/workspace/tmp limit after a detected hit and persists an accepted raise to the owning config layer (`specs/resources/resource-limit-proposal.md`).
@@ -158,7 +170,7 @@ read_if: Working in internal/sandbox (VM lifecycle, image building, docker/msb c
 
 ### `session/` — Session run and reaper
 
-- `run.go`, `reaper.go`, `directory_load.go` (waits until the agent daemon has loaded the attach target), `host_opener.go`, `interrupt_guard.go` (holds back a Ctrl-C until a learn run's exit prompt), `pressure_watch.go`, `run_pressure.go`, `serve_only_handoff.go` (hands the terminal back from the CLI's serve-only stdin watcher before the post-serve prompts) — the run/shell session loop, the idle reaper, the host-opener channel wiring (`internal/opener`), and the post-attach resource-pressure probes
+- `run.go`, `reaper.go`, `directory_load.go` (waits until the agent daemon has loaded the attach target), `host_opener.go`, `interrupt_guard.go` (holds back a Ctrl-C until a learn run's exit prompt), `pressure_watch.go`, `run_pressure.go`, `serve_only_handoff.go` (hands the terminal back from the CLI's serve-only stdin watcher before the post-serve prompts) — the run/shell session loop, the idle reaper, the host-opener channel wiring (`internal/opener`), the post-attach resource-pressure probes, and the memory auto-grow supervisor started beside the pressure watcher on both the attach and serve-only paths (`specs/resources/memory-autogrow.md`)
 
 ### `state/` — State transactions, locking, and project state
 

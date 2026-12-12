@@ -120,7 +120,7 @@ This project defaults to **test-driven development**:
   — a permission-denial fixture must induce the failure through a package seam, never `chmod`. The suite must stay green
   under both. The `hermetic` CI job is required on a pull request and on a release tag (`release.needs`), so a red
   envelope refuses to publish; promotion to the default `make test` follows a measured runtime budget, not a date.
-  See `specs/testing/test-isolation.md`.
+  See `specs/testing/hermetic-envelope.md`.
 - `make deadcode` fails when production code cannot be reached from any `main` package — code only tests call. It
   analyses the default, `integration`, `msb`, and `integration msb` configurations and unions the findings, so a function
   only a tagged build reaches still fails. When unreachable code is deliberate (a test seam, an internal extension

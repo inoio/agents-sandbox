@@ -21,21 +21,23 @@ So `catalog.md` and `index/index.md` are the two files whose size is paid every 
 The catalog is a map, not a second copy of the docs.
 
 - **Description** — one line, present tense: *what the file is*. No changelog. Never write "Implemented on
-  `<branch>` (PR #N)", review-round narratives, or commit hashes here; those belong in git, not the map.
+  `<branch>` (PR #N)", review-round narratives, or commit hashes here; those belong in git, not the map. The
+  budget is 200 bytes.
 - **Read If** — completes the sentence "Read if ___": the tasks, code areas, and symptoms that should send an
   agent to this file. Lead with anchors that a real task would contain — package/file/type/function names,
   commands, config keys, flags, error strings — and with diagnostic phrasing ("diagnosing an empty
   `cfg.Volumes`", "notify does nothing on opencode2"). Do **not** restate the Description, and avoid the empty
   prefixes "Implementing or reviewing …" / "Reviewing or resuming …" — the field already says when to read.
+  The budget is 320 bytes: keep the strongest anchors and leave the per-symbol inventory to the document.
 - Keep entries to `Description` + `Read If`. Entries and their order are stable while the document set is; a reorganisation
   (merging, splitting, or regrouping docs) changes both, and the catalog is rewritten to match.
-- **Spec subsystems are one entry each.** A `specs/<subsystem>/` entry names the files it holds and aggregates their
-  distinct read triggers; the per-spec `read_if` lives in the file's frontmatter, so a reader lists the subsystem
-  directory and scans frontmatter for the exact contract. This keeps the auto-injected catalog small at the cost of one
-  extra lookup; do not expand a subsystem back into one entry per spec file. The Description names the files **with no
-  per-file gloss** (the gloss belongs to the file's own frontmatter), and the Read If keeps the strongest anchors per
-  concern rather than a per-file symbol dump — that dump re-expands the subsystem into per-file entries on the
-  auto-injected surface.
+- **Spec subsystems are one entry each.** A `specs/<subsystem>/` entry names the files it holds when they fit in the
+  byte budget, or summarizes the concerns when it holds many (the per-spec `read_if` lives in the file's frontmatter,
+  so a reader lists the subsystem directory and scans frontmatter for the exact contract). This keeps the
+  auto-injected catalog small at the cost of one extra lookup; do not expand a subsystem back into one entry per spec
+  file. The Description carries no per-file gloss (the gloss belongs to the file's own frontmatter), and the Read If
+  keeps the strongest anchors per concern rather than a per-file symbol dump — that dump re-expands the subsystem into
+  per-file entries on the auto-injected surface.
 
 ## Plans vs specs
 
@@ -69,6 +71,12 @@ The catalog is a map, not a second copy of the docs.
 `make brain-check` (`scripts/brain-check.sh`) enforces the structural rules above: a non-empty `description`/`read_if`
 on every index and spec, resolving relative links, catalog coverage of spec subsystems/guides/plans and existence of
 every catalogued path, no plan citation from a spec, no "Implementing…" Read If prefix, and no shared reference into
-the private partition. It runs in `make check`/`make verify` (and the fast loop selects it for a `.operator-shared/`
-change), so a dangling catalog entry fails the gate. It proves structural consistency, not accuracy: a stale-but-consistent
-document still passes, so the content rules stay a reading task.
+the private partition. It also enforces the **injected-surface budget**: `catalog.md` ≤ 22000 bytes,
+`index/index.md` ≤ 3000, `operator.md` ≤ 2400, and ≤ 200 / ≤ 320 bytes for each catalog Description / Read If. A
+structural check proves consistency, not accuracy, but the budget is a hard per-session cost, so it is paid on every
+session and subagent and belongs in the gate. `make brain-check-test` exercises each rule against fixtures.
+
+It runs in `make check`/`make verify` (and the fast loop selects it for a `.operator-shared/` change), so a dangling
+catalog entry or an over-budget injection fails the gate. `make check-docs` runs it with `docs-linkcheck` alone — the
+read-only loop for a brain- or docs-only change. The budget proves size, not content: a stale-but-consistent document
+still passes, so the content rules stay a reading task.

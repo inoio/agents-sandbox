@@ -54,8 +54,7 @@ escapes. A release-time sweep over the previous tag is optional — a cross-PR v
 ## Tool and invocation
 
 `gomutants` (`github.com/gomutants/gomutants`), pinned at the version in the `Makefile`. Chosen over `gremlins` (mature
-but needs `/cmd/gremlins` in the `go run` path, copies the whole module per run, no overlay, no `-race`) and the rest;
-see `guides/mutation-testing.md` for the full survey and evidence.
+but needs `/cmd/gremlins` in the `go run` path, copies the whole module per run, no overlay, no `-race`) and the rest.
 
 `make mutation` wraps `CGO_ENABLED=1 scripts/with-run-lock.sh go run github.com/gomutants/gomutants@$(GOMUTANTS_VERSION)`.
 The shared per-checkout run lock (see [run-lock](../testing/run-lock.md)) keeps a sweep from overlapping an msb suite

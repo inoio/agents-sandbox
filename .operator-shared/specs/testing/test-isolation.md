@@ -1,6 +1,6 @@
 ---
-description: Contract for keeping tests off real host state - where test doubles and fail-fast installers live (the `<pkg>/<name>test` test-support subpackages), the fail-fast seam mocks installed by every test package's TestMain, the external-TestMain rule, the file-scope vs declaration-scope `//deadcode:ignore` policy, the host-home redirect in WithMockConfigPaths, the seam import-chain exceptions, the parent-owned TMPDIR for helper subprocesses that call os.Exit, the msb-tagged isolated runtime home, its version-checked runtime pair and its stop-then-remove sandbox teardown, the rule that seam overrides must be restored so the suite stays idempotent under -count>1, the trap that a dependency memoizing an environment variable (docker/cli `config.Dir()`) is not isolated by t.Setenv, the absolute-write-root invariant that guards every state/config write funnel at the consumer so an unresolved root cannot write relative to the process CWD, the hermetic envelope (`make test-scrubbed`/`test-hermetic`) with its uid-0 strict tier, the host-figure seam (`internal/hostfigures`) shared by `vm`/`prepare`/`session`, and the `--sentinel` pass that pins the host RAM/CPU/available-memory figures to non-host sentinels.
-read_if: Adding a test package, a test double, or a TestMain; deciding where a test double or fail-fast installer lives; debugging a test that reads or writes real host state (config, home, docker, msb, doctor), an msb-tagged test that leaks a sandbox/VM, an msb-tagged test that behaves as if an older microsandbox runtime ran or fails only on a reused `AGENTS_SANDBOX_MSB_TEST_HOME` home after an SDK bump, a re-exec helper that leaves `TestMainHelperProcess*` directories in `TMPDIR`, a test that passes at -count=1 but fails under -count>1, or a state/config/lock write that must reject a path that did not resolve to an absolute root; the hermetic envelope targets (`make test-scrubbed`/`test-hermetic`) or a failure only the scrubbed/uid-0 run sees; when a test's DOCKER_CONFIG/HOME no longer reaches docker/cli's config loading; or when a test depends on the host's RAM or CPU count, or a host-figure read (`--sentinel`) must be pinned or seamed.
+description: Contract for keeping tests off real host state - where test doubles and fail-fast installers live (the `<pkg>/<name>test` test-support subpackages), the fail-fast seam mocks installed by every test package's TestMain, the external-TestMain rule, the file-scope vs declaration-scope `//deadcode:ignore` policy, the host-home redirect in WithMockConfigPaths, the seam import-chain exceptions, the parent-owned TMPDIR for helper subprocesses that call os.Exit, the msb-tagged isolated runtime home, its version-checked runtime pair and its stop-then-remove sandbox teardown, the rule that seam overrides must be restored so the suite stays idempotent under -count>1, the trap that a dependency memoizing an environment variable (docker/cli `config.Dir()`) is not isolated by t.Setenv, the absolute-write-root invariant that guards every state/config write funnel at the consumer so an unresolved root cannot write relative to the process CWD, the host-figure seam (`internal/hostfigures`) shared by `vm`/`prepare`/`session`, and the `--sentinel` pass that pins the host RAM/CPU/available-memory figures to non-host sentinels.
+read_if: Adding a test package, a test double, or a TestMain; deciding where a test double or fail-fast installer lives; debugging a test that reads or writes real host state (config, home, docker, msb, doctor), an msb-tagged test that leaks a sandbox/VM, one that behaves as if an older microsandbox runtime ran or fails only on a reused `AGENTS_SANDBOX_MSB_TEST_HOME` home after an SDK bump, a re-exec helper that leaves `TestMainHelperProcess*` directories in `TMPDIR`, a test that passes at -count=1 but fails under -count>1, or a state/config/lock write that must reject a path that did not resolve to an absolute root; the host-figure sentinel pass; when a test's DOCKER_CONFIG/HOME no longer reaches docker/cli's config loading; or when a test depends on the host's RAM or CPU count, or a host-figure read (`--sentinel`) must be pinned or seamed.
 ---
 
 # Test isolation
@@ -114,7 +114,7 @@ through a seam and gets a fake-based unit test; the real round trip, if wanted, 
 (`make test-msb`), which keeps the embedded library.
 
 This is also why the unit and integration suites build with `-tags microsandbox_ffi_path` (see
-`guides/test-runtime-cost.md`): the tag drops the SDK's ~36 MB embedded library from every test binary, and
+`guides/test-and-check-performance.md`): the tag drops the SDK's ~36 MB embedded library from every test binary, and
 because the tests reach the SDK only through seams, no `MICROSANDBOX_FFI_PATH` is needed.
 
 An `msb`-tagged test keeps the embedded library **and** provisions its own runtime home. `internal/sandbox/msb`'s
@@ -186,7 +186,7 @@ never be reached by a later invocation. Three rules keep the msb-tagged tests fr
   exits the process without returning from `m.Run()`, so the sweep never runs and the idle-timeout backstop is what
   stops that VM. A failed sweep is reported and the home is kept, so the surviving sandbox stays reachable for manual
   cleanup instead of vanishing with the home. The sweep is a no-op when no test resolved the runtime, so
-  `compile-all`'s `-run=^$` stays inert — the same guard `specs/testing/harness-smoke-tests.md` gives its temp root.
+  `compile-all`'s `-run=^$` stays inert — the same guard `specs/testing/msb/harness-smoke-tests.md` gives its temp root.
 - **Backstop with an idle timeout.** A sandbox a test creates also starts with `WithIdleTimeout`, so if the test
   binary is hard-killed — where neither `Destroy` nor the sweep can run — the runtime still stops the idle VM instead
   of leaving it up forever. The timer fires on *exec* silence (a sleeping job or a `Job.Inspect` poll does not reset
@@ -219,23 +219,7 @@ pinning the CWD themselves, and it closes the incident below.
 
 ## Hermetic envelope
 
-`scripts/hermetic-envelope.sh` runs the default suite decoupled from the execution environment, as two make targets:
-`make test-scrubbed` (a module copy outside any git checkout, run under `env -i` with an explicit variable allowlist
-and a pre-warmed module cache, with `-count=1` so Go's test cache is not consulted) and `make test-hermetic` (adds a
-loopback-only network namespace via `--netns`, isolating name resolution and sockets). The suite must stay green under
-both.
-
-The cadence is a required PR check and the release gate: the `hermetic` CI job runs `make test-hermetic`, it is in the
-`protect main` ruleset, and on a release tag `release.needs` names it, so a red envelope refuses to publish. The
-measured runtime is about three minutes. The envelope becomes the default `make test` only once it stops being the local
-loop's bottleneck (see `guides/test-runtime-cost.md`); until then the strict run stays the PR and release gate. The hosted runner restricts unprivileged user namespaces
-(`kernel.apparmor_restrict_unprivileged_userns`), so the job lifts the restriction and warms the module cache before the
-offline, namespaced run (`specs/ci/ci-pipeline.md`).
-
-The `--netns` tier runs as uid 0 (`unshare --net --map-root-user`), so a test must not depend on the effective uid: a
-permission-denial fixture induces the read/write failure through a package seam, never `chmod`. The fixtures the tier
-surfaced now do this and it is green; the other permission-denial fixtures still `chmod` and skip under root
-(`requireNonRoot` or an `os.Geteuid() == 0` guard), so the strict tier does not exercise their error branches.
+The envelope has its own contract: [hermetic-envelope.md](hermetic-envelope.md) — its targets, cadence, and uid-0 strict tier.
 
 ## Ambient-environment gate
 
@@ -445,7 +429,7 @@ This is also a production-behaviour change: with `$HOME` unset and the relevant 
 `configpaths.xdgBaseDir` degrades to a relative path. Writes targeting that unresolved root now fail at the write
 funnel instead of landing relative to the CWD. An absolute XDG value still supplies a valid root.
 
-## Audit status (2026-11-06)
+## Remaining ambient paths
 
 A full sweep of `internal/**` and `cmd/**` found the seam model holding: no production path outside the documented
 `configpaths` exceptions (`mounts` `~/` sources, `docker`'s `~/.docker`) reads or writes host config/home state, and no
@@ -478,8 +462,7 @@ seam family is reached without its injectable factory. The remaining ambient pat
   outside the default coverage profile, so the test-support file `testgit.go` is excluded from the Codecov gate
   (`.codecov.yml`); its pure `GitIsolationEnvironment` is unit-tested in `testgit_test.go`.
 
-A 2026-11-06 re-sweep of `internal/**` and `cmd/**` confirmed the model and closed the ambient-OS half with the
-gate above. Every sanctioned use now carries a `//testenv:allow <reason>` marker. Three residuals remain:
+Every sanctioned use carries a `//testenv:allow <reason>` marker. Three residuals remain:
 
 - **Indirect host reads.** The gate catches a test's *direct* host-probe call, but a production function with no
   seam can still reach the host through a test's call path, which a scan of test sources cannot see.
