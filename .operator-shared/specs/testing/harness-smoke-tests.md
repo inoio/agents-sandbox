@@ -422,10 +422,13 @@ otherwise oversubscribe the host's KVM and memory invisibly.
   provider so a CLI reaches its REPL; it is not a usable credential and sends nothing off the VM.
 - Replacing the mocked `internal/sandbox/vm` tests.
 - Agent version resolution, the upgrade prompt, or the image build.
-- Running on every PR. The suite needs KVM, docker, and network, so it stays off the merge path; a nightly (and manually
-  dispatched) GitHub-hosted job runs it as a best-effort acceptance tier (`.github/workflows/msb.yml`, `make
-  test-msb`). GitHub-hosted x64 Linux runners expose `/dev/kvm` only through unsupported nested virtualization, and
-  the arm64 and macOS fleets expose none, so the job is never a required check.
+- Running on every PR. The suite needs KVM, docker, and network, so it stays off the merge path. A nightly (and
+  manually dispatched) GitHub-hosted job runs it as a best-effort acceptance tier (`.github/workflows/msb.yml`, `make
+  test-msb`), and `.github/workflows/msb-pr.yml` runs it on a PR whose `harness` classification says the change can
+  affect a harness start. That PR run is a required check on those paths once its `merge_group` declaration is on `main` (the
+  ruleset entry follows that merge), but the suite job skips a merge group, so the queue neither runs nor waits for
+  it. GitHub-hosted x64 Linux runners expose `/dev/kvm` only through unsupported nested
+  virtualization, and the arm64 and macOS fleets expose none.
 
 ## Risks and open items
 

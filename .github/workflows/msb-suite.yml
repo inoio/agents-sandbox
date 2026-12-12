@@ -2,7 +2,7 @@ name: msb suite
 
 # The body of the KVM-only `msb` suites, shared by the two callers that give it
 # different trust: `msb.yml` (the nightly/dispatch acceptance tier, which may
-# export the suite's BuildKit cache) and `msb-pr.yml` (the advisory pull-request
+# export the suite's BuildKit cache) and `msb-pr.yml` (the path-scoped pull-request
 # signal, which may only read it). Keeping the steps here means the two tiers
 # cannot drift, and keeping the permissions in the callers means the PR caller
 # never holds a write token.

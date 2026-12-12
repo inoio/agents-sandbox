@@ -1,6 +1,6 @@
 ---
-description: Contract for the darwin cross-build's zig prerequisite — beyond zig on PATH, the macOS linker stubs (.github/stubs/*.tbd) must be baked into <zig-root>/lib/libc/darwin; the three consumers (CI release job, dev VM image, make bootstrap); make bootstrap's classify-then-act guarantee (managed vs outside zig, on-disk idempotency, warnings); the symlink-following ZIG_ROOT resolution; and the accepted duplication between .github/stubs and the dev Dockerfile's inline printf (relocating it into the build context does not help).
-read_if: Changing the macOS/darwin cross-compile path, make bootstrap or its zig classification, the release job's stub step, .github/stubs/*.tbd, the dev VM Dockerfile's stub step, or the Makefile's ZIG_ROOT/ZIG_MANAGED_ROOT resolution; or diagnosing a darwin cross-build that cannot find CoreFoundation, Security, or resolv.
+description: Contract for the darwin cross-build's zig prerequisite — beyond zig on PATH, the macOS linker stubs (.github/stubs/*.tbd) must be baked into <zig-root>/lib/libc/darwin; the four consumers (CI release job, CI lint build, dev VM image, make bootstrap); make bootstrap's classify-then-act guarantee (managed vs outside zig, on-disk idempotency, warnings); the symlink-following ZIG_ROOT resolution; and the accepted duplication between .github/stubs and the dev Dockerfile's inline printf (relocating it into the build context does not help).
+read_if: Changing the macOS/darwin cross-compile path, make bootstrap or its zig classification, the release or lint job's stub step, .github/stubs/*.tbd, the dev VM Dockerfile's stub step, or the Makefile's ZIG_ROOT/ZIG_MANAGED_ROOT resolution; or diagnosing a darwin cross-build that cannot find CoreFoundation, Security, or resolv.
 ---
 
 # Darwin cross-compile prerequisites
@@ -34,11 +34,14 @@ binary to `<prefix>/bin/zig` with libs under `<prefix>/lib/zig/`) therefore does
 under the wrong directory. The probe errs toward reporting "no stubs found" rather than toward claiming compliance, and
 its message says what it looked for, not that the zig is broken.
 
-## The three consumers
+## The four consumers
 
 - `.github/workflows/ci.yml` (release job) — copies `.github/stubs/*.tbd` into
   `$(dirname "$(command -v zig)")/lib/libc/darwin` before building. Release binaries are cross-built on `ubuntu-latest`;
   no macOS runner is involved.
+- `.github/workflows/ci.yml` (lint job) — installs the same pinned zig and bakes the same stubs, then runs
+  `make build-darwin-check`, so a darwin-only compile or link break fails the pull request instead of surfacing on a
+  release tag. The install and stub steps are duplicated from the release job; keep them in sync.
 - `.agents-sandbox/Dockerfile` (dev VM image) — bakes the same three stubs. The bytes are inlined with `printf` because
   the image build context is synthetic, so `.github/stubs` is not in it (see `specs/runner-image/image-composition.md`).
 - `make bootstrap` — the host route. It ensures the zig it manages *and* the stubs in one classify-then-act step (below).
