@@ -154,10 +154,14 @@ live VMs.
 A reused home is version-aware. On the first `EnsureIsolatedRuntime` of a run the helper resolves the home's runtime
 pair, reads `<home>/bin/msb --version`, and compares it with the SDK pin (`msbSdk.SDKVersion()`, the value
 `msb.PinnedRuntimeVersion()` reports). A complete pair from another version is replaced by the SDK installer under
-`Force` — no pre-delete, so the installer's atomic backup-and-rename owns the swap — and an incomplete pair's stray
-files under `<home>/bin` and `<home>/lib/libkrunfw*` are removed first, because the installer refuses a partial pair.
-A pair resolved outside the home (a `paths.msb` or `MSB_CONFIG_PATH` override) is refused rather than repaired: a
-reinstall cannot change what resolution prefers, and deleting the resolved path could destroy a developer's runtime.
+`Force` — no pre-delete, so the installer's atomic backup-and-rename owns the swap. An incomplete pair's stray
+files under `<home>/bin` and `<home>/lib/libkrunfw*` are removed first, because the installer refuses a partial pair;
+the removal happens only when the home holds exactly one of the platform-specific pair files and the resolver's error
+names the home's paths, so a configured override's error never authorises deleting a home remnant, and a `bin/` or
+`lib/` that is not a real directory (a symlink out of the home) is refused. A pair resolved outside the home (a
+`paths.msb` or `MSB_CONFIG_PATH` override) is refused rather than repaired: a reinstall cannot change what resolution
+prefers, and deleting the resolved path could destroy a developer's runtime. The post-install check reads the pair
+ordinary resolution selects, not only the installer's return value.
 The installed binary, not a version marker, is authoritative. The per-SDK-version FFI cache under
 `<home>/lib/v<version>/`, the runtime database, and the image cache are untouched; the database is forward-only, so
 replacing the pair does not make a home last used by a newer runtime readable by an older one. A repair is announced

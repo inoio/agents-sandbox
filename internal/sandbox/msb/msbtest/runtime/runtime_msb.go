@@ -11,6 +11,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	goruntime "runtime"
 	"strings"
 	"sync"
 	"testing"
@@ -98,27 +99,7 @@ func acquireReuseLock(dir string) (func(), error) {
 func InstallIsolatedRuntimeHome() func() {
 	configpathstest.UseMSBHomeFromEnv()
 	if dir := os.Getenv(reuseRuntimeHomeEnv); dir != "" {
-		reuseHome, err := filepath.Abs(dir)
-		if err != nil {
-			panic(fmt.Sprintf("resolve reused microsandbox home %s: %v", dir, err))
-		}
-		if filepath.Base(reuseHome) != msbHomeDirName {
-			panic(fmt.Sprintf(
-				"reused microsandbox home %s must be named %q so configpaths.MSBHome() follows MSB_HOME",
-				reuseHome, msbHomeDirName,
-			))
-		}
-		//nolint:gosec // G703: the reusable home path is a local-iteration env var the developer sets
-		if mkdirErr := os.MkdirAll(reuseHome, 0o750); mkdirErr != nil {
-			panic(fmt.Sprintf("create reused microsandbox home %s: %v", reuseHome, mkdirErr))
-		}
-		release, err := acquireReuseLock(reuseHome)
-		if err != nil {
-			panic(fmt.Sprintf("lock reused microsandbox home %s: %v", reuseHome, err))
-		}
-		setMSBHome(reuseHome)
-		isolatedRuntimeHome = reuseHome
-		return release
+		return installReusedRuntimeHome(dir)
 	}
 	base, err := os.MkdirTemp("", "agents-sandbox-msb-test-")
 	if err != nil {
@@ -131,6 +112,43 @@ func InstallIsolatedRuntimeHome() func() {
 	setMSBHome(home)
 	isolatedRuntimeHome = home
 	return func() { _ = os.RemoveAll(base) }
+}
+
+// installReusedRuntimeHome keeps an existing home and locks it for the run. It
+// locks and names the canonical directory, so two aliases of one home share a
+// single lock instead of converging it concurrently.
+func installReusedRuntimeHome(dir string) func() {
+	reuseHome, err := filepath.Abs(dir)
+	if err != nil {
+		panic(fmt.Sprintf("resolve reused microsandbox home %s: %v", dir, err))
+	}
+	if filepath.Base(reuseHome) != msbHomeDirName {
+		panic(fmt.Sprintf(
+			"reused microsandbox home %s must be named %q so configpaths.MSBHome() follows MSB_HOME",
+			reuseHome, msbHomeDirName,
+		))
+	}
+	//nolint:gosec // G703: the reusable home path is a local-iteration env var the developer sets
+	if mkdirErr := os.MkdirAll(reuseHome, 0o750); mkdirErr != nil {
+		panic(fmt.Sprintf("create reused microsandbox home %s: %v", reuseHome, mkdirErr))
+	}
+	canonicalHome, err := filepath.EvalSymlinks(reuseHome)
+	if err != nil {
+		panic(fmt.Sprintf("canonicalize reused microsandbox home %s: %v", reuseHome, err))
+	}
+	if filepath.Base(canonicalHome) != msbHomeDirName {
+		panic(fmt.Sprintf(
+			"reused microsandbox home %s resolves to %s, which must be named %q",
+			reuseHome, canonicalHome, msbHomeDirName,
+		))
+	}
+	release, err := acquireReuseLock(canonicalHome)
+	if err != nil {
+		panic(fmt.Sprintf("lock reused microsandbox home %s: %v", canonicalHome, err))
+	}
+	setMSBHome(canonicalHome)
+	isolatedRuntimeHome = canonicalHome
+	return release
 }
 
 // setMSBHome points the SDK at home and selects the file-backed host secret
@@ -301,7 +319,11 @@ var probeRuntimeVersion = probeMSBVersion
 func probeMSBVersion(ctx context.Context, path string) (string, error) {
 	probeContext, cancel := context.WithTimeout(ctx, runtimeProbeTimeout)
 	defer cancel()
-	output, err := exec.CommandContext(probeContext, path, "--version").Output()
+	command := exec.CommandContext(probeContext, path, "--version")
+	// A child that leaves stdout open can otherwise hold Output() past the
+	// deadline; WaitDelay closes it shortly after cancellation.
+	command.WaitDelay = 2 * time.Second
+	output, err := command.Output()
 	if err != nil {
 		return "", fmt.Errorf("run %s --version: %w", path, err)
 	}
@@ -417,7 +439,7 @@ func observeResolvedPair(
 	resolved msbSdk.ResolvedRuntime,
 	requiredVersion string,
 ) (runtimeObservation, error) {
-	if !runtimePairIsHomeOwned(resolved) {
+	if !runtimePairIsHomeOwned(home, resolved) {
 		return runtimeObservation{}, fmt.Errorf(
 			"microsandbox runtime in %s resolves to %s (%s), not the isolated home; unset MSB_CONFIG_PATH or remove paths.msb from %s",
 			home,
@@ -442,14 +464,15 @@ func observeResolvedPair(
 }
 
 // observeIncompletePair clears a partial pair only when the home itself holds
-// it. Resolution reports the same error for a configured override with no home
-// pair, which a home repair cannot fix.
+// it and the resolver's error names the home's paths. Resolution reports the
+// same error for a configured override, which a home repair cannot fix and
+// whose stray home files must survive.
 func observeIncompletePair(home string, resolveErr error) (runtimeObservation, error) {
-	partial, err := homeRuntimePairIsPartial(home)
+	state, err := homeRuntimePairState(home)
 	if err != nil {
 		return runtimeObservation{}, err
 	}
-	if !partial {
+	if state != runtimePairPartial || !incompleteErrorNamesHome(home, resolveErr) {
 		return runtimeObservation{}, fmt.Errorf("resolve msb runtime in %s: %w", home, resolveErr)
 	}
 	if err := removeHomeRuntimePair(home); err != nil {
@@ -458,17 +481,83 @@ func observeIncompletePair(home string, resolveErr error) (runtimeObservation, e
 	return runtimeObservation{observed: "incomplete pair", announce: true}, nil
 }
 
+// runtimePairState is how much of the platform-specific runtime pair a home
+// holds.
+type runtimePairState int
+
+const (
+	runtimePairAbsent runtimePairState = iota
+	runtimePairPartial
+	runtimePairComplete
+)
+
+// homeRuntimePairPaths is the pair the SDK installs into home. The firmware
+// name is platform-specific and version-pinned, so a different patch release is
+// not a complete pair.
+func homeRuntimePairPaths(home string) (string, string) {
+	switch goruntime.GOOS {
+	case "darwin":
+		return filepath.Join(home, "bin", "msb"), filepath.Join(home, "lib", "libkrunfw.5.dylib")
+	case "windows":
+		return filepath.Join(home, "bin", "msb.exe"), filepath.Join(home, "lib", "libkrunfw.dll")
+	default:
+		return filepath.Join(home, "bin", "msb"), filepath.Join(home, "lib", "libkrunfw.so.5.6.1")
+	}
+}
+
+// homeRuntimePairState reports whether the home holds both, one, or neither of
+// the exact pair files.
+func homeRuntimePairState(home string) (runtimePairState, error) {
+	msbPath, libraryPath := homeRuntimePairPaths(home)
+	msbPresent, err := regularFilePresent(msbPath)
+	if err != nil {
+		return runtimePairAbsent, err
+	}
+	libraryPresent, err := regularFilePresent(libraryPath)
+	if err != nil {
+		return runtimePairAbsent, err
+	}
+	switch {
+	case msbPresent && libraryPresent:
+		return runtimePairComplete, nil
+	case msbPresent || libraryPresent:
+		return runtimePairPartial, nil
+	default:
+		return runtimePairAbsent, nil
+	}
+}
+
+// regularFilePresent reports whether path is an existing regular file.
+func regularFilePresent(path string) (bool, error) {
+	info, err := os.Stat(path)
+	if err == nil {
+		return info.Mode().IsRegular(), nil
+	}
+	if os.IsNotExist(err) {
+		return false, nil
+	}
+	return false, fmt.Errorf("stat %s: %w", path, err)
+}
+
+// incompleteErrorNamesHome reports whether the resolver's incomplete-pair error
+// names one of the home's pair paths, so a configured override's error is not
+// mistaken for the home's own.
+func incompleteErrorNamesHome(home string, resolveErr error) bool {
+	msbPath, libraryPath := homeRuntimePairPaths(home)
+	message := resolveErr.Error()
+	return strings.Contains(message, msbPath) || strings.Contains(message, libraryPath)
+}
+
 // installPinnedRuntime installs requiredVersion into home and verifies the
 // installed pair reports it.
 func installPinnedRuntime(ctx context.Context, home, requiredVersion string) (string, error) {
 	installContext, cancel := context.WithTimeout(ctx, runtimeInstallTimeout)
 	defer cancel()
-	installed, err := installRuntime(
+	if _, err := installRuntime(
 		installContext,
 		msbSdk.RuntimeConfig{Home: home},
 		msbSdk.InstallOptions{Force: true},
-	)
-	if err != nil {
+	); err != nil {
 		return "", fmt.Errorf(
 			"install msb runtime %s in %s within %s: %w",
 			requiredVersion,
@@ -477,7 +566,22 @@ func installPinnedRuntime(ctx context.Context, home, requiredVersion string) (st
 			err,
 		)
 	}
-	installedVersion, err := probeRuntimeVersion(installContext, installed.MSBPath)
+	// Verify what ordinary SDK resolution selects, not only what the installer
+	// returned: an override that still wins would leave the tests on it.
+	resolved, err := resolveRuntime(msbSdk.RuntimeConfig{Home: home})
+	if err != nil {
+		return "", fmt.Errorf("resolve msb runtime in %s after installing: %w", home, err)
+	}
+	if !runtimePairIsHomeOwned(home, resolved) {
+		return "", fmt.Errorf(
+			"microsandbox runtime in %s resolves to %s (%s) after installing %s, not the isolated home",
+			home,
+			resolved.MSBPath,
+			resolved.Origin,
+			requiredVersion,
+		)
+	}
+	installedVersion, err := probeRuntimeVersion(installContext, resolved.MSBPath)
 	if err != nil {
 		return "", fmt.Errorf("read version of msb runtime installed in %s: %w", home, err)
 	}
@@ -491,46 +595,24 @@ func installPinnedRuntime(ctx context.Context, home, requiredVersion string) (st
 	return installedVersion, nil
 }
 
-// runtimePairIsHomeOwned reports whether resolution selected the home's own
-// pair rather than an override outside it.
-func runtimePairIsHomeOwned(resolved msbSdk.ResolvedRuntime) bool {
-	return resolved.Origin == msbSdk.RuntimeOriginHome || resolved.Origin == msbSdk.RuntimeOriginInstalled
+// runtimePairIsHomeOwned reports whether resolution selected files inside the
+// home. The origin alone is not enough: an alias or an unusual config could
+// report a home origin while naming a pair elsewhere.
+func runtimePairIsHomeOwned(home string, resolved msbSdk.ResolvedRuntime) bool {
+	if resolved.Origin != msbSdk.RuntimeOriginHome && resolved.Origin != msbSdk.RuntimeOriginInstalled {
+		return false
+	}
+	return pathWithin(home, resolved.MSBPath) && pathWithin(home, resolved.LibkrunfwPath)
 }
 
-// homeRuntimePairIsPartial reports whether the home itself holds half a runtime
-// pair. Resolution can report ErrRuntimeIncomplete for a configured override
-// with no home pair at all, which must not trigger a home repair.
-func homeRuntimePairIsPartial(home string) (bool, error) {
-	binaryPresent, err := directoryContains(filepath.Join(home, "bin"), func(string) bool { return true })
+// pathWithin reports whether path is the home or lies under it.
+func pathWithin(home, path string) bool {
+	relative, err := filepath.Rel(home, path)
 	if err != nil {
-		return false, err
+		return false
 	}
-	libraryPresent, err := directoryContains(
-		filepath.Join(home, "lib"),
-		func(name string) bool { return strings.HasPrefix(name, "libkrunfw") },
-	)
-	if err != nil {
-		return false, err
-	}
-	return binaryPresent != libraryPresent, nil
-}
-
-// directoryContains reports whether dir holds an entry matching keep. A missing
-// dir holds nothing.
-func directoryContains(dir string, keep func(name string) bool) (bool, error) {
-	entries, err := os.ReadDir(dir)
-	if err != nil {
-		if os.IsNotExist(err) {
-			return false, nil
-		}
-		return false, fmt.Errorf("read %s: %w", dir, err)
-	}
-	for _, entry := range entries {
-		if keep(entry.Name()) {
-			return true, nil
-		}
-	}
-	return false, nil
+	return relative != ".." && !strings.HasPrefix(relative, ".."+string(filepath.Separator)) &&
+		!filepath.IsAbs(relative)
 }
 
 // removeHomeRuntimePair deletes the home's runtime pair - every entry in bin/
@@ -538,28 +620,52 @@ func directoryContains(dir string, keep func(name string) bool) (bool, error) {
 // and the runtime database alone. It is used only when resolution reports a
 // partial pair, which the SDK installer refuses to replace.
 func removeHomeRuntimePair(home string) error {
-	binEntries, err := os.ReadDir(filepath.Join(home, "bin"))
-	if err != nil && !os.IsNotExist(err) {
-		return fmt.Errorf("read %s: %w", filepath.Join(home, "bin"), err)
-	}
-	for _, entry := range binEntries {
-		if removeErr := os.Remove(
-			filepath.Join(home, "bin", entry.Name()),
-		); removeErr != nil &&
-			!os.IsNotExist(removeErr) {
-			return fmt.Errorf("remove %s: %w", filepath.Join(home, "bin", entry.Name()), removeErr)
+	for _, name := range []string{"bin", "lib"} {
+		if err := refuseSymlinkedDirectory(filepath.Join(home, name)); err != nil {
+			return err
 		}
 	}
-	libEntries, err := os.ReadDir(filepath.Join(home, "lib"))
-	if err != nil && !os.IsNotExist(err) {
-		return fmt.Errorf("read %s: %w", filepath.Join(home, "lib"), err)
+	if err := removeEntriesExcept(filepath.Join(home, "bin"), func(string) bool { return true }); err != nil {
+		return err
 	}
-	for _, entry := range libEntries {
-		if !strings.HasPrefix(entry.Name(), "libkrunfw") {
+	return removeEntriesExcept(
+		filepath.Join(home, "lib"),
+		func(name string) bool { return strings.HasPrefix(name, "libkrunfw") },
+	)
+}
+
+// refuseSymlinkedDirectory rejects a pair directory that is not a real
+// directory. Following it would delete entries outside the home.
+func refuseSymlinkedDirectory(dir string) error {
+	info, err := os.Lstat(dir)
+	if os.IsNotExist(err) {
+		return nil
+	}
+	if err != nil {
+		return fmt.Errorf("inspect %s: %w", dir, err)
+	}
+	if !info.IsDir() {
+		return fmt.Errorf("%s is not a directory; refusing to remove through it", dir)
+	}
+	return nil
+}
+
+// removeEntriesExcept removes the entries of dir that keep selects, tolerating
+// a missing dir.
+func removeEntriesExcept(dir string, keep func(name string) bool) error {
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		if os.IsNotExist(err) {
+			return nil
+		}
+		return fmt.Errorf("read %s: %w", dir, err)
+	}
+	for _, entry := range entries {
+		if !keep(entry.Name()) {
 			continue
 		}
-		if err := os.Remove(filepath.Join(home, "lib", entry.Name())); err != nil && !os.IsNotExist(err) {
-			return fmt.Errorf("remove %s: %w", filepath.Join(home, "lib", entry.Name()), err)
+		if err := os.Remove(filepath.Join(dir, entry.Name())); err != nil && !os.IsNotExist(err) {
+			return fmt.Errorf("remove %s: %w", filepath.Join(dir, entry.Name()), err)
 		}
 	}
 	return nil
