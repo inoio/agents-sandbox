@@ -344,8 +344,8 @@ one-per-checkout with several attachable clients and the last-detach path runs w
 **Ownership is a flock, not the record.** `CaptureBaseline` takes `learn-owner.lock` in the key's lock dir (under the
 never-deleted `locks/` tree, so removing the key's state cannot unlink a held lock) before it records the session, and
 holds it until the run closes, after the after-run. The kernel drops it however the launcher ends, so a record beside a
-free lock is proof its owner is gone. Every actor on the record holds the lock while it acts on it: `config learn`
-claims it before reading the record and holds it for the whole review; the start-of-run question reads the session
+free lock is proof its owner is gone. Every actor on the record holds the lock while it acts on it: after selecting an agent,
+`config learn` claims it before reading the record for review and holds it for the whole review; the start-of-run question reads the session
 under it but asks without it, and its discard re-claims it and discards only the session it inspected. A learning run
 waits briefly for the lock, so a brief holder does not refuse it, and is otherwise refused the session
 (`ErrSessionOwned`): it takes no baseline, reviews nothing at its after-run, and neither records over nor clears the
@@ -364,7 +364,7 @@ observation (it lives only in that process) unless the run was cancelled cleanly
 covers the agent's home. Before the next full `run` of the same checkout and agent (learn mode enabled, not a preview or
 serve-only run), the launcher asks whether to continue learning (default), not now, or discard it; without a terminal it
 prints the two pick-up commands instead (`agents-sandbox --agent <agent> --learn`, and
-`AGENTS_SANDBOX_AGENT=<agent> agents-sandbox config learn` until #1122). Continuing turns the run into a learning run
+`agents-sandbox config learn --agent <agent>`). Continuing turns the run into a learning run
 that keeps the session's start and baseline, so its after-run covers the home changes of both runs; an explicit
 `--learn` continues without asking. Only a session whose observation was lost is continued: one saved for review is left
 to `config learn`, and a learning run whose baseline replaces it warns then, under the owner lock, so a session another
@@ -372,7 +372,8 @@ launcher saved after the question is covered too. Everything is per `(checkout, 
 agent is never offered to another, whose home and baseline differ. The offer looks under the checkout slug only: whether a
 legacy slug's state is the checkout's to adopt is decided in prepare, so a pre-migration session is offered on the run
 after its adoption.
-`config learn` on a session whose observation was lost says so and names the `--learn` run that learns the network again.
+`config learn` on a session whose observation was never saved, or whose capture has since been swept, says so and names
+the `--learn` run that learns the network again; the review then covers the home only.
 This is not a configurable dialog under `dialog-answers.md`: it appears only after a launcher ended mid-session, and
 "discard" ends it.
 
@@ -388,8 +389,16 @@ SIGTERM is not held back.
 The record lives in the per-`(checkout, agent)` home state, holding the session's start time, the home volume it was
 taken against, the capture's path, and the baseline manifest — paths and a digest, never a value (invariant 3). The
 capture path identifies one session even when multiple sessions start in the same Unix second. The after-run is owned by
-the process that started the session, so it runs before the record is cleared and the capture deleted; `config learn`,
-which resolves the same record for the current checkout and agent, is the replay for a process that is gone.
+the process that started the session, so it runs before the record is cleared and the capture deleted.
+`config learn --agent` selects that agent's record for the current checkout. Without the flag, discovery counts every
+agent with a recorded session and replays the sole one, or requires an explicit choice if several agents have one; the
+configured agent is the fallback only when no session is pending, so a sole pending session for another agent is
+reviewed without `--agent`. The review then claims the owner lock and reports a session whose owner still runs instead
+of consuming it. A finding whose write failed is not consumed: the record and its capture stay so the review can be
+retried, and a retry reanalyses the session — it may prompt again, be declined, or fail again, and the earlier partial
+writes are not rolled back. A review on a non-interactive terminal analyses nothing: a session whose home volume was
+recreated is still reported and discarded, and a still-reviewable session is kept with its capture, the command naming
+the `config learn --agent` command that replays it interactively.
 
 ## `config harden`
 

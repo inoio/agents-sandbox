@@ -578,6 +578,26 @@ List the resolved home-file mappings from the config `home:` key (VM target path
 agents-sandbox config home
 ```
 
+#### config learn
+
+Review a saved learning session for this checkout.
+
+```console
+agents-sandbox config learn
+agents-sandbox config learn --agent claude-code
+```
+
+Use `--agent` to review only that agent's session. Without the flag, the command opens the only pending session. If
+several agents have pending sessions, it lists them and asks you to choose with `--agent`. A pending session for another
+agent is reviewed even when a default agent is configured, so pass `--agent` to pin one. If there is no session, the
+command names the selected or configured agent (`opencode2` by default). A session whose launcher still runs is left to
+that launcher. Without a terminal the command saves nothing; for a reviewable session it tells you the interactive
+command that reviews it instead. A session whose home volume was recreated since it ran is always reported and
+discarded. A finding whose write failed keeps the session, so you can retry the review. If the session's saved network
+observation is gone, the review covers the agent's home only.
+
+This command requires the experimental learn-mode toggle. See [Letting agents-sandbox learn your setup]({% link learn-your-setup.md %}).
+
 #### config harden
 
 Audit your effective configuration and tighten the risky parts, without starting a sandbox.

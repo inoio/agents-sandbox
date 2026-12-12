@@ -79,10 +79,9 @@ func DiscardSession(k state.Key, record state.LearnSession) error {
 }
 
 // ReviewCommand is the host command that reviews agentName's recorded learning
-// session. It selects the agent through the environment, which config learn
-// reads, so it works for an agent other than the configured one.
+// session, even when other agents have sessions waiting in the same checkout.
 func ReviewCommand(agentName string) string {
-	return "AGENTS_SANDBOX_AGENT=" + agentName + " " + naming.Prefix + " config learn"
+	return naming.Prefix + " config learn --agent " + agentName
 }
 
 // RelearnCommand is the host command that starts a learning run for agentName,
