@@ -84,7 +84,9 @@ func (p *transferFixturePolicy) Compare(path []string) CompareMode {
 	return p.compared[transferTestPathKey(path)]
 }
 
-func (p *transferFixturePolicy) Consent([]string) (Consent, bool) { return Consent{}, false }
+func (p *transferFixturePolicy) Consent([]string, *configdecode.TransferValue) (Consent, bool) {
+	return Consent{}, false
+}
 
 func (p *transferFixturePolicy) SpellingPairs() [][2]string { return nil }
 

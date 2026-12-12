@@ -78,7 +78,7 @@ type TransferPolicy interface {
 	DecidesContainer(path []string, node *configdecode.TransferValue, ctx *PolicyContext) Decision
 	Decides(path []string, node *configdecode.TransferValue, ctx *PolicyContext) Decision
 	Compare(path []string) CompareMode
-	Consent(path []string) (Consent, bool)
+	Consent(path []string, node *configdecode.TransferValue) (Consent, bool)
 	SpellingPairs() [][2]string
 }
 
@@ -224,6 +224,13 @@ func referenceName(value string) (ReferenceForm, string, bool) {
 	return first.Form, first.Name, true
 }
 
+// spellingConflictDetector is a policy's own v1/v2 ambiguity scan. The pairs are
+// only ambiguous where the policy allows both spellings, so the policy decides
+// which structural parents to inspect.
+type spellingConflictDetector interface {
+	SpellingConflict(document *configdecode.TransferDocument) bool
+}
+
 // transferPolicyFactories is where each reviewed harness policy registers.
 // Task 4 adds the opencode2 entry; a harness with no entry runs tier-only.
 var transferPolicyFactories = map[string]func() TransferPolicy{
@@ -293,7 +300,7 @@ func Transfer(request TransferRequest) TransferResult {
 	result.Original = document
 
 	if hasPolicy {
-		if _, conflict := transferSpellingConflict(document.Root, policy.SpellingPairs()); conflict {
+		if detector, ok := policy.(spellingConflictDetector); ok && detector.SpellingConflict(document) {
 			return refuseTransfer(result, ReasonAmbiguousDocument)
 		}
 	}
@@ -742,79 +749,6 @@ func (w *transferWalker) refuse(reason TransferRefusalReason, location []string)
 		Reason:   reason,
 		Location: append([]string(nil), location...),
 	})
-}
-
-// transferSpellingConflict reports the path at which one object holds both
-// spellings of a policy's v1/v2 pair. The scan is per object, so a pair under
-// agent.<name> or compaction is detected there as well as at the root.
-func transferSpellingConflict(
-	root *configdecode.TransferValue,
-	pairs [][2]string,
-) ([]string, bool) {
-	if len(pairs) == 0 {
-		return nil, false
-	}
-	var visit func(node *configdecode.TransferValue, path []string) ([]string, bool)
-	visit = func(node *configdecode.TransferValue, path []string) ([]string, bool) {
-		switch node.Kind {
-		case configdecode.TransferObject:
-			if transferObjectHoldsSpellingPair(node, pairs) {
-				return path, true
-			}
-			for _, member := range node.Members {
-				if conflict, ok := visit(member.Value, appendTransferPath(path, member.Key)); ok {
-					return conflict, true
-				}
-			}
-		case configdecode.TransferArray:
-			for index, element := range node.Elements {
-				if conflict, ok := visit(element, appendTransferPath(path, strconv.Itoa(index))); ok {
-					return conflict, true
-				}
-			}
-		case configdecode.TransferString, configdecode.TransferNumber,
-			configdecode.TransferBool, configdecode.TransferNull:
-			return nil, false
-		}
-		return nil, false
-	}
-	return visit(root, nil)
-}
-
-// transferObjectHoldsSpellingPair reports whether one object resolves both
-// spellings of any pair.
-func transferObjectHoldsSpellingPair(
-	node *configdecode.TransferValue, pairs [][2]string,
-) bool {
-	for _, pair := range pairs {
-		if transferMemberPathExists(node, pair[0]) && transferMemberPathExists(node, pair[1]) {
-			return true
-		}
-	}
-	return false
-}
-
-// transferMemberPathExists reports whether node holds an object chain named by
-// the dotted spelling.
-func transferMemberPathExists(node *configdecode.TransferValue, spelling string) bool {
-	current := node
-	for segment := range strings.SplitSeq(spelling, ".") {
-		if current == nil || current.Kind != configdecode.TransferObject {
-			return false
-		}
-		var next *configdecode.TransferValue
-		for _, member := range current.Members {
-			if member.Key == segment {
-				next = member.Value
-				break
-			}
-		}
-		if next == nil {
-			return false
-		}
-		current = next
-	}
-	return true
 }
 
 // transferDependencies returns every env-var reference in the document in

@@ -63,6 +63,7 @@ var opencode2SchemaURLs = []string{
 var (
 	opencode2ProviderIDPattern = regexp.MustCompile(`^[a-z][a-z0-9.-]{0,63}$`)
 	opencode2ModelIDPattern    = regexp.MustCompile(`^[A-Za-z0-9~][A-Za-z0-9._:@/~-]{0,127}$`)
+	opencode2MCPNamePattern    = regexp.MustCompile(`^[a-z0-9][a-z0-9_-]{0,63}$`)
 	opencode2NPMPackagePattern = regexp.MustCompile(
 		`^(@[a-z0-9][a-z0-9._-]*/)?[a-z0-9][a-z0-9._-]*(@[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?(\+[0-9A-Za-z.-]+)?)?$`,
 	)
@@ -377,6 +378,9 @@ func opencode2ModalitiesRow(path []string, node *configdecode.TransferValue) Dec
 		return opencode2ContainerRow(node)
 	}
 	if len(path) == 7 {
+		if path[5] != opencode2KeyInput && path[5] != opencode2KeyOutput {
+			return opencode2Refuse(ReasonValueOutsideDomain)
+		}
 		return opencode2EnumRow(node, "text", "image", "audio", "video", "pdf")
 	}
 	return opencode2Unreviewed()
@@ -432,10 +436,8 @@ func opencode2CompactionBufferRow(node *configdecode.TransferValue) Decision {
 	}
 	if node.Kind == configdecode.TransferString {
 		percent, ok := strings.CutSuffix(node.Scalar, "%")
-		if ok {
-			if value, err := strconv.Atoi(percent); err == nil && value >= 1 && value <= 99 {
-				return opencode2Allow()
-			}
+		if ok && opencode2CanonicalPercent(percent) {
+			return opencode2Allow()
 		}
 	}
 	return opencode2Refuse(ReasonValueOutsideDomain)
@@ -543,6 +545,9 @@ func permissionResourceAllowed(resource string) bool {
 func (p *opencode2Policy) mcpEntryAllowed(
 	path []string, _ *configdecode.TransferValue, _ *PolicyContext,
 ) Decision {
+	if len(path) >= 2 && !opencode2MCPNamePattern.MatchString(path[1]) {
+		return opencode2Refuse(ReasonValueOutsideDomain)
+	}
 	if len(path) >= 3 && opencode2ExcludedMember(path[2]) {
 		return opencode2Refuse(ReasonExcludedPath)
 	}
@@ -652,10 +657,9 @@ func (p *opencode2Policy) npmMatchesProvider(
 
 // baseURLAllowed accepts a URL whose path is empty, "/", or a snapshot API
 // path, with no userinfo, query, or fragment. Plain http is accepted only for a
-// loopback host, the sandbox's host gateway, or a keyless provider whose path is
-// on the list.
+// loopback host or the sandbox's host gateway, for every provider (O6).
 func (p *opencode2Policy) baseURLAllowed(
-	path []string, node *configdecode.TransferValue, ctx *PolicyContext,
+	path []string, node *configdecode.TransferValue, _ *PolicyContext,
 ) Decision {
 	if len(path) < 2 || node.Kind != configdecode.TransferString {
 		return opencode2Refuse(ReasonValueOutsideDomain)
@@ -678,10 +682,7 @@ func (p *opencode2Policy) baseURLAllowed(
 		if opencode2LocalHost(parsed.Hostname()) {
 			return opencode2Allow()
 		}
-		if ctx != nil && ctx.Document != nil && opencode2ProviderHasAPIKey(ctx.Document, path[1]) {
-			return opencode2Refuse(ReasonValueOutsideDomain)
-		}
-		return opencode2Allow()
+		return opencode2Refuse(ReasonValueOutsideDomain)
 	}
 	return opencode2Refuse(ReasonValueOutsideDomain)
 }
@@ -762,7 +763,7 @@ func (p *opencode2Policy) modelKnown(providerID, modelID string, ctx *PolicyCont
 func (p *opencode2Policy) displayNameAllowed(
 	_ []string, node *configdecode.TransferValue,
 ) Decision {
-	if node.Kind != configdecode.TransferString || node.Scalar == "" {
+	if node.Kind != configdecode.TransferString {
 		return opencode2Refuse(ReasonValueOutsideDomain)
 	}
 	runes := []rune(node.Scalar)
@@ -809,12 +810,11 @@ func (p *opencode2Policy) Compare(path []string) CompareMode {
 }
 
 // Consent names the D8 approval a write-back needs for a path: a new provider
-// entry or provider-target row, or a new apiKey. The policy answers from its
-// reviewed table and the pinned snapshot; the write-back comparison fills EnvVar
-// from the candidate binding and overrides Host with the merged endpoint. A
-// model-target row's provider comes from its value, which this path-only view
-// does not read.
-func (p *opencode2Policy) Consent(path []string) (Consent, bool) {
+// entry, a provider-target row, or a new apiKey. A model-target row's provider id
+// comes from its value, so the walk passes the node. Host is left empty: the
+// write-back comparison (Task 8) resolves the merged endpoint host, and EnvVar
+// from the candidate binding.
+func (p *opencode2Policy) Consent(path []string, node *configdecode.TransferValue) (Consent, bool) {
 	normalized, _ := opencode2Spelling(path)
 	if len(normalized) == 0 {
 		return Consent{}, false
@@ -824,7 +824,7 @@ func (p *opencode2Policy) Consent(path []string) (Consent, bool) {
 		return Consent{
 			Kind:     ConsentProvider,
 			Provider: normalized[1],
-			Host:     p.snapshotHost(normalized[1]),
+			Host:     "",
 			EnvVar:   "",
 		}, true
 	case len(normalized) >= 4 && normalized[0] == opencode2KeyProvider &&
@@ -832,23 +832,95 @@ func (p *opencode2Policy) Consent(path []string) (Consent, bool) {
 		return Consent{
 			Kind:     ConsentAPIKey,
 			Provider: normalized[1],
-			Host:     p.snapshotHost(normalized[1]),
+			Host:     "",
 			EnvVar:   "",
 		}, true
 	case len(normalized) == 1 && (normalized[0] == "model" || normalized[0] == "small_model"):
-		return Consent{Kind: ConsentProvider, Provider: "", Host: "", EnvVar: ""}, true
+		if node == nil || node.Kind != configdecode.TransferString {
+			return Consent{}, false
+		}
+		providerID, _, found := strings.Cut(node.Scalar, "/")
+		if !found || providerID == "" {
+			return Consent{}, false
+		}
+		return Consent{Kind: ConsentProvider, Provider: providerID, Host: "", EnvVar: ""}, true
 	case len(normalized) == 2 && normalized[0] == opencode2KeyWebsearch && normalized[1] == opencode2KeyProvider:
-		return Consent{Kind: ConsentProvider, Provider: "", Host: "", EnvVar: ""}, true
+		return opencode2WebsearchConsent(node)
 	}
 	return Consent{}, false
 }
 
-func (p *opencode2Policy) snapshotHost(providerID string) string {
-	provider, known := p.catalogue.ProviderFor(providerID)
-	if !known {
-		return ""
+// opencode2WebsearchConsent names the provider a websearch.provider value
+// selects. false and "random" name none.
+func opencode2WebsearchConsent(node *configdecode.TransferValue) (Consent, bool) {
+	if node == nil || node.Kind != configdecode.TransferString || node.Scalar == "random" {
+		return Consent{}, false
 	}
-	return provider.APIHost
+	return Consent{Kind: ConsentProvider, Provider: node.Scalar, Host: "", EnvVar: ""}, true
+}
+
+// SpellingConflict scans the structural parents where a v1/v2 pair is legal:
+// the root holds plugin/plugins, snapshot/snapshots, and compaction.reserved/
+// compaction.buffer, while permission/permissions is legal at the root and on
+// any agent.<name> object. A provider or model id named like a pair is untouched.
+func (p *opencode2Policy) SpellingConflict(document *configdecode.TransferDocument) bool {
+	if document == nil || document.Root == nil || document.Root.Kind != configdecode.TransferObject {
+		return false
+	}
+	root := document.Root
+	for _, pair := range [][2]string{
+		{opencode2KeyPermission, opencode2KeyPermissions},
+		{opencode2KeyPlugin, opencode2KeyPlugins},
+		{opencode2KeySnapshot, opencode2KeySnapshots},
+		{"compaction.reserved", "compaction.buffer"},
+	} {
+		if opencode2MemberPathExists(root, pair[0]) && opencode2MemberPathExists(root, pair[1]) {
+			return true
+		}
+	}
+	agents := opencode2ObjectMember(root, "agent")
+	if agents == nil || agents.Kind != configdecode.TransferObject {
+		return false
+	}
+	for _, agent := range agents.Members {
+		if agent.Value.Kind != configdecode.TransferObject {
+			continue
+		}
+		if opencode2ObjectMember(agent.Value, opencode2KeyPermission) != nil &&
+			opencode2ObjectMember(agent.Value, opencode2KeyPermissions) != nil {
+			return true
+		}
+	}
+	return false
+}
+
+func opencode2MemberPathExists(node *configdecode.TransferValue, spelling string) bool {
+	current := node
+	for segment := range strings.SplitSeq(spelling, ".") {
+		if current == nil || current.Kind != configdecode.TransferObject {
+			return false
+		}
+		current = opencode2ObjectMember(current, segment)
+		if current == nil {
+			return false
+		}
+	}
+	return true
+}
+
+// opencode2CanonicalPercent reports a bare decimal 1-99 with no leading zero or
+// sign, so "01%" and "+1%" refuse.
+func opencode2CanonicalPercent(percent string) bool {
+	if percent == "" || percent[0] < '1' || percent[0] > '9' {
+		return false
+	}
+	for _, r := range percent[1:] {
+		if r < '0' || r > '9' {
+			return false
+		}
+	}
+	value, err := strconv.Atoi(percent)
+	return err == nil && value >= 1 && value <= 99
 }
 
 func opencode2SchemaRow(path []string, node *configdecode.TransferValue) Decision {
@@ -877,9 +949,13 @@ func opencode2APIKeyDecision(node *configdecode.TransferValue) Decision {
 	if node.Kind != configdecode.TransferString {
 		return opencode2Refuse(ReasonExcludedPath)
 	}
-	if form, name, isReference := referenceName(node.Scalar); isReference && form != ReferenceNone &&
-		(name != "" || form == ReferenceUnterminated) {
-		return Decision{Disposition: AuthorizedReference, Reason: ""}
+	if form, name, isReference := referenceName(node.Scalar); isReference {
+		if form == ReferenceFile || form == ReferenceUnterminated {
+			return opencode2Refuse(ReasonUnauthorizedReference)
+		}
+		if form != ReferenceNone && (name != "" || form == ReferenceUnterminated) {
+			return Decision{Disposition: AuthorizedReference, Reason: ""}
+		}
 	}
 	if opencode2EnumLookingAPIKey(node.Scalar) {
 		return opencode2Refuse(ReasonExcludedPath)
@@ -996,12 +1072,4 @@ func opencode2ObjectMember(node *configdecode.TransferValue, key string) *config
 		}
 	}
 	return nil
-}
-
-// opencode2ProviderHasAPIKey reports whether the document gives the provider an
-// apiKey form under its options, which requires an https baseURL unless the host
-// is local.
-func opencode2ProviderHasAPIKey(document *configdecode.TransferDocument, providerID string) bool {
-	options := opencode2ObjectMember(opencode2DocumentProvider(document, providerID), opencode2KeyOptions)
-	return opencode2ObjectMember(options, opencode2KeyAPIKey) != nil
 }

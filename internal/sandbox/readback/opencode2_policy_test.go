@@ -143,7 +143,8 @@ func TestOpencode2BaseURLDomain(t *testing.T) {
 	}
 
 	requireOpencode2Decision(t,
-		policy.Decides(path, opencode2TestString("http://api.example.com/api/v1"), keyless), Allow, "")
+		policy.Decides(path, opencode2TestString("http://api.example.com/api/v1"), keyless),
+		Refuse, ReasonValueOutsideDomain)
 }
 
 func TestOpencode2ModelReferenceDomain(t *testing.T) {
@@ -440,6 +441,18 @@ func TestOpencode2V1V2PairsAreAmbiguous(t *testing.T) {
 	})
 	require.Empty(t, single.Refusals)
 
+	// A provider or model id that spells a pair member is not a pair: the scan
+	// only inspects the structural parents where both spellings are legal.
+	ids := Transfer(TransferRequest{
+		Path: "opencode.jsonc",
+		Content: []byte(`{"provider":{
+			"snapshot":{"models":{"plugins":{}}},
+			"snapshots":{"models":{"plugins":{}}}
+		}}`),
+		Agent: "opencode2",
+	})
+	require.Empty(t, ids.Refusals)
+
 	normalized, changed := opencode2Spelling([]string{"permission"})
 	require.True(t, changed)
 	require.Equal(t, []string{"permissions"}, normalized)
@@ -518,35 +531,47 @@ func TestOpencode2G4AndConsentRows(t *testing.T) {
 		require.Equal(t, CompareNone, policy.Compare(path), path)
 	}
 
-	providerConsent, ok := policy.Consent([]string{"provider", "openrouter"})
+	// Task 8 resolves Host from the merged endpoint; the policy names only the
+	// provider the value selects.
+	providerConsent, ok := policy.Consent([]string{"provider", "openrouter"}, nil)
 	require.True(t, ok)
 	require.Equal(t, ConsentProvider, providerConsent.Kind)
 	require.Equal(t, "openrouter", providerConsent.Provider)
-	require.Equal(t, "openrouter.ai", providerConsent.Host)
+	require.Empty(t, providerConsent.Host)
 	require.Empty(t, providerConsent.EnvVar)
 
-	keylessConsent, ok := policy.Consent([]string{"provider", "openai"})
-	require.True(t, ok)
-	require.Equal(t, ConsentProvider, keylessConsent.Kind)
-	require.Equal(t, "openai", keylessConsent.Provider)
-	require.Empty(t, keylessConsent.Host)
-
-	for _, path := range [][]string{{"model"}, {"small_model"}, {"websearch", "provider"}} {
-		consent, ok := policy.Consent(path)
+	for _, path := range [][]string{{"model"}, {"small_model"}} {
+		consent, ok := policy.Consent(path, opencode2TestString("openai/gpt-4o"))
 		require.True(t, ok, path)
 		require.Equal(t, ConsentProvider, consent.Kind, path)
+		require.Equal(t, "openai", consent.Provider, path)
+		require.Empty(t, consent.Host, path)
 		require.Empty(t, consent.EnvVar, path)
 	}
 
+	websearchConsent, ok := policy.Consent([]string{"websearch", "provider"}, opencode2TestString("openrouter"))
+	require.True(t, ok)
+	require.Equal(t, ConsentProvider, websearchConsent.Kind)
+	require.Equal(t, "openrouter", websearchConsent.Provider)
+	require.Empty(t, websearchConsent.Host)
+
+	for _, node := range []*configdecode.TransferValue{
+		opencode2TestString("random"),
+		opencode2TestBool(false),
+	} {
+		_, ok = policy.Consent([]string{"websearch", "provider"}, node)
+		require.False(t, ok)
+	}
+
 	apiKeyPath := []string{"provider", "openrouter", "options", "apiKey"}
-	literalConsent, ok := policy.Consent(apiKeyPath)
+	literalConsent, ok := policy.Consent(apiKeyPath, opencode2TestString("sk-literal"))
 	require.True(t, ok)
 	require.Equal(t, ConsentAPIKey, literalConsent.Kind)
 	require.Equal(t, "openrouter", literalConsent.Provider)
-	require.Equal(t, "openrouter.ai", literalConsent.Host)
+	require.Empty(t, literalConsent.Host)
 	require.Empty(t, literalConsent.EnvVar)
 
-	referenceConsent, ok := policy.Consent(apiKeyPath)
+	referenceConsent, ok := policy.Consent(apiKeyPath, opencode2TestString("${X_API_KEY}"))
 	require.True(t, ok)
 	require.Equal(t, literalConsent, referenceConsent)
 
@@ -556,7 +581,7 @@ func TestOpencode2G4AndConsentRows(t *testing.T) {
 		{"websearch", "other"},
 		{"provider", "openrouter", "models", "gpt-4o", "cost", "input"},
 	} {
-		_, ok = policy.Consent(path)
+		_, ok = policy.Consent(path, nil)
 		require.False(t, ok, path)
 	}
 }
@@ -572,4 +597,123 @@ func TestOpencode2UnknownModelSubfieldsStayUnreviewed(t *testing.T) {
 	} {
 		requireOpencode2Decision(t, policy.Decides(path, opencode2TestNumber("1"), ctx), Unreviewed, "")
 	}
+}
+
+func TestOpencode2FamilyAndModelIDBoundaries(t *testing.T) {
+	policy := opencode2TestPolicy()
+	ctx := &PolicyContext{}
+	catalogue := modelsdev.Pin()
+	var family string
+	for _, provider := range catalogue.Providers {
+		if len(provider.Families) > 0 {
+			family = provider.Families[0]
+			break
+		}
+	}
+	require.NotEmpty(t, family)
+
+	familyPath := []string{"provider", "openai", "models", "gpt-4o", "family"}
+	requireOpencode2Decision(t, policy.Decides(familyPath, opencode2TestString(family), ctx), Allow, "")
+	requireOpencode2Decision(t, policy.Decides(familyPath, opencode2TestString("not-a-family"), ctx),
+		Refuse, ReasonValueOutsideDomain)
+
+	for _, modelID := range []string{"a", "~model", strings.Repeat("a", 128)} {
+		requireOpencode2Decision(t,
+			policy.Decides([]string{"provider", "openai", "models", modelID}, opencode2TestObject(), ctx),
+			Allow, "")
+	}
+	for _, modelID := range []string{".model", "-model", strings.Repeat("a", 129)} {
+		requireOpencode2Decision(t,
+			policy.Decides([]string{"provider", "openai", "models", modelID}, opencode2TestObject(), ctx),
+			Refuse, ReasonValueOutsideDomain)
+	}
+}
+
+func TestOpencode2DisplayNameBounds(t *testing.T) {
+	policy := opencode2TestPolicy()
+	ctx := &PolicyContext{}
+	path := []string{"provider", "acme", "name"}
+
+	requireOpencode2Decision(t, policy.Decides(path, opencode2TestString(""), ctx), Allow, "")
+	requireOpencode2Decision(t, policy.Decides(path, opencode2TestString(strings.Repeat("a", 64)), ctx), Allow, "")
+	requireOpencode2Decision(t, policy.Decides(path, opencode2TestString(strings.Repeat("a", 65)), ctx),
+		Refuse, ReasonValueOutsideDomain)
+	requireOpencode2Decision(t, policy.Decides(path, opencode2TestString("line\nbreak"), ctx),
+		Refuse, ReasonValueOutsideDomain)
+}
+
+func TestOpencode2ProviderLists(t *testing.T) {
+	policy := opencode2TestPolicy()
+	ctx := &PolicyContext{}
+	for _, key := range []string{"enabled_providers", "disabled_providers"} {
+		requireOpencode2Decision(t, policy.Decides([]string{key},
+			&configdecode.TransferValue{Kind: configdecode.TransferArray}, ctx), Allow, "")
+		requireOpencode2Decision(t, policy.Decides([]string{key, "0"}, opencode2TestString("openai"), ctx),
+			Allow, "")
+		requireOpencode2Decision(t, policy.Decides([]string{key, "0"}, opencode2TestString("not-a-provider"), ctx),
+			Refuse, ReasonValueOutsideDomain)
+	}
+}
+
+func TestOpencode2WebsearchProviderKnownID(t *testing.T) {
+	policy := opencode2TestPolicy()
+	ctx := &PolicyContext{}
+	path := []string{"websearch", "provider"}
+	requireOpencode2Decision(t, policy.Decides(path, opencode2TestString("openai"), ctx), Allow, "")
+	requireOpencode2Decision(t, policy.Decides(path, opencode2TestString("random"), ctx), Allow, "")
+	requireOpencode2Decision(t, policy.Decides(path, opencode2TestBool(false), ctx), Allow, "")
+	requireOpencode2Decision(t, policy.Decides(path, opencode2TestString("not-a-provider"), ctx),
+		Refuse, ReasonValueOutsideDomain)
+}
+
+func TestOpencode2MCPNameGrammar(t *testing.T) {
+	policy := opencode2TestPolicy()
+	ctx := &PolicyContext{}
+	for _, name := range []string{"srv", "srv_1", "a", strings.Repeat("a", 64)} {
+		requireOpencode2Decision(t, policy.Decides([]string{"mcp", name}, opencode2TestObject(), ctx),
+			Unreviewed, "")
+	}
+	for _, name := range []string{"", "Upper", "a b", strings.Repeat("a", 65)} {
+		requireOpencode2Decision(t, policy.Decides([]string{"mcp", name}, opencode2TestObject(), ctx),
+			Refuse, ReasonValueOutsideDomain)
+	}
+}
+
+func TestOpencode2APIKeyRejectsFileAndUnterminatedReferences(t *testing.T) {
+	policy := opencode2TestPolicy()
+	ctx := &PolicyContext{}
+	path := []string{"provider", "openai", "options", "apiKey"}
+	requireOpencode2Decision(t, policy.Decides(path, opencode2TestString("{file:/etc/key}"), ctx),
+		Refuse, ReasonUnauthorizedReference)
+	requireOpencode2Decision(t, policy.Decides(path, opencode2TestString("${X_API_KEY"), ctx),
+		Refuse, ReasonUnauthorizedReference)
+	requireOpencode2Decision(t, policy.Decides(path, opencode2TestString("${X_API_KEY}"), ctx),
+		AuthorizedReference, "")
+}
+
+func TestOpencode2CompactionBufferCanonicalPercent(t *testing.T) {
+	policy := opencode2TestPolicy()
+	ctx := &PolicyContext{}
+	path := []string{"compaction", "buffer"}
+	for _, value := range []string{"01%", "+1%", "1.5%", "1%"} {
+		want := Allow
+		if value != "1%" {
+			want = Refuse
+		}
+		requireOpencode2Decision(t, policy.Decides(path, opencode2TestString(value), ctx), want,
+			func() TransferRefusalReason {
+				if want == Allow {
+					return ""
+				}
+				return ReasonValueOutsideDomain
+			}())
+	}
+}
+
+func TestOpencode2ModalitiesRequiresInputOrOutput(t *testing.T) {
+	policy := opencode2TestPolicy()
+	ctx := &PolicyContext{}
+	path := []string{"provider", "openai", "models", "gpt-4o", "modalities", "unknown", "0"}
+	requireOpencode2Decision(t, policy.Decides(path, opencode2TestString("text"), ctx),
+		Refuse, ReasonValueOutsideDomain)
 }
