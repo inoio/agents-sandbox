@@ -48,14 +48,37 @@ type agentConfigSnapshotFile struct {
 	Content string `json:"content"`
 }
 
-// snapshotError names the action on the agent config snapshot without leaking
-// the host path an os error carries: the message reaches the terminal. A cause
-// with no path in it is kept.
+// snapshotError names the action on the agent config snapshot, dropping the
+// host paths an os path, link or syscall error carries: the message reaches the
+// terminal. The cause (the errno) stays in the message and reachable to
+// errors.Is, and a failure with no host path in it is kept whole.
 func snapshotError(action string, err error) error {
-	if _, hasPath := errors.AsType[*os.PathError](err); hasPath {
-		return errors.New(action)
+	return fmt.Errorf("%s: %w", action, withoutHostPaths(err))
+}
+
+// withoutHostPaths rebuilds err (and any nested os path, link or syscall error)
+// with its paths blanked, so the message names the operation and the cause
+// alone. A joined error keeps every member, and any other error passes
+// through unchanged.
+func withoutHostPaths(err error) error {
+	if pathError, ok := err.(*os.PathError); ok { //nolint:errorlint // matches the joined member, not a wrapped cause
+		return &os.PathError{Op: pathError.Op, Path: "", Err: withoutHostPaths(pathError.Err)}
 	}
-	return fmt.Errorf("%s: %w", action, err)
+	if linkError, ok := err.(*os.LinkError); ok { //nolint:errorlint // matches the joined member, not a wrapped cause
+		return &os.LinkError{Op: linkError.Op, Old: "", New: "", Err: withoutHostPaths(linkError.Err)}
+	}
+	if syscallError, ok := err.(*os.SyscallError); ok { //nolint:errorlint // matches the joined member, not a wrapped cause
+		return &os.SyscallError{Syscall: syscallError.Syscall, Err: withoutHostPaths(syscallError.Err)}
+	}
+	if joined, ok := err.(interface{ Unwrap() []error }); ok {
+		members := joined.Unwrap()
+		stripped := make([]error, 0, len(members))
+		for _, member := range members {
+			stripped = append(stripped, withoutHostPaths(member))
+		}
+		return errors.Join(stripped...)
+	}
+	return err
 }
 
 // saveAgentConfigSnapshot writes the sanitized snapshot beside the learn

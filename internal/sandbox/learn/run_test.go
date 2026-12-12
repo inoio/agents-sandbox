@@ -440,6 +440,21 @@ func TestCaptureBaselineReplacesTheContinuedSnapshot(t *testing.T) {
 	if _, err := os.Stat(priorSnapshot); !os.IsNotExist(err) {
 		t.Errorf("the continued session's prior snapshot still exists: %v", err)
 	}
+	recorded, _, _ := ReadSession(k)
+	if recorded.AgentConfigState != state.LearnBaselinePresent || recorded.AgentConfigPath == "" {
+		t.Fatalf(
+			"recorded snapshot = %q/%q, want the new present capture",
+			recorded.AgentConfigPath,
+			recorded.AgentConfigState,
+		)
+	}
+	replacement := LoadAgentConfigSnapshot(recorded)
+	if replacement.State != state.LearnBaselinePresent ||
+		replacement.Path != "/home/dev/.config/claude-code/settings.json" ||
+		len(replacement.Content) == 0 ||
+		!strings.Contains(string(replacement.Content), "demo") {
+		t.Errorf("replacement snapshot = %+v, want the new content recorded", replacement)
+	}
 }
 
 // TestCaptureBaselineStartsAfreshOverAnUnusableSession pins that a learning
