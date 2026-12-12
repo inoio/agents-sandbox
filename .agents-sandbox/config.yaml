@@ -14,3 +14,6 @@ home:
     root: true
 agent: opencode2
 nested-virt: true
+memory-autogrow:
+  enabled: true
+  max: 16G
