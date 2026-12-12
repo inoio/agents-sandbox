@@ -68,6 +68,9 @@
 - `guides/harness-config-schema-evidence.md`
   - Description: Dated inventory of official configuration schemas/docs and agents-sandbox seed/read-back coverage for each built-in harness; distinguishes schema validity from transfer authorization.
   - Read If: Adding or reviewing a strict transfer policy for a built-in harness, assessing whether an upstream schema is version-matched or credential-safe, or deciding which harnesses need separate #849 follow-ups.
+- `guides/learn-mode-verification.md`
+  - Description: The durable procedure for verifying the learn-mode home read-back against a real microsandbox home - produce a learning session, dump and sanitize the home volume, probe `readback.Read`, leak-check the values, and record the result in the owning spec.
+  - Read If: Repeating an S1-style per-harness read-back check; verifying a populated credential store (pi's `auth.json`, a login-store glob, an inline key); a harness's layout truth is unverified or suspected stale; or recovering the home-volume dump procedure the retired learn-mode spike carried.
 - `guides/go-version-support.md`
   - Description: The module's minimum Go version and why it cannot be lower, with the evidence and primary sources.
   - Read If: Changing the `go` directive, `.go-version`, or a Go pin; asking whether a lower Go version can be advertised; or diagnosing a dependency/promoted-field/GOTOOLCHAIN "requires a newer Go" error.

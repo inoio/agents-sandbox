@@ -44,6 +44,8 @@ The catalog is a map, not a second copy of the docs.
   subsystem's contracts stay together.
 - A **plan** is process, not durable truth. When its work lands, fold any clause the owning spec lacks into that
   spec, then **delete the plan**. Keep only plans whose work is not yet done. Git retains the history.
+- A retired spike or plan keeps its **runbook** as a guide when the check it performed is repeatable; only the
+  one-off results fold into the owning spec. A deleted harness must not take a still-needed procedure with it.
 - Never let a spec point at a plan that will be deleted. If a spec cites a plan for detail, move the durable
   detail inline first.
 - A superseded clause is **replaced**, not appended to. One source of truth per fact; private docs may reference
