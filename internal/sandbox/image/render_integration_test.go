@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"testing"
@@ -108,10 +109,10 @@ func TestRenderDockerfileBuilds(t *testing.T) {
 			"FROM debian:trixie-slim\n" +
 				"RUN apt-get update && apt-get install -y --no-install-recommends curl procps iptables git xz-utils uidmap slirp4netns iproute2 && rm -rf /var/lib/apt/lists/*\n"), dockerOn},
 		{"custom-base-fedora-docker", []byte(
-			"FROM fedora:latest\n" +
+			"FROM fedora:latest\n" + trustBuildCAInFedoraBody +
 				"RUN dnf install -y curl tar iptables git procps-ng xz slirp4netns iproute && dnf clean all\n"), dockerOn},
 		{"custom-base-docker-marker", []byte(
-			"FROM fedora:latest\n" +
+			"FROM fedora:latest\n" + trustBuildCAInFedoraBody +
 				"RUN dnf install -y curl tar iptables git procps-ng xz slirp4netns iproute && dnf clean all\n" +
 				"# agents-sandbox:docker\n" +
 				"RUN echo after-docker\n"), dockerOn},
@@ -151,7 +152,7 @@ func TestRenderDockerfileBuildsEveryAgent(t *testing.T) {
 		// that runs hermes must provide it (the runner's build check fails naming
 		// it otherwise); the expected-failure guard proves that failure.
 		{"custom-fedora", []byte(
-			"FROM fedora:latest\n" +
+			"FROM fedora:latest\n" + trustBuildCAInFedoraBody +
 				"RUN dnf install -y curl libatomic && dnf clean all\n")},
 	}
 
@@ -209,12 +210,14 @@ func TestRenderDockerfileMissingGuestToolFailsBuild(t *testing.T) {
 	t.Cleanup(func() { removeTestImage(tag) })
 
 	var lines []string
+	req := testBuildRequest(
+		renderBytesVersion(t, a, version, []byte("FROM debian:trixie-slim\n"), dockerOff),
+		version, "", "", imageIdentity{},
+	)
+	req.buildCACertificates = integrationBuildCACertificates(t)
 	buildErr := buildImage(
 		ctx, docker.Get(), a,
-		testBuildRequest(
-			renderBytesVersion(t, a, version, []byte("FROM debian:trixie-slim\n"), dockerOff),
-			version, "", "", imageIdentity{},
-		),
+		req,
 		tag, false,
 		func(s string) { lines = append(lines, s) },
 	)
@@ -254,12 +257,14 @@ func TestRenderDockerfileMissingRuntimeLibFailsBuild(t *testing.T) {
 	t.Cleanup(func() { removeTestImage(tag) })
 
 	var lines []string
+	req := testBuildRequest(
+		renderBytesVersion(t, a, version, []byte("FROM debian:trixie-slim\n"), dockerOff),
+		version, "", "", imageIdentity{},
+	)
+	req.buildCACertificates = integrationBuildCACertificates(t)
 	buildErr := buildImage(
 		ctx, docker.Get(), a,
-		testBuildRequest(
-			renderBytesVersion(t, a, version, []byte("FROM debian:trixie-slim\n"), dockerOff),
-			version, "", "", imageIdentity{},
-		),
+		req,
 		tag, false,
 		func(s string) { lines = append(lines, s) },
 	)
@@ -462,11 +467,11 @@ func TestRenderDockerfileToolLayersStayCached(t *testing.T) {
 	version := integrationAgentVersion(t, a)
 
 	base := []byte(
-		"FROM fedora:latest\n" +
+		"FROM fedora:latest\n" + trustBuildCAInFedoraBody +
 			"RUN dnf install -y curl tar iptables git procps-ng xz slirp4netns iproute && dnf clean all\n" +
 			"RUN echo body-v1\n")
 	changed := []byte(
-		"FROM fedora:latest\n" +
+		"FROM fedora:latest\n" + trustBuildCAInFedoraBody +
 			"RUN dnf install -y curl tar iptables git procps-ng xz slirp4netns iproute && dnf clean all\n" +
 			"RUN echo body-v2\n")
 
@@ -513,7 +518,7 @@ func TestRenderDockerfileAgentVersionRebuildsInstall(t *testing.T) {
 	}
 
 	project := []byte(
-		"FROM fedora:latest\n" +
+		"FROM fedora:latest\n" + trustBuildCAInFedoraBody +
 			"RUN dnf install -y curl tar iptables git procps-ng xz slirp4netns iproute && dnf clean all\n")
 
 	tag := "agents-sandbox/it-agent-version"
@@ -594,6 +599,34 @@ func stageStepCached(lines []string, stage string) bool {
 	return false
 }
 
+// trustBuildCAInFedoraBody installs the build context's CA bundle before a
+// Fedora project body fetches over HTTPS. The context always carries the file
+// (empty on a host without interception), so the block no-ops there. The
+// launcher trusts the bundle only in its tool stages, so a project body must
+// install it itself; these fixtures are the one place that runs under
+// interception. This is fixture scaffolding, not the documented user recipe.
+const trustBuildCAInFedoraBody = "COPY " + buildCACertificatesAsset + " " + buildCACertificatesTemp + "\n" +
+	"RUN if [ -s " + buildCACertificatesTemp + " ]; then \\\n" +
+	"      cp " + buildCACertificatesTemp + " /etc/pki/ca-trust/source/anchors/ && \\\n" +
+	"      update-ca-trust && rm -f " + buildCACertificatesTemp + "; fi\n"
+
+// integrationBuildCACertificates resolves the bundle exactly as production
+// does. TestMain blanks buildCASourcePaths so unit tests never read a dev VM's
+// runtime; these tests deliberately read it, because the suite must exercise
+// the trust an intercepted user's build gets. A plain host discovers nothing
+// and the bundle is empty.
+func integrationBuildCACertificates(t *testing.T) string {
+	t.Helper()
+	bundle, err := assembleBuildCACertificates(nil, "", productionBuildCASourcePaths())
+	if err != nil {
+		t.Fatalf("assemble build CA certificates: %v", err)
+	}
+	if bundle == "" {
+		t.Logf("no build CA discovered from %v; this host is not intercepted", productionBuildCASourcePaths())
+	}
+	return bundle
+}
+
 // buildDockerfile builds the rendered Dockerfile through the production
 // buildImage helper against the real docker daemon, failing the test if the
 // build does not succeed. The built image is removed on test cleanup.
@@ -640,6 +673,7 @@ func buildDockerfileTagOutput(
 		}
 	}
 	req := testBuildRequest(dockerfile, agentVersion, "", "", imageIdentity{})
+	req.buildCACertificates = integrationBuildCACertificates(t)
 	req.cacheFrom, req.cacheTo = imageCacheEnv(sanitizeTag(tag))
 	if dockerEnabled {
 		req.docker = options.DockerSetting{Enabled: true, Explicit: true}
@@ -660,6 +694,58 @@ func buildDockerfileTagOutput(
 	}
 	if len(req.cacheFrom) > 0 {
 		reportCacheHits(tag, captured)
+	}
+}
+
+// TestIntegrationBuildContextCarriesBuildCA pins the integration wire from
+// production discovery to the engine's build context without a network fetch.
+// The scratch image only carries the context file, so a dropped request wiring
+// shows up as an empty file even when the builder is warm; a content change
+// always invalidates the COPY layer. It skips on a host that publishes no CA,
+// where the empty bundle is the intended result.
+func TestIntegrationBuildContextCarriesBuildCA(t *testing.T) {
+	origGet := docker.Get
+	docker.Get = docker.RealClient
+	t.Cleanup(func() { docker.Get = origGet })
+
+	bundle := integrationBuildCACertificates(t)
+	if bundle == "" {
+		t.Skip("no build CA discovered; the host is not intercepted")
+	}
+
+	ctx := context.Background()
+	if _, err := docker.Get().Ping(ctx, client.PingOptions{}); err != nil {
+		t.Skipf("docker daemon not available: %v", err)
+	}
+
+	tag := "agents-sandbox/it-build-ca-context"
+	t.Cleanup(func() { removeTestImage(tag) })
+	buildDockerfileTagOutput(
+		t,
+		agentOpencode(t),
+		// The CMD only lets docker create a container from the scratch image;
+		// nothing runs.
+		[]byte("FROM scratch\nCOPY "+buildCACertificatesAsset+" /ca.crt\nCMD [\"/ca.crt\"]\n"),
+		"", false, tag, nil,
+	)
+
+	created, err := exec.Command("docker", "create", tag).Output()
+	if err != nil {
+		t.Fatalf("docker create %s: %v", tag, err)
+	}
+	containerID := strings.TrimSpace(string(created))
+	t.Cleanup(func() { _ = exec.Command("docker", "rm", "-f", containerID).Run() })
+
+	copied := t.TempDir()
+	if out, err := exec.Command("docker", "cp", containerID+":/ca.crt", copied).CombinedOutput(); err != nil {
+		t.Fatalf("docker cp %s:/ca.crt: %v\n%s", containerID, err, out)
+	}
+	got, err := os.ReadFile(filepath.Join(copied, "ca.crt"))
+	if err != nil {
+		t.Fatalf("read copied /ca.crt: %v", err)
+	}
+	if string(got) != bundle {
+		t.Errorf("built image /ca.crt = %q, want the discovered bundle %q", got, bundle)
 	}
 }
 

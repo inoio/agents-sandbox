@@ -341,15 +341,20 @@ envelope already does.
 
 ## Deliberate real-state reads
 
-The `integration`-tagged image tests (`internal/sandbox/image/render_integration_test.go`) are the one sanctioned
-exception to "tests never read real host state". They resolve the agent release to bake from the launcher's real root
+The `integration`-tagged image tests (`internal/sandbox/image/render_integration_test.go`) are the sanctioned exception
+to "tests never read real host state". They resolve the agent release to bake from the launcher's real root
 state — `RootState.updates.agents[<agent>].latest_version`, the release the upgrade prompt offers — through
 `configpaths.WithRealConfigPaths(t)`, so a machine that has used the agent bakes a recent real release with no network
 dependency and no hard-coded version that goes stale. When the cache is empty (a fresh CI runner) the test resolves the
 release once through `agent.LatestVersion` and records it in the real root state, preserving `last_checked` so it does
 not suppress the developer's own upgrade check; the rest of the suite then reuses it. The read/record helpers are
-`cachedAgentVersion` and `recordCachedAgentVersion` (`agent_version_cache_test.go`,
-`render_integration_test.go`).
+`cachedAgentVersion` and `recordCachedAgentVersion` (`agent_version_cache_test.go`, `render_integration_test.go`).
+
+They also read the runtime's build CA. `integrationBuildCACertificates` assembles the bundle from
+`productionBuildCASourcePaths()` instead of the override-aware resolver, so a build inside an intercepted VM trusts the
+same CA a user's build gets; a plain host discovers nothing and the bundle is empty. Only the discovered runtime paths
+are read — configured `build-ca-certificates` files stay unit-tested through `buildFromPlan` — and `TestMain` still
+clears discovery for every unit test.
 
 ## Seam overrides and suite idempotence
 

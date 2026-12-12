@@ -134,11 +134,9 @@ dispatch one (`gh workflow run fuzz.yml -f fuzztime=15m`) and wait for it. It ru
 fuzzed parsers, needs no VM or docker, and nothing is gated on it: a red run means a crasher to fix and commit as a
 corpus seed before tagging.
 
-`make test-integration` and `make test-msb` exercise real docker and VMs. Inside the intercepted agents-sandbox VM the
-integration build can fail certificate verification: the test build requests (`testBuildRequest`) carry no CA bundle, so
-the tool-stage HTTPS installs trust no interception CA, and a project body's HTTPS downloads (the Fedora `dnf` fixtures)
-are not covered by the launcher's tool-stage-only trust. Run `make test-integration` outside the intercepted VM — on the
-host.
+`make test-integration` and `make test-msb` exercise real docker and VMs. The integration image builds adopt the same
+build CA as production and the Fedora project-body fixtures install it, so the suite runs inside an intercepted VM as
+well as on a plain host. A `docker build` you run yourself in the VM still needs `docs/recipes/docker-ca-trust.md`.
 The `test-msb` harness smoke suite starts every agent to its TUI in a real VM and needs KVM, a docker daemon, and network
 and runs in a nested-virt VM too (`make test-msb`); the tag-triggered CI runs the integration suite before the
 release job.

@@ -290,7 +290,11 @@ func buildFromPlan(
 	if len(buildOpts.BuildCACertificates) > 0 && buildOpts.ProjectRoot == "" {
 		return fmt.Errorf("build CA certificates require the project bind root")
 	}
-	certificateBundle, err := assembleBuildCACertificates(buildOpts.BuildCACertificates, buildOpts.ProjectRoot)
+	certificateBundle, err := assembleBuildCACertificates(
+		buildOpts.BuildCACertificates,
+		buildOpts.ProjectRoot,
+		buildCASourcePaths(),
+	)
 	if err != nil {
 		return err
 	}

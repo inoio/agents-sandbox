@@ -1523,6 +1523,67 @@ func TestBuildRequestCarriesBuildCACertificates(t *testing.T) {
 	}
 }
 
+// TestBuildFromPlanPassesDiscoveredBuildCACertificates pins the other half of the
+// build-time CA wiring: a CA the runtime publishes, not one configured in
+// BuildOptions, reaches the build context. Discovery is stubbed so the test
+// stays off the host; buildFromPlan must hand those sources to the assembly.
+func TestBuildFromPlanPassesDiscoveredBuildCACertificates(t *testing.T) {
+	clearActionsCacheEnv(t)
+	t.Setenv(nodeExtraCACertsEnv, "")
+
+	dir := t.TempDir()
+	caPath := writeCertificatePEM(t, dir, "discovered.pem", "discovered")
+	certificate, err := os.ReadFile(caPath)
+	if err != nil {
+		t.Fatalf("read discovered CA: %v", err)
+	}
+	stubBuildCASources(t, []string{caPath})
+
+	var capturedContext []byte
+	stubBuildKitClient(t, &fakeBuildKitSolver{solve: func(
+		_ context.Context, _ *llb.Definition, opt buildkitclient.SolveOpt, _ chan *buildkitclient.SolveStatus,
+	) {
+		contextFile, err := opt.LocalMounts["context"].Open(buildCACertificatesAsset)
+		if err != nil {
+			t.Fatalf("open %s in the build context: %v", buildCACertificatesAsset, err)
+		}
+		defer contextFile.Close()
+		capturedContext, err = io.ReadAll(contextFile)
+		if err != nil {
+			t.Fatalf("read %s from the build context: %v", buildCACertificatesAsset, err)
+		}
+	}})
+	dockertest.WithDockerMock(t, &dockertest.MockDockerClient{
+		PingFn: func(_ context.Context, _ client.PingOptions) (client.PingResult, error) {
+			return client.PingResult{BuilderVersion: build.BuilderBuildKit}, nil
+		},
+		ImageInspectFn: func(_ context.Context, _ string, _ ...client.ImageInspectOption) (client.ImageInspectResult, error) {
+			return client.ImageInspectResult{ID: "sha256:base"}, nil
+		},
+	})
+
+	req := testBuildRequest([]byte("FROM debian:trixie-slim\n"), "", "", "", imageIdentity{})
+	if err := buildFromPlan(
+		context.Background(),
+		docker.Get(),
+		agentOpencode(t),
+		req.plan,
+		"tag",
+		BuildOptions{},
+		&termiotest.Mock{},
+	); err != nil {
+		t.Fatalf("buildFromPlan: %v", err)
+	}
+	if !bytes.Equal(capturedContext, certificate) {
+		t.Errorf(
+			"context file %s = %q, want the discovered certificate %q",
+			buildCACertificatesAsset,
+			capturedContext,
+			certificate,
+		)
+	}
+}
+
 // TestBuildFromPlanFailsOnUnreadableBuildCACertificate pins that a configured CA
 // the tool stages must trust stops the build before any image work, naming the
 // file, rather than silently building an image that does not trust it.

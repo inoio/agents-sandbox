@@ -476,8 +476,8 @@ func productionBuildCASourcePaths() []string {
 }
 
 // buildCASourcePathsOverride replaces discovery in tests. A nil override means
-// the production set; a test substitutes non-host paths so no test reads a dev
-// VM's /.msb/tls/*.
+// the production set; a test substitutes non-host paths so no unit test reads a
+// dev VM's /.msb/tls/*.
 var buildCASourcePathsOverride func() []string
 
 // buildCASourcePaths resolves the paths discovery reads.
@@ -489,9 +489,11 @@ func buildCASourcePaths() []string {
 }
 
 // assembleBuildCACertificates returns the PEM bundle the runner-image tool
-// stages trust: the configured extra CA files in order, then the CAs the running
-// environment publishes. A configured file that is unreadable or holds no
-// certificate fails the build; an absent discovered source is skipped.
+// stages trust: the configured extra CA files in order, then the discovered
+// sources. A configured file that is unreadable or holds no certificate fails
+// the build; an absent discovered source is skipped. The caller supplies the
+// discovered set — production resolves it with buildCASourcePaths — so assembly
+// itself reads no ambient state.
 //
 // A configured file must resolve outside projectRoot, the host directory bound
 // at /workspace. That tree is writable by the agent, so a CA file inside it
@@ -501,7 +503,7 @@ func buildCASourcePaths() []string {
 // is a containment rule, not a writability proof: other agent-reachable mounts
 // (an outside worktree's shared git dir, configured read-write mounts) are not
 // checked.
-func assembleBuildCACertificates(configured []string, projectRoot string) (string, error) {
+func assembleBuildCACertificates(configured []string, projectRoot string, discovered []string) (string, error) {
 	var realProjectRoot string
 	if len(configured) > 0 {
 		if projectRoot == "" {
@@ -534,7 +536,7 @@ func assembleBuildCACertificates(configured []string, projectRoot string) (strin
 			return "", fmt.Errorf("build CA certificate %s contains no certificate", path)
 		}
 	}
-	for _, path := range buildCASourcePaths() {
+	for _, path := range discovered {
 		data, err := os.ReadFile(path)
 		// gomutants:disable-next-line BRANCH_IF reason="a failed os.ReadFile yields nil bytes, so dropping the continue decodes nothing and produces the same bundle"
 		if err != nil {
