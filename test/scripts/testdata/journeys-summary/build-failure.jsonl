@@ -1,0 +1,6 @@
+{"ImportPath":"github.com/inoio/agents-sandbox/test/msb/journeys [github.com/inoio/agents-sandbox/test/msb/journeys.test]","Action":"build-output","Output":"# github.com/inoio/agents-sandbox/test/msb/journeys [journeys.test]\n"}
+{"ImportPath":"github.com/inoio/agents-sandbox/test/msb/journeys [github.com/inoio/agents-sandbox/test/msb/journeys.test]","Action":"build-output","Output":"./runner.go:96:2: undefined: sessionTailOnExit\n"}
+{"ImportPath":"github.com/inoio/agents-sandbox/test/msb/journeys [github.com/inoio/agents-sandbox/test/msb/journeys.test]","Action":"build-fail"}
+{"Time":"2026-12-12T02:32:09.265219587+01:00","Action":"start","Package":"github.com/inoio/agents-sandbox/test/msb/journeys"}
+{"Time":"2026-12-12T02:32:09.265323622+01:00","Action":"output","Package":"github.com/inoio/agents-sandbox/test/msb/journeys","Output":"FAIL\tgithub.com/inoio/agents-sandbox/test/msb/journeys [build failed]\n","OutputType":"frame"}
+{"Time":"2026-12-12T02:32:09.265342558+01:00","Action":"fail","Package":"github.com/inoio/agents-sandbox/test/msb/journeys","Elapsed":0,"FailedBuild":"github.com/inoio/agents-sandbox/test/msb/journeys [journeys.test]"}
