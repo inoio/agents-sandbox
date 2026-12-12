@@ -168,17 +168,26 @@ check_catalog_entry_budget() {
   for index in "${!lines[@]}"; do
     line="${lines[index]}"
     field_indentation="${line%%[![:space:]]*}"
-    case "$(strip_indent "$line")" in
+    value="$(strip_indent "$line")"
+    case "$value" in
       '- Description: '*)
         key=Description
-        value="$(strip_indent "$line")"
         value="${value#'- Description: '}"
+        max="$MAX_DESCRIPTION_BYTES"
+        ;;
+      '- Description:')
+        key=Description
+        value=''
         max="$MAX_DESCRIPTION_BYTES"
         ;;
       '- Read If: '*)
         key='Read If'
-        value="$(strip_indent "$line")"
         value="${value#'- Read If: '}"
+        max="$MAX_READ_IF_BYTES"
+        ;;
+      '- Read If:')
+        key='Read If'
+        value=''
         max="$MAX_READ_IF_BYTES"
         ;;
       *) continue ;;
@@ -189,7 +198,8 @@ check_catalog_entry_budget() {
       if [[ "$line" != "$field_indentation"[[:space:]]* ]]; then
         break
       fi
-      value+=" $(strip_indent "${line#"$field_indentation"}")"
+      line="$(strip_indent "${line#"$field_indentation"}")"
+      value="${value:+$value }$line"
       next=$((next + 1))
     done
     size="$(printf '%s' "$value" | wc -c)"

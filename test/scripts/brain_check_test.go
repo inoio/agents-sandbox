@@ -324,6 +324,24 @@ description: Demo contract.
 		assertContains(t, "output", brainCheckOutput(result), "Description is 201 bytes")
 	})
 
+	t.Run("catalog field whose value starts on the next line is measured", func(t *testing.T) {
+		t.Parallel()
+		root := newBrainCheckBrain(t, "description-value-next-line")
+		brainCheckAppendFile(
+			t,
+			filepath.Join(root, ".operator-shared", "catalog.md"),
+			"- `guides/demo.md`\n  - Description:\n    "+strings.Repeat(
+				"x",
+				201,
+			)+"\n  - Read If:\n    Following the demo.\n",
+		)
+
+		result := runBrainCheck(t, root)
+
+		assertStatus(t, result, 1)
+		assertContains(t, "output", brainCheckOutput(result), "Description is 201 bytes")
+	})
+
 	t.Run("wrapped catalog Description under the limit passes", func(t *testing.T) {
 		t.Parallel()
 		root := newBrainCheckBrain(t, "description-wrapped")
