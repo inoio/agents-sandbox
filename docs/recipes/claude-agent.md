@@ -11,107 +11,104 @@ OpenCode's Claude Agent provider does not call Anthropic directly: it runs Claud
 OpenCode server and uses that login. This recipe installs Claude Code into an `opencode2` sandbox and signs it in, so
 the provider works from Opencode Desktop and from the in-VM TUI with a Claude plan.
 
-> **Note:** Run Claude Code's installer as root, not as your sandbox user, and use the binary from `/usr/local/bin`. The
-> installer's normal location in your home directory cannot execute in a sandbox on the current microsandbox runtime
-> (see [Why the binary cannot live in your home directory](#why-the-binary-cannot-live-in-your-home-directory)).
-
 ## Before you start
 
 You need a Claude plan and an `opencode2` sandbox with OpenCode 2.2.3 or newer, which is where the Claude Agent
 provider was added. The launcher installs the latest OpenCode 2 by default; pin an older one with `--agent-version`
 only if you know it has the provider.
 
-Choose one of the two install methods. The project Dockerfile survives sandbox recreation; a root shell install does
-not.
+You also need an agents-sandbox release that pins microsandbox 0.8.5 or newer. Older runtimes refuse to execute a
+binary from the home volume with `Permission denied` (see
+[this fixed microsandbox issue](https://github.com/superradcompany/microsandbox/issues/2121)).
 
-## Install with your project Dockerfile
+## Installation
 
-Add the install to `.agents-sandbox/Dockerfile` in the project root. If the file already exists, add the `USER`, `ARG`,
-`ENV`, and `RUN` lines to the end of its final stage. `USER root` makes the install run as root even when the existing
-body ends with `USER dev`. The installer writes into the build user's home directory inside the image, not your sandbox
-home.
+Choose one of the two install methods. Both end up on the home volume, so the install survives stopping the sandbox
+and recreating it; they differ in who owns the version.
+
+### Install with your project Dockerfile
+
+Use this method to persist the installation across home volume resets. Add the install to the end of the final stage
+in `.agents-sandbox/Dockerfile`; `USER dev` installs it into the sandbox user's home directory inside the image:
 
 ```dockerfile
+# .agents-sandbox/Dockerfile
 FROM agents-sandbox/runner-base:latest
 
-USER root
-ARG CLAUDE_CODE_VERSION=2.1.340
+USER dev
+ARG CLAUDE_CODE_VERSION=2.1.332
 ENV DISABLE_AUTOUPDATER=1
-RUN curl -fsSL https://claude.ai/install.sh | bash -s -- "$CLAUDE_CODE_VERSION" \
-    && cp -L "$HOME/.local/bin/claude" /usr/local/bin/claude
+RUN curl -fsSL https://claude.ai/install.sh -o /tmp/claude-install.sh \
+ && bash /tmp/claude-install.sh "$CLAUDE_CODE_VERSION" \
+ && test -x /home/dev/.local/bin/claude
 ```
 
-Build the image, or let the next run rebuild it because the Dockerfile changed:
+The `ARG` and `ENV` lines are optional: drop the `ARG` line and the `$CLAUDE_CODE_VERSION` argument to install the
+latest release, and drop `DISABLE_AUTOUPDATER` to let Claude Code update itself in the sandbox.
+
+If a sandbox already exists, stop it, then build the image and migrate its home volume:
 
 ```console
+agents-sandbox stop --agent opencode2
 agents-sandbox build --agent opencode2
+agents-sandbox volume migrate --agent opencode2
 ```
 
-The `ENV` disables Claude Code's self-updater. Without it, an update can write a new binary to a location your sandbox
-user owns, such as your home directory, where it cannot run until the microsandbox fix ships. The body runs for every
-agent image the project builds, so other agents you use in this project also get Claude Code on their `PATH`.
+`volume migrate` creates a new volume from the image and copies your current home on top. The next run recreates the
+sandbox on it, and `--rm` removes the old volume after a successful copy. A file the volume already has wins over the
+image's copy, so this adds an install the volume lacks without replacing one it has. See
+[Changes to the image's home directory]({% link sandboxes.md %}#changes-to-the-images-home-directory).
 
-## Install in a running sandbox
+### Install in a running sandbox
 
-Use this method for a quick test without rebuilding the image. Open a root shell in the `opencode2` sandbox, run the
-installer, and copy the binary out of root's home directory:
+This method keeps the install self-updating, but you repeat it on each volume reset or removal.
+
+> **Note:** Switching from the Dockerfile method? Remove its `USER`, `ARG`, `ENV`, and `RUN` lines from
+> `.agents-sandbox/Dockerfile` and run `agents-sandbox build --agent opencode2` first. The image's
+> `ENV DISABLE_AUTOUPDATER=1` keeps background updates off until you do.
+
+Stop the sandbox first: a VM started before an agents-sandbox upgrade keeps the runtime it started with.
 
 ```console
-agents-sandbox shell --root --agent opencode2
-```
-
-```console
+agents-sandbox stop --agent opencode2
+agents-sandbox shell --agent opencode2
 curl -fsSL https://claude.ai/install.sh | bash
-cp -L "$HOME/.local/bin/claude" /usr/local/bin/claude
 exit
 ```
 
-Name the agent on every `shell` command. A bare `agents-sandbox shell` uses your configured default agent, so it can
-open a different sandbox and home volume than the `opencode2` VM this recipe targets.
+Append a version to pin the first install, for example `bash -s -- 2.1.332`. The installer puts `claude` in
+`~/.local/bin`, which is first on the sandbox's `PATH`, and the install stays on the home volume.
 
-The install lives on the sandbox's root filesystem, so it disappears when the sandbox is recreated: an image or config
-change, or removing the sandbox. `agents-sandbox stop --agent opencode2` keeps it. This method leaves Claude Code's
-self-updater enabled; rerun the installer and copy step to change versions. Move to the Dockerfile method when you want
-the install to persist.
+Claude Code owns its version here: background updates are on unless the image still sets `DISABLE_AUTOUPDATER=1`,
+and `claude update` moves the install to the latest release, which also fixes OpenCode's "Claude Code … is too old"
+error.
 
 ## Sign in and connect
 
-Sign in as your sandbox user so the login is stored on the home volume. If an earlier install attempt left a binary
-in your home directory, remove it first: `~/.local/bin` comes before `/usr/local/bin` on `PATH`.
+Sign in as your sandbox user so the login is stored on the home volume:
 
 ```console
 agents-sandbox shell --agent opencode2
-rm -f ~/.local/bin/claude
-claude --version
 claude auth login
 exit
 ```
 
-`claude --version` must report 2.1.248 or newer. The login prints a URL; agents-sandbox opens it in your host browser
-and forwards the loopback callback into the sandbox. If the callback does not complete, use the paste-code prompt the
-login shows.
+The login prints a URL; agents-sandbox opens it in your host browser
+and passes the browser's return to the callback inside the sandbox
+(see [Opening links]({% link configuration/opening-links.md %}#logging-in-to-an-agent)). That hand-over runs only while
+`open-links` is on. If you turned it off with `--open-links=false`, leave the shell and start a new
+`agents-sandbox shell --agent opencode2` without the flag before signing in again; if a config file or
+`AGENTS_SANDBOX_OPEN_LINKS` turns it off, undo that first. Either way the hand-over starts with the new shell. If the
+login's port is already in use on your computer, agents-sandbox refuses to open the sign-in link because it cannot
+listen on that port. Rerun `claude auth login` to make the login pick another port, or open the manual sign-in URL it
+prints yourself and paste the code that page shows into the login's `Paste code here` prompt; a code from the localhost
+callback page is rejected.
 
 Now connect the provider in your OpenCode client:
 
+- **In-VM TUI:** run `agents-sandbox run --agent opencode2`, then `/connect` and choose **Claude Agent**.
 - **Opencode Desktop:** attach to the sandbox as described in
   [Connect Opencode Desktop]({% link recipes/connect-desktop.md %}), then run `/connect` and choose **Claude Agent**.
-- **In-VM TUI:** run `agents-sandbox run --agent opencode2`, then `/connect` and choose **Claude Agent**.
 
 Run `/models` afterwards to pick a Claude model. The model list comes from Claude Code, and effort levels appear as
 variants, such as `claude-agent/opus#high`.
-
-## Why the binary cannot live in your home directory
-
-Claude Code's installer downloads the binary to `$HOME/.claude/downloads`, executes it, and installs the result into
-`~/.local/bin`. It has no option to install somewhere else, and it refuses to run under `sudo`.
-
-In the sandbox, your home directory is a microsandbox volume. On the microsandbox runtime agents-sandbox currently
-ships, executing an ELF binary from that volume fails with `Permission denied`, even though the file is executable and
-scripts on the same volume run. The runtime rejects the read of the `security.capability` attribute that the kernel
-performs on `execve`. `/usr/local/bin` and the installer's home directory are on the image's root filesystem, so
-binaries there run normally.
-
-The bug is fixed upstream in microsandbox ([#2121](https://github.com/superradcompany/microsandbox/issues/2121), fixed
-by [#2125](https://github.com/superradcompany/microsandbox/pull/2125)) but not yet in a stable release. Once
-agents-sandbox uses a microsandbox version with the fix, the installer works as documented and this recipe only needs
-the sign-in step.
