@@ -40,8 +40,12 @@ You are dogfooding the project, you are not on the host, but in an agents-sandbo
 - all other paths are sandbox-contained
 
 When working on `/workspace/main` worktree, don't commit/revert/stash etc yourself: There's potential for parallel edits
-by other agents/humans. Always ask the user how to finalize the session. When starting real work, move off of the main
-checkout into a dedicated worktree.
+by other agents/humans. `main` is a shared reference checkout: create a dedicated worktree before the first write of any
+file, including `.operator-shared/` docs, and copy only your own paths into it — it may hold other agents' uncommitted
+work. See `.agents/skills/bare-worktrees`.
+
+Finalizing a feature, issue, or other implementation work defaults to pushing a branch and opening a PR. Ask the user
+how to finalize only when the work is exploratory, or when the finalization would be destructive or is not PR-shaped.
 
 Landing a PR — reviewer rounds, stacked PRs, the merge queue: use `.agents/skills/handle-pr-feedback`; the
 mechanics are in `.operator-shared/guides/github-pr-workflow.md` and the reviewer rounds in
@@ -76,6 +80,8 @@ Common development commands (run from the Go module root):
   at a time, `CHECK_PROGRESS=1`/`0` forces the status line). Execute `make check` when finalizing work; if
   it reports unformatted files, run `make fmt` to fix them. `make verify` adds `test-race`, `vulncheck`,
   and `deadcode` to the heavy set.
+- `make check-docs` — finalize a docs/brain-only branch: the brain check and documentation link gate, without the
+  Go-heavy targets. CI still runs the full `make check`.
 - `make check-local-changes` / `make check-branch-changes` — a fast inner loop between edits:
   run only the targets a change can affect — the `make check` gate targets plus the selectable-only
   `*-test` harnesses (the map lives in `scripts/changed-targets.sh`). Lint is scoped there to the
