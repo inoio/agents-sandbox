@@ -7,6 +7,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -173,28 +174,29 @@ func IsolatedRuntimeHome() string { return isolatedRuntimeHome }
 // must run before the test's first real SDK call.
 func EnsureIsolatedRuntime(t *testing.T) {
 	t.Helper()
-	isolatedRuntimeConvergence.Do(func() {
-		isolatedRuntimeVersion, isolatedRuntimeConvergenceErr =
-			convergeIsolatedRuntime(context.Background(), isolatedRuntimeHome)
+	isolatedRuntimeConvergence.once.Do(func() {
+		isolatedRuntimeConvergence.version, isolatedRuntimeConvergence.err = convergeIsolatedRuntime(
+			context.Background(),
+			isolatedRuntimeHome,
+		)
 	})
-	if isolatedRuntimeConvergenceErr != nil {
-		t.Fatalf("converge isolated msb runtime in %s: %v", isolatedRuntimeHome, isolatedRuntimeConvergenceErr)
+	if isolatedRuntimeConvergence.err != nil {
+		t.Fatalf("converge isolated msb runtime in %s: %v", isolatedRuntimeHome, isolatedRuntimeConvergence.err)
 	}
 	isolatedRuntimeReady = true
 }
 
-// isolatedRuntimeVersion is the version convergence verified, empty until
-// EnsureIsolatedRuntime has run.
-var isolatedRuntimeVersion string
-
-var (
-	isolatedRuntimeConvergence    sync.Once
-	isolatedRuntimeConvergenceErr error
-)
+// isolatedRuntimeConvergence runs convergence once per process and records the
+// verified version; version stays empty until EnsureIsolatedRuntime has run.
+var isolatedRuntimeConvergence struct {
+	once    sync.Once
+	version string
+	err     error
+}
 
 // Version reports the microsandbox runtime version the isolated home converged
 // on, so a failure can name it. It is empty before EnsureIsolatedRuntime runs.
-func Version() string { return isolatedRuntimeVersion }
+func Version() string { return isolatedRuntimeConvergence.version }
 
 // SweepIsolatedSandboxes best-effort destroys every sandbox left in the
 // isolated runtime home after m.Run() returns. A test that reached its own
@@ -339,6 +341,11 @@ func versionsEqual(installed, required string) (bool, error) {
 // a named error instead of the suite timeout.
 const runtimeInstallTimeout = 15 * time.Minute
 
+// runtimeRepairWriter receives the repair notice. It is stderr rather than a
+// t.Logf, which a passing run hides: a silent repair would repeat the very
+// staleness this guards against.
+var runtimeRepairWriter io.Writer = os.Stderr
+
 // The SDK setup calls are seams so convergence is testable without a runtime.
 var (
 	resolveRuntime = msbSdk.ResolveRuntime
@@ -361,12 +368,16 @@ func convergeIsolatedRuntime(ctx context.Context, home string) (string, error) {
 	config := msbSdk.RuntimeConfig{Home: home}
 
 	resolved, resolveErr := resolveRuntime(config)
+	var observed string
 	switch {
 	case resolveErr == nil:
 		if !runtimePairIsHomeOwned(resolved) {
 			return "", fmt.Errorf(
 				"microsandbox runtime in %s resolves to %s (%s), not the isolated home; unset MSB_CONFIG_PATH or remove paths.msb from %s",
-				home, resolved.MSBPath, resolved.Origin, filepath.Join(home, "config.json"),
+				home,
+				resolved.MSBPath,
+				resolved.Origin,
+				filepath.Join(home, "config.json"),
 			)
 		}
 		installedVersion, probeErr := probeRuntimeVersion(ctx, resolved.MSBPath)
@@ -375,15 +386,30 @@ func convergeIsolatedRuntime(ctx context.Context, home string) (string, error) {
 			if compareErr == nil && equal {
 				return installedVersion, nil
 			}
+			observed = installedVersion
+			if compareErr != nil {
+				observed = fmt.Sprintf("%s (%v)", installedVersion, compareErr)
+			}
+		} else {
+			observed = fmt.Sprintf("unreadable version: %v", probeErr)
 		}
 	case msbSdk.IsKind(resolveErr, msbSdk.ErrRuntimeIncomplete):
 		if err := removeHomeRuntimePair(home); err != nil {
 			return "", fmt.Errorf("remove incomplete msb runtime pair in %s: %w", home, err)
 		}
+		observed = "incomplete pair"
 	case msbSdk.IsKind(resolveErr, msbSdk.ErrRuntimeNotInstalled):
+		observed = "absent"
 	default:
 		return "", fmt.Errorf("resolve msb runtime in %s: %w", home, resolveErr)
 	}
+	fmt.Fprintf(
+		runtimeRepairWriter,
+		"msb test home %s: runtime %s does not match pinned %s; reinstalling\n",
+		home,
+		observed,
+		requiredVersion,
+	)
 
 	installContext, cancel := context.WithTimeout(ctx, runtimeInstallTimeout)
 	defer cancel()
@@ -421,8 +447,11 @@ func removeHomeRuntimePair(home string) error {
 		return fmt.Errorf("read %s: %w", filepath.Join(home, "bin"), err)
 	}
 	for _, entry := range binEntries {
-		if err := os.Remove(filepath.Join(home, "bin", entry.Name())); err != nil && !os.IsNotExist(err) {
-			return fmt.Errorf("remove %s: %w", filepath.Join(home, "bin", entry.Name()), err)
+		if removeErr := os.Remove(
+			filepath.Join(home, "bin", entry.Name()),
+		); removeErr != nil &&
+			!os.IsNotExist(removeErr) {
+			return fmt.Errorf("remove %s: %w", filepath.Join(home, "bin", entry.Name()), removeErr)
 		}
 	}
 	libEntries, err := os.ReadDir(filepath.Join(home, "lib"))

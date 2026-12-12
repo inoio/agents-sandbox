@@ -180,7 +180,7 @@
 
 - `specs/testing/`
   - Description: Test contracts: `test-coverage.md`, `test-isolation.md` (including parent-owned temp roots for helper subprocesses that call `os.Exit`), `harness-smoke-tests.md`, `msb-journeys.md`, `run-lock.md` (the per-checkout run lock serializing the msb suites, `mutation`, and `test-integration`), `release-surface-testing.md`, `shell-script-harnesses.md`.
-  - Read If: Deciding what to test or triaging a failing `codecov/patch`/`codecov/project`; adding a test package/`TestMain`/double, debugging a test that reads real host state, fails under `-count>1`, or leaves `TestMainHelperProcess*` temp directories behind, the `//testenv:allow` ambient gate, or a state/config write to an unresolved root; the harness smoke tests (`make test-msb`/`test-msb-cold`) or the journeys suite (`test/msb/journeys`, `make test-msb-journeys`, the journeys run report the job summary is rendered from, provider browser-login or MCP OAuth coverage); the per-checkout run lock or which resource-bound targets serialize; a Go `test/scripts` harness or the `RunScript`/`gittest`/`fakecmd` helpers; or verifying a release before tagging or running the surface sweep.
+  - Read If: Deciding what to test or triaging a failing `codecov/patch`/`codecov/project`; adding a test package/`TestMain`/double, debugging a test that reads real host state, fails under `-count>1`, or leaves `TestMainHelperProcess*` temp directories behind, the `//testenv:allow` ambient gate, or a state/config write to an unresolved root; an msb-tagged test that behaves as if an older microsandbox runtime ran or fails only on a reused `AGENTS_SANDBOX_MSB_TEST_HOME` home after an SDK bump (the version-checked runtime pair, `setMSBHome`'s resolver overrides); the harness smoke tests (`make test-msb`/`test-msb-cold`) or the journeys suite (`test/msb/journeys`, `make test-msb-journeys`, the journeys run report the job summary is rendered from, provider browser-login or MCP OAuth coverage); the per-checkout run lock or which resource-bound targets serialize; a Go `test/scripts` harness or the `RunScript`/`gittest`/`fakecmd` helpers; or verifying a release before tagging or running the surface sweep.
 
 #### `specs/vm/` - VM lifecycle and per-VM behaviours
 
@@ -236,6 +236,12 @@
 - `plans/2026-12-12-learn-lock-login-hosts.md`
   - Description: Plan for #1123: the learned egress lock keeps the agent's login/token-refresh hosts; the per-harness hosts verified in the built artefacts with their evidence, and the remaining manual forced-refresh test.
   - Read If: Executing or resuming #1123; re-verifying or extending an agent's `LoginHosts`; running the manual forced-refresh test under a learned lock.
+- `plans/2026-12-12-msb-reuse-home-runtime-version.md`
+  - Description: Design for #1146: the msb-tagged tests' reused microsandbox home converges on the SDK-pinned runtime pair, force-reinstalling a mismatched or incomplete pair before the first test and naming the version in failures.
+  - Read If: Executing #1146; changing `msbtest/runtime.EnsureIsolatedRuntime` or `setMSBHome`; an msb-tagged test behaves as if an older microsandbox runtime ran, or fails only on a reused `AGENTS_SANDBOX_MSB_TEST_HOME` home after an SDK bump.
+- `plans/2026-12-12-msb-reuse-home-runtime-version-plan.md`
+  - Description: TDD task breakdown for the #1146 design: probe/compare, converge/repair, once-per-process convergence plus `setMSBHome` overrides, version reporting, and the doc/changelog gates.
+  - Read If: Executing the #1146 plan task-by-task or resuming it from the ledger.
 
 ### `research/` - Findings on external tools and services
 
