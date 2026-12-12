@@ -335,9 +335,7 @@ func Run(ctx context.Context, opts options.RunOptions, mode options.Mode, ui ter
 	// before learn.Begin injects the proxy address and upstream CA.
 	base := opts.Network
 	var learnRun learnSession
-	var configuredNetwork *network.Policy
 	if opts.Learn {
-		configuredNetwork = learn.ConfiguredNetworkBaseline(configpaths.Get(), opts.ConfigSlug, ui)
 		learnRun = beginLearn(base, ui)
 		defer learnRun.Close()
 		opts.Network = learnRun.Overlay()
@@ -429,7 +427,7 @@ func Run(ctx context.Context, opts options.RunOptions, mode options.Mode, ui ter
 			Base:  base,
 			UI:    ui,
 
-			ConfiguredNetwork: configuredNetwork,
+			ConfiguredNetwork: opts.ConfiguredNetwork,
 			Mode:              mode,
 			SetByFlag:         opts.SetByFlag,
 

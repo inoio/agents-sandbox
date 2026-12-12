@@ -10,7 +10,6 @@ import (
 
 	"github.com/stretchr/testify/require"
 
-	"github.com/inoio/agents-sandbox/internal/configpaths"
 	"github.com/inoio/agents-sandbox/internal/configpaths/configpathstest"
 	"github.com/inoio/agents-sandbox/internal/sandbox/analyser"
 	"github.com/inoio/agents-sandbox/internal/sandbox/channel"
@@ -362,29 +361,6 @@ func TestAnalyseHandsTheConfiguredNetworkToTheApplier(t *testing.T) {
 	}
 	if received != &configured {
 		t.Errorf("AnalysedNetwork = %v; want the analysis's configured policy", received)
-	}
-}
-
-// TestConfiguredNetworkBaselineWarnsOnAnUnreadableConfig: the run already
-// resolved its config, so a failed re-read warns and leaves the proposal
-// unchecked instead of stopping the session.
-func TestConfiguredNetworkBaselineWarnsOnAnUnreadableConfig(t *testing.T) {
-	configpathstest.WithMockConfigPaths(t)
-	paths := configpaths.Get()
-	slugDir := paths.UserSlugConfigDir("proj")
-	if err := os.MkdirAll(slugDir, 0o700); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(slugDir, "config.yaml"), []byte("network: [unclosed\n"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	ui := &termiotest.Mock{}
-
-	if baseline := ConfiguredNetworkBaseline(paths, "proj", ui); baseline != nil {
-		t.Errorf("baseline = %v; want nil for an unreadable config", baseline)
-	}
-	if len(ui.WarnCalls) != 1 || !strings.Contains(ui.WarnCalls[0], "without checking") {
-		t.Errorf("WarnCalls = %v; want one warning that the proposal is unchecked", ui.WarnCalls)
 	}
 }
 

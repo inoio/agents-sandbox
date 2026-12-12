@@ -315,17 +315,22 @@ the finding is refused. It still scopes a secret no user scope declares yet to t
   placeholder too, so the binding judged and the note shown are the ones that would be written, and a placeholder changed
   while the prompt was open is never written stale. A project-scope write takes no per-slug lock: the trust approvals
   gate it, and holding the two lock kinds in an unbounded order would risk a deadlock.
-- **A network finding is written only over the policy it was derived against.** The live after-run records the
-  configured policy when the session starts and `config learn` when it reviews (`analyser.ConfiguredNetwork`: config
-  files and environment, flags left out so a flag on either run is no change). Under the slug lock the applier reads
-  it again; if it differs (as `Describe` renders it), another checkout or agent saved a policy in the meantime and the
-  proposal, computed as the older allow list ∪ the session's hosts, could re-add what the newer one dropped. The
-  applier then releases the lock and asks, also under Save all, whether to **merge** (default Skip): a merge takes the
-  lock again and rewrites the allow list as the policy read then ∪ the used hosts ∪ the kept login hosts, so no entry
-  only the older policy had returns; Skip writes nothing and records no decline. Merging rather than refusing outright
-  is the user's choice because two agents of one repository legitimately need each other's hosts (#1135). A baseline
-  that cannot be read at session start is warned about and leaves the proposal unchecked; one that cannot be read at
-  apply time fails the finding. `config harden` records no baseline: it derives its findings at apply time.
+- **A network finding is written only over the policy it was derived against.** The baseline is the configured
+  policy (config files and environment) from the same resolution the finding's policy came from: the run's resolver
+  for the live after-run (`RunOptions.ConfiguredNetwork`), and `config learn`'s resolver at review. The network flags
+  are not config keys, so that view never carries them, and it is what `analyser.ConfiguredNetwork` reads again
+  under the slug lock. Reading it any later would let a lock saved during the startup prompts become the baseline and
+  be overwritten. Only the derivation inputs are compared (profiles, allow and deny lists, interception settings; not
+  DNS servers or the proxy). When they differ, another checkout or agent saved a policy in the meantime and the
+  proposal, the older allow list ∪ the session's hosts, could re-add what the newer one dropped. The applier
+  re-derives the finding against the current policy: allow = current ∪ the used hosts ∪ the kept login hosts, the
+  profile only while current is not `none`, interception only while current's hostname rules still need it. If that
+  leaves nothing to write, the finding is not applicable and nothing is asked. Otherwise it releases the lock and
+  asks, also under Save all, whether to **merge** (default Skip), listing each change; a merge takes the lock again and
+  re-derives against the policy read then. Skip writes nothing and records no decline. Merging rather than refusing
+  outright is the user's choice, because two agents of one repository legitimately need each other's hosts (#1135).
+  A policy that cannot be read at apply time fails the finding (fail closed; `config learn` keeps the session for a
+  retry). `config harden` records no baseline: it derives its findings at apply time.
 - A **report-only** finding (a write that carries only text) makes no machine change: the applier asks nothing and
   records no decline, and every caller that applies findings (the after-run summary and the `config learn` replay)
   prints its evidence and guidance as a warning.

@@ -109,6 +109,11 @@ type RunOptions struct {
 	// Network is the resolved egress policy for the project VM. An unset profile
 	// is resolved to the public profile.
 	Network network.Policy
+	// ConfiguredNetwork is the policy the config files and environment set,
+	// without the network flags, read in the same resolution as Network. A
+	// learning session's proposal is written only while it is unchanged. nil
+	// when the run resolved no config.
+	ConfiguredNetwork *network.Policy
 	// Mounts are additional host directories bind-mounted at absolute guest paths.
 	Mounts mounts.Mounts
 	// AllowPlaceholderFor lists hosts that may receive any secret's placeholder

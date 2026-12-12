@@ -87,8 +87,9 @@ type FinishInput struct {
 	Paths configpaths.ConfigPaths
 	Home  string
 	Base  network.Policy // pre-overlay policy
-	// ConfiguredNetwork is the configured policy when the session started
-	// (ConfiguredNetworkBaseline); nil skips the changed-policy check.
+	// ConfiguredNetwork is the configured policy read together with Base
+	// (options.RunOptions.ConfiguredNetwork); nil skips the changed-policy
+	// check.
 	ConfiguredNetwork *network.Policy
 	UI                termio.UI
 	Mode              options.Mode

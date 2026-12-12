@@ -25,10 +25,16 @@ const staleNetworkNote = "the network policy changed after this session was anal
 // mergedNetworkNote reports a network proposal merged into a changed policy.
 const mergedNetworkNote = "merged into the network policy that changed after this session was analysed"
 
+// alreadyAdmittedNote reports a network proposal the changed policy already
+// covers.
+const alreadyAdmittedNote = "the network policy changed after this session was analysed and already admits " +
+	"what the session used; nothing to write"
+
 // ConfiguredNetwork reads the network policy the config files and the
-// environment set for slug now. Flags are left out, so a flag on either run
-// does not read as a policy change: a learn proposal records this policy when
-// it is analysed and the applier compares it again before writing.
+// environment set for slug now. The network flags are not config keys, so the
+// resolver's policy never carries them: it is the same view the run's resolver
+// gave when the session was analysed, which the applier compares before it
+// writes.
 func ConfiguredNetwork(paths configpaths.ConfigPaths, slug string) (network.Policy, error) {
 	resolver, err := viperconfig.NewResolver(nil, paths, slug)
 	if err != nil {
@@ -46,6 +52,16 @@ func writesNetworkPolicy(finding Finding) bool {
 	})
 }
 
+// derivationInputs renders the parts of a policy a network finding is derived
+// from: the profiles, the allow and deny lists, and the interception settings.
+// The DNS servers and the outbound proxy play no part, so changing them is no
+// reason to ask.
+func derivationInputs(policy network.Policy) []string {
+	return slices.DeleteFunc(policy.Describe(), func(line string) bool {
+		return strings.HasPrefix(line, "dns-server: ") || strings.HasPrefix(line, "proxy")
+	})
+}
+
 // changedNetworkPolicy reads the configured policy and reports whether it
 // differs from the one the finding was analysed against. A finding that
 // writes no network key, or a caller that recorded no analysed policy, is
@@ -58,59 +74,135 @@ func changedNetworkPolicy(finding Finding, opts ApplyOptions) (network.Policy, b
 	if err != nil {
 		return network.Policy{}, false, err
 	}
-	return current, !slices.Equal(current.Describe(), opts.AnalysedNetwork.Describe()), nil
+	return current, !slices.Equal(derivationInputs(current), derivationInputs(*opts.AnalysedNetwork)), nil
 }
 
-// mergedIntoPolicy rebases a network finding onto current: its allow list
-// becomes current's entries plus the hosts the session used and the agent's
-// login hosts, so an entry the analysed policy had and current dropped is not
-// re-added. Its other writes are kept.
-func mergedIntoPolicy(finding Finding, current network.Policy) Finding {
+// settleChangedNetworkPolicy handles a network finding whose policy changed
+// after the analysis, while the slug lock is held. Unchanged, it returns the
+// finding as is. Changed, it rebases the finding onto the current policy and,
+// when that still changes something, releases the lock to ask (a prompt never
+// holds it); on a merge it takes the lock again and rebases onto the policy
+// read under it, so a change made while the question was open is kept too. It
+// reports stop when the result is final: skipped, nothing left to write, or
+// failed.
+func settleChangedNetworkPolicy(
+	finding Finding,
+	plans []plannedWrite,
+	opts ApplyOptions,
+	release func(),
+	result *ApplyResult,
+) (Finding, func(), bool) {
+	current, changed, err := changedNetworkPolicy(finding, opts)
+	if err != nil {
+		return finding, release, failed(result, err)
+	}
+	if !changed {
+		return finding, release, false
+	}
+	merged, proposes := mergedIntoPolicy(finding, current)
+	if !proposes {
+		return finding, release, nothingLeft(result)
+	}
+	release()
+	release = func() {}
+	merge, err := askMergeIntoChangedPolicy(opts.UI, merged, current)
+	if err != nil {
+		return finding, release, failed(result, err)
+	}
+	if !merge {
+		result.Outcome = OutcomeSkipped
+		result.Note = staleNetworkNote
+		return finding, release, true
+	}
+	release, err = lockApplyDestination(finding, plans, opts)
+	if err != nil {
+		return finding, func() {}, failed(result, err)
+	}
+	current, err = ConfiguredNetwork(opts.Paths, opts.Slug)
+	if err != nil {
+		return finding, release, failed(result, err)
+	}
+	merged, proposes = mergedIntoPolicy(finding, current)
+	if !proposes {
+		return finding, release, nothingLeft(result)
+	}
+	result.Note = mergedNetworkNote
+	return merged, release, false
+}
+
+func failed(result *ApplyResult, err error) bool {
+	result.Outcome = OutcomeFailed
+	result.Err = err.Error()
+	return true
+}
+
+func nothingLeft(result *ApplyResult) bool {
+	result.Outcome = OutcomeNotApplicable
+	result.Note = alreadyAdmittedNote
+	return true
+}
+
+// mergedIntoPolicy re-derives a network finding against current, the way the
+// analysis would have: the allow list becomes current's entries plus the hosts
+// the session used and the agent's login hosts, so an entry only the analysed
+// policy had is not re-added; the profile is written only while current is not
+// already `none`, and interception only while current's hostname rules still
+// need it. It reports whether anything is left to write.
+func mergedIntoPolicy(finding Finding, current network.Policy) (Finding, bool) {
 	merged := finding
-	merged.Writes = slices.Clone(finding.Writes)
-	for i, write := range merged.Writes {
-		if write.ConfigKey != egressAllowKey || write.Remove {
-			continue
+	merged.Writes = nil
+	proposes := false
+	for _, write := range finding.Writes {
+		switch {
+		case write.ConfigKey == egressAllowKey && !write.Remove:
+			allow := sortedUnique(slices.Concat(current.EgressAllow, finding.Evidence.Destinations, write.LoginHosts))
+			if slices.Equal(allow, sortedUnique(current.EgressAllow)) {
+				continue
+			}
+			write.ConfigValue = allow
+		case write.ConfigKey == profileKey:
+			if slices.Equal(current.Profiles, []network.Profile{network.ProfileNone}) {
+				continue
+			}
+		case write.ConfigKey == interceptTLSKey:
+			if !hostnameRulesNeedInterception(current) {
+				continue
+			}
 		}
-		merged.Writes[i].ConfigValue = sortedUnique(
-			slices.Concat(current.EgressAllow, finding.Evidence.Destinations, write.LoginHosts),
-		)
+		proposes = proposes || !writeOnlyRendersText(write)
+		merged.Writes = append(merged.Writes, write)
 	}
-	return merged
+	return merged, proposes
 }
 
-// addedByMerge returns the allow entries a merge adds to current.
-func addedByMerge(finding Finding, current network.Policy) []string {
-	allow, ok := egressAllowWriteOf(mergedIntoPolicy(finding, current))
-	if !ok {
-		return nil
+// changedPolicyPrompt asks whether to merge a rebased network proposal into a
+// policy that changed after the analysis, naming each change the merge makes.
+func changedPolicyPrompt(merged Finding, current network.Policy) string {
+	lines := []string{
+		"The network policy changed after this session was analysed, so writing this proposal as it was could undo " +
+			"that change. A merge keeps the current policy and makes only these changes:",
 	}
-	entries, _ := allow.ConfigValue.([]string)
-	return slices.DeleteFunc(slices.Clone(entries), func(entry string) bool {
-		return slices.Contains(current.EgressAllow, entry)
-	})
-}
-
-// changedPolicyPrompt asks whether to merge a network proposal into a policy
-// that changed after the analysis, naming what the merge adds.
-func changedPolicyPrompt(finding Finding, current network.Policy) string {
-	addition := "The merge keeps the current egress-allow entries and adds no egress-allow entry."
-	if added := addedByMerge(finding, current); len(added) > 0 {
-		addition = "The merge keeps the current egress-allow entries and adds: " + strings.Join(added, ", ") + "."
+	for _, write := range merged.Writes {
+		switch write.ConfigKey {
+		case egressAllowKey:
+			entries, _ := write.ConfigValue.([]string)
+			added := slices.DeleteFunc(slices.Clone(entries), func(entry string) bool {
+				return slices.Contains(current.EgressAllow, entry)
+			})
+			lines = append(lines, "- add to network.egress-allow: "+strings.Join(added, ", "))
+		case profileKey, interceptTLSKey:
+			lines = append(lines, fmt.Sprintf("- set %s to %v", write.ConfigKey, write.ConfigValue))
+		}
 	}
-	return strings.Join([]string{
-		"The network policy changed after this session was analysed, so writing this proposal could undo that change.",
-		addition,
-		"Merge it into the current policy?",
-	}, "\n")
+	return strings.Join(append(lines, "Merge it into the current policy?"), "\n")
 }
 
 // askMergeIntoChangedPolicy puts the changed policy to the user, also under
 // Save all, which accepted the proposal and not a write over a newer policy.
 // The default skips, so an unanswered prompt never writes.
-func askMergeIntoChangedPolicy(ui termio.Prompter, finding Finding, current network.Policy) (bool, error) {
-	key, err := ui.Select(changedPolicyPrompt(finding, current), []termio.Choice{
-		{Key: mergeFindingKey, Label: "Merge", Description: "add this session's hosts to the current policy"},
+func askMergeIntoChangedPolicy(ui termio.Prompter, merged Finding, current network.Policy) (bool, error) {
+	key, err := ui.Select(changedPolicyPrompt(merged, current), []termio.Choice{
+		{Key: mergeFindingKey, Label: "Merge", Description: "make only the listed changes to the current policy"},
 		{Key: skipFindingKey, Label: "Skip", Description: "write nothing and keep the current policy"},
 	}, skipFindingKey)
 	if err != nil {

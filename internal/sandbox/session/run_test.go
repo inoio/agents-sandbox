@@ -35,8 +35,6 @@ import (
 	sandbox "github.com/inoio/agents-sandbox/internal/sandbox/vm"
 	"github.com/inoio/agents-sandbox/internal/termio"
 	"github.com/inoio/agents-sandbox/internal/termio/termiotest"
-	"github.com/inoio/agents-sandbox/internal/testutil"
-	"github.com/inoio/agents-sandbox/internal/viperconfig"
 )
 
 func TestStartNotifyWatcherReturnsWatchError(t *testing.T) {
@@ -803,32 +801,17 @@ func TestRunLearnFinishReceivesCapturedHomeAndBase(t *testing.T) {
 	}
 }
 
-// TestRunLearnFinishReceivesTheConfiguredNetworkAtStart pins the changed-policy
-// baseline: the policy the config files set when the session started, which
-// the applier compares before it writes a network proposal.
-func TestRunLearnFinishReceivesTheConfiguredNetworkAtStart(t *testing.T) {
+// TestRunLearnFinishReceivesTheConfiguredNetwork pins the changed-policy
+// baseline: the configured policy the run resolved with its network policy,
+// handed to the after-run unchanged by the learn overlay.
+func TestRunLearnFinishReceivesTheConfiguredNetwork(t *testing.T) {
 	configpathstest.WithMockConfigPaths(t)
-	for _, name := range viperconfig.EnvVarNames("network.egress-allow") {
-		testutil.UnsetEnv(t, name)
-	}
-	const configSlug = "learnbaseline"
-	slugDir := configpaths.Get().UserSlugConfigDir(configSlug)
-	require.NoError(t, os.MkdirAll(slugDir, 0o700))
-	require.NoError(t, os.WriteFile(
-		filepath.Join(slugDir, "config.yaml"), []byte("network:\n  egress-allow: [start.example]\n"), 0o600,
-	))
-	key := state.Key{Slug: configSlug, Agent: "opencode"}
+	key := state.Key{Slug: "learnbaseline", Agent: "opencode"}
 	fake := &fakeLearnRun{}
+	configured := network.Policy{EgressAllow: []string{"start.example"}}
 
 	origBegin := learnBegin
-	learnBegin = func(network.Policy) (learnSession, error) {
-		// The session changes the policy after it started; the baseline is
-		// the one read before.
-		require.NoError(t, os.WriteFile(
-			filepath.Join(slugDir, "config.yaml"), []byte("network:\n  egress-allow: [later.example]\n"), 0o600,
-		))
-		return fake, nil
-	}
+	learnBegin = func(network.Policy) (learnSession, error) { return fake, nil }
 	t.Cleanup(func() { learnBegin = origBegin })
 
 	origPrepare := prepareSandbox
@@ -838,12 +821,11 @@ func TestRunLearnFinishReceivesTheConfiguredNetworkAtStart(t *testing.T) {
 	t.Cleanup(func() { prepareSandbox = origPrepare })
 
 	err := Run(context.Background(), resolvedRunOptions(t, options.RunOptions{
-		Learn: true, Agent: "opencode", ConfigSlug: configSlug, ReapPolicy: options.NewReapPolicy(true, 5),
+		Learn: true, Agent: "opencode", ConfiguredNetwork: &configured, ReapPolicy: options.NewReapPolicy(true, 5),
 	}), options.ModeRun, &termiotest.Mock{})
 	require.NoError(t, err)
 
-	require.NotNil(t, fake.finishInput.ConfiguredNetwork)
-	require.Equal(t, []string{"start.example"}, fake.finishInput.ConfiguredNetwork.EgressAllow)
+	require.Same(t, &configured, fake.finishInput.ConfiguredNetwork)
 }
 
 // TestRunLearnPreservesTheCaptureOnCancelledContext pins that cancellation skips

@@ -301,16 +301,120 @@ func TestApplyDoesNotAskAboutAChangedPolicyForAFindingWithoutANetworkWrite(t *te
 	}
 }
 
-// TestChangedPolicyPromptNamesAnEmptyAddition: an interception-only finding
-// adds no allow entry, and the question says so instead of an empty list.
-func TestChangedPolicyPromptNamesAnEmptyAddition(t *testing.T) {
-	//exhaustruct:ignore // the zero policy is the default public profile
-	current := network.Policy{EgressAllow: []string{"b.example"}}
+// TestApplyReportsAChangedPolicyThatAlreadyAdmitsTheSession: the newer
+// policy already holds every host the session needs, so there is nothing to
+// merge and nothing to ask.
+func TestApplyReportsAChangedPolicyThatAlreadyAdmitsTheSession(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	withNetworkEnvUnset(t)
+	cp := configpaths.Get()
+	newer := "network:\n  profile: none\n  egress-allow: [login.example, used.example]\n"
+	path := writeSlugConfig(t, cp, newer)
+	var stalePrompt string
+
+	results := Apply([]Finding{staleLockFinding()}, ApplyOptions{
+		Paths: cp, Slug: testSlug, UI: staleAnsweringUI(mergeFindingKey, &stalePrompt), Mode: options.ModeRun,
+		AnalysedNetwork: analysedPublic(),
+	})
+
+	if results[0].Outcome != OutcomeNotApplicable || stalePrompt != "" {
+		t.Errorf("outcome = %q, prompt %q; want not applicable without a question", results[0].Outcome, stalePrompt)
+	}
+	if got := readFile(t, path); got != newer {
+		t.Errorf("config.yaml = %q; want it untouched", got)
+	}
+}
+
+// TestApplyMergeNamesTheProfileItSets: another session unlocked the policy;
+// a merge locks it again, and the question says so.
+func TestApplyMergeNamesTheProfileItSets(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	withNetworkEnvUnset(t)
+	cp := configpaths.Get()
+	writeSlugConfig(t, cp, "network:\n  profile: public\n  egress-allow: [b.example]\n")
+	var stalePrompt string
+
+	results := Apply([]Finding{staleLockFinding()}, ApplyOptions{
+		Paths: cp, Slug: testSlug, UI: staleAnsweringUI(mergeFindingKey, &stalePrompt), Mode: options.ModeRun,
+		AnalysedNetwork: analysedPublic(),
+	})
+
+	if !strings.Contains(stalePrompt, "set network.profile to none") {
+		t.Errorf("prompt = %q; want it to name the profile change", stalePrompt)
+	}
+	if results[0].Outcome != OutcomeApplied {
+		t.Fatalf("outcome = %q (%s); want applied", results[0].Outcome, results[0].Err)
+	}
+	if got := readSlugPolicy(t, cp).Profiles; !slices.Equal(got, []network.Profile{network.ProfileNone}) {
+		t.Errorf("profiles = %v; want [none]", got)
+	}
+}
+
+// TestApplyMergeKeepsAChangeMadeWhileTheQuestionWasOpen: the merge rebases
+// onto the policy read after the answer, under the lock again.
+func TestApplyMergeKeepsAChangeMadeWhileTheQuestionWasOpen(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	withNetworkEnvUnset(t)
+	cp := configpaths.Get()
+	writeSlugConfig(t, cp, "network:\n  profile: none\n  egress-allow: [b.example]\n")
+	ui := &termiotest.Mock{IsInteractiveResult: true}
+	ui.SelectFn = func(_ string, choices []termio.Choice, _ string) (string, error) {
+		if slices.ContainsFunc(choices, func(choice termio.Choice) bool { return choice.Key == mergeFindingKey }) {
+			writeSlugConfig(t, cp, "network:\n  profile: none\n  egress-allow: [b.example, c.example]\n")
+			return mergeFindingKey, nil
+		}
+		return applyFindingKey, nil
+	}
+
+	results := Apply([]Finding{staleLockFinding()}, ApplyOptions{
+		Paths: cp, Slug: testSlug, UI: ui, Mode: options.ModeRun, AnalysedNetwork: analysedPublic(),
+	})
+
+	if results[0].Outcome != OutcomeApplied {
+		t.Fatalf("outcome = %q (%s); want applied", results[0].Outcome, results[0].Err)
+	}
+	want := []string{"b.example", "c.example", "login.example", "used.example"}
+	if got := readSlugPolicy(t, cp).EgressAllow; !slices.Equal(got, want) {
+		t.Errorf("egress-allow = %v; want %v", got, want)
+	}
+}
+
+// TestApplyDropsTheInterceptionWriteTheChangedPolicyNoLongerNeeds: the newer
+// policy already intercepts, so an interception-only finding has nothing left.
+func TestApplyDropsTheInterceptionWriteTheChangedPolicyNoLongerNeeds(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	withNetworkEnvUnset(t)
+	cp := configpaths.Get()
+	writeSlugConfig(t, cp, "network:\n  profile: none\n  egress-allow: [b.example]\n  intercept-tls: \"on\"\n")
+	var stalePrompt string
 	finding := Finding{Kind: KindObservation, Writes: []Write{interceptionWrite()}}
 
-	prompt := changedPolicyPrompt(finding, current)
+	results := Apply([]Finding{finding}, ApplyOptions{
+		Paths: cp, Slug: testSlug, UI: staleAnsweringUI(mergeFindingKey, &stalePrompt), Mode: options.ModeRun,
+		AnalysedNetwork: analysedPublic(),
+	})
 
-	if !strings.Contains(prompt, "adds no egress-allow entry") {
-		t.Errorf("prompt = %q; want it to say the merge adds no entry", prompt)
+	if results[0].Outcome != OutcomeNotApplicable || stalePrompt != "" {
+		t.Errorf("outcome = %q, prompt %q; want not applicable without a question", results[0].Outcome, stalePrompt)
+	}
+}
+
+// TestApplyIgnoresAChangeTheProposalDoesNotDependOn: the DNS servers play no
+// part in the lock, so changing them is no reason to ask.
+func TestApplyIgnoresAChangeTheProposalDoesNotDependOn(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	withNetworkEnvUnset(t)
+	unsetKeyEnvironment(t, "network.dns-servers")
+	cp := configpaths.Get()
+	writeSlugConfig(t, cp, "network:\n  egress-allow: [old.example]\n  dns-servers: [9.9.9.9]\n")
+	ui, answered := interactiveUI()
+
+	results := Apply([]Finding{staleLockFinding()}, ApplyOptions{
+		Paths: cp, Slug: testSlug, UI: ui, Mode: options.ModeRun, AnalysedNetwork: analysedPublic(),
+	})
+
+	if results[0].Outcome != OutcomeApplied || *answered != 1 {
+		t.Errorf("outcome = %q after %d prompts; want applied after the finding prompt alone",
+			results[0].Outcome, *answered)
 	}
 }

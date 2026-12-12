@@ -266,7 +266,7 @@ func (f ConfigFacts) broadProfileFinding(policy network.Policy) (Finding, bool) 
 	//exhaustruct:ignore // a config write names no secret, mode, or removal
 	write := Write{
 		Scope:       f.ownerScope("network.profile"),
-		ConfigKey:   "network.profile",
+		ConfigKey:   profileKey,
 		ConfigValue: network.ProfileNone.String(),
 		Text:        "This sets the terminal none profile and keeps the current egress-allow list, so only the listed hosts remain reachable.",
 	}
