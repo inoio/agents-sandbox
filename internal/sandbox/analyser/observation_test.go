@@ -60,6 +60,7 @@ func TestObservationNetworkDiffNeverWidens(t *testing.T) {
 	require.Equal(t, ScopePerSlugUser, allow.Scope)
 	require.False(t, allow.Remove, "the proposal never removes a user-set entry")
 	require.Equal(t, []string{"already.example", "api.example"}, allow.ConfigValue)
+	require.Equal(t, []string{"api.example"}, allow.AddEntries, "an entry the policy already had is not added")
 	require.Contains(t, allow.Text, "creation-only",
 		"the proposal states the network policy takes effect at the next VM creation")
 
@@ -304,6 +305,8 @@ func TestObservationNetworkLockKeepsTheLoginHosts(t *testing.T) {
 	allow := egressAllowWrite(t, findings[0])
 	require.Equal(t, []string{"api.anthropic.com", "platform.claude.com"}, allow.ConfigValue)
 	require.Equal(t, []string{"platform.claude.com"}, allow.LoginHosts)
+	require.Equal(t, []string{"api.anthropic.com", "platform.claude.com"}, allow.AddEntries,
+		"the lock adds the used and login hosts to the list current when it is written")
 }
 
 // TestObservationNetworkLockKeepsNoLoginHostWithoutALogin: an agent whose home
@@ -1662,4 +1665,17 @@ func TestSortedUniqueSortsDedupesAndReportsEmptyAsNil(t *testing.T) {
 		[]string{"a.example", "b.example"},
 		sortedUnique([]string{"b.example", "a.example", "b.example"}),
 	)
+}
+
+// TestObservationNetworkLockWritesTheAllowListFirst: a lock that fails after
+// its first write must not have narrowed the profile yet, or a retry would read
+// its own half-written lock as not admitting the login hosts.
+func TestObservationNetworkLockWritesTheAllowListFirst(t *testing.T) {
+	destinations := []channel.Destination{{Host: "api.example", Protocol: "https", Success: true, Count: 1}}
+
+	finding, ok := networkFinding(network.Policy{}, destinations, nil)
+
+	require.True(t, ok)
+	require.Equal(t, egressAllowKey, finding.Writes[0].ConfigKey)
+	require.Equal(t, "network.profile", finding.Writes[1].ConfigKey)
 }

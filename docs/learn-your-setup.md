@@ -136,6 +136,11 @@ allowed. An accepted tunnel with failed TLS handshakes stays allowed but is not 
 service use. The network policy applies when the sandbox is created, so a proposed change to it takes effect at the next
 start, which may recreate the sandbox.
 
+The allow list is added to, not replaced: when you save the proposal, agents-sandbox adds this session's hosts to the
+list your config holds at that moment. A lock another checkout or agent of the repository saved while this session ran
+is kept: an entry only the earlier policy had does not come back, and this session's hosts are added to it. A sign-in's
+renewal host is added only if that policy still lets it through; otherwise the prompt and the summary name it.
+
 If agents-sandbox cannot attribute a secret to a destination, it leaves the secret in the sandbox home rather than
 guessing where it is safe to send.
 

@@ -1,0 +1,287 @@
+package analyser
+
+import (
+	"os"
+	"path/filepath"
+	"slices"
+	"testing"
+
+	"github.com/stretchr/testify/require"
+
+	"github.com/inoio/agents-sandbox/internal/configpaths"
+	"github.com/inoio/agents-sandbox/internal/configpaths/configpathstest"
+	"github.com/inoio/agents-sandbox/internal/sandbox/network"
+	"github.com/inoio/agents-sandbox/internal/sandbox/options"
+	"github.com/inoio/agents-sandbox/internal/termio"
+)
+
+// analysedLockFinding is the egress lock a session analysed under a public
+// policy that allowed old.example proposes: it used used.example and keeps
+// its agent's login host login.example.
+func analysedLockFinding() Finding {
+	return Finding{
+		Kind: KindObservation,
+		Evidence: Evidence{
+			Summary:      "lock egress to the destinations this session used",
+			Destinations: []string{"used.example"},
+			Count:        1,
+			Succeeded:    true,
+			Channel:      evidenceChannelProxy,
+		},
+		Writes: []Write{
+			{
+				Scope:       ScopePerSlugUser,
+				ConfigKey:   "network.profile",
+				ConfigValue: "none",
+				Text:        "The profile becomes none.",
+			},
+			{
+				Scope:       ScopePerSlugUser,
+				ConfigKey:   egressAllowKey,
+				ConfigValue: []string{"login.example", "old.example", "used.example"},
+				LoginHosts:  []string{"login.example"},
+				AddEntries:  []string{"login.example", "used.example"},
+			},
+		},
+	}
+}
+
+// withNetworkEnvUnset keeps the developer's or CI's network environment out of
+// the configured policy the applier reads.
+func withNetworkEnvUnset(t *testing.T) {
+	t.Helper()
+	for _, key := range []string{
+		"network.profile", egressAllowKey, "network.egress-deny", "network.intercept-tls", "network.disable-strict",
+	} {
+		unsetKeyEnvironment(t, key)
+	}
+}
+
+// writeSlugConfig replaces the per-slug config file, as another session's
+// saved policy would.
+func writeSlugConfig(t *testing.T, cp configpaths.ConfigPaths, content string) string {
+	t.Helper()
+	dir := cp.UserSlugConfigDir(testSlug)
+	require.NoError(t, os.MkdirAll(dir, 0o700))
+	path := filepath.Join(dir, "config.yaml")
+	require.NoError(t, os.WriteFile(path, []byte(content), 0o600))
+	return path
+}
+
+func applyAnalysedLock(t *testing.T, cp configpaths.ConfigPaths) ApplyResult {
+	t.Helper()
+	ui, _ := interactiveUI()
+	results := Apply([]Finding{analysedLockFinding()}, ApplyOptions{
+		Paths: cp, Slug: testSlug, UI: ui, Mode: options.ModeRun,
+	})
+	require.Len(t, results, 1)
+	return results[0]
+}
+
+func slugPolicy(t *testing.T, cp configpaths.ConfigPaths) network.Policy {
+	t.Helper()
+	config, err := configuredConfig(cp, testSlug)
+	require.NoError(t, err)
+	return config.Network.Effective()
+}
+
+// TestConfiguredConfigReadsTheConfigFiles pins the reader the additive write
+// adds to.
+func TestConfiguredConfigReadsTheConfigFiles(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	withNetworkEnvUnset(t)
+	cp := configpaths.Get()
+	writeSlugConfig(t, cp, "network:\n  profile: none\n  egress-allow: [b.example]\n")
+
+	policy := slugPolicy(t, cp)
+
+	require.Equal(t, []string{"b.example"}, policy.EgressAllow)
+	require.Equal(t, []network.Profile{network.ProfileNone}, policy.Profiles)
+}
+
+// TestApplyAddsTheLockToThePolicyItWasAnalysedAgainst: unchanged since the
+// analysis, the lock writes the configured list plus the session's hosts.
+func TestApplyAddsTheLockToThePolicyItWasAnalysedAgainst(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	withNetworkEnvUnset(t)
+	cp := configpaths.Get()
+	writeSlugConfig(t, cp, "network:\n  egress-allow: [old.example]\n")
+
+	result := applyAnalysedLock(t, cp)
+
+	require.Equal(t, OutcomeApplied, result.Outcome, result.Err)
+	require.Empty(t, result.Note)
+	policy := slugPolicy(t, cp)
+	require.Equal(t, []string{"login.example", "old.example", "used.example"}, policy.EgressAllow)
+	require.Equal(t, []network.Profile{network.ProfileNone}, policy.Profiles)
+}
+
+// TestApplyKeepsANewerLockAndAddsOnlyTheSessionsHosts is #1138's scenario:
+// another session saved a narrower lock after this one was analysed. The lock
+// keeps the newer entries, never re-adds old.example the newer lock dropped,
+// and leaves out the login host the newer lock does not admit, naming it.
+func TestApplyKeepsANewerLockAndAddsOnlyTheSessionsHosts(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	withNetworkEnvUnset(t)
+	cp := configpaths.Get()
+	writeSlugConfig(t, cp, "network:\n  profile: none\n  egress-allow: [b.example]\n")
+
+	result := applyAnalysedLock(t, cp)
+
+	require.Equal(t, OutcomeApplied, result.Outcome, result.Err)
+	require.Equal(t, []string{"b.example", "used.example"}, slugPolicy(t, cp).EgressAllow)
+	require.Contains(t, result.Note, "login.example")
+}
+
+// TestApplyKeepsALoginHostANewerLockAllows: under a newer none lock, a login
+// host one of its allow entries covers is still added and kept for the login.
+func TestApplyKeepsALoginHostANewerLockAllows(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	withNetworkEnvUnset(t)
+	cp := configpaths.Get()
+	writeSlugConfig(t, cp, "network:\n  profile: none\n  egress-allow: [.example]\n")
+
+	result := applyAnalysedLock(t, cp)
+
+	require.Equal(t, OutcomeApplied, result.Outcome, result.Err)
+	require.Empty(t, result.Note)
+	require.Equal(t, []string{".example", "login.example", "used.example"}, slugPolicy(t, cp).EgressAllow)
+}
+
+// TestApplyLeavesOutALoginHostADenyEntryCovers: deny rules apply first, so
+// allowing the host would change nothing.
+func TestApplyLeavesOutALoginHostADenyEntryCovers(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	withNetworkEnvUnset(t)
+	cp := configpaths.Get()
+	writeSlugConfig(t, cp, "network:\n  egress-deny: [.example]\n")
+
+	result := applyAnalysedLock(t, cp)
+
+	require.Equal(t, OutcomeApplied, result.Outcome, result.Err)
+	require.False(t, slices.Contains(slugPolicy(t, cp).EgressAllow, "login.example"))
+	require.Contains(t, result.Note, "login.example")
+}
+
+// TestApplyFailsTheLockOverAnUnreadablePolicy: a list that cannot be read
+// cannot be added to, so nothing is written.
+// The inherited generic user config is unreadable while the per-slug target
+// stays editable, so only the policy read can stop the write.
+func TestApplyFailsTheLockOverAnUnreadablePolicy(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	withNetworkEnvUnset(t)
+	cp := configpaths.Get()
+	require.NoError(t, os.MkdirAll(cp.UserConfigDir(), 0o700))
+	require.NoError(
+		t,
+		os.WriteFile(filepath.Join(cp.UserConfigDir(), "config.yaml"), []byte("network: [unclosed\n"), 0o600),
+	)
+	target := "network:\n  egress-allow: [old.example]\n"
+	path := writeSlugConfig(t, cp, target)
+
+	result := applyAnalysedLock(t, cp)
+
+	require.Equal(t, OutcomeFailed, result.Outcome, "a retry of a replayed session can apply it")
+	require.Contains(t, result.Note, "the network policy cannot be read to add to it: "+cp.UserConfigDir())
+	require.Contains(t, result.Err, "invalid YAML")
+	require.Equal(t, target, readFile(t, path), "nothing is written")
+}
+
+// TestApplyPromptShowsTheListThatIsWritten: the review shows the list resolved
+// against the configured policy, not the analysed one, and why a login host is
+// left out.
+func TestApplyPromptShowsTheListThatIsWritten(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	withNetworkEnvUnset(t)
+	cp := configpaths.Get()
+	writeSlugConfig(t, cp, "network:\n  profile: none\n  egress-allow: [b.example]\n")
+	ui, _ := interactiveUI()
+	var prompt string
+	ui.SelectFn = func(question string, _ []termio.Choice, _ string) (string, error) {
+		prompt = question
+		return applyFindingKey, nil
+	}
+
+	Apply([]Finding{analysedLockFinding()}, ApplyOptions{Paths: cp, Slug: testSlug, UI: ui, Mode: options.ModeRun})
+
+	require.Contains(t, prompt, "= b.example (already allowed)")
+	require.NotContains(t, prompt, "old.example")
+	require.NotContains(t, prompt, "+ login.example")
+	require.Contains(t, prompt, "does not admit the agent's login host login.example, so it is not added")
+	require.Contains(t, prompt, "The profile becomes none.", "the other writes are shown as they are")
+}
+
+// TestApplyPromptKeepsAnAdmittedLoginHost: a login host the configured policy
+// still admits is shown and written as kept for the login.
+func TestApplyPromptKeepsAnAdmittedLoginHost(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	withNetworkEnvUnset(t)
+	cp := configpaths.Get()
+	writeSlugConfig(t, cp, "network:\n  egress-allow: [old.example]\n")
+	ui, _ := interactiveUI()
+	var prompt string
+	ui.SelectFn = func(question string, _ []termio.Choice, _ string) (string, error) {
+		prompt = question
+		return applyFindingKey, nil
+	}
+
+	results := Apply(
+		[]Finding{analysedLockFinding()},
+		ApplyOptions{Paths: cp, Slug: testSlug, UI: ui, Mode: options.ModeRun},
+	)
+
+	require.Equal(t, OutcomeApplied, results[0].Outcome, results[0].Err)
+	require.Contains(t, prompt, "+ login.example (kept for the agent's login)")
+	require.NotContains(t, prompt, "= login.example")
+}
+
+// TestFindingAsPlannedReplacesEachAdditiveWriteWithItsOwnPlan: every
+// additive write is shown as its own plan resolved it.
+func TestFindingAsPlannedReplacesEachAdditiveWriteWithItsOwnPlan(t *testing.T) {
+	first := Write{Scope: ScopePerSlugUser, ConfigKey: "first.list", AddEntries: []string{"a.example"}}
+	second := Write{Scope: ScopePerSlugUser, ConfigKey: "second.list", AddEntries: []string{"b.example"}}
+	finding := Finding{Writes: []Write{first, second}}
+	resolvedFirst, resolvedSecond := first, second
+	resolvedFirst.ConfigValue = []string{"a.example", "kept.example"}
+	resolvedSecond.ConfigValue = []string{"b.example"}
+
+	shown := findingAsPlanned(finding, []plannedWrite{
+		{write: resolvedFirst, dir: "", secretValue: "", note: ""},
+		{write: resolvedSecond, dir: "", secretValue: "", note: "second note"},
+	})
+
+	require.Equal(t, []string{"a.example", "kept.example"}, shown.Writes[0].ConfigValue)
+	require.Empty(t, shown.Writes[0].Text)
+	require.Equal(t, []string{"b.example"}, shown.Writes[1].ConfigValue)
+	require.Equal(t, "second note", shown.Writes[1].Text)
+	require.Nil(t, finding.Writes[0].ConfigValue, "the finding itself is left as analysed")
+}
+
+// TestFindingAsPlannedShowsOnlyAdditiveWritesAsPlanned: a non-additive plan
+// (a secret's, keyed by no config key) never replaces a text-only step, and an
+// additive plan replaces only the write of its own scope.
+func TestFindingAsPlannedShowsOnlyAdditiveWritesAsPlanned(t *testing.T) {
+	reference := Write{Scope: ScopePerSlugUser, Text: "reference step"}
+	perSlug := Write{Scope: ScopePerSlugUser, ConfigKey: egressAllowKey, AddEntries: []string{"a.example"}}
+	project := Write{Scope: ScopeProject, ConfigKey: egressAllowKey, Remove: true}
+	finding := Finding{Writes: []Write{reference, perSlug, project}}
+	resolved := perSlug
+	resolved.ConfigValue = []string{"a.example"}
+
+	shown := findingAsPlanned(finding, []plannedWrite{
+		{write: Write{Scope: ScopePerSlugUser, Secret: &SecretWrite{}}, dir: "", secretValue: "", note: ""},
+		{write: resolved, dir: "", secretValue: "", note: ""},
+	})
+
+	require.Equal(t, reference, shown.Writes[0])
+	require.Equal(t, []string{"a.example"}, shown.Writes[1].ConfigValue)
+	require.Equal(t, project, shown.Writes[2])
+}
+
+func TestNotAdmittedNoteAgreesInNumber(t *testing.T) {
+	require.Equal(t, "The configured network policy does not admit the agent's login host a.example, "+
+		"so it is not added; a sign-in renewal through it stays blocked.", notAdmittedNote([]string{"a.example"}))
+	require.Equal(t, "The configured network policy does not admit the agent's login hosts a.example, b.example, "+
+		"so they are not added; a sign-in renewal through them stays blocked.",
+		notAdmittedNote([]string{"a.example", "b.example"}))
+}

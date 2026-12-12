@@ -855,3 +855,40 @@ func TestFinishNamesTheUndeterminedSourcesAndFinishes(t *testing.T) {
 		})
 	}
 }
+
+// TestPrintReportedNamesWhatAnAppliedOrSkippedFindingLeftOut: a note on an
+// applied or skipped result reaches the user; an earlier decline stays quiet.
+func TestPrintReportedNamesWhatAnAppliedOrSkippedFindingLeftOut(t *testing.T) {
+	finding := analyser.Finding{Evidence: analyser.Evidence{Summary: "lock egress"}}
+	ui := &termiotest.Mock{}
+
+	PrintReported(ui, []analyser.ApplyResult{
+		{Finding: finding, Outcome: analyser.OutcomeApplied, Note: "login.example is not added"},
+		{Finding: finding, Outcome: analyser.OutcomeSkipped, Note: "the policy cannot be read"},
+		{Finding: finding, Outcome: analyser.OutcomeSkipped, Note: "declined for this evidence"},
+		{Finding: finding, Outcome: analyser.OutcomeSkipped, Note: "no interactive terminal"},
+		{Finding: finding, Outcome: analyser.OutcomeSkipped, Note: "preview: the run makes no changes"},
+		{Finding: finding, Outcome: analyser.OutcomeApplied},
+		{Finding: finding, Outcome: analyser.OutcomeFailed, Err: "disk full"},
+		{
+			Finding: finding,
+			Outcome: analyser.OutcomeFailed,
+			Err:     "disk full",
+			Note:    "The login host login.example is not added.",
+		},
+		{Finding: finding, Outcome: analyser.OutcomeFailed, Err: "unreadable", Note: "unreadable"},
+		{Finding: finding, Outcome: analyser.OutcomeFailed, Note: "only a note"},
+	})
+
+	want := []string{
+		"lock egress: login.example is not added",
+		"lock egress: not applied, the policy cannot be read",
+		"lock egress: failed, disk full",
+		"lock egress: failed, disk full. The login host login.example is not added.",
+		"lock egress: failed, unreadable",
+		"lock egress: failed, only a note",
+	}
+	if !slices.Equal(ui.WarnCalls, want) {
+		t.Fatalf("warnings = %q, want %q", ui.WarnCalls, want)
+	}
+}

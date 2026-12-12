@@ -2058,11 +2058,12 @@ func TestPlanWritesKeepsWritesAfterASkippedOrFileModeWrite(t *testing.T) {
 		},
 	}
 
-	plans, refusal := planWrites(finding, ApplyOptions{
+	plans, refusal, err := planWrites(finding, ApplyOptions{
 		Paths: cp, Slug: testSlug, Mode: options.ModeRun,
 		SecretValue: func(SecretWrite) (string, bool) { return "sk-second", true },
 	}, newApplyBatch(nil))
 
+	require.NoError(t, err)
 	require.Nil(t, refusal)
 	require.Len(t, plans, 2, "the file-mode and secret writes are planned past the text-only one")
 }
@@ -3827,4 +3828,12 @@ func TestRewritesAnExistingSecretNeedsAProjectRemovalOfTheName(t *testing.T) {
 
 		require.False(t, rewritesAnExistingSecret(finding, plan))
 	}
+}
+
+func TestSkipStatedElsewhere(t *testing.T) {
+	for _, note := range []string{declinedNote, previewNote, nonInteractiveNote} {
+		require.True(t, SkipStatedElsewhere(note), note)
+	}
+	require.False(t, SkipStatedElsewhere("network.profile is set by the project config"))
+	require.False(t, SkipStatedElsewhere(""))
 }
