@@ -79,6 +79,103 @@ func TestRealClientImageListSuccess(t *testing.T) {
 	}
 }
 
+// TestRealClientImageRemoveSuccess pins the deletion delegation: the image id
+// reaches the daemon as the request path, PruneChildren is forwarded as the
+// absence of noprune, and the daemon's delete records come back in the result.
+func TestRealClientImageRemoveSuccess(t *testing.T) {
+	recorded := &http.Request{}
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		*recorded = *r.Clone(r.Context())
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`[{"Untagged":"example/project:latest"},{"Deleted":"sha256:removeme"}]`))
+	}))
+	t.Cleanup(server.Close)
+
+	mobyClientForTest, err := client.New(client.WithHost(server.URL))
+	if err != nil {
+		t.Fatalf("client.New: %v", err)
+	}
+	origEnsure := ensureMobyClient
+	origClient := mobyClient
+	ensureMobyClient = func() error {
+		mobyClient = mobyClientForTest
+		return nil
+	}
+	t.Cleanup(func() {
+		ensureMobyClient = origEnsure
+		mobyClient = origClient
+	})
+
+	result, err := (realDockerClient{}).ImageRemove(
+		context.Background(), "sha256:removeme", client.ImageRemoveOptions{PruneChildren: true},
+	)
+	if err != nil {
+		t.Fatalf("ImageRemove: %v", err)
+	}
+	if recorded.Method != http.MethodDelete || recorded.URL.Path != "/v1.57/images/sha256:removeme" {
+		t.Errorf("request = %s %s, want DELETE /v1.57/images/sha256:removeme", recorded.Method, recorded.URL.Path)
+	}
+	if _, noprune := recorded.URL.Query()["noprune"]; noprune {
+		t.Errorf("query = %v, want no noprune with PruneChildren", recorded.URL.Query())
+	}
+	if len(result.Items) != 2 {
+		t.Fatalf("ImageRemove items = %v, want the daemon's two delete records", result.Items)
+	}
+	if result.Items[0].Untagged != "example/project:latest" || result.Items[1].Deleted != "sha256:removeme" {
+		t.Errorf("ImageRemove items = %+v, want the untag and delete records", result.Items)
+	}
+}
+
+// TestRealClientImageRemoveDaemonErrorIsPropagated pins that a daemon refusal
+// surfaces as the call's error instead of an empty success.
+func TestRealClientImageRemoveDaemonErrorIsPropagated(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusConflict)
+		_, _ = w.Write([]byte(`{"message":"conflict: unable to delete sha256:removeme"}`))
+	}))
+	t.Cleanup(server.Close)
+
+	mobyClientForTest, err := client.New(client.WithHost(server.URL))
+	if err != nil {
+		t.Fatalf("client.New: %v", err)
+	}
+	origEnsure := ensureMobyClient
+	origClient := mobyClient
+	ensureMobyClient = func() error {
+		mobyClient = mobyClientForTest
+		return nil
+	}
+	t.Cleanup(func() {
+		ensureMobyClient = origEnsure
+		mobyClient = origClient
+	})
+
+	result, err := (realDockerClient{}).ImageRemove(
+		context.Background(), "sha256:removeme", client.ImageRemoveOptions{},
+	)
+	if err == nil || !strings.Contains(err.Error(), "conflict: unable to delete") {
+		t.Fatalf("ImageRemove error = %v, want the daemon's conflict", err)
+	}
+	if len(result.Items) != 0 {
+		t.Errorf("ImageRemove items = %v, want none on error", result.Items)
+	}
+}
+
+// TestRealClientImageRemoveConstructionFailure pins the shared-client
+// construction failure branch ImageRemove guards on.
+func TestRealClientImageRemoveConstructionFailure(t *testing.T) {
+	wantErr := errors.New("no docker")
+	orig := ensureMobyClient
+	ensureMobyClient = func() error { return wantErr }
+	t.Cleanup(func() { ensureMobyClient = orig })
+
+	_, err := (realDockerClient{}).ImageRemove(context.Background(), "sha256:removeme", client.ImageRemoveOptions{})
+	if !errors.Is(err, wantErr) {
+		t.Fatalf("ImageRemove error = %v, want %v", err, wantErr)
+	}
+}
+
 // TestRealClientDialHijackSuccess pins the delegation line: with a usable
 // client, DialHijack returns the negotiated connection. A stub HTTP server
 // upgrades the connection in place of a real daemon.
