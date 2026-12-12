@@ -96,7 +96,9 @@ answer, so `config learn` needs a run that ends without one.
 
 In both runs, complete at least one harness request that uses the stored credential before the exit prompt, and
 record that it completed before reading any search result. A run that exits at the prompt without such a request has
-exercised no credential handling, so a zero-match result proves nothing and the run does not cover that store.
+exercised no credential handling, so a zero-match result proves nothing and the run does not cover that store. A
+store holding several providers' credentials needs a request on each provider's credential in each run; its leak
+check does not count until every one of those requests has completed.
 
 **Save all run.** Start a learning session, complete the request, and at the exit prompt, before answering, search
 the per-slug scope (`~/.config/agents-sandbox/<slug>/`), the user state directory
@@ -111,8 +113,15 @@ entry, or a session with no observed destination, may produce no finding for it.
 
 **Interrupted run (`config learn`).** Against the same store, start another learning session, complete its
 credential request, then let it reach the exit prompt and end the launcher without answering (close its terminal or
-kill its process) so the after-run never clears the record; the capture and the session record then survive. Run
-`config learn --agent <agent>` and confirm its report contains none of the same values; it need not name the store.
+kill its process) so the after-run never clears the record; the capture and the session record then survive.
+
+- Before the replay, search this run's saved capture (under `~/.local/state/agents-sandbox/learn/<slug>/`), the learn
+  proxy log, the user state directory, and the per-slug scope for its credential values, reading them from the home
+  volume as in the Save all run. A match is a failure.
+- Run `config learn --agent <agent>`, then repeat the literal search over the per-slug scope and the user state
+  directory, since the replay may write findings, and confirm the report and the replay's own output contain none of
+  the values; it need not name the store.
+
 A Save all run does not cover this: its finished exit clears the record.
 
 ### 5. Record
