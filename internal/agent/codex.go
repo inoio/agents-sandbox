@@ -106,6 +106,11 @@ func (codexProfile) EnvIndirectionKey() string { return "env_key" }
 
 func (codexProfile) CredentialProbes() []string { return nil }
 
+// LoginHosts names the host codex's ChatGPT login renews its token at.
+func (codexProfile) LoginHosts() map[string][]string {
+	return map[string][]string{codexName: {openAILoginHost}}
+}
+
 // AttachCommand runs codex without its shared background server: by default
 // codex installs and starts its own daemon binary under ~/.codex, beside the
 // version the sandbox pins. The launcher's defaults come from the baked system

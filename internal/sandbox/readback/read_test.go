@@ -134,24 +134,29 @@ func TestReadClassifiesLoginStore(t *testing.T) {
 		"a login store is also a config fact")
 }
 
-// TestReadClassifiesQwenLoginStores pins qwen's two login stores: its OAuth
-// login and its MCP OAuth tokens.
+// TestReadClassifiesQwenLoginStores pins qwen's three login stores: its Qwen
+// OAuth login, its MCP servers' OAuth tokens, and its Qwen subscription login.
+// Each names its own provider, because each renews at different hosts.
 func TestReadClassifiesQwenLoginStores(t *testing.T) {
 	home := t.TempDir()
 	writeFile(t, home, ".qwen/oauth_creds.json", `{"access_token":"secret"}`)
 	writeFile(t, home, ".qwen/mcp-oauth-tokens.json", `[{"serverName":"x"}]`)
+	writeFile(t, home, ".qwen/subscription_credentials.json", `{"tokens":{"refresh_token":"secret"}}`)
 
 	rb, err := Read(home, "qwen-code", Manifest{})
 
 	require.NoError(t, err)
 	require.Empty(t, rb.Static)
-	var sources []string
+	providers := map[string]string{}
 	for _, credential := range rb.Login {
-		require.Equal(t, "qwen-code", credential.Provider)
 		require.Empty(t, credential.Value, "a login value is never read")
-		sources = append(sources, credential.Source)
+		providers[credential.Source] = credential.Provider
 	}
-	require.ElementsMatch(t, []string{".qwen/oauth_creds.json", ".qwen/mcp-oauth-tokens.json"}, sources)
+	require.Equal(t, map[string]string{
+		".qwen/oauth_creds.json":              "qwen-code",
+		".qwen/mcp-oauth-tokens.json":         "qwen-code-mcp",
+		".qwen/subscription_credentials.json": "qwen-code-subscription",
+	}, providers)
 }
 
 // TestReadClassifiesQwenTopLevelEnv: qwen's /auth saves an API key as a
@@ -327,18 +332,54 @@ func TestReadClassifiesGrokBuildLoginStore(t *testing.T) {
 
 // TestReadClassifiesPILoginInAuthJSON pins pi's login store to auth.json, where
 // pi saves its keys and OAuth logins; its settings file is configuration only.
+// pi keeps every provider's login in that one store, so the read-back names each
+// OAuth entry's provider (its key) and reads nothing else of it; an API-key
+// entry is not a login.
 func TestReadClassifiesPILoginInAuthJSON(t *testing.T) {
 	home := t.TempDir()
 	writeFile(t, home, ".pi/agent/settings.json", `{"defaultProvider":"anthropic"}`)
-	writeFile(t, home, ".pi/agent/auth.json", `{"anthropic":{"type":"oauth"}}`)
+	writeFile(
+		t,
+		home,
+		".pi/agent/auth.json",
+		`{"anthropic":{"type":"oauth","refresh":"secret"},"xai":{"type":"oauth"},"openai":{"type":"api_key","key":"secret"}}`,
+	)
 
 	rb, err := Read(home, "pi", Manifest{})
 
 	require.NoError(t, err)
 	require.Empty(t, rb.Static)
+	var providers []string
+	for _, credential := range rb.Login {
+		require.Equal(t, ".pi/agent/auth.json", credential.Source)
+		require.Empty(t, credential.Value, "a login value is never read")
+		providers = append(providers, credential.Provider)
+	}
+	require.Equal(t, []string{"anthropic", "xai"}, providers)
+}
+
+// TestReadNamesPIStoreWhenItsProvidersAreUnknown: an auth.json that does not
+// decode still records the store's login under pi itself, so its presence is
+// never lost; one that decodes with API keys only holds no login.
+func TestReadNamesPIStoreWhenItsProvidersAreUnknown(t *testing.T) {
+	home := t.TempDir()
+	writeFile(t, home, ".pi/agent/auth.json", `not json`)
+
+	rb, err := Read(home, "pi", Manifest{})
+
+	require.NoError(t, err)
 	require.Len(t, rb.Login, 1)
-	require.Equal(t, ".pi/agent/auth.json", rb.Login[0].Source)
 	require.Equal(t, "pi", rb.Login[0].Provider)
+}
+
+func TestReadFindsNoPILoginInAnAPIKeyOnlyStore(t *testing.T) {
+	home := t.TempDir()
+	writeFile(t, home, ".pi/agent/auth.json", `{"openai":{"type":"api_key","key":"secret"}}`)
+
+	rb, err := Read(home, "pi", Manifest{})
+
+	require.NoError(t, err)
+	require.Empty(t, rb.Login)
 }
 
 // TestLoginStoreForMatchesExactPath pins that a pattern with no metacharacter

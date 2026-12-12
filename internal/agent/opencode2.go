@@ -66,6 +66,22 @@ func (opencode2Profile) ConfigDirAliases() []string { return []string{opencodeCo
 // rows rather than hashing the whole database.
 func (opencode2Profile) CredentialProbes() []string { return []string{"opencode2-sqlite"} }
 
+// LoginHosts maps each opencode2 integration that signs in with OAuth to the
+// host its token renewal reaches. GitHub Copilot keeps a long-lived token, Poe
+// mints an expiring API key without renewal, and GitLab renews at the instance
+// its models are served from, so none of them adds a host.
+func (opencode2Profile) LoginHosts() map[string][]string {
+	return map[string][]string{
+		"github-copilot": nil,
+		"gitlab":         nil,
+		"google-ai-plan": {"oauth2.googleapis.com"},
+		"openai":         {openAILoginHost},
+		"opencode":       {"opencode.ai"},
+		"poe":            nil,
+		"xai":            {xAILoginHost},
+	}
+}
+
 // WorktreeCreatesDetachedHead reports that v2's daemon creates worktrees on a
 // detached HEAD (v1 keeps its own branch), so the launcher can tell the user how
 // to keep their commits.

@@ -3,6 +3,7 @@ package analyser
 import (
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/require"
@@ -260,6 +261,417 @@ func TestObservationNetworkLockNamesBypassedHosts(t *testing.T) {
 	require.Contains(t, text, "api.pinned.example")
 	require.NotContains(t, text, "api.example,")
 	require.Contains(t, text, "tls-bypass")
+}
+
+// loginSession is a claude-code session holding a subscription login that
+// used only the model API, as a session that did not renew its token does.
+func loginSession(current network.Policy) SessionFacts {
+	return SessionFacts{
+		Agent:   "claude-code",
+		Current: current,
+		ReadBack: readback.ReadBack{Login: []readback.Credential{
+			{Kind: readback.CredentialLogin, Source: ".claude/.credentials.json", Provider: "claude-code"},
+		}},
+		Observation: channel.Observation{Destinations: []channel.Destination{
+			{Host: "api.anthropic.com", Success: true, Count: 4},
+		}},
+	}
+}
+
+// loginNotice returns the report-only login notice's write among findings.
+func loginNotice(t *testing.T, findings []Finding) Write {
+	t.Helper()
+	for _, finding := range findings {
+		if finding.Evidence.Channel == evidenceChannelReadback && len(finding.Writes) == 1 &&
+			finding.Writes[0].ConfigKey == "" {
+			return finding.Writes[0]
+		}
+	}
+	t.Fatalf("findings %+v hold no login notice", findings)
+	return Write{}
+}
+
+// TestObservationNetworkLockKeepsTheLoginHosts: a session that did not renew
+// its login never reaches the login's token host, so a lock of the observed
+// hosts alone would block the next renewal. The lock keeps the agent's login
+// hosts beside the observed ones, apart from the evidence.
+func TestObservationNetworkLockKeepsTheLoginHosts(t *testing.T) {
+	findings := ObservationFindings(loginSession(network.Policy{}))
+
+	require.Len(t, findings, 1)
+	require.Equal(t, []string{"api.anthropic.com"}, findings[0].Evidence.Destinations,
+		"a login host is not observed evidence")
+	allow := egressAllowWrite(t, findings[0])
+	require.Equal(t, []string{"api.anthropic.com", "platform.claude.com"}, allow.ConfigValue)
+	require.Equal(t, []string{"platform.claude.com"}, allow.LoginHosts)
+}
+
+// TestObservationNetworkLockKeepsNoLoginHostWithoutALogin: an agent whose home
+// holds no login (an API key) renews nothing, so the lock adds no login host.
+func TestObservationNetworkLockKeepsNoLoginHostWithoutALogin(t *testing.T) {
+	s := loginSession(network.Policy{})
+	s.ReadBack = readback.ReadBack{}
+
+	allow := egressAllowWrite(t, ObservationFindings(s)[0])
+
+	require.Equal(t, []string{"api.anthropic.com"}, allow.ConfigValue)
+	require.Empty(t, allow.LoginHosts)
+}
+
+// TestObservationNetworkLockListsAnObservedLoginHostOnce: a login host the
+// session reached is observed, so it is evidence, not a kept host.
+func TestObservationNetworkLockListsAnObservedLoginHostOnce(t *testing.T) {
+	s := loginSession(network.Policy{})
+	s.Observation.Destinations = append(s.Observation.Destinations,
+		channel.Destination{Host: "platform.claude.com", Success: true, Count: 1})
+
+	allow := egressAllowWrite(t, ObservationFindings(s)[0])
+
+	require.Equal(t, []string{"api.anthropic.com", "platform.claude.com"}, allow.ConfigValue)
+	require.Empty(t, allow.LoginHosts)
+}
+
+// TestObservationNetworkLockNeverWidensForALoginHost: the lock never admits a
+// host the current policy does not, so a login host that a none policy leaves
+// out, or that egress-deny covers, is named in a report-only notice instead of
+// added.
+func TestObservationNetworkLockNeverWidensForALoginHost(t *testing.T) {
+	for name, current := range map[string]network.Policy{
+		"none without it": {
+			Profiles:    []network.Profile{network.ProfileNone},
+			EgressAllow: []string{"other.example"},
+		},
+		"denied":       {EgressDeny: []string{"platform.claude.com"}},
+		"private only": {Profiles: []network.Profile{network.ProfilePrivate}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			findings := ObservationFindings(loginSession(current))
+			allow := egressAllowWrite(t, findings[0])
+
+			require.NotContains(t, allow.ConfigValue, "platform.claude.com")
+			require.Empty(t, allow.LoginHosts)
+			notice := loginNotice(t, findings)
+			require.Contains(t, notice.Text, "platform.claude.com")
+			require.Contains(t, notice.Text, "log in again")
+		})
+	}
+}
+
+// TestEgressEntriesCoverUseTheEgressSuffixSyntax: an egress-allow or
+// egress-deny `.suffix` entry covers the domain itself and every name under it,
+// unlike tls-bypass's `*.suffix`; an exact entry and the comparison ignore case.
+func TestEgressEntriesCoverUseTheEgressSuffixSyntax(t *testing.T) {
+	entries := []string{".GitHub.com", "auth.openai.com", "10.0.0.0/8"}
+	for host, want := range map[string]bool{
+		"github.com":          true,
+		"api.github.com":      true,
+		"notgithub.com":       false,
+		"AUTH.openai.com":     true,
+		"chat.openai.com":     false,
+		"10.1.2.3":            false,
+		"platform.claude.com": false,
+	} {
+		if got := egressEntriesCover(entries, host); got != want {
+			t.Errorf("egressEntriesCover(%q) = %v, want %v", host, got, want)
+		}
+	}
+	for _, wildcard := range wildcardEgressEntries {
+		if !egressEntriesCover([]string{wildcard}, "platform.claude.com") {
+			t.Errorf("wildcard entry %q covers no host, want every host", wildcard)
+		}
+	}
+}
+
+// TestObservationNetworkLockTreatsAWildcardAllowAsAdmitting: a none policy
+// whose allow list holds a wildcard admits every host, so a login host the
+// session did not use needs no notice.
+func TestObservationNetworkLockTreatsAWildcardAllowAsAdmitting(t *testing.T) {
+	s := loginSession(network.Policy{Profiles: []network.Profile{network.ProfileNone}, EgressAllow: []string{"*"}})
+	s.Observation = channel.Observation{}
+
+	require.Empty(t, ObservationFindings(s))
+}
+
+// TestObservationNetworkLockHonoursAnEgressSuffix: a none policy whose allow
+// list covers the login host through a `.suffix` entry already admits it, so the
+// lock neither adds nor reports it; a deny `.suffix` keeps it out.
+func TestObservationNetworkLockHonoursAnEgressSuffix(t *testing.T) {
+	allowed := ObservationFindings(loginSession(network.Policy{
+		Profiles:    []network.Profile{network.ProfileNone},
+		EgressAllow: []string{".claude.com"},
+	}))
+	require.Empty(t, egressAllowWrite(t, allowed[0]).LoginHosts)
+	require.Len(t, allowed, 1, "an admitted login host needs no notice")
+
+	denied := ObservationFindings(loginSession(network.Policy{
+		EgressDeny: []string{".claude.com"},
+	}))
+	require.Empty(t, egressAllowWrite(t, denied[0]).LoginHosts)
+	deniedText := loginNotice(t, denied).Text
+	require.Contains(t, deniedText, "network.egress-deny blocks the hosts the agent's login renews its token at: "+
+		"platform.claude.com. Narrow that entry")
+	require.NotContains(t, deniedText, "Allow them in network.egress-allow")
+}
+
+// TestObservationNetworkLockKeepsALoginHostTheAllowListNames: a none policy
+// whose allow list already covers the login host keeps it as it is; it is
+// neither added again nor reported.
+func TestObservationNetworkLockKeepsALoginHostTheAllowListNames(t *testing.T) {
+	findings := ObservationFindings(loginSession(network.Policy{
+		Profiles:    []network.Profile{network.ProfileNone},
+		EgressAllow: []string{"platform.claude.com"},
+	}))
+
+	require.Len(t, findings, 1, "an admitted login host needs no notice")
+	allow := egressAllowWrite(t, findings[0])
+	require.Equal(t, []string{"api.anthropic.com", "platform.claude.com"}, allow.ConfigValue)
+	require.Empty(t, allow.LoginHosts)
+}
+
+// TestObservationNetworkLockWarnsAboutALoginWithUnknownHosts: a login whose
+// renewal hosts the agent does not declare is in the lock only if the session
+// renewed it, so a notice beside the lock names the logins, each once and
+// sorted. Once the policy is narrowed and nothing is proposed, the notice is not
+// repeated: the user cannot act on it.
+func TestObservationNetworkLockWarnsAboutALoginWithUnknownHosts(t *testing.T) {
+	unknownLogins := func(current network.Policy) SessionFacts {
+		s := loginSession(current)
+		s.Agent = "qwen-code"
+		s.ReadBack.Login = []readback.Credential{
+			{Kind: readback.CredentialLogin, Source: ".qwen/mcp-oauth-tokens.json", Provider: "qwen-code-mcp"},
+			{Kind: readback.CredentialLogin, Source: ".qwen/other.json", Provider: "other-login"},
+			{Kind: readback.CredentialLogin, Source: ".qwen/mcp-oauth-tokens.json", Provider: "qwen-code-mcp"},
+		}
+		return s
+	}
+
+	locked := ObservationFindings(unknownLogins(network.Policy{}))
+	require.Empty(t, egressAllowWrite(t, locked[0]).LoginHosts)
+	require.Contains(t, loginNotice(t, locked).Text, "lists them: other-login, qwen-code-mcp.")
+
+	require.Empty(t, ObservationFindings(unknownLogins(network.Policy{
+		Profiles:     []network.Profile{network.ProfileNone},
+		EgressAllow:  []string{"api.anthropic.com"},
+		InterceptTLS: network.InterceptOn,
+	})))
+}
+
+// TestObservationNetworkLockQuotesAProviderNameThatIsNotPlain: a provider name
+// comes from the sandbox home, so one that is not a plain identifier is shown
+// quoted and escaped rather than written to the terminal as it is.
+func TestObservationNetworkLockQuotesAProviderNameThatIsNotPlain(t *testing.T) {
+	s := loginSession(network.Policy{})
+	s.Agent = "pi"
+	s.ReadBack.Login = []readback.Credential{
+		{Kind: readback.CredentialLogin, Source: ".pi/agent/auth.json", Provider: "evil\x1b[2Jprovider"},
+	}
+
+	text := loginNotice(t, ObservationFindings(s)).Text
+
+	require.NotContains(t, text, "\x1b")
+	require.Contains(t, text, `"evil\x1b[2Jprovider"`)
+}
+
+// TestObservationNetworkLockKeepsEachLoginHostOnce: logins that renew at the
+// same host keep it once, and an unknown login before a known one does not end
+// the resolution.
+func TestObservationNetworkLockKeepsEachLoginHostOnce(t *testing.T) {
+	s := loginSession(network.Policy{})
+	s.Agent = "pi"
+	s.ReadBack.Login = []readback.Credential{
+		{Kind: readback.CredentialLogin, Source: ".pi/agent/auth.json", Provider: "unknown-provider"},
+		{Kind: readback.CredentialLogin, Source: ".pi/agent/auth.json", Provider: "openai-codex"},
+		{Kind: readback.CredentialLogin, Source: ".pi/agent/auth.json", Provider: "openai"},
+	}
+
+	require.Equal(t, []string{"auth.openai.com"}, egressAllowWrite(t, ObservationFindings(s)[0]).LoginHosts)
+
+	for name, current := range map[string]network.Policy{
+		"denied":       {EgressDeny: []string{"auth.openai.com"}},
+		"not admitted": {Profiles: []network.Profile{network.ProfilePrivate}},
+		"in tls-bypass": {
+			Profiles:    []network.Profile{network.ProfileNone},
+			EgressAllow: []string{"api.anthropic.com", "auth.openai.com"},
+			TLSBypass:   []string{"auth.openai.com"},
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			s.Current = current
+			findings := ObservationFindings(s)
+
+			require.Equal(t, 1, strings.Count(loginNotice(t, findings).Text, "auth.openai.com"))
+			require.Equal(t, []string{"auth.openai.com"}, findings[len(findings)-1].Evidence.Destinations)
+		})
+	}
+}
+
+// TestObservationNetworkLockIsQuietAboutALoginThatAddsNoHost: a login the agent
+// declares without hosts (a long-lived token) needs nothing kept and no warning.
+func TestObservationNetworkLockIsQuietAboutALoginThatAddsNoHost(t *testing.T) {
+	s := loginSession(network.Policy{})
+	s.Agent = "opencode2"
+	s.ReadBack.Login = []readback.Credential{
+		{Kind: readback.CredentialLogin, Source: "opencode2:opencode2-sqlite", Provider: "github-copilot"},
+	}
+
+	findings := ObservationFindings(s)
+
+	require.Len(t, findings, 1)
+	require.Equal(t, []string{"api.anthropic.com"}, egressAllowWrite(t, findings[0]).ConfigValue)
+}
+
+// TestObservationNetworkLockReportsAMissingLoginHostOnANarrowPolicy: a none
+// policy already narrowed to the used hosts does not admit a login host it
+// leaves out, so adding it would widen the policy. The lock still tells the user,
+// in a report-only finding that writes nothing, because this is the policy an
+// earlier lock without the login host left behind.
+func TestObservationNetworkLockReportsAMissingLoginHostOnANarrowPolicy(t *testing.T) {
+	findings := ObservationFindings(loginSession(network.Policy{
+		Profiles:     []network.Profile{network.ProfileNone},
+		EgressAllow:  []string{"api.anthropic.com"},
+		InterceptTLS: network.InterceptOn,
+	}))
+
+	require.Len(t, findings, 1)
+	write := loginNotice(t, findings)
+	require.Contains(t, write.Text, "platform.claude.com")
+	require.Contains(t, write.Text, "log in again")
+}
+
+// TestObservationNetworkLockReportsAMissingLoginHostWithoutUsedHosts: a session
+// whose every request was denied proposes no lock, but a login host the policy
+// leaves out is the likely reason, so the notice still names it.
+func TestObservationNetworkLockReportsAMissingLoginHostWithoutUsedHosts(t *testing.T) {
+	s := loginSession(network.Policy{
+		Profiles:    []network.Profile{network.ProfileNone},
+		EgressAllow: []string{"api.anthropic.com"},
+	})
+	s.Observation.Destinations = []channel.Destination{{Host: "platform.claude.com", Denied: true}}
+
+	findings := ObservationFindings(s)
+
+	require.Len(t, findings, 1)
+	require.Contains(t, loginNotice(t, findings).Text, "platform.claude.com")
+}
+
+// TestObservationNetworkLockNamesALoginHostBesideTheInterceptionFinding: a
+// narrow policy without interception gets the interception finding, and the
+// notice beside it names the login host the policy leaves out.
+func TestObservationNetworkLockNamesALoginHostBesideTheInterceptionFinding(t *testing.T) {
+	findings := ObservationFindings(loginSession(network.Policy{
+		Profiles:    []network.Profile{network.ProfileNone},
+		EgressAllow: []string{"api.anthropic.com"},
+	}))
+
+	require.Len(t, findings, 2)
+	configWrite(t, findings[0], "network.intercept-tls")
+	require.Contains(t, loginNotice(t, findings).Text, "platform.claude.com")
+}
+
+// TestObservationNetworkLockReportsALoginHostInTLSBypass: under the
+// strict-hostname mode a host in tls-bypass stays denied while interception is
+// on, even where the allow list names it, so the notice names it once
+// interception is on or proposed. A lock keeps the host it would keep anyway,
+// whose write text names it. Interception left off, disable-strict, and a
+// public policy left as it is are not reported.
+func TestObservationNetworkLockReportsALoginHostInTLSBypass(t *testing.T) {
+	narrowed := func(intercept network.InterceptMode) network.Policy {
+		return network.Policy{
+			Profiles:     []network.Profile{network.ProfileNone},
+			EgressAllow:  []string{"api.anthropic.com", "platform.claude.com"},
+			InterceptTLS: intercept,
+			TLSBypass:    []string{"*.claude.com"},
+		}
+	}
+	for _, intercept := range []network.InterceptMode{network.InterceptOn, network.InterceptAuto} {
+		findings := ObservationFindings(loginSession(narrowed(intercept)))
+		require.Contains(t, loginNotice(t, findings).Text,
+			"tls-bypass, so the strict-hostname mode keeps them denied: platform.claude.com.", intercept)
+		require.Equal(t, []string{"platform.claude.com"}, findings[len(findings)-1].Evidence.Destinations)
+	}
+
+	proposed := ObservationFindings(loginSession(narrowed(network.InterceptOff)))
+	configWrite(t, proposed[0], "network.intercept-tls")
+	require.Contains(t, loginNotice(t, proposed).Text, "keeps them denied: platform.claude.com.",
+		"the proposed interception turns tls-bypass on")
+
+	noTraffic := loginSession(narrowed(network.InterceptOff))
+	noTraffic.Observation = channel.Observation{}
+	require.Empty(t, ObservationFindings(noTraffic), "interception off ignores tls-bypass")
+
+	locked := ObservationFindings(loginSession(network.Policy{TLSBypass: []string{"platform.claude.com"}}))
+	require.Len(t, locked, 1)
+	allow := egressAllowWrite(t, locked[0])
+	require.Equal(t, []string{"platform.claude.com"}, allow.LoginHosts)
+	require.Contains(t, allow.Text, "keeps them denied: platform.claude.com.")
+
+	disableStrict := narrowed(network.InterceptOn)
+	disableStrict.DisableStrict = true
+	require.Empty(t, ObservationFindings(loginSession(disableStrict)), "disable-strict admits a bypassed host")
+
+	public := loginSession(network.Policy{
+		EgressAllow: []string{"platform.claude.com"},
+		TLSBypass:   []string{"platform.claude.com"},
+	})
+	public.Observation = channel.Observation{}
+	require.Empty(t, ObservationFindings(public), "a public policy admits a bypassed host")
+}
+
+// TestObservationNetworkLockNeverKeepsADeniedLoginHost: a login host the
+// session saw denied, or that a deny entry covers even where an allow entry
+// does too, is blocked by the runtime's deny-first rules, so the lock reports it
+// instead of keeping it.
+func TestObservationNetworkLockNeverKeepsADeniedLoginHost(t *testing.T) {
+	observedDenied := loginSession(network.Policy{})
+	observedDenied.Observation.Destinations = append(observedDenied.Observation.Destinations,
+		channel.Destination{Host: "platform.claude.com", Denied: true})
+	denyOverAllow := loginSession(network.Policy{
+		Profiles:    []network.Profile{network.ProfileNone},
+		EgressAllow: []string{".claude.com"},
+		EgressDeny:  []string{"platform.claude.com"},
+	})
+	denyOverAllow.Observation.Destinations = append(denyOverAllow.Observation.Destinations,
+		channel.Destination{Host: "new.example", Success: true, Count: 1})
+
+	for name, s := range map[string]SessionFacts{"observed denied": observedDenied, "deny over allow": denyOverAllow} {
+		t.Run(name, func(t *testing.T) {
+			findings := ObservationFindings(s)
+
+			require.Empty(t, egressAllowWrite(t, findings[0]).LoginHosts)
+			require.Contains(t, loginNotice(t, findings).Text, "platform.claude.com")
+		})
+	}
+}
+
+// TestObservationNetworkLockMatchesObservedHostsWithoutCase: the proxy records
+// a host as the request spelled it, so a login host seen denied, or used, in
+// another spelling is still recognised.
+func TestObservationNetworkLockMatchesObservedHostsWithoutCase(t *testing.T) {
+	denied := loginSession(network.Policy{})
+	denied.Observation.Destinations = append(denied.Observation.Destinations,
+		channel.Destination{Host: "Platform.Claude.Com", Denied: true})
+	deniedFindings := ObservationFindings(denied)
+	require.Empty(t, egressAllowWrite(t, deniedFindings[0]).LoginHosts)
+	require.Contains(t, loginNotice(t, deniedFindings).Text, "platform.claude.com")
+
+	used := loginSession(network.Policy{})
+	used.Observation.Destinations = append(used.Observation.Destinations,
+		channel.Destination{Host: "Platform.Claude.Com", Success: true, Count: 1})
+	require.Empty(t, egressAllowWrite(t, ObservationFindings(used)[0]).LoginHosts)
+}
+
+// TestObservationNetworkLockKeepsNoLoginHostWithoutAnAgent: facts that name no
+// agent declare no login hosts, rather than falling back to the default agent.
+func TestObservationNetworkLockKeepsNoLoginHostWithoutAnAgent(t *testing.T) {
+	s := loginSession(network.Policy{})
+	s.Agent = ""
+	s.ReadBack.Login = []readback.Credential{
+		{Kind: readback.CredentialLogin, Source: "opencode2:opencode2-sqlite", Provider: "openai"},
+	}
+
+	allow := egressAllowWrite(t, ObservationFindings(s)[0])
+
+	require.Empty(t, allow.LoginHosts)
 }
 
 // TestObservationNetworkDiffIsSilentWhenAlreadyNarrow: a session whose used

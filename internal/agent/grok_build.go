@@ -115,6 +115,11 @@ func (grokBuildProfile) ReadBackPaths() []string {
 
 func (grokBuildProfile) CredentialProbes() []string { return nil }
 
+// LoginHosts names the host Grok's sign-in renews its OIDC token at.
+func (grokBuildProfile) LoginHosts() map[string][]string {
+	return map[string][]string{grokBuildName: {xAILoginHost}}
+}
+
 // AttachCommand forwards every argument shell-quoted, because the command runs
 // through the guest login shell (`<shell> -l -c`).
 func (grokBuildProfile) AttachCommand(_ string, args []string) string {

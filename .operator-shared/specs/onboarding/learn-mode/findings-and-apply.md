@@ -225,7 +225,7 @@ finding.
   retained as a conservative candidate, even when every terminating handshake failed. Pinning and missing session-CA
   trust look the same to the proxy, so a failed tunnel may still work outside learn mode. The after-run does not count
   an all-failed tunnel as verified service use, but the egress proposal keeps it. The diff never adds an unobserved
-  destination, removes a current allow entry, or adds a denied destination. Denied destinations are reported separately
+  destination other than a login host (below), removes a current allow entry, or adds a denied destination. Denied destinations are reported separately
   and never auto-allowed. The diff's *current* allow set is the user's policy **before** the
   channel overlay is applied: the overlay injects the observation proxy's address and its upstream CA only so the
   session can be observed, so neither is ever fed back as a proposed egress entry nor written to the user's config.
@@ -245,9 +245,28 @@ finding.
   session's overlay forced interception on and hid that the policy blocks its own hosts outside learn mode. That
   finding's evidence carries no per-session count, so a decline (a user whose secret already intercepts) sticks. A used host that `tls-bypass` covers stays denied under the strict mode, so the write names those hosts instead
   of promising they work; the lock never proposes `disable-strict`.
+- **The lock keeps the agent's login hosts.** A session that did not renew its login never reaches the token host,
+  so a lock of the observed hosts alone would lock the agent out at its next renewal. For each login the read-back
+  found, the lock adds the hosts the agent's profile declares for that login's provider (`LoginHosts`, verified
+  against the built harness), carried on the egress-allow write (`Write.LoginHosts`), not in the evidence, so a
+  decline's hash is unchanged. It still never widens: a login host is added only when the current policy admits it
+  (no `egress-deny` entry covers it and the session did not see it denied, since the runtime applies deny rules
+  first; and an allow entry covers it, in the egress lists' `.suffix` syntax, or the `public` profile is selected).
+  Otherwise a report-only login notice names it, a finding of its own beside any lock or interception finding, so a
+  reviewed or saved-all session reports it, also when no lock is proposed (a session whose every request was denied).
+  A host an `egress-deny` entry covers is named with the advice to narrow that entry, since allowing it would change
+  nothing. An allowed host `tls-bypass` covers is named as kept denied by the strict-hostname mode, without advice,
+  only where interception is on or proposed and the policy lists its hosts (`auto` with a bypass entry intercepts; `off`
+  ignores the bypass), since the right remedy depends on the interception setting; a lock keeps such a host like any
+  other, and its write text names it. Beside a proposed change the notice also names each login whose provider the profile does not declare; it
+  does not repeat that on every run once the lock is in place, because nothing can be done about it there;
+  provider names come from the sandbox home, so one that is not a plain identifier is shown quoted and escaped. A
+  provider declared with no hosts (a long-lived token, renewal at the model API) adds nothing. Only the learning
+  agent's logins count: another agent of the checkout (#1135)
+  still finds the lock without its hosts.
 - **The review shows the entries.** The apply prompt lists every proposed destination with the request count and the
   channel, the entries already allowed that the write keeps, and the denied destinations apart, before the user accepts
-  the lock. Only the observed lock renders this list: a secret's or a config finding's destinations (config harden's wildcard
+  the lock, with the login hosts marked as kept for the agent's login. Only the observed lock renders this list: a secret's or a config finding's destinations (config harden's wildcard
   drop) are not observed egress.
 - The applied network policy is creation-only, so it takes effect at the next VM creation through the existing
   recreate path; the proposal states that.

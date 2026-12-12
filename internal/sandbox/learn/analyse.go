@@ -48,6 +48,7 @@ func (a Analysis) Findings(logger termio.Logger) []analyser.Finding {
 	findings := analyser.ObservationFindings(analyser.SessionFacts{
 		Paths:       a.Paths,
 		Slug:        a.Slug,
+		Agent:       a.Agent,
 		ReadBack:    a.ReadBack,
 		Observation: a.Observation,
 		Current:     a.Current,

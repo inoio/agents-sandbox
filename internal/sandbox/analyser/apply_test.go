@@ -998,6 +998,39 @@ func TestApplyPromptListsTheProposedDestinations(t *testing.T) {
 	}
 }
 
+// TestApplyPromptMarksTheLoginHosts: a host the lock keeps for the agent's
+// login was not observed, so the prompt marks it as kept for the login rather
+// than listing it with the observed destinations or as already allowed.
+func TestApplyPromptMarksTheLoginHosts(t *testing.T) {
+	finding := Finding{
+		Kind: KindObservation,
+		Writes: []Write{{
+			Scope:       ScopePerSlugUser,
+			ConfigKey:   "network.egress-allow",
+			ConfigValue: []string{"already.example", "api.anthropic.com", "platform.claude.com"},
+			LoginHosts:  []string{"platform.claude.com"},
+		}},
+		Evidence: Evidence{Destinations: []string{"api.anthropic.com"}, Count: 3, Channel: "proxy"},
+	}
+
+	prompt := applyPrompt(finding)
+
+	for _, want := range []string{
+		"  + api.anthropic.com",
+		"  + platform.claude.com (kept for the agent's login)",
+		"  = already.example (already allowed)",
+	} {
+		if !strings.Contains(prompt, want) {
+			t.Errorf("prompt = %q; want it to contain %q", prompt, want)
+		}
+	}
+	for _, entry := range []string{"platform.claude.com", "api.anthropic.com"} {
+		if strings.Contains(prompt, entry+" (already allowed)") {
+			t.Errorf("prompt = %q; %s is proposed, not already allowed", prompt, entry)
+		}
+	}
+}
+
 func TestApplyPromptOmitsAZeroRequestCount(t *testing.T) {
 	finding := Finding{
 		Kind: KindObservation,

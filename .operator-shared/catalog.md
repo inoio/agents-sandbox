@@ -233,6 +233,10 @@
   - Description: Short design for the microsandbox 0.8.5 upgrade — the SDK bump, the drift-register entry for the new `ModifyOptions` fields, and the launcher's default to the file-backed host secret store.
   - Read If: Executing or reviewing the msb 0.8.5 upgrade, the secret-store default, or the follow-up keyring issue #1108.
 
+- `plans/2026-12-12-learn-lock-login-hosts.md`
+  - Description: Plan for #1123: the learned egress lock keeps the agent's login/token-refresh hosts; the per-harness hosts verified in the built artefacts with their evidence, and the remaining manual forced-refresh test.
+  - Read If: Executing or resuming #1123; re-verifying or extending an agent's `LoginHosts`; running the manual forced-refresh test under a learned lock.
+
 ### `research/` - Findings on external tools and services
 
 - `research/microsandbox-dns-host-change.md`

@@ -119,7 +119,8 @@ func (qwenCodeProfile) ProvisionRules() []ProvisionRule {
 	}
 }
 
-// ReadBackPaths declares qwen's two login stores and its settings file. /auth
+// ReadBackPaths declares qwen's login stores (the Qwen OAuth login, the MCP
+// servers' OAuth tokens, and the Qwen subscription login) and its settings file. /auth
 // saves provider keys into settings.json's top-level env table, which the
 // read-back classifies as static credentials and binds to the provider entry
 // whose envKey names the key. An MCP or hook entry's own env table is not
@@ -133,10 +134,21 @@ func (qwenCodeProfile) ReadBackPaths() []string {
 		qwenCodeDataDir + "/oauth_creds.json",
 		qwenCodeDataDir + "/mcp-oauth-tokens.json",
 		qwenCodeDataDir + "/settings.json",
+		qwenCodeDataDir + "/subscription_credentials.json",
 	}
 }
 
 func (qwenCodeProfile) CredentialProbes() []string { return nil }
+
+// LoginHosts names the hosts Qwen Code's two logins renew at: the Qwen OAuth
+// login in oauth_creds.json, and the Qwen subscription login in
+// subscription_credentials.json.
+func (qwenCodeProfile) LoginHosts() map[string][]string {
+	return map[string][]string{
+		qwenCodeName:                   {"chat.qwen.ai"},
+		qwenCodeName + "-subscription": {"auth.qwen.ai"},
+	}
+}
 
 // AttachCommand forwards every argument shell-quoted, because the command runs
 // through the guest login shell (`<shell> -l -c`).
