@@ -8,12 +8,14 @@
 //
 // There is one normalization rule: NormalizeKeyPath splits a key on '.', '_',
 // '-', and camel-case boundaries, lowercases each segment, and keeps a digit
-// run with its neighbours. Compile expands each literal segment through it, so
-// apiKey compiles to the segments api and key, and Match compares against the
-// normalized decoded path. Both spellings of one segment therefore match the
-// same pattern, and a `*` spans one normalized segment, not one raw one: a
-// server named myServer normalizes to my, server, so mcp.*.command does not
-// match it and the pattern must spell mcp.*.*.command.
+// run with its neighbours; every other character stays inside its word.
+// Compile expands each literal segment through it, so apiKey compiles to the
+// segments api and key, and Match compares against the normalized decoded path.
+// Both spellings of one segment therefore match the same pattern, and a `*`
+// spans one normalized segment, not one raw one: a server named myServer
+// normalizes to my, server, so mcp.*.command does not match it and the pattern
+// must spell mcp.*.*.command. A key such as `@scope/pkg` stays one segment, so
+// mcp.*.pkg cannot reach inside it.
 //
 // Normalization is lossy across raw spellings (srv.example and srv-example
 // share one normalized path), so a caller building a pattern from a decoded
@@ -23,7 +25,6 @@ package keypattern
 
 import (
 	"errors"
-	"fmt"
 	"slices"
 	"strings"
 	"unicode"
@@ -45,9 +46,10 @@ type Pattern struct {
 }
 
 // Compile parses raw into a Pattern. It rejects an empty pattern, an empty
-// segment, a wildcard that is not a whole segment, a segment that is not a key
-// word (one holding a separator other than '.', such as `a/b`), and a pattern
-// with no literal segment.
+// segment, a wildcard that is not a whole segment, a segment holding a
+// character that is not a key character (only '.' separates segments; '_' and
+// '-' are word separators inside one, so `a/b` is malformed), and a pattern
+// with no literal segment. Errors name the rejected shape, never the value.
 func Compile(raw string) (Pattern, error) {
 	if raw == "" {
 		return Pattern{}, errors.New("keypattern: empty pattern")
@@ -56,7 +58,7 @@ func Compile(raw string) (Pattern, error) {
 	for rawSegment := range strings.SplitSeq(raw, ".") {
 		switch rawSegment {
 		case "":
-			return Pattern{}, fmt.Errorf("keypattern: empty segment in %q", raw)
+			return Pattern{}, errors.New("keypattern: empty pattern segment")
 		case "**":
 			pattern.appendWildcard(wildcardAny)
 			continue
@@ -65,10 +67,10 @@ func Compile(raw string) (Pattern, error) {
 			continue
 		}
 		if strings.Contains(rawSegment, "*") {
-			return Pattern{}, fmt.Errorf("keypattern: wildcard must be a whole segment in %q", raw)
+			return Pattern{}, errors.New("keypattern: wildcard must be a whole segment")
 		}
 		if !isKeyWord(rawSegment) {
-			return Pattern{}, fmt.Errorf("keypattern: segment %q is not a key word in %q", rawSegment, raw)
+			return Pattern{}, errors.New("keypattern: pattern segment holds a non-key character")
 		}
 		for _, segment := range NormalizeKeyPath(rawSegment) {
 			pattern.segments = append(pattern.segments, segment)
@@ -76,14 +78,13 @@ func Compile(raw string) (Pattern, error) {
 		}
 	}
 	if !pattern.holdsLiteral() {
-		return Pattern{}, fmt.Errorf("keypattern: %q has no literal segment", raw)
+		return Pattern{}, errors.New("keypattern: pattern has no literal segment")
 	}
 	return pattern, nil
 }
 
-// isKeyWord reports whether a literal segment is made only of key words: a
-// separator other than '.' (such as the '/' of `a/b`) is not a key character,
-// so a segment holding one is a malformed pattern rather than a word.
+// isKeyWord reports whether a literal segment holds only letters, digits, '_',
+// or '-'. Any other character is not part of a key word.
 func isKeyWord(rawSegment string) bool {
 	for _, r := range rawSegment {
 		if !unicode.IsLetter(r) && !unicode.IsDigit(r) && r != '_' && r != '-' {
@@ -123,11 +124,18 @@ func (p Pattern) String() string {
 
 // Match reports whether the whole decoded path matches the pattern. The path
 // is normalized through NormalizeKeyPath before matching, so each element
-// contributes its own normalized segments. An empty path never matches.
+// contributes its own normalized segments. An empty or nil path, and a zero
+// Pattern, never match.
 func (p Pattern) Match(path []string) bool {
+	if len(p.segments) == 0 {
+		return false
+	}
 	normalized := make([]string, 0, len(path))
 	for _, key := range path {
 		normalized = append(normalized, NormalizeKeyPath(key)...)
+	}
+	if len(normalized) == 0 {
+		return false
 	}
 	return p.matchesNormalized(normalized)
 }
@@ -169,6 +177,10 @@ func (p Pattern) matchesNormalized(path []string) bool {
 // digit, so mcpServers yields mcp and servers while a run of uppercase letters
 // stays one word: APIKey yields apikey. Empty segments between separators are
 // not emitted.
+//
+// Only '.', '_', and '-' separate words; every other character stays inside
+// its word, so `@scope/pkg` is one segment. The result is lowercased, which
+// makes it lossy for such a key: it is not the identity.
 func NormalizeKeyPath(key string) []string {
 	if key == "" {
 		return nil
@@ -183,17 +195,23 @@ func NormalizeKeyPath(key string) []string {
 	}
 	runes := []rune(key)
 	for index, r := range runes {
-		switch {
-		case !unicode.IsLetter(r) && !unicode.IsDigit(r):
+		if isWordSeparator(r) {
 			flush()
 			continue
-		case unicode.IsUpper(r) && startsWordAt(runes, index):
+		}
+		if unicode.IsUpper(r) && startsWordAt(runes, index) {
 			flush()
 		}
 		current.WriteRune(unicode.ToLower(r))
 	}
 	flush()
 	return segments
+}
+
+// isWordSeparator reports whether r separates words in a key. Only these three
+// characters do; any other punctuation belongs to its word.
+func isWordSeparator(r rune) bool {
+	return r == '.' || r == '_' || r == '-'
 }
 
 // startsWordAt reports whether the uppercase rune at index begins a new word:

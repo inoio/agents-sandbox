@@ -20,12 +20,25 @@ func TestCompileRejectsAPatternWithNoLiteralSegment(t *testing.T) {
 }
 
 // TestCompileRejectsMalformedPattern pins the rejected grammar: an empty
-// segment, a partly wildcard segment, an embedded `**`, and an adjacent `**`.
+// segment, a segment holding a non-key character (/ or @), a partly wildcard
+// segment, and an embedded `**`.
 func TestCompileRejectsMalformedPattern(t *testing.T) {
-	for _, raw := range []string{"a..b", "a.***.b", "**a", "a/"} {
+	for _, raw := range []string{"a..b", "a.***.b", "**a", "a/", "@scope", "a.@scope.b"} {
 		_, err := keypattern.Compile(raw)
 		require.Errorf(t, err, "Compile(%q)", raw)
 	}
+}
+
+// TestCompileAcceptsAdjacentDoubleStars pins that two whole `**` segments are
+// well-formed: `**` is validated per segment, so a run of them is legal and
+// matches whatever one would.
+func TestCompileAcceptsAdjacentDoubleStars(t *testing.T) {
+	adjacent, err := keypattern.Compile("a.**.**.b")
+	require.NoError(t, err)
+	require.Equal(t, "a.**.**.b", adjacent.String())
+	require.True(t, adjacent.Match([]string{"a", "b"}))
+	require.True(t, adjacent.Match([]string{"a", "x", "y", "b"}))
+	require.False(t, adjacent.Match([]string{"a", "x"}))
 }
 
 // TestMatchLiteralAndOneSegmentWildcard pins that `*` consumes exactly one
@@ -99,8 +112,9 @@ func TestMatchStarConsumesOneNormalizedSegment(t *testing.T) {
 }
 
 // TestNormalizeKeyPathSplitsCaseAndSeparators pins the one normalization rule:
-// separators and camelCase boundaries split, each segment is lowercased, digits
-// stay with their neighbours, and a run of uppercase letters stays one word.
+// only '.', '_', '-', and camelCase boundaries split, each segment is
+// lowercased, digits stay with their neighbours, and a run of uppercase letters
+// stays one word.
 func TestNormalizeKeyPathSplitsCaseAndSeparators(t *testing.T) {
 	for _, spelling := range []string{"mcpServers", "mcp_servers", "mcp-servers"} {
 		require.Equal(t, []string{"mcp", "servers"}, keypattern.NormalizeKeyPath(spelling), "%q", spelling)
@@ -123,6 +137,19 @@ func TestNormalizeKeyPathSplitsCaseAndSeparators(t *testing.T) {
 	}
 }
 
+// TestNormalizeKeyPathKeepsUndocumentedPunctuationInItsWord pins that only the
+// three documented separators split: '@' and '/' stay inside their word, so a
+// scoped package is one segment and a `*` cannot span part of it.
+func TestNormalizeKeyPathKeepsUndocumentedPunctuationInItsWord(t *testing.T) {
+	require.Equal(t, []string{"@scope/pkg"}, keypattern.NormalizeKeyPath("@scope/pkg"))
+	require.Equal(t, []string{"@scope/pkg", "settings"}, keypattern.NormalizeKeyPath("@Scope/pkg.settings"))
+
+	anyMember, err := keypattern.Compile("mcp.*.pkg")
+	require.NoError(t, err)
+	require.False(t, anyMember.Match([]string{"mcp", "@scope/pkg"}))
+	require.False(t, anyMember.Match([]string{"mcp", "pkg"}))
+}
+
 // TestStringRoundTripsTheWrittenForm pins that String renders a pattern over
 // the normalized segments Match compares against, and that the rendering
 // compiles back to the same written form.
@@ -143,9 +170,8 @@ func TestStringRoundTripsTheWrittenForm(t *testing.T) {
 	}
 }
 
-// TestMatchHandlesEmptyAndNilPaths pins that an empty path matches only a
-// pattern with no required segment depth, which Compile refuses, so no
-// compiled pattern matches an empty path.
+// TestMatchHandlesEmptyAndNilPaths pins that the zero Pattern and an empty or
+// nil path never match.
 func TestMatchHandlesEmptyAndNilPaths(t *testing.T) {
 	for _, raw := range []string{"mcp", "mcp.*", "agent.**"} {
 		compiled, err := keypattern.Compile(raw)
@@ -153,4 +179,10 @@ func TestMatchHandlesEmptyAndNilPaths(t *testing.T) {
 		require.False(t, compiled.Match(nil), "%q vs nil", raw)
 		require.False(t, compiled.Match([]string{}), "%q vs empty", raw)
 	}
+
+	var zero keypattern.Pattern
+	require.False(t, zero.Match(nil))
+	require.False(t, zero.Match([]string{}))
+	require.False(t, zero.Match([]string{"mcp"}))
+	require.Empty(t, zero.String())
 }
