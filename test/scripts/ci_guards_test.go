@@ -926,6 +926,38 @@ func TestCIGuards(t *testing.T) {
 		t.Parallel()
 		ciGuardsExpect(t, repositoryRoot(t), 0, "")
 	})
+
+	t.Run("the checker rejects a producer piped into head", func(t *testing.T) {
+		t.Parallel()
+		f := newCIGuardsFixture(t)
+		script := copyCIGuardsScript(t, "\ngit diff --name-only | head -1\n")
+		result := runCIGuardsScript(t, script, f.root)
+		if result.Status != 1 {
+			t.Errorf("exit status = %d, want 1\nstdout:\n%s\nstderr:\n%s", result.Status, result.Stdout, result.Stderr)
+		}
+		assertContains(t, "stderr", result.Stderr, "SIGPIPE")
+	})
+
+	t.Run("a comment mentioning a head pipe does not trip the checker", func(t *testing.T) {
+		t.Parallel()
+		f := newCIGuardsFixture(t)
+		script := copyCIGuardsScript(t, "\n# Never run git diff --name-only | head -1 under pipefail.\n")
+		result := runCIGuardsScript(t, script, f.root)
+		if result.Status != 0 {
+			t.Errorf("exit status = %d, want 0\nstdout:\n%s\nstderr:\n%s", result.Status, result.Stdout, result.Stderr)
+		}
+	})
+
+	t.Run("changes step piping a producer into head", func(t *testing.T) {
+		t.Parallel()
+		f := newCIGuardsFixture(t)
+		f.replace(
+			".github/workflows/ci.yml",
+			`git diff --no-renames --name-only "$base" "$GITHUB_SHA" > /tmp/changed.txt`,
+			`git diff --no-renames --name-only "$base" "$GITHUB_SHA" | head -1 > /tmp/changed.txt`,
+		)
+		ciGuardsExpect(t, f.root, 1, "pipes a producer into head")
+	})
 }
 
 // ciGuardsExpect runs the checker against root and asserts its exit status and,
@@ -953,6 +985,29 @@ func runCIGuards(t *testing.T, root string) ScriptResult {
 	t.Helper()
 	repository := repositoryRoot(t)
 	return RunScript(t, repository, nil, filepath.Join(repository, "ci", "check-ci-guards.sh"), root)
+}
+
+// runCIGuardsScript runs a specific checker script against root, so a copy with
+// an injected line exercises the self-scan.
+func runCIGuardsScript(t *testing.T, script, root string) ScriptResult {
+	t.Helper()
+	return RunScript(t, repositoryRoot(t), nil, script, root)
+}
+
+// copyCIGuardsScript copies the real checker into a temp file and appends text,
+// returning the copy's path.
+func copyCIGuardsScript(t *testing.T, appended string) string {
+	t.Helper()
+	source := filepath.Join(repositoryRoot(t), "ci", "check-ci-guards.sh")
+	data, err := os.ReadFile(source)
+	if err != nil {
+		t.Fatalf("read %s: %v", source, err)
+	}
+	path := filepath.Join(t.TempDir(), "check-ci-guards.sh")
+	if err := os.WriteFile(path, append(data, []byte(appended)...), 0o755); err != nil {
+		t.Fatalf("write %s: %v", path, err)
+	}
+	return path
 }
 
 // ciGuardsFixture is a throwaway root whose four exempt-path sites agree.

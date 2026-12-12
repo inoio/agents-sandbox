@@ -511,16 +511,30 @@ if block_matches "$changes_block" "$quiet_grep_pipe"; then
   report "ci.yml: 'changes' pipes a producer into grep -q (a list past the pipe buffer fails open)"
 fi
 
+# `head` is the same SIGPIPE hazard without grep's quiet mode: it exits after
+# its line, the producer loses the write race and dies of SIGPIPE, and pipefail
+# turns a successful command into exit 141. A `| head` in the changes step (or
+# anywhere in this checker) reddens CI under load. Comments are stripped first,
+# so a note that names the pattern cannot trip the scan.
+changes_code="$(printf '%s\n' "$changes_block" | sed -E 's/[[:space:]]+#.*$//')"
+producer_into_head='([^|]|^)\|[[:space:]]*head([^[:alnum:]_]|$)'
+if block_matches "$changes_code" "$producer_into_head"; then
+  report "ci.yml: 'changes' pipes a producer into head (early exit can kill the producer with SIGPIPE and fail the step under pipefail)"
+fi
+
 # The checker is not exempt from the hazard it enforces elsewhere: scan its own
-# code, comments stripped, for a producer piped straight into grep's quiet mode.
-# The pattern requires `grep` immediately after the pipe so a `grep -q…` literal
-# inside a quoted sed expression (the classifier's own extraction) is not read as
-# a pipeline. `grep` here reads the whole here-string (no `-q`), so it cannot
-# itself trip the pattern it detects.
+# code, comments stripped, for a producer piped straight into grep's quiet mode
+# or into `head`. The pattern requires the command immediately after the pipe so
+# a literal inside a quoted expression is not read as a pipeline. `grep` here
+# reads the whole here-string (no `-q`), so it cannot itself trip the pattern it
+# detects.
 self_code="$(grep -vE '^[[:space:]]*#' "${BASH_SOURCE[0]}")"
 self_quiet_grep_pipe='([^|]|^)\|[[:space:]]*grep[[:space:]]+-[[:alpha:]]*q'
 if grep -E "$self_quiet_grep_pipe" >/dev/null <<<"$self_code"; then
   report "ci/check-ci-guards.sh itself pipes a producer into grep -q (a real match can fail open under load)"
+fi
+if grep -E "$producer_into_head" >/dev/null <<<"$self_code"; then
+  report "ci/check-ci-guards.sh itself pipes a producer into head (early exit can kill the producer with SIGPIPE and fail the run under pipefail)"
 fi
 
 # Rename detection is on by default, and `--name-only` then prints only the
