@@ -119,7 +119,9 @@ If the mixed case is cheap, do one more fresh volume: an OAuth login for `anthro
 
 ### 3. Classify the captured documents
 
-Run a temporary probe (deleted before the commit) against a temp home holding the sanitized store:
+Run a temporary probe (deleted before the commit) against a temp home holding the sanitized store and a minimal
+`.pi/agent/settings.json`. The read-back records only the declared paths that exist, so both declared files must be
+present for the `ConfigPaths` check below to mean anything:
 
 ```go
 readBack, err := readback.Read(home, "pi", readback.Manifest{})
@@ -140,19 +142,33 @@ Also confirm `ConfigPaths` contains both declared files and that the managed-con
 
 ### 4. Prove no value escapes
 
-In the learn session (a second run is fine, answer **Save all** this time):
+Two runs are needed, because the exit prompt's answer changes what survives. The after-run writes its capture under
+`~/.local/state/agents-sandbox/learn/<slug>/` before the exit prompt and deletes it once the prompt returns, so the
+capture can only be inspected while the prompt is open. `config learn` replays a recorded session, and a finished
+exit clears that record whatever the answer, so the replay needs a run that ends without one.
 
-- Search the per-slug scope (`~/.config/agents-sandbox/<slug>/`), the user state directory
-  (`~/.local/state/agents-sandbox/`, whose `learn/proxy-logs/` holds the proxy log), the capture artefact, and the
-  learn proxy log for the API-key sentinel and for the OAuth token strings. Expect zero matches outside the home
-  volume. For the OAuth values, read them from the captured file into a shell variable and search without echoing
-  them.
-- Inspect the on-screen report and the `config learn` output for either value; it must name providers and stores, not
-  values.
+**Save all run (report and scope).** Start a learning run (a second run is fine) and, at the exit prompt and before
+answering, search from another terminal:
+
+- The per-slug scope (`~/.config/agents-sandbox/<slug>/`), the user state directory
+  (`~/.local/state/agents-sandbox/`, whose `learn/proxy-logs/` holds the proxy log), the capture artefact under
+  `~/.local/state/agents-sandbox/learn/<slug>/`, and the learn proxy log. Expect zero matches for the API-key
+  sentinel and the OAuth token strings outside the home volume.
+- For the OAuth values, read them for this run directly from the volume's `.pi/agent/auth.json` into a shell variable
+  (for example with `jq -r` on the volume path) without writing a raw copy, and search for those values without
+  echoing them. Do not search the sanitized evidence copy from step 1: its values are placeholders, so a match proves
+  nothing and a miss proves nothing about the real token.
+- Answer **Save all**, then inspect the on-screen report; it must name providers and stores, not values.
 - Confirm no copy of `auth.json` (sanitized or otherwise) appeared in the per-slug scope, and that a saved key is
   either moved to the secret store (if a rule is added) or stays only in the volume (the recorded gap).
 - Confirm the store path is inside the home volume and no socket, keychain, or read-only image path is involved, and
   that no extra exclusion is needed beyond the existing login-store declaration.
+
+**Interrupted run (`config learn`).** Start another learning run, let it reach the exit prompt, and end the launcher
+without answering (close its terminal or kill its process) so the after-run never clears the record; the saved
+capture and the session record then survive. Run `config learn --agent pi` and inspect its report for either value;
+it must name providers and stores, not values. The Save all run above does not cover this: its finished exit clears
+the session record.
 
 ### 5. Record the result
 
