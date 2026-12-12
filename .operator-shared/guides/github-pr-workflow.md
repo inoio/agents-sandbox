@@ -101,7 +101,7 @@ API rejects it with a 422. It also refuses a stack while any member is in the me
 one first with the GraphQL `dequeuePullRequest` mutation:
 
 ```console
-gh api graphql -f query='mutation($id:ID!){dequeuePullRequest(input:{id:$id}){pullRequest{number}}}' \
+gh api graphql -f query='mutation($id:ID!){dequeuePullRequest(input:{id:$id}){mergeQueueEntry{position state}}}' \
   -F id='<pull-request-node-id>'
 ```
 
