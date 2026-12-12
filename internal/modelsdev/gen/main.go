@@ -11,6 +11,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
 	"os"
 	"time"
 )
@@ -34,6 +35,9 @@ func main() {
 }
 
 func regenerate(sourceURL, outPath string) error {
+	if err := validateSource(sourceURL); err != nil {
+		return err
+	}
 	raw, err := fetch(sourceURL)
 	if err != nil {
 		return err
@@ -60,6 +64,28 @@ func regenerate(sourceURL, outPath string) error {
 		sourceURL,
 	)
 	return nil
+}
+
+// validateSource checks the `-source` value before it is fetched: the feed is
+// read over https, and http only from this machine (localhost or a loopback
+// IP), so a local mirror can serve a test run without a plaintext remote
+// fetch. The errors name the flag and the scheme, never the URL's host:port.
+func validateSource(raw string) error {
+	parsed, err := url.Parse(raw)
+	if err != nil || parsed.Host == "" {
+		return fmt.Errorf("-source must be an https URL, or http on a loopback host")
+	}
+	switch parsed.Scheme {
+	case "https":
+		return nil
+	case "http":
+		if isLoopbackHost(parsed.Hostname()) {
+			return nil
+		}
+		return fmt.Errorf("-source may use http only on a loopback host; use https")
+	default:
+		return fmt.Errorf("-source must use https, not %q", parsed.Scheme)
+	}
 }
 
 func fetch(sourceURL string) ([]byte, error) {
