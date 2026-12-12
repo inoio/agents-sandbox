@@ -78,14 +78,15 @@ func TestFirstRunMenuReportsBuildFactsError(t *testing.T) {
 // as a warning rather than blocking the run.
 func TestFirstRunMenuWarnsWhenSeedingIsIncomplete(t *testing.T) {
 	configpathstest.WithMockConfigPaths(t)
-	writeFirstRunHostConfig(t, "hermes", "config.yaml", "model:\n  provider: moonshot\n  api_key: sk-inline\n")
+	writeFirstRunHostConfig(t, "config/opencode", "opencode.jsonc",
+		`{"mcp":{"github":{"headers":{"Authorization":"Bearer sk-mcp-secret"}}}}`)
 
 	ui := &termiotest.Mock{IsInteractiveResult: true}
 	ui.SelectFn = func(string, []termio.Choice, string) (string, error) {
 		return "learn-from-host", nil
 	}
 
-	err := firstRunMenu(ui, &options.RunOptions{LearnModeEnabled: true}, "widget-abc", "hermes")
+	err := firstRunMenu(ui, &options.RunOptions{LearnModeEnabled: true}, "widget-abc", "opencode2")
 
 	require.NoError(t, err)
 	require.True(
@@ -102,9 +103,10 @@ func TestFirstRunMenuLogsSeededSecrets(t *testing.T) {
 	configpathstest.WithMockConfigPaths(t)
 	writeFirstRunHostConfig(
 		t,
-		"hermes",
-		"config.yaml",
-		"model:\n  provider: moonshot\n  api_key: sk-inline\n  base_url: https://api.custom.example/v1\n",
+		"config/opencode",
+		"opencode.jsonc",
+		`{"provider":{"provider":{"options":{"apiKey":"sk-seed-value",`+
+			`"baseURL":"https://api.provider.example/v1"}}}}`,
 	)
 
 	ui := &termiotest.Mock{IsInteractiveResult: true}
@@ -112,7 +114,7 @@ func TestFirstRunMenuLogsSeededSecrets(t *testing.T) {
 		return "learn-from-host", nil
 	}
 
-	err := firstRunMenu(ui, &options.RunOptions{LearnModeEnabled: true}, "widget-abc", "hermes")
+	err := firstRunMenu(ui, &options.RunOptions{LearnModeEnabled: true}, "widget-abc", "opencode2")
 
 	require.NoError(t, err)
 	require.True(
@@ -163,14 +165,14 @@ func TestFirstRunMenuDoesNotRecordWhenNotOffered(t *testing.T) {
 // no "seeded" note is printed.
 func TestFirstRunMenuDoesNotLogAZeroSeed(t *testing.T) {
 	configpathstest.WithMockConfigPaths(t)
-	writeFirstRunHostConfig(t, "hermes", "config.yaml", "model:\n  provider: moonshot\n")
+	writeFirstRunHostConfig(t, "config/opencode", "opencode.jsonc", `{"permission":{"bash":"allow"}}`)
 
 	ui := &termiotest.Mock{IsInteractiveResult: true}
 	ui.SelectFn = func(string, []termio.Choice, string) (string, error) {
 		return "learn-from-host", nil
 	}
 
-	err := firstRunMenu(ui, &options.RunOptions{LearnModeEnabled: true}, "widget-abc", "hermes")
+	err := firstRunMenu(ui, &options.RunOptions{LearnModeEnabled: true}, "widget-abc", "opencode2")
 
 	require.NoError(t, err)
 	require.False(
@@ -214,4 +216,85 @@ func writeFirstRunHostConfig(t *testing.T, agentDir, name, content string) {
 
 func containsSubstring(haystack []string, needle string) bool {
 	return strings.Contains(strings.Join(haystack, "\n"), needle)
+}
+
+// TestCLISeedRunsTheDeclareOfferOnlyInteractively pins that the point-of-refusal
+// offer is part of the interactive first run and absent from a non-interactive
+// one.
+func TestCLISeedRunsTheDeclareOfferOnlyInteractively(t *testing.T) {
+	t.Run("interactive", func(t *testing.T) {
+		configpathstest.WithMockConfigPaths(t)
+		writeFirstRunHostConfig(t, "config/opencode", "opencode.jsonc", `{"mcp":{"srv":{}}}`)
+		ui := &termiotest.Mock{IsInteractiveResult: true, ConfirmResult: true}
+		ui.SelectFn = func(string, []termio.Choice, string) (string, error) {
+			return "learn-from-host", nil
+		}
+
+		err := firstRunMenu(ui, &options.RunOptions{LearnModeEnabled: true}, "widget-abc", "opencode2")
+
+		require.NoError(t, err)
+		require.Len(t, ui.ConfirmCalls, 1, "the declare offer prompts once")
+	})
+
+	t.Run("non-interactive", func(t *testing.T) {
+		configpathstest.WithMockConfigPaths(t)
+		writeFirstRunHostConfig(t, "config/opencode", "opencode.jsonc", `{"mcp":{"srv":{}}}`)
+		ui := &termiotest.Mock{ConfirmResult: true}
+
+		err := firstRunMenu(ui, &options.RunOptions{LearnModeEnabled: true}, "widget-abc", "opencode2")
+
+		require.NoError(t, err)
+		require.Empty(t, ui.ConfirmCalls, "a non-interactive run never offers")
+	})
+}
+
+// TestCLISeedPrintsTheUnsupportedHarnessReportOnce pins the per-run report: a
+// harness without a policy prints one line from TransferUnsupported and no
+// duplicate per-file skip.
+func TestCLISeedPrintsTheUnsupportedHarnessReportOnce(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	writeFirstRunHostConfig(t, "hermes", "config.yaml", "model:\n  provider: moonshot\n")
+	ui := &termiotest.Mock{IsInteractiveResult: true}
+	ui.SelectFn = func(string, []termio.Choice, string) (string, error) {
+		return "learn-from-host", nil
+	}
+
+	err := firstRunMenu(ui, &options.RunOptions{LearnModeEnabled: true}, "widget-abc", "hermes")
+
+	require.NoError(t, err)
+	reports := 0
+	for _, call := range ui.InfoCalls {
+		if strings.Contains(call, "automatic config transfer is not available") {
+			reports++
+		}
+	}
+	require.Equal(t, 1, reports, "one harness report: %v", ui.InfoCalls)
+	require.False(t, containsSubstring(ui.WarnCalls, "host config file"),
+		"no duplicate per-file skip: %v", ui.WarnCalls)
+}
+
+// TestCLISeedReportsTheInspectedUnitMember pins that a benign inspect-only
+// config.json is reported once and the seedable sibling still installs.
+func TestCLISeedReportsTheInspectedUnitMember(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	writeFirstRunHostConfig(t, "config/opencode", "config.json", `{"$schema":"https://opencode.ai/config.json"}`)
+	writeFirstRunHostConfig(t, "config/opencode", "opencode.jsonc",
+		`{"provider":{"provider":{"options":{"apiKey":"sk-seed-value",`+
+			`"baseURL":"https://api.provider.example/v1"}}}}`)
+	ui := &termiotest.Mock{IsInteractiveResult: true}
+	ui.SelectFn = func(string, []termio.Choice, string) (string, error) {
+		return "learn-from-host", nil
+	}
+
+	err := firstRunMenu(ui, &options.RunOptions{LearnModeEnabled: true}, "widget-abc", "opencode2")
+
+	require.NoError(t, err)
+	inspected := 0
+	for _, call := range ui.InfoCalls {
+		if strings.Contains(call, "inspected") && strings.Contains(call, "config.json") {
+			inspected++
+		}
+	}
+	require.Equal(t, 1, inspected, "one inspected-but-not-seeded line: %v", ui.InfoCalls)
+	require.True(t, containsSubstring(ui.InfoCalls, "seeded 1 secret"), "info messages = %v", ui.InfoCalls)
 }

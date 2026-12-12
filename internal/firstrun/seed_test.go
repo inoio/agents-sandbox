@@ -14,30 +14,51 @@ import (
 	"github.com/inoio/agents-sandbox/internal/agent"
 	"github.com/inoio/agents-sandbox/internal/configpaths"
 	"github.com/inoio/agents-sandbox/internal/configpaths/configpathstest"
+	"github.com/inoio/agents-sandbox/internal/learnpatterns"
 	"github.com/inoio/agents-sandbox/internal/sandbox/envsecret"
 	"github.com/inoio/agents-sandbox/internal/sandbox/readback"
 	"github.com/inoio/agents-sandbox/internal/sandbox/secretbinding"
 	"github.com/inoio/agents-sandbox/internal/termio/termiotest"
 )
 
-// hermesHostConfigPath is the host path the seed test writes the config to.
-const hermesHostConfigPath = ".hermes/config.yaml"
+// opencode2HostConfigPath is the opencode2 host config the strict-transfer
+// seed tests write: opencode2's config.json is inspect-only, so a seedable
+// member is opencode.json or opencode.jsonc.
+const opencode2HostConfigPath = ".config/opencode/opencode.jsonc"
 
-// hermesHostConfig is a host config with one inline provider key scoped by its
-// entry's endpoint, the shape the seed is built around.
-const hermesHostConfig = "model:\n" +
-	"  provider: moonshot\n" +
-	"  api_key: sk-inline\n" +
-	"  base_url: https://api.custom.example/v1\n"
-
-// seedFacts builds the facts the seed reads for the hermes host config under
-// home.
-func seedFacts(home string) Facts {
-	return Facts{
-		Agent:     "hermes",
-		Slug:      "widget-abc",
-		HostFiles: []string{filepath.Join(home, hermesHostConfigPath)},
+// opencode2SeedFacts builds the facts that name one opencode2 host config.
+func opencode2SeedFacts(hostHome string, rel ...string) Facts {
+	facts := Facts{Agent: "opencode2", Slug: "widget-abc"}
+	for _, path := range rel {
+		facts.HostFiles = append(facts.HostFiles, filepath.Join(hostHome, path))
 	}
+	return facts
+}
+
+// opencode2ProviderConfig is the reviewed provider-plus-permission shape the
+// seed transfers whole: a static credential and an ordered permission rule.
+const opencode2ProviderConfig = `{
+  "$schema": "https://opencode.ai/config.json",
+  "provider": {
+    "provider": {
+      "options": {
+        "apiKey": "sk-seed-value",
+        "baseURL": "https://api.provider.example/v1"
+      }
+    }
+  },
+  "permission": {
+    "bash": {
+      "git status": "allow",
+      "git push": "ask"
+    }
+  }
+}`
+
+// opencode2ProviderWithKey is opencode2ProviderConfig with a different literal
+// under the same derived env-var name.
+func opencode2ProviderWithKey(key string) string {
+	return strings.Replace(opencode2ProviderConfig, "sk-seed-value", key, 1)
 }
 
 // readSeedSecrets parses the per-slug env.secret.yaml through the loader the VM
@@ -51,333 +72,6 @@ func readSeedSecrets(t *testing.T, slugDir string) map[string]envsecret.SecretSp
 	return envsecret.ParseSecretSpecYAMLData(path, data, &ui)
 }
 
-// TestSeedFromHostPlaceholdersStaticSecret pins the seed's core contract: a host
-// config's inline static value is replaced by its ${ENVVAR} placeholder in the
-// managed copy and its value lands only in env.secret.yaml — never the raw value
-// in the copy.
-func TestSeedFromHostPlaceholdersStaticSecret(t *testing.T) {
-	configpathstest.WithMockConfigPaths(t)
-	paths := configpaths.Get()
-	hostHome := t.TempDir()
-	writeHostFile(t, hostHome, ".hermes/config.yaml", hermesHostConfig)
-
-	migrated, err := SeedFromHost(seedFacts(hostHome), paths, hostHome)
-
-	require.NoError(t, err)
-	require.Equal(t, 1, migrated.Secrets)
-
-	slugDir := paths.UserSlugConfigDir("widget-abc")
-	copied, err := os.ReadFile(filepath.Join(slugDir, "hermes", "config.yaml"))
-	require.NoError(t, err)
-	require.Contains(t, string(copied), "${MOONSHOT_API_KEY}")
-	require.NotContains(t, string(copied), "sk-inline", "the raw value never reaches the copy")
-
-	copiedInfo, err := os.Stat(filepath.Join(slugDir, "hermes", "config.yaml"))
-	require.NoError(t, err)
-	require.Equal(t, os.FileMode(0o644), copiedInfo.Mode().Perm(),
-		"the managed config is ordinary configuration, written 0o644")
-
-	secrets := readSeedSecrets(t, slugDir)
-	require.Equal(t, envsecret.SecretSpec{
-		Value:       "sk-inline",
-		Hosts:       []string{"api.custom.example"},
-		Placeholder: "${MOONSHOT_API_KEY}",
-	}, secrets["MOONSHOT_API_KEY"])
-}
-
-// TestSeedFromHostDropsLoginEntry pins invariant 2: a login store is never
-// copied into the managed scope and writes no secret.
-func TestSeedFromHostDropsLoginEntry(t *testing.T) {
-	configpathstest.WithMockConfigPaths(t)
-	paths := configpaths.Get()
-	hostHome := t.TempDir()
-	writeHostFile(t, hostHome, ".codex/auth.json", `{"tokens":{"access_token":"sk-oauth-secret"}}`)
-
-	migrated, err := SeedFromHost(Facts{
-		Agent:     "codex",
-		Slug:      "widget-abc",
-		HostFiles: []string{filepath.Join(hostHome, ".codex/auth.json")},
-	}, paths, hostHome)
-
-	require.NoError(t, err)
-	require.Zero(t, migrated.Secrets)
-
-	slugDir := paths.UserSlugConfigDir("widget-abc")
-	_, copyErr := os.Stat(filepath.Join(slugDir, "codex", "auth.json"))
-	require.True(t, os.IsNotExist(copyErr), "a login store is never copied")
-	_, secretErr := os.Stat(filepath.Join(slugDir, "env.secret.yaml"))
-	require.True(t, os.IsNotExist(secretErr), "a login writes no secret")
-}
-
-// TestSeedFromHostDerivesHostFromTheEntry pins invariant 5: the secret's host is
-// the endpoint its own config entry names, not a curated provider table.
-func TestSeedFromHostDerivesHostFromTheEntry(t *testing.T) {
-	configpathstest.WithMockConfigPaths(t)
-	paths := configpaths.Get()
-	hostHome := t.TempDir()
-	writeHostFile(t, hostHome, ".hermes/config.yaml",
-		"model:\n  provider: moonshot\n  api_key: sk-inline\n"+
-			"  base_url: https://api.notcurated.example:8443/v1\n")
-
-	_, err := SeedFromHost(seedFacts(hostHome), paths, hostHome)
-
-	require.NoError(t, err)
-	secrets := readSeedSecrets(t, paths.UserSlugConfigDir("widget-abc"))
-	require.Equal(t, []string{"api.notcurated.example"}, secrets["MOONSHOT_API_KEY"].Hosts,
-		"the host comes from the entry's base_url, with scheme, port, and path dropped")
-}
-
-// TestSeedFromHostWritesOnlyThePerSlugScope pins that the seed never writes to
-// the project scope: both the managed copy and the secret stay under the
-// per-slug user scope.
-func TestSeedFromHostWritesOnlyThePerSlugScope(t *testing.T) {
-	configpathstest.WithMockConfigPaths(t)
-	paths := configpaths.Get()
-	hostHome := t.TempDir()
-	writeHostFile(t, hostHome, ".hermes/config.yaml", hermesHostConfig)
-
-	_, err := SeedFromHost(seedFacts(hostHome), paths, hostHome)
-
-	require.NoError(t, err)
-	_, projectCopyErr := os.Stat(filepath.Join(paths.ProjectConfigDir(), "hermes", "config.yaml"))
-	require.True(t, os.IsNotExist(projectCopyErr), "no managed copy in the project scope")
-	_, projectSecretErr := os.Stat(filepath.Join(paths.ProjectConfigDir(), "env.secret.yaml"))
-	require.True(t, os.IsNotExist(projectSecretErr), "no secret in the project scope")
-	_, perSlugErr := os.Stat(filepath.Join(paths.UserSlugConfigDir("widget-abc"), "hermes", "config.yaml"))
-	require.NoError(t, perSlugErr, "the managed copy lands in the per-slug user scope")
-}
-
-// TestSeedFromHostReportsAnUndecodableFile pins the reporting contract: a file
-// of a known format that does not decode is reported and left unseeded, while a
-// readable sibling is still seeded.
-func TestSeedFromHostReportsAnUndecodableFile(t *testing.T) {
-	configpathstest.WithMockConfigPaths(t)
-	paths := configpaths.Get()
-	hostHome := t.TempDir()
-	writeHostFile(t, hostHome, ".hermes/config.yaml", hermesHostConfig)
-	writeHostFile(t, hostHome, ".hermes/config-broken.yaml",
-		"model:\n  provider: openai\n  api_key: sk\nbroken: !!int notanint\n")
-
-	migrated, err := SeedFromHost(Facts{
-		Agent: "hermes",
-		Slug:  "widget-abc",
-		HostFiles: []string{
-			filepath.Join(hostHome, ".hermes/config.yaml"),
-			filepath.Join(hostHome, ".hermes/config-broken.yaml"),
-		},
-	}, paths, hostHome)
-
-	require.Equal(t, 1, migrated.Secrets, "the readable sibling is still seeded")
-	require.Error(t, err, "the undecodable file is reported")
-	require.Contains(t, err.Error(), "config-broken.yaml")
-	require.NotContains(t, err.Error(), "merges no snippet",
-		"an unseedable-only report must not name the unmergeable clause")
-	_, copyErr := os.Stat(filepath.Join(paths.UserSlugConfigDir("widget-abc"), "hermes", "config-broken.yaml"))
-	require.True(t, os.IsNotExist(copyErr), "an undecodable file is never copied raw")
-}
-
-// TestSeedFromHostSilentlySkipsANonConfigFile pins the expected-skip contract:
-// an agent's provision rules select broadly (`**`), so a `.txt` in the tree is
-// skipped silently rather than reported as a failure.
-func TestSeedFromHostSilentlySkipsANonConfigFile(t *testing.T) {
-	configpathstest.WithMockConfigPaths(t)
-	paths := configpaths.Get()
-	hostHome := t.TempDir()
-	writeHostFile(t, hostHome, ".hermes/config.yaml", hermesHostConfig)
-	writeHostFile(t, hostHome, ".hermes/notes.txt", "provider: moonshot\napi_key: sk-raw\n")
-
-	migrated, err := SeedFromHost(Facts{
-		Agent: "hermes",
-		Slug:  "widget-abc",
-		HostFiles: []string{
-			filepath.Join(hostHome, ".hermes/config.yaml"),
-			filepath.Join(hostHome, ".hermes/notes.txt"),
-		},
-	}, paths, hostHome)
-
-	require.NoError(t, err, "a non-config file is an expected skip, not a failure")
-	require.Equal(t, 1, migrated.Secrets)
-	_, copyErr := os.Stat(filepath.Join(paths.UserSlugConfigDir("widget-abc"), "hermes", "notes.txt"))
-	require.True(t, os.IsNotExist(copyErr), "a non-config file is never copied")
-}
-
-// TestSeedFromHostSkipsANonMergeableConfigFile pins that a known-format host
-// file the agent's merge never reads is skipped and reported, while a mergeable
-// snippet is still seeded: for opencode, config.json is not matched by
-// opencode*.json*, so a managed copy of it would take no effect.
-func TestSeedFromHostSkipsANonMergeableConfigFile(t *testing.T) {
-	configpathstest.WithMockConfigPaths(t)
-	paths := configpaths.Get()
-	hostHome := t.TempDir()
-	writeHostFile(t, hostHome, ".config/opencode/opencode.jsonc",
-		`{"provider":{"openai":{"options":{"apiKey":"sk-good",`+
-			`"baseURL":"https://api.openai.com/v1"}}}}`)
-	writeHostFile(t, hostHome, ".config/opencode/config.json", `{"theme":"dark"}`)
-
-	migrated, err := SeedFromHost(Facts{
-		Agent: "opencode",
-		Slug:  "widget-abc",
-		HostFiles: []string{
-			filepath.Join(hostHome, ".config/opencode/opencode.jsonc"),
-			filepath.Join(hostHome, ".config/opencode/config.json"),
-		},
-	}, paths, hostHome)
-
-	require.Equal(t, 1, migrated.Secrets, "the mergeable snippet is still seeded")
-	require.Error(t, err, "the non-mergeable config file is reported")
-	require.Contains(t, err.Error(), "config.json")
-	require.Contains(t, err.Error(), "merges no snippet")
-	require.NotContains(t, err.Error(), "could not be seeded",
-		"an unmergeable-only report must not name the unseedable clause")
-	slugDir := paths.UserSlugConfigDir("widget-abc")
-	require.Contains(t, readSlugFile(t, slugDir, "opencode", "opencode.jsonc"), "${OPENAI_API_KEY}")
-	_, configCopyErr := os.Stat(filepath.Join(slugDir, "opencode", "config.json"))
-	require.True(t, os.IsNotExist(configCopyErr),
-		"a non-mergeable config file is never written as an ineffective managed file")
-}
-
-// TestSeedFromHostRefusesAnMCPAuthorizationHeader pins the Critical guard: an
-// MCP entry's Authorization header is not a classified credential, so without
-// the secret-shaped-key guard its raw value would reach the managed config. The
-// whole file is left unseeded and reported.
-func TestSeedFromHostRefusesAnMCPAuthorizationHeader(t *testing.T) {
-	configpathstest.WithMockConfigPaths(t)
-	paths := configpaths.Get()
-	hostHome := t.TempDir()
-	writeHostFile(t, hostHome, ".config/opencode/opencode.jsonc",
-		`{"mcp":{"github":{"headers":{"Authorization":"Bearer sk-mcp-secret"}}}}`)
-
-	migrated, err := SeedFromHost(Facts{
-		Agent:     "opencode",
-		Slug:      "widget-abc",
-		HostFiles: []string{filepath.Join(hostHome, ".config/opencode/opencode.jsonc")},
-	}, paths, hostHome)
-
-	require.Zero(t, migrated.Secrets)
-	require.Error(t, err, "a raw Authorization header must refuse the file")
-	slugDir := paths.UserSlugConfigDir("widget-abc")
-	_, copyErr := os.Stat(filepath.Join(slugDir, "opencode", "opencode.jsonc"))
-	require.True(t, os.IsNotExist(copyErr), "the file is never copied with a raw Authorization header")
-}
-
-// TestSeedFromHostRefusesAnUndeclaredAccessToken pins the guard for a provider
-// entry key outside the recognized set: options.accessToken is not classified,
-// so its raw value must refuse the file rather than be copied.
-func TestSeedFromHostRefusesAnUndeclaredAccessToken(t *testing.T) {
-	configpathstest.WithMockConfigPaths(t)
-	paths := configpaths.Get()
-	hostHome := t.TempDir()
-	writeHostFile(t, hostHome, ".config/opencode/opencode.jsonc",
-		`{"provider":{"openai":{"options":{"accessToken":"sk-raw-inline",`+
-			`"baseURL":"https://api.openai.com/v1"}}}}`)
-
-	migrated, err := SeedFromHost(Facts{
-		Agent:     "opencode",
-		Slug:      "widget-abc",
-		HostFiles: []string{filepath.Join(hostHome, ".config/opencode/opencode.jsonc")},
-	}, paths, hostHome)
-
-	require.Zero(t, migrated.Secrets)
-	require.Error(t, err)
-	_, copyErr := os.Stat(filepath.Join(paths.UserSlugConfigDir("widget-abc"), "opencode", "opencode.jsonc"))
-	require.True(t, os.IsNotExist(copyErr))
-}
-
-// TestSeedFromHostRefusesAnUndeclaredSecretArray pins the Critical guard for a
-// secret-shaped key holding an array of raw strings: the array's raw value must
-// refuse the whole file rather than be copied verbatim into the managed config.
-func TestSeedFromHostRefusesAnUndeclaredSecretArray(t *testing.T) {
-	configpathstest.WithMockConfigPaths(t)
-	paths := configpaths.Get()
-	hostHome := t.TempDir()
-	writeHostFile(t, hostHome, ".config/opencode/opencode.jsonc", `{"apiKeys":["sk-raw"]}`)
-
-	migrated, err := SeedFromHost(Facts{
-		Agent:     "opencode",
-		Slug:      "widget-abc",
-		HostFiles: []string{filepath.Join(hostHome, ".config/opencode/opencode.jsonc")},
-	}, paths, hostHome)
-
-	require.Zero(t, migrated.Secrets)
-	require.Error(t, err, "a raw secret in an array under a secret-shaped key must refuse the file")
-	_, copyErr := os.Stat(filepath.Join(paths.UserSlugConfigDir("widget-abc"), "opencode", "opencode.jsonc"))
-	require.True(t, os.IsNotExist(copyErr), "the file is never copied with a raw array secret")
-}
-
-// TestSeedFromHostRefusesAPluralSecretFamilyKey pins the Critical guard for a
-// plural secret-list key: the Critical's own example {"tokens":["sk-raw"]} must
-// refuse the whole file rather than copy the raw value into the managed config.
-func TestSeedFromHostRefusesAPluralSecretFamilyKey(t *testing.T) {
-	configpathstest.WithMockConfigPaths(t)
-	paths := configpaths.Get()
-	hostHome := t.TempDir()
-	writeHostFile(t, hostHome, ".config/opencode/opencode.jsonc", `{"tokens":["sk-raw"]}`)
-
-	migrated, err := SeedFromHost(Facts{
-		Agent:     "opencode",
-		Slug:      "widget-abc",
-		HostFiles: []string{filepath.Join(hostHome, ".config/opencode/opencode.jsonc")},
-	}, paths, hostHome)
-
-	require.Zero(t, migrated.Secrets)
-	require.Error(t, err, "a raw secret under a plural secret-list key must refuse the file")
-	_, copyErr := os.Stat(filepath.Join(paths.UserSlugConfigDir("widget-abc"), "opencode", "opencode.jsonc"))
-	require.True(t, os.IsNotExist(copyErr), "the file is never copied with a raw plural-key secret")
-}
-
-// TestSeedFromHostAcceptsAPluralKeyOfReferences pins that the widened key match
-// does not over-refuse the seed: a plural key whose values are all non-strings
-// (a token count) is migrated.Secrets, and a plural key of the credential's own
-// reference-shaped value is accepted by the guard.
-func TestSeedFromHostAcceptsAPluralKeyOfReferences(t *testing.T) {
-	configpathstest.WithMockConfigPaths(t)
-	paths := configpaths.Get()
-	hostHome := t.TempDir()
-	writeHostFile(t, hostHome, ".config/opencode/opencode.jsonc",
-		`{"provider":{"openai":{"options":{"apiKey":"sk-good",`+
-			`"baseURL":"https://api.openai.com/v1"}}},"tokens":[4096,true,null]}`)
-
-	migrated, err := SeedFromHost(Facts{
-		Agent:     "opencode",
-		Slug:      "widget-abc",
-		HostFiles: []string{filepath.Join(hostHome, ".config/opencode/opencode.jsonc")},
-	}, paths, hostHome)
-
-	require.NoError(t, err)
-	require.Equal(t, 1, migrated.Secrets, "a plural key of non-string values is still seeded")
-}
-
-// TestSeedFromHostRefusesOnlyTheLeakingFile pins that a refused file does not
-// stop the seed: a clean sibling is still migrated.Secrets and copied, while the file
-// with an undeclared secret-shaped value is left unseeded and named.
-func TestSeedFromHostRefusesOnlyTheLeakingFile(t *testing.T) {
-	configpathstest.WithMockConfigPaths(t)
-	paths := configpaths.Get()
-	hostHome := t.TempDir()
-	writeHostFile(t, hostHome, ".config/opencode/opencode-good.jsonc",
-		`{"provider":{"openai":{"options":{"apiKey":"sk-good",`+
-			`"baseURL":"https://api.openai.com/v1"}}}}`)
-	writeHostFile(t, hostHome, ".config/opencode/opencode-bad.jsonc",
-		`{"mcp":{"github":{"headers":{"Authorization":"Bearer sk-mcp-secret"}}}}`)
-
-	migrated, err := SeedFromHost(Facts{
-		Agent: "opencode",
-		Slug:  "widget-abc",
-		HostFiles: []string{
-			filepath.Join(hostHome, ".config/opencode/opencode-good.jsonc"),
-			filepath.Join(hostHome, ".config/opencode/opencode-bad.jsonc"),
-		},
-	}, paths, hostHome)
-
-	require.Equal(t, 1, migrated.Secrets, "the clean sibling is still seeded")
-	require.Error(t, err)
-	require.Contains(t, err.Error(), "opencode-bad.jsonc")
-	slugDir := paths.UserSlugConfigDir("widget-abc")
-	require.Contains(t, readSlugFile(t, slugDir, "opencode", "opencode-good.jsonc"), "${OPENAI_API_KEY}")
-	_, badCopyErr := os.Stat(filepath.Join(slugDir, "opencode", "opencode-bad.jsonc"))
-	require.True(t, os.IsNotExist(badCopyErr), "the leaking file is left unseeded")
-}
-
 // readSlugFile reads a file under the per-slug agent config dir, failing the
 // test if it is absent.
 func readSlugFile(t *testing.T, slugDir, agentDir, name string) string {
@@ -387,24 +81,541 @@ func readSlugFile(t *testing.T, slugDir, agentDir, name string) string {
 	return string(data)
 }
 
+// TestSeedTransfersTheOpencode2Unit pins the core strict-transfer contract: an
+// opencode2 unit installs whole, its provider literal becomes the derived
+// placeholder, its permission rule stays in source order, and the literal lands
+// only in env.secret.yaml.
+func TestSeedTransfersTheOpencode2Unit(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	paths := configpaths.Get()
+	hostHome := t.TempDir()
+	writeHostFile(t, hostHome, opencode2HostConfigPath, opencode2ProviderConfig)
+
+	result, err := SeedFromHost(opencode2SeedFacts(hostHome, opencode2HostConfigPath), paths, hostHome, SeedOptions{})
+
+	require.NoError(t, err)
+	require.Equal(t, 1, result.Secrets)
+	slugDir := paths.UserSlugConfigDir("widget-abc")
+	copied := readSlugFile(t, slugDir, "opencode2", "opencode.jsonc")
+	require.Contains(t, copied, "${PROVIDER_API_KEY}")
+	require.NotContains(t, copied, "sk-seed-value")
+	require.Less(t, strings.Index(copied, `"git status"`), strings.Index(copied, `"git push"`),
+		"the permission rule keeps source order")
+	require.Equal(t, envsecret.SecretSpec{
+		Value:       "sk-seed-value",
+		Hosts:       []string{"api.provider.example"},
+		Placeholder: "${PROVIDER_API_KEY}",
+	}, readSeedSecrets(t, slugDir)["PROVIDER_API_KEY"])
+}
+
+// TestHostFilesProbeTheMergedUnitNotTheSnippetPattern pins the probe set: the
+// merger's ConfigFileNames membership selects config.json (the inspect-only unit
+// member) and the json5 sibling, and config.json changes the source hash.
+func TestHostFilesProbeTheMergedUnitNotTheSnippetPattern(t *testing.T) {
+	profile, ok := agent.Lookup("opencode2")
+	require.True(t, ok)
+
+	withConfig := t.TempDir()
+	writeHostFile(t, withConfig, opencode2HostConfigPath, "{}")
+	writeHostFile(t, withConfig, ".config/opencode/config.json", `{"$schema":"https://opencode.ai/config.json"}`)
+	files, withConfigHash := HostFiles(profile, withConfig)
+	require.Contains(t, files, filepath.Join(withConfig, ".config/opencode/config.json"))
+
+	withoutConfig := t.TempDir()
+	writeHostFile(t, withoutConfig, opencode2HostConfigPath, "{}")
+	_, withoutConfigHash := HostFiles(profile, withoutConfig)
+	require.NotEqual(t, withoutConfigHash, withConfigHash,
+		"a host config.json re-arms the first-run decision")
+
+	withJSON5 := t.TempDir()
+	writeHostFile(t, withJSON5, opencode2HostConfigPath, "{}")
+	writeHostFile(t, withJSON5, ".config/opencode/opencode.json5", "{}")
+	json5Files, _ := HostFiles(profile, withJSON5)
+	require.Contains(t, json5Files, filepath.Join(withJSON5, ".config/opencode/opencode.json5"),
+		"the json5 sibling is probed for its unsupported-file report")
+}
+
+// TestSeedRefusesTheWholeUnit pins unit completeness: one unparseable member
+// leaves every member uninstalled, and the error names the refused file.
+func TestSeedRefusesTheWholeUnit(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	paths := configpaths.Get()
+	hostHome := t.TempDir()
+	writeHostFile(t, hostHome, ".config/opencode/opencode.json",
+		`{"permission":{},"permission":{}}`)
+	writeHostFile(t, hostHome, opencode2HostConfigPath, `{"permission":{"bash":"allow"}}`)
+
+	_, err := SeedFromHost(opencode2SeedFacts(hostHome, ".config/opencode/opencode.json", opencode2HostConfigPath),
+		paths, hostHome, SeedOptions{})
+
+	require.Error(t, err)
+	require.Contains(t, err.Error(), "opencode.json")
+	slugDir := paths.UserSlugConfigDir("widget-abc")
+	require.NoFileExists(t, filepath.Join(slugDir, "opencode2", "opencode.json"))
+	require.NoFileExists(t, filepath.Join(slugDir, "opencode2", "opencode.jsonc"))
+}
+
+// TestSeedRefusesTheWholeUnitForConfigJSONWithAFixedGroup pins O3: the
+// inspect-only member refuses the whole unit when it holds a fixed group, so
+// neither it nor the seedable sibling installs.
+func TestSeedRefusesTheWholeUnitForConfigJSONWithAFixedGroup(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	paths := configpaths.Get()
+	hostHome := t.TempDir()
+	writeHostFile(t, hostHome, ".config/opencode/config.json",
+		`{"permissions":[{"action":"bash","resource":"*","effect":"allow"}]}`)
+	writeHostFile(t, hostHome, opencode2HostConfigPath, `{"permission":{"bash":"allow"}}`)
+
+	_, err := SeedFromHost(opencode2SeedFacts(hostHome, ".config/opencode/config.json", opencode2HostConfigPath),
+		paths, hostHome, SeedOptions{})
+
+	require.Error(t, err)
+	require.Contains(t, err.Error(), "config.json")
+	require.Contains(t, err.Error(), "fixed settings")
+	slugDir := paths.UserSlugConfigDir("widget-abc")
+	require.NoFileExists(t, filepath.Join(slugDir, "opencode2", "config.json"))
+	require.NoFileExists(t, filepath.Join(slugDir, "opencode2", "opencode.jsonc"))
+}
+
+// TestSeedSkipsABenignConfigJSON pins the inspect-only exception: a config.json
+// with no fixed group is reported as inspected-but-not-seeded while the
+// seedable sibling installs.
+func TestSeedSkipsABenignConfigJSON(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	paths := configpaths.Get()
+	hostHome := t.TempDir()
+	configPath := filepath.Join(hostHome, ".config/opencode/config.json")
+	writeHostFile(t, hostHome, ".config/opencode/config.json", `{"$schema":"https://opencode.ai/config.json"}`)
+	writeHostFile(t, hostHome, opencode2HostConfigPath, `{"permission":{"bash":"allow"}}`)
+
+	result, err := SeedFromHost(opencode2SeedFacts(hostHome, ".config/opencode/config.json", opencode2HostConfigPath),
+		paths, hostHome, SeedOptions{})
+
+	require.NoError(t, err)
+	require.Equal(t, []string{configPath}, result.InspectedOnly)
+	require.FileExists(t, filepath.Join(paths.UserSlugConfigDir("widget-abc"), "opencode2", "opencode.jsonc"))
+	require.NoFileExists(t, filepath.Join(paths.UserSlugConfigDir("widget-abc"), "opencode2", "config.json"))
+}
+
+// TestSeedReportsAnUnsupportedJSON5Sibling pins that a probe-set file outside
+// the unit is reported unsupported-file and is not a member: the unit installs.
+func TestSeedReportsAnUnsupportedJSON5Sibling(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	paths := configpaths.Get()
+	hostHome := t.TempDir()
+	writeHostFile(t, hostHome, ".config/opencode/opencode.json5", `{"permission":{"bash":"allow"}}`)
+	writeHostFile(t, hostHome, opencode2HostConfigPath, `{"permission":{"bash":"allow"}}`)
+
+	result, err := SeedFromHost(
+		opencode2SeedFacts(hostHome, ".config/opencode/opencode.json5", opencode2HostConfigPath),
+		paths,
+		hostHome,
+		SeedOptions{},
+	)
+
+	require.Error(t, err, "the json5 sibling is reported")
+	require.Contains(t, err.Error(), "opencode.json5")
+	require.FileExists(t, filepath.Join(paths.UserSlugConfigDir("widget-abc"), "opencode2", "opencode.jsonc"))
+	require.Zero(t, result.Secrets)
+}
+
+// TestSeedRefusesAV1V2PairSplitAcrossTheUnit pins the cross-file spelling
+// check: the v1 and v2 spellings of one pair in different members refuse the
+// unit as an ambiguous document.
+func TestSeedRefusesAV1V2PairSplitAcrossTheUnit(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	paths := configpaths.Get()
+	hostHome := t.TempDir()
+	writeHostFile(t, hostHome, ".config/opencode/opencode.json", `{"permission":{"bash":"allow"}}`)
+	writeHostFile(t, hostHome, opencode2HostConfigPath,
+		`{"permissions":[{"action":"bash","resource":"*","effect":"allow"}]}`)
+
+	_, err := SeedFromHost(opencode2SeedFacts(hostHome, ".config/opencode/opencode.json", opencode2HostConfigPath),
+		paths, hostHome, SeedOptions{})
+
+	require.Error(t, err)
+	require.Contains(t, err.Error(), "ambiguous")
+	slugDir := paths.UserSlugConfigDir("widget-abc")
+	require.NoFileExists(t, filepath.Join(slugDir, "opencode2", "opencode.json"))
+	require.NoFileExists(t, filepath.Join(slugDir, "opencode2", "opencode.jsonc"))
+}
+
+// TestSeedRequiresAPreexistingReferenceDeclaration pins the dependency rule: a
+// pre-existing reference needs a compatible user-scope declaration like an
+// introduced one, and a satisfied reference writes no new secret.
+func TestSeedRequiresAPreexistingReferenceDeclaration(t *testing.T) {
+	configReference := `{"provider":{"openai":{"options":{"apiKey":"${EXISTING}",` +
+		`"baseURL":"https://api.openai.com/v1"}}}}`
+
+	t.Run("without a declaration", func(t *testing.T) {
+		configpathstest.WithMockConfigPaths(t)
+		paths := configpaths.Get()
+		hostHome := t.TempDir()
+		writeHostFile(t, hostHome, opencode2HostConfigPath, configReference)
+
+		_, err := SeedFromHost(opencode2SeedFacts(hostHome, opencode2HostConfigPath), paths, hostHome, SeedOptions{})
+
+		require.Error(t, err)
+		require.NoFileExists(t, filepath.Join(paths.UserSlugConfigDir("widget-abc"), "opencode2", "opencode.jsonc"))
+	})
+
+	t.Run("with a compatible declaration", func(t *testing.T) {
+		configpathstest.WithMockConfigPaths(t)
+		paths := configpaths.Get()
+		hostHome := t.TempDir()
+		writeHostFile(t, hostHome, opencode2HostConfigPath, configReference)
+		require.NoError(t, envsecret.WriteSecretSpec(paths.UserConfigDir(), "EXISTING", envsecret.SecretSpec{
+			Value: "sk-existing", Hosts: []string{"api.openai.com"}, Placeholder: "${EXISTING}",
+		}))
+		before, err := os.ReadFile(filepath.Join(paths.UserConfigDir(), "env.secret.yaml"))
+		require.NoError(t, err)
+
+		result, err := SeedFromHost(
+			opencode2SeedFacts(hostHome, opencode2HostConfigPath),
+			paths,
+			hostHome,
+			SeedOptions{},
+		)
+
+		require.NoError(t, err)
+		require.Zero(t, result.Secrets)
+		require.FileExists(t, filepath.Join(paths.UserSlugConfigDir("widget-abc"), "opencode2", "opencode.jsonc"))
+		after, err := os.ReadFile(filepath.Join(paths.UserConfigDir(), "env.secret.yaml"))
+		require.NoError(t, err)
+		require.Equal(t, before, after, "the satisfied reference writes no new secret")
+	})
+}
+
+// TestSeedOffersToDeclareOnlyUnsupportedPaths pins the offer boundary: only an
+// all-unsupported-path file offers, the display location is rendered, and the
+// pattern comes from the decoded path. An excluded-path refusal offers nothing.
+func TestSeedOffersToDeclareOnlyUnsupportedPaths(t *testing.T) {
+	t.Run("an unsupported path", func(t *testing.T) {
+		configpathstest.WithMockConfigPaths(t)
+		paths := configpaths.Get()
+		hostHome := t.TempDir()
+		writeHostFile(t, hostHome, opencode2HostConfigPath, `{"mcp":{"srv":{}}}`)
+		var offers []DeclareOffer
+
+		_, err := SeedFromHost(opencode2SeedFacts(hostHome, opencode2HostConfigPath), paths, hostHome,
+			SeedOptions{Declare: func(offer DeclareOffer) ([]string, bool) {
+				offers = append(offers, offer)
+				return nil, false
+			}})
+
+		require.Error(t, err, "the undeclared path keeps the file unseeded")
+		require.Len(t, offers, 1)
+		require.Equal(t, [][]string{{"mcp", "<key 1>"}}, offers[0].Paths)
+		pattern, ok := offers[0].Pattern(0)
+		require.True(t, ok)
+		require.Equal(t, "mcp.srv", pattern)
+	})
+
+	t.Run("an excluded path", func(t *testing.T) {
+		configpathstest.WithMockConfigPaths(t)
+		paths := configpaths.Get()
+		hostHome := t.TempDir()
+		writeHostFile(t, hostHome, opencode2HostConfigPath,
+			`{"mcp":{"srv":{"headers":{"Authorization":"Bearer sk-mcp-secret"}}}}`)
+		called := false
+
+		_, err := SeedFromHost(opencode2SeedFacts(hostHome, opencode2HostConfigPath), paths, hostHome,
+			SeedOptions{Declare: func(DeclareOffer) ([]string, bool) {
+				called = true
+				return nil, false
+			}})
+
+		require.Error(t, err)
+		require.False(t, called, "an excluded-path refusal is never declarable")
+	})
+}
+
+// TestSeedRefusesANormalizationAmbiguousOffer pins the identity rule: two server
+// names that normalize to one segment sequence are not offered a pattern, while
+// a stable name in the same offer is. Each unrepresentable entry is diagnosed
+// value-free.
+func TestSeedRefusesANormalizationAmbiguousOffer(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	paths := configpaths.Get()
+	hostHome := t.TempDir()
+	writeHostFile(t, hostHome, opencode2HostConfigPath,
+		`{"mcp":{"srv_example":{},"srv-example":{},"srv":{}}}`)
+	var offer DeclareOffer
+
+	result, err := SeedFromHost(opencode2SeedFacts(hostHome, opencode2HostConfigPath), paths, hostHome,
+		SeedOptions{Declare: func(got DeclareOffer) ([]string, bool) {
+			offer = got
+			return []string{"0", "1", "2"}, true
+		}})
+
+	require.Error(t, err, "the remaining refused entries keep the unit unseeded")
+	require.Len(t, offer.Paths, 3)
+	_, ok := offer.Pattern(0)
+	require.False(t, ok, "srv_example does not normalize to itself")
+	_, ok = offer.Pattern(1)
+	require.False(t, ok, "srv-example does not normalize to itself")
+	pattern, ok := offer.Pattern(2)
+	require.True(t, ok)
+	require.Equal(t, "mcp.srv", pattern)
+	require.Len(t, result.Diagnostics, 2, "each unrepresentable entry is diagnosed")
+	for _, diagnostic := range result.Diagnostics {
+		require.NotContains(t, diagnostic, "srv_example")
+		require.NotContains(t, diagnostic, "srv-example")
+	}
+}
+
+// TestDeclareOfferPatternRejectsAnUnspellableSegment pins the compiler check: a
+// decoded segment the pattern compiler cannot spell is never offered, even when
+// its normalization happens to be the identity.
+func TestDeclareOfferPatternRejectsAnUnspellableSegment(t *testing.T) {
+	offer := DeclareOffer{
+		Paths:   [][]string{{"plugin", "<key 1>"}},
+		decoded: [][]string{{"plugin", "@scope/pkg"}},
+	}
+
+	_, ok := offer.Pattern(0)
+
+	require.False(t, ok, "a segment holding '@' or '/' cannot be written as a pattern")
+}
+
+// TestSeedDoesNotOfferAWildcardSegment pins that a decoded wildcard segment is
+// never written as a pattern, so accepting it authorizes no sibling.
+func TestSeedDoesNotOfferAWildcardSegment(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	paths := configpaths.Get()
+	hostHome := t.TempDir()
+	writeHostFile(t, hostHome, opencode2HostConfigPath, `{"**":{}}`)
+	var offer DeclareOffer
+
+	result, err := SeedFromHost(opencode2SeedFacts(hostHome, opencode2HostConfigPath), paths, hostHome,
+		SeedOptions{Declare: func(got DeclareOffer) ([]string, bool) {
+			offer = got
+			return []string{"0"}, true
+		}})
+
+	require.Error(t, err)
+	_, ok := offer.Pattern(0)
+	require.False(t, ok)
+	require.Len(t, result.Diagnostics, 1)
+	require.Empty(t, learnpatterns.Load(paths, "widget-abc", "opencode2").Patterns)
+}
+
+// TestSeedWritesTheDeclaredPatternOnAcceptanceAndReWalks pins the acceptance
+// path: the decoded pattern is appended to the per-slug scope and the same run
+// re-walks the file into the managed copy.
+func TestSeedWritesTheDeclaredPatternOnAcceptanceAndReWalks(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	paths := configpaths.Get()
+	hostHome := t.TempDir()
+	writeHostFile(t, hostHome, opencode2HostConfigPath, `{"mcp":{"srv":{}}}`)
+
+	result, err := SeedFromHost(opencode2SeedFacts(hostHome, opencode2HostConfigPath), paths, hostHome,
+		SeedOptions{Declare: func(DeclareOffer) ([]string, bool) { return []string{"0"}, true }})
+
+	require.NoError(t, err)
+	require.FileExists(t, filepath.Join(paths.UserSlugConfigDir("widget-abc"), "opencode2", "opencode.jsonc"))
+	patterns := learnpatterns.Load(paths, "widget-abc", "opencode2").Patterns
+	require.Len(t, patterns, 1)
+	require.Equal(t, "mcp.srv", patterns[0].String(), "the decoded pattern, not the rendered location")
+	require.Contains(t, strings.Join(result.Diagnostics, "\n"), "user-approved path")
+}
+
+// TestSeedReportsARefusedAppendAndRePreparesWithoutThePattern pins that a
+// refused pattern append is reported value-free and the re-walk runs without it,
+// so unreviewed content stays uninstalled rather than the run failing hard.
+func TestSeedReportsARefusedAppendAndRePreparesWithoutThePattern(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	paths := configpaths.Get()
+	hostHome := t.TempDir()
+	slugDir := paths.UserSlugConfigDir("widget-abc")
+	require.NoError(t, os.MkdirAll(slugDir, 0o700))
+	require.NoError(t, os.WriteFile(filepath.Join(slugDir, "config.jsonc"), []byte("{}"), 0o600))
+	writeHostFile(t, hostHome, opencode2HostConfigPath, `{"mcp":{"srv":{}}}`)
+
+	result, err := SeedFromHost(opencode2SeedFacts(hostHome, opencode2HostConfigPath), paths, hostHome,
+		SeedOptions{Declare: func(DeclareOffer) ([]string, bool) { return []string{"0"}, true }})
+
+	require.Error(t, err, "the path stays refused")
+	require.NotEmpty(t, result.Diagnostics, "the refused append is reported value-free")
+	require.NotContains(t, strings.Join(result.Diagnostics, "\n"), "mcp")
+	require.NoFileExists(t, filepath.Join(slugDir, "opencode2", "opencode.jsonc"))
+}
+
+// TestSeedReportsAUserApprovedPath pins the provenance marker on a successful
+// tier-admitted location and its absence on an excluded path.
+func TestSeedReportsAUserApprovedPath(t *testing.T) {
+	t.Run("a tier-admitted path", func(t *testing.T) {
+		configpathstest.WithMockConfigPaths(t)
+		paths := configpaths.Get()
+		hostHome := t.TempDir()
+		writeHostFile(t, hostHome, opencode2HostConfigPath, `{"mcp":{"srv":{}}}`)
+
+		result, err := SeedFromHost(opencode2SeedFacts(hostHome, opencode2HostConfigPath), paths, hostHome,
+			SeedOptions{Declare: func(DeclareOffer) ([]string, bool) { return []string{"0"}, true }})
+
+		require.NoError(t, err)
+		require.Contains(t, strings.Join(result.Diagnostics, "\n"), "user-approved path mcp.<key 1>")
+	})
+
+	t.Run("an excluded path", func(t *testing.T) {
+		configpathstest.WithMockConfigPaths(t)
+		paths := configpaths.Get()
+		hostHome := t.TempDir()
+		writeHostFile(t, hostHome, opencode2HostConfigPath,
+			`{"mcp":{"srv":{"headers":{"Authorization":"Bearer sk-mcp-secret"}}}}`)
+
+		result, err := SeedFromHost(opencode2SeedFacts(hostHome, opencode2HostConfigPath), paths, hostHome,
+			SeedOptions{Declare: func(DeclareOffer) ([]string, bool) { return []string{"0"}, true }})
+
+		require.Error(t, err)
+		require.NotContains(t, strings.Join(result.Diagnostics, "\n"), "user-approved")
+	})
+}
+
+// TestSeedFromHostDropsLoginEntry pins invariant 2: a login store is never
+// copied into the managed scope and writes no secret.
+func TestSeedFromHostDropsLoginEntry(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	paths := configpaths.Get()
+	hostHome := t.TempDir()
+	writeHostFile(t, hostHome, ".local/share/opencode/auth.json",
+		`{"openai":{"type":"api","key":"sk-oauth-secret"}}`)
+
+	result, err := SeedFromHost(opencode2SeedFacts(hostHome, ".local/share/opencode/auth.json"),
+		paths, hostHome, SeedOptions{})
+
+	require.NoError(t, err)
+	require.Zero(t, result.Secrets)
+	slugDir := paths.UserSlugConfigDir("widget-abc")
+	require.NoFileExists(t, filepath.Join(slugDir, "opencode2", "auth.json"))
+	require.NoFileExists(t, filepath.Join(slugDir, "env.secret.yaml"))
+}
+
+// TestSeedFromHostWritesOnlyThePerSlugScope pins that the seed never writes to
+// the project scope: both the managed copy and the secret stay under the
+// per-slug user scope.
+func TestSeedFromHostWritesOnlyThePerSlugScope(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	paths := configpaths.Get()
+	hostHome := t.TempDir()
+	writeHostFile(t, hostHome, opencode2HostConfigPath, opencode2ProviderConfig)
+
+	_, err := SeedFromHost(opencode2SeedFacts(hostHome, opencode2HostConfigPath), paths, hostHome, SeedOptions{})
+
+	require.NoError(t, err)
+	require.NoFileExists(t, filepath.Join(paths.ProjectConfigDir(), "opencode2", "opencode.jsonc"))
+	require.NoFileExists(t, filepath.Join(paths.ProjectConfigDir(), "env.secret.yaml"))
+	require.FileExists(t, filepath.Join(paths.UserSlugConfigDir("widget-abc"), "opencode2", "opencode.jsonc"))
+}
+
+// TestSeedFromHostSilentlySkipsANonConfigFile pins the expected-skip contract:
+// an agent's provision rules select broadly (`**`), so a `.txt` in the tree is
+// skipped silently rather than reported as a failure.
+func TestSeedFromHostSilentlySkipsANonConfigFile(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	paths := configpaths.Get()
+	hostHome := t.TempDir()
+	writeHostFile(t, hostHome, opencode2HostConfigPath, opencode2ProviderConfig)
+	writeHostFile(t, hostHome, ".config/opencode/notes.txt", "provider: moonshot\napi_key: sk-raw\n")
+
+	migrated, err := SeedFromHost(opencode2SeedFacts(hostHome, opencode2HostConfigPath, ".config/opencode/notes.txt"),
+		paths, hostHome, SeedOptions{})
+
+	require.NoError(t, err, "a non-config file is an expected skip, not a failure")
+	require.Equal(t, 1, migrated.Secrets)
+	require.NoFileExists(t, filepath.Join(paths.UserSlugConfigDir("widget-abc"), "opencode2", "notes.txt"))
+}
+
+// TestSeedFromHostRefusesAnMCPAuthorizationHeader pins the Critical guard: an
+// MCP entry's Authorization header is excluded by the policy, so the whole unit
+// stays out of the managed scope.
+func TestSeedFromHostRefusesAnMCPAuthorizationHeader(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	paths := configpaths.Get()
+	hostHome := t.TempDir()
+	writeHostFile(t, hostHome, opencode2HostConfigPath,
+		`{"mcp":{"github":{"headers":{"Authorization":"Bearer sk-mcp-secret"}}}}`)
+
+	migrated, err := SeedFromHost(opencode2SeedFacts(hostHome, opencode2HostConfigPath),
+		paths, hostHome, SeedOptions{})
+
+	require.Zero(t, migrated.Secrets)
+	require.Error(t, err, "a raw Authorization header must refuse the file")
+	require.NoFileExists(t,
+		filepath.Join(paths.UserSlugConfigDir("widget-abc"), "opencode2", "opencode.jsonc"))
+}
+
+// TestSeedFromHostRefusesAnUndeclaredAccessToken pins the guard for a provider
+// option outside the reviewed set: its raw value refuses the file.
+func TestSeedFromHostRefusesAnUndeclaredAccessToken(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	paths := configpaths.Get()
+	hostHome := t.TempDir()
+	writeHostFile(t, hostHome, opencode2HostConfigPath,
+		`{"provider":{"openai":{"options":{"accessToken":"sk-raw-inline",`+
+			`"baseURL":"https://api.openai.com/v1"}}}}`)
+
+	migrated, err := SeedFromHost(opencode2SeedFacts(hostHome, opencode2HostConfigPath),
+		paths, hostHome, SeedOptions{})
+
+	require.Zero(t, migrated.Secrets)
+	require.Error(t, err)
+	require.NoFileExists(t,
+		filepath.Join(paths.UserSlugConfigDir("widget-abc"), "opencode2", "opencode.jsonc"))
+}
+
+// TestSeedFromHostRefusesAnUndeclaredSecretArray pins the guard for a
+// secret-shaped key holding an array of raw strings.
+func TestSeedFromHostRefusesAnUndeclaredSecretArray(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	paths := configpaths.Get()
+	hostHome := t.TempDir()
+	writeHostFile(t, hostHome, opencode2HostConfigPath, `{"apiKeys":["sk-raw"]}`)
+
+	migrated, err := SeedFromHost(opencode2SeedFacts(hostHome, opencode2HostConfigPath),
+		paths, hostHome, SeedOptions{})
+
+	require.Zero(t, migrated.Secrets)
+	require.Error(t, err)
+	require.NoFileExists(t,
+		filepath.Join(paths.UserSlugConfigDir("widget-abc"), "opencode2", "opencode.jsonc"))
+}
+
+// TestSeedFromHostRefusesAPluralSecretFamilyKey pins the guard for a plural
+// secret-list key outside the reviewed policy.
+func TestSeedFromHostRefusesAPluralSecretFamilyKey(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	paths := configpaths.Get()
+	hostHome := t.TempDir()
+	writeHostFile(t, hostHome, opencode2HostConfigPath, `{"tokens":["sk-raw"]}`)
+
+	migrated, err := SeedFromHost(opencode2SeedFacts(hostHome, opencode2HostConfigPath),
+		paths, hostHome, SeedOptions{})
+
+	require.Zero(t, migrated.Secrets)
+	require.Error(t, err)
+	require.NoFileExists(t,
+		filepath.Join(paths.UserSlugConfigDir("widget-abc"), "opencode2", "opencode.jsonc"))
+}
+
 // TestSeedFromHostLeavesAnUnscopableFileUnseeded pins the no-raw-value guard: a
-// config whose credential has no derivable host cannot be seeded, so the whole
-// file is left unseeded rather than copied with its raw value.
+// credential with no derivable host is refused, so the whole unit is left
+// unseeded rather than copied with its raw value.
 func TestSeedFromHostLeavesAnUnscopableFileUnseeded(t *testing.T) {
 	configpathstest.WithMockConfigPaths(t)
 	paths := configpaths.Get()
 	hostHome := t.TempDir()
-	writeHostFile(t, hostHome, ".hermes/config.yaml", "model:\n  provider: moonshot\n  api_key: sk-inline\n")
+	writeHostFile(t, hostHome, opencode2HostConfigPath,
+		`{"provider":{"zzzunknown":{"options":{"apiKey":"sk-inline"}}}}`)
 
-	migrated, err := SeedFromHost(seedFacts(hostHome), paths, hostHome)
+	migrated, err := SeedFromHost(opencode2SeedFacts(hostHome, opencode2HostConfigPath),
+		paths, hostHome, SeedOptions{})
 
 	require.Zero(t, migrated.Secrets)
 	require.Error(t, err)
 	slugDir := paths.UserSlugConfigDir("widget-abc")
-	_, copyErr := os.Stat(filepath.Join(slugDir, "hermes", "config.yaml"))
-	require.True(t, os.IsNotExist(copyErr), "a file with an unscopable credential is never copied raw")
-	_, secretErr := os.Stat(filepath.Join(slugDir, "env.secret.yaml"))
-	require.True(t, os.IsNotExist(secretErr), "no secret is written for an unscopable credential")
+	require.NoFileExists(t, filepath.Join(slugDir, "opencode2", "opencode.jsonc"))
+	require.NoFileExists(t, filepath.Join(slugDir, "env.secret.yaml"))
 }
 
 // TestSeedFromHostRejectsAnEmptySlug pins that the seed needs a repo slug for
@@ -412,7 +623,7 @@ func TestSeedFromHostLeavesAnUnscopableFileUnseeded(t *testing.T) {
 func TestSeedFromHostRejectsAnEmptySlug(t *testing.T) {
 	configpathstest.WithMockConfigPaths(t)
 
-	migrated, err := SeedFromHost(Facts{Agent: "hermes"}, configpaths.Get(), t.TempDir())
+	migrated, err := SeedFromHost(Facts{Agent: "opencode2"}, configpaths.Get(), t.TempDir(), SeedOptions{})
 
 	require.Error(t, err)
 	require.Zero(t, migrated.Secrets)
@@ -427,6 +638,7 @@ func TestSeedFromHostRejectsAnUnknownAgent(t *testing.T) {
 		Facts{Agent: "not-a-registered-agent", Slug: "widget-abc"},
 		configpaths.Get(),
 		t.TempDir(),
+		SeedOptions{},
 	)
 
 	require.Error(t, err)
@@ -444,6 +656,7 @@ func TestSeedFromHostRejectsAnInvalidAgentConfigDirName(t *testing.T) {
 		Facts{Agent: badConfigDirAgent{}.Name(), Slug: "widget-abc"},
 		configpaths.Get(),
 		t.TempDir(),
+		SeedOptions{},
 	)
 
 	require.Error(t, err)
@@ -457,22 +670,23 @@ func TestSeedFromHostReportsAnOverCapFile(t *testing.T) {
 	configpathstest.WithMockConfigPaths(t)
 	paths := configpaths.Get()
 	hostHome := t.TempDir()
-	writeHostFile(t, hostHome, hermesHostConfigPath, strings.Repeat("x", readback.MaxHashedBytes+1))
+	writeHostFile(t, hostHome, opencode2HostConfigPath, strings.Repeat("x", readback.MaxHashedBytes+1))
 
-	migrated, err := SeedFromHost(seedFacts(hostHome), paths, hostHome)
+	migrated, err := SeedFromHost(opencode2SeedFacts(hostHome, opencode2HostConfigPath),
+		paths, hostHome, SeedOptions{})
 
 	require.Zero(t, migrated.Secrets)
 	require.Error(t, err)
 }
 
 // TestSeedFromHostReportsAnUnwritableSecretFile pins the secret-write failure
-// path: a per-slug secret file the writer cannot edit leaves the whole file
-// unseeded and reported, so no placeholder is written without its secret.
+// path: a per-slug secret file the writer cannot edit refuses the run, so no
+// placeholder is written without its secret.
 func TestSeedFromHostReportsAnUnwritableSecretFile(t *testing.T) {
 	configpathstest.WithMockConfigPaths(t)
 	paths := configpaths.Get()
 	hostHome := t.TempDir()
-	writeHostFile(t, hostHome, hermesHostConfigPath, hermesHostConfig)
+	writeHostFile(t, hostHome, opencode2HostConfigPath, opencode2ProviderConfig)
 	scopeDir := paths.UserSlugConfigDir("widget-abc")
 	require.NoError(t, os.WriteFile(
 		filepath.Join(scopeDir, "env.secret.yaml"),
@@ -480,21 +694,21 @@ func TestSeedFromHostReportsAnUnwritableSecretFile(t *testing.T) {
 		0o600,
 	))
 
-	migrated, err := SeedFromHost(seedFacts(hostHome), paths, hostHome)
+	migrated, err := SeedFromHost(opencode2SeedFacts(hostHome, opencode2HostConfigPath),
+		paths, hostHome, SeedOptions{})
 
 	require.Zero(t, migrated.Secrets)
 	require.Error(t, err)
 }
 
 // TestWriteSeedSecretsPreservesTheCause pins the ERRORF_WRAP contract of the
-// shared secret writer: a write failure keeps its cause reachable, so a caller
-// can tell the failure apart.
+// shared secret writer: a write failure keeps its cause reachable.
 func TestWriteSeedSecretsPreservesTheCause(t *testing.T) {
 	dir := t.TempDir()
 	require.NoError(t, os.WriteFile(filepath.Join(dir, "env.secret.yaml"), []byte("\tnot: [valid"), 0o600))
 
 	err := writeSeedSecrets(dir, []readback.Credential{{
-		EnvVar: "MOONSHOT_API_KEY", Value: "sk-inline", Hosts: []string{"h"},
+		EnvVar: "PROVIDER_API_KEY", Value: "sk-seed-value", Hosts: []string{"api.provider.example"},
 	}})
 
 	require.Error(t, err)
@@ -503,100 +717,103 @@ func TestWriteSeedSecretsPreservesTheCause(t *testing.T) {
 
 // TestSeedFromHostReportsAFailedManagedWrite pins the managed-config write
 // failure: when the target cannot be written, the file is left unseeded and
-// reported. The config holds no credential, so no secret is written first.
+// reported.
 func TestSeedFromHostReportsAFailedManagedWrite(t *testing.T) {
 	configpathstest.WithMockConfigPaths(t)
 	paths := configpaths.Get()
 	hostHome := t.TempDir()
-	writeHostFile(t, hostHome, hermesHostConfigPath, "model:\n  provider: moonshot\n")
+	writeHostFile(t, hostHome, opencode2HostConfigPath, `{"permission":{"bash":"allow"}}`)
 	scopeDir := paths.UserSlugConfigDir("widget-abc")
-	require.NoError(t, os.WriteFile(filepath.Join(scopeDir, "hermes"), []byte("x"), 0o644))
+	require.NoError(t, os.WriteFile(filepath.Join(scopeDir, "opencode2"), []byte("x"), 0o644))
 
-	migrated, err := SeedFromHost(seedFacts(hostHome), paths, hostHome)
+	migrated, err := SeedFromHost(opencode2SeedFacts(hostHome, opencode2HostConfigPath),
+		paths, hostHome, SeedOptions{})
 
 	require.Zero(t, migrated.Secrets)
 	require.Error(t, err)
 }
 
-// TestSeedHostFilePreservesTheManagedWriteCause pins the ERRORF_WRAP
-// contract of the managed-config write: the OS cause stays reachable through the
-// wrapper, so a caller can tell the write failure apart.
+// TestSeedHostFilePreservesTheManagedWriteCause pins the ERRORF_WRAP contract of
+// the managed-config write: the OS cause stays reachable through the wrapper.
 func TestSeedHostFilePreservesTheManagedWriteCause(t *testing.T) {
 	configpathstest.WithMockConfigPaths(t)
 	paths := configpaths.Get()
 	hostHome := t.TempDir()
-	writeHostFile(t, hostHome, hermesHostConfigPath, "model:\n  provider: moonshot\n")
+	writeHostFile(t, hostHome, opencode2HostConfigPath, `{"permission":{"bash":"allow"}}`)
 	scopeDir := paths.UserSlugConfigDir("widget-abc")
-	targetDir := filepath.Join(scopeDir, "hermes")
+	targetDir := filepath.Join(scopeDir, "opencode2")
 	require.NoError(t, os.WriteFile(targetDir, []byte("x"), 0o644))
 
-	migrated, err := seedOneFile(testSeedRun(paths, scopeDir, targetDir), hostHome)
+	migrated, err := seedOneFile(testSeedRun(paths, scopeDir, targetDir), seedCandidate{
+		hostPath: filepath.Join(hostHome, opencode2HostConfigPath),
+		path:     opencode2HostConfigPath,
+	})
 
 	require.Error(t, err)
 	require.Zero(t, migrated)
 	require.ErrorIs(t, err, syscall.ENOTDIR, "the OS cause must stay reachable through the wrapper")
 }
 
-// TestSeedHostFileReportsZeroOnEachFailure pins the returned migration count
-// on every failure path: SeedFromHost discards the count when the error is
-// returned, so each path is only observable through a direct call.
+// TestSeedHostFileReportsZeroOnEachFailure pins the returned migration count on
+// every failure path.
 func TestSeedHostFileReportsZeroOnEachFailure(t *testing.T) {
 	configpathstest.WithMockConfigPaths(t)
 	paths := configpaths.Get()
 
-	t.Run("over the read cap", func(t *testing.T) {
-		hostHome := t.TempDir()
-		writeHostFile(t, hostHome, hermesHostConfigPath, strings.Repeat("x", readback.MaxHashedBytes+1))
-		scopeDir := paths.UserSlugConfigDir("slug-overcap")
-		migrated, err := seedOneFile(testSeedRun(paths, scopeDir, filepath.Join(scopeDir, "hermes")), hostHome)
-		require.Error(t, err)
-		require.Zero(t, migrated)
-	})
-
-	t.Run("an undecodable config", func(t *testing.T) {
-		hostHome := t.TempDir()
-		writeHostFile(t, hostHome, hermesHostConfigPath,
-			"model:\n  provider: openai\n  api_key: sk\nbroken: !!int notanint\n")
-		scopeDir := paths.UserSlugConfigDir("slug-undecodable")
-		migrated, err := seedOneFile(testSeedRun(paths, scopeDir, filepath.Join(scopeDir, "hermes")), hostHome)
-		require.Error(t, err)
-		require.Zero(t, migrated)
-	})
-
-	t.Run("an unscopable credential", func(t *testing.T) {
-		hostHome := t.TempDir()
-		writeHostFile(t, hostHome, hermesHostConfigPath, "model:\n  provider: moonshot\n  api_key: sk-inline\n")
-		scopeDir := paths.UserSlugConfigDir("slug-unscopable")
-		migrated, err := seedOneFile(testSeedRun(paths, scopeDir, filepath.Join(scopeDir, "hermes")), hostHome)
-		require.Error(t, err)
-		require.Zero(t, migrated)
-	})
+	cases := map[string]string{
+		"over the read cap":        strings.Repeat("x", readback.MaxHashedBytes+1),
+		"an undecodable config":    `{"permission":{},"permission":{}}`,
+		"an unscopable credential": `{"provider":{"zzzunknown":{"options":{"apiKey":"sk-inline"}}}}`,
+	}
+	for name, content := range cases {
+		t.Run(name, func(t *testing.T) {
+			hostHome := t.TempDir()
+			writeHostFile(t, hostHome, opencode2HostConfigPath, content)
+			scopeDir := paths.UserSlugConfigDir("slug-" + strings.ReplaceAll(name, " ", "-"))
+			candidate := seedCandidate{
+				hostPath: filepath.Join(hostHome, opencode2HostConfigPath),
+				path:     opencode2HostConfigPath,
+			}
+			migrated, err := seedOneFile(
+				testSeedRun(paths, scopeDir, filepath.Join(scopeDir, "opencode2")), candidate)
+			require.Error(t, err)
+			require.Zero(t, migrated)
+		})
+	}
 
 	t.Run("an unwritable secret file", func(t *testing.T) {
 		hostHome := t.TempDir()
-		writeHostFile(t, hostHome, hermesHostConfigPath, hermesHostConfig)
+		writeHostFile(t, hostHome, opencode2HostConfigPath, opencode2ProviderConfig)
 		scopeDir := paths.UserSlugConfigDir("slug-secret")
 		require.NoError(t, os.WriteFile(filepath.Join(scopeDir, "env.secret.yaml"), []byte("\tnot: [valid"), 0o600))
-		migrated, err := seedOneFile(testSeedRun(paths, scopeDir, filepath.Join(scopeDir, "hermes")), hostHome)
+		candidate := seedCandidate{
+			hostPath: filepath.Join(hostHome, opencode2HostConfigPath),
+			path:     opencode2HostConfigPath,
+		}
+		migrated, err := seedOneFile(
+			testSeedRun(paths, scopeDir, filepath.Join(scopeDir, "opencode2")), candidate)
 		require.Error(t, err)
 		require.Zero(t, migrated)
 	})
 
 	t.Run("a failed managed write", func(t *testing.T) {
 		hostHome := t.TempDir()
-		writeHostFile(t, hostHome, hermesHostConfigPath, hermesHostConfig)
+		writeHostFile(t, hostHome, opencode2HostConfigPath, opencode2ProviderConfig)
 		scopeDir := paths.UserSlugConfigDir("slug-managed")
-		targetDir := filepath.Join(scopeDir, "hermes")
+		targetDir := filepath.Join(scopeDir, "opencode2")
 		require.NoError(t, os.WriteFile(targetDir, []byte("x"), 0o644))
-		migrated, err := seedOneFile(testSeedRun(paths, scopeDir, targetDir), hostHome)
+		candidate := seedCandidate{
+			hostPath: filepath.Join(hostHome, opencode2HostConfigPath),
+			path:     opencode2HostConfigPath,
+		}
+		migrated, err := seedOneFile(testSeedRun(paths, scopeDir, targetDir), candidate)
 		require.Error(t, err)
 		require.Zero(t, migrated)
 	})
 }
 
 // TestHostRelativePathFallsBackOutsideHome pins the fallback: a path outside the
-// host home is reduced to its base name, so the classifier still gets a
-// meaningful trailing element rather than a parent-traversing path.
+// host home is reduced to its base name.
 func TestHostRelativePathFallsBackOutsideHome(t *testing.T) {
 	hostHome := t.TempDir()
 
@@ -605,18 +822,15 @@ func TestHostRelativePathFallsBackOutsideHome(t *testing.T) {
 	require.Equal(t, "config.yaml", got)
 }
 
-// TestHostRelativePathFallsBackWhenRelFails pins the fallback for a host home and
-// path that cannot be relativized (one relative, one absolute): the base name is
-// used rather than an empty key.
+// TestHostRelativePathFallsBackWhenRelFails pins the fallback for a host home
+// and path that cannot be relativized.
 func TestHostRelativePathFallsBackWhenRelFails(t *testing.T) {
 	got := hostRelativePath("relative/home", filepath.Join(string(filepath.Separator), "abs", "config.yaml"))
 
 	require.Equal(t, "config.yaml", got)
 }
 
-// TestHostRelativePathFallsBackAboveHome pins the parent case: a path that is
-// the host home's parent relativizes to "..", which is not a usable home-relative
-// key, so it falls back to the base name.
+// TestHostRelativePathFallsBackAboveHome pins the parent case.
 func TestHostRelativePathFallsBackAboveHome(t *testing.T) {
 	hostHome := filepath.Join(t.TempDir(), "home")
 
@@ -625,91 +839,27 @@ func TestHostRelativePathFallsBackAboveHome(t *testing.T) {
 	require.Equal(t, filepath.Base(filepath.Dir(hostHome)), got)
 }
 
-// TestPlaceholderStaticValuesRefusesAnUnmigratableCredential pins the guard's
-// contract for each missing field: a credential with no value or no host cannot
-// be migrated.Secrets, so the whole file is refused rather than copied with a raw value
-// or an orphan placeholder. A credential with no env-var name is refused too,
-// but by the sanitizer downstream rather than this guard. The content holds the
-// value under an ordinary key, so the refuse-undeclared-secret guard does not
-// mask the field guard by refusing for its own reason. The no-value row names an
-// unknown format: for a known format the sanitizer refuses an empty value for
-// its own reason (the empty-value substitution cannot decode), which would mask
-// the guard, so only an unknown-format path makes the missing value observable.
-func TestPlaceholderStaticValuesRefusesAnUnmigratableCredential(t *testing.T) {
-	const knownPath = ".hermes/config.yaml"
-	content := []byte("model:\n  name: sk-inline\n")
-	tests := []struct {
-		name        string
-		path        string
-		credential  readback.Credential
-		wantRefused bool
-	}{
-		{
-			name:        "no env-var name",
-			path:        knownPath,
-			credential:  readback.Credential{Value: "sk-inline", Hosts: []string{"h"}},
-			wantRefused: true,
-		},
-		{
-			name:        "no value",
-			path:        "notes.txt",
-			credential:  readback.Credential{EnvVar: "MOONSHOT_API_KEY", Hosts: []string{"h"}},
-			wantRefused: true,
-		},
-		{
-			name:        "no host",
-			path:        knownPath,
-			credential:  readback.Credential{EnvVar: "MOONSHOT_API_KEY", Value: "sk-inline"},
-			wantRefused: true,
-		},
-		{
-			name:       "migratable",
-			path:       knownPath,
-			credential: readback.Credential{EnvVar: "MOONSHOT_API_KEY", Value: "sk-inline", Hosts: []string{"h"}},
-		},
-	}
-	for _, test := range tests {
-		t.Run(test.name, func(t *testing.T) {
-			got, ok := placeholderStaticValues(test.path, content, []readback.Credential{test.credential}, "")
-			if test.wantRefused {
-				require.False(t, ok, "a credential missing a field must refuse the file")
-				require.Empty(t, got)
-				return
-			}
-			require.True(t, ok)
-			require.Contains(t, got, "${MOONSHOT_API_KEY}")
-			require.NotContains(t, got, "sk-inline")
-		})
-	}
-}
-
-// TestSeedFromHostSeedsEveryFileInTheList pins the accumulator: every
-// seedable host file is migrated.Secrets, so the returned count is the sum, not the
-// last file's count.
+// TestSeedFromHostSeedsEveryFileInTheList pins the accumulator: every seed-set
+// member is installed, so the returned count is the sum.
 func TestSeedFromHostSeedsEveryFileInTheList(t *testing.T) {
 	configpathstest.WithMockConfigPaths(t)
 	paths := configpaths.Get()
 	hostHome := t.TempDir()
-	writeHostFile(t, hostHome, ".hermes/config.yaml", hermesHostConfig)
-	writeHostFile(t, hostHome, ".hermes/config-second.yaml",
-		"model:\n  provider: openai\n  api_key: sk-second\n  base_url: https://api.openai.com/v1\n")
+	writeHostFile(t, hostHome, ".config/opencode/opencode.json", opencode2ProviderConfig)
+	writeHostFile(t, hostHome, opencode2HostConfigPath,
+		`{"provider":{"other":{"options":{"apiKey":"sk-other",`+
+			`"baseURL":"https://api.other.example/v1"}}}}`)
 
-	migrated, err := SeedFromHost(Facts{
-		Agent: "hermes",
-		Slug:  "widget-abc",
-		HostFiles: []string{
-			filepath.Join(hostHome, ".hermes/config.yaml"),
-			filepath.Join(hostHome, ".hermes/config-second.yaml"),
-		},
-	}, paths, hostHome)
+	migrated, err := SeedFromHost(
+		opencode2SeedFacts(hostHome, ".config/opencode/opencode.json", opencode2HostConfigPath),
+		paths, hostHome, SeedOptions{})
 
 	require.NoError(t, err)
-	require.Equal(t, 2, migrated.Secrets, "both seedable files must contribute to the count")
+	require.Equal(t, 2, migrated.Secrets, "both unit members contribute to the count")
 }
 
 // TestSeedFromHostContinuesPastASkippedFile pins that a skip does not end the
-// loop: a skipped file earlier in the list must not stop a later seedable file
-// from being migrated.Secrets.
+// loop.
 func TestSeedFromHostContinuesPastASkippedFile(t *testing.T) {
 	configpathstest.WithMockConfigPaths(t)
 	paths := configpaths.Get()
@@ -717,57 +867,41 @@ func TestSeedFromHostContinuesPastASkippedFile(t *testing.T) {
 	t.Run("an inline-credential store", func(t *testing.T) {
 		hostHome := t.TempDir()
 		writeHostFile(t, hostHome, ".local/share/opencode/auth.json", `{"openai":{"type":"api","key":"sk-a"}}`)
-		writeHostFile(t, hostHome, ".config/opencode/opencode.jsonc",
-			`{"provider":{"openai":{"options":{"apiKey":"sk-good",`+
-				`"baseURL":"https://api.openai.com/v1"}}}}`)
+		writeHostFile(t, hostHome, opencode2HostConfigPath, opencode2ProviderConfig)
 
-		migrated, err := SeedFromHost(Facts{
-			Agent: "opencode",
-			Slug:  "widget-abc",
-			HostFiles: []string{
-				filepath.Join(hostHome, ".local/share/opencode/auth.json"),
-				filepath.Join(hostHome, ".config/opencode/opencode.jsonc"),
-			},
-		}, paths, hostHome)
+		migrated, err := SeedFromHost(
+			opencode2SeedFacts(hostHome, ".local/share/opencode/auth.json", opencode2HostConfigPath),
+			paths, hostHome, SeedOptions{})
 
 		require.NoError(t, err)
-		require.Equal(t, 1, migrated.Secrets, "a skipped value store must not stop the later seedable file")
+		require.Equal(t, 1, migrated.Secrets)
 	})
 
 	t.Run("a non-config file", func(t *testing.T) {
 		hostHome := t.TempDir()
-		writeHostFile(t, hostHome, ".hermes/notes.txt", "provider: moonshot\napi_key: sk-raw\n")
-		writeHostFile(t, hostHome, ".hermes/config.yaml", hermesHostConfig)
+		writeHostFile(t, hostHome, ".config/opencode/notes.txt", "provider: moonshot\napi_key: sk-raw\n")
+		writeHostFile(t, hostHome, opencode2HostConfigPath, opencode2ProviderConfig)
 
-		migrated, err := SeedFromHost(Facts{
-			Agent: "hermes",
-			Slug:  "widget-abc",
-			HostFiles: []string{
-				filepath.Join(hostHome, ".hermes/notes.txt"),
-				filepath.Join(hostHome, ".hermes/config.yaml"),
-			},
-		}, paths, hostHome)
+		migrated, err := SeedFromHost(
+			opencode2SeedFacts(hostHome, ".config/opencode/notes.txt", opencode2HostConfigPath),
+			paths, hostHome, SeedOptions{})
 
 		require.NoError(t, err)
-		require.Equal(t, 1, migrated.Secrets, "a skipped non-config file must not stop the later seedable file")
+		require.Equal(t, 1, migrated.Secrets)
 	})
 
-	t.Run("a non-mergeable config file", func(t *testing.T) {
+	t.Run("a non-probed config file", func(t *testing.T) {
 		hostHome := t.TempDir()
-		writeHostFile(t, hostHome, ".hermes/settings.yaml", "model:\n  provider: openai\n")
-		writeHostFile(t, hostHome, ".hermes/config.yaml", hermesHostConfig)
+		writeHostFile(t, hostHome, ".config/opencode/settings.yaml", "model:\n  provider: openai\n")
+		writeHostFile(t, hostHome, opencode2HostConfigPath, opencode2ProviderConfig)
 
-		migrated, err := SeedFromHost(Facts{
-			Agent: "hermes",
-			Slug:  "widget-abc",
-			HostFiles: []string{
-				filepath.Join(hostHome, ".hermes/settings.yaml"),
-				filepath.Join(hostHome, ".hermes/config.yaml"),
-			},
-		}, paths, hostHome)
+		migrated, err := SeedFromHost(
+			opencode2SeedFacts(hostHome, ".config/opencode/settings.yaml", opencode2HostConfigPath),
+			paths, hostHome, SeedOptions{})
 
-		require.Equal(t, 1, migrated.Secrets, "a skipped non-mergeable file must not stop the later seedable file")
-		require.Error(t, err, "the non-mergeable file is still reported")
+		require.Equal(t, 1, migrated.Secrets)
+		require.Error(t, err, "the non-probed file is still reported")
+		require.Contains(t, err.Error(), "merges no snippet")
 	})
 }
 
@@ -789,232 +923,71 @@ func TestSeedSkipsReportsASingleOverCapFile(t *testing.T) {
 		maxSeedInstructionFiles, maxSeedInstructionBytes))
 }
 
-// TestSeedFromHostWritesCodexsNativeIndirection pins that the seed writes a
-// harness's native env indirection where it does not expand ${VAR} in its
-// config: codex's inline experimental_bearer_token becomes env_key naming the
-// secret's variable, which msb fills with the placeholder.
-func TestSeedFromHostWritesCodexsNativeIndirection(t *testing.T) {
-	configpathstest.WithMockConfigPaths(t)
-	paths := configpaths.Get()
-	hostHome := t.TempDir()
-	writeHostFile(t, hostHome, ".codex/config.toml", `model_provider = "corp"
-
-[model_providers.corp]
-name = "corp"
-base_url = "https://llm.corp.example/v1"
-experimental_bearer_token = "sk-corp-inline"
-`)
-	facts := Facts{
-		Agent:     "codex",
-		Slug:      "widget-abc",
-		HostFiles: []string{filepath.Join(hostHome, ".codex/config.toml")},
-	}
-
-	migrated, err := SeedFromHost(facts, paths, hostHome)
-
-	require.NoError(t, err)
-	require.Equal(t, 1, migrated.Secrets)
-	slugDir := paths.UserSlugConfigDir("widget-abc")
-	copied, err := os.ReadFile(filepath.Join(slugDir, "codex", "config.toml"))
-	require.NoError(t, err)
-	require.Contains(t, string(copied), `env_key = "CORP_API_KEY"`)
-	require.NotContains(t, string(copied), "experimental_bearer_token")
-	require.NotContains(t, string(copied), "sk-corp-inline", "the raw value never reaches the copy")
-	require.Equal(t, []string{"llm.corp.example"}, readSeedSecrets(t, slugDir)["CORP_API_KEY"].Hosts)
-}
-
-// TestSeedFromHostRefusesACodexHeaderToken pins that a token in a codex
-// provider's http_headers, which the read-back does not classify, keeps the
-// file out of the managed scope rather than reaching it verbatim.
-func TestSeedFromHostRefusesACodexHeaderToken(t *testing.T) {
-	configpathstest.WithMockConfigPaths(t)
-	paths := configpaths.Get()
-	hostHome := t.TempDir()
-	writeHostFile(t, hostHome, ".codex/config.toml", `[model_providers.corp]
-base_url = "https://llm.corp.example/v1"
-http_headers = { "X-Corp-Auth" = "corp-secret-value-123" }
-`)
-	facts := Facts{
-		Agent:     "codex",
-		Slug:      "widget-abc",
-		HostFiles: []string{filepath.Join(hostHome, ".codex/config.toml")},
-	}
-
-	_, err := SeedFromHost(facts, paths, hostHome)
-
-	require.Error(t, err)
-	_, statErr := os.Stat(filepath.Join(paths.UserSlugConfigDir("widget-abc"), "codex", "config.toml"))
-	require.ErrorIs(t, statErr, os.ErrNotExist, "the file is not seeded")
-}
-
-// TestSeedFromHostRefusesACodexQueryParamSecret pins that a credential in a
-// codex provider's query_params, under a name no secret rule knows (Azure's
-// sig), keeps the file out of the managed scope; a version parameter does not.
-func TestSeedFromHostRefusesACodexQueryParamSecret(t *testing.T) {
-	for name, test := range map[string]struct {
-		params string
-		seeded bool
-	}{
-		"a signature":      {params: `{ "api-version" = "2025-04-01", sig = "abcdEFGH1234zzzz" }`, seeded: false},
-		"only the version": {params: `{ "api-version" = "2025-04-01" }`, seeded: true},
-	} {
-		t.Run(name, func(t *testing.T) {
-			configpathstest.WithMockConfigPaths(t)
-			paths := configpaths.Get()
-			hostHome := t.TempDir()
-			writeHostFile(t, hostHome, ".codex/config.toml", `[model_providers.az]
-base_url = "https://az.example/openai"
-experimental_bearer_token = "sk-az-inline"
-query_params = `+test.params+"\n")
-			facts := Facts{
-				Agent:     "codex",
-				Slug:      "widget-abc",
-				HostFiles: []string{filepath.Join(hostHome, ".codex/config.toml")},
-			}
-			_, err := SeedFromHost(facts, paths, hostHome)
-			_, statErr := os.Stat(filepath.Join(paths.UserSlugConfigDir("widget-abc"), "codex", "config.toml"))
-			if test.seeded {
-				require.NoError(t, err)
-				require.NoError(t, statErr)
-				return
-			}
-			require.Error(t, err)
-			require.ErrorIs(t, statErr, os.ErrNotExist, "the file is not seeded")
-		})
-	}
-}
-
-// TestSeedFromHostRefusesADuplicateCodexEnvKey pins that a provider entry which
-// already names an env_key beside an inline token is refused: the rewrite would
-// leave two env_key keys, which TOML rejects.
-func TestSeedFromHostRefusesADuplicateCodexEnvKey(t *testing.T) {
-	configpathstest.WithMockConfigPaths(t)
-	paths := configpaths.Get()
-	hostHome := t.TempDir()
-	writeHostFile(t, hostHome, ".codex/config.toml", `[model_providers.corp]
-base_url = "https://llm.corp.example/v1"
-env_key = "OLD_KEY"
-experimental_bearer_token = "sk-corp-inline"
-`)
-	facts := Facts{
-		Agent:     "codex",
-		Slug:      "widget-abc",
-		HostFiles: []string{filepath.Join(hostHome, ".codex/config.toml")},
-	}
-
-	_, err := SeedFromHost(facts, paths, hostHome)
-
-	require.Error(t, err)
-}
-
-// TestSeedFromHostWritesKimisNativeIndirection pins that the seed rewrites
-// kimi's inline api_key to its api_key_env form, which kimi reads, rather than a
-// ${VAR} it would send literally.
-func TestSeedFromHostWritesKimisNativeIndirection(t *testing.T) {
-	configpathstest.WithMockConfigPaths(t)
-	paths := configpaths.Get()
-	hostHome := t.TempDir()
-	writeHostFile(t, hostHome, ".kimi-code/config.toml", `[providers.moonshot]
-type = "kimi"
-base_url = "https://api.moonshot.ai/v1"
-api_key = "sk-moon-inline"
-`)
-	facts := Facts{
-		Agent:     "kimi-code",
-		Slug:      "widget-abc",
-		HostFiles: []string{filepath.Join(hostHome, ".kimi-code/config.toml")},
-	}
-
-	migrated, err := SeedFromHost(facts, paths, hostHome)
-
-	require.NoError(t, err)
-	require.Equal(t, 1, migrated.Secrets)
-	copied, err := os.ReadFile(filepath.Join(paths.UserSlugConfigDir("widget-abc"), "kimi-code", "config.toml"))
-	require.NoError(t, err)
-	require.Contains(t, string(copied), `api_key_env = "MOONSHOT_API_KEY"`)
-	require.NotContains(t, string(copied), "${MOONSHOT_API_KEY}")
-	require.NotContains(t, string(copied), "sk-moon-inline")
-}
-
-// TestNativeEnvIndirectionKeyIsEmptyWithoutADeclaration pins the default form: an
-// unknown agent, and one without a native indirection, get the ${VAR} placeholder.
-func TestNativeEnvIndirectionKeyIsEmptyWithoutADeclaration(t *testing.T) {
-	require.Empty(t, nativeEnvIndirectionKey("no-such-agent"))
-	require.Empty(t, nativeEnvIndirectionKey("hermes"))
-	require.Equal(t, "env_key", nativeEnvIndirectionKey("codex"))
-}
-
 // testSeedRun is the seed run one host file needs, with no other candidate
 // claiming a name and no managed copy replaced.
 func testSeedRun(paths configpaths.ConfigPaths, scopeDir, targetDir string) seedRun {
+	policy, _ := readback.PolicyFor("opencode2")
 	return seedRun{
-		agentName:  "hermes",
-		paths:      paths,
-		slug:       filepath.Base(scopeDir),
-		scopeDir:   scopeDir,
-		targetDir:  targetDir,
-		conflicted: map[string]bool{},
+		agentName:       "opencode2",
+		policy:          policy,
+		paths:           paths,
+		slug:            filepath.Base(scopeDir),
+		scopeDir:        scopeDir,
+		targetDir:       targetDir,
+		declaredEnvVars: map[string][]string{},
+		conflicted:      map[string]bool{},
 	}
 }
 
-// seedOneFile prepares, admits, and installs the hermes host config alone.
-func seedOneFile(run seedRun, hostHome string) (int, error) {
-	file, err := run.prepareHostFile(seedCandidate{
-		hostPath: filepath.Join(hostHome, hermesHostConfigPath),
-		path:     hermesHostConfigPath,
-	})
+// seedOneFile prepares, checks, admits, and installs one seed-set member alone.
+func seedOneFile(run seedRun, candidate seedCandidate) (int, error) {
+	file, err := run.prepareHostFile(candidate, false, run.patterns)
 	if err != nil {
 		return 0, err
+	}
+	if refusals := run.unitRefusals(
+		seedCandidateSet{seed: []seedCandidate{candidate}},
+		[]preparedFile{file},
+	); len(refusals) > 0 {
+		return 0, errors.New(strings.Join(refusals, "; "))
 	}
 	admitted, refused := run.admit([]preparedFile{file})
 	if len(refused) > 0 {
 		return 0, errors.New(refused[0])
 	}
+	if len(admitted) == 0 {
+		return 0, errors.New("no admitted file")
+	}
 	return run.installHostFile(admitted[0])
 }
 
-// secondHermesConfigPath is a second host config the hermes merge reads.
-const secondHermesConfigPath = ".hermes/config-second.yaml"
-
-// hermesConfigWithKey is hermesHostConfig with another inline key: the same
-// env-var name, MOONSHOT_API_KEY, claimed with a different value.
-func hermesConfigWithKey(key string) string {
-	return strings.Replace(hermesHostConfig, "sk-inline", key, 1)
-}
-
-func twoHermesFiles(hostHome string, order ...string) Facts {
-	facts := seedFacts(hostHome)
-	facts.HostFiles = nil
-	for _, path := range order {
-		facts.HostFiles = append(facts.HostFiles, filepath.Join(hostHome, path))
-	}
-	return facts
-}
+// secondOpencode2ConfigPath is a second seed-set member the opencode2 merge reads.
+const secondOpencode2ConfigPath = ".config/opencode/opencode.json"
 
 // TestSeedFromHostRefusesANameTwoFilesClaimDifferently pins that two host files
 // deriving one env-var name with different values seed neither, in either file
 // order: no first or last value wins, and no secret is written.
 func TestSeedFromHostRefusesANameTwoFilesClaimDifferently(t *testing.T) {
 	for _, order := range [][]string{
-		{hermesHostConfigPath, secondHermesConfigPath},
-		{secondHermesConfigPath, hermesHostConfigPath},
+		{opencode2HostConfigPath, secondOpencode2ConfigPath},
+		{secondOpencode2ConfigPath, opencode2HostConfigPath},
 	} {
 		configpathstest.WithMockConfigPaths(t)
 		paths := configpaths.Get()
 		hostHome := t.TempDir()
-		writeHostFile(t, hostHome, hermesHostConfigPath, hermesHostConfig)
-		writeHostFile(t, hostHome, secondHermesConfigPath, hermesConfigWithKey("sk-other"))
+		writeHostFile(t, hostHome, opencode2HostConfigPath, opencode2ProviderConfig)
+		writeHostFile(t, hostHome, secondOpencode2ConfigPath, opencode2ProviderWithKey("sk-other"))
 
-		migrated, err := SeedFromHost(twoHermesFiles(hostHome, order...), paths, hostHome)
+		migrated, err := SeedFromHost(opencode2SeedFacts(hostHome, order...), paths, hostHome, SeedOptions{})
 
 		require.Error(t, err)
-		require.Contains(t, err.Error(), "config-second.yaml")
+		require.Contains(t, err.Error(), "opencode.json")
 		require.NotContains(t, err.Error(), "sk-")
 		require.Zero(t, migrated.Secrets)
 		slugDir := paths.UserSlugConfigDir("widget-abc")
 		require.NoFileExists(t, filepath.Join(slugDir, "env.secret.yaml"))
-		require.NoFileExists(t, filepath.Join(slugDir, "hermes", "config.yaml"))
-		require.NoFileExists(t, filepath.Join(slugDir, "hermes", "config-second.yaml"))
+		require.NoFileExists(t, filepath.Join(slugDir, "opencode2", "opencode.json"))
+		require.NoFileExists(t, filepath.Join(slugDir, "opencode2", "opencode.jsonc"))
 	}
 }
 
@@ -1025,16 +998,17 @@ func TestSeedFromHostSeedsANameTwoFilesClaimAlike(t *testing.T) {
 	configpathstest.WithMockConfigPaths(t)
 	paths := configpaths.Get()
 	hostHome := t.TempDir()
-	writeHostFile(t, hostHome, hermesHostConfigPath, hermesHostConfig)
-	writeHostFile(t, hostHome, secondHermesConfigPath, hermesHostConfig)
+	writeHostFile(t, hostHome, opencode2HostConfigPath, opencode2ProviderConfig)
+	writeHostFile(t, hostHome, secondOpencode2ConfigPath, opencode2ProviderConfig)
 
 	migrated, err := SeedFromHost(
-		twoHermesFiles(hostHome, hermesHostConfigPath, secondHermesConfigPath), paths, hostHome)
+		opencode2SeedFacts(hostHome, opencode2HostConfigPath, secondOpencode2ConfigPath),
+		paths, hostHome, SeedOptions{})
 
 	require.NoError(t, err)
 	require.Equal(t, 2, migrated.Secrets)
 	secrets := readSeedSecrets(t, paths.UserSlugConfigDir("widget-abc"))
-	require.Equal(t, "sk-inline", secrets["MOONSHOT_API_KEY"].Value)
+	require.Equal(t, "sk-seed-value", secrets["PROVIDER_API_KEY"].Value)
 }
 
 // TestSeedFromHostKeepsADifferentUserSecret pins that a name a user scope
@@ -1044,14 +1018,15 @@ func TestSeedFromHostKeepsADifferentUserSecret(t *testing.T) {
 	configpathstest.WithMockConfigPaths(t)
 	paths := configpaths.Get()
 	hostHome := t.TempDir()
-	writeHostFile(t, hostHome, hermesHostConfigPath, hermesHostConfig)
-	require.NoError(t, envsecret.WriteSecretSpec(paths.UserConfigDir(), "MOONSHOT_API_KEY", envsecret.SecretSpec{
-		Value: "sk-users-own", Hosts: []string{"api.custom.example"}, Placeholder: "${MOONSHOT_API_KEY}",
+	writeHostFile(t, hostHome, opencode2HostConfigPath, opencode2ProviderConfig)
+	require.NoError(t, envsecret.WriteSecretSpec(paths.UserConfigDir(), "PROVIDER_API_KEY", envsecret.SecretSpec{
+		Value: "sk-users-own", Hosts: []string{"api.provider.example"}, Placeholder: "${PROVIDER_API_KEY}",
 	}))
 	before, err := os.ReadFile(filepath.Join(paths.UserConfigDir(), "env.secret.yaml"))
 	require.NoError(t, err)
 
-	migrated, err := SeedFromHost(seedFacts(hostHome), paths, hostHome)
+	migrated, err := SeedFromHost(opencode2SeedFacts(hostHome, opencode2HostConfigPath),
+		paths, hostHome, SeedOptions{})
 
 	require.Error(t, err)
 	require.Zero(t, migrated.Secrets)
@@ -1067,17 +1042,18 @@ func TestSeedFromHostReusesTheSameUserSecret(t *testing.T) {
 	configpathstest.WithMockConfigPaths(t)
 	paths := configpaths.Get()
 	hostHome := t.TempDir()
-	writeHostFile(t, hostHome, hermesHostConfigPath, hermesHostConfig)
+	writeHostFile(t, hostHome, opencode2HostConfigPath, opencode2ProviderConfig)
 	slugDir := paths.UserSlugConfigDir("widget-abc")
-	testSecrets := "# mine\nMOONSHOT_API_KEY:\n  value: sk-inline\n  hosts: [api.custom.example]\n" +
-		"  placeholder: ${MOONSHOT_API_KEY}\n"
+	testSecrets := "# mine\nPROVIDER_API_KEY:\n  value: sk-seed-value\n  hosts: [api.provider.example]\n" +
+		"  placeholder: ${PROVIDER_API_KEY}\n"
 	require.NoError(t, os.WriteFile(filepath.Join(slugDir, "env.secret.yaml"), []byte(testSecrets), 0o600))
 
-	migrated, err := SeedFromHost(seedFacts(hostHome), paths, hostHome)
+	migrated, err := SeedFromHost(opencode2SeedFacts(hostHome, opencode2HostConfigPath),
+		paths, hostHome, SeedOptions{})
 
 	require.NoError(t, err)
 	require.Equal(t, 1, migrated.Secrets)
-	require.FileExists(t, filepath.Join(slugDir, "hermes", "config.yaml"))
+	require.FileExists(t, filepath.Join(slugDir, "opencode2", "opencode.jsonc"))
 	after, err := os.ReadFile(filepath.Join(slugDir, "env.secret.yaml"))
 	require.NoError(t, err)
 	require.Equal(t, testSecrets, string(after))
@@ -1085,19 +1061,20 @@ func TestSeedFromHostReusesTheSameUserSecret(t *testing.T) {
 
 // TestSeedFromHostRefusesToActivateAnOlderManagedConfig pins that a new secret
 // is not written when a managed config already references its name without a
-// declaration — also the copy the seed is about to replace, whose older content
-// stays if the replacement fails.
+// declaration.
 func TestSeedFromHostRefusesToActivateAnOlderManagedConfig(t *testing.T) {
-	for _, name := range []string{"older.yaml", "config.yaml"} {
+	for _, name := range []string{"older.jsonc", "opencode.jsonc"} {
 		configpathstest.WithMockConfigPaths(t)
 		paths := configpaths.Get()
 		hostHome := t.TempDir()
-		writeHostFile(t, hostHome, hermesHostConfigPath, hermesHostConfig)
-		agentDir := filepath.Join(paths.UserSlugConfigDir("widget-abc"), "hermes")
+		writeHostFile(t, hostHome, opencode2HostConfigPath, opencode2ProviderConfig)
+		agentDir := filepath.Join(paths.UserSlugConfigDir("widget-abc"), "opencode2")
 		require.NoError(t, os.MkdirAll(agentDir, 0o700))
-		require.NoError(t, os.WriteFile(filepath.Join(agentDir, name), []byte("api_key: ${MOONSHOT_API_KEY}\n"), 0o600))
+		require.NoError(t, os.WriteFile(filepath.Join(agentDir, name),
+			[]byte("apiKey: ${PROVIDER_API_KEY}\n"), 0o600))
 
-		_, err := SeedFromHost(seedFacts(hostHome), paths, hostHome)
+		_, err := SeedFromHost(opencode2SeedFacts(hostHome, opencode2HostConfigPath),
+			paths, hostHome, SeedOptions{})
 
 		require.Error(t, err, name)
 		require.Contains(t, err.Error(), filepath.Join(agentDir, name), name)
@@ -1111,7 +1088,7 @@ func TestSeedFromHostTakesTheSlugLock(t *testing.T) {
 	configpathstest.WithMockConfigPaths(t)
 	paths := configpaths.Get()
 	hostHome := t.TempDir()
-	writeHostFile(t, hostHome, hermesHostConfigPath, hermesHostConfig)
+	writeHostFile(t, hostHome, opencode2HostConfigPath, opencode2ProviderConfig)
 	restore := acquireSeedLock
 	t.Cleanup(func() { acquireSeedLock = restore })
 	var locked []string
@@ -1120,88 +1097,50 @@ func TestSeedFromHostTakesTheSlugLock(t *testing.T) {
 		return func() {}, nil
 	}
 
-	_, err := SeedFromHost(seedFacts(hostHome), paths, hostHome)
+	_, err := SeedFromHost(opencode2SeedFacts(hostHome, opencode2HostConfigPath), paths, hostHome, SeedOptions{})
 
 	require.NoError(t, err)
 	require.Equal(t, []string{"widget-abc/" + secretbinding.LockName}, locked)
 
 	acquireSeedLock = func(string, string) (func(), error) { return nil, errors.New("lock unavailable") }
 
-	_, err = SeedFromHost(seedFacts(hostHome), paths, hostHome)
+	_, err = SeedFromHost(opencode2SeedFacts(hostHome, opencode2HostConfigPath), paths, hostHome, SeedOptions{})
 
 	require.ErrorContains(t, err, "lock unavailable")
 }
 
 // TestSeedFromHostRefusesWhenTheBindingStateCannotBeRead pins that a user
-// secret file the seed cannot parse refuses the file rather than assume the
-// name is free.
+// secret file the seed cannot parse refuses the run rather than assume the name
+// is free.
 func TestSeedFromHostRefusesWhenTheBindingStateCannotBeRead(t *testing.T) {
 	configpathstest.WithMockConfigPaths(t)
 	paths := configpaths.Get()
 	hostHome := t.TempDir()
-	writeHostFile(t, hostHome, hermesHostConfigPath, hermesHostConfig)
+	writeHostFile(t, hostHome, opencode2HostConfigPath, opencode2ProviderConfig)
 	require.NoError(
 		t,
 		os.WriteFile(filepath.Join(paths.UserConfigDir(), "env.secret.yaml"), []byte("\tnot: [valid"), 0o600),
 	)
 
-	migrated, err := SeedFromHost(seedFacts(hostHome), paths, hostHome)
+	migrated, err := SeedFromHost(opencode2SeedFacts(hostHome, opencode2HostConfigPath),
+		paths, hostHome, SeedOptions{})
 
 	require.Error(t, err)
 	require.Zero(t, migrated.Secrets)
-}
-
-// TestSeedFromHostKeepsTheOlderCopyOfARefusedFile pins that a file the seed
-// refuses keeps its older managed copy, and that copy's reference then refuses
-// the secret another file would add.
-func TestSeedFromHostKeepsTheOlderCopyOfARefusedFile(t *testing.T) {
-	configpathstest.WithMockConfigPaths(t)
-	paths := configpaths.Get()
-	hostHome := t.TempDir()
-	writeHostFile(t, hostHome, hermesHostConfigPath, hermesHostConfig)
-	writeHostFile(t, hostHome, secondHermesConfigPath, "model: [unclosed\n")
-	agentDir := filepath.Join(paths.UserSlugConfigDir("widget-abc"), "hermes")
-	require.NoError(t, os.MkdirAll(agentDir, 0o700))
-	olderCopy := filepath.Join(agentDir, "config-second.yaml")
-	require.NoError(t, os.WriteFile(olderCopy, []byte("api_key: ${MOONSHOT_API_KEY}\n"), 0o600))
-
-	migrated, err := SeedFromHost(
-		twoHermesFiles(hostHome, hermesHostConfigPath, secondHermesConfigPath), paths, hostHome)
-
-	require.Error(t, err)
-	require.Contains(t, err.Error(), "could not be bound")
-	require.Contains(t, err.Error(), olderCopy, "the reason names the older reference")
-	require.Zero(t, migrated.Secrets)
-	require.NoFileExists(t, filepath.Join(paths.UserSlugConfigDir("widget-abc"), "env.secret.yaml"))
-}
-
-// TestSeedFromHostSeedsTheFilesAfterAnUnpreparableOne pins that a host file the
-// seed cannot prepare leaves the files after it to be seeded.
-func TestSeedFromHostSeedsTheFilesAfterAnUnpreparableOne(t *testing.T) {
-	configpathstest.WithMockConfigPaths(t)
-	paths := configpaths.Get()
-	hostHome := t.TempDir()
-	writeHostFile(t, hostHome, hermesHostConfigPath, strings.Repeat("#", readback.MaxHashedBytes+1))
-	writeHostFile(t, hostHome, secondHermesConfigPath, hermesHostConfig)
-
-	migrated, err := SeedFromHost(
-		twoHermesFiles(hostHome, hermesHostConfigPath, secondHermesConfigPath), paths, hostHome)
-
-	require.Error(t, err)
-	require.Equal(t, 1, migrated.Secrets)
 }
 
 // TestSeedFromHostWrapsTheLockError pins that a lock failure keeps its cause.
 func TestSeedFromHostWrapsTheLockError(t *testing.T) {
 	configpathstest.WithMockConfigPaths(t)
 	hostHome := t.TempDir()
-	writeHostFile(t, hostHome, hermesHostConfigPath, hermesHostConfig)
+	writeHostFile(t, hostHome, opencode2HostConfigPath, opencode2ProviderConfig)
 	restore := acquireSeedLock
 	t.Cleanup(func() { acquireSeedLock = restore })
 	unavailable := errors.New("lock unavailable")
 	acquireSeedLock = func(string, string) (func(), error) { return nil, unavailable }
 
-	_, err := SeedFromHost(seedFacts(hostHome), configpaths.Get(), hostHome)
+	_, err := SeedFromHost(opencode2SeedFacts(hostHome, opencode2HostConfigPath),
+		configpaths.Get(), hostHome, SeedOptions{})
 
 	require.ErrorIs(t, err, unavailable)
 }
@@ -1212,17 +1151,25 @@ func TestInstallHostFileWritesNoCopyWithoutItsSecrets(t *testing.T) {
 	configpathstest.WithMockConfigPaths(t)
 	paths := configpaths.Get()
 	scopeDir := paths.UserSlugConfigDir("widget-abc")
-	targetDir := filepath.Join(scopeDir, "hermes")
+	targetDir := filepath.Join(scopeDir, "opencode2")
 	run := testSeedRun(paths, scopeDir, targetDir)
+	candidate := seedCandidate{hostPath: "/host/opencode.jsonc", path: "opencode.jsonc"}
+	prepared := preparedFile{
+		seedCandidate: candidate,
+		result: readback.TransferResult{
+			Content: []byte("apiKey: ${KEY}\n"),
+			Credentials: []readback.Credential{{
+				EnvVar: "KEY", Value: "", Hosts: []string{"a.example"},
+			}},
+		},
+	}
 	file := admittedFile{
-		hostPath:      "/host/config.yaml",
-		path:          "config.yaml",
-		placeholdered: "api_key: ${KEY}\n",
-		newBindings:   []readback.Credential{{EnvVar: "KEY", Value: "", Hosts: []string{"a.example"}}},
+		preparedFile: prepared,
+		newBindings:  []readback.Credential{{EnvVar: "KEY", Value: "", Hosts: []string{"a.example"}}},
 	}
 
 	_, err := run.installHostFile(file)
 
 	require.Error(t, err)
-	require.NoFileExists(t, filepath.Join(targetDir, "config.yaml"))
+	require.NoFileExists(t, filepath.Join(targetDir, "opencode.jsonc"))
 }

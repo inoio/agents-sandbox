@@ -48,7 +48,7 @@ func TestLearnFromHostSeedsClaudeCodeInstructionFiles(t *testing.T) {
 	require.True(t, offered)
 	require.Contains(t, offeredKeys, string(ChoiceLearnFromHost))
 
-	migrated, err := SeedFromHost(facts, paths, hostHome)
+	migrated, err := SeedFromHost(facts, paths, hostHome, SeedOptions{})
 	require.NoError(t, err)
 	require.Zero(t, migrated.Secrets)
 	mirrorRoot := filepath.Join(paths.UserSlugConfigDir("widget-abc"), "claude")

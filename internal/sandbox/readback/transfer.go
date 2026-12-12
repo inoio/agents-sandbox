@@ -102,10 +102,13 @@ type TransferRequest struct {
 	InspectUnitMember bool
 }
 
-// TransferRefusal is one value-free refusal at an already-rendered location.
+// TransferRefusal is one value-free refusal. Location is the rendered path the
+// diagnostics show (an unnamed segment is <key N>); Path is the decoded key path
+// the declare offer needs, and is empty when the refusal names no document path.
 type TransferRefusal struct {
 	Reason   TransferRefusalReason
 	Location []string
+	Path     []string
 }
 
 // CredentialReference is a declared, host-scope-checked reference the walker
@@ -337,6 +340,7 @@ func Transfer(request TransferRequest) TransferResult {
 		result.Refusals = append(result.Refusals, TransferRefusal{
 			Reason:   transferParseReason(err),
 			Location: nil,
+			Path:     nil,
 		})
 		return result
 	}
@@ -345,7 +349,7 @@ func Transfer(request TransferRequest) TransferResult {
 }
 
 func refuseTransfer(result TransferResult, reason TransferRefusalReason) TransferResult {
-	result.Refusals = []TransferRefusal{{Reason: reason, Location: nil}}
+	result.Refusals = []TransferRefusal{{Reason: reason, Location: nil, Path: nil}}
 	return result
 }
 
@@ -445,16 +449,16 @@ func (w *transferWalker) walkRoot(root *configdecode.TransferValue) {
 		return
 	}
 	if root.Kind == configdecode.TransferString && w.credentialValueLeaks(root.Scalar) {
-		w.refuse(ReasonCredentialUnclassified, nil)
+		w.refuse(ReasonCredentialUnclassified, nil, nil)
 		return
 	}
 	decision := w.decide(nil, root)
 	if decision.Disposition == StaticCredential {
-		w.refuse(ReasonCredentialUnclassified, nil)
+		w.refuse(ReasonCredentialUnclassified, nil, nil)
 		return
 	}
 	if decision.Disposition == Refuse || decision.Disposition == Unreviewed {
-		w.refuse(ReasonUnsupportedPath, nil)
+		w.refuse(ReasonUnsupportedPath, nil, nil)
 	}
 }
 
@@ -463,11 +467,11 @@ func (w *transferWalker) walkRoot(root *configdecode.TransferValue) {
 // credential-shaped scalar root is refused value-free rather than walked past.
 func (w *transferWalker) refuseScalarRoot(root *configdecode.TransferValue) bool {
 	if root.Kind == configdecode.TransferString && len(referencesIn(root.Scalar)) > 0 {
-		w.refuse(ReasonUnauthorizedReference, nil)
+		w.refuse(ReasonUnauthorizedReference, nil, nil)
 		return true
 	}
 	if transferMemberLeaksSecret("", root, "") {
-		w.refuse(ReasonExcludedPath, nil)
+		w.refuse(ReasonExcludedPath, nil, nil)
 		return true
 	}
 	return false
@@ -513,10 +517,10 @@ func (w *transferWalker) visitMember(
 	table string,
 ) {
 	if w.inspect && w.hasPolicy && w.policy.Compare(path) != CompareNone {
-		w.refuse(ReasonUnitMemberFixed, renderedPath)
+		w.refuse(ReasonUnitMemberFixed, path, renderedPath)
 		return
 	}
-	if !w.memberKeyAllowed(key, decision, renderedPath) {
+	if !w.memberKeyAllowed(key, decision, path, renderedPath) {
 		return
 	}
 	if node.Kind == configdecode.TransferString && w.stringValueHandled(node, decision, path, renderedPath) {
@@ -531,12 +535,12 @@ func (w *transferWalker) visitMember(
 	// replacement runs below.
 	if node.Kind == configdecode.TransferString && w.credentialValueLeaks(node.Scalar) &&
 		decision.Disposition != StaticCredential {
-		w.refuse(ReasonCredentialUnclassified, renderedPath)
+		w.refuse(ReasonCredentialUnclassified, path, renderedPath)
 		return
 	}
 	// The shape rules run on every value leaf before the tier sees it, so an
 	// unmatched or policy-refused path cannot hide a recognizable credential.
-	if !w.shapeAllows(key, node, decision, table, renderedPath) {
+	if !w.shapeAllows(key, node, decision, table, path, renderedPath) {
 		return
 	}
 	if decision.Disposition == StaticCredential {
@@ -576,10 +580,10 @@ func (w *transferWalker) walkSubtreeShapeOnly(
 			childPath := appendTransferPath(path, member.Key)
 			decision := w.decide(childPath, member.Value)
 			childRendered := appendTransferPath(renderedPath, w.renderSegment(member.Key, decision))
-			if !w.memberKeyAllowed(member.Key, decision, childRendered) {
+			if !w.memberKeyAllowed(member.Key, decision, childPath, childRendered) {
 				continue
 			}
-			if !w.shapeAllows(member.Key, member.Value, decision, table, childRendered) {
+			if !w.shapeAllows(member.Key, member.Value, decision, table, childPath, childRendered) {
 				continue
 			}
 			childTable := table
@@ -594,7 +598,7 @@ func (w *transferWalker) walkSubtreeShapeOnly(
 		childPath := appendTransferPath(path, strconv.Itoa(index))
 		decision := w.decide(childPath, element)
 		childRendered := appendTransferPath(renderedPath, strconv.Itoa(index))
-		if !w.shapeAllows(strconv.Itoa(index), element, decision, table, childRendered) {
+		if !w.shapeAllows(strconv.Itoa(index), element, decision, table, childPath, childRendered) {
 			continue
 		}
 		w.walkSubtreeShapeOnly(element, childPath, childRendered, table)
@@ -605,20 +609,20 @@ func (w *transferWalker) walkSubtreeShapeOnly(
 // the policy does not name the key as a credential path, for a reference and a
 // secret shape. The known-credential check runs on every key, policy-named
 // included, because a key is identity and cannot be replaced.
-func (w *transferWalker) memberKeyAllowed(key string, decision Decision, renderedPath []string) bool {
+func (w *transferWalker) memberKeyAllowed(key string, decision Decision, path, renderedPath []string) bool {
 	if w.knownCredentialValue(key) {
-		w.refuse(ReasonCredentialUnclassified, renderedPath)
+		w.refuse(ReasonCredentialUnclassified, path, renderedPath)
 		return false
 	}
 	if decision.Disposition == StaticCredential || decision.Disposition == AuthorizedReference {
 		return true
 	}
 	if _, _, isReference := referenceName(key); isReference {
-		w.refuse(ReasonUnauthorizedReference, renderedPath)
+		w.refuse(ReasonUnauthorizedReference, path, renderedPath)
 		return false
 	}
 	if looksLikeSecretShapedKey(key) {
-		w.refuse(ReasonExcludedPath, renderedPath)
+		w.refuse(ReasonExcludedPath, path, renderedPath)
 		return false
 	}
 	return true
@@ -667,7 +671,7 @@ func (w *transferWalker) stringValueHandled(
 		return false
 	}
 	if decision.Disposition != AuthorizedReference {
-		w.refuse(ReasonUnauthorizedReference, renderedPath)
+		w.refuse(ReasonUnauthorizedReference, path, renderedPath)
 		return true
 	}
 	w.acceptReferences(references, path, renderedPath)
@@ -683,18 +687,18 @@ func (w *transferWalker) tierAdmits(
 ) (bool, bool) {
 	switch decision.Disposition { //nolint:exhaustive // the other dispositions continue unmodified below
 	case Refuse:
-		w.refuse(transferDecisionReason(decision), renderedPath)
+		w.refuse(transferDecisionReason(decision), path, renderedPath)
 		return false, false
 	case Unreviewed:
 		if w.inspect {
 			if isContainer {
 				return false, true
 			}
-			w.refuse(ReasonUnsupportedPath, renderedPath)
+			w.refuse(ReasonUnsupportedPath, path, renderedPath)
 			return false, false
 		}
 		if !w.patternMatches(path) {
-			w.refuse(ReasonUnsupportedPath, renderedPath)
+			w.refuse(ReasonUnsupportedPath, path, renderedPath)
 			return false, false
 		}
 		return true, true
@@ -782,7 +786,7 @@ func (w *transferWalker) replaceStaticCredential(
 ) {
 	provider, hosts, replaceable := w.staticCredentialScope(path, node)
 	if !replaceable {
-		w.refuse(ReasonCredentialUnclassified, renderedPath)
+		w.refuse(ReasonCredentialUnclassified, path, renderedPath)
 		return
 	}
 
@@ -790,7 +794,7 @@ func (w *transferWalker) replaceStaticCredential(
 	credential.Source = w.request.Path
 	placeholder := envsecret.PlaceholderFor(credential.EnvVar)
 	if !replaceTransferNode(w.ctx.Document.Root, path, placeholder) {
-		w.refuse(ReasonCredentialUnclassified, renderedPath)
+		w.refuse(ReasonCredentialUnclassified, path, renderedPath)
 		return
 	}
 	w.recordCredential(credential, renderedPath)
@@ -802,7 +806,7 @@ func (w *transferWalker) recordCredential(credential Credential, renderedPath []
 	key := credentialPathKey(credential.Path)
 	if existing, recorded := w.credentialsByPath[key]; recorded {
 		if !equalCredentials(existing, credential) {
-			w.refuse(ReasonCredentialConflict, renderedPath)
+			w.refuse(ReasonCredentialConflict, credential.Path, renderedPath)
 		}
 		return
 	}
@@ -835,20 +839,20 @@ func (w *transferWalker) acceptReferences(
 	for _, reference := range references {
 		if !reference.Terminated || reference.Form == ReferenceFile ||
 			reference.Form == ReferenceNone || reference.Name == "" {
-			w.refuse(ReasonUnauthorizedReference, renderedPath)
+			w.refuse(ReasonUnauthorizedReference, path, renderedPath)
 			continue
 		}
 		hosts, declared := w.request.DeclaredEnvVars[reference.Name]
 		if !declared {
-			w.refuse(ReasonUnauthorizedReference, renderedPath)
+			w.refuse(ReasonUnauthorizedReference, path, renderedPath)
 			continue
 		}
 		if len(providerHosts) == 0 {
-			w.refuse(ReasonCredentialUnclassified, renderedPath)
+			w.refuse(ReasonCredentialUnclassified, path, renderedPath)
 			continue
 		}
 		if !hostScopeCovers(hosts, providerHosts) {
-			w.refuse(w.referenceScopeRefusal(), renderedPath)
+			w.refuse(w.referenceScopeRefusal(), path, renderedPath)
 			continue
 		}
 		w.addReference(CredentialReference{
@@ -898,20 +902,20 @@ func (w *transferWalker) shapeAllows(
 	node *configdecode.TransferValue,
 	decision Decision,
 	table string,
-	renderedPath []string,
+	path, renderedPath []string,
 ) bool {
 	if decision.Disposition == StaticCredential {
 		return true
 	}
 	if node.Kind == configdecode.TransferObject {
 		if transferTableNamesKey(key) && tableLeaksValue(key, transferValueAny(node)) {
-			w.refuse(ReasonExcludedPath, renderedPath)
+			w.refuse(ReasonExcludedPath, path, renderedPath)
 			return false
 		}
 		return true
 	}
 	if transferMemberLeaksSecret(key, node, table) {
-		w.refuse(ReasonExcludedPath, renderedPath)
+		w.refuse(ReasonExcludedPath, path, renderedPath)
 		return false
 	}
 	return true
@@ -1005,10 +1009,11 @@ func (w *transferWalker) patternMatches(path []string) bool {
 	return false
 }
 
-func (w *transferWalker) refuse(reason TransferRefusalReason, location []string) {
+func (w *transferWalker) refuse(reason TransferRefusalReason, path, location []string) {
 	w.refusals = append(w.refusals, TransferRefusal{
 		Reason:   reason,
 		Location: append([]string(nil), location...),
+		Path:     append([]string(nil), path...),
 	})
 }
 

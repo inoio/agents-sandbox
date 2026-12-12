@@ -193,10 +193,17 @@ func TestSeedFromHostCopiesInstructionFilesToTheMirrorRoot(t *testing.T) {
 	writeHostFile(t, hostHome, ".claude/CLAUDE.md", "# rules\n")
 	writeHostFile(t, hostHome, ".claude/skills/deploy/SKILL.md", "# deploy\n")
 
-	result, err := SeedFromHost(claudeCodeSeedFacts(), paths, hostHome)
+	result, err := SeedFromHost(claudeCodeSeedFacts(), paths, hostHome, SeedOptions{})
 
 	require.NoError(t, err)
-	require.Equal(t, SeedResult{Secrets: 0, InstructionFiles: 2, InstructionDir: managedClaudeDir(paths)}, result)
+	require.Equal(t, SeedResult{
+		Secrets:             0,
+		InstructionFiles:    2,
+		InstructionDir:      managedClaudeDir(paths),
+		TransferUnsupported: true,
+		InspectedOnly:       nil,
+		Diagnostics:         nil,
+	}, result)
 	rules, err := os.ReadFile(filepath.Join(managedClaudeDir(paths), "CLAUDE.md"))
 	require.NoError(t, err)
 	require.Equal(t, "# rules\n", string(rules))
@@ -215,7 +222,7 @@ func TestSeedFromHostReadsALinkedFileUnderItsAllowlistPath(t *testing.T) {
 	writeHostFile(t, hostHome, "dotfiles/CLAUDE.md", "# from dotfiles\n")
 	symlinkHostPath(t, filepath.Join(hostHome, "dotfiles/CLAUDE.md"), hostHome, ".claude/CLAUDE.md")
 
-	result, err := SeedFromHost(claudeCodeSeedFacts(), paths, hostHome)
+	result, err := SeedFromHost(claudeCodeSeedFacts(), paths, hostHome, SeedOptions{})
 
 	require.NoError(t, err)
 	require.Equal(t, 1, result.InstructionFiles)
@@ -232,7 +239,7 @@ func TestSeedFromHostReportsSymlinksLeavingTheHome(t *testing.T) {
 	writeHostFile(t, outside, "shared.md", "# shared\n")
 	symlinkHostPath(t, filepath.Join(outside, "shared.md"), hostHome, ".claude/CLAUDE.md")
 
-	result, err := SeedFromHost(claudeCodeSeedFacts(), paths, hostHome)
+	result, err := SeedFromHost(claudeCodeSeedFacts(), paths, hostHome, SeedOptions{})
 
 	require.Error(t, err)
 	require.Contains(t, err.Error(), "skipped 1 symlink(s) that resolve outside your home: "+
@@ -250,7 +257,7 @@ func TestSeedFromHostRefusesAnInstructionFileWithASecret(t *testing.T) {
 	writeHostFile(t, hostHome, ".claude/skills/release/SKILL.md", "# release\n")
 	writeHostFile(t, hostHome, ".claude/skills/release/notes.md", "TOKEN=deadbeef1234\n")
 
-	result, err := SeedFromHost(claudeCodeSeedFacts(), paths, hostHome)
+	result, err := SeedFromHost(claudeCodeSeedFacts(), paths, hostHome, SeedOptions{})
 
 	require.Error(t, err)
 	require.Contains(t, err.Error(), "skipped 2 instruction file(s) that look like they hold a secret: "+
@@ -273,7 +280,7 @@ func TestSeedFromHostSkipsASkillWithNonMarkdownFilesWhole(t *testing.T) {
 	writeHostFile(t, hostHome, ".claude/skills/docs/SKILL.md", "# docs\n")
 	writeHostFile(t, hostHome, ".claude/skills/README.txt", "a stray file, not a skill\n")
 
-	result, err := SeedFromHost(claudeCodeSeedFacts(), paths, hostHome)
+	result, err := SeedFromHost(claudeCodeSeedFacts(), paths, hostHome, SeedOptions{})
 
 	require.Error(t, err)
 	require.Equal(t,
@@ -291,7 +298,7 @@ func TestSeedFromHostSkipsASkillWithAnUnreadableFileWhole(t *testing.T) {
 	writeHostFile(t, hostHome, ".claude/skills/big/SKILL.md", "# big\n")
 	writeHostFile(t, hostHome, ".claude/skills/big/reference.md", strings.Repeat("x", readback.MaxHashedBytes+1))
 
-	_, err := SeedFromHost(claudeCodeSeedFacts(), paths, hostHome)
+	_, err := SeedFromHost(claudeCodeSeedFacts(), paths, hostHome, SeedOptions{})
 
 	require.Error(t, err)
 	require.Contains(t, err.Error(), "skipped 1 host file(s) that could not be seeded: "+
@@ -310,7 +317,7 @@ func TestSeedFromHostAdmitsWholeSkillsUnderTheFileCap(t *testing.T) {
 	writeHostFile(t, hostHome, ".claude/skills/a/more.md", "# a, more\n")
 	writeHostFile(t, hostHome, ".claude/skills/b/SKILL.md", "# b\n")
 
-	result, err := SeedFromHost(claudeCodeSeedFacts(), paths, hostHome)
+	result, err := SeedFromHost(claudeCodeSeedFacts(), paths, hostHome, SeedOptions{})
 
 	assertOverCap(t, err, 2)
 	require.Equal(t, maxSeedInstructionFiles, result.InstructionFiles, "the cap admits a file exactly at it")
@@ -341,7 +348,7 @@ func TestSeedFromHostCapsTheInstructionBytes(t *testing.T) {
 	writeHostFile(t, hostHome, ".claude/skills/t/more.md", "x\n")
 	writeHostFile(t, hostHome, ".claude/skills/u.md", "xx\n")
 
-	_, err := SeedFromHost(claudeCodeSeedFacts(), paths, hostHome)
+	_, err := SeedFromHost(claudeCodeSeedFacts(), paths, hostHome, SeedOptions{})
 
 	assertOverCap(t, err, 2)
 	require.NoDirExists(t, filepath.Join(managedClaudeDir(paths), "skills/t"))

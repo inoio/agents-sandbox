@@ -7,6 +7,7 @@ import (
 
 	"github.com/stretchr/testify/require"
 
+	"github.com/inoio/agents-sandbox/internal/configpaths"
 	"github.com/inoio/agents-sandbox/internal/projectguard"
 )
 
@@ -154,4 +155,31 @@ func TestDeclaredSecretSpecsRefusesADeletedApprovedFile(t *testing.T) {
 	_, err := DeclaredSecretSpecs(dir, "KEY")
 
 	require.ErrorIs(t, err, projectguard.ErrNotApproved)
+}
+
+// TestDeclaredEnvVarsReturnsTheEffectiveHostScope pins that a declaration
+// resolves to its host list per env-var name, later scopes override earlier
+// ones, and no value is exposed.
+func TestDeclaredEnvVarsReturnsTheEffectiveHostScope(t *testing.T) {
+	generic := t.TempDir()
+	perSlug := t.TempDir()
+	require.NoError(t, os.WriteFile(
+		filepath.Join(generic, "env.secret.yaml"),
+		[]byte(
+			"KEY:\n  value: generic-value\n  hosts: [generic.example]\nKEEP:\n  value: keep\n  host: keep.example\n",
+		),
+		0o600,
+	))
+	require.NoError(t, os.WriteFile(filepath.Join(perSlug, "env.secret.yaml"),
+		[]byte("KEY:\n  value: slug-value\n  host: slug.example\n"), 0o600))
+
+	declared, err := DeclaredEnvVars([]configpaths.ConfigScope{
+		{Kind: configpaths.ScopeGenericUser, Dir: generic},
+		{Kind: configpaths.ScopePerSlugUser, Dir: perSlug},
+	})
+
+	require.NoError(t, err)
+	require.Equal(t, []string{"slug.example"}, declared["KEY"], "the later scope overrides")
+	require.Equal(t, []string{"keep.example"}, declared["KEEP"])
+	require.NotContains(t, declared, "generic-value")
 }

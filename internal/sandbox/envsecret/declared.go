@@ -53,6 +53,65 @@ func DeclaredSecretSpecs(dir, envVar string) ([]SecretSpec, error) {
 	return declared, nil
 }
 
+// DeclaredEnvVars returns every declared secret's host scope by env-var name,
+// merged across scopes in the loader's precedence order: every scope's legacy
+// entry merges before any scope's YAML entry, so a YAML declaration beats a
+// legacy one. It carries no value, so a caller deciding whether a reference is
+// declared can hold the result without a credential.
+func DeclaredEnvVars(scopes []configpaths.ConfigScope) (map[string][]string, error) {
+	legacy := make(map[string]SecretSpec)
+	for _, scope := range scopes {
+		legacySpecs, err := declaredLegacySpecs(scope.EnvSecretFile())
+		if err != nil {
+			return nil, err
+		}
+		legacy = MergeSecretSpecs(legacy, legacySpecs)
+	}
+	structured := make(map[string]SecretSpec)
+	for _, scope := range scopes {
+		yamlSpecs, err := declaredYAMLSpecs(scope.EnvSecretYAMLFile())
+		if err != nil {
+			return nil, err
+		}
+		structured = MergeSecretSpecs(structured, yamlSpecs)
+	}
+	merged := MergeSecretSpecs(legacy, structured)
+	declared := make(map[string][]string, len(merged))
+	for envVar, spec := range merged {
+		hosts := append([]string(nil), spec.Hosts...)
+		if spec.Host != "" {
+			hosts = append(hosts, spec.Host)
+		}
+		declared[envVar] = hosts
+	}
+	return declared, nil
+}
+
+// declaredLegacySpecs reads one scope's legacy secret file. An absent file
+// declares nothing; one that cannot be read is an error, so a caller refuses
+// rather than assume absence.
+func declaredLegacySpecs(path string) (map[string]SecretSpec, error) {
+	data, err := readOptionalSecretFile(path)
+	if err != nil || data == nil {
+		return nil, err
+	}
+	return parseLegacySpecs(data, func(string, string) {}), nil
+}
+
+// declaredYAMLSpecs reads one scope's structured secret file. A file that
+// exists but cannot be parsed is an error, as it is for the loader.
+func declaredYAMLSpecs(path string) (map[string]SecretSpec, error) {
+	data, err := readOptionalSecretFile(path)
+	if err != nil || data == nil {
+		return nil, err
+	}
+	specs, decodeErr := decodeSecretSpecYAML(data)
+	if decodeErr != nil {
+		return nil, fmt.Errorf("%s is not a valid secret file", path)
+	}
+	return specs, nil
+}
+
 // readOptionalSecretFile reads a secret file, returning nil for an absent one.
 func readOptionalSecretFile(path string) ([]byte, error) {
 	data, err := readSecretFileAt(path)

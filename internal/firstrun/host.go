@@ -7,6 +7,7 @@ import (
 	"hash"
 	"io/fs"
 	"path/filepath"
+	"slices"
 	"sort"
 
 	"github.com/inoio/agents-sandbox/internal/agent"
@@ -16,17 +17,20 @@ import (
 
 // HostFiles resolves the host config files the seed would read for a: it
 // enumerates the agent's provision rules against hostHome, keeps every selected
-// file the seed would copy, and returns the host-side path of each one, sorted,
-// together with a stable hash of their home-relative paths and contents. An
-// agent that declares no host setup (or no Provisioner capability), or a host
-// whose selected files are all unseedable, yields no files and an empty hash, so
-// the caller omits "learn from my host setup".
+// file whose name is in the merger's probe set, and returns the host-side path of
+// each one, sorted, together with a stable hash of their home-relative paths and
+// contents. An agent that declares no host setup (or no Provisioner capability),
+// or a host whose selected files are all outside the probe set, yields no files
+// and an empty hash, so the caller omits "learn from my host setup".
 //
 // The set matches SeedFromHost's own exclusions, so the offer names only files
-// the seed would actually read: a value store (the dotenv, or a login credential
-// store such as opencode's auth.json, so an OAuth refresh does not re-arm the
-// decision), a file no config format's extension matches, and a name the agent's
-// merge never reads are all left out. Each included file is read through
+// the seed would read: a value store (the dotenv, or a login credential store
+// such as opencode's auth.json, so an OAuth refresh does not re-arm the
+// decision), a file no config format's extension matches, and a name outside the
+// merger's ConfigFileNames are all left out. The probe set is wider than the
+// seed set: config.json is a merged-unit member the seed inspects but never
+// seeds, and a json5/yaml sibling is reported unsupported-file, so a change to
+// either re-arms the decision. Each included file is read through
 // readback.ReadCappedFile, so an over-cap file is skipped rather than loaded.
 //
 // The nested content trees (skills, commands, agents, prompts, extensions,
@@ -123,9 +127,13 @@ func selectHostPaths(rule agent.ProvisionRule, hostHome string) []string {
 }
 
 // seedableHostFile reports whether the seed (SeedFromHost) would read hostPath:
-// it is not a value store, its extension is a config format, and the agent's
-// merge reads its snippet name. SeedFromHost performs each of these skips, so
-// HostFiles must exclude the same files or the offer would name a no-op seed.
+// it is not a value store, its extension is a config format, and its name is in
+// the agent merger's probe set. The probe set is ConfigFileNames(), not the
+// snippet pattern: config.json is a merged-unit member the seed inspects, and
+// the json5/yaml siblings are outside the unit but still get a per-file report.
+// An agent whose profile declares no ConfigMerger falls back to the snippet
+// pattern, as MergesSnippetName does. SeedFromHost performs each of these skips,
+// so HostFiles must exclude the same files or the offer would name a no-op seed.
 func seedableHostFile(agentName, hostHome, hostPath string) bool {
 	if readback.SkipsInlineCredentials(hostPath) {
 		return false
@@ -133,7 +141,15 @@ func seedableHostFile(agentName, hostHome, hostPath string) bool {
 	if _, known := configdecode.FormatFor(hostRelativePath(hostHome, hostPath)); !known {
 		return false
 	}
-	return agent.MergesSnippetName(agentName, filepath.Base(hostPath))
+	profile, ok := agent.Lookup(agentName)
+	if !ok {
+		return true
+	}
+	merger, ok := agent.AsConfigMerger(profile)
+	if !ok {
+		return agent.MergesSnippetName(agentName, filepath.Base(hostPath))
+	}
+	return slices.Contains(merger.ConfigFileNames(), filepath.Base(hostPath))
 }
 
 // writeHashField feeds a length-prefixed field into h, so two different file

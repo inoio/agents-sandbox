@@ -135,6 +135,7 @@ func TestTransferRunsTierOnlyForAHarnessWithoutAPolicy(t *testing.T) {
 	require.Equal(t, []TransferRefusal{{
 		Reason:   ReasonUnsupportedPath,
 		Location: []string{"<key 2>"},
+		Path:     []string{"beta"},
 	}}, result.Refusals)
 	require.Equal(t, [][]string{{"<key 1>"}}, result.Approved)
 	require.Nil(t, result.Content)

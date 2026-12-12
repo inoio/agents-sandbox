@@ -323,7 +323,7 @@ func TestRunFirstRunMenuSeedsFromHostAndStartsLearning(t *testing.T) {
 
 	captured := captureSessionRun(t)
 	root, ui := setupRunMocks(
-		t, &msbtest.MockMsbClient{}, &msbtest.MockSandbox{}, cmdRun, "--agent", "codex",
+		t, &msbtest.MockMsbClient{}, &msbtest.MockSandbox{}, cmdRun, "--agent", "opencode2",
 	)
 
 	paths := configpaths.Get()
@@ -331,11 +331,11 @@ func TestRunFirstRunMenuSeedsFromHostAndStartsLearning(t *testing.T) {
 	if err != nil {
 		t.Fatalf("UserHomeDir: %v", err)
 	}
-	hostConfigDir := filepath.Join(hostHome, ".codex")
+	hostConfigDir := filepath.Join(hostHome, ".config", "opencode")
 	if err := os.MkdirAll(hostConfigDir, 0o755); err != nil {
 		t.Fatalf("create host config dir: %v", err)
 	}
-	testutil.WriteFile(t, hostConfigDir, "config.toml", "model = \"gpt-5\"\n")
+	testutil.WriteFile(t, hostConfigDir, "opencode.jsonc", `{"permission":{"bash":"allow"}}`)
 
 	slug := effectiveConfigSlugForTest(t, mustIdentity(t, "."))
 
@@ -348,7 +348,7 @@ func TestRunFirstRunMenuSeedsFromHostAndStartsLearning(t *testing.T) {
 		t.Fatalf("run: %v", err)
 	}
 
-	seeded := filepath.Join(paths.UserSlugConfigDir(slug), "codex", "config.toml")
+	seeded := filepath.Join(paths.UserSlugConfigDir(slug), "opencode2", "opencode.jsonc")
 	if _, err := os.Stat(seeded); err != nil {
 		t.Errorf("the host-seed choice must write the per-slug managed config %s: %v", seeded, err)
 	}

@@ -5,12 +5,15 @@ import (
 	"fmt"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 
 	"github.com/inoio/agents-sandbox/internal/agent"
 	"github.com/inoio/agents-sandbox/internal/atomicwrite"
 	"github.com/inoio/agents-sandbox/internal/configdecode"
 	"github.com/inoio/agents-sandbox/internal/configpaths"
+	"github.com/inoio/agents-sandbox/internal/keypattern"
+	"github.com/inoio/agents-sandbox/internal/learnpatterns"
 	"github.com/inoio/agents-sandbox/internal/sandbox/envsecret"
 	"github.com/inoio/agents-sandbox/internal/sandbox/readback"
 	"github.com/inoio/agents-sandbox/internal/sandbox/secretbinding"
@@ -21,34 +24,107 @@ import (
 // placeholders, not credentials, so it is ordinary configuration.
 const managedConfigMode = 0o644
 
-// SeedFromHost writes the host config into the per-slug user scope: each static
-// credential value becomes a placeholder in the copied config and its value goes
-// to env.secret.yaml; each login entry is dropped. It reads every value in
-// memory only, threading it straight to the secret writer; the raw value never
-// reaches the managed config. It returns the number of static secrets migrated.
+// The merged unit's names: config.json is parsed and inspected but never
+// seeded; opencode.json and opencode.jsonc are the seed set.
+const (
+	inspectUnitFileName = "config.json"
+	seedUnitJSONName    = "opencode.json"
+	seedUnitJSONCName   = "opencode.jsonc"
+)
+
+// DeclareOffer is the point-of-refusal offer to authorize paths the reviewed
+// policy left unreviewed. Paths are display-only: the declarable refusals'
+// rendered locations, e.g. ["mcp", "<key 1>"]. Use Pattern for the pattern to
+// append.
+type DeclareOffer struct {
+	Agent    string
+	HostPath string
+	Paths    [][]string
+	// decoded holds the decoded key paths, parallel to Paths. Paths can hold a
+	// "<key N>" that cannot match the document, so the appended pattern must
+	// come from here.
+	decoded [][]string
+}
+
+// Pattern returns the dot-joined key pattern the Paths entry at index would
+// append. ok is false for an out-of-range index, for an entry whose
+// normalization is not the identity for every decoded segment, and for one the
+// pattern compiler cannot spell. Each decoded segment must be non-empty, not
+// "*" or "**", and NormalizeKeyPath(segment) must return exactly that same
+// one-segment slice — no splitting on ".", "_", or "-", no camel-case split, no
+// case change. The user tier matches the normalized key path, so "srv.example"
+// and "srv-example" share one normalized pattern; an offer built from a lossy
+// normalization would authorize a raw spelling the user never named, and it
+// cannot know the user meant both. A wildcard segment would do the same to a
+// sibling, and a segment holding "@" or "/" cannot be written as a pattern at
+// all. The caller must not append such an entry.
+func (o DeclareOffer) Pattern(index int) (string, bool) {
+	if index < 0 || index >= len(o.decoded) {
+		return "", false
+	}
+	segments := o.decoded[index]
+	if len(segments) == 0 {
+		return "", false
+	}
+	for _, segment := range segments {
+		if segment == "" || segment == "*" || segment == "**" {
+			return "", false
+		}
+		normalized := keypattern.NormalizeKeyPath(segment)
+		if len(normalized) != 1 || normalized[0] != segment {
+			return "", false
+		}
+	}
+	pattern := strings.Join(segments, ".")
+	if _, err := keypattern.Compile(pattern); err != nil {
+		return "", false
+	}
+	return pattern, true
+}
+
+// SeedOptions carries the user-authorized path tier the seed walks with and the
+// point-of-refusal offer.
+type SeedOptions struct {
+	Patterns []keypattern.Pattern
+	// Declare runs the point-of-refusal offer. nil means non-interactive: it
+	// writes no pattern and does not re-walk. On acceptance, append
+	// offer.Pattern(i) for each accepted entry, not offer.Paths, so the
+	// re-walk matches the decoded paths.
+	Declare func(DeclareOffer) (raw []string, accepted bool)
+}
+
+// SeedFromHost writes the host config into the per-slug user scope through the
+// strict transfer: the host's merged config is one unit, every member is walked,
+// each classified credential becomes a placeholder in the copied file, its value
+// goes to env.secret.yaml, and a unit with one refused member installs nothing.
+// It reads every value in memory only, threading it straight to the secret
+// writer; the raw value never reaches the managed config.
 //
-// Reporting is split by kind. An expected skip is silent: a file that is not a
-// config format (provision rules select broadly, so a README or a script in the
-// tree is not a failure), a value store (the dotenv, or a login store), or a
-// config file holding no credential and no secret-shaped value — the last is
-// copied whole. A file that is credential-bearing but cannot be sanitized —
-// unreadable or over the read-back cap, a known format that does not decode, a
-// credential with no env-var name or no host, a value that survives
-// substitution, or a non-reference string under a secret-shaped key the
-// credential walk did not name — is left unseeded, never copied raw or truncated,
-// and named in the returned error while the readable files are still seeded. A
-// config file the agent's merge never reads — its name is not matched by the
-// agent's snippet pattern, so a managed copy would take no effect — is likewise
-// skipped and named.
+// The probe set is the merger's ConfigFileNames(); the unit is its intersection
+// with config.json, opencode.json, and opencode.jsonc; the seed set is the unit
+// minus config.json. config.json is parsed and inspected but never seeded, a
+// fixed group refuses the whole unit, and a benign one is reported through
+// InspectedOnly. A probe-set sibling outside the unit is reported
+// unsupported-file and does not refuse the unit.
+//
+// An expected skip is silent: a value store (the dotenv, or a login store), a
+// file no config format matches, and a config file the merger's probe set does
+// not contain. A refused unit, an unreadable or over-cap file, and an
+// unsupported-file sibling are named in the returned error while the rest of the
+// run continues. A harness with no reviewed policy writes no config and reports
+// TransferUnsupported: automatic config transfer is unavailable, and only a path
+// the user authorizes could transfer.
 //
 // It then plans the agent's instruction files from the host again and copies
 // them verbatim to the same relative path under the managed agent config dir,
 // which the config-dir mirror carries into the VM (see seedInstructions). An
 // instruction file with a secret-shaped line, a skill with a non-Markdown file,
 // a symlink leaving the home, and the files past the seed cap are skipped and
-// reported. A nil error therefore means every candidate was seeded or silently
-// skipped.
-func SeedFromHost(f Facts, paths configpaths.ConfigPaths, hostHome string) (SeedResult, error) {
+// reported. A nil error therefore means every candidate was seeded, inspected,
+// or silently skipped.
+func SeedFromHost(
+	f Facts, paths configpaths.ConfigPaths, hostHome string, opts SeedOptions,
+) (SeedResult, error) {
 	if f.Slug == "" {
 		return SeedResult{}, errors.New("firstrun: seed needs a repo slug for the per-slug scope")
 	}
@@ -71,48 +147,118 @@ func SeedFromHost(f Facts, paths configpaths.ConfigPaths, hostHome string) (Seed
 	}
 	defer release()
 
-	candidates, unmergeable := seedCandidates(f, hostHome)
+	policy, hasPolicy := readback.PolicyFor(f.Agent)
+	candidates := classifyHostFiles(f, profile, hostHome, hasPolicy)
+	declaredEnvVars, err := declaredSeedEnvVars(paths, f.Slug)
+	if err != nil {
+		//nolint:exhaustruct_v5 // only the per-run harness report is known
+		return SeedResult{TransferUnsupported: !hasPolicy},
+			fmt.Errorf("firstrun: read the declared secret scopes: %w", err)
+	}
 	run := seedRun{
-		agentName: f.Agent,
-		paths:     paths,
-		slug:      f.Slug,
-		scopeDir:  scopeDir,
-		targetDir: targetDir,
-		// The conflicts are computed from the prepared files below.
-		conflicted: nil,
+		agentName:       f.Agent,
+		policy:          policy,
+		paths:           paths,
+		slug:            f.Slug,
+		scopeDir:        scopeDir,
+		targetDir:       targetDir,
+		patterns:        opts.Patterns,
+		declare:         opts.Declare,
+		declaredEnvVars: declaredEnvVars,
+		allCredentials:  hostCredentialSet(candidates.unit()),
+		conflicted:      nil,
 	}
+
 	var unseedable []string
-	var prepared []preparedFile
-	for _, candidate := range candidates {
-		file, err := run.prepareHostFile(candidate)
-		if err != nil {
-			unseedable = append(unseedable, candidate.hostPath)
-			continue
-		}
-		prepared = append(prepared, file)
-	}
-	run.conflicted = conflictedSeedEnvVars(prepared)
-	admitted, unbound := run.admit(prepared)
+	prepared, inspectedOnly, refusals, diagnostics, refusedUnit := run.applyUnit(candidates, opts.Declare, &unseedable)
 	migrated := 0
-	for _, file := range admitted {
-		if seeded, err := run.installHostFile(file); err != nil {
-			unseedable = append(unseedable, file.hostPath)
-		} else {
-			migrated += seeded
-		}
+	var unbound []string
+	if !refusedUnit {
+		admitted, admissionRefusals := run.admit(prepared)
+		unbound = append(unbound, admissionRefusals...)
+		migrated = run.installAdmitted(admitted, &unseedable, &diagnostics)
 	}
+
 	instructions := seedInstructions(profile, hostHome, targetDir)
 	skips := seedSkips{
+		refused:                 refusals,
 		unseedable:              append(unseedable, instructions.unseedable...),
+		unsupported:             candidates.unsupported,
 		unbound:                 unbound,
-		unmergeable:             unmergeable,
+		unmergeable:             candidates.unmergeable,
 		secretShapedInstruction: instructions.secretShaped,
 		scriptedSkills:          instructions.scriptedSkills,
 		escapingLinks:           instructions.escapingLinks,
 		overCapInstructions:     instructions.overCap,
 	}
-	result := SeedResult{Secrets: migrated, InstructionFiles: instructions.copied, InstructionDir: targetDir}
+	result := SeedResult{
+		Secrets:             migrated,
+		InstructionFiles:    instructions.copied,
+		InstructionDir:      targetDir,
+		TransferUnsupported: !hasPolicy,
+		InspectedOnly:       inspectedOnly,
+		Diagnostics:         diagnostics,
+	}
 	return result, skips.err()
+}
+
+// applyUnit prepares every unit member, runs the point-of-refusal offer when one
+// is declarable, and returns the final refusals, the inspect-only members, the
+// offer diagnostics, and whether the unit is refused.
+func (run *seedRun) applyUnit(
+	candidates seedCandidateSet,
+	declare func(DeclareOffer) ([]string, bool),
+	unseedable *[]string,
+) ([]preparedFile, []string, []string, []string, bool) {
+	prepared, refused := run.prepareUnit(candidates, unseedable)
+	run.conflicted = conflictedSeedEnvVars(prepared)
+	inspectedOnly := run.inspectedOnly(candidates, prepared)
+	var diagnostics []string
+
+	// A unit whose seed-set member refused every path as unsupported-path may
+	// be offered for user authorization at the point of refusal.
+	if offerIndex := declarableIndex(prepared); offerIndex >= 0 && declare != nil {
+		offer := buildDeclareOffer(run.agentName, prepared[offerIndex])
+		var offerDiagnostics []string
+		prepared[offerIndex], offerDiagnostics = run.applyDeclareOffer(offer, prepared[offerIndex])
+		diagnostics = append(diagnostics, offerDiagnostics...)
+	}
+
+	refusals := run.unitRefusals(candidates, prepared)
+	if !refused {
+		refused = len(refusals) > 0
+	}
+	return prepared, inspectedOnly, refusals, diagnostics, refused
+}
+
+// installAdmitted writes every admitted member and returns the migrated secret
+// count, recording a write failure and each approved location.
+func (run seedRun) installAdmitted(
+	admitted []admittedFile, unseedable *[]string, diagnostics *[]string,
+) int {
+	migrated := 0
+	for _, file := range admitted {
+		seeded, err := run.installHostFile(file)
+		if err != nil {
+			*unseedable = append(*unseedable, file.hostPath)
+			continue
+		}
+		migrated += seeded
+		if approved := readback.RenderApproved(file.path, file.result.Approved); approved != "" {
+			*diagnostics = append(*diagnostics, approved)
+		}
+	}
+	return migrated
+}
+
+// declaredSeedEnvVars reads the secret declarations a reference may name from
+// the generic-user and per-slug-user scopes. The project layer is not an
+// authority for a reference declaration, matching the user-authorized path tier.
+func declaredSeedEnvVars(paths configpaths.ConfigPaths, slug string) (map[string][]string, error) {
+	return envsecret.DeclaredEnvVars([]configpaths.ConfigScope{
+		{Kind: configpaths.ScopeGenericUser, Dir: paths.UserConfigDir()},
+		{Kind: configpaths.ScopePerSlugUser, Dir: paths.UserSlugConfigDir(slug)},
+	})
 }
 
 // acquireSeedLock takes the per-slug lock the learn applier takes too, so the
@@ -121,17 +267,42 @@ func SeedFromHost(f Facts, paths configpaths.ConfigPaths, hostHome string) (Seed
 var acquireSeedLock = state.AcquireSlugLock
 
 // seedCandidate is one host config file the seed tries to copy: its host path
-// and its home-relative path the classifier reads.
+// and its home-relative path the transfer reads.
 type seedCandidate struct {
 	hostPath string
 	path     string
 }
 
-// seedCandidates returns the host config files the seed tries to copy, and the
-// config files it skips because the agent's merge never reads their name.
-func seedCandidates(f Facts, hostHome string) ([]seedCandidate, []string) {
-	var candidates []seedCandidate
-	var unmergeable []string
+// seedCandidateSet classifies the host config files the seed found.
+type seedCandidateSet struct {
+	// seed are the seed-set members: opencode.json and opencode.jsonc.
+	seed []seedCandidate
+	// inspect are the inspect-only members: config.json.
+	inspect []seedCandidate
+	// unsupported are probe-set files outside the unit (json5/yaml/yml).
+	unsupported []string
+	// unmergeable are known-format config files the merger's probe set does not
+	// contain, so a managed copy would take no effect.
+	unmergeable []string
+}
+
+// unit returns every merged-unit member, seed set and inspect-only alike.
+func (c seedCandidateSet) unit() []seedCandidate {
+	return append(append([]seedCandidate(nil), c.seed...), c.inspect...)
+}
+
+// classifyHostFiles splits the host files into the merged unit, its inspect-only
+// member, probe-set siblings outside the unit, and files the merger never reads.
+// A harness with no reviewed policy has no unit to transfer: its config files are
+// left for the per-run unsupported-harness report, not named one by one.
+func classifyHostFiles(
+	f Facts, profile agent.Agent, hostHome string, hasPolicy bool,
+) seedCandidateSet {
+	if !hasPolicy {
+		return seedCandidateSet{nil, nil, nil, nil}
+	}
+	merger, hasMerger := agent.AsConfigMerger(profile)
+	var classified seedCandidateSet
 	for _, hostPath := range f.HostFiles {
 		if readback.SkipsInlineCredentials(hostPath) {
 			// The dotenv and the login stores are value stores: they are never
@@ -143,15 +314,315 @@ func seedCandidates(f Facts, hostHome string) ([]seedCandidate, []string) {
 			// Not a config format: an expected skip, not a failure.
 			continue
 		}
-		if !agent.MergesSnippetName(f.Agent, filepath.Base(hostPath)) {
-			// The agent's merge never reads this snippet name, so a managed copy
-			// of it would take no effect; skip and report it.
-			unmergeable = append(unmergeable, hostPath)
+		base := filepath.Base(hostPath)
+		if hasMerger && !slices.Contains(merger.ConfigFileNames(), base) {
+			classified.unmergeable = append(classified.unmergeable, hostPath)
 			continue
 		}
-		candidates = append(candidates, seedCandidate{hostPath: hostPath, path: path})
+		candidate := seedCandidate{hostPath: hostPath, path: path}
+		switch base {
+		case inspectUnitFileName:
+			classified.inspect = append(classified.inspect, candidate)
+		case seedUnitJSONName, seedUnitJSONCName:
+			classified.seed = append(classified.seed, candidate)
+		default:
+			classified.unsupported = append(classified.unsupported, hostPath)
+		}
 	}
-	return candidates, unmergeable
+	return classified
+}
+
+// prepareUnit reads and walks every unit member once. A member the seed cannot
+// read is left unseedable and refuses the whole unit, because its content cannot
+// be shown to be transferable.
+func (run seedRun) prepareUnit(
+	candidates seedCandidateSet, unseedable *[]string,
+) ([]preparedFile, bool) {
+	var prepared []preparedFile
+	refused := false
+	prepare := func(candidate seedCandidate, inspect bool) {
+		file, err := run.prepareHostFile(candidate, inspect, run.patterns)
+		if err != nil {
+			*unseedable = append(*unseedable, candidate.hostPath)
+			refused = true
+			return
+		}
+		prepared = append(prepared, file)
+	}
+	for _, candidate := range candidates.seed {
+		prepare(candidate, false)
+	}
+	for _, candidate := range candidates.inspect {
+		prepare(candidate, true)
+	}
+	return prepared, refused
+}
+
+// prepareHostFile reads one host config file under the read-back cap and walks
+// it through the strict transfer. It writes nothing.
+func (run seedRun) prepareHostFile(
+	candidate seedCandidate, inspect bool, patterns []keypattern.Pattern,
+) (preparedFile, error) {
+	content, ok := readback.ReadCappedFile(candidate.hostPath, readback.MaxHashedBytes)
+	if !ok {
+		return preparedFile{}, fmt.Errorf("unreadable or over the %d-byte cap", readback.MaxHashedBytes)
+	}
+	result := readback.Transfer(readback.TransferRequest{
+		Path:              candidate.path,
+		Content:           content,
+		Agent:             run.agentName,
+		Direction:         readback.TransferSeed,
+		UserPatterns:      patterns,
+		DeclaredEnvVars:   run.declaredEnvVars,
+		AllCredentials:    run.allCredentials,
+		InspectUnitMember: inspect,
+	})
+	return preparedFile{seedCandidate: candidate, result: result}, nil
+}
+
+// inspectedOnly returns the inspect-only members that were parsed without a
+// blocking refusal: they are reported as inspected but not seeded.
+func (run seedRun) inspectedOnly(
+	candidates seedCandidateSet, prepared []preparedFile,
+) []string {
+	var inspected []string
+	for _, candidate := range candidates.inspect {
+		for _, file := range prepared {
+			if file.hostPath != candidate.hostPath {
+				continue
+			}
+			if len(blockingRefusals(file.result.Refusals)) == 0 {
+				inspected = append(inspected, candidate.hostPath)
+			}
+		}
+	}
+	return inspected
+}
+
+// unitRefusals returns the rendered refusal for every unit member that refuses.
+// An inspect-only member's unsupported-path refusals are benign: only a fixed
+// group, a syntax failure, or another blocking reason refuses the unit.
+func (run seedRun) unitRefusals(
+	candidates seedCandidateSet, prepared []preparedFile,
+) []string {
+	refusals := run.splitSpellingRefusal(candidates, prepared)
+	for _, file := range prepared {
+		blocking := file.result.Refusals
+		if file.isInspectMember() {
+			blocking = blockingRefusals(blocking)
+		}
+		if len(blocking) == 0 {
+			continue
+		}
+		refusals = append(refusals, readback.Render(
+			file.path, readback.TransferSeed, blocking, run.revision()))
+	}
+	return refusals
+}
+
+// blockingRefusals drops the unsupported-path refusals an inspect-only member
+// may hold without refusing the unit.
+func blockingRefusals(refusals []readback.TransferRefusal) []readback.TransferRefusal {
+	var blocking []readback.TransferRefusal
+	for _, refusal := range refusals {
+		if refusal.Reason != readback.ReasonUnsupportedPath {
+			blocking = append(blocking, refusal)
+		}
+	}
+	return blocking
+}
+
+// splitSpellingRefusal reports the v1 and v2 spellings of one pair split across
+// unit members as an ambiguous-document refusal. One spelling of a pair in one
+// document is already caught by the walk; this is the cross-file case.
+func (run seedRun) splitSpellingRefusal(
+	candidates seedCandidateSet, prepared []preparedFile,
+) []string {
+	if run.policy == nil || len(candidates.unit()) < 2 {
+		return nil
+	}
+	owner := map[string]string{}
+	for _, file := range prepared {
+		if file.result.Original == nil {
+			continue
+		}
+		for _, pair := range run.policy.SpellingPairs() {
+			for _, spelling := range pair {
+				if documentHasSpelling(file.result.Original, spelling) {
+					owner[spelling] = file.path
+				}
+			}
+		}
+	}
+	for _, pair := range run.policy.SpellingPairs() {
+		first, hasFirst := owner[pair[0]]
+		second, hasSecond := owner[pair[1]]
+		if !hasFirst || !hasSecond {
+			continue
+		}
+		file := second
+		if file == "" {
+			file = first
+		}
+		return []string{readback.Render(file, readback.TransferSeed,
+			[]readback.TransferRefusal{
+				{Reason: readback.ReasonAmbiguousDocument, Location: nil, Path: nil},
+			}, run.revision())}
+	}
+	return nil
+}
+
+// documentHasSpelling reports whether document holds a member at the dotted
+// spelling path, e.g. permission or compaction.reserved.
+func documentHasSpelling(document *configdecode.TransferDocument, spelling string) bool {
+	node := document.Root
+	for segment := range strings.SplitSeq(spelling, ".") {
+		if node == nil || node.Kind != configdecode.TransferObject {
+			return false
+		}
+		node = transferObjectMember(node, segment)
+	}
+	return node != nil
+}
+
+// transferObjectMember returns an object's member value, or nil.
+func transferObjectMember(node *configdecode.TransferValue, key string) *configdecode.TransferValue {
+	if node == nil || node.Kind != configdecode.TransferObject {
+		return nil
+	}
+	for _, member := range node.Members {
+		if member.Key == key {
+			return member.Value
+		}
+	}
+	return nil
+}
+
+// declarableIndex returns the one seed-set member whose refusals are all
+// unsupported-path, or -1 when none or more than one is declarable.
+func declarableIndex(prepared []preparedFile) int {
+	index := -1
+	for position, file := range prepared {
+		if file.isInspectMember() || len(file.result.Refusals) == 0 {
+			continue
+		}
+		if !allUnsupportedPath(file.result.Refusals) {
+			continue
+		}
+		if index >= 0 {
+			return -1
+		}
+		index = position
+	}
+	return index
+}
+
+func allUnsupportedPath(refusals []readback.TransferRefusal) bool {
+	return slices.ContainsFunc(refusals, func(refusal readback.TransferRefusal) bool {
+		return refusal.Reason == readback.ReasonUnsupportedPath
+	}) && !slices.ContainsFunc(refusals, func(refusal readback.TransferRefusal) bool {
+		return refusal.Reason != readback.ReasonUnsupportedPath
+	})
+}
+
+// buildDeclareOffer turns a declarable member's refusals into the display paths
+// and decoded key paths the offer needs.
+func buildDeclareOffer(agentName string, file preparedFile) DeclareOffer {
+	offer := DeclareOffer{
+		Agent:    agentName,
+		HostPath: file.hostPath,
+		Paths:    make([][]string, 0, len(file.result.Refusals)),
+		decoded:  make([][]string, 0, len(file.result.Refusals)),
+	}
+	for _, refusal := range file.result.Refusals {
+		offer.Paths = append(offer.Paths, append([]string(nil), refusal.Location...))
+		offer.decoded = append(offer.decoded, append([]string(nil), refusal.Path...))
+	}
+	return offer
+}
+
+// applyDeclareOffer runs the offer, appends every accepted and representable
+// pattern to the per-slug user scope, and re-prepares the member once with the
+// appended patterns. It returns the member re-prepared with the original
+// patterns when nothing is accepted or the append is refused, so the path stays
+// refused rather than the run installing unreviewed content.
+func (run seedRun) applyDeclareOffer(
+	offer DeclareOffer, file preparedFile,
+) (preparedFile, []string) {
+	raw, accepted := run.declare(offer)
+	if !accepted {
+		return file, nil
+	}
+	var appended []string
+	var diagnostics []string
+	for _, selection := range raw {
+		index, err := strconv.Atoi(selection)
+		if err != nil || index < 0 || index >= len(offer.Paths) {
+			diagnostics = append(diagnostics, fmt.Sprintf(
+				"%s: ignored a path selection that is not in the offer", offer.HostPath))
+			continue
+		}
+		pattern, ok := offer.Pattern(index)
+		if !ok {
+			diagnostics = append(diagnostics, fmt.Sprintf(
+				"%s: cannot authorize %s because its path is not a stable, unambiguous name",
+				offer.HostPath, strings.Join(offer.Paths[index], ".")))
+			continue
+		}
+		appended = append(appended, pattern)
+	}
+	if len(appended) == 0 {
+		return file, diagnostics
+	}
+	if err := learnpatterns.Append(run.paths, run.slug, run.agentName, appended); err != nil {
+		diagnostics = append(diagnostics, fmt.Sprintf(
+			"%s: could not record the declared path pattern", offer.HostPath))
+		return file, diagnostics
+	}
+	patterns := append([]keypattern.Pattern(nil), run.patterns...)
+	for _, raw := range appended {
+		compiled, err := keypattern.Compile(raw)
+		// Append compiled every raw pattern before writing, so a compile failure
+		// here cannot happen; skipping it would only leave the path refused.
+		if err == nil {
+			patterns = append(patterns, compiled)
+		}
+	}
+	reprepared, err := run.prepareHostFile(file.seedCandidate, false, patterns)
+	if err != nil {
+		return file, diagnostics
+	}
+	return reprepared, diagnostics
+}
+
+// revision returns the reviewed policy revision, or "" without a policy.
+func (run seedRun) revision() string {
+	if run.policy == nil {
+		return ""
+	}
+	return run.policy.Revision()
+}
+
+// hostCredentialSet returns every static credential the host files carry, so a
+// member key equal to one classified in another file is refused. Values stay in
+// memory and are never written here.
+func hostCredentialSet(candidates []seedCandidate) []readback.Credential {
+	var credentials []readback.Credential
+	seen := map[string]struct{}{}
+	for _, candidate := range candidates {
+		content, ok := readback.ReadCappedFile(candidate.hostPath, readback.MaxHashedBytes)
+		if !ok {
+			continue
+		}
+		for _, credential := range readback.InlineCredentialsIn(candidate.path, content) {
+			if _, duplicate := seen[credential.Value]; duplicate {
+				continue
+			}
+			seen[credential.Value] = struct{}{}
+			credentials = append(credentials, credential)
+		}
+	}
+	return credentials
 }
 
 // conflictedSeedEnvVars returns the env-var names two prepared files'
@@ -161,7 +632,7 @@ func seedCandidates(f Facts, hostHome string) ([]seedCandidate, []string) {
 func conflictedSeedEnvVars(prepared []preparedFile) map[string]bool {
 	claims := map[string][]envsecret.SecretSpec{}
 	for _, file := range prepared {
-		for _, credential := range file.credentials {
+		for _, credential := range file.result.Credentials {
 			claims[credential.EnvVar] = append(claims[credential.EnvVar], seedSecretSpec(credential))
 		}
 	}
@@ -175,28 +646,41 @@ func conflictedSeedEnvVars(prepared []preparedFile) map[string]bool {
 }
 
 // seedRun is what seeding one host file needs from the whole seed: where it
-// writes, and the bindings the other candidates and the user's state impose.
+// writes, the tier it walks with, and the bindings the other candidates and the
+// user's state impose.
 type seedRun struct {
-	agentName  string
-	paths      configpaths.ConfigPaths
-	slug       string
-	scopeDir   string
-	targetDir  string
-	conflicted map[string]bool
+	agentName       string
+	policy          readback.TransferPolicy
+	paths           configpaths.ConfigPaths
+	slug            string
+	scopeDir        string
+	targetDir       string
+	patterns        []keypattern.Pattern
+	declare         func(DeclareOffer) ([]string, bool)
+	declaredEnvVars map[string][]string
+	allCredentials  []readback.Credential
+	conflicted      map[string]bool
 }
 
 // SeedResult is what SeedFromHost wrote: the number of static secrets it
-// migrated to env.secret.yaml, and the number of instruction files it copied
-// into InstructionDir, the per-slug managed agent config dir.
+// migrated to env.secret.yaml, the number of instruction files it copied into
+// InstructionDir, the inspect-only unit members it parsed but did not seed, the
+// successful-transfer diagnostics (including the user-approved provenance
+// marker), and whether automatic transfer was unavailable for the harness.
 type SeedResult struct {
-	Secrets          int
-	InstructionFiles int
-	InstructionDir   string
+	Secrets             int
+	InstructionFiles    int
+	InstructionDir      string
+	TransferUnsupported bool
+	InspectedOnly       []string
+	Diagnostics         []string
 }
 
 // seedSkips are the host files the seed left uncopied, by reason.
 type seedSkips struct {
+	refused                 []string
 	unseedable              []string
+	unsupported             []string
 	unbound                 []string
 	unmergeable             []string
 	secretShapedInstruction []string
@@ -205,20 +689,23 @@ type seedSkips struct {
 	overCapInstructions     int
 }
 
-// err names what the seed left uncopied: the host files it could not sanitize,
-// read, or write, the config files the agent's merge would never read, the
-// instruction files that look like they hold a secret, the skills with
-// non-Markdown files, the symlinks leaving the home, and the number of
-// instruction files past the seed cap. It is the one reporting point, so the
-// caller's warning covers every reason; nil when nothing was skipped.
+// err names what the seed left uncopied: the refused unit's rendered refusal,
+// the host files it could not read or write, the probe-set siblings outside the
+// unit, the config files the agent's merger would never read, the files whose
+// secret could not be bound, the instruction files that look like they hold a
+// secret, the skills with non-Markdown files, the symlinks leaving the home, and
+// the number of instruction files past the seed cap. It is the one reporting
+// point, so the caller's warning covers every reason; nil when nothing was
+// skipped.
 func (s seedSkips) err() error {
-	var clauses []string
+	clauses := append([]string(nil), s.refused...)
 	addList := func(format string, paths []string) {
 		if len(paths) > 0 {
 			clauses = append(clauses, fmt.Sprintf(format, len(paths), truncatedList(paths)))
 		}
 	}
 	addList("skipped %d host file(s) that could not be seeded: %s", s.unseedable)
+	addList("skipped %d host config file(s) outside the transfer file set: %s", s.unsupported)
 	addList("skipped %d host config file(s) whose secret could not be bound: %s", s.unbound)
 	addList("skipped %d host config file(s) the agent merges no snippet for: %s", s.unmergeable)
 	addList("skipped %d instruction file(s) that look like they hold a secret: %s", s.secretShapedInstruction)
@@ -253,13 +740,19 @@ func truncatedList(paths []string) string {
 		strings.Join(paths[:maxListedSkips], ", "), len(paths)-maxListedSkips)
 }
 
-// preparedFile is a host config file the seed can sanitize: its credentials,
-// held in memory only, and the placeholdered content of its managed copy.
+// preparedFile is a host config file the seed walked: the transfer result holds
+// the placeholdered content, the credentials it recorded, its refusals, and the
+// user-approved locations.
 type preparedFile struct {
 	seedCandidate
 
-	credentials   []readback.Credential
-	placeholdered string
+	result readback.TransferResult
+}
+
+// isInspectMember reports whether the file is the merged unit's inspect-only
+// member.
+func (p preparedFile) isInspectMember() bool {
+	return filepath.Base(p.hostPath) == inspectUnitFileName
 }
 
 // admittedFile is a prepared file whose bindings all hold, with the secrets the
@@ -270,38 +763,19 @@ type admittedFile struct {
 	newBindings []readback.Credential
 }
 
-// prepareHostFile reads one host config file under the read-back cap,
-// classifies it, and substitutes every classified value, refusing — with an
-// error — a file it cannot sanitize, so a raw value never reaches the managed
-// scope. It writes nothing.
-func (run seedRun) prepareHostFile(candidate seedCandidate) (preparedFile, error) {
-	content, ok := readback.ReadCappedFile(candidate.hostPath, readback.MaxHashedBytes)
-	if !ok {
-		return preparedFile{}, fmt.Errorf("unreadable or over the %d-byte cap", readback.MaxHashedBytes)
-	}
-	// gomutants:disable-next-line BRANCH_IF reason="a known-format decode failure is refused identically downstream: SanitizeConfig retains the value and leaves the file unseeded either way"
-	if _, _, err := readback.ClassifyConfigContent(candidate.path, content, run.agentName); err != nil {
-		return preparedFile{}, err
-	}
-	// The classification carries no value, so re-read the credentials to
-	// substitute them in memory.
-	credentials := readback.InlineCredentialsIn(candidate.path, content)
-	placeholdered, ok := placeholderStaticValues(
-		candidate.path, content, credentials, nativeEnvIndirectionKey(run.agentName))
-	if !ok {
-		return preparedFile{}, errors.New("a credential could not be replaced by a placeholder")
-	}
-	return preparedFile{seedCandidate: candidate, credentials: credentials, placeholdered: placeholdered}, nil
-}
-
-// admit decides every prepared file's bindings before the seed writes
-// anything, and returns the files it may install and the refused ones with
-// their reason.
+// admit decides every prepared file's bindings before the seed writes anything,
+// and returns the files it may install and the refused ones with their reason.
+// It decides every dependency the transfer names, not only the introduced
+// credentials, so a pre-existing reference needs its declaration like an
+// introduced one.
 func (run seedRun) admit(prepared []preparedFile) ([]admittedFile, []string) {
 	var admitted []admittedFile
 	var refused []string
 	for _, file := range prepared {
-		newBindings, err := run.bindings(file.credentials)
+		if file.isInspectMember() {
+			continue
+		}
+		newBindings, err := run.bindings(file.result)
 		if err != nil {
 			refused = append(refused, file.hostPath+" ("+err.Error()+")")
 			continue
@@ -324,30 +798,15 @@ func (run seedRun) installHostFile(file admittedFile) (int, error) {
 		return 0, err
 	}
 	if err := atomicwrite.WriteFileMode(
-		run.managedCopy(file.seedCandidate), []byte(file.placeholdered), managedConfigMode,
+		run.managedCopy(file.seedCandidate), file.result.Content, managedConfigMode,
 	); err != nil {
 		return 0, fmt.Errorf("write managed config %s: %w", file.path, err)
 	}
-	return len(file.credentials), nil
-}
-
-// nativeEnvIndirectionKey returns the config key the agent's harness reads an
-// environment variable's name from, for a harness that does not expand ${VAR} in
-// its config (kimi's api_key_env, codex's env_key), or "" for one that passes a
-// config value through verbatim. The seed writes the same reference form the
-// after-run write-back does.
-func nativeEnvIndirectionKey(agentName string) string {
-	// An unknown agent looks up as nil, which declares no indirection either.
-	profile, _ := agent.Lookup(agentName)
-	describer, ok := agent.AsEnvIndirectionDescriber(profile)
-	if !ok {
-		return ""
-	}
-	return describer.EnvIndirectionKey()
+	return len(file.result.Credentials), nil
 }
 
 // hostRelativePath returns hostPath's path relative to hostHome, or its base
-// name when it is not under hostHome. The classifier reads a home-relative path
+// name when it is not under hostHome. The transfer reads a home-relative path
 // so a login store is recognized by its trailing elements.
 func hostRelativePath(hostHome, hostPath string) string {
 	rel, err := filepath.Rel(hostHome, hostPath)
@@ -361,10 +820,14 @@ func hostRelativePath(hostHome, hostPath string) string {
 // another host file claims differently, one a user scope declares differently,
 // or one whose new secret would activate an older agent config's reference
 // refuses the file; one a user scope already declares as the same binding is
-// reused, not rewritten. Its errors name a binding and a path, never a value.
-func (run seedRun) bindings(credentials []readback.Credential) ([]readback.Credential, error) {
+// reused, not rewritten. Every dependency the transfer names must be satisfied
+// by a new binding or an existing declaration. Its errors name a binding and a
+// path, never a value.
+func (run seedRun) bindings(result readback.TransferResult) ([]readback.Credential, error) {
 	var newBindings []readback.Credential
-	for _, credential := range credentials {
+	introduced := map[string]bool{}
+	for _, credential := range result.Credentials {
+		introduced[credential.EnvVar] = true
 		if run.conflicted[credential.EnvVar] {
 			return nil, fmt.Errorf("%s is claimed with a different value or host scope by another host config",
 				credential.EnvVar)
@@ -385,6 +848,14 @@ func (run seedRun) bindings(credentials []readback.Credential) ([]readback.Crede
 		case secretbinding.Write:
 			newBindings = append(newBindings, credential)
 		case secretbinding.Reuse:
+		}
+	}
+	for _, dependency := range result.Dependencies {
+		if introduced[dependency] {
+			continue
+		}
+		if _, declared := run.declaredEnvVars[dependency]; !declared {
+			return nil, fmt.Errorf("%s is referenced but not declared in a user config scope", dependency)
 		}
 	}
 	return newBindings, nil
@@ -410,34 +881,4 @@ func writeSeedSecrets(dir string, credentials []readback.Credential) error {
 		}
 	}
 	return nil
-}
-
-// placeholderStaticValues replaces every static credential value in content with
-// its ${ENVVAR} placeholder through the shared readback sanitizer, with the
-// host-seed guard on: a non-reference string under a secret-shaped key the walk
-// did not name (e.g. an MCP Authorization header, or an options.accessToken)
-// refuses the file rather than let a raw value through. ok is false when a
-// credential cannot be migrated — it has no value, or no host to scope it; an
-// absent env-var name is refused identically by the sanitizer downstream — or
-// when the sanitizer refuses the content, so the caller leaves the file unseeded
-// rather than copy a raw value or an orphan placeholder.
-func placeholderStaticValues(
-	path string,
-	content []byte,
-	credentials []readback.Credential,
-	indirectionKey string,
-) (string, bool) {
-	for _, credential := range credentials {
-		if credential.Value == "" || len(credential.Hosts) == 0 {
-			return "", false
-		}
-	}
-	return readback.SanitizeConfig(content, readback.SanitizeParams{
-		Path:                       path,
-		Credentials:                credentials,
-		AllCredentials:             credentials,
-		AllowedEnvVars:             nil,
-		IndirectionKey:             indirectionKey,
-		RefuseUndeclaredSecretKeys: true,
-	})
 }

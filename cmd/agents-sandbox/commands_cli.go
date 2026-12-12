@@ -7,6 +7,7 @@ import (
 	"io"
 	"os"
 	"os/signal"
+	"strconv"
 	"strings"
 	"sync"
 	"syscall"
@@ -19,6 +20,7 @@ import (
 	"github.com/inoio/agents-sandbox/internal/configpaths"
 	"github.com/inoio/agents-sandbox/internal/firstrun"
 	"github.com/inoio/agents-sandbox/internal/git"
+	"github.com/inoio/agents-sandbox/internal/learnpatterns"
 	"github.com/inoio/agents-sandbox/internal/maintenance"
 	"github.com/inoio/agents-sandbox/internal/runoptions"
 	"github.com/inoio/agents-sandbox/internal/sandbox/docker"
@@ -84,10 +86,30 @@ var firstRunMenu = func(ui termio.UI, opts *options.RunOptions, slug, agentName 
 		return nil
 	}
 	if outcome.Choice == firstrun.ChoiceLearnFromHost {
-		seeded, err := firstrun.SeedFromHost(facts, paths, hostHome)
+		tier := learnpatterns.Load(paths, slug, agentName)
+		for _, diagnostic := range tier.Diagnostics {
+			ui.Warnf("first-run setup: ignored learn.safe-key-patterns entry in the %s scope: %s (%s)",
+				diagnostic.Scope, diagnostic.Entry, diagnostic.Reason)
+		}
+		seeded, err := firstrun.SeedFromHost(facts, paths, hostHome, firstrun.SeedOptions{
+			Patterns: tier.Patterns,
+			Declare:  hostSeedDeclare(ui),
+		})
 		if err != nil {
 			ui.Warnf("first-run setup: seeding from your host config was incomplete: %v", err)
-		} else if seeded.Secrets > 0 {
+		}
+		if seeded.TransferUnsupported {
+			ui.Infof("first-run setup: automatic config transfer is not available for %s; "+
+				"only paths you authorize yourself can transfer", agentName)
+		}
+		for _, inspected := range seeded.InspectedOnly {
+			ui.Infof("first-run setup: inspected %s but did not copy it; "+
+				"the harness merges it, and it is not seeded", inspected)
+		}
+		for _, diagnostic := range seeded.Diagnostics {
+			ui.Infof("first-run setup: %s", diagnostic)
+		}
+		if err == nil && seeded.Secrets > 0 {
 			ui.Infof("first-run setup: seeded %d secret(s) from your host config", seeded.Secrets)
 		}
 		if seeded.InstructionFiles > 0 {
@@ -96,6 +118,35 @@ var firstRunMenu = func(ui termio.UI, opts *options.RunOptions, slug, agentName 
 		}
 	}
 	return outcome.Apply(opts, slug, agentName)
+}
+
+// hostSeedDeclare builds the interactive point-of-refusal offer. It lists the
+// paths the reviewed policy left unreviewed and asks once whether to authorize
+// them all; a nil callback is the non-interactive seed, which writes no pattern.
+func hostSeedDeclare(ui termio.UI) func(firstrun.DeclareOffer) ([]string, bool) {
+	if ui == nil || !ui.IsInteractive() {
+		return nil
+	}
+	return func(offer firstrun.DeclareOffer) ([]string, bool) {
+		ui.Infof("first-run setup: %s holds settings outside the reviewed transfer policy:", offer.HostPath)
+		for _, path := range offer.Paths {
+			ui.Infof("  %s", strings.Join(path, "."))
+		}
+		accepted, err := ui.Confirm(
+			"Authorize these paths for this checkout's config transfer?", false)
+		if err != nil {
+			ui.Warnf("first-run setup: %v", err)
+			return nil, false
+		}
+		if !accepted {
+			return nil, false
+		}
+		selections := make([]string, len(offer.Paths))
+		for index := range offer.Paths {
+			selections[index] = strconv.Itoa(index)
+		}
+		return selections, true
+	}
 }
 
 // sessionRun is the session-start seam: a variable so a cmd test can capture the
