@@ -64,6 +64,24 @@ func reuseLockPath(dir string) string {
 	return filepath.Join(filepath.Dir(dir), filepath.Base(dir)+reuseLockSuffix)
 }
 
+// sameLockFile reports whether both lock paths name the same file. A parent
+// symlink makes the canonical and alias lock paths the same file, and taking
+// the exclusive lock twice in one process would block forever.
+func sameLockFile(first, second string) bool {
+	if first == second {
+		return true
+	}
+	firstInfo, err := os.Stat(first)
+	if err != nil {
+		return false
+	}
+	secondInfo, err := os.Stat(second)
+	if err != nil {
+		return false
+	}
+	return os.SameFile(firstInfo, secondInfo)
+}
+
 // acquireReuseLock blocks until this run holds the exclusive lock for the reused
 // home dir, waiting out any other run that shares it. Two runs that share a home
 // would otherwise race on the sandbox sweep: whichever finishes first destroys
@@ -143,7 +161,7 @@ func installReusedRuntimeHome(dir string) func() {
 		panic(fmt.Sprintf("lock reused microsandbox home %s: %v", canonicalHome, err))
 	}
 	releases := []func(){canonicalRelease}
-	if canonicalHome != reuseHome {
+	if !sameLockFile(reuseLockPath(canonicalHome), reuseLockPath(reuseHome)) {
 		aliasRelease, err := acquireReuseLock(reuseHome)
 		if err != nil {
 			canonicalRelease()
@@ -623,7 +641,15 @@ func runtimePairIsHomeOwned(home string, resolved msbSdk.ResolvedRuntime) bool {
 
 // pathWithin reports whether path is the home or lies under it.
 func pathWithin(home, path string) bool {
-	relative, err := filepath.Rel(home, path)
+	resolvedHome, err := filepath.EvalSymlinks(home)
+	if err != nil {
+		return false
+	}
+	resolvedPath, err := filepath.EvalSymlinks(path)
+	if err != nil {
+		return false
+	}
+	relative, err := filepath.Rel(resolvedHome, resolvedPath)
 	if err != nil {
 		return false
 	}

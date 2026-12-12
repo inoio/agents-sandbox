@@ -347,6 +347,19 @@ func homeRuntime(home string) msbSdk.ResolvedRuntime {
 	}
 }
 
+// installsHomePair is an install seam that writes a complete pair, as the real
+// installer does, then reports it.
+func installsHomePair(
+	t *testing.T,
+	home string,
+) func(context.Context, msbSdk.RuntimeConfig, msbSdk.InstallOptions) (msbSdk.ResolvedRuntime, error) {
+	t.Helper()
+	return func(context.Context, msbSdk.RuntimeConfig, msbSdk.InstallOptions) (msbSdk.ResolvedRuntime, error) {
+		writeRuntimePair(t, home)
+		return homeRuntime(home), nil
+	}
+}
+
 // resolveAbsentThenHome reports a missing runtime once (before install) and the
 // home pair afterwards.
 func resolveAbsentThenHome(home string) func(msbSdk.RuntimeConfig) (msbSdk.ResolvedRuntime, error) {
@@ -455,6 +468,7 @@ func TestConvergeIsolatedRuntimeReplacesMismatchedPair(t *testing.T) {
 // version cannot be read is replaced rather than accepted.
 func TestConvergeIsolatedRuntimeRepairsUnreadableVersion(t *testing.T) {
 	home := t.TempDir()
+	writeRuntimePair(t, home)
 	pin := msbSdk.SDKVersion()
 	probeCalls := 0
 	installCalls := 0
@@ -486,12 +500,13 @@ func TestConvergeIsolatedRuntimeInstallsWhenAbsent(t *testing.T) {
 	home := t.TempDir()
 	pin := msbSdk.SDKVersion()
 	installCalls := 0
-	stubRuntimeSeams(t,
+	stubRuntimeSeams(
+		t,
 		resolveAbsentThenHome(home),
 		func(context.Context, string) (string, error) { return pin, nil },
-		func(context.Context, msbSdk.RuntimeConfig, msbSdk.InstallOptions) (msbSdk.ResolvedRuntime, error) {
+		func(ctx context.Context, config msbSdk.RuntimeConfig, options msbSdk.InstallOptions) (msbSdk.ResolvedRuntime, error) {
 			installCalls++
-			return homeRuntime(home), nil
+			return installsHomePair(t, home)(ctx, config, options)
 		},
 	)
 
@@ -542,6 +557,7 @@ func TestConvergeIsolatedRuntimeClearsIncompletePair(t *testing.T) {
 			_, msbErr := os.Stat(msbPath)
 			libEntries, libErr := os.ReadDir(filepath.Join(home, "lib"))
 			pairCleared = os.IsNotExist(msbErr) && libErr == nil && len(libEntries) == 0
+			writeRuntimePair(t, home)
 			return homeRuntime(home), nil
 		},
 	)
@@ -770,6 +786,7 @@ func TestConvergeIsolatedRuntimeReportsInstallError(t *testing.T) {
 // versions.
 func TestConvergeIsolatedRuntimeReportsPostInstallMismatch(t *testing.T) {
 	home := t.TempDir()
+	writeRuntimePair(t, home)
 	pin := msbSdk.SDKVersion()
 	stubRuntimeSeams(t,
 		resolveAbsentThenHome(home),
@@ -869,6 +886,7 @@ func TestVersionBeforeConvergenceIsEmpty(t *testing.T) {
 // passing run, not only in a failure: the issue was a silent stale runtime.
 func TestConvergeIsolatedRuntimeAnnouncesRepair(t *testing.T) {
 	home := t.TempDir()
+	writeRuntimePair(t, home)
 	pin := msbSdk.SDKVersion()
 	mismatch := versionOffset(t, -1)
 	var notice bytes.Buffer
@@ -912,9 +930,7 @@ func TestConvergeIsolatedRuntimeColdInstallIsSilent(t *testing.T) {
 	stubRuntimeSeams(t,
 		resolveAbsentThenHome(home),
 		func(context.Context, string) (string, error) { return pin, nil },
-		func(context.Context, msbSdk.RuntimeConfig, msbSdk.InstallOptions) (msbSdk.ResolvedRuntime, error) {
-			return homeRuntime(home), nil
-		},
+		installsHomePair(t, home),
 	)
 
 	if _, err := convergeIsolatedRuntime(context.Background(), home); err != nil {
@@ -929,6 +945,7 @@ func TestConvergeIsolatedRuntimeColdInstallIsSilent(t *testing.T) {
 // reused home says nothing and probes exactly once.
 func TestConvergeIsolatedRuntimeKeepsMatchingPairSilent(t *testing.T) {
 	home := t.TempDir()
+	writeRuntimePair(t, home)
 	pin := msbSdk.SDKVersion()
 	var notice bytes.Buffer
 	previousWriter := runtimeRepairWriter
@@ -1094,5 +1111,36 @@ func TestProbeMSBVersionBoundsOutputWait(t *testing.T) {
 	}
 	if elapsed := time.Since(start); elapsed > 5*time.Second {
 		t.Errorf("probeMSBVersion took %s after a 200ms deadline; WaitDelay is not bounding it", elapsed)
+	}
+}
+
+// TestInstallIsolatedRuntimeHomeHandlesSymlinkedParent pins that a home whose
+// parent is a symlink does not try to lock the same file twice and deadlock.
+func TestInstallIsolatedRuntimeHomeHandlesSymlinkedParent(t *testing.T) {
+	base := t.TempDir()
+	realParent := filepath.Join(base, "real")
+	if err := os.MkdirAll(filepath.Join(realParent, msbHomeDirName), 0o750); err != nil {
+		t.Fatal(err)
+	}
+	aliasParent := filepath.Join(base, "aliased")
+	if err := os.Symlink(realParent, aliasParent); err != nil {
+		t.Fatal(err)
+	}
+	alias := filepath.Join(aliasParent, msbHomeDirName)
+	preserveMSBEnvironment(t)
+	previousHome := isolatedRuntimeHome
+	t.Cleanup(func() { isolatedRuntimeHome = previousHome })
+	t.Setenv(reuseRuntimeHomeEnv, alias)
+
+	done := make(chan func(), 1)
+	go func() { done <- InstallIsolatedRuntimeHome() }()
+	select {
+	case release := <-done:
+		release()
+	case <-time.After(5 * time.Second):
+		t.Fatal("InstallIsolatedRuntimeHome blocked re-locking one file through a symlinked parent")
+	}
+	if got := IsolatedRuntimeHome(); got != alias {
+		t.Errorf("IsolatedRuntimeHome() = %q, want the configured alias %q", got, alias)
 	}
 }
