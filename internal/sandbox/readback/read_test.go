@@ -349,6 +349,7 @@ func TestReadClassifiesPILoginInAuthJSON(t *testing.T) {
 
 	require.NoError(t, err)
 	require.Empty(t, rb.Static)
+	require.Empty(t, rb.Exposed, "the api_key entry is no exposed key")
 	var providers []string
 	for _, credential := range rb.Login {
 		require.Equal(t, ".pi/agent/auth.json", credential.Source)
@@ -356,6 +357,35 @@ func TestReadClassifiesPILoginInAuthJSON(t *testing.T) {
 		providers = append(providers, credential.Provider)
 	}
 	require.Equal(t, []string{"anthropic", "xai"}, providers)
+}
+
+// TestReadClassifiesAnObservedPIOAuthStore pins the auth.json pi 1.10.0 wrote
+// for a real `/login anthropic` OAuth flow (values replaced): one entry per
+// provider holding its type, refresh and access tokens, and expiry. It reads
+// as one login named after the provider, with no value and no static or
+// exposed key.
+func TestReadClassifiesAnObservedPIOAuthStore(t *testing.T) {
+	home := t.TempDir()
+	writeFile(t, home, ".pi/agent/settings.json",
+		`{"lastChangelogVersion":"1.10.0","defaultProvider":"anthropic","defaultModel":"claude-opus-5-5"}`)
+	writeFile(
+		t,
+		home,
+		".pi/agent/auth.json",
+		`{"anthropic":{"type":"oauth","refresh":"REFRESH-PLACEHOLDER","access":"ACCESS-PLACEHOLDER","expires":1700000000000}}`,
+	)
+
+	rb, err := Read(home, "pi", Manifest{})
+
+	require.NoError(t, err)
+	require.Empty(t, rb.Static)
+	require.Empty(t, rb.Exposed)
+	require.Len(t, rb.Login, 1)
+	require.Equal(t, "anthropic", rb.Login[0].Provider)
+	require.Equal(t, ".pi/agent/auth.json", rb.Login[0].Source)
+	require.Empty(t, rb.Login[0].Value, "a login value is never read")
+	require.ElementsMatch(t, []string{".pi/agent/settings.json", ".pi/agent/auth.json"}, rb.ConfigPaths)
+	require.True(t, IsCredentialStorePath(".pi/agent/auth.json"), "the managed-config write-back skips the store")
 }
 
 // TestReadNamesPIStoreWhenItsProvidersAreUnknown: an auth.json that does not
@@ -372,14 +402,24 @@ func TestReadNamesPIStoreWhenItsProvidersAreUnknown(t *testing.T) {
 	require.Equal(t, "pi", rb.Login[0].Provider)
 }
 
-func TestReadFindsNoPILoginInAnAPIKeyOnlyStore(t *testing.T) {
+// TestReadFindsNothingInAnObservedPIAPIKeyStore pins the auth.json pi 1.10.0
+// wrote for `/login openrouter` with a pasted API key (value replaced): the
+// provider's entry holds only its type and the key. The read-back reports no
+// login, no static credential, and no exposed key for it, so the plain-text key
+// stays in the home volume; that is the unsupported sub-case the read-back
+// contract records.
+func TestReadFindsNothingInAnObservedPIAPIKeyStore(t *testing.T) {
 	home := t.TempDir()
-	writeFile(t, home, ".pi/agent/auth.json", `{"openai":{"type":"api_key","key":"secret"}}`)
+	writeFile(t, home, ".pi/agent/settings.json",
+		`{"lastChangelogVersion":"1.10.0","defaultProvider":"openrouter","defaultModel":"moonshotai/kimi-k2.7-code"}`)
+	writeFile(t, home, ".pi/agent/auth.json", `{"openrouter":{"type":"api_key","key":"sk-or-v1-PLACEHOLDER"}}`)
 
 	rb, err := Read(home, "pi", Manifest{})
 
 	require.NoError(t, err)
 	require.Empty(t, rb.Login)
+	require.Empty(t, rb.Static)
+	require.Empty(t, rb.Exposed)
 }
 
 // TestLoginStoreForMatchesExactPath pins that a pattern with no metacharacter

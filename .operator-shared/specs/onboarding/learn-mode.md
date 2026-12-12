@@ -11,7 +11,8 @@ that termination works, that the credential header name and destination are visi
 measurable cost. The end-to-end agent turn through the proxy was verified on 2026-11-22 for claude-code, pi, and
 codex. The per-harness read-back check (S1) ran for all seven harnesses whose layouts the
 [home read-back](learn-mode/home-read-back.md) contract describes (opencode2 on 2026-11-15; the other six on
-2026-12-09, on the env-secret route); a populated pi `auth.json` remains unverified.
+2026-12-09, on the env-secret route), and a populated pi `auth.json` on 2026-12-12, where an API key saved through
+`/login` stays unreported (#1164).
 
 This page is the hub. The contracts it points at:
 
