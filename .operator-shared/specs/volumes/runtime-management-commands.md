@@ -294,8 +294,11 @@ never `0`.
   private home's `bin`/`lib` for the runtime/FFI artifacts and leaves its `in_use`
   nil. The human table is `TYPE COUNT IN USE LOGICAL SIZE RECLAIMABLE` in msb's
   category order, `-` for unknown, with a non-verbose footer reading
-  `logical sizes; '-' means unknown. use --verbose for details.` and `--verbose`
-  item blocks per category. The `--format json` object is keyed by category
+  `logical sizes are apparent file lengths; sparse files occupy less actual disk. '-' means unknown. use --verbose for details.`
+  and `--verbose` item blocks per category. Both the footer and the verbose lead
+  explain that the column is the apparent file length, not on-disk use: sparse
+  disks make a sandbox's logical size much larger than the blocks it occupies,
+  and the per-item `Allocated` line (and JSON) carries the actual figure. The `--format json` object is keyed by category
   (`images`, `snapshots`, `branch_memory`, `snapshot_memory`, `sandboxes`,
   `volumes`) with msb's per-category fields (`count`, `in_use`, `logical_bytes`,
   `allocated_bytes`, `reclaimable_logical_bytes`, `items`, `notes`) plus
