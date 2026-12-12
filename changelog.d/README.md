@@ -63,3 +63,12 @@ directly, so pull requests no longer conflict on the changelog. (#468)
 A required `changelog` check enforces a fragment whenever a pull request changes production code (a
 docs-only or test-only change needs none). The full contract is in
 [`.operator-shared/specs/ci/ci-pipeline.md`](../.operator-shared/specs/ci/ci-pipeline.md).
+
+## Held fragments
+
+`changelog.d/held/` holds fragments for a feature that is present in the code but not shipping in the
+next release, such as learn mode behind `experimental.learn-mode`. A release assembles and deletes only
+the top-level fragments; `held/` is a subdirectory, so the shape check and the changelog assembly
+ignore it. Restore a held fragment to `changelog.d/` in the release that ships its feature, then
+assemble it normally. Do not add new fragments to `held/` in a normal pull request — hold a fragment
+only when a release is being cut and the feature's changelog entry must wait.
