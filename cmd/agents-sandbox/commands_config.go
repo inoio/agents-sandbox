@@ -479,16 +479,17 @@ func reviewLearnedSession(
 
 	//exhaustruct:ignore // ReadBack is filled by the analysis from the home volume
 	analysis := learn.Analysis{
-		Key:          key,
-		Slug:         identity.RepoSlug,
-		CheckoutSlug: identity.CheckoutSlug,
-		Agent:        agentName,
-		Paths:        configpaths.Get(),
-		Home:         home,
-		Baseline:     learn.ManifestFromState(record.Baseline),
-		AgentConfig:  learn.LoadAgentConfigSnapshot(record),
-		Observation:  observation,
-		Current:      current,
+		Key:                 key,
+		Slug:                identity.RepoSlug,
+		CheckoutSlug:        identity.CheckoutSlug,
+		Agent:               agentName,
+		Paths:               configpaths.Get(),
+		Home:                home,
+		Baseline:            learn.ManifestFromState(record.Baseline),
+		AgentConfig:         learn.LoadAgentConfigSnapshot(record),
+		ProvisionHostConfig: provisionHostConfigEnabled(cmd),
+		Observation:         observation,
+		Current:             current,
 	}
 	summary, err := learnAnalyse(cmd.Context(), analysis, ui, options.ModeRun, nil)
 	if err != nil {

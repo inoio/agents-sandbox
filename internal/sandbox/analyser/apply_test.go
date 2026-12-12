@@ -4230,3 +4230,93 @@ func TestApplyRefusesAnAgentLockTheEnvironmentOverrides(t *testing.T) {
 	require.Equal(t, OutcomeSkipped, result.Outcome)
 	require.Contains(t, result.Note, "network.profile is set by the")
 }
+
+// TestApplyNeverAcceptsAConsentFindingUnderSaveAll pins D8: a consent is asked
+// even when every finding is otherwise accepted, and a declining answer is
+// recorded.
+func TestApplyNeverAcceptsAConsentFindingUnderSaveAll(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	asked := 0
+	ui := &termiotest.Mock{IsInteractiveResult: true}
+	ui.SelectFn = func(_ string, _ []termio.Choice, _ string) (string, error) {
+		asked++
+		return skipFindingKey, nil
+	}
+	consent := newConsentFinding(readback.Consent{
+		Kind: readback.ConsentProvider, Provider: "acme", Host: "api.acme.example", EnvVar: "",
+	})
+
+	results := Apply([]Finding{consent}, ApplyOptions{
+		Paths: configpaths.Get(), Slug: testSlug, Agent: testManagedConfigAgent,
+		UI: ui, Mode: options.ModeRun, AcceptAll: true,
+	})
+
+	require.Len(t, results, 1)
+	require.Equal(t, OutcomeDeclined, results[0].Outcome)
+	require.Equal(t, 1, asked)
+}
+
+// TestApplyPromptsADeclinedProviderConsentUnderSaveAll pins that a declined
+// consent blocks the dependent managed config under Save all and normal review
+// alike.
+func TestApplyPromptsADeclinedProviderConsentUnderSaveAll(t *testing.T) {
+	for _, acceptAll := range []bool{false, true} {
+		t.Run(fmt.Sprintf("accept-all=%v", acceptAll), func(t *testing.T) {
+			configpathstest.WithMockConfigPaths(t)
+			main := managedConfigFinding("opencode.jsonc", `{"provider":{"acme":{}}}`)
+			main.requireConsent = true
+			consent := newConsentFinding(readback.Consent{
+				Kind: readback.ConsentProvider, Provider: "acme", Host: "api.acme.example", EnvVar: "",
+			})
+
+			results := Apply([]Finding{consent, main}, ApplyOptions{
+				Paths: configpaths.Get(), Slug: testSlug, Agent: testManagedConfigAgent,
+				UI: decliningUI(), Mode: options.ModeRun, AcceptAll: acceptAll,
+			})
+
+			require.Equal(t, OutcomeDeclined, results[0].Outcome)
+			require.Equal(t, OutcomeSkipped, results[1].Outcome)
+			assertNoFile(t, filepath.Join(
+				configpaths.Get().UserSlugConfigDir(testSlug), "opencode2", "opencode.jsonc",
+			))
+		})
+	}
+}
+
+// TestApplyReadsTheBatchConsentGrant pins that an accepted consent grants only
+// its own path: a sibling consent stays declined, and the dependent write is
+// blocked by the sibling.
+func TestApplyReadsTheBatchConsentGrant(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	answers := []string{applyFindingKey, skipFindingKey}
+	ui := &termiotest.Mock{IsInteractiveResult: true}
+	ui.SelectFn = func(prompt string, _ []termio.Choice, _ string) (string, error) {
+		if len(answers) == 0 {
+			t.Fatalf("unexpected prompt: %s", prompt)
+		}
+		answer := answers[0]
+		answers = answers[1:]
+		return answer, nil
+	}
+	accepted := newConsentFinding(readback.Consent{
+		Kind: readback.ConsentProvider, Provider: "acme", Host: "api.acme.example", EnvVar: "",
+	})
+	declined := newConsentFinding(readback.Consent{
+		Kind: readback.ConsentProvider, Provider: "other", Host: "api.other.example", EnvVar: "",
+	})
+	main := managedConfigFinding("opencode.jsonc", `{}`)
+	main.requireConsent = true
+
+	results := Apply([]Finding{accepted, declined, main}, ApplyOptions{
+		Paths: configpaths.Get(), Slug: testSlug, Agent: testManagedConfigAgent,
+		UI: ui, Mode: options.ModeRun, AcceptAll: true,
+	})
+
+	require.Equal(t, OutcomeApplied, results[0].Outcome)
+	require.Equal(t, "consent granted", results[0].Note)
+	require.Equal(t, OutcomeDeclined, results[1].Outcome)
+	require.Equal(t, OutcomeSkipped, results[2].Outcome)
+	assertNoFile(t, filepath.Join(
+		configpaths.Get().UserSlugConfigDir(testSlug), "opencode2", "opencode.jsonc",
+	))
+}

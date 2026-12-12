@@ -108,6 +108,45 @@ type applyBatch struct {
 	// failed the durability flush. A dependent managed config is refused
 	// rather than installed on a guarantee the write did not give.
 	notDurableSecrets map[string]bool
+	// consent carries the batch's individual-consent outcomes. It is a pointer
+	// because applyFinding receives applyBatch by value, so a consent finding's
+	// answer must be visible to the dependent finding that follows it.
+	consent *batchConsent
+}
+
+// batchConsent records each consent path's answer. A grant admits only the path
+// it names; a decline (or a remembered decline) blocks every finding that
+// depends on it.
+type batchConsent struct {
+	grants   map[string]bool
+	declines map[string]bool
+}
+
+// newBatchConsent returns an empty consent record.
+func newBatchConsent() *batchConsent {
+	return &batchConsent{grants: map[string]bool{}, declines: map[string]bool{}}
+}
+
+// grant records an accepted consent path.
+func (c *batchConsent) grant(key string) {
+	if c == nil || key == "" {
+		return
+	}
+	c.grants[key] = true
+}
+
+// decline records a declined or failed consent path.
+func (c *batchConsent) decline(key string) {
+	if c == nil || key == "" {
+		return
+	}
+	c.declines[key] = true
+}
+
+// blocked reports whether any consent in the batch was declined, so a dependent
+// write must not run.
+func (c *batchConsent) blocked() bool {
+	return c != nil && len(c.declines) > 0
 }
 
 // newApplyBatch indexes the bindings the findings propose, by env-var name. A
@@ -126,7 +165,7 @@ func newApplyBatch(findings []Finding) applyBatch {
 			}
 		}
 	}
-	return applyBatch{proposedSecrets: proposed, notDurableSecrets: notDurable}
+	return applyBatch{proposedSecrets: proposed, notDurableSecrets: notDurable, consent: newBatchConsent()}
 }
 
 // allSkipped reports every finding as skipped with note, without asking or
@@ -180,6 +219,9 @@ func applyFinding(finding Finding, opts ApplyOptions, batch applyBatch) ApplyRes
 			return result
 		}
 		if declined {
+			if finding.RequiresIndividualConsent {
+				batch.consent.decline(finding.consentKey)
+			}
 			result.Outcome = OutcomeSkipped
 			result.Note = declinedNote
 			return result
@@ -189,6 +231,17 @@ func applyFinding(finding Finding, opts ApplyOptions, batch applyBatch) ApplyRes
 	plans, refusal, err := planWrites(finding, opts, batch)
 	if stopped, ok := stopPlanning(result, refusal, err); ok {
 		return stopped
+	}
+	if finding.RequiresIndividualConsent {
+		// A consent is asked separately from its dependent write, even under
+		// Save all, and even though it plans no machine change: accepting every
+		// proposal must not grant a provider or credential redirect.
+		return applyConsentFinding(finding, opts, batch, result)
+	}
+	if finding.requireConsent && batch.consent.blocked() {
+		result.Outcome = OutcomeSkipped
+		result.Note = "a required consent was declined; the dependent config is not written"
+		return result
 	}
 	if len(plans) == 0 {
 		// A report-only finding proposes no machine change (C2 with no host,
@@ -213,6 +266,36 @@ func applyFinding(finding Finding, opts ApplyOptions, batch applyBatch) ApplyRes
 		return result
 	}
 	return applyAcceptedFinding(finding, plans, opts, batch, result)
+}
+
+// applyConsentFinding asks one individual consent and records its answer in the
+// batch. A consent writes nothing itself; its outcome gates the dependent
+// finding that follows it in the batch.
+func applyConsentFinding(
+	finding Finding,
+	opts ApplyOptions,
+	batch applyBatch,
+	result ApplyResult,
+) ApplyResult {
+	accepted, err := askApply(opts.UI, finding)
+	if err != nil {
+		batch.consent.decline(finding.consentKey)
+		result.Outcome = OutcomeFailed
+		result.Err = err.Error()
+		return result
+	}
+	if !accepted {
+		batch.consent.decline(finding.consentKey)
+		result.Outcome = OutcomeDeclined
+		if recordErr := recordDecline(opts.Slug, finding.EvidenceHash); recordErr != nil {
+			result.Err = recordErr.Error()
+		}
+		return result
+	}
+	batch.consent.grant(finding.consentKey)
+	result.Outcome = OutcomeApplied
+	result.Note = "consent granted"
+	return result
 }
 
 // nothingToApplyNote explains a finding that plans no write. A secret write

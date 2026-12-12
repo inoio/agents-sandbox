@@ -10,13 +10,17 @@ import (
 
 	"github.com/stretchr/testify/require"
 
+	"github.com/inoio/agents-sandbox/internal/configpaths"
 	"github.com/inoio/agents-sandbox/internal/configpaths/configpathstest"
+	"github.com/inoio/agents-sandbox/internal/keypattern"
+	"github.com/inoio/agents-sandbox/internal/learnpatterns"
 	"github.com/inoio/agents-sandbox/internal/sandbox/analyser"
 	"github.com/inoio/agents-sandbox/internal/sandbox/channel"
 	"github.com/inoio/agents-sandbox/internal/sandbox/envsecret"
 	"github.com/inoio/agents-sandbox/internal/sandbox/network"
 	"github.com/inoio/agents-sandbox/internal/sandbox/options"
 	"github.com/inoio/agents-sandbox/internal/sandbox/readback"
+	"github.com/inoio/agents-sandbox/internal/sandbox/state"
 	"github.com/inoio/agents-sandbox/internal/termio/termiotest"
 	"github.com/inoio/agents-sandbox/internal/testutil"
 )
@@ -608,4 +612,102 @@ func TestAnalyseCarriesTheUndeterminedSources(t *testing.T) {
 	if want := []string{".kimi-code/credentials/*.json"}; !slices.Equal(summary.Undetermined, want) {
 		t.Errorf("Undetermined = %v, want %v", summary.Undetermined, want)
 	}
+}
+
+// managedFindingsOf returns the managed-config findings from findings.
+func managedFindingsOf(findings []analyser.Finding) []analyser.Finding {
+	var managed []analyser.Finding
+	for _, finding := range findings {
+		for _, write := range finding.Writes {
+			if write.ManagedConfig != nil {
+				managed = append(managed, finding)
+			}
+		}
+	}
+	return managed
+}
+
+// TestAnalysisUsesTheRecordedBaselineOnReplay pins that the write-back compares
+// against the recorded snapshot, not a rescan: a candidate that changes a held
+// key refuses.
+func TestAnalysisUsesTheRecordedBaselineOnReplay(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	const configPath = ".config/opencode/opencode.jsonc"
+	home := t.TempDir()
+	require.NoError(t, os.MkdirAll(filepath.Dir(filepath.Join(home, configPath)), 0o750))
+	testutil.WriteFile(t, home, configPath, `{"default_agent":"plan"}`)
+	logger := &termiotest.Mock{}
+
+	analysis := Analysis{
+		Agent:    "opencode2",
+		Paths:    configpaths.Get(),
+		Home:     home,
+		ReadBack: readback.ReadBack{ConfigPaths: []string{configPath}, Changed: []string{configPath}},
+		AgentConfig: AgentConfigSnapshot{
+			Path:    configPath,
+			Content: []byte(`{"default_agent":"build"}`),
+			State:   state.LearnBaselinePresent,
+		},
+	}
+
+	findings := analysis.Findings(logger)
+	require.Empty(t, managedFindingsOf(findings))
+	require.Contains(t, strings.Join(logger.WarnCalls, "\n"), "writeback-changed")
+}
+
+// TestAnalysisPassesThePatterns pins that the user-authorized path tier reaches
+// the write-back: a path the policy leaves unreviewed transfers only when the
+// tier admits it.
+func TestAnalysisPassesThePatterns(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	const configPath = ".config/opencode/opencode.jsonc"
+	home := t.TempDir()
+	require.NoError(t, os.MkdirAll(filepath.Dir(filepath.Join(home, configPath)), 0o750))
+	testutil.WriteFile(t, home, configPath, `{"custom":{"setting":"keep"}}`)
+	baseline := AgentConfigSnapshot{
+		Path: configPath, Content: []byte(`{"custom":{"setting":"keep"}}`), State: state.LearnBaselinePresent,
+	}
+	analysis := Analysis{
+		Agent:       "opencode2",
+		Paths:       configpaths.Get(),
+		Home:        home,
+		ReadBack:    readback.ReadBack{ConfigPaths: []string{configPath}, Changed: []string{configPath}},
+		AgentConfig: baseline,
+	}
+
+	original := loadPatterns
+	t.Cleanup(func() { loadPatterns = original })
+	loadPatterns = func(configpaths.ConfigPaths, string, string) learnpatterns.Set {
+		return learnpatterns.Set{}
+	}
+	require.Empty(t, managedFindingsOf(analysis.Findings(nil)), "without a pattern the path is not authorized")
+
+	pattern, err := keypattern.Compile("custom.**")
+	require.NoError(t, err)
+	loadPatterns = func(configpaths.ConfigPaths, string, string) learnpatterns.Set {
+		return learnpatterns.Set{Patterns: []keypattern.Pattern{pattern}}
+	}
+	require.Len(t, managedFindingsOf(analysis.Findings(nil)), 1)
+}
+
+// TestAnalysisRefusesAMissingBaseline pins that a record without a baseline
+// refuses the write-back once, naming the missing baseline, instead of falling
+// back to the heuristic.
+func TestAnalysisRefusesAMissingBaseline(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	const configPath = ".config/opencode/opencode.jsonc"
+	home := t.TempDir()
+	require.NoError(t, os.MkdirAll(filepath.Dir(filepath.Join(home, configPath)), 0o750))
+	testutil.WriteFile(t, home, configPath, `{"snapshot":true}`)
+	logger := &termiotest.Mock{}
+
+	analysis := Analysis{
+		Agent:    "opencode2",
+		Paths:    configpaths.Get(),
+		Home:     home,
+		ReadBack: readback.ReadBack{ConfigPaths: []string{configPath}, Changed: []string{configPath}},
+	}
+
+	require.Empty(t, managedFindingsOf(analysis.Findings(logger)))
+	require.Contains(t, strings.Join(logger.WarnCalls, "\n"), "launch baseline was not recorded")
 }

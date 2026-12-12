@@ -215,6 +215,17 @@ type Finding struct {
 	Writes       []Write // applied together; a move is two writes (remove, add)
 	Kind         Kind
 	EvidenceHash string // keys the decline memory; re-armed when the evidence changes
+	// RequiresIndividualConsent marks an individual D8 consent: it is prompted
+	// even under Save all, because accepting every proposal must not grant a
+	// provider or credential redirect the user never reviewed.
+	RequiresIndividualConsent bool
+	// requireConsent blocks the dependent write unless the batch granted its
+	// consents. A consent finding records its answer in the batch's consent map
+	// before the dependent finding is judged.
+	requireConsent bool
+	// consentKey is the path a consent finding's grant or decline is recorded
+	// under. It is empty for a finding that is not a consent.
+	consentKey string
 }
 
 // withEvidenceHash returns the finding stamped with its evidence digest, so a

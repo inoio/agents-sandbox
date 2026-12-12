@@ -9,7 +9,13 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/inoio/agents-sandbox/internal/agent"
+	"github.com/inoio/agents-sandbox/internal/configpaths"
+	"github.com/inoio/agents-sandbox/internal/configpaths/configpathstest"
+	"github.com/inoio/agents-sandbox/internal/keypattern"
+	"github.com/inoio/agents-sandbox/internal/sandbox/options"
 	"github.com/inoio/agents-sandbox/internal/sandbox/readback"
+	"github.com/inoio/agents-sandbox/internal/sandbox/state"
+	"github.com/inoio/agents-sandbox/internal/termio"
 	"github.com/inoio/agents-sandbox/internal/termio/termiotest"
 	"github.com/inoio/agents-sandbox/internal/testutil"
 )
@@ -1041,4 +1047,243 @@ func TestSnippetNameMatchesIsPermissiveWithoutASnippetPattern(t *testing.T) {
 	withSnippetlessAgent(t, "codex")
 
 	require.True(t, snippetNameMatches("codex", ".config/codex/anything.txt"))
+}
+
+// strictFacts builds the managed-config facts for the strict write-back: one
+// changed candidate, a recorded baseline, and the resolved layer set.
+func strictFacts(
+	t *testing.T,
+	home, baseline string,
+	baselineState state.LearnBaselineState,
+	dirs []string,
+	changed []string,
+	static []readback.Credential,
+	patterns []keypattern.Pattern,
+	logger termio.Logger,
+) ManagedConfigFacts {
+	t.Helper()
+	if changed == nil {
+		changed = []string{managedConfigTestPath}
+	}
+	return ManagedConfigFacts{
+		Agent:    "opencode2",
+		Home:     home,
+		ReadBack: readback.ReadBack{ConfigPaths: changed, Changed: changed, Static: static},
+		Patterns: patterns,
+		Effect:   newManagedConfigEffect([]byte(baseline), baselineState, managedLayers(dirs, 1)),
+		Logger:   logger,
+	}
+}
+
+// mustPattern compiles a user-authorized path pattern.
+func mustPattern(t *testing.T, raw string) keypattern.Pattern {
+	t.Helper()
+	pattern, err := keypattern.Compile(raw)
+	require.NoError(t, err)
+	return pattern
+}
+
+// TestManagedConfigUsesTheStrictTransfer pins that a policy harness's
+// write-back runs the reviewed transfer, not the legacy sanitizer: an
+// unreviewed path refuses the candidate even though every value is
+// substitutable.
+func TestManagedConfigUsesTheStrictTransfer(t *testing.T) {
+	home := t.TempDir()
+	writeManagedConfig(t, home, managedConfigTestPath, `{"mystery":true}`)
+	logger := &termiotest.Mock{}
+
+	findings := ManagedConfigFindings(strictFacts(
+		t, home, `{}`, state.LearnBaselineEmpty,
+		managedLayerDirs(t, map[string]string{}, map[string]string{}),
+		nil, nil, nil, logger,
+	))
+
+	require.Empty(t, findings)
+	require.Contains(t, strings.Join(logger.WarnCalls, "\n"), "outside the reviewed transfer policy")
+}
+
+// TestManagedConfigConsentFindingIsNeverAcceptedBySaveAll pins that Save all
+// cannot grant a provider consent: it is prompted, and a declined consent
+// blocks the dependent managed config.
+func TestManagedConfigConsentFindingIsNeverAcceptedBySaveAll(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	home := t.TempDir()
+	writeManagedConfig(t, home, managedConfigTestPath, `{
+  "provider": {"acme": {"options": {"baseURL": "https://api.acme.example/v1"}}}
+}`)
+	findings := ManagedConfigFindings(strictFacts(
+		t, home, `{}`, state.LearnBaselineEmpty,
+		managedLayerDirs(t, map[string]string{}, map[string]string{}),
+		nil, nil, nil, nil,
+	))
+	require.Len(t, findings, 2)
+	require.True(t, findings[0].RequiresIndividualConsent)
+	require.NotNil(t, findings[1].Writes[0].ManagedConfig)
+
+	ui := decliningUI()
+	results := Apply(findings, ApplyOptions{
+		Paths: configpaths.Get(), Slug: testSlug, Agent: testManagedConfigAgent,
+		UI: ui, Mode: options.ModeRun, AcceptAll: true,
+	})
+	require.Equal(t, OutcomeDeclined, results[0].Outcome)
+	require.Equal(t, OutcomeSkipped, results[1].Outcome)
+	assertNoFile(t, filepath.Join(
+		configpaths.Get().UserSlugConfigDir(testSlug), "opencode2", "opencode.jsonc",
+	))
+}
+
+// TestManagedConfigNewAuthorizedReferenceNeedsConsent drives a new apiKey
+// reference through the analyser: the consent names the declaration's env var
+// and the merged endpoint host, and is ordered before the main finding.
+func TestManagedConfigNewAuthorizedReferenceNeedsConsent(t *testing.T) {
+	home := t.TempDir()
+	provider := `{"provider":{"acme":{"options":{"baseURL":"https://api.acme.example/v1"}}}}`
+	writeManagedConfig(t, home, managedConfigTestPath,
+		`{"provider":{"acme":{"options":{"baseURL":"https://api.acme.example/v1","apiKey":"${ACME_DECLARED_KEY}"}}}}`)
+	declaration := readback.Credential{EnvVar: "ACME_DECLARED_KEY", Hosts: []string{"api.acme.example"}}
+
+	findings := ManagedConfigFindings(strictFacts(
+		t, home, provider, state.LearnBaselinePresent,
+		managedLayerDirs(t, map[string]string{}, map[string]string{}),
+		nil, []readback.Credential{declaration}, nil, nil,
+	))
+
+	require.Len(t, findings, 2)
+	consent, main := findings[0], findings[1]
+	require.True(t, consent.RequiresIndividualConsent)
+	require.Contains(t, consent.Evidence.Summary, "ACME_DECLARED_KEY")
+	require.Contains(t, consent.Writes[0].Text, "api.acme.example")
+	require.NotNil(t, main.Writes[0].ManagedConfig)
+	require.Equal(t, []string{"ACME_DECLARED_KEY"}, main.Writes[0].ManagedConfig.RequiresEnvVars)
+}
+
+// TestManagedConfigPrunesAHigherLayerKey pins O2: a key the project layer owns
+// is not written into the per-slug delta, and the text names the higher layer.
+func TestManagedConfigPrunesAHigherLayerKey(t *testing.T) {
+	home := t.TempDir()
+	writeManagedConfig(t, home, managedConfigTestPath, `{"default_agent":"plan","snapshot":true}`)
+	dirs := managedLayerDirs(t,
+		map[string]string{},
+		map[string]string{},
+		map[string]string{"opencode.jsonc": `{"default_agent":"build"}`},
+	)
+
+	logger := &termiotest.Mock{}
+	findings := ManagedConfigFindings(strictFacts(
+		t, home, `{"default_agent":"build"}`, state.LearnBaselinePresent,
+		dirs, nil, nil, nil, logger,
+	))
+
+	require.Len(t, findings, 1)
+	content := string(findings[0].Writes[0].ManagedConfig.Content)
+	require.Contains(t, content, "snapshot")
+	require.NotContains(t, content, "default_agent")
+	require.Contains(t, findings[0].Writes[0].Text, "higher layer")
+}
+
+// TestManagedConfigPruneLeavesNoFinding pins that a candidate whose only
+// changes belong to a higher layer installs nothing and says why.
+func TestManagedConfigPruneLeavesNoFinding(t *testing.T) {
+	home := t.TempDir()
+	writeManagedConfig(t, home, managedConfigTestPath, `{"default_agent":"plan"}`)
+	dirs := managedLayerDirs(t,
+		map[string]string{},
+		map[string]string{},
+		map[string]string{"opencode.jsonc": `{"default_agent":"build"}`},
+	)
+	logger := &termiotest.Mock{}
+
+	findings := ManagedConfigFindings(strictFacts(
+		t, home, `{"default_agent":"build"}`, state.LearnBaselinePresent,
+		dirs, nil, nil, nil, logger,
+	))
+
+	require.Empty(t, findings)
+	require.Contains(t, strings.Join(logger.WarnCalls, "\n"), "higher layer")
+}
+
+// TestManagedConfigConsentFindingsPrecedeTheMainFinding pins the slice order:
+// every consent is returned before the dependent config so Apply records the
+// grant first.
+func TestManagedConfigConsentFindingsPrecedeTheMainFinding(t *testing.T) {
+	home := t.TempDir()
+	writeManagedConfig(t, home, managedConfigTestPath, `{
+  "provider": {"acme": {"options": {
+    "baseURL": "https://api.acme.example/v1",
+    "apiKey": "sk-acme-literal"
+  }}}
+}`)
+
+	findings := ManagedConfigFindings(strictFacts(
+		t, home, `{}`, state.LearnBaselineEmpty,
+		managedLayerDirs(t, map[string]string{}, map[string]string{}),
+		nil, nil, nil, nil,
+	))
+
+	require.Len(t, findings, 3)
+	require.True(t, findings[0].RequiresIndividualConsent)
+	require.True(t, findings[1].RequiresIndividualConsent)
+	require.NotNil(t, findings[2].Writes[0].ManagedConfig)
+	require.NotContains(t, string(findings[2].Writes[0].ManagedConfig.Content), "sk-acme-literal")
+}
+
+// TestManagedConfigPreexistingReferenceRequiresDeclaration pins that a
+// candidate reference to an undeclared secret refuses: the reference form
+// authorizes nothing on its own.
+func TestManagedConfigPreexistingReferenceRequiresDeclaration(t *testing.T) {
+	home := t.TempDir()
+	provider := `{"provider":{"acme":{"options":{"baseURL":"https://api.acme.example/v1"}}}}`
+	writeManagedConfig(t, home, managedConfigTestPath,
+		`{"provider":{"acme":{"options":{"baseURL":"https://api.acme.example/v1","apiKey":"${UNDECLARED_KEY}"}}}}`)
+	logger := &termiotest.Mock{}
+
+	findings := ManagedConfigFindings(strictFacts(
+		t, home, provider, state.LearnBaselinePresent,
+		managedLayerDirs(t, map[string]string{}, map[string]string{}),
+		nil, nil, nil, logger,
+	))
+
+	require.Empty(t, findings)
+	require.Contains(t, strings.Join(logger.WarnCalls, "\n"), "unauthorized-reference")
+}
+
+// TestManagedConfigRefusesTheUnitForConfigJSONWithAFixedGroup pins the unit
+// membership: config.json is inspected, and a fixed group refuses the whole
+// unit instead of installing the sibling.
+func TestManagedConfigRefusesTheUnitForConfigJSONWithAFixedGroup(t *testing.T) {
+	home := t.TempDir()
+	const configJSON = ".config/opencode/config.json"
+	writeManagedConfig(t, home, configJSON, `{"share":"auto"}`)
+	writeManagedConfig(t, home, managedConfigTestPath, `{"snapshot":true}`)
+	logger := &termiotest.Mock{}
+
+	findings := ManagedConfigFindings(strictFacts(
+		t, home, `{}`, state.LearnBaselineEmpty,
+		managedLayerDirs(t, map[string]string{}, map[string]string{}),
+		[]string{configJSON, managedConfigTestPath}, nil, nil, logger,
+	))
+
+	require.Empty(t, findings)
+	warnings := strings.Join(logger.WarnCalls, "\n")
+	require.Contains(t, warnings, "config.json")
+	require.Contains(t, warnings, "unit-member-fixed")
+}
+
+// TestManagedConfigInspectsABenignConfigJSON pins that a benign inspect-only
+// member is reported as not written while the snippet is still analysed.
+func TestManagedConfigInspectsABenignConfigJSON(t *testing.T) {
+	home := t.TempDir()
+	const configJSON = ".config/opencode/config.json"
+	writeManagedConfig(t, home, configJSON, `{"$schema":"https://opencode.ai/config.json"}`)
+	writeManagedConfig(t, home, managedConfigTestPath, `{"snapshot":true}`)
+	logger := &termiotest.Mock{}
+	findings := ManagedConfigFindings(strictFacts(
+		t, home, `{}`, state.LearnBaselineEmpty,
+		managedLayerDirs(t, map[string]string{}, map[string]string{}),
+		[]string{configJSON, managedConfigTestPath}, nil, nil, logger,
+	))
+
+	require.Len(t, findings, 1)
+	require.Contains(t, string(findings[0].Writes[0].ManagedConfig.Content), "snapshot")
+	require.Contains(t, strings.Join(logger.WarnCalls, "\n"), "inspected only")
 }

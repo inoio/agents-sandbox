@@ -6,6 +6,7 @@ import (
 
 	"github.com/inoio/agents-sandbox/internal/agent"
 	"github.com/inoio/agents-sandbox/internal/configpaths"
+	"github.com/inoio/agents-sandbox/internal/keypattern"
 	"github.com/inoio/agents-sandbox/internal/sandbox/readback"
 	"github.com/inoio/agents-sandbox/internal/termio"
 )
@@ -24,11 +25,22 @@ type ManagedConfigFacts struct {
 	ReadBack readback.ReadBack
 	// SecretEnvVars names the static secrets the analysis will propose as
 	// env.secret.yaml entries (the env-var names with a value and a host). The
-	// write-back substitutes a credential only when its name is here, so a
+	// legacy write-back substitutes a credential only when its name is here, so a
 	// managed config never carries a ${ENVVAR} placeholder without a matching
 	// secret entry; a file holding a credential that will not become a secret is
 	// refused whole rather than copied with a raw sibling value.
 	SecretEnvVars []string
+	// Patterns is the user-authorized path tier. It admits a path the reviewed
+	// policy leaves unreviewed and, on the write-back, holds that path at its
+	// managed value.
+	Patterns []keypattern.Pattern
+	// Effect is the managed comparison. Production always supplies one: the
+	// baseline condition is carried by its state and refuses, so a missing or
+	// refused baseline never falls back to a heuristic write. A nil Effect is
+	// only a unit-test double for tests that do not exercise the comparison: it
+	// bypasses the comparison and uses the legacy sanitizer. No production
+	// caller passes nil.
+	Effect ManagedEffect
 	// Logger reports a candidate the write-back could not sanitize or read. It
 	// may be nil.
 	Logger termio.Logger
@@ -45,6 +57,18 @@ type ManagedConfigFacts struct {
 // be read under readback.MaxHashedBytes, or still holds any static value after
 // substitution is reported through Logger and yields no finding.
 func ManagedConfigFindings(f ManagedConfigFacts) []Finding {
+	if f.Effect != nil {
+		if policy, ok := agentHasPolicy(f.Agent); ok {
+			return f.managedConfigFindingsStrict(policy)
+		}
+	}
+	return f.managedConfigFindingsLegacy()
+}
+
+// managedConfigFindingsLegacy is the pre-strict write-back for a harness
+// without a reviewed policy or a unit-test double with no Effect. It is retired
+// when every harness has a policy.
+func (f ManagedConfigFacts) managedConfigFindingsLegacy() []Finding {
 	credentialsBySource := staticCredentialsBySource(f.ReadBack.Static)
 	conflicted := conflictedEnvVars(f.ReadBack)
 	indirectionKey := nativeEnvIndirectionKey(f.Agent)

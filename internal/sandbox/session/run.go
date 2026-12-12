@@ -418,21 +418,30 @@ func Run(ctx context.Context, opts options.RunOptions, mode options.Mode, ui ter
 
 	if learnRun != nil {
 		finishLearnAfterRun(ctx, learnRun, learn.FinishInput{
-			Key:       k,
-			Slug:      opts.ConfigSlug,
-			Agent:     k.Agent,
-			Paths:     configpaths.Get(),
-			Home:      learnHome,
-			Base:      base,
-			UI:        ui,
-			Mode:      mode,
-			SetByFlag: opts.SetByFlag,
+			Key:                 k,
+			Slug:                opts.ConfigSlug,
+			Agent:               k.Agent,
+			Paths:               configpaths.Get(),
+			Home:                learnHome,
+			Base:                base,
+			UI:                  ui,
+			Mode:                mode,
+			SetByFlag:           opts.SetByFlag,
+			ProvisionHostConfig: provisionHostConfig(opts),
 
 			BeforePrompt: guard.release,
 		})
 	}
 	printHostResumeCommand(a, opts.RelaunchFlags, ui)
 	return attachErr
+}
+
+// provisionHostConfig reports whether the agent's host config files were
+// provisioned, so the after-run resolves the same drop-in layer prepare used.
+// Without an explicit setting the launcher defaults to false, matching the
+// documented `provision-host-config: false` default.
+func provisionHostConfig(opts options.RunOptions) bool {
+	return opts.ProvisionHostConfig != nil && *opts.ProvisionHostConfig
 }
 
 // captureLearnBaseline records the session's baseline before attach with the

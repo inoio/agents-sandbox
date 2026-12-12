@@ -91,6 +91,9 @@ type FinishInput struct {
 	UI        termio.UI
 	Mode      options.Mode
 	SetByFlag func(string) bool
+	// ProvisionHostConfig is the effective preparation setting, so the
+	// write-back resolves the same drop-in layer prepare used.
+	ProvisionHostConfig bool
 	// BeforePrompt runs once the capture is saved, right before the exit prompt;
 	// nil runs nothing.
 	BeforePrompt func()
@@ -148,16 +151,17 @@ func (r *Run) Finish(ctx context.Context, in FinishInput) error {
 
 	//exhaustruct:ignore // ReadBack is filled by the analysis from the home volume
 	analysis := Analysis{
-		Key:          in.Key,
-		Slug:         in.Slug,
-		CheckoutSlug: in.Key.Slug,
-		Agent:        in.Agent,
-		Paths:        in.Paths,
-		Home:         in.Home,
-		Baseline:     r.baseline,
-		AgentConfig:  r.agentConfig,
-		Observation:  observation,
-		Current:      in.Base,
+		Key:                 in.Key,
+		Slug:                in.Slug,
+		CheckoutSlug:        in.Key.Slug,
+		Agent:               in.Agent,
+		Paths:               in.Paths,
+		Home:                in.Home,
+		Baseline:            r.baseline,
+		AgentConfig:         r.agentConfig,
+		ProvisionHostConfig: in.ProvisionHostConfig,
+		Observation:         observation,
+		Current:             in.Base,
 
 		ConfiguredSecrets: r.secrets,
 	}

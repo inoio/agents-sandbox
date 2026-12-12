@@ -5,11 +5,14 @@ import (
 	"sort"
 
 	"github.com/inoio/agents-sandbox/internal/configpaths"
+	"github.com/inoio/agents-sandbox/internal/keypattern"
+	"github.com/inoio/agents-sandbox/internal/learnpatterns"
 	"github.com/inoio/agents-sandbox/internal/sandbox/analyser"
 	"github.com/inoio/agents-sandbox/internal/sandbox/channel"
 	"github.com/inoio/agents-sandbox/internal/sandbox/network"
 	"github.com/inoio/agents-sandbox/internal/sandbox/options"
 	"github.com/inoio/agents-sandbox/internal/sandbox/readback"
+	"github.com/inoio/agents-sandbox/internal/sandbox/reprovision"
 	"github.com/inoio/agents-sandbox/internal/sandbox/state"
 	"github.com/inoio/agents-sandbox/internal/termio"
 )
@@ -20,6 +23,10 @@ var readBack = readback.Read
 
 // applyFindings applies the derived findings. A seam for the same reason.
 var applyFindings = analyser.Apply
+
+// loadPatterns resolves the user-authorized path tier. It is a seam so a test
+// can drive the write-back without reading a real config scope.
+var loadPatterns = learnpatterns.Load
 
 // Analysis is everything the after-run needs; the live path and config learn
 // both build it.
@@ -35,8 +42,12 @@ type Analysis struct {
 	// config write-back: the launcher content provisioned before attach and the
 	// state the capture recorded for it.
 	AgentConfig AgentConfigSnapshot
-	Observation channel.Observation
-	Current     network.Policy // the pre-overlay policy (never-widen diff)
+	// ProvisionHostConfig is the effective preparation setting, so the drop-in
+	// layer the write-back resolves is the one prepare used: a false setting
+	// means the VM received no drop-in and none is synthesized.
+	ProvisionHostConfig bool
+	Observation         channel.Observation
+	Current             network.Policy // the pre-overlay policy (never-widen diff)
 	// ConfiguredSecrets holds the session's secrets by env-var name. Its values
 	// must not be persisted, so config learn, which runs in another process,
 	// leaves it empty and scopes every secret by its config entry.
@@ -66,8 +77,50 @@ func (a Analysis) Findings(logger termio.Logger) []analyser.Finding {
 		Agent:         a.Agent,
 		ReadBack:      a.ReadBack,
 		SecretEnvVars: proposedSecretEnvVars(findings),
+		Patterns:      a.transferPatterns(),
+		Effect:        a.managedEffect(logger),
 		Logger:        logger,
 	})...)
+}
+
+// transferPatterns resolves the user-authorized path tier for the write-back.
+// A test or a zero Analysis may have no resolved paths; there is then no tier.
+func (a Analysis) transferPatterns() []keypattern.Pattern {
+	if a.Paths == nil || a.Agent == "" {
+		return nil
+	}
+	return loadPatterns(a.Paths, a.Slug, a.Agent).Patterns
+}
+
+// managedEffect builds the write-back comparison from the recorded baseline and
+// the resolved layers, so a missing or refused baseline refuses instead of
+// falling back to the heuristic. A zero Analysis without resolved paths has no
+// comparison to build; production always supplies one.
+func (a Analysis) managedEffect(logger termio.Logger) analyser.ManagedEffect {
+	if a.Paths == nil || a.Agent == "" {
+		return nil
+	}
+	layers, err := reprovision.ManagedConfigLayersFor(
+		a.Paths, a.Agent, a.Slug, a.ProvisionHostConfig,
+	)
+	if err != nil {
+		logger.Warnf("learn mode: the managed agent config layers cannot be resolved: %v", err)
+		// Refuse rather than fall back to the heuristic: an effect with no
+		// candidate layer fails Proposed, so the strict write-back installs
+		// nothing.
+		return analyser.NewManagedConfigEffect(
+			a.AgentConfig.Content,
+			a.AgentConfig.State,
+			reprovision.ManagedConfigLayers{
+				ConfigPath:  "",
+				Pattern:     "",
+				Layers:      nil,
+				CandidateAt: 0,
+				DropInAt:    -1,
+			},
+		)
+	}
+	return analyser.NewManagedConfigEffect(a.AgentConfig.Content, a.AgentConfig.State, layers)
 }
 
 // proposedSecretEnvVars returns the env-var names the observation findings
