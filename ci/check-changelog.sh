@@ -7,7 +7,10 @@
 # See .operator-shared/specs/ci/ci-pipeline.md.
 #
 # - Shape (always): every file in changelog.d/ is named <slug>.<type>.md (or
-#   <slug>.<type>-<n>.md) with a known type; the ignored names are skipped.
+#   <slug>.<type>-<n>.md) with a known type; the ignored names are skipped. The
+#   rule covers files inside the held/ subdirectory too, since a held fragment is
+#   restored to the top level at a later release; held/ is the only subdirectory
+#   changelog.d/ may carry.
 # - Presence (--changed FILE): when FILE lists one changed path per line (as
 #   `git diff --name-only` emits), a changeset that touches production code must
 #   include a changelog.d/*.md fragment present in the tree (a fragment the
@@ -66,20 +69,42 @@ report() {
   violations=$((violations + 1))
 }
 
-check_shape() {
-  local file base
-  [[ -d "$CHANGELOG_DIR" ]] || return 0
+holdDirName="held"
+
+# check_fragment_names validates the fragment files directly inside DIR, naming
+# each violation by its path relative to changelog.d/ so a held/ fragment is
+# distinguishable from a top-level one.
+check_fragment_names() {
+  local dir="$1" file relative base
+  [[ -d "$dir" ]] || return 0
   while IFS= read -r file; do
     base="$(basename "$file")"
     [[ " $IGNORE " == *" $base "* ]] && continue
+    relative="${file#"$CHANGELOG_DIR"/}"
     if [[ ! "$base" =~ ^[0-9]+\.($TYPES)(-[0-9]+)?\.md$ ]]; then
       if [[ "$base" =~ ^[0-9]+\.([a-z]+)(-[0-9]+)?\.md$ ]]; then
-        report "changelog.d/$base: unknown type '${BASH_REMATCH[1]}'"
+        report "changelog.d/$relative: unknown type '${BASH_REMATCH[1]}'"
       else
-        report "changelog.d/$base: does not match <slug>.<type>[-<n>].md"
+        report "changelog.d/$relative: does not match <slug>.<type>[-<n>].md"
       fi
     fi
-  done < <(find "$CHANGELOG_DIR" -maxdepth 1 -type f | sort)
+  done < <(find "$dir" -maxdepth 1 -type f | sort)
+}
+
+check_shape() {
+  local dir name
+  [[ -d "$CHANGELOG_DIR" ]] || return 0
+  while IFS= read -r dir; do
+    name="$(basename "$dir")"
+    [[ "$name" == "$holdDirName" ]] && continue
+    report "changelog.d/$name/: only $holdDirName/ may be a subdirectory"
+  done < <(find "$CHANGELOG_DIR" -mindepth 1 -maxdepth 1 -type d | sort)
+  while IFS= read -r dir; do
+    name="$(basename "$dir")"
+    report "changelog.d/$holdDirName/$name/: no subdirectory below $holdDirName/"
+  done < <(find "$CHANGELOG_DIR/$holdDirName" -mindepth 1 -maxdepth 1 -type d 2>/dev/null | sort)
+  check_fragment_names "$CHANGELOG_DIR"
+  check_fragment_names "$CHANGELOG_DIR/$holdDirName"
 }
 
 check_shape

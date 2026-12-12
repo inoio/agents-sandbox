@@ -94,8 +94,14 @@ ignored `README.md` aside; a feature held from this release lives in `changelog.
 assembled), together with the legacy `[Unreleased]` section of `CHANGELOG.md`, and turn them into the
 entries a reader wants. Read from the branch that will be tagged (step 7): `main` for a
 minor or major release, `release/<major>.<minor>` for a micro release, where the line's fixes and
-their fragments live. Order the fragments by section (`Added`, `Changed`, `Deprecated`, `Docs`,
-`Fixed`) and, within a section, by filename ascending, per
+their fragments live. Read that branch from origin, not the checkout you are in (`git fetch origin <target>`,
+then `git show origin/<target>:<path>` and `git ls-tree origin/<target> changelog.d/`, where `<target>` is
+`main` for a minor or major release and `release/<major>.<minor>` for a micro release): a shared `main`
+worktree is routinely behind, and a stale skill, spec, or fragment list makes you reason from text that
+has already changed. Name the branch in the fetch — a single-branch clone's bare `git fetch origin` updates
+only `main`, so a backport merged after step 0 would leave `origin/release/<major>.<minor>` stale and its
+fragment out of the changelog. Order the fragments by section (`Added`, `Changed`,
+`Deprecated`, `Docs`, `Fixed`) and, within a section, by filename ascending, per
 [`specs/ci/ci-pipeline.md`](../../../.operator-shared/specs/ci/ci-pipeline.md).
 
 - Use one heading per section in the order `Added`, `Changed`, `Deprecated`, `Docs`, `Fixed`. Merge duplicate headings
@@ -151,7 +157,15 @@ reaches a remote until step 5.
 
 Completion: `make check` green, `make test-hermetic` green on `main` (noted as expected-red on an older
 line), the last `main` fuzz run green, and the real-docker integration and harness-smoke steps run or noted
-for the maintainer.
+for the maintainer. A local failure is not noted as expected until you have named the failing test, quoted
+its error, and shown a positive control that exercises the same mechanism and passes — one relevant to
+that failure, not a stand-in. For the integration build's certificate verification (above), the control is
+a forced `agents-sandbox build --rebuild` in the same intercepted VM: it takes the same path through
+`buildFromPlan` (a cached build returns before it) with the build CA adopted and succeeds, so the test's
+request — which passes no CA bundle — is where the trust differs. That control establishes the build CA and
+nothing else: a build failure is attributed to a missing interception CA only when the failing request
+shows it, by reaching an HTTPS host and failing certificate verification. A build that makes no HTTPS
+request (the `FROM scratch` BuildKit case), or a failure with another cause, needs its own evidence.
 
 ### 3. Choose a version
 
@@ -176,7 +190,9 @@ Completion: one proposed version with its rationale.
 
 Draft the GitHub release body from the same curated content, re-pitched for the public, following
 [RELEASE-NOTES.md](RELEASE-NOTES.md). Include the Contributors section, highlighting first-time
-contributors. Keep the draft in a temp file.
+contributors. Keep the draft in the worktree you are cutting the release from, as an untracked file:
+a temp path can vanish before publication, and this body is approved in step 5 and first reaches the
+Release only in step 8.
 
 Completion: a complete notes body in a temp file, ready to present.
 
@@ -238,7 +254,10 @@ gh api "repos/$repo/git/refs" -f ref="refs/tags/vX.Y.Z" -f sha="$sha"
 ```
 
 CI then cross-compiles the three targets, publishes the GitHub Release with auto-generated notes,
-bumps the Homebrew formula, and then dispatches the docs deploy for a final release.
+bumps the Homebrew formula, and then dispatches the docs deploy for a final release. That pipeline is
+the `tag-guard`, `release`, `attest`, and `publish` jobs of `.github/workflows/ci.yml` — there is no
+separate release workflow — and `tag-guard` first refuses a tag whose commit is not on `main` or a
+`release/*` branch.
 
 ### 8. Set the release notes
 
