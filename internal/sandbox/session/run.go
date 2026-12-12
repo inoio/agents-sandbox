@@ -447,10 +447,10 @@ func captureLearnBaseline(
 	ui termio.UI,
 ) string {
 	agentConfigPath, agentConfigContent := ses.AgentConfig()
+	//exhaustruct:ignore // the capture decides the baseline state
 	home, err := learnRun.CaptureBaseline(ctx, k, k.Agent, learn.AgentConfigSnapshot{
 		Path:    agentConfigPath,
 		Content: agentConfigContent,
-		State:   state.LearnBaselineMissing,
 	})
 	if err != nil {
 		ui.Warnf("learn mode: capturing the session baseline failed: %v", err)

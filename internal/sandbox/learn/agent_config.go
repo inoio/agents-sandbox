@@ -48,16 +48,26 @@ type agentConfigSnapshotFile struct {
 	Content string `json:"content"`
 }
 
+// snapshotError names the action on the agent config snapshot without leaking
+// the host path an os error carries: the message reaches the terminal. A cause
+// with no path in it is kept.
+func snapshotError(action string, err error) error {
+	if _, hasPath := errors.AsType[*os.PathError](err); hasPath {
+		return errors.New(action)
+	}
+	return fmt.Errorf("%s: %w", action, err)
+}
+
 // saveAgentConfigSnapshot writes the sanitized snapshot beside the learn
 // artefact and returns its owner-only path.
 func saveAgentConfigSnapshot(checkoutSlug string, startedUnix int64, snapshot AgentConfigSnapshot) (string, error) {
 	stateDir := configpaths.Get().UserStateDir()
 	if !filepath.IsAbs(stateDir) {
-		return "", fmt.Errorf("learn snapshot state dir %q is not absolute", stateDir)
+		return "", errors.New("the learn snapshot state directory is not absolute")
 	}
 	dir := filepath.Join(stateDir, learnSnapshotDirName, checkoutSlug)
 	if err := os.MkdirAll(dir, snapshotDirMode); err != nil {
-		return "", fmt.Errorf("create learn snapshot directory: %w", err)
+		return "", snapshotError("create the learn snapshot directory", err)
 	}
 	data, err := json.Marshal(agentConfigSnapshotFile{
 		Path:    snapshot.Path,
@@ -68,18 +78,18 @@ func saveAgentConfigSnapshot(checkoutSlug string, startedUnix int64, snapshot Ag
 	}
 	reservation, err := os.CreateTemp(dir, strconv.FormatInt(startedUnix, 10)+"-*.config.json")
 	if err != nil {
-		return "", fmt.Errorf("reserve learn snapshot path: %w", err)
+		return "", snapshotError("reserve the agent config snapshot", err)
 	}
 	path := reservation.Name()
 	if err := reservation.Close(); err != nil {
 		_ = os.Remove(path)
-		return "", fmt.Errorf("close learn snapshot reservation: %w", err)
+		return "", snapshotError("close the agent config snapshot reservation", err)
 	}
 	if err := atomicwrite.WriteFileMode(path, data, snapshotFileMode); err != nil {
 		if !errors.Is(err, atomicwrite.ErrInstalled) {
 			_ = os.Remove(path)
 		}
-		return "", fmt.Errorf("write the agent config snapshot: %w", err)
+		return "", snapshotError("write the agent config snapshot", err)
 	}
 	return path, nil
 }
@@ -109,7 +119,7 @@ func deleteAgentConfigSnapshot(path string) error {
 		return nil
 	}
 	if err := os.Remove(path); err != nil && !errors.Is(err, os.ErrNotExist) {
-		return fmt.Errorf("remove the agent config snapshot: %w", err)
+		return snapshotError("remove the agent config snapshot", err)
 	}
 	return nil
 }

@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/inoio/agents-sandbox/internal/atomicwrite"
+	"github.com/inoio/agents-sandbox/internal/configpaths"
 	"github.com/inoio/agents-sandbox/internal/configpaths/configpathstest"
 	"github.com/inoio/agents-sandbox/internal/sandbox/analyser"
 	"github.com/inoio/agents-sandbox/internal/sandbox/channel"
@@ -31,6 +32,34 @@ func stubLearnReadback(t *testing.T, home string, manifest readback.Manifest) {
 	homeVolumePath = func(context.Context, state.Key) (string, error) { return home, nil }
 	takeManifest = func(string, string) (readback.Manifest, error) { return manifest, nil }
 	t.Cleanup(func() { homeVolumePath, takeManifest = origHome, origManifest })
+}
+
+// learnSnapshotFiles lists the recorded snapshots a run left for slug.
+func learnSnapshotFiles(t *testing.T, slug string) []string {
+	t.Helper()
+	dir := filepath.Join(configpaths.Get().UserStateDir(), learnSnapshotDirName, slug)
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		if os.IsNotExist(err) {
+			return nil
+		}
+		t.Fatalf("read the learn snapshot dir: %v", err)
+	}
+	files := make([]string, 0, len(entries))
+	for _, entry := range entries {
+		files = append(files, entry.Name())
+	}
+	return files
+}
+
+// writePriorSnapshot writes a snapshot file a prior record names.
+func writePriorSnapshot(t *testing.T) string {
+	t.Helper()
+	path := filepath.Join(t.TempDir(), "prior.config.json")
+	if err := os.WriteFile(path, []byte(`{"path":"p","content":"{}"}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	return path
 }
 
 func seedHomeVolume(t *testing.T, k state.Key, volume string) {
@@ -299,6 +328,32 @@ func TestCaptureBaselineRecordFailure(t *testing.T) {
 	release()
 }
 
+// TestCaptureBaselineRemovesTheSnapshotWhenRecordingFails pins that the snapshot
+// a failed record would have named is deleted again, so the state tree does not
+// accumulate a file no record names.
+func TestCaptureBaselineRemovesTheSnapshotWhenRecordingFails(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	k := state.Key{Slug: "proj", Agent: "opencode2"}
+	seedHomeVolume(t, k, "vol-1")
+	stubLearnReadback(t, "/home/vol", readback.Manifest{})
+
+	orig := recordLearnSession
+	recordLearnSession = func(state.Key, state.LearnSession) error { return errors.New("record boom") }
+	t.Cleanup(func() { recordLearnSession = orig })
+
+	run := Passive(network.Policy{})
+	_, err := run.CaptureBaseline(context.Background(), k, "opencode2", AgentConfigSnapshot{
+		Path:    "/home/dev/.config/opencode2/opencode.json",
+		Content: []byte(`{"model":"demo/model"}`),
+	})
+	if err == nil || !strings.Contains(err.Error(), "record boom") {
+		t.Fatalf("CaptureBaseline error = %v, want the record failure", err)
+	}
+	if files := learnSnapshotFiles(t, k.Slug); len(files) != 0 {
+		t.Errorf("snapshots after the failed record = %v, want the just-written one removed", files)
+	}
+}
+
 // TestCaptureBaselineKeepsTheReplacedCaptureWhenRecordingFails pins that a
 // saved capture is deleted only once the new record no longer names it.
 func TestCaptureBaselineKeepsTheReplacedCaptureWhenRecordingFails(t *testing.T) {
@@ -356,6 +411,37 @@ func TestCaptureBaselineContinuesAnUnfinishedSession(t *testing.T) {
 	}
 }
 
+// TestCaptureBaselineReplacesTheContinuedSnapshot pins that continuing an
+// unfinished session deletes the snapshot the previous record named, which the
+// new present snapshot replaces.
+func TestCaptureBaselineReplacesTheContinuedSnapshot(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	k := state.Key{Slug: "proj", Agent: "claude-code"}
+	seedHomeVolume(t, k, "vol-1")
+	stubLearnReadback(t, "/home/vol", readback.Manifest{})
+
+	priorSnapshot := writePriorSnapshot(t)
+	//exhaustruct:ignore // only the fields the continuation reads
+	recordOrphanedSession(t, k, state.LearnSession{
+		StartedAt:        time.Date(2026, 12, 11, 16, 30, 0, 0, time.UTC),
+		HomeVolume:       "vol-1",
+		AgentConfigPath:  priorSnapshot,
+		AgentConfigState: state.LearnBaselinePresent,
+	})
+
+	run := Passive(network.Policy{})
+	t.Cleanup(run.Close)
+	if _, err := run.CaptureBaseline(context.Background(), k, "claude-code", AgentConfigSnapshot{
+		Path:    "/home/dev/.config/claude-code/settings.json",
+		Content: []byte(`{"model":"demo"}`),
+	}); err != nil {
+		t.Fatalf("CaptureBaseline: %v", err)
+	}
+	if _, err := os.Stat(priorSnapshot); !os.IsNotExist(err) {
+		t.Errorf("the continued session's prior snapshot still exists: %v", err)
+	}
+}
+
 // TestCaptureBaselineStartsAfreshOverAnUnusableSession pins that a learning
 // run does not continue a session it cannot extend: one taken against a home
 // volume since recreated, or one whose observation was saved for review, which
@@ -391,6 +477,7 @@ func TestCaptureBaselineStartsAfreshOverAnUnusableSession(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
+			record.AgentConfigPath = writePriorSnapshot(t)
 			recordOrphanedSession(t, k, record)
 
 			run := Passive(network.Policy{})
@@ -429,6 +516,9 @@ func TestCaptureBaselineStartsAfreshOverAnUnusableSession(t *testing.T) {
 				if _, err := os.Stat(record.ArtefactPath); !os.IsNotExist(err) {
 					t.Errorf("the replaced capture still exists: %v", err)
 				}
+			}
+			if _, err := os.Stat(record.AgentConfigPath); !os.IsNotExist(err) {
+				t.Errorf("the replaced record's snapshot still exists: %v", err)
 			}
 		})
 	}
@@ -621,6 +711,9 @@ func TestCaptureBaselineRecordsAVerifiedEmptyBaseline(t *testing.T) {
 	}
 	if recorded.AgentConfigPath != "" {
 		t.Errorf("AgentConfigPath = %q, want none for an empty baseline", recorded.AgentConfigPath)
+	}
+	if files := learnSnapshotFiles(t, k.Slug); len(files) != 0 {
+		t.Errorf("snapshots for an empty baseline = %v, want none", files)
 	}
 }
 

@@ -48,12 +48,13 @@ func (cf *ConfigFiles) mainConfigContent() []byte {
 }
 
 // ProvisionedMainConfig returns the VM path of the agent's main config and the
-// launcher content provisioned there: the merged snippets, or the host drop-in
-// fallback when no snippet exists. It is the launcher content, not the file the
-// VM currently holds, because the agent may have written its own settings beside
-// the launcher's keys.
+// content provisioning writes there: the merged snippets, or the host drop-in
+// fallback when no snippet exists, with a document that decodes to zero keys
+// read as no content. It is the launcher content, not the file the VM currently
+// holds, because the agent may have written its own settings beside the
+// launcher's keys.
 func (cf *ConfigFiles) ProvisionedMainConfig() (string, []byte) {
-	return cf.MergedPath, cf.mainConfigContent()
+	return cf.MergedPath, cf.launcherMainConfigContent()
 }
 
 // launcherMainConfigContent is mainConfigContent with a document that decodes to

@@ -3041,4 +3041,12 @@ func TestConfigLearnReplaysALegacySessionRefusingTheWriteBack(t *testing.T) {
 	if captured.analysis.AgentConfig.Path != "" || len(captured.analysis.AgentConfig.Content) != 0 {
 		t.Errorf("analysis.AgentConfig = %+v, want no snapshot for a legacy record", captured.analysis.AgentConfig)
 	}
+	snapshotDir := filepath.Join(configpaths.Get().UserStateDir(), "learn", key.Slug)
+	entries, err := os.ReadDir(snapshotDir)
+	if err != nil && !os.IsNotExist(err) {
+		t.Fatalf("read the learn snapshot dir: %v", err)
+	}
+	if len(entries) != 0 {
+		t.Errorf("the legacy replay wrote snapshot files: %v", entries)
+	}
 }

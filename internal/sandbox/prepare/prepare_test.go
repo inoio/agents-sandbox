@@ -1772,14 +1772,29 @@ func TestNewSessionExposesTheProvisionedAgentConfig(t *testing.T) {
 	dropIn := newSession(
 		sb, identity, "/target", "", options.RunOptions{},
 		reconfigPlan{configFiles: &reprovision.ConfigFiles{
+			MergedPath: "/home/dev/.config/opencode/opencode.jsonc",
+			Provisioned: map[string][]byte{
+				"/home/dev/.config/opencode/opencode.jsonc": []byte(`{"model":"drop-in"}`),
+			},
+		}},
+		vm.VMBootConnected,
+	)
+	if path, content := dropIn.AgentConfig(); path != "/home/dev/.config/opencode/opencode.jsonc" ||
+		string(content) != `{"model":"drop-in"}` {
+		t.Errorf("AgentConfig() = (%q, %q), want the drop-in fallback", path, content)
+	}
+
+	keylessDropIn := newSession(
+		sb, identity, "/target", "", options.RunOptions{},
+		reconfigPlan{configFiles: &reprovision.ConfigFiles{
 			MergedPath:  "/home/dev/.config/opencode/opencode.jsonc",
 			Provisioned: map[string][]byte{"/home/dev/.config/opencode/opencode.jsonc": []byte(`{}`)},
 		}},
 		vm.VMBootConnected,
 	)
-	if path, content := dropIn.AgentConfig(); path != "/home/dev/.config/opencode/opencode.jsonc" ||
-		string(content) != `{}` {
-		t.Errorf("AgentConfig() = (%q, %q), want the drop-in fallback", path, content)
+	if path, content := keylessDropIn.AgentConfig(); path != "/home/dev/.config/opencode/opencode.jsonc" ||
+		content != nil {
+		t.Errorf("AgentConfig() = (%q, %q), want no content for a keyless drop-in", path, content)
 	}
 
 	if path, content := (&Session{}).AgentConfig(); path != "" || content != nil {

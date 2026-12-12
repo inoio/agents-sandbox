@@ -163,26 +163,76 @@ func TestManagedConfigLayersForSkipsTheDropInWhenProvisioningIsOff(t *testing.T)
 }
 
 // TestProvisionedMainConfigReturnsTheLauncherContent pins that the exported
-// launcher content is the merged snippets, or the host drop-in fallback, with
-// the VM path it belongs at.
+// launcher content is what provisioning writes: the merged snippets, or the
+// host drop-in fallback, with the VM path it belongs at, and that a document
+// decoding to zero keys is no content.
 func TestProvisionedMainConfigReturnsTheLauncherContent(t *testing.T) {
-	merged := &ConfigFiles{HasSnippets: true, Merged: []byte("merged"), MergedPath: codexMainConfig}
+	merged := &ConfigFiles{HasSnippets: true, Merged: []byte(`{"model":"merged"}`), MergedPath: codexMainConfig}
 	path, content := merged.ProvisionedMainConfig()
-	if path != codexMainConfig || string(content) != "merged" {
-		t.Errorf("merged ProvisionedMainConfig = (%q, %q), want (%q, %q)", path, content, codexMainConfig, "merged")
+	if path != codexMainConfig || string(content) != `{"model":"merged"}` {
+		t.Errorf("merged ProvisionedMainConfig = (%q, %q), want (%q, %q)",
+			path, content, codexMainConfig, `{"model":"merged"}`)
 	}
 
 	dropIn := &ConfigFiles{
 		MergedPath:  codexMainConfig,
-		Provisioned: map[string][]byte{codexMainConfig: []byte("drop-in")},
+		Provisioned: map[string][]byte{codexMainConfig: []byte(`{"model":"drop-in"}`)},
 	}
 	path, content = dropIn.ProvisionedMainConfig()
-	if path != codexMainConfig || string(content) != "drop-in" {
-		t.Errorf("drop-in ProvisionedMainConfig = (%q, %q), want (%q, %q)", path, content, codexMainConfig, "drop-in")
+	if path != codexMainConfig || string(content) != `{"model":"drop-in"}` {
+		t.Errorf("drop-in ProvisionedMainConfig = (%q, %q), want (%q, %q)",
+			path, content, codexMainConfig, `{"model":"drop-in"}`)
+	}
+
+	for name, files := range map[string]*ConfigFiles{
+		"keyless merged snippets": {
+			HasSnippets: true,
+			Merged:      []byte("{}\n"),
+			MergedPath:  opencodeMergedPath,
+		},
+		"keyless drop-in": {
+			MergedPath:  opencodeMergedPath,
+			Provisioned: map[string][]byte{opencodeMergedPath: []byte("{}\n")},
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			path, content := files.ProvisionedMainConfig()
+			if path != opencodeMergedPath || len(content) != 0 {
+				t.Errorf("ProvisionedMainConfig = (%q, %q), want (%q, no content)",
+					path, content, opencodeMergedPath)
+			}
+		})
 	}
 
 	path, content = (&ConfigFiles{}).ProvisionedMainConfig()
 	if path != "" || len(content) != 0 {
 		t.Errorf("empty ProvisionedMainConfig = (%q, %q), want no path and no content", path, content)
+	}
+}
+
+// TestManagedConfigLayersForSkipsTheKeylessDropIn pins that the drop-in layer
+// uses the same content ProvisionedMainConfig returns: a host file decoding to
+// zero keys is no layer, so the proposal is not measured against it.
+func TestManagedConfigLayersForSkipsTheKeylessDropIn(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	paths := configpaths.Get()
+	home, err := paths.UserHomeDir()
+	if err != nil {
+		t.Fatalf("UserHomeDir: %v", err)
+	}
+	hostConfigDir := configpathstest.CreateDir(filepath.Join(home, ".config", "opencode"))
+	testutil.WriteFile(t, hostConfigDir, "opencode.jsonc", "{}\n")
+
+	layers, err := ManagedConfigLayersFor(paths, "opencode", "", true)
+	if err != nil {
+		t.Fatalf("ManagedConfigLayersFor: %v", err)
+	}
+	if layers.DropInAt != -1 {
+		t.Errorf("DropInAt = %d, want -1 for a keyless drop-in", layers.DropInAt)
+	}
+	for index, layer := range layers.Layers {
+		if layer.CandidateName == "opencode.jsonc" {
+			t.Errorf("layer %d = %+v, want no synthesized drop-in layer", index, layer)
+		}
 	}
 }
