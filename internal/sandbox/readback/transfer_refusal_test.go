@@ -125,6 +125,45 @@ func TestRenderApprovedNeverMarksAnExcludedLocation(t *testing.T) {
 	}, strings.Split(lines, "\n"))
 }
 
+// TestReportableRefusalsPinsBothNoPolicyCases pins the one shared drop-list:
+// with no policy and no declared pattern the harness report replaces the
+// per-file unsupported reasons, and once a pattern exists they name the path it
+// did not admit. A reviewed policy reports every refusal.
+func TestReportableRefusalsPinsBothNoPolicyCases(t *testing.T) {
+	refusals := []TransferRefusal{
+		{Reason: ReasonUnsupportedPath, Location: []string{"<key 1>"}},
+		{Reason: ReasonUnsupportedFile},
+		{Reason: ReasonUnsupportedFormat},
+		{Reason: ReasonExcludedPath, Location: []string{"<key 2>"}},
+	}
+	reasons := func(refusals []TransferRefusal) []TransferRefusalReason {
+		var got []TransferRefusalReason
+		for _, refusal := range refusals {
+			got = append(got, refusal.Reason)
+		}
+		return got
+	}
+
+	require.Equal(
+		t,
+		[]TransferRefusalReason{ReasonExcludedPath},
+		reasons(ReportableRefusals(refusals, nil, nil)),
+		"no policy and no pattern reports the harness once",
+	)
+	require.Equal(
+		t,
+		reasons(refusals),
+		reasons(ReportableRefusals(refusals, nil, []keypattern.Pattern{transferTestPattern(t, "model")})),
+		"a declared pattern keeps the unsupported reasons it did not admit",
+	)
+	require.Equal(
+		t,
+		reasons(refusals),
+		reasons(ReportableRefusals(refusals, matrixTransferPolicy{}, nil)),
+		"a reviewed policy reports every refusal",
+	)
+}
+
 func TestRenderBaselineIsSessionLevel(t *testing.T) {
 	missing := RenderBaseline("opencode2", ReasonBaselineMissing)
 	require.Contains(t, missing, "opencode2")

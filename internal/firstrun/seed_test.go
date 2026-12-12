@@ -1390,7 +1390,6 @@ func TestSeedReportsAnUnsupportedHarnessOnce(t *testing.T) {
 	require.Error(t, err)
 	require.Contains(t, err.Error(), "codex")
 	require.Contains(t, err.Error(), "automatic config transfer is not available")
-	require.True(t, result.TransferUnsupported)
 	require.Equal(t, 1, result.InstructionFiles)
 	slugDir := paths.UserSlugConfigDir("widget-abc")
 	require.NoFileExists(t, filepath.Join(slugDir, "codex", "config.toml"))
@@ -1408,7 +1407,7 @@ func TestSeedTierOnlyStillTransfersADeclaredPath(t *testing.T) {
 
 	pattern, err := keypattern.Compile("model")
 	require.NoError(t, err)
-	result, err := SeedFromHost(
+	_, err = SeedFromHost(
 		seedFactsFor("hermes", hostHome, ".hermes/config.yaml"),
 		paths,
 		hostHome,
@@ -1418,10 +1417,36 @@ func TestSeedTierOnlyStillTransfersADeclaredPath(t *testing.T) {
 	require.Error(t, err)
 	require.Contains(t, err.Error(), "hermes")
 	require.Contains(t, err.Error(), "automatic config transfer is not available")
-	require.True(t, result.TransferUnsupported)
 	slugDir := paths.UserSlugConfigDir("widget-abc")
 	require.FileExists(t, filepath.Join(slugDir, "hermes", "config.yaml"))
 	require.Contains(t, readSlugFile(t, slugDir, "hermes", "config.yaml"), "demo/model")
+}
+
+// TestSeedReportsThePathARefusedPatternDidNotAdmit pins the no-policy report
+// once the user declared a path: a two-key document whose authorized key
+// installs nothing because a sibling key refuses reports that refusal, so the
+// user learns what blocked the install.
+func TestSeedReportsThePathARefusedPatternDidNotAdmit(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	paths := configpaths.Get()
+	hostHome := t.TempDir()
+	writeHostFile(t, hostHome, ".hermes/config.yaml", "model: demo/model\ntheme: dark\n")
+
+	pattern, err := keypattern.Compile("model")
+	require.NoError(t, err)
+	_, err = SeedFromHost(
+		seedFactsFor("hermes", hostHome, ".hermes/config.yaml"),
+		paths,
+		hostHome,
+		SeedOptions{Patterns: []keypattern.Pattern{pattern}},
+	)
+
+	require.Error(t, err)
+	require.Contains(t, err.Error(), "Did not copy `.hermes/config.yaml`")
+	require.Contains(t, err.Error(), "outside the reviewed transfer policy")
+	require.NotContains(t, err.Error(), "dark", "the refusal stays value-free")
+	slugDir := paths.UserSlugConfigDir("widget-abc")
+	require.NoFileExists(t, filepath.Join(slugDir, "hermes", "config.yaml"))
 }
 
 // TestNoHeuristicTransferRemains pins the retirement: a harness with no policy
@@ -1434,7 +1459,7 @@ func TestNoHeuristicTransferRemains(t *testing.T) {
 	writeHostFile(t, hostHome, ".hermes/config.yaml",
 		"provider:\n  api_key: sk-seed-value\n  base_url: https://api.example/v1\n")
 
-	result, err := SeedFromHost(
+	_, err := SeedFromHost(
 		seedFactsFor("hermes", hostHome, ".hermes/config.yaml"),
 		paths,
 		hostHome,
@@ -1442,7 +1467,6 @@ func TestNoHeuristicTransferRemains(t *testing.T) {
 	)
 
 	require.Error(t, err)
-	require.True(t, result.TransferUnsupported)
 	slugDir := paths.UserSlugConfigDir("widget-abc")
 	require.NoFileExists(t, filepath.Join(slugDir, "hermes", "config.yaml"))
 	require.NoFileExists(t, filepath.Join(slugDir, "env.secret.yaml"))

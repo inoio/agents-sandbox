@@ -112,10 +112,11 @@ type SeedOptions struct {
 // not contain. A refused unit, an unreadable or over-cap file, and an
 // unsupported-file sibling are named in the returned error while the rest of the
 // run continues. A harness with no reviewed policy runs the same walk tier-only:
-// only a path the user declared transfers, and the run reports once that
-// automatic config transfer is unavailable (`SeedResult.TransferUnsupported`).
-// An unsupported path, file, or format is not repeated per file, because the
-// missing policy is the only reason; a shape-rule refusal is still reported.
+// only a path the user declared transfers, and the returned error reports once
+// that automatic config transfer is unavailable. Without a declared path an
+// unsupported path, file, or format is not repeated per file, because the
+// missing policy is the only reason; with one, the refusal reports the location
+// the declaration did not admit, and a shape-rule refusal is always reported.
 //
 // It then plans the agent's instruction files from the host again and copies
 // them verbatim to the same relative path under the managed agent config dir,
@@ -153,9 +154,7 @@ func SeedFromHost(
 	candidates := classifyHostFiles(f, profile, hostHome, hasPolicy)
 	declaredEnvVars, err := declaredSeedEnvVars(paths, f.Slug)
 	if err != nil {
-		//nolint:exhaustruct_v5 // only the per-run harness report is known
-		return SeedResult{TransferUnsupported: !hasPolicy},
-			fmt.Errorf("firstrun: read the declared secret scopes: %w", err)
+		return SeedResult{}, fmt.Errorf("firstrun: read the declared secret scopes: %w", err)
 	}
 	run := seedRun{
 		agentName:       f.Agent,
@@ -200,12 +199,11 @@ func SeedFromHost(
 		skips.transferUnsupported = readback.RenderHarnessUnsupported(f.Agent)
 	}
 	result := SeedResult{
-		Secrets:             migrated,
-		InstructionFiles:    instructions.copied,
-		InstructionDir:      targetDir,
-		TransferUnsupported: !hasPolicy,
-		InspectedOnly:       inspectedOnly,
-		Diagnostics:         diagnostics,
+		Secrets:          migrated,
+		InstructionFiles: instructions.copied,
+		InstructionDir:   targetDir,
+		InspectedOnly:    inspectedOnly,
+		Diagnostics:      diagnostics,
 	}
 	return result, skips.err()
 }
@@ -464,7 +462,7 @@ func (run seedRun) unitRefusals(
 		if len(blocking) == 0 {
 			continue
 		}
-		reported := run.reportableRefusals(blocking)
+		reported := readback.ReportableRefusals(blocking, run.policy, run.patterns)
 		if len(reported) == 0 {
 			continue
 		}
@@ -472,25 +470,6 @@ func (run seedRun) unitRefusals(
 			file.path, readback.TransferSeed, reported, run.revision()))
 	}
 	return refusals
-}
-
-// reportableRefusals drops the per-file reasons a no-policy harness's one
-// harness report already covers. A shape-rule, credential, or reference refusal
-// stays visible: it is a property of the file, not of the missing policy.
-func (run seedRun) reportableRefusals(refusals []readback.TransferRefusal) []readback.TransferRefusal {
-	if run.policy != nil {
-		return refusals
-	}
-	var reportable []readback.TransferRefusal
-	for _, refusal := range refusals {
-		switch refusal.Reason { //nolint:exhaustive // only the harness-reported reasons are dropped
-		case readback.ReasonUnsupportedPath, readback.ReasonUnsupportedFile,
-			readback.ReasonUnsupportedFormat:
-			continue
-		}
-		reportable = append(reportable, refusal)
-	}
-	return reportable
 }
 
 // blockingRefusals drops the unsupported-path refusals an inspect-only member
@@ -785,16 +764,16 @@ type seedRun struct {
 
 // SeedResult is what SeedFromHost wrote: the number of static secrets it
 // migrated to env.secret.yaml, the number of instruction files it copied into
-// InstructionDir, the inspect-only unit members it parsed but did not seed, the
-// successful-transfer diagnostics (including the user-approved provenance
-// marker), and whether automatic transfer was unavailable for the harness.
+// InstructionDir, the inspect-only unit members it parsed but did not seed, and
+// the successful-transfer diagnostics (including the user-approved provenance
+// marker). The run's one harness report for a harness with no reviewed policy is
+// part of the returned error, so no separate flag repeats it.
 type SeedResult struct {
-	Secrets             int
-	InstructionFiles    int
-	InstructionDir      string
-	TransferUnsupported bool
-	InspectedOnly       []string
-	Diagnostics         []string
+	Secrets          int
+	InstructionFiles int
+	InstructionDir   string
+	InspectedOnly    []string
+	Diagnostics      []string
 }
 
 // seedSkips are the host files the seed left uncopied, by reason.

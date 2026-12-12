@@ -396,10 +396,11 @@ func TestManagedConfigInspectsABenignConfigJSON(t *testing.T) {
 }
 
 // unsupportedHarnessFacts builds a no-policy harness write-back over one changed
-// config file and its resolved layer set.
+// config file, its recorded baseline state, and its resolved layer set.
 func unsupportedHarnessFacts(
 	t *testing.T,
 	home, baseline string,
+	baselineState state.LearnBaselineState,
 	patterns []keypattern.Pattern,
 	logger termio.Logger,
 ) ManagedConfigFacts {
@@ -411,7 +412,7 @@ func unsupportedHarnessFacts(
 		Home:     home,
 		ReadBack: readback.ReadBack{ConfigPaths: []string{configPath}, Changed: []string{configPath}},
 		Patterns: patterns,
-		Effect: newManagedConfigEffect([]byte(baseline), state.LearnBaselinePresent, reprovision.ManagedConfigLayers{
+		Effect: newManagedConfigEffect([]byte(baseline), baselineState, reprovision.ManagedConfigLayers{
 			ConfigPath:  configPath,
 			Pattern:     "config.yaml",
 			Layers:      []configmerge.SnippetLayer{{Dir: dir}},
@@ -436,7 +437,7 @@ func TestManagedConfigFindingsReportAnUnsupportedHarnessOnce(t *testing.T) {
 		logger := &termiotest.Mock{}
 
 		findings := ManagedConfigFindings(unsupportedHarnessFacts(
-			t, home, "model: demo/model\n", nil, logger))
+			t, home, "model: demo/model\n", state.LearnBaselinePresent, nil, logger))
 
 		require.Empty(t, findings)
 		require.Equal(t, 1, strings.Count(strings.Join(logger.WarnCalls, "\n"), report),
@@ -449,7 +450,8 @@ func TestManagedConfigFindingsReportAnUnsupportedHarnessOnce(t *testing.T) {
 		logger := &termiotest.Mock{}
 
 		findings := ManagedConfigFindings(unsupportedHarnessFacts(
-			t, home, "model: demo/model\n", []keypattern.Pattern{mustPattern(t, "model")}, logger))
+			t, home, "model: demo/model\n", state.LearnBaselinePresent,
+			[]keypattern.Pattern{mustPattern(t, "model")}, logger))
 
 		require.Len(t, findings, 1, "warnings: %v", logger.WarnCalls)
 		require.Equal(t, 1, strings.Count(strings.Join(logger.WarnCalls, "\n"), report),
@@ -457,4 +459,116 @@ func TestManagedConfigFindingsReportAnUnsupportedHarnessOnce(t *testing.T) {
 		require.NotNil(t, findings[0].Writes[0].ManagedConfig)
 		require.Contains(t, string(findings[0].Writes[0].ManagedConfig.Content), "demo/model")
 	})
+}
+
+// TestManagedConfigReportsThePathARefusedPatternDidNotAdmit pins the no-policy
+// report past the single harness warning: once the user declared a path, a
+// refusal for a key that declaration does not cover is reported, so a document
+// that also holds authorized keys explains why it still installed nothing.
+func TestManagedConfigReportsThePathARefusedPatternDidNotAdmit(t *testing.T) {
+	const configPath = ".hermes/config.yaml"
+	const content = "model: demo/model\ntheme: dark\n"
+	home := t.TempDir()
+	writeManagedConfig(t, home, configPath, content)
+	logger := &termiotest.Mock{}
+
+	findings := ManagedConfigFindings(unsupportedHarnessFacts(
+		t, home, content, state.LearnBaselinePresent,
+		[]keypattern.Pattern{mustPattern(t, "model")}, logger))
+
+	require.Empty(t, findings)
+	warnings := strings.Join(logger.WarnCalls, "\n")
+	require.Contains(t, warnings, "Did not write back `"+configPath+"`")
+	require.Contains(t, warnings, "outside the reviewed transfer policy")
+	require.NotContains(t, warnings, "dark", "the refusal stays value-free")
+}
+
+// TestManagedConfigHarnessReportNeverSuppressesABaselineRefusal pins that the
+// no-policy harness report is additive: a missing or unrecordable baseline still
+// refuses the write-back and names its own condition.
+func TestManagedConfigHarnessReportNeverSuppressesABaselineRefusal(t *testing.T) {
+	const configPath = ".hermes/config.yaml"
+	cases := []struct {
+		name          string
+		baselineState state.LearnBaselineState
+		wantRefusal   string
+	}{
+		{
+			name:          "missing",
+			baselineState: state.LearnBaselineMissing,
+			wantRefusal:   "the launch baseline was not recorded",
+		},
+		{
+			name:          "unrecordable",
+			baselineState: state.LearnBaselineUnrecordable,
+			wantRefusal:   "nothing was recorded because the launch content held a credential",
+		},
+	}
+	for _, test := range cases {
+		t.Run(test.name, func(t *testing.T) {
+			home := t.TempDir()
+			writeManagedConfig(t, home, configPath, "model: demo/model\n")
+			logger := &termiotest.Mock{}
+
+			findings := ManagedConfigFindings(unsupportedHarnessFacts(
+				t, home, "model: demo/model\n", test.baselineState, nil, logger))
+
+			require.Empty(t, findings)
+			warnings := strings.Join(logger.WarnCalls, "\n")
+			require.Contains(t, warnings, "automatic config transfer is not available")
+			require.Contains(t, warnings, test.wantRefusal)
+		})
+	}
+}
+
+// TestManagedConfigFailsClosedWithoutAManagedComparison pins the nil-Effect
+// boundary at the finder level: a policy harness with no managed comparison
+// warns once and writes nothing, instead of falling back to the retired
+// sanitizer path.
+func TestManagedConfigFailsClosedWithoutAManagedComparison(t *testing.T) {
+	home := t.TempDir()
+	writeManagedConfig(t, home, managedConfigTestPath, `{"model":"demo/model"}`)
+	logger := &termiotest.Mock{}
+
+	findings := ManagedConfigFindings(ManagedConfigFacts{
+		Agent: "opencode2",
+		Home:  home,
+		ReadBack: readback.ReadBack{
+			ConfigPaths: []string{managedConfigTestPath},
+			Changed:     []string{managedConfigTestPath},
+		},
+		Logger: logger,
+	})
+
+	require.Empty(t, findings)
+	warnings := strings.Join(logger.WarnCalls, "\n")
+	require.Contains(t, warnings, "no managed comparison is available")
+	require.NotContains(t, warnings, "Did not write back", "no transfer may substitute for the comparison")
+}
+
+// TestManagedConfigRefusesAnEnvTableHeaderCredential pins the rule the retired
+// sanitizer test covered: an env table's header value is a credential the walk
+// cannot classify or replace, so the strict path refuses the candidate.
+func TestManagedConfigRefusesAnEnvTableHeaderCredential(t *testing.T) {
+	home := t.TempDir()
+	writeManagedConfig(
+		t,
+		home,
+		managedConfigTestPath,
+		`{"mcp": {"otel": {"environment": {"OTEL_EXPORTER_OTLP_HEADERS": "Authorization=Bearer abcdefgh12345678"}}}}`,
+	)
+	logger := &termiotest.Mock{}
+
+	findings := ManagedConfigFindings(strictFacts(
+		t, home, `{}`, state.LearnBaselineEmpty,
+		managedLayerDirs(t, map[string]string{}, map[string]string{}),
+		nil, nil, nil, logger,
+	))
+
+	require.Empty(t, findings)
+	require.Contains(
+		t,
+		strings.Join(logger.WarnCalls, "\n"),
+		"it holds a credential outside the reviewed transfer policy",
+	)
 }

@@ -9,15 +9,15 @@ import (
 // SanitizeBaseline produces the recordable snapshot of the launcher content a
 // learning run provisioned as the agent's main config, before attach. It
 // replaces every path the harness policy classifies as a credential with its
-// env-var placeholder, then applies the transfer's shape rules to the whole
-// document: a remaining secret-shaped literal — a path the policy excludes, or
-// any raw credential under a harness with no reviewed policy — makes the
-// snapshot unrecordable, so a caller records that state and writes nothing.
+// env-var placeholder, then scans the whole document with the read-back's shape
+// rules (retainsCredentialValue and holdsUndeclaredSecretValue): a remaining
+// secret-shaped literal — a path the policy excludes, or any raw credential
+// under a harness with no reviewed policy — makes the snapshot unrecordable, so
+// a caller records that state and writes nothing.
 //
-// A document the transfer parser cannot decode is also unrecordable: the shape
-// rules cannot run, so no raw content may be persisted. A harness with no
-// reviewed policy has no path classification and is checked by the shape rules
-// alone.
+// A document the transfer parser cannot decode is also unrecordable: the scan
+// cannot run, so no raw content may be persisted. A harness with no reviewed
+// policy has no path classification and is checked by the scan alone.
 func SanitizeBaseline(path, agentName string, content []byte) ([]byte, bool) {
 	format, knownFormat := configdecode.FormatFor(path)
 	if !knownFormat {

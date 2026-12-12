@@ -3,6 +3,8 @@ package readback
 import (
 	"fmt"
 	"strings"
+
+	"github.com/inoio/agents-sandbox/internal/keypattern"
 )
 
 // TransferRefusalReason is the walker's value-free reason code. It is distinct
@@ -190,6 +192,31 @@ func RenderHarnessUnsupported(agentName string) string {
 			"so only a path you authorized yourself can transfer",
 		agentName,
 	)
+}
+
+// ReportableRefusals returns the refusals a caller reports per file. A harness
+// with no reviewed policy and no user-declared path is reported once at the
+// harness level, so the per-file unsupported path, file, and format reasons are
+// dropped: the missing policy is the only reason. Once the user declared a path,
+// an unsupported reason reports the location that declaration did not admit, so
+// it stays visible. A reviewed policy reports every refusal.
+func ReportableRefusals(
+	refusals []TransferRefusal,
+	policy TransferPolicy,
+	patterns []keypattern.Pattern,
+) []TransferRefusal {
+	if policy != nil || len(patterns) > 0 {
+		return refusals
+	}
+	var reportable []TransferRefusal
+	for _, refusal := range refusals {
+		switch refusal.Reason { //nolint:exhaustive // only the harness-reported reasons are dropped
+		case ReasonUnsupportedPath, ReasonUnsupportedFile, ReasonUnsupportedFormat:
+			continue
+		}
+		reportable = append(reportable, refusal)
+	}
+	return reportable
 }
 
 // RenderBaseline renders a baseline condition once per agent. It is

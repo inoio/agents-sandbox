@@ -197,12 +197,11 @@ func TestSeedFromHostCopiesInstructionFilesToTheMirrorRoot(t *testing.T) {
 
 	require.NoError(t, err)
 	require.Equal(t, SeedResult{
-		Secrets:             0,
-		InstructionFiles:    2,
-		InstructionDir:      managedClaudeDir(paths),
-		TransferUnsupported: true,
-		InspectedOnly:       nil,
-		Diagnostics:         nil,
+		Secrets:          0,
+		InstructionFiles: 2,
+		InstructionDir:   managedClaudeDir(paths),
+		InspectedOnly:    nil,
+		Diagnostics:      nil,
 	}, result)
 	rules, err := os.ReadFile(filepath.Join(managedClaudeDir(paths), "CLAUDE.md"))
 	require.NoError(t, err)

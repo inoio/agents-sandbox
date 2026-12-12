@@ -145,6 +145,7 @@ var matrixContexts = []matrixContext{
 	{name: "nested-table"},
 	{name: "env-table"},
 	{name: "name-value-pair"},
+	{name: "name-value-pair-list"},
 	{name: "args-list"},
 	{name: "command-string"},
 }
@@ -199,6 +200,14 @@ func matrixContent(
 				fmt.Sprintf(`{"pair":{"name":"%s","value":%s},`, keyClass.envKey, value.json),
 				`"pad":true}`,
 			}
+		case "name-value-pair-list":
+			// The list form carries the same pair objects inside an array,
+			// where no pair rule may be skipped because the container is not
+			// itself a table.
+			lines = []string{
+				fmt.Sprintf(`{"vars":[{"name":"%s","value":%s}],`, keyClass.envKey, value.json),
+				`"pad":true}`,
+			}
 		case "args-list":
 			lines = []string{
 				fmt.Sprintf(`{"args":["%s",%s],`, keyClass.flag, value.json),
@@ -233,6 +242,13 @@ func matrixContent(
 			fmt.Sprintf("  value: %s", value.yaml),
 			"pad: true",
 		}
+	case "name-value-pair-list":
+		lines = []string{
+			"vars:",
+			fmt.Sprintf("  - name: %s", keyClass.envKey),
+			fmt.Sprintf("    value: %s", value.yaml),
+			"pad: true",
+		}
 	case "args-list":
 		lines = []string{
 			"args:",
@@ -261,6 +277,8 @@ func matrixTOMLContent(context matrixContext, keyClass matrixKeyClass, value mat
 		return fmt.Sprintf("[env]\n%s = %s\n", keyClass.envKey, value.toml)
 	case "name-value-pair":
 		return fmt.Sprintf("[pair]\nname = %q\nvalue = %s\n", keyClass.envKey, value.toml)
+	case "name-value-pair-list":
+		return fmt.Sprintf("[[vars]]\nname = %q\nvalue = %s\n", keyClass.envKey, value.toml)
 	case "args-list":
 		return fmt.Sprintf("args = [%q, %s]\n", keyClass.flag, value.toml)
 	default:
@@ -295,7 +313,7 @@ func matrixExpectedReason(
 		return matrixSettingReason(keyClass, value)
 	case "env-table":
 		return matrixEnvTableReason(keyClass, value)
-	case "name-value-pair":
+	case "name-value-pair", "name-value-pair-list":
 		return matrixNameValueReason(keyClass, value)
 	case "args-list":
 		return matrixArgumentReason(keyClass, value)
@@ -515,6 +533,23 @@ func TestTransferMatrix(t *testing.T) {
 
 	require.Positive(t, accepted, "the matrix must exercise accepting cells")
 	require.Positive(t, refused, "the matrix must exercise refusing cells")
+}
+
+// TestTransferRefusesAnArrayOfNameValuePairs pins the fixed pair bypass in its
+// list form: the env-table rule must judge a pair object inside an array, not
+// only a standalone one. A non-secret pair with the same shape still transfers,
+// so the refusal comes from the pair rule rather than the array.
+func TestTransferRefusesAnArrayOfNameValuePairs(t *testing.T) {
+	secret := `{"vars":[{"name":"OPENAI_API_KEY","value":"hunter2pass"}]}`
+	benign := `{"vars":[{"name":"SERVICE_URL","value":"OPAQUEVALUE"}]}`
+
+	got, refusals := transferMatrixOutcome("matrix.json", secret)
+	require.Equal(t, ReasonExcludedPath, got)
+	requireValueFree(t, refusals, secret)
+	require.NotContains(t, Render("matrix", TransferSeed, refusals, ""), "hunter2pass")
+
+	controlGot, controlRefusals := transferMatrixOutcome("matrix.json", benign)
+	require.Empty(t, controlGot, "refusals: %v", controlRefusals)
 }
 
 // TestTransferValueClassAndLineBreakMatrix is the value-class × line-break slice

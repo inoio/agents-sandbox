@@ -80,7 +80,7 @@ func (f ManagedConfigFacts) managedConfigFindingsStrict(policy readback.Transfer
 			InspectUnitMember: false,
 		})
 		if len(result.Refusals) > 0 {
-			if reported := reportableWriteBackRefusals(result, policy); len(reported) > 0 {
+			if reported := readback.ReportableRefusals(result.Refusals, policy, patterns); len(reported) > 0 {
 				f.warnRefusal(candidate.path, reported, policy)
 			}
 			continue
@@ -279,29 +279,6 @@ func (f ManagedConfigFacts) warnRefusal(
 		"skipping managed agent config: %s",
 		readback.Render(configPath, readback.TransferWriteBack, refusals, policyRevision(policy)),
 	)
-}
-
-// reportableWriteBackRefusals drops the per-file reasons a no-policy harness's
-// one harness report already covers. A shape-rule, credential, or reference
-// refusal stays visible; a tier-only unsupported path or format does not repeat
-// the report.
-func reportableWriteBackRefusals(
-	result readback.TransferResult,
-	policy readback.TransferPolicy,
-) []readback.TransferRefusal {
-	if policy != nil {
-		return result.Refusals
-	}
-	var reportable []readback.TransferRefusal
-	for _, refusal := range result.Refusals {
-		switch refusal.Reason { //nolint:exhaustive // only the harness-reported reasons are dropped
-		case readback.ReasonUnsupportedPath, readback.ReasonUnsupportedFile,
-			readback.ReasonUnsupportedFormat:
-			continue
-		}
-		reportable = append(reportable, refusal)
-	}
-	return reportable
 }
 
 // policyRevision names the reviewed policy revision, or "" without a policy.
