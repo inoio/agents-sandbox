@@ -608,6 +608,11 @@ print-check-targets:
 check:
 	@CHECK_HEAVY_TARGETS="$(CHECK_HEAVY_TARGETS)" JOBS=$(JOBS) ./scripts/check.sh $(CHECK_TARGETS)
 
+# Read-only gate for a docs/brain-only change: the documentation and brain checks,
+# without the Go-heavy targets. CI still runs the full `make check`.
+check-docs:
+	@./scripts/check.sh brain-check docs-linkcheck
+
 # Read-only check for CI parity: fmt-check + lint + test + race + vulncheck (does not modify files).
 verify:
 	@CHECK_HEAVY_TARGETS="$(VERIFY_HEAVY_TARGETS)" JOBS=$(JOBS) ./scripts/check.sh $(VERIFY_TARGETS)

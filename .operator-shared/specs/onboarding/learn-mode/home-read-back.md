@@ -209,6 +209,9 @@ codex's `~/.codex/.tmp/` (a cloned plugin marketplace, ~62 MB), claude-code's `~
 
 ## Open validation
 
+Repeat an observation with [learn-mode verification](../../../guides/learn-mode-verification.md): it covers producing
+a home volume, the dump, the classification probe, and the leak check.
+
 - **Per-harness read-back** — checked against a real session for the seven harnesses above (opencode2 on
   2026-11-15; the other six on 2026-12-09, on the env-secret route), with one gap: a populated pi `auth.json` (saved
   API keys and OAuth credentials) was never observed — only `{}` on that route. None of them keeps config outside the

@@ -63,56 +63,39 @@ covered by neither, and today the read-back reports nothing for it while the pla
 
 ## Prerequisites
 
-- A KVM host, or this dev VM with nested-virt; a docker daemon and network (pi's OAuth exchange and the image build
-  need it).
-- `make build` in the checkout under test.
-- A scratch project outside this checkout (its own home volume, so the run cannot touch the dev home) and
-  `AGENTS_SANDBOX_EXPERIMENTAL_LEARN_MODE=true`.
-- An account for an OAuth provider pi supports; `anthropic` is the one already used for the login-host evidence.
+The environment baseline (KVM, Docker, network, the learn gate, the scratch-project rule, the dev-VM storage-root
+gotcha) and the dump/probe mechanics are in
+[learn-mode verification](../guides/learn-mode-verification.md). This issue adds only:
+
+- A real OAuth account for a provider pi supports; `anthropic` is the one already used for the login-host evidence.
 - A disposable API key for a second provider; `openrouter` is the useful one because its login stores a plain key
   and does not renew.
+- Two scratch projects (`/tmp/pi-auth-oauth`, `/tmp/pi-auth-key`), one per store state, plus a third for the mixed
+  case if it is run.
 
 ## Procedure
 
+The mechanics are the [verification guide](../guides/learn-mode-verification.md)'s steps; this section adds the
+pi-specific inputs and expectations.
+
 ### 1. Observe the OAuth store
 
-```console
-make build
-mkdir -p /tmp/pi-auth-oauth && cd /tmp/pi-auth-oauth && git init
-AGENTS_SANDBOX_EXPERIMENTAL_LEARN_MODE=true /path/to/agents-sandbox run --learn --agent pi
-```
+Build, then run a learning session in the OAuth scratch project (guide step 1) with `--agent pi`. In pi, run
+`/login anthropic` and finish the OAuth flow (on a headless VM paste the final redirect URL when pi offers it).
+Confirm pi reports the provider signed in, then quit. Answer the learn exit prompt with **Not now**: the analysis has
+already run, and nothing is written to a scope.
 
-In pi, run `/login anthropic` and finish the OAuth flow (on a headless VM paste the final redirect URL when pi
-offers it). Confirm pi reports the provider signed in, then quit. Answer the learn exit prompt with **Not now**:
-the analysis has already run, and nothing is written to a scope.
-
-Dump the volume while the VM is stopped:
-
-```console
-/path/to/agents-sandbox volume list -q
-/path/to/agents-sandbox volume inspect --format json <volume> | jq -r .path
-find "<volume-path>/.pi/agent" -maxdepth 2 -type f -printf '%M %s %p\n' | sort
-```
-
-Copy `.pi/agent/auth.json` out of the volume, replace every `access`, `refresh`, and `key` value with a fixed
-placeholder (same JSON shape), and keep that sanitized copy as the evidence. Record whether an `auth.json.lock` (or
-any other side file) appears; pi locks the store, and the lock must hold no value.
-
-Run pi once more (same volume) with the login still stored, so the startup path that reads the store is exercised as
-well; record whether pi signs in without prompting.
+Dump and sanitize `.pi/agent/auth.json` with guide step 2. Record whether an `auth.json.lock` (or any other side
+file) appears; pi locks the store, and the lock must hold no value. Run pi once more on the same volume with the
+login still stored, so the startup path that reads the store is exercised too; record whether pi signs in without
+prompting.
 
 ### 2. Observe the API-key store
 
-Use a fresh project or reset the volume, so an existing OAuth entry cannot mask the API-key case:
-
-```console
-mkdir -p /tmp/pi-auth-key && cd /tmp/pi-auth-key && git init
-AGENTS_SANDBOX_EXPERIMENTAL_LEARN_MODE=true /path/to/agents-sandbox run --learn --agent pi
-```
-
-In pi, `/login openrouter`, choose the API-key method, and paste the disposable key. Quit and answer **Not now**.
-Capture the sanitized document the same way. If pi validates the key during the flow, use a real disposable key and
-record only the provider, never the value.
+Use the second scratch project (or reset the volume), so an existing OAuth entry cannot mask the API-key case. Run
+the session the same way, then `/login openrouter`, choose the API-key method, and paste the disposable key. Quit and
+answer **Not now**. Capture the sanitized document with guide step 2. If pi validates the key during the flow, use a
+real disposable key and record only the provider, never the value.
 
 If the mixed case is cheap, do one more fresh volume: an OAuth login for `anthropic` plus an API key for
 `openrouter`, and confirm the two entries classify independently. Step 4 then needs a request on each provider's
@@ -120,16 +103,8 @@ credential (four requests across its two runs) before its leak check counts.
 
 ### 3. Classify the captured documents
 
-Run a temporary probe (deleted before the commit) against a temp home holding the sanitized store and a minimal
-`.pi/agent/settings.json`. The read-back records only the declared paths that exist, so both declared files must be
-present for the `ConfigPaths` check below to mean anything:
-
-```go
-readBack, err := readback.Read(home, "pi", readback.Manifest{})
-// print Kind, Source, Provider, EnvVar, and whether Value is empty - never Value itself
-```
-
-Record, per case:
+Follow guide step 3 against a temp home holding each sanitized store and a minimal `.pi/agent/settings.json` (the
+read-back records only declared paths that exist, so both declared files must be present), and record per case:
 
 | Store | Expected today | What a pass requires |
 |---|---|---|
@@ -143,14 +118,14 @@ Also confirm `ConfigPaths` contains both declared files and that the managed-con
 
 ### 4. Prove no value escapes
 
-Two runs per observed store are needed, because the exit prompt's answer changes what survives. The after-run writes
-its capture under `~/.local/state/agents-sandbox/learn/<slug>/` before the exit prompt and deletes it once the prompt
-returns, so the capture can only be inspected while the prompt is open. `config learn` replays a recorded session, and
-a finished exit clears that record whatever the answer, so the replay needs a run that ends without one.
+Run the guide step 4 pair for every store state that carries a value: the OAuth store, the API-key store, and the
+mixed store when it is produced. Each run starts against that store's own volume, because a run against one store
+never exercises the other's value, so a single run's zero-match search would leave one route untested.
 
-Run the pair for every store state that carries a value: the OAuth store, the API-key store, and the mixed store when
-it is produced. Each run in the pair starts against that store's own volume, since a run against one store never
-exercises the other's value.
+The pair is required because the exit prompt's answer changes what survives: the after-run writes its capture under
+`~/.local/state/agents-sandbox/learn/<slug>/` before the prompt and deletes it once the prompt returns, and a finished
+exit clears the session record whatever the answer. Steps 1 and 2 use separate volumes, so the OAuth run and the
+API-key run stay separate checks even when the optional mixed store is skipped.
 
 In both runs, complete at least one pi request that uses the stored credential (a short turn on the provider's
 model) before the exit prompt, and record that it completed before reading any leak-search result. A run that exits
@@ -196,6 +171,8 @@ process) so the after-run never clears the record; the saved capture and the ses
 The Save all run above does not cover this: its finished exit clears the session record.
 
 ### 5. Record the result
+
+Follow guide step 5, with the pi-specific destinations:
 
 - Replace the "populated pi `auth.json` was never observed" clause in
   [home read-back](../specs/onboarding/learn-mode/home-read-back.md) with the verified shape: the document's top-level
