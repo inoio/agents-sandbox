@@ -81,6 +81,37 @@ func TestChangelog(t *testing.T) {
 		assertStatus(t, result, 0)
 	})
 
+	t.Run("valid held names", func(t *testing.T) {
+		t.Parallel()
+		dir := newChangelogFixture(t, "held/1001.changed.md", "held/1033.fixed-1.md")
+		result := runChangelog(t, dir)
+		assertStatus(t, result, 0)
+	})
+
+	t.Run("held unknown type", func(t *testing.T) {
+		t.Parallel()
+		dir := newChangelogFixture(t, "held/1001.feature.md")
+		result := runChangelog(t, dir)
+		assertStatus(t, result, 1)
+		assertContains(t, "output", changelogOutput(result), "changelog.d/held/1001.feature.md: unknown type")
+	})
+
+	t.Run("held malformed name", func(t *testing.T) {
+		t.Parallel()
+		dir := newChangelogFixture(t, "held/note.md")
+		result := runChangelog(t, dir)
+		assertStatus(t, result, 1)
+		assertContains(t, "output", changelogOutput(result), "changelog.d/held/note.md: does not match")
+	})
+
+	t.Run("unexpected subdirectory", func(t *testing.T) {
+		t.Parallel()
+		dir := newChangelogFixture(t, "sub/432.added.md")
+		result := runChangelog(t, dir)
+		assertStatus(t, result, 1)
+		assertContains(t, "output", changelogOutput(result), "changelog.d/sub/: only held/ may be a subdirectory")
+	})
+
 	t.Run("code, no fragment", func(t *testing.T) {
 		t.Parallel()
 		dir := newChangelogFixture(t)
@@ -197,14 +228,14 @@ func TestChangelog(t *testing.T) {
 		assertContains(t, "output", changelogOutput(result), "no changelog.d")
 	})
 
-	t.Run("code, only nested fragment", func(t *testing.T) {
+	t.Run("code, only held fragment", func(t *testing.T) {
 		t.Parallel()
 		dir := newChangelogFixture(t)
-		writeChangelogFile(t, filepath.Join(dir, "changelog.d", "sub", "432.added.md"))
+		writeChangelogFile(t, filepath.Join(dir, "changelog.d", "held", "432.added.md"))
 		result := runChangelog(
 			t,
 			dir,
-			changelogChangedPath(t, "internal/foo/foo.go", "changelog.d/sub/432.added.md")...)
+			changelogChangedPath(t, "internal/foo/foo.go", "changelog.d/held/432.added.md")...)
 		assertStatus(t, result, 1)
 		assertContains(t, "output", changelogOutput(result), "no changelog.d")
 	})

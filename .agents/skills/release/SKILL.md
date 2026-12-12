@@ -94,8 +94,11 @@ ignored `README.md` aside; a feature held from this release lives in `changelog.
 assembled), together with the legacy `[Unreleased]` section of `CHANGELOG.md`, and turn them into the
 entries a reader wants. Read from the branch that will be tagged (step 7): `main` for a
 minor or major release, `release/<major>.<minor>` for a micro release, where the line's fixes and
-their fragments live. Order the fragments by section (`Added`, `Changed`, `Deprecated`, `Docs`,
-`Fixed`) and, within a section, by filename ascending, per
+their fragments live. Fetch first and read that branch, not the checkout you are in
+(`git fetch origin`, then `git show origin/main:<path>` and `git ls-tree origin/main changelog.d/`):
+a shared `main` worktree is routinely behind, and a stale skill, spec, or fragment list makes you
+reason from text that has already changed. Order the fragments by section (`Added`, `Changed`,
+`Deprecated`, `Docs`, `Fixed`) and, within a section, by filename ascending, per
 [`specs/ci/ci-pipeline.md`](../../../.operator-shared/specs/ci/ci-pipeline.md).
 
 - Use one heading per section in the order `Added`, `Changed`, `Deprecated`, `Docs`, `Fixed`. Merge duplicate headings
@@ -153,7 +156,10 @@ reaches a remote until step 5.
 
 Completion: `make check` green, `make test-hermetic` green on `main` (noted as expected-red on an older
 line), the last `main` fuzz run green, and the real-docker integration and harness-smoke steps run or noted
-for the maintainer.
+for the maintainer. A local failure is not noted as expected until you have named the failing test, quoted
+its error, and shown a positive control: in an intercepted VM, a successful `agents-sandbox build` proves
+build-CA adoption works, so a failed image build belongs to the test's request (it passes no CA bundle, while
+`buildFromPlan` assembles one) and not to the product.
 
 ### 3. Choose a version
 
@@ -240,7 +246,10 @@ gh api "repos/$repo/git/refs" -f ref="refs/tags/vX.Y.Z" -f sha="$sha"
 ```
 
 CI then cross-compiles the three targets, publishes the GitHub Release with auto-generated notes,
-bumps the Homebrew formula, and then dispatches the docs deploy for a final release.
+bumps the Homebrew formula, and then dispatches the docs deploy for a final release. That pipeline is
+the `tag-guard`, `release`, `attest`, and `publish` jobs of `.github/workflows/ci.yml` — there is no
+separate release workflow — and `tag-guard` first refuses a tag whose commit is not on `main` or a
+`release/*` branch.
 
 ### 8. Set the release notes
 
@@ -250,6 +259,10 @@ then replace the auto-generated body with the authored notes:
 ```
 gh release edit vX.Y.Z --notes-file <file>
 ```
+
+Draft the notes inside the release worktree, as an untracked file, rather than under `/tmp`: the body
+is approved in step 5 and reaches the Release only here, so it must survive a context reset or a
+crashed session in between.
 
 Add `--prerelease` for a pre-release. The notes live only in the release body; `CHANGELOG.md` stays
 the in-repo record.
