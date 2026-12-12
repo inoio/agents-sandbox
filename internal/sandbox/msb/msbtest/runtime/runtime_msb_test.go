@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/Masterminds/semver/v3"
 	msbSdk "github.com/superradcompany/microsandbox/sdk/go"
@@ -195,12 +196,16 @@ func TestInstallIsolatedRuntimeHomeLocksReuseHome(t *testing.T) {
 	previousHome := isolatedRuntimeHome
 	t.Cleanup(func() { isolatedRuntimeHome = previousHome })
 
+	expectedLock := reuseLockPath(reuseDir)
+	if canonical, evalErr := filepath.EvalSymlinks(reuseDir); evalErr == nil {
+		expectedLock = reuseLockPath(canonical)
+	}
 	release := InstallIsolatedRuntimeHome()
-	if !lockContended(t, reuseLockPath(reuseDir)) {
+	if !lockContended(t, expectedLock) {
 		t.Error("the reuse lock is free while the run holds it, want it held")
 	}
 	release()
-	if lockContended(t, reuseLockPath(reuseDir)) {
+	if lockContended(t, expectedLock) {
 		t.Error("the reuse lock is still held after release")
 	}
 }
@@ -1027,11 +1032,67 @@ func TestInstallIsolatedRuntimeHomeLocksCanonicalReuseHome(t *testing.T) {
 	t.Setenv(reuseRuntimeHomeEnv, alias)
 
 	release := InstallIsolatedRuntimeHome()
-	if got := IsolatedRuntimeHome(); got != canonical {
-		t.Errorf("IsolatedRuntimeHome() = %q, want the canonical %q", got, canonical)
+	if got := IsolatedRuntimeHome(); got != alias {
+		t.Errorf("IsolatedRuntimeHome() = %q, want the validated alias %q", got, alias)
 	}
-	if !lockContended(t, reuseLockPath(canonical)) {
+	canonicalLock := reuseLockPath(canonical)
+	if resolvedCanonical, evalErr := filepath.EvalSymlinks(canonical); evalErr == nil {
+		canonicalLock = reuseLockPath(resolvedCanonical)
+	}
+	if !lockContended(t, canonicalLock) {
 		t.Error("the canonical home's lock is free while the alias run holds it")
 	}
+	if !lockContended(t, reuseLockPath(alias)) {
+		t.Error("the alias home's lock is free while the alias run holds it")
+	}
 	release()
+}
+
+// TestConvergeIsolatedRuntimeRefusesSymlinkedPairOnReuse pins that a resolved
+// pair is not trusted through a symlinked pair directory either.
+func TestConvergeIsolatedRuntimeRefusesSymlinkedPairOnReuse(t *testing.T) {
+	home := t.TempDir()
+	outsideBin := filepath.Join(t.TempDir(), "bin")
+	if err := os.MkdirAll(outsideBin, 0o750); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(outsideBin, filepath.Join(home, "bin")); err != nil {
+		t.Fatal(err)
+	}
+	installCalls := 0
+	stubRuntimeSeams(t,
+		func(msbSdk.RuntimeConfig) (msbSdk.ResolvedRuntime, error) { return homeRuntime(home), nil },
+		func(context.Context, string) (string, error) { return msbSdk.SDKVersion(), nil },
+		func(context.Context, msbSdk.RuntimeConfig, msbSdk.InstallOptions) (msbSdk.ResolvedRuntime, error) {
+			installCalls++
+			return homeRuntime(home), nil
+		},
+	)
+
+	if _, err := convergeIsolatedRuntime(context.Background(), home); err == nil {
+		t.Fatal("convergeIsolatedRuntime() error = nil, want a symlinked-directory refusal")
+	}
+	if installCalls != 0 {
+		t.Errorf("install called %d times, want 0", installCalls)
+	}
+}
+
+// TestProbeMSBVersionBoundsOutputWait pins the WaitDelay: a child that leaves
+// stdout open must not extend the probe past cancellation for long.
+func TestProbeMSBVersionBoundsOutputWait(t *testing.T) {
+	script := filepath.Join(t.TempDir(), "msb")
+	content := "#!/bin/sh\nsleep 30 &\nwait\n"
+	if err := os.WriteFile(script, []byte(content), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 200*time.Millisecond)
+	defer cancel()
+
+	start := time.Now()
+	if _, err := probeMSBVersion(ctx, script); err == nil {
+		t.Fatal("probeMSBVersion() error = nil, want a cancelled probe")
+	}
+	if elapsed := time.Since(start); elapsed > 5*time.Second {
+		t.Errorf("probeMSBVersion took %s after a 200ms deadline; WaitDelay is not bounding it", elapsed)
+	}
 }

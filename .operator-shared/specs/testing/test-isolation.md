@@ -148,7 +148,8 @@ the SDK runtime is not downloaded and the cached images are not re-transferred o
 built are removed at teardown (the microsandbox image transfer dominates the suite's wall time, so the cold tier is
 the exception rather than the default). The
 reuse directory is resolved to an absolute path and held under an exclusive lock beside it for the run's
-lifetime, so two runs that share it serialize instead of one run's post-run sandbox sweep destroying the other's
+lifetime; an aliased (symlinked) home locks both its canonical target and the configured alias, so aliases serialize
+and a run still on the pre-canonical layout waits, so two runs that share it serialize instead of one run's post-run sandbox sweep destroying the other's
 live VMs.
 
 A reused home is version-aware. On the first `EnsureIsolatedRuntime` of a run the helper resolves the home's runtime
@@ -158,7 +159,7 @@ pair, reads `<home>/bin/msb --version`, and compares it with the SDK pin (`msbSd
 files under `<home>/bin` and `<home>/lib/libkrunfw*` are removed first, because the installer refuses a partial pair;
 the removal happens only when the home holds exactly one of the platform-specific pair files and the resolver's error
 names the home's paths, so a configured override's error never authorises deleting a home remnant, and a `bin/` or
-`lib/` that is not a real directory (a symlink out of the home) is refused. A pair resolved outside the home (a
+`lib/` that is not a real directory (a symlink out of the home) is refused before both reuse and cleanup. A pair resolved outside the home (a
 `paths.msb` or `MSB_CONFIG_PATH` override) is refused rather than repaired: a reinstall cannot change what resolution
 prefers, and deleting the resolved path could destroy a developer's runtime. The post-install check reads the pair
 ordinary resolution selects, not only the installer's return value.

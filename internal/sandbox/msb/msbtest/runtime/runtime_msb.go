@@ -132,23 +132,34 @@ func installReusedRuntimeHome(dir string) func() {
 	if mkdirErr := os.MkdirAll(reuseHome, 0o750); mkdirErr != nil {
 		panic(fmt.Sprintf("create reused microsandbox home %s: %v", reuseHome, mkdirErr))
 	}
+	// Lock the canonical directory so aliases of one home serialize, and also
+	// the alias path so a run still on the pre-canonical layout waits for us.
 	canonicalHome, err := filepath.EvalSymlinks(reuseHome)
 	if err != nil {
 		panic(fmt.Sprintf("canonicalize reused microsandbox home %s: %v", reuseHome, err))
 	}
-	if filepath.Base(canonicalHome) != msbHomeDirName {
-		panic(fmt.Sprintf(
-			"reused microsandbox home %s resolves to %s, which must be named %q",
-			reuseHome, canonicalHome, msbHomeDirName,
-		))
-	}
-	release, err := acquireReuseLock(canonicalHome)
+	canonicalRelease, err := acquireReuseLock(canonicalHome)
 	if err != nil {
 		panic(fmt.Sprintf("lock reused microsandbox home %s: %v", canonicalHome, err))
 	}
-	setMSBHome(canonicalHome)
-	isolatedRuntimeHome = canonicalHome
-	return release
+	releases := []func(){canonicalRelease}
+	if canonicalHome != reuseHome {
+		aliasRelease, err := acquireReuseLock(reuseHome)
+		if err != nil {
+			canonicalRelease()
+			panic(fmt.Sprintf("lock reused microsandbox home alias %s: %v", reuseHome, err))
+		}
+		releases = append(releases, aliasRelease)
+	}
+	// MSB_HOME keeps the validated `msb` basename; configpaths.MSBHome derives
+	// the home from it.
+	setMSBHome(reuseHome)
+	isolatedRuntimeHome = reuseHome
+	return func() {
+		for _, release := range releases {
+			release()
+		}
+	}
 }
 
 // setMSBHome points the SDK at home and selects the file-backed host secret
@@ -439,6 +450,11 @@ func observeResolvedPair(
 	resolved msbSdk.ResolvedRuntime,
 	requiredVersion string,
 ) (runtimeObservation, error) {
+	for _, name := range []string{"bin", "lib"} {
+		if err := refuseSymlinkedDirectory(filepath.Join(home, name)); err != nil {
+			return runtimeObservation{}, err
+		}
+	}
 	if !runtimePairIsHomeOwned(home, resolved) {
 		return runtimeObservation{}, fmt.Errorf(
 			"microsandbox runtime in %s resolves to %s (%s), not the isolated home; unset MSB_CONFIG_PATH or remove paths.msb from %s",
