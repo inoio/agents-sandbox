@@ -1,0 +1,543 @@
+package readback
+
+import (
+	"maps"
+	"testing"
+
+	"github.com/stretchr/testify/require"
+
+	"github.com/inoio/agents-sandbox/internal/configdecode"
+	"github.com/inoio/agents-sandbox/internal/configmerge"
+	"github.com/inoio/agents-sandbox/internal/keypattern"
+	"github.com/inoio/agents-sandbox/internal/sandbox/state"
+)
+
+// writeBackDocument parses a JSON fixture document; an empty string is the nil
+// document a verified-empty baseline carries.
+func writeBackDocument(t *testing.T, content string) *configdecode.TransferDocument {
+	t.Helper()
+	if content == "" {
+		return nil
+	}
+	return mustParseTransfer(t, []byte(content))
+}
+
+func writeBackRefusalPaths(refusals []TransferRefusal) [][]string {
+	paths := make([][]string, 0, len(refusals))
+	for _, refusal := range refusals {
+		paths = append(paths, refusal.Path)
+	}
+	return paths
+}
+
+// writeBackPolicy is a fixture policy marking a permission group and a few
+// exact values, so the comparison exercises G4 without a full harness table.
+func writeBackPolicy(compared map[string]CompareMode, allowedPaths ...string) *transferFixturePolicy {
+	policy := newTransferFixturePolicy()
+	maps.Copy(policy.compared, compared)
+	policy.allow(allowedPaths...)
+	return policy
+}
+
+func TestWriteBackRefusesAChangedPermissionGroup(t *testing.T) {
+	policy := writeBackPolicy(map[string]CompareMode{"permissions": CompareOrderedGroup}, "permissions")
+	baseline := writeBackDocument(t, `{"permissions":[{"action":"read","resource":"*","effect":"allow"}]}`)
+
+	cases := map[string]string{
+		"added rule": `{"permissions":[{"action":"read","resource":"*","effect":"allow"},` +
+			`{"action":"write","resource":"*","effect":"allow"}]}`,
+		"removed rule": `{"permissions":[]}`,
+		"reordered rules": `{"permissions":[{"action":"write","resource":"*","effect":"allow"},` +
+			`{"action":"read","resource":"*","effect":"allow"}]}`,
+	}
+	for name, proposedContent := range cases {
+		t.Run(name, func(t *testing.T) {
+			proposed := writeBackDocument(t, proposedContent)
+
+			refusals, consents := CompareManagedEffect(
+				baseline, proposed, proposed, state.LearnBaselinePresent, nil, nil, policy, nil)
+
+			require.Equal(t, []TransferRefusalReason{ReasonWriteBackChanged}, transferTestReasons(refusals))
+			require.Equal(t, [][]string{{"permissions"}}, transferTestRefusalLocations(refusals))
+			require.Empty(t, consents)
+		})
+	}
+}
+
+func TestWriteBackAcceptsAnIdenticalGroup(t *testing.T) {
+	policy := writeBackPolicy(map[string]CompareMode{"permissions": CompareOrderedGroup}, "permissions")
+	document := `{"permissions":[{"action":"read","resource":"*","effect":"allow"}]}`
+
+	refusals, consents := CompareManagedEffect(
+		writeBackDocument(t, document), writeBackDocument(t, document), writeBackDocument(t, document),
+		state.LearnBaselinePresent, nil, nil, policy, nil)
+
+	require.Empty(t, refusals)
+	require.Empty(t, consents)
+}
+
+func TestWriteBackAcceptsAnUnchangedEffectiveGroupFromAHigherLayer(t *testing.T) {
+	policy := writeBackPolicy(map[string]CompareMode{"permissions": CompareOrderedGroup}, "permissions")
+	baseline := writeBackDocument(t, `{"permissions":[{"action":"read","resource":"*","effect":"allow"}]}`)
+	candidate := writeBackDocument(t, `{"permissions":[{"action":"read","resource":"src","effect":"deny"}]}`)
+	proposed := writeBackDocument(t, `{"permissions":[{"action":"read","resource":"*","effect":"allow"}]}`)
+
+	refusals, consents := CompareManagedEffect(
+		baseline, candidate, proposed, state.LearnBaselinePresent, nil, nil, policy, nil)
+
+	require.Empty(t, refusals)
+	require.Empty(t, consents)
+}
+
+func TestWriteBackDetectsAMergeOrderChange(t *testing.T) {
+	policy := writeBackPolicy(map[string]CompareMode{"permissions": CompareOrderedGroup}, "permissions")
+	baseline := writeBackDocument(t, `{"permissions":[`+
+		`{"action":"read","resource":"*","effect":"allow"},`+
+		`{"action":"write","resource":"*","effect":"allow"}]}`)
+	candidate := writeBackDocument(t, `{"permissions":[`+
+		`{"action":"read","resource":"*","effect":"allow"},`+
+		`{"action":"write","resource":"*","effect":"allow"}]}`)
+	proposed := writeBackDocument(t, `{"permissions":[`+
+		`{"action":"write","resource":"*","effect":"allow"},`+
+		`{"action":"read","resource":"*","effect":"allow"}]}`)
+
+	refusals, consents := CompareManagedEffect(
+		baseline, candidate, proposed, state.LearnBaselinePresent, nil, nil, policy, nil)
+
+	require.Equal(t, []TransferRefusalReason{ReasonWriteBackChanged}, transferTestReasons(refusals))
+	require.Equal(t, [][]string{{"permissions"}}, transferTestRefusalLocations(refusals))
+	require.Empty(t, consents)
+}
+
+func TestWriteBackRefusesAChangedBaseURLOrMCPEntry(t *testing.T) {
+	t.Run("baseURL", func(t *testing.T) {
+		policy := writeBackPolicy(
+			map[string]CompareMode{"provider.acme.options.baseURL": CompareExact},
+			"provider", "provider.acme", "provider.acme.options", "provider.acme.options.baseURL")
+		baseline := writeBackDocument(t, `{"provider":{"acme":{"options":{"baseURL":"https://a.example/v1"}}}}`)
+		proposed := writeBackDocument(t, `{"provider":{"acme":{"options":{"baseURL":"https://b.example/v1"}}}}`)
+
+		refusals, consents := CompareManagedEffect(
+			baseline, proposed, proposed, state.LearnBaselinePresent, nil, nil, policy, nil)
+
+		require.Equal(t, []TransferRefusalReason{ReasonWriteBackChanged}, transferTestReasons(refusals))
+		require.Equal(t, [][]string{{"provider", "acme", "options", "baseURL"}},
+			transferTestRefusalLocations(refusals))
+		require.Empty(t, consents)
+	})
+
+	t.Run("MCP entry", func(t *testing.T) {
+		policy := writeBackPolicy(map[string]CompareMode{"mcp.server": CompareExact}, "mcp", "mcp.server")
+		baseline := writeBackDocument(t, `{"mcp":{"server":{"command":"old","enabled":true}}}`)
+		proposed := writeBackDocument(t, `{"mcp":{"server":{"command":"new","enabled":true}}}`)
+
+		refusals, consents := CompareManagedEffect(
+			baseline, proposed, proposed, state.LearnBaselinePresent, nil, nil, policy, nil)
+
+		require.Equal(t, []TransferRefusalReason{ReasonWriteBackChanged}, transferTestReasons(refusals))
+		require.Equal(t, [][]string{{"mcp", "server"}}, transferTestRefusalLocations(refusals))
+		require.Empty(t, consents)
+	})
+}
+
+func TestWriteBackHoldsAUserApprovedPathAtItsManagedValue(t *testing.T) {
+	policy := newTransferFixturePolicy()
+	pattern := transferTestPattern(t, "agent.build.prompt")
+	baseline := writeBackDocument(t, `{"agent":{"build":{"prompt":"managed"}}}`)
+	proposed := writeBackDocument(t, `{"agent":{"build":{"prompt":"widened"}}}`)
+
+	refusals, consents := CompareManagedEffect(
+		baseline, proposed, proposed, state.LearnBaselinePresent, nil, nil, policy,
+		[]keypattern.Pattern{pattern})
+
+	require.Equal(t, []TransferRefusalReason{ReasonWriteBackChanged}, transferTestReasons(refusals))
+	require.Equal(t, [][]string{{"agent", "build", "prompt"}}, writeBackRefusalPaths(refusals))
+	require.Equal(t, [][]string{{"<key 1>", "<key 2>", "<key 3>"}},
+		transferTestRefusalLocations(refusals))
+	require.Empty(t, consents)
+}
+
+func TestWriteBackRefusesARemovedUserApprovedPath(t *testing.T) {
+	policy := newTransferFixturePolicy()
+	pattern := transferTestPattern(t, "agent.build.prompt")
+	baseline := writeBackDocument(t, `{"agent":{"build":{"prompt":"managed"}}}`)
+
+	refusals, consents := CompareManagedEffect(
+		baseline, writeBackDocument(t, `{}`), writeBackDocument(t, `{}`),
+		state.LearnBaselinePresent, nil, nil, policy, []keypattern.Pattern{pattern})
+
+	require.Equal(t, []TransferRefusalReason{ReasonWriteBackChanged}, transferTestReasons(refusals))
+	require.Equal(t, [][]string{{"agent", "build", "prompt"}}, writeBackRefusalPaths(refusals))
+	require.Empty(t, consents)
+}
+
+func TestWriteBackRefusesALiteralWhereTheBaselineHoldsAReference(t *testing.T) {
+	policy := newTransferFixturePolicy()
+	policy.static["provider.acme.options.apiKey"] = true
+	baseline := writeBackDocument(t,
+		`{"provider":{"acme":{"options":{"baseURL":"https://api.acme.example/v1","apiKey":"${X_API_KEY}"}}}}`)
+	candidate := writeBackDocument(t,
+		`{"provider":{"acme":{"options":{"baseURL":"https://api.acme.example/v1","apiKey":"sk-live-literal"}}}}`)
+	proposed := writeBackDocument(t,
+		`{"provider":{"acme":{"options":{"baseURL":"https://api.acme.example/v1","apiKey":"${ACME_API_KEY}"}}}}`)
+	credentials := []Credential{{
+		Kind:     CredentialStatic,
+		Provider: "acme",
+		EnvVar:   "ACME_API_KEY",
+		Hosts:    []string{"api.acme.example"},
+		Value:    "sk-live-literal",
+		Path:     []string{"provider", "acme", "options", "apiKey"},
+	}}
+
+	refusals, consents := CompareManagedEffect(
+		baseline, candidate, proposed, state.LearnBaselinePresent, credentials, nil, policy, nil)
+
+	require.Equal(t, []TransferRefusalReason{ReasonWriteBackChanged}, transferTestReasons(refusals))
+	require.Empty(t, consents)
+}
+
+func TestWriteBackReportsANewProviderAsAConsent(t *testing.T) {
+	providerPath := []string{"provider", "acme", "options", "apiKey"}
+
+	t.Run("candidate baseURL", func(t *testing.T) {
+		policy := newTransferFixturePolicy()
+		policy.static["provider.acme.options.apiKey"] = true
+		candidate := writeBackDocument(t,
+			`{"provider":{"acme":{"options":{"baseURL":"https://api.acme.example/v1","apiKey":"sk-live-literal"}}}}`)
+		credentials := []Credential{{
+			Kind:     CredentialStatic,
+			Provider: "acme",
+			EnvVar:   "ACME_API_KEY",
+			Hosts:    []string{"api.acme.example"},
+			Value:    "sk-live-literal",
+			Path:     providerPath,
+		}}
+
+		refusals, consents := CompareManagedEffect(
+			writeBackDocument(t, `{}`), candidate, candidate, state.LearnBaselineEmpty,
+			credentials, nil, policy, nil)
+
+		require.Empty(t, refusals)
+		require.Equal(t, []Consent{
+			{Kind: ConsentProvider, Provider: "acme", Host: "api.acme.example", EnvVar: ""},
+			{Kind: ConsentAPIKey, Provider: "acme", Host: "api.acme.example", EnvVar: "ACME_API_KEY"},
+		}, consents)
+	})
+
+	t.Run("snapshot api host", func(t *testing.T) {
+		policy := newTransferFixturePolicy()
+		policy.static["provider.abacus.options.apiKey"] = true
+		candidate := writeBackDocument(t,
+			`{"provider":{"abacus":{"options":{"apiKey":"sk-live-literal"}}}}`)
+		credentials := []Credential{{
+			Kind:     CredentialStatic,
+			Provider: "abacus",
+			EnvVar:   "ABACUS_API_KEY",
+			Hosts:    []string{"routellm.abacus.ai"},
+			Value:    "sk-live-literal",
+			Path:     []string{"provider", "abacus", "options", "apiKey"},
+		}}
+
+		refusals, consents := CompareManagedEffect(
+			writeBackDocument(t, `{}`), candidate, candidate, state.LearnBaselineEmpty,
+			credentials, nil, policy, nil)
+
+		require.Empty(t, refusals)
+		require.Equal(t, []Consent{
+			{Kind: ConsentProvider, Provider: "abacus", Host: "routellm.abacus.ai", EnvVar: ""},
+			{Kind: ConsentAPIKey, Provider: "abacus", Host: "routellm.abacus.ai", EnvVar: "ABACUS_API_KEY"},
+		}, consents)
+	})
+
+	t.Run("candidate baseURL overrides the snapshot api host", func(t *testing.T) {
+		policy := newTransferFixturePolicy()
+		policy.static["provider.abacus.options.apiKey"] = true
+		candidate := writeBackDocument(t,
+			`{"provider":{"abacus":{"options":{"baseURL":"https://proxy.example/v1","apiKey":"sk-live-literal"}}}}`)
+		credentials := []Credential{{
+			Kind:     CredentialStatic,
+			Provider: "abacus",
+			EnvVar:   "ABACUS_API_KEY",
+			Hosts:    []string{"proxy.example"},
+			Value:    "sk-live-literal",
+			Path:     []string{"provider", "abacus", "options", "apiKey"},
+		}}
+
+		refusals, consents := CompareManagedEffect(
+			writeBackDocument(t, `{}`), candidate, candidate, state.LearnBaselineEmpty,
+			credentials, nil, policy, nil)
+
+		require.Empty(t, refusals)
+		require.Equal(t, []Consent{
+			{Kind: ConsentProvider, Provider: "abacus", Host: "proxy.example", EnvVar: ""},
+			{Kind: ConsentAPIKey, Provider: "abacus", Host: "proxy.example", EnvVar: "ABACUS_API_KEY"},
+		}, consents)
+	})
+}
+
+func TestWriteBackConsentsAModelTargetingANewProvider(t *testing.T) {
+	cases := map[string]struct {
+		content string
+		host    string
+	}{
+		"model":       {content: `{"model":"abacus/gpt-x"}`, host: "routellm.abacus.ai"},
+		"small model": {content: `{"small_model":"abacus/gpt-x"}`, host: "routellm.abacus.ai"},
+		"baseURL override": {
+			content: `{"model":"abacus/gpt-x","provider":{"abacus":{"options":{"baseURL":"https://proxy.example/v1"}}}}`,
+			host:    "proxy.example",
+		},
+		"keyless provider entry alongside the model": {
+			content: `{"model":"abacus/gpt-x","provider":{"abacus":{}}}`,
+			host:    "routellm.abacus.ai",
+		},
+	}
+	for name, testCase := range cases {
+		t.Run(name, func(t *testing.T) {
+			document := writeBackDocument(t, testCase.content)
+
+			refusals, consents := CompareManagedEffect(
+				nil, document, document, state.LearnBaselineEmpty, nil, nil,
+				newTransferFixturePolicy(), nil)
+
+			require.Empty(t, refusals)
+			require.Equal(t, []Consent{
+				{Kind: ConsentProvider, Provider: "abacus", Host: testCase.host, EnvVar: ""},
+			}, consents)
+		})
+	}
+}
+
+func TestWriteBackDoesNotConsentAModelWithinTheBaseline(t *testing.T) {
+	baseline := writeBackDocument(t,
+		`{"provider":{"abacus":{"options":{"baseURL":"https://routellm.abacus.ai/v1"}}},"model":"abacus/gpt-x"}`)
+
+	t.Run("model of a baseline provider", func(t *testing.T) {
+		candidate := writeBackDocument(t,
+			`{"provider":{"abacus":{"options":{"baseURL":"https://routellm.abacus.ai/v1"}}},"model":"abacus/gpt-x"}`)
+
+		refusals, consents := CompareManagedEffect(
+			baseline, candidate, candidate, state.LearnBaselinePresent, nil, nil,
+			newTransferFixturePolicy(), nil)
+
+		require.Empty(t, refusals)
+		require.Empty(t, consents)
+	})
+
+	for name, content := range map[string]string{
+		"websearch disabled": `{"websearch":{"provider":false}}`,
+		"websearch random":   `{"websearch":{"provider":"random"}}`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			candidate := writeBackDocument(t, content)
+
+			refusals, consents := CompareManagedEffect(
+				writeBackDocument(t, `{}`), candidate, candidate, state.LearnBaselineEmpty,
+				nil, nil, newTransferFixturePolicy(), nil)
+
+			require.Empty(t, refusals)
+			require.Empty(t, consents)
+		})
+	}
+}
+
+func TestWriteBackReportsANewAuthorizedReferenceAsAConsent(t *testing.T) {
+	policy := newTransferFixturePolicy()
+	policy.references["provider.acme.options.apiKey"] = true
+	baseline := writeBackDocument(t,
+		`{"provider":{"acme":{"options":{"baseURL":"https://api.acme.example/v1"}}}}`)
+	candidate := writeBackDocument(t,
+		`{"provider":{"acme":{"options":{"baseURL":"https://api.acme.example/v1","apiKey":"${X_API_KEY}"}}}}`)
+	references := []CredentialReference{{
+		Path:     []string{"provider", "acme", "options", "apiKey"},
+		Provider: "acme",
+		EnvVar:   "X_API_KEY",
+		Hosts:    []string{"api.acme.example"},
+	}}
+
+	refusals, consents := CompareManagedEffect(
+		baseline, candidate, candidate, state.LearnBaselinePresent, nil, references, policy, nil)
+
+	require.Empty(t, refusals)
+	require.Equal(t, []Consent{
+		{Kind: ConsentAPIKey, Provider: "acme", Host: "api.acme.example", EnvVar: "X_API_KEY"},
+	}, consents)
+}
+
+func TestWriteBackRefusesAReferenceWhoseScopeMissesTheMergedEndpoint(t *testing.T) {
+	baseline := writeBackDocument(t,
+		`{"provider":{"acme":{"options":{"baseURL":"https://api.acme.example/v1"}}}}`)
+	candidate := writeBackDocument(t,
+		`{"provider":{"acme":{"options":{"baseURL":"https://a.example/v1","apiKey":"${X_API_KEY}"}}}}`)
+	proposed := writeBackDocument(t,
+		`{"provider":{"acme":{"options":{"baseURL":"https://b.example/v1","apiKey":"${X_API_KEY}"}}}}`)
+
+	t.Run("reference", func(t *testing.T) {
+		policy := newTransferFixturePolicy()
+		policy.references["provider.acme.options.apiKey"] = true
+		references := []CredentialReference{{
+			Path:     []string{"provider", "acme", "options", "apiKey"},
+			Provider: "acme",
+			EnvVar:   "X_API_KEY",
+			Hosts:    []string{"a.example"},
+		}}
+
+		refusals, consents := CompareManagedEffect(
+			baseline, candidate, proposed, state.LearnBaselinePresent, nil, references, policy, nil)
+
+		require.Equal(t, []TransferRefusalReason{ReasonWriteBackChanged}, transferTestReasons(refusals))
+		require.Empty(t, consents)
+	})
+
+	t.Run("literal", func(t *testing.T) {
+		policy := newTransferFixturePolicy()
+		policy.static["provider.acme.options.apiKey"] = true
+		literalCandidate := writeBackDocument(t,
+			`{"provider":{"acme":{"options":{"baseURL":"https://a.example/v1","apiKey":"sk-live-literal"}}}}`)
+		credentials := []Credential{{
+			Kind:     CredentialStatic,
+			Provider: "acme",
+			EnvVar:   "ACME_API_KEY",
+			Hosts:    []string{"a.example"},
+			Value:    "sk-live-literal",
+			Path:     []string{"provider", "acme", "options", "apiKey"},
+		}}
+
+		refusals, consents := CompareManagedEffect(
+			baseline, literalCandidate, proposed, state.LearnBaselinePresent, credentials, nil, policy, nil)
+
+		require.Equal(t, []TransferRefusalReason{ReasonWriteBackChanged}, transferTestReasons(refusals))
+		require.Empty(t, consents)
+	})
+}
+
+func TestWriteBackFirstBaselineAdditionNeedsConsent(t *testing.T) {
+	policy := newTransferFixturePolicy()
+	policy.static["provider.acme.options.apiKey"] = true
+	candidate := writeBackDocument(t,
+		`{"provider":{"acme":{"options":{"baseURL":"https://api.acme.example/v1","apiKey":"sk-live-literal"}}},`+
+			`"model":"acme/gpt-x"}`)
+	credentials := []Credential{{
+		Kind:     CredentialStatic,
+		Provider: "acme",
+		EnvVar:   "ACME_API_KEY",
+		Hosts:    []string{"api.acme.example"},
+		Value:    "sk-live-literal",
+		Path:     []string{"provider", "acme", "options", "apiKey"},
+	}}
+
+	refusals, consents := CompareManagedEffect(
+		nil, candidate, candidate, state.LearnBaselineEmpty, credentials, nil, policy, nil)
+
+	require.Empty(t, refusals)
+	require.Equal(t, []Consent{
+		{Kind: ConsentProvider, Provider: "acme", Host: "api.acme.example", EnvVar: ""},
+		{Kind: ConsentAPIKey, Provider: "acme", Host: "api.acme.example", EnvVar: "ACME_API_KEY"},
+	}, consents)
+}
+
+func TestWriteBackComparesAgainstADropInOnlyBaseline(t *testing.T) {
+	policy := writeBackPolicy(map[string]CompareMode{"shell": CompareExact}, "shell")
+	dropIn := []byte(`{"shell":"bash"}`)
+	baseline := writeBackDocument(t, string(dropIn))
+
+	propose := func(t *testing.T, candidate []byte) *configdecode.TransferDocument {
+		t.Helper()
+		merged, _, err := configmerge.BuildLayers("opencode.json", "*.json", []configmerge.SnippetLayer{
+			{Dir: "", CandidateName: "opencode.json", Candidate: dropIn},
+			{Dir: "", CandidateName: "opencode.json", Candidate: candidate},
+		})
+		require.NoError(t, err)
+		require.True(t, merged.HasSnippets)
+		return writeBackDocument(t, string(merged.Content))
+	}
+
+	t.Run("unchanged candidate", func(t *testing.T) {
+		candidate := []byte(`{"shell":"bash"}`)
+		refusals, consents := CompareManagedEffect(
+			baseline, writeBackDocument(t, string(candidate)), propose(t, candidate),
+			state.LearnBaselinePresent, nil, nil, policy, nil)
+
+		require.Empty(t, refusals)
+		require.Empty(t, consents)
+	})
+
+	t.Run("changed G4 key", func(t *testing.T) {
+		candidate := []byte(`{"shell":"zsh"}`)
+		refusals, consents := CompareManagedEffect(
+			baseline, writeBackDocument(t, string(candidate)), propose(t, candidate),
+			state.LearnBaselinePresent, nil, nil, policy, nil)
+
+		require.Equal(t, []TransferRefusalReason{ReasonWriteBackChanged}, transferTestReasons(refusals))
+		require.Empty(t, consents)
+	})
+}
+
+func TestWriteBackWithoutAPolicyDoesNotBecomeUnrecordable(t *testing.T) {
+	document := writeBackDocument(t, `{"alpha":"ok"}`)
+
+	refusals, consents := CompareManagedEffect(
+		writeBackDocument(t, `{"alpha":"ok"}`), document, document,
+		state.LearnBaselinePresent, nil, nil, nil, nil)
+
+	require.Empty(t, refusals)
+	require.Empty(t, consents)
+
+	refusals, consents = CompareManagedEffect(
+		nil, document, document, state.LearnBaselineMissing, nil, nil, nil, nil)
+
+	require.Equal(t, []TransferRefusalReason{ReasonBaselineMissing}, transferTestReasons(refusals))
+	require.Empty(t, consents)
+}
+
+func TestWriteBackRefusesAMissingBaseline(t *testing.T) {
+	document := writeBackDocument(t, `{"provider":{"acme":{"options":{"apiKey":"sk-live-literal"}}}}`)
+
+	refusals, consents := CompareManagedEffect(
+		nil, document, document, state.LearnBaselineMissing, nil, nil,
+		newTransferFixturePolicy(), nil)
+
+	require.Equal(t, []TransferRefusal{{
+		Reason:   ReasonBaselineMissing,
+		Location: nil,
+		Path:     nil,
+	}}, refusals)
+	require.Empty(t, consents)
+}
+
+func TestWriteBackRefusesAnUnrecordableBaseline(t *testing.T) {
+	document := writeBackDocument(t, `{"provider":{"acme":{"options":{"apiKey":"sk-live-literal"}}}}`)
+
+	refusals, consents := CompareManagedEffect(
+		nil, document, document, state.LearnBaselineUnrecordable, nil, nil,
+		newTransferFixturePolicy(), nil)
+
+	require.Equal(t, []TransferRefusal{{
+		Reason:   ReasonBaselineUnrecordable,
+		Location: nil,
+		Path:     nil,
+	}}, refusals)
+	require.Empty(t, consents)
+}
+
+func TestWriteBackConsentsAMissingKeyAgainstAPresentBaseline(t *testing.T) {
+	policy := newTransferFixturePolicy()
+	policy.references["provider.acme.options.apiKey"] = true
+	baseline := writeBackDocument(t,
+		`{"provider":{"acme":{"options":{"baseURL":"https://api.acme.example/v1"}}}}`)
+	candidate := writeBackDocument(t,
+		`{"provider":{"acme":{"options":{"baseURL":"https://api.acme.example/v1","apiKey":"${X_API_KEY}"}}}}`)
+	references := []CredentialReference{{
+		Path:     []string{"provider", "acme", "options", "apiKey"},
+		Provider: "acme",
+		EnvVar:   "X_API_KEY",
+		Hosts:    []string{"api.acme.example"},
+	}}
+
+	refusals, consents := CompareManagedEffect(
+		baseline, candidate, candidate, state.LearnBaselinePresent, nil, references, policy, nil)
+
+	require.Empty(t, refusals)
+	require.Equal(t, []Consent{
+		{Kind: ConsentAPIKey, Provider: "acme", Host: "api.acme.example", EnvVar: "X_API_KEY"},
+	}, consents)
+}
