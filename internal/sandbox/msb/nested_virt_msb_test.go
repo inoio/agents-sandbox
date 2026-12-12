@@ -47,7 +47,7 @@ func TestRealClientNestedVirtOpensGuestKVM(t *testing.T) {
 		t.Fatalf("Shell(stat /dev/kvm) error = %v", err)
 	}
 	if got := strings.TrimSpace(mode.Stdout()); got != "666 0 0" {
-		t.Fatalf("/dev/kvm mode/owner = %q, want %q", got, "666 0 0")
+		t.Fatalf("/dev/kvm mode/owner = %q, want %q (microsandbox runtime %s)", got, "666 0 0", runtime.Version())
 	}
 
 	opened, err := created.Shell(ctx, "exec 3<>/dev/kvm", ExecRequest{User: "nobody"})
@@ -55,6 +55,9 @@ func TestRealClientNestedVirtOpensGuestKVM(t *testing.T) {
 		t.Fatalf("Shell(open /dev/kvm as nobody) error = %v", err)
 	}
 	if !opened.Success() {
-		t.Fatalf("non-root /dev/kvm open failed: exit=%d stderr=%q", opened.ExitCode(), opened.Stderr())
+		t.Fatalf(
+			"non-root /dev/kvm open failed: exit=%d stderr=%q (microsandbox runtime %s)",
+			opened.ExitCode(), opened.Stderr(), runtime.Version(),
+		)
 	}
 }

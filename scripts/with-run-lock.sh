@@ -40,6 +40,9 @@
 #                                  <git-common-dir>/.run.lock). A relative
 #                                  path is rejected: it would silently give
 #                                  each working directory its own lock.
+#   RUN_LOCK_WAIT_SECONDS          wait this many seconds for a held lock to
+#                                  free before failing (default 0: fail at
+#                                  once); a stale lock is still refused
 #   RUN_LOCK_STALE_SECONDS         heartbeat age after which a lock is stale
 #                                  (default 600); at or below the heartbeat
 #                                  interval the script warns, because a
@@ -113,6 +116,7 @@ if [ "$#" -eq 0 ]; then
   exit 2
 fi
 
+wait_seconds=${RUN_LOCK_WAIT_SECONDS:-0}
 stale_seconds=${RUN_LOCK_STALE_SECONDS:-600}
 heartbeat_seconds=${RUN_LOCK_HEARTBEAT_SECONDS:-30}
 term_grace_seconds=${RUN_LOCK_TERM_GRACE_SECONDS:-10}
@@ -124,6 +128,7 @@ require_seconds() {
       ;;
   esac
 }
+require_seconds RUN_LOCK_WAIT_SECONDS "$wait_seconds"
 require_seconds RUN_LOCK_STALE_SECONDS "$stale_seconds"
 require_seconds RUN_LOCK_HEARTBEAT_SECONDS "$heartbeat_seconds"
 require_seconds RUN_LOCK_TERM_GRACE_SECONDS "$term_grace_seconds"
@@ -214,11 +219,25 @@ heartbeat_age() {
   echo $((now - beat))
 }
 
+# lock_is_stale reports whether the lock directory's heartbeat has aged past the
+# stale threshold. An unreadable heartbeat for an owner that is still there
+# counts as stale: a crash between the mkdir and the first heartbeat write leaves
+# exactly that, and an owner or heartbeat that is a FIFO, a symlink, or oversized
+# is hostile rather than young. The second read gives a just-published heartbeat
+# a moment to appear, but a directory that changed owner or vanished across that
+# pause says nothing about the lock that was inspected, so it is not stale.
 lock_is_stale() {
-  local dir=$1 age
+  local dir=$1 owner age
+  owner=$(lock_owner_id "$dir")
+  # An ownerless directory is a successor still publishing (or a release in
+  # progress), not the lock this call was asked about.
+  [ -n "$owner" ] || return 1
   age=$(heartbeat_age "$dir")
   if [ -z "$age" ]; then
     sleep 1
+    if [ "$(lock_owner_id "$dir")" != "$owner" ] || ! lock_exists "$dir"; then
+      return 1
+    fi
     age=$(heartbeat_age "$dir")
   fi
   [ -n "$age" ] || return 0
@@ -235,7 +254,7 @@ report_held() {
   if [ -n "$owner" ]; then
     echo "  owner: $owner" >&2
   fi
-  echo "  wait for it to finish; if that run is gone, clear the lock with: rm -rf '$lock'" >&2
+  echo "  wait for it to finish (or set RUN_LOCK_WAIT_SECONDS to wait); if that run is gone, clear the lock with: rm -rf '$lock'" >&2
 }
 
 # report_stale refuses a stale lock and names the manual recovery. It is not
@@ -278,31 +297,100 @@ restore_aside() {
 
 lock_stale=false
 
-# acquire takes the lock, or returns 1 without touching an existing one. A stale
-# lock is still an existing lock: the caller refuses it for manual recovery.
-acquire() {
-  local mkdir_error
-  if mkdir_error=$(mkdir "$lock" 2>&1); then
-    return 0
-  fi
-  if [ ! -e "$lock" ] && [ ! -L "$lock" ]; then
-    echo "error: cannot create the run lock $lock: $mkdir_error" >&2
-    echo "  set RUN_LOCK to a writable absolute path" >&2
-    exit 2
-  fi
-  if lock_is_stale "$lock"; then
-    lock_stale=true
-  fi
-  return 1
+# lock_exists reports whether anything occupies the lock path. A dangling
+# symlink counts too: mkdir refuses it, and clearing it is an operator's
+# decision.
+lock_exists() {
+  [ -e "$1" ] || [ -L "$1" ]
 }
 
+# acquire takes the lock, or returns 1 without touching an existing one. A stale
+# lock is still an existing lock: the caller refuses it for manual recovery.
+#
+# A failed mkdir does not prove a run holds the lock. The holder's release
+# renames the directory aside, so the path can be gone by the time it is
+# inspected; and a successor that has just created its directory has not written
+# its owner and heartbeat yet, so both reads are empty too. Neither is evidence
+# of a dead run: the first is a free path, and the second is retried until it
+# publishes. Only a directory that names an owner whose heartbeat cannot be read
+# (or has aged out) is judged stale.
+#
+# The retry for a path that vanished is bounded separately from the caller's
+# wait: a persistent mkdir failure such as an unwritable or non-directory parent
+# must report its real error instead of spinning.
+acquire() {
+  local mkdir_error gone_attempts=0 owner
+  lock_stale=false
+  while :; do
+    if mkdir_error=$(mkdir "$lock" 2>&1); then
+      return 0
+    fi
+    if ! lock_exists "$lock"; then
+      if [ "$gone_attempts" -ge 2 ]; then
+        echo "error: cannot create the run lock $lock: $mkdir_error" >&2
+        echo "  set RUN_LOCK to a writable absolute path" >&2
+        exit 2
+      fi
+      gone_attempts=$((gone_attempts + 1))
+      sleep 1
+      continue
+    fi
+    owner=$(lock_owner_id "$lock")
+    if [ -z "$owner" ]; then
+      if ! lock_exists "$lock"; then
+        # Release renamed the directory aside between the existence check and
+        # the owner read: the path is free, so try mkdir again.
+        gone_attempts=$((gone_attempts + 1))
+        if [ "$gone_attempts" -ge 3 ]; then
+          return 1
+        fi
+        continue
+      fi
+      # An ownerless directory is a successor still publishing its first
+      # heartbeat and owner. With no wait configured there is nothing to retry,
+      # so it keeps the old refusal; with a wait, the caller retries until the
+      # deadline, and one that stays ownerless past it is stale.
+      if [ "$waited" -ge "$deadline_seconds" ]; then
+        lock_stale=true
+      fi
+      return 1
+    fi
+    if lock_is_stale "$lock"; then
+      lock_stale=true
+    fi
+    return 1
+  done
+}
+
+deadline_seconds=$wait_seconds
+waited=0
 if ! acquire; then
   if [ "$lock_stale" = true ]; then
     report_stale
-  else
-    report_held
+    exit 75
   fi
-  exit 75
+  if [ "$wait_seconds" -eq 0 ]; then
+    report_held
+    exit 75
+  fi
+  report_held
+  acquired=false
+  while [ "$waited" -lt "$wait_seconds" ]; do
+    sleep 1
+    waited=$((waited + 1))
+    if acquire; then
+      acquired=true
+      break
+    fi
+    if [ "$lock_stale" = true ]; then
+      report_stale
+      exit 75
+    fi
+  done
+  if [ "$acquired" = false ]; then
+    echo "error: timed out after ${wait_seconds}s waiting for $lock" >&2
+    exit 75
+  fi
 fi
 
 owner_pid=$$

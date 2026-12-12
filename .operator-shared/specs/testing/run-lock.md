@@ -31,7 +31,9 @@ msb` (or any direct test command) bypasses the lock; only the make targets take 
   different locks. `RUN_LOCK` is the deliberate absolute-path override and then owns the sharing guarantee.
 - The lock holds an `owner` line and a per-owner `heartbeat.<id>` file refreshed every `RUN_LOCK_HEARTBEAT_SECONDS`
   (30 s). A run that finds it held is refused with `exit 75` from the lock script (through `make`, `Error 75` and make
-  exits `2`) and names the owner and lock path.
+  exits `2`) and names the owner and lock path. With `RUN_LOCK_WAIT_SECONDS` set it reports the holder, polls once a
+  second, and takes the lock when it frees, failing with `exit 75` and a timeout line if the wait expires; the default
+  of 0 fails at once. A stale lock is still refused immediately, never waited out.
 - A lock whose heartbeat is older than `RUN_LOCK_STALE_SECONDS` (600 s) is refused the same way with the manual
   recovery (`rm -rf <lock>`): it is never taken over automatically, because a crashed, suspended, or killed run may
   still have a VM or test process alive and a pathname lock cannot see the other environment's process table. Stale
