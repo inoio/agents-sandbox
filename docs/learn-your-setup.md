@@ -106,12 +106,15 @@ many files to list, the report names it: agents-sandbox may have missed what the
 Learn mode writes to your **per-slug user config** (`~/.config/agents-sandbox/<repo-slug>/`), keyed by the repository
 so every clone of it shares the same settings. It proposes:
 
-- a `network.egress-allow` set — the destinations the session successfully reached or whose named CONNECT tunnel the
-  proxy accepted, added to the ones you already allow, with `network.profile: none` so nothing else is reachable. A
+- an egress lock for the agent the session ran: an `egress-allow` set — the destinations the session successfully
+  reached or whose named CONNECT tunnel the proxy accepted, added to the ones you already allow — with `profile: none`
+  so nothing else is reachable. It is written to that agent's own
+  [`agents.<agent>.network`]({% link configuration/networking.md %}#per-agent-network-settings) section, so the
+  repository's other agents keep their policy and are not locked to hosts only this agent needs. A
   tunnel whose every TLS handshake failed stays in the set as a conservative fallback, but does not count as verified
   service use. A tunnel still known only by IP is not added. The review lists every destination, and the entries you
   already allow, before you apply it. Under the strict-hostname mode a hostname rule admits only an intercepted
-  connection, so the lock also sets `network.intercept-tls: on` unless interception is already on or `disable-strict`
+  connection, so the lock also sets the agent's `intercept-tls: on` unless interception is already on or `disable-strict`
   is set. When the agent is signed in (claude-code, codex, opencode2, pi, kimi-code, qwen-code, or grok-build), the
   lock also keeps the host its sign-in renews its token at, even if this session did not renew it, so the agent does
   not lose access once its token expires. The review marks these as kept for the agent's login. A host your current
@@ -137,9 +140,10 @@ service use. The network policy applies when the sandbox is created, so a propos
 start, which may recreate the sandbox.
 
 The allow list is added to, not replaced: when you save the proposal, agents-sandbox adds this session's hosts to the
-list your config holds at that moment. A lock another checkout or agent of the repository saved while this session ran
-is kept: an entry only the earlier policy had does not come back, and this session's hosts are added to it. A sign-in's
-renewal host is added only if that policy still lets it through; otherwise the prompt and the summary name it.
+agent's list as your config holds it at that moment, leaving out a host the agent's sandbox already allows. A lock
+another checkout of the repository saved for the same agent while this session ran is kept: an entry only the earlier
+policy had does not come back, and this session's hosts are added to it. A sign-in's renewal host is added only if that
+policy still lets it through; otherwise the prompt and the summary name it.
 
 If agents-sandbox cannot attribute a secret to a destination, it leaves the secret in the sandbox home rather than
 guessing where it is safe to send.

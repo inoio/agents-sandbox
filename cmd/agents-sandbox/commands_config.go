@@ -474,7 +474,7 @@ func reviewLearnedSession(
 	//exhaustruct:ignore // the zero policy resolves to the default (public) profile
 	current := network.Policy{}
 	if r != nil {
-		current = r.Config().Network.Effective()
+		current = r.Config().NetworkFor(agentName).Effective()
 	}
 
 	//exhaustruct:ignore // ReadBack is filled by the analysis from the home volume

@@ -965,6 +965,46 @@ func TestBuildNetworkFlagKeepsConfigFileOnlyFields(t *testing.T) {
 	}
 }
 
+// TestBuildNetworkAppliesTheRunAgentsLock: the run's agent gets its own
+// agents.<agent>.network lock; another agent runs under the shared policy.
+func TestBuildNetworkAppliesTheRunAgentsLock(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	t.Setenv("AGENTS_SANDBOX_NETWORK_PROFILE", "")
+	testutil.WriteYAML(t, configpaths.Get().UserConfigDir(), "config.yaml", map[string]any{
+		"network": map[string]any{"egress-allow": []string{"github.com"}},
+		"agents": map[string]any{"codex": map[string]any{"network": map[string]any{
+			"profile": "none", "egress-allow": []string{"chatgpt.com"},
+		}}},
+	})
+	for _, test := range []struct {
+		agentName   string
+		wantProfile []network.Profile
+		wantAllow   []string
+	}{
+		{agentName: "codex", wantProfile: []network.Profile{network.ProfileNone}, wantAllow: []string{"github.com", "chatgpt.com"}},
+		{agentName: "pi", wantProfile: nil, wantAllow: []string{"github.com"}},
+	} {
+		t.Run(test.agentName, func(t *testing.T) {
+			cmd := newRunCommand()
+			if err := cmd.Flags().Set(FlagAgent, test.agentName); err != nil {
+				t.Fatalf("set agent: %v", err)
+			}
+			opts, err := Build(mustResolver(t, cmd).Config(), cmd, &termiotest.Mock{})
+			if err != nil {
+				t.Fatalf("Build: %v", err)
+			}
+			if test.wantProfile != nil {
+				wantNetworkProfiles(t, opts.Network, test.wantProfile...)
+			} else if slices.Contains(opts.Network.Profiles, network.ProfileNone) {
+				t.Fatalf("%s got codex's lock: %+v", test.agentName, opts.Network.Profiles)
+			}
+			if !slices.Equal(opts.Network.EgressAllow, test.wantAllow) {
+				t.Fatalf("egress-allow = %v, want %v", opts.Network.EgressAllow, test.wantAllow)
+			}
+		})
+	}
+}
+
 func TestBuildNetworkFromResolver(t *testing.T) {
 	configpathstest.WithMockConfigPaths(t)
 	t.Setenv("AGENTS_SANDBOX_NETWORK_PROFILE", "private")

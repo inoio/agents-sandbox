@@ -105,12 +105,15 @@ func NewResolver(cmd *cobra.Command, paths configpaths.ConfigPaths, slug string)
 	}
 	v := viper.New()
 
+	var fileValues []map[string]any
 	for _, layer := range ConfigLayers(paths, slug) {
 		// mergeDir with an empty path is a no-op, so the env and flag
 		// layers need no guard here.
-		if err := mergeDir(v, layer.Path); err != nil {
+		values, err := mergeDir(v, layer.Path)
+		if err != nil {
 			return nil, err
 		}
+		fileValues = append(fileValues, values)
 	}
 
 	// Env vars are bound explicitly rather than through viper's AutomaticEnv:
@@ -162,6 +165,9 @@ func NewResolver(cmd *cobra.Command, paths configpaths.ConfigPaths, slug string)
 	}
 	cfg.Mounts = decodedMounts
 	cfg.Notify = decodeNotify(v)
+	if cfg.agentNetworks, err = resolveAgentNetworks(fileValues); err != nil {
+		return nil, err
+	}
 
 	homeLayers, hasHome, err := homeconfig.LoadLayers(
 		configpaths.ScopeDirs(configpaths.ConfigScopes(paths, slug)),
@@ -223,14 +229,19 @@ func ParseLayerSettings(path string, data []byte) (map[string]any, error) {
 	return v.AllSettings(), nil
 }
 
-func mergeDir(v *viper.Viper, dir string) error {
+// mergeDir merges dir's launcher config into v and returns that file's own
+// settings, with normalized keys.
+func mergeDir(v *viper.Viper, dir string) (map[string]any, error) {
 	path, _, ok, err := configdecode.FindFile(dir)
 	if !ok {
-		return err
+		return nil, err
 	}
 	values, err := configdecode.DecodeFile(path, "launcher config")
 	if err != nil {
-		return err
+		return nil, err
 	}
-	return v.MergeConfigMap(values)
+	// Viper keeps the nested maps it merges and a later layer's merge writes
+	// into them, so the layer's own values are snapshotted first.
+	own := normalisedLayer(values).AllSettings()
+	return own, v.MergeConfigMap(values)
 }

@@ -100,6 +100,9 @@ type Config struct {
 	// project-Dockerfile content signal. A present-but-false value is an
 	// explicit source.
 	dockerSource DockerSource
+	// agentNetworks holds each agent's agents.<agent>.network settings,
+	// resolved across the config layers (NetworkFor).
+	agentNetworks map[string]agentNetwork
 
 	// Upgrade controls checking for and installing newer agents-sandbox
 	// releases. Only Mode, Interval and Channel are settable via env.

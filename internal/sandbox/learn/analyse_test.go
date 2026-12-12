@@ -34,7 +34,7 @@ func networkFinding(findings []analyser.Finding) *analyser.Finding {
 func egressAllowOf(t *testing.T, finding analyser.Finding) []string {
 	t.Helper()
 	for _, write := range finding.Writes {
-		if write.ConfigKey == "network.egress-allow" {
+		if strings.HasSuffix(write.ConfigKey, "network.egress-allow") {
 			allow, ok := write.ConfigValue.([]string)
 			if !ok {
 				t.Fatalf("egress-allow value = %#v, want []string", write.ConfigValue)
@@ -90,6 +90,11 @@ func TestFindingsLockKeepsTheSessionAgentsLoginHosts(t *testing.T) {
 	want := []string{"auth.openai.com", "chatgpt.com"}
 	if got := egressAllowOf(t, *finding); !slices.Equal(got, want) {
 		t.Errorf("egress-allow = %v, want %v", got, want)
+	}
+	for _, write := range finding.Writes {
+		if !strings.HasPrefix(write.ConfigKey, "agents.codex.network.") {
+			t.Errorf("write %s is not codex's own lock", write.ConfigKey)
+		}
 	}
 }
 

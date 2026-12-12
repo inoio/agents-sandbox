@@ -636,6 +636,9 @@ It audits:
   holds when its only allow entries are wildcards the next item would drop.
 - a wildcard `egress-allow` entry (`*`, `0.0.0.0/0`, `::/0`) → drop that entry, keeping the rest. A list whose every
   entry is a wildcard is reported, not changed, because dropping them would deny all egress.
+- an [`agents.<agent>.network`]({% link configuration/networking.md %}#per-agent-network-settings) section that sets a
+  profile other than `none` or a wildcard `egress-allow` entry → reported for you to narrow; the profile and wildcard
+  items change only the shared `network` keys.
 - an `env.secret.yaml` whose file mode is too broad → tighten it to `0600`.
 - `provision-host-config: true` → turn host-config provisioning off. Run `agents-sandbox run --learn` first to derive
   your managed config from a real session (that surface is experimental; enable it with

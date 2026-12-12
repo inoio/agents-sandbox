@@ -220,7 +220,17 @@ finding.
   first or last source. When no source yields a host the secret is not migrated either — no finding is emitted, and the
   proposal asks nothing at apply time. A static credential with no configured env-var name cannot be scoped and is
   likewise not proposed. A learned value never produces `allow_any_host_dangerous`.
-- **Network changes are proposed as a diff**: `network.profile = none` plus `network.egress-allow` set to the
+- **The lock is the session agent's own.** Its writes go to `agents.<agent>.network.{profile,egress-allow,intercept-tls}`
+  in the per-slug scope (see `specs/network-and-secrets/network-profiles.md`, "Per-agent settings"), so a lock learned
+  from one agent never blocks the hosts another agent of the repository needs (#1135); the analysed `Current` and the
+  `config learn` replay use that agent's policy. A per-slug agent write is refused as shadowed when the project config
+  or the environment sets the shared key that clears it (`shadowingKeys`): `profile`/`intercept-tls` beside the
+  agent key itself, and for `egress-allow` only the shared list, since agent lists add up across layers. The project
+  check reads the project file on its own, normalised as the resolution reads each layer, not viper's merge, where a
+  lower layer's literal dotted key could shadow the project's nested one. The prompt also names the entries the agent
+  inherits from the shared list and other layers' agent lists (`Write.InheritedEntries`), which its own list does not carry. With no agent named the
+  lock falls back to the shared keys. The finding's summary names the agent, so its evidence hash, and with it a decline, is per agent.
+- **Network changes are proposed as a diff**: profile `none` plus the egress-allow set to the
   current allow set **∪** the observed destinations. A successful response is used; an accepted CONNECT tunnel is
   retained as a conservative candidate, even when every terminating handshake failed. Pinning and missing session-CA
   trust look the same to the proxy, so a failed tunnel may still work outside learn mode. The after-run does not count
@@ -231,13 +241,17 @@ finding.
   session can be observed, so neither is ever fed back as a proposed egress entry nor written to the user's config.
 - **The lock is written additively.** The allow-list write carries the hosts it adds (`Write.AddEntries`: the used
   hosts and the kept login hosts); the applier resolves the list when it plans the write, as the
-  allow list configured then (config files and environment, read by a fresh resolver) ∪ those hosts; that resolved list replaces the analysed `ConfigValue` in the
-  prompt, and the plan rebuilt under the slug lock after acceptance is the one written. The allow-list write runs before the profile write, so a lock that fails between them leaves a wider list
-  under the old profile and a retry still admits the login hosts. A proposal applied after another checkout or agent saved a policy
+  list the key holds then (config files and environment, read by a fresh resolver; for an agent's list, which adds up
+  across layers, only the per-slug file's own entries, and no host the agent's sandbox already allows) ∪ those hosts;
+  that resolved list replaces the analysed `ConfigValue` in the prompt, and the plan rebuilt under the slug lock after
+  acceptance is the one written. The allow-list write runs before the
+  profile write, so a lock that fails between them leaves a wider list under the old profile and a retry still admits
+  the login hosts. A proposal applied after another checkout saved a policy for the same agent
   (the session ran for hours, or `config learn` replays it later) therefore keeps that policy's entries and never
   re-adds one only the analysed policy had. A login host is re-checked against the policy read then by the same rule
-  as at analysis and left out when that policy does not admit it, named in the prompt (which renders the resolved
-  list) and in the result's note that learn prints; a used host is added, since the user accepts it by name. A policy that cannot be read refuses the write. The profile and
+  as at analysis, against the policy the agent's sandbox runs under, and left out when that policy does not admit it,
+  named in the prompt (which renders the resolved list) and in the result's note that learn prints; a used host is
+  added, since the user accepts it by name. A policy that cannot be read refuses the write. The profile and
   interception writes are idempotent sets: a lock applied over a policy another session unlocked locks it again,
   which the accepted finding states.
 - **Entries are hostnames where the channel saw one.** The channel names each tunnel by its TLS SNI (the runtime
@@ -463,6 +477,10 @@ git history — harden says so and points at rotating the credential.
   remaining entries. A list whose every entry is a wildcard (or empty) has nothing to keep, so C4 reports it rather than
   dropping the last entry. C3 and C4 therefore never combine to leave `none` with an empty allow list, which would deny
   all egress.
+- **An agent section is reported, not narrowed.** C3 and C4 write the shared keys, which do not reach an
+  `agents.<agent>.network` section, so a section that sets a profile other than `none` or a wildcard allow entry of its
+  own is a report-only finding. It is judged on the section's own values, not against the shared policy, since that is
+  the policy C3 and C4 may be narrowing in the same run.
 - **C5 — a secret file mode.** Each scope's `env.secret.yaml` whose mode is not `0600` is tightened by a file-mode
   write; a scope with no secret file yields no finding, and one is never created to chmod it.
 - **C6 — host-config provisioning on.** `provision-host-config: true` is turned off, its text pointing at

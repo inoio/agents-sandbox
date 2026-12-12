@@ -108,6 +108,33 @@ The VM's resolver is a microsandbox DNS proxy on the gateway, and the proxy quer
 resolver's IP therefore does not need an `egress-allow` entry. Under `profile: none`, `dns-servers` only affects the
 names the allow list lets the VM resolve.
 
+### Per-agent network settings
+
+Each agent of a repository runs in its own sandbox, and an `agents.<agent>.network` section in a config file sets the
+network policy of that agent's sandbox only. It takes `profile`, `egress-allow`, and `intercept-tls`, with the same
+values as the shared `network` keys. The agent's `profile` and `intercept-tls` replace the shared ones, and its
+`egress-allow` entries are added to the shared list:
+
+```yaml
+network:
+  egress-allow: [github.com]       # every agent
+agents:
+  codex:
+    network:
+      profile: none                # codex only: github.com and chatgpt.com
+      egress-allow: [chatgpt.com]
+      intercept-tls: on
+```
+
+A section for an agent this version does not know, and a setting other than these three, are ignored; a malformed
+value of one of the three is a config error, as it is for the shared key. A shared `network` key in a
+higher-precedence file, and an environment variable that sets one, still win over an agent's setting: a project config
+that sets `network.profile` or `network.egress-allow` applies to every agent, and a user config cannot add to a
+project's allow list through an agent section. Within one file, the agent's setting wins. Learn mode writes the egress
+lock it proposes to the session agent's section, and `config harden` reports an agent section that sets a profile
+other than `none` or a wildcard allow entry (see
+[What it proposes]({% link learn-your-setup.md %}#what-it-proposes)).
+
 ## DNS under `none`
 
 Under the `public`, `private`, and `host` profiles, the VM resolves any name. Under `none`, the DNS proxy answers only

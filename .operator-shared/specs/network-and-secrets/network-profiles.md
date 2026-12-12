@@ -41,6 +41,27 @@ survive it rather than being cleared.
 viperconfig's derived env-key list from binding `AGENTS_SANDBOX_NETWORK_EGRESS_ALLOW`/`_DENY`/`_TLS_BYPASS` (see
 [config-key registry](../configuration/config-keys.md)).
 
+## Per-agent settings
+
+A repository's agents run in separate sandboxes (one VM per slug and agent), so the config-file-only
+`agents.<agent>.network` section sets `profile`, `egress-allow`, and `intercept-tls` for one agent's sandbox
+(`viperconfig.Config.NetworkFor`, called by `runoptions.resolveNetwork` with the run's agent). The section is resolved
+per config layer, not by viper's merge, because the override must respect precedence. Each layer is normalised through
+its own viper first, so a dotted key (`network.profile: none` at the top level) counts like a nested one:
+
+- The agent's `profile` and `intercept-tls` replace the shared ones, but a **higher** layer that sets the shared key
+  clears a lower layer's agent value, so a project `network.profile` still applies to every agent; in the same layer the
+  agent's value wins. An environment variable for the shared key beats every agent value, as it beats every file.
+- The agent's `egress-allow` entries from every layer are **added** to the shared list, and a higher layer that sets
+  the shared `egress-allow` clears them as it replaces a lower shared list, so a user layer cannot widen a project's
+  allow list through an agent section.
+- A malformed value of a supported setting is a config-load error. A section for an agent this build does not know,
+  and any other setting under it, are ignored: learn writes the section, so a section from a newer build, or for a
+  profile a later release removes, must not stop every command for the repository.
+
+`config harden`'s C3/C4 read and write the shared policy only; an agent section that sets a profile other than `none` or
+a wildcard allow entry of its own is reported, never written.
+
 ## Validation runs before any VM work
 
 `Policy.Validate()` is the well-formedness entry point the flag path and the VM path run: `resolveNetwork` calls it on
