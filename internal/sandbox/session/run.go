@@ -419,15 +419,17 @@ func Run(ctx context.Context, opts options.RunOptions, mode options.Mode, ui ter
 
 	if learnRun != nil {
 		finishLearnAfterRun(ctx, learnRun, learn.FinishInput{
-			Key:       k,
-			Slug:      opts.ConfigSlug,
-			Agent:     k.Agent,
-			Paths:     configpaths.Get(),
-			Home:      learnHome,
-			Base:      base,
-			UI:        ui,
-			Mode:      mode,
-			SetByFlag: opts.SetByFlag,
+			Key:   k,
+			Slug:  opts.ConfigSlug,
+			Agent: k.Agent,
+			Paths: configpaths.Get(),
+			Home:  learnHome,
+			Base:  base,
+			UI:    ui,
+
+			ConfiguredNetwork: opts.ConfiguredNetwork,
+			Mode:              mode,
+			SetByFlag:         opts.SetByFlag,
 
 			BeforePrompt: guard.release,
 		})

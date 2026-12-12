@@ -14,6 +14,7 @@ import (
 	"github.com/inoio/agents-sandbox/internal/homeconfig"
 	"github.com/inoio/agents-sandbox/internal/projecttrust"
 	"github.com/inoio/agents-sandbox/internal/sandbox/envsecret"
+	"github.com/inoio/agents-sandbox/internal/sandbox/network"
 	"github.com/inoio/agents-sandbox/internal/sandbox/options"
 	"github.com/inoio/agents-sandbox/internal/sandbox/resourceproposal"
 	"github.com/inoio/agents-sandbox/internal/sandbox/secretbinding"
@@ -62,6 +63,11 @@ type ApplyOptions struct {
 	// AcceptAll applies every finding without asking. It is set only by an
 	// explicit top-level "Save all", never by --yes.
 	AcceptAll bool
+	// AnalysedNetwork is the configured network policy (ConfiguredNetwork) the
+	// findings were derived against. A network finding is written only while
+	// the policy is unchanged; otherwise the user chooses to merge or skip. nil
+	// skips the check (config harden derives its findings at apply time).
+	AnalysedNetwork *network.Policy
 }
 
 // Apply walks findings, applying each finding's writes together after one
@@ -269,7 +275,12 @@ func applyAcceptedFinding(
 		result.Err = lockErr.Error()
 		return result
 	}
-	defer release()
+	defer func() { release() }()
+
+	finding, release, stop := settleChangedNetworkPolicy(finding, plans, opts, release, &result)
+	if stop {
+		return result
+	}
 
 	plans, refusal := planWrites(finding, opts, batch)
 	if refusal != nil {

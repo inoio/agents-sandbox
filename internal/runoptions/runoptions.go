@@ -372,6 +372,8 @@ func resolveNotifyConfig(cfg *viperconfig.Config, cmd *cobra.Command) (notify.Co
 func resolveNetwork(cfg *viperconfig.Config, cmd *cobra.Command, opts *options.RunOptions) error {
 	if cfg != nil {
 		opts.Network = cfg.Network.Effective()
+		configured := opts.Network
+		opts.ConfiguredNetwork = &configured
 	}
 	if raw, _ := cmd.Flags().GetStringSlice(FlagNetwork); len(raw) > 0 {
 		profiles, err := network.ParseProfiles(raw)

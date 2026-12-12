@@ -473,8 +473,10 @@ func reviewLearnedSession(
 
 	//exhaustruct:ignore // the zero policy resolves to the default (public) profile
 	current := network.Policy{}
+	var configured *network.Policy
 	if r != nil {
 		current = r.Config().Network.Effective()
+		configured = &current
 	}
 
 	//exhaustruct:ignore // ReadBack is filled by the analysis from the home volume
@@ -488,6 +490,8 @@ func reviewLearnedSession(
 		Baseline:     learn.ManifestFromState(record.Baseline),
 		Observation:  observation,
 		Current:      current,
+
+		ConfiguredNetwork: configured,
 	}
 	summary, err := learnAnalyse(cmd.Context(), analysis, ui, options.ModeRun, nil)
 	if err != nil {

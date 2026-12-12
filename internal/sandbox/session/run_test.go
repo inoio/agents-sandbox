@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"github.com/creack/pty"
+	"github.com/stretchr/testify/require"
 
 	"github.com/inoio/agents-sandbox/internal/agent"
 	"github.com/inoio/agents-sandbox/internal/configpaths"
@@ -798,6 +799,33 @@ func TestRunLearnFinishReceivesCapturedHomeAndBase(t *testing.T) {
 	if fake.finishInput.Base.Fingerprint() != base.Fingerprint() {
 		t.Errorf("FinishInput.Base = %q, want the pre-overlay base", fake.finishInput.Base.Fingerprint())
 	}
+}
+
+// TestRunLearnFinishReceivesTheConfiguredNetwork pins the changed-policy
+// baseline: the configured policy the run resolved with its network policy,
+// handed to the after-run unchanged by the learn overlay.
+func TestRunLearnFinishReceivesTheConfiguredNetwork(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	key := state.Key{Slug: "learnbaseline", Agent: "opencode"}
+	fake := &fakeLearnRun{}
+	configured := network.Policy{EgressAllow: []string{"start.example"}}
+
+	origBegin := learnBegin
+	learnBegin = func(network.Policy) (learnSession, error) { return fake, nil }
+	t.Cleanup(func() { learnBegin = origBegin })
+
+	origPrepare := prepareSandbox
+	prepareSandbox = func(context.Context, options.RunOptions, bool, termio.UI) (preparedSandbox, error) {
+		return &fakePrepared{sb: learnRunSandbox(), target: "/workspace", key: key}, nil
+	}
+	t.Cleanup(func() { prepareSandbox = origPrepare })
+
+	err := Run(context.Background(), resolvedRunOptions(t, options.RunOptions{
+		Learn: true, Agent: "opencode", ConfiguredNetwork: &configured, ReapPolicy: options.NewReapPolicy(true, 5),
+	}), options.ModeRun, &termiotest.Mock{})
+	require.NoError(t, err)
+
+	require.Same(t, &configured, fake.finishInput.ConfiguredNetwork)
 }
 
 // TestRunLearnPreservesTheCaptureOnCancelledContext pins that cancellation skips

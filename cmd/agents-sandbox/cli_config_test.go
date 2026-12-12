@@ -1107,6 +1107,9 @@ func TestConfigLearnReplaysTheRecordedSession(t *testing.T) {
 		captured.analysis.Observation.Destinations[0].Host != "api.example.com" {
 		t.Errorf("analysis.Observation = %+v, want the loaded artefact", captured.analysis.Observation)
 	}
+	if captured.analysis.ConfiguredNetwork == nil {
+		t.Error("analysis.ConfiguredNetwork = nil; want the policy read at review time for the changed-policy check")
+	}
 }
 
 // TestConfigLearnWarnsWithAReportedFinding pins that the replay prints a

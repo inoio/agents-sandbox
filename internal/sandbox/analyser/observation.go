@@ -17,6 +17,12 @@ import (
 // egressAllowKey is the config key of the network allow list the lock writes.
 const egressAllowKey = "network.egress-allow"
 
+// profileKey and interceptTLSKey are the other network keys a lock writes.
+const (
+	profileKey      = "network.profile"
+	interceptTLSKey = "network.intercept-tls"
+)
+
 // evidenceChannelProxy and evidenceChannelReadback name where a finding's
 // evidence came from: the terminating proxy's observation, or the home
 // read-back.
@@ -124,7 +130,7 @@ func networkFinding(current network.Policy, destinations []channel.Destination, 
 		//exhaustruct:ignore // a config write names no secret and never removes
 		{
 			Scope:       ScopePerSlugUser,
-			ConfigKey:   "network.profile",
+			ConfigKey:   profileKey,
 			ConfigValue: network.ProfileNone.String(),
 			Text:        "This scopes the policy to the per-slug user config, keyed by the repo slug, so it applies to every clone of the remote.",
 		},
@@ -296,7 +302,7 @@ func interceptionWrite() Write {
 	//exhaustruct:ignore // a config write names no secret and never removes
 	return Write{
 		Scope:       ScopePerSlugUser,
-		ConfigKey:   "network.intercept-tls",
+		ConfigKey:   interceptTLSKey,
 		ConfigValue: string(network.InterceptOn),
 		Text: "Under the strict-hostname mode a hostname rule admits only an intercepted connection, " +
 			"so this turns TLS interception on.",

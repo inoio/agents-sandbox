@@ -965,6 +965,34 @@ func TestBuildNetworkFlagKeepsConfigFileOnlyFields(t *testing.T) {
 	}
 }
 
+// TestBuildConfiguredNetworkLeavesTheFlagsOut pins the learn proposal's
+// changed-policy baseline: the configured policy from the same resolution as
+// Network, without the network flags, so the applier's flag-free re-read
+// compares like with like.
+func TestBuildConfiguredNetworkLeavesTheFlagsOut(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	testutil.WriteYAML(t, configpaths.Get().UserConfigDir(), "config.yaml", map[string]any{
+		"network": map[string]any{"profile": "public", "egress-allow": []string{"example.com"}},
+	})
+	cmd := newRunCommand()
+	if err := cmd.Flags().Set(FlagNetwork, "none"); err != nil {
+		t.Fatalf("set network: %v", err)
+	}
+	r := mustResolver(t, cmd)
+	opts, err := Build(r.Config(), cmd, &termiotest.Mock{})
+	if err != nil {
+		t.Fatalf("Build: %v", err)
+	}
+	if opts.ConfiguredNetwork == nil {
+		t.Fatal("ConfiguredNetwork = nil; want the configured policy")
+	}
+	wantNetworkProfiles(t, *opts.ConfiguredNetwork, network.ProfilePublic)
+	if !slices.Equal(opts.ConfiguredNetwork.EgressAllow, []string{"example.com"}) {
+		t.Errorf("ConfiguredNetwork.EgressAllow = %v; want [example.com]", opts.ConfiguredNetwork.EgressAllow)
+	}
+	wantNetworkProfiles(t, opts.Network, network.ProfileNone)
+}
+
 func TestBuildNetworkFromResolver(t *testing.T) {
 	configpathstest.WithMockConfigPaths(t)
 	t.Setenv("AGENTS_SANDBOX_NETWORK_PROFILE", "private")

@@ -33,6 +33,11 @@ type Analysis struct {
 	Baseline     readback.Manifest
 	Observation  channel.Observation
 	Current      network.Policy // the pre-overlay policy (never-widen diff)
+	// ConfiguredNetwork is the policy the config files and environment set,
+	// read together with Current (analyser.ConfiguredNetwork's view); the
+	// applier writes a network finding only while it is unchanged. nil skips
+	// that check.
+	ConfiguredNetwork *network.Policy
 	// ConfiguredSecrets holds the session's secrets by env-var name. Its values
 	// must not be persisted, so config learn, which runs in another process,
 	// leaves it empty and scopes every secret by its config entry.
@@ -154,6 +159,8 @@ func analyse(
 		SetByFlag:    setByFlag,
 		SecretValue:  a.SecretValue(),
 		AcceptAll:    acceptAll,
+
+		AnalysedNetwork: a.ConfiguredNetwork,
 	})
 	return summarize(a, results), nil
 }

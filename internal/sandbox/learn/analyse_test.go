@@ -336,6 +336,34 @@ func TestFindingsMovesAnUnboundQwenAuthKeySeenOnTheWire(t *testing.T) {
 	require.NotContains(t, content, secret)
 }
 
+// TestAnalyseHandsTheConfiguredNetworkToTheApplier pins that the applier
+// compares the policy the session was analysed against before it writes.
+func TestAnalyseHandsTheConfiguredNetworkToTheApplier(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+
+	origRead, origApply := readBack, applyFindings
+	readBack = func(string, string, readback.Manifest) (readback.ReadBack, error) {
+		return readback.ReadBack{}, nil
+	}
+	var received *network.Policy
+	applyFindings = func(_ []analyser.Finding, opts analyser.ApplyOptions) []analyser.ApplyResult {
+		received = opts.AnalysedNetwork
+		return nil
+	}
+	t.Cleanup(func() { readBack, applyFindings = origRead, origApply })
+	configured := network.Policy{EgressAllow: []string{"start.example"}}
+
+	_, err := Analyse(context.Background(), Analysis{
+		Slug: "proj", Agent: "opencode", Home: "/home/vol", ConfiguredNetwork: &configured,
+	}, &termiotest.Mock{}, options.ModeRun, nil)
+	if err != nil {
+		t.Fatalf("Analyse: %v", err)
+	}
+	if received != &configured {
+		t.Errorf("AnalysedNetwork = %v; want the analysis's configured policy", received)
+	}
+}
+
 // TestAnalyseReadsBackAndApplies pins the after-run flow: Analyse reads the home
 // back, derives the findings, and hands them to the applier exactly once.
 func TestAnalyseReadsBackAndApplies(t *testing.T) {
