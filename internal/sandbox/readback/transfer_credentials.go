@@ -1,6 +1,7 @@
 package readback
 
 import (
+	"net/url"
 	"slices"
 	"strconv"
 	"strings"
@@ -107,7 +108,9 @@ func hostsForProvider(
 	}
 	if catalogue != nil {
 		if entry, known := catalogue.ProviderFor(provider); known && entry.APIHost != "" {
-			return []string{entry.APIHost}
+			if host := normalizeHostScope(entry.APIHost); host != "" {
+				return []string{host}
+			}
 		}
 	}
 	return nil
@@ -133,7 +136,8 @@ func transferProviderBaseURLHost(node *configdecode.TransferValue) string {
 
 // hostScopeCovers reports whether a declaration's hosts cover every host the
 // credential reaches. An empty host list is not a scope, and "*" covers every
-// host; the comparison is case-insensitive because a hostname is.
+// host. Both sides are compared in normalized form so a declared `host:port`
+// and a provider host without a port name the same host.
 func hostScopeCovers(declaredHosts, hosts []string) bool {
 	if len(hosts) == 0 {
 		return false
@@ -142,14 +146,40 @@ func hostScopeCovers(declaredHosts, hosts []string) bool {
 		if host == "" {
 			return false
 		}
+		normalizedHost := normalizeHostScope(host)
 		covered := slices.ContainsFunc(declaredHosts, func(declared string) bool {
-			return declared == "*" || strings.EqualFold(declared, host)
+			if declared == "*" {
+				return true
+			}
+			return normalizedHost != "" && normalizeHostScope(declared) == normalizedHost
 		})
 		if !covered {
 			return false
 		}
 	}
 	return true
+}
+
+// normalizeHostScope folds a host or host:port scope to its comparable form:
+// lowercased, with any port removed and an IPv6 literal kept bracketed. "*" is
+// the wildcard and is returned unchanged.
+func normalizeHostScope(raw string) string {
+	host := strings.TrimSpace(raw)
+	if host == "" || host == "*" {
+		return host
+	}
+	parsed, err := url.Parse("//" + host)
+	if err != nil {
+		return strings.ToLower(host)
+	}
+	name := parsed.Hostname()
+	if name == "" {
+		return strings.ToLower(host)
+	}
+	if strings.Contains(name, ":") {
+		return "[" + strings.ToLower(name) + "]"
+	}
+	return strings.ToLower(name)
 }
 
 // equalCredentials reports whether two records for one path agree on every field
@@ -163,12 +193,6 @@ func equalCredentials(first, second Credential) bool {
 		first.Value == second.Value &&
 		slices.Equal(first.Hosts, second.Hosts) &&
 		slices.Equal(first.Path, second.Path)
-}
-
-// transferPathKey identifies a decoded path for record coalescing. NUL cannot
-// appear in a decoded object key, so two different paths never share a key.
-func transferPathKey(path []string) string {
-	return strings.Join(path, "\x00")
 }
 
 // referenceKey identifies a reference binding for deduplication: one secret name

@@ -79,21 +79,130 @@ func TestTransferReplacesAStaticKeyAtItsLocation(t *testing.T) {
 }
 
 func TestTransferRefusesAnEqualValueElsewhere(t *testing.T) {
+	// hunter2 carries no credential shape, so only the equal-value rule can
+	// refuse it; the shape rules never see a reason to.
+	const opaque = "hunter2"
 	policy := transferCredentialPolicy(false).allow("name")
-	result := transferWithPolicy(policy, TransferRequest{
-		Path: "config.json",
-		Content: []byte(`{
-			"name":"` + transferCredentialToken + `",
-			"provider":{"x":{"options":{
-				"baseURL":"https://api.x.test/v1",
-				"apiKey":"` + transferCredentialToken + `"
-			}}}
-		}`),
+
+	t.Run("a display name", func(t *testing.T) {
+		result := transferWithPolicy(policy, TransferRequest{
+			Path: "config.json",
+			Content: []byte(`{
+				"name":"` + opaque + `",
+				"provider":{"x":{"options":{
+					"baseURL":"https://api.x.test/v1",
+					"apiKey":"` + opaque + `"
+				}}}
+			}`),
+		})
+
+		require.Equal(t, []TransferRefusalReason{ReasonCredentialUnclassified},
+			transferTestReasons(result.Refusals))
+		require.Equal(t, [][]string{{"name"}}, transferTestRefusalLocations(result.Refusals))
+		require.Nil(t, result.Content)
+		require.NotContains(t, Render("config.json", TransferSeed, result.Refusals, ""), opaque)
 	})
 
-	require.Equal(t, []TransferRefusalReason{ReasonExcludedPath}, transferTestReasons(result.Refusals))
-	require.Equal(t, [][]string{{"name"}}, transferTestRefusalLocations(result.Refusals))
+	t.Run("an array element", func(t *testing.T) {
+		arrayPolicy := transferCredentialPolicy(false).
+			allow("list", "list.0")
+		result := transferWithPolicy(arrayPolicy, TransferRequest{
+			Path: "config.json",
+			Content: []byte(`{
+				"list":["` + opaque + `"],
+				"provider":{"x":{"options":{
+					"baseURL":"https://api.x.test/v1",
+					"apiKey":"` + opaque + `"
+				}}}
+			}`),
+		})
+
+		require.Equal(t, []TransferRefusalReason{ReasonCredentialUnclassified},
+			transferTestReasons(result.Refusals))
+		require.Equal(t, [][]string{{"list", "0"}}, transferTestRefusalLocations(result.Refusals))
+		require.Nil(t, result.Content)
+	})
+}
+
+func TestTransferKeepsTheOriginalTreeBeforeReplacement(t *testing.T) {
+	path := []string{"provider", "x", "options", "apiKey"}
+	policy := transferCredentialPolicy(false)
+
+	t.Run("a successful replacement", func(t *testing.T) {
+		result := transferWithPolicy(policy, TransferRequest{
+			Path:    "config.json",
+			Content: []byte(transferCredentialDocument(transferCredentialToken)),
+		})
+
+		require.Empty(t, result.Refusals)
+		replaced, err := configdecode.ParseTransfer(configdecode.FormatJSON, result.Content, MaxHashedBytes)
+		require.NoError(t, err)
+		require.Equal(t, "${X_API_KEY}", transferNodeAt(replaced.Root, path).Scalar)
+		require.Equal(t, transferCredentialToken, transferNodeAt(result.Original.Root, path).Scalar)
+	})
+
+	t.Run("a refused walk", func(t *testing.T) {
+		result := transferWithPolicy(policy.allow("name"), TransferRequest{
+			Path: "config.json",
+			Content: []byte(`{
+				"name":"hunter2",
+				"provider":{"x":{"options":{
+					"baseURL":"https://api.x.test/v1",
+					"apiKey":"hunter2"
+				}}}
+			}`),
+		})
+
+		require.NotEmpty(t, result.Refusals)
+		require.Equal(t, "hunter2", transferNodeAt(result.Original.Root, path).Scalar)
+	})
+}
+
+func TestTransferReplacesAStaticCredentialInsideAnArray(t *testing.T) {
+	policy := transferCredentialPolicy(false).
+		allow("provider", "provider.x", "provider.x.options",
+			"provider.x.options.baseURL", "provider.x.options.slots")
+	policy.static["provider.x.options.slots.0"] = true
+	policy.allow("provider.x.options.slots.1")
+
+	result := transferWithPolicy(policy, TransferRequest{
+		Path: "config.json",
+		Content: []byte(`{"provider":{"x":{"options":{
+			"baseURL":"https://api.x.test/v1",
+			"slots":["hunter2","second"]
+		}}}}`),
+	})
+
+	require.Empty(t, result.Refusals)
+	require.Len(t, result.Credentials, 1)
+	require.Equal(t, []string{"provider", "x", "options", "slots", "0"},
+		result.Credentials[0].Path)
+	require.Equal(t, "${X_API_KEY}", transferNodeAt(
+		mustParseTransfer(t, result.Content).Root,
+		[]string{"provider", "x", "options", "slots", "0"},
+	).Scalar)
+}
+
+func TestTransferRefusesAStaticCredentialOutsideAProvider(t *testing.T) {
+	policy := newTransferFixturePolicy().allow("secret")
+	policy.static["secret"] = true
+
+	result := transferWithPolicy(policy, TransferRequest{
+		Path:    "config.json",
+		Content: []byte(`{"secret":"` + transferCredentialToken + `"}`),
+	})
+
+	require.Equal(t, []TransferRefusalReason{ReasonCredentialUnclassified},
+		transferTestReasons(result.Refusals))
+	require.Empty(t, result.Credentials)
 	require.Nil(t, result.Content)
+}
+
+func mustParseTransfer(t *testing.T, content []byte) *configdecode.TransferDocument {
+	t.Helper()
+	document, err := configdecode.ParseTransfer(configdecode.FormatJSON, content, MaxHashedBytes)
+	require.NoError(t, err)
+	return document
 }
 
 func TestTransferRefusesAnUnresolvableProviderHost(t *testing.T) {
@@ -161,6 +270,7 @@ func TestTransferRefusesAFileReferenceAtAPIKey(t *testing.T) {
 	require.Equal(t, []TransferRefusalReason{ReasonUnauthorizedReference},
 		transferTestReasons(result.Refusals))
 	require.Empty(t, result.References)
+	require.Empty(t, result.Dependencies)
 	require.Nil(t, result.Content)
 }
 
@@ -315,6 +425,140 @@ func TestTransferSharesOneSecretAcrossProvidersOnOneHost(t *testing.T) {
 	require.Equal(t, "x", result.References[0].Provider)
 	require.Equal(t, "y", result.References[1].Provider)
 	require.Equal(t, []string{"api.x.test"}, result.References[1].Hosts)
+}
+
+func TestTransferRefusesAReferenceScopeMissByDirection(t *testing.T) {
+	policy := transferCredentialPolicy(true)
+	request := TransferRequest{
+		Path:            "config.json",
+		Content:         []byte(transferCredentialDocument("${X_API_KEY}")),
+		DeclaredEnvVars: map[string][]string{"X_API_KEY": {"api.other.test"}},
+	}
+
+	t.Run("seed", func(t *testing.T) {
+		request.Direction = TransferSeed
+		result := transferWithPolicy(policy, request)
+		require.Equal(t, []TransferRefusalReason{ReasonCredentialConflict},
+			transferTestReasons(result.Refusals))
+	})
+
+	t.Run("write-back", func(t *testing.T) {
+		request.Direction = TransferWriteBack
+		result := transferWithPolicy(policy, request)
+		require.Equal(t, []TransferRefusalReason{ReasonWriteBackChanged},
+			transferTestReasons(result.Refusals))
+		require.Empty(t, result.References)
+	})
+}
+
+func TestTransferMatchesADeclaredHostWithAPort(t *testing.T) {
+	policy := transferCredentialPolicy(true)
+	result := transferWithPolicy(policy, TransferRequest{
+		Path: "config.json",
+		Content: []byte(`{"provider":{"x":{"options":{
+			"baseURL":"http://localhost:1234/v1",
+			"apiKey":"${LOCAL_API_KEY}"
+		}}}}`),
+		DeclaredEnvVars: map[string][]string{"LOCAL_API_KEY": {"localhost:1234"}},
+	})
+
+	require.Empty(t, result.Refusals)
+	require.Equal(t, []CredentialReference{{
+		Path:     []string{"provider", "x", "options", "apiKey"},
+		Provider: "x",
+		EnvVar:   "LOCAL_API_KEY",
+		Hosts:    []string{"localhost:1234"},
+	}}, result.References)
+}
+
+func TestTransferDedupesARepeatedBinding(t *testing.T) {
+	t.Run("one name at one provider", func(t *testing.T) {
+		policy := transferCredentialPolicy(true).
+			allow("provider.x.options.apiKeyFallback")
+		policy.references["provider.x.options.apiKeyFallback"] = true
+
+		result := transferWithPolicy(policy, TransferRequest{
+			Path: "config.json",
+			Content: []byte(`{"provider":{"x":{"options":{
+				"baseURL":"https://api.x.test/v1",
+				"apiKey":"${X_API_KEY}",
+				"apiKeyFallback":"${X_API_KEY}"
+			}}}}`),
+			DeclaredEnvVars: map[string][]string{"X_API_KEY": {"api.x.test"}},
+		})
+
+		require.Empty(t, result.Refusals)
+		require.Len(t, result.References, 1)
+		require.Equal(t, []string{"X_API_KEY"}, result.Dependencies)
+	})
+
+	t.Run("provider spelling variants", func(t *testing.T) {
+		policy := transferCredentialPolicy(true).
+			allow("provider.X", "provider.X.options", "provider.X.options.baseURL")
+		policy.references["provider.X.options.apiKey"] = true
+
+		result := transferWithPolicy(policy, TransferRequest{
+			Path: "config.json",
+			Content: []byte(`{"provider":{
+				"x":{"options":{"baseURL":"https://api.x.test/v1","apiKey":"${X_API_KEY}"}},
+				"X":{"options":{"baseURL":"https://api.x.test/v1","apiKey":"${X_API_KEY}"}}
+			}}`),
+			DeclaredEnvVars: map[string][]string{"X_API_KEY": {"api.x.test"}},
+		})
+
+		require.Empty(t, result.Refusals)
+		require.Len(t, result.References, 1)
+		require.Equal(t, "x", result.References[0].Provider)
+	})
+}
+
+func TestTransferKeepsReferencesBesideAnUnrelatedRefusal(t *testing.T) {
+	policy := transferCredentialPolicy(true)
+	result := transferWithPolicy(policy, TransferRequest{
+		Path: "config.json",
+		Content: []byte(`{
+			"unsupported":true,
+			"provider":{"x":{"options":{
+				"baseURL":"https://api.x.test/v1",
+				"apiKey":"${X_API_KEY}"
+			}}}
+		}`),
+		DeclaredEnvVars: map[string][]string{"X_API_KEY": {"api.x.test"}},
+	})
+
+	require.Equal(t, []TransferRefusalReason{ReasonUnsupportedPath},
+		transferTestReasons(result.Refusals))
+	require.Len(t, result.References, 1)
+	require.Empty(t, result.Dependencies)
+}
+
+func TestRecordCredentialCoalescesOnePath(t *testing.T) {
+	walker := transferWalker{
+		credentialsByPath: map[string]Credential{},
+		credentialValues:  map[string]struct{}{},
+		referenceKeys:     map[string]struct{}{},
+	}
+	credential := Credential{
+		Kind:     CredentialStatic,
+		Source:   "config.json",
+		Provider: "x",
+		EnvVar:   "X_API_KEY",
+		Hosts:    []string{"api.x.test"},
+		Value:    "hunter2",
+		Path:     []string{"provider", "x", "options", "apiKey"},
+	}
+	renderedPath := []string{"provider", "x", "options", "apiKey"}
+
+	walker.recordCredential(credential, renderedPath)
+	walker.recordCredential(credential, renderedPath)
+	require.Len(t, walker.credentials, 1)
+
+	conflicting := credential
+	conflicting.EnvVar = "Y_API_KEY"
+	walker.recordCredential(conflicting, renderedPath)
+	require.Equal(t, []TransferRefusalReason{ReasonCredentialConflict},
+		transferTestReasons(walker.refusals))
+	require.Len(t, walker.credentials, 1)
 }
 
 func TestTransferCollectsEveryReferenceAsADependency(t *testing.T) {

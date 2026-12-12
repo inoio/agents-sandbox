@@ -299,7 +299,7 @@ func Transfer(request TransferRequest) TransferResult {
 	if err != nil {
 		return refuseTransfer(result, transferParseReason(err))
 	}
-	result.Original = document
+	result.Original = copyTransferDocument(document)
 
 	if hasPolicy {
 		if detector, ok := policy.(spellingConflictDetector); ok && detector.SpellingConflict(document) {
@@ -328,10 +328,10 @@ func Transfer(request TransferRequest) TransferResult {
 	result.Approved = walker.approved
 	result.Credentials = walker.credentials
 	result.References = walker.references
-	result.Dependencies = transferDependencies(document.Root)
 	if request.InspectUnitMember || len(result.Refusals) > 0 {
 		return result
 	}
+	result.Dependencies = transferDependencies(document.Root)
 	encoded, err := configdecode.Encode(document)
 	if err != nil {
 		result.Refusals = append(result.Refusals, TransferRefusal{
@@ -347,6 +347,51 @@ func Transfer(request TransferRequest) TransferResult {
 func refuseTransfer(result TransferResult, reason TransferRefusalReason) TransferResult {
 	result.Refusals = []TransferRefusal{{Reason: reason, Location: nil}}
 	return result
+}
+
+// copyTransferDocument deep-copies a parsed document so TransferResult.Original
+// stays the pre-replacement tree: the walker mutates the parsed tree in place,
+// and Original must not alias it. Member order, tags, and offsets are preserved
+// so the copy is indistinguishable from the parse.
+func copyTransferDocument(document *configdecode.TransferDocument) *configdecode.TransferDocument {
+	if document == nil {
+		return nil
+	}
+	return &configdecode.TransferDocument{
+		Format: document.Format,
+		Root:   copyTransferValue(document.Root),
+	}
+}
+
+func copyTransferValue(node *configdecode.TransferValue) *configdecode.TransferValue {
+	if node == nil {
+		return nil
+	}
+	copied := &configdecode.TransferValue{
+		Kind:     node.Kind,
+		Scalar:   node.Scalar,
+		Tag:      node.Tag,
+		Members:  nil,
+		Elements: nil,
+		Offset:   node.Offset,
+	}
+	if node.Kind == configdecode.TransferObject {
+		copied.Members = make([]configdecode.TransferMember, len(node.Members))
+		for index, member := range node.Members {
+			copied.Members[index] = configdecode.TransferMember{
+				Key:       member.Key,
+				KeyOffset: member.KeyOffset,
+				Value:     copyTransferValue(member.Value),
+			}
+		}
+	}
+	if node.Kind == configdecode.TransferArray {
+		copied.Elements = make([]*configdecode.TransferValue, len(node.Elements))
+		for index, element := range node.Elements {
+			copied.Elements[index] = copyTransferValue(element)
+		}
+	}
+	return copied
 }
 
 // transferParseReason maps the parser's four reason codes onto the walker's
@@ -397,6 +442,10 @@ func (w *transferWalker) walkRoot(root *configdecode.TransferValue) {
 		return
 	}
 	if w.refuseScalarRoot(root) {
+		return
+	}
+	if root.Kind == configdecode.TransferString && w.credentialValueLeaks(root.Scalar) {
+		w.refuse(ReasonCredentialUnclassified, nil)
 		return
 	}
 	decision := w.decide(nil, root)
@@ -480,6 +529,13 @@ func (w *transferWalker) visitMember(
 	}
 	if decision.Disposition == StaticCredential {
 		w.replaceStaticCredential(node, path, renderedPath)
+		return
+	}
+	// A known credential value may survive only at the leaf it replaced. Any
+	// other value leaf holding it refuses, because replacing it document-wide
+	// would rewrite settings the policy did not classify as credentials.
+	if node.Kind == configdecode.TransferString && w.credentialValueLeaks(node.Scalar) {
+		w.refuse(ReasonCredentialUnclassified, renderedPath)
 		return
 	}
 
@@ -573,11 +629,21 @@ func (w *transferWalker) knownCredentialValue(key string) bool {
 	if key == "" {
 		return false
 	}
-	if _, known := w.credentialValues[key]; known {
+	return w.credentialValueLeaks(key)
+}
+
+// credentialValueLeaks reports whether value equals a known credential value:
+// one this walk replaces, or one the caller supplied through AllCredentials.
+// The empty value is never a credential match.
+func (w *transferWalker) credentialValueLeaks(value string) bool {
+	if value == "" {
+		return false
+	}
+	if _, known := w.credentialValues[value]; known {
 		return true
 	}
 	for _, credential := range w.request.AllCredentials {
-		if credential.Value != "" && credential.Value == key {
+		if credential.Value != "" && credential.Value == value {
 			return true
 		}
 	}
@@ -710,7 +776,7 @@ func (w *transferWalker) replaceStaticCredential(
 // recordCredential coalesces a repeated decision for one path and refuses a
 // second, different record for it: two identities cannot share a location.
 func (w *transferWalker) recordCredential(credential Credential, renderedPath []string) {
-	key := transferPathKey(credential.Path)
+	key := credentialPathKey(credential.Path)
 	if existing, recorded := w.credentialsByPath[key]; recorded {
 		if !equalCredentials(existing, credential) {
 			w.refuse(ReasonCredentialConflict, renderedPath)
@@ -759,16 +825,26 @@ func (w *transferWalker) acceptReferences(
 			continue
 		}
 		if !hostScopeCovers(hosts, providerHosts) {
-			w.refuse(ReasonCredentialConflict, renderedPath)
+			w.refuse(w.referenceScopeRefusal(), renderedPath)
 			continue
 		}
 		w.addReference(CredentialReference{
 			Path:     append([]string(nil), path...),
-			Provider: provider,
+			Provider: normalizeToken(provider),
 			EnvVar:   reference.Name,
 			Hosts:    append([]string(nil), hosts...),
 		})
 	}
+}
+
+// referenceScopeRefusal is D6a's direction-aware reason for a declaration whose
+// host scope does not cover the provider endpoint: on the seed it is a
+// credential conflict, on the write-back it is a change to a fixed setting.
+func (w *transferWalker) referenceScopeRefusal() TransferRefusalReason {
+	if w.request.Direction == TransferWriteBack {
+		return ReasonWriteBackChanged
+	}
+	return ReasonCredentialConflict
 }
 
 // addReference records one candidate binding, deduplicated by name, provider,
