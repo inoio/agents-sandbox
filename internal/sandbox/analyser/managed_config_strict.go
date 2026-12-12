@@ -28,12 +28,16 @@ type managedCandidate struct {
 }
 
 // managedConfigFindingsStrict derives the write-back from the strict transfer:
-// it authorizes and replaces each merged-unit candidate through readback.Transfer,
-// compares the candidate's merged effect against the recorded baseline, and
-// installs only the per-slug delta. A nil Effect falls back to the legacy
-// sanitizer, which is a unit-test double only; production always supplies one.
+// it authorizes and replaces each candidate through readback.Transfer, compares
+// the candidate's merged effect against the recorded baseline, and installs only
+// the per-slug delta. A nil policy is a harness with no reviewed transfer
+// policy: the walk runs tier-only, the run reports once that automatic transfer
+// is unavailable, and only a user-declared path installs.
 func (f ManagedConfigFacts) managedConfigFindingsStrict(policy readback.TransferPolicy) []Finding {
-	inspect, candidates := f.classifyManagedCandidates()
+	if policy == nil {
+		f.warnf("%s", readback.RenderHarnessUnsupported(f.Agent))
+	}
+	inspect, candidates := f.classifyManagedCandidates(policy != nil)
 	refused, inspectedOnly := f.refuseUnitInspection(policy, inspect)
 	if refused {
 		return nil
@@ -43,6 +47,8 @@ func (f ManagedConfigFacts) managedConfigFindingsStrict(policy readback.Transfer
 		f.warnf("skipping the managed agent config write-back: the recorded baseline cannot be read: %v", err)
 		return nil
 	}
+	// The harness report precedes the baseline condition and never suppresses
+	// it: a missing or unrecordable baseline still refuses the write-back.
 	if such := baselineRefusal(baselineState); such != "" {
 		f.warnf("%s", readback.RenderBaseline(f.Agent, such))
 		return nil
@@ -74,7 +80,9 @@ func (f ManagedConfigFacts) managedConfigFindingsStrict(policy readback.Transfer
 			InspectUnitMember: false,
 		})
 		if len(result.Refusals) > 0 {
-			f.warnRefusal(candidate.path, result.Refusals, policy)
+			if reported := reportableWriteBackRefusals(result, policy); len(reported) > 0 {
+				f.warnRefusal(candidate.path, reported, policy)
+			}
 			continue
 		}
 		candidateFindings := f.strictCandidateFindings(candidate, baseline, baselineState, result, policy)
@@ -88,10 +96,12 @@ func (f ManagedConfigFacts) managedConfigFindingsStrict(policy readback.Transfer
 }
 
 // classifyManagedCandidates splits the changed read-back paths into the
-// inspect-only config.json member and the seedable members. A path outside the
-// merged unit, a credential store, and a file the agent's merger never reads are
-// skipped; the legacy snippet-pattern filter is deliberately not used here.
-func (f ManagedConfigFacts) classifyManagedCandidates() ([]managedCandidate, []managedCandidate) {
+// inspect-only config.json member and the seedable members. With a reviewed
+// policy the write-back's unit is the intersection with the three opencode2
+// names; without one there is no unit, so every changed file the agent's merger
+// reads is a tier-only candidate. A credential store and a file the merger never
+// reads are skipped in both cases.
+func (f ManagedConfigFacts) classifyManagedCandidates(hasPolicy bool) ([]managedCandidate, []managedCandidate) {
 	var inspect, candidates []managedCandidate
 	for _, configPath := range f.ReadBack.ConfigPaths {
 		if !f.changed(configPath) || readback.IsCredentialStorePath(configPath) {
@@ -99,6 +109,12 @@ func (f ManagedConfigFacts) classifyManagedCandidates() ([]managedCandidate, []m
 		}
 		base := filepath.Base(configPath)
 		candidate := managedCandidate{path: configPath, base: base}
+		if !hasPolicy {
+			if agent.MergesSnippetName(f.Agent, configPath) {
+				candidates = append(candidates, candidate)
+			}
+			continue
+		}
 		switch base {
 		case managedUnitInspectName:
 			inspect = append(inspect, candidate)
@@ -142,7 +158,7 @@ func (f ManagedConfigFacts) refuseUnitInspection(
 		if len(blocking) > 0 {
 			f.warnf(
 				"skipping the managed agent config unit: %s",
-				readback.Render(member.path, readback.TransferWriteBack, blocking, policy.Revision()),
+				readback.Render(member.path, readback.TransferWriteBack, blocking, policyRevision(policy)),
 			)
 			return true, nil
 		}
@@ -261,8 +277,39 @@ func (f ManagedConfigFacts) warnRefusal(
 ) {
 	f.warnf(
 		"skipping managed agent config: %s",
-		readback.Render(configPath, readback.TransferWriteBack, refusals, policy.Revision()),
+		readback.Render(configPath, readback.TransferWriteBack, refusals, policyRevision(policy)),
 	)
+}
+
+// reportableWriteBackRefusals drops the per-file reasons a no-policy harness's
+// one harness report already covers. A shape-rule, credential, or reference
+// refusal stays visible; a tier-only unsupported path or format does not repeat
+// the report.
+func reportableWriteBackRefusals(
+	result readback.TransferResult,
+	policy readback.TransferPolicy,
+) []readback.TransferRefusal {
+	if policy != nil {
+		return result.Refusals
+	}
+	var reportable []readback.TransferRefusal
+	for _, refusal := range result.Refusals {
+		switch refusal.Reason { //nolint:exhaustive // only the harness-reported reasons are dropped
+		case readback.ReasonUnsupportedPath, readback.ReasonUnsupportedFile,
+			readback.ReasonUnsupportedFormat:
+			continue
+		}
+		reportable = append(reportable, refusal)
+	}
+	return reportable
+}
+
+// policyRevision names the reviewed policy revision, or "" without a policy.
+func policyRevision(policy readback.TransferPolicy) string {
+	if policy == nil {
+		return ""
+	}
+	return policy.Revision()
 }
 
 // baselineRefusal returns the session-level refusal a recorded baseline state
@@ -768,13 +815,4 @@ func newStrictManagedConfigFinding(configPath string, content []byte, requiresEn
 	}
 	//exhaustruct:ignore // EvidenceHash is stamped here
 	return Finding{Evidence: evidence, Writes: []Write{write}, Kind: KindObservation}.withEvidenceHash()
-}
-
-// agentHasPolicy reports whether the agent's harness has a reviewed transfer
-// policy; only then is the strict write-back used.
-func agentHasPolicy(agentName string) (readback.TransferPolicy, bool) {
-	if _, ok := agent.Lookup(agentName); !ok {
-		return nil, false
-	}
-	return readback.PolicyFor(agentName)
 }

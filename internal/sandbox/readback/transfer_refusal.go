@@ -180,6 +180,18 @@ func RenderApproved(file string, approved [][]string) string {
 	return strings.Join(lines, "\n")
 }
 
+// RenderHarnessUnsupported renders the per-run report for a harness with no
+// reviewed transfer policy. It is not a refusal reason: the tier-only walk still
+// runs, so a user-authorized path can transfer, and the report states that
+// automatic transfer is unavailable rather than naming a file.
+func RenderHarnessUnsupported(agentName string) string {
+	return fmt.Sprintf(
+		"automatic config transfer is not available for %s: it has no reviewed transfer policy, "+
+			"so only a path you authorized yourself can transfer",
+		agentName,
+	)
+}
+
 // RenderBaseline renders a baseline condition once per agent. It is
 // session-level, so it takes no file and no location.
 func RenderBaseline(agent string, reason TransferRefusalReason) string {

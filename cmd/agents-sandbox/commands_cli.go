@@ -98,10 +98,6 @@ var firstRunMenu = func(ui termio.UI, opts *options.RunOptions, slug, agentName 
 		if err != nil {
 			ui.Warnf("first-run setup: seeding from your host config was incomplete: %v", err)
 		}
-		if seeded.TransferUnsupported {
-			ui.Infof("first-run setup: automatic config transfer is not available for %s: "+
-				"it has no reviewed transfer policy yet, so nothing was transferred automatically", agentName)
-		}
 		for _, inspected := range seeded.InspectedOnly {
 			ui.Infof("first-run setup: inspected %s but did not copy it; "+
 				"the harness merges it, and it is not seeded", inspected)

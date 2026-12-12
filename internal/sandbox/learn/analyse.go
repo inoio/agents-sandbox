@@ -71,15 +71,14 @@ func (a Analysis) Findings(logger termio.Logger) []analyser.Finding {
 		ConfiguredSecrets: a.ConfiguredSecrets,
 	})
 	return append(findings, analyser.ManagedConfigFindings(analyser.ManagedConfigFacts{
-		Paths:         a.Paths,
-		Slug:          a.Slug,
-		Home:          a.Home,
-		Agent:         a.Agent,
-		ReadBack:      a.ReadBack,
-		SecretEnvVars: proposedSecretEnvVars(findings),
-		Patterns:      a.transferPatterns(),
-		Effect:        a.managedEffect(logger),
-		Logger:        logger,
+		Paths:    a.Paths,
+		Slug:     a.Slug,
+		Home:     a.Home,
+		Agent:    a.Agent,
+		ReadBack: a.ReadBack,
+		Patterns: a.transferPatterns(),
+		Effect:   a.managedEffect(logger),
+		Logger:   logger,
 	})...)
 }
 
@@ -94,10 +93,12 @@ func (a Analysis) transferPatterns() []keypattern.Pattern {
 
 // managedEffect builds the write-back comparison from the recorded baseline and
 // the resolved layers, so a missing or refused baseline refuses instead of
-// falling back to the heuristic. A policy harness always gets an effect, even
-// from a zero or partial Analysis: a nil Effect would let the legacy sanitizer
-// write a managed config the strict transfer never authorized. Only a harness
-// with no reviewed policy returns nil (the tier-only path).
+// falling back to a heuristic. A policy harness always gets an effect, even from
+// a zero or partial Analysis: a nil Effect fails the write-back closed rather
+// than let a heuristic write a managed config the strict transfer never
+// authorized. A harness with no reviewed policy also gets the effect when the
+// paths resolve, so its tier-only walk can install a declared path; only an
+// unresolved zero Analysis returns nil.
 func (a Analysis) managedEffect(logger termio.Logger) analyser.ManagedEffect {
 	_, hasPolicy := readback.PolicyFor(a.Agent)
 	if a.Paths == nil || a.Agent == "" {
@@ -132,21 +133,6 @@ func refusingManagedEffect(a Analysis) analyser.ManagedEffect {
 			DropInAt:    -1,
 		},
 	)
-}
-
-// proposedSecretEnvVars returns the env-var names the observation findings
-// propose as static secrets, so the managed-config write-back substitutes a
-// credential only when a matching env.secret.yaml entry is proposed.
-func proposedSecretEnvVars(findings []analyser.Finding) []string {
-	var names []string
-	for _, finding := range findings {
-		for _, write := range finding.Writes {
-			if write.Secret != nil && !write.Secret.Remove {
-				names = append(names, write.Secret.EnvVar)
-			}
-		}
-	}
-	return names
 }
 
 // SecretValue resolves a proposed static secret's value in memory, matched by

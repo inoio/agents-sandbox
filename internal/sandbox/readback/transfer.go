@@ -1035,6 +1035,13 @@ func (w *transferWalker) shapeAllows(
 			w.refuse(ReasonExcludedPath, path, renderedPath)
 			return false
 		}
+		// The {name,value} list form is an env entry whose value the env-table
+		// rule judges; its container carries the entry, so the rule must run
+		// here as well as inside an env table.
+		if pair, ok := transferValueAny(node).(map[string]any); ok && nameValuePairLeaksValue(pair) {
+			w.refuse(ReasonExcludedPath, path, renderedPath)
+			return false
+		}
 		return true
 	}
 	if transferMemberLeaksSecret(key, node, table) {

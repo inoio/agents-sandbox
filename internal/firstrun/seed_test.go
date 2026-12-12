@@ -14,6 +14,7 @@ import (
 	"github.com/inoio/agents-sandbox/internal/agent"
 	"github.com/inoio/agents-sandbox/internal/configpaths"
 	"github.com/inoio/agents-sandbox/internal/configpaths/configpathstest"
+	"github.com/inoio/agents-sandbox/internal/keypattern"
 	"github.com/inoio/agents-sandbox/internal/learnpatterns"
 	"github.com/inoio/agents-sandbox/internal/sandbox/envsecret"
 	"github.com/inoio/agents-sandbox/internal/sandbox/readback"
@@ -1357,4 +1358,92 @@ func TestInstallHostFileWritesNoCopyWithoutItsSecrets(t *testing.T) {
 
 	require.Error(t, err)
 	require.NoFileExists(t, filepath.Join(targetDir, "opencode.jsonc"))
+}
+
+// seedFactsFor builds the facts that name one host config file for agentName.
+func seedFactsFor(agentName, hostHome string, rel ...string) Facts {
+	facts := Facts{Agent: agentName, Slug: "widget-abc"}
+	for _, path := range rel {
+		facts.HostFiles = append(facts.HostFiles, filepath.Join(hostHome, path))
+	}
+	return facts
+}
+
+// TestSeedReportsAnUnsupportedHarnessOnce pins the per-run report for a harness
+// with no reviewed policy: automatic transfer is unavailable, the config is not
+// copied, the instruction files still copy, and the one returned error names the
+// harness instead of a per-file skip.
+func TestSeedReportsAnUnsupportedHarnessOnce(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	paths := configpaths.Get()
+	hostHome := t.TempDir()
+	writeHostFile(t, hostHome, ".codex/config.toml", "model = \"gpt-5\"\n")
+	writeHostFile(t, hostHome, ".codex/AGENTS.md", "Use two spaces.\n")
+
+	result, err := SeedFromHost(
+		seedFactsFor("codex", hostHome, ".codex/config.toml", ".codex/AGENTS.md"),
+		paths,
+		hostHome,
+		SeedOptions{},
+	)
+
+	require.Error(t, err)
+	require.Contains(t, err.Error(), "codex")
+	require.Contains(t, err.Error(), "automatic config transfer is not available")
+	require.True(t, result.TransferUnsupported)
+	require.Equal(t, 1, result.InstructionFiles)
+	slugDir := paths.UserSlugConfigDir("widget-abc")
+	require.NoFileExists(t, filepath.Join(slugDir, "codex", "config.toml"))
+	require.FileExists(t, filepath.Join(slugDir, "codex", "AGENTS.md"))
+}
+
+// TestSeedTierOnlyStillTransfersADeclaredPath pins that a harness with no
+// reviewed policy still transfers a path the user declared, and still reports
+// that automatic transfer is unavailable.
+func TestSeedTierOnlyStillTransfersADeclaredPath(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	paths := configpaths.Get()
+	hostHome := t.TempDir()
+	writeHostFile(t, hostHome, ".hermes/config.yaml", "model: demo/model\n")
+
+	pattern, err := keypattern.Compile("model")
+	require.NoError(t, err)
+	result, err := SeedFromHost(
+		seedFactsFor("hermes", hostHome, ".hermes/config.yaml"),
+		paths,
+		hostHome,
+		SeedOptions{Patterns: []keypattern.Pattern{pattern}},
+	)
+
+	require.Error(t, err)
+	require.Contains(t, err.Error(), "hermes")
+	require.Contains(t, err.Error(), "automatic config transfer is not available")
+	require.True(t, result.TransferUnsupported)
+	slugDir := paths.UserSlugConfigDir("widget-abc")
+	require.FileExists(t, filepath.Join(slugDir, "hermes", "config.yaml"))
+	require.Contains(t, readSlugFile(t, slugDir, "hermes", "config.yaml"), "demo/model")
+}
+
+// TestNoHeuristicTransferRemains pins the retirement: a harness with no policy
+// and no declared path copies no config, even one whose values the retired
+// heuristic could have substituted.
+func TestNoHeuristicTransferRemains(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	paths := configpaths.Get()
+	hostHome := t.TempDir()
+	writeHostFile(t, hostHome, ".hermes/config.yaml",
+		"provider:\n  api_key: sk-seed-value\n  base_url: https://api.example/v1\n")
+
+	result, err := SeedFromHost(
+		seedFactsFor("hermes", hostHome, ".hermes/config.yaml"),
+		paths,
+		hostHome,
+		SeedOptions{},
+	)
+
+	require.Error(t, err)
+	require.True(t, result.TransferUnsupported)
+	slugDir := paths.UserSlugConfigDir("widget-abc")
+	require.NoFileExists(t, filepath.Join(slugDir, "hermes", "config.yaml"))
+	require.NoFileExists(t, filepath.Join(slugDir, "env.secret.yaml"))
 }

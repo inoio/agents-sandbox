@@ -111,9 +111,11 @@ type SeedOptions struct {
 // file no config format matches, and a config file the merger's probe set does
 // not contain. A refused unit, an unreadable or over-cap file, and an
 // unsupported-file sibling are named in the returned error while the rest of the
-// run continues. A harness with no reviewed policy writes no config and reports
-// TransferUnsupported: automatic config transfer is unavailable until its policy
-// is reviewed, so nothing from its host config is transferred automatically.
+// run continues. A harness with no reviewed policy runs the same walk tier-only:
+// only a path the user declared transfers, and the run reports once that
+// automatic config transfer is unavailable (`SeedResult.TransferUnsupported`).
+// An unsupported path, file, or format is not repeated per file, because the
+// missing policy is the only reason; a shape-rule refusal is still reported.
 //
 // It then plans the agent's instruction files from the host again and copies
 // them verbatim to the same relative path under the managed agent config dir,
@@ -181,7 +183,7 @@ func SeedFromHost(
 	}
 
 	instructions := seedInstructions(profile, hostHome, targetDir)
-	skips := seedSkips{
+	skips := seedSkips{ //nolint:exhaustruct_v5 // the harness report is set after the walk
 		refused:                 refusals,
 		unseedable:              append(unseedable, instructions.unseedable...),
 		unsupported:             candidates.unsupported,
@@ -191,6 +193,11 @@ func SeedFromHost(
 		scriptedSkills:          instructions.scriptedSkills,
 		escapingLinks:           instructions.escapingLinks,
 		overCapInstructions:     instructions.overCap,
+	}
+	if !hasPolicy && len(candidates.unit()) > 0 {
+		// The report needs a candidate the walk saw; an instruction-only host
+		// has nothing whose transfer could be unavailable.
+		skips.transferUnsupported = readback.RenderHarnessUnsupported(f.Agent)
 	}
 	result := SeedResult{
 		Secrets:             migrated,
@@ -229,7 +236,27 @@ func (run *seedRun) applyUnit(
 	}
 
 	refusals := run.unitRefusals(candidates, prepared)
-	return prepared, inspectedOnly, refusals, diagnostics, readFailed || len(refusals) > 0
+	refusedUnit := readFailed || run.unitHoldsRefusal(candidates, prepared)
+	return prepared, inspectedOnly, refusals, diagnostics, refusedUnit
+}
+
+// unitHoldsRefusal reports whether the unit refuses, independently of which
+// refusals are reported: an unsupported-path refusal a no-policy harness's
+// report already covers still leaves the member uninstalled.
+func (run seedRun) unitHoldsRefusal(candidates seedCandidateSet, prepared []preparedFile) bool {
+	if run.splitSpellingRefusal(candidates, prepared) != nil {
+		return true
+	}
+	for _, file := range prepared {
+		blocking := file.result.Refusals
+		if file.isInspectMember() {
+			blocking = blockingRefusals(blocking)
+		}
+		if len(blocking) > 0 {
+			return true
+		}
+	}
+	return false
 }
 
 // runDeclareOffers runs the point-of-refusal offer until no member is
@@ -314,14 +341,12 @@ func (c seedCandidateSet) unit() []seedCandidate {
 
 // classifyHostFiles splits the host files into the merged unit, its inspect-only
 // member, probe-set siblings outside the unit, and files the merger never reads.
-// A harness with no reviewed policy has no unit to transfer: its config files are
-// left for the per-run unsupported-harness report, not named one by one.
+// A harness with no reviewed policy has no unit to transfer, so every file its
+// merger reads is a tier-only candidate: the walk authorizes it only where the
+// user declared a path, and the run reports the harness separately.
 func classifyHostFiles(
 	f Facts, profile agent.Agent, hostHome string, hasPolicy bool,
 ) seedCandidateSet {
-	if !hasPolicy {
-		return seedCandidateSet{nil, nil, nil, nil}
-	}
 	merger, hasMerger := agent.AsConfigMerger(profile)
 	var classified seedCandidateSet
 	for _, hostPath := range f.HostFiles {
@@ -341,6 +366,10 @@ func classifyHostFiles(
 			continue
 		}
 		candidate := seedCandidate{hostPath: hostPath, path: path}
+		if !hasPolicy {
+			classified.seed = append(classified.seed, candidate)
+			continue
+		}
 		switch base {
 		case inspectUnitFileName:
 			classified.inspect = append(classified.inspect, candidate)
@@ -435,10 +464,33 @@ func (run seedRun) unitRefusals(
 		if len(blocking) == 0 {
 			continue
 		}
+		reported := run.reportableRefusals(blocking)
+		if len(reported) == 0 {
+			continue
+		}
 		refusals = append(refusals, readback.Render(
-			file.path, readback.TransferSeed, blocking, run.revision()))
+			file.path, readback.TransferSeed, reported, run.revision()))
 	}
 	return refusals
+}
+
+// reportableRefusals drops the per-file reasons a no-policy harness's one
+// harness report already covers. A shape-rule, credential, or reference refusal
+// stays visible: it is a property of the file, not of the missing policy.
+func (run seedRun) reportableRefusals(refusals []readback.TransferRefusal) []readback.TransferRefusal {
+	if run.policy != nil {
+		return refusals
+	}
+	var reportable []readback.TransferRefusal
+	for _, refusal := range refusals {
+		switch refusal.Reason { //nolint:exhaustive // only the harness-reported reasons are dropped
+		case readback.ReasonUnsupportedPath, readback.ReasonUnsupportedFile,
+			readback.ReasonUnsupportedFormat:
+			continue
+		}
+		reportable = append(reportable, refusal)
+	}
+	return reportable
 }
 
 // blockingRefusals drops the unsupported-path refusals an inspect-only member
@@ -747,6 +799,9 @@ type SeedResult struct {
 
 // seedSkips are the host files the seed left uncopied, by reason.
 type seedSkips struct {
+	// transferUnsupported is the one harness report for a harness with no
+	// reviewed policy; it is not a per-file skip.
+	transferUnsupported     string
 	refused                 []string
 	unseedable              []string
 	unsupported             []string
@@ -758,16 +813,20 @@ type seedSkips struct {
 	overCapInstructions     int
 }
 
-// err names what the seed left uncopied: the refused unit's rendered refusal,
-// the host files it could not read or write, the probe-set siblings outside the
-// unit, the config files the agent's merger would never read, the files whose
-// secret could not be bound, the instruction files that look like they hold a
-// secret, the skills with non-Markdown files, the symlinks leaving the home, and
-// the number of instruction files past the seed cap. It is the one reporting
-// point, so the caller's warning covers every reason; nil when nothing was
-// skipped.
+// err names what the seed left uncopied: the harness report for a harness with
+// no reviewed policy, the refused unit's rendered refusal, the host files it
+// could not read or write, the probe-set siblings outside the unit, the config
+// files the agent's merger would never read, the files whose secret could not be
+// bound, the instruction files that look like they hold a secret, the skills
+// with non-Markdown files, the symlinks leaving the home, and the number of
+// instruction files past the seed cap. It is the one reporting point, so the
+// caller's warning covers every reason; nil when nothing was skipped.
 func (s seedSkips) err() error {
-	clauses := append([]string(nil), s.refused...)
+	var clauses []string
+	if s.transferUnsupported != "" {
+		clauses = append(clauses, s.transferUnsupported)
+	}
+	clauses = append(clauses, s.refused...)
 	addList := func(format string, paths []string) {
 		if len(paths) > 0 {
 			clauses = append(clauses, fmt.Sprintf(format, len(paths), truncatedList(paths)))

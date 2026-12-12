@@ -275,8 +275,7 @@ func TestCLISeedRunsTheDeclareOfferOnlyInteractively(t *testing.T) {
 }
 
 // TestCLISeedPrintsTheUnsupportedHarnessReportOnce pins the per-run report: a
-// harness without a policy prints one line from TransferUnsupported and no
-// duplicate per-file skip.
+// harness without a policy prints one line naming it and no per-file skip.
 func TestCLISeedPrintsTheUnsupportedHarnessReportOnce(t *testing.T) {
 	configpathstest.WithMockConfigPaths(t)
 	writeFirstRunHostConfig(t, "hermes", "config.yaml", "model:\n  provider: moonshot\n")
@@ -289,14 +288,14 @@ func TestCLISeedPrintsTheUnsupportedHarnessReportOnce(t *testing.T) {
 
 	require.NoError(t, err)
 	reports := 0
-	for _, call := range ui.InfoCalls {
+	for _, call := range append(append([]string(nil), ui.InfoCalls...), ui.WarnCalls...) {
 		if strings.Contains(call, "automatic config transfer is not available") {
 			reports++
 		}
 	}
-	require.Equal(t, 1, reports, "one harness report: %v", ui.InfoCalls)
-	require.False(t, containsSubstring(ui.WarnCalls, "host config file"),
-		"no duplicate per-file skip: %v", ui.WarnCalls)
+	require.Equal(t, 1, reports, "one harness report: info %v, warn %v", ui.InfoCalls, ui.WarnCalls)
+	require.False(t, containsSubstring(ui.WarnCalls, "config.yaml"),
+		"no per-file skip: %v", ui.WarnCalls)
 }
 
 // TestCLISeedReportsTheInspectedUnitMember pins that a benign inspect-only

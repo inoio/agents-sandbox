@@ -60,18 +60,14 @@ func SanitizeBaseline(path, agentName string, content []byte) ([]byte, bool) {
 		replaced = walker.credentials
 	}
 
-	snapshot, ok := SanitizeConfig(sanitized, SanitizeParams{
-		Path:                       path,
-		Credentials:                nil,
-		AllCredentials:             replaced,
-		AllowedEnvVars:             nil,
-		IndirectionKey:             "",
-		RefuseUndeclaredSecretKeys: true,
-	})
-	if !ok {
+	snapshot := string(sanitized)
+	if retainsCredentialValue(path, snapshot, replaced) {
 		return nil, false
 	}
-	return []byte(snapshot), true
+	if holdsUndeclaredSecretValue(path, snapshot) {
+		return nil, false
+	}
+	return sanitized, true
 }
 
 // replaceBaselineCredentials walks the document and replaces each credential

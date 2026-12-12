@@ -127,8 +127,7 @@ func (qwenCodeProfile) ProvisionRules() []ProvisionRule {
 // classified, so the write-back's guard refuses a file holding a
 // credential-shaped or unrecognised entry in one rather than copying it. The
 // env-table rule stays a heuristic: an opaque credential under a
-// configuration-shaped name is not refused (see
-// readback.SanitizeParams.RefuseUndeclaredSecretKeys).
+// configuration-shaped name is not refused (see the read-back's shape rules).
 func (qwenCodeProfile) ReadBackPaths() []string {
 	return []string{
 		qwenCodeDataDir + "/oauth_creds.json",
