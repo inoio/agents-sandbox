@@ -78,53 +78,156 @@ func checkSnippetListing(dir, pattern string, entries []os.DirEntry) {
 }
 
 func scanSnippets(dirs []string, pattern string) (*object, []string, []SkippedSnippet) {
+	layers := make([]SnippetLayer, len(dirs))
+	for index, dir := range dirs {
+		layers[index] = SnippetLayer{Dir: dir, CandidateName: "", Candidate: nil}
+	}
+	merged, sources, skipped, _ := scanSnippetLayers(layers, pattern, nil)
+	return merged, sources, skipped
+}
+
+// scanSnippetLayers reads every file whose basename matches pattern across the
+// layers and returns a single deep-merged map, the ordered list of source files
+// that produced it, the skipped snippets, and, when ownership is non-nil, the
+// layer index that owns each decoded key path. Directory order is layer order;
+// within a layer files are merged in alphabetical order, so later files override
+// earlier ones. A layer's candidate replaces (or adds) its file in name order.
+func scanSnippetLayers(
+	layers []SnippetLayer,
+	pattern string,
+	ownership Ownership,
+) (*object, []string, []SkippedSnippet, Ownership) {
 	var merged *object
 	var sources []string
 	var skipped []SkippedSnippet
-	for _, dir := range dirs {
-		// gomutants:disable-next-line BRANCH_IF reason="os.ReadDir of an empty path errors and the next guard continues, so skipping it agrees with falling through"
-		if dir == "" {
-			continue
-		}
-		entries, err := readDir(dir)
-		// readDir (os.ReadDir) can return the entries it read before an
-		// error; those partial entries must be discarded, not merged.
-		if err != nil {
-			entries = nil
-		}
-		checkSnippetListing(dir, pattern, entries)
-		if err != nil {
-			continue
-		}
-		// gomutants:disable-next-line STATEMENT_REMOVE reason="os.ReadDir already returns entries sorted by filename, so the explicit sort is order-preserving"
-		sort.Slice(entries, func(i, j int) bool {
-			// gomutants:disable-next-line CONDITIONALS_BOUNDARY,RETURN_FALSE reason="filenames within a directory are unique and ReadDir already sorted them, so < and <= agree and always-false leaves the order unchanged"
-			return entries[i].Name() < entries[j].Name()
-		})
-		for _, entry := range entries {
-			// gomutants:disable-next-line EXPRESSION_REMOVE reason="a directory that slips past reaches os.ReadFile, which errors and the guard below continues, so IsDir is redundant"
-			if entry.IsDir() || !SnippetNameMatches(pattern, entry.Name()) {
-				continue
-			}
-			snippetPath := filepath.Join(dir, entry.Name())
-			data, err := projectguard.ReadFile(snippetPath, configread.ReadFile)
-			if err != nil {
-				skipped = append(skipped, SkippedSnippet{Path: snippetPath, Err: err})
-				continue
-			}
-			cfg, err := decodeSnippet(entry.Name(), data)
-			if err != nil {
-				skipped = append(skipped, SkippedSnippet{Path: snippetPath, Err: err})
-				continue
-			}
-			merged = deepMerge(merged, cfg)
-			sources = append(sources, snippetPath)
-		}
+	for index, layer := range layers {
+		merged, sources, skipped = scanSnippetLayer(merged, sources, skipped, layer, index, pattern, ownership)
 	}
 	if merged == nil {
 		merged = newObject()
 	}
+	return merged, sources, skipped, ownership
+}
+
+// scanSnippetLayer merges one layer's matching files into merged. A candidate
+// whose name matches pattern is merged at its name position, replacing the
+// on-disk file of that name and adding it when absent; a non-matching candidate
+// leaves the layer exactly as scanSnippets treats its directory.
+func scanSnippetLayer(
+	merged *object,
+	sources []string,
+	skipped []SkippedSnippet,
+	layer SnippetLayer,
+	layerIndex int,
+	pattern string,
+	ownership Ownership,
+) (*object, []string, []SkippedSnippet) {
+	candidate := layer.CandidateName != "" && SnippetNameMatches(pattern, layer.CandidateName)
+	// gomutants:disable-next-line BRANCH_IF reason="os.ReadDir of an empty path errors and the guard below continues, so skipping it agrees with falling through"
+	if layer.Dir == "" {
+		if !candidate {
+			return merged, sources, skipped
+		}
+		return mergeCandidate(merged, sources, skipped, layer, layerIndex, ownership)
+	}
+	entries, err := readDir(layer.Dir)
+	// readDir (os.ReadDir) can return the entries it read before an
+	// error; those partial entries must be discarded, not merged.
+	if err != nil {
+		entries = nil
+	}
+	checkSnippetListing(layer.Dir, pattern, entries)
+	if err != nil && !candidate {
+		return merged, sources, skipped
+	}
+	// gomutants:disable-next-line STATEMENT_REMOVE reason="os.ReadDir already returns entries sorted by filename, so the explicit sort is order-preserving"
+	sort.Slice(entries, func(i, j int) bool {
+		// gomutants:disable-next-line CONDITIONALS_BOUNDARY,RETURN_FALSE reason="filenames within a directory are unique and ReadDir already sorted them, so < and <= agree and always-false leaves the order unchanged"
+		return entries[i].Name() < entries[j].Name()
+	})
+	return mergeLayerEntries(merged, sources, skipped, layer, layerIndex, pattern, candidate, entries, ownership)
+}
+
+// mergeLayerEntries merges one layer's sorted entries, inserting the candidate
+// at its name position when it has one.
+func mergeLayerEntries(
+	merged *object,
+	sources []string,
+	skipped []SkippedSnippet,
+	layer SnippetLayer,
+	layerIndex int,
+	pattern string,
+	candidate bool,
+	entries []os.DirEntry,
+	ownership Ownership,
+) (*object, []string, []SkippedSnippet) {
+	candidateMerged := false
+	for _, entry := range entries {
+		if candidate && !candidateMerged && entry.Name() > layer.CandidateName {
+			merged, sources, skipped = mergeCandidate(merged, sources, skipped, layer, layerIndex, ownership)
+			candidateMerged = true
+		}
+		// gomutants:disable-next-line EXPRESSION_REMOVE reason="a directory that slips past reaches os.ReadFile, which errors and the guard below continues, so IsDir is redundant"
+		if entry.IsDir() || !SnippetNameMatches(pattern, entry.Name()) {
+			continue
+		}
+		if candidate && entry.Name() == layer.CandidateName {
+			merged, sources, skipped = mergeCandidate(merged, sources, skipped, layer, layerIndex, ownership)
+			candidateMerged = true
+			continue
+		}
+		snippetPath := filepath.Join(layer.Dir, entry.Name())
+		data, err := projectguard.ReadFile(snippetPath, configread.ReadFile)
+		if err != nil {
+			skipped = append(skipped, SkippedSnippet{Path: snippetPath, Err: err})
+			continue
+		}
+		merged, sources, skipped = mergeSnippetContent(
+			merged, sources, skipped, snippetPath, entry.Name(), data, layerIndex, ownership,
+		)
+	}
+	if candidate && !candidateMerged {
+		merged, sources, skipped = mergeCandidate(merged, sources, skipped, layer, layerIndex, ownership)
+	}
 	return merged, sources, skipped
+}
+
+// mergeCandidate merges a layer's proposed document as if it were the file
+// named CandidateName in the layer's directory.
+func mergeCandidate(
+	merged *object,
+	sources []string,
+	skipped []SkippedSnippet,
+	layer SnippetLayer,
+	layerIndex int,
+	ownership Ownership,
+) (*object, []string, []SkippedSnippet) {
+	snippetPath := filepath.Join(layer.Dir, layer.CandidateName)
+	return mergeSnippetContent(
+		merged, sources, skipped, snippetPath, layer.CandidateName, layer.Candidate, layerIndex, ownership,
+	)
+}
+
+// mergeSnippetContent decodes one snippet and merges it into merged, recording
+// the layer that owns every key it sets. A snippet that does not decode is
+// skipped, never fatal.
+func mergeSnippetContent(
+	merged *object,
+	sources []string,
+	skipped []SkippedSnippet,
+	snippetPath, name string,
+	data []byte,
+	layerIndex int,
+	ownership Ownership,
+) (*object, []string, []SkippedSnippet) {
+	cfg, err := decodeSnippet(name, data)
+	if err != nil {
+		return merged, sources, append(skipped, SkippedSnippet{Path: snippetPath, Err: err})
+	}
+	if ownership != nil {
+		recordOwnership(merged, cfg, layerIndex, ownership, nil)
+	}
+	return deepMerge(merged, cfg), append(sources, snippetPath), skipped
 }
 
 // SkippedSnippet is a snippet file that matched the agent's pattern but could
