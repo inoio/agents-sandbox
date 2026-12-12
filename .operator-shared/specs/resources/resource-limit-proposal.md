@@ -14,7 +14,8 @@ an explicit `--memory`/`--disk-size`/`--cpus` or its config-file equivalent when
 default. Memory defaults to 4 GiB with a host-RAM boot maximum; CPU defaults to the host CPU count,
 and an explicit `cpus` boots with that count instead. A configured `disk-size` (config file or a
 persisted raise) sets the root disk without `--disk-size`; only a VM with no size configured keeps
-the runtime's managed 4 GiB root. Any root disk can grow live.
+the runtime's managed 4 GiB root. Any root disk grows live once its current size is recorded; a VM whose root-disk
+size is not recorded is recreated instead, and a decrease is a recreate too (`reconfig.rootDiskChange`).
 
 The launcher **detects a limit being hit and proposes raising it**, letting the user decide and
 adjust the value, and **catches the adverse effects** of the hit (the broken terminal, the

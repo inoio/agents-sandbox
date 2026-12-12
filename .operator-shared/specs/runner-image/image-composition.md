@@ -36,13 +36,13 @@ FROM agents-sandbox-base AS runner
   [dev user] [ENV PATH+=/opt/agents-sandbox/bin] [user body]
   COPY --from=agents-sandbox-agent /opt/agents-sandbox ...
   COPY --from=agents-sandbox-docker /opt/agents-sandbox/bin ...  # at the marker when present, else after the body
-  [adoption] [guest tool, runtime library, and runner-command checks] [finalize]
+  [adoption] [runner command] [finalize] [guest tool and runtime library checks]
 ```
 
-The final-stage checks after the copy are the runner's contract with the base: the guest tools the launcher invokes
-in the VM (`agent.GuestToolRequirer`, `launcherGuestTools`), the agent's runtime shared libraries
-(`ImageSpec.RuntimeLibs`), and the per-agent runner-stage setup (`ImageSpec.RunnerCommand`). `docker-engine.md` owns
-what each one verifies.
+The final-stage checks are the runner's contract with the base. `ImageSpec.RunnerCommand` runs before the finalize
+block; the guest tools the launcher invokes in the VM (`agent.GuestToolRequirer`, `launcherGuestTools`) and the agent's
+runtime shared libraries (`ImageSpec.RuntimeLibs`) run after it, so they resolve on the finalized `PATH`.
+`docker-engine.md` owns what each one verifies.
 
 The tool stages build on the tool-owned `agents-sandbox-toolbase` (a pinned `debian:trixie-slim` plus `curl`,
 `ca-certificates`, and `tar`), not on the user's base, so a custom base needs neither `curl` nor `tar` inside the image

@@ -154,35 +154,42 @@ check_injected_budget() {
 
 check_catalog_entry_budget() {
   local -a lines=()
-  local index key value max size next line
-  while IFS= read -r line; do
+  local index key value max size next line field_indentation
+  # || keeps a final line with no trailing newline.
+  while IFS= read -r line || [[ -n "$line" ]]; do
     lines+=("$line")
   done < "$BRAIN/catalog.md"
   strip_indent() { # line -> line without its leading whitespace
     printf '%s' "${1#"${1%%[![:space:]]*}"}"
   }
-  # A field is its own label line plus every indented line after it that is not
-  # itself a field label, so a wrapped value is measured in full. Continuation
-  # lines join with one space, and only their indentation is dropped: a value
-  # that itself contains a label is measured as the value it is.
+  # A field is its own label line plus every line indented deeper than it, so a
+  # wrapped value is measured in full; a line at the field's own depth ends it.
+  # Only the label line's indentation is dropped, never the value's own text.
   for index in "${!lines[@]}"; do
     line="${lines[index]}"
-    case "$line" in
-      '  - Description: '*) key=Description ; value="${line#'  - Description: '}" ; max="$MAX_DESCRIPTION_BYTES" ;;
-      '  - Read If: '*) key='Read If' ; value="${line#'  - Read If: '}" ; max="$MAX_READ_IF_BYTES" ;;
+    field_indentation="${line%%[![:space:]]*}"
+    case "$(strip_indent "$line")" in
+      '- Description: '*)
+        key=Description
+        value="$(strip_indent "$line")"
+        value="${value#'- Description: '}"
+        max="$MAX_DESCRIPTION_BYTES"
+        ;;
+      '- Read If: '*)
+        key='Read If'
+        value="$(strip_indent "$line")"
+        value="${value#'- Read If: '}"
+        max="$MAX_READ_IF_BYTES"
+        ;;
       *) continue ;;
     esac
     next=$((index + 1))
     while [[ "$next" -lt "${#lines[@]}" ]]; do
       line="${lines[next]}"
-      if [[ "$line" != [[:space:]]* ]]; then
+      if [[ "$line" != "$field_indentation"[[:space:]]* ]]; then
         break
       fi
-      case "$line" in
-        '  - Description: '*) break ;;
-        '  - Read If: '*) break ;;
-      esac
-      value+=" $(strip_indent "$line")"
+      value+=" $(strip_indent "${line#"$field_indentation"}")"
       next=$((next + 1))
     done
     size="$(printf '%s' "$value" | wc -c)"

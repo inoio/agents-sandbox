@@ -277,6 +277,53 @@ description: Demo contract.
 		assertContains(t, "output", brainCheckOutput(result), "Read If is 321 bytes")
 	})
 
+	t.Run("unterminated final catalog field is measured", func(t *testing.T) {
+		t.Parallel()
+		root := newBrainCheckBrain(t, "read-if-unterminated")
+		brainCheckAppendFile(
+			t,
+			filepath.Join(root, ".operator-shared", "catalog.md"),
+			"- `guides/demo.md`\n  - Description: Demo guide.\n  - Read If: "+strings.Repeat("y", 321),
+		)
+
+		result := runBrainCheck(t, root)
+
+		assertStatus(t, result, 1)
+		assertContains(t, "output", brainCheckOutput(result), "Read If is 321 bytes")
+	})
+
+	t.Run("unterminated final continuation line is measured", func(t *testing.T) {
+		t.Parallel()
+		root := newBrainCheckBrain(t, "description-unterminated")
+		// The file ends inside the continuation line, with no trailing newline.
+		brainCheckAppendFile(
+			t,
+			filepath.Join(root, ".operator-shared", "catalog.md"),
+			"- `guides/demo.md`\n  - Description: "+strings.Repeat("x", 10)+"\n    "+strings.Repeat("x", 190),
+		)
+
+		result := runBrainCheck(t, root)
+
+		assertStatus(t, result, 1)
+		assertContains(t, "output", brainCheckOutput(result), "Description is 201 bytes")
+	})
+
+	t.Run("four-space catalog field is measured under its own limit", func(t *testing.T) {
+		t.Parallel()
+		root := newBrainCheckBrain(t, "description-deep-indent")
+		brainCheckAppendFile(
+			t,
+			filepath.Join(root, ".operator-shared", "catalog.md"),
+			"- `guides/demo.md`\n  - Description: Demo guide.\n  - Read If: Following the demo.\n"+
+				"    - Description: "+strings.Repeat("x", 201)+"\n",
+		)
+
+		result := runBrainCheck(t, root)
+
+		assertStatus(t, result, 1)
+		assertContains(t, "output", brainCheckOutput(result), "Description is 201 bytes")
+	})
+
 	t.Run("wrapped catalog Description under the limit passes", func(t *testing.T) {
 		t.Parallel()
 		root := newBrainCheckBrain(t, "description-wrapped")

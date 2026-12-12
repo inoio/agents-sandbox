@@ -60,13 +60,18 @@ message per offending line. `build dockerfile` writes every message to stderr, k
 
 ## Final-stage verification: guest tools and runtime libraries
 
-The docker **runtime** prerequisite check (`iptables git ps xz`) lives in the adoption block in the final stage, not in
-the install stage. The install stage runs on the tool base, which carries `curl` and `tar`, so the download imposes no
-requirement on the user's base; the runtime prerequisites may be installed in the body or an earlier project stage.
+The docker **runtime** prerequisite check (`iptables git ps xz`) runs when the docker block is adopted, not in the
+install stage: at the `# agents-sandbox:docker` marker when the body has one, so there it sees only what the body
+installed above the marker, and otherwise after the whole body. The install stage runs on the tool base, which carries
+`curl` and `tar`, so the download imposes no requirement on the user's base; the runtime prerequisites may be
+installed above the marker, or anywhere in the body when there is none.
 
-The docker marker's copy is not the only thing the final stage verifies. The runner copies only the agent's tool tree
-out of the agent stage, so every other thing the agent's runtime needs from the base is checked here, each failing the
-build by name:
+The docker marker's copy is not the only thing the final stage verifies, and these checks are deliberate about where
+they sit. After the agent tool-tree copy come, in order, `ImageSpec.RunnerCommand`, `finalizationBlock` (image contract
+labels, `dev` as the runtime user, and `/home/dev/.local/bin` on `PATH`), the guest-tool check, the `ImageSpec.RuntimeLibs`
+check, and the launcher tools. The checks therefore run after finalization and resolve tools and libraries on the
+finalized `PATH`, while `RunnerCommand` runs before it. The runner copies only the agent's tool tree out of the agent
+stage, so every other thing the agent's runtime needs from the base is checked here, each failing the build by name:
 
 The agent's **guest runtime tools** are declared per agent (`agent.GuestToolRequirer`, implemented by the daemon profiles)
 and rendered into the same final stage after the user body. For `opencode`/`opencode2` they are `curl` only (health probe,
@@ -167,8 +172,8 @@ the rejected alternatives are `adr/0002-rootless-docker-engine.md`. The build-ti
   engine, so no base provides them; a base-provided `dockerd` is run through them too.
 - `dockerAdoptionBlock` checks the rootless prerequisites (`newuidmap`, `newgidmap`, `slirp4netns`, `ip`,
   `rootlesskit`, `dockerd-rootless.sh`; presence only, since Fedora grants the id-mapping helpers file capabilities
-  rather than setuid) for **every** engine source, after the user body,
-  and fails the build naming the missing one. There is no rootful fallback. It adds `dev:100000:65536` to
+  rather than setuid) for **every** engine source, at the marker when the body has one and after the user body
+  otherwise, and fails the build naming the missing one. There is no rootful fallback. It adds `dev:100000:65536` to
   `/etc/subuid`/`/etc/subgid` only when `dev` has no entry.
 - The managed base installs `uidmap`, `slirp4netns`, and `iproute2` (`TestRenderDockerfileManagedBaseInstallsFuseOverlayfs`).
 
