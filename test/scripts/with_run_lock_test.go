@@ -221,6 +221,49 @@ func TestRunLock(t *testing.T) {
 	})
 }
 
+// TestRunLockPublishingLock pins both halves of the release window: an ownerless
+// lock directory is a successor still publishing its owner and heartbeat, not a
+// stale lock. A contender that inspects during that window must retry and then
+// acquire the released path, instead of calling the lock stale and exiting 75
+// while the path is free.
+func TestRunLockPublishingLock(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	lock := runLockPath(dir)
+	if err := os.MkdirAll(lock, 0o755); err != nil {
+		t.Fatalf("create the publishing lock directory: %v", err)
+	}
+
+	cmd := startUnderLock(t, dir, map[string]string{"RUN_LOCK_WAIT_SECONDS": "20"},
+		"sh", "-c", "echo contender-ran")
+	done := make(chan error, 1)
+	go func() { done <- cmd.reap() }()
+
+	// The contender inspects the ownerless directory well before this: an
+	// immediate stale judgment (two reads a second apart) has already run.
+	time.Sleep(3 * time.Second) //testenv:allow the publishing window is measured in real seconds
+	writeRunLock(t, dir, "host=holder pid=1", "holder", time.Now())
+	time.Sleep(500 * time.Millisecond) //testenv:allow the released path must be observed by a later poll
+	if err := os.RemoveAll(lock); err != nil {
+		t.Fatalf("release the publishing lock: %v", err)
+	}
+
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Fatalf("the contender did not acquire the released lock: %v\n%s", err, readText(t, cmd.logPath))
+		}
+	case <-time.After(20 * time.Second):
+		t.Fatal("the contender never finished")
+	}
+	if log := readText(t, cmd.logPath); !strings.Contains(log, "contender-ran") {
+		t.Errorf("the command did not run after the lock released:\n%s", log)
+	}
+	if _, err := os.Stat(lock); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("the contender left the lock behind (stat err: %v)", err)
+	}
+}
+
 // TestRunLockHostileFiles pins that a guest-writable lock directory cannot
 // block the wrapper or write through a link: a FIFO (directly or through a
 // symlink), a dangling symlink, or an oversized heartbeat is unreadable, and the
@@ -478,6 +521,37 @@ func TestRunLockPathErrors(t *testing.T) {
 		}
 		if strings.Contains(result.Stdout, "should-not-run") {
 			t.Errorf("the command ran without a lock: %q", result.Stdout)
+		}
+	})
+
+	t.Run("a persistent creation failure does not spin while waiting", func(t *testing.T) {
+		t.Parallel()
+		dir := t.TempDir()
+		parent := filepath.Join(dir, "not-a-directory")
+		if err := os.WriteFile(parent, []byte("x\n"), 0o644); err != nil {
+			t.Fatalf("write the non-directory parent: %v", err)
+		}
+		cmd := startUnderLock(t, dir, map[string]string{
+			"RUN_LOCK":              filepath.Join(parent, "lock"),
+			"RUN_LOCK_WAIT_SECONDS": "20",
+		}, "sh", "-c", "echo should-not-run")
+		done := make(chan error, 1)
+		go func() { done <- cmd.reap() }()
+		select {
+		case err := <-done:
+			exitErr, ok := errors.AsType[*exec.ExitError](err)
+			if !ok || exitErr.ExitCode() != 2 {
+				t.Errorf("exit = %v, want 2 (log:\n%s)", err, readText(t, cmd.logPath))
+			}
+		case <-time.After(15 * time.Second):
+			t.Fatal("the wrapper spun on a persistent creation failure instead of reporting it")
+		}
+		log := readText(t, cmd.logPath)
+		if !strings.Contains(log, "cannot create") {
+			t.Errorf("output does not report the creation failure:\n%s", log)
+		}
+		if strings.Contains(log, "should-not-run") {
+			t.Errorf("the command ran without a lock:\n%s", log)
 		}
 	})
 
