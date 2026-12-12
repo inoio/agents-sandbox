@@ -367,134 +367,59 @@ func TestCIGuards(t *testing.T) {
 		f := newCIGuardsFixture(t)
 		f.replaceInJob(
 			"changelog",
-			"args=(--changed /tmp/changed.txt)",
-			"args=()",
+			`args=(--changed /tmp/changed.txt --author "$PR_AUTHOR")`,
+			`args=(--author "$PR_AUTHOR")`,
 			false,
 		)
-		ciGuardsExpect(t, f.root, 1, "does not pass the changed list")
+		ciGuardsExpect(t, f.root, 1, "does not pass the pull request's changed list")
 	})
 
-	t.Run("changelog not running the history script", func(t *testing.T) {
+	t.Run("changelog dropping the bot author", func(t *testing.T) {
 		t.Parallel()
 		f := newCIGuardsFixture(t)
 		f.replaceInJob(
 			"changelog",
-			`ci/changelog-history.sh "$base" "$GITHUB_SHA"`,
-			`git log "$base" "$GITHUB_SHA"`,
+			`--author "$PR_AUTHOR"`,
+			`--author ""`,
 			false,
 		)
-		ciGuardsExpect(t, f.root, 1, "does not derive the history")
+		ciGuardsExpect(t, f.root, 1, "does not pass the pull request's author")
 	})
 
-	t.Run("changelog dropping the commit history", func(t *testing.T) {
+	t.Run("changelog not gated to a pull request", func(t *testing.T) {
 		t.Parallel()
 		f := newCIGuardsFixture(t)
 		f.replaceInJob(
 			"changelog",
-			"args+=(--history /tmp/changelog-history.txt)",
-			"args+=(--history /tmp/other.txt)",
-			false,
-		)
-		ciGuardsExpect(t, f.root, 1, "does not pass the commit history")
-	})
-
-	t.Run("changelog gating the check on the event", func(t *testing.T) {
-		t.Parallel()
-		f := newCIGuardsFixture(t)
-		f.replaceInJob(
-			"changelog",
-			"          args=(--changed /tmp/changed.txt)",
-			`          if [ "${GITHUB_EVENT_NAME:-}" != "pull_request" ]; then
-            ci/check-changelog.sh .
-            exit 0
-          fi
-          args=(--changed /tmp/changed.txt)`,
-			false,
-		)
-		ciGuardsExpect(t, f.root, 1, "gates on the event")
-	})
-
-	t.Run("changelog exiting before the presence check", func(t *testing.T) {
-		t.Parallel()
-		f := newCIGuardsFixture(t)
-		f.replaceInJob(
-			"changelog",
-			"          args=(--changed /tmp/changed.txt)",
-			"          exit 0\n          args=(--changed /tmp/changed.txt)",
-			false,
-		)
-		ciGuardsExpect(t, f.root, 1, "exits early")
-	})
-
-	t.Run("changelog invoking the checker twice", func(t *testing.T) {
-		t.Parallel()
-		f := newCIGuardsFixture(t)
-		f.replaceInJob(
-			"changelog",
-			"          ci/check-changelog.sh . \"${args[@]}\"",
-			"          ci/check-changelog.sh .\n          ci/check-changelog.sh . \"${args[@]}\"",
-			false,
-		)
-		ciGuardsExpect(t, f.root, 1, "exactly once")
-	})
-
-	t.Run("changelog invoking the history script without the range", func(t *testing.T) {
-		t.Parallel()
-		f := newCIGuardsFixture(t)
-		f.replaceInJob(
-			"changelog",
-			`ci/changelog-history.sh "$base" "$GITHUB_SHA"`,
-			`ci/changelog-history.sh HEAD`,
-			false,
-		)
-		ciGuardsExpect(t, f.root, 1, "does not derive the history")
-	})
-
-	t.Run("changelog history counting merge commits", func(t *testing.T) {
-		t.Parallel()
-		f := newCIGuardsFixture(t)
-		f.replace("ci/changelog-history.sh", "git log --no-merges", "git log")
-		ciGuardsExpect(t, f.root, 1, "history includes merge commits")
-	})
-
-	t.Run("changelog history renames paths", func(t *testing.T) {
-		t.Parallel()
-		f := newCIGuardsFixture(t)
-		f.replaceAll("ci/changelog-history.sh", " --no-renames", "")
-		ciGuardsExpect(t, f.root, 1, "history renames paths")
-	})
-
-	t.Run("changelog history dropping the merge-edit baseline", func(t *testing.T) {
-		t.Parallel()
-		f := newCIGuardsFixture(t)
-		f.replace("ci/changelog-history.sh", "merge-tree --write-tree", "merge-base")
-		ciGuardsExpect(t, f.root, 1, "not separated from Git's automatic merge result")
-	})
-
-	t.Run("changelog keeping a partial history", func(t *testing.T) {
-		t.Parallel()
-		f := newCIGuardsFixture(t)
-		f.replaceInJob(
-			"changelog",
-			"              rm -f /tmp/changelog-history.txt\n",
+			"    if: github.event_name == 'pull_request' || github.event_name == 'merge_group'\n",
 			"",
 			false,
 		)
-		ciGuardsExpect(t, f.root, 1, "keeps a partial history")
+		ciGuardsExpect(t, f.root, 1, "does not run for a pull_request")
 	})
 
-	t.Run("changelog history without an ancestry check", func(t *testing.T) {
+	t.Run("changelog merge-group step running presence", func(t *testing.T) {
 		t.Parallel()
 		f := newCIGuardsFixture(t)
-		f.replace("ci/changelog-history.sh", "git merge-base --is-ancestor parent head\n", "")
-		ciGuardsExpect(t, f.root, 1, "must not attribute a force-update")
+		f.replaceInJob(
+			"changelog",
+			"        run: ci/check-changelog.sh .\n",
+			"        run: ci/check-changelog.sh . --changed /tmp/changed.txt\n",
+			false,
+		)
+		ciGuardsExpect(t, f.root, 1, "must check shape only")
 	})
 
-	t.Run("changelog history dropping the author label", func(t *testing.T) {
+	t.Run("changelog merge-group step not checking shape", func(t *testing.T) {
 		t.Parallel()
 		f := newCIGuardsFixture(t)
-		f.replaceAll("ci/changelog-history.sh", "'%x1e%an'", "'%an'")
-		ciGuardsExpect(t, f.root, 1, "does not separate the commit author")
+		f.replaceInJob(
+			"changelog",
+			"        run: ci/check-changelog.sh .\n",
+			"        run: true\n",
+			false,
+		)
+		ciGuardsExpect(t, f.root, 1, "does not run shape-only")
 	})
 
 	t.Run("on.push.branches dropping release/*", func(t *testing.T) {
@@ -846,7 +771,6 @@ func newCIGuardsFixture(t *testing.T) *ciGuardsFixture {
 	f.write(".github/workflows/msb-pr.yml", ciGuardsMSBPRContent)
 	f.write(".github/workflows/msb-suite.yml", ciGuardsMSBSuiteContent)
 	f.write("ci/check-changelog.sh", ciGuardsChangelogContent)
-	f.write("ci/changelog-history.sh", ciGuardsHistoryContent)
 	return f
 }
 
@@ -1139,39 +1063,30 @@ jobs:
 
   changelog:
     name: changelog
+    if: github.event_name == 'pull_request' || github.event_name == 'merge_group'
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
       - uses: actions/checkout@v7
-      - name: Compute changed files
+      - name: Check fragment shape
+        if: github.event_name == 'merge_group'
+        run: ci/check-changelog.sh .
+      - name: Check fragments
+        if: github.event_name == 'pull_request'
         env:
           GITHUB_EVENT_NAME: ${{ github.event_name }}
           GITHUB_SHA: ${{ github.sha }}
           GITHUB_BASE_REF: ${{ github.base_ref }}
           GH_PR_BASE_REF: ${{ github.event.pull_request.base.ref }}
-          GITHUB_BEFORE: ${{ github.event.before }}
-          GITHUB_MERGE_GROUP_BASE_SHA: ${{ github.event.merge_group.base_sha }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+          PR_AUTHOR: ${{ github.event.pull_request.user.login }}
         run: |
           set -euo pipefail
           base=$(ci/event-base.sh || true)
           git diff --no-renames --name-only "${base:-}" "$GITHUB_SHA" > /tmp/changed.txt 2>/dev/null || true
-          if [ -n "${base:-}" ]; then
-            if ! ci/changelog-history.sh "$base" "$GITHUB_SHA" \
-              > /tmp/changelog-history.txt 2>/dev/null; then
-              rm -f /tmp/changelog-history.txt
-            fi
-          fi
-      - name: Check fragments
-        env:
-          PR_NUMBER: ${{ github.event.pull_request.number }}
-        run: |
-          set -euo pipefail
-          args=(--changed /tmp/changed.txt)
+          args=(--changed /tmp/changed.txt --author "$PR_AUTHOR")
           if [ -n "${PR_NUMBER:-}" ]; then
-            args+=(--pr "${PR_NUMBER}")
-          fi
-          if [ -s /tmp/changelog-history.txt ]; then
-            args+=(--history /tmp/changelog-history.txt)
+            args+=(--pr "$PR_NUMBER")
           fi
           ci/check-changelog.sh . "${args[@]}"
 
@@ -1419,15 +1334,4 @@ check_presence() {
     fi
   done
 }
-`
-
-// ciGuardsHistoryContent is the fixture ci/changelog-history.sh: the tokens the
-// guard requires, in the same order the real script emits them.
-const ciGuardsHistoryContent = `#!/usr/bin/env bash
-set -euo pipefail
-base="$1"
-head="$2"
-git log --no-merges --format='%x1e%an' --name-only --no-renames "${base}..${head}"
-git merge-base --is-ancestor parent head
-git merge-tree --write-tree parent1 parent2
 `

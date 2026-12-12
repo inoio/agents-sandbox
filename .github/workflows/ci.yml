@@ -101,12 +101,14 @@ jobs:
           echo "code=$code" >> "$GITHUB_OUTPUT"
           echo "exec=$exec" >> "$GITHUB_OUTPUT"
 
-  # Required check. It always runs — a gated required check reports Success
-  # without running — and decides the changelog presence rule from the diff.
-  # An undecidable base degrades to shape-only rather than failing this required
-  # check: a transient fetch failure must not eject a PR.
+  # Required check. Presence is a pull-request gate: `main` and `release/*`
+  # accept no change without a pull request (the protect rulesets have no bypass
+  # actors), so a push or tag run adds nothing. The merge queue needs the
+  # required check to report, but every constituent PR already passed presence
+  # and slug, so the queue validates the shape rule only.
   changelog:
     name: changelog
+    if: github.event_name == 'pull_request' || github.event_name == 'merge_group'
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
@@ -114,7 +116,11 @@ jobs:
         with:
           persist-credentials: false
           fetch-depth: 0
-      - name: Compute changed files
+      - name: Check fragment shape
+        if: github.event_name == 'merge_group'
+        run: ci/check-changelog.sh .
+      - name: Check fragments
+        if: github.event_name == 'pull_request'
         env:
           GITHUB_EVENT_NAME: ${{ github.event_name }}
           GITHUB_SHA: ${{ github.sha }}
@@ -124,38 +130,19 @@ jobs:
           # directly targets keeps the presence and slug rules on the pull
           # request's own changeset, not the whole stack's.
           GH_PR_BASE_REF: ${{ github.event.pull_request.base.ref }}
-          GITHUB_BEFORE: ${{ github.event.before }}
-          GITHUB_MERGE_GROUP_BASE_SHA: ${{ github.event.merge_group.base_sha }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+          # Dependabot cannot author a changelog fragment; the checker exempts
+          # its pull requests from the presence rule but keeps the shape rule.
+          PR_AUTHOR: ${{ github.event.pull_request.user.login }}
         run: |
           set -euo pipefail
           base=$(ci/event-base.sh || true)
           # `--no-renames` for the same reason as the `changes` step: a detected
           # rename would otherwise hide the source path from the presence rule.
           git diff --no-renames --name-only "${base:-}" "$GITHUB_SHA" > /tmp/changed.txt 2>/dev/null || true
-          # Attribute each changed path to its commits so the checker can exempt
-          # a dependency bot's change (it cannot author a fragment) without
-          # exempting a human commit in the same changeset. The pull_request,
-          # merge_group and push events all resolve a base; an undecidable base
-          # leaves the history empty and the presence rule shape-only.
-          if [ -n "${base:-}" ]; then
-            # A partial history could omit a human touch and wrongly exempt a
-            # path, so a failure discards it and the presence rule stays strict.
-            if ! ci/changelog-history.sh "$base" "$GITHUB_SHA" \
-              > /tmp/changelog-history.txt 2>/dev/null; then
-              rm -f /tmp/changelog-history.txt
-            fi
-          fi
-      - name: Check fragments
-        env:
-          PR_NUMBER: ${{ github.event.pull_request.number }}
-        run: |
-          set -euo pipefail
-          args=(--changed /tmp/changed.txt)
+          args=(--changed /tmp/changed.txt --author "$PR_AUTHOR")
           if [ -n "${PR_NUMBER:-}" ]; then
             args+=(--pr "$PR_NUMBER")
-          fi
-          if [ -s /tmp/changelog-history.txt ]; then
-            args+=(--history /tmp/changelog-history.txt)
           fi
           ci/check-changelog.sh . "${args[@]}"
       - name: Test the fragment checker

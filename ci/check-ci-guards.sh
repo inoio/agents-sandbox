@@ -404,52 +404,36 @@ has_token "$(job_block changelog)" 'ci/event-base.sh' \
 has_token "$(job_block changelog)" 'GH_PR_BASE_REF' \
   "ci.yml: 'changelog' does not pass the pull request's own base (GH_PR_BASE_REF); a stacked PR would diff against the stack trunk"
 
-# Presence must run on every event, not only pull_request: a direct push to a
-# release branch never had a pull_request run to enforce it. The dependency-bot
-# exemption is derived from the changeset's own commits instead of an event
-# author, so it works on the merge group and on pushed merges too.
+# Presence is a pull-request gate. `main` and `release/*` accept no change
+# without a pull request (the protect rulesets have no bypass actors), so the
+# push and tag runs add nothing. The merge queue needs the required check to
+# report, but every constituent PR already passed presence and slug, so the
+# queue runs the shape rule only.
 changelog_block="$(job_block changelog)"
 has_token "$changelog_block" '--changed /tmp/changed.txt' \
-  "ci.yml: 'changelog' does not pass the changed list; the presence rule must run on every event"
-has_token "$changelog_block" '--history /tmp/changelog-history.txt' \
-  "ci.yml: 'changelog' does not pass the commit history the dependency-bot exemption reads"
-has_token "$changelog_block" 'rm -f /tmp/changelog-history.txt' \
-  "ci.yml: 'changelog' keeps a partial history when the producer fails, which can exempt an unseen human touch"
-if ! block_matches_fixed "$changelog_block" "ci/changelog-history.sh \"\$base\" \"\$GITHUB_SHA\""; then
-  report "ci.yml: 'changelog' does not derive the history across \${base}..\${GITHUB_SHA} with ci/changelog-history.sh"
+  "ci.yml: 'changelog' does not pass the pull request's changed list"
+has_token "$changelog_block" "--author \"\$PR_AUTHOR\"" \
+  "ci.yml: 'changelog' does not pass the pull request's author for the dependency-bot exemption"
+changelog_if="$(printf '%s\n' "$changelog_block" | grep -E '^    if:' || true)"
+if ! block_matches "$changelog_if" "github.event_name == 'pull_request'"; then
+  report "ci.yml: 'changelog' does not run for a pull_request"
 fi
-history_content="$(cat "$ROOT/ci/changelog-history.sh" 2>/dev/null || true)"
-has_token "$history_content" '--no-merges' \
-  "ci/changelog-history.sh: history includes merge commits, whose synthetic tree is not a changeset edit"
-has_token "$history_content" '--no-renames' \
-  "ci/changelog-history.sh: history renames paths, which do not match the --no-renames changed list"
-has_token "$history_content" 'merge-tree --write-tree' \
-  "ci/changelog-history.sh: a merge's own edit is not separated from Git's automatic merge result"
-has_token "$history_content" '%x1e%an' \
-  "ci/changelog-history.sh: history does not separate the commit author from path records"
-has_token "$history_content" 'merge-base --is-ancestor' \
-  "ci/changelog-history.sh: history must not attribute a force-update's dropped side to the new tip"
-# The tokens above can all be present behind an event gate that restores the
-# rejected shape (skip presence outside pull_request). The Check fragments step
-# has no reason to read the event name, return early, or invoke the checker more
-# than once, so forbid all three in that step.
-check_fragments="$(printf '%s\n' "$changelog_block" | awk '
-  /^[[:space:]]*- name: Check fragments/ { in_step = 1; next }
+if ! block_matches "$changelog_if" "github.event_name == 'merge_group'"; then
+  report "ci.yml: 'changelog' does not run for a merge_group"
+fi
+
+# The merge-queue step must be shape-only: presence there would re-derive a
+# batch diff the PR gate already covered, and has no single pull-request author.
+shape_step="$(printf '%s\n' "$changelog_block" | awk '
+  /^[[:space:]]*- name: Check fragment shape/ { in_step = 1; next }
   in_step && /^[[:space:]]*- name:/ { exit }
   in_step { print }
 ')"
-if block_matches "$check_fragments" 'GITHUB_EVENT_NAME'; then
-  report "ci.yml: 'changelog' Check fragments gates on the event; presence must run on every event"
+if ! block_matches_fixed "$shape_step" 'ci/check-changelog.sh .'; then
+  report "ci.yml: 'changelog' merge-group step does not run shape-only ci/check-changelog.sh ."
 fi
-if block_matches "$check_fragments" '^[[:space:]]*exit 0'; then
-  report "ci.yml: 'changelog' Check fragments exits early; presence must run on every event"
-fi
-invocations=0
-if block_matches "$check_fragments" 'ci/check-changelog\.sh'; then
-  invocations="$(printf '%s\n' "$check_fragments" | grep -c 'ci/check-changelog\.sh')"
-fi
-if [[ "$invocations" -ne 1 ]]; then
-  report "ci.yml: 'changelog' Check fragments must invoke ci/check-changelog.sh exactly once (found $invocations)"
+if block_matches "$shape_step" '[[:space:]]--changed'; then
+  report "ci.yml: 'changelog' merge-group step runs the presence rule; the queue must check shape only"
 fi
 
 # Classification lives in the tested ci/classify-changes.sh, never inline: a

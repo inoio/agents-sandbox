@@ -14,19 +14,16 @@
 #   changeset only deleted does not count). The code rule mirrors
 #   .github/workflows/ci.yml's `changes` job, except that a test-only changeset
 #   (`*_test.go`) needs none; keep the exempt prefix set in sync with the
-#   `changes` job. A dependency-bot change (Dependabot) is exempt from presence:
-#   the bot cannot author the fragment the rule asks for. A path counts as a
-#   dependency-bot path only when every commit that touches it is bot-authored,
-#   so a human commit in the same changeset still requires a fragment; the shape
-#   rule still applies to any fragment a changeset adds.
+#   `changes` job. A dependency-bot pull request is exempt because the bot cannot
+#   author a fragment (CI passes its author with --author); the shape rule still
+#   applies to any fragment it adds.
 #
-# Usage: ci/check-changelog.sh [ROOT] [--changed FILE] [--pr NUMBER] [--history FILE]
+# Usage: ci/check-changelog.sh [ROOT] [--changed FILE] [--pr NUMBER] [--author LOGIN]
 #   ROOT defaults to the repository root; the test harness passes a fixture root.
 #   --pr NUMBER, with --changed, also requires each added fragment's slug to be
 #   the pull-request number (CI passes it for pull_request events).
-#   --history FILE, with --changed, names the `ci/changelog-history.sh BASE HEAD`
-#   output that attributes each changed path to the commits that touched it (CI
-#   passes it for every event whose base is resolvable).
+#   --author LOGIN, with --changed, exempts a dependency-bot pull request from
+#   the presence rule (CI passes the pull request's author).
 #
 # Exit status is non-zero when any violation is found.
 
@@ -35,7 +32,7 @@ set -euo pipefail
 ROOT=""
 CHANGED_FILE=""
 PR_NUMBER=""
-HISTORY_FILE=""
+PR_AUTHOR=""
 while [[ $# -gt 0 ]]; do
   case "$1" in
     --changed)
@@ -46,8 +43,8 @@ while [[ $# -gt 0 ]]; do
       PR_NUMBER="$2"
       shift 2
       ;;
-    --history)
-      HISTORY_FILE="$2"
+    --author)
+      PR_AUTHOR="$2"
       shift 2
       ;;
     *)
@@ -57,11 +54,6 @@ while [[ $# -gt 0 ]]; do
   esac
 done
 ROOT="${ROOT:-$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)}"
-
-if [[ -n "$HISTORY_FILE" && -z "$CHANGED_FILE" ]]; then
-  printf 'changelog: --history requires --changed\n' >&2
-  exit 2
-fi
 
 CHANGELOG_DIR="$ROOT/changelog.d"
 TYPES='added|changed|deprecated|docs|fixed'
@@ -92,15 +84,9 @@ check_shape() {
 
 check_shape
 
-# A changeset that touches production code must carry a fragment. The exempt
-# prefix set mirrors the `.changes` gate in .github/workflows/ci.yml (docs, the
-# operator brain, the Homebrew formula, issue templates, the dev VM
-# (.agents-sandbox), IDE project config (.idea), any *.md, and .gitignore); on
-# top of that a test-only changeset needs no fragment, so `*_test.go` is exempt
-# too.
-# A dependency bot bumps manifests and workflow pins; it cannot author the
-# fragment the presence rule asks for. The shape rule still applies to any
-# fragment such a change does add.
+# A dependency bot's pull request bumps manifests and workflow pins; it cannot
+# author the fragment the presence rule asks for. The shape rule still applies to
+# any fragment such a pull request does add.
 is_dependency_bot() {
   case "$1" in
     "dependabot[bot]" | app/dependabot) return 0 ;;
@@ -108,55 +94,23 @@ is_dependency_bot() {
   return 1
 }
 
-# A changed path is a dependency-bot path only when every commit in the
-# changeset that touches it is bot-authored. Any human touch, whatever its
-# order, records the path as human. An author record starts with the ASCII record
-# separator (0x1e), a byte Git quotes inside a path, so a path cannot be read as
-# an author record. A path before any author record is unknown, so it stays
-# subject to the rule. The author name is advisory — this is a lint gate, not an
-# authorization boundary — but it is the only signal available on the merge-group
-# and push events, which carry no pull-request author.
-seen_paths_file=""
-human_paths_file=""
-load_history() {
-  seen_paths_file="$(mktemp "${TMPDIR:-/tmp}/changelog-seen.XXXXXX")"
-  human_paths_file="$(mktemp "${TMPDIR:-/tmp}/changelog-human.XXXXXX")"
-  trap 'rm -f "$seen_paths_file" "$human_paths_file"' EXIT
-  local line author=""
-  while IFS= read -r line; do
-    if [[ "$line" == $'\x1e'* ]]; then
-      author="${line#$'\x1e'}"
-    elif [[ -n "$line" ]]; then
-      printf '%s\n' "$line" >>"$seen_paths_file"
-      if ! is_dependency_bot "$author"; then
-        printf '%s\n' "$line" >>"$human_paths_file"
-      fi
-    fi
-  done <"$HISTORY_FILE"
-}
-[[ -n "$HISTORY_FILE" ]] && load_history
-
-# path_is_dependency_bot PATH: succeed when the history saw PATH only in
-# bot-authored commits. A path absent from the history is unknown, so it stays
-# subject to the presence rule.
-path_is_dependency_bot() {
-  [[ -n "$seen_paths_file" ]] || return 1
-  grep -Fxq -- "$1" "$seen_paths_file" || return 1
-  ! grep -Fxq -- "$1" "$human_paths_file"
-}
-
+# A changeset that touches production code must carry a fragment. The exempt
+# prefix set mirrors the `.changes` gate in .github/workflows/ci.yml (docs, the
+# operator brain, the Homebrew formula, issue templates, the dev VM
+# (.agents-sandbox), IDE project config (.idea), any *.md, and .gitignore); on
+# top of that a test-only changeset needs no fragment, so `*_test.go` is exempt
+# too.
 check_presence() {
   local line base code=0 fragment=0
+  if [[ -n "$PR_AUTHOR" ]] && is_dependency_bot "$PR_AUTHOR"; then
+    return 0
+  fi
   while IFS= read -r line; do
     [[ -n "$line" ]] || continue
     if [[ ! "$line" =~ ^(docs/|\.operator-shared/|Formula/|\.github/ISSUE_TEMPLATE/|\.agents-sandbox/|\.idea/) ]] \
       && [[ ! "$line" =~ \.md$ ]] \
       && [[ ! "$line" =~ _test\.go$ ]] \
       && [[ "$line" != ".gitignore" ]]; then
-      # A path that exists only in bot-authored commits needs no fragment.
-      if path_is_dependency_bot "$line"; then
-        continue
-      fi
       code=1
     fi
     # Only a top-level, non-ignored fragment that exists in the tree counts; a

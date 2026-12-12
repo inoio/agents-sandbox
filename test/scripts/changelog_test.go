@@ -89,15 +89,13 @@ func TestChangelog(t *testing.T) {
 		assertContains(t, "output", changelogOutput(result), "no changelog.d")
 	})
 
-	t.Run("dependency bot change, no fragment", func(t *testing.T) {
+	t.Run("dependency bot author, no fragment", func(t *testing.T) {
 		t.Parallel()
 		dir := newChangelogFixture(t)
 		result := runChangelog(
 			t,
 			dir,
-			append(
-				changelogChangedPath(t, "go.mod", "go.sum"),
-				changelogHistory(t, "\x1edependabot[bot]", "", "go.mod", "go.sum")...)...)
+			append(changelogChangedPath(t, "go.mod", "go.sum"), "--author", "dependabot[bot]")...)
 		assertStatus(t, result, 0)
 	})
 
@@ -107,40 +105,8 @@ func TestChangelog(t *testing.T) {
 		result := runChangelog(
 			t,
 			dir,
-			append(
-				changelogChangedPath(t, ".github/workflows/ci.yml"),
-				changelogHistory(t, "\x1eapp/dependabot", "", ".github/workflows/ci.yml")...)...)
+			append(changelogChangedPath(t, ".github/workflows/ci.yml"), "--author", "app/dependabot")...)
 		assertStatus(t, result, 0)
-	})
-
-	t.Run("human commit beside the bot still needs a fragment", func(t *testing.T) {
-		t.Parallel()
-		dir := newChangelogFixture(t)
-		result := runChangelog(
-			t,
-			dir,
-			append(
-				changelogChangedPath(t, "go.mod", "internal/foo/foo.go"),
-				changelogHistory(t,
-					"\x1edependabot[bot]", "", "go.mod",
-					"\x1eoctocat", "", "internal/foo/foo.go")...)...)
-		assertStatus(t, result, 1)
-		assertContains(t, "output", changelogOutput(result), "no changelog.d")
-	})
-
-	t.Run("human touch makes a bot path human", func(t *testing.T) {
-		t.Parallel()
-		dir := newChangelogFixture(t)
-		result := runChangelog(
-			t,
-			dir,
-			append(
-				changelogChangedPath(t, "go.mod"),
-				changelogHistory(t,
-					"\x1edependabot[bot]", "", "go.mod",
-					"\x1eoctocat", "", "go.mod")...)...)
-		assertStatus(t, result, 1)
-		assertContains(t, "output", changelogOutput(result), "no changelog.d")
 	})
 
 	t.Run("dependency bot still checks fragment shape", func(t *testing.T) {
@@ -149,9 +115,7 @@ func TestChangelog(t *testing.T) {
 		result := runChangelog(
 			t,
 			dir,
-			append(
-				changelogChangedPath(t, "go.mod"),
-				changelogHistory(t, "\x1edependabot[bot]", "", "go.mod")...)...)
+			append(changelogChangedPath(t, "go.mod"), "--author", "dependabot[bot]")...)
 		assertStatus(t, result, 1)
 		assertContains(t, "output", changelogOutput(result), "unknown type")
 	})
@@ -162,67 +126,17 @@ func TestChangelog(t *testing.T) {
 		result := runChangelog(
 			t,
 			dir,
-			append(
-				changelogChangedPath(t, "internal/foo/foo.go"),
-				changelogHistory(t, "\x1eoctocat", "", "internal/foo/foo.go")...)...)
+			append(changelogChangedPath(t, "internal/foo/foo.go"), "--author", "octocat")...)
 		assertStatus(t, result, 1)
 		assertContains(t, "output", changelogOutput(result), "no changelog.d")
 	})
 
-	t.Run("path absent from the history still needs a fragment", func(t *testing.T) {
-		t.Parallel()
-		dir := newChangelogFixture(t)
-		result := runChangelog(
-			t,
-			dir,
-			append(
-				changelogChangedPath(t, "go.mod"),
-				changelogHistory(t, "\x1edependabot[bot]", "", "go.sum")...)...)
-		assertStatus(t, result, 1)
-		assertContains(t, "output", changelogOutput(result), "no changelog.d")
-	})
-
-	t.Run("path looking like an author record cannot exempt another path", func(t *testing.T) {
-		t.Parallel()
-		dir := newChangelogFixture(t)
-		// In a human commit, a path literally named "AUTHOR dependabot[bot]"
-		// sorts before go.mod. It must not flip go.mod's author to the bot.
-		result := runChangelog(
-			t,
-			dir,
-			append(
-				changelogChangedPath(t, "go.mod"),
-				changelogHistory(t,
-					"\x1eoctocat", "", "AUTHOR dependabot[bot]", "", "go.mod")...)...)
-		assertStatus(t, result, 1)
-		assertContains(t, "output", changelogOutput(result), "no changelog.d")
-	})
-
-	t.Run("path before any author record is human", func(t *testing.T) {
-		t.Parallel()
-		dir := newChangelogFixture(t)
-		result := runChangelog(
-			t,
-			dir,
-			append(changelogChangedPath(t, "go.mod"), changelogHistory(t, "go.mod")...)...)
-		assertStatus(t, result, 1)
-		assertContains(t, "output", changelogOutput(result), "no changelog.d")
-	})
-
-	t.Run("no history keeps the presence rule", func(t *testing.T) {
+	t.Run("unknown author still needs a fragment", func(t *testing.T) {
 		t.Parallel()
 		dir := newChangelogFixture(t)
 		result := runChangelog(t, dir, changelogChangedPath(t, "go.mod")...)
 		assertStatus(t, result, 1)
 		assertContains(t, "output", changelogOutput(result), "no changelog.d")
-	})
-
-	t.Run("history without changed is a usage error", func(t *testing.T) {
-		t.Parallel()
-		dir := newChangelogFixture(t)
-		result := runChangelog(t, dir, changelogHistory(t, "\x1eoctocat", "", "go.mod")...)
-		assertStatus(t, result, 2)
-		assertContains(t, "output", changelogOutput(result), "requires --changed")
 	})
 
 	t.Run("code, with fragment", func(t *testing.T) {
@@ -417,14 +331,4 @@ func changelogChangedPath(tb testing.TB, paths ...string) []string {
 	file := filepath.Join(tb.TempDir(), "changed.txt")
 	writeDoc(tb, file, strings.Join(paths, "\n")+"\n")
 	return []string{"--changed", file}
-}
-
-// changelogHistory writes the `git log --no-merges --format='AUTHOR %an'
-// --name-only` output the checker reads to attribute changed paths to commits,
-// and returns the `--history <file>` argument pair.
-func changelogHistory(tb testing.TB, lines ...string) []string {
-	tb.Helper()
-	file := filepath.Join(tb.TempDir(), "history.txt")
-	writeDoc(tb, file, strings.Join(lines, "\n")+"\n")
-	return []string{"--history", file}
 }
