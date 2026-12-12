@@ -182,4 +182,9 @@ func TestDeclaredEnvVarsReturnsTheEffectiveHostScope(t *testing.T) {
 	require.Equal(t, []string{"slug.example"}, declared["KEY"], "the later scope overrides")
 	require.Equal(t, []string{"keep.example"}, declared["KEEP"])
 	require.NotContains(t, declared, "generic-value")
+	for _, hosts := range declared {
+		require.NotContains(t, hosts, "generic-value")
+		require.NotContains(t, hosts, "slug-value")
+		require.NotContains(t, hosts, "keep")
+	}
 }

@@ -236,6 +236,95 @@ type spellingConflictDetector interface {
 	SpellingConflict(document *configdecode.TransferDocument) bool
 }
 
+// SpellingUnitDocument is one merged-unit member's parsed document and its
+// path, in the order the harness merges them.
+type SpellingUnitDocument struct {
+	Path     string
+	Document *configdecode.TransferDocument
+}
+
+// SpellingConflictAcross merges a unit's documents the way the harness reads
+// them and reports whether the merged unit holds both spellings of one policy
+// pair at a structural parent. It returns the path of the last member merged,
+// the natural owner of the conflicting member, and whether a conflict was
+// found. A policy without a structural scan has no cross-file conflicts.
+func SpellingConflictAcross(policy TransferPolicy, documents []SpellingUnitDocument) (string, bool) {
+	detector, ok := policy.(spellingConflictDetector)
+	if !ok {
+		return "", false
+	}
+	merged, lastPath := mergeUnitDocuments(documents)
+	if merged == nil || !detector.SpellingConflict(merged) {
+		return "", false
+	}
+	return lastPath, true
+}
+
+// mergeUnitDocuments folds the members into one document, unioning objects and
+// letting a later member replace a non-object value. Member order is not
+// significant to the structural scan.
+func mergeUnitDocuments(
+	documents []SpellingUnitDocument,
+) (*configdecode.TransferDocument, string) {
+	var merged *configdecode.TransferDocument
+	lastPath := ""
+	for _, document := range documents {
+		if document.Document == nil || document.Document.Root == nil {
+			continue
+		}
+		lastPath = document.Path
+		if merged == nil {
+			merged = &configdecode.TransferDocument{
+				Format: document.Document.Format,
+				Root:   copyTransferValue(document.Document.Root),
+			}
+			continue
+		}
+		mergeTransferObject(merged.Root, document.Document.Root)
+	}
+	return merged, lastPath
+}
+
+// mergeTransferObject adds source's members to target, recursing into an object
+// both sides hold and replacing a non-object member with source's value.
+func mergeTransferObject(target, source *configdecode.TransferValue) {
+	if target == nil || source == nil ||
+		target.Kind != configdecode.TransferObject || source.Kind != configdecode.TransferObject {
+		return
+	}
+	for _, sourceMember := range source.Members {
+		existing := transferMemberValue(target, sourceMember.Key)
+		if existing != nil && sourceMember.Value != nil &&
+			existing.Kind == configdecode.TransferObject &&
+			sourceMember.Value.Kind == configdecode.TransferObject {
+			mergeTransferObject(existing, sourceMember.Value)
+			continue
+		}
+		if existing != nil {
+			*existing = *copyTransferValue(sourceMember.Value)
+			continue
+		}
+		target.Members = append(target.Members, configdecode.TransferMember{
+			Key:       sourceMember.Key,
+			KeyOffset: sourceMember.KeyOffset,
+			Value:     copyTransferValue(sourceMember.Value),
+		})
+	}
+}
+
+// transferMemberValue returns the value an object holds for key, or nil.
+func transferMemberValue(object *configdecode.TransferValue, key string) *configdecode.TransferValue {
+	if object == nil || object.Kind != configdecode.TransferObject {
+		return nil
+	}
+	for _, member := range object.Members {
+		if member.Key == key {
+			return member.Value
+		}
+	}
+	return nil
+}
+
 // transferPolicyFactories is where each reviewed harness policy registers.
 // Task 4 adds the opencode2 entry; a harness with no entry runs tier-only.
 var transferPolicyFactories = map[string]func() TransferPolicy{

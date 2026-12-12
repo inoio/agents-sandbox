@@ -108,33 +108,6 @@ func TestSeedTransfersTheOpencode2Unit(t *testing.T) {
 	}, readSeedSecrets(t, slugDir)["PROVIDER_API_KEY"])
 }
 
-// TestHostFilesProbeTheMergedUnitNotTheSnippetPattern pins the probe set: the
-// merger's ConfigFileNames membership selects config.json (the inspect-only unit
-// member) and the json5 sibling, and config.json changes the source hash.
-func TestHostFilesProbeTheMergedUnitNotTheSnippetPattern(t *testing.T) {
-	profile, ok := agent.Lookup("opencode2")
-	require.True(t, ok)
-
-	withConfig := t.TempDir()
-	writeHostFile(t, withConfig, opencode2HostConfigPath, "{}")
-	writeHostFile(t, withConfig, ".config/opencode/config.json", `{"$schema":"https://opencode.ai/config.json"}`)
-	files, withConfigHash := HostFiles(profile, withConfig)
-	require.Contains(t, files, filepath.Join(withConfig, ".config/opencode/config.json"))
-
-	withoutConfig := t.TempDir()
-	writeHostFile(t, withoutConfig, opencode2HostConfigPath, "{}")
-	_, withoutConfigHash := HostFiles(profile, withoutConfig)
-	require.NotEqual(t, withoutConfigHash, withConfigHash,
-		"a host config.json re-arms the first-run decision")
-
-	withJSON5 := t.TempDir()
-	writeHostFile(t, withJSON5, opencode2HostConfigPath, "{}")
-	writeHostFile(t, withJSON5, ".config/opencode/opencode.json5", "{}")
-	json5Files, _ := HostFiles(profile, withJSON5)
-	require.Contains(t, json5Files, filepath.Join(withJSON5, ".config/opencode/opencode.json5"),
-		"the json5 sibling is probed for its unsupported-file report")
-}
-
 // TestSeedRefusesTheWholeUnit pins unit completeness: one unparseable member
 // leaves every member uninstalled, and the error names the refused file.
 func TestSeedRefusesTheWholeUnit(t *testing.T) {
@@ -238,6 +211,189 @@ func TestSeedRefusesAV1V2PairSplitAcrossTheUnit(t *testing.T) {
 	slugDir := paths.UserSlugConfigDir("widget-abc")
 	require.NoFileExists(t, filepath.Join(slugDir, "opencode2", "opencode.json"))
 	require.NoFileExists(t, filepath.Join(slugDir, "opencode2", "opencode.jsonc"))
+}
+
+// TestSeedRefusesAV1V2PairSplitAcrossAnAgent pins the structural-parent scan:
+// one agent's v1 permission in one member and its v2 permission in the other
+// refuse the unit as an ambiguous document.
+func TestSeedRefusesAV1V2PairSplitAcrossAnAgent(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	paths := configpaths.Get()
+	hostHome := t.TempDir()
+	writeHostFile(t, hostHome, secondOpencode2ConfigPath,
+		`{"agent":{"build":{"permission":{"bash":"allow"}}}}`)
+	writeHostFile(t, hostHome, opencode2HostConfigPath, `{"agent":{"build":{"permissions":[]}}}`)
+
+	_, err := SeedFromHost(opencode2SeedFacts(hostHome, secondOpencode2ConfigPath, opencode2HostConfigPath),
+		paths, hostHome, SeedOptions{})
+
+	require.Error(t, err)
+	require.Contains(t, err.Error(), "ambiguous")
+	slugDir := paths.UserSlugConfigDir("widget-abc")
+	require.NoFileExists(t, filepath.Join(slugDir, "opencode2", "opencode.json"))
+	require.NoFileExists(t, filepath.Join(slugDir, "opencode2", "opencode.jsonc"))
+}
+
+// TestSeedAcceptsTheSameSpellingInBothMembers pins that only a split pair is
+// ambiguous: the same spelling at the same parent in two files is one setting.
+func TestSeedAcceptsTheSameSpellingInBothMembers(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	paths := configpaths.Get()
+	hostHome := t.TempDir()
+	writeHostFile(t, hostHome, secondOpencode2ConfigPath, `{"permission":{"bash":"allow"}}`)
+	writeHostFile(t, hostHome, opencode2HostConfigPath, `{"permission":{"edit":"ask"}}`)
+
+	_, err := SeedFromHost(opencode2SeedFacts(hostHome, secondOpencode2ConfigPath, opencode2HostConfigPath),
+		paths, hostHome, SeedOptions{})
+
+	require.NoError(t, err)
+	slugDir := paths.UserSlugConfigDir("widget-abc")
+	require.FileExists(t, filepath.Join(slugDir, "opencode2", "opencode.json"))
+	require.FileExists(t, filepath.Join(slugDir, "opencode2", "opencode.jsonc"))
+}
+
+// TestSeedAcceptsAPairSpellingAsAProviderModelID pins that the cross-file scan
+// is structural: a provider or model id named like a pair member is not a pair.
+func TestSeedAcceptsAPairSpellingAsAProviderModelID(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	paths := configpaths.Get()
+	hostHome := t.TempDir()
+	writeHostFile(t, hostHome, secondOpencode2ConfigPath,
+		`{"provider":{"acme":{"models":{"snapshot":{}}}}}`)
+	writeHostFile(t, hostHome, opencode2HostConfigPath,
+		`{"provider":{"acme":{"models":{"snapshot":{}}}}}`)
+
+	_, err := SeedFromHost(opencode2SeedFacts(hostHome, secondOpencode2ConfigPath, opencode2HostConfigPath),
+		paths, hostHome, SeedOptions{})
+
+	require.NoError(t, err)
+}
+
+// TestSeedRendersASameFilePairOnce pins that a member whose own walk refused
+// both spellings is not reported again as a cross-file conflict.
+func TestSeedRendersASameFilePairOnce(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	paths := configpaths.Get()
+	hostHome := t.TempDir()
+	writeHostFile(t, hostHome, secondOpencode2ConfigPath, `{"permission":{},"permissions":[]}`)
+	writeHostFile(t, hostHome, opencode2HostConfigPath, `{"permission":{"bash":"allow"}}`)
+
+	_, err := SeedFromHost(opencode2SeedFacts(hostHome, secondOpencode2ConfigPath, opencode2HostConfigPath),
+		paths, hostHome, SeedOptions{})
+
+	require.Error(t, err)
+	require.Equal(t, 1, strings.Count(err.Error(), "ambiguous"), "one refusal renders once: %v", err)
+}
+
+// TestSeedOffersNothingWhenAFixedSiblingRefusesTheUnit pins the offer gate: an
+// unsupported-path member is not offered when an inspect-only sibling holds a
+// fixed group, and no pattern is appended.
+func TestSeedOffersNothingWhenAFixedSiblingRefusesTheUnit(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	paths := configpaths.Get()
+	hostHome := t.TempDir()
+	writeHostFile(t, hostHome, ".config/opencode/config.json",
+		`{"permissions":[{"action":"bash","resource":"*","effect":"allow"}]}`)
+	writeHostFile(t, hostHome, opencode2HostConfigPath, `{"mcp":{"srv":{}}}`)
+	offered := false
+
+	_, err := SeedFromHost(
+		opencode2SeedFacts(hostHome, ".config/opencode/config.json", opencode2HostConfigPath),
+		paths,
+		hostHome,
+		SeedOptions{Declare: func(DeclareOffer) ([]string, bool) {
+			offered = true
+			return []string{"0"}, true
+		}},
+	)
+
+	require.Error(t, err)
+	require.False(t, offered, "a refused unit never offers")
+	require.Empty(t, learnpatterns.Load(paths, "widget-abc", "opencode2").Patterns)
+}
+
+// TestSeedOffersNothingWhenAMemberCouldNotBeRead pins the read-failure gate: an
+// unreadable unit member suppresses the offer even when a sibling is declarable.
+func TestSeedOffersNothingWhenAMemberCouldNotBeRead(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	paths := configpaths.Get()
+	hostHome := t.TempDir()
+	writeHostFile(t, hostHome, ".config/opencode/config.json",
+		`{"permissions":[{"action":"bash","resource":"*","effect":"allow"}]}`)
+	writeHostFile(t, hostHome, opencode2HostConfigPath, `{"mcp":{"srv":{}}}`)
+	offered := false
+
+	_, err := SeedFromHost(
+		opencode2SeedFacts(
+			hostHome, ".config/opencode/config.json", opencode2HostConfigPath,
+			".config/opencode/opencode.json",
+		),
+		paths,
+		hostHome,
+		SeedOptions{Declare: func(DeclareOffer) ([]string, bool) {
+			offered = true
+			return []string{"0"}, true
+		}},
+	)
+
+	require.Error(t, err)
+	require.False(t, offered, "a member that could not be read suppresses the offer")
+}
+
+// TestSeedOffersEachDeclarableMember pins per-file offering: two seed members
+// whose refusals are all unsupported paths are each offered and declared.
+func TestSeedOffersEachDeclarableMember(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	paths := configpaths.Get()
+	hostHome := t.TempDir()
+	writeHostFile(t, hostHome, secondOpencode2ConfigPath, `{"mcp":{"first":{}}}`)
+	writeHostFile(t, hostHome, opencode2HostConfigPath, `{"mcp":{"second":{}}}`)
+	var hostPaths []string
+
+	result, err := SeedFromHost(
+		opencode2SeedFacts(hostHome, secondOpencode2ConfigPath, opencode2HostConfigPath),
+		paths,
+		hostHome,
+		SeedOptions{Declare: func(offer DeclareOffer) ([]string, bool) {
+			hostPaths = append(hostPaths, offer.HostPath)
+			return []string{"0"}, true
+		}},
+	)
+
+	require.NoError(t, err)
+	require.Len(t, hostPaths, 2, "one offer per declarable member")
+	require.Len(t, learnpatterns.Load(paths, "widget-abc", "opencode2").Patterns, 2)
+	slugDir := paths.UserSlugConfigDir("widget-abc")
+	require.FileExists(t, filepath.Join(slugDir, "opencode2", "opencode.json"))
+	require.FileExists(t, filepath.Join(slugDir, "opencode2", "opencode.jsonc"))
+	require.Contains(t, strings.Join(result.Diagnostics, "\n"), "user-approved path")
+}
+
+// TestRefusedUnitLeavesAnOlderManagedCopyByteUnchanged pins that a refused unit
+// neither replaces nor partially rewrites a managed copy an earlier run wrote.
+func TestRefusedUnitLeavesAnOlderManagedCopyByteUnchanged(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	paths := configpaths.Get()
+	hostHome := t.TempDir()
+	writeHostFile(t, hostHome, ".config/opencode/config.json",
+		`{"permissions":[{"action":"bash","resource":"*","effect":"allow"}]}`)
+	writeHostFile(t, hostHome, opencode2HostConfigPath, `{"permission":{"bash":"allow"}}`)
+	agentDir := filepath.Join(paths.UserSlugConfigDir("widget-abc"), "opencode2")
+	require.NoError(t, os.MkdirAll(agentDir, 0o700))
+	older := []byte("{\"older\":true}\n")
+	require.NoError(t, os.WriteFile(filepath.Join(agentDir, "opencode.jsonc"), older, 0o600))
+
+	_, err := SeedFromHost(
+		opencode2SeedFacts(hostHome, ".config/opencode/config.json", opencode2HostConfigPath),
+		paths,
+		hostHome,
+		SeedOptions{},
+	)
+
+	require.Error(t, err)
+	unchanged, readErr := os.ReadFile(filepath.Join(agentDir, "opencode.jsonc"))
+	require.NoError(t, readErr)
+	require.Equal(t, older, unchanged, "the refused unit leaves the older managed copy untouched")
 }
 
 // TestSeedRequiresAPreexistingReferenceDeclaration pins the dependency rule: a
@@ -420,10 +576,10 @@ func TestSeedWritesTheDeclaredPatternOnAcceptanceAndReWalks(t *testing.T) {
 	require.Contains(t, strings.Join(result.Diagnostics, "\n"), "user-approved path")
 }
 
-// TestSeedReportsARefusedAppendAndRePreparesWithoutThePattern pins that a
-// refused pattern append is reported value-free and the re-walk runs without it,
+// TestSeedReportsARefusedAppendAndKeepsTheMemberRefused pins that a refused
+// pattern append is reported value-free and the member stays refused unchanged,
 // so unreviewed content stays uninstalled rather than the run failing hard.
-func TestSeedReportsARefusedAppendAndRePreparesWithoutThePattern(t *testing.T) {
+func TestSeedReportsARefusedAppendAndKeepsTheMemberRefused(t *testing.T) {
 	configpathstest.WithMockConfigPaths(t)
 	paths := configpaths.Get()
 	hostHome := t.TempDir()

@@ -99,8 +99,8 @@ var firstRunMenu = func(ui termio.UI, opts *options.RunOptions, slug, agentName 
 			ui.Warnf("first-run setup: seeding from your host config was incomplete: %v", err)
 		}
 		if seeded.TransferUnsupported {
-			ui.Infof("first-run setup: automatic config transfer is not available for %s; "+
-				"only paths you authorize yourself can transfer", agentName)
+			ui.Infof("first-run setup: automatic config transfer is not available for %s: "+
+				"it has no reviewed transfer policy yet, so nothing was transferred automatically", agentName)
 		}
 		for _, inspected := range seeded.InspectedOnly {
 			ui.Infof("first-run setup: inspected %s but did not copy it; "+
@@ -109,7 +109,7 @@ var firstRunMenu = func(ui termio.UI, opts *options.RunOptions, slug, agentName 
 		for _, diagnostic := range seeded.Diagnostics {
 			ui.Infof("first-run setup: %s", diagnostic)
 		}
-		if err == nil && seeded.Secrets > 0 {
+		if seeded.Secrets > 0 {
 			ui.Infof("first-run setup: seeded %d secret(s) from your host config", seeded.Secrets)
 		}
 		if seeded.InstructionFiles > 0 {

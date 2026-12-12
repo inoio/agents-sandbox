@@ -6,6 +6,8 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/stretchr/testify/require"
+
 	"github.com/inoio/agents-sandbox/internal/agent"
 	"github.com/inoio/agents-sandbox/internal/sandbox/readback"
 )
@@ -50,6 +52,33 @@ func (mergingProvisionProfile) VMConfigPath(home string) string {
 	return filepath.Join(home, "config.toml")
 }
 func (mergingProvisionProfile) ConfigFileNames() []string { return []string{"config.toml"} }
+
+// TestHostFilesProbeTheMergedUnitNotTheSnippetPattern pins the probe set: the
+// merger's ConfigFileNames membership selects config.json (the inspect-only unit
+// member) and the json5 sibling, and config.json changes the source hash.
+func TestHostFilesProbeTheMergedUnitNotTheSnippetPattern(t *testing.T) {
+	profile, ok := agent.Lookup("opencode2")
+	require.True(t, ok)
+
+	withConfig := t.TempDir()
+	writeHostFile(t, withConfig, opencode2HostConfigPath, "{}")
+	writeHostFile(t, withConfig, ".config/opencode/config.json", `{"$schema":"https://opencode.ai/config.json"}`)
+	files, withConfigHash := HostFiles(profile, withConfig)
+	require.Contains(t, files, filepath.Join(withConfig, ".config/opencode/config.json"))
+
+	withoutConfig := t.TempDir()
+	writeHostFile(t, withoutConfig, opencode2HostConfigPath, "{}")
+	_, withoutConfigHash := HostFiles(profile, withoutConfig)
+	require.NotEqual(t, withoutConfigHash, withConfigHash,
+		"a host config.json re-arms the first-run decision")
+
+	withJSON5 := t.TempDir()
+	writeHostFile(t, withJSON5, opencode2HostConfigPath, "{}")
+	writeHostFile(t, withJSON5, ".config/opencode/opencode.json5", "{}")
+	json5Files, _ := HostFiles(profile, withJSON5)
+	require.Contains(t, json5Files, filepath.Join(withJSON5, ".config/opencode/opencode.json5"),
+		"the json5 sibling is probed for its unsupported-file report")
+}
 
 // TestHostFilesExcludesANonMergeableKnownFormatFile pins that the probe's
 // snippet-name check is load-bearing for a known agent: a known-format file the

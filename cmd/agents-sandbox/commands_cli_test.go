@@ -125,6 +125,32 @@ func TestFirstRunMenuLogsSeededSecrets(t *testing.T) {
 	)
 }
 
+// TestFirstRunMenuLogsSeededSecretsDespiteASiblingSkip pins that a per-file
+// error does not hide the count when the unit itself installed: the json5
+// sibling is reported, and the seeded secret is still named.
+func TestFirstRunMenuLogsSeededSecretsDespiteASiblingSkip(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	writeFirstRunHostConfig(
+		t,
+		"config/opencode",
+		"opencode.jsonc",
+		`{"provider":{"provider":{"options":{"apiKey":"sk-seed-value",`+
+			`"baseURL":"https://api.provider.example/v1"}}}}`,
+	)
+	writeFirstRunHostConfig(t, "config/opencode", "opencode.json5", "{}")
+
+	ui := &termiotest.Mock{IsInteractiveResult: true}
+	ui.SelectFn = func(string, []termio.Choice, string) (string, error) {
+		return "learn-from-host", nil
+	}
+
+	err := firstRunMenu(ui, &options.RunOptions{LearnModeEnabled: true}, "widget-abc", "opencode2")
+
+	require.NoError(t, err)
+	require.True(t, containsSubstring(ui.InfoCalls, "seeded 1 secret"), "info messages = %v", ui.InfoCalls)
+	require.True(t, containsSubstring(ui.WarnCalls, "opencode.json5"), "warnings = %v", ui.WarnCalls)
+}
+
 // TestFirstRunMenuLogsCopiedInstructionFiles pins that an instruction-only seed
 // (a claude-code host with a CLAUDE.md and a skill) says how many instruction
 // files it copied and where, though it migrates no secret.

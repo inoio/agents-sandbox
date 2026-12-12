@@ -112,8 +112,8 @@ type SeedOptions struct {
 // not contain. A refused unit, an unreadable or over-cap file, and an
 // unsupported-file sibling are named in the returned error while the rest of the
 // run continues. A harness with no reviewed policy writes no config and reports
-// TransferUnsupported: automatic config transfer is unavailable, and only a path
-// the user authorizes could transfer.
+// TransferUnsupported: automatic config transfer is unavailable until its policy
+// is reviewed, so nothing from its host config is transferred automatically.
 //
 // It then plans the agent's instruction files from the host again and copies
 // them verbatim to the same relative path under the managed agent config dir,
@@ -210,25 +210,27 @@ func (run *seedRun) applyUnit(
 	declare func(DeclareOffer) ([]string, bool),
 	unseedable *[]string,
 ) ([]preparedFile, []string, []string, []string, bool) {
-	prepared, refused := run.prepareUnit(candidates, unseedable)
+	prepared, readFailed := run.prepareUnit(candidates, unseedable)
 	run.conflicted = conflictedSeedEnvVars(prepared)
 	inspectedOnly := run.inspectedOnly(candidates, prepared)
 	var diagnostics []string
 
-	// A unit whose seed-set member refused every path as unsupported-path may
-	// be offered for user authorization at the point of refusal.
-	if offerIndex := declarableIndex(prepared); offerIndex >= 0 && declare != nil {
-		offer := buildDeclareOffer(run.agentName, prepared[offerIndex])
-		var offerDiagnostics []string
-		prepared[offerIndex], offerDiagnostics = run.applyDeclareOffer(offer, prepared[offerIndex])
-		diagnostics = append(diagnostics, offerDiagnostics...)
+	// The unit's refusal state is known before the offer runs: a read failure,
+	// a cross-file spelling conflict, an inspect-only member's blocking refusal,
+	// or a seed member with a non-declarable refusal all suppress it. Only the
+	// members whose every refusal is an unsupported path are offered, one at a
+	// time, and each acceptance re-walks that member.
+	if declare != nil {
+		for _, offerIndex := range run.declarableIndexes(candidates, prepared, readFailed) {
+			offer := buildDeclareOffer(run.agentName, prepared[offerIndex])
+			var offerDiagnostics []string
+			prepared[offerIndex], offerDiagnostics = run.applyDeclareOffer(offer, prepared[offerIndex])
+			diagnostics = append(diagnostics, offerDiagnostics...)
+		}
 	}
 
 	refusals := run.unitRefusals(candidates, prepared)
-	if !refused {
-		refused = len(refusals) > 0
-	}
-	return prepared, inspectedOnly, refusals, diagnostics, refused
+	return prepared, inspectedOnly, refusals, diagnostics, readFailed || len(refusals) > 0
 }
 
 // installAdmitted writes every admitted member and returns the migrated secret
@@ -441,80 +443,66 @@ func (run seedRun) splitSpellingRefusal(
 	if run.policy == nil || len(candidates.unit()) < 2 {
 		return nil
 	}
-	owner := map[string]string{}
+	documents := make([]readback.SpellingUnitDocument, 0, len(prepared))
 	for _, file := range prepared {
-		if file.result.Original == nil {
+		// A member that already refuses its own both-spelling document is
+		// reported there, once; the cross-file check must not repeat it.
+		if file.result.Original == nil || hasAmbiguousRefusal(file.result.Refusals) {
 			continue
 		}
-		for _, pair := range run.policy.SpellingPairs() {
-			for _, spelling := range pair {
-				if documentHasSpelling(file.result.Original, spelling) {
-					owner[spelling] = file.path
-				}
-			}
-		}
+		documents = append(documents, readback.SpellingUnitDocument{
+			Path:     file.path,
+			Document: file.result.Original,
+		})
 	}
-	for _, pair := range run.policy.SpellingPairs() {
-		first, hasFirst := owner[pair[0]]
-		second, hasSecond := owner[pair[1]]
-		if !hasFirst || !hasSecond {
-			continue
-		}
-		file := second
-		if file == "" {
-			file = first
-		}
-		return []string{readback.Render(file, readback.TransferSeed,
-			[]readback.TransferRefusal{
-				{Reason: readback.ReasonAmbiguousDocument, Location: nil, Path: nil},
-			}, run.revision())}
-	}
-	return nil
-}
-
-// documentHasSpelling reports whether document holds a member at the dotted
-// spelling path, e.g. permission or compaction.reserved.
-func documentHasSpelling(document *configdecode.TransferDocument, spelling string) bool {
-	node := document.Root
-	for segment := range strings.SplitSeq(spelling, ".") {
-		if node == nil || node.Kind != configdecode.TransferObject {
-			return false
-		}
-		node = transferObjectMember(node, segment)
-	}
-	return node != nil
-}
-
-// transferObjectMember returns an object's member value, or nil.
-func transferObjectMember(node *configdecode.TransferValue, key string) *configdecode.TransferValue {
-	if node == nil || node.Kind != configdecode.TransferObject {
+	if len(documents) < 2 {
 		return nil
 	}
-	for _, member := range node.Members {
-		if member.Key == key {
-			return member.Value
-		}
+	file, conflicting := readback.SpellingConflictAcross(run.policy, documents)
+	if !conflicting {
+		return nil
 	}
-	return nil
+	return []string{readback.Render(file, readback.TransferSeed,
+		[]readback.TransferRefusal{
+			{Reason: readback.ReasonAmbiguousDocument, Location: nil, Path: nil},
+		}, run.revision())}
 }
 
-// declarableIndex returns the one seed-set member whose refusals are all
-// unsupported-path, or -1 when none or more than one is declarable.
-func declarableIndex(prepared []preparedFile) int {
-	index := -1
+// hasAmbiguousRefusal reports whether the walk already refused the document's
+// own v1/v2 pair.
+func hasAmbiguousRefusal(refusals []readback.TransferRefusal) bool {
+	return slices.ContainsFunc(refusals, func(refusal readback.TransferRefusal) bool {
+		return refusal.Reason == readback.ReasonAmbiguousDocument
+	})
+}
+
+// declarableIndexes returns every seed-set member the offer may run for. It is
+// empty when a member could not be read, the unit's documents already conflict
+// across files, an inspect-only member holds a blocking refusal, or any seed
+// member holds a refusal other than an unsupported path.
+func (run seedRun) declarableIndexes(
+	candidates seedCandidateSet, prepared []preparedFile, readFailed bool,
+) []int {
+	if readFailed || run.splitSpellingRefusal(candidates, prepared) != nil {
+		return nil
+	}
+	var indexes []int
 	for position, file := range prepared {
-		if file.isInspectMember() || len(file.result.Refusals) == 0 {
+		if file.isInspectMember() {
+			if len(blockingRefusals(file.result.Refusals)) > 0 {
+				return nil
+			}
+			continue
+		}
+		if len(file.result.Refusals) == 0 {
 			continue
 		}
 		if !allUnsupportedPath(file.result.Refusals) {
-			continue
+			return nil
 		}
-		if index >= 0 {
-			return -1
-		}
-		index = position
+		indexes = append(indexes, position)
 	}
-	return index
+	return indexes
 }
 
 func allUnsupportedPath(refusals []readback.TransferRefusal) bool {
@@ -543,9 +531,9 @@ func buildDeclareOffer(agentName string, file preparedFile) DeclareOffer {
 
 // applyDeclareOffer runs the offer, appends every accepted and representable
 // pattern to the per-slug user scope, and re-prepares the member once with the
-// appended patterns. It returns the member re-prepared with the original
-// patterns when nothing is accepted or the append is refused, so the path stays
-// refused rather than the run installing unreviewed content.
+// appended patterns. It returns the member unchanged, not re-prepared, when
+// nothing is accepted or the append is refused, so the path stays refused
+// rather than the run installing unreviewed content.
 func (run seedRun) applyDeclareOffer(
 	offer DeclareOffer, file preparedFile,
 ) (preparedFile, []string) {
@@ -605,7 +593,8 @@ func (run seedRun) revision() string {
 
 // hostCredentialSet returns every static credential the host files carry, so a
 // member key equal to one classified in another file is refused. Values stay in
-// memory and are never written here.
+// memory and are never written here. The set is unit-only: a probe-set sibling
+// outside the unit is never transferred, so its credentials need no comparison.
 func hostCredentialSet(candidates []seedCandidate) []readback.Credential {
 	var credentials []readback.Credential
 	seen := map[string]struct{}{}
