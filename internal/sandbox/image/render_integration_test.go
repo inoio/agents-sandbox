@@ -109,10 +109,10 @@ func TestRenderDockerfileBuilds(t *testing.T) {
 			"FROM debian:trixie-slim\n" +
 				"RUN apt-get update && apt-get install -y --no-install-recommends curl procps iptables git xz-utils uidmap slirp4netns iproute2 && rm -rf /var/lib/apt/lists/*\n"), dockerOn},
 		{"custom-base-fedora-docker", []byte(
-			"FROM fedora:latest\n" +
+			"FROM fedora:latest\n" + trustBuildCAInFedoraBody +
 				"RUN dnf install -y curl tar iptables git procps-ng xz slirp4netns iproute && dnf clean all\n"), dockerOn},
 		{"custom-base-docker-marker", []byte(
-			"FROM fedora:latest\n" +
+			"FROM fedora:latest\n" + trustBuildCAInFedoraBody +
 				"RUN dnf install -y curl tar iptables git procps-ng xz slirp4netns iproute && dnf clean all\n" +
 				"# agents-sandbox:docker\n" +
 				"RUN echo after-docker\n"), dockerOn},
@@ -152,7 +152,7 @@ func TestRenderDockerfileBuildsEveryAgent(t *testing.T) {
 		// that runs hermes must provide it (the runner's build check fails naming
 		// it otherwise); the expected-failure guard proves that failure.
 		{"custom-fedora", []byte(
-			"FROM fedora:latest\n" +
+			"FROM fedora:latest\n" + trustBuildCAInFedoraBody +
 				"RUN dnf install -y curl libatomic && dnf clean all\n")},
 	}
 
@@ -467,11 +467,11 @@ func TestRenderDockerfileToolLayersStayCached(t *testing.T) {
 	version := integrationAgentVersion(t, a)
 
 	base := []byte(
-		"FROM fedora:latest\n" +
+		"FROM fedora:latest\n" + trustBuildCAInFedoraBody +
 			"RUN dnf install -y curl tar iptables git procps-ng xz slirp4netns iproute && dnf clean all\n" +
 			"RUN echo body-v1\n")
 	changed := []byte(
-		"FROM fedora:latest\n" +
+		"FROM fedora:latest\n" + trustBuildCAInFedoraBody +
 			"RUN dnf install -y curl tar iptables git procps-ng xz slirp4netns iproute && dnf clean all\n" +
 			"RUN echo body-v2\n")
 
@@ -518,7 +518,7 @@ func TestRenderDockerfileAgentVersionRebuildsInstall(t *testing.T) {
 	}
 
 	project := []byte(
-		"FROM fedora:latest\n" +
+		"FROM fedora:latest\n" + trustBuildCAInFedoraBody +
 			"RUN dnf install -y curl tar iptables git procps-ng xz slirp4netns iproute && dnf clean all\n")
 
 	tag := "agents-sandbox/it-agent-version"
@@ -598,6 +598,17 @@ func stageStepCached(lines []string, stage string) bool {
 	}
 	return false
 }
+
+// trustBuildCAInFedoraBody installs the build context's CA bundle before a
+// Fedora project body fetches over HTTPS. The context always carries the file
+// (empty on a host without interception), so the block no-ops there. The
+// launcher trusts the bundle only in its tool stages, so a project body must
+// install it itself; these fixtures are the one place that runs under
+// interception. This is fixture scaffolding, not the documented user recipe.
+const trustBuildCAInFedoraBody = "COPY " + buildCACertificatesAsset + " /tmp/" + buildCACertificatesAsset + "\n" +
+	"RUN if [ -s /tmp/" + buildCACertificatesAsset + " ]; then \\\n" +
+	"      cp /tmp/" + buildCACertificatesAsset + " /etc/pki/ca-trust/source/anchors/ && \\\n" +
+	"      update-ca-trust && rm -f /tmp/" + buildCACertificatesAsset + "; fi\n"
 
 // integrationBuildCACertificates resolves the bundle exactly as production
 // does. TestMain blanks buildCASourcePaths so unit tests never read a dev VM's
