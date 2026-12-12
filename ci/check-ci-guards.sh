@@ -436,6 +436,38 @@ if block_matches "$shape_step" '[[:space:]]--changed'; then
   report "ci.yml: 'changelog' merge-group step runs the presence rule; the queue must check shape only"
 fi
 
+# Presence is the only gate on a pull request's changeset (the queue re-checks
+# shape only), so the pull_request step must carry no `||` fallback after its
+# base or diff and must not disable errexit. These checks cannot prove the step
+# fails on every conceivable masking (e.g. `&& true`); they pin the shapes a
+# plausible edit reintroduces. The step is located by its pull_request `if:` so
+# renaming it cannot hide the regression; comments are removed (they must not
+# trip the scan) and backslash continuations are joined (a wrapped `||` must not
+# slip past the line match).
+changelog_code="$(printf '%s\n' "$changelog_block" | sed -E 's/[[:space:]]+#.*$//')"
+changelog_code="$(printf '%s\n' "$changelog_code" | sed -e ':a' -e '/\\$/{N;s/\\\n/ /;ta}')"
+presence_code="$(printf '%s\n' "$changelog_code" | awk '
+  function flush() {
+    if (buf ~ /github\.event_name == .pull_request./) printf "%s", buf
+    buf = ""
+  }
+  /^[[:space:]]*- name:/ { if (started) flush(); started = 1 }
+  started { buf = buf $0 "\n" }
+  END { if (started) flush() }
+')"
+if ! block_matches_fixed "$presence_code" 'set -euo pipefail'; then
+  report "ci.yml: 'changelog' pull-request step does not enable errexit (set -euo pipefail)"
+fi
+if block_matches "$presence_code" 'ci/event-base\.sh.*\|\|'; then
+  report "ci.yml: 'changelog' hides a failed base behind '||'"
+fi
+if block_matches "$presence_code" 'git diff.*\|\|'; then
+  report "ci.yml: 'changelog' hides a failed diff behind '||'"
+fi
+if block_matches "$presence_code" 'set[[:space:]]+\+([A-Za-z]*e|o[[:space:]]+errexit)'; then
+  report "ci.yml: 'changelog' disables errexit (set +e / set +o errexit)"
+fi
+
 # Classification lives in the tested ci/classify-changes.sh, never inline: a
 # producer piped into grep's quiet mode fails open once the list outgrows the
 # pipe buffer (the producer dies of SIGPIPE, pipefail reads 141 as a non-match,

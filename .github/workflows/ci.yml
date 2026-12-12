@@ -136,10 +136,13 @@ jobs:
           PR_AUTHOR: ${{ github.event.pull_request.user.login }}
         run: |
           set -euo pipefail
-          base=$(ci/event-base.sh || true)
+          # Presence is the only gate on these changes (the queue re-checks shape
+          # only), so a failed base or diff must fail the check, not leave an
+          # empty list that passes. A transient failure is retried by re-running.
+          base=$(ci/event-base.sh)
           # `--no-renames` for the same reason as the `changes` step: a detected
           # rename would otherwise hide the source path from the presence rule.
-          git diff --no-renames --name-only "${base:-}" "$GITHUB_SHA" > /tmp/changed.txt 2>/dev/null || true
+          git diff --no-renames --name-only "$base" "$GITHUB_SHA" > /tmp/changed.txt
           args=(--changed /tmp/changed.txt --author "$PR_AUTHOR")
           if [ -n "${PR_NUMBER:-}" ]; then
             args+=(--pr "$PR_NUMBER")

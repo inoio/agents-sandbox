@@ -386,6 +386,158 @@ func TestCIGuards(t *testing.T) {
 		ciGuardsExpect(t, f.root, 1, "does not pass the pull request's author")
 	})
 
+	t.Run("changelog pull-request step hiding a failed base", func(t *testing.T) {
+		t.Parallel()
+		f := newCIGuardsFixture(t)
+		f.replaceInJob(
+			"changelog",
+			"base=$(ci/event-base.sh)\n",
+			"base=$(ci/event-base.sh || true)\n",
+			false,
+		)
+		ciGuardsExpect(t, f.root, 1, "hides a failed base behind '||'")
+	})
+
+	t.Run("changelog pull-request step hiding a failed diff", func(t *testing.T) {
+		t.Parallel()
+		f := newCIGuardsFixture(t)
+		f.replaceInJob(
+			"changelog",
+			`git diff --no-renames --name-only "$base" "$GITHUB_SHA" > /tmp/changed.txt`,
+			`git diff --no-renames --name-only "$base" "$GITHUB_SHA" > /tmp/changed.txt || true`,
+			false,
+		)
+		ciGuardsExpect(t, f.root, 1, "hides a failed diff behind '||'")
+	})
+
+	t.Run("changelog pull-request step hiding a failed base behind '|| :'", func(t *testing.T) {
+		t.Parallel()
+		f := newCIGuardsFixture(t)
+		f.replaceInJob(
+			"changelog",
+			"base=$(ci/event-base.sh)\n",
+			"base=$(ci/event-base.sh || :)\n",
+			false,
+		)
+		ciGuardsExpect(t, f.root, 1, "hides a failed base behind '||'")
+	})
+
+	t.Run("changelog pull-request step hiding a failed diff behind a continuation", func(t *testing.T) {
+		t.Parallel()
+		f := newCIGuardsFixture(t)
+		f.replaceInJob(
+			"changelog",
+			`git diff --no-renames --name-only "$base" "$GITHUB_SHA" > /tmp/changed.txt`,
+			"git diff --no-renames --name-only \"$base\" \"$GITHUB_SHA\" > /tmp/changed.txt \\\n          || true",
+			false,
+		)
+		ciGuardsExpect(t, f.root, 1, "hides a failed diff behind '||'")
+	})
+
+	t.Run("changelog pull-request step hiding a failed base behind a pipe", func(t *testing.T) {
+		t.Parallel()
+		f := newCIGuardsFixture(t)
+		f.replaceInJob(
+			"changelog",
+			"base=$(ci/event-base.sh)\n",
+			"base=$(ci/event-base.sh | cat) || true\n",
+			false,
+		)
+		ciGuardsExpect(t, f.root, 1, "hides a failed base behind '||'")
+	})
+
+	t.Run("changelog pull-request step hiding a failed diff behind a pipe", func(t *testing.T) {
+		t.Parallel()
+		f := newCIGuardsFixture(t)
+		f.replaceInJob(
+			"changelog",
+			`git diff --no-renames --name-only "$base" "$GITHUB_SHA" > /tmp/changed.txt`,
+			`git diff --no-renames --name-only "$base" "$GITHUB_SHA" > /tmp/changed.txt | tee /tmp/x || true`,
+			false,
+		)
+		ciGuardsExpect(t, f.root, 1, "hides a failed diff behind '||'")
+	})
+
+	t.Run("changelog pull-request step dropping errexit", func(t *testing.T) {
+		t.Parallel()
+		f := newCIGuardsFixture(t)
+		f.replaceInJob("changelog", "set -euo pipefail\n", "", false)
+		ciGuardsExpect(t, f.root, 1, "does not enable errexit")
+	})
+
+	t.Run("changelog errexit moved into the shape step", func(t *testing.T) {
+		t.Parallel()
+		f := newCIGuardsFixture(t)
+		f.replaceInJob("changelog", "set -euo pipefail\n", "", false)
+		f.replaceInJob(
+			"changelog",
+			"        run: ci/check-changelog.sh .\n",
+			"        run: |\n          set -euo pipefail\n          ci/check-changelog.sh .\n",
+			false,
+		)
+		ciGuardsExpect(t, f.root, 1, "does not enable errexit")
+	})
+
+	t.Run("changelog pull-request step disabling errexit with a flag group", func(t *testing.T) {
+		t.Parallel()
+		f := newCIGuardsFixture(t)
+		f.replaceInJob(
+			"changelog",
+			"base=$(ci/event-base.sh)\n",
+			"set +Ee\n          base=$(ci/event-base.sh)\n",
+			false,
+		)
+		ciGuardsExpect(t, f.root, 1, "disables errexit")
+	})
+
+	t.Run("changelog pull-request step disabling errexit", func(t *testing.T) {
+		t.Parallel()
+		f := newCIGuardsFixture(t)
+		f.replaceInJob(
+			"changelog",
+			"set -euo pipefail\n",
+			"set +e\n",
+			false,
+		)
+		ciGuardsExpect(t, f.root, 1, "disables errexit")
+	})
+
+	t.Run("changelog pull-request step disabling errexit with set +o", func(t *testing.T) {
+		t.Parallel()
+		f := newCIGuardsFixture(t)
+		f.replaceInJob(
+			"changelog",
+			"base=$(ci/event-base.sh)\n",
+			"set +o errexit\n          base=$(ci/event-base.sh)\n",
+			false,
+		)
+		ciGuardsExpect(t, f.root, 1, "disables errexit")
+	})
+
+	t.Run("changelog comment mentioning '|| true' does not trip the guard", func(t *testing.T) {
+		t.Parallel()
+		f := newCIGuardsFixture(t)
+		f.replaceInJob(
+			"changelog",
+			"base=$(ci/event-base.sh)\n",
+			"# Never wrap this in `git diff ... || true`: presence is the gate.\n          base=$(ci/event-base.sh)\n",
+			false,
+		)
+		ciGuardsExpect(t, f.root, 0, "")
+	})
+
+	t.Run("changelog trailing comment mentioning '|| true' does not trip the guard", func(t *testing.T) {
+		t.Parallel()
+		f := newCIGuardsFixture(t)
+		f.replaceInJob(
+			"changelog",
+			`git diff --no-renames --name-only "$base" "$GITHUB_SHA" > /tmp/changed.txt`,
+			`git diff --no-renames --name-only "$base" "$GITHUB_SHA" > /tmp/changed.txt  # never || true`,
+			false,
+		)
+		ciGuardsExpect(t, f.root, 0, "")
+	})
+
 	t.Run("changelog not gated to a pull request", func(t *testing.T) {
 		t.Parallel()
 		f := newCIGuardsFixture(t)
@@ -1082,8 +1234,8 @@ jobs:
           PR_AUTHOR: ${{ github.event.pull_request.user.login }}
         run: |
           set -euo pipefail
-          base=$(ci/event-base.sh || true)
-          git diff --no-renames --name-only "${base:-}" "$GITHUB_SHA" > /tmp/changed.txt 2>/dev/null || true
+          base=$(ci/event-base.sh)
+          git diff --no-renames --name-only "$base" "$GITHUB_SHA" > /tmp/changed.txt
           args=(--changed /tmp/changed.txt --author "$PR_AUTHOR")
           if [ -n "${PR_NUMBER:-}" ]; then
             args+=(--pr "$PR_NUMBER")
