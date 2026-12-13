@@ -76,35 +76,48 @@ block_matches_fixed() {
 
 # A producer piped into an early-exit reader is a flake, not an error: the
 # reader stops at its last match, the producer loses the write race and dies of
-# SIGPIPE, and `pipefail` turns a real result into exit 141. `head`, `grep -q`
-# and `grep -m` all stop early.
+# SIGPIPE, and `pipefail` turns a real result into exit 141.
 #
-# This is a lexical scan of the tracked shell scripts, not a shell parser. It
-# skips whole-line comments and any line marked `# pipe-guard: ok: <reason>`,
-# and it makes no claim about quoting: a pipeline wrapped across lines, or one
-# assembled from a variable, can slip past. A false positive is answered with
-# the marker, never with a cleverer scanner.
-early_exit_reader_pipe='(^|[^|])\|[[:space:]]*(head|grep[[:space:]]+(--(quiet|max-count)|-[[:alpha:]]*[qm][[:alnum:]]*))([^[:alnum:]_]|$)'
+# This is a lexical scan of the tracked shell scripts, not a shell parser. Within
+# one pipeline segment — the text after a `|` up to the next one — it reports a
+# `head` word or a `grep` with a `q` or `m` short flag, wherever the flag or a
+# command prefix (`LC_ALL=C grep -q`) sits. It errs wide on purpose: a false
+# positive (`| sed s/head/x/`) costs one marked line, while a narrow pattern
+# costs a review round per missed form. Whole-line comments and any line marked
+# `# pipe-guard: ok: <reason>` are skipped, and quoting is not modelled: a
+# segment assembled from a variable, or one whose reader name never appears in
+# the text, can slip past.
+early_exit_reader_pipe='(^|[^|])\|[^|]*(\bhead\b|grep[^|]*[[:space:]]-[[:alpha:]]*[qm])'
 
 refuse_early_exit_reader_pipes() {
-  local root tracked file record line text
+  local root list file record line text
   if ! root="$(git -C "$ROOT" rev-parse --show-toplevel 2>/dev/null)"; then
     report "cannot list the tracked shell scripts under $ROOT (is it a git checkout?)"
     return
   fi
-  if ! tracked="$(git -C "$root" ls-files '*.sh')"; then
+  # A file, not a variable: a path list is NUL-delimited, and a shell variable
+  # cannot hold a NUL. Without -z git C-quotes a non-ASCII path
+  # (`"caf\303\251.sh"`), which the read below cannot open.
+  list="$(mktemp "${TMPDIR:-/tmp}/ci-guards-scripts.XXXXXX")"
+  if ! git -C "$root" ls-files -z --full-name '*.sh' >"$list"; then
+    rm -f "$list"
     report "cannot list the tracked shell scripts under $root"
     return
   fi
-  while IFS= read -r file; do
+  while IFS= read -r -d '' file; do
     [[ -n "$file" ]] || continue
+    if ! record="$(awk '/^[[:space:]]*#/ { next } /pipe-guard: ok/ { next } { printf "%d:%s\n", FNR, $0 }' "$root/$file" 2>&1)"; then
+      report "cannot read $file: $record"
+      continue
+    fi
     while IFS= read -r record; do
       line="${record%%:*}"
       text="${record#*:}"
       [[ "$text" =~ $early_exit_reader_pipe ]] || continue
       report "$file:$line pipes a producer into an early-exit reader (SIGPIPE under pipefail fails the run)"
-    done <<<"$(awk '/^[[:space:]]*#/ { next } /pipe-guard: ok/ { next } { printf "%d:%s\n", FNR, $0 }' "$root/$file")"
-  done <<<"$tracked"
+    done <<<"$record"
+  done <"$list"
+  rm -f "$list"
 }
 
 # The canonical non-code path set, in the `paths-ignore` glob form. Every site
@@ -192,7 +205,11 @@ globs_from_changes_regex() {
   # hazard surfaces on some builds only. `awk` reads every record itself, so
   # nothing is left writing into a closed pipe.
   line="$(awk -F 'grep -vqE' 'NF > 1 { print; exit }' "$CLASSIFY_SH")"
-  regex="$(printf '%s\n' "$line" | sed -E "s/.*grep -vqE '([^']*)'.*/\1/")"
+  # Parameter expansion, not a `sed` pipeline: the segment would name a quiet
+  # grep in its argument, and a reader named in an argument is exactly the false
+  # positive the pipe scan errs towards.
+  regex="${line##*grep -vqE \'}"
+  regex="${regex%%\'*}"
   while IFS= read -r alt; do
     if [[ "$alt" =~ ^\^\((.+)\)$ ]]; then
       body="${BASH_REMATCH[1]}"

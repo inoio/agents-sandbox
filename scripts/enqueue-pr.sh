@@ -435,9 +435,24 @@ retarget_onto_default() {
 # checks passed on. It stops at the first member that fails, conflicts, or
 # requests changes, so a broken member never reaches the landing request.
 watch_native_members() {
-  local member
+  local member refs base head_branch previous_head_ref=""
   for member in "$@"; do
     pr="$member"
+    # Contiguity, the same check `--stack` makes: the landing request goes
+    # through the top PR and lands the whole stack, so a member missing from the
+    # list would land without its watch. A member's base is the previous member's
+    # head; anything else means the list skips one.
+    if ! refs="$(gh pr view "$pr" --json baseRefName,headRefName -q '.baseRefName + " " + .headRefName')"; then
+      printf 'enqueue-pr: PR #%s: could not read its branches\n' "$pr" >&2
+      return 1
+    fi
+    IFS=' ' read -r base head_branch <<<"$refs"
+    if [[ -n "$previous_head_ref" && "$base" != "$previous_head_ref" ]]; then
+      printf 'enqueue-pr: PR #%s is based on %s, not on PR #%s; list every member of the stack\n' \
+        "$pr" "$base" "${previous_head_ref}" >&2
+      return 1
+    fi
+    previous_head_ref="$head_branch"
     printf 'enqueue-pr: PR #%s: resolving\n' "$pr"
     if ! load_pr; then
       # A merged member is the goal state: a re-run after a partial landing, or
@@ -493,6 +508,19 @@ land_native_stack() {
   local status member
   watch_native_members "${members[@]}" || return 1
   verify_native_members "${members[@]}" || return 1
+
+  local member pending=0
+  for member in "${members[@]}"; do
+    if [[ -n "${native_head[$member]:-}" ]]; then pending=$((pending + 1)); fi
+  done
+  if ((pending == 0)); then
+    printf 'enqueue-pr: stack landed: %s\n' "${members[*]}"
+    return 0
+  fi
+  if [[ -z "${native_head[$top]:-}" ]]; then
+    printf 'enqueue-pr: PR #%s is already merged, but the stack still has members to land; land them from the new top\n' "$top" >&2
+    return 1
+  fi
 
   printf 'enqueue-pr: stack landing through PR #%s\n' "$top"
   if ! status="$(gh api -X PUT "repos/{owner}/{repo}/pulls/$top/merge-async" \

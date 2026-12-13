@@ -973,6 +973,48 @@ func TestCIGuards(t *testing.T) {
 		assertContains(t, "stderr", result.Stderr, "scripts/sample.sh:3 pipes a producer")
 	})
 
+	t.Run("a quiet grep with a split flag or a prefix is reported", func(t *testing.T) {
+		t.Parallel()
+		f := newCIGuardsFixture(t)
+		f.write("scripts/sample.sh", "#!/usr/bin/env bash\n"+
+			"git diff | grep -E -q foo\n"+
+			"git diff | LC_ALL=C grep -vqE foo\n"+
+			"git diff | command grep -q foo\n")
+		f.stageGit()
+		result := runCIGuards(t, f.root)
+		assertStatus(t, result, 1)
+		for _, line := range []string{"sample.sh:2 ", "sample.sh:3 ", "sample.sh:4 "} {
+			assertContains(t, "stderr", result.Stderr, line)
+		}
+	})
+
+	t.Run("a word containing head is not a reader", func(t *testing.T) {
+		t.Parallel()
+		f := newCIGuardsFixture(t)
+		f.write("scripts/sample.sh", "#!/usr/bin/env bash\nls | headless -1\ngit diff | grep -c foo\n")
+		f.stageGit()
+		ciGuardsExpect(t, f.root, 0, "")
+	})
+
+	t.Run("a non-ASCII filename is read, not skipped", func(t *testing.T) {
+		t.Parallel()
+		f := newCIGuardsFixture(t)
+		f.write("scripts/café.sh", "#!/usr/bin/env bash\nls | head -1\n")
+		f.stageGit()
+		ciGuardsExpect(t, f.root, 1, "scripts/café.sh:2 pipes a producer")
+	})
+
+	t.Run("a tracked script missing from the worktree is reported", func(t *testing.T) {
+		t.Parallel()
+		f := newCIGuardsFixture(t)
+		f.write("scripts/gone.sh", "#!/usr/bin/env bash\ntrue\n")
+		f.stageGit()
+		if err := os.Remove(f.path("scripts/gone.sh")); err != nil {
+			t.Fatalf("remove fixture script: %v", err)
+		}
+		ciGuardsExpect(t, f.root, 1, "cannot read scripts/gone.sh")
+	})
+
 	t.Run("a read from a tracked file is not a pipeline", func(t *testing.T) {
 		t.Parallel()
 		f := newCIGuardsFixture(t)
@@ -1129,7 +1171,8 @@ func newCIGuardsFixture(t *testing.T) *ciGuardsFixture {
 // after this call stays untracked.
 func (f *ciGuardsFixture) stageGit() {
 	f.t.Helper()
-	gitInit(f.t, f.root)
+	// An explicit empty template keeps a host GIT_TEMPLATE_DIR out of the fixture.
+	gitRun(f.t, f.root, "init", "-q", "--template=")
 	gitRun(f.t, f.root, "add", "-A")
 }
 

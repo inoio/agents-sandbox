@@ -173,6 +173,48 @@ func TestEnqueuePr(t *testing.T) {
 		assertContains(t, "stderr", result.Stderr, "dropped from the merge queue")
 	})
 
+	t.Run("native stack refuses a member list with a gap", func(t *testing.T) {
+		t.Parallel()
+		h := newEnqueuePrHarness(t)
+
+		result := h.runNative(map[string]string{
+			"41": `{"state":"OPEN","id":"PR_41","baseRefName":"main","headRefName":"feat-a","headRefOid":"a41"}`,
+			"43": `{"state":"OPEN","id":"PR_43","baseRefName":"feat-b","headRefName":"feat-c","headRefOid":"c43"}`,
+		}, map[string]string{"GH_NATIVE_STACK_MERGE": "1"}, "41", "43")
+
+		assertStatus(t, result, 1)
+		assertContains(t, "stderr", result.Stderr, "list every member of the stack")
+		assertNotContains(t, "argv", h.argv(), "merge-async")
+	})
+
+	t.Run("native stack reports an already-landed stack as landed", func(t *testing.T) {
+		t.Parallel()
+		h := newEnqueuePrHarness(t)
+
+		result := h.runNative(map[string]string{
+			"41": `{"state":"MERGED","id":"PR_41","baseRefName":"main","headRefName":"feat-a","headRefOid":"a41"}`,
+			"42": `{"state":"MERGED","id":"PR_42","baseRefName":"feat-a","headRefName":"feat-b","headRefOid":"b42"}`,
+		}, map[string]string{"GH_NATIVE_STACK_MERGE": "1"}, "41", "42")
+
+		assertStatus(t, result, 0)
+		assertContains(t, "stdout", result.Stdout, "stack landed: 41 42")
+		assertNotContains(t, "argv", h.argv(), "merge-async")
+	})
+
+	t.Run("native stack refuses a merged top with members left", func(t *testing.T) {
+		t.Parallel()
+		h := newEnqueuePrHarness(t)
+
+		result := h.runNative(map[string]string{
+			"41": `{"state":"OPEN","id":"PR_41","baseRefName":"main","headRefName":"feat-a","headRefOid":"a41"}`,
+			"42": `{"state":"MERGED","id":"PR_42","baseRefName":"feat-a","headRefName":"feat-b","headRefOid":"b42"}`,
+		}, map[string]string{"GH_NATIVE_STACK_MERGE": "1"}, "41", "42")
+
+		assertStatus(t, result, 1)
+		assertContains(t, "stderr", result.Stderr, "is already merged")
+		assertNotContains(t, "argv", h.argv(), "merge-async")
+	})
+
 	t.Run("native stack skips an already-merged member", func(t *testing.T) {
 		t.Parallel()
 		h := newEnqueuePrHarness(t)
