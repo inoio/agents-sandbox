@@ -18,8 +18,8 @@
 #
 # The `checks`/`advisory_checks` split is the repo's KNOWN gate list, used to
 # label rows. It is not the ruleset's authoritative required set: the snapshot
-# does not query the ruleset. `scripts/enqueue-pr.sh` is the preflight that
-# reads GitHub's own required checks (`gh pr checks --required`).
+# does not query the ruleset. `scripts/enqueue-pr.sh` performs that read
+# internally with `gh pr checks <PR> --required`.
 #
 # Resolve mode reads the thread's pull request and repository first and refuses
 # a thread that belongs to another pull request, then posts the reply and
