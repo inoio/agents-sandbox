@@ -29,7 +29,8 @@ substance — they comment, they do not approve — but become required in fact.
 - **Trivial:** `ci/classify-changes.sh` prints `code=false` for the PR's changed-file list. That
   keeps one definition of "not code", already mirrored in four places and kept in sync by
   `ci/check-ci-guards.sh`. No fifth copy.
-- **Accepted source:** CodeRabbit, Greptile, a delegated review, or a human review (§Records).
+- **Accepted source:** CodeRabbit, Greptile, a delegated review, or a human review by a non-bot
+  account (§Records).
 - **Review at content:** the record's commit and the current head have the same pull-request diff
   (§Freshness).
 - **Hosted source:** CodeRabbit, Greptile, or a human reviewer. A delegated review is not hosted.
@@ -65,10 +66,16 @@ PR waits and is reported as blocked rather than merging on a delegated review al
 - **Delegated** — post the reviewer subagent's report as `gh pr review --comment` with
   `<!-- review-record source=delegated sha=<sha> -->`, immediately after the round, with the head
   unchanged.
-- **Human** — a review by an account other than the repository owner counts as it stands, and
-  satisfies the hosted requirement: a person read the change. A review by the owner account without a
-  `review-record` marker does not count; that account posts the loop's threaded replies, and counting
-  them would let the loop review its own work.
+- **Human** — a review by a non-bot account other than the repository owner counts as it stands, and
+  satisfies the hosted requirement: a person read the change. A bot account other than CodeRabbit and
+  Greptile (`user.type == Bot`, or a `[bot]` login) is not a human review. A review by the owner account
+  without a `review-record` marker does not count; that account posts the loop's threaded replies, and
+  counting them would let the loop review its own work.
+
+A marker counts only as a complete HTML comment at the start of the body, with `source` either
+`greptile` or `delegated` and a `sha` equal to the review's own `commit_id`. A reply that quotes the
+marker is not a record, and neither is an adoption posted after the head moved: that `sha` check is how
+the "never adopt a stale report" rule is enforced in code, not just in the procedure.
 
 An adoption or record is never posted for any commit but the current head. GitHub sets the review's
 `commit_id` itself; the marker's `sha` is the cross-check that catches a head that moved between the

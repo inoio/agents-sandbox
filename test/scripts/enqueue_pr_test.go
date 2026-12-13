@@ -573,12 +573,14 @@ func TestEnqueuePr(t *testing.T) {
 			nil,
 			map[string]string{
 				"ENQUEUE_PR_FAKE_GATE_OUTPUT": "review-gate: PR #42: pass (review at head from coderabbit)",
+				"ENQUEUE_PR_FAKE_GATE_ARGV":   filepath.Join(h.workDir, "gate_argv"),
 			},
 			"42",
 		)
 
 		assertStatus(t, result, 0)
 		assertContains(t, "argv", h.argv(), "merge-async")
+		assertContains(t, "gate argv", readText(t, filepath.Join(h.workDir, "gate_argv")), "42")
 	})
 
 	t.Run("the review gate runs after the review-decision preflight", func(t *testing.T) {
@@ -620,6 +622,67 @@ func TestEnqueuePr(t *testing.T) {
 		assertStatus(t, result, 1)
 		assertContains(t, "stderr", result.Stderr, "review-read-failed")
 		assertContains(t, "stderr", result.Stderr, "could not read the PR's reviews")
+		assertNotContains(t, "argv", h.argv(), "merge-async")
+	})
+
+	t.Run("a review that disappears during the check watch refuses the enqueue", func(t *testing.T) {
+		t.Parallel()
+		h := newEnqueuePrHarness(t)
+
+		// The early read passes, so the watch runs; the post-watch read must see
+		// the gate fail and refuse before the request.
+		result := h.run(
+			`{"state":"OPEN","id":"PR_29","headRefOid":"same-head"}`,
+			nil,
+			map[string]string{
+				"ENQUEUE_PR_FAKE_GATE_FAIL_AFTER": "1",
+				"ENQUEUE_PR_FAKE_GATE_COUNT":      filepath.Join(h.workDir, "gate_calls"),
+			},
+			"42",
+		)
+
+		assertStatus(t, result, 1)
+		assertContains(t, "stderr", result.Stderr, "review-gate: PR #42: fail (no-review)")
+		assertContains(t, "argv", h.argv(), "pr checks 42 --required --watch")
+		assertNotContains(t, "argv", h.argv(), "merge-async")
+	})
+
+	t.Run("a native stack member without a review refuses the landing", func(t *testing.T) {
+		t.Parallel()
+		h := newEnqueuePrHarness(t)
+
+		result := h.runNative(map[string]string{
+			"41": nativeView(41, "feat-a", "a41"),
+			"42": nativeView(42, "feat-b", "b42"),
+		}, nativeStack(
+			nativeMember(41, "open", ""),
+			nativeMember(42, "open", ""),
+		), map[string]string{"ENQUEUE_PR_FAKE_GATE_EXIT": "1"}, "41")
+
+		assertStatus(t, result, 1)
+		assertContains(t, "stderr", result.Stderr, "review-gate: PR #42: fail (no-review)")
+		assertNotContains(t, "argv", h.argv(), "merge-async")
+	})
+
+	t.Run("a native stack member whose review disappears before the landing refuses", func(t *testing.T) {
+		t.Parallel()
+		h := newEnqueuePrHarness(t)
+
+		// Both members pass at watch time (two gate calls); the verify pass
+		// re-reads the first member and must refuse before the landing request.
+		result := h.runNative(map[string]string{
+			"41": nativeView(41, "feat-a", "a41"),
+			"42": nativeView(42, "feat-b", "b42"),
+		}, nativeStack(
+			nativeMember(41, "open", ""),
+			nativeMember(42, "open", ""),
+		), map[string]string{
+			"ENQUEUE_PR_FAKE_GATE_FAIL_AFTER": "2",
+			"ENQUEUE_PR_FAKE_GATE_COUNT":      filepath.Join(h.workDir, "gate_calls"),
+		}, "41")
+
+		assertStatus(t, result, 1)
+		assertContains(t, "stderr", result.Stderr, "review-gate: PR #42: fail (no-review)")
 		assertNotContains(t, "argv", h.argv(), "merge-async")
 	})
 
@@ -1484,10 +1547,27 @@ func enqueuePrWriteCount(path string, value int) error {
 // only reacts to its exit status and lines, and the gate's own verdicts are
 // tested in pr_review_gate_test.go. The harness sets ENQUEUE_PR_REVIEW_GATE to
 // this fake's path; a case varies the verdict through the two knobs below.
-func fakeReviewGateHandler(_ []string) (string, string, int) {
+func fakeReviewGateHandler(args []string) (string, string, int) {
+	if argvPath := envOption("ENQUEUE_PR_FAKE_GATE_ARGV"); argvPath != "" {
+		if err := appendLine(argvPath, strings.Join(args, " ")); err != nil {
+			return "", "fake gate: record argv: " + err.Error() + "\n", 1
+		}
+	}
+	calls := 0
+	if path := envOption("ENQUEUE_PR_FAKE_GATE_COUNT"); path != "" {
+		calls = enqueuePrReadCount(path)
+		_ = enqueuePrWriteCount(path, calls+1)
+	}
+	status := enqueuePrEnvInt("ENQUEUE_PR_FAKE_GATE_EXIT")
+	if after := enqueuePrEnvInt("ENQUEUE_PR_FAKE_GATE_FAIL_AFTER"); after > 0 && calls >= after {
+		status = 1
+	}
 	stdout := envOption("ENQUEUE_PR_FAKE_GATE_OUTPUT")
+	if status != 0 && stdout == "" {
+		stdout = "review-gate: PR #42: fail (no-review)"
+	}
 	if stdout != "" {
 		stdout += "\n"
 	}
-	return stdout, "", enqueuePrEnvInt("ENQUEUE_PR_FAKE_GATE_EXIT")
+	return stdout, "", status
 }

@@ -18,13 +18,14 @@
 #   1. it is trivial - ci/classify-changes.sh reports code=false for its changed
 #      files, so the change cannot alter behaviour - or
 #   2. it carries a review of its current content from an accepted source:
-#      CodeRabbit, Greptile, a review whose body carries a `review-record`
-#      marker, or a review by an account other than the repository owner;
+#      CodeRabbit, Greptile, a review whose body starts with a `review-record`
+#      marker naming a commit the review is attached to, or a review by a
+#      non-bot account other than the repository owner;
 #   3. it is trivial, or every review thread on it is resolved; and
 #   4. it is trivial, or its diff touches no high-risk path, or one of its
-#      reviews is hosted (CodeRabbit, Greptile, or a human). A delegated review
-#      counts for an ordinary change but not for a secrets, network, trust-gate,
-#      mount, image-build, or state-locking one.
+#      covering reviews is hosted (CodeRabbit, Greptile, or a human). A
+#      delegated review counts for an ordinary change but not for a secrets,
+#      network, trust-gate, mount, image-build, or state-locking one.
 #
 # "Current content" is the pull request's own diff, so a base-only merge and a
 # content-preserving rebase keep a review valid while any commit that changes
@@ -32,12 +33,15 @@
 #
 # The owner-account exclusion keeps the feedback loop from reviewing its own
 # work: that account posts the threaded replies, so its unmarked COMMENTED
-# reviews are not records.
+# reviews are not records. A marker counts only as a complete HTML comment at
+# the start of the body, with `source` greptile or delegated and a `sha` equal
+# to the review's own commit: a reply that quotes the marker cannot become a
+# record, and neither can an adoption posted after the head moved.
 #
-# This is the preflight scripts/enqueue-pr.sh calls. It is read-only - it reads
-# GitHub and the local object database and never posts, labels, pushes, or
-# enqueues - and it is not a queue guarantee: a state change after the read is
-# not covered.
+# This is the preflight scripts/enqueue-pr.sh calls. It writes nothing to GitHub
+# and does not change the working tree; it may fetch the reviewed commit into
+# the local object database. It is not a queue guarantee: a state change after
+# the read is not covered.
 
 set -euo pipefail
 
@@ -68,10 +72,11 @@ first_line() {
 }
 
 # review_at_content reports whether the review of commit still covers the head:
-# 0 equal, 1 the content changed, 2 the commit cannot be resolved. The compared
-# value is the pull request's own diff - the change from the commit's merge base
-# with the base branch - so a base-only merge and a content-preserving rebase
-# keep a review valid while any commit that changes the PR's content drops it.
+# 0 equal, 1 the content changed, 2 the reviewed commit cannot be resolved, 3 the
+# head or a merge base cannot be resolved. The compared value is the pull
+# request's own diff - the change from the commit's merge base with the base
+# branch - so a base-only merge and a content-preserving rebase keep a review
+# valid while any commit that changes the PR's content drops it.
 review_at_content() {
   local commit="$1" merged reviewed head_content
   if ! git cat-file -e "$commit^{commit}" 2>/dev/null; then
@@ -84,9 +89,17 @@ review_at_content() {
       return 2
     fi
   fi
-  merged="$(git merge-base "$base_ref" "$commit" 2>/dev/null)" || return 1
+  if ! git cat-file -e "$head^{commit}" 2>/dev/null; then
+    printf "the PR's head %s is not in the local object database\n" "$head" >"$tmp/compare.err"
+    return 3
+  fi
+  if ! merged="$(git merge-base "$base_ref" "$commit" 2>"$tmp/compare.err")"; then
+    return 3
+  fi
   reviewed="$(git diff --binary "$merged" "$commit" | sha256sum | cut -d' ' -f1)"
-  merged="$(git merge-base "$base_ref" "$head" 2>/dev/null)" || return 1
+  if ! merged="$(git merge-base "$base_ref" "$head" 2>"$tmp/compare.err")"; then
+    return 3
+  fi
   head_content="$(git diff --binary "$merged" "$head" | sha256sum | cut -d' ' -f1)"
   if [[ "$reviewed" == "$head_content" ]]; then
     return 0
@@ -122,10 +135,15 @@ fi
 tmp="$(mktemp -d)"
 trap 'rm -rf "$tmp"' EXIT
 
-# The changed-file list decides the trivial exemption, through the same
-# classifier the CI gate and the changelog rule use: a fifth definition of "not
-# code" is one that drifts.
-if ! gh pr diff "$pr" --name-only >"$tmp/changed" 2>"$tmp/changed.err"; then
+# The changed-file list decides the trivial exemption and the high-risk clause,
+# through the same classifier the CI gate and the changelog rule use: a fifth
+# definition of "not code" is one that drifts. Both sides of a rename are read:
+# GitHub's file list reports only the destination in `filename`, so a
+# code-to-markdown rename would read as documentation and a rename out of a
+# high-risk directory as an ordinary change.
+if ! gh api "repos/{owner}/{repo}/pulls/$pr/files" --paginate --slurp \
+  --jq '[.[][]] | .[] | .filename, (.previous_filename // empty)' \
+  >"$tmp/changed" 2>"$tmp/changed.err"; then
   fail review-read-failed "could not read the PR's changed files: $(first_line "$tmp/changed.err")"
 fi
 if ! classification="$("$repo_root/ci/classify-changes.sh" "$tmp/changed" 2>"$tmp/classify.err")"; then
@@ -172,14 +190,22 @@ if ! jq '[.[][]]' "$tmp/pages" >"$tmp/reviews.json" 2>"$tmp/reviews.err"; then
   fail review-read-failed "could not read the PR's reviews: $(first_line "$tmp/reviews.err")"
 fi
 if ! jq -r --arg owner "$owner" '
-  def source:
+  def marker:
     (.body // "") as $body
-    | if ($body | test("review-record[^>]*source=")) then
-        ($body | capture("review-record[^>]*source=(?<name>[a-z]+)").name)
-      elif .user.login == "coderabbitai[bot]" then "coderabbit"
-      elif .user.login == "greptile-apps[bot]" then "greptile"
-      elif (.user.login // "") != "" and (.user.login // "") != $owner then "human"
-      else "none" end;
+    | if ($body | test("^\\s*<!--\\s*review-record\\s+source=(greptile|delegated)\\s+sha=[0-9a-f]{7,40}\\s*-->")) then
+        ($body | capture("^\\s*<!--\\s*review-record\\s+source=(?<source>greptile|delegated)\\s+sha=(?<sha>[0-9a-f]{7,40})\\s*-->"))
+      else null end;
+  def record:
+    marker as $m
+    | if ($m != null and $m.sha == (.commit_id // "")) then $m.source else null end;
+  def is_bot:
+    ((.user.type // "") == "Bot") or ((.user.login // "") | endswith("[bot]"));
+  def source:
+    if (record) != null then record
+    elif .user.login == "coderabbitai[bot]" then "coderabbit"
+    elif .user.login == "greptile-apps[bot]" then "greptile"
+    elif (.user.login // "") != "" and (.user.login // "") != $owner and (is_bot | not) then "human"
+    else "none" end;
   .[] | [source, (.commit_id // "")] | @tsv
 ' "$tmp/reviews.json" >"$tmp/sources" 2>"$tmp/sources.err"; then
   fail review-read-failed "could not classify the PR's reviews: $(first_line "$tmp/sources.err")"
@@ -201,9 +227,16 @@ while IFS=$'\t' read -r source sha; do
     fi
   else
     status=$?
-    if [[ "$status" == 2 && -z "$unresolvable" ]]; then
-      unresolvable="$sha"
-    fi
+    case "$status" in
+      2)
+        if [[ -z "$unresolvable" ]]; then
+          unresolvable="$sha"
+        fi
+        ;;
+      3)
+        fail review-read-failed "could not compare the review at $sha with the head $head: $(first_line "$tmp/compare.err")"
+        ;;
+    esac
   fi
 done <"$tmp/sources"
 
@@ -227,11 +260,12 @@ snapshot_path="$(sed -n 's/^snapshot: //p' <<<"$review_state" | tail -n 1)"
 if [[ -z "$snapshot_path" ]]; then
   fail review-read-failed "pr-review-state.sh printed no snapshot path: $(first_line "$tmp/state.err")"
 fi
+snapshot_dir="$(dirname "$snapshot_path")"
 if ! unresolved_threads="$(jq -r '.pulls[0].unresolved_thread_count // empty' "$snapshot_path" 2>"$tmp/threads.err")"; then
-  rm -f "$snapshot_path"
+  rm -rf "$snapshot_dir"
   fail review-read-failed "could not read the PR's unresolved threads: $(first_line "$tmp/threads.err")"
 fi
-rm -f "$snapshot_path"
+rm -rf "$snapshot_dir"
 if [[ -z "$unresolved_threads" ]]; then
   fail review-read-failed "the review snapshot carries no unresolved thread count"
 fi
@@ -247,7 +281,14 @@ if [[ -z "$hosted_source" ]] && requires_hosted_review "$tmp/changed"; then
   fail hosted-review-required "this change touches a high-risk path and only a delegated review covers it; request a CodeRabbit, Greptile, or human review"
 fi
 
-if [[ "$counting_commit" == "$head" ]]; then
-  pass "review at head from $counting_source"
+# Name the source that carries the assurance when one does; a hosted review
+# beside a delegated one is what lets a high-risk change land.
+reporting_source="$counting_source"
+if [[ -n "$hosted_source" ]]; then
+  reporting_source="$hosted_source"
 fi
-pass "review at content from $counting_source"
+
+if [[ "$counting_commit" == "$head" ]]; then
+  pass "review at head from $reporting_source"
+fi
+pass "review at content from $reporting_source"

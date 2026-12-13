@@ -142,7 +142,7 @@ func TestReviewGate(t *testing.T) {
 		assertReviewGatePass(t, result, "review at content from coderabbit")
 	})
 
-	t.Run("a stacked base resolves locally, not from origin", func(t *testing.T) {
+	t.Run("a stacked base resolves locally and a pure retarget keeps the review", func(t *testing.T) {
 		t.Parallel()
 		h := newReviewGateHarness(t)
 		h.repo.SetBranch("lower", h.base)
@@ -152,16 +152,20 @@ func TestReviewGate(t *testing.T) {
 		h.repo.SetBranch("work", lower)
 		h.repo.Checkout("work")
 		h.repo.Write("internal/thing.go", "package thing\n")
-		h.head = h.repo.Commit("head")
+		reviewed := h.repo.Commit("head")
+
+		// The lower PR gains a commit and is merged into this one: the base
+		// moves, this PR's own diff does not.
 		h.baseBranch = "lower"
+		h.head = h.mergeAdvancedBranchIntoWork("lower", "lower-moved.txt", reviewed)
 		h.writeView()
 		h.writeFiles("internal/thing.go")
-		h.writeReviews(newGateReview("coderabbitai[bot]", h.head.String(), ""))
+		h.writeReviews(newGateReview("coderabbitai[bot]", reviewed.String(), ""))
 
 		result := h.run("42")
 
 		assertStatus(t, result, 0)
-		assertReviewGatePass(t, result, "review at head from coderabbit")
+		assertReviewGatePass(t, result, "review at content from coderabbit")
 	})
 
 	t.Run("a reviewed commit that cannot be resolved fails closed", func(t *testing.T) {
@@ -282,7 +286,7 @@ func TestReviewGate(t *testing.T) {
 		result := h.run("42")
 
 		assertStatus(t, result, 0)
-		assertReviewGatePass(t, result, "review at head from delegated")
+		assertReviewGatePass(t, result, "review at head from coderabbit")
 	})
 
 	t.Run("a deleted high-risk path still requires a hosted review", func(t *testing.T) {
@@ -296,6 +300,96 @@ func TestReviewGate(t *testing.T) {
 
 		assertReviewGateFail(t, result, "hosted-review-required", "CodeRabbit")
 	})
+
+	t.Run("a code file renamed to markdown is not trivial", func(t *testing.T) {
+		t.Parallel()
+		h := newReviewGateHarness(t)
+		h.writeView()
+		h.writeRename("internal/thing.go", "notes.md")
+		h.writeReviews()
+
+		result := h.run("42")
+
+		assertReviewGateFail(t, result, "no-review", "request a review")
+	})
+
+	t.Run("a rename out of a high-risk path still requires a hosted review", func(t *testing.T) {
+		t.Parallel()
+		h := newReviewGateHarness(t)
+		h.writeView()
+		h.writeRename("internal/sandbox/network/proxy.go", "internal/movedproxy.go")
+		h.writeReviews(delegatedReview(h.head.String()))
+
+		result := h.run("42")
+
+		assertReviewGateFail(t, result, "hosted-review-required", "CodeRabbit")
+	})
+
+	t.Run("an owner reply that quotes the marker is not a record", func(t *testing.T) {
+		t.Parallel()
+		h := newReviewGateHarness(t)
+		h.writeView()
+		h.writeFiles("internal/thing.go")
+		h.writeReviews(newGateReview("inoio", h.head.String(),
+			"Resolved in abc123. The record looks like <!-- review-record source=greptile sha="+
+				h.head.String()+" --> ."))
+
+		result := h.run("42")
+
+		assertReviewGateFail(t, result, "no-review", "request a review")
+	})
+
+	t.Run("a placeholder marker does not hide a reviewer's own source", func(t *testing.T) {
+		t.Parallel()
+		h := newReviewGateHarness(t)
+		h.writeView()
+		h.writeFiles("internal/thing.go")
+		h.writeReviews(newGateReview("coderabbitai[bot]", h.head.String(),
+			"The record convention is `review-record source=<name> sha=<sha>`."))
+
+		result := h.run("42")
+
+		assertStatus(t, result, 0)
+		assertReviewGatePass(t, result, "review at head from coderabbit")
+	})
+
+	t.Run("a marker whose sha is not the review's commit is not a record", func(t *testing.T) {
+		t.Parallel()
+		h := newReviewGateHarness(t)
+		h.writeView()
+		h.writeFiles("internal/thing.go")
+		h.writeReviews(newGateReview("inoio", h.head.String(),
+			"<!-- review-record source=greptile sha="+h.base.String()+" -->\n\nAdopted a stale report."))
+
+		result := h.run("42")
+
+		assertReviewGateFail(t, result, "no-review", "request a review")
+	})
+
+	t.Run("a review by an unrelated bot does not count", func(t *testing.T) {
+		t.Parallel()
+		h := newReviewGateHarness(t)
+		h.writeView()
+		h.writeFiles("internal/thing.go")
+		h.writeReviews(newGateReview("dependabot[bot]", h.head.String(), "Bumps lodash."))
+
+		result := h.run("42")
+
+		assertReviewGateFail(t, result, "no-review", "request a review")
+	})
+
+	t.Run("a head missing from the checkout is a read failure", func(t *testing.T) {
+		t.Parallel()
+		h := newReviewGateHarness(t)
+		h.viewHead = strings.Repeat("2", 40)
+		h.writeView()
+		h.writeFiles("internal/thing.go")
+		h.writeReviews(newGateReview("coderabbitai[bot]", h.head.String(), ""))
+
+		result := h.run("42")
+
+		assertReviewGateFail(t, result, "review-read-failed", "head")
+	})
 }
 
 // reviewGateHarness drives the gate against a real git fixture and a fake gh.
@@ -307,6 +401,7 @@ type reviewGateHarness struct {
 	base       plumbing.Hash
 	head       plumbing.Hash
 	baseBranch string
+	viewHead   string
 	binDir     string
 	dataDir    string
 	argvPath   string
@@ -372,16 +467,27 @@ func (h *reviewGateHarness) advance(content string) {
 // work: the PR's own diff is unchanged, so the review still covers the content.
 func (h *reviewGateHarness) mergeMainIntoWork() {
 	h.t.Helper()
-	reviewed := h.head
-	h.repo.Checkout("main")
-	h.repo.Write("other.txt", "main moved\n")
-	mainHead := h.repo.Commit("main moves")
-	h.repo.SetBranch("union", mainHead)
+	h.head = h.mergeAdvancedBranchIntoWork("main", "main-moved.txt", h.head)
+}
+
+// mergeAdvancedBranchIntoWork advances branch with an unrelated file and merges
+// it into work, using a union commit so the merge tree keeps the PR's change.
+// The head moves; the PR's own diff does not.
+func (h *reviewGateHarness) mergeAdvancedBranchIntoWork(
+	branch string,
+	file string,
+	reviewed plumbing.Hash,
+) plumbing.Hash {
+	h.t.Helper()
+	h.repo.Checkout(branch)
+	h.repo.Write(file, branch+" moved\n")
+	advanced := h.repo.Commit(branch + " moves")
+	h.repo.SetBranch("union", advanced)
 	h.repo.Checkout("union")
 	h.repo.Write("internal/thing.go", "package thing\n")
 	union := h.repo.Commit("union")
 	h.repo.Checkout("work")
-	h.head = h.repo.MergeCommit("Merge main into work", reviewed, union)
+	return h.repo.MergeCommit("Merge "+branch+" into work", reviewed, union)
 }
 
 // rebaseOntoMovedMain recreates the PR's change on top of an advanced main: the
@@ -425,8 +531,12 @@ func (h *reviewGateHarness) runIn(dir string, args ...string) ScriptResult {
 // writeView records the pull request's head and base branch.
 func (h *reviewGateHarness) writeView() {
 	h.t.Helper()
+	head := h.head.String()
+	if h.viewHead != "" {
+		head = h.viewHead
+	}
 	writeJSON(h.t, filepath.Join(h.dataDir, "view.json"), map[string]any{
-		"headRefOid":  h.head.String(),
+		"headRefOid":  head,
 		"baseRefName": h.baseBranch,
 	})
 }
@@ -442,11 +552,24 @@ func (h *reviewGateHarness) writeThreads(unresolved int) {
 // writeFiles records the pull request's changed-file list.
 func (h *reviewGateHarness) writeFiles(paths ...string) {
 	h.t.Helper()
-	list := ""
-	if len(paths) > 0 {
-		list = strings.Join(paths, "\n") + "\n"
+	entries := make([]gateFile, 0, len(paths))
+	for _, path := range paths {
+		entries = append(entries, gateFile{Filename: path})
 	}
-	writeDoc(h.t, filepath.Join(h.dataDir, "files.txt"), list)
+	writeJSON(h.t, filepath.Join(h.dataDir, "files.json"), entries)
+}
+
+// writeRename records a single renamed file, the shape GitHub's file list
+// reports: the destination in filename and the source in previous_filename.
+func (h *reviewGateHarness) writeRename(from, to string) {
+	h.t.Helper()
+	writeJSON(h.t, filepath.Join(h.dataDir, "files.json"), []gateFile{{Filename: to, PreviousFilename: from}})
+}
+
+// gateFile is one entry of the pull request's file list.
+type gateFile struct {
+	Filename         string `json:"filename"`
+	PreviousFilename string `json:"previous_filename,omitempty"`
 }
 
 // writeReviews records the pull request's review list.
@@ -497,30 +620,32 @@ func prReviewGateFakeGh(args []string) (handled bool, stdout, stderr string, sta
 	joined := strings.Join(args, " ")
 	dir := envOption("PR_REVIEW_GATE_DIR")
 	switch {
-	case args[0] == "pr" && args[1] == "diff":
+	case args[0] == "api" && strings.Contains(joined, "/files"):
 		if envOption("PR_REVIEW_GATE_FILES_FAIL") != "" {
 			return true, "", "HTTP 404: Not Found (https://api.github.com)\n", 1
 		}
-		data, err := os.ReadFile(filepath.Join(dir, "files.txt"))
-		if err != nil {
-			return true, "", "fake gh: read files.txt: " + err.Error() + "\n", 1
-		}
-		return true, string(data), "", 0
+		return prReviewGateServeSlurped(args, filepath.Join(dir, "files.json"))
 	case args[0] == "pr" && args[1] == "view":
 		return prReviewGateServe(args, filepath.Join(dir, "view.json"))
 	case args[0] == "api" && strings.Contains(joined, "/reviews"):
 		if envOption("PR_REVIEW_GATE_REVIEWS_FAIL") != "" {
 			return true, "", "HTTP 401: Bad credentials (https://api.github.com)\n", 1
 		}
-		data, err := os.ReadFile(filepath.Join(dir, "reviews.json"))
-		if err != nil {
-			return true, "", "fake gh: read reviews.json: " + err.Error() + "\n", 1
-		}
-		return true, "[" + string(data) + "]", "", 0
+		return prReviewGateServeSlurped(args, filepath.Join(dir, "reviews.json"))
 	case args[0] == "api" && strings.Contains(joined, "repos/"):
 		return prReviewGateServe(args, filepath.Join(dir, "owner.json"))
 	}
 	return false, "", "", 0
+}
+
+// prReviewGateServeSlurped serves a page list: the file holds one page's array,
+// and gh's --slurp wraps the pages in an outer array.
+func prReviewGateServeSlurped(args []string, path string) (bool, string, string, int) {
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return true, "", "fake gh: read " + filepath.Base(path) + ": " + err.Error() + "\n", 1
+	}
+	return prReviewGateServeDocument(args, "["+string(data)+"]")
 }
 
 // prReviewGateServe writes the canned document at path, applying the call's jq
@@ -530,7 +655,11 @@ func prReviewGateServe(args []string, path string) (bool, string, string, int) {
 	if err != nil {
 		return true, "", "fake gh: read " + filepath.Base(path) + ": " + err.Error() + "\n", 1
 	}
-	stdout, stderr, status := serveDocument(args, string(data))
+	return prReviewGateServeDocument(args, string(data))
+}
+
+func prReviewGateServeDocument(args []string, doc string) (bool, string, string, int) {
+	stdout, stderr, status := serveDocument(args, doc)
 	return true, stdout, stderr, status
 }
 

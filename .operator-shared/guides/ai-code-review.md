@@ -17,11 +17,12 @@ fact before a non-trivial pull request enters the merge queue.
 | CodeRabbit | a review object with `commit_id` set | add the `review-ready` label, or comment `@coderabbitai review` | 1-10 reviews per repository per hour |
 | Greptile | one issue comment (`<!-- greptile_summary -->`, a confidence score, and the reviewed commit in its footer); never a review object | comment `@greptileai` | billable per run; a monthly cap in practice |
 | delegated | a review object the loop posts with a `review-record` marker | `correctness-review` on `reviewer-senior`, plus one Spec-completeness pass on `reviewer` | none |
-| human | a review object from any account other than the repository owner | - | none |
+| human | a review object from a non-bot account other than the repository owner | - | none |
 
 A human review counts as it stands and satisfies every clause, including the hosted one: a person read
-the change. The owner-account exclusion in [Records](#records) exists because that account posts the
-loop's threaded replies.
+the change. A bot account other than CodeRabbit and Greptile (`user.type == Bot`, or a `[bot]` login) is
+not a human review. The owner-account exclusion in [Records](#records) exists because that account posts
+the loop's threaded replies.
 
 The delegated review is two dispatches aggregated into one record:
 
@@ -63,9 +64,14 @@ accepted source:
 - **Delegated** - post the aggregated report as `gh pr review <n> --comment` with
   `<!-- review-record source=delegated sha=<sha> -->`, immediately after the round, with the head
   unchanged.
-- **Human** - a review by an account other than the repository owner counts as it stands.
-- **Owner account** - a `COMMENTED` review by the repository owner without a `review-record` marker is
-  a threaded reply, not a record. Counting it would let the loop review its own work.
+- **Human** - a review by a non-bot account other than the repository owner counts as it stands.
+- **Owner account** - a `COMMENTED` review by the repository owner without a valid `review-record` marker
+  is a threaded reply, not a record. Counting it would let the loop review its own work.
+
+A marker counts only as a complete HTML comment **at the start of the body**, with `source` either
+`greptile` or `delegated` and a `sha` equal to the review's own `commit_id`. That makes a reply that
+quotes the marker harmless, and it is how "never adopt a stale report" is enforced: an adoption posted
+after the head moved carries a `sha` the review's commit no longer matches, so it does not count.
 
 An adoption or record is never posted for any commit but the current head. GitHub sets the review's
 `commit_id` itself; the marker's `sha` is the cross-check that catches a head that moved between the
