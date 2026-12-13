@@ -1,6 +1,6 @@
 ---
-description: Contract for termio's UI seam — the landed role-interface split (Logger/Output/Prompter/SpinnerFactory/TerminalState/Streams) composed into termio.UI — plus the deferred (not-on-main) design for a huh-backed prompt switch and the accessibility/non-TTY invariants.
-read_if: Changing a termio role interface, `termio.UI` or `New`, which UI surface a caller depends on, the termio test double (`internal/termio/termiotest`), interactive prompts or spinners, swapping in or scoping a UI library (huh, bubbletea, ...), or reasoning about mockability and non-TTY/accessibility behavior.
+description: 'Contract for termio''s UI seam — the landed role-interface split (Logger/Output/Prompter/SpinnerFactory/TerminalState/Streams) composed into termio.UI — plus the deferred (not-on-main) design for a huh-backed prompt switch and the accessibility/non-TTY invariants.'
+read_if: 'Changing a termio role interface, `termio.UI` or `New`, which UI surface a caller depends on, the termio test double (`internal/termio/termiotest`), interactive prompts or spinners, swapping in or scoping a UI library (huh, bubbletea, ...), or reasoning about mockability and non-TTY/accessibility behavior.'
 ---
 
 # termio UI seam and backend contract

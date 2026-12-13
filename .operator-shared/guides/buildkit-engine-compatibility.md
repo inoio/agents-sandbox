@@ -1,6 +1,6 @@
 ---
-description: Which container engines agents-sandbox supports would survive switching the runner-image build to BuildKit, per mechanism (moby `/build?version=2` vs a real BuildKit client), and what the BuildKit feature gaps are.
-read_if: Considering or implementing a BuildKit runner-image build, or diagnosing a runner-image build that fails on a non-Docker engine.
+description: 'Which container engines agents-sandbox supports would survive switching the runner-image build to BuildKit, per mechanism (moby `/build?version=2` vs a real BuildKit client), and what the BuildKit feature gaps are.'
+read_if: 'Considering or implementing a BuildKit runner-image build, or diagnosing a runner-image build that fails on a non-Docker engine.'
 ---
 
 # BuildKit engine compatibility

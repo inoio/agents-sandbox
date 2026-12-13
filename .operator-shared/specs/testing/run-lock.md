@@ -1,6 +1,6 @@
 ---
-description: The per-checkout run lock (`scripts/with-run-lock.sh`) that serializes the resource-bound make targets - the msb suites, `mutation`, and `test-integration` - across a host and its sandboxes, and the targets deliberately left outside it.
-read_if: Changing `scripts/with-run-lock.sh`, the lock path or `RUN_LOCK*` variables, or which make targets take the lock; diagnosing a run refused with exit 75 or a stale lock; or deciding whether a new resource-heavy target should serialize with the msb suites, mutation, and integration.
+description: 'The per-checkout run lock (`scripts/with-run-lock.sh`) that serializes the resource-bound make targets - the msb suites, `mutation`, and `test-integration` - across a host and its sandboxes, and the targets deliberately left outside it.'
+read_if: 'Changing `scripts/with-run-lock.sh`, the lock path or `RUN_LOCK*` variables, or which make targets take the lock; diagnosing a run refused with exit 75 or a stale lock; or deciding whether a new resource-heavy target should serialize with the msb suites, mutation, and integration.'
 ---
 
 # Per-checkout run lock

@@ -1,6 +1,6 @@
 ---
-description: Decision record: the launcher defaults the microsandbox host secret store to the owner-private file backend instead of the OS keyring, so literal secrets work on headless hosts and in CI; keyring-when-available is a follow-up.
-read_if: Changing the host secret store backend, `runtime.ApplyHome`, the private runtime home's `secrets/` tree, or the `MSB_SECRET_STORE` surface; diagnosing a sandbox create that fails with a D-Bus or Keychain error after the 0.8.5 upgrade.
+description: 'Decision record: the launcher defaults the microsandbox host secret store to the owner-private file backend instead of the OS keyring, so literal secrets work on headless hosts and in CI; keyring-when-available is a follow-up.'
+read_if: 'Changing the host secret store backend, `runtime.ApplyHome`, the private runtime home''s `secrets/` tree, or the `MSB_SECRET_STORE` surface; diagnosing a sandbox create that fails with a D-Bus or Keychain error after the 0.8.5 upgrade.'
 ---
 
 # Persist local literal secrets in the private file store

@@ -1,6 +1,6 @@
 ---
-description: Root cause of #1102 (a running sandbox loses DNS when the host changes network) in the microsandbox runtime, the upstream release that fixes it (0.8.5, PR #2316), and why the launcher cannot fix it itself.
-read_if: Triaging #1102 or another "sandbox loses DNS after a network/VPN change" report; deciding whether a launcher change can fix host-DNS pinning; or revisiting the runtime pin after an upstream microsandbox release.
+description: 'Root cause of #1102 (a running sandbox loses DNS when the host changes network) in the microsandbox runtime, the upstream release that fixes it (0.8.5, PR #2316), and why the launcher cannot fix it itself.'
+read_if: 'Triaging #1102 or another "sandbox loses DNS after a network/VPN change" report; deciding whether a launcher change can fix host-DNS pinning; or revisiting the runtime pin after an upstream microsandbox release.'
 ---
 
 # Running sandboxes kept the host DNS servers sampled at start (fixed in 0.8.5)

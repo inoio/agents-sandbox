@@ -1,10 +1,79 @@
-# GitHub PR workflow
+---
+description: 'The GitHub workflow for this repo - the `gh` issue conventions and triage label vocabulary, and the PR mechanics: landing through the merge queue (also a stack of PRs, bottom-up), native stacks, and the `GITHUB_TOKEN` bot-PR approval.'
+read_if: 'Creating, reading, labeling, or closing a GitHub issue; resolving the label vocabulary the `maintain` skill uses; opening, merging, or troubleshooting a PR; enqueueing one into the merge queue or landing stacked PRs; a bot PR that reports no checks; or naming a `changelog.d/` fragment before the PR number is known.'
+---
 
-Pull requests for `inoio/agents-sandbox` live on GitHub; use the `gh` CLI (it infers the repo from
-`git remote -v`). This covers the PR mechanics the issue-workflow guide does not: how a PR lands
-through the merge queue, and the two side effects that commonly stall one.
+# GitHub workflow
 
-## Merging through the queue
+This repo (`inoio/agents-sandbox`) tracks issues, specs, and pull requests on GitHub. Use the `gh` CLI
+for every operation; it infers the repo from `git remote -v`. This is the tracker the `maintain` skill
+reads from and writes to, and the PR mechanics it needs: how a PR lands through the merge queue, and
+the two side effects that commonly stall one.
+
+## Issues
+
+### Conventions
+
+- **Create**: `gh issue create --title "..." --body "..."` (heredoc for multi-line bodies).
+- **Read**: `gh issue view <number> --comments`, filtering with `jq`; fetch labels too.
+- **List**: `gh issue list --state open --json number,title,body,labels,comments --jq '...'` with
+  `--label` / `--state` filters.
+- **Comment**: `gh issue comment <number> --body "..."`
+- **Labels**: `gh issue edit <number> --add-label "..."` / `--remove-label "..."`
+- **Close**: `gh issue close <number> --comment "..."`
+
+GitHub shares one number space across issues and PRs, so a bare `#42` may be either: resolve with
+`gh pr view 42` and fall back to `gh issue view 42`.
+
+### Triage label vocabulary
+
+The `maintain` skill's state machine maps onto these actual repo labels:
+
+- **Category** (exactly one): `bug`, `enhancement`, `chore`, `documentation`.
+- **State** (exactly one): `needs-triage`, `needs-info`, `ready-for-agent`, `ready-for-human`,
+  `wontfix`.
+- **Markers** (orthogonal to category and state; each at most once, independently of the other):
+  - `upstream` — depends on an external project (microsandbox, opencode, …). An `upstream`-marked issue
+    **may omit the state role**: the maintainer does not require one for it (an external dependency is
+    not a triage stage). Issues that do carry a state keep it.
+  - `needs-backport` — the fix must also land on the current `release/<major>.<minor>` line (see
+    [`specs/release/release-branching.md`](../specs/release/release-branching.md)). It is the **only
+    trigger** for a port: a bug without it is intentionally `main`-only. The marker is a **permanent
+    record** — it is not cleared when the port lands; the nightly `backport-audit` workflow decides
+    done-ness by patch-id presence or by a merged backport PR that references the fix. The issue is
+     the marker's **durable home**: `scripts/enqueue-pr.sh`
+    also copies it onto the PR at enqueue, but only one of the three documented merge paths runs that
+    script, so the audit reads **both** the merged PRs carrying the label and the merged PRs that
+    close a labeled issue (see [Pull requests](#pull-requests)).
+
+  An issue may carry both markers: they are independent axes (an upstream-blocked fix that also needs a
+  port carries `upstream` and `needs-backport`).
+- **Priority** (orthogonal, not part of the state machine): `priority:critical`, `priority:high`,
+  `priority:medium`, `priority:low` (rubric in `.agents/skills/maintain/PRIORITIES.md`).
+- **Maintainer-only**: `security`.
+
+The marker labels are repo-level and created once by a maintainer:
+
+```
+gh label create upstream --description "Depends on an external project" --color 5319E7
+gh label create needs-backport --description "Fix must also land on the current release branch" --color 1D76DB
+```
+
+Dependabot's ecosystem labels (`dependencies`, `github_actions`, `go`) belong to PRs, which this repo
+does not triage.
+
+### External pull requests
+
+**Not a request surface.** Non-dependabot PRs are not a maintenance target; `maintain` handles only
+dependabot PRs. To triage a named PR anyway, ask the maintainer first.
+
+### When a skill says "publish to the issue tracker"
+
+Create a GitHub issue. **"Fetch the relevant ticket"** → `gh issue view <number> --comments`.
+
+## Pull requests
+
+### Merging through the queue
 
 `main` carries a `merge_queue` rule and repo auto-merge is disabled, so `gh pr merge` is refused
 ("merge strategy is set by the merge queue"). To land a PR:
@@ -78,7 +147,7 @@ Each rebuild spends a reviewer round on the upper PR, so request its review afte
 before. The stacked commits reach `main` through the lower PR's merge, so the upper PR's diff shrinks to
 its own commits once the lower one lands.
 
-## Native GitHub stacks
+### Native GitHub stacks
 
 GitHub also models a stack itself: a PR carries a `stack` object (its number, size, position, and
 `base.ref`), readable with `gh api repos/{owner}/{repo}/pulls/<n> --jq .stack` and listed with
@@ -114,16 +183,16 @@ branch, so update each upper PR after the one below merges before enqueueing it.
 
 The `changelog` slug gate diffs each PR against the branch it directly targets (the CI job passes
 `GH_PR_BASE_REF`), so a mid-stack PR's diff no longer carries the lower PRs' fragments and their slugs
-do not trip it. See `specs/ci/ci-pipeline.md`.
+do not trip it. See `specs/ci/changelog-fragments.md`.
 
-## Bot-authored PRs need a workflow approval
+### Bot-authored PRs need a workflow approval
 
 A PR opened by the release workflow's `publish` job (the Homebrew formula bump) is authored by
 `GITHUB_TOKEN`, so GitHub parks its workflow run at `action_required`: no checks report until a
 maintainer approves the run. It then merges through the queue like any other PR. A bot PR that shows
 no checks is waiting here, not broken.
 
-## Changelog fragments
+### Changelog fragments
 
 A behavior change needs a `changelog.d/<PR-number>.<type>.md` fragment, `<type>` one of
 `added`/`changed`/`deprecated`/`docs`/`fixed`; docs-only and test-only changes need none. The

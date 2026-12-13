@@ -1,6 +1,6 @@
 ---
-description: Contract for recovering a project's home volume when its state.yaml is lost — reuse the live VM's mounted volume instead of minting a duplicate and orphaning the original.
-read_if: Changing home-volume resolution (volume.resolveHomeVolumePlan / Manager.ResolveHomeVolume / commitHomeVolumePlan / PreviewHomeVolume), liveHomeVolume in `internal/sandbox/prepare` (delegating to `vm.ProjectVMHomeVolume`), or diagnosing a duplicate/orphaned home volume after state loss.
+description: 'Contract for recovering a project''s home volume when its state.yaml is lost — reuse the live VM''s mounted volume instead of minting a duplicate and orphaning the original.'
+read_if: 'Changing home-volume resolution (volume.resolveHomeVolumePlan / Manager.ResolveHomeVolume / commitHomeVolumePlan / PreviewHomeVolume), liveHomeVolume in `internal/sandbox/prepare` (delegating to `vm.ProjectVMHomeVolume`), or diagnosing a duplicate/orphaned home volume after state loss.'
 ---
 
 # Home-volume recovery on lost state
@@ -44,7 +44,7 @@ A state written by a VM-only identity adoption (#144) records a pending `recover
 rewritten with the current digest and seeded fingerprints. Unlike the live-VM branch it does not consult the
 VM, because adoption destroyed it; the durable field is what preserves the volume. Recovery also retires the
 adoption's ownership claim under the legacy identity (`volume.clearAdoptedHomeVolume`), which is what keeps a
-second clone from adopting the same volume; see `specs/identity/checkout-identity.md`.
+second clone from adopting the same volume; see `specs/identity/checkout-identity-migration.md`.
 
 `liveHomeVolume` originally read `cfg.Volumes[mounts.VMHomeDir].Named`, which the SDK always leaves empty on a
 read-back, so until #223 this branch never fired and recovery always fell through to a fresh prefill (a silent

@@ -558,7 +558,7 @@ linters:
           - nilnil
           - reassign
           - revive
-      # Everything under test/ is test code (specs/testing/msb-journeys.md): its
+      # Everything under test/ is test code (specs/testing/msb/msb-journeys.md): its
       # non-test files (the msb driver, journey adapters, the stub model) get
       # the test-only relaxations that matter there.
       - path: '^test/'

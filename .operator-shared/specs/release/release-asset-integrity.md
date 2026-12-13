@@ -1,6 +1,6 @@
 ---
-description: Contract for verifying a downloaded release asset before the self-update installs it (#338): the release publishes one `checksums.txt`, the updater verifies SHA-256 against it, every metadata failure is fail-closed, and each binary carries a Sigstore provenance attestation.
-read_if: Changing the self-update download/verify/replace path, the release/attest job's asset, checksums or attestation publishing, or `internal/upgrade`'s checksum handling.
+description: 'Contract for verifying a downloaded release asset before the self-update installs it (#338): the release publishes one `checksums.txt`, the updater verifies SHA-256 against it, every metadata failure is fail-closed, and each binary carries a Sigstore provenance attestation.'
+read_if: 'Changing the self-update download/verify/replace path, the release/attest job''s asset, checksums or attestation publishing, or `internal/upgrade`''s checksum handling.'
 ---
 
 # Release asset integrity

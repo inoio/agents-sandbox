@@ -1,6 +1,6 @@
 ---
-description: Decision to keep cold-booting project VMs instead of adopting microsandbox snapshots/fork/restore (#915) — a per-agent disk baseline is not worth it (spawn ≈ cold boot; a disk snapshot carries only the cached image's root diff), full resume cannot capture a prepared VM (dockerd and the agent daemon are managed jobs) and is geometry-locked anyway, and re-applying the run's secrets needs a VM restart. Records the measured cold path and the conditions that would reopen the decision.
-read_if: Considering warm-starting project VMs from microsandbox snapshots/fork/restore, or a pause/resume/kept-VM hot path; changing ensure-vm/setup-sandbox startup; or asking why agents-sandbox does not snapshot project VMs.
+description: 'Decision to keep cold-booting project VMs instead of adopting microsandbox snapshots/fork/restore (#915) — a per-agent disk baseline is not worth it (spawn ≈ cold boot; a disk snapshot carries only the cached image''s root diff), full resume cannot capture a prepared VM (dockerd and the agent daemon are managed jobs) and is geometry-locked anyway, and re-applying the run''s secrets needs a VM restart. Records the measured cold path and the conditions that would reopen the decision.'
+read_if: 'Considering warm-starting project VMs from microsandbox snapshots/fork/restore, or a pause/resume/kept-VM hot path; changing ensure-vm/setup-sandbox startup; or asking why agents-sandbox does not snapshot project VMs.'
 ---
 
 # Keep cold-booting project VMs instead of warm-starting from snapshots

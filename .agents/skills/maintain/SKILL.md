@@ -77,7 +77,7 @@ them to PRs, which `maintain` does not triage.
 
 These are canonical role names. The actual label strings, plus the `gh` commands
 for every operation, are in
-[`.operator-shared/guides/github-issue-workflow.md`](../../../.operator-shared/guides/github-issue-workflow.md).
+[`.operator-shared/guides/github-workflow.md`](../../../.operator-shared/guides/github-workflow.md).
 
 State transitions and the full per-issue flow live in
 [ISSUE-TRIAGE.md](ISSUE-TRIAGE.md).

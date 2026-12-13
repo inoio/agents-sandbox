@@ -1,6 +1,6 @@
 ---
-description: Contract for detecting a project VM resource-limit hit (memory OOM and full disks) and prompting the user to raise the persisted setting, with the host terminal recovered automatically — the evidence classes (guest OOM kernel-log line, metrics headroom, in-guest probe), the threshold and re-arm, the anti-nag marker, the persistence-layer selection and env-shadow rule, and which limits apply live vs recreate.
-read_if: Working on the OOM/limit-hit detector, the disk probe or disk raise, the "raise the limit" proposal, terminal corruption after an in-VM kill, the `msb.Sandbox.Metrics`/`Logs` seam, the persistence of `memory`/`disk-size`/`workspace-quota`/`tmp-size`, the live root-disk grow, or the memory-above-boot-max recreate rule, the MetricsStream pressure-watcher fallback, or metricsStreamStopTimeout.
+description: 'Contract for detecting a project VM resource-limit hit (memory OOM and full disks) and prompting the user to raise the persisted setting, with the host terminal recovered automatically — the evidence classes (guest OOM kernel-log line, metrics headroom, in-guest probe), the threshold and re-arm, the anti-nag marker, the persistence-layer selection and env-shadow rule, and which limits apply live vs recreate.'
+read_if: 'Working on the OOM/limit-hit detector, the disk probe or disk raise, the "raise the limit" proposal, terminal corruption after an in-VM kill, the `msb.Sandbox.Metrics`/`Logs` seam, the persistence of `memory`/`disk-size`/`workspace-quota`/`tmp-size`, the live root-disk grow, or the memory-above-boot-max recreate rule, the MetricsStream pressure-watcher fallback, or metricsStreamStopTimeout.'
 ---
 
 # Resource-limit detection and raise proposal
@@ -10,39 +10,16 @@ read_if: Working on the OOM/limit-hit detector, the disk probe or disk raise, th
 When the VM hits a resource limit — most visibly an OOM kill of the agent harness or the
 serve daemon — the user is left with a broken terminal and no explanation, and the only fix
 is to relaunch. The project VM's limits (memory, disk, CPU) are set at creation from
-`--memory`/`--disk-size`/`--cpus` or the config default, and nothing observes them being hit.
+an explicit `--memory`/`--disk-size`/`--cpus` or its config-file equivalent when given, else the
+default. Memory defaults to 4 GiB with a host-RAM boot maximum; CPU defaults to the host CPU count,
+and an explicit `cpus` boots with that count instead. A configured `disk-size` (config file or a
+persisted raise) sets the root disk without `--disk-size`; only a VM with no size configured keeps
+the runtime's managed 4 GiB root. Any root disk grows live once its current size is recorded; a VM whose root-disk
+size is not recorded is recreated instead, and a decrease is a recreate too (`reconfig.rootDiskChange`).
 
-We want the launcher to **detect a limit being hit and propose raising it**, letting the user
-decide and adjust the value, and to **catch the adverse effects** of the hit (the broken
-terminal, the un-explained session death) rather than leaving the user to diagnose them.
-
-## What exists today
-
-- **Limits are set at VM creation** in `vm.createProjectVM`: `WithMemory(opts.Memory)`
-  (default `4G`), `WithMaxMemory(ParseMemoryGiB(sysinfo.TotalMemoryGiB()))`,
-  `WithCPUs`, `WithMaxCPUs(sysinfo.NumCPUs())`, and a root disk only when `--disk-size` is set.
-  So the boot maximum for memory is host physical RAM and for CPU is host CPU count.
-- **The reconfig machinery already splits changes by how they can be applied**
-  (`internal/sandbox/reconfig`): memory/CPU are applied live by `vm.reconcileResourceConfig`
-  (`buildModifyOptions`, `ModificationPolicyNoRestart`, clamped to `MaxMemoryMiB`/`MaxCPUs`),
-  while `tmpSizeChange`, `workspaceQuotaChange`, a root-disk decrease (`rootDiskChange`), ports,
-  network, and the home volume all force a recreate. `ResolveReconfig` + `PromptA`/`PromptB` drive the apply/keep
-  choice.
-  This path triggers on **desired-vs-live config drift**, never on a limit actually being hit.
-- **The serve daemon and dockerd are re-ensured on every run** (`vm.SetUpSandbox` →
-  `detached.EnsureDaemon`/`detached.StartDockerdIfPresent`), so a daemon that died while detached is already
-  relaunched at next launch. The gap is the *reason* and any in-session handling.
-- **The interactive harness is an attached exec**: `session.runAttach` →
-  `sb.AttachWith(ctx, <resolved login shell>, ["-l","-c","opencode attach …"])`. The host terminal's raw
-  mode is owned by the SDK's Rust `attach` for the duration of the call.
-- **Limits are not observable to the launcher today.** The launcher's `msb.Sandbox` and
-  `msb.SandboxHandle` seam interfaces declare neither `Metrics` nor `Logs`, although the pinned
-  SDK (`microsandbox/sdk/go@v0.7.11`) provides both on `*Sandbox` and `*SandboxHandle`
-  (`Metrics(ctx)`, `MetricsStream`, `Logs(ctx, LogOptions)`). Nothing reads kernel logs.
-- **An OOM kill is not identifiable by exit code**: the guest reports `-1` for any signal death,
-  and `msbSdk.JobInfo` has no OOM field. The guest has no swap/zram and no cgroup `memory.max`/
-  `memory.events`, so there is no cgroup OOM counter either. See
-  `guides/vm-oom-crash-resilience.md` for the primary-source findings.
+The launcher **detects a limit being hit and proposes raising it**, letting the user decide and
+adjust the value, and **catches the adverse effects** of the hit (the broken terminal, the
+unexplained session death) rather than leaving the user to diagnose them.
 
 ## Goals
 
@@ -62,7 +39,7 @@ terminal, the un-explained session death) rather than leaving the user to diagno
   must be implementable with the existing line backend (`Select`/`Input`).
 - **Auto-raising during a session.** The watcher observes; it never modifies resources
   mid-session. The opt-in memory supervisor is a separate contract
-  (`specs/resources/memory-autogrow.md`); this proposal is the repair path it falls back to.
+  (`specs/resources/memory-autogrow.md`); this path is the repair mechanism it falls back to.
 - **Preventing OOM by protecting processes** (`oom_score_adj`, cgroup weights, in-guest systemd/
   earlyoom). Noted as a future direction; the detached-job marker identity blocks the obvious
   shell wrapper (see the guide).
@@ -123,7 +100,9 @@ lease is released and the VM reaped, so both `Run` and `Shell` get the watcher.
 
 **(b) Abnormal-end classification.** `session.runAttach` already funnels the guest exit
 through `finalizeRun(attachErr, exitCode)`. An exit code of `-1` (signal death) or a non-zero
-`attachErr` marks an abnormal end. Separately, the serve daemon's death is detectable through
+`attachErr` marks an abnormal end. An exit code alone cannot attribute the kill: the guest
+reports `-1` for any signal death, `JobInfo` has no OOM field, and the guest has no swap or zram
+and no cgroup OOM counter. Separately, the serve daemon's death is detectable through
 the existing service path (`ensureDetachedService` fails fast on `JobInfo.ExitCode != nil`); a
 run that finds the daemon already dead should record the same signal.
 
@@ -190,7 +169,9 @@ pressure, and re-arming on the ratio alone would re-offer every launch.)
 
 ### 2. Terminal recovery
 
-- After `AttachWith` ends abnormally (a signal death, an attach error, or a signal to the
+- The interactive harness is an attached exec (`session.runAttach` → `sb.AttachWith`), and the
+  SDK owns the host terminal's raw mode for the duration of the call. After `AttachWith` ends
+  abnormally (a signal death, an attach error, or a signal to the
   launcher) and before any launcher prompt or message, emit a terminfo reset sequence to the
   terminal (`rmcup`-equivalent: leave alternate screen, mouse off, show cursor,
   SGR reset). The SDK restores host termios itself on normal return, but the guest TUI's
@@ -219,7 +200,9 @@ pressure, and re-arming on the ratio alone would re-offer every launch.)
   while planning, so a same-run raise is not superseded by the stale configured value. The post-attach
   disk offer builds on the same applied limits through the run's options. The fallback keeps an
   in-session OOM offer working on a runtime that reports no live metrics
-  (`guides/vm-oom-crash-resilience.md`). The live limit is still preferred when present, because the
+  (`guides/vm-oom-crash-resilience.md`). The metrics slot is established at sandbox creation, so a
+  sandbox created before the runtime gained it never acquires one — a stop/start does not help;
+  recreating the sandbox does. The live limit is still preferred when present, because the
   saved config can diverge from the guest (§5).
 - Flow (in-session, after terminal reset): explain what happened ("the VM ran out of memory and
   the harness was killed"), then offer to raise `--memory`. `Select` for the decision, `Input`
@@ -275,6 +258,10 @@ pressure, and re-arming on the ratio alone would re-offer every launch.)
 
 ### 5. Apply
 
+- The reconfig machinery (`internal/sandbox/reconfig`) applies memory/CPU live and forces a
+  recreate for `tmpSizeChange`, `workspaceQuotaChange`, a root-disk decrease (`rootDiskChange`),
+  ports, network, and the home volume. It triggers on desired-vs-live config drift, never on a limit
+  hit; `ResolveReconfig` + `PromptA`/`PromptB` drive the apply/keep choice.
 - Live where possible: `vm.reconcileResourceConfig` applies the persisted memory on the next
   prepare. A raise accepted in the next-launch offer is applied by that same run: the offer runs in
   plan-reconfig before the reconfig decision, and the accepted value replaces `opts.Memory` for
@@ -309,8 +296,9 @@ pressure, and re-arming on the ratio alone would re-offer every launch.)
   exceeds the current one (`SandboxConfig.RootDisk.SizeMiB`), and `reconcileResourceConfig` applies
   it live; only a decrease, or a VM whose root disk size is not recorded, is a recreate
   (`rootDiskChange`). Confirmed on a KVM host that even a
-  default (no `--disk-size`) VM has a managed root (4 GiB default) that grows live, and that the
-  grown size is persisted.
+  default (no `--disk-size`) VM has a managed root (4 GiB default) that grows live, and that
+  `SandboxConfig.RootDisk.SizeMiB` reports that size for a default VM too and a fresh handle
+  reports the grown size after a stop and restart, so the grown size is persisted.
 - **Disk raises apply at the next launch**, like memory: an accepted value is persisted, and a raise
   accepted in the next-launch offer replaces the run's value before the reconfig decision, so that
   run applies it (root live, quota and `/tmp` through the drift → rebuild path with its keep/rebuild
@@ -321,11 +309,11 @@ pressure, and re-arming on the ratio alone would re-offer every launch.)
 
 ### 6. Limits covered
 
-- **Memory** — primary, first stage.
+- **Memory** — primary.
 - **Disk** — all three limits detected by the in-guest `df`; root applies **live grow**, quota/tmp
-  are a **recreate**. Second stage.
+  are a **recreate**.
 - **CPU** — no kill, only throttling and no `cpu.stat` exposure through `Metrics`
-  (`CPUPercent` only). Out of the first delivery; noted as a possible "sustained cap" advisory.
+  (`CPUPercent` only). Not covered; a possible "sustained cap" advisory.
 
 ### 7. Non-interactive and host-bound
 
@@ -373,10 +361,17 @@ These are the author's calls, not user decisions; a builder may follow them as w
   and `ShadowSource` apply this to every limit key.
 - **Detection scope.** The watcher + post-attach handling live in the shared attach path so both
   `Run` and `Shell` get them. The detached serve-daemon death is handled at the `SetUpSandbox` /
-  `detached.EnsureDaemon` re-ensure (next launch, via marker + log), not by a second watcher.
+  `detached.EnsureDaemon` re-ensure (next launch, via the OOM marker + log), not by a second
+  watcher.
   `--serve-only` runs the watcher and the memory OOM log scan at exit (the opt-in supervisor's
   contract), but the headroom witnessed-trip offer and the disk probe remain attach-only. A
   detached serve (not held by the launcher) is next-launch only.
+- **Docker re-ensure is health-based, not limit detection.**
+  `detached.StartDockerdIfPresent` runs on every VM bootstrap, independent of this detector: it
+  probes `docker info` and restarts the rootless engine through the shared `ensureDetachedService`
+  recipe when the probe fails or the job is gone. It reads neither the OOM marker nor the kernel
+  log, and it proposes nothing; a dockerd killed for memory comes back through this health probe
+  on the next bootstrap even when the memory raise was declined.
 - **Timing.** Post-attach detection, the prompt, and the marker write run inside `runAttach`'s
   closure, before `withClientSession` releases the lease and reaps, so the VM is still alive and
   the terminal is ours (the serve-only memory log scan runs in the serve-only closure for the
@@ -416,38 +411,3 @@ These are the author's calls, not user decisions; a builder may follow them as w
   `Metrics` headroom reflects a near-limit guest; that the `df` probe reports all three disk limits
   and a filled `/tmp` trips; that a live root-disk grow applies and persists; that the emitted
   reset clears the actual harness residue.
-
-## Staging
-
-1. **Memory detection + propose + terminal recovery**: seams, watcher, attribution, prompt,
-   owner-layer persistence, terminal reset, next-launch fallback, host-memory warning. Landed.
-2. **Disk**: the `df` probe, per-limit markers, root live grow + quota/tmp recreate proposals,
-   host free-space warning. Landed.
-3. **(Later, separate)** huh backend; process protection. (Mid-session auto-raise is the opt-in
-   supervisor of `specs/resources/memory-autogrow.md`, not this path.)
-
-## Open questions
-
-Resolved on a KVM host (msb 0.7.11):
-- Guest OOM `printk` **does** reach `kernel.log`/`LogSourceSystem` and names the victim. Residual:
-  whether the SDK reads it from a *stopped* sandbox (the CLI read it while running).
-- `Metrics` semantics: `memory_bytes` is guest-in-use, `memory_available_bytes` tracks it, and a
-  live resize is asynchronous (`STATE=converging`, the limit lags the call).
-- A default root disk (no `--disk-size`) is a managed 4 GiB disk and **does** grow live, so no
-  create-time sizing is required.
-
-Resolved on a KVM host (msb 0.7.13):
-- `SandboxHandle.Config().RootDisk.SizeMiB` reports the root size for a default VM too (4096 MiB),
-  and after a live grow (`Modify{RootDiskSizeMiB}`, `disposition: live`) a fresh handle reports the
-  new size, also after stop and restart, so drift detection can rely on it.
-- `/workspace` quota and `/tmp` pressure are measurable with an in-guest `df` (§1e).
-
-Observed on a KVM host (msb 0.7.16):
-- `Metrics` can be unavailable for a sandbox's whole life (`no verified live metrics slot`), which
-  disables the headroom detector. The memory offer no longer depends on it (§3), nor does live-resize
-  confirmation (which waits on the runtime's tracked resize operations); the diagnosis procedure is in
-  `guides/vm-oom-crash-resilience.md`.
-  Cause confirmed: versions match and a *fresh* sandbox's metrics work, so it is sandbox-specific —
-  the slot is established at sandbox creation, and a sandbox created before the runtime gained it never
-  gets one (a stop/start does not help; recreating the sandbox does). Whether the runtime should
-  establish the slot for an older sandbox instead is a microsandbox-side question.

@@ -1,12 +1,6 @@
 ---
-description: The startup-hook contract: hooks run before the Docker engine (when present) and the agent
-  daemon and never on the agent-daemon restart path, a hook may prompt but must never require a terminal, the
-  two-fd interactivity predicate, the streaming-exec requirement for the non-interactive arm, and the
-  no-fallback rule.
-read_if: Changing runStartupHooks / SetUpSandbox hook handling, the HookInteractive seam, hook
-  ordering relative to StartDockerdIfPresent / restartDaemons, or the home-provisioning docs; or
-  diagnosing a startup hook that did not run, a Docker command that failed from a hook, or a
-  prompting hook that failed without a terminal.
+description: 'The startup-hook contract: hooks run before the Docker engine (when present) and the agent daemon and never on the agent-daemon restart path, a hook may prompt but must never require a terminal, the two-fd interactivity predicate, the streaming-exec requirement for the non-interactive arm, and the no-fallback rule.'
+read_if: 'Changing runStartupHooks / SetUpSandbox hook handling, the HookInteractive seam, hook ordering relative to StartDockerdIfPresent / restartDaemons, or the home-provisioning docs; or diagnosing a startup hook that did not run, a Docker command that failed from a hook, or a prompting hook that failed without a terminal.'
 ---
 
 # Startup hooks

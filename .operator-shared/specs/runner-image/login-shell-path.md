@@ -1,6 +1,6 @@
 ---
-description: Contract for keeping the runner image's composed PATH (custom Dockerfile `ENV PATH`, `/opt/agents-sandbox/bin`, project toolchains like go/zig) effective in login-shell contexts by re-merging dropped entries from `AGENTS_SANDBOX_IMAGE_PATH` through a `/etc/profile.d` drop-in (devcontainers-style mergePaths). Supersedes the `/usr/local/bin` symlink stopgap.
-read_if: Working on runner-image PATH handling, login-shell (`-l`) sessions, `run`/`shell` attach, the resolved guest login shell and its per-image cache, custom Dockerfile `ENV PATH`, or the `/etc/profile.d` merge helper.
+description: 'Contract for keeping the runner image''s composed PATH (custom Dockerfile `ENV PATH`, `/opt/agents-sandbox/bin`, project toolchains like go/zig) effective in login-shell contexts by re-merging dropped entries from `AGENTS_SANDBOX_IMAGE_PATH` through a `/etc/profile.d` drop-in (devcontainers-style mergePaths). Supersedes the `/usr/local/bin` symlink stopgap.'
+read_if: 'Working on runner-image PATH handling, login-shell (`-l`) sessions, `run`/`shell` attach, the resolved guest login shell and its per-image cache, custom Dockerfile `ENV PATH`, or the `/etc/profile.d` merge helper.'
 ---
 
 # Login-shell PATH preservation (mergePaths)
