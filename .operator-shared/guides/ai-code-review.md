@@ -1,67 +1,166 @@
 ---
-description: 'How this repo''s AI PR reviewers are set up - the hosted Greptile reviewer on PRs and CodeRabbit (repo config), the maintainer-run correctness-review skill, the plan constraints on CodeRabbit''s risk settings, and the reviewer-round and enqueue-preflight mechanics that follow from them.'
-read_if: 'Working on this repo''s AI code-review setup or CodeRabbit configuration (merge/security risk instructions, path instructions, auto-approvals, tools, the label-gated auto-review opt-in); adding or replacing a reviewer bot; running a reviewer round and landing the result; or diagnosing CodeRabbit behaviour such as a withheld approval or `scripts/enqueue-pr.sh` refusing a PR on its review decision; or using `scripts/pr-review-state.sh`''s discovery and attention rows to pick the next PR.'
+description: 'This repo''s review reference: the accepted review sources, request order and budget, the records that count, the enqueue review gate, and the reviewer-round mechanics.'
+read_if: 'Obtaining, recording, or checking a review before landing a PR; a PR refused by scripts/pr-review-gate.sh; changing the reviewer setup or requesting a round.'
 ---
 
 # AI code review
 
-Two hosted AI reviewers run on this repo, treated as peers - neither is the other's fallback:
+Two hosted AI reviewers run on this repo, and one local reviewer covers the rounds: CodeRabbit and
+Greptile (hosted), and the maintainer-run `correctness-review` skill (delegated). Reviews are advisory in
+substance - they comment, they do not approve - and `scripts/pr-review-gate.sh` makes one required in
+fact before a non-trivial pull request enters the merge queue.
 
-- **Greptile** - the hosted reviewer that comments on pull requests as `greptile-apps[bot]`. Conditional on the repo clearing Greptile's OSS bar (50+ stars, OSI license); see `research/greptile-oss-program-alternatives.md`.
-- **CodeRabbit** - configured in-repo by `.coderabbit.yaml` plus Markdown instruction documents in `.coderabbit/instructions/`. Free on public repos (Team-tier features, no application).
+## Sources
 
-### CodeRabbit OSS plan limits
+| source | artifact | how to start it | bound |
+|---|---|---|---|
+| CodeRabbit | a review object with `commit_id` set | add the `review-ready` label, or comment `@coderabbitai review` | 1-10 reviews per repository per hour |
+| Greptile | one issue comment (`<!-- greptile_summary -->`, a confidence score, and the reviewed commit in its footer); never a review object | comment `@greptileai` | billable per run; a monthly cap in practice |
+| delegated | a review object the loop posts with a `review-record` marker | `correctness-review` on `reviewer-senior`, plus one Spec-completeness pass on `reviewer` | none |
+| human | a review object from any account other than the repository owner | - | none |
 
-- **PR reviews:** 1-10 per developer per hour, scoped per repository; the tier varies with the repository's star count. Rolling window, not a reset quota. Repositories under 10 stars can require a manual trigger (`@coderabbitai review`).
-- **Files per PR review:** 100-300, varying with project community and popularity; reviews over 500 selected files are skipped.
-- **IDE reviews:** 1 per developer per hour. **CLI reviews:** 3 per developer per hour.
-- **PR chat:** 25 messages per developer per hour, in a fixed one-hour window per repository-owning account.
-- **Security:** the OSS page advertises "Security reviews on pull requests by default", but a Security Architecture Review (which `max_security_risk` needs) is documented as Advanced-and-above only, so the limit still withholds every approval. Custom recipes and Pre-Merge Checks are available only under the public-repository exception (up to 10 each).
-- The published adaptive Fair Usage bands cover seat-based plans (Essentials/Team/Advanced/Enterprise), not OSS. No star-to-limit mapping is published; the evidence and the observed caps are in `research/coderabbit-oss-plan-limits.md`.
+A human review counts as it stands and satisfies every clause, including the hosted one: a person read
+the change. The owner-account exclusion in [Records](#records) exists because that account posts the
+loop's threaded replies.
 
-Separately, `.agents/skills/correctness-review/` is a maintainer-run local correctness review. It dispatches a
-`reviewer-large` subagent and writes a report for the maintainer; it does not post to GitHub and does not run Greptile.
+The delegated review is two dispatches aggregated into one record:
 
-## CodeRabbit configuration
+- `.agents/skills/correctness-review/` reviews defects at a distance - cross-component breakage,
+  invariant bypasses, tests that do not assert, prose that overstates - against fourteen rule families,
+  and reports P1/P2 findings with the trigger and the paths traced.
+- One Spec-completeness pass on `reviewer` answers "does the diff implement what the issue or spec
+  asked, and is anything here unasked-for".
 
-`.coderabbit.yaml` (V2 schema) holds the two risk-instruction blocks, `auto_approvals`, the label-gated auto-review
-switch and tone/profile, and the knowledge-base guidelines. Path-scoped guidance is one Markdown document per area in
-`.coderabbit/instructions/` (each with `id`, `name`, `paths` front matter); the directory works with the V2 schema, so
-there is no `reviews.path_instructions`.
+Standards stays out of the gate: `make check`, lint, and the required checks cover what is mechanically
+enforceable, and the remaining smell baseline is judgement a hosted reviewer covers when it runs. If a
+delegated round already reviewed the head the gate evaluates, its output is the record - no second run.
 
-### Constraints that shaped the settings
+The repo docs name a `reviewer-large` subagent; this harness offers `reviewer-senior`. They are the same
+role; use `reviewer-senior`.
 
-- **`max_security_risk` is unset and cannot be set on the OSS plan.** Security Architecture Review requires CodeRabbit Security (Advanced/Enterprise). Without it the assessment is unavailable on every pull request, so the limit would withhold every approval once approvals are enabled. `security_risk_instructions` is likewise inert until Advanced.
-- **The changelog fragment is not a CodeRabbit instruction or check** - the required `changelog` CI check already enforces presence and slug.
-- **`auto_approvals` is off, so CodeRabbit posts no review decision.** It comments on findings but never requests
-  changes or approves, and with the decision off `@coderabbitai approve` only resolves threads. Turning it off stops
-  new change requests; one already posted keeps blocking until it is dismissed (below). Branch protection requires no
-  approvals and lists no CodeRabbit check, so its approval bought nothing while a change request cost a round; a formal
-  gate would need the ruleset to require an approving review (or the `CodeRabbit` check) as well. If one is wanted,
-  `enabled: true` with `max_merge_risk: low` approves low-risk reviews and holds Moderate and above, and
-  `min_blocking_severity: major` leaves only Major/Critical findings blocking (an actionable finding without a severity
-  still blocks).
-- **Trust:** with the configuration file in the repo, a trusted same-repo pull request is reviewed with its own branch's configuration. To pin every review to the default branch, set the web UI's Configuration source to Default branch and turn off Allow configuration changes from trusted PRs.
+## Order and budget
+
+- **Rounds use the delegated reviewer.** It is unbounded, sees the specs, and consumes no hosted
+  allowance.
+- **CodeRabbit first before an enqueue.** Add the `review-ready` label or comment `@coderabbitai review`.
+  If its reply is a rate-limit notice ("next review in N minutes"), request Greptile with `@greptileai`
+  instead of waiting out the window; adopt its summary when it lands.
+- **Greptile at most once per PR per batch**, and not at all when a Greptile summary at the current head
+  already exists.
+- **Never request while a review is running**, and settle the head first: see [Review rounds](#review-rounds).
+- **One trigger path.** The loop requests reviews and posts records; subagents neither request nor
+  record.
+
+## Records
+
+A review counts only when it is *at the current content* ([Freshness](#freshness)) and comes from an
+accepted source:
+
+- **CodeRabbit** - its review object is the record; nothing to adopt.
+- **Greptile** - adopt it by posting one `gh pr review <n> --comment` that quotes the confidence score,
+  the reviewed commit from its footer, and the findings, with the marker
+  `<!-- review-record source=greptile sha=<sha> -->`.
+- **Delegated** - post the aggregated report as `gh pr review <n> --comment` with
+  `<!-- review-record source=delegated sha=<sha> -->`, immediately after the round, with the head
+  unchanged.
+- **Human** - a review by an account other than the repository owner counts as it stands.
+- **Owner account** - a `COMMENTED` review by the repository owner without a `review-record` marker is
+  a threaded reply, not a record. Counting it would let the loop review its own work.
+
+An adoption or record is never posted for any commit but the current head. GitHub sets the review's
+`commit_id` itself; the marker's `sha` is the cross-check that catches a head that moved between the
+review and the recording. A moved head means asking the reviewer again, never adopting a stale report.
+
+### Freshness
+
+- **Fast path:** the record's commit is the head.
+- **Otherwise, content equality:** hash `git diff --binary "$(git merge-base <base> <commit>)" <commit>`
+  for the record's commit and for the head. Equal hashes mean the review still covers the content.
+
+An `update-branch` merge, a clean merge from the base, a content-preserving rebase, and a stacked upper
+PR retargeted after the lower merged all leave the diff equal, so the review stays valid. Any commit
+that changes the PR's own content after the review invalidates it, including a conflict resolution
+during an update.
+
+The reviewed commit must be in the local object database; the gate fetches it by SHA when missing. A
+commit or base branch it cannot resolve refuses the gate rather than assuming equality.
+
+## The gate
+
+```console
+scripts/pr-review-gate.sh <n>
+```
+
+It prints one verdict line and, on a failure, the next action:
+
+```text
+review-gate: PR #<n>: pass (<reason>)
+review-gate: PR #<n>: fail (<clause>)
+review-gate: PR #<n>: next: <action>
+```
+
+Exit status is `0` pass, `1` fail, `2` usage. The script is read-only: it reads GitHub and the local
+object database and never posts, labels, pushes, or enqueues.
+
+A pull request may be enqueued when all of these hold:
+
+1. no standing `CHANGES_REQUESTED` review decision - `scripts/enqueue-pr.sh` checks this itself, for
+   trivial PRs too;
+2. it is trivial, or it carries a review at content from an accepted source;
+3. it is trivial, or every review thread on it is resolved;
+4. it is trivial, or its diff touches no high-risk path, or one of its covering reviews is hosted
+   (CodeRabbit, Greptile, or a human). A delegated review is not hosted.
+
+**Trivial** means `ci/classify-changes.sh` prints `code=false` for the PR's changed-file list - the same
+definition the CI `changes` gate uses. There is no second definition of "not code".
+
+**High-risk paths** are `internal/sandbox/envsecret/`, `internal/sandbox/secretbinding/`,
+`internal/sandbox/network/`, `internal/projectguard/`, `internal/projecttrust/`,
+`internal/sandbox/mounts/`, `internal/sandbox/image/`, `internal/upgrade/`, `internal/atomicwrite/`, and
+`internal/sandbox/state/`. They are the path form of `.coderabbit.yaml`'s `merge_risk_instructions`;
+that file is the prose source, the script is the path form, and both change together.
+
+`scripts/enqueue-pr.sh` calls the gate after its review-decision preflight and again after the check
+watch, and refuses on a non-zero exit with the gate's lines. Both are preflights, not queue guarantees:
+a state change after the read is not covered. A required status check is the documented next step if the
+rule must also hold for merges made through the web UI.
+
+## Pre-push vs gate reviews
+
+An implementer's own review round is authoring, not a gate record. It runs before the push (superpowers'
+`requesting-code-review` is the general instruction) and shapes the commit; its findings then change the
+content it reviewed, so it cannot certify the pushed head. Nothing is posted for it.
+
+The one bridge: when that last pass reviewed exactly the commit that gets pushed, its report may be
+posted as the delegated record. Otherwise the gate asks for a review of the pushed head.
+
+Rounds inside `handle-pr-feedback` use the delegated reviewer every time; the gate decides whether an
+ordinary PR has enough, and `enqueue-pr.sh` refuses the rest.
 
 ## Review rounds
 
-Automatic review is off: `reviews.auto_review` sets `enabled: false` with `labels: ["review-ready"]`, so adding that
-label to a pull request starts one review, and `auto_incremental_review: false` keeps a later push from spending
-another. Comment `@coderabbitai review` to start a round by hand, including the re-review after a push. The label path
-still honours `base_branches` and `ignore_usernames`: a `release/*` backport pull request from `github-actions[bot]` is
-excluded by `ignore_usernames`, so labelling it does nothing and it needs an explicit request. The allowance these
-switches bound is documented under [CodeRabbit OSS plan limits](#coderabbit-oss-plan-limits).
+Automatic review is off: `reviews.auto_review` sets `enabled: false` with `labels: ["review-ready"]`, so
+adding that label starts one review, and `auto_incremental_review: false` keeps a later push from
+spending another. Comment `@coderabbitai review` to start a round by hand, including the re-review after
+a push. The label path still honours `base_branches` and `ignore_usernames`: a `release/*` backport pull
+request from `github-actions[bot]` is excluded by `ignore_usernames`, so labelling it does nothing and it
+needs an explicit request. The allowance these switches bound is documented under
+[CodeRabbit OSS plan limits](#coderabbit-oss-plan-limits).
 
 A review request is bound to the head it was issued on. Pushing, retargeting the base, or updating the
 branch between the comment and the run makes CodeRabbit answer *"Pull request base or head changed"* and
 post no review at all. Retarget and update first, then ask once; don't push while a review is running.
+A stacked upper PR is the exception: keep its base on the lower PR until that PR merges, because
+retargeting early puts the lower PR's changelog fragment in its diff and the required `changelog` check
+rejects the slug. After the lower merges, retarget and update the upper PR so its checks rerun against
+the narrower diff (mechanics: [the GitHub workflow](github-workflow.md)).
 
-CodeRabbit reviews incrementally, and a round now lands as `COMMENTED` comments: no approval, no change request.
-Reply on each addressed thread with the commit or test that closes it and resolve it, so the next round starts clean;
-an unaddressed finding never blocks the queue. A `CHANGES_REQUESTED` can now only come from a human reviewer or
-another bot, and is cleared by an explicit approving review or a dismissal from someone authorized to dismiss it.
-`scripts/enqueue-pr.sh` refuses an observed `CHANGES_REQUESTED`; its preflight and limits are in
-`.operator-shared/guides/github-workflow.md`.
+CodeRabbit reviews incrementally, and a round lands as `COMMENTED` comments: no approval, no change
+request. Reply on each addressed thread with the commit or test that closes it and resolve it, so the
+next round starts clean; an unaddressed finding never blocks the queue. A `CHANGES_REQUESTED` can now
+only come from a human reviewer or another bot, and is cleared by an explicit approving review or a
+dismissal from someone authorized to dismiss it. `scripts/enqueue-pr.sh` refuses an observed
+`CHANGES_REQUESTED`.
 
 Disabling the decision does not remove decisions already posted. On an open pull request still showing a
 `CHANGES_REQUESTED` from `coderabbitai[bot]`, find the review id and dismiss it once with write access:
@@ -73,8 +172,11 @@ gh api --method POST repos/inoio/agents-sandbox/pulls/<pr>/reviews/<review-id>/d
   -f message='Superseded: CodeRabbit is advisory'
 ```
 
-`scripts/pr-review-state.sh` snapshots the same state to a file for a briefing. Its `checks` array is
-the full `statusCheckRollup` set with a derived bucket, and `--attention` flags a check that is neither
+Greptile and human reviewers answer a re-request with a decision, so request theirs again after the
+fixes.
+
+`scripts/pr-review-state.sh` snapshots the same state to a file for a briefing. Its `checks` array is the
+full `statusCheckRollup` set with a derived bucket, and `--attention` flags a check that is neither
 `pass` nor `skipping`. It does not classify checks as required or advisory; `scripts/enqueue-pr.sh`'s
 `gh pr checks --required` read is the authoritative merge preflight. `--mine --attention` selects the
 open PRs that need action, and `--search` takes any `gh pr list --search` query; a discovery that reaches
@@ -84,10 +186,72 @@ CodeRabbit pauses itself in two ways. A commit-limit pause posts "Reviews paused
 `@coderabbitai resume` to continue. A re-request on an already-reviewed head answers "Already reviewed the
 last commit. Use `@coderabbitai full review`", so comment `@coderabbitai full review` to force a full pass
 (the incremental re-request will not run). The OSS plan also includes a small number of reviews per hour
-(see the plan limits above), and a burst of pushes spends it; a review that never arrives because the
-allowance is spent is not a head mismatch. A standing `CHANGES_REQUESTED` still clears only by an approving
-review or a dismissal, whichever of these recovers the review.
+(see the plan limits below), and a burst of pushes spends it; a review that never arrives because the
+allowance is spent is not a head mismatch. A standing `CHANGES_REQUESTED` still clears only by an
+approving review or a dismissal, whichever of these recovers the review.
+
+## Recurring findings
+
+When successive rounds return one class of finding on one mechanism, adding another case is the wrong
+move: replace the mechanism (delete it, narrow the accepted input to a closed subset, or delegate to the
+real parser) or hand the PR to a human. A candidate that only adds a guard, a flag, a config key, or a
+test that emulates a foreign tool is not a simplification. The detection, the bar, and the
+`continue`/`simplify`/`defer`/`park` verdicts are the review-churn protocol in the
+`handle-pr-feedback` skill.
+
+## CodeRabbit OSS plan limits
+
+- **PR reviews:** 1-10 per developer per hour, scoped per repository; the tier varies with the
+  repository's star count. Rolling window, not a reset quota. Repositories under 10 stars can require a
+  manual trigger (`@coderabbitai review`).
+- **Files per PR review:** 100-300, varying with project community and popularity; reviews over 500
+  selected files are skipped.
+- **IDE reviews:** 1 per developer per hour. **CLI reviews:** 3 per developer per hour.
+- **PR chat:** 25 messages per developer per hour, in a fixed one-hour window per repository-owning
+  account.
+- **Security:** the OSS page advertises "Security reviews on pull requests by default", but a Security
+  Architecture Review (which `max_security_risk` needs) is documented as Advanced-and-above only, so the
+  limit still withholds every approval. Custom recipes and Pre-Merge Checks are available only under the
+  public-repository exception (up to 10 each).
+- The published adaptive Fair Usage bands cover seat-based plans (Essentials/Team/Advanced/Enterprise),
+  not OSS. No star-to-limit mapping is published; the evidence and the observed caps are in
+  [the CodeRabbit plan research](../research/coderabbit-oss-plan-limits.md).
+
+## CodeRabbit configuration
+
+`.coderabbit.yaml` (V2 schema) holds the two risk-instruction blocks, `auto_approvals`, the label-gated
+auto-review switch and tone/profile, and the knowledge-base guidelines. Path-scoped guidance is one
+Markdown document per area in `.coderabbit/instructions/` (each with `id`, `name`, `paths` front matter);
+the directory works with the V2 schema, so there is no `reviews.path_instructions`.
+
+### Constraints that shaped the settings
+
+- **`max_security_risk` is unset and cannot be set on the OSS plan.** Security Architecture Review
+  requires CodeRabbit Security (Advanced/Enterprise). Without it the assessment is unavailable on every
+  pull request, so the limit would withhold every approval once approvals are enabled.
+  `security_risk_instructions` is likewise inert until Advanced.
+- **The changelog fragment is not a CodeRabbit instruction or check** - the required `changelog` CI
+  check already enforces presence and slug.
+- **`auto_approvals` is off, so CodeRabbit posts no review decision.** It comments on findings but never
+  requests changes or approves, and with the decision off `@coderabbitai approve` only resolves threads.
+  Turning it off stops new change requests; one already posted keeps blocking until it is dismissed
+  (above). Branch protection requires no approvals and lists no CodeRabbit check, so its approval bought
+  nothing while a change request cost a round; the review gate, not an approval rule, is what makes a
+  review matter. If an approval rule is wanted, `enabled: true` with `max_merge_risk: low` approves
+  low-risk reviews and holds Moderate and above, and `min_blocking_severity: major` leaves only
+  Major/Critical findings blocking (an actionable finding without a severity still blocks).
+- **Trust:** with the configuration file in the repo, a trusted same-repo pull request is reviewed with
+  its own branch's configuration. To pin every review to the default branch, set the web UI's
+  Configuration source to Default branch and turn off Allow configuration changes from trusted PRs.
+
+### The reviewers' provenance
+
+Greptile is conditional on the repo clearing Greptile's OSS bar (50+ stars, OSI license); see
+[the Greptile OSS research](../research/greptile-oss-program-alternatives.md). CodeRabbit is configured
+in-repo and is free on public repos (Team-tier features, no application).
 
 ## Not covered here
 
-Whether a pull request needs a human reviewer, the merge queue, and the required-check set are `specs/ci/ci-pipeline.md`; this guide covers the reviewers and how to run their rounds.
+The merge queue, the required-check set, and whether a PR needs a human reviewer are in
+`specs/ci/ci-pipeline.md`; the reviewer-round orchestration and the churn protocol are in the
+`handle-pr-feedback` skill.

@@ -39,8 +39,8 @@
   - Description: How each agent opens a host link from the VM, the OSC 8 wrinkle, and the network-free opener transport.
   - Read If: Working on host link/URL opening (#273), the in-VM `xdg-open` shim, or a VM→host action channel.
 - `guides/ai-code-review.md`
-  - Description: This repo's AI reviewers: Greptile, CodeRabbit config, the maintainer correctness review, and reviewer-round mechanics.
-  - Read If: Changing reviewer setup or CodeRabbit settings; running a reviewer round; `scripts/enqueue-pr.sh` refusing a PR; or using `scripts/pr-review-state.sh`'s discovery and attention rows to pick the next PR.
+  - Description: The review reference: accepted sources (CodeRabbit, Greptile, delegated, human), request order and budget, records and freshness, the enqueue review gate, rounds, CodeRabbit config.
+  - Read If: Obtaining, recording, or checking a review before landing a PR; a PR refused by `scripts/pr-review-gate.sh`; changing reviewer setup or CodeRabbit settings; running a reviewer round; using `scripts/pr-review-state.sh`'s discovery and attention rows.
 - `guides/branch-worktree-cleanup.md`
   - Description: How `cleanup-merged-branches.sh` removes merged worktrees/branches and reports the rest.
   - Read If: Running local worktree cleanup; a branch the sweep kept or removed.

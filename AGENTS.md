@@ -51,6 +51,8 @@ overlap or pick another issue. This keeps two people from opening competing PRs 
 
 Finalizing a feature, issue, or other implementation work defaults to pushing a branch and opening a PR. Ask the user
 how to finalize only when the work is exploratory, or when the finalization would be destructive or is not PR-shaped.
+A non-trivial PR needs a review at its current content before it can land: `scripts/pr-review-gate.sh <n>` names what is
+missing, and `.operator-shared/guides/ai-code-review.md` covers the accepted sources and the record to post.
 
 Landing a PR — reviewer rounds, stacked PRs, the merge queue: use `.agents/skills/handle-pr-feedback`; the
 mechanics are in `.operator-shared/guides/github-workflow.md` and the reviewer rounds in
