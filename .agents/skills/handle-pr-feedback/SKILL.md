@@ -86,8 +86,9 @@ or removes a shape of input; if neither, it is not a simplification.**
   narrowed shape. Reply on every thread it supersedes with the commit and one line on what replaced it;
   resolve them. Retarget and update first, then request one review on the settled head. Post
   `<!-- review-churn:check head=<sha> verdict=simplify path=<path> -->` as an issue comment on the PR
-  (not a commit comment), so a later check that greps the PR's issue comments finds it. One per episode:
-  if the same path reads `rounds >= 6` again after a marker names it, the next verdict is `park`.
+  (not a commit comment), so a later check that greps the PR's issue comments finds it. One
+  simplification per path per episode: after a marker names a path, a second `simplify` there is `park`,
+  while `continue` and `defer` stay available for a finding that is not the mechanism the marker names.
 - **`defer`** - for each finding that is real and definitely out of scope, file one follow-up issue, reply
   on the thread with its link, and resolve it. Definitely out of scope means all of: the finding describes
   behavior this PR does not change or a capability it explicitly excludes; it is not required by a
@@ -106,11 +107,14 @@ or removes a shape of input; if neither, it is not a simplification.**
 
 **The label** is created once by a maintainer, never by this skill
 (`gh label create review-churn --description "Parked: review churn; a human must choose the approach" --color B60205`).
-If it is missing, post the comment and say so in the batch report.
+If it is missing, post the comment - its marker still records the verdict - and say so in the batch report:
+a later selection reads the label, not the marker.
 
 **The park comment** carries the evidence:
 
 ```markdown
+<!-- review-churn:check head=<sha> verdict=park path=<path> -->
+
 ## Parked: review churn
 
 <N> review rounds have landed on `<path>` since <sha>, and each fix has added a case to <mechanism>

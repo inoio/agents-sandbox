@@ -23,12 +23,14 @@ contract those procedures implement.
 - **Gate runner:** the account the gate's `gh` calls are authenticated as. GitHub records a thread reply
   as a review by the account that posted it, so the runner nearly always has a review on a PR it has
   worked on; those are the loop's own writes, not a reading of the change.
-- **Review at content:** the record's commit and the current head carry the same pull-request diff
-  (§Freshness).
+- **Review at content:** the reviewed change, applied to the current base, produces the tree the merge
+  queue would produce (§Freshness).
 - **Hosted source:** CodeRabbit, Greptile, or a human reviewer. A delegated review is not hosted.
 - **High-risk paths:** the paths in `scripts/pr-review-gate.sh`'s `requires_hosted_review` pattern. They
-  are the path form of `.coderabbit.yaml`'s `merge_risk_instructions`, which is the prose source; the two
-  change together.
+  are the subset of `.coderabbit.yaml`'s `merge_risk_instructions` that a path can express: the secret,
+  network, trust-gate, mount, image-build, self-update, atomicwrite, and state-locking packages. The
+  prose source is behavioural and broader - a RootState read-modify-write in another package is high risk
+  there and is not detected here - so the pattern tracks it, and does not claim to be its image.
 
 ## The gate
 
@@ -75,30 +77,32 @@ review and the recording.
 ## Freshness
 
 - **Fast path:** the record's commit is the head.
-- **Otherwise, content equality:** hash the *patch text* of `git diff --binary "$(git merge-base <base>
-  <commit>)" <commit>` for the record's commit and for the head, with the `index` line (the blob IDs) and
-  the `@@` hunk ranges and headings removed. Equal hashes mean the review still covers the content.
+- **Otherwise, tree equality:** take the reviewed change - `git diff <merge-base(base, commit)> <commit>` -
+  apply it to the current base's tree, and compare the result with `git merge-tree --write-tree <base>
+  <head>`, the tree the merge queue would produce. Equal trees mean the review still covers the content.
 
-An `update-branch` merge, a clean merge from the base, a content-preserving rebase, and a stacked upper PR
-retargeted after the lower merged all leave the patch text equal, so the review stays valid. That includes
-a base change to the *same file* as the PR's change, in another hunk: the blob IDs and the line numbers
-both move there, and neither is part of the comparison. Whitespace stays in the comparison, so a
-whitespace-only commit still invalidates the review. Any commit that changes the PR's own content after
-the review invalidates it, including a conflict resolution during an update.
+The compared value is what merging the PR gives, so everything that leaves the PR's own change alone keeps
+the review valid: an `update-branch` merge, a clean merge from the base, a content-preserving rebase, a
+stacked upper PR retargeted after the lower merged, a base change to the same file in another hunk, and a
+head that has not merged a base which has since moved. Any commit that changes the PR's own content
+invalidates it, including a conflict resolution, a whitespace-only change, and the same edit moved to
+another block of the file whose three lines of context are identical - a patch-text identity cannot tell
+that last case from a base shift, and tree equality can.
 
-Two cases still invalidate a review whose PR content is unchanged, both in the fail-closed direction: a
-base change inside the three lines of context the hunk shows, where the reviewer's surroundings now differ
-from what the diff displays, and a base change to a binary file the PR also changes, whose binary patch is
-expressed as a delta against the base. Each asks for one more review rather than merging on a stale one.
+A patch that no longer applies, and a head that no longer merges cleanly with the base, are both read as
+content changes: the review is refused and one more is requested. That is the fail-closed direction.
 
-The comparison never uses an external diff (`--no-ext-diff`): a `GIT_EXTERNAL_DIFF` variable or a
-`diff.external` setting would otherwise decide what the gate reads, and one that prints nothing makes
-every comparison look equal.
+The patch is read raw: `--no-ext-diff`, `--no-textconv`, and fixed `a/`/`b/` prefixes. An external diff, a
+textconv driver, or a `diff.noprefix` setting would otherwise decide what the gate compares - one that
+prints nothing hides every change - and the patch has to describe real content for `git apply` to
+reproduce it. The tree comparison needs git 2.38 or newer.
 
-The reviewed commit must be in the local object database; the gate fetches it by SHA when missing. A
-remote-tracking base branch is refreshed before the comparison, so a base-only merge is not mistaken for a
-content change. A commit or base branch the gate cannot resolve, or a diff whose command fails, refuses
-the PR rather than assuming equality.
+The reviewed commit must be in the local object database; the gate fetches it by SHA when missing, and
+does the same once for the head, which may have been pushed from another checkout. A remote-tracking base
+branch is refreshed before the comparison. Each review is compared in turn; a comparison the gate cannot
+run is reported only when no review counted, so an older review the checkout cannot resolve does not hide
+a later review at the head. A commit or base branch the gate cannot resolve, or a diff whose command
+fails, refuses the PR rather than assuming equality.
 
 ## Enforcement
 
@@ -161,8 +165,9 @@ Exactly one per check: `continue`, `simplify`, `defer`, or `park`. `defer` may a
   narrowed shape. Reply on every superseded thread with the commit and what replaced it, and resolve it.
   Retarget and update first, then request one review on the settled head. Post
   `<!-- review-churn:check head=<sha> verdict=simplify path=<path> -->` as an issue comment on the PR.
-  One per episode: if the same path reads six rounds again after a marker names it, the next verdict is
-  `park`.
+  One simplification per path per episode: after a marker names a path, a second `simplify` there is
+  `park`, while `continue` and `defer` stay available for a finding that is not the mechanism the marker
+  names.
 - **`defer`** - for each finding that is real and definitely out of scope, file one follow-up issue, reply
   with its link, and resolve the thread. Definitely out of scope means all of: the finding describes
   behavior this PR does not change or a capability it explicitly excludes; it is not required by a
@@ -172,16 +177,20 @@ Exactly one per check: `continue`, `simplify`, `defer`, or `park`. `defer` may a
   episode.
 - **`park`** - no candidate meets the bar, or a second `simplify` verdict lands on the same path. Post one
   comment with the evidence (rounds and threads per path, the one class, the rejected candidates and why,
-  the deferred findings), add the `review-churn` label, and drop the PR from the batch: no fix rounds, no
-  pushes, no review requests, no check-fixing. It stays open, branch intact. Parking is not a question to
+  the deferred findings) and the marker `<!-- review-churn:check head=<sha> verdict=park path=<path>
+  -->`, add the `review-churn` label, and drop the PR from the batch: no fix rounds, no pushes, no review
+  requests, no check-fixing. If the label cannot be added, say so in the batch report: the marker still
+  records the park in the PR's comments, but a later selection reads the label. It stays open, branch intact. Parking is not a question to
   the user; it is the loop declining to spend more rounds on an undecided approach.
 
 ### State
 
 GitHub is the only state store.
 
-- **Parked:** the `review-churn` label. PR selection skips it; handling a parked PR requires the user to
-  name it. A maintainer creates the label once; the loop never creates labels.
+- **Parked:** the `review-churn` label, or a marker whose verdict is `park` when the label could not be
+  added. PR selection skips the label; a park marker without the label is reported so a maintainer adds
+  it. Handling a parked PR requires the user to name it. A maintainer creates the label once; the loop
+  never creates labels.
 - **Episode:** the marker above, read by grepping the PR's issue comments for `review-churn:check`.
   `continue` and `defer` write no marker.
 
