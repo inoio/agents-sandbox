@@ -387,12 +387,15 @@ func newPrReviewStateHarness(t *testing.T) *prReviewStateHarness {
 func (h *prReviewStateHarness) run(args ...string) ScriptResult {
 	h.t.Helper()
 	_ = os.Remove(h.argvPath)
+	searchPath := h.binDir + string(os.PathListSeparator) + envOption("PATH")
+	if h.shimDir != "" {
+		searchPath = h.shimDir + string(os.PathListSeparator) + searchPath
+	}
 	env := map[string]string{
 		"PR_REVIEW_STATE_FAKE_GH": "1",
 		"PR_REVIEW_STATE_DIR":     h.dataDir,
 		"GH_ARGV":                 h.argvPath,
-		"PATH":                    h.binDir + string(os.PathListSeparator) + envOption("PATH"),
-		"JDK_BIN_DIR":             h.shimDir,
+		"PATH":                    searchPath,
 	}
 	return RunScript(h.t, h.workDir, env, repositoryScript(h.t, "pr-review-state.sh"), args...)
 }
@@ -501,9 +504,9 @@ func (h *prReviewStateHarness) writeThreadPageAt(
 }
 
 // breakAggregation makes the snapshot script's review-thread aggregation fail.
-// The harness hands the script a directory holding the real jq binary
-// (JDK_BIN_DIR); the script defines a jq function that fails only the
-// aggregation's `jq -s <program> <pages…>` form, so every other read is intact.
+// It writes an executable jq wrapper into a shim directory the harness prepends
+// to PATH; the wrapper fails only the aggregation's `jq -s <program> <pages…>`
+// form and execs the real jq for every other read.
 func (h *prReviewStateHarness) breakAggregation() {
 	h.t.Helper()
 	shimDir := filepath.Join(h.workDir, "jq-aggregation-failure")
@@ -514,12 +517,16 @@ func (h *prReviewStateHarness) breakAggregation() {
 	if err != nil {
 		h.t.Fatalf("find real jq: %v", err)
 	}
-	realBinary, err := os.ReadFile(realJQ)
+	realJQ, err = filepath.Abs(realJQ)
 	if err != nil {
-		h.t.Fatalf("read real jq: %v", err)
+		h.t.Fatalf("resolve real jq: %v", err)
 	}
-	if err := os.WriteFile(filepath.Join(shimDir, "jq"), realBinary, 0o755); err != nil {
-		h.t.Fatalf("write jq copy: %v", err)
+	quotedJQ := "'" + strings.ReplaceAll(realJQ, "'", `'\''`) + "'"
+	wrapper := "#!/usr/bin/env bash\n" +
+		"if [ \"$1\" = -s ] && [ $# -ge 3 ]; then exit 1; fi\n" +
+		"exec " + quotedJQ + " \"$@\"\n"
+	if err := os.WriteFile(filepath.Join(shimDir, "jq"), []byte(wrapper), 0o755); err != nil {
+		h.t.Fatalf("write jq wrapper: %v", err)
 	}
 	h.shimDir = shimDir
 }

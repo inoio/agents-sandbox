@@ -40,25 +40,6 @@ set -euo pipefail
 REQUIRED_CHECKS=(lint test race deadcode changelog "integration (docker build)")
 known_gate_list_note="known-gate-list, not authoritative; gh pr checks <PR> --required is the preflight"
 
-# install_jq_aggregation_failure: make the review-thread aggregation fail, for
-# the read-back harness only. JDK_BIN_DIR must name a directory holding the real
-# jq binary; a `jq` function there shadows that binary for this script and
-# refuses the aggregation's `jq -s <program> <pages…>` form while every other
-# read runs the real tool. jq had already passed its local probe when the
-# function is installed at the end of `snapshot`, so the script's own probes and
-# the required-check argument list are untouched. With JDK_BIN_DIR unset nothing
-# is installed, and the binary's path is shell-quoted into the body.
-install_jq_aggregation_failure() {
-  local hint="${JDK_BIN_DIR:-}"
-  [[ -n "$hint" && -x "$hint/jq" ]] || return 0
-  local real
-  real="$(printf %q "$hint/jq")"
-  eval "jq() {
-  if [ \"\$#\" -ge 3 ] && [ \"\$1\" = -s ]; then return 1; fi
-  command $real \"\$@\"
-}"
-}
-
 usage() {
   sed -n '2,/^$/p' "$0" | sed 's/^# \{0,1\}//'
 }
@@ -355,5 +336,4 @@ if [[ $# -lt 1 ]]; then
   exit 2
 fi
 
-install_jq_aggregation_failure
 snapshot "$@"
