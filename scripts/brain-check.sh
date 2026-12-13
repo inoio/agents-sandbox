@@ -112,6 +112,7 @@ frontmatter_keys() {
         rest = substr(line, length(plain) + 2)
         sub(/^[ \t]+/, "", rest)
         if (rest ~ /^(\||>)/ || rest ~ /^["\047]/) { plain = "" }
+        else if (rest == "" || rest ~ /^#/) { print plain ": a comment-only value reads as null" ; plain = "" }
         else { check(rest, "the plain scalar") }
         next
       }

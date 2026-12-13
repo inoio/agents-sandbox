@@ -173,6 +173,33 @@ description: Demo contract.
 		assertContains(t, "output", brainCheckOutput(result), "brain-check: ok")
 	})
 
+	for _, key := range []string{"description", "read_if"} {
+		t.Run("comment-only "+key+" fails", func(t *testing.T) {
+			t.Parallel()
+			root := newBrainCheckBrain(t, "frontmatter-comment-only-"+key)
+			writeDoc(t, filepath.Join(root, ".operator-shared", "specs", "demo", "contract.md"),
+				brainCheckCommentOnlyFrontmatter(key))
+
+			result := runBrainCheck(t, root)
+
+			assertStatus(t, result, 1)
+			assertContains(t, "output", brainCheckOutput(result),
+				"specs/demo/contract.md: "+key+": a comment-only value reads as null")
+		})
+	}
+
+	t.Run("quoted hash-only frontmatter passes", func(t *testing.T) {
+		t.Parallel()
+		root := newBrainCheckBrain(t, "frontmatter-quoted-hash")
+		writeDoc(t, filepath.Join(root, ".operator-shared", "specs", "demo", "contract.md"),
+			"---\ndescription: '# TODO'\nread_if: Working on the demo.\n---\n\n# Demo\n")
+
+		result := runBrainCheck(t, root)
+
+		assertStatus(t, result, 0)
+		assertContains(t, "output", brainCheckOutput(result), "brain-check: ok")
+	})
+
 	t.Run("quoted frontmatter with colon and hash passes", func(t *testing.T) {
 		t.Parallel()
 		root := newBrainCheckBrain(t, "frontmatter-quoted")
@@ -640,6 +667,14 @@ func brainCheckCatalog() string {
 		"- `plans/demo-plan.md`\n" +
 		"  - Description: Demo plan.\n" +
 		"  - Read If: Executing the demo plan.\n"
+}
+
+// brainCheckCommentOnlyFrontmatter is a demo contract whose key holds only a
+// comment, which a YAML reader parses as null.
+func brainCheckCommentOnlyFrontmatter(key string) string {
+	values := map[string]string{"description": "Demo contract.", "read_if": "Working on the demo."}
+	values[key] = "# TODO"
+	return "---\ndescription: " + values["description"] + "\nread_if: " + values["read_if"] + "\n---\n\n# Demo\n"
 }
 
 // brainCheckDoc reads one file of a brain fixture.
