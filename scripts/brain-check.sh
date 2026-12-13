@@ -111,14 +111,19 @@ frontmatter_keys() {
         sub(/:.*/, "", plain)
         rest = substr(line, length(plain) + 2)
         sub(/^[ \t]+/, "", rest)
-        if (rest ~ /^(\||>)/ || rest ~ /^["\047]/) { plain = "" }
+        if (rest ~ /^(\||>)/ || rest ~ /^["\047]/) {
+          plain = ""
+          skip = 1 # a quoted or block value owns its continuations; do not re-open
+        }
         else if (rest == "" || rest ~ /^#/) { print plain ": a comment-only value reads as null" ; plain = "" }
         else { check(rest, "the plain scalar") }
         next
       }
       if (line ~ /^[ \t]+#/) { next } # a full-line comment is not scalar content
+      if (skip && line ~ /^[ \t]/) { next } # still inside the quoted or block value
       if (plain != "" && line ~ /^[ \t]+/) { check(line, "a plain-scalar continuation") }
       plain = ""
+      skip = 0
     }
   ' "$1"
 }
