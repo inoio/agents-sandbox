@@ -1,6 +1,6 @@
 ---
-description: Design review of learn mode and its strict config-transfer boundary, prompted by the two parallel implementations (#1173 and #1174 of #1151) - value decomposition, package map, essential vs accidental complexity, a modularization plan, and simpler ways to deliver the same user outcome.
-read_if: Planning learn mode's next increment or the 0.9.0-beta scope; deciding between #1173 and #1174; touching `internal/sandbox/readback`, `analyser`, `learn`, `firstrun` seed, `channel`, `configmerge`, `modelsdev`, `keypattern`, or `learnpatterns`; or asking why learn mode is large, single-harness, or gated.
+description: 'Design review of learn mode and its strict config-transfer boundary after the parallel #1151 implementations (#1173/#1174): value, line counts, complexity, modularization, and simpler delivery options.'
+read_if: 'Planning the next learn-mode increment or the 0.9.0-beta scope; deciding between #1173 and #1174; changing readback, analyser, learn, the first-run seed, channel, configmerge, modelsdev, keypattern, or learnpatterns; or asking why learn mode is large, single-harness, or gated.'
 ---
 
 # Learn mode: architecture and simplification review
