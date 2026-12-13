@@ -78,7 +78,12 @@ description: Demo contract.
 		result := runBrainCheck(t, root)
 
 		assertStatus(t, result, 1)
-		assertContains(t, "output", brainCheckOutput(result), "specs/demo/contract.md: unquoted ':' in description")
+		assertContains(
+			t,
+			"output",
+			brainCheckOutput(result),
+			"specs/demo/contract.md: description: unquoted colon in the plain scalar",
+		)
 	})
 
 	t.Run("unquoted hash in frontmatter fails", func(t *testing.T) {
@@ -93,7 +98,64 @@ description: Demo contract.
 		result := runBrainCheck(t, root)
 
 		assertStatus(t, result, 1)
-		assertContains(t, "output", brainCheckOutput(result), "specs/demo/contract.md: unquoted '#' in description")
+		assertContains(
+			t,
+			"output",
+			brainCheckOutput(result),
+			"specs/demo/contract.md: description: unquoted hash in the plain scalar",
+		)
+	})
+
+	t.Run("frontmatter quoted after extra separator whitespace passes", func(t *testing.T) {
+		t.Parallel()
+		root := newBrainCheckBrain(t, "frontmatter-two-space-quoted")
+		writeDoc(t, filepath.Join(root, ".operator-shared", "specs", "demo", "contract.md"),
+			"---\ndescription:  'Demo: text #144'\nread_if: Working on the demo.\n---\n\n# Demo\n")
+
+		result := runBrainCheck(t, root)
+
+		assertStatus(t, result, 0)
+		assertContains(t, "output", brainCheckOutput(result), "brain-check: ok")
+	})
+
+	t.Run("plain-scalar continuation with a colon fails", func(t *testing.T) {
+		t.Parallel()
+		root := newBrainCheckBrain(t, "frontmatter-continuation-colon")
+		writeDoc(t, filepath.Join(root, ".operator-shared", "specs", "demo", "contract.md"),
+			"---\ndescription: Demo contract\n  continued: hidden\nread_if: Working on the demo.\n---\n\n# Demo\n")
+
+		result := runBrainCheck(t, root)
+
+		assertStatus(t, result, 1)
+		assertContains(t, "output", brainCheckOutput(result),
+			"specs/demo/contract.md: description: unquoted colon in a plain-scalar continuation")
+	})
+
+	t.Run("folded plain-scalar continuation passes", func(t *testing.T) {
+		t.Parallel()
+		root := newBrainCheckBrain(t, "frontmatter-continuation-plain")
+		writeDoc(
+			t,
+			filepath.Join(root, ".operator-shared", "specs", "demo", "contract.md"),
+			"---\ndescription: Demo contract\n  continued plainly here.\nread_if: Working on the demo.\n---\n\n# Demo\n",
+		)
+
+		result := runBrainCheck(t, root)
+
+		assertStatus(t, result, 0)
+		assertContains(t, "output", brainCheckOutput(result), "brain-check: ok")
+	})
+
+	t.Run("block scalar frontmatter with colon and hash passes", func(t *testing.T) {
+		t.Parallel()
+		root := newBrainCheckBrain(t, "frontmatter-block-scalar")
+		writeDoc(t, filepath.Join(root, ".operator-shared", "specs", "demo", "contract.md"),
+			"---\ndescription: >\n  Demo: contract #144.\nread_if: Working on the demo.\n---\n\n# Demo\n")
+
+		result := runBrainCheck(t, root)
+
+		assertStatus(t, result, 0)
+		assertContains(t, "output", brainCheckOutput(result), "brain-check: ok")
 	})
 
 	t.Run("quoted frontmatter with colon and hash passes", func(t *testing.T) {

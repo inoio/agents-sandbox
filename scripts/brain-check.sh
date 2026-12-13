@@ -73,23 +73,52 @@ check_frontmatter() {
   done < <(find "$BRAIN/index" "$BRAIN/specs" -name '*.md' -type f | sort)
 }
 
-check_frontmatter_yaml() { # an unquoted plain scalar must not contain ": " or " #"
-  local file rel key line
+# check_frontmatter_yaml rejects the plain-scalar forms a YAML reader silently
+# mangles: an unquoted ": " or " #" in the value, on the key's own line or on a
+# folded continuation line. Quoted values and block scalars (`>`/`|`) keep such
+# punctuation literally and are skipped.
+check_frontmatter_yaml() {
+  local file rel finding
+  local -a findings=()
   while IFS= read -r file; do
     rel="$(relative "$file")"
-    while IFS= read -r line; do
-      key="${line%%:*}"
-      line="${line#*: }"
-      case "$line" in
-        '' | \"* | \'*) continue ;; # empty, quoted, or a folded/multi-line value
-      esac
-      case "$line" in
-        *': '*) report "$rel: unquoted ':' in $key" ;;
-        *' #'*) report "$rel: unquoted '#' in $key" ;;
-      esac
-    done < <(awk 'NR == 1 && $0 != "---" { exit } NR > 1 && $0 == "---" { exit }
-      /^(description|read_if): / { print }' "$file")
+    findings=()
+    while IFS= read -r finding; do
+      findings+=("$finding")
+    done < <(frontmatter_keys "$file")
+    for finding in "${findings[@]}"; do
+      report "$rel: $finding"
+    done
   done < <(find "$BRAIN" -name '*.md' -type f | sort)
+}
+
+# frontmatter_keys reports each plain-scalar "description"/"read_if" problem in
+# file's frontmatter as "<key>: <problem>". A quoted value or a block scalar is
+# not a plain scalar, so it and its continuations are not checked.
+frontmatter_keys() {
+  awk '
+    function check(text, where) {
+      if (text ~ /: /) { print plain ": unquoted colon in " where ; return 1 }
+      if (text ~ / #/) { print plain ": unquoted hash in " where ; return 1 }
+      return 0
+    }
+    NR == 1 && $0 != "---" { exit }
+    NR > 1 && $0 == "---" { exit }
+    {
+      line = $0
+      if (line ~ /^(description|read_if):/) {
+        plain = line
+        sub(/:.*/, "", plain)
+        rest = substr(line, length(plain) + 2)
+        sub(/^[ \t]+/, "", rest)
+        if (rest ~ /^(\||>)/ || rest ~ /^["\047]/) { plain = "" }
+        else { check(rest, "the plain scalar") }
+        next
+      }
+      if (plain != "" && line ~ /^[ \t]+/) { check(line, "a plain-scalar continuation") }
+      plain = ""
+    }
+  ' "$1"
 }
 
 check_links() {
