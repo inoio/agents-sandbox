@@ -116,7 +116,8 @@ type SeedOptions struct {
 // that automatic config transfer is unavailable. Without a declared path an
 // unsupported path, file, or format is not repeated per file, because the
 // missing policy is the only reason; with one, the refusal reports the location
-// the declaration did not admit, and a shape-rule refusal is always reported.
+// the declaration did not admit (or names the unsupported file or format, which
+// carries no location), and a shape-rule refusal is always reported.
 //
 // It then plans the agent's instruction files from the host again and copies
 // them verbatim to the same relative path under the managed agent config dir,
