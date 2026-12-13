@@ -43,7 +43,8 @@ each PR whose base is the previous PR's branch onto `main` once that one merged,
 until it merges, so a PR never enters the queue while the PR under it is still open. The list starts at
 the stack's bottom PR. It refuses a PR based on an unmerged branch outside the list, and stops
 when the queue drops a PR (three polls outside the queue). The repo does not delete merged branches,
-so GitHub does not retarget a manually stacked PR by itself.
+so GitHub does not retarget a manually stacked PR by itself. A native stack (GitHub's stacked pull
+requests) has no per-PR queue entry: land it with `--native-stack`, below.
 
 Keep an open upper PR based on the lower PR until that one merges. Retargeting it to `main` early widens
 its diff by the lower PR's commits, so the required `changelog` check sees the lower PR's fragment and
@@ -105,41 +106,22 @@ gh api graphql -f query='mutation($id:ID!){dequeuePullRequest(input:{id:$id}){me
   -F id='<pull-request-node-id>'
 ```
 
-Land the whole stack by async-merging its **top** PR with `merge_action=merge_queue`
-(`PUT /repos/{owner}/{repo}/pulls/<top>/merge-async`); GitHub merges the members bottom-up. Wait for the
-top PR's required checks to settle before the request: until they do it returns 422 `Required status check
-… is in progress`. Before that request, take the guarantees `scripts/enqueue-pr.sh` gives a plain PR and
-carry them to the whole stack by hand:
+Land it with `scripts/enqueue-pr.sh --native-stack <PR>...` (bottom first, top last). A native stack has
+no per-PR queue entry — the landing is requested through the top PR, and that request pins only the top
+head — so the script carries the guarantees a plain PR gets to every member:
 
-- **Pin every head.** Record each member's `headRefOid` (`gh pr view <n> --json headRefOid`) and wait for
-  `gh pr checks <n> --required --watch` on each from the bottom up. The request pins only the top PR's
-  SHA, so a lower PR pushed after its watch leaves the top SHA unchanged while its own head runs no
-  watched checks; the queue re-runs the members on the rebuilt commits and skips `integration`, `hermetic`
-  and the `msb` suite there, so nothing else catches it.
-- **Re-read the heads after the watches.** Immediately before the request, read every member's
-  `headRefOid` again and refuse if any differs from the recorded value. Repeat the watches for the new
-  head, then read again; this is a preflight, not an atomic pin of all members, and a push between the
-  last read and the request is not covered.
-- **Re-read the decisions after the watches.** GitHub gates the request on the top PR, but a blocking
-  review on any member stops the stack, and a member can collect `CHANGES_REQUESTED` while its checks
-  run. Read `reviewDecision` for every member (`gh pr view <n> --json reviewDecision`) after the watches,
-  not only before them; a member reporting `CHANGES_REQUESTED` — or one whose decision cannot be read —
-  stops the landing until its addressed threads are resolved and a re-review clears it, as
-  `refuse_if_changes_requested` in `scripts/enqueue-pr.sh` does for a plain PR.
+- It watches each member's required checks from the bottom up and stops on the first failure. The queue
+  re-runs the members on the ref it builds and skips `integration`, `hermetic` and the `msb` suite there,
+  so these watches are the only place those pass.
+- It pins each watched head, re-reads every member's head before the request, and re-reads every
+  member's `reviewDecision`: a member pushed or blocked while the other members' checks ran would
+  otherwise land unwatched, since GitHub gates the request on the top PR alone.
+- It requests the landing with `merge-async` pinned to the recorded top head and waits for every member
+  to reach `MERGED`, failing on a closed PR or one dropped from the queue.
 
-Then confirm the stack actually merged. The `202` from `merge-async` only accepts the request; GitHub
-enqueues and merges later, and can fail to enter the queue or drop out. Poll every member until each is
-`MERGED`, failing on a closed PR or one that leaves the queue (`isInMergeQueue` false on three
-consecutive polls), the same read `wait_merged` in `scripts/enqueue-pr.sh` makes for a PR:
-
-```console
-gh api graphql -F owner='{owner}' -F name='{repo}' -F n=<n> \
-  -f query='query($owner:String!,$name:String!,$n:Int!){repository(owner:$owner,name:$name){pullRequest(number:$n){state isInMergeQueue}}}' \
-  --jq '.data.repository.pullRequest | [.state, .isInMergeQueue] | @tsv'
-```
-
-`scripts/enqueue-pr.sh --stack` does all of this per PR (bottom-up) for a manual stack; a native stack has
-no per-PR queue entry to drive, which is why the top-PR request needs these checks made by hand.
+Both re-reads are a preflight, not an atomic pin: a push between the last read and the request is not
+covered, exactly as for a single PR. `scripts/enqueue-pr.sh --stack` is the manual-stack counterpart,
+landing one PR at a time.
 
 A PR's base is **fixed while it is in a stack**: `gh pr edit <n> --base main` is refused ("Cannot
 change the base branch because the pull request is part of a stack"), and the Stacks API has no
@@ -152,8 +134,8 @@ gh pr edit <bottom> --base main
 
 Then land the PRs bottom-up as a manual stack with `scripts/enqueue-pr.sh --stack <bottom> … <top>`.
 The script refuses the bottom PR when it is based on a merged branch that is not `main` — its base is
-neither `main` nor the previous PR's head — so retarget it before running the script. A native stack
-left intact lands bottom-up the same way, and GitHub rebases the remaining PRs onto the trunk as each
+neither `main` nor the previous PR's head — so retarget it before running the script. A stack left
+intact lands with `--native-stack` instead, and GitHub rebases the remaining PRs onto the trunk as each
 one merges. (Deleting the stack's base branch also makes GitHub retarget the stack to the default
 branch, but a merged branch is not deleted here by convention.)
 
