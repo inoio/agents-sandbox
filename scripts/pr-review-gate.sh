@@ -13,14 +13,15 @@
 #
 # Exit status: 0 pass, 1 fail, 2 usage.
 #
-# A pull request passes when all of these hold:
+# It decides clauses 2-4 of the landing gate; clause 1, no standing
+# CHANGES_REQUESTED, is scripts/enqueue-pr.sh's own check.
 #
-#   1. it is trivial - ci/classify-changes.sh reports code=false for its changed
-#      files, so the change cannot alter behaviour - or
-#   2. it carries a review of its current content from an accepted source:
-#      CodeRabbit, Greptile, a review whose body starts with a `review-record`
-#      marker naming a commit the review is attached to, or a review by a
-#      non-bot account other than the repository owner;
+#   2. it is trivial - ci/classify-changes.sh reports code=false for its changed
+#      files, so the change cannot alter behaviour - or it carries a review of
+#      its current content from an accepted source: CodeRabbit, Greptile, a
+#      review whose body starts with a `review-record` marker naming a commit
+#      the review is attached to, or a review by a non-bot account other than
+#      the repository owner;
 #   3. it is trivial, or every review thread on it is resolved; and
 #   4. it is trivial, or its diff touches no high-risk path, or one of its
 #      covering reviews is hosted (CodeRabbit, Greptile, or a human). A
@@ -101,7 +102,7 @@ review_at_content() {
     return 3
   fi
   head_content="$(git diff --binary "$merged" "$head" | sha256sum | cut -d' ' -f1)"
-  if [[ "$reviewed" == "$head_content" ]]; then
+  if [[ -n "$reviewed" && -n "$head_content" && "$reviewed" == "$head_content" ]]; then
     return 0
   fi
   return 1
@@ -142,7 +143,10 @@ trap 'rm -rf "$tmp"' EXIT
 # code-to-markdown rename would read as documentation and a rename out of a
 # high-risk directory as an ordinary change.
 if ! gh api "repos/{owner}/{repo}/pulls/$pr/files" --paginate --slurp \
-  --jq '[.[][]] | .[] | .filename, (.previous_filename // empty)' \
+  >"$tmp/file-pages" 2>"$tmp/changed.err"; then
+  fail review-read-failed "could not read the PR's changed files: $(first_line "$tmp/changed.err")"
+fi
+if ! jq -r '[.[][]] | .[] | .filename, (.previous_filename // empty)' "$tmp/file-pages" \
   >"$tmp/changed" 2>"$tmp/changed.err"; then
   fail review-read-failed "could not read the PR's changed files: $(first_line "$tmp/changed.err")"
 fi
@@ -179,6 +183,14 @@ else
   fail review-read-failed "could not resolve the PR's base branch $base in the local checkout; fetch it and re-run"
 fi
 
+# A remote-tracking base can be behind the commit the PR merged. Refresh it so a
+# base-only merge reads as the same content; offline, the ref that is there is
+# used and the comparison fails closed.
+if [[ "$base_ref" == refs/remotes/origin/* ]]; then
+  git fetch --quiet origin "+refs/heads/$base:refs/remotes/origin/$base" \
+    2>"$tmp/base-fetch.err" || true
+fi
+
 # One paged read of the reviews, then a classification that keeps the rest of
 # the gate in bash. `--slurp` wraps the pages in an array; the inner array is the
 # review list of one page.
@@ -192,8 +204,8 @@ fi
 if ! jq -r --arg owner "$owner" '
   def marker:
     (.body // "") as $body
-    | if ($body | test("^\\s*<!--\\s*review-record\\s+source=(greptile|delegated)\\s+sha=[0-9a-f]{7,40}\\s*-->")) then
-        ($body | capture("^\\s*<!--\\s*review-record\\s+source=(?<source>greptile|delegated)\\s+sha=(?<sha>[0-9a-f]{7,40})\\s*-->"))
+    | if ($body | test("^\\s*<!--\\s*review-record\\s+source=(greptile|delegated)\\s+sha=[0-9a-f]{40}\\s*-->")) then
+        ($body | capture("^\\s*<!--\\s*review-record\\s+source=(?<source>greptile|delegated)\\s+sha=(?<sha>[0-9a-f]{40})\\s*-->"))
       else null end;
   def record:
     marker as $m

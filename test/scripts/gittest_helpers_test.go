@@ -208,6 +208,16 @@ func (r *Repo) Push(tb testing.TB) {
 	}
 }
 
+// SetRemoteRef points refs/remotes/<remote>/<name> at at, so a fixture can
+// model a stale remote-tracking branch.
+func (r *Repo) SetRemoteRef(remote, name string, at plumbing.Hash) {
+	r.tb.Helper()
+	ref := plumbing.NewHashReference(plumbing.NewRemoteReferenceName(remote, name), at)
+	if err := r.repo.Storer.SetReference(ref); err != nil {
+		r.tb.Fatalf("set remote ref %s/%s: %v", remote, name, err)
+	}
+}
+
 // RefExists reports whether a fully-qualified ref (e.g.
 // "refs/heads/backport/7-0.1") resolves in the worktree.
 func (r *Repo) RefExists(ref string) bool {

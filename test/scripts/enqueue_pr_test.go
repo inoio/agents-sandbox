@@ -651,16 +651,17 @@ func TestEnqueuePr(t *testing.T) {
 		t.Parallel()
 		h := newEnqueuePrHarness(t)
 
+		// Only the bottom member fails: gating the top alone would land it.
 		result := h.runNative(map[string]string{
 			"41": nativeView(41, "feat-a", "a41"),
 			"42": nativeView(42, "feat-b", "b42"),
 		}, nativeStack(
 			nativeMember(41, "open", ""),
 			nativeMember(42, "open", ""),
-		), map[string]string{"ENQUEUE_PR_FAKE_GATE_EXIT": "1"}, "41")
+		), map[string]string{"ENQUEUE_PR_FAKE_GATE_FAIL_FOR": "41"}, "41")
 
 		assertStatus(t, result, 1)
-		assertContains(t, "stderr", result.Stderr, "review-gate: PR #42: fail (no-review)")
+		assertContains(t, "stderr", result.Stderr, "review-gate: PR #41: fail (no-review)")
 		assertNotContains(t, "argv", h.argv(), "merge-async")
 	})
 
@@ -682,7 +683,7 @@ func TestEnqueuePr(t *testing.T) {
 		}, "41")
 
 		assertStatus(t, result, 1)
-		assertContains(t, "stderr", result.Stderr, "review-gate: PR #42: fail (no-review)")
+		assertContains(t, "stderr", result.Stderr, "review-gate: PR #41: fail (no-review)")
 		assertNotContains(t, "argv", h.argv(), "merge-async")
 	})
 
@@ -1562,9 +1563,16 @@ func fakeReviewGateHandler(args []string) (string, string, int) {
 	if after := enqueuePrEnvInt("ENQUEUE_PR_FAKE_GATE_FAIL_AFTER"); after > 0 && calls >= after {
 		status = 1
 	}
+	if target := envOption("ENQUEUE_PR_FAKE_GATE_FAIL_FOR"); target != "" && len(args) > 0 && args[0] == target {
+		status = 1
+	}
 	stdout := envOption("ENQUEUE_PR_FAKE_GATE_OUTPUT")
 	if status != 0 && stdout == "" {
-		stdout = "review-gate: PR #42: fail (no-review)"
+		pr := "?"
+		if len(args) > 0 {
+			pr = args[0]
+		}
+		stdout = "review-gate: PR #" + pr + ": fail (no-review)"
 	}
 	if stdout != "" {
 		stdout += "\n"

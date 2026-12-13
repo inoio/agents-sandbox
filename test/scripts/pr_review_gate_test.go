@@ -3,6 +3,7 @@ package scripts
 import (
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -142,7 +143,7 @@ func TestReviewGate(t *testing.T) {
 		assertReviewGatePass(t, result, "review at content from coderabbit")
 	})
 
-	t.Run("a stacked base resolves locally and a pure retarget keeps the review", func(t *testing.T) {
+	t.Run("a stacked base whose lower branch advances keeps the review at content", func(t *testing.T) {
 		t.Parallel()
 		h := newReviewGateHarness(t)
 		h.repo.SetBranch("lower", h.base)
@@ -158,6 +159,65 @@ func TestReviewGate(t *testing.T) {
 		// moves, this PR's own diff does not.
 		h.baseBranch = "lower"
 		h.head = h.mergeAdvancedBranchIntoWork("lower", "lower-moved.txt", reviewed)
+		h.writeView()
+		h.writeFiles("internal/thing.go")
+		h.writeReviews(newGateReview("coderabbitai[bot]", reviewed.String(), ""))
+
+		result := h.run("42")
+
+		assertStatus(t, result, 0)
+		assertReviewGatePass(t, result, "review at content from coderabbit")
+	})
+
+	t.Run("a retarget after the lower PR merges keeps the review", func(t *testing.T) {
+		t.Parallel()
+		h := newReviewGateHarness(t)
+		h.repo.SetBranch("lower", h.base)
+		h.repo.Checkout("lower")
+		h.repo.Write("lower.txt", "lower\n")
+		lower := h.repo.Commit("lower")
+		h.repo.SetBranch("work", lower)
+		h.repo.Checkout("work")
+		h.repo.Write("internal/thing.go", "package thing\n")
+		reviewed := h.repo.Commit("head")
+
+		// The lower PR merges, main becomes its branch, and this PR is
+		// retargeted from `lower` to `main` without a content change.
+		h.repo.SetBranch("main", lower)
+		h.head = reviewed
+		h.writeView()
+		h.writeFiles("internal/thing.go")
+		h.writeReviews(newGateReview("coderabbitai[bot]", reviewed.String(), ""))
+
+		result := h.run("42")
+
+		assertStatus(t, result, 0)
+		assertReviewGatePass(t, result, "review at head from coderabbit")
+	})
+
+	t.Run("a stale remote base does not invalidate an update-branch merge", func(t *testing.T) {
+		t.Parallel()
+		h := newReviewGateHarness(t)
+		reviewed := h.head
+		h.repo.AddBareOrigin()
+		h.repo.Push(t)
+
+		// main advances and reaches the remote; this clone's remote-tracking ref
+		// stays behind until the gate refreshes it.
+		h.repo.Checkout("main")
+		h.repo.Write("main-moved.txt", "main moved\n")
+		advanced := h.repo.Commit("main moves")
+		h.repo.Push(t)
+		h.repo.SetRemoteRef("origin", "main", h.base)
+
+		h.repo.Checkout("work")
+		h.repo.SetBranch("union", advanced)
+		h.repo.Checkout("union")
+		h.repo.Write("internal/thing.go", "package thing\n")
+		union := h.repo.Commit("union")
+		h.repo.Checkout("work")
+		h.head = h.repo.MergeCommit("Merge main into work", reviewed, union)
+
 		h.writeView()
 		h.writeFiles("internal/thing.go")
 		h.writeReviews(newGateReview("coderabbitai[bot]", reviewed.String(), ""))
@@ -618,6 +678,11 @@ func prReviewGateFakeGh(args []string) (handled bool, stdout, stderr string, sta
 		return false, "", "", 0
 	}
 	joined := strings.Join(args, " ")
+	// gh's own flag validation refuses this pair before it makes the request;
+	// the fake does too, so a regression is caught rather than served.
+	if containsArg(args, "--slurp") && (containsArg(args, "--jq") || containsArg(args, "-q")) {
+		return true, "", "the `--slurp` option is not supported with `--jq` or `--template`\n", 1
+	}
 	dir := envOption("PR_REVIEW_GATE_DIR")
 	switch {
 	case args[0] == "api" && strings.Contains(joined, "/files"):
@@ -636,6 +701,11 @@ func prReviewGateFakeGh(args []string) (handled bool, stdout, stderr string, sta
 		return prReviewGateServe(args, filepath.Join(dir, "owner.json"))
 	}
 	return false, "", "", 0
+}
+
+// containsArg reports whether name appears in args.
+func containsArg(args []string, name string) bool {
+	return slices.Contains(args, name)
 }
 
 // prReviewGateServeSlurped serves a page list: the file holds one page's array,

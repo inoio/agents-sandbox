@@ -59,7 +59,7 @@ accepted source:
 
 - **CodeRabbit** - its review object is the record; nothing to adopt.
 - **Greptile** - adopt it by posting one `gh pr review <n> --comment` that quotes the confidence score,
-  the reviewed commit from its footer, and the findings, with the marker
+  the full 40-character reviewed commit from its footer, and the findings, with the marker
   `<!-- review-record source=greptile sha=<sha> -->`.
 - **Delegated** - post the aggregated report as `gh pr review <n> --comment` with
   `<!-- review-record source=delegated sha=<sha> -->`, immediately after the round, with the head
@@ -105,8 +105,8 @@ review-gate: PR #<n>: fail (<clause>)
 review-gate: PR #<n>: next: <action>
 ```
 
-Exit status is `0` pass, `1` fail, `2` usage. The script is read-only: it reads GitHub and the local
-object database and never posts, labels, pushes, or enqueues.
+Exit status is `0` pass, `1` fail, `2` usage. The script writes nothing to GitHub and does not change
+the working tree; it may fetch the reviewed commit or the base branch into the local object database.
 
 A pull request may be enqueued when all of these hold:
 
@@ -120,11 +120,9 @@ A pull request may be enqueued when all of these hold:
 **Trivial** means `ci/classify-changes.sh` prints `code=false` for the PR's changed-file list - the same
 definition the CI `changes` gate uses. There is no second definition of "not code".
 
-**High-risk paths** are `internal/sandbox/envsecret/`, `internal/sandbox/secretbinding/`,
-`internal/sandbox/network/`, `internal/projectguard/`, `internal/projecttrust/`,
-`internal/sandbox/mounts/`, `internal/sandbox/image/`, `internal/upgrade/`, `internal/atomicwrite/`, and
-`internal/sandbox/state/`. They are the path form of `.coderabbit.yaml`'s `merge_risk_instructions`;
-that file is the prose source, the script is the path form, and both change together.
+**High-risk paths** are the ten listed in the gate's `requires_hosted_review` pattern. They are the path
+form of `.coderabbit.yaml`'s `merge_risk_instructions`, which is the prose source; update both when the
+list changes.
 
 `scripts/enqueue-pr.sh` calls the gate after its review-decision preflight and again after the check
 watch, and refuses on a non-zero exit with the gate's lines. Both are preflights, not queue guarantees:

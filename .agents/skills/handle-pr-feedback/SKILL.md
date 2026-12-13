@@ -78,16 +78,16 @@ candidate that fixes today's findings but leaves the failure surface open. The s
 or removes a shape of input; if neither, it is not a simplification.**
 
 **Verdicts.** Exactly one per check: `continue`, `simplify`, `defer`, `park`. `defer` may accompany
-`simplify` or `park`.
+`simplify` or `park`, but it cannot be the only verdict when a simplification also qualifies.
 
 - **`continue`** - the findings are independent or the fixes moved the design. Resume the loop; no
   comment, no marker. "Large and converging" is a valid verdict.
 - **`simplify`** - implement exactly one qualifying candidate in one commit, with the tests that pin the
   narrowed shape. Reply on every thread it supersedes with the commit and one line on what replaced it;
   resolve them. Retarget and update first, then request one review on the settled head. Post
-  `<!-- review-churn:check head=<sha> verdict=simplify path=<path> -->` as the comment on the commit or the
-  PR, so a later session knows a simplification already happened. One per episode: if the same path reads
-  `rounds >= 6` again after the marker, the next verdict is `park`.
+  `<!-- review-churn:check head=<sha> verdict=simplify path=<path> -->` as an issue comment on the PR
+  (not a commit comment), so a later check that greps the PR's issue comments finds it. One per episode:
+  if the same path reads `rounds >= 6` again after a marker names it, the next verdict is `park`.
 - **`defer`** - for each finding that is real and definitely out of scope, file one follow-up issue, reply
   on the thread with its link, and resolve it. Definitely out of scope means all of: the finding describes
   behavior this PR does not change or a capability it explicitly excludes; it is not required by a

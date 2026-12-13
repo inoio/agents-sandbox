@@ -107,8 +107,8 @@
 #### `specs/ci/` - CI pipeline and quality gates
 
 - `specs/ci/`
-  - Description: CI contracts: `ci-pipeline.md`, `auxiliary-workflows.md`, `hosted-msb-workflows.md`, `changelog-fragments.md`, `quality-gates.md`, `mutation-testing.md`.
-  - Read If: Changing workflows/triggers/required checks, the `changes` gate, msb PR/nightly jobs, CodeQL/fuzz/backport, changelog shape, lint/dead-code/shellcheck gates, or `make mutation`.
+  - Description: CI contracts: `ci-pipeline.md`, `auxiliary-workflows.md`, `hosted-msb-workflows.md`, `changelog-fragments.md`, `quality-gates.md`, `mutation-testing.md`, `review-gate.md`.
+  - Read If: Changing workflows/triggers/required checks, the `changes` gate, msb PR/nightly jobs, CodeQL/fuzz/backport, changelog shape, lint/dead-code/shellcheck gates, `make mutation`, or the PR review requirement and churn protocol.
 
 #### `specs/configuration/` - Config scopes, keys, decoding, validation, project root and trust
 
@@ -211,15 +211,6 @@
 - `plans/2026-12-09-strict-transfer-slice-c.md`
   - Description: TDD plan for #849 Slice C: opencode2 policy table, models.dev catalogue, user path tier, strict seed/write-back wiring, refusal report.
   - Read If: Executing strict transfer enablement; changing the transfer walker, `internal/modelsdev`, `learnpatterns`, `configmerge`, or the seed/write-back callers.
-- `plans/2026-12-13-review-churn-protocol.md`
-  - Description: Review-churn protocol for the PR feedback loop: detection from review rounds per path, the churn check, its deletion bar, and the simplify/defer/park outcomes.
-  - Read If: A PR whose review rounds keep re-finding one file or mechanism; deciding whether to simplify or park a PR; wiring the churn check into `handle-pr-feedback`.
-- `plans/2026-12-13-pr-review-requirement.md`
-  - Description: A non-trivial PR needs a review at its current content by CodeRabbit, Greptile, a delegated reviewer, or a human before enqueueing; trivial exemption, records, freshness, hosted rule.
-  - Read If: Changing the `enqueue-pr.sh` review preflight or `scripts/pr-review-gate.sh`; a PR enqueue refused for review; deciding trivial vs reviewed; adopting a Greptile or delegated review.
-- `plans/2026-12-13-pr-review-gate-plan.md`
-  - Description: TDD plan for the review gate and the loop protocols: `scripts/pr-review-gate.sh` clauses, the enqueue preflight, the guide/skill split, and the churn section.
-  - Read If: Executing the review-gate work; adding a gate clause or its test; moving review text between the guide and `handle-pr-feedback`.
 
 ### `research/` - Findings on external tools and services
 

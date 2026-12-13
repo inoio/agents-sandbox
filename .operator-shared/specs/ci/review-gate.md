@@ -1,0 +1,185 @@
+---
+description: 'The review a non-trivial PR needs before enqueueing (sources, records, freshness, the hosted rule) and the loop''s review-churn protocol (detection, the bar, the verdicts, the park state).'
+read_if: 'Changing scripts/pr-review-gate.sh or the enqueue preflight; deciding what counts as a review or whether a PR is trivial; parking or simplifying a PR whose rounds keep re-finding one mechanism.'
+---
+
+# Review gate and churn protocol
+
+Two contracts for the pull-request feedback loop: what makes a review count before a non-trivial PR may
+be enqueued, and what the loop does when its rounds keep re-finding one mechanism. The procedure is in
+[the review guide](../../guides/ai-code-review.md) and the `handle-pr-feedback` skill; this file is the
+contract those procedures implement.
+
+## Terms
+
+- **Trivial:** `ci/classify-changes.sh` prints `code=false` for the PR's changed-file list. That keeps
+  one definition of "not code", already mirrored for the CI gate and the changelog rule; the gate adds
+  no fifth copy.
+- **Accepted source:** CodeRabbit, Greptile, a delegated review, or a human review by a non-bot account.
+- **Review at content:** the record's commit and the current head carry the same pull-request diff
+  (§Freshness).
+- **Hosted source:** CodeRabbit, Greptile, or a human reviewer. A delegated review is not hosted.
+- **High-risk paths:** the paths in `scripts/pr-review-gate.sh`'s `requires_hosted_review` pattern. They
+  are the path form of `.coderabbit.yaml`'s `merge_risk_instructions`, which is the prose source; the two
+  change together.
+
+## The gate
+
+A pull request may be enqueued when all of these hold:
+
+1. no standing `CHANGES_REQUESTED` review decision. This is `scripts/enqueue-pr.sh`'s own check and
+   applies to trivial PRs too;
+2. it is trivial, or it carries a review at content from an accepted source;
+3. it is trivial, or every review thread on it is resolved;
+4. it is trivial, or its diff touches no high-risk path, or one of its reviews at content is hosted.
+
+Clause 4 is the assurance rule: a delegated review counts for an ordinary change, while a secrets,
+network, trust-gate, mount, image-build, or state-locking change needs a reviewer outside the model family
+that wrote it. When neither hosted reviewer is available, such a PR waits and is reported as blocked
+rather than merging on a delegated review alone.
+
+## Records
+
+- **CodeRabbit** - its review object is the record; nothing to adopt.
+- **Greptile** - adopt it by posting one `gh pr review <n> --comment` that quotes the confidence score,
+  the reviewed commit, and the findings, with `<!-- review-record source=greptile sha=<sha> -->`.
+- **Delegated** - post the aggregated report as `gh pr review <n> --comment` with
+  `<!-- review-record source=delegated sha=<sha> -->`, immediately after the round, with the head
+  unchanged.
+- **Human** - a review by a non-bot account other than the repository owner counts as it stands. A bot
+  account other than CodeRabbit and Greptile (`user.type == Bot`, or a `[bot]` login) is not a human
+  review.
+- **Owner account** - a `COMMENTED` review by the repository owner without a valid marker is a threaded
+  reply, not a record. That account posts the loop's replies, and counting them would let the loop review
+  its own work.
+
+A marker counts only as a complete HTML comment at the start of the body, with `source` either
+`greptile` or `delegated` and a `sha` (40 hex characters) equal to the review's own `commit_id`. A reply
+that quotes the marker is not a record, and neither is an adoption posted after the head moved: the `sha`
+check is how "never adopt a stale report" is enforced in code, not just in the procedure.
+
+An adoption or record is never posted for any commit but the current head. GitHub sets the review's
+`commit_id` itself; the marker's `sha` is the cross-check that catches a head that moved between the
+review and the recording.
+
+## Freshness
+
+- **Fast path:** the record's commit is the head.
+- **Otherwise, content equality:** hash `git diff --binary "$(git merge-base <base> <commit>)" <commit>`
+  for the record's commit and for the head. Equal hashes mean the review still covers the content.
+
+An `update-branch` merge, a clean merge from the base, a content-preserving rebase, and a stacked upper PR
+retargeted after the lower merged all leave the diff equal, so the review stays valid. Any commit that
+changes the PR's own content after the review invalidates it, including a conflict resolution during an
+update.
+
+The reviewed commit must be in the local object database; the gate fetches it by SHA when missing. A
+remote-tracking base branch is refreshed before the comparison, so a base-only merge is not mistaken for a
+content change. A commit or base branch the gate cannot resolve refuses it rather than assuming equality.
+
+## Enforcement
+
+`scripts/pr-review-gate.sh <n>` decides clauses 2-4, prints `pass` or the failing clause with its next
+action, and exits 0 or 1 (2 on usage). `scripts/enqueue-pr.sh` calls it after the review-decision preflight
+and again after its check watch, for a single PR and for every member of a native stack, and refuses on a
+non-zero exit with the gate's lines.
+
+This is a preflight, not a queue guarantee: it stops submission on the state it reads, and a state change
+after the read is not covered. A required status check is the documented next step if the rule must also
+hold for merges made through the web UI; it is not implemented. Dependabot PRs are outside the gate: the
+`maintain` skill merges them under its own rules.
+
+## Review churn
+
+**Churn** is a review episode whose successive rounds produce findings on the same file, whose findings
+recur on the same mechanism, and whose fixes have added cases rather than removed them. The loop's only
+move - address the finding - is additive by construction, so on a churning PR it manufactures a brittle,
+oversized solution that a human later replaces.
+
+Volume alone is not churn: a large PR whose findings spread over many files is converging.
+
+### Detection
+
+One `gh` read per PR, no local state: group the PR's inline review comments by `path` and count distinct
+`pull_request_review_id` values per path. The signal fires when the top path has at least six review
+rounds, or when a finding supersedes a fix already made for an earlier finding on the same path.
+
+### The check
+
+One bounded deliberation per episode, run by the coordinator or a `reviewer` subagent with the PR number
+and the churn path. It reads the path's threads across all rounds and its commits, and answers:
+
+1. **One class or many?** The same failure surface (a parser, a probe, a rule), or distinct behaviors on
+   one file? Distinct means `continue`.
+2. **What did the fixes do?** Move the design - narrow a contract, delete a branch - or only add cases?
+3. **Is there an obvious simplification?** At least one candidate must meet the bar.
+4. **Which findings are real but out of scope?** Those are deferred, not fixed and not parked.
+
+### The bar for "obvious"
+
+A simplification qualifies only if it, without widening the PR's stated scope:
+
+- deletes the mechanism the findings keep patching, because nothing else needs it; or
+- closes the input domain: accept a strict subset and reject the rest with an actionable message; or
+- delegates or enumerates exhaustively: use the real parser, or a scan that cannot miss a case.
+
+Disqualified: another guard, flag, config key, or special case; a test that emulates a foreign tool; a
+candidate that fixes today's findings but leaves the failure surface open. The self-test: it removes lines
+or removes a shape of input; if neither, it is not a simplification.
+
+### Verdicts
+
+Exactly one per check: `continue`, `simplify`, `defer`, or `park`. `defer` may accompany `simplify` or
+`park`, but it cannot be the only verdict when a simplification also qualifies.
+
+- **`continue`** - the findings are independent or the fixes moved the design. Resume the loop; no
+  comment, no marker.
+- **`simplify`** - implement exactly one qualifying candidate in one commit, with the tests that pin the
+  narrowed shape. Reply on every superseded thread with the commit and what replaced it, and resolve it.
+  Retarget and update first, then request one review on the settled head. Post
+  `<!-- review-churn:check head=<sha> verdict=simplify path=<path> -->` as an issue comment on the PR.
+  One per episode: if the same path reads six rounds again after a marker names it, the next verdict is
+  `park`.
+- **`defer`** - for each finding that is real and definitely out of scope, file one follow-up issue, reply
+  with its link, and resolve the thread. Definitely out of scope means all of: the finding describes
+  behavior this PR does not change or a capability it explicitly excludes; it is not required by a
+  required check, a governing spec, or the PR's stated goal (those are fixed); and it is concrete enough
+  for someone else to action or decide. One issue per root cause, at most three per episode; more means
+  the PR's scope was wrong, which is `park`. The coordinator files it. Deferral does not reset the
+  episode.
+- **`park`** - no candidate meets the bar, or a second `simplify` verdict lands on the same path. Post one
+  comment with the evidence (rounds and threads per path, the one class, the rejected candidates and why,
+  the deferred findings), add the `review-churn` label, and drop the PR from the batch: no fix rounds, no
+  pushes, no review requests, no check-fixing. It stays open, branch intact. Parking is not a question to
+  the user; it is the loop declining to spend more rounds on an undecided approach.
+
+### State
+
+GitHub is the only state store.
+
+- **Parked:** the `review-churn` label. PR selection skips it; handling a parked PR requires the user to
+  name it. A maintainer creates the label once; the loop never creates labels.
+- **Episode:** the marker above, read by grepping the PR's issue comments for `review-churn:check`.
+  `continue` and `defer` write no marker.
+
+### Interaction
+
+- **Contradiction.** A fresh finding that contradicts an implemented one is churn when the disagreement is
+  about *how to satisfy both*; when it is about *which behavior is wanted*, it is the user's decision and
+  the loop raises it.
+- **Review rounds.** A simplification invalidates the standing review; request the round after it, on a
+  settled head.
+- **Stacks.** Parking an upper PR leaves the lower one alone. A simplification on a lower PR moves its
+  head, so the upper PR's checks are stale after retarget and must be re-run.
+- **Checks and mutation.** Parking stops check-fixing too. A churn check never runs mutation: a
+  simplification removes code, so CI's own run is the validation.
+- **Explicit user instruction.** A user who names a parked PR is asking to handle it; the label is a
+  default for batch selection, not a veto.
+
+## Non-goals
+
+- No approval requirement and no ruleset change; reviews stay advisory in substance.
+- No required status check; enforcement is the enqueue preflight.
+- No review scheduler, daemon, or per-source budget ledger.
+- No local churn journal, detector script, or per-PR worktree state.
+- No automatic close, branch deletion, or rewrite beyond the one simplification.
