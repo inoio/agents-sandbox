@@ -52,6 +52,13 @@ func fakeGhHandler(args []string) (string, string, int) {
 	if handled, stdout, stderr, status := enqueuePrFakeGh(args); handled {
 		return stdout, stderr, status
 	}
+	// pr-review-gate's fake gh serves the reviews, owner, changed-file, and
+	// head/base reads; it activates only when its own tests set
+	// PR_REVIEW_GATE_FAKE_GH, and declines the GraphQL reads pr-review-state's
+	// fake serves for the thread count.
+	if handled, stdout, stderr, status := prReviewGateFakeGh(args); handled {
+		return stdout, stderr, status
+	}
 	// pr-review-state's fake gh serves file-backed metadata, checks, and thread
 	// pages plus the resolve mutations; it activates only when its own tests set
 	// PR_REVIEW_STATE_FAKE_GH.
