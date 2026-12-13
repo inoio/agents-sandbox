@@ -364,8 +364,11 @@ that kills every image after it.
 Every image the suite builds carries `org.agents-sandbox.testing=true`. The prebuild and each
 `driver.BuildProjectImage` write a one-line project Dockerfile that extends the managed base with that label,
 record the project-config approval the created fixture needs (the build commands run without a terminal, so the
-trust gate would otherwise refuse them), and remove the fixture after the build. The harness runs then reuse the
-image with `--no-rebuild`, seeing an empty project layer and paying no rebuild. The marker lets a host identify and
+trust gate would otherwise refuse them), and remove the fixture after the build. Both the write and the removal go
+through an `os.Root` on the project, so a `.agents-sandbox` or `Dockerfile` link cannot reach outside it. A
+complete leftover fixture is accepted and reused; any other file at the path, a truncated one included, is refused
+by the named path instead of truncated or overwritten, so the operator can delete that path and rerun. The harness
+runs then reuse the image with `--no-rebuild`, seeing an empty project layer and paying no rebuild. The marker lets a host identify and
 remove test residue with `docker images --filter label=org.agents-sandbox.testing=true` instead of a tag baseline;
 the `integration` builds append the same label to their rendered Dockerfile, the `readback` suite passes the
 same managed-base fixture to `image.Build`, and the docker-in-sandbox journey's guest Dockerfile carries the

@@ -208,10 +208,10 @@ func BuildHarnessImages(tb TB, root string, pairs []ProjectAgent) error {
 	//testenv:allow the prebuild runs under the host environment it authenticates from
 	inherited := os.Environ()
 	baseEnv := WithGitHubToken(IsolatedEnv(root, root, inherited), inherited)
-	var fixtureConfigDirs []string
+	var fixtureProjectDirs []string
 	defer func() {
-		for _, configDir := range fixtureConfigDirs {
-			removeTestProjectDockerfile(configDir)
+		for _, projectDir := range fixtureProjectDirs {
+			removeTestProjectDockerfile(projectDir)
 		}
 	}()
 	for _, pair := range pairs {
@@ -219,11 +219,10 @@ func BuildHarnessImages(tb TB, root string, pairs []ProjectAgent) error {
 		if err != nil {
 			return fmt.Errorf("create project dir for %s: %w", pair.Project, err)
 		}
-		configDir, err := writeTestProjectDockerfile(project.Dir)
-		if err != nil {
+		if err := writeTestProjectDockerfile(project.Dir); err != nil {
 			return fmt.Errorf("prepare test project %s: %w", pair.Project, err)
 		}
-		fixtureConfigDirs = append(fixtureConfigDirs, configDir)
+		fixtureProjectDirs = append(fixtureProjectDirs, project.Dir)
 		if err := approveTestProject(root, project.Dir); err != nil {
 			return fmt.Errorf("approve test project %s: %w", pair.Project, err)
 		}
@@ -423,11 +422,10 @@ func BuildProjectImage(root, binary, projectDir, agentName string, docker bool) 
 	if err != nil {
 		return "", fmt.Errorf("prepare project dir %s: %w", projectDir, err)
 	}
-	configDir, err := writeTestProjectDockerfile(project.Dir)
-	if err != nil {
+	if err := writeTestProjectDockerfile(project.Dir); err != nil {
 		return "", fmt.Errorf("prepare test project %s: %w", projectDir, err)
 	}
-	defer removeTestProjectDockerfile(configDir)
+	defer removeTestProjectDockerfile(project.Dir)
 	if err := approveTestProject(root, project.Dir); err != nil {
 		return "", fmt.Errorf("approve test project %s: %w", projectDir, err)
 	}

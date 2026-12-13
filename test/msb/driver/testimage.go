@@ -1,6 +1,8 @@
 package driver
 
 import (
+	"bytes"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -31,28 +33,65 @@ var testProjectDockerfile = []byte(
 )
 
 // writeTestProjectDockerfile writes the suite's marker Dockerfile into
-// projectDir and returns the project config directory that now holds it.
-func writeTestProjectDockerfile(projectDir string) (string, error) {
-	configDir := filepath.Join(projectDir, configpaths.ProjectConfigDir)
-	if err := os.MkdirAll(configDir, 0o750); err != nil {
-		return "", fmt.Errorf("create test project config dir: %w", err)
+// projectDir. A complete fixture left by an earlier run is accepted and reused;
+// any other file at the path (a truncated one included) is refused by name and
+// left untouched, so an operator can delete it and rerun. Every operation goes
+// through an os.Root on projectDir, so a .agents-sandbox or Dockerfile link
+// cannot redirect the write outside the project.
+func writeTestProjectDockerfile(projectDir string) error {
+	projectRoot, err := os.OpenRoot(projectDir)
+	if err != nil {
+		return fmt.Errorf("open test project %s: %w", projectDir, err)
 	}
-	if err := os.WriteFile(
-		filepath.Join(configDir, configpaths.DockerFileName),
-		testProjectDockerfile,
-		0o600,
-	); err != nil {
-		return "", fmt.Errorf("write test project Dockerfile: %w", err)
+	defer func() { _ = projectRoot.Close() }()
+
+	if mkdirErr := projectRoot.MkdirAll(configpaths.ProjectConfigDir, 0o750); mkdirErr != nil {
+		return fmt.Errorf("create test project config dir: %w", mkdirErr)
 	}
-	return configDir, nil
+	fixturePath := filepath.Join(configpaths.ProjectConfigDir, configpaths.DockerFileName)
+	fixture, err := projectRoot.OpenFile(fixturePath, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
+	if errors.Is(err, os.ErrExist) {
+		return acceptExistingTestProjectDockerfile(projectRoot, fixturePath, filepath.Join(projectDir, fixturePath))
+	}
+	if err != nil {
+		return fmt.Errorf("create test project Dockerfile: %w", err)
+	}
+	defer func() { _ = fixture.Close() }()
+	// gomutants:disable-next-line BRANCH_IF reason="a regular file this call just created in the project's own config dir cannot fail a 60-byte write except on a full or failing disk, which no fixture reproduces"
+	if _, err := fixture.Write(testProjectDockerfile); err != nil {
+		return fmt.Errorf("write test project Dockerfile: %w", err)
+	}
+	return nil
+}
+
+// acceptExistingTestProjectDockerfile accepts a fixture a crashed run left
+// behind only when it still holds exactly the fixture content. Any other file at
+// the path — including a link an os.Root refuses to resolve outside the project —
+// is an error naming it, never a file to overwrite.
+func acceptExistingTestProjectDockerfile(projectRoot *os.Root, fixturePath, absolutePath string) error {
+	existing, err := projectRoot.ReadFile(fixturePath)
+	if err != nil {
+		return fmt.Errorf("read existing test project Dockerfile %s: %w", absolutePath, err)
+	}
+	if !bytes.Equal(existing, testProjectDockerfile) {
+		return fmt.Errorf("test project Dockerfile %s already exists with different content", absolutePath)
+	}
+	return nil
 }
 
 // removeTestProjectDockerfile removes the fixture Dockerfile. The config
 // directory is removed only when empty, so a directory another step populated
-// stays in place.
-func removeTestProjectDockerfile(configDir string) {
-	_ = os.Remove(filepath.Join(configDir, configpaths.DockerFileName))
-	_ = os.Remove(configDir)
+// stays in place. The project is reached through an os.Root, so a link at either
+// path cannot make removal reach outside it.
+func removeTestProjectDockerfile(projectDir string) {
+	projectRoot, err := os.OpenRoot(projectDir)
+	if err != nil {
+		return
+	}
+	defer func() { _ = projectRoot.Close() }()
+
+	_ = projectRoot.Remove(filepath.Join(configpaths.ProjectConfigDir, configpaths.DockerFileName))
+	_ = projectRoot.Remove(configpaths.ProjectConfigDir)
 }
 
 // projectTrustPathsLock serializes the process-global path resolver swap in
@@ -110,20 +149,14 @@ type suiteProjectTrustPaths struct {
 func (p suiteProjectTrustPaths) UserStateDir() string { return p.stateDir }
 
 // allAgentConfigDirNames lists every config dir name a registered agent reads
-// from the project config dir, mirroring the CLI's gate input. Absent dirs
-// contribute nothing, but the list must match so a fixture that adds one is
-// still approved.
+// from the project config dir, primary names and aliases, mirroring the CLI's
+// gate input. A registered profile's names are valid by construction; an invalid
+// one fails the run where the agent config is resolved.
 func allAgentConfigDirNames() []string {
 	var names []string
 	for _, name := range agent.Names() {
-		profile, ok := agent.Lookup(name)
-		if !ok {
-			continue
-		}
-		dirNames, err := agent.ConfigDirNames(profile)
-		if err != nil {
-			continue
-		}
+		profile, _ := agent.Lookup(name)
+		dirNames, _ := agent.ConfigDirNames(profile)
 		names = append(names, dirNames...)
 	}
 	return names
