@@ -13,14 +13,22 @@
 #
 # Exit status: 0 pass, 1 fail, 2 usage.
 #
-# A pull request passes when one of these holds:
+# A pull request passes when all of these hold:
 #
-#   trivial  - ci/classify-changes.sh reports code=false for its changed files,
-#              so the change cannot alter behaviour.
-#   reviewed - it carries a review of its current content from an accepted
-#              source: CodeRabbit, Greptile, a review whose body carries a
-#              `review-record` marker, or a review by an account other than the
-#              repository owner.
+#   1. it is trivial - ci/classify-changes.sh reports code=false for its changed
+#      files, so the change cannot alter behaviour - or
+#   2. it carries a review of its current content from an accepted source:
+#      CodeRabbit, Greptile, a review whose body carries a `review-record`
+#      marker, or a review by an account other than the repository owner;
+#   3. it is trivial, or every review thread on it is resolved; and
+#   4. it is trivial, or its diff touches no high-risk path, or one of its
+#      reviews is hosted (CodeRabbit, Greptile, or a human). A delegated review
+#      counts for an ordinary change but not for a secrets, network, trust-gate,
+#      mount, image-build, or state-locking one.
+#
+# "Current content" is the pull request's own diff, so a base-only merge and a
+# content-preserving rebase keep a review valid while any commit that changes
+# the PR's content drops it.
 #
 # The owner-account exclusion keeps the feedback loop from reviewing its own
 # work: that account posts the threaded replies, so its unmarked COMMENTED
@@ -84,6 +92,15 @@ review_at_content() {
     return 0
   fi
   return 1
+}
+
+# requires_hosted_review reports whether any changed path is on the high-risk
+# list: the path form of .coderabbit.yaml's merge_risk_instructions. That file is
+# the prose source; update both when the list changes.
+requires_hosted_review() {
+  local changed="$1"
+  local pattern='^(internal/sandbox/envsecret/|internal/sandbox/secretbinding/|internal/sandbox/network/|internal/projectguard/|internal/projecttrust/|internal/sandbox/mounts/|internal/sandbox/image/|internal/upgrade/|internal/atomicwrite/|internal/sandbox/state/)'
+  grep -qE "$pattern" "$changed"
 }
 
 if [[ $# -eq 1 && ( "$1" == "-h" || "$1" == "--help" ) ]]; then
@@ -170,18 +187,18 @@ fi
 
 counting_source=""
 counting_commit=""
+hosted_source=""
 unresolvable=""
 while IFS=$'\t' read -r source sha; do
   [[ "$source" == "none" ]] && continue
-  if [[ "$sha" == "$head" ]]; then
-    counting_source="$source"
-    counting_commit="$sha"
-    break
-  fi
-  if review_at_content "$sha"; then
-    counting_source="$source"
-    counting_commit="$sha"
-    break
+  if [[ "$sha" == "$head" ]] || review_at_content "$sha"; then
+    if [[ -z "$counting_source" ]]; then
+      counting_source="$source"
+      counting_commit="$sha"
+    fi
+    if [[ -z "$hosted_source" && "$source" =~ ^(coderabbit|greptile|human)$ ]]; then
+      hosted_source="$source"
+    fi
   else
     status=$?
     if [[ "$status" == 2 && -z "$unresolvable" ]]; then
@@ -220,6 +237,14 @@ if [[ -z "$unresolved_threads" ]]; then
 fi
 if [[ "$unresolved_threads" != "0" ]]; then
   fail unresolved-threads "$unresolved_threads review thread(s) are unresolved; reply with the fix, resolve them, and re-run"
+fi
+
+# A delegated review sees the diff, but it comes from the same model family as
+# the author. A secrets, network, trust-gate, mount, image-build, or state-locking
+# change needs a reviewer outside it; when neither hosted reviewer is reachable,
+# such a PR waits rather than merging on the delegated record alone.
+if [[ -z "$hosted_source" ]] && requires_hosted_review "$tmp/changed"; then
+  fail hosted-review-required "this change touches a high-risk path and only a delegated review covers it; request a CodeRabbit, Greptile, or human review"
 fi
 
 if [[ "$counting_commit" == "$head" ]]; then

@@ -217,6 +217,85 @@ func TestReviewGate(t *testing.T) {
 
 		assertReviewGateFail(t, result, "review-read-failed", "review threads")
 	})
+
+	t.Run("a delegated record on a high-risk path fails", func(t *testing.T) {
+		t.Parallel()
+		h := newReviewGateHarness(t)
+		h.writeView()
+		h.writeFiles("internal/sandbox/network/proxy.go")
+		h.writeReviews(delegatedReview(h.head.String()))
+
+		result := h.run("42")
+
+		assertReviewGateFail(t, result, "hosted-review-required", "CodeRabbit")
+	})
+
+	t.Run("a CodeRabbit review on a high-risk path passes", func(t *testing.T) {
+		t.Parallel()
+		h := newReviewGateHarness(t)
+		h.writeView()
+		h.writeFiles("internal/sandbox/network/proxy.go")
+		h.writeReviews(newGateReview("coderabbitai[bot]", h.head.String(), ""))
+
+		result := h.run("42")
+
+		assertStatus(t, result, 0)
+		assertReviewGatePass(t, result, "review at head from coderabbit")
+	})
+
+	t.Run("a human review on a high-risk path passes", func(t *testing.T) {
+		t.Parallel()
+		h := newReviewGateHarness(t)
+		h.writeView()
+		h.writeFiles("internal/sandbox/network/proxy.go")
+		h.writeReviews(newGateReview("magro", h.head.String(), "Reviewed the proxy path."))
+
+		result := h.run("42")
+
+		assertStatus(t, result, 0)
+		assertReviewGatePass(t, result, "review at head from human")
+	})
+
+	t.Run("a delegated record on an ordinary path passes", func(t *testing.T) {
+		t.Parallel()
+		h := newReviewGateHarness(t)
+		h.writeView()
+		h.writeFiles("internal/thing.go")
+		h.writeReviews(delegatedReview(h.head.String()))
+
+		result := h.run("42")
+
+		assertStatus(t, result, 0)
+		assertReviewGatePass(t, result, "review at head from delegated")
+	})
+
+	t.Run("a hosted review beside a delegated record covers a high-risk path", func(t *testing.T) {
+		t.Parallel()
+		h := newReviewGateHarness(t)
+		h.writeView()
+		h.writeFiles("internal/sandbox/network/proxy.go")
+		h.writeReviews(
+			delegatedReview(h.head.String()),
+			newGateReview("coderabbitai[bot]", h.head.String(), ""),
+		)
+
+		result := h.run("42")
+
+		assertStatus(t, result, 0)
+		assertReviewGatePass(t, result, "review at head from delegated")
+	})
+
+	t.Run("a deleted high-risk path still requires a hosted review", func(t *testing.T) {
+		t.Parallel()
+		h := newReviewGateHarness(t)
+		h.writeView()
+		h.writeFiles("internal/thing.go", "internal/sandbox/network/proxy.go")
+		h.writeReviews(delegatedReview(h.head.String()))
+
+		result := h.run("42")
+
+		assertReviewGateFail(t, result, "hosted-review-required", "CodeRabbit")
+	})
 }
 
 // reviewGateHarness drives the gate against a real git fixture and a fake gh.
@@ -399,6 +478,12 @@ func newGateReview(login, commit, body string) gateReview {
 		CommitID: commit,
 		Body:     body,
 	}
+}
+
+// delegatedReview is a record the loop posted for a delegated round: an
+// owner-account COMMENTED review that carries the marker.
+func delegatedReview(commit string) gateReview {
+	return newGateReview("inoio", commit, "<!-- review-record source=delegated sha="+commit+" -->\n\nNo defects found.")
 }
 
 // prReviewGateFakeGh serves the gate's reads: the reviews, the repository
