@@ -20,11 +20,11 @@ fact before a non-trivial pull request enters the merge queue.
 | human | a review object from a trusted recorder other than the gate runner | - | none |
 
 A human review counts as it stands and satisfies every clause, including the hosted one: a person with
-write access read the change. A bot account (`user.type == Bot`, or a `[bot]` login) and an account without
-write access (`author_association` other than `OWNER`, `MEMBER`, or `COLLABORATOR`) do not count: a claim
-the gate accepts has to come from an account that could push the change itself. The gate-runner
-exclusion in [Records](#records) exists because GitHub records each of the loop's thread replies as a
-review by that account.
+write access read the change. A bot account (`user.type == Bot`, or a `[bot]` login) and an account whose
+repository permission is below write do not count: a claim the gate accepts has to come from an account
+that could push the change itself. Membership and outside-collaborator status are not the test - both can
+be read-only - so the gate reads the permission. The gate-runner exclusion in [Records](#records) exists
+because GitHub records each of the loop's thread replies as a review by that account.
 
 The delegated review is two dispatches aggregated into one record:
 
@@ -72,7 +72,7 @@ accepted source:
 
 A marker counts only as a complete HTML comment **at the start of the body**, with `source` either
 `greptile` or `delegated` and a `sha` equal to the review's own `commit_id`, posted by a trusted recorder
-(a non-bot account whose `author_association` is `OWNER`, `MEMBER`, or `COLLABORATOR`). That makes a reply
+(a non-bot account with `write`, `maintain`, or `admin` permission). That makes a reply
 that quotes the marker harmless, and it is how "never adopt a stale report" is enforced: an adoption posted
 after the head moved carries a `sha` the review's commit no longer matches, so it does not count. The
 recorder requirement is what makes the marker evidence: the account asserts a hosted report exists, so it
@@ -87,8 +87,9 @@ review and the recording. A moved head means asking the reviewer again, never ad
 
 - **Fast path:** the record's commit is the head.
 - **Otherwise, merge equality:** compare `git merge-tree --write-tree <base> <commit>` with `git
-  merge-tree --write-tree <base> <head>`. Equal trees mean both versions of the branch merge into the same
-  result, so the review still covers what the PR contributes.
+  merge-tree --write-tree <base> <head>`, where `<base>` is the commit `baseRefOid` names - the base
+  branch's tip as GitHub has it, resolved once and used for both merges. Equal trees mean both versions of
+  the branch merge into the same result, so the review still covers what the PR contributes.
 
 That comparison asks what merging the PR gives, so a base-only merge, a content-preserving rebase, a
 retarget after the lower PR merged, a base change to the same file in another hunk, and a head that has not
@@ -177,7 +178,9 @@ the narrower diff (mechanics: [the GitHub workflow](github-workflow.md)).
 
 CodeRabbit reviews incrementally, and a round lands as `COMMENTED` comments: no approval, no change
 request. Reply on each addressed thread with the commit or test that closes it and resolve it, so the
-next round starts clean; an unaddressed finding never blocks the queue. A `CHANGES_REQUESTED` can now
+next round starts clean. An unresolved thread is clause 3 of the gate: a non-trivial PR is refused while
+one stands, so an addressed finding that is neither fixed nor deferred keeps the PR out of the queue. A
+`CHANGES_REQUESTED` can now
 only come from a human reviewer or another bot, and is cleared by an explicit approving review or a
 dismissal from someone authorized to dismiss it. `scripts/enqueue-pr.sh` refuses an observed
 `CHANGES_REQUESTED`.

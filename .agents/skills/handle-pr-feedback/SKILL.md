@@ -45,16 +45,18 @@ a churning PR it manufactures a brittle, oversized solution that a human later r
 local state:
 
 ```sh
-gh api "repos/{owner}/{repo}/pulls/<n>/comments" --paginate --slurp --jq '
-  [.[][]] | group_by(.path)
+gh api "repos/{owner}/{repo}/pulls/<n>/comments" --paginate --slurp | jq '
+  [.[][] | select(.in_reply_to_id == null)] | group_by(.path)
   | map({path: .[0].path,
          rounds: ([.[].pull_request_review_id] | unique | length),
          threads: length})
   | sort_by(-.rounds) | .[:3]'
 ```
 
-`rounds` is how many review rounds commented on that path. Run the churn check when the top path has
-`rounds >= 6`, or when a finding supersedes an earlier fix on the same path. Volume alone is not churn: a
+`rounds` is how many review rounds commented on that path. Only root comments count: GitHub files each of
+the loop's thread replies under a new review by the loop's account, so counting replies turns a handful of
+rounds into dozens and parks a PR early. Run the churn check when the top path has `rounds >= 6`, or when a
+finding supersedes an earlier fix on the same path. Volume alone is not churn: a
 large PR whose findings spread over many files is converging, and the check must say so.
 
 **The check.** One bounded deliberation per episode; dispatch it to `reviewer` with the PR number and the
@@ -86,9 +88,11 @@ or removes a shape of input; if neither, it is not a simplification.**
   narrowed shape. Reply on every thread it supersedes with the commit and one line on what replaced it;
   resolve them. Retarget and update first, then request one review on the settled head. Post
   `<!-- review-churn:check head=<sha> verdict=simplify path=<path> -->` as an issue comment on the PR
-  (not a commit comment), so a later check that greps the PR's issue comments finds it. One
-  simplification per path per episode: after a marker names a path, a second `simplify` there is `park`,
-  while `continue` and `defer` stay available for a finding that is not the mechanism the marker names.
+  (not a commit comment), so a later check that greps the PR's issue comments finds it. Update the base the
+  PR already targets and request the round on the settled head; retarget only after a lower PR in a stack
+  merges, since retargeting early pulls the lower PR's diff into this one. One simplification per path per
+  episode: after a marker names a path, a second `simplify` there is `park`, while `continue` and `defer`
+  stay available for a finding that is not the mechanism the marker names.
 - **`defer`** - for each finding that is real and definitely out of scope, file one follow-up issue, reply
   on the thread with its link, and resolve it. Definitely out of scope means all of: the finding describes
   behavior this PR does not change or a capability it explicitly excludes; it is not required by a

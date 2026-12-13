@@ -21,22 +21,25 @@
 #      its current content from an accepted source: CodeRabbit, Greptile, a
 #      review whose body starts with a `review-record` marker naming a commit
 #      the review is attached to, or a review by a non-bot account with write
-#      access other than the account running this gate;
+#      permission, other than the account running this gate;
 #   3. it is trivial, or every review thread on it is resolved; and
 #   4. it is trivial, or its diff touches no high-risk path, or one of its
 #      covering reviews is hosted (CodeRabbit, Greptile, or a human). A
 #      delegated review counts for an ordinary change but not for a secrets,
 #      network, trust-gate, mount, image-build, or state-locking one.
 #
-# "Current content" is the tree the merge queue would produce: the reviewed
-# change, applied to the current base, against git's merge of the base and the
-# head. A base-only merge and a content-preserving rebase keep a review valid
-# while any commit that changes the pull request's content drops it.
+# "Current content" is what merging the PR gives: the tree git produces from the
+# base commit GitHub reports for the pull request and the reviewed commit,
+# against the tree it produces from that same base and the head. A base-only
+# merge and a content-preserving rebase keep a review valid while any commit that
+# changes the pull request's content drops it.
 #
 # A marker and a human review are both the author's own claim, so only a trusted
-# recorder may make one: a non-bot account with write access to the repository.
-# An account that can only comment cannot claim a hosted source for a high-risk
-# change, and a bot cannot either.
+# recorder may make one: a non-bot account with write, maintain, or admin
+# permission on the repository. Membership and outside-collaborator status are
+# not enough - both can be read-only - so the permission is read from GitHub. An
+# account that can only read cannot claim a hosted source for a high-risk change,
+# and a bot cannot either.
 #
 # A marker counts only as a complete HTML comment at the start of the body, with
 # `source` greptile or delegated and a `sha` equal to the review's own commit: a
@@ -48,10 +51,16 @@
 # that account is the one running this gate, so its unmarked COMMENTED reviews
 # are neither records nor human reviews.
 #
+# The verdict describes one revision: the head is read before the changed files
+# and re-read before a pass, so the files, reviews, and threads cannot be mixed
+# across two pushes. A changed-file list shorter than the pull request's own count
+# is incomplete, which would make the trivial and high-risk clauses unsound, so it
+# refuses the run too.
+#
 # This is the preflight scripts/enqueue-pr.sh calls. It writes nothing to GitHub
-# and does not change the working tree; it may fetch the reviewed commit into
-# the local object database. It is not a queue guarantee: a state change after
-# the read is not covered.
+# and does not change the working tree; it may fetch the reviewed commit or the
+# base commit into the local object database. It is not a queue guarantee: a
+# state change after the read is not covered.
 
 set -euo pipefail
 
@@ -70,10 +79,48 @@ fail() {
   exit 1
 }
 
-# pass prints the verdict, then exits 0.
+# pass re-reads the head and prints the verdict, then exits 0: a pass must not
+# describe a revision the reads below never saw together.
 pass() {
+  verify_head_unchanged
   printf 'review-gate: PR #%s: pass (%s)\n' "$pr" "$1"
   exit 0
+}
+
+# verify_head_unchanged refuses a pass when the head moved while the gate was
+# reading, so every read behind the verdict belongs to one revision.
+verify_head_unchanged() {
+  local current
+  if ! current="$(gh pr view "$pr" --json headRefOid -q .headRefOid 2>"$tmp/verify.err")"; then
+    fail review-read-failed "could not re-read the PR's head before passing: $(first_line "$tmp/verify.err")"
+  fi
+  if [[ "$current" != "$head" ]]; then
+    fail review-read-failed "the PR's head moved from $head to $current while the gate was reading; re-run the gate"
+  fi
+}
+
+# permission_of prints login's repository permission, reading GitHub once per
+# login. An account that is not a collaborator has none; any other read failure
+# returns 3, so a verdict is never built on a permission that could not be read.
+permission_of() {
+  local login="$1" cached permission
+  if cached="$(awk -F'\t' -v login="$login" '$1 == login { print $2 }' "$tmp/permissions" 2>/dev/null)" &&
+    [[ -n "$cached" ]]; then
+    printf '%s' "$cached"
+    return 0
+  fi
+  if ! permission="$(gh api "repos/{owner}/{repo}/collaborators/$login/permission" --jq .permission \
+    2>"$tmp/permission.err")"; then
+    if ! grep -q 'HTTP 404' "$tmp/permission.err"; then
+      return 3
+    fi
+    permission="none"
+  fi
+  if [[ -z "$permission" ]]; then
+    permission="none"
+  fi
+  printf '%s\t%s\n' "$login" "$permission" >>"$tmp/permissions"
+  printf '%s' "$permission"
 }
 
 # first_line prints a diagnostic file's first line, for a one-line message.
@@ -81,12 +128,32 @@ first_line() {
   head -n 1 "$1" 2>/dev/null || true
 }
 
-# merge_tree prints the tree git produces by merging the base branch with commit:
+# resolve_base pins the base commit to the SHA GitHub reports for the pull
+# request's base branch, fetching it when the checkout lacks it, and keeps it for
+# both merges: a remote-tracking ref can move under a concurrent fetch, and a
+# local branch can be behind or ahead of what the server has. 3 means the base
+# could not be verified, so a comparison that needs it refuses the run.
+resolve_base() {
+  if [[ -n "$base_commit" ]]; then
+    return 0
+  fi
+  if ! git cat-file -e "$base_oid^{commit}" 2>/dev/null; then
+    if ! git fetch --quiet origin "$base_oid" 2>"$tmp/base-fetch.err" ||
+      ! git cat-file -e "$base_oid^{commit}" 2>/dev/null; then
+      printf 'the base commit %s GitHub reports for %s is not in the local object database: %s\n' \
+        "$base_oid" "$base" "$(first_line "$tmp/base-fetch.err")" >"$tmp/compare.err"
+      return 3
+    fi
+  fi
+  base_commit="$base_oid"
+}
+
+# merge_tree prints the tree git produces by merging the base commit with commit:
 # 0 a clean merge, 1 a conflict, 3 a merge the gate could not run. Reading the
 # tree needs git 2.38 or newer.
 merge_tree() {
   local commit="$1" output status=0
-  output="$(git merge-tree --write-tree "$base_ref" "$commit" 2>"$tmp/compare.err")" || status=$?
+  output="$(git merge-tree --write-tree "$base_commit" "$commit" 2>"$tmp/compare.err")" || status=$?
   case "$status" in
     0) head -n 1 <<<"$output" ;;
     1) return 1 ;;
@@ -129,6 +196,7 @@ review_at_content() {
     printf "the PR's head %s is not in the local object database\n" "$head" >"$tmp/compare.err"
     return 3
   fi
+  resolve_base || return 3
   reviewed_tree="$(merge_tree "$commit")" || status=$?
   case "$status" in
     0) ;;
@@ -188,6 +256,22 @@ fi
 tmp="$(mktemp -d)"
 trap 'rm -rf "$tmp"' EXIT
 
+# The head and base are read first, so the revision and the base the rest of the
+# gate works from are pinned before anything else is read; pass re-reads the head
+# to confirm it did not move. baseRefOid is the base branch's tip as GitHub has
+# it, which is what the merge queue will merge against - a local branch or a
+# remote-tracking ref can be behind it.
+if ! view="$(gh pr view "$pr" --json headRefOid,baseRefName,baseRefOid,changedFiles \
+  -q '.headRefOid + " " + .baseRefName + " " + .baseRefOid + " " + (.changedFiles // 0 | tostring)' \
+  2>"$tmp/view.err")"; then
+  fail review-read-failed "could not read the PR's head and base: $(first_line "$tmp/view.err")"
+fi
+read -r head base base_oid changed_files <<<"$view"
+if [[ -z "$head" || -z "$base" || -z "$base_oid" ]]; then
+  fail review-read-failed "the PR's head, base, or base commit is empty"
+fi
+base_commit=""
+
 # The changed-file list decides the trivial exemption and the high-risk clause,
 # through the same classifier the CI gate and the changelog rule use: a fifth
 # definition of "not code" is one that drifts. Both sides of a rename are read:
@@ -197,6 +281,12 @@ trap 'rm -rf "$tmp"' EXIT
 if ! gh api "repos/{owner}/{repo}/pulls/$pr/files" --paginate --slurp \
   >"$tmp/file-pages" 2>"$tmp/changed.err"; then
   fail review-read-failed "could not read the PR's changed files: $(first_line "$tmp/changed.err")"
+fi
+if ! listed_files="$(jq '[.[][]] | length' "$tmp/file-pages" 2>"$tmp/changed.err")"; then
+  fail review-read-failed "could not read the PR's changed files: $(first_line "$tmp/changed.err")"
+fi
+if [[ "$listed_files" -lt "$changed_files" ]]; then
+  fail review-read-failed "GitHub listed $listed_files of the PR's $changed_files changed files, so the trivial and high-risk clauses cannot be decided from this list"
 fi
 if ! jq -r '[.[][]] | .[] | .filename, (.previous_filename // empty)' "$tmp/file-pages" \
   >"$tmp/changed" 2>"$tmp/changed.err"; then
@@ -223,34 +313,6 @@ fi
 if [[ -z "$runner" ]]; then
   fail review-read-failed "the account running the gate is empty"
 fi
-if ! view="$(gh pr view "$pr" --json headRefOid,baseRefName \
-  -q '.headRefOid + " " + .baseRefName' 2>"$tmp/view.err")"; then
-  fail review-read-failed "could not read the PR's head and base: $(first_line "$tmp/view.err")"
-fi
-read -r head base <<<"$view"
-if [[ -z "$head" || -z "$base" ]]; then
-  fail review-read-failed "the PR's head or base is empty"
-fi
-
-# The base may be the default branch, a release line, or the branch of a lower
-# PR in a stack; a local branch is as valid as a remote-tracking one.
-base_ref=""
-if git rev-parse --verify --quiet "refs/remotes/origin/$base" >/dev/null; then
-  base_ref="refs/remotes/origin/$base"
-elif git rev-parse --verify --quiet "$base" >/dev/null; then
-  base_ref="$base"
-else
-  fail review-read-failed "could not resolve the PR's base branch $base in the local checkout; fetch it and re-run"
-fi
-
-# A remote-tracking base can be behind the commit the PR merged. Refresh it so a
-# base-only merge reads as the same content; offline, the ref that is there is
-# used and the comparison fails closed.
-if [[ "$base_ref" == refs/remotes/origin/* ]]; then
-  git fetch --quiet origin "+refs/heads/$base:refs/remotes/origin/$base" \
-    2>"$tmp/base-fetch.err" || true
-fi
-
 # One paged read of the reviews, then a classification that keeps the rest of
 # the gate in bash. `--slurp` wraps the pages in an array; the inner array is the
 # review list of one page.
@@ -272,16 +334,13 @@ if ! jq -r --arg runner "$runner" '
     | if ($m != null and $m.sha == (.commit_id // "")) then $m.source else null end;
   def is_bot:
     ((.user.type // "") == "Bot") or ((.user.login // "") | endswith("[bot]"));
-  def trusted:
-    (is_bot | not)
-    and ((.author_association // "") | test("^(OWNER|MEMBER|COLLABORATOR)$"));
   def source:
-    if (record) != null and trusted then record
+    if (record) != null then record
     elif .user.login == "coderabbitai[bot]" then "coderabbit"
     elif .user.login == "greptile-apps[bot]" then "greptile"
-    elif trusted and (.user.login // "") != "" and (.user.login // "") != $runner then "human"
+    elif (.user.login // "") != "" and (.user.login // "") != $runner and (is_bot | not) then "human"
     else "none" end;
-  .[] | [source, (.commit_id // "")] | @tsv
+  .[] | [source, (.commit_id // ""), (.user.login // "")] | @tsv
 ' "$tmp/reviews.json" >"$tmp/sources" 2>"$tmp/sources.err"; then
   fail review-read-failed "could not classify the PR's reviews: $(first_line "$tmp/sources.err")"
 fi
@@ -299,11 +358,36 @@ fi
 counting_source=""
 counting_commit=""
 hosted_source=""
+hosted_commit=""
 unresolvable=""
+unresolvable_reason=""
 unreadable=""
 unreadable_reason=""
-while IFS=$'\t' read -r source sha; do
+reviewed=0
+while IFS=$'\t' read -r source sha login; do
   [[ "$source" == "none" ]] && continue
+  # The two hosted bots are matched by login; any other author has to hold write
+  # permission, or its review and its marker are a claim by an account that could
+  # not have made the change: membership and outside-collaborator status can be
+  # read-only.
+  case "$login" in
+    coderabbitai\[bot\] | greptile-apps\[bot\]) ;;
+    *)
+      permission="$(permission_of "$login")" && permission_status=0 || permission_status=$?
+      if [[ "$permission_status" -ne 0 ]]; then
+        if [[ -z "$unreadable" ]]; then
+          unreadable="$sha"
+          unreadable_reason="could not read the permission of $login: $(first_line "$tmp/permission.err")"
+        fi
+        continue
+      fi
+      case "$permission" in
+        write | maintain | admin) ;;
+        *) continue ;;
+      esac
+      ;;
+  esac
+  reviewed=$((reviewed + 1))
   if [[ "$sha" == "$head" ]] || review_at_content "$sha"; then
     if [[ -z "$counting_source" ]]; then
       counting_source="$source"
@@ -311,6 +395,7 @@ while IFS=$'\t' read -r source sha; do
     fi
     if [[ -z "$hosted_source" && "$source" =~ ^(coderabbit|greptile|human)$ ]]; then
       hosted_source="$source"
+      hosted_commit="$sha"
     fi
   else
     status=$?
@@ -318,6 +403,7 @@ while IFS=$'\t' read -r source sha; do
       2)
         if [[ -z "$unresolvable" ]]; then
           unresolvable="$sha"
+          unresolvable_reason="$(first_line "$tmp/fetch.err")"
         fi
         ;;
       3)
@@ -335,9 +421,9 @@ if [[ -z "$counting_source" ]]; then
     fail review-read-failed "could not compare the review at $unreadable with the head $head: $unreadable_reason"
   fi
   if [[ -n "$unresolvable" ]]; then
-    fail review-not-at-head "the review at $unresolvable cannot be resolved locally and could not be fetched: $(first_line "$tmp/fetch.err"); request a review of the current head"
+    fail review-not-at-head "the review at $unresolvable cannot be resolved locally and could not be fetched: $unresolvable_reason; request a review of the current head"
   fi
-  if grep -qv $'^none\t' "$tmp/sources"; then
+  if [[ "$reviewed" -gt 0 ]]; then
     fail review-not-at-head "a review exists but not at the content of the current head ($head); request a review of the current head"
   fi
   fail no-review "request a review: add the review-ready label or comment @coderabbitai review (fall back to @greptileai when rate-limited), or post a delegated review record"
@@ -377,11 +463,13 @@ fi
 # Name the source that carries the assurance when one does; a hosted review
 # beside a delegated one is what lets a high-risk change land.
 reporting_source="$counting_source"
+reporting_commit="$counting_commit"
 if [[ -n "$hosted_source" ]]; then
   reporting_source="$hosted_source"
+  reporting_commit="$hosted_commit"
 fi
 
-if [[ "$counting_commit" == "$head" ]]; then
+if [[ "$reporting_commit" == "$head" ]]; then
   pass "review at head from $reporting_source"
 fi
 pass "review at content from $reporting_source"

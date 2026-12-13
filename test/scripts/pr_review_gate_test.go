@@ -1,6 +1,7 @@
 package scripts
 
 import (
+	"encoding/json"
 	"fmt"
 	"maps"
 	"os"
@@ -414,37 +415,88 @@ func TestReviewGate(t *testing.T) {
 		assertReviewGatePass(t, result, "review at head from coderabbit")
 	})
 
-	t.Run("a stale remote base does not invalidate an update-branch merge", func(t *testing.T) {
+	t.Run("the gate merges against the base commit GitHub reports", func(t *testing.T) {
 		t.Parallel()
 		h := newReviewGateHarness(t)
-		reviewed := h.head
-		h.repo.AddBareOrigin()
-		h.repo.Push(t)
-
-		// main advances and reaches the remote; this clone's remote-tracking ref
-		// stays behind until the gate refreshes it.
+		reviewed := h.editReadme(readmeText("line1", "line10 head"))
+		// The base adds a file after the review, and the head then removes it.
+		// Merged against the base GitHub reports the two versions differ; against
+		// the local branch, which is behind, they would look equal.
 		h.repo.Checkout("main")
-		h.repo.Write("main-moved.txt", "main moved\n")
+		h.repo.Write("base-only.txt", "base\n")
 		advanced := h.repo.Commit("main moves")
-		h.repo.Push(t)
-		h.repo.SetRemoteRef("origin", "main", h.base)
-
-		h.repo.Checkout("work")
 		h.repo.SetBranch("union", advanced)
 		h.repo.Checkout("union")
-		h.repo.Write("internal/thing.go", "package thing\n")
+		h.repo.Write("README.md", readmeText("line1", "line10 head"))
+		h.repo.Remove("base-only.txt")
 		union := h.repo.Commit("union")
 		h.repo.Checkout("work")
 		h.head = h.repo.MergeCommit("Merge main into work", reviewed, union)
-
+		h.repo.SetBranch("main", h.base)
+		h.viewBase = advanced.String()
 		h.writeView()
-		h.writeFiles("internal/thing.go")
+		h.writeFiles("README.md", "internal/thing.go")
 		h.writeReviews(newGateReview("coderabbitai[bot]", reviewed.String(), ""))
 
 		result := h.run("42")
 
+		assertReviewGateFail(t, result, "review-not-at-head", "request a review of the current head")
+	})
+
+	t.Run("a review at the head passes without the base commit", func(t *testing.T) {
+		t.Parallel()
+		h := newReviewGateHarness(t)
+		h.viewBase = strings.Repeat("4", 40)
+		h.writeView()
+		h.writeFiles("internal/thing.go")
+		h.writeReviews(newGateReview("coderabbitai[bot]", h.head.String(), ""))
+
+		result := h.run("42")
+
 		assertStatus(t, result, 0)
-		assertReviewGatePass(t, result, "review at content from coderabbit")
+		assertReviewGatePass(t, result, "review at head from coderabbit")
+	})
+
+	t.Run("a base commit the checkout cannot fetch fails closed", func(t *testing.T) {
+		t.Parallel()
+		h := newReviewGateHarness(t)
+		h.viewBase = strings.Repeat("4", 40)
+		h.writeView()
+		h.writeFiles("internal/thing.go")
+		h.writeReviews(delegatedReview(h.base.String()))
+
+		result := h.run("42")
+
+		assertReviewGateFail(t, result, "review-read-failed", "base commit")
+	})
+
+	t.Run("a changed-file list shorter than the PR's count fails closed", func(t *testing.T) {
+		t.Parallel()
+		h := newReviewGateHarness(t)
+		h.changedFiles = 3
+		h.writeView()
+		h.writeFiles("internal/thing.go", "README.md")
+		h.writeReviews()
+
+		result := h.run("42")
+
+		assertReviewGateFail(t, result, "review-read-failed", "changed files")
+	})
+
+	t.Run("a head that moves while the gate reads fails closed", func(t *testing.T) {
+		t.Parallel()
+		h := newReviewGateHarness(t)
+		h.writeView()
+		writeJSON(t, filepath.Join(h.dataDir, "view-moved.json"), map[string]any{
+			"headRefOid": strings.Repeat("3", 40),
+		})
+		h.writeFiles("internal/thing.go")
+		h.writeReviews(newGateReview("coderabbitai[bot]", h.head.String(), ""))
+		h.extraEnv = map[string]string{"PR_REVIEW_GATE_VIEW_MOVES": "1"}
+
+		result := h.run("42")
+
+		assertReviewGateFail(t, result, "review-read-failed", "moved")
 	})
 
 	t.Run("a reviewed commit that cannot be resolved fails closed", func(t *testing.T) {
@@ -651,20 +703,20 @@ func TestReviewGate(t *testing.T) {
 		h.writeView()
 		h.writeFiles("internal/sandbox/network/proxy.go")
 		h.writeReviews(newGateReview("reviewer[bot]", h.head.String(),
-			"<!-- review-record source=greptile sha="+h.head.String()+" -->").withAssociation("COLLABORATOR"))
+			"<!-- review-record source=greptile sha="+h.head.String()+" -->"))
 
 		result := h.run("42")
 
 		assertReviewGateFail(t, result, "no-review", "request a review")
 	})
 
-	t.Run("a marker from an account without write access is not a record", func(t *testing.T) {
+	t.Run("a marker from an account with read access is not a record", func(t *testing.T) {
 		t.Parallel()
 		h := newReviewGateHarness(t)
 		h.writeView()
 		h.writeFiles("internal/sandbox/network/proxy.go")
 		h.writeReviews(newGateReview("driveby", h.head.String(),
-			"<!-- review-record source=greptile sha="+h.head.String()+" -->").withAssociation("CONTRIBUTOR"))
+			"<!-- review-record source=greptile sha="+h.head.String()+" -->"))
 
 		result := h.run("42")
 
@@ -680,7 +732,7 @@ func TestReviewGate(t *testing.T) {
 			"maintainer",
 			h.head.String(),
 			"<!-- review-record source=greptile sha="+h.head.String()+" -->\n\nConfidence 4/5.",
-		).withAssociation("MEMBER"))
+		))
 
 		result := h.run("42")
 
@@ -688,12 +740,12 @@ func TestReviewGate(t *testing.T) {
 		assertReviewGatePass(t, result, "review at head from greptile")
 	})
 
-	t.Run("a human review from an account without write access does not count", func(t *testing.T) {
+	t.Run("a human review from an account with read access does not count", func(t *testing.T) {
 		t.Parallel()
 		h := newReviewGateHarness(t)
 		h.writeView()
 		h.writeFiles("internal/sandbox/network/proxy.go")
-		h.writeReviews(newGateReview("driveby", h.head.String(), "LGTM.").withAssociation("NONE"))
+		h.writeReviews(newGateReview("driveby", h.head.String(), "LGTM."))
 
 		result := h.run("42")
 
@@ -736,9 +788,15 @@ type reviewGateHarness struct {
 	head       plumbing.Hash
 	baseBranch string
 	viewHead   string
-	binDir     string
-	dataDir    string
-	argvPath   string
+	// viewBase overrides the base commit the API reports, for a server that is
+	// ahead of the local branch.
+	viewBase string
+	// changedFiles is the pull request's own changed-file count, as the API
+	// reports it; a list shorter than this one is incomplete.
+	changedFiles int
+	binDir       string
+	dataDir      string
+	argvPath     string
 	// state writes the pr-review-state snapshot files the gate reads for the
 	// unresolved-thread count, into the same data dir and with the same fake.
 	state *prReviewStateHarness
@@ -770,6 +828,15 @@ func newReviewGateHarness(t *testing.T) *reviewGateHarness {
 		t.Fatalf("create data dir: %v", err)
 	}
 	writeJSON(t, filepath.Join(dataDir, "user.json"), map[string]any{"login": "inoio"})
+	// The permission each review author holds: the gate reads it instead of the
+	// author association, because an organization member or an outside
+	// collaborator can be read-only.
+	writeJSON(t, filepath.Join(dataDir, "permissions.json"), map[string]string{
+		"inoio":      "admin",
+		"magro":      "admin",
+		"maintainer": "write",
+		"driveby":    "read",
+	})
 	binDir := BinDir(t, "gh")
 	argvPath := filepath.Join(root, "argv.txt")
 	h := &reviewGateHarness{
@@ -918,12 +985,14 @@ func (h *reviewGateHarness) runIn(dir string, args ...string) ScriptResult {
 	h.t.Helper()
 	_ = os.Remove(h.argvPath)
 	env := map[string]string{
-		"PR_REVIEW_GATE_FAKE_GH":  "1",
-		"PR_REVIEW_GATE_DIR":      h.dataDir,
-		"PR_REVIEW_STATE_FAKE_GH": "1",
-		"PR_REVIEW_STATE_DIR":     h.dataDir,
-		"GH_ARGV":                 h.argvPath,
-		"PATH":                    pathWith(h.pathPrefix, h.binDir, envOption("PATH")),
+		"PR_REVIEW_GATE_FAKE_GH":      "1",
+		"PR_REVIEW_GATE_DIR":          h.dataDir,
+		"PR_REVIEW_GATE_FILES_FAIL":   "",
+		"PR_REVIEW_GATE_REVIEWS_FAIL": "",
+		"PR_REVIEW_STATE_FAKE_GH":     "1",
+		"PR_REVIEW_STATE_DIR":         h.dataDir,
+		"GH_ARGV":                     h.argvPath,
+		"PATH":                        pathWith(h.pathPrefix, h.binDir, envOption("PATH")),
 	}
 	maps.Copy(env, h.extraEnv)
 	if h.filesFail {
@@ -935,16 +1004,24 @@ func (h *reviewGateHarness) runIn(dir string, args ...string) ScriptResult {
 	return RunScript(h.t, dir, env, repositoryScript(h.t, "pr-review-gate.sh"), args...)
 }
 
-// writeView records the pull request's head and base branch.
+// writeView records the pull request's head, base branch, base commit, and
+// changed-file count. The base commit is the tip of the branch the PR targets, so
+// a case that wants the server ahead of the local branch sets viewBase.
 func (h *reviewGateHarness) writeView() {
 	h.t.Helper()
 	head := h.head.String()
 	if h.viewHead != "" {
 		head = h.viewHead
 	}
+	baseOID := h.repo.BranchHash(h.baseBranch).String()
+	if h.viewBase != "" {
+		baseOID = h.viewBase
+	}
 	writeJSON(h.t, filepath.Join(h.dataDir, "view.json"), map[string]any{
-		"headRefOid":  head,
-		"baseRefName": h.baseBranch,
+		"headRefOid":   head,
+		"baseRefName":  h.baseBranch,
+		"baseRefOid":   baseOID,
+		"changedFiles": h.changedFiles,
 	})
 }
 
@@ -991,11 +1068,10 @@ func (h *reviewGateHarness) writeReviews(reviews ...gateReview) {
 // gateReview is one review the fake gh serves. The user is nested the way
 // GitHub nests it, so the script's jq reads the same shape it reads live.
 type gateReview struct {
-	User              gateReviewUser `json:"user"`
-	State             string         `json:"state"`
-	CommitID          string         `json:"commit_id"`
-	Body              string         `json:"body"`
-	AuthorAssociation string         `json:"author_association"`
+	User     gateReviewUser `json:"user"`
+	State    string         `json:"state"`
+	CommitID string         `json:"commit_id"`
+	Body     string         `json:"body"`
 }
 
 type gateReviewUser struct {
@@ -1003,24 +1079,16 @@ type gateReviewUser struct {
 	Type  string `json:"type"`
 }
 
-// withAssociation sets the author's repository association, which is what makes
-// an account a trusted recorder.
-func (r gateReview) withAssociation(association string) gateReview {
-	r.AuthorAssociation = association
-	return r
-}
-
 func newGateReview(login, commit, body string) gateReview {
-	association, userType := "OWNER", "User"
+	userType := "User"
 	if strings.HasSuffix(login, "[bot]") {
-		association, userType = "NONE", "Bot"
+		userType = "Bot"
 	}
 	return gateReview{
-		User:              gateReviewUser{Login: login, Type: userType},
-		State:             "COMMENTED",
-		CommitID:          commit,
-		Body:              body,
-		AuthorAssociation: association,
+		User:     gateReviewUser{Login: login, Type: userType},
+		State:    "COMMENTED",
+		CommitID: commit,
+		Body:     body,
 	}
 }
 
@@ -1052,7 +1120,14 @@ func prReviewGateFakeGh(args []string) (handled bool, stdout, stderr string, sta
 		}
 		return prReviewGateServeSlurped(args, filepath.Join(dir, "files.json"))
 	case args[0] == "pr" && args[1] == "view":
+		// The pre-pass read asks for the base too; the re-read before a pass asks
+		// only for the head, and serves a moved head when the case wants one.
+		if envOption("PR_REVIEW_GATE_VIEW_MOVES") != "" && !strings.Contains(joined, "baseRefOid") {
+			return prReviewGateServe(args, filepath.Join(dir, "view-moved.json"))
+		}
 		return prReviewGateServe(args, filepath.Join(dir, "view.json"))
+	case args[0] == "api" && strings.Contains(joined, "/permission"):
+		return prReviewGateServePermission(args, dir)
 	case args[0] == "api" && strings.Contains(joined, "/reviews"):
 		if envOption("PR_REVIEW_GATE_REVIEWS_FAIL") != "" {
 			return true, "", "HTTP 401: Bad credentials (https://api.github.com)\n", 1
@@ -1120,6 +1195,36 @@ func writeGitShim(tb testing.TB, verb, body string) string {
 		tb.Fatalf("write git shim: %v", err)
 	}
 	return shimDir
+}
+
+// prReviewGateServePermission serves an author's permission from permissions.json,
+// and a 404 for an account that is not on it, the way GitHub answers a
+// non-collaborator.
+func prReviewGateServePermission(args []string, dir string) (bool, string, string, int) {
+	login := ""
+	for _, arg := range args {
+		path, found := strings.CutPrefix(arg, "repos/")
+		if !found {
+			continue
+		}
+		parts := strings.Split(path, "/")
+		if len(parts) == 5 && parts[2] == "collaborators" && parts[4] == "permission" {
+			login = parts[3]
+		}
+	}
+	data, err := os.ReadFile(filepath.Join(dir, "permissions.json"))
+	if err != nil || login == "" {
+		return true, "", "fake gh: read permissions.json: " + err.Error() + "\n", 1
+	}
+	permissions := map[string]string{}
+	if unmarshalErr := json.Unmarshal(data, &permissions); unmarshalErr != nil {
+		return true, "", "fake gh: decode permissions.json: " + unmarshalErr.Error() + "\n", 1
+	}
+	permission, ok := permissions[login]
+	if !ok {
+		return true, "", "gh: Not Found (HTTP 404)\n", 1
+	}
+	return prReviewGateServeDocument(args, `{"permission":"`+permission+`"}`)
 }
 
 // prReviewGateServeSlurped serves a page list: the file holds one page's array,

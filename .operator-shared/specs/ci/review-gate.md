@@ -16,15 +16,16 @@ contract those procedures implement.
   one definition of "not code", already mirrored for the CI gate and the changelog rule; the gate adds
   no fifth copy.
 - **Accepted source:** CodeRabbit, Greptile, a delegated review, or a human review.
-- **Trusted recorder:** a non-bot account with write access to the repository (`author_association`
-  `OWNER`, `MEMBER`, or `COLLABORATOR`). A marker and a human review are both the author's own claim,
-  so only a trusted recorder may make either; CodeRabbit and Greptile are matched by their own logins
-  instead.
+- **Trusted recorder:** a non-bot account whose repository permission is `write`, `maintain`, or
+  `admin`. A marker and a human review are both the author's own claim, so only a trusted recorder may
+  make either; CodeRabbit and Greptile are matched by their own logins instead. Membership and
+  outside-collaborator status do not qualify on their own: both can be read-only, which is why the
+  permission is read from GitHub rather than inferred from `author_association`.
 - **Gate runner:** the account the gate's `gh` calls are authenticated as. GitHub records a thread reply
   as a review by the account that posted it, so the runner nearly always has a review on a PR it has
   worked on; those are the loop's own writes, not a reading of the change.
-- **Review at content:** the base branch merges with the record's commit and with the head into the same
-  tree (§Freshness).
+- **Review at content:** the base commit GitHub reports for the pull request merges with the record's
+  commit and with the head into the same tree (§Freshness).
 - **Hosted source:** CodeRabbit, Greptile, or a human reviewer. A delegated review is not hosted.
 - **High-risk paths:** the paths in `scripts/pr-review-gate.sh`'s `requires_hosted_review` pattern. They
   are the subset of `.coderabbit.yaml`'s `merge_risk_instructions` that a path can express: the secret,
@@ -94,12 +95,17 @@ directory the gate runs in - each of which can hide or rewrite the change. `merg
 A conflict on either side is a content change, so a branch that no longer merges cleanly needs a new
 review; that is the fail-closed direction. `merge-tree --write-tree` needs git 2.38 or newer.
 
-The reviewed commit must be in the local object database; the gate fetches it by SHA when missing, and
-does the same once for the head, which may have been pushed from another checkout. A remote-tracking base
-branch is refreshed before the comparison. Each review is compared in turn; a comparison the gate cannot
-run is reported only when no review counted, so an older review the checkout cannot resolve does not hide
-a later review at the head. A commit or base branch the gate cannot resolve, or a diff whose command
-fails, refuses the PR rather than assuming equality.
+The base is the commit `baseRefOid` names - the base branch's tip as GitHub has it, which is what the
+merge queue merges against - resolved once and used for both merges. A local branch or a remote-tracking
+ref can be behind it, so neither is consulted; the commit is fetched by SHA when the checkout lacks it, and
+a base that cannot be verified refuses the comparisons that need it, while the exact-head fast path does
+not.
+
+The reviewed commit is fetched by SHA when missing, and so is the head, which may have been pushed from
+another checkout. Each review is compared in turn; a comparison the gate cannot run, and a permission it
+cannot read, are reported only when no review counted, so an older review the checkout cannot resolve does
+not hide a later review at the head. A commit or base the gate cannot resolve, or a merge it cannot run,
+refuses the PR rather than assuming equality.
 
 ## Enforcement
 
@@ -107,6 +113,12 @@ fails, refuses the PR rather than assuming equality.
 action, and exits 0 or 1 (2 on usage). `scripts/enqueue-pr.sh` calls it after the review-decision preflight
 and again after its check watch, for a single PR and for every member of a native stack, and refuses on a
 non-zero exit with the gate's lines.
+
+A verdict describes one revision. The head is read before the changed files and re-read before a pass, so
+the files, reviews, and threads behind a verdict cannot come from two pushes; a head that moved refuses the
+run and asks for a re-run. The changed-file list has to match the pull request's own count: GitHub's file
+endpoint returns at most 3,000 files, and a short list would make the trivial and high-risk clauses
+unsound, so a short one refuses the run too.
 
 This is a preflight, not a queue guarantee: it stops submission on the state it reads, and a state change
 after the read is not covered. A required status check is the documented next step if the rule must also
@@ -124,9 +136,11 @@ Volume alone is not churn: a large PR whose findings spread over many files is c
 
 ### Detection
 
-One `gh` read per PR, no local state: group the PR's inline review comments by `path` and count distinct
-`pull_request_review_id` values per path. The signal fires when the top path has at least six review
-rounds, or when a finding supersedes a fix already made for an earlier finding on the same path.
+One `gh` read per PR, no local state: group the PR's root inline review comments by `path` and count
+distinct `pull_request_review_id` values per path. Root comments only (`in_reply_to_id` null): a reply is
+written by the loop's own account and GitHub files it under a new review, so counting replies inflates a
+handful of rounds into dozens. The signal fires when the top path has at least six review rounds, or when a
+finding supersedes a fix already made for an earlier finding on the same path.
 
 ### The check
 
@@ -160,7 +174,8 @@ Exactly one per check: `continue`, `simplify`, `defer`, or `park`. `defer` may a
   comment, no marker.
 - **`simplify`** - implement exactly one qualifying candidate in one commit, with the tests that pin the
   narrowed shape. Reply on every superseded thread with the commit and what replaced it, and resolve it.
-  Retarget and update first, then request one review on the settled head. Post
+  Update the base it already targets, then request one review on the settled head; retarget only after a
+  lower PR in a stack merges, since retargeting early puts the lower PR's diff in this one. Post
   `<!-- review-churn:check head=<sha> verdict=simplify path=<path> -->` as an issue comment on the PR.
   One simplification per path per episode: after a marker names a path, a second `simplify` there is
   `park`, while `continue` and `defer` stay available for a finding that is not the mechanism the marker

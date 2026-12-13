@@ -106,6 +106,16 @@ func (r *Repo) Commit(message string) plumbing.Hash {
 	return hash
 }
 
+// BranchHash returns the commit a local branch points at.
+func (r *Repo) BranchHash(name string) plumbing.Hash {
+	r.tb.Helper()
+	hash, ok := resolveBranch(r.tb, r.repo, name)
+	if !ok {
+		r.tb.Fatalf("branch %s not found", name)
+	}
+	return hash
+}
+
 // Head returns the commit the current branch points at.
 func (r *Repo) Head() (plumbing.Hash, error) {
 	ref, err := r.repo.Head()
