@@ -723,24 +723,63 @@ func hostCredentialSet(candidates []seedCandidate) []readback.Credential {
 	return credentials
 }
 
-// conflictedSeedEnvVars returns the env-var names two prepared files'
-// credentials claim with a different value or host scope. Such a name is not a
-// credential identity: whichever file the seed wrote first would win, so every
-// file claiming it is left unseeded instead, whatever the file order.
+// conflictedSeedEnvVars returns the env-var names the unit's credentials cannot
+// share a secret. A name is not a credential identity when two different
+// providers derive it (`a-b` and `a.b` both derive A_B_API_KEY), even when the
+// values and host scopes agree, nor when two claims of one name disagree on
+// value or host scope. Whichever file the seed wrote first would win, so every
+// file claiming a conflicted name is left unseeded instead, whatever the file
+// order.
 func conflictedSeedEnvVars(prepared []preparedFile) map[string]bool {
-	claims := map[string][]envsecret.SecretSpec{}
+	claims := map[string][]seedEnvClaim{}
 	for _, file := range prepared {
 		for _, credential := range file.result.Credentials {
-			claims[credential.EnvVar] = append(claims[credential.EnvVar], seedSecretSpec(credential))
+			claims[credential.EnvVar] = append(claims[credential.EnvVar], seedEnvClaim{
+				provider: credential.Provider,
+				spec:     seedSecretSpec(credential),
+			})
 		}
 	}
 	conflicted := map[string]bool{}
-	for envVar, specs := range claims {
-		conflicted[envVar] = slices.ContainsFunc(specs, func(spec envsecret.SecretSpec) bool {
-			return !envsecret.SpecsCompatible(spec, specs[0])
-		})
+	for envVar, envClaims := range claims {
+		conflicted[envVar] = claimProvidersDiffer(envClaims) || claimSpecsIncompatible(envClaims)
 	}
 	return conflicted
+}
+
+// seedEnvClaim is one file's claim on an env-var name: the provider that
+// derives it and the declaration the seed would write.
+type seedEnvClaim struct {
+	provider string
+	spec     envsecret.SecretSpec
+}
+
+// claimProvidersDiffer reports whether the claims name more than one provider.
+// A claim with no provider carries no provider identity and therefore never
+// makes the claims differ by itself.
+func claimProvidersDiffer(claims []seedEnvClaim) bool {
+	provider := ""
+	for _, claim := range claims {
+		if claim.provider == "" {
+			continue
+		}
+		if provider == "" {
+			provider = claim.provider
+			continue
+		}
+		if claim.provider != provider {
+			return true
+		}
+	}
+	return false
+}
+
+// claimSpecsIncompatible reports whether any claim's declaration disagrees with
+// the first on value or host scope.
+func claimSpecsIncompatible(claims []seedEnvClaim) bool {
+	return slices.ContainsFunc(claims, func(claim seedEnvClaim) bool {
+		return !envsecret.SpecsCompatible(claim.spec, claims[0].spec)
+	})
 }
 
 // seedRun is what seeding one host file needs from the whole seed: where it
@@ -947,7 +986,7 @@ func (run seedRun) bindings(result readback.TransferResult) ([]readback.Credenti
 	for _, credential := range result.Credentials {
 		introduced[credential.EnvVar] = true
 		if run.conflicted[credential.EnvVar] {
-			return nil, fmt.Errorf("%s is claimed with a different value or host scope by another host config",
+			return nil, fmt.Errorf("%s is claimed differently by another host config",
 				credential.EnvVar)
 		}
 		decision, err := secretbinding.Decide(secretbinding.Request{

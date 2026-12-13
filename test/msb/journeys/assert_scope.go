@@ -246,7 +246,8 @@ func hasRootKey(text, key string) bool {
 	return ok
 }
 
-// readConfigFiles adds every config file under dir, recursively, to files: a// regular file or a symlink to one, skipping an installed package tree
+// readConfigFiles adds every config file under dir, recursively, to files: a
+// regular file or a symlink to one, skipping an installed package tree
 // (node_modules), whose text is not config. A missing dir adds nothing, so the
 // absence of a managed config is reported by the assertions, not as an I/O
 // error.

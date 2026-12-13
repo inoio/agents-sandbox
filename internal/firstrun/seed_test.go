@@ -1197,6 +1197,82 @@ func TestSeedFromHostSeedsANameTwoFilesClaimAlike(t *testing.T) {
 	require.Equal(t, "sk-seed-value", secrets["PROVIDER_API_KEY"].Value)
 }
 
+// opencode2NamedProviderConfig is opencode2ProviderConfig with a chosen provider
+// id, so a test can make two ids derive one env-var name.
+const opencode2NamedProviderConfig = `{
+  "$schema": "https://opencode.ai/config.json",
+  "provider": {
+    "%s": {
+      "options": {
+        "apiKey": "%s",
+        "baseURL": "https://api.provider.example/v1"
+      }
+    }
+  },
+  "permission": {
+    "bash": {
+      "git status": "allow",
+      "git push": "ask"
+    }
+  }
+}`
+
+// opencode2ProviderNamed is opencode2NamedProviderConfig for one provider id and
+// literal key.
+func opencode2ProviderNamed(providerID, key string) string {
+	return fmt.Sprintf(opencode2NamedProviderConfig, providerID, key)
+}
+
+// TestSeedFromHostRefusesTwoProvidersDerivingOneName pins G3's collision rule:
+// a-b and a.b both derive A_B_API_KEY, so the name is claimed by two different
+// providers even when value and host scope agree, and neither file seeds.
+func TestSeedFromHostRefusesTwoProvidersDerivingOneName(t *testing.T) {
+	for _, order := range [][]string{
+		{opencode2HostConfigPath, secondOpencode2ConfigPath},
+		{secondOpencode2ConfigPath, opencode2HostConfigPath},
+	} {
+		configpathstest.WithMockConfigPaths(t)
+		paths := configpaths.Get()
+		hostHome := t.TempDir()
+		writeHostFile(t, hostHome, opencode2HostConfigPath, opencode2ProviderNamed("a-b", "sk-shared-value"))
+		writeHostFile(t, hostHome, secondOpencode2ConfigPath, opencode2ProviderNamed("a.b", "sk-shared-value"))
+
+		migrated, err := SeedFromHost(opencode2SeedFacts(hostHome, order...), paths, hostHome, SeedOptions{})
+
+		require.Error(t, err)
+		require.Contains(t, err.Error(), "A_B_API_KEY")
+		require.Contains(t, err.Error(), "opencode.jsonc", "both claiming files refuse")
+		require.Contains(t, err.Error(), "opencode.json", "both claiming files refuse")
+		require.NotContains(t, err.Error(), "sk-")
+		require.Zero(t, migrated.Secrets)
+		slugDir := paths.UserSlugConfigDir("widget-abc")
+		require.NoFileExists(t, filepath.Join(slugDir, "env.secret.yaml"))
+		require.NoFileExists(t, filepath.Join(slugDir, "opencode2", "opencode.json"))
+		require.NoFileExists(t, filepath.Join(slugDir, "opencode2", "opencode.jsonc"))
+	}
+}
+
+// TestSeedFromHostSeedsOneProviderAcrossTwoFiles pins that the collision rule
+// stays an identity rule: the same provider id deriving one name in two files,
+// with the same binding, still seeds both.
+func TestSeedFromHostSeedsOneProviderAcrossTwoFiles(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	paths := configpaths.Get()
+	hostHome := t.TempDir()
+	config := opencode2ProviderNamed("a-b", "sk-shared-value")
+	writeHostFile(t, hostHome, opencode2HostConfigPath, config)
+	writeHostFile(t, hostHome, secondOpencode2ConfigPath, config)
+
+	migrated, err := SeedFromHost(
+		opencode2SeedFacts(hostHome, opencode2HostConfigPath, secondOpencode2ConfigPath),
+		paths, hostHome, SeedOptions{})
+
+	require.NoError(t, err)
+	require.Equal(t, 2, migrated.Secrets)
+	secrets := readSeedSecrets(t, paths.UserSlugConfigDir("widget-abc"))
+	require.Equal(t, "sk-shared-value", secrets["A_B_API_KEY"].Value)
+}
+
 // TestSeedFromHostKeepsADifferentUserSecret pins that a name a user scope
 // already declares differently leaves the file unseeded and the declaration as
 // the user wrote it.

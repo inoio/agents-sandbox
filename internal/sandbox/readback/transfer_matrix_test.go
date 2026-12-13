@@ -81,6 +81,9 @@ type matrixValueClass struct {
 	yaml string
 	toml string
 	text string
+	// stringValue marks the literal the parsers decode as a string in a JSON
+	// document, which is where the env-table name rule applies.
+	stringValue bool
 	// nativeTimestamp marks the YAML literal that resolves to a !!timestamp,
 	// which the strict transfer tree cannot represent.
 	nativeTimestamp bool
@@ -90,7 +93,7 @@ var matrixValueClasses = []matrixValueClass{
 	{name: "native-number", json: "31999", yaml: "31999", toml: "31999", text: "31999"},
 	{
 		name: "timestamp", json: `"2021-01-01"`, yaml: "2021-01-01", toml: "2021-01-01",
-		text: "2021-01-01", nativeTimestamp: true,
+		text: "2021-01-01", stringValue: true, nativeTimestamp: true,
 	},
 	{name: "bool", json: "true", yaml: "true", toml: "true", text: "true"},
 	{name: "null", json: "null", yaml: "null", toml: "null", text: "null"},
@@ -104,37 +107,52 @@ var matrixValueClasses = []matrixValueClass{
 	},
 	{
 		name: "reference", json: `"${OPENAI_API_KEY}"`, yaml: `"${OPENAI_API_KEY}"`,
-		toml: `"${OPENAI_API_KEY}"`, text: "${OPENAI_API_KEY}",
+		toml: `"${OPENAI_API_KEY}"`, text: "${OPENAI_API_KEY}", stringValue: true,
 	},
 	{
 		name: "filesystem-path", json: `"/home/dev/.ssh/id_ed25519"`,
 		yaml: `"/home/dev/.ssh/id_ed25519"`, toml: `"/home/dev/.ssh/id_ed25519"`,
-		text: "/home/dev/.ssh/id_ed25519",
+		text: "/home/dev/.ssh/id_ed25519", stringValue: true,
 	},
 	{
 		name: "vendor-token", json: `"sk-live-abc123def456"`,
 		yaml: `"sk-live-abc123def456"`, toml: `"sk-live-abc123def456"`,
-		text: "sk-live-abc123def456",
+		text: "sk-live-abc123def456", stringValue: true,
 	},
 	{
 		name: "bare-upper-case", json: `"OPAQUEVALUE"`, yaml: `"OPAQUEVALUE"`,
-		toml: `"OPAQUEVALUE"`, text: "OPAQUEVALUE",
+		toml: `"OPAQUEVALUE"`, text: "OPAQUEVALUE", stringValue: true,
 	},
 }
 
-// matrixKeyClass is one key spelling and its context-specific forms.
+// matrixKeyClass is one key spelling and its context-specific forms. secretShaped
+// is what the shape rules make of the spelling: a TOKENS-style suffix reads as a
+// credential, while a count key named for a size does not. safeEnvName marks an
+// env spelling the shape rules know to carry configuration; a non-secret name
+// they do not know is still not configuration in an env table.
 type matrixKeyClass struct {
-	name       string
-	settingKey string
-	envKey     string
-	flag       string
-	tomlKey    string
+	name         string
+	secretShaped bool
+	safeEnvName  bool
+	settingKey   string
+	envKey       string
+	flag         string
+	tomlKey      string
 }
 
 var matrixKeyClasses = []matrixKeyClass{
-	{name: "secret-named", settingKey: "apiKey", envKey: "OPENAI_API_KEY", flag: "--api-key", tomlKey: "api_key"},
-	{name: "count-named", settingKey: "maxTokens", envKey: "MAX_TOKENS", flag: "--max-tokens", tomlKey: "max_tokens"},
-	{name: "non-secret", settingKey: "model", envKey: "SERVICE_URL", flag: "--model", tomlKey: "model"},
+	{
+		name: "secret-named", secretShaped: true,
+		settingKey: "apiKey", envKey: "OPENAI_API_KEY", flag: "--api-key", tomlKey: "api_key",
+	},
+	{
+		name: "count-named", settingKey: "maxSize", envKey: "MAX_SIZE",
+		flag: "--max-size", tomlKey: "max_size",
+	},
+	{
+		name: "non-secret", safeEnvName: true,
+		settingKey: "model", envKey: "SERVICE_URL", flag: "--model", tomlKey: "model",
+	},
 }
 
 // matrixContext is one way a config file carries a key and value.
@@ -329,7 +347,7 @@ func matrixExpectedReason(
 // before its value is read; a non-secret key accepts a value that defeats the
 // value-shape rules.
 func matrixSettingReason(keyClass matrixKeyClass, value matrixValueClass) TransferRefusalReason {
-	if keyClass.name != "non-secret" {
+	if keyClass.secretShaped {
 		return ReasonExcludedPath
 	}
 	switch value.name {
@@ -341,27 +359,46 @@ func matrixSettingReason(keyClass matrixKeyClass, value matrixValueClass) Transf
 	return ""
 }
 
-// matrixEnvTableReason judges an env-table entry by the table's own rule: an
-// entry is secret unless its name is configuration and its value carries no
-// secret shape.
+// matrixEnvTableReason judges an env-table entry by the table's own rule: a
+// secret-shaped name refuses before its value; an unknown non-secret name holds
+// no configuration strings; a non-string value is judged on its raw form.
 func matrixEnvTableReason(keyClass matrixKeyClass, value matrixValueClass) TransferRefusalReason {
-	if keyClass.name != "non-secret" {
+	if keyClass.secretShaped {
 		return ReasonExcludedPath
 	}
+	if value.stringValue {
+		return matrixEnvEntryReason(keyClass, value)
+	}
 	switch value.name {
-	case "native-number", "list", "map", "vendor-token":
+	case "native-number", "list", "map":
 		return ReasonExcludedPath
-	case "reference":
-		return ReasonUnauthorizedReference
 	}
 	return ""
 }
 
+// matrixEnvEntryReason judges a string env entry by the env-table rule: a
+// reference, a path, an empty or placeholder-cleared value, or a value under a
+// name the rules know to carry configuration.
+func matrixEnvEntryReason(keyClass matrixKeyClass, value matrixValueClass) TransferRefusalReason {
+	switch value.name {
+	case "reference":
+		return ReasonUnauthorizedReference
+	case "filesystem-path":
+		return ""
+	case "vendor-token":
+		return ReasonExcludedPath
+	}
+	if keyClass.safeEnvName {
+		return ""
+	}
+	return ReasonExcludedPath
+}
+
 // matrixNameValueReason judges the {name,value} list form by the env-table rule
-// on its container. A non-string value is judged on its raw form.
+// on its container. A string value is judged by the env-table's name rule, and
+// a non-string value on its raw form.
 func matrixNameValueReason(keyClass matrixKeyClass, value matrixValueClass) TransferRefusalReason {
-	switch keyClass.name {
-	case "secret-named":
+	if keyClass.secretShaped {
 		switch value.name {
 		case "bool", "null", "filesystem-path":
 			return ""
@@ -369,17 +406,12 @@ func matrixNameValueReason(keyClass matrixKeyClass, value matrixValueClass) Tran
 			return ReasonUnauthorizedReference
 		}
 		return ReasonExcludedPath
-	case "count-named":
-		switch value.name {
-		case "native-number", "bool", "null", "filesystem-path":
-			return ""
-		case "reference":
-			return ReasonUnauthorizedReference
-		}
-		return ReasonExcludedPath
+	}
+	if value.stringValue {
+		return matrixEnvEntryReason(keyClass, value)
 	}
 	switch value.name {
-	case "list", "map", "vendor-token":
+	case "list", "map":
 		return ReasonExcludedPath
 	case "reference":
 		return ReasonUnauthorizedReference
@@ -396,7 +428,7 @@ func matrixArgumentReason(keyClass matrixKeyClass, value matrixValueClass) Trans
 	case "filesystem-path":
 		return ""
 	}
-	if keyClass.name != "non-secret" {
+	if keyClass.secretShaped {
 		if value.name == "bool" || value.name == "null" {
 			return ""
 		}
@@ -418,12 +450,12 @@ func matrixCommandReason(keyClass matrixKeyClass, value matrixValueClass) Transf
 		// A path names where a credential lives. The command scanner's flag
 		// pattern still matches a secret-named flag before a path, so only that
 		// key class keeps refusing.
-		if keyClass.name == "secret-named" {
+		if keyClass.secretShaped {
 			return ReasonExcludedPath
 		}
 		return ""
 	}
-	if keyClass.name != "non-secret" {
+	if keyClass.secretShaped {
 		return ReasonExcludedPath
 	}
 	if value.name == "vendor-token" {
