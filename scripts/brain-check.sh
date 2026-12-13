@@ -271,9 +271,9 @@ check_catalog_entry_budget() {
       continue
     fi
     next=$((index + 1))
-    # A blank line does not end a Markdown list item, so skip blanks before
-    # deciding whether the field is continued by a deeper-indented line.
-    while [[ "$next" -lt "${#lines[@]}" && -z "${lines[next]}" ]]; do
+    # A blank line does not end a Markdown list item, so skip blanks (including
+    # whitespace-only lines) before deciding whether the field is continued.
+    while [[ "$next" -lt "${#lines[@]}" && "${lines[next]}" =~ ^[[:space:]]*$ ]]; do
       next=$((next + 1))
     done
     if [[ "$next" -lt "${#lines[@]}" && "${lines[next]}" == "$indent"[[:space:]]* &&

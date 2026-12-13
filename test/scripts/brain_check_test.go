@@ -680,21 +680,30 @@ description: 'Demo contract.'
 		assertContains(t, "output", brainCheckOutput(result), "Description continues on a following line")
 	})
 
-	t.Run("catalog field continued after a blank line is refused", func(t *testing.T) {
-		t.Parallel()
-		root := newBrainCheckBrain(t, "read-if-blank-continuation")
-		brainCheckAppendFile(
-			t,
-			filepath.Join(root, ".operator-shared", "catalog.md"),
-			"- `guides/demo.md`\n  - Description: Demo guide.\n  - Read If: short\n\n    "+
-				strings.Repeat("y", 321)+"\n     - Read If: Following the demo.\n",
-		)
+	for _, blank := range []struct {
+		name string
+		line string
+	}{
+		{name: "empty", line: ""},
+		{name: "space-only", line: "  "},
+		{name: "tab-only", line: "\t"},
+	} {
+		t.Run("catalog field continued after a "+blank.name+" line is refused", func(t *testing.T) {
+			t.Parallel()
+			root := newBrainCheckBrain(t, "read-if-blank-continuation-"+blank.name)
+			brainCheckAppendFile(
+				t,
+				filepath.Join(root, ".operator-shared", "catalog.md"),
+				"- `guides/demo.md`\n  - Description: Demo guide.\n  - Read If: short\n"+blank.line+"\n    "+
+					strings.Repeat("y", 321)+"\n  - Read If: Following the demo.\n",
+			)
 
-		result := runBrainCheck(t, root)
+			result := runBrainCheck(t, root)
 
-		assertStatus(t, result, 1)
-		assertContains(t, "output", brainCheckOutput(result), "Read If continues on a following line")
-	})
+			assertStatus(t, result, 1)
+			assertContains(t, "output", brainCheckOutput(result), "Read If continues on a following line")
+		})
+	}
 
 	t.Run("empty catalog field fails", func(t *testing.T) {
 		t.Parallel()
