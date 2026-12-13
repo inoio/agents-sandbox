@@ -231,12 +231,26 @@ Transfer refuses rather than guessing:
 A JSON or YAML copy is re-serialized: member and element order survive, comments and the original formatting do not.
 opencode2 merges `config.json`, `opencode.json`, and `opencode.jsonc` as one unit. `config.json` is inspected but never
 copied: a fixed setting in it (a permission rule, a code selector, an endpoint) refuses the whole unit, so the copied
-files cannot silently drop it. A json5/yaml/yml sibling is reported and skipped.
+files cannot silently drop it. On the first-run seed a json5/yaml/yml sibling is reported and skipped; the write-back
+walks only the unit, so a changed sibling outside it is silently dropped.
 
-A path the policy leaves unreviewed can be declared with `learn.safe-key-patterns` in your generic or per-slug user
-config. The first run offers to write the pattern when its refusal is only `unsupported-path`; a deleted or edited host
-file is not re-offered. A declared path still transfers for an agent with no policy. A shape-recognizable credential
-is refused even under a declared path, and a declared path cannot widen a value the policy already bounds.
+A path the policy leaves unreviewed can be declared with `learn.safe-key-patterns`. Declare it in your generic-user or
+per-slug user `config.yaml`, keyed by agent name:
+
+```yaml
+learn:
+  safe-key-patterns:
+    opencode2:
+      - mcp.srv
+      - provider.*.options.timeout
+```
+
+Each entry is a structural path over the normalized key path: a literal segment, `*` for one segment, or `**` for any
+depth, with at least one literal segment. A flat list (`learn.safe-key-patterns: [mcp.srv]`) is diagnosed as not a
+mapping and ignored, and a project-scope entry (`.agents-sandbox/`) is ignored and diagnosed. The first run offers to
+write the pattern when its refusal is only `unsupported-path`; a deleted or edited host file is not re-offered. A
+declared path still transfers for an agent with no policy. A shape-recognizable credential is refused even under a
+declared path, and a declared path cannot widen a value the policy already bounds.
 
 See [Letting agents-sandbox learn your setup]({% link learn-your-setup.md %}) for the first-run and write-back flows.
 

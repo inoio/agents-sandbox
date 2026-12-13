@@ -13,9 +13,10 @@ in `transferPolicyFactories`. It answers four questions per decoded path: is the
 (`Consent`); and which v1/v2 spellings are one path (`SpellingPairs`). The seed, the write-back, and the spellings
 scan all read that one table; there is no second implementation and no heuristic fallback.
 
-`PolicyFor` is the registry. A harness without an entry runs tier-only: the run reports `harness-unsupported` and only
-a path the user declared transfers. Do not add a policy that merely removes refusals — a row states a domain, a
-transformation, and its limits.
+`PolicyFor` is the registry. A harness without an entry runs tier-only: the run reports once that automatic config
+transfer is not available for that harness (the `harness-unsupported` message, not a refusal code) and only a path the
+user declared transfers. Do not add a policy that merely removes refusals — a row states a domain, a transformation,
+and its limits.
 
 ## Revision identity
 
@@ -53,8 +54,10 @@ reusing a claim, and update the policy's reviewed version only after steps 1–5
 
 ## Refreshing the models.dev snapshot
 
-The transfer policies validate provider ids, model ids, model families, provider API hosts and paths, and `npm`
-package names against an embedded extract of `https://models.dev/api.json`. Regenerate it with:
+The transfer policies validate provider ids, model ids, model families, provider `baseURL` paths, and `npm` package
+names against an embedded extract of `https://models.dev/api.json`. The `baseURL` host is deliberately unconstrained;
+a provider's snapshot `api` host is used only to scope that provider's credential (D6a), not to bound the endpoint.
+Regenerate the extract with:
 
 ```console
 make modelsdev-catalogue

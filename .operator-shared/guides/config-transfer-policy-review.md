@@ -1,9 +1,9 @@
 # Reviewing the automatic config-transfer boundary
 
-This is a design-review checklist for the host seed and managed-config write-back, not a claim that the
-current implementation enforces these properties. The normative target is
-[automatic config transfer](../specs/onboarding/learn-mode/config-transfer.md); the checklist supplies
-adversarial questions and test techniques rather than a separate source of product requirements.
+This is the adversarial review checklist for the implemented host seed and managed-config write-back. The
+contract is [automatic config transfer](../specs/onboarding/learn-mode/config-transfer.md); this guide
+supplies the review questions and test techniques that keep a policy revision honest, not a separate source of
+product requirements.
 
 ## Review the complete transfer, not only the permitting predicates
 
@@ -84,7 +84,7 @@ private config, leave its measured compatibility unverified rather than reconstr
 
 - A manual raw-copy command is another transfer mechanism, not authorization for the automatic importer.
   Check that diagnostics and remediation do not conflate the two or recommend raw copying as a safe fallback.
-- Adapter/runtime-home changes can invalidate a real read-back test's premise even when sanitizer unit tests
+- Adapter/runtime-home changes can invalidate a real read-back test's premise even when the transfer unit tests
   pass. Pin creation and read-back to the same runtime home; an empty/unavailable observation is not proof
   of no credentials.
 - Host environment defaults can change VM fingerprints and hide ambient test inputs. Inject them; do not

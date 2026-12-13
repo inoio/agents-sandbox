@@ -60,8 +60,20 @@ copied: a fixed setting in it refuses the whole unit, and a benign one is report
 yml sibling is reported and skipped.
 
 When the only refusal is a path outside the reviewed policy, the same prompt offers to add a `learn.safe-key-patterns`
-entry for it in your user config and re-walk the file. A credential-shaped value is refused even after you declare its
-path, and a value the policy bounds stays bounded.
+entry for it in your user config and re-walk the file. You can also declare one yourself, in your generic-user or
+per-slug user `config.yaml`, keyed by agent name:
+
+```yaml
+learn:
+  safe-key-patterns:
+    opencode2:
+      - mcp.srv
+```
+
+Each entry is a structural path over the normalized key path: a literal segment, `*` for one segment, or `**` for any
+depth, with at least one literal segment. Both are diagnosed and authorize nothing: a flat list
+(`learn.safe-key-patterns: [mcp.srv]`) is not a mapping, and a project-scope entry (`.agents-sandbox/`) is ignored. A
+credential-shaped value is refused even after you declare its path, and a value the policy bounds stays bounded.
 
 It also copies the agent's instruction files, such as `CLAUDE.md`, `AGENTS.md`, and the `skills/`, `commands/`, and
 `prompts/` trees, up to 200 files and 2 MiB. Only Markdown is copied: a skill with scripts or other assets is skipped

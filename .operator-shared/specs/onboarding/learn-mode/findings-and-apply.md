@@ -77,9 +77,10 @@ opencode2 reads `config.json`, `opencode.json`, and `opencode.jsonc` under `.con
 one transfer unit. `config.json` is parsed and inspected but never copied: a fixed-group path in it (a permission
 rule, a code selector, an endpoint) refuses the whole unit as `unit-member-fixed`, so a copied `opencode.jsonc` cannot
 silently drop a deny rule held by its sibling. A benign `config.json` is reported as inspected but not seeded, and the
-seedable members still install. A probe-set file outside the unit (`opencode.json5`, `opencode.yaml`, `opencode.yml`)
-is reported `unsupported-file` per file and does not refuse the unit. Anything else in the directory is not a config
-file opencode2 reads and is not transferred.
+seedable members still install. On the host seed, a probe-set file outside the unit (`opencode.json5`, `opencode.yaml`,
+`opencode.yml`) is reported `unsupported-file` per file and does not refuse the unit. The write-back walks only the
+unit, so it silently drops a changed sibling outside it instead of reporting one. Anything else in the directory is
+not a config file opencode2 reads and is not transferred.
 
 ### What transfers, and what is refused
 
@@ -96,8 +97,8 @@ resolve to `!!str`, and a document past the size, depth, or node bound. TOML has
 A refusal writes nothing for that candidate and leaves an existing managed snippet unchanged. It is not an intentional
 removal, so it never reaches reconciliation, where omitted formerly owned keys would be deleted. A refused host seed
 installs no member of its unit. The diagnostic is value-free: the file, the static policy prefix, `<key N>` for each
-segment no policy names, the reason's next step, and the policy revision. Both spellings of one pair count as one
-refusal location.
+segment no policy names, the reason's next step, and the policy revision. A v1/v2 spelling pair — in one document or
+split across the unit — refuses as `ambiguous-document` with no location, because the refusal names neither key.
 
 ### Credential replacement and dependent writes
 

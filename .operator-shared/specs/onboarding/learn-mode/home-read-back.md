@@ -78,9 +78,11 @@ the same reason, and more strictly: it is also excluded from the inline walk and
 headers, a proxy URL with userinfo, hook commands, `apiKeyHelper`).
 
 The transfer's authorization is the strict [policy walk](config-transfer.md), not a heuristic; the heuristic that
-remains is on two other paths: the credential classifier above (which names a dotenv, env-table, or inline provider
-key as a static secret) and the instruction/Markdown seed's line check (`readback.TextLeaksSecret`), which refuses a
-file whose text looks like a literal credential.
+remains is on three other paths: the credential classifier above (which names a dotenv, env-table, or inline provider
+key as a static secret), the instruction/Markdown seed's line check (`readback.TextLeaksSecret`), which refuses a
+file whose text looks like a literal credential, and the baseline capture's `SanitizeBaseline` shape scan, which
+replaces policy-classified credentials and then refuses to record a baseline that still holds a secret-shaped literal
+or a raw credential under a harness with no reviewed policy.
 
 An agent whose profile declares no read-back — unknown, or a harness whose layout is not yet verified — yields an empty
 manifest and an empty read-back, never an error and never a false "no credentials" result.

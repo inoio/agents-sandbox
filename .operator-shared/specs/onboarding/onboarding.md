@@ -139,8 +139,9 @@ remembered, keyed on a hash of the evidence. The shipped finding set is C1–C7 
 - a secret with the `allow_any_host_dangerous` field and declared hosts → drop the field, keeping its hosts and its
   `placeholder` (a generic-user-scope, hostless, or empty-valued secret is reported, not rewritten).
 - an `env.secret.yaml` mode not `0600` → tighten it (the generic user scope is skipped).
-- a static secret left inline in a managed agent config → move it to `env.secret.yaml`; the finding names the
-  reference to keep in the config, and the agent-config edit lands with S10.
+- a static secret left inline in a managed agent config → move it to `env.secret.yaml`; the finding also prints, as a
+  text-only step, the reference to keep in the config, but it does not edit that config — a later strict transfer
+  write-back owns the agent-config edit.
 
 `config harden` is also the home for "reduce egress later", so the public posture is always reversible through a
 one-time, non-nagging prompt rather than automatic. Its network findings are structural only for now; deriving the

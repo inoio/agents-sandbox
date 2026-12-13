@@ -370,8 +370,10 @@ MCP `url`; the shape refusals catch only recognizable ones.
 ### Scope decisions
 
 - **O1 — write-back baseline.** G4 compares against the merged config effect the launcher provisioned into the VM
-  at run start, recorded as the session baseline. A G4-held addition on a first write-back (a run without a seeded
-  config — learn mode's core case) needs D8's individual consent; it is not refused for lack of a prior snippet.
+  at run start, recorded as the session baseline. Only a new provider entry, a new `apiKey`, or a
+  `model`/`websearch.provider` target the baseline never held takes D8's individual consent instead of a refusal,
+  including on a first write-back (a run without a seeded config — learn mode's core case). Every other G4-held
+  addition — a permission, `plugins`, `shell`, `share`, or `mcp.*` entry — still refuses as `writeback-changed`.
   This keeps G4's guarantee that the agent cannot change what it started with.
 - **O2 — write target.** The comparison runs on the merged effect (generic-user, per-slug, and project layers); the
   write-back writes only the per-slug delta. A key owned by the project or generic layer is never written per-slug,
@@ -575,9 +577,10 @@ setups. The private 40/3 measurements from #897 are not reproducible from the pu
 Necessary refusals are documented. A meaningful supported whole config must work through seed, apply,
 provisioning, a provider request, and subsequent starts; passing leaf tests alone is not feature acceptance.
 The journey and real-config cases are recorded in the transfer project's evidence record (the maintainer runbook
-names where it is kept): the journey provider document passes the seed rows, and a real opencode2 config refuses only
-its local MCP server
-until the path is declared. A provider request and a subsequent-start check are an explicit host-only gap here:
+names where it is kept): the journey provider document passes the seed rows, and a real opencode2 config's only
+refusal was its local MCP server. That measurement read structure only, not values, so declaring the MCP path is not
+verified to make the whole config transfer; the value domains stay unchecked. A provider request and a
+subsequent-start check are an explicit host-only gap here:
 they are not part of the VM-resident test suite, and the 40/3 measurement stays unverified.
 
 ## Keeping support current and retrying an import
