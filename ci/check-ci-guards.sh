@@ -74,137 +74,37 @@ block_matches_fixed() {
   grep -F "$2" >/dev/null <<<"$1"
 }
 
-# executable_shell MODE: print the executable shell of stdin, one logical line
-# per output line, dropping comments and the text of quoted literals. A pipeline
-# mention inside a comment or a quoted string is not executable code; the code
-# inside `$(...)` and backtick substitutions is. A statement ends at a newline,
-# a `|` or `&&`/`||`, so the next line's text after those is the same logical
-# line and the pipeline patterns see it whole.
+# A producer piped into an early-exit reader is a flake, not an error: the
+# reader stops at its last match, the producer loses the write race and dies of
+# SIGPIPE, and `pipefail` turns a real result into exit 141. `head`, `grep -q`
+# and `grep -m` all stop early.
 #
-# Each line is rendered on its own, carrying the quote and `$(...)` state across
-# lines (a multi-line string is one string), so a `#` comment always ends at its
-# own newline, even one the line ends in a backslash with. A backslash outside a
-# comment escapes the next character (an escaped `'` opens no string) unless it
-# is the last character of the line, where it joins the next line to this one
-# and its own indentation is dropped. Single quotes are literal; `$'...'` is
-# ANSI-C quoting, where a backslash escapes the next character as well; a `"`
-# keeps its literal text, while `$'...'` and substitutions contribute their
-# executable code.
-#
-# MODE `code` renders for the pipeline patterns. MODE `search` joins a
-# continuation without dropping its indentation, so a phrase whose two halves a
-# continuation wraps (`a &&` then `b`) still matches once joined.
-# shellcheck disable=SC2016 # awk fields and regex anchors, not shell expansions.
-executable_shell() {
-  awk -v mode_arg="${1:-code}" '
-    BEGIN { SQ = "\047"; DQ = "\042"; BT = "\140"; DOLLAR = "\044"; search = (mode_arg == "search") }
-    # render_line(   i, c) renders the current line into seg, carrying quote and
-    # substitution state across lines.
-    function render_line(   i, len) {
-      seg = ""
-      len = length($0)
-      for (i = 1; i <= len; i++) {
-        c = substr($0, i, 1)
-        if (mode == 1) {
-          if (c == SQ) { mode = stack_mode[sp]; sp--; seg = seg " "; prev = SQ }
-          continue
-        }
-        if (mode == 5) {
-          if (c == "\\") { i++; continue }
-          if (c == SQ) { mode = stack_mode[sp]; sp--; seg = seg " "; prev = SQ }
-          continue
-        }
-        if (mode == 2) {
-          if (c == "\\") { i++; continue }
-          if (c == DQ) { mode = stack_mode[sp]; sp--; seg = seg " "; prev = DQ; continue }
-          if (c == DOLLAR && substr($0, i + 1, 1) == "(") {
-            sp++
-            stack_mode[sp] = 2
-            stack_paren[sp] = 1
-            mode = 3
-            seg = seg " "
-            i++
-            continue
-          }
-          if (c == BT) {
-            sp++
-            stack_mode[sp] = 2
-            mode = 4
-            seg = seg " "
-            continue
-          }
-          continue
-        }
-        if (mode == 3 || mode == 4) {
-          if (c == SQ) { sp++; stack_mode[sp] = mode; mode = 1; seg = seg " "; continue }
-          if (c == DQ) { sp++; stack_mode[sp] = mode; mode = 2; seg = seg " "; continue }
-          if (c == "\\") {
-            seg = seg c
-            if (i < len) { i++; seg = seg substr($0, i, 1) }
-            prev = ""
-            continue
-          }
-          if (mode == 3 && c == "(") { stack_paren[sp]++; seg = seg c; prev = c; continue }
-          if (mode == 3 && c == ")") {
-            stack_paren[sp]--
-            if (stack_paren[sp] == 0) { mode = stack_mode[sp]; sp--; seg = seg " "; prev = ")"; continue }
-            seg = seg c
-            prev = c
-            continue
-          }
-          if (mode == 4 && c == BT) { mode = stack_mode[sp]; sp--; seg = seg " "; prev = BT; continue }
-          if (c == "#" && (prev == "" || prev ~ /[ \t;&|()]/)) break
-          seg = seg c
-          prev = c
-          continue
-        }
-        if (c == SQ) { sp++; stack_mode[sp] = 0; mode = 1; seg = seg " "; continue }
-        if (c == DQ) { sp++; stack_mode[sp] = 0; mode = 2; seg = seg " "; continue }
-        if (c == DOLLAR && substr($0, i + 1, 1) == SQ) { sp++; stack_mode[sp] = 0; mode = 5; seg = seg " "; i++; continue }
-        if (c == "#" && (prev == "" || prev ~ /[ \t;&|()]/)) break
-        if (c == "\\") {
-          if (i == len) {
-            backslash_at_end = 1
-            continue
-          }
-          seg = seg c
-          i++
-          seg = seg substr($0, i, 1)
-          prev = ""
-          continue
-        }
-        seg = seg c
-        prev = c
-      }
-    }
-    # ends_statement: the rendered line finishes its statement unless it ends in
-    # a backslash continuation, a `|`, or `&&`/`||`.
-    function ends_statement(   rtrimmed) {
-      if (backslash_at_end) return 0
-      rtrimmed = seg
-      sub(/[ \t]+$/, "", rtrimmed)
-      return !(rtrimmed ~ /(\|\||&&|\|)$/)
-    }
-    {
-      backslash_at_end = 0
-      render_line()
-      complete = ends_statement()
-      if (length(buf) > 0) {
-        buf = buf " " (search && !complete ? seg : (seg ~ /^[ \t]*$/ ? "" : seg))
-      } else {
-        buf = seg
-      }
-      if (!complete) next
-      if (buf !~ /^[ \t]*$/) print buf
-      buf = ""
-    }
-    # A newline ends the current word, so a `#` at the start of the next line
-    # starts a comment even when this line ended in a word character. Keep the
-    # quote state (a multi-line string is one string); only the token boundary
-    # resets, and a backslash continuation has no boundary to reset.
-    { if (backslash_at_end == 0) prev = "" }
-    END { if (length(buf) > 0) print buf }
-  '
+# This is a lexical scan of the tracked shell scripts, not a shell parser. It
+# skips whole-line comments and any line marked `# pipe-guard: ok: <reason>`,
+# and it makes no claim about quoting: a pipeline wrapped across lines, or one
+# assembled from a variable, can slip past. A false positive is answered with
+# the marker, never with a cleverer scanner.
+early_exit_reader_pipe='(^|[^|])\|[[:space:]]*(head|grep[[:space:]]+(--(quiet|max-count)|-[[:alpha:]]*[qm][[:alnum:]]*))([^[:alnum:]_]|$)'
+
+refuse_early_exit_reader_pipes() {
+  local root tracked file record line text
+  if ! root="$(git -C "$ROOT" rev-parse --show-toplevel 2>/dev/null)"; then
+    report "cannot list the tracked shell scripts under $ROOT (is it a git checkout?)"
+    return
+  fi
+  if ! tracked="$(git -C "$root" ls-files '*.sh')"; then
+    report "cannot list the tracked shell scripts under $root"
+    return
+  fi
+  while IFS= read -r file; do
+    [[ -n "$file" ]] || continue
+    while IFS= read -r record; do
+      line="${record%%:*}"
+      text="${record#*:}"
+      [[ "$text" =~ $early_exit_reader_pipe ]] || continue
+      report "$file:$line pipes a producer into an early-exit reader (SIGPIPE under pipefail fails the run)"
+    done <<<"$(awk '/^[[:space:]]*#/ { next } /pipe-guard: ok/ { next } { printf "%d:%s\n", FNR, $0 }' "$root/$file")"
+  done <<<"$tracked"
 }
 
 # The canonical non-code path set, in the `paths-ignore` glob form. Every site
@@ -630,54 +530,19 @@ has_token "$classify_content" "grep -qE '^docs/'" \
 # shellcheck disable=SC2016 # literal '[ "$code" = true ]' token, not an expansion
 has_token "$classify_content" '[ "$code" = true ]' \
   "ci/classify-changes.sh: does not derive exec from code (missing [ \"\$code\" = true ])"
-# It must read the file directly: any producer piped into grep's quiet mode
-# fails open on a list larger than the pipe buffer (the producer dies of SIGPIPE
-# and pipefail reads the 141 as a non-match). Producer-agnostic — `printf`,
-# `cat`, `git diff`, … — and the `([^|]|^)\|` prefix keeps it from matching the
-# `|| grep -q` of a logical OR, so the classifier's own exec-rule line is not a
-# false positive.
-quiet_grep_pipe='([^|]|^)\|[^|]*grep[[:space:]]+-[[:alpha:]]*q'
-if grep -qE "$quiet_grep_pipe" "$CLASSIFY_SH"; then
-  report "ci/classify-changes.sh: pipes a producer into grep -q (a list past the pipe buffer fails open)"
+# The `changes` step's inline shell stays pipe-free: with no single `|` in the
+# block, nothing there can pipe a producer into an early exit, and the check
+# needs no shell parsing. `||` is a logical OR, not a pipeline, and a block
+# scalar's `key: |` header is YAML, not shell.
+changes_pipes="$(printf '%s\n' "$changes_block" | awk '
+  /^[[:space:]]*[A-Za-z_-]+:[[:space:]]*\|[[:space:]]*$/ { next }
+  { line = $0; gsub(/\|\|/, "", line); if (line ~ /\|/) print }
+')"
+if [[ -n "$changes_pipes" ]]; then
+  report "ci.yml: 'changes' run body carries a pipe; keep the step pipe-free (a producer into an early exit fails under pipefail): $(sed -n '1p' <<<"$changes_pipes")"
 fi
 
-# The same hazard in the `changes` step's own inline shell: a future
-# `git diff … | grep -q` classification would fail open exactly as the old
-# inline form did. Prepare the executable view first, so quoted literals and
-# comments cannot spoof or hide the pipeline.
-changes_code="$(printf '%s\n' "$changes_block" | executable_shell)"
-if block_matches "$changes_code" "$quiet_grep_pipe"; then
-  report "ci.yml: 'changes' pipes a producer into grep -q (a list past the pipe buffer fails open)"
-fi
-
-# `head` is the same SIGPIPE hazard without grep's quiet mode: it exits after
-# its line, the producer loses the write race and dies of SIGPIPE, and pipefail
-# turns a successful command into exit 141. A producer piped into it in the
-# `changes` step (or anywhere in this checker) reddens CI under load.
-producer_into_head='[^|]\|[[:space:]]*head([^[:alnum:]_]|$)'
-if block_matches "$changes_code" "$producer_into_head"; then
-  report "ci.yml: 'changes' pipes a producer into head (early exit can kill the producer with SIGPIPE and fail the step under pipefail)"
-fi
-
-# The checker is not exempt from the hazard it enforces elsewhere: scan its own
-# executable text for a producer piped straight into grep's quiet mode or into
-# `head`. Quoted literals and inline comments are dropped by the same
-# preprocessor, so the pattern's own definition and its diagnostic cannot trip
-# the scan. `grep` here reads the whole here-string (no `-q`), so it cannot
-# itself trip the pattern it detects.
-#
-# The `head` scan reads the view once and searches it in a here-string, where
-# grep's own early exit has nothing to starve: a pipeline would put the
-# producer's output on the wire, and whichever stage stopped first would be the
-# only one that has to be right about draining it.
-self_code="$(executable_shell <"${BASH_SOURCE[0]}")"
-self_quiet_grep_pipe='([^|]|^)\|[[:space:]]*grep[[:space:]]+-[[:alpha:]]*q'
-if grep -E "$self_quiet_grep_pipe" >/dev/null <<<"$self_code"; then
-  report "ci/check-ci-guards.sh itself pipes a producer into grep -q (a real match can fail open under load)"
-fi
-if grep -E "$producer_into_head" >/dev/null <<<"$self_code"; then
-  report "ci/check-ci-guards.sh itself pipes a producer into head (early exit can kill the producer with SIGPIPE and fail the run under pipefail)"
-fi
+refuse_early_exit_reader_pipes
 
 # Rename detection is on by default, and `--name-only` then prints only the
 # destination of a detected rename: `git mv internal/foo/bar.go

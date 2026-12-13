@@ -87,9 +87,9 @@ jobs:
             # check-changelog.sh's presence rule; keep the four copies in sync
             # (ci/check-ci-guards.sh).
             output="$(ci/classify-changes.sh /tmp/changed.txt)"
-            code="$(printf '%s\n' "$output" | sed -n 's/^code=//p')"
-            exec="$(printf '%s\n' "$output" | sed -n 's/^exec=//p')"
-            harness="$(printf '%s\n' "$output" | sed -n 's/^harness=//p')"
+            code="$(sed -n 's/^code=//p' <<<"$output")"
+            exec="$(sed -n 's/^exec=//p' <<<"$output")"
+            harness="$(sed -n 's/^harness=//p' <<<"$output")"
           else
             # Fail closed: an undecidable base or a failed diff runs everything.
             code=true
