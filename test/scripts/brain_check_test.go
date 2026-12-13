@@ -298,13 +298,45 @@ description: 'Demo contract.'
 		brainCheckAppendFile(
 			t,
 			filepath.Join(root, ".operator-shared", "specs", "demo", "contract.md"),
-			"\n- See `../../guides/demo.md` and `specs/demo/contract.md`.\n",
+			"\n- See `../../guides/demo.md`, `specs/demo/contract.md#demo`, "+
+				"and `.operator-shared/guides/demo.md`.\n",
 		)
 
 		result := runBrainCheck(t, root)
 
 		assertStatus(t, result, 0)
 		assertContains(t, "output", brainCheckOutput(result), "brain-check: ok")
+	})
+
+	t.Run("missing repository-root brain reference fails", func(t *testing.T) {
+		t.Parallel()
+		root := newBrainCheckBrain(t, "broken-repository-reference")
+		brainCheckAppendFile(
+			t,
+			filepath.Join(root, ".operator-shared", "specs", "demo", "contract.md"),
+			"\n- See `.operator-shared/specs/demo/gone.md`.\n",
+		)
+
+		result := runBrainCheck(t, root)
+
+		assertStatus(t, result, 1)
+		assertContains(t, "output", brainCheckOutput(result),
+			"missing reference .operator-shared/specs/demo/gone.md")
+	})
+
+	t.Run("fragment reference is checked without its fragment", func(t *testing.T) {
+		t.Parallel()
+		root := newBrainCheckBrain(t, "broken-fragment-reference")
+		brainCheckAppendFile(
+			t,
+			filepath.Join(root, ".operator-shared", "specs", "demo", "contract.md"),
+			"\n- See `specs/demo/gone.md#section`.\n",
+		)
+
+		result := runBrainCheck(t, root)
+
+		assertStatus(t, result, 1)
+		assertContains(t, "output", brainCheckOutput(result), "missing reference specs/demo/gone.md")
 	})
 
 	t.Run("external and fragment links pass", func(t *testing.T) {
@@ -580,7 +612,7 @@ description: 'Demo contract.'
 		result := runBrainCheck(t, root)
 
 		assertStatus(t, result, 1)
-		assertContains(t, "output", brainCheckOutput(result), "Read If is wrapped onto the next line")
+		assertContains(t, "output", brainCheckOutput(result), "Read If continues on a following line")
 	})
 
 	t.Run("unterminated final catalog field is measured", func(t *testing.T) {
@@ -611,7 +643,7 @@ description: 'Demo contract.'
 		result := runBrainCheck(t, root)
 
 		assertStatus(t, result, 1)
-		assertContains(t, "output", brainCheckOutput(result), "Description is wrapped onto the next line")
+		assertContains(t, "output", brainCheckOutput(result), "Description continues on a following line")
 	})
 
 	t.Run("four-space catalog field is measured under its own limit", func(t *testing.T) {
@@ -645,7 +677,23 @@ description: 'Demo contract.'
 		result := runBrainCheck(t, root)
 
 		assertStatus(t, result, 1)
-		assertContains(t, "output", brainCheckOutput(result), "Description is wrapped onto the next line")
+		assertContains(t, "output", brainCheckOutput(result), "Description continues on a following line")
+	})
+
+	t.Run("catalog field continued after a blank line is refused", func(t *testing.T) {
+		t.Parallel()
+		root := newBrainCheckBrain(t, "read-if-blank-continuation")
+		brainCheckAppendFile(
+			t,
+			filepath.Join(root, ".operator-shared", "catalog.md"),
+			"- `guides/demo.md`\n  - Description: Demo guide.\n  - Read If: short\n\n    "+
+				strings.Repeat("y", 321)+"\n     - Read If: Following the demo.\n",
+		)
+
+		result := runBrainCheck(t, root)
+
+		assertStatus(t, result, 1)
+		assertContains(t, "output", brainCheckOutput(result), "Read If continues on a following line")
 	})
 
 	t.Run("empty catalog field fails", func(t *testing.T) {

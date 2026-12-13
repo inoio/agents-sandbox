@@ -71,8 +71,8 @@ The catalog is a map, not a second copy of the docs.
 `make brain-check` (`scripts/brain-check.sh`) enforces the structural rules above: a non-empty `description`/`read_if`
 on every index and spec, resolving relative links, catalog coverage of spec subsystems/guides/plans and existence of
 every catalogued path, no plan citation from a spec, no "Implementing…" Read If prefix, and no shared reference into
-the private partition. It also resolves backticked brain paths cited in prose, so a moved file does not leave a
-dangling `specs/…`/`../…` reference. Frontmatter values follow a **single-quoted, single-line subset**: write
+the private partition. It also resolves backticked brain paths cited in prose (`specs/…`, `../…`,
+`.operator-shared/…`; plans keep link checking only), so a moved file does not leave a dangling reference. Frontmatter values follow a **single-quoted, single-line subset**: write
 `description: '…'` and `read_if: '…'`, with `''` for a literal quote. An unquoted value that carries a `: ` or a
 ` #` is therefore rejected rather than silently cut by a YAML reader, and so are folded continuations, block
 scalars, and anchors — the checker matches one line instead of approximating the YAML grammar. It also

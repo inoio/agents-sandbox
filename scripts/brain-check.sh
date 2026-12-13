@@ -159,24 +159,28 @@ check_links() {
 }
 
 # check_brain_references resolves backticked brain paths cited in prose, which
-# check_links does not see. It catches a path a file move left behind.
+# check_links does not see. It catches a path a file move left behind. Plans are
+# process documents deleted with their work, so they keep check_links only.
 check_brain_references() {
   local file rel target
   while IFS= read -r file; do
     rel="$(relative "$file")"
+    case "$rel" in
+      plans/*) continue ;;
+    esac
     while IFS= read -r target; do
       target="${target%%#*}"
       case "$target" in
         *'<'*|*'*'*|*' '*) continue ;;
-        ../*|./*|specs/*|guides/*|plans/*|research/*|adr/*|index/*) ;;
+        .operator-shared/*|../*|./*|specs/*|guides/*|research/*|adr/*|index/*) ;;
         *) continue ;;
       esac
       [[ "$target" == *.md ]] || continue
-      if [[ -e "$(dirname "$file")/$target" || -e "$BRAIN/$target" ]]; then
+      if [[ -e "$(dirname "$file")/$target" || -e "$BRAIN/$target" || -e "$ROOT/$target" ]]; then
         continue
       fi
       report "$rel: missing reference $target"
-    done < <(grep -oE '`[^`]*\.md`' "$file" | tr -d '`' | sort -u || true)
+    done < <(grep -oE '`[^`]*\.md[^`]*`' "$file" | tr -d '`' | sort -u || true)
   done < <(find "$BRAIN" -name '*.md' -type f | sort)
 }
 
@@ -267,9 +271,14 @@ check_catalog_entry_budget() {
       continue
     fi
     next=$((index + 1))
+    # A blank line does not end a Markdown list item, so skip blanks before
+    # deciding whether the field is continued by a deeper-indented line.
+    while [[ "$next" -lt "${#lines[@]}" && -z "${lines[next]}" ]]; do
+      next=$((next + 1))
+    done
     if [[ "$next" -lt "${#lines[@]}" && "${lines[next]}" == "$indent"[[:space:]]* &&
       "${lines[next]}" == *[![:space:]]* ]]; then
-      report "catalog.md: $key is wrapped onto the next line"
+      report "catalog.md: $key continues on a following line"
       continue
     fi
     if [[ -z "$value" ]]; then
