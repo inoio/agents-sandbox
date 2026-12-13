@@ -11,24 +11,35 @@
 # the required checks have passed, so the script waits for them first.
 #
 # A single PR is enqueued and the script returns; it does not wait for the queue
-# to merge it. A stack is landed one PR at a time: each PR whose base is the
-# previous PR's branch is retargeted to the default branch once that PR merged,
-# enqueued, and waited for until it merges, so a still-open PR below it is never
-# taken along. The stack stops at the first PR that fails, is closed, or is
-# dropped from the queue.
+# to merge it. A manual stack is landed one PR at a time: each PR whose base is
+# the previous PR's branch is retargeted to the default branch once that PR
+# merged, enqueued, and waited for until it merges, so a still-open PR below it
+# is never taken along. The stack stops at the first PR that fails, is closed, or
+# is dropped from the queue.
+#
+# A native stack (GitHub's stacked pull requests) has no per-PR queue entry: the
+# landing is requested through the top PR only, and that request pins only the
+# top head. So the script watches every member's required checks bottom-up and
+# stops on the first failure, pins every member's head and re-reads it, re-reads
+# every member's review decision, then requests the landing and waits for every
+# member to merge. The queue re-runs the members' checks on the ref it builds —
+# `integration`, `hermetic` and the `msb` suite do not run there — so the
+# per-member watches are the only place those pass. A push after the request is
+# not covered, exactly as for a single PR.
 #
 # Usage:
 #   enqueue-pr.sh <PR_NUMBER>
-#   enqueue-pr.sh --stack <PR_NUMBER> <PR_NUMBER>...   (bottom first)
+#   enqueue-pr.sh --stack <PR_NUMBER> <PR_NUMBER>...          (bottom first)
+#   enqueue-pr.sh --native-stack <PR_NUMBER> <PR_NUMBER>...   (bottom first)
 #
 # A stack's list starts at its bottom PR, the one based on the default branch;
 # the script cannot tell which PR a merged base branch belonged to.
 #
-# Exit status: 0 when every PR is merged or was enqueued (with --stack: merged),
-# 1 when a PR's checks failed, a PR has merge conflicts, was closed, has a base
-# outside the stack, was dropped from the queue, still has a CHANGES_REQUESTED
-# review decision (or one that cannot be read), or the enqueue request failed,
-# 2 on a usage error.
+# Exit status: 0 when every PR is merged or was enqueued (with --stack or
+# --native-stack: merged), 1 when a PR's checks failed, a PR has merge conflicts,
+# was closed, has a base outside the stack, was dropped from the queue, still has
+# a CHANGES_REQUESTED review decision (or one that cannot be read), its head
+# moved after its watch, or the enqueue request failed, 2 on a usage error.
 
 set -euo pipefail
 
@@ -49,16 +60,19 @@ usage() {
   sed -n '2,/^$/p' "$0" | sed 's/^# \{0,1\}//'
 }
 
-stack=0
-if [[ "${1:-}" == "--stack" ]]; then
-  stack=1
+mode="pr"
+case "${1:-}" in
+  --stack) mode="stack" ;;
+  --native-stack) mode="native" ;;
+esac
+if [[ "$mode" != "pr" ]]; then
   shift
 fi
 if [[ $# -eq 1 && ( "$1" == "-h" || "$1" == "--help" ) ]]; then
   usage
   exit 0
 fi
-if [[ $# -lt 1 || ( "$stack" == 0 && $# -ne 1 ) ]]; then
+if [[ $# -lt 1 || ( "$mode" == "pr" && $# -ne 1 ) ]]; then
   usage
   exit 2
 fi
@@ -365,8 +379,81 @@ retarget_onto_default() {
   return 1
 }
 
-if [[ "$stack" == 0 ]]; then
+# native_head[PR] holds the head commit a member's watched checks passed on.
+declare -A native_head=()
+
+# watch_native_members watches every member bottom-up and records the head its
+# checks passed on. It stops at the first member that fails, conflicts, or
+# requests changes, so a broken member never reaches the landing request.
+watch_native_members() {
+  local member
+  for member in "$@"; do
+    pr="$member"
+    printf 'enqueue-pr: PR #%s: resolving\n' "$pr"
+    load_pr || return 1
+    refuse_if_changes_requested || return 1
+    printf 'enqueue-pr: PR #%s: waiting for checks\n' "$pr"
+    watch_checks || return 1
+    refuse_if_conflicted || return 1
+    refuse_if_changes_requested || return 1
+    if [[ -z "$watched_head" ]]; then
+      printf 'enqueue-pr: PR #%s: could not read its head commit\n' "$pr" >&2
+      return 1
+    fi
+    native_head[$member]="$watched_head"
+  done
+}
+
+# verify_native_members re-reads every member's head and review decision after
+# all the watches: the landing request pins only the top head, and a member
+# pushed or blocked while the other members' checks ran would otherwise land
+# unwatched. This is a preflight, not an atomic pin of every member.
+verify_native_members() {
+  local member head
+  for member in "$@"; do
+    pr="$member"
+    head="$(head_commit)"
+    if [[ -z "$head" || "$head" != "${native_head[$member]}" ]]; then
+      printf 'enqueue-pr: PR #%s: its head moved to %s after its watch; run the landing again\n' \
+        "$pr" "${head:-?}" >&2
+      return 1
+    fi
+    refuse_if_changes_requested || return 1
+  done
+}
+
+# land_native_stack requests a native stack's landing through its top PR and
+# waits for every member to merge.
+land_native_stack() {
+  local -a members=("$@")
+  local top="${members[$((${#members[@]} - 1))]}"
+  local status member
+  watch_native_members "${members[@]}" || return 1
+  verify_native_members "${members[@]}" || return 1
+
+  printf 'enqueue-pr: stack landing through PR #%s\n' "$top"
+  if ! status="$(gh api -X PUT "repos/{owner}/{repo}/pulls/$top/merge-async" \
+    -H "X-GitHub-Api-Version: $ENQUEUE_PR_API_VERSION" \
+    -f merge_action=merge_queue -f sha="${native_head[$top]}" --jq .status)"; then
+    printf 'enqueue-pr: PR #%s: stack landing request failed (its required checks must have passed)\n' "$top" >&2
+    return 1
+  fi
+  printf 'enqueue-pr: PR #%s: stack landing accepted (%s)\n' "$top" "${status:-queued}"
+
+  for member in "${members[@]}"; do
+    pr="$member"
+    wait_merged || return 1
+  done
+  printf 'enqueue-pr: stack landed: %s\n' "${members[*]}"
+}
+
+if [[ "$mode" == "pr" ]]; then
   enqueue_pr
+  exit $?
+fi
+
+if [[ "$mode" == "native" ]]; then
+  land_native_stack "$@"
   exit $?
 fi
 
