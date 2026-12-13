@@ -570,23 +570,46 @@ not an automatic grant for arbitrary values at similar paths. Finite enum suppor
 arbitrary resource patterns or dynamic keys. Endpoint-path and identifier domains need concrete reviewed
 rules before they can be enabled; until then those candidates are refused.
 
-The old accepted set is retained only where explicit policies justify it, and the compatibility
-measurement states the retained and lost set per harness, not only the journey and real-config cases.
+The old accepted set is retained only where explicit policies justify it. Against the built-in profiles in
+`internal/agent`, the boundary's per-harness outcome is:
+
+| Harness | Before the strict boundary | After |
+|---|---|---|
+| `opencode2` | transferred | **retained**, automatic, under policy `opencode2/2026-12-03` |
+| `opencode` | transferred | lost: no policy; its v1 spellings transfer only inside `opencode2`'s unit |
+| `codex` | transferred (`config.toml`) | lost: no policy |
+| `hermes` | transferred (`config.yaml`) | lost: no policy |
+| `pi` | transferred (`settings.json`) | lost: no policy |
+| `oh-my-pi` | transferred (`config.yml`) | lost: no policy |
+| `kimi-code` | transferred on the write-back only (`config.toml`) | lost: no policy |
+| `claude-code`, `goose`, `grok-build`, `qwen-code`, `mistral-vibe` | no automatic transfer | none: no policy |
+
+Every harness outside the first row keeps the declared-path escape hatch: a path the user authorizes transfers, and
+the run reports `harness-unsupported` that automatic transfer is unavailable. No harness runs the heuristic.
+
 Compatibility evidence separates unit fixtures, documentation examples, and host-validated complete
 setups. The private 40/3 measurements from #897 are not reproducible from the published summary alone.
 Necessary refusals are documented. A meaningful supported whole config must work through seed, apply,
 provisioning, a provider request, and subsequent starts; passing leaf tests alone is not feature acceptance.
-The journey and real-config cases are recorded in the transfer project's evidence record (the maintainer runbook
-names where it is kept): the journey provider document passes the seed rows and installs with its placeholder; a
-journey local MCP server is refused until the user declares it and then installs; a journey path the user approves
-is reported as `user-approved path` and recorded; and the replay grants D8 consent on a verified empty baseline to
-install the provider, while declining every prompt there installs no managed config and writes no secret. Declining
-every prompt cannot isolate the per-finding gate — a declined secret's dependent config stays uninstalled — so that
-gate is the analyser's `TestApplyPromptsADeclinedProviderConsentUnderSaveAll`. The real opencode2 config's only refusal was its local MCP
-server, and that measurement read structure only, not values, so declaring that particular path is not verified to
-make the whole real config transfer; the value domains stay unchecked. A provider request and a subsequent-start
-check are an explicit host-only gap here: they are not part of the VM-resident test suite, and the 40/3 measurement
-stays unverified.
+
+The VM-resident whole-config evidence is the `opencode2` learn-mode journey set, which passes in
+`make test-msb-journeys` in a real VM against the stub provider: `uc4-learn-from-host`,
+`seed-transfers-provider-document`, `seed-declares-local-mcp`, `seed-reports-user-approved-path`,
+`config-learn-replay`, and `config-learn-replay-declined`. They cover the seed rows and the `${ENVVAR}` placeholder
+install, a local MCP server refused and then installed after the declare offer, the `user-approved path` marker, D8
+provider consent on a verified empty baseline with the decline writing nothing, and the replay's scope cleanup.
+
+The real opencode2 config's only refusal was its local MCP server (2026-12-03). That measurement read structure
+only — key paths and value classes, no value — so declaring that particular path is not verified to make the whole
+real config transfer, and the value domains (`baseURL` path, `npm`, `plugins` names, model ids, numeric bounds) stay
+unchecked. The per-slug delta's prune of a key a trusted higher project layer owns is unit-only evidence:
+`analyser`'s `managed_config_test.go` carries it, because no journey seeds such a project layer, so
+`StepAssertManagedConfigExcludesKey` has no journey that could fire it. Declining every prompt cannot isolate the
+per-finding gate — a declined secret's dependent config stays uninstalled — so that gate is the analyser's
+`TestApplyPromptsADeclinedProviderConsentUnderSaveAll`.
+
+A provider request against a real endpoint and a subsequent-start check of the installed config are an explicit
+host-only gap: they are not part of the VM-resident test suite, and the 40/3 measurement stays unverified.
 
 ## Keeping support current and retrying an import
 

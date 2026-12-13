@@ -214,11 +214,8 @@
 - `plans/2026-11-28-0.8-release-and-learn-gate-plan.md`
   - Description: TDD implementation plan for the design - WS1 release mechanics and WS2 the `experimental.learn-mode` gate for 0.8.0, then WS3 the #849 fail-closed read-back rewrite with its matrix/fuzz coverage and WS4 the `beta` self-upgrade channel for 0.9.0-beta.1.
   - Read If: Executing the 0.8.0/0.9.0-beta release plan, the `experimental.learn-mode` gate, or the #849 fail-closed learn secret-guard rewrite.
-- `plans/2026-11-28-strict-config-transfer.md`
-  - Description: TDD plan for the strict automatic config-transfer boundary, including the policy/parser feasibility gate, structural credential identities, dependent writes, and whole-config acceptance.
-  - Read If: Executing #849 after the #897 assessment; defining transfer policies or implementing the sanitizer refactor, collision refusal, Apply dependencies, or their operational acceptance tests.
 - `plans/2026-12-03-strict-transfer-task0.md`
-  - Description: Evidence record for the opencode2 strict transfer: the parser probe results, how opencode2 v2.2.5 treats input per field, the observed permission actions, the measured real config, the models.dev snapshot provenance, and the harnesses the heuristic served. The policy itself lives in the spec.
+  - Description: Evidence record; the policy lives in the spec. Holds the parser probe results, how opencode2 v2.2.5 treats input per field, the observed permission actions, the measured real config, the models.dev snapshot provenance, and the harnesses the heuristic served.
   - Read If: Checking the evidence behind an opencode2 policy row or global rule, why a probe spelling/field refuses, the models.dev snapshot's contents and provenance, or which harnesses lost automatic transfer when the strict boundary landed.
 - `plans/2026-12-06-agent-deprecations.md`
   - Description: TDD plan for #1042 P1-8, P1-9, P1-10: P1-10 shipped in #1050 (advertised lists hide deprecated profiles); P1-8 removed the opencode2 pre-GA beta comparator behind an `AcceptsVersion` guard; P1-9 deprecates `allow_any_host_dangerous` (removal 0.10.0); P1-6 (opencode v1 removal) is deferred to a removal-time plan.
@@ -229,9 +226,6 @@
 - `plans/2026-12-07-msb-prebuild-deadline.md`
   - Description: TDD plan for the msb prebuild's per-image deadline — one shared 30-minute context currently kills the whole cold prebuild when a single slow image outlives it.
   - Read If: Executing or resuming the cold-prebuild deadline fix; changing `test/msb/driver/launcher.go`'s `BuildHarnessImages`, `prepareTimeout`, or `prebuildConcurrency`; diagnosing a cold `make test-msb-cold` that fails with a context deadline while images are still building.
-- `plans/2026-12-09-strict-transfer-slice-c.md`
-  - Description: TDD plan for Slice C of #849: the opencode2 policy table, the pinned models.dev catalogue, the user-authorized path tier, the strict seed and write-back wiring (O1/O2/G4/D8/D9), and the per-run unsupported-harness report.
-  - Read If: Executing or resuming the strict transfer enablement; changing the transfer walker in `internal/sandbox/readback`, `internal/modelsdev`, `internal/learnpatterns`, `learn.safe-key-patterns`, `configmerge.BuildLayers`, or the seed/write-back callers; or deciding how a path refusal is declared or a write-back provider consent is granted.
 - `plans/2026-12-09-memory-autogrow.md`
   - Description: TDD plan for #965's opt-in mid-session memory supervisor — the conjunctive growth predicate, the shared live-resize applier, the `SandboxResizer` role, the `autogrow` policy unit (ceiling, 5% step, host guard), attach and serve-only wiring, and the enable/make-permanent/explicit-ceiling offers.
   - Read If: Executing or resuming the memory auto-grow work; changing the growth threshold/step, the auto-grow ceiling, the supervisor's teardown or host guard, or the post-session enable and permanence offers.
