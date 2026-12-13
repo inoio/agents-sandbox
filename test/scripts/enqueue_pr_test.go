@@ -543,6 +543,86 @@ func TestEnqueuePr(t *testing.T) {
 		assertContains(t, "argv", h.argv(), "merge-async")
 	})
 
+	t.Run("an unreviewed non-trivial PR is refused before the check watch", func(t *testing.T) {
+		t.Parallel()
+		h := newEnqueuePrHarness(t)
+
+		result := h.run(
+			`{"state":"OPEN","id":"PR_25","headRefOid":"same-head"}`,
+			nil,
+			map[string]string{
+				"ENQUEUE_PR_FAKE_GATE_EXIT":   "1",
+				"ENQUEUE_PR_FAKE_GATE_OUTPUT": "review-gate: PR #42: fail (no-review)\nreview-gate: PR #42: next: request a review",
+			},
+			"42",
+		)
+
+		assertStatus(t, result, 1)
+		assertContains(t, "stderr", result.Stderr, "review-gate: PR #42: fail (no-review)")
+		assertContains(t, "stderr", result.Stderr, "the review gate names what is missing")
+		assertNotContains(t, "argv", h.argv(), "pr checks")
+		assertNotContains(t, "argv", h.argv(), "merge-async")
+	})
+
+	t.Run("a PR the review gate passes is enqueued", func(t *testing.T) {
+		t.Parallel()
+		h := newEnqueuePrHarness(t)
+
+		result := h.run(
+			`{"state":"OPEN","id":"PR_26","headRefOid":"same-head"}`,
+			nil,
+			map[string]string{
+				"ENQUEUE_PR_FAKE_GATE_OUTPUT": "review-gate: PR #42: pass (review at head from coderabbit)",
+			},
+			"42",
+		)
+
+		assertStatus(t, result, 0)
+		assertContains(t, "argv", h.argv(), "merge-async")
+	})
+
+	t.Run("the review gate runs after the review-decision preflight", func(t *testing.T) {
+		t.Parallel()
+		h := newEnqueuePrHarness(t)
+
+		// A standing CHANGES_REQUESTED must be reported even when the gate would
+		// also refuse: the decision check runs first.
+		result := h.run(
+			`{"state":"OPEN","id":"PR_27","headRefOid":"same-head","reviewDecision":"CHANGES_REQUESTED","reviews":[]}`,
+			nil,
+			map[string]string{
+				"ENQUEUE_PR_FAKE_GATE_EXIT":   "1",
+				"ENQUEUE_PR_FAKE_GATE_OUTPUT": "review-gate: PR #42: fail (no-review)",
+			},
+			"42",
+		)
+
+		assertStatus(t, result, 1)
+		assertContains(t, "stderr", result.Stderr, "has a CHANGES_REQUESTED review;")
+		assertNotContains(t, "stderr", result.Stderr, "review-gate:")
+	})
+
+	t.Run("a review-gate read failure refuses the enqueue", func(t *testing.T) {
+		t.Parallel()
+		h := newEnqueuePrHarness(t)
+
+		result := h.run(
+			`{"state":"OPEN","id":"PR_28","headRefOid":"same-head"}`,
+			nil,
+			map[string]string{
+				"ENQUEUE_PR_FAKE_GATE_EXIT": "1",
+				"ENQUEUE_PR_FAKE_GATE_OUTPUT": "review-gate: PR #42: fail (review-read-failed)\n" +
+					"review-gate: PR #42: next: could not read the PR's reviews",
+			},
+			"42",
+		)
+
+		assertStatus(t, result, 1)
+		assertContains(t, "stderr", result.Stderr, "review-read-failed")
+		assertContains(t, "stderr", result.Stderr, "could not read the PR's reviews")
+		assertNotContains(t, "argv", h.argv(), "merge-async")
+	})
+
 	t.Run("stack refuses a base outside the stack", func(t *testing.T) {
 		t.Parallel()
 		h := newEnqueuePrHarness(t)
@@ -807,11 +887,13 @@ type enqueuePrHarness struct {
 	prViewIndexPath string
 	issueLabelsPath string
 	noReportPath    string
+	gatePath        string
 }
 
 func newEnqueuePrHarness(t *testing.T) *enqueuePrHarness {
 	t.Helper()
 	root := t.TempDir()
+	gateDir := BinDir(t, "pr-review-gate")
 	return &enqueuePrHarness{
 		t:               t,
 		binDir:          BinDir(t, "gh"),
@@ -821,6 +903,7 @@ func newEnqueuePrHarness(t *testing.T) *enqueuePrHarness {
 		prViewIndexPath: filepath.Join(root, "pr_view_index"),
 		issueLabelsPath: filepath.Join(root, "issue_labels.json"),
 		noReportPath:    filepath.Join(root, "noreport"),
+		gatePath:        filepath.Join(gateDir, "pr-review-gate"),
 	}
 }
 
@@ -846,6 +929,7 @@ func (h *enqueuePrHarness) run(
 		"ENQUEUE_PR_FAKE_GH":        "1",
 		"ENQUEUE_PR_RETRY_SECONDS":  "0",
 		"ENQUEUE_PR_SETTLE_SECONDS": "0",
+		"ENQUEUE_PR_REVIEW_GATE":    h.gatePath,
 		"GH_ARGV":                   h.argvPath,
 		"GH_PR_VIEW":                h.prViewPath,
 		"GH_PR_VIEW_INDEX":          h.prViewIndexPath,
@@ -1394,4 +1478,16 @@ func enqueuePrReadCount(path string) int {
 // enqueuePrWriteCount stores value at path.
 func enqueuePrWriteCount(path string, value int) error {
 	return os.WriteFile(path, []byte(strconv.Itoa(value)), 0o600)
+}
+
+// fakeReviewGateHandler stands in for scripts/pr-review-gate.sh: the preflight
+// only reacts to its exit status and lines, and the gate's own verdicts are
+// tested in pr_review_gate_test.go. The harness sets ENQUEUE_PR_REVIEW_GATE to
+// this fake's path; a case varies the verdict through the two knobs below.
+func fakeReviewGateHandler(_ []string) (string, string, int) {
+	stdout := envOption("ENQUEUE_PR_FAKE_GATE_OUTPUT")
+	if stdout != "" {
+		stdout += "\n"
+	}
+	return stdout, "", enqueuePrEnvInt("ENQUEUE_PR_FAKE_GATE_EXIT")
 }
