@@ -184,9 +184,58 @@ description: Demo contract.
 
 			assertStatus(t, result, 1)
 			assertContains(t, "output", brainCheckOutput(result),
-				"specs/demo/contract.md: "+key+": a comment-only value reads as null")
+				"specs/demo/contract.md: "+key+": a value that stays empty reads as null")
 		})
 	}
+
+	t.Run("frontmatter value starting on the next line passes", func(t *testing.T) {
+		t.Parallel()
+		root := newBrainCheckBrain(t, "frontmatter-value-next-line")
+		writeDoc(t, filepath.Join(root, ".operator-shared", "specs", "demo", "contract.md"),
+			"---\ndescription:\n  Demo guide.\nread_if: Working on the demo.\n---\n\n# Demo\n")
+
+		result := runBrainCheck(t, root)
+
+		assertStatus(t, result, 0)
+		assertContains(t, "output", brainCheckOutput(result), "brain-check: ok")
+	})
+
+	t.Run("tab before a hash in frontmatter fails", func(t *testing.T) {
+		t.Parallel()
+		root := newBrainCheckBrain(t, "frontmatter-tab-hash")
+		writeDoc(t, filepath.Join(root, ".operator-shared", "specs", "demo", "contract.md"),
+			"---\ndescription: Demo\t#144.\nread_if: Working on the demo.\n---\n\n# Demo\n")
+
+		result := runBrainCheck(t, root)
+
+		assertStatus(t, result, 1)
+		assertContains(t, "output", brainCheckOutput(result), "description: unquoted hash in the plain scalar")
+	})
+
+	t.Run("colon then tab in frontmatter fails", func(t *testing.T) {
+		t.Parallel()
+		root := newBrainCheckBrain(t, "frontmatter-colon-tab")
+		writeDoc(t, filepath.Join(root, ".operator-shared", "specs", "demo", "contract.md"),
+			"---\ndescription: Demo:\tcontract.\nread_if: Working on the demo.\n---\n\n# Demo\n")
+
+		result := runBrainCheck(t, root)
+
+		assertStatus(t, result, 1)
+		assertContains(t, "output", brainCheckOutput(result), "description: unquoted colon in the plain scalar")
+	})
+
+	t.Run("label followed only by a comment reads as null and fails", func(t *testing.T) {
+		t.Parallel()
+		root := newBrainCheckBrain(t, "frontmatter-pending-comment")
+		writeDoc(t, filepath.Join(root, ".operator-shared", "specs", "demo", "contract.md"),
+			"---\ndescription:\n  # only a note\nread_if: Working on the demo.\n---\n\n# Demo\n")
+
+		result := runBrainCheck(t, root)
+
+		assertStatus(t, result, 1)
+		assertContains(t, "output", brainCheckOutput(result),
+			"specs/demo/contract.md: description: a value that stays empty reads as null")
+	})
 
 	t.Run("quoted hash-only frontmatter passes", func(t *testing.T) {
 		t.Parallel()

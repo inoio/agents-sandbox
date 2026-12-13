@@ -53,11 +53,18 @@ relative() { # absolute path -> brain-relative path
   printf '%s\n' "${1#"$BRAIN"/}"
 }
 
-frontmatter_value() { # file key -> value, empty when absent
+frontmatter_value() { # file key -> the value's first non-empty text, empty when absent
   awk -v key="$2" '
     NR == 1 && $0 != "---" { exit }
     NR > 1 && $0 == "---" { exit }
-    index($0, key ":") == 1 { print substr($0, length(key) + 2); exit }
+    index($0, key ":") == 1 {
+      value = substr($0, length(key) + 2)
+      sub(/^[ \t]+/, "", value)
+      found = 1
+      if (value != "") { print value; exit }
+      next # the value may start on the line below
+    }
+    found && /^[ \t]+[^[:space:]]/ { sub(/^[ \t]+/, ""); print; exit }
   ' "$1"
 }
 
@@ -98,32 +105,39 @@ check_frontmatter_yaml() {
 frontmatter_keys() {
   awk '
     function check(text, where) {
-      if (text ~ /: /) { print plain ": unquoted colon in " where ; return 1 }
-      if (text ~ / #/) { print plain ": unquoted hash in " where ; return 1 }
+      if (text ~ /:[ \t]/) { print key ": unquoted colon in " where ; return 1 }
+      if (text ~ /[ \t]#/) { print key ": unquoted hash in " where ; return 1 }
       return 0
     }
+    function null_value() { print key ": a value that stays empty reads as null" }
     NR == 1 && $0 != "---" { exit }
     NR > 1 && $0 == "---" { exit }
+    # variant: "plain" (text follows the label), "pending" (a value may start
+    # below), "null" (only a comment so far), "quoted" (taken literally below).
     {
       line = $0
-      if (line ~ /^(description|read_if):/) {
-        plain = line
-        sub(/:.*/, "", plain)
-        rest = substr(line, length(plain) + 2)
-        sub(/^[ \t]+/, "", rest)
-        if (rest ~ /^(\||>)/ || rest ~ /^["\047]/) {
-          plain = ""
-          skip = 1 # a quoted or block value owns its continuations; do not re-open
-        }
-        else if (rest == "" || rest ~ /^#/) { print plain ": a comment-only value reads as null" ; plain = "" }
-        else { check(rest, "the plain scalar") }
+      if (variant != "" && line ~ /^[ \t]+#/) { next } # a full-line comment is not content
+      if (variant == "quoted" && line ~ /^[ \t]/) { next }
+      if (variant == "pending" && line ~ /^[ \t]+/) {
+        # The value starts here; only a comment holds a null.
+        if (line ~ /^[ \t]+#[ \t]*$/) { variant = "null" } else { variant = "quoted" }
         next
       }
-      if (line ~ /^[ \t]+#/) { next } # a full-line comment is not scalar content
-      if (skip && line ~ /^[ \t]/) { next } # still inside the quoted or block value
-      if (plain != "" && line ~ /^[ \t]+/) { check(line, "a plain-scalar continuation") }
-      plain = ""
-      skip = 0
+      if (variant == "pending" || variant == "null") { null_value() ; variant = "" }
+      if (variant == "plain" && line ~ /^[ \t]/) { check(line, "a plain-scalar continuation") ; next }
+      variant = ""
+      if (line !~ /^(description|read_if):/) { next }
+      key = line
+      sub(/:.*/, "", key)
+      rest = substr(line, length(key) + 2)
+      sub(/^[ \t]+/, "", rest)
+      if (rest ~ /^(\||>)/ || rest ~ /^["\047]/) { variant = "quoted" }
+      else if (rest == "") { variant = "pending" } # the value may start on the next line
+      else if (rest ~ /^#/) { variant = "null" }
+      else { variant = "plain" ; check(rest, "the plain scalar") }
+    }
+    END {
+      if (variant == "pending" || variant == "null") { null_value() }
     }
   ' "$1"
 }
