@@ -1,6 +1,6 @@
 ---
-description: The learn-mode proposal and applier - the finding shape (evidence, proposed write, scope), the per-slug user scope and the project scope behind the trust gate, why the managed layer never owns the credential store, the agent-config write-back and its `${ENVVAR}` (or per-harness native) placeholder convention, how a learned static secret is attributed before it is scoped, the network diff that never widens, the interactive per-finding apply and its decline memory, non-interactive behavior, `config harden` as the config-only subset with its settled finding set C1–C7, and how the after-run is owned (the learn owner lock and the next-run offer to continue an unfinished session).
-read_if: Working on the learn-mode proposal, findings, or applier - the finding shape or evidence, the per-slug user scope or the project scope and its trust gate, the credential-store copy-back rule, the agent-config write-back or its placeholder convention, static-secret attribution or the network diff, per-finding apply and decline memory, non-interactive or dry-run behavior, `config harden` or its finding set C1–C7 (the owner-scope rule, the file-mode write, the generic-scope skip, the deferred session-evidenced reduction), or which process owns the after-run (`learn-owner.lock`, `learn.OfferUnfinished`, a session left behind by a crashed launcher).
+description: The learn-mode proposal and applier - the finding shape (evidence, proposed write, scope), the per-slug user scope and the project scope behind the trust gate, why the managed layer never owns the credential store, the strict agent-config transfer (its merged unit, refusals, per-slug delta, consent, and declared-path marker), how a learned static secret is attributed before it is scoped, the network diff that never widens, the interactive per-finding apply and its decline memory, non-interactive behavior, `config harden` as the config-only subset with its settled finding set C1–C7, and how the after-run is owned (the learn owner lock and the next-run offer to continue an unfinished session).
+read_if: Working on the learn-mode proposal, findings, or applier - the finding shape or evidence, the per-slug user scope or the project scope and its trust gate, the credential-store copy-back rule, the agent-config transfer (unit membership, a refusal, the per-slug delta, write-back consent, or the `user-approved path` marker), static-secret attribution or the network diff, per-finding apply and decline memory, non-interactive or dry-run behavior, `config harden` or its finding set C1–C7 (the owner-scope rule, the file-mode write, the generic-scope skip, the deferred session-evidenced reduction), or which process owns the after-run (`learn-owner.lock`, `learn.OfferUnfinished`, a session left behind by a crashed launcher).
 ---
 
 # Learn mode — findings and apply
@@ -65,10 +65,99 @@ a finding that cannot produce a provisionable spec writes nothing.
 
 ## The agent-config write-back
 
-The [strict automatic-transfer contract](config-transfer.md) is the target replacement for #849. The
-heuristic behavior described below is the current implementation, not evidence that the strict target
-is implemented. In particular, a declaration's `placeholder:` and host/header scope are not yet checked
-against the config's use; only the declaration's presence is verified.
+Automatic config transfer is the strict boundary in [automatic config transfer](config-transfer.md). One walker in the
+read-back authorizes, transforms, and (for the write-back) compares one candidate at a time; the first-run host seed
+and the after-run call that same walker. Only `opencode2` has a reviewed policy (`opencode2/2026-12-03`). Every other
+harness runs tier-only: the run reports once that automatic config transfer is not available for it, and only a path
+the user declared transfers. The earlier heuristic sanitizer is deleted; there is no weaker fallback.
+
+### The transfer unit
+
+opencode2 reads `config.json`, `opencode.json`, and `opencode.jsonc` under `.config/opencode/`, so those three files are
+one transfer unit. `config.json` is parsed and inspected but never copied: a fixed-group path in it (a permission
+rule, a code selector, an endpoint) refuses the whole unit as `unit-member-fixed`, so a copied `opencode.jsonc` cannot
+silently drop a deny rule held by its sibling. A benign `config.json` is reported as inspected but not seeded, and the
+seedable members still install. A probe-set file outside the unit (`opencode.json5`, `opencode.yaml`, `opencode.yml`)
+is reported `unsupported-file` per file and does not refuse the unit. Anything else in the directory is not a config
+file opencode2 reads and is not transferred.
+
+### What transfers, and what is refused
+
+The reviewed [policy rows](config-transfer.md#policy-rows) authorize every path, value domain, dynamic-key grammar,
+and reference form. A path no row names is `unsupported-path` unless a declared pattern admits it. A credential-bearing
+path (`apiKey`, MCP `headers`, `oauth`, `environment`, a secret-shaped member) is `excluded-path`, which no pattern can
+admit. A value outside a row's domain refuses, as does a reference form the row does not authorize. Ambiguous syntax
+refuses before the walk: a duplicate key (an escaped spelling of a present name counts), both spellings of a v1/v2 pair
+(`permission`/`permissions`, `plugin`/`plugins`, `snapshot`/`snapshots`, `compaction.reserved`/`compaction.buffer`),
+trailing data, a second YAML document, JSON5-only syntax, a YAML anchor/alias/tag or a mapping key that does not
+resolve to `!!str`, and a document past the size, depth, or node bound. TOML has no transfer policy and refuses
+`unsupported-format`.
+
+A refusal writes nothing for that candidate and leaves an existing managed snippet unchanged. It is not an intentional
+removal, so it never reaches reconciliation, where omitted formerly owned keys would be deleted. A refused host seed
+installs no member of its unit. The diagnostic is value-free: the file, the static policy prefix, `<key N>` for each
+segment no policy names, the reason's next step, and the policy revision. Both spellings of one pair count as one
+refusal location.
+
+### Credential replacement and dependent writes
+
+A classified credential is replaced at its decoded path by its placeholder, `${<ENVVAR>}` in the managed config, and
+its value goes to a host-scoped `env.secret.yaml` declaration that is written before the config. The file is installed
+only when every reference the transfer introduced resolves to a declaration that is actually available at apply time,
+not merely proposed. A declined, skipped, or failed secret leaves its dependent config uninstalled; `Save all`
+bypasses no safety condition, and a remembered decline has the same effect as a fresh one. A credential the transfer
+cannot turn into a host-scoped reference (no endpoint host, no derivable env-var name) refuses the candidate rather
+than leaving an orphan placeholder, and a name two sources claim with a different value or scope is refused whole as a
+conflict. Dependencies are those the accepted content needs, so a pruned or skipped config installs no secret.
+
+### Comments, re-serialization, and order
+
+Output is serialized from the authorized document, never copied from the original text. Non-semantic comments and the
+original formatting are dropped; object member order and array order survive, including a multi-member v1 `permission`
+object, whose order is semantic under last-match-wins. A document the decoder cannot reproduce faithfully is refused
+rather than reordered.
+
+### The write-back compares and writes the per-slug delta
+
+The after-run compares a candidate's merged effect against the config the launcher provisioned at run start (the
+recorded baseline), prunes it to the paths the candidate's own layer owns, and writes only that per-slug delta. A key
+the project or generic-user layer sets is omitted from the write, never moved into user scope past the project trust
+gate. A candidate whose every change is already set by a higher layer writes nothing and says so.
+
+The write-back holds the security-relevant groups fixed (the ordered permission rules, `plugins`, `shell`, `share`,
+`default_agent`, `formatter`, `lsp`, every `mcp.*` entry, `provider.<id>.npm`, `provider.<id>.options.baseURL`, and the
+`apiKey` reference) and the user-authorized paths at their managed value; an addition, change, removal, or reordering
+refuses as `writeback-changed`. A new provider entry, a new `apiKey`, or a model or websearch target outside the
+baseline needs individual consent, which `Save all` does not grant; on a first write-back against a verified empty
+baseline that consent is the path, not a refusal. A missing (`baseline-missing`) or unrecordable
+(`baseline-unrecordable`) baseline refuses the whole write-back for that agent: no new managed version installs.
+
+An entry the user authorized rather than the policy is reported by one successful-transfer line per location,
+`<file>: user-approved path <location>`. It never accompanies a refusal and never marks an excluded or credential
+path.
+
+### The host seed and the declare offer
+
+The seed walks the same unit and refuses it as a whole, with one exception in its favour: when every refusal is
+`unsupported-path`, the interactive first run shows the refused paths, in their value-free rendering, and offers to
+authorize them. An accepted entry becomes a `learn.safe-key-patterns` entry in the user scope and the file is
+re-walked; the offer is not made non-interactively, on an inspect-only member, or for a value-outside-domain refusal.
+A shape-rule or credential refusal is never offered. The seed never copies a credential store and never writes the
+project scope.
+
+### Native indirection is a future policy
+
+A harness whose config needs its own env indirection rather than `${VAR}` (kimi's `api_key_env`, codex's `env_key`)
+would need a policy row that declares the form and the transform that writes it. No reviewed policy declares one, so
+those harnesses have no automatic transfer; their env-secret route stays manual (`docs/configuration/agent.md`), and
+a bare variable name in a candidate is an ordinary string leaf, not a reference, until such a row exists.
+
+### Credential stores and the read cap
+
+A candidate whose path matches a declared credential-store pattern is excluded by the pattern alone, whether or not it
+is the current agent's login: only a config file the agent authored is transferred, never a login store or a
+credential probe's database. A candidate the read-back cannot read — over the `readback.MaxHashedBytes` cap or
+unreadable — is skipped with a warning, never written truncated: the write-back installs a file whole or not at all.
 
 A learned per-slug secret addition is decided against the user scopes (generic and per-slug) by
 `secretbinding.Decide`, shared with the UC4 seed and run under the per-slug `learn-apply.lock`, again when the
@@ -93,116 +182,8 @@ read. Unreadable state refuses. The lock is taken whenever the finding writes a 
 the pre-prompt plan reused it. Only a `config harden` move out of the project scope (C1) or an in-place narrowing (C2) is exempt; its
 inline-config move (C7) adds a binding and is decided like a learned one, except that the project removal of the same
 run exempts it: the entry it copies is removed by that acceptance, so the C1 move is where the binding is decided.
-A follow-up (not #849) adds one confirmation for a changed security-relevant write-back candidate under
+A follow-up (not this boundary) adds one confirmation for a changed security-relevant write-back candidate under
 `Save all`; the current accept-all semantics in Applying below remain in force until that lands.
-
-The after-run copies an agent config file the session authored into the per-slug user scope's agent config
-directory as a managed snippet, so the launcher owns it on the next run. Each **static secret value** in the copied
-content is replaced by its **placeholder**, which is also recorded on the secret's `env.secret.yaml` entry, so the
-runtime substitutes it in flight for the allowed hosts; the value never appears in the finding, the artefact, or a
-log. A placeholder the write-back introduces never appears without its entry: a credential the analysis will
-not propose as a secret (no host, no env-var name) leaves the whole file uncopied rather than copied with an orphan
-`${ENVVAR}` or a raw sibling value.
-The applier installs the managed file only while every placeholder the write-back introduced — each `${ENVVAR}`,
-or a native-indirection name — is declared in a user-scope `env.secret.yaml`, re-read at apply time. A secret
-finding the user declined, skipped, or that was not installed leaves the placeholder without a proposed entry, so the
-write-back refuses the file unless a user-scope declaration already provides that name; it never installs the file
-against the proposal alone. A file that holds a credential whose name two sources claim with a different value or
-host/header scope is refused whole as well, because substituting it would scope one value to the other's hosts or
-header scope.
-Only a file the agent's **snippet pattern** matches is proposed — a candidate the merge never reads (a reserved
-config-family name such as opencode's `config.json`, or any name outside the pattern) would be a managed write that
-takes no effect. The shared predicate `agent.MergesSnippetName` carries the pattern match; the host seed applies the
-same check, so it never copies a host config file the merge would not read.
-
-**The same sanitizer replaces the credential where the document holds it.** When every credential to replace carries a
-path into a JSON or YAML candidate and no native-indirection assignment key changes, it parses the candidate once,
-rewrites each classified value at its decoded path, and re-serializes the checked document: object member and array
-element order survive, comments and the original formatting do not. It keeps the earlier text substitution for a
-dotenv, a login store, a command string, a native-indirection harness, and TOML. A credential whose value is not at
-its recorded path, two conflicting records for one path, a refused document, or a failed encode refuses the candidate
-rather than substituting elsewhere.
-
-**The no-raw-sibling rule holds on both paths.** The shared sanitizer (`readback.SanitizeConfig`) takes a
-`RefuseUndeclaredSecretKeys` flag, and both the UC4 host seed and the after-run write-back
-(`analyser.ManagedConfigFindings`) set it. With it, a file is refused whole when, after substitution, it still holds:
-
-- a non-reference string under a **secret-shaped key** the credential walk did not name, directly or inside a nested
-  array or object. A key is secret-shaped when a camelCase/separator-aware segment is one of `KEY`, `TOKEN`, `SECRET`,
-  `PASSWORD`, `PASS`, `PASSWD`, `PWD`, `PIN`, `AUTHORIZATION`, `CREDENTIAL`, `APIKEY`, `ACCESSKEY`, `PRIVATEKEY`,
-  `AUTHTOKEN`, or a plural of one; `AUTH`, `COOKIE` and `SESSION` count only for a key holding a string directly,
-  since they also name tables of settings. A non-reference string or any native non-string scalar is a raw value under
-  a password, PIN, or key; a number or boolean word is exempt only under a token count
-  (`MAX_THINKING_TOKENS: "31999"`, `maxTokens: 4096`). A native timestamp the parser resolved from an unquoted
-  spelling (YAML's `time.Time`, TOML's `toml.LocalDate` and its siblings) is never exempted, so a date-shaped password
-  is refused like its quoted form;
-- a **secret-shaped value** under any key, in the decoded document or anywhere in the raw text (a comment is copied
-  verbatim): a credential header with a literal token (`authorization:`, `x-api-key:`, `x-auth-token:`, `Bearer …`,
-  `Basic …` with a digit or padding), a URL with userinfo, a credential in a query string or a `password=` connection
-  string, a credential command-line flag (any flag whose name names a secret, also as separate list elements
-  `["--access-token", "…"]` or `["--access-token", 84736251]` — a bare flag value is a literal, so a native number is
-  one too, with no token-count exemption; a flag naming where a secret lives, `--token-file`/`--password-stdin`, is not
-  one; the string and the list form are judged by the same flag-name predicate, so a name spelled with an underscore
-  (`--api_key`) is caught in a single command string, and an assignment after `-e`/`--env` in that string is judged by
-  the `NAME=value` rule), a
-  `NAME=value` list entry (an env array, a docker `-e` argument) or a `{name, value}` entry the env rule does not
-  clear, a JWT, a PEM private
-  key, or a token with a well-known vendor prefix (`sk-`, `sk_live_`, `ghp_`, `github_pat_`, `xox?-`, `AKIA`/`ASIA`,
-  `glpat-`, `AIza`, `xai-`, `hf_`, `gsk_`, `npm_`, `pypi-`);
-- an entry of an **env table** (`env`, `environment`) or a **header table** (`headers`, `http_headers`), at any depth,
-  that is not known to be harmless. Such tables carry credentials under names no rule can enumerate, so their entries
-  are secret by default; a string entry is judged by the table's rule alone, and a nested table or list under it holds
-  no configuration names, so any raw value inside counts. A string entry is cleared when its value is an explicit
-  reference (`${…}`, `{env:…}`, `{file:…}` — a bare word is a literal here), empty, a multi-component filesystem path,
-  a value whose only credential parts are placeholders (no digit-bearing or 16-character literal left beside them), a
-  number or boolean under a key that names no stored secret (env only; a number under an unknown header can be a
-  key), or its name is
-  known configuration (env: `*_URL`, `*_ENDPOINT`, `*_HOST`, `*_PORT`, `*_MODEL`, `*_REGION`, `*_VERSION`,
-  `*_TIMEOUT*`, `*_LEVEL`, `*_MODE`, `*_DIR`, `*PATH`, `*_OPTIONS`, `*_PROFILE`, `*_PROJECT*`, `*_NAME`, `*_PROTOCOL`,
-  `*_EXPORTER`, `DISABLE_*`, `ENABLE_*`, `NO_*`, `USE_*`, `SKIP_*`, the proxy variables; headers: `Content-Type`,
-  `Accept*`, `User-Agent`, `anthropic-beta`, …), and its value is not secret-shaped.
-
-A JSON or YAML file whose transfer document is ambiguous is refused whole: a duplicate key (an escaped spelling of a
-name already present counts), trailing data after the first value, a second YAML document, JSON5-only syntax, a YAML
-anchor/alias/tag or a mapping key that does not resolve to `!!str`, and a document past the decoder's depth or node
-bound. A single leading `---` that opens the first document, after nothing but blank lines and comments, is no second
-document, and an empty YAML stream stays accepted. TOML keeps the permissive map walk until its transfer policy exists.
-The rule is deliberately conservative: an unknown entry refuses the file rather than risk a missed credential, so a
-refused file stays in the sandbox. A placeholder as a URL password (`postgres://app:${DB_PW}@db`) is not a credential,
-so the sanitizer's own substituted output passes. It remains a heuristic, and these are not caught: an unshaped raw
-value under an unmarked key outside these tables; an opaque credential under a configuration-shaped env name
-(`*_URL`, `*_PROFILE`, a `DISABLE_*` switch), e.g. a webhook URL under a `*_URL` key; a value that only starts like
-a reference (`"${X}raw"`, `"!raw"`) or is a bare upper-case word outside env tables. It also fails closed on some
-harmless content (a prompt quoting `Authorization: Bearer YOUR_TOKEN_HERE`, `?key=value` in a link,
-`{"auth":"oauth"}`). The refusal does not yet name the key (#790).
-
-A candidate whose path matches a **declared credential-store pattern** is excluded by the pattern alone, independently
-of whether that store is a login for the current agent: `readback.IsCredentialStorePath` tests the pattern
-agent-independently, so opencode2 — which declares and provisions opencode's `auth.json` — refuses that path even
-where its own login classification filters the store out for the agent. Only a config file the agent authored is
-copied — never a login store or a credential probe's database. A candidate the read-back cannot read — over the
-`readback.MaxHashedBytes` cap, unreadable, or of a known format that does not parse (so an escaped value cannot be
-ruled out) — is reported, never written truncated: the write-back writes the file whole or not at all.
-
-The write's target is `<per-slug user scope>/<agent's primary config-dir name>/<file name>` — the directory whose
-snippets `reprovision` merges — written atomically with mode `0o644` (it is configuration, not a credential: the
-values in it are placeholders). A project-scope managed-config write is **skipped, never written**: the applier has
-no per-file project approval (only `ApproveSettingWrite`, keyed by a launcher config key), and the learn proposal
-never targets that scope. An unknown agent resolves to no target directory and is likewise skipped.
-
-The placeholder convention is `${<ENVVAR>}` **where the harness passes a config value through verbatim**: a literal
-config string is not shell-expanded, so the placeholder reaches the request. A harness that does not expand `${VAR}`
-in its config needs its **native env indirection** instead — kimi reads no key from the process environment and only
-accepts `api_key_env = "<ENVVAR>"`, and codex reads a provider's key from the variable its `env_key` names, so the
-write-back emits that form (`api_key_env`, `env_key`; `agent.EnvIndirectionDescriber`), and msb puts the placeholder
-into the named env var. The first-run host seed writes the same form, so a seeded and a written-back config agree.
-An assignment whose key is already the env-var name — an env-table entry such as `KIMI_API_KEY = "…"` —
-keeps its key and takes `${ENVVAR}` instead: that name is what the harness reads. Which form a harness needs is a
-per-harness property of the write-back, not of the finding. The placeholder is explicit (`envsecret.PlaceholderFor`)
-because the runtime's default placeholder is generated and cannot be referenced from a config file, so the launcher
-names one and records the same string on the secret's `env.secret.yaml` entry. Re-applying the write-back is
-idempotent — identical content yields an identical file — and a decline is remembered by evidence hash like any other
-finding.
 
 ## Attribution and the network diff
 
@@ -513,8 +494,9 @@ but the inline literal stays until the user replaces it by hand. The step carrie
 actually resolves at plan time rather than the scan's guess: the binding decision and the note of a zero-plan reuse
 re-read the declaration's placeholder, so a token edited between the scan and the apply is the one the user is told to
 keep. Choosing the reference form — including a harness's native `api_key_env = "<ENVVAR>"` where it does not expand
-`${VAR}` (kimi) — is a property of the write-back, not the finding. The actual agent-config edit lands with the S10
-managed-config write-back; the finding shape is shared, but the edit and the native form are S10's.
+`${VAR}` (kimi) — is a property of a reviewed transfer policy, not the finding. The strict transfer owns the actual
+agent-config edit and writes `${ENVVAR}` only; a harness that needs a native form has no automatic transfer until its
+policy declares one (see [the agent-config write-back](#the-agent-config-write-back)).
 
 **Every per-slug secret write passes the activation guard.** A write that declares a custom `placeholder` — a project
 move, an in-place narrowing, or an inline credential borrowing an existing declaration's token — is refused whole when an

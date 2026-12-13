@@ -88,16 +88,20 @@ Every credentialed entry is classified by one concept, independent of agent:
 The classification lives in the read-back, shared by the UC4 seed (`readback.ClassifyConfigContent`) and the after-run
 analyser (`readback.Read`); its shapes, the env-var name that scopes a static secret, and the static-inline-key /
 directory-login cases are in [home read-back](learn-mode/home-read-back.md). The UC4 seed reads the host config through
-the agent's existing provision rules, classifies each credential, writes a placeholdered copy of each config file the
-agent's snippet pattern merges to the per-slug managed config and each static value to the per-slug `env.secret.yaml`,
-skips (and reports) a config file the merge would never read, and never copies a login store (and
-refuses a file that still holds an unclassified secret value). It writes under the per-slug `learn-apply.lock` and
-binds each static value through the applier's rule ([findings and apply](learn-mode/findings-and-apply.md)): a differing
-user-scope declaration or an older reference refuses the file, a matching declaration is reused. A name two candidate
-files claim with a different value or host scope refuses every file claiming it, whatever their order. Every binding is
-decided before the first write, against the conflicts computed from the files as prepared; an older managed copy
-refuses like any other reference, also one the seed would replace. The refusal reason (binding and path, never a value)
-is named in the seed's error.
+the agent's existing provision rules and runs the same strict transfer as the after-run write-back: the harness's
+merged files are one unit, every path is authorized by the reviewed policy (opencode2 only today) or a declared
+pattern, each classified credential becomes a placeholder in the copied file, and its value goes to the per-slug
+`env.secret.yaml`. A unit with one refused member installs nothing; a probe-set sibling outside the unit is reported
+`unsupported-file`; a merged member the launcher cannot install is inspected only. A harness with no reviewed policy
+copies nothing automatically — the seed's error reports once that automatic config transfer is not available for it —
+and transfers only a path the user declared. The seed never copies a login store. It writes under the per-slug
+`learn-apply.lock` and binds each static value through the applier's rule
+([findings and apply](learn-mode/findings-and-apply.md)): a differing user-scope declaration or an older reference
+refuses the file, a matching declaration is reused. A name two candidate files claim with a different value or host
+scope refuses every file claiming it, whatever their order. Every binding is decided before the first write, against
+the conflicts computed from the files as prepared; an older managed copy refuses like any other reference, also one
+the seed would replace. The refusal reason (binding and path, never a value) is named in the seed's error, together
+with the value-free policy refusal and, interactively, the offer to declare the refused paths.
 
 The seed also copies the agent's instruction files verbatim into the per-slug managed agent config dir, at the same path
 relative to the directory of the agent's VM config file, so the config-dir mirror carries them into the VM. The set is an

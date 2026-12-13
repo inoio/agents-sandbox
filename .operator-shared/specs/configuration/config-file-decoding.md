@@ -121,8 +121,9 @@ is the same extraction over bytes already read, which the trust projection uses.
 ## The strict transfer document
 
 Automatic config transfer does not use `Decode`: a map cannot keep a duplicate key, a member's source order, or a
-value's location, and the sanitizer must replace a credential where it was classified. `configdecode` also exposes a
-transfer-only pair, called by `readback.SanitizeConfig` and nothing on the ordinary loading path:
+value's location, and the walker must replace a credential where it was classified. `configdecode` also exposes a
+transfer-only pair, called by `readback.Transfer` (the strict policy walk behind both the host seed and the managed
+write-back) and nothing on the ordinary loading path:
 
 ```go
 // ParseTransfer parses one JSON-family or YAML document into an ordered tree.
@@ -143,8 +144,9 @@ duplicate key, an anchor/alias, a tag outside the core scalar/map/seq set, a map
 
 The caller passes its own byte bound (`readback.MaxHashedBytes`). `ParseTransfer` additionally refuses depth above 64
 and more than 100 000 nodes. The depth scan runs before hujson, whose parser recurses without a limit and would die of
-fatal stack exhaustion rather than return an error. A leading UTF-8 BOM is stripped and a newline appended, so a final
-`//` comment parses and byte offsets stay those of the input.
+fatal stack exhaustion rather than return an error. The transfer applies exactly two bounded normalizations before the
+parse — it strips one leading UTF-8 BOM and appends one trailing newline, so a final `//` comment parses — and adjusts
+every reported offset back to the original bytes.
 
 ## Divergences, made explicit
 

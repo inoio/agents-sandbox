@@ -54,8 +54,10 @@ nono, smolvm, Docker Sandboxes, and others, and helps you pick the right tool.
 > documentation.
 
 When automatic transfer copies a host agent config, it replaces a classified credential at its location in JSON or
-YAML and re-serializes the document: member and element order survive, comments do not. A file with a duplicate key,
-trailing data, a second YAML document, or JSON5-only syntax is left out whole; ordinary config loading still accepts
+YAML and re-serializes the document: member and element order survive, comments do not. Only `opencode2` transfers
+automatically today; another harness reports that automatic config transfer is not available, though a path you
+declare yourself still transfers. A file with a duplicate key, trailing data, a second YAML document, or JSON5-only
+syntax is left out whole, and so is any setting outside the reviewed policy; ordinary config loading still accepts
 JSON5, automatic transfer does not.
 
 ## Why this model?

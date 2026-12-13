@@ -47,9 +47,12 @@
 - `guides/buildkit-engine-compatibility.md`
   - Description: Which Docker-API engines survive each BuildKit mechanism when building the runner image, per engine family, plus the render's feature-safety and BuildKit-only syntax.
   - Read If: Considering support for another Docker-API engine (or a builder-selection/fallback change) by evaluating which engines survive each BuildKit mechanism, or diagnosing a runner-image build that fails on a non-Docker engine.
+- `guides/config-transfer-policy-maintenance.md`
+  - Description: Maintainer procedure for a strict transfer policy: revision identity, evidence provenance, probing a new harness binary, refreshing the pinned models.dev snapshot and what a refresh may authorize, and the review checklist for a new policy row.
+  - Read If: Adding, widening, or re-probing a harness transfer policy; refreshing `internal/modelsdev/data/catalogue.json` with `make modelsdev-catalogue`; or deciding whether a new provider/model/family/action belongs in a policy row.
 - `guides/config-transfer-policy-review.md`
   - Description: Adversarial review checklist for automatic config transfer: structural credential identity, policy authorization, secret dependencies, parse ambiguity, and lifecycle validation.
-  - Read If: Changing the host seed or managed-config sanitizer, defining key-path policies, or diagnosing credential-name collisions, orphan placeholders, or unrelated settings changed by substitution.
+  - Read If: Changing the host seed or managed-config transfer walker, defining key-path policies, or diagnosing credential-name collisions, orphan placeholders, or unrelated settings changed by substitution.
 - `guides/dead-code-detection-go.md`
   - Description: How to run x/tools `deadcode` to find production code only tests keep alive, and why staticcheck U1000 cannot.
   - Read If: Looking for dead or unreferenced production code, auditing whether a seam is still wired, or evaluating a dead-code linter; for the gate, the pin, or the `//deadcode:ignore` marker, read `specs/ci/quality-gates.md`.
@@ -215,8 +218,8 @@
   - Description: TDD plan for the strict automatic config-transfer boundary, including the policy/parser feasibility gate, structural credential identities, dependent writes, and whole-config acceptance.
   - Read If: Executing #849 after the #897 assessment; defining transfer policies or implementing the sanitizer refactor, collision refusal, Apply dependencies, or their operational acceptance tests.
 - `plans/2026-12-03-strict-transfer-task0.md`
-  - Description: Task 0 feasibility record for #849's strict transfer: the settled opencode2 policy, its parser, and the evidence; the exit gate passed 2026-12-09.
-  - Read If: Choosing or changing the strict transfer parser; defining or reviewing an opencode2 transfer policy row (`baseURL` paths, provider/model ids and the models.dev snapshot, permission resources on seed vs write-back, `npm`/`plugins` selectors, finite domains, display names); or continuing Task 0 toward its exit gate.
+  - Description: Evidence record for the opencode2 strict transfer: the parser probe results, how opencode2 v2.2.5 treats input per field, the observed permission actions, the measured real config, the models.dev snapshot provenance, and the harnesses the heuristic served. The policy itself lives in the spec.
+  - Read If: Checking the evidence behind an opencode2 policy row or global rule, why a probe spelling/field refuses, the models.dev snapshot's contents and provenance, or which harnesses lost automatic transfer when the strict boundary landed.
 - `plans/2026-12-06-agent-deprecations.md`
   - Description: TDD plan for #1042 P1-8, P1-9, P1-10: P1-10 shipped in #1050 (advertised lists hide deprecated profiles); P1-8 removed the opencode2 pre-GA beta comparator behind an `AcceptsVersion` guard; P1-9 deprecates `allow_any_host_dangerous` (removal 0.10.0); P1-6 (opencode v1 removal) is deferred to a removal-time plan.
   - Read If: Executing or resuming the remaining #1042 agent-deprecation work, or planning the later opencode v1 removal; changing an `agent.VersionAcceptor` (`opencode2Profile.AcceptsVersion`, `prepare.acceptsVersion`, the retired pre-GA beta comparator) or the version space a profile accepts; or touching the `allow_any_host_dangerous` warning or config key.

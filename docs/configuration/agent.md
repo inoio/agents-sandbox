@@ -206,6 +206,40 @@ it in a snippet, or let [learn mode]({% link learn-your-setup.md %}) propose it.
 
 See the [permissions example](#example-permissions) for a concrete snippet.
 
+### Automatic config transfer
+
+The first-run "Learn from my host setup" option and the learn-mode write-back can copy a host or in-VM agent config into
+your per-slug user config. Only `opencode2` transfers automatically today. For every other agent the run reports that
+automatic config transfer is not available, and it copies only a path you declare with `learn.safe-key-patterns`.
+
+For opencode2, the reviewed policy covers providers and models (including `baseURL` paths and cost/limit bounds),
+`model`/`small_model`, `enabled_providers`, `websearch.provider`, permission rules in both the v1 and v2 shapes, `shell`,
+`share`, `default_agent`, compaction, `formatter`/`lsp` switches, `$schema`, `npm`, display names, and model families.
+It leaves `mcp.*` entries and `plugins` unreviewed, so those need a declared path. A credential at `apiKey` becomes
+`${<ID>_API_KEY}` in the copy and its value goes to `env.secret.yaml`; a credential-bearing path such as MCP `headers`
+or `oauth` is never transferred.
+
+Transfer refuses rather than guessing:
+
+- a setting outside the reviewed policy (`unsupported-path`), unless you declare its path;
+- a credential-bearing path (`excluded-path`), which no declaration can admit;
+- a reference (`${…}`, `{env:…}`, `{file:…}`) the policy does not authorize;
+- an ambiguous document: a duplicate key, trailing data, a second YAML document, JSON5-only syntax, a YAML
+  anchor/alias/tag or a non-string mapping key. Ordinary config loading still accepts JSON5; automatic transfer does
+  not. TOML is not transferable yet.
+
+A JSON or YAML copy is re-serialized: member and element order survive, comments and the original formatting do not.
+opencode2 merges `config.json`, `opencode.json`, and `opencode.jsonc` as one unit. `config.json` is inspected but never
+copied: a fixed setting in it (a permission rule, a code selector, an endpoint) refuses the whole unit, so the copied
+files cannot silently drop it. A json5/yaml/yml sibling is reported and skipped.
+
+A path the policy leaves unreviewed can be declared with `learn.safe-key-patterns` in your generic or per-slug user
+config. The first run offers to write the pattern when its refusal is only `unsupported-path`; a deleted or edited host
+file is not re-offered. A declared path still transfers for an agent with no policy. A shape-recognizable credential
+is refused even under a declared path, and a declared path cannot widen a value the policy already bounds.
+
+See [Letting agents-sandbox learn your setup]({% link learn-your-setup.md %}) for the first-run and write-back flows.
+
 ## Verbatim config directory mirror
 
 Beyond the snippet merge, the `<agent>` config directories (`~/.config/agents-sandbox/<agent>/`,
@@ -406,9 +440,9 @@ The login is stored in `~/.codex/auth.json` on the home volume, so you sign in o
 **A custom provider:** point a `[model_providers.<id>]` entry at its endpoint with `env_key` naming the variable, and
 declare that variable as an [env secret]({% link configuration/secrets.md %}) for the endpoint's host. Codex reads the
 key from the variable, and the VM only sees its placeholder. Codex does not expand `${VAR}` in `config.toml`, so a
-literal `experimental_bearer_token` cannot take a placeholder. When the first-run "Learn from my host setup" or learn
-mode finds one, it moves the key into `env.secret.yaml` and rewrites the entry to `env_key` naming a variable derived
-from the provider id (`corp` becomes `CORP_API_KEY`).
+literal `experimental_bearer_token` cannot take a placeholder. Automatic config transfer has no codex policy yet, so it
+reports that it is unavailable and copies nothing from `config.toml`; move a literal key into `env.secret.yaml` and
+rewrite the entry to `env_key` yourself.
 
 ### Kimi Code login
 

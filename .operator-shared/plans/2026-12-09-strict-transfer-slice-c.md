@@ -707,7 +707,7 @@ git commit -m "feat(learn): add the user-authorized path tier (#849)"
   }
   func SeedFromHost(f Facts, paths configpaths.ConfigPaths, hostHome string, opts SeedOptions) (SeedResult, error)
   ```
-  `SeedResult` gains `TransferUnsupported bool` and `InspectedOnly []string` (the unit members parsed but not seeded, i.e. a benign `config.json`); `cmd/agents-sandbox/commands_cli.go` reads both after `SeedFromHost`, prints the harness report once, and renders the inspected-only skip once as a value-free line (the error is for the per-file refusal; the flag is the per-run unsupported-harness report; the slice is the benign inspect-only skip, not a refusal).
+  `SeedResult` gains `InspectedOnly []string` (the unit members parsed but not seeded, i.e. a benign `config.json`); the harness report for a no-policy run travels in the seed's aggregated error, once, not as a second field; `cmd/agents-sandbox/commands_cli.go` reads `InspectedOnly` after `SeedFromHost`, prints the harness report from the returned error once, and renders the inspected-only skip once as a value-free line (the error is the one reporting point: the per-file refusal, the per-run unsupported-harness report, and the aggregate skip list; the slice is the benign inspect-only skip, not a refusal).
 
 - [ ] **Step 1: Write the failing seed tests**
 
@@ -727,7 +727,7 @@ git commit -m "feat(learn): add the user-authorized path tier (#849)"
 - `TestSeedReportsARefusedAppendAndRePreparesWithoutThePattern`: a `learnpatterns.Append` that refuses (a per-slug `config.jsonc` it cannot edit) is reported value-free — no raw key, no pattern, no secret — and the re-prepare runs without the pattern, so the file is still walked once and the path stays refused rather than the run failing or silently installing unreviewed content.
 - `TestSeedReportsAUserApprovedPath`: after the re-walk installs the file, the diagnostic names the `user-approved path mcp.srv`; the same run with an `excluded-path` refusal never produces that marker.
 
-`cmd/agents-sandbox/commands_cli_test.go`: `TestCLISeedRunsTheDeclareOfferOnlyInteractively` — an interactive first run prompts once and a non-interactive run does not. `TestCLISeedPrintsTheUnsupportedHarnessReportOnce` — a no-policy harness prints one report line from `SeedResult.TransferUnsupported` and no duplicate per-file skip. `TestCLISeedReportsTheInspectedUnitMember` — a benign `config.json` beside a seeded `opencode.jsonc` prints one inspected-but-not-seeded line from `SeedResult.InspectedOnly` and still reports the install.
+`cmd/agents-sandbox/commands_cli_test.go`: `TestCLISeedRunsTheDeclareOfferOnlyInteractively` — an interactive first run prompts once and a non-interactive run does not. `TestCLISeedPrintsTheUnsupportedHarnessReportOnce` — a no-policy harness prints one report line, carried in the seed's returned error, and no duplicate per-file skip. `TestCLISeedReportsTheInspectedUnitMember` — a benign `config.json` beside a seeded `opencode.jsonc` prints one inspected-but-not-seeded line from `SeedResult.InspectedOnly` and still reports the install.
 
 - [ ] **Step 2: Run the tests to verify they fail**
 
@@ -1014,7 +1014,7 @@ git commit -m "feat(analyse): apply G4, per-slug delta, and D8 consent on write-
 
 - [ ] **Step 1: Write the failing retirement tests**
 
-- `TestSeedReportsAnUnsupportedHarnessOnce`: seeding a harness without a policy and with no declared pattern writes no managed config, copies instruction files, and returns one `TransferUnsupported` flag; the caller's error names the harness and says automatic transfer is not available.
+- `TestSeedReportsAnUnsupportedHarnessOnce`: seeding a harness without a policy and with no declared pattern writes no managed config, copies instruction files, and returns one aggregated error naming the harness and saying automatic transfer is not available, with no `TransferUnsupported` field and no per-file skip.
 - `TestSeedTierOnlyStillTransfersADeclaredPath`: the same harness with a declared path seeds the authorized content, and the run still reports that automatic transfer is unavailable.
 - `TestManagedConfigFindingsReportAnUnsupportedHarnessOnce`: one warning for the agent, no findings without a declared pattern; with a declared pattern, one warning and the authorized finding.
 - `TestNoHeuristicTransferRemains`: a harness with no policy, no declared pattern, and a credential-bearing host config is never copied, even when every value would have been substitutable before.
@@ -1029,7 +1029,7 @@ Expected: FAIL — the heuristic still copies the config, and the new matrix and
 
 - [ ] **Step 3: Delete the heuristic and wire the report**
 
-Remove the sanitizer's transfer path and its heuristic matrix; retarget the matrix and the line-break cases onto `Transfer` as `transfer_matrix_test.go` (AC1, iterated programmatically). The Task 0 deny-literal and #897 spelling tests already assert against the shared shape-rule helpers, so deleting `SanitizeConfig` leaves them green. Keep only the read-back-owned assertions in `sanitize_test.go`. In `SeedFromHost`, call `readback.Transfer` for every candidate whether or not a policy exists: a missing policy makes the walk tier-only (`Automatic == false`). Install what the walk authorized, and set `TransferUnsupported` with one error naming the harness when `Automatic` is false. In `ManagedConfigFindings`, do the same once before the loop: one warning for the agent, and findings only for content the tier authorized. A no-policy baseline is captured shape-clean as `LearnBaselinePresent` (Task 8), so the report is `harness-unsupported`, not `baseline-unrecordable`; the report never suppresses a `baseline-missing`/`baseline-unrecordable` refusal. Update the CLI warning to print the harness message once, not a per-file skip.
+Remove the sanitizer's transfer path and its heuristic matrix; retarget the matrix and the line-break cases onto `Transfer` as `transfer_matrix_test.go` (AC1, iterated programmatically). The Task 0 deny-literal and #897 spelling tests already assert against the shared shape-rule helpers, so deleting `SanitizeConfig` leaves them green. Keep only the read-back-owned assertions in `sanitize_test.go`. In `SeedFromHost`, call `readback.Transfer` for every candidate whether or not a policy exists: a missing policy makes the walk tier-only (`Automatic == false`). Install what the walk authorized, and carry the harness report in the seed's one aggregated error when `Automatic` is false (no `TransferUnsupported` field; the report is rendered by `readback.RenderHarnessUnsupported`). In `ManagedConfigFindings`, do the same once before the loop: one warning for the agent, and findings only for content the tier authorized. A no-policy baseline is captured shape-clean as `LearnBaselinePresent` (Task 8), so the report is `harness-unsupported`, not `baseline-unrecordable`; the report never suppresses a `baseline-missing`/`baseline-unrecordable` refusal. Update the CLI warning to print the harness message once, not a per-file skip.
 
 - [ ] **Step 4: Run the tests to verify they pass**
 

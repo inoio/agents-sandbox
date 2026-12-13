@@ -125,6 +125,17 @@ $MSB_<SECRET_NAME>
 
 For example, the guest value of `GITHUB_TOKEN` is `$MSB_GITHUB_TOKEN`.
 
+## Automatic transfer and placeholders
+
+The first-run host seed and the learn-mode write-back import an agent config as placeholders: each classified
+credential becomes a `${<ENVVAR>}` reference in the copied file, and its value is declared in `env.secret.yaml` at the
+same time. Only `opencode2` transfers automatically today; another agent reports that automatic config transfer is
+unavailable, though a path you declare still transfers. A credential-bearing path (MCP `headers`, `oauth`, an
+environment table) is never imported, and no declaration admits it; a value that looks like a credential under an
+ordinary path refuses the file. The copy is re-serialized without comments. See
+[Automatic config transfer]({% link configuration/agent.md %}#automatic-config-transfer) for the supported paths and
+the intentional refusals.
+
 ## Placeholders in request bodies
 
 The proxy blocks a placeholder that reaches a host the secret neither allows nor passes through. That is fatal when

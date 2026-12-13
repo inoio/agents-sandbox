@@ -13,9 +13,9 @@ only channel that works when the launcher-owned proxy
 ## What read-back establishes
 
 1. Which agent config files the session created or changed, and which of their entries are credentials. The
-   [agent-config write-back](findings-and-apply.md#the-agent-config-write-back) is this fact's consumer: it copies a
-   **changed** config file — only a changed one — into the per-slug user scope, and excludes the credential-store
-   sources from the copy.
+   [agent-config write-back](findings-and-apply.md#the-agent-config-write-back) is this fact's consumer: it
+   transfers a **changed** config file — only a changed one, and only through the strict policy walk — into the
+   per-slug user scope, and excludes the credential-store sources from the transfer.
 2. Which **static** secrets exist in the sandbox home, from any of three shapes:
    - A **dotenv** key names a secret when one of its `_`/`-`-separated segments is `KEY`, `TOKEN`, `SECRET`, or
      `PASSWORD`; the markers are matched as whole singular segments (`MAX_TOKENS` is configuration, not a secret,
@@ -61,22 +61,26 @@ only channel that works when the launcher-owned proxy
    `qwen-code-subscription` (`subscription_credentials.json`, the subscription login 0.29.5 added).
 
 A profile declares a config file as a read-back path only when the reader classifies every credential shape that file
-can hold. An inline key the walk does not recognise would otherwise reach the managed-config write-back verbatim
-(its content is sanitized only against the *classified* static set), so an as-yet-unclassified file is withheld until
-its shape is covered: `grok-build` declares `~/.grok/auth.json` only, withholding `~/.grok/config.toml` because its
-`[model.<id>] api_key` is not classified yet. `codex` declares its `config.toml`: its provider entries'
-`experimental_bearer_token` is classified, and a value in its `http_headers` or `query_params` tables is secret unless
-the name is known configuration (`api-version`), so the host seed and the write-back (`RefuseUndeclaredSecretKeys`)
-refuse such a file rather than copy it. The guard also refuses two harmless codex keys whose names carry a secret
-marker (`env_key_instructions`, `credential_file`): a refusal, never a leak. Its `auth.json` stays a login store; only an
-API-key login's plain-text key in it is moved out (see [exposed login keys](#exposed-login-keys)); #873 tracks
-`env_key` references. `qwen-code` declares `~/.qwen/settings.json`: its top-level `env` table is classified, while a
-credential in an MCP or hook entry's own `env` table is not, so the guard judges those entries by shape and refuses a
-file holding a credential-shaped value or an unknown name rather than copy it (the env-table rule is a heuristic; see
-[the no-raw-sibling rule](findings-and-apply.md#the-no-raw-sibling-rule-holds-on-both-paths)). `claude-code`
-withholds `~/.claude/settings.json` for the same reason, and more strictly: it is also excluded from the inline walk
-and the first-run host seed (`readback.SkipsInlineCredentials`), because it carries credentials in values whose key
-names no secret (custom auth headers, a proxy URL with userinfo, hook commands, `apiKeyHelper`).
+can hold, because the write-back may transfer a *changed* file and the classification is what becomes its secret. An
+as-yet-unclassified file is withheld until its shape is covered: `grok-build` declares `~/.grok/auth.json` only,
+withholding `~/.grok/config.toml` because its `[model.<id>] api_key` is not classified yet. `codex` declares its
+`config.toml`: its provider entries' `experimental_bearer_token` is classified, and a value in its `http_headers` or
+`query_params` tables is secret unless the name is known configuration (`api-version`). Classification is not
+authorization: no codex policy exists, so the transfer reports that automatic config transfer is unavailable and
+copies nothing from `config.toml` unless a path is declared. Two harmless codex keys whose names carry a secret marker
+(`env_key_instructions`, `credential_file`) are still classified as credentials — a false positive the user resolves
+in the declaration, never a leak. Its `auth.json` stays a login store; only an API-key login's plain-text key in it is
+moved out (see [exposed login keys](#exposed-login-keys)); #873 tracks `env_key` references. `qwen-code` declares
+`~/.qwen/settings.json`: its top-level `env` table is classified, while a credential in an MCP or hook entry's own
+`env` table is not, and the transfer has no qwen policy either. `claude-code` withholds `~/.claude/settings.json` for
+the same reason, and more strictly: it is also excluded from the inline walk and the first-run host seed
+(`readback.SkipsInlineCredentials`), because it carries credentials in values whose key names no secret (custom auth
+headers, a proxy URL with userinfo, hook commands, `apiKeyHelper`).
+
+The transfer's authorization is the strict [policy walk](config-transfer.md), not a heuristic; the heuristic that
+remains is on two other paths: the credential classifier above (which names a dotenv, env-table, or inline provider
+key as a static secret) and the instruction/Markdown seed's line check (`readback.TextLeaksSecret`), which refuses a
+file whose text looks like a literal credential.
 
 An agent whose profile declares no read-back — unknown, or a harness whose layout is not yet verified — yields an empty
 manifest and an empty read-back, never an error and never a false "no credentials" result.

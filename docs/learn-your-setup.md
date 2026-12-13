@@ -46,12 +46,22 @@ Before the menu, agents-sandbox shows one consent sentence:
 > offers to save what it needed.
 
 Either learning choice runs the session described on this page. "Learn from my host setup" copies your host config as
-placeholders, never credentials it recognises. A file that still holds something that looks like a credential it
-cannot replace (a header value, a URL with a password, a token in a command, or an unknown entry in an `env` or
-`headers` table) is left out whole. So is a file automatic transfer cannot read unambiguously: one with a duplicate
-key, trailing data, a second YAML document, or JSON5-only syntax. Ordinary config loading still accepts JSON5;
-automatic transfer does not. When the copy replaces a credential at its location, it re-serializes the JSON or YAML
-document: member and element order survive, but comments and the original formatting do not.
+placeholders through the reviewed transfer policy, never credentials it recognises. Only `opencode2` transfers
+automatically today: for any other agent the seed reports that automatic config transfer is not available and copies
+nothing, though a path you declare yourself still transfers. A file is left out whole when it holds a setting outside
+the reviewed policy, a credential-bearing path no declaration can admit, a reference the policy does not authorize, or
+a document automatic transfer cannot read unambiguously: a duplicate key, trailing data, a second YAML document, or
+JSON5-only syntax. Ordinary config loading still accepts JSON5; automatic transfer does not. TOML is not transferable
+yet. When the copy replaces a credential at its location, it re-serializes the JSON or YAML document: member and
+element order survive, but comments and the original formatting do not.
+
+opencode2 merges `config.json`, `opencode.json`, and `opencode.jsonc` as one unit. `config.json` is inspected but never
+copied: a fixed setting in it refuses the whole unit, and a benign one is reported as inspected only. A json5, yaml, or
+yml sibling is reported and skipped.
+
+When the only refusal is a path outside the reviewed policy, the same prompt offers to add a `learn.safe-key-patterns`
+entry for it in your user config and re-walk the file. A credential-shaped value is refused even after you declare its
+path, and a value the policy bounds stays bounded.
 
 It also copies the agent's instruction files, such as `CLAUDE.md`, `AGENTS.md`, and the `skills/`, `commands/`, and
 `prompts/` trees, up to 200 files and 2 MiB. Only Markdown is copied: a skill with scripts or other assets is skipped
@@ -125,12 +135,14 @@ so every clone of it shares the same settings. It proposes:
   through only if it lists the host;
 - a static secret for each credential it can attribute to a destination;
 - a managed copy of each agent config file the session created or changed that the launcher merges, written to the same
-  per-slug user config with each static secret value replaced by a placeholder. The value itself goes to
-  `env.secret.yaml`; a file that holds only a sign-in, a credential the launcher cannot attribute to a destination, a
-  value that looks like a credential it cannot replace, or a document automatic transfer cannot read unambiguously,
-  stays in the sandbox. That last case covers a duplicate key, trailing data, a second YAML document, and JSON5-only
-  syntax; ordinary config loading still accepts JSON5. A JSON or YAML copy is re-serialized when its credential is
-  replaced: member and element order survive, comments do not.
+  per-slug user config with each static secret value replaced by a placeholder. Only `opencode2` has a reviewed transfer
+  policy, so only it transfers automatically; another agent reports that automatic config transfer is not available,
+  and transfers only a path you declared. The value itself goes to `env.secret.yaml`; a file that holds a setting
+  outside the reviewed policy, a credential-bearing path, a value that looks like a credential it cannot replace, or a
+  document automatic transfer cannot read unambiguously, stays in the sandbox. That last case covers a duplicate key,
+  trailing data, a second YAML document, and JSON5-only syntax; ordinary config loading still accepts JSON5. Only the
+  per-slug changes are written: a setting your project or generic-user config already owns is not copied. A JSON or
+  YAML copy is re-serialized when its credential is replaced: member and element order survive, comments do not.
 
 It never removes a setting you wrote or adds an unobserved destination other than a sign-in's renewal host your policy
 already lets through: the proposed allow set is your current set plus destinations with a successful response or a
@@ -147,6 +159,12 @@ policy still lets it through; otherwise the prompt and the summary name it.
 
 If agents-sandbox cannot attribute a secret to a destination, it leaves the secret in the sandbox home rather than
 guessing where it is safe to send.
+
+A new provider entry or API key the session added to opencode2's config needs your individual approval, with the
+provider and target host shown; "Save all" does not include it. A setting the write-back must hold unchanged (the
+permission rules, code selectors, endpoints, MCP entries, and a path you declared yourself) refuses the file rather
+than being rewritten. A path you declared transfers with a `user-approved path` line in the report, so you can see which
+settings came from your own declaration rather than the reviewed policy.
 
 If your project config already defines a secret of the same name (in `.agents-sandbox/env.secret.yaml` or the legacy
 `env.secret`), learn mode does not write it, nor an agent config file that references it: the per-slug config would
