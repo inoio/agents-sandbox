@@ -1,0 +1,37 @@
+def needs_attention:
+  ([.checks[] | select(.bucket != "pass" and .bucket != "skipping")] | length) > 0
+  or .reviewDecision != "APPROVED"
+  or (.merge_state == "DIRTY" or .merge_state == "BLOCKED" or .merge_state == "CONFLICTING")
+  or .unresolved_thread_count > 0;
+
+def check_summary:
+  ([.checks[] | select(.bucket == "pass" or .bucket == "skipping")] | length) as $ok
+  | ([.checks[] | select(.bucket == "fail") | .name] | join(",")) as $fail
+  | ([.checks[] | select(.bucket == "pending") | .name] | join(",")) as $pending
+  | ([.checks[] | select(.bucket == "unknown") | .name] | join(",")) as $unknown
+  | (["ok=\($ok)/\(.checks | length)"]
+     + (if $fail != "" then ["fail=\($fail)"] else [] end)
+     + (if $pending != "" then ["pending=\($pending)"] else [] end)
+     + (if $unknown != "" then ["unknown=\($unknown)"] else [] end))
+  | join(" ");
+
+"PR\tHEAD\tREVIEW\tMERGE\tCHECKS\tUNRESOLVED\tQUEUE\tSTACK",
+(.pulls[]
+ | select(($attention == 0) or needs_attention)
+ | [ (.number | tostring),
+     (.headRefOid[0:12]),
+     .reviewDecision,
+     .merge_state,
+     check_summary,
+     (.unresolved_thread_count | tostring),
+     (if .queue.in_queue
+      then "queued \(.queue.position // "?")/\(.queue.state // "?")"
+      else "not-queued" end),
+     (if .stack
+      then "stack #\(.stack.number) \(.stack.position)/\(.stack.size)"
+      else "-" end)
+   ] | @tsv),
+"checks: the full statusCheckRollup set; attention flags any check not pass/skipping; scripts/enqueue-pr.sh is the merge preflight",
+(if $attention == 1 then
+   "attention: \(.pulls | map(select(needs_attention)) | length) of \(.pulls | length) pull requests"
+ else empty end)
