@@ -262,14 +262,14 @@ func TestEnqueuePr(t *testing.T) {
 		), map[string]string{
 			"GH_NATIVE_STACK_ADMIT_AFTER": "4",
 			"GH_NATIVE_STACK_MERGE_AFTER": "4",
-			"ENQUEUE_PR_ADMIT_POLLS":      "2",
+			"ENQUEUE_PR_ADMIT_POLLS":      "6",
 		}, "41")
 
 		assertStatus(t, result, 0)
 		assertContains(t, "stdout", result.Stdout, "stack landed: 41 42")
 	})
 
-	t.Run("native stack fails when the queue drops it", func(t *testing.T) {
+	t.Run("native stack fails when the queue drops it after admission", func(t *testing.T) {
 		t.Parallel()
 		h := newEnqueuePrHarness(t)
 
@@ -279,10 +279,26 @@ func TestEnqueuePr(t *testing.T) {
 		}, nativeStack(
 			nativeMember(41, "open", ""),
 			nativeMember(42, "open", ""),
-		), map[string]string{"GH_NATIVE_STACK_DROP": "1"}, "41")
+		), map[string]string{"GH_NATIVE_STACK_EJECT_AFTER": "2", "GH_NATIVE_STACK_MERGE_AFTER": "99"}, "41")
 
 		assertStatus(t, result, 1)
 		assertContains(t, "stderr", result.Stderr, "dropped from the merge queue")
+	})
+
+	t.Run("native stack reports an admission timeout as a timeout", func(t *testing.T) {
+		t.Parallel()
+		h := newEnqueuePrHarness(t)
+
+		result := h.runNative(map[string]string{
+			"41": nativeView(41, "feat-a", "a41"),
+		}, nativeStack(nativeMember(41, "open", "")), map[string]string{
+			"GH_NATIVE_STACK_ADMIT_AFTER": "99",
+			"ENQUEUE_PR_ADMIT_POLLS":      "2",
+		}, "41")
+
+		assertStatus(t, result, 1)
+		assertContains(t, "stderr", result.Stderr, "did not admit")
+		assertNotContains(t, "stderr", result.Stderr, "dropped from the merge queue")
 	})
 
 	t.Run("native stack stops when a member's checks fail", func(t *testing.T) {
@@ -550,14 +566,14 @@ func TestEnqueuePr(t *testing.T) {
 		}, map[string]string{
 			"GH_STACK_MERGE":         "1",
 			"GH_QUEUE_ADMIT_AFTER":   "3",
-			"ENQUEUE_PR_ADMIT_POLLS": "2",
+			"ENQUEUE_PR_ADMIT_POLLS": "5",
 		}, "41")
 
 		assertStatus(t, result, 0)
 		assertContains(t, "stdout", result.Stdout, "stack landed: 41")
 	})
 
-	t.Run("stack stops when the queue drops a PR", func(t *testing.T) {
+	t.Run("stack reports a PR that never enters the queue as an admission timeout", func(t *testing.T) {
 		t.Parallel()
 		h := newEnqueuePrHarness(t)
 
@@ -567,7 +583,7 @@ func TestEnqueuePr(t *testing.T) {
 		}, nil, "41", "42")
 
 		assertStatus(t, result, 1)
-		assertContains(t, "stderr", result.Stderr, "PR #41 was dropped from the merge queue")
+		assertContains(t, "stderr", result.Stderr, "PR #41: the merge queue did not admit")
 		assertNotContains(t, "argv", h.argv(), "pulls/42/merge-async")
 	})
 
@@ -1141,7 +1157,8 @@ func enqueuePrNativeQueueView(number string) string {
 	switch {
 	case polls < enqueuePrEnvInt("GH_NATIVE_STACK_ADMIT_AFTER"):
 		queued = false
-	case envOption("GH_NATIVE_STACK_DROP") != "":
+	case enqueuePrEnvInt("GH_NATIVE_STACK_EJECT_AFTER") > 0 &&
+		polls > enqueuePrEnvInt("GH_NATIVE_STACK_EJECT_AFTER"):
 		queued = false
 	case polls >= mergeAfter:
 		state = "MERGED"

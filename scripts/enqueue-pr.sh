@@ -56,10 +56,11 @@ ENQUEUE_PR_API_VERSION="2026-03-10"
 # Polling interval while a stacked PR waits in the merge queue; overridable so a
 # test does not sleep.
 ENQUEUE_PR_POLL_SECONDS="${ENQUEUE_PR_POLL_SECONDS:-30}"
-# Polls to wait for GitHub to admit an accepted merge before an empty queue
-# counts as a drop: `merge-async` answers before the entry exists, and a stack
-# can take minutes to appear. Ten polls is ~5 minutes at the default interval;
-# overridable so a test does not wait.
+# Polls to wait for GitHub to admit an accepted merge. `merge-async` answers
+# before the entry exists, and a stack can take minutes to appear; exhausting the
+# budget is reported as an admission timeout, not as a drop, because no poll can
+# show the request entered and then left the queue. Ten polls is ~5 minutes at the
+# default interval; overridable so a test does not wait.
 ENQUEUE_PR_ADMIT_POLLS="${ENQUEUE_PR_ADMIT_POLLS:-10}"
 # How long a failed check watch waits before it re-reads the PR's head, so a
 # push GitHub has not registered yet shows; overridable so a test does not sleep.
@@ -382,7 +383,8 @@ wait_merged_all() {
       return 0
     fi
     if ((queued_any)); then admitted=1; fi
-    if ((admitted || polls > admit_after)); then
+    if ((admitted)); then
+      # Admitted once, now absent from the queue and not merged: dropped.
       if ((queued_any || moved)); then stalled=0; else stalled=$((stalled + 1)); fi
       if ((stalled >= 3)); then
         if ((${#members[@]} == 1)); then
@@ -392,6 +394,17 @@ wait_merged_all() {
         fi
         return 1
       fi
+    elif ((polls > admit_after)); then
+      # Never queued and never merged: the request was accepted, not admitted.
+      # That is not a drop, and calling it one claims a fact no poll shows.
+      if ((${#members[@]} == 1)); then
+        printf 'enqueue-pr: PR #%s: the merge queue did not admit it within %s polls; re-run once it is queued\n' \
+          "${members[0]}" "$admit_after" >&2
+      else
+        printf 'enqueue-pr: the merge queue did not admit the stack within %s polls; re-run once it is queued\n' \
+          "$admit_after" >&2
+      fi
+      return 1
     fi
     sleep "$ENQUEUE_PR_POLL_SECONDS"
   done

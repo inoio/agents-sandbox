@@ -1174,8 +1174,9 @@ func (f *ciGuardsFixture) stageGit() {
 	// An explicit empty template keeps a host GIT_TEMPLATE_DIR out of the fixture.
 	gitRun(f.t, f.root, "init", "-q", "--template=")
 	// -f, not -A alone: a host core.excludesFile naming `*.sh` would otherwise
-	// leave a fixture script untracked, and the scan would not see it.
-	gitRun(f.t, f.root, "add", "-f", "-A")
+	// leave a fixture script untracked, and the scan would not see it. The
+	// attributes file is read from the host too, and -f does not cover it.
+	gitRun(f.t, f.root, "-c", "core.attributesFile=/dev/null", "add", "-f", "-A")
 }
 
 // path resolves a fixture-relative path.
