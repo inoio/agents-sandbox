@@ -298,17 +298,52 @@ func TestReviewGate(t *testing.T) {
 		assertReviewGateFail(t, result, "review-not-at-head", "request a review of the current head")
 	})
 
-	t.Run("a diff the gate cannot read fails closed", func(t *testing.T) {
+	t.Run("a comparison the gate cannot run fails closed", func(t *testing.T) {
 		t.Parallel()
 		h := newReviewGateHarness(t)
 		h.writeView()
 		h.writeFiles("internal/thing.go")
 		h.writeReviews(newGateReview("coderabbitai[bot]", h.base.String(), ""))
-		h.pathPrefix = writeFailingDiffGitShim(t)
+		h.pathPrefix = writeFailingMergeTreeGitShim(t)
 
 		result := h.run("42")
 
 		assertReviewGateFail(t, result, "review-read-failed", "could not compare")
+	})
+
+	t.Run("a subdirectory run keeps a review at content", func(t *testing.T) {
+		t.Parallel()
+		h := newReviewGateHarness(t)
+		reviewed := h.editReadme(readmeText("line1", "line10 head"))
+		h.mergeSameFileIntoWork(readmeText("line1 main", "line10"), readmeText("line1 main", "line10 head"))
+		h.writeView()
+		h.writeFiles("README.md", "internal/thing.go")
+		h.writeReviews(newGateReview("coderabbitai[bot]", reviewed.String(), ""))
+
+		result := h.runIn(filepath.Join(h.repo.Dir(), "internal"), "42")
+
+		assertStatus(t, result, 0)
+		assertReviewGatePass(t, result, "review at content from coderabbit")
+	})
+
+	t.Run("an apply whitespace mode cannot keep a stale review", func(t *testing.T) {
+		t.Parallel()
+		h := newReviewGateHarness(t)
+		h.advance("package thing \n")
+		reviewed := h.head
+		h.advance("package thing\n")
+		h.writeView()
+		h.writeFiles("internal/thing.go")
+		h.writeReviews(newGateReview("coderabbitai[bot]", reviewed.String(), ""))
+		h.extraEnv = map[string]string{
+			"GIT_CONFIG_COUNT":   "1",
+			"GIT_CONFIG_KEY_0":   "apply.whitespace",
+			"GIT_CONFIG_VALUE_0": "fix",
+		}
+
+		result := h.run("42")
+
+		assertReviewGateFail(t, result, "review-not-at-head", "request a review of the current head")
 	})
 
 	t.Run("an external diff in the environment cannot change the comparison", func(t *testing.T) {
@@ -1045,11 +1080,11 @@ func pathWith(dirs ...string) string {
 	return strings.Join(parts, string(os.PathListSeparator))
 }
 
-// writeFailingDiffGitShim writes a `git` that fails on diff and delegates every
-// other call to the real git, returning the shim directory.
-func writeFailingDiffGitShim(tb testing.TB) string {
+// writeFailingMergeTreeGitShim writes a `git` that fails on merge-tree and
+// delegates every other call to the real git, returning the shim directory.
+func writeFailingMergeTreeGitShim(tb testing.TB) string {
 	tb.Helper()
-	return writeGitShim(tb, "diff", "printf 'simulated diff failure\\n' >&2\n    exit 1")
+	return writeGitShim(tb, "merge-tree", "printf 'simulated merge-tree failure\\n' >&2\n    exit 128")
 }
 
 // writeExternalDiffShim writes an external diff program that prints the old

@@ -81,28 +81,40 @@ first_line() {
   head -n 1 "$1" 2>/dev/null || true
 }
 
+# merge_tree prints the tree git produces by merging the base branch with commit:
+# 0 a clean merge, 1 a conflict, 3 a merge the gate could not run. Reading the
+# tree needs git 2.38 or newer.
+merge_tree() {
+  local commit="$1" output status=0
+  output="$(git merge-tree --write-tree "$base_ref" "$commit" 2>"$tmp/compare.err")" || status=$?
+  case "$status" in
+    0) head -n 1 <<<"$output" ;;
+    1) return 1 ;;
+    *) return 3 ;;
+  esac
+}
+
 # review_at_content reports whether the review of commit still covers the head:
 # 0 it does, 1 the content changed, 2 the reviewed commit cannot be resolved, 3
 # the comparison could not be read.
 #
-# The compared property is the tree the merge queue would produce. The reviewed
-# change - the commit's own diff from its merge base with the base branch - is
-# applied to the current base, and that tree is compared with git's merge of the
-# base and the head. Equal means the head carries exactly the change the reviewer
-# read, on top of whatever the base has become: a base-only merge, a
-# content-preserving rebase, a base change to the same file in another hunk, and
-# a branch that has not merged the base yet all keep the review valid, while a
-# commit that changes the pull request's own content drops it. That includes the
-# same edit moved to an identical block elsewhere in the file, which a patch-text
-# identity cannot tell apart from a base shift.
+# The compared property is what merging the PR gives: the tree git produces from
+# the current base and the reviewed commit, against the tree it produces from the
+# current base and the head. Equal means both versions of the branch merge into
+# the same result, so a base-only merge, a content-preserving rebase, a base
+# change to the same file in another hunk, and a head behind an advanced base all
+# keep the review valid, while a commit that changes the pull request's own
+# content drops it. That includes the same edit moved to an identical block
+# elsewhere in the file, and a whitespace-only change.
 #
-# The patch is read raw and with fixed prefixes, so a textconv driver, an
-# external diff, or a diff.noprefix setting cannot change what is compared: the
-# patch has to describe real content for git apply to reproduce it. merge-tree's
-# --write-tree needs git 2.38 or newer.
+# Two merges are compared instead of a patch being applied, because a patch is
+# read through diff and apply configuration - a textconv driver, an external
+# diff, a whitespace mode, the directory the gate runs in - each of which can
+# hide or rewrite the change. merge-tree reads neither, and a conflict on either
+# side is a content change, so a branch that no longer merges cleanly needs a new
+# review.
 review_at_content() {
-  local commit="$1" merged predicted merge_tree_output
-  local merge_tree_status=0 index="$tmp/predicted.index"
+  local commit="$1" reviewed_tree head_tree status=0
   if ! git cat-file -e "$commit^{commit}" 2>/dev/null; then
     # A fork PR's head or a commit a force-push replaced is not in this clone;
     # fetch that one commit by SHA rather than assume its diff is equal.
@@ -117,26 +129,18 @@ review_at_content() {
     printf "the PR's head %s is not in the local object database\n" "$head" >"$tmp/compare.err"
     return 3
   fi
-  if ! merged="$(git merge-base "$base_ref" "$commit" 2>"$tmp/compare.err")"; then
-    return 3
-  fi
-  rm -f "$index"
-  if ! GIT_INDEX_FILE="$index" git read-tree "$base_ref^{tree}" 2>"$tmp/compare.err"; then
-    return 3
-  fi
-  if ! git diff --binary --no-ext-diff --no-textconv --src-prefix=a/ --dst-prefix=b/ \
-    "$merged" "$commit" >"$tmp/reviewed.patch" 2>"$tmp/compare.err"; then
-    return 3
-  fi
-  if ! GIT_INDEX_FILE="$index" git apply --cached "$tmp/reviewed.patch" 2>>"$tmp/compare.err"; then
-    return 1
-  fi
-  if ! predicted="$(GIT_INDEX_FILE="$index" git write-tree 2>"$tmp/compare.err")"; then
-    return 3
-  fi
-  merge_tree_output="$(git merge-tree --write-tree "$base_ref" "$head" 2>"$tmp/compare.err")" ||
-    merge_tree_status=$?
-  case "$merge_tree_status" in
+  reviewed_tree="$(merge_tree "$commit")" || status=$?
+  case "$status" in
+    0) ;;
+    1)
+      printf 'the reviewed commit no longer merges cleanly with the base\n' >"$tmp/compare.err"
+      return 1
+      ;;
+    *) return 3 ;;
+  esac
+  status=0
+  head_tree="$(merge_tree "$head")" || status=$?
+  case "$status" in
     0) ;;
     1)
       printf 'the head no longer merges cleanly with the base\n' >"$tmp/compare.err"
@@ -144,12 +148,11 @@ review_at_content() {
       ;;
     *) return 3 ;;
   esac
-  merged="$(head -n 1 <<<"$merge_tree_output")"
-  if [[ -z "$predicted" || -z "$merged" ]]; then
+  if [[ -z "$reviewed_tree" || -z "$head_tree" ]]; then
     printf 'the comparison produced no tree\n' >"$tmp/compare.err"
     return 3
   fi
-  if [[ "$predicted" == "$merged" ]]; then
+  if [[ "$reviewed_tree" == "$head_tree" ]]; then
     return 0
   fi
   return 1
