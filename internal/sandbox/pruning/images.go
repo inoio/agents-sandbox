@@ -111,10 +111,14 @@ func PruneImages(
 
 // pruneDockerImages removes dangling (untagged) docker images created by us and
 // older than age. It enumerates the managed dangling candidates first so a
-// dry-run can preview each one and JSON can detail them; a real prune then asks
-// the daemon for the same set via the dangling, label and until filters. The
-// count is the number the daemon deleted, or the number of candidates on a
-// dry-run.
+// dry-run can preview each one and JSON can detail them, then removes each
+// candidate one by one by image id.
+//
+// Removal never goes through a daemon-wide image prune: that path also deletes
+// the containerd leases protecting in-flight image exports, so a concurrent
+// `docker save` fails with "lease ...: not found" (moby/moby#53321). The
+// per-image inspect before each removal replaces the daemon-side dangling
+// filter, keeping a candidate that gained a tag since it was listed.
 func pruneDockerImages(
 	ctx context.Context,
 	dclient docker.Client,
@@ -145,34 +149,38 @@ func pruneDockerImages(
 	if dryRun {
 		return len(details), details, nil
 	}
-	result, err := dclient.ImagePrune(ctx, client.ImagePruneOptions{
-		Filters: client.Filters{}.Add("dangling", "true").
-			Add("label", "org.agents-sandbox.managed=true").
-			Add("until", age.String()),
-	})
-	if err != nil {
-		warnPhaseFailuref(ctx, ui, "failed to prune docker images: %v", err)
-		// No details on a failed prune: the candidates were not deleted, so
-		// reporting them would name docker images the daemon never removed.
-		return 0, nil, err
-	}
-	// The daemon is authoritative: it returns every image it deleted, which can
-	// be fewer than we listed (a candidate gained a tag between ImageList and
-	// ImagePrune, so the daemon kept it). Report only the candidates the daemon
-	// actually deleted, so the count and the details agree.
-	deleted := make(map[string]struct{}, len(result.Report.ImagesDeleted))
-	for _, response := range result.Report.ImagesDeleted {
-		if response.Deleted != "" {
-			deleted[response.Deleted] = struct{}{}
-		}
-	}
 	removed := make([]StaleEntry, 0, len(details))
 	for _, detail := range details {
-		if _, ok := deleted[detail.Name]; ok {
-			removed = append(removed, detail)
+		if !dockerImageStillDangling(ctx, dclient, detail.Name) {
+			continue
 		}
+		// The pinned API has no delete-time dangling condition, so a tag another
+		// client adds between the inspect above and this removal is removed with
+		// the image. Accepted: only an image carrying the launcher's managed
+		// label is ever a candidate, and the alternative — a daemon-wide or
+		// label-filtered image prune — sweeps the containerd leases of
+		// moby/moby#53321.
+		if _, err := dclient.ImageRemove(ctx, detail.Name, client.ImageRemoveOptions{
+			PruneChildren: true,
+		}); err != nil {
+			warnPhaseFailuref(ctx, ui, "failed to remove docker image %s: %v", detail.Name, err)
+			continue
+		}
+		removed = append(removed, detail)
 	}
 	return len(removed), removed, nil
+}
+
+// dockerImageStillDangling reports whether imageID is still untagged. A failed
+// inspect (the image vanished between the list and now) or a tag added since
+// means the candidate must be kept: removing it by id would also remove the new
+// tag.
+func dockerImageStillDangling(ctx context.Context, dclient docker.Client, imageID string) bool {
+	inspect, err := dclient.ImageInspect(ctx, imageID)
+	if err != nil {
+		return false
+	}
+	return len(inspect.RepoTags) == 0
 }
 
 // dockerImageIsCandidate reports whether a listed docker image is one of ours
