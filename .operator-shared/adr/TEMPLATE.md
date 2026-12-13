@@ -1,6 +1,6 @@
 ---
-description: Template for an architecture decision record in this directory.
-read_if: Writing a new ADR.
+description: 'Template for an architecture decision record in this directory.'
+read_if: 'Writing a new ADR.'
 ---
 
 # <decision title>

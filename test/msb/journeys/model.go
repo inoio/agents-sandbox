@@ -3,7 +3,7 @@
 // (v1: learn mode on opencode2) inside real microsandbox VMs. The journey model
 // and the step vocabulary are untagged so the table-completeness test runs in
 // the default `make test`; only the host runner carries the `msb` build tag. See
-// specs/testing/msb-journeys.md.
+// specs/testing/msb/msb-journeys.md.
 package journeys
 
 import "github.com/inoio/agents-sandbox/test/msb/driver"

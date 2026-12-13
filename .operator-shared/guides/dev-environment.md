@@ -1,6 +1,6 @@
 ---
-description: The development VM's installed CLI tools, its `GOCACHE` placement, how its Operator preamble version is chosen, the in-sandbox `msb` suite path (nested-virt), the build-time CA trust, how to build and inspect the docs site in a container, and the standing environment limitations (remote git over SSH, CI trigger behavior on conflicted PRs, a project Dockerfile body that cannot verify HTTPS during image builds, and the group-writable-ancestor storage-root refusal).
-read_if: Choosing a CLI tool for a task; running `make test-msb` in the VM; building or inspecting the docs site locally; or hitting an environment limitation such as an unusable SSH remote, an absent CI run on a conflicted PR, a project Dockerfile body that cannot verify HTTPS, or a "catalog ancestor ... permits path substitution" storage-root refusal on the launcher's private runtime home; questioning why `GOCACHE` is not on the home volume; or asking which Operator preamble (v2.0 or v2.1) a dev VM gets, or pinning it with `settings.json` in `~/.operator`.
+description: 'The development VM''s installed CLI tools, its `GOCACHE` placement, how its Operator preamble version is chosen, the in-sandbox `msb` suite path (nested-virt), the build-time CA trust, how to build and inspect the docs site in a container, and the standing environment limitations (remote git over SSH, CI trigger behavior on conflicted PRs, a project Dockerfile body that cannot verify HTTPS during image builds, and the group-writable-ancestor storage-root refusal).'
+read_if: 'Choosing a CLI tool for a task; running `make test-msb` in the VM; building or inspecting the docs site locally; or hitting an environment limitation such as an unusable SSH remote, an absent CI run on a conflicted PR, a project Dockerfile body that cannot verify HTTPS, or a "catalog ancestor ... permits path substitution" storage-root refusal on the launcher''s private runtime home; questioning why `GOCACHE` is not on the home volume; or asking which Operator preamble (v2.0 or v2.1) a dev VM gets, or pinning it with `settings.json` in `~/.operator`.'
 ---
 
 # Development environment
@@ -328,6 +328,7 @@ pre-v0.8 `/opt/asb-reuse` is only half-usable: agents whose content changed sinc
 → a fresh load) run, older ones fail.
 
 A fresh `MSB_REUSE_ROOT` therefore remains the workaround only for (a) a pre-fix binary, or (b) the
-SDK-direct `AGENTS_SANDBOX_MSB_TEST_HOME` home the `internal/sandbox/msb` `msb`-tagged tests use, which never
-enter the launcher preflight and so are never refreshed by this fix. `build` alone does not refresh (it is
+SDK-direct `AGENTS_SANDBOX_MSB_TEST_HOME` home the `internal/sandbox/msb` `msb`-tagged tests use, whose
+runtime is converged on the SDK pin by `msbtest/runtime.EnsureIsolatedRuntime` but whose image cache never
+enters the launcher preflight and so is never refreshed. `build` alone does not refresh (it is
 not in the preflight's predicate), so a root used only for `asb build` is repaired at the next `run`/`shell`.

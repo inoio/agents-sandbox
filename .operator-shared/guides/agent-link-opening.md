@@ -1,6 +1,6 @@
 ---
-description: How the coding agents open links (what each shells out to on Linux, claude-code's own scheme allowlist and headless guard, the OSC 8 wrinkle, codex), the OAuth return-leg problem per agent, plus the network-free VM→host transport constraint for any host-side opener.
-read_if: Working on opening links/URLs on the host from inside the VM (issue #273), an in-VM `xdg-open` shim, or any VM→host action channel.
+description: 'How the coding agents open links (what each shells out to on Linux, claude-code''s own scheme allowlist and headless guard, the OSC 8 wrinkle, codex), the OAuth return-leg problem per agent, plus the network-free VM→host transport constraint for any host-side opener.'
+read_if: 'Working on opening links/URLs on the host from inside the VM (issue #273), an in-VM `xdg-open` shim, or any VM→host action channel.'
 ---
 
 # Agent link opening and the VM→host opener channel

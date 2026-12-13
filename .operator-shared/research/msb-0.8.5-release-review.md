@@ -1,6 +1,6 @@
 ---
-description: Review of microsandbox v0.8.5 against the repo's v0.8.4 pin - the full delta, the Go SDK surface changes, what breaks or changes for the launcher, known open issues, and the upgrade verdict.
-read_if: Deciding whether to bump `github.com/superradcompany/microsandbox/sdk/go` past v0.8.4; planning the 0.8.5 adapter bump and its drift-register/secret-store/test changes; or revisiting the host-DNS (#1102) and local-archive (`Not authorized`) upstream fixes.
+description: 'Review of microsandbox v0.8.5 against the repo''s v0.8.4 pin - the full delta, the Go SDK surface changes, what breaks or changes for the launcher, known open issues, and the upgrade verdict.'
+read_if: 'Deciding whether to bump `github.com/superradcompany/microsandbox/sdk/go` past v0.8.4; planning the 0.8.5 adapter bump and its drift-register/secret-store/test changes; or revisiting the host-DNS (#1102) and local-archive (`Not authorized`) upstream fixes.'
 ---
 
 # microsandbox v0.8.5 release review

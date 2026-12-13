@@ -1196,11 +1196,12 @@ func managedDanglingImage(id string, createdAt time.Time) imagetypes.Summary {
 	}
 }
 
-// TestPruneDockerImagesDryRunListsCandidatesWithoutDeleting replaces the old
-// dry-run-short-circuits test: a dry-run enumerates every managed dangling
-// image older than the age and never calls ImagePrune.
-func TestPruneDockerImagesDryRunListsCandidatesWithoutDeleting(t *testing.T) {
-	pruned := false
+// TestPruneDockerImagesDryRunListsCandidatesWithoutRemoving pins that a dry run
+// enumerates every managed dangling image older than the age and neither
+// inspects nor removes one.
+func TestPruneDockerImagesDryRunListsCandidatesWithoutRemoving(t *testing.T) {
+	inspected := false
+	removed := false
 	mock := &dockertest.MockDockerClient{
 		ImageListFn: func(context.Context, mobyclient.ImageListOptions) (mobyclient.ImageListResult, error) {
 			return mobyclient.ImageListResult{Items: []imagetypes.Summary{
@@ -1208,9 +1209,13 @@ func TestPruneDockerImagesDryRunListsCandidatesWithoutDeleting(t *testing.T) {
 				managedDanglingImage("sha256:old2", time.Now().Add(-72*time.Hour)),
 			}}, nil
 		},
-		ImagePruneFn: func(context.Context, mobyclient.ImagePruneOptions) (mobyclient.ImagePruneResult, error) {
-			pruned = true
-			return mobyclient.ImagePruneResult{}, nil
+		ImageInspectFn: func(context.Context, string, ...mobyclient.ImageInspectOption) (mobyclient.ImageInspectResult, error) {
+			inspected = true
+			return mobyclient.ImageInspectResult{}, nil
+		},
+		ImageRemoveFn: func(context.Context, string, mobyclient.ImageRemoveOptions) (mobyclient.ImageRemoveResult, error) {
+			removed = true
+			return mobyclient.ImageRemoveResult{}, nil
 		},
 	}
 	count, details, err := pruneDockerImages(context.Background(), mock, 24*time.Hour, true, &termiotest.Mock{})
@@ -1223,50 +1228,196 @@ func TestPruneDockerImagesDryRunListsCandidatesWithoutDeleting(t *testing.T) {
 	if len(details) != 2 || details[0].Name != "sha256:old1" || details[1].Name != "sha256:old2" {
 		t.Errorf("details = %v, want the two candidate ids", details)
 	}
-	if pruned {
-		t.Error("a dry run must not prune docker images")
+	if inspected {
+		t.Error("a dry run must not inspect docker images")
+	}
+	if removed {
+		t.Error("a dry run must not remove docker images")
 	}
 }
 
-// TestPruneDockerImagesHonorsAge pins that the age reaches both the candidate
-// predicate and the ImagePrune until filter: a fresh image is skipped, and the
-// prune call carries dangling, the managed label and until=<age>.
-func TestPruneDockerImagesHonorsAge(t *testing.T) {
-	age := 24 * time.Hour
-	var listOpts mobyclient.ImageListOptions
-	var pruneOpts mobyclient.ImagePruneOptions
+// TestPruneDockerImagesRemovesEachCandidateIndividually pins the deletion path:
+// every aged managed dangling candidate is removed one by one by image id, and
+// each removal prunes the image's children, so the launcher never issues a
+// daemon-wide ImagePrune (whose lease sweep breaks a concurrent image export,
+// moby/moby#53321).
+func TestPruneDockerImagesRemovesEachCandidateIndividually(t *testing.T) {
+	old := time.Now().Add(-48 * time.Hour)
+	var removedIDs []string
+	var removeOpts []mobyclient.ImageRemoveOptions
 	mock := &dockertest.MockDockerClient{
-		ImageListFn: func(_ context.Context, opts mobyclient.ImageListOptions) (mobyclient.ImageListResult, error) {
-			listOpts = opts
+		ImageListFn: func(context.Context, mobyclient.ImageListOptions) (mobyclient.ImageListResult, error) {
 			return mobyclient.ImageListResult{Items: []imagetypes.Summary{
-				managedDanglingImage("sha256:fresh", time.Now()),
-				managedDanglingImage("sha256:old", time.Now().Add(-48*time.Hour)),
+				managedDanglingImage("sha256:old1", old),
+				managedDanglingImage("sha256:old2", old),
 			}}, nil
 		},
-		ImagePruneFn: func(_ context.Context, opts mobyclient.ImagePruneOptions) (mobyclient.ImagePruneResult, error) {
-			pruneOpts = opts
-			return mobyclient.ImagePruneResult{
-				Report: imagetypes.PruneReport{ImagesDeleted: []imagetypes.DeleteResponse{{Deleted: "sha256:old"}}},
-			}, nil
+		ImageRemoveFn: func(_ context.Context, id string, opts mobyclient.ImageRemoveOptions) (mobyclient.ImageRemoveResult, error) {
+			removedIDs = append(removedIDs, id)
+			removeOpts = append(removeOpts, opts)
+			return mobyclient.ImageRemoveResult{}, nil
 		},
 	}
-	count, details, err := pruneDockerImages(context.Background(), mock, age, false, &termiotest.Mock{})
+	count, details, err := pruneDockerImages(context.Background(), mock, 24*time.Hour, false, &termiotest.Mock{})
+	if err != nil {
+		t.Fatalf("pruneDockerImages: %v", err)
+	}
+	if count != 2 {
+		t.Errorf("count = %d, want 2", count)
+	}
+	if len(details) != 2 || details[0].Name != "sha256:old1" || details[1].Name != "sha256:old2" {
+		t.Errorf("details = %v, want the two removed ids", details)
+	}
+	if !slices.Equal(removedIDs, []string{"sha256:old1", "sha256:old2"}) {
+		t.Errorf("ImageRemove ids = %v, want each candidate once", removedIDs)
+	}
+	for _, opts := range removeOpts {
+		if !opts.PruneChildren {
+			t.Errorf("ImageRemove options = %+v, want PruneChildren", opts)
+		}
+	}
+}
+
+// TestPruneDockerImagesSkipsCandidateRetaggedBeforeRemoval pins the guard that
+// replaces the old daemon-side dangling filter: a candidate that gained a tag
+// between the list and the removal is kept, not deleted by id.
+func TestPruneDockerImagesSkipsCandidateRetaggedBeforeRemoval(t *testing.T) {
+	mock := &dockertest.MockDockerClient{
+		ImageListFn: func(context.Context, mobyclient.ImageListOptions) (mobyclient.ImageListResult, error) {
+			return mobyclient.ImageListResult{Items: []imagetypes.Summary{
+				managedDanglingImage("sha256:retagged", time.Now().Add(-48*time.Hour)),
+			}}, nil
+		},
+		ImageInspectFn: func(context.Context, string, ...mobyclient.ImageInspectOption) (mobyclient.ImageInspectResult, error) {
+			var inspect mobyclient.ImageInspectResult
+			inspect.RepoTags = []string{"example/project:latest"}
+			return inspect, nil
+		},
+		ImageRemoveFn: func(context.Context, string, mobyclient.ImageRemoveOptions) (mobyclient.ImageRemoveResult, error) {
+			t.Error("a retagged image must not be removed")
+			return mobyclient.ImageRemoveResult{}, nil
+		},
+	}
+	count, details, err := pruneDockerImages(context.Background(), mock, 24*time.Hour, false, &termiotest.Mock{})
+	if err != nil {
+		t.Fatalf("pruneDockerImages: %v", err)
+	}
+	if count != 0 || len(details) != 0 {
+		t.Errorf("count, details = %d, %v; want nothing removed", count, details)
+	}
+}
+
+// TestPruneDockerImagesSkipsCandidateThatVanished pins that a candidate whose
+// inspect fails (another process removed it) is skipped without an error and
+// without a warning.
+func TestPruneDockerImagesSkipsCandidateThatVanished(t *testing.T) {
+	ui := &termiotest.Mock{}
+	mock := &dockertest.MockDockerClient{
+		ImageListFn: func(context.Context, mobyclient.ImageListOptions) (mobyclient.ImageListResult, error) {
+			return mobyclient.ImageListResult{Items: []imagetypes.Summary{
+				managedDanglingImage("sha256:vanished", time.Now().Add(-48*time.Hour)),
+			}}, nil
+		},
+		ImageInspectFn: func(context.Context, string, ...mobyclient.ImageInspectOption) (mobyclient.ImageInspectResult, error) {
+			return mobyclient.ImageInspectResult{}, errors.New("no such image")
+		},
+		ImageRemoveFn: func(context.Context, string, mobyclient.ImageRemoveOptions) (mobyclient.ImageRemoveResult, error) {
+			t.Error("a vanished image must not be removed")
+			return mobyclient.ImageRemoveResult{}, nil
+		},
+	}
+	count, details, err := pruneDockerImages(context.Background(), mock, 24*time.Hour, false, ui)
+	if err != nil {
+		t.Fatalf("pruneDockerImages: %v", err)
+	}
+	if count != 0 || len(details) != 0 {
+		t.Errorf("count, details = %d, %v; want nothing removed", count, details)
+	}
+	if len(ui.WarnCalls) != 0 {
+		t.Errorf("warnings = %v, want none for a vanished candidate", ui.WarnCalls)
+	}
+}
+
+// TestPruneDockerImagesKeepsSweepingPastACandidateItKeeps pins that a candidate
+// the deletion-time guard keeps (here: retagged after the list, or vanished) does
+// not end the sweep: the eligible candidates listed after it are still removed
+// and reported.
+func TestPruneDockerImagesKeepsSweepingPastACandidateItKeeps(t *testing.T) {
+	old := time.Now().Add(-48 * time.Hour)
+	var removedIDs []string
+	mock := &dockertest.MockDockerClient{
+		ImageListFn: func(context.Context, mobyclient.ImageListOptions) (mobyclient.ImageListResult, error) {
+			return mobyclient.ImageListResult{Items: []imagetypes.Summary{
+				managedDanglingImage("sha256:retagged", old),
+				managedDanglingImage("sha256:vanished", old),
+				managedDanglingImage("sha256:eligible", old),
+			}}, nil
+		},
+		ImageInspectFn: func(_ context.Context, id string, _ ...mobyclient.ImageInspectOption) (mobyclient.ImageInspectResult, error) {
+			switch id {
+			case "sha256:retagged":
+				var inspect mobyclient.ImageInspectResult
+				inspect.RepoTags = []string{"example/project:latest"}
+				return inspect, nil
+			case "sha256:vanished":
+				return mobyclient.ImageInspectResult{}, errors.New("no such image")
+			}
+			return mobyclient.ImageInspectResult{}, nil
+		},
+		ImageRemoveFn: func(_ context.Context, id string, _ mobyclient.ImageRemoveOptions) (mobyclient.ImageRemoveResult, error) {
+			removedIDs = append(removedIDs, id)
+			return mobyclient.ImageRemoveResult{}, nil
+		},
+	}
+	count, details, err := pruneDockerImages(context.Background(), mock, 24*time.Hour, false, &termiotest.Mock{})
 	if err != nil {
 		t.Fatalf("pruneDockerImages: %v", err)
 	}
 	if count != 1 {
-		t.Errorf("count = %d, want 1 (only the daemon-deleted image)", count)
+		t.Errorf("count = %d, want 1 (only the eligible candidate)", count)
 	}
-	if len(details) != 1 || details[0].Name != "sha256:old" {
-		t.Errorf("details = %v, want only the aged candidate", details)
+	if len(details) != 1 || details[0].Name != "sha256:eligible" {
+		t.Errorf("details = %v, want only the eligible candidate", details)
 	}
-	if !listOpts.Filters["dangling"]["true"] {
-		t.Errorf("ImageList filters = %v, want dangling=true", listOpts.Filters)
+	if !slices.Equal(removedIDs, []string{"sha256:eligible"}) {
+		t.Errorf("ImageRemove ids = %v, want only the candidate after the kept ones", removedIDs)
 	}
-	if !pruneOpts.Filters["dangling"]["true"] ||
-		!pruneOpts.Filters["label"]["org.agents-sandbox.managed=true"] ||
-		!pruneOpts.Filters["until"][age.String()] {
-		t.Errorf("ImagePrune filters = %v, want dangling, label and until=%s", pruneOpts.Filters, age)
+}
+
+// TestPruneDockerImagesWarnsAndContinuesWhenARemovalFails pins the partial
+// sweep: a failing removal is warned about and skipped, while the other
+// candidates are still removed and reported.
+func TestPruneDockerImagesWarnsAndContinuesWhenARemovalFails(t *testing.T) {
+	old := time.Now().Add(-48 * time.Hour)
+	ui := &termiotest.Mock{}
+	mock := &dockertest.MockDockerClient{
+		ImageListFn: func(context.Context, mobyclient.ImageListOptions) (mobyclient.ImageListResult, error) {
+			return mobyclient.ImageListResult{Items: []imagetypes.Summary{
+				managedDanglingImage("sha256:fails", old),
+				managedDanglingImage("sha256:removed", old),
+			}}, nil
+		},
+		ImageRemoveFn: func(_ context.Context, id string, _ mobyclient.ImageRemoveOptions) (mobyclient.ImageRemoveResult, error) {
+			if id == "sha256:fails" {
+				return mobyclient.ImageRemoveResult{}, errBoom
+			}
+			return mobyclient.ImageRemoveResult{}, nil
+		},
+	}
+	count, details, err := pruneDockerImages(context.Background(), mock, 24*time.Hour, false, ui)
+	if err != nil {
+		t.Fatalf("pruneDockerImages: %v", err)
+	}
+	if count != 1 {
+		t.Errorf("count = %d, want 1", count)
+	}
+	if len(details) != 1 || details[0].Name != "sha256:removed" {
+		t.Errorf("details = %v, want only the removed image", details)
+	}
+	if !slices.ContainsFunc(ui.WarnCalls, func(warn string) bool {
+		return strings.Contains(warn, "sha256:fails") && strings.Contains(warn, errBoom.Error())
+	}) {
+		t.Errorf("warnings = %v, want one naming the failed removal", ui.WarnCalls)
 	}
 }
 
@@ -1280,13 +1431,6 @@ func TestPruneDockerImagesReportsDetails(t *testing.T) {
 			return mobyclient.ImageListResult{Items: []imagetypes.Summary{
 				managedDanglingImage("sha256:reported", created),
 			}}, nil
-		},
-		ImagePruneFn: func(context.Context, mobyclient.ImagePruneOptions) (mobyclient.ImagePruneResult, error) {
-			return mobyclient.ImagePruneResult{
-				Report: imagetypes.PruneReport{
-					ImagesDeleted: []imagetypes.DeleteResponse{{Deleted: "sha256:reported"}},
-				},
-			}, nil
 		},
 	}
 	count, details, err := pruneDockerImages(context.Background(), mock, 24*time.Hour, false, &termiotest.Mock{})
@@ -1314,113 +1458,68 @@ func TestPruneDockerImagesReportsDetails(t *testing.T) {
 	}
 }
 
-// TestPruneDockerImagesReportsOnlyDeletedCandidates pins that a candidate the
-// daemon kept (it gained a tag between list and prune) is absent from the count
-// and the details: the report agrees with what the daemon actually deleted.
-func TestPruneDockerImagesReportsOnlyDeletedCandidates(t *testing.T) {
-	old := time.Now().Add(-48 * time.Hour)
+// TestPruneDockerImagesHonorsAge pins that a fresh managed dangling image is not
+// a candidate: it is neither inspected nor removed.
+func TestPruneDockerImagesHonorsAge(t *testing.T) {
+	age := 24 * time.Hour
+	var listed mobyclient.ImageListOptions
+	var removedIDs []string
 	mock := &dockertest.MockDockerClient{
-		ImageListFn: func(context.Context, mobyclient.ImageListOptions) (mobyclient.ImageListResult, error) {
+		ImageListFn: func(_ context.Context, opts mobyclient.ImageListOptions) (mobyclient.ImageListResult, error) {
+			listed = opts
 			return mobyclient.ImageListResult{Items: []imagetypes.Summary{
-				managedDanglingImage("sha256:gone", old),
-				managedDanglingImage("sha256:kept", old),
+				managedDanglingImage("sha256:fresh", time.Now()),
+				managedDanglingImage("sha256:old", time.Now().Add(-48*time.Hour)),
 			}}, nil
 		},
-		ImagePruneFn: func(context.Context, mobyclient.ImagePruneOptions) (mobyclient.ImagePruneResult, error) {
-			return mobyclient.ImagePruneResult{
-				Report: imagetypes.PruneReport{
-					ImagesDeleted: []imagetypes.DeleteResponse{{Deleted: "sha256:gone"}},
-				},
-			}, nil
+		ImageRemoveFn: func(_ context.Context, id string, _ mobyclient.ImageRemoveOptions) (mobyclient.ImageRemoveResult, error) {
+			removedIDs = append(removedIDs, id)
+			return mobyclient.ImageRemoveResult{}, nil
 		},
 	}
-	count, details, err := pruneDockerImages(context.Background(), mock, 24*time.Hour, false, &termiotest.Mock{})
+	count, details, err := pruneDockerImages(context.Background(), mock, age, false, &termiotest.Mock{})
 	if err != nil {
 		t.Fatalf("pruneDockerImages: %v", err)
 	}
 	if count != 1 {
-		t.Errorf("count = %d, want 1 (only the daemon-deleted image)", count)
+		t.Errorf("count = %d, want 1 (only the aged candidate)", count)
 	}
-	if len(details) != 1 || details[0].Name != "sha256:gone" {
-		t.Errorf("details = %v, want only sha256:gone", details)
+	if len(details) != 1 || details[0].Name != "sha256:old" {
+		t.Errorf("details = %v, want only the aged candidate", details)
+	}
+	if !slices.Equal(removedIDs, []string{"sha256:old"}) {
+		t.Errorf("ImageRemove ids = %v, want only the aged candidate", removedIDs)
+	}
+	if !listed.Filters["dangling"]["true"] {
+		t.Errorf("ImageList filters = %v, want dangling=true", listed.Filters)
 	}
 }
 
-// TestPruneDockerImagesErrorReturnsNoDetails pins that a failed real prune
-// reports no candidate details: the images were not deleted, so naming them
-// would put phantom docker-image entries in the JSON report.
-func TestPruneDockerImagesErrorReturnsNoDetails(t *testing.T) {
+// TestPruneDockerImagesListErrorReturnsError pins that a failed candidate list
+// fails the phase with no count and no details.
+func TestPruneDockerImagesListErrorReturnsError(t *testing.T) {
 	mock := &dockertest.MockDockerClient{
 		ImageListFn: func(context.Context, mobyclient.ImageListOptions) (mobyclient.ImageListResult, error) {
-			return mobyclient.ImageListResult{Items: []imagetypes.Summary{
-				managedDanglingImage("sha256:ghost", time.Now().Add(-48*time.Hour)),
-			}}, nil
-		},
-		ImagePruneFn: func(context.Context, mobyclient.ImagePruneOptions) (mobyclient.ImagePruneResult, error) {
-			return mobyclient.ImagePruneResult{}, errBoom
+			return mobyclient.ImageListResult{}, errBoom
 		},
 	}
 	count, details, err := pruneDockerImages(context.Background(), mock, 24*time.Hour, false, &termiotest.Mock{})
 	if !errors.Is(err, errBoom) {
-		t.Fatalf("expected the prune error, got %v", err)
+		t.Fatalf("expected the list error, got %v", err)
 	}
-	if count != 0 {
-		t.Errorf("count = %d, want 0 on error", count)
-	}
-	if len(details) != 0 {
-		t.Errorf("details = %v, want none on a failed prune", details)
+	if count != 0 || len(details) != 0 {
+		t.Errorf("count, details = %d, %v; want zero on a failed list", count, details)
 	}
 }
 
-// TestPruneDockerImagesSkipsForeignAndTagged pins the ownership boundary: a
-// tagged image and an unmanaged dangling image are never candidates, only a
-// managed, untagged image is.
-func TestPruneDockerImagesSkipsForeignAndTagged(t *testing.T) {
-	old := time.Now().Add(-48 * time.Hour)
-	mock := &dockertest.MockDockerClient{
-		ImageListFn: func(context.Context, mobyclient.ImageListOptions) (mobyclient.ImageListResult, error) {
-			return mobyclient.ImageListResult{Items: []imagetypes.Summary{
-				managedDanglingImage("sha256:ours", old),
-				{
-					ID:       "sha256:tagged",
-					Created:  old.Unix(),
-					Labels:   map[string]string{"org.agents-sandbox.managed": "true"},
-					RepoTags: []string{"example/project:latest"},
-				},
-				{ID: "sha256:foreign", Created: old.Unix()},
-			}}, nil
-		},
-	}
-	count, details, err := pruneDockerImages(context.Background(), mock, 24*time.Hour, true, &termiotest.Mock{})
-	if err != nil {
-		t.Fatalf("pruneDockerImages: %v", err)
-	}
-	if count != 1 {
-		t.Errorf("count = %d, want 1", count)
-	}
-	if len(details) != 1 || details[0].Name != "sha256:ours" {
-		t.Errorf("details = %v, want only the managed dangling image", details)
-	}
-}
-
-// deletedImagesDockerMock returns a docker mock whose ImagePrune reports n
-// deleted images.
 func deletedImagesDockerMock(n int) *dockertest.MockDockerClient {
 	items := make([]imagetypes.Summary, n)
-	deleted := make([]imagetypes.DeleteResponse, n)
 	for i := range n {
-		id := fmt.Sprintf("sha256:deleted%d", i)
-		items[i] = managedDanglingImage(id, time.Now().Add(-48*time.Hour))
-		deleted[i] = imagetypes.DeleteResponse{Deleted: id}
+		items[i] = managedDanglingImage(fmt.Sprintf("sha256:deleted%d", i), time.Now().Add(-48*time.Hour))
 	}
 	return &dockertest.MockDockerClient{
 		ImageListFn: func(context.Context, mobyclient.ImageListOptions) (mobyclient.ImageListResult, error) {
 			return mobyclient.ImageListResult{Items: items}, nil
-		},
-		ImagePruneFn: func(context.Context, mobyclient.ImagePruneOptions) (mobyclient.ImagePruneResult, error) {
-			return mobyclient.ImagePruneResult{
-				Report: imagetypes.PruneReport{ImagesDeleted: deleted},
-			}, nil
 		},
 	}
 }

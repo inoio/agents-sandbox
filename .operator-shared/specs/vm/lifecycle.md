@@ -1,6 +1,6 @@
 ---
-description: Canonical model of the `run`/`shell` lifecycle: the ordered stage ids the code constants (`internal/sandbox/lifecycle`) and the trace tests share, what each stage reads, writes and guarantees, the single authority for every cross-stage value, the liveness principle and its per-artifact rules, the mode model, and the invariants a stage change must not break.
-read_if: Making any change to a run/shell/session lifecycle stage or a cross-stage value — `cmd.runFunc`/`buildShellCmd`, `pruning.AutoPrune`/`keepImage`/`PruneVolumes`, `prepare.PrepareSandbox` and its steps, `session.Run`/`session.Shell`, the `--dry-run`/`--dry-run-vm`/`--serve-only` modes — or diagnosing two subsystems that disagree about what is live or current (a run that reclaims, rebuilds or reverts something it is about to use).
+description: 'Canonical model of the `run`/`shell` lifecycle: the ordered stage ids the code constants (`internal/sandbox/lifecycle`) and the trace tests share, what each stage reads, writes and guarantees, the single authority for every cross-stage value, the liveness principle and its per-artifact rules, the mode model, and the invariants a stage change must not break.'
+read_if: 'Making any change to a run/shell/session lifecycle stage or a cross-stage value — `cmd.runFunc`/`buildShellCmd`, `pruning.AutoPrune`/`keepImage`/`PruneVolumes`, `prepare.PrepareSandbox` and its steps, `session.Run`/`session.Shell`, the `--dry-run`/`--dry-run-vm`/`--serve-only` modes — or diagnosing two subsystems that disagree about what is live or current (a run that reclaims, rebuilds or reverts something it is about to use).'
 ---
 
 # Run lifecycle
@@ -107,7 +107,7 @@ made or there is nothing left to decide.
 **`resolve-identity`.** Looks up the agent, resolves the workspace identity (`git.ResolveIdentity`: bind root, repo
 slug, checkout slug) and adopts a legacy origin-keyed identity (`AdoptLegacyIdentity`) before any artifact is touched,
 so every later stage keys on the effective checkout slug. Under `--dry-run-vm` the adoption is read-only and the run
-keeps resolving against the legacy location. See `specs/identity/checkout-identity.md`, `specs/worktrees/worktree-layout.md`.
+keeps resolving against the legacy location. See `specs/identity/checkout-identity-migration.md`, `specs/worktrees/worktree-layout.md`.
 
 **`resolve-version`.** Decides the agent release to bake: an explicit pin, else the release the existing image's label
 reports, else the `agent_version` cache, then the upgrade prompt, which may raise it. A user-provided agent is the one
@@ -135,7 +135,8 @@ independent of whether the profile can report its version in the VM. Guarantees 
 the VM will mount. Under `--dry-run-vm` a project without a home creates no volume and writes no state: it carries the
 would-be name and an in-memory, fingerprint-seeded state, so the first run with a VM creates and prefills the volume
 (#429). A concurrent first run that loses the state commit adopts the winner's volume and removes its own (#431). See
-`specs/volumes/home-volume-recovery.md`, `specs/state/state-model.md`, `specs/volumes/runtime-home-decoupling.md`.
+`specs/volumes/home-volume-recovery.md`, `specs/state/state-model.md`, `specs/volumes/runtime-home-decoupling.md`,
+`specs/volumes/legacy-runtime-migration.md`.
 
 **`plan-reconfig`.** Reads the live VM once (`readLiveProjectVM`: lookup, persisted config, agent config files),
 compares the desired fingerprints and image with the persisted ones and those facts to decide recreate vs daemon restart
@@ -245,6 +246,8 @@ parameter, so outside `--dry-run` it runs only when `RetainKeys` is empty: an ex
 identity `currentRunImageKeys` could not resolve (that run fails later with the real error). A `run` with retained keys
 defers it.
 
+Docker images are reclaimed one by one: each enumerated dangling candidate is re-inspected, kept when it vanished or gained a tag since the list, and otherwise removed by its image id. The launcher never calls a daemon-wide image prune. That prune deletes the containerd leases that protect another process's in-flight image export, so a concurrent `run` fails with `cannot export Docker image: … lease "…": not found` (moby/moby#53321). A failed removal is warned and skipped; the report names only the images actually removed.
+
 The current invocation's own stale VM is reclaimed on purpose: project VMs are ephemeral and recreated by `ensure-vm`,
 while what the run actually reuses — its runner image (retained by key) and its home volume (retained by its state
 reference) — survives. `TestBuildThenRunKeepsTheBuiltImage` (`cmd`) pins it end to end: a `run` after a `build`, with the project's only VM
@@ -298,6 +301,6 @@ A change to any stage must keep all of these. Each names the spec that owns the 
   across msb I/O (`specs/state/state-model.md`).
 - Reconfig and every other state rewrite carry the fingerprints forward; only VM creation writes them
   (`specs/vm/reconfig-decision.md`).
-- Identity adoption happens before any artifact is created under the new slug (`specs/identity/checkout-identity.md`).
+- Identity adoption happens before any artifact is created under the new slug (`specs/identity/checkout-identity-migration.md`).
 - A lost state recovers the live VM's home volume before minting a new one (`specs/volumes/home-volume-recovery.md`).
 - `--dry-run` performs no mutation and no network request (`specs/architecture/dry-run-preview.md`).

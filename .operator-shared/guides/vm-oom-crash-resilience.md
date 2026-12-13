@@ -1,6 +1,6 @@
 ---
-description: How the microsandbox VM enforces memory/disk/CPU limits (virtio-mem, no swap, guest global OOM killer), how a guest OOM kill or crash surfaces to the launcher (exit code -1, no OOM flag, kernel.log), how host-terminal corruption arises and is recovered, how a sandbox can report no live metrics slot, and the ranked detect-and-propose mitigation path for the launcher.
-read_if: Working on VM OOM/crash handling, a memory/disk/CPU limit-hit detector or "raise the limit" proposal, terminal corruption after an in-VM kill, a `Metrics` read that never succeeds (`no verified live metrics slot`) or how to diagnose it on a host, or the daemon/dockerd re-ensure and supervision behaviour.
+description: 'How the microsandbox VM enforces memory/disk/CPU limits (virtio-mem, no swap, guest global OOM killer), how a guest OOM kill or crash surfaces to the launcher (exit code -1, no OOM flag, kernel.log), how host-terminal corruption arises and is recovered, how a sandbox can report no live metrics slot, and the ranked detect-and-propose mitigation path for the launcher.'
+read_if: 'Working on VM OOM/crash handling, a memory/disk/CPU limit-hit detector or "raise the limit" proposal, terminal corruption after an in-VM kill, a `Metrics` read that never succeeds (`no verified live metrics slot`) or how to diagnose it on a host, or the daemon/dockerd re-ensure and supervision behaviour.'
 ---
 
 # VM OOM and crash resilience

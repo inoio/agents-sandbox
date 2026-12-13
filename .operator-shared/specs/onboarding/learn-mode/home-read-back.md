@@ -1,6 +1,6 @@
 ---
-description: The learn-mode passive read-back - the facts the analyser reads from a sandbox home with no channel (which agent config files changed and which entries are credentials, which static secrets exist - a dotenv key, an inline provider key, or a declared config's top-level env-table key - and which login credentials exist, recorded but never copied); the per-harness layout truth (some credentials are inline in an agent database or config file, some login stores are directories); the env-var name that scopes a static secret; and the baseline manifest that makes change detection possible.
-read_if: Working on the learn-mode passive read-back or the after-run analyser's fact source - reading a home volume, an agent's config or credential layout (including a SQLite credential row, an inline config key, or a top-level env table and its envKey binding), a glob-declared directory login store, the baseline manifest and its hashing, classifying a credential as static or login, or the env-var name a static secret is scoped by.
+description: 'The learn-mode passive read-back - the facts the analyser reads from a sandbox home with no channel (which agent config files changed and which entries are credentials, which static secrets exist - a dotenv key, an inline provider key, or a declared config''s top-level env-table key - and which login credentials exist, recorded but never copied); the per-harness layout truth (some credentials are inline in an agent database or config file, some login stores are directories); the env-var name that scopes a static secret; and the baseline manifest that makes change detection possible.'
+read_if: 'Working on the learn-mode passive read-back or the after-run analyser''s fact source - reading a home volume, an agent''s config or credential layout (including a SQLite credential row, an inline config key, or a top-level env table and its envKey binding), a glob-declared directory login store, the baseline manifest and its hashing, classifying a credential as static or login, or the env-var name a static secret is scoped by.'
 ---
 
 # Learn mode — home read-back
@@ -110,7 +110,11 @@ volume. Their credential and destination shapes differ:
   JSONL transcripts under `~/.claude/projects/`, `history.jsonl`, and session key files under `~/.claude/sessions/`.
   Accepting its env-key prompt writes a fingerprint of the key into `customApiKeyResponses.approved`, not the key.
 - **pi** writes `settings.json`, `models-store.json`, an `auth.json` that stays `{}` on the env-secret route, and
-  session JSONL under `~/.pi/agent/sessions/`; neither the session nor any log names a host.
+  session JSONL under `~/.pi/agent/sessions/`; neither the session nor any log names a host. A `/login` fills
+  `auth.json` with one top-level entry per provider and no side file (pi 1.10.0, observed 2026-12-12): an OAuth login
+  as `{"anthropic":{"type":"oauth","refresh":…,"access":…,"expires":…}}`, read as one login named after the provider,
+  and a pasted API key as `{"openrouter":{"type":"api_key","key":…}}`, which the read-back does not report (see
+  Open validation).
 - **hermes** writes `config.yaml`, an `auth.json` credential pool (`secret_fingerprint`, `base_url`, no raw key on
   the env-secret route), `kanban.db`, `cron/`, and `logs/` whose `agent.log`/`errors.log` name the destination and
   the failure.
@@ -213,9 +217,13 @@ Repeat an observation with [learn-mode verification](../../../guides/learn-mode-
 a home volume, the dump, the classification probe, and the leak check.
 
 - **Per-harness read-back** — checked against a real session for the seven harnesses above (opencode2 on
-  2026-11-15; the other six on 2026-12-09, on the env-secret route), with one gap: a populated pi `auth.json` (saved
-  API keys and OAuth credentials) was never observed — only `{}` on that route. None of them keeps config outside the
-  home volume. A harness outside that set is still unverified: if one keeps its config outside the home volume (a
+  2026-11-15; the other six on 2026-12-09, on the env-secret route); none of the seven keeps config outside the home
+  volume. A populated pi `auth.json` was checked on 2026-12-12: an OAuth entry reads as a login with its provider and
+  no value, no token or key reached the findings, report, per-slug scope, state directory, capture, or replay output,
+  and the store needs no path outside the home volume and no exclusion beyond the login-store rule. One sub-case is
+  unsupported: an API key pi saves through `/login` (`{"<provider>":{"type":"api_key","key":…}}`) yields no login,
+  static credential, or exposed key, so the plain-text key stays in the home volume and learn mode never offers to
+  move it; scoping it needs a learned or declared host source, since `auth.json` names no endpoint (#1164). A harness outside that set is still unverified: if one keeps its config outside the home volume (a
   socket, a keychain, a read-only image path), the copy-back source for it becomes the observation channel or a
   startup-hook export. The inline-key and glob-login-store classification is harness-agnostic; the kimi profile
   declares `.kimi-code/config.toml` and `.kimi-code/credentials/*.json`, so its shapes are exercised against the real

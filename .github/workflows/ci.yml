@@ -361,7 +361,7 @@ jobs:
       - run: make deadcode
         if: ${{ github.event_name == 'merge_group' || needs.changes.outputs.exec != 'false' }}
 
-  # The hermetic envelope (specs/testing/test-isolation.md): the default suite in
+  # The hermetic envelope (specs/testing/hermetic-envelope.md): the default suite in
   # a module copy with a scrubbed environment and the host-figure sentinel pass,
   # run inside a loopback-only network namespace. Required on a PR (it is in the
   # `protect main` ruleset) and on a release tag via `release.needs`, so a red

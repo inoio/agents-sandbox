@@ -37,9 +37,10 @@ import (
 //
 //	CGO_ENABLED=1 go test -tags msb ./internal/sandbox/image/ -run TestImageCacheCrossingRepro -v
 //
-// runtime.EnsureIsolatedRuntime installs the SDK-pinned runtime into an isolated
-// microsandbox home (see TestMain), so the developer's real msb state is
-// untouched. Set AGENTS_SANDBOX_MSB_TEST_HOME to reuse and keep that home.
+// runtime.EnsureIsolatedRuntime converges an isolated microsandbox home on the
+// SDK-pinned runtime, replacing a pair from another version (see TestMain), so
+// the developer's real msb state is untouched. Set AGENTS_SANDBOX_MSB_TEST_HOME
+// to reuse and keep that home.
 const (
 	// reproRunnerSlug is a launcher-shaped runner-image slug: it ends in the
 	// 14-character base36 hash naming.IsRunnerImageRef requires.

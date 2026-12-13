@@ -48,7 +48,7 @@ Finalizing a feature, issue, or other implementation work defaults to pushing a 
 how to finalize only when the work is exploratory, or when the finalization would be destructive or is not PR-shaped.
 
 Landing a PR — reviewer rounds, stacked PRs, the merge queue: use `.agents/skills/handle-pr-feedback`; the
-mechanics are in `.operator-shared/guides/github-pr-workflow.md` and the reviewer rounds in
+mechanics are in `.operator-shared/guides/github-workflow.md` and the reviewer rounds in
 `.operator-shared/guides/ai-code-review.md`.
 
 ## Development environment
@@ -96,7 +96,7 @@ Common development commands (run from the Go module root):
   (skips launching the agent)
 - `make test`/`go test ./...` — run all tests. `make test` passes `-tags microsandbox_ffi_path`, which keeps the
   SDK's ~36 MB native library out of every test binary; a bare `go test ./...` links it and is slower. See
-  `.operator-shared/guides/test-runtime-cost.md`.
+  `.operator-shared/guides/test-and-check-performance.md`.
 - `make test-scrubbed`/`make test-hermetic` — run the default suite in the hermetic envelope (a temp copy outside any
   git checkout, a scrubbed environment, and the host-figure sentinel pass); `test-hermetic` (Linux) adds a
   loopback-only network namespace and runs as uid 0. The CI job running it is advisory on PRs and required on a
@@ -108,7 +108,7 @@ Common development commands (run from the Go module root):
   They need KVM, a docker daemon, and network (a KVM host, or this VM with `nested-virt`). Put the
   `AGENTS_SANDBOX_MSB_*` tuning in the bare root's `.agents-sandbox/env` before creating a dev VM: the launcher bakes it
   in at creation, so an existing VM keeps the old values until recreated. The suite matrix, cache, run lock, and tuning
-  are in `.operator-shared/specs/testing/harness-smoke-tests.md`.
+  are in `.operator-shared/specs/testing/msb/harness-smoke-tests.md`.
 - `make lint`/`golangci-lint run` — run the linter over the `integration`, `msb`, and `microsandbox_ffi_path`
   build-tagged files too. ALWAYS use! DON'T use `go vet`!
 - `make shellcheck` — lint every tracked shell script (`git ls-files '*.sh'`) with shellcheck
@@ -138,7 +138,10 @@ Use the linter as a guide for code style: Run it after every major edit, for sma
 - User-facing docs follow [`STYLEGUIDE.md`](STYLEGUIDE.md).
 - Design docs and plans live in `.operator-shared/` (`specs/`, `plans/`), which is published with the repo.
   `docs/superpowers/` is gitignored scratch — a doc written there cannot be PR'd — so override the
-  `brainstorming`/`writing-plans` default path and write to `.operator-shared/`.
+  `brainstorming`/`writing-plans` default path and write to `.operator-shared/`. An issue design goes to
+  `.operator-shared/plans/YYYY-MM-DD-<topic>.md` with a catalog entry; its durable clauses fold into the owning
+  `specs/<subsystem>/` file when the work lands, and the plan is deleted then
+  (`guides/operator-brain-maintenance.md`).
 - When changing or adding behavior, keep `README.md` and `docs` directory (except `docs/superpowers`) in sync and
   current, and add a `changelog.d/<PR-number>.<type>.md` fragment (see `CONTRIBUTING.md`).
 - Linking style: root-level docs (README.md, SECURITY.md, ...) link into `docs/` with rendered HTML links

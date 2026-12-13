@@ -1,6 +1,6 @@
 ---
-description: Contract for recurring run-path dialogs (#845) - each gets a launcher config key whose values are its answers plus `ask`, a shipped default that never loses data, one info line when a configured answer applies, and a "remember this answer" offer under `ask` that writes the owning config layer.
-read_if: Adding or changing a recurring interactive dialog (a `termio.Prompter.Select` on the run path), its config key, or its non-interactive fallback; or touching `home-volume.on-image-change`, `volume.ResolveHomeAction`, or `rememberHomeVolumeAnswer`.
+description: 'Contract for recurring run-path dialogs (#845) - each gets a launcher config key whose values are its answers plus `ask`, a shipped default that never loses data, one info line when a configured answer applies, and a "remember this answer" offer under `ask` that writes the owning config layer.'
+read_if: 'Adding or changing a recurring interactive dialog (a `termio.Prompter.Select` on the run path), its config key, or its non-interactive fallback; or touching `home-volume.on-image-change`, `volume.ResolveHomeAction`, or `rememberHomeVolumeAnswer`.'
 ---
 
 # Configurable dialog answers

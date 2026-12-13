@@ -1,6 +1,6 @@
 ---
-description: Contract for scoping a secret's placeholder substitution to named request-header fields via env.secret.yaml header_fields (#150): the lowercase/dedupe/sort normalization shared by the built entry and the fingerprint, the all-headers default for an absent or empty list, and the HeaderFields fold in SecretsContentHash.
-read_if: Changing per-secret header substitution, envsecret.SecretSpec/BuildSecretsFromSpecs, docs/configuration/secrets.md's header_fields, or state.SecretsContentHash's field set.
+description: 'Contract for scoping a secret''s placeholder substitution to named request-header fields via env.secret.yaml header_fields (#150): the lowercase/dedupe/sort normalization shared by the built entry and the fingerprint, the all-headers default for an absent or empty list, and the HeaderFields fold in SecretsContentHash.'
+read_if: 'Changing per-secret header substitution, envsecret.SecretSpec/BuildSecretsFromSpecs, docs/configuration/secrets.md''s header_fields, or state.SecretsContentHash''s field set.'
 ---
 
 # Secret header scoping

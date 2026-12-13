@@ -61,6 +61,13 @@ func TestOhMyPiSeedsAHomeConfigWithoutSetupWizard(t *testing.T) {
 		t.Errorf("oh-my-pi ReadyMarker = %q, want %q; without it the subtest waits out the settle",
 			spec.ReadyMarker, ohMyPiReadyMarker)
 	}
+	if spec.ReadyTimeoutOverride != heavyweightReadyTimeout {
+		t.Errorf(
+			"oh-my-pi ReadyTimeoutOverride = %s, want %s; its Bun startup outlives the shared normal-buffer budget",
+			spec.ReadyTimeoutOverride,
+			heavyweightReadyTimeout,
+		)
+	}
 	if spec.Network != "" {
 		t.Errorf("oh-my-pi Network = %q, want the default `none`", spec.Network)
 	}
@@ -143,8 +150,9 @@ func TestReadyTimeoutPrefersThePerHarnessOverride(t *testing.T) {
 }
 
 // TestHeavyweightReadyTimeoutIsTheDocumentedCeiling pins the readiness ceiling
-// hermes' slower startup is given: it is a wall-clock budget, so its value is
-// the contract (a smaller one would fail a slow cold start).
+// a heavier normal-buffer harness (hermes, oh-my-pi) is given: it is a
+// wall-clock budget, so its value is the contract (a smaller one would fail a
+// slow cold start).
 func TestHeavyweightReadyTimeoutIsTheDocumentedCeiling(t *testing.T) {
 	if heavyweightReadyTimeout != 120*time.Second {
 		t.Errorf("heavyweightReadyTimeout = %s, want 120s", heavyweightReadyTimeout)

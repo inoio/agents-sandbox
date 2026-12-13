@@ -1,6 +1,6 @@
 ---
-description: Contract for the coverage bar on added and changed lines — every added line must be executed by a test (including error, transport, and status branches), a branch unreachable by construction must be removed rather than left uncovered, and a red `codecov/patch`/`codecov/project` check is a real finding to classify Important, not Minor. Records that the numeric thresholds live in the repo's `.codecov.yml`, that codecov is not a required status check on `main`, and that its per-line report is anchored to the head merged with the base branch (so a branch behind `main` shows a spurious patch miss).
-read_if: Adding or changing production code and deciding what to test, reviewing a diff for coverage gaps, or triaging a failing `codecov/patch` or `codecov/project` check on a PR.
+description: 'Contract for the coverage bar on added and changed lines — every added line must be executed by a test (including error, transport, and status branches), a branch unreachable by construction must be removed rather than left uncovered, and a red `codecov/patch`/`codecov/project` check is a real finding to classify Important, not Minor. Records that the numeric thresholds live in the repo''s `.codecov.yml`, that codecov is not a required status check on `main`, and that its per-line report is anchored to the head merged with the base branch (so a branch behind `main` shows a spurious patch miss).'
+read_if: 'Adding or changing production code and deciding what to test, reviewing a diff for coverage gaps, or triaging a failing `codecov/patch` or `codecov/project` check on a PR.'
 ---
 
 # Test coverage

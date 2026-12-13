@@ -1,6 +1,6 @@
 ---
-description: Contract for the on-demand, per-package mutation-testing practice (issue #253) — a version-pinned `make mutation` target over gomutants, scoped by default to mutants on lines changed since the last release tag, never a required CI or `make check` gate (an advisory `mutation` workflow runs the sweep on every PR as a signal only); the kill/delete/record triage rule, the reduction-not-elimination stance, and the release-skill/CONTRIBUTING homes for the recurring practice.
-read_if: Changing the `make mutation` target, the `GOMUTANTS_VERSION` pin, the triage convention for surviving mutants, the advisory `mutation` CI workflow, or the release-skill verify step; or evaluating a Go mutation-testing tool.
+description: 'Contract for the on-demand, per-package mutation-testing practice (issue #253) — a version-pinned `make mutation` target over gomutants, scoped by default to mutants on lines changed since the last release tag, never a required CI or `make check` gate (an advisory `mutation` workflow runs the sweep on every PR as a signal only); the kill/delete/record triage rule, the reduction-not-elimination stance, and the release-skill/CONTRIBUTING homes for the recurring practice.'
+read_if: 'Changing the `make mutation` target, the `GOMUTANTS_VERSION` pin, the triage convention for surviving mutants, the advisory `mutation` CI workflow, or the release-skill verify step; or evaluating a Go mutation-testing tool.'
 ---
 
 # Mutation testing
@@ -54,8 +54,7 @@ escapes. A release-time sweep over the previous tag is optional — a cross-PR v
 ## Tool and invocation
 
 `gomutants` (`github.com/gomutants/gomutants`), pinned at the version in the `Makefile`. Chosen over `gremlins` (mature
-but needs `/cmd/gremlins` in the `go run` path, copies the whole module per run, no overlay, no `-race`) and the rest;
-see `guides/mutation-testing.md` for the full survey and evidence.
+but needs `/cmd/gremlins` in the `go run` path, copies the whole module per run, no overlay, no `-race`) and the rest.
 
 `make mutation` wraps `CGO_ENABLED=1 scripts/with-run-lock.sh go run github.com/gomutants/gomutants@$(GOMUTANTS_VERSION)`.
 The shared per-checkout run lock (see [run-lock](../testing/run-lock.md)) keeps a sweep from overlapping an msb suite

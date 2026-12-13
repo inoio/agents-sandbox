@@ -1,6 +1,6 @@
 ---
-description: How this repo's AI PR reviewers are set up - the hosted Greptile reviewer on PRs and CodeRabbit (repo config), the maintainer-run correctness-review skill, the plan constraints on CodeRabbit's risk settings, and the reviewer-round and enqueue-preflight mechanics that follow from them.
-read_if: Working on this repo's AI code-review setup or CodeRabbit configuration (merge/security risk instructions, path instructions, auto-approvals, tools); adding or replacing a reviewer bot; running a reviewer round and landing the result; or diagnosing CodeRabbit behaviour such as a withheld approval or `scripts/enqueue-pr.sh` refusing a PR on its review decision; or reading `scripts/pr-review-state.sh`'s check split as if it were the ruleset's required set.
+description: 'How this repo''s AI PR reviewers are set up - the hosted Greptile reviewer on PRs and CodeRabbit (repo config), the maintainer-run correctness-review skill, the plan constraints on CodeRabbit''s risk settings, and the reviewer-round and enqueue-preflight mechanics that follow from them.'
+read_if: 'Working on this repo''s AI code-review setup or CodeRabbit configuration (merge/security risk instructions, path instructions, auto-approvals, tools); adding or replacing a reviewer bot; running a reviewer round and landing the result; or diagnosing CodeRabbit behaviour such as a withheld approval or `scripts/enqueue-pr.sh` refusing a PR on its review decision; or reading `scripts/pr-review-state.sh`''s check split as if it were the ruleset''s required set.'
 ---
 
 # AI code review
@@ -47,7 +47,7 @@ approval: a standing `CHANGES_REQUESTED` is cleared only by an explicit approvin
 from someone authorized to dismiss it, not by a newer `COMMENTED` review. Reply on each addressed thread
 with the commit or test that closes it, resolve the threads, and request the review again;
 `mergeStateStatus: CLEAN` with no `CHANGES_REQUESTED` is enqueueable. `scripts/enqueue-pr.sh` refuses an
-observed `CHANGES_REQUESTED`; its preflight and limits are in `.operator-shared/guides/github-pr-workflow.md`.
+observed `CHANGES_REQUESTED`; its preflight and limits are in `.operator-shared/guides/github-workflow.md`.
 
 `scripts/pr-review-state.sh` snapshots the same state to a file for a briefing. Its `checks` split is the
 repo's KNOWN gate list used to label rows, not the ruleset's authoritative required set — the snapshot

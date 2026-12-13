@@ -5,8 +5,9 @@ import "strings"
 
 // reuseRuntimeHomeEnv, when set, points the msb-tagged tests at an existing
 // microsandbox home they keep between runs instead of a fresh temp home. A kept
-// home skips reinstalling the SDK-pinned runtime and reloading cached images.
-// Local iteration only: unset (the default) creates and removes a fresh home.
+// home skips the image transfer, and its runtime is replaced only when it does
+// not match the SDK pin. Local iteration only: unset (the default) creates and
+// removes a fresh home.
 const reuseRuntimeHomeEnv = "AGENTS_SANDBOX_MSB_TEST_HOME"
 
 // WithoutReuseHome returns env with the reuse-home variable removed, so a child

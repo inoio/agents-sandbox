@@ -100,9 +100,6 @@ func newErrorDockerClient(mockErrs mockErrors) *MockDockerClient {
 		ImagePullFn: func(_ context.Context, _ string, _ client.ImagePullOptions) (client.ImagePullResponse, error) {
 			return nil, defaultErr
 		},
-		ImagePruneFn: func(_ context.Context, _ client.ImagePruneOptions) (client.ImagePruneResult, error) {
-			return client.ImagePruneResult{}, defaultErr
-		},
 		PingFn: func(ctx context.Context, opts client.PingOptions) (client.PingResult, error) {
 			return client.PingResult{}, errors.New("cannot connect to Docker daemon")
 		},
@@ -118,8 +115,8 @@ type MockDockerClient struct {
 	ImageInspectFn func(ctx context.Context, ref string, inspectOpts ...client.ImageInspectOption) (client.ImageInspectResult, error)
 	ImageListFn    func(ctx context.Context, opts client.ImageListOptions) (client.ImageListResult, error)
 	ImageSaveFn    func(ctx context.Context, refs []string, saveOpts ...client.ImageSaveOption) (client.ImageSaveResult, error)
+	ImageRemoveFn  func(ctx context.Context, ref string, opts client.ImageRemoveOptions) (client.ImageRemoveResult, error)
 	ImagePullFn    func(ctx context.Context, ref string, opts client.ImagePullOptions) (client.ImagePullResponse, error)
-	ImagePruneFn   func(ctx context.Context, opts client.ImagePruneOptions) (client.ImagePruneResult, error)
 	PingFn         func(ctx context.Context, opts client.PingOptions) (client.PingResult, error)
 }
 
@@ -183,6 +180,17 @@ func (m *MockDockerClient) ImageSave(
 	return io.NopCloser(nil), nil
 }
 
+func (m *MockDockerClient) ImageRemove(
+	ctx context.Context,
+	ref string,
+	opts client.ImageRemoveOptions,
+) (client.ImageRemoveResult, error) {
+	if m.ImageRemoveFn != nil {
+		return m.ImageRemoveFn(ctx, ref, opts)
+	}
+	return client.ImageRemoveResult{}, nil
+}
+
 func (m *MockDockerClient) ImagePull(
 	ctx context.Context,
 	ref string,
@@ -192,16 +200,6 @@ func (m *MockDockerClient) ImagePull(
 		return m.ImagePullFn(ctx, ref, opts)
 	}
 	return PullResponse{Body: strings.NewReader("")}, nil
-}
-
-func (m *MockDockerClient) ImagePrune(
-	ctx context.Context,
-	opts client.ImagePruneOptions,
-) (client.ImagePruneResult, error) {
-	if m.ImagePruneFn != nil {
-		return m.ImagePruneFn(ctx, opts)
-	}
-	return client.ImagePruneResult{}, nil
 }
 
 func (m *MockDockerClient) Ping(
@@ -271,6 +269,15 @@ func (f *failFastDockerClient) ImageSave(
 	return nil, nil
 }
 
+func (f *failFastDockerClient) ImageRemove(
+	_ context.Context,
+	_ string,
+	_ client.ImageRemoveOptions,
+) (client.ImageRemoveResult, error) {
+	f.mustMock()
+	return client.ImageRemoveResult{}, nil
+}
+
 func (f *failFastDockerClient) ImagePull(
 	_ context.Context,
 	_ string,
@@ -278,14 +285,6 @@ func (f *failFastDockerClient) ImagePull(
 ) (client.ImagePullResponse, error) {
 	f.mustMock()
 	return nil, nil
-}
-
-func (f *failFastDockerClient) ImagePrune(
-	_ context.Context,
-	_ client.ImagePruneOptions,
-) (client.ImagePruneResult, error) {
-	f.mustMock()
-	return client.ImagePruneResult{}, nil
 }
 
 func (f *failFastDockerClient) Ping(_ context.Context, _ client.PingOptions) (client.PingResult, error) {

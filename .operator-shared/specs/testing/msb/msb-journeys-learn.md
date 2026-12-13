@@ -1,0 +1,107 @@
+---
+description: 'Learn-mode journey suite v1: UC1, UC4 and the `config learn` replay, the exposed-login-key and env-route journeys, assertion granularity, and the attribution journey.'
+read_if: 'Working on a learn-mode journey (UC1, UC4, the `config learn` replay, `learn-exposed-login-key`, `learn-login-key-env-route`, the attribution journey), or a secret/write-back assertion in the automated tier.'
+---
+
+# Harness journeys (msb) — learn mode
+
+## Journey suite v1 (learn mode)
+
+- **UC1** — fresh install, no host config: the menu offers "Learn by using it"; drive the stub
+  provider, exit, assert the exit prompt ("Review and save / Save all / Not now"), accept, and assert
+  the static credential lands scoped in `env.secret.yaml` under the per-slug user scope. It asserts no
+  managed config: the provisioned provider file precedes `CaptureBaseline`, so the read-back reports
+  nothing changed (see below).
+- **UC4** — host config present: assert the menu offers "Learn from my host setup" and that
+  `firstrun.SeedFromHost` pre-populates the per-slug scope (static secrets placeholdered, login stores
+  dropped) before the session.
+- **`config learn`** — replay a finished session (owning process gone) through the review path.
+  **Call:** seed the `state.LearnSession` record and a real home volume (what the CLI tests already
+  do) rather than abnormally killing a launcher mid-turn. Avoids an abnormal-kill path and a leaked
+  VM the suite's clean-quit model would not cover; the journey exercises the analysis, which is the
+  unit `config learn` owns. The CLI test's seams (`seedLearnState`, `stubLearnHomeVolume`) are
+  unavailable to a blackbox suite that drives the real binary, and there is no `volume create` — the
+  volume commands only replace an existing home volume — so the journey obtains the real volume from
+  a **preliminary `run --learn`** that reaches the TUI, quits, and answers the exit prompt with
+  "Not now": it creates the VM and home volume, provisions the stub provider into the home (where it
+  persists for the replay's read-back), writes nothing, and clears its own session record. The
+  journey then seeds the record and a scrubbed observation through `learn.RecordSession` and
+  `channel.Save` under an isolated state root.
+
+- **`learn-exposed-login-key`** (codex, claude-code) — a harness's own login left an API key in plain
+  text in its store (`~/.codex/auth.json`, `~/.claude.json`). The journey overlays the key on the stub seeds
+  through the `home:` manifest (claude-code's `.claude.json` keeps its onboarding state), runs `run --learn`
+  to the TUI, quits with "Save all", and asserts the per-slug scope holds the key as an env secret for the
+  provider's host. The store's source, provisioned from the generic user scope, names the key's env var only as
+  its own field; the binding decision reads a moved store for substitution forms, so the move still applies.
+  For codex it also asserts the keep-login `home:` entry and its placeholdered copy, and, through a shell client
+  (which provisions the home on connecting), that the VM's `auth.json` now holds the
+  `${OPENAI_API_KEY}` placeholder instead of the key: the learned per-slug entry outranks the journey's own
+  generic seed per target. A synthetic renewing login must survive the next shell's provisioning. After
+  `stop` and `volume reset --rm`, another shell must recover the placeholdered store from the same host scope.
+  The reset step carries the GitHub token into its isolated env (`driver.WithGitHubToken`): `volume reset` seeds the
+  new volume from a freshly resolved latest agent release, so on a shared CI host an anonymous `api.github.com`
+  request fails `403` once the unauthenticated limit is exhausted. The token is host-side and reaches only
+  `api.github.com`, matching the prebuild exception.
+  These lifecycle checks apply only to codex, which has a provisioned store. The journey needs no turn and no `Learn` facts.
+- **`learn-login-key-env-route`** (claude-code) — the other half for a harness that reads the moved key from its
+  environment: after the same learn run and "Save all", the journey provisions `~/.claude.json` without
+  `primaryApiKey` (what the follow-up's `/logout` leaves) and points claude-code at the stub through the env file
+  with no credential of its own, and declares the stub's host in `secrets.common.allow-placeholder-for`. The learned
+  secret is scoped to `api.anthropic.com`, and msb applies the secret policy on the gateway route too: without the
+  passthrough it blocks the turn ("403 Request blocked by secret policy"). On the next `run` claude-code asks once
+  whether to use the `ANTHROPIC_API_KEY` it found ("Detected a custom API key in your environment", "No"
+  preselected); the journey accepts and requires every turn to carry the learned secret's placeholder
+  `${ANTHROPIC_API_KEY}` in `x-api-key`. Only the turn shows that the key was taken: the start screen reads "API
+  Usage Billing" even with no credential at all. It runs on its own project under `public,host`. The approval is
+  remembered in `customApiKeyResponses` by the key's last 20 characters, so the constant placeholder is approved
+  once per home volume; the journey cannot show that, because its `home:` seed rewrites `~/.claude.json` on every
+  start.
+
+**Assertion granularity (call).** A journey asserts the *semantic* effect, not a byte-for-byte
+golden: the credential's env-var name appears in `env.secret.yaml` with its host scoping, the managed
+config file contains the `${ENVVAR}` placeholder, and the expected config keys are present. This
+keeps the "adapt the test when the harness's layout changes" triage cheap; a full-file golden would
+recouple the test to every incidental byte of a harness's authored config.
+
+Two of those three hold only as far as the product produces them. For a session that learns purely by
+writing back, the managed-config assertion is bounded: `analyser.ManagedConfigFindings` covers only a
+config file the session *changed* since the baseline manifest, and the launcher provisions the seeded
+provider config (through the `home:` manifest) during `prepareSandbox`, **before** `CaptureBaseline` —
+so a provisioned provider file is never "changed" and UC1 gets no `${ENVVAR}` placeholder or config-key
+assertion. UC1 therefore asserts the static-secret write only.
+
+UC4 is the journey that asserts the placeholder and keys from the host seed, and it does so without
+the changed-config write-back: the host-seed choice runs `firstrun.SeedFromHost` before the session,
+which writes the placeholdered managed config (and the login store it drops) ahead of the baseline, so
+the assertion does not depend on the session editing anything. The `config learn` replay also asserts
+the placeholder, but through the changed-config write-back: its seeded baseline is empty (the
+journey cannot synthesize the run's real baseline, whose hashes live only in the volume), so every
+read-back path is "changed" and the provisioned provider file reaches `ManagedConfigFindings` and is
+written back placeholdered. The seeded baseline is therefore load-bearing — a future change that
+records the real baseline would drop the replay's managed-config assertion.
+
+**Attribution journey.** The attribution journey (`test/msb/journeys/attribution.go`) drives `run --learn` over the
+proxied route and proves that the observation scopes the learned secret. It configures the stub's key as a host
+secret allowed for the stub and leaves the same key in plain text in the harness's config, the state attribution needs.
+After the session starts, it removes the host declaration the run loaded: the after-run decides a learned binding
+against the host state at apply time and would reuse an identical declaration, so clearing it lets the applier write
+the observed binding as a new secret. It checks the saved observation for that credential's real value at the stub's
+host, then the learned secret's host **and** header. The host cannot tell the two sources apart, since the config
+entry must name it for the turn to reach the stub; the header can, because an inline key names none. That observed
+hosts *replace* the entry's is covered by the
+analyser's unit tests only. Without the secrets' hand-over to the proxy both checks fail
+(tried on both harnesses). It runs under `host` rather than the agent spec's default `none`, so the stub is a used
+destination, and `StepAssertNetworkLockedToStub` checks the lock the analyser derives (`none` plus the stub).
+
+This also absorbs #252's project-scaffolding check: `StepAssertNoProjectScaffolding` asserts the run
+creates no `.agents-sandbox` directory in the project, which belongs to a journey, not to the minimal
+startup gate. It does **not** assert #252's other first-run prompts (upgrade, migration offer,
+config-fork warning). The first-turn round-trip half is likewise **not** covered by the automated tier:
+a journey's scope assertion is read-back-driven
+(`analyser.SessionFacts.secretFindings` iterates the read-back's static credentials and `credentialHosts`
+uses real-value channel attribution when present and otherwise falls back to the config entry's hosts), so
+UC1 and UC4 pass even if no request leaves the VM. The core-session journey asserts real turns outside learn mode, and
+`proxy-observes-the-stub` and the attribution journey assert them through the learn proxy.
+
+Non-interactive and dry-run behaviour are asserted per the repo's invariants (warn, never hang).

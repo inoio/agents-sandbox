@@ -102,7 +102,7 @@ has already changed. Name the branch in the fetch — a single-branch clone's ba
 only `main`, so a backport merged after step 0 would leave `origin/release/<major>.<minor>` stale and its
 fragment out of the changelog. Order the fragments by section (`Added`, `Changed`,
 `Deprecated`, `Docs`, `Fixed`) and, within a section, by filename ascending, per
-[`specs/ci/ci-pipeline.md`](../../../.operator-shared/specs/ci/ci-pipeline.md).
+[`specs/ci/changelog-fragments.md`](../../../.operator-shared/specs/ci/changelog-fragments.md).
 
 - Use one heading per section in the order `Added`, `Changed`, `Deprecated`, `Docs`, `Fixed`. Merge duplicate headings
   if the section accumulated them, and put documentation-only entries under `Docs`. Do not invent other headings.

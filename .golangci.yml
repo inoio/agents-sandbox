@@ -332,6 +332,7 @@ linters:
         - ^github\.com/inoio/agents-sandbox/internal/projecttrust\.(Input)$
         - ^github\.com/inoio/agents-sandbox/internal/sandbox/detached\.(detachedService)$
         - ^github\.com/inoio/agents-sandbox/internal/sandbox/envsecret\.(EnvSecrets|SecretSpec)$
+        - ^github\.com/inoio/agents-sandbox/internal/sandbox/msb/msbtest/runtime\.(runtimeObservation)$
         - ^github\.com/inoio/agents-sandbox/internal/sandbox/msb\.(AttachRequest|CompactionRequest|DiskCompactionResult|ExecRequest|ImageDetail|JobQuery|JobSpec|LifecycleOptions|LogQuery|ModifyOptions|MountConfig|MountOptions|NetworkSpec|PortBinding|ResizeOperation|ResizeStatus|ResizeTarget|SandboxConfig|SandboxModificationPlan|SandboxModificationResult|SandboxSpec|SecretEntry|SecretEnvOptions|SecretSubstitution|StreamEvent|TmpfsOptions)$
         - ^github\.com/inoio/agents-sandbox/internal/sandbox/prepare\.(liveProjectVM|reconfigDecision)$
         - ^github\.com/inoio/agents-sandbox/internal/sandbox/pruning\.(Candidate|RemovalPlan|candidateBuilder)$
@@ -557,7 +558,7 @@ linters:
           - nilnil
           - reassign
           - revive
-      # Everything under test/ is test code (specs/testing/msb-journeys.md): its
+      # Everything under test/ is test code (specs/testing/msb/msb-journeys.md): its
       # non-test files (the msb driver, journey adapters, the stub model) get
       # the test-only relaxations that matter there.
       - path: '^test/'

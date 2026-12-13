@@ -1,6 +1,6 @@
 ---
-description: Contract for the Hermes Agent profile (Nous `hermes-agent`, MIT): a CLI-only, daemon-less integration whose install runs the official installer at a pinned release tag into a baked Python/Node tool store outside the home volume, whose state lives in `HERMES_HOME`, whose `config*.yaml` snippets merge as YAML, and whose build-only trees are pruned to trim its (largest) runner image.
-read_if: Adding or changing the `hermes` agent profile, its installer/tool-store stage, version pinning or the latest-release fetch, `HERMES_HOME` or tool-store placement, YAML config provisioning, the `OwnsToolTree` handover, or the Hermes harness smoke entry; or diagnosing a Hermes launch that fails before its REPL or a first-boot dependency sync.
+description: 'Contract for the Hermes Agent profile (Nous `hermes-agent`, MIT): a CLI-only, daemon-less integration whose install runs the official installer at a pinned release tag into a baked Python/Node tool store outside the home volume, whose state lives in `HERMES_HOME`, whose `config*.yaml` snippets merge as YAML, and whose build-only trees are pruned to trim its (largest) runner image.'
+read_if: 'Adding or changing the `hermes` agent profile, its installer/tool-store stage, version pinning or the latest-release fetch, `HERMES_HOME` or tool-store placement, YAML config provisioning, the `OwnsToolTree` handover, or the Hermes harness smoke entry; or diagnosing a Hermes launch that fails before its REPL or a first-boot dependency sync.'
 ---
 
 # Hermes Agent integration
@@ -117,7 +117,7 @@ Hermes's config home is **not** XDG: it is `HERMES_HOME` (default `/home/dev/.he
 - `ReadyMarker: "Hermes Agent v"` — the classic CLI's startup banner (`show_banner`), printed before it accepts input,
   readies the subtest; the version itself is not pinned.
 - `ReadyTimeout: heavyweightReadyTimeout` — a ceiling on the readiness wait (not a sleep); the runner image carries a
-  whole Python/Node tool store, so hermes' startup is the slowest (`../testing/harness-smoke-tests.md`).
+  whole Python/Node tool store, so hermes' startup is the slowest (`../testing/msb/harness-smoke-tests.md`).
 - `SeedHomeFiles: {".hermes/config.yaml": …}` — a home config naming a dummy, loopback `custom` provider (and settling
   the shared-metrics offer) so hermes starts its classic CLI REPL. With no provider it stops at its first-run setup
   guard (`_first_run_setup_guard`), which always exits `1`; the seeded provider is what lets Ctrl-D exit `0`.
