@@ -340,3 +340,67 @@ func TestProjectVMLockSurvivesStateRemoval(t *testing.T) {
 		t.Fatalf("probe must fail because the lock is held, got: %v", contentionErr)
 	}
 }
+
+// TestAcquireProjectVMLockSharedAdmitsStartersAndExcludesPrune pins the start
+// path's lock: concurrent starters share it, while prune's non-blocking
+// exclusive acquire reports contention until every starter released it.
+func TestAcquireProjectVMLockSharedAdmitsStartersAndExcludesPrune(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	k := testKey()
+
+	first, err := AcquireProjectVMLockShared(k)
+	if err != nil {
+		t.Fatalf("AcquireProjectVMLockShared: %v", err)
+	}
+	second, err := AcquireProjectVMLockShared(k)
+	if err != nil {
+		t.Fatalf("second AcquireProjectVMLockShared: %v", err)
+	}
+
+	if _, ok, err := TryProjectVMLock(k); err != nil || ok {
+		t.Fatalf("TryProjectVMLock while starters hold the lock = (ok %v, %v), want contention", ok, err)
+	}
+	first()
+	if _, ok, err := TryProjectVMLock(k); err != nil || ok {
+		t.Fatalf("TryProjectVMLock while one starter holds the lock = (ok %v, %v), want contention", ok, err)
+	}
+	second()
+	release, ok, err := TryProjectVMLock(k)
+	if err != nil || !ok {
+		t.Fatalf("TryProjectVMLock after the starters released = (ok %v, %v), want the lock", ok, err)
+	}
+	release()
+}
+
+// TestTryProjectVMLockContendsWithACreation pins prune against the creation
+// lock vm.EnsureProjectVM holds: the non-blocking acquire reports ok=false, not
+// an error, and does not wait.
+func TestTryProjectVMLockContendsWithACreation(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	k := testKey()
+
+	release, err := AcquireProjectVMLock(k)
+	if err != nil {
+		t.Fatalf("AcquireProjectVMLock: %v", err)
+	}
+	defer release()
+
+	pruneRelease, ok, err := TryProjectVMLock(k)
+	if err != nil || ok || pruneRelease != nil {
+		t.Fatalf("TryProjectVMLock while a creation holds the lock = (ok %v, %v), want contention", ok, err)
+	}
+}
+
+// TestProjectVMLockEntryPointsRejectARelativeStateRoot pins the shared and the
+// non-blocking acquire to the same absolute-root guard as the creation lock.
+func TestProjectVMLockEntryPointsRejectARelativeStateRoot(t *testing.T) {
+	withRelativeStateRoot(t)
+
+	if release, err := AcquireProjectVMLockShared(testKey()); err == nil {
+		release()
+		t.Error("AcquireProjectVMLockShared with a relative state root = nil error, want a rejection")
+	}
+	if release, ok, err := TryProjectVMLock(testKey()); err == nil || ok || release != nil {
+		t.Errorf("TryProjectVMLock with a relative state root = (ok %v, %v), want a rejection", ok, err)
+	}
+}

@@ -38,6 +38,7 @@ func Prune(
 		return nil, err
 	}
 	vmReport, vmErr := PruneSandboxes(ctx, pruneState, opts.DryRun, ui)
+	pruneState = pruneState.keeping(vmReport.LeftInPlace)
 	imgReport, imgErr := PruneImages(ctx, dclient, pruneState, opts.DryRun, ui)
 	storageReport, storageErr := PruneStorage(ctx, pruneState, opts.DryRun, ui)
 	// The state phase runs after the sandbox/image phases so a just-retired

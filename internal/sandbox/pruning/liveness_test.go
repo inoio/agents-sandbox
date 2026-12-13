@@ -461,3 +461,38 @@ func TestBuildPruneStateContinuesPastSkippedEntries(t *testing.T) {
 		t.Errorf("stale VM missing from ToPrune: %v", pruneState.ToPrune)
 	}
 }
+
+// TestPruneStateKeeping pins how the sandbox phase hands a VM it left in place
+// to the later phases: its key is retained beside the invocation's own, so its
+// images survive and the native image-data prune is deferred, and its listed
+// reference counts as referenced. The snapshot it was derived from is unchanged.
+func TestPruneStateKeeping(t *testing.T) {
+	currentKey := state.Key{Slug: "current", Agent: "opencode"}
+	inUseKey := state.Key{Slug: "busy", Agent: "opencode"}
+	busy := &msbtest.MockSandboxHandle{Name_: "busy", Image_: "agents-sandbox/runner-busy@sha256:abc"}
+	snapshot := PruneState{
+		Age:        time.Hour,
+		ToKeep:     map[state.Key]msb.SandboxHandle{},
+		RetainKeys: keySet([]state.Key{currentKey}),
+	}
+
+	kept := snapshot.keeping(map[state.Key]msb.SandboxHandle{inUseKey: busy})
+
+	for _, key := range []state.Key{currentKey, inUseKey} {
+		if !kept.keepsVolume(key) {
+			t.Errorf("key %v is not retained", key)
+		}
+	}
+	if _, referenced := referencedImages(kept.ToKeep)[busy.Image_]; !referenced {
+		t.Error("the listed VM's image is not referenced by a kept sandbox")
+	}
+	if _, leaked := snapshot.RetainKeys[inUseKey]; leaked || len(snapshot.ToKeep) != 0 {
+		t.Error("keeping changed the snapshot it was derived from")
+	}
+	if kept.Age != snapshot.Age {
+		t.Errorf("Age = %v, want the snapshot's %v", kept.Age, snapshot.Age)
+	}
+	if none := (PruneState{}).keeping(nil); !none.allowsNativeImagePrune() {
+		t.Error("keeping nothing deferred the native image-data prune")
+	}
+}
