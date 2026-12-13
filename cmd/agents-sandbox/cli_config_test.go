@@ -21,6 +21,7 @@ import (
 	"github.com/inoio/agents-sandbox/internal/sandbox/learn"
 	"github.com/inoio/agents-sandbox/internal/sandbox/network"
 	"github.com/inoio/agents-sandbox/internal/sandbox/options"
+	"github.com/inoio/agents-sandbox/internal/sandbox/readback"
 	"github.com/inoio/agents-sandbox/internal/sandbox/reprovision"
 	"github.com/inoio/agents-sandbox/internal/sandbox/state"
 	"github.com/inoio/agents-sandbox/internal/termio"
@@ -1068,6 +1069,101 @@ func TestConfigLearnRecreatedVolumeIsDiscarded(t *testing.T) {
 			}
 		})
 	}
+}
+
+// TestAfterRunReplayWithAStoppedVM pins that a replay needs no live VM: the
+// home volume is a host directory, so a session whose VM stopped or expired
+// still analyses and applies against the recorded home. Only home state the
+// replay cannot trust keeps its existing refusal: a replaced volume is discarded
+// and a missing one fails the volume lookup, neither analysing anything.
+func TestAfterRunReplayWithAStoppedVM(t *testing.T) {
+	const configPath = ".config/opencode/opencode.jsonc"
+	const providerDocument = `{"provider":{"stub":{"npm":"@ai-sdk/openai-compatible",` +
+		`"options":{"baseURL":"https://stub.example/v1","apiKey":"sk-stub"}}},` +
+		`"model":"stub/stub","small_model":"stub/stub","enabled_providers":["stub"]}`
+
+	t.Run("an available home analyses and applies", func(t *testing.T) {
+		initTestProjectDir(t)
+		cmd, ui := setupConfigLearnFixtures(t)
+		stubPrepareMSBRuntime(t)
+		key := learnTestKey(t)
+		identity, err := git.ResolveIdentity(".")
+		if err != nil {
+			t.Fatalf("resolve identity: %v", err)
+		}
+		home := t.TempDir()
+		if err := os.MkdirAll(filepath.Join(home, filepath.Dir(configPath)), 0o750); err != nil {
+			t.Fatalf("create the home config dir: %v", err)
+		}
+		testutil.WriteFile(t, home, configPath, providerDocument)
+		artefactPath, err := channel.Save(key.Slug, 1763458200, channel.Observation{})
+		if err != nil {
+			t.Fatalf("save artefact: %v", err)
+		}
+		seedLearnState(t, key, state.LearnSession{
+			HomeVolume:       "vol-1",
+			ArtefactPath:     artefactPath,
+			AgentConfigState: state.LearnBaselineEmpty,
+		})
+		stubLearnHomeVolume(t, home)
+		ui.SelectFn = func(string, []termio.Choice, string) (string, error) { return "a", nil }
+
+		if err := cmd.Execute(); err != nil {
+			t.Fatalf("config learn: %v", err)
+		}
+		scope := configpaths.Get().UserSlugConfigDir(identity.RepoSlug)
+		secretPath := configpaths.ConfigScope{Kind: configpaths.ScopePerSlugUser, Dir: scope}.EnvSecretYAMLFile()
+		if _, err := os.Stat(secretPath); err != nil {
+			t.Errorf("the replay wrote no secret for the available home: %v", err)
+		}
+	})
+
+	t.Run("a replaced home is discarded", func(t *testing.T) {
+		initTestProjectDir(t)
+		cmd, ui := setupConfigLearnFixtures(t)
+		stubPrepareMSBRuntime(t)
+		key := learnTestKey(t)
+		seedLearnState(t, key, state.LearnSession{HomeVolume: "vol-old", ArtefactPath: "/nonexistent"})
+		if err := state.WithHomeState(key, func(cur *state.HomeState, _ bool) (bool, error) {
+			cur.HomeVolume = "vol-live"
+			return true, nil
+		}); err != nil {
+			t.Fatalf("seed current volume: %v", err)
+		}
+		captured := stubLearnAnalyse(t)
+
+		if err := cmd.Execute(); err != nil {
+			t.Fatalf("config learn: %v", err)
+		}
+		if !strings.Contains(strings.Join(ui.InfoCalls, "\n"), "recreated") {
+			t.Errorf("InfoCalls = %v, want the recreated-volume refusal", ui.InfoCalls)
+		}
+		if captured.called {
+			t.Error("config learn analysed a session whose home was replaced")
+		}
+	})
+
+	t.Run("a missing home keeps the volume lookup refusal", func(t *testing.T) {
+		initTestProjectDir(t)
+		cmd, _ := setupConfigLearnFixtures(t)
+		stubPrepareMSBRuntime(t)
+		key := learnTestKey(t)
+		seedLearnState(t, key, state.LearnSession{HomeVolume: "vol-1"})
+		orig := learnHomeVolume
+		learnHomeVolume = func(context.Context, state.Key) (string, error) {
+			return "", readback.ErrNoHomeVolume
+		}
+		t.Cleanup(func() { learnHomeVolume = orig })
+		captured := stubLearnAnalyse(t)
+
+		err := cmd.Execute()
+		if err == nil || !errors.Is(err, readback.ErrNoHomeVolume) {
+			t.Fatalf("config learn = %v, want the missing-home volume refusal", err)
+		}
+		if captured.called {
+			t.Error("config learn analysed a session with no available home")
+		}
+	})
 }
 
 func TestConfigLearnReplaysTheRecordedSession(t *testing.T) {

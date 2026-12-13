@@ -3,17 +3,19 @@ package journeys
 // configLearnScope is what the `config learn` replay asserts it wrote to the
 // per-slug user scope: the stub provider's inline apiKey is a static credential,
 // saved to env.secret.yaml scoped to the stub host, and the managed agent config
-// carries the ${STUB_API_KEY} placeholder.
+// carries the provider entry with the ${STUB_API_KEY} placeholder.
 //
 // The placeholder holds here even though UC1 cannot assert one. UC1's live path
 // captures its baseline after the launcher provisions the stub config, so the
 // read-back never reports that file as changed and the write-back emits nothing.
-// The replay's baseline is whatever StepSeedLearnSession recorded, and the
-// journey records none: an empty baseline makes every read-back path "changed",
-// so the provisioned stub config reaches ManagedConfigFindings and is written
-// back sanitized. That is the same placeholder effect UC4 asserts for its host
-// seed, produced through the replay's changed-config path instead.
-var configLearnScope = ScopeWant{ManagedConfig: false, Placeholder: true, HeaderFields: nil}
+// The replay's baseline is what StepSeedLearnSession recorded: a verified empty
+// baseline (state.LearnBaselineEmpty), which is the first-write-back case. The
+// empty baseline makes every read-back path "changed", so the provisioned stub
+// config reaches ManagedConfigFindings. Because the baseline holds no provider,
+// the provider entry and its key need D8's individual consent before the write;
+// the journey grants it and the write installs the provider snippet and its
+// placeholder.
+var configLearnScope = ScopeWant{ManagedConfig: true, Provider: true, Placeholder: true, HeaderFields: nil}
 
 // configLearnJourney is the `config learn` journey: it replays a recorded
 // learning session whose owning process is gone.
@@ -29,7 +31,7 @@ var configLearnScope = ScopeWant{ManagedConfig: false, Placeholder: true, Header
 // StepSeedLearnSession to copy.
 var configLearnJourney = Journey{
 	Name:      "config-learn-replay",
-	Harnesses: []string{opencode2AgentName, ohMyPiAgentName},
+	Harnesses: []string{opencode2AgentName},
 	LearnMode: true,
 	Steps: []Step{
 		Given(StepFreshHome()),
@@ -43,7 +45,35 @@ var configLearnJourney = Journey{
 		And(StepSeedLearnSession()),
 		When(StepLaunchCommand("config", "learn")),
 		And(StepAnswerApplyPrompts()),
+		Then(StepAssertConsentOffered()),
 		Then(StepAssertScopeWritten(configLearnScope)),
+		And(StepAssertLearnArtefactGone()),
+		And(StepAssertSessionCleared()),
+	},
+}
+
+// configLearnDeclinedJourney is the replay's refused-consent case: the same
+// first write-back on a verified empty baseline, but every prompt is declined.
+// A declined D8 consent blocks its dependent config, so the per-slug scope holds
+// neither the secret nor a managed agent config, while the replay still consumes
+// its record and artefact.
+var configLearnDeclinedJourney = Journey{
+	Name:      "config-learn-replay-declined",
+	Harnesses: []string{opencode2AgentName},
+	LearnMode: true,
+	Steps: []Step{
+		Given(StepFreshHome()),
+		And(StepSeedStub()),
+		And(StepEnableLearnMode()),
+		And(StepLaunch("run", "--learn")),
+		And(StepExitHarnessSetup()),
+		And(StepWaitReady()),
+		And(StepQuit()),
+		And(StepChooseExit(exitNotNowKey)),
+		And(StepSeedLearnSession()),
+		When(StepLaunchCommand("config", "learn")),
+		And(StepDeclineApplyPrompts()),
+		Then(StepAssertScopeNotWritten()),
 		And(StepAssertLearnArtefactGone()),
 		And(StepAssertSessionCleared()),
 	},

@@ -37,13 +37,13 @@ Scenario: uc1-learn-by-using
 
 ## uc4-learn-from-host
 
-Runs on: opencode2, oh-my-pi
+Runs on: opencode2
 
 Not yet:
 
 - claude-code: learn mode on this harness waits for the product: its read-back reads only the OAuth login store; settings.json, where an endpoint and key live, is neither read back nor seeded until #821
 - codex: learn mode on this harness waits for the product: config.toml's inline provider token is already learned, but #849's planned strict config transfer will admit codex only once it has a reviewed key-path policy, which does not exist yet (#849, #873)
-- goose, grok-build, hermes, kimi-code, mistral-vibe, opencode, qwen-code: learn mode on this harness lands with the full rollout, #794
+- goose, grok-build, hermes, kimi-code, mistral-vibe, oh-my-pi, opencode, qwen-code: learn mode on this harness lands with the full rollout, #794
 - pi: learn mode on this harness waits for the product: its read-back withholds models.json, where a custom provider's key lives, until provider headers are classified (#820, #849)
 
 ```gherkin
@@ -66,15 +66,113 @@ Scenario: uc4-learn-from-host
   And the per-slug scope excludes the host login store
 ```
 
-## config-learn-replay
+## seed-transfers-provider-document
 
-Runs on: opencode2, oh-my-pi
+Runs on: opencode2
 
 Not yet:
 
 - claude-code: learn mode on this harness waits for the product: its read-back reads only the OAuth login store; settings.json, where an endpoint and key live, is neither read back nor seeded until #821
 - codex: learn mode on this harness waits for the product: config.toml's inline provider token is already learned, but #849's planned strict config transfer will admit codex only once it has a reviewed key-path policy, which does not exist yet (#849, #873)
-- goose, grok-build, hermes, kimi-code, mistral-vibe, opencode, qwen-code: learn mode on this harness lands with the full rollout, #794
+- goose, grok-build, hermes, kimi-code, mistral-vibe, oh-my-pi, opencode, qwen-code: learn mode on this harness lands with the full rollout, #794
+- pi: learn mode on this harness waits for the product: its read-back withholds models.json, where a custom provider's key lives, until provider headers are classified (#820, #849)
+
+```gherkin
+Scenario: seed-transfers-provider-document
+  Given a fresh isolated home
+  And the stub provider is provisioned into the VM
+  And the experimental learn gate is on
+  And the host holds the harness's own config
+  When the user runs `agents-sandbox run`
+  Then the first-run menu offers learn-from-host
+  When the user chooses learn-from-host in the first-run menu
+  And the user leaves the harness's own setup, if it shows one
+  Then the harness TUI comes up
+  # check
+  Then the per-slug scope holds the learned credential
+  # check
+  And the per-slug scope excludes the host login store
+  When the user quits the harness and the learn exit prompt appears
+  And the user answers the exit prompt with Not now
+```
+
+## seed-declares-local-mcp
+
+Runs on: opencode2
+
+Not yet:
+
+- claude-code: learn mode on this harness waits for the product: its read-back reads only the OAuth login store; settings.json, where an endpoint and key live, is neither read back nor seeded until #821
+- codex: learn mode on this harness waits for the product: config.toml's inline provider token is already learned, but #849's planned strict config transfer will admit codex only once it has a reviewed key-path policy, which does not exist yet (#849, #873)
+- goose, grok-build, hermes, kimi-code, mistral-vibe, oh-my-pi, opencode, qwen-code: learn mode on this harness lands with the full rollout, #794
+- pi: learn mode on this harness waits for the product: its read-back withholds models.json, where a custom provider's key lives, until provider headers are classified (#820, #849)
+
+```gherkin
+Scenario: seed-declares-local-mcp
+  Given a fresh isolated home
+  And the stub provider is provisioned into the VM
+  And the experimental learn gate is on
+  And the host holds the harness's own config
+  When the user runs `agents-sandbox run`
+  Then the first-run menu offers learn-from-host
+  When the user chooses learn-from-host in the first-run menu
+  And the user authorizes each path outside the reviewed policy
+  And the user leaves the harness's own setup, if it shows one
+  Then the harness TUI comes up
+  # check
+  Then the per-slug scope holds the learned credential
+  # check
+  And the per-slug scope excludes the host login store
+  # check
+  And the per-slug config records the declared path
+  When the user quits the harness and the learn exit prompt appears
+  And the user answers the exit prompt with Not now
+```
+
+## seed-reports-user-approved-path
+
+Runs on: opencode2
+
+Not yet:
+
+- claude-code: learn mode on this harness waits for the product: its read-back reads only the OAuth login store; settings.json, where an endpoint and key live, is neither read back nor seeded until #821
+- codex: learn mode on this harness waits for the product: config.toml's inline provider token is already learned, but #849's planned strict config transfer will admit codex only once it has a reviewed key-path policy, which does not exist yet (#849, #873)
+- goose, grok-build, hermes, kimi-code, mistral-vibe, oh-my-pi, opencode, qwen-code: learn mode on this harness lands with the full rollout, #794
+- pi: learn mode on this harness waits for the product: its read-back withholds models.json, where a custom provider's key lives, until provider headers are classified (#820, #849)
+
+```gherkin
+Scenario: seed-reports-user-approved-path
+  Given a fresh isolated home
+  And the stub provider is provisioned into the VM
+  And the experimental learn gate is on
+  And the host holds the harness's own config
+  When the user runs `agents-sandbox run`
+  Then the first-run menu offers learn-from-host
+  When the user chooses learn-from-host in the first-run menu
+  And the user authorizes each path outside the reviewed policy
+  And the user leaves the harness's own setup, if it shows one
+  Then the harness TUI comes up
+  # check
+  Then the per-slug scope holds the learned credential
+  # check
+  And the per-slug scope excludes the host login store
+  # check
+  And the per-slug config records the declared path
+  # check
+  And the launcher reports "user-approved path"
+  When the user quits the harness and the learn exit prompt appears
+  And the user answers the exit prompt with Not now
+```
+
+## config-learn-replay
+
+Runs on: opencode2
+
+Not yet:
+
+- claude-code: learn mode on this harness waits for the product: its read-back reads only the OAuth login store; settings.json, where an endpoint and key live, is neither read back nor seeded until #821
+- codex: learn mode on this harness waits for the product: config.toml's inline provider token is already learned, but #849's planned strict config transfer will admit codex only once it has a reviewed key-path policy, which does not exist yet (#849, #873)
+- goose, grok-build, hermes, kimi-code, mistral-vibe, oh-my-pi, opencode, qwen-code: learn mode on this harness lands with the full rollout, #794
 - pi: learn mode on this harness waits for the product: its read-back withholds models.json, where a custom provider's key lives, until provider headers are classified (#820, #849)
 
 ```gherkin
@@ -91,7 +189,41 @@ Scenario: config-learn-replay
   When the user runs `agents-sandbox config learn`
   And the user applies every proposal
   # check
+  Then the write-back asks for individual consent
+  # check
   Then the per-slug scope holds the learned credential
+  # check
+  And the learn artefact is deleted
+  # check
+  And the learn session record is cleared
+```
+
+## config-learn-replay-declined
+
+Runs on: opencode2
+
+Not yet:
+
+- claude-code: learn mode on this harness waits for the product: its read-back reads only the OAuth login store; settings.json, where an endpoint and key live, is neither read back nor seeded until #821
+- codex: learn mode on this harness waits for the product: config.toml's inline provider token is already learned, but #849's planned strict config transfer will admit codex only once it has a reviewed key-path policy, which does not exist yet (#849, #873)
+- goose, grok-build, hermes, kimi-code, mistral-vibe, oh-my-pi, opencode, qwen-code: learn mode on this harness lands with the full rollout, #794
+- pi: learn mode on this harness waits for the product: its read-back withholds models.json, where a custom provider's key lives, until provider headers are classified (#820, #849)
+
+```gherkin
+Scenario: config-learn-replay-declined
+  Given a fresh isolated home
+  And the stub provider is provisioned into the VM
+  And the experimental learn gate is on
+  And the user runs `agents-sandbox run --learn`
+  And the user leaves the harness's own setup, if it shows one
+  And the harness TUI comes up
+  And the user quits the harness and the learn exit prompt appears
+  And the user answers the exit prompt with Not now
+  And a recorded learning session whose launcher is gone
+  When the user runs `agents-sandbox config learn`
+  And the user declines every proposal
+  # check
+  Then the per-slug scope holds nothing
   # check
   And the learn artefact is deleted
   # check

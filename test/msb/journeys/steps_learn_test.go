@@ -480,7 +480,7 @@ func writeTestFile(t *testing.T, path, content string) {
 func TestAnswerApplyPromptsAnswersUntilTheProcessExits(t *testing.T) {
 	ses := driver.MustStartUnderPTY(t, t.TempDir(), nil, "sh", "-c", "read first; read second; exit 0")
 
-	if err := answerApplyPrompts(ses, 10*time.Second); err != nil {
+	if err := answerApplyPrompts(ses, applyFindingKey, 10*time.Second); err != nil {
 		t.Fatalf("answerApplyPrompts: %v", err)
 	}
 }
@@ -488,7 +488,7 @@ func TestAnswerApplyPromptsAnswersUntilTheProcessExits(t *testing.T) {
 func TestAnswerApplyPromptsReportsAReplayThatDoesNotExit(t *testing.T) {
 	ses := driver.MustStartUnderPTY(t, t.TempDir(), nil, "sh", "-c", "while read line; do :; done")
 
-	err := answerApplyPrompts(ses, time.Second)
+	err := answerApplyPrompts(ses, applyFindingKey, time.Second)
 
 	if err == nil || !strings.Contains(err.Error(), "while answering the apply prompts") {
 		t.Fatalf("answerApplyPrompts = %v, want the answering budget to run out", err)
@@ -498,7 +498,7 @@ func TestAnswerApplyPromptsReportsAReplayThatDoesNotExit(t *testing.T) {
 func TestAnswerApplyPromptsReportsANonZeroExit(t *testing.T) {
 	ses := driver.MustStartUnderPTY(t, t.TempDir(), nil, "sh", "-c", "read answer; exit 3")
 
-	err := answerApplyPrompts(ses, 10*time.Second)
+	err := answerApplyPrompts(ses, applyFindingKey, 10*time.Second)
 
 	if err == nil || !strings.Contains(err.Error(), "exited 3") {
 		t.Fatalf("answerApplyPrompts = %v, want the non-zero exit", err)

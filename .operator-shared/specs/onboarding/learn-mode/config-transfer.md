@@ -577,11 +577,14 @@ setups. The private 40/3 measurements from #897 are not reproducible from the pu
 Necessary refusals are documented. A meaningful supported whole config must work through seed, apply,
 provisioning, a provider request, and subsequent starts; passing leaf tests alone is not feature acceptance.
 The journey and real-config cases are recorded in the transfer project's evidence record (the maintainer runbook
-names where it is kept): the journey provider document passes the seed rows, and a real opencode2 config's only
-refusal was its local MCP server. That measurement read structure only, not values, so declaring the MCP path is not
-verified to make the whole config transfer; the value domains stay unchecked. A provider request and a
-subsequent-start check are an explicit host-only gap here:
-they are not part of the VM-resident test suite, and the 40/3 measurement stays unverified.
+names where it is kept): the journey provider document passes the seed rows and installs with its placeholder; a
+journey local MCP server is refused until the user declares it and then installs; a journey path the user approves
+is reported as `user-approved path` and recorded; and the replay grants D8 consent on a verified empty baseline to
+install the provider, while declining it writes nothing. The real opencode2 config's only refusal was its local MCP
+server, and that measurement read structure only, not values, so declaring that particular path is not verified to
+make the whole real config transfer; the value domains stay unchecked. A provider request and a subsequent-start
+check are an explicit host-only gap here: they are not part of the VM-resident test suite, and the 40/3 measurement
+stays unverified.
 
 ## Keeping support current and retrying an import
 

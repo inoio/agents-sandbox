@@ -5,15 +5,19 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	"maps"
 	"net/url"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
 
 	"go.yaml.in/yaml/v4"
 
+	"github.com/inoio/agents-sandbox/internal/configdecode"
+	"github.com/inoio/agents-sandbox/internal/configpaths"
 	"github.com/inoio/agents-sandbox/internal/sandbox/channel"
 	"github.com/inoio/agents-sandbox/internal/sandbox/envsecret"
 	"github.com/inoio/agents-sandbox/internal/sandbox/learn"
@@ -38,9 +42,27 @@ const exitSaveAllKey = "s"
 const exitNotNowKey = "n"
 
 // The applier's per-finding prompt belongs to analyser's unexported
-// applyFindingKey, so it is named here like the exit keys: applyFindingKey
-// answers one finding's Select with "a" (Apply).
-const applyFindingKey = "a"
+// applyFindingKey and skipFindingKey, so they are named here like the exit
+// keys: applyFindingKey answers one finding's Select with "a" (Apply) and
+// skipFindingKey with "s" (Skip).
+const (
+	applyFindingKey = "a"
+	skipFindingKey  = "s"
+)
+
+// consentOfferMarker is the wording the write-back's D8 consent prompt carries
+// when a provider is new to the managed config. It names no value, so a journey
+// can assert the consent was offered without knowing the secret.
+const consentOfferMarker = "The provider was not configured in your managed config"
+
+// declareOfferMarker is the first-run offer to authorize paths the reviewed
+// transfer policy left unreviewed. Accepting it records the decoded path in
+// learn.safe-key-patterns for this checkout.
+const declareOfferMarker = "Authorize these paths for this checkout's config transfer?"
+
+// declarePollInterval is how often StepAcceptDeclareOffer checks for the next
+// per-level offer while the seed re-walks an accepted path.
+const declarePollInterval = 100 * time.Millisecond
 
 // learnArtefactStartedUnix names the seeded artefact: channel.Save keys a
 // session's artefact by its start time, and config learn loads it back through
@@ -150,12 +172,17 @@ func StepSeedLearnSession() Step {
 			StartedAt:    time.Unix(learnArtefactStartedUnix, 0).UTC(),
 			HomeVolume:   homeState.HomeVolume,
 			ArtefactPath: artefactPath,
-			// An empty baseline makes every provisioned config path "changed"
+			// An empty manifest makes every provisioned config path "changed"
 			// for the replay, so the stub provider's config reaches the
 			// managed-config write-back (see configLearnScope). The journey
 			// cannot synthesize the run's real baseline, whose hashes live only
 			// in the volume.
 			Baseline: nil,
+			// A verified empty managed baseline is the first-write-back case:
+			// the write-back admits the provider and key only through D8's
+			// individual consent. The zero value is LearnBaselineMissing, which
+			// would refuse the write-back as baseline-missing.
+			AgentConfigState: state.LearnBaselineEmpty,
 		}
 		if err := learn.RecordSession(key, record); err != nil {
 			return fmt.Errorf("record the seed session: %w", err)
@@ -167,28 +194,42 @@ func StepSeedLearnSession() Step {
 // StepAnswerApplyPrompts answers each of the replay's per-finding apply prompts
 // with Apply ("a"), then waits for the process to exit 0. `config learn` runs
 // the analysis with AcceptAll off (learn.Analyse), so the applier puts one
-// Select per finding — network, secret, and the managed config — and a single
-// written line only answers the first. The step taps the apply key on the quit
-// cadence until the process leaves, so the finding count is not a constant the
-// journey pins, and the post-answer wait reuses StepChooseExit's scaled budget.
+// Select per finding — network, secret, the D8 consent, and the managed config —
+// and a single written line only answers the first. The step taps the apply key
+// on the quit cadence until the process leaves, so the finding count is not a
+// constant the journey pins, and the post-answer wait reuses StepChooseExit's
+// scaled budget.
 func StepAnswerApplyPrompts() Step {
-	return Step{Name: "the user applies every proposal", Run: func(c *Context) error {
+	return StepAnswerApplyPromptsWith(applyFindingKey, "the user applies every proposal")
+}
+
+// StepDeclineApplyPrompts answers every replay prompt with Skip ("s"), so a
+// declined D8 consent blocks its dependent config and the run writes nothing.
+func StepDeclineApplyPrompts() Step {
+	return StepAnswerApplyPromptsWith(skipFindingKey, "the user declines every proposal")
+}
+
+// StepAnswerApplyPromptsWith answers every per-finding prompt with key and waits
+// for the replay to exit 0. The step's name completes "the user ...", so the
+// journey's catalogue line states the decision the applier saw.
+func StepAnswerApplyPromptsWith(key, name string) Step {
+	return Step{Name: name, Run: func(c *Context) error {
 		ses, err := session(c)
 		if err != nil {
 			return err
 		}
 		budget := scaled(driver.ExitSaveTimeout)
-		return answerApplyPrompts(ses, budget)
+		return answerApplyPrompts(ses, key, budget)
 	}}
 }
 
-// answerApplyPrompts writes one Apply answer per prompt until the process exits
-// and reports its exit code. It stops on exit rather than on a fixed finding
-// count, so an extra buffered answer is harmless and a prompt it has not yet seen
-// is still answered. An answer written after the process has exited is not an
+// answerApplyPrompts writes one answer per prompt until the process exits and
+// reports its exit code. It stops on exit rather than on a fixed finding count,
+// so an extra buffered answer is harmless and a prompt it has not yet seen is
+// still answered. An answer written after the process has exited is not an
 // error; one written while it is alive and fails is.
-func answerApplyPrompts(ses *driver.Session, budget time.Duration) error {
-	answer := []byte(applyFindingKey + "\n")
+func answerApplyPrompts(ses *driver.Session, key string, budget time.Duration) error {
+	answer := []byte(key + "\n")
 	answerUntilExit := func() (bool, error) {
 		if ses.HasExited() {
 			return true, nil
@@ -219,6 +260,167 @@ func answerApplyPrompts(ses *driver.Session, budget time.Duration) error {
 		return fmt.Errorf("the replay exited %d, want 0", code)
 	}
 	return nil
+}
+
+// StepAcceptDeclareOffer accepts the first-run point-of-refusal offer until the
+// seed has nothing left to ask. The offer is per path level: accepting a
+// container re-walks it, which can raise its still-unreviewed members as a new
+// offer. Every acceptance records the decoded path in learn.safe-key-patterns,
+// so the managed copy installs. The step requires at least one offer and stops
+// once the harness takes the screen, so a refusal that never asks fails here.
+func StepAcceptDeclareOffer() Step {
+	return Step{Name: "the user authorizes each path outside the reviewed policy", Run: func(c *Context) error {
+		ses, err := session(c)
+		if err != nil {
+			return err
+		}
+		return acceptDeclareOffers(ses, scaled(driver.TuiReadyTimeout))
+	}}
+}
+
+// acceptDeclareOffers answers every declare offer until the harness takes the
+// screen, the launcher exits, or budget elapses.
+func acceptDeclareOffers(ses *driver.Session, budget time.Duration) error {
+	deadline := time.Now().Add(budget)
+	answered := 0
+	for {
+		var err error
+		answered, err = answerOfferedDeclares(ses, answered)
+		if err != nil {
+			return err
+		}
+		if driver.TUIStarted(ses.Output()) {
+			return nil
+		}
+		if ses.HasExited() {
+			return fmt.Errorf("the launcher exited before the declare offer finished; output: %s",
+				ses.OutputTail())
+		}
+		if !time.Now().Before(deadline) {
+			return declareOfferTimeout(answered, budget, ses)
+		}
+		//testenv:allow polling the launcher output for the next declare offer
+		time.Sleep(declarePollInterval)
+	}
+}
+
+// answerOfferedDeclares answers each declare prompt printed since the last
+// answer, so an accepted container's newly raised members are authorized too.
+func answerOfferedDeclares(ses *driver.Session, answered int) (int, error) {
+	offered := strings.Count(
+		driver.MarkerText(string(ses.Output())),
+		driver.MarkerText(declareOfferMarker),
+	)
+	for answered < offered {
+		if err := ses.Write([]byte("y\n")); err != nil {
+			return answered, fmt.Errorf("answer the declare offer: %w", err)
+		}
+		answered++
+	}
+	return answered, nil
+}
+
+// declareOfferTimeout names the unanswered offer state.
+func declareOfferTimeout(answered int, budget time.Duration, ses *driver.Session) error {
+	if answered == 0 {
+		return fmt.Errorf("the first-run declare offer was not asked within %s; output: %s",
+			budget, ses.OutputTail())
+	}
+	return fmt.Errorf("the declare offer did not finish within %s; output: %s", budget, ses.OutputTail())
+}
+
+// StepAssertOutputContains asserts the active client's output holds marker, so a
+// launcher diagnostic a later TUI has already painted over is still checked.
+func StepAssertOutputContains(marker string) Step {
+	return AsCheck(Step{Name: "the launcher reports " + strconv.Quote(marker), Run: func(c *Context) error {
+		ses, err := session(c)
+		if err != nil {
+			return err
+		}
+		if !sessionOutputHas(ses, marker) {
+			return fmt.Errorf("the launcher never reported %q; output: %s", marker, ses.OutputTail())
+		}
+		return nil
+	}})
+}
+
+// sessionOutputHas reports whether ses has printed marker. It drains the reader
+// first: a command's wait can complete before its last output chunk reaches the
+// buffer, and WaitForMarker refuses a marker once the process has exited.
+func sessionOutputHas(ses *driver.Session, marker string) bool {
+	ses.DrainOutput(time.Second)
+	return strings.Contains(driver.MarkerText(string(ses.Output())), driver.MarkerText(marker))
+}
+
+// StepAssertConsentOffered asserts the write-back offered its D8 consent for the
+// new provider, so the applied config is a granted individual consent rather
+// than a silently written first baseline.
+func StepAssertConsentOffered() Step {
+	return AsCheck(Step{Name: "the write-back asks for individual consent", Run: func(c *Context) error {
+		ses, err := session(c)
+		if err != nil {
+			return err
+		}
+		if !sessionOutputHas(ses, consentOfferMarker) {
+			return fmt.Errorf("the write-back did not offer provider consent; output: %s", ses.OutputTail())
+		}
+		return nil
+	}})
+}
+
+// StepAssertDeclaredPattern asserts the per-slug user config learned the
+// user-approved path as pattern, so the acceptance is recorded rather than only
+// applied for this run.
+func StepAssertDeclaredPattern(pattern string) Step {
+	return AsCheck(Step{Name: "the per-slug config records the declared path", Run: func(c *Context) error {
+		dir, err := journeyScopeDir(c)
+		if err != nil {
+			return err
+		}
+		path, _, found, err := configdecode.FindFile(dir)
+		if err != nil {
+			return fmt.Errorf("find the per-slug config: %w", err)
+		}
+		if !found {
+			return fmt.Errorf("the per-slug config in %s was not written", dir)
+		}
+		data, err := os.ReadFile(path)
+		if err != nil {
+			return fmt.Errorf("read the per-slug config %s: %w", path, err)
+		}
+		if !strings.Contains(string(data), pattern) {
+			return fmt.Errorf("the per-slug config in %s does not record %q:\n%s", path, pattern, data)
+		}
+		return nil
+	}})
+}
+
+// StepAssertScopeNotWritten asserts a replay that declined every proposal wrote
+// nothing: no secret declaration and no managed agent config in the per-slug
+// scope.
+func StepAssertScopeNotWritten() Step {
+	return AsCheck(Step{Name: "the per-slug scope holds nothing", Run: func(c *Context) error {
+		dir, err := journeyScopeDir(c)
+		if err != nil {
+			return err
+		}
+		secretPath := configpaths.ConfigScope{Kind: configpaths.ScopePerSlugUser, Dir: dir}.EnvSecretYAMLFile()
+		_, statErr := os.Stat(secretPath)
+		if statErr == nil {
+			return fmt.Errorf("the declined replay wrote the secret declaration %s", secretPath)
+		}
+		if !errors.Is(statErr, fs.ErrNotExist) {
+			return fmt.Errorf("stat %s: %w", secretPath, statErr)
+		}
+		files, err := managedConfigFiles(dir, c.Agent)
+		if err != nil {
+			return err
+		}
+		if len(files) > 0 {
+			return fmt.Errorf("the declined replay wrote a managed agent config: %v", slices.Sorted(maps.Keys(files)))
+		}
+		return nil
+	}})
 }
 
 // StepAssertLearnArtefactGone asserts the isolated learn-artefact directory

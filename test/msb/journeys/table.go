@@ -8,7 +8,11 @@ import "slices"
 var Journeys = []Journey{
 	uc1Journey,
 	uc4Journey,
+	seedProviderJourney,
+	seedLocalMCPJourney,
+	seedUserApprovedJourney,
 	configLearnJourney,
+	configLearnDeclinedJourney,
 	attributionJourney,
 	coreSessionJourney,
 	loginJourney,
@@ -90,14 +94,18 @@ const (
 // to be covered or exempted with a non-empty reason, so a newly registered
 // harness fails the default suite until it is placed.
 var Exemptions = map[string]map[string]string{
-	uc1Journey.Name:              exemptionsFor(uc1Journey, rolloutLearnReason, learnBlockers),
-	uc4Journey.Name:              exemptionsFor(uc4Journey, rolloutLearnReason, learnBlockers),
-	configLearnJourney.Name:      exemptionsFor(configLearnJourney, rolloutLearnReason, learnBlockers),
-	attributionJourney.Name:      exemptionsFor(attributionJourney, rolloutLearnReason, learnBlockers),
-	coreSessionJourney.Name:      exemptionsFor(coreSessionJourney, rolloutCoreReason, nil),
-	loginJourney.Name:            exemptionsFor(loginJourney, loginReason, nil),
-	mcpLoginJourney.Name:         exemptionsFor(mcpLoginJourney, mcpLoginReason, nil),
-	proxyObservationJourney.Name: exemptionsFor(proxyObservationJourney, proxyObservationExemptReason, nil),
+	uc1Journey.Name:                 exemptionsFor(uc1Journey, rolloutLearnReason, learnBlockers),
+	uc4Journey.Name:                 exemptionsFor(uc4Journey, rolloutLearnReason, learnBlockers),
+	seedProviderJourney.Name:        exemptionsFor(seedProviderJourney, rolloutLearnReason, learnBlockers),
+	seedLocalMCPJourney.Name:        exemptionsFor(seedLocalMCPJourney, rolloutLearnReason, learnBlockers),
+	seedUserApprovedJourney.Name:    exemptionsFor(seedUserApprovedJourney, rolloutLearnReason, learnBlockers),
+	configLearnJourney.Name:         exemptionsFor(configLearnJourney, rolloutLearnReason, learnBlockers),
+	configLearnDeclinedJourney.Name: exemptionsFor(configLearnDeclinedJourney, rolloutLearnReason, learnBlockers),
+	attributionJourney.Name:         exemptionsFor(attributionJourney, rolloutLearnReason, learnBlockers),
+	coreSessionJourney.Name:         exemptionsFor(coreSessionJourney, rolloutCoreReason, nil),
+	loginJourney.Name:               exemptionsFor(loginJourney, loginReason, nil),
+	mcpLoginJourney.Name:            exemptionsFor(mcpLoginJourney, mcpLoginReason, nil),
+	proxyObservationJourney.Name:    exemptionsFor(proxyObservationJourney, proxyObservationExemptReason, nil),
 	secretSpikeJourney.Name: exemptionsFor(
 		secretSpikeJourney,
 		"the secret-substitution route spike starts with opencode2 (#794)",

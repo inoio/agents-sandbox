@@ -8,6 +8,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/inoio/agents-sandbox/internal/configpaths"
 	"github.com/inoio/agents-sandbox/test/msb/driver"
 )
 
@@ -75,9 +76,12 @@ func TestScopeWantResolvesAgainstTheHarnesssLearnFacts(t *testing.T) {
 		ManagedConfigHoldsCredential: true,
 	}
 
-	bare := ScopeWant{ManagedConfig: false, Placeholder: false, HeaderFields: nil}.expectation(learn, "stub.example")
+	bare := ScopeWant{ManagedConfig: false, Provider: false, Placeholder: false, HeaderFields: nil}.expectation(
+		learn,
+		"stub.example",
+	)
 	if bare.envVar != "STUB_API_KEY" || !slices.Equal(bare.hosts, []string{"stub.example"}) || bare.configKeys != nil ||
-		bare.placeholder {
+		bare.placeholder || bare.provider {
 		t.Errorf("bare expectation = %+v, want only the scoped credential", bare)
 	}
 	if len(bare.headerFields) != 0 {
@@ -86,6 +90,7 @@ func TestScopeWantResolvesAgainstTheHarnesssLearnFacts(t *testing.T) {
 	headers := []string{"authorization"}
 	observed := ScopeWant{
 		ManagedConfig: false,
+		Provider:      false,
 		Placeholder:   false,
 		HeaderFields:  headers,
 	}.expectation(
@@ -95,12 +100,15 @@ func TestScopeWantResolvesAgainstTheHarnesssLearnFacts(t *testing.T) {
 	if !slices.Equal(observed.headerFields, headers) {
 		t.Errorf("header fields = %v, want %v", observed.headerFields, headers)
 	}
-	full := ScopeWant{ManagedConfig: true, Placeholder: true, HeaderFields: nil}.expectation(learn, "stub.example")
-	if !slices.Equal(full.configKeys, []string{"baseURL"}) || !full.placeholder {
-		t.Errorf("full expectation = %+v, want the adapter's keys and the placeholder", full)
+	full := ScopeWant{ManagedConfig: true, Provider: true, Placeholder: true, HeaderFields: nil}.expectation(
+		learn,
+		"stub.example",
+	)
+	if !slices.Equal(full.configKeys, []string{"baseURL"}) || !full.placeholder || !full.provider {
+		t.Errorf("full expectation = %+v, want the adapter's keys, provider, and placeholder", full)
 	}
 	learn.ManagedConfigHoldsCredential = false
-	if keyless := (ScopeWant{ManagedConfig: true, Placeholder: true, HeaderFields: nil}).expectation(
+	if keyless := (ScopeWant{ManagedConfig: true, Provider: true, Placeholder: true, HeaderFields: nil}).expectation(
 		learn,
 		"stub.example",
 	); keyless.placeholder {
@@ -155,6 +163,69 @@ func TestAssertSecretScopeComparesTheHostsAndHeaders(t *testing.T) {
 				t.Errorf("err = %v, want the decode failure wrapped", err)
 			}
 		})
+	}
+}
+
+// TestStepAssertManagedConfigExcludesKey pins the pruned-delta check: a managed
+// config that still holds the key fails, and the same config without it passes.
+func TestStepAssertManagedConfigExcludesKey(t *testing.T) {
+	const agentName = "opencode2"
+	root := t.TempDir()
+	if err := os.MkdirAll(driver.ProjectDir(root, agentName), 0o750); err != nil {
+		t.Fatalf("create project dir: %v", err)
+	}
+	c := &Context{TB: t, Root: root, Agent: agentName, Harness: opencode2Harness, Home: t.TempDir()}
+	scopeDir, err := journeyScopeDir(c)
+	if err != nil {
+		t.Fatalf("journeyScopeDir: %v", err)
+	}
+	configDir := filepath.Join(scopeDir, agentName)
+	if err := os.MkdirAll(configDir, 0o750); err != nil {
+		t.Fatalf("create config dir: %v", err)
+	}
+	configPath := filepath.Join(configDir, "opencode.jsonc")
+	if err := os.WriteFile(configPath, []byte(`{"default_agent":"plan"}`), 0o600); err != nil {
+		t.Fatalf("write %s: %v", configPath, err)
+	}
+	if err := StepAssertManagedConfigExcludesKey("default_agent").Run(c); err == nil {
+		t.Error("a retained higher-layer key: got nil error, want failure")
+	}
+	if err := os.WriteFile(configPath, []byte(`{"model":"stub/stub"}`), 0o600); err != nil {
+		t.Fatalf("rewrite %s: %v", configPath, err)
+	}
+	if err := StepAssertManagedConfigExcludesKey("default_agent").Run(c); err != nil {
+		t.Errorf("a pruned higher-layer key: %v", err)
+	}
+}
+
+// TestStepAssertScopeNotWritten pins the declined-consent outcome: a scope with
+// a secret or a managed config fails, and an empty one passes.
+func TestStepAssertScopeNotWritten(t *testing.T) {
+	const agentName = "opencode2"
+	root := t.TempDir()
+	if err := os.MkdirAll(driver.ProjectDir(root, agentName), 0o750); err != nil {
+		t.Fatalf("create project dir: %v", err)
+	}
+	c := &Context{TB: t, Root: root, Agent: agentName, Harness: opencode2Harness, Home: t.TempDir()}
+	scopeDir, err := journeyScopeDir(c)
+	if err != nil {
+		t.Fatalf("journeyScopeDir: %v", err)
+	}
+	if err := StepAssertScopeNotWritten().Run(c); err != nil {
+		t.Errorf("an unwritten scope: %v", err)
+	}
+	secretPath := configpaths.ConfigScope{
+		Kind: configpaths.ScopePerSlugUser,
+		Dir:  scopeDir,
+	}.EnvSecretYAMLFile()
+	if err := os.MkdirAll(scopeDir, 0o750); err != nil {
+		t.Fatalf("create scope dir: %v", err)
+	}
+	if err := os.WriteFile(secretPath, []byte("STUB_API_KEY:\n  value: v\n"), 0o600); err != nil {
+		t.Fatalf("write %s: %v", secretPath, err)
+	}
+	if err := StepAssertScopeNotWritten().Run(c); err == nil {
+		t.Error("a written secret: got nil error, want failure")
 	}
 }
 

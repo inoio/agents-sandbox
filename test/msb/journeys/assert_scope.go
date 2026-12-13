@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 
 	"go.yaml.in/yaml/v4"
@@ -24,7 +25,13 @@ import (
 // is the adapter's; whether the journey's path produces them is the journey's.
 type ScopeWant struct {
 	ManagedConfig bool
-	Placeholder   bool
+	// Provider asserts the managed config carries a provider entry, so a
+	// write-back that only installed an unrelated key fails. It is the D8
+	// consent's effect: the provider the user consented to route traffic to.
+	Provider bool
+	// Placeholder asserts the managed config carries the credential as the
+	// ${ENVVAR} placeholder instead of a literal.
+	Placeholder bool
 	// HeaderFields are the request headers the credential is scoped to. A
 	// provider's inline key names none in its config entry, so a header can only
 	// come from the observation.
@@ -40,6 +47,7 @@ type scopeExpectation struct {
 	hosts        []string
 	headerFields []string
 	configKeys   []string
+	provider     bool
 	placeholder  bool
 }
 
@@ -55,6 +63,7 @@ func (want ScopeWant) expectation(learn LearnFacts, host string) scopeExpectatio
 		hosts:        []string{host},
 		headerFields: want.HeaderFields,
 		configKeys:   configKeys,
+		provider:     want.Provider,
 		placeholder:  want.Placeholder && learn.ManagedConfigHoldsCredential,
 	}
 }
@@ -91,6 +100,26 @@ func StepAssertScopeWritten(want ScopeWant) Step {
 			return err
 		}
 		return assertManagedConfig(dir, c.Agent, expectation)
+	}})
+}
+
+// StepAssertManagedConfigExcludesKey asserts the managed agent config omits key,
+// so a per-slug delta that pruned a higher layer's setting is checked as an
+// absence rather than inferred from the presence of the remaining keys.
+func StepAssertManagedConfigExcludesKey(key string) Step {
+	return AsCheck(Step{Name: "the managed config omits " + strconv.Quote(key), Run: func(c *Context) error {
+		dir, err := journeyScopeDir(c)
+		if err != nil {
+			return err
+		}
+		text, err := managedConfigText(dir, c.Agent)
+		if err != nil {
+			return err
+		}
+		if strings.Contains(text, key) {
+			return fmt.Errorf("the managed agent config in %s still carries %q:\n%s", dir, key, text)
+		}
+		return nil
 	}})
 }
 
@@ -169,7 +198,7 @@ func assertSecretScope(dir string, want scopeExpectation) error {
 // assertManagedConfig checks the managed agent config in dir for the wanted
 // config keys and the ${ENVVAR} placeholder.
 func assertManagedConfig(dir, agentName string, want scopeExpectation) error {
-	if len(want.configKeys) == 0 && !want.placeholder {
+	if len(want.configKeys) == 0 && !want.provider && !want.placeholder {
 		return nil
 	}
 	text, err := managedConfigText(dir, agentName)
@@ -180,6 +209,9 @@ func assertManagedConfig(dir, agentName string, want scopeExpectation) error {
 		if !strings.Contains(text, key) {
 			return fmt.Errorf("the managed agent config in %s does not carry key %q:\n%s", dir, key, text)
 		}
+	}
+	if want.provider && !strings.Contains(text, `"provider"`) {
+		return fmt.Errorf("the managed agent config in %s carries no provider entry:\n%s", dir, text)
 	}
 	if want.placeholder {
 		if want.envVar == "" {
