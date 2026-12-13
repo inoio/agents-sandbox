@@ -40,7 +40,7 @@
   - Read If: Working on host link/URL opening (#273), the in-VM `xdg-open` shim, or a VM→host action channel.
 - `guides/ai-code-review.md`
   - Description: This repo's AI reviewers: Greptile, CodeRabbit config, the maintainer correctness review, and reviewer-round mechanics.
-  - Read If: Changing reviewer setup or CodeRabbit settings; running a reviewer round; `scripts/enqueue-pr.sh` refusing a PR.
+  - Read If: Changing reviewer setup or CodeRabbit settings; running a reviewer round; `scripts/enqueue-pr.sh` refusing a PR; or reading `scripts/pr-review-state.sh`'s check split as if it were the ruleset's required set.
 - `guides/branch-worktree-cleanup.md`
   - Description: How `cleanup-merged-branches.sh` removes merged worktrees/branches and reports the rest.
   - Read If: Running local worktree cleanup; a branch the sweep kept or removed.

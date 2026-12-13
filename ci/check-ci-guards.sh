@@ -74,6 +74,52 @@ block_matches_fixed() {
   grep -F "$2" >/dev/null <<<"$1"
 }
 
+# A producer piped into an early-exit reader is a flake, not an error: the
+# reader stops at its last match, the producer loses the write race and dies of
+# SIGPIPE, and `pipefail` turns a real result into exit 141.
+#
+# This is a lexical scan of the tracked shell scripts, not a shell parser. Within
+# one pipeline segment — the text after a `|` up to the next one — it reports a
+# `head` word or a `grep` with a `q` or `m` short flag, wherever the flag or a
+# command prefix (`LC_ALL=C grep -q`) sits. It errs wide on purpose: a false
+# positive (`| sed s/head/x/`) costs one marked line, while a narrow pattern
+# costs a review round per missed form. Whole-line comments and any line marked
+# `# pipe-guard: ok: <reason>` are skipped, and quoting is not modelled: a
+# segment assembled from a variable, or one whose reader name never appears in
+# the text, can slip past.
+early_exit_reader_pipe='(^|[^|])\|[^|]*(\bhead\b|grep[^|]*[[:space:]]-[[:alpha:]]*[qm])'
+
+refuse_early_exit_reader_pipes() {
+  local root list file record line text
+  if ! root="$(git -C "$ROOT" rev-parse --show-toplevel 2>/dev/null)"; then
+    report "cannot list the tracked shell scripts under $ROOT (is it a git checkout?)"
+    return
+  fi
+  # A file, not a variable: a path list is NUL-delimited, and a shell variable
+  # cannot hold a NUL. Without -z git C-quotes a non-ASCII path
+  # (`"caf\303\251.sh"`), which the read below cannot open.
+  list="$(mktemp "${TMPDIR:-/tmp}/ci-guards-scripts.XXXXXX")"
+  if ! git -C "$root" ls-files -z --full-name '*.sh' >"$list"; then
+    rm -f "$list"
+    report "cannot list the tracked shell scripts under $root"
+    return
+  fi
+  while IFS= read -r -d '' file; do
+    [[ -n "$file" ]] || continue
+    if ! record="$(awk '/^[[:space:]]*#/ { next } /pipe-guard: ok/ { next } { printf "%d:%s\n", FNR, $0 }' "$root/$file" 2>&1)"; then
+      report "cannot read $file: $record"
+      continue
+    fi
+    while IFS= read -r record; do
+      line="${record%%:*}"
+      text="${record#*:}"
+      [[ "$text" =~ $early_exit_reader_pipe ]] || continue
+      report "$file:$line pipes a producer into an early-exit reader (SIGPIPE under pipefail fails the run)"
+    done <<<"$record"
+  done <"$list"
+  rm -f "$list"
+}
+
 # The canonical non-code path set, in the `paths-ignore` glob form. Every site
 # below must classify exactly these paths; the changelog rule adds one more (a
 # *_test.go change needs no fragment), asserted separately.
@@ -151,11 +197,19 @@ globs_from_paths_ignore() {
 # exemption it does not model is caught.
 globs_from_changes_regex() {
   local line regex alt body
-  # `grep -m1`, not `grep … | head -1`: `head` exits early, the producer can lose
-  # the write race and die of SIGPIPE, and `pipefail` then turns a real match into
-  # exit 141 with no output at all.
-  line="$(grep -m1 -F 'grep -vqE' "$CLASSIFY_SH")"
-  regex="$(printf '%s\n' "$line" | sed -E "s/.*grep -vqE '([^']*)'.*/\1/")"
+  # `awk … exit`, not a grep quiet-and-stop mode (`-q -m1`) and not a producer
+  # into the first-line reader: the reader exits early, the producer loses the
+  # write race and dies of SIGPIPE, and `pipefail` turns a real match into exit
+  # 141 with no output at all. Whether a grep with `-q -m1` drains its input
+  # before exiting is a build property (GNU grep drains it from 3.12 on), so the
+  # hazard surfaces on some builds only. `awk` reads every record itself, so
+  # nothing is left writing into a closed pipe.
+  line="$(awk -F 'grep -vqE' 'NF > 1 { print; exit }' "$CLASSIFY_SH")"
+  # Parameter expansion, not a `sed` pipeline: the segment would name a quiet
+  # grep in its argument, and a reader named in an argument is exactly the false
+  # positive the pipe scan errs towards.
+  regex="${line##*grep -vqE \'}"
+  regex="${regex%%\'*}"
   while IFS= read -r alt; do
     if [[ "$alt" =~ ^\^\((.+)\)$ ]]; then
       body="${BASH_REMATCH[1]}"
@@ -427,11 +481,15 @@ fi
 
 # The merge-queue step must be shape-only: presence there would re-derive a
 # batch diff the PR gate already covered, and has no single pull-request author.
-shape_step="$(printf '%s\n' "$changelog_block" | awk '
+# The block reaches `awk` as a here-string, not through a `printf` producer: the
+# program stops at the next step, so a producer would lose the write race to
+# SIGPIPE once the block outgrew the pipe buffer and `pipefail` would report 141
+# with no finding — the hazard this checker forbids elsewhere.
+shape_step="$(awk '
   /^[[:space:]]*- name: Check fragment shape/ { in_step = 1; next }
   in_step && /^[[:space:]]*- name:/ { exit }
   in_step { print }
-')"
+' <<<"$changelog_block")"
 if ! block_matches_fixed "$shape_step" 'ci/check-changelog.sh .'; then
   report "ci.yml: 'changelog' merge-group step does not run shape-only ci/check-changelog.sh ."
 fi
@@ -493,35 +551,22 @@ has_token "$classify_content" "grep -qE '^docs/'" \
 # shellcheck disable=SC2016 # literal '[ "$code" = true ]' token, not an expansion
 has_token "$classify_content" '[ "$code" = true ]' \
   "ci/classify-changes.sh: does not derive exec from code (missing [ \"\$code\" = true ])"
-# It must read the file directly: any producer piped into grep's quiet mode
-# fails open on a list larger than the pipe buffer (the producer dies of SIGPIPE
-# and pipefail reads the 141 as a non-match). Producer-agnostic — `printf`,
-# `cat`, `git diff`, … — and the `([^|]|^)\|` prefix keeps it from matching the
-# `|| grep -q` of a logical OR, so the classifier's own exec-rule line is not a
-# false positive.
-quiet_grep_pipe='([^|]|^)\|[^|]*grep[[:space:]]+-[[:alpha:]]*q'
-if grep -qE "$quiet_grep_pipe" "$CLASSIFY_SH"; then
-  report "ci/classify-changes.sh: pipes a producer into grep -q (a list past the pipe buffer fails open)"
+# The `changes` step's inline shell stays pipe-free: with no single `|` in the
+# block, nothing there can pipe a producer into an early exit, and the check
+# needs no shell parsing. `||` is a logical OR, not a pipeline, a block scalar's
+# `key: |` (with any chomping indicator) is YAML, not shell, and a whole-line
+# comment or a line marked `# pipe-guard: ok: <reason>` is skipped.
+changes_pipes="$(printf '%s\n' "$changes_block" | awk '
+  /pipe-guard: ok/ { next }
+  /^[[:space:]]*#/ { next }
+  /^[[:space:]]*[A-Za-z_-]+:[[:space:]]*\|[-+0-9]*[[:space:]]*$/ { next }
+  { line = $0; gsub(/\|\|/, "", line); if (line ~ /\|/) print }
+')"
+if [[ -n "$changes_pipes" ]]; then
+  report "ci.yml: 'changes' run body carries a pipe; keep the step pipe-free (a producer into an early exit fails under pipefail): $(sed -n '1p' <<<"$changes_pipes")"
 fi
 
-# The same hazard in the `changes` step's own inline shell: a future
-# `git diff … | grep -q` classification would fail open exactly as the old
-# inline form did.
-if block_matches "$changes_block" "$quiet_grep_pipe"; then
-  report "ci.yml: 'changes' pipes a producer into grep -q (a list past the pipe buffer fails open)"
-fi
-
-# The checker is not exempt from the hazard it enforces elsewhere: scan its own
-# code, comments stripped, for a producer piped straight into grep's quiet mode.
-# The pattern requires `grep` immediately after the pipe so a `grep -q…` literal
-# inside a quoted sed expression (the classifier's own extraction) is not read as
-# a pipeline. `grep` here reads the whole here-string (no `-q`), so it cannot
-# itself trip the pattern it detects.
-self_code="$(grep -vE '^[[:space:]]*#' "${BASH_SOURCE[0]}")"
-self_quiet_grep_pipe='([^|]|^)\|[[:space:]]*grep[[:space:]]+-[[:alpha:]]*q'
-if grep -E "$self_quiet_grep_pipe" >/dev/null <<<"$self_code"; then
-  report "ci/check-ci-guards.sh itself pipes a producer into grep -q (a real match can fail open under load)"
-fi
+refuse_early_exit_reader_pipes
 
 # Rename detection is on by default, and `--name-only` then prints only the
 # destination of a detected rename: `git mv internal/foo/bar.go
@@ -585,8 +630,12 @@ for job in lint test race deadcode; do
     report "ci.yml: '$job' body-step if: is missing needs.changes.outputs.exec != 'false'"
     continue
   fi
-  gate_count="$(printf '%s\n' "$gate_lines" | grep -c .)"
-  group_count="$(printf '%s\n' "$gate_lines" | grep -cF merge_group || true)"
+  # `awk` counts, not `grep -c`: a GNU grep that stops early on its own may read
+  # a whole here-string or not; `awk` reads every record, so neither count can
+  # come back 141 on a build where grep stops at its last match.
+  gate_count="$(printf '%s\n' "$gate_lines" | awk 'NF { n++ } END { print n + 0 }')"
+  # shellcheck disable=SC2016 # awk field and program, not shell expansions.
+  group_count="$(printf '%s\n' "$gate_lines" | awk 'index($0, "merge_group") { n++ } END { print n + 0 }')"
   [[ "$group_count" -eq "$gate_count" ]] \
     || report "ci.yml: '$job' body-step if: is missing merge_group on $((gate_count - group_count)) of $gate_count gated step(s) (the gate must keep the merge queue running)"
 done
@@ -618,6 +667,16 @@ done < <(
 )
 
 # --- Release-invariant guards. -------------------------------------------------
+#
+# The scans in this section read every line of their input. A `grep` (or `sed`)
+# that stops at its own last match while a `printf` producer still writes is the
+# hazard this checker forbids elsewhere: the producer loses the write race, dies
+# of SIGPIPE, and `pipefail` turns a passing scan into exit 141. Whether a
+# build's grep stops reading early is a build property (GNU grep did before
+# 3.12), and a single matching line in a small block hides the race, so the scan
+# itself is written to read everything: `block_matches` on a here-string,
+# `printf … | sort`/`sed` with no early exit, and the file-level `grep -q` with
+# no producer.
 #
 # Five facts keep the release pipeline honest, and no other gate pins them: a
 # push to a release branch triggers CI (so a patch reaches a tag only through a
@@ -781,7 +840,9 @@ has_token "$(job_block integration-cache-writer)" "github.ref == 'refs/heads/mai
 # The reader's release-push clause must carry the same `code` gate as the main
 # push's build, so a docs-only release push skips a build. The whole-block token
 # check above passes on the pull_request clause, so this must scope to the
-# release clause itself.
+# release clause itself: the `if:` block as written, read with its expressions
+# intact, so `refs/heads/release/` in the `on.push.branches` list or a comment
+# cannot stand in for the clause.
 release_clause="$(printf '%s\n' "$(job_block integration)" | grep -F 'refs/heads/release/' || true)"
 if [[ -z "$release_clause" ]]; then
   report "ci.yml: 'integration' if: is missing refs/heads/release/ (a release-branch push must run the build)"

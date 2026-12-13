@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 #
-# enqueue-pr.sh - put pull requests into the merge queue: wait for their
-# required checks, then enqueue them; with --stack, land a stack of PRs bottom-up.
+# enqueue-pr.sh - put a pull request into the merge queue: wait for its required
+# checks, then enqueue it. --stack lands a manual stack bottom-up, one PR at a
+# time; --native-stack lands a GitHub stack through its top PR.
 #
 # `main` merges only through the merge queue and repo auto-merge is disabled, so
 # `gh pr merge` is refused. The request goes through the REST async merge
@@ -11,24 +12,38 @@
 # the required checks have passed, so the script waits for them first.
 #
 # A single PR is enqueued and the script returns; it does not wait for the queue
-# to merge it. A stack is landed one PR at a time: each PR whose base is the
-# previous PR's branch is retargeted to the default branch once that PR merged,
-# enqueued, and waited for until it merges, so a still-open PR below it is never
-# taken along. The stack stops at the first PR that fails, is closed, or is
-# dropped from the queue.
+# to merge it. A manual stack is landed one PR at a time: each PR whose base is
+# the previous PR's branch is retargeted to the default branch once that PR
+# merged, enqueued, and waited for until it merges, so a still-open PR below it
+# is never taken along. The stack stops at the first PR that fails, is closed, or
+# is dropped from the queue.
+#
+# A native stack (GitHub's stacked pull requests) has no per-PR queue entry: the
+# landing is requested through its top PR only, and that request pins only the
+# top head. The stack, not the caller, owns membership: the PR given here is a
+# handle, and the members come from GitHub. The script watches each pending
+# member's required checks bottom-up and stops on the first failure, pins each
+# head and re-reads it, re-reads each review decision, then requests the landing
+# and waits for the pending members to merge. A member already merged is skipped,
+# so a re-run after a partial landing continues from the pending members. The
+# queue re-runs the members' checks on the ref it builds — `integration`,
+# `hermetic` and the `msb` suite do not run there — so the per-member watches are
+# the only place those pass. A push after the request is not covered, exactly as
+# for a single PR.
 #
 # Usage:
 #   enqueue-pr.sh <PR_NUMBER>
 #   enqueue-pr.sh --stack <PR_NUMBER> <PR_NUMBER>...   (bottom first)
+#   enqueue-pr.sh --native-stack <PR_NUMBER>           (any member of the stack)
 #
-# A stack's list starts at its bottom PR, the one based on the default branch;
+# A --stack list starts at its bottom PR, the one based on the default branch;
 # the script cannot tell which PR a merged base branch belonged to.
 #
-# Exit status: 0 when every PR is merged or was enqueued (with --stack: merged),
-# 1 when a PR's checks failed, a PR has merge conflicts, was closed, has a base
-# outside the stack, was dropped from the queue, still has a CHANGES_REQUESTED
-# review decision (or one that cannot be read), or the enqueue request failed,
-# 2 on a usage error.
+# Exit status: 0 when every PR is merged or was enqueued (with --stack or
+# --native-stack: merged), 1 when a PR's checks failed, a PR has merge conflicts,
+# was closed, has a base outside the stack, was dropped from the queue, still has
+# a CHANGES_REQUESTED review decision (or one that cannot be read), its head
+# moved after its watch, or the enqueue request failed, 2 on a usage error.
 
 set -euo pipefail
 
@@ -41,6 +56,12 @@ ENQUEUE_PR_API_VERSION="2026-03-10"
 # Polling interval while a stacked PR waits in the merge queue; overridable so a
 # test does not sleep.
 ENQUEUE_PR_POLL_SECONDS="${ENQUEUE_PR_POLL_SECONDS:-30}"
+# Polls to wait for GitHub to admit an accepted merge. `merge-async` answers
+# before the entry exists, and a stack can take minutes to appear; exhausting the
+# budget is reported as an admission timeout, not as a drop, because no poll can
+# show the request entered and then left the queue. Ten polls is ~5 minutes at the
+# default interval; overridable so a test does not wait.
+ENQUEUE_PR_ADMIT_POLLS="${ENQUEUE_PR_ADMIT_POLLS:-10}"
 # How long a failed check watch waits before it re-reads the PR's head, so a
 # push GitHub has not registered yet shows; overridable so a test does not sleep.
 ENQUEUE_PR_SETTLE_SECONDS="${ENQUEUE_PR_SETTLE_SECONDS:-20}"
@@ -49,16 +70,19 @@ usage() {
   sed -n '2,/^$/p' "$0" | sed 's/^# \{0,1\}//'
 }
 
-stack=0
-if [[ "${1:-}" == "--stack" ]]; then
-  stack=1
+mode="pr"
+case "${1:-}" in
+  --stack) mode="stack" ;;
+  --native-stack) mode="native" ;;
+esac
+if [[ "$mode" != "pr" ]]; then
   shift
 fi
 if [[ $# -eq 1 && ( "$1" == "-h" || "$1" == "--help" ) ]]; then
   usage
   exit 0
 fi
-if [[ $# -lt 1 || ( "$stack" == 0 && $# -ne 1 ) ]]; then
+if [[ $# -lt 1 || ( "$mode" != "stack" && $# -ne 1 ) ]]; then
   usage
   exit 2
 fi
@@ -305,35 +329,81 @@ enqueue_pr() {
   carry_backport_marker || true
 }
 
-# wait_merged polls PR $pr until it merges. Three polls in a row outside the
-# queue mean the queue dropped it (a failed merge-group run, a conflict).
-wait_merged() {
-  local state queued fields outside=0
-  printf 'enqueue-pr: PR #%s: waiting for the merge queue\n' "$pr"
+# merge_queue_fields PR: print the PR's `<state>\t<isInMergeQueue>`. `gh pr view`
+# has no isInMergeQueue field, so ask GraphQL; gh fills in the {owner} and
+# {repo} placeholders from the current repository.
+merge_queue_fields() {
+  # shellcheck disable=SC2016 # the GraphQL variables are literal, not shell expansions
+  gh api graphql -F owner='{owner}' -F name='{repo}' -F n="$1" \
+    -f query='query($owner:String!,$name:String!,$n:Int!){repository(owner:$owner,name:$name){pullRequest(number:$n){state isInMergeQueue}}}' \
+    --jq '.data.repository.pullRequest | [.state, .isInMergeQueue] | @tsv'
+}
+
+# wait_merged_all PR... waits for every PR to merge. `merge-async` accepts the
+# request before GitHub admits the entry, and admission can take minutes, so a
+# run of polls with nothing queued is not a drop until the entry was seen queued
+# once, or until ENQUEUE_PR_ADMIT_POLLS polls have passed since the request. A
+# member of a native stack may never hold the entry itself: GitHub reports
+# `isInMergeQueue` per PR, so only the absence of an entry anywhere in the stack
+# counts.
+wait_merged_all() {
+  local -a members=("$@")
+  local -A last_state=()
+  local member state queued fields queued_any moved merged stalled=0 polls=0 admitted=0
+  local admit_after="$ENQUEUE_PR_ADMIT_POLLS"
+  printf 'enqueue-pr: waiting for the merge queue\n'
   while :; do
-    # gh pr view has no isInMergeQueue field, so ask GraphQL; gh fills in the
-    # {owner} and {repo} placeholders from the current repository.
-    # shellcheck disable=SC2016 # the GraphQL variables are literal, not shell expansions
-    if ! fields="$(gh api graphql -F owner='{owner}' -F name='{repo}' -F n="$pr" \
-      -f query='query($owner:String!,$name:String!,$n:Int!){repository(owner:$owner,name:$name){pullRequest(number:$n){state isInMergeQueue}}}' \
-      --jq '.data.repository.pullRequest | [.state, .isInMergeQueue] | @tsv')"; then
-      printf 'enqueue-pr: PR #%s: could not read its state while it waits in the queue\n' "$pr" >&2
-      return 1
-    fi
-    IFS=$'\t' read -r state queued <<<"$fields"
-    case "$state" in
-      MERGED)
-        printf 'enqueue-pr: PR #%s: merged\n' "$pr"
-        return 0
-        ;;
-      CLOSED)
-        printf 'enqueue-pr: PR #%s was closed while in the merge queue\n' "$pr" >&2
+    polls=$((polls + 1))
+    queued_any=0
+    moved=0
+    merged=0
+    for member in "${members[@]}"; do
+      if ! fields="$(merge_queue_fields "$member")"; then
+        printf 'enqueue-pr: PR #%s: could not read its state while it waits in the queue\n' "$member" >&2
         return 1
-        ;;
-    esac
-    if [[ "$queued" == "true" ]]; then outside=0; else outside=$((outside + 1)); fi
-    if ((outside >= 3)); then
-      printf 'enqueue-pr: PR #%s was dropped from the merge queue\n' "$pr" >&2
+      fi
+      IFS=$'\t' read -r state queued <<<"$fields"
+      case "$state" in
+        MERGED) merged=$((merged + 1)) ;;
+        CLOSED)
+          printf 'enqueue-pr: PR #%s was closed while it waited in the merge queue\n' "$member" >&2
+          return 1
+          ;;
+      esac
+      if [[ "$queued" == "true" ]]; then queued_any=1; fi
+      if [[ "${last_state[$member]:-}" != "$state" ]]; then moved=1; fi
+      last_state[$member]="$state"
+    done
+    if ((merged == ${#members[@]})); then
+      if ((${#members[@]} == 1)); then
+        printf 'enqueue-pr: PR #%s: merged\n' "${members[0]}"
+      else
+        printf 'enqueue-pr: stack: merged\n'
+      fi
+      return 0
+    fi
+    if ((queued_any)); then admitted=1; fi
+    if ((admitted)); then
+      # Admitted once, now absent from the queue and not merged: dropped.
+      if ((queued_any || moved)); then stalled=0; else stalled=$((stalled + 1)); fi
+      if ((stalled >= 3)); then
+        if ((${#members[@]} == 1)); then
+          printf 'enqueue-pr: PR #%s was dropped from the merge queue\n' "${members[0]}" >&2
+        else
+          printf 'enqueue-pr: the stack was dropped from the merge queue\n' >&2
+        fi
+        return 1
+      fi
+    elif ((polls > admit_after)); then
+      # Never queued and never merged: the request was accepted, not admitted.
+      # That is not a drop, and calling it one claims a fact no poll shows.
+      if ((${#members[@]} == 1)); then
+        printf 'enqueue-pr: PR #%s: the merge queue did not admit it within %s polls; re-run once it is queued\n' \
+          "${members[0]}" "$admit_after" >&2
+      else
+        printf 'enqueue-pr: the merge queue did not admit the stack within %s polls; re-run once it is queued\n' \
+          "$admit_after" >&2
+      fi
       return 1
     fi
     sleep "$ENQUEUE_PR_POLL_SECONDS"
@@ -365,8 +435,122 @@ retarget_onto_default() {
   return 1
 }
 
-if [[ "$stack" == 0 ]]; then
+# native_stack_number is the stack the handle PR belongs to; native_head[PR] the
+# head commit a pending member's watched checks passed on.
+
+# native_stack_members STACK: print the stack's members bottom-up as
+# `<number>\t<state>\t<merged_at>`. The stack, not the caller, owns membership:
+# GitHub lands the whole stack from one request, so a member left out of a
+# caller's list would land without its watch.
+native_stack_members() {
+  gh api "repos/{owner}/{repo}/stacks/$1" \
+    --jq '.pull_requests[] | [.number, .state, (.merged_at // "")] | @tsv'
+}
+
+# watch_native_members watches every pending member bottom-up and records the
+# head its checks passed on. It stops at the first member that fails, conflicts,
+# or requests changes, so a broken member never reaches the landing request.
+watch_native_members() {
+  local member
+  for member in "$@"; do
+    pr="$member"
+    printf 'enqueue-pr: PR #%s: resolving\n' "$pr"
+    load_pr || return 1
+    refuse_if_changes_requested || return 1
+    printf 'enqueue-pr: PR #%s: waiting for checks\n' "$pr"
+    watch_checks || return 1
+    refuse_if_conflicted || return 1
+    refuse_if_changes_requested || return 1
+    if [[ -z "$watched_head" ]]; then
+      printf 'enqueue-pr: PR #%s: could not read its head commit\n' "$pr" >&2
+      return 1
+    fi
+    native_head[$member]="$watched_head"
+  done
+}
+
+# verify_native_members re-reads every member's head and review decision after
+# all the watches: the landing request pins only the top head, and a member
+# pushed or blocked while the other members' checks ran would otherwise land
+# unwatched. This is a preflight, not an atomic pin of every member.
+verify_native_members() {
+  local member head
+  for member in "$@"; do
+    pr="$member"
+    head="$(head_commit)"
+    if [[ -z "$head" ]]; then
+      printf 'enqueue-pr: PR #%s: could not read its head commit\n' "$pr" >&2
+      return 1
+    fi
+    if [[ "$head" != "${native_head[$member]}" ]]; then
+      printf 'enqueue-pr: PR #%s: its head moved to %s after its watch; run the landing again\n' \
+        "$pr" "$head" >&2
+      return 1
+    fi
+    refuse_if_changes_requested || return 1
+  done
+}
+
+# land_native_stack PR requests its stack's landing through the stack's top
+# pending member and waits for the pending members to merge.
+land_native_stack() {
+  local pr_number="$1" number state merged_at status top
+  local -a members=()
+  local -A native_head=()
+  local members_records
+  if ! native_stack_number="$(gh api "repos/{owner}/{repo}/pulls/$pr_number" --jq '.stack.number // empty')"; then
+    printf 'enqueue-pr: PR #%s: could not read its stack\n' "$pr_number" >&2
+    return 1
+  fi
+  if [[ -z "$native_stack_number" ]]; then
+    printf 'enqueue-pr: PR #%s is not part of a native stack; use --stack for a manual stack\n' "$pr_number" >&2
+    return 1
+  fi
+  if ! members_records="$(native_stack_members "$native_stack_number")"; then
+    printf 'enqueue-pr: stack %s: could not read its members\n' "$native_stack_number" >&2
+    return 1
+  fi
+  while IFS=$'\t' read -r number state merged_at; do
+    [[ -n "$number" ]] || continue
+    if [[ "$state" == "closed" && -z "$merged_at" ]]; then
+      printf 'enqueue-pr: PR #%s was closed without merging; the stack cannot land\n' "$number" >&2
+      return 1
+    fi
+    if [[ -n "$merged_at" ]]; then
+      continue
+    fi
+    members+=("$number")
+  done <<<"$members_records"
+  if ((${#members[@]} == 0)); then
+    printf 'enqueue-pr: stack %s is already landed\n' "$native_stack_number"
+    return 0
+  fi
+  top="${members[$((${#members[@]} - 1))]}"
+  printf 'enqueue-pr: stack %s: landing %s\n' "$native_stack_number" "${members[*]}"
+
+  watch_native_members "${members[@]}" || return 1
+  verify_native_members "${members[@]}" || return 1
+
+  printf 'enqueue-pr: PR #%s: stack landing request\n' "$top"
+  if ! status="$(gh api -X PUT "repos/{owner}/{repo}/pulls/$top/merge-async" \
+    -H "X-GitHub-Api-Version: $ENQUEUE_PR_API_VERSION" \
+    -f merge_action=merge_queue -f sha="${native_head[$top]}" --jq .status)"; then
+    printf 'enqueue-pr: PR #%s: stack landing request failed (its required checks must have passed)\n' "$top" >&2
+    return 1
+  fi
+  printf 'enqueue-pr: PR #%s: stack landing accepted (%s)\n' "$top" "${status:-queued}"
+
+  wait_merged_all "${members[@]}" || return 1
+  printf 'enqueue-pr: stack landed: %s\n' "${members[*]}"
+}
+
+if [[ "$mode" == "pr" ]]; then
   enqueue_pr
+  exit $?
+fi
+
+if [[ "$mode" == "native" ]]; then
+  land_native_stack "$@"
   exit $?
 fi
 
@@ -377,7 +561,7 @@ for pr in "$@"; do
   head_branch="$(gh pr view "$pr" --json headRefName -q .headRefName)" || exit 1
   enqueue_pr || exit 1
   if [[ "$merged" == 0 ]]; then
-    wait_merged || exit 1
+    wait_merged_all "$pr" || exit 1
   fi
   previous_head="$head_branch"
 done

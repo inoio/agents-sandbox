@@ -112,7 +112,8 @@ each PR whose base is the previous PR's branch onto `main` once that one merged,
 until it merges, so a PR never enters the queue while the PR under it is still open. The list starts at
 the stack's bottom PR. It refuses a PR based on an unmerged branch outside the list, and stops
 when the queue drops a PR (three polls outside the queue). The repo does not delete merged branches,
-so GitHub does not retarget a manually stacked PR by itself.
+so GitHub does not retarget a manually stacked PR by itself. A native stack (GitHub's stacked pull
+requests) has no per-PR queue entry: land it with `--native-stack`, below.
 
 Keep an open upper PR based on the lower PR until that one merges. Retargeting it to `main` early widens
 its diff by the lower PR's commits, so the required `changelog` check sees the lower PR's fragment and
@@ -157,6 +158,43 @@ branch a mid-stack PR directly targets. A stack rooted on another branch merges 
 a stack whose bottom PR still targets an already-merged feature branch would land there rather than
 `main`; retarget the bottom PR first.
 
+Create a native stack by posting its pull requests bottom-first:
+
+```console
+gh api --method POST repos/{owner}/{repo}/stacks --input - <<'JSON'
+{"pull_requests":[41,42,43]}
+JSON
+```
+
+The list must be contiguous — every PR after the first targets the branch of the one before it — or the
+API rejects it with a 422. It also refuses a stack while any member is in the merge queue, so dequeue each
+one first with the GraphQL `dequeuePullRequest` mutation:
+
+```console
+gh api graphql -f query='mutation($id:ID!){dequeuePullRequest(input:{id:$id}){mergeQueueEntry{position state}}}' \
+  -F id='<pull-request-node-id>'
+```
+
+Land it with `scripts/enqueue-pr.sh --native-stack <PR>` — any member of the stack; the script reads
+`pulls/<PR>.stack` and `stacks/<n>`, so membership and order come from GitHub rather than from the
+caller. A native stack has no per-PR queue entry — the landing is requested through its top pending
+member, and that request pins only the top head — so the script carries the guarantees a plain PR gets
+to every pending member:
+
+- It watches each pending member's required checks from the bottom up and stops on the first failure.
+  The queue re-runs the members on the ref it builds and skips `integration`, `hermetic` and the `msb`
+  suite there, so these watches are the only place those pass.
+- It pins each watched head, re-reads every member's head before the request, and re-reads every
+  member's `reviewDecision`: a member pushed or blocked while the other members' checks ran would
+  otherwise land unwatched, since GitHub gates the request on the top PR alone.
+- It requests the landing with `merge-async` pinned to the recorded top head and waits for the pending
+  members, failing on a member closed without merging or one dropped from the queue.
+
+A member already merged is skipped, so a re-run after a partial landing continues with what is left. A
+member closed without merging stops the landing. The re-reads are a preflight, not an atomic pin: a push
+between the last read and the request is not covered, exactly as for a single PR.
+`scripts/enqueue-pr.sh --stack` is the manual-stack counterpart, landing one PR at a time.
+
 A PR's base is **fixed while it is in a stack**: `gh pr edit <n> --base main` is refused ("Cannot
 change the base branch because the pull request is part of a stack"), and the Stacks API has no
 base-changing endpoint. To move the trunk, dissolve the stack and retarget the bottom PR:
@@ -168,8 +206,8 @@ gh pr edit <bottom> --base main
 
 Then land the PRs bottom-up as a manual stack with `scripts/enqueue-pr.sh --stack <bottom> … <top>`.
 The script refuses the bottom PR when it is based on a merged branch that is not `main` — its base is
-neither `main` nor the previous PR's head — so retarget it before running the script. A native stack
-left intact lands bottom-up the same way, and GitHub rebases the remaining PRs onto the trunk as each
+neither `main` nor the previous PR's head — so retarget it before running the script. A stack left
+intact lands with `--native-stack` instead, and GitHub rebases the remaining PRs onto the trunk as each
 one merges. (Deleting the stack's base branch also makes GitHub retarget the stack to the default
 branch, but a merged branch is not deleted here by convention.)
 

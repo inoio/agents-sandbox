@@ -211,7 +211,7 @@ func TestCIGuards(t *testing.T) {
 			"code=false\n",
 			"printf \"%s\\n\" \"$changed_files\" | grep -q x || true\ncode=false\n",
 		)
-		ciGuardsExpect(t, f.root, 1, "pipes a producer into grep -q")
+		ciGuardsExpect(t, f.root, 1, "ci/classify-changes.sh:4 pipes a producer into an early-exit reader")
 	})
 
 	t.Run("classifier piping cat into grep -vq", func(t *testing.T) {
@@ -222,7 +222,7 @@ func TestCIGuards(t *testing.T) {
 			"code=false\n",
 			"cat \"$changed_files\" | grep -vq x || true\ncode=false\n",
 		)
-		ciGuardsExpect(t, f.root, 1, "pipes a producer into grep -q")
+		ciGuardsExpect(t, f.root, 1, "ci/classify-changes.sh:4 pipes a producer into an early-exit reader")
 	})
 
 	t.Run("changes step piping a git diff into grep -q", func(t *testing.T) {
@@ -233,7 +233,7 @@ func TestCIGuards(t *testing.T) {
 			`output="$(ci/classify-changes.sh /tmp/changed.txt)"`,
 			`output="$(git diff --no-renames --name-only "$base" "$GITHUB_SHA" | grep -q foo)"`,
 		)
-		ciGuardsExpect(t, f.root, 1, "pipes a producer into grep -q")
+		ciGuardsExpect(t, f.root, 1, "'changes' run body carries a pipe")
 	})
 
 	t.Run("changes dropping the forced-full-set tag rule", func(t *testing.T) {
@@ -924,7 +924,196 @@ func TestCIGuards(t *testing.T) {
 
 	t.Run("this repository", func(t *testing.T) {
 		t.Parallel()
-		ciGuardsExpect(t, repositoryRoot(t), 0, "")
+		root := repositoryRoot(t)
+		if _, err := os.Stat(filepath.Join(root, ".git")); err != nil {
+			// The hermetic envelope runs the suite in a copy made without .git
+			// (specs/testing/test-isolation.md). There the guard cannot enumerate
+			// the tracked scripts and reports that instead of passing vacuously.
+			ciGuardsExpect(t, root, 1, "cannot list the tracked shell scripts")
+			return
+		}
+		ciGuardsExpect(t, root, 0, "")
+	})
+
+	// A reader that stops at a marker turns a `printf` producer into a SIGPIPE
+	// victim once the block outgrows the ~64 KiB pipe buffer, and `pipefail`
+	// reports 141 instead of the finding. The changelog job block is the one block
+	// the guard splits on a marker (the merge-group step), so padding it past the
+	// buffer pins that the splitter is fed without a producer to kill.
+	t.Run("a changelog block past the pipe buffer", func(t *testing.T) {
+		t.Parallel()
+		f := newCIGuardsFixture(t)
+		f.replace(
+			".github/workflows/ci.yml",
+			"      - name: Check fragments\n",
+			"      - name: Check fragments\n      # "+strings.Repeat("p", 300<<10)+"\n",
+		)
+		ciGuardsExpect(t, f.root, 0, "")
+	})
+
+	t.Run("the checker reads whole inputs, not a first match or a first line", func(t *testing.T) {
+		t.Parallel()
+		var code []string
+		for line := range strings.SplitSeq(readText(t, copyCIGuardsScript(t, "")), "\n") {
+			if !strings.HasPrefix(strings.TrimSpace(line), "#") {
+				code = append(code, line)
+			}
+		}
+		source := strings.Join(code, "\n")
+		for _, forbidden := range []string{"grep -m1", "grep -q -m", "| head", "| grep -q", "executable_shell"} {
+			if strings.Contains(source, forbidden) {
+				t.Errorf(
+					"checker code contains %q; a reader that stops at its last match can die of SIGPIPE under pipefail",
+					forbidden,
+				)
+			}
+		}
+	})
+
+	t.Run("a tracked script piping into head is reported with its file and line", func(t *testing.T) {
+		t.Parallel()
+		f := newCIGuardsFixture(t)
+		f.write("scripts/sample.sh", "#!/usr/bin/env bash\nls | head -1\n")
+		f.stageGit()
+		ciGuardsExpect(t, f.root, 1, "scripts/sample.sh:2 pipes a producer into an early-exit reader")
+	})
+
+	t.Run("a tracked script piping into a quiet or max-count grep is reported", func(t *testing.T) {
+		t.Parallel()
+		f := newCIGuardsFixture(t)
+		f.write("scripts/sample.sh", "#!/usr/bin/env bash\ngit diff | grep -q foo\ngit diff | grep -m1 foo\n")
+		f.stageGit()
+		result := runCIGuards(t, f.root)
+		assertStatus(t, result, 1)
+		assertContains(t, "stderr", result.Stderr, "scripts/sample.sh:2 pipes a producer")
+		assertContains(t, "stderr", result.Stderr, "scripts/sample.sh:3 pipes a producer")
+	})
+
+	t.Run("a quiet grep with a split flag or a prefix is reported", func(t *testing.T) {
+		t.Parallel()
+		f := newCIGuardsFixture(t)
+		f.write("scripts/sample.sh", "#!/usr/bin/env bash\n"+
+			"git diff | grep -E -q foo\n"+
+			"git diff | LC_ALL=C grep -vqE foo\n"+
+			"git diff | command grep -q foo\n")
+		f.stageGit()
+		result := runCIGuards(t, f.root)
+		assertStatus(t, result, 1)
+		for _, line := range []string{"sample.sh:2 ", "sample.sh:3 ", "sample.sh:4 "} {
+			assertContains(t, "stderr", result.Stderr, line)
+		}
+	})
+
+	t.Run("a word containing head is not a reader", func(t *testing.T) {
+		t.Parallel()
+		f := newCIGuardsFixture(t)
+		f.write("scripts/sample.sh", "#!/usr/bin/env bash\nls | headless -1\ngit diff | grep -c foo\n")
+		f.stageGit()
+		ciGuardsExpect(t, f.root, 0, "")
+	})
+
+	t.Run("a non-ASCII filename is read, not skipped", func(t *testing.T) {
+		t.Parallel()
+		f := newCIGuardsFixture(t)
+		f.write("scripts/café.sh", "#!/usr/bin/env bash\nls | head -1\n")
+		f.stageGit()
+		ciGuardsExpect(t, f.root, 1, "scripts/café.sh:2 pipes a producer")
+	})
+
+	t.Run("a tracked script missing from the worktree is reported", func(t *testing.T) {
+		t.Parallel()
+		f := newCIGuardsFixture(t)
+		f.write("scripts/gone.sh", "#!/usr/bin/env bash\ntrue\n")
+		f.stageGit()
+		if err := os.Remove(f.path("scripts/gone.sh")); err != nil {
+			t.Fatalf("remove fixture script: %v", err)
+		}
+		ciGuardsExpect(t, f.root, 1, "cannot read scripts/gone.sh")
+	})
+
+	t.Run("a read from a tracked file is not a pipeline", func(t *testing.T) {
+		t.Parallel()
+		f := newCIGuardsFixture(t)
+		f.write("scripts/sample.sh", "#!/usr/bin/env bash\ngit diff || grep -q foo\ngrep -q foo /tmp/list\n")
+		f.stageGit()
+		ciGuardsExpect(t, f.root, 0, "")
+	})
+
+	t.Run("a comment line and a marked line are skipped", func(t *testing.T) {
+		t.Parallel()
+		f := newCIGuardsFixture(t)
+		f.write("scripts/sample.sh",
+			"#!/usr/bin/env bash\n# never write git diff | head -1\n"+
+				"note='x | head -1' # pipe-guard: ok: names the pattern it forbids\n")
+		f.stageGit()
+		ciGuardsExpect(t, f.root, 0, "")
+	})
+
+	t.Run("an untracked script is not scanned", func(t *testing.T) {
+		t.Parallel()
+		f := newCIGuardsFixture(t)
+		f.write("scripts/untracked.sh", "#!/usr/bin/env bash\nls | head -1\n")
+		ciGuardsExpect(t, f.root, 0, "")
+	})
+
+	t.Run("a pipe in the changes step is reported", func(t *testing.T) {
+		t.Parallel()
+		f := newCIGuardsFixture(t)
+		f.replaceInJob("changes",
+			`output="$(ci/classify-changes.sh /tmp/changed.txt)"`,
+			`output="$(ci/classify-changes.sh /tmp/changed.txt | head -1)"`, false)
+		ciGuardsExpect(t, f.root, 1, "'changes' run body carries a pipe")
+	})
+
+	t.Run("a root without a checkout is reported, not passed", func(t *testing.T) {
+		t.Parallel()
+		f := newCIGuardsFixture(t)
+		if err := os.RemoveAll(filepath.Join(f.root, ".git")); err != nil {
+			t.Fatalf("remove .git: %v", err)
+		}
+		ciGuardsExpect(t, f.root, 1, "cannot list the tracked shell scripts")
+	})
+
+	t.Run("a comment line in the changes step is not a pipe", func(t *testing.T) {
+		t.Parallel()
+		f := newCIGuardsFixture(t)
+		f.replaceInJob(
+			"changes",
+			`output="$(ci/classify-changes.sh /tmp/changed.txt)"`,
+			"# the classifier's list | the exempt set\n            output=\"$(ci/classify-changes.sh /tmp/changed.txt)\"",
+			false,
+		)
+		ciGuardsExpect(t, f.root, 0, "")
+	})
+
+	t.Run("a block scalar header with a chomping indicator is not a pipe", func(t *testing.T) {
+		t.Parallel()
+		f := newCIGuardsFixture(t)
+		f.replace(".github/workflows/ci.yml",
+			"        run: |\n          set -euo pipefail\n          code=false",
+			"        run: |-\n          set -euo pipefail\n          code=false")
+		ciGuardsExpect(t, f.root, 0, "")
+	})
+
+	t.Run("a marked line in the changes step is not a pipe", func(t *testing.T) {
+		t.Parallel()
+		f := newCIGuardsFixture(t)
+		f.replaceInJob(
+			"changes",
+			`output="$(ci/classify-changes.sh /tmp/changed.txt)"`,
+			"output=\"$(ci/classify-changes.sh /tmp/changed.txt)\" # pipe-guard: ok: names the pipe it forbids | here",
+			false,
+		)
+		ciGuardsExpect(t, f.root, 0, "")
+	})
+
+	t.Run("a logical OR in the changes step is not a pipe", func(t *testing.T) {
+		t.Parallel()
+		f := newCIGuardsFixture(t)
+		f.replaceInJob("changes",
+			`output="$(ci/classify-changes.sh /tmp/changed.txt)"`,
+			`output="$(ci/classify-changes.sh /tmp/changed.txt)" || true`, false)
+		ciGuardsExpect(t, f.root, 0, "")
 	})
 }
 
@@ -955,6 +1144,22 @@ func runCIGuards(t *testing.T, root string) ScriptResult {
 	return RunScript(t, repository, nil, filepath.Join(repository, "ci", "check-ci-guards.sh"), root)
 }
 
+// copyCIGuardsScript copies the real checker into a temp file and appends text,
+// returning the copy's path.
+func copyCIGuardsScript(t *testing.T, appended string) string {
+	t.Helper()
+	source := filepath.Join(repositoryRoot(t), "ci", "check-ci-guards.sh")
+	data, err := os.ReadFile(source)
+	if err != nil {
+		t.Fatalf("read %s: %v", source, err)
+	}
+	path := filepath.Join(t.TempDir(), "check-ci-guards.sh")
+	if err := os.WriteFile(path, append(data, []byte(appended)...), 0o755); err != nil {
+		t.Fatalf("write %s: %v", path, err)
+	}
+	return path
+}
+
 // ciGuardsFixture is a throwaway root whose four exempt-path sites agree.
 type ciGuardsFixture struct {
 	t    *testing.T
@@ -973,7 +1178,21 @@ func newCIGuardsFixture(t *testing.T) *ciGuardsFixture {
 	f.write(".github/workflows/msb-pr.yml", ciGuardsMSBPRContent)
 	f.write(".github/workflows/msb-suite.yml", ciGuardsMSBSuiteContent)
 	f.write("ci/check-changelog.sh", ciGuardsChangelogContent)
+	f.stageGit()
 	return f
+}
+
+// stageGit makes the fixture a checkout with everything so far staged, so the
+// scan over `git ls-files` sees the fixture's shell scripts. A file written
+// after this call stays untracked.
+func (f *ciGuardsFixture) stageGit() {
+	f.t.Helper()
+	// An explicit empty template keeps a host GIT_TEMPLATE_DIR out of the fixture.
+	gitRun(f.t, f.root, "init", "-q", "--template=")
+	// -f, not -A alone: a host core.excludesFile naming `*.sh` would otherwise
+	// leave a fixture script untracked, and the scan would not see it. The
+	// attributes file is read from the host too, and -f does not cover it.
+	gitRun(f.t, f.root, "-c", "core.attributesFile=/dev/null", "add", "-f", "-A")
 }
 
 // path resolves a fixture-relative path.
@@ -1275,9 +1494,9 @@ jobs:
           harness=false
           if base=$(ci/event-base.sh) && git diff --no-renames --name-only "$base" "$GITHUB_SHA" > /tmp/changed.txt; then
             output="$(ci/classify-changes.sh /tmp/changed.txt)"
-            code="$(printf '%s\n' "$output" | sed -n 's/^code=//p')"
-            exec="$(printf '%s\n' "$output" | sed -n 's/^exec=//p')"
-            harness="$(printf '%s\n' "$output" | sed -n 's/^harness=//p')"
+            code="$(sed -n 's/^code=//p' <<<"$output")"
+            exec="$(sed -n 's/^exec=//p' <<<"$output")"
+            harness="$(sed -n 's/^harness=//p' <<<"$output")"
           else
             code=true
             exec=true

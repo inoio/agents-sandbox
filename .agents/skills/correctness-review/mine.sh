@@ -12,10 +12,10 @@ if ! rows="$(
   gh api --paginate "repos/$repo/pulls/comments" \
     --jq '.[] | select(.user.login == "greptile-apps[bot]") | [.pull_request_url, .path, .body] | @tsv' \
   | while IFS=$'\t' read -r prurl path body; do
-      sev=$(printf '%s' "$body" | grep -oE 'badges/p[0-9]' | head -1 | sed 's#badges/##')
+      sev=$(grep -oE 'badges/p[0-9]' <<<"$body" | sed -n '1s#badges/##p')
       [ -n "$sev" ] || continue
       pr="${prurl##*/}"
-      title=$(printf '%s' "$body" | grep -oE '\*\*[^*]+\*\*' | head -1 | sed 's/\*\*//g')
+      title=$(grep -oE '\*\*[^*]+\*\*' <<<"$body" | sed -n '1{s/\*\*//g;p}')
       printf '%s\t%s\t%s\t%s\n' "$pr" "$path" "$sev" "$title"
     done | sort -u
 )"; then

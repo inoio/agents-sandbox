@@ -2,6 +2,7 @@ package scripts
 
 import (
 	"encoding/json"
+	"fmt"
 	"maps"
 	"os"
 	"path/filepath"
@@ -99,10 +100,12 @@ func TestEnqueuePr(t *testing.T) {
 		t.Parallel()
 		h := newEnqueuePrHarness(t)
 		for name, args := range map[string][]string{
-			"no PR":                 {},
-			"two PRs without stack": {"41", "42"},
-			"stack without PRs":     {"--stack"},
-			"not a number":          {"--stack", "41", "x"},
+			"no PR":                     {},
+			"two PRs without stack":     {"41", "42"},
+			"stack without PRs":         {"--stack"},
+			"native stack without PRs":  {"--native-stack"},
+			"native stack with two PRs": {"--native-stack", "41", "42"},
+			"not a number":              {"--stack", "41", "x"},
 		} {
 			if result := h.run(`{}`, nil, nil, args...); result.Status != 2 {
 				t.Errorf("%s: exit %d, want 2", name, result.Status)
@@ -126,6 +129,242 @@ func TestEnqueuePr(t *testing.T) {
 		assertEnqueuePrCallOrder(t, h.argv(), "pulls/41/merge-async", "pr edit 42 --base main")
 		assertEnqueuePrCallOrder(t, h.argv(), "pr edit 42 --base main", "pulls/42/merge-async")
 		assertContains(t, "argv", h.argv(), "sha=b42")
+	})
+
+	t.Run("native stack derives its members and lands through the derived top", func(t *testing.T) {
+		t.Parallel()
+		h := newEnqueuePrHarness(t)
+
+		result := h.runNative(map[string]string{
+			"41": nativeView(41, "feat-a", "a41"),
+			"42": nativeView(42, "feat-b", "b42"),
+			"43": nativeView(43, "feat-c", "c43"),
+		}, nativeStack(
+			nativeMember(41, "open", ""),
+			nativeMember(42, "open", ""),
+			nativeMember(43, "open", ""),
+		), nil, "42")
+
+		assertStatus(t, result, 0)
+		assertContains(t, "stdout", result.Stdout, "stack 900: landing 41 42 43")
+		assertContains(t, "stdout", result.Stdout, "stack landed: 41 42 43")
+		assertContains(t, "argv", h.argv(), "pulls/43/merge-async")
+		assertContains(t, "argv", h.argv(), "sha=c43")
+		assertNotContains(t, "argv", h.argv(), "pulls/41/merge-async")
+		assertNotContains(t, "argv", h.argv(), "pulls/42/merge-async")
+	})
+
+	t.Run("native stack derives the pending members after a partial landing", func(t *testing.T) {
+		t.Parallel()
+		h := newEnqueuePrHarness(t)
+
+		result := h.runNative(map[string]string{
+			"41": nativeView(41, "feat-a", "a41"),
+			"42": nativeView(42, "feat-b", "b42"),
+			"43": nativeView(43, "feat-c", "c43"),
+		}, nativeStack(
+			nativeMember(41, "closed", "2026-12-13T00:00:00Z"),
+			nativeMember(42, "open", ""),
+			nativeMember(43, "open", ""),
+		), nil, "41")
+
+		assertStatus(t, result, 0)
+		assertContains(t, "stdout", result.Stdout, "stack 900: landing 42 43")
+		assertContains(t, "argv", h.argv(), "pulls/43/merge-async")
+		assertNotContains(t, "argv", h.argv(), "pr checks 41")
+	})
+
+	t.Run("native stack reports an already-landed stack as landed", func(t *testing.T) {
+		t.Parallel()
+		h := newEnqueuePrHarness(t)
+
+		result := h.runNative(map[string]string{
+			"41": nativeView(41, "feat-a", "a41"),
+		}, nativeStack(
+			nativeMember(41, "closed", "2026-12-13T00:00:00Z"),
+			nativeMember(42, "closed", "2026-12-13T00:00:00Z"),
+		), nil, "41")
+
+		assertStatus(t, result, 0)
+		assertContains(t, "stdout", result.Stdout, "already landed")
+		assertNotContains(t, "argv", h.argv(), "merge-async")
+	})
+
+	t.Run("native stack refuses a pull request outside a stack", func(t *testing.T) {
+		t.Parallel()
+		h := newEnqueuePrHarness(t)
+
+		result := h.runNative(map[string]string{
+			"41": `{"state":"OPEN","id":"PR_41","baseRefName":"main","headRefName":"feat-a","headRefOid":"a41"}`,
+		}, "", nil, "41")
+
+		assertStatus(t, result, 1)
+		assertContains(t, "stderr", result.Stderr, "not part of a native stack")
+		assertNotContains(t, "argv", h.argv(), "merge-async")
+	})
+
+	t.Run("native stack refuses a member closed without merging", func(t *testing.T) {
+		t.Parallel()
+		h := newEnqueuePrHarness(t)
+
+		result := h.runNative(map[string]string{
+			"41": nativeView(41, "feat-a", "a41"),
+			"42": nativeView(42, "feat-b", "b42"),
+		}, nativeStack(
+			nativeMember(41, "open", ""),
+			nativeMember(42, "closed", ""),
+		), nil, "41")
+
+		assertStatus(t, result, 1)
+		assertContains(t, "stderr", result.Stderr, "closed without merging")
+		assertNotContains(t, "argv", h.argv(), "pr checks")
+	})
+
+	t.Run("native stack of one member lands through it", func(t *testing.T) {
+		t.Parallel()
+		h := newEnqueuePrHarness(t)
+
+		result := h.runNative(map[string]string{
+			"41": nativeView(41, "feat-a", "a41"),
+		}, nativeStack(nativeMember(41, "open", "")), nil, "41")
+
+		assertStatus(t, result, 0)
+		assertContains(t, "stdout", result.Stdout, "stack landed: 41")
+		assertContains(t, "argv", h.argv(), "sha=a41")
+	})
+
+	t.Run("native stack waits while only the top holds the queue entry", func(t *testing.T) {
+		t.Parallel()
+		h := newEnqueuePrHarness(t)
+
+		result := h.runNative(map[string]string{
+			"41": nativeView(41, "feat-a", "a41"),
+			"42": nativeView(42, "feat-b", "b42"),
+		}, nativeStack(
+			nativeMember(41, "open", ""),
+			nativeMember(42, "open", ""),
+		), map[string]string{"GH_NATIVE_STACK_MERGE_AFTER": "4"}, "41")
+
+		assertStatus(t, result, 0)
+		assertContains(t, "stdout", result.Stdout, "stack landed: 41 42")
+	})
+
+	t.Run("native stack waits out a submission the queue has not admitted", func(t *testing.T) {
+		t.Parallel()
+		h := newEnqueuePrHarness(t)
+
+		result := h.runNative(map[string]string{
+			"41": nativeView(41, "feat-a", "a41"),
+			"42": nativeView(42, "feat-b", "b42"),
+		}, nativeStack(
+			nativeMember(41, "open", ""),
+			nativeMember(42, "open", ""),
+		), map[string]string{
+			"GH_NATIVE_STACK_ADMIT_AFTER": "4",
+			"GH_NATIVE_STACK_MERGE_AFTER": "4",
+			"ENQUEUE_PR_ADMIT_POLLS":      "6",
+		}, "41")
+
+		assertStatus(t, result, 0)
+		assertContains(t, "stdout", result.Stdout, "stack landed: 41 42")
+	})
+
+	t.Run("native stack fails when the queue drops it after admission", func(t *testing.T) {
+		t.Parallel()
+		h := newEnqueuePrHarness(t)
+
+		result := h.runNative(map[string]string{
+			"41": nativeView(41, "feat-a", "a41"),
+			"42": nativeView(42, "feat-b", "b42"),
+		}, nativeStack(
+			nativeMember(41, "open", ""),
+			nativeMember(42, "open", ""),
+		), map[string]string{"GH_NATIVE_STACK_EJECT_AFTER": "2", "GH_NATIVE_STACK_MERGE_AFTER": "99"}, "41")
+
+		assertStatus(t, result, 1)
+		assertContains(t, "stderr", result.Stderr, "dropped from the merge queue")
+	})
+
+	t.Run("native stack reports an admission timeout as a timeout", func(t *testing.T) {
+		t.Parallel()
+		h := newEnqueuePrHarness(t)
+
+		result := h.runNative(map[string]string{
+			"41": nativeView(41, "feat-a", "a41"),
+		}, nativeStack(nativeMember(41, "open", "")), map[string]string{
+			"GH_NATIVE_STACK_ADMIT_AFTER": "99",
+			"ENQUEUE_PR_ADMIT_POLLS":      "2",
+		}, "41")
+
+		assertStatus(t, result, 1)
+		assertContains(t, "stderr", result.Stderr, "did not admit")
+		assertNotContains(t, "stderr", result.Stderr, "dropped from the merge queue")
+	})
+
+	t.Run("native stack stops when a member's checks fail", func(t *testing.T) {
+		t.Parallel()
+		h := newEnqueuePrHarness(t)
+
+		result := h.runNative(map[string]string{
+			"41": nativeView(41, "feat-a", "a41"),
+			"42": nativeView(42, "feat-b", "b42"),
+		}, nativeStack(
+			nativeMember(41, "open", ""),
+			nativeMember(42, "open", ""),
+		), map[string]string{"GH_CHECKS_EXIT": "1"}, "41")
+
+		assertStatus(t, result, 1)
+		assertNotContains(t, "argv", h.argv(), "merge-async")
+		assertNotContains(t, "argv", h.argv(), "pr checks 42")
+	})
+
+	t.Run("native stack stops on a member's conflict", func(t *testing.T) {
+		t.Parallel()
+		h := newEnqueuePrHarness(t)
+
+		result := h.runNative(map[string]string{
+			"41": `{"state":"OPEN","id":"PR_41","baseRefName":"main","headRefName":"feat-a","headRefOid":"a41",` +
+				`"mergeable":"CONFLICTING","mergeStateStatus":"DIRTY","stack":{"number":900}}`,
+		}, nativeStack(nativeMember(41, "open", "")), nil, "41")
+
+		assertStatus(t, result, 1)
+		assertContains(t, "stderr", result.Stderr, "has merge conflicts")
+		assertNotContains(t, "argv", h.argv(), "pr checks 41 --required --watch")
+		assertNotContains(t, "argv", h.argv(), "merge-async")
+	})
+
+	t.Run("native stack refuses a decision that changed during the watches", func(t *testing.T) {
+		t.Parallel()
+		h := newEnqueuePrHarness(t)
+
+		result := h.runNative(map[string]string{
+			"41": nativeView(41, "feat-a", "a41"),
+			"42": nativeView(42, "feat-b", "b42"),
+		}, nativeStack(
+			nativeMember(41, "open", ""),
+			nativeMember(42, "open", ""),
+		), map[string]string{"GH_REVIEW_DECISION_AFTER": "4"}, "41")
+
+		assertStatus(t, result, 1)
+		assertContains(t, "stderr", result.Stderr, "CHANGES_REQUESTED")
+		assertNotContains(t, "argv", h.argv(), "merge-async")
+	})
+
+	t.Run("native stack stops when a member's head moves before the request", func(t *testing.T) {
+		t.Parallel()
+		h := newEnqueuePrHarness(t)
+
+		result := h.runNative(map[string]string{
+			"41": nativeView(41, "feat-a", "a41"),
+			"42": nativeView(42, "feat-b", "b42"),
+		}, nativeStack(
+			nativeMember(41, "open", ""),
+			nativeMember(42, "open", ""),
+		), map[string]string{"GH_STACK_HEAD_AFTER": "4"}, "41")
+
+		assertStatus(t, result, 1)
+		assertContains(t, "stderr", result.Stderr, "its head moved")
+		assertNotContains(t, "argv", h.argv(), "merge-async")
 	})
 
 	t.Run("stack stops when the retarget fails", func(t *testing.T) {
@@ -318,7 +557,23 @@ func TestEnqueuePr(t *testing.T) {
 		assertNotContains(t, "argv", h.argv(), "pr edit 42 --base")
 	})
 
-	t.Run("stack stops when the queue drops a PR", func(t *testing.T) {
+	t.Run("stack waits out a submission the queue has not admitted", func(t *testing.T) {
+		t.Parallel()
+		h := newEnqueuePrHarness(t)
+
+		result := h.runStack(map[string]string{
+			"41": `{"state":"OPEN","id":"PR_41","baseRefName":"main","headRefName":"feat-a","headRefOid":"a41"}`,
+		}, map[string]string{
+			"GH_STACK_MERGE":         "1",
+			"GH_QUEUE_ADMIT_AFTER":   "3",
+			"ENQUEUE_PR_ADMIT_POLLS": "5",
+		}, "41")
+
+		assertStatus(t, result, 0)
+		assertContains(t, "stdout", result.Stdout, "stack landed: 41")
+	})
+
+	t.Run("stack reports a PR that never enters the queue as an admission timeout", func(t *testing.T) {
 		t.Parallel()
 		h := newEnqueuePrHarness(t)
 
@@ -328,7 +583,7 @@ func TestEnqueuePr(t *testing.T) {
 		}, nil, "41", "42")
 
 		assertStatus(t, result, 1)
-		assertContains(t, "stderr", result.Stderr, "PR #41 was dropped from the merge queue")
+		assertContains(t, "stderr", result.Stderr, "PR #41: the merge queue did not admit")
 		assertNotContains(t, "argv", h.argv(), "pulls/42/merge-async")
 	})
 
@@ -607,9 +862,56 @@ func (h *enqueuePrHarness) run(
 // environment (GH_STACK_MERGE makes an enqueued PR merge).
 func (h *enqueuePrHarness) runStack(docs map[string]string, extra map[string]string, prs ...string) ScriptResult {
 	h.t.Helper()
-	viewDir := filepath.Join(h.workDir, "views")
-	enqueuedDir := filepath.Join(h.workDir, "enqueued")
-	for _, dir := range []string{viewDir, enqueuedDir} {
+	viewDir, enqueuedDir, pollDir := h.seedDirs(docs)
+	stackEnv := map[string]string{
+		"GH_PR_VIEW_DIR":                viewDir,
+		"GH_ENQUEUED_DIR":               enqueuedDir,
+		"GH_STACK_HEAD_READS_FILE":      filepath.Join(h.workDir, "stack_head_reads"),
+		"GH_REVIEW_DECISION_READS_FILE": filepath.Join(h.workDir, "review_decision_reads"),
+		"GH_STACK_POLL_DIR":             pollDir,
+		"ENQUEUE_PR_POLL_SECONDS":       "0",
+	}
+	maps.Copy(stackEnv, extra)
+	return h.run(`{}`, nil, stackEnv, append([]string{"--stack"}, prs...)...)
+}
+
+// runNative seeds the per-PR payloads and the stack payload and executes the
+// script with --native-stack and one PR handle. An empty stack means the handle
+// is not part of a stack.
+func (h *enqueuePrHarness) runNative(
+	docs map[string]string,
+	stack string,
+	extra map[string]string,
+	handle string,
+) ScriptResult {
+	h.t.Helper()
+	viewDir, enqueuedDir, pollDir := h.seedDirs(docs)
+	stackPath := filepath.Join(h.workDir, "stack.json")
+	if stack != "" {
+		writeDoc(h.t, stackPath, stack)
+	}
+	env := map[string]string{
+		"GH_PR_VIEW_DIR":                viewDir,
+		"GH_ENQUEUED_DIR":               enqueuedDir,
+		"GH_STACK_FILE":                 stackPath,
+		"GH_NATIVE_STACK_TOP":           nativeStackTop(stack),
+		"GH_STACK_HEAD_READS_FILE":      filepath.Join(h.workDir, "stack_head_reads"),
+		"GH_REVIEW_DECISION_READS_FILE": filepath.Join(h.workDir, "review_decision_reads"),
+		"GH_STACK_POLL_DIR":             pollDir,
+		"ENQUEUE_PR_POLL_SECONDS":       "0",
+	}
+	maps.Copy(env, extra)
+	return h.run(`{}`, nil, env, "--native-stack", handle)
+}
+
+// seedDirs writes the per-PR view payloads and creates the directories a stack
+// mode run records into.
+func (h *enqueuePrHarness) seedDirs(docs map[string]string) (viewDir, enqueuedDir, pollDir string) {
+	h.t.Helper()
+	viewDir = filepath.Join(h.workDir, "views")
+	enqueuedDir = filepath.Join(h.workDir, "enqueued")
+	pollDir = filepath.Join(h.workDir, "polls")
+	for _, dir := range []string{viewDir, enqueuedDir, pollDir} {
 		if err := os.MkdirAll(dir, 0o700); err != nil {
 			h.t.Fatal(err)
 		}
@@ -617,13 +919,59 @@ func (h *enqueuePrHarness) runStack(docs map[string]string, extra map[string]str
 	for number, doc := range docs {
 		writeDoc(h.t, filepath.Join(viewDir, number+".json"), doc)
 	}
-	stackEnv := map[string]string{
-		"GH_PR_VIEW_DIR":          viewDir,
-		"GH_ENQUEUED_DIR":         enqueuedDir,
-		"ENQUEUE_PR_POLL_SECONDS": "0",
+	return viewDir, enqueuedDir, pollDir
+}
+
+// nativeView is a `gh pr view` payload for a pull request in stack 900.
+func nativeView(number int, branch, head string) string {
+	return fmt.Sprintf(
+		`{"state":"OPEN","id":"PR_%d","baseRefName":"main","headRefName":%q,"headRefOid":%q,"stack":{"number":900}}`,
+		number, branch, head,
+	)
+}
+
+// nativeMember is one entry of the stacks/<n> payload; a merged member carries
+// its merge time, as GitHub reports it.
+func nativeMember(number int, state, mergedAt string) string {
+	mergeField := `"merged_at":null`
+	if mergedAt != "" {
+		mergeField = `"merged_at":"` + mergedAt + `"`
 	}
-	maps.Copy(stackEnv, extra)
-	return h.run(`{}`, nil, stackEnv, append([]string{"--stack"}, prs...)...)
+	return fmt.Sprintf(
+		`{"number":%d,"state":%q,"draft":false,%s,"head":{"ref":"feat-%d","sha":"sha%d"}}`,
+		number, state, mergeField, number, number,
+	)
+}
+
+// nativeStack is a stacks/<n> payload in GitHub's bottom-up order.
+func nativeStack(members ...string) string {
+	return fmt.Sprintf(
+		`{"number":900,"open":true,"base":{"ref":"main"},"pull_requests":[%s]}`,
+		strings.Join(members, ","),
+	)
+}
+
+// nativeStackTop mirrors the script: the last member without a merge time.
+func nativeStackTop(stack string) string {
+	if stack == "" {
+		return ""
+	}
+	var doc struct {
+		PullRequests []struct {
+			Number   int     `json:"number"`
+			MergedAt *string `json:"merged_at"`
+		} `json:"pull_requests"`
+	}
+	if err := json.Unmarshal([]byte(stack), &doc); err != nil {
+		return ""
+	}
+	top := ""
+	for _, member := range doc.PullRequests {
+		if member.MergedAt == nil {
+			top = strconv.Itoa(member.Number)
+		}
+	}
+	return top
 }
 
 // argv returns the recorded gh argv log, one call per line.
@@ -676,6 +1024,11 @@ func enqueuePrFakeGh(args []string) (handled bool, stdout, stderr string, status
 		stdout, stderr, status = enqueuePrMergeAsync(args)
 	case args[0] == "api" && args[1] == "graphql":
 		stdout, stderr, status = enqueuePrQueueState(args)
+	case args[0] == "api" && strings.Contains(strings.Join(args, " "), "/stacks/"):
+		stdout, stderr, status = enqueuePrStack(args)
+	case args[0] == "api" && strings.Contains(strings.Join(args, " "), "/pulls/") &&
+		!strings.Contains(strings.Join(args, " "), "/merge-async"):
+		stdout, stderr, status = enqueuePrPull(args)
 	case args[0] == "repo" && args[1] == "view":
 		stdout, stderr, status = serveDocument(args, `{"defaultBranchRef":{"name":"main"}}`)
 	default:
@@ -758,7 +1111,64 @@ func enqueuePrQueueState(args []string) (string, string, int) {
 	if status != 0 {
 		return "", stderr, status
 	}
+	if envOption("GH_NATIVE_STACK_TOP") != "" {
+		view = enqueuePrNativeQueueView(number)
+	} else if after := enqueuePrEnvInt("GH_QUEUE_ADMIT_AFTER"); after > 0 {
+		view = enqueuePrPendingSubmissionView(number, after)
+	}
 	return serveDocument(args, `{"data":{"repository":{"pullRequest":`+strings.TrimSpace(view)+`}}}`)
+}
+
+// enqueuePrPendingSubmissionView models a single PR whose submission GitHub has
+// not admitted yet: nothing is queued and nothing merges for `after` polls,
+// then the queue takes it and merges it.
+func enqueuePrPendingSubmissionView(number string, after int) string {
+	polls := 0
+	if dir := envOption("GH_STACK_POLL_DIR"); dir != "" {
+		path := filepath.Join(dir, number)
+		polls = enqueuePrReadCount(path)
+		_ = enqueuePrWriteCount(path, polls+1)
+	}
+	if polls > after {
+		return `{"state":"MERGED","isInMergeQueue":false}`
+	}
+	return `{"state":"OPEN","isInMergeQueue":false}`
+}
+
+// enqueuePrNativeQueueView models a native stack's queue: the whole stack lands
+// under one entry, which GitHub reports on the top PR only, so a member without
+// the entry still reports isInMergeQueue false. Members merge after
+// GH_NATIVE_STACK_MERGE_AFTER polls of their own state (0 when
+// GH_NATIVE_STACK_MERGE requests an immediate merge), and GH_NATIVE_STACK_DROP
+// reports no entry and no progress, as a dropped landing does.
+func enqueuePrNativeQueueView(number string) string {
+	polls := 0
+	if dir := envOption("GH_STACK_POLL_DIR"); dir != "" {
+		path := filepath.Join(dir, number)
+		polls = enqueuePrReadCount(path)
+		_ = enqueuePrWriteCount(path, polls+1)
+	}
+	mergeAfter := 0
+	if envOption("GH_NATIVE_STACK_MERGE") == "" {
+		mergeAfter = enqueuePrEnvInt("GH_NATIVE_STACK_MERGE_AFTER")
+	}
+	state := "OPEN"
+	queued := number == envOption("GH_NATIVE_STACK_TOP")
+	switch {
+	case polls < enqueuePrEnvInt("GH_NATIVE_STACK_ADMIT_AFTER"):
+		queued = false
+	case enqueuePrEnvInt("GH_NATIVE_STACK_EJECT_AFTER") > 0 &&
+		polls > enqueuePrEnvInt("GH_NATIVE_STACK_EJECT_AFTER"):
+		queued = false
+	case polls >= mergeAfter:
+		state = "MERGED"
+		queued = false
+	}
+	doc, err := json.Marshal(map[string]any{"state": state, "isInMergeQueue": queued})
+	if err != nil {
+		return `{"state":"OPEN","isInMergeQueue":false}`
+	}
+	return string(doc)
 }
 
 // enqueuePrStackView serves `gh pr view <n>` for a stack case from
@@ -781,15 +1191,78 @@ func enqueuePrStackView(args []string, dir string) (string, string, int) {
 	if err := json.Unmarshal(data, &doc); err != nil {
 		return "", "fake gh: parse stack payload: " + err.Error() + "\n", 1
 	}
-	if _, err := os.Stat(filepath.Join(envOption("GH_ENQUEUED_DIR"), number)); err == nil &&
-		envOption("GH_STACK_MERGE") != "" {
-		doc["state"] = "MERGED"
+	if after := enqueuePrEnvInt("GH_STACK_HEAD_AFTER"); after > 0 && requestsJSONField(args, "headRefOid") {
+		path := envOption("GH_STACK_HEAD_READS_FILE")
+		reads := enqueuePrReadCount(path)
+		_ = enqueuePrWriteCount(path, reads+1)
+		if reads >= after {
+			doc["headRefOid"] = "new-head"
+		}
+	}
+	if enqueuePrEnqueued(number) {
+		// A native stack has one queue entry, on its top PR, and the queue merges
+		// every member from it.
+		if envOption("GH_NATIVE_STACK_MERGE") != "" || envOption("GH_STACK_MERGE") != "" {
+			doc["state"] = "MERGED"
+		}
 	}
 	encoded, err := json.Marshal(doc)
 	if err != nil {
 		return "", "fake gh: marshal stack payload: " + err.Error() + "\n", 1
 	}
 	return serveDocument(args, string(encoded))
+}
+
+// enqueuePrStack serves `gh api repos/{owner}/{repo}/stacks/<n>` from
+// GH_STACK_FILE.
+func enqueuePrStack(args []string) (string, string, int) {
+	data, err := os.ReadFile(envOption("GH_STACK_FILE"))
+	if err != nil {
+		return "", "fake gh: read stack payload: " + err.Error() + "\n", 1
+	}
+	return serveDocument(args, strings.TrimSpace(string(data)))
+}
+
+// enqueuePrPull serves `gh api repos/{owner}/{repo}/pulls/<n>` from the same
+// per-PR payload directory `gh pr view` reads, so a fixture declares its stack
+// membership once.
+func enqueuePrPull(args []string) (string, string, int) {
+	call := strings.Join(args, " ")
+	_, rest, ok := strings.Cut(call, "/pulls/")
+	if !ok {
+		return "", "fake gh: no pull request path in " + call + "\n", 1
+	}
+	end := strings.IndexFunc(rest, func(r rune) bool { return r < '0' || r > '9' })
+	if end < 0 {
+		end = len(rest)
+	}
+	number := rest[:end]
+	if number == "" {
+		return "", "fake gh: no pull request number in " + call + "\n", 1
+	}
+	data, err := os.ReadFile(filepath.Join(envOption("GH_PR_VIEW_DIR"), number+".json"))
+	if err != nil {
+		return "", "fake gh: no payload for PR " + number + ": " + err.Error() + "\n", 1
+	}
+	return serveDocument(args, strings.TrimSpace(string(data)))
+}
+
+// enqueuePrEnqueued reports whether the merge queue holds the PR: its own
+// marker exists, or a native stack's top-PR marker does (the whole stack is one
+// queue entry).
+func enqueuePrEnqueued(number string) bool {
+	dir := envOption("GH_ENQUEUED_DIR")
+	if dir == "" {
+		return false
+	}
+	if _, err := os.Stat(filepath.Join(dir, number)); err == nil {
+		return true
+	}
+	if envOption("GH_NATIVE_STACK_MERGE") == "" {
+		return false
+	}
+	entries, err := os.ReadDir(dir)
+	return err == nil && len(entries) > 0
 }
 
 // enqueuePrMovingHead serves a head-commit read for a PR whose head moves: the
@@ -819,14 +1292,16 @@ func enqueuePrChecks(args []string) (string, string, int) {
 			return "", "no checks reported on the 'x' branch\n", 1
 		}
 	}
-	if enqueuePrEnvInt("GH_CHECKS_FAIL_WATCHES") > 0 && slices.Contains(args, "--watch") {
+	if slices.Contains(args, "--watch") {
 		path := envOption("GH_CHECKS_WATCHES_FILE")
 		watches := enqueuePrReadCount(path)
 		_ = enqueuePrWriteCount(path, watches+1)
-		if watches < enqueuePrEnvInt("GH_CHECKS_FAIL_WATCHES") {
-			return "fake-tests\tfail\tfail\t1m\thttps://example.test/checks\n", "", 1
+		if threshold := enqueuePrEnvInt("GH_CHECKS_FAIL_WATCHES"); threshold > 0 {
+			if watches < threshold {
+				return "fake-tests\tfail\tfail\t1m\thttps://example.test/checks\n", "", 1
+			}
+			return "fake-tests\tpass\tpass\t1m\thttps://example.test/checks\n", "", 0
 		}
-		return "fake-tests\tpass\tpass\t1m\thttps://example.test/checks\n", "", 0
 	}
 	return "fake-tests\tpass\tpass\t1m\thttps://example.test/checks\n", "", enqueuePrEnvInt("GH_CHECKS_EXIT")
 }

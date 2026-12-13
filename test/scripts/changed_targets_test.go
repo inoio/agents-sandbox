@@ -149,6 +149,12 @@ func TestChangedTargets(t *testing.T) {
 		},
 		{"modified enqueue-pr script", "scripts/enqueue-pr.sh", "# x", []string{"enqueue-pr-test", "shellcheck"}},
 		{
+			"modified pr-review-state script",
+			"scripts/pr-review-state.sh",
+			"# x",
+			[]string{"pr-review-state-test", "shellcheck"},
+		},
+		{
 			"modified enqueue-pr Go harness",
 			"test/scripts/enqueue_pr_test.go",
 			"# x",
