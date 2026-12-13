@@ -97,19 +97,143 @@ func TestReviewGate(t *testing.T) {
 
 		assertReviewGateFail(t, result, "review-read-failed", "not a git checkout")
 	})
+
+	t.Run("a later fix commit invalidates the review", func(t *testing.T) {
+		t.Parallel()
+		h := newReviewGateHarness(t)
+		reviewed := h.head
+		h.advance("package thing\n\nfunc Fixed() {}\n")
+		h.writeView()
+		h.writeFiles("internal/thing.go")
+		h.writeReviews(newGateReview("coderabbitai[bot]", reviewed.String(), ""))
+
+		result := h.run("42")
+
+		assertReviewGateFail(t, result, "review-not-at-head", "request a review of the current head")
+	})
+
+	t.Run("an update-branch merge after the review keeps it valid", func(t *testing.T) {
+		t.Parallel()
+		h := newReviewGateHarness(t)
+		reviewed := h.head
+		h.mergeMainIntoWork()
+		h.writeView()
+		h.writeFiles("internal/thing.go")
+		h.writeReviews(newGateReview("coderabbitai[bot]", reviewed.String(), ""))
+
+		result := h.run("42")
+
+		assertStatus(t, result, 0)
+		assertReviewGatePass(t, result, "review at content from coderabbit")
+	})
+
+	t.Run("a rebase that preserves content keeps it valid", func(t *testing.T) {
+		t.Parallel()
+		h := newReviewGateHarness(t)
+		reviewed := h.head
+		h.rebaseOntoMovedMain()
+		h.writeView()
+		h.writeFiles("internal/thing.go")
+		h.writeReviews(newGateReview("coderabbitai[bot]", reviewed.String(), ""))
+
+		result := h.run("42")
+
+		assertStatus(t, result, 0)
+		assertReviewGatePass(t, result, "review at content from coderabbit")
+	})
+
+	t.Run("a stacked base resolves locally, not from origin", func(t *testing.T) {
+		t.Parallel()
+		h := newReviewGateHarness(t)
+		h.repo.SetBranch("lower", h.base)
+		h.repo.Checkout("lower")
+		h.repo.Write("lower.txt", "lower\n")
+		lower := h.repo.Commit("lower")
+		h.repo.SetBranch("work", lower)
+		h.repo.Checkout("work")
+		h.repo.Write("internal/thing.go", "package thing\n")
+		h.head = h.repo.Commit("head")
+		h.baseBranch = "lower"
+		h.writeView()
+		h.writeFiles("internal/thing.go")
+		h.writeReviews(newGateReview("coderabbitai[bot]", h.head.String(), ""))
+
+		result := h.run("42")
+
+		assertStatus(t, result, 0)
+		assertReviewGatePass(t, result, "review at head from coderabbit")
+	})
+
+	t.Run("a reviewed commit that cannot be resolved fails closed", func(t *testing.T) {
+		t.Parallel()
+		h := newReviewGateHarness(t)
+		h.writeView()
+		h.writeFiles("internal/thing.go")
+		h.writeReviews(newGateReview("coderabbitai[bot]", strings.Repeat("1", 40), ""))
+
+		result := h.run("42")
+
+		assertReviewGateFail(t, result, "review-not-at-head", "cannot be resolved")
+	})
+
+	t.Run("an unresolved thread fails", func(t *testing.T) {
+		t.Parallel()
+		h := newReviewGateHarness(t)
+		h.writeView()
+		h.writeFiles("internal/thing.go")
+		h.writeReviews(newGateReview("coderabbitai[bot]", h.head.String(), ""))
+		h.writeThreads(1)
+
+		result := h.run("42")
+
+		assertReviewGateFail(t, result, "unresolved-threads", "resolve them")
+	})
+
+	t.Run("a fully resolved thread set passes", func(t *testing.T) {
+		t.Parallel()
+		h := newReviewGateHarness(t)
+		h.writeView()
+		h.writeFiles("internal/thing.go")
+		h.writeReviews(newGateReview("coderabbitai[bot]", h.head.String(), ""))
+		h.writeThreads(0)
+
+		result := h.run("42")
+
+		assertStatus(t, result, 0)
+		assertReviewGatePass(t, result, "review at head from coderabbit")
+	})
+
+	t.Run("a review-thread read failure fails closed", func(t *testing.T) {
+		t.Parallel()
+		h := newReviewGateHarness(t)
+		h.writeView()
+		h.writeFiles("internal/thing.go")
+		h.writeReviews(newGateReview("coderabbitai[bot]", h.head.String(), ""))
+		h.state.writeMeta(42)
+		h.state.writeChecksError(42, "HTTP 401: Bad credentials (https://api.github.com/graphql)")
+		h.state.writeThreads(42)
+
+		result := h.run("42")
+
+		assertReviewGateFail(t, result, "review-read-failed", "review threads")
+	})
 }
 
 // reviewGateHarness drives the gate against a real git fixture and a fake gh.
 // The fixture holds a base commit on `main` and a head commit on `work`, so a
 // review's commit id can be a hash the gate resolves.
 type reviewGateHarness struct {
-	t        *testing.T
-	repo     *Repo
-	base     plumbing.Hash
-	head     plumbing.Hash
-	binDir   string
-	dataDir  string
-	argvPath string
+	t          *testing.T
+	repo       *Repo
+	base       plumbing.Hash
+	head       plumbing.Hash
+	baseBranch string
+	binDir     string
+	dataDir    string
+	argvPath   string
+	// state writes the pr-review-state snapshot files the gate reads for the
+	// unresolved-thread count, into the same data dir and with the same fake.
+	state *prReviewStateHarness
 
 	filesFail   bool
 	reviewsFail bool
@@ -133,15 +257,65 @@ func newReviewGateHarness(t *testing.T) *reviewGateHarness {
 	writeJSON(t, filepath.Join(dataDir, "owner.json"), map[string]any{
 		"owner": map[string]any{"login": "inoio"},
 	})
-	return &reviewGateHarness{
-		t:        t,
-		repo:     repo,
-		base:     base,
-		head:     head,
-		binDir:   BinDir(t, "gh"),
-		dataDir:  dataDir,
-		argvPath: filepath.Join(root, "argv.txt"),
+	binDir := BinDir(t, "gh")
+	argvPath := filepath.Join(root, "argv.txt")
+	h := &reviewGateHarness{
+		t:          t,
+		repo:       repo,
+		base:       base,
+		head:       head,
+		baseBranch: "main",
+		binDir:     binDir,
+		dataDir:    dataDir,
+		argvPath:   argvPath,
+		state: &prReviewStateHarness{
+			t:        t,
+			binDir:   binDir,
+			workDir:  repo.Dir(),
+			dataDir:  dataDir,
+			argvPath: argvPath,
+		},
 	}
+	// Every non-trivial pass reads the review state; the default is a PR whose
+	// threads are all resolved, and a case that needs otherwise overwrites it.
+	h.writeThreads(0)
+	return h
+}
+
+// advance commits a new content of the PR's file, moving the head.
+func (h *reviewGateHarness) advance(content string) {
+	h.t.Helper()
+	h.repo.Write("internal/thing.go", content)
+	h.head = h.repo.Commit("fix")
+}
+
+// mergeMainIntoWork advances main with an unrelated file, then merges main into
+// work: the PR's own diff is unchanged, so the review still covers the content.
+func (h *reviewGateHarness) mergeMainIntoWork() {
+	h.t.Helper()
+	reviewed := h.head
+	h.repo.Checkout("main")
+	h.repo.Write("other.txt", "main moved\n")
+	mainHead := h.repo.Commit("main moves")
+	h.repo.SetBranch("union", mainHead)
+	h.repo.Checkout("union")
+	h.repo.Write("internal/thing.go", "package thing\n")
+	union := h.repo.Commit("union")
+	h.repo.Checkout("work")
+	h.head = h.repo.MergeCommit("Merge main into work", reviewed, union)
+}
+
+// rebaseOntoMovedMain recreates the PR's change on top of an advanced main: the
+// commit changes but the diff does not.
+func (h *reviewGateHarness) rebaseOntoMovedMain() {
+	h.t.Helper()
+	h.repo.Checkout("main")
+	h.repo.Write("other.txt", "main moved\n")
+	mainHead := h.repo.Commit("main moves")
+	h.repo.SetBranch("work", mainHead)
+	h.repo.Checkout("work")
+	h.repo.Write("internal/thing.go", "package thing\n")
+	h.head = h.repo.Commit("head rebased")
 }
 
 func (h *reviewGateHarness) run(args ...string) ScriptResult {
@@ -174,8 +348,16 @@ func (h *reviewGateHarness) writeView() {
 	h.t.Helper()
 	writeJSON(h.t, filepath.Join(h.dataDir, "view.json"), map[string]any{
 		"headRefOid":  h.head.String(),
-		"baseRefName": "main",
+		"baseRefName": h.baseBranch,
 	})
+}
+
+// writeThreads records the PR's review threads for the snapshot the gate reads.
+func (h *reviewGateHarness) writeThreads(unresolved int) {
+	h.t.Helper()
+	h.state.writeMeta(42)
+	h.state.writeChecks(42, prReviewStatePassingChecks()...)
+	h.state.writeThreads(42, prReviewStateThreads(unresolved, 0)...)
 }
 
 // writeFiles records the pull request's changed-file list.

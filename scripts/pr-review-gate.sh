@@ -59,6 +59,33 @@ first_line() {
   head -n 1 "$1" 2>/dev/null || true
 }
 
+# review_at_content reports whether the review of commit still covers the head:
+# 0 equal, 1 the content changed, 2 the commit cannot be resolved. The compared
+# value is the pull request's own diff - the change from the commit's merge base
+# with the base branch - so a base-only merge and a content-preserving rebase
+# keep a review valid while any commit that changes the PR's content drops it.
+review_at_content() {
+  local commit="$1" merged reviewed head_content
+  if ! git cat-file -e "$commit^{commit}" 2>/dev/null; then
+    # A fork PR's head or a commit a force-push replaced is not in this clone;
+    # fetch that one commit by SHA rather than assume its diff is equal.
+    if ! git fetch --quiet origin "$commit" 2>"$tmp/fetch.err"; then
+      return 2
+    fi
+    if ! git cat-file -e "$commit^{commit}" 2>/dev/null; then
+      return 2
+    fi
+  fi
+  merged="$(git merge-base "$base_ref" "$commit" 2>/dev/null)" || return 1
+  reviewed="$(git diff --binary "$merged" "$commit" | sha256sum | cut -d' ' -f1)"
+  merged="$(git merge-base "$base_ref" "$head" 2>/dev/null)" || return 1
+  head_content="$(git diff --binary "$merged" "$head" | sha256sum | cut -d' ' -f1)"
+  if [[ "$reviewed" == "$head_content" ]]; then
+    return 0
+  fi
+  return 1
+}
+
 if [[ $# -eq 1 && ( "$1" == "-h" || "$1" == "--help" ) ]]; then
   usage
   exit 0
@@ -106,6 +133,17 @@ if [[ -z "$head" || -z "$base" ]]; then
   fail review-read-failed "the PR's head or base is empty"
 fi
 
+# The base may be the default branch, a release line, or the branch of a lower
+# PR in a stack; a local branch is as valid as a remote-tracking one.
+base_ref=""
+if git rev-parse --verify --quiet "refs/remotes/origin/$base" >/dev/null; then
+  base_ref="refs/remotes/origin/$base"
+elif git rev-parse --verify --quiet "$base" >/dev/null; then
+  base_ref="$base"
+else
+  fail review-read-failed "could not resolve the PR's base branch $base in the local checkout; fetch it and re-run"
+fi
+
 # One paged read of the reviews, then a classification that keeps the rest of
 # the gate in bash. `--slurp` wraps the pages in an array; the inner array is the
 # review list of one page.
@@ -130,18 +168,61 @@ if ! jq -r --arg owner "$owner" '
   fail review-read-failed "could not classify the PR's reviews: $(first_line "$tmp/sources.err")"
 fi
 
-at_head=""
+counting_source=""
+counting_commit=""
+unresolvable=""
 while IFS=$'\t' read -r source sha; do
-  if [[ "$source" != "none" && "$sha" == "$head" ]]; then
-    at_head="$source"
+  [[ "$source" == "none" ]] && continue
+  if [[ "$sha" == "$head" ]]; then
+    counting_source="$source"
+    counting_commit="$sha"
     break
+  fi
+  if review_at_content "$sha"; then
+    counting_source="$source"
+    counting_commit="$sha"
+    break
+  else
+    status=$?
+    if [[ "$status" == 2 && -z "$unresolvable" ]]; then
+      unresolvable="$sha"
+    fi
   fi
 done <"$tmp/sources"
 
-if [[ -z "$at_head" ]]; then
+if [[ -z "$counting_source" ]]; then
+  if [[ -n "$unresolvable" ]]; then
+    fail review-not-at-head "the review at $unresolvable cannot be resolved locally and could not be fetched: $(first_line "$tmp/fetch.err"); request a review of the current head"
+  fi
   if grep -qv $'^none\t' "$tmp/sources"; then
-    fail review-not-at-head "a review exists but not at the current head ($head); request a review of the current head"
+    fail review-not-at-head "a review exists but not at the content of the current head ($head); request a review of the current head"
   fi
   fail no-review "request a review: add the review-ready label or comment @coderabbitai review (fall back to @greptileai when rate-limited), or post a delegated review record"
 fi
-pass "review at head from $at_head"
+
+# Unresolved threads still carry findings the review raised; the snapshot script
+# pages them to completion and refuses a truncated read, so a zero here means
+# none, never a partial read that looked empty.
+if ! review_state="$("$repo_root/scripts/pr-review-state.sh" "$pr" 2>"$tmp/state.err")"; then
+  fail review-read-failed "could not read the PR's review threads: $(first_line "$tmp/state.err")"
+fi
+snapshot_path="$(sed -n 's/^snapshot: //p' <<<"$review_state" | tail -n 1)"
+if [[ -z "$snapshot_path" ]]; then
+  fail review-read-failed "pr-review-state.sh printed no snapshot path: $(first_line "$tmp/state.err")"
+fi
+if ! unresolved_threads="$(jq -r '.pulls[0].unresolved_thread_count // empty' "$snapshot_path" 2>"$tmp/threads.err")"; then
+  rm -f "$snapshot_path"
+  fail review-read-failed "could not read the PR's unresolved threads: $(first_line "$tmp/threads.err")"
+fi
+rm -f "$snapshot_path"
+if [[ -z "$unresolved_threads" ]]; then
+  fail review-read-failed "the review snapshot carries no unresolved thread count"
+fi
+if [[ "$unresolved_threads" != "0" ]]; then
+  fail unresolved-threads "$unresolved_threads review thread(s) are unresolved; reply with the fix, resolve them, and re-run"
+fi
+
+if [[ "$counting_commit" == "$head" ]]; then
+  pass "review at head from $counting_source"
+fi
+pass "review at content from $counting_source"
