@@ -177,7 +177,10 @@ func buildScratchImage(t *testing.T, ctx context.Context, dclient docker.Client,
 // scratchBuildContext returns the build context tar for the repro image.
 func scratchBuildContext(t *testing.T) *bytes.Buffer {
 	t.Helper()
-	dockerfile := fmt.Sprintf("FROM scratch\nLABEL agents-sandbox-test=%s\nCOPY marker /marker\n", reproLabelValue)
+	dockerfile := fmt.Sprintf(
+		"FROM scratch\nLABEL agents-sandbox-test=%s\nLABEL %s=%s\nCOPY marker /marker\n",
+		reproLabelValue, testImageLabelKey, testImageLabelValue,
+	)
 	var contextTar bytes.Buffer
 	tw := tar.NewWriter(&contextTar)
 	write := func(name, content string) {

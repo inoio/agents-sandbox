@@ -124,6 +124,44 @@ func agentOpencode(t *testing.T) agent.Agent {
 // stay consistent with the rendered content.
 const testAgentVersion = "1.2.3"
 
+// testImageLabelKey and testImageLabelValue mark every image a test suite
+// builds, so test residue can be identified and removed by label instead of by
+// tag.
+const (
+	testImageLabelKey   = "org.agents-sandbox.testing"
+	testImageLabelValue = "true"
+)
+
+// testImageLabelLine is the marker instruction appended to a rendered
+// Dockerfile.
+var testImageLabelLine = []byte("\nLABEL " + testImageLabelKey + "=" + testImageLabelValue + "\n")
+
+// withTestImageLabel appends the suite's marker to a rendered Dockerfile and
+// returns the matching source signature, so the marker is part of the image
+// identity a test build records.
+func withTestImageLabel(rendered []byte, agentVersion string) ([]byte, string) {
+	labeled := make([]byte, 0, len(rendered)+len(testImageLabelLine))
+	labeled = append(labeled, rendered...)
+	labeled = append(labeled, testImageLabelLine...)
+	return labeled, computeDockerfileID(labeled, agentVersion)
+}
+
+func TestWithTestImageLabelAppendsTheMarkerToTheSignature(t *testing.T) {
+	rendered := []byte("FROM debian:trixie-slim\n")
+
+	labeled, dockerfileID := withTestImageLabel(rendered, testAgentVersion)
+
+	if got, want := string(labeled), string(rendered)+string(testImageLabelLine); got != want {
+		t.Errorf("labeled Dockerfile = %q, want %q", got, want)
+	}
+	if want := computeDockerfileID(labeled, testAgentVersion); dockerfileID != want {
+		t.Errorf("dockerfile id = %q, want the labeled signature %q", dockerfileID, want)
+	}
+	if dockerfileID == computeDockerfileID(rendered, testAgentVersion) {
+		t.Error("the marker did not change the source signature")
+	}
+}
+
 // renderBytes renders a runner Dockerfile for tests with the default test
 // version, failing on a render error.
 func renderBytes(t *testing.T, a agent.Agent, project []byte, docker options.DockerSetting) []byte {

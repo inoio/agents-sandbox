@@ -1,6 +1,6 @@
 ---
 description: 'Contract for the `msb`-tagged harness smoke tests that start every registered harness to its TUI in a real microsandbox VM (readiness by alternate-screen marker, a startup-line marker, or a settled wait; optional seeded home files, via the isolated home or the launcher config''s `home:` manifest), the per-harness isolated home tree with a shared microsandbox image cache, the parallel subtests sized to the host''s free memory and the bounded image prebuild, the smaller per-VM memory cap, the reusable-root escape hatch, and the isolation that keeps them off the developer''s existing agents-sandbox state.'
-read_if: 'Adding or changing the harness smoke tests, the `msb` build tag, the `test-msb*` targets, `AGENTS_SANDBOX_MSB_*` or `AGENTS_SANDBOX_SMOKE_ROOT`, the harness quit-press table, the readiness signals, ceilings or timeout factor, the pty session (`Session.Write`/`TapUntilMarker`/`QuitUntilMarker`), the per-harness home split or how the harnesses'' concurrency is bounded, or when a harness''s TUI startup or quit behavior changes.'
+read_if: 'Adding or changing the harness smoke tests, the `msb` build tag, the `test-msb*` targets, `AGENTS_SANDBOX_MSB_*` or `AGENTS_SANDBOX_SMOKE_ROOT`, the harness quit-press table, the readiness signals, ceilings or timeout factor, the pty session (`Session.Write`/`TapUntilMarker`/`QuitUntilMarker`), the per-harness home split or how the harnesses'' concurrency is bounded, the test image marker (`org.agents-sandbox.testing`) or the suite project-config approval, or when a harness''s TUI startup or quit behavior changes.'
 ---
 
 # Harness smoke tests
@@ -361,6 +361,15 @@ because the stage is dominated by the multi-GB `docker save | msb ImageLoad` tra
 Each image build carries its own `prebuildImageTimeout` (30 minutes) under a cancel-only parent context, so an
 image that outlives its budget fails alone — naming its agent and project — instead of spending a shared deadline
 that kills every image after it.
+Every image the suite builds carries `org.agents-sandbox.testing=true`. The prebuild and each
+`driver.BuildProjectImage` write a one-line project Dockerfile that extends the managed base with that label,
+record the project-config approval the created fixture needs (the build commands run without a terminal, so the
+trust gate would otherwise refuse them), and remove the fixture after the build. The harness runs then reuse the
+image with `--no-rebuild`, seeing an empty project layer and paying no rebuild. The marker lets a host identify and
+remove test residue with `docker images --filter label=org.agents-sandbox.testing=true` instead of a tag baseline;
+the `integration` builds append the same label to their rendered Dockerfile, the `readback` suite passes the
+same managed-base fixture to `image.Build`, and the docker-in-sandbox journey's guest Dockerfile carries the
+marker too.
 Once every build succeeded, the prebuild also **primes the runner-image cache**
 (`image.RefreshRunnerImages` in the suite's microsandbox home, `driver.primeSuiteImageCache`): the launcher runs
 that one-time post-crossing refresh before its first sandbox-creating command, and on a cold root it takes ~74s —

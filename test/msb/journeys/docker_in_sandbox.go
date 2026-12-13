@@ -9,6 +9,8 @@ import (
 	"path/filepath"
 	"strings"
 	"time"
+
+	"github.com/inoio/agents-sandbox/test/msb/driver"
 )
 
 const (
@@ -52,7 +54,7 @@ build_context=$(mktemp -d)
 trap 'rm -rf "$build_context"' EXIT
 image=` + shellQuote(image) + `
 
-printf 'FROM scratch\nCOPY dockerd /dockerd\nCOPY extra /extra\n' > "$build_context/Dockerfile"
+printf 'FROM scratch\nLABEL ` + driver.TestImageLabelKey + `=` + driver.TestImageLabelValue + `\nCOPY dockerd /dockerd\nCOPY extra /extra\n' > "$build_context/Dockerfile"
 cp "$(command -v dockerd)" "$build_context/dockerd"
 touch "$build_context/extra"
 docker build -t "$image" "$build_context"
