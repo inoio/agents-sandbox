@@ -30,13 +30,14 @@ func TestMain(m *testing.M) {
 	mocks.InitFailFastMocks(m)
 }
 
-// TestTrackScriptInputs makes every tracked shell script and the Makefile part of
-// this package's test-cache key. The harnesses run their scripts as subprocesses,
-// whose file opens the test process cannot observe (RunScript reads the script
-// under test for the same reason), so without this a change to an invoked script
-// or to the Makefile a harness drives could replay a cached result. Reading them
-// here records each through internal/testlog; a change to any input invalidates
-// the whole package, and a deleted one merely re-runs rather than failing.
+// TestTrackScriptInputs makes every tracked shell script, every jq program a
+// script runs, and the Makefile part of this package's test-cache key. The
+// harnesses run their scripts as subprocesses, whose file opens the test process
+// cannot observe (RunScript reads the script under test for the same reason), so
+// without this a change to an invoked script, a jq program it runs, or to the
+// Makefile a harness drives could replay a cached result. Reading them here
+// records each through internal/testlog; a change to any input invalidates the
+// whole package, and a deleted one merely re-runs rather than failing.
 func TestTrackScriptInputs(t *testing.T) {
 	t.Parallel()
 	root := repositoryRoot(t)
@@ -51,7 +52,7 @@ func TestTrackScriptInputs(t *testing.T) {
 			}
 			return nil
 		}
-		if strings.HasSuffix(entry.Name(), ".sh") {
+		if strings.HasSuffix(entry.Name(), ".sh") || strings.HasSuffix(entry.Name(), ".jq") {
 			inputs = append(inputs, path)
 		}
 		return nil

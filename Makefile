@@ -546,9 +546,9 @@ rebase-status-test:
 enqueue-pr-test:
 	CGO_ENABLED=1 go test -tags $(NO_EMBEDDED_FFI_TAG) -count=1 ./test/scripts/ -run EnqueuePr
 
-# Test the PR review-state snapshot script.
+# Test the PR review-state snapshot and resolve scripts.
 pr-review-state-test:
-	CGO_ENABLED=1 go test -tags $(NO_EMBEDDED_FFI_TAG) -count=1 ./test/scripts/ -run PrReviewState
+	CGO_ENABLED=1 go test -tags $(NO_EMBEDDED_FFI_TAG) -count=1 ./test/scripts/ -run TestPrReview
 
 # Structural checks on the Operator brain (.operator-shared/): frontmatter,
 # relative links, catalog coverage, plan citations, Read If style, partition
