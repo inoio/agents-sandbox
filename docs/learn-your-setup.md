@@ -56,8 +56,9 @@ yet. When the copy replaces a credential at its location, it re-serializes the J
 element order survive, but comments and the original formatting do not.
 
 opencode2 merges `config.json`, `opencode.json`, and `opencode.jsonc` as one unit. `config.json` is inspected but never
-copied: a fixed setting in it refuses the whole unit, and a benign one is reported as inspected only. A json5, yaml, or
-yml sibling is reported and skipped.
+copied: a fixed setting in it refuses the whole unit, and a benign one is reported as inspected only. At the seed, a
+json5, yaml, or yml sibling is reported and skipped; the write-back reads only the three merged files, so it neither
+reads nor reports such a sibling.
 
 When the only refusal is a path outside the reviewed policy, the same prompt offers to add a `learn.safe-key-patterns`
 entry for it in your user config and re-walk the file. You can also declare one yourself, in your generic-user or

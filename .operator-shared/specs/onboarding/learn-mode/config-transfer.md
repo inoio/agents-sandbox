@@ -371,7 +371,7 @@ MCP `url`; the shape refusals catch only recognizable ones.
 
 - **O1 — write-back baseline.** G4 compares against the merged config effect the launcher provisioned into the VM
   at run start, recorded as the session baseline. Only a new provider entry, a new `apiKey`, or a
-  `model`/`websearch.provider` target the baseline never held takes D8's individual consent instead of a refusal,
+  `model`/`small_model`/`websearch.provider` target the baseline never held takes D8's individual consent instead of a refusal,
   including on a first write-back (a run without a seeded config — learn mode's core case). Every other G4-held
   addition — a permission, `plugins`, `shell`, `share`, or `mcp.*` entry — still refuses as `writeback-changed`.
   This keeps G4's guarantee that the agent cannot change what it started with.
@@ -382,8 +382,8 @@ MCP `url`; the shape refusals catch only recognizable ones.
   nothing and says so.
 - **O3 — seed unit.** The three files opencode2 merges are one transfer unit; `config.json` is parsed and inspected
   but never seeded, a fixed-group path in it refuses the unit (`unit-member-fixed`), and a benign one is reported as
-  inspected but not seeded. Probe-set siblings outside the unit each get a per-file `unsupported-file` report and do
-  not refuse the unit.
+  inspected but not seeded. Probe-set siblings outside the unit each get a per-file `unsupported-file` report at the
+  seed and do not refuse the unit; the write-back handles the unit only, so it neither reads nor reports them.
 - **O4 — user tier scope.** The tier authorizes paths only. The value clauses in D1 and D2 are dropped, and
   `value-outside-domain` is not declarable. The declare offer runs on the seed only; on the write-back D9 holds the
   path at its managed value.

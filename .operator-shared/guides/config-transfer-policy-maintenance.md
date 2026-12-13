@@ -54,8 +54,10 @@ reusing a claim, and update the policy's reviewed version only after steps 1–5
 
 ## Refreshing the models.dev snapshot
 
-The transfer policies validate provider ids, model ids, model families, provider `baseURL` paths, and `npm` package
-names against an embedded extract of `https://models.dev/api.json`. The `baseURL` host is deliberately unconstrained;
+The opencode2 policy checks a provider id's character class in code (`^[a-z][a-z0-9.-]{0,63}$`, anchored on a letter
+so the derived `<ID>_API_KEY` is an identifier). Model ids, model families, and `npm` package names are validated
+against an embedded extract of `https://models.dev/api.json`, and a provider reference must also be known to that
+extract or to the candidate document. The `baseURL` host is deliberately unconstrained;
 a provider's snapshot `api` host is used only to scope that provider's credential (D6a), not to bound the endpoint.
 Regenerate the extract with:
 

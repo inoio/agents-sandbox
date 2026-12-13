@@ -9,8 +9,9 @@
 **Tech Stack:** Go 1.27, `github.com/tailscale/hujson` + `encoding/json/jsontext` + `go.yaml.in/yaml/v4` through `internal/configdecode`, an embedded generated `models.dev` catalogue, a dynamic-programming path matcher, the existing `envsecret`/`secretbinding`/`hostlock` writers.
 
 **Spec:** `.operator-shared/specs/onboarding/learn-mode/config-transfer.md` (target contract) holds the opencode2
-policy, decisions, and fixtures; the probe evidence, snapshot provenance, and heuristic-served harness record live in
-the Task 0 record, `.operator-shared/plans/2026-12-03-strict-transfer-task0.md` §1–§5. The umbrella plan `.operator-shared/plans/2026-11-28-strict-config-transfer.md` maps this plan to its Tasks 4, 4b, and 6–8.
+policy and decisions; the fixture inventory lives in the maintenance runbook,
+`.operator-shared/guides/config-transfer-policy-maintenance.md`, and the probe evidence, snapshot provenance, and
+heuristic-served harness record live in the Task 0 record, `.operator-shared/plans/2026-12-03-strict-transfer-task0.md` §1–§5. The umbrella plan `.operator-shared/plans/2026-11-28-strict-config-transfer.md` maps this plan to its Tasks 4, 4b, and 6–8.
 
 ## Global Constraints
 
