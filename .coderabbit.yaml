@@ -33,8 +33,14 @@ reviews:
   poem: false
   sequence_diagrams: false
 
+  # CodeRabbit stays advisory: it comments on findings but posts no review
+  # decision, so its CHANGES_REQUESTED cannot block the merge queue. To make a
+  # formal gate of it again, set `enabled: true`: `max_merge_risk: low` then
+  # approves low-risk pull requests and holds Moderate and above, and
+  # `min_blocking_severity: major` keeps only Major/Critical findings blocking
+  # (an actionable finding without a severity still blocks).
   auto_approvals:
-    enabled: true
+    enabled: false
     max_merge_risk: low
     # max_security_risk is intentionally unset: it requires CodeRabbit Security
     # (Advanced/Enterprise). Without it the security assessment is unavailable on
