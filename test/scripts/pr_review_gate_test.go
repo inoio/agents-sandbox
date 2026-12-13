@@ -191,6 +191,99 @@ func TestReviewGate(t *testing.T) {
 		assertReviewGatePass(t, result, "review at content from coderabbit")
 	})
 
+	t.Run("an edit moved to an identical block drops the review", func(t *testing.T) {
+		t.Parallel()
+		h := newReviewGateHarness(t)
+		reviewed := h.editRepeated("EDITED", "TARGET")
+		h.head = h.editRepeated("TARGET", "EDITED")
+		h.writeView()
+		h.writeFiles("internal/repeated.go")
+		h.writeReviews(newGateReview("coderabbitai[bot]", reviewed.String(), ""))
+
+		result := h.run("42")
+
+		assertReviewGateFail(t, result, "review-not-at-head", "request a review of the current head")
+	})
+
+	t.Run("a base ahead of the merge keeps the review", func(t *testing.T) {
+		t.Parallel()
+		h := newReviewGateHarness(t)
+		reviewed := h.editReadme(readmeText("line1", "line10 head"))
+		h.mergeSameFileIntoWork(readmeText("line1", "line10"), readmeText("line1", "line10 head"))
+		// main moves again after the head merged it, so the head is behind the
+		// base while its own change is the one the review covers.
+		h.advanceMainWith("main-moved-again.txt")
+		h.writeView()
+		h.writeFiles("README.md", "internal/thing.go")
+		h.writeReviews(newGateReview("coderabbitai[bot]", reviewed.String(), ""))
+
+		result := h.run("42")
+
+		assertStatus(t, result, 0)
+		assertReviewGatePass(t, result, "review at content from coderabbit")
+	})
+
+	t.Run("a review at the head counts when the head is missing from the checkout", func(t *testing.T) {
+		t.Parallel()
+		h := newReviewGateHarness(t)
+		head := strings.Repeat("2", 40)
+		h.viewHead = head
+		h.writeView()
+		h.writeFiles("internal/thing.go")
+		h.writeReviews(
+			delegatedReview(h.base.String()),
+			newGateReview("coderabbitai[bot]", head, ""),
+		)
+
+		result := h.run("42")
+
+		assertStatus(t, result, 0)
+		assertReviewGatePass(t, result, "review at head from coderabbit")
+	})
+
+	t.Run("a textconv driver cannot hide a change from the comparison", func(t *testing.T) {
+		t.Parallel()
+		h := newReviewGateHarness(t)
+		h.repo.Write(".gitattributes", "README.md diff=hide\n")
+		reviewed := h.editReadme(readmeText("line1", "line20"))
+		h.mergeSameFileIntoWork(readmeText("line1", "line10"), readmeText("line1", "line20"))
+		h.writeView()
+		h.writeFiles(".gitattributes", "README.md", "internal/thing.go")
+		h.writeReviews(newGateReview("coderabbitai[bot]", reviewed.String(), ""))
+		// The two revisions of the README differ only in digits, so a driver that
+		// strips them makes the reviewed change vanish from the patch.
+		h.extraEnv = map[string]string{
+			"GIT_CONFIG_COUNT":   "1",
+			"GIT_CONFIG_KEY_0":   "diff.hide.textconv",
+			"GIT_CONFIG_VALUE_0": "tr -d 0-9",
+		}
+
+		result := h.run("42")
+
+		assertStatus(t, result, 0)
+		assertReviewGatePass(t, result, "review at content from coderabbit")
+	})
+
+	t.Run("a noprefix setting cannot break the comparison", func(t *testing.T) {
+		t.Parallel()
+		h := newReviewGateHarness(t)
+		reviewed := h.editReadme(readmeText("line1", "line10 head"))
+		h.mergeSameFileIntoWork(readmeText("line1 main", "line10"), readmeText("line1 main", "line10 head"))
+		h.writeView()
+		h.writeFiles("README.md", "internal/thing.go")
+		h.writeReviews(newGateReview("coderabbitai[bot]", reviewed.String(), ""))
+		h.extraEnv = map[string]string{
+			"GIT_CONFIG_COUNT":   "1",
+			"GIT_CONFIG_KEY_0":   "diff.noprefix",
+			"GIT_CONFIG_VALUE_0": "true",
+		}
+
+		result := h.run("42")
+
+		assertStatus(t, result, 0)
+		assertReviewGatePass(t, result, "review at content from coderabbit")
+	})
+
 	t.Run("a whitespace-only follow-up commit invalidates the review", func(t *testing.T) {
 		t.Parallel()
 		h := newReviewGateHarness(t)
@@ -629,6 +722,7 @@ func newReviewGateHarness(t *testing.T) *reviewGateHarness {
 	t.Helper()
 	repo := New(t)
 	repo.Write("README.md", readmeText("line1", "line10"))
+	repo.Write("internal/repeated.go", repeatedBlocks("TARGET", "TARGET"))
 	base := repo.Commit("base")
 	repo.SetBranch("work", base)
 	repo.Checkout("work")
@@ -673,6 +767,16 @@ func (h *reviewGateHarness) advance(content string) {
 	h.head = h.repo.Commit("fix")
 }
 
+// advanceMainWith commits file on main and leaves the PR's branch untouched, so
+// the base has moved and the head has not merged it.
+func (h *reviewGateHarness) advanceMainWith(file string) {
+	h.t.Helper()
+	h.repo.Checkout("main")
+	h.repo.Write(file, "main moved\n")
+	h.repo.Commit("main moves")
+	h.repo.Checkout("work")
+}
+
 // editReadme commits content as README.md on the PR's branch and returns the
 // commit: the change the review covers, in a file the base can move apart from
 // it.
@@ -681,6 +785,25 @@ func (h *reviewGateHarness) editReadme(content string) plumbing.Hash {
 	h.repo.Checkout("work")
 	h.repo.Write("README.md", content)
 	return h.repo.Commit("head edits the readme")
+}
+
+// editRepeated commits both blocks of internal/repeated.go on the PR's branch
+// and returns the commit.
+func (h *reviewGateHarness) editRepeated(first, second string) plumbing.Hash {
+	h.t.Helper()
+	h.repo.Checkout("work")
+	h.repo.Write("internal/repeated.go", repeatedBlocks(first, second))
+	return h.repo.Commit("head edits a repeated block")
+}
+
+// repeatedBlocks is a file whose two blocks carry the same three lines above and
+// below the target line, so the same edit in either block has the same patch
+// body and the same context.
+func repeatedBlocks(first, second string) string {
+	const block = "a1\na2\na3\n"
+	const after = "a4\na5\na6\n"
+	return block + first + "\n" + after + strings.Repeat("filler\n", 11) +
+		block + second + "\n" + after
 }
 
 // readmeText is the fixture's multi-line README: first, the numbered lines 2 to

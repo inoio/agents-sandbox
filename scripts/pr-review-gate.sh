@@ -28,11 +28,10 @@
 #      delegated review counts for an ordinary change but not for a secrets,
 #      network, trust-gate, mount, image-build, or state-locking one.
 #
-# "Current content" is the pull request's own diff - the change from the commit's
-# merge base with the base branch - so a base-only merge and a content-preserving
-# rebase keep a review valid while any commit that changes the PR's content drops
-# it. The diff is compared as patch text: its blob IDs and hunk ranges move when
-# the base changes the same file elsewhere, so neither is part of the comparison.
+# "Current content" is the tree the merge queue would produce: the reviewed
+# change, applied to the current base, against git's merge of the base and the
+# head. A base-only merge and a content-preserving rebase keep a review valid
+# while any commit that changes the pull request's content drops it.
 #
 # A marker and a human review are both the author's own claim, so only a trusted
 # recorder may make one: a non-bot account with write access to the repository.
@@ -82,25 +81,28 @@ first_line() {
   head -n 1 "$1" 2>/dev/null || true
 }
 
-# patch_hash prints the hash of a diff's patch text: the file headers and hunk
-# bodies, with the blob IDs and the hunk ranges removed. The blob IDs change
-# whenever the base's own copy of the same file changes, and the ranges shift
-# when the base inserts lines above them, so neither identifies the pull
-# request's change. Whitespace stays in, so a whitespace-only commit still reads
-# as a change.
-patch_hash() {
-  sed -E '/^index [0-9a-f]+\.\.[0-9a-f]+/d; /^@@ /s/^@@ .*$/@@/' | sha256sum | cut -d' ' -f1
-}
-
 # review_at_content reports whether the review of commit still covers the head:
-# 0 equal, 1 the content changed, 2 the reviewed commit cannot be resolved, 3 the
-# head or a merge base cannot be resolved, or a diff could not be read. The
-# compared value is the pull request's own diff - the change from the commit's
-# merge base with the base branch - so a base-only merge and a content-preserving
-# rebase keep a review valid while any commit that changes the PR's content drops
-# it.
+# 0 it does, 1 the content changed, 2 the reviewed commit cannot be resolved, 3
+# the comparison could not be read.
+#
+# The compared property is the tree the merge queue would produce. The reviewed
+# change - the commit's own diff from its merge base with the base branch - is
+# applied to the current base, and that tree is compared with git's merge of the
+# base and the head. Equal means the head carries exactly the change the reviewer
+# read, on top of whatever the base has become: a base-only merge, a
+# content-preserving rebase, a base change to the same file in another hunk, and
+# a branch that has not merged the base yet all keep the review valid, while a
+# commit that changes the pull request's own content drops it. That includes the
+# same edit moved to an identical block elsewhere in the file, which a patch-text
+# identity cannot tell apart from a base shift.
+#
+# The patch is read raw and with fixed prefixes, so a textconv driver, an
+# external diff, or a diff.noprefix setting cannot change what is compared: the
+# patch has to describe real content for git apply to reproduce it. merge-tree's
+# --write-tree needs git 2.38 or newer.
 review_at_content() {
-  local commit="$1" merged reviewed head_content
+  local commit="$1" merged predicted merge_tree_output
+  local merge_tree_status=0 index="$tmp/predicted.index"
   if ! git cat-file -e "$commit^{commit}" 2>/dev/null; then
     # A fork PR's head or a commit a force-push replaced is not in this clone;
     # fetch that one commit by SHA rather than assume its diff is equal.
@@ -118,26 +120,46 @@ review_at_content() {
   if ! merged="$(git merge-base "$base_ref" "$commit" 2>"$tmp/compare.err")"; then
     return 3
   fi
-  if ! reviewed="$(git diff --binary --no-ext-diff "$merged" "$commit" 2>"$tmp/compare.err" |
-    patch_hash)"; then
+  rm -f "$index"
+  if ! GIT_INDEX_FILE="$index" git read-tree "$base_ref^{tree}" 2>"$tmp/compare.err"; then
     return 3
   fi
-  if ! merged="$(git merge-base "$base_ref" "$head" 2>"$tmp/compare.err")"; then
+  if ! git diff --binary --no-ext-diff --no-textconv --src-prefix=a/ --dst-prefix=b/ \
+    "$merged" "$commit" >"$tmp/reviewed.patch" 2>"$tmp/compare.err"; then
     return 3
   fi
-  if ! head_content="$(git diff --binary --no-ext-diff "$merged" "$head" 2>"$tmp/compare.err" |
-    patch_hash)"; then
+  if ! GIT_INDEX_FILE="$index" git apply --cached "$tmp/reviewed.patch" 2>>"$tmp/compare.err"; then
+    return 1
+  fi
+  if ! predicted="$(GIT_INDEX_FILE="$index" git write-tree 2>"$tmp/compare.err")"; then
     return 3
   fi
-  if [[ -n "$reviewed" && -n "$head_content" && "$reviewed" == "$head_content" ]]; then
+  merge_tree_output="$(git merge-tree --write-tree "$base_ref" "$head" 2>"$tmp/compare.err")" ||
+    merge_tree_status=$?
+  case "$merge_tree_status" in
+    0) ;;
+    1)
+      printf 'the head no longer merges cleanly with the base\n' >"$tmp/compare.err"
+      return 1
+      ;;
+    *) return 3 ;;
+  esac
+  merged="$(head -n 1 <<<"$merge_tree_output")"
+  if [[ -z "$predicted" || -z "$merged" ]]; then
+    printf 'the comparison produced no tree\n' >"$tmp/compare.err"
+    return 3
+  fi
+  if [[ "$predicted" == "$merged" ]]; then
     return 0
   fi
   return 1
 }
 
 # requires_hosted_review reports whether any changed path is on the high-risk
-# list: the path form of .coderabbit.yaml's merge_risk_instructions. That file is
-# the prose source; update both when the list changes.
+# list: the subset of .coderabbit.yaml's merge_risk_instructions that a path can
+# express. That file states the prose source and is broader - a RootState
+# read-modify-write in another package is high risk there and is not detected
+# here - so track it without claiming to be its image.
 requires_hosted_review() {
   local changed="$1"
   local pattern='^(internal/sandbox/envsecret/|internal/sandbox/secretbinding/|internal/sandbox/network/|internal/projectguard/|internal/projecttrust/|internal/sandbox/mounts/|internal/sandbox/image/|internal/upgrade/|internal/atomicwrite/|internal/sandbox/state/)'
@@ -261,10 +283,22 @@ if ! jq -r --arg runner "$runner" '
   fail review-read-failed "could not classify the PR's reviews: $(first_line "$tmp/sources.err")"
 fi
 
+# The head may have been pushed from another checkout or the web UI. Fetch it
+# once so a review at it can be compared; a review whose commit is the head still
+# counts without the object, because the fast path needs only the commit id.
+if ! git cat-file -e "$head^{commit}" 2>/dev/null; then
+  git fetch --quiet origin "$head" 2>"$tmp/head-fetch.err" || true
+fi
+
+# A review the gate cannot compare is not a verdict yet: a later review may be at
+# the head, and a head that was pushed elsewhere may be fetched by then. The
+# failure is reported only when no review counted.
 counting_source=""
 counting_commit=""
 hosted_source=""
 unresolvable=""
+unreadable=""
+unreadable_reason=""
 while IFS=$'\t' read -r source sha; do
   [[ "$source" == "none" ]] && continue
   if [[ "$sha" == "$head" ]] || review_at_content "$sha"; then
@@ -284,13 +318,19 @@ while IFS=$'\t' read -r source sha; do
         fi
         ;;
       3)
-        fail review-read-failed "could not compare the review at $sha with the head $head: $(first_line "$tmp/compare.err")"
+        if [[ -z "$unreadable" ]]; then
+          unreadable="$sha"
+          unreadable_reason="$(first_line "$tmp/compare.err")"
+        fi
         ;;
     esac
   fi
 done <"$tmp/sources"
 
 if [[ -z "$counting_source" ]]; then
+  if [[ -n "$unreadable" ]]; then
+    fail review-read-failed "could not compare the review at $unreadable with the head $head: $unreadable_reason"
+  fi
   if [[ -n "$unresolvable" ]]; then
     fail review-not-at-head "the review at $unresolvable cannot be resolved locally and could not be fetched: $(first_line "$tmp/fetch.err"); request a review of the current head"
   fi
