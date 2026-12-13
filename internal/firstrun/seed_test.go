@@ -365,7 +365,7 @@ func TestSeedOffersASharedPathOnce(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, [][2]string{
 		{"opencode.json", "mcp.<key 1>"},
-		{"opencode.jsonc", "mcp.<key 1>.<key 2>"},
+		{"opencode.jsonc", "mcp.<key 1>.enabled"},
 	}, offered, "the shared mcp entry is offered once; the deeper child is its own entry")
 	require.Len(t, learnpatterns.Load(paths, "widget-abc", "opencode2").Patterns, 2)
 	require.Contains(t, strings.Join(result.Diagnostics, "\n"), "user-approved path")

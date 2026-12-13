@@ -8,6 +8,8 @@ import (
 
 	"github.com/inoio/agents-sandbox/internal/agent"
 	"github.com/inoio/agents-sandbox/internal/configdecode"
+	"github.com/inoio/agents-sandbox/internal/configpaths"
+	"github.com/inoio/agents-sandbox/internal/sandbox/envsecret"
 	"github.com/inoio/agents-sandbox/internal/sandbox/readback"
 	"github.com/inoio/agents-sandbox/internal/sandbox/state"
 )
@@ -38,7 +40,12 @@ func (f ManagedConfigFacts) managedConfigFindingsStrict(policy readback.Transfer
 		f.warnf("%s", readback.RenderHarnessUnsupported(f.Agent))
 	}
 	inspect, candidates := f.classifyManagedCandidates(policy != nil)
-	refused, inspectedOnly := f.refuseUnitInspection(policy, inspect)
+	declared, err := f.declaredWriteBackEnvVars()
+	if err != nil {
+		f.warnf("skipping the managed agent config write-back: the declared secret scopes cannot be read: %v", err)
+		return nil
+	}
+	refused, inspectedOnly := f.refuseUnitInspection(policy, inspect, declared)
 	if refused {
 		return nil
 	}
@@ -55,7 +62,6 @@ func (f ManagedConfigFacts) managedConfigFindingsStrict(policy readback.Transfer
 	}
 
 	patterns := f.Patterns
-	declared := declaredSecretHosts(f.ReadBack.Static)
 	allCredentials := f.ReadBack.Static
 	var findings []Finding
 	written := false
@@ -87,7 +93,7 @@ func (f ManagedConfigFacts) managedConfigFindingsStrict(policy readback.Transfer
 		}
 		candidateFindings := f.strictCandidateFindings(candidate, baseline, baselineState, result, policy)
 		findings = append(findings, candidateFindings...)
-		written = len(candidateFindings) > 0
+		written = written || len(candidateFindings) > 0
 	}
 	if written {
 		f.warnInspectedOnly(inspectedOnly)
@@ -132,6 +138,7 @@ func (f ManagedConfigFacts) classifyManagedCandidates(hasPolicy bool) ([]managed
 func (f ManagedConfigFacts) refuseUnitInspection(
 	policy readback.TransferPolicy,
 	inspect []managedCandidate,
+	declared map[string][]string,
 ) (bool, []managedCandidate) {
 	var notices []managedCandidate
 	for _, member := range inspect {
@@ -150,7 +157,7 @@ func (f ManagedConfigFacts) refuseUnitInspection(
 			Agent:             f.Agent,
 			Direction:         readback.TransferWriteBack,
 			UserPatterns:      f.Patterns,
-			DeclaredEnvVars:   declaredSecretHosts(f.ReadBack.Static),
+			DeclaredEnvVars:   declared,
 			AllCredentials:    f.ReadBack.Static,
 			InspectUnitMember: true,
 		})
@@ -338,6 +345,36 @@ func blockingRefusals(refusals []readback.TransferRefusal) []readback.TransferRe
 		}
 	}
 	return blocking
+}
+
+// declaredWriteBackEnvVars merges the host secret declarations a seeded
+// reference may name with the read-back's static bindings. The declarations are
+// read from the generic-user and per-slug-user scopes, exactly as the seed reads
+// them: the project layer is not an authority a reference declaration may come
+// from. A name both sources carry takes the host declaration's hosts, because
+// that is the scope the seed authorized.
+func (f ManagedConfigFacts) declaredWriteBackEnvVars() (map[string][]string, error) {
+	declared := declaredSecretHosts(f.ReadBack.Static)
+	if f.Paths == nil {
+		return declared, nil
+	}
+	scopes := []configpaths.ConfigScope{
+		{Kind: configpaths.ScopeGenericUser, Dir: f.Paths.UserConfigDir()},
+	}
+	if f.Slug != "" {
+		scopes = append(scopes, configpaths.ConfigScope{
+			Kind: configpaths.ScopePerSlugUser,
+			Dir:  f.Paths.UserSlugConfigDir(f.Slug),
+		})
+	}
+	hostDeclared, err := envsecret.DeclaredEnvVars(scopes)
+	if err != nil {
+		return nil, err
+	}
+	for name, hosts := range hostDeclared {
+		declared[name] = append([]string(nil), hosts...)
+	}
+	return declared, nil
 }
 
 // declaredSecretHosts indexes the host scope of every declared secret by its

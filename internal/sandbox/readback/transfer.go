@@ -6,6 +6,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"unicode"
 
 	"github.com/inoio/agents-sandbox/internal/configdecode"
 	"github.com/inoio/agents-sandbox/internal/keypattern"
@@ -82,6 +83,11 @@ type TransferPolicy interface {
 	Compare(path []string) CompareMode
 	Consent(path []string, node *configdecode.TransferValue) (Consent, bool)
 	SpellingPairs() [][2]string
+	// StaticSegment reports whether path's final segment is a name the policy
+	// itself defines, so a diagnostic may render it literally. A segment the
+	// candidate controls — a provider, model, MCP server, or agent id, a
+	// permission resource, or a plugin selector — is never static.
+	StaticSegment(path []string) bool
 }
 
 // TransferRequest is one file to walk.
@@ -609,7 +615,7 @@ func (w *transferWalker) walkContainer(
 		for _, member := range node.Members {
 			childPath := appendTransferPath(path, member.Key)
 			decision := w.decide(childPath, member.Value)
-			childRendered := appendTransferPath(renderedPath, w.renderSegment(member.Key, decision))
+			childRendered := appendTransferPath(renderedPath, w.renderSegment(childPath, member.Key))
 			w.visitMember(member.Key, member.Value, childPath, childRendered, decision, table)
 		}
 		return
@@ -622,14 +628,28 @@ func (w *transferWalker) walkContainer(
 	}
 }
 
-// renderSegment keeps a policy-named segment literal and renders any unnamed
-// segment as <key N>, numbered in document order across the whole document.
-func (w *transferWalker) renderSegment(key string, decision Decision) string {
-	if decision.Disposition != Unreviewed {
-		return key
+// renderSegment keeps a segment the policy names statically and renders every
+// other segment as <key N>, numbered in document order across the whole
+// document. A named segment is sanitized as a backstop, so a control byte never
+// reaches the output even when a policy calls it static.
+func (w *transferWalker) renderSegment(path []string, key string) string {
+	if w.hasPolicy && w.policy.StaticSegment(path) {
+		return sanitizeRenderedSegment(key)
 	}
 	w.keyCounter++
 	return fmt.Sprintf("<key %d>", w.keyCounter)
+}
+
+// sanitizeRenderedSegment replaces every control character with the Unicode
+// replacement character. A diagnostic must never carry bytes that a terminal
+// would interpret as an escape sequence.
+func sanitizeRenderedSegment(segment string) string {
+	return strings.Map(func(r rune) rune {
+		if unicode.IsControl(r) {
+			return '\uFFFD'
+		}
+		return r
+	}, segment)
 }
 
 func (w *transferWalker) visitMember(
@@ -702,7 +722,7 @@ func (w *transferWalker) walkSubtreeShapeOnly(
 		for _, member := range node.Members {
 			childPath := appendTransferPath(path, member.Key)
 			decision := w.decide(childPath, member.Value)
-			childRendered := appendTransferPath(renderedPath, w.renderSegment(member.Key, decision))
+			childRendered := appendTransferPath(renderedPath, w.renderSegment(childPath, member.Key))
 			if !w.memberKeyAllowed(member.Key, decision, childPath, childRendered) {
 				continue
 			}

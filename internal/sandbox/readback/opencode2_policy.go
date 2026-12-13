@@ -34,25 +34,44 @@ const opencode2Revision = "opencode2/2026-12-03"
 // The policy's repeated schema names, kept as constants so the table stays a
 // table rather than a scatter of string literals.
 const (
-	opencode2KeyProvider    = "provider"
-	opencode2KeyOptions     = "options"
-	opencode2KeyModels      = "models"
-	opencode2KeyAPIKey      = "apiKey"
-	opencode2KeyHeaders     = "headers"
-	opencode2KeyShell       = "shell"
-	opencode2KeyWebsearch   = "websearch"
-	opencode2KeyAgent       = "agent"
-	opencode2KeyPermission  = "permission"
-	opencode2KeyPermissions = "permissions"
-	opencode2KeyPlugin      = "plugin"
-	opencode2KeyPlugins     = "plugins"
-	opencode2KeySnapshot    = "snapshot"
-	opencode2KeySnapshots   = "snapshots"
-	opencode2KeyCompaction  = "compaction"
-	opencode2KeyInput       = "input"
-	opencode2KeyOutput      = "output"
-	opencode2BoolTrue       = "true"
-	opencode2BoolFalse      = "false"
+	opencode2KeyProvider     = "provider"
+	opencode2KeyOptions      = "options"
+	opencode2KeyModels       = "models"
+	opencode2KeyAPIKey       = "apiKey"
+	opencode2KeyHeaders      = "headers"
+	opencode2KeyShell        = "shell"
+	opencode2KeyWebsearch    = "websearch"
+	opencode2KeyAgent        = "agent"
+	opencode2KeyPermission   = "permission"
+	opencode2KeyPermissions  = "permissions"
+	opencode2KeyPlugin       = "plugin"
+	opencode2KeyPlugins      = "plugins"
+	opencode2KeySnapshot     = "snapshot"
+	opencode2KeySnapshots    = "snapshots"
+	opencode2KeyCompaction   = "compaction"
+	opencode2KeyInput        = "input"
+	opencode2KeyOutput       = "output"
+	opencode2KeyModel        = "model"
+	opencode2KeySmallModel   = "small_model"
+	opencode2KeyDefaultAgent = "default_agent"
+	opencode2KeyFormatter    = "formatter"
+	opencode2KeyLSP          = "lsp"
+	opencode2KeyName         = "name"
+	opencode2KeyBaseURL      = "baseURL"
+	opencode2KeyCost         = "cost"
+	opencode2KeyInterleaved  = "interleaved"
+	opencode2KeyBuffer       = "buffer"
+	opencode2KeyShare        = "share"
+	opencode2KeyMCP          = "mcp"
+	opencode2KeyNPM          = "npm"
+	opencode2KeyLimit        = "limit"
+	opencode2KeyReserved     = "reserved"
+	opencode2KeyModalities   = "modalities"
+	opencode2KeyReasoning    = "reasoning"
+	opencode2KeyRandom       = "random"
+	opencode2KeyAuto         = "auto"
+	opencode2BoolTrue        = "true"
+	opencode2BoolFalse       = "false"
 )
 
 // opencode2SchemaURLs are the two schema URLs the reviewed rows cite.
@@ -137,6 +156,153 @@ func (*opencode2Policy) SpellingPairs() [][2]string {
 	return opencode2SpellingPairs
 }
 
+// opencode2RootNames are the structural root members the policy reviews. They
+// are static names; a root member outside this set is candidate-controlled.
+var opencode2RootNames = []string{
+	"$schema",
+	opencode2KeyProvider,
+	opencode2KeyModel,
+	opencode2KeySmallModel,
+	"enabled_providers",
+	"disabled_providers",
+	opencode2KeyWebsearch,
+	opencode2KeyPermission,
+	opencode2KeyPermissions,
+	opencode2KeyShell,
+	opencode2KeyShare,
+	opencode2KeyDefaultAgent,
+	opencode2KeyCompaction,
+	opencode2KeySnapshot,
+	opencode2KeySnapshots,
+	opencode2KeyFormatter,
+	opencode2KeyLSP,
+	opencode2KeyMCP,
+	opencode2KeyPlugin,
+	opencode2KeyPlugins,
+	opencode2KeyAgent,
+}
+
+// opencode2ProviderMemberNames are the reviewed provider-entry members.
+var opencode2ProviderMemberNames = []string{
+	opencode2KeyNPM, opencode2KeyName, opencode2KeyOptions, opencode2KeyModels,
+}
+
+// opencode2ProviderOptionNames are the reviewed provider-options members.
+var opencode2ProviderOptionNames = []string{
+	opencode2KeyBaseURL, opencode2KeyAPIKey, "setCacheKey", opencode2KeyHeaders,
+}
+
+// opencode2ModelEntryNames are the reviewed model-entry members.
+var opencode2ModelEntryNames = []string{
+	opencode2KeyName,
+	"attachment",
+	opencode2KeyReasoning,
+	"tool_call",
+	opencode2KeyCost,
+	opencode2KeyLimit,
+	opencode2KeyModalities,
+	"family",
+	opencode2KeyInterleaved,
+	opencode2KeyHeaders,
+	opencode2KeyOptions,
+}
+
+// opencode2MCPEntryNames are the structural MCP-entry members. The entry and
+// its members stay unreviewed, but their names are the harness's own, so a
+// diagnostic may name them while the server id becomes <key N>.
+var opencode2MCPEntryNames = []string{
+	"type", "command", "args", "url", "enabled", "env", "headers",
+	"oauth", "timeout",
+}
+
+// opencode2CompactionMemberNames are the reviewed compaction members.
+var opencode2CompactionMemberNames = []string{
+	opencode2KeyAuto, "prune", opencode2KeyReserved, opencode2KeyBuffer,
+}
+
+// opencode2AgentMemberNames are the structural agent-entry members.
+var opencode2AgentMemberNames = []string{
+	opencode2KeyModel, "temperature", "top_p", "prompt", "description", "tools",
+	opencode2KeyPermission, opencode2KeyPermissions, "steps", "disable",
+}
+
+// StaticSegment reports whether path's final segment is a name the policy
+// defines, rather than a candidate-controlled value. Provider, model, MCP
+// server, and agent ids, permission resources, and plugin selectors are values,
+// so they are never static even when the policy accepts them.
+func (p *opencode2Policy) StaticSegment(path []string) bool {
+	if len(path) == 0 {
+		return false
+	}
+	if len(path) == 1 {
+		return slicesContainsString(opencode2RootNames, path[0])
+	}
+	switch path[0] {
+	case opencode2KeyProvider:
+		return opencode2ProviderStatic(path)
+	case opencode2KeyWebsearch:
+		return len(path) == 2 && path[1] == opencode2KeyProvider
+	case opencode2KeyPermission:
+		return len(path) == 2 && opencode2V1PermissionKey(path[1])
+	case opencode2KeyPermissions:
+		return len(path) == 3 && opencode2PermissionRuleMember(path[2])
+	case opencode2KeyCompaction:
+		return len(path) == 2 && slicesContainsString(opencode2CompactionMemberNames, path[1])
+	case opencode2KeyMCP:
+		return len(path) == 3 && slicesContainsString(opencode2MCPEntryNames, path[2])
+	case opencode2KeyAgent:
+		if len(path) == 3 {
+			return slicesContainsString(opencode2AgentMemberNames, path[2])
+		}
+		return len(path) == 5 && path[2] == opencode2KeyPermissions &&
+			opencode2PermissionRuleMember(path[4])
+	}
+	return false
+}
+
+func opencode2ProviderStatic(path []string) bool {
+	switch len(path) {
+	case 2:
+		return false // the provider id is candidate-controlled
+	case 3:
+		return slicesContainsString(opencode2ProviderMemberNames, path[2])
+	case 4:
+		switch path[2] {
+		case opencode2KeyOptions:
+			return slicesContainsString(opencode2ProviderOptionNames, path[3])
+		case opencode2KeyModels:
+			return false // the model id is candidate-controlled
+		}
+	case 5:
+		return path[2] == opencode2KeyModels &&
+			slicesContainsString(opencode2ModelEntryNames, path[4])
+	case 6:
+		if path[2] != opencode2KeyModels {
+			return false
+		}
+		switch path[4] {
+		case opencode2KeyCost:
+			return slicesContainsString(opencode2CostMembers, path[5])
+		case opencode2KeyLimit:
+			return slicesContainsString(opencode2LimitMembers, path[5])
+		case opencode2KeyModalities:
+			return path[5] == opencode2KeyInput || path[5] == opencode2KeyOutput
+		case opencode2KeyInterleaved:
+			return path[5] == "field"
+		}
+	}
+	return false
+}
+
+// opencode2PermissionRuleMember reports a v2 rule member name.
+func opencode2PermissionRuleMember(member string) bool {
+	switch member {
+	case "action", "resource", "effect":
+		return true
+	}
+	return false
+}
+
 // opencode2Spelling returns the v2 spelling of a policy path and reports
 // whether the input used a v1 spelling. Only structural positions are mapped,
 // so a provider or model id that happens to spell a pair member is untouched.
@@ -157,8 +323,8 @@ func opencode2Spelling(path []string) ([]string, bool) {
 		normalized[0] = opencode2KeySnapshots
 		changed = true
 	case opencode2KeyCompaction:
-		if len(path) >= 2 && path[1] == "reserved" {
-			normalized[1] = "buffer"
+		if len(path) >= 2 && path[1] == opencode2KeyReserved {
+			normalized[1] = opencode2KeyBuffer
 			changed = true
 		}
 	case opencode2KeyAgent:
@@ -189,7 +355,7 @@ func (p *opencode2Policy) Decides(
 		return opencode2SchemaRow(path, node)
 	case opencode2KeyProvider:
 		return p.providerRow(path, node, ctx)
-	case "model", "small_model":
+	case opencode2KeyModel, opencode2KeySmallModel:
 		return p.modelReferenceOK(path, node, ctx)
 	case "enabled_providers", "disabled_providers":
 		return p.providerListRow(path, node, ctx)
@@ -203,11 +369,11 @@ func (p *opencode2Policy) Decides(
 		if len(path) == 1 {
 			return opencode2ShellRow(node)
 		}
-	case "share":
+	case opencode2KeyShare:
 		if len(path) == 1 {
-			return opencode2EnumRow(node, "manual", "auto", "disabled")
+			return opencode2EnumRow(node, "manual", opencode2KeyAuto, "disabled")
 		}
-	case "default_agent":
+	case opencode2KeyDefaultAgent:
 		if len(path) == 1 {
 			return opencode2EnumRow(node, "build", "plan")
 		}
@@ -217,11 +383,11 @@ func (p *opencode2Policy) Decides(
 		if len(path) == 1 {
 			return opencode2BooleanRow(node)
 		}
-	case "formatter", "lsp":
+	case opencode2KeyFormatter, opencode2KeyLSP:
 		if len(path) == 1 {
 			return opencode2BooleanOnlyRow(node)
 		}
-	case "mcp":
+	case opencode2KeyMCP:
 		if len(path) == 1 {
 			return opencode2ContainerRow(node)
 		}
@@ -245,11 +411,11 @@ func (p *opencode2Policy) providerRow(
 		return opencode2ContainerRow(node)
 	}
 	switch path[2] {
-	case "npm":
+	case opencode2KeyNPM:
 		if len(path) == 3 {
 			return p.npmMatchesProvider(path, node)
 		}
-	case "name":
+	case opencode2KeyName:
 		if len(path) == 3 {
 			return p.displayNameAllowed(path, node)
 		}
@@ -269,7 +435,7 @@ func (p *opencode2Policy) providerOptionsRow(
 	}
 	member := path[3]
 	switch member {
-	case "baseURL":
+	case opencode2KeyBaseURL:
 		if len(path) == 4 {
 			return p.baseURLAllowed(path, node, ctx)
 		}
@@ -308,25 +474,25 @@ func (p *opencode2Policy) modelEntryRow(
 		return opencode2ContainerRow(node)
 	}
 	switch path[4] {
-	case "name":
+	case opencode2KeyName:
 		if len(path) == 5 {
 			return p.displayNameAllowed(path, node)
 		}
-	case "attachment", "reasoning", "tool_call":
+	case "attachment", opencode2KeyReasoning, "tool_call":
 		if len(path) == 5 {
 			return opencode2BooleanRow(node)
 		}
-	case "cost":
+	case opencode2KeyCost:
 		return opencode2ModelCostRow(path, node)
-	case "limit":
+	case opencode2KeyLimit:
 		return opencode2ModelLimitRow(path, node)
-	case "modalities":
+	case opencode2KeyModalities:
 		return opencode2ModalitiesRow(path, node)
 	case "family":
 		if len(path) == 5 {
 			return opencode2FamilyRow(node, p.catalogue)
 		}
-	case "interleaved":
+	case opencode2KeyInterleaved:
 		return opencode2InterleavedRow(path, node)
 	case opencode2KeyHeaders:
 		return opencode2Refuse(ReasonExcludedPath)
@@ -339,7 +505,13 @@ func (p *opencode2Policy) modelEntryRow(
 // opencode2CostMembers are the model cost fields the row names; an unknown
 // member is dropped by opencode2 and stays unreviewed here.
 var opencode2CostMembers = []string{
-	opencode2KeyInput, opencode2KeyOutput, "cache_read", "cache_write", "input_audio", "output_audio", "reasoning",
+	opencode2KeyInput,
+	opencode2KeyOutput,
+	"cache_read",
+	"cache_write",
+	"input_audio",
+	"output_audio",
+	opencode2KeyReasoning,
 }
 
 // opencode2LimitMembers are the model limit fields the row names.
@@ -424,9 +596,9 @@ func (p *opencode2Policy) compactionRow(
 		return opencode2Unreviewed()
 	}
 	switch path[1] {
-	case "auto", "prune":
+	case opencode2KeyAuto, "prune":
 		return opencode2BooleanRow(node)
-	case "reserved", "buffer":
+	case opencode2KeyReserved, opencode2KeyBuffer:
 		return opencode2CompactionBufferRow(node)
 	}
 	return opencode2Unreviewed()
@@ -607,7 +779,7 @@ func (p *opencode2Policy) websearchProviderDecision(
 	if node.Kind != configdecode.TransferString {
 		return opencode2Refuse(ReasonValueOutsideDomain)
 	}
-	if node.Scalar == "random" {
+	if node.Scalar == opencode2KeyRandom {
 		return opencode2Allow()
 	}
 	return p.providerReferenceDecision(node.Scalar, ctx)
@@ -792,18 +964,23 @@ func (p *opencode2Policy) Compare(path []string) CompareMode {
 	switch normalized[0] {
 	case opencode2KeyPermissions:
 		return CompareOrderedGroup
-	case opencode2KeyPlugins, opencode2KeyShell, "share", "default_agent", "formatter", "lsp":
+	case opencode2KeyPlugins,
+		opencode2KeyShell,
+		opencode2KeyShare,
+		opencode2KeyDefaultAgent,
+		opencode2KeyFormatter,
+		opencode2KeyLSP:
 		return CompareExact
-	case "mcp":
+	case opencode2KeyMCP:
 		if len(normalized) >= 2 {
 			return CompareExact
 		}
 	case opencode2KeyProvider:
-		if len(normalized) >= 3 && normalized[2] == "npm" {
+		if len(normalized) >= 3 && normalized[2] == opencode2KeyNPM {
 			return CompareExact
 		}
 		if len(normalized) >= 4 && normalized[2] == opencode2KeyOptions &&
-			(normalized[3] == "baseURL" || normalized[3] == opencode2KeyAPIKey) {
+			(normalized[3] == opencode2KeyBaseURL || normalized[3] == opencode2KeyAPIKey) {
 			return CompareExact
 		}
 	case opencode2KeyAgent:
@@ -840,7 +1017,7 @@ func (p *opencode2Policy) Consent(path []string, node *configdecode.TransferValu
 			Host:     "",
 			EnvVar:   "",
 		}, true
-	case len(normalized) == 1 && (normalized[0] == "model" || normalized[0] == "small_model"):
+	case len(normalized) == 1 && (normalized[0] == opencode2KeyModel || normalized[0] == opencode2KeySmallModel):
 		if node == nil || node.Kind != configdecode.TransferString {
 			return Consent{}, false
 		}
@@ -856,10 +1033,10 @@ func (p *opencode2Policy) Consent(path []string, node *configdecode.TransferValu
 }
 
 // opencode2WebsearchConsent names the provider a websearch.provider value
-// selects. false, "random", and an empty string name none.
+// selects. false, opencode2KeyRandom, and an empty string name none.
 func opencode2WebsearchConsent(node *configdecode.TransferValue) (Consent, bool) {
 	if node == nil || node.Kind != configdecode.TransferString ||
-		node.Scalar == "random" || node.Scalar == "" {
+		node.Scalar == opencode2KeyRandom || node.Scalar == "" {
 		return Consent{}, false
 	}
 	return Consent{Kind: ConsentProvider, Provider: node.Scalar, Host: "", EnvVar: ""}, true

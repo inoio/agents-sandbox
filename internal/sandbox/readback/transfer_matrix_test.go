@@ -39,6 +39,8 @@ func (matrixTransferPolicy) Consent([]string, *configdecode.TransferValue) (Cons
 
 func (matrixTransferPolicy) SpellingPairs() [][2]string { return nil }
 
+func (matrixTransferPolicy) StaticSegment([]string) bool { return true }
+
 // matrixFormat is one supported file format and the path that selects it.
 type matrixFormat struct {
 	name string

@@ -572,3 +572,85 @@ func TestManagedConfigRefusesAnEnvTableHeaderCredential(t *testing.T) {
 		"it holds a credential outside the reviewed transfer policy",
 	)
 }
+
+// TestManagedConfigAcceptsASeedDeclarationFromTheHostScope pins D6a: a
+// reference the seed declared in the per-slug host env.secret.yaml stays
+// authorized on the write-back, so the comparison proceeds instead of refusing
+// unauthorized-reference.
+func TestManagedConfigAcceptsASeedDeclarationFromTheHostScope(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	paths := configpaths.Get()
+	testutil.WriteFile(t, paths.UserSlugConfigDir(testSlug), "env.secret.yaml",
+		"ACME_KEY:\n  value: secret-value\n  hosts: [api.acme.example]\n")
+
+	home := t.TempDir()
+	writeManagedConfig(t, home, managedConfigTestPath,
+		`{"provider":{"acme":{"options":{"baseURL":"https://api.acme.example/v1","apiKey":"${ACME_KEY}"}}}}`)
+	logger := &termiotest.Mock{}
+
+	facts := strictFacts(
+		t, home, `{}`, state.LearnBaselineEmpty,
+		managedLayerDirs(t, map[string]string{}, map[string]string{}),
+		nil, nil, nil, logger,
+	)
+	facts.Paths = paths
+	facts.Slug = testSlug
+	findings := ManagedConfigFindings(facts)
+
+	require.NotContains(t, strings.Join(logger.WarnCalls, "\n"), "reference")
+	require.Len(t, findings, 3)
+	require.NotNil(t, findings[2].Writes[0].ManagedConfig)
+	require.Equal(t, []string{"ACME_KEY"}, findings[2].Writes[0].ManagedConfig.RequiresEnvVars)
+}
+
+// TestManagedConfigRefusesAnUndeclaredReference pins that loading host
+// declarations does not authorize a name no scope declares.
+func TestManagedConfigRefusesAnUndeclaredReference(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	paths := configpaths.Get()
+	testutil.WriteFile(t, paths.UserSlugConfigDir(testSlug), "env.secret.yaml",
+		"OTHER_KEY:\n  value: other-value\n  hosts: [api.acme.example]\n")
+
+	home := t.TempDir()
+	writeManagedConfig(t, home, managedConfigTestPath,
+		`{"provider":{"acme":{"options":{"baseURL":"https://api.acme.example/v1","apiKey":"${ACME_KEY}"}}}}`)
+	logger := &termiotest.Mock{}
+
+	facts := strictFacts(
+		t, home, `{}`, state.LearnBaselineEmpty,
+		managedLayerDirs(t, map[string]string{}, map[string]string{}),
+		nil, nil, nil, logger,
+	)
+	facts.Paths = paths
+	facts.Slug = testSlug
+	findings := ManagedConfigFindings(facts)
+
+	require.Empty(t, findings)
+	require.Contains(t, strings.Join(logger.WarnCalls, "\n"), "Did not write back")
+}
+
+// TestManagedConfigDoesNotAcceptAProjectScopeDeclaration pins that the project
+// layer is not an authority a reference declaration may come from.
+func TestManagedConfigDoesNotAcceptAProjectScopeDeclaration(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	paths := configpaths.Get()
+	testutil.WriteFile(t, paths.ProjectConfigDir(), "env.secret.yaml",
+		"ACME_KEY:\n  value: secret-value\n  hosts: [api.acme.example]\n")
+
+	home := t.TempDir()
+	writeManagedConfig(t, home, managedConfigTestPath,
+		`{"provider":{"acme":{"options":{"baseURL":"https://api.acme.example/v1","apiKey":"${ACME_KEY}"}}}}`)
+	logger := &termiotest.Mock{}
+
+	facts := strictFacts(
+		t, home, `{}`, state.LearnBaselineEmpty,
+		managedLayerDirs(t, map[string]string{}, map[string]string{}),
+		nil, nil, nil, logger,
+	)
+	facts.Paths = paths
+	facts.Slug = testSlug
+	findings := ManagedConfigFindings(facts)
+
+	require.Empty(t, findings)
+	require.Contains(t, strings.Join(logger.WarnCalls, "\n"), "Did not write back")
+}

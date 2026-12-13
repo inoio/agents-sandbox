@@ -90,6 +90,13 @@ func (p *transferFixturePolicy) Consent([]string, *configdecode.TransferValue) (
 
 func (p *transferFixturePolicy) SpellingPairs() [][2]string { return nil }
 
+// StaticSegment treats an exact path the fixture names as a literal segment, so
+// the rendering tests exercise the same seam a reviewed policy implements.
+func (p *transferFixturePolicy) StaticSegment(path []string) bool {
+	key := transferTestPathKey(path)
+	return p.allowed[key] || p.static[key] || p.references[key] || p.compared[key] != CompareNone
+}
+
 func transferTestPathKey(path []string) string { return strings.Join(path, ".") }
 
 // transferWithPolicy runs Transfer against a fixture policy by replacing the
@@ -196,6 +203,47 @@ func TestTransferRendersDynamicKeysPerDocument(t *testing.T) {
 	})
 
 	require.Equal(t, [][]string{{"<key 1>"}, {"b", "<key 2>"}}, transferTestRefusalLocations(result.Refusals))
+}
+
+// TestTransferRendersACandidateControlledProviderIDAsAKey pins that a dynamic
+// provider id never reaches the diagnostic, even when it is secret-shaped.
+func TestTransferRendersACandidateControlledProviderIDAsAKey(t *testing.T) {
+	result := transferWithPolicy(opencode2TransferPolicy(), TransferRequest{
+		Path:    "opencode.json",
+		Content: []byte(`{"provider":{"sk-ant-api03-SECRET":{}}}`),
+	})
+
+	require.Equal(t, [][]string{{"provider", "<key 1>"}}, transferTestRefusalLocations(result.Refusals))
+	rendered := Render("opencode.json", TransferSeed, result.Refusals, "opencode2/2026-12-03")
+	require.NotContains(t, rendered, "sk-ant-api03-SECRET")
+}
+
+// TestTransferSanitizesAControlByteInAStaticSegment pins the backstop: a policy
+// that calls a control-laden segment static still cannot inject it into the
+// output.
+func TestTransferSanitizesAControlByteInAStaticSegment(t *testing.T) {
+	key := "bad\x1b]0;owned\x07"
+	result := transferWithPolicy(newTransferFixturePolicy().allow(key), TransferRequest{
+		Path:    "config.json",
+		Content: []byte(`{"bad\u001b]0;owned\u0007":"sk-1234567890abcdef"}`),
+	})
+
+	require.Equal(t, [][]string{{"bad\uFFFD]0;owned\uFFFD"}}, transferTestRefusalLocations(result.Refusals))
+	rendered := Render("config.json", TransferSeed, result.Refusals, "")
+	require.NotContains(t, rendered, "\x1b")
+	require.NotContains(t, rendered, "\x07")
+}
+
+// TestTransferRendersAStaticMCPMemberWithADynamicServerID pins that the
+// harness's own member name stays literal while the server id becomes <key N>.
+func TestTransferRendersAStaticMCPMemberWithADynamicServerID(t *testing.T) {
+	result := transferWithPolicy(opencode2TransferPolicy(), TransferRequest{
+		Path:         "opencode.json",
+		Content:      []byte(`{"mcp":{"srv":{"command":"Authorization: Bearer abcdefgh12345"}}}`),
+		UserPatterns: []keypattern.Pattern{transferTestPattern(t, "mcp.**")},
+	})
+
+	require.Equal(t, [][]string{{"mcp", "<key 1>", "command"}}, transferTestRefusalLocations(result.Refusals))
 }
 
 func TestTransferRefusesAnUnknownEmptyContainer(t *testing.T) {

@@ -2,6 +2,7 @@ package readback
 
 import (
 	"maps"
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/require"
@@ -137,6 +138,38 @@ func TestWriteBackRefusesAChangedBaseURLOrMCPEntry(t *testing.T) {
 		require.Equal(t, []TransferRefusalReason{ReasonWriteBackChanged}, transferTestReasons(refusals))
 		require.Equal(t, [][]string{{"mcp", "server"}}, transferTestRefusalLocations(refusals))
 		require.Empty(t, consents)
+	})
+}
+
+// TestWriteBackLocationRendersCandidateSegmentsAsKeys pins the write-back
+// renderer's rule: only a policy-named static segment, or a generated array
+// index, renders literally, and a literal segment is sanitized.
+func TestWriteBackLocationRendersCandidateSegmentsAsKeys(t *testing.T) {
+	t.Run("dynamic provider id", func(t *testing.T) {
+		document := writeBackDocument(t,
+			`{"provider":{"sk-ant-api03-SECRET":{"options":{"apiKey":"x"}}}}`)
+		renderer := writeBackRenderer{
+			policy:    opencode2TransferPolicy(),
+			documents: []*configdecode.TransferDocument{document},
+		}
+
+		location := renderer.location([]string{"provider", "sk-ant-api03-SECRET", "options", "apiKey"})
+		require.Equal(t, []string{"provider", "<key 1>", "options", "apiKey"}, location)
+		require.NotContains(t, strings.Join(location, "."), "sk-ant-api03-SECRET")
+	})
+
+	t.Run("control byte in a static segment", func(t *testing.T) {
+		key := "bad\x1b]0;owned\x07"
+		document := writeBackDocument(t, `{"bad\u001b]0;owned\u0007":{}}`)
+		renderer := writeBackRenderer{
+			policy:    newTransferFixturePolicy().allow(key),
+			documents: []*configdecode.TransferDocument{document},
+		}
+
+		location := renderer.location([]string{key})
+		require.Equal(t, []string{"bad\uFFFD]0;owned\uFFFD"}, location)
+		require.NotContains(t, location[0], "\x1b")
+		require.NotContains(t, location[0], "\x07")
 	})
 }
 
