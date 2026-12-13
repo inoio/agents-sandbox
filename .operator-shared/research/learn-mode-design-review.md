@@ -56,16 +56,16 @@ Production/test lines (hand-written; the 17,486-line `internal/modelsdev/data/ca
 | `internal/firstrun` | 1,307 / 3,342 | 1,921 / 3,698 | First-run menu and host seed (now a second transfer engine) |
 | `internal/keypattern` | - | 226 / 212 | User path-pattern DSL |
 | `internal/learnpatterns` | - | 386 / 316 | `learn.safe-key-patterns` scope reader |
-| `internal/modelsdev` | - | 124 / 226 | Pinned provider/model catalogue (plus JSON) |
-| **Learn-specific total** | **11,953 / 27,400** | **17,837 / 30,168** | |
+| `internal/modelsdev` | - | 369 / 544 | Pinned provider/model catalogue plus generator (and JSON) |
+| **Learn-specific total** | **11,953 / 27,400** | **18,082 / 32,005** | |
 
-That is **+49% production code and +2.8k test lines** before counting the catalogue. Most of the delta is
+That is **+51% production code and +4.6k test lines** before counting the catalogue. Most of the delta is
 strict transfer:
 
 - walker/policy/credentials/refusals/baseline `readback` ≈ 3.6k lines;
 - write-back comparison + analyser strict path ≈ 1.7k;
 - `configmerge` ownership, `reprovision` managed layers, `envsecret` declared vars ≈ 0.4k;
-- support packages/catalogue ≈ 0.7k.
+- support packages/catalogue/generator ≈ 1.0k.
 
 The heuristic it replaces was about 1.3k lines (`sanitize.go` + `secretshape.go`; the latter survives in
 reduced form for shape rules).
@@ -397,3 +397,71 @@ rollback reporting and pattern-overreach fixes; it is not a drop-in replacement 
 - Journeys: `uc1.go` deliberately asserts no managed config; `config_learn.go` replays with
   `state.LearnBaselineEmpty`; both are in `test/msb/journeys`.
 - State: `HomeStateSchema = 7` on #1174 (6 on `main`), stamped by `marshalHomeState` on every write.
+
+## Appendix: line counts (2026-12-13)
+
+Definitions: **tracked** = `git ls-files` concatenated, excluding untracked/vendor; **prod** = Go files not
+named `*_test.go`; **test** = `*_test.go`. Learn mode = the five dedicated packages below, plus the new
+support packages on the PRs; shared integration files are listed separately and not summed. Strict transfer =
+the config-transfer feature (walker, policy, write-back, seed wiring, support), excluding unrelated branch
+churn.
+
+### Whole repository
+
+| | `main` | #1173 | #1174 |
+|---|---:|---:|---:|
+| Tracked files | 1,510 | 1,538 | 1,553 |
+| Tracked lines | 368,889 | 394,280 | 400,219 |
+| Go total | 314,648 | 322,651 | 329,571 |
+| Go prod | 85,992 | 89,441 | 93,675 |
+| Go test | 228,656 | 233,210 | 235,896 |
+| Markdown | 38,778 | 38,640 | 37,648 |
+| JSON | 0 | 17,521 | 17,486 |
+| Shell | 6,523 | 6,523 | 6,611 |
+| YAML/YML | 3,199 | 3,199 | 3,156 |
+
+`main` by area (tracked lines): `internal/` 244,949; `test/` 47,471; `cmd/` 22,633; `.operator-shared/`
+24,371; `docs/` 11,264; `scripts/` 4,273; `ci/` 3,025; `.agents/` 2,684; `.github/` 2,437.
+
+### Learn mode
+
+| Package | `main` prod/test | #1174 prod/test |
+|---|---:|---:|
+| `internal/sandbox/channel` | 2,123 / 5,590 | 2,123 / 5,590 |
+| `internal/sandbox/readback` | 3,272 / 6,174 | 6,605 / 8,578 |
+| `internal/sandbox/analyser` | 4,060 / 9,197 | 4,963 / 9,616 |
+| `internal/sandbox/learn` | 1,191 / 3,097 | 1,489 / 3,451 |
+| `internal/firstrun` | 1,307 / 3,342 | 1,921 / 3,698 |
+| `internal/keypattern` | - | 226 / 212 |
+| `internal/learnpatterns` | - | 386 / 316 |
+| `internal/modelsdev` (incl. generator) | - | 369 / 544 |
+| **Dedicated total** | **11,953 / 27,400** | **18,082 / 32,005** |
+
+Not summed into the total (shared files, only parts are learn-specific): `internal/sandbox/secretbinding`
+338 prod, `internal/sandbox/state/learn_session.go` 22, `internal/sandbox/session/run.go` 887,
+`session/interrupt_guard.go` 154, `cmd/agents-sandbox/commands_config.go` 956, `commands_cli.go` 723,
+`internal/sandbox/prepare/prepare.go` 1,076, `test/msb/journeys` 23,912 (all journeys), plus parts of
+`reprovision`, `configmerge` and `envsecret`.
+
+### Strict config transfer
+
+| Bucket | #1173 | #1174 |
+|---|---:|---:|
+| New internal production files | 3,228 | 5,887 |
+| Additions to existing production files | 252 | ~1,604 (plus ~947 unrelated branch churn) |
+| New test files | 4,200 | 5,878 |
+| Additions to existing test files | 405 | ~4,985 (plus ~2,300 unrelated churn) |
+| Pinned `models.dev` catalogue JSON | 17,521 | 17,486 |
+| Brain/docs/changelog | 123 | ~990 |
+| **Whole PR diff** | **+25,736 / -345** | **+38,371 / -7,041** |
+
+Net Go production growth: **+3,449** on #1173, **+7,683** on #1174 (strict-specific gross production
+additions on #1174 are ~7,491: 5,887 new modules + ~1,604 existing-file wiring). The #1174 PR total also
+carries ~0.6k production and ~2.3k test lines of unrelated msb-test-runtime/pruning/docker churn merged into
+the branch. `test/msb/journeys/seed_strict_transfer.go` (151) is a journey definition, counted in neither
+production nor test above.
+
+Largest new production files on #1174: `opencode2_policy.go` 1,288; `transfer.go` 1,237;
+`managed_config_strict.go` 832; `transfer_writeback.go` 549; `learnpatterns/patterns.go` 386;
+`transfer_refusal.go` 240; `keypattern/pattern.go` 226; `transfer_credentials.go` 220;
+`learn/agent_config.go` 176; `configmerge/layers.go` 165.
