@@ -1,7 +1,10 @@
 package scripts
 
 import (
+	"fmt"
+	"maps"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -136,6 +139,80 @@ func TestReviewGate(t *testing.T) {
 		h.writeView()
 		h.writeFiles("internal/thing.go")
 		h.writeReviews(newGateReview("coderabbitai[bot]", reviewed.String(), ""))
+
+		result := h.run("42")
+
+		assertStatus(t, result, 0)
+		assertReviewGatePass(t, result, "review at content from coderabbit")
+	})
+
+	t.Run("a same-file base change in a separate hunk keeps the review", func(t *testing.T) {
+		t.Parallel()
+		h := newReviewGateHarness(t)
+		reviewed := h.editReadme(readmeText("line1", "line10 head"))
+		h.mergeSameFileIntoWork(readmeText("line1 main", "line10"), readmeText("line1 main", "line10 head"))
+		h.writeView()
+		h.writeFiles("README.md", "internal/thing.go")
+		h.writeReviews(newGateReview("coderabbitai[bot]", reviewed.String(), ""))
+
+		result := h.run("42")
+
+		assertStatus(t, result, 0)
+		assertReviewGatePass(t, result, "review at content from coderabbit")
+	})
+
+	t.Run("a base insertion above the PR's hunk keeps the review", func(t *testing.T) {
+		t.Parallel()
+		h := newReviewGateHarness(t)
+		reviewed := h.editReadme(readmeText("line1", "line10 head"))
+		inserted := "inserted1\ninserted2\ninserted3\n"
+		h.mergeSameFileIntoWork(inserted+readmeText("line1", "line10"), inserted+readmeText("line1", "line10 head"))
+		h.writeView()
+		h.writeFiles("README.md", "internal/thing.go")
+		h.writeReviews(newGateReview("coderabbitai[bot]", reviewed.String(), ""))
+
+		result := h.run("42")
+
+		assertStatus(t, result, 0)
+		assertReviewGatePass(t, result, "review at content from coderabbit")
+	})
+
+	t.Run("a whitespace-only follow-up commit invalidates the review", func(t *testing.T) {
+		t.Parallel()
+		h := newReviewGateHarness(t)
+		reviewed := h.head
+		h.advance("package thing \n")
+		h.writeView()
+		h.writeFiles("internal/thing.go")
+		h.writeReviews(newGateReview("coderabbitai[bot]", reviewed.String(), ""))
+
+		result := h.run("42")
+
+		assertReviewGateFail(t, result, "review-not-at-head", "request a review of the current head")
+	})
+
+	t.Run("a diff the gate cannot read fails closed", func(t *testing.T) {
+		t.Parallel()
+		h := newReviewGateHarness(t)
+		h.writeView()
+		h.writeFiles("internal/thing.go")
+		h.writeReviews(newGateReview("coderabbitai[bot]", h.base.String(), ""))
+		h.pathPrefix = writeFailingDiffGitShim(t)
+
+		result := h.run("42")
+
+		assertReviewGateFail(t, result, "review-read-failed", "could not compare")
+	})
+
+	t.Run("an external diff in the environment cannot change the comparison", func(t *testing.T) {
+		t.Parallel()
+		h := newReviewGateHarness(t)
+		reviewed := h.editReadme(readmeText("line1", "line10 head"))
+		h.mergeSameFileIntoWork(readmeText("line1 main", "line10"), readmeText("line1 main", "line10 head"))
+		h.writeView()
+		h.writeFiles("README.md", "internal/thing.go")
+		h.writeReviews(newGateReview("coderabbitai[bot]", reviewed.String(), ""))
+		h.extraEnv = map[string]string{"GIT_EXTERNAL_DIFF": writeExternalDiffShim(t)}
 
 		result := h.run("42")
 
@@ -426,6 +503,61 @@ func TestReviewGate(t *testing.T) {
 		assertReviewGateFail(t, result, "no-review", "request a review")
 	})
 
+	t.Run("a marker posted by a bot is not a record", func(t *testing.T) {
+		t.Parallel()
+		h := newReviewGateHarness(t)
+		h.writeView()
+		h.writeFiles("internal/sandbox/network/proxy.go")
+		h.writeReviews(newGateReview("reviewer[bot]", h.head.String(),
+			"<!-- review-record source=greptile sha="+h.head.String()+" -->").withAssociation("COLLABORATOR"))
+
+		result := h.run("42")
+
+		assertReviewGateFail(t, result, "no-review", "request a review")
+	})
+
+	t.Run("a marker from an account without write access is not a record", func(t *testing.T) {
+		t.Parallel()
+		h := newReviewGateHarness(t)
+		h.writeView()
+		h.writeFiles("internal/sandbox/network/proxy.go")
+		h.writeReviews(newGateReview("driveby", h.head.String(),
+			"<!-- review-record source=greptile sha="+h.head.String()+" -->").withAssociation("CONTRIBUTOR"))
+
+		result := h.run("42")
+
+		assertReviewGateFail(t, result, "no-review", "request a review")
+	})
+
+	t.Run("a marker from a maintainer carries a hosted review on a high-risk path", func(t *testing.T) {
+		t.Parallel()
+		h := newReviewGateHarness(t)
+		h.writeView()
+		h.writeFiles("internal/sandbox/network/proxy.go")
+		h.writeReviews(newGateReview(
+			"maintainer",
+			h.head.String(),
+			"<!-- review-record source=greptile sha="+h.head.String()+" -->\n\nConfidence 4/5.",
+		).withAssociation("MEMBER"))
+
+		result := h.run("42")
+
+		assertStatus(t, result, 0)
+		assertReviewGatePass(t, result, "review at head from greptile")
+	})
+
+	t.Run("a human review from an account without write access does not count", func(t *testing.T) {
+		t.Parallel()
+		h := newReviewGateHarness(t)
+		h.writeView()
+		h.writeFiles("internal/sandbox/network/proxy.go")
+		h.writeReviews(newGateReview("driveby", h.head.String(), "LGTM.").withAssociation("NONE"))
+
+		result := h.run("42")
+
+		assertReviewGateFail(t, result, "no-review", "request a review")
+	})
+
 	t.Run("a review by an unrelated bot does not count", func(t *testing.T) {
 		t.Parallel()
 		h := newReviewGateHarness(t)
@@ -471,12 +603,18 @@ type reviewGateHarness struct {
 
 	filesFail   bool
 	reviewsFail bool
+	// pathPrefix holds a directory to put in front of PATH, for a shim that must
+	// shadow a command the gate runs.
+	pathPrefix string
+	// extraEnv is added to the script's environment, for a variable the gate
+	// must not be steered by.
+	extraEnv map[string]string
 }
 
 func newReviewGateHarness(t *testing.T) *reviewGateHarness {
 	t.Helper()
 	repo := New(t)
-	repo.Write("README.md", "base\n")
+	repo.Write("README.md", readmeText("line1", "line10"))
 	base := repo.Commit("base")
 	repo.SetBranch("work", base)
 	repo.Checkout("work")
@@ -521,6 +659,44 @@ func (h *reviewGateHarness) advance(content string) {
 	h.t.Helper()
 	h.repo.Write("internal/thing.go", content)
 	h.head = h.repo.Commit("fix")
+}
+
+// editReadme commits content as README.md on the PR's branch and returns the
+// commit: the change the review covers, in a file the base can move apart from
+// it.
+func (h *reviewGateHarness) editReadme(content string) plumbing.Hash {
+	h.t.Helper()
+	h.repo.Checkout("work")
+	h.repo.Write("README.md", content)
+	return h.repo.Commit("head edits the readme")
+}
+
+// readmeText is the fixture's multi-line README: first, the numbered lines 2 to
+// 9, and last. It is long enough that the two ends are separate hunks.
+func readmeText(first, last string) string {
+	lines := make([]string, 0, 10)
+	lines = append(lines, first)
+	for number := 2; number <= 9; number++ {
+		lines = append(lines, fmt.Sprintf("line%d", number))
+	}
+	return strings.Join(append(lines, last), "\n") + "\n"
+}
+
+// mergeSameFileIntoWork advances main with mainReadme, then merges main into work
+// with mergedReadme: the tree git would produce from the two sides' separate
+// hunks, built directly so the fixture carries no merge resolution.
+func (h *reviewGateHarness) mergeSameFileIntoWork(mainReadme, mergedReadme string) {
+	h.t.Helper()
+	h.repo.Checkout("main")
+	h.repo.Write("README.md", mainReadme)
+	advanced := h.repo.Commit("main edits the same file")
+	h.repo.SetBranch("union", advanced)
+	h.repo.Checkout("union")
+	h.repo.Write("README.md", mergedReadme)
+	h.repo.Write("internal/thing.go", "package thing\n")
+	union := h.repo.Commit("union")
+	h.repo.Checkout("work")
+	h.head = h.repo.MergeCommit("Merge main into work", h.head, union)
 }
 
 // mergeMainIntoWork advances main with an unrelated file, then merges main into
@@ -577,8 +753,9 @@ func (h *reviewGateHarness) runIn(dir string, args ...string) ScriptResult {
 		"PR_REVIEW_STATE_FAKE_GH": "1",
 		"PR_REVIEW_STATE_DIR":     h.dataDir,
 		"GH_ARGV":                 h.argvPath,
-		"PATH":                    h.binDir + string(os.PathListSeparator) + envOption("PATH"),
+		"PATH":                    pathWith(h.pathPrefix, h.binDir, envOption("PATH")),
 	}
+	maps.Copy(env, h.extraEnv)
 	if h.filesFail {
 		env["PR_REVIEW_GATE_FILES_FAIL"] = "1"
 	}
@@ -644,22 +821,36 @@ func (h *reviewGateHarness) writeReviews(reviews ...gateReview) {
 // gateReview is one review the fake gh serves. The user is nested the way
 // GitHub nests it, so the script's jq reads the same shape it reads live.
 type gateReview struct {
-	User     gateReviewUser `json:"user"`
-	State    string         `json:"state"`
-	CommitID string         `json:"commit_id"`
-	Body     string         `json:"body"`
+	User              gateReviewUser `json:"user"`
+	State             string         `json:"state"`
+	CommitID          string         `json:"commit_id"`
+	Body              string         `json:"body"`
+	AuthorAssociation string         `json:"author_association"`
 }
 
 type gateReviewUser struct {
 	Login string `json:"login"`
+	Type  string `json:"type"`
+}
+
+// withAssociation sets the author's repository association, which is what makes
+// an account a trusted recorder.
+func (r gateReview) withAssociation(association string) gateReview {
+	r.AuthorAssociation = association
+	return r
 }
 
 func newGateReview(login, commit, body string) gateReview {
+	association, userType := "OWNER", "User"
+	if strings.HasSuffix(login, "[bot]") {
+		association, userType = "NONE", "Bot"
+	}
 	return gateReview{
-		User:     gateReviewUser{Login: login},
-		State:    "COMMENTED",
-		CommitID: commit,
-		Body:     body,
+		User:              gateReviewUser{Login: login, Type: userType},
+		State:             "COMMENTED",
+		CommitID:          commit,
+		Body:              body,
+		AuthorAssociation: association,
 	}
 }
 
@@ -706,6 +897,59 @@ func prReviewGateFakeGh(args []string) (handled bool, stdout, stderr string, sta
 // containsArg reports whether name appears in args.
 func containsArg(args []string, name string) bool {
 	return slices.Contains(args, name)
+}
+
+// pathWith joins directories into a PATH, skipping the ones that are empty.
+func pathWith(dirs ...string) string {
+	parts := make([]string, 0, len(dirs))
+	for _, dir := range dirs {
+		if dir != "" {
+			parts = append(parts, dir)
+		}
+	}
+	return strings.Join(parts, string(os.PathListSeparator))
+}
+
+// writeFailingDiffGitShim writes a `git` that fails on diff and delegates every
+// other call to the real git, returning the shim directory.
+func writeFailingDiffGitShim(tb testing.TB) string {
+	tb.Helper()
+	return writeGitShim(tb, "diff", "printf 'simulated diff failure\\n' >&2\n    exit 1")
+}
+
+// writeExternalDiffShim writes an external diff program that prints the old
+// blob's id, the shape a `diff.external` in the environment would take: it
+// answers each side of a comparison that carries the same change with a
+// different id, so a comparison that honoured it would read as a content change.
+func writeExternalDiffShim(tb testing.TB) string {
+	tb.Helper()
+	path := filepath.Join(tb.TempDir(), "external-diff.sh")
+	if err := os.WriteFile(path, []byte("#!/bin/sh\nprintf '%s\\n' \"$3\"\n"), 0o755); err != nil {
+		tb.Fatalf("write external diff: %v", err)
+	}
+	return path
+}
+
+// writeGitShim writes a `git` that runs body when verb is one of its arguments
+// and delegates every other call to the real git, returning the shim directory.
+func writeGitShim(tb testing.TB, verb, body string) string {
+	tb.Helper()
+	realGit, err := exec.LookPath("git")
+	if err != nil {
+		tb.Fatalf("locate git: %v", err)
+	}
+	shimDir := tb.TempDir()
+	shim := "#!/usr/bin/env bash\n" +
+		"for arg in \"$@\"; do\n" +
+		"  if [[ \"$arg\" == \"" + verb + "\" ]]; then\n" +
+		"    " + body + "\n" +
+		"  fi\n" +
+		"done\n" +
+		"exec " + realGit + " \"$@\"\n"
+	if err := os.WriteFile(filepath.Join(shimDir, "git"), []byte(shim), 0o755); err != nil {
+		tb.Fatalf("write git shim: %v", err)
+	}
+	return shimDir
 }
 
 // prReviewGateServeSlurped serves a page list: the file holds one page's array,

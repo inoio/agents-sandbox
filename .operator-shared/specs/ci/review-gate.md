@@ -15,7 +15,11 @@ contract those procedures implement.
 - **Trivial:** `ci/classify-changes.sh` prints `code=false` for the PR's changed-file list. That keeps
   one definition of "not code", already mirrored for the CI gate and the changelog rule; the gate adds
   no fifth copy.
-- **Accepted source:** CodeRabbit, Greptile, a delegated review, or a human review by a non-bot account.
+- **Accepted source:** CodeRabbit, Greptile, a delegated review, or a human review.
+- **Trusted recorder:** a non-bot account with write access to the repository (`author_association`
+  `OWNER`, `MEMBER`, or `COLLABORATOR`). A marker and a human review are both the author's own claim,
+  so only a trusted recorder may make either; CodeRabbit and Greptile are matched by their own logins
+  instead.
 - **Review at content:** the record's commit and the current head carry the same pull-request diff
   (§Freshness).
 - **Hosted source:** CodeRabbit, Greptile, or a human reviewer. A delegated review is not hosted.
@@ -46,17 +50,20 @@ rather than merging on a delegated review alone.
 - **Delegated** - post the aggregated report as `gh pr review <n> --comment` with
   `<!-- review-record source=delegated sha=<sha> -->`, immediately after the round, with the head
   unchanged.
-- **Human** - a review by a non-bot account other than the repository owner counts as it stands. A bot
-  account other than CodeRabbit and Greptile (`user.type == Bot`, or a `[bot]` login) is not a human
-  review.
+- **Human** - a review by a trusted recorder other than the repository owner counts as it stands. A bot
+  account (`user.type == Bot`, or a `[bot]` login) and an account without write access are not humans for
+  this purpose: the trusted-recorder rule covers a human review and a marker alike.
 - **Owner account** - a `COMMENTED` review by the repository owner without a valid marker is a threaded
   reply, not a record. That account posts the loop's replies, and counting them would let the loop review
   its own work.
 
 A marker counts only as a complete HTML comment at the start of the body, with `source` either
-`greptile` or `delegated` and a `sha` (40 hex characters) equal to the review's own `commit_id`. A reply
-that quotes the marker is not a record, and neither is an adoption posted after the head moved: the `sha`
-check is how "never adopt a stale report" is enforced in code, not just in the procedure.
+`greptile` or `delegated` and a `sha` (40 hex characters) equal to the review's own `commit_id`, posted by
+a trusted recorder. A reply that quotes the marker is not a record, and neither is an adoption posted
+after the head moved: the `sha` check is how "never adopt a stale report" is enforced in code, not just
+in the procedure. The recorder check is what stops an account that can only comment from claiming a
+hosted review for a high-risk change: the marker asserts that a hosted report exists, so the account
+making the assertion must be one that could have obtained it.
 
 An adoption or record is never posted for any commit but the current head. GitHub sets the review's
 `commit_id` itself; the marker's `sha` is the cross-check that catches a head that moved between the
@@ -65,17 +72,30 @@ review and the recording.
 ## Freshness
 
 - **Fast path:** the record's commit is the head.
-- **Otherwise, content equality:** hash `git diff --binary "$(git merge-base <base> <commit>)" <commit>`
-  for the record's commit and for the head. Equal hashes mean the review still covers the content.
+- **Otherwise, content equality:** hash the *patch text* of `git diff --binary "$(git merge-base <base>
+  <commit>)" <commit>` for the record's commit and for the head, with the `index` line (the blob IDs) and
+  the `@@` hunk ranges and headings removed. Equal hashes mean the review still covers the content.
 
 An `update-branch` merge, a clean merge from the base, a content-preserving rebase, and a stacked upper PR
-retargeted after the lower merged all leave the diff equal, so the review stays valid. Any commit that
-changes the PR's own content after the review invalidates it, including a conflict resolution during an
-update.
+retargeted after the lower merged all leave the patch text equal, so the review stays valid. That includes
+a base change to the *same file* as the PR's change, in another hunk: the blob IDs and the line numbers
+both move there, and neither is part of the comparison. Whitespace stays in the comparison, so a
+whitespace-only commit still invalidates the review. Any commit that changes the PR's own content after
+the review invalidates it, including a conflict resolution during an update.
+
+Two cases still invalidate a review whose PR content is unchanged, both in the fail-closed direction: a
+base change inside the three lines of context the hunk shows, where the reviewer's surroundings now differ
+from what the diff displays, and a base change to a binary file the PR also changes, whose binary patch is
+expressed as a delta against the base. Each asks for one more review rather than merging on a stale one.
+
+The comparison never uses an external diff (`--no-ext-diff`): a `GIT_EXTERNAL_DIFF` variable or a
+`diff.external` setting would otherwise decide what the gate reads, and one that prints nothing makes
+every comparison look equal.
 
 The reviewed commit must be in the local object database; the gate fetches it by SHA when missing. A
 remote-tracking base branch is refreshed before the comparison, so a base-only merge is not mistaken for a
-content change. A commit or base branch the gate cannot resolve refuses it rather than assuming equality.
+content change. A commit or base branch the gate cannot resolve, or a diff whose command fails, refuses
+the PR rather than assuming equality.
 
 ## Enforcement
 
@@ -183,3 +203,5 @@ GitHub is the only state store.
 - No review scheduler, daemon, or per-source budget ledger.
 - No local churn journal, detector script, or per-PR worktree state.
 - No automatic close, branch deletion, or rewrite beyond the one simplification.
+- No corroboration of a `greptile` record against Greptile's own summary comment: the marker is the
+  recorder's assertion, and the recorder is trusted by account, not by a shared secret.

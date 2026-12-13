@@ -20,24 +20,33 @@
 #      files, so the change cannot alter behaviour - or it carries a review of
 #      its current content from an accepted source: CodeRabbit, Greptile, a
 #      review whose body starts with a `review-record` marker naming a commit
-#      the review is attached to, or a review by a non-bot account other than
-#      the repository owner;
+#      the review is attached to, or a review by a non-bot account with write
+#      access other than the repository owner;
 #   3. it is trivial, or every review thread on it is resolved; and
 #   4. it is trivial, or its diff touches no high-risk path, or one of its
 #      covering reviews is hosted (CodeRabbit, Greptile, or a human). A
 #      delegated review counts for an ordinary change but not for a secrets,
 #      network, trust-gate, mount, image-build, or state-locking one.
 #
-# "Current content" is the pull request's own diff, so a base-only merge and a
-# content-preserving rebase keep a review valid while any commit that changes
-# the PR's content drops it.
+# "Current content" is the pull request's own diff - the change from the commit's
+# merge base with the base branch - so a base-only merge and a content-preserving
+# rebase keep a review valid while any commit that changes the PR's content drops
+# it. The diff is compared as patch text: its blob IDs and hunk ranges move when
+# the base changes the same file elsewhere, so neither is part of the comparison.
+#
+# A marker and a human review are both the author's own claim, so only a trusted
+# recorder may make one: a non-bot account with write access to the repository.
+# An account that can only comment cannot claim a hosted source for a high-risk
+# change, and a bot cannot either.
+#
+# A marker counts only as a complete HTML comment at the start of the body, with
+# `source` greptile or delegated and a `sha` equal to the review's own commit: a
+# reply that quotes the marker cannot become a record, and neither can an
+# adoption posted after the head moved.
 #
 # The owner-account exclusion keeps the feedback loop from reviewing its own
 # work: that account posts the threaded replies, so its unmarked COMMENTED
-# reviews are not records. A marker counts only as a complete HTML comment at
-# the start of the body, with `source` greptile or delegated and a `sha` equal
-# to the review's own commit: a reply that quotes the marker cannot become a
-# record, and neither can an adoption posted after the head moved.
+# reviews are not records.
 #
 # This is the preflight scripts/enqueue-pr.sh calls. It writes nothing to GitHub
 # and does not change the working tree; it may fetch the reviewed commit into
@@ -72,12 +81,23 @@ first_line() {
   head -n 1 "$1" 2>/dev/null || true
 }
 
+# patch_hash prints the hash of a diff's patch text: the file headers and hunk
+# bodies, with the blob IDs and the hunk ranges removed. The blob IDs change
+# whenever the base's own copy of the same file changes, and the ranges shift
+# when the base inserts lines above them, so neither identifies the pull
+# request's change. Whitespace stays in, so a whitespace-only commit still reads
+# as a change.
+patch_hash() {
+  sed -E '/^index [0-9a-f]+\.\.[0-9a-f]+/d; /^@@ /s/^@@ .*$/@@/' | sha256sum | cut -d' ' -f1
+}
+
 # review_at_content reports whether the review of commit still covers the head:
 # 0 equal, 1 the content changed, 2 the reviewed commit cannot be resolved, 3 the
-# head or a merge base cannot be resolved. The compared value is the pull
-# request's own diff - the change from the commit's merge base with the base
-# branch - so a base-only merge and a content-preserving rebase keep a review
-# valid while any commit that changes the PR's content drops it.
+# head or a merge base cannot be resolved, or a diff could not be read. The
+# compared value is the pull request's own diff - the change from the commit's
+# merge base with the base branch - so a base-only merge and a content-preserving
+# rebase keep a review valid while any commit that changes the PR's content drops
+# it.
 review_at_content() {
   local commit="$1" merged reviewed head_content
   if ! git cat-file -e "$commit^{commit}" 2>/dev/null; then
@@ -97,11 +117,17 @@ review_at_content() {
   if ! merged="$(git merge-base "$base_ref" "$commit" 2>"$tmp/compare.err")"; then
     return 3
   fi
-  reviewed="$(git diff --binary "$merged" "$commit" | sha256sum | cut -d' ' -f1)"
+  if ! reviewed="$(git diff --binary --no-ext-diff "$merged" "$commit" 2>"$tmp/compare.err" |
+    patch_hash)"; then
+    return 3
+  fi
   if ! merged="$(git merge-base "$base_ref" "$head" 2>"$tmp/compare.err")"; then
     return 3
   fi
-  head_content="$(git diff --binary "$merged" "$head" | sha256sum | cut -d' ' -f1)"
+  if ! head_content="$(git diff --binary --no-ext-diff "$merged" "$head" 2>"$tmp/compare.err" |
+    patch_hash)"; then
+    return 3
+  fi
   if [[ -n "$reviewed" && -n "$head_content" && "$reviewed" == "$head_content" ]]; then
     return 0
   fi
@@ -212,11 +238,14 @@ if ! jq -r --arg owner "$owner" '
     | if ($m != null and $m.sha == (.commit_id // "")) then $m.source else null end;
   def is_bot:
     ((.user.type // "") == "Bot") or ((.user.login // "") | endswith("[bot]"));
+  def trusted:
+    (is_bot | not)
+    and ((.author_association // "") | test("^(OWNER|MEMBER|COLLABORATOR)$"));
   def source:
-    if (record) != null then record
+    if (record) != null and trusted then record
     elif .user.login == "coderabbitai[bot]" then "coderabbit"
     elif .user.login == "greptile-apps[bot]" then "greptile"
-    elif (.user.login // "") != "" and (.user.login // "") != $owner and (is_bot | not) then "human"
+    elif trusted and (.user.login // "") != "" and (.user.login // "") != $owner then "human"
     else "none" end;
   .[] | [source, (.commit_id // "")] | @tsv
 ' "$tmp/reviews.json" >"$tmp/sources" 2>"$tmp/sources.err"; then

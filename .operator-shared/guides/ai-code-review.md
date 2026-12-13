@@ -15,14 +15,15 @@ fact before a non-trivial pull request enters the merge queue.
 | source | artifact | how to start it | bound |
 |---|---|---|---|
 | CodeRabbit | a review object with `commit_id` set | add the `review-ready` label, or comment `@coderabbitai review` | 1-10 reviews per repository per hour |
-| Greptile | one issue comment (`<!-- greptile_summary -->`, a confidence score, and the reviewed commit in its footer); never a review object | comment `@greptileai` | billable per run; a monthly cap in practice |
+| Greptile | one issue comment (`<!-- greptile_summary -->`, a confidence score, and the reviewed commit in its footer), sometimes beside an empty review object; the comment is the evidence | comment `@greptileai` | billable per run; a monthly cap in practice |
 | delegated | a review object the loop posts with a `review-record` marker | `correctness-review` on `reviewer-senior`, plus one Spec-completeness pass on `reviewer` | none |
-| human | a review object from a non-bot account other than the repository owner | - | none |
+| human | a review object from a trusted recorder other than the repository owner | - | none |
 
-A human review counts as it stands and satisfies every clause, including the hosted one: a person read
-the change. A bot account other than CodeRabbit and Greptile (`user.type == Bot`, or a `[bot]` login) is
-not a human review. The owner-account exclusion in [Records](#records) exists because that account posts
-the loop's threaded replies.
+A human review counts as it stands and satisfies every clause, including the hosted one: a person with
+write access read the change. A bot account (`user.type == Bot`, or a `[bot]` login) and an account without
+write access (`author_association` other than `OWNER`, `MEMBER`, or `COLLABORATOR`) do not count: a claim
+the gate accepts has to come from an account that could push the change itself. The owner-account
+exclusion in [Records](#records) exists because that account posts the loop's threaded replies.
 
 The delegated review is two dispatches aggregated into one record:
 
@@ -64,14 +65,18 @@ accepted source:
 - **Delegated** - post the aggregated report as `gh pr review <n> --comment` with
   `<!-- review-record source=delegated sha=<sha> -->`, immediately after the round, with the head
   unchanged.
-- **Human** - a review by a non-bot account other than the repository owner counts as it stands.
+- **Human** - a review by a trusted recorder other than the repository owner counts as it stands.
 - **Owner account** - a `COMMENTED` review by the repository owner without a valid `review-record` marker
   is a threaded reply, not a record. Counting it would let the loop review its own work.
 
 A marker counts only as a complete HTML comment **at the start of the body**, with `source` either
-`greptile` or `delegated` and a `sha` equal to the review's own `commit_id`. That makes a reply that
-quotes the marker harmless, and it is how "never adopt a stale report" is enforced: an adoption posted
-after the head moved carries a `sha` the review's commit no longer matches, so it does not count.
+`greptile` or `delegated` and a `sha` equal to the review's own `commit_id`, posted by a trusted recorder
+(a non-bot account whose `author_association` is `OWNER`, `MEMBER`, or `COLLABORATOR`). That makes a reply
+that quotes the marker harmless, and it is how "never adopt a stale report" is enforced: an adoption posted
+after the head moved carries a `sha` the review's commit no longer matches, so it does not count. The
+recorder requirement is what makes the marker evidence: the account asserts a hosted report exists, so it
+must be one that could have obtained it; an account that can only comment cannot claim a hosted review for
+a high-risk change.
 
 An adoption or record is never posted for any commit but the current head. GitHub sets the review's
 `commit_id` itself; the marker's `sha` is the cross-check that catches a head that moved between the
@@ -80,16 +85,21 @@ review and the recording. A moved head means asking the reviewer again, never ad
 ### Freshness
 
 - **Fast path:** the record's commit is the head.
-- **Otherwise, content equality:** hash `git diff --binary "$(git merge-base <base> <commit>)" <commit>`
-  for the record's commit and for the head. Equal hashes mean the review still covers the content.
+- **Otherwise, content equality:** hash the patch text of `git diff --binary "$(git merge-base <base>
+  <commit>)" <commit>` for the record's commit and for the head, with the `index` line and the `@@` hunk
+  ranges and headings removed. Equal hashes mean the review still covers the content.
 
 An `update-branch` merge, a clean merge from the base, a content-preserving rebase, and a stacked upper
-PR retargeted after the lower merged all leave the diff equal, so the review stays valid. Any commit
-that changes the PR's own content after the review invalidates it, including a conflict resolution
-during an update.
+PR retargeted after the lower merged all leave the patch text equal, so the review stays valid - including
+when the base changed the same file in another hunk, where the blob IDs and line numbers move but the
+change does not. Whitespace stays in the comparison, so a whitespace-only commit still invalidates the
+review; a base change inside the hunk's context, or to a binary file the PR also changes, does too, and
+each asks for one more review rather than merging on a stale one. Any commit that changes the PR's own
+content after the review invalidates it, including a conflict resolution during an update.
 
 The reviewed commit must be in the local object database; the gate fetches it by SHA when missing. A
-commit or base branch it cannot resolve refuses the gate rather than assuming equality.
+commit or base branch it cannot resolve, or a diff whose command fails, refuses the gate rather than
+assuming equality.
 
 ## The gate
 
