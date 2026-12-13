@@ -298,6 +298,7 @@ func TestChangedTargets(t *testing.T) {
 		{"nested markdown selects nothing", ".github/PULL_REQUEST_TEMPLATE.md", "# x", nil},
 		{"dev-VM dockerfile selects nothing", ".agents-sandbox/Dockerfile", "FROM x", nil},
 		{"opencode config selects nothing", "opencode.jsonc", "{}", nil},
+		{"coderabbit config selects nothing", ".coderabbit.yaml", "language: en-US\n", nil},
 		{"operator brain selects the brain check", ".operator-shared/specs/x.md", "# b2", []string{"brain-check"}},
 	}
 	for _, tt := range localCases {

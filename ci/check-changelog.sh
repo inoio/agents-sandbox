@@ -122,9 +122,9 @@ is_dependency_bot() {
 # A changeset that touches production code must carry a fragment. The exempt
 # prefix set mirrors the `.changes` gate in .github/workflows/ci.yml (docs, the
 # operator brain, the Homebrew formula, issue templates, the dev VM
-# (.agents-sandbox), IDE project config (.idea), any *.md, and .gitignore); on
-# top of that a test-only changeset needs no fragment, so `*_test.go` is exempt
-# too.
+# (.agents-sandbox), IDE project config (.idea), the AI-reviewer config
+# (.coderabbit.yaml), any *.md, and .gitignore); on top of that a test-only
+# changeset needs no fragment, so `*_test.go` is exempt too.
 check_presence() {
   local line base code=0 fragment=0
   if [[ -n "$PR_AUTHOR" ]] && is_dependency_bot "$PR_AUTHOR"; then
@@ -135,7 +135,8 @@ check_presence() {
     if [[ ! "$line" =~ ^(docs/|\.operator-shared/|Formula/|\.github/ISSUE_TEMPLATE/|\.agents-sandbox/|\.idea/) ]] \
       && [[ ! "$line" =~ \.md$ ]] \
       && [[ ! "$line" =~ _test\.go$ ]] \
-      && [[ "$line" != ".gitignore" ]]; then
+      && [[ "$line" != ".gitignore" ]] \
+      && [[ "$line" != ".coderabbit.yaml" ]]; then
       code=1
     fi
     # Only a top-level, non-ignored fragment that exists in the tree counts; a

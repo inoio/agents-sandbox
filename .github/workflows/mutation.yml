@@ -22,6 +22,7 @@ on:
       - '.agents-sandbox/**'
       - '.idea/**'
       - '.gitignore'
+      - '.coderabbit.yaml'
   workflow_dispatch:
 
 # Least privilege by default; the mutation job raises `pull-requests` so it can

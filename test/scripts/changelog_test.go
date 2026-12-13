@@ -213,6 +213,13 @@ func TestChangelog(t *testing.T) {
 		assertStatus(t, result, 0)
 	})
 
+	t.Run("coderabbit config only", func(t *testing.T) {
+		t.Parallel()
+		dir := newChangelogFixture(t)
+		result := runChangelog(t, dir, changelogChangedPath(t, ".coderabbit.yaml")...)
+		assertStatus(t, result, 0)
+	})
+
 	t.Run("release PR, all markdown", func(t *testing.T) {
 		t.Parallel()
 		dir := newChangelogFixture(t)
