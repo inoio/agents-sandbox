@@ -211,6 +211,9 @@
 - `plans/2026-12-09-strict-transfer-slice-c.md`
   - Description: TDD plan for #849 Slice C: opencode2 policy table, models.dev catalogue, user path tier, strict seed/write-back wiring, refusal report.
   - Read If: Executing strict transfer enablement; changing the transfer walker, `internal/modelsdev`, `learnpatterns`, `configmerge`, or the seed/write-back callers.
+- `plans/2026-12-13-review-churn-protocol.md`
+  - Description: Review-churn protocol for the PR feedback loop: detection from review rounds per path, the churn check, its deletion bar, and the simplify/defer/park outcomes.
+  - Read If: A PR whose review rounds keep re-finding one file or mechanism; deciding whether to simplify or park a PR; wiring the churn check into `handle-pr-feedback`.
 
 ### `research/` - Findings on external tools and services
 
