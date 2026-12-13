@@ -55,8 +55,11 @@ A home volume is kept when either:
 - a live sandbox mounts it - the `Named` mount at `/home/dev` in the sandbox's persisted config
   (`msb.SandboxHandle.ConfigMounts`). After `SweepSandboxes` this normally holds nothing; it guards against a volume a
   failed sandbox removal still pins; or
-- a persistent project state names it as `HomeVolume` or `RecoveredHomeVolume` (`state.HomeVolumeReferences`), or an
-  adoption claim owns it.
+- a persistent project state names it as `HomeVolume` or `RecoveredHomeVolume`, or an adoption claim owns it. Both
+  fields count in every state, including a state that sets both: a home action keeps an adoption marker written
+  concurrently with it beside the new `HomeVolume`, and home resolution prefers the recovered volume.
+  `state.HomeVolumeReferences` returns only `HomeVolume` when both are set, so the sweep extracts the two fields
+  itself rather than taking that map as its keep set.
 
 The sweep unions state references across every persistent state root under the suite root before it removes anything:
 `<root>/runs/<agent>/state/agents-sandbox` (the startup smoke run homes), `<root>/state/agents-sandbox` (the root state
@@ -73,7 +76,8 @@ unreferenced.
 ### Sweep
 
 - The sweep runs at suite start and at teardown, after `SweepSandboxes` and before the root is removed or kept. It is
-  best-effort: a failure is logged and never fails a suite.
+  best-effort: a failure is logged and never fails a suite. The start sweep also reports whether it listed the
+  sandboxes and left none, which the budget reset below requires.
 - It enumerates the msb home's volumes through the isolated launcher (`volume list --format json`), lists the remaining
   sandboxes (`sandbox list --format json`) and reads each one's mounts (`sandbox inspect <name> --format json`, whose
   detail carries them), and removes each volume outside the keep set with `volume remove --force --yes` under a bounded
@@ -90,22 +94,23 @@ unreferenced.
 ### The startup and journeys interaction
 
 Both targets share the smoke root under the per-checkout run lock (`scripts/with-run-lock.sh`) and the root's own reuse
-lock, so a sweep never runs beside another suite's live VMs.
+lock, so no other suite holds the root while one runs. A killed suite's VM can still be running against it; the reset
+condition below is what guards that case.
 
-- Startup: sweep sandboxes, sweep volumes, prebuild, run the subtests (each reuses the volume its run state names),
-  sweep sandboxes, sweep volumes, keep the root. Its volumes are referenced by `runs/<agent>/state` and survive every
-  run.
-- Journeys: sweep sandboxes, sweep volumes, prebuild, run the cells, sweep sandboxes, sweep volumes. A cell's state is
-  gone with its `t.TempDir()` by teardown, so the volumes the run created - including the new volume it created for a
-  shared project key - are unreferenced and removed. The startup suite's older volume for that key is referenced and
-  kept.
+- Startup: sweep sandboxes, budget check, sweep volumes, prebuild, run the subtests (each reuses the volume its run
+  state names), sweep sandboxes, sweep volumes, keep the root. Its volumes are referenced by `runs/<agent>/state` and
+  survive every sweep; only the budget reset below drops them.
+- Journeys: sweep sandboxes, budget check, sweep volumes, prebuild, run the cells, sweep sandboxes, sweep volumes. A
+  cell's state is gone with its `t.TempDir()` by teardown, so the volumes the run created - including the new volume
+  it created for a shared project key - are unreferenced and removed. The startup suite's older volume for that key is
+  referenced and kept.
 - Journeys after startup: the start sweep removes older journey leftovers and keeps the startup volumes; the cells
   create new volumes for shared keys; teardown removes them; the startup state still names the kept volume, so the next
   startup run reuses it.
 - Startup after journeys: its start sweep reclaims any journey volume a failed teardown left behind, and keeps its own.
 - A cell that fails or panics before its `t.TempDir()` cleanup still loses the state when the cell ends; if the process
   itself is killed, the lock is released and the next run's sweep reclaims the leftovers.
-- `test-msb-cold` uses a fresh root and needs no sweep; the volume phase is a no-op there.
+- `test-msb-cold` uses a fresh root and needs neither sweep nor budget reset; both are no-ops there.
 
 Image work does not churn between the suites. For a shared project key both derive the same slug and runner-image tag,
 so the second prebuild's `buildDecision` finds the same dockerfile id and identity and skips the build, and
@@ -124,21 +129,32 @@ isolation rules reject.
 - Runner-image references are also owned by state (`state.ImageReferences`), but microsandbox's native image-data prune
   reclaims data "not used by sandboxes" (`ImageStore.ImagePrune`). After the sandbox sweep, that would discard the very
   image cache the reused root exists to keep, so the volume sweep does not touch image refs or data and the suites do
-  not run the native prune on a reused root. A reused root's image cache is bounded only by the budget reset below.
-- `AGENTS_SANDBOX_MSB_DISK_BUDGET` (a human size such as `20G`; unset disables the reset) caps a reused root's total
-  size. The caching `make` targets set it; a bare `go test -tags msb` inherits whatever the environment carries. At
-  suite start, after the docker preflight and before the runtime warmup or prebuild, the suite measures the root's
-  apparent size without following symlinks. Over budget, it removes the suite's msb home
-  (`<root>/data/agents-sandbox/msb`) and every persistent state root (`<root>/runs/*/state` and `<root>/state`), logs
-  the reclaimed size, and continues; the prebuild reinstalls the runtime and reloads the images, so the run is cold.
-  The project dirs, the compiled launcher, and `tmp/` stay.
+  not run the native prune on a reused root. A reused root's image cache is reclaimed only by the budget reset below, and
+  only while the retained data leaves room under it.
+- `AGENTS_SANDBOX_MSB_DISK_BUDGET` (a human size such as `20G`; unset disables the reset) caps a reused root's cache.
+  The caching `make` targets set it; a bare `go test -tags msb` inherits whatever the environment carries. At suite
+  start, after the start sandbox sweep has listed an empty sandbox set, the suite measures the root's apparent size
+  without following symlinks. Over budget, it removes the suite's msb home (`<root>/data/agents-sandbox/msb`) and
+  every persistent state root (`<root>/runs/*/state` and `<root>/state`), logs the reclaimed size, and continues; the
+  prebuild reinstalls the runtime and reloads the images, so the run is cold. The project dirs, the compiled launcher,
+  `tmp/`, and each run's home tree under `runs/<agent>/` apart from its `state/` stay.
+- The reset requires the sweep's confirmation, not just the lock. A start sweep that cannot list the sandboxes, or
+  that leaves one behind, skips the reset with a log: the reuse lock keeps other suites out, but a killed suite's VM
+  can still be running against this home, and the reset would delete it underneath that VM.
+- The budget bounds the cache, not the whole root. Project dirs are per-project checkouts, the run home trees hold each
+  harness's HOME, and `tmp/` grows with what a run writes, so the retained data alone can exceed any budget. The check
+  measures the retained size first (the root
+  minus the msb home and the state roots) and skips the reset when that alone is at or over the budget, logging the
+  overage. A reset therefore runs only when removing the cache can bring the root under the budget; a root whose
+  retained data is too large is reported on every start and never reset in vain.
 - The reset must remove the states in the same step as the msb home: a state naming a removed volume would otherwise
   fail the next run's home-volume resolution.
 - Measuring and resetting apply only to a reused root. The check runs at start, so a run may leave the root over
   budget; the next start enforces it. That keeps the run that paid for a build from deleting what it just built.
 - Set the budget above the startup suite's steady state - the runtime, the whole runner-image set in the msb cache, and
-  the per-agent volumes. A tighter budget resets on every run; because the root is shared, both suites then pay a cold
-  rebuild and image reload each time.
+  the per-agent volumes. A budget tighter than that but above the retained data resets on every run; because the root
+  is shared, both suites then pay a cold rebuild and image reload each time. A budget at or below the retained data
+  never resets.
 - The measurement and reset are best-effort: an unreadable path or a failed removal is logged, and the run proceeds
   rather than failing on housekeeping.
 
@@ -148,5 +164,5 @@ isolation rules reject.
   `/var/lib/docker` on a host), not under the reuse root. A fresh root's `driver.CleanupRunnerImages` still untags the
   runner images it built; nothing here prunes the daemon.
 - msb image refs or data beyond the budget reset, and the separate SDK home's leftovers.
-- Live VMs (the sweep never runs with one), fresh roots, or per-run state outside the root.
+- Live-VM handling beyond the sweep's skip and the reset's stand-down, fresh roots, or per-run state outside the root.
 - Changing the suites' start and teardown semantics beyond the added sweep and budget check.
