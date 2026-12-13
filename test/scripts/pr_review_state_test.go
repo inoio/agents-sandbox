@@ -162,6 +162,67 @@ func TestPrReviewState(t *testing.T) {
 		assertNotContains(t, "stdout", result.Stdout, "snapshot:")
 	})
 
+	t.Run("an unreadable hasNextPage fails loudly instead of ending pagination", func(t *testing.T) {
+		t.Parallel()
+		h := newPrReviewStateHarness(t)
+		h.writeMeta(17)
+		h.writeChecks(17, prReviewStateRequiredChecks()...)
+		h.writeRawThreadPage(17, "{not json")
+
+		result := h.run("17")
+
+		// `snapshot_pr` runs in an OR-list, so errexit is off inside it: an
+		// empty `has_next` would otherwise read as the last page and aggregate
+		// only the pages fetched so far.
+		assertStatus(t, result, 1)
+		assertContains(t, "stderr", result.Stderr, "could not read whether reviewThreads has another page")
+		assertNotContains(t, "stdout", result.Stdout, "snapshot:")
+	})
+
+	t.Run("a PR with no check contexts keeps an empty check set", func(t *testing.T) {
+		t.Parallel()
+		h := newPrReviewStateHarness(t)
+		h.writeMeta(21)
+		h.writeMissingChecks(21)
+		h.writeThreads(21, prReviewStateThreads(2, 0)...)
+
+		result := h.run("21")
+
+		// gh exits 1 with "no checks reported" before emitting JSON; that is an
+		// empty set, not a failed read, so the snapshot must survive it.
+		assertStatus(t, result, 0)
+		pull := h.readSnapshot(result.Stdout).Pulls[0]
+		if len(pull.Checks) != len(prReviewStateRequiredChecks()) {
+			t.Fatalf("checks = %v, want every required check marked missing", pull.Checks)
+		}
+		for name, bucket := range pull.Checks {
+			if bucket != "missing" {
+				t.Errorf("check %q = %q, want missing", name, bucket)
+			}
+		}
+		if pull.UnresolvedThreadCount != 2 {
+			t.Errorf(
+				"unresolved thread count = %d, want 2 (thread enumeration must continue)",
+				pull.UnresolvedThreadCount,
+			)
+		}
+	})
+
+	t.Run("an unreadable check state fails loudly", func(t *testing.T) {
+		t.Parallel()
+		h := newPrReviewStateHarness(t)
+		h.writeMeta(23)
+		h.writeChecksError(23, "HTTP 401: Bad credentials (https://api.github.com/graphql)")
+		h.writeThreads(23)
+
+		result := h.run("23")
+
+		assertStatus(t, result, 1)
+		assertContains(t, "stderr", result.Stderr, "could not read its checks")
+		assertContains(t, "stderr", result.Stderr, "Bad credentials")
+		assertNotContains(t, "stdout", result.Stdout, "snapshot:")
+	})
+
 	t.Run("a failing thread-page aggregation fails loudly", func(t *testing.T) {
 		t.Parallel()
 		h := newPrReviewStateHarness(t)
@@ -193,12 +254,13 @@ func TestPrReviewState(t *testing.T) {
 		snapshot := h.readSnapshot(result.Stdout)
 		source := snapshot.Pulls[0].KnownGateListSource
 		assertContains(t, "known_gate_list_source", source, "not authoritative")
-		assertContains(t, "known_gate_list_source", source, "enqueue-pr.sh")
+		assertContains(t, "known_gate_list_source", source, "gh pr checks")
 		assertNotContains(t, "known_gate_list_source", source, "ruleset")
 		// The table says so once, on a footer line, so a reader of the compact
 		// view cannot take KNOWN_CHECKS for GitHub's required set.
 		assertContains(t, "table header", result.Stdout, "KNOWN_CHECKS")
 		assertContains(t, "table footer", result.Stdout, "non-authoritative")
+		assertContains(t, "table footer", result.Stdout, "gh pr checks <PR> --required")
 		assertNotContains(t, "table header", result.Stdout, "REQUIRED_CHECKS")
 	})
 
@@ -383,6 +445,27 @@ func (h *prReviewStateHarness) writeThreads(number int, threads ...prReviewState
 	h.writeThreadPage(number, false, threads...)
 }
 
+// writeRawThreadPage writes a page the script's jq cannot read, to exercise a
+// failed pageInfo read.
+func (h *prReviewStateHarness) writeRawThreadPage(number int, content string) {
+	h.t.Helper()
+	writeDoc(h.t, h.dataFile(fmt.Sprintf("threads-%d.json", number)), content+"\n")
+}
+
+// writeMissingChecks records a PR whose head has no check context: gh exits 1
+// with "no checks reported" before it emits any JSON.
+func (h *prReviewStateHarness) writeMissingChecks(number int) {
+	h.t.Helper()
+	writeJSON(h.t, h.dataFile(fmt.Sprintf("checks-%d.json", number)), nil)
+}
+
+// writeChecksError makes the fake's check read fail with message, as an auth or
+// API failure does.
+func (h *prReviewStateHarness) writeChecksError(number int, message string) {
+	h.t.Helper()
+	writeDoc(h.t, h.dataFile(fmt.Sprintf("checks-error-%d.txt", number)), message+"\n")
+}
+
 func (h *prReviewStateHarness) writeThreadPage(number int, hasNextPage bool, threads ...prReviewStateThread) {
 	h.t.Helper()
 	h.writeThreadPageAt(number, "", hasNextPage, "", threads...)
@@ -419,7 +502,7 @@ func (h *prReviewStateHarness) writeThreadPageAt(
 
 // breakAggregation makes the snapshot script's review-thread aggregation fail.
 // The harness hands the script a directory holding the real jq binary
-// (JDK_BIN_DIR); the script sources a jq override from it that fails only the
+// (JDK_BIN_DIR); the script defines a jq function that fails only the
 // aggregation's `jq -s <program> <pages…>` form, so every other read is intact.
 func (h *prReviewStateHarness) breakAggregation() {
 	h.t.Helper()
@@ -580,7 +663,22 @@ func prReviewStateFakeGh(args []string) (handled bool, stdout, stderr string, st
 		}
 		return prReviewStateServe("meta-" + number + ".json")
 	case args[0] == "pr" && args[1] == "checks":
-		return prReviewStateServe("checks-" + prReviewStateFirstNumber(args) + ".json")
+		number := prReviewStateFirstNumber(args)
+		if message, err := os.ReadFile(
+			filepath.Join(envOption("PR_REVIEW_STATE_DIR"), "checks-error-"+number+".txt"),
+		); err == nil {
+			return true, "", string(message), 1
+		}
+		data, err := os.ReadFile(filepath.Join(envOption("PR_REVIEW_STATE_DIR"), "checks-"+number+".json"))
+		if err != nil {
+			return true, "", "fake gh: read checks-" + number + ".json: " + err.Error() + "\n", 1
+		}
+		// gh exits 1 with this message before emitting JSON when the head has no
+		// check context.
+		if string(data) == "null\n" {
+			return true, "", "no checks reported on the '" + number + "' branch\n", 1
+		}
+		return true, string(data), "", 0
 	}
 	return true, "", "fake gh: unexpected call: " + joined + "\n", 1
 }

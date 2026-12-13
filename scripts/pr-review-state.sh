@@ -38,19 +38,25 @@ set -euo pipefail
 # A live ruleset read would be authoritative, but the snapshot does not make one:
 # enqueue-pr.sh's `gh pr checks --required` is the preflight that does.
 REQUIRED_CHECKS=(lint test race deadcode changelog "integration (docker build)")
-known_gate_list_note="known-gate-list, not authoritative; scripts/enqueue-pr.sh is the preflight"
+known_gate_list_note="known-gate-list, not authoritative; gh pr checks <PR> --required is the preflight"
 
-# failing_jq_aggregation: print the `jq` override that makes the review-thread
-# aggregation step fail. The read-back harness sets JDK_BIN_DIR to a directory
-# holding the real jq binary and sources this, so its aggregation failure is the
-# one a crashing or memory-limited jq produces, without a jq script of its own
-# (which would start a helper found through a shimmed PATH). The override does
-# nothing unless JDK_BIN_DIR is set; a shell function shadows the binary for
-# this script and both interpolated paths are shell-quoted.
-failing_jq_aggregation() {
+# install_jq_aggregation_failure: make the review-thread aggregation fail, for
+# the read-back harness only. JDK_BIN_DIR must name a directory holding the real
+# jq binary; a `jq` function there shadows that binary for this script and
+# refuses the aggregation's `jq -s <program> <pages…>` form while every other
+# read runs the real tool. jq had already passed its local probe when the
+# function is installed at the end of `snapshot`, so the script's own probes and
+# the required-check argument list are untouched. With JDK_BIN_DIR unset nothing
+# is installed, and the binary's path is shell-quoted into the body.
+install_jq_aggregation_failure() {
   local hint="${JDK_BIN_DIR:-}"
   [[ -n "$hint" && -x "$hint/jq" ]] || return 0
-  printf "jq() { if [ \"\$1\" = -s ] && [ \"\$#\" -ge 3 ]; then return 1; fi; command %q \"\$@\"; }\n" "$hint/jq"
+  local real
+  real="$(printf %q "$hint/jq")"
+  eval "jq() {
+  if [ \"\$#\" -ge 3 ] && [ \"\$1\" = -s ]; then return 1; fi
+  command $real \"\$@\"
+}"
 }
 
 usage() {
@@ -121,8 +127,9 @@ print_snapshot() {
 
 snapshot_pr() {
   local pr="$1" meta_file="$2" checks_file="$3" threads_file="$4"
-  local checks checks_status=0
+  local checks checks_status=0 checks_error_file
   local cursor="" has_next page=0 page_file thread_args page_files=()
+  checks_error_file="$(dirname "$checks_file")/checks-error-$pr.txt"
 
   # shellcheck disable=SC2016 # GraphQL variables `$owner`, not shell expansions.
   local meta_query='query($owner:String!,$name:String!,$n:Int!){repository(owner:$owner,name:$name){pullRequest(number:$n){number title state headRefOid reviewDecision mergeable mergeStateStatus baseRefName headRefName isInMergeQueue mergeQueueEntry{position state} stack{number size} stackEntry{position}}}}'
@@ -144,9 +151,18 @@ snapshot_pr() {
       return 1
     fi
     page_files+=("$page_file")
-    has_next="$(jq -r '.data.repository.pullRequest.reviewThreads.pageInfo.hasNextPage // false' "$page_file")"
+    # `snapshot_pr` runs in an OR-list, which disables errexit inside it, so a
+    # failed read must be propagated here or an empty value would read as the
+    # last page and the snapshot would silently carry only the pages fetched.
+    if ! has_next="$(jq -r '.data.repository.pullRequest.reviewThreads.pageInfo.hasNextPage // false' "$page_file")"; then
+      printf 'pr-review-state: PR #%s: could not read whether reviewThreads has another page; refusing an incomplete snapshot\n' "$pr" >&2
+      return 1
+    fi
     [[ "$has_next" == "true" ]] || break
-    cursor="$(jq -r '.data.repository.pullRequest.reviewThreads.pageInfo.endCursor // ""' "$page_file")"
+    if ! cursor="$(jq -r '.data.repository.pullRequest.reviewThreads.pageInfo.endCursor // ""' "$page_file")"; then
+      printf 'pr-review-state: PR #%s: could not read the reviewThreads cursor; refusing an incomplete snapshot\n' "$pr" >&2
+      return 1
+    fi
     if [[ -z "$cursor" ]]; then
       printf 'pr-review-state: PR #%s: reviewThreads reports another page but no endCursor; refusing an incomplete snapshot\n' "$pr" >&2
       return 1
@@ -167,9 +183,17 @@ snapshot_pr() {
     return 1
   fi
 
-  checks="$(gh pr checks "$pr" --json name,state,bucket 2>/dev/null)" || checks_status=$?
-  if [[ "$checks_status" -ne 0 && "$checks_status" -ne 8 ]]; then
-    printf 'pr-review-state: PR #%s: could not read its checks\n' "$pr" >&2
+  # gh exits 1 with "no checks reported" for a PR whose head has no check
+  # context; that is an empty set, not a failed read. Exit 8 is a pending or
+  # failing required check (the lookup is already successful then). Any other
+  # failure — auth, network, a bad argument — keeps failing the snapshot.
+  checks="$(gh pr checks "$pr" --json name,state,bucket 2>"$checks_error_file")" || checks_status=$?
+  if [[ "$checks_status" -eq 1 ]] && grep -qi 'no checks reported' "$checks_error_file"; then
+    checks='[]'
+  elif [[ "$checks_status" -ne 0 && "$checks_status" -ne 8 ]]; then
+    local checks_error=""
+    IFS= read -r checks_error <"$checks_error_file"
+    printf 'pr-review-state: PR #%s: could not read its checks: %s\n' "$pr" "$checks_error" >&2
     return 1
   fi
   [[ -n "$checks" ]] || checks='[]'
@@ -177,11 +201,7 @@ snapshot_pr() {
 }
 
 snapshot() {
-  local pr jq_override
-  jq_override="$(failing_jq_aggregation)"
-  if [[ -n "$jq_override" ]]; then
-    eval "$jq_override"
-  fi
+  local pr
   for pr in "$@"; do
     if [[ ! "$pr" =~ ^[1-9][0-9]*$ ]]; then
       resolve_usage_error "expected a pull request number: $pr"
@@ -237,7 +257,7 @@ snapshot() {
           then "stack #\(.stack.number) \(.stack.position)/\(.stack.size)"
           else "-" end)
        ] | @tsv),
-    "checks: KNOWN_CHECKS is the repo gate list for labelling (non-authoritative; not the ruleset); scripts/enqueue-pr.sh --required is the preflight"
+    "checks: KNOWN_CHECKS is the repo gate list for labelling (non-authoritative; not the ruleset); gh pr checks <PR> --required is the preflight"
   ' "$snapshot"
 
   printf 'snapshot: %s\n' "$snapshot"
@@ -335,4 +355,5 @@ if [[ $# -lt 1 ]]; then
   exit 2
 fi
 
+install_jq_aggregation_failure
 snapshot "$@"
