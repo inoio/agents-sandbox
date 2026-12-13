@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strconv"
 	"strings"
@@ -80,7 +81,7 @@ func TestPrReviewState(t *testing.T) {
 		if _, ok := pull.Checks["hermetic"]; ok {
 			t.Error("hermetic is in the required checks; it is advisory on a PR")
 		}
-		assertContains(t, "table", result.Stdout, "REQUIRED_CHECKS")
+		assertContains(t, "table", result.Stdout, "KNOWN_CHECKS")
 		assertContains(t, "table", result.Stdout, "ADVISORY_CHECKS")
 		assertContains(t, "table", result.Stdout, "hermetic=fail")
 	})
@@ -88,11 +89,13 @@ func TestPrReviewState(t *testing.T) {
 	t.Run("resolve mode posts the reply and resolves the thread", func(t *testing.T) {
 		t.Parallel()
 		h := newPrReviewStateHarness(t)
+		h.writeThreadOwner("PRRT_abc", 42, "inoio/agents-sandbox")
 
 		result := h.run("--resolve", "42", "PRRT_abc", "--reply", "Fixed in abc123.")
 
 		assertStatus(t, result, 0)
 		assertContains(t, "stdout", result.Stdout, "resolved")
+		assertContains(t, "argv", h.argv(), "PullRequestReviewThread")
 		assertContains(t, "argv", h.argv(), "addPullRequestReviewThreadReply")
 		assertContains(t, "argv", h.argv(), "resolveReviewThread")
 		assertContains(t, "argv", h.argv(), "threadId=PRRT_abc")
@@ -158,6 +161,84 @@ func TestPrReviewState(t *testing.T) {
 		assertContains(t, "stderr", result.Stderr, "refusing an incomplete snapshot")
 		assertNotContains(t, "stdout", result.Stdout, "snapshot:")
 	})
+
+	t.Run("a failing thread-page aggregation fails loudly", func(t *testing.T) {
+		t.Parallel()
+		h := newPrReviewStateHarness(t)
+		h.writeMeta(11)
+		h.writeChecks(11, prReviewStateRequiredChecks()...)
+		h.writeThreads(11, prReviewStateThreads(3, 0)...)
+		h.breakAggregation()
+
+		result := h.run("11")
+
+		// The caller runs snapshot_pr as `… || exit 1`, which disables errexit
+		// inside it: without an explicit return the failing aggregation leaves an
+		// empty file and the PR reads as zero unresolved threads.
+		assertStatus(t, result, 1)
+		assertContains(t, "stderr", result.Stderr, "could not aggregate")
+		assertNotContains(t, "stdout", result.Stdout, "snapshot:")
+	})
+
+	t.Run("the check split is labelled as the known gate list, not the ruleset", func(t *testing.T) {
+		t.Parallel()
+		h := newPrReviewStateHarness(t)
+		h.writeMeta(13)
+		h.writeChecks(13, prReviewStateRequiredChecks()...)
+		h.writeThreads(13)
+
+		result := h.run("13")
+
+		assertStatus(t, result, 0)
+		snapshot := h.readSnapshot(result.Stdout)
+		source := snapshot.Pulls[0].KnownGateListSource
+		assertContains(t, "known_gate_list_source", source, "not authoritative")
+		assertContains(t, "known_gate_list_source", source, "enqueue-pr.sh")
+		assertNotContains(t, "known_gate_list_source", source, "ruleset")
+		// The table says so once, on a footer line, so a reader of the compact
+		// view cannot take KNOWN_CHECKS for GitHub's required set.
+		assertContains(t, "table header", result.Stdout, "KNOWN_CHECKS")
+		assertContains(t, "table footer", result.Stdout, "non-authoritative")
+		assertNotContains(t, "table header", result.Stdout, "REQUIRED_CHECKS")
+	})
+
+	t.Run("resolve mode refuses a thread from another pull request", func(t *testing.T) {
+		t.Parallel()
+		h := newPrReviewStateHarness(t)
+		h.writeThreadOwner("PRRT_elsewhere", 999, "inoio/agents-sandbox")
+
+		result := h.run("--resolve", "42", "PRRT_elsewhere", "--reply", "Fixed.")
+
+		assertStatus(t, result, 1)
+		assertContains(t, "stderr", result.Stderr, "not inoio/agents-sandbox#42")
+		assertContains(t, "stderr", result.Stderr, "999")
+		assertContains(t, "stderr", result.Stderr, "#42")
+		assertNotContains(t, "argv", h.argv(), "addPullRequestReviewThreadReply")
+		assertNotContains(t, "argv", h.argv(), "resolveReviewThread")
+	})
+
+	t.Run("resolve mode refuses a thread from another repository", func(t *testing.T) {
+		t.Parallel()
+		h := newPrReviewStateHarness(t)
+		h.writeThreadOwner("PRRT_foreign", 42, "someone/else")
+
+		result := h.run("--resolve", "42", "PRRT_foreign", "--reply", "Fixed.")
+
+		assertStatus(t, result, 1)
+		assertContains(t, "stderr", result.Stderr, "someone/else")
+		assertNotContains(t, "argv", h.argv(), "resolveReviewThread")
+	})
+
+	t.Run("resolve mode refuses a thread it cannot read", func(t *testing.T) {
+		t.Parallel()
+		h := newPrReviewStateHarness(t)
+
+		result := h.run("--resolve", "42", "PRRT_unreadable", "--reply", "Fixed.")
+
+		assertStatus(t, result, 1)
+		assertContains(t, "stderr", result.Stderr, "could not read thread PRRT_unreadable")
+		assertNotContains(t, "argv", h.argv(), "addPullRequestReviewThreadReply")
+	})
 }
 
 // prReviewStateCheck is one row of `gh pr checks --json name,state,bucket`.
@@ -201,6 +282,7 @@ type prReviewStateSnapshot struct {
 		Number                int                           `json:"number"`
 		HeadRefOid            string                        `json:"headRefOid"`
 		ReviewDecision        string                        `json:"reviewDecision"`
+		KnownGateListSource   string                        `json:"known_gate_list_source"`
 		Checks                map[string]string             `json:"checks"`
 		AdvisoryChecks        map[string]string             `json:"advisory_checks"`
 		UnresolvedThreadCount int                           `json:"unresolved_thread_count"`
@@ -221,6 +303,7 @@ type prReviewStateHarness struct {
 	workDir  string
 	dataDir  string
 	argvPath string
+	shimDir  string
 }
 
 func newPrReviewStateHarness(t *testing.T) *prReviewStateHarness {
@@ -247,6 +330,7 @@ func (h *prReviewStateHarness) run(args ...string) ScriptResult {
 		"PR_REVIEW_STATE_DIR":     h.dataDir,
 		"GH_ARGV":                 h.argvPath,
 		"PATH":                    h.binDir + string(os.PathListSeparator) + envOption("PATH"),
+		"JDK_BIN_DIR":             h.shimDir,
 	}
 	return RunScript(h.t, h.workDir, env, repositoryScript(h.t, "pr-review-state.sh"), args...)
 }
@@ -305,7 +389,9 @@ func (h *prReviewStateHarness) writeThreadPage(number int, hasNextPage bool, thr
 }
 
 // writeThreadPageAt writes one reviewThreads page; suffix selects the page file
-// the fake serves for the endCursor.
+// the fake serves for the endCursor. An empty page writes `"nodes": []`, as the
+// API answers, so a success case never depends on `jq -s` failing on a nil
+// stream and leaving an empty aggregate behind.
 func (h *prReviewStateHarness) writeThreadPageAt(
 	number int,
 	suffix string,
@@ -314,6 +400,9 @@ func (h *prReviewStateHarness) writeThreadPageAt(
 	threads ...prReviewStateThread,
 ) {
 	h.t.Helper()
+	if threads == nil {
+		threads = []prReviewStateThread{}
+	}
 	writeJSON(h.t, h.dataFile(fmt.Sprintf("threads-%d%s.json", number, suffix)), map[string]any{
 		"data": map[string]any{
 			"repository": map[string]any{
@@ -322,6 +411,46 @@ func (h *prReviewStateHarness) writeThreadPageAt(
 						"pageInfo": map[string]any{"hasNextPage": hasNextPage, "endCursor": endCursor},
 						"nodes":    threads,
 					},
+				},
+			},
+		},
+	})
+}
+
+// breakAggregation makes the snapshot script's review-thread aggregation fail.
+// The harness hands the script a directory holding the real jq binary
+// (JDK_BIN_DIR); the script sources a jq override from it that fails only the
+// aggregation's `jq -s <program> <pages…>` form, so every other read is intact.
+func (h *prReviewStateHarness) breakAggregation() {
+	h.t.Helper()
+	shimDir := filepath.Join(h.workDir, "jq-aggregation-failure")
+	if err := os.MkdirAll(shimDir, 0o750); err != nil {
+		h.t.Fatalf("create jq dir: %v", err)
+	}
+	realJQ, err := exec.LookPath("jq")
+	if err != nil {
+		h.t.Fatalf("find real jq: %v", err)
+	}
+	realBinary, err := os.ReadFile(realJQ)
+	if err != nil {
+		h.t.Fatalf("read real jq: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(shimDir, "jq"), realBinary, 0o755); err != nil {
+		h.t.Fatalf("write jq copy: %v", err)
+	}
+	h.shimDir = shimDir
+}
+
+// writeThreadOwner makes the fake answer the thread-scope query for id, naming
+// the pull request and repository it belongs to.
+func (h *prReviewStateHarness) writeThreadOwner(id string, number int, repository string) {
+	h.t.Helper()
+	writeJSON(h.t, h.dataFile("thread-owner-"+id+".json"), map[string]any{
+		"data": map[string]any{
+			"node": map[string]any{
+				"pullRequest": map[string]any{
+					"number":     number,
+					"repository": map[string]any{"nameWithOwner": repository},
 				},
 			},
 		},
@@ -436,6 +565,10 @@ func prReviewStateFakeGh(args []string) (handled bool, stdout, stderr string, st
 		return true, `{"data":{"addPullRequestReviewThreadReply":{"comment":{"id":"C_reply","url":"https://example.test/comment"}}}}`, "", 0
 	case strings.Contains(joined, "resolveReviewThread"):
 		return true, `{"data":{"resolveReviewThread":{"thread":{"id":"PRRT_abc","isResolved":true}}}}`, "", 0
+	case args[0] == "api" && args[1] == "graphql" && strings.Contains(joined, "node(id:"):
+		return prReviewStateServe("thread-owner-" + prReviewStateGraphQLVariable(args, "id") + ".json")
+	case args[0] == "repo" && len(args) > 1 && args[1] == "view":
+		return true, prReviewStateRepoName() + "\n", "", 0
 	case args[0] == "api" && args[1] == "graphql":
 		number := prReviewStateGraphQLVariable(args, "n")
 		if strings.Contains(joined, "reviewThreads") {
@@ -452,6 +585,11 @@ func prReviewStateFakeGh(args []string) (handled bool, stdout, stderr string, st
 	return true, "", "fake gh: unexpected call: " + joined + "\n", 1
 }
 
+// prReviewStateRepoName is the repository the fake `gh repo view` reports.
+func prReviewStateRepoName() string {
+	return "inoio/agents-sandbox"
+}
+
 func prReviewStateServe(name string) (bool, string, string, int) {
 	data, err := os.ReadFile(filepath.Join(envOption("PR_REVIEW_STATE_DIR"), name))
 	if err != nil {
@@ -461,13 +599,14 @@ func prReviewStateServe(name string) (bool, string, string, int) {
 }
 
 // prReviewStateGraphQLVariable returns the value of a GraphQL variable passed
-// as `-F name=value` or `-f name=value`.
+// as `-F name=value` or `-f name=value`. The name must match exactly: a plain
+// prefix test reads `--jq` as the variable `id`.
 func prReviewStateGraphQLVariable(args []string, name string) string {
 	for i := 0; i+1 < len(args); i++ {
 		if args[i] != "-F" && args[i] != "-f" {
 			continue
 		}
-		if value, ok := strings.CutPrefix(args[i+1], name+"="); ok {
+		if key, value, ok := strings.Cut(args[i+1], "="); ok && key == name {
 			return value
 		}
 	}

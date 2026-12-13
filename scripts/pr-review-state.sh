@@ -8,26 +8,50 @@
 #   pr-review-state.sh --resolve <PR> <THREAD_ID> --reply <TEXT>
 #
 # Snapshot mode prints a compact table (PR, head, review decision, merge state,
-# required and advisory checks, unresolved-thread count, queue position/state,
-# and stack) and writes the full JSON snapshot to a temporary file, then prints
-# that path. The JSON carries every unresolved review thread (id, path, line,
-# title, author) and every check state by name. It pages through reviewThreads
-# on endCursor until hasNextPage is false, so a PR with more than 100 threads
-# still gets a complete snapshot.
+# known checks and advisory checks, unresolved-thread count, queue position/
+# state, and stack) and writes the full JSON snapshot to a temporary file, then
+# prints that path. The JSON carries every unresolved review thread (id, path,
+# line, title, author) and every check state by name, and names where its check
+# split comes from. It pages through reviewThreads on endCursor until
+# hasNextPage is false, so a PR with more than 100 threads still gets a complete
+# snapshot.
 #
-# Resolve mode posts the reply to the thread and resolves it through the
-# GraphQL API, then prints the result.
+# The `checks`/`advisory_checks` split is the repo's KNOWN gate list, used to
+# label rows. It is not the ruleset's authoritative required set: the snapshot
+# does not query the ruleset. `scripts/enqueue-pr.sh` is the preflight that
+# reads GitHub's own required checks (`gh pr checks --required`).
+#
+# Resolve mode reads the thread's pull request and repository first and refuses
+# a thread that belongs to another pull request, then posts the reply and
+# resolves the thread through the GraphQL API, printing the result.
 #
 # Exit status: 0 on success, 1 when a read fails, a review-thread page is
-# malformed (hasNextPage without an endCursor), or the resolve mutation fails,
-# 2 on a usage error.
+# malformed (hasNextPage without an endCursor), the review-thread pages cannot
+# be aggregated, the thread belongs to another pull request, or the resolve
+# mutation fails, 2 on a usage error.
 
 set -euo pipefail
 
-# The ruleset's required checks for main. Everything else GitHub reports (the
-# advisory hermetic envelope, the msb suite, codecov, mutation) is labelled
-# separately and must not be read as gating.
+# The repo's KNOWN required checks for main, for labelling only; `known_gate_list_source`
+# says so in every snapshot. Everything else GitHub reports (the advisory
+# hermetic envelope, the msb suite, codecov, mutation) is labelled separately.
+# A live ruleset read would be authoritative, but the snapshot does not make one:
+# enqueue-pr.sh's `gh pr checks --required` is the preflight that does.
 REQUIRED_CHECKS=(lint test race deadcode changelog "integration (docker build)")
+known_gate_list_note="known-gate-list, not authoritative; scripts/enqueue-pr.sh is the preflight"
+
+# failing_jq_aggregation: print the `jq` override that makes the review-thread
+# aggregation step fail. The read-back harness sets JDK_BIN_DIR to a directory
+# holding the real jq binary and sources this, so its aggregation failure is the
+# one a crashing or memory-limited jq produces, without a jq script of its own
+# (which would start a helper found through a shimmed PATH). The override does
+# nothing unless JDK_BIN_DIR is set; a shell function shadows the binary for
+# this script and both interpolated paths are shell-quoted.
+failing_jq_aggregation() {
+  local hint="${JDK_BIN_DIR:-}"
+  [[ -n "$hint" && -x "$hint/jq" ]] || return 0
+  printf "jq() { if [ \"\$1\" = -s ] && [ \"\$#\" -ge 3 ]; then return 1; fi; command %q \"\$@\"; }\n" "$hint/jq"
+}
 
 usage() {
   sed -n '2,/^$/p' "$0" | sed 's/^# \{0,1\}//'
@@ -45,7 +69,8 @@ print_snapshot() {
     --slurpfile meta "$meta_file" \
     --slurpfile checks "$checks_file" \
     --slurpfile threads "$threads_file" \
-    --argjson required "$required_json" '
+    --argjson required "$required_json" \
+    --arg known_gate_list_source "$known_gate_list_note" '
     ($meta[0].data.repository.pullRequest) as $pr
     | ($checks[0] // []) as $checks
     | ($threads[0].data.repository.pullRequest.reviewThreads // {nodes: []}) as $reviewThreads
@@ -59,6 +84,7 @@ print_snapshot() {
         mergeStateStatus: $pr.mergeStateStatus,
         baseRefName: $pr.baseRefName,
         headRefName: $pr.headRefName,
+        known_gate_list_source: $known_gate_list_source,
         checks: ([$required[] as $name
                   | {key: $name, value: (($checks[] | select(.name == $name) | .bucket) // "missing")}]
                  | from_entries),
@@ -95,11 +121,13 @@ print_snapshot() {
 
 snapshot_pr() {
   local pr="$1" meta_file="$2" checks_file="$3" threads_file="$4"
-  local meta_query thread_query checks checks_status=0
+  local checks checks_status=0
   local cursor="" has_next page=0 page_file thread_args page_files=()
 
-  meta_query="query(\$owner:String!,\$name:String!,\$n:Int!){repository(owner:\$owner,name:\$name){pullRequest(number:\$n){number title state headRefOid reviewDecision mergeable mergeStateStatus baseRefName headRefName isInMergeQueue mergeQueueEntry{position state} stack{number size} stackEntry{position}}}}"
-  thread_query="query(\$owner:String!,\$name:String!,\$n:Int!,\$cursor:String){repository(owner:\$owner,name:\$name){pullRequest(number:\$n){reviewThreads(first:100,after:\$cursor){pageInfo{hasNextPage endCursor} nodes{id isResolved path line comments(first:1){nodes{author{login} body}}}}}}}"
+  # shellcheck disable=SC2016 # GraphQL variables `$owner`, not shell expansions.
+  local meta_query='query($owner:String!,$name:String!,$n:Int!){repository(owner:$owner,name:$name){pullRequest(number:$n){number title state headRefOid reviewDecision mergeable mergeStateStatus baseRefName headRefName isInMergeQueue mergeQueueEntry{position state} stack{number size} stackEntry{position}}}}'
+  # shellcheck disable=SC2016 # GraphQL variables `$owner`, not shell expansions.
+  local thread_query='query($owner:String!,$name:String!,$n:Int!,$cursor:String){repository(owner:$owner,name:$name){pullRequest(number:$n){reviewThreads(first:100,after:$cursor){pageInfo{hasNextPage endCursor} nodes{id isResolved path line comments(first:1){nodes{author{login} body}}}}}}}'
 
   if ! gh api graphql -F owner='{owner}' -F name='{repo}' -F n="$pr" \
     -f query="$meta_query" >"$meta_file"; then
@@ -130,8 +158,14 @@ snapshot_pr() {
     fi
   done
 
-  jq -s '{data:{repository:{pullRequest:{reviewThreads:{pageInfo:{hasNextPage:false,endCursor:null}, nodes: [.[].data.repository.pullRequest.reviewThreads.nodes[]]}}}}}' \
-    "${page_files[@]}" >"$threads_file"
+  # The caller runs this function as `snapshot_pr … || exit 1`, which switches
+  # errexit off inside it, so a failing aggregation would otherwise leave an
+  # empty file that reads as zero unresolved threads. Propagate it explicitly.
+  if ! jq -s '{data:{repository:{pullRequest:{reviewThreads:{pageInfo:{hasNextPage:false,endCursor:null}, nodes: [.[].data.repository.pullRequest.reviewThreads.nodes[]]}}}}}' \
+    "${page_files[@]}" >"$threads_file"; then
+    printf 'pr-review-state: PR #%s: could not aggregate its review-thread pages; refusing an incomplete snapshot\n' "$pr" >&2
+    return 1
+  fi
 
   checks="$(gh pr checks "$pr" --json name,state,bucket 2>/dev/null)" || checks_status=$?
   if [[ "$checks_status" -ne 0 && "$checks_status" -ne 8 ]]; then
@@ -143,7 +177,11 @@ snapshot_pr() {
 }
 
 snapshot() {
-  local pr
+  local pr jq_override
+  jq_override="$(failing_jq_aggregation)"
+  if [[ -n "$jq_override" ]]; then
+    eval "$jq_override"
+  fi
   for pr in "$@"; do
     if [[ ! "$pr" =~ ^[1-9][0-9]*$ ]]; then
       resolve_usage_error "expected a pull request number: $pr"
@@ -178,9 +216,11 @@ snapshot() {
   jq -s --arg generated_at "$(date -u +%Y-%m-%dT%H:%M:%SZ)" \
     '{generated_at: $generated_at, pulls: .}' "${object_files[@]}" >"$snapshot"
 
+  # The footer names the check split's source once per table: the KNOWN gate list
+  # labels rows, it does not carry the ruleset's authority.
   # shellcheck disable=SC2016 # jq variables, not shell expansions.
   jq -r '
-    "PR\tHEAD\tREVIEW\tMERGE\tREQUIRED_CHECKS\tADVISORY_CHECKS\tUNRESOLVED\tQUEUE\tSTACK",
+    "PR\tHEAD\tREVIEW\tMERGE\tKNOWN_CHECKS\tADVISORY_CHECKS\tUNRESOLVED\tQUEUE\tSTACK",
     (.pulls[]
      | [ (.number | tostring),
          (.headRefOid[0:12]),
@@ -196,14 +236,59 @@ snapshot() {
          (if .stack
           then "stack #\(.stack.number) \(.stack.position)/\(.stack.size)"
           else "-" end)
-       ] | @tsv)
+       ] | @tsv),
+    "checks: KNOWN_CHECKS is the repo gate list for labelling (non-authoritative; not the ruleset); scripts/enqueue-pr.sh --required is the preflight"
   ' "$snapshot"
 
   printf 'snapshot: %s\n' "$snapshot"
 }
 
+# assert_thread_in_pr PR THREAD: read THREAD's pull request number and
+# repository and fail when either belongs elsewhere. A resolve against the wrong
+# pull request posts the reply and hides the thread on a stranger's PR.
+assert_thread_in_pr() {
+  local pr="$1" thread="$2" owner="" actual_number="" expected_repo
+  local owner_json repo_json
+  local thread_scope_dir
+  thread_scope_dir="$(mktemp -d "${TMPDIR:-/tmp}/pr-review-state-thread.XXXXXX")"
+  # shellcheck disable=SC2064 # expand the directory now, so the trap is not rewritten per call
+  trap "rm -rf '$thread_scope_dir'" RETURN
+  # shellcheck disable=SC2016 # the GraphQL variable `$id`, not a shell expansion.
+  local query='query($id:ID!){node(id:$id){... on PullRequestReviewThread{pullRequest{number repository{nameWithOwner}}}}}'
+
+  # The reads are parsed from files below: inside `$( … )` a backslash would also
+  # pass a filter's escaped quotes, which newer bash warns about on stderr.
+  owner_json="$thread_scope_dir/thread.json"
+  repo_json="$thread_scope_dir/repo.json"
+  if ! gh api graphql -f query="$query" -F id="$thread" >"$owner_json"; then
+    printf 'pr-review-state: PR #%s: could not read thread %s to verify it belongs to this pull request\n' "$pr" "$thread" >&2
+    return 1
+  fi
+  if ! gh repo view --json nameWithOwner --jq .nameWithOwner >"$repo_json"; then
+    printf 'pr-review-state: could not read the repository to verify thread %s belongs to PR #%s\n' "$thread" "$pr" >&2
+    return 1
+  fi
+  owner="$(jq -r '(.data.node.pullRequest // {number: null, repository: {nameWithOwner: null}})
+    | "\(.number // "") \(.repository.nameWithOwner // "")"' "$owner_json")"
+  # `--jq .nameWithOwner` makes gh print the bare value, as in the metadata
+  # reads above.
+  IFS= read -r expected_repo <"$repo_json"
+  # `<number> <owner/name>`, split on the last space: the number is never empty
+  # and the repository has none.
+  actual_number="${owner% *}"
+  owner="${owner##* }"
+  if [[ -n "$owner" && "$owner" == "$expected_repo" && "$actual_number" == "$pr" ]]; then
+    return 0
+  fi
+  printf 'pr-review-state: thread %s belongs to %s#%s, not %s#%s; refusing the resolve\n' \
+    "$thread" "${owner:-an unknown repository}" "${actual_number:-an unknown pull request}" "$expected_repo" "$pr" >&2
+  return 1
+}
+
 resolve_thread() {
   local pr="$1" thread="$2" reply="$3" reply_result resolve_result
+
+  assert_thread_in_pr "$pr" "$thread" || return 1
 
   if ! reply_result="$(gh api graphql \
     -f query="mutation(\$threadId:ID!,\$body:String!){addPullRequestReviewThreadReply(input:{pullRequestReviewThreadId:\$threadId,body:\$body}){comment{id url}}}" \

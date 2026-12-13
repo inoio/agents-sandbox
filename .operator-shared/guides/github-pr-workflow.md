@@ -108,7 +108,22 @@ gh api graphql -f query='mutation($id:ID!){dequeuePullRequest(input:{id:$id}){me
 Land the whole stack by async-merging its **top** PR with `merge_action=merge_queue`
 (`PUT /repos/{owner}/{repo}/pulls/<top>/merge-async`); GitHub merges the members bottom-up. Wait for the
 top PR's required checks to settle before the request: until they do it returns 422 `Required status check
-… is in progress`.
+… is in progress`. Before that request, take the two guarantees `scripts/enqueue-pr.sh` gives a plain PR
+and carry them to the whole stack by hand:
+
+- **Refuse on the review decision.** GitHub gates the request on the top PR, but a blocking review on any
+  member stops the stack. Read `reviewDecision` for every member
+  (`gh pr view <n> --json reviewDecision`); a member reporting `CHANGES_REQUESTED` — or a member whose
+  decision cannot be read — stops the landing until its addressed threads are resolved and a re-review
+  clears it, exactly as the script refuses a plain PR.
+- **Pin the head.** Record each member's `headRefOid` (`gh pr view <n> --json headRefOid`), wait for
+  `gh pr checks <n> --required --watch` on each from the bottom up, and send the top PR's *recorded* SHA
+  as `sha=` in the request. A push between the watch and the request otherwise enqueues a head whose
+  checks no one watched. GitHub rebases the members bottom-up, so their own required checks run again on
+  the rebuilt commits in the queue, and the queue ejects the stack only if one of those runs fails.
+
+`scripts/enqueue-pr.sh --stack` does all of this per PR (bottom-up) for a manual stack; a native stack
+has no per-PR queue entry to drive, which is why the top-PR request needs the checks made by hand.
 
 A PR's base is **fixed while it is in a stack**: `gh pr edit <n> --base main` is refused ("Cannot
 change the base branch because the pull request is part of a stack"), and the Stacks API has no
