@@ -95,6 +95,13 @@ func TestCIGuards(t *testing.T) {
 		ciGuardsExpect(t, f.root, 1, "check-changelog.sh")
 	})
 
+	t.Run("check-changelog.sh dropping the .coderabbit.yaml clause", func(t *testing.T) {
+		t.Parallel()
+		f := newCIGuardsFixture(t)
+		f.replace("ci/check-changelog.sh", ` && [[ "$line" != ".coderabbit.yaml" ]]`, "")
+		ciGuardsExpect(t, f.root, 1, "check-changelog.sh")
+	})
+
 	t.Run("check-changelog.sh reversing the .md exemption", func(t *testing.T) {
 		t.Parallel()
 		f := newCIGuardsFixture(t)
@@ -1368,6 +1375,7 @@ const ciGuardsCodeQLPullRequestBlock = `  pull_request:
       - '.agents-sandbox/**'
       - '.idea/**'
       - '.gitignore'
+      - '.coderabbit.yaml'
 `
 
 // ciGuardsUntimedWorkflowContent is a sibling workflow whose second job has no
@@ -1715,7 +1723,7 @@ const ciGuardsClassifyContent = `#!/usr/bin/env bash
 set -euo pipefail
 changed_files="$1"
 code=false
-if grep -vqE '^(docs/|\.operator-shared/|Formula/|\.github/ISSUE_TEMPLATE/|\.agents-sandbox/|\.idea/)|\.md$|^\.gitignore$' "$changed_files"; then
+if grep -vqE '^(docs/|\.operator-shared/|Formula/|\.github/ISSUE_TEMPLATE/|\.agents-sandbox/|\.idea/)|\.md$|^\.gitignore$|^\.coderabbit\.yaml$' "$changed_files"; then
   code=true
 fi
 exec=false
@@ -1738,6 +1746,7 @@ const ciGuardsMutationContent = `on:
       - '.agents-sandbox/**'
       - '.idea/**'
       - '.gitignore'
+      - '.coderabbit.yaml'
   workflow_dispatch:
 `
 
@@ -1754,6 +1763,7 @@ const ciGuardsCodeQLContent = `on:
       - '.agents-sandbox/**'
       - '.idea/**'
       - '.gitignore'
+      - '.coderabbit.yaml'
   pull_request:
     paths-ignore:
       - '**.md'
@@ -1764,6 +1774,7 @@ const ciGuardsCodeQLContent = `on:
       - '.agents-sandbox/**'
       - '.idea/**'
       - '.gitignore'
+      - '.coderabbit.yaml'
 `
 
 // ciGuardsChangelogContent is the fixture ci/check-changelog.sh. It mirrors the
@@ -1779,7 +1790,8 @@ check_presence() {
     if [[ ! "$line" =~ ^(docs/|\.operator-shared/|Formula/|\.github/ISSUE_TEMPLATE/|\.agents-sandbox/|\.idea/) ]] \
       && [[ ! "$line" =~ \.md$ ]] \
       && [[ ! "$line" =~ _test\.go$ ]] \
-      && [[ "$line" != ".gitignore" ]]; then
+      && [[ "$line" != ".gitignore" ]] \
+      && [[ "$line" != ".coderabbit.yaml" ]]; then
       code=1
     fi
   done

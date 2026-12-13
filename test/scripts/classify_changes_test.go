@@ -151,6 +151,13 @@ func TestClassifyChanges(t *testing.T) {
 		assertClassifyChanges(t, runClassifyChanges(t, list), false, false, false)
 	})
 
+	t.Run("coderabbit config only", func(t *testing.T) {
+		t.Parallel()
+		list := classifyChangesFixture(t, "coderabbit.txt", ".coderabbit.yaml\n")
+
+		assertClassifyChanges(t, runClassifyChanges(t, list), false, false, false)
+	})
+
 	t.Run("empty list", func(t *testing.T) {
 		t.Parallel()
 		list := classifyChangesFixture(t, "empty.txt", "")

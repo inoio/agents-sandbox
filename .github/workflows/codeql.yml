@@ -20,6 +20,7 @@ on:
       - '.agents-sandbox/**'
       - '.idea/**'
       - '.gitignore'
+      - '.coderabbit.yaml'
   pull_request:
     paths-ignore:
       - '**.md'
@@ -30,6 +31,7 @@ on:
       - '.agents-sandbox/**'
       - '.idea/**'
       - '.gitignore'
+      - '.coderabbit.yaml'
   schedule:
     # Depth/coverage comes from the weekly run; a merge gets the pull_request
     # path above.

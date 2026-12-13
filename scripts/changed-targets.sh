@@ -162,7 +162,7 @@ if [[ -z "$selected" ]]; then
     esac
     case "$path" in
       .operator-shared/*) add_targets brain-check; known=1 ;;
-      .agents-sandbox/*|.agents/*|opencode.jsonc|.codecov.yml) known=1 ;;
+      .agents-sandbox/*|.agents/*|opencode.jsonc|.codecov.yml|.coderabbit.yaml) known=1 ;;
     esac
     if [[ "$known" -eq 0 ]]; then
       select_all

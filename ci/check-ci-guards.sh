@@ -131,6 +131,7 @@ canonical="$(
     '.github/ISSUE_TEMPLATE/**' \
     '.agents-sandbox/**' \
     '.idea/**' \
+    '.coderabbit.yaml' \
     '**.md' \
     '.gitignore' | LC_ALL=C sort
 )"
@@ -218,6 +219,8 @@ globs_from_changes_regex() {
       printf '%s\n' '**.md'
     elif [[ "$alt" == '^\.gitignore$' ]]; then
       printf '%s\n' '.gitignore'
+    elif [[ "$alt" == '^\.coderabbit\.yaml$' ]]; then
+      printf '%s\n' '.coderabbit.yaml'
     else
       report "ci/classify-changes.sh: changes gate regex has an unrecognized alternative '$alt'"
     fi
@@ -261,9 +264,12 @@ globs_from_changelog_check() {
     # Each `=~` sub-test is matched with its leading `!`, so an exemption that
     # was reversed (the `!` dropped, turning "exempt" into "counts as code")
     # fails loudly instead of still reading as an exemption. The `.gitignore`
-    # clause carries its negation in the `!=` operator itself.
+    # and `.coderabbit.yaml` clauses carry their negation in the `!=` operator
+    # itself.
     if [[ "$expr" =~ \!=\ *\"\.gitignore\" ]]; then
       printf '%s\n' '.gitignore'
+    elif [[ "$expr" =~ \!=\ *\"\.coderabbit\.yaml\" ]]; then
+      printf '%s\n' '.coderabbit.yaml'
     elif [[ "$expr" =~ ^\!.*=\~\ *\^\((.+)\)$ ]]; then
       dir_prefix_globs "${BASH_REMATCH[1]}"
     elif [[ "$expr" =~ ^\!.*=\~\ *\\\.md\$ ]]; then
