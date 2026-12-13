@@ -1,6 +1,6 @@
 ---
-description: Contract for the launcher config-key registry: the env-var and CLI-flag key sets are derived from the Config struct's mapstructure tags instead of hand-maintained parallel lists, env:"-" marks a config-file-only key, and a bound flag's default type comes from the owning field's Go kind.
-read_if: Adding or changing a launcher config key, its env var, or its CLI flag; or reasoning about why an env var is silently ignored, why a config-file-only key has no env var, or where flagTypedDefault's type comes from.
+description: 'Contract for the launcher config-key registry: the env-var and CLI-flag key sets are derived from the Config struct''s mapstructure tags instead of hand-maintained parallel lists, env:"-" marks a config-file-only key, and a bound flag''s default type comes from the owning field''s Go kind.'
+read_if: 'Adding or changing a launcher config key, its env var, or its CLI flag; or reasoning about why an env var is silently ignored, why a config-file-only key has no env var, or where flagTypedDefault''s type comes from.'
 ---
 
 # Config-key registry

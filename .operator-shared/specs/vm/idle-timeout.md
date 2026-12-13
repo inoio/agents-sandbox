@@ -1,6 +1,6 @@
 ---
-description: Contract for the VM's creation-time lifetime bounds: the idle timeout default (only in options.DefaultVMIdleTimeout; the config layer carries auto-stop-timeout as-is and never substitutes its own default) and the opt-in max-lifetime bound (zero = unlimited, applied at creation, never compared by reconfig, armed per boot).
-read_if: Changing the idle timeout default, Config.AutoStopTimeout/Config.IdleTimeout, RunOptions.IdleTimeout, runoptions.Build, or the VM lifecycle's WithIdleTimeout wiring (#365); or changing max-lifetime/Config.MaxLifetime/RunOptions.MaxLifetime/SandboxSpec.MaxDuration or its WithMaxDuration wiring.
+description: 'Contract for the VM''s creation-time lifetime bounds: the idle timeout default (only in options.DefaultVMIdleTimeout; the config layer carries auto-stop-timeout as-is and never substitutes its own default) and the opt-in max-lifetime bound (zero = unlimited, applied at creation, never compared by reconfig, armed per boot).'
+read_if: 'Changing the idle timeout default, Config.AutoStopTimeout/Config.IdleTimeout, RunOptions.IdleTimeout, runoptions.Build, or the VM lifecycle''s WithIdleTimeout wiring (#365); or changing max-lifetime/Config.MaxLifetime/RunOptions.MaxLifetime/SandboxSpec.MaxDuration or its WithMaxDuration wiring.'
 ---
 
 # VM creation-time lifetime bounds: idle timeout and max-lifetime

@@ -1,6 +1,6 @@
 ---
-description: What CodeRabbit publishes about its open-source plan's star-based review thresholds, and the evidence that it publishes no star-to-limit mapping beyond the 1-10 band and the under-10-stars manual-trigger rule.
-read_if: Asking what a public repository's CodeRabbit review allowance is, whether OSS limits scale with stars, or working on the CodeRabbit settings for this repo; for the configuration constraints that follow, see guides/ai-code-review.md.
+description: 'What CodeRabbit publishes about its open-source plan''s star-based review thresholds, and the evidence that it publishes no star-to-limit mapping beyond the 1-10 band and the under-10-stars manual-trigger rule.'
+read_if: 'Asking what a public repository''s CodeRabbit review allowance is, whether OSS limits scale with stars, or working on the CodeRabbit settings for this repo; for the configuration constraints that follow, see guides/ai-code-review.md.'
 ---
 
 # CodeRabbit's OSS plan: star thresholds

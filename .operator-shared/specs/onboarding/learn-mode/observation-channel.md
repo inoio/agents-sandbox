@@ -1,6 +1,6 @@
 ---
-description: The learn-mode observation channel - which destinations a session attempted, used, and was denied (facts 4-6) and which credential went to which destination (fact 7); the three approaches (passive read-back, opaque egress, TLS termination) and which ships and why; the T1/T2 topology; the capture artefact and its scrubbing; CA generation and trust placement; the #149/#151/#2080 constraints; and the creation-only network policy a learning session needs.
-read_if: Working on the learn-mode channel - the launcher-owned terminating proxy, destination or credential-attribution facts, the recreate a learning session needs, the capture artefact and its scrubbing, CA generation and trust placement, or the channel's open validation (QUIC, pinning, msb-trust); or when a learning session observed no destinations.
+description: 'The learn-mode observation channel - which destinations a session attempted, used, and was denied (facts 4-6) and which credential went to which destination (fact 7); the three approaches (passive read-back, opaque egress, TLS termination) and which ships and why; the T1/T2 topology; the capture artefact and its scrubbing; CA generation and trust placement; the #149/#151/#2080 constraints; and the creation-only network policy a learning session needs.'
+read_if: 'Working on the learn-mode channel - the launcher-owned terminating proxy, destination or credential-attribution facts, the recreate a learning session needs, the capture artefact and its scrubbing, CA generation and trust placement, or the channel''s open validation (QUIC, pinning, msb-trust); or when a learning session observed no destinations.'
 ---
 
 # Learn mode — the observation channel

@@ -1,6 +1,6 @@
 ---
-description: Decision to run the agent's Docker engine rootless as `dev` (rootlesskit + `dockerd-rootless.sh`) instead of a rootful `dockerd` reached through the `docker` group; covers the missing-prerequisite policy (fail the build), the data root on the VM root disk, the socket path and `/var/run/docker.sock` symlink, the `/dev/fuse` and `/dev/net/tun` permissions, and where each prerequisite comes from.
-read_if: Changing how the in-VM Docker engine is installed, started, or reached (`dockerAdoptionBlock`, `detached/dockerd.go`), its prerequisites or storage driver, the docker socket path, or evaluating podman/a daemonless builder/an authz proxy instead.
+description: 'Decision to run the agent''s Docker engine rootless as `dev` (rootlesskit + `dockerd-rootless.sh`) instead of a rootful `dockerd` reached through the `docker` group; covers the missing-prerequisite policy (fail the build), the data root on the VM root disk, the socket path and `/var/run/docker.sock` symlink, the `/dev/fuse` and `/dev/net/tun` permissions, and where each prerequisite comes from.'
+read_if: 'Changing how the in-VM Docker engine is installed, started, or reached (`dockerAdoptionBlock`, `detached/dockerd.go`), its prerequisites or storage driver, the docker socket path, or evaluating podman/a daemonless builder/an authz proxy instead.'
 ---
 
 # Run the agent's Docker engine rootless

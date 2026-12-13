@@ -1,6 +1,6 @@
 ---
-description: How the alternative-container-engine claim is verified — the `integration-podman` CI job runs the docker-build suite against a rootless podman socket, the short-name resolution failure is the engine-side hazard the runner image avoids by qualifying its base, and the podman check stays CI-only because the dev VM ships docker, not podman.
-read_if: Verifying podman (or another Docker-API engine) against the integration suite; changing the `integration-podman` job, `distroBaseRef`, `baseImageRef`/`resolveBaseDigest`, or `buildFailureError`; wondering why the podman check is not run in the dev VM.
+description: 'How the alternative-container-engine claim is verified — the `integration-podman` CI job runs the docker-build suite against a rootless podman socket, the short-name resolution failure is the engine-side hazard the runner image avoids by qualifying its base, and the podman check stays CI-only because the dev VM ships docker, not podman.'
+read_if: 'Verifying podman (or another Docker-API engine) against the integration suite; changing the `integration-podman` job, `distroBaseRef`, `baseImageRef`/`resolveBaseDigest`, or `buildFailureError`; wondering why the podman check is not run in the dev VM.'
 ---
 
 # Testing against podman

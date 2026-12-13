@@ -1,6 +1,6 @@
 ---
-description: Checklist for adding a built-in agent profile in `internal/agent`, covering the pitfalls earlier profiles hit. A file written outside the tool tree never reaches the runner image. Update-check and TLS behaviour must be verified on the built binary. The drop-in copies only credential-free files, and the read-back declares only classifiable files. The guide also lists every place a profile touches and the manual e2e bar for dropping the experimental flag.
-read_if: Adding or reviewing a new agent profile (`ImageSpec`, `ProvisionRules`, `ReadBackPaths`, the `driver.Specs` entry); deciding whether a profile may drop `Experimental()`; writing an agent's install command, update switch, or credential docs; or diagnosing an agent setting that is missing from the shipped image, a secret placeholder sent upstream unsubstituted, or a claim about an agent that turned out wrong.
+description: 'Checklist for adding a built-in agent profile in `internal/agent`, covering the pitfalls earlier profiles hit. A file written outside the tool tree never reaches the runner image. Update-check and TLS behaviour must be verified on the built binary. The drop-in copies only credential-free files, and the read-back declares only classifiable files. The guide also lists every place a profile touches and the manual e2e bar for dropping the experimental flag.'
+read_if: 'Adding or reviewing a new agent profile (`ImageSpec`, `ProvisionRules`, `ReadBackPaths`, the `driver.Specs` entry); deciding whether a profile may drop `Experimental()`; writing an agent''s install command, update switch, or credential docs; or diagnosing an agent setting that is missing from the shipped image, a secret placeholder sent upstream unsubstituted, or a claim about an agent that turned out wrong.'
 ---
 
 # Adding an agent profile
@@ -79,7 +79,7 @@ that the provider key reaches only the hosts the docs name for its `env.secret`.
 
   The CLI, runoptions, image, and readback contract tests derive their agent lists from the registry.
 - **Harness:** the `driver.Specs` entry and the Ctrl-C/Ctrl-D comment; the quit-key table, the buffer split, the
-  egress paragraph, and the cold-home build count in `specs/testing/harness-smoke-tests.md`.
+  egress paragraph, and the cold-home build count in `specs/testing/msb/harness-smoke-tests.md`.
 - **Journeys:** add the harness adapter in `test/msb/journeys/harness_<name>.go` and register it in `Harnesses`;
   add the harness to `placedHarnesses` in `table.go`. For each scenario, add the harness to its `Harnesses` list or
   record an exemption in `table.go`, then regenerate `test/msb/journeys/JOURNEYS.md`.

@@ -1,6 +1,6 @@
 ---
-description: Contract for learn mode - a session in which the user sets an agent up inside the sandbox and exercises it, after which the launcher reads the sandbox home back, derives what the session actually used, and proposes agents-sandbox managed configuration (agent config, static secrets, network posture) for the per-slug user scope; the three first-run choices, the four journeys, the invariants that bind the proposal, and the phasing. This is the hub; the observation channel, the home read-back, and the findings and apply contracts are subspecs.
-read_if: Working on learn mode - the after-run analyser, a `run --learn` / `config learn` surface, the first-run choice between learning and self-configuration, proposing a learned network policy or secrets from a session, or folding `config harden` into run analysis.
+description: 'Contract for learn mode - a session in which the user sets an agent up inside the sandbox and exercises it, after which the launcher reads the sandbox home back, derives what the session actually used, and proposes agents-sandbox managed configuration (agent config, static secrets, network posture) for the per-slug user scope; the three first-run choices, the four journeys, the invariants that bind the proposal, and the phasing. This is the hub; the observation channel, the home read-back, and the findings and apply contracts are subspecs.'
+read_if: 'Working on learn mode - the after-run analyser, a `run --learn` / `config learn` surface, the first-run choice between learning and self-configuration, proposing a learned network policy or secrets from a session, or folding `config harden` into run analysis.'
 ---
 
 # Learn mode
@@ -21,7 +21,9 @@ This page is the hub. The contracts it points at:
 - [Home read-back](learn-mode/home-read-back.md) — the config and secret facts, the per-harness layout truth, and
   the baseline manifest.
 - [Findings and apply](learn-mode/findings-and-apply.md) — the finding shape, scopes, the credential-store rule,
-  attribution, the network diff, applying, and the after-run ownership.
+  attribution, the network diff, and applying.
+- [Config harden](learn-mode/config-harden.md) — the session-free analyser and its finding set C1–C7.
+- [After-run ownership](learn-mode/after-run.md) — the owner lock and the next-run offer to continue a session.
 
 ## Intent
 

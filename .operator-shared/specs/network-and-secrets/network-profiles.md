@@ -1,6 +1,6 @@
 ---
-description: Contract for the launcher's composable network profiles: public/private/host compose into one microsandbox policy, none is terminal and allowlist-only, the config/env/flag surfaces accept a scalar, comma string, or list, the guest address pool avoids the host's own interface addresses, and the fingerprint keeps one profile= line per profile so single-profile digests (and existing VMs) do not change.
-read_if: Changing network.Policy, profile parsing or validation (ParseProfile, ParseProfiles, viperconfig profileEntries/normalizeNetworkProfile/stringToSliceDecodeHook), the network.profile / --network / AGENTS_SANDBOX_NETWORK_PROFILE surface, the guest address pools (guestPoolsForHost), or network fingerprinting and its VM-reconfiguration trigger; or diagnosing a guest that cannot reach a host interface address and is refused locally.
+description: 'Contract for the launcher''s composable network profiles: public/private/host compose into one microsandbox policy, none is terminal and allowlist-only, the config/env/flag surfaces accept a scalar, comma string, or list, the guest address pool avoids the host''s own interface addresses, and the fingerprint keeps one profile= line per profile so single-profile digests (and existing VMs) do not change.'
+read_if: 'Changing network.Policy, profile parsing or validation (ParseProfile, ParseProfiles, viperconfig profileEntries/normalizeNetworkProfile/stringToSliceDecodeHook), the network.profile / --network / AGENTS_SANDBOX_NETWORK_PROFILE surface, the guest address pools (guestPoolsForHost), or network fingerprinting and its VM-reconfiguration trigger; or diagnosing a guest that cannot reach a host interface address and is refused locally.'
 ---
 
 # Network profiles

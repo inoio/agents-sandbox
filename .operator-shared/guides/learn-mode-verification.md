@@ -1,6 +1,6 @@
 ---
-description: The durable procedure for verifying the learn-mode home read-back against a real microsandbox home - produce a learning session, dump and sanitize the home volume, probe readback.Read for the expected config, static, login, and exposed-key facts, leak-check the values, and record the result in the owning spec.
-read_if: Repeating an S1-style per-harness read-back check; verifying a populated credential store (pi's auth.json, a login-store glob, an inline key); a harness's layout truth is unverified or suspected stale; or recovering the home-volume dump procedure the retired learn-mode spike carried.
+description: 'The durable procedure for verifying the learn-mode home read-back against a real microsandbox home - produce a learning session, dump and sanitize the home volume, probe readback.Read for the expected config, static, login, and exposed-key facts, leak-check the values, and record the result in the owning spec.'
+read_if: 'Repeating an S1-style per-harness read-back check; verifying a populated credential store (pi''s auth.json, a login-store glob, an inline key); a harness''s layout truth is unverified or suspected stale; or recovering the home-volume dump procedure the retired learn-mode spike carried.'
 ---
 
 # Learn-mode verification

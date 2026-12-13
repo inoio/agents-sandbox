@@ -1,6 +1,6 @@
 ---
-description: The module's minimum Go version (`go 1.27.0`) and the constraint that sets it - our own code uses Go 1.27 features (`strings.CutLast`, promoted fields as struct-literal keys), above the 1.26.8 dependency floor.
-read_if: Changing the `go 1.27.0` directive, `.go-version`, the Dockerfile `GO_VERSION`, or a `actions/setup-go` pin; deciding whether a lower Go version can be advertised or a dependency bump raised the floor; diagnosing a `go` error that a dependency or a promoted-field struct literal requires a newer Go, a `GOTOOLCHAIN` refusal, or the README `go-mod/go-version` badge; or using `strings.CutLast`.
+description: 'The module''s minimum Go version (`go 1.27.0`) and the constraint that sets it - our own code uses Go 1.27 features (`strings.CutLast`, promoted fields as struct-literal keys), above the 1.26.8 dependency floor.'
+read_if: 'Changing the `go 1.27.0` directive, `.go-version`, the Dockerfile `GO_VERSION`, or a `actions/setup-go` pin; deciding whether a lower Go version can be advertised or a dependency bump raised the floor; diagnosing a `go` error that a dependency or a promoted-field struct literal requires a newer Go, a `GOTOOLCHAIN` refusal, or the README `go-mod/go-version` badge; or using `strings.CutLast`.'
 ---
 
 # Go version support

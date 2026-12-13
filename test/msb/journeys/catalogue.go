@@ -21,7 +21,7 @@ func renderCatalogue(journeys []Journey, exemptions map[string]map[string]string
 	text.WriteString(" do not edit. Steps marked `# check` are recorded on failure and the journey goes on.\n")
 	text.WriteString("Run `go test -tags microsandbox_ffi_path ./test/msb/journeys/ -run TestJourneyCatalogueIsCurrent")
 	text.WriteString(" -args -update-catalogue`")
-	text.WriteString(" to regenerate it. See `.operator-shared/specs/testing/msb-journeys.md`.\n")
+	text.WriteString(" to regenerate it. See `.operator-shared/specs/testing/msb/msb-journeys.md`.\n")
 	for _, journey := range journeys {
 		text.WriteString("\n## " + journey.Name + "\n\n")
 		text.WriteString("Runs on: " + strings.Join(journey.Harnesses, ", ") + "\n")

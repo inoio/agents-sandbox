@@ -1,6 +1,6 @@
 ---
-description: Assessment of the agents-sandbox ⇄ microsandbox Go SDK integration after the v0.8 migration (SDK 0.8.3): SDK capabilities the launcher still does not use, the surfaces it has declined (SSH/SFTP, the raw agent client, cloud-only services), where the adapter could adapt better, and where it can be simplified.
-read_if: Evaluating the SDK v0.7→v0.8 work; planning a VM feature such as warm start, pause/resume, live resize, drain, metrics streaming, snapshots, or config inspection; reviewing `internal/sandbox/msb` (the seam, `roles`, `translate.go`, the drift register, the SDK boundary); looking for seam simplification; or weighing the SDK's SSH/SFTP or raw agent client (declined).
+description: 'Assessment of the agents-sandbox ⇄ microsandbox Go SDK integration after the v0.8 migration (SDK 0.8.3): SDK capabilities the launcher still does not use, the surfaces it has declined (SSH/SFTP, the raw agent client, cloud-only services), where the adapter could adapt better, and where it can be simplified.'
+read_if: 'Evaluating the SDK v0.7→v0.8 work; planning a VM feature such as warm start, pause/resume, live resize, drain, metrics streaming, snapshots, or config inspection; reviewing `internal/sandbox/msb` (the seam, `roles`, `translate.go`, the drift register, the SDK boundary); looking for seam simplification; or weighing the SDK''s SSH/SFTP or raw agent client (declined).'
 ---
 
 # Microsandbox SDK integration: capability map and adaptation review

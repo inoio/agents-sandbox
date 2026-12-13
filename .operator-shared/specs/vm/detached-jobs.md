@@ -1,6 +1,6 @@
 ---
-description: Contract for running dockerd and the agent serve daemon as microsandbox runtime-owned detached jobs (ExecDetached/Job) instead of shell-backgrounded nohup processes; health-probe readiness with Job.Inspect crash detection and Job.Logs on failure, no shell fallback, direct-binary identity for current-generation kill rediscovery that also matches a legacy command-line marker, the running-container idle-stop warning, and the v0.7.11 idle fix that made re-landing safe.
-read_if: Working on the VM's dockerd/agent-serve startup, readiness, or restart in internal/sandbox/detached (with the recipe's adapters) and internal/sandbox/guest (the account identity), the msb detached-job seam, the agent DaemonProvider daemon command, or the VM idle timeout.
+description: 'Contract for running dockerd and the agent serve daemon as microsandbox runtime-owned detached jobs (ExecDetached/Job) instead of shell-backgrounded nohup processes; health-probe readiness with Job.Inspect crash detection and Job.Logs on failure, no shell fallback, direct-binary identity for current-generation kill rediscovery that also matches a legacy command-line marker, the running-container idle-stop warning, and the v0.7.11 idle fix that made re-landing safe.'
+read_if: 'Working on the VM''s dockerd/agent-serve startup, readiness, or restart in internal/sandbox/detached (with the recipe''s adapters) and internal/sandbox/guest (the account identity), the msb detached-job seam, the agent DaemonProvider daemon command, or the VM idle timeout.'
 ---
 
 # Detached jobs for dockerd and the agent serve daemon

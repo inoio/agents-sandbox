@@ -319,7 +319,7 @@ test-msb-startup-cold: msb-reuse-root
 # it does not read AGENTS_SANDBOX_MSB_TEST_HOME, the internal/sandbox/msb
 # runtime's reuse home. Needs KVM and docker; runs on a KVM host or a
 # nested-virt sandbox; excluded from test/check via the `msb` build tag. See
-# .operator-shared/specs/testing/msb-journeys.md.
+# .operator-shared/specs/testing/msb/msb-journeys.md.
 # JOURNEY and HARNESS narrow test-msb-journeys to TestHarnessJourneys/<journey>/<harness>
 # (each an exact name; either may be left out); the suite prebuilds only those cells' images.
 # JOURNEYS_JSON names the file to write the run's test2json stream to, which

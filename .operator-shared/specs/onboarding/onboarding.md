@@ -1,6 +1,6 @@
 ---
-description: Contract for the first-run onboarding flow — the three first-run choices (`internal/firstrun`), their decision record in `RootState`, the static-vs-login credential kinds, `config harden`, and the doctor-remediation + Get started docs flow; the declaration-model `config migrate` and the tiered `config wizard` are retired in favour of learn mode.
-read_if: Working on the first-run `internal/firstrun` menu (`Offer`/`Prompt`/`BuildFacts`/`SeedFromHost`) or its `RootState` decision record, `provision-host-config`, `config harden`, first-run guidance, credential/auth handling, the doctor output and its troubleshooting anchors, or the Get started docs (`installation.md`, `tutorial.md`, README quick start).
+description: 'Contract for the first-run onboarding flow — the three first-run choices (`internal/firstrun`), their decision record in `RootState`, the static-vs-login credential kinds, `config harden`, and the doctor-remediation + Get started docs flow; the declaration-model `config migrate` and the tiered `config wizard` are retired in favour of learn mode.'
+read_if: 'Working on the first-run `internal/firstrun` menu (`Offer`/`Prompt`/`BuildFacts`/`SeedFromHost`) or its `RootState` decision record, `provision-host-config`, `config harden`, first-run guidance, credential/auth handling, the doctor output and its troubleshooting anchors, or the Get started docs (`installation.md`, `tutorial.md`, README quick start).'
 ---
 
 # Onboarding
@@ -123,7 +123,7 @@ A standalone, re-runnable audit over the *effective* configuration; separate fro
 comment-preserving config writer, the validation, and the applier. It writes nothing non-interactively or under
 `--dry-run`. Each finding carries an optional remediation, applied step-by-step and interactively; declines are
 remembered, keyed on a hash of the evidence. The shipped finding set is C1–C7 in
-[learn mode findings and apply](learn-mode/findings-and-apply.md#config-harden). Representative findings:
+[learn mode config harden](learn-mode/config-harden.md). Representative findings:
 
 - a network profile that is not the terminal `none`, or an over-broad `egress-allow` list → narrow the posture,
   keeping the current allow list (a broad profile with an empty allow list is reported, not written).

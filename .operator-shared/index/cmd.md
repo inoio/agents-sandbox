@@ -1,6 +1,6 @@
 ---
-description: The cmd/agents-sandbox Cobra CLI tree - entry point, command wiring, injection seams, and per-command output renderers.
-read_if: Adding or changing a CLI command, flag, or its rendering in cmd/agents-sandbox.
+description: 'The cmd/agents-sandbox Cobra CLI tree - entry point, command wiring, injection seams, and per-command output renderers.'
+read_if: 'Adding or changing a CLI command, flag, or its rendering in cmd/agents-sandbox.'
 ---
 
 # cmd
