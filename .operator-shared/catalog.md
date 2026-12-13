@@ -223,6 +223,9 @@
 - `research/greptile-oss-program-alternatives.md`
   - Description: Greptile's OSS terms (the 300→100 credit report), alternatives, and a CodeRabbit-vs-Greptile comparison.
   - Read If: Evaluating Greptile terms or replacing a reviewer; choosing an AI reviewer; for the adopted setup read `guides/ai-code-review.md`.
+- `research/learn-mode-design-review.md`
+  - Description: Design review of learn mode and its strict config-transfer boundary after the two parallel #1151 implementations (#1173/#1174): value decomposition, package map, essential vs accidental complexity, modularization plan, and simpler delivery options.
+  - Read If: Planning learn mode's next increment or the 0.9.0-beta scope; deciding between #1173 and #1174; changing the transfer walker, `readback`, `analyser`, `learn`, the first-run seed, `channel`, `configmerge`, `modelsdev`, `keypattern`, or `learnpatterns`; or asking why learn mode is large, single-harness, or gated.
 - `research/microsandbox-dns-host-change.md`
   - Description: Root cause of #1102 (a running sandbox loses DNS after a host network change) and the 0.8.5 upstream fix.
   - Read If: Triaging #1102 or a DNS-loss report; deciding whether the launcher can fix pinning; revisiting the runtime pin.
