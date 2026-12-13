@@ -259,6 +259,7 @@ func TestBuildKitSessionAuthPullsPrivateBaseImage(t *testing.T) {
 	// shared cache here would resolve that ref anonymously and 403. This test
 	// exercises the base-image pull, not the cache.
 	req := testBuildRequest(dockerfile, "", "", "", imageIdentity{})
+	req.plan.rendered, req.plan.dockerfileID = withTestImageLabel(req.plan.rendered, "")
 
 	var lines []string
 	buildErr := buildImageBuildKit(
