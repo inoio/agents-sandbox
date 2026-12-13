@@ -214,6 +214,9 @@
 - `plans/2026-12-13-review-churn-protocol.md`
   - Description: Review-churn protocol for the PR feedback loop: detection from review rounds per path, the churn check, its deletion bar, and the simplify/defer/park outcomes.
   - Read If: A PR whose review rounds keep re-finding one file or mechanism; deciding whether to simplify or park a PR; wiring the churn check into `handle-pr-feedback`.
+- `plans/2026-12-13-pr-review-requirement.md`
+  - Description: A non-trivial PR needs a review at its current content by CodeRabbit, Greptile, or a delegated reviewer before enqueueing; trivial exemption, records, freshness, hosted rule.
+  - Read If: Changing the `enqueue-pr.sh` review preflight or `scripts/pr-review-gate.sh`; a PR enqueue refused for review; deciding trivial vs reviewed; adopting a Greptile or delegated review.
 
 ### `research/` - Findings on external tools and services
 
