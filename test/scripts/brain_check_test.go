@@ -131,6 +131,21 @@ description: Demo contract.
 			"specs/demo/contract.md: description: unquoted colon in a plain-scalar continuation")
 	})
 
+	t.Run("comment line under a plain scalar passes", func(t *testing.T) {
+		t.Parallel()
+		root := newBrainCheckBrain(t, "frontmatter-continuation-comment")
+		writeDoc(
+			t,
+			filepath.Join(root, ".operator-shared", "specs", "demo", "contract.md"),
+			"---\ndescription: Demo contract\n  # Editorial note: keep this short\nread_if: Working on the demo.\n---\n\n# Demo\n",
+		)
+
+		result := runBrainCheck(t, root)
+
+		assertStatus(t, result, 0)
+		assertContains(t, "output", brainCheckOutput(result), "brain-check: ok")
+	})
+
 	t.Run("folded plain-scalar continuation passes", func(t *testing.T) {
 		t.Parallel()
 		root := newBrainCheckBrain(t, "frontmatter-continuation-plain")

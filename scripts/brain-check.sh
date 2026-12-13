@@ -115,6 +115,7 @@ frontmatter_keys() {
         else { check(rest, "the plain scalar") }
         next
       }
+      if (line ~ /^[ \t]+#/) { next } # a full-line comment is not scalar content
       if (plain != "" && line ~ /^[ \t]+/) { check(line, "a plain-scalar continuation") }
       plain = ""
     }
