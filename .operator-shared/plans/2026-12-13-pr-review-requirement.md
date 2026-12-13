@@ -29,10 +29,10 @@ substance — they comment, they do not approve — but become required in fact.
 - **Trivial:** `ci/classify-changes.sh` prints `code=false` for the PR's changed-file list. That
   keeps one definition of "not code", already mirrored in four places and kept in sync by
   `ci/check-ci-guards.sh`. No fifth copy.
-- **Accepted source:** CodeRabbit, Greptile, or a delegated review (§Records).
+- **Accepted source:** CodeRabbit, Greptile, a delegated review, or a human review (§Records).
 - **Review at content:** the record's commit and the current head have the same pull-request diff
   (§Freshness).
-- **Hosted source:** CodeRabbit or Greptile. Delegated is not hosted.
+- **Hosted source:** CodeRabbit, Greptile, or a human reviewer. A delegated review is not hosted.
 - **High-risk paths:** `internal/sandbox/envsecret/`, `internal/sandbox/secretbinding/`,
   `internal/sandbox/network/`, `internal/projectguard/`, `internal/projecttrust/`,
   `internal/sandbox/mounts/`, `internal/sandbox/image/`, `internal/upgrade/`,
@@ -65,6 +65,10 @@ PR waits and is reported as blocked rather than merging on a delegated review al
 - **Delegated** — post the reviewer subagent's report as `gh pr review --comment` with
   `<!-- review-record source=delegated sha=<sha> -->`, immediately after the round, with the head
   unchanged.
+- **Human** — a review by an account other than the repository owner counts as it stands, and
+  satisfies the hosted requirement: a person read the change. A review by the owner account without a
+  `review-record` marker does not count; that account posts the loop's threaded replies, and counting
+  them would let the loop review its own work.
 
 An adoption or record is never posted for any commit but the current head. GitHub sets the review's
 `commit_id` itself; the marker's `sha` is the cross-check that catches a head that moved between the
