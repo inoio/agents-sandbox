@@ -58,7 +58,7 @@ func ListSandboxes(ctx context.Context, opt ListOption) ([]Info, error) {
 		if cfg != nil {
 			labels = cfg.Labels
 		}
-		if naming.SandboxIdentity(name, labels).Task {
+		if naming.SandboxIdentity(name, labels).Task && !opt.wantsTaskSandboxes() {
 			continue
 		}
 		status := h.Status()
@@ -81,6 +81,15 @@ func ListSandboxes(ctx context.Context, opt ListOption) ([]Info, error) {
 		result = result[:*opt.Limit]
 	}
 	return result, nil
+}
+
+// wantsTaskSandboxes reports whether the caller explicitly asked for task
+// sandboxes. The default listing suppresses them so a project view is not
+// crowded by prefill/copy/edit workers; a label filter naming the task type is
+// an explicit request for them, which a maintenance sweep needs to enumerate
+// every sandbox that can pin a volume.
+func (opt ListOption) wantsTaskSandboxes() bool {
+	return opt.Labels[naming.LabelType] == naming.SandboxTypeTask
 }
 
 // statusMatchesFilter reports whether a sandbox status passes the running/

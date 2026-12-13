@@ -38,12 +38,21 @@ func TestHarnessSmoke(t *testing.T) {
 	// that was killed, or whose teardown could not list, leaves a
 	// stopped-but-persisted sandbox that the next run's EnsureProjectVM would
 	// restart, paying the whole start cost again and skewing the timing.
-	driver.SweepSandboxes(t, root, binary, "startup")
+	sandboxesSwept := driver.SweepSandboxes(t, root, binary, "startup")
 	// Register cleanup after the docker preflight so a skip touches nothing, but
 	// before the prebuild so a prebuild failure cannot leak the root. t.Cleanup,
 	// not defer: it must run after the parallel subtests, which resume only once
-	// this function returns.
+	// this function returns. Cleanups run LIFO, so the volume sweep is
+	// registered first and runs after the sandbox sweep that unpins its mounts.
+	if driver.SmokeRootReused() {
+		t.Cleanup(func() { driver.SweepVolumes(t, root, binary, "cleanup") })
+	}
 	t.Cleanup(func() { driver.SweepSandboxes(t, root, binary, "cleanup") })
+	if driver.SmokeRootReused() {
+		if !driver.EnforceDiskBudget(t, root, sandboxesSwept) {
+			driver.SweepVolumes(t, root, binary, "startup")
+		}
+	}
 	if !driver.SmokeRootReused() {
 		t.Cleanup(func() { driver.CleanupRunnerImages(t, root) })
 	}

@@ -31,7 +31,7 @@ func TestMsbTargets(t *testing.T) {
 	}{
 		{
 			target: "test-msb-startup",
-			want:   []string{startupPackages, lock},
+			want:   []string{startupPackages, lock, "AGENTS_SANDBOX_MSB_DISK_BUDGET="},
 			notWant: []string{
 				sdkPackages,
 				"AGENTS_SANDBOX_MSB_VM_CPUS",
@@ -41,25 +41,33 @@ func TestMsbTargets(t *testing.T) {
 			},
 		},
 		{
-			target:  "test-msb-sdk",
-			want:    []string{sdkPackages, lock},
-			notWant: []string{startupPackages},
+			target: "test-msb-sdk",
+			want:   []string{sdkPackages, lock, "AGENTS_SANDBOX_MSB_DISK_BUDGET="},
+			notWant: []string{
+				startupPackages,
+			},
 		},
 		{
 			target: "test-msb",
-			want:   []string{startupPackages, sdkPackages, lock, "-p 1"},
+			want:   []string{startupPackages, sdkPackages, lock, "-p 1", "AGENTS_SANDBOX_MSB_DISK_BUDGET="},
 		},
 		{
 			target: "test-msb-cold",
 			want:   []string{startupPackages, sdkPackages, lock, "AGENTS_SANDBOX_MSB_ROOT_BASE", "-p 1"},
+			notWant: []string{
+				"AGENTS_SANDBOX_MSB_DISK_BUDGET",
+			},
 		},
 		{
 			target: "test-msb-startup-cold",
 			want:   []string{startupPackages, lock, "AGENTS_SANDBOX_MSB_ROOT_BASE"},
+			notWant: []string{
+				"AGENTS_SANDBOX_MSB_DISK_BUDGET",
+			},
 		},
 		{
 			target: "test-msb-journeys",
-			want:   []string{"./test/msb/journeys/...", lock},
+			want:   []string{"./test/msb/journeys/...", lock, "AGENTS_SANDBOX_MSB_DISK_BUDGET="},
 		},
 	}
 
@@ -125,6 +133,15 @@ func TestMsbTargets(t *testing.T) {
 		t.Setenv("MSB_PARALLEL", "4")
 		if output := dryRunMake(t, "test-msb-startup"); !strings.Contains(output, "AGENTS_SANDBOX_MSB_PARALLEL=4") {
 			t.Errorf("test-msb-startup does not forward MSB_PARALLEL=4:\n%s", output)
+		}
+	})
+
+	t.Run("an explicit disk budget is forwarded", func(t *testing.T) {
+		t.Setenv("MSB_DISK_BUDGET", "12G")
+		for _, target := range []string{"test-msb-startup", "test-msb-journeys"} {
+			if output := dryRunMake(t, target); !strings.Contains(output, "AGENTS_SANDBOX_MSB_DISK_BUDGET=12G") {
+				t.Errorf("%s does not forward MSB_DISK_BUDGET=12G:\n%s", target, output)
+			}
 		}
 	})
 }

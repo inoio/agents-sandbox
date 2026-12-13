@@ -1,6 +1,7 @@
 package driver
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -8,6 +9,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"strings"
 	"sync"
 	"time"
 
@@ -15,6 +17,7 @@ import (
 	"github.com/inoio/agents-sandbox/internal/sandbox/docker"
 	"github.com/inoio/agents-sandbox/internal/sandbox/image"
 	"github.com/inoio/agents-sandbox/internal/sandbox/msb"
+	"github.com/inoio/agents-sandbox/internal/sandbox/naming"
 	"github.com/inoio/agents-sandbox/internal/termio"
 )
 
@@ -455,18 +458,25 @@ func BuildProjectImage(root, binary, projectDir, agentName string, docker bool) 
 // stopped-but-persisted VM into this run's subtests — and again at teardown, so
 // a failed harness cannot leak a VM pointing at a home the suite is about to
 // delete. when names the phase in its log lines. The root's own removal is
-// registered by Prepare and runs after this. It logs failures and never fails
-// the test.
-func SweepSandboxes(tb TB, root, binary, when string) {
+// registered by Prepare and runs after this. It reports whether it listed every
+// project and task sandbox and left neither, which the budget reset requires
+// before it may delete the home a running VM is using. It logs failures and
+// never fails the test.
+//
+// Task sandboxes are listed separately because the default listing suppresses
+// them; a prefill, copy, or edit task mounts the volumes it touches, so leaving
+// it out would let the volume sweep remove a live one. Destroying task
+// leftovers at start also stops a killed prefill from pinning a volume across
+// runs.
+func SweepSandboxes(tb TB, root, binary, when string) bool {
 	tb.Helper()
 
-	list, cancelList := BoundedLauncher(root, binary, "sandbox", "list", "-q")
-	out, err := list.Output()
-	cancelList()
-	if err != nil {
-		tb.Logf("%s: list sandboxes: %v", when, err)
+	names, listed := listEverySandboxNameWithLog(tb, root, binary, when)
+	if !listed {
+		return false
 	}
-	for _, name := range sandboxNames(string(out)) {
+	removed := true
+	for _, name := range names {
 		// --yes is required: without it the non-interactive remove blocks on
 		// its confirmation prompt and fails.
 		remove, cancelRemove := BoundedLauncher(root, binary, "sandbox", "remove", "--force", "--yes", name)
@@ -474,8 +484,89 @@ func SweepSandboxes(tb TB, root, binary, when string) {
 		cancelRemove()
 		if removeErr != nil {
 			tb.Logf("%s: remove sandbox %s: %v\n%s", when, name, removeErr, removeOut)
+			removed = false
 		}
 	}
+	if !removed {
+		return false
+	}
+	remaining, listed := listEverySandboxNameWithLog(tb, root, binary, when)
+	if !listed {
+		return false
+	}
+	if len(remaining) > 0 {
+		tb.Logf("%s: sandboxes remain after the sweep: %s", when, strings.Join(remaining, ", "))
+		return false
+	}
+	return true
+}
+
+// sandboxListingFilters names the two sandbox kinds a sweep covers and the label
+// filter that selects each. The empty filter is the default listing, which
+// suppresses task sandboxes; the task filter must select them explicitly for
+// `sandbox list` to return them.
+var sandboxListingFilters = []string{"", naming.LabelType + "=" + naming.SandboxTypeTask}
+
+// listEverySandboxNameWithLog returns every project and task sandbox name,
+// logging a listing failure and reporting it as not listed.
+func listEverySandboxNameWithLog(tb TB, root, binary, when string) ([]string, bool) {
+	tb.Helper()
+
+	names, err := listEverySandboxName(root, binary)
+	if err != nil {
+		tb.Logf("%s: list sandboxes: %v", when, err)
+		return nil, false
+	}
+	return names, true
+}
+
+// listEverySandboxName returns every project and task sandbox name, without
+// duplicates: a legacy task sandbox can match both listings.
+func listEverySandboxName(root, binary string) ([]string, error) {
+	var names []string
+	seen := map[string]struct{}{}
+	for _, filter := range sandboxListingFilters {
+		listed, err := listSandboxNames(root, binary, filter)
+		if err != nil {
+			return nil, err
+		}
+		for _, name := range listed {
+			if _, duplicate := seen[name]; duplicate {
+				continue
+			}
+			seen[name] = struct{}{}
+			names = append(names, name)
+		}
+	}
+	return names, nil
+}
+
+// listSandboxNames lists the sandbox names a label filter selects; an empty
+// filter is the default listing.
+func listSandboxNames(root, binary, labelFilter string) ([]string, error) {
+	args := []string{"sandbox", "list", "-q"}
+	if labelFilter != "" {
+		args = append(args, "--label", labelFilter)
+	}
+	out, err := launcherOutput(root, binary, args...)
+	if err != nil {
+		return nil, err
+	}
+	return sandboxNames(string(out)), nil
+}
+
+// launcherOutput runs a launcher subcommand under the isolated environment and
+// returns its stdout, folding the child's stderr into the error.
+func launcherOutput(root, binary string, args ...string) ([]byte, error) {
+	cmd, cancel := BoundedLauncher(root, binary, args...)
+	defer cancel()
+	var stderr bytes.Buffer
+	cmd.Stderr = &stderr
+	out, err := cmd.Output()
+	if err != nil {
+		return nil, fmt.Errorf("`%s`: %w\n%s", strings.Join(args, " "), err, stderr.Bytes())
+	}
+	return out, nil
 }
 
 // BoundedLauncher builds a launcher subcommand under the isolated environment
