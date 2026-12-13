@@ -1072,9 +1072,9 @@ func TestConfigLearnRecreatedVolumeIsDiscarded(t *testing.T) {
 }
 
 // TestAfterRunReplayWithAStoppedVM pins that a replay needs no live VM: the
-// home volume is a host directory, so a session whose VM stopped or expired
-// still analyses and applies against the recorded home. Only home state the
-// replay cannot trust keeps its existing refusal: a replaced volume is discarded
+// home volume is a host directory, so a session whose VM stopped still analyses
+// and applies against the recorded home. Only home state the replay cannot trust
+// keeps a refusal: a replaced volume is discarded (TestConfigLearnRecreatedVolumeIsDiscarded)
 // and a missing one fails the volume lookup, neither analysing anything.
 func TestAfterRunReplayWithAStoppedVM(t *testing.T) {
 	const configPath = ".config/opencode/opencode.jsonc"
@@ -1115,31 +1115,6 @@ func TestAfterRunReplayWithAStoppedVM(t *testing.T) {
 		secretPath := configpaths.ConfigScope{Kind: configpaths.ScopePerSlugUser, Dir: scope}.EnvSecretYAMLFile()
 		if _, err := os.Stat(secretPath); err != nil {
 			t.Errorf("the replay wrote no secret for the available home: %v", err)
-		}
-	})
-
-	t.Run("a replaced home is discarded", func(t *testing.T) {
-		initTestProjectDir(t)
-		cmd, ui := setupConfigLearnFixtures(t)
-		stubPrepareMSBRuntime(t)
-		key := learnTestKey(t)
-		seedLearnState(t, key, state.LearnSession{HomeVolume: "vol-old", ArtefactPath: "/nonexistent"})
-		if err := state.WithHomeState(key, func(cur *state.HomeState, _ bool) (bool, error) {
-			cur.HomeVolume = "vol-live"
-			return true, nil
-		}); err != nil {
-			t.Fatalf("seed current volume: %v", err)
-		}
-		captured := stubLearnAnalyse(t)
-
-		if err := cmd.Execute(); err != nil {
-			t.Fatalf("config learn: %v", err)
-		}
-		if !strings.Contains(strings.Join(ui.InfoCalls, "\n"), "recreated") {
-			t.Errorf("InfoCalls = %v, want the recreated-volume refusal", ui.InfoCalls)
-		}
-		if captured.called {
-			t.Error("config learn analysed a session whose home was replaced")
 		}
 	})
 

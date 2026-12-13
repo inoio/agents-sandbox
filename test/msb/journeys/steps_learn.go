@@ -203,8 +203,10 @@ func StepAnswerApplyPrompts() Step {
 	return StepAnswerApplyPromptsWith(applyFindingKey, "the user applies every proposal")
 }
 
-// StepDeclineApplyPrompts answers every replay prompt with Skip ("s"), so a
-// declined D8 consent blocks its dependent config and the run writes nothing.
+// StepDeclineApplyPrompts answers every replay prompt with Skip ("s"), so the
+// run installs no managed config and writes no secret. The per-finding gate — a
+// declined consent blocks only its dependent config — is the analyser's
+// TestApplyPromptsADeclinedProviderConsentUnderSaveAll, not a step here.
 func StepDeclineApplyPrompts() Step {
 	return StepAnswerApplyPromptsWith(skipFindingKey, "the user declines every proposal")
 }

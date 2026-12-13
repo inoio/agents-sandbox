@@ -279,6 +279,13 @@ provider-login journey's stored-login check. The rest of the #852 slice waits fo
 read-back finds no host-scoped credential to learn. codex's inline token is learned, but its journeys wait for a
 codex key-path policy under #849's planned strict config transfer, and need codex `Learn` facts for its `env_key`
 rewrite (the exemption reasons in `table.go` name each blocker: #821, #849/#873, #820/#849). The rollout harnesses are #794.
+oh-my-pi's own exemption on UC4, the three seed journeys and `config learn` is not the rollout: those journeys'
+evidence is the strict config transfer, which writes nothing on a harness with no reviewed transfer policy (#849).
+
+**Pruning evidence is unit-only.** The per-slug write-back prunes a candidate's keys that a trusted higher project layer
+already sets (`findings-and-apply.md`), but no journey seeds such a layer, so
+`StepAssertManagedConfigExcludesKey` has no journey that could fire it; `analyser`'s `managed_config_test.go` carries
+that evidence.
 
 - **A shell beside the journey's run takes the launcher's reconfig prompt default.** A shell client (assertions,
   cleanup, diagnostics) launches without the run's learn overlay, so the launcher sees a policy change and asks whether

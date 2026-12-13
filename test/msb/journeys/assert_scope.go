@@ -1,6 +1,7 @@
 package journeys
 
 import (
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io/fs"
@@ -25,9 +26,10 @@ import (
 // is the adapter's; whether the journey's path produces them is the journey's.
 type ScopeWant struct {
 	ManagedConfig bool
-	// Provider asserts the managed config carries a provider entry, so a
-	// write-back that only installed an unrelated key fails. It is the D8
-	// consent's effect: the provider the user consented to route traffic to.
+	// Provider asserts the managed config's root holds a `provider` key, so a
+	// write-back that only installed an unrelated key fails. It asserts the key
+	// shape, not who consented to it: the seed journeys assert it from the host
+	// seed, which carries no D8 consent.
 	Provider bool
 	// Placeholder asserts the managed config carries the credential as the
 	// ${ENVVAR} placeholder instead of a literal.
@@ -105,7 +107,10 @@ func StepAssertScopeWritten(want ScopeWant) Step {
 
 // StepAssertManagedConfigExcludesKey asserts the managed agent config omits key,
 // so a per-slug delta that pruned a higher layer's setting is checked as an
-// absence rather than inferred from the presence of the remaining keys.
+// absence rather than inferred from the presence of the remaining keys. No
+// journey seeds the trusted higher project layer a prune needs, so the suite
+// leaves this step unused; the pruning evidence is the analyser's
+// managed_config_test.go.
 func StepAssertManagedConfigExcludesKey(key string) Step {
 	return AsCheck(Step{Name: "the managed config omits " + strconv.Quote(key), Run: func(c *Context) error {
 		dir, err := journeyScopeDir(c)
@@ -210,8 +215,8 @@ func assertManagedConfig(dir, agentName string, want scopeExpectation) error {
 			return fmt.Errorf("the managed agent config in %s does not carry key %q:\n%s", dir, key, text)
 		}
 	}
-	if want.provider && !strings.Contains(text, `"provider"`) {
-		return fmt.Errorf("the managed agent config in %s carries no provider entry:\n%s", dir, text)
+	if want.provider && !hasRootKey(text, providerConfigKey) {
+		return fmt.Errorf("the managed agent config in %s carries no %q entry:\n%s", dir, providerConfigKey, text)
 	}
 	if want.placeholder {
 		if want.envVar == "" {
@@ -225,8 +230,23 @@ func assertManagedConfig(dir, agentName string, want scopeExpectation) error {
 	return nil
 }
 
-// readConfigFiles adds every config file under dir, recursively, to files: a
-// regular file or a symlink to one, skipping an installed package tree
+// providerConfigKey is the opencode2 config key that names the providers a
+// document declares.
+const providerConfigKey = "provider"
+
+// hasRootKey reports whether text is a JSON (JSONC) object whose root carries
+// key, so a quoted "provider" nested in a string value is not mistaken for the
+// setting. A document that does not parse as one object has no root key.
+func hasRootKey(text, key string) bool {
+	var document map[string]json.RawMessage
+	if err := json.Unmarshal([]byte(text), &document); err != nil {
+		return false
+	}
+	_, ok := document[key]
+	return ok
+}
+
+// readConfigFiles adds every config file under dir, recursively, to files: a// regular file or a symlink to one, skipping an installed package tree
 // (node_modules), whose text is not config. A missing dir adds nothing, so the
 // absence of a managed config is reported by the assertions, not as an I/O
 // error.

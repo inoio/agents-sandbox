@@ -580,7 +580,9 @@ The journey and real-config cases are recorded in the transfer project's evidenc
 names where it is kept): the journey provider document passes the seed rows and installs with its placeholder; a
 journey local MCP server is refused until the user declares it and then installs; a journey path the user approves
 is reported as `user-approved path` and recorded; and the replay grants D8 consent on a verified empty baseline to
-install the provider, while declining it writes nothing. The real opencode2 config's only refusal was its local MCP
+install the provider, while declining every prompt there installs no managed config and writes no secret. Declining
+every prompt cannot isolate the per-finding gate — a declined secret's dependent config stays uninstalled — so that
+gate is the analyser's `TestApplyPromptsADeclinedProviderConsentUnderSaveAll`. The real opencode2 config's only refusal was its local MCP
 server, and that measurement read structure only, not values, so declaring that particular path is not verified to
 make the whole real config transfer; the value domains stay unchecked. A provider request and a subsequent-start
 check are an explicit host-only gap here: they are not part of the VM-resident test suite, and the 40/3 measurement

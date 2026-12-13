@@ -1,6 +1,9 @@
 package journeys
 
-import "slices"
+import (
+	"maps"
+	"slices"
+)
 
 // Journeys is the journey table: one entry per scenario, each run once per
 // harness it lists. Every registered agent a journey does not drive carries a
@@ -78,6 +81,23 @@ var learnBlockers = map[string]string{
 		"custom provider's key lives, until provider headers are classified (#820, #849)",
 }
 
+// noTransferPolicyReason is oh-my-pi's exemption from the journeys whose
+// evidence is a transferred config. It runs learn mode (UC1 and the attribution
+// journey drive it), but #849's strict walker writes nothing for a harness
+// without a reviewed transfer policy, so a seed or write-back assertion has no
+// effect to observe.
+const noTransferPolicyReason = "the strict config transfer writes nothing on this harness: it has no reviewed " +
+	"transfer policy, so only a path the user authorizes itself can transfer (#849)"
+
+// transferBlockers is learnBlockers for the journeys whose evidence is a
+// transferred config: oh-my-pi joined the learn-mode journeys, so it needs a
+// reason of its own there.
+var transferBlockers = func() map[string]string {
+	blockers := maps.Clone(learnBlockers)
+	blockers[ohMyPiAgentName] = noTransferPolicyReason
+	return blockers
+}()
+
 // The fallback reasons per journey family.
 const (
 	rolloutLearnReason           = "learn mode on this harness lands with the full rollout, #794"
@@ -95,12 +115,12 @@ const (
 // harness fails the default suite until it is placed.
 var Exemptions = map[string]map[string]string{
 	uc1Journey.Name:                 exemptionsFor(uc1Journey, rolloutLearnReason, learnBlockers),
-	uc4Journey.Name:                 exemptionsFor(uc4Journey, rolloutLearnReason, learnBlockers),
-	seedProviderJourney.Name:        exemptionsFor(seedProviderJourney, rolloutLearnReason, learnBlockers),
-	seedLocalMCPJourney.Name:        exemptionsFor(seedLocalMCPJourney, rolloutLearnReason, learnBlockers),
-	seedUserApprovedJourney.Name:    exemptionsFor(seedUserApprovedJourney, rolloutLearnReason, learnBlockers),
-	configLearnJourney.Name:         exemptionsFor(configLearnJourney, rolloutLearnReason, learnBlockers),
-	configLearnDeclinedJourney.Name: exemptionsFor(configLearnDeclinedJourney, rolloutLearnReason, learnBlockers),
+	uc4Journey.Name:                 exemptionsFor(uc4Journey, rolloutLearnReason, transferBlockers),
+	seedProviderJourney.Name:        exemptionsFor(seedProviderJourney, rolloutLearnReason, transferBlockers),
+	seedLocalMCPJourney.Name:        exemptionsFor(seedLocalMCPJourney, rolloutLearnReason, transferBlockers),
+	seedUserApprovedJourney.Name:    exemptionsFor(seedUserApprovedJourney, rolloutLearnReason, transferBlockers),
+	configLearnJourney.Name:         exemptionsFor(configLearnJourney, rolloutLearnReason, transferBlockers),
+	configLearnDeclinedJourney.Name: exemptionsFor(configLearnDeclinedJourney, rolloutLearnReason, transferBlockers),
 	attributionJourney.Name:         exemptionsFor(attributionJourney, rolloutLearnReason, learnBlockers),
 	coreSessionJourney.Name:         exemptionsFor(coreSessionJourney, rolloutCoreReason, nil),
 	loginJourney.Name:               exemptionsFor(loginJourney, loginReason, nil),

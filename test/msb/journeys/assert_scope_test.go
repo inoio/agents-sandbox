@@ -166,6 +166,30 @@ func TestAssertSecretScopeComparesTheHostsAndHeaders(t *testing.T) {
 	}
 }
 
+// TestAssertManagedConfigProviderKey pins the provider assertion's shape: a root
+// `provider` key passes, while the same quoted token nested in a string value or
+// anywhere but the root does not.
+func TestAssertManagedConfigProviderKey(t *testing.T) {
+	cases := []struct {
+		name   string
+		config string
+		want   bool
+	}{
+		{name: "a root provider key", config: `{"provider":{"stub":{}},"model":"stub/stub"}`, want: true},
+		{name: "the token inside a string value", config: `{"note":"{\"provider\":{}}"}`, want: false},
+		{name: "the key nested below the root", config: `{"agent":{"provider":{}}}`, want: false},
+		{name: "an unrelated key", config: `{"model":"stub/stub"}`, want: false},
+		{name: "a document that does not parse", config: `provider: stub`, want: false},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := hasRootKey(tc.config, providerConfigKey); got != tc.want {
+				t.Errorf("hasRootKey(%s) = %t, want %t", tc.config, got, tc.want)
+			}
+		})
+	}
+}
+
 // TestStepAssertManagedConfigExcludesKey pins the pruned-delta check: a managed
 // config that still holds the key fails, and the same config without it passes.
 func TestStepAssertManagedConfigExcludesKey(t *testing.T) {

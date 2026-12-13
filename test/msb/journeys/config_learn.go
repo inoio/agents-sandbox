@@ -54,9 +54,11 @@ var configLearnJourney = Journey{
 
 // configLearnDeclinedJourney is the replay's refused-consent case: the same
 // first write-back on a verified empty baseline, but every prompt is declined.
-// A declined D8 consent blocks its dependent config, so the per-slug scope holds
-// neither the secret nor a managed agent config, while the replay still consumes
-// its record and artefact.
+// The scope then holds neither the secret nor a managed agent config, while the
+// replay still consumes its record and artefact. Declining every finding is not
+// the per-finding gate on a dependent config — the analyser's
+// TestApplyPromptsADeclinedProviderConsentUnderSaveAll proves that — it proves
+// only that a refused first write-back installs nothing.
 var configLearnDeclinedJourney = Journey{
 	Name:      "config-learn-replay-declined",
 	Harnesses: []string{opencode2AgentName},
