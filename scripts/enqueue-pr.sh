@@ -19,21 +19,24 @@
 # is dropped from the queue.
 #
 # A native stack (GitHub's stacked pull requests) has no per-PR queue entry: the
-# landing is requested through the top PR only, and that request pins only the
-# top head. So the script watches every member's required checks bottom-up and
-# stops on the first failure, pins every member's head and re-reads it, re-reads
-# every member's review decision, then requests the landing and waits for every
-# member to merge. The queue re-runs the members' checks on the ref it builds —
-# `integration`, `hermetic` and the `msb` suite do not run there — so the
-# per-member watches are the only place those pass. A push after the request is
-# not covered, exactly as for a single PR.
+# landing is requested through its top PR only, and that request pins only the
+# top head. The stack, not the caller, owns membership: the PR given here is a
+# handle, and the members come from GitHub. The script watches each pending
+# member's required checks bottom-up and stops on the first failure, pins each
+# head and re-reads it, re-reads each review decision, then requests the landing
+# and waits for the pending members to merge. A member already merged is skipped,
+# so a re-run after a partial landing continues from the pending members. The
+# queue re-runs the members' checks on the ref it builds — `integration`,
+# `hermetic` and the `msb` suite do not run there — so the per-member watches are
+# the only place those pass. A push after the request is not covered, exactly as
+# for a single PR.
 #
 # Usage:
 #   enqueue-pr.sh <PR_NUMBER>
-#   enqueue-pr.sh --stack <PR_NUMBER> <PR_NUMBER>...          (bottom first)
-#   enqueue-pr.sh --native-stack <PR_NUMBER> <PR_NUMBER>...   (bottom first)
+#   enqueue-pr.sh --stack <PR_NUMBER> <PR_NUMBER>...   (bottom first)
+#   enqueue-pr.sh --native-stack <PR_NUMBER>           (any member of the stack)
 #
-# A stack's list starts at its bottom PR, the one based on the default branch;
+# A --stack list starts at its bottom PR, the one based on the default branch;
 # the script cannot tell which PR a merged base branch belonged to.
 #
 # Exit status: 0 when every PR is merged or was enqueued (with --stack or
@@ -73,7 +76,7 @@ if [[ $# -eq 1 && ( "$1" == "-h" || "$1" == "--help" ) ]]; then
   usage
   exit 0
 fi
-if [[ $# -lt 1 || ( "$mode" == "pr" && $# -ne 1 ) ]]; then
+if [[ $# -lt 1 || ( "$mode" != "stack" && $# -ne 1 ) ]]; then
   usage
   exit 2
 fi
@@ -429,40 +432,27 @@ retarget_onto_default() {
   return 1
 }
 
-# native_head[PR] holds the head commit a member's watched checks passed on.
+# native_stack_number is the stack the handle PR belongs to; native_head[PR] the
+# head commit a pending member's watched checks passed on.
 
-# watch_native_members watches every member bottom-up and records the head its
-# checks passed on. It stops at the first member that fails, conflicts, or
-# requests changes, so a broken member never reaches the landing request.
+# native_stack_members STACK: print the stack's members bottom-up as
+# `<number>\t<state>\t<merged_at>`. The stack, not the caller, owns membership:
+# GitHub lands the whole stack from one request, so a member left out of a
+# caller's list would land without its watch.
+native_stack_members() {
+  gh api "repos/{owner}/{repo}/stacks/$1" \
+    --jq '.pull_requests[] | [.number, .state, (.merged_at // "")] | @tsv'
+}
+
+# watch_native_members watches every pending member bottom-up and records the
+# head its checks passed on. It stops at the first member that fails, conflicts,
+# or requests changes, so a broken member never reaches the landing request.
 watch_native_members() {
-  local member refs base head_branch previous_head_ref=""
+  local member
   for member in "$@"; do
     pr="$member"
-    # Contiguity, the same check `--stack` makes: the landing request goes
-    # through the top PR and lands the whole stack, so a member missing from the
-    # list would land without its watch. A member's base is the previous member's
-    # head; anything else means the list skips one.
-    if ! refs="$(gh pr view "$pr" --json baseRefName,headRefName -q '.baseRefName + " " + .headRefName')"; then
-      printf 'enqueue-pr: PR #%s: could not read its branches\n' "$pr" >&2
-      return 1
-    fi
-    IFS=' ' read -r base head_branch <<<"$refs"
-    if [[ -n "$previous_head_ref" && "$base" != "$previous_head_ref" ]]; then
-      printf 'enqueue-pr: PR #%s is based on %s, not on PR #%s; list every member of the stack\n' \
-        "$pr" "$base" "${previous_head_ref}" >&2
-      return 1
-    fi
-    previous_head_ref="$head_branch"
     printf 'enqueue-pr: PR #%s: resolving\n' "$pr"
-    if ! load_pr; then
-      # A merged member is the goal state: a re-run after a partial landing, or
-      # one made to confirm the stack, must not abort on it.
-      if [[ "${pr_state:-}" == "MERGED" ]]; then
-        printf 'enqueue-pr: PR #%s: already merged\n' "$pr"
-        continue
-      fi
-      return 1
-    fi
+    load_pr || return 1
     refuse_if_changes_requested || return 1
     printf 'enqueue-pr: PR #%s: waiting for checks\n' "$pr"
     watch_checks || return 1
@@ -484,7 +474,6 @@ verify_native_members() {
   local member head
   for member in "$@"; do
     pr="$member"
-    [[ -n "${native_head[$member]:-}" ]] || continue
     head="$(head_commit)"
     if [[ -z "$head" ]]; then
       printf 'enqueue-pr: PR #%s: could not read its head commit\n' "$pr" >&2
@@ -499,30 +488,47 @@ verify_native_members() {
   done
 }
 
-# land_native_stack requests a native stack's landing through its top PR and
-# waits for every member to merge.
+# land_native_stack PR requests its stack's landing through the stack's top
+# pending member and waits for the pending members to merge.
 land_native_stack() {
+  local pr_number="$1" number state merged_at status top
+  local -a members=()
   local -A native_head=()
-  local -a members=("$@")
-  local top="${members[$((${#members[@]} - 1))]}"
-  local status member
+  local members_records
+  if ! native_stack_number="$(gh api "repos/{owner}/{repo}/pulls/$pr_number" --jq '.stack.number // empty')"; then
+    printf 'enqueue-pr: PR #%s: could not read its stack\n' "$pr_number" >&2
+    return 1
+  fi
+  if [[ -z "$native_stack_number" ]]; then
+    printf 'enqueue-pr: PR #%s is not part of a native stack; use --stack for a manual stack\n' "$pr_number" >&2
+    return 1
+  fi
+  if ! members_records="$(native_stack_members "$native_stack_number")"; then
+    printf 'enqueue-pr: stack %s: could not read its members\n' "$native_stack_number" >&2
+    return 1
+  fi
+  while IFS=$'\t' read -r number state merged_at; do
+    [[ -n "$number" ]] || continue
+    if [[ "$state" == "closed" && -z "$merged_at" ]]; then
+      printf 'enqueue-pr: PR #%s was closed without merging; the stack cannot land\n' "$number" >&2
+      return 1
+    fi
+    if [[ -n "$merged_at" ]]; then
+      continue
+    fi
+    members+=("$number")
+  done <<<"$members_records"
+  if ((${#members[@]} == 0)); then
+    printf 'enqueue-pr: stack %s is already landed\n' "$native_stack_number"
+    return 0
+  fi
+  top="${members[$((${#members[@]} - 1))]}"
+  printf 'enqueue-pr: stack %s: landing %s\n' "$native_stack_number" "${members[*]}"
+
   watch_native_members "${members[@]}" || return 1
   verify_native_members "${members[@]}" || return 1
 
-  local member pending=0
-  for member in "${members[@]}"; do
-    if [[ -n "${native_head[$member]:-}" ]]; then pending=$((pending + 1)); fi
-  done
-  if ((pending == 0)); then
-    printf 'enqueue-pr: stack landed: %s\n' "${members[*]}"
-    return 0
-  fi
-  if [[ -z "${native_head[$top]:-}" ]]; then
-    printf 'enqueue-pr: PR #%s is already merged, but the stack still has members to land; land them from the new top\n' "$top" >&2
-    return 1
-  fi
-
-  printf 'enqueue-pr: stack landing through PR #%s\n' "$top"
+  printf 'enqueue-pr: PR #%s: stack landing request\n' "$top"
   if ! status="$(gh api -X PUT "repos/{owner}/{repo}/pulls/$top/merge-async" \
     -H "X-GitHub-Api-Version: $ENQUEUE_PR_API_VERSION" \
     -f merge_action=merge_queue -f sha="${native_head[$top]}" --jq .status)"; then

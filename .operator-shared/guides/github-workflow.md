@@ -175,22 +175,25 @@ gh api graphql -f query='mutation($id:ID!){dequeuePullRequest(input:{id:$id}){me
   -F id='<pull-request-node-id>'
 ```
 
-Land it with `scripts/enqueue-pr.sh --native-stack <PR>...` (bottom first, top last). A native stack has
-no per-PR queue entry — the landing is requested through the top PR, and that request pins only the top
-head — so the script carries the guarantees a plain PR gets to every member:
+Land it with `scripts/enqueue-pr.sh --native-stack <PR>` — any member of the stack; the script reads
+`pulls/<PR>.stack` and `stacks/<n>`, so membership and order come from GitHub rather than from the
+caller. A native stack has no per-PR queue entry — the landing is requested through its top pending
+member, and that request pins only the top head — so the script carries the guarantees a plain PR gets
+to every pending member:
 
-- It watches each member's required checks from the bottom up and stops on the first failure. The queue
-  re-runs the members on the ref it builds and skips `integration`, `hermetic` and the `msb` suite there,
-  so these watches are the only place those pass.
+- It watches each pending member's required checks from the bottom up and stops on the first failure.
+  The queue re-runs the members on the ref it builds and skips `integration`, `hermetic` and the `msb`
+  suite there, so these watches are the only place those pass.
 - It pins each watched head, re-reads every member's head before the request, and re-reads every
   member's `reviewDecision`: a member pushed or blocked while the other members' checks ran would
   otherwise land unwatched, since GitHub gates the request on the top PR alone.
-- It requests the landing with `merge-async` pinned to the recorded top head and waits for every member
-  to reach `MERGED`, failing on a closed PR or one dropped from the queue.
+- It requests the landing with `merge-async` pinned to the recorded top head and waits for the pending
+  members, failing on a member closed without merging or one dropped from the queue.
 
-Both re-reads are a preflight, not an atomic pin: a push between the last read and the request is not
-covered, exactly as for a single PR. `scripts/enqueue-pr.sh --stack` is the manual-stack counterpart,
-landing one PR at a time.
+A member already merged is skipped, so a re-run after a partial landing continues with what is left. A
+member closed without merging stops the landing. The re-reads are a preflight, not an atomic pin: a push
+between the last read and the request is not covered, exactly as for a single PR.
+`scripts/enqueue-pr.sh --stack` is the manual-stack counterpart, landing one PR at a time.
 
 A PR's base is **fixed while it is in a stack**: `gh pr edit <n> --base main` is refused ("Cannot
 change the base branch because the pull request is part of a stack"), and the Stacks API has no
