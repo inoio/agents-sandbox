@@ -935,6 +935,22 @@ func TestCIGuards(t *testing.T) {
 		ciGuardsExpect(t, root, 0, "")
 	})
 
+	// A reader that stops at a marker turns a `printf` producer into a SIGPIPE
+	// victim once the block outgrows the ~64 KiB pipe buffer, and `pipefail`
+	// reports 141 instead of the finding. The changelog job block is the one block
+	// the guard splits on a marker (the merge-group step), so padding it past the
+	// buffer pins that the splitter is fed without a producer to kill.
+	t.Run("a changelog block past the pipe buffer", func(t *testing.T) {
+		t.Parallel()
+		f := newCIGuardsFixture(t)
+		f.replace(
+			".github/workflows/ci.yml",
+			"      - name: Check fragments\n",
+			"      - name: Check fragments\n      # "+strings.Repeat("p", 300<<10)+"\n",
+		)
+		ciGuardsExpect(t, f.root, 0, "")
+	})
+
 	t.Run("the checker reads whole inputs, not a first match or a first line", func(t *testing.T) {
 		t.Parallel()
 		var code []string

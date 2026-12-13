@@ -481,11 +481,15 @@ fi
 
 # The merge-queue step must be shape-only: presence there would re-derive a
 # batch diff the PR gate already covered, and has no single pull-request author.
-shape_step="$(printf '%s\n' "$changelog_block" | awk '
+# The block reaches `awk` as a here-string, not through a `printf` producer: the
+# program stops at the next step, so a producer would lose the write race to
+# SIGPIPE once the block outgrew the pipe buffer and `pipefail` would report 141
+# with no finding — the hazard this checker forbids elsewhere.
+shape_step="$(awk '
   /^[[:space:]]*- name: Check fragment shape/ { in_step = 1; next }
   in_step && /^[[:space:]]*- name:/ { exit }
   in_step { print }
-')"
+' <<<"$changelog_block")"
 if ! block_matches_fixed "$shape_step" 'ci/check-changelog.sh .'; then
   report "ci.yml: 'changelog' merge-group step does not run shape-only ci/check-changelog.sh ."
 fi
