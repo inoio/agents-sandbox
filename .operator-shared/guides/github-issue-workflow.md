@@ -12,6 +12,8 @@ reads from and writes to.
   `--label` / `--state` filters.
 - **Comment**: `gh issue comment <number> --body "..."`
 - **Labels**: `gh issue edit <number> --add-label "..."` / `--remove-label "..."`
+- **Assign**: `gh issue edit <number> --add-assignee @me` when starting work; an issue already assigned to
+  someone else is not started (the rule is in `AGENTS.md`).
 - **Close**: `gh issue close <number> --comment "..."`
 
 GitHub shares one number space across issues and PRs, so a bare `#42` may be either: resolve with

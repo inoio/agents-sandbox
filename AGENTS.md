@@ -44,6 +44,11 @@ by other agents/humans. `main` is a shared reference checkout: create a dedicate
 file, including `.operator-shared/` docs, and copy only your own paths into it — it may hold other agents' uncommitted
 work. See `.agents/skills/bare-worktrees`.
 
+Before starting work on a GitHub issue, check its assignees (`gh issue view <number> --json assignees`). If
+nobody is assigned, assign yourself (`gh issue edit <number> --add-assignee @me`) before the first change. If someone
+other than the `gh` user is assigned, do not start: tell the user who holds the issue, so the humans can settle the
+overlap or pick another issue. This keeps two people from opening competing PRs for the same issue.
+
 Finalizing a feature, issue, or other implementation work defaults to pushing a branch and opening a PR. Ask the user
 how to finalize only when the work is exploratory, or when the finalization would be destructive or is not PR-shaped.
 
