@@ -213,8 +213,9 @@ func TestBuildProjectImageReportsAnObstructedProjectConfigDir(t *testing.T) {
 
 	_, err := BuildProjectImage(root, filepath.Join(root, "unused-launcher"), project, "opencode2", false)
 	if err == nil || !strings.Contains(err.Error(), "prepare test project") {
-		t.Errorf("BuildProjectImage = %v, want the fixture error", err)
+		t.Fatalf("BuildProjectImage = %v, want the fixture error", err)
 	}
+	requireWrappedCause(t, err)
 }
 
 // TestBuildProjectImageRemovesTheFixtureWhenApprovalFails pins that a per-project
@@ -228,6 +229,7 @@ func TestBuildProjectImageRemovesTheFixtureWhenApprovalFails(t *testing.T) {
 	if err == nil || !strings.Contains(err.Error(), "approve test project") {
 		t.Fatalf("BuildProjectImage = %v, want the approval error", err)
 	}
+	requireWrappedCause(t, err)
 	if _, statErr := os.Stat(filepath.Join(project, configpaths.ProjectConfigDir)); !os.IsNotExist(statErr) {
 		t.Errorf("fixture survived the failed approval (stat error %v)", statErr)
 	}
@@ -273,6 +275,7 @@ func TestBuildHarnessImagesReportsAnObstructedProjectConfigDir(t *testing.T) {
 	if err == nil || !strings.Contains(err.Error(), "prepare test project project") {
 		t.Fatalf("BuildHarnessImages = %v, want the fixture error", err)
 	}
+	requireWrappedCause(t, err)
 	if data, readErr := os.ReadFile(obstruction); readErr != nil || string(data) != "not a directory\n" {
 		t.Errorf("obstruction = %q/%v, want it preserved", data, readErr)
 	}
@@ -288,6 +291,7 @@ func TestBuildHarnessImagesRemovesTheFixtureWhenApprovalFails(t *testing.T) {
 	if err == nil || !strings.Contains(err.Error(), "approve test project project") {
 		t.Fatalf("BuildHarnessImages = %v, want the approval error", err)
 	}
+	requireWrappedCause(t, err)
 	if _, statErr := os.Stat(projectFixturePath(ProjectDir(root, "project"))); !os.IsNotExist(statErr) {
 		t.Errorf("fixture survived the failed approval (stat error %v)", statErr)
 	}

@@ -1,6 +1,7 @@
 package driver
 
 import (
+	"errors"
 	"os"
 	"path/filepath"
 	"slices"
@@ -19,6 +20,15 @@ import (
 // projectDir and removes again.
 func projectFixturePath(projectDir string) string {
 	return filepath.Join(projectDir, configpaths.ProjectConfigDir, configpaths.DockerFileName)
+}
+
+// requireWrappedCause pins that a helper preserves the failure it wraps:
+// gomutants' ERRORF_WRAP mutant (%w to %v) keeps the message but drops the chain.
+func requireWrappedCause(t *testing.T, err error) {
+	t.Helper()
+	if errors.Unwrap(err) == nil {
+		t.Errorf("error %q does not wrap its cause", err)
+	}
 }
 
 func TestTestProjectDockerfileRendersTheMarkerOnTheManagedBase(t *testing.T) {
@@ -134,11 +144,14 @@ func TestWriteTestProjectDockerfileRejectsASymlinkedConfigDir(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	if err := writeTestProjectDockerfile(project); err == nil {
+	err := writeTestProjectDockerfile(project)
+	if err == nil {
 		t.Fatal("writeTestProjectDockerfile accepted a linked config dir")
-	} else if !strings.Contains(err.Error(), "create test project config dir") {
+	}
+	if !strings.Contains(err.Error(), "create test project config dir") {
 		t.Errorf("writeTestProjectDockerfile = %v, want the config-dir creation error", err)
 	}
+	requireWrappedCause(t, err)
 	if _, err := os.Stat(filepath.Join(outside, configpaths.DockerFileName)); !os.IsNotExist(err) {
 		t.Errorf("the fixture was written outside the project (stat error %v)", err)
 	}
@@ -161,14 +174,17 @@ func TestWriteTestProjectDockerfileRejectsASymlinkedFixture(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	if err := writeTestProjectDockerfile(project); err == nil {
+	err := writeTestProjectDockerfile(project)
+	if err == nil {
 		t.Fatal("writeTestProjectDockerfile accepted a linked fixture")
-	} else if !strings.Contains(err.Error(), "read existing test project Dockerfile") {
+	}
+	if !strings.Contains(err.Error(), "read existing test project Dockerfile") {
 		t.Errorf("writeTestProjectDockerfile = %v, want the read refusal", err)
 	}
-	data, err := os.ReadFile(outsideFixture)
-	if err != nil {
-		t.Fatalf("read outside fixture: %v", err)
+	requireWrappedCause(t, err)
+	data, readErr := os.ReadFile(outsideFixture)
+	if readErr != nil {
+		t.Fatalf("read outside fixture: %v", readErr)
 	}
 	if string(data) != string(testProjectDockerfile) {
 		t.Errorf("outside fixture = %q, want it untouched", data)
@@ -187,6 +203,7 @@ func TestWriteTestProjectDockerfileReportsAnObstructedConfigDir(t *testing.T) {
 	if err == nil || !strings.Contains(err.Error(), "create test project config dir") {
 		t.Fatalf("writeTestProjectDockerfile = %v, want the config-dir creation error", err)
 	}
+	requireWrappedCause(t, err)
 	data, readErr := os.ReadFile(obstruction)
 	if readErr != nil {
 		t.Fatalf("read obstruction: %v", readErr)
@@ -212,6 +229,7 @@ func TestWriteTestProjectDockerfileReportsAnObstructedFixture(t *testing.T) {
 	if !strings.Contains(err.Error(), "read existing test project Dockerfile") {
 		t.Errorf("writeTestProjectDockerfile = %v, want the read refusal", err)
 	}
+	requireWrappedCause(t, err)
 	if info, statErr := os.Stat(fixturePath); statErr != nil || !info.IsDir() {
 		t.Errorf("fixture path = %v/%v, want the directory preserved", info, statErr)
 	}
@@ -220,8 +238,9 @@ func TestWriteTestProjectDockerfileReportsAnObstructedFixture(t *testing.T) {
 func TestWriteTestProjectDockerfileReportsAMissingProject(t *testing.T) {
 	err := writeTestProjectDockerfile(filepath.Join(t.TempDir(), "missing"))
 	if err == nil || !strings.Contains(err.Error(), "open test project") {
-		t.Errorf("writeTestProjectDockerfile = %v, want the open error", err)
+		t.Fatalf("writeTestProjectDockerfile = %v, want the open error", err)
 	}
+	requireWrappedCause(t, err)
 }
 
 // TestWriteTestProjectDockerfileReportsAnUnwritableConfigDir pins the create
@@ -237,8 +256,9 @@ func TestWriteTestProjectDockerfileReportsAnUnwritableConfigDir(t *testing.T) {
 
 	err := writeTestProjectDockerfile(project)
 	if err == nil || !strings.Contains(err.Error(), "create test project Dockerfile") {
-		t.Errorf("writeTestProjectDockerfile = %v, want the create error", err)
+		t.Fatalf("writeTestProjectDockerfile = %v, want the create error", err)
 	}
+	requireWrappedCause(t, err)
 }
 
 func TestRemoveTestProjectDockerfileIgnoresAMissingProject(t *testing.T) {
@@ -390,8 +410,9 @@ func TestApproveTestProjectReportsAMissingProject(t *testing.T) {
 	root := t.TempDir()
 	err := approveTestProject(root, filepath.Join(root, "missing"))
 	if err == nil || !strings.Contains(err.Error(), "resolve test project identity") {
-		t.Errorf("approveTestProject = %v, want the identity error", err)
+		t.Fatalf("approveTestProject = %v, want the identity error", err)
 	}
+	requireWrappedCause(t, err)
 }
 
 // TestApproveTestProjectReportsAnUnreadableConfig pins that the projection
@@ -418,8 +439,9 @@ func TestApproveTestProjectReportsAnUnreadableConfig(t *testing.T) {
 
 	err := approveTestProject(root, project)
 	if err == nil || !strings.Contains(err.Error(), "compute test project config") {
-		t.Errorf("approveTestProject = %v, want the projection error", err)
+		t.Fatalf("approveTestProject = %v, want the projection error", err)
 	}
+	requireWrappedCause(t, err)
 }
 
 func TestApproveTestProjectReportsARecordFailure(t *testing.T) {
@@ -435,8 +457,9 @@ func TestApproveTestProjectReportsARecordFailure(t *testing.T) {
 
 	err := approveTestProject(root, project)
 	if err == nil || !strings.Contains(err.Error(), "record test project approval") {
-		t.Errorf("approveTestProject = %v, want the record error", err)
+		t.Fatalf("approveTestProject = %v, want the record error", err)
 	}
+	requireWrappedCause(t, err)
 }
 
 // TestAllAgentConfigDirNamesCoversEveryAgent pins that the approval input lists
