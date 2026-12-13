@@ -44,8 +44,8 @@ Automatic review is off: `reviews.auto_review` sets `enabled: false` with `label
 label to a pull request starts one review, and `auto_incremental_review: false` keeps a later push from spending
 another. Comment `@coderabbitai review` to start a round by hand, including the re-review after a push. The label path
 still honours `base_branches` and `ignore_usernames`, so a `release/*` backport pull request from
-`github-actions[bot]` is not reviewed just by being labelled; ask for it explicitly. The OSS allowance these switches
-bound is under [CodeRabbit OSS plan limits](#coderabbit-oss-plan-limits).
+`github-actions[bot]` is not reviewed just by being labelled; ask for it explicitly. The allowance these switches bound
+is documented under [CodeRabbit OSS plan limits](#coderabbit-oss-plan-limits).
 
 A review request is bound to the head it was issued on. Pushing, retargeting the base, or updating the
 branch between the comment and the run makes CodeRabbit answer *"Pull request base or head changed"* and
