@@ -1,6 +1,6 @@
 ---
-description: Contract for the host facts the launcher applies as defaults to a project VM's environment — the host time zone, the UTF-8 locale, and the git commit identity — the precedence rule that an explicitly configured value wins, and the suppression rule for a user-provisioned git config.
-read_if: Changing how the project VM environment is assembled or fingerprinted (`prepare.loadEnvFingerprints`, `envsecret.LoadEnvAndSecrets`, `vm.buildProjectVMEnv`, `desiredFingerprints`); adding a host fact forwarded into the sandbox; or diagnosing a guest `date`, locale, or commit identity that differs from the host, a missing `TZ`/`LANG`/`GIT_AUTHOR_*` in the VM, or a custom base whose `date` is off by the host's UTC offset.
+description: 'Contract for the host facts the launcher applies as defaults to a project VM''s environment — the host time zone, the UTF-8 locale, and the git commit identity — the precedence rule that an explicitly configured value wins, and the suppression rule for a user-provisioned git config.'
+read_if: 'Changing how the project VM environment is assembled or fingerprinted (`prepare.loadEnvFingerprints`, `envsecret.LoadEnvAndSecrets`, `vm.buildProjectVMEnv`, `desiredFingerprints`); adding a host fact forwarded into the sandbox; or diagnosing a guest `date`, locale, or commit identity that differs from the host, a missing `TZ`/`LANG`/`GIT_AUTHOR_*` in the VM, or a custom base whose `date` is off by the host''s UTC offset.'
 ---
 
 # Host environment defaults

@@ -1,6 +1,6 @@
 ---
-description: "Target contract for strict automatic agent-config transfer: whole-candidate authorization, user-authorized paths, snapshot-bound credential transformation, collision refusal, effective secret dependencies, safe diagnostics, and unchanged existing configuration on refusal."
-read_if: Changing SanitizeConfig, SeedFromHost, ManagedConfigFindings, credential classification/identity, generated placeholders, or their apply/provisioning dependencies; defining harness/key-path policies or the user-authorized path tier; or diagnosing a rejected import, orphan placeholder, or setting changed by secret substitution.
+description: 'Target contract for strict automatic agent-config transfer: whole-candidate authorization, user-authorized paths, snapshot-bound credential transformation, collision refusal, effective secret dependencies, safe diagnostics, and unchanged existing configuration on refusal.'
+read_if: 'Changing SanitizeConfig, SeedFromHost, ManagedConfigFindings, credential classification/identity, generated placeholders, or their apply/provisioning dependencies; defining harness/key-path policies or the user-authorized path tier; or diagnosing a rejected import, orphan placeholder, or setting changed by secret substitution.'
 ---
 
 # Automatic config transfer

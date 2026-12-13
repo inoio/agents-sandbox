@@ -1,6 +1,6 @@
 ---
-description: How to find production code in this repo that nothing calls but tests keep alive, using x/tools deadcode in its two modes (reachability from main vs -test), the partition between test-only seams and genuinely dead functions, and the triage noise this repo's non-`_test.go` test-support files create.
-read_if: Looking for dead or unreferenced production code, auditing whether a seam is still wired, evaluating a dead-code linter, or working on the `make deadcode` gate or its `//deadcode:ignore` markers.
+description: 'How to find production code in this repo that nothing calls but tests keep alive, using x/tools deadcode in its two modes (reachability from main vs -test), the partition between test-only seams and genuinely dead functions, and the triage noise this repo''s non-`_test.go` test-support files create.'
+read_if: 'Looking for dead or unreferenced production code, auditing whether a seam is still wired, evaluating a dead-code linter, or working on the `make deadcode` gate or its `//deadcode:ignore` markers.'
 ---
 
 # Dead-code detection for Go — deadcode and the test-usage blind spot

@@ -1,6 +1,6 @@
 ---
-description: Contract for who owns an agent's main config file in the VM - the launcher owns only the keys it writes (merged snippets, or the drop-in copy), re-applies them every run, and removes the keys it dropped using a recorded base on the home volume, so the agent's own settings survive every run and attach; the reconfig decision compares against that base.
-read_if: Changing `reprovision.Provision`/`Materialize`, `reconcileMainConfig`, `configmerge.Reconcile`/`LauncherContent`, `ConfigFiles.Remove`/`MergedBasePath`, `ChangedAgentConfigPaths`; or diagnosing an agent setting lost between runs, a main config rewritten without a snippet change, a main config deleted one run after a keyless launcher, or a reconfig prompt caused by the agent's own write.
+description: 'Contract for who owns an agent''s main config file in the VM - the launcher owns only the keys it writes (merged snippets, or the drop-in copy), re-applies them every run, and removes the keys it dropped using a recorded base on the home volume, so the agent''s own settings survive every run and attach; the reconfig decision compares against that base.'
+read_if: 'Changing `reprovision.Provision`/`Materialize`, `reconcileMainConfig`, `configmerge.Reconcile`/`LauncherContent`, `ConfigFiles.Remove`/`MergedBasePath`, `ChangedAgentConfigPaths`; or diagnosing an agent setting lost between runs, a main config rewritten without a snippet change, a main config deleted one run after a keyless launcher, or a reconfig prompt caused by the agent''s own write.'
 ---
 
 # Main config ownership

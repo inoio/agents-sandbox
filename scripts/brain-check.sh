@@ -5,8 +5,9 @@
 # durable truth, so its structural rules are worth enforcing mechanically:
 #
 # - Frontmatter: every index and spec file declares a non-empty `description`
-#   and `read_if`.
-# - Links: every relative markdown link in the brain resolves.
+#   and `read_if`, each a single-quoted scalar on its key line.
+# - Links: every relative markdown link in the brain resolves, and so does every
+#   backticked brain path a document cites in prose.
 # - Catalog: every path the catalog names exists, and every spec subsystem,
 #   guide, and plan is catalogued.
 # - Plans: no spec cites a plan (a plan is process, deleted once its work lands;
@@ -53,18 +54,16 @@ relative() { # absolute path -> brain-relative path
   printf '%s\n' "${1#"$BRAIN"/}"
 }
 
-frontmatter_value() { # file key -> the value's first non-empty text, empty when absent
+frontmatter_value() { # file key -> the text after the key, empty when absent
   awk -v key="$2" '
     NR == 1 && $0 != "---" { exit }
     NR > 1 && $0 == "---" { exit }
     index($0, key ":") == 1 {
       value = substr($0, length(key) + 2)
       sub(/^[ \t]+/, "", value)
-      found = 1
-      if (value != "") { print value; exit }
-      next # the value may start on the line below
+      print value
+      exit
     }
-    found && /^[ \t]+[^[:space:]]/ { sub(/^[ \t]+/, ""); print; exit }
   ' "$1"
 }
 
@@ -80,10 +79,11 @@ check_frontmatter() {
   done < <(find "$BRAIN/index" "$BRAIN/specs" -name '*.md' -type f | sort)
 }
 
-# check_frontmatter_yaml rejects the plain-scalar forms a YAML reader silently
-# mangles: an unquoted ": " or " #" in the value, on the key's own line or on a
-# folded continuation line. Quoted values and block scalars (`>`/`|`) keep such
-# punctuation literally and are skipped.
+# check_frontmatter_yaml enforces the brain's frontmatter subset: `description`
+# and `read_if` are single-quoted scalars on the key's own line. The subset keeps
+# this a line match, so no accepted value can read differently to a YAML parser
+# (an unquoted `: `, a ` #`, a folded continuation, a block scalar, or an anchor
+# all do), and the check has no YAML grammar to approximate.
 check_frontmatter_yaml() {
   local file rel finding
   local -a findings=()
@@ -92,53 +92,52 @@ check_frontmatter_yaml() {
     findings=()
     while IFS= read -r finding; do
       findings+=("$finding")
-    done < <(frontmatter_keys "$file")
+    done < <(frontmatter_key_problems "$file")
     for finding in "${findings[@]}"; do
       report "$rel: $finding"
     done
   done < <(find "$BRAIN" -name '*.md' -type f | sort)
 }
 
-# frontmatter_keys reports each plain-scalar "description"/"read_if" problem in
-# file's frontmatter as "<key>: <problem>". A quoted value or a block scalar is
-# not a plain scalar, so it and its continuations are not checked.
-frontmatter_keys() {
+# frontmatter_key_problems reports each `description`/`read_if` line in file's
+# frontmatter that is not a non-empty single-quoted scalar on that line.
+frontmatter_key_problems() {
   awk '
-    function check(text, where) {
-      if (text ~ /:[ \t]/) { print key ": unquoted colon in " where ; return 1 }
-      if (text ~ /[ \t]#/) { print key ": unquoted hash in " where ; return 1 }
-      return 0
+    function problem(text,   inner) {
+      if (text !~ /^\047([^\047]|\047\047)*\047$/) {
+        return key ": the value must be a single-quoted string on the key line"
+      }
+      inner = substr(text, 2, length(text) - 2)
+      gsub(/\047\047/, "\047", inner)
+      if (inner == "") { return key ": the value is empty" }
+      return ""
     }
-    function null_value() { print key ": a value that stays empty reads as null" }
     NR == 1 && $0 != "---" { exit }
     NR > 1 && $0 == "---" { exit }
-    # variant: "plain" (text follows the label), "pending" (a value may start
-    # below), "null" (only a comment so far), "quoted" (taken literally below).
-    {
-      line = $0
-      if (variant != "" && line ~ /^[ \t]+#/) { next } # a full-line comment is not content
-      if (variant == "quoted" && line ~ /^[ \t]/) { next }
-      if (variant == "pending" && line ~ /^[ \t]+/) {
-        # The value starts here; only a comment holds a null.
-        if (line ~ /^[ \t]+#[ \t]*$/) { variant = "null" } else { variant = "quoted" }
-        next
-      }
-      if (variant == "pending" || variant == "null") { null_value() ; variant = "" }
-      if (variant == "plain" && line ~ /^[ \t]/) { check(line, "a plain-scalar continuation") ; next }
-      variant = ""
-      if (line !~ /^(description|read_if):/) { next }
-      key = line
+    /^(description|read_if):/ {
+      key = $0
       sub(/:.*/, "", key)
-      rest = substr(line, length(key) + 2)
-      sub(/^[ \t]+/, "", rest)
-      if (rest ~ /^(\||>)/ || rest ~ /^["\047]/) { variant = "quoted" }
-      else if (rest == "") { variant = "pending" } # the value may start on the next line
-      else if (rest ~ /^#/) { variant = "null" }
-      else { variant = "plain" ; check(rest, "the plain scalar") }
+      rest = substr($0, length(key) + 2)
+      active = 0
+      if (rest == "" || rest ~ /^[^ \t]/) {
+        print key ": the value must follow the key on the same line"
+      } else {
+        sub(/^[ \t]+/, "", rest)
+        finding = problem(rest)
+        if (finding != "") {
+          print finding
+        } else {
+          active = 1
+        }
+      }
+      next
     }
-    END {
-      if (variant == "pending" || variant == "null") { null_value() }
+    active && /^[ \t]/ {
+      print key ": the value must be on the key line"
+      active = 0
+      next
     }
+    { active = 0 }
   ' "$1"
 }
 
@@ -156,6 +155,28 @@ check_links() {
       resolved="$(dirname "$file")/$target"
       [[ -e "$resolved" ]] || report "$rel: broken link $target"
     done < <(grep -oE '\]\([^)]*\)' "$file" | sed -e 's/^](//' -e 's/)$//' || true)
+  done < <(find "$BRAIN" -name '*.md' -type f | sort)
+}
+
+# check_brain_references resolves backticked brain paths cited in prose, which
+# check_links does not see. It catches a path a file move left behind.
+check_brain_references() {
+  local file rel target
+  while IFS= read -r file; do
+    rel="$(relative "$file")"
+    while IFS= read -r target; do
+      target="${target%%#*}"
+      case "$target" in
+        *'<'*|*'*'*|*' '*) continue ;;
+        ../*|./*|specs/*|guides/*|plans/*|research/*|adr/*|index/*) ;;
+        *) continue ;;
+      esac
+      [[ "$target" == *.md ]] || continue
+      if [[ -e "$(dirname "$file")/$target" || -e "$BRAIN/$target" ]]; then
+        continue
+      fi
+      report "$rel: missing reference $target"
+    done < <(grep -oE '`[^`]*\.md`' "$file" | tr -d '`' | sort -u || true)
   done < <(find "$BRAIN" -name '*.md' -type f | sort)
 }
 
@@ -223,45 +244,38 @@ check_injected_budget() {
 
 check_catalog_entry_budget() {
   local -a lines=()
-  local index key value max size next line field_indentation
+  local index line next key value max size indent
   # || keeps a final line with no trailing newline.
   while IFS= read -r line || [[ -n "$line" ]]; do
     lines+=("$line")
   done < "$BRAIN/catalog.md"
-  strip_indent() { # line -> line without its leading whitespace
-    printf '%s' "${1#"${1%%[![:space:]]*}"}"
-  }
-  # A field is its own label line plus every line indented deeper than it, so a
-  # wrapped value is measured in full; a line at the field's own depth ends it.
-  # The label is followed by any run of spaces and tabs (or by the line end, the
-  # value starting on the next line); only that label is stripped from the value.
+  # A catalog field is one line: its label (at any indentation) and its value.
+  # A value wrapped onto the next line would go unmeasured, so it is refused.
   for index in "${!lines[@]}"; do
     line="${lines[index]}"
-    field_indentation="${line%%[![:space:]]*}"
-    value="$(strip_indent "$line")"
-    case "$value" in
-      '- Description:'*)
-        key=Description
-        max="$MAX_DESCRIPTION_BYTES"
-        ;;
-      '- Read If:'*)
-        key='Read If'
-        max="$MAX_READ_IF_BYTES"
-        ;;
-      *) continue ;;
-    esac
-    value="${value#"- $key:"}"
-    value="${value#"${value%%[![:space:]]*}"}"
+    if [[ "$line" =~ ^([[:space:]]*)-[[:space:]]Description:[[:space:]]*(.*)$ ]]; then
+      key=Description
+      max="$MAX_DESCRIPTION_BYTES"
+      indent="${BASH_REMATCH[1]}"
+      value="${BASH_REMATCH[2]}"
+    elif [[ "$line" =~ ^([[:space:]]*)-[[:space:]]Read[[:space:]]If:[[:space:]]*(.*)$ ]]; then
+      key='Read If'
+      max="$MAX_READ_IF_BYTES"
+      indent="${BASH_REMATCH[1]}"
+      value="${BASH_REMATCH[2]}"
+    else
+      continue
+    fi
     next=$((index + 1))
-    while [[ "$next" -lt "${#lines[@]}" ]]; do
-      line="${lines[next]}"
-      if [[ "$line" != "$field_indentation"[[:space:]]* ]]; then
-        break
-      fi
-      line="$(strip_indent "${line#"$field_indentation"}")"
-      value="${value:+$value }$line"
-      next=$((next + 1))
-    done
+    if [[ "$next" -lt "${#lines[@]}" && "${lines[next]}" == "$indent"[[:space:]]* &&
+      "${lines[next]}" == *[![:space:]]* ]]; then
+      report "catalog.md: $key is wrapped onto the next line"
+      continue
+    fi
+    if [[ -z "$value" ]]; then
+      report "catalog.md: $key has no value on its label line"
+      continue
+    fi
     size="$(printf '%s' "$value" | wc -c)"
     if [[ "$size" -gt "$max" ]]; then
       report "catalog.md: $key is $size bytes, over the $max-byte limit (${value:0:48}…)"
@@ -275,6 +289,7 @@ else
   check_frontmatter
   check_frontmatter_yaml
   check_links
+  check_brain_references
   check_catalog
   check_plan_citations
   check_read_if_style

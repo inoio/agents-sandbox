@@ -1,6 +1,6 @@
 ---
-description: Contract distinguishing a sandbox's mutable *name* from its stable *identity* - operations that act on a specific sandbox key off the SDK's identity-aware lifecycle methods and fail closed on `ErrSandboxReplaced` (`msb.IsReplaced`); the per-path handling for prune, throwaway task sandboxes, reconfig replace, the reaper, project-VM create, and `ConnectOrStart`; and no persisted identity.
-read_if: Working on the msb seam's sandbox create/removal/attach paths, `EnsureProjectVM`, prune, the reaper, reconfig-replace, or reasoning about name-vs-identity safety; or diagnosing `ErrSandboxReplaced`/`ErrSandboxAlreadyExists`.
+description: 'Contract distinguishing a sandbox''s mutable *name* from its stable *identity* - operations that act on a specific sandbox key off the SDK''s identity-aware lifecycle methods and fail closed on `ErrSandboxReplaced` (`msb.IsReplaced`); the per-path handling for prune, throwaway task sandboxes, reconfig replace, the reaper, project-VM create, and `ConnectOrStart`; and no persisted identity.'
+read_if: 'Working on the msb seam''s sandbox create/removal/attach paths, `EnsureProjectVM`, prune, the reaper, reconfig-replace, or reasoning about name-vs-identity safety; or diagnosing `ErrSandboxReplaced`/`ErrSandboxAlreadyExists`.'
 ---
 
 # Sandbox identity and fail-closed removal

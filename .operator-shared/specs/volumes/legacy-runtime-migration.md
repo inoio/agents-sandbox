@@ -1,6 +1,6 @@
 ---
-description: Contract for carrying legacy `~/.microsandbox` home volumes into the private runtime home — the opt-in copy offer, ambiguous-state handling, host-side copy mechanics, the `migrations.runtime_home` registry, and the post-migration legacy-runtime notice.
-read_if: The legacy home-volume copy prompt or its persisted migration state; a copy that stalls, excludes a volume, or resumes after a crash; `volume remove --force` for an unclear private copy; the post-migration legacy-runtime notice; or `runtimemigration`/`migrations.runtime_home`.
+description: 'Contract for carrying legacy `~/.microsandbox` home volumes into the private runtime home — the opt-in copy offer, ambiguous-state handling, host-side copy mechanics, the `migrations.runtime_home` registry, and the post-migration legacy-runtime notice.'
+read_if: 'The legacy home-volume copy prompt or its persisted migration state; a copy that stalls, excludes a volume, or resumes after a crash; `volume remove --force` for an unclear private copy; the post-migration legacy-runtime notice; or `runtimemigration`/`migrations.runtime_home`.'
 ---
 
 # Legacy runtime migration

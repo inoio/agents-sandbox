@@ -1,6 +1,6 @@
 ---
-description: Contract for recovering a project's home volume when its state.yaml is lost — reuse the live VM's mounted volume instead of minting a duplicate and orphaning the original.
-read_if: Changing home-volume resolution (volume.resolveHomeVolumePlan / Manager.ResolveHomeVolume / commitHomeVolumePlan / PreviewHomeVolume), liveHomeVolume in `internal/sandbox/prepare` (delegating to `vm.ProjectVMHomeVolume`), or diagnosing a duplicate/orphaned home volume after state loss.
+description: 'Contract for recovering a project''s home volume when its state.yaml is lost — reuse the live VM''s mounted volume instead of minting a duplicate and orphaning the original.'
+read_if: 'Changing home-volume resolution (volume.resolveHomeVolumePlan / Manager.ResolveHomeVolume / commitHomeVolumePlan / PreviewHomeVolume), liveHomeVolume in `internal/sandbox/prepare` (delegating to `vm.ProjectVMHomeVolume`), or diagnosing a duplicate/orphaned home volume after state loss.'
 ---
 
 # Home-volume recovery on lost state

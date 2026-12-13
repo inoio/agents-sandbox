@@ -1,6 +1,6 @@
 ---
-description: Primary-source survey of pre-release hardening for a Go CLI shipping CGO/zig-cross-compiled linux/amd64, linux/arm64, and darwin/arm64 binaries via GitHub Releases and a sha256-pinned Homebrew formula. Covers each relevant `go build` flag, reproducibility (build id, SOURCE_DATE_EPOCH, cgo), SBOM/provenance/signing/govulncheck, Actions hardening, and the glibc-vs-musl constraint the embedded microsandbox FFI imposes.
-read_if: Reviewing or changing the release build flags, checksums/Homebrew/attestation/SBOM steps, reproducible-build claims, CGO/glibc/musl compatibility, or the warranty that a published agents-sandbox binary can be rebuilt or verified.
+description: 'Primary-source survey of pre-release hardening for a Go CLI shipping CGO/zig-cross-compiled linux/amd64, linux/arm64, and darwin/arm64 binaries via GitHub Releases and a sha256-pinned Homebrew formula. Covers each relevant `go build` flag, reproducibility (build id, SOURCE_DATE_EPOCH, cgo), SBOM/provenance/signing/govulncheck, Actions hardening, and the glibc-vs-musl constraint the embedded microsandbox FFI imposes.'
+read_if: 'Reviewing or changing the release build flags, checksums/Homebrew/attestation/SBOM steps, reproducible-build claims, CGO/glibc/musl compatibility, or the warranty that a published agents-sandbox binary can be rebuilt or verified.'
 ---
 
 # Release binary hardening for `agents-sandbox`

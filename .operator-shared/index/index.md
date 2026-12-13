@@ -1,6 +1,6 @@
 ---
-description: Main codebase map for agents-sandbox, a Go CLI that launches coding agents (opencode, opencode2, pi, Claude Code, …) inside a microsandbox VM.
-read_if: Navigating the codebase.
+description: 'Main codebase map for agents-sandbox, a Go CLI that launches coding agents (opencode, opencode2, pi, Claude Code, …) inside a microsandbox VM.'
+read_if: 'Navigating the codebase.'
 ---
 
 # Shared Project Index

@@ -1,6 +1,6 @@
 ---
-description: Contract for the BuildKit runner-image build path and its engine-selected classic fallback - the builder is chosen once per build from the daemon's `Builder-Version` ping (dockerd family -> BuildKit, podman -> classic), the BuildKit client reaches the daemon's embedded builder over the `/grpc`+`/session` hijack, and a config-driven cache import/export surface (`type=registry` against GHCR) makes the CI integration build cacheable.
-read_if: Changing how the runner image is built, the builder selection, `buildImage`/`buildDockerImage`, the docker seam's `DialHijack`, `image-cache-from`/`image-cache-to`, or the BuildKit client wiring; diagnosing a runner-image build that used the wrong builder, a base-image pull/auth failure on the BuildKit path, or a fallback that did not happen.
+description: 'Contract for the BuildKit runner-image build path and its engine-selected classic fallback - the builder is chosen once per build from the daemon''s `Builder-Version` ping (dockerd family -> BuildKit, podman -> classic), the BuildKit client reaches the daemon''s embedded builder over the `/grpc`+`/session` hijack, and a config-driven cache import/export surface (`type=registry` against GHCR) makes the CI integration build cacheable.'
+read_if: 'Changing how the runner image is built, the builder selection, `buildImage`/`buildDockerImage`, the docker seam''s `DialHijack`, `image-cache-from`/`image-cache-to`, or the BuildKit client wiring; diagnosing a runner-image build that used the wrong builder, a base-image pull/auth failure on the BuildKit path, or a fallback that did not happen.'
 ---
 
 # BuildKit runner-image build

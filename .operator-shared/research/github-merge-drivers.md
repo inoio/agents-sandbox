@@ -1,6 +1,6 @@
 ---
-description: Sourced verdict that GitHub ignores `.gitattributes` merge drivers server-side, so `CHANGELOG.md merge=union` does not resolve a conflict on either an ordinary PR merge or a merge-queue build.
-read_if: Considering `merge=union`, a custom merge driver, or any `.gitattributes` merge attribute to auto-resolve conflicts on GitHub; or explaining why a server-side conflict persists when the CLI git merges cleanly.
+description: 'Sourced verdict that GitHub ignores `.gitattributes` merge drivers server-side, so `CHANGELOG.md merge=union` does not resolve a conflict on either an ordinary PR merge or a merge-queue build.'
+read_if: 'Considering `merge=union`, a custom merge driver, or any `.gitattributes` merge attribute to auto-resolve conflicts on GitHub; or explaining why a server-side conflict persists when the CLI git merges cleanly.'
 ---
 
 # Does GitHub honor `CHANGELOG.md merge=union`?

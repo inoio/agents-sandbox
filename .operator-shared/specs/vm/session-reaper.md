@@ -1,6 +1,6 @@
 ---
-description: Contract for what a session in retry does to the detach reaper's VM hold, and where the retry cap applies.
-read_if: Changing waitQuiescent/quiescenceOf/sessionPoll, options.ReapPolicy, or auto-stop-max-session-retries; or diagnosing a VM that idles out while a session is still retrying, or one held past the retry cap.
+description: 'Contract for what a session in retry does to the detach reaper''s VM hold, and where the retry cap applies.'
+read_if: 'Changing waitQuiescent/quiescenceOf/sessionPoll, options.ReapPolicy, or auto-stop-max-session-retries; or diagnosing a VM that idles out while a session is still retrying, or one held past the retry cap.'
 ---
 
 # Session reaper quiescence

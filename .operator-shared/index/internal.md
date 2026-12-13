@@ -1,6 +1,6 @@
 ---
-description: The internal/ packages outside internal/sandbox - agent profiles, config resolution and trust, git identity, and the leaf utilities.
-read_if: Working in an internal/ package that is not under internal/sandbox.
+description: 'The internal/ packages outside internal/sandbox - agent profiles, config resolution and trust, git identity, and the leaf utilities.'
+read_if: 'Working in an internal/ package that is not under internal/sandbox.'
 ---
 
 # Internal

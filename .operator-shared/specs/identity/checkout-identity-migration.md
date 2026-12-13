@@ -1,6 +1,6 @@
 ---
-description: Contract for the automatic, noticed migration that adopts a legacy origin-keyed project identity — the trigger, destroy-before-move pipeline, home-volume claim, notice, retirement criterion, and backward compatibility.
-read_if: A first post-upgrade run that migrates a checkout identity; the legacy VM/state adoption, its notice or `--dry-run` "would" form; `recovered_home_volume` and the shared-legacy volume claim; the retirement criterion and guard-only endpoint; or a migration that refuses to finish or loses a home volume.
+description: 'Contract for the automatic, noticed migration that adopts a legacy origin-keyed project identity — the trigger, destroy-before-move pipeline, home-volume claim, notice, retirement criterion, and backward compatibility.'
+read_if: 'A first post-upgrade run that migrates a checkout identity; the legacy VM/state adoption, its notice or `--dry-run` "would" form; `recovered_home_volume` and the shared-legacy volume claim; the retirement criterion and guard-only endpoint; or a migration that refuses to finish or loses a home volume.'
 ---
 
 # Checkout identity migration

@@ -1,6 +1,6 @@
 ---
-description: Verification of Greptile's open-source program terms (reported 300→100 credits/month) and a survey of AI code-review alternatives that give free or subsidized support to open source projects.
-read_if: Evaluating Greptile's open-source program, its credit change, or AI code-review alternatives for this repo's PR review; comparing CodeRabbit vs Greptile; or replacing/adding a reviewer bot.
+description: 'Verification of Greptile''s open-source program terms (reported 300→100 credits/month) and a survey of AI code-review alternatives that give free or subsidized support to open source projects.'
+read_if: 'Evaluating Greptile''s open-source program, its credit change, or AI code-review alternatives for this repo''s PR review; comparing CodeRabbit vs Greptile; or replacing/adding a reviewer bot.'
 ---
 
 # Greptile's open-source program and alternatives

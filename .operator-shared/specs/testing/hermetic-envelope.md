@@ -1,6 +1,6 @@
 ---
-description: Contract for the hermetic test envelope — `make test-scrubbed`/`test-hermetic`, the scrubbed module copy, the loopback-only network namespace, and the uid-0 strict tier.
-read_if: Running or changing the hermetic envelope (`make test-scrubbed`/`test-hermetic`, `scripts/hermetic-envelope.sh`); a failure only the scrubbed or uid-0 run sees; the `hermetic` CI job's preconditions; or a permission-denial fixture that `chmod`s and skips under root.
+description: 'Contract for the hermetic test envelope — `make test-scrubbed`/`test-hermetic`, the scrubbed module copy, the loopback-only network namespace, and the uid-0 strict tier.'
+read_if: 'Running or changing the hermetic envelope (`make test-scrubbed`/`test-hermetic`, `scripts/hermetic-envelope.sh`); a failure only the scrubbed or uid-0 run sees; the `hermetic` CI job''s preconditions; or a permission-denial fixture that `chmod`s and skips under root.'
 ---
 
 # Hermetic envelope

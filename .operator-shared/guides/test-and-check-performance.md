@@ -1,6 +1,6 @@
 ---
-description: Where `go test ./...`/`make test` wall time goes (the fixed test-binary link cost and the script suites that set the test phase), how the Go build cache keys a package variant and which build-tag set each target compiles, and the rules that keep `make check` fast plus how to diagnose a slow run.
-read_if: Trying to speed up `make test`/`make check`, investigating a slow or hanging test or check run, changing the Makefile's check/verify target flags (`GOFLAGS_TRIMPATH`, `NO_EMBEDDED_FFI_TAG`, the `compile-all`/`lint`/`deadcode` tags), adding a polling/wait seam or a `TestMain`, adding a real-SDK test, deciding whether a test may consume a production timeout budget, adding a tag set, or giving a tag combination its own `GOCACHE`.
+description: 'Where `go test ./...`/`make test` wall time goes (the fixed test-binary link cost and the script suites that set the test phase), how the Go build cache keys a package variant and which build-tag set each target compiles, and the rules that keep `make check` fast plus how to diagnose a slow run.'
+read_if: 'Trying to speed up `make test`/`make check`, investigating a slow or hanging test or check run, changing the Makefile''s check/verify target flags (`GOFLAGS_TRIMPATH`, `NO_EMBEDDED_FFI_TAG`, the `compile-all`/`lint`/`deadcode` tags), adding a polling/wait seam or a `TestMain`, adding a real-SDK test, deciding whether a test may consume a production timeout budget, adding a tag set, or giving a tag combination its own `GOCACHE`.'
 ---
 
 # Test and check performance

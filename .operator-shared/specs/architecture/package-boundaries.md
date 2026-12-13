@@ -1,6 +1,6 @@
 ---
-description: Contract for the launcher's package boundaries - `internal/cliout` stays domain-free (generic rendering only) with the sandbox-shaped renderers and report DTOs in `internal/view`, the run orchestration lives in `internal/sandbox/prepare` with the layering `cmd` → `session` → `prepare` → `vm` and no shared mutable stage `State`, and the detached-service recipe is a leaf in `internal/sandbox/detached`.
-read_if: Moving a Printer, report-JSON DTO, or renderer between `internal/cliout` and `internal/view`, or run-preparation code between `internal/sandbox/prepare` and `internal/sandbox/vm`; moving the detached-job recipe or its adapters, or the guest account constants; deciding where new list/inspect/report rendering or run/shell stages belong; or proposing a shared context/`State` object for the stages.
+description: 'Contract for the launcher''s package boundaries - `internal/cliout` stays domain-free (generic rendering only) with the sandbox-shaped renderers and report DTOs in `internal/view`, the run orchestration lives in `internal/sandbox/prepare` with the layering `cmd` → `session` → `prepare` → `vm` and no shared mutable stage `State`, and the detached-service recipe is a leaf in `internal/sandbox/detached`.'
+read_if: 'Moving a Printer, report-JSON DTO, or renderer between `internal/cliout` and `internal/view`, or run-preparation code between `internal/sandbox/prepare` and `internal/sandbox/vm`; moving the detached-job recipe or its adapters, or the guest account constants; deciding where new list/inspect/report rendering or run/shell stages belong; or proposing a shared context/`State` object for the stages.'
 ---
 
 # Package boundaries

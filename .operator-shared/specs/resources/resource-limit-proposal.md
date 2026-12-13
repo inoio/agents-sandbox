@@ -1,6 +1,6 @@
 ---
-description: Contract for detecting a project VM resource-limit hit (memory OOM and full disks) and prompting the user to raise the persisted setting, with the host terminal recovered automatically — the evidence classes (guest OOM kernel-log line, metrics headroom, in-guest probe), the threshold and re-arm, the anti-nag marker, the persistence-layer selection and env-shadow rule, and which limits apply live vs recreate.
-read_if: Working on the OOM/limit-hit detector, the disk probe or disk raise, the "raise the limit" proposal, terminal corruption after an in-VM kill, the `msb.Sandbox.Metrics`/`Logs` seam, the persistence of `memory`/`disk-size`/`workspace-quota`/`tmp-size`, the live root-disk grow, or the memory-above-boot-max recreate rule, the MetricsStream pressure-watcher fallback, or metricsStreamStopTimeout.
+description: 'Contract for detecting a project VM resource-limit hit (memory OOM and full disks) and prompting the user to raise the persisted setting, with the host terminal recovered automatically — the evidence classes (guest OOM kernel-log line, metrics headroom, in-guest probe), the threshold and re-arm, the anti-nag marker, the persistence-layer selection and env-shadow rule, and which limits apply live vs recreate.'
+read_if: 'Working on the OOM/limit-hit detector, the disk probe or disk raise, the "raise the limit" proposal, terminal corruption after an in-VM kill, the `msb.Sandbox.Metrics`/`Logs` seam, the persistence of `memory`/`disk-size`/`workspace-quota`/`tmp-size`, the live root-disk grow, or the memory-above-boot-max recreate rule, the MetricsStream pressure-watcher fallback, or metricsStreamStopTimeout.'
 ---
 
 # Resource-limit detection and raise proposal

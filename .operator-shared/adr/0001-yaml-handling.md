@@ -1,6 +1,6 @@
 ---
-description: Decision record for the config write path (`oneyaml.dev/go` over `goccy/go-yaml`), the YAML serialize library (`go.yaml.in/yaml/v4` for every path we own), and the 16 MiB cap on untrusted config/secret/snippet reads.
-read_if: Changing `viperconfig.WriteSetting`, the YAML edit path, or untrusted config/secret read bounds; touching `go.mod`'s YAML dependency or the `yaml/v3`↔`v4` choice; or evaluating oneyaml vs goccy.
+description: 'Decision record for the config write path (`oneyaml.dev/go` over `goccy/go-yaml`), the YAML serialize library (`go.yaml.in/yaml/v4` for every path we own), and the 16 MiB cap on untrusted config/secret/snippet reads.'
+read_if: 'Changing `viperconfig.WriteSetting`, the YAML edit path, or untrusted config/secret read bounds; touching `go.mod`''s YAML dependency or the `yaml/v3`↔`v4` choice; or evaluating oneyaml vs goccy.'
 ---
 
 # YAML handling

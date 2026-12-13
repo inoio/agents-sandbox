@@ -1,6 +1,6 @@
 ---
-description: Repo tooling - maintenance scripts, CI gates, the Go test harnesses, the docs site, Homebrew, the dev-VM image, and the repo skills.
-read_if: Working on scripts/, ci/, test/, docs/, Formula/, .github/, .agents-sandbox/, or .agents/skills/.
+description: 'Repo tooling - maintenance scripts, CI gates, the Go test harnesses, the docs site, Homebrew, the dev-VM image, and the repo skills.'
+read_if: 'Working on scripts/, ci/, test/, docs/, Formula/, .github/, .agents-sandbox/, or .agents/skills/.'
 ---
 
 # Tooling and supporting trees

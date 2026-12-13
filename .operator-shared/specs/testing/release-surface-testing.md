@@ -1,6 +1,6 @@
 ---
-description: The release surface sweep - an agent-executable, mostly-isolated runbook that exercises the user-facing journeys the automated tiers (cli_*_test.go, unit, integration, test-msb) do not, ordered by release-risk, plus the maintainer-run real-state section.
-read_if: Verifying a release before tagging; running the surface sweep; adding or changing a surface journey; building the sweep's isolation helper.
+description: 'The release surface sweep - an agent-executable, mostly-isolated runbook that exercises the user-facing journeys the automated tiers (cli_*_test.go, unit, integration, test-msb) do not, ordered by release-risk, plus the maintainer-run real-state section.'
+read_if: 'Verifying a release before tagging; running the surface sweep; adding or changing a surface journey; building the sweep''s isolation helper.'
 ---
 
 # Release surface testing

@@ -1,6 +1,6 @@
 ---
-description: Contract for who owns the learn-mode after-run - the invocation that started the session, the `learn-owner.lock` flock that proves a record has no live owner, `config learn` review ownership, and the next-run offer to continue a session a crashed launcher left behind.
-read_if: Working on learn-mode after-run ownership, the `learn-owner.lock` flock (`CaptureBaseline`, `ClaimSession`, `ErrSessionOwned`), `config learn` claiming a recorded session, or the next-run offer to continue or discard an unfinished session (`learn.OfferUnfinished`, `DiscardSession`, `ReviewCommand`/`RelearnCommand`).
+description: 'Contract for who owns the learn-mode after-run - the invocation that started the session, the `learn-owner.lock` flock that proves a record has no live owner, `config learn` review ownership, and the next-run offer to continue a session a crashed launcher left behind.'
+read_if: 'Working on learn-mode after-run ownership, the `learn-owner.lock` flock (`CaptureBaseline`, `ClaimSession`, `ErrSessionOwned`), `config learn` claiming a recorded session, or the next-run offer to continue or discard an unfinished session (`learn.OfferUnfinished`, `DiscardSession`, `ReviewCommand`/`RelearnCommand`).'
 ---
 
 # After-run ownership

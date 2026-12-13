@@ -1,6 +1,6 @@
 ---
-description: The internal/sandbox package tree - microsandbox VM, docker, image, session, state, volume, and related subsystems.
-read_if: Working in internal/sandbox (VM lifecycle, image building, docker/msb clients, volumes, pruning, state locking, sessions).
+description: 'The internal/sandbox package tree - microsandbox VM, docker, image, session, state, volume, and related subsystems.'
+read_if: 'Working in internal/sandbox (VM lifecycle, image building, docker/msb clients, volumes, pruning, state locking, sessions).'
 ---
 
 # Sandbox

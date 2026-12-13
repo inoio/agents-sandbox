@@ -1,6 +1,6 @@
 ---
-description: Contract for the first-run onboarding flow — the three first-run choices (`internal/firstrun`), their decision record in `RootState`, the static-vs-login credential kinds, `config harden`, and the doctor-remediation + Get started docs flow; the declaration-model `config migrate` and the tiered `config wizard` are retired in favour of learn mode.
-read_if: Working on the first-run `internal/firstrun` menu (`Offer`/`Prompt`/`BuildFacts`/`SeedFromHost`) or its `RootState` decision record, `provision-host-config`, `config harden`, first-run guidance, credential/auth handling, the doctor output and its troubleshooting anchors, or the Get started docs (`installation.md`, `tutorial.md`, README quick start).
+description: 'Contract for the first-run onboarding flow — the three first-run choices (`internal/firstrun`), their decision record in `RootState`, the static-vs-login credential kinds, `config harden`, and the doctor-remediation + Get started docs flow; the declaration-model `config migrate` and the tiered `config wizard` are retired in favour of learn mode.'
+read_if: 'Working on the first-run `internal/firstrun` menu (`Offer`/`Prompt`/`BuildFacts`/`SeedFromHost`) or its `RootState` decision record, `provision-host-config`, `config harden`, first-run guidance, credential/auth handling, the doctor output and its troubleshooting anchors, or the Get started docs (`installation.md`, `tutorial.md`, README quick start).'
 ---
 
 # Onboarding

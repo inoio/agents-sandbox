@@ -1,6 +1,6 @@
 ---
-description: Contract for the /workspace bind mount's host-permission policy — guest rwx bits mirror to the real host inode (host-permissions=mirror) so host git trees stay consistent, while ownership/setuid are never propagated and configured mounts keep the private default.
-read_if: Changing the /workspace bind mount options in buildMounts, diagnosing host-vs-VM permission (exec-bit) divergence or dirty host git trees, or reasoning about whether a VM recreate is needed to apply a mount-permission change.
+description: 'Contract for the /workspace bind mount''s host-permission policy — guest rwx bits mirror to the real host inode (host-permissions=mirror) so host git trees stay consistent, while ownership/setuid are never propagated and configured mounts keep the private default.'
+read_if: 'Changing the /workspace bind mount options in buildMounts, diagnosing host-vs-VM permission (exec-bit) divergence or dirty host git trees, or reasoning about whether a VM recreate is needed to apply a mount-permission change.'
 ---
 
 # Workspace bind-mount permissions

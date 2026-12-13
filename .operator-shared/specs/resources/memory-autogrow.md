@@ -1,6 +1,6 @@
 ---
-description: Contract for the opt-in mid-session memory supervisor that grows a project VM's live memory target before the guest hits its limit — the growth threshold, the 5% proportional step, the auto-grow ceiling versus the boot maximum, the host-available guard, the enable and make-permanent offers, and the interaction with the post-attach OOM proposal.
-read_if: Working on mid-session memory auto-grow (the sample callback into the pressure watcher, the `SandboxResizer` role, the `autogrow` policy unit, the shared live-resize applier), the `memory-autogrow.enabled`/`memory-autogrow.max` config keys, the derived auto-grow ceiling, or the post-attach "enable auto-grow" and "make permanent" offers; or diagnosing a VM whose memory grew without the config changing, a growth that stopped at the ceiling, or a next-run memory decrease.
+description: 'Contract for the opt-in mid-session memory supervisor that grows a project VM''s live memory target before the guest hits its limit — the growth threshold, the 5% proportional step, the auto-grow ceiling versus the boot maximum, the host-available guard, the enable and make-permanent offers, and the interaction with the post-attach OOM proposal.'
+read_if: 'Working on mid-session memory auto-grow (the sample callback into the pressure watcher, the `SandboxResizer` role, the `autogrow` policy unit, the shared live-resize applier), the `memory-autogrow.enabled`/`memory-autogrow.max` config keys, the derived auto-grow ceiling, or the post-attach "enable auto-grow" and "make permanent" offers; or diagnosing a VM whose memory grew without the config changing, a growth that stopped at the ceiling, or a next-run memory decrease.'
 ---
 
 # Mid-session memory auto-grow

@@ -1,6 +1,6 @@
 ---
-description: Contract for `config harden`, the session-free analyser and applier over the effective configuration - its settled finding set C1–C7, the owner-scope write rule, the file-mode write, the generic-scope skip, the activation guard, and the deferred session-evidenced network reduction.
-read_if: Working on `config harden`, its finding set C1–C7 (a project-scope static secret move, an over-broad secret scope, an over-broad egress profile, a wildcard egress entry, an `env.secret.yaml` file mode, host-config provisioning, an inline managed-agent-config secret), the key-owner write rule (`viperconfig.LayerSettingOwner`), the generic-scope C5 skip, or the activation guard for a custom secret placeholder; or wondering why harden does not derive an allow set from session evidence.
+description: 'Contract for `config harden`, the session-free analyser and applier over the effective configuration - its settled finding set C1–C7, the owner-scope write rule, the file-mode write, the generic-scope skip, the activation guard, and the deferred session-evidenced network reduction.'
+read_if: 'Working on `config harden`, its finding set C1–C7 (a project-scope static secret move, an over-broad secret scope, an over-broad egress profile, a wildcard egress entry, an `env.secret.yaml` file mode, host-config provisioning, an inline managed-agent-config secret), the key-owner write rule (`viperconfig.LayerSettingOwner`), the generic-scope C5 skip, or the activation guard for a custom secret placeholder; or wondering why harden does not derive an allow set from session evidence.'
 ---
 
 # `config harden`

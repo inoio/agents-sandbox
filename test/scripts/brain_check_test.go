@@ -28,7 +28,7 @@ func TestBrainCheck(t *testing.T) {
 		t.Parallel()
 		root := newBrainCheckBrain(t, "no-frontmatter")
 		writeDoc(t, filepath.Join(root, ".operator-shared", "specs", "demo", "contract.md"), `---
-description: Demo contract.
+description: 'Demo contract.'
 ---
 
 # Demo
@@ -51,19 +51,20 @@ description: Demo contract.
 		assertContains(t, "output", brainCheckOutput(result), "index/index.md: missing description")
 	})
 
-	t.Run("multiline description under the key is accepted", func(t *testing.T) {
+	t.Run("multiline description is rejected", func(t *testing.T) {
 		t.Parallel()
-		root := newBrainCheckBrain(t, "frontmatter-folded")
+		root := newBrainCheckBrain(t, "frontmatter-wrapped")
 		writeDoc(
 			t,
 			filepath.Join(root, ".operator-shared", "specs", "demo", "contract.md"),
-			"---\ndescription: Demo contract that wraps\n  onto a second line.\nread_if: Working on the demo.\n---\n\n# Demo\n",
+			"---\ndescription: 'Demo contract that wraps'\n  onto a second line.\nread_if: 'Working on the demo.'\n---\n\n# Demo\n",
 		)
 
 		result := runBrainCheck(t, root)
 
-		assertStatus(t, result, 0)
-		assertContains(t, "output", brainCheckOutput(result), "brain-check: ok")
+		assertStatus(t, result, 1)
+		assertContains(t, "output", brainCheckOutput(result),
+			"specs/demo/contract.md: description: the value must be on the key line")
 	})
 
 	t.Run("unquoted colon in frontmatter fails", func(t *testing.T) {
@@ -72,7 +73,7 @@ description: Demo contract.
 		writeDoc(
 			t,
 			filepath.Join(root, ".operator-shared", "specs", "demo", "contract.md"),
-			"---\ndescription: Contract for a private home: no user-facing cli.\nread_if: Working on the demo.\n---\n\n# Demo\n",
+			"---\ndescription: Contract for a private home: no user-facing cli.\nread_if: 'Working on the demo.'\n---\n\n# Demo\n",
 		)
 
 		result := runBrainCheck(t, root)
@@ -82,7 +83,7 @@ description: Demo contract.
 			t,
 			"output",
 			brainCheckOutput(result),
-			"specs/demo/contract.md: description: unquoted colon in the plain scalar",
+			"specs/demo/contract.md: description: the value must be a single-quoted string on the key line",
 		)
 	})
 
@@ -92,7 +93,7 @@ description: Demo contract.
 		writeDoc(
 			t,
 			filepath.Join(root, ".operator-shared", "specs", "demo", "contract.md"),
-			"---\ndescription: Splitting project identity (issue #144).\nread_if: Working on the demo.\n---\n\n# Demo\n",
+			"---\ndescription: Splitting project identity (issue #144).\nread_if: 'Working on the demo.'\n---\n\n# Demo\n",
 		)
 
 		result := runBrainCheck(t, root)
@@ -102,15 +103,41 @@ description: Demo contract.
 			t,
 			"output",
 			brainCheckOutput(result),
-			"specs/demo/contract.md: description: unquoted hash in the plain scalar",
+			"specs/demo/contract.md: description: the value must be a single-quoted string on the key line",
 		)
+	})
+
+	t.Run("block scalar frontmatter fails", func(t *testing.T) {
+		t.Parallel()
+		root := newBrainCheckBrain(t, "frontmatter-block-scalar")
+		writeDoc(t, filepath.Join(root, ".operator-shared", "specs", "demo", "contract.md"),
+			"---\ndescription: >\n  Demo: contract #144.\nread_if: 'Working on the demo.'\n---\n\n# Demo\n")
+
+		result := runBrainCheck(t, root)
+
+		assertStatus(t, result, 1)
+		assertContains(t, "output", brainCheckOutput(result),
+			"specs/demo/contract.md: description: the value must be a single-quoted string on the key line")
+	})
+
+	t.Run("comment-only description fails", func(t *testing.T) {
+		t.Parallel()
+		root := newBrainCheckBrain(t, "frontmatter-comment-only")
+		writeDoc(t, filepath.Join(root, ".operator-shared", "specs", "demo", "contract.md"),
+			"---\ndescription: # TODO\nread_if: 'Working on the demo.'\n---\n\n# Demo\n")
+
+		result := runBrainCheck(t, root)
+
+		assertStatus(t, result, 1)
+		assertContains(t, "output", brainCheckOutput(result),
+			"specs/demo/contract.md: description: the value must be a single-quoted string on the key line")
 	})
 
 	t.Run("frontmatter quoted after extra separator whitespace passes", func(t *testing.T) {
 		t.Parallel()
 		root := newBrainCheckBrain(t, "frontmatter-two-space-quoted")
 		writeDoc(t, filepath.Join(root, ".operator-shared", "specs", "demo", "contract.md"),
-			"---\ndescription:  'Demo: text #144'\nread_if: Working on the demo.\n---\n\n# Demo\n")
+			"---\ndescription:  'Demo: text #144'\nread_if: 'Working on the demo.'\n---\n\n# Demo\n")
 
 		result := runBrainCheck(t, root)
 
@@ -118,130 +145,50 @@ description: Demo contract.
 		assertContains(t, "output", brainCheckOutput(result), "brain-check: ok")
 	})
 
-	t.Run("plain-scalar continuation with a colon fails", func(t *testing.T) {
+	t.Run("frontmatter value starting on the next line fails", func(t *testing.T) {
 		t.Parallel()
-		root := newBrainCheckBrain(t, "frontmatter-continuation-colon")
+		root := newBrainCheckBrain(t, "frontmatter-value-next-line")
 		writeDoc(t, filepath.Join(root, ".operator-shared", "specs", "demo", "contract.md"),
-			"---\ndescription: Demo contract\n  continued: hidden\nread_if: Working on the demo.\n---\n\n# Demo\n")
+			"---\ndescription:\n  'Demo guide.'\nread_if: 'Working on the demo.'\n---\n\n# Demo\n")
 
 		result := runBrainCheck(t, root)
 
 		assertStatus(t, result, 1)
 		assertContains(t, "output", brainCheckOutput(result),
-			"specs/demo/contract.md: description: unquoted colon in a plain-scalar continuation")
-	})
-
-	t.Run("comment line under a plain scalar passes", func(t *testing.T) {
-		t.Parallel()
-		root := newBrainCheckBrain(t, "frontmatter-continuation-comment")
-		writeDoc(
-			t,
-			filepath.Join(root, ".operator-shared", "specs", "demo", "contract.md"),
-			"---\ndescription: Demo contract\n  # Editorial note: keep this short\nread_if: Working on the demo.\n---\n\n# Demo\n",
-		)
-
-		result := runBrainCheck(t, root)
-
-		assertStatus(t, result, 0)
-		assertContains(t, "output", brainCheckOutput(result), "brain-check: ok")
-	})
-
-	t.Run("folded plain-scalar continuation passes", func(t *testing.T) {
-		t.Parallel()
-		root := newBrainCheckBrain(t, "frontmatter-continuation-plain")
-		writeDoc(
-			t,
-			filepath.Join(root, ".operator-shared", "specs", "demo", "contract.md"),
-			"---\ndescription: Demo contract\n  continued plainly here.\nread_if: Working on the demo.\n---\n\n# Demo\n",
-		)
-
-		result := runBrainCheck(t, root)
-
-		assertStatus(t, result, 0)
-		assertContains(t, "output", brainCheckOutput(result), "brain-check: ok")
-	})
-
-	t.Run("block scalar frontmatter with colon and hash passes", func(t *testing.T) {
-		t.Parallel()
-		root := newBrainCheckBrain(t, "frontmatter-block-scalar")
-		writeDoc(t, filepath.Join(root, ".operator-shared", "specs", "demo", "contract.md"),
-			"---\ndescription: >\n  Demo: contract #144.\nread_if: Working on the demo.\n---\n\n# Demo\n")
-
-		result := runBrainCheck(t, root)
-
-		assertStatus(t, result, 0)
-		assertContains(t, "output", brainCheckOutput(result), "brain-check: ok")
-	})
-
-	for _, key := range []string{"description", "read_if"} {
-		t.Run("comment-only "+key+" fails", func(t *testing.T) {
-			t.Parallel()
-			root := newBrainCheckBrain(t, "frontmatter-comment-only-"+key)
-			writeDoc(t, filepath.Join(root, ".operator-shared", "specs", "demo", "contract.md"),
-				brainCheckCommentOnlyFrontmatter(key))
-
-			result := runBrainCheck(t, root)
-
-			assertStatus(t, result, 1)
-			assertContains(t, "output", brainCheckOutput(result),
-				"specs/demo/contract.md: "+key+": a value that stays empty reads as null")
-		})
-	}
-
-	t.Run("frontmatter value starting on the next line passes", func(t *testing.T) {
-		t.Parallel()
-		root := newBrainCheckBrain(t, "frontmatter-value-next-line")
-		writeDoc(t, filepath.Join(root, ".operator-shared", "specs", "demo", "contract.md"),
-			"---\ndescription:\n  Demo guide.\nread_if: Working on the demo.\n---\n\n# Demo\n")
-
-		result := runBrainCheck(t, root)
-
-		assertStatus(t, result, 0)
-		assertContains(t, "output", brainCheckOutput(result), "brain-check: ok")
+			"specs/demo/contract.md: description: the value must follow the key on the same line")
 	})
 
 	t.Run("tab before a hash in frontmatter fails", func(t *testing.T) {
 		t.Parallel()
 		root := newBrainCheckBrain(t, "frontmatter-tab-hash")
 		writeDoc(t, filepath.Join(root, ".operator-shared", "specs", "demo", "contract.md"),
-			"---\ndescription: Demo\t#144.\nread_if: Working on the demo.\n---\n\n# Demo\n")
+			"---\ndescription: Demo\t#144.\nread_if: 'Working on the demo.'\n---\n\n# Demo\n")
 
 		result := runBrainCheck(t, root)
 
 		assertStatus(t, result, 1)
-		assertContains(t, "output", brainCheckOutput(result), "description: unquoted hash in the plain scalar")
+		assertContains(t, "output", brainCheckOutput(result),
+			"description: the value must be a single-quoted string on the key line")
 	})
 
 	t.Run("colon then tab in frontmatter fails", func(t *testing.T) {
 		t.Parallel()
 		root := newBrainCheckBrain(t, "frontmatter-colon-tab")
 		writeDoc(t, filepath.Join(root, ".operator-shared", "specs", "demo", "contract.md"),
-			"---\ndescription: Demo:\tcontract.\nread_if: Working on the demo.\n---\n\n# Demo\n")
-
-		result := runBrainCheck(t, root)
-
-		assertStatus(t, result, 1)
-		assertContains(t, "output", brainCheckOutput(result), "description: unquoted colon in the plain scalar")
-	})
-
-	t.Run("label followed only by a comment reads as null and fails", func(t *testing.T) {
-		t.Parallel()
-		root := newBrainCheckBrain(t, "frontmatter-pending-comment")
-		writeDoc(t, filepath.Join(root, ".operator-shared", "specs", "demo", "contract.md"),
-			"---\ndescription:\n  # only a note\nread_if: Working on the demo.\n---\n\n# Demo\n")
+			"---\ndescription: Demo:\tcontract.\nread_if: 'Working on the demo.'\n---\n\n# Demo\n")
 
 		result := runBrainCheck(t, root)
 
 		assertStatus(t, result, 1)
 		assertContains(t, "output", brainCheckOutput(result),
-			"specs/demo/contract.md: description: a value that stays empty reads as null")
+			"description: the value must be a single-quoted string on the key line")
 	})
 
 	t.Run("quoted hash-only frontmatter passes", func(t *testing.T) {
 		t.Parallel()
 		root := newBrainCheckBrain(t, "frontmatter-quoted-hash")
 		writeDoc(t, filepath.Join(root, ".operator-shared", "specs", "demo", "contract.md"),
-			"---\ndescription: '# TODO'\nread_if: Working on the demo.\n---\n\n# Demo\n")
+			"---\ndescription: '# TODO'\nread_if: 'Working on the demo.'\n---\n\n# Demo\n")
 
 		result := runBrainCheck(t, root)
 
@@ -255,13 +202,64 @@ description: Demo contract.
 		writeDoc(
 			t,
 			filepath.Join(root, ".operator-shared", "specs", "demo", "contract.md"),
-			"---\ndescription: 'Contract for a private home: splitting identity (issue #144).'\nread_if: Working on the demo.\n---\n\n# Demo\n",
+			"---\ndescription: 'Contract for a private home: splitting identity (issue #144).'\nread_if: 'Working on the demo.'\n---\n\n# Demo\n",
 		)
 
 		result := runBrainCheck(t, root)
 
 		assertStatus(t, result, 0)
 		assertContains(t, "output", brainCheckOutput(result), "brain-check: ok")
+	})
+
+	t.Run("double-quoted frontmatter fails", func(t *testing.T) {
+		t.Parallel()
+		root := newBrainCheckBrain(t, "frontmatter-double-quoted")
+		writeDoc(t, filepath.Join(root, ".operator-shared", "specs", "demo", "contract.md"),
+			"---\ndescription: \"Demo contract.\"\nread_if: 'Working on the demo.'\n---\n\n# Demo\n")
+
+		result := runBrainCheck(t, root)
+
+		assertStatus(t, result, 1)
+		assertContains(t, "output", brainCheckOutput(result),
+			"specs/demo/contract.md: description: the value must be a single-quoted string on the key line")
+	})
+
+	t.Run("anchored frontmatter fails", func(t *testing.T) {
+		t.Parallel()
+		root := newBrainCheckBrain(t, "frontmatter-anchor")
+		writeDoc(t, filepath.Join(root, ".operator-shared", "specs", "demo", "contract.md"),
+			"---\ndescription: &desc 'Demo contract.'\nread_if: 'Working on the demo.'\n---\n\n# Demo\n")
+
+		result := runBrainCheck(t, root)
+
+		assertStatus(t, result, 1)
+		assertContains(t, "output", brainCheckOutput(result),
+			"specs/demo/contract.md: description: the value must be a single-quoted string on the key line")
+	})
+
+	t.Run("escaped quote in frontmatter passes", func(t *testing.T) {
+		t.Parallel()
+		root := newBrainCheckBrain(t, "frontmatter-escaped-quote")
+		writeDoc(t, filepath.Join(root, ".operator-shared", "specs", "demo", "contract.md"),
+			"---\ndescription: 'It''s the demo.'\nread_if: 'Working on the demo.'\n---\n\n# Demo\n")
+
+		result := runBrainCheck(t, root)
+
+		assertStatus(t, result, 0)
+		assertContains(t, "output", brainCheckOutput(result), "brain-check: ok")
+	})
+
+	t.Run("empty quoted frontmatter fails", func(t *testing.T) {
+		t.Parallel()
+		root := newBrainCheckBrain(t, "frontmatter-empty")
+		writeDoc(t, filepath.Join(root, ".operator-shared", "specs", "demo", "contract.md"),
+			"---\ndescription: ''\nread_if: 'Working on the demo.'\n---\n\n# Demo\n")
+
+		result := runBrainCheck(t, root)
+
+		assertStatus(t, result, 1)
+		assertContains(t, "output", brainCheckOutput(result),
+			"specs/demo/contract.md: description: the value is empty")
 	})
 
 	t.Run("broken link fails", func(t *testing.T) {
@@ -277,6 +275,36 @@ description: Demo contract.
 
 		assertStatus(t, result, 1)
 		assertContains(t, "output", brainCheckOutput(result), "broken link")
+	})
+
+	t.Run("broken backticked reference fails", func(t *testing.T) {
+		t.Parallel()
+		root := newBrainCheckBrain(t, "broken-reference")
+		brainCheckAppendFile(
+			t,
+			filepath.Join(root, ".operator-shared", "specs", "demo", "contract.md"),
+			"\n- See `../guides/gone.md` for the detail.\n",
+		)
+
+		result := runBrainCheck(t, root)
+
+		assertStatus(t, result, 1)
+		assertContains(t, "output", brainCheckOutput(result), "missing reference ../guides/gone.md")
+	})
+
+	t.Run("backticked brain references pass", func(t *testing.T) {
+		t.Parallel()
+		root := newBrainCheckBrain(t, "valid-reference")
+		brainCheckAppendFile(
+			t,
+			filepath.Join(root, ".operator-shared", "specs", "demo", "contract.md"),
+			"\n- See `../../guides/demo.md` and `specs/demo/contract.md`.\n",
+		)
+
+		result := runBrainCheck(t, root)
+
+		assertStatus(t, result, 0)
+		assertContains(t, "output", brainCheckOutput(result), "brain-check: ok")
 	})
 
 	t.Run("external and fragment links pass", func(t *testing.T) {
@@ -539,7 +567,7 @@ description: Demo contract.
 		assertContains(t, "output", brainCheckOutput(result), "brain-check: ok")
 	})
 
-	t.Run("wrapped catalog Read If is measured over its continuation lines", func(t *testing.T) {
+	t.Run("wrapped catalog Read If is refused", func(t *testing.T) {
 		t.Parallel()
 		root := newBrainCheckBrain(t, "read-if-wrapped")
 		brainCheckAppendFile(
@@ -552,7 +580,7 @@ description: Demo contract.
 		result := runBrainCheck(t, root)
 
 		assertStatus(t, result, 1)
-		assertContains(t, "output", brainCheckOutput(result), "Read If is 321 bytes")
+		assertContains(t, "output", brainCheckOutput(result), "Read If is wrapped onto the next line")
 	})
 
 	t.Run("unterminated final catalog field is measured", func(t *testing.T) {
@@ -570,7 +598,7 @@ description: Demo contract.
 		assertContains(t, "output", brainCheckOutput(result), "Read If is 321 bytes")
 	})
 
-	t.Run("unterminated final continuation line is measured", func(t *testing.T) {
+	t.Run("unterminated wrapped catalog field is refused", func(t *testing.T) {
 		t.Parallel()
 		root := newBrainCheckBrain(t, "description-unterminated")
 		// The file ends inside the continuation line, with no trailing newline.
@@ -583,7 +611,7 @@ description: Demo contract.
 		result := runBrainCheck(t, root)
 
 		assertStatus(t, result, 1)
-		assertContains(t, "output", brainCheckOutput(result), "Description is 201 bytes")
+		assertContains(t, "output", brainCheckOutput(result), "Description is wrapped onto the next line")
 	})
 
 	t.Run("four-space catalog field is measured under its own limit", func(t *testing.T) {
@@ -602,7 +630,7 @@ description: Demo contract.
 		assertContains(t, "output", brainCheckOutput(result), "Description is 201 bytes")
 	})
 
-	t.Run("catalog field whose value starts on the next line is measured", func(t *testing.T) {
+	t.Run("catalog field whose value starts on the next line is refused", func(t *testing.T) {
 		t.Parallel()
 		root := newBrainCheckBrain(t, "description-value-next-line")
 		brainCheckAppendFile(
@@ -611,29 +639,28 @@ description: Demo contract.
 			"- `guides/demo.md`\n  - Description:\n    "+strings.Repeat(
 				"x",
 				201,
-			)+"\n  - Read If:\n    Following the demo.\n",
+			)+"\n  - Read If: Following the demo.\n",
 		)
 
 		result := runBrainCheck(t, root)
 
 		assertStatus(t, result, 1)
-		assertContains(t, "output", brainCheckOutput(result), "Description is 201 bytes")
+		assertContains(t, "output", brainCheckOutput(result), "Description is wrapped onto the next line")
 	})
 
-	t.Run("wrapped catalog Description under the limit passes", func(t *testing.T) {
+	t.Run("empty catalog field fails", func(t *testing.T) {
 		t.Parallel()
-		root := newBrainCheckBrain(t, "description-wrapped")
+		root := newBrainCheckBrain(t, "description-empty")
 		brainCheckAppendFile(
 			t,
 			filepath.Join(root, ".operator-shared", "catalog.md"),
-			"- `guides/demo.md`\n  - Description: "+strings.Repeat("x", 100)+"\n    "+strings.Repeat("x", 99)+
-				"\n  - Read If: Following the demo.\n",
+			"- `guides/demo.md`\n  - Description:\n  - Read If: Following the demo.\n",
 		)
 
 		result := runBrainCheck(t, root)
 
-		assertStatus(t, result, 0)
-		assertContains(t, "output", brainCheckOutput(result), "brain-check: ok")
+		assertStatus(t, result, 1)
+		assertContains(t, "output", brainCheckOutput(result), "Description has no value on its label line")
 	})
 }
 
@@ -677,12 +704,12 @@ func newBrainCheckBrain(tb testing.TB, name string) string {
 	writeDoc(
 		tb,
 		filepath.Join(root, ".operator-shared", "index", "index.md"),
-		"---\ndescription: Demo index.\nread_if: Navigating the demo.\n---\n\n# Shared Project Index\n\n- `README.md` — Ditto.\n",
+		"---\ndescription: 'Demo index.'\nread_if: 'Navigating the demo.'\n---\n\n# Shared Project Index\n\n- `README.md` — Ditto.\n",
 	)
 	writeDoc(
 		tb,
 		filepath.Join(root, ".operator-shared", "specs", "demo", "contract.md"),
-		"---\ndescription: Demo contract.\nread_if: Working on the demo.\n---\n\n# Demo\n\n- See the guide at [`../../guides/demo.md`](../../guides/demo.md).\n",
+		"---\ndescription: 'Demo contract.'\nread_if: 'Working on the demo.'\n---\n\n# Demo\n\n- See the guide at [`../../guides/demo.md`](../../guides/demo.md).\n",
 	)
 	writeDoc(tb, filepath.Join(root, ".operator-shared", "guides", "demo.md"), "# Demo guide\n")
 	writeDoc(tb, filepath.Join(root, ".operator-shared", "plans", "demo-plan.md"), "# Demo plan\n")
@@ -716,14 +743,6 @@ func brainCheckCatalog() string {
 		"- `plans/demo-plan.md`\n" +
 		"  - Description: Demo plan.\n" +
 		"  - Read If: Executing the demo plan.\n"
-}
-
-// brainCheckCommentOnlyFrontmatter is a demo contract whose key holds only a
-// comment, which a YAML reader parses as null.
-func brainCheckCommentOnlyFrontmatter(key string) string {
-	values := map[string]string{"description": "Demo contract.", "read_if": "Working on the demo."}
-	values[key] = "# TODO"
-	return "---\ndescription: " + values["description"] + "\nread_if: " + values["read_if"] + "\n---\n\n# Demo\n"
 }
 
 // brainCheckDoc reads one file of a brain fixture.

@@ -1,6 +1,6 @@
 ---
-description: Contract for the CA-trust helper the runner image installs as /usr/local/bin/msb-trust - which application trust stores need it and which do not, the verbatim-vendoring pin, why it is not run automatically, and where it is documented.
-read_if: Working on TLS interception, secret-substitution failures in a specific application (Java/Gradle, Chrome, ...), the runner image's build-context files, or the msb-trust helper.
+description: 'Contract for the CA-trust helper the runner image installs as /usr/local/bin/msb-trust - which application trust stores need it and which do not, the verbatim-vendoring pin, why it is not run automatically, and where it is documented.'
+read_if: 'Working on TLS interception, secret-substitution failures in a specific application (Java/Gradle, Chrome, ...), the runner image''s build-context files, or the msb-trust helper.'
 ---
 
 # CA-trust helper
