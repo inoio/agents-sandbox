@@ -249,6 +249,26 @@ func TestEnqueuePr(t *testing.T) {
 		assertContains(t, "stdout", result.Stdout, "stack landed: 41 42")
 	})
 
+	t.Run("native stack waits out a submission the queue has not admitted", func(t *testing.T) {
+		t.Parallel()
+		h := newEnqueuePrHarness(t)
+
+		result := h.runNative(map[string]string{
+			"41": nativeView(41, "feat-a", "a41"),
+			"42": nativeView(42, "feat-b", "b42"),
+		}, nativeStack(
+			nativeMember(41, "open", ""),
+			nativeMember(42, "open", ""),
+		), map[string]string{
+			"GH_NATIVE_STACK_ADMIT_AFTER": "4",
+			"GH_NATIVE_STACK_MERGE_AFTER": "4",
+			"ENQUEUE_PR_ADMIT_POLLS":      "2",
+		}, "41")
+
+		assertStatus(t, result, 0)
+		assertContains(t, "stdout", result.Stdout, "stack landed: 41 42")
+	})
+
 	t.Run("native stack fails when the queue drops it", func(t *testing.T) {
 		t.Parallel()
 		h := newEnqueuePrHarness(t)
@@ -519,6 +539,22 @@ func TestEnqueuePr(t *testing.T) {
 		assertContains(t, "stderr", result.Stderr, "is based on feat-a, which is not the previous PR in the stack")
 		assertNotContains(t, "argv", h.argv(), "merge-async")
 		assertNotContains(t, "argv", h.argv(), "pr edit 42 --base")
+	})
+
+	t.Run("stack waits out a submission the queue has not admitted", func(t *testing.T) {
+		t.Parallel()
+		h := newEnqueuePrHarness(t)
+
+		result := h.runStack(map[string]string{
+			"41": `{"state":"OPEN","id":"PR_41","baseRefName":"main","headRefName":"feat-a","headRefOid":"a41"}`,
+		}, map[string]string{
+			"GH_STACK_MERGE":         "1",
+			"GH_QUEUE_ADMIT_AFTER":   "3",
+			"ENQUEUE_PR_ADMIT_POLLS": "2",
+		}, "41")
+
+		assertStatus(t, result, 0)
+		assertContains(t, "stdout", result.Stdout, "stack landed: 41")
 	})
 
 	t.Run("stack stops when the queue drops a PR", func(t *testing.T) {
@@ -1061,8 +1097,26 @@ func enqueuePrQueueState(args []string) (string, string, int) {
 	}
 	if envOption("GH_NATIVE_STACK_TOP") != "" {
 		view = enqueuePrNativeQueueView(number)
+	} else if after := enqueuePrEnvInt("GH_QUEUE_ADMIT_AFTER"); after > 0 {
+		view = enqueuePrPendingSubmissionView(number, after)
 	}
 	return serveDocument(args, `{"data":{"repository":{"pullRequest":`+strings.TrimSpace(view)+`}}}`)
+}
+
+// enqueuePrPendingSubmissionView models a single PR whose submission GitHub has
+// not admitted yet: nothing is queued and nothing merges for `after` polls,
+// then the queue takes it and merges it.
+func enqueuePrPendingSubmissionView(number string, after int) string {
+	polls := 0
+	if dir := envOption("GH_STACK_POLL_DIR"); dir != "" {
+		path := filepath.Join(dir, number)
+		polls = enqueuePrReadCount(path)
+		_ = enqueuePrWriteCount(path, polls+1)
+	}
+	if polls > after {
+		return `{"state":"MERGED","isInMergeQueue":false}`
+	}
+	return `{"state":"OPEN","isInMergeQueue":false}`
 }
 
 // enqueuePrNativeQueueView models a native stack's queue: the whole stack lands
@@ -1085,6 +1139,8 @@ func enqueuePrNativeQueueView(number string) string {
 	state := "OPEN"
 	queued := number == envOption("GH_NATIVE_STACK_TOP")
 	switch {
+	case polls < enqueuePrEnvInt("GH_NATIVE_STACK_ADMIT_AFTER"):
+		queued = false
 	case envOption("GH_NATIVE_STACK_DROP") != "":
 		queued = false
 	case polls >= mergeAfter:
@@ -1159,13 +1215,11 @@ func enqueuePrPull(args []string) (string, string, int) {
 	if !ok {
 		return "", "fake gh: no pull request path in " + call + "\n", 1
 	}
-	number := ""
-	for _, r := range rest {
-		if r < '0' || r > '9' {
-			break
-		}
-		number += string(r)
+	end := strings.IndexFunc(rest, func(r rune) bool { return r < '0' || r > '9' })
+	if end < 0 {
+		end = len(rest)
 	}
+	number := rest[:end]
 	if number == "" {
 		return "", "fake gh: no pull request number in " + call + "\n", 1
 	}
