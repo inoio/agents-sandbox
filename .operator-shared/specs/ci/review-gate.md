@@ -23,8 +23,8 @@ contract those procedures implement.
 - **Gate runner:** the account the gate's `gh` calls are authenticated as. GitHub records a thread reply
   as a review by the account that posted it, so the runner nearly always has a review on a PR it has
   worked on; those are the loop's own writes, not a reading of the change.
-- **Review at content:** the reviewed change, applied to the current base, produces the tree the merge
-  queue would produce (§Freshness).
+- **Review at content:** the base branch merges with the record's commit and with the head into the same
+  tree (§Freshness).
 - **Hosted source:** CodeRabbit, Greptile, or a human reviewer. A delegated review is not hosted.
 - **High-risk paths:** the paths in `scripts/pr-review-gate.sh`'s `requires_hosted_review` pattern. They
   are the subset of `.coderabbit.yaml`'s `merge_risk_instructions` that a path can express: the secret,
@@ -77,25 +77,22 @@ review and the recording.
 ## Freshness
 
 - **Fast path:** the record's commit is the head.
-- **Otherwise, tree equality:** take the reviewed change - `git diff <merge-base(base, commit)> <commit>` -
-  apply it to the current base's tree, and compare the result with `git merge-tree --write-tree <base>
-  <head>`, the tree the merge queue would produce. Equal trees mean the review still covers the content.
+- **Otherwise, merge equality:** compare `git merge-tree --write-tree <base> <commit>` with `git
+  merge-tree --write-tree <base> <head>`. Equal trees mean both versions of the branch merge into the same
+  result, so the review still covers what the PR contributes.
 
 The compared value is what merging the PR gives, so everything that leaves the PR's own change alone keeps
 the review valid: an `update-branch` merge, a clean merge from the base, a content-preserving rebase, a
 stacked upper PR retargeted after the lower merged, a base change to the same file in another hunk, and a
 head that has not merged a base which has since moved. Any commit that changes the PR's own content
 invalidates it, including a conflict resolution, a whitespace-only change, and the same edit moved to
-another block of the file whose three lines of context are identical - a patch-text identity cannot tell
-that last case from a base shift, and tree equality can.
+another block of the file whose three lines of context are identical.
 
-A patch that no longer applies, and a head that no longer merges cleanly with the base, are both read as
-content changes: the review is refused and one more is requested. That is the fail-closed direction.
-
-The patch is read raw: `--no-ext-diff`, `--no-textconv`, and fixed `a/`/`b/` prefixes. An external diff, a
-textconv driver, or a `diff.noprefix` setting would otherwise decide what the gate compares - one that
-prints nothing hides every change - and the patch has to describe real content for `git apply` to
-reproduce it. The tree comparison needs git 2.38 or newer.
+Two merges are compared rather than a patch being applied, because a patch is read through diff and apply
+configuration - an external diff, a textconv driver, a whitespace mode, a `diff.noprefix` setting, or the
+directory the gate runs in - each of which can hide or rewrite the change. `merge-tree` reads none of it.
+A conflict on either side is a content change, so a branch that no longer merges cleanly needs a new
+review; that is the fail-closed direction. `merge-tree --write-tree` needs git 2.38 or newer.
 
 The reviewed commit must be in the local object database; the gate fetches it by SHA when missing, and
 does the same once for the head, which may have been pushed from another checkout. A remote-tracking base

@@ -86,21 +86,20 @@ review and the recording. A moved head means asking the reviewer again, never ad
 ### Freshness
 
 - **Fast path:** the record's commit is the head.
-- **Otherwise, tree equality:** apply the reviewed change - `git diff <merge-base(base, commit)> <commit>` -
-  to the current base's tree and compare the result with `git merge-tree --write-tree <base> <head>`, the
-  tree the merge queue would produce. Equal trees mean the review still covers the content.
+- **Otherwise, merge equality:** compare `git merge-tree --write-tree <base> <commit>` with `git
+  merge-tree --write-tree <base> <head>`. Equal trees mean both versions of the branch merge into the same
+  result, so the review still covers what the PR contributes.
 
 That comparison asks what merging the PR gives, so a base-only merge, a content-preserving rebase, a
 retarget after the lower PR merged, a base change to the same file in another hunk, and a head that has not
 merged a base which has since moved all keep the review valid. Any commit that changes the PR's own content
 invalidates it - a whitespace-only change, a conflict resolution, and the same edit moved to another block
-of the file with identical context, which a patch-text identity cannot tell from a base shift.
+of the file with identical context.
 
-A patch that no longer applies, and a head that no longer merges cleanly with the base, both read as content
-changes: the gate refuses and asks for one more review. The patch is read raw (`--no-ext-diff`,
-`--no-textconv`, fixed `a/`/`b/` prefixes), because an external diff, a textconv driver, or a
-`diff.noprefix` setting would otherwise decide what is compared. The tree comparison needs git 2.38 or
-newer.
+No patch is produced, so diff and apply configuration cannot steer the comparison: an external diff, a
+textconv driver, a whitespace mode, a `diff.noprefix` setting, and the directory the gate runs in are all
+out of the picture. A branch that no longer merges cleanly with the base reads as a content change and
+needs a new review. `merge-tree --write-tree` needs git 2.38 or newer.
 
 The reviewed commit must be in the local object database; the gate fetches it by SHA when missing, and
 does the same once for the head. Each review is compared in turn, so an older review this checkout cannot
