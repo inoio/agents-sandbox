@@ -64,6 +64,23 @@ func projectVMLock(seams options.Seams) func(state.Key) (func(), error) {
 	return acquireProjectVMLock
 }
 
+// acquireProjectVMStartLock takes the per-(slug, agent) lock shared while an
+// existing VM is connected to or started. It is the production default a test
+// overrides through ProjectVMCreation.Seams.ProjectVMStartLock.
+var acquireProjectVMStartLock = state.AcquireProjectVMLockShared
+
+// projectVMStartLock returns the start lock for this ensure: the injected seam
+// when a test set one, else the shared host flock.
+func projectVMStartLock(seams options.Seams) func(state.Key) (func(), error) {
+	if seams.ProjectVMStartLock != nil {
+		injectedLock := seams.ProjectVMStartLock
+		return func(k state.Key) (func(), error) {
+			return injectedLock(options.ProjectVMKey{Slug: k.Slug, Agent: k.Agent})
+		}
+	}
+	return acquireProjectVMStartLock
+}
+
 // ProjectVMCreation is the whole input to creating (or attaching to) a project
 // VM: every value the ensure-vm stage resolved, passed through the creation path
 // as one named value instead of a positional tuple. EnsureProjectVM owns the
@@ -120,16 +137,10 @@ func EnsureProjectVM(ctx context.Context, creation ProjectVMCreation) (msb.Sandb
 	}
 
 	// Non-mutating fast path: attach to, wait for, or start an existing VM
-	// without the flock. A recreate is mutating, so it always takes the lock.
+	// under the shared start lock, so concurrent starters do not serialize. A
+	// recreate is mutating, so it always takes the exclusive lock.
 	if found && !creation.Options.Recreate {
-		return resolveExistingVM(
-			ctx,
-			creation.Existing,
-			creation.Options,
-			name,
-			creation.UI,
-			creation.UI.Spinner("Checking project VM"),
-		)
+		return resolveExistingVMUnderStartLock(ctx, creation, name)
 	}
 
 	// Ensure runtime is available before acquiring the flock to reduce contention.
@@ -206,6 +217,34 @@ func destroyProjectVMHandle(
 	default:
 		return false, nil
 	}
+}
+
+// resolveExistingVMUnderStartLock resolves the VM found before the lock while
+// holding the project-VM lock shared. A prune takes the lock exclusively before
+// it destroys a stopped VM, so it either sees this start finished (the VM is
+// running) or skips the VM; it cannot destroy one that is being started. A VM a
+// prune removed before this run took the lock fails with a rerun hint.
+func resolveExistingVMUnderStartLock(
+	ctx context.Context,
+	creation ProjectVMCreation,
+	name string,
+) (msb.Sandbox, VMBoot, error) {
+	spin := creation.UI.Spinner("Checking project VM")
+	release, err := projectVMStartLock(creation.Seams)(creation.Key)
+	if err != nil {
+		err = fmt.Errorf("acquire project VM start lock: %w", err)
+		stopSpinnerError(spin, err)
+		return nil, VMBootConnected, err
+	}
+	defer release()
+	sb, boot, err := resolveExistingVM(ctx, creation.Existing, creation.Options, name, creation.UI, spin)
+	if msb.IsNotFound(err) || msb.IsReplaced(err) {
+		// The plan was made for this VM, so creating or adopting another here
+		// would apply a kept VM's decisions to a different one; the next run
+		// plans afresh.
+		err = fmt.Errorf("project VM %q was removed or replaced while this run was starting it; rerun: %w", name, err)
+	}
+	return sb, boot, err
 }
 
 // resolveExistingVM brings an already-existing VM to a connected state through
