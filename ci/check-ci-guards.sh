@@ -74,78 +74,102 @@ block_matches_fixed() {
   grep -F "$2" >/dev/null <<<"$1"
 }
 
-# executable_shell: print executable shell text from stdin, joining backslash
-# continuations and dropping comments and quoted literals. A pipeline mention
-# inside a comment or a quoted string is not executable code, and a producer
-# split across a continuation is one logical line; both scans need that view.
+# executable_shell MODE: print executable shell text from stdin, one logical
+# line per record, dropping comments and quoted literals. A pipeline mention
+# inside a comment or a quoted string is not executable code; the executable
+# code inside `$(...)` and backtick substitutions is, in both modes. Each line is
+# scanned on its own: a `#` comment runs to the end of its line even when it ends
+# in a backslash, so it cannot swallow the line after it.
+#
+# MODE `code` keeps a backslash outside a comment, then the whitespace that
+# follows it, and carries the line on: a producer split across a continuation is
+# one logical line. MODE `search` drops that backslash and whitespace, so a
+# phrase whose two halves (`a &&` / `b`) a continuation wraps is still one match
+# after the join. The self-scan uses `code`, which leaves its own escaped text
+# unpaired.
 # shellcheck disable=SC2016 # awk fields and regex anchors, not shell expansions.
 executable_shell() {
-  awk '
-    BEGIN { SQ = "\047"; DQ = "\042" }
-    function flush(   i, c, out, len) {
-      mode = 0
-      sp = 0
-      prev = ""
-      out = ""
-      len = length(buf)
-      for (i = 1; i <= len; i++) {
-        c = substr(buf, i, 1)
+  awk -v mode_arg="${1:-code}" '
+    BEGIN { SQ = "\047"; DQ = "\042"; BT = "\140"; search = (mode_arg == "search") }
+    function run(   i, c) {
+      run_out = ""
+      for (i = 1; i <= length(run_in); i++) {
+        c = substr(run_in, i, 1)
         if (mode == 1) {
-          if (c == SQ) { mode = stack_mode[sp]; sp--; prev = SQ; out = out " " }
+          if (c == SQ) { mode = stack_mode[sp]; sp--; prev = SQ; run_out = run_out " " }
           continue
         }
         if (mode == 2) {
           if (c == "\\") { i++; continue }
-          if (c == DQ) { mode = stack_mode[sp]; sp--; prev = DQ; out = out " "; continue }
-          if (c == "$" && substr(buf, i + 1, 1) == "(") {
+          if (c == DQ) { mode = stack_mode[sp]; sp--; prev = DQ; run_out = run_out " "; continue }
+          if (c == "$" && substr(run_in, i + 1, 1) == "(") {
             sp++
             stack_mode[sp] = 2
             stack_paren[sp] = 1
             mode = 3
-            out = out " "
+            run_out = run_out " "
             i++
             continue
           }
+          if (c == BT) {
+            sp++
+            stack_mode[sp] = 2
+            mode = 4
+            run_out = run_out " "
+            continue
+          }
           continue
         }
-        if (mode == 3) {
-          if (c == SQ) { sp++; stack_mode[sp] = 3; mode = 1; out = out " "; continue }
-          if (c == DQ) { sp++; stack_mode[sp] = 3; mode = 2; out = out " "; continue }
+        if (mode == 3 || mode == 4) {
+          if (c == SQ) { sp++; stack_mode[sp] = mode; mode = 1; run_out = run_out " "; continue }
+          if (c == DQ) { sp++; stack_mode[sp] = mode; mode = 2; run_out = run_out " "; continue }
           if (c == "\\") {
-            out = out c
-            if (i < len) { i++; out = out substr(buf, i, 1) }
+            run_out = run_out c
+            if (i < length(run_in)) { i++; run_out = run_out substr(run_in, i, 1) }
             prev = ""
             continue
           }
-          if (c == "(") { stack_paren[sp]++; out = out c; prev = c; continue }
-          if (c == ")") {
+          if (mode == 3 && c == "(") { stack_paren[sp]++; run_out = run_out c; prev = c; continue }
+          if (mode == 3 && c == ")") {
             stack_paren[sp]--
-            if (stack_paren[sp] == 0) { mode = stack_mode[sp]; sp--; out = out " "; prev = ")"; continue }
-            out = out c
+            if (stack_paren[sp] == 0) { mode = stack_mode[sp]; sp--; run_out = run_out " "; prev = ")"; continue }
+            run_out = run_out c
             prev = c
             continue
           }
+          if (mode == 4 && c == BT) { mode = stack_mode[sp]; sp--; run_out = run_out " "; prev = BT; continue }
           if (c == "#" && (prev == "" || prev ~ /[ \t;&|()]/)) break
-          out = out c
+          run_out = run_out c
           prev = c
           continue
         }
-        if (c == SQ) { sp++; stack_mode[sp] = 0; mode = 1; out = out " "; continue }
-        if (c == DQ) { sp++; stack_mode[sp] = 0; mode = 2; out = out " "; continue }
+        if (c == SQ) { sp++; stack_mode[sp] = 0; mode = 1; run_out = run_out " "; continue }
+        if (c == DQ) { sp++; stack_mode[sp] = 0; mode = 2; run_out = run_out " "; continue }
         if (c == "#" && (prev == "" || prev ~ /[ \t;&|()]/)) break
-        out = out c
+        # A line-continuation backslash is not executable text: the first
+        # command of the next line follows the operator before it, so drop the
+        # backslash and the whitespace that indents the continuation.
+        if (c == "\\" && i == length(run_in)) {
+          backslash_at_end = 1
+          continue
+        }
+        run_out = run_out c
         prev = c
       }
-      if (out !~ /^[ \t]*$/) print out
-      buf = ""
     }
     {
-      if (length(buf) > 0) buf = buf " " $0
-      else buf = $0
-      if (buf ~ /\\$/) { sub(/\\$/, "", buf); next }
-      flush()
+      run_in = $0
+      backslash_at_end = 0
+      run()
+      if (backslash_at_end) {
+        if (length(buf) > 0) buf = buf " " run_out
+        else buf = run_out
+        next
+      }
+      if (length(buf) > 0) { run_in = buf " " run_out; run(); buf = "" }
+      if (run_out !~ /^[ \t]*$/) print run_out
     }
-    END { if (length(buf) > 0) flush() }
+    END { if (length(buf) > 0) print buf }
   '
 }
 
@@ -226,10 +250,14 @@ globs_from_paths_ignore() {
 # exemption it does not model is caught.
 globs_from_changes_regex() {
   local line regex alt body
-  # `grep -m1`, not `grep … | head -1`: `head` exits early, the producer can lose
-  # the write race and die of SIGPIPE, and `pipefail` then turns a real match into
-  # exit 141 with no output at all.
-  line="$(grep -m1 -F 'grep -vqE' "$CLASSIFY_SH")"
+  # `awk … exit`, not a grep quiet-and-stop mode (`-q -m1`) and not a producer
+  # into the first-line reader: the reader exits early, the producer loses the
+  # write race and dies of SIGPIPE, and `pipefail` turns a real match into exit
+  # 141 with no output at all. Whether a grep with `-q -m1` drains its input
+  # before exiting is a build property (GNU grep drains it from 3.12 on), so the
+  # hazard surfaces on some builds only. `awk` reads every record itself, so
+  # nothing is left writing into a closed pipe.
+  line="$(awk -F 'grep -vqE' 'NF > 1 { print; exit }' "$CLASSIFY_SH")"
   regex="$(printf '%s\n' "$line" | sed -E "s/.*grep -vqE '([^']*)'.*/\1/")"
   while IFS= read -r alt; do
     if [[ "$alt" =~ ^\^\((.+)\)$ ]]; then
@@ -590,9 +618,9 @@ fi
 
 # `head` is the same SIGPIPE hazard without grep's quiet mode: it exits after
 # its line, the producer loses the write race and dies of SIGPIPE, and pipefail
-# turns a successful command into exit 141. A `| head` in the changes step (or
-# anywhere in this checker) reddens CI under load.
-producer_into_head='([^|]|^)\|[[:space:]]*head([^[:alnum:]_]|$)'
+# turns a successful command into exit 141. A producer piped into it in the
+# `changes` step (or anywhere in this checker) reddens CI under load.
+producer_into_head='[^|]\|[[:space:]]*head([^[:alnum:]_]|$)'
 if block_matches "$changes_code" "$producer_into_head"; then
   report "ci.yml: 'changes' pipes a producer into head (early exit can kill the producer with SIGPIPE and fail the step under pipefail)"
 fi
@@ -603,6 +631,11 @@ fi
 # preprocessor, so the pattern's own definition and its diagnostic cannot trip
 # the scan. `grep` here reads the whole here-string (no `-q`), so it cannot
 # itself trip the pattern it detects.
+#
+# The `head` scan reads the view once and searches it in a here-string, where
+# grep's own early exit has nothing to starve: a pipeline would put the
+# producer's output on the wire, and whichever stage stopped first would be the
+# only one that has to be right about draining it.
 self_code="$(executable_shell <"${BASH_SOURCE[0]}")"
 self_quiet_grep_pipe='([^|]|^)\|[[:space:]]*grep[[:space:]]+-[[:alpha:]]*q'
 if grep -E "$self_quiet_grep_pipe" >/dev/null <<<"$self_code"; then
@@ -674,8 +707,12 @@ for job in lint test race deadcode; do
     report "ci.yml: '$job' body-step if: is missing needs.changes.outputs.exec != 'false'"
     continue
   fi
-  gate_count="$(printf '%s\n' "$gate_lines" | grep -c .)"
-  group_count="$(printf '%s\n' "$gate_lines" | grep -cF merge_group || true)"
+  # `awk` counts, not `grep -c`: a GNU grep that stops early on its own may read
+  # a whole here-string or not; `awk` reads every record, so neither count can
+  # come back 141 on a build where grep stops at its last match.
+  gate_count="$(printf '%s\n' "$gate_lines" | awk 'NF { n++ } END { print n + 0 }')"
+  # shellcheck disable=SC2016 # awk field and program, not shell expansions.
+  group_count="$(printf '%s\n' "$gate_lines" | awk 'index($0, "merge_group") { n++ } END { print n + 0 }')"
   [[ "$group_count" -eq "$gate_count" ]] \
     || report "ci.yml: '$job' body-step if: is missing merge_group on $((gate_count - group_count)) of $gate_count gated step(s) (the gate must keep the merge queue running)"
 done
@@ -707,6 +744,16 @@ done < <(
 )
 
 # --- Release-invariant guards. -------------------------------------------------
+#
+# The scans in this section read every line of their input. A `grep` (or `sed`)
+# that stops at its own last match while a `printf` producer still writes is the
+# hazard this checker forbids elsewhere: the producer loses the write race, dies
+# of SIGPIPE, and `pipefail` turns a passing scan into exit 141. Whether a
+# build's grep stops reading early is a build property (GNU grep did before
+# 3.12), and a single matching line in a small block hides the race, so the scan
+# itself is written to read everything: `block_matches` on a here-string,
+# `printf … | sort`/`sed` with no early exit, and the file-level `grep -q` with
+# no producer.
 #
 # Five facts keep the release pipeline honest, and no other gate pins them: a
 # push to a release branch triggers CI (so a patch reaches a tag only through a
@@ -870,7 +917,9 @@ has_token "$(job_block integration-cache-writer)" "github.ref == 'refs/heads/mai
 # The reader's release-push clause must carry the same `code` gate as the main
 # push's build, so a docs-only release push skips a build. The whole-block token
 # check above passes on the pull_request clause, so this must scope to the
-# release clause itself.
+# release clause itself: the `if:` block as written, read with its expressions
+# intact, so `refs/heads/release/` in the `on.push.branches` list or a comment
+# cannot stand in for the clause.
 release_clause="$(printf '%s\n' "$(job_block integration)" | grep -F 'refs/heads/release/' || true)"
 if [[ -z "$release_clause" ]]; then
   report "ci.yml: 'integration' if: is missing refs/heads/release/ (a release-branch push must run the build)"

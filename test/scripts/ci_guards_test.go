@@ -927,6 +927,90 @@ func TestCIGuards(t *testing.T) {
 		ciGuardsExpect(t, repositoryRoot(t), 0, "")
 	})
 
+	t.Run("the checker reads whole inputs, not a first match or a first line", func(t *testing.T) {
+		t.Parallel()
+		var code []string
+		for line := range strings.SplitSeq(readText(t, copyCIGuardsScript(t, "")), "\n") {
+			if !strings.HasPrefix(strings.TrimSpace(line), "#") {
+				code = append(code, line)
+			}
+		}
+		source := strings.Join(code, "\n")
+		for _, forbidden := range []string{"grep -m1", "grep -q -m", "| head", "| grep -q"} {
+			if strings.Contains(source, forbidden) {
+				t.Errorf(
+					"checker code contains %q; a reader that stops at its last match can die of SIGPIPE under pipefail",
+					forbidden,
+				)
+			}
+		}
+	})
+
+	t.Run("an embedded backtick pipeline is executable content", func(t *testing.T) {
+		t.Parallel()
+		f := newCIGuardsFixture(t)
+		script := copyCIGuardsScript(t, "\nsample=\"`git diff --name-only | grep -q foo`\"\n")
+		result := runCIGuardsScript(t, script, f.root)
+		if result.Status != 1 {
+			t.Errorf("exit status = %d, want 1\nstdout:\n%s\nstderr:\n%s", result.Status, result.Stdout, result.Stderr)
+		}
+		assertContains(t, "stderr", result.Stderr, "pipes a producer into grep -q")
+	})
+
+	t.Run("an embedded backtick head pipe is executable content", func(t *testing.T) {
+		t.Parallel()
+		f := newCIGuardsFixture(t)
+		script := copyCIGuardsScript(t, "\nversion=\"`ls | head -1`\"\n")
+		result := runCIGuardsScript(t, script, f.root)
+		if result.Status != 1 {
+			t.Errorf("exit status = %d, want 1\nstdout:\n%s\nstderr:\n%s", result.Status, result.Stdout, result.Stderr)
+		}
+		assertContains(t, "stderr", result.Stderr, "pipes a producer into head")
+	})
+
+	t.Run("an ordinary quoted literal stays discarded", func(t *testing.T) {
+		t.Parallel()
+		f := newCIGuardsFixture(t)
+		script := copyCIGuardsScript(t, "\ntrue \"git diff --name-only | grep -q foo\"\n")
+		result := runCIGuardsScript(t, script, f.root)
+		if result.Status != 0 {
+			t.Errorf("exit status = %d, want 0\nstdout:\n%s\nstderr:\n%s", result.Status, result.Stdout, result.Stderr)
+		}
+	})
+
+	t.Run("a comment ending in a backslash does not hide the next pipeline", func(t *testing.T) {
+		t.Parallel()
+		f := newCIGuardsFixture(t)
+		script := copyCIGuardsScript(t, "\n# note \\\ngit diff --name-only | head -1\n")
+		result := runCIGuardsScript(t, script, f.root)
+		if result.Status != 1 {
+			t.Errorf("exit status = %d, want 1\nstdout:\n%s\nstderr:\n%s", result.Status, result.Stdout, result.Stderr)
+		}
+		assertContains(t, "stderr", result.Stderr, "pipes a producer into head")
+	})
+
+	t.Run("an inline comment ending in a backslash does not hide the next pipeline", func(t *testing.T) {
+		t.Parallel()
+		f := newCIGuardsFixture(t)
+		script := copyCIGuardsScript(t, "\ntrue # note \\\nls | head -1\n")
+		result := runCIGuardsScript(t, script, f.root)
+		if result.Status != 1 {
+			t.Errorf("exit status = %d, want 1\nstdout:\n%s\nstderr:\n%s", result.Status, result.Stdout, result.Stderr)
+		}
+		assertContains(t, "stderr", result.Stderr, "pipes a producer into head")
+	})
+
+	t.Run("a genuine command continuation stays one logical line", func(t *testing.T) {
+		t.Parallel()
+		f := newCIGuardsFixture(t)
+		script := copyCIGuardsScript(t, "\nls | \\\n  head -1\n")
+		result := runCIGuardsScript(t, script, f.root)
+		if result.Status != 1 {
+			t.Errorf("exit status = %d, want 1\nstdout:\n%s\nstderr:\n%s", result.Status, result.Stdout, result.Stderr)
+		}
+		assertContains(t, "stderr", result.Stderr, "pipes a producer into head")
+	})
+
 	t.Run("the checker rejects a producer piped into head", func(t *testing.T) {
 		t.Parallel()
 		f := newCIGuardsFixture(t)
@@ -938,10 +1022,12 @@ func TestCIGuards(t *testing.T) {
 		assertContains(t, "stderr", result.Stderr, "SIGPIPE")
 	})
 
-	t.Run("a comment mentioning a head pipe does not trip the checker", func(t *testing.T) {
+	t.Run("a comment whose pipe starts the line does not trip the checker", func(t *testing.T) {
 		t.Parallel()
 		f := newCIGuardsFixture(t)
-		script := copyCIGuardsScript(t, "\n# Never run git diff --name-only | head -1 under pipefail.\n")
+		// The scan's `[^|]\|` prefix needs a producer character before the
+		// pipe, so a pipe at the start of its line cannot match.
+		script := copyCIGuardsScript(t, "\ntrue\n|head -1\n")
 		result := runCIGuardsScript(t, script, f.root)
 		if result.Status != 0 {
 			t.Errorf("exit status = %d, want 0\nstdout:\n%s\nstderr:\n%s", result.Status, result.Stdout, result.Stderr)
@@ -999,6 +1085,50 @@ func TestCIGuards(t *testing.T) {
 			"git diff --no-renames --name-only \"$base\" \"$GITHUB_SHA\" |\\\n          head -1 > /tmp/changed.txt",
 		)
 		ciGuardsExpect(t, f.root, 1, "pipes a producer into head")
+	})
+
+	// The guard is itself a producer under `set -o pipefail`, and a reader that
+	// stops at its last match before the producer closes the pipe kills it with
+	// SIGPIPE: the run then exits 141 with no diagnostics. CI reported that exit
+	// 141 for three different fixtures on two branches, which points at the
+	// script rather than at a fixture. How far a reader gets before exiting is a
+	// build property (GNU grep drains its input from 3.12 on), so the checker
+	// avoids the shape altogether (the source scan above pins that) and these
+	// cases repeat a fixture at the real size and one past the pipe buffer to
+	// show a violated guard still reports exit 1 on every run.
+
+	t.Run("check-changelog exemption drop is not a SIGPIPE race", func(t *testing.T) {
+		t.Parallel()
+		f := newCIGuardsFixture(t)
+		f.removeLines("ci/check-changelog.sh", "_test", false)
+		for i := range 10 {
+			result := runCIGuards(t, f.root)
+			if result.Status != 1 {
+				t.Fatalf("run %d: exit status = %d, want 1 (a SIGPIPE race, not a fixture)\nstdout:\n%s\nstderr:\n%s",
+					i+1, result.Status, result.Stdout, result.Stderr)
+			}
+		}
+	})
+
+	t.Run("an oversized check-changelog.sh is not a SIGPIPE race", func(t *testing.T) {
+		t.Parallel()
+		f := newCIGuardsFixture(t)
+		// The presence rule reads whole script lines; pad it past a 64 KiB pipe
+		// buffer with comment lines ahead of the condition (which must stay at
+		// column 0 for the extractor), then drop its *_test.go exemption.
+		f.replace(
+			"ci/check-changelog.sh",
+			"if [[ ! \"$line\" =~",
+			strings.Repeat("# padding for the scan\n", 3000)+"if [[ ! \"$line\" =~",
+		)
+		f.replace("ci/check-changelog.sh", "[[ ! \"$line\" =~ _test\\.go$ ]]", "[[ \"$line\" =~ _test\\.go$ ]]")
+		for i := range 10 {
+			result := runCIGuards(t, f.root)
+			if result.Status != 1 {
+				t.Fatalf("run %d: exit status = %d, want 1 (a SIGPIPE race, not a fixture)\nstdout:\n%s\nstderr:\n%s",
+					i+1, result.Status, result.Stdout, result.Stderr)
+			}
+		}
 	})
 }
 
