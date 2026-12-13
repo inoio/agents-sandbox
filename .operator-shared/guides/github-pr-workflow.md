@@ -108,22 +108,38 @@ gh api graphql -f query='mutation($id:ID!){dequeuePullRequest(input:{id:$id}){me
 Land the whole stack by async-merging its **top** PR with `merge_action=merge_queue`
 (`PUT /repos/{owner}/{repo}/pulls/<top>/merge-async`); GitHub merges the members bottom-up. Wait for the
 top PR's required checks to settle before the request: until they do it returns 422 `Required status check
-… is in progress`. Before that request, take the two guarantees `scripts/enqueue-pr.sh` gives a plain PR
-and carry them to the whole stack by hand:
+… is in progress`. Before that request, take the guarantees `scripts/enqueue-pr.sh` gives a plain PR and
+carry them to the whole stack by hand:
 
-- **Refuse on the review decision.** GitHub gates the request on the top PR, but a blocking review on any
-  member stops the stack. Read `reviewDecision` for every member
-  (`gh pr view <n> --json reviewDecision`); a member reporting `CHANGES_REQUESTED` — or a member whose
-  decision cannot be read — stops the landing until its addressed threads are resolved and a re-review
-  clears it, exactly as the script refuses a plain PR.
-- **Pin the head.** Record each member's `headRefOid` (`gh pr view <n> --json headRefOid`), wait for
-  `gh pr checks <n> --required --watch` on each from the bottom up, and send the top PR's *recorded* SHA
-  as `sha=` in the request. A push between the watch and the request otherwise enqueues a head whose
-  checks no one watched. GitHub rebases the members bottom-up, so their own required checks run again on
-  the rebuilt commits in the queue, and the queue ejects the stack only if one of those runs fails.
+- **Pin every head.** Record each member's `headRefOid` (`gh pr view <n> --json headRefOid`) and wait for
+  `gh pr checks <n> --required --watch` on each from the bottom up. The request pins only the top PR's
+  SHA, so a lower PR pushed after its watch leaves the top SHA unchanged while its own head runs no
+  watched checks; the queue re-runs the members on the rebuilt commits and skips `integration`, `hermetic`
+  and the `msb` suite there, so nothing else catches it.
+- **Re-read the heads after the watches.** Immediately before the request, read every member's
+  `headRefOid` again and refuse if any differs from the recorded value. Repeat the watches for the new
+  head, then read again; this is a preflight, not an atomic pin of all members, and a push between the
+  last read and the request is not covered.
+- **Re-read the decisions after the watches.** GitHub gates the request on the top PR, but a blocking
+  review on any member stops the stack, and a member can collect `CHANGES_REQUESTED` while its checks
+  run. Read `reviewDecision` for every member (`gh pr view <n> --json reviewDecision`) after the watches,
+  not only before them; a member reporting `CHANGES_REQUESTED` — or one whose decision cannot be read —
+  stops the landing until its addressed threads are resolved and a re-review clears it, as
+  `refuse_if_changes_requested` in `scripts/enqueue-pr.sh` does for a plain PR.
 
-`scripts/enqueue-pr.sh --stack` does all of this per PR (bottom-up) for a manual stack; a native stack
-has no per-PR queue entry to drive, which is why the top-PR request needs the checks made by hand.
+Then confirm the stack actually merged. The `202` from `merge-async` only accepts the request; GitHub
+enqueues and merges later, and can fail to enter the queue or drop out. Poll every member until each is
+`MERGED`, failing on a closed PR or one that leaves the queue (`isInMergeQueue` false on three
+consecutive polls), the same read `wait_merged` in `scripts/enqueue-pr.sh` makes for a PR:
+
+```console
+gh api graphql -F owner='{owner}' -F name='{repo}' -F n=<n> \
+  -f query='query($owner:String!,$name:String!,$n:Int!){repository(owner:$owner,name:$name){pullRequest(number:$n){state isInMergeQueue}}}' \
+  --jq '.data.repository.pullRequest | [.state, .isInMergeQueue] | @tsv'
+```
+
+`scripts/enqueue-pr.sh --stack` does all of this per PR (bottom-up) for a manual stack; a native stack has
+no per-PR queue entry to drive, which is why the top-PR request needs these checks made by hand.
 
 A PR's base is **fixed while it is in a stack**: `gh pr edit <n> --base main` is refused ("Cannot
 change the base branch because the pull request is part of a stack"), and the Stacks API has no
