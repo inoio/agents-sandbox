@@ -56,7 +56,21 @@ func TestReviewGate(t *testing.T) {
 		assertReviewGatePass(t, result, "review at head from coderabbit")
 	})
 
-	t.Run("an owner-account COMMENTED review without a marker does not count", func(t *testing.T) {
+	t.Run("a thread reply's review is not a human review", func(t *testing.T) {
+		t.Parallel()
+		h := newReviewGateHarness(t)
+		h.writeView()
+		h.writeFiles("internal/thing.go")
+		// GitHub records a reply as an empty-bodied review by the account that
+		// posted it, which is the account running the gate.
+		h.writeReviews(newGateReview("inoio", h.head.String(), ""))
+
+		result := h.run("42")
+
+		assertReviewGateFail(t, result, "no-review", "request a review")
+	})
+
+	t.Run("the gate runner's COMMENTED review without a marker does not count", func(t *testing.T) {
 		t.Parallel()
 		h := newReviewGateHarness(t)
 		h.writeView()
@@ -626,9 +640,7 @@ func newReviewGateHarness(t *testing.T) *reviewGateHarness {
 	if err := os.MkdirAll(dataDir, 0o750); err != nil {
 		t.Fatalf("create data dir: %v", err)
 	}
-	writeJSON(t, filepath.Join(dataDir, "owner.json"), map[string]any{
-		"owner": map[string]any{"login": "inoio"},
-	})
+	writeJSON(t, filepath.Join(dataDir, "user.json"), map[string]any{"login": "inoio"})
 	binDir := BinDir(t, "gh")
 	argvPath := filepath.Join(root, "argv.txt")
 	h := &reviewGateHarness{
@@ -854,14 +866,14 @@ func newGateReview(login, commit, body string) gateReview {
 	}
 }
 
-// delegatedReview is a record the loop posted for a delegated round: an
-// owner-account COMMENTED review that carries the marker.
+// delegatedReview is a record the loop posted for a delegated round: a
+// COMMENTED review by the account running the gate that carries the marker.
 func delegatedReview(commit string) gateReview {
 	return newGateReview("inoio", commit, "<!-- review-record source=delegated sha="+commit+" -->\n\nNo defects found.")
 }
 
-// prReviewGateFakeGh serves the gate's reads: the reviews, the repository
-// owner, the changed-file list, and the head/base view. It declines every other
+// prReviewGateFakeGh serves the gate's reads: the reviews, the account running
+// the gate, the changed-file list, and the head/base view. It declines every other
 // call, so a GraphQL read stays with pr-review-state's fake, which the thread
 // cases need. It activates only under PR_REVIEW_GATE_FAKE_GH.
 func prReviewGateFakeGh(args []string) (handled bool, stdout, stderr string, status int) {
@@ -888,8 +900,8 @@ func prReviewGateFakeGh(args []string) (handled bool, stdout, stderr string, sta
 			return true, "", "HTTP 401: Bad credentials (https://api.github.com)\n", 1
 		}
 		return prReviewGateServeSlurped(args, filepath.Join(dir, "reviews.json"))
-	case args[0] == "api" && strings.Contains(joined, "repos/"):
-		return prReviewGateServe(args, filepath.Join(dir, "owner.json"))
+	case args[0] == "api" && args[1] == "user":
+		return prReviewGateServe(args, filepath.Join(dir, "user.json"))
 	}
 	return false, "", "", 0
 }

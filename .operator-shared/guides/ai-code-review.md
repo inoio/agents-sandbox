@@ -17,13 +17,14 @@ fact before a non-trivial pull request enters the merge queue.
 | CodeRabbit | a review object with `commit_id` set | add the `review-ready` label, or comment `@coderabbitai review` | 1-10 reviews per repository per hour |
 | Greptile | one issue comment (`<!-- greptile_summary -->`, a confidence score, and the reviewed commit in its footer), sometimes beside an empty review object; the comment is the evidence | comment `@greptileai` | billable per run; a monthly cap in practice |
 | delegated | a review object the loop posts with a `review-record` marker | `correctness-review` on `reviewer-senior`, plus one Spec-completeness pass on `reviewer` | none |
-| human | a review object from a trusted recorder other than the repository owner | - | none |
+| human | a review object from a trusted recorder other than the gate runner | - | none |
 
 A human review counts as it stands and satisfies every clause, including the hosted one: a person with
 write access read the change. A bot account (`user.type == Bot`, or a `[bot]` login) and an account without
 write access (`author_association` other than `OWNER`, `MEMBER`, or `COLLABORATOR`) do not count: a claim
-the gate accepts has to come from an account that could push the change itself. The owner-account
-exclusion in [Records](#records) exists because that account posts the loop's threaded replies.
+the gate accepts has to come from an account that could push the change itself. The gate-runner
+exclusion in [Records](#records) exists because GitHub records each of the loop's thread replies as a
+review by that account.
 
 The delegated review is two dispatches aggregated into one record:
 
@@ -65,9 +66,9 @@ accepted source:
 - **Delegated** - post the aggregated report as `gh pr review <n> --comment` with
   `<!-- review-record source=delegated sha=<sha> -->`, immediately after the round, with the head
   unchanged.
-- **Human** - a review by a trusted recorder other than the repository owner counts as it stands.
-- **Owner account** - a `COMMENTED` review by the repository owner without a valid `review-record` marker
-  is a threaded reply, not a record. Counting it would let the loop review its own work.
+- **Human** - a review by a trusted recorder other than the gate runner counts as it stands.
+- **Gate runner** - a `COMMENTED` review by the account the gate runs as, without a valid `review-record`
+  marker, is a threaded reply, not a record. Counting it would let the loop review its own work.
 
 A marker counts only as a complete HTML comment **at the start of the body**, with `source` either
 `greptile` or `delegated` and a `sha` equal to the review's own `commit_id`, posted by a trusted recorder

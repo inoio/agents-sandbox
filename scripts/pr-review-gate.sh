@@ -21,7 +21,7 @@
 #      its current content from an accepted source: CodeRabbit, Greptile, a
 #      review whose body starts with a `review-record` marker naming a commit
 #      the review is attached to, or a review by a non-bot account with write
-#      access other than the repository owner;
+#      access other than the account running this gate;
 #   3. it is trivial, or every review thread on it is resolved; and
 #   4. it is trivial, or its diff touches no high-risk path, or one of its
 #      covering reviews is hosted (CodeRabbit, Greptile, or a human). A
@@ -44,9 +44,10 @@
 # reply that quotes the marker cannot become a record, and neither can an
 # adoption posted after the head moved.
 #
-# The owner-account exclusion keeps the feedback loop from reviewing its own
-# work: that account posts the threaded replies, so its unmarked COMMENTED
-# reviews are not records.
+# The runner exclusion keeps the feedback loop from reviewing its own work:
+# GitHub records a thread reply as a review by the account that posted it, and
+# that account is the one running this gate, so its unmarked COMMENTED reviews
+# are neither records nor human reviews.
 #
 # This is the preflight scripts/enqueue-pr.sh calls. It writes nothing to GitHub
 # and does not change the working tree; it may fetch the reviewed commit into
@@ -186,8 +187,16 @@ case "$code" in
   *) fail review-read-failed "ci/classify-changes.sh printed no code= line" ;;
 esac
 
-if ! owner="$(gh api "repos/{owner}/{repo}" --jq .owner.login 2>"$tmp/owner.err")"; then
-  fail review-read-failed "could not read the repository owner: $(first_line "$tmp/owner.err")"
+# GitHub records every thread reply as a review by the account that posted it, so
+# the account running this gate has a review on almost any PR it has worked on.
+# Its reviews are the loop's own writes, not a reading of the change, so they are
+# not human reviews: the exclusion is by runner account, not by repository owner,
+# because that is the account the replies are attributed to.
+if ! runner="$(gh api user --jq .login 2>"$tmp/runner.err")"; then
+  fail review-read-failed "could not read the account running the gate: $(first_line "$tmp/runner.err")"
+fi
+if [[ -z "$runner" ]]; then
+  fail review-read-failed "the account running the gate is empty"
 fi
 if ! view="$(gh pr view "$pr" --json headRefOid,baseRefName \
   -q '.headRefOid + " " + .baseRefName' 2>"$tmp/view.err")"; then
@@ -227,7 +236,7 @@ fi
 if ! jq '[.[][]]' "$tmp/pages" >"$tmp/reviews.json" 2>"$tmp/reviews.err"; then
   fail review-read-failed "could not read the PR's reviews: $(first_line "$tmp/reviews.err")"
 fi
-if ! jq -r --arg owner "$owner" '
+if ! jq -r --arg runner "$runner" '
   def marker:
     (.body // "") as $body
     | if ($body | test("^\\s*<!--\\s*review-record\\s+source=(greptile|delegated)\\s+sha=[0-9a-f]{40}\\s*-->")) then
@@ -245,7 +254,7 @@ if ! jq -r --arg owner "$owner" '
     if (record) != null and trusted then record
     elif .user.login == "coderabbitai[bot]" then "coderabbit"
     elif .user.login == "greptile-apps[bot]" then "greptile"
-    elif trusted and (.user.login // "") != "" and (.user.login // "") != $owner then "human"
+    elif trusted and (.user.login // "") != "" and (.user.login // "") != $runner then "human"
     else "none" end;
   .[] | [source, (.commit_id // "")] | @tsv
 ' "$tmp/reviews.json" >"$tmp/sources" 2>"$tmp/sources.err"; then

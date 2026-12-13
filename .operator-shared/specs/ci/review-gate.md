@@ -20,6 +20,9 @@ contract those procedures implement.
   `OWNER`, `MEMBER`, or `COLLABORATOR`). A marker and a human review are both the author's own claim,
   so only a trusted recorder may make either; CodeRabbit and Greptile are matched by their own logins
   instead.
+- **Gate runner:** the account the gate's `gh` calls are authenticated as. GitHub records a thread reply
+  as a review by the account that posted it, so the runner nearly always has a review on a PR it has
+  worked on; those are the loop's own writes, not a reading of the change.
 - **Review at content:** the record's commit and the current head carry the same pull-request diff
   (§Freshness).
 - **Hosted source:** CodeRabbit, Greptile, or a human reviewer. A delegated review is not hosted.
@@ -50,12 +53,12 @@ rather than merging on a delegated review alone.
 - **Delegated** - post the aggregated report as `gh pr review <n> --comment` with
   `<!-- review-record source=delegated sha=<sha> -->`, immediately after the round, with the head
   unchanged.
-- **Human** - a review by a trusted recorder other than the repository owner counts as it stands. A bot
+- **Human** - a review by a trusted recorder other than the gate runner counts as it stands. A bot
   account (`user.type == Bot`, or a `[bot]` login) and an account without write access are not humans for
   this purpose: the trusted-recorder rule covers a human review and a marker alike.
-- **Owner account** - a `COMMENTED` review by the repository owner without a valid marker is a threaded
-  reply, not a record. That account posts the loop's replies, and counting them would let the loop review
-  its own work.
+- **Gate runner** - a `COMMENTED` review by the gate runner without a valid marker is a threaded reply,
+  not a record. That account posts the loop's replies, and counting them would let the loop review its
+  own work.
 
 A marker counts only as a complete HTML comment at the start of the body, with `source` either
 `greptile` or `delegated` and a `sha` (40 hex characters) equal to the review's own `commit_id`, posted by
