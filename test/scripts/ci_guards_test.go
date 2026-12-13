@@ -1054,6 +1054,62 @@ func TestCIGuards(t *testing.T) {
 		}
 	})
 
+	t.Run("an ANSI-C string is one literal argument even with an escaped apostrophe", func(t *testing.T) {
+		t.Parallel()
+		f := newCIGuardsFixture(t)
+		script := copyCIGuardsScript(t, "\nprintf '%s\\n' $'it\\'s | head -1'\n")
+		result := runCIGuardsScript(t, script, f.root)
+		if result.Status != 0 {
+			t.Errorf("exit status = %d, want 0\nstdout:\n%s\nstderr:\n%s", result.Status, result.Stdout, result.Stderr)
+		}
+	})
+
+	t.Run("an escaped apostrophe outside a string does not open one", func(t *testing.T) {
+		t.Parallel()
+		f := newCIGuardsFixture(t)
+		script := copyCIGuardsScript(t, "\nprintf \\' ; printf x | grep -q x\n")
+		result := runCIGuardsScript(t, script, f.root)
+		if result.Status != 1 {
+			t.Errorf("exit status = %d, want 1\nstdout:\n%s\nstderr:\n%s", result.Status, result.Stdout, result.Stderr)
+		}
+		assertContains(t, "stderr", result.Stderr, "pipes a producer into grep -q")
+	})
+
+	t.Run("a comment on the line after a word is not executable text", func(t *testing.T) {
+		t.Parallel()
+		f := newCIGuardsFixture(t)
+		script := copyCIGuardsScript(t, "\ntrue\n# Never use git diff --name-only | head -1\n")
+		result := runCIGuardsScript(t, script, f.root)
+		if result.Status != 0 {
+			t.Errorf("exit status = %d, want 0\nstdout:\n%s\nstderr:\n%s", result.Status, result.Stdout, result.Stderr)
+		}
+	})
+
+	t.Run("an apostrophe in a comment does not hide the next pipeline", func(t *testing.T) {
+		t.Parallel()
+		f := newCIGuardsFixture(t)
+		script := copyCIGuardsScript(t, "\ntrue\n# don't use a quiet grep\ngit diff --name-only | head -1\n")
+		result := runCIGuardsScript(t, script, f.root)
+		if result.Status != 1 {
+			t.Errorf("exit status = %d, want 1\nstdout:\n%s\nstderr:\n%s", result.Status, result.Stdout, result.Stderr)
+		}
+		assertContains(t, "stderr", result.Stderr, "pipes a producer into head")
+	})
+
+	t.Run("a continuation followed by a quoted newline keeps the pipeline", func(t *testing.T) {
+		t.Parallel()
+		f := newCIGuardsFixture(t)
+		// The continuation joins two records once; a second tokenization of the
+		// joined text would carry the quote state below into it and drop the
+		// pipeline.
+		script := copyCIGuardsScript(t, "\nls | \\\n  head -1; note=\"start\nend\"\n")
+		result := runCIGuardsScript(t, script, f.root)
+		if result.Status != 1 {
+			t.Errorf("exit status = %d, want 1\nstdout:\n%s\nstderr:\n%s", result.Status, result.Stdout, result.Stderr)
+		}
+		assertContains(t, "stderr", result.Stderr, "pipes a producer into head")
+	})
+
 	t.Run("a quoted hash does not hide a real head pipe", func(t *testing.T) {
 		t.Parallel()
 		f := newCIGuardsFixture(t)
@@ -1083,6 +1139,17 @@ func TestCIGuards(t *testing.T) {
 			".github/workflows/ci.yml",
 			`git diff --no-renames --name-only "$base" "$GITHUB_SHA" > /tmp/changed.txt`,
 			"git diff --no-renames --name-only \"$base\" \"$GITHUB_SHA\" |\\\n          head -1 > /tmp/changed.txt",
+		)
+		ciGuardsExpect(t, f.root, 1, "pipes a producer into head")
+	})
+
+	t.Run("changes step piping a producer into head across a trailing pipe", func(t *testing.T) {
+		t.Parallel()
+		f := newCIGuardsFixture(t)
+		f.replace(
+			".github/workflows/ci.yml",
+			`git diff --no-renames --name-only "$base" "$GITHUB_SHA" > /tmp/changed.txt`,
+			"git diff --no-renames --name-only \"$base\" \"$GITHUB_SHA\" |\n          head -1 > /tmp/changed.txt",
 		)
 		ciGuardsExpect(t, f.root, 1, "pipes a producer into head")
 	})

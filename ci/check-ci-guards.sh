@@ -74,40 +74,55 @@ block_matches_fixed() {
   grep -F "$2" >/dev/null <<<"$1"
 }
 
-# executable_shell MODE: print executable shell text from stdin, one logical
-# line per record, dropping comments and quoted literals. A pipeline mention
-# inside a comment or a quoted string is not executable code; the executable
-# code inside `$(...)` and backtick substitutions is, in both modes. Each line is
-# scanned on its own: a `#` comment runs to the end of its line even when it ends
-# in a backslash, so it cannot swallow the line after it.
+# executable_shell MODE: print the executable shell of stdin, one logical line
+# per output line, dropping comments and the text of quoted literals. A pipeline
+# mention inside a comment or a quoted string is not executable code; the code
+# inside `$(...)` and backtick substitutions is. A statement ends at a newline,
+# a `|` or `&&`/`||`, so the next line's text after those is the same logical
+# line and the pipeline patterns see it whole.
 #
-# MODE `code` keeps a backslash outside a comment, then the whitespace that
-# follows it, and carries the line on: a producer split across a continuation is
-# one logical line. MODE `search` drops that backslash and whitespace, so a
-# phrase whose two halves (`a &&` / `b`) a continuation wraps is still one match
-# after the join. The self-scan uses `code`, which leaves its own escaped text
-# unpaired.
+# Each line is rendered on its own, carrying the quote and `$(...)` state across
+# lines (a multi-line string is one string), so a `#` comment always ends at its
+# own newline, even one the line ends in a backslash with. A backslash outside a
+# comment escapes the next character (an escaped `'` opens no string) unless it
+# is the last character of the line, where it joins the next line to this one
+# and its own indentation is dropped. Single quotes are literal; `$'...'` is
+# ANSI-C quoting, where a backslash escapes the next character as well; a `"`
+# keeps its literal text, while `$'...'` and substitutions contribute their
+# executable code.
+#
+# MODE `code` renders for the pipeline patterns. MODE `search` joins a
+# continuation without dropping its indentation, so a phrase whose two halves a
+# continuation wraps (`a &&` then `b`) still matches once joined.
 # shellcheck disable=SC2016 # awk fields and regex anchors, not shell expansions.
 executable_shell() {
   awk -v mode_arg="${1:-code}" '
-    BEGIN { SQ = "\047"; DQ = "\042"; BT = "\140"; search = (mode_arg == "search") }
-    function run(   i, c) {
-      run_out = ""
-      for (i = 1; i <= length(run_in); i++) {
-        c = substr(run_in, i, 1)
+    BEGIN { SQ = "\047"; DQ = "\042"; BT = "\140"; DOLLAR = "\044"; search = (mode_arg == "search") }
+    # render_line(   i, c) renders the current line into seg, carrying quote and
+    # substitution state across lines.
+    function render_line(   i, len) {
+      seg = ""
+      len = length($0)
+      for (i = 1; i <= len; i++) {
+        c = substr($0, i, 1)
         if (mode == 1) {
-          if (c == SQ) { mode = stack_mode[sp]; sp--; prev = SQ; run_out = run_out " " }
+          if (c == SQ) { mode = stack_mode[sp]; sp--; seg = seg " "; prev = SQ }
+          continue
+        }
+        if (mode == 5) {
+          if (c == "\\") { i++; continue }
+          if (c == SQ) { mode = stack_mode[sp]; sp--; seg = seg " "; prev = SQ }
           continue
         }
         if (mode == 2) {
           if (c == "\\") { i++; continue }
-          if (c == DQ) { mode = stack_mode[sp]; sp--; prev = DQ; run_out = run_out " "; continue }
-          if (c == "$" && substr(run_in, i + 1, 1) == "(") {
+          if (c == DQ) { mode = stack_mode[sp]; sp--; seg = seg " "; prev = DQ; continue }
+          if (c == DOLLAR && substr($0, i + 1, 1) == "(") {
             sp++
             stack_mode[sp] = 2
             stack_paren[sp] = 1
             mode = 3
-            run_out = run_out " "
+            seg = seg " "
             i++
             continue
           }
@@ -115,60 +130,79 @@ executable_shell() {
             sp++
             stack_mode[sp] = 2
             mode = 4
-            run_out = run_out " "
+            seg = seg " "
             continue
           }
           continue
         }
         if (mode == 3 || mode == 4) {
-          if (c == SQ) { sp++; stack_mode[sp] = mode; mode = 1; run_out = run_out " "; continue }
-          if (c == DQ) { sp++; stack_mode[sp] = mode; mode = 2; run_out = run_out " "; continue }
+          if (c == SQ) { sp++; stack_mode[sp] = mode; mode = 1; seg = seg " "; continue }
+          if (c == DQ) { sp++; stack_mode[sp] = mode; mode = 2; seg = seg " "; continue }
           if (c == "\\") {
-            run_out = run_out c
-            if (i < length(run_in)) { i++; run_out = run_out substr(run_in, i, 1) }
+            seg = seg c
+            if (i < len) { i++; seg = seg substr($0, i, 1) }
             prev = ""
             continue
           }
-          if (mode == 3 && c == "(") { stack_paren[sp]++; run_out = run_out c; prev = c; continue }
+          if (mode == 3 && c == "(") { stack_paren[sp]++; seg = seg c; prev = c; continue }
           if (mode == 3 && c == ")") {
             stack_paren[sp]--
-            if (stack_paren[sp] == 0) { mode = stack_mode[sp]; sp--; run_out = run_out " "; prev = ")"; continue }
-            run_out = run_out c
+            if (stack_paren[sp] == 0) { mode = stack_mode[sp]; sp--; seg = seg " "; prev = ")"; continue }
+            seg = seg c
             prev = c
             continue
           }
-          if (mode == 4 && c == BT) { mode = stack_mode[sp]; sp--; run_out = run_out " "; prev = BT; continue }
+          if (mode == 4 && c == BT) { mode = stack_mode[sp]; sp--; seg = seg " "; prev = BT; continue }
           if (c == "#" && (prev == "" || prev ~ /[ \t;&|()]/)) break
-          run_out = run_out c
+          seg = seg c
           prev = c
           continue
         }
-        if (c == SQ) { sp++; stack_mode[sp] = 0; mode = 1; run_out = run_out " "; continue }
-        if (c == DQ) { sp++; stack_mode[sp] = 0; mode = 2; run_out = run_out " "; continue }
+        if (c == SQ) { sp++; stack_mode[sp] = 0; mode = 1; seg = seg " "; continue }
+        if (c == DQ) { sp++; stack_mode[sp] = 0; mode = 2; seg = seg " "; continue }
+        if (c == DOLLAR && substr($0, i + 1, 1) == SQ) { sp++; stack_mode[sp] = 0; mode = 5; seg = seg " "; i++; continue }
         if (c == "#" && (prev == "" || prev ~ /[ \t;&|()]/)) break
-        # A line-continuation backslash is not executable text: the first
-        # command of the next line follows the operator before it, so drop the
-        # backslash and the whitespace that indents the continuation.
-        if (c == "\\" && i == length(run_in)) {
-          backslash_at_end = 1
+        if (c == "\\") {
+          if (i == len) {
+            backslash_at_end = 1
+            continue
+          }
+          seg = seg c
+          i++
+          seg = seg substr($0, i, 1)
+          prev = ""
           continue
         }
-        run_out = run_out c
+        seg = seg c
         prev = c
       }
     }
-    {
-      run_in = $0
-      backslash_at_end = 0
-      run()
-      if (backslash_at_end) {
-        if (length(buf) > 0) buf = buf " " run_out
-        else buf = run_out
-        next
-      }
-      if (length(buf) > 0) { run_in = buf " " run_out; run(); buf = "" }
-      if (run_out !~ /^[ \t]*$/) print run_out
+    # ends_statement: the rendered line finishes its statement unless it ends in
+    # a backslash continuation, a `|`, or `&&`/`||`.
+    function ends_statement(   rtrimmed) {
+      if (backslash_at_end) return 0
+      rtrimmed = seg
+      sub(/[ \t]+$/, "", rtrimmed)
+      return !(rtrimmed ~ /(\|\||&&|\|)$/)
     }
+    {
+      backslash_at_end = 0
+      render_line()
+      complete = ends_statement()
+      if (length(buf) > 0) {
+        buf = buf " " (search && !complete ? seg : (seg ~ /^[ \t]*$/ ? "" : seg))
+      } else {
+        buf = seg
+      }
+      if (!complete) next
+      if (buf !~ /^[ \t]*$/) print buf
+      buf = ""
+    }
+    # A newline ends the current word, so a `#` at the start of the next line
+    # starts a comment even when this line ended in a word character. Keep the
+    # quote state (a multi-line string is one string); only the token boundary
+    # resets, and a backslash continuation has no boundary to reset.
+    { if (backslash_at_end == 0) prev = "" }
     END { if (length(buf) > 0) print buf }
   '
 }
