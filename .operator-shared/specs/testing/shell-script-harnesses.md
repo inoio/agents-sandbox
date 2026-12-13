@@ -105,14 +105,14 @@ See [test isolation](test-isolation.md) for the Go-side seam contract this sits 
 
 ## Current state
 
-The migration is complete. Nineteen harnesses live in the Go `test/scripts` package —
+The migration is complete. Twenty harnesses live in the Go `test/scripts` package —
 `open-backport-pr`, `backport-audit`, `changed-files`, `changed-targets`, `upstream-drift`,
-`enqueue-pr`, `new-changelog-fragment`, `event-base`, `brain-check`, `check`, `changelog`, `ci-guards`,
-`classify-changes`, `deadcode`, `surface-sweep`, `envelope`, `rebase-status`,
-`cleanup-merged-branches`, and `check-docs` — each driving its standalone `scripts/*.sh` or
+`enqueue-pr`, `pr-review-state`, `new-changelog-fragment`, `event-base`, `brain-check`, `check`,
+`changelog`, `ci-guards`, `classify-changes`, `deadcode`, `surface-sweep`, `envelope`,
+`rebase-status`, `cleanup-merged-branches`, and `check-docs` — each driving its standalone `scripts/*.sh` or
 `ci/*.sh` tool through `RunScript` with go-git `gittest` fixtures and re-exec fakes; the two
 porcelain fixtures (`rebase-status`, `cleanup-merged-branches`) drive real git through the shared
-exec-git helper. The helpers are `GitIsolationEnvironment` in
+exec-git helper, as does `ci-guards` The helpers are `GitIsolationEnvironment` in
 `internal/testutil`, and `RunScript`, `gittest`, and `fakecmd` as `*_helpers_test.go` in
 `test/scripts`; each migrated Make target runs `go test ./test/scripts/ -run <Tool>`, and
 `scripts/changed-targets.sh` selects it from both the tool path and the

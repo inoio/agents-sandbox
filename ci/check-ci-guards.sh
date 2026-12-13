@@ -532,11 +532,13 @@ has_token "$classify_content" '[ "$code" = true ]' \
   "ci/classify-changes.sh: does not derive exec from code (missing [ \"\$code\" = true ])"
 # The `changes` step's inline shell stays pipe-free: with no single `|` in the
 # block, nothing there can pipe a producer into an early exit, and the check
-# needs no shell parsing. `||` is a logical OR, not a pipeline, and a block
-# scalar's `key: |` header is YAML, not shell.
+# needs no shell parsing. `||` is a logical OR, not a pipeline, a block scalar's
+# `key: |` (with any chomping indicator) is YAML, not shell, and a whole-line
+# comment or a line marked `# pipe-guard: ok: <reason>` is skipped.
 changes_pipes="$(printf '%s\n' "$changes_block" | awk '
+  /pipe-guard: ok/ { next }
   /^[[:space:]]*#/ { next }
-  /^[[:space:]]*[A-Za-z_-]+:[[:space:]]*\|[[:space:]]*$/ { next }
+  /^[[:space:]]*[A-Za-z_-]+:[[:space:]]*\|[-+0-9]*[[:space:]]*$/ { next }
   { line = $0; gsub(/\|\|/, "", line); if (line ~ /\|/) print }
 ')"
 if [[ -n "$changes_pipes" ]]; then

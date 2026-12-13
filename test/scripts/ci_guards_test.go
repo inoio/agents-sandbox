@@ -924,7 +924,15 @@ func TestCIGuards(t *testing.T) {
 
 	t.Run("this repository", func(t *testing.T) {
 		t.Parallel()
-		ciGuardsExpect(t, repositoryRoot(t), 0, "")
+		root := repositoryRoot(t)
+		if _, err := os.Stat(filepath.Join(root, ".git")); err != nil {
+			// The hermetic envelope runs the suite in a copy made without .git
+			// (specs/testing/test-isolation.md). There the guard cannot enumerate
+			// the tracked scripts and reports that instead of passing vacuously.
+			ciGuardsExpect(t, root, 1, "cannot list the tracked shell scripts")
+			return
+		}
+		ciGuardsExpect(t, root, 0, "")
 	})
 
 	t.Run("the checker reads whole inputs, not a first match or a first line", func(t *testing.T) {
@@ -1015,6 +1023,27 @@ func TestCIGuards(t *testing.T) {
 			"changes",
 			`output="$(ci/classify-changes.sh /tmp/changed.txt)"`,
 			"# the classifier's list | the exempt set\n            output=\"$(ci/classify-changes.sh /tmp/changed.txt)\"",
+			false,
+		)
+		ciGuardsExpect(t, f.root, 0, "")
+	})
+
+	t.Run("a block scalar header with a chomping indicator is not a pipe", func(t *testing.T) {
+		t.Parallel()
+		f := newCIGuardsFixture(t)
+		f.replace(".github/workflows/ci.yml",
+			"        run: |\n          set -euo pipefail\n          code=false",
+			"        run: |-\n          set -euo pipefail\n          code=false")
+		ciGuardsExpect(t, f.root, 0, "")
+	})
+
+	t.Run("a marked line in the changes step is not a pipe", func(t *testing.T) {
+		t.Parallel()
+		f := newCIGuardsFixture(t)
+		f.replaceInJob(
+			"changes",
+			`output="$(ci/classify-changes.sh /tmp/changed.txt)"`,
+			"output=\"$(ci/classify-changes.sh /tmp/changed.txt)\" # pipe-guard: ok: names the pipe it forbids | here",
 			false,
 		)
 		ciGuardsExpect(t, f.root, 0, "")
