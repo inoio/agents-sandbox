@@ -10,14 +10,25 @@ tone_instructions: "Terse and specific: name each defect and where it is, cite t
 reviews:
   profile: assertive
 
+  # Reviews are opt-in to bound the OSS per-hour review allowance: no review runs
+  # until someone adds the `review-ready` label (or asks for one with
+  # `@coderabbitai review`). `auto_incremental_review: false` keeps a labeled pull
+  # request from being re-reviewed on every push; request the next round after the
+  # head settles.
   auto_review:
-    enabled: true
+    enabled: false
+    auto_incremental_review: false
+    labels:
+      - "review-ready"
     drafts: false
+    # `base_branches` and `ignore_usernames` filter the label-triggered reviews;
+    # an explicit `@coderabbitai review` request still reviews the pull request.
     base_branches:
       - "^main$"
       - "^release/.*$"
     ignore_usernames:
       - "dependabot[bot]"
+      - "github-actions[bot]"
 
   poem: false
   sequence_diagrams: false
