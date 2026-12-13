@@ -52,9 +52,10 @@ does not persist:
 
 A home volume is kept when either:
 
-- a live sandbox mounts it - the `Named` mount at `/home/dev` in the sandbox's persisted config
-  (`msb.SandboxHandle.ConfigMounts`). After `SweepSandboxes` this normally holds nothing; it guards against a volume a
-  failed sandbox removal still pins; or
+- a live sandbox mounts it - any `Named` mount in the sandbox's persisted config (`msb.SandboxHandle.ConfigMounts`),
+  at any guest path: `/home/dev` for a project VM, `/mnt/home` for a volume prefill, `/src` and `/dst` for a copy or
+  edit. After `SweepSandboxes` this normally holds nothing; it guards against a volume a failed sandbox removal still
+  pins; or
 - a persistent project state names it as `HomeVolume` or `RecoveredHomeVolume`, or an adoption claim owns it. Both
   fields count in every state, including a state that sets both: a home action keeps an adoption marker written
   concurrently with it beside the new `HomeVolume`, and home resolution prefers the recovered volume.
@@ -76,13 +77,20 @@ unreferenced.
 ### Sweep
 
 - The sweep runs at suite start and at teardown, after `SweepSandboxes` and before the root is removed or kept. It is
-  best-effort: a failure is logged and never fails a suite. The start sweep also reports whether it listed the
-  sandboxes and left none, which the budget reset below requires.
-- It enumerates the msb home's volumes through the isolated launcher (`volume list --format json`), lists the remaining
-  sandboxes (`sandbox list --format json`) and reads each one's mounts (`sandbox inspect <name> --format json`, whose
-  detail carries them), and removes each volume outside the keep set with `volume remove --force --yes` under a bounded
-  context. `--force` is required because the child's state root is only one of the state roots; the sweep's union is the
-  authority, not the CLI's own reference check.
+  best-effort: a failure is logged and never fails a suite. The start sweep also reports whether it listed the project
+  and task sandboxes and left neither, which the budget reset below requires.
+- It enumerates the msb home's volumes through the isolated launcher (`volume list --format json`), lists every
+  remaining sandbox and reads each one's mounts (`sandbox inspect <name> --format json`, whose detail carries them),
+  and removes each volume outside the keep set with `volume remove --force --yes` under a bounded context. `--force` is
+  required because the child's state root is only one of the state roots; the sweep's union is the authority, not the
+  CLI's own reference check.
+- The sandbox listing is two calls, because `sandbox list` hides task sandboxes: `vm.ListSandboxes` drops every entry
+  `naming.SandboxIdentity` classifies as a task. The sweep lists those separately with `sandbox list --label
+  org.agents-sandbox.type=task`, which needs `sandbox list` to honour an explicit type filter instead of always
+  suppressing tasks. A prefill, copy, or edit task sandbox mounts the volumes it touches, so leaving it out of the
+  listing would let the sweep remove a live volume.
+- The start sandbox sweep also destroys task leftovers (`sandbox remove --force --yes` by name), so a killed prefill
+  does not keep pinning a volume across runs.
 - A state root that cannot be read or parsed aborts the sweep with a log and no removal. An unreadable state cannot
   prove a volume unreferenced, so the sweep fails closed, the same posture as `state.HomeVolumeReferences`.
 - A removal or listing failure is logged and retried by the next sweep. A volume a remaining sandbox mounts is in the
@@ -133,14 +141,14 @@ isolation rules reject.
   only while the retained data leaves room under it.
 - `AGENTS_SANDBOX_MSB_DISK_BUDGET` (a human size such as `20G`; unset disables the reset) caps a reused root's cache.
   The caching `make` targets set it; a bare `go test -tags msb` inherits whatever the environment carries. At suite
-  start, after the start sandbox sweep has listed an empty sandbox set, the suite measures the root's apparent size
-  without following symlinks. Over budget, it removes the suite's msb home (`<root>/data/agents-sandbox/msb`) and
+  start, after the start sandbox sweep has listed no sandbox of either kind, the suite measures the root's apparent
+  size without following symlinks. Over budget, it removes the suite's msb home (`<root>/data/agents-sandbox/msb`) and
   every persistent state root (`<root>/runs/*/state` and `<root>/state`), logs the reclaimed size, and continues; the
   prebuild reinstalls the runtime and reloads the images, so the run is cold. The project dirs, the compiled launcher,
   `tmp/`, and each run's home tree under `runs/<agent>/` apart from its `state/` stay.
-- The reset requires the sweep's confirmation, not just the lock. A start sweep that cannot list the sandboxes, or
-  that leaves one behind, skips the reset with a log: the reuse lock keeps other suites out, but a killed suite's VM
-  can still be running against this home, and the reset would delete it underneath that VM.
+- The reset requires the sweep's confirmation, not just the lock. A start sweep that cannot list the project or task
+  sandboxes, or that leaves one of either behind, skips the reset with a log: the reuse lock keeps other suites out,
+  but a killed suite's VM can still be running against this home, and the reset would delete it underneath that VM.
 - The budget bounds the cache, not the whole root. Project dirs are per-project checkouts, the run home trees hold each
   harness's HOME, and `tmp/` grows with what a run writes, so the retained data alone can exceed any budget. The check
   measures the retained size first (the root
