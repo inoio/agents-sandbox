@@ -46,6 +46,7 @@ func TestBuildImageBuildKitRealDocker(t *testing.T) {
 
 	var lines []string
 	req := testBuildRequest([]byte("FROM scratch\nCOPY Dockerfile /Dockerfile\n"), "", "", "", imageIdentity{})
+	req.plan.rendered, req.plan.dockerfileID = withTestImageLabel(req.plan.rendered, "")
 	req.cacheFrom, req.cacheTo = imageCacheEnv(sanitizeTag(tag))
 	buildErr := buildImageBuildKit(
 		ctx,

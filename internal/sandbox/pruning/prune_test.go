@@ -812,3 +812,77 @@ func TestRenderPruneSummaryIgnoresStorageEntries(t *testing.T) {
 		}
 	}
 }
+
+// TestPruneKeepsTheImageOfAVMLeftInPlace pins the hand-off from the sandbox
+// phase to the image phase: a stale VM a starter holds the project-VM lock for
+// is left in place, so its runner image is not retired with it.
+func TestPruneKeepsTheImageOfAVMLeftInPlace(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	const slug = "proj-1mjusbm3wikhb0"
+	old := time.Now().Add(-15 * 24 * time.Hour)
+	ref := "agents-sandbox/runner-" + slug + ":opencode-latest"
+	vmHandle := &msbtest.MockSandboxHandle{
+		Name_:      "agents-sandbox-vm-" + slug + "-opencode",
+		Status_:    msb.SandboxStatusStopped,
+		UpdatedAt_: old,
+		Image_:     ref,
+	}
+	client := &msbtest.MockMsbClient{
+		Sandboxes: []msb.SandboxHandle{vmHandle},
+		Images:    []msb.ImageHandle{&msbtest.MockImageHandle{Reference_: ref, CreatedAt_: old}},
+	}
+	msbtest.WithMsbMock(t, client)
+	dockertest.WithNoopDockerMock(t)
+	release, err := state.AcquireProjectVMLockShared(state.Key{Slug: slug, Agent: "opencode"})
+	if err != nil {
+		t.Fatalf("AcquireProjectVMLockShared: %v", err)
+	}
+	defer release()
+	testUI := termiotest.NewTestMock(t)
+
+	if _, err := Prune(context.Background(), docker.Get(), PruneOptions{Age: 7 * 24 * time.Hour}, &testUI); err != nil {
+		t.Fatalf("Prune: %v", err)
+	}
+	if vmHandle.DidRemove() {
+		t.Fatal("the VM a starter holds was removed")
+	}
+	if len(client.RemovedImages) != 0 {
+		t.Errorf("RemovedImages = %v, want the in-use VM's image kept", client.RemovedImages)
+	}
+}
+
+// TestPruneKeepsTheImagesOfAReplacedSurvivor pins retention by key: the VM that
+// survives under the name may use a different runner image than the one the
+// snapshot listed, and both are kept however old they are.
+func TestPruneKeepsTheImagesOfAReplacedSurvivor(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	const slug = "proj-1mjusbm3wikhb0"
+	old := time.Now().Add(-15 * 24 * time.Hour)
+	name := "agents-sandbox-vm-" + slug + "-opencode"
+	snapshotRef := "agents-sandbox/runner-" + slug + ":opencode-old"
+	survivorRef := "agents-sandbox/runner-" + slug + ":opencode-latest"
+	client := &msbtest.MockMsbClient{
+		Sandboxes: []msb.SandboxHandle{&msbtest.MockSandboxHandle{
+			Name_: name, Status_: msb.SandboxStatusStopped, UpdatedAt_: old, Image_: snapshotRef,
+		}},
+		GetSandboxFn: func(context.Context, string) (msb.SandboxHandle, error) {
+			return &msbtest.MockSandboxHandle{
+				Name_: name, Status_: msb.SandboxStatusRunning, UpdatedAt_: time.Now(), Image_: survivorRef,
+			}, nil
+		},
+		Images: []msb.ImageHandle{
+			&msbtest.MockImageHandle{Reference_: snapshotRef, CreatedAt_: old},
+			&msbtest.MockImageHandle{Reference_: survivorRef, CreatedAt_: old},
+		},
+	}
+	msbtest.WithMsbMock(t, client)
+	dockertest.WithNoopDockerMock(t)
+	testUI := termiotest.NewTestMock(t)
+
+	if _, err := Prune(context.Background(), docker.Get(), PruneOptions{Age: 7 * 24 * time.Hour}, &testUI); err != nil {
+		t.Fatalf("Prune: %v", err)
+	}
+	if len(client.RemovedImages) != 0 {
+		t.Errorf("RemovedImages = %v, want the survivor's and the snapshot's image kept", client.RemovedImages)
+	}
+}

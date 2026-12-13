@@ -89,7 +89,13 @@ is registered before `resolve-identity`, so it pre-resolves
 those keys itself (`currentRunImageKeys`: the checkout slug plus the legacy repo slugs, best effort, nothing retained on
 failure); `resolve-identity` stays the authority for the key the rest of the run uses. The task starts after the
 session's `ensure-vm`, runs concurrently with `attach`, and has its output captured and replayed once the session
-releases the terminal. Under `--dry-run` it only reports.
+releases the terminal. Under `--dry-run` it only reports. A stale project VM is destroyed only under its
+`ensure-vm.lock`, taken exclusively without waiting (`state.TryProjectVMLock`): a VM being created or started is
+skipped and left for the next sweep, and under the lock the VM's status is read again and judged against the age, while
+the destroy goes through the snapshot's identity-bound handle. A VM still present afterwards (in use, replaced under its name,
+or a lock, lookup or removal that failed) has its key retained for the image phase (`PruneState.keeping`): all of that key's runner images
+survive, whichever one the surviving VM uses, and the native image-data prune is deferred with it. A
+dry run destroys nothing and counts from the snapshot without the lock.
 
 **Background maintenance.** Stage 3 and any later startup sweep run under `maintenance.Group`: `cmd` registers each
 named task before the session, the session starts the group once `prepareSandbox` returns (`RunOptions.StartMaintenance`),
@@ -146,8 +152,15 @@ decision was read from (`reconfigPlan.existingVM`). Under `--dry-run-vm` a migra
 See `specs/vm/reconfig-decision.md`.
 
 **`ensure-vm`.** Creates, starts, recreates or reconnects the project VM, using the handle `plan-reconfig` read instead
-of looking the VM up again. Creation and recreation take the per-project `ensure-vm.lock`; starting or reconnecting to
-an existing VM takes the lock-free fast path (`resolveExistingVM`). Creation includes the create-only inputs threaded
+of looking the VM up again. Creation and recreation take the per-project `ensure-vm.lock` exclusively; starting or
+reconnecting to an existing VM takes it shared for the connect-or-start (`resolveExistingVMUnderStartLock`), so
+concurrent starters never wait on each other but a prune cannot destroy a VM mid-start. The post-lock re-check already
+holds the lock exclusively and must not take it shared again: a second flock on another file description would wait on
+itself. The shared acquire waits, without honoring cancellation, while another process creates or recreates the same
+key's VM, including that creation's image load; this is the accepted cost of excluding a prune. A VM gone or replaced by the time
+connect-or-start runs (a prune that won the lock) fails the run with a rerun hint rather than being created there: the
+plan was made for the kept VM, and applying it to a fresh one would skip what a creation needs; the next run plans
+afresh. Creation includes the create-only inputs threaded
 from `RunOptions`: the optional `max-lifetime` bound on the VM's uptime since its last start (`RunOptions.MaxLifetime` →
 `msb.SandboxSpec.MaxDuration`) and nested virtualization (`RunOptions.NestedVirt` → `msb.SandboxSpec.NestedVirt`); a
 creation first loads the runner image into msb

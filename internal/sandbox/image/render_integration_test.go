@@ -214,6 +214,7 @@ func TestRenderDockerfileMissingGuestToolFailsBuild(t *testing.T) {
 		renderBytesVersion(t, a, version, []byte("FROM debian:trixie-slim\n"), dockerOff),
 		version, "", "", imageIdentity{},
 	)
+	req.plan.rendered, req.plan.dockerfileID = withTestImageLabel(req.plan.rendered, version)
 	req.buildCACertificates = integrationBuildCACertificates(t)
 	buildErr := buildImage(
 		ctx, docker.Get(), a,
@@ -261,6 +262,7 @@ func TestRenderDockerfileMissingRuntimeLibFailsBuild(t *testing.T) {
 		renderBytesVersion(t, a, version, []byte("FROM debian:trixie-slim\n"), dockerOff),
 		version, "", "", imageIdentity{},
 	)
+	req.plan.rendered, req.plan.dockerfileID = withTestImageLabel(req.plan.rendered, version)
 	req.buildCACertificates = integrationBuildCACertificates(t)
 	buildErr := buildImage(
 		ctx, docker.Get(), a,
@@ -673,6 +675,7 @@ func buildDockerfileTagOutput(
 		}
 	}
 	req := testBuildRequest(dockerfile, agentVersion, "", "", imageIdentity{})
+	req.plan.rendered, req.plan.dockerfileID = withTestImageLabel(req.plan.rendered, agentVersion)
 	req.buildCACertificates = integrationBuildCACertificates(t)
 	req.cacheFrom, req.cacheTo = imageCacheEnv(sanitizeTag(tag))
 	if dockerEnabled {

@@ -54,6 +54,10 @@ const (
 	// base36 hash), so a later run recognises the image as ours and reuses it
 	// instead of reloading.
 	readbackRunnerSlug = "readback-1mjusbm3wikhb0"
+	// readbackProjectDockerfile marks the fallback-built image as test-built,
+	// like every other suite build. It references the managed base so the image
+	// keeps the same base it would without a project Dockerfile.
+	readbackProjectDockerfile = "FROM agents-sandbox/runner-base\nLABEL org.agents-sandbox.testing=true\n"
 	// readbackCredentialProvider is the integration id the test's static key is
 	// stored under; the probe reports it as Credential.Provider.
 	readbackCredentialProvider = "openai"
@@ -199,7 +203,7 @@ func ensureOpenCode2RunnerImage(t *testing.T, ctx context.Context, client sandbo
 		configpaths.NewRealConfigPaths(),
 		profile,
 		readbackRunnerSlug,
-		nil,
+		[]byte(readbackProjectDockerfile),
 		image.BuildOptions{},
 		readbackTestUI(),
 	)

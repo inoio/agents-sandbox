@@ -11,6 +11,8 @@ import (
 	"time"
 
 	"golang.org/x/term"
+
+	"github.com/inoio/agents-sandbox/internal/configpaths"
 )
 
 // TestQuitIntervalKeepsPairsRapidAndWaitsBetweenThem pins the quit tap cadence:
@@ -192,6 +194,122 @@ func TestBuildProjectImagePreservesMissingSuiteRootCause(t *testing.T) {
 	_, err := BuildProjectImage(root, "", ProjectDir(root, "project"), "opencode2", true)
 	if !errors.Is(err, os.ErrNotExist) || !strings.Contains(err.Error(), "prepare project dir") {
 		t.Errorf("BuildProjectImage error = %v, want the missing-root cause and context", err)
+	}
+}
+
+func TestBuildProjectImageReportsAnObstructedProjectConfigDir(t *testing.T) {
+	root := t.TempDir()
+	project := ProjectDir(root, "project")
+	if err := os.MkdirAll(project, 0o750); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(
+		filepath.Join(project, configpaths.ProjectConfigDir),
+		[]byte("not a directory\n"),
+		0o600,
+	); err != nil {
+		t.Fatal(err)
+	}
+
+	_, err := BuildProjectImage(root, filepath.Join(root, "unused-launcher"), project, "opencode2", false)
+	if err == nil || !strings.Contains(err.Error(), "prepare test project") {
+		t.Fatalf("BuildProjectImage = %v, want the fixture error", err)
+	}
+	requireWrappedCause(t, err)
+}
+
+// TestBuildProjectImageRemovesTheFixtureWhenApprovalFails pins that a per-project
+// build leaves no fixture behind when the approval cannot be recorded.
+func TestBuildProjectImageRemovesTheFixtureWhenApprovalFails(t *testing.T) {
+	root := t.TempDir()
+	obstructRootState(t, root)
+	project := ProjectDir(root, "project")
+
+	_, err := BuildProjectImage(root, filepath.Join(root, "unused-launcher"), project, "opencode2", false)
+	if err == nil || !strings.Contains(err.Error(), "approve test project") {
+		t.Fatalf("BuildProjectImage = %v, want the approval error", err)
+	}
+	requireWrappedCause(t, err)
+	if _, statErr := os.Stat(filepath.Join(project, configpaths.ProjectConfigDir)); !os.IsNotExist(statErr) {
+		t.Errorf("fixture survived the failed approval (stat error %v)", statErr)
+	}
+}
+
+// TestBuildHarnessImagesRemovesEveryFixtureWhenALaterProjectFails pins the
+// deferred cleanup: a pair that fails after earlier fixtures were written must
+// still leave no project Dockerfile behind.
+func TestBuildHarnessImagesRemovesEveryFixtureWhenALaterProjectFails(t *testing.T) {
+	root := t.TempDir()
+
+	err := BuildHarnessImages(t, root, []ProjectAgent{
+		{Project: "first", Agent: "opencode2"},
+		{Project: "second", Agent: "opencode2"},
+		{Project: "..", Agent: "opencode2"},
+	})
+	if err == nil || !strings.Contains(err.Error(), "create project dir for ..") {
+		t.Fatalf("BuildHarnessImages = %v, want the invalid project name's error", err)
+	}
+	for _, name := range []string{"first", "second"} {
+		configDir := filepath.Join(ProjectDir(root, name), configpaths.ProjectConfigDir)
+		if _, statErr := os.Stat(configDir); !os.IsNotExist(statErr) {
+			t.Errorf("the %s fixture survived the failed prebuild (stat error %v)", name, statErr)
+		}
+	}
+}
+
+// TestBuildHarnessImagesReportsAnObstructedProjectConfigDir pins that a project
+// whose config dir cannot be created fails the prebuild instead of building from
+// an unmarked image.
+func TestBuildHarnessImagesReportsAnObstructedProjectConfigDir(t *testing.T) {
+	root := t.TempDir()
+	project := ProjectDir(root, "project")
+	if err := os.MkdirAll(project, 0o750); err != nil {
+		t.Fatal(err)
+	}
+	obstruction := filepath.Join(project, configpaths.ProjectConfigDir)
+	if err := os.WriteFile(obstruction, []byte("not a directory\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	err := BuildHarnessImages(t, root, []ProjectAgent{{Project: "project", Agent: "opencode2"}})
+	if err == nil || !strings.Contains(err.Error(), "prepare test project project") {
+		t.Fatalf("BuildHarnessImages = %v, want the fixture error", err)
+	}
+	requireWrappedCause(t, err)
+	if data, readErr := os.ReadFile(obstruction); readErr != nil || string(data) != "not a directory\n" {
+		t.Errorf("obstruction = %q/%v, want it preserved", data, readErr)
+	}
+}
+
+// TestBuildHarnessImagesRemovesTheFixtureWhenApprovalFails pins that the written
+// fixture is cleaned up on the approval return path too.
+func TestBuildHarnessImagesRemovesTheFixtureWhenApprovalFails(t *testing.T) {
+	root := t.TempDir()
+	obstructRootState(t, root)
+
+	err := BuildHarnessImages(t, root, []ProjectAgent{{Project: "project", Agent: "opencode2"}})
+	if err == nil || !strings.Contains(err.Error(), "approve test project project") {
+		t.Fatalf("BuildHarnessImages = %v, want the approval error", err)
+	}
+	requireWrappedCause(t, err)
+	if _, statErr := os.Stat(projectFixturePath(ProjectDir(root, "project"))); !os.IsNotExist(statErr) {
+		t.Errorf("fixture survived the failed approval (stat error %v)", statErr)
+	}
+}
+
+// obstructRootState makes the suite's root-state writes fail by putting a regular
+// file where the launcher's state directory belongs.
+func obstructRootState(t *testing.T, root string) {
+	t.Helper()
+	if err := os.MkdirAll(filepath.Join(root, stateDirName), 0o750); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(
+		filepath.Join(root, stateDirName, launcherStateDirName),
+		[]byte("not a directory\n"),
+		0o600,
+	); err != nil {
+		t.Fatal(err)
 	}
 }
 

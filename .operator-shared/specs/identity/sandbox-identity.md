@@ -19,7 +19,7 @@ Enumeration tolerates the same race. The v0.8 SDK observes each listed entry sep
 
 Per-path handling:
 
-- **Prune** (best-effort cleanup): skip-and-report on replaced or gone; removal must never use a bare name.
+- **Prune** (best-effort cleanup): skip-and-report on replaced or gone; removal must never use a bare name. A project VM's fresh status is read by name under its `ensure-vm.lock`, but only to decide; the destroy uses the snapshot's handle.
 - **Throwaway task sandboxes** (prefill/copy/edit): destroy through the live sandbox they created; tolerate replaced/not-found.
 - **Reconfig replace**: destroy the held old VM — the handle the reconfig decision was read from (`readLiveProjectVM`) — through its handle with the SDK's atomic `Destroy` (identity-safe stop-and-remove) when its config changed. An already-gone name is recreated; a replaced identity **fails closed** (errors) — the name now holds a sandbox this session did not create, so routing to recreate would silently attach to it and skip the requested image/mount changes. The destroy runs inside the same per-`(slug, agent)` creation flock (`ensure-vm.lock`) that serializes creation, so a concurrent invocation cannot drive a create/recreate while this one is still tearing the old VM down.
 - **Reaper**: its live sandbox being replaced or gone is terminal — stop waiting, return.
