@@ -1008,6 +1008,18 @@ func TestCIGuards(t *testing.T) {
 		ciGuardsExpect(t, f.root, 1, "cannot list the tracked shell scripts")
 	})
 
+	t.Run("a comment line in the changes step is not a pipe", func(t *testing.T) {
+		t.Parallel()
+		f := newCIGuardsFixture(t)
+		f.replaceInJob(
+			"changes",
+			`output="$(ci/classify-changes.sh /tmp/changed.txt)"`,
+			"# the classifier's list | the exempt set\n            output=\"$(ci/classify-changes.sh /tmp/changed.txt)\"",
+			false,
+		)
+		ciGuardsExpect(t, f.root, 0, "")
+	})
+
 	t.Run("a logical OR in the changes step is not a pipe", func(t *testing.T) {
 		t.Parallel()
 		f := newCIGuardsFixture(t)
@@ -1043,13 +1055,6 @@ func runCIGuards(t *testing.T, root string) ScriptResult {
 	t.Helper()
 	repository := repositoryRoot(t)
 	return RunScript(t, repository, nil, filepath.Join(repository, "ci", "check-ci-guards.sh"), root)
-}
-
-// runCIGuardsScript runs a specific checker script against root, so a copy with
-// an injected line exercises the self-scan.
-func runCIGuardsScript(t *testing.T, script, root string) ScriptResult {
-	t.Helper()
-	return RunScript(t, repositoryRoot(t), nil, script, root)
 }
 
 // copyCIGuardsScript copies the real checker into a temp file and appends text,

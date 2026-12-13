@@ -708,7 +708,12 @@ func (h *enqueuePrHarness) runNative(docs map[string]string, extra map[string]st
 
 // runMode seeds the per-PR payloads and executes the script in mode, which is
 // the flag that selects a stack landing, with the PR numbers in order.
-func (h *enqueuePrHarness) runMode(mode string, docs map[string]string, extra map[string]string, prs ...string) ScriptResult {
+func (h *enqueuePrHarness) runMode(
+	mode string,
+	docs map[string]string,
+	extra map[string]string,
+	prs ...string,
+) ScriptResult {
 	h.t.Helper()
 	viewDir := filepath.Join(h.workDir, "views")
 	enqueuedDir := filepath.Join(h.workDir, "enqueued")

@@ -535,6 +535,7 @@ has_token "$classify_content" '[ "$code" = true ]' \
 # needs no shell parsing. `||` is a logical OR, not a pipeline, and a block
 # scalar's `key: |` header is YAML, not shell.
 changes_pipes="$(printf '%s\n' "$changes_block" | awk '
+  /^[[:space:]]*#/ { next }
   /^[[:space:]]*[A-Za-z_-]+:[[:space:]]*\|[[:space:]]*$/ { next }
   { line = $0; gsub(/\|\|/, "", line); if (line ~ /\|/) print }
 ')"
