@@ -945,66 +945,6 @@ exit 1`)
 	})
 }
 
-// TestPrReviewResolve drives scripts/pr-review-resolve.sh, the thread-reply and
-// resolve path split out of the snapshot script.
-func TestPrReviewResolve(t *testing.T) {
-	t.Parallel()
-
-	t.Run("posts the reply and resolves the thread", func(t *testing.T) {
-		t.Parallel()
-		h := newPrReviewStateHarness(t)
-		h.writeThreadOwner("PRRT_abc", 42, "inoio/agents-sandbox")
-
-		result := h.runResolve("42", "PRRT_abc", "--reply", "Fixed in abc123.")
-
-		assertStatus(t, result, 0)
-		assertContains(t, "stdout", result.Stdout, "resolved")
-		assertContains(t, "argv", h.argv(), "PullRequestReviewThread")
-		assertContains(t, "argv", h.argv(), "addPullRequestReviewThreadReply")
-		assertContains(t, "argv", h.argv(), "resolveReviewThread")
-		assertContains(t, "argv", h.argv(), "threadId=PRRT_abc")
-		assertContains(t, "argv", h.argv(), "Fixed in abc123.")
-	})
-
-	t.Run("refuses a thread from another pull request", func(t *testing.T) {
-		t.Parallel()
-		h := newPrReviewStateHarness(t)
-		h.writeThreadOwner("PRRT_elsewhere", 999, "inoio/agents-sandbox")
-
-		result := h.runResolve("42", "PRRT_elsewhere", "--reply", "Fixed.")
-
-		assertStatus(t, result, 1)
-		assertContains(t, "stderr", result.Stderr, "not inoio/agents-sandbox#42")
-		assertContains(t, "stderr", result.Stderr, "999")
-		assertContains(t, "stderr", result.Stderr, "#42")
-		assertNotContains(t, "argv", h.argv(), "addPullRequestReviewThreadReply")
-		assertNotContains(t, "argv", h.argv(), "resolveReviewThread")
-	})
-
-	t.Run("refuses a thread from another repository", func(t *testing.T) {
-		t.Parallel()
-		h := newPrReviewStateHarness(t)
-		h.writeThreadOwner("PRRT_foreign", 42, "someone/else")
-
-		result := h.runResolve("42", "PRRT_foreign", "--reply", "Fixed.")
-
-		assertStatus(t, result, 1)
-		assertContains(t, "stderr", result.Stderr, "someone/else")
-		assertNotContains(t, "argv", h.argv(), "resolveReviewThread")
-	})
-
-	t.Run("refuses a thread it cannot read", func(t *testing.T) {
-		t.Parallel()
-		h := newPrReviewStateHarness(t)
-
-		result := h.runResolve("42", "PRRT_unreadable", "--reply", "Fixed.")
-
-		assertStatus(t, result, 1)
-		assertContains(t, "stderr", result.Stderr, "could not read thread PRRT_unreadable")
-		assertNotContains(t, "argv", h.argv(), "addPullRequestReviewThreadReply")
-	})
-}
-
 // prReviewStateCheck is one check a case wants in the snapshot, named by the
 // bucket the script must derive from its CheckRun or StatusContext shape.
 type prReviewStateCheck struct {
@@ -1163,11 +1103,6 @@ func (h *prReviewStateHarness) gateHeads() []string {
 func (h *prReviewStateHarness) run(args ...string) ScriptResult {
 	h.t.Helper()
 	return RunScript(h.t, h.workDir, h.env(), repositoryScript(h.t, "pr-review-state.sh"), args...)
-}
-
-func (h *prReviewStateHarness) runResolve(args ...string) ScriptResult {
-	h.t.Helper()
-	return RunScript(h.t, h.workDir, h.env(), repositoryScript(h.t, "pr-review-resolve.sh"), args...)
 }
 
 func (h *prReviewStateHarness) env() map[string]string {
@@ -1507,22 +1442,6 @@ func (h *prReviewStateHarness) refuseGNUSedAlternation() {
 	h.shimDir = shimDir
 }
 
-// writeThreadOwner makes the fake answer the thread-scope query for id, naming
-// the pull request and repository it belongs to.
-func (h *prReviewStateHarness) writeThreadOwner(id string, number int, repository string) {
-	h.t.Helper()
-	writeJSON(h.t, h.dataFile("thread-owner-"+id+".json"), map[string]any{
-		"data": map[string]any{
-			"node": map[string]any{
-				"pullRequest": map[string]any{
-					"number":     number,
-					"repository": map[string]any{"nameWithOwner": repository},
-				},
-			},
-		},
-	})
-}
-
 func (h *prReviewStateHarness) dataFile(name string) string {
 	return filepath.Join(h.dataDir, name)
 }
@@ -1674,12 +1593,30 @@ func prReviewStateFakeGh(args []string) (handled bool, stdout, stderr string, st
 		return false, "", "", 0
 	}
 	joined := strings.Join(args, " ")
+	if args[0] == "api" && args[1] == "graphql" {
+		// A GraphQL call must supply a variable under the name its query
+		// declares; anything else reaches GitHub as an unused argument and fails
+		// the call. Rejecting it here reports the mistake as the fake's error
+		// instead of the script's read failure.
+		if undeclared := prReviewStateUndeclaredVariable(args); undeclared != "" {
+			return true, "", "fake gh: variable " + undeclared + " is not declared by the query: " + joined + "\n", 1
+		}
+	}
 	switch {
 	case strings.Contains(joined, "addPullRequestReviewThreadReply"):
 		return true, `{"data":{"addPullRequestReviewThreadReply":{"comment":{"id":"C_reply","url":"https://example.test/comment"}}}}`, "", 0
+	case strings.Contains(joined, "submitPullRequestReview"):
+		if message, err := os.ReadFile(
+			filepath.Join(envOption("PR_REVIEW_STATE_DIR"), "submit-error.txt"),
+		); err == nil {
+			return true, "", string(message), 1
+		}
+		return true, `{"data":{"submitPullRequestReview":{"pullRequestReview":{"id":"PRR_pending","state":"COMMENTED"}}}}`, "", 0
 	case strings.Contains(joined, "resolveReviewThread"):
 		return true, `{"data":{"resolveReviewThread":{"thread":{"id":"PRRT_abc","isResolved":true}}}}`, "", 0
-	case args[0] == "api" && args[1] == "graphql" && strings.Contains(joined, "node(id:"):
+	case args[0] == "api" && args[1] == "graphql" && strings.Contains(joined, "PullRequestReviewComment"):
+		return prReviewStateServe("reply-review.json")
+	case args[0] == "api" && args[1] == "graphql" && strings.Contains(joined, "PullRequestReviewThread"):
 		return prReviewStateServe("thread-owner-" + prReviewStateGraphQLVariable(args, "id") + ".json")
 	case args[0] == "repo" && len(args) > 1 && args[1] == "view":
 		return true, prReviewStateRepoName() + "\n", "", 0
@@ -1765,4 +1702,55 @@ func prReviewStateGraphQLVariable(args []string, name string) string {
 		}
 	}
 	return ""
+}
+
+// prReviewStateUndeclaredVariable returns the first variable a call supplies
+// with `-F`/`-f` that its query does not declare, or "". `query` carries the
+// document itself, so it is not a variable.
+func prReviewStateUndeclaredVariable(args []string) string {
+	supplied := make([]string, 0, len(args)/2)
+	query := ""
+	for i := 0; i+1 < len(args); i++ {
+		if args[i] != "-F" && args[i] != "-f" {
+			continue
+		}
+		name, value, ok := strings.Cut(args[i+1], "=")
+		if !ok {
+			continue
+		}
+		if name == "query" {
+			query = value
+			continue
+		}
+		supplied = append(supplied, name)
+	}
+	declared := prReviewStateDeclaredVariables(query)
+	for _, name := range supplied {
+		if !declared[name] {
+			return name
+		}
+	}
+	return ""
+}
+
+// prReviewStateDeclaredVariables returns the variable names a GraphQL document
+// declares between the operation and its selection set.
+func prReviewStateDeclaredVariables(query string) map[string]bool {
+	declared := map[string]bool{}
+	open := strings.Index(query, "(")
+	if open < 0 {
+		return declared
+	}
+	closing := strings.Index(query[open:], ")")
+	if closing < 0 {
+		return declared
+	}
+	for declaration := range strings.SplitSeq(query[open+1:open+closing], ",") {
+		name, _, ok := strings.Cut(declaration, ":")
+		if !ok {
+			continue
+		}
+		declared[strings.TrimPrefix(strings.TrimSpace(name), "$")] = true
+	}
+	return declared
 }

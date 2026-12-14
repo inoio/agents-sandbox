@@ -41,7 +41,11 @@ report() {
 # external links are skipped.
 link_targets() {
   local file="$1" line lineno rest match target id
-  local -A refs=()
+  # Parallel indexed arrays, not an associative one: macOS ships bash 3.2, which
+  # has no `declare -A`. A later definition of the same id wins, as a map write
+  # would, because the lookup scans from the end.
+  local -a ref_ids=() ref_targets=()
+  local ref_index
   local re_def re_inline re_ref
   # The destination keeps its fragment (a trailing "#anchor" is validated like
   # any other link). `<...>` permits spaces, mirroring inline links.
@@ -54,7 +58,8 @@ link_targets() {
     if [[ "$line" =~ $re_def ]]; then
       target="${BASH_REMATCH[2]}"
       [[ "$target" == \<*\> ]] && { target="${target#<}"; target="${target%>}"; }
-      refs["${BASH_REMATCH[1]}"]="$target"
+      ref_ids[${#ref_ids[@]}]="${BASH_REMATCH[1]}"
+      ref_targets[${#ref_targets[@]}]="$target"
     fi
   done <"$file"
 
@@ -83,8 +88,17 @@ link_targets() {
     # Reference-style links: [text][id] and shortcut [id].
     while [[ "$rest" =~ $re_ref ]]; do
       id="${BASH_REMATCH[2]:-${BASH_REMATCH[3]}}"
-      if [[ -n "$id" && -n "${refs[$id]:-}" ]]; then
-        emit_link "$lineno" "${refs[$id]}" || true
+      target=""
+      if [[ -n "$id" ]]; then
+        for ((ref_index = ${#ref_ids[@]} - 1; ref_index >= 0; ref_index--)); do
+          if [[ "${ref_ids[ref_index]}" == "$id" ]]; then
+            target="${ref_targets[ref_index]}"
+            break
+          fi
+        done
+      fi
+      if [[ -n "$target" ]]; then
+        emit_link "$lineno" "$target" || true
       fi
       match="${BASH_REMATCH[0]}"
       [[ -n "$match" && "$rest" == *"$match"* ]] || break

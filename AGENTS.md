@@ -119,6 +119,8 @@ Common development commands (run from the Go module root):
 - `make lint`/`golangci-lint run` — run the linter over the `integration`, `msb`, and `microsandbox_ffi_path`
   build-tagged files too. ALWAYS use! DON'T use `go vet`!
 - `make shellcheck` — lint every tracked shell script (`git ls-files '*.sh'`) with shellcheck
+- `make shell-portability` — refuse GNU-only commands/flags/checksums and bash-4 features in the tracked shell
+  scripts (macOS is bash 3.2 + BSD); see `.operator-shared/guides/shell-portability.md`
 - `make fmt`/`golangci-lint fmt` — format all files. ALWAYS use! DON'T manually rewrite / use `go fmt`!
 - `go mod tidy` — sync `go.mod`/`go.sum` (run after adding/removing imports).
 - `make build` - build binary to `./agents-sandbox`

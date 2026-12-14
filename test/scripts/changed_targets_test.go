@@ -38,7 +38,7 @@ func TestChangedTargets(t *testing.T) {
 			"modified docs checker",
 			"ci/check-docs.sh",
 			"# x",
-			[]string{"docs-linkcheck", "docs-linkcheck-test", "shellcheck"},
+			[]string{"docs-linkcheck", "docs-linkcheck-test", "shell-portability", "shellcheck"},
 		},
 		{
 			"modified docs-linkcheck Go harness",
@@ -57,7 +57,7 @@ func TestChangedTargets(t *testing.T) {
 			"modified changelog checker",
 			"ci/check-changelog.sh",
 			"# x",
-			[]string{"changelog-check", "changelog-check-test", "ci-guards-check", "shellcheck"},
+			[]string{"changelog-check", "changelog-check-test", "ci-guards-check", "shell-portability", "shellcheck"},
 		},
 		{
 			"modified changelog Go harness",
@@ -73,7 +73,12 @@ func TestChangedTargets(t *testing.T) {
 				"validate-fmt",
 			},
 		},
-		{"modified deadcode checker", "ci/check-deadcode.sh", "# x", []string{"deadcode-test", "shellcheck"}},
+		{
+			"modified deadcode checker",
+			"ci/check-deadcode.sh",
+			"# x",
+			[]string{"deadcode-test", "shell-portability", "shellcheck"},
+		},
 		{
 			"modified deadcode Go harness",
 			"test/scripts/deadcode_test.go",
@@ -84,7 +89,7 @@ func TestChangedTargets(t *testing.T) {
 			"modified brain checker",
 			"scripts/brain-check.sh",
 			"# x",
-			[]string{"brain-check", "brain-check-test", "shellcheck"},
+			[]string{"brain-check", "brain-check-test", "shell-portability", "shellcheck"},
 		},
 		{
 			"modified brain-check Go harness",
@@ -96,7 +101,7 @@ func TestChangedTargets(t *testing.T) {
 			"modified changed-files script",
 			"scripts/changed-files.sh",
 			"# x",
-			[]string{"changed-files-test", "shellcheck"},
+			[]string{"changed-files-test", "shell-portability", "shellcheck"},
 		},
 		{
 			"modified changed-files test",
@@ -108,7 +113,7 @@ func TestChangedTargets(t *testing.T) {
 			"modified changed-packages script",
 			"scripts/changed-packages.sh",
 			"# x",
-			[]string{"changed-packages-test", "shellcheck"},
+			[]string{"changed-packages-test", "shell-portability", "shellcheck"},
 		},
 		{
 			"modified changed-packages Go harness",
@@ -116,7 +121,7 @@ func TestChangedTargets(t *testing.T) {
 			"# x",
 			[]string{"changed-packages-test", "compile-all", "lint-changed", "test", "validate-fmt"},
 		},
-		{"modified check runner", "scripts/check.sh", "# x", []string{"check-test", "shellcheck"}},
+		{"modified check runner", "scripts/check.sh", "# x", []string{"check-test", "shell-portability", "shellcheck"}},
 		{
 			"modified check Go harness",
 			"test/scripts/check_test.go",
@@ -127,7 +132,7 @@ func TestChangedTargets(t *testing.T) {
 			"modified upstream-drift script",
 			"scripts/upstream-drift.sh",
 			"# x",
-			[]string{"shellcheck", "upstream-drift-test"},
+			[]string{"shell-portability", "shellcheck", "upstream-drift-test"},
 		},
 		{
 			"modified upstream-drift Go harness",
@@ -139,7 +144,7 @@ func TestChangedTargets(t *testing.T) {
 			"modified rebase-status script",
 			"scripts/rebase-status.sh",
 			"# x",
-			[]string{"rebase-status-test", "shellcheck"},
+			[]string{"rebase-status-test", "shell-portability", "shellcheck"},
 		},
 		{
 			"modified rebase-status Go harness",
@@ -147,12 +152,17 @@ func TestChangedTargets(t *testing.T) {
 			"# x",
 			[]string{"rebase-status-test", "compile-all", "lint-changed", "test", "validate-fmt"},
 		},
-		{"modified enqueue-pr script", "scripts/enqueue-pr.sh", "# x", []string{"enqueue-pr-test", "shellcheck"}},
+		{
+			"modified enqueue-pr script",
+			"scripts/enqueue-pr.sh",
+			"# x",
+			[]string{"enqueue-pr-test", "shell-portability", "shellcheck"},
+		},
 		{
 			"modified pr-review-state script",
 			"scripts/pr-review-state.sh",
 			"# x",
-			[]string{"pr-review-state-test", "shellcheck"},
+			[]string{"pr-review-state-test", "shell-portability", "shellcheck"},
 		},
 		{
 			"modified pr-review-state jq policy",
@@ -164,7 +174,25 @@ func TestChangedTargets(t *testing.T) {
 			"modified pr-review-resolve script",
 			"scripts/pr-review-resolve.sh",
 			"# x",
-			[]string{"pr-review-state-test", "shellcheck"},
+			[]string{"pr-review-state-test", "shell-portability", "shellcheck"},
+		},
+		{
+			"modified pr-review-record script",
+			"scripts/pr-review-record.sh",
+			"# x",
+			[]string{"pr-review-state-test", "shell-portability", "shellcheck"},
+		},
+		{
+			"modified pr-review-resolve Go harness",
+			"test/scripts/pr_review_resolve_test.go",
+			"# x",
+			[]string{"compile-all", "lint-changed", "pr-review-state-test", "test", "validate-fmt"},
+		},
+		{
+			"modified pr-review-record Go harness",
+			"test/scripts/pr_review_record_test.go",
+			"# x",
+			[]string{"compile-all", "lint-changed", "pr-review-state-test", "test", "validate-fmt"},
 		},
 		{
 			"modified enqueue-pr Go harness",
@@ -176,7 +204,7 @@ func TestChangedTargets(t *testing.T) {
 			"modified pr-review-gate script",
 			"scripts/pr-review-gate.sh",
 			"# x",
-			[]string{"pr-review-gate-test", "shellcheck"},
+			[]string{"pr-review-gate-test", "shell-portability", "shellcheck"},
 		},
 		{
 			"modified pr-review-gate Go harness",
@@ -188,7 +216,7 @@ func TestChangedTargets(t *testing.T) {
 			"modified wait-for-review script",
 			"scripts/wait-for-review.sh",
 			"# x",
-			[]string{"shellcheck", "wait-for-review-test"},
+			[]string{"shell-portability", "shellcheck", "wait-for-review-test"},
 		},
 		{
 			"modified wait-for-review Go harness",
@@ -200,7 +228,7 @@ func TestChangedTargets(t *testing.T) {
 			"modified backport-audit script",
 			"scripts/backport-audit.sh",
 			"# x",
-			[]string{"backport-audit-test", "shellcheck"},
+			[]string{"backport-audit-test", "shell-portability", "shellcheck"},
 		},
 		{
 			"modified backport-audit Go harness",
@@ -212,7 +240,7 @@ func TestChangedTargets(t *testing.T) {
 			"modified open-backport-pr script",
 			"scripts/open-backport-pr.sh",
 			"# x",
-			[]string{"open-backport-pr-test", "shellcheck"},
+			[]string{"open-backport-pr-test", "shell-portability", "shellcheck"},
 		},
 		{
 			"modified open-backport-pr Go harness",
@@ -224,7 +252,7 @@ func TestChangedTargets(t *testing.T) {
 			"modified new-changelog-fragment script",
 			"scripts/new-changelog-fragment.sh",
 			"# x",
-			[]string{"new-changelog-fragment-test", "shellcheck"},
+			[]string{"new-changelog-fragment-test", "shell-portability", "shellcheck"},
 		},
 		{
 			"modified new-changelog-fragment Go harness",
@@ -232,7 +260,12 @@ func TestChangedTargets(t *testing.T) {
 			"# x",
 			[]string{"new-changelog-fragment-test", "compile-all", "lint-changed", "test", "validate-fmt"},
 		},
-		{"modified envelope driver", "scripts/hermetic-envelope.sh", "# x", []string{"envelope-test", "shellcheck"}},
+		{
+			"modified envelope driver",
+			"scripts/hermetic-envelope.sh",
+			"# x",
+			[]string{"envelope-test", "shell-portability", "shellcheck"},
+		},
 		{
 			"modified envelope Go harness",
 			"test/scripts/envelope_test.go",
@@ -243,7 +276,7 @@ func TestChangedTargets(t *testing.T) {
 			"modified cleanup script",
 			"scripts/cleanup-merged-branches.sh",
 			"# x",
-			[]string{"cleanup-branches-test", "shellcheck"},
+			[]string{"cleanup-branches-test", "shell-portability", "shellcheck"},
 		},
 		{
 			"modified cleanup Go harness",
@@ -252,10 +285,29 @@ func TestChangedTargets(t *testing.T) {
 			[]string{"cleanup-branches-test", "compile-all", "lint-changed", "test", "validate-fmt"},
 		},
 		{
+			"modified shell-portability checker",
+			"ci/check-shell-portability.sh",
+			"# x",
+			[]string{"shell-portability", "shell-portability-test", "shellcheck"},
+		},
+		{
+			"modified shell-portability Go harness",
+			"test/scripts/check_shell_portability_test.go",
+			"# x",
+			[]string{
+				"compile-all",
+				"lint-changed",
+				"shell-portability",
+				"shell-portability-test",
+				"test",
+				"validate-fmt",
+			},
+		},
+		{
 			"modified ci-guards checker",
 			"ci/check-ci-guards.sh",
 			"# x",
-			[]string{"ci-guards-check", "ci-guards-check-test", "shellcheck"},
+			[]string{"ci-guards-check", "ci-guards-check-test", "shell-portability", "shellcheck"},
 		},
 		{
 			"modified ci-guards Go harness",
@@ -267,7 +319,7 @@ func TestChangedTargets(t *testing.T) {
 			"modified change classifier",
 			"ci/classify-changes.sh",
 			"# x",
-			[]string{"ci-guards-check", "classify-changes-test", "shellcheck"},
+			[]string{"ci-guards-check", "classify-changes-test", "shell-portability", "shellcheck"},
 		},
 		{
 			"modified classify-changes Go harness",
@@ -279,7 +331,7 @@ func TestChangedTargets(t *testing.T) {
 			"modified base-SHA resolver",
 			"ci/event-base.sh",
 			"# x",
-			[]string{"ci-guards-check", "event-base-test", "shellcheck"},
+			[]string{"ci-guards-check", "event-base-test", "shell-portability", "shellcheck"},
 		},
 		{
 			"modified event-base Go harness",
@@ -292,7 +344,7 @@ func TestChangedTargets(t *testing.T) {
 			"modified surface-sweep script",
 			"scripts/surface-sweep.sh",
 			"# x",
-			[]string{"shellcheck", "surface-sweep-test"},
+			[]string{"shell-portability", "shellcheck", "surface-sweep-test"},
 		},
 		{
 			"modified surface-sweep Go harness",
@@ -304,7 +356,7 @@ func TestChangedTargets(t *testing.T) {
 			"modified changed-targets script",
 			"scripts/changed-targets.sh",
 			"# x",
-			[]string{"changed-targets-test", "shellcheck"},
+			[]string{"changed-targets-test", "shell-portability", "shellcheck"},
 		},
 		{
 			"modified changed-targets Go harness",
@@ -312,12 +364,17 @@ func TestChangedTargets(t *testing.T) {
 			"# x",
 			[]string{"changed-targets-test", "compile-all", "lint-changed", "test", "validate-fmt"},
 		},
-		{"modified dev-VM auth script", ".agents-sandbox/github-auth.sh", "# x", []string{"shellcheck"}},
+		{
+			"modified dev-VM auth script",
+			".agents-sandbox/github-auth.sh",
+			"# x",
+			[]string{"shell-portability", "shellcheck"},
+		},
 		{
 			"modified image-data shim",
 			"internal/sandbox/image/data/xdg-open.sh",
 			"# x",
-			[]string{"compile-all", "lint", "shellcheck", "test", "validate-fmt"},
+			[]string{"compile-all", "lint", "shell-portability", "shellcheck", "test", "validate-fmt"},
 		},
 		{"nested markdown selects nothing", ".github/PULL_REQUEST_TEMPLATE.md", "# x", nil},
 		{"dev-VM dockerfile selects nothing", ".agents-sandbox/Dockerfile", "FROM x", nil},

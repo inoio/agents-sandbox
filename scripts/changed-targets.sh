@@ -127,6 +127,7 @@ if [[ -z "$selected" ]]; then
       ci/check-docs.sh|test/scripts/check_docs_test.go) add_targets docs-linkcheck docs-linkcheck-test; known=1 ;;
       ci/check-changelog.sh|test/scripts/changelog_test.go) add_targets changelog-check changelog-check-test ci-guards-check; known=1 ;;
       ci/check-ci-guards.sh|test/scripts/ci_guards_test.go) add_targets ci-guards-check ci-guards-check-test; known=1 ;;
+      ci/check-shell-portability.sh|test/scripts/check_shell_portability_test.go) add_targets shell-portability shell-portability-test; known=1 ;;
       ci/event-base.sh|test/scripts/event_base_test.go) add_targets event-base-test ci-guards-check; known=1 ;;
       ci/classify-changes.sh|test/scripts/classify_changes_test.go) add_targets classify-changes-test ci-guards-check; known=1 ;;
       ci/check-deadcode.sh|test/scripts/deadcode_test.go|ci/deadcodecheck/*) add_targets deadcode-test; known=1 ;;
@@ -143,7 +144,7 @@ if [[ -z "$selected" ]]; then
       scripts/rebase-status.sh|test/scripts/rebase_status_test.go) add_targets rebase-status-test; known=1 ;;
       scripts/enqueue-pr.sh|test/scripts/enqueue_pr_test.go) add_targets enqueue-pr-test; known=1 ;;
       scripts/pr-review-gate.sh|test/scripts/pr_review_gate_test.go) add_targets pr-review-gate-test; known=1 ;;
-      scripts/pr-review-state.sh|scripts/pr-review-state.jq|scripts/pr-review-resolve.sh|test/scripts/pr_review_state_test.go) add_targets pr-review-state-test; known=1 ;;
+      scripts/pr-review-state.sh|scripts/pr-review-state.jq|scripts/pr-review-resolve.sh|scripts/pr-review-record.sh|test/scripts/pr_review_state_test.go|test/scripts/pr_review_resolve_test.go|test/scripts/pr_review_record_test.go) add_targets pr-review-state-test; known=1 ;;
       scripts/wait-for-review.sh|test/scripts/wait_for_review_test.go) add_targets wait-for-review-test; known=1 ;;
       scripts/brain-check.sh|test/scripts/brain_check_test.go) add_targets brain-check brain-check-test; known=1 ;;
       scripts/backport-audit.sh|test/scripts/backport_audit_test.go) add_targets backport-audit-test; known=1 ;;
@@ -155,9 +156,9 @@ if [[ -z "$selected" ]]; then
     # map script's own test, and the image-data shims, which are embedded and
     # asserted by `make test`.
     case "$path" in
-      scripts/changed-targets.sh) add_targets changed-targets-test shellcheck; known=1 ;;
-      internal/sandbox/image/data/*.sh) add_targets validate-fmt lint test compile-all shellcheck; known=1 ;;
-      *.sh) add_targets shellcheck; known=1 ;;
+      scripts/changed-targets.sh) add_targets changed-targets-test shellcheck shell-portability; known=1 ;;
+      internal/sandbox/image/data/*.sh) add_targets validate-fmt lint test compile-all shellcheck shell-portability; known=1 ;;
+      *.sh) add_targets shellcheck shell-portability; known=1 ;;
     esac
     case "$path" in
       */*.md) known=1 ;; # nested markdown: no `make check` target reads it

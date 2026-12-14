@@ -9,6 +9,8 @@ what `AGENTS.md` does not cover.
   well-specified changes.
 - When dispatching subagents, always use available, fitting agents (`implementer-small/-large`, `reviewer-small/-large`,
   `general`) using their predefined models instead of explicitly choosing a model.
+- Before resuming a subagent, check its context: a large-session agent resumes only under roughly 120k tokens and a
+  small-session one under roughly 200-250k; dispatch a fresh agent when the carried context does not help the task.
 
 ## Brain
 

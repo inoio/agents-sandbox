@@ -9,8 +9,14 @@
 # thread that belongs to another pull request or repository, then posts the
 # reply and resolves the thread through the GraphQL API.
 #
+# A reply belongs to a pull request review, and GitHub keeps one pending review
+# per pull request. When the reply lands in a PENDING review it is invisible to
+# everyone but its author until that review is submitted, so the script reads the
+# review that owns the reply and submits it when it is still pending. A failed
+# submit is reported rather than swallowed: the reply exists but stays hidden.
+#
 # Exit status: 0 on success, 1 when a read fails, the thread belongs elsewhere,
-# or a mutation fails, 2 on a usage error.
+# a mutation fails, or the owning review cannot be submitted, 2 on a usage error.
 
 set -euo pipefail
 
@@ -66,7 +72,8 @@ assert_thread_in_pr() {
 }
 
 resolve_thread() {
-  local pr="$1" thread="$2" reply="$3" reply_result resolve_result
+  local pr="$1" thread="$2" reply="$3" reply_id="" reply_result resolve_result resolve_failed=0
+  local review_id="" review_result review_state=""
 
   assert_thread_in_pr "$pr" "$thread" || return 1
 
@@ -77,10 +84,54 @@ resolve_thread() {
     return 1
   fi
 
+  reply_id="$(jq -r '.data.addPullRequestReviewThreadReply.comment.id // ""' <<<"$reply_result" 2>/dev/null || true)"
+  if [[ -z "$reply_id" ]]; then
+    printf 'pr-review-resolve: PR #%s thread %s: posted the reply but could not read its id to submit the review that owns it; the reply stays hidden while a pending review owns it\n' \
+      "$pr" "$thread" >&2
+    return 1
+  fi
+
+  # The reply belongs to a review, and GitHub keeps one pending review per pull
+  # request: a reply posted into a PENDING review is invisible to everyone but
+  # its author until that review is submitted, and a later review record cannot
+  # be posted while it stays pending.
+  # shellcheck disable=SC2016 # the GraphQL variable `$id`, not a shell expansion.
+  if ! review_result="$(gh api graphql \
+    -f query='query($id:ID!){node(id:$id){... on PullRequestReviewComment{pullRequestReview{id state}}}}' \
+    -F id="$reply_id")"; then
+    printf 'pr-review-resolve: PR #%s thread %s: posted the reply but could not read the review that owns it; the reply stays hidden while a pending review owns it\n' \
+      "$pr" "$thread" >&2
+    return 1
+  fi
+  review_id="$(jq -r '.data.node.pullRequestReview.id // ""' <<<"$review_result" 2>/dev/null || true)"
+  review_state="$(jq -r '.data.node.pullRequestReview.state // ""' <<<"$review_result" 2>/dev/null || true)"
+  if [[ -z "$review_id" ]]; then
+    printf 'pr-review-resolve: PR #%s thread %s: posted the reply but could not read the review that owns it; the reply stays hidden while a pending review owns it\n' \
+      "$pr" "$thread" >&2
+    return 1
+  fi
+
   if ! resolve_result="$(gh api graphql \
     -f query="mutation(\$threadId:ID!){resolveReviewThread(input:{threadId:\$threadId}){thread{id isResolved}}}" \
     -F threadId="$thread")"; then
     printf 'pr-review-resolve: PR #%s: posted the reply but could not resolve thread %s\n' "$pr" "$thread" >&2
+    resolve_failed=1
+  fi
+
+  if [[ "$review_state" == "PENDING" ]]; then
+    if ! gh api graphql \
+      -f query="mutation(\$id:ID!){submitPullRequestReview(input:{pullRequestReviewId:\$id,event:COMMENT}){pullRequestReview{id state}}}" \
+      -F id="$review_id" >/dev/null; then
+      printf 'pr-review-resolve: PR #%s thread %s: posted the reply but could not submit review %s that owns it; the reply exists but is hidden until that pending review is submitted\n' \
+        "$pr" "$thread" "$review_id" >&2
+      return 1
+    fi
+    printf 'review: submitted %s\n' "$review_id"
+  else
+    printf 'review: %s %s\n' "$review_id" "$review_state"
+  fi
+
+  if (( resolve_failed )); then
     return 1
   fi
 

@@ -83,6 +83,9 @@
 - `guides/secret-placeholder-transcript-trap.md`
   - Description: Why a microsandbox secret placeholder in model context blocks the session, and the launcher's repair.
   - Read If: A turn blocked by a secret violation; `allow-placeholder-for`, `BuildSecretsFromSpecs`, or passthrough hosts.
+- `guides/shell-portability.md`
+  - Description: Why the bash scripts must stay bash-3.2/BSD-portable on macOS: the tool survey, the `ci/check-shell-portability.sh` rule list, the judgement rules, and allow markers.
+  - Read If: Writing or reviewing a `*.sh` script (`timeout`, `sed -i`, `stat -c`, `grep -P`, `date -d`, `mapfile`, `local -A`, `EPOCHSECONDS`); a `make shell-portability` or `make shellcheck` finding; a macOS portability review round; adding a checker rule or a `portability:allow` marker.
 - `guides/test-and-check-performance.md`
   - Description: Where test wall time goes, how the build cache keys variants, which targets compile what, and how to diagnose a slow run.
   - Read If: Speeding up `make test`/`make check`; adding a test seam; changing a target's tags or `GOCACHE`; reading per-target timing.

@@ -56,14 +56,18 @@ role; use `reviewer-senior`.
   N minutes" - request Greptile with `@greptileai` instead of waiting out the window; adopt its summary when
   it lands. CodeRabbit posts the notice by editing its summary in place, so a comment counts from its latest
   update, not from when it first appeared, and `scripts/wait-for-review.sh` fails a rate-limited round
-  instead of timing it out. It anchors a round at the newest request comment (`@coderabbitai review` or
+  instead of timing it out. That waiter returns 0 as soon as the gate reports a review at the head - a
+  `pass (...)`, or a `fail (unresolved-threads|hosted-review-required)` whose clause follows a found review
+  - and also when the PR passes trivially (`pass (trivial: no code change)`, printed before any review is
+  read), since it needs none. It prints the gate's verdict; only a fail carries a `next:` line naming what
+  remains. It anchors a round at the newest request comment (`@coderabbitai review` or
   `@coderabbitai full review`) or `review-ready` label add, so a notice from an earlier round on the same
-  head is ignored. Its deadline bounds the gate and the whole process tree it spawns, not just its
-  sleeping: a blocked `gh` or `git` is ended with the gate, and a child can take about two seconds past
-  the deadline (its one-second floor plus its one-second kill grace), so a last poll that ends in a pass
-  can run about ten seconds past the timeout. Each of the gate's streams is captured to a file the wait
-  owns, so a descendant that left the gate's process group cannot hold the caller's read on a pipe; the
-  normal path replays stderr once the child is ended, and a canceled wait discards both.
+  head is ignored. Its deadline bounds the gate and the whole process tree it spawns, not just its sleeping:
+  a blocked `gh` or `git` is ended with the gate, and a child can take about two seconds past the deadline
+  (its one-second floor plus its one-second kill grace), so a last poll that ends in a review can run about
+  ten seconds past the timeout. Each of the gate's streams is captured to a file the wait owns, so a
+  descendant that left the gate's process group cannot hold the caller's read on a pipe; the normal path
+  replays stderr once the child is ended, and a canceled wait discards both.
 - **Greptile at most once per PR per batch**, and not at all when a Greptile summary at the current head
   already exists.
 - **Never request while a review is running**, and settle the head first: see [Review rounds](#review-rounds).
@@ -82,12 +86,14 @@ accepted source:
   an empty-bodied `APPROVED` review at the head, which is why the approval counts. The converse is unproven:
   a round that finds nothing may also be bodyless, and the fail-closed outcome is one unnecessary review
   request, which is the price of not letting a thread reply certify a head.
-- **Greptile** - adopt it by posting one `gh pr review <n> --comment` that quotes the confidence score,
-  the full 40-character reviewed commit from its footer, and the findings, with the marker
-  `<!-- review-record source=greptile sha=<sha> -->`.
-- **Delegated** - post the aggregated report as `gh pr review <n> --comment` with
-  `<!-- review-record source=delegated sha=<sha> -->`, immediately after the round, with the head
-  unchanged.
+- **Greptile** - adopt it with `scripts/pr-review-record.sh <n> greptile <sha> --body-file <file>`,
+  quoting the confidence score, the full 40-character reviewed commit from its footer, and the findings.
+  The helper adds the `<!-- review-record source=greptile sha=<sha> -->` marker and refuses a stale head
+  or a pending review.
+- **Delegated** - post the aggregated report with
+  `scripts/pr-review-record.sh <n> delegated <sha> --body-file <file>`, immediately after the round,
+  with the head unchanged. The helper adds the `<!-- review-record source=delegated sha=<sha> -->`
+  marker and refuses a stale head or a pending review.
 - **Human** - a review by a trusted recorder other than the gate runner counts as it stands.
 - **Gate runner** - a `COMMENTED` review by the account the gate runs as, without a valid `review-record`
   marker, is a threaded reply, not a record. Counting it would let the loop review its own work.

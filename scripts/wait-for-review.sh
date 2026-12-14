@@ -1,19 +1,25 @@
 #!/usr/bin/env bash
 #
-# wait-for-review.sh - wait, bounded, for the review gate to pass at one head.
+# wait-for-review.sh - wait, bounded, for a review at one head.
 #
 # Usage: wait-for-review.sh <PR_NUMBER> <HEAD_SHA> [TIMEOUT_SECONDS]
 #
 # The feedback loop needs one event: `scripts/pr-review-gate.sh <PR> <HEAD_SHA>`
-# passing for the head it asked about. The gate is given that head, not just the
-# PR, so its verdict cannot describe a push this wait never read. Polling it
-# behind `sleep` cannot tell a round that is still running from a head that moved
-# under it, and it waits out a reviewer that has already answered with a
+# reporting a review at the head it asked about. The gate is given that head, not
+# just the PR, so its verdict cannot describe a push this wait never read. Polling
+# it behind `sleep` cannot tell a round that is still running from a head that
+# moved under it, and it waits out a reviewer that has already answered with a
 # rate-limit notice. This waits for the event:
 #
-#   - exit 0 as soon as the gate passes, printing the gate's verdict line;
-#   - exit 1 on timeout, printing the gate's last verdict, when no confirmed pass
-#     arrived within TIMEOUT_SECONDS (default 900, poll every
+#   - exit 0 as soon as the gate reports a review at the head, printing the gate's
+#     output: a `pass (...)`, or a `fail (...)` whose clause
+#     (`unresolved-threads`, `hosted-review-required`) is reachable only after
+#     clause 2 found a review of the content. A trivial pass - `pass (trivial:
+#     no code change)`, which the gate prints before it reads any review - also
+#     exits 0: such a PR needs no review. The verdict says whether the PR may be
+#     enqueued; only a fail carries a `next:` line naming what remains;
+#   - exit 1 on timeout, printing the gate's last verdict, when no confirmed
+#     review arrived within TIMEOUT_SECONDS (default 900, poll every
 #     WAIT_FOR_REVIEW_POLL_SECONDS, default 20);
 #   - exit 2 on a usage error;
 #   - exit 3 when `gh pr view <PR> --json headRefOid` no longer reports
@@ -52,7 +58,7 @@
 # so a poll that begins at the boundary can finish rather than being killed before
 # it runs: a child can therefore take about two seconds past TIMEOUT_SECONDS - its
 # one-second floor plus a one-second kill grace - and a last poll that ends in a
-# pass runs five children (the head, the gate, and three confirm-head reads), so
+# review runs five children (the head, the gate, and three confirm-head reads), so
 # the wait can run about ten seconds past it. The bound is bash's own: macOS ships
 # no `timeout` command. A canceled wait takes the running child with it: TERM and
 # INT to the wait's process group stop its watchdog, end the child's process
@@ -60,12 +66,12 @@
 # (TERM) and 130 (INT) in a shell's `$?` - so a gate cannot outlive the waiter
 # that supervised it.
 #
-# The head is read before the gate and again, with retries, before a pass is
-# reported: a pass whose head cannot be re-read is not reported, and the wait
+# The head is read before the gate and again, with retries, before a review is
+# reported: a review whose head cannot be re-read is not reported, and the wait
 # continues. A read that fails is retried on the next poll: a transient error
 # must not end a wait, while a gate that cannot read the PR ends it after three
-# consecutive `review-read-failed` verdicts. A poll whose gate passes resets that
-# count, because those verdicts are not consecutive read failures.
+# consecutive `review-read-failed` verdicts. A poll whose gate reports a review
+# resets that count, because those verdicts are not consecutive read failures.
 #
 # The gate is WAIT_FOR_REVIEW_GATE (default: the sibling pr-review-gate.sh),
 # overridable so a test drives verdicts without a GitHub read or a checkout. It
@@ -77,7 +83,7 @@ script_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 gate_script="${WAIT_FOR_REVIEW_GATE:-$script_dir/pr-review-gate.sh}"
 poll_seconds="${WAIT_FOR_REVIEW_POLL_SECONDS:-20}"
 default_timeout=900
-# Reads of the head before a pass is reported, the reads of the head commit's
+# Reads of the head before a review is reported, the reads of the head commit's
 # time an anchor is worth, and how many consecutive polls that report
 # `review-read-failed` end the wait.
 confirm_attempts=3
@@ -307,7 +313,7 @@ refuse_moved_head() {
   exit 3
 }
 
-# confirm_head re-reads the head before a pass is reported, retrying a failed
+# confirm_head re-reads the head before a review is reported, retrying a failed
 # read so a transient error does not decide the verdict: the head it could not
 # read is not the head it was asked about. It exits 3 when the head moved, and
 # returns 1 when every attempt failed.
@@ -324,6 +330,17 @@ confirm_head() {
   return 1
 }
 
+# review_reported_at_head reports whether the gate's failing verdict still names a
+# review at the head: `unresolved-threads` and `hosted-review-required` are clauses
+# 3 and 4, which the gate reaches only after clause 2 found a review of the
+# content. The verdict names what remains, so the wait is over.
+review_reported_at_head() {
+  case "$last_verdict" in
+    *"fail (unresolved-threads)"* | *"fail (hosted-review-required)"*) return 0 ;;
+  esac
+  return 1
+}
+
 read_failed_polls=0
 while :; do
   if current="$(head_of)" && [[ "$current" != "$sha" ]]; then
@@ -336,15 +353,15 @@ while :; do
       "$pr" "$last_verdict"
     exit 5
   fi
-  if [[ "$status" -eq 0 ]]; then
-    # A pass is the event this wait is for, whether or not its head can be
+  if [[ "$status" -eq 0 ]] || review_reported_at_head; then
+    # A review is the event this wait is for, whether or not its head can be
     # confirmed: the read failures before it were not consecutive.
     read_failed_polls=0
     if confirm_head; then
       printf '%s\n' "$last_verdict"
       exit 0
     fi
-    printf 'wait-for-review: PR #%s: the head could not be re-read after %s attempts; not reporting the pass\n' \
+    printf 'wait-for-review: PR #%s: the head could not be re-read after %s attempts; not reporting the review\n' \
       "$pr" "$confirm_attempts" >&2
   else
     if [[ "$last_verdict" == *"fail (review-read-failed)"* ]]; then

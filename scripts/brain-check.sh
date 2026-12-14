@@ -186,11 +186,13 @@ check_brain_references() {
 
 check_catalog() {
   local catalog="$BRAIN/catalog.md" entry
-  local -A catalogued=()
+  # A newline-delimited set, not an associative array: macOS ships bash 3.2.
+  # The leading newline lets a membership test match the first entry too.
+  local catalogued=$'\n'
 
   # The backticks are literal Markdown delimiters in the catalog, not command substitution.
   while IFS= read -r entry; do
-    catalogued["$entry"]=1
+    catalogued="${catalogued}${entry}"$'\n'
     if [[ "$entry" == */ ]]; then
       [[ -d "$BRAIN/$entry" ]] || report "catalog.md: $entry: no such directory"
     else
@@ -201,12 +203,12 @@ check_catalog() {
   local file rel
   while IFS= read -r file; do
     rel="$(relative "$file")"
-    [[ -n "${catalogued["$rel"]:-}" ]] || report "catalog.md: $rel: no catalog entry"
+    [[ "$catalogued" == *$'\n'"$rel"$'\n'* ]] || report "catalog.md: $rel: no catalog entry"
   done < <(find "$BRAIN/guides" "$BRAIN/plans" -name '*.md' -type f | sort)
 
   local subsystem
   while IFS= read -r subsystem; do
-    [[ -n "${catalogued["$subsystem"]:-}" ]] || report "catalog.md: $subsystem: no catalog entry"
+    [[ "$catalogued" == *$'\n'"$subsystem"$'\n'* ]] || report "catalog.md: $subsystem: no catalog entry"
   done < <(find "$BRAIN/specs" -mindepth 1 -maxdepth 1 -type d | sed -e "s|^$BRAIN/||" -e 's|$|/|' | sort)
 }
 

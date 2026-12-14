@@ -56,11 +56,14 @@ rather than merging on a delegated review alone.
   classifies as no source and never stands in for the round covering the pushed content; an empty-bodied
   `APPROVED` review does count, because auto-approvals submits the summary as an issue comment and the
   approval with no body.
-- **Greptile** - adopt it by posting one `gh pr review <n> --comment` that quotes the confidence score,
-  the reviewed commit, and the findings, with `<!-- review-record source=greptile sha=<sha> -->`.
-- **Delegated** - post the aggregated report as `gh pr review <n> --comment` with
-  `<!-- review-record source=delegated sha=<sha> -->`, immediately after the round, with the head
-  unchanged.
+- **Greptile** - adopt it with `scripts/pr-review-record.sh <n> greptile <sha> --body-file <file>`, which
+  posts one `gh pr review <n> --comment` carrying
+  `<!-- review-record source=greptile sha=<sha> -->` and the body quoting the confidence score, the reviewed
+  commit, and the findings; the helper refuses a stale head or a pending review.
+- **Delegated** - post the aggregated report with
+  `scripts/pr-review-record.sh <n> delegated <sha> --body-file <file>` immediately after the round, with the
+  head unchanged; the helper adds `<!-- review-record source=delegated sha=<sha> -->` and refuses a stale head
+  or a pending review.
 - **Human** - a review by a trusted recorder other than the gate runner counts as it stands. A bot
   account (`user.type == Bot`, or a `[bot]` login) and an account without write access are not humans for
   this purpose: the trusted-recorder rule covers a human review and a marker alike.
@@ -78,7 +81,11 @@ making the assertion must be one that could have obtained it.
 
 An adoption or record is never posted for any commit but the current head. GitHub sets the review's
 `commit_id` itself; the marker's `sha` is the cross-check that catches a head that moved between the
-review and the recording.
+review and the recording. The helper reads `headRefOid` and refuses both a stale head, naming both commits,
+and a PENDING review by the recording account: GitHub keeps one pending review per pull request, so the
+record cannot be posted until it is submitted. `scripts/pr-review-resolve.sh` submits it: a reply it posts
+belongs to that review, and the script submits the PENDING review that owns the reply after resolving the
+thread, so the reply becomes visible and the next record is not blocked.
 
 ## Freshness
 
@@ -145,17 +152,21 @@ one-argument form after the review-decision preflight and again after its check 
 for every member of a native stack, and refuses on a non-zero exit with the gate's lines.
 
 `scripts/wait-for-review.sh <n> <sha> [timeout]` wraps the gate for the loop, passing `<sha>` so the
-verdict cannot come from a head the waiter never read: 0 as soon as the gate passes at that head, 3 when
-the head moved (the waiting review is void), 4 when CodeRabbit has posted a rate-limit notice for this
-round, 5 when waiting cannot fix the gate (it exited 2, or reported `review-read-failed` on three
-consecutive polls), 1 on timeout, 2 on usage. A notice counts from the later of the head commit's time
-and the newest event that asked for a round - a comment (`@coderabbitai review` or `@coderabbitai full
-review`) or an addition of the `review-ready` label - compared against the comment's latest update
-(`updated_at`, which equals `created_at` before an edit) so a summary edited in place to carry the notice
-is seen while a notice from an earlier round on the same head is not; it must carry the notice's own
-marker or heading, so a summary that quotes the wording is not one. The head's commit time is retried
-when its read fails. The head is read before the gate and again, with retries, before a pass is reported:
-a pass whose head cannot be re-read is not reported, and a push during a wait ends the wait instead of
+verdict cannot come from a head the waiter never read: 0 as soon as the gate reports a review at that head -
+a `pass (...)`, or a `fail (unresolved-threads)` or `fail (hosted-review-required)` verdict, which are
+reachable only after a review of the content was found - and likewise when the PR passes trivially
+(`pass (trivial: no code change)`, printed before the gate reads any review), since it then needs none; it
+prints the gate's output, whose verdict says whether the PR may be enqueued and whose `next:` line, present
+only on a fail, names what remains; 3 when the head moved (the waiting review is void), 4 when CodeRabbit has
+posted a rate-limit notice for this round, 5 when waiting cannot fix the gate (it exited 2, or reported
+`review-read-failed` on three consecutive polls), 1 on timeout, 2 on usage. A notice counts from the later of
+the head commit's time and the newest event that asked for a round - a comment (`@coderabbitai review` or
+`@coderabbitai full review`) or an addition of the `review-ready` label - compared against the comment's
+latest update (`updated_at`, which equals `created_at` before an edit) so a summary edited in place to carry
+the notice is seen while a notice from an earlier round on the same head is not; it must carry the notice's
+own marker or heading, so a summary that quotes the wording is not one. The head's commit time is retried
+when its read fails. The head is read before the gate and again, with retries, before a review is reported:
+a review whose head cannot be re-read is not reported, and a push during a wait ends the wait instead of
 returning a verdict for a head the caller did not ask about. The timeout is one deadline, set before the
 first read: every read, the gate, and the poll sleep are bounded by the time left. A child that outlasts
 it is ended with its whole process group - the gate's `gh`, `git`, and state-script children included -
@@ -166,10 +177,11 @@ cancels it the same way: the running child's group and its watchdog are ended be
 death by SIGTERM or SIGINT as a supervisor sees it, 143 or 130 as a shell's `$?` reports it - so a
 canceled gate cannot outlive the wait that supervised it, and a signal landing during that cleanup does
 not leave the child's group with no deadline. A child that starts with nothing left gets one second, the
-deadline's granularity, plus its one-second kill grace, so a child can take about two seconds past
-`TIMEOUT_SECONDS`; a last poll that ends in a pass runs five children (the head, the gate, and three
-confirm-head reads), so the wait can run about ten seconds past it. The three-poll read-failure count is
-consecutive: a poll whose gate passes resets it, even when that pass could not be confirmed.
+deadline's granularity,
+plus its one-second kill grace, so a child can take about two seconds past `TIMEOUT_SECONDS`; a last
+poll that ends in a review runs five children (the head, the gate, and three confirm-head reads), so the
+wait can run about ten seconds past it. The three-poll read-failure count is consecutive: a poll whose
+gate reports a review resets it, even when that review could not be confirmed.
 
 `scripts/pr-review-state.sh` reports the gate beside GitHub's own decision, and the two columns are not
 interchangeable: `DECISION` is `reviewDecision`, which stays `NONE` on this repository because CodeRabbit is
