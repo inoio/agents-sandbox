@@ -1,6 +1,6 @@
 ---
 description: 'Contract for recovering a project''s home volume when its state.yaml is lost — reuse the live VM''s mounted volume instead of minting a duplicate and orphaning the original.'
-read_if: 'Changing home-volume resolution (volume.resolveHomeVolumePlan / Manager.ResolveHomeVolume / commitHomeVolumePlan / PreviewHomeVolume), liveHomeVolume in `internal/sandbox/prepare` (delegating to `vm.ProjectVMHomeVolume`), or diagnosing a duplicate/orphaned home volume after state loss; or a `create prefill sandbox` failing with `database is locked`/517 (`SQLITE_BUSY_SNAPSHOT`) or a parallel `make test-msb`/`test-msb-journeys` start failure, `driver.LaunchSpacing`, or whether the launcher retries a runtime error.'
+read_if: 'Changing home-volume resolution (volume.resolveHomeVolumePlan / Manager.ResolveHomeVolume / commitHomeVolumePlan / PreviewHomeVolume), liveHomeVolume in `internal/sandbox/prepare` (delegating to `vm.ProjectVMHomeVolume`), or diagnosing a duplicate/orphaned home volume after state loss; or a `create prefill sandbox` failing with `database is locked`/517 (`SQLITE_BUSY_SNAPSHOT`) or a parallel `make test-msb`/`test-msb-journeys` start failure, or whether the launcher retries a runtime error.'
 ---
 
 # Home-volume recovery on lost state
@@ -36,9 +36,10 @@ it must not point at a removed volume (#428).
 
 No in-process prefill failure is retried, including the parallel-start `database is locked` (SQLite 517) a prefill once
 failed with (#979). That error was the runtime's deferred write transaction, fixed at `BEGIN IMMEDIATE` by
-superradcompany/microsandbox#2213 and present in the v0.8.5 runtime this launcher pins; `runtime.PrepareRuntime`
-repairs any other installed pair to it before a command body runs. A retry could not tell whether the runtime had
-already written a run record or a writeback allocation before it failed, so the error is surfaced instead.
+superradcompany/microsandbox#2213 and present in the v0.8.5 runtime this launcher pins; `runtime.PrepareRuntime` (for the
+commands `commandNeedsMSBRuntime` selects) repairs any other installed pair to it before a command body runs. A retry
+could not tell whether the runtime had already written a run record or a writeback allocation before it failed — those
+leftovers belong to the runtime, not the volume, which is already removed — so the error is surfaced instead.
 
 Absence is only the SDK's `ErrVolumeNotFound` kind (`msb.IsVolumeNotFound`). Any other lookup error — daemon,
 timeout, permission, cancellation — **fails closed**: resolution returns an error and performs no create, prefill, or
