@@ -538,9 +538,9 @@ func TestEnforceDiskBudgetSkipsAnUnconfirmedSweep(t *testing.T) {
 }
 
 // TestEnforceDiskBudgetKeepsTheVolumeSweepAfterAPartialReset pins the reset's
-// completion gate: a state home whose parent resolves outside the root is refused
-// rather than followed, the reset reports a partial removal, and it does not claim
-// the volume sweep can be skipped.
+// completion gate: a state home behind a symlinked runs/ ancestor is refused rather
+// than followed, the reset reports a partial removal, and it does not claim the
+// volume sweep can be skipped.
 func TestEnforceDiskBudgetKeepsTheVolumeSweepAfterAPartialReset(t *testing.T) {
 	t.Setenv(DiskBudgetEnv, "1M")
 	root := t.TempDir()
@@ -560,7 +560,8 @@ func TestEnforceDiskBudgetKeepsTheVolumeSweepAfterAPartialReset(t *testing.T) {
 		t.Errorf("the reset deleted data outside the root: %v", err)
 	}
 	logs := strings.Join(recorder.logs, "\n")
-	if !strings.Contains(logs, "resolves outside") ||
+	if !strings.Contains(logs, filepath.Join(root, runsDirName)) ||
+		!strings.Contains(logs, "is a symlink") ||
 		!strings.Contains(logs, "the volume sweep still runs") {
 		t.Errorf("logs = %q, want the refused path and the partial reset reported", recorder.logs)
 	}
@@ -853,24 +854,18 @@ func TestResetReusedRootCachesLogsAMeasureAndRemoveFailure(t *testing.T) {
 	}
 }
 
-// TestRemoveWithinRootRemovesOnlyInsideTheRoot pins the reset's containment rule:
-// a path that is already gone needs no removal and is no error, a path under the
-// root is removed, a final symlink is removed as a link whatever it points at, and
-// a path whose parent resolves outside the root — through a linked ancestor — is
-// refused before anything is deleted, while one whose leaf is absent under that
-// ancestor needs no removal either.
+// TestRemoveWithinRootRemovesOnlyInsideTheRoot pins the reset's base rule: a path
+// that is already gone needs no removal and is no error, a path under the root is
+// removed, and a final symlink — dangling or not — is removed as a link whatever it
+// points at.
 func TestRemoveWithinRootRemovesOnlyInsideTheRoot(t *testing.T) {
 	root := t.TempDir()
-	canonicalRoot, err := filepath.EvalSymlinks(root)
-	if err != nil {
-		t.Fatal(err)
-	}
 	createFileOfSize(t, filepath.Join(root, "state", stateDocumentName), 8)
 
-	if err := removeWithinRoot(canonicalRoot, filepath.Join(root, "absent")); err != nil {
+	if err := removeWithinRoot(root, filepath.Join(root, "absent")); err != nil {
 		t.Errorf("removeWithinRoot(missing) = %v, want no error", err)
 	}
-	if err := removeWithinRoot(canonicalRoot, filepath.Join(root, "state")); err != nil {
+	if err := removeWithinRoot(root, filepath.Join(root, "state")); err != nil {
 		t.Fatalf("removeWithinRoot(inside) = %v", err)
 	}
 	if _, err := os.Stat(filepath.Join(root, "state")); !os.IsNotExist(err) {
@@ -885,7 +880,7 @@ func TestRemoveWithinRootRemovesOnlyInsideTheRoot(t *testing.T) {
 	if err := os.Symlink(outside, filepath.Join(root, runsDirName, "opencode")); err != nil {
 		t.Fatal(err)
 	}
-	if err := removeWithinRoot(canonicalRoot, filepath.Join(root, runsDirName, "opencode")); err != nil {
+	if err := removeWithinRoot(root, filepath.Join(root, runsDirName, "opencode")); err != nil {
 		t.Fatalf("removeWithinRoot(final symlink) = %v, want the link removed", err)
 	}
 	if _, err := os.Lstat(filepath.Join(root, runsDirName, "opencode")); !os.IsNotExist(err) {
@@ -899,29 +894,141 @@ func TestRemoveWithinRootRemovesOnlyInsideTheRoot(t *testing.T) {
 	if err := os.Symlink(filepath.Join(outside, "absent"), dangling); err != nil {
 		t.Fatal(err)
 	}
-	if err := removeWithinRoot(canonicalRoot, dangling); err != nil {
+	if err := removeWithinRoot(root, dangling); err != nil {
 		t.Fatalf("removeWithinRoot(dangling symlink) = %v, want the link removed", err)
 	}
 	if _, err := os.Lstat(dangling); !os.IsNotExist(err) {
 		t.Errorf("the dangling symlink survived: %v", err)
 	}
+}
+
+// TestRemoveWithinRootRefusesALinkedComponent pins the containment rule: a path
+// with a symlinked component between the root and its parent is refused before
+// anything is deleted, whether the link resolves outside the root or back inside
+// it, while a leaf that is absent under such an ancestor needs no removal either.
+func TestRemoveWithinRootRefusesALinkedComponent(t *testing.T) {
+	root := t.TempDir()
+	outside := t.TempDir()
+	createFileOfSize(t, filepath.Join(outside, "kept"), 8)
 
 	via := filepath.Join(root, "via")
 	if err := os.Symlink(outside, via); err != nil {
 		t.Fatal(err)
 	}
-	err = removeWithinRoot(canonicalRoot, filepath.Join(via, "kept"))
-	if err == nil || !strings.Contains(err.Error(), "resolves outside") {
-		t.Fatalf("removeWithinRoot(linked ancestor) = %v, want a refusal", err)
-	}
+	requireRemoveRefusal(t, removeWithinRoot(root, filepath.Join(via, "kept")), via, "is a symlink")
 	if _, err := os.Stat(filepath.Join(outside, "kept")); err != nil {
 		t.Errorf("a linked-ancestor path was deleted: %v", err)
 	}
-	if err := removeWithinRoot(canonicalRoot, filepath.Join(via, "absent")); err != nil {
+	if err := removeWithinRoot(root, filepath.Join(via, "absent")); err != nil {
 		t.Errorf("removeWithinRoot(linked ancestor, absent leaf) = %v, want no error", err)
 	}
 	if _, err := os.Stat(filepath.Join(outside, "kept")); err != nil {
 		t.Errorf("an absent leaf under a linked ancestor removed something: %v", err)
+	}
+
+	innerTarget := filepath.Join(root, "projects", "p")
+	createFileOfSize(t, filepath.Join(innerTarget, "agents-sandbox", "msb", "image.bin"), 8)
+	if err := os.Symlink(innerTarget, filepath.Join(root, "data")); err != nil {
+		t.Fatal(err)
+	}
+	innerLink := filepath.Join(root, "data")
+	requireRemoveRefusal(
+		t,
+		removeWithinRoot(root, filepath.Join(innerLink, "agents-sandbox", "msb")),
+		innerLink,
+		"is a symlink",
+	)
+	if _, err := os.Stat(filepath.Join(innerTarget, "agents-sandbox", "msb", "image.bin")); err != nil {
+		t.Errorf("the inner link's target was deleted: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(root, "projects", "p", "agents-sandbox", "msb")); err != nil {
+		t.Errorf("the real path behind the inner link was deleted: %v", err)
+	}
+}
+
+// TestRemoveWithinRootRefusesANonCleanPath pins the spelling rule: a path outside
+// the root is refused, and so is a non-clean one, because filepath.Dir cleans a ".."
+// out while the kernel resolves it after whatever the component before it resolved
+// to. A ".." after a symlinked component would therefore delete beside the link's
+// target, and a trailing ".." would empty the root itself.
+func TestRemoveWithinRootRefusesANonCleanPath(t *testing.T) {
+	outer := t.TempDir()
+	root := filepath.Join(outer, "root")
+	if err := os.MkdirAll(root, 0o750); err != nil {
+		t.Fatal(err)
+	}
+	sibling := filepath.Join(outer, "sibling")
+	createFileOfSize(t, sibling, 8)
+	victim := filepath.Join(root, "victim", "kept")
+	createFileOfSize(t, victim, 8)
+
+	requireRemoveRefusal(t, removeWithinRoot(root, filepath.Join(root, "..", "sibling")), "is not under")
+	if _, err := os.Stat(sibling); err != nil {
+		t.Errorf("a path outside the root was deleted: %v", err)
+	}
+
+	separator := string(filepath.Separator)
+	linkTarget := filepath.Join(outer, "holder", "sub")
+	if err := os.MkdirAll(linkTarget, 0o750); err != nil {
+		t.Fatal(err)
+	}
+	outsideVictim := filepath.Join(outer, "holder", "victim", "kept")
+	createFileOfSize(t, outsideVictim, 8)
+	if err := os.Symlink(linkTarget, filepath.Join(root, "link")); err != nil {
+		t.Fatal(err)
+	}
+	dotted := root + separator + "link" + separator + ".." + separator + "victim" + separator + "kept"
+	requireRemoveRefusal(t, removeWithinRoot(root, dotted), "is not clean")
+	if _, err := os.Stat(outsideVictim); err != nil {
+		t.Errorf("a dotted path through a link deleted outside the root: %v", err)
+	}
+	if _, err := os.Stat(victim); err != nil {
+		t.Errorf("a dotted path through a link deleted inside the root: %v", err)
+	}
+
+	if err := os.MkdirAll(filepath.Join(root, "x"), 0o750); err != nil {
+		t.Fatal(err)
+	}
+	requireRemoveRefusal(t, removeWithinRoot(root, root+separator+"x"+separator+".."), "is not clean")
+	if _, err := os.Stat(victim); err != nil {
+		t.Errorf("a trailing parent emptied the root: %v", err)
+	}
+}
+
+// TestRemoveWithinRootDoesNotInspectTheRoot pins that the walk starts below the
+// root: a child of a root reached through a symlink is still removed, because the
+// root itself may legitimately be a link (macOS /var, for one).
+func TestRemoveWithinRootDoesNotInspectTheRoot(t *testing.T) {
+	realRoot := filepath.Join(t.TempDir(), "real-root")
+	if err := os.MkdirAll(filepath.Join(realRoot, "state"), 0o750); err != nil {
+		t.Fatal(err)
+	}
+	createFileOfSize(t, filepath.Join(realRoot, "state", stateDocumentName), 8)
+	linkedRoot := filepath.Join(t.TempDir(), "linked-root")
+	if err := os.Symlink(realRoot, linkedRoot); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := removeWithinRoot(linkedRoot, filepath.Join(linkedRoot, "state")); err != nil {
+		t.Fatalf("removeWithinRoot(linked root) = %v, want the child removed through the root link", err)
+	}
+	if _, err := os.Stat(filepath.Join(realRoot, "state")); !os.IsNotExist(err) {
+		t.Errorf("a child under a linked root survived: %v", err)
+	}
+}
+
+// requireRemoveRefusal fails unless err names every fragment, which is how the
+// refusal cases pin both the rule and the path it reported.
+func requireRemoveRefusal(t *testing.T, err error, fragments ...string) {
+	t.Helper()
+
+	if err == nil {
+		t.Fatal("removeWithinRoot = nil, want a refusal")
+	}
+	for _, fragment := range fragments {
+		if !strings.Contains(err.Error(), fragment) {
+			t.Errorf("removeWithinRoot = %v, want a refusal containing %q", err, fragment)
+		}
 	}
 }
 

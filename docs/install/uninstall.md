@@ -33,11 +33,12 @@ directory is `agents-sandbox` under that path instead. This applies on macOS too
 Leave every agent session first. Then check that no sandbox is still running:
 
 ```console
-agents-sandbox list --running
+agents-sandbox list --running --include-tasks
 ```
 
-For each sandbox the list still shows, change into its project directory and stop it, naming the agent when it is not
-the default:
+For each project sandbox the list still shows, change into its project directory and stop it, naming the agent when it
+is not the default. A task sandbox — a prefill, copy, or edit worker — has no project directory; let its run finish
+and re-run the list, or reclaim one left behind by a killed run with `agents-sandbox sandbox remove <name> --force`.
 
 ```console
 cd /path/to/your/project
