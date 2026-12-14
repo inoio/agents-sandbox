@@ -215,6 +215,9 @@ type Finding struct {
 	Writes       []Write // applied together; a move is two writes (remove, add)
 	Kind         Kind
 	EvidenceHash string // keys the decline memory; re-armed when the evidence changes
+	// AlwaysAsk puts the finding to the user even under Save all: its scope was
+	// learned from traffic, and accepting it grants a host the user has not set.
+	AlwaysAsk bool
 }
 
 // withEvidenceHash returns the finding stamped with its evidence digest, so a

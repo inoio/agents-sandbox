@@ -9,6 +9,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"sync"
 	"time"
 
 	"github.com/inoio/agents-sandbox/internal/sandbox/analyser"
@@ -63,6 +64,89 @@ type Run struct {
 	replacedSaved time.Time
 	// secrets are the secrets the running channel recognises, by env-var name.
 	secrets map[string]analyser.ConfiguredSecret
+	// homeKeys holds the values the channel's home key lookups returned.
+	homeKeys homeKeyValues
+}
+
+// maxHomeKeyNames bounds the env vars a run records home key digests for: the
+// guest writes the stores, so it could otherwise name keys without end.
+//
+// gomutants:disable-next-line INTEGER_INCREMENT,INTEGER_DECREMENT reason="the bound's exact size is no contract; the tests pin the cap at whatever the constant is"
+const maxHomeKeyNames = 64
+
+// homeKeyValues caches the last home key lookup by its stores' stamp (empty
+// before the first read, as for absent stores) and
+// records, per env var, the digests of the values the lookups returned: at
+// most two, since a second already makes the name ambiguous. The proxy calls
+// the lookup from its request goroutines.
+type homeKeyValues struct {
+	mu      sync.Mutex
+	stamp   string
+	cached  []channel.CredentialIdentity
+	digests map[string]map[string]bool
+}
+
+// watchHomeKeys gives a running observer the lookup of the agent's home keys
+// whose store names no endpoint. The stores are read again only when their
+// stamp changed, so an unchanged store costs one stat per request. A passive
+// Run has no observer and installs nothing.
+func (r *Run) watchHomeKeys(home, agentName string) {
+	if r.observer == nil {
+		return
+	}
+	r.observer.SetHomeKeys(func() []channel.CredentialIdentity {
+		stamp := readback.HomeKeyStamp(home, agentName)
+		r.homeKeys.mu.Lock()
+		defer r.homeKeys.mu.Unlock()
+		// The initial empty stamp is that of absent stores, which hold no key.
+		if r.homeKeys.stamp == stamp {
+			return r.homeKeys.cached
+		}
+		keys := readback.LearnedHostKeys(home, agentName)
+		identities := make([]channel.CredentialIdentity, 0, len(keys))
+		for _, key := range keys {
+			r.homeKeys.record(key.EnvVar, key.Value)
+			//exhaustruct:ignore // a home key has no header scope and no placeholder
+			identities = append(identities, channel.CredentialIdentity{EnvVar: key.EnvVar, Value: key.Value})
+		}
+		r.homeKeys.stamp, r.homeKeys.cached = stamp, identities
+		return identities
+	})
+}
+
+// record adds a value's digest to its env var's set, within the bounds.
+func (h *homeKeyValues) record(envVar, value string) {
+	if h.digests == nil {
+		h.digests = map[string]map[string]bool{}
+	}
+	digests, known := h.digests[envVar]
+	if !known {
+		if len(h.digests) >= maxHomeKeyNames {
+			return
+		}
+		digests = map[string]bool{}
+		h.digests[envVar] = digests
+	}
+	if len(digests) < 2 {
+		digests[analyser.HomeKeyDigest(value)] = true
+	}
+}
+
+// resolvedHomeKeys returns, per env var, the digest of the one value the home
+// key lookups returned; a name they returned two values for is left out, since
+// the attribution cannot tell which value it saw.
+func (r *Run) resolvedHomeKeys() map[string]string {
+	r.homeKeys.mu.Lock()
+	defer r.homeKeys.mu.Unlock()
+	resolved := map[string]string{}
+	for envVar, digests := range r.homeKeys.digests {
+		if len(digests) == 1 {
+			for digest := range digests {
+				resolved[envVar] = digest
+			}
+		}
+	}
+	return resolved
 }
 
 // Begin starts the observation channel over base and returns the Run that owns
@@ -191,6 +275,7 @@ func (r *Run) captureOwnedBaseline(ctx context.Context, k state.Key, agentName s
 		return "", err
 	}
 	r.home = home
+	r.watchHomeKeys(home, agentName)
 	r.baseline = manifest
 	r.key = k
 	//exhaustruct:ignore // ArtefactPath is set at teardown, when the artefact is saved

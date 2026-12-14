@@ -1217,10 +1217,10 @@ func setByFlag(opts ApplyOptions, key string) bool {
 }
 
 // askApplyOrAcceptAll resolves whether a finding is accepted. AcceptAll (the
-// top-level "Save all") skips the per-finding prompt; otherwise the finding is
-// put to the user through askApply.
+// top-level "Save all") skips the per-finding prompt, except for a finding that
+// always asks; otherwise the finding is put to the user through askApply.
 func askApplyOrAcceptAll(opts ApplyOptions, finding Finding) (bool, error) {
-	if opts.AcceptAll {
+	if opts.AcceptAll && !finding.AlwaysAsk {
 		return true, nil
 	}
 	return askApply(opts.UI, finding)

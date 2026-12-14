@@ -31,6 +31,23 @@ func TestObserverSetCredentialsDelegatesToHandle(t *testing.T) {
 	}
 }
 
+func TestObserverSetHomeKeysDelegatesToHandle(t *testing.T) {
+	handle := Handle{state: &proxyState{}}
+	observer := observer{handle: handle, overlay: network.Policy{}}
+	observer.SetHomeKeys(func() []CredentialIdentity {
+		return []CredentialIdentity{{EnvVar: "OPENROUTER_API_KEY", Value: "home-key-value"}}
+	})
+	handle.state.mu.Lock()
+	lookup := handle.state.homeKeys
+	handle.state.mu.Unlock()
+	if lookup == nil {
+		t.Fatal("observer installed no home key lookup")
+	}
+	if got := lookup(); len(got) != 1 || got[0].EnvVar != "OPENROUTER_API_KEY" {
+		t.Fatalf("home key lookup = %+v, want OPENROUTER_API_KEY", got)
+	}
+}
+
 func TestStartObservation(t *testing.T) {
 	configpathstest.WithMockConfigPaths(t)
 	base := network.Policy{Profiles: []network.Profile{network.ProfileNone}}

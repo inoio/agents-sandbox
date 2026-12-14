@@ -44,6 +44,11 @@ type SessionFacts struct {
 	// ConfiguredSecrets maps an env-var name to the secret the session ran with. A
 	// name it lacks is never scoped by attribution.
 	ConfiguredSecrets map[string]ConfiguredSecret
+	// HomeKeys maps the env var of a home key the observation channel looked up
+	// this session to the HomeKeyDigest of the one value the lookups returned; a
+	// name they returned two values for is absent. It is never persisted, so a
+	// replay leaves it empty and scopes no home key.
+	HomeKeys map[string]string
 }
 
 // ConfiguredSecret is a secret the session ran with: its value and the hosts the
@@ -62,7 +67,7 @@ func ObservationFindings(s SessionFacts) []Finding {
 	conflicted := conflictedEnvVars(s.ReadBack)
 	findings := append(
 		s.secretFindings(conflicted),
-		exposedKeyFindings(s.ReadBack.Exposed, conflicted, staticEnvVars(s.ReadBack.Static))...,
+		exposedKeyFindings(s.ReadBack.Exposed, conflicted, staticEnvVars(s.ReadBack.Static), s.learnedScope)...,
 	)
 	findings = append(s.networkFindings(), findings...)
 	for i := range findings {

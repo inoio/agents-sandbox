@@ -15,20 +15,23 @@ import (
 // conflict refused it everywhere, so neither the secret write nor the
 // store-provisioning write may be emitted for it. The conflict is reported once
 // per name; a name a static credential also claims is already reported by the
-// static findings, so staticClaimed suppresses a second report.
+// static findings, so staticClaimed suppresses a second report. A key whose
+// store names no endpoint takes its scope from learnedScope.
 func exposedKeyFindings(
 	exposed []readback.ExposedKey,
 	conflicted map[string]bool,
 	staticClaimed map[string]bool,
+	learnedScope func(readback.ExposedKey) learnedKeyScope,
 ) []Finding {
 	findings := make([]Finding, 0, len(exposed))
 	reported := maps.Clone(staticClaimed)
 	for _, key := range exposed {
-		if !conflicted[key.EnvVar] {
+		switch {
+		case !conflicted[key.EnvVar] && len(key.Hosts) == 0:
+			findings = append(findings, learnedKeyFinding(key, learnedScope(key)))
+		case !conflicted[key.EnvVar]:
 			findings = append(findings, exposedKeyFinding(key))
-			continue
-		}
-		if !reported[key.EnvVar] {
+		case !reported[key.EnvVar]:
 			reported[key.EnvVar] = true
 			findings = append(findings, conflictingSecretFinding(key.EnvVar))
 		}

@@ -45,13 +45,150 @@ func seedHomeVolume(t *testing.T, k state.Key, volume string) {
 
 type credentialObserver struct {
 	identities []channel.CredentialIdentity
+	homeKeys   func() []channel.CredentialIdentity
 }
 
 func (o *credentialObserver) Overlay() network.Policy { return network.Policy{} }
 func (o *credentialObserver) SetCredentials(identities []channel.CredentialIdentity) {
 	o.identities = append([]channel.CredentialIdentity(nil), identities...)
 }
+
+func (o *credentialObserver) SetHomeKeys(lookup func() []channel.CredentialIdentity) {
+	o.homeKeys = lookup
+}
 func (o *credentialObserver) Stop() channel.Observation { return channel.Observation{} }
+
+// The proxy resolves the home keys through the lookup the run installs; the run
+// keeps the one value each env var resolved to, and none for a name the lookup
+// returned two values for, so the after-run scopes only the key it saw.
+func TestHomeKeyLookupKeepsTheValueItResolved(t *testing.T) {
+	home := t.TempDir()
+	store := filepath.Join(home, ".pi", "agent", "auth.json")
+	writeStore := func(content string) {
+		t.Helper()
+		if err := os.MkdirAll(filepath.Dir(store), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(store, []byte(content), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	observer := &credentialObserver{}
+	run := &Run{observer: observer}
+	run.watchHomeKeys(home, "pi")
+	if observer.homeKeys == nil {
+		t.Fatal("no home key lookup installed")
+	}
+
+	if got := run.resolvedHomeKeys(); len(got) != 0 {
+		t.Fatalf("resolved before any lookup = %v, want none", got)
+	}
+	writeStore(`{"openrouter":{"type":"api_key","key":"first-key"},"groq":{"type":"api_key","key":"groq-key"}}`)
+	identities := observer.homeKeys()
+	want := []channel.CredentialIdentity{
+		{EnvVar: "GROQ_API_KEY", Value: "groq-key"},
+		{EnvVar: "OPENROUTER_API_KEY", Value: "first-key"},
+	}
+	if !reflect.DeepEqual(identities, want) {
+		t.Fatalf("identities = %+v, want %+v", identities, want)
+	}
+	if got := run.resolvedHomeKeys(); !reflect.DeepEqual(got, map[string]string{
+		"GROQ_API_KEY":       analyser.HomeKeyDigest("groq-key"),
+		"OPENROUTER_API_KEY": analyser.HomeKeyDigest("first-key"),
+	}) {
+		t.Fatalf("resolved = %v", got)
+	}
+
+	writeStore(`{"openrouter":{"type":"api_key","key":"second-key"},"groq":{"type":"api_key","key":"groq-key"}}`)
+	observer.homeKeys()
+	if got := run.resolvedHomeKeys(); !reflect.DeepEqual(got, map[string]string{
+		"GROQ_API_KEY": analyser.HomeKeyDigest("groq-key"),
+	}) {
+		t.Fatalf("resolved after the key changed = %v, want only the unchanged one", got)
+	}
+}
+
+// The baseline capture installs the home key lookup over the home it resolved.
+func TestCaptureBaselineWatchesTheHomeKeys(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	withoutClaimPatience(t)
+	k := state.Key{Slug: "proj", Agent: "pi"}
+	seedHomeVolume(t, k, "vol-1")
+	stubLearnReadback(t, "/home/vol", readback.Manifest{})
+	observer := &credentialObserver{}
+	run := &Run{observer: observer}
+
+	if _, err := run.CaptureBaseline(context.Background(), k, "pi"); err != nil {
+		t.Fatalf("CaptureBaseline: %v", err)
+	}
+	defer run.Close()
+
+	if observer.homeKeys == nil {
+		t.Fatal("no home key lookup installed")
+	}
+}
+
+// An unchanged store is not read again: the lookup returns what it read while
+// the stores' stamp holds, and reads again once it changes.
+func TestHomeKeyLookupReusesAnUnchangedStore(t *testing.T) {
+	home := t.TempDir()
+	store := filepath.Join(home, ".pi", "agent", "auth.json")
+	if err := os.MkdirAll(filepath.Dir(store), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	stamped := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
+	write := func(key string) {
+		t.Helper()
+		if err := os.WriteFile(store, []byte(`{"openrouter":{"type":"api_key","key":"`+key+`"}}`), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Chtimes(store, stamped, stamped); err != nil {
+			t.Fatal(err)
+		}
+	}
+	observer := &credentialObserver{}
+	run := &Run{observer: observer}
+	run.watchHomeKeys(home, "pi")
+	write("key-one")
+	observer.homeKeys()
+
+	write("key-two")
+	if got := observer.homeKeys()[0].Value; got != "key-one" {
+		t.Fatalf("value for an unchanged stamp = %q, want the cached key-one", got)
+	}
+	stamped = stamped.Add(time.Second)
+	write("key-two")
+	if got := observer.homeKeys()[0].Value; got != "key-two" {
+		t.Fatalf("value after the store changed = %q, want key-two", got)
+	}
+}
+
+// The guest writes the stores, so the run records digests for a bounded number
+// of names and at most two digests per name.
+func TestHomeKeyRecordStaysBounded(t *testing.T) {
+	var values homeKeyValues
+	for index := range maxHomeKeyNames + 1 {
+		values.record(fmt.Sprintf("KEY_%d", index), "value")
+	}
+	for _, value := range []string{"one", "two", "three"} {
+		values.record("KEY_0", value)
+	}
+
+	if len(values.digests) != maxHomeKeyNames {
+		t.Errorf("names recorded = %d, want %d", len(values.digests), maxHomeKeyNames)
+	}
+	if got := len(values.digests["KEY_0"]); got != 2 {
+		t.Errorf("digests for one name = %d, want 2", got)
+	}
+}
+
+func TestWatchHomeKeysOnPassiveRunIsNoOp(t *testing.T) {
+	run := Passive(network.Policy{})
+	run.watchHomeKeys(t.TempDir(), "pi")
+	if got := run.resolvedHomeKeys(); len(got) != 0 {
+		t.Fatalf("resolved = %v, want none", got)
+	}
+}
 
 func TestSetCredentialsOnPassiveRunIsNoOp(t *testing.T) {
 	run := Passive(network.Policy{})

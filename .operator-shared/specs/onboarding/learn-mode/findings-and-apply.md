@@ -317,11 +317,48 @@ The config-entry fallback has no such bound, and the guest can write that entry 
 secret a user scope already declares: a different host set is a binding conflict (see The agent-config write-back), so
 the finding is refused. It still scopes a secret no user scope declares yet to the endpoint the entry names.
 
+### A home key learns its host
+
+A login key whose store names no endpoint (pi's `auth.json`, see
+[exposed login keys](home-read-back.md#exposed-login-keys)) has no configured secret to bound it and no config entry
+to fall back to. It is the one case where attribution supplies the hosts of a secret no scope declares, under four
+guards that together replace the configured-host bound:
+
+- **Observed in this session, with the key's own value.** The proxy learns such a key lazily: when a value of a
+  credential-bearing header matches no configured secret, it reads the agent's home-key stores again (bounded, inside
+  the home, value in memory only, re-read only when the size or modification time of the file a store's read decodes
+  changed) and resolves that value against their keys; a value a configured secret matched keeps its identity. The run keeps only a SHA-256 digest of each value the lookups returned, at most two per
+  env var and for a bounded number of names, since the guest writes the stores. The after-run counts the attribution
+  only when exactly one value was looked up for the env var and the read-back's key has its digest. The digests are
+  never persisted, so `config learn` replays it without attribution: the finding is reported, tells the user to start
+  a learning run that uses the key, and writes nothing.
+- **One host and one header.** The key is proposed only when every real-value attribution of its env var names the
+  same single host and the same single header. A key sent to two hosts, or in two headers, is reported as ambiguous
+  and not moved: one of them may be a prompt-injected exfiltration, and the proxy cannot tell which.
+- **Only a host the session reached.** The attribution is recorded only for a request the upstream answered, which
+  the session's policy admitted; a denied destination never scopes a key.
+- **Review only, with the host shown.** Save all does not accept the finding: it is put to the user even under Save
+  all, its prompt names the learned host and header, and a non-interactive run, whose prompt is unanswered, declines
+  it. The user is accepting a standing grant they have seen. The prompt carries no guest text that could forge it:
+  the provider id is the guest's own member name, so only a plain identifier (`[A-Za-z0-9][A-Za-z0-9._-]*`) is
+  reported, and the env var folds every other character to `_`.
+
+A name collision fails safe: a home key whose value another identity also matches, or two providers that share a
+value, leave the header unresolved; a home key whose env var a configured secret names is not looked up, and an
+attribution under that name counts for the key only when the configured value is the key's; and a static credential
+of the same name with other hosts makes the name ambiguous. Either way the key is reported, not scoped.
+
+The guards keep what the bound protects against in
+[why attribution does not add hosts](#why-attribution-does-not-add-hosts) visible rather than silent: the alternative,
+a provider-to-host table, is curated knowledge the learned path excludes (hub invariant 5), and leaving the key in
+plain text in the home volume is the weaker outcome.
+
 ## Applying
 
 - A learning session presents its whole proposal behind one prompt: **Review and save**, **Save all**, or **Not now**.
   Review and save drives the per-finding prompt below; Save all applies every finding without asking (an explicit
-  top-level accept-all, never `--yes`); Not now writes nothing and records nothing. The prompt first drops terminal input
+  top-level accept-all, never `--yes`), except a home key's learned scope, which is always asked
+  ([why](#a-home-key-learns-its-host)); Not now writes nothing and records nothing. The prompt first drops terminal input
   typed for the agent's session and not consumed (`DiscardTypeAhead`): a surplus Ctrl-D after the one that quit
   the TUI would otherwise read as end of input, fail the after-run, and leave the session unsaved.
 - Applying is interactive and per finding, and a finding's writes each name their own scope and are planned together
@@ -356,7 +393,9 @@ the finding is refused. It still scopes a secret no user scope declares yet to t
   (claude-code) gets the secret and a one-time follow-up (`/logout`) for the key its existing home volume still
   holds. A store that also holds a renewing login keeps its key past the next start, because keep-login preserves the
   whole file: the same finding then adds a one-time follow-up naming the store and the env var, to set the store's
-  field to the value `printenv` reports for that env var in the next VM, keeping the store's other fields. A login key claims its env-var name like a static credential does: when it and another key or a
+  field to the value `printenv` reports for that env var in the next VM, keeping the store's other fields. A login key whose host is learned (pi) gets the secret, scoped to the
+  learned host and header, and the one-time `/login <provider>` follow-up that points pi at the secret; nothing is
+  provisioned. A login key claims its env-var name like a static credential does: when it and another key or a
   static credential name the same env var with a different value or host set, the name is ambiguous and refused
   (header hints are compared only between static credentials, since a login key has none).
 - Before any write of an exposed-key finding, the applier validates the proposed `home:` document edit and refuses

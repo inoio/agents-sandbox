@@ -58,7 +58,7 @@ The same host-owned proxy terminates TLS for the intercepted ports with its own 
 and the credential-bearing header. This is the chosen channel.
 
 - Gives everything B gives, plus fact 7, plus per-destination request paths. The runtime's requests expose
-  destinations by IP and by `Host`, and the credential-bearing header names (`authorization`, `x-api-key`), for a
+  destinations by IP and by `Host`, and the credential-bearing header names (`authorization`, `x-api-key`, `x-goog-api-key`), for a
   static key.
 - Needs a CA the guest trusts, on top of B's proxy. See [CA generation and trust placement](#ca-generation-and-trust-placement).
 - Coexists with microsandbox's own interception, which turns on implicitly whenever a secret is configured (a
@@ -136,7 +136,11 @@ reaches the VM, the SDK spec, or the network fingerprint — so changing it does
 
 The channel records, per observed request: the destination (`Host` and IP), the port and protocol, whether the
 request succeeded or was denied, the request path, and the credential-bearing header **names**. It never records
-request bodies or header **values**. A raw flow capture is scrubbed of values before it is kept. `IP` is empty for a
+request bodies or header **values**. A raw flow capture is scrubbed of values before it is kept. The proxy resolves a
+credential header's value against the configured secrets and, when none matches, against the agent's home-key stores
+whose env vars no configured secret names, read again from the home volume at that moment (a key pasted mid-session
+is not known at start); either way the artefact
+keeps only the env-var name the value resolved to. `IP` is empty for a
 hostname target (the analyser treats it as unknown, not as a resolved address).
 
 **Failed handshakes are reported, not treated as verified use.** The proxy records each terminating handshake failure

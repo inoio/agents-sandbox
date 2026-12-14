@@ -491,7 +491,8 @@ type fixedObserver struct{ observation channel.Observation }
 
 func (fixedObserver) Overlay() network.Policy { return network.Policy{} }
 
-func (fixedObserver) SetCredentials([]channel.CredentialIdentity) {}
+func (fixedObserver) SetCredentials([]channel.CredentialIdentity)     {}
+func (fixedObserver) SetHomeKeys(func() []channel.CredentialIdentity) {}
 
 func (o fixedObserver) Stop() channel.Observation { return o.observation }
 
@@ -590,6 +591,61 @@ func TestFinishScopesASecretByTheSessionsAttribution(t *testing.T) {
 	if len(applied) != 1 || !slices.Equal(applied[0].Writes[0].Secret.Hosts, []string{"observed.example"}) {
 		t.Fatalf("findings = %+v, want TOKEN scoped to observed.example", applied)
 	}
+}
+
+// TestFinishScopesAHomeKeyByTheValueTheChannelResolved pins that the home key
+// values the channel's lookup returned reach the analysis, which scopes a home
+// key only with them.
+func TestFinishScopesAHomeKeyByTheValueTheChannelResolved(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	stubFinishAnalysis(t)
+	homeKey := readback.ExposedKey{
+		Source: ".pi/agent/auth.json", Provider: "openrouter", EnvVar: "OPENROUTER_API_KEY", Value: "home-key",
+	}
+	readBack = func(string, string, readback.Manifest) (readback.ReadBack, error) {
+		return readback.ReadBack{Exposed: []readback.ExposedKey{homeKey}}, nil
+	}
+	var applied []analyser.Finding
+	applyFindings = func(findings []analyser.Finding, _ analyser.ApplyOptions) []analyser.ApplyResult {
+		applied = findings
+		return nil
+	}
+	observer := &credentialObserver{}
+	run := &Run{observer: observer}
+	home := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(home, ".pi", "agent"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(home, ".pi", "agent", "auth.json"),
+		[]byte(`{"openrouter":{"type":"api_key","key":"home-key"}}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	run.watchHomeKeys(home, "pi")
+	observer.homeKeys()
+	run.observer = fixedObserver{observation: channel.Observation{Attribution: []channel.Attribution{
+		{
+			Host:        "openrouter.ai",
+			Credential:  "OPENROUTER_API_KEY",
+			HeaderNames: []string{"authorization"},
+			SawReal:     true,
+		},
+	}}}
+
+	if err := run.Finish(context.Background(), FinishInput{
+		Key: state.Key{Slug: "proj", Agent: "pi"}, Slug: "proj", Agent: "pi",
+		Paths: configpaths.Get(), UI: choosingUI(exitSaveAll),
+	}); err != nil {
+		t.Fatalf("Finish: %v", err)
+	}
+
+	for _, finding := range applied {
+		for _, write := range finding.Writes {
+			if write.Secret != nil && slices.Equal(write.Secret.Hosts, []string{"openrouter.ai"}) {
+				return
+			}
+		}
+	}
+	t.Fatalf("findings = %+v, want OPENROUTER_API_KEY scoped to openrouter.ai", applied)
 }
 
 // TestFinishSuccessSavesDeletesAndPrints pins a successful active after-run: the

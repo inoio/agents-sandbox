@@ -349,7 +349,7 @@ func TestReadClassifiesPILoginInAuthJSON(t *testing.T) {
 
 	require.NoError(t, err)
 	require.Empty(t, rb.Static)
-	require.Empty(t, rb.Exposed, "the api_key entry is no exposed key")
+	require.Len(t, rb.Exposed, 1, "the api_key entry is an exposed key")
 	var providers []string
 	for _, credential := range rb.Login {
 		require.Equal(t, ".pi/agent/auth.json", credential.Source)
@@ -402,13 +402,12 @@ func TestReadNamesPIStoreWhenItsProvidersAreUnknown(t *testing.T) {
 	require.Equal(t, "pi", rb.Login[0].Provider)
 }
 
-// TestReadFindsNothingInAnObservedPIAPIKeyStore pins the auth.json pi 1.10.0
+// TestReadReportsTheKeyInAnObservedPIAPIKeyStore pins the auth.json pi 1.10.0
 // wrote for `/login openrouter` with a pasted API key (value replaced): the
-// provider's entry holds only its type and the key. The read-back reports no
-// login, no static credential, and no exposed key for it, so the plain-text key
-// stays in the home volume; that is the unsupported sub-case the read-back
-// contract records.
-func TestReadFindsNothingInAnObservedPIAPIKeyStore(t *testing.T) {
+// provider's entry holds only its type and the key. It reads as an exposed key
+// with no hosts, since the store names no endpoint, and no login or static
+// credential.
+func TestReadReportsTheKeyInAnObservedPIAPIKeyStore(t *testing.T) {
 	home := t.TempDir()
 	writeFile(t, home, ".pi/agent/settings.json",
 		`{"lastChangelogVersion":"1.10.0","defaultProvider":"openrouter","defaultModel":"moonshotai/kimi-k2.7-code"}`)
@@ -419,7 +418,9 @@ func TestReadFindsNothingInAnObservedPIAPIKeyStore(t *testing.T) {
 	require.NoError(t, err)
 	require.Empty(t, rb.Login)
 	require.Empty(t, rb.Static)
-	require.Empty(t, rb.Exposed)
+	require.Len(t, rb.Exposed, 1)
+	require.Equal(t, "OPENROUTER_API_KEY", rb.Exposed[0].EnvVar)
+	require.Empty(t, rb.Exposed[0].Hosts, "the session learns the host")
 }
 
 // TestLoginStoreForMatchesExactPath pins that a pattern with no metacharacter

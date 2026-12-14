@@ -2,6 +2,10 @@ package readback
 
 import (
 	"encoding/json"
+	"fmt"
+	"maps"
+	"regexp"
+	"slices"
 	"strings"
 
 	"github.com/inoio/agents-sandbox/internal/sandbox/envsecret"
@@ -121,7 +125,117 @@ func exposedKeys(home, agentName string) []ExposedKey {
 		}
 		exposed = append(exposed, key)
 	}
+	for _, store := range perProviderKeyStores {
+		if store.agent == agentName {
+			exposed = append(exposed, perProviderKeys(home, store.source)...)
+		}
+	}
 	return exposed
+}
+
+// perProviderKeyStore declares a login store that keeps one entry per provider,
+// each an API key as {"type":"api_key","key":...} beside other login types. It
+// names no endpoint, so its keys carry no hosts: the session learns them.
+type perProviderKeyStore struct {
+	agent  string
+	source string
+}
+
+// perProviderKeyStores lists those stores. pi's /login writes a pasted API key
+// into auth.json, where it takes precedence over the provider's environment
+// variable; a "!command" key is run instead, which is how pi reads the secret.
+var perProviderKeyStores = []perProviderKeyStore{
+	{agent: "pi", source: ".pi/agent/auth.json"},
+}
+
+// perProviderKeys reports each provider entry of the store holding a literal API
+// key, in provider order, under the env var <PROVIDER>_API_KEY.
+func perProviderKeys(home, source string) []ExposedKey {
+	// A store that does not decode is an empty document, which holds no key.
+	document, _ := decodeStore(home, source)
+	var exposed []ExposedKey
+	for _, provider := range slices.Sorted(maps.Keys(document)) {
+		value, ok := providerAPIKey(document[provider])
+		if !ok || !plainProviderID.MatchString(provider) {
+			continue
+		}
+		envVar := derivedEnvVarName(provider)
+		//exhaustruct:ignore // the session learns the hosts, and nothing is provisioned in the store's place
+		exposed = append(exposed, ExposedKey{
+			Source:   source,
+			Provider: provider,
+			EnvVar:   envVar,
+			Value:    value,
+			FollowUp: piLoginFollowUp(provider, envVar),
+		})
+	}
+	return exposed
+}
+
+// plainProviderID matches a provider id the read-back reports. The id is the
+// guest's own member name and is shown in the apply prompt, so one carrying a
+// terminal escape, a line break, or other text that could forge the prompt is
+// not reported.
+var plainProviderID = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]*$`)
+
+// HomeKeyStamp names the current state of the agent's home key stores: each
+// present store's size and modification time. It is empty when the agent has
+// none or none is present, which holds no key. A caller that saw the same stamp
+// can reuse what it read then.
+func HomeKeyStamp(home, agentName string) string {
+	var stamp strings.Builder
+	for _, store := range perProviderKeyStores {
+		if store.agent == agentName {
+			stamp.WriteString(storeStamp(home, store.source))
+		}
+	}
+	return stamp.String()
+}
+
+// storeStamp is the size and modification time of the file one store's read
+// decodes, or empty when it is absent, unreadable, or outside the home.
+func storeStamp(home, source string) string {
+	info, err := statInHome(home, source)
+	if err != nil {
+		return ""
+	}
+	return fmt.Sprintf("%d:%d;", info.Size(), info.ModTime().UnixNano())
+}
+
+// providerAPIKey returns the literal key of an api_key entry. A command, a
+// reference, or a secret's placeholder is no literal key.
+func providerAPIKey(entry any) (string, bool) {
+	fields, _ := entry.(map[string]any)
+	if kind, _ := fields["type"].(string); kind != "api_key" {
+		return "", false
+	}
+	value, ok := plainTextKey(fields, "key")
+	if !ok || isReferenceValue(value) {
+		return "", false
+	}
+	return value, true
+}
+
+// piLoginFollowUp is the one-time step that points pi at the secret: its stored
+// key wins over the environment, and a "!command" key is run when the key is
+// needed, so entering printenv makes pi read the secret's guest value.
+func piLoginFollowUp(provider, envVar string) string {
+	return "After accepting the secret, start again once no other client is attached, so the next VM applies it, " +
+		"then in that VM run /login " + provider + ", choose the API-key method, and enter `!printenv " + envVar +
+		"` as the key."
+}
+
+// LearnedHostKeys reports the agent's exposed keys whose store names no
+// endpoint, with the key in memory: the keys the observation channel resolves
+// lazily, since one can be stored mid-session, so the session learns their host.
+func LearnedHostKeys(home, agentName string) []ExposedKey {
+	var learned []ExposedKey
+	for _, key := range exposedKeys(home, agentName) {
+		if len(key.Hosts) == 0 {
+			learned = append(learned, key)
+		}
+	}
+	return learned
 }
 
 // decodeStore returns the JSON object at source, relative to home. The
