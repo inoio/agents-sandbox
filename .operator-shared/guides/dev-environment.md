@@ -42,6 +42,8 @@ Prefer these installed CLI tools over other tools or custom solutions:
 `~/go/bin` (GOBIN) is on `PATH`, so a `go install`ed tool is runnable in a later
 shell.
 
+`gh api --jq` takes a jq filter only; to use `--arg` or variables, pipe the response to `jq`.
+
 Wait for a run with `gh run watch <id> --compact --exit-status -i 30`: `--compact` prints only the relevant
 and failed steps, and a coarse `-i` cuts redraws. A bare `gh run watch` redraws the whole job graph every few
 seconds — thousands of lines over a long run — which buries the outcome when the output is a background log.

@@ -82,12 +82,14 @@ accepted source:
   an empty-bodied `APPROVED` review at the head, which is why the approval counts. The converse is unproven:
   a round that finds nothing may also be bodyless, and the fail-closed outcome is one unnecessary review
   request, which is the price of not letting a thread reply certify a head.
-- **Greptile** - adopt it by posting one `gh pr review <n> --comment` that quotes the confidence score,
-  the full 40-character reviewed commit from its footer, and the findings, with the marker
-  `<!-- review-record source=greptile sha=<sha> -->`.
-- **Delegated** - post the aggregated report as `gh pr review <n> --comment` with
-  `<!-- review-record source=delegated sha=<sha> -->`, immediately after the round, with the head
-  unchanged.
+- **Greptile** - adopt it with `scripts/pr-review-record.sh <n> greptile <sha> --body-file <file>`,
+  quoting the confidence score, the full 40-character reviewed commit from its footer, and the findings.
+  The helper adds the `<!-- review-record source=greptile sha=<sha> -->` marker and refuses a stale head
+  or a pending review.
+- **Delegated** - post the aggregated report with
+  `scripts/pr-review-record.sh <n> delegated <sha> --body-file <file>`, immediately after the round,
+  with the head unchanged. The helper adds the `<!-- review-record source=delegated sha=<sha> -->`
+  marker and refuses a stale head or a pending review.
 - **Human** - a review by a trusted recorder other than the gate runner counts as it stands.
 - **Gate runner** - a `COMMENTED` review by the account the gate runs as, without a valid `review-record`
   marker, is a threaded reply, not a record. Counting it would let the loop review its own work.
