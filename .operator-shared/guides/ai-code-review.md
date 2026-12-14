@@ -289,8 +289,10 @@ test that emulates a foreign tool is not a simplification. The detection, the ba
 ## CodeRabbit OSS plan limits
 
 - **PR reviews:** 1-10 per developer per hour, scoped per repository; the tier varies with the
-  repository's star count. Rolling window, not a reset quota. Repositories under 10 stars can require a
-  manual trigger (`@coderabbitai review`).
+  repository's star count. Rolling window, not a reset quota, and the hour is counted from the request
+  (the label add or the request comment), not from the report: the notice's "next available" countdown
+  follows the trigger, so schedule the next round from when the review was asked for. Repositories under
+  10 stars can require a manual trigger (`@coderabbitai review`).
 - **Files per PR review:** 100-300, varying with project community and popularity; reviews over 500
   selected files are skipped.
 - **IDE reviews:** 1 per developer per hour. **CLI reviews:** 3 per developer per hour.
