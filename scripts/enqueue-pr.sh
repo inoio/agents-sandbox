@@ -375,8 +375,11 @@ merge_queue_fields() {
 # counts.
 wait_merged_all() {
   local -a members=("$@")
-  local -A last_state=()
+  # Indexed by member position, not an associative array keyed by PR number:
+  # macOS ships bash 3.2, which has no `declare -A`.
+  local -a last_state=()
   local member state queued fields queued_any moved merged stalled=0 polls=0 admitted=0
+  local member_index
   local admit_after="$ENQUEUE_PR_ADMIT_POLLS"
   printf 'enqueue-pr: waiting for the merge queue\n'
   while :; do
@@ -384,7 +387,8 @@ wait_merged_all() {
     queued_any=0
     moved=0
     merged=0
-    for member in "${members[@]}"; do
+    for ((member_index = 0; member_index < ${#members[@]}; member_index++)); do
+      member="${members[member_index]}"
       if ! fields="$(merge_queue_fields "$member")"; then
         printf 'enqueue-pr: PR #%s: could not read its state while it waits in the queue\n' "$member" >&2
         return 1
@@ -398,8 +402,8 @@ wait_merged_all() {
           ;;
       esac
       if [[ "$queued" == "true" ]]; then queued_any=1; fi
-      if [[ "${last_state[$member]:-}" != "$state" ]]; then moved=1; fi
-      last_state[$member]="$state"
+      if [[ "${last_state[member_index]:-}" != "$state" ]]; then moved=1; fi
+      last_state[member_index]="$state"
     done
     if ((merged == ${#members[@]})); then
       if ((${#members[@]} == 1)); then
@@ -462,8 +466,10 @@ retarget_onto_default() {
   return 1
 }
 
-# native_stack_number is the stack the handle PR belongs to; native_head[PR] the
-# head commit a pending member's watched checks passed on.
+# native_stack_number is the stack the handle PR belongs to; native_head the head
+# commit a pending member's watched checks passed on, indexed by the member's
+# position in the bottom-up member list (an indexed array, not an associative
+# one: macOS ships bash 3.2).
 
 # native_stack_members STACK: print the stack's members bottom-up as
 # `<number>\t<state>\t<merged_at>`. The stack, not the caller, owns membership:
@@ -479,6 +485,7 @@ native_stack_members() {
 # or requests changes, so a broken member never reaches the landing request.
 watch_native_members() {
   local member
+  local member_index=0
   for member in "$@"; do
     pr="$member"
     printf 'enqueue-pr: PR #%s: resolving\n' "$pr"
@@ -493,7 +500,8 @@ watch_native_members() {
       printf 'enqueue-pr: PR #%s: could not read its head commit\n' "$pr" >&2
       return 1
     fi
-    native_head[$member]="$watched_head"
+    native_head[member_index]="$watched_head"
+    member_index=$((member_index + 1))
   done
 }
 
@@ -503,6 +511,7 @@ watch_native_members() {
 # unwatched. This is a preflight, not an atomic pin of every member.
 verify_native_members() {
   local member head
+  local member_index=0
   for member in "$@"; do
     pr="$member"
     head="$(head_commit)"
@@ -510,13 +519,14 @@ verify_native_members() {
       printf 'enqueue-pr: PR #%s: could not read its head commit\n' "$pr" >&2
       return 1
     fi
-    if [[ "$head" != "${native_head[$member]}" ]]; then
+    if [[ "$head" != "${native_head[member_index]}" ]]; then
       printf 'enqueue-pr: PR #%s: its head moved to %s after its watch; run the landing again\n' \
         "$pr" "$head" >&2
       return 1
     fi
     refuse_if_changes_requested || return 1
     refuse_if_unreviewed || return 1
+    member_index=$((member_index + 1))
   done
 }
 
@@ -525,7 +535,7 @@ verify_native_members() {
 land_native_stack() {
   local pr_number="$1" number state merged_at status top
   local -a members=()
-  local -A native_head=()
+  local -a native_head=()
   local members_records
   if ! native_stack_number="$(gh api "repos/{owner}/{repo}/pulls/$pr_number" --jq '.stack.number // empty')"; then
     printf 'enqueue-pr: PR #%s: could not read its stack\n' "$pr_number" >&2
@@ -563,7 +573,7 @@ land_native_stack() {
   printf 'enqueue-pr: PR #%s: stack landing request\n' "$top"
   if ! status="$(gh api -X PUT "repos/{owner}/{repo}/pulls/$top/merge-async" \
     -H "X-GitHub-Api-Version: $ENQUEUE_PR_API_VERSION" \
-    -f merge_action=merge_queue -f sha="${native_head[$top]}" --jq .status)"; then
+    -f merge_action=merge_queue -f sha="${native_head[$((${#members[@]} - 1))]}" --jq .status)"; then
     printf 'enqueue-pr: PR #%s: stack landing request failed (its required checks must have passed)\n' "$top" >&2
     return 1
   fi

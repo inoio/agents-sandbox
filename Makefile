@@ -1,4 +1,4 @@
-.PHONY: build build-release build-release-all build-darwin-check bootstrap test test-uncached fuzz test-race test-integration test-msb test-msb-startup test-msb-sdk test-msb-cold test-msb-startup-cold test-msb-journeys msb-reuse-root compile-all vulncheck deadcode deadcode-test mutation coverage coverage-junit lint lint-changed actionlint fmt validate-fmt run cleanup-branches cleanup-branches-test surface-sweep-test journeys-summary-test journeys-summary-jq-compat test-scrubbed test-hermetic test-hermetic-sentinel envelope-test check check-test verify print-check-targets check-local-changes check-branch-changes check-selected changed-files-test changed-packages-test changed-targets-test changelog-presence all clean install-bash-completion install-head install-head-and-bash-completion upgrade-deps docs-diagrams docs-linkcheck docs-linkcheck-test ci-guards-check ci-guards-check-test changelog-check changelog-check-test enqueue-pr-test pr-review-gate-test pr-review-state-test wait-for-review-test backport-audit-test open-backport-pr-test new-changelog-fragment-test event-base-test classify-changes-test brain-check brain-check-test shellcheck docs-serve
+.PHONY: build build-release build-release-all build-darwin-check bootstrap test test-uncached fuzz test-race test-integration test-msb test-msb-startup test-msb-sdk test-msb-cold test-msb-startup-cold test-msb-journeys msb-reuse-root compile-all vulncheck deadcode deadcode-test mutation coverage coverage-junit lint lint-changed actionlint fmt validate-fmt run cleanup-branches cleanup-branches-test surface-sweep-test journeys-summary-test journeys-summary-jq-compat test-scrubbed test-hermetic test-hermetic-sentinel envelope-test check check-test verify print-check-targets check-local-changes check-branch-changes check-selected changed-files-test changed-packages-test changed-targets-test changelog-presence all clean install-bash-completion install-head install-head-and-bash-completion upgrade-deps docs-diagrams docs-linkcheck docs-linkcheck-test ci-guards-check ci-guards-check-test changelog-check changelog-check-test enqueue-pr-test pr-review-gate-test pr-review-state-test wait-for-review-test backport-audit-test open-backport-pr-test new-changelog-fragment-test event-base-test classify-changes-test brain-check brain-check-test shellcheck shell-portability shell-portability-test docs-serve
 
 VERSION ?= dev
 
@@ -484,6 +484,13 @@ shellcheck:
 	shellcheck --version | grep '^version:'; \
 	git ls-files -z '*.sh' | xargs -0 shellcheck --
 
+# Refuse GNU-only commands and flags, GNU checksums, and bash-4 features in the
+# tracked shell scripts, and list every finding with the rule that named it.
+# shellcheck cannot see an external command's portability, and CI (ubuntu only)
+# never runs the macOS path. See specs/ci/quality-gates.md.
+shell-portability:
+	ci/check-shell-portability.sh
+
 run:
 	go run ./cmd/agents-sandbox
 
@@ -615,7 +622,7 @@ check-test:
 JOBS ?= $(shell n=$$(nproc 2>/dev/null || sysctl -n hw.ncpu 2>/dev/null || echo 2); q=$$((n / 4)); [ "$$q" -lt 2 ] && q=2; echo "$$q")
 
 CHECK_HEAVY_TARGETS = lint test compile-all
-CHECK_LIGHT_TARGETS = validate-fmt actionlint shellcheck docs-linkcheck ci-guards-check changelog-check brain-check
+CHECK_LIGHT_TARGETS = validate-fmt actionlint shellcheck shell-portability docs-linkcheck ci-guards-check changelog-check brain-check
 CHECK_TARGETS = $(CHECK_HEAVY_TARGETS) $(CHECK_LIGHT_TARGETS)
 VERIFY_HEAVY_TARGETS = $(CHECK_HEAVY_TARGETS) test-race vulncheck deadcode
 VERIFY_TARGETS = $(CHECK_TARGETS) test-race vulncheck deadcode
@@ -711,7 +718,7 @@ changed-packages-test:
 changed-targets-test:
 	CGO_ENABLED=1 go test -tags $(NO_EMBEDDED_FFI_TAG) -count=1 ./test/scripts/ -run ChangedTargets
 
-all: fmt lint shellcheck test docs-linkcheck docs-linkcheck-test changelog-check changelog-check-test build cleanup-branches-test changed-files-test upstream-drift-test rebase-status-test enqueue-pr-test pr-review-gate-test pr-review-state-test wait-for-review-test backport-audit-test open-backport-pr-test new-changelog-fragment-test
+all: fmt lint shellcheck shell-portability test docs-linkcheck docs-linkcheck-test changelog-check changelog-check-test build cleanup-branches-test changed-files-test upstream-drift-test rebase-status-test enqueue-pr-test pr-review-gate-test pr-review-state-test wait-for-review-test backport-audit-test open-backport-pr-test new-changelog-fragment-test
 
 clean:
 	rm -f agents-sandbox
@@ -742,6 +749,10 @@ ci-guards-check:
 # Test the guards checker itself (fixtures plus a self-check of this repo).
 ci-guards-check-test:
 	CGO_ENABLED=1 go test -tags $(NO_EMBEDDED_FFI_TAG) -count=1 ./test/scripts/ -run CIGuards
+
+# Test the shell-portability checker itself (fixtures only: never touches this repo).
+shell-portability-test:
+	CGO_ENABLED=1 go test -tags $(NO_EMBEDDED_FFI_TAG) -count=1 ./test/scripts/ -run CheckShellPortability
 
 # Test the documentation link checker itself.
 docs-linkcheck-test:
