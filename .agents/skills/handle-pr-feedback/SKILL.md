@@ -13,7 +13,9 @@ Start from the PRs the user named, or from the open PRs you own (`scripts/pr-rev
 
 Read every PR's state into a file, not a truncated table: `scripts/pr-review-state.sh <PR>...` prints a compact table and the path of a snapshot that pages `reviewThreads` to completion. Never dispatch from a partial thread list.
 
-Wait for the checks to settle with `gh pr checks <PR> --watch` (it blocks until every check reports and prints the final table). Don't poll `gh pr checks` behind `sleep`s: it burns turns and can read a still-pending state.
+A non-trivial PR with no review at its current content is the first gap, and `scripts/pr-review-gate.sh <PR>` names the action that closes it: request a hosted review per the guide, or post a delegated record. The request can be in flight while the checks run, so start it before waiting on the check watch rather than after it.
+
+Wait for the checks to settle with `gh pr checks <PR> --watch` (it blocks until every check reports and prints the final table). Don't poll `gh pr checks` behind `sleep`s: it burns turns and can read a still-pending state. Await a review round the same way with `scripts/wait-for-review.sh <PR> <sha>`, never a sleep loop: it exits 0 with the gate's verdict when the gate passes at that head, 3 when the head moved, 4 on a rate-limit notice for this round, 5 when waiting cannot fix the gate (a usage error, or three consecutive `review-read-failed`), and 1 on timeout.
 
 Before briefing a fix for a red check, confirm the failure is not already fixed on the base or the PR head. Compare the failing file or path with `origin/main` and the PR head (`git log -S '<symbol>' origin/main -- <path>`, `git show origin/main:<path>`; fetch the PR head first, then `git show <pr-head-sha>:<path>`), and put the result in the subagent brief: either "the fix is absent" with the evidence, or "already fixed upstream, re-run/update the branch instead". For an upper member of a stack, read its own base with `gh pr view <n> --json baseRefName`, fetch that branch, and inspect its tip too: a fix that only the lower PR carries is in neither `origin/main` nor the upper PR's head. A red that reproduces only because the branch predates a merged fix otherwise invites a duplicate PR that has to be closed.
 
@@ -165,6 +167,10 @@ the PR; the branch is intact at <sha>. Deferred findings: #<n>, #<n>.
 A churn check never runs mutation and never requests a mutation run: a simplification removes code, so
 CI's own run is the validation. Parking stops check-fixing too. Parking an upper PR of a stack leaves the
 lower one alone.
+
+## Batch report
+
+Close the batch with one report, one row per PR: the review source at its head (hosted - CodeRabbit, Greptile, or a human - or delegated), whether the high-risk clause required that review to be hosted, the unresolved thread count, the checks, and the findings deferred to issues. A green gate does not by itself make a hosted-review-free row mergeable when the prose risk source calls the diff high-risk but the gate's path pattern misses it: the pattern is the subset of that source a path can express. That row names the hosted review it waits on; it is not licence to override a gate verdict.
 
 ## Landing
 

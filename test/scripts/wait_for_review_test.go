@@ -1,0 +1,540 @@
+package scripts
+
+import (
+	"fmt"
+	"maps"
+	"os"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"testing"
+)
+
+// TestWaitForReview drives scripts/wait-for-review.sh: the bounded wait for the
+// review gate to pass at one head, used by the feedback loop instead of a sleep
+// loop.
+func TestWaitForReview(t *testing.T) {
+	t.Parallel()
+
+	const head = "1111111111111111111111111111111111111111"
+	const moved = "2222222222222222222222222222222222222222"
+
+	t.Run("passes at the head and prints the gate's verdict", func(t *testing.T) {
+		t.Parallel()
+		h := newWaitForReviewHarness(t)
+		h.writeHead(head)
+		h.writeComments()
+		h.writeGate(1, "")
+
+		result := h.run("42", head, "0")
+
+		assertStatus(t, result, 0)
+		if got := strings.TrimSuffix(
+			result.Stdout,
+			"\n",
+		); got != "review-gate: PR #42: pass (review at head from delegated)" {
+			t.Errorf("stdout = %q, want the gate's verdict line", got)
+		}
+		if got := h.gateCalls(); got != 1 {
+			t.Errorf("gate ran %d times, want 1", got)
+		}
+	})
+
+	t.Run("polls until the gate passes", func(t *testing.T) {
+		t.Parallel()
+		h := newWaitForReviewHarness(t)
+		h.writeHead(head)
+		h.writeComments()
+		h.writeGate(2, "")
+
+		result := h.run("42", head, "60")
+
+		assertStatus(t, result, 0)
+		if got := h.gateCalls(); got != 2 {
+			t.Errorf("gate ran %d times, want 2", got)
+		}
+	})
+
+	t.Run("a head that moved ends the wait", func(t *testing.T) {
+		t.Parallel()
+		h := newWaitForReviewHarness(t)
+		h.writeHead(moved)
+		h.writeComments()
+		h.writeGate(1, "")
+
+		result := h.run("42", head, "60")
+
+		assertStatus(t, result, 3)
+		assertContains(t, "stdout", result.Stdout, "the head moved")
+		assertContains(t, "stdout", result.Stdout, head)
+		assertContains(t, "stdout", result.Stdout, moved)
+	})
+
+	t.Run("a pass is not reported for a head that moved while the gate ran", func(t *testing.T) {
+		t.Parallel()
+		h := newWaitForReviewHarness(t)
+		h.writeHead(head)
+		h.writeComments()
+		// The gate passes, but the head moves before the waiter can report it:
+		// the review it names belongs to a revision no longer at the head.
+		h.writeGate(1, fmt.Sprintf("printf '{\"headRefOid\":\"%s\"}\\n' > %s\n", moved, shellQuote(h.headPath())))
+
+		result := h.run("42", head, "0")
+
+		assertStatus(t, result, 3)
+		assertContains(t, "stdout", result.Stdout, "the head moved")
+	})
+
+	t.Run("a transient failure to confirm the head does not lose the pass", func(t *testing.T) {
+		t.Parallel()
+		h := newWaitForReviewHarness(t)
+		h.writeHead(head)
+		h.writeComments()
+		h.writeGate(1, "")
+		// The read before the gate succeeds; the confirming read fails once and
+		// its retry succeeds, so the pass is reported.
+		h.extraEnv = map[string]string{"WAIT_FOR_REVIEW_HEAD_FAIL_READS": "2"}
+
+		result := h.run("42", head, "60")
+
+		assertStatus(t, result, 0)
+		assertContains(t, "stdout", result.Stdout, "pass (review at head from delegated)")
+	})
+
+	t.Run("a pass is not reported when the head cannot be confirmed", func(t *testing.T) {
+		t.Parallel()
+		h := newWaitForReviewHarness(t)
+		h.writeHead(head)
+		h.writeComments()
+		h.writeGate(1, "")
+		// Every read after the first one fails: the gate keeps passing, but the
+		// waiter never reports a head it could not verify.
+		h.extraEnv = map[string]string{"WAIT_FOR_REVIEW_HEAD_FAIL_FROM": "2"}
+
+		result := h.run("42", head, "0")
+
+		assertStatus(t, result, 1)
+		assertContains(t, "stderr", result.Stderr, "could not be re-read")
+		if got := strings.TrimSpace(result.Stdout); got == "review-gate: PR #42: pass (review at head from delegated)" {
+			t.Errorf("the waiter reported the pass despite the head it could not confirm: %q", got)
+		}
+	})
+
+	t.Run("a rate-limit notice after the review request ends the wait and is printed", func(t *testing.T) {
+		t.Parallel()
+		h := newWaitForReviewHarness(t)
+		h.writeHead(head)
+		h.writeComments(
+			reviewRequest(),
+			codeRabbitComment(noticedAfterRequest, rateLimitNotice),
+		)
+		h.writeGate(99, "")
+
+		result := h.run("42", head, "60")
+
+		assertStatus(t, result, 4)
+		assertContains(t, "stdout", result.Stdout, "Review limit reached")
+		assertContains(t, "stdout", result.Stdout, "rate limited by coderabbit.ai")
+		assertContains(t, "argv", h.argv(), "/issues/42/comments")
+	})
+
+	t.Run("a notice before the head does not end the wait", func(t *testing.T) {
+		t.Parallel()
+		h := newWaitForReviewHarness(t)
+		h.writeHead(head)
+		// The notice predates the head it would have to cover.
+		h.writeComments(codeRabbitComment(beforeHead, rateLimitNotice))
+		h.writeGate(2, "")
+
+		result := h.run("42", head, "60")
+
+		assertStatus(t, result, 0)
+		if got := h.gateCalls(); got != 2 {
+			t.Errorf("gate ran %d times, want 2 (the wait kept polling)", got)
+		}
+	})
+
+	t.Run("a notice after the head but before the last request does not end the wait", func(t *testing.T) {
+		t.Parallel()
+		h := newWaitForReviewHarness(t)
+		h.writeHead(head)
+		// The notice answers the earlier round; the request that follows it is
+		// the round this wait is for.
+		h.writeComments(
+			codeRabbitComment(noticedAfterHead, rateLimitNotice),
+			reviewRequest(),
+		)
+		h.writeGate(2, "")
+
+		result := h.run("42", head, "60")
+
+		assertStatus(t, result, 0)
+	})
+
+	t.Run("with a label request, a notice after the head ends the wait", func(t *testing.T) {
+		t.Parallel()
+		h := newWaitForReviewHarness(t)
+		h.writeHead(head)
+		// No request comment: the round was asked for with the review-ready
+		// label, so the head's own time is the anchor.
+		h.writeComments(codeRabbitComment(noticedAfterHead, rateLimitNotice))
+		h.writeGate(99, "")
+
+		result := h.run("42", head, "60")
+
+		assertStatus(t, result, 4)
+	})
+
+	t.Run("a summary that quotes the notice wording does not end the wait", func(t *testing.T) {
+		t.Parallel()
+		h := newWaitForReviewHarness(t)
+		h.writeHead(head)
+		// This branch's own docs describe the notice's wording, and a review
+		// summarizes them; the summary is not the notice.
+		h.writeComments(
+			reviewRequest(),
+			codeRabbitComment(noticedAfterRequest, summaryQuotingTheNotice),
+		)
+		h.writeGate(2, "")
+
+		result := h.run("42", head, "60")
+
+		assertStatus(t, result, 0)
+	})
+
+	t.Run("a CodeRabbit prose mention of rate limits does not end the wait", func(t *testing.T) {
+		t.Parallel()
+		h := newWaitForReviewHarness(t)
+		h.writeHead(head)
+		// A summary sentence, not the notice: it merely mentions the limits.
+		h.writeComments(
+			reviewRequest(),
+			codeRabbitComment(
+				noticedAfterRequest,
+				"They also document token sources for launcher and prebuild lookups, with anonymous rate limits when no token is available.",
+			),
+		)
+		h.writeGate(2, "")
+
+		result := h.run("42", head, "60")
+
+		assertStatus(t, result, 0)
+	})
+
+	t.Run("a notice from another author does not end the wait", func(t *testing.T) {
+		t.Parallel()
+		h := newWaitForReviewHarness(t)
+		h.writeHead(head)
+		h.writeComments(humanComment(noticedAfterRequest, rateLimitNotice))
+		h.writeGate(2, "")
+
+		result := h.run("42", head, "60")
+
+		assertStatus(t, result, 0)
+	})
+
+	t.Run("a gate usage error ends the wait", func(t *testing.T) {
+		t.Parallel()
+		h := newWaitForReviewHarness(t)
+		h.writeHead(head)
+		h.writeComments()
+		h.writeGateScript("printf 'review-gate: expected one PR number\\n' >&2\nexit 2\n")
+
+		result := h.run("42", head, "60")
+
+		assertStatus(t, result, 5)
+		assertContains(t, "stdout", result.Stdout, "exited 2")
+		if got := h.gateCalls(); got != 1 {
+			t.Errorf("gate ran %d times, want 1 (a usage error is not retried)", got)
+		}
+	})
+
+	t.Run("a gate that cannot read the PR ends the wait after three polls", func(t *testing.T) {
+		t.Parallel()
+		h := newWaitForReviewHarness(t)
+		h.writeHead(head)
+		h.writeComments()
+		h.writeGateVerdict(99, "review-read-failed", "")
+
+		result := h.run("42", head, "60")
+
+		assertStatus(t, result, 5)
+		assertContains(t, "stdout", result.Stdout, "could not read the PR on 3 consecutive polls")
+		if got := h.gateCalls(); got != 3 {
+			t.Errorf("gate ran %d times, want 3", got)
+		}
+	})
+
+	t.Run("a timeout prints the gate's last verdict", func(t *testing.T) {
+		t.Parallel()
+		h := newWaitForReviewHarness(t)
+		h.writeHead(head)
+		h.writeComments()
+		h.writeGate(99, "")
+
+		result := h.run("42", head, "0")
+
+		assertStatus(t, result, 1)
+		assertContains(t, "stdout", result.Stdout, "no confirmed review at "+head)
+		assertContains(t, "stdout", result.Stdout, "fail (no-review)")
+	})
+
+	t.Run("usage errors exit 2", func(t *testing.T) {
+		t.Parallel()
+		cases := map[string][]string{
+			"no arguments":     {},
+			"no head":          {"42"},
+			"not a number":     {"abc", head},
+			"not a full head":  {"42", "abc123"},
+			"too many args":    {"42", head, "60", "extra"},
+			"timeout nonsense": {"42", head, "soon"},
+		}
+		for name, args := range cases {
+			t.Run(name, func(t *testing.T) {
+				t.Parallel()
+				h := newWaitForReviewHarness(t)
+
+				result := h.run(args...)
+
+				assertStatus(t, result, 2)
+				assertContains(t, "stderr", result.Stderr, "Usage:")
+			})
+		}
+	})
+}
+
+// waitForReviewHarness drives the waiter with a fake gh, a fake gate, and a
+// poll interval of zero, so no case sleeps.
+type waitForReviewHarness struct {
+	t        *testing.T
+	binDir   string
+	workDir  string
+	dataDir  string
+	argvPath string
+	gatePath string
+	// extraEnv overrides the harness's environment, for the fake gh's head-read
+	// failure knobs.
+	extraEnv map[string]string
+}
+
+func newWaitForReviewHarness(t *testing.T) *waitForReviewHarness {
+	t.Helper()
+	root := t.TempDir()
+	dataDir := filepath.Join(root, "data")
+	if err := os.MkdirAll(dataDir, 0o750); err != nil {
+		t.Fatalf("create data dir: %v", err)
+	}
+	h := &waitForReviewHarness{
+		t:        t,
+		binDir:   BinDir(t, "gh"),
+		workDir:  root,
+		dataDir:  dataDir,
+		argvPath: filepath.Join(root, "argv.txt"),
+	}
+	h.writeCommit(headCommitTime)
+	return h
+}
+
+func (h *waitForReviewHarness) run(args ...string) ScriptResult {
+	h.t.Helper()
+	_ = os.Remove(h.argvPath)
+	env := map[string]string{
+		"WAIT_FOR_REVIEW_FAKE_GH":      "1",
+		"WAIT_FOR_REVIEW_DIR":          h.dataDir,
+		"WAIT_FOR_REVIEW_GATE":         h.gatePath,
+		"WAIT_FOR_REVIEW_POLL_SECONDS": "0",
+		"WAIT_FAKE_GATE_CALLS":         filepath.Join(h.workDir, "gate-calls.txt"),
+		"GH_ARGV":                      h.argvPath,
+		"PATH":                         h.binDir + string(os.PathListSeparator) + envOption("PATH"),
+	}
+	maps.Copy(env, h.extraEnv)
+	return RunScript(h.t, h.workDir, env, repositoryScript(h.t, "wait-for-review.sh"), args...)
+}
+
+func (h *waitForReviewHarness) argv() string {
+	return readText(h.t, h.argvPath)
+}
+
+func (h *waitForReviewHarness) headPath() string {
+	return filepath.Join(h.dataDir, "head.json")
+}
+
+// writeHead records the head GitHub reports for the PR.
+func (h *waitForReviewHarness) writeHead(sha string) {
+	h.t.Helper()
+	writeJSON(h.t, h.headPath(), map[string]any{"headRefOid": sha})
+}
+
+// writeCommit records the head commit's committer time, the anchor a notice for
+// a label-requested round has to follow.
+func (h *waitForReviewHarness) writeCommit(committedAt string) {
+	h.t.Helper()
+	writeJSON(h.t, filepath.Join(h.dataDir, "commit.json"), map[string]any{
+		"commit": map[string]any{"committer": map[string]any{"date": committedAt}},
+	})
+}
+
+// writeComments records the PR's issue comments, one page.
+func (h *waitForReviewHarness) writeComments(comments ...waitForReviewComment) {
+	h.t.Helper()
+	if comments == nil {
+		comments = []waitForReviewComment{}
+	}
+	writeJSON(h.t, filepath.Join(h.dataDir, "comments.json"), comments)
+}
+
+// waitForReviewComment is one issue comment the fake gh serves.
+type waitForReviewComment struct {
+	User struct {
+		Login string `json:"login"`
+	} `json:"user"`
+	CreatedAt string `json:"created_at"`
+	Body      string `json:"body"`
+}
+
+// codeRabbitComment is a comment by the hosted reviewer.
+func codeRabbitComment(createdAt, body string) waitForReviewComment {
+	comment := waitForReviewComment{CreatedAt: createdAt, Body: body}
+	comment.User.Login = "coderabbitai[bot]"
+	return comment
+}
+
+// humanComment is a comment by any other account.
+func humanComment(createdAt, body string) waitForReviewComment {
+	comment := waitForReviewComment{CreatedAt: createdAt, Body: body}
+	comment.User.Login = "maintainer"
+	return comment
+}
+
+// reviewRequest is the comment the loop posts to start a round.
+func reviewRequest() waitForReviewComment {
+	return humanComment(requestedAt, "@coderabbitai review")
+}
+
+// The fixture's head was committed at headCommitTime; the other timestamps place
+// a comment before the head, between the head and the review request, and after
+// that request.
+const (
+	headCommitTime      = "2026-06-01T00:00:00Z"
+	beforeHead          = "2026-05-31T23:59:59Z"
+	noticedAfterHead    = "2026-06-01T00:00:30Z"
+	requestedAt         = "2026-06-01T00:01:00Z"
+	noticedAfterRequest = "2026-06-01T00:02:00Z"
+)
+
+// rateLimitNotice is the shape CodeRabbit's OSS review-limit comment has: both
+// generated markers, the warning heading, and the next-review line.
+const rateLimitNotice = "<!-- This is an auto-generated comment: summarize by coderabbit.ai -->\n" +
+	"<!-- This is an auto-generated comment: rate limited by coderabbit.ai -->\n\n" +
+	"> [!WARNING]\n> ## Review limit reached\n>\n" +
+	"> **Next included review available in 7 minutes.**"
+
+// summaryQuotingTheNotice is a review summary that quotes this branch's own
+// description of the wording: a summary, not the notice.
+const summaryQuotingTheNotice = "<!-- This is an auto-generated comment: summarize by coderabbit.ai -->\n\n" +
+	"> [!NOTE]\n> The waiting docs quote \"rate limited by coderabbit.ai\" and\n" +
+	"> \"Review limit reached\" as the notice's wording.\n"
+
+// writeGate writes the fake gate: it counts its calls, runs beforePass (which a
+// case uses to move the head mid-run), then prints a pass from the passAfter-th
+// call on and a fail before it.
+func (h *waitForReviewHarness) writeGate(passAfter int, beforePass string) {
+	h.t.Helper()
+	h.writeGateVerdict(passAfter, "no-review", beforePass)
+}
+
+// writeGateVerdict writes the fake gate with clause as the fail clause.
+func (h *waitForReviewHarness) writeGateVerdict(passAfter int, clause, beforePass string) {
+	h.t.Helper()
+	h.writeGateScript(
+		"calls=\"$(wc -l < \"$WAIT_FAKE_GATE_CALLS\")\"\n" +
+			fmt.Sprintf("if (( calls >= %d )); then\n", passAfter) +
+			beforePass +
+			"  printf 'review-gate: PR #%s: pass (review at head from delegated)\\n' \"$1\"\n" +
+			"  exit 0\n" +
+			"fi\n" +
+			"printf 'review-gate: PR #%s: fail (" + clause + ")\\n' \"$1\"\n" +
+			"printf 'review-gate: PR #%s: next: request a review\\n' \"$1\"\n" +
+			"exit 1\n",
+	)
+}
+
+// writeGateScript writes a custom gate body, after the call counter.
+func (h *waitForReviewHarness) writeGateScript(body string) {
+	h.t.Helper()
+	script := "#!/usr/bin/env bash\n" +
+		"printf 'call\\n' >> \"$WAIT_FAKE_GATE_CALLS\"\n" +
+		body
+	path := filepath.Join(h.workDir, "pr-review-gate.sh")
+	if err := os.WriteFile(path, []byte(script), 0o755); err != nil {
+		h.t.Fatalf("write fake gate: %v", err)
+	}
+	h.gatePath = path
+}
+
+// gateCalls returns how often the fake gate ran.
+func (h *waitForReviewHarness) gateCalls() int {
+	h.t.Helper()
+	return strings.Count(readText(h.t, filepath.Join(h.workDir, "gate-calls.txt")), "call\n")
+}
+
+// waitForReviewFakeGh serves the waiter's reads - the head, the head commit's
+// time, and the issue comments - through the gate harness's file-backed serving.
+// It activates only under WAIT_FOR_REVIEW_FAKE_GH.
+func waitForReviewFakeGh(args []string) (handled bool, stdout, stderr string, status int) {
+	if envOption("WAIT_FOR_REVIEW_FAKE_GH") == "" || len(args) < 2 {
+		return false, "", "", 0
+	}
+	dir := envOption("WAIT_FOR_REVIEW_DIR")
+	joined := strings.Join(args, " ")
+	switch {
+	case args[0] == "pr" && args[1] == "view":
+		return waitForReviewServeHead(args, dir)
+	case args[0] == "api" && strings.Contains(joined, "/commits/"):
+		return prReviewGateServe(args, filepath.Join(dir, "commit.json"))
+	case args[0] == "api" && strings.Contains(joined, "/comments"):
+		return prReviewGateServeSlurped(args, filepath.Join(dir, "comments.json"))
+	}
+	return true, "", "fake gh: unexpected call: " + joined + "\n", 1
+}
+
+// waitForReviewServeHead serves the head read, failing the reads its knobs name
+// so a case can drive a transient or persistent read failure. WAIT_FOR_REVIEW_
+// HEAD_FAIL_READS lists 1-based read numbers; WAIT_FOR_REVIEW_HEAD_FAIL_FROM
+// fails every read from that number on.
+func waitForReviewServeHead(args []string, dir string) (bool, string, string, int) {
+	readsPath := filepath.Join(dir, "head-reads.txt")
+	read := strings.Count(readTextNoTest(readsPath), "read\n") + 1
+	if err := appendLine(readsPath, "read"); err != nil {
+		return true, "", "fake gh: record head read: " + err.Error() + "\n", 1
+	}
+	if waitForReviewHeadReadFails(read) {
+		return true, "", "gh: HTTP 502: Bad Gateway (transient)\n", 1
+	}
+	return prReviewGateServe(args, filepath.Join(dir, "head.json"))
+}
+
+// waitForReviewHeadReadFails reports whether the read at read should fail.
+func waitForReviewHeadReadFails(read int) bool {
+	if from := envOption("WAIT_FOR_REVIEW_HEAD_FAIL_FROM"); from != "" {
+		if boundary, err := strconv.Atoi(from); err == nil && read >= boundary {
+			return true
+		}
+	}
+	for field := range strings.SplitSeq(envOption("WAIT_FOR_REVIEW_HEAD_FAIL_READS"), ",") {
+		if number, err := strconv.Atoi(strings.TrimSpace(field)); err == nil && number == read {
+			return true
+		}
+	}
+	return false
+}
+
+// readTextNoTest reads path, returning "" when it does not exist: the fake runs
+// without a testing.T.
+func readTextNoTest(path string) string {
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return ""
+	}
+	return string(data)
+}

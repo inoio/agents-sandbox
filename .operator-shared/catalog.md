@@ -40,7 +40,7 @@
   - Read If: Working on host link/URL opening (#273), the in-VM `xdg-open` shim, or a VM→host action channel.
 - `guides/ai-code-review.md`
   - Description: The review reference: accepted sources (CodeRabbit, Greptile, delegated, human), request order and budget, records and freshness, the enqueue review gate, rounds, CodeRabbit config.
-  - Read If: Obtaining, recording, or checking a review before landing a PR; a PR refused by `scripts/pr-review-gate.sh`; changing reviewer setup or CodeRabbit settings; running a reviewer round; using `scripts/pr-review-state.sh`'s discovery and attention rows.
+  - Read If: Obtaining, recording, or checking a review before landing a PR; a PR refused by `scripts/pr-review-gate.sh`; changing reviewer setup or CodeRabbit settings; running a round (`scripts/wait-for-review.sh`); `scripts/pr-review-state.sh`'s GATE vs DECISION columns and discovery rows.
 - `guides/branch-worktree-cleanup.md`
   - Description: How `cleanup-merged-branches.sh` removes merged worktrees/branches and reports the rest.
   - Read If: Running local worktree cleanup; a branch the sweep kept or removed.
@@ -54,8 +54,8 @@
   - Description: Running x/tools `deadcode` to find production code only tests keep alive, and why staticcheck U1000 cannot.
   - Read If: Auditing dead/unreferenced production code or an unwired seam; for the gate read `specs/ci/quality-gates.md`.
 - `guides/dev-environment.md`
-  - Description: Dev-VM CLI tools, `GOCACHE` placement, Operator preamble pinning, the msb suite path, CA trust, and standing environment limits.
-  - Read If: Choosing a CLI tool; running `make test-msb`; inspecting docs in a container; an SSH, CI, Docker-auth, catalog-ancestor, or mutation-OOM limit.
+  - Description: Dev-VM CLI tools, `GOCACHE` placement, Operator preamble pinning, skill shadowing, the msb suite path, CA trust, and standing environment limits.
+  - Read If: Choosing a CLI tool; running `make test-msb`; inspecting docs in a container; a loaded skill that looks short (user-level shadowing); an SSH, CI, Docker-auth, catalog-ancestor, or mutation-OOM limit.
 - `guides/github-workflow.md`
   - Description: Working on GitHub here: issues, triage labels, PR landing through the merge queue, stacks, bot PRs, and changelog fragments.
   - Read If: Creating/reading/labeling issues; opening or merging a PR; a bot PR with no checks; naming a changelog fragment.

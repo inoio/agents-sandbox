@@ -5,10 +5,11 @@ read_if: 'Obtaining, recording, or checking a review before landing a PR; a PR r
 
 # AI code review
 
-Two hosted AI reviewers run on this repo, and one local reviewer covers the rounds: CodeRabbit and
-Greptile (hosted), and the maintainer-run `correctness-review` skill (delegated). Reviews are advisory in
-substance - they comment, they do not approve - and `scripts/pr-review-gate.sh` makes one required in
-fact before a non-trivial pull request enters the merge queue.
+Two hosted AI reviewers run on this repo, and the delegated reviewer covers the rounds: CodeRabbit and
+Greptile (hosted), and the maintainer-run delegated review - a `reviewer-senior` round at the head plus one
+Spec-completeness pass for a fix round, or the `correctness-review` skill for a whole-branch review. Reviews
+are advisory in substance - they comment, they do not approve - and `scripts/pr-review-gate.sh` makes one
+required in fact before a non-trivial pull request enters the merge queue.
 
 ## Sources
 
@@ -16,7 +17,7 @@ fact before a non-trivial pull request enters the merge queue.
 |---|---|---|---|
 | CodeRabbit | a review object with `commit_id` set | add the `review-ready` label, or comment `@coderabbitai review` | 1-10 reviews per repository per hour |
 | Greptile | one issue comment (`<!-- greptile_summary -->`, a confidence score, and the reviewed commit in its footer), sometimes beside an empty review object; the comment is the evidence | comment `@greptileai` | billable per run; a monthly cap in practice |
-| delegated | a review object the loop posts with a `review-record` marker | `correctness-review` on `reviewer-senior`, plus one Spec-completeness pass on `reviewer` | none |
+| delegated | a review object the loop posts with a `review-record` marker | one `reviewer-senior` round at the head (or `correctness-review` for a whole-branch review), plus one Spec-completeness pass on `reviewer` | none |
 | human | a review object from a trusted recorder other than the gate runner | - | none |
 
 A human review counts as it stands and satisfies every clause, including the hosted one: a person with
@@ -26,13 +27,18 @@ that could push the change itself. Membership and outside-collaborator status ar
 be read-only - so the gate reads the permission. The gate-runner exclusion in [Records](#records) exists
 because GitHub records each of the loop's thread replies as a review by that account.
 
-The delegated review is two dispatches aggregated into one record:
+The delegated review is two dispatches aggregated into one record, and what the record asserts depends on
+which one ran:
 
-- `.agents/skills/correctness-review/` reviews defects at a distance - cross-component breakage,
-  invariant bypasses, tests that do not assert, prose that overstates - against fourteen rule families,
-  and reports P1/P2 findings with the trigger and the paths traced.
-- One Spec-completeness pass on `reviewer` answers "does the diff implement what the issue or spec
-  asked, and is anything here unasked-for".
+- **A fix round** is one reviewer-subagent round at the head the record names - `reviewer-senior` reading
+  the diff at that commit - plus one Spec-completeness pass on `reviewer` answering "does the diff implement
+  what the issue or spec asked, and is anything here unasked-for". The two dispatches are aggregated into the
+  one `source=delegated` record posted at that head.
+- **A whole-branch review** is `.agents/skills/correctness-review/`: defects at a distance - cross-component
+  breakage, invariant bypasses, tests that do not assert, prose that overstates - against fourteen rule
+  families, reporting P1/P2 findings with the trigger and the paths traced. It still pairs with the
+  Spec-completeness pass, and it is the variant used when the PR is reviewed as a whole rather than after a
+  round of fixes.
 
 Standards stays out of the gate: `make check`, lint, and the required checks cover what is mechanically
 enforceable, and the remaining smell baseline is judgement a hosted reviewer covers when it runs. If a
@@ -46,8 +52,9 @@ role; use `reviewer-senior`.
 - **Rounds use the delegated reviewer.** It is unbounded, sees the specs, and consumes no hosted
   allowance.
 - **CodeRabbit first before an enqueue.** Add the `review-ready` label or comment `@coderabbitai review`.
-  If its reply is a rate-limit notice ("next review in N minutes"), request Greptile with `@greptileai`
-  instead of waiting out the window; adopt its summary when it lands.
+  If its reply is a rate-limit notice - "rate limited by coderabbit.ai", "Next included review available in
+  N minutes" - request Greptile with `@greptileai` instead of waiting out the window; adopt its summary when
+  it lands.
 - **Greptile at most once per PR per batch**, and not at all when a Greptile summary at the current head
   already exists.
 - **Never request while a review is running**, and settle the head first: see [Review rounds](#review-rounds).
@@ -59,7 +66,13 @@ role; use `reviewer-senior`.
 A review counts only when it is *at the current content* ([Freshness](#freshness)) and comes from an
 accepted source:
 
-- **CodeRabbit** - its review object is the record; nothing to adopt.
+- **CodeRabbit** - its review object is the record, with nothing to adopt, when it carries a body or when
+  it is an approval. An empty-bodied `COMMENTED` review is not: CodeRabbit answers a resolved thread with
+  one, so the gate classifies it as no source and keeps reporting no review until a review with a body (or an
+  `APPROVED` review) lands. Under auto-approvals CodeRabbit keeps its summary in an issue comment and submits
+  an empty-bodied `APPROVED` review at the head, which is why the approval counts. The converse is unproven:
+  a round that finds nothing may also be bodyless, and the fail-closed outcome is one unnecessary review
+  request, which is the price of not letting a thread reply certify a head.
 - **Greptile** - adopt it by posting one `gh pr review <n> --comment` that quotes the confidence score,
   the full 40-character reviewed commit from its footer, and the findings, with the marker
   `<!-- review-record source=greptile sha=<sha> -->`.
@@ -82,6 +95,11 @@ a high-risk change.
 An adoption or record is never posted for any commit but the current head. GitHub sets the review's
 `commit_id` itself; the marker's `sha` is the cross-check that catches a head that moved between the
 review and the recording. A moved head means asking the reviewer again, never adopting a stale report.
+
+The head to record against is the one GitHub reports, not the branch you just pushed: `headRefOid` can lag
+a push by a minute or more, measured on #1186. Confirm `gh pr view <n> --json headRefOid` equals the pushed
+commit immediately before posting an adoption or a `review-record`; otherwise the review attaches to the
+previous head and the marker's `sha` cannot match, so the record counts for nothing.
 
 ### Freshness
 
@@ -189,14 +207,27 @@ retargeting early puts the lower PR's changelog fragment in its diff and the req
 rejects the slug. After the lower merges, retarget and update the upper PR so its checks rerun against
 the narrower diff (mechanics: [the GitHub workflow](github-workflow.md)).
 
+A pull request's head also freezes when it merges. The merge records the head it saw, so a push that lands
+after it reaches the branch but is orphaned: the merged PR takes no further round and carries no further
+record, and the fix needs its own pull request. Check `gh pr view <n> --json state` before pushing a fix
+round - #1186 merged at `2b3c31ed` while a round-5 fix was in progress, and the later push became a
+separate PR. The two head hazards differ: this one belongs to a merged PR, whose head can no longer move,
+while [the record guidance](#records) covers a still-open PR whose `headRefOid` lags the push.
+
 CodeRabbit reviews incrementally, and a round lands as `COMMENTED` comments: no approval, no change
 request. Reply on each addressed thread with the commit or test that closes it and resolve it, so the
 next round starts clean. An unresolved thread is clause 3 of the gate: a non-trivial PR is refused while
 one stands, so an addressed finding that is neither fixed nor deferred keeps the PR out of the queue. A
-`CHANGES_REQUESTED` can now
-only come from a human reviewer or another bot, and is cleared by an explicit approving review or a
-dismissal from someone authorized to dismiss it. `scripts/enqueue-pr.sh` refuses an observed
-`CHANGES_REQUESTED`.
+`CHANGES_REQUESTED` can now only come from a human reviewer or another bot, and is cleared by an explicit
+approving review or a dismissal from someone authorized to dismiss it. `scripts/enqueue-pr.sh` refuses an
+observed `CHANGES_REQUESTED`.
+
+**Reading CodeRabbit's status.** The review signal is its check-run status and the summary comment it posts.
+The per-check rows it lists under its pre-merge checks (`Check skipped - ...`) are single checks, not the
+review: a skipped one is not a finding and does not mean the round failed. A push never starts a review
+(`auto_incremental_review: false`), so request `@coderabbitai review` once the head has settled, and treat
+the empty-bodied `COMMENTED` review it posts while answering a thread as a reply, not as that round
+arriving.
 
 Disabling the decision does not remove decisions already posted. On an open pull request still showing a
 `CHANGES_REQUESTED` from `coderabbitai[bot]`, find the review id and dismiss it once with write access:
@@ -217,6 +248,15 @@ full `statusCheckRollup` set with a derived bucket, and `--attention` flags a ch
 `gh pr checks --required` read is the authoritative merge preflight. `--mine --attention` selects the
 open PRs that need action, and `--search` takes any `gh pr list --search` query; a discovery that reaches
 the list limit is refused rather than truncated.
+
+The table's two review columns answer different questions, and reading one for the other is how a briefing
+contradicts the gate. `DECISION` is GitHub's `reviewDecision`: on this repo it is `NONE` even when the gate
+passes, because CodeRabbit is advisory and no approval rule applies, and `--attention` treats that `NONE` as
+no signal rather than as "not approved". `GATE` is what `scripts/pr-review-gate.sh` says - the clause that
+decides whether the PR may be enqueued - printed as `pass(<reason>)`, `fail(<clause>)`, or `error` when the
+gate printed no verdict. The gate is read only for the PRs the user named, because it costs a gate run per
+PR; a `--mine`/`--search` row shows `-`, and `--no-gate` asks for the same on named PRs. The snapshot
+carries each row's verdict too, so a gate read is never lost between the table and the JSON.
 
 CodeRabbit pauses itself in two ways. A commit-limit pause posts "Reviews paused"; comment
 `@coderabbitai resume` to continue. A re-request on an already-reviewed head answers "Already reviewed the

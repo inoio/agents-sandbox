@@ -51,6 +51,13 @@
 # that account is the one running this gate, so its unmarked COMMENTED reviews
 # are neither records nor human reviews.
 #
+# A CodeRabbit review counts when it carries a body or when it is an approval.
+# Under auto-approvals, CodeRabbit posts its summary as an issue comment and
+# submits an empty-bodied APPROVED review at the head, so an empty body alone is
+# not a reply. An empty-bodied COMMENTED review is: CodeRabbit answers a resolved
+# thread with one, and reading that as a review would let the gate pass while the
+# round that covers the pushed content is still running.
+#
 # A merge driver can turn a conflict into a clean merge that keeps one side, or
 # that unions both, which would make two different contents compare equal. The
 # driver belongs to the checkout, not to the pull request, and git ships some
@@ -430,7 +437,8 @@ if ! jq -r --arg runner "$runner" '
     ((.user.type // "") == "Bot") or ((.user.login // "") | endswith("[bot]"));
   def source:
     if (record) != null and (is_bot | not) then record
-    elif .user.login == "coderabbitai[bot]" then "coderabbit"
+    elif .user.login == "coderabbitai[bot]" then
+      if (((.body // "") | test("\\S")) or (.state // "") == "APPROVED") then "coderabbit" else "none" end
     elif .user.login == "greptile-apps[bot]" then "greptile"
     elif (.user.login // "") != "" and (.user.login // "") != $runner and (is_bot | not) then "human"
     else "none" end;
@@ -525,8 +533,11 @@ fi
 
 # Unresolved threads still carry findings the review raised; the snapshot script
 # pages them to completion and refuses a truncated read, so a zero here means
-# none, never a partial read that looked empty.
-if ! review_state="$("$repo_root/scripts/pr-review-state.sh" "$pr" 2>"$tmp/state.err")"; then
+# none, never a partial read that looked empty. The state script reads the GATE
+# column for a named PR by running this gate, so it is told to skip it here:
+# this gate needs only the thread count, and the nested run would read the same
+# snapshot again.
+if ! review_state="$("$repo_root/scripts/pr-review-state.sh" "$pr" --no-gate 2>"$tmp/state.err")"; then
   fail review-read-failed "could not read the PR's review threads: $(first_line "$tmp/state.err")"
 fi
 snapshot_path="$(sed -n 's/^snapshot: //p' <<<"$review_state" | tail -n 1)"

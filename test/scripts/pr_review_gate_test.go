@@ -50,12 +50,42 @@ func TestReviewGate(t *testing.T) {
 		h := newReviewGateHarness(t)
 		h.writeView()
 		h.writeFiles("internal/thing.go")
-		h.writeReviews(newGateReview("coderabbitai[bot]", h.head.String(), ""))
+		h.writeReviews(newGateReview("coderabbitai[bot]", h.head.String(), reviewSummary))
 
 		result := h.run("42")
 
 		assertStatus(t, result, 0)
 		assertReviewGatePass(t, result, "review at head from coderabbit")
+	})
+
+	t.Run("an empty-bodied APPROVED CodeRabbit review is a record", func(t *testing.T) {
+		t.Parallel()
+		h := newReviewGateHarness(t)
+		h.writeView()
+		h.writeFiles("internal/thing.go")
+		// With auto-approvals on, CodeRabbit keeps its summary in an issue comment
+		// and submits an empty-bodied APPROVED review at the head.
+		h.writeReviews(approvedGateReview("coderabbitai[bot]", h.head.String(), ""))
+
+		result := h.run("42")
+
+		assertStatus(t, result, 0)
+		assertReviewGatePass(t, result, "review at head from coderabbit")
+	})
+
+	t.Run("an empty-bodied CodeRabbit review is a thread reply, not a record", func(t *testing.T) {
+		t.Parallel()
+		h := newReviewGateHarness(t)
+		h.writeView()
+		h.writeFiles("internal/thing.go")
+		// CodeRabbit posts an empty-bodied COMMENTED review when it answers a
+		// resolved thread, so a round that has not landed yet can still show one
+		// at the head.
+		h.writeReviews(newGateReview("coderabbitai[bot]", h.head.String(), ""))
+
+		result := h.run("42")
+
+		assertReviewGateFail(t, result, "no-review", "request a review")
 	})
 
 	t.Run("a thread reply's review is not a human review", func(t *testing.T) {
@@ -125,7 +155,7 @@ func TestReviewGate(t *testing.T) {
 		h.advance("package thing\n\nfunc Fixed() {}\n")
 		h.writeView()
 		h.writeFiles("internal/thing.go")
-		h.writeReviews(newGateReview("coderabbitai[bot]", reviewed.String(), ""))
+		h.writeReviews(newGateReview("coderabbitai[bot]", reviewed.String(), reviewSummary))
 
 		result := h.run("42")
 
@@ -139,7 +169,7 @@ func TestReviewGate(t *testing.T) {
 		h.mergeMainIntoWork()
 		h.writeView()
 		h.writeFiles("internal/thing.go")
-		h.writeReviews(newGateReview("coderabbitai[bot]", reviewed.String(), ""))
+		h.writeReviews(newGateReview("coderabbitai[bot]", reviewed.String(), reviewSummary))
 
 		result := h.run("42")
 
@@ -154,7 +184,7 @@ func TestReviewGate(t *testing.T) {
 		h.rebaseOntoMovedMain()
 		h.writeView()
 		h.writeFiles("internal/thing.go")
-		h.writeReviews(newGateReview("coderabbitai[bot]", reviewed.String(), ""))
+		h.writeReviews(newGateReview("coderabbitai[bot]", reviewed.String(), reviewSummary))
 
 		result := h.run("42")
 
@@ -169,7 +199,7 @@ func TestReviewGate(t *testing.T) {
 		h.mergeSameFileIntoWork(readmeText("line1 main", "line10"), readmeText("line1 main", "line10 head"))
 		h.writeView()
 		h.writeFiles("README.md", "internal/thing.go")
-		h.writeReviews(newGateReview("coderabbitai[bot]", reviewed.String(), ""))
+		h.writeReviews(newGateReview("coderabbitai[bot]", reviewed.String(), reviewSummary))
 
 		result := h.run("42")
 
@@ -185,7 +215,7 @@ func TestReviewGate(t *testing.T) {
 		h.mergeSameFileIntoWork(inserted+readmeText("line1", "line10"), inserted+readmeText("line1", "line10 head"))
 		h.writeView()
 		h.writeFiles("README.md", "internal/thing.go")
-		h.writeReviews(newGateReview("coderabbitai[bot]", reviewed.String(), ""))
+		h.writeReviews(newGateReview("coderabbitai[bot]", reviewed.String(), reviewSummary))
 
 		result := h.run("42")
 
@@ -200,7 +230,7 @@ func TestReviewGate(t *testing.T) {
 		h.head = h.editRepeated("TARGET", "EDITED")
 		h.writeView()
 		h.writeFiles("internal/repeated.go")
-		h.writeReviews(newGateReview("coderabbitai[bot]", reviewed.String(), ""))
+		h.writeReviews(newGateReview("coderabbitai[bot]", reviewed.String(), reviewSummary))
 
 		result := h.run("42")
 
@@ -217,7 +247,7 @@ func TestReviewGate(t *testing.T) {
 		h.advanceMainWith("main-moved-again.txt")
 		h.writeView()
 		h.writeFiles("README.md", "internal/thing.go")
-		h.writeReviews(newGateReview("coderabbitai[bot]", reviewed.String(), ""))
+		h.writeReviews(newGateReview("coderabbitai[bot]", reviewed.String(), reviewSummary))
 
 		result := h.run("42")
 
@@ -234,7 +264,7 @@ func TestReviewGate(t *testing.T) {
 		h.writeFiles("internal/thing.go")
 		h.writeReviews(
 			delegatedReview(h.base.String()),
-			newGateReview("coderabbitai[bot]", head, ""),
+			newGateReview("coderabbitai[bot]", head, reviewSummary),
 		)
 
 		result := h.run("42")
@@ -251,7 +281,7 @@ func TestReviewGate(t *testing.T) {
 		h.mergeSameFileIntoWork(readmeText("line1", "line10"), readmeText("line1", "line20"))
 		h.writeView()
 		h.writeFiles(".gitattributes", "README.md", "internal/thing.go")
-		h.writeReviews(newGateReview("coderabbitai[bot]", reviewed.String(), ""))
+		h.writeReviews(newGateReview("coderabbitai[bot]", reviewed.String(), reviewSummary))
 		// The two revisions of the README differ only in digits, so a driver that
 		// strips them makes the reviewed change vanish from the patch.
 		h.extraEnv = map[string]string{
@@ -273,7 +303,7 @@ func TestReviewGate(t *testing.T) {
 		h.mergeSameFileIntoWork(readmeText("line1 main", "line10"), readmeText("line1 main", "line10 head"))
 		h.writeView()
 		h.writeFiles("README.md", "internal/thing.go")
-		h.writeReviews(newGateReview("coderabbitai[bot]", reviewed.String(), ""))
+		h.writeReviews(newGateReview("coderabbitai[bot]", reviewed.String(), reviewSummary))
 		h.extraEnv = map[string]string{
 			"GIT_CONFIG_COUNT":   "1",
 			"GIT_CONFIG_KEY_0":   "diff.noprefix",
@@ -293,7 +323,7 @@ func TestReviewGate(t *testing.T) {
 		h.advance("package thing \n")
 		h.writeView()
 		h.writeFiles("internal/thing.go")
-		h.writeReviews(newGateReview("coderabbitai[bot]", reviewed.String(), ""))
+		h.writeReviews(newGateReview("coderabbitai[bot]", reviewed.String(), reviewSummary))
 
 		result := h.run("42")
 
@@ -402,7 +432,7 @@ func TestReviewGate(t *testing.T) {
 		h := newReviewGateHarness(t)
 		h.writeView()
 		h.writeFiles("internal/thing.go")
-		h.writeReviews(newGateReview("coderabbitai[bot]", h.head.String(), ""))
+		h.writeReviews(newGateReview("coderabbitai[bot]", h.head.String(), reviewSummary))
 		h.configureMergeDriver("internal/thing.go")
 
 		result := h.run("42")
@@ -471,7 +501,7 @@ func TestReviewGate(t *testing.T) {
 		h := newReviewGateHarness(t)
 		h.writeView()
 		h.writeFiles("internal/thing.go")
-		h.writeReviews(newGateReview("coderabbitai[bot]", h.base.String(), ""))
+		h.writeReviews(newGateReview("coderabbitai[bot]", h.base.String(), reviewSummary))
 		h.pathPrefix = writeFailingMergeTreeGitShim(t)
 
 		result := h.run("42")
@@ -486,7 +516,7 @@ func TestReviewGate(t *testing.T) {
 		h.mergeSameFileIntoWork(readmeText("line1 main", "line10"), readmeText("line1 main", "line10 head"))
 		h.writeView()
 		h.writeFiles("README.md", "internal/thing.go")
-		h.writeReviews(newGateReview("coderabbitai[bot]", reviewed.String(), ""))
+		h.writeReviews(newGateReview("coderabbitai[bot]", reviewed.String(), reviewSummary))
 
 		result := h.runIn(filepath.Join(h.repo.Dir(), "internal"), "42")
 
@@ -502,7 +532,7 @@ func TestReviewGate(t *testing.T) {
 		h.advance("package thing\n")
 		h.writeView()
 		h.writeFiles("internal/thing.go")
-		h.writeReviews(newGateReview("coderabbitai[bot]", reviewed.String(), ""))
+		h.writeReviews(newGateReview("coderabbitai[bot]", reviewed.String(), reviewSummary))
 		h.extraEnv = map[string]string{
 			"GIT_CONFIG_COUNT":   "1",
 			"GIT_CONFIG_KEY_0":   "apply.whitespace",
@@ -521,7 +551,7 @@ func TestReviewGate(t *testing.T) {
 		h.mergeSameFileIntoWork(readmeText("line1 main", "line10"), readmeText("line1 main", "line10 head"))
 		h.writeView()
 		h.writeFiles("README.md", "internal/thing.go")
-		h.writeReviews(newGateReview("coderabbitai[bot]", reviewed.String(), ""))
+		h.writeReviews(newGateReview("coderabbitai[bot]", reviewed.String(), reviewSummary))
 		h.extraEnv = map[string]string{"GIT_EXTERNAL_DIFF": writeExternalDiffShim(t)}
 
 		result := h.run("42")
@@ -548,7 +578,7 @@ func TestReviewGate(t *testing.T) {
 		h.head = h.mergeAdvancedBranchIntoWork("lower", "lower-moved.txt", reviewed)
 		h.writeView()
 		h.writeFiles("internal/thing.go")
-		h.writeReviews(newGateReview("coderabbitai[bot]", reviewed.String(), ""))
+		h.writeReviews(newGateReview("coderabbitai[bot]", reviewed.String(), reviewSummary))
 
 		result := h.run("42")
 
@@ -574,7 +604,7 @@ func TestReviewGate(t *testing.T) {
 		h.head = reviewed
 		h.writeView()
 		h.writeFiles("internal/thing.go")
-		h.writeReviews(newGateReview("coderabbitai[bot]", reviewed.String(), ""))
+		h.writeReviews(newGateReview("coderabbitai[bot]", reviewed.String(), reviewSummary))
 
 		result := h.run("42")
 
@@ -603,7 +633,7 @@ func TestReviewGate(t *testing.T) {
 		h.viewBase = advanced.String()
 		h.writeView()
 		h.writeFiles("README.md", "internal/thing.go")
-		h.writeReviews(newGateReview("coderabbitai[bot]", reviewed.String(), ""))
+		h.writeReviews(newGateReview("coderabbitai[bot]", reviewed.String(), reviewSummary))
 
 		result := h.run("42")
 
@@ -616,7 +646,7 @@ func TestReviewGate(t *testing.T) {
 		h.viewBase = strings.Repeat("4", 40)
 		h.writeView()
 		h.writeFiles("internal/thing.go")
-		h.writeReviews(newGateReview("coderabbitai[bot]", h.head.String(), ""))
+		h.writeReviews(newGateReview("coderabbitai[bot]", h.head.String(), reviewSummary))
 
 		result := h.run("42")
 
@@ -658,7 +688,7 @@ func TestReviewGate(t *testing.T) {
 			"headRefOid": strings.Repeat("3", 40),
 		})
 		h.writeFiles("internal/thing.go")
-		h.writeReviews(newGateReview("coderabbitai[bot]", h.head.String(), ""))
+		h.writeReviews(newGateReview("coderabbitai[bot]", h.head.String(), reviewSummary))
 		h.extraEnv = map[string]string{"PR_REVIEW_GATE_VIEW_MOVES": "1"}
 
 		result := h.run("42")
@@ -671,7 +701,7 @@ func TestReviewGate(t *testing.T) {
 		h := newReviewGateHarness(t)
 		h.writeView()
 		h.writeFiles("internal/thing.go")
-		h.writeReviews(newGateReview("coderabbitai[bot]", strings.Repeat("1", 40), ""))
+		h.writeReviews(newGateReview("coderabbitai[bot]", strings.Repeat("1", 40), reviewSummary))
 
 		result := h.run("42")
 
@@ -683,7 +713,7 @@ func TestReviewGate(t *testing.T) {
 		h := newReviewGateHarness(t)
 		h.writeView()
 		h.writeFiles("internal/thing.go")
-		h.writeReviews(newGateReview("coderabbitai[bot]", h.head.String(), ""))
+		h.writeReviews(newGateReview("coderabbitai[bot]", h.head.String(), reviewSummary))
 		h.writeThreads(1)
 
 		result := h.run("42")
@@ -696,7 +726,7 @@ func TestReviewGate(t *testing.T) {
 		h := newReviewGateHarness(t)
 		h.writeView()
 		h.writeFiles("internal/thing.go")
-		h.writeReviews(newGateReview("coderabbitai[bot]", h.head.String(), ""))
+		h.writeReviews(newGateReview("coderabbitai[bot]", h.head.String(), reviewSummary))
 		h.writeThreads(0)
 
 		result := h.run("42")
@@ -710,7 +740,7 @@ func TestReviewGate(t *testing.T) {
 		h := newReviewGateHarness(t)
 		h.writeView()
 		h.writeFiles("internal/thing.go")
-		h.writeReviews(newGateReview("coderabbitai[bot]", h.head.String(), ""))
+		h.writeReviews(newGateReview("coderabbitai[bot]", h.head.String(), reviewSummary))
 		h.state.writeMeta(42)
 		h.state.writeChecksError(42, "HTTP 401: Bad credentials (https://api.github.com/graphql)")
 		h.state.writeThreads(42)
@@ -718,6 +748,28 @@ func TestReviewGate(t *testing.T) {
 		result := h.run("42")
 
 		assertReviewGateFail(t, result, "review-read-failed", "review threads")
+	})
+
+	t.Run("the gate reads the review state without running the gate again", func(t *testing.T) {
+		t.Parallel()
+		h := newReviewGateHarness(t)
+		h.writeView()
+		h.writeFiles("internal/thing.go")
+		h.writeReviews(newGateReview("coderabbitai[bot]", h.head.String(), reviewSummary))
+		// A named PR's GATE column is read by running this gate, and this gate
+		// reads the snapshot for the thread count, so the state script is called
+		// with --no-gate to break the loop. A marker gate stands in for the
+		// nested run: without the flag its file appears.
+		marker := filepath.Join(h.dataDir, "nested-gate-ran")
+		h.extraEnv = map[string]string{"PR_REVIEW_STATE_GATE": writeMarkerGate(t, marker)}
+
+		result := h.run("42")
+
+		assertStatus(t, result, 0)
+		assertReviewGatePass(t, result, "review at head from coderabbit")
+		if _, err := os.Stat(marker); err == nil {
+			t.Error("pr-review-state.sh ran the gate again; the gate must pass --no-gate")
+		}
 	})
 
 	t.Run("a delegated record on a high-risk path fails", func(t *testing.T) {
@@ -737,7 +789,7 @@ func TestReviewGate(t *testing.T) {
 		h := newReviewGateHarness(t)
 		h.writeView()
 		h.writeFiles("internal/sandbox/network/proxy.go")
-		h.writeReviews(newGateReview("coderabbitai[bot]", h.head.String(), ""))
+		h.writeReviews(newGateReview("coderabbitai[bot]", h.head.String(), reviewSummary))
 
 		result := h.run("42")
 
@@ -778,7 +830,7 @@ func TestReviewGate(t *testing.T) {
 		h.writeFiles("internal/sandbox/network/proxy.go")
 		h.writeReviews(
 			delegatedReview(h.head.String()),
-			newGateReview("coderabbitai[bot]", h.head.String(), ""),
+			newGateReview("coderabbitai[bot]", h.head.String(), reviewSummary),
 		)
 
 		result := h.run("42")
@@ -937,7 +989,7 @@ func TestReviewGate(t *testing.T) {
 		h.viewHead = strings.Repeat("2", 40)
 		h.writeView()
 		h.writeFiles("internal/thing.go")
-		h.writeReviews(newGateReview("coderabbitai[bot]", h.head.String(), ""))
+		h.writeReviews(newGateReview("coderabbitai[bot]", h.head.String(), reviewSummary))
 
 		result := h.run("42")
 
@@ -1333,6 +1385,19 @@ func newGateReview(login, commit, body string) gateReview {
 	}
 }
 
+// reviewSummary is the body a hosted review carries. The gate reads it because
+// GitHub records a thread reply as an empty-bodied review by the account that
+// posted it.
+const reviewSummary = "Actionable comments posted: 1"
+
+// approvedGateReview is a review with the APPROVED state: CodeRabbit's
+// auto-approval submits one with no body, its summary going to an issue comment.
+func approvedGateReview(login, commit, body string) gateReview {
+	review := newGateReview(login, commit, body)
+	review.State = "APPROVED"
+	return review
+}
+
 // delegatedReview is a record the loop posted for a delegated round: a
 // COMMENTED review by the account running the gate that carries the marker.
 func delegatedReview(commit string) gateReview {
@@ -1412,6 +1477,21 @@ func writeExternalDiffShim(tb testing.TB) string {
 	path := filepath.Join(tb.TempDir(), "external-diff.sh")
 	if err := os.WriteFile(path, []byte("#!/bin/sh\nprintf '%s\\n' \"$3\"\n"), 0o755); err != nil {
 		tb.Fatalf("write external diff: %v", err)
+	}
+	return path
+}
+
+// writeMarkerGate writes a fake gate that leaves marker behind and passes: the
+// state script runs it only when the gate did not pass --no-gate.
+func writeMarkerGate(tb testing.TB, marker string) string {
+	tb.Helper()
+	path := filepath.Join(tb.TempDir(), "pr-review-gate.sh")
+	script := "#!/usr/bin/env bash\n" +
+		": > " + shellQuote(marker) + "\n" +
+		"printf 'review-gate: PR #%s: pass (review at head from delegated)\\n' \"$1\"\n" +
+		"exit 0\n"
+	if err := os.WriteFile(path, []byte(script), 0o755); err != nil {
+		tb.Fatalf("write marker gate: %v", err)
 	}
 	return path
 }

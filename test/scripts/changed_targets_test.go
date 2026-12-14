@@ -185,6 +185,18 @@ func TestChangedTargets(t *testing.T) {
 			[]string{"pr-review-gate-test", "compile-all", "lint-changed", "test", "validate-fmt"},
 		},
 		{
+			"modified wait-for-review script",
+			"scripts/wait-for-review.sh",
+			"# x",
+			[]string{"shellcheck", "wait-for-review-test"},
+		},
+		{
+			"modified wait-for-review Go harness",
+			"test/scripts/wait_for_review_test.go",
+			"# x",
+			[]string{"compile-all", "lint-changed", "test", "validate-fmt", "wait-for-review-test"},
+		},
+		{
 			"modified backport-audit script",
 			"scripts/backport-audit.sh",
 			"# x",
