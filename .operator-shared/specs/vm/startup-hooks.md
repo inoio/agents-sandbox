@@ -42,8 +42,9 @@ this spec covers only their execution contract.
   session and poll the engine there; polling inline would deadlock the boot, because the engine
   starts only after every hook returns.
 - Hooks do not run on the config-restart path: `restartDaemons` restarts only the agent daemon
-  (`detached.EnsureDaemon(force=true)`) on an already-booted VM and never re-runs hooks; it
-  never touches dockerd.
+  (`detached.EnsureDaemon(force=true)`) on a VM that was already running when the reconfiguration
+  decision was read, and never re-runs hooks; it never touches dockerd. A VM this run booted is not
+  on that path — its startup hooks, `dockerd`, and a fresh daemon start run as on any boot.
 
 ## Seam
 
