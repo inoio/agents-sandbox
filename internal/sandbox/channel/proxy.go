@@ -42,10 +42,11 @@ var (
 // lower-case name. Only their names are ever recorded; their values never leave
 // the transport (hub invariant 3).
 var credentialHeaderNames = map[string]bool{
-	"authorization": true,
-	"x-api-key":     true,
-	"api-key":       true,
-	"cookie":        true,
+	"authorization":  true,
+	"x-api-key":      true,
+	"api-key":        true,
+	"x-goog-api-key": true,
+	"cookie":         true,
 }
 
 // removedPlaceholder stands in for a placeholder cut from a header value. A
@@ -105,7 +106,10 @@ type proxyState struct {
 
 	mu          sync.Mutex
 	credentials []CredentialIdentity
-	stopped     bool
+	// homeKeys looks up the keys the agent's home holds now; nil when the run
+	// has none to resolve.
+	homeKeys func() []CredentialIdentity
+	stopped  bool
 }
 
 type proxyRequest struct {
@@ -300,6 +304,7 @@ func (s *proxyState) onRequest(req *http.Request, ctx *goproxy.ProxyCtx) (*http.
 	port := requestPort(req.URL)
 	s.mu.Lock()
 	credentials := s.credentials
+	homeKeys := s.homeKeys
 	destination := s.recorder.observe(host, ip, path, protocol, port)
 	s.mu.Unlock()
 
@@ -319,7 +324,7 @@ func (s *proxyState) onRequest(req *http.Request, ctx *goproxy.ProxyCtx) (*http.
 			}
 			// goproxy has removed the hop-by-hop proxy headers by now, so these are
 			// the headers the destination receives.
-			carried := resolveCredentials(roundTripReq.Header, credentials)
+			carried := resolveCredentials(roundTripReq.Header, credentials, homeKeys)
 			response, err := roundTripCtx.Proxy.Tr.RoundTrip(roundTripReq)
 			s.mu.Lock()
 			defer s.mu.Unlock()
@@ -459,6 +464,21 @@ func (h Handle) SetCredentials(credentials []CredentialIdentity) {
 	}
 }
 
+// SetHomeKeys gives the proxy the lookup of the keys the agent's home holds,
+// called again for each request whose credential header no configured secret
+// resolves: a key stored mid-session is not known when the session starts. It
+// is a no-op on a stopped handle.
+func (h Handle) SetHomeKeys(lookup func() []CredentialIdentity) {
+	if h.state == nil {
+		return
+	}
+	h.state.mu.Lock()
+	defer h.state.mu.Unlock()
+	if !h.state.stopped {
+		h.state.homeKeys = lookup
+	}
+}
+
 // stop closes the server, removes the CA file, closes the session log, and
 // returns the artefact naming the log when it holds anything. It is idempotent.
 func (s *proxyState) stop() Observation {
@@ -470,6 +490,7 @@ func (s *proxyState) finish() {
 	s.mu.Lock()
 	s.stopped = true
 	s.credentials = nil
+	s.homeKeys = nil
 	s.mu.Unlock()
 	if s.log != nil {
 		s.log.beginShutdown()
@@ -577,25 +598,50 @@ func writeCAFile(caPEM string) (string, error) {
 }
 
 // resolveCredentials resolves the credentials a request's headers carry, one
-// entry per matching header value. A credential-bearing header with no unique
-// match is returned by name only. No header value is returned.
-func resolveCredentials(header http.Header, credentials []CredentialIdentity) []observedCredential {
+// entry per matching header value. A credential-bearing header's value no
+// configured secret identifies is resolved again with the home keys, which
+// homeKeys (nil when the run has none) looks up at most once per request; a
+// value a configured secret identifies keeps that identity. A credential-bearing
+// header with no unique match is returned by name only. No header value is
+// returned.
+func resolveCredentials(
+	header http.Header, credentials []CredentialIdentity, homeKeys func() []CredentialIdentity,
+) []observedCredential {
+	withHomeKeys := sync.OnceValue(func() []CredentialIdentity {
+		return slices.Concat(credentials, unclaimedHomeKeys(homeKeys(), credentials))
+	})
 	var resolved []observedCredential
 	for name, values := range header {
 		headerName := strings.ToLower(name)
+		expected := expectsCredential(headerName, credentials)
 		identified := false
 		for _, value := range values {
-			if credential, ok := resolveCredential(headerName, value, credentials); ok {
+			credential, ok := resolveCredential(headerName, value, credentials)
+			if !ok && expected && homeKeys != nil {
+				credential, ok = resolveCredential(headerName, value, withHomeKeys())
+			}
+			if ok {
 				resolved = append(resolved, credential)
 				identified = true
 			}
 		}
-		if !identified && expectsCredential(headerName, credentials) {
+		if !identified && expected {
 			//exhaustruct:ignore // only the name is known
 			resolved = append(resolved, observedCredential{HeaderName: headerName})
 		}
 	}
 	return resolved
+}
+
+// unclaimedHomeKeys drops each home key whose env var a configured secret
+// names: the configured identity stands for that name, and a second identity of
+// it would make the configured value ambiguous.
+func unclaimedHomeKeys(homeKeys, credentials []CredentialIdentity) []CredentialIdentity {
+	return slices.DeleteFunc(slices.Clone(homeKeys), func(homeKey CredentialIdentity) bool {
+		return slices.ContainsFunc(credentials, func(configured CredentialIdentity) bool {
+			return configured.EnvVar == homeKey.EnvVar
+		})
+	})
 }
 
 // resolveCredential identifies the one secret a header value contains. It

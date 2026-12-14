@@ -159,6 +159,7 @@ func (r *Run) Finish(ctx context.Context, in FinishInput) error {
 		Current:      in.Base,
 
 		ConfiguredSecrets: r.secrets,
+		HomeKeys:          r.resolvedHomeKeys(),
 	}
 
 	if in.BeforePrompt != nil {

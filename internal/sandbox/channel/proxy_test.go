@@ -2,6 +2,7 @@ package channel
 
 import (
 	"bufio"
+	"cmp"
 	"crypto/ecdsa"
 	"crypto/elliptic"
 	"crypto/tls"
@@ -21,6 +22,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -34,9 +36,17 @@ var errChannelSeam = errors.New("channel seam failure")
 // sortedResolution resolves a request's credentials in a stable order, because
 // headers iterate in random order.
 func sortedResolution(header http.Header, credentials ...CredentialIdentity) []observedCredential {
-	resolved := resolveCredentials(header, credentials)
+	return sortedHomeKeyResolution(header, credentials, nil)
+}
+
+// sortedHomeKeyResolution resolves a request's credentials with a home key
+// lookup, in a stable order.
+func sortedHomeKeyResolution(
+	header http.Header, credentials []CredentialIdentity, homeKeys func() []CredentialIdentity,
+) []observedCredential {
+	resolved := resolveCredentials(header, credentials, homeKeys)
 	slices.SortStableFunc(resolved, func(a, b observedCredential) int {
-		return strings.Compare(a.HeaderName, b.HeaderName)
+		return cmp.Or(strings.Compare(a.HeaderName, b.HeaderName), strings.Compare(a.EnvVar, b.EnvVar))
 	})
 	return resolved
 }
@@ -186,6 +196,11 @@ func TestResolveCredentials(t *testing.T) {
 				{HeaderName: "authorization", EnvVar: "TOKEN", SawPlaceholder: true},
 			},
 		},
+		"a Gemini key header is a credential header": {
+			header:      http.Header{"X-Goog-Api-Key": {"unknown-value"}},
+			credentials: nil,
+			want:        []observedCredential{{HeaderName: "x-goog-api-key"}},
+		},
 		"an empty placeholder never matches": {
 			header:      http.Header{"Authorization": {"token-value"}},
 			credentials: []CredentialIdentity{{EnvVar: "TOKEN", Value: "token-value"}},
@@ -203,6 +218,70 @@ func TestResolveCredentials(t *testing.T) {
 				t.Fatalf("resolved = %+v, want %+v", got, tc.want)
 			}
 		})
+	}
+}
+
+// The home keys resolve only the values no configured secret identifies: a
+// resolved value keeps its identity whatever else the request carries, a home
+// key a configured secret's name claims stands aside, and a home key beside a
+// configured secret in the same header is still seen.
+func TestResolveCredentialsFallsBackToTheHomeKeysPerValue(t *testing.T) {
+	configured := CredentialIdentity{EnvVar: "OPENROUTER_API_KEY", Value: "configured-key-value"}
+	other := CredentialIdentity{EnvVar: "OTHER_KEY", Value: "other-key-value"}
+	tests := map[string]struct {
+		header   http.Header
+		homeKeys []CredentialIdentity
+		want     []observedCredential
+	}{
+		"an unrelated header keeps a configured match": {
+			header: http.Header{
+				"Authorization": {"Bearer configured-key-value"},
+				"Cookie":        {"session=unrelated"},
+			},
+			homeKeys: []CredentialIdentity{configured},
+			want: []observedCredential{
+				{HeaderName: "authorization", EnvVar: "OPENROUTER_API_KEY", SawReal: true},
+				{HeaderName: "cookie"},
+			},
+		},
+		"a home key under a configured name stands aside": {
+			header:   http.Header{"Authorization": {"Bearer home-key-value"}},
+			homeKeys: []CredentialIdentity{{EnvVar: "OPENROUTER_API_KEY", Value: "home-key-value"}},
+			want:     []observedCredential{{HeaderName: "authorization"}},
+		},
+		"a home key beside a configured value is seen": {
+			header:   http.Header{"Authorization": {"Bearer other-key-value", "Bearer home-key-value"}},
+			homeKeys: []CredentialIdentity{{EnvVar: "HOME_KEY", Value: "home-key-value"}},
+			want: []observedCredential{
+				{HeaderName: "authorization", EnvVar: "HOME_KEY", SawReal: true},
+				{HeaderName: "authorization", EnvVar: "OTHER_KEY", SawReal: true},
+			},
+		},
+	}
+	for name, tc := range tests {
+		t.Run(name, func(t *testing.T) {
+			homeKeys := func() []CredentialIdentity { return tc.homeKeys }
+			got := sortedHomeKeyResolution(tc.header, []CredentialIdentity{configured, other}, homeKeys)
+			if !slices.Equal(got, tc.want) {
+				t.Fatalf("resolved = %+v, want %+v", got, tc.want)
+			}
+		})
+	}
+}
+
+// A request looks the home keys up once, however many values need them.
+func TestResolveCredentialsLooksTheHomeKeysUpOncePerRequest(t *testing.T) {
+	lookups := 0
+	homeKeys := func() []CredentialIdentity {
+		lookups++
+		return nil
+	}
+	header := http.Header{"Authorization": {"Bearer first"}, "Cookie": {"a=1", "b=2"}}
+
+	resolveCredentials(header, nil, homeKeys)
+
+	if lookups != 1 {
+		t.Fatalf("home key lookups = %d, want 1", lookups)
 	}
 }
 
@@ -1042,6 +1121,76 @@ func TestProxyAttributesForwardedCredentialsOnceAnswered(t *testing.T) {
 	if got := handle.Stop().Attribution; !reflect.DeepEqual(got, want) {
 		t.Fatalf("attribution = %+v, want %+v", got, want)
 	}
+}
+
+// A key the agent stored mid-session is unknown to the configured secrets: the
+// proxy looks the home keys up again for a credential header nothing resolved,
+// and only then, and attributes the header to the key the lookup returned.
+func TestProxyResolvesAnUnmatchedCredentialAgainstTheHomeKeys(t *testing.T) {
+	handle, err := Start("127.0.0.1", true, nil)
+	if err != nil {
+		t.Fatalf("Start: %v", err)
+	}
+	defer handle.Stop()
+	handle.SetCredentials([]CredentialIdentity{{EnvVar: "CONFIGURED", Value: "configured-secret-value"}})
+	var lookups atomic.Int32
+	handle.SetHomeKeys(func() []CredentialIdentity {
+		lookups.Add(1)
+		return []CredentialIdentity{{EnvVar: "OPENROUTER_API_KEY", Value: "home-stored-key-value"}}
+	})
+	upstream := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {}))
+	defer upstream.Close()
+	upstreamURL, err := url.Parse(upstream.URL)
+	if err != nil {
+		t.Fatalf("parse upstream URL: %v", err)
+	}
+	send := func(path, authorization string) {
+		t.Helper()
+		req, err := http.NewRequest(http.MethodGet, upstream.URL+path, nil)
+		if err != nil {
+			t.Fatalf("new request: %v", err)
+		}
+		req.Header.Set("Authorization", authorization)
+		resp, err := proxyClient(t, handle).Do(req)
+		if err != nil {
+			t.Fatalf("request through proxy: %v", err)
+		}
+		resp.Body.Close()
+	}
+
+	send("/configured", "Bearer configured-secret-value")
+	if got := lookups.Load(); got != 0 {
+		t.Fatalf("home key lookups for a resolved header = %d, want 0", got)
+	}
+	send("/home", "Bearer home-stored-key-value")
+
+	if got := lookups.Load(); got != 1 {
+		t.Errorf("home key lookups = %d, want 1", got)
+	}
+	host := upstreamURL.Hostname()
+	want := []Attribution{
+		{
+			Host:        host,
+			Path:        "/configured",
+			Credential:  "CONFIGURED",
+			HeaderNames: []string{"authorization"},
+			SawReal:     true,
+		},
+		{
+			Host:        host,
+			Path:        "/home",
+			Credential:  "OPENROUTER_API_KEY",
+			HeaderNames: []string{"authorization"},
+			SawReal:     true,
+		},
+	}
+	if got := handle.Stop().Attribution; !reflect.DeepEqual(got, want) {
+		t.Fatalf("attribution = %+v, want %+v", got, want)
+	}
+}
+
+func TestZeroHandleSetHomeKeysIsNoOp(t *testing.T) {
+	Handle{}.SetHomeKeys(func() []CredentialIdentity { return nil })
 }
 
 // A request the upstream never answered attributes nothing.

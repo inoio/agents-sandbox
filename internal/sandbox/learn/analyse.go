@@ -37,6 +37,10 @@ type Analysis struct {
 	// must not be persisted, so config learn, which runs in another process,
 	// leaves it empty and scopes every secret by its config entry.
 	ConfiguredSecrets map[string]analyser.ConfiguredSecret
+	// HomeKeys holds, per home key env var, the digest of the one value the
+	// channel's lookups returned. It is never persisted, so config learn leaves
+	// it empty and scopes no home key.
+	HomeKeys map[string]string
 	// ReadBack is the home read-back the findings derive from. The live path and
 	// config learn leave it zero; Analyse fills it before deriving the findings.
 	ReadBack readback.ReadBack
@@ -54,6 +58,7 @@ func (a Analysis) Findings(logger termio.Logger) []analyser.Finding {
 		Current:     a.Current,
 
 		ConfiguredSecrets: a.ConfiguredSecrets,
+		HomeKeys:          a.HomeKeys,
 	})
 	return append(findings, analyser.ManagedConfigFindings(analyser.ManagedConfigFacts{
 		Paths:         a.Paths,

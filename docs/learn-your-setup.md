@@ -87,7 +87,7 @@ When you exit, agents-sandbox reports what it learned and offers three choices:
 | Choice | What it does |
 | --- | --- |
 | Review and save | Ask about each proposed change in turn |
-| Save all | Write every proposed change without asking |
+| Save all | Write every proposed change without asking, except a key whose host was learned from the session, which is still asked |
 | Not now | Write nothing |
 
 If the proxy cannot complete a TLS handshake, the report names the host or IP when it can identify the tunnel. This
@@ -183,6 +183,21 @@ output of `printenv OPENAI_API_KEY`, keep its other fields, and start again. The
 its `OPENAI_API_KEY` can still be empty; removing the field instead would leave nothing for the secret to replace. claude-code reads the key from the secret; run `/logout` in it once
 so it drops the stored key. On its next start claude-code asks whether to use the `ANTHROPIC_API_KEY` it found: answer
 **Yes**. Its preselected **No** leaves the secret unused.
+
+pi's `/login` stores a pasted API key in `~/.pi/agent/auth.json`, which names no endpoint. agents-sandbox doesn't guess
+the provider's host. It learns the host from the session: when the session sent the key to exactly one host in one
+header, learn mode proposes an env secret such as `OPENROUTER_API_KEY` scoped to that host and header. This proposal
+is always asked, even under **Save all**, and it names the host, because accepting it lets the secret reach that host
+from then on. After you accept it, start again once no other client is attached. Then, in the new VM, run
+`/login openrouter` in pi, choose the API-key method, and enter `!printenv OPENROUTER_API_KEY` as the key, so pi reads
+the secret instead of the stored key.
+
+learn mode reports the key but doesn't move it when:
+
+- The session sent it to more than one host or in more than one header: one of them may not be the provider.
+- The session didn't use it, or the key changed during the session. `agents-sandbox config learn` also replays a
+  session without the values the host learning needs. Start a learning run that uses the key instead.
+- The key's name is already claimed differently, for example by a secret you declared for another host.
 
 ## Review a session later
 

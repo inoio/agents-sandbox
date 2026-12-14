@@ -83,3 +83,15 @@ func lstatInHome(home, rel string) (fs.FileInfo, error) {
 	defer func() { _ = root.Close() }()
 	return root.Lstat(rel)
 }
+
+// statInHome describes the file the home-relative rel leads to, following
+// symlinks inside home only, so a store reached through a symlink that leads
+// out of the home is refused.
+func statInHome(home, rel string) (fs.FileInfo, error) {
+	root, err := os.OpenRoot(home)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = root.Close() }()
+	return root.Stat(rel)
+}

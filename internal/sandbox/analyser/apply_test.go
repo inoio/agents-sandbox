@@ -905,6 +905,33 @@ func TestApplyAcceptAllSkipsThePrompt(t *testing.T) {
 	}
 }
 
+// TestApplyAcceptAllStillAsksAFindingThatAlwaysAsks pins that Save all does not
+// accept a learned scope: the finding is put to the user, and a declined or
+// unanswered prompt writes nothing.
+func TestApplyAcceptAllStillAsksAFindingThatAlwaysAsks(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	unsetKeyEnvironment(t, "network.profile")
+	cp := configpaths.Get()
+	alwaysAsks := perSlugWrite("network.profile", "none")
+	alwaysAsks.AlwaysAsk = true
+
+	declined := Apply([]Finding{alwaysAsks}, ApplyOptions{
+		Paths: cp, Slug: testSlug, UI: decliningUI(), Mode: options.ModeRun, AcceptAll: true,
+	})
+	if declined[0].Outcome != OutcomeDeclined {
+		t.Fatalf("outcome = %q; want declined under Save all", declined[0].Outcome)
+	}
+	assertNoFile(t, filepath.Join(cp.UserSlugConfigDir(testSlug), "config.yaml"))
+
+	ui, answered := interactiveUI()
+	accepted := Apply([]Finding{alwaysAsks}, ApplyOptions{
+		Paths: cp, Slug: testSlug, UI: ui, Mode: options.ModeRun, AcceptAll: true,
+	})
+	if accepted[0].Outcome != OutcomeApplied || *answered != 1 {
+		t.Fatalf("outcome = %q after %d prompts; want applied after one", accepted[0].Outcome, *answered)
+	}
+}
+
 // TestApplyAcceptAllStillRefusesAShadowedKey pins that AcceptAll still runs the
 // write planner: a project-owned key is refused, never applied.
 func TestApplyAcceptAllStillRefusesAShadowedKey(t *testing.T) {

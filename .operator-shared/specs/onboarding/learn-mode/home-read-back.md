@@ -113,8 +113,8 @@ volume. Their credential and destination shapes differ:
   session JSONL under `~/.pi/agent/sessions/`; neither the session nor any log names a host. A `/login` fills
   `auth.json` with one top-level entry per provider and no side file (pi 1.10.0, observed 2026-12-12): an OAuth login
   as `{"anthropic":{"type":"oauth","refresh":…,"access":…,"expires":…}}`, read as one login named after the provider,
-  and a pasted API key as `{"openrouter":{"type":"api_key","key":…}}`, which the read-back does not report (see
-  Open validation).
+  and a pasted API key as `{"openrouter":{"type":"api_key","key":…}}`, read as an exposed login key whose host is
+  learned (see [exposed login keys](#exposed-login-keys)).
 - **hermes** writes `config.yaml`, an `auth.json` credential pool (`secret_fingerprint`, `base_url`, no raw key on
   the env-secret route), `kanban.db`, `cron/`, and `logs/` whose `agent.log`/`errors.log` name the destination and
   the failure.
@@ -165,6 +165,19 @@ the store has to reach the secret's guest value by hand, since a removed field w
 to replace. The store write stays for
 when the store is later absent or replaced; only a harness that provisions a store (codex) gets this follow-up, and
 claude-code's `/logout` one stays as it is.
+
+pi's `/login` stores a pasted API key per provider in `~/.pi/agent/auth.json` as `{"<provider>":{"type":"api_key",
+"key":…}}`, beside any OAuth entries, and a stored key takes precedence over the provider's environment variable (read
+from the pi 1.10.0 bundle). Each such entry with a literal key is exposed under the env var
+`<PROVIDER>_API_KEY` (the provider id uppercased, non-alphanumerics folded to `_`); a `!command` key, a `${…}`
+reference, or a placeholder is not a literal key, and an entry whose provider id is not a plain identifier is not
+reported. The store names no endpoint and the learned path keeps no
+provider table (hub invariant 5), so a pi key carries **no hosts**: its scope is learned from the session that used
+it (see [findings and apply](findings-and-apply.md#a-home-key-learns-its-host)). Nothing is provisioned in its place:
+pi's keep-login document can hold an OAuth login keep-login does not recognise (`refresh`, not `refresh_token`), so
+rewriting the store could sign it out. The follow-up is the one-time step pi documents for a key from a command: run
+`/login <provider>` in the next VM, choose the API-key method, and enter `!printenv <ENVVAR>`. pi then reads the
+secret's guest value, which the runtime substitutes for the learned host, and the store no longer holds a literal key.
 
 The store is read directly, not through the manifest, so declaring an exposed-key store adds nothing to the config
 write-back (`~/.claude.json` also holds onboarding and per-project state that must never be copied). The sandboxed
@@ -220,10 +233,8 @@ a home volume, the dump, the classification probe, and the leak check.
   2026-11-15; the other six on 2026-12-09, on the env-secret route); none of the seven keeps config outside the home
   volume. A populated pi `auth.json` was checked on 2026-12-12: an OAuth entry reads as a login with its provider and
   no value, no token or key reached the findings, report, per-slug scope, state directory, capture, or replay output,
-  and the store needs no path outside the home volume and no exclusion beyond the login-store rule. One sub-case is
-  unsupported: an API key pi saves through `/login` (`{"<provider>":{"type":"api_key","key":…}}`) yields no login,
-  static credential, or exposed key, so the plain-text key stays in the home volume and learn mode never offers to
-  move it; scoping it needs a learned or declared host source, since `auth.json` names no endpoint (#1164). A harness outside that set is still unverified: if one keeps its config outside the home volume (a
+  and the store needs no path outside the home volume and no exclusion beyond the login-store rule. An API key pi
+  saves through `/login` reads as an exposed key whose host the session learns (#1164). A harness outside that set is still unverified: if one keeps its config outside the home volume (a
   socket, a keychain, a read-only image path), the copy-back source for it becomes the observation channel or a
   startup-hook export. The inline-key and glob-login-store classification is harness-agnostic; the kimi profile
   declares `.kimi-code/config.toml` and `.kimi-code/credentials/*.json`, so its shapes are exercised against the real

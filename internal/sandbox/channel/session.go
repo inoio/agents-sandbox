@@ -19,6 +19,9 @@ type Observer interface {
 	// SetCredentials gives the already-running proxy the configured secret
 	// identities it may resolve from credential-bearing request headers.
 	SetCredentials([]CredentialIdentity)
+	// SetHomeKeys gives the proxy the lookup of the keys the agent's home holds,
+	// which it calls for a credential header no configured secret resolves.
+	SetHomeKeys(func() []CredentialIdentity)
 	// Stop tears the proxy down and returns the session's scrubbed artefact. It
 	// is idempotent: a second call returns the same artefact.
 	Stop() Observation
@@ -34,6 +37,11 @@ type observer struct {
 // prepare, after the overlay has been applied to the VM.
 func (o observer) SetCredentials(credentials []CredentialIdentity) {
 	o.handle.SetCredentials(credentials)
+}
+
+// SetHomeKeys gives the running proxy the home key lookup.
+func (o observer) SetHomeKeys(lookup func() []CredentialIdentity) {
+	o.handle.SetHomeKeys(lookup)
 }
 
 // StartObservation binds the proxy and returns the Observer a run consults. The
