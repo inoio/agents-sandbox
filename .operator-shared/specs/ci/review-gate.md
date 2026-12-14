@@ -144,13 +144,13 @@ one-argument form after the review-decision preflight and again after its check 
 for every member of a native stack, and refuses on a non-zero exit with the gate's lines.
 
 `scripts/wait-for-review.sh <n> <sha> [timeout]` wraps the gate for the loop, passing `<sha>` so the
-verdict cannot come from a head the waiter never read: 0 as soon as the gate passes
-at that head, 3 when the head moved (the waiting review is void), 4 when CodeRabbit has posted a rate-limit
-notice for this round, 5 when waiting cannot fix the gate (it exited 2, or reported `review-read-failed` on
-three consecutive polls), 1 on timeout, 2 on usage. A notice counts from the later of the head commit's
-time and the newest `@coderabbitai review` comment, and only with the notice's own marker or heading, so a
-summary that quotes the wording is not one. The head's commit time is retried when its read fails, because
-a label-requested round has no request comment to supply the anchor. The head is read before the gate and
+verdict cannot come from a head the waiter never read: 0 as soon as the gate passes at that head, 3 when
+the head moved (the waiting review is void), 4 when CodeRabbit has posted a rate-limit notice for this
+round, 5 when waiting cannot fix the gate (it exited 2, or reported `review-read-failed` on three
+consecutive polls), 1 on timeout, 2 on usage. A notice counts from the later of the head commit's time and
+the newest `@coderabbitai review` comment, and only with the notice's own marker or heading, so a summary
+that quotes the wording is not one. The head's commit time is retried when its read fails, because a
+label-requested round has no request comment to supply the anchor. The head is read before the gate and
 again, with retries, before a pass is reported: a pass whose head cannot be re-read is not reported, and a
 push during a wait ends the wait instead of returning a verdict for a head the caller did not ask about.
 The three-poll read-failure count is consecutive: a poll whose gate passes resets it, even when that pass
@@ -161,13 +161,13 @@ interchangeable: `DECISION` is `reviewDecision`, which stays `NONE` on this repo
 advisory and no approval rule applies, while `GATE` is this gate's verdict. The gate is read for the PRs the
 user names and not for a discovery query, which would cost a run per PR, and it is asked about the head the
 row's metadata reports; a gate that refuses that head re-reads the whole row (three attempts) so the printed
-head and verdict name one revision. The gate itself reads the
-snapshot for the unresolved-thread count: it therefore calls the state script with `--no-gate`, because
-without the flag the two scripts invoke each other without bound. The state script's `--attention` filter
-treats `NONE` as no signal - it flags a decision that is neither `APPROVED` nor `NONE`, a check that is not
-pass or skipping, a DIRTY/BLOCKED/CONFLICTING merge state, an unresolved thread, a merge-queue entry that
-is `UNMERGEABLE`, or a GATE verdict of `fail` or `error` (a gate that printed no verdict has not said the PR
-may be enqueued). A discovered row has no gate and is not flagged for it.
+head and verdict name one revision. The gate itself reads the snapshot for the unresolved-thread count: it
+therefore calls the state script with `--no-gate`, because without the flag the two scripts invoke each
+other without bound. The state script's `--attention` filter treats `NONE` as no signal - it flags a
+decision that is neither `APPROVED` nor `NONE`, a check that is not pass or skipping, a
+DIRTY/BLOCKED/CONFLICTING merge state, an unresolved thread, a merge-queue entry that is `UNMERGEABLE`, or
+a GATE verdict of `fail` or `error` (a gate that printed no verdict has not said the PR may be enqueued).
+A discovered row has no gate and is not flagged for it.
 
 A verdict describes one revision. The head is read before the changed files and re-read before a pass, so
 the files, reviews, and threads behind a verdict cannot come from two pushes; a head that moved refuses the

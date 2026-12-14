@@ -293,6 +293,10 @@ snapshot() {
     checks_file="$snapshot_dir/checks-$pr.json"
     threads_file="$snapshot_dir/threads-$pr.json"
     object_file="$object_dir/$pr.json"
+    # A gate refusal that names a read failure is worth one more read: the usual
+    # cause is a push between the snapshot and the gate, and a transient read
+    # error gets a second chance. The attempts are bounded so a PR whose read
+    # keeps failing cannot stall a briefing.
     for ((attempt = 1; attempt <= row_attempts; attempt++)); do
       snapshot_pr "$pr" "$meta_file" "$checks_file" "$threads_file" || exit 1
       if ! head="$(jq -r '.data.repository.pullRequest.headRefOid // ""' "$meta_file")"; then
