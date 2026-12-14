@@ -59,6 +59,92 @@ func TestWaitForReview(t *testing.T) {
 		}
 	})
 
+	t.Run("a review with unresolved threads returns at the head", func(t *testing.T) {
+		t.Parallel()
+		h := newWaitForReviewHarness(t)
+		h.writeHead(head)
+		h.writeComments()
+		// The review landed; its findings are still open. The gate fails clause 3,
+		// which it reaches only after clause 2 found a review at the content, so a
+		// review exists at the head and the waiter must return instead of burning
+		// its timeout waiting for the gate to pass.
+		h.writeGateScript(
+			"printf 'review-gate: PR #%s: fail (unresolved-threads)\\n' \"$1\"\n" +
+				"printf 'review-gate: PR #%s: next: 2 review thread(s) are unresolved; reply with the fix, resolve them, and re-run\\n' \"$1\"\n" +
+				"exit 1\n",
+		)
+
+		result := h.run("42", head, "0")
+
+		assertStatus(t, result, 0)
+		assertContains(t, "stdout", result.Stdout, "fail (unresolved-threads)")
+		assertContains(t, "stdout", result.Stdout, "2 review thread(s) are unresolved")
+		if got := h.gateCalls(); got != 1 {
+			t.Errorf("gate ran %d times, want 1 (the review is the event)", got)
+		}
+	})
+
+	t.Run("a review that needs a hosted source returns at the head", func(t *testing.T) {
+		t.Parallel()
+		h := newWaitForReviewHarness(t)
+		h.writeHead(head)
+		h.writeComments()
+		// Clause 4 also follows clause 2: a delegated review covers the content,
+		// so the review this wait is for has landed and only the source remains.
+		h.writeGateScript(
+			"printf 'review-gate: PR #%s: fail (hosted-review-required)\\n' \"$1\"\n" +
+				"printf 'review-gate: PR #%s: next: this change touches a high-risk path and only a delegated review covers it\\n' \"$1\"\n" +
+				"exit 1\n",
+		)
+
+		result := h.run("42", head, "0")
+
+		assertStatus(t, result, 0)
+		assertContains(t, "stdout", result.Stdout, "fail (hosted-review-required)")
+		if got := h.gateCalls(); got != 1 {
+			t.Errorf("gate ran %d times, want 1 (the review is the event)", got)
+		}
+	})
+
+	t.Run("a review at the head still waits for a head that moved with it", func(t *testing.T) {
+		t.Parallel()
+		h := newWaitForReviewHarness(t)
+		h.writeHead(head)
+		h.writeComments()
+		// The review names the waited-for head, but the head moves while the gate
+		// runs: the confirmation still applies, so the review is not reported for
+		// a revision no longer at the head.
+		h.writeGateScript(
+			fmt.Sprintf("printf '{\"headRefOid\":\"%s\"}\\n' > %s\n", moved, shellQuote(h.headPath())) +
+				"printf 'review-gate: PR #%s: fail (unresolved-threads)\\n' \"$1\"\n" +
+				"exit 1\n",
+		)
+
+		result := h.run("42", head, "0")
+
+		assertStatus(t, result, 3)
+		assertContains(t, "stdout", result.Stdout, "the head moved")
+	})
+
+	t.Run("a review that is not at the head keeps waiting", func(t *testing.T) {
+		t.Parallel()
+		h := newWaitForReviewHarness(t)
+		h.writeHead(head)
+		h.writeComments()
+		// A review exists, but not at this content: the wait is for a review at the
+		// head, so this verdict is not the event.
+		h.writeGateScript(
+			"printf 'review-gate: PR #%s: fail (review-not-at-head)\\n' \"$1\"\n" +
+				"printf 'review-gate: PR #%s: next: request a review of the current head\\n' \"$1\"\n" +
+				"exit 1\n",
+		)
+
+		result := h.run("42", head, "0")
+
+		assertStatus(t, result, 1)
+		assertContains(t, "stdout", result.Stdout, "no confirmed review at "+head)
+	})
+
 	t.Run("a head that moved ends the wait", func(t *testing.T) {
 		t.Parallel()
 		h := newWaitForReviewHarness(t)

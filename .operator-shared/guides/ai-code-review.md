@@ -56,12 +56,14 @@ role; use `reviewer-senior`.
   N minutes" - request Greptile with `@greptileai` instead of waiting out the window; adopt its summary when
   it lands. CodeRabbit posts the notice by editing its summary in place, so a comment counts from its latest
   update, not from when it first appeared, and `scripts/wait-for-review.sh` fails a rate-limited round
-  instead of timing it out. It anchors a round at the newest request comment (`@coderabbitai review` or
-  `@coderabbitai full review`) or `review-ready` label add, so a notice from an earlier round on the same
-  head is ignored. Its deadline bounds the gate and the whole process tree it spawns, not just its
-  sleeping: a blocked `gh` or `git` is ended with the gate, and a child can take about two seconds past
-  the deadline (its one-second floor plus its one-second kill grace), so a last poll that ends in a pass
-  can run about ten seconds past the timeout.
+  instead of timing it out. That waiter returns 0 as soon as a review exists at the head - a `pass`, or a
+  `fail` whose clause (`unresolved-threads`, `hosted-review-required`) follows a found review - printing
+  the gate's verdict, whose `next:` line names what remains. It anchors a round at the newest request
+  comment (`@coderabbitai review` or `@coderabbitai full review`) or `review-ready` label add, so a notice
+  from an earlier round on the same head is ignored. Its deadline bounds the gate and the whole process
+  tree it spawns, not just its sleeping: a blocked `gh` or `git` is ended with the gate, and a child can
+  take about two seconds past the deadline (its one-second floor plus its one-second kill grace), so a last
+  poll that ends in a review can run about ten seconds past the timeout.
 - **Greptile at most once per PR per batch**, and not at all when a Greptile summary at the current head
   already exists.
 - **Never request while a review is running**, and settle the head first: see [Review rounds](#review-rounds).
