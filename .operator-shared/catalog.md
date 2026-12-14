@@ -186,7 +186,7 @@
 
 - `specs/volumes/`
   - Description: Volumes: `home-volume-recovery.md`, `runtime-home-decoupling.md`, `legacy-runtime-migration.md`, `runtime-management-commands.md`.
-  - Read If: Home-volume resolution or a duplicate/orphan; the private `MSB_HOME` or legacy migration prompt; `volume remove`; volume/image/sandbox inspection or disk compaction.
+  - Read If: Home-volume resolution or a duplicate/orphan; a prefill failing with `database is locked`/517 (`SQLITE_BUSY_SNAPSHOT`) or whether to retry a runtime error; the private `MSB_HOME` or legacy migration prompt; `volume remove`; volume/image/sandbox inspection or disk compaction.
 
 #### `specs/worktrees/` - The `/workspace` bind rule
 

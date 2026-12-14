@@ -1,6 +1,6 @@
 ---
 description: 'Contract for recovering a project''s home volume when its state.yaml is lost — reuse the live VM''s mounted volume instead of minting a duplicate and orphaning the original.'
-read_if: 'Changing home-volume resolution (volume.resolveHomeVolumePlan / Manager.ResolveHomeVolume / commitHomeVolumePlan / PreviewHomeVolume), liveHomeVolume in `internal/sandbox/prepare` (delegating to `vm.ProjectVMHomeVolume`), or diagnosing a duplicate/orphaned home volume after state loss.'
+read_if: 'Changing home-volume resolution (volume.resolveHomeVolumePlan / Manager.ResolveHomeVolume / commitHomeVolumePlan / PreviewHomeVolume), liveHomeVolume in `internal/sandbox/prepare` (delegating to `vm.ProjectVMHomeVolume`), or diagnosing a duplicate/orphaned home volume after state loss; or a `create prefill sandbox` failing with `database is locked`/517 (`SQLITE_BUSY_SNAPSHOT`) or a parallel `make test-msb`/`test-msb-journeys` start failure, `driver.LaunchSpacing`, or whether the launcher retries a runtime error.'
 ---
 
 # Home-volume recovery on lost state
@@ -34,7 +34,7 @@ uncommitted volume — so a run never proceeds against a volume with no state re
 write error is an installed-but-not-durable document (`state.WriteInstalled`), because the state that already names
 it must not point at a removed volume (#428).
 
-No prefill failure is retried, including the parallel-start `database is locked` (SQLite 517) a prefill once
+No in-process prefill failure is retried, including the parallel-start `database is locked` (SQLite 517) a prefill once
 failed with (#979). That error was the runtime's deferred write transaction, fixed at `BEGIN IMMEDIATE` by
 superradcompany/microsandbox#2213 and present in the v0.8.5 runtime this launcher pins; `runtime.PrepareRuntime`
 repairs any other installed pair to it before a command body runs. A retry could not tell whether the runtime had
