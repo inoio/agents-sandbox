@@ -230,7 +230,9 @@ agents-sandbox cp ./patch.diff vm:/workspace/patches/patch.diff --format json
 ### prune
 
 Prune stale VMs, runner images, dangling Docker images, unused runtime RAM, and stale internal state in one pass.
-Staleness is determined by age — resources older than the threshold are pruned. Batch `prune` is the **safe tier**: it
+Staleness is determined by age — resources older than the threshold are pruned — except for the native image-data sweep,
+which reclaims the image data no sandbox or snapshot holds, whatever its age (see
+[`image prune`](#image-prune)). Batch `prune` is the **safe tier**: it
 never removes a home volume or the state that points at a surviving one, so `prune --yes` can never destroy agent state.
 To prune a single artifact type, use the `image prune`, `volume prune`, or `sandbox prune` subcommands.
 
@@ -309,18 +311,20 @@ agents-sandbox prune --purge --force                        # stop a running san
 
 Prune cached runner images. It removes no VM, so it keeps every image a project VM still references, including the
 runner image of a stale, stopped VM: that image is reclaimed by [`prune`](#prune), which removes the VM holding it.
-Elsewhere the threshold decides — a key with no VM loses its images entirely once they age out, and for a project with a
-surviving VM the variants used within the threshold are retained while older variants and surplus digest refs are
-removed. A kept VM whose own reference cannot be read is the exception: the launcher removes none of that
-project-and-agent key's images, because none can be ruled out as the one it boots from. The native microsandbox sweep
-also runs for `image prune` and spares only the image a sandbox holds, so of such a key it keeps just the image the VM
-actually boots from. Ownership follows `image list` and `image remove`: a reference whose parsed slug does not embed the
-launcher's 14-character hash — a manually loaded single-segment image, or registry image — is left untouched. Native
-microsandbox image pruning also reclaims unreferenced manifests and layers left behind by refreshing an image while an
-older VM still points at the previous manifest. Its report is surfaced:
-`N skipped (in use)` counts the image data retained because a live sandbox holds it, and the reclaimed byte count
-renders as `-` when the runtime cannot measure it. An msb image's `stale_for_seconds` detail is filled from its last
-use (falling back to its creation time), not always `0`.
+
+For the rest, the launcher applies the threshold and then runs microsandbox's native image-data prune. The threshold
+decides what the launcher itself removes: a key with no VM keeps its images until they age out, and a project with a
+surviving VM keeps the variants used within the threshold. The sweep is not age-scoped — it reclaims every reference no
+sandbox or snapshot holds, along with the manifests and layers that become unreachable — and outside `--dry-run`,
+`image prune` always runs it, so only what a sandbox or snapshot holds outlives the pass. A kept VM whose own reference
+cannot be read is no exception to that floor: the launcher removes none of that project-and-agent key's images, because
+none can be ruled out as the one it boots from, but the sweep then keeps only the image that VM boots from.
+`--older-than` and `--dry-run` bound the launcher's own removals and report, not that sweep. Ownership follows
+`image list` and `image remove`: a reference whose parsed slug does not embed the launcher's 14-character hash — a
+manually loaded single-segment image, or registry image — is left untouched. The sweep reports itself as
+`N skipped (in use)`, counting the image data retained because a sandbox holds it, and its reclaimed byte count renders
+as `-` when the runtime cannot measure it. An msb image's `stale_for_seconds` detail is filled from its last use
+(falling back to its creation time), not always `0`.
 
 Dangling Docker images are pruned with the same `--older-than` threshold: `--dry-run` enumerates and lists them without
 deleting, and `--format json` reports each as a `docker-image` detail. Tagged images (base images and the current
