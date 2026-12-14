@@ -81,8 +81,8 @@ Pruning removes:
 
 - Stale sandboxes (not active in the age threshold) and everything they reference; task sandboxes count into the
   sandbox total and have **no age gate** — a stopped task worker is transient and reclaimed regardless of age. A stale
-  sandbox's runner images are reclaimed based on the snapshot taken at prune time, even if the sandbox's own removal
-  fails.
+  sandbox whose removal fails is left in place, and its runner image is retained with it until a later prune reclaims
+  the sandbox.
 - Runner images of projects whose sandbox is gone, once they age out of the threshold (for example, after `kill --force`,
   or a prune whose image removal failed). A project keeps its cached image while it is within the age even with no
   running sandbox, so a `build` followed by a `run` reuses the built image instead of reimporting it; the auto-prune a

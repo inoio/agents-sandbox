@@ -500,16 +500,19 @@ func TestPruneStateKeeping(t *testing.T) {
 // TestPruneStateWithoutVMRetirement pins the rule for a command that removes no
 // VM: no key is retired, so a stale VM's listed reference counts as referenced
 // and nothing of its key is reclaimed for retirement. The invocation's own
-// retained keys and the native image-data prune are untouched, and the snapshot
-// it was derived from is unchanged.
+// retained keys survive, which keeps the native image-data prune deferred; a
+// state that retains none still allows it; and the snapshot it was derived from
+// is unchanged.
 func TestPruneStateWithoutVMRetirement(t *testing.T) {
 	staleKey := state.Key{Slug: "stale", Agent: "opencode"}
 	keptKey := state.Key{Slug: "live", Agent: "opencode"}
+	retainedKey := state.Key{Slug: "current", Agent: "opencode"}
 	stale := &msbtest.MockSandboxHandle{Name_: "stale", Image_: "agents-sandbox/runner-stale@sha256:abc"}
 	snapshot := PruneState{
-		Age:     time.Hour,
-		ToPrune: map[state.Key]msb.SandboxHandle{staleKey: stale},
-		ToKeep:  map[state.Key]msb.SandboxHandle{keptKey: &msbtest.MockSandboxHandle{Name_: "live"}},
+		Age:        time.Hour,
+		ToPrune:    map[state.Key]msb.SandboxHandle{staleKey: stale},
+		ToKeep:     map[state.Key]msb.SandboxHandle{keptKey: &msbtest.MockSandboxHandle{Name_: "live"}},
+		RetainKeys: keySet([]state.Key{retainedKey}),
 	}
 
 	retaining := snapshot.WithoutVMRetirement()
@@ -523,11 +526,16 @@ func TestPruneStateWithoutVMRetirement(t *testing.T) {
 	if _, kept := retaining.ToKeep[keptKey]; !kept {
 		t.Error("a kept VM's key was dropped")
 	}
-	if !retaining.allowsNativeImagePrune() {
-		t.Error("no key is retained, so the native image-data prune must still run")
+	if _, retained := retaining.RetainKeys[retainedKey]; !retained {
+		t.Error("the invocation's retained key was dropped")
 	}
-	if len(retaining.RetainKeys) != 0 {
-		t.Errorf("RetainKeys = %v, want none", retaining.RetainKeys)
+	if retaining.allowsNativeImagePrune() {
+		t.Error("a retained key must still defer the native image-data prune")
+	}
+	retentionless := snapshot
+	retentionless.RetainKeys = nil
+	if !retentionless.WithoutVMRetirement().allowsNativeImagePrune() {
+		t.Error("no key is retained, so the native image-data prune must still run")
 	}
 	if _, still := snapshot.ToPrune[staleKey]; !still || len(snapshot.ToKeep) != 1 {
 		t.Error("withoutVMRetirement changed the snapshot it was derived from")
