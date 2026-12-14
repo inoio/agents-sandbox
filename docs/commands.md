@@ -312,19 +312,24 @@ agents-sandbox prune --purge --force                        # stop a running san
 Prune cached runner images. It removes no VM, so it keeps every image a project VM still references, including the
 runner image of a stale, stopped VM: that image is reclaimed by [`prune`](#prune), which removes the VM holding it.
 
-For the rest, the launcher applies the threshold and then runs microsandbox's native image-data prune. The threshold
-decides what the launcher itself removes: a key with no VM keeps its images until they age out, and a project with a
-surviving VM keeps the variants used within the threshold. The sweep is not age-scoped — it reclaims every reference no
-sandbox or snapshot holds, along with the manifests and layers that become unreachable — and outside `--dry-run`,
-`image prune` always runs it, so only what a sandbox or snapshot holds outlives the pass. A kept VM whose own reference
-cannot be read is no exception to that floor: the launcher removes none of that project-and-agent key's images, because
-none can be ruled out as the one it boots from, but the sweep then keeps only the image that VM boots from.
-`--older-than` and `--dry-run` bound the launcher's own removals and report, not that sweep. Ownership follows
-`image list` and `image remove`: a reference whose parsed slug does not embed the launcher's 14-character hash — a
-manually loaded single-segment image, or registry image — is left untouched. The sweep reports itself as
-`N skipped (in use)`, counting the image data retained because a sandbox holds it, and its reclaimed byte count renders
-as `-` when the runtime cannot measure it. An msb image's `stale_for_seconds` detail is filled from its last use
-(falling back to its creation time), not always `0`.
+The launcher keeps the runner-image refs it still needs under `--older-than`: a ref a kept VM holds, an agent ref used
+within the threshold and — for a kept VM whose own reference cannot be read, so none can be ruled out as the one it
+boots from — every ref of that project-and-agent key. A key with no VM keeps its images until they age out. It removes
+every other runner-image ref, and those removals are the `images` count and the `msb-image` entries of `--format json`
+(whose `details` also carries the Docker-phase entries). Their ownership boundary is the one `image list` and
+`image remove` enforce: a reference whose parsed slug does not embed the launcher's 14-character hash — a manually
+loaded single-segment image, or a registry image — is never removed by the launcher.
+
+After them it runs microsandbox's native image-data prune, which reclaims cached image data no sandbox or snapshot
+holds. That sweep has no age term and no ownership check, so it can reclaim a within-age variant that no VM boots from
+and a foreign reference too. `--older-than` does not reach the sweep, and `--dry-run` skips it along with the
+launcher's own removals. Because it cannot be told which keys to keep, it runs only when the invocation retains none:
+`image prune` always does (it removes no VM, so it retires no key), a `run`/`shell` startup auto-prune passes its own
+key and defers it, and a batch `prune` defers it only when it leaves a stale VM in place. Its `N skipped (in use)`
+counts entries the runtime skipped as busy — a concurrent pull, import, or export — so a nonzero count means a partial
+pass, not data kept because a sandbox holds it; its reclaimed byte count renders as `-` when the runtime cannot
+measure it. An msb image's `stale_for_seconds` detail is filled from its last use (falling back to its creation
+time), never a hardcoded `0`.
 
 Dangling Docker images are pruned with the same `--older-than` threshold: `--dry-run` enumerates and lists them without
 deleting, and `--format json` reports each as a `docker-image` detail. Tagged images (base images and the current
