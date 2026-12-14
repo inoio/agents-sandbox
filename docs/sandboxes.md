@@ -90,10 +90,10 @@ Pruning removes:
   currently references, the current invocation's own project key, and the ones the project used within the age threshold
   (a stopped-not-yet-stale sandbox may still point at a pre-redesign digest ref); every other ref (a pruned key's,
   orphaned content, aged-out variants, old digest refs no sandbox uses) is reclaimed. A kept sandbox whose own image
-  reference cannot be read is the exception: every image of its project is kept, because none can be ruled out as the
-  one it boots from. Only runner images are considered —
-  a reference whose parsed slug does not embed the launcher's 14-character hash (a manually loaded single-segment image,
-  or a registry image) is left untouched, the same ownership boundary `image list` and `image remove` enforce.
+  reference cannot be read is the exception: every image of that project-and-agent key is kept, because none can be
+  ruled out as the one it boots from. Only runner images are considered — a reference whose parsed slug does not embed
+  the launcher's 14-character hash (a manually loaded single-segment image, or a registry image) is left untouched, the
+  same ownership boundary `image list` and `image remove` enforce.
 - Dangling Docker images: after a rebuild the previous runner image is no longer referenced by any tag and is reclaimed
   by a scoped Docker image prune, gated by the `--older-than` threshold. Tagged images (base images and the current
   `:latest` runner) are left untouched; `--dry-run` enumerates and lists them without deleting.
