@@ -404,3 +404,105 @@ func TestProjectVMLockEntryPointsRejectARelativeStateRoot(t *testing.T) {
 		t.Errorf("TryProjectVMLock with a relative state root = (ok %v, %v), want a rejection", ok, err)
 	}
 }
+
+// TestLockProjectVMForDestroy pins the shared destroyer route: it takes and
+// releases the raw lock, waits under wait, refuses contention with the in-use
+// refusal naming the VM and the --force hint, and wraps every acquire failure
+// with the VM's name.
+func TestLockProjectVMForDestroy(t *testing.T) {
+	k := testKey()
+	name := "proj-1mjusbm3wikhb0-opencode"
+
+	t.Run("takes and releases the lock without waiting", func(t *testing.T) {
+		configpathstest.WithMockConfigPaths(t)
+		release, err := LockProjectVMForDestroy(k, name, false, true)
+		if err != nil {
+			t.Fatalf("LockProjectVMForDestroy: %v", err)
+		}
+		release()
+
+		probe, ok, err := TryProjectVMLock(k)
+		if err != nil || !ok {
+			t.Fatalf("lock after release = (ok %v, %v), want it free", ok, err)
+		}
+		probe()
+	})
+
+	t.Run("waits for the lock when wait is set", func(t *testing.T) {
+		configpathstest.WithMockConfigPaths(t)
+		held, err := AcquireProjectVMLock(k)
+		if err != nil {
+			t.Fatalf("AcquireProjectVMLock: %v", err)
+		}
+		go func() {
+			time.Sleep(50 * time.Millisecond) //testenv:allow the holder releases while the blocking acquire waits
+			held()
+		}()
+
+		release, err := LockProjectVMForDestroy(k, name, true, true)
+		if err != nil {
+			t.Fatalf("LockProjectVMForDestroy(wait): %v", err)
+		}
+		release()
+	})
+
+	t.Run("refuses contention with the in-use refusal", func(t *testing.T) {
+		configpathstest.WithMockConfigPaths(t)
+		held, err := AcquireProjectVMLock(k)
+		if err != nil {
+			t.Fatalf("AcquireProjectVMLock: %v", err)
+		}
+		defer held()
+
+		_, err = LockProjectVMForDestroy(k, name, false, true)
+		if err == nil || !strings.Contains(err.Error(), "in use") {
+			t.Fatalf("LockProjectVMForDestroy = %v, want the in-use refusal", err)
+		}
+		if !strings.Contains(err.Error(), name) ||
+			!strings.Contains(err.Error(), "retry when it is idle") ||
+			!strings.Contains(err.Error(), "--force") {
+			t.Errorf("refusal = %v, want the VM named, the retry instruction and the --force hint", err)
+		}
+	})
+
+	t.Run("offers no --force hint to a caller that cannot wait", func(t *testing.T) {
+		configpathstest.WithMockConfigPaths(t)
+		held, err := AcquireProjectVMLock(k)
+		if err != nil {
+			t.Fatalf("AcquireProjectVMLock: %v", err)
+		}
+		defer held()
+
+		_, err = LockProjectVMForDestroy(k, name, false, false)
+		if err == nil || !strings.Contains(err.Error(), "in use") {
+			t.Fatalf("LockProjectVMForDestroy = %v, want the in-use refusal", err)
+		}
+		if !strings.Contains(err.Error(), name) || !strings.Contains(err.Error(), "retry when it is idle") {
+			t.Errorf("refusal = %v, want the VM named and the retry instruction", err)
+		}
+		if strings.Contains(err.Error(), "--force") {
+			t.Errorf("refusal = %v, want no --force hint for a caller whose force never waits", err)
+		}
+	})
+
+	t.Run("wraps an acquire failure with the VM's name", func(t *testing.T) {
+		withRelativeStateRoot(t)
+
+		for _, wait := range []bool{false, true} {
+			release, err := LockProjectVMForDestroy(k, name, wait, true)
+			if err == nil {
+				release()
+				t.Fatalf(
+					"LockProjectVMForDestroy(wait %v) with a relative state root = nil error, want a rejection",
+					wait,
+				)
+			}
+			if !strings.Contains(err.Error(), name) {
+				t.Errorf("LockProjectVMForDestroy(wait %v) = %v, want the VM named", wait, err)
+			}
+			if errors.Unwrap(err) == nil {
+				t.Errorf("LockProjectVMForDestroy(wait %v) = %v, want the cause wrapped for classification", wait, err)
+			}
+		}
+	})
+}

@@ -287,18 +287,29 @@ func writeState(k Key, state HomeState) error {
 // survive.
 func RemoveHomeStateIf(k Key, shouldRemove func(cur *HomeState) bool) error {
 	return withHomeLock(k, func() error {
-		cur, err := ReadState(k)
-		if err != nil {
-			if errors.Is(err, ErrStateNotFound) {
-				return nil
-			}
-			return err
-		}
-		if !shouldRemove(cur) {
+		return RemoveHomeStateIfUnderHomeLock(k, shouldRemove)
+	})
+}
+
+// RemoveHomeStateIfUnderHomeLock is RemoveHomeStateIf for a caller that
+// already holds k's home lock — the purge's destroy phase, which holds every
+// planned key's home lock across its sweep so the fixed per-key home →
+// project-VM lock order cannot invert. The read, the decision, and the removal
+// run under the caller's lock; the caller must not run the self-locking
+// RemoveHomeStateIf on this key while it holds the lock, since the home lock
+// is not reentrant.
+func RemoveHomeStateIfUnderHomeLock(k Key, shouldRemove func(cur *HomeState) bool) error {
+	cur, err := ReadState(k)
+	if err != nil {
+		if errors.Is(err, ErrStateNotFound) {
 			return nil
 		}
-		return removeHomeStateLocked(k)
-	})
+		return err
+	}
+	if !shouldRemove(cur) {
+		return nil
+	}
+	return removeHomeStateLocked(k)
 }
 
 // removeHomeStateLocked removes the state file and its per-agent directory, run

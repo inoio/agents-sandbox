@@ -268,7 +268,7 @@ func enumerateSandboxCandidates(
 		return err
 	}
 	for _, handle := range handles {
-		labels := sandboxLabels(handle)
+		labels, _ := sandboxLabels(handle)
 		if !naming.IsLauncherSandbox(handle.Name(), labels) {
 			continue
 		}
