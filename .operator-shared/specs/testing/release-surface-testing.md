@@ -96,10 +96,12 @@ Failure modes the surface implies; each is pinned by a check in the task named.
   shell `export` lines for `HOME`, `XDG_CONFIG_HOME`, `XDG_DATA_HOME` (the shared `data/`), `XDG_STATE_HOME`,
   `XDG_CACHE_HOME`, `TMPDIR`, prefixed by `unset`s of the ambient `AGENTS_SANDBOX_*`/`OPENCODE_SANDBOX_*`/`MSB_*`;
   `PATH`/`TERM`/etc. are inherited from the caller.
-- `surface-sweep.sh sweep` → `sandbox list -q` / `sandbox remove --force --yes` and `volume list -q` / `volume remove
-  --force --yes` over the shared data home, then removes the runner images that appeared since `init`'s baseline
-  (best-effort; skips with a warning when the baseline or docker is absent, never touches the baseline images, and
-  untags the leaf only — `docker rmi --no-prune` — so the docker layer cache survives).
+- `surface-sweep.sh sweep` → `sandbox list -q --include-tasks` / `sandbox remove --force --yes` and
+  `volume list -q` / `volume remove --force --yes` over the shared data home, then removes the runner images that
+  appeared since `init`'s baseline (best-effort; skips with a warning when the baseline or docker is absent, never
+  touches the baseline images, and untags the leaf only — `docker rmi --no-prune` — so the docker layer cache
+  survives). `--include-tasks` is what makes that pass complete: the default listing hides the prefill/copy/edit
+  task sandboxes, whose volumes the sweep would otherwise be left to remove alone.
   Requires the lock (refuses otherwise) and exits non-zero if any removal
   fails, after still attempting the rest.
 - `surface-sweep.sh lock` / `unlock` → take/release `<root>.lock` (an atomic `mkdir`/`rmdir`, portable to macOS where
@@ -507,9 +509,9 @@ Real state only; `~/.microsandbox` is read, never written.
   credentials, `[M]` not run, `oh-my-pi` wizard, …).
 - [ ] **Step 3: Sweep the shared home.** `surface-sweep.sh sweep` (coordinator only, once, at the very end; it removes
   every sandbox and home volume in the shared data home, plus the runner images that appeared since `init`), then
-  release the lock (`surface-sweep.sh unlock`). Confirm `list`/`volume list` are empty and no real sandbox or volume
-  was touched. The journeys suite's root (`<root>/smoke`, Task 0 Step 4) sits outside this shared data home: the suite
-  sweeps its own sandboxes at teardown, but its image cache stays, and the whole root goes when the throwaway sweep
-  root is removed. The runner-image removal diffs against the `init` snapshot, so it also removes a runner image built
-  after `init` — including one an `[M]` task built — which is rebuilt on the next real run; keep the `[M]` build steps
-  after the sweep, or accept that rebuild.
+  release the lock (`surface-sweep.sh unlock`). Confirm `list --include-tasks`/`volume list` are empty and no real
+  sandbox or volume was touched. The journeys suite's root (`<root>/smoke`, Task 0 Step 4) sits outside this shared
+  data home: the suite sweeps its own sandboxes at teardown, but its image cache stays, and the whole root goes when
+  the throwaway sweep root is removed. The runner-image removal diffs against the `init` snapshot, so it also removes
+  a runner image built after `init` — including one an `[M]` task built — which is rebuilt on the next real run; keep
+  the `[M]` build steps after the sweep, or accept that rebuild.

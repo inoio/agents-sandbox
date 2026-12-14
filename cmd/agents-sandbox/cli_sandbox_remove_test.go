@@ -128,7 +128,7 @@ func TestSandboxRemove(t *testing.T) {
 		}
 	})
 
-	t.Run("refuses a task-sandbox name", func(t *testing.T) {
+	t.Run("refuses a task-sandbox name without --force", func(t *testing.T) {
 		handle := &msbtest.MockSandboxHandle{
 			Name_:   naming.LegacyTaskPrefix + "x-1729",
 			Status_: msb.SandboxStatusStopped,
@@ -138,11 +138,28 @@ func TestSandboxRemove(t *testing.T) {
 		cmd, _ := setupCommandFixtures(t, "sandbox", "remove", "--yes", handle.Name_)
 		msbtest.WithMsbMock(t, m)
 		err := cmd.Execute()
-		if err == nil || !strings.Contains(err.Error(), "not an agents-sandbox project VM") {
-			t.Fatalf("expected a refusal, got %v", err)
+		if err == nil || !strings.Contains(err.Error(), "pass --force") {
+			t.Fatalf("expected a refusal naming --force, got %v", err)
 		}
 		if handle.DidRmv {
-			t.Error("a task sandbox must not be removed")
+			t.Error("a task sandbox must not be removed without --force")
+		}
+	})
+
+	t.Run("force removes a task sandbox", func(t *testing.T) {
+		handle := &msbtest.MockSandboxHandle{
+			Name_:   naming.LegacyTaskPrefix + "x-1729",
+			Status_: msb.SandboxStatusStopped,
+		}
+		m := &msbtest.MockMsbClient{}
+		m.SetGotSandbox(handle)
+		cmd, _ := setupCommandFixtures(t, "sandbox", "remove", "--force", "--yes", handle.Name_)
+		msbtest.WithMsbMock(t, m)
+		if err := cmd.Execute(); err != nil {
+			t.Fatalf("sandbox remove --force (task sandbox): %v", err)
+		}
+		if !handle.DidRmv {
+			t.Error("a forced removal must remove the task sandbox")
 		}
 	})
 

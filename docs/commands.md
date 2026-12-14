@@ -467,15 +467,21 @@ The default output is the human table. Pass `-q`/`--quiet` to print identifiers
 only (one sandbox name per line), or `--format json` for structured output (a
 top-level array on stdout). The two are mutually exclusive.
 
+The listing hides the task sandboxes a run creates for a prefill, copy, or edit,
+so a project view stays readable. Pass `--include-tasks` to list them too; they
+are named by their own `<slug>-<agent>-<counter>` or legacy
+`agents-sandbox-task-*` shape, whatever labels they carry.
+
 **Flags:**
 
-| Flag         | Short | Default | Purpose                                                                                                  |
-|--------------|-------|---------|----------------------------------------------------------------------------------------------------------|
-| `--label`    | —     | —       | Filter to sandboxes carrying the given `KEY=VALUE` label. Repeatable; labels are AND-matched.            |
-| `--limit`    | —     | `0`     | Limit the number of sandboxes listed (`0` = no limit).                                                   |
-| `--running`  | —     | `false` | Only list running sandboxes.                                                                             |
-| `--stopped`  | —     | `false` | Only list stopped sandboxes.                                                                            |
-| `--format`   | —     | `""`    | Output format. `json` prints a top-level array of `{name,status,image,created,updated,labels}` objects. |
+| Flag              | Short | Default | Purpose                                                                                                 |
+|-------------------|-------|---------|---------------------------------------------------------------------------------------------------------|
+| `--label`         | —     | —       | Filter to sandboxes carrying the given `KEY=VALUE` label. Repeatable; labels are AND-matched.           |
+| `--include-tasks` | —     | `false` | Also list prefill/copy/edit task sandboxes, which the default listing hides.                            |
+| `--limit`         | —     | `0`     | Limit the number of sandboxes listed (`0` = no limit).                                                  |
+| `--running`       | —     | `false` | Only list running sandboxes.                                                                            |
+| `--stopped`       | —     | `false` | Only list stopped sandboxes.                                                                            |
+| `--format`        | —     | `""`    | Output format. `json` prints a top-level array of `{name,status,image,created,updated,labels}` objects. |
 
 `--running` wins over `--stopped` when both are set.
 
@@ -796,14 +802,17 @@ agents-sandbox sandbox inspect <name> --quiet         # name only
 
 #### sandbox remove
 
-Remove a project sandbox VM by name. Only project VMs are accepted — the
-prefix-free `<slug>-<agent>` name or a name created by an earlier version
-(`agents-sandbox-vm-*`). A task sandbox name is refused, and `--force` does not
-override that. Refuses a running VM unless `--force` is
-set, which stops it first. The project's persisted state is left intact, so the
-next run recreates the VM against the same recorded home volume. Prompts for
-confirmation unless the global `--yes` is set; non-interactively, `--yes` is
-required.
+Remove a project sandbox VM by name, or a task sandbox with `--force`. The guard
+classifies the name: a project VM's — the prefix-free `<slug>-<agent>` shape or a
+legacy `agents-sandbox-vm-*` name — is accepted, a task worker's (a legacy
+`agents-sandbox-task-*` name or the `<slug>-<agent>-<counter>` shape) only with
+`--force`, which reclaims a prefill, copy, or edit left behind by a killed run,
+and a name in neither shape is refused even with `--force`. That is a name-shape
+classification, not artifact ownership. Refuses a running VM unless `--force` is
+set, which stops it first. The project's persisted state is left
+intact, so the next run recreates the VM against the same recorded home volume.
+Prompts for confirmation unless the global `--yes` is set; non-interactively,
+`--yes` is required.
 
 With `--purge`, remove the whole project instead of one VM — the same engine as
 [`prune --purge`](#prune---purge). The optional `<name>` is a project slug or a
@@ -814,13 +823,15 @@ fast unless `--force` stops it first.
 ```console
 agents-sandbox sandbox remove myproj-aBc1234D-opencode
 agents-sandbox sandbox remove <name> --force                 # stop a running VM first
+agents-sandbox sandbox remove <task-name> --force            # reclaim a leftover task sandbox
 agents-sandbox sandbox remove --purge                        # purge the current checkout
 agents-sandbox sandbox remove --purge myproj-1mjusbm3wikhb0  # purge a whole project
 ```
 
 - **Args:** `name` (optional with `--purge`) — the sandbox name, or the project target
 - **Flags:**
-  - `-f`/`--force` — remove a running VM (stopping it first); with `--purge`, stop and purge a running sandbox
+  - `-f`/`--force` — remove a running VM (stopping it first) and required to remove a task sandbox; with
+    `--purge`, stop and purge a running sandbox
   - `--purge` — remove the project's state, home volumes, runner images, and sandboxes
   - `--yes` (global) — skip the confirmation prompt
 

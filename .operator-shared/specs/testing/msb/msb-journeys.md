@@ -192,8 +192,10 @@ sound after a readiness marker that means the harness takes keys (see "Rules the
 ### Isolation between journeys
 
 By default all journeys of an agent drive the same project directory (`driver.ProjectDir(root, <agent>)`), so they
-share one project slug and therefore one microsandbox VM and one home volume. The runner sweeps sandboxes only at
-suite start and teardown, so a journey on the shared project must not rely on the shared volume being clean:
+share one project slug and therefore one microsandbox VM and one home volume. The runner sweeps sandboxes (and, on a
+reused root, the volumes and state they leave behind; see
+[harness-smoke-tests](harness-smoke-tests.md#reclaimed-root)) only at suite start and teardown, so a journey on
+the shared project must not rely on the shared volume being clean:
 per-journey state it asserts must live in the journey's own isolated HOME (a fresh temp dir per subtest, threaded
 by `driver.IsolatedEnv`). The shared VM also carries state between journeys: a later journey attaches to the VM an
 earlier one started, with that run's network policy and any agent session still running in it. A journey that
@@ -201,6 +203,13 @@ needs its own VM starts with `StepOwnProject(<label>)`, which builds the agent's
 `<agent>-<label>` and points the journey's project there; the teardown sweep covers it, since it removes every sandbox
 in the suite's isolated home. The shared test-root contract in [`harness-smoke-tests.md`](harness-smoke-tests.md) keeps
 these child project directories' identities distinct and rejects symlinks that could redirect them outside the suite.
+
+A journey cell's `t.TempDir()` HOME is also its state: the launcher records the cell's home volume there, and the
+directory is discarded with the cell. So the volumes a journeys run creates are unreferenced at teardown and the
+volume sweep removes them — including the new volume a cell created for a project key the startup suite also uses.
+That suite's older volume is named by `<root>/runs/<agent>/state` and is kept, so the next startup run reuses it
+rather than creating yet another one. The same asymmetry is why the sweep keeps volumes by ownership and never by
+age: the journey volume for a shared key is the newer one.
 
 ### Journey model: scenarios, steps, harnesses
 

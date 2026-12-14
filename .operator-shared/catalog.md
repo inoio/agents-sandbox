@@ -174,7 +174,7 @@
 
 - `specs/testing/`
   - Description: Test contracts: coverage, isolation, hermetic envelope, shell harnesses, release surface, run lock, and `msb/` (smoke tests, journeys, harness facts, learn journeys).
-  - Read If: What to test or a codecov failure; test isolation/ambient gates/hermetic runs; an msb test that acts as if an older runtime ran or fails only on a reused `AGENTS_SANDBOX_MSB_TEST_HOME` home after an SDK bump (`setMSBHome`); shell harnesses; the release surface; the run lock; `make test-msb` or a broken journey.
+  - Read If: What to test or a codecov failure; test isolation/hermetic runs; an msb test that fails only on a reused `AGENTS_SANDBOX_MSB_TEST_HOME` after an SDK bump; shell harnesses; the release surface; the run lock; `make test-msb`, a broken journey, or a reused smoke root's volume sweep or `AGENTS_SANDBOX_MSB_DISK_BUDGET`.
 
 #### `specs/vm/` - VM lifecycle and per-VM behaviours
 
@@ -211,9 +211,6 @@
 - `plans/2026-12-09-strict-transfer-slice-c.md`
   - Description: TDD plan for #849 Slice C: opencode2 policy table, models.dev catalogue, user path tier, strict seed/write-back wiring, refusal report.
   - Read If: Executing strict transfer enablement; changing the transfer walker, `internal/modelsdev`, `learnpatterns`, `configmerge`, or the seed/write-back callers.
-- `plans/2026-12-13-msb-reuse-root-reclamation.md`
-  - Description: Design for reclaiming the msb suites' reused `AGENTS_SANDBOX_SMOKE_ROOT`: ownership-based volume sweep, startup/journeys state asymmetry, and the reuse-root budget reset.
-  - Read If: `test-msb`/`test-msb-journeys` leaving volumes or image data in `/opt/asb-reuse`, a suite `volume remove`, or `AGENTS_SANDBOX_MSB_DISK_BUDGET`.
 
 ### `research/` - Findings on external tools and services
 

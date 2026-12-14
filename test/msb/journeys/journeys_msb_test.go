@@ -54,12 +54,26 @@ func TestHarnessJourneys(t *testing.T) {
 	warmupSucceeded := warmupSandboxRuntime(root, binary, journeyRuntimeWarmupTimeout, t.Logf)
 	// Sweep reused-root leftovers before project setup. The bounded check only
 	// runs now if the runtime warmup succeeded; otherwise prebuild may provision it.
-	driver.SweepSandboxes(t, root, binary, "journeys")
+	sandboxesSwept := driver.SweepSandboxes(t, root, binary, "journeys")
 	// Register cleanup after the docker preflight so a skip touches nothing, but
-	// before the prebuild so a prebuild failure cannot leak the root.
+	// before the prebuild so a prebuild failure cannot leak the root. Cleanups
+	// run LIFO, so the volume sweep is registered first and runs after the
+	// sandbox sweep that unpins its mounts.
+	if rootReused {
+		t.Cleanup(func() { driver.SweepVolumes(t, root, binary, "cleanup") })
+	}
 	t.Cleanup(func() { driver.SweepSandboxes(t, root, binary, "cleanup") })
 	if warmupSucceeded {
 		verifyNoSandboxes(t, root, binary, "after suite-start sweep")
+	}
+	if rootReused {
+		// A journey cell keeps its state in the cell's t.TempDir, so the
+		// volumes an earlier run left are unreferenced here, while the startup
+		// suite's volumes are named by runs/<agent>/state and stay. A reset
+		// already removed the whole msb home, volumes included.
+		if !driver.EnforceDiskBudget(t, root, sandboxesSwept) {
+			driver.SweepVolumes(t, root, binary, "journeys")
+		}
 	}
 	selection := journeySelection(t)
 	if !rootReused {
@@ -99,15 +113,18 @@ func warmupSandboxRuntime(root, binary string, timeout time.Duration, logf func(
 	return true
 }
 
+// verifyNoSandboxes asserts the sweep's contract that no project or task sandbox
+// remains. It lists with --include-tasks, because the default listing hides the
+// task sandboxes and would let a leftover one pass the assertion.
 func verifyNoSandboxes(t *testing.T, root, binary, phase string) {
 	t.Helper()
-	list, cancelList := driver.BoundedLauncher(root, binary, "sandbox", "list", "-q")
+	list, cancelList := driver.BoundedLauncher(root, binary, "sandbox", "list", "-q", "--include-tasks")
 	var stderr bytes.Buffer
 	list.Stderr = &stderr
 	output, err := list.Output()
 	cancelList()
 	if err != nil {
-		t.Fatalf("%s: `sandbox list -q` failed: %v\n%s%s", phase, err, output, stderr.Bytes())
+		t.Fatalf("%s: `sandbox list -q --include-tasks` failed: %v\n%s%s", phase, err, output, stderr.Bytes())
 	}
 	if remaining := strings.TrimSpace(string(output)); remaining != "" {
 		t.Fatalf("%s: sandboxes remain:\n%s", phase, remaining)
