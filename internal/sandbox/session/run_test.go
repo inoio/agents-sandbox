@@ -868,8 +868,9 @@ func runLearnWith(t *testing.T, sb msb.Sandbox, fake *fakeLearnRun, ui termio.UI
 	origBegin := learnBegin
 	learnBegin = func(network.Policy) (learnSession, error) { return fake, nil }
 	t.Cleanup(func() { learnBegin = origBegin })
-	// A wait nothing ends must fail the test, not hang it.
-	ctx, cancel := context.WithTimeout(t.Context(), 2*absorbWait)
+	// A wait nothing ends must fail the test, not hang it. The bound covers the
+	// whole run, which takes many times longer on a loaded host.
+	ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
 	defer cancel()
 	return runWith(ctx, t, sb, ui, options.RunOptions{Learn: true, ReapPolicy: policy})
 }
@@ -935,6 +936,9 @@ func TestRunLearnHoldsInterruptsUntilTheExitPrompt(t *testing.T) {
 		if err := runLearnWith(t, learnRunSandbox(), fake, ui, policy); err != nil {
 			t.Fatalf("Run: %v", err)
 		}
+		if !fake.finished {
+			t.Fatal("Finish did not run")
+		}
 		if !noticed {
 			t.Error("the interrupt was not held back")
 		}
@@ -949,6 +953,9 @@ func TestRunLearnHoldsInterruptsUntilTheExitPrompt(t *testing.T) {
 		}}
 		if err := runLearnWith(t, learnRunSandbox(), fake, ui, policy); err != nil {
 			t.Fatalf("Run: %v", err)
+		}
+		if !fake.finished {
+			t.Fatal("Finish did not run")
 		}
 		if noticed {
 			t.Error("the interrupt at the prompt was held back")

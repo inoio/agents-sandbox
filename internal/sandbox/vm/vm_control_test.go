@@ -17,6 +17,7 @@ import (
 	"github.com/inoio/agents-sandbox/internal/git"
 	"github.com/inoio/agents-sandbox/internal/sandbox/msb"
 	"github.com/inoio/agents-sandbox/internal/sandbox/msb/msbtest"
+	"github.com/inoio/agents-sandbox/internal/sandbox/options"
 	"github.com/inoio/agents-sandbox/internal/sandbox/state"
 	"github.com/inoio/agents-sandbox/internal/termio"
 	"github.com/inoio/agents-sandbox/internal/termio/termiotest"
@@ -158,6 +159,7 @@ func TestStopOrKillProjectVM(t *testing.T) {
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
+			configpathstest.WithMockConfigPaths(t)
 			ui := termiotest.NewTestMock(t)
 			client := &msbtest.MockMsbClient{}
 			switch {
@@ -219,6 +221,7 @@ func TestStopOrKillProjectVM(t *testing.T) {
 func TestStopOrKillProjectVMInactiveWithoutRemoveLeavesState(t *testing.T) {
 	for _, status := range inactiveStatuses {
 		t.Run(string(status), func(t *testing.T) {
+			configpathstest.WithMockConfigPaths(t)
 			ui := termiotest.NewTestMock(t)
 			handle := inactiveHandle(status)
 			client := &msbtest.MockMsbClient{}
@@ -244,6 +247,7 @@ func TestStopOrKillProjectVMInactiveWithoutRemoveLeavesState(t *testing.T) {
 func TestStopOrKillProjectVMInactiveRemoveRemovesState(t *testing.T) {
 	for _, status := range inactiveStatuses {
 		t.Run(string(status), func(t *testing.T) {
+			configpathstest.WithMockConfigPaths(t)
 			ui := termiotest.NewTestMock(t)
 			handle := inactiveHandle(status)
 			client := &msbtest.MockMsbClient{}
@@ -299,6 +303,9 @@ func TestStopAndKillProjectVMRunTheirAction(t *testing.T) {
 			}
 			if handle.DidStop != (command.name == "stop") || handle.DidKill != (command.name == "kill") {
 				t.Errorf("stopped %v, killed %v; want only %s", handle.DidStop, handle.DidKill, command.name)
+			}
+			if handle.DidStop && handle.StopOptions.Timeout != options.SandboxStopTimeout {
+				t.Errorf("Stop timeout = %v, want %v", handle.StopOptions.Timeout, options.SandboxStopTimeout)
 			}
 			if *resolutions != 0 {
 				t.Errorf("msb.Get resolved %d times, want 0: the command takes its client", *resolutions)
@@ -489,3 +496,125 @@ func inactiveHandle(status msb.SandboxStatus) *msbtest.MockSandboxHandle {
 // errVMSentinel is the cause a failing stop/kill function returns, so a test can
 // prove the wrapping relationship survives (%w, not %v).
 var errVMSentinel = errors.New("vm stop boom")
+
+// TestStopOrKillProjectVMUnderTheProjectVMLock pins the stop/kill guard: the
+// lookup and the stop, kill or removal happen only while the key's project-VM
+// lock is held, taken without waiting, so a VM being created or started
+// elsewhere fails the command with a retry hint instead of being acted on
+// mid-start. A dry run mutates nothing and takes no lock.
+func TestStopOrKillProjectVMUnderTheProjectVMLock(t *testing.T) {
+	t.Run("fails while a creation holds the lock", func(t *testing.T) {
+		configpathstest.WithMockConfigPaths(t)
+		ui := termiotest.NewTestMock(t)
+		handle := &msbtest.MockSandboxHandle{Name_: "vm", Status_: msb.SandboxStatusRunning}
+		client := &msbtest.MockMsbClient{}
+		client.SetGotSandbox(handle)
+		release, err := state.AcquireProjectVMLock(testVMKey())
+		if err != nil {
+			t.Fatalf("AcquireProjectVMLock: %v", err)
+		}
+		defer release()
+
+		err = stopOrKillProjectVM(context.Background(), false, false, &ui, testVMKey(),
+			"stop", "Stopping", client, failingStopFn(t))
+		if err == nil || !strings.Contains(err.Error(), "in use") {
+			t.Fatalf("stop = %v, want the in-use refusal", err)
+		}
+		if handle.DidStop || handle.DidRmv {
+			t.Error("a command that failed on a held lock must not have acted")
+		}
+	})
+
+	t.Run("fails while a starter holds the lock", func(t *testing.T) {
+		configpathstest.WithMockConfigPaths(t)
+		ui := termiotest.NewTestMock(t)
+		handle := &msbtest.MockSandboxHandle{Name_: "vm", Status_: msb.SandboxStatusStopped}
+		client := &msbtest.MockMsbClient{}
+		client.SetGotSandbox(handle)
+		release, err := state.AcquireProjectVMLockShared(testVMKey())
+		if err != nil {
+			t.Fatalf("AcquireProjectVMLockShared: %v", err)
+		}
+		defer release()
+
+		err = stopOrKillProjectVM(context.Background(), true, false, &ui, testVMKey(),
+			"kill", "Force-killing", client, failingStopFn(t))
+		if err == nil || !strings.Contains(err.Error(), "in use") {
+			t.Fatalf("kill = %v, want the in-use refusal", err)
+		}
+		if handle.DidRmv {
+			t.Error("a command that failed on a held lock must not have removed the VM")
+		}
+	})
+
+	t.Run("takes and releases the lock around the action", func(t *testing.T) {
+		configpathstest.WithMockConfigPaths(t)
+		ui := termiotest.NewTestMock(t)
+		handle := &msbtest.MockSandboxHandle{Name_: "vm", Status_: msb.SandboxStatusRunning}
+		client := &msbtest.MockMsbClient{}
+		client.SetGotSandbox(handle)
+
+		if err := stopOrKillProjectVM(context.Background(), false, false, &ui, testVMKey(),
+			"stop", "Stopping", client, func(msb.SandboxHandle, context.Context) error {
+				probe, ok, probeErr := state.TryProjectVMLock(testVMKey())
+				switch {
+				case probeErr != nil:
+					t.Errorf("probe during the action: %v", probeErr)
+				case ok:
+					probe()
+					t.Error("the project-VM lock must still be held while the action runs")
+				}
+				return nil
+			}); err != nil {
+			t.Fatalf("stop: %v", err)
+		}
+		release, ok, err := state.TryProjectVMLock(testVMKey())
+		if err != nil || !ok {
+			t.Fatalf("project-VM lock after the stop = (ok %v, %v), want it released", ok, err)
+		}
+		release()
+	})
+
+	t.Run("dry run takes no lock", func(t *testing.T) {
+		configpathstest.WithMockConfigPaths(t)
+		ui := termiotest.NewTestMock(t)
+		handle := &msbtest.MockSandboxHandle{Name_: "vm", Status_: msb.SandboxStatusRunning}
+		client := &msbtest.MockMsbClient{}
+		client.SetGotSandbox(handle)
+		release, err := state.AcquireProjectVMLock(testVMKey())
+		if err != nil {
+			t.Fatalf("AcquireProjectVMLock: %v", err)
+		}
+		defer release()
+
+		if err := stopOrKillProjectVM(context.Background(), false, true, &ui, testVMKey(),
+			"stop", "Stopping", client, failingStopFn(t)); err != nil {
+			t.Fatalf("dry-run stop: %v", err)
+		}
+		if handle.DidStop {
+			t.Error("a dry run must not stop the VM")
+		}
+	})
+}
+
+// TestStopOrKillProjectVMLockAcquireFails pins the guard's error path: a lock
+// acquire that fails returns the wrapped cause without acting.
+func TestStopOrKillProjectVMLockAcquireFails(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	ui := termiotest.NewTestMock(t)
+	handle := &msbtest.MockSandboxHandle{Name_: "vm", Status_: msb.SandboxStatusRunning}
+	client := &msbtest.MockMsbClient{}
+	client.SetGotSandbox(handle)
+	orig := lockProjectVM
+	lockProjectVM = func(state.Key, string, bool, bool) (func(), error) { return nil, errVMSentinel }
+	t.Cleanup(func() { lockProjectVM = orig })
+
+	err := stopOrKillProjectVM(context.Background(), false, false, &ui, testVMKey(),
+		"stop", "Stopping", client, failingStopFn(t))
+	if !errors.Is(err, errVMSentinel) {
+		t.Fatalf("stop = %v, want the lock acquire failure", err)
+	}
+	if handle.DidStop || handle.DidRmv {
+		t.Error("a command that failed to take the lock must not have acted")
+	}
+}

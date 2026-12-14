@@ -212,17 +212,26 @@ func keySet(keys []state.Key) map[state.Key]struct{} {
 // heuristic for a sandbox created before the labels existed. A config read error
 // degrades to the name fallback rather than failing the whole prune.
 func noteIdentity(h msb.SandboxHandle) naming.ArtifactInfo {
-	return naming.SandboxIdentity(h.Name(), sandboxLabels(h))
+	labels, _ := sandboxLabels(h)
+	return naming.SandboxIdentity(h.Name(), labels)
 }
 
-// sandboxLabels reads a sandbox's labels, degrading to nil on a config read
-// error so the name heuristic applies. Callers that need both the identity and
-// an ownership check read the labels once and pass them to both.
-func sandboxLabels(h msb.SandboxHandle) map[string]string {
-	if cfg, err := h.Config(); err == nil && cfg != nil {
-		return cfg.Labels
+// sandboxLabels reads a non-nil sandbox handle's labels. readErr is non-nil
+// when the config read failed, so a caller that must not guess the identity
+// from the name — the purge planner, which records what it reads as the
+// plan's classification — can refuse the ambiguous ones instead of caching a
+// fallback. Callers that degrade to the name heuristic ignore readErr. A
+// handle with no config reads as label-less with no error.
+func sandboxLabels(h msb.SandboxHandle) (map[string]string, error) {
+	cfg, err := h.Config()
+	if err != nil {
+		return nil, err
 	}
-	return nil
+	var labels map[string]string
+	if cfg != nil {
+		labels = cfg.Labels
+	}
+	return labels, nil
 }
 
 // prunable reports whether a project VM should be reclaimed: a stopped VM older
