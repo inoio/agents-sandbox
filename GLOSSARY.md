@@ -68,7 +68,7 @@ The per-checkout, per-agent microVM the agent runs in, recreated from the runner
 _Avoid_: container; sandbox VM
 
 **Task sandbox**:
-The short-lived sandbox a volume operation starts to prefill, copy, or edit a home volume; it is never a project VM and never appears in `sandbox list`.
+The short-lived sandbox a volume operation starts to prefill, copy, or edit a home volume; it is never a project VM and is hidden from the default `sandbox list` (pass `--include-tasks` to list it).
 _Avoid_: temp VM
 
 **Legacy identity**:

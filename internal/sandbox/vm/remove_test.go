@@ -37,7 +37,10 @@ func TestIsProjectVMName(t *testing.T) {
 	}
 }
 
-func TestRemoveSandboxRefusesTaskSandboxName(t *testing.T) {
+// TestRemoveSandboxRefusesTaskSandboxNameWithoutForce pins the default: a task
+// sandbox is not a project VM, so a plain removal refuses it and names the flag
+// that reclaims it.
+func TestRemoveSandboxRefusesTaskSandboxNameWithoutForce(t *testing.T) {
 	configpathstest.WithMockConfigPaths(t)
 	handle := &msbtest.MockSandboxHandle{
 		Name_:   naming.LegacyTaskPrefix + "x-1729",
@@ -48,11 +51,76 @@ func TestRemoveSandboxRefusesTaskSandboxName(t *testing.T) {
 	msbtest.WithMsbMock(t, client)
 
 	err := RemoveSandbox(context.Background(), handle.Name_, false, assumeYesUI())
-	if err == nil || !strings.Contains(err.Error(), "not an agents-sandbox project VM") {
-		t.Fatalf("RemoveSandbox(task sandbox) = %v, want a refusal", err)
+	if err == nil || !strings.Contains(err.Error(), "pass --force") {
+		t.Fatalf("RemoveSandbox(task sandbox, no force) = %v, want a refusal naming --force", err)
 	}
 	if handle.DidRmv {
-		t.Error("a task sandbox must not be removed by RemoveSandbox")
+		t.Error("a task sandbox must not be removed without force")
+	}
+}
+
+// TestRemovalRefusal pins the name-shape classification: a project VM is always
+// removable, a task sandbox only with force, and a name in neither shape is
+// refused whichever way force is set.
+func TestRemovalRefusal(t *testing.T) {
+	const (
+		legacyProject = naming.LegacyVMPrefix + "proj-aBc1234D"
+		legacyTask    = naming.LegacyTaskPrefix + "x-1729"
+		task          = "myproj-1mjusbm3wikhb0-opencode-1729000000000000000"
+		project       = "myproj-1mjusbm3wikhb0-opencode"
+	)
+	cases := []struct {
+		name    string
+		force   bool
+		wantErr string
+	}{
+		{name: legacyProject, wantErr: ""},
+		{name: project, wantErr: ""},
+		{name: legacyTask, wantErr: "pass --force"},
+		{name: legacyTask, force: true, wantErr: ""},
+		{name: task, wantErr: "pass --force"},
+		{name: task, force: true, wantErr: ""},
+		{name: "", wantErr: "not an agents-sandbox project VM"},
+		{name: "", force: true, wantErr: "not an agents-sandbox project VM"},
+	}
+	for _, tc := range cases {
+		t.Run(fmt.Sprintf("%s/force=%v", tc.name, tc.force), func(t *testing.T) {
+			err := removalRefusal(tc.name, tc.force)
+			if tc.wantErr == "" {
+				if err != nil {
+					t.Fatalf("removalRefusal(%q, force=%v) = %v, want nil", tc.name, tc.force, err)
+				}
+				return
+			}
+			if err == nil || !strings.Contains(err.Error(), tc.wantErr) {
+				t.Fatalf("removalRefusal(%q, force=%v) = %v, want %q", tc.name, tc.force, err, tc.wantErr)
+			}
+		})
+	}
+}
+
+// TestRemoveSandboxForceRemovesATaskSandbox pins the force path's widening: a
+// prefill, copy, or edit worker that outlived its run is removable with force
+// under either naming scheme, so a maintenance sweep can reclaim it.
+func TestRemoveSandboxForceRemovesATaskSandbox(t *testing.T) {
+	for name, status := range map[string]msb.SandboxStatus{
+		naming.LegacyTaskPrefix + "x-1729":                   msb.SandboxStatusStopped,
+		"myproj-1mjusbm3wikhb0-opencode-1729000000000000000": msb.SandboxStatusRunning,
+	} {
+		t.Run(name, func(t *testing.T) {
+			configpathstest.WithMockConfigPaths(t)
+			handle := &msbtest.MockSandboxHandle{Name_: name, Status_: status}
+			client := &msbtest.MockMsbClient{}
+			client.SetGotSandbox(handle)
+			msbtest.WithMsbMock(t, client)
+
+			if err := RemoveSandbox(context.Background(), name, true, assumeYesUI()); err != nil {
+				t.Fatalf("RemoveSandbox(task sandbox %q, force) = %v", name, err)
+			}
+			if !handle.DidRmv {
+				t.Errorf("a forced removal must remove the task sandbox %q", name)
+			}
+		})
 	}
 }
 

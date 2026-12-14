@@ -223,6 +223,39 @@ func TestListSandboxesLabelFilter(t *testing.T) {
 	}
 }
 
+// TestListSandboxesIncludeTasks pins the escape hatch: the default listing hides a
+// task sandbox, and --include-tasks shows it, including one identified only by its
+// pre-label name.
+func TestListSandboxesIncludeTasks(t *testing.T) {
+	task := &msbtest.MockSandboxHandle{
+		Name_:      "agents-sandbox-task-proj-opencode-1729000000000000000",
+		Status_:    sandboxmsb.SandboxStatusRunning,
+		CreatedAt_: time.Date(2026, 8, 17, 10, 0, 0, 0, time.UTC),
+		UpdatedAt_: time.Date(2026, 8, 17, 11, 0, 0, 0, time.UTC),
+		Cfg:        &sandboxmsb.SandboxConfig{Image: "agents-sandbox/runner:latest"},
+	}
+	taskRow := "agents-sandbox-task-proj-opencode-1729000000000000000 " +
+		"agents-sandbox/runner:latest running 2026-08-17 10:00:00"
+
+	defaults, ui := setupCommandFixtures(t, cmdList)
+	msbtest.WithMsbMock(t, &msbtest.MockMsbClient{Sandboxes: []sandboxmsb.SandboxHandle{task}})
+	if err := defaults.Execute(); err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if containsNormalized(ui.OutCalls, taskRow) {
+		t.Errorf("default listing showed a task sandbox; got: %v", ui.OutCalls)
+	}
+
+	withTasks, ui := setupCommandFixtures(t, cmdList, "--include-tasks")
+	msbtest.WithMsbMock(t, &msbtest.MockMsbClient{Sandboxes: []sandboxmsb.SandboxHandle{task}})
+	if err := withTasks.Execute(); err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if !containsNormalized(ui.OutCalls, taskRow) {
+		t.Errorf("--include-tasks listing missing the task sandbox; got: %v", ui.OutCalls)
+	}
+}
+
 func labelsMatch(got, want map[string]string) bool {
 	for k, v := range want {
 		if got[k] != v {

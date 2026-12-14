@@ -38,6 +38,9 @@ microsandbox when color is enabled: `running` in green, `stopped`/`created` dim,
 `paused`, `draining`) in yellow, and `crashed` in red. With color disabled (for example, piped output) the status
 renders as plain text.
 
+The listing leaves out the task sandboxes a run creates for a prefill, copy, or edit; `--include-tasks` lists them
+too.
+
 A sandbox follows microsandbox's state machine:
 
 | Status | Meaning |
@@ -159,7 +162,8 @@ sandbox off immediately, without a graceful shutdown, and its state may be corru
 or `kill` also removes the sandbox's persisted state; for a sandbox that is already stopped or never fully started it
 skips the stop or kill and removes the state on its own. `sandbox remove` deletes the sandbox but leaves that state in
 place, so the next run recreates the sandbox against the same recorded home volume, and it refuses a running sandbox
-unless `--force` is set, which stops it first.
+unless `--force` is set, which stops it first. `--force` also allows removing a task sandbox — a prefill, copy, or edit
+worker left behind by a killed run — which a plain removal refuses.
 
 > **Note:** Stopping or removing a sandbox never deletes its home volume. The volume holds the agent's state and
 > configuration; it is deleted only by `volume prune` (once orphaned), `prune --purge` (a whole project), or an explicit

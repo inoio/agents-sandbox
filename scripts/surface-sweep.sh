@@ -187,10 +187,13 @@ cmd_sweep() {
   cmd_env coordinator >"$envfile"
   # Capture each list first so a failing list aborts the sweep with a
   # diagnostic instead of silently reporting success having removed nothing.
+  # --include-tasks is what makes "every sandbox" true: the default listing
+  # hides the prefill/copy/edit task sandboxes, and a leftover one would
+  # otherwise lose only its volume.
   # shellcheck disable=SC1090
   sandboxes="$(
     . "$envfile"
-    "$asb" sandbox list -q
+    "$asb" sandbox list -q --include-tasks
   )" || {
     echo "sweep: sandbox list failed" >&2
     rm -f "$envfile"

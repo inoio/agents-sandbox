@@ -66,6 +66,14 @@ RUN_LOCK_SCRIPT := scripts/with-run-lock.sh
 #   sudo install -d -o "$USER" -g "$USER" -m 0755 /opt/asb-reuse
 # Remove it to start fresh.
 MSB_REUSE_ROOT ?= /opt/asb-reuse
+# Cap the standing root's cache and per-run state. A reused root never
+# native-prunes its image cache, so a rebuilt runner image leaves superseded
+# data behind; a run that starts over this budget resets the microsandbox home
+# and the per-run state and pays a cold run. Keep it above the startup suite's
+# steady state (the runtime, the whole runner-image set, and the per-agent
+# volumes) or every run resets; unset disables the reset. See
+# .operator-shared/specs/testing/msb/harness-smoke-tests.md.
+MSB_DISK_BUDGET ?= 30G
 # The msb suites need KVM and a docker daemon; they run on a KVM host or in a
 # nested-virt development VM. Never run by CI.
 # The SDK's microsandbox_ffi_path tag swaps its //go:embed for reading the FFI
@@ -276,18 +284,21 @@ msb-reuse-root:
 test-msb-startup: msb-reuse-root
 	AGENTS_SANDBOX_SMOKE_ROOT=$(MSB_REUSE_ROOT)/smoke \
 	AGENTS_SANDBOX_MSB_TEST_HOME=$(MSB_REUSE_ROOT)/msb \
+	AGENTS_SANDBOX_MSB_DISK_BUDGET=$(MSB_DISK_BUDGET) \
 	$(MSB_PARALLEL_ENV) \
 	CGO_ENABLED=1 $(RUN_LOCK_SCRIPT) go test -tags msb -timeout 60m -count=1 $(MSB_STARTUP_PACKAGES)
 
 test-msb-sdk: msb-reuse-root
 	AGENTS_SANDBOX_SMOKE_ROOT=$(MSB_REUSE_ROOT)/smoke \
 	AGENTS_SANDBOX_MSB_TEST_HOME=$(MSB_REUSE_ROOT)/msb \
+	AGENTS_SANDBOX_MSB_DISK_BUDGET=$(MSB_DISK_BUDGET) \
 	$(MSB_PARALLEL_ENV) \
 	CGO_ENABLED=1 $(RUN_LOCK_SCRIPT) go test -tags msb -timeout 60m -count=1 $(MSB_SDK_PACKAGES)
 
 test-msb: msb-reuse-root
 	AGENTS_SANDBOX_SMOKE_ROOT=$(MSB_REUSE_ROOT)/smoke \
 	AGENTS_SANDBOX_MSB_TEST_HOME=$(MSB_REUSE_ROOT)/msb \
+	AGENTS_SANDBOX_MSB_DISK_BUDGET=$(MSB_DISK_BUDGET) \
 	$(MSB_PARALLEL_ENV) \
 	CGO_ENABLED=1 $(RUN_LOCK_SCRIPT) go test -tags msb -p 1 -timeout 60m -count=1 $(MSB_STARTUP_PACKAGES) $(MSB_SDK_PACKAGES)
 
@@ -330,6 +341,7 @@ JOURNEYS_JSON ?=
 
 test-msb-journeys: msb-reuse-root
 	AGENTS_SANDBOX_SMOKE_ROOT=$(MSB_REUSE_ROOT)/smoke \
+	AGENTS_SANDBOX_MSB_DISK_BUDGET=$(MSB_DISK_BUDGET) \
 	AGENTS_SANDBOX_JOURNEYS_JOURNEY=$(JOURNEY) AGENTS_SANDBOX_JOURNEYS_HARNESS=$(HARNESS) \
 	$(MSB_PARALLEL_ENV) \
 	CGO_ENABLED=1 $(RUN_LOCK_SCRIPT) go run gotest.tools/gotestsum@v$(GOTESTSUM_VERSION) \

@@ -1,6 +1,7 @@
 package driver
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -8,6 +9,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"strings"
 	"sync"
 	"time"
 
@@ -455,18 +457,25 @@ func BuildProjectImage(root, binary, projectDir, agentName string, docker bool) 
 // stopped-but-persisted VM into this run's subtests — and again at teardown, so
 // a failed harness cannot leak a VM pointing at a home the suite is about to
 // delete. when names the phase in its log lines. The root's own removal is
-// registered by Prepare and runs after this. It logs failures and never fails
-// the test.
-func SweepSandboxes(tb TB, root, binary, when string) {
+// registered by Prepare and runs after this. It reports whether it listed every
+// project and task sandbox and left neither, which the budget reset requires
+// before it may delete the home a running VM is using. It logs failures and
+// never fails the test.
+//
+// Task sandboxes are listed with the project VMs through `--include-tasks`,
+// because the default listing suppresses them; a prefill, copy, or edit task
+// mounts the volumes it touches, so leaving it out would let the volume sweep
+// remove a live one. Destroying task leftovers at start also stops a killed
+// prefill from pinning a volume across runs.
+func SweepSandboxes(tb TB, root, binary, when string) bool {
 	tb.Helper()
 
-	list, cancelList := BoundedLauncher(root, binary, "sandbox", "list", "-q")
-	out, err := list.Output()
-	cancelList()
-	if err != nil {
-		tb.Logf("%s: list sandboxes: %v", when, err)
+	names, listed := listEverySandboxNameWithLog(tb, root, binary, when)
+	if !listed {
+		return false
 	}
-	for _, name := range sandboxNames(string(out)) {
+	removed := true
+	for _, name := range names {
 		// --yes is required: without it the non-interactive remove blocks on
 		// its confirmation prompt and fails.
 		remove, cancelRemove := BoundedLauncher(root, binary, "sandbox", "remove", "--force", "--yes", name)
@@ -474,8 +483,60 @@ func SweepSandboxes(tb TB, root, binary, when string) {
 		cancelRemove()
 		if removeErr != nil {
 			tb.Logf("%s: remove sandbox %s: %v\n%s", when, name, removeErr, removeOut)
+			removed = false
 		}
 	}
+	if !removed {
+		return false
+	}
+	remaining, listed := listEverySandboxNameWithLog(tb, root, binary, when)
+	if !listed {
+		return false
+	}
+	if len(remaining) > 0 {
+		tb.Logf("%s: sandboxes remain after the sweep: %s", when, strings.Join(remaining, ", "))
+		return false
+	}
+	return true
+}
+
+// listEverySandboxNameWithLog returns every sandbox name, logging a listing
+// failure and reporting it as not listed.
+func listEverySandboxNameWithLog(tb TB, root, binary, when string) ([]string, bool) {
+	// gomutants:disable-next-line STATEMENT_REMOVE reason="Helper only shifts the location a listing failure reports; no behaviour depends on it"
+	tb.Helper()
+
+	names, err := listEverySandboxName(root, binary)
+	if err != nil {
+		tb.Logf("%s: list sandboxes: %v", when, err)
+		return nil, false
+	}
+	return names, true
+}
+
+// listEverySandboxName returns every sandbox name in the isolated home, task
+// sandboxes included whatever names or labels identify them: the default listing
+// hides a task sandbox, so a sweep would otherwise miss one that pins a volume.
+func listEverySandboxName(root, binary string) ([]string, error) {
+	out, err := launcherOutput(root, binary, "sandbox", "list", "-q", "--include-tasks")
+	if err != nil {
+		return nil, err
+	}
+	return sandboxNames(string(out)), nil
+}
+
+// launcherOutput runs a launcher subcommand under the isolated environment and
+// returns its stdout, folding the child's stderr into the error.
+func launcherOutput(root, binary string, args ...string) ([]byte, error) {
+	cmd, cancel := BoundedLauncher(root, binary, args...)
+	defer cancel()
+	var stderr bytes.Buffer
+	cmd.Stderr = &stderr
+	out, err := cmd.Output()
+	if err != nil {
+		return nil, fmt.Errorf("`%s`: %w\n%s", strings.Join(args, " "), err, stderr.Bytes())
+	}
+	return out, nil
 }
 
 // BoundedLauncher builds a launcher subcommand under the isolated environment

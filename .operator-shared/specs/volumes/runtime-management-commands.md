@@ -124,11 +124,15 @@ portability features.
 - `sandbox inspect <name>` — status, image, labels, mounts, resources, `ID`, and
   backend kind.
 - `sandbox remove <name>` (`rm`) — remove an agents-sandbox project VM by name;
-  refuses a running VM unless `-f/--force` (stops it first). A hard name-shape
-  classification guard that `--force` cannot override gates the name: a legacy
-  `agents-sandbox-vm-*` name is accepted, and otherwise the name must not parse as
-  a task sandbox or a home-volume/runner-image name. This is a project-vs-task
-  classification, not artifact ownership (which is positional; see
+  refuses a running VM unless `-f/--force` (stops it first). A name-shape
+  classification guard gates the name: a legacy `agents-sandbox-vm-*` name is
+  accepted, and otherwise the name must not parse as a task sandbox. `--force`
+  widens it to a task sandbox, so a maintenance sweep can reclaim a
+  prefill/copy/edit worker whose run never cleaned it up; no force remains
+  project-only, and a name in neither shape is refused even with `--force`. This is
+  a name-shape classification, not artifact ownership: the sandbox and
+  volume/image name parsers overlap by design, and the runtime lookup, which finds
+  no sandbox under a volume or image name, is what keeps one safe (see
   `specs/identity/artifact-naming.md`). It does **not** drop the persisted state, so the
   recorded home volume survives and the next run recreates the VM against it.
   With `--purge [<target>]` it becomes the project-removal path (same engine as
