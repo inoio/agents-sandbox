@@ -312,6 +312,54 @@ func TestReviewGate(t *testing.T) {
 		assertReviewGateFail(t, result, "review-read-failed", "merge driver")
 	})
 
+	t.Run("a relative diff cannot hide a merge driver", func(t *testing.T) {
+		t.Parallel()
+		h := newReviewGateHarness(t)
+		h.repo.Checkout("work")
+		h.repo.Write("README.md", readmeText("line1", "line10 head"))
+		h.head = h.repo.Commit("head edits the readme")
+		h.writeView()
+		h.writeFiles("README.md", "internal/thing.go")
+		h.writeReviews(delegatedReview(h.base.String()))
+		h.configureMergeDriver("README.md")
+		// diff.relative prints the paths relative to the gate's directory and
+		// drops the ones outside it; README.md is outside internal/.
+		h.extraEnv["GIT_CONFIG_COUNT"] = "2"
+		h.extraEnv["GIT_CONFIG_KEY_1"] = "diff.relative"
+		h.extraEnv["GIT_CONFIG_VALUE_1"] = "true"
+
+		result := h.runIn(filepath.Join(h.repo.Dir(), "internal"), "42")
+
+		assertReviewGateFail(t, result, "review-read-failed", "merge driver")
+	})
+
+	t.Run("merge.default supplies the driver when a path names none", func(t *testing.T) {
+		t.Parallel()
+		h := newReviewGateHarness(t)
+		h.writeView()
+		h.writeFiles("internal/thing.go")
+		h.writeReviews(delegatedReview(h.base.String()))
+		h.extraEnv = defaultDriverEnvironment()
+
+		result := h.run("42")
+
+		assertReviewGateFail(t, result, "review-read-failed", "merge driver")
+	})
+
+	t.Run("an unset merge attribute does not fall back to merge.default", func(t *testing.T) {
+		t.Parallel()
+		h := newReviewGateHarness(t)
+		h.writeView()
+		h.writeFiles("internal/thing.go")
+		h.writeReviews(delegatedReview(h.base.String()))
+		h.writeInfoAttributes("internal/thing.go -merge\n")
+		h.extraEnv = defaultDriverEnvironment()
+
+		result := h.run("42")
+
+		assertReviewGateFail(t, result, "review-not-at-head", "request a review")
+	})
+
 	t.Run("a configured merge driver does not block a review at the head", func(t *testing.T) {
 		t.Parallel()
 		h := newReviewGateHarness(t)
@@ -1112,17 +1160,36 @@ func (h *reviewGateHarness) writeFiles(paths ...string) {
 // replaces git's merge and can report success while keeping one side.
 func (h *reviewGateHarness) configureMergeDriver(path string) {
 	h.t.Helper()
-	attributes := filepath.Join(h.repo.Dir(), ".git", "info", "attributes")
-	if err := os.MkdirAll(filepath.Dir(attributes), 0o750); err != nil {
-		h.t.Fatalf("create info dir: %v", err)
-	}
-	if err := os.WriteFile(attributes, []byte(path+" merge=keepours\n"), 0o600); err != nil {
-		h.t.Fatalf("write attributes: %v", err)
-	}
+	h.writeInfoAttributes(path + " merge=keepours\n")
 	h.extraEnv = map[string]string{
 		"GIT_CONFIG_COUNT":   "1",
 		"GIT_CONFIG_KEY_0":   "merge.keepours.driver",
 		"GIT_CONFIG_VALUE_0": "true",
+	}
+}
+
+// writeInfoAttributes writes the checkout's own attribute file, the one a
+// developer's setup would carry rather than the pull request.
+func (h *reviewGateHarness) writeInfoAttributes(text string) {
+	h.t.Helper()
+	attributes := filepath.Join(h.repo.Dir(), ".git", "info", "attributes")
+	if err := os.MkdirAll(filepath.Dir(attributes), 0o750); err != nil {
+		h.t.Fatalf("create info dir: %v", err)
+	}
+	if err := os.WriteFile(attributes, []byte(text), 0o600); err != nil {
+		h.t.Fatalf("write attributes: %v", err)
+	}
+}
+
+// defaultDriverEnvironment configures keepours as the default merge driver, which
+// git applies to every path whose merge attribute is unspecified.
+func defaultDriverEnvironment() map[string]string {
+	return map[string]string{
+		"GIT_CONFIG_COUNT":   "2",
+		"GIT_CONFIG_KEY_0":   "merge.default",
+		"GIT_CONFIG_VALUE_0": "keepours",
+		"GIT_CONFIG_KEY_1":   "merge.keepours.driver",
+		"GIT_CONFIG_VALUE_1": "true",
 	}
 }
 

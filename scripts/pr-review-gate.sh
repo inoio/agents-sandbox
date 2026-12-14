@@ -243,16 +243,27 @@ review_at_content() {
 # reviewed commit and reverted at the head is absent from that list while both
 # merges still read it. 3 means the paths could not be listed.
 write_comparison_paths() {
-  local commit="$1"
-  if ! git diff --no-renames --no-ext-diff --name-only "$base_commit" "$commit" \
-    >"$tmp/paths-reviewed" 2>"$tmp/paths.err"; then
+  local commit="$1" root
+  if ! root="$(git rev-parse --show-toplevel 2>/dev/null)"; then
+    printf 'the comparison paths do not resolve to a checkout\n' >"$tmp/compare.err"
     return 3
   fi
-  if ! git diff --no-renames --no-ext-diff --name-only "$base_commit" "$head" \
-    >>"$tmp/paths-reviewed" 2>>"$tmp/paths.err"; then
+  # The paths are read from the checkout root with relative output off, so the
+  # spellings are the ones the attributes are resolved against: diff.relative
+  # would otherwise print them relative to the gate's directory and drop every
+  # path outside it, and a dropped path can carry the driver that is refused.
+  if ! git -C "$root" diff --no-relative --no-renames --no-ext-diff --name-only \
+    "$base_commit" "$commit" >"$tmp/paths-reviewed" 2>"$tmp/paths.err"; then
     return 3
   fi
-  sort -u "$tmp/paths-reviewed" -o "$tmp/paths"
+  if ! git -C "$root" diff --no-relative --no-renames --no-ext-diff --name-only \
+    "$base_commit" "$head" >>"$tmp/paths-reviewed" 2>>"$tmp/paths.err"; then
+    return 3
+  fi
+  if ! sort -u "$tmp/paths-reviewed" -o "$tmp/paths" 2>"$tmp/paths.err"; then
+    return 3
+  fi
+  comparison_root="$root"
 }
 
 # refuse_merge_drivers refuses a comparison when a path either merge reads has a
@@ -260,28 +271,46 @@ write_comparison_paths() {
 # three-way merge and can report success while keeping one side, so the two
 # merges would agree on a tree neither revision contains. 3 means the attributes
 # or the configuration could not be read, which refuses the comparison too.
+# refuse_merge_drivers refuses a comparison when a path the comparison reads
+# resolves to a configured merge driver. Resolution follows git: an explicit
+# attribute names the driver, and an unspecified one falls back to merge.default,
+# while -merge turns the driver off instead. 3 means the attributes or the
+# configuration could not be read, which refuses the comparison too.
 refuse_merge_drivers() {
-  local toplevel drivers driver status=0
-  if ! toplevel="$(git rev-parse --show-toplevel 2>/dev/null)"; then
-    printf 'the comparison paths do not resolve to a checkout\n' >"$tmp/compare.err"
-    return 3
-  fi
-  if ! drivers="$(git -C "$toplevel" check-attr merge --stdin <"$tmp/paths" \
+  local drivers driver via status=0
+  if ! drivers="$(git -C "$comparison_root" check-attr merge --stdin <"$tmp/paths" \
     2>"$tmp/attributes.err" | sed -n 's/^.*: merge: //p' | sort -u)"; then
     printf 'could not read the merge attributes of the compared paths: %s\n' \
       "$(first_line "$tmp/attributes.err")" >"$tmp/compare.err"
     return 3
   fi
   while IFS= read -r driver; do
+    via='the merge attribute'
     case "$driver" in
-      '' | unspecified | unset) continue ;;
+      unspecified)
+        driver="$(git -C "$comparison_root" config --get merge.default 2>"$tmp/driver.err")"
+        status=$?
+        case "$status" in
+          0) ;;
+          1) continue ;;
+          *)
+            printf 'could not read merge.default: %s\n' "$(first_line "$tmp/driver.err")" >"$tmp/compare.err"
+            return 3
+            ;;
+        esac
+        if [[ -z "$driver" ]]; then
+          continue
+        fi
+        via='merge.default'
+        ;;
+      '' | unset) continue ;;
     esac
-    git -C "$toplevel" config --get "merge.$driver.driver" >/dev/null 2>"$tmp/driver.err"
+    git -C "$comparison_root" config --get "merge.$driver.driver" >/dev/null 2>"$tmp/driver.err"
     status=$?
     case "$status" in
       0)
-        printf "the checkout configures the merge driver '%s', which a path in the comparison uses; a driver can make two different contents merge alike, so the comparison cannot be trusted - unset merge.%s.driver and re-run\n" \
-          "$driver" "$driver" >"$tmp/compare.err"
+        printf "the checkout configures the merge driver '%s', which a path in the comparison uses via %s; a driver can make two different contents merge alike, so the comparison cannot be trusted - unset merge.%s.driver and re-run\n" \
+          "$driver" "$via" "$driver" >"$tmp/compare.err"
         return 3
         ;;
       1) ;;
@@ -339,6 +368,7 @@ if [[ -z "$head" || -z "$base" || -z "$base_oid" ]]; then
   fail review-read-failed "the PR's head, base, or base commit is empty"
 fi
 base_commit=""
+comparison_root=""
 
 # The changed-file list decides the trivial exemption and the high-risk clause,
 # through the same classifier the CI gate and the changelog rule use: a fifth

@@ -98,10 +98,13 @@ review; that is the fail-closed direction. `merge-tree --write-tree` needs git 2
 A configured merge driver is the input that remains, because `merge-tree` honours it: the driver replaces
 git's own three-way merge and can report success while keeping one side, so two different contents produce
 the same tree. The driver belongs to the checkout, not to the pull request, so the gate does not imitate it
-- a comparison whose paths name a configured driver is refused, with the driver and the setting to unset.
-The paths are the files that differ from the base in the reviewed commit or in the head, not the pull
-request's changed files: a path changed in the reviewed commit and reverted at the head still reaches the
-merge while the file list omits it. An attribute or driver configuration the gate cannot read refuses the
+- a comparison whose paths resolve to a configured driver is refused, with the driver, how it was named,
+and the setting to unset. Resolution follows git: an explicit attribute names the driver, an unspecified
+one falls back to `merge.default`, and `-merge` turns it off. The paths are the files that differ from the
+base in the reviewed commit or in the head, not the pull request's changed files: a path changed in the
+reviewed commit and reverted at the head still reaches the merge while the file list omits it. They are
+read from the checkout root with relative output off, so a `diff.relative` setting or the directory the
+gate runs in cannot hide one. An attribute or driver configuration the gate cannot read refuses the
 comparison too. The exact-head fast path compares nothing, so a driver never blocks it.
 
 The base is the commit `baseRefOid` names - the base branch's tip as GitHub has it, which is what the

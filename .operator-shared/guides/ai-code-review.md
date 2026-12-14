@@ -104,10 +104,12 @@ needs a new review. `merge-tree --write-tree` needs git 2.38 or newer.
 
 A configured merge driver still reaches the comparison, because `merge-tree` honours it and the driver can
 report success while keeping one side. It is the checkout's setting, not the PR's, so the gate refuses a
-comparison whose paths name one, listing the files that differ from the base in either version rather than
-the PR's changed files - a path changed in the reviewed commit and reverted at the head reaches the merge
-but is absent from the PR's file list. A review at the exact head needs no comparison, so a driver does not
-block it.
+comparison whose paths resolve to one, listing the files that differ from the base in either version rather
+than the PR's changed files - a path changed in the reviewed commit and reverted at the head reaches the
+merge but is absent from the PR's file list. Resolution follows git: an explicit attribute names the
+driver, an unspecified one falls back to `merge.default`, and `-merge` turns it off; the paths are read
+from the checkout root, so `diff.relative` cannot hide one. A review at the exact head needs no comparison,
+so a driver does not block it.
 
 The reviewed commit must be in the local object database; the gate fetches it by SHA when missing, and
 does the same once for the head. Each review is compared in turn, so an older review this checkout cannot
