@@ -237,15 +237,15 @@ it.
 
 `internal/sandbox/pruning/liveness.go` is the only implementation of these rules (`prunable`, `retires`, `keepsVolume`,
 `keepImage`, `allowsNativeImagePrune`, `WithoutVMRetirement`); a change to what counts as live goes there. The key-unaware
-sweeps are the exceptions: `PruneStorage` is age-only, and the native image-data prune reclaims whatever no sandbox or
-snapshot holds. `pruning.buildPruneState` builds every input once: it classifies project VMs into `ToPrune` (stopped and
-older than the age; their keys are retired in this pass, `PruneState.retires`), `ToKeep` (every other project VM) and
-neither (no VM), and records the current invocation's keys as `RetainKeys`. Each artifact kind applies the principle as
-follows:
+sweeps are the exceptions: `PruneStorage` is age-only, and the native image-data prune reclaims cached image data no
+sandbox or snapshot holds. `pruning.buildPruneState` builds every input once: it classifies project VMs into `ToPrune`
+(stopped and older than the age; their keys are retired in this pass, `PruneState.retires`), `ToKeep` (every other
+project VM) and neither (no VM), and records the current invocation's keys as `RetainKeys`. Each artifact kind applies
+the principle as follows:
 
 | Artifact     | Reclaimed when                                                                                       | Retained by                                                                     |
 |--------------|-------------------------------------------------------------------------------------------------------|----------------------------------------------------------------------------------|
-| Runner image | not retained, and its key is in `ToPrune`, it parses no agent, or it was last used beyond the age (`keepImage`) | a kept VM's config holds it, or its key's kept VM exposes no reference; its key is in `RetainKeys`; used within the age, unless its key is in `ToPrune` — the launcher's own removals, since the native sweep below is per-manifest and age-blind |
+| Runner image | not retained, and its key is in `ToPrune`, it parses no agent, or it was last used beyond the age (`keepImage`) | a kept VM's config holds it, or its key's kept VM exposes no reference; its key is in `RetainKeys`; used within the age, unless its key is in `ToPrune` — the launcher's removal set only, since the native sweep below is per-manifest, age-blind and key-blind |
 | Home volume  | its key is not kept (`keepsVolume`), it is older than the age, and neither a `HomeState` references it nor an adoption claim names it — in `volume prune` only (`PruneVolumes`); the purge removes a planned volume by name (`RemoveVolume`), never the `prune` stage | a kept key (`keepsVolume`: a kept VM's key or one in `RetainKeys`) regardless of age; a referencing `HomeState`; an adoption claim naming it |
 | Project VM   | stopped and older than the age — including the current invocation's own VM                             | running, or stopped within the age                                              |
 | Runtime memory backings | older than the age (`PruneStorage`, the runtime's own age-based sweep) | newer than the age; not key-aware |
@@ -261,8 +261,8 @@ be ruled out as the VM's own; the native sweep below is a separate limit. Used w
 a zero age disables recency retention, and an unknown timestamp counts as not within the age.
 
 Retirement is a property of a pass that removes VMs. A pass that removes none retires no key: `image prune` runs the
-image phase on `PruneState.WithoutVMRetirement`, which counts every listed project VM as kept, so the image a stale VM
-itself references survives until a `prune` reclaims that VM. That equivalence is scoped to the VM's own ref: batch
+image phase on `PruneState.WithoutVMRetirement`, which counts every listed project VM as kept, so the launcher leaves
+the stale VM's own ref alone until a `prune` reclaims that VM. That equivalence is scoped to the VM's own ref: batch
 `prune` fills `RetainKeys` with each stale VM it cannot remove (`PruneState.keeping`, fed by `PruneSandboxes`'
 left-in-place set), and `keepImage` keeps every ref of a retained key, while `WithoutVMRetirement` leaves `RetainKeys`
 untouched by design, and it is empty for `image prune` because `InvokePruneFunc` passes no keys of its own — so another,
@@ -271,15 +271,17 @@ adds to `RetainKeys` are only snapshot-stale (`ToPrune`) keys, never `ToKeep` on
 including a post-lock re-check that finds the VM running — leaves a stale key in that set. Only `RetainKeys` defers the
 native image-data prune, so that one still runs.
 
-The native msb image-data prune (`Image.Prune`) runs with no age and no keep set: it reclaims every reference no sandbox
-or snapshot holds, then deletes the manifests and layers that become unreachable. Retention there is per manifest — a
-sandbox's rootfs source or an indexed snapshot — so every reference resolving to a held manifest survives and no other
-does, whatever its age: an alias ref to the manifest a VM boots from survives with it, and a key whose kept VM exposes
-no reference keeps only what that VM boots from. Outside `--dry-run` it runs only when `RetainKeys` is empty: an
-explicit `prune` that left nothing in place, an `image prune` (it retires no key and passes none of its own), or a `run`
-whose identity `currentRunImageKeys` could not resolve (that run fails later with the real error). A `run` with retained
-keys defers it. A batch `prune` defers it the same way only when it leaves a stale VM in place — the only left-in-place
-outcome `keeping` adds; a kept VM the pass never targeted writes no `RetainKeys` entry, so the sweep still runs there.
+The native msb image-data prune (`Image.Prune`) runs with no age and no keep set: it reclaims cached image data no
+sandbox or snapshot holds, then deletes the manifests and layers that become unreachable. Retention there is per
+manifest — a sandbox's rootfs source or an indexed snapshot — so no ref is judged by its own name or age: an alias ref
+shares the fate of the manifest it points at, including the manifest a kept VM with an unreadable reference boots from.
+It also skips an entry it cannot claim, so a concurrent pull, import, or export leaves the pass partial:
+`ImagePruneReport.SkippedInUse` counts those busy entries, not data retained for a sandbox or snapshot. Outside
+`--dry-run` it runs only when `RetainKeys` is empty: an explicit `prune` that left nothing in place, an `image prune`
+(it retires no key and passes none of its own), or a `run` whose identity `currentRunImageKeys` could not resolve (that
+run fails later with the real error). A `run` with retained keys defers it. A batch `prune` defers it the same way only
+when it leaves a stale VM in place — the only left-in-place outcome `keeping` adds; a kept VM the pass never targeted
+writes no `RetainKeys` entry, so the sweep still runs there.
 
 Docker images are reclaimed one by one: each enumerated dangling candidate is re-inspected, kept when it vanished or gained a tag since the list, and otherwise removed by its image id. The launcher never calls a daemon-wide image prune. That prune deletes the containerd leases that protect another process's in-flight image export, so a concurrent `run` fails with `cannot export Docker image: … lease "…": not found` (moby/moby#53321). A failed removal is warned and skipped; the report names only the images actually removed.
 
