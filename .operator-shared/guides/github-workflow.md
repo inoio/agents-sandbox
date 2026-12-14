@@ -50,6 +50,8 @@ The `maintain` skill's state machine maps onto these actual repo labels:
   port carries `upstream` and `needs-backport`).
 - **Priority** (orthogonal, not part of the state machine): `priority:critical`, `priority:high`,
   `priority:medium`, `priority:low` (rubric in `.agents/skills/maintain/PRIORITIES.md`).
+- **Size** (orthogonal, at most one): `size-xs`, `size-s`, `size-m`, `size-l`, `size-xl` — an effort
+  estimate for the work, not an urgency (rubric in `.agents/skills/maintain/SIZES.md`).
 - **Maintainer-only**: `security`.
 
 The marker labels are repo-level and created once by a maintainer:
