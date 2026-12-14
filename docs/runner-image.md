@@ -152,12 +152,14 @@ reclaims the rest — aged-out variants, pre-redesign digest refs no sandbox use
 `prune` also reclaims a pruned key's refs; `image prune` retires no key because it removes no VM, so the ref a stale VM
 holds survives for the `prune` that reclaims that VM, while its unreferenced, aged-out variants stay subject to the age
 rule and are reclaimed in the same pass. The exception is a kept VM whose image reference cannot be read: nothing then
-rules an image out as the one it boots from, so every image of that project-and-agent key is kept. It also runs
+rules an image out as the one it boots from, so the launcher removes none of that key's images. It also runs
 microsandbox's native image-data prune so manifests and layers orphaned by a runner-image refresh are reclaimed after no
 VM references them; because that native prune reclaims any image no sandbox references and cannot honor retained keys,
 it runs only when the invocation retains no key — an explicit `prune` or `image prune` that leaves nothing in place, or
 a `run` whose identity did not resolve — while a `run`/`shell`'s startup auto-prune passes its own key and defers it,
-keeping the image it is about to load. See [Commands]({% link commands.md %}) for details on the prune command.
+keeping the image it is about to load. Where that sweep runs it spares only the image a sandbox holds, so of a key whose
+VM exposes no reference it keeps just the image the VM boots from; a batch `prune` that leaves that VM in place retains
+its key and defers the sweep. See [Commands]({% link commands.md %}) for details on the prune command.
 
 agents-sandbox also auto-prunes, behind `run` and `shell` and reporting after the session closes, the resources that
 are ephemeral, unused or
