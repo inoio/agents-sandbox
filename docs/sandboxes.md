@@ -118,9 +118,9 @@ Pruning removes:
 Age is applied when deciding which sandboxes are stale, and that decision governs the runner images of a retired key: a
 project whose sandbox has activity in the age threshold is left alone. Home volumes are never reclaimed by `prune`; a
 project's volume is deleted only by its targeted `prune --purge`, and an orphaned volume (one no state or adoption
-claim points at) only by `volume prune`. A sandbox-less project's runner images are left to any pass whose native sweep
-runs, whatever their age — they can always be rebuilt, and the next `run` reuses a recent build because that run's
-startup auto-prune passes its own key and defers the sweep.
+claim points at) only by `volume prune`. A sandbox-less project's runner images lose the launcher's protection as their
+agent refs age out, and a pass whose native sweep runs reclaims them whatever their age — they can always be rebuilt,
+and the next `run` reuses a recent build because that run's startup auto-prune passes its own key and defers the sweep.
 
 ### Retiring a project
 
