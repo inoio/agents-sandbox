@@ -100,8 +100,10 @@ fi
 if [[ -n "$pending" ]]; then
   printf 'pr-review-record: PR #%s has a PENDING review by %s (id %s); submit it before posting a record:\n' \
     "$pr" "$login" "$pending" >&2
-  printf "  gh api graphql -f query='mutation(\$id:ID!){submitPullRequestReview(input:{pullRequestReviewId:\$id,event:COMMENT}){pullRequestReview{id state}}}' -F id=%s\n" \
-    "$pending" >&2
+  # The REST submit-review endpoint takes the numeric review id printed above;
+  # GraphQL's `pullRequestReviewId` would need the review's node id instead.
+  printf '  gh api --method POST repos/{owner}/{repo}/pulls/%s/reviews/%s/events -f event=COMMENT\n' \
+    "$pr" "$pending" >&2
   exit 1
 fi
 

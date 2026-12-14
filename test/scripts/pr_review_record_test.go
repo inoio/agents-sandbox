@@ -10,6 +10,10 @@ import (
 const (
 	prReviewRecordHead    = "0123456789abcdef0123456789abcdef01234567"
 	prReviewRecordNewHead = "89abcdef89abcdef89abcdef89abcdef89abcdef"
+	// prReviewRecordSubmitCommand is the recovery command the pending-review
+	// refusal prints: the REST submit-review call, which takes the numeric review
+	// id the diagnostic names (GraphQL's pullRequestReviewId needs the node id).
+	prReviewRecordSubmitCommand = "gh api --method POST repos/{owner}/{repo}/pulls/42/reviews/123/events -f event=COMMENT"
 )
 
 // TestPrReviewRecord drives scripts/pr-review-record.sh through a fake gh: the
@@ -95,6 +99,8 @@ func TestPrReviewRecord(t *testing.T) {
 		assertContains(t, "stderr", result.Stderr, "loop-bot")
 		assertContains(t, "stderr", result.Stderr, "123")
 		assertContains(t, "stderr", result.Stderr, "submit it before posting a record")
+		assertContains(t, "stderr", result.Stderr, prReviewRecordSubmitCommand)
+		assertNotContains(t, "stderr", result.Stderr, "pullRequestReviewId")
 		assertNotContains(t, "argv", h.argv(), "pr review 42")
 		if got := h.postedBody(); got != "" {
 			t.Errorf("posted body = %q, want no post", got)
