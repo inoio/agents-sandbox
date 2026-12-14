@@ -51,6 +51,12 @@
 # that account is the one running this gate, so its unmarked COMMENTED reviews
 # are neither records nor human reviews.
 #
+# A configured merge driver can turn a conflict into a clean merge that keeps one
+# side, which would make two different contents compare equal. The driver is the
+# checkout's configuration, not the pull request's, so the gate does not imitate
+# it: a changed path whose merge attribute names a configured driver refuses the
+# comparison.
+#
 # The verdict describes one revision: the head is read before the changed files
 # and re-read before a pass, so the files, reviews, and threads cannot be mixed
 # across two pushes. A changed-file list shorter than the pull request's own count
@@ -226,6 +232,27 @@ review_at_content() {
   return 1
 }
 
+# refuse_merge_drivers refuses the comparison when a changed path's merge
+# attribute names a configured driver. A driver runs instead of git's own
+# three-way merge and can report success while keeping one side, so the two
+# comparisons would agree on a tree neither revision contains.
+refuse_merge_drivers() {
+  local changed="$1" toplevel driver
+  if ! toplevel="$(git rev-parse --show-toplevel 2>/dev/null)"; then
+    return 0
+  fi
+  drivers="$(git -C "$toplevel" check-attr merge --stdin <"$changed" 2>/dev/null |
+    sed -n 's/^.*: merge: //p' | sort -u)" || return 0
+  while IFS= read -r driver; do
+    case "$driver" in
+      '' | unspecified | unset) continue ;;
+    esac
+    if git -C "$toplevel" config --get "merge.$driver.driver" >/dev/null 2>&1; then
+      fail review-read-failed "the checkout configures the merge driver '$driver', which a changed path uses; a driver can make two different contents merge alike, so the comparison cannot be trusted - unset merge.$driver.driver and re-run"
+    fi
+  done <<<"$drivers"
+}
+
 # requires_hosted_review reports whether any changed path is on the high-risk
 # list: the subset of .coderabbit.yaml's merge_risk_instructions that a path can
 # express. That file states the prose source and is broader - a RootState
@@ -301,6 +328,8 @@ case "$code" in
   true) ;;
   *) fail review-read-failed "ci/classify-changes.sh printed no code= line" ;;
 esac
+
+refuse_merge_drivers "$tmp/changed"
 
 # GitHub records every thread reply as a review by the account that posted it, so
 # the account running this gate has a review on almost any PR it has worked on.

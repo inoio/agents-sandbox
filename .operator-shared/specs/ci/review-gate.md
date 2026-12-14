@@ -136,11 +136,13 @@ Volume alone is not churn: a large PR whose findings spread over many files is c
 
 ### Detection
 
-One `gh` read per PR, no local state: group the PR's root inline review comments by `path` and count
-distinct `pull_request_review_id` values per path. Root comments only (`in_reply_to_id` null): a reply is
-written by the loop's own account and GitHub files it under a new review, so counting replies inflates a
-handful of rounds into dozens. The signal fires when the top path has at least six review rounds, or when a
-finding supersedes a fix already made for an earlier finding on the same path.
+Two `gh` reads per PR, no local state. Group the PR's root inline review comments by `path` and count
+distinct `pull_request_review_id` values per path: root comments only (`in_reply_to_id` null), because a
+reply is written by the loop's own account and GitHub files it under a new review, so counting replies
+inflates a handful of rounds into dozens. Add the delegated rounds whose body names the path, since a
+delegated record carries its findings in one aggregated body and leaves no inline comments for the first
+read to count. The signal fires when the top path has at least six review rounds, or when a finding
+supersedes a fix already made for an earlier finding on the same path.
 
 ### The check
 

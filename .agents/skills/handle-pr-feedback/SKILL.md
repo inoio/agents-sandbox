@@ -41,8 +41,8 @@ Churn is a review episode whose rounds keep producing one class of finding on on
 fixes keep adding cases. The loop's only move - address the finding - is additive by construction, so on
 a churning PR it manufactures a brittle, oversized solution that a human later replaces.
 
-**Detection.** Recompute this for every PR before dispatching a fix round; it is one API call and no
-local state:
+**Detection.** Recompute this for every PR before dispatching a fix round; two API reads and no local
+state:
 
 ```sh
 gh api "repos/{owner}/{repo}/pulls/<n>/comments" --paginate --slurp | jq '
@@ -51,13 +51,19 @@ gh api "repos/{owner}/{repo}/pulls/<n>/comments" --paginate --slurp | jq '
          rounds: ([.[].pull_request_review_id] | unique | length),
          threads: length})
   | sort_by(-.rounds) | .[:3]'
+gh api "repos/{owner}/{repo}/pulls/<n>/reviews" --paginate --slurp | jq --arg path "<path>" '
+  [.[][] | select((.body // "") | test("^\\s*<!--\\s*review-record\\s+source=delegated"))
+    | select((.body // "") | contains($path))] | length'
 ```
 
-`rounds` is how many review rounds commented on that path. Only root comments count: GitHub files each of
-the loop's thread replies under a new review by the loop's account, so counting replies turns a handful of
-rounds into dozens and parks a PR early. Run the churn check when the top path has `rounds >= 6`, or when a
-finding supersedes an earlier fix on the same path. Volume alone is not churn: a
-large PR whose findings spread over many files is converging, and the check must say so.
+The first read counts the review rounds that commented on each path; only root comments count, because
+GitHub files each of the loop's thread replies under a new review by the loop's account, so replies turn a
+handful of rounds into dozens and park a PR early. The second adds the delegated rounds, which carry their
+findings in one aggregated body and no inline comments, so the first read cannot see them; it is a
+substring match, so it counts a record that merely names the path. Add the two per path and run the churn
+check when the top path reaches six rounds, or when a finding supersedes an earlier fix on the same path.
+Volume alone is not churn: a large PR whose findings spread over many files is converging, and the check
+must say so.
 
 **The check.** One bounded deliberation per episode; dispatch it to `reviewer` with the PR number and the
 churn path, or run it yourself. Read the path's threads across all rounds and its commits

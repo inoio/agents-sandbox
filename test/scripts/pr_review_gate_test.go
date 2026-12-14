@@ -299,6 +299,30 @@ func TestReviewGate(t *testing.T) {
 		assertReviewGateFail(t, result, "review-not-at-head", "request a review of the current head")
 	})
 
+	t.Run("a configured merge driver refuses the comparison", func(t *testing.T) {
+		t.Parallel()
+		h := newReviewGateHarness(t)
+		h.writeView()
+		h.writeFiles("internal/thing.go")
+		h.writeReviews(delegatedReview(h.head.String()))
+		attributes := filepath.Join(h.repo.Dir(), ".git", "info", "attributes")
+		if err := os.MkdirAll(filepath.Dir(attributes), 0o750); err != nil {
+			t.Fatalf("create info dir: %v", err)
+		}
+		if err := os.WriteFile(attributes, []byte("internal/thing.go merge=keepours\n"), 0o600); err != nil {
+			t.Fatalf("write attributes: %v", err)
+		}
+		h.extraEnv = map[string]string{
+			"GIT_CONFIG_COUNT":   "1",
+			"GIT_CONFIG_KEY_0":   "merge.keepours.driver",
+			"GIT_CONFIG_VALUE_0": "true",
+		}
+
+		result := h.run("42")
+
+		assertReviewGateFail(t, result, "review-read-failed", "merge driver")
+	})
+
 	t.Run("a comparison the gate cannot run fails closed", func(t *testing.T) {
 		t.Parallel()
 		h := newReviewGateHarness(t)
@@ -989,6 +1013,7 @@ func (h *reviewGateHarness) runIn(dir string, args ...string) ScriptResult {
 		"PR_REVIEW_GATE_DIR":          h.dataDir,
 		"PR_REVIEW_GATE_FILES_FAIL":   "",
 		"PR_REVIEW_GATE_REVIEWS_FAIL": "",
+		"PR_REVIEW_GATE_VIEW_MOVES":   "",
 		"PR_REVIEW_STATE_FAKE_GH":     "1",
 		"PR_REVIEW_STATE_DIR":         h.dataDir,
 		"GH_ARGV":                     h.argvPath,
