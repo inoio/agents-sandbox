@@ -299,17 +299,74 @@ func TestReviewGate(t *testing.T) {
 		assertReviewGateFail(t, result, "review-not-at-head", "request a review of the current head")
 	})
 
-	t.Run("a configured merge driver refuses the comparison", func(t *testing.T) {
+	t.Run("a merge attribute that can name a driver refuses the comparison", func(t *testing.T) {
 		t.Parallel()
-		h := newReviewGateHarness(t)
-		h.writeView()
-		h.writeFiles("internal/thing.go")
-		h.writeReviews(delegatedReview(h.base.String()))
-		h.configureMergeDriver("internal/thing.go")
+		cases := []struct {
+			name      string
+			attribute string
+			env       map[string]string
+			want      string
+		}{
+			{
+				name:      "the built-in union driver, which needs no configuration",
+				attribute: "internal/thing.go merge=union\n",
+				want:      "merge: union",
+			},
+			{
+				name:      "a configured driver",
+				attribute: "internal/thing.go merge=keepours\n",
+				env:       driverEnvironment("keepours"),
+				want:      "merge: keepours",
+			},
+			{
+				name:      "a disabled attribute",
+				attribute: "internal/thing.go -merge\n",
+				want:      "merge: unset",
+			},
+			{
+				name:      "a driver named unset",
+				attribute: "internal/thing.go merge=unset\n",
+				env:       driverEnvironment("unset"),
+				want:      "merge: unset",
+			},
+			{
+				name:      "an explicit request for the default merge",
+				attribute: "internal/thing.go merge=text\n",
+				want:      "merge: text",
+			},
+			{
+				name: "merge.default naming a configured driver",
+				env:  defaultDriverEnvironment(),
+				want: "merge.default=keepours",
+			},
+			{
+				name: "merge.default naming the built-in union driver",
+				env:  configEnvironment("merge.default", "union"),
+				want: "merge.default=union",
+			},
+			{
+				name: "a driver named unspecified",
+				env:  configEnvironment("merge.unspecified.driver", "true"),
+				want: "merge.unspecified.driver",
+			},
+		}
+		for _, testCase := range cases {
+			t.Run(testCase.name, func(t *testing.T) {
+				t.Parallel()
+				h := newReviewGateHarness(t)
+				h.writeView()
+				h.writeFiles("internal/thing.go")
+				h.writeReviews(delegatedReview(h.base.String()))
+				if testCase.attribute != "" {
+					h.writeInfoAttributes(testCase.attribute)
+				}
+				h.extraEnv = testCase.env
 
-		result := h.run("42")
+				result := h.run("42")
 
-		assertReviewGateFail(t, result, "review-read-failed", "merge driver")
+				assertReviewGateFail(t, result, "review-read-failed", testCase.want)
+			})
+		}
 	})
 
 	t.Run("a relative diff cannot hide a merge driver", func(t *testing.T) {
@@ -330,34 +387,7 @@ func TestReviewGate(t *testing.T) {
 
 		result := h.runIn(filepath.Join(h.repo.Dir(), "internal"), "42")
 
-		assertReviewGateFail(t, result, "review-read-failed", "merge driver")
-	})
-
-	t.Run("merge.default supplies the driver when a path names none", func(t *testing.T) {
-		t.Parallel()
-		h := newReviewGateHarness(t)
-		h.writeView()
-		h.writeFiles("internal/thing.go")
-		h.writeReviews(delegatedReview(h.base.String()))
-		h.extraEnv = defaultDriverEnvironment()
-
-		result := h.run("42")
-
-		assertReviewGateFail(t, result, "review-read-failed", "merge driver")
-	})
-
-	t.Run("an unset merge attribute does not fall back to merge.default", func(t *testing.T) {
-		t.Parallel()
-		h := newReviewGateHarness(t)
-		h.writeView()
-		h.writeFiles("internal/thing.go")
-		h.writeReviews(delegatedReview(h.base.String()))
-		h.writeInfoAttributes("internal/thing.go -merge\n")
-		h.extraEnv = defaultDriverEnvironment()
-
-		result := h.run("42")
-
-		assertReviewGateFail(t, result, "review-not-at-head", "request a review")
+		assertReviewGateFail(t, result, "review-read-failed", "merge: keepours")
 	})
 
 	t.Run("a configured merge driver does not block a review at the head", func(t *testing.T) {
@@ -374,16 +404,16 @@ func TestReviewGate(t *testing.T) {
 		assertReviewGatePass(t, result, "review at head from coderabbit")
 	})
 
-	t.Run("a merge driver on a path the head reverted refuses the comparison", func(t *testing.T) {
+	t.Run("a merge driver on a path the head removed refuses the comparison", func(t *testing.T) {
 		t.Parallel()
 		h := newReviewGateHarness(t)
 		reviewed := h.head
-		// The head restores the file the review changed, so the pull request's
-		// file list no longer names it while both merges still read it.
+		// The head removes the file the review added, so the pull request's file
+		// list no longer names it while both merges still read it.
 		h.repo.Checkout("work")
-		h.repo.Write("internal/thing.go", "package thing\n")
+		h.repo.Remove("internal/thing.go")
 		h.repo.Write("internal/repeated.go", repeatedBlocks("OTHER", "TARGET"))
-		h.head = h.repo.Commit("head reverts the thing change")
+		h.head = h.repo.Commit("head removes the thing change")
 		h.writeView()
 		h.writeFiles("internal/repeated.go")
 		h.writeReviews(delegatedReview(reviewed.String()))
@@ -391,7 +421,7 @@ func TestReviewGate(t *testing.T) {
 
 		result := h.run("42")
 
-		assertReviewGateFail(t, result, "review-read-failed", "merge driver")
+		assertReviewGateFail(t, result, "review-read-failed", "merge: keepours")
 	})
 
 	t.Run("unreadable merge attributes fail closed", func(t *testing.T) {
@@ -1161,10 +1191,20 @@ func (h *reviewGateHarness) writeFiles(paths ...string) {
 func (h *reviewGateHarness) configureMergeDriver(path string) {
 	h.t.Helper()
 	h.writeInfoAttributes(path + " merge=keepours\n")
-	h.extraEnv = map[string]string{
+	h.extraEnv = driverEnvironment("keepours")
+}
+
+// driverEnvironment configures the merge driver named name with a command.
+func driverEnvironment(name string) map[string]string {
+	return configEnvironment("merge."+name+".driver", "true")
+}
+
+// configEnvironment sets one git configuration key for the child process.
+func configEnvironment(key, value string) map[string]string {
+	return map[string]string{
 		"GIT_CONFIG_COUNT":   "1",
-		"GIT_CONFIG_KEY_0":   "merge.keepours.driver",
-		"GIT_CONFIG_VALUE_0": "true",
+		"GIT_CONFIG_KEY_0":   key,
+		"GIT_CONFIG_VALUE_0": value,
 	}
 }
 

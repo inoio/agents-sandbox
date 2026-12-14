@@ -95,17 +95,23 @@ configuration - an external diff, a textconv driver, a whitespace mode, a `diff.
 directory the gate runs in - each of which can hide or rewrite the change. `merge-tree` reads none of it.
 A conflict on either side is a content change, so a branch that no longer merges cleanly needs a new
 review; that is the fail-closed direction. `merge-tree --write-tree` needs git 2.38 or newer.
-A configured merge driver is the input that remains, because `merge-tree` honours it: the driver replaces
-git's own three-way merge and can report success while keeping one side, so two different contents produce
-the same tree. The driver belongs to the checkout, not to the pull request, so the gate does not imitate it
-- a comparison whose paths resolve to a configured driver is refused, with the driver, how it was named,
-and the setting to unset. Resolution follows git: an explicit attribute names the driver, an unspecified
-one falls back to `merge.default`, and `-merge` turns it off. The paths are the files that differ from the
-base in the reviewed commit or in the head, not the pull request's changed files: a path changed in the
-reviewed commit and reverted at the head still reaches the merge while the file list omits it. They are
-read from the checkout root with relative output off, so a `diff.relative` setting or the directory the
-gate runs in cannot hide one. An attribute or driver configuration the gate cannot read refuses the
-comparison too. The exact-head fast path compares nothing, so a driver never blocks it.
+A merge driver is the input that remains, because `merge-tree` honours it: a driver replaces git's own
+three-way merge, and one that keeps a side or unions both makes two different contents produce the same
+tree. The driver belongs to the checkout, not to the pull request, and git ships drivers (`union`,
+`binary`) that need no configuration, so the gate does not model which driver a path can reach - it
+accepts only the default. A comparison is refused when any path it reads sets the `merge` attribute, when
+`merge.default` is set, or when a driver named `unspecified` is configured. Attribute states and driver
+names share their spelling (`-merge` and `merge=unset` both read `unset`; an absent attribute and
+`merge=unspecified` both read `unspecified`), which is why the gate refuses the spellings rather than
+resolving them. The refusal names the setting and offers the exact-head review as the way through, which
+needs no comparison.
+
+The paths are the files that differ from the base in the reviewed commit or in the head, not the pull
+request's changed files: a path changed in the reviewed commit and reverted at the head still reaches the
+merge while the file list omits it. They are read from the checkout root with relative output off, so a
+`diff.relative` setting or the directory the gate runs in cannot hide one. An attribute or configuration
+the gate cannot read refuses the comparison too. The exact-head fast path compares nothing, so a driver
+never blocks it.
 
 The base is the commit `baseRefOid` names - the base branch's tip as GitHub has it, which is what the
 merge queue merges against - resolved once and used for both merges. A local branch or a remote-tracking

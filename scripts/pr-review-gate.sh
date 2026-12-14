@@ -51,14 +51,17 @@
 # that account is the one running this gate, so its unmarked COMMENTED reviews
 # are neither records nor human reviews.
 #
-# A configured merge driver can turn a conflict into a clean merge that keeps one
-# side, which would make two different contents compare equal. The driver is the
-# checkout's configuration, not the pull request's, so the gate does not imitate
-# it: a path either merge reads whose merge attribute names a configured driver
-# refuses the comparison. The paths come from the two merges, not from the pull
-# request's changed files, because a path changed in the reviewed commit and
-# reverted at the head still reaches the merge while the file list omits it. The
-# exact-head fast path compares nothing, so a driver never blocks it.
+# A merge driver can turn a conflict into a clean merge that keeps one side, or
+# that unions both, which would make two different contents compare equal. The
+# driver belongs to the checkout, not to the pull request, and git ships some
+# (union, binary) that need no configuration, so the gate does not model which
+# driver a path can reach: it accepts only the default. A path either merge reads
+# whose merge attribute is set, a merge.default, or a configured driver named
+# "unspecified" refuses the comparison. The paths come from the two merges, not
+# from the pull request's changed files, because a path changed in the reviewed
+# commit and reverted at the head still reaches the merge while the file list
+# omits it. The exact-head fast path compares nothing, so a driver never blocks
+# it.
 #
 # The verdict describes one revision: the head is read before the changed files
 # and re-read before a pass, so the files, reviews, and threads cannot be mixed
@@ -271,56 +274,45 @@ write_comparison_paths() {
 # three-way merge and can report success while keeping one side, so the two
 # merges would agree on a tree neither revision contains. 3 means the attributes
 # or the configuration could not be read, which refuses the comparison too.
-# refuse_merge_drivers refuses a comparison when a path the comparison reads
-# resolves to a configured merge driver. Resolution follows git: an explicit
-# attribute names the driver, and an unspecified one falls back to merge.default,
-# while -merge turns the driver off instead. 3 means the attributes or the
-# configuration could not be read, which refuses the comparison too.
+# refuse_merge_drivers refuses the comparison when the checkout lets git run a
+# merge driver on a path it reads. The merge queue uses git's plain three-way
+# merge, so any other driver can make two different contents comparable. Rather
+# than model which drivers git can reach, the gate accepts only the default: no
+# merge attribute, and no merge.default. A driver named "unspecified" is refused
+# through its configuration, because check-attr spells the attribute state the
+# same way. 3 means the attributes or the configuration could not be read, which
+# refuses the comparison too.
 refuse_merge_drivers() {
-  local drivers driver via status=0
-  if ! drivers="$(git -C "$comparison_root" check-attr merge --stdin <"$tmp/paths" \
-    2>"$tmp/attributes.err" | sed -n 's/^.*: merge: //p' | sort -u)"; then
+  local attributes offenders setting value status
+  if ! attributes="$(git -C "$comparison_root" check-attr merge --stdin <"$tmp/paths" \
+    2>"$tmp/attributes.err")"; then
     printf 'could not read the merge attributes of the compared paths: %s\n' \
       "$(first_line "$tmp/attributes.err")" >"$tmp/compare.err"
     return 3
   fi
-  while IFS= read -r driver; do
-    via='the merge attribute'
-    case "$driver" in
-      unspecified)
-        driver="$(git -C "$comparison_root" config --get merge.default 2>"$tmp/driver.err")"
-        status=$?
-        case "$status" in
-          0) ;;
-          1) continue ;;
-          *)
-            printf 'could not read merge.default: %s\n' "$(first_line "$tmp/driver.err")" >"$tmp/compare.err"
-            return 3
-            ;;
-        esac
-        if [[ -z "$driver" ]]; then
-          continue
-        fi
-        via='merge.default'
-        ;;
-      '' | unset) continue ;;
-    esac
-    git -C "$comparison_root" config --get "merge.$driver.driver" >/dev/null 2>"$tmp/driver.err"
+  offenders="$(grep -m 1 -v ': merge: unspecified$' <<<"$attributes")" || true
+  if [[ -n "$offenders" ]]; then
+    printf '%s; the merge queue applies no merge driver, so a driver can make two different contents comparable - clear the attribute, or review the exact head and re-run\n' \
+      "$offenders" >"$tmp/compare.err"
+    return 3
+  fi
+  for setting in merge.default merge.unspecified.driver; do
+    value="$(git -C "$comparison_root" config --get "$setting" 2>"$tmp/driver.err")"
     status=$?
     case "$status" in
-      0)
-        printf "the checkout configures the merge driver '%s', which a path in the comparison uses via %s; a driver can make two different contents merge alike, so the comparison cannot be trusted - unset merge.%s.driver and re-run\n" \
-          "$driver" "$via" "$driver" >"$tmp/compare.err"
-        return 3
-        ;;
-      1) ;;
+      0) ;;
+      1) continue ;;
       *)
-        printf 'could not read the configuration of merge driver %s: %s\n' \
-          "$driver" "$(first_line "$tmp/driver.err")" >"$tmp/compare.err"
+        printf 'could not read %s: %s\n' "$setting" "$(first_line "$tmp/driver.err")" >"$tmp/compare.err"
         return 3
         ;;
     esac
-  done <<<"$drivers"
+    if [[ -n "$value" ]]; then
+      printf 'the checkout sets %s=%s, which supplies a merge driver to paths in the comparison - unset it, or review the exact head and re-run\n' \
+        "$setting" "$value" >"$tmp/compare.err"
+      return 3
+    fi
+  done
 }
 
 # requires_hosted_review reports whether any changed path is on the high-risk

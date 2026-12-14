@@ -102,14 +102,15 @@ textconv driver, a whitespace mode, a `diff.noprefix` setting, and the directory
 out of the picture. A branch that no longer merges cleanly with the base reads as a content change and
 needs a new review. `merge-tree --write-tree` needs git 2.38 or newer.
 
-A configured merge driver still reaches the comparison, because `merge-tree` honours it and the driver can
-report success while keeping one side. It is the checkout's setting, not the PR's, so the gate refuses a
-comparison whose paths resolve to one, listing the files that differ from the base in either version rather
-than the PR's changed files - a path changed in the reviewed commit and reverted at the head reaches the
-merge but is absent from the PR's file list. Resolution follows git: an explicit attribute names the
-driver, an unspecified one falls back to `merge.default`, and `-merge` turns it off; the paths are read
-from the checkout root, so `diff.relative` cannot hide one. A review at the exact head needs no comparison,
-so a driver does not block it.
+A merge driver still reaches the comparison, because `merge-tree` honours it and a driver can keep one side
+or union both. It is the checkout's setting, not the PR's, and git ships drivers (`union`, `binary`) that
+need no configuration, so the gate does not model which driver a path can reach: a comparison is refused
+when any path it reads sets the `merge` attribute, when `merge.default` is set, or when a driver named
+`unspecified` is configured - attribute states and driver names share their spelling. The refusal names the
+setting; the way through is a review at the exact head, which needs no comparison. The paths are the files
+that differ from the base in either version rather than the PR's changed files - a path changed in the
+reviewed commit and reverted at the head reaches the merge but is absent from the PR's file list - and they
+are read from the checkout root, so `diff.relative` cannot hide one.
 
 The reviewed commit must be in the local object database; the gate fetches it by SHA when missing, and
 does the same once for the head. Each review is compared in turn, so an older review this checkout cannot

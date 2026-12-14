@@ -17,7 +17,7 @@ Wait for the checks to settle with `gh pr checks <PR> --watch` (it blocks until 
 
 Before briefing a fix for a red check, confirm the failure is not already fixed on the base or the PR head. Compare the failing file or path with `origin/main` and the PR head (`git log -S '<symbol>' origin/main -- <path>`, `git show origin/main:<path>`; fetch the PR head first, then `git show <pr-head-sha>:<path>`), and put the result in the subagent brief: either "the fix is absent" with the evidence, or "already fixed upstream, re-run/update the branch instead". For an upper member of a stack, read its own base with `gh pr view <n> --json baseRefName`, fetch that branch, and inspect its tip too: a fix that only the lower PR carries is in neither `origin/main` nor the upper PR's head. A red that reproduces only because the branch predates a merged fix otherwise invites a duplicate PR that has to be closed.
 
-Enumerate every unresolved review thread before dispatching: list every thread id from the snapshot's `unresolved_threads` in the subagent brief, require a disposition for each id (fixed with its commit/test, or an explicit reason to leave it), and after each push re-run the snapshot and confirm the unresolved count is zero before requesting re-review. The snapshot is not the whole finding set: resolving a thread hides the reviewer's later replies on it, because GitHub collapses resolved threads and a follow-up posted after the resolution never reopens them. Re-read `gh api "repos/{owner}/{repo}/pulls/<n>/comments" --paginate` and treat every reply newer than the loop's own last reply, on a resolved thread included, as an open finding.
+Enumerate every unresolved review thread before dispatching: list every thread id from the snapshot's `unresolved_threads` in the subagent brief, require a disposition for each id (fixed with its commit/test, or an explicit reason to leave it), and after each push re-run the snapshot and confirm the unresolved count is zero before requesting re-review. The snapshot is not the whole finding set: resolving a thread hides the reviewer's later replies on it, because GitHub collapses resolved threads and a follow-up posted after the resolution never reopens them. Re-read `gh api "repos/{owner}/{repo}/pulls/<n>/comments" --paginate` and compare within each thread: a reply is open when it is newer than the loop's own last reply in that thread, and a thread the loop never answered is unhandled. Comparing against the loop's latest reply anywhere would miss a reply on thread A that predates the loop's answer on thread B.
 
 Per PR, task a subagent with fixing these issues. Shape the task before dispatch: dispatch every per-PR fix and every review round to `implementer-senior`; its scope covers race or concurrency reasoning, a cross-file redesign, and "invent a deterministic test seam", where a small implementer stalls. If a subagent has no green commit after roughly 30 minutes, or its own reproducer still fails after two attempts, stop it and re-scope (narrow the task, split it, or dispatch the narrowed part again); do not let it keep spinning. If any decision is needed or appropriate, it shall raise that decision, which you then raise to the user for decision. Mutation runs are expensive, therefore mutations shall be handled by reports without running mutation tests. Kill validation is left to CI. Per PR/subagent, review-fix-loop until done (retasking implementer, fresh reviewer subagent every review round), then push — pushing the fixes is part of the requested work, landing is not.
 
@@ -45,10 +45,12 @@ a churning PR it manufactures a brittle, oversized solution that a human later r
 comments, reviews) and no local state:
 
 ```sh
-gh pr view <n> --json files -q '.files[].path' > /tmp/pr-paths
-gh api "repos/{owner}/{repo}/pulls/<n>/comments" --paginate --slurp > /tmp/pr-comments
-gh api "repos/{owner}/{repo}/pulls/<n>/reviews" --paginate --slurp > /tmp/pr-reviews
-jq -nr --rawfile paths /tmp/pr-paths --slurpfile c /tmp/pr-comments --slurpfile r /tmp/pr-reviews '
+work="$(mktemp -d)" || exit 1
+trap 'rm -rf "$work"' EXIT
+gh pr view <n> --json files -q '.files[].path' > "$work/paths" || exit 1
+gh api "repos/{owner}/{repo}/pulls/<n>/comments" --paginate --slurp > "$work/comments" || exit 1
+gh api "repos/{owner}/{repo}/pulls/<n>/reviews" --paginate --slurp > "$work/reviews" || exit 1
+jq -nr --rawfile paths "$work/paths" --slurpfile c "$work/comments" --slurpfile r "$work/reviews" '
   ($paths | split("\n") | map(select(length > 0))) as $changed
   | ($c[0] | [.[][] | select(.in_reply_to_id == null)]) as $comments
   | ($r[0] | [.[][] | select((.body // "") | test("^\\s*<!--\\s*review-record\\s+source=delegated"))]) as $delegated
@@ -62,7 +64,9 @@ jq -nr --rawfile paths /tmp/pr-paths --slurpfile c /tmp/pr-comments --slurpfile 
 
 The candidate set is the PR's changed files plus the paths its comments name, and both counts are summed
 before the top path is taken: a path can have delegated rounds alone, and a path with fewer inline comments
-can still be the one that churns. Only root comments count, because GitHub files each of the loop's thread
+can still be the one that churns. Each read is checked and the temp directory is per run: a failed `gh`
+call would otherwise leave an empty file that jq reads as "no churn", and fixed paths would let two
+concurrent checks read each other's data. Only root comments count, because GitHub files each of the loop's thread
 replies under a new review by the loop's account, so replies turn a handful of rounds into dozens and park
 a PR early. Delegated rounds carry their findings in one aggregated body and no inline comments, so their
 count is a substring match over the records; it counts a record that merely names the path. Run the churn
