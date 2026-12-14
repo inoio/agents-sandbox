@@ -180,6 +180,7 @@ func TestReviewGate(t *testing.T) {
 	t.Run("expected-head usage errors exit 2", func(t *testing.T) {
 		t.Parallel()
 		cases := map[string][]string{
+			"an empty head":    {"42", ""},
 			"a short head":     {"42", "abc123"},
 			"a third argument": {"42", strings.Repeat("1", 40), "extra"},
 			"not a number":     {"abc", strings.Repeat("1", 40)},

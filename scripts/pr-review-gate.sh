@@ -17,7 +17,8 @@
 # a pass then certifies that revision, and a head the gate reads that differs is
 # refused as a read failure (`review-read-failed`), so a caller that pairs its own
 # read with the verdict never describes one revision with another's. A caller
-# that only wants the current head, such as the enqueue preflight, omits it.
+# that only wants the current head, such as the enqueue preflight, omits it; an
+# empty or malformed second argument is a usage error rather than that form.
 #
 # It decides clauses 2-4 of the landing gate; clause 1, no standing
 # CHANGES_REQUESTED, is scripts/enqueue-pr.sh's own check.
@@ -353,7 +354,9 @@ if [[ $# -lt 1 || $# -gt 2 || ! "$1" =~ ^[1-9][0-9]*$ ]]; then
 fi
 pr="$1"
 expected_head="${2:-}"
-if [[ -n "$expected_head" && ! "$expected_head" =~ ^[0-9a-f]{40}$ ]]; then
+# An explicitly empty second argument is a usage error, not the one-argument
+# form: it would otherwise certify whatever head the gate reads.
+if [[ $# -eq 2 && ! "$expected_head" =~ ^[0-9a-f]{40}$ ]]; then
   usage >&2
   exit 2
 fi

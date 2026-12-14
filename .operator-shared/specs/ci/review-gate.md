@@ -139,7 +139,8 @@ refuses the PR rather than assuming equality.
 `scripts/pr-review-gate.sh <n> [<sha>]` decides clauses 2-4, prints `pass` or the failing clause with its
 next action, and exits 0 or 1 (2 on usage). The optional `<sha>` names the revision the caller read: with
 it, a head the gate reads that differs refuses as `review-read-failed` (exit 1), so a pass certifies that
-exact revision rather than whatever the head is when the gate starts. `scripts/enqueue-pr.sh` calls the
+exact revision rather than whatever the head is when the gate starts. An explicitly empty or malformed
+second argument is a usage error, never the one-argument form. `scripts/enqueue-pr.sh` calls the
 one-argument form after the review-decision preflight and again after its check watch, for a single PR and
 for every member of a native stack, and refuses on a non-zero exit with the gate's lines.
 
@@ -148,25 +149,31 @@ verdict cannot come from a head the waiter never read: 0 as soon as the gate pas
 the head moved (the waiting review is void), 4 when CodeRabbit has posted a rate-limit notice for this
 round, 5 when waiting cannot fix the gate (it exited 2, or reported `review-read-failed` on three
 consecutive polls), 1 on timeout, 2 on usage. A notice counts from the later of the head commit's time and
-the newest comment asking for a round (`@coderabbitai review` or `@coderabbitai full review`), compared
-against the comment's latest update (`updated_at`, which equals `created_at` before an edit) so a summary
-edited in place to carry the notice is seen while a stale notice from an earlier round is not; it must
-carry the notice's own marker or heading, so a summary that quotes the wording is not one. The head's
-commit time is retried when its read fails, because a label-requested round has no request comment to
-supply the anchor. The head is read before the gate and again, with retries, before a pass is reported: a
+the newest event that asked for a round - a comment (`@coderabbitai review` or `@coderabbitai full
+review`) or an addition of the `review-ready` label - compared against the comment's latest update
+(`updated_at`, which equals `created_at` before an edit) so a summary edited in place to carry the notice
+is seen while a notice from an earlier round on the same head is not; it must carry the notice's own
+marker or heading, so a summary that quotes the wording is not one. The head's commit time is retried when
+its read fails. The head is read before the gate and again, with retries, before a pass is reported: a
 pass whose head cannot be re-read is not reported, and a push during a wait ends the wait instead of
 returning a verdict for a head the caller did not ask about. The timeout is one deadline, set before the
-first read: every read, the gate, and the poll sleep are bounded by the time left, and a child that
-outlasts it is ended and reported as the timeout, so a blocked operation cannot hold the wait past
-`TIMEOUT_SECONDS`. The three-poll read-failure count is consecutive: a poll whose gate passes resets it,
-even when that pass could not be confirmed.
+first read: every read, the gate, and the poll sleep are bounded by the time left. A child that outlasts
+it is ended with its whole process group - the gate's `gh`, `git`, and state-script children included -
+and its output is captured to a file, so no descendant can hold the wait; the timeout is then reported
+and the wait exits 1. A child that starts with nothing left gets one second, the deadline's granularity,
+so the wait can end up to about a second per child of the last poll past `TIMEOUT_SECONDS`, plus a second
+of kill grace. The three-poll read-failure count is consecutive: a poll whose gate passes resets it, even
+when that pass could not be confirmed.
 
 `scripts/pr-review-state.sh` reports the gate beside GitHub's own decision, and the two columns are not
 interchangeable: `DECISION` is `reviewDecision`, which stays `NONE` on this repository because CodeRabbit is
 advisory and no approval rule applies, while `GATE` is this gate's verdict. The gate is read for the PRs the
 user names and not for a discovery query, which would cost a run per PR, and it is asked about the head the
-row's metadata reports; a gate that refuses that head re-reads the whole row (three attempts) so the printed
-head and verdict name one revision. The gate itself reads the snapshot for the unresolved-thread count: it
+row's metadata reports; when the gate refuses that head as a read failure, the row is re-read only if a
+cheap head read shows the head has moved since, so a refusal with another cause (no checkout, a merge
+driver, an unreadable permission) keeps its first verdict. The re-reads are bounded at three, so the
+printed head and verdict name one revision. A row whose metadata reports no head is not sent to the gate;
+its cell is `error`. The gate itself reads the snapshot for the unresolved-thread count: it
 therefore calls the state script with `--no-gate`, because without the flag the two scripts invoke each
 other without bound. The state script's `--attention` filter treats `NONE` as no signal - it flags a
 decision that is neither `APPROVED` nor `NONE`, a check that is not pass or skipping, a

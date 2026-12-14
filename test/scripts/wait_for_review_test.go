@@ -173,18 +173,49 @@ func TestWaitForReview(t *testing.T) {
 		assertStatus(t, result, 0)
 	})
 
-	t.Run("with a label request, a notice after the head ends the wait", func(t *testing.T) {
+	t.Run("with a label request, a notice after the label ends the wait", func(t *testing.T) {
 		t.Parallel()
 		h := newWaitForReviewHarness(t)
 		h.writeHead(head)
-		// No request comment: the round was asked for with the review-ready
-		// label, so the head's own time is the anchor.
+		// No request comment: the round was asked for by adding the review-ready
+		// label, so the label add is the anchor a notice has to follow.
 		h.writeComments(codeRabbitComment(noticedAfterHead, rateLimitNotice))
+		h.writeLabeledReviewReady(labeledBeforeNotice)
 		h.writeGate(99, "")
 
 		result := h.run("42", head, "60")
 
 		assertStatus(t, result, 4)
+	})
+
+	t.Run("a stale notice is ignored after a fresh label add", func(t *testing.T) {
+		t.Parallel()
+		h := newWaitForReviewHarness(t)
+		h.writeHead(head)
+		// The notice answered an earlier round on this head; the label was added
+		// again for this one, and no comment says so.
+		h.writeComments(codeRabbitComment(noticedAfterHead, rateLimitNotice))
+		h.writeLabeledReviewReady(requestedAt)
+		h.writeGateScript("printf 'review-gate: PR #%s: fail (no-review)\\n' \"$1\"\nexit 1\n")
+
+		result := h.run("42", head, "1")
+
+		assertStatus(t, result, 1)
+		assertNotContains(t, "stdout", result.Stdout, "Review limit reached")
+	})
+
+	t.Run("a notice updated after a label re-add ends the wait", func(t *testing.T) {
+		t.Parallel()
+		h := newWaitForReviewHarness(t)
+		h.writeHead(head)
+		h.writeComments(editedRateLimitNotice(noticedAfterRequest))
+		h.writeLabeledReviewReady(requestedAt)
+		h.writeGateScript("printf 'review-gate: PR #%s: fail (no-review)\\n' \"$1\"\nexit 1\n")
+
+		result := h.run("42", head, "1")
+
+		assertStatus(t, result, 4)
+		assertContains(t, "stdout", result.Stdout, "Review limit reached")
 	})
 
 	t.Run("a summary that quotes the notice wording does not end the wait", func(t *testing.T) {
@@ -323,9 +354,9 @@ func TestWaitForReview(t *testing.T) {
 		t.Parallel()
 		h := newWaitForReviewHarness(t)
 		h.writeHead(head)
-		// The round was requested with the review-ready label, so the head's own
-		// time is the only anchor a notice can follow. One failed read of it
-		// must not turn the notice into a timeout.
+		// No request comment and no label event: the head's own time is the only
+		// anchor a notice can follow. One failed read of it must not turn the
+		// notice into a timeout.
 		h.writeComments(codeRabbitComment(noticedAfterHead, rateLimitNotice))
 		h.writeGateScript("printf 'review-gate: PR #%s: fail (no-review)\\n' \"$1\"\nexit 1\n")
 		h.extraEnv = map[string]string{"WAIT_FOR_REVIEW_COMMIT_FAIL_READS": "1"}
@@ -381,7 +412,7 @@ func TestWaitForReview(t *testing.T) {
 		// CodeRabbit answers a round by editing its summary in place, so the
 		// notice keeps the summary's creation time, which predates the request.
 		h.writeComments(
-			editedCodeRabbitComment(beforeHead, noticedAfterRequest, rateLimitNotice),
+			editedRateLimitNotice(noticedAfterRequest),
 			reviewRequest(),
 		)
 		h.writeGateScript("printf 'review-gate: PR #%s: fail (no-review)\\n' \"$1\"\nexit 1\n")
@@ -416,7 +447,7 @@ func TestWaitForReview(t *testing.T) {
 		h := newWaitForReviewHarness(t)
 		h.writeHead(head)
 		h.writeComments(
-			editedCodeRabbitComment(beforeHead, noticedAfterRequest, rateLimitNotice),
+			editedRateLimitNotice(noticedAfterRequest),
 			fullReviewRequest(),
 		)
 		h.writeGateScript("printf 'review-gate: PR #%s: fail (no-review)\\n' \"$1\"\nexit 1\n")
@@ -432,9 +463,10 @@ func TestWaitForReview(t *testing.T) {
 		h := newWaitForReviewHarness(t)
 		h.writeHead(head)
 		h.writeComments()
-		// The gate blocks for longer than the whole wait: the deadline has to end
-		// it rather than wait on the command substitution.
-		h.writeGateScript("exec sleep 20\n")
+		// The gate blocks for longer than the whole wait, in a child of its own:
+		// ending only the gate's shell would leave that child holding the output
+		// the waiter is reading.
+		h.writeGateScript("sleep 20 &\nwait\n")
 
 		started := time.Now()
 		result := h.run("42", head, "1")
@@ -442,6 +474,65 @@ func TestWaitForReview(t *testing.T) {
 		assertStatus(t, result, 1)
 		assertContains(t, "stdout", result.Stdout, "no confirmed review at "+head)
 		assertEndedWithin(t, time.Since(started))
+		// Job control puts the gate in its own group; its status reports must not
+		// join the verdict text.
+		assertNotContains(t, "stdout", result.Stdout, "Terminated")
+		assertNotContains(t, "stderr", result.Stderr, "Terminated")
+	})
+
+	t.Run("the gate's process tree is gone when the wait times out", func(t *testing.T) {
+		t.Parallel()
+		h := newWaitForReviewHarness(t)
+		h.writeHead(head)
+		h.writeComments()
+		// The gate's child keeps ticking while it lives: ticks after the wait has
+		// returned mean the tree outlived the deadline, and a `gh` or `git`
+		// grandchild would hold the wait the same way.
+		ticksPath := filepath.Join(h.workDir, "gate-child-ticks.txt")
+		h.extraEnv = map[string]string{"WAIT_FAKE_GATE_CHILD_TICKS": ticksPath}
+		h.writeGateScript(
+			"(\n" +
+				"  i=0\n" +
+				"  while (( i < 200 )); do\n" +
+				"    printf 'tick\\n' >> \"$WAIT_FAKE_GATE_CHILD_TICKS\"\n" +
+				"    sleep 0.1\n" +
+				"    i=$((i + 1))\n" +
+				"  done\n" +
+				") &\n" +
+				"wait\n",
+		)
+
+		started := time.Now()
+		result := h.run("42", head, "1")
+		assertStatus(t, result, 1)
+		assertEndedWithin(t, time.Since(started))
+
+		ticks := strings.Count(readText(t, ticksPath), "tick\n")
+		time.Sleep(
+			500 * time.Millisecond,
+		) //testenv:allow a negative observation needs a window to see the child tick again
+		if later := strings.Count(readText(t, ticksPath), "tick\n"); later != ticks {
+			t.Errorf("the gate's child kept running after the wait returned: %d ticks, then %d", ticks, later)
+		}
+	})
+
+	t.Run("a poll interval with a leading zero still caps the sleep", func(t *testing.T) {
+		t.Parallel()
+		h := newWaitForReviewHarness(t)
+		h.writeHead(head)
+		h.writeComments()
+		h.writeGateScript("printf 'review-gate: PR #%s: fail (no-review)\\n' \"$1\"\nexit 1\n")
+		// `08` passes the whole-seconds validation; read as arithmetic without a
+		// decimal base it is an invalid octal literal, so the cap is skipped and
+		// the poll sleeps its full interval past the deadline.
+		h.extraEnv = map[string]string{"WAIT_FOR_REVIEW_POLL_SECONDS": "08"}
+
+		started := time.Now()
+		result := h.run("42", head, "3")
+
+		assertStatus(t, result, 1)
+		assertEndedWithin(t, time.Since(started))
+		assertNotContains(t, "stderr", result.Stderr, "value too great")
 	})
 
 	t.Run("a hanging head read cannot hold the wait past its timeout", func(t *testing.T) {
@@ -497,7 +588,7 @@ func TestWaitForReview(t *testing.T) {
 		// An earlier round's notice, edited before this round was asked for: the
 		// anchor is what the comment was last updated at, not when it appeared.
 		h.writeComments(
-			editedCodeRabbitComment(beforeHead, noticedAfterHead, rateLimitNotice),
+			editedRateLimitNotice(noticedAfterHead),
 			reviewRequest(),
 		)
 		h.writeGateScript("printf 'review-gate: PR #%s: fail (no-review)\\n' \"$1\"\nexit 1\n")
@@ -561,6 +652,7 @@ func newWaitForReviewHarness(t *testing.T) *waitForReviewHarness {
 		argvPath: filepath.Join(root, "argv.txt"),
 	}
 	h.writeCommit(headCommitTime)
+	h.writeLabeledReviewReady()
 	return h
 }
 
@@ -603,6 +695,22 @@ func (h *waitForReviewHarness) writeCommit(committedAt string) {
 	})
 }
 
+// writeLabeledReviewReady records when the review-ready label was added to the
+// issue, the other event a round can be asked for with. No addition leaves an
+// empty timeline, which is what a round asked for by comment has.
+func (h *waitForReviewHarness) writeLabeledReviewReady(labeledAt ...string) {
+	h.t.Helper()
+	events := make([]map[string]any, 0, len(labeledAt))
+	for _, created := range labeledAt {
+		events = append(events, map[string]any{
+			"event":      "labeled",
+			"label":      map[string]any{"name": "review-ready"},
+			"created_at": created,
+		})
+	}
+	writeJSON(h.t, filepath.Join(h.dataDir, "timeline.json"), events)
+}
+
 // writeComments records the PR's issue comments, one page.
 func (h *waitForReviewHarness) writeComments(comments ...waitForReviewComment) {
 	h.t.Helper()
@@ -629,11 +737,12 @@ func codeRabbitComment(createdAt, body string) waitForReviewComment {
 	return comment
 }
 
-// editedCodeRabbitComment is a comment by the hosted reviewer that was last
-// updated at updatedAt: CodeRabbit answers a round by editing its summary in
-// place, so a notice it posts keeps the summary's creation time.
-func editedCodeRabbitComment(createdAt, updatedAt, body string) waitForReviewComment {
-	comment := codeRabbitComment(createdAt, body)
+// editedRateLimitNotice is the hosted reviewer's summary, created before the head
+// and last updated at updatedAt to carry the rate-limit notice: CodeRabbit answers
+// a round by editing its summary in place, so the notice keeps the summary's
+// creation time.
+func editedRateLimitNotice(updatedAt string) waitForReviewComment {
+	comment := codeRabbitComment(beforeHead, rateLimitNotice)
 	comment.UpdatedAt = updatedAt
 	return comment
 }
@@ -662,6 +771,7 @@ func fullReviewRequest() waitForReviewComment {
 const (
 	headCommitTime      = "2026-06-01T00:00:00Z"
 	beforeHead          = "2026-05-31T23:59:59Z"
+	labeledBeforeNotice = "2026-06-01T00:00:20Z"
 	noticedAfterHead    = "2026-06-01T00:00:30Z"
 	requestedAt         = "2026-06-01T00:01:00Z"
 	noticedAfterRequest = "2026-06-01T00:02:00Z"
@@ -737,6 +847,8 @@ func waitForReviewFakeGh(args []string) (handled bool, stdout, stderr string, st
 		return waitForReviewServeHead(args, dir)
 	case args[0] == "api" && strings.Contains(joined, "/commits/"):
 		return waitForReviewServeCommit(args, dir)
+	case args[0] == "api" && strings.Contains(joined, "/timeline"):
+		return waitForReviewServeTimeline(args, dir)
 	case args[0] == "api" && strings.Contains(joined, "/comments"):
 		return waitForReviewServeComments(args, dir)
 	}
@@ -779,6 +891,12 @@ func waitForReviewServeCommit(args []string, dir string) (bool, string, string, 
 func waitForReviewServeComments(args []string, dir string) (bool, string, string, int) {
 	waitForReviewReadSleep("WAIT_FOR_REVIEW_COMMENTS")
 	return prReviewGateServeSlurped(args, filepath.Join(dir, "comments.json"))
+}
+
+// waitForReviewServeTimeline serves the issue timeline the label anchor reads.
+func waitForReviewServeTimeline(args []string, dir string) (bool, string, string, int) {
+	waitForReviewReadSleep("WAIT_FOR_REVIEW_TIMELINE")
+	return prReviewGateServeSlurped(args, filepath.Join(dir, "timeline.json"))
 }
 
 // waitForReviewReadSleep makes a fake read take the seconds its knobs name, so a
@@ -845,8 +963,10 @@ func writePaddedWcShim(t *testing.T) string {
 }
 
 // waitEndsWithin bounds a deadline case: its fake child sleeps far longer, so a
-// wait that ends inside this window was ended by its deadline.
-const waitEndsWithin = 8 * time.Second
+// wait that ends inside this window was ended by its deadline. The anchor read
+// spends up to three one-second budgets before the poll, which is the slowest
+// legitimate case.
+const waitEndsWithin = 5 * time.Second
 
 // assertEndedWithin fails when the wait took longer than the deadline allows.
 func assertEndedWithin(t *testing.T, elapsed time.Duration) {

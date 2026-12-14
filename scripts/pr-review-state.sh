@@ -63,8 +63,7 @@ set -euo pipefail
 
 script_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 discovery_limit=1000
-# How many times a row is re-read when the gate refuses it as a revision it did
-# not read: a push between the snapshot and the gate moves the head, and the
+# How many times a row is re-read when a push moves the head under the gate: the
 # printed row has to name one revision with its own verdict.
 row_attempts=3
 # The review gate the GATE column reports. It is a sibling script, overridable so
@@ -254,14 +253,18 @@ snapshot_pr() {
 
 # gate_verdict prints the GATE cell for pr at the head the snapshot read: the
 # gate's verdict as `pass(<reason>)` or `fail(<clause>)`, or `error` when it
-# printed neither. Asking about that head makes the verdict certify the revision
-# the row prints; a head the gate no longer sees refuses as
-# `fail(review-read-failed)`, which the caller answers by re-reading the row. The
-# split is bash's rather than sed's: a BSD sed reads a BRE alternation
-# differently, and the first line is read on its own so no producer feeds a
-# reader that exits early.
+# printed neither or when there is no head to ask about. Asking about that head
+# makes the verdict certify the revision the row prints; a head the gate no
+# longer sees refuses as `fail(review-read-failed)`, which the caller answers by
+# re-reading the row. The split is bash's rather than sed's: a BSD sed reads a
+# BRE alternation differently, and the first line is read on its own so no
+# producer feeds a reader that exits early.
 gate_verdict() {
   local pr="$1" head="$2" output="" line="" rest="" verdict=""
+  if [[ -z "$head" ]]; then
+    printf 'error'
+    return 0
+  fi
   output="$("$PR_REVIEW_STATE_GATE" "$pr" "$head" 2>/dev/null)" || true
   line="$(head -n 1 <<<"$output")"
   rest="${line#"review-gate: PR #$pr: "}"
@@ -270,6 +273,12 @@ gate_verdict() {
     "fail ("*")") verdict="fail(${rest#* (}" ;;
   esac
   printf '%s' "${verdict:-error}"
+}
+
+# pr_head prints the head GitHub reports for pr: the cheap read that tells a gate
+# refusal caused by a push apart from one that would refuse again.
+pr_head() {
+  gh pr view "$1" --json headRefOid -q .headRefOid 2>/dev/null
 }
 
 snapshot() {
@@ -287,16 +296,18 @@ snapshot() {
   mkdir -p "$object_dir"
   snapshot="$snapshot_dir/snapshot.json"
 
-  local meta_file checks_file threads_file object_file verdict head attempt
+  local meta_file checks_file threads_file object_file verdict head current_head attempt
   for pr in "$@"; do
     meta_file="$snapshot_dir/meta-$pr.json"
     checks_file="$snapshot_dir/checks-$pr.json"
     threads_file="$snapshot_dir/threads-$pr.json"
     object_file="$object_dir/$pr.json"
-    # A gate refusal that names a read failure is worth one more read: the usual
-    # cause is a push between the snapshot and the gate, and a transient read
-    # error gets a second chance. The attempts are bounded so a PR whose read
-    # keeps failing cannot stall a briefing.
+    # A gate refusal that names a read failure is worth one more read when the
+    # head moved under it: the verdict then describes a revision the row does not
+    # print. A refusal with another cause (no checkout, a merge driver, an
+    # unreadable permission) refuses again, so the row keeps its first verdict
+    # instead of paying for the whole snapshot twice. The attempts are bounded so
+    # a head that keeps moving cannot stall a briefing.
     for ((attempt = 1; attempt <= row_attempts; attempt++)); do
       snapshot_pr "$pr" "$meta_file" "$checks_file" "$threads_file" || exit 1
       if ! head="$(jq -r '.data.repository.pullRequest.headRefOid // ""' "$meta_file")"; then
@@ -308,6 +319,9 @@ snapshot() {
         verdict="$(gate_verdict "$pr" "$head")"
       fi
       if [[ "$verdict" != "fail(review-read-failed)" ]]; then
+        break
+      fi
+      if ! current_head="$(pr_head "$pr")" || [[ "$current_head" == "$head" ]]; then
         break
       fi
     done

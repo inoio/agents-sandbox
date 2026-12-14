@@ -872,15 +872,46 @@ exit 3`)
 		}
 	})
 
-	t.Run("a gate that never certifies the row's head is asked a bounded number of times", func(t *testing.T) {
+	t.Run("a gate refusal that is not a head race is not retried", func(t *testing.T) {
 		t.Parallel()
 		h := newPrReviewStateHarness(t)
 		h.writeMetaReview(42, prReviewStateCleanReview(), nil, 0)
 		h.writeChecks(42, prReviewStatePassingChecks()...)
 		h.writeThreads(42)
+		// The head did not move, so the refusal (a checkout the gate cannot read,
+		// say) would refuse again: the row keeps it rather than paying for the
+		// whole snapshot three times.
 		h.writeCountingGate(`printf 'review-gate: PR #%s: fail (review-read-failed)\n' "$1"
-printf 'review-gate: PR #%s: next: re-read the pull request and re-run\n' "$1"
+printf 'review-gate: PR #%s: next: run the gate in the pull request worktree\n' "$1"
 exit 1`)
+
+		result := h.run("42")
+
+		assertStatus(t, result, 0)
+		want := "fail(review-read-failed)"
+		if got := prReviewStateTableCell(t, result.Stdout, "42", "GATE"); got != want {
+			t.Errorf("GATE = %q, want %q", got, want)
+		}
+		if got := h.gateCalls(); got != 1 {
+			t.Errorf("gate ran %d times, want 1 (the head did not move)", got)
+		}
+	})
+
+	t.Run("a head that keeps moving is re-read up to the bound", func(t *testing.T) {
+		t.Parallel()
+		h := newPrReviewStateHarness(t)
+		h.writeMetaReview(42, prReviewStateCleanReview(), nil, 0)
+		h.writeChecks(42, prReviewStatePassingChecks()...)
+		h.writeThreads(42)
+		// Each run is raced by another push, so no verdict ever describes the row
+		// the snapshot printed; the attempts are bounded.
+		h.writeCountingGate(
+			"jq --arg head \"moved$calls\" '.data.repository.pullRequest.headRefOid = $head' " +
+				shellQuote(h.dataFile("meta-42.json")) + " > " + shellQuote(h.dataFile("meta-42.json.next")) + "\n" +
+				"mv " + shellQuote(h.dataFile("meta-42.json.next")) + " " + shellQuote(h.dataFile("meta-42.json")) + "\n" +
+				"printf 'review-gate: PR #%s: fail (review-read-failed)\\n' \"$1\"\n" +
+				"exit 1\n",
+		)
 
 		result := h.run("42")
 
@@ -891,6 +922,25 @@ exit 1`)
 		}
 		if got := h.gateCalls(); got != 3 {
 			t.Errorf("gate ran %d times, want the bounded 3", got)
+		}
+	})
+
+	t.Run("a row whose metadata reports no head does not ask the gate", func(t *testing.T) {
+		t.Parallel()
+		h := newPrReviewStateHarness(t)
+		h.writeMetaWithoutHead(42)
+		h.writeChecks(42, prReviewStatePassingChecks()...)
+		h.writeThreads(42)
+		h.writeCountingGate("printf 'review-gate: PR #%s: pass (review at head from delegated)\\n' \"$1\"\n")
+
+		result := h.run("42")
+
+		assertStatus(t, result, 0)
+		if got := prReviewStateTableCell(t, result.Stdout, "42", "GATE"); got != "error" {
+			t.Errorf("GATE = %q, want error for a row with no head", got)
+		}
+		if got := h.gateCalls(); got != 0 {
+			t.Errorf("gate ran %d times, want 0 (there is no head to ask about)", got)
 		}
 	})
 }
@@ -1149,6 +1199,19 @@ func (h *prReviewStateHarness) writeMeta(number int) {
 		mergeStateStatus: "BLOCKED",
 		mergeable:        "MERGEABLE",
 	}, nil, 0)
+}
+
+// writeMetaWithoutHead writes a metadata envelope whose pull request reports no
+// head, the shape a row with no revision to ask the gate about has.
+func (h *prReviewStateHarness) writeMetaWithoutHead(number int) {
+	h.t.Helper()
+	pull := prReviewStateMetaPull(number, prReviewStateCleanReview())
+	delete(pull, "headRefOid")
+	writeJSON(h.t, h.dataFile(fmt.Sprintf("meta-%d.json", number)), map[string]any{
+		"data": map[string]any{
+			"repository": map[string]any{"pullRequest": pull},
+		},
+	})
 }
 
 // writeMetaWithStack writes the metadata envelope with a non-null stack and its
@@ -1620,6 +1683,8 @@ func prReviewStateFakeGh(args []string) (handled bool, stdout, stderr string, st
 		return prReviewStateServe("thread-owner-" + prReviewStateGraphQLVariable(args, "id") + ".json")
 	case args[0] == "repo" && len(args) > 1 && args[1] == "view":
 		return true, prReviewStateRepoName() + "\n", "", 0
+	case args[0] == "pr" && args[1] == "view":
+		return prReviewStateServeMetaHead(args)
 	case args[0] == "pr" && args[1] == "list":
 		return prReviewStateServe("list.json")
 	case args[0] == "api" && args[1] == "graphql":
@@ -1651,6 +1716,32 @@ func prReviewStateFakeGh(args []string) (handled bool, stdout, stderr string, st
 // prReviewStateRepoName is the repository the fake `gh repo view` reports.
 func prReviewStateRepoName() string {
 	return "inoio/agents-sandbox"
+}
+
+// prReviewStateServeMetaHead answers the cheap head read from the metadata file
+// the snapshot reads, so a fixture that moves the head is what both see.
+func prReviewStateServeMetaHead(args []string) (bool, string, string, int) {
+	number := ""
+	if len(args) > 2 {
+		number = args[2]
+	}
+	data, err := os.ReadFile(filepath.Join(envOption("PR_REVIEW_STATE_DIR"), "meta-"+number+".json"))
+	if err != nil {
+		return true, "", "fake gh: read meta head: " + err.Error() + "\n", 1
+	}
+	var meta struct {
+		Data struct {
+			Repository struct {
+				PullRequest struct {
+					HeadRefOid string `json:"headRefOid"`
+				} `json:"pullRequest"`
+			} `json:"repository"`
+		} `json:"data"`
+	}
+	if err := json.Unmarshal(data, &meta); err != nil {
+		return true, "", "fake gh: decode meta head: " + err.Error() + "\n", 1
+	}
+	return true, meta.Data.Repository.PullRequest.HeadRefOid + "\n", "", 0
 }
 
 func prReviewStateServe(name string) (bool, string, string, int) {
