@@ -402,21 +402,15 @@ func removeVolume(root, binary, name string) error {
 
 // resetReusedRootCaches removes the msb home and every persistent state home,
 // returning the apparent size before removal and whether the removal is complete:
-// false when a path it cannot enumerate or resolve is left behind, or one removal
-// failed. It logs each failure and keeps going, so one unremovable path does not
-// spare the rest. Each path is removed by name, so a final symlink goes as a link
-// and its target is untouched; a path whose parent resolves outside root — a
-// symlinked runs/ or data/ under it — is refused rather than followed, so the reset
-// never deletes outside the tree it measures.
+// false when a path it cannot enumerate is left behind, or one removal failed. It
+// logs each failure and keeps going, so one unremovable path does not spare the
+// rest. Each path is removed by name, so a final symlink goes as a link and its
+// target is untouched; no component between root and that path may be a symlink,
+// wherever it resolves, so the reset never leaves the tree it measures.
 func resetReusedRootCaches(tb TB, root string) (reclaimed uint64, complete bool) {
 	// gomutants:disable-next-line STATEMENT_REMOVE reason="Helper only shifts the location a cleanup log reports; no behaviour depends on it"
 	tb.Helper()
 
-	canonicalRoot, err := filepath.EvalSymlinks(root)
-	if err != nil {
-		tb.Logf("budget: resolve %s: %v", root, err)
-		return 0, false
-	}
 	stateHomes, err := persistentStateHomes(root)
 	if err != nil {
 		tb.Logf("budget: %v", err)
@@ -427,7 +421,7 @@ func resetReusedRootCaches(tb TB, root string) (reclaimed uint64, complete bool)
 		if sizeErr != nil {
 			tb.Logf("budget: measure %s: %v", path, sizeErr)
 		}
-		if resetErr := removeWithinRoot(canonicalRoot, path); resetErr != nil {
+		if resetErr := removeWithinRoot(root, path); resetErr != nil {
 			tb.Logf("budget: remove %s: %v", path, resetErr)
 			complete = false
 			continue
@@ -437,35 +431,67 @@ func resetReusedRootCaches(tb TB, root string) (reclaimed uint64, complete bool)
 	return reclaimed, complete
 }
 
-// removeWithinRoot removes path when its parent resolves inside root. A path that
-// does not exist needs no removal; an entry that does exist is removed by name, so
-// a symlink — dangling or not — goes as a link and its target is never followed. An
-// ancestor that resolves outside root through a symlink makes the parent resolve
-// outside, which is refused rather than followed, so the removal cannot reach
-// outside the tree the budget measured.
+// removeWithinRoot removes path when no component between root and path's parent
+// is a symlink, wherever that link resolves. A path that does not exist needs no
+// removal; an entry that does exist is removed by name, so a symlink — dangling or
+// not — goes as a link and its target is never followed. Every component of the
+// parent is inspected without following: one that is a symlink is refused, so the
+// removal cannot leave the tree the budget measured, not even through a link that
+// resolves back inside it. The final component is deliberately unchecked, because
+// removing it as a link is the point. A missing parent component is an error: the
+// entry exists, so its parent must too. Root itself is not inspected, because it
+// may legitimately be reached through a symlinked ancestor.
 //
-// The check is exact for the paths a reset passes, which are filepath.Join products
-// of clean components: such a path's cleaned parent is a literal prefix, so
-// resolving the parent matches what the kernel resolves for the entry. A lexical
-// ".." through a link would not, and no reset path spells one.
+// The check is lexical before it is physical: a non-clean spelling is refused,
+// because os.RemoveAll hands that spelling to the kernel, which resolves a ".."
+// after whatever the component before it resolved to rather than as the cleaned
+// parent. A parent that is not local to root — through ".." or an absolute path —
+// is refused too, and the components are then joined onto root one at a time, which
+// is the same path the kernel walks for a clean entry.
 func removeWithinRoot(root, path string) error {
+	if filepath.Clean(path) != path {
+		return fmt.Errorf("path %s is not clean", path)
+	}
 	if _, err := os.Lstat(path); errors.Is(err, fs.ErrNotExist) {
 		return nil
 	} else if err != nil {
 		return err
 	}
-	parent, err := filepath.EvalSymlinks(filepath.Dir(path))
+	parent := filepath.Dir(path)
+	relativeParent, err := filepath.Rel(root, parent)
 	if err != nil {
 		return err
 	}
-	relative, err := filepath.Rel(root, parent)
-	if err != nil {
-		return err
+	if !filepath.IsLocal(relativeParent) {
+		return fmt.Errorf("parent %s is not under %s", parent, root)
 	}
-	if !filepath.IsLocal(relative) {
-		return fmt.Errorf("parent resolves outside %s, to %s", root, parent)
+	if err := refuseLinkedComponents(root, relativeParent); err != nil {
+		return err
 	}
 	return os.RemoveAll(path)
+}
+
+// refuseLinkedComponents walks relativeParent's components from root downward and
+// fails on the first symlink, naming the path it found. relativeParent is local, so
+// the walk stays under root.
+func refuseLinkedComponents(root, relativeParent string) error {
+	// A parent that is root itself skips the walk: that is what keeps root out of
+	// it, so a root reached through a symlink is not refused for being one.
+	if relativeParent == "." {
+		return nil
+	}
+	current := root
+	for component := range strings.SplitSeq(relativeParent, string(filepath.Separator)) {
+		current = filepath.Join(current, component)
+		info, err := os.Lstat(current)
+		if err != nil {
+			return fmt.Errorf("inspect parent %s: %w", current, err)
+		}
+		if info.Mode()&fs.ModeSymlink != 0 {
+			return fmt.Errorf("%s under %s is a symlink", current, root)
+		}
+	}
+	return nil
 }
 
 // retainedTreeSize returns the apparent size of the data a cache reset keeps:
