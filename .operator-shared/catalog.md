@@ -211,6 +211,9 @@
 - `plans/2026-12-09-strict-transfer-slice-c.md`
   - Description: TDD plan for #849 Slice C: opencode2 policy table, models.dev catalogue, user path tier, strict seed/write-back wiring, refusal report.
   - Read If: Executing strict transfer enablement; changing the transfer walker, `internal/modelsdev`, `learnpatterns`, `configmerge`, or the seed/write-back callers.
+- `plans/2026-12-14-started-vm-restart-path.md`
+  - Description: TDD plan for #1182: the `SetUpSandbox` restart path applies only to an already-running VM, plus the verified proof that a stopped VM never yields an agent-config restart.
+  - Read If: Executing #1182; a booted VM that skipped startup hooks or dockerd after a reconfig-driven daemon restart; changing `SetUpSandbox`'s `restart` argument.
 
 ### `research/` - Findings on external tools and services
 
